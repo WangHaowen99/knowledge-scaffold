@@ -394,6 +394,9 @@ agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githo
     页面，平台就关掉它。编辑器的只读状态随写入范围变（`context.get` 给初值，之后推 `readonly.changed`）。包名不能叫
     `ontology` 这类保留名，命令不能和已入库的包重名。合成样例在 `backend/tests/fixtures/packs/sticky-notes/`。
   - `ui/` 不进装配目录。
+  - 上传包可在 `contributes.pages` 声明独立页面：`{id, entry: "ui/<id>/index.html", ui_api: ">=1.1 <2.0", capabilities, read_kinds}`。
+    安装并在项目启用后，平台动态生成导航并加载包内页面。平台只提供通用宿主，不预置外部插件的页面、源码或注册项。
+    页面通过受控接口读取授权条目、管理本包数据、运行本包命令和批量下载。插件数据在详情页选择独立保存或纳入项目版本，见 [ADR-0100](docs/decisions/0100-plugin-data-storage-modes.md)。
   - 助手这一轮改到的产物，在「这一轮改了什么」之后各出一张卡，卡片内容按这一轮的树读（ADR-0046、0072）。
 - **节点包**（ADR-0065、0066）：清单 `kind: node`，插件目录里归进能力包；只带节点声明（`flow.yaml` 或 `nodes/*.yaml`）和节点要用的
   命令、子代理、脚本、模板，上传时多一项 `node_pack` 检查。节点挂法只能是串入 `step`、旁支 `branch`、关卡 `gate`、按需

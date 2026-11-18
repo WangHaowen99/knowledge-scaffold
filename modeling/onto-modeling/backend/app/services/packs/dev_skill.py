@@ -23,7 +23,7 @@ from ...kernel.artifacts import registry as artifact_registry
 from ..flow.assemble import SECTIONS
 from ..flow.state import KIND_DIRS
 from ..uploads import LIMITS
-from . import builtin, checks
+from . import builtin, checks, extensions
 from . import manifest as mf
 from .service import PackError
 from .uploads import PRIVATE_MAX_EXTRACTED_BYTES, PRIVATE_MAX_FILES
@@ -187,7 +187,7 @@ def protocol_markdown(snapshot: dict) -> str:
 | 内核接口 | `{mf.KERNEL_API}` | `kernel_api`（必填），写 `">=1.0 <2.0"` 这样的范围 |
 | 平台页面接口 | `{mf.PAGE_API}` | `page_api`（选页面时写） |
 | 流程定义格式 | `{mf.FLOW_API}` | `flow.yaml` 的 `flow_api` |
-| 包自带界面接口 | `{mf.UI_API}` | `contributes.editors[].ui_api` |
+| 包自带界面接口 | `{mf.UI_API}` | `contributes.editors[].ui_api` 或 `contributes.pages[].ui_api` |
 
 ## 清单字段
 
@@ -212,9 +212,10 @@ def protocol_markdown(snapshot: dict) -> str:
 - 列表字段：{_code(mf.LIST_FIELDS)}。
 - 命令放 `commands/<名>.md`，子代理放 `agents/<名>.md`，skill 放 `skills/<名>/`，脚本放 `scripts/<文件名>`，声明的都要存在。
 - 指向包内路径的字段：`flow`、`readme`、`knowledge_dir`，以及 `artifacts`、`views`、`docs`、`nodes` 的每一项，只能是包内相对路径。
-- `pages`：只能选平台内置页面 {_code(mf.BUILTIN_PAGES)}。图标 `nav.icon` 只能选 {_code(mf.NAV_ICONS)}。
+- `pages`：可选平台内置页面 {_code(mf.BUILTIN_PAGES)}；自带页面写 `{{id, entry: "ui/<id>/index.html", ui_api: ">=1.1 <2.0", capabilities: [...], read_kinds: [...]}}`，按包命名空间注册。能力只认 {_code(mf.PAGE_CAPABILITIES)}，条目类别只认 {_code(mf.CORE_ENTITY_TYPES)}。图标 `nav.icon` 只能选 {_code(mf.NAV_ICONS)}。
 - `subpages`：只能选 {_code(mf.BUILTIN_SUBPAGES)}，挂在内核页面 {_code(mf.KERNEL_PAGES)} 下。
 - `hooks`：只能写 `PreToolUse`，每项有 `matcher` 和 `command`。
+- `data`：插件数据 `[{{key, storage?}}]`，每个键可以独立配置存放方式。键是 1～40 位小写字母、数字或连字符，最多 {extensions.DATA_KEYS_MAX} 个。`storage: independent`（默认）在 `.ontology-state/packs/<包名>/<键>.json` 独立存放，不进版本及项目备份、克隆或迁移；`storage: versioned` 在 `.onto/data/<包名>/<键>.json` 保存，经平台写入事务产生项目版本，随版本回退及项目备份、克隆和迁移。插件页使用相同的数据接口，响应的 `storage` 表明生效配置。助手副本里的只读视图统一在 `.ontology-state/packs/`；候选方案仍写 `.ontology-state/packs-proposal/`，只有用户应用时才按所配置的方式保存。包清单仅提供默认值，项目所有者可在插件详情直接设置存放方式并迁移现有数据，不需要外部源码或重新导入。
 - 知识包的数据字段 `knowledge_dir`、`concepts`、`checks`、`standards`、`reference_dir`、`library_dir`、`examples`：写法在行业包和系统包 skill 的参考文档里。
 - `editors`：包自带界面，入口 `{mf.UI_DIR}/<id>/{mf.EDITOR_ENTRY_IFRAME}`，`{mf.UI_DIR}/` 只能放这些后缀的静态资源：{_code(checks.UI_STATIC_SUFFIXES)}。
 

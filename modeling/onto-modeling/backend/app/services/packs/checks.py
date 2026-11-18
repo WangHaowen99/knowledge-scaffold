@@ -139,6 +139,12 @@ def _ui_problems(directory: Path, files: list[str], manifest: Manifest, *, offic
     ui_files = [rel for rel in files if Path(rel).parts[0] == mf.UI_DIR]
     entry_name = mf.EDITOR_ENTRY_BUNDLED if official else mf.EDITOR_ENTRY_IFRAME
     editors = manifest.editors()
+    pages = [page for page in manifest.pages() if page.get("entry")]
+    for page in pages:
+        if page["entry"] not in files:
+            hard.append(f"页面 {page['id']} 缺少入口 {page['entry']}")
+        if not mf.satisfies(mf.UI_API, str(page.get("ui_api") or "*")):
+            hard.append(f"页面 {page['id']} 的界面接口不兼容")
     declared = {editor["id"] for editor in editors}
     for editor in editors:
         entry = f"{mf.UI_DIR}/{editor['id']}/{entry_name}"
@@ -157,7 +163,7 @@ def _ui_problems(directory: Path, files: list[str], manifest: Manifest, *, offic
                 hard.append(f"{rel} 不能出现在 ui/ 里")
             elif name in FRONTEND_NAMES or not name.lower().endswith(UI_STATIC_SUFFIXES):
                 hard.append(f"{rel} 不是构建好的静态资源（只能是 html、js、css、图片、字体）")
-    if ui_files and not editors:
+    if ui_files and not editors and not pages:
         soft.append("ui/ 没有被任何编辑器引用")
     return hard, soft
 
@@ -576,7 +582,7 @@ def run(directory: Path, repository: PackRepository | None = None, *, tenant: bo
 
     # 页面只选平台内置的，不带前端代码
     pages = [f"页面 {page.get('id')} 不是平台内置页面" for page in manifest.pages()
-             if page.get("id") not in mf.BUILTIN_PAGES]
+             if not page.get("entry") and page.get("id") not in mf.BUILTIN_PAGES]
     pages += [f"子页挂在非内核页面 {sub.get('parent')}" for sub in manifest.subpages()
               if sub.get("parent") not in mf.KERNEL_PAGES]
     pages += [f"子页 {sub.get('id')} 不是平台内置子页" for sub in manifest.subpages()
@@ -587,7 +593,7 @@ def run(directory: Path, repository: PackRepository | None = None, *, tenant: bo
     if frontend:
         pages.append("ui/ 之外有前端代码：" + "、".join(frontend[:10]))
     checks.append(_check(
-        "frontend", "页面只选用平台内置，前端代码只在 ui/ 下",
+        "frontend", "页面选用内置或声明包内入口，前端代码只在 ui/ 下",
         "fail" if pages else ("warn" if frontend_soft else "pass"),
         "；".join(pages) if pages else ("报告模板含脚本：" + "、".join(frontend_soft[:5]) if frontend_soft else ""),
     ))

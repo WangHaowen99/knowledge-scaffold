@@ -51,6 +51,7 @@ const ResourcesPage = routePage(() => import('../pages/resources/ResourcesPage.j
 const SourcesPage = routePage(() => import('../pages/evidence/SourcesPage.jsx'));
 const SnapshotsPage = routePage(() => import('../pages/evidence/SnapshotsPage.jsx'));
 const SchemaPage = routePage(() => import('../pages/evidence/SchemaPage.jsx'));
+const PackPage = routePage(() => import('../pages/plugin/PackPage.jsx'));
 const ProjectSettingsPage = routePage(() => import('../pages/settings/ProjectSettingsPage.jsx'));
 // F4：运维中心、插件中心、个人与系统设置（全局页，都按路由拆包）
 const GLOBAL_PAGE_COMPONENTS = {
@@ -257,7 +258,7 @@ export default function App() {
   if (!user || route.name === 'login') {
     page = user ? <Splash /> : <LoginPage />;
   } else if (route.name === 'project') {
-    const P = PROJECT_PAGES[route.page];
+    const P = PROJECT_PAGES[route.page] || (route.page.startsWith('pack-') ? PackPage : null);
     page = (
       <ProjectArea key={route.projectId} pid={route.projectId}>
         {P ? <Suspense fallback={<ProjectSkeleton page={route.page} />}><P route={route} /></Suspense> : <Pending project projectId={route.projectId} page={route.page} />}

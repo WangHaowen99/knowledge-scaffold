@@ -25,12 +25,17 @@ ROLLBACK_EXCLUDED_TOP = frozenset({
 ROLLBACK_EXCLUDED_PREFIXES = (".onto/run/",)
 
 
-def rollback_managed(rel: str) -> bool:
+def rollback_managed(rel: str, root: Path | None = None) -> bool:
     """这个路径随回退恢复吗：预览、执行、未提交改动检查同一口径。"""
     from .files import FilesMixin
 
     if not rel or rel.split("/", 1)[0] in ROLLBACK_EXCLUDED_TOP or rel.startswith(ROLLBACK_EXCLUDED_PREFIXES):
         return False
+    if root is not None and rel.startswith(".onto/data/"):
+        from ..pack_data import follows_project_rollback
+
+        if not follows_project_rollback(root, rel):
+            return False
     return rel not in {f"{directory}/index.md" for directory, _title in FilesMixin.INDEX_DIRS}
 
 
@@ -41,7 +46,7 @@ def rollback_changes(root: Path, target: str, head: str = "HEAD") -> dict[str, l
                    target, head, "--").split("\0")
     out: dict[str, list[str]] = {"restore": [], "delete": [], "create": []}
     for status, rel in zip(records[0::2], records[1::2]):
-        if rollback_managed(rel):
+        if rollback_managed(rel, root):
             out["delete" if status == "A" else "restore"].append(rel)
             if status == "D":
                 out["create"].append(rel)
@@ -67,12 +72,12 @@ def managed_dirty_paths(root: Path) -> list[str]:
         index += 1
         if len(record) < 4:
             continue
-        if rollback_managed(record[3:]):
+        if rollback_managed(record[3:], root):
             paths.add(record[3:])
         if record[0] in "RC" or record[1] in "RC":  # 改名、复制：下一条是原路径
             previous = records[index] if index < len(records) else ""
             index += 1
-            if rollback_managed(previous):
+            if rollback_managed(previous, root):
                 paths.add(previous)
     return sorted(paths)
 

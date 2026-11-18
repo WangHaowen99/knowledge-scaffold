@@ -435,6 +435,9 @@ HTTP 状态码是这个错误码的默认值。少数错误码在不同接口里
 | `pack_required` | 409 | 必装包不能停用 | — |
 | `pack_not_enabled` | 409 | 本项目没启用这个包 | — |
 | `pack_already_enabled` | 409 | 已启用 | — |
+| `pack_data_conflict` | 409 | 插件数据的版本号不一致：刚在别处被修改 | `current`：当前的插件数据（PL-28 的响应形状） |
+| `pack_data_storage_conflict` | 409 | 配置的存放方式与已有数据位置不一致，需先迁移 | `storage`、`existing_storage` |
+| `pack_data_busy` | 409 | 当前有运行任务或候选方案，暂不能切换数据存放方式 | — |
 | `pack_unavailable` | 409 | 离线部署不可用、本项目不适用，或平台未安装 | `reason`：`offline\|not_applicable\|not_installed` |
 | `page_api_unsupported` | 409 | 平台页面版本不够 | `required, platform` |
 | `assembly_failed` | 409 | 装配失败，项目保持原版本 | `error_id, reason` |
@@ -1168,6 +1171,19 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 - 查询参数：`kind`（`used_by|orphans|search|unused|dangling|knowledge`）、`term?`。
 - 响应：`{markdown}`。
 - 内核按锁定的契约库版本执行，不再运行工作区里的脚本（方案 D19）。
+
+#### F-09 多文件打包下载
+
+`POST /api/v1/projects/{id}/files/download` · 所有者（已归档的项目也能下载） · 旧：— · 审计：否 · 依据：ADR-0100 · 页面：包自带页面
+
+- 请求：`{name?: string, items: [{path: string, as?: string}]}`。用 POST 是因为文件清单可能很长。
+- `items[].path`：工作区相对路径，只能是 `ontology/` 下的文件；路径上任何一段是符号链接都不认；读当前工作区（与 Studio 看到的一致）。
+- `items[].as`：文件在 zip 里的路径，缺省为文件名。相对路径，每段 1～100 字符，不能是 `.`、`..`，不能以点或空格结尾，不含 `\ : * ? " < > |` 和控制字符；两项的 `as` 相同回 `400`。
+- `name`：下载的文件名，缺省 `<项目名>-文档.zip`，没有 `.zip` 时补上；校验同 `as` 的一段。
+- 响应 `200`：`application/zip`，`Content-Disposition: attachment; filename*=UTF-8''…`；大于 16 MB 落临时文件。
+- 全有或全无：有文件不存在回 `404 file_not_found`，`details: {paths: string[]（最多 50 个）, total}`。
+- 不设置文件数、总大小或目录层数的业务上限；完整打包所选文件。
+- 其他错误：`400 invalid_argument`（`ontology/` 以外、`as` 不合法或重复）；`403 path_forbidden`（越界、受保护目录）。
 
 ---
 
@@ -2674,6 +2690,47 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - 响应 `200`：`application/zip`，`Content-Disposition` 带文件名 `onto-plugin-dev-<category>.zip`。下载时现打包，顶层目录同名，含 `SKILL.md`、`references/`、`platform.json`、`scripts/pack_tool.py`、`scripts/checker/`。`platform.json` 只有公开包。
 - 大小：现在约 70 KiB，最坏约 6 MiB（最多记 500 个公开包，每个包 50 个版本、每类 100 个名字，名字按 80 字符算）。
 - 错误：`404 not_found`（`exporter` 和不认识的分类）。
+
+#### PL-28 读插件数据
+
+`GET /api/v1/projects/{id}/packs/{name}/data/{key}` · 所有者 · 旧：— · 审计：否 · 依据：ADR-0100 · 页面：包自带页面
+
+- 清单 `contributes.data: [{key, storage?}]` 提供逐键默认值，项目级存放设置优先；没有设置时沿用已有正式文件位置，无文件才用默认值。`storage: independent`（默认）在 `.ontology-state/packs/<包名>/<键>.json` 独立存放，不进 Git、不产生版本、不随版本回退，也不随项目备份、克隆和迁移；`storage: versioned` 在 `.onto/data/<包名>/<键>.json` 存放，保存产生项目 Git 版本，随版本回退、项目备份、克隆和迁移恢复。两者都不因本配置自动进入知识包发布格式。
+- 只能读锁文件里已启用的包、清单 `contributes.data` 声明过的键。
+- 响应：`{revision: int, storage: independent|versioned, updated_at: time|null, updated_by: string|null, value: any|null, proposal: PackDataProposal|null}`。还没有数据时 `revision: 0, value: null`；数据文件坏了按还没有数据处理。版本化数据回退后，`revision` 随该文件恢复，保存前应重新读取。
+- `PackDataProposal`：包脚本写的待确认方案（助手副本里，建不了副本时在工作区的 `.ontology-state/packs-proposal/<包名>/<键>.json`），两种模式都不会直接提交候选方案。正常时 `{id, invalid: false, base_revision: int|null, created_at, value, summary: object|null, snapshot, stale: bool}`，`stale` 表示方案生成后数据修订号变化；文件不安全或不是含 `value` 的 JSON 对象时只返回 `{invalid: true}`。不因生成或读取方案自动生效。
+- 两种模式都把正式数据同步到助手副本 `.ontology-state/packs/<包名>/<键>.json` 只读视图，脚本不用随存储模式修改；项目已归档时不同步。
+- 错误：`409 pack_not_enabled`；`404 not_found`（键没有声明）；`409 pack_data_storage_conflict`（另一位置已有数据，需先完成迁移，防止改配置后读成空数据）。
+
+#### PL-29 保存插件数据
+
+`PUT /api/v1/projects/{id}/packs/{name}/data/{key}` · 所有者，项目未归档 · 旧：— · 审计：否 · 依据：ADR-0100 · 页面：包自带页面
+
+- 请求：`{revision: int, value: any, clear_proposal?: bool}`。`revision` 是读到的数据修订号。存放方式由项目设置决定，未设置时采用包清单默认值，不能通过保存请求指定。用户「应用」待确认方案就是带 `clear_proposal: true` 的保存，同时删掉方案文件。
+- 成功：`revision` 加 1，响应同 PL-28；发 `pack_data.updated`。`independent` 不提交、不产生版本；`versioned` 经写入事务只提交本键文件，产生项目版本并发工作区变更事件，不夹带其他未提交修改。提交失败恢复原文件并保留待确认方案。页面宿主的 `data.apply` 另以方案 ID 核对正在预览的结果，并按同一配置保存。
+- 错误：`409 pack_data_conflict`（修订号不一致时 `details.current` 是当前值）；`409 pack_data_storage_conflict`；`409 project_archived`；`409 pack_not_enabled`；`423 write_scope_locked`（版本化写入范围被占用）；`400 invalid_argument`（缺 `value`、`revision` 不是非负整数）。
+
+#### PL-30 放弃待确认方案
+
+`DELETE /api/v1/projects/{id}/packs/{name}/data/{key}/proposal` · 所有者，项目未归档 · 旧：— · 审计：否 · 依据：ADR-0100 · 页面：包自带页面
+
+- 删掉助手副本和工作区里的方案文件，正式数据不变；响应同 PL-28（`proposal: null`）；发 `pack_data.updated`。
+- 错误：`409 project_archived`；`409 pack_not_enabled`。
+
+#### 已导入插件的数据存放设置
+
+`GET /api/v1/projects/{id}/packs/{name}/data-storage` · 所有者
+
+- 只读取当前项目启用的已安装包，按其数据声明返回设置；不要求插件源码目录。
+- 响应：`{items: [{key, storage, default_storage, revision, has_data}], readonly: bool}`。
+- 项目存放覆盖不修改导入清单，在 `.ontology-state/pack-storage/<包名>.json` 保存，不纳入版本、备份、克隆或迁移。
+
+`PUT /api/v1/projects/{id}/packs/{name}/data-storage/{key}` · 所有者，项目未归档
+
+- 请求：`{storage: independent|versioned, expected_storage: independent|versioned, revision: int}`。对比当前模式和数据修订号；相同模式幂等返回。
+- 改动选项后由用户显式保存，现有数据及修订号保留并迁移；纳入版本时提交新增，移出版本时提交删除。没有数据时只写项目覆盖设置，不产生版本。
+- 数据写入、删除或提交失败时恢复文件和设置。响应同 GET；成功后发 `pack_data.updated`。
+- 有运行任务或待确认方案返回 `409 pack_data_busy`；模式或修订号不符返回 `409 pack_data_conflict`；归档、未启用、未声明键仍按通用守卫检查。
 
 ### 3.17 插件产物与通用视图
 
@@ -4607,6 +4664,7 @@ ADR-0098：`POST /api/v1/projects/{id}/solver/receipts` 与求解验证候选包
 | EP-23 | `knowledge.updated` | `{ids: string[], change: "created"\|"updated"\|"deleted"}` | 知识沉淀页 | 5.5 |
 | EP-24 | `maintenance.updated` | `MaintenanceState` | 全局横幅 | 4.10.3 |
 | EP-25 | `materials.text.updated` | `{path, text: MaterialText}` | resources（列表行状态、预览） | ADR-0073 |
+| EP-26 | `pack_data.updated` | `{pack, key, revision, by}` | 包自带页面（保存、应用或放弃方案后其他标签页重新读取） | ADR-0100 |
 
 ### 4.4 用户流
 
@@ -4806,6 +4864,7 @@ ADR-0098：`POST /api/v1/projects/{id}/solver/receipts` 与求解验证候选包
 | `versions` | 版本历史与对比 | `V-01`～`V-08`、`F-06`、`F-03` | EP-05 |
 | `scenarios` | 场景模拟（插件） | `AR-01`、`AR-02`、`AR-03`、`AR-04`、`AR-05`、`AR-06`、`AR-07`、`AR-09`（类型 `trace.scenario`、`trace.mock`）、`S-20`（批量验证、交互模拟、补齐过期场景、按场景补生成、行内 ▶）、`S-19`、`CS-06`、`IN-01`（`pack=trace` 角标）、`PL-12` | EP-03、EP-06、EP-10 |
 | `knowledge` | 知识沉淀（插件） | `K-01`～`K-08`、`S-20`（在对话里复核）、`CS-06` | EP-23、EP-03 |
+| `pack-<包名>--<页面>` | 包自带页面（导入启用后动态注册） | `PL-12`、`ui-sessions`、`ui-call`（受控条目读取、插件数据、命令及下载） | EP-26、EP-10、EP-05、EP-08 |
 | `scripts` | 代码生成与求解（插件） | `SC-01`、`SC-02`、`SC-03`、`SV-01`～`SV-03`、`ST-04`（脚本只读预览）、`S-20`（扫描、生成脚本、修复、重新生成、按模板重新生成）、`S-19`、`CS-06` | EP-03、EP-06、EP-10 |
 | `proj-settings` | 项目设置 | `P-04`、`P-05`、`P-06`、`P-07`、`P-12`、`P-13`、`P-14`、`C-06`、`A-09`、`AB-01`、`AB-02`、`AB-03`、`AB-18`、`BP-01`（范围里的分段清单）、`EV-01`（生产库授权行）、`PL-05`～`PL-11`、`M-01`～`M-04` | EP-08、EP-20 |
 | `plugins` | 插件中心 | `PL-01`、`PL-03`、`PL-04`、`PL-06`、`PL-07`、`PL-19`（管理员） | EU-01 |
