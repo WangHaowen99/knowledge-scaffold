@@ -44,17 +44,16 @@ PACKS = Path(config.ASSETS_DIR) / "packs"
 # 拆包后（方案 D7 后半）命令分在 core 与各可选包里
 COMMANDS = {path.stem for path in (TOOLKIT / "commands").glob("*.md")} | {
     path.stem for path in PACKS.glob("*/commands/*.md")}
-# 新建项目缺省启用的能力包里带流程节点的（知识沉淀包没有节点）
+# 新建项目缺省启用的能力包（都带流程节点）
 DEFAULT_FLOW_PACKS = ("codegen", "diagram", "trace")
 
 
 def _default_flow() -> dict:
     contributions = [("core", "test", FLOW)]
     available = {path.stem for path in (TOOLKIT / "commands").glob("*.md")}
-    for name in ("codegen", "diagram", "knowledge", "trace"):
+    for name in DEFAULT_FLOW_PACKS:
         available |= {path.stem for path in (PACKS / name / "commands").glob("*.md")}
-        if name in DEFAULT_FLOW_PACKS:
-            contributions.append((name, "test", yaml.safe_load((PACKS / name / "flow.yaml").read_text(encoding="utf-8"))))
+        contributions.append((name, "test", yaml.safe_load((PACKS / name / "flow.yaml").read_text(encoding="utf-8"))))
     return assemble.assemble(contributions, available_commands=available)
 
 
@@ -137,6 +136,20 @@ def test_flow_definition_assembles_and_references_real_commands():
     assert flow_state.stage_names(FLOW) == [
         "未开始", "资料分析待核验", "资料分析完成", "流程图就绪", "对象已提取", "逻辑已提取", "校验待审阅", "完成",
     ]
+
+
+def test_refresh_scope_is_declared_on_validate_and_checked_at_assembly():
+    """校验过期后只查改动条目（refresh_scope: changed_entries）；不认识的取值、按段的节点声明它，装配都拒绝。"""
+    import copy
+
+    flow = assemble.assemble([("core", "test", FLOW)])
+    assert {node["id"]: node["refresh_scope"] for node in flow["nodes"] if node.get("refresh_scope")} == {
+        "core.validate": "changed_entries"}
+    for node_id, value in (("core.validate", "everything"), ("core.model", "changed_entries")):
+        broken = copy.deepcopy(FLOW)
+        next(node for node in broken["nodes"] if node["id"] == node_id)["refresh_scope"] = value
+        with pytest.raises(assemble.FlowAssemblyError, match="刷新范围"):
+            assemble.assemble([("core", "test", broken)])
 
 
 def test_assembled_flow_is_json_readable_by_stdlib(manager: WorkspaceManager):

@@ -18,7 +18,7 @@ export function requiredCsp(origin) {
   ].join('; ');
 }
 
-export default function PackFrame({ editor, artifact, types, readonly }) {
+export default function PackFrame({ editor, artifact = {}, types = [], readonly, page = false, onCommandChange }) {
   const { api } = useApp();
   const { pid, subscribe } = useProject();
   const frame = useRef(null);
@@ -28,10 +28,13 @@ export default function PackFrame({ editor, artifact, types, readonly }) {
   const [attempt, setAttempt] = useState(0);
   const ctx = useRef(null);
   const limits = useRef({});
+  const commandChange = useRef(onCommandChange);
+  commandChange.current = onCommandChange;
   ctx.current = {
     pack: editor.pack, version: session?.pack?.version || editor.version, label: session?.pack?.label || editor.pack,
     editor: { id: editor.id, title: editor.title }, artifact, types, readonly: !!readonly,
     commands: session?.commands || [], state: limits.current,
+    page: session?.page,
   };
 
   useEffect(() => {
@@ -39,9 +42,10 @@ export default function PackFrame({ editor, artifact, types, readonly }) {
     setSession(null);
     setError(null);
     setLeft(false);
-    api.openPackUi(pid, editor.pack, editor.id).then((s) => { if (live) setSession(s); }).catch((e) => { if (live) setError(e); });
+    const open = page ? api.openPackPage : api.openPackUi;
+    open(pid, editor.pack, editor.id).then((s) => { if (live) setSession(s); }).catch((e) => { if (live) setError(e); });
     return () => { live = false; };
-  }, [api, pid, editor.pack, editor.id, attempt]);
+  }, [api, pid, editor.pack, editor.id, page, attempt]);
 
   // 每次装上 iframe 建一个新的桥接宿主（重新打开时也是新的）
   const host = useMemo(() => {
@@ -51,6 +55,31 @@ export default function PackFrame({ editor, artifact, types, readonly }) {
       saveArtifact: (type, key, body) => api.saveArtifact(pid, type, key, body),
       // origin.pack：服务端据此按包再校验一次（只认本包的命令、参数短、限频）
       sendCommand: ({ command, args, text }) => api.sendCommand(pid, { command, args, text, origin: { page: 'artifact', label: editor.title, pack: editor.pack } }),
+      pageCall: async (method, params) => {
+        const body = { session: session.session, method, params };
+        if (method === 'commands.run') {
+          commandChange.current?.({ state: 'submitting' });
+          try {
+            const result = await api.callPackPage(pid, editor.pack, body);
+            commandChange.current?.({ state: 'submitted', task: result.task });
+            return result;
+          } catch (failure) {
+            commandChange.current?.({ state: 'failed', error: errorText(failure) });
+            throw failure;
+          }
+        }
+        if (method !== 'files.download') return api.callPackPage(pid, editor.pack, body);
+        const response = await api.callPackPage(pid, editor.pack, body, true);
+        const blob = await response.blob();
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = String(params.name || '条目.zip').replace(/[\\/]/g, '_');
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        return { downloaded: true };
+      },
       theme: () => {
         const style = getComputedStyle(document.documentElement);
         return readTheme((name) => style.getPropertyValue(name));
@@ -72,10 +101,14 @@ export default function PackFrame({ editor, artifact, types, readonly }) {
 
   // 助手或别处改了这份产物：告诉编辑器，由它自己决定要不要重读
   useEffect(() => subscribe?.((env) => {
+    if (page && ['workspace.changed', 'pack_data.updated', 'command.progress', 'extensions.updated'].includes(env.type)) {
+      host?.send('project.event', { type: env.type });
+      return;
+    }
     if (env.type !== 'workspace.changed') return;
     if (!(env.data?.artifacts || []).some((a) => a.type === artifact.type && a.key === artifact.key)) return;
     host?.send('artifact.changed', { type: artifact.type, key: artifact.key });
-  }), [subscribe, host, artifact.type, artifact.key]);
+  }), [subscribe, host, artifact.type, artifact.key, page]);
 
   useEffect(() => { host?.send('readonly.changed', { readonly: !!readonly }); }, [host, readonly]);
 
@@ -92,7 +125,7 @@ export default function PackFrame({ editor, artifact, types, readonly }) {
   if (!session) return <div className="pk-load" role="status"><span className="spin" /></div>;
   return (
     <iframe
-      ref={frame} className="pk-frame" src={session.url} title={editor.title}
+      ref={frame} className={page ? 'pk-frame pk-page-frame' : 'pk-frame'} src={session.url} title={editor.title}
       sandbox="allow-scripts" referrerPolicy="no-referrer" data-pack={editor.pack}
       csp={requiredCsp(window.location.origin)} onLoad={() => host?.onLoad()}
     />

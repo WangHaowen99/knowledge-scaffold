@@ -744,6 +744,10 @@ def _escaping_links(call: Call) -> list[str]:
 
 
 def guard_toolset(call: Call) -> str | None:
+    if _hits(call, [call.root / ".ontology-state" / "packs"], (".ontology-state/packs/",)):
+        return "插件正式数据和数据快照只读；智能结果只能写入 packs-proposal，等待页面确认应用。"
+    if _hits(call, [call.root / ".ontology-state" / "pack-storage"], (".ontology-state/pack-storage/",)):
+        return "插件数据存放设置由项目所有者在平台页面配置，助手不能修改。"
     if call.git_release:
         return f"发布标签（release/*）只在发布页打，助手不能打、删、推：{'; '.join(dict.fromkeys(call.git_release))}。"
     escaping = _escaping_links(call)
@@ -1112,7 +1116,7 @@ def _guard_confine(call: Call) -> str | None:
     shown = "、".join(list(dict.fromkeys(found))[:5])
     if locked:
         return f"上传了新资料，这一轮的范围还没确认，已有条目只读：{shown}；先运行 {entry} 确认这次要改什么。新增条目不受限。"
-    return f"本轮增量范围外的条目只读：{shown}；要扩大范围请重新圈定（{entry}），不再需要限制就说「结束本轮」。新增条目不受限。"
+    return f"不在本轮可改范围内：{shown}（范围由 {entry} 确定）。新增条目不受限。"
 
 
 # ---- 插件开发（ADR-0087） ----

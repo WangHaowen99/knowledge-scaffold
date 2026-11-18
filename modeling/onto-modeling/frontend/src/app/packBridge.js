@@ -10,7 +10,9 @@
 import { UI_API } from './packUi.js';
 
 export { UI_API };
-export const METHODS = ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get'];
+export const PAGE_METHODS = ['entries.list', 'entries.get', 'data.get', 'data.save', 'data.apply', 'data.discard',
+  'commands.list', 'commands.run', 'files.download'];
+export const METHODS = ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get', ...PAGE_METHODS];
 // 主题变量：只给设计系统里的颜色、圆角、字体这几样
 export const THEME_VARS = ['--ink', '--sub', '--muted', '--faint', '--line', '--panel', '--panel2', '--bg', '--blue', '--blue3',
   '--teal', '--amber', '--red', '--green', '--radius', '--font'];
@@ -132,6 +134,9 @@ export async function handle(call, ctx, deps) {
       case 'theme.get':
         return deps.theme();
       default:
+        if (PAGE_METHODS.includes(call.method) && ctx.page && deps.pageCall) {
+          return await deps.pageCall(call.method, call.params);
+        }
         return fail('method_unknown', '不认识的方法');
     }
   } catch (e) {

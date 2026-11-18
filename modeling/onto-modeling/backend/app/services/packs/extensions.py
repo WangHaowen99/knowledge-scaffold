@@ -2,12 +2,13 @@
 
 | 扩展项 | 清单里怎么写 | 谁来消费 |
 |---|---|---|
-| 界面入口 | `entries: [{id, kind: quick_action\\|extra_action, label, command, where}]` | PL-12 `entries`；数据源连接向导随证据源留空，不出现 |
+| 界面入口 | `entries: [{id, kind: quick_action\\|extra_action, label, command, where}]` | PL-12 `entries` |
 | 声明式门禁 | `gates: [{id, label, artifact, on: [save, commit, publish], level, rules, min_count, ratio}]` | 保存（AR-05）、写入事务提交与合入（㉖）、发布门禁链（PB-01） |
-| 视图选择 | `view_choices: [er_view \\| schema_browser \\| evidence_sidebar]` | PL-12 `view_choices`；依赖证据源的两种本期不出现 |
+| 视图选择 | `view_choices: [er_view]` | PL-12 `view_choices` |
 | 配置项 | `config: [{key, label, type, default, min, max, choices}]` | 配置注册表（来源 pack，键 `<包名>.<key>`） |
 | 指标与告警规则 | `metrics: [{name, help, type}]`、`alerts: [{id, name, condition, window, level, runbook}]` | 可观测：指标说明进 /metrics，规则进 O-08 |
 | 只读 MCP 工具 | `mcp_tools: [{name, title, artifact, mode: list\\|get}]` | 本项目的 MCP 读工具集，按本包产物类型列表或取一项 |
+| 插件数据 | `data: [{key, storage?}]` | 按项目、按包存放；storage 为 independent（默认）或 versioned |
 
 只读包仓库里不可修改的版本目录，不跑包的代码。节点钩子写在包的 flow.yaml（`hooks`），由流程组装检查。
 """
@@ -22,9 +23,9 @@ from .manifest import BUILTIN_PAGES, Manifest
 
 _log = logging.getLogger(__name__)
 
-ENTRY_KINDS = ("quick_action", "extra_action", "source_wizard")
-# 内核内置、包只能选用的视图（详设 5.6「视图选择」）；值为真表示依赖证据源（本期只留接口，ADR-0056）
-KERNEL_VIEWS = {"er_view": False, "schema_browser": True, "evidence_sidebar": True}
+ENTRY_KINDS = ("quick_action", "extra_action")
+# 内核内置、包只能选用的视图（详设 5.6「视图选择」）
+KERNEL_VIEWS = ("er_view",)
 GATE_RULES = ("required", "in", "max_length", "ref_exists")
 GATE_LEVELS = ("error", "warning")
 CONFIG_TYPES = {"str": "str", "int": "int", "bool": "bool", "enum": "enum"}
@@ -33,11 +34,45 @@ METRIC_TYPES = ("counter", "gauge", "histogram")
 MCP_MODES = ("list", "get")
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _METRIC_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# 插件数据的键：文件名就是键，一个包最多声明这么多个
+DATA_KEY_RE = re.compile(r"^[a-z0-9-]{1,40}$")
+DATA_KEYS_MAX = 20
+DATA_STORAGE_MODES = ("independent", "versioned")
 
 
 def _declared(manifest: Manifest, key: str) -> list:
     value = manifest.contributes.get(key) or []
     return value if isinstance(value, list) else []
+
+
+def data_keys(manifest: Manifest) -> list[str]:
+    """清单 `contributes.data` 声明的插件数据键。"""
+    return [str(item.get("key") or "") for item in manifest.declared("data")]
+
+
+def data_storage(manifest: Manifest, key: str) -> str:
+    """包清单的存放默认值；项目覆盖由数据服务解析，普通保存请求不能切换。"""
+    return next((item.get("storage", "independent") for item in manifest.declared("data")
+                 if item.get("key") == key), "independent")
+
+
+def _data_problems(manifest: Manifest) -> list[str]:
+    out: list[str] = []
+    keys = data_keys(manifest)
+    if len(keys) > DATA_KEYS_MAX:
+        out.append(f"插件数据最多声明 {DATA_KEYS_MAX} 个键")
+    for item, key in zip(manifest.declared("data"), keys):
+        if not DATA_KEY_RE.match(key):
+            out.append(f"插件数据的键 {key or '（空）'} 只能是 1～40 位小写字母、数字或连字符")
+        if item.get("storage", "independent") not in DATA_STORAGE_MODES:
+            out.append(f"插件数据 {key or '（空）'} 的 storage 只能是 independent 或 versioned")
+        extra = sorted(str(name) for name in set(item) - {"key", "storage"})
+        if extra:
+            out.append(f"插件数据 {key or '（空）'} 只能写 key、storage，不认识：{'、'.join(extra)}")
+    duplicated = sorted({key for key in keys if keys.count(key) > 1})
+    if duplicated:
+        out.append(f"插件数据的键重复：{'、'.join(duplicated)}")
+    return out
 
 
 def own_type(manifest: Manifest, art_type) -> bool:
@@ -75,6 +110,7 @@ def _taken_names(repository, own: str) -> tuple[set[str], set[str]]:
 def problems(manifest: Manifest, repository=None) -> list[str]:
     """这几类扩展项的声明格式（包仓库静态检查 `extensions` 项）；给了包仓库时再查工具名、指标名和别的包撞没撞。"""
     out: list[str] = []
+    out += _data_problems(manifest)
     taken_tools, taken_metrics = _taken_names(repository, manifest.name)
     from ..onto_mcp.definitions import TOOLS
     commands = {f"/{name}" for name in manifest.items("commands")}
@@ -83,7 +119,7 @@ def problems(manifest: Manifest, repository=None) -> list[str]:
         if kind not in ENTRY_KINDS:
             out.append(f"界面入口 {item.get('id')} 的 kind 只能是 {' / '.join(ENTRY_KINDS)}")
         command = str(item.get("command") or "").split(" ")[0]
-        if kind != "source_wizard" and command not in commands:
+        if command not in commands:
             out.append(f"界面入口 {item.get('id')} 的命令 {command or '（空）'} 不是本包的命令")
     for gate in manifest.declared("gates"):
         where = f"门禁 {gate.get('id') or '（空）'}"
@@ -161,7 +197,7 @@ def _number(value) -> float:
         return 0.0
 
 
-_EXTENSION_KEYS = ("entries", "gates", "view_choices", "config", "metrics", "alerts", "mcp_tools")
+_EXTENSION_KEYS = ("entries", "gates", "view_choices", "config", "metrics", "alerts", "mcp_tools", "data")
 
 
 def declares_any(manifest: Manifest) -> bool:
@@ -185,13 +221,13 @@ def _entry_where(view, kind: str, declared) -> str | None:
 
 
 def entries(view) -> list[dict]:
-    """包的界面入口：快捷项、附加操作；命令要是本包的。数据源连接向导随证据源留空（ADR-0056），不出现。"""
+    """包的界面入口：快捷项、附加操作；命令要是本包的。"""
     commands = {f"/{name}" for name in view.manifest.items("commands")}
     out = []
     for index, entry in enumerate(view.manifest.declared("entries")):
         kind = entry.get("kind") if entry.get("kind") in ENTRY_KINDS else "quick_action"
         command = str(entry.get("command") or "")
-        if kind == "source_wizard" or command.split(" ")[0] not in commands:
+        if command.split(" ")[0] not in commands:
             continue
         where = _entry_where(view, kind, entry.get("where"))
         if where is None:
@@ -203,11 +239,8 @@ def entries(view) -> list[dict]:
 
 
 def view_choices(view) -> list[dict]:
-    from ...evidence import available_providers
-
-    evidence = bool(available_providers())
     return [{"id": choice, "pack": view.name} for choice in _declared(view.manifest, "view_choices")
-            if choice in KERNEL_VIEWS and (evidence or not KERNEL_VIEWS[choice])]
+            if choice in KERNEL_VIEWS]
 
 
 def gate_view(view, gate: dict) -> dict:

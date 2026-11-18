@@ -55,7 +55,7 @@ test('卡片双击：产物卡打开产物，带 open.page 的去页面，旧卡
   assert.deepEqual(cardOpen(noteCard), { kind: 'artifact', ref: noteCard.open.ref });
   assert.deepEqual(cardOpen({ card_type: 'x', open: { kind: 'page', target: 'scenarios' } }), { kind: 'page', page: 'scenarios' });
   assert.deepEqual(cardOpen({ card_type: 'blueprint' }), { kind: 'page', page: 'wb-blueprint' });
-  assert.equal(cardOpen({ card_type: 'knowledge_saved' }), null);
+  assert.equal(cardOpen({ card_type: 'build_choice' }), null);
 });
 
 test('卡片只读：写入范围锁里有这份产物', () => {
@@ -118,8 +118,8 @@ test('官方编辑器的键与界面接口版本范围', () => {
   assert.equal(packOfType('sticky-notes.note'), 'sticky-notes');
   assert.equal(uiApiSatisfies(''), true);
   assert.equal(uiApiSatisfies('>=1.0 <2.0'), true);
-  assert.equal(uiApiSatisfies('>=1.1'), false);
-  assert.equal(uiApiSatisfies('1.0'), true);
+  assert.equal(uiApiSatisfies('>=1.1'), true);
+  assert.equal(uiApiSatisfies('1.0'), false);
   assert.equal(uiApiSatisfies('>=abc'), false);
 });
 
@@ -168,7 +168,14 @@ test('窄接口消息：不是窄接口的消息忽略；版本、id、方法、
   assert.deepEqual(code({ ...req('artifact.read', {}), id: '' }), ['invalid_message', null]);
   assert.deepEqual(code({ ...req('artifact.read', {}), id: 'x'.repeat(65) }), ['invalid_message', null]);
   assert.deepEqual(code(req('artifact.read', ['n1'])), ['invalid_argument', 'r1']);
-  assert.deepEqual(METHODS, ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get']);
+  assert.deepEqual(METHODS, ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get', 'entries.list', 'entries.get', 'data.get', 'data.save', 'data.apply', 'data.discard', 'commands.list', 'commands.run', 'files.download']);
+});
+
+test('新能力仅在包页面上下文转发给宿主，旧编辑器不能调用', async () => {
+  const call = parseRequest({ onto_ui: '1.1', id: '1', method: 'data.get', params: { key: 'state' } });
+  await assert.rejects(() => handle(call, {}, {}), (error) => error.code === 'method_unknown');
+  const result = await handle(call, { page: 'pack-demo--board' }, { pageCall: async (method, params) => ({ method, params }) });
+  assert.deepEqual(result, { method: 'data.get', params: { key: 'state' } });
 });
 
 test('窄接口读写：缺省是打开的那份；只能读写本包登记的产物，别的包、本体条目一律拒绝', async () => {
@@ -219,17 +226,11 @@ test('窄接口：上下文与主题变量；回应与推送的信封', async ()
   assert.deepEqual(event('artifact.changed', { key: 'n1' }), { onto_ui: UI_API, event: 'artifact.changed', data: { key: 'n1' } });
 });
 
-// ---------- 证据源只留接口：入口不出现 ----------
+// ---------- 可选分类：没有包时不出 ----------
 
-test('证据源入口：待处理的「证据冲突」没有事项时不出，插件中心的提供方分类没有包时不出', async () => {
-  const { visibleFilters, FILTERS } = await import('../src/pages/inbox/inboxModel.js');
+test('插件中心的多源连接器、导出器分类没有包时不出', async () => {
   const { OPTIONAL_CATEGORIES } = await import('../src/pages/plugins/catalogModel.js');
-  const keys = (list) => list.map(([k]) => k);
-  assert.equal(keys(visibleFilters({ by_filter: {} }, 'all')).includes('evidence_conflict'), false);
-  assert.equal(keys(visibleFilters({ by_filter: { evidence_conflict: 2 } }, 'all')).includes('evidence_conflict'), true);
-  assert.equal(keys(visibleFilters(null, 'evidence_conflict')).includes('evidence_conflict'), true);
-  assert.equal(visibleFilters({ by_filter: { evidence_conflict: 1 } }, 'all').length, FILTERS.length);
-  assert.ok(OPTIONAL_CATEGORIES.includes('provider'));
+  assert.deepEqual(OPTIONAL_CATEGORIES, ['exporter', 'provider']);
 });
 
 test('审查第 7 条：卡片只读只看实时的写入范围，不看卡片里存的 locked', () => {
@@ -302,7 +303,7 @@ test('审查第 2 条：桥接走一次性 MessageChannel；iframe 第二次 loa
   host.onLoad();
   const reply = nextReply(port);
   port.postMessage({ onto_ui: '1.0', id: 'r1', method: 'theme.get', params: {} });
-  assert.deepEqual(await reply, { onto_ui: '1.0', id: 'r1', ok: true, result: { ok: 'theme.get' } });
+  assert.deepEqual(await reply, { onto_ui: UI_API, id: 'r1', ok: true, result: { ok: 'theme.get' } });
   // 再握手一次（比如导航后的新页面抢先发）不给第二个通道
   host.onWindowMessage({ source: target, data: { onto_ui: '1.0', connect: true } });
   assert.equal(posted.length, 1);
