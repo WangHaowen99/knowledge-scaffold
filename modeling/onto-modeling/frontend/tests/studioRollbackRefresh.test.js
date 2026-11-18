@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-const read = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const read = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8');
 const studioPages = ['pages/studio/StudioPage.jsx', 'pages/studio/StudioTablePage.jsx', 'pages/studio/StudioErView.jsx'];
 
 test('回退生成新版本后，打开着的 Studio 各页重新读取', () => {

@@ -140,3 +140,4 @@ def test_version_summary_hides_internal_markers():
     assert _summary("plugin: 转换资料 resource/others/合成手册.pdf") == "转换资料「合成手册」"
     assert _summary("import: 新建项目资料 by tester") == "新建项目资料"
     assert _summary("自主构建运行 #1 报告") == "自主构建运行 #1 报告"
+

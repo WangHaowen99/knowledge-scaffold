@@ -190,3 +190,4 @@ export function releaseRows(hubRows, records) {
 export const localReleaseRows = (records) => (records || []).map((r) => ({
   release_id: r.hub?.release_id || '', version: r.version, created_at: r.at, local: r,
 }));
+
