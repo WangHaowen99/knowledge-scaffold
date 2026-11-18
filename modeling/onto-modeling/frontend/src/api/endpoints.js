@@ -203,8 +203,6 @@ export function createApi(client) {
     packCompatibility: (name, version, query) => client.get(`/packs/${enc(name)}/versions/${enc(version)}/compatibility`, { query }), // PL-03
     requestPackInstall: (name, body) => client.post(`/packs/${enc(name)}/install-requests`, body || {}), // PL-04
     projectPacks: (id) => client.get(`${P(id)}/packs`), // PL-05
-    packStorage: (id, pack) => client.get(`${P(id)}/packs/${enc(pack)}/data-storage`),
-    savePackStorage: (id, pack, key, body) => client.put(`${P(id)}/packs/${enc(pack)}/data-storage/${enc(key)}`, body),
     enablePack: (id, body) => client.post(`${P(id)}/packs`, body), // PL-06
     upgradePack: (id, name, body) => client.post(`${P(id)}/packs/${enc(name)}/upgrade`, body), // PL-07
     rollbackPack: (id, name, body) => client.post(`${P(id)}/packs/${enc(name)}/rollback`, body), // PL-08
@@ -250,8 +248,6 @@ export function createApi(client) {
     artifactSummary: (id, type, query) => client.get(`${P(id)}/artifacts/${enc(type)}/summary`, { query }), // AR-09
     artifactDrawio: (id, type, key, body) => client.post(`${P(id)}/artifacts/${enc(type)}/${enc(key)}/drawio`, body || {}), // AR-10
     openPackUi: (id, name, editor) => client.post(`${P(id)}/packs/${enc(name)}/ui-sessions`, { editor }), // PL-20：上传包编辑器的 iframe 地址
-    openPackPage: (id, name, page) => client.post(`${P(id)}/packs/${enc(name)}/ui-sessions`, { page }),
-    callPackPage: (id, name, body, raw = false) => client.request('POST', `${P(id)}/packs/${enc(name)}/ui-call`, { body, raw }),
 
     // 3.18 脚本与求解契约
     scripts: (id) => client.get(`${P(id)}/scripts`), // SC-01

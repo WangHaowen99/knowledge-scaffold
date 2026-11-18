@@ -744,10 +744,6 @@ def _escaping_links(call: Call) -> list[str]:
 
 
 def guard_toolset(call: Call) -> str | None:
-    if _hits(call, [call.root / ".ontology-state" / "packs"], (".ontology-state/packs/",)):
-        return "插件正式数据和数据快照只读；智能结果只能写入 packs-proposal，等待页面确认应用。"
-    if _hits(call, [call.root / ".ontology-state" / "pack-storage"], (".ontology-state/pack-storage/",)):
-        return "插件数据存放设置由项目所有者在平台页面配置，助手不能修改。"
     if call.git_release:
         return f"发布标签（release/*）只在发布页打，助手不能打、删、推：{'; '.join(dict.fromkeys(call.git_release))}。"
     escaping = _escaping_links(call)

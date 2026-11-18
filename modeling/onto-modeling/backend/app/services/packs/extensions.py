@@ -8,7 +8,6 @@
 | 配置项 | `config: [{key, label, type, default, min, max, choices}]` | 配置注册表（来源 pack，键 `<包名>.<key>`） |
 | 指标与告警规则 | `metrics: [{name, help, type}]`、`alerts: [{id, name, condition, window, level, runbook}]` | 可观测：指标说明进 /metrics，规则进 O-08 |
 | 只读 MCP 工具 | `mcp_tools: [{name, title, artifact, mode: list\\|get}]` | 本项目的 MCP 读工具集，按本包产物类型列表或取一项 |
-| 插件数据 | `data: [{key, storage?}]` | 按项目、按包存放；storage 为 independent（默认）或 versioned |
 
 只读包仓库里不可修改的版本目录，不跑包的代码。节点钩子写在包的 flow.yaml（`hooks`），由流程组装检查。
 """
@@ -34,45 +33,11 @@ METRIC_TYPES = ("counter", "gauge", "histogram")
 MCP_MODES = ("list", "get")
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _METRIC_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-# 插件数据的键：文件名就是键，一个包最多声明这么多个
-DATA_KEY_RE = re.compile(r"^[a-z0-9-]{1,40}$")
-DATA_KEYS_MAX = 20
-DATA_STORAGE_MODES = ("independent", "versioned")
 
 
 def _declared(manifest: Manifest, key: str) -> list:
     value = manifest.contributes.get(key) or []
     return value if isinstance(value, list) else []
-
-
-def data_keys(manifest: Manifest) -> list[str]:
-    """清单 `contributes.data` 声明的插件数据键。"""
-    return [str(item.get("key") or "") for item in manifest.declared("data")]
-
-
-def data_storage(manifest: Manifest, key: str) -> str:
-    """包清单的存放默认值；项目覆盖由数据服务解析，普通保存请求不能切换。"""
-    return next((item.get("storage", "independent") for item in manifest.declared("data")
-                 if item.get("key") == key), "independent")
-
-
-def _data_problems(manifest: Manifest) -> list[str]:
-    out: list[str] = []
-    keys = data_keys(manifest)
-    if len(keys) > DATA_KEYS_MAX:
-        out.append(f"插件数据最多声明 {DATA_KEYS_MAX} 个键")
-    for item, key in zip(manifest.declared("data"), keys):
-        if not DATA_KEY_RE.match(key):
-            out.append(f"插件数据的键 {key or '（空）'} 只能是 1～40 位小写字母、数字或连字符")
-        if item.get("storage", "independent") not in DATA_STORAGE_MODES:
-            out.append(f"插件数据 {key or '（空）'} 的 storage 只能是 independent 或 versioned")
-        extra = sorted(str(name) for name in set(item) - {"key", "storage"})
-        if extra:
-            out.append(f"插件数据 {key or '（空）'} 只能写 key、storage，不认识：{'、'.join(extra)}")
-    duplicated = sorted({key for key in keys if keys.count(key) > 1})
-    if duplicated:
-        out.append(f"插件数据的键重复：{'、'.join(duplicated)}")
-    return out
 
 
 def own_type(manifest: Manifest, art_type) -> bool:
@@ -110,7 +75,6 @@ def _taken_names(repository, own: str) -> tuple[set[str], set[str]]:
 def problems(manifest: Manifest, repository=None) -> list[str]:
     """这几类扩展项的声明格式（包仓库静态检查 `extensions` 项）；给了包仓库时再查工具名、指标名和别的包撞没撞。"""
     out: list[str] = []
-    out += _data_problems(manifest)
     taken_tools, taken_metrics = _taken_names(repository, manifest.name)
     from ..onto_mcp.definitions import TOOLS
     commands = {f"/{name}" for name in manifest.items("commands")}
@@ -197,7 +161,7 @@ def _number(value) -> float:
         return 0.0
 
 
-_EXTENSION_KEYS = ("entries", "gates", "view_choices", "config", "metrics", "alerts", "mcp_tools", "data")
+_EXTENSION_KEYS = ("entries", "gates", "view_choices", "config", "metrics", "alerts", "mcp_tools")
 
 
 def declares_any(manifest: Manifest) -> bool:

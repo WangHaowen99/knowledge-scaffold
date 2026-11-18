@@ -133,7 +133,7 @@ function ProjectRail({ active }) {
     const n = nav.find((x) => x.id === id);
     return { id, title: n?.title || title, icon: n?.icon || icon };
   });
-  // 插件页面由后端注册表提供，含内置页面与包自带页面，超过 5 个进「更多」。
+  // 插件页面：只列声明的页面 ∩ 前端内置页面，按声明顺序，超过 5 个进「更多」（详设 5.9.7）
   const plugins = nav.filter((x) => x.kind === 'plugin').sort((a, b) => a.order - b.order);
   const shown = plugins.slice(0, MAX_PLUGIN_RAIL);
   const more = plugins.slice(MAX_PLUGIN_RAIL);

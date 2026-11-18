@@ -65,9 +65,6 @@ def _is_material(rel: str) -> bool:
 def file_label(rel: str) -> str | None:
     """不是条目、也不是插件产物的文件：认得的给业务名，认不出给 None。"""
     rel = str(rel or "").strip("/")
-    plugin_data = re.fullmatch(r"\.onto/data/([a-z0-9-]+)/([a-z0-9-]+)\.json", rel)
-    if plugin_data:
-        return f"插件数据「{plugin_data[1]}/{plugin_data[2]}」"
     if rel in FILE_TITLES:
         return FILE_TITLES[rel]
     if rel.startswith("research/") and rel.endswith(".md"):

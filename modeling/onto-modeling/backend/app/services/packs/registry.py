@@ -9,7 +9,7 @@
 - 页面上的按钮要等新的装配目录生效（下一条消息）才能用，在那之前 `pages[].pending=true`；
 - 停用过的包（锁文件里 enabled=false）的页面列在 `disabled_pages`，旧链接显示「插件已停用」。
 
-左栏 = 内核 4 项 + 已启用包声明的兼容页面（内置或包内静态入口），按声明顺序排，
+左栏 = 内核 4 项 + 已启用包声明的页面 ∩ 平台内置页面（且页面接口版本满足），按声明顺序排，
 插件页面超过 5 个的进「更多」。
 """
 
@@ -109,9 +109,7 @@ def disabled_packs(manager, root: Path) -> list[PackView]:
 
 
 def _page_ok(page: dict, manifest: Manifest) -> bool:
-    if not page.get("entry") and page.get("id") not in mf.BUILTIN_PAGES:
-        return False
-    if page.get("entry") and not mf.satisfies(mf.UI_API, str(page.get("ui_api") or "*")):
+    if page.get("id") not in mf.BUILTIN_PAGES:
         return False
     spec = str(page.get("page_api") or manifest.page_api or "")
     return not spec or mf.satisfies(mf.PAGE_API, spec)
@@ -134,10 +132,7 @@ def page_view(view: PackView, page: dict, *, pending: bool) -> dict:
             "command": str(action["command"]), "hint": str(action.get("hint") or ""),
         })
     return {
-        "id": mf.page_route(view.name, page), "pack": view.name,
-        **({"ui": {"id": page["id"], "pack": view.name, "version": view.version,
-                    "title": (page.get("nav") or {}).get("title") or page["id"], "entry": page["entry"]}}
-           if page.get("entry") else {}),
+        "id": page["id"], "pack": view.name,
         "page_api": str(page.get("page_api") or view.manifest.page_api or ""),
         "data": {key: [str(item) for item in data.get(key) or []] for key in ("artifacts", "reports", "nodes")},
         "actions": actions,
@@ -153,7 +148,7 @@ def nav_item(view: PackView, page: dict, index: int) -> dict:
         icon = PAGE_DEFAULTS.get(page["id"], (page["id"], "layers"))[1]
     order = nav.get("order")
     return {
-        "id": mf.page_route(view.name, page), "title": str(nav.get("title") or title), "icon": icon, "kind": "plugin",
+        "id": page["id"], "title": str(nav.get("title") or title), "icon": icon, "kind": "plugin",
         "pack": view.name, "pack_label": view.manifest.label,
         "order": PLUGIN_ORDER_BASE + (int(order) if isinstance(order, int) else 100 + index),
         "overflow": False, **({"badge_source": page["badge"]} if page.get("badge") else {}),
@@ -194,10 +189,9 @@ def extensions(manager, project_id: str) -> dict:
     for view in desired:
         pending = (view.name, view.version) not in active
         for index, page in enumerate(view.manifest.pages()):
-            route = mf.page_route(view.name, page)
-            if not _page_ok(page, view.manifest) or route in seen_pages:
+            if not _page_ok(page, view.manifest) or page["id"] in seen_pages:
                 continue
-            seen_pages.add(route)
+            seen_pages.add(page["id"])
             item = nav_item(view, page, index)
             if item.pop("badge_source", None):
                 if badges is None:
@@ -224,10 +218,9 @@ def extensions(manager, project_id: str) -> dict:
     disabled = []
     for view in disabled_packs(manager, root):
         for page in view.manifest.pages():
-            route = mf.page_route(view.name, page)
-            if _page_ok(page, view.manifest) and route not in seen_pages:
+            if page.get("id") in mf.BUILTIN_PAGES and page["id"] not in seen_pages:
                 title = (page.get("nav") or {}).get("title") or PAGE_DEFAULTS.get(page["id"], (page["id"],))[0]
-                disabled.append({"id": route, "pack": view.name, "pack_label": view.manifest.label, "title": title})
+                disabled.append({"id": page["id"], "pack": view.name, "pack_label": view.manifest.label, "title": title})
     return {
         "active_hash": status.get("active_hash") or "",
         "pending_hash": status.get("pending_hash"),

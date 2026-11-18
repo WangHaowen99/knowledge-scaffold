@@ -118,8 +118,8 @@ test('官方编辑器的键与界面接口版本范围', () => {
   assert.equal(packOfType('sticky-notes.note'), 'sticky-notes');
   assert.equal(uiApiSatisfies(''), true);
   assert.equal(uiApiSatisfies('>=1.0 <2.0'), true);
-  assert.equal(uiApiSatisfies('>=1.1'), true);
-  assert.equal(uiApiSatisfies('1.0'), false);
+  assert.equal(uiApiSatisfies('>=1.1'), false);
+  assert.equal(uiApiSatisfies('1.0'), true);
   assert.equal(uiApiSatisfies('>=abc'), false);
 });
 
@@ -168,14 +168,7 @@ test('窄接口消息：不是窄接口的消息忽略；版本、id、方法、
   assert.deepEqual(code({ ...req('artifact.read', {}), id: '' }), ['invalid_message', null]);
   assert.deepEqual(code({ ...req('artifact.read', {}), id: 'x'.repeat(65) }), ['invalid_message', null]);
   assert.deepEqual(code(req('artifact.read', ['n1'])), ['invalid_argument', 'r1']);
-  assert.deepEqual(METHODS, ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get', 'entries.list', 'entries.get', 'data.get', 'data.save', 'data.apply', 'data.discard', 'commands.list', 'commands.run', 'files.download']);
-});
-
-test('新能力仅在包页面上下文转发给宿主，旧编辑器不能调用', async () => {
-  const call = parseRequest({ onto_ui: '1.1', id: '1', method: 'data.get', params: { key: 'state' } });
-  await assert.rejects(() => handle(call, {}, {}), (error) => error.code === 'method_unknown');
-  const result = await handle(call, { page: 'pack-demo--board' }, { pageCall: async (method, params) => ({ method, params }) });
-  assert.deepEqual(result, { method: 'data.get', params: { key: 'state' } });
+  assert.deepEqual(METHODS, ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get']);
 });
 
 test('窄接口读写：缺省是打开的那份；只能读写本包登记的产物，别的包、本体条目一律拒绝', async () => {
@@ -309,7 +302,7 @@ test('审查第 2 条：桥接走一次性 MessageChannel；iframe 第二次 loa
   host.onLoad();
   const reply = nextReply(port);
   port.postMessage({ onto_ui: '1.0', id: 'r1', method: 'theme.get', params: {} });
-  assert.deepEqual(await reply, { onto_ui: UI_API, id: 'r1', ok: true, result: { ok: 'theme.get' } });
+  assert.deepEqual(await reply, { onto_ui: '1.0', id: 'r1', ok: true, result: { ok: 'theme.get' } });
   // 再握手一次（比如导航后的新页面抢先发）不给第二个通道
   host.onWindowMessage({ source: target, data: { onto_ui: '1.0', connect: true } });
   assert.equal(posted.length, 1);

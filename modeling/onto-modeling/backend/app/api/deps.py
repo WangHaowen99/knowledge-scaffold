@@ -110,10 +110,10 @@ def page(items: list, cursor: str = "", limit: int = 0, binding: dict | None = N
     return {"items": items[offset:end], "next_cursor": next_cursor, "total": len(items)}
 
 
-async def json_body(request: Request, limit: int | None = 1024 * 1024) -> dict:
+async def json_body(request: Request, limit: int = 1024 * 1024) -> dict:
     """读 JSON 对象请求体（默认上限 1 MiB，契约 1.8）。"""
     raw = await request.body()
-    if limit is not None and len(raw) > limit:
+    if len(raw) > limit:
         raise ApiError("payload_too_large", "请求体超过上限", 413, {"limit_bytes": limit})
     if not raw:
         return {}

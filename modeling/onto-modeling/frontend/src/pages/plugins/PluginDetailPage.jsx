@@ -19,7 +19,6 @@ import {
 } from './detailModel.js';
 import { Changelog, ContentsGrid, FlowMap } from './detailParts.jsx';
 import { usePluginProject } from './parts.jsx';
-import PackStorageSettings from './PackStorageSettings.jsx';
 import '../../styles/plugins.css';
 
 function NoPack({ title, children }) {
@@ -195,9 +194,6 @@ export default function PluginDetailPage({ route }) {
             </div>
           </div>
         </div>
-
-        <PackStorageSettings projectId={projectId} pack={d.name}
-          enabled={['required', 'enabled', 'update', 'pending'].includes(d.project_status)} />
 
         {d.collector ? (
           // 采集类连接器：装在网关或旁路容器里，没有包内容、流程节点和版本记录

@@ -227,27 +227,6 @@ mcp_tools:
 
 `config`、`metrics`、`alerts` 是全局注册项，只有管理员发布成公开包后才生效。
 
-### 插件数据
-
-插件页需要保存数据时，在清单里逐键选择独立存储或版本化保存：
-
-```yaml
-# manifest.yaml 的 contributes 追加（插件数据）
-data:
-  - {key: groups, storage: independent}
-  - {key: catalog, storage: versioned}
-```
-
-- 键 1～40 位小写字母、数字或连字符，一个包最多 20 个；每项可写 `key`、`storage`。未声明 `storage` 时默认 `independent`。
-- `independent`：正式数据在 `.ontology-state/packs/<包名>/<键>.json`，不进 Git、不产生版本，不随项目备份、克隆、迁移及版本回退。适用于规则分组、标记和视图设置。
-- `versioned`：正式数据在 `.onto/data/<包名>/<键>.json`，页面保存或确认应用通过平台事务提交，只提交当前数据键，随项目版本回退、备份、克隆和迁移恢复。
-- 值的格式由包自己定，使用相同的插件数据接口；响应的 `storage` 表示当前配置。包停用后两种数据都保留，再启用后恢复访问。配置不会自动扩展知识包发布格式。
-- 包脚本可以读 `.ontology-state/packs/<包名>/<键>.json`（只读，`{revision, value, …}`），只能把结果写成待确认方案
-  `.ontology-state/packs-proposal/<包名>/<键>.json`：`{"base_revision": <读到的 revision>, "created_at": "…", "value": …, "summary": {…}}`，
-  用户在插件页点「应用」后才按清单配置生效；候选方案本身不纳入 Git，再写一次会覆盖上一份方案。
-- 两种模式都向助手副本的上述只读路径同步数据，脚本不必按正式存储位置分支。不要直接改正式数据或快照，写入由平台处理。
-- 包清单提供默认值。用户可在平台插件详情的“本项目的数据存放方式”中逐键设置，点击保存时平台迁移已有数据，不需要外部插件源码或重新导入。当前有运行任务或候选方案时先完成任务再切换。
-
 ## 10. 节点包：结构与清单
 
 节点包的 `contributes` 只能写 `commands`、`agents`、`scripts`、`templates`、`reference`、`nodes`、`flow`、`readme`、`docs`，不能带 `skills/`、`ui/`、`settings.json`，至少声明一个节点。
