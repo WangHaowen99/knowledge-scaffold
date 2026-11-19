@@ -31,11 +31,13 @@ def page_env(tmp_path, monkeypatch):
     stage = make_pack(tmp_path / 'package', 'sample-view', '1.0.0', files={
         'commands/sample-view-run.md': '执行合成页面命令 $ARGUMENTS\n',
         'ui/board/index.html': '<!doctype html><html lang="zh-CN"><title>合成页面</title><body>合成页面</body></html>',
-    }, contributes={'data': [{'key': 'state'}], 'pages': [{
+        'ui/note/index.html': '<!doctype html><html lang="zh-CN"><title>合成编辑器页面</title></html>',
+    }, contributes={'data': [{'key': 'state'}],
+        'editors': [{'id': 'note', 'title': '合成编辑器', 'ui_api': '>=1.1 <2.0'}], 'pages': [{
         'id': 'board', 'entry': 'ui/board/index.html', 'ui_api': '>=1.1 <2.0',
         'capabilities': ['entries.read', 'data', 'commands', 'download'], 'read_kinds': ['rule'],
         'nav': {'title': '合成页面', 'icon': 'layers'},
-    }]})
+    }, {'id': 'summary', 'ui': 'note', 'nav': {'title': '合成汇总'}}]})
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as bundle:
         for path in stage.rglob('*'):
@@ -68,6 +70,27 @@ def call(env, method, **params):
     client, _, pid, _, session = env
     return client.post(f'/api/v1/projects/{pid}/packs/sample-view/ui-call',
                        json={'session': session['session'], 'method': method, 'params': params})
+
+
+def test_page_declarations_coexist_without_sharing_data_session(page_env):
+    client, _, pid, _, session = page_env
+    extensions = client.get(f'/api/v1/projects/{pid}/extensions').json()
+    pages = {item['id']: item for item in extensions['pages']}
+    assert pages['pack-sample-view--board']['ui']['entry'] == 'ui/board/index.html'
+    assert pages['sample-view:summary']['ui'] == 'note'
+    assert pages['sample-view:summary']['page'] == 'summary'
+    opened = client.post(f'/api/v1/projects/{pid}/packs/sample-view/ui-sessions', json={'editor': 'note'})
+    assert opened.status_code == 201, opened.text
+    editor = opened.json()
+    assert editor['page'] is None and editor['session'] != session['session']
+    assert client.get(editor['url']).status_code == 200
+    denied = client.post(f'/api/v1/projects/{pid}/packs/sample-view/ui-call',
+                         json={'session': editor['session'], 'method': 'data.get', 'params': {'key': 'state'}})
+    assert denied.status_code == 403 and denied.json()['code'] == 'forbidden'
+    assert call(page_env, 'data.get', key='state').status_code == 200
+    assert client.post(f'/api/v1/projects/{pid}/packs/sample-view/disable', json={}).status_code == 200
+    disabled = client.get(f'/api/v1/projects/{pid}/extensions').json()['disabled_pages']
+    assert {'pack-sample-view--board', 'sample-view:summary'} <= {item['id'] for item in disabled}
 
 
 def test_import_static_page_data_and_zip(page_env):

@@ -182,7 +182,7 @@ Wait for it to return a JSON array `APPLY_RESULTS`，按 `issue_id` 索引。
 
 > 不在这里 normalize `status:"fixed"` → `applied:true`：HARD CONTRACT 已明确禁字段名漂移，悄悄兜底等于把违规当合规，下次会复发。schema 违规 → 当作 missing 补 false 即可。
 
-#### A4b: Show summary table
+#### A4b: Show summary table〔自主构建跳过〕
 
 ```
 已批量应用 {APPLIED_COUNT} 条结构性修复，{SKIPPED_COUNT} 条未应用（需人工判断）：
@@ -236,7 +236,9 @@ If no complex issues, skip to A5.5.
 
 Re-dispatch the rule-check-agent (same as A1, with the same TARGET_FILES if in incremental mode). Wait for it to return results.
 
-Filter the new results: remove any issue whose `file` + `message` combination was already present in **any previous rule-check run this session** (A1 results, plus any issues found by prior A5.5 loops). Only issues not previously seen count as regressions introduced by the fixes.
+Filter the new results: remove any issue whose `file` + `message` combination was already present in the A1 results. Only issues not previously seen count as regressions introduced by the fixes.
+
+回归检查只做这一轮：查出的新问题写进报告留待处理，这一轮不再修、不再复查。
 
 **If regressions found:**
 
@@ -249,11 +251,9 @@ Append them to `reports/{rule-filename}` under a new section:
 ```
 
 Tell the user:
-"修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告。"
+"修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告，留待处理。"
 
-Then handle these regression issues using the same A3→A4→A5 flow (auto-classify, auto-fix simple with summary, handle complex via terminal). After fixes, repeat A5.5.
-
-If user chooses "跳过" at any point during regression handling: the regression issues listed this round count as skipped (`⏭️` in A6); proceed to A6.
+不问用户、不进 A3→A5，直接进入 A6（这些行保持 `[ ]`，算待处理）。
 
 **If no regressions:** Tell user "回归检查通过，未发现新问题。" and proceed to A6.
 
@@ -302,11 +302,7 @@ git commit -m "fix: address rule check issues"
    - 紧接两行 `PART: {部分}`、`ISSUES_DIR: {ISSUES_DIR}`（写在知识区块前面：子任务卡片按派发提示前段取名）；
    - {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
    - If incremental mode: "TARGET_FILES: {space-separated stems from TARGET_FILES}" 与 "RELATED_FILES: {space-separated stems from RELATED_FILES}"
-   - If change-only mode (Step 0.5 第 6 条): additionally include
-     ```
-     CHANGE_DIFF: |
-     {CHANGE_DIFF 原文，每行前加 2 个空格缩进}
-     ```
+   - If change-only mode (Step 0.5 第 6 条): additionally include `CHANGE_DIFF_CMD: git diff {CHANGE_BASE} -- {TARGET_FILES 的路径，空格分隔}`（子任务自己运行它取 CHANGE_DIFF；不要把 diff 原文抄进派发提示）
    - 底部（在已有的收尾指令之后）追加：
 
      ```
@@ -437,7 +433,7 @@ Read `.claude/agents/semantic-fix-agent.md`. Dispatch it as a subagent with:
 ```
 {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
 
-SEMANTIC_ISSUES = {把 B1 合并出的 issue 列表（回归问题取 B5 合并出的列表）过滤为 B4_SELECTED 子集后的 JSON 数组，每条带上 B2 分配的 issue_id}
+SEMANTIC_ISSUES = {把 B1 合并出的 issue 列表过滤为 B4_SELECTED 子集后的 JSON 数组，每条带上 B2 分配的 issue_id}
 ONTOLOGY_ROOT = ontology/
 ```
 
@@ -451,7 +447,7 @@ Wait for it to return a JSON array of apply results。把返回结果按 `issue_
 
 > 不在这里 normalize `status:"fixed"` → `applied:true`：HARD CONTRACT 已明确禁字段名漂移，悄悄兜底等于把违规当合规，下次会复发。schema 违规 → 当作 missing 补 false 即可。
 
-#### B4b: Show summary table
+#### B4b: Show summary table〔自主构建跳过〕
 
 ```
 已批量应用 {APPLIED_COUNT} 条语义修复，{SKIPPED_COUNT} 条未应用（需人工判断）：
@@ -529,13 +525,14 @@ ISSUES_DIR: {本轮 ISSUES_DIR}
 TARGET_FILES: {B4_MODIFIED 的 stem，空格分隔}
 REGRESSION_ISSUES: |
 {本轮修复的问题，每条一行：issue_id、file、message 原文}
-CHANGE_DIFF: |
-{原样粘贴 `git diff -U3 -- {B4_MODIFIED 的路径}` 的输出（未暂存部分，即本轮修复的改动），每行前加 2 个空格缩进}
+CHANGE_DIFF_CMD: git diff -U3 -- {B4_MODIFIED 的路径，空格分隔}
 ```
 
-CHANGE_DIFF 必须是命令输出原文，不要改写、概括或补充说明；不传 RELATED_FILES，也不要在派发提示里另加检查范围。子任务回来后 `python3 .claude/scripts/semantic_issues.py merge --dir {本轮 ISSUES_DIR}`，输出的 JSON 数组就是回归结果。回归发现的新问题照常列给用户选择，不要直接修。
+`CHANGE_DIFF_CMD` 由子任务自己运行，拿到的是未暂存部分（B4 开始前已暂存，即本轮修复的改动）的原文；不要自己运行后把输出抄进派发提示。不传 RELATED_FILES，也不要在派发提示里另加检查范围。子任务回来后 `python3 .claude/scripts/semantic_issues.py merge --dir {本轮 ISSUES_DIR}`，输出的 JSON 数组就是回归结果。
 
-Filter the new results: remove any issue whose `file` + `message` combination was already present in **any previous semantic-check run this session** (B1 results, plus any issues found by prior B5 loops). Only issues not previously seen count as regressions introduced by the fixes.
+Filter the new results: remove any issue whose `file` + `message` combination was already present in the B1 results. Only issues not previously seen count as regressions introduced by the fixes.
+
+回归检查只做这一轮：查出的新问题写进报告留待处理，这一轮不再修、不再复查，也不问用户。
 
 **If regressions found:**
 
@@ -547,14 +544,7 @@ Append them to `reports/{semantic-filename}` under a new section:
 {next_id+1}. ⚠️ [{category}] {message}
 ```
 
-先 `python3 .claude/scripts/state_helper.py acquire validate confirm`，再 tell the user（用户回复后 `acquire validate start`）:
-"语义修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告。
-
-下面列出了新增问题编号。"，再用确认卡问「新增的 {N} 个问题要处理哪些？」，选项 **全部** / **跳过**（只处理几条让用户在对话里说编号）。
-
-- Show the regression issues in the terminal using the same numbered summary format as B3, and ensure the numbers match the appended report entries exactly.
-- If user selects issues: set `B4_SELECTED` to those regression issue IDs, go back to B4（重新进入 B4a 批量修复路径，未应用的会经 B4d 逐条处理），then repeat B5.
-- If user replies "跳过": add the regression issue IDs to `B4_SKIPPED`, proceed to B6.
+Tell the user "语义修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告，留待处理。"，用和 B3 相同的编号格式列出这些问题（编号与报告里追加的一致），然后进入 B6（这些编号行保持原样，算待处理）。
 
 **If no regressions:** Tell user "回归检查通过，未发现新问题。" and proceed to B6.
 
@@ -595,26 +585,26 @@ Tell user:
 
 **校验全部完成。**{两三句话：修了哪些、跳过和没处理的还剩几条要用户定}"
 
-不列下一步菜单（界面的建议条会给出）。用户之后在对话里说「测试数据」「追踪」「交互模拟」「整体视图」「扫描候选」「代码生成」「增量对象」「增量逻辑」「补充资料分析」「再校验」，按下面的分支做；「再校验」从本命令 Step 0 重新开始。
+不列下一步菜单（界面的建议条会给出）。用户之后在对话里说「生成示例数据」「场景模拟」「交互模拟」「整体视图」「扫描脚本候选」「生成脚本」「提取对象」「提取操作」「追加资料分析」「校验」（和界面按钮同名），按下面的分支做；「校验」从本命令 Step 0 重新开始。
 
 > 锁已在小结前释放；下面分支里的 release 再调一次无害。
 
-**If user replies 测试数据:** release validate，然后 read `.claude/commands/ontology-mock.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
+**If user replies 生成示例数据:** release validate，然后 read `.claude/commands/ontology-mock.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
 
-**If user replies 追踪:** ask "要追踪哪个逻辑（如「创建订单」）？或回复 **全部** 追踪所有逻辑：". Then release validate 并 read `.claude/commands/ontology-trace.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions with `ontology/operation/{用户说的逻辑}.md`（用户回复 **全部** 时传 `全部`）.
+**If user replies 场景模拟:** ask "要追踪哪个逻辑（如「创建订单」）？或回复 **全部** 追踪所有逻辑：". Then release validate 并 read `.claude/commands/ontology-trace.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions with `ontology/operation/{用户说的逻辑}.md`（用户回复 **全部** 时传 `全部`）.
 
 **If user replies 交互模拟:** ask "要交互模拟哪个逻辑（如「创建订单」）？或回复 **选择** 让我列出所有逻辑：". Then release validate 并 read `.claude/commands/ontology-trace.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow it with `交互 ontology/operation/{用户说的逻辑}.md`（如果用户回复 **选择**，传 `交互`）。
 
 **If user replies 整体视图:** release validate，然后 read `.claude/commands/ontology-overview.md` and follow its instructions.
 
-**If user replies 扫描候选:** release validate，然后 read `.claude/commands/ontology-codegen-scan.md`（代码生成与求解能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
+**If user replies 扫描脚本候选:** release validate，然后 read `.claude/commands/ontology-codegen-scan.md`（代码生成与求解能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
 
-**If user replies 代码生成:** release validate，然后 read `.claude/commands/ontology-codegen.md`（代码生成与求解能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
+**If user replies 生成脚本:** release validate，然后 read `.claude/commands/ontology-codegen.md`（代码生成与求解能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
 
-**If user replies 增量对象:** release validate，然后 Read `.claude/commands/ontology-extract-object.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/object/` contents before dispatching the agent. After the agent returns its summary, say "增量对象完成，要再校验可以说「再校验」。" — 用户说再校验时 restart from Step 1 of this command.
+**If user replies 提取对象:** release validate，然后 Read `.claude/commands/ontology-extract-object.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/object/` contents before dispatching the agent. After the agent returns its summary, say "对象已增量提取，要重新校验可以说「校验」。" — 用户说校验时 restart from Step 1 of this command.
 
-**If user replies 增量逻辑:** release validate，然后 Read `.claude/commands/ontology-extract-operation.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/operation/` contents before dispatching the agent. After the agent returns its summary, say "增量逻辑完成，要再校验可以说「再校验」。" — 用户说再校验时 restart from Step 1 of this command.
+**If user replies 提取操作:** release validate，然后 Read `.claude/commands/ontology-extract-operation.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/operation/` contents before dispatching the agent. After the agent returns its summary, say "操作已增量提取，要重新校验可以说「校验」。" — 用户说校验时 restart from Step 1 of this command.
 
-**If user replies 补充资料分析:** Ask: "请描述要补充的分析方向（例如：「XX子流程的逻辑细节」「YY对象的状态转换」「某个引用断裂的缺失实体」）：". Then release validate 并 read `.claude/commands/ontology-research.md` and follow it using **追加资料分析（append）mode** with the user's direction as FOCUS_DIRECTIONS; **skip research's Step 5 next-step prompt** (do not ask about running flowchart). After research completes, ask: "资料分析完成。要增量提取哪一类？回复 **对象**、**逻辑** 或 **否**。" — if object, follow `/ontology-extract-object` incremental; if operation, follow `/ontology-extract-operation` incremental; then say "增量提取完成，要再校验可以说「再校验」。" — 用户说再校验时 restart from Step 1.
+**If user replies 追加资料分析:** Ask: "请描述要补充的分析方向（例如：「XX子流程的逻辑细节」「YY对象的状态转换」「某个引用断裂的缺失实体」）：". Then release validate 并 read `.claude/commands/ontology-research.md` and follow it using **追加资料分析（append）mode** with the user's direction as FOCUS_DIRECTIONS; **skip research's Step 5 next-step prompt** (do not ask about running flowchart). After research completes, ask: "资料分析完成。要增量提取哪一类？回复 **对象**、**逻辑** 或 **否**。" — if object, follow `/ontology-extract-object` incremental; if operation, follow `/ontology-extract-operation` incremental; then say "增量提取完成，要重新校验可以说「校验」。" — 用户说校验时 restart from Step 1.
 
 **If user replies 完成:** `python3 .claude/scripts/state_helper.py release validate`，Stop.

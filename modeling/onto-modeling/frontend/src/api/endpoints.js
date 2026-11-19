@@ -82,8 +82,13 @@ export function createApi(client) {
     resourceText: (id, path) => client.get(`${P(id)}/resources/text`, { query: { path } }), // R-13
     resourcePositions: (id, path, query) => client.get(`${P(id)}/resources/positions`, { query: { path, ...query } }), // R-15
     resourceSchemaPreview: (id, path, force) => client.get(`${P(id)}/resources/schema-preview`, { query: { path, ...(force ? { force: true } : {}) } }), // R-16
-    reconvertResource: (id, path) => client.post(`${P(id)}/resources/convert`, { path }), // R-14
+    reconvertResource: (id, path) => client.post(`${P(id)}/resources/convert`, { path }), // R-14（数据源资料即重新采集）
     resourceSourcePreview: (id, path, anchor) => client.get(`${P(id)}/resources/source-preview`, { query: { path, anchor: anchor || undefined } }), // R-17
+    // 3.19a 数据源（ADR-0104）
+    sourceConnectors: () => client.get('/source-connectors'), // DS-01
+    addSource: (id, body) => client.post(`${P(id)}/sources`, body), // DS-02
+    updateSource: (id, body) => client.patch(`${P(id)}/sources`, body), // DS-03
+    testSource: (id, body) => client.post(`${P(id)}/sources/test`, body), // DS-04
     materialMap: (id) => client.get(`${P(id)}/materials/map`), // R-07
     materialCandidates: (id, query) => client.get(`${P(id)}/materials/candidates`, { query }), // R-08
     materialVerification: (id) => client.get(`${P(id)}/materials/verification`), // R-09
@@ -154,6 +159,9 @@ export function createApi(client) {
     // 3.12 流程
     flow: (id, conversation_id) => client.get(`${P(id)}/flow`, { query: { conversation_id } }), // FL-01
     suggestions: (id, conversation_id) => client.get(`${P(id)}/flow/suggestions`, { query: { conversation_id } }), // FL-02
+    // 可选节点跳过；条件节点是「这一轮不处理」，返回的 node 为 null
+    skipNode: (id, node, body) => client.post(`${P(id)}/flow/nodes/${enc(node)}/skip`, body || {}), // FL-03
+    restoreNode: (id, node) => client.post(`${P(id)}/flow/nodes/${enc(node)}/restore`, {}), // FL-04
     startNode: (id, node, body) => client.post(`${P(id)}/flow/nodes/${enc(node)}/start`, body), // FL-05
     blueprint: (id) => client.get(`${P(id)}/blueprint`), // BP-01
     saveBlueprint: (id, body) => client.put(`${P(id)}/blueprint`, body), // BP-02
@@ -217,6 +225,8 @@ export function createApi(client) {
     installMyPackUpload: (uploadId) => client.post(`/me/pack-uploads/${enc(uploadId)}/install`, {}), // PL-26
     converters: () => client.get('/converters'), // PL-20
     setConverterDefault: (body) => client.put('/admin/converters/defaults', body), // PL-21
+    trustPack: (name, version) => client.post(`/admin/packs/${enc(name)}/versions/${enc(version)}/trust`, {}), // PL-28
+    untrustPack: (name, version) => client.del(`/admin/packs/${enc(name)}/versions/${enc(version)}/trust`), // PL-29
 
     // 3.17 插件产物
     artifactTypes: (id) => client.get(`${P(id)}/artifact-types`), // AR-01
@@ -233,6 +243,14 @@ export function createApi(client) {
     openPackUi: (id, name, editor) => client.post(`${P(id)}/packs/${enc(name)}/ui-sessions`, { editor }), // PL-20：上传包编辑器的 iframe 地址
     openPackPage: (id, name, page) => client.post(`${P(id)}/packs/${enc(name)}/ui-sessions`, { page }),
     callPackPage: (id, name, body, raw = false) => client.request('POST', `${P(id)}/packs/${enc(name)}/ui-call`, { body, raw }),
+    // 插件目录（ADR-0105）：上传位与下载；下载走 services.download（PL-33）
+    packSlotUploads: (id, name, slot) => client.get(`${P(id)}/packs/${enc(name)}/uploads/${enc(slot)}`), // PL-31
+    putPackSlotUpload(id, name, slot, blob, filename) { // PL-30
+      const fd = new FormData();
+      fd.append('file', blob, filename);
+      return client.post(`${P(id)}/packs/${enc(name)}/uploads/${enc(slot)}`, fd);
+    },
+    deletePackSlotUpload: (id, name, slot, uploadId) => client.del(`${P(id)}/packs/${enc(name)}/uploads/${enc(slot)}/${enc(uploadId)}`), // PL-32
 
     // 3.18 脚本与求解契约
     scripts: (id) => client.get(`${P(id)}/scripts`), // SC-01
@@ -337,6 +355,7 @@ export function createApi(client) {
     saveAdminModelSettings: (engine, body) => client.put(`/admin/settings/model/${enc(engine)}`, body), // SY-02
     setDefaultEngine: (engine) => client.put('/admin/settings/default-engine', { engine }), // SY-03
     setPersonalKeyPolicy: (body) => client.put('/admin/settings/personal-key-policy', body), // SY-04
+    setThinking: (body) => client.put('/admin/settings/thinking', body), // SY-19
     contextPresets: () => client.get('/admin/settings/context-presets'), // SY-05
     saveCustomContextPresets: (body) => client.put('/admin/settings/context-presets/custom', body), // SY-06
     disableCustomContextPresets: () => client.post('/admin/settings/context-presets/custom/disable', {}), // SY-07

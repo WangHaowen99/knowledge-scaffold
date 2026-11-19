@@ -39,6 +39,7 @@ _QUERY_TOKEN_PATTERNS = (
     rf"^{_P}/transfer-package$",
     rf"^{_P}/releases/[^/]+/download$",
     rf"^{_P}/versions/[^/]+/files$",
+    rf"^{_P}/packs/[^/]+/files$",  # PL-33 插件目录下载（ADR-0105）
     r"^/api/v1/admin/packs/uploads/[^/]+/report$",
     r"^/api/v1/ops/diagnostics/[^/]+/download$",
     r"^/api/v1/ops/audit/export$",
@@ -59,6 +60,7 @@ def _routers():
         changesets,
         contracts,
         converters,
+        datasources,
         evaluations,
         events,
         files,
@@ -99,6 +101,7 @@ def _routers():
         project_settings.router,
         files.router,
         resources.router,
+        datasources.router,
         materials.router,
         studio.router,
         knowledge.router,

@@ -82,6 +82,8 @@ cd backend && ONTO_WEB_AUTH_URL=http://127.0.0.1:5056 ONTO_WEB_AUTH_ISSUER=http:
   本机单独起网关：`cd backend && pip install -r connector-requirements.txt && ONTO_CONNECTOR_CONVERTERS_DIR=../assets/packs
   ONTO_CONNECTOR_ISSUER_KEY_URL=http://127.0.0.1:8100/api/v1/connector/issuer-key python -m app.connector_gateway`，
   再给后端设 `ONTO_WEB_CONNECTOR_GATEWAY_URL=http://127.0.0.1:8120`。
+- 接入数据源（ADR-0104）也走这个网关：本机起网关时再设 `ONTO_CONNECTOR_PLUGINS_DIR`、`ONTO_CONNECTOR_SECRETS_DIR`
+  到可写的临时目录，装上 `PyMySQL`、`pg8000`。接口与格式见 `docs/plugin-architecture/design/data-sources.md`。
 
 模型接入通过环境变量注入（见 `.env.example`），不落盘、不进仓库。
 
@@ -180,6 +182,12 @@ resume 续接模型上下文，界面无感。运行中的会话连续 `ONTO_WEB
 后端，同时在线的内测引擎会话一起结束、下一条消息重拉；设 `false` 退回在后端进程内运行（ADR-0038）。
 一轮里超过 `ONTO_WEB_JIUWEN_STALL_SECONDS`（默认 900 秒，0 关闭）没有任何动静（流事件、模型调用、子任务进展；
 等确认卡不算）时按出错结束这一轮，执行记为中断，建议条主推「从打断处继续」。
+同一条消息里的多个工具调用并行执行（语义检查的几个部分同时跑）。agent 文件第一行写了
+`<!-- onto: thinking=off -->` 的子任务（规则检查、覆盖检查）派发时关闭思考，请求里带上
+`ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`（默认 `{"enable_thinking": false}`；网关不认这个字段时改成它认的写法，留空 = 不关）。
+模型默认不思考（系统设置 → 模型接入 →「思考」，两个引擎都管）：关时稳定引擎 `MAX_THINKING_TOKENS=0`，内测引擎每次请求带
+`ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`；打开后内测引擎每次请求带 `ONTO_WEB_JIUWEN_EXTRA_BODY`（默认 `{"thinking_budget": 16000}`，
+给思考封顶，免得一次调用思考到输出上限；网关不认时改成它认的写法，留空 = 不附带）。
 
 agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githooks/`，各项目 `core.hooksPath` 指向它）：
 提交那一刻检查真实暂存区（`git add -A && git commit` 写在一行也查得到），提交说明带 `Onto-Source: agent`、
@@ -385,10 +393,16 @@ agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githo
     如实回 423）、`chat.command`（只能发本包清单里的命令，参数是短的单行值，5 秒一条）、`theme.get`。编辑器把自己导航到别的
     页面，平台就关掉它。编辑器的只读状态随写入范围变（`context.get` 给初值，之后推 `readonly.changed`）。包名不能叫
     `ontology` 这类保留名，命令不能和已入库的包重名。合成样例在 `backend/tests/fixtures/packs/sticky-notes/`。
+  - 上传包自己的页面（ADR-0105，界面接口 1.1）：清单 `pages: [{id, nav: {title, icon, order}, ui: <编辑器 id>}]`，左栏出现
+    `<包名>:<页面 id>`，整页就是这个编辑器的 iframe（`context.get` 里 `page` 有值、`artifact` 为空）。页面另能用
+    `artifact.list`（本包产物）、`upload.list / put / delete`（清单 `uploads: [{id, title, kind: knowledge-package, max}]` 声明的
+    上传位，文件落在 `ext/<包>/uploads/<上传位>/`，助手只读）、`file.download`（`ext/<包>/` 下已提交的文件，目录打 zip）、
+    `studio.open`（跳到 Studio 的条目）、`command.tasks`（本页发出、还在跑的命令），推送多 `upload.changed`、`command.progress`。
+    样例：`plugins/common-ontology/`（公共本体插件）。
   - `ui/` 不进装配目录。
   - 上传包可在 `contributes.pages` 声明独立页面：`{id, entry: "ui/<id>/index.html", ui_api: ">=1.1 <2.0", capabilities, read_kinds}`。
     安装并在项目启用后，平台动态生成导航并加载包内页面。平台只提供通用宿主，不预置外部插件的页面、源码或注册项。
-    页面通过受控接口读取授权条目、管理本包数据、运行本包命令和批量下载。插件数据在详情页选择独立保存或纳入项目版本，见 [ADR-0102](docs/decisions/0102-plugin-data-storage-modes.md)。
+    页面通过受控接口读取授权条目、管理本包数据、运行本包命令和批量下载。插件数据在详情页选择独立保存或纳入项目版本，见 [ADR-0106](docs/decisions/0106-plugin-data-storage-modes.md)。
   - 助手这一轮改到的产物，在「这一轮改了什么」之后各出一张卡，卡片内容按这一轮的树读（ADR-0046、0072）。
 - **节点包**（ADR-0065、0066）：清单 `kind: node`，插件目录里归进能力包；只带节点声明（`flow.yaml` 或 `nodes/*.yaml`）和节点要用的
   命令、子代理、脚本、模板，上传时多一项 `node_pack` 检查。节点挂法只能是串入 `step`、旁支 `branch`、关卡 `gate`、按需
@@ -470,6 +484,12 @@ n 从 1 开始（建项目的基线提交是 v0.1），界面显示 `v0.{n}`；�
 发布不读，不算在内）。发布前四个建模阶段都要有内容：资料分析（`research/`，验收未通过且还没提取对象时不算）、
 对象提取（`ontology/object/`）、操作提取（`ontology/operation/` 或旧的 `ontology/logic/`）、质量检查（`reports/`），
 缺了返回 `409 modeling_stages_incomplete`，网页与 MCP 都不能绕过。求解验证不再是门禁，见「知识包 Hub 与独立评测」。
+网页发布时只有数据绑定没过，主「发布」按钮直接降级发布（对不上的对象不绑表，发布记录注明降级），不再另行确认。
+
+**发布就绪（ADR-0103）**：会挡发布、降级也绕不过的问题在校验这一步修掉。校验之后平台用发布检查同一份代码
+（`services/publish/readiness.py`，与 PB-01 共用 `content_checks`）再查一遍：自主构建在合入前的修复循环里交给助手，
+陪伴模式在校验命令做完后以「发布检查」的名义发修复消息（最多 2 轮，你发了别的消息就不再代发）。修不掉的写进
+`reports/publish-check.md`（平台维护，每条一个 `[ ]`），校验因此不算完成；之后的校验查干净了，平台删掉这份清单。
 
 包提交到知识包 Hub 留存，版本号由 Hub 分配，见「知识包 Hub 与独立评测」。Hub 提交成功后，本地再留一份上传的包
 （数据目录 `releases/`，按版本下载先读它，缺了用登录令牌从 Hub 取回），并打注释标签 `release/<Hub 版本>`，标签说明里记
@@ -540,7 +560,8 @@ Hub 的包与版本标识，版本页按它标出发布。旧项目已有同号�
   （规则副本在 `backend/app/services/consumer_package_rules/`，来源与同步步骤见其中的 `PROVENANCE.md`）。
   consumer 会拒绝的包列在发布检查的「知识包结构」一栏，不能降级发布。consumer 调整了数量上限时，在本服务
   设同名变量：`ONTOLOGY_OBJECT_MAX_COUNT`（默认 200）、`ONTOLOGY_OPERATION_MAX_COUNT`（100）、
-  `ENTITY_ATTRIBUTE_MAX_COUNT`（100）、`ONTOLOGY_OPERATION_MAX_CHARS`（15000）。
+  `ENTITY_ATTRIBUTE_MAX_COUNT`（100）、`ONTOLOGY_OPERATION_MAX_CHARS`（15000）。consumer 把 `objects/index.md` 目录也当一个
+  实体数属性，对象数实际不能超过 `ENTITY_ATTRIBUTE_MAX_COUNT`。
 - **求解验证**：迁到评测服务，发布只受求解契约静态检查与结构自检约束。当前求解契约修订没有通过的求解验证时，
   发布要确认「求解能力尚未经端到端验证」（MCP 发布带 `solver_unverified_acknowledged: true`），否则返回 409。
   发布后在评测页面以「求解验证」类型对该版本执行。

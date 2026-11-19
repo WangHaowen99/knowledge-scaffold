@@ -20,8 +20,7 @@ import yaml
 
 from app import config
 from app.kernel.artifacts import registry as artifact_registry
-from app.services.flow import view
-from app.services.flow.assemble import SECTIONS
+from app.services.flow import need, view
 from app.services.flow.state import KIND_DIRS
 from app.services.onto_mcp.definitions import TOOLS
 from app.services.packs import checks, dev_skill
@@ -123,10 +122,11 @@ def test_each_category_downloads_a_complete_skill(real_flow_env, category):
     assert "core" in snapshot["packs"] and snapshot["core"]["names"]["commands"]
 
 
-def test_provider_skill_says_the_converter_does_not_run_after_import(real_flow_env):
+def test_provider_skill_says_admin_must_trust_the_connector(real_flow_env):
+    """多源连接器上传后要管理员信任才运行（ADR-0104），连接器包的 skill 要原样交代。"""
     client, _manager, tmp_path = real_flow_env
-    assert "不会运行" in (skill_dir(client, tmp_path, "provider") / "SKILL.md").read_text(encoding="utf-8")
-    assert "不会运行" not in (skill_dir(client, tmp_path, "capability") / "SKILL.md").read_text(encoding="utf-8")
+    assert "「信任」才运行" in (skill_dir(client, tmp_path, "provider") / "SKILL.md").read_text(encoding="utf-8")
+    assert "「信任」才运行" not in (skill_dir(client, tmp_path, "capability") / "SKILL.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("category", ["exporter", "node", "nope", "core"])
@@ -177,7 +177,7 @@ def test_protocol_comes_from_backend_constants(real_flow_env):
     client, _manager, tmp_path = real_flow_env
     text = (skill_dir(client, tmp_path, "capability") / "references" / "protocol.md").read_text(encoding="utf-8")
     for values in (mf.KINDS, mf.CATEGORIES, mf.LIST_FIELDS, mf.NAV_ICONS, mf.BUILTIN_PAGES, mf.PROTECTED_DIRS,
-                   checks.NODE_PLACEMENTS, checks.RESERVED_PACK_NAMES, SECTIONS,
+                   (need.REQUIRED, need.OPTIONAL), need.LEGACY_DROPPED, checks.RESERVED_PACK_NAMES,
                    artifact_registry.FORMATS, artifact_registry.FIELD_TYPES, ("object", "released")):
         for value in values:
             assert f"`{value}`" in text, value
@@ -215,7 +215,7 @@ def test_static_assets_only_use_reserved_addresses():
 def test_examples_are_tenant_packs_at_first_version_without_checksums():
     root = Path(config.ASSETS_DIR) / dev_skill.ASSET_DIR / "examples"
     manifests = list(root.glob("*/*/manifest.yaml"))
-    assert len(manifests) == 5
+    assert len(manifests) == 6  # 含数据源连接器样例 sample-source（ADR-0104）
     for path in manifests:
         parsed = mf.parse(yaml.safe_load(path.read_text(encoding="utf-8")))
         assert parsed.publisher["kind"] == "tenant" and parsed.version == "0.1.0", path
@@ -275,12 +275,13 @@ CASES = {
     "提示词超预算": (lambda b: _plain(b, files={"commands/my-pack-run.md": "字" * (checks.PROMPT_HARD_BYTES // 3 + 1)}), {"prompt_budget"}),
     "写入范围碰受保护目录": (lambda b: make_node_pack(b, flow=_flow(produces=[{"path": ".onto/flow.lock"}]), tenant=True), {"write_scope"}),
     "写入范围碰资料目录": (lambda b: make_node_pack(b, flow=_flow(writes=["resource/x/*"]), tenant=True), {"write_scope"}),
-    "节点入口命令不存在": (lambda b: make_node_pack(b, flow=_flow(entry={"command": "/naming-gone"}), tenant=True), {"node_entry", "node_pack"}),
+    "节点主命令不存在": (lambda b: make_node_pack(b, flow=_flow(actions=[{"label": "运行", "command": "/naming-gone"}]), tenant=True), {"node_entry", "node_pack"}),
     "节点包合格": (lambda b: make_node_pack(b, tenant=True), set()),
     "节点新增产物类别": (lambda b: make_node_pack(b, flow=_flow(stale_on=["mine"]), tenant=True), {"node_pack"}),
     "节点探针没声明": (lambda b: make_node_pack(b, flow=_flow(done=["nope"]), tenant=True), {"node_pack"}),
     "节点用基础能力的探针": (lambda b: make_node_pack(b, flow=_flow(done=["object"]), tenant=True), set()),
-    "节点挂法不对": (lambda b: make_node_pack(b, flow=_flow(placement="main"), tenant=True), {"node_pack"}),
+    "节点挂法不对": (lambda b: make_node_pack(b, flow=_flow(placement="main"), tenant=True), {"node_need"}),
+    "节点 need 写错": (lambda b: make_node_pack(b, flow=_flow(need="sometimes"), tenant=True), {"node_need"}),
     "节点要的基础能力版本没有": (lambda b: make_node_pack(b, flow={**_flow(), "requires_flow": "core>=99"}, tenant=True), {"node_pack"}),
 }
 

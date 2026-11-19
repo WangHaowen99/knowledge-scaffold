@@ -9,3 +9,4 @@
 .pk-task progress { width: 100%; margin-top: 10px; accent-color: var(--blue); }
 .pk-task-permission { margin-top: 12px; }
 .pk-task .spin { width: 16px; height: 16px; flex: none; }
+.pk-frame.pk-page{background:transparent}
