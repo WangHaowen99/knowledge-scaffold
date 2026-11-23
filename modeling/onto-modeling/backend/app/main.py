@@ -1,3 +1,4 @@
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,8 +14,6 @@ from .static_assets import PrecompressedStaticFiles
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    import asyncio
-
     from .governance import startup as governance_startup
     from .governance import startup_recovery
     from .services import backup
@@ -23,6 +22,8 @@ async def _lifespan(app: FastAPI):
 
     # 治理平面（方案 E5、E6、E10）：结构化日志、配置校验、会话池覆盖、密钥目录与告警，最先做
     await asyncio.to_thread(governance_startup.before_recovery)
+    # 独立部署的 Auth（ADR-0107）：配了 ONTO_WEB_AUTH_URL 就等它就绪，再恢复、接请求
+    await governance_startup.wait_for_dependencies()
     # 后台任务只活在进程内：重启后仍标 running 的记录改判中断（启动恢复的「中断的执行」一步统一跑）
     # 启动恢复（详设 8.3、方案 B8）：任何会话开始之前，按登记顺序跑完各模块的恢复步骤——清残留锁、
     # 补提交写入意图、存量迁移、核对装配目录、修对话历史、把没结束的执行改判中断——并留存报告（O-35）
@@ -53,6 +54,10 @@ async def _lifespan(app: FastAPI):
 
     # 知识包 Hub（ADR-0098）：定期恢复已提交但本地没记上的发布、清理过期的请求输入
     hub_task = asyncio.create_task(knowledge_hub.scheduler_loop(deps.workspaces))
+    from .services.flywheel import background as flywheel_background
+
+    # 知识包数据飞轮（ADR-0108）：用户不在时按其登记的后台授权推进飞轮，收尾已结束的助手修订
+    flywheel_task = asyncio.create_task(flywheel_background.scheduler_loop(deps.workspaces))
     from .services.onto_mcp import package_publish
 
     package_publish.recover(deps.workspaces)  # 停机时排队、在跑的 MCP 发布任务接着跑
@@ -67,7 +72,8 @@ async def _lifespan(app: FastAPI):
         backup_task.cancel()
         recovery_task.cancel()
         hub_task.cancel()
-        await asyncio.gather(backup_task, recovery_task, hub_task, return_exceptions=True)
+        flywheel_task.cancel()
+        await asyncio.gather(backup_task, recovery_task, hub_task, flywheel_task, return_exceptions=True)
         await autobuild_runner.shutdown()  # 运行停在检查点，下次启动接着跑
         await asyncio.to_thread(material_conversion.stop)
         await manager.shutdown()

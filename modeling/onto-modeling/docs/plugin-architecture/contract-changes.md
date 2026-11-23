@@ -2487,3 +2487,110 @@ develop 新增了知识包版本对比，发布侧按 Hub 的 `release_id` 引�
 7. **变更集**：`ext/*/uploads/` 是受保护路径（同资料区），助手副本里的改动不进变更集。
 8. **前端路由**：`#/p/<项目>/<包名>:<页面 id>` 打开插件页（`pages/plugin/PluginFramePage.jsx`）。
 9. **视图 `card: false`**：这类产物不在对话里出卡（AR-01 视图的 `card.hidden = true`）。`artifact.list` 收 `cursor`、`limit`（≤200）。
+
+## 2026-11-22 · Studio 修复与 3D 图谱（develop !611、!624）
+
+develop 在 !611（#407、#415、#416）和 !624 改了 Studio 的表格、关系图和图谱展示，这里移植到插件化结构，页面和接口路径不变。
+
+1. **元模型**：规则加两个可选章节「责任部门」「维护人」，C-05 随之返回；可选章节不升版本。规则模板和规则提取守则已带这两节。
+2. **ST-02**：对象之间的关系按发布导出的身份去重（源对象、关系名、目标对象、两端关联字段），同名不同字段的关系 `label` 注明字段；
+   声明的对象自关联返回 `source` 等于 `target` 的边，其他自引用不成边；导出不认的声明退回逐行扫描，同方向已有声明时不再返回。字段不变。
+3. **ST-03**：规则行多 `departments`、`maintainers`（字符串数组，没填为空数组），其他类型不带。develop 放在图接口的规则节点上，
+   这里放到条目表，因为表格页只请求 ST-03。
+4. **Studio 表格**（`pages/studio/StudioTablePage.jsx`、`StudioTableFilters.jsx`、`studioTable.js`）：类型选「规则」时多两列，表头可多选
+   （含「未填写」）；「最后更新时间」按日期范围筛选。表格在选中条目时不卸载，筛选和排序原样保留，不需要 develop 的返回视图状态。
+5. **3D 图谱**：`LegacyStudioGraphHost` 的 props 和页面调用不变；`components/studio/legacy/` 换成 develop 的 3D 运行时、主题和语义图标，
+   节点下方只显示类型图标。页面原来的静态图例去掉，改用图谱自带的图例（显示/隐藏、悬停预览）；「展示方式」面板加「再扩一跳」「收起扩展」。
+   旧图谱的颜色变量在 `.legacy-studio-host` 上映射到本项目的变量。没有新增依赖（`three` 已在依赖里）。
+
+## 2026-11-22 · 流程图结构修复（develop !613）
+
+没有接口、清单变更。图示包界面（`assets/packs/diagram/ui/flowchart/`）新增 `drawioRepair.js`、`DrawioRepairPanel.jsx`：
+
+1. 流程图弹窗打开时、drawio 保存后、收到 `workspace.changed` 时，多调一次 AR-10 取原文做结构检查（`drawioStructureError`，规则同内核
+   FLOW-ID、FLOW-EDGE-DANGLING）。能逐项修的（节点同号、连线端点悬空）在标准编辑器里出修复面板，修不了的只能进 drawio 高级编辑。
+2. 修好的原文走 AR-05 的 `content.drawio_xml` 保存，`base_revision` 用 AR-10 返回的 `revision`，期间有人改过会提示冲突。
+
+## 2026-11-22 · 脚本保存校验与克隆带建模目标（develop !616、!612）
+
+1. **F-03 写脚本**：写 `ontology/scripts/*.py` 前按项目锁定版本的契约库只编译检查，不执行源码。语法错误、头部参数与 argparse
+   不一致、能静态确定的输出字段与声明不一致，回 `422 check_rejected`，`details` 是 `{errors: Finding[], warnings: []}`，
+   Finding 的 `code` 是 `script_contract`，带 `path`，语法错误另带 `line`、`column`。develop 的码是 `script_validation_failed`，
+   这里用 F-03 已列的 `check_rejected`（2026-11-03 第 16 条「写入路径前不会出现」到此为止）。检查在事务里、版本号校验之后做，
+   拒绝时脚本、描述符、索引和历史都不动。
+2. **F-03 响应**加 `warnings: Finding[]`（TODO/FIXME 的文件与行列、输出未验证，最多 50 条）；非脚本文件恒为空数组。
+   `Finding` 加 `line?`、`column?`。
+3. **发布**：对外脚本的输出静态确认不了时，要有与本次源码（连同同目录依赖）一致的 `script_verify.py run` 通过记录，否则
+   `422 script_output_unverified`（`details.path`）；PB-01 的脚本一项同码 Finding 带 `path`。源码哈希按本次渲染的树算：
+   Hub 发布冻结（`hub_packages.freeze`）把验证记录一并复制进冻结树，之后工作区再改也不影响这次发布；按提交导出的只读树
+   不带记录，读工作区的。记录不算进发布输入摘要、不进知识包。项目锁定的旧契约库没有输出检查，不受影响。
+4. **界面**：编辑原文、版本对比保存时，被拒列出每条错误（修改留在编辑器里），有告警列出位置（最多 5 条，再多只给数量）。
+   develop 的 `lib/fileSaveFeedback.js` 移到 `api/fileSaveFeedback.js`，显示由 `components/SaveNote.jsx` 做。Studio 提交脚本走
+   助手复核（ST-08 `needs_review`），不直接写文件，不受影响。
+5. **P-08 克隆**：除 `goal`、`background`、建模模式、引擎外，`meta.goal_status`（develop 上确认过或待确认的建模目标）也带过去；
+   原项目没有这个字段时新项目也没有。插件化版本里目标的确认记在 `research/blueprint.json`，本来就随工作区复制。
+   项目卡片上只显示两行的目标，悬停看全文。
+
+## 2026-11-22 · 追问作答与扫描防重（develop !606、!623、!629）
+
+1. **扫描防重**（!629）：S-07、S-20 新增错误 `scan_running`（409）。同一条对话里已经有一次扫描可代码化的操作
+   （`/ontology-codegen-scan`，带不带说明都算）在跑、连接中、排队或代存着，再发一次就拦下；S-20 的任务记为 `cancelled`。
+   - 先于 `message_duplicate` 检查，连点两次扫描回的是 `scan_running`。
+   - 助手在跑别的任务时发来的扫描照旧由平台代存（`delivery="next"`）。develop 没有代存，这时回 409「当前任务正在运行」。
+   - 打断后暂停的代存扫描不会自己开始，不算占着；自主构建的步骤不受这条限制。
+2. **追问作答**（!606）：
+   - S-11 从严：选项重复、类型不对、单选题选了多项或选项加文字都回 `answer_invalid`，问题留着可以改了再交。
+   - S-10 对决策卡的请求 `allow` 回 `answer_invalid`（直接放行，助手拿不到答案）；`deny` 照旧取消整次提问。
+   - 出不了卡的提问不发 `question.asked`，平台把原因退给助手重新提问。develop 出一张异常卡，由用户点「让助手重新提问」。
+   - 「Other」「占位示例」这类选项不进 `options`，卡片自带「其他，我来说」。
+   - 提交回 410 或收到 EC-34 时，决策卡上填过的内容只读留着并说明没有提交；草稿只在页面内存里，刷新后不保留。
+3. **答过的决策卡**（!623）：按 EC-33 的 `answer` 还原勾选和文字，整张只读；策略代答和没有结构化 `answer` 的旧记录仍收成一行。
+4. **不搬**：develop 在旧接口 `POST .../permissions/{rid}` 上加的 `answer_details`、`permission_resolved.answers`。
+   本线逐题走 S-11，EC-33 的 `answer` 已带选项 id 和文字。`docs/question-answer-contract.md` 并入 `api-v1.md` 的
+   S-10、S-11、EC-33、EC-34、4.6，原文删除。
+
+## 2026-11-22 · 独立部署 Auth 与首登改密门禁（develop !638）
+
+develop !638 把 auth-server 从建模离线包里拆出去单独交付，并加了首登改密门禁。这里按 v1 结构吸收（ADR-0107）。
+
+1. **1.3 鉴权**：
+   - 验签通过后每个请求都向 auth-server 的 `/userinfo` 核对账号，不缓存；角色以 `/userinfo` 为准，令牌里的 `role` 只作提示。
+   - `/userinfo` 拒绝、`sub` 不一致、角色不合法时返回 `401 unauthenticated`。
+   - 查不到账号状态（连不上、超时、5xx）时返回 `503 service_unavailable`，`details.dependency = "auth_server"`。
+   - 本地模式不核对账号。
+2. **新增错误码 2.2 `password_change_required`（403）**：账号待改初始密码时只放行 `A-06`、`A-07` 和免鉴权接口。
+   - develop 放行的是整个 `/api/auth/*`；v1 里免鉴权的 `/api/v1/auth/*` 照旧放行，另放行 `A-06` 改密和 `A-07` 我的资料。
+   - 旧路径按改写后的 v1 路径判断。
+3. **`UserProfile` 加 `password_change_required: boolean`**：
+   - `A-07` 返回实时核对的值；
+   - `A-01`、`A-03`、`A-04` 的 `user` 取新令牌里的 `pwd_cr`；
+   - 本地模式恒为 `false`。
+4. **`A-06`**：门禁下可以调用，成功后这个账号的全部令牌作废（auth-server 递增令牌版本），要用新密码重新登录。
+5. **不加的兼容口**：develop 新增的 `/api/auth/me` 只给旧前端用，旧前端已删，v1 用 `A-07`，不在第 6 章登记。
+6. **配置**：新增 `ONTO_AUTH_STARTUP_WAIT_ENABLED`（默认 `true`），配了 `ONTO_WEB_AUTH_URL` 时启动先等 auth-server 就绪；
+   `ONTO_WEB_AUTH_ADMIN_TOKEN` 部署时不再自动生成，要和独立 Auth 的管理令牌相同。
+
+## 2026-11-22 · 知识包数据飞轮（develop !630，ADR-0108）
+
+develop 的数据飞轮后端移植到插件化结构。新增 API 契约 3.21b `FW-01`～`FW-14` 与错误码表 2.9a。子路径、查询参数、请求体和成功响应的字段
+与 develop 一致，前端照用；下面是与 develop 形状不同的地方。
+
+1. **路径**：`/api/projects/{id}/flywheel…` 改为 `/api/v1/projects/{id}/flywheel…`，不进旧路径兼容层。
+2. **错误体**：v1 的 `{code, message, details, trace_id}`，前端读 `message`（develop 是 `detail`）。请求校验失败由 422 改为
+   `400 invalid_argument`：`max_rounds`、`delegation_days` 不在可选值里时 `details.fields` 为 `"one_of"`；`limit` 超过 50、`filter` 不认识、
+   `run_id` 不合格、`scope` 不认识也是 400。本地模式（没有统一账号）下 `FW-01` 照旧返回 `{available: false, message}`，其他接口回
+   `401 login_required`（与 ES-02～ES-06 同码，前端不当成登录过期去刷新）。
+3. **权限**：只有项目所有者能用，非所有者（含全局管理员）`403 project_owner_only`；归档项目写接口 `409 project_archived`，读照常。
+   develop 的「成员凭项目角色可编辑」「只读成员只能看」不再有；委托只替未归档项目的所有者登记，项目转移、归档或删除后由后台一轮撤销
+   旧所有者的委托（打开页面只重试撤销）。`delegation.<服务>.message` 的「不代执行」说明随之改为「后台只代项目所有者执行」。
+4. **新错误码**：`pack_not_enabled`（409，`details.command`：工作区没装配 `/ontology-evolution`）；重复提交同一命令或自主构建运行中，
+   开始优化回 `409 flywheel_assistant_busy`（与助手正忙同码，自动执行等下一轮）。
+5. **检查**：检查结果多一项 `readiness`（ADR-0103 发布就绪，归在数据绑定一组），检查没能完成按未通过；发布复核遇到发布门禁的码
+   （`script_output_unverified`、`package_structure_invalid` 等）停在 `checks_failed`。
+6. **发布**：按主线最新提交导出发布，`expected_revision` 比对导出树，不一致时运行停在 `content_changed`；`hub_packages.revision_conflict`
+   的 `details` 改为契约 2.4 的 `{target: "ontology", expected, actual}`（develop 是 `{expected_revision, actual_revision}`，只在飞轮内部用）。
+   飞轮的提交信息前缀是 `chore:`、`revert:`。
+7. **回写**：ES-02 不带 `writeback`，没有 ES-08 标记处理失败，网页发布不调 `after_publish`；评测优化的处理结果只在用户打开飞轮时回写。
+8. **能力包**：`/ontology-evolution` 与 `check_eval_generalization.py` 回到基础建模能力 0.6.2（ADR-0101 删除的反馈演进包不恢复）；
+   命令里的数据表对账用 `table_profile.py`，不写评测数据源的表头 CSV。
+9. **后台调度**：服务启动时开始每 15 秒一轮的飞轮后台任务。不新增部署变量。

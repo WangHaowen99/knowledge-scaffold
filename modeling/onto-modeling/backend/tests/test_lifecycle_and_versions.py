@@ -138,6 +138,33 @@ def test_clone_copies_content_but_not_history(manager: WorkspaceManager):
     assert not (clone_root / ".onto-web.json").read_text(encoding="utf-8").count(meta["id"])
 
 
+@pytest.mark.parametrize("status", ["confirmed", "pending", None])
+def test_clone_preserves_goal_and_keeps_projects_independent(manager: WorkspaceManager, status):
+    """All names and goal content in this case are synthetic."""
+    goal = "Synthetic modeling goal.\nPreserve the complete text."
+    source = manager.create_project("project_alpha", background=goal, goal=goal)
+    if status:  # develop 上建的项目才有；PR555 里目标的确认在 research/blueprint.json
+        manager._update_meta(source["id"], goal_status=status)
+    blueprint = manager.project_root(source["id"]) / "research" / "blueprint.json"
+    blueprint.parent.mkdir(parents=True, exist_ok=True)
+    blueprint.write_text(json.dumps({"synthetic_goal_answer": status or ""}), encoding="utf-8")
+
+    clone = manager.clone_project(source["id"], owner="operator_a", name="project_copy")
+    persisted = manager.get_project(clone["id"])
+    assert clone["background"] == persisted["background"] == goal
+    assert clone["goal"] == persisted["goal"] == goal
+    assert clone.get("goal_status") == persisted.get("goal_status") == status
+    assert ("goal_status" in persisted) is bool(status)
+    cloned_blueprint = manager.project_root(clone["id"]) / "research" / "blueprint.json"
+    assert cloned_blueprint.read_bytes() == blueprint.read_bytes()
+    assert clone["id"] != source["id"]
+    assert clone["owner"] == "operator_a"
+    manager._update_meta(clone["id"], background="Synthetic copy revision.")
+    assert manager.get_project(source["id"])["background"] == goal
+    manager._update_meta(source["id"], background="Synthetic source revision.")
+    assert manager.get_project(clone["id"])["background"] == "Synthetic copy revision."
+
+
 def test_write_file_creates_commit_and_returns_revision(manager: WorkspaceManager):
     meta = manager.create_project("写入")
     result = manager.write_file(meta["id"], "notes.md", "v1", author="alice")
@@ -550,6 +577,45 @@ def test_migrate_from_modeling_end_to_end(manager: WorkspaceManager, tmp_path: P
     # 幂等：再跑一次跳过
     assert mig.main() == 0
     assert sum(1 for p in manager.list_projects() if p.get("migrated_from") == "pj_test1") == 1
+
+
+def test_cce_migration_stages_wal_and_reports_counts(tmp_path: Path, monkeypatch, capsys):
+    import sqlite3
+    import subprocess
+    import sys
+
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import migrate_cce_from_modeling as wrapper
+
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    database = sqlite3.connect(source / "modeling.db")
+    database.execute("PRAGMA journal_mode=WAL")
+    database.execute("CREATE TABLE projects (id TEXT)")
+    database.commit()
+    database.execute("INSERT INTO projects VALUES ('project_alpha')")
+    database.commit()
+    (source / "artifacts").mkdir()
+    report = target / "onto-web" / "migration.json"
+
+    def execute(argv, **_kwargs):
+        staged = Path(argv[argv.index("--source") + 1])
+        with sqlite3.connect(staged / "modeling.db") as reader:
+            assert reader.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 1
+        assert (staged / "artifacts").is_symlink()
+        report.write_text(json.dumps({"schemaVersion": "core-project-migration/v1",
+                                      "sourceProjects": 1, "migrated": 1, "skipped": 0}))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(wrapper.subprocess, "run", execute)
+    monkeypatch.setattr(sys, "argv", ["wrapper", "--source", str(source), "--summary-file", str(report)])
+    try:
+        assert wrapper.main() == 0
+        assert json.loads(capsys.readouterr().out)["sourceProjects"] == 1
+    finally:
+        database.close()
 
 
 def test_migrate_render_excel_tables_skips_null_entries():

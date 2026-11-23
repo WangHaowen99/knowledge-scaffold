@@ -65,7 +65,15 @@
 - 其余接口带 `?token=` 一律忽略。
 - 令牌过期返回 `401 token_expired`，无效返回 `401 unauthenticated`。前端用 `A-04` 无感刷新后重试一次。
 
-**角色。** JWT 的 `role` claim 取三个值之一（方案第 6 章 #2：auth-server 新增 `ops`）：
+**账号状态（ADR-0107）。** 验签通过后，鉴权中间件每个请求都拿同一个令牌向 auth-server 的 `/userinfo` 核对账号，不做缓存：
+
+- 角色以 `/userinfo` 返回的为准，令牌里的 `role` claim 只作提示；管理员改角色、删用户、用户改密码（令牌版本变了）都在下一个请求生效。
+- `/userinfo` 拒绝令牌、返回的 `sub` 与令牌不一致、角色不是下表三种之一时返回 `401 unauthenticated`。
+- auth-server 查不到（连不上、超时、5xx）时不放行，返回 `503 service_unavailable`，`details.dependency = "auth_server"`。
+- **首登改密门禁**：账号待改初始密码（首次登录或管理员重置密码后，`password_change_required = true`）时，只放行 `A-06`、`A-07` 和免鉴权接口，
+  其余接口返回 `403 password_change_required`；经旧路径进来的请求按改写后的 v1 路径判断。前端收到后转到改密页。
+
+**角色。** 取三个值之一，auth-server 签发在 JWT 的 `role` claim 里，鉴权时以 `/userinfo` 为准（方案第 6 章 #2：auth-server 新增 `ops`）：
 
 | role | 界面叫法 | 能做什么 |
 |---|---|---|
@@ -80,6 +88,7 @@
 
 - 所有请求视为本机用户 `local`，同时拥有 `user`、`admin`、`ops` 三种角色；
 - 所有权检查全部放行；
+- 不向 auth-server 核对账号，没有首登改密门禁；
 - 审计照常记录，`actor` 为 `local`；
 - `C-01` 返回 `auth.enabled=false`，登录页显示「本地模式」。
 
@@ -318,7 +327,7 @@ HTTP 状态码是这个错误码的默认值。少数错误码在不同接口里
 | `too_many_streams` | 429 | SSE 连接超限 | `limit` |
 | `internal_error` | 500 | 未预期错误，原始错误已留档 | `error_id` |
 | `upstream_unavailable` | 502 | auth-server、连接器网关、沙箱网关不可达 | `upstream` |
-| `service_unavailable` | 503 | 依赖未就绪 | `dependency` |
+| `service_unavailable` | 503 | 依赖未就绪（鉴权时查不到账号状态为 `auth_server`，见 1.3） | `dependency` |
 | `maintenance_read_only` | 503 | 维护模式：只读 | `message, until` |
 | `maintenance_no_new_sessions` | 503 | 维护模式：拒绝新会话 | `message, until` |
 | `metadata_unavailable` | 503 | 项目元数据或资料用途清单暂时读不到（旧码 `project_metadata_unavailable`、`resource_metadata_unavailable`） | `which` |
@@ -334,6 +343,7 @@ HTTP 状态码是这个错误码的默认值。少数错误码在不同接口里
 | `username_taken` | 409 | 用户名已存在 | — |
 | `weak_password` | 400 | 密码不满足规则 | `failed_rules[]`：取 `len, max, classes, contains_username, common, edge_space, same_as_old` |
 | `old_password_incorrect` | 400 | 旧密码不正确 | — |
+| `password_change_required` | 403 | 账号待改初始密码（首次登录或管理员重置后），只放行 `A-06`、`A-07`（1.3，ADR-0107） | — |
 | `user_admin_unavailable` | 503 | 没配置 auth-server 管理令牌 | — |
 | `user_not_found` | 404 | 用户不存在 | — |
 | `transfer_target_invalid` | 400 | 移交对象不是建模者或不存在 | — |
@@ -396,10 +406,11 @@ HTTP 状态码是这个错误码的默认值。少数错误码在不同接口里
 | `engine_not_installed` | 503 | 引擎运行时不可用 | `engine` |
 | `permission_request_gone` | 410 | 确认请求已处理、超时或会话已重启 | — |
 | `question_gone` | 410 | 问题已回答、撤回或失效 | `state` |
-| `answer_invalid` | 400 | 选项不存在，或要求自定义回答却为空 | — |
+| `answer_invalid` | 400 | 没选也没写、选项不存在或重复、单选题选了多项或选项加文字、要求自定义回答却为空；问题还在，改了可以再交 | — |
 | `not_queued` | 409 | 当前不在排队，无法取消排队 | — |
 | `next_occupied` | 409 | 运行中已经排着一条命令（F7，最多一条） | `label`；请求带 `replace: true` 时替换 |
 | `message_duplicate` | 409 | 这一轮还没结束（在跑、排队、连接中、代存着命令），又提交了和上一条相同的消息或命令（develop !596） | — |
+| `scan_running` | 409 | 同一条对话里已经有一次扫描可代码化的操作（`/ontology-codegen-scan`）在跑、连接中、排队或代存着，又提交一次（develop !629） | — |
 | `next_not_found` | 404 | 没有排着的命令 | — |
 | `subagent_not_found` | 404 | 这条对话里没有这个子任务的记录 | — |
 | `suggestion_stale` | 409 | 建议条发起的请求（带 `from_suggestion`）：看到按钮到点下去之间情况变了 | `reason`、`suggestions`（重算后的一份，界面直接换上） |
@@ -493,7 +504,7 @@ HTTP 状态码是这个错误码的默认值。少数错误码在不同接口里
 | `compare_user_storage_full` / `compare_storage_full` | 429 / 507 | 本人、全局临时空间满 | — |
 | `compare_service_unavailable` | 503 | 多进程部署时本进程没拿到对比服务锁 | — |
 
-`feedback_invalid`、`artifacts_changed`、`version_mismatch`、`optimization_not_supported`、`note_required` 随外部反馈与评测优化删除（ADR-0101）。
+`feedback_invalid`、`note_required` 随外部反馈与评测优化删除（ADR-0101）。`artifacts_changed`（评测产物在下载途中重新生成）、`version_mismatch`（评测的不是项目当前版本）、`optimization_not_supported`（求解验证轮次不能优化）随数据飞轮回来，只出现在 `FW-07`（ADR-0108），状态都是 409。
 
 门禁链里各项的 `Finding.code`（不作为 HTTP 错误码出现）：
 
@@ -501,13 +512,29 @@ HTTP 状态码是这个错误码的默认值。少数错误码在不同接口里
 - 求解契约：
   - `solver_contract_invalid`、`solver_contract_version_incompatible`、`solver_contract_reference_missing`、`solver_context_missing`、`solver_runtime_binding_forbidden`；
   - `solver_receipt_required`、`solver_receipt_stale`、`solver_receipt_failed`（旧码 `solver_contract_validation_required/_stale/_failed`）；
-- 脚本：`script_binding_conflict`、`script_argument_shape`；
+- 脚本：`script_binding_conflict`、`script_argument_shape`、`script_output_unverified`（发布时同码 422，`details.path`）：对外脚本的
+  输出静态确认不了，又没有和这次源码（连同同目录依赖）一致的 `script_verify.py run` 通过记录；Finding 带 `path`；
 - 对象关系：`relation_structure_invalid`（缺端点、显式关联字段不在两端属性清单里；发布时同码 422）。发布检查每个问题一条
   Finding，带 `path`（对象文档）、`line`、`target`（对象），`message` 不含位置；两端各写一次的同一条关系归并，不算重复；
 - 发布树：`release_tree_unsafe`、`release_tree_mismatch`；
 - 证据：`anchor_missing`（ERROR）、`property_unevidenced`（WARNING）；
 - 流程关卡：`node_blocked`（`details.node_id`）；
 - 包声明的门禁：`<包>.<规则ID>`，例如 `trace.pass_rate`。
+
+### 2.9a 数据飞轮（ADR-0108）
+
+| code | 状态 | 含义 | details |
+|---|---|---|---|
+| `flywheel_busy` | 409 | 同一用户在本项目的上一个飞轮操作 30 秒内没处理完 | — |
+| `flywheel_blocked` | 409 | 运行当前的状态不能做这个操作（已处理、版本不一致、有运行在跑、有别的待发布候选、没有可回退的快照、助手在对话中等），`message` 说明原因 | — |
+| `flywheel_run_not_found` | 404 | 运行记录不存在 | — |
+| `flywheel_others_working` | 409 | 同一项目另一位用户的飞轮正在优化或发布（项目转移前后才会出现） | — |
+| `flywheel_assistant_busy` | 409 | 建模助手正忙：对话、排队的消息、命令链、未合入的变更集、自主构建，或同一条命令刚提交过 | — |
+| `pack_not_enabled` | 409 | 工作区没装配 `/ontology-evolution`（基础建模能力 0.6.2 之前装配的项目），重新装配后可用 | `command` |
+| `assistant_unavailable` | 503（或会话宿主给的状态） | 命令没能交给助手 | — |
+
+`delegation_unresolved`、`delegation_invalid_response`、`evaluation_login_missing` 只记进飞轮状态（`delegation.<服务>.message`、运行的 `error`），
+不作为 HTTP 错误码出现。
 
 ### 2.10 自主构建
 
@@ -646,7 +673,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 
 `GET /api/v1/metamodel` · 登录 · 旧：— · 审计：否 · 依据：4.4、方案 C3 · 页面：studio、studio-table（表单与链接渲染）
 
-响应 `200`：`Metamodel`，即实体类型、目录、只读别名、章节结构、链接语法、关系语法、文件名编码规则、属性表列定义（含「证据」列）。前端用它生成条目编辑表单、解析 `[[链接]]`。
+响应 `200`：`Metamodel`，即实体类型、目录、只读别名、章节结构、链接语法、关系语法、文件名编码规则、属性表列定义（含「证据」列）。前端用它生成条目编辑表单、解析 `[[链接]]`。规则的章节含可选的「责任部门」「维护人」。
 
 #### C-06 可用引擎
 
@@ -667,6 +694,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 
 - 请求：`{username: string 1–64, password: string 1–128}`。
 - 响应 `200`：`{access_token, refresh_token, token_type: "Bearer", expires_in: int（秒）, user: UserProfile}`。
+  `user.password_change_required` 取新令牌里的 `pwd_cr`，为 `true` 时前端直接进改密页。
 - 错误：`invalid_credentials`、`account_locked`、`rate_limited`、`upstream_unavailable`。
 
 #### A-02 本地模式进入
@@ -709,7 +737,9 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 `PUT /api/v1/me/password` · 登录（不能用于本地模式） · 旧：`POST /api/auth/password`（旧接口在请求体里带 `username`，v1 改为取令牌里的用户） · 审计：是 · 依据：③ · 页面：me
 
 - 请求：`{old_password, new_password}`。新密码规则同 `A-03`，另加「不能与旧密码相同」。
-- 响应 `204`。其他设备的刷新令牌全部作废。
+- 首登改密门禁下可以调用（1.3），改完清掉 `password_change_required`。
+- 响应 `204`。auth-server 递增令牌版本，这个账号的全部令牌（包括当前这个）作废，前端提示后回登录页用新密码登录。
+- 走 auth-server 管理接口，没配 `ONTO_WEB_AUTH_ADMIN_TOKEN` 返回 `user_admin_unavailable`。
 - 错误：`old_password_incorrect`、`weak_password`、`user_admin_unavailable`、`rate_limited`。
 
 #### A-07 我的资料
@@ -717,6 +747,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 `GET /api/v1/me` · 登录 · 旧：— · 审计：否 · 依据：4.10.1 · 页面：me、所有页面顶栏头像
 
 响应 `200`：`UserProfile` 加 `{last_login: {at, ip}|null, project_count, usage_this_month: {output_tokens, input_tokens, cost: Money}}`。
+`role`、`password_change_required` 是鉴权时向 auth-server 实时核对的值；首登改密门禁下可以调用（1.3）。
 
 #### A-08 我的偏好
 
@@ -956,6 +987,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 
 - 新项目只归调用者。
 - 启用的能力和锁定版本与原项目一致。
+- 建模目标（`goal`、`background`）、目标的确认状态、建模模式和引擎与原项目一致；之后两边各自修改，互不影响。
 - 响应 `201`：`ProjectMeta`。
 - 错误：`project_name_conflict`、`project_name_too_long`、`quota_exceeded`。
 
@@ -1093,12 +1125,15 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 
 - 请求：`{path, content: string（≤4 MiB）, base_revision: string, summary?: string（≤80，写进版本说明）}`。
 - 经写入路径提交，trailer `Onto-Source: web`。
-- 写 `.py` 脚本时同步脚本描述符。
-- 响应 `200`：`{path, size, revision, commit, version_label}`。
+- 写 `ontology/scripts/*.py` 时先按项目锁定版本的契约库检查：只编译、不执行源码。语法错误、头部参数与 argparse 不一致、
+  能静态确定的输出字段与声明不一致，回 `check_rejected`，原脚本、描述符和版本历史不变；通过后同步脚本描述符。
+- 响应 `200`：`{path, size, revision, commit, version_label, warnings: Finding[]}`。`warnings` 只有脚本会有，带 `path`、`line`、`column`，
+  最多 50 条（超出的末尾一条 `code=warnings_truncated`）：`unfinished_marker`（注释或 docstring 里的 TODO/FIXME）、
+  `script_contract_warning`（输出未验证等）。保存成功只表示工作区修订已记录，不等于运行验收。
 - 错误：
   - `path_forbidden`、`managed_path`；
   - `revision_conflict`、`write_scope_locked`；
-  - `check_rejected`：确定性检查硬伤；
+  - `check_rejected`：脚本的契约硬伤，`details.errors` 一条 `Finding`（`code=script_contract`，带 `path`，语法错误另带 `line`、`column`）；
   - `project_archived`、`payload_too_large`。
 
 #### F-04 下载原文件
@@ -1150,7 +1185,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 
 #### F-09 多文件打包下载
 
-`POST /api/v1/projects/{id}/files/download` · 所有者（已归档的项目也能下载） · 旧：— · 审计：否 · 依据：ADR-0106 · 页面：包自带页面
+`POST /api/v1/projects/{id}/files/download` · 所有者（已归档的项目也能下载） · 旧：— · 审计：否 · 依据：ADR-0109 · 页面：包自带页面
 
 - 请求：`{name?: string, items: [{path: string, as?: string}]}`。用 POST 是因为文件清单可能很长。
 - `items[].path`：工作区相对路径，只能是 `ontology/` 下的文件；路径上任何一段是符号链接都不认；读当前工作区（与 Studio 看到的一致）。
@@ -1390,12 +1425,16 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   |---|---|---|
   | `head` | string | 主线提交 |
   | `nodes` | `[{id: EntryId, kind, key, label, description, status, locked: bool, slice_ids: string[]}]` | — |
-  | `edges` | `[{id, source, target, kind: "declared"\|"mention", relation: string, label}]` | `declared` 是一级标题「关联对象」下的关系声明（实线）；`mention` 是正文里的提及（虚线） |
+  | `edges` | `[{id, source, target, kind: "declared"\|"mention", relation: string, label}]` | `declared` 是一级标题「关联对象」下的关系声明；`mention` 是正文里的提及 |
   | `clusters` | `[{id, label, slice_id, node_ids}]` | 按段分组的关系簇 |
   | `chains` | `{rule: EntryId[], metric: EntryId[]}` | 规则链、指标链高亮用 |
 
 - `relation` 沿用现有取值：`object_relation\|calls_operation\|operation_input_object\|operation_output_object\|operation_support_object\|uses_rule\|uses_metric\|applies_to_object\|uses_object\|script_uses_object\|uses_script\|references`。
 - 链接解析以统一的 `parse_links` 为准（方案 C4），对象名带 `#` 不再断边。
+- 对象之间的 `object_relation` 与发布导出用同一套身份：源对象、关系名、目标对象和两端关联字段都相同才算一条，两端重复声明只返回一条；
+  同一对对象的同名关系在 `label` 里注明字段，如 `上级仓区（parent_area_id → area_id）`。
+- 对象类型自关联（`source` 等于 `target`）只对声明的 `object_relation` 返回；导出不认的声明退回逐行扫描，同方向已有声明时不再返回；
+  正文里提到自己、操作调用自己等自引用不成边。
 
 #### ST-03 条目表
 
@@ -1411,6 +1450,8 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   - `kinds` 里 `flowchart` 带插件标记（图示）。
   - `EntryRow.updated_at`（最后更新时间）：已提交的条目取最后一次改动它的提交时间，已写入工作区、未提交的取文件修改时间；纯移动或改名不算更新，
     Studio 草稿不算。git 不可用时为 null（ADR-0093）。
+  - `EntryRow.departments`、`EntryRow.maintainers`：只在规则行上有，取规则的「责任部门」「维护人」两节和正文里的登记行，
+    合并去重；写「无」或没填时为空数组。表格按它们筛选规则。
 
 #### ST-04 条目详情
 
@@ -1801,7 +1842,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 错误：
 
-- `message_empty`、`session_busy`（另一条对话正在运行）、`next_occupied`、`message_duplicate`（连续提交同一条，见 2.5）、`suggestion_stale`；
+- `message_empty`、`session_busy`（另一条对话正在运行）、`next_occupied`、`message_duplicate`（连续提交同一条，见 2.5）、`scan_running`（扫描候选只排一次，见 2.5）、`suggestion_stale`；
 - `engine_not_installed`、`quota_exceeded`；
 - `maintenance_no_new_sessions`、`project_archived`；
 - `upload_expired`。
@@ -1830,7 +1871,8 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 - 请求：`{behavior: "allow"|"deny", message?: string}`。
 - 响应：`{ok: true}`。
-- 错误：`permission_request_gone`。
+- 决策卡（助手提问）的请求不能用它放行：`allow` 回 `answer_invalid`，请求留着，逐题走 S-11；`deny` 取消整次提问。
+- 错误：`permission_request_gone`、`answer_invalid`。
 - 只在系统设置为「逐操作确认」时出现；600 秒没回复按拒绝处理。
 
 #### S-11 回答问题（决策卡、分支、专家确认）
@@ -1841,11 +1883,15 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   - 单选题传 `option_id`，多选题传 `option_ids`。
   - 选「其他，我来说」时传对应 `option_id` 加 `custom_text`。
   - 没选不能确认：三项都空返回 `answer_invalid`。
+  - 单选题选一个选项，或只写文字（`custom_text`）；多选题可以选多项再加文字。选项不能重复。
+  - 一次问了多道题时逐题提交，全部答完才交给助手。
 - 响应：`{question: Question}`（`state="answered"`）。
   - 对话流发 `question.answered`；
   - 助手是陪伴建模的等待态时，随即继续；
   - 待处理里对应事项消失。
-- 错误：`question_gone`、`answer_invalid`、`conversation_not_found`。
+- 出不了卡的提问（没有问题列表、题目为空或重复、选项不是带名称的列表）不发 `question.asked`，平台把原因退给助手重新提问。
+- 助手写的「Other」「占位示例」这类选项不进 `options`，卡片自带「其他，我来说」；有实际含义的「其他…」照常列出。
+- 错误：`question_gone`（界面把填过的内容只读留在卡上，不自动补发）、`answer_invalid`、`conversation_not_found`。
 
 #### S-12 取消排队
 
@@ -1951,7 +1997,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   - 跑完结果回到页面列表（`artifacts.updated`）。
 - 错误：
   - `pack_not_enabled`：按钮所属的包没启用，或要等下一条消息才生效；这时 `details.effective="next_message"`；
-  - `autobuild_running`、`session_busy`、`invalid_argument`、`next_occupied`、`message_duplicate`（这条任务记为 `cancelled`）、`suggestion_stale`。
+  - `autobuild_running`、`session_busy`、`invalid_argument`、`next_occupied`、`message_duplicate`、`scan_running`（这两种这条任务都记为 `cancelled`）、`suggestion_stale`。
 
 #### S-21 子任务的步骤
 
@@ -2713,7 +2759,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 #### PL-34 读插件数据
 
-`GET /api/v1/projects/{id}/packs/{name}/data/{key}` · 所有者 · 旧：— · 审计：否 · 依据：ADR-0106 · 页面：包自带页面
+`GET /api/v1/projects/{id}/packs/{name}/data/{key}` · 所有者 · 旧：— · 审计：否 · 依据：ADR-0109 · 页面：包自带页面
 
 - 清单 `contributes.data: [{key, storage?}]` 提供逐键默认值，项目级存放设置优先；没有设置时沿用已有正式文件位置，无文件才用默认值。`storage: independent`（默认）在 `.ontology-state/packs/<包名>/<键>.json` 独立存放，不进 Git、不产生版本、不随版本回退，也不随项目备份、克隆和迁移；`storage: versioned` 在 `.onto/data/<包名>/<键>.json` 存放，保存产生项目 Git 版本，随版本回退、项目备份、克隆和迁移恢复。两者都不因本配置自动进入知识包发布格式。
 - 只能读锁文件里已启用的包、清单 `contributes.data` 声明过的键。
@@ -2724,7 +2770,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 #### PL-35 保存插件数据
 
-`PUT /api/v1/projects/{id}/packs/{name}/data/{key}` · 所有者，项目未归档 · 旧：— · 审计：否 · 依据：ADR-0106 · 页面：包自带页面
+`PUT /api/v1/projects/{id}/packs/{name}/data/{key}` · 所有者，项目未归档 · 旧：— · 审计：否 · 依据：ADR-0109 · 页面：包自带页面
 
 - 请求：`{revision: int, value: any, clear_proposal?: bool}`。`revision` 是读到的数据修订号。存放方式由项目设置决定，未设置时采用包清单默认值，不能通过保存请求指定。用户「应用」待确认方案就是带 `clear_proposal: true` 的保存，同时删掉方案文件。
 - 成功：`revision` 加 1，响应同 PL-34；发 `pack_data.updated`。`independent` 不提交、不产生版本；`versioned` 经写入事务只提交本键文件，产生项目版本并发工作区变更事件，不夹带其他未提交修改。提交失败恢复原文件并保留待确认方案。页面宿主的 `data.apply` 另以方案 ID 核对正在预览的结果，并按同一配置保存。
@@ -2732,7 +2778,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 #### PL-36 放弃待确认方案
 
-`DELETE /api/v1/projects/{id}/packs/{name}/data/{key}/proposal` · 所有者，项目未归档 · 旧：— · 审计：否 · 依据：ADR-0106 · 页面：包自带页面
+`DELETE /api/v1/projects/{id}/packs/{name}/data/{key}/proposal` · 所有者，项目未归档 · 旧：— · 审计：否 · 依据：ADR-0109 · 页面：包自带页面
 
 - 删掉助手副本和工作区里的方案文件，正式数据不变；响应同 PL-34（`proposal: null`）；发 `pack_data.updated`。
 - 错误：`409 project_archived`；`409 pack_not_enabled`。
@@ -3242,7 +3288,7 @@ ADR-0101 随反馈演进包删除了 `ES-07` 和读批次的 `R-11`、`R-12`、�
 ### 3.21a 独立评测（ADR-0092）
 
 评测在独立的评测服务里跑。onto 只做三件事：给浏览器入口（`ES-01`）、收完成通知（`ES-00`）、以当前用户自己的登录读回结果（`ES-02`～`ES-06`）。
-评测优化（`ES-07`、`ES-08`、`ES-12`）随反馈演进包删除（ADR-0101）。评测记录按发起人私有：同一个 Hub 包由多人评测时，各人只看见自己的轮次。
+评测优化（`ES-07`、`ES-08`、`ES-12`）随反馈演进包删除（ADR-0101），改由数据飞轮承接（3.21b，ADR-0108）。评测记录按发起人私有：同一个 Hub 包由多人评测时，各人只看见自己的轮次。
 本地模式（没有统一账号）不能用评测：`ES-02`～`ES-06` 与 develop 一样返回 401（码 `login_required`），页面按「评测状态读取失败」显示为评测服务未配置。
 
 #### ES-00 完成通知（评测服务调用）
@@ -3299,7 +3345,7 @@ ADR-0101 随反馈演进包删除了 `ES-07` 和读批次的 `R-11`、`R-12`、�
 
 #### ES-07 评测优化（已删除，ADR-0101）
 
-`POST /api/v1/projects/{id}/evaluations/{run_id}/optimization` 随反馈演进包删除，发布后也不再回写评测服务。
+`POST /api/v1/projects/{id}/evaluations/{run_id}/optimization` 随反馈演进包删除。评测优化和发布后回写评测服务改由数据飞轮做（`FW-07`，ADR-0108）：只回写飞轮开始的优化，网页发布页和 MCP 发布不立即回写。
 
 #### ES-08 标记处理失败（已删除，ADR-0101）
 
@@ -3328,6 +3374,156 @@ ADR-0101 随反馈演进包删除了 `ES-07` 和读批次的 `R-11`、`R-12`、�
 #### ES-12 旧版报告的评测优化（已删除，ADR-0101）
 
 `POST /api/v1/projects/{id}/legacy-evaluations/{id}/optimization` 随反馈演进包删除。
+
+---
+
+### 3.21b 数据飞轮（ADR-0108）
+
+数据飞轮按（项目，当前登录用户）承接评测服务的结果：「自动化处理优化建议」开关让建模助手按评测建议修订并检查，「自动化确认发布与发起评测」
+开关把通过检查的结果发布为 Hub 正式版本，再评测新版本。页面关闭后由用户登记的委托在后台继续，每 15 秒一轮。行为与 develop !630 一致，
+差异见 ADR-0108。界面由前端另接，页面 id 届时补上。
+
+- 鉴权：全部要项目所有者，全局管理员也不例外（`403 project_owner_only`）；写接口（`FW-02`、`FW-07`～`FW-14`）另要项目未归档
+  （`409 project_archived`），归档后状态与记录照样可读。要统一账号登录：本地模式 `FW-01` 返回 `{available: false, message}`，其他接口 `401 login_required`（与 `ES-02`～`ES-06` 同码，前端不当成登录过期）。
+- 旧路径：develop 的 `/api/projects/{id}/flywheel…`，子路径、查询参数、请求体与成功响应的字段不变，不进旧路径兼容层。
+- 浏览器可以在请求头 `X-Refresh-Token` 带刷新令牌（最多 8192 字节，超长按没带）：发布开关打开时转交评测服务换成委托专用的登录，
+  `FW-09` 用它发起评测。建模不保存。
+- 飞轮状态存在数据目录（`flywheel/<项目>/<用户>.json`），不进工作区 git。飞轮的修订、快照与回退会提交到主线（`chore: 数据飞轮 …`、`revert: 数据飞轮 …`）。
+
+**FlywheelView**（`FW-01`、`FW-02`、`FW-07`～`FW-14` 的响应）：
+
+```
+{available: true, message, can_write,
+ project: {id, name}, package: {ontology_id, release_id, version},
+ evaluation: {configured, reachable: bool|null, notifications, evaluating},
+ settings: {optimize, publish, max_rounds: 1|3|5|0, delegation_days: 1|3|7|30|0},   // 0 = 无限
+ auto_rounds,
+ delegation: {evaluation: Grant, hub: Grant, login: "off"|"active"|"missing", background: bool},
+ assistant_busy, active_id, candidate_id, pending,
+ runs: RunSummary[],   // 最新 50 条；可发布的运行另带 earlier_changes
+ total, audit: AuditEntry[]}   // 最新 50 条
+Grant = {status: "off"|"active"|"pending"|"unlinked"|"issue", expires_at, message}
+AuditEntry = {at, actor, action, description}
+```
+
+`RunSummary` 是运行里有值的这些字段：`id`（`FW-001`）、`kind`、`source_id`、`status`、`reason`、`note`、`error`、`mode`、`publish_mode`、
+`human_hold`、`publish_hold`、`step`、`eval_run_id`、`release_id`、`version`、`revision`、`score`、`after_score`、`suggestions`、`suggestions_error`、
+`received_at`、`started_at`、`published_at`、`target_version`、`published_release_id`、`snapshot`、`restored_iteration`、`local_record_pending`、
+`changed`、`check_groups`、`content_version`、`evaluation`、`trigger`、`cases`、`graph_confirmation`、`graph_confirmation_code`、`origin`、
+`base_release_id`、`base_version`。`status` 取 `waiting_optimize`、`optimizing`、`waiting_publish`、`publishing`、`waiting_evaluation`、`evaluating`、
+`published`、`passed`、`blocked`、`interrupted`、`ignored`、`expired`、`rolledback`、`restored`。检查项多一项 `readiness`（ADR-0103 的发布就绪，没能完成按未通过）。
+
+#### FW-01 飞轮状态
+
+`GET /api/v1/projects/{id}/flywheel` · 所有者 · 旧：`GET /api/projects/{id}/flywheel` · 审计：否（后台与读状态时自动执行的步骤记 `FLYWHEEL`） · 依据：ADR-0108 · 页面：—
+
+- 查询参数：`reconcile?: bool`，true 时向评测服务对账。
+- 读的同时用调用者的登录推进飞轮：承接新评测与用户反馈、登记或续期委托、重试撤销、回写评测优化的处理结果、按开关执行下一步。
+  前端轮询用这个 GET，轮询不刷审计。
+- 响应 `200`：`FlywheelView`。
+
+#### FW-02 开关与上限
+
+`PUT /api/v1/projects/{id}/flywheel/settings` · 所有者 · 旧：`PUT /api/projects/{id}/flywheel/settings` · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 请求：`{optimize?, publish?, max_rounds?: 1|3|5|0, delegation_days?: 1|3|7|30|0}`，没给的不变，未知字段 400。关开关时已在等待的事项不变，
+  之后的自动步骤停下；改完按新开关登记或撤销委托。变更记进飞轮自己的 `audit`。
+- 响应 `200`：`FlywheelView`。
+- 错误：`invalid_argument`（`fields: {max_rounds|delegation_days: "one_of"}`）、`flywheel_busy`。
+
+#### FW-03 运行记录
+
+`GET /api/v1/projects/{id}/flywheel/runs` · 所有者 · 旧：`GET /api/projects/{id}/flywheel/runs` · 审计：否 · 依据：ADR-0108 · 页面：—
+
+- 查询参数：`offset`（≥ 0，默认 0）、`limit`（1～50，默认 20）、`filter`：`all|waiting|running|success|blocked|rolledback`。只读，不推进飞轮。
+- 响应 `200`：`{items: RunSummary[], total, next_offset: int|null}`，最新在前。新运行加在前面，后一批可能与前一批重复但不会漏，前端去重。
+- 错误：`invalid_argument`（`limit` 超过 50、`filter` 不认识）。
+
+#### FW-04 设置变更记录
+
+`GET /api/v1/projects/{id}/flywheel/audit` · 所有者 · 旧：`GET /api/projects/{id}/flywheel/audit` · 审计：否 · 依据：ADR-0108 · 页面：—
+
+- 查询参数与分批同 `FW-03`（没有 `filter`）。响应 `200`：`{items: AuditEntry[], total, next_offset}`。
+
+#### FW-05 运行详情
+
+`GET /api/v1/projects/{id}/flywheel/runs/{run_id}` · 所有者 · 旧：同子路径 · 审计：否 · 依据：ADR-0108 · 页面：—
+
+- `run_id` 形如 `FW-001`（`^FW-\d{3,6}$`，不合格 400 `invalid_argument`）。
+- 响应 `200`：`RunSummary` 加 `{history: [{title, text, at, result: "done"|"fail"|"wait"}]（最多 40 条）, checks, candidate, report, hub_error, conversation_id}`。
+- 错误：`flywheel_run_not_found`。
+
+#### FW-06 改了哪些知识包文档
+
+`GET /api/v1/projects/{id}/flywheel/runs/{run_id}/changes` · 所有者 · 旧：同子路径 · 审计：否 · 依据：ADR-0108 · 页面：—
+
+- 对比执行前快照与候选内容（优化中或还没有候选时对比工作区，`head` 为 null），只看 `ontology/`。
+- 响应 `200`：`{base, head, files: [{path, status: "added"|"modified"|"deleted", added, removed, lines: [{kind, text}], truncated}], total, truncated}`，
+  最多 20 个文件、每个最多 80 行；没有快照时 `{base: null, head: null, files: [], total: 0, truncated: false}`。
+
+#### FW-07 确认评测优化
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/optimize` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 把这一轮的报告、完整回答和建议导入 `reports/`（单独提交，同一修订不重复导入），提交执行前快照，再经会话宿主（S-20 的同一套守卫）发
+  `/ontology-evolution <报告> --flywheel`；较早版本的用户反馈用 `--flywheel-recheck`，先核对当前内容。助手的变更集合入主线后执行检查。
+- 响应 `200`：`FlywheelView`，这次运行进入 `optimizing`。
+- 错误：`flywheel_blocked`、`flywheel_assistant_busy`、`flywheel_others_working`、`flywheel_busy`、`pack_not_enabled`、`assistant_unavailable`、
+  `version_mismatch`、`optimization_not_supported`、`artifacts_not_ready`、`artifacts_changed`，以及 `eval_*`。
+
+#### FW-08 确认发布
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/publish` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 复核检查后在后台发布 Hub 正式版本（重试发布也用这个）。发布按主线最新提交导出，带检查过的 `expected_revision`：之后主线又有提交时不发布，
+  运行停在 `content_changed`。启用了求解契约而当前修订没有通过的求解验证时，飞轮不代用户确认，停在 `solver_unverified`。
+- 响应 `200`：`FlywheelView`，运行进入 `publishing`。发布中的失败记进运行的 `reason`（`content_changed`、`checks_failed`、`solver_unverified`、
+  `request_conflict`、`hub_expired`、`authorization` 等），不作为本接口的错误。
+- 错误：`flywheel_blocked`、`flywheel_others_working`、`flywheel_busy`。
+
+#### FW-09 发起发布后的评测
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/evaluate` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 发布开关关闭时用。请求体可省略：`{replace_graph?: bool, graph_confirmation_code?: string}`（hex，最多 64 位）；评测服务要求确认删除
+  评测图范围内的旧数据时，带上提示里的确认码。用浏览器转交的 `X-Refresh-Token` 在评测服务发起，评测跑完不需要页面一直开着。
+- 响应 `200`：`FlywheelView`。错误：`flywheel_blocked`、`flywheel_busy`、`invalid_argument`，以及 `eval_*`。
+
+#### FW-10 跳过发布后的评测
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/skip-evaluation` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 等待评测和评测中的运行都能跳过；评测服务里的评测照常进行。响应 `200`：`FlywheelView`。错误：`flywheel_blocked`、`flywheel_busy`。
+
+#### FW-11 重新检查
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/recheck` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 只对停在 `checks_failed`、`content_changed` 的运行：把主线当前内容重新检查，作为候选。响应 `200`：`FlywheelView`。
+- 错误：`flywheel_blocked`（另有别的待发布候选时也是）、`flywheel_others_working`、`flywheel_busy`。
+
+#### FW-12 忽略
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/ignore` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- `waiting_optimize`、`interrupted`，以及停在 `version_mismatch`、`suggestions_failed`、`no_changes`、`optimization_failed`、
+  `optimization_interrupted`、`assistant_unavailable` 的运行可以忽略，不改知识包。响应 `200`：`FlywheelView`。错误：`flywheel_blocked`、`flywheel_busy`。
+
+#### FW-13 中止
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/stop` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 打断飞轮自己正在优化的那一轮并恢复执行前快照（`revert:` 提交）。那一轮已结束、助手在处理别的对话时不中止；打断后助手仍在执行时不恢复，
+  之后可在 `FW-14` 回退。响应 `200`：`FlywheelView`。错误：`flywheel_blocked`、`flywheel_busy`。
+
+#### FW-14 回退
+
+`POST /api/v1/projects/{id}/flywheel/runs/{run_id}/rollback` · 所有者 · 旧：同子路径 · 审计：是 · 依据：ADR-0108 · 页面：—
+
+- 请求：`{scope: "workspace"|"hub"}`（默认 `workspace`）。把执行前快照恢复成新迭代（`revert:` 提交），两个开关暂停，其他待发布候选作废；
+  `hub` 时检查通过后再发布恢复版本。项目元数据、运行状态与仓库配置保持当前值。
+- 响应 `200`：`FlywheelView`。
+- 错误：`flywheel_blocked`（没有快照、有运行在跑、助手在对话中修改）、`flywheel_others_working`、`flywheel_busy`、`invalid_argument`。
 
 ---
 
@@ -4342,8 +4538,8 @@ ADR-0101 随反馈演进包删除了 `ES-07` 和读批次的 `R-11`、`R-12`、�
 | EC-30 | `permission.requested` | 是 | `{request_id, title: string（如「助手请求执行一个操作」）, description: string（业务话）, details_text: string（「查看技术细节」里的内容）, timeout_s: 600, expires_at}` | chat-states 第 6 项确认卡 |
 | EC-31 | `permission.resolved` | 是 | `{request_id, behavior: "allow"\|"deny", by: "user"\|"timeout"\|"autobuild_policy", message}` | 确认卡变为已处理 |
 | EC-32 | `question.asked` | 是 | `Question`（kind 见 4.6） | 决策卡、模拟分支、请专家确认、交互模拟、资料用途确认 |
-| EC-33 | `question.answered` | 是 | `{question_id, answer: {option_id?, option_ids?, custom_text?}, by: "user"\|"autobuild_policy", summary: string（如「步骤 2 选了 A：…」）, answered_at}` | 决策卡收起为一行 |
-| EC-34 | `question.withdrawn` | 是 | `{question_id, reason: string}` | 问题失效（撤回这一轮、重启等） |
+| EC-33 | `question.answered` | 是 | `{question_id, answer: {option_id?, option_ids?, custom_text?}, by: "user"\|"autobuild_policy", summary: string（如「步骤 2 选了 A：…」）, answered_at}` | 用户答的决策卡留着整张、只读，按 `answer` 的选项 id 和文字还原勾选（刷新、切换对话、服务重启后一样）；策略代答、`answer` 里没有选项和文字的旧记录收成一行，不从 `summary` 猜选项 |
+| EC-34 | `question.withdrawn` | 是 | `{question_id, reason: string}` | 问题失效（撤回这一轮、重启等）；填过没交的决策卡只读留着，草稿只在页面内存里 |
 
 #### 卡片
 
@@ -4392,7 +4588,7 @@ ADR-0101 随反馈演进包删除了 `ES-07` 和读批次的 `R-11`、`R-12`、�
 | EP-23 | `knowledge.updated` | — | 已删除（ADR-0101，随知识沉淀包） | — |
 | EP-24 | `maintenance.updated` | `MaintenanceState` | 全局横幅 | 4.10.3 |
 | EP-25 | `materials.text.updated` | `{path, text: MaterialText}` | resources（列表行状态、预览） | ADR-0073 |
-| EP-26 | `pack_data.updated` | `{pack, key, revision, by}` | 包自带页面（保存、应用或放弃方案后其他标签页重新读取） | ADR-0106 |
+| EP-26 | `pack_data.updated` | `{pack, key, revision, by}` | 包自带页面（保存、应用或放弃方案后其他标签页重新读取） | ADR-0109 |
 
 ### 4.4 用户流
 
@@ -4435,7 +4631,7 @@ ADR-0101 随反馈演进包删除了 `ES-07` 和读批次的 `R-11`、`R-12`、�
 
 | kind | 界面 | 特有字段 | 回答 |
 |---|---|---|---|
-| `decision` | 结构化决策卡（wb-l2、wb-materials 资料用途确认、inbox 决策） | `options[].consequence`；`options[].preview: DiffLine[]`（选中后卡内显示「选 X 会这样改」）；最后一项「其他，我来说」`allow_custom_on` | `S-11`；没选不能确认；键盘 1–4、↵ |
+| `decision` | 结构化决策卡（wb-l2、wb-materials 资料用途确认、inbox 决策） | `options[].consequence`；`options[].preview: DiffLine[]`（选中后卡内显示「选 X 会这样改」）；最后一项「其他，我来说」`allow_custom_on` | `S-11`；没选不能确认；键盘 1–4、↵；提交一次后锁住；答过、失效后只读（EC-33、EC-34） |
 | `branch` | 模拟分支选择卡（chat-states 第 7 项） | `scenario: ArtifactRef`、`context_text` | `S-11`，可带 `custom_text` |
 | `expert` | 请专家确认卡（chat-states 第 7 项、reports 专家裁决） | `options` 渲染为按钮，含 `dismiss` 型选项「不需要问这个」 | `S-11` |
 | `walkthrough` | 交互模拟卡（chat-states 第 20 项） | `scenario: ArtifactRef`、`inputs: [{name, value, type, source: "input"\|"example"}]`、`steps: [{n, label, text, ref: EntryRef\|null, source}]`、判断点 `prompt` | `S-11`；选择记进场景，下次场景模拟按这条分支推演 |
@@ -4812,6 +5008,8 @@ type Finding = {
   message: string;
   target?: EntryRef | ArtifactRef;
   path?: string;
+  line?: number;                  // 带位置的：脚本保存的提示、对象关系
+  column?: number;
   field?: string;
   hint?: string;
 };
@@ -4854,6 +5052,7 @@ type UserProfile = {
   role: "user" | "admin" | "ops";
   role_label: "建模者" | "管理员" | "运维";
   auth_source: "auth-server" | "local";
+  password_change_required: boolean;   // 待改初始密码（ADR-0107）；本地模式恒为 false
 };
 
 type Preferences = {
@@ -5015,6 +5214,7 @@ type EntryRow = {
   needs_review: boolean; locked: boolean;
   plugin: { name: string; label: string } | null;
   updated_at: time | null;                     // 最后更新时间（ST-03）
+  departments?: string[]; maintainers?: string[];   // 仅规则：责任部门、维护人（ST-03）
 };
 
 type EvidenceCell = {
