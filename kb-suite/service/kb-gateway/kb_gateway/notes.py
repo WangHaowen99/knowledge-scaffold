@@ -83,7 +83,10 @@ def add_message(result: dict, text: str) -> None:
 
 
 def kb_ref(registry: Registry, kb_id: str, reason: str | None = None, code: str = DOWN) -> dict:
-    """A knowledge base that was not searched; ``code`` says why (``backend_unavailable`` or the backend's error code)."""
+    """A knowledge base that was not searched.
+
+    ``code`` gives the reason: ``backend_unavailable`` or the backend's error code.
+    """
 
     backend = registry.route(kb_id)
     ref = {"kbId": kb_id, "name": backend.kb_names.get(kb_id), "backend": backend.config.label, "code": code}
@@ -152,7 +155,10 @@ def unavailable_message(refs: list[dict]) -> str:
 
 
 def backends_message(registry: Registry, failed: list[dict]) -> str:
-    """For a call over every knowledge base: the backends that failed, why, and the knowledge bases last listed there."""
+    """Track failed backends for a call over every knowledge base.
+
+    Record the reason and the knowledge bases last listed on each backend.
+    """
 
     parts = []
     for f in failed:

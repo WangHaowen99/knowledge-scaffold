@@ -236,9 +236,13 @@ class PageInteractions:
         elif msg.get("decline"):
             future.set_result(UserInputResponse(request_id=request_id, status=InteractionResponseStatus.DECLINED))
         else:
-            future.set_result(UserInputResponse(
-                request_id=request_id, status=InteractionResponseStatus.COMPLETED, content=str(msg.get("content") or ""),
-            ))
+            future.set_result(
+                UserInputResponse(
+                    request_id=request_id,
+                    status=InteractionResponseStatus.COMPLETED,
+                    content=str(msg.get("content") or ""),
+                )
+            )
         return True
 
     async def cancel(self, request_id: str, *, reason: Any = None) -> None:
@@ -451,7 +455,10 @@ def _tombstone(host_session_id: str) -> Path:
 
 
 def _delete_files(host_session_id: str) -> None:
-    """Remove the transcript and pushed files, and remember the id, so a page still holding it gets a new conversation."""
+    """Remove the transcript and pushed files and remember the id.
+
+    A page still holding the old id then gets a new conversation.
+    """
     Transcript.path_for(host_session_id).unlink(missing_ok=True)
     shutil.rmtree(_files_dir(host_session_id), ignore_errors=True)
     tombstone = _tombstone(host_session_id)
@@ -849,8 +856,11 @@ def _unlisted(backend: dict[str, Any]) -> dict[str, Any]:
     prefix = backend.get("id_prefix")
     seen = [{"id": str(kb["id"]), "name": str(kb.get("name") or kb["id"])}
             for kb in backend.get("knowledge_bases") or [] if isinstance(kb, dict) and kb.get("id")]
-    return {"label": str(backend.get("label") or backend.get("id")), "id_prefix": prefix if isinstance(prefix, str) else None,
-            "knowledge_bases": seen}
+    return {
+        "label": str(backend.get("label") or backend.get("id")),
+        "id_prefix": prefix if isinstance(prefix, str) else None,
+        "knowledge_bases": seen,
+    }
 
 
 async def _list_kbs() -> list[dict[str, Any]]:
@@ -910,8 +920,9 @@ async def handshake_denied(websocket: Any) -> bool:
     query = scope.get("query_string", b"").decode("latin-1")
     path = scope.get("path", "") + (f"?{query}" if query else "")
     try:
-        result = await authenticate(path=path, headers=websocket.headers, remote=f"{client[0]}:{client[1]}" if client[0] else "",
-                                    channel="web")
+        result = await authenticate(
+            path=path, headers=websocket.headers, remote=f"{client[0]}:{client[1]}" if client[0] else "", channel="web"
+        )
         allowed = result is None or bool(getattr(result, "success", True))
     except Exception:  # noqa: BLE001 - a login check that fails refuses the connection
         logger.warning("[%s] handshake check failed", PLUGIN_ID, exc_info=True)

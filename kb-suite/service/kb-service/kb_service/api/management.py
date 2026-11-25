@@ -556,7 +556,9 @@ async def _session(caller: Caller, upload_id: str) -> dict:
 
 
 @router.put("/uploads/{upload_id}/parts/{index}")
-async def put_part(upload_id: str, index: int, request: Request, caller: Caller = Depends(need(auth.CAP_INGEST))) -> dict:
+async def put_part(
+    upload_id: str, index: int, request: Request, caller: Caller = Depends(need(auth.CAP_INGEST))
+) -> dict:
     session = await _session(caller, upload_id)
     if not 0 <= index < session["part_count"]:
         raise documents.DocumentError(400, "bad_part", "分块序号越界")

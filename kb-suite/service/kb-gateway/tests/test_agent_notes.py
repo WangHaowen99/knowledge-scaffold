@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """Notes the gateway adds to agent tool results (synthetic data only).
 
 Unavailable backends, knowledge-base counts, grep truncation and files without text.
@@ -101,7 +103,9 @@ def test_doc_grep_and_wiki_browse_name_unavailable_knowledge_bases(client):
     assert {m["docId"] for m in grep["matches"]} == {"d1"} and grep["unavailableKbs"][0]["kbId"] == "wk_kb1"
     listing = client.post("/v1/tools/wiki_browse", headers=da("kb1,wk_kb1"), json={"kbId": "kb1"}).json()
     assert listing["native"] == "wiki_browse" and listing["unavailableKbs"][0]["kbId"] == "wk_kb1"
-    down = client.post("/v1/tools/wiki_browse", headers=da("kb1,wk_kb1"), json={"kbId": "wk_kb1", "listDocuments": True}).json()
+    down = client.post(
+        "/v1/tools/wiki_browse", headers=da("kb1,wk_kb1"), json={"kbId": "wk_kb1", "listDocuments": True}
+    ).json()
     assert "当前不可用" in down["error"] and down["unavailableKbs"][0]["name"] == "weknora 库"
 
 
@@ -251,7 +255,9 @@ def test_native_expand_and_document_listing_flag_files_without_text(client, prov
     data = client.post("/v1/tools/expand", headers=da("kb1"), json={"pageId": "d1:L1"}).json()
     assert data["noText"] is True
     _add_doc(providers["wk"], "wk_scan", "")
-    listing = client.post("/v1/tools/wiki_browse", headers=da("wk_kb1"), json={"kbId": "wk_kb1", "listDocuments": True}).json()
+    listing = client.post(
+        "/v1/tools/wiki_browse", headers=da("wk_kb1"), json={"kbId": "wk_kb1", "listDocuments": True}
+    ).json()
     flagged = [d["docId"] for d in listing["documents"] if d.get("noText")]
     assert flagged == ["wk_scan"] and "wk_scan.pdf" in listing["message"]
     page = client.post("/v1/tools/wiki_browse", headers=da("wk_kb1"), json={"pageId": "wk_scan:L1"}).json()
@@ -360,5 +366,13 @@ def test_mcp_search_error_keeps_the_backend_reason(client, providers):
 def test_unlisted_backends_carry_what_a_page_needs_to_keep_a_selection(client):
     _stop(client)
     down = client.get("/v1/kbs", headers=auth()).json()["unavailable_backends"]
-    assert down == [{"id": "wk", "label": "WeKnora", "type": "weknora", "error": "connection refused", "id_prefix": "wk_",
-                     "knowledge_bases": [{"id": "wk_kb1", "name": "weknora 库"}]}]
+    assert down == [
+        {
+            "id": "wk",
+            "label": "WeKnora",
+            "type": "weknora",
+            "error": "connection refused",
+            "id_prefix": "wk_",
+            "knowledge_bases": [{"id": "wk_kb1", "name": "weknora 库"}],
+        }
+    ]

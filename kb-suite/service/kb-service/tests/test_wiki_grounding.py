@@ -1,4 +1,9 @@
-"""Wiki pages: no internal slugs in the text, grounded prompts, index introduction follows deletions (synthetic data)."""
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
+"""Wiki pages use grounded prompts and keep internal slugs out of the text.
+
+The index introduction follows deletions. Tests use synthetic data.
+"""
 
 from __future__ import annotations
 
@@ -76,7 +81,9 @@ def _merge(monkeypatch, chunk_text: dict[str, str]) -> tuple[list[dict], dict]:
     item = {"type": "entity", "name": "乙储能", "slug": "entity/y-chu-neng", "aliases": [],
             "description": "储能企业", "details": ""}
     doc = {"id": "doc_b", "kb_id": "kb_demo", "tenant_id": "tenant_demo"}
-    asyncio.run(wiki_jobs._merge_item(doc, item, set(), chunk_text, kb_config.defaults(), "", {"entity/y-chu-neng"}, "", NAMES))
+    asyncio.run(
+        wiki_jobs._merge_item(doc, item, set(), chunk_text, kb_config.defaults(), "", {"entity/y-chu-neng"}, "", NAMES)
+    )
     return seen, created
 
 

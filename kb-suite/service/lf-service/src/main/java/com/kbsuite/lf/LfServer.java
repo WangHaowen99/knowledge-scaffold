@@ -1,9 +1,16 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
+
+import static com.kbsuite.lf.ChunkTranslator.map;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,10 +23,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-
-import static com.kbsuite.lf.ChunkTranslator.map;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * HTTP + SSE front of the loop-forest engine: the subset of DA-java's {@code /api/agents}
@@ -34,19 +42,22 @@ import static com.kbsuite.lf.ChunkTranslator.map;
  * POST /api/agents/inject/{taskId}   {message}
  * POST /api/agents/answer/{taskId}   404: loop-forest never asks the user
  * </pre>
+ *
+ * @since 0.1.0
  */
 public final class LfServer {
-
     private static final Logger LOGGER = LoggerFactory.getLogger(LfServer.class);
     private static final ObjectMapper JSON = new ObjectMapper()
             .disable(SerializationFeature.FAIL_ON_EMPTY_BEANS);
     private static final String API = "/api/agents/";
-    private static final long KEEPALIVE_MILLIS = 15_000;
+    private static final long KEEPALIVE_MILLIS = 15_000L;
 
     private final LfConfig cfg;
     private final TaskRegistry registry;
     private final Engine engine;
-    private final ExecutorService runs = Executors.newCachedThreadPool(daemon("lf-run"));
+    private final ExecutorService runs = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(1), daemon("lf-run"));
+    private ExecutorService httpWorkers;
     private HttpServer http;
 
     LfServer(LfConfig cfg, TaskRegistry registry, Engine engine) {
@@ -67,7 +78,9 @@ public final class LfServer {
     void start(int port) throws IOException {
         http = HttpServer.create(new InetSocketAddress(port), 64);
         http.createContext("/", this::handle);
-        http.setExecutor(Executors.newCachedThreadPool(daemon("lf-http")));
+        httpWorkers = new ThreadPoolExecutor(4, 64, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(128), daemon("lf-http"));
+        http.setExecutor(httpWorkers);
         http.start();
     }
 
@@ -76,6 +89,9 @@ public final class LfServer {
             http.stop(0);
         }
         runs.shutdownNow();
+        if (httpWorkers != null) {
+            httpWorkers.shutdownNow();
+        }
     }
 
     int port() {
@@ -172,7 +188,12 @@ public final class LfServer {
         stream(ex, task, 0);
     }
 
-    /** DA answers a busy conversation with an SSE error, which the provider retries. */
+    /**
+     * Answer a busy conversation with an SSE error that the provider retries.
+     *
+     * @param ex active HTTP exchange
+     * @throws IOException if the response cannot be written
+     */
     private void busy(HttpExchange ex) throws IOException {
         LfTask scratch = new LfTask("busy" + UUID.randomUUID().toString().replace("-", ""), "");
         scratch.emit("error", map("code", "ENGINE_BUSY",
@@ -231,7 +252,7 @@ public final class LfServer {
                 out.flush();
             }
         } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
+            LOGGER.debug("SSE stream interrupted", interrupted);
         }
     }
 
@@ -241,7 +262,13 @@ public final class LfServer {
                 given.getBytes(StandardCharsets.UTF_8), cfg.engineSecret().getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Control calls naming another conversation than the task's are treated as unknown (as DA does). */
+    /**
+     * Treat control calls naming another conversation as unknown, as DA does.
+     *
+     * @param ex active HTTP exchange
+     * @param task task being controlled
+     * @return whether the request may control the task
+     */
     private static boolean owns(HttpExchange ex, LfTask task) {
         String presented = ex.getRequestHeaders().getFirst("X-Da-Session-Id");
         return presented == null || presented.isBlank() || presented.equals(task.sessionId());
@@ -297,8 +324,11 @@ public final class LfServer {
 
     private static java.util.concurrent.ThreadFactory daemon(String prefix) {
         return runnable -> {
-            Thread thread = new Thread(runnable, prefix + "-" + UUID.randomUUID().toString().substring(0, 8));
+            Thread thread = Executors.defaultThreadFactory().newThread(runnable);
+            thread.setName(prefix + "-" + UUID.randomUUID().toString().substring(0, 8));
             thread.setDaemon(true);
+            thread.setUncaughtExceptionHandler((failedThread, failure) ->
+                    LOGGER.error("uncaught error in {}", failedThread.getName(), failure));
             return thread;
         };
     }

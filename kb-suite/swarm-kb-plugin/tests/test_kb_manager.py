@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """kb-manager plugin: the page's calls about declared backend mechanisms (contract section 9) reach the right
 gateway routes, and browser input that could leave its URL segment is refused.
 
@@ -81,6 +83,7 @@ def echo_json(request: httpx.Request) -> httpx.Response:
     """A gateway route that answers with the JSON body it was sent."""
     return httpx.Response(200, json=json.loads(request.content))
 
+
 def test_action_forwards_params(call: Any) -> None:
     call.gateway.routes[("POST", "/v1/kbs/da-1/actions/rebuild_index")] = reply(
         200, json={"job": {"id": "da-job-1", "status": "queued"}})
@@ -92,8 +95,12 @@ def test_action_forwards_params(call: Any) -> None:
 def test_document_scope_wins_and_ids_are_checked(call: Any, ext: Any) -> None:
     call.gateway.routes[("POST", "/v1/documents/d1/actions/summarize")] = reply(200, json={"result": 1})
     assert call("actions.run", {"kb_id": "k", "doc_id": "d1", "action": "summarize"}) == {"result": 1}
-    for bad in ({"kb_id": "k", "action": "Rebuild"}, {"kb_id": "../kbs", "action": "a"}, {"kb_id": "a/b", "action": "a"},
-                {"kb_id": "k", "action": "a", "params": [1]}):
+    for bad in (
+        {"kb_id": "k", "action": "Rebuild"},
+        {"kb_id": "../kbs", "action": "a"},
+        {"kb_id": "a/b", "action": "a"},
+        {"kb_id": "k", "action": "a", "params": [1]},
+    ):
         with pytest.raises(ext.RpcError) as err:
             call("actions.run", bad)
         assert err.value.code == "bad_request"
@@ -112,7 +119,10 @@ def test_views_missing_markdown_and_json(call: Any) -> None:
     call.gateway.routes[("GET", "/v1/kbs/k/views/quality")] = reply(
         404, json={"error": {"code": "not_found", "message": "还没有"}})
     assert call("views.get", {"doc_id": "d1", "view": "overview"}) == {"media_type": "text/markdown", "content": "# 概览"}
-    assert call("views.get", {"kb_id": "k", "view": "timeline"}) == {"media_type": "application/json", "content": {"items": []}}
+    assert call("views.get", {"kb_id": "k", "view": "timeline"}) == {
+        "media_type": "application/json",
+        "content": {"items": []},
+    }
     assert call("views.get", {"kb_id": "k", "view": "quality"}) == {"media_type": None, "content": None}
 
 

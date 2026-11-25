@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
 
 import java.util.List;
@@ -5,7 +9,6 @@ import java.util.Map;
 
 /** Executes a task to completion, emitting its events; tests substitute a scripted engine. */
 interface Engine {
-
     /**
      * One run-stream request.
      *

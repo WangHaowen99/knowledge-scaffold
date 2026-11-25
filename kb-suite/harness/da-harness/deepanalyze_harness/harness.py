@@ -200,7 +200,9 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         if not self._secret(context):
             raise ProviderStartupError(
                 f"environment variable {self._config.secret_env} is not set",
-                error=_error(f"{self.engine_name} engine secret is missing", code="SECRET_MISSING", category="auth_required"),
+                error=_error(
+                    f"{self.engine_name} engine secret is missing", code="SECRET_MISSING", category="auth_required"
+                ),
             )
         if not (self._config.tenant_id or str(context.metadata.get("tenant_id") or "")):
             raise ProviderStartupError(
@@ -239,8 +241,12 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         except httpx.HTTPError as exc:
             raise ProviderStartupError(
                 f"{self.engine_name} unreachable: {type(exc).__name__}",
-                error=_error(f"{self.engine_name} is unreachable", code=type(exc).__name__, category="server_unavailable",
-                             retryable=True),
+                error=_error(
+                    f"{self.engine_name} is unreachable",
+                    code=type(exc).__name__,
+                    category="server_unavailable",
+                    retryable=True,
+                ),
             ) from exc
         if ready.status_code >= 400:
             raise ProviderStartupError(

@@ -139,7 +139,12 @@ def create_body(body: dict, *, embedding_model_id: str, chat_model_id: str) -> d
         "description": body.get("description") or "",
         "embedding_model_id": embedding_model_id,
         "chunking_config": {"chunk_size": size, "chunk_overlap": overlap, "separators": DEFAULT_SEPARATORS},
-        "indexing_strategy": {"vector_enabled": True, "keyword_enabled": True, "wiki_enabled": wiki, "graph_enabled": False},
+        "indexing_strategy": {
+            "vector_enabled": True,
+            "keyword_enabled": True,
+            "wiki_enabled": wiki,
+            "graph_enabled": False,
+        },
     }
     if chat_model_id:
         out["summary_model_id"] = chat_model_id
@@ -161,7 +166,11 @@ def update_body(current: dict, patch: dict, *, chat_model_id: str) -> dict:
     if config.get("wiki_enabled") is not None:
         strategy["wiki_enabled"] = bool(config["wiki_enabled"])
     out_config: dict[str, Any] = {"chunking_config": chunking, "indexing_strategy": strategy}
-    if strategy.get("wiki_enabled") and chat_model_id and not (current.get("wiki_config") or {}).get("synthesis_model_id"):
+    if (
+        strategy.get("wiki_enabled")
+        and chat_model_id
+        and not (current.get("wiki_config") or {}).get("synthesis_model_id")
+    ):
         out_config["wiki_config"] = {**(current.get("wiki_config") or {}), "synthesis_model_id": chat_model_id}
     return {
         "name": patch.get("name") or current.get("name"),
@@ -274,7 +283,9 @@ def chunk_view(c: dict, ids: Ids) -> dict:
         "line_start": None,
         "anchor_id": None,
         "source_locators": locators(c.get("source_locators")),
-        "questions": [q.get("question") for q in ((c.get("metadata") or {}).get("generated_questions") or []) if q.get("question")],
+        "questions": [
+            q.get("question") for q in ((c.get("metadata") or {}).get("generated_questions") or []) if q.get("question")
+        ],
     }
 
 

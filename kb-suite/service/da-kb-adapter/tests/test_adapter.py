@@ -39,9 +39,23 @@ class FakeDa:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api/knowledge")
-        body = json.loads(request.content) if request.headers.get("content-type", "").startswith("application/json") and request.content else {}
-        self.calls.append((request.method, path, {"body": body, "params": dict(request.url.params), "raw": request.content,
-                                                  "headers": dict(request.headers)}))
+        body = (
+            json.loads(request.content)
+            if request.headers.get("content-type", "").startswith("application/json") and request.content
+            else {}
+        )
+        self.calls.append(
+            (
+                request.method,
+                path,
+                {
+                    "body": body,
+                    "params": dict(request.url.params),
+                    "raw": request.content,
+                    "headers": dict(request.headers),
+                },
+            )
+        )
         if request.url.path == "/api/health":
             return httpx.Response(200, json={"status": "ok"})
         handled = self.extras(request, path, body)
@@ -68,7 +82,9 @@ class FakeDa:
         m = re.match(r"^/kbs/k1/pages/([^/]+)$", path)
         if m:
             if request.url.params.get("level") == "L2":
-                return httpx.Response(200, json={"id": "p-l2", "level": "L2", "pageType": "fulltext", "content": FULLTEXT})
+                return httpx.Response(
+                    200, json={"id": "p-l2", "level": "L2", "pageType": "fulltext", "content": FULLTEXT}
+                )
             page_type = "structure_md" if self.structured else "overview"
             return httpx.Response(200, json={"id": m.group(1), "level": "L1", "pageType": page_type, "docId": "d1"})
         if path == "/search":
@@ -141,21 +157,61 @@ class FakeDaExtras:
             "/providers": {
                 "defaults": {"main": "main-llm", "summarizer": "main-llm", "embedding": "emb", "vlm": ""},
                 "providers": [
-                    {"id": "main-llm", "name": "主力模型", "type": "openai-compatible", "model": "qwen-plus",
-                     "apiKey": "••••••••abcd", "enabled": True, "endpoint": "https://llm.example.com/v1", "maxTokens": 0},
-                    {"id": "emb", "name": "emb", "type": "openai-compatible", "model": "text-embedding-v4", "apiKey": "",
-                     "enabled": True, "endpoint": "https://emb.example.com/v1", "dimension": 1024}]},
-            "/docling-config": {"ocr": True, "ocr_engine": "rapidocr", "table_mode": "accurate", "use_vlm": False,
-                                "vlm_mode": "inline", "vlm_api_url": "", "parallelism": 5, "layout_model": "x"},
-            "/mineru-config": {"apiUrl": "https://mineru.example.com", "defaultBackend": "pipeline", "defaultLang": "ch",
-                               "formulaEnable": True, "tableEnable": True, "imageAnalysis": True, "timeout": 600,
-                               "enabled": False},
-            "/vlm-config": {"thinkingEnabled": False, "thinkingParamType": "chat_template_kwargs", "maxTokens": 0,
-                            "timeoutMs": 300000},
+                    {
+                        "id": "main-llm",
+                        "name": "主力模型",
+                        "type": "openai-compatible",
+                        "model": "qwen-plus",
+                        "apiKey": "••••••••abcd",
+                        "enabled": True,
+                        "endpoint": "https://llm.example.com/v1",
+                        "maxTokens": 0,
+                    },
+                    {
+                        "id": "emb",
+                        "name": "emb",
+                        "type": "openai-compatible",
+                        "model": "text-embedding-v4",
+                        "apiKey": "",
+                        "enabled": True,
+                        "endpoint": "https://emb.example.com/v1",
+                        "dimension": 1024,
+                    },
+                ],
+            },
+            "/docling-config": {
+                "ocr": True,
+                "ocr_engine": "rapidocr",
+                "table_mode": "accurate",
+                "use_vlm": False,
+                "vlm_mode": "inline",
+                "vlm_api_url": "",
+                "parallelism": 5,
+                "layout_model": "x",
+            },
+            "/mineru-config": {
+                "apiUrl": "https://mineru.example.com",
+                "defaultBackend": "pipeline",
+                "defaultLang": "ch",
+                "formulaEnable": True,
+                "tableEnable": True,
+                "imageAnalysis": True,
+                "timeout": 600,
+                "enabled": False,
+            },
+            "/vlm-config": {
+                "thinkingEnabled": False,
+                "thinkingParamType": "chat_template_kwargs",
+                "maxTokens": 0,
+                "timeoutMs": 300000,
+            },
             "/pipeline-strategies": [
-                {"fileType": "pdf", "pipelines": [{"pipeline": "mineru", "priority": 1},
-                                                  {"pipeline": "docling", "priority": 2}]},
-                {"fileType": "spreadsheet", "pipelines": [{"pipeline": "native", "priority": 1}]}],
+                {
+                    "fileType": "pdf",
+                    "pipelines": [{"pipeline": "mineru", "priority": 1}, {"pipeline": "docling", "priority": 2}],
+                },
+                {"fileType": "spreadsheet", "pipelines": [{"pipeline": "native", "priority": 1}]},
+            ],
             "/parsing-priority-mode": {"mode": "quality", "config": {}},
             "auto_process": "true",
         }
@@ -244,8 +300,14 @@ class FakeDaExtras:
         if path == "/kbs/k1/documents/d1/media-metadata":
             return _json(200, self.media)
         if path == "/kbs/k1/documents/d1/download":
-            return httpx.Response(200, content=FILE_BYTES, headers={"content-type": "application/octet-stream",
-                                                                    "content-disposition": 'attachment; filename="x.md"'})
+            return httpx.Response(
+                200,
+                content=FILE_BYTES,
+                headers={
+                    "content-type": "application/octet-stream",
+                    "content-disposition": 'attachment; filename="x.md"',
+                },
+            )
         if path == "/kbs/k1/documents/d1/original":
             found = re.match(r"bytes=(\d+)-(\d*)", self.fake.calls[-1][2]["headers"].get("range", ""))
             if not found:
@@ -550,7 +612,9 @@ def test_long_file_names_keep_up_to_255_characters(client, fake):
 
 
 def test_too_long_folder_names_are_refused_readably(client, fake):
-    r = client.post("/v1/kbs/da_k1/documents", files={"file": ("a.md", b"# a")}, data={"folder_path": "手册/" + "层" * 100})
+    r = client.post(
+        "/v1/kbs/da_k1/documents", files={"file": ("a.md", b"# a")}, data={"folder_path": "手册/" + "层" * 100}
+    )
     assert r.status_code == 400 and "文件夹名称过长" in r.json()["error"]["message"]
     assert _uploads(fake) == []
 
@@ -593,7 +657,10 @@ def test_search_keeps_one_whole_page_hit_per_document():
             {"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:2", "page_type": "structure_md"}]
     kept = distinct_hits(hits)
     assert [(h["doc_id"], h["anchor_id"], h["page_type"]) for h in kept] == [
-        ("da_a05", None, "structure_md"), ("da_a04", None, "structure_md"), ("da_a05", "da_a05:paragraph:2", "structure_md")]
+        ("da_a05", None, "structure_md"),
+        ("da_a04", None, "structure_md"),
+        ("da_a05", "da_a05:paragraph:2", "structure_md"),
+    ]
 
 
 def test_search_drops_the_same_text_of_a_document_shown_twice():
@@ -603,7 +670,10 @@ def test_search_drops_the_same_text_of_a_document_shown_twice():
     hits = [{"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:1", "content": same},
             {"doc_id": "da_a05", "anchor_id": None, "content": " 第十二条  实施日期 "},
             {"doc_id": "da_a04", "anchor_id": None, "content": same}]
-    assert [(h["doc_id"], h["anchor_id"]) for h in distinct_hits(hits)] == [("da_a05", "da_a05:paragraph:1"), ("da_a04", None)]
+    assert [(h["doc_id"], h["anchor_id"]) for h in distinct_hits(hits)] == [
+        ("da_a05", "da_a05:paragraph:1"),
+        ("da_a04", None),
+    ]
 
 
 def test_search_puts_each_documents_best_hit_first():
@@ -723,8 +793,11 @@ def test_probe_answers_are_read_strictly():
 
 
 def test_folders_are_derived_and_filter_the_list(client, fake):
-    fake.docs = [{**fake.docs[0], "id": "a1", "folder_path": "规程/泵房"}, {**fake.docs[0], "id": "a2", "folder_path": "规程"},
-                 {**fake.docs[0], "id": "a3", "folder_path": ""}]
+    fake.docs = [
+        {**fake.docs[0], "id": "a1", "folder_path": "规程/泵房"},
+        {**fake.docs[0], "id": "a2", "folder_path": "规程"},
+        {**fake.docs[0], "id": "a3", "folder_path": ""},
+    ]
     assert client.get("/v1/kbs/da_k1/folders").json() == {"items": [{"path": "规程", "documents": 2},
                                                                    {"path": "规程/泵房", "documents": 1}]}
     listed = client.get("/v1/kbs/da_k1/documents", params={"folder": "/规程/"}).json()
@@ -886,7 +959,9 @@ def test_document_actions_answer_with_their_result(client, fake):
     assert r == {"result": "重新生成的摘要"}
     audit = client.post("/v1/documents/da_d1/actions/quality_audit", json={"params": {"re_extract": True}}).json()
     assert audit["result"]["评分"] == 62 and audit["result"]["已重新提取"] is True
-    assert [c for c in fake.calls if c[1] == "/kbs/k1/documents/d1/quality-audit"][-1][2]["params"] == {"reExtract": "true"}
+    assert [c for c in fake.calls if c[1] == "/kbs/k1/documents/d1/quality-audit"][-1][2]["params"] == {
+        "reExtract": "true"
+    }
 
 
 def test_job_ids_never_reach_da_unchecked(client, fake):
@@ -957,7 +1032,10 @@ def test_settings_put_writes_only_what_changed(client, fake):
     assert set(writes) == {"/providers/main-llm", "/defaults", "/key/auto_process", "/pipeline-strategies",
                            "/docling-config", "/vlm-config"}
     # an unchanged key goes back masked, so DA keeps it
-    assert writes["/providers/main-llm"]["apiKey"] == "••••••••abcd" and writes["/providers/main-llm"]["model"] == "qwen-max"
+    assert (
+        writes["/providers/main-llm"]["apiKey"] == "••••••••abcd"
+        and writes["/providers/main-llm"]["model"] == "qwen-max"
+    )
     assert writes["/defaults"] == {"summarizer": "emb"} and writes["/key/auto_process"] == {"value": False}
     assert writes["/docling-config"] == {"parallelism": 8} and writes["/vlm-config"] == {"timeoutMs": 60000}
     assert [p["pipeline"] for p in writes["/pipeline-strategies"][0]["pipelines"]] == ["docling", "mineru"]
@@ -1018,7 +1096,9 @@ def test_evidence_falls_back_to_the_structure_anchors(client, fake):
     anchors = client.get("/v1/documents/da_d1/structure").json()["anchors"]
     paragraph = next(a for a in anchors if a["type"] == "paragraph")
     ev = client.get(f"/v1/evidence/{paragraph['id']}").json()
-    assert ev["text"].startswith(paragraph["preview"][:10]) and ev["locators"][0]["line_start"] == paragraph["line_start"]
+    assert (
+        ev["text"].startswith(paragraph["preview"][:10]) and ev["locators"][0]["line_start"] == paragraph["line_start"]
+    )
 
 
 def test_evidence_of_unknown_or_foreign_anchors_is_not_found(client, fake):
@@ -1089,12 +1169,17 @@ def test_platform_entities_and_links_come_through_the_wiki(monkeypatch):
         assert [p["slug"] for p in entities["items"]] == ["entity/e2", "entity/e1"]
         page = c.get("/v1/kbs/da_k1/wiki/page", params={"slug": "entity/e1"}).json()
         assert page["page_type"] == "entity" and page["summary"] == "类型: 设备"
-        assert [r["slug"] for r in page["linked_from"]] == ["summary/d1"] and [r["slug"] for r in page["links_to"]] == ["entity/e2"]
+        assert [r["slug"] for r in page["linked_from"]] == ["summary/d1"] and [r["slug"] for r in page["links_to"]] == [
+            "entity/e2"
+        ]
         assert page["source_doc_ids"] == ["da_d1"]
         doc_page = c.get("/v1/kbs/da_k1/wiki/page", params={"slug": "summary/d1"}).json()
         assert [r["slug"] for r in doc_page["links_to"]] == ["entity/e1"]
         graph = c.get("/v1/kbs/da_k1/wiki/graph").json()
-        assert {(e["source"], e["target"]) for e in graph["edges"]} == {("summary/d1", "entity/e1"), ("entity/e1", "entity/e2")}
+        assert {(e["source"], e["target"]) for e in graph["edges"]} == {
+            ("summary/d1", "entity/e1"),
+            ("entity/e1", "entity/e2"),
+        }
         assert {n["slug"]: n["degree"] for n in graph["nodes"]}["entity/e1"] == 2
         centered = c.get("/v1/kbs/da_k1/wiki/graph", params={"center": "entity/e2"}).json()
         assert {n["slug"] for n in centered["nodes"]} == {"entity/e1", "entity/e2"}
@@ -1126,12 +1211,23 @@ DA_ANCHORS = [
     {"id": "d1:paragraph:3", "type": "paragraph", "preview": "循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。", "lineStart": 2},
 ]
 DOCLING = {
-    "schema_name": "DoclingDocument", "pages": {"1": {"size": {"width": 595.2756, "height": 841.8898}}},
+    "schema_name": "DoclingDocument",
+    "pages": {"1": {"size": {"width": 595.2756, "height": 841.8898}}},
     "texts": [
-        {"label": "section_header", "text": "示例换热站运行规程",
-         "prov": [{"page_no": 1, "bbox": {"l": 72, "t": 774.2648, "r": 378, "b": 759.8648, "coord_origin": "BOTTOMLEFT"}}]},
-        {"label": "text", "text": "循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。",
-         "prov": [{"page_no": 1, "bbox": {"l": 72, "t": 620.1398, "r": 360, "b": 610.5398, "coord_origin": "BOTTOMLEFT"}}]},
+        {
+            "label": "section_header",
+            "text": "示例换热站运行规程",
+            "prov": [
+                {"page_no": 1, "bbox": {"l": 72, "t": 774.2648, "r": 378, "b": 759.8648, "coord_origin": "BOTTOMLEFT"}}
+            ],
+        },
+        {
+            "label": "text",
+            "text": "循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。",
+            "prov": [
+                {"page_no": 1, "bbox": {"l": 72, "t": 620.1398, "r": 360, "b": 610.5398, "coord_origin": "BOTTOMLEFT"}}
+            ],
+        },
     ],
 }
 
@@ -1272,7 +1368,7 @@ def test_chunks_carry_the_anchor_that_starts_in_them(monkeypatch):
 
 
 def test_chunk_anchors_follow_the_text_not_das_line_numbers():
-    from da_kb_adapter.mapping import anchor_for, locate_anchors, split_chunks
+    from da_kb_adapter.mapping import anchor_for, locate_anchors
 
     located = locate_anchors(STRUCTURED, DA_ANCHORS)
     assert [a for _, a in located] == ["d1:heading:0", "d1:paragraph:0", "d1:paragraph:1", "d1:paragraph:2",

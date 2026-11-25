@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """provider-kit's ``reading.grep`` over many documents: one slow pattern ends the grep quickly (synthetic text only).
 
 provider-kit has no test run of its own; its pieces are tested from the adapters.

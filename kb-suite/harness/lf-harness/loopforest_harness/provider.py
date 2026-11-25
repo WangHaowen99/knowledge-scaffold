@@ -24,7 +24,8 @@ class LoopForestHarnessProvider:
     def create(config: JsonObject) -> LoopForestHarness:
         return LoopForestHarness(DeepAnalyzeConfig.from_mapping(config, env_prefix=ENV_PREFIX))
 
-    def model_config(self, choice: Any, *, fallback: Any = None) -> JsonObject:
+    @staticmethod
+    def model_config(choice: Any, *, fallback: Any = None) -> JsonObject:
         """``ModelConfigProvider`` hook: the service runs the model it is configured with."""
         del choice, fallback
         return {}

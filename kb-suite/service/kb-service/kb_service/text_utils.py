@@ -24,7 +24,7 @@ def tokens(text: str) -> set[str]:
         if _CJK_RUN.match(run):
             if len(run) == 1:
                 continue
-            out.update(run[i : i + 2] for i in range(len(run) - 1))
+            out.update(run[i: i + 2] for i in range(len(run) - 1))
         elif len(run) > 1:
             out.add(run)
     return out
@@ -73,7 +73,7 @@ def parse_json_object(text: str) -> dict:
     end = cleaned.rfind("}")
     if start == -1 or end <= start:
         raise ValueError("no JSON object in model output")
-    value = json.loads(cleaned[start : end + 1], strict=False)
+    value = json.loads(cleaned[start: end + 1], strict=False)
     if not isinstance(value, dict):
         raise ValueError("model output is not a JSON object")
     return value

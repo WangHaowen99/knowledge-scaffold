@@ -1,4 +1,12 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
+
+import static com.kbsuite.lf.ChunkTranslator.map;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,13 +24,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import static com.kbsuite.lf.ChunkTranslator.map;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
+/** HTTP and SSE behavior of the Loop Forest service. */
 class LfServerTest {
-
     private static final String SECRET = "s3cret";
+
+    private LfServer server;
+    private ScriptedEngine engine;
+    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     /** Emits start + one delta, then waits until released (or cancelled), then completes. */
     static final class ScriptedEngine implements Engine {
@@ -45,7 +53,7 @@ class LfServerTest {
                     }
                 }
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                task.requestCancel();
             }
             if (task.cancelRequested()) {
                 task.emit("done", map("status", "cancelled"));
@@ -57,10 +65,6 @@ class LfServerTest {
             task.finish("completed");
         }
     }
-
-    private LfServer server;
-    private ScriptedEngine engine;
-    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     @BeforeEach
     void start() throws Exception {
@@ -104,8 +108,10 @@ class LfServerTest {
 
     @Test
     void streamsTheRunAndPassesScopeHistoryAndMcpServers() throws Exception {
-        var pending = runStream("s1", "{\"sessionId\":\"s1\",\"input\":\"问\",\"scope\":{\"kbIds\":[\"kb1\"]},"
-                + "\"runtimeConfig\":{\"version\":1,\"mcpServers\":[{\"serverName\":\"team\",\"serverPath\":\"http://b\"}]}}");
+        var pending = runStream("s1", "{\"sessionId\":\"s1\",\"input\":\"问\","
+                + "\"scope\":{\"kbIds\":[\"kb1\"]},"
+                + "\"runtimeConfig\":{\"version\":1,\"mcpServers\":[{"
+                + "\"serverName\":\"team\",\"serverPath\":\"http://b\"}]}}");
         awaitTaskId();
         engine.release.countDown();
         String sse = pending.get(10, TimeUnit.SECONDS).body();

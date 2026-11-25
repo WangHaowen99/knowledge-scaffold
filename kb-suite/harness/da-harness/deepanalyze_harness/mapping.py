@@ -360,7 +360,8 @@ class DaTurnState:
     def _provider_event(event: str, data: dict[str, Any]) -> Mapped:
         return Mapped(ProviderEvent(provider=PROVIDER, event_type=event, schema_version="1", payload=json_safe(data)))
 
-    def _file_fetch(self, data: dict[str, Any], item_id: str) -> list[Mapped]:
+    @staticmethod
+    def _file_fetch(data: dict[str, Any], item_id: str) -> list[Mapped]:
         """A pushed file's ``tool_result`` -> a :class:`FileFetch` the harness turns into a ``file`` item."""
 
         if str(data.get("toolName") or "") != PUSH_FILE_TOOL:

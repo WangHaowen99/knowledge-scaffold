@@ -353,7 +353,9 @@ def source_card() -> str:
 
 
 def _source_text(source: dict) -> str:
-    where = " · ".join(x for x in (source.get("title"), source.get("section_title"), _location(source.get("locators"))) if x)
+    where = " · ".join(
+        x for x in (source.get("title"), source.get("section_title"), _location(source.get("locators"))) if x
+    )
     return f"出处：{where}\n{source.get('text') or ''}"
 
 
@@ -424,7 +426,7 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
 @_within_budget
 async def grep_documents(pattern: str, kb_ids: list[str] | None = None, max_results: int = 20,
                          max_lines_per_doc: int = 10) -> str:
-    """在知识库正文中逐行查找正则或字面量（穷尽扫描），返回命中行和行号。
+    """按行检索知识库正文中的正则或字面量（穷尽扫描），返回匹配内容和行号。
 
     每篇最多返回 max_lines_per_doc 行（最大 100）；某篇被截断时该篇 truncated=true，message 写明还有多少处没有返回。
     """

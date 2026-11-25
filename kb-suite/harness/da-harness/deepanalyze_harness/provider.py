@@ -21,7 +21,8 @@ class DeepAnalyzeHarnessProvider:
     def create(config: JsonObject) -> DeepAnalyzeHarness:
         return DeepAnalyzeHarness(DeepAnalyzeConfig.from_mapping(config))
 
-    def model_config(self, choice: Any, *, fallback: Any = None) -> JsonObject:
+    @staticmethod
+    def model_config(choice: Any, *, fallback: Any = None) -> JsonObject:
         """``ModelConfigProvider`` hook: DA runs the model configured on the engine.
 
         A team may still assign a built-in model to the member; it is accepted

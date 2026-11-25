@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """da-analyst plugin: conversations outlive page connections and keep a transcript.
 
 Needs jiuwenswarm and openjiuwen (run inside the Swarm image, see deploy/compose/README.md).
@@ -112,8 +114,10 @@ class FakeHarness:
 
 
 class FakeProvider:
-    class card:  # noqa: N801 - mirrors provider().card
+    class Card:
         optional_host_capabilities = frozenset()
+
+    card = Card
 
     @staticmethod
     def create(config: dict[str, Any]) -> FakeHarness:
@@ -188,7 +192,9 @@ async def test_transcript_folds_output_deltas_and_skips_unused_events(ext: Any) 
     outputs = [e for e in transcript.events if e["t"] == "output"]
     assert [(e["output_id"], e["content"]) for e in outputs] == [("o1", "第一段"), ("o2", "重写")]
     assert all("seq" not in e for e in transcript.events)
-    transcript.record({"seq": 9, "t": "tool", "turn_id": "t1", "item_id": "call-2", "phase": "started", "name": "kb_search"})
+    transcript.record(
+        {"seq": 9, "t": "tool", "turn_id": "t1", "item_id": "call-2", "phase": "started", "name": "kb_search"}
+    )
     assert transcript.events[-1]["item_id"] == "call-2"  # the page keys tool cards by it
     assert not any(e["t"] == "usage" for e in transcript.events)
     assert transcript.title == "对比 报警值和联锁值"
@@ -297,7 +303,9 @@ async def test_history_list_reads_only_the_summary(ext: Any) -> None:
     transcript = ext.Transcript("big", "deepanalyze")
     transcript.add_user("c1", "长对话", [])
     for i in range(50):
-        transcript.record({"t": "tool", "turn_id": "t1", "item_id": f"i{i}", "phase": "completed", "result": "检" * 2000})
+        transcript.record(
+            {"t": "tool", "turn_id": "t1", "item_id": f"i{i}", "phase": "completed", "result": "检" * 2000}
+        )
     await transcript.save()
     path = ext.Transcript.path_for("big")
     raw = path.read_bytes()
@@ -597,7 +605,10 @@ async def test_other_pages_see_what_one_page_put_in(ext: Any) -> None:
 
 
 async def test_empty_selection_means_every_knowledge_base(ext: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    kbs = [{"id": "kb1", "name": "a", "documents": 1, "backend": ""}, {"id": "kb2", "name": "b", "documents": 1, "backend": ""}]
+    kbs = [
+        {"id": "kb1", "name": "a", "documents": 1, "backend": ""},
+        {"id": "kb2", "name": "b", "documents": 1, "backend": ""},
+    ]
 
     async def list_kbs() -> list[dict[str, Any]]:
         return list(kbs)

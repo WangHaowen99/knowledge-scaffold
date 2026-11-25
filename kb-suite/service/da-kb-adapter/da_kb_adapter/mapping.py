@@ -50,7 +50,7 @@ def doc_status(doc: dict) -> str:
     return status
 
 
-def _int(value) -> int | None:
+def int_or_none(value) -> int | None:
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -65,7 +65,7 @@ def doc_view(doc: dict, kb_id: str, ids: Ids, summary: str | None = None) -> dic
         "title": name.rsplit(".", 1)[0] if "." in name else name,
         "file_name": name or None,
         # node-pg returns BIGINT as a string
-        "file_size": _int(doc.get("file_size")),
+        "file_size": int_or_none(doc.get("file_size")),
         "file_type": (doc.get("file_type") or "").lower(),
         "folder_path": doc.get("folder_path") or "",
         "source_type": "file",
@@ -123,7 +123,7 @@ def chunk_view(doc_id: str, seq: int, line_start: int, content: str, ids: Ids, a
     }
 
 
-def _page_title(title: str) -> str:
+def page_title(title: str) -> str:
     # legacy pages are titled "Abstract: {docId}" and so on
     for prefix in ("Abstract: ", "Overview: ", "Document: "):
         title = title.removeprefix(prefix)
@@ -184,7 +184,7 @@ def hit_view(r: dict, ids: Ids, filenames: dict[str, str]) -> dict:
         "kb_id": ids.out(r.get("kbId")),
         "seq": 0,
         "chunk_type": "summary" if r.get("pageType") == "abstract" else "text",
-        "title": filenames.get(doc_id) or _page_title(r.get("title") or ""),
+        "title": filenames.get(doc_id) or page_title(r.get("title") or ""),
         "file_name": filenames.get(doc_id),
         "context_header": "",
         "content": hit_text(r.get("snippet")),
@@ -252,7 +252,11 @@ def leveled_results(results: object) -> list[dict]:
         for r in (results or {}).get(level) or [] if isinstance(results, dict) else []:
             page = r.get("pageId")
             # L1 may be an overview or a structure page; L0 and L2 have one page type each
-            row = {**r, "level": level, "pageType": r.get("pageType") or {"L0": "abstract", "L2": "fulltext"}.get(level)}
+            row = {
+                **r,
+                "level": level,
+                "pageType": r.get("pageType") or {"L0": "abstract", "L2": "fulltext"}.get(level),
+            }
             if page not in merged or float(row.get("score") or 0) > float(merged[page].get("score") or 0):
                 merged[page] = row
     return sorted(merged.values(), key=lambda r: -float(r.get("score") or 0))
@@ -327,7 +331,7 @@ def summary_item(doc: dict, ids: Ids, summary: str | None) -> dict:
 
 
 def page_item(page_type: str, page: dict, ids: Ids, summary: str = "", sources: int = 0) -> dict:
-    return _item(ids.out(page["id"]), page_slug(page_type, page["id"]), _page_title(page.get("title") or ""),
+    return _item(ids.out(page["id"]), page_slug(page_type, page["id"]), page_title(page.get("title") or ""),
                  WIKI_TYPE[page_type], summary, sources, page.get("updatedAt") or page.get("updated_at"))
 
 
@@ -335,7 +339,7 @@ def wiki_hit(r: dict, ids: Ids) -> dict:
     page_type = r.get("pageType") or "report"
     return {
         "chunk_id": ids.out(r.get("pageId")), "doc_id": None, "kb_id": ids.out(r.get("kbId")), "seq": 0,
-        "chunk_type": "wiki_page", "title": _page_title(r.get("title") or ""), "file_name": None,
+        "chunk_type": "wiki_page", "title": page_title(r.get("title") or ""), "file_name": None,
         "context_header": "", "content": hit_text(r.get("snippet")), "score": float(r.get("score") or 0.0),
         "relevance": None, "line_start": None, "anchor_id": None, "locators": [],
         "wiki_slug": page_slug(page_type, r.get("pageId")), "wiki_type": WIKI_TYPE[page_type], "wiki_sources": [],
@@ -402,7 +406,9 @@ def quality_rows(report: dict) -> list[dict]:
             "已重新提取": bool(audit.get("reExtracted")), "模型": audit.get("modelUsed"),
             "审计时间": audit.get("auditedAt"),
         })
-    rows.sort(key=lambda r: (not isinstance(r["评分"], (int, float)), r["评分"] if isinstance(r["评分"], (int, float)) else 0))
+    rows.sort(
+        key=lambda r: (not isinstance(r["评分"], (int, float)), r["评分"] if isinstance(r["评分"], (int, float)) else 0)
+    )
     return rows
 
 
@@ -450,7 +456,7 @@ def timeline_events(data: dict, titles: dict[str, str]) -> list[dict]:
 
     events = []
     for e in data.get("events") or []:
-        source = _page_title(e.get("sourceTitle") or "")
+        source = page_title(e.get("sourceTitle") or "")
         events.append({"date": e.get("date"), "title": strip_doctags(e.get("title") or ""),
                        "description": strip_doctags(e.get("description") or ""), "source": titles.get(source, source)})
     return events
@@ -639,7 +645,9 @@ def snippet_around(text: str, query: str, before: int = 100, after: int = 300) -
 
 
 def passage_at(text: str, snippet: str, query: str) -> int | None:
-    """Offset in ``text`` of the passage a hit shows: the query inside the snippet's span, else where the snippet starts.
+    """Return the offset of the passage shown by a hit in ``text``.
+
+    Prefer the query inside the snippet's span; otherwise use the snippet start.
 
     ``None`` when the snippet is not found in the text and neither is the query.
     """
@@ -722,7 +730,9 @@ def raw_items(raw: object) -> list[dict]:
                 if spans and isinstance(box, list) and len(box) == 4:
                     items.append({"text": _norm("".join(spans)), "page": page_idx + 1, "bbox": [float(v) for v in box]})
         return items
-    heights = {str(k): (v.get("size") or {}).get("height") for k, v in (raw.get("pages") or {}).items() if isinstance(v, dict)}
+    heights = {
+        str(k): (v.get("size") or {}).get("height") for k, v in (raw.get("pages") or {}).items() if isinstance(v, dict)
+    }
     for kind in ("texts", "tables"):
         for item in raw.get(kind) or []:
             text = item.get("text")
@@ -744,7 +754,13 @@ def raw_items(raw: object) -> list[dict]:
                 if not isinstance(height, (int, float)):
                     continue
                 top, bottom = height - top, height - bottom
-            items.append({"text": _norm(text), "page": page, "bbox": [round(left, 2), round(top, 2), round(right, 2), round(bottom, 2)]})
+            items.append(
+                {
+                    "text": _norm(text),
+                    "page": page,
+                    "bbox": [round(left, 2), round(top, 2), round(right, 2), round(bottom, 2)],
+                }
+            )
     return items
 
 

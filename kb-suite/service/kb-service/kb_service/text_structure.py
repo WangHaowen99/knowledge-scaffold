@@ -30,7 +30,7 @@ def outline(markdown: str) -> list[str]:
     heads = []
     for block in parse_blocks(markdown):
         if block.kind == "heading":
-            heads.append("  " * (block.level - 1) + markdown[block.start : block.end].lstrip("#").strip())
+            heads.append("  " * (block.level - 1) + markdown[block.start: block.end].lstrip("#").strip())
             if len(heads) >= OUTLINE_LIMIT:
                 break
     return heads
@@ -42,14 +42,14 @@ def section(markdown: str, heading: str) -> str | None:
     for i, block in enumerate(blocks):
         if block.kind != "heading":
             continue
-        title = markdown[block.start : block.end].lstrip("#").strip()
+        title = markdown[block.start: block.end].lstrip("#").strip()
         if title == target or target in title:
             end = len(markdown)
-            for later in blocks[i + 1 :]:
+            for later in blocks[i + 1:]:
                 if later.kind == "heading" and later.level <= block.level:
                     end = later.start
                     break
-            return markdown[block.start : end]
+            return markdown[block.start: end]
     return None
 
 
@@ -65,14 +65,16 @@ def anchors(markdown: str, doc_id: str, start: int, end: int) -> list[dict]:
                 "id": block.anchor_id,
                 "type": block.anchor_id.split(":")[-2] if block.anchor_id else block.kind,
                 "line_start": markdown.count("\n", 0, block.start) + 1,
-                "preview": markdown[block.start : block.end][:80],
+                "preview": markdown[block.start: block.end][:80],
                 "section_title": block.header_path[-1] if block.header_path else None,
             }
         )
     return out
 
 
-def window(markdown: str, doc_id: str, *, offset: int = 0, limit: int = 30000, heading: str | None = None) -> dict | None:
+def window(
+    markdown: str, doc_id: str, *, offset: int = 0, limit: int = 30000, heading: str | None = None
+) -> dict | None:
     """A readable piece of the document: one section (``heading``) or ``limit`` characters from ``offset``.
 
     A window ends on a line break when one is in its second half. ``limit=0``
@@ -366,7 +368,7 @@ class _Shape:
 
         items = list(seq)
         for i, (op, av) in enumerate(items):
-            rest, rest_nullable = self.first(items[i + 1 :])
+            rest, rest_nullable = self.first(items[i + 1:])
             after = rest | follow if rest_nullable else rest
             found = self._item_risk(op, av, after, in_loop)
             if found:

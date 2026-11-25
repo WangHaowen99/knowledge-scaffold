@@ -537,12 +537,15 @@ async def search(
     trace: dict | None = None,
     warnings: list[str] | None = None,
 ) -> list[Hit]:
-    """Hybrid search. ``min_score`` filters on ``relevance`` (0-1); ``options``
+    """Search chunks and wiki pages with hybrid retrieval.
+
+    ``min_score`` filters on ``relevance`` (0-1); ``options``
     overrides the knowledge bases' retrieval settings for this call.
     ``include_chunks=False`` searches wiki pages only (every wiki-enabled
     knowledge base, ``wiki_limit`` pages). When the embedding model fails the
     search falls back to keywords and appends a note to ``warnings``; it raises
-    SearchUnavailable when keywords are off too."""
+    SearchUnavailable when keywords are off too.
+    """
 
     started = time.perf_counter()
     if not kb_ids or not query.strip():
@@ -560,6 +563,7 @@ async def search(
         return overrides.get(name, getattr(cfg_of(hit.kb_id).retrieval, name))
 
     chunk_kbs = [k for k in kb_ids if include_chunks and cfg_of(k).indexing.rag_enabled]
+
     def wiki_searchable(kb_id: str) -> bool:
         wiki = cfg_of(kb_id).wiki
         if not (include_wiki and wiki.enabled):
@@ -849,7 +853,9 @@ async def grep(
     )
 
 
-def _grep_rows(rows: list, regex: re.Pattern[str], mode: str, pattern: str, max_results: int, max_lines_per_doc: int) -> dict:
+def _grep_rows(
+    rows: list, regex: re.Pattern[str], mode: str, pattern: str, max_results: int, max_lines_per_doc: int
+) -> dict:
     matches = []
     total = 0
     docs_hit = 0
