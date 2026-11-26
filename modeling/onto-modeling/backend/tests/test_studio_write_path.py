@@ -1,6 +1,7 @@
 """Studio 写路径（草稿/租约/确定性分流）、报告条目解析与回收站的测试。"""
 
 import asyncio
+import subprocess
 import shutil
 import time
 from pathlib import Path
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import report_items, studio
+from app.services import report_items, studio, workspace as workspace_service
 from app.services.workspace import WorkspaceError, WorkspaceManager
 
 OBJECT_OK = """# 对象描述
@@ -547,12 +548,93 @@ def test_restore_conflicting_id_gets_new_id(manager: WorkspaceManager):
     assert manager.get_project(restored["id"])["name"] == "重名"
 
 
-def test_delete_file_only_knowledge(manager: WorkspaceManager):
+def test_delete_file_allows_knowledge_and_sql_resources_only(manager: WorkspaceManager):
     meta = manager.create_project("知识")
     manager.write_file(meta["id"], "knowledge/规则一.md", "# 规则一\n\n内容")
     manager.delete_file(meta["id"], "knowledge/规则一.md", author="alice")
+    manager.write_file(meta["id"], "ontology/scripts/nested/query.sql", "SELECT 1;\n")
+    manager.delete_file(meta["id"], "ontology/scripts/nested/query.sql", author="alice")
+    assert not (manager.project_root(meta["id"]) / "ontology/scripts/nested").exists()
     with pytest.raises(WorkspaceError):
         manager.delete_file(meta["id"], "research/x.md")
+
+
+def test_delete_sql_commits_only_target_and_keeps_other_staged_changes(
+    manager: WorkspaceManager,
+):
+    meta = manager.create_project("SQL 删除提交边界")
+    root = manager.project_root(meta["id"])
+    sql = root / "ontology" / "scripts" / "query.sql"
+    sql.write_text("SELECT 1;\n", encoding="utf-8")
+    subprocess.run(["git", "add", "ontology/scripts/query.sql"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-m", "seed sql"], cwd=root, check=True)
+    document = root / "ontology" / "object" / "unfinished.md"
+    document.write_text("unfinished\n", encoding="utf-8")
+    subprocess.run(["git", "add", "ontology/object/unfinished.md"], cwd=root, check=True)
+
+    result = manager.delete_file(meta["id"], "ontology/scripts/query.sql")
+
+    committed = subprocess.run(
+        ["git", "show", "--pretty=", "--name-only", result["commit"]],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--name-only"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert committed == ["ontology/scripts/query.sql"]
+    assert staged == ["ontology/object/unfinished.md"]
+
+
+def test_delete_untracked_sql_succeeds_without_git_commit(manager: WorkspaceManager):
+    meta = manager.create_project("未跟踪 SQL 删除")
+    root = manager.project_root(meta["id"])
+    sql = root / "ontology" / "scripts" / "nested" / "query.sql"
+    sql.parent.mkdir()
+    sql.write_text("SELECT 1;\n", encoding="utf-8")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    result = manager.delete_file(meta["id"], "ontology/scripts/nested/query.sql")
+
+    assert result["commit"] == ""
+    assert not sql.exists()
+    assert not sql.parent.exists()
+    assert subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+    ).stdout.strip() == head
+
+
+def test_delete_sql_restores_file_when_git_commit_fails(
+    manager: WorkspaceManager, monkeypatch: pytest.MonkeyPatch
+):
+    meta = manager.create_project("SQL 删除失败恢复")
+    root = manager.project_root(meta["id"])
+    sql = root / "ontology" / "scripts" / "query.sql"
+    original = b"SELECT 1;\n"
+    sql.write_bytes(original)
+    subprocess.run(["git", "add", "ontology/scripts/query.sql"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-m", "seed sql"], cwd=root, check=True)
+    real_git = workspace_service._git
+
+    def fail_commit(cwd: Path, *args: str) -> str:
+        if args and args[0] == "commit":
+            raise WorkspaceError("synthetic commit failure", 500)
+        return real_git(cwd, *args)
+
+    monkeypatch.setattr(workspace_service, "_git", fail_commit)
+
+    with pytest.raises(WorkspaceError, match="synthetic commit failure"):
+        manager.delete_file(meta["id"], "ontology/scripts/query.sql")
+
+    assert sql.read_bytes() == original
 
 
 CODEGEN_REPORT = """# 脚本化候选扫描 — 2026-01-01 10:00 Asia/Shanghai

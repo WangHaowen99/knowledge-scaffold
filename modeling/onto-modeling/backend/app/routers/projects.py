@@ -24,7 +24,7 @@ from ..services.workspace import (
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 workspaces = WorkspaceManager(config.DATA_DIR, config.ASSETS_DIR)
 
-SEARCHABLE_SUFFIXES = (".md", ".txt", ".py", ".mmd", ".yaml", ".yml", ".csv")
+SEARCHABLE_SUFFIXES = (".md", ".txt", ".py", ".sql", ".mmd", ".yaml", ".yml", ".csv")
 MAX_SEARCH_HITS = 80
 
 
@@ -734,6 +734,12 @@ def write_file(project_id: str, body: WriteFileBody, request: Request):
         base_revision=body.base_revision,
         author=_request_user(request),
     )
+
+
+@router.delete("/{project_id}/file")
+def delete_file(project_id: str, path: str, request: Request):
+    ensure_access(project_id, request, write=True)
+    return workspaces.delete_file(project_id, path, author=_request_user(request))
 
 
 @router.get("/{project_id}/excel")

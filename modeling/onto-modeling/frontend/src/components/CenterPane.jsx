@@ -58,7 +58,7 @@ import CodeEditor from './cm/CodeEditor.jsx';
 import MergeDiff from './cm/MergeDiff.jsx';
 import ExcelView from './ExcelView.jsx';
 import HtmlPreview from './HtmlPreview.jsx';
-import SourcePreview from './SourcePreview.jsx';
+import SourcePreview, { DownloadButton } from './SourcePreview.jsx';
 
 const StudioView = lazy(() => import('./StudioView.jsx'));
 const SolverModelPanel = lazy(() => import('./SolverModelPanel.jsx'));
@@ -322,7 +322,7 @@ export const Markdown = memo(function Markdown({ content, onWikiLink, onOpenFile
   );
 });
 
-const PREVIEWABLE = /\.(md|markdown|txt|py|json|yaml|yml|csv|mmd)$/i;
+const PREVIEWABLE = /\.(md|markdown|txt|py|sql|json|yaml|yml|csv|mmd)$/i;
 
 // 代码/配置文件只读预览：包成代码卡（语法高亮 + 复制），不再误当 markdown 渲染
 function CodePreview({ content, lang }) {
@@ -511,7 +511,7 @@ function FilePreviewBody({
 
   if (ext === 'mmd') return <MermaidBlock code={content} />;
   if (ext === 'csv') return <CsvTable text={content} />;
-  if (['py', 'json', 'yaml', 'yml'].includes(ext)) {
+  if (['py', 'sql', 'json', 'yaml', 'yml'].includes(ext)) {
     return <CodePreview content={content} lang={ext === 'yml' ? 'yaml' : ext} />;
   }
   if (ext === 'txt') return <pre className="plain-text">{content}</pre>;
@@ -867,7 +867,20 @@ export default function CenterPane({
   const isDrawio = !!file && /\.(drawio|dio)$/i.test(file);
   const isExcel = kind === 'excel';
   const isHtml = !!file && /\.html?$/i.test(file);
+  const isSqlResource = !!file && /^ontology\/scripts\/.+\.sql$/i.test(file);
   const isSource = ['segments', 'pdf', 'image', 'download'].includes(kind);
+  const deleteSqlResource = async () => {
+    try {
+      await api.deleteFile(project.id, file);
+      draftsRef.current.delete(file);
+      setEditing(false);
+      setContent({ error: 'SQL 辅助资源已删除', deleted: true });
+      onWorkspaceChanged?.();
+      message.success('SQL 辅助资源已删除');
+    } catch (error) {
+      message.error(error.message);
+    }
+  };
   useEffect(() => {
     setEditing(false);
     setConflict(null);
@@ -1268,7 +1281,22 @@ export default function CenterPane({
             {file && content?.unsupported && !isHtml && !isDrawio && !isExcel && (
               <SourcePreview project={project} path={file} kind="download" />
             )}
-            {file && content?.error && <Empty description={content.error} />}
+            {file && content?.error && (
+              <Empty description={content.error}>
+                {isSqlResource && !content.deleted && (
+                  <Space>
+                    <DownloadButton project={project} path={file} size="middle" />
+                    <Popconfirm
+                      title="删除该 SQL 辅助资源？"
+                      description="删除后重新发布的知识包将不再包含该文件。"
+                      onConfirm={deleteSqlResource}
+                    >
+                      <Button danger>删除</Button>
+                    </Popconfirm>
+                  </Space>
+                )}
+              </Empty>
+            )}
             {file && content?.content != null && (
               <>
                 <Space style={{ marginBottom: 8 }} align="center" wrap>
@@ -1289,6 +1317,7 @@ export default function CenterPane({
                     )}
                   </span>
                   {content.truncated && <Tag color="warning">仅显示前 512KB</Tag>}
+                  {isSqlResource && <Tag color="blue">SQL 辅助资源（不执行）</Tag>}
                   {dirty && <Tag color="warning">未保存</Tag>}
                   {isManagedSolverPath(file) ? (
                     // 求解契约整目录受管（文件写接口拒绝），只能在面板里整体编辑与校验
@@ -1296,9 +1325,25 @@ export default function CenterPane({
                       在求解模型中编辑
                     </Button>
                   ) : !editing ? (
-                    <Button size="small" onClick={() => setEditing(true)}>
-                      编辑
-                    </Button>
+                    <>
+                      <Button
+                        size="small"
+                        disabled={content.truncated}
+                        title={content.truncated ? '文件只加载了部分内容，不能直接编辑' : ''}
+                        onClick={() => setEditing(true)}
+                      >
+                        编辑
+                      </Button>
+                      {isSqlResource && (
+                        <Popconfirm
+                          title="删除该 SQL 辅助资源？"
+                          description="删除后重新发布的知识包将不再包含该文件。"
+                          onConfirm={deleteSqlResource}
+                        >
+                          <Button size="small" danger>删除</Button>
+                        </Popconfirm>
+                      )}
+                    </>
                   ) : (
                     <>
                       <Button

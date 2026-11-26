@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -754,17 +755,43 @@ class WorkspaceManager:
         target = self._resolve_inside(root, rel_path)
         if not target.is_file():
             raise WorkspaceError("文件不存在", 404)
-        raw = target.read_bytes()[: max_bytes + 1]
+        full = target.read_bytes()
+        raw = full[: max_bytes + 1]
         truncated = len(raw) > max_bytes
         raw = raw[:max_bytes]
         if b"\x00" in raw:
             raise WorkspaceError("二进制文件不支持预览", 415)
+        if target.suffix.lower() == ".sql":
+            try:
+                full.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise WorkspaceError(
+                    "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
+                    415,
+                    "sql_encoding_unsupported",
+                ) from exc
+            while raw:
+                try:
+                    content = raw.decode("utf-8")
+                    break
+                except UnicodeDecodeError as exc:
+                    if not truncated or exc.end != len(raw):
+                        raise WorkspaceError(
+                            "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
+                            415,
+                            "sql_encoding_unsupported",
+                        ) from exc
+                    raw = raw[:-1]
+            else:
+                content = ""
+        else:
+            content = raw.decode("utf-8", errors="replace")
         return {
             "path": rel_path,
-            "content": raw.decode("utf-8", errors="replace"),
+            "content": content,
             "truncated": truncated,
             # 乐观并发标记：保存时回传，内容被他人（含 agent）改过则拒绝覆盖
-            "revision": _content_revision(target.read_bytes()),
+            "revision": _content_revision(full),
         }
 
     # 资料用途标签。评测数据不再走资料区打标，存量 eval_data 标签读取时按 auto 处理
@@ -1475,6 +1502,7 @@ class WorkspaceManager:
         rules = entry_items("ontology/rule")
         metrics = entry_items("ontology/metric")
         scripts = entry_items("ontology/scripts", pattern="*.py")
+        sql_resources = _package_sql_resources(root)
         object_keys = {key for key, _ in objects}
         solver_contracts, solver_problems = solver_contract.load_workspace_solver(
             root, [key for key, _ in operations]
@@ -1710,6 +1738,8 @@ class WorkspaceManager:
                                 enums=object_enums,
                             ),
                         )
+            for rel_path, data in sql_resources:
+                zf.writestr(f"{pkg}/scripts/{rel_path}", data)
         return dest_path
 
     @staticmethod
@@ -2681,20 +2711,53 @@ class WorkspaceManager:
             return {"deleted": rel_path, "commit": commit}
 
     def delete_file(self, project_id: str, rel_path: str, author: str = "") -> dict:
-        """删除知识条目（限 knowledge/ 下）并记录版本。"""
-        root = self.project_root(project_id)
-        target = self._resolve_inside(root, rel_path)
-        rel = target.relative_to(root.resolve())
-        if rel.parts[0] != "knowledge":
-            raise WorkspaceError("只允许删除 knowledge/ 下的条目", 403)
-        if not target.is_file():
-            raise WorkspaceError("文件不存在", 404)
-        target.unlink()
-        rel_posix = rel.as_posix()
-        who = f" by {author}" if author else ""
-        _git(root, "add", "-A", "--", rel_posix)
-        _git(root, "commit", "-m", f"knowledge: 删除 {rel_posix}{who}", "--allow-empty")
-        return {"deleted": rel_path}
+        """删除知识条目或 SQL 辅助资源，并记录版本。"""
+        with self._project_lock(project_id):
+            root = self.project_root(project_id)
+            target = self._resolve_inside(root, rel_path)
+            rel = target.relative_to(root.resolve())
+            knowledge = bool(rel.parts) and rel.parts[0] == "knowledge"
+            sql_resource = _is_workspace_sql_resource(rel)
+            if not knowledge and not sql_resource:
+                raise WorkspaceError("只允许删除知识条目或 SQL 辅助资源", 403)
+            if not target.is_file() or target.is_symlink():
+                raise WorkspaceError("文件不存在", 404)
+            rel_posix = rel.as_posix()
+            pathspec = _literal_pathspec(rel_posix)
+            tracked = bool(_git(root, "ls-files", "--", pathspec).strip())
+            if _git(root, "diff", "--cached", "--name-only", "--", pathspec).strip():
+                raise WorkspaceError(
+                    "该文件已被其他编辑暂存，请完成或放弃该编辑后重试",
+                    409,
+                    "file_delete_conflict",
+                )
+            snapshot = self._snapshot(target)
+            try:
+                target.unlink()
+                if sql_resource:
+                    parent = target.parent
+                    scripts = root / "ontology" / "scripts"
+                    while parent != scripts and parent.is_dir() and not any(parent.iterdir()):
+                        parent.rmdir()
+                        parent = parent.parent
+                commit = ""
+                if tracked:
+                    who = f" by {author}" if author else ""
+                    prefix = "web: 删除 SQL 资源" if sql_resource else "knowledge: 删除"
+                    _git(
+                        root,
+                        "commit",
+                        "--only",
+                        "-m",
+                        f"{prefix} {rel_posix}{who}",
+                        "--",
+                        pathspec,
+                    )
+                    commit = _git(root, "rev-parse", "HEAD").strip()
+                return {"deleted": rel_path, "commit": commit}
+            except Exception:
+                self._restore_snapshot(target, snapshot)
+                raise
 
     # ---- 回收站（仅存量：删除已改为永久删除，这里只管旧版软删除留下的条目） ----
 
@@ -2853,8 +2916,69 @@ class WorkspaceManager:
 _PACKAGE_SCRIPT_STEM_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
+def _portable_resource_path_key(path: str) -> str:
+    """Normalize package resource paths for case-insensitive cross-platform checks."""
+    return unicodedata.normalize("NFKC", path).casefold()
+
+
+def _package_sql_resources(root: Path) -> list[tuple[str, bytes]]:
+    """Collect SQL auxiliary resources without decoding or rewriting their contents."""
+    directory = root / "ontology" / "scripts"
+    current = root
+    for part in directory.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise WorkspaceError(
+                f"SQL 资源目录不允许使用符号链接：{current.relative_to(root).as_posix()}"
+            )
+    if not directory.resolve(strict=False).is_relative_to(root.resolve()):
+        raise WorkspaceError("SQL 资源目录越出项目范围：ontology/scripts")
+    if not directory.is_dir():
+        return []
+    resources = []
+    targets: dict[str, str] = {}
+    for current, dirs, files in os.walk(directory, followlinks=False):
+        current_path = Path(current)
+        safe_dirs = []
+        for name in dirs:
+            child = current_path / name
+            if child.is_symlink():
+                raise WorkspaceError(
+                    f"SQL 资源目录不允许使用符号链接：{child.relative_to(directory).as_posix()}"
+                )
+            safe_dirs.append(name)
+        dirs[:] = safe_dirs
+        for name in files:
+            path = current_path / name
+            if path.suffix.lower() != ".sql":
+                continue
+            rel = path.relative_to(directory).as_posix()
+            parts = rel.split("/")
+            if "\\" in rel or any(not part or part in {".", ".."} for part in parts):
+                raise WorkspaceError(f"SQL 资源路径不安全：{rel}")
+            if parts and ":" in parts[0]:
+                raise WorkspaceError(f"SQL 资源路径不安全：{rel}")
+            if path.is_symlink():
+                raise WorkspaceError(f"SQL 资源不允许使用符号链接：{rel}")
+            key = _portable_resource_path_key(rel)
+            previous = targets.get(key)
+            if previous is not None:
+                raise WorkspaceError(f"SQL 资源目标路径冲突：{previous} 与 {rel}")
+            targets[key] = rel
+            resources.append((rel, path.read_bytes()))
+    return sorted(resources, key=lambda item: item[0])
+
+
 def _is_workspace_script(rel: Path) -> bool:
     return len(rel.parts) == 3 and rel.parts[:2] == ("ontology", "scripts") and rel.suffix == ".py"
+
+
+def _is_workspace_sql_resource(rel: Path) -> bool:
+    return (
+        len(rel.parts) >= 3
+        and rel.parts[:2] == ("ontology", "scripts")
+        and rel.suffix.lower() == ".sql"
+    )
 
 
 def _is_script_descriptor(rel: Path) -> bool:
@@ -2890,6 +3014,7 @@ class _ReproducibleZip:
     def __init__(self, dest_path: Path):
         self.dest_path = dest_path
         self.entries: dict[str, bytes] = {}
+        self.canonical_entries: dict[str, str] = {}
 
     def __enter__(self) -> "_ReproducibleZip":
         return self
@@ -2897,7 +3022,22 @@ class _ReproducibleZip:
     def writestr(self, name: str, data: str | bytes) -> None:
         if name in self.entries:
             raise WorkspaceError(f"知识包内路径重复：{name}")
+        parts = name.split("/")
+        canonical = "/".join(
+            unicodedata.normalize("NFC", part).casefold() for part in parts
+        )
+        prefixes = ["/".join(canonical.split("/")[:index]) for index in range(1, len(parts))]
+        prefix = next((value for value in prefixes if value in self.canonical_entries), None)
+        descendant = next(
+            (value for value in self.canonical_entries if value.startswith(f"{canonical}/")),
+            None,
+        )
+        collision = prefix or descendant
+        if collision is not None:
+            previous = self.canonical_entries[collision]
+            raise WorkspaceError(f"知识包内路径冲突：{previous} 与 {name}")
         self.entries[name] = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        self.canonical_entries.setdefault(canonical, name)
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if exc_type is not None:
