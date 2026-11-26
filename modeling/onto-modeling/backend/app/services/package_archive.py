@@ -183,13 +183,16 @@ def _sql_resource_problems(zf: zipfile.ZipFile, root: str) -> list[str]:
 
 def _count_sql_resources(names: set[str], root: str, workspace: bool = False) -> int:
     prefix = f"{WORKSPACE_SCRIPTS_DIR}/" if workspace else f"{root}{PACKAGE_SCRIPTS_DIR}/"
-    return sum(
-        1
-        for name in names
-        if name.startswith(prefix)
-        and len(name) > len(prefix)
-        and name.lower().endswith(".sql")
-    )
+    count = 0
+    for name in names:
+        is_sql_resource = (
+            name.startswith(prefix)
+            and len(name) > len(prefix)
+            and name.lower().endswith(".sql")
+        )
+        if is_sql_resource:
+            count += 1
+    return count
 
 
 def _package_root(names: set[str]) -> str | None:

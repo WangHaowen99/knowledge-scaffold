@@ -1,7 +1,6 @@
 """Studio 写路径（草稿/租约/确定性分流）、报告条目解析与回收站的测试。"""
 
 import asyncio
-import subprocess
 import shutil
 import time
 from pathlib import Path
@@ -566,28 +565,18 @@ def test_delete_sql_commits_only_target_and_keeps_other_staged_changes(
     root = manager.project_root(meta["id"])
     sql = root / "ontology" / "scripts" / "query.sql"
     sql.write_text("SELECT 1;\n", encoding="utf-8")
-    subprocess.run(["git", "add", "ontology/scripts/query.sql"], cwd=root, check=True)
-    subprocess.run(["git", "commit", "-m", "seed sql"], cwd=root, check=True)
+    workspace_service._git(root, "add", "ontology/scripts/query.sql")
+    workspace_service._git(root, "commit", "-m", "seed sql")
     document = root / "ontology" / "object" / "unfinished.md"
     document.write_text("unfinished\n", encoding="utf-8")
-    subprocess.run(["git", "add", "ontology/object/unfinished.md"], cwd=root, check=True)
+    workspace_service._git(root, "add", "ontology/object/unfinished.md")
 
     result = manager.delete_file(meta["id"], "ontology/scripts/query.sql")
 
-    committed = subprocess.run(
-        ["git", "show", "--pretty=", "--name-only", result["commit"]],
-        cwd=root,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
-    staged = subprocess.run(
-        ["git", "diff", "--cached", "--name-only"],
-        cwd=root,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
+    committed = workspace_service._git(
+        root, "show", "--pretty=", "--name-only", result["commit"]
+    ).splitlines()
+    staged = workspace_service._git(root, "diff", "--cached", "--name-only").splitlines()
     assert committed == ["ontology/scripts/query.sql"]
     assert staged == ["ontology/object/unfinished.md"]
 
@@ -598,18 +587,14 @@ def test_delete_untracked_sql_succeeds_without_git_commit(manager: WorkspaceMana
     sql = root / "ontology" / "scripts" / "nested" / "query.sql"
     sql.parent.mkdir()
     sql.write_text("SELECT 1;\n", encoding="utf-8")
-    head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
-    ).stdout.strip()
+    head = workspace_service._git(root, "rev-parse", "HEAD").strip()
 
     result = manager.delete_file(meta["id"], "ontology/scripts/nested/query.sql")
 
     assert result["commit"] == ""
     assert not sql.exists()
     assert not sql.parent.exists()
-    assert subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
-    ).stdout.strip() == head
+    assert workspace_service._git(root, "rev-parse", "HEAD").strip() == head
 
 
 def test_delete_sql_restores_file_when_git_commit_fails(
@@ -620,8 +605,8 @@ def test_delete_sql_restores_file_when_git_commit_fails(
     sql = root / "ontology" / "scripts" / "query.sql"
     original = b"SELECT 1;\n"
     sql.write_bytes(original)
-    subprocess.run(["git", "add", "ontology/scripts/query.sql"], cwd=root, check=True)
-    subprocess.run(["git", "commit", "-m", "seed sql"], cwd=root, check=True)
+    workspace_service._git(root, "add", "ontology/scripts/query.sql")
+    workspace_service._git(root, "commit", "-m", "seed sql")
     real_git = workspace_service._git
 
     def fail_commit(cwd: Path, *args: str) -> str:
