@@ -737,9 +737,14 @@ def write_file(project_id: str, body: WriteFileBody, request: Request):
 
 
 @router.delete("/{project_id}/file")
-def delete_file(project_id: str, path: str, request: Request):
+def delete_file(project_id: str, path: str, request: Request, expected_revision: str = ""):
     ensure_access(project_id, request, write=True)
-    return workspaces.delete_file(project_id, path, author=_request_user(request))
+    return workspaces.delete_file(
+        project_id,
+        path,
+        author=_request_user(request),
+        expected_revision=expected_revision,
+    )
 
 
 @router.get("/{project_id}/excel")

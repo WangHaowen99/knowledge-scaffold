@@ -4,6 +4,7 @@
 都显示 0 对象 0 操作，文件整体嵌在包根目录里，任务却创建成功。
 """
 
+import asyncio
 import json
 import shutil
 import zipfile
@@ -259,7 +260,9 @@ def test_deleted_sql_resource_is_not_restored_from_preserved_package(
     imported_root = manager.project_root(imported["id"])
     assert (imported_root / IMPORTED_PACKAGE_DIR / "scripts/nested/obsolete.sql").is_file()
 
-    manager.delete_file(imported["id"], "ontology/scripts/nested/obsolete.sql")
+    obsolete = "ontology/scripts/nested/obsolete.sql"
+    revision = manager.read_file(imported["id"], obsolete, 1024)["revision"]
+    manager.delete_file(imported["id"], obsolete, expected_revision=revision)
     republished = _export_package(manager, imported["id"], tmp_path / "without-sql.zip")
     with zipfile.ZipFile(republished) as package:
         assert not any(name.endswith("/scripts/nested/obsolete.sql") for name in package.namelist())
@@ -416,6 +419,8 @@ def test_unsafe_or_conflicting_sql_resources_are_rejected_before_import(
 
 
 def test_non_utf8_sql_is_preserved_but_not_previewed(manager: WorkspaceManager):
+    from app.main import workspace_error_handler
+
     meta = manager.create_project("workspace_demo_encoding")
     path = manager.project_root(meta["id"]) / "ontology" / "scripts" / "legacy.sql"
     raw = b"SELECT '\xff';\r\n"
@@ -424,6 +429,9 @@ def test_non_utf8_sql_is_preserved_but_not_previewed(manager: WorkspaceManager):
     with pytest.raises(WorkspaceError, match="不是 UTF-8 编码") as exc:
         manager.read_file(meta["id"], "ontology/scripts/legacy.sql", 1024)
     assert exc.value.status == 415
+    assert exc.value.revision
+    response = asyncio.run(workspace_error_handler(object(), exc.value))
+    assert json.loads(response.body)["revision"] == exc.value.revision
     assert path.read_bytes() == raw
 
 

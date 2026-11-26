@@ -871,7 +871,7 @@ export default function CenterPane({
   const isSource = ['segments', 'pdf', 'image', 'download'].includes(kind);
   const deleteSqlResource = async () => {
     try {
-      await api.deleteFile(project.id, file);
+      await api.deleteFile(project.id, file, content?.revision || '');
       draftsRef.current.delete(file);
       setEditing(false);
       setContent({ error: 'SQL 辅助资源已删除', deleted: true });
@@ -909,7 +909,10 @@ export default function CenterPane({
           setDraft(data.content);
         }
       })
-      .catch((error) => setContent({ error: error.message }))
+      .catch((error) => setContent({
+        error: error.message,
+        revision: error.data?.revision || '',
+      }))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, file, kind]);

@@ -765,11 +765,13 @@ class WorkspaceManager:
             try:
                 full.decode("utf-8")
             except UnicodeDecodeError as exc:
-                raise WorkspaceError(
+                error = WorkspaceError(
                     "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
                     415,
                     "sql_encoding_unsupported",
-                ) from exc
+                )
+                error.revision = _content_revision(full)
+                raise error from exc
             while raw:
                 try:
                     content = raw.decode("utf-8")
@@ -2710,7 +2712,13 @@ class WorkspaceManager:
                 raise
             return {"deleted": rel_path, "commit": commit}
 
-    def delete_file(self, project_id: str, rel_path: str, author: str = "") -> dict:
+    def delete_file(
+        self,
+        project_id: str,
+        rel_path: str,
+        author: str = "",
+        expected_revision: str = "",
+    ) -> dict:
         """删除知识条目或 SQL 辅助资源，并记录版本。"""
         with self._project_lock(project_id):
             root = self.project_root(project_id)
@@ -2722,6 +2730,20 @@ class WorkspaceManager:
                 raise WorkspaceError("只允许删除知识条目或 SQL 辅助资源", 403)
             if not target.is_file() or target.is_symlink():
                 raise WorkspaceError("文件不存在", 404)
+            if sql_resource:
+                current_revision = _content_revision(target.read_bytes())
+                if not expected_revision:
+                    raise WorkspaceError(
+                        "删除 SQL 资源前必须先读取其最新版本",
+                        409,
+                        "file_revision_required",
+                    )
+                if expected_revision != current_revision:
+                    raise WorkspaceError(
+                        "SQL 资源已被他人或助手修改，请刷新后重新确认删除",
+                        409,
+                        "file_revision_conflict",
+                    )
             rel_posix = rel.as_posix()
             pathspec = _literal_pathspec(rel_posix)
             tracked = bool(_git(root, "ls-files", "--", pathspec).strip())

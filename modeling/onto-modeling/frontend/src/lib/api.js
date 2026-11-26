@@ -466,10 +466,14 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ path, content, base_revision: baseRevision }),
     }),
-  deleteFile: (pid, path) =>
-    request(`/api/projects/${pid}/file?path=${encodeURIComponent(path)}`, {
-      method: 'DELETE',
-    }),
+  deleteFile: (pid, path, expectedRevision) =>
+    request(
+      `/api/projects/${pid}/file?${new URLSearchParams({
+        path,
+        expected_revision: expectedRevision,
+      })}`,
+      { method: 'DELETE' },
+    ),
   fileAt: (pid, rev, path) =>
     request(
       `/api/projects/${pid}/file-at?rev=${encodeURIComponent(rev)}&path=${encodeURIComponent(path)}`,
