@@ -758,8 +758,15 @@ class WorkspaceManager:
         if not target.is_file():
             raise WorkspaceError("文件不存在", 404)
         full = target.read_bytes()
-        if target.suffix.lower() == ".sql":
+        try:
+            rel = target.relative_to(root.resolve())
+        except ValueError as exc:
+            raise WorkspaceError("路径越界", 403) from exc
+        sql_file = target.suffix.lower() == ".sql"
+        sql_resource = _is_workspace_sql_resource(rel)
+        if sql_file:
             self._validate_sql_content(full)
+        if sql_resource:
             total_lines = _sql_total_lines(full)
             if len(full) > SQL_PREVIEW_PAGE_BYTES or total_lines > SQL_PREVIEW_PAGE_LINES:
                 return {
@@ -776,7 +783,7 @@ class WorkspaceManager:
         raw = raw[:max_bytes]
         if b"\x00" in raw:
             raise WorkspaceError("二进制文件不支持预览", 415)
-        if target.suffix.lower() == ".sql":
+        if sql_file:
             while raw:
                 try:
                     content = raw.decode("utf-8")
@@ -3085,6 +3092,13 @@ def _sql_line_offset(content: bytes, line: int) -> int:
 
 def _sql_segment_payload(content: bytes, offset: int) -> dict:
     end = min(len(content), offset + SQL_PREVIEW_PAGE_BYTES)
+    if end < len(content) and end > offset and content[end - 1 : end + 1] == b"\r\n":
+        # Do not leave the next page starting with the LF half of CRLF: that
+        # renders as a spurious blank line. Move one complete character before
+        # CRLF to the next page while preserving exact byte concatenation.
+        end -= 2
+        while end > offset and content[end] & 0xC0 == 0x80:
+            end -= 1
     page = content[offset:end]
     lines = page.splitlines(keepends=True)
     if len(lines) > SQL_PREVIEW_PAGE_LINES:

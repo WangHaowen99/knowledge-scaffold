@@ -466,6 +466,25 @@ def test_large_sql_uses_bounded_pages_and_supports_line_jump(manager: WorkspaceM
     assert jumped["content"].startswith(lines[5431])
 
 
+def test_sql_outside_workspace_resource_directory_keeps_regular_preview(
+    manager: WorkspaceManager,
+):
+    meta = manager.create_project("workspace_demo_docs_sql")
+    rel_path = "docs/reference.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    content = "-- reference only\n" + ("SELECT 1;\n" * 2000) + "-- END MARKER\n"
+    path.parent.mkdir(parents=True)
+    path.write_text(content, encoding="utf-8")
+
+    preview = manager.read_file(meta["id"], rel_path, 512 * 1024)
+
+    assert preview["content"] == content
+    assert preview["truncated"] is False
+    assert "paged_preview" not in preview
+    with pytest.raises(WorkspaceError, match="SQL 辅助资源不存在"):
+        manager.read_sql_segment(meta["id"], rel_path)
+
+
 def test_sql_segment_rejects_invalid_position_and_changed_revision(manager: WorkspaceManager):
     meta = manager.create_project("workspace_demo_sql_segment_conflict")
     rel_path = "ontology/scripts/large.sql"
@@ -512,6 +531,26 @@ def test_sql_pages_preserve_utf8_text_when_one_line_exceeds_byte_limit(
     assert first["start_line"] == second["start_line"] == 1
     assert first["content"] + second["content"] == original
     assert len(first["content"].encode("utf-8")) <= 100 * 1024
+
+
+def test_sql_page_boundary_does_not_split_crlf(manager: WorkspaceManager):
+    meta = manager.create_project("workspace_demo_crlf_boundary")
+    rel_path = "ontology/scripts/crlf.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    original = (b"A" * (100 * 1024 - 1)) + b"\r\nSELECT 2;\r\n"
+    path.write_bytes(original)
+
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+    second = manager.read_sql_segment(
+        meta["id"],
+        rel_path,
+        offset=first["next_offset"],
+        expected_revision=first["revision"],
+    )
+
+    assert first["content"].encode("utf-8") + second["content"].encode("utf-8") == original
+    assert not second["content"].startswith("\n")
+    assert second["content"].startswith("A\r\nSELECT 2;")
 
 
 def test_project_search_includes_utf8_sql_resources(
