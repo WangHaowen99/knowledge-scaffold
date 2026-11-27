@@ -461,6 +461,15 @@ export const api = {
   fileTree: (pid) => request(`/api/projects/${pid}/files`),
   readFile: (pid, path) =>
     request(`/api/projects/${pid}/file?path=${encodeURIComponent(path)}`),
+  readFileSegment: (pid, path, { offset = 0, startLine = 0, revision = '' } = {}) =>
+    request(
+      `/api/projects/${pid}/file-segment?${new URLSearchParams({
+        path,
+        offset: String(offset),
+        start_line: String(startLine),
+        expected_revision: revision,
+      })}`,
+    ),
   writeFile: (pid, path, content, baseRevision = '') =>
     request(`/api/projects/${pid}/file`, {
       method: 'PUT',

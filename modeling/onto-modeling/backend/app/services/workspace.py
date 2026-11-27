@@ -39,6 +39,8 @@ from .toolkit import script_descriptor as _script_descriptor
 from .toolkit import script_verify as _script_verify
 
 META_FILE = ".onto-web.json"  # 历史文件名保留：存量项目的识别键（ADR-0006）
+SQL_PREVIEW_PAGE_BYTES = 100 * 1024
+SQL_PREVIEW_PAGE_LINES = 2000
 PURGE_MARKER = ".onto-web.purging"  # 原地清除兜底：顶替 META_FILE，重启清扫据此认领残留
 # 删除时 Windows 上刚被杀的进程要片刻才释放目录句柄，rename/rmtree 短暂重试
 _DELETE_RETRIES = 5
@@ -756,22 +758,25 @@ class WorkspaceManager:
         if not target.is_file():
             raise WorkspaceError("文件不存在", 404)
         full = target.read_bytes()
+        if target.suffix.lower() == ".sql":
+            self._validate_sql_content(full)
+            total_lines = _sql_total_lines(full)
+            if len(full) > SQL_PREVIEW_PAGE_BYTES or total_lines > SQL_PREVIEW_PAGE_LINES:
+                return {
+                    "path": rel_path,
+                    **_sql_segment_payload(full, 0),
+                    "truncated": True,
+                    "paged_preview": True,
+                    "file_size": len(full),
+                    "total_lines": total_lines,
+                    "revision": _content_revision(full),
+                }
         raw = full[: max_bytes + 1]
         truncated = len(raw) > max_bytes
         raw = raw[:max_bytes]
         if b"\x00" in raw:
             raise WorkspaceError("二进制文件不支持预览", 415)
         if target.suffix.lower() == ".sql":
-            try:
-                full.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                error = WorkspaceError(
-                    "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
-                    415,
-                    "sql_encoding_unsupported",
-                )
-                error.revision = _content_revision(full)
-                raise error from exc
             while raw:
                 try:
                     content = raw.decode("utf-8")
@@ -795,6 +800,71 @@ class WorkspaceManager:
             # 乐观并发标记：保存时回传，内容被他人（含 agent）改过则拒绝覆盖
             "revision": _content_revision(full),
         }
+
+    def read_sql_segment(
+        self,
+        project_id: str,
+        rel_path: str,
+        *,
+        offset: int = 0,
+        start_line: int = 0,
+        expected_revision: str = "",
+    ) -> dict:
+        """Read one bounded plain-text page from a SQL auxiliary resource."""
+        root = self.project_root(project_id)
+        target = self._resolve_inside(root, rel_path)
+        try:
+            rel = target.relative_to(root.resolve())
+        except ValueError as exc:
+            raise WorkspaceError("路径越界", 403) from exc
+        if not _is_workspace_sql_resource(rel) or not target.is_file():
+            raise WorkspaceError("SQL 辅助资源不存在", 404)
+
+        full = target.read_bytes()
+        self._validate_sql_content(full)
+        revision = _content_revision(full)
+        if expected_revision and expected_revision != revision:
+            raise WorkspaceError(
+                "SQL 资源已被修改，请刷新后继续预览",
+                409,
+                "file_revision_conflict",
+            )
+        total_lines = _sql_total_lines(full)
+        if start_line:
+            if start_line < 1 or start_line > max(total_lines, 1):
+                raise WorkspaceError("跳转行号超出 SQL 文件范围", 422, "sql_line_out_of_range")
+            offset = _sql_line_offset(full, start_line)
+        if offset < 0 or offset > len(full):
+            raise WorkspaceError("SQL 预览位置无效", 422, "sql_offset_invalid")
+        if offset < len(full) and full[offset] & 0xC0 == 0x80:
+            raise WorkspaceError(
+                "SQL 预览位置不是有效的 UTF-8 边界",
+                422,
+                "sql_offset_invalid",
+            )
+
+        return {
+            "path": rel_path,
+            **_sql_segment_payload(full, offset),
+            "file_size": len(full),
+            "total_lines": total_lines,
+            "revision": revision,
+        }
+
+    @staticmethod
+    def _validate_sql_content(content: bytes) -> None:
+        if b"\x00" in content:
+            raise WorkspaceError("二进制文件不支持预览", 415)
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            error = WorkspaceError(
+                "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
+                415,
+                "sql_encoding_unsupported",
+            )
+            error.revision = _content_revision(content)
+            raise error from exc
 
     # 资料用途标签。评测数据不再走资料区打标，存量 eval_data 标签读取时按 auto 处理
     MATERIAL_PURPOSES = ("auto", "goal", "schema", "term", "evidence")
@@ -3001,6 +3071,56 @@ def _is_workspace_sql_resource(rel: Path) -> bool:
         and rel.parts[:2] == ("ontology", "scripts")
         and rel.suffix.lower() == ".sql"
     )
+
+
+def _sql_total_lines(content: bytes) -> int:
+    return len(content.splitlines()) if content else 0
+
+
+def _sql_line_offset(content: bytes, line: int) -> int:
+    if line <= 1:
+        return 0
+    return sum(len(part) for part in content.splitlines(keepends=True)[: line - 1])
+
+
+def _sql_segment_payload(content: bytes, offset: int) -> dict:
+    end = min(len(content), offset + SQL_PREVIEW_PAGE_BYTES)
+    page = content[offset:end]
+    lines = page.splitlines(keepends=True)
+    if len(lines) > SQL_PREVIEW_PAGE_LINES:
+        page = b"".join(lines[:SQL_PREVIEW_PAGE_LINES])
+        end = offset + len(page)
+    elif end < len(content):
+        # Prefer whole lines so adjacent pages do not show two partial halves of a
+        # normal SQL statement. A single line larger than the byte limit is the
+        # only case where a page must end in the middle of a line.
+        complete_lines = lines if lines and lines[-1].endswith((b"\n", b"\r")) else lines[:-1]
+        if complete_lines:
+            page = b"".join(complete_lines)
+            end = offset + len(page)
+    while page:
+        try:
+            text = page.decode("utf-8")
+            break
+        except UnicodeDecodeError as exc:
+            if exc.end != len(page):
+                raise
+            page = page[:-1]
+            end -= 1
+    else:
+        text = ""
+
+    start_line = len(re.findall(rb"\r\n|[\r\n]", content[:offset])) + 1
+    page_lines = _sql_total_lines(page)
+    end_line = min(_sql_total_lines(content), start_line + max(page_lines - 1, 0))
+    return {
+        "content": text,
+        "offset": offset,
+        "next_offset": end if end < len(content) else None,
+        "has_more": end < len(content),
+        "start_line": start_line,
+        "end_line": end_line,
+    }
 
 
 def _is_script_descriptor(rel: Path) -> bool:

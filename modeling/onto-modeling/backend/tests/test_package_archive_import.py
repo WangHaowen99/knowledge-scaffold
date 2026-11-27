@@ -435,6 +435,85 @@ def test_non_utf8_sql_is_preserved_but_not_previewed(manager: WorkspaceManager):
     assert path.read_bytes() == raw
 
 
+def test_large_sql_uses_bounded_pages_and_supports_line_jump(manager: WorkspaceManager):
+    meta = manager.create_project("workspace_demo_large_sql")
+    rel_path = "ontology/scripts/large.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    lines = [f"SELECT {index}, '区域-{index}';\r\n" for index in range(1, 6001)]
+    path.write_text("".join(lines), encoding="utf-8")
+
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+    assert first["paged_preview"] is True
+    assert first["start_line"] == 1
+    assert first["end_line"] <= 2000
+    assert len(first["content"].encode("utf-8")) <= 100 * 1024
+    assert first["total_lines"] == 6000
+    assert first["has_more"] is True
+
+    second = manager.read_sql_segment(
+        meta["id"],
+        rel_path,
+        offset=first["next_offset"],
+        expected_revision=first["revision"],
+    )
+    assert second["start_line"] == first["end_line"] + 1
+    assert second["content"].startswith(lines[second["start_line"] - 1])
+
+    jumped = manager.read_sql_segment(
+        meta["id"], rel_path, start_line=5432, expected_revision=first["revision"]
+    )
+    assert jumped["start_line"] == 5432
+    assert jumped["content"].startswith(lines[5431])
+
+
+def test_sql_segment_rejects_invalid_position_and_changed_revision(manager: WorkspaceManager):
+    meta = manager.create_project("workspace_demo_sql_segment_conflict")
+    rel_path = "ontology/scripts/large.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    path.write_text("SELECT 1;\n" * 6000, encoding="utf-8")
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+
+    with pytest.raises(WorkspaceError) as line_error:
+        manager.read_sql_segment(meta["id"], rel_path, start_line=6001)
+    assert line_error.value.code == "sql_line_out_of_range"
+
+    utf8_path = manager.project_root(meta["id"]) / "ontology/scripts/utf8.sql"
+    utf8_path.write_text("区域", encoding="utf-8")
+    with pytest.raises(WorkspaceError) as offset_error:
+        manager.read_sql_segment(meta["id"], "ontology/scripts/utf8.sql", offset=1)
+    assert offset_error.value.code == "sql_offset_invalid"
+
+    path.write_text("SELECT 2;\n" * 6000, encoding="utf-8")
+    with pytest.raises(WorkspaceError) as conflict:
+        manager.read_sql_segment(
+            meta["id"], rel_path, offset=first["next_offset"], expected_revision=first["revision"]
+        )
+    assert conflict.value.status == 409
+    assert conflict.value.code == "file_revision_conflict"
+
+
+def test_sql_pages_preserve_utf8_text_when_one_line_exceeds_byte_limit(
+    manager: WorkspaceManager,
+):
+    meta = manager.create_project("workspace_demo_long_sql_line")
+    rel_path = "ontology/scripts/long-line.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    original = "SELECT '" + ("区域" * 30000) + "';"
+    path.write_text(original, encoding="utf-8")
+
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+    second = manager.read_sql_segment(
+        meta["id"],
+        rel_path,
+        offset=first["next_offset"],
+        expected_revision=first["revision"],
+    )
+
+    assert first["start_line"] == second["start_line"] == 1
+    assert first["content"] + second["content"] == original
+    assert len(first["content"].encode("utf-8")) <= 100 * 1024
+
+
 def test_project_search_includes_utf8_sql_resources(
     manager: WorkspaceManager, monkeypatch: pytest.MonkeyPatch
 ):

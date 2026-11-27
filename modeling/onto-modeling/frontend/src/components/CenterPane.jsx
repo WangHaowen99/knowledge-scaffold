@@ -20,6 +20,7 @@ import {
   Dropdown,
   Empty,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Segmented,
@@ -329,6 +330,93 @@ function CodePreview({ content, lang }) {
   const longestFence = Math.max(2, ...[...content.matchAll(/`+/g)].map((m) => m[0].length));
   const fence = '`'.repeat(longestFence + 1);
   return <Markdown content={`${fence}${lang}\n${content}\n${fence}`} />;
+}
+
+function SqlPagedPreview({ project, path, initial }) {
+  const [page, setPage] = useState(initial);
+  const [history, setHistory] = useState([]);
+  const [jumpLine, setJumpLine] = useState(initial.start_line || 1);
+  const [loading, setLoading] = useState(false);
+  const requestRef = useRef(0);
+
+  useEffect(() => {
+    requestRef.current += 1;
+    setPage(initial);
+    setHistory([]);
+    setJumpLine(initial.start_line || 1);
+    setLoading(false);
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [path, initial.revision]);
+
+  const load = async (options, nextHistory) => {
+    const requestId = requestRef.current + 1;
+    requestRef.current = requestId;
+    setLoading(true);
+    try {
+      const next = await api.readFileSegment(project.id, path, {
+        ...options,
+        revision: initial.revision,
+      });
+      if (requestRef.current !== requestId) return;
+      setPage(next);
+      setHistory(nextHistory);
+      setJumpLine(next.start_line || 1);
+    } catch (error) {
+      if (requestRef.current === requestId) message.error(error.message);
+    } finally {
+      if (requestRef.current === requestId) setLoading(false);
+    }
+  };
+
+  const previous = () => {
+    const previousOffset = history.at(-1);
+    if (previousOffset == null) return;
+    load({ offset: previousOffset }, history.slice(0, -1));
+  };
+  const next = () => {
+    if (page.next_offset == null) return;
+    load({ offset: page.next_offset }, [...history, page.offset]);
+  };
+  const jump = () => {
+    if (!Number.isInteger(jumpLine)) return;
+    load({ startLine: jumpLine }, [...history, page.offset]);
+  };
+
+  return (
+    <div className="sql-paged-preview">
+      <Alert
+        type="info"
+        showIcon
+        message="大 SQL 使用分段纯文本预览"
+        description="为避免页面卡顿，不进行全文件语法高亮；可以翻页、跳转行或下载完整文件。"
+        action={<DownloadButton project={project} path={path} size="small" />}
+      />
+      <Space className="sql-preview-nav" align="center" wrap>
+        <Button size="small" disabled={!history.length || loading} onClick={previous}>上一段</Button>
+        <Button size="small" disabled={!page.has_more || loading} onClick={next}>下一段</Button>
+        <Typography.Text type="secondary">
+          第 {page.start_line.toLocaleString()}–{page.end_line.toLocaleString()} 行，
+          共 {page.total_lines.toLocaleString()} 行
+        </Typography.Text>
+        <InputNumber
+          size="small"
+          min={1}
+          max={Math.max(page.total_lines, 1)}
+          precision={0}
+          value={jumpLine}
+          onChange={setJumpLine}
+          onPressEnter={jump}
+          aria-label="跳转到 SQL 行"
+        />
+        <Button size="small" disabled={loading} onClick={jump}>跳转</Button>
+      </Space>
+      <Spin spinning={loading}>
+        <pre className="plain-text sql-segment-text">{page.content}</pre>
+      </Spin>
+    </div>
+  );
 }
 
 // 简易 CSV 解析（支持双引号转义），复用 Excel 表格样式渲染
@@ -1319,7 +1407,11 @@ export default function CenterPane({
                       ),
                     )}
                   </span>
-                  {content.truncated && <Tag color="warning">仅显示前 512KB</Tag>}
+                  {content.paged_preview ? (
+                    <Tag color="warning">大文件分段预览</Tag>
+                  ) : content.truncated ? (
+                    <Tag color="warning">仅显示前 512KB</Tag>
+                  ) : null}
                   {isSqlResource && <Tag color="blue">SQL 辅助资源（不执行）</Tag>}
                   {dirty && <Tag color="warning">未保存</Tag>}
                   {isManagedSolverPath(file) ? (
@@ -1385,6 +1477,13 @@ export default function CenterPane({
                 )}
                 {editing ? (
                   <CodeEditor key={file} value={draft} onChange={changeDraft} />
+                ) : content.paged_preview && isSqlResource ? (
+                  <SqlPagedPreview
+                    key={`${file}:${content.revision}`}
+                    project={project}
+                    path={file}
+                    initial={content}
+                  />
                 ) : (
                   <FilePreviewBody
                     file={file}
