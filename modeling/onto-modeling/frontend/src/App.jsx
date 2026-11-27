@@ -1036,7 +1036,10 @@ export default function App() {
                     <Descriptions.Item label="规则 / 指标">
                       {importWiz.summary.rules} / {importWiz.summary.metrics}
                     </Descriptions.Item>
-                    <Descriptions.Item label="脚本">{importWiz.summary.scripts}</Descriptions.Item>
+                    <Descriptions.Item label="Python 脚本">{importWiz.summary.scripts}</Descriptions.Item>
+                    <Descriptions.Item label="SQL 辅助资源">
+                      {importWiz.summary.sql_resources || 0}
+                    </Descriptions.Item>
                     <Descriptions.Item label="总大小">
                       {(importWiz.summary.total_size / 1048576).toFixed(1)} MB
                     </Descriptions.Item>
