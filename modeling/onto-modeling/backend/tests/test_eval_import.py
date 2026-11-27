@@ -920,6 +920,10 @@ def test_neo4j_one_click_import_orchestration(tmp_path, monkeypatch):
         monkeypatch.setattr(modeling_eval, "_stop_requested", set())
         manager, pid, root = _export(tmp_path, monkeypatch, {}, True)
         _objects(root)
+        sql = b"\xef\xbb\xbf-- synthetic evaluation resource\r\nSELECT 1;\r\n"
+        sql_path = root / "ontology" / "scripts" / "nested" / "evaluation.SQL"
+        sql_path.parent.mkdir(parents=True)
+        sql_path.write_bytes(sql)
         file_id = _business_data(root)
         with pytest.raises(eval_data_sources.DataSourceError, match="Ontology 隔离字段"):
             eval_data_sources.normalize({
@@ -956,6 +960,8 @@ def test_neo4j_one_click_import_orchestration(tmp_path, monkeypatch):
             # Hub 发布的评测快照以 ontology_id 为根目录，不再是项目 ID
             mapping_name = next(n for n in archive.namelist() if n.endswith("/mappings/object-data-mappings.json"))
             mapping = json.loads(archive.read(mapping_name))
+            sql_name = next(n for n in archive.namelist() if n.endswith("/scripts/nested/evaluation.SQL"))
+            assert archive.read(sql_name) == sql
         assert mapping["objects"]["订单"]["resource"] == "订单"
     finally:
         server.shutdown()

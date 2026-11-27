@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -38,6 +39,8 @@ from .toolkit import script_descriptor as _script_descriptor
 from .toolkit import script_verify as _script_verify
 
 META_FILE = ".onto-web.json"  # 历史文件名保留：存量项目的识别键（ADR-0006）
+SQL_PREVIEW_PAGE_BYTES = 100 * 1024
+SQL_PREVIEW_PAGE_LINES = 2000
 PURGE_MARKER = ".onto-web.purging"  # 原地清除兜底：顶替 META_FILE，重启清扫据此认领残留
 # 删除时 Windows 上刚被杀的进程要片刻才释放目录句柄，rename/rmtree 短暂重试
 _DELETE_RETRIES = 5
@@ -767,18 +770,121 @@ class WorkspaceManager:
         target = self._resolve_inside(root, rel_path)
         if not target.is_file():
             raise WorkspaceError("文件不存在", 404)
-        raw = target.read_bytes()[: max_bytes + 1]
+        full = target.read_bytes()
+        try:
+            rel = target.relative_to(root.resolve())
+        except ValueError as exc:
+            raise WorkspaceError("路径越界", 403) from exc
+        sql_file = target.suffix.lower() == ".sql"
+        sql_resource = _is_workspace_sql_resource(rel)
+        if sql_file:
+            self._validate_sql_content(full)
+        if sql_resource:
+            total_lines = _sql_total_lines(full)
+            if len(full) > SQL_PREVIEW_PAGE_BYTES or total_lines > SQL_PREVIEW_PAGE_LINES:
+                return {
+                    "path": rel_path,
+                    **_sql_segment_payload(full, 0),
+                    "truncated": True,
+                    "paged_preview": True,
+                    "file_size": len(full),
+                    "total_lines": total_lines,
+                    "revision": _content_revision(full),
+                }
+        raw = full[: max_bytes + 1]
         truncated = len(raw) > max_bytes
         raw = raw[:max_bytes]
         if b"\x00" in raw:
             raise WorkspaceError("二进制文件不支持预览", 415)
+        if sql_file:
+            while raw:
+                try:
+                    content = raw.decode("utf-8")
+                    break
+                except UnicodeDecodeError as exc:
+                    if not truncated or exc.end != len(raw):
+                        raise WorkspaceError(
+                            "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
+                            415,
+                            "sql_encoding_unsupported",
+                        ) from exc
+                    raw = raw[:-1]
+            else:
+                content = ""
+        else:
+            content = raw.decode("utf-8", errors="replace")
         return {
             "path": rel_path,
-            "content": raw.decode("utf-8", errors="replace"),
+            "content": content,
             "truncated": truncated,
             # 乐观并发标记：保存时回传，内容被他人（含 agent）改过则拒绝覆盖
-            "revision": _content_revision(target.read_bytes()),
+            "revision": _content_revision(full),
         }
+
+    def read_sql_segment(
+        self,
+        project_id: str,
+        rel_path: str,
+        *,
+        offset: int = 0,
+        start_line: int = 0,
+        expected_revision: str = "",
+    ) -> dict:
+        """Read one bounded plain-text page from a SQL auxiliary resource."""
+        root = self.project_root(project_id)
+        target = self._resolve_inside(root, rel_path)
+        try:
+            rel = target.relative_to(root.resolve())
+        except ValueError as exc:
+            raise WorkspaceError("路径越界", 403) from exc
+        if not _is_workspace_sql_resource(rel) or not target.is_file():
+            raise WorkspaceError("SQL 辅助资源不存在", 404)
+
+        full = target.read_bytes()
+        self._validate_sql_content(full)
+        revision = _content_revision(full)
+        if expected_revision and expected_revision != revision:
+            raise WorkspaceError(
+                "SQL 资源已被修改，请刷新后继续预览",
+                409,
+                "file_revision_conflict",
+            )
+        total_lines = _sql_total_lines(full)
+        if start_line:
+            if start_line < 1 or start_line > max(total_lines, 1):
+                raise WorkspaceError("跳转行号超出 SQL 文件范围", 422, "sql_line_out_of_range")
+            offset = _sql_line_offset(full, start_line)
+        if offset < 0 or offset > len(full):
+            raise WorkspaceError("SQL 预览位置无效", 422, "sql_offset_invalid")
+        if offset < len(full) and full[offset] & 0xC0 == 0x80:
+            raise WorkspaceError(
+                "SQL 预览位置不是有效的 UTF-8 边界",
+                422,
+                "sql_offset_invalid",
+            )
+
+        return {
+            "path": rel_path,
+            **_sql_segment_payload(full, offset),
+            "file_size": len(full),
+            "total_lines": total_lines,
+            "revision": revision,
+        }
+
+    @staticmethod
+    def _validate_sql_content(content: bytes) -> None:
+        if b"\x00" in content:
+            raise WorkspaceError("二进制文件不支持预览", 415)
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            error = WorkspaceError(
+                "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
+                415,
+                "sql_encoding_unsupported",
+            )
+            error.revision = _content_revision(content)
+            raise error from exc
 
     # 资料用途标签（对齐 modeling 的 material purpose 体系）。评测数据不再走资料区打标，
     # 改在评测数据源里上传（eval_data_files）；存量 eval_data 标签读取时按 auto 处理
@@ -1490,6 +1596,7 @@ class WorkspaceManager:
         rules = entry_items("ontology/rule")
         metrics = entry_items("ontology/metric")
         scripts = entry_items("ontology/scripts", pattern="*.py")
+        sql_resources = _package_sql_resources(root)
         object_keys = {key for key, _ in objects}
         solver_contracts, solver_problems = solver_contract.load_workspace_solver(
             root, [key for key, _ in operations]
@@ -1727,6 +1834,8 @@ class WorkspaceManager:
                                 enums=object_enums,
                             ),
                         )
+            for rel_path, data in sql_resources:
+                zf.writestr(f"{pkg}/scripts/{rel_path}", data)
         return dest_path
 
     @staticmethod
@@ -2698,21 +2807,74 @@ class WorkspaceManager:
                 raise
             return {"deleted": rel_path, "commit": commit}
 
-    def delete_file(self, project_id: str, rel_path: str, author: str = "") -> dict:
-        """删除知识条目（限 knowledge/ 下）并记录版本。"""
-        root = self.project_root(project_id)
-        target = self._resolve_inside(root, rel_path)
-        rel = target.relative_to(root.resolve())
-        if rel.parts[0] != "knowledge":
-            raise WorkspaceError("只允许删除 knowledge/ 下的条目", 403)
-        if not target.is_file():
-            raise WorkspaceError("文件不存在", 404)
-        target.unlink()
-        rel_posix = rel.as_posix()
-        who = f" by {author}" if author else ""
-        _git(root, "add", "-A", "--", rel_posix)
-        _git(root, "commit", "-m", f"knowledge: 删除 {rel_posix}{who}", "--allow-empty")
-        return {"deleted": rel_path}
+    def delete_file(
+        self,
+        project_id: str,
+        rel_path: str,
+        author: str = "",
+        expected_revision: str = "",
+    ) -> dict:
+        """删除知识条目或 SQL 辅助资源，并记录版本。"""
+        with self._project_lock(project_id):
+            root = self.project_root(project_id)
+            target = self._resolve_inside(root, rel_path)
+            rel = target.relative_to(root.resolve())
+            knowledge = bool(rel.parts) and rel.parts[0] == "knowledge"
+            sql_resource = _is_workspace_sql_resource(rel)
+            if not knowledge and not sql_resource:
+                raise WorkspaceError("只允许删除知识条目或 SQL 辅助资源", 403)
+            if not target.is_file() or target.is_symlink():
+                raise WorkspaceError("文件不存在", 404)
+            if sql_resource:
+                current_revision = _content_revision(target.read_bytes())
+                if not expected_revision:
+                    raise WorkspaceError(
+                        "删除 SQL 资源前必须先读取其最新版本",
+                        409,
+                        "file_revision_required",
+                    )
+                if expected_revision != current_revision:
+                    raise WorkspaceError(
+                        "SQL 资源已被他人或助手修改，请刷新后重新确认删除",
+                        409,
+                        "file_revision_conflict",
+                    )
+            rel_posix = rel.as_posix()
+            pathspec = _literal_pathspec(rel_posix)
+            tracked = bool(_git(root, "ls-files", "--", pathspec).strip())
+            if _git(root, "diff", "--cached", "--name-only", "--", pathspec).strip():
+                raise WorkspaceError(
+                    "该文件已被其他编辑暂存，请完成或放弃该编辑后重试",
+                    409,
+                    "file_delete_conflict",
+                )
+            snapshot = self._snapshot(target)
+            try:
+                target.unlink()
+                if sql_resource:
+                    parent = target.parent
+                    scripts = root / "ontology" / "scripts"
+                    while parent != scripts and parent.is_dir() and not any(parent.iterdir()):
+                        parent.rmdir()
+                        parent = parent.parent
+                commit = ""
+                if tracked:
+                    who = f" by {author}" if author else ""
+                    prefix = "web: 删除 SQL 资源" if sql_resource else "knowledge: 删除"
+                    _git(
+                        root,
+                        "commit",
+                        "--only",
+                        "-m",
+                        f"{prefix} {rel_posix}{who}",
+                        "--",
+                        pathspec,
+                    )
+                    commit = _git(root, "rev-parse", "HEAD").strip()
+                return {"deleted": rel_path, "commit": commit}
+            except Exception:
+                self._restore_snapshot(target, snapshot)
+                raise
 
     # ---- 回收站（仅存量：删除已改为永久删除，这里只管旧版软删除留下的条目） ----
 
@@ -2871,8 +3033,126 @@ class WorkspaceManager:
 _PACKAGE_SCRIPT_STEM_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
+def _portable_resource_path_key(path: str) -> str:
+    """Normalize package resource paths for case-insensitive cross-platform checks."""
+    return unicodedata.normalize("NFKC", path).casefold()
+
+
+def _package_sql_resources(root: Path) -> list[tuple[str, bytes]]:
+    """Collect SQL auxiliary resources without decoding or rewriting their contents."""
+    directory = root / "ontology" / "scripts"
+    current = root
+    for part in directory.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise WorkspaceError(
+                f"SQL 资源目录不允许使用符号链接：{current.relative_to(root).as_posix()}"
+            )
+    if not directory.resolve(strict=False).is_relative_to(root.resolve()):
+        raise WorkspaceError("SQL 资源目录越出项目范围：ontology/scripts")
+    if not directory.is_dir():
+        return []
+    resources = []
+    targets: dict[str, str] = {}
+    for current, dirs, files in os.walk(directory, followlinks=False):
+        current_path = Path(current)
+        safe_dirs = []
+        for name in dirs:
+            child = current_path / name
+            if child.is_symlink():
+                raise WorkspaceError(
+                    f"SQL 资源目录不允许使用符号链接：{child.relative_to(directory).as_posix()}"
+                )
+            safe_dirs.append(name)
+        dirs[:] = safe_dirs
+        for name in files:
+            path = current_path / name
+            if path.suffix.lower() != ".sql":
+                continue
+            rel = path.relative_to(directory).as_posix()
+            parts = rel.split("/")
+            if "\\" in rel or any(not part or part in {".", ".."} for part in parts):
+                raise WorkspaceError(f"SQL 资源路径不安全：{rel}")
+            if parts and ":" in parts[0]:
+                raise WorkspaceError(f"SQL 资源路径不安全：{rel}")
+            if path.is_symlink():
+                raise WorkspaceError(f"SQL 资源不允许使用符号链接：{rel}")
+            key = _portable_resource_path_key(rel)
+            previous = targets.get(key)
+            if previous is not None:
+                raise WorkspaceError(f"SQL 资源目标路径冲突：{previous} 与 {rel}")
+            targets[key] = rel
+            resources.append((rel, path.read_bytes()))
+    return sorted(resources, key=lambda item: item[0])
+
+
 def _is_workspace_script(rel: Path) -> bool:
     return len(rel.parts) == 3 and rel.parts[:2] == ("ontology", "scripts") and rel.suffix == ".py"
+
+
+def _is_workspace_sql_resource(rel: Path) -> bool:
+    return (
+        len(rel.parts) >= 3
+        and rel.parts[:2] == ("ontology", "scripts")
+        and rel.suffix.lower() == ".sql"
+    )
+
+
+def _sql_total_lines(content: bytes) -> int:
+    return len(content.splitlines()) if content else 0
+
+
+def _sql_line_offset(content: bytes, line: int) -> int:
+    if line <= 1:
+        return 0
+    return sum(len(part) for part in content.splitlines(keepends=True)[: line - 1])
+
+
+def _sql_segment_payload(content: bytes, offset: int) -> dict:
+    end = min(len(content), offset + SQL_PREVIEW_PAGE_BYTES)
+    if end < len(content) and end > offset and content[end - 1 : end + 1] == b"\r\n":
+        # Do not leave the next page starting with the LF half of CRLF: that
+        # renders as a spurious blank line. Move one complete character before
+        # CRLF to the next page while preserving exact byte concatenation.
+        end -= 2
+        while end > offset and content[end] & 0xC0 == 0x80:
+            end -= 1
+    page = content[offset:end]
+    lines = page.splitlines(keepends=True)
+    if len(lines) > SQL_PREVIEW_PAGE_LINES:
+        page = b"".join(lines[:SQL_PREVIEW_PAGE_LINES])
+        end = offset + len(page)
+    elif end < len(content):
+        # Prefer whole lines so adjacent pages do not show two partial halves of a
+        # normal SQL statement. A single line larger than the byte limit is the
+        # only case where a page must end in the middle of a line.
+        complete_lines = lines if lines and lines[-1].endswith((b"\n", b"\r")) else lines[:-1]
+        if complete_lines:
+            page = b"".join(complete_lines)
+            end = offset + len(page)
+    while page:
+        try:
+            text = page.decode("utf-8")
+            break
+        except UnicodeDecodeError as exc:
+            if exc.end != len(page):
+                raise
+            page = page[:-1]
+            end -= 1
+    else:
+        text = ""
+
+    start_line = len(re.findall(rb"\r\n|[\r\n]", content[:offset])) + 1
+    page_lines = _sql_total_lines(page)
+    end_line = min(_sql_total_lines(content), start_line + max(page_lines - 1, 0))
+    return {
+        "content": text,
+        "offset": offset,
+        "next_offset": end if end < len(content) else None,
+        "has_more": end < len(content),
+        "start_line": start_line,
+        "end_line": end_line,
+    }
 
 
 def _is_script_descriptor(rel: Path) -> bool:
@@ -2908,6 +3188,7 @@ class _ReproducibleZip:
     def __init__(self, dest_path: Path):
         self.dest_path = dest_path
         self.entries: dict[str, bytes] = {}
+        self.canonical_entries: dict[str, str] = {}
 
     def __enter__(self) -> "_ReproducibleZip":
         return self
@@ -2915,7 +3196,22 @@ class _ReproducibleZip:
     def writestr(self, name: str, data: str | bytes) -> None:
         if name in self.entries:
             raise WorkspaceError(f"知识包内路径重复：{name}")
+        parts = name.split("/")
+        canonical = "/".join(
+            unicodedata.normalize("NFC", part).casefold() for part in parts
+        )
+        prefixes = ["/".join(canonical.split("/")[:index]) for index in range(1, len(parts))]
+        prefix = next((value for value in prefixes if value in self.canonical_entries), None)
+        descendant = next(
+            (value for value in self.canonical_entries if value.startswith(f"{canonical}/")),
+            None,
+        )
+        collision = prefix or descendant
+        if collision is not None:
+            previous = self.canonical_entries[collision]
+            raise WorkspaceError(f"知识包内路径冲突：{previous} 与 {name}")
         self.entries[name] = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        self.canonical_entries.setdefault(canonical, name)
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if exc_type is not None:
