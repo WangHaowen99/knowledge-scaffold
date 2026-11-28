@@ -6,7 +6,7 @@ import SchemaForm, { schemaDefaults } from './SchemaForm';
 import { has, nativeConfig, offers, useKbScope } from './backend';
 import { locate } from './evidence';
 import { locatorText } from './format';
-import type { Focus } from './preview';
+import { canLocate, type Focus } from './preview';
 import { useConfigMeta } from './meta';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
@@ -205,7 +205,7 @@ export default function SearchTab({ kb }: { kb: KnowledgeBase }) {
                 {(hit.matched_by ?? []).map((m) => (
                   <Badge key={m}>{MATCH_LABEL[m] ?? m}</Badge>
                 ))}
-                {!wiki && hit.anchor_id ? (
+                {!wiki && canLocate(hit.anchor_id, hit) ? (
                   <button className="link-btn hit-locate" onClick={() => void locateHit(hit)}>
                     <Crosshair size={12} /> 定位
                   </button>

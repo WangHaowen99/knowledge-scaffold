@@ -1,7 +1,7 @@
 // Synthetic file names and text only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bboxStyle, blobType, focusOf, focusView, linesOf, previewKind, rangeCalls, textWindow } from '../src/preview.ts';
+import { bboxStyle, blobType, canLocate, focusOf, focusView, linesOf, previewKind, rangeCalls, textWindow } from '../src/preview.ts';
 
 test('the kind of preview comes from the extension, then the content type', () => {
   assert.equal(previewKind('PDF'), 'pdf');
@@ -30,10 +30,22 @@ test('ranges are cut into calls of at most the given size', () => {
 });
 
 test('a bbox in PDF points maps to a CSS box at the page scale, whichever corner comes first', () => {
-  assert.deepEqual(bboxStyle([72, 140.5, 520, 188], 2), { left: 144, top: 281, width: 896, height: 95 });
-  assert.deepEqual(bboxStyle([520, 188, 72, 140.5], 1)?.left, 72);
-  assert.equal(bboxStyle([1, 2, 3], 1), null);
-  assert.equal(bboxStyle(null, 1), null);
+  const page = { width: 1224, height: 1584 };
+  assert.deepEqual(bboxStyle([72, 140.5, 520, 188], 2, page), { left: 144, top: 281, width: 896, height: 95 });
+  assert.deepEqual(bboxStyle([520, 188, 72, 140.5], 1, page)?.left, 72);
+  assert.equal(bboxStyle([1, 2, 3], 1, page), null);
+  assert.equal(bboxStyle(null, 1, page), null);
+});
+
+test('a bbox in fractions of the page maps to a CSS box on the drawn page', () => {
+  const box = bboxStyle([0.1, 0.25, 0.6, 0.5], 1.5, { width: 900, height: 1200 });
+  assert.ok(box);
+  assert.deepEqual(
+    [box.left, box.top, box.width, box.height].map((v) => Math.round(v * 1000) / 1000),
+    [90, 300, 450, 300],
+  );
+  // a box at the page's top-left corner in points is still points once any value is past 1
+  assert.deepEqual(bboxStyle([0, 0, 2, 1], 2, { width: 900, height: 1200 }), { left: 0, top: 0, width: 4, height: 2 });
 });
 
 test('evidence becomes a focus: first page with its box, media time, and the line range', () => {
@@ -74,4 +86,12 @@ test('a long text is windowed around the line to show, at line boundaries', () =
   const shown = around.text.split('\n');
   assert.equal(shown[0], `line ${around.firstLine}`);
   assert.ok(shown.includes('line 700'));
+});
+
+test('a hit or chunk can be located by its anchor, or by a page or line of its own', () => {
+  assert.equal(canLocate('d1:paragraph:0', {}), true);
+  assert.equal(canLocate(null, { locators: [{ page: 1, bbox: [0.1, 0.1, 0.5, 0.2] }] }), true);
+  assert.equal(canLocate(null, { line_start: 4 }), true);
+  assert.equal(canLocate(null, { locators: [] }), false);
+  assert.equal(canLocate(undefined, { locators: [{ page: 0 }] }), false);
 });

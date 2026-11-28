@@ -153,7 +153,7 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 - `level=L2` → `application/json`，解析定位数据（可选能力 `content.L2`）。
 - `GET /v1/documents/{doc_id}/chunks?offset=0&limit=20` → `{"items": [Chunk], "total": int, "offset": int}`，`limit` 上限 200，按阅读顺序。
 
-`Chunk`：`id`、`seq`（从 0 起的阅读顺序）、`chunk_type`（`text` / `table` / `image` / …）、`content`、`context_header`（标题路径，可为空串）、`line_start`（在 L1 中的起始行，未知为 null）、`anchor_id`（可为 null）、`source_locators`（`[{page?, bbox?, sheet?, row_start?, row_end?, slide?}]`）。
+`Chunk`：`id`、`seq`（从 0 起的阅读顺序）、`chunk_type`（`text` / `table` / `image` / …）、`content`、`context_header`（标题路径，可为空串）、`line_start`（在 L1 中的起始行，未知为 null）、`anchor_id`（可为 null）、`source_locators`（`[{page?, bbox?, sheet?, row_start?, row_end?, slide?}]`，`bbox` 的单位见 9.6）。
 
 ### 5.4 检索
 
@@ -317,7 +317,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
  "locators": [{"page": 3, "bbox": [72.0, 140.5, 520.0, 188.0]}]}
 ```
 
-`locators` 沿用 5.3 的形状，另加 `line_start` / `line_end`（在 L1 中的行号）、`time_start` / `time_end`（音视频，单位秒）。`bbox` 是 `[x0, y0, x1, y1]`，PDF 坐标，原点在页面左上。
+`locators` 沿用 5.3 的形状，另加 `line_start` / `line_end`（在 L1 中的行号）、`time_start` / `time_end`（音视频，单位秒）。`bbox` 是 `[x0, y0, x1, y1]`，原点在页面左上，单位是 PDF 坐标（点）；四个值都在 0–1 之间时表示占页面宽、高的比例（WeKnora 的解析服务给的是比例，kb-service 和 WeKnora 后端原样转出）。
 
 ### 9.7 原件分段读取、导出
 
