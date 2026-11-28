@@ -635,7 +635,11 @@ def approval_engine(ext: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     class ApprovalProvider(FakeProvider):
         card = SimpleNamespace(optional_host_capabilities=frozenset({HostCapability.TOOL_APPROVAL}))
 
-    monkeypatch.setattr(ext, "_provider_class", lambda engine: ApprovalProvider if engine == "deepanalyze" else FakeProvider)
+    monkeypatch.setattr(
+        ext,
+        "_provider_class",
+        lambda engine: ApprovalProvider if engine == "deepanalyze" else FakeProvider,
+    )
 
 
 def _approval(request_id: str, turn_id: str) -> Any:
