@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import material_text
 from .toolkit import source_extract
 
 WINDOW = 300
@@ -39,7 +40,8 @@ def preview(path: Path, anchor: str = "") -> dict:
         return _unavailable(f"无法预览：{reason}", anchor)
 
     segments = result["segments"]
-    index = next((i for i, s in enumerate(segments) if s["anchor"] == anchor), None) if anchor else None
+    span = material_text.segment_span(segments, anchor) if anchor else None
+    index = span[0] if span is not None else None
     start = max(0, index - CONTEXT_BEFORE) if index is not None else 0
     end = min(len(segments), start + WINDOW)
     return {

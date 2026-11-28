@@ -16,7 +16,7 @@ import {
   eligibleProjects, isPublishable, packLimit, pickUpload, publishBody, publishToast, uploadErrorText, uploadTitle, validatePackFile,
 } from './uploadModel.js';
 import {
-  CheckCard, InstallCard, PublishCard, RejectModal, TimelineCard, UploadCard, useActorNames,
+  CheckCard, InstallCard, PromoteModal, PublishCard, RejectModal, TimelineCard, UploadCard, useActorNames,
 } from './uploadParts.jsx';
 
 const POLL_MS = 2500;
@@ -55,6 +55,8 @@ function UploadReview({ route, mine }) {
   const [busy, setBusy] = useState(false);
   const [publishError, setPublishError] = useState(null);
   const [rejecting, setRejecting] = useState(null);
+  const [promoting, setPromoting] = useState(null);
+  const [promoteError, setPromoteError] = useState(null);
 
   const loadList = useCallback(async () => {
     try {
@@ -129,6 +131,24 @@ function UploadReview({ route, mine }) {
     }
   };
 
+  const promote = async () => {
+    if (!promoting) return false;
+    setBusy(true);
+    setPromoteError(null);
+    try {
+      await api.promotePackUpload(promoting.id);
+      toast(`${uploadTitle(promoting)} 已推广到 stable`, 'upload');
+      setPromoting(null);
+      return true;
+    } catch (e) {
+      setPromoteError(errorText(e));
+      return false;
+    } finally {
+      setBusy(false);
+      await refresh();
+    }
+  };
+
   const install = async (target) => {
     setBusy(true);
     setPublishError(null);
@@ -184,6 +204,7 @@ function UploadReview({ route, mine }) {
               <PublishCard
                 upload={u || list.find((x) => x.id === selectedId) || null} rollout={rollout} busy={busy} error={publishError}
                 onPublish={publish}
+                onPromote={(target) => { setPromoteError(null); setPromoting(target); }}
                 onHold={(x) => toast(`${uploadTitle(x)} 暂不发布`, 'pause')}
               />
             )}
@@ -192,6 +213,7 @@ function UploadReview({ route, mine }) {
         </div>
       ) : <div className="muted sm">正在读取上传列表…</div>}
       {rejecting ? <RejectModal upload={rejecting} busy={busy} onClose={() => setRejecting(null)} onSubmit={reject} /> : null}
+      <PromoteModal upload={promoting} busy={busy} error={promoteError} onClose={() => setPromoting(null)} onConfirm={promote} />
     </ShellG>
   );
 }

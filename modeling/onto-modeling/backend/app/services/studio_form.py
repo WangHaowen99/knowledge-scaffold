@@ -58,7 +58,10 @@ def form_from_entry(entry: dict) -> dict:
     relations: list[str] = []
     for item in (entry.get("relations") or {}).get("declared") or []:
         target = (item.get("target") or {}).get("id")
-        if target and target not in relations and target not in back:
+        # 对象关系已由图谱按方向投影，目标对象的回链不代表这条出向关系应被排除。
+        object_relation = entry.get("kind") == "object" and bool(target) and target.startswith("object:")
+        operation_object = entry.get("kind") == "operation" and bool(target) and target.startswith("object:")
+        if target and target not in relations and (object_relation or operation_object or target not in back):
             relations.append(target)
     source = entry.get("data_source") or {}
     data_source = ({"kind": source["kind"], "value": source.get("value")}
@@ -68,10 +71,11 @@ def form_from_entry(entry: dict) -> dict:
         "key": entry.get("key") or "",
         "description": entry.get("description") or "",
         "fields": [{"name": f.get("name") or "", "column": f.get("column") or "", "type": f.get("type") or "",
-                    "unit": f.get("unit")} for f in entry.get("fields") or []],
+                    "unit": f.get("unit"), "rules": f.get("rules", "")} for f in entry.get("fields") or []],
         "relations": relations,
         "data_source": data_source,
-        "sections": {s["title"]: s.get("content_md") or "" for s in entry.get("sections") or [] if s.get("level", 0) >= 2},
+        # parse_sections 已排除历史格式的文档标题，一级标题也是实际章节。
+        "sections": {s["title"]: s.get("content_md") or "" for s in entry.get("sections") or []},
     }
 
 
@@ -88,8 +92,10 @@ def normalize(form: dict, base: dict) -> dict:
     if "fields" in form:
         if not isinstance(form["fields"], list) or not all(isinstance(f, dict) for f in form["fields"]):
             raise FormError("fields", "invalid", "fields 要是数组")
+        base_fields = {f["column"]: f for f in base["fields"]}
         out["fields"] = [{"name": str(f.get("name") or ""), "column": str(f.get("column") or ""),
                           "type": str(f.get("type") or ""), "unit": f.get("unit") or None,
+                          "rules": str(f.get("rules", base_fields.get(f.get("column"), {}).get("rules", "无")) or ""),
                           "evidence_anchor": f.get("evidence_anchor") or None,
                           "expert_confirmed": bool(f.get("expert_confirmed"))} for f in form["fields"]]
     if "relations" in form:
@@ -104,7 +110,8 @@ def normalize(form: dict, base: dict) -> dict:
     if "sections" in form:
         if not isinstance(form["sections"], dict) or not all(isinstance(v, str) for v in form["sections"].values()):
             raise FormError("sections", "invalid", "sections 要是「章节名 → 正文」")
-        out["sections"] = dict(form["sections"])
+        # 旧草稿可能没有一级章节；补齐原文中的章节，显式清空仍保留。
+        out["sections"] = {**base["sections"], **form["sections"]}
     return out
 
 
@@ -254,6 +261,10 @@ def _apply_fields(text: str, new: list[dict]) -> str:
                     return row
         return None
 
+    original_header = list(header)
+    if "属性规则" not in header and any(field.get("rules") or field.get("unit") for field in new):
+        header.append("属性规则")
+        rule_line = "| " + " | ".join("---" for _ in header) + " |"
     out = []
     for field in new:
         if not (field["name"].strip() or field["column"].strip()):
@@ -261,18 +272,21 @@ def _apply_fields(text: str, new: list[dict]) -> str:
         row = match(field)
         same = row is not None and (row["name"], row["column"], row["record"].get("类型", "").strip()) == (
             field["name"], field["column"], field["type"])
-        if same and not field.get("unit"):
+        same = same and ("rules" not in field or field["rules"] == row["record"].get("属性规则", "").strip())
+        if same and not field.get("unit") and header == original_header:
             out.append(row["line"])
             continue
         record = dict(row["record"]) if row else {"描述": "", "主键": "否", "属性别名": "无", "属性规则": "无"}
         record["中文名称"] = field["name"]
         record["英文名称"] = field["column"]
         record["类型"] = field["type"]
+        if "rules" in field:
+            record["属性规则"] = field["rules"]
         if field.get("unit") and "单位" not in (record.get("属性规则") or ""):
             rule = (record.get("属性规则") or "").strip()
             record["属性规则"] = f"单位：{field['unit']}" if rule in _EMPTY else f"{rule}；单位：{field['unit']}"
         out.append("| " + " | ".join(_cell(record.get(column, "")) for column in header) + " |")
-    block = [lines[first] if first is not None else "| " + " | ".join(header) + " |", rule_line, *out]
+    block = [lines[first] if first is not None and original_header == header else "| " + " | ".join(header) + " |", rule_line, *out]
     if first is not None:
         lines[first:last + 1] = block
         new_content = "\n".join(lines)
@@ -347,7 +361,7 @@ def _add_relation(text: str, kind: str, target_id: str) -> str:
 
 
 def _field_key(fields: list[dict]) -> list[tuple]:
-    return [(f["name"], f["column"], f["type"], f.get("unit") or None) for f in fields]
+    return [(f["name"], f["column"], f["type"], f.get("unit") or None, f.get("rules", "")) for f in fields]
 
 
 def render(text: str, kind: str, key: str, base: dict, form: dict) -> str:

@@ -418,7 +418,9 @@ def test_turn_in_the_assistant_copy_puts_artifact_cards_in_the_chat(env, monkeyp
     async def run() -> tuple[list[dict], list[dict]]:
         # 两轮在同一个事件循环里跑（会话的读循环属于建它的那个循环）
         await sessions.send(project_id, root, "整理便签", username="local")
-        await settle(sessions, project_id)
+        first_session = await settle(sessions, project_id, rounds=2000,
+            until=lambda session: session.state == "idle" and not session.sending and not session.finishing)
+        assert first_session.state == "idle" and not first_session.finishing
         first_round = cards_in_chat()
         # 网页在主线上新建一张便签（不在写入范围里），下一轮开始时跟上主线、并进副本；这一轮助手只改 n2
         created = await asyncio.to_thread(
@@ -427,7 +429,9 @@ def test_turn_in_the_assistant_copy_puts_artifact_cards_in_the_chat(env, monkeyp
                   "sections": {"正文": "网页写的"}})
         assert created.status_code == 201, created.text
         await sessions.send(project_id, root, "再改一下", username="local")
-        await settle(sessions, project_id)
+        later_session = await settle(sessions, project_id, rounds=2000,
+            until=lambda session: session.state == "idle" and not session.sending and not session.finishing)
+        assert later_session.state == "idle" and not later_session.finishing
         later = cards_in_chat()[len(first_round):]
         await sessions.shutdown()
         return first_round, later

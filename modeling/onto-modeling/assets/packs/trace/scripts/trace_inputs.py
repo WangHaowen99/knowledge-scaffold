@@ -56,11 +56,12 @@ def parse_source(path: Path) -> dict:
         ids.add(case_id)
         body = text[heading.end():sections[i + 1].start() if i + 1 < len(sections) else len(text)]
         # Template comments outside inputs do not form additional fields.
-        block = re.search(r'^- \*\*输入\*\*[：:]\s*\n(.*?)(?=^- \*\*|\Z)', body, re.M | re.S)
+        block = re.search(r'^- \*\*输入\*\*[：:][ \t]*(.*?)(?=^- \*\*|\Z)', body, re.M | re.S)
         if not block or len(re.findall(r'^- \*\*输入\*\*[：:]', body, re.M)) != 1:
             raise ValueError(f'场景 {case_id} 缺少输入段')
         values, notes = {}, {}
-        for line in block[1].splitlines():
+        explicit_empty = block[1].strip() in ('{}', '`{}`')
+        for line in ([] if explicit_empty else block[1].splitlines()):
             if not line.strip():
                 continue
             field = re.fullmatch(r'\s+-\s+`([^`]+)`\s*=\s*(.*)', line)
@@ -72,7 +73,7 @@ def parse_source(path: Path) -> dict:
             values[key], note = _value(raw)
             if note:
                 notes[key] = note
-        if not values:
+        if not values and not explicit_empty:
             raise ValueError(f'场景 {case_id} 输入为空')
         if len(re.findall(r'^\s+-\s+`[^`]+`\s*=', body, re.M)) != len(values):
             raise ValueError(f'场景 {case_id} 在输入段之外还存在字段，不能静默丢弃')

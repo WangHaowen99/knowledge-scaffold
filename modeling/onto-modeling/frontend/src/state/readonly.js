@@ -118,11 +118,12 @@ function autobuildLockText(lock) {
 /**
  * 输入框状态：运行中也能补充说明（插话 steer；自主构建运行中是 deferred，下一步开始前带给助手），归档、只读维护模式另有限制
  */
-export function composerState({ sessionState, archived, maintenance, autobuildRunning, researching }) {
+export function composerState({ sessionState, archived, maintenance, autobuildRunning, researching, conversationReady = true }) {
   if (archived) return { disabled: true, placeholder: '项目已归档，只能查看' };
   if (maintenance?.active && maintenance.mode === 'read_only') {
     return { disabled: true, placeholder: maintenance.message || '平台正在维护，暂时只能查看' };
   }
+  if (!conversationReady) return { disabled: true, placeholder: '正在加载对话，请稍候…' };
   if (autobuildRunning) return { disabled: false, placeholder: '补充说明，不打断运行…', delivery: 'deferred' };
   // 运行中打字是插话，助手下次想下一步时看到；发命令排在这一轮之后
   if (sessionState === 'running' || sessionState === 'connecting') {

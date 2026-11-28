@@ -75,6 +75,19 @@ test('输入框：运行中可插话（steer），自主构建运行中下一步
   assert.equal(composerState({ sessionState: 'idle' }).disabled, false);
 });
 
+test('对话未加载时不能发送，历史到达后恢复正常发送及运行中插话', () => {
+  for (const sessionState of ['idle', 'running', 'connecting', 'queued']) {
+    const pending = composerState({ sessionState, conversationReady: false });
+    assert.equal(pending.disabled, true);
+    assert.match(pending.placeholder, /加载对话/);
+    assert.equal(pending.delivery, undefined);
+  }
+  assert.equal(composerState({ sessionState: 'idle', conversationReady: true }).disabled, false);
+  assert.equal(composerState({ sessionState: 'running', conversationReady: true }).delivery, 'steer');
+  assert.equal(composerState({ sessionState: 'idle', conversationReady: true, autobuildRunning: true }).delivery, 'deferred');
+  assert.match(composerState({ archived: true, conversationReady: false }).placeholder, /归档/);
+});
+
 test('顶栏锁图标：有条目说几个只读；写入范围只按路径给时说原因（原来是「范围内 0 个条目只读」）', () => {
   const running = lock('assistant_running', { entries: [], artifacts: [], paths: ['ontology/*'], reason_text: '助手正在执行「校验」，这一轮结束后才能编辑' });
   assert.equal(lockPop(readonlyInfo(running), running), '助手正在执行「校验」，这一轮结束后才能编辑');

@@ -330,6 +330,8 @@ def _merge_index(atype: ArtifactType, root: Path, rows: list[dict]) -> list[dict
         expected = record.get("source_sha256")
         if expected and expected not in (row.get("file_revision"), row.get("revision")):
             row["index_outdated"] = True
+        elif isinstance(record.get("reference_fingerprints"), dict):
+            row["reference_fingerprints"] = record["reference_fingerprints"]
     return rows
 
 
@@ -362,11 +364,27 @@ def _mark_stale(conn: sqlite3.Connection, atype: ArtifactType, root: Path, rows:
             baseline = current
         else:
             baseline = json.loads(saved["refs"])
+        recorded = row.get("reference_fingerprints")
+        if (isinstance(recorded, dict) and set(current) <= recorded.keys()
+                and all(value is None or isinstance(value, str) for value in recorded.values())):
+            # The writer captured these with the result, not at first UI read.
+            baseline = recorded
+        else:
+            # Old plugins have only a run timestamp. Preserve their existing
+            # baseline on migration; reset only on a subsequently observed run.
+            stamp = str(row.get("fields", {}).get("last_run_at") or "")
+            previous_stamp = baseline.get("__execution_stamp__")
+            if stamp and previous_stamp is not None and stamp != previous_stamp:
+                baseline = dict(current)
+            if stamp:
+                baseline["__execution_stamp__"] = stamp
+        conn.execute("INSERT OR REPLACE INTO baselines (type, key, revision, refs) VALUES (?, ?, ?, ?)",
+                     (atype.type, row["key"], row["revision"], json.dumps(baseline, sort_keys=True)))
         for ident, fingerprint in current.items():
             name = ident.split(":", 1)[1]
             if fingerprint is None:
                 reasons.append(f"引用的条目「{name}」不存在")
-            elif baseline.get(ident) and baseline[ident] != fingerprint:
+            elif ident in baseline and baseline[ident] != fingerprint:
                 reasons.append(f"引用的条目「{name}」在这之后改过")
         if row.get("index_outdated"):
             reasons.append("文件改过，包的索引还没刷新")

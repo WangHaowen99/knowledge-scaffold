@@ -8,6 +8,7 @@ import { useApp, useProject } from '../../app/context.js';
 import { navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText } from '../../api/errors.js';
+import { createLatestRequest } from '../../lib/latestRequest.js';
 import { PageHead, ShellP } from '../../shell/Shell.jsx';
 import { finishedTasks, mergeTask, pageTask } from '../../state/commandTask.js';
 import { Button, Chip, Empty, Icon, Modal, Note, Prog, cx } from '../../ui/index.jsx';
@@ -199,16 +200,19 @@ export default function ResourcesPage({ route }) {
   const listRef = useRef(null);
   const [connectors, setConnectors] = useState(null); // DS-01：网关不可用或没有连接器时不出「接入数据源」
   const [srcOpen, setSrcOpen] = useState(null); // {connectors} 接入 / {edit} 修改连接
+  const listRequest = useRef(createLatestRequest());
 
-  const load = useCallback(async () => {
-    try {
-      const r = await api.resources(pid);
+  const load = useCallback((selectPath) => listRequest.current.run(() => api.resources(pid), {
+    success: (r) => {
       setData(r);
-    } catch (e) {
-      setData((d) => d || { error: errorText(e) });
-    }
-  }, [api, pid]);
-  useEffect(() => { load(); }, [load]);
+      if (typeof selectPath === 'string' && findMaterial(r.groups, selectPath)) {
+        setSel({ kind: 'file', path: selectPath, fragment: null });
+      }
+    },
+    failure: (e) => setData((d) => d || { error: errorText(e) }),
+    settled: () => {},
+  }), [api, pid]);
+  useEffect(() => { load(); return () => listRequest.current.invalidate(); }, [load]);
   useEffect(() => {
     let alive = true;
     api.sourceConnectors().then((r) => alive && setConnectors(r)).catch(() => alive && setConnectors(null));
@@ -313,8 +317,7 @@ export default function ResourcesPage({ route }) {
       ? `，识别为数据表（${one.detected.tables.length} 张），用途已设为「数据 Schema」，可在资料列表修改` : '';
     const head = one ? `${one.replaced ? '已替换' : '已上传'} ${one.material.name}${detected}` : `已上传 ${done.length} 份资料（${last.version_label}）`;
     toast(head, 'upload');
-    setSel({ kind: 'file', path: last.material.path, fragment: null });
-    load();
+    await load(last.material.path);
   };
   const choose = (mode = null) => {
     pickMode.current = mode;

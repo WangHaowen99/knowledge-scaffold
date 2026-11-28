@@ -71,6 +71,7 @@ function DocPane({ m, fragment, onCoverage, onUploadText, tasks }) {
   if (data.error) return <Note tone="red">{data.error}</Note>;
   const blocks = data.blocks || [];
   if (!blocks.length) {
+    if (data.reason) return <div role="status"><Note tone="amber">{data.reason}</Note></div>;
     return m.kind === 'pdf' ? (
       <Note tone="amber">
         这种格式读不了，请上传文本版
@@ -587,6 +588,7 @@ export function MaterialPreview({ m, purposes, fragment, source = null, full, on
   // 平时浏览：PDF 没有原样预览，预览就是它的文本版；Word、Excel 另有「文本」页签
   const kind = source && focus === fragment ? previewKind(m.path, focus || '') : null;
   if (source?.textVersion && isTextFragment(m, focus)) pane = <TextAtPane m={m} fragment={focus} />;
+  else if (m.kind === 'image') pane = <SourcePreview key={`${m.path}:${m.revision}`} path={m.path} kind="image" />;
   else if (kind === 'excel') pane = <SheetPane key={`${m.path}:${focus || ''}`} m={m} fragment={focus} />;
   else if (['segments', 'pdf', 'image', 'download'].includes(kind)) pane = <SourcePreview path={m.path} kind={kind} anchor={focus || ''} />;
   else if (m.kind === 'pdf' && m.text) pane = <TextPane m={m} onUploadText={onUploadText} onCoverage={onCoverage} />;

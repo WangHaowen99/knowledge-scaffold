@@ -1,11 +1,11 @@
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, normalizePath } from 'vite';
 import precompress from './build/precompress.js';
 
-const SRC = fileURLToPath(new URL('./src', import.meta.url));
+const SRC = normalizePath(fileURLToPath(new URL('./src', import.meta.url)));
 // 官方包自带的界面代码（ADR-0055）：assets/packs/<包>/ui/，随平台一起编译、按包懒加载
-const PACKS = fileURLToPath(new URL('../assets/packs', import.meta.url));
+const PACKS = normalizePath(fileURLToPath(new URL('../assets/packs', import.meta.url)));
 const APP_ENTRY = `${SRC}/main.jsx`;
 
 // 包目录不在前端工程里：包代码里的裸模块名（react、@xyflow/react……）按平台前端的依赖解析，

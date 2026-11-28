@@ -218,6 +218,7 @@ export function createApi(client) {
     packUpload: (uploadId) => client.get(`/admin/packs/uploads/${enc(uploadId)}`), // PL-15
     packUploadReportUrl: (uploadId) => client.withToken(client.url(`/admin/packs/uploads/${enc(uploadId)}/report`)), // PL-16
     publishPackUpload: (uploadId, body) => client.post(`/admin/packs/uploads/${enc(uploadId)}/publish`, body), // PL-17
+    promotePackUpload: (uploadId) => client.post(`/admin/packs/uploads/${enc(uploadId)}/promote`, {}),
     rejectPackUpload: (uploadId, body) => client.post(`/admin/packs/uploads/${enc(uploadId)}/reject`, body || {}), // PL-18
     // PL-22 上传自己用的包走 services.uploadPack（mine）
     myPackUploads: (query) => client.get('/me/pack-uploads', { query }), // PL-23
@@ -423,6 +424,7 @@ export function createApi(client) {
       exitMaintenance: () => client.del('/maintenance', undefined, OPS), // O-24
       packs: (query) => client.get('/packs', { ...OPS, query }), // O-25
       setPackRollout: (name, version, body) => client.put(`/packs/${enc(name)}/${enc(version)}/rollout`, body, OPS), // O-26
+      promotePackToStable: (name, version) => client.post(`/packs/${enc(name)}/${enc(version)}/promote`, {}, OPS),
       rollbackPackChannel: (name, body) => client.post(`/packs/${enc(name)}/rollback`, body, OPS), // O-27
       disablePackVersion: (name, version, body) => client.post(`/packs/${enc(name)}/${enc(version)}/disable`, body || {}, OPS), // O-28
       packBreaker: (name, version, body) => client.post(`/packs/${enc(name)}/${enc(version)}/breaker`, body, OPS), // O-29

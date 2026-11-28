@@ -511,6 +511,9 @@ def _content_for_save(atype: ArtifactType, root: Path, rel: str, body: dict, pre
             # 高级编辑器提交的是整份文件：在它上面补内核属性，泳道、批注、其他页照它保留
             return flowchart.render(model, previous=xml), model
         model = flowchart.normalize(content)
+        errors, _ = flowchart.validate(model)
+        if errors:
+            raise ArtifactError("artifact_schema_invalid", errors[0]["message"], 422, {"errors": errors})
         # 标准编辑器只改模型里的节点与连线，上一版里别的单元格与其他页原样保留
         return flowchart.render(model, previous=previous), model
     except flowchart.FlowchartError as exc:
@@ -523,6 +526,11 @@ def _write_text(atype: ArtifactType, root: Path, rel: str, body: dict, previous:
     """算出要写的文件内容与校验用的字段。"""
     if atype.format == "drawio":
         text, model = _content_for_save(atype, root, rel, body, previous)
+        from . import flowchart
+
+        errors, _ = flowchart.validate(model)
+        if errors:
+            raise ArtifactError("artifact_schema_invalid", errors[0]["message"], 422, {"errors": errors})
         fields = {"title": model["process"].get("name") or Path(rel).stem}
         return text, fields
     incoming = _incoming_fields(atype, body.get("fields"))

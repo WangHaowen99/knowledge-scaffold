@@ -15,6 +15,23 @@ OK_HINT = re.compile(r"^(无|通过|无问题|没有问题|全部通过|0 个|�
 # 统计行（"判断分支总数：8""推演通过率：100%""未覆盖分支：无"）与通过行不是缺陷条目
 STAT_HINT = re.compile(r"[：:]\s*(?:\d+(?:\.\d+)?%?|无)\s*$")
 PASS_HINT = re.compile(r"(?:pass|通过)\s*[✅✓]?\s*$", re.IGNORECASE)
+SUCCESS_DETAIL = re.compile(r"^(?:(?:reached_end|输入一致)\s*[：:]\s*(?:是|true)|是[/／]否均已覆盖)\s*$", re.I)
+TRACE_SUCCESS = re.compile(r"^结论[：:]\s*正常走完[，,].*与推演一致[。.]?$")
+TRACE_HASH = re.compile(r"^场景文件哈希.*前后一致[，,].*正文未重写[。.]?$")
+_ITEM_PREFIX = re.compile(r"^(?:\[[ xX]\]|✅|🔧|⏭\ufe0f?|[🔴🟡🔵])\s*")
+_ISSUE_GROUP = re.compile(r"\.md(?:\s|,|$)|错误|警告|建议|问题|发现|回归|error|warning|issue|finding", re.I)
+
+
+def explicit_severity(content: str) -> str | None:
+    """标准问题前缀优先于正文关键词；💡 沿用报告 API 的非阻塞 warning 级别。"""
+    prefix = content.strip()
+    while match := _ITEM_PREFIX.match(prefix):
+        prefix = prefix[match.end():]
+    if prefix.startswith("❌") or re.match(r"E-[A-Z0-9-]+\s", prefix):
+        return "error"
+    if prefix.startswith(("⚠", "💡")) or re.match(r"W-[A-Z0-9-]+\s", prefix):
+        return "warning"
+    return None
 
 
 def parse(text: str) -> dict:
@@ -24,10 +41,19 @@ def parse(text: str) -> dict:
     items = []
     group = ""
     summary_lines = []
+    trace = bool(re.search(r"^#\s+追踪报告", text, re.M))
+    section = ""
+    coverage = False
+    # 标准模板的元信息/复核摘要在问题分组之前，不应成为待修复问题。
+    marked = any(explicit_severity(match.group(1)) is not None
+                 for line in text.splitlines() if (match := ITEM_RE.match(line)))
     for line in text.splitlines():
         heading = HEADING_RE.match(line)
         if heading:
             group = heading.group(2).strip()
+            if len(heading.group(1)) == 2:
+                section = group
+            coverage = False
             continue
         match = ITEM_RE.match(line)
         if not match:
@@ -35,16 +61,30 @@ def parse(text: str) -> dict:
                 summary_lines.append(line.strip())
             continue
         content = match.group(1).strip()
+        severity = explicit_severity(content)
+        if trace and severity is None:
+            if TRACE_SUCCESS.match(content) or (section == "场景正文一致性" and TRACE_HASH.match(content)):
+                continue
+            if section == "场景缺项检查":
+                if re.fullmatch(r"未覆盖分支\s*[：:]\s*", content):
+                    coverage = True
+                    continue
+                if content.startswith("未覆盖分支") or (coverage and line[:1].isspace()):
+                    if not STAT_HINT.search(content):
+                        severity = "warning"
+        if (marked and severity is None and not _ISSUE_GROUP.search(group)
+                and not (trace and section in {"场景缺项检查", "各场景详细步骤", "场景正文一致性"})):
+            continue
         if not content or OK_HINT.match(content):
             continue
-        if STAT_HINT.search(content) or PASS_HINT.search(content):
+        if severity is None and (STAT_HINT.search(content) or PASS_HINT.search(content) or SUCCESS_DETAIL.match(content)):
             continue
         items.append(
             {
                 "id": len(items) + 1,
                 "group": group,
                 "text": content[:500],
-                "severity": "warning" if WARN_HINT.search(content) else "error",
+                "severity": severity or ("warning" if WARN_HINT.search(content) else "error"),
             }
         )
     return {"items": items, "summary": " ".join(summary_lines)[:300]}

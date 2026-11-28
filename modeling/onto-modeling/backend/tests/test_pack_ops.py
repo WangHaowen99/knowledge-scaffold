@@ -25,8 +25,10 @@ from app.services.packs import service as pack_service
 from app.services.workspace import WorkspaceManager
 from tests.pack_helpers import make_assets, make_pack
 
-TOKENS = {"ops-token": {"sub": "operator_ops", "role": "ops"}}
+TOKENS = {"ops-token": {"sub": "operator_ops", "role": "ops"},
+          "admin-token": {"sub": "operator_admin", "role": "admin"}}
 OPS = {"Authorization": "Bearer ops-token"}
+ADMIN = {"Authorization": "Bearer admin-token"}
 
 
 @pytest.fixture()
@@ -131,6 +133,38 @@ def test_rollout_by_project_moves_stable_followers_to_beta(env):
     pack_service.prepare_for_message(manager, project_id)
     assert lockfile.read(root).get("lint").version == "0.3.0-rc.1"
     assert governance.rollout_bucket(project_id) == governance.rollout_bucket(project_id)
+
+
+def test_ops_can_promote_current_beta_upload_to_stable(env):
+    import time
+    from app.services.packs.uploads import UploadStore
+
+    client, manager, tmp_path = env
+    publish(manager, tmp_path, "0.1.0")
+    project_id, root = project_with_lint(manager)
+    publish(manager, tmp_path, "0.2.0", channel="beta",
+            rollout={"percent": 0, "by": "project", "targets": [project_id]})
+    uploads = UploadStore(manager.packs.repository, manager.assets_dir)
+    uploads._save({
+        "id": "up-synthetic", "filename": "lint-0.2.0.zip", "size": 1,
+        "uploaded_at": time.time(), "uploaded_by": "operator_ops", "state": "published",
+        "name": "lint", "version": "0.2.0", "channel": "beta", "timeline": [],
+    })
+
+    path = "/api/v1/ops/packs/lint/0.2.0/promote"
+    assert client.post(path).status_code == 401
+    assert client.post(path, headers=ADMIN).status_code == 403
+    promoted = client.post(path, headers=OPS)
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["channel"] == "stable"
+    assert manager.packs.repository.channel("lint", "stable") == "0.2.0"
+    beta = manager.packs.repository.channel_entry("lint")["beta"]
+    assert beta["percent"] == 0 and beta["targets"] == []
+    pack_service.prepare_for_message(manager, project_id)
+    assert lockfile.read(root).get("lint").version == "0.2.0"
+
+    denied = client.post("/api/v1/ops/packs/lint/0.2.0/promote")
+    assert denied.status_code == 401
 
 
 def test_versions_include_flow_lock_format(env):

@@ -22,12 +22,15 @@ REQUEST_USER_INTERACTION_TOOL_SCHEMA: Dict[str, Any] = {
             "Use this tool whenever:"
             "- The operation markdown says '暂停执行'、'待用户确认'、'供用户选择'、'询问用户'、'由调用方决定'"
             "- You reach a branch where the next step depends on a human decision"
-            "- You need to present interim results before continuing"
+            "- The loaded operation explicitly requires approval before a remaining execution step"
             "- The user must pick from a list of options defined in the operation"
             "Never use plain text to ask for these decisions — always call this tool."
             "Pause ontology execution and request a user decision before continuing. "
             "Use this only when the loaded operation logic explicitly requires "
             "missing user input, a single choice, or an approval checkpoint."
+            "Do not invent an approval checkpoint merely to present intermediate or completed "
+            "read-only query or calculation results. When the requested work is complete, return "
+            "the final answer directly."
         ),
         "parameters": {
             "type": "object",

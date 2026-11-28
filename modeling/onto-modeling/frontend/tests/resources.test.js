@@ -35,6 +35,13 @@ test('用途按钮：「自动识别」只标自动判出来的，「由助手�
   assert.deepEqual(purposeView({ purpose: 'goal', purpose_auto: false }), { label: '建模目标依据', auto: false });
 });
 
+test('image and HTML extraction labels distinguish text support from file preview', () => {
+  for (const kind of ['image', 'html']) {
+    assert.equal(textChip({ kind, text: { state: 'unsupported' } }).text, '文字提取暂不支持');
+  }
+  assert.equal(textChip({ kind: 'doc', text: { state: 'unsupported' } }).text, '暂不支持');
+});
+
 test('默认选中被引用最多的资料；修订横幅取最近上传的那份', () => {
   const groups = [
     { key: 'excel', items: [{ path: 'a.xlsx', referenced: 0 }] },

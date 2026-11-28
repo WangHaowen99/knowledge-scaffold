@@ -29,6 +29,7 @@ export function register(ctx) {
     diags: D.diagnostics(t0),
     seq: 0,
   };
+  ctx.state = s;
   D.stampIdle(s.pool, t0);
   if (ctx.maintenance?.active) s.maint = D.maintenanceFromScenario(ctx.maintenance, s.pool, t0);
   const nid = (p) => `${p}-${(s.seq += 1).toString(36)}${Date.now().toString(36).slice(-4)}`;
@@ -181,6 +182,17 @@ export function register(ctx) {
     if (body.by && !['project', 'tenant'].includes(body.by)) return invalid({ by: 'invalid' });
     Object.assign(p, { rollout_pct: body.percent, rollout_by: body.by || p.rollout_by });
     if (p.name === 'core' && s.core.beta?.version === p.version) s.core.beta.rollout_pct = body.percent;
+    return json(200, D.publicPack(p));
+  });
+  on('POST', '/ops/packs/([^/]+)/([^/]+)/promote', ({ user, m }) => {
+    const deny = write(user);
+    if (deny) return deny;
+    const p = packOf(decodeURIComponent(m[1]), decodeURIComponent(m[2]));
+    if (!p) return notFound();
+    if (p.channel !== 'beta') return err(409, 'invalid_argument', '只有 beta 版本可以推广到 stable');
+    s.packs.filter((item) => item.name === p.name && item.channel === 'stable')
+      .forEach((item) => Object.assign(item, { channel: 'retired', rollout_pct: 0 }));
+    Object.assign(p, { channel: 'stable', rollout_pct: 100, rollout_by: 'project' });
     return json(200, D.publicPack(p));
   });
   on('POST', '/ops/packs/([^/]+)/rollback', ({ user, m, body }) => {

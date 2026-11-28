@@ -618,6 +618,15 @@ class FilesMixin:
         with ChangeTx(self, project_id, Origin(source, author), summary=f"保存 {rel_posix}") as tx:
             # 乐观并发（方案 7.4 双写合并）：Web 编辑与 agent 写同一文件不互相静默覆盖
             tx.check_revision(rel_posix, base_revision, lambda: self._changed_by(root, rel_posix))
+            if rel_posix.startswith("ontology/") and target.suffix.lower() == ".md":
+                from ..document_metadata import validate_frontmatter
+
+                try:
+                    validate_frontmatter(content)
+                except ValueError as exc:
+                    finding = {"code": "document_syntax", "level": "error", "message": str(exc), "path": rel_posix}
+                    raise WorkspaceError(str(exc), 422, "check_rejected",
+                                         {"errors": [finding], "warnings": []}) from exc
             warnings = _script_save_check(root, rel_posix, content) if _is_workspace_script(rel) else []
             # 保存脚本时同名描述符由事务的派生步骤刷新，并进同一个提交
             tx.write(rel_posix, content)
