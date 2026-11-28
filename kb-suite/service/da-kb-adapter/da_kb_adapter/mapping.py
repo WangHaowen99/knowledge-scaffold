@@ -519,9 +519,9 @@ def _anchor_locator(anchor: dict, raw_context: object) -> dict:
         out["time_start"], out["time_end"] = meta.get("startTime"), meta.get("endTime")
     elif kind == "scene":
         out["time_start"] = meta.get("time")
-    elif meta.get("source") == "mineru" and isinstance(anchor.get("page_number"), int):
-        # MinerU pages are counted from 0
-        out["page"] = anchor["page_number"] + 1
+    elif meta.get("source") == "mineru" and isinstance(anchor.get("page_number"), int) and anchor["page_number"] >= 1:
+        # the platform's knowledge service numbers MinerU pages from 1
+        out["page"] = anchor["page_number"]
     page, box = _bbox(raw_context)
     if page is not None and "page" not in out and kind not in ("turn", "scene"):
         out["page"] = page
