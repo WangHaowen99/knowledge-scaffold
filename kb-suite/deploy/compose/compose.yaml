@@ -1,7 +1,8 @@
 # kb-suite: kb-service + docreader + ParadeDB, kb-gateway in front of the
 # knowledge backends, and JiuwenSwarm (unmodified) with the plugins and MCP.
-# Optional knowledge backends behind the gateway: profile "weknora" (a WeKnora
-# instance of its own) and profile "da-kb" (the DeepAnalyze knowledge pipeline).
+# Knowledge backends behind the gateway besides kb-service: profile "weknora" (a
+# WeKnora instance of its own, started by `up`) and profile "da-platform" (the DA
+# knowledge pipeline on the platform knowledge service, started by `up-dap`).
 #
 # Use ./kbsuite.sh rather than calling docker compose directly; it passes the
 # env files that live outside the repository. KBS_PROJECT and the *_PORT
@@ -56,8 +57,10 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # WeKnora's released docreader, the same image as weknora-docreader: since WeKnora v0.8.3 it returns
+  # the source locators kb-service keeps (PDF page and box, Excel sheet and rows)
   kbs-docreader:
-    image: kb-suite/docreader:${DOCREADER_TAG:-current}
+    image: wechatopenai/weknora-docreader:${WEKNORA_VERSION:-latest}
     environment:
       DOCREADER_GRPC_MAX_WORKERS: "2"
       DOCREADER_PDF_RENDER_MAX_WORKERS: "1"
@@ -321,7 +324,6 @@ services:
     volumes:
       - weknora-files:/data/files
       - weknora-docreader-tmp:/tmp/docreader:ro
-      - ./weknora/build/config.yaml:/app/config/config.yaml:ro
     depends_on:
       weknora-postgres:
         condition: service_healthy
@@ -353,70 +355,14 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # ---- DA knowledge pipeline backend (profile da-kb) ----
-  # The DA backend runs without authentication (DA_AUTH_MODE=none), so it sits on
-  # its own network that only its database and the adapter join.
-  da-kb-postgres:
-    profiles: [da-kb]
-    # DA_KB_PG_IMAGE=kb-suite/da-kb-postgres:zhparser (./kbsuite.sh build-da-kb-pg) adds the Chinese word
-    # segmentation DA's keyword search relies on; the same data directory works with either image
-    image: ${DA_KB_PG_IMAGE:-paradedb/paradedb:v0.25.11-pg17}
-    environment:
-      POSTGRES_USER: deepanalyze
-      POSTGRES_PASSWORD: ${DA_KB_DB_PASSWORD:-}
-      POSTGRES_DB: deepanalyze
-    volumes:
-      - da-kb-pg:/var/lib/postgresql/data
-    networks: [da-kb]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U deepanalyze -d deepanalyze"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  da-kb:
-    profiles: [da-kb]
-    image: kb-suite/da-kb:${DA_KB_TAG:-current}
-    environment:
-      PG_HOST: da-kb-postgres
-      PG_PORT: "5432"
-      PG_DATABASE: deepanalyze
-      PG_USER: deepanalyze
-      PG_PASSWORD: ${DA_KB_DB_PASSWORD:-}
-      DATA_DIR: /app/data
-      DA_AUTH_MODE: none
-      DA_SKIP_WIZARD: "true"
-    volumes:
-      - da-kb-data:/app/data
-    networks: [da-kb]
-    depends_on:
-      da-kb-postgres:
-        condition: service_healthy
-    restart: unless-stopped
-
-  da-kb-adapter:
-    profiles: [da-kb]
-    image: kb-suite/da-kb-adapter:${KBGW_TAG:-dev}
-    environment:
-      DA_KB_BASE_URL: http://da-kb:21000
-      DA_KB_ADAPTER_KEY: ${KBGW_DA_ADAPTER_KEY:-}
-      DA_KB_ID_PREFIX: da_
-      DA_KB_EXTRA_FILE_TYPES: ${DA_KB_EXTRA_FILE_TYPES:-}
-    networks: [default, da-kb]
-    depends_on:
-      da-kb:
-        condition: service_started
-    restart: unless-stopped
-
   # ---- DA knowledge pipeline on the platform knowledge service (profile da-platform) ----
-  # The platform's knowledge service (DeepAnalyze platform repo, packages/service-knowledge)
-  # serves DA's /api/knowledge/* unchanged, so it sits behind a second da-kb-adapter.
-  # It creates no tables: dap-migrate (the DA TypeScript backend) runs once to migrate
-  # the schema and is stopped again, otherwise both would process the same documents.
+  # The platform's knowledge service (DeepAnalyze platform code as agent-solution carries it,
+  # packages/service-knowledge) serves DA's /api/knowledge/* and sits behind da-kb-adapter.
+  # It creates no tables: `up-dap` runs agent-solution's schema package, which the database
+  # image carries (dap/Dockerfile.postgres), once on a new database.
   dap-postgres:
     profiles: [da-platform]
-    image: ${DA_KB_PG_IMAGE:-paradedb/paradedb:v0.25.11-pg17}
+    image: ${DAP_PG_IMAGE:-kb-suite/dap-postgres:current}
     environment:
       POSTGRES_USER: deepanalyze
       POSTGRES_PASSWORD: ${DAP_DB_PASSWORD:-}
@@ -430,24 +376,6 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
-
-  dap-migrate:
-    profiles: [da-platform]
-    image: kb-suite/da-kb:${DA_KB_TAG:-current}
-    environment:
-      PG_HOST: dap-postgres
-      PG_PORT: "5432"
-      PG_DATABASE: deepanalyze
-      PG_USER: deepanalyze
-      PG_PASSWORD: ${DAP_DB_PASSWORD:-}
-      DATA_DIR: /app/data
-      DA_AUTH_MODE: none
-      DA_SKIP_WIZARD: "true"
-    networks: [dap]
-    depends_on:
-      dap-postgres:
-        condition: service_healthy
-    restart: "no"
 
   dap-knowledge:
     profiles: [da-platform]
@@ -503,15 +431,12 @@ services:
     restart: unless-stopped
 
 networks:
-  da-kb: {}
   dap: {}
 
 volumes:
   weknora-pg:
   weknora-files:
   weknora-docreader-tmp:
-  da-kb-pg:
-  da-kb-data:
   dap-pg:
   dap-data:
   kbs-redis:
