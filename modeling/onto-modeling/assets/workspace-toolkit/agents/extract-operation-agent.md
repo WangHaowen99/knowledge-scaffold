@@ -134,7 +134,8 @@ Rules:
   2. 单独执行时结论仍然成立：父operation 在调用它之前没有它所依赖的输入检查、评分、前置判断或停止条件。父流程先做「不满足前提时终止流程」这类检查、再调用它的（例如排在前置判断之后的各项判定、推荐、计算），一律填 "否"——单独执行会跳过那些检查，在资料缺失或冲突时给出错误结论。规则检查对这种组合会给出警告。
 
 - Follow `TEMPLATES_DIR/operation-template.md` for sections and table columns. In particular, the `# 输入` table must include `输入源`, and that source must be specific enough for a weaker runtime model to follow the data path.
-- 与object的关联: categorize objects as input/output/support, only link to objects in OBJECTS_DIR. 只有实际读取、写入或查询对象数据时才填对应数据关联；同份资料中的背景对象不自动成为支撑数据对象。用户输入写明「用户提供」，不挂到未声明该属性的对象上。`与object的语义关联` 只写资料明确支持的关系，不虚构对象属性；没有依据时整节填「无」。
+- 与object的关联: categorize objects as input/output/support, only link to objects in OBJECTS_DIR. 按实际读取、写入或查询对象数据填写对应数据关联；同份资料中的背景对象不自动成为支撑数据对象。用户提供的输入写明「用户提供」，不自动当作对象属性。资料已明确对象及字段但对象文档尚未声明该字段时，保留来源和对象关联，标 `TODO: 待补充对象属性`，并在注意事项中列出待补项，不虚构属性定义。
+- 与object的语义关联: 保留资料支持的核心业务关系，用于对象与操作的双向查询；语义关系不以存在数据读写为前提。资料明确没有语义关联时填「无」；资料未说明或关系不明确时，保留该节并标 `TODO: 待补充对象语义关联`，在注意事项中列出，不能把缺少依据写成「无」。
 - 逻辑描述: translate flowchart flow into numbered steps at attribute-level granularity. **遵守 `.claude/reference/OPERATION_STYLE_GUIDE.md`**：先判断组织类型，再选择写法。端到端 SOP 流程型（有明确起点、输入准备、业务决策、结果校验、输出闭环）可参考指南 §九 的推荐骨架；判断密集型业务使用 `if X then Y else Z` + 符号（`==/>=/<=`）+ 嵌套 ≤ 3；"多维条件 → 离散结果"型业务（评级、分类、状态判定、推荐方案等）且改写成嵌套 if-else 会 ≥ 3 层时，优先用 markdown 决策表替代（格式见指南 §八；单元格内可写 `调用[[子流程]]逻辑文档`，rule-check 会正常识别）；规则多、有明确优先级且命中一条即停止时，可用指南 §十 的 `prior` 扁平化首匹配，并提供默认兜底；对同一集合逐项执行相同逻辑时，可用指南 §十一 的 `loop`，但集合来源、循环体产出和聚合方式必须来自源材料；顺序流程或调用脚本/外部服务为主时，可用编号步骤的 prose 描述。无论哪种写法，仍禁用口语化词（先看/够的话/比如/可能等）。不要把子规则、判定器、决策表、脚本/外部服务包装强行改写成 SOP 骨架（判定条款留在本
 operation 的 `逻辑描述` 里；需要独立成文档的规则属于 `ontology/rule/`，不要写进本目录）。
 - Data / Operation 口径：Operation 只写业务规则，不重复 Data 层已定义的层次关系推理、属性继承或纯查询。使用对象名、字段名、枚举值、单位、公式时优先对齐 OBJECTS_DIR 中已有 object 文档；源材料要求新增字段或新口径时，在注意事项中提示需要同步 Data 层定义，不要只在 Operation 中隐式改口径。
