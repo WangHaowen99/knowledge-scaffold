@@ -58,15 +58,25 @@ export function normalizeFlow(raw) {
 }
 
 // 节点集合变了（如启用、停用了节点包）时 flow_hash 跟着变；增量只能合已有节点，这时要重取整份流程（FL-01）
-// 流程提示（FL-01 notices）：带 actions 的（如 schema 模式还没有数据表）出文字和一排按钮；
-// 只有 action 的旧提示前端一直不画，这里照旧返回 null
+// 流程提示（FL-01 notices）：带 actions 的（如 schema 模式还没有数据表、对照待判断、缺数据）出文字和一排按钮；
+// 只有 action 的旧提示前端一直不画，这里照旧返回 null。
+// 按钮 kind：navigate 跳页（带 query）、dialog 打开弹窗（schema_reconcile 数据表对照、missing_data 缺数据）、
+// export 下载清单（missing_data），其余交给建议条同一套动作
 const NOTICE_ICON = { upload: 'upload', datasource: 'db' };
+const noticeKind = (a) => (a.type === 'dialog' || a.type === 'export' || a.type === 'navigate' ? a.type : 'action');
 export function noticeView(notice) {
   if (!Array.isArray(notice?.actions) || !notice.actions.length) return null;
   return {
     kind: notice.kind,
     text: notice.text || '',
-    buttons: notice.actions.map((a) => ({ label: a.label, icon: NOTICE_ICON[a.open] || null, action: a, query: noticeQuery(notice, a) })),
+    buttons: notice.actions.map((a) => ({
+      label: a.label,
+      icon: a.type === 'export' ? 'download' : NOTICE_ICON[a.open] || null,
+      kind: noticeKind(a),
+      target: a.type === 'dialog' ? a.dialog : a.type === 'export' ? a.export : null,
+      action: a,
+      query: noticeQuery(notice, a),
+    })),
   };
 }
 // 跳页按钮的地址参数：open 交给目标页（资料区据它打开上传或接入数据源）；还没有数据表时上传的用途预设为数据 Schema
