@@ -35,6 +35,7 @@ from table_profile import missing_text_versions as _missing_text_versions, table
 import field_semantics
 import industry_rules
 import onto_metamodel as mm
+import schema_reconcile
 
 # =============================================================================
 # DATA MODELS
@@ -1636,6 +1637,83 @@ def check_derived_attribute_markers(doc: OntologyDoc, all_docs: dict) -> list:
     return issues
 
 
+# --- 对象来源（设计 schema-modes 第 2、4 节）：选过对象来源的项目报错误，旧项目只报警告 ---
+
+_DERIVED_TAG = re.compile(r'派生[:：]')
+
+
+def _mode_severity(mode: dict) -> str:
+    return '错误' if mode.get('explicit') else '警告'
+
+
+def check_derived_tags(doc: OntologyDoc, all_docs: dict, mode: dict) -> list:
+    """「派生」标签要写明由哪个操作写入，且链接的是操作文档。链接指不到文件由「链接失效」报，这里不重复。"""
+    issues = []
+    for row in doc.attribute_rows:
+        rule = row.get('属性规则', '')
+        match = _DERIVED_TAG.search(rule)
+        if not match:
+            continue
+        name = (row.get('中文名称') or row.get('英文名称') or '').strip()
+        links = mm.parse_links(re.split(r'[；;]', rule[match.end():], maxsplit=1)[0])
+        if not links:
+            issues.append(Issue(_rel(doc), _mode_severity(mode), '派生标签',
+                                f'属性「{name}」带「派生」标签，但没写由哪个操作写入：'
+                                '写成「派生：由 [[操作名]] 写入」', '规则检查'))
+            continue
+        for link in links:
+            stem = _resolve_link(link.full_name, all_docs)
+            if stem is not None and all_docs[stem].doc_type != 'operation':
+                issues.append(Issue(_rel(doc), _mode_severity(mode), '派生标签',
+                                    f'属性「{name}」的「派生」标签链接的 [[{stem}]] 不是操作：'
+                                    '写入它的必须是 ontology/operation/ 下的操作', '规则检查'))
+    return issues
+
+
+def check_intermediate_objects(all_docs: dict, check_docs: dict, tables: dict, missing_text: list,
+                               mode: dict) -> list:
+    """没有数据表的对象出现在某个操作的「输出」里：中间态对象，不进本体，写在操作的「输出」里。
+
+    「数据来源」写「无」的直接算；没写或对不上表的，只在数据表都读到了时才算（项目里还没有表时无从判断）。"""
+    produced: dict = {}
+    for stem, doc in all_docs.items():
+        if doc.doc_type != 'operation':
+            continue
+        for link in mm.parse_links(doc.sections.get('输出', '')):
+            target = _resolve_link(link.full_name, all_docs)
+            if target and all_docs[target].doc_type == 'object' and stem not in produced.setdefault(target, []):
+                produced[target].append(stem)
+    readable = bool(tables) and not missing_text
+    issues = []
+    for target, operations in produced.items():
+        if target not in check_docs and not any(stem in check_docs for stem in operations):
+            continue
+        doc = all_docs[target]
+        first = _source_first_line(doc)
+        if _declares_none(first):
+            reason = '数据来源写的是「无」'
+        elif not readable or (first and object_table(doc, tables)):
+            continue
+        else:
+            reason = f'数据来源「{first[:40]}」对不上任何数据表' if first else '没写数据来源'
+        listed = '、'.join(f'[[{stem}]]' for stem in operations[:5]) + ('…' if len(operations) > 5 else '')
+        issues.append(Issue(_rel(doc), _mode_severity(mode), '中间态对象',
+                            f'对象没有数据表（{reason}），却是操作 {listed} 的输出：操作算出来的结果写进操作的「输出」，'
+                            '不建对象；业务上要记录的对象就补上数据表', '规则检查'))
+    return issues
+
+
+def check_schema_correspondence(ontology_dir: Path, check_docs: dict, tables: dict, missing_text: list,
+                                mode: dict) -> list:
+    """schema 模式：表 ↔ 对象、列 ↔ 属性一一对应（schema_reconcile.schema_correspondence），全部是错误。
+    只检查部分文档时，对象上的问题只报这些文档的；表上的问题（没有对象、被多个对象绑定）照报。"""
+    if mode.get('mode') != 'schema':
+        return []
+    problems = schema_reconcile.schema_correspondence(ontology_dir.resolve().parent, tables, missing_text)
+    return [Issue(problem['file'], '错误', 'schema 对应', problem['message'], '规则检查')
+            for problem in problems if not problem['object'] or problem['object'] in check_docs]
+
+
 # --- Operation checks ---
 # 子 operation 调用点与「与operation的关联」行的解析见 operation_relations.py（脚本绑定与导出共用）
 
@@ -2413,9 +2491,11 @@ def check_industry_rules(ontology_dir: Path, all_docs: dict, check_docs: dict) -
 
 def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool = False,
                include_knowledge: bool = False, include_scripts: bool = False,
-               tables: dict = None, strict_targets: bool = False, profiles: dict = None) -> list:
+               tables: dict = None, strict_targets: bool = False, profiles: dict = None,
+               schema_mode: dict = None) -> list:
     """profiles：{表名: 取值画像}，属性类型按它核对。tables 与 profiles 都不传时从工作区读取；
-    只传 tables 时没有取值证据，类型只查写法、取值核对记为未验证。"""
+    只传 tables 时没有取值证据，类型只查写法、取值核对记为未验证。schema_mode 是项目的对象来源
+    （schema_reconcile.project_mode）；不传时按 ontology 所在的工作区读，在临时副本里检查时由调用方传入。"""
     print(f"Loading ontology from {ontology_dir}...", file=sys.stderr)
     all_docs = load_ontology(ontology_dir)
     print(f"  {len(all_docs)} documents loaded", file=sys.stderr)
@@ -2445,6 +2525,7 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
     elif profiles is None:
         profiles = {}
     report_categories = load_report_categories(ontology_dir)
+    mode = schema_mode or schema_reconcile.project_mode(ontology_dir.resolve().parent)
     field_index = joins = None  # 只有操作 / 规则用到，按需建一次
 
     print("Running rule checks...", file=sys.stderr)
@@ -2471,6 +2552,7 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
             issues += check_object_self_relations(doc, tables)
             issues += check_graph_identifiers(doc, tables)
             issues += check_derived_attribute_markers(doc, all_docs)
+            issues += check_derived_tags(doc, all_docs, mode)
             issues += check_object_types(doc, tables, profiles)
         elif doc.doc_type == 'operation':
             issues += check_entity_placement(doc, report_categories)
@@ -2495,6 +2577,8 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
             issues += check_action_orphan(doc, all_docs)
 
     issues += check_relation_join_conflicts(all_docs, tables, check_docs)
+    issues += check_intermediate_objects(all_docs, check_docs, tables, missing_text, mode)
+    issues += check_schema_correspondence(ontology_dir, check_docs, tables, missing_text, mode)
     issues += check_package_limits(all_docs, check_docs)
     issues += check_industry_rules(ontology_dir, all_docs, check_docs)
 
