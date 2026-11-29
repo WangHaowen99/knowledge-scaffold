@@ -40,6 +40,8 @@ class FakeProvider:
         self.uploads: list[dict] = []
         self.prefix = prefix
         self.parts: dict[int, bytes] = {}
+        self.mineru = {"enabled": False, "api_url": "", "mode": "pipeline", "source": "deployment",
+                       "status": {"available": False, "version": None, "message": "没有配置 MinerU 地址"}}
 
     def _json(self, data, status: int = 200) -> httpx.Response:
         return httpx.Response(status, json=data)
@@ -61,6 +63,13 @@ class FakeProvider:
             return self._json({"contract": "knowledge-provider/v1", "role": self.role,
                                "provider": {"type": self.type, "version": "1"}, "features": self.features,
                                "limits": {"max_upload_mb": 5}, "config_schema": None})
+        if path == "/v1/mineru" and "mineru.settings" in self.features:
+            if request.method == "PUT":
+                self.mineru = {**body, "source": "settings",
+                               "status": {"available": body["enabled"], "version": "3.4.5", "message": None}}
+            return self._json(self.mineru)
+        if path == "/v1/mineru/test" and "mineru.settings" in self.features:
+            return self._json({"available": True, "version": "3.4.5", "message": None, "asked": body["api_url"]})
         if path == "/v1/kbs" and request.method == "GET":
             return self._json({"items": list(self.kbs.values())})
         if path == "/v1/kbs" and request.method == "POST":
@@ -197,6 +206,7 @@ def providers():
 def make_client(env, providers, tmp_path, monkeypatch, extra_backends: list[dict] | None = None, *,
                 default: str = "kbs", kbs_prefix: str = "") -> TestClient:
     monkeypatch.setenv("KBGW_UPLOAD_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("KBGW_STATE_DIR", str(tmp_path / "state"))
     from kb_gateway import config
 
     config.get_settings.cache_clear()

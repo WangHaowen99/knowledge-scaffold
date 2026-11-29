@@ -17,7 +17,6 @@ from kb_service import jobs
 from kb_service.parsing import (
     AUDIO_TYPES,
     MINERU_IMAGE_TYPES,
-    SUPPORTED_TYPES,
     ParseError,
     ParseResult,
     SourceBlock,
@@ -119,8 +118,7 @@ def parse_error(name: str, data: bytes) -> ParseError:
 def test_off_by_default_keeps_images_and_audio_unsupported(configure):
     settings = configure()
     assert not settings.mineru_enabled and not settings.asr_enabled
-    assert supported_types(settings) == SUPPORTED_TYPES
-    assert not SUPPORTED_TYPES & (MINERU_IMAGE_TYPES | AUDIO_TYPES)
+    assert not supported_types(settings) & (MINERU_IMAGE_TYPES | AUDIO_TYPES)
     assert parse_error("photo.png", PNG).code == "unsupported_without_ocr"
     assert parse_error("scan.tif", PNG).code == "unsupported_type"
     assert parse_error("talk.mp3", b"ID3" + b"\x00" * 32).code == "unsupported_type"

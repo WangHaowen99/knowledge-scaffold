@@ -13,6 +13,7 @@ from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from kb_provider_kit import (
     CONTRACT, Ids, ProviderError, check_bearer, install_error_handler, not_found, page_span, segment, segments,
 )
+from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
 from kb_service import postprocess
@@ -20,6 +21,8 @@ from kb_service import postprocess
 from . import __version__, mapping
 from .chunk_stats import ChunkStats
 from .client import WeKnora, get_settings
+from .mineru import IMAGE_TYPES as MINERU_IMAGE_TYPES
+from .mineru import Mineru, Store, allowed_hosts
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +31,7 @@ MAX_L1_CHUNKS = 5000
 FILE_TYPES = ["pdf", "docx", "doc", "txt", "md", "markdown", "xlsx", "xls", "csv", "pptx", "ppt", "html", "htm", "json"]
 FEATURES = [
     "kbs.write", "ingest.file", "ingest.text", "ingest.url", "documents.delete", "documents.reprocess",
-    "documents.cancel", "documents.file", "wiki.read", "content.structure", "grep", "uploads",
+    "documents.cancel", "documents.file", "wiki.read", "content.structure", "grep", "uploads", "mineru.settings",
 ]
 # WeKnora's largest page_size for knowledge lists
 DOC_PAGE = 1000
@@ -45,6 +48,7 @@ CHUNK_WAIT_S = 2.0
 
 _client: WeKnora | None = None
 _chunks: ChunkStats | None = None
+_mineru: Mineru | None = None
 
 
 class WikiDisabled(ProviderError):
@@ -92,6 +96,12 @@ def wk() -> WeKnora:
     return _client
 
 
+def mineru() -> Mineru:
+    if _mineru is None:
+        raise RuntimeError("adapter not started")
+    return _mineru
+
+
 def chunk_stats() -> ChunkStats:
     if _chunks is None:
         raise RuntimeError("adapter not started")
@@ -130,13 +140,17 @@ def authorized(request: Request) -> None:
 def create_app(client: WeKnora | None = None) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        global _client, _chunks
+        global _client, _chunks, _mineru
         _client = client or WeKnora.from_settings()
         _chunks = ChunkStats(_list_knowledge, _count_chunks, ttl_s=CHUNK_TTL_S)
+        _mineru = Mineru(_client, Store(get_settings().state_dir))
+        # WeKnora may still be starting: put the MinerU setting into it in the background
+        ensure = asyncio.create_task(_mineru.ensure(), name="weknora-mineru-ensure")
         yield
+        ensure.cancel()
         await _chunks.aclose()
         await _client.aclose()
-        _client = _chunks = None
+        _client = _chunks = _mineru = None
 
     app = FastAPI(title="weknora-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -162,10 +176,29 @@ def _router():
         return {
             "contract": CONTRACT, "role": "base",
             "provider": {"type": "weknora", "version": __version__, "label": s.label},
-            "features": FEATURES, "file_types": FILE_TYPES,
+            # images reach no parser but MinerU
+            "features": FEATURES, "file_types": FILE_TYPES + (MINERU_IMAGE_TYPES if mineru().file_types() else []),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": mapping.CONFIG_SCHEMA,
         }
+
+    # ---- the deployment's MinerU setting (contract 9.9), handed over by kb-gateway ----
+
+    @router.get("/mineru")
+    async def get_mineru() -> dict:
+        return await mineru().view()
+
+    @router.put("/mineru")
+    async def put_mineru(request: Request) -> dict:
+        return await mineru().take(kit.check_setting(await request.json()))
+
+    @router.post("/mineru/test")
+    async def test_mineru(request: Request) -> dict:
+        body = await request.json()
+        url = kit.check_url(body.get("api_url") if isinstance(body, dict) else None)
+        if not url:
+            raise ProviderError(400, "bad_request", "请填写 MinerU 访问地址")
+        return await mineru().test(url)
 
     # ---- knowledge bases ------------------------------------------------
 
@@ -212,7 +245,8 @@ def _router():
         if not s.embedding_model_id:
             raise ProviderError(500, "misconfigured", "适配器未配置 WEKNORA_EMBEDDING_MODEL_ID")
         created = await wk().data("POST", "/knowledge-bases", json=mapping.create_body(
-            body, embedding_model_id=s.embedding_model_id, chat_model_id=s.chat_model_id))
+            body, embedding_model_id=s.embedding_model_id, chat_model_id=s.chat_model_id,
+            mineru_types=mineru().file_types()))
         return await _kb_view(await _kb(created["id"]))
 
     @router.patch("/kbs/{kb_id}")
@@ -403,9 +437,12 @@ def _router():
     @router.post("/kbs/{kb_id}/documents/url", status_code=201)
     async def url_doc(kb_id: str, request: Request) -> dict:
         body = await request.json()
+        url = str(body.get("url") or "").strip()
+        if await asyncio.to_thread(mapping.parse_only_host, url, allowed_hosts()):
+            raise ProviderError(400, "url_not_allowed", mapping.URL_REFUSED)
         try:
             doc = await wk().data("POST", f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/url",
-                                  json={"url": str(body.get("url") or "").strip(), "channel": "api"})
+                                  json={"url": url, "channel": "api"})
         except ProviderError as exc:
             raise mapping.url_import_error(exc) from exc
         return mapping.doc_view(doc, ids())

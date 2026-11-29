@@ -54,6 +54,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 }
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 10px; }
 .sidebar-title { font-weight: 600; font-size: 15px; }
+.sidebar-actions { display: flex; align-items: center; gap: 2px; }
 .kb-list { flex: 1; overflow: auto; padding: 4px 8px 12px; }
 .kb-item {
   width: 100%; text-align: left; border: 0; background: transparent; cursor: pointer;
@@ -489,3 +490,29 @@ audio.file-media { background: transparent; }
 .backend-settings { border-top: 1px solid var(--color-border-default); padding-top: 16px; }
 .backend-settings .section-title { margin-bottom: 4px; }
 .backend-settings-hint { margin-bottom: 14px; }
+
+/* MinerU settings (page-level, for every knowledge backend) */
+.mineru-intro { font-size: var(--font-size-sm); margin: 0 0 12px; line-height: 1.6; }
+.mineru-url { flex: 1; min-width: 0; }
+.mineru-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.mineru-mode {
+  display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; text-align: left; cursor: pointer;
+  border: 1px solid var(--color-border-default); border-radius: 8px; background: transparent; color: inherit;
+}
+.mineru-mode-active { border-color: var(--color-action-primary); box-shadow: 0 0 0 1px var(--color-action-primary) inset; }
+.mineru-mode-name { font-weight: 600; font-size: var(--font-size-sm); }
+.mineru-mode-hint { font-size: var(--font-size-xs); color: var(--color-text-secondary); line-height: 1.4; }
+.mineru-results { display: flex; flex-direction: column; gap: 6px; margin: -6px 0 14px; }
+.mineru-result { display: flex; align-items: center; gap: 6px; font-size: var(--font-size-sm); }
+.mineru-backend { font-weight: 500; min-width: 120px; }
+.mineru-ok { color: var(--color-feedback-success); flex: none; }
+.mineru-bad { color: var(--color-feedback-danger); flex: none; }
+.mineru-warn { color: var(--color-feedback-warning); flex: none; }
+.mineru-mode-name { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.mineru-verdict { font-weight: 500; font-size: var(--font-size-xs); padding: 0 6px; border-radius: 999px; background: var(--color-surface-muted); }
+.mineru-verdict-ok { color: var(--color-feedback-success); }
+.mineru-verdict-warn { color: var(--color-feedback-warning); background: var(--color-feedback-warning-subtle); }
+.mineru-verdict-bad { color: var(--color-feedback-danger); }
+.mineru-verdict-pending { color: var(--color-text-secondary); }
+.mineru-check { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; font-size: var(--font-size-sm); line-height: 1.5; }
+.mineru-check svg { margin-top: 3px; }

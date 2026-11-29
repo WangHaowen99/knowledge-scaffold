@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import Request
 
 from .auth import KeyRing, Principal, extract_token
+from .config import get_settings
+from .mineru import Store
 from .registry import Registry
 
 
@@ -14,6 +16,7 @@ from .registry import Registry
 class State:
     registry: Registry
     keys: KeyRing
+    mineru: Store = field(default_factory=lambda: Store(get_settings().state_dir))
 
 
 _state: State | None = None

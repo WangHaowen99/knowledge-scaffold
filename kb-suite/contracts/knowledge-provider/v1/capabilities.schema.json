@@ -73,7 +73,8 @@
           "documents.file.range",
           "documents.export",
           "folders",
-          "folders.delete"
+          "folders.delete",
+          "mineru.settings"
         ]
       }
     },

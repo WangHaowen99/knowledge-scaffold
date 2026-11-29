@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 from kb_provider_kit import Ids, ProviderError
 from kb_provider_kit.textfiles import fit_file_name
@@ -33,6 +35,79 @@ MAX_TITLE_CHARS = MAX_NAME_CHARS - len(".md")
 JSON_TEXT_SUFFIX = ".as-text.txt"
 _JSON_TEXT = re.compile(r"(\.json)\.as-text\.txt(?=[\";]|$)", re.IGNORECASE)
 URL_REFUSED = "不允许导入内部或私有地址"
+MINERU_ENGINE = "mineru"
+
+
+def host_of(url: str) -> str:
+    return (urlsplit(url if "://" in url else f"https://{url}").hostname or "").lower().rstrip(".")
+
+
+def addresses_of(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """The IP literal itself, or the addresses a name resolves to (none when it does not resolve)."""
+
+    try:
+        return [ipaddress.ip_address(host)]
+    except ValueError:
+        pass
+    try:
+        return [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host, None)]
+    except (OSError, ValueError):
+        return []
+
+
+def listed_host(host: str, entries: list[str]) -> bool:
+    """Whether ``host`` is in an SSRF allow-list as WeKnora reads it: exact and ``*.`` names, CIDR entries."""
+
+    if not host:
+        return False
+    names = [e.lower().rstrip(".") for e in entries if e and "/" not in e]
+    if any(host == n or n.startswith("*.") and host.endswith(n[1:]) for n in names):
+        return True
+    nets = []
+    for entry in entries:
+        if "/" in entry:
+            try:
+                nets.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                continue
+    return bool(nets) and any(a.version == n.version and a in n for a in addresses_of(host) for n in nets)
+
+
+def parse_only_host(url: str, entries: list[str]) -> bool:
+    """Whether a URL import points at a host WeKnora lets through only so that it can reach MinerU.
+
+    WeKnora's SSRF allow-list holds for every outbound request, URL imports included, so the adapter
+    refuses those hosts itself.
+    """
+
+    return listed_host(host_of(url), entries)
+
+
+def internal_host(host: str) -> bool:
+    """A host WeKnora's SSRF check refuses unless it is allowed: loopback, private, link-local or reserved."""
+
+    if host in ("localhost", "host.docker.internal") or host.endswith(".localhost"):
+        return True
+    return any(a.is_private or a.is_loopback or a.is_link_local or a.is_reserved for a in addresses_of(host))
+
+
+def mineru_rules(rules: list | None, file_types: list[str] | None) -> list[dict]:
+    """A knowledge base's parser engine rules with the MinerU rule set to these file types, or dropped (None)."""
+
+    kept = [r for r in rules or [] if not (isinstance(r, dict) and r.get("engine") == MINERU_ENGINE)]
+    return kept + ([{"file_types": list(file_types), "engine": MINERU_ENGINE}] if file_types else [])
+
+
+def mineru_update_body(current: dict, file_types: list[str] | None, *, chat_model_id: str) -> dict | None:
+    """The PUT that sets a knowledge base's MinerU rule; None when it already is as wanted."""
+
+    rules = (current.get("chunking_config") or {}).get("parser_engine_rules")
+    wanted = mineru_rules(rules, file_types)
+    if wanted == (rules or []):
+        return None
+    body = update_body(current, {}, chat_model_id=chat_model_id)
+    body["config"]["chunking_config"]["parser_engine_rules"] = wanted
+    return body
 # WeKnora's SSRF refusals name the resolved address and its allow-list settings
 _SSRF_MARKERS = ("ssrf", "安全校验", "restricted", "whitelist", "白名单")
 # ASCII neighbours only: Chinese text runs straight up to an address
@@ -126,7 +201,7 @@ def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int
     }
 
 
-def create_body(body: dict, *, embedding_model_id: str, chat_model_id: str) -> dict:
+def create_body(body: dict, *, embedding_model_id: str, chat_model_id: str, mineru_types: list[str] | None = None) -> dict:
     config = body.get("config") or {}
     wiki = bool(config.get("wiki_enabled"))
     size = _config_int(config, "chunk_size")
@@ -141,6 +216,8 @@ def create_body(body: dict, *, embedding_model_id: str, chat_model_id: str) -> d
         "chunking_config": {"chunk_size": size, "chunk_overlap": overlap, "separators": DEFAULT_SEPARATORS},
         "indexing_strategy": {"vector_enabled": True, "keyword_enabled": True, "wiki_enabled": wiki, "graph_enabled": False},
     }
+    if mineru_types:
+        out["chunking_config"]["parser_engine_rules"] = mineru_rules([], mineru_types)
     if chat_model_id:
         out["summary_model_id"] = chat_model_id
         out["wiki_config"] = {"synthesis_model_id": chat_model_id}

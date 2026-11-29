@@ -28,6 +28,15 @@ class Settings(BaseSettings):
     adapter_key: str = ""
     id_prefix: str = "wk_"
     label: str = "WeKnora"
+    # the deployment's MinerU (KBS_MINERU_*), used until kb-gateway hands over the setting saved on the page
+    mineru_enabled: bool = False
+    mineru_url: str = ""
+    mineru_mode: str = "pipeline"
+    # hosts WeKnora's SSRF allow-list lets through so that it can reach MinerU (KBS_MINERU_SSRF_ALLOW):
+    # a URL import never goes there; comma separated names, "*.name" or CIDR, as WeKnora's SSRF_WHITELIST_EXTRA
+    parse_only_hosts: str = ""
+    # where the MinerU setting handed over by kb-gateway is kept
+    state_dir: str = "/data"
     upload_dir: str = "/tmp/weknora-adapter-uploads"
 
 

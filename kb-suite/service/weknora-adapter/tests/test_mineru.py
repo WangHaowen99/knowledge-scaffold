@@ -1,0 +1,135 @@
+"""The deployment's MinerU setting in WeKnora (contract 9.9): tenant parser config, knowledge-base rules, checks."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from test_adapter import FakeWeKnora, client, ok  # noqa: F401  (client is a fixture)
+
+from weknora_adapter import mapping
+from weknora_adapter import mineru as mineru_mod
+
+SETTING = {"enabled": True, "api_url": "http://mineru.example.com:8000", "mode": "hybrid"}
+
+
+class MineruWeKnora(FakeWeKnora):
+    """WeKnora with a tenant parser engine config and the parser engine status route."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tenant: dict = {"mineru_language": "en"}
+        self.engine = {"Name": "mineru", "Available": True, "UnavailableReason": ""}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api/v1")
+        if path == "/tenants/kv/parser-engine-config":
+            if request.method == "PUT":
+                self.calls.append(("PUT", path, {"body": json.loads(request.content)}))
+                self.tenant = json.loads(request.content)
+            return ok(self.tenant)
+        if path == "/system/parser-engines":
+            return httpx.Response(200, json={"code": 0, "data": [self.engine]})
+        if path == "/knowledge-bases/kb1" and request.method == "PUT":
+            self.kb = {**self.kb, "chunking_config": json.loads(request.content)["config"]["chunking_config"]}
+        return super().__call__(request)
+
+
+@pytest.fixture
+def fake():
+    return MineruWeKnora()
+
+
+@pytest.fixture(autouse=True)
+def mineru_health(monkeypatch):
+    def health(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "mineru.example.com":
+            return httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})
+        raise httpx.ConnectError("refused")
+
+    monkeypatch.setattr(mineru_mod, "_transport", httpx.MockTransport(health))
+
+
+def _puts(fake, path):
+    return [c for c in fake.calls if c[0] == "PUT" and c[1] == path]
+
+
+def test_turning_mineru_on_sets_the_tenant_config_and_every_knowledge_base(client, fake, tmp_path):
+    assert client.get("/v1/mineru").json()["source"] == "deployment"
+    r = client.put("/v1/mineru", json=SETTING)
+    assert r.status_code == 200
+    assert r.json() == {**SETTING, "source": "settings", "status": {"available": True, "version": "3.4.5", "message": None}}
+    assert fake.tenant == {"mineru_language": "en", "mineru_parse_method": "auto",
+                           "mineru_endpoint": "http://mineru.example.com:8000", "mineru_model": "hybrid-auto-engine"}
+    assert fake.kb["chunking_config"]["parser_engine_rules"] == [{"file_types": mineru_mod.FILE_TYPES, "engine": "mineru"}]
+    # FAQ knowledge bases are left alone
+    assert not _puts(fake, "/knowledge-bases/faq1")
+    assert json.loads((tmp_path / "state" / "mineru.json").read_text(encoding="utf-8")) == SETTING
+    caps = client.get("/v1/capabilities").json()
+    assert "mineru.settings" in caps["features"] and "png" in caps["file_types"]
+    # a new knowledge base gets the rule too
+    client.post("/v1/kbs", json={"name": "新库"})
+    created = next(c for c in fake.calls if c[0] == "POST" and c[1] == "/knowledge-bases")
+    assert created[2]["body"]["chunking_config"]["parser_engine_rules"][0]["engine"] == "mineru"
+
+
+def test_turning_mineru_off_drops_the_rule_and_keeps_other_engines(client, fake):
+    fake.kb["chunking_config"]["parser_engine_rules"] = [{"file_types": ["xlsx"], "engine": "markitdown"},
+                                                        {"file_types": ["pdf"], "engine": "mineru"}]
+    client.put("/v1/mineru", json={"enabled": False, "api_url": "", "mode": "pipeline"})
+    assert fake.kb["chunking_config"]["parser_engine_rules"] == [{"file_types": ["xlsx"], "engine": "markitdown"}]
+    assert not _puts(fake, "/tenants/kv/parser-engine-config")
+    caps = client.get("/v1/capabilities").json()
+    assert "png" not in caps["file_types"]
+    # nothing to change: no PUT
+    before = len(_puts(fake, "/knowledge-bases/kb1"))
+    client.put("/v1/mineru", json={"enabled": False, "api_url": "", "mode": "pipeline"})
+    assert len(_puts(fake, "/knowledge-bases/kb1")) == before
+
+
+def test_weknora_refusing_an_internal_address_is_named(client, fake, monkeypatch):
+    monkeypatch.setattr(mineru_mod, "_transport", httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})))
+    fake.engine = {"Name": "mineru", "Available": False, "UnavailableReason": "ssrf: direct IP address access is not allowed"}
+    body = client.put("/v1/mineru", json={**SETTING, "api_url": "http://198.51.100.8:8000"}).json()
+    assert not body["status"]["available"] and "KBS_MINERU_SSRF_ALLOW" in body["status"]["message"]
+    test = client.post("/v1/mineru/test", json={"api_url": "http://198.51.100.8:8000"}).json()
+    assert not test["available"] and test["version"] == "3.4.5" and "KBS_MINERU_SSRF_ALLOW" in test["message"]
+
+
+def test_an_allowed_internal_address_tests_fine(client, fake, monkeypatch):
+    monkeypatch.setenv("WEKNORA_PARSE_ONLY_HOSTS", "198.51.100.0/24")
+    from weknora_adapter import client as client_mod
+
+    client_mod.get_settings.cache_clear()
+    monkeypatch.setattr(mineru_mod, "_transport", httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})))
+    assert client.post("/v1/mineru/test", json={"api_url": "http://198.51.100.8:8000"}).json()["available"]
+    # and the adapter refuses URL imports that would go there
+    r = client.post("/v1/kbs/wk_kb1/documents/url", json={"url": "http://198.51.100.8:8000/file_parse"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "url_not_allowed"
+
+
+def test_bad_settings_are_refused(client):
+    for bad in ({"enabled": True, "api_url": ""}, {"enabled": True, "api_url": "ftp://x.example.com"},
+                {"enabled": True, "api_url": "http://mineru.example.com", "mode": "fast"}):
+        assert client.put("/v1/mineru", json=bad).status_code == 400, bad
+    assert client.post("/v1/mineru/test", json={"api_url": ""}).status_code == 400
+
+
+@pytest.mark.parametrize("host, internal", [("127.0.0.1", True), ("192.0.2.10", True), ("203.0.113.9", True),
+                                            ("host.docker.internal", True), ("localhost", True),
+                                            ("mineru.example.com", False)])
+def test_internal_hosts(host, internal, monkeypatch):
+    # names resolve to nothing here: only literals and the fixed names count as internal
+    monkeypatch.setattr(mapping.socket, "getaddrinfo", lambda *args, **kwargs: [])
+    assert mapping.internal_host(host) is internal
+
+
+def test_listed_hosts_take_names_wildcards_and_networks():
+    entries = ["host.docker.internal", "*.mineru.example.com", "198.51.100.0/24"]
+    assert mapping.listed_host("host.docker.internal", entries)
+    assert mapping.listed_host("a.mineru.example.com", entries)
+    assert mapping.listed_host("198.51.100.77", entries)
+    assert not mapping.listed_host("203.0.113.1", entries)
