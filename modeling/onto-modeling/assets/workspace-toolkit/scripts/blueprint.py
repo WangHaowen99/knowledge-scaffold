@@ -24,7 +24,8 @@ F8 起不再分段：建模命令一次做完整个项目（与插件化之前�
         sources[]                {anchor, label}：这一段依据的资料位置
     terms                        {aligned: [叫法], ambiguous: [{id, variants, chosen}]}
     questions[]                  {id, title, background, options: [{id, label}], answer}；目标问题另带
-                                 kind=goal、suggested_goal（资料和建模目标对不上时问，只留一个）
+                                 kind=goal、suggested_goal（资料和建模目标对不上时问，只留一个）；
+                                 各步登记来的问题（决定清单）另带 target、category 等，见 decisions.py
     next_ids                     下一个编号 {slice, term, question}
     updated_at / confirmed_at
 
@@ -39,6 +40,7 @@ F8 起不再分段：建模命令一次做完整个项目（与插件化之前�
     slices [--json]        按顺序列出没排除的分段
     brief [分段]           一段的说明（建模命令注入用）；不给时取当前执行的分段
     assign <分段> <类型:名称>…   把条目记进这一段（已经在别的段里的不动）
+    ask / assume / applied / decisions   决定清单：登记要问的问题、记假设、标记落实、列出已定的（decisions.py）
 """
 
 from __future__ import annotations
@@ -69,6 +71,7 @@ LIST_MAX = 200
 SLICES_MAX = 50
 TERMS_LINE_MAX = 30  # 注入给模型的统一叫法最多几条（每条 ≤ 约 100 字，最坏约 3000 字）
 _SLICE_ID_RE = re.compile(r'^(s[1-9][0-9]{0,3}|all)$')
+DECISION_COMMANDS = ('ask', 'assume', 'applied', 'decisions')
 
 
 # 命令行输出通道：独立 logger，不经根 logger，消息原样（无前缀）
@@ -337,6 +340,9 @@ def from_draft(draft: dict, previous: dict | None = None) -> dict:
         doc['questions'].append({'id': f"q{_next(doc, 'question')}", 'title': _text(item['title'], 200),
                                  'background': _text(item.get('background'), 400), 'options': options[:8],
                                  'answer': None})
+    # 各步登记来的问题（决定清单）不归资料分析管：重写蓝图时原样留着，编号不变
+    doc['questions'] += [copy.deepcopy(item) for item in (previous or {}).get('questions') or []
+                         if isinstance(item, dict) and item.get('target')]
     problems = validate(doc)
     if problems:
         raise problems[0]
@@ -544,7 +550,10 @@ def apply_edit(doc: dict, edit: dict) -> dict:
             raise BlueprintError('answer_invalid', '选项不存在', field='answers', question_id=question['id'])
         if not option_id and not custom:
             raise BlueprintError('answer_invalid', '要选一个选项或写下回答', field='answers', question_id=question['id'])
-        question['answer'] = {key: value for key, value in (('option_id', option_id), ('custom_text', custom)) if value}
+        question['answer'] = {**{key: value for key, value in (('option_id', option_id), ('custom_text', custom))
+                                 if value}, 'by': 'user', 'at': _now()}
+        question.pop('assumption', None)
+        question['applied'] = False
     if edit['mode'] == 'adjust':
         result['version_no'] = int(result.get('version_no') or 1) + 1
     result['updated_at'] = _now()
@@ -737,6 +746,10 @@ def main(argv: list) -> int:
         _say(__doc__)
         return 1
     command, args = argv[1], argv[2:]
+    if command in DECISION_COMMANDS:
+        import decisions  # 决定清单在自己的文件里；它也读写本文件的蓝图，放这里免得互相导入
+
+        return decisions.main(command, args, root, _say)
     try:
         if command == 'write':
             if not args:

@@ -54,6 +54,7 @@ contributes:
     - check_diagrams.py
     - check_eval_data.py
     - check_eval_generalization.py
+    - decisions.py
     - excel_context.py
     - field_semantics.py
     - flow_state.py
