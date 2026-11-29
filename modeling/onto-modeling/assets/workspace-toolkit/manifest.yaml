@@ -68,6 +68,7 @@ contributes:
     - report_reconcile.py
     - research_checker.py
     - research_review.py
+    - schema_reconcile.py
     - script_argument_shape.py
     - script_contract.py
     - script_descriptor.py
