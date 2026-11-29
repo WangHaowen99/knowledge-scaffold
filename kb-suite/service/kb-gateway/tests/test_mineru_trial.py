@@ -122,4 +122,3 @@ def test_a_mode_found_unsupported_stays_refused_after_a_restart(env, providers, 
         mineru(vlm_auto_engine="completed")
         assert c.post("/v1/mineru/check", json={"api_url": URL, "mode": "vlm", "fresh": True}, headers=auth()).json()["supported"]
         assert c.put("/v1/mineru", json={"enabled": True, "api_url": URL, "mode": "vlm"}, headers=auth()).status_code == 200
-
