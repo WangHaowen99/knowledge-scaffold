@@ -1100,6 +1100,27 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 - 响应：GET 的形状。
 - 错误：`invalid_argument`（`mode` 不合法）、`schema_mode_irreversible`（409，`details: {mode, switchable_to}`）、`project_archived`。
 
+#### P-18 对照结果
+
+`GET /api/v1/projects/{id}/schema-reconcile` · 所有者 · 旧：— · 审计：否 · 依据：schema-modes 设计第 3、5 节与附录 · 页面：工作台（对照卡、缺数据卡）
+
+- 读主线上的 `reports/schema-reconcile.json`（工作区脚本 `schema_reconcile.py report` 写的，格式见设计附录「对照结果」）。
+- 响应：`{available: bool, stale: bool, result: <对照结果> | null}`。
+  - 没有结果文件、读不出时 `available=false`、`result=null`、`stale=false`；
+  - `stale`：结果里的 `fingerprint` 和按主线现算的「表与对象的指纹」不一样；指纹算不出来时为 `false`。
+
+#### P-19 对照决定
+
+`POST /api/v1/projects/{id}/schema-reconcile/decisions` · 所有者 · 旧：— · 审计：否 · 依据：schema-modes 设计附录 · 页面：工作台（对照卡）
+
+- 请求：`{items: [{id: string, value: "technical"|"ignored"|null}]}`。`id` 是对照结果里的项（`column:<表>.<列>` 这类），`null` 表示撤销。
+- 写 `reports/schema-decisions.json`（`by: "user"`）、按新决定重算并重写 `reports/schema-reconcile.*`，在主线提交一次（提交说明写「对照数据表 用户决定」
+  和前几项的 `id=value`），发 `workspace.changed`（EP-05，`paths` 里有这几个文件）。
+- 响应：同 P-18。
+- 错误：`invalid_argument`（400：`items` 不是非空列表、缺 `id`、`value` 不合法；脚本按当前结果判不合法时 `message` 是脚本给的原因，
+  什么都不写）、`project_archived`、`write_scope_locked`、`service_unavailable`（503，`details: {dependency: "schema_reconcile"}`：
+  对照引擎加载不了）。
+
 ---
 
 ### 3.5 文件与检索
@@ -2045,6 +2066,10 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
     每个节点带 `need`（什么时候要做：`"required"`、`"optional"` 或 `{when: <条件>}`）、`nav`（上不上导航栏：必需节点为 true；
     条件节点出现在流程里就是条件成立了，也为 true，导航栏把它排在 `under` 后面（2b 前端））、
     `under`（可选、条件节点挂在哪个必需节点下面：after 链上它前面最近的必需节点；必需节点为 null）（节点模型重构 2a）。
+    流程里写成 `{required_when: <条件>, optional_when: <条件>}` 的节点按项目折算后返回：第一个条件成立为 `"required"`，否则第二个
+    成立为 `"optional"`，都不成立不在 `nodes` 里（同没成立的条件节点）；这个接口和其他返回节点 `need` 的地方（已停用的节点、插件草稿
+    内容）都不返回这种写法本身。主流程的「对照数据表」`core.reconcile` 是 `{required_when: "schema_reconcile", optional_when:
+    "tables_present"}`：显式选了业务资料且有表时必需，没选过对象来源的旧项目有表时可选（进度不掉）；
     条件节点只在条件成立时出现：增量更新 `core.update` 是 `{when: "materials_added"}`，主线上对象和操作都有了以后上传了资料才出现，
     `under` 是 `core.operation`、`nav` 为 true（导航栏上排在提取操作后面）、不计入进度；这一轮处理完（上传之后开始的一次增量更新正常做完——走到过执行更新，
     在确认卡上取消、中断、放弃的不算；触发之后发布过；`FL-03`「这一轮不处理」）就不在 `nodes` 里，再上传又出现（节点模型重构 3）。
@@ -2060,6 +2085,11 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
     schema 模式下项目里一张表都没有（没有用途为 `schema` 的资料、也没有数据源资料）且 `core.object` 还没完成时，给
     `schema_tables_missing`（`text`「还没有数据表」，`action` 去资料区，`actions` 两个按钮：「上传数据表」`open: "upload"`、
     「接入数据源」`open: "datasource"`）；
+    按主线上的对照结果 `reports/schema-reconcile.json`（读不到就都不出）：计入进度的必需节点都完成、`counts.missing_data > 0` 时给
+    `missing_data`（`text`「缺 N 项数据」，`actions`：「查看」`{type: "dialog", dialog: "missing_data"}`、「导出清单」
+    `{type: "export", export: "missing_data"}`、「去发布」`{type: "navigate", page: "publish"}`），schema 模式下结果里助手记的缺数据也算；
+    `counts.pending > 0` 时给 `reconcile_pending`（`text`「N 项待判断」，`actions`：「处理」`{type: "dialog", dialog: "schema_reconcile"}`）；
+    这两条没有 `action`，只有 `actions`；
   - `autobuild`：运行中时给运行控制。
 
 返回示例：
@@ -2622,7 +2652,8 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   - 页面是平台内置的，或者用 `ui` 指向本包编辑器的隔离页面（官方包暂不支持）；前端代码只在 `ui/` 下；
   - 流程声明了范围限定（`confine`）时：只有一个范围文件，在本包节点的 `produces` 里，不在 `ontology/` 和受保护目录下（检查项 `confine`，ADR-0085）；
   - 节点的主命令（`actions` 里第一个带 `command` 的动作）是本包的命令（检查项 `node_entry`）；
-  - 节点的 `need` 只能是 `required`、`optional`、`{when: <条件>}`，写错失败；带了分段遗留字段（`per_slice`、`steps`、`slice_steps`、
+  - 节点的 `need` 只能是 `required`、`optional`、`{when: <条件>}`，或 `{required_when: <条件>, optional_when?: <条件>}`（按项目折算，
+    见 FL-01），写错失败；带了分段遗留字段（`per_slice`、`steps`、`slice_steps`、
     `node_titles`、`blocks_in`）给警告（检查项 `node_need`，只在有问题时出现）。第三方包也能声明必需节点；
   - 包里有节点时，列出自主构建会执行的节点（检查项 `autobuild`）：上传的包的节点没写 `autobuild` 时不进自主构建，写了
     `autobuild: true` 的列在说明里、结果为警告，让审核的人看到；
@@ -3035,7 +3066,9 @@ ADR-0098：端到端验证在发布后的独立评测里做，onto 不再收回�
   | `version_label` | string | — |
   | `package_name` | string | — |
   | `format` | string | `ontology\|solver`：自动判定 |
-  | `gates` | `GateResult[]` | 按顺序：建模阶段（四个必经阶段没做完时才出现，`id=modeling_stages`，挡发布、不能降级，带 `missing_stages`）、数据绑定（没有问题、但有对象既没绑表也没声明不落库时 `status=warn`，summary「N 个对象没有绑定数据表，数据问答查不到它们」，不挡发布）、求解契约（静态检查；`requires_acknowledgement` 为 true 时发布要确认未验证；当前修订已在评测服务通过求解验证的为 false 并带 `verified_revision`，要统一账号登录才判定）、知识包结构（含 consumer 导入规则）、包声明的门禁（如合规检查）、证据出处检查、流程关卡 |
+  | `gates` | `GateResult[]` | 按顺序：建模阶段（四个必经阶段没做完时才出现，`id=modeling_stages`，挡发布、不能降级，带 `missing_stages`）、数据绑定（没有问题、但有对象既没绑表也没声明不落库时 `status=warn`，summary「N 个对象没有绑定数据表，数据问答查不到它们」，不挡发布；
+  带 `missing_data: {count, items}`：按主线现算的对照结果里 `reason = missing_data` 的项，不看结果文件是否过期，不改这一项的状态、不挡发布，
+  对照引擎算不出来时没有这个字段）、求解契约（静态检查；`requires_acknowledgement` 为 true 时发布要确认未验证；当前修订已在评测服务通过求解验证的为 false 并带 `verified_revision`，要统一账号登录才判定）、知识包结构（含 consumer 导入规则）、包声明的门禁（如合规检查）、证据出处检查、流程关卡 |
   | `solver_revision` | string | 求解契约修订（没有求解契约时为空） |
   | `solver` | object | develop 发布检查同名字段：`{enabled, revision, operations, findings, blocking, requires_validation_after_publish, truncated, verified_release?}`；没有求解契约时 `{enabled: false}`；当前修订已通过求解验证时 `requires_validation_after_publish=false` 并带 `verified_release: {release_id, version}`（要统一账号登录才判定） |
   | `structure` | object | consumer 导入规则的结构自检：`{blocking, findings: [{code, message, level}], truncated, skipped}`；求解契约有问题或渲染失败时 `skipped` 说明跳过的原因 |
@@ -4735,7 +4768,7 @@ AuditEntry = {at, actor, action, description}
 | `create` | 新建项目 | `P-03`、`U-01`（`material`）、`U-03`、`PL-01`（`category=industry,system,capability`）、`C-06`、`A-09`、`P-02` | — |
 | `wb-materials` | 建模初期 · 资料分析 | `S-01`、`S-05`、`S-06`、`S-07`、`S-08`、`S-11`、`U-01`、`R-02`、`R-03`、`R-06`、`R-07`、`R-08`、`R-09`、`R-10`、`S-20`（追加分析、继续读取、让助手逐条修正）、`FL-01`、`FL-02` | EC-01、EC-10、EC-12、EC-20/21、EC-32/33、EC-40/41（`upload_prompt`、`material_map`）、EC-51、EC-53；EP-01、EP-11、EP-12 |
 | `wb-blueprint` | 建模初期 · 分段规划 | `BP-01`、`BP-02`、`BP-03`、`RP-02`（资料分析小结）、`AB-03`、`AB-04`、`S-07`、`S-20`（重新划分、按章节拆分）、`FL-01`、`FL-02` | EC-40/41（`research_summary`、`blueprint`、`build_choice`）、EC-20、EC-53；EP-01 |
-| `wb-l2` | 建模中 · 陪伴（L2） | 见 4.9：`S-01`、`S-05`、`S-06`、`S-07`、`S-11`、`ST-04`、`AR-03`、`CS-02`～`CS-06`、`FL-01`、`FL-02`、`FL-05`、`IN-01`、`EV-29`、`U-01`、`F-07`、`S-18`、`P-13` | 对话流全部；EP-01～EP-05 |
+| `wb-l2` | 建模中 · 陪伴（L2） | 见 4.9：`S-01`、`S-05`、`S-06`、`S-07`、`S-11`、`ST-04`、`AR-03`、`CS-02`～`CS-06`、`FL-01`、`FL-02`、`FL-05`、`IN-01`、`EV-29`、`U-01`、`F-07`、`S-18`、`P-13`、`P-18`、`P-19` | 对话流全部；EP-01～EP-05 |
 | `flowchart` | 流程图编辑弹窗 | `AR-03`、`AR-05`、`AR-08`、`AR-10`、`CS-06`、`PL-12`（图示插件标记）、`S-08`（锁定条「回到对话里打断它」） | EC-40 `flowchart`、EP-03、EP-05、EP-06 |
 | `l4-run` | 建模中 · 自主构建（L4） | `AB-01`、`AB-03`、`AB-04`、`AB-05`～`AB-10`、`AB-14`、`AB-16`、`AB-17`、`V-02`（查看改动）、`S-05`、`S-06`、`S-07`（补充说明，`deferred`）、`CS-06`、`FL-01`、`FL-02` | EC-40/41（`autobuild_start`、`slice_progress`、`auto_decision`、`suspension`、`run_report`）、EC-53（`autobuild_controls`）；EP-03、EP-14～EP-17 |
 | `incremental` | 增量更新 | `INC-01`～`INC-05`、`CS-02`～`CS-05`、`S-07`、`S-20`（让助手分析、交给助手修）、`FL-01`、`FL-02` | EC-40/41（`change_list`、`impact`、`regression`、`round_changes`）、EC-20、EC-53；EP-18、EP-04 |
@@ -5399,9 +5432,12 @@ type Flow = {
             stages: Record<string, SliceStageState>;
             note: string; no_rules: boolean }[];
   suggestions: Suggestions;
-  notices: { kind: "new_materials" | "changeset_conflict" | "assembly_pending" | "schema_tables_missing";
-             count?: number; files?: string[]; text: string; action: SuggestionAction;
-             actions?: { label: string; type: "navigate"; page: string; open?: string }[] }[];   // actions：多个去处时的按钮
+  notices: { kind: "new_materials" | "changeset_conflict" | "assembly_pending" | "schema_tables_missing"
+                   | "missing_data" | "reconcile_pending";
+             count?: number; files?: string[]; text: string; action?: SuggestionAction;   // missing_data、reconcile_pending 没有 action
+             actions?: ({ label: string; type: "navigate"; page: string; open?: string }
+                        | { label: string; type: "dialog"; dialog: "missing_data" | "schema_reconcile" }
+                        | { label: string; type: "export"; export: "missing_data" })[] }[];   // actions：多个去处时的按钮
 };
 
 type SuggestionAction =
