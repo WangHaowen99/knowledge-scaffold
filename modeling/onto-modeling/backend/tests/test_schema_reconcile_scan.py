@@ -403,6 +403,20 @@ def test_bind_object_create_attribute_and_object(reconcile, tmp_path):
     assert items["object:coupon"]["category"] == "bound" and "table:coupon" not in items
 
 
+def test_bind_object_then_attributes_when_no_column_matches_yet(reconcile, tmp_path):
+    """对象刚绑到表、还没有一列对得上（按发布口径还不算绑定）时，照样能给属性绑列、加属性。"""
+    root = workspace(tmp_path)
+    reconcile.apply_binding(root, [
+        {"action": "bind_object", "object": "积分", "table": "coupon"},
+        {"action": "bind_attribute", "object": "积分", "attribute": "points", "column": "discount"},
+        {"action": "create_attribute", "object": "积分", "column": "code"},
+    ])
+    items = by_id(reconcile.scan(root))
+    assert items["object:积分"]["category"] == "bound"
+    assert items["attribute:积分.discount"]["category"] == "mismatch"  # 属性是整数，列是小数
+    assert items["attribute:积分.code"]["category"] == "bound" and items["column:coupon.id"]["reason"] == "pending"
+
+
 def test_bind_errors_roll_back(reconcile, tmp_path):
     root = workspace(tmp_path)
     before = read(root, "ontology/object/退款单.md")

@@ -1534,13 +1534,22 @@ def _leftover_refs(root: Path, stem: str, old: str, new: str) -> list[dict]:
     return found[:ISSUE_LIMIT]
 
 
+def _object_table(stem: str, info: dict, tables: dict, index: int) -> dict:
+    """给属性绑列、加属性时对象的表：「数据来源」写的表（刚绑上、还没有列对得上也算），没写时按同名列推断。"""
+    name = ""
+    if info["declared"]:
+        name = next((item.lower() for item in (info["declared"], *info["mentions"]) if item.lower() in tables), "")
+    elif not info["none"]:
+        name = resolve_bindings({stem: info}, list(tables.values()))[stem]["table"].lower()
+    if not name:
+        raise ReconcileError(f"第 {index} 项：对象「{stem}」还没绑定数据表，先绑定对象", item=index)
+    return tables[name]
+
+
 def _bind_attribute(root: Path, edits: _Edits, objects: dict, tables: dict, action: dict, index: int) -> tuple[dict, list]:
     stem = _find_object(objects, action.get("object"), index)
     info = objects[stem]
-    binding = resolve_bindings({stem: info}, list(tables.values()))[stem]
-    if not binding["table"]:
-        raise ReconcileError(f"第 {index} 项：对象「{stem}」还没绑定数据表，先绑定对象", item=index)
-    table = tables[binding["table"].lower()]
+    table = _object_table(stem, info, tables, index)
     column = _find_column(table, action.get("column"), index)
     wanted = str(action.get("attribute") or "").strip()
     attr = next((a for a in info["attributes"] if a["english"] and a["english"] == wanted), None) or next(
@@ -1623,10 +1632,7 @@ def _create_object(root: Path, edits: _Edits, objects: dict, tables: dict, actio
 def _create_attribute(edits: _Edits, objects: dict, tables: dict, action: dict, index: int) -> dict:
     stem = _find_object(objects, action.get("object"), index)
     info = objects[stem]
-    binding = resolve_bindings({stem: info}, list(tables.values()))[stem]
-    if not binding["table"]:
-        raise ReconcileError(f"第 {index} 项：对象「{stem}」还没绑定数据表，先绑定对象", item=index)
-    table = tables[binding["table"].lower()]
+    table = _object_table(stem, info, tables, index)
     column = _find_column(table, action.get("column"), index)
     if any(attr["english"].lower() == column.lower() for attr in info["attributes"]):
         raise ReconcileError(f"第 {index} 项：对象「{stem}」已有英文名称为「{column}」的属性", item=index)
