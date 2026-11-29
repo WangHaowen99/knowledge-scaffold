@@ -74,6 +74,8 @@ test('对照弹窗：一行两边是表或列 → 对象或属性，只有一边
   assert.deepEqual(itemSides(item({ table: 'orders' })), { left: 'orders', right: null });
   assert.deepEqual(itemSides(item({ object: '订单', attribute: 'is_overdue' })), { left: null, right: '订单.is_overdue' });
   assert.deepEqual(itemSides(item({ id: 'mention:陈列上限', label: '陈列上限' })), { left: '陈列上限', right: null });
+  // 资料里提到的属性只有 label：接在对象后面
+  assert.deepEqual(itemSides(item({ id: 'mention:陈列上限', kind: 'attribute', object: '陈列量标准', label: '陈列上限' })), { left: null, right: '陈列量标准.陈列上限' });
 });
 
 test('交给助手：消息写明哪一项、原因、证据、候选和要做的事', () => {

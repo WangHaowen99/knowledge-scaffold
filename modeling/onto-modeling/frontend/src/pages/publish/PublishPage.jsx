@@ -5,7 +5,9 @@
 // 3. 已发布版本：Hub 版本（HB-05，带评测 ES-02、对比 PC 组）与本地发布记录（PB-04～PB-07）合一张表，表头有共享（HB-11）。
 // 发布走 PB-03（求解包要确认未验证；只剩数据绑定没过时直接按降级发布）；项目流 release.updated（EP-19）、flow.updated（EP-01）、
 // workspace.changed 实时刷新。
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Fragment, useCallback, useEffect, useRef, useState,
+} from 'react';
 import { useApp, useProject } from '../../app/context.js';
 import { navigate, pagePath, useRoute } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
@@ -27,6 +29,8 @@ import {
   Button, Drawer, Icon, KV, Menu, Note, Select, cx,
 } from '../../ui/index.jsx';
 import { byNewest, fileGroups, fmtStamp, syncMeta } from '../versions/versionsModel.js';
+import { MissingDataDialog } from '../workbench/reconcile/ReconcileDialogs.jsx';
+import { publishMissing } from '../workbench/reconcile/reconcileModel.js';
 import { usePopMenu } from '../versions/popMenu.js';
 import { formatLabel, gateBlockedText, mergeRelease } from './publishModel.js';
 import '../../styles/more.css';
@@ -47,9 +51,11 @@ function MoreMenu({ items }) {
 const jump = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
 function PublishCard({
-  check, gates, verdict, versions, selCommit, onPickVersion, proceed, publishing, onPublish, menu, solverNotice, onEvaluate,
+  check, gates, verdict, versions, selCommit, onPickVersion, proceed, publishing, onPublish, menu, solverNotice, onEvaluate, onMissing,
 }) {
   const [hints, setHints] = useState(false);
+  // 数据绑定一项的缺数据清单（PB-01 missing_data）：不挡发布，点开是工作台同一份清单
+  const missing = publishMissing(check);
   const warnings = check?.binding?.warnings || [];
   // 数据绑定有问题时提示在它的卡里；通过时零散提示收在这里
   const bindingOk = (gates.find((g) => g.id === 'data_binding')?.status || 'pass') === 'pass';
@@ -72,10 +78,13 @@ function PublishCard({
         {gates.map((g) => {
           const m = gateMark(g);
           return (
-            <span key={g.id} className={cx('pb-gate', m.tone)} title={`${g.title}：${g.summary}`}
-              {...(m.tone === 'ok' ? {} : { role: 'button', onClick: () => jump(`pb-sec-${g.id}`) })}>
-              <Icon name={m.icon} size={12} />{g.title}
-            </span>
+            <Fragment key={g.id}>
+              <span className={cx('pb-gate', m.tone)} title={`${g.title}：${g.summary}`}
+                {...(m.tone === 'ok' ? {} : { role: 'button', onClick: () => jump(`pb-sec-${g.id}`) })}>
+                <Icon name={m.icon} size={12} />{g.title}
+              </span>
+              {g.id === 'data_binding' && missing ? <span className="pb-link pb-missing xs" role="button" onClick={onMissing}>{missing.text}</span> : null}
+            </Fragment>
           );
         })}
         <span className="xs muted pb-format">{formatLabel(check)}</span>
@@ -173,6 +182,17 @@ export default function PublishPage() {
   const [ack, setAck] = useState(false); // 我已了解，发布后需完成求解验证
   const [releasesTick, setReleasesTick] = useState(0);
   const [solverNotice, setSolverNotice] = useState(null); // 求解包发布后待验证：develop 成功提示里的「去评测」
+  const [missingOpen, setMissingOpen] = useState(false);
+  // 缺数据清单里的「改为派生」「删掉」：发到默认对话，留在发布页
+  const askAssistant = async (text) => {
+    try {
+      await api.sendMessage(pid, '-', { text });
+      return true;
+    } catch (e) {
+      toast(errorText(e), 'alert');
+      return false;
+    }
+  };
   const [manifestFor, setManifestFor] = useState(null);
   const [starting, setStarting] = useState(false);
   // 版本对比（PackageCompare）：{releaseId, version}，空对象表示不带初始版本、默认比最近两版
@@ -321,6 +341,7 @@ export default function PublishPage() {
           menu={menu}
           solverNotice={solverNotice}
           onEvaluate={() => { ev.evaluate(solverNotice.release, 'solver'); setSolverNotice(null); }}
+          onMissing={() => setMissingOpen(true)}
         />
         {check ? (
           <PublishProblems
@@ -352,6 +373,13 @@ export default function PublishPage() {
         initialVersion={compareFor?.version || ''} onClose={() => setCompareFor(null)} />
       <ManifestDrawer rec={manifestFor} onClose={() => setManifestFor(null)} onDownload={download} />
       {flywheel.dialog}
+      {missingOpen && check ? (
+        <MissingDataDialog
+          items={publishMissing(check)?.items || []} onClose={() => setMissingOpen(false)}
+          onAssistant={askAssistant}
+          onSupply={() => navigate(pagePath('resources', pid), { open: 'upload', purpose: 'schema' })}
+        />
+      ) : null}
     </ShellP>
   );
 }

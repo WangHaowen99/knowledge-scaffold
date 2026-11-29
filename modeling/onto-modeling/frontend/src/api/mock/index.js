@@ -489,7 +489,8 @@ export function createMockServer() {
     rec.result = R.applyDecisions(rec.result, body.items || [], rec.original);
     const flow = flowOf(m[1]);
     const n = rec.result.counts.pending;
-    flow.notices = flow.notices.filter((x) => x.kind !== 'reconcile_pending').concat(sc.reconcile && n ? [R.reconcilePendingNotice(n)] : []);
+    const rest = flow.notices.filter((x) => x.kind !== 'reconcile_pending');
+    flow.notices = sc.reconcile && n ? [R.reconcilePendingNotice(n), ...rest] : rest;
     return json(200, reconcileView(m[1]));
   });
   on('PUT', '/projects/([^/]+)/build-mode', ({ m, body }) => { const c = cardOf(m[1]); if (c) c.build_mode = body.build_mode; return json(200, { build_mode: body.build_mode, autobuild_running: false, run_id: null }); });

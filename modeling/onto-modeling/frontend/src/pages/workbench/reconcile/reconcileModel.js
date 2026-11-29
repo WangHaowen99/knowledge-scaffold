@@ -48,7 +48,9 @@ export const tabItems = (result, tab) => itemsOf(result).filter((x) => x.categor
 
 // 一行的两边：表或列 → 对象或属性；只有一边就只显示一边；两边都没有（资料里提到的）用 label
 const tableSide = (x) => (x.table ? (x.column ? `${x.table}.${x.column}` : x.table) : null);
-const ontologySide = (x) => (x.object ? (x.attribute ? `${x.object}.${x.attribute}` : x.object) : null);
+// 资料里提到的属性（mention:）可能只有 label
+const attrOf = (x) => x.attribute || (x.kind === 'attribute' ? x.label : null);
+const ontologySide = (x) => (x.object ? (attrOf(x) ? `${x.object}.${attrOf(x)}` : x.object) : null);
 export function itemSides(item) {
   const left = tableSide(item);
   const right = ontologySide(item);
@@ -77,7 +79,7 @@ export function itemActions(item) {
 // 交给助手的消息：哪一项、什么原因、证据和候选、要它做什么
 const sideText = (x) => {
   const left = x.table ? (x.column ? `列 ${x.table}.${x.column}` : `表 ${x.table}`) : null;
-  const right = x.object ? (x.attribute ? `属性 ${x.object}.${x.attribute}` : `对象 ${x.object}`) : null;
+  const right = x.object ? (attrOf(x) ? `属性 ${x.object}.${attrOf(x)}` : `对象 ${x.object}`) : null;
   return [left, right].filter(Boolean).join(' → ') || x.label || x.id;
 };
 const candidateText = (c) => (c.table ? tableSide(c) : ontologySide(c));

@@ -43,11 +43,13 @@ import {
 } from './pluginMode.jsx';
 import { MATERIAL_DIALOGS } from './materials/model.js';
 import { useIncremental, useIncrementalTarget } from './incremental/useIncremental.jsx';
+import { downloadMissingCsv, missingItems } from './reconcile/reconcileModel.js';
 import '../../styles/workbench-extra.css';
 
 // 双击插件产物（流程图卡、按声明画的产物卡）打开的编辑器或详情，按包的 views.detail 选（ADR-0055）
 const ArtifactOpener = lazy(() => import('../../components/packs/ArtifactOpener.jsx'));
 const MaterialsDialogs = lazy(() => import('./materials/MaterialsDialogs.jsx'));
+const ReconcileDialogs = lazy(() => import('./reconcile/ReconcileDialogs.jsx'));
 
 
 // 时间线里最后一条用户消息的文字（命令按钮发出的消息带 command）
@@ -440,6 +442,8 @@ export default function WorkbenchPage({ route }) {
   scopeRef.current = scope;
   const ab = useAutobuild({ pid, cid, list });
   const [mDialog, setMDialog] = useState(null);
+  // 流程提示打开的数据表对照、缺数据弹窗：'schema_reconcile' | 'missing_data'
+  const [rDialog, setRDialog] = useState(null);
   const modeSw = useModeSwitch({ ab, openDialog: (d) => setMDialog(typeof d === 'string' ? { kind: d } : d) });
   // 模式菜单（ADR-0087）：选「插件开发」进最近的插件对话（没有就新建）；在插件对话里选陪伴建模、自主构建，先回最近的建模对话再按原来的逻辑切
   const enterPlugin = async (id) => {
@@ -739,6 +743,14 @@ export default function WorkbenchPage({ route }) {
     }
   });
 
+  // 流程提示的按钮：弹窗、导出清单、跳页，其余同建议条
+  const onNotice = (b) => {
+    if (b.kind === 'dialog') setRDialog(b.target);
+    else if (b.kind === 'export') api.schemaReconcile(pid).then((r) => downloadMissingCsv(missingItems(r?.result))).catch(fail);
+    else if (b.query) navigate(pagePath(b.action.page, pid), b.query);
+    else onSuggestion(b.action, b.label);
+  };
+
   // 导航栏下拉（NavTrack）：按钮发到对话（斜杠命令走 S-20、核验那句当普通消息发）或跳页；可选节点点名字开始；
   // 跳过、恢复、「这一轮不处理」调 FL-03 / FL-04，之后重取流程（项目流只推状态，不推动作）
   const navOrigin = { page: 'wb-l2', label: '导航栏' };
@@ -887,7 +899,7 @@ export default function WorkbenchPage({ route }) {
                 {/* 自主构建的运行对话由运行条说明在做什么、控制暂停停下 */}
                 {ab.running ? null : <RunLine info={runStatus(state)} />}
                 <NextBar next={state.next} running={running} onStart={() => nextOp('start')} onCancel={() => nextOp('cancel')} />
-                {plugin ? null : <NoticeBar notices={flow?.notices} onGo={(b) => (b.query ? navigate(pagePath(b.action.page, pid), b.query) : onSuggestion(b.action, b.label))} />}
+                {plugin ? null : <NoticeBar notices={flow?.notices} onGo={onNotice} />}
                 {/* 插件对话里没有建议条（F17 第 9 条） */}
                 {sugHidden || plugin ? null : (
                   <SuggestionBar
@@ -919,6 +931,18 @@ export default function WorkbenchPage({ route }) {
             </Suspense>
           ) : null}
           {mDialog ? <Suspense fallback={null}><MaterialsDialogs dialog={mDialog} onClose={closeMDialog} /></Suspense> : null}
+          {rDialog ? (
+            <Suspense fallback={null}>
+              <ReconcileDialogs
+                kind={rDialog} onClose={() => setRDialog(null)}
+                onAssistant={(text) => send({ text })}
+                onRerun={() => { setRDialog(null); startNodeAndTell('core.reconcile', { page: 'wb-l2', label: '数据表对照' }); }}
+                onSupply={() => navigate(pagePath('resources', pid), { open: 'upload', purpose: 'schema' })}
+                onPublish={() => navigate(pagePath('publish', pid))}
+                onChanged={() => project.reloadFlow?.()}
+              />
+            </Suspense>
+          ) : null}
           {inc.element}
         </WbCtx.Provider>
         </AutobuildCtx.Provider>
