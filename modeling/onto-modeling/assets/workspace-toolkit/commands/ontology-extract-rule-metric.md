@@ -37,6 +37,11 @@ METRIC_TEMPLATE=.claude/templates/metric-template.md
 Wait for the agent to return a JSON summary:
 `{"rules": [名称列表], "metrics": [名称列表], "backlinks_added": 数量, "skipped": [说明]}`
 
+`skipped` 里因为资料答不了而没抽的（口径、阈值资料没写或几份资料说法不一致，答案会决定规则或指标怎么写），按
+`.claude/INTERACTION_CONVENTIONS.md`「提问规程」登记（落点是对应的规则、指标，还没建的用 `item`）；登记通过后先
+`python3 .claude/scripts/state_helper.py acquire extract-rule-metric confirm` 再弹卡（几题合成一张），回复后
+`acquire extract-rule-metric rule-metric`，照答案补抽，改完 `blueprint.py applied`。其余跳过的只写进小结。
+
 ## Step 2: 直接提交
 
 不请用户回复「确认」，陪伴建模和自主构建一样直接进 Step 3：每轮结束自动存成版本，用户要撤回在界面上撤回这一轮。
