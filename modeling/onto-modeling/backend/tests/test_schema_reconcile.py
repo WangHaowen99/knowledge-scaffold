@@ -424,3 +424,16 @@ def test_intermediate_object_listed_as_output_data_object(toolkit, tmp_path):
         "# 输入\n无\n\n# 输出\n无\n\n# 逻辑描述\n1. 合成。\n", encoding="utf-8")
     intermediate = by_category(checker_issues(toolkit, root), "中间态对象")
     assert [issue["file"] for issue in intermediate] == ["object/补货建议.md"]
+
+
+def test_aggregate_formula_on_derived_attribute_suggests_metric(toolkit, tmp_path):
+    """派生属性的公式是聚合时提示改为指标（建议级，不挡校验）；行级公式不提示。"""
+    root = workspace(tmp_path, "free")
+    set_mode(root, "free", True)
+    write_object(root, "门店", "无", [ROW.format("sid", "是", "无"),
+                                    ROW.format("monthly_sales", "否", "派生：由 [[汇总销量]] 写入；公式 = SUM(订单.amount)"),
+                                    ROW.format("overdue", "否", "派生：由 [[汇总销量]] 写入；公式 = 到期日 < 今天")])
+    (root / "ontology" / "operation").mkdir(parents=True)
+    (root / "ontology" / "operation" / "汇总销量.md").write_text("# 业务描述\n合成。\n", encoding="utf-8")
+    hints = [i for i in by_category(checker_issues(toolkit, root), "派生标签") if "指标" in i["message"]]
+    assert [i["severity"] for i in hints] == ["建议"]

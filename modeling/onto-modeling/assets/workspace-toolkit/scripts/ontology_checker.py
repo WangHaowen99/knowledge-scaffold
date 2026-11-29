@@ -1640,6 +1640,8 @@ def check_derived_attribute_markers(doc: OntologyDoc, all_docs: dict) -> list:
 # --- 对象来源（设计 schema-modes 第 2、4 节）：选过对象来源的项目报错误，旧项目只报警告 ---
 
 _DERIVED_TAG = re.compile(r'派生[:：]')
+# 派生公式里的聚合：函数写法（SUM(…)）或中文说法（求和、平均、计数……）
+_AGGREGATE_FORMULA = re.compile(r'\b(SUM|AVG|COUNT|MAX|MIN)\s*\(|求和|合计|总和|汇总|平均|计数|总数|总量', re.IGNORECASE)
 
 
 def _mode_severity(mode: dict) -> str:
@@ -1655,6 +1657,12 @@ def check_derived_tags(doc: OntologyDoc, all_docs: dict, mode: dict) -> list:
         if not match:
             continue
         name = (row.get('中文名称') or row.get('英文名称') or '').strip()
+        formula = rule.split('公式', 1)[1] if '公式' in rule else ''
+        if _AGGREGATE_FORMULA.search(formula):
+            # 聚合出来的数不是某一行的属性，是指标；只提示，不改（设计 schema-modes.md 第 4 节）
+            issues.append(Issue(_rel(doc), '建议', '派生标签',
+                                f'属性「{name}」的公式是聚合（求和、平均、计数一类），聚合出来的数通常是指标，'
+                                '考虑改写到 ontology/metric/', '规则检查'))
         links = mm.parse_links(re.split(r'[；;]', rule[match.end():], maxsplit=1)[0])
         if not links:
             issues.append(Issue(_rel(doc), _mode_severity(mode), '派生标签',
