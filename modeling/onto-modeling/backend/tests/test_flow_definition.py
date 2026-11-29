@@ -59,7 +59,8 @@ def _default_flow() -> dict:
 
 DEFAULT_FLOW = _default_flow()
 # 项目里实际出现的节点：增量更新的条件（上传了新资料）内核还没有，按不成立算，不出现
-SHOWN_IDS = [node["id"] for node in DEFAULT_FLOW["nodes"] if node["id"] != "core.update"]
+# 增量更新（没上传新资料）、对照数据表（没有数据表）在新项目里不出现
+SHOWN_IDS = [node["id"] for node in DEFAULT_FLOW["nodes"] if node["id"] not in ("core.update", "core.reconcile")]
 
 # 场景：要建的文件 → 期望的旧版阶段、计入进度的完成数（只算必需节点：资料分析、提取对象、提取操作、校验、场景模拟、
 # 发布；流程图、代码生成这类可选节点做完不算，节点模型重构 2a）
@@ -266,7 +267,7 @@ def test_flow_follows_project_locked_core_version(manager: WorkspaceManager):
     assert flow_model._assembled(root) == assembled
     # 本项目生效中的流程去掉了条件不成立的节点，摘要跟着换
     effective = flow_model.load_for(root)
-    assert effective["hidden_nodes"] == ["core.update"] and effective["flow_hash"] != assembled["flow_hash"]
+    assert effective["hidden_nodes"] == ["core.reconcile", "core.update"] and effective["flow_hash"] != assembled["flow_hash"]
     (root / ".claude").unlink()
     assert flow_model._assembled(root) == flow_model.image_flow()
 

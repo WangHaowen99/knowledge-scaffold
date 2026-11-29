@@ -223,6 +223,9 @@
 ```
 
 - `kind`：`table`、`column`、`object`、`attribute`。
+- `label`：人能读的名字。属性项用属性的中文名称（没有时用英文名称），对象项用对象名，列项有数据源列注释用注释、否则用列名，表项有表注释用注释、否则用表名，`mention:` 项用助手记下的名字。属性项另带可选的 `object_label`：所属对象的名字，前端按它分组。
+- `attribute`：属性项里是 id 里那个名字（英文名称，没有时用中文名称）；`candidates` 里同样。表、列一侧的项，候选写 `{"object", "attribute", "score"}`；对象、属性一侧的项，候选写 `{"table", "column", "score"}`。
+- 契约之外多一个顶层字段 `unread`：没读到的数据表资料的文件名（还没转成文本、Sheet 范围要重新确认），这些表不在对照里。
 - `id`：`table:<表>`、`column:<表>.<列>`、`object:<对象>`、`attribute:<对象>.<英文名称>`，资料里提到、本体和表里都没有的写 `mention:<名字>`。
 - `category` 和 `reason`：
   - `bound`：`reason` 为空。

@@ -146,7 +146,7 @@ These rules apply to all work in this repository.
    |---|---|---|
    | `auto` | 由助手判断 | 按文件名/类型/内容自行判断用途；说明建模场景、目标或范围的文档（如场景说明、需求说明）按 `goal` 对待 |
    | `goal` | 建模目标依据 | 目标确认（Step 0 / 资料分析范围）必须优先引用该资料 |
-   | `schema` | 数据 Schema | Sheet 范围内的 Sheet 是表名、列名的**事实来源**：对象属性清单的英文名称/类型必须来自真实表头列，不得虚构或合并。对象来源是数据表（`schema_reconcile.py mode` 为 `schema`）时一张表一个对象，由 `schema_reconcile.py generate` 生成；是业务资料（`free`）时表只当证据，对不上业务对象的表不建对象；范围外的 Sheet 只作参考；类型与主键只能标注为推断，不得据样例行编造业务含义 |
+   | `schema` | 数据 Schema | Sheet 范围内的 Sheet 是表名、列名的**事实来源**：对象属性清单的英文名称/类型必须来自真实表头列，不得虚构或合并。对象来源是数据表（`schema_reconcile.py mode` 为 `schema`）时一张表一个对象，由 `schema_reconcile.py generate` 生成；是业务资料（`free`）时表只当证据，对不上业务对象的表不建对象，提取对象之后由 `/ontology-reconcile-schema` 把表和本体逐项对照（结果在 `reports/schema-reconcile.*`，绑定、改判用 `schema_reconcile.py bind`/`decide`，改名时它会同步其他文档里的引用）；范围外的 Sheet 只作参考；类型与主键只能标注为推断，不得据样例行编造业务含义 |
    | `term` | 术语表 | 对象/操作/规则/指标的命名与别名必须与术语表对齐；冲突时以术语表为准并在文档标注 |
    | `evidence` | 通用业务依据 | 作为佐证材料按需引用，引用时注明出处文件 |
    - **数据表**只认 `schema` 资料 Sheet 范围内的 Sheet（一个 Sheet = 一张表，首行 = 列名；范围由用户在资料页确认，`--headers` 已按范围过滤）：对象「# 数据来源」写它的 Sheet 名，从库里读取的属性英文名称逐字取自该 Sheet 的表头（`python3 .claude/scripts/table_profile.py --headers` 把全部表头写到 `.ontology-state/table-headers.json`，stdout 给摘要；资料区的 Excel 只读它的文本版，还没有文本版的列在 `missing_text`，按未读处理，不要去读原件）。样例行**不是业务语义来源**——不得据样例行编造业务含义、枚举或规则。文档形式的数据字典与真实表头冲突时以表头为准，并在资料分析报告或抽取结果里列出差异。旧项目 `materials.json` 里残留的已停用用途标签读取时按 `auto` 处理；原先在数据源里上传、已被对象引用的数据表，平台升级时已迁进 `resource/excel/` 并标为 `schema`。
