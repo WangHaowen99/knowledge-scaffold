@@ -78,7 +78,7 @@
 
 ### 错误恢复类
 
-命令检测到上次没做完的同名命令（执行锁）时**不问用户**：`state_helper.py recover <命令>` 由平台按锁停的阶段定，能续就续（`resume:{阶段}`），看不出做到哪就清理重来（`restart`）。工作过程里只说一句业务话，如「上次的对象提取没做完，接着做」或「上次的对象提取没做完，已清理，重新开始」。残缺文件等其他残留同理：能补就补、补不了就重做，并在小结里说一句。
+命令检测到上次没做完的同名命令（执行锁）时**不问用户**：开场（`state_helper.py begin <命令>`）由平台按锁停的阶段定，能续就续（`resume:{阶段}`），看不出做到哪就清理重来（`restart`）。工作过程里只说一句业务话，如「上次的对象提取没做完，接着做」或「上次的对象提取没做完，已清理，重新开始」。残缺文件等其他残留同理：能补就补、补不了就重做，并在小结里说一句。
 
 ### 参考资料提醒类
 
@@ -189,7 +189,7 @@
 
 ## 命令开头通用模板
 
-所有 ontology 命令的 Step 0 流程以 `.claude/STEP0_TEMPLATE.md` 为单一事实源（含 check-lock / check-prereq / acquire / release / 业务知识加载等 6 步、stale 锁处理、只读命令的特殊路径）。本文不复述具体步骤以避免漂移——要新增或修改 Step 0 行为，直接改 STEP0_TEMPLATE。
+所有 ontology 命令的 Step 0 流程以 `.claude/STEP0_TEMPLATE.md` 为单一事实源（开场一条 `state_helper.py begin` 做完查锁、查前置、取锁、取时间与业务知识加载，另有阶段切换、release、只读命令的特殊路径）。本文不复述具体步骤以避免漂移——要新增或修改 Step 0 行为，直接改 STEP0_TEMPLATE。
 
 本文与 STEP0 的分工：本文是话术权威（错误恢复 / 跳步守卫 / 等价词等措辞），STEP0 是流程权威（步骤顺序、脚本调用、锁状态机）。STEP0 顶部的话术对齐规则与本节互为映射。
 
@@ -202,7 +202,7 @@
   - `{phase}` 标注阶段：`rule`（规则/结构检查）、`semantic`（语义检查）、`trace`（场景追踪）、`overview`（整体视图）。
   - 示例：`20260422-143022-operation-rule.md`、`20260422-143022-diagrams-semantic.md`。
   - 旧格式（`structure-*.md` / `analyze-*.md` / 无 scope 的 `-rule.md`）已废弃。
-- 所有报告文件名中的日期时间、报告正文中的生成时间/日期/时间戳，统一使用 `Asia/Shanghai`。shell 里生成时间戳时使用 `TZ=Asia/Shanghai date ...`；Python 脚本使用 timezone-aware 的 `Asia/Shanghai` 时间，不依赖运行环境默认时区。
+- 所有报告文件名中的日期时间、报告正文中的生成时间/日期/时间戳，统一使用 `Asia/Shanghai`。命令里直接用开场（`state_helper.py begin`）输出的 `time` 与 `ts`，不另跑 `date`；Python 脚本使用 timezone-aware 的 `Asia/Shanghai` 时间，不依赖运行环境默认时区。
 - 终端输出使用 `❌ / ⚠️ / 💡 / ✅ / ⏭️ / 🔧` 表情分别表示 错误/警告/建议/已修复/已跳过/已自动修复，与 `ontology_checker.py` 的 `SEVERITY_ICON` 保持一致。
 - 中文报告/提示默认，偶有英文术语需用代码块包裹（如 `HEAD~1`、`[[link]]`）。
 - 对话里引用资料原文时，在句末标 `[^1]`、`[^2]`，消息末尾每个编号一行 `[^1]: resource/<文件>#<位置>`（位置写法同 `source_extract`：`L12`、`p:3`、`table:1/row:2/cell:3`、`sheet:表!B3`）；界面会画成角标，悬停看原文。

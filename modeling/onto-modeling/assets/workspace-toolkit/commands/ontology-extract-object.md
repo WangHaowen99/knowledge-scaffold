@@ -6,25 +6,12 @@ This command is the object-only half of extraction. It reads flowchart summaries
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `extract-object`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock extract-object`
-   - `locked:{ts}:{phase}` → `python3 .claude/scripts/state_helper.py recover extract-object` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `source` / `objects`）。
-2. `python3 .claude/scripts/state_helper.py check-prereq extract-object`
-   - `missing:资料分析完成` → 先 `python3 .claude/scripts/state_helper.py detect-stage` 区分两种情况：
+1. `python3 .claude/scripts/state_helper.py begin extract-object source --knowledge objects`（业务知识取 global 与已存在的对象；首次提取时只有 global）
+   - `lock` 为 `resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `source` / `objects`）。
+   - `prereq` 为 `missing:资料分析完成` → 按 `stage` 行区分两种情况：
      - `未开始` → 按 **跳步守卫** 说一句："还没有资料分析报告，也没有流程图，对象提取没有来源。"然后 stop。
-     - `资料分析待核验` → 报告已存在但内容未通过验收。按 **跳步守卫** 说一句："资料分析报告还没通过核验，直接提取会把错误字段和 ID 带进对象、规则与追溯。"然后 stop（界面的建议条会给出「核验资料分析报告」）。用户在参数或消息里已经明确要求不管核验直接提取时照常放行，但在本轮摘要里标注"来源报告未通过内容验收"。
+     - `资料分析待核验` → 报告已存在但内容未通过验收。按 **跳步守卫** 说一句："资料分析报告还没通过核验，直接提取会把错误字段和 ID 带进对象、规则与追溯。"然后 stop（界面的建议条会给出「核验资料分析报告」）。用户在参数或消息里已经明确要求不管核验直接提取时，`acquire extract-object source` 后照常放行，但在本轮摘要里标注"来源报告未通过内容验收"。
    - 若只有研究报告（已验收）或只有流程图，prereq 会通过；Step 1 会依据实际存在的素材决定提取模式。
-3. `python3 .claude/scripts/state_helper.py acquire extract-object source`
-4. 加载已沉淀业务知识。SCOPE_HINTS 取已存在的对象名（首次提取时仅 `global`）：
-   ```bash
-   SCOPE_ARGS=(--scope global)
-   for f in ontology/object/*.md; do
-       [ -f "$f" ] || continue
-       stem=$(basename "$f" .md)
-       SCOPE_ARGS+=(--scope "object:$stem")
-   done
-   KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-   ```
-   若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
 
 进入对象提取阶段时再调用：
 ```bash
@@ -150,7 +137,7 @@ Tell user: "**对象提取**\n正在从{source_label}中识别和提取业务对
 Read `.claude/agents/extract-objects-agent.md`. Dispatch it as a subagent with:
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 SUMMARY_PATHS: {逗号分隔的摘要文件路径}
 PAIRED_EXCEL_PATHS: {逗号分隔的同名 Excel 路径；无则写 (无同名 Excel 补充表)}
@@ -179,7 +166,7 @@ Tell user: "正在检查对象覆盖度..."
 
 Dispatch `coverage-check-agent` with:
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 SOURCE_PATHS: {SUMMARY_PATHS、PAIRED_EXCEL_PATHS 与 REPORT_PATHS 的并集，逗号分隔；至少有一个}
 EXCEL_CONTEXT:

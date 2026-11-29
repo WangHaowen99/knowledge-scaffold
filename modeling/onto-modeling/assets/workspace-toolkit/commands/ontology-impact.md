@@ -2,14 +2,14 @@ Analyze downstream impact of modifying an ontology document. Target (file path o
 
 ## Step 0: 前置检查
 
-这是**只读分析命令**，不需要锁。按 `.claude/STEP0_TEMPLATE.md` 的约定只做第 2 步（阶段前置）：
+只读命令，开场不取锁（`.claude/STEP0_TEMPLATE.md`）：
 
 ```bash
-python3 .claude/scripts/state_helper.py check-prereq impact
+python3 .claude/scripts/state_helper.py begin impact
 ```
 
-- 输出 `ok` → 继续。
-- 输出 `missing:对象已提取,...` → 提示"当前缺少 {阶段列表}，影响分析需要先有对象文档。回复 **先做 对象提取**（/ontology-extract-object）/ **继续**（强行分析，可能结果为空）/ **取消**。"
+- `prereq` 为 `ok` → 继续。
+- `prereq` 为 `missing:对象已提取,...` → 提示"当前缺少 {阶段列表}，影响分析需要先有对象文档。回复 **先做 对象提取**（/ontology-extract-object）/ **继续**（强行分析，可能结果为空）/ **取消**。"
 
 若最终仍是空仓库，可回退提示："当前无本体数据，无法做影响分析。回复 **资料分析** 开始建模。"并停止。
 

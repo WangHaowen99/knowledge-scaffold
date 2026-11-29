@@ -27,7 +27,10 @@ def test_commands_holding_locks_declare_waits_and_follow_them():
         docs = _docs(pack)
         for name, spec in commands.items():
             doc = docs.get(f"ontology-{name}") or docs.get(name) or ""
-            if not re.search(rf"state_helper\.py acquire {re.escape(name)} ", doc):
+            acquires = re.search(rf"state_helper\.py acquire {re.escape(name)} ", doc)
+            # 开场 begin 只给声明了 lock_waits 的命令取锁，只读命令用它不持锁（ADR-0112）
+            begins = re.search(rf"state_helper\.py begin {re.escape(name)}\b", doc) and spec.get("lock_waits")
+            if not acquires and not begins:
                 continue
             if "confirm" not in (spec.get("lock_waits") or []):
                 problems.append(f"{flow_path.parent.name}/{name} 没声明 lock_waits")

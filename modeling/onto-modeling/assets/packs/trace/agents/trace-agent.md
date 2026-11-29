@@ -167,7 +167,7 @@ If a scenario completes with no issues, set `"issues": []` and `"reached_end": t
    {逐场景：场景名 + 步骤表 + issues}
    ```
 
-   - `timestamp` 用调用方 `Asia/Shanghai` 时点（若不可知，用文件 mtime 转换到 `Asia/Shanghai` 的时点）。
+   - `timestamp` 用调用方的时点：取 REPORT_PATH 文件名开头的 `YYYYMMDD-HHMMSS`，写成 `YYYY-MM-DD HH:MM:SS`，不要另跑 `date`。
    - `OPERATION_NAME` = OPERATION_PATH 的 basename 去 `.md`。
    - `PASS_COUNT` 仅统计 `reached_end == true` 且 `issues == []` 的场景。
 

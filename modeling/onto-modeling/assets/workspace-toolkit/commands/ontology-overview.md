@@ -2,6 +2,8 @@ Generate a structured overview of the entire ontology: object relationships, ope
 
 ## Step 1: Check ontology exists
 
+`python3 .claude/scripts/state_helper.py begin overview`（只读命令，不取锁；报告文件名与时间用输出的 `ts`、`time`）。
+
 List files in `ontology/object/` and `ontology/operation/`.
 
 If both are empty: "未找到本体文档，请先运行 `/ontology-extract-object`。" Stop.
@@ -43,7 +45,7 @@ If $ARGUMENTS provided as a keyword: filter all views to only include items whos
 - `BASE_TEMPLATE` = `.claude/templates/html-report-base.html`（页面外框 + CSS 主题）
 - `BODY_TEMPLATE` = `.claude/templates/overview-body.html`（overview 特有的 stats / 7 个 tab / vis-network init JS）
 
-输出路径：`reports/{YYYYMMDD}-{HHMMSS}-overview.html`，日期时间使用 `Asia/Shanghai`。
+输出路径：`reports/{YYYYMMDD}-{HHMMSS}-overview.html`，`{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`。
 
 ### 4.1 Prepare graph datasets
 
@@ -109,14 +111,14 @@ If $ARGUMENTS provided as a keyword: filter all views to only include items whos
    - `<!-- ===SCRIPTS=== -->` 之后到末尾 → `SCRIPTS_HTML`
 3. 在 `BASE_TEMPLATE` 上替换：
    - `{{TITLE}}` → `本体建模整体视图`
-   - `{{TIMESTAMP}}` → `YYYY-MM-DD HH:MM Asia/Shanghai`
+   - `{{TIMESTAMP}}` → `YYYY-MM-DD HH:MM Asia/Shanghai`（取开场的 `time`）
    - `{{SCOPE_HINT}}` → 若有 `$ARGUMENTS` 关键词："　|　范围：包含关键词「{ARGUMENTS}」"；否则空串
    - `{{HEAD_EXTRA}}` → 空字符串（vis-network CDN 已在 `SCRIPTS_HTML` 顶部）
    - `{{HEADER_EXTRA}}` → `STATS_HTML`
    - `{{BODY_CONTENT}}` → `BODY_HTML`
    - `{{BODY_SCRIPTS}}` → `SCRIPTS_HTML`
    - `{{FOOTER_NOTE}}` → `由 /ontology-overview 生成`
-4. 写入 `reports/{YYYYMMDD}-{HHMMSS}-overview.html`（日期时间使用 `Asia/Shanghai`）。
+4. 写入 `reports/{YYYYMMDD}-{HHMMSS}-overview.html`。
 5. **产出后语法校验（必做，先于 Step 5）**：报告里嵌入的 6 个数据集只要有一处字符串没转义好，整段 `<script>` 就会解析失败、两张图全白。写完文件后跑下面这段扫描（纯 Python、无需 node），抓「`key: "值"` 标量行里值内出现未转义 `"`」这个主炸点：
    ```bash
    python3 - "reports/{filename}" <<'PY'
@@ -160,23 +162,17 @@ On **修复**: read `.claude/commands/ontology-validate.md` and follow it.
 
 On **问题视图**:
 - 加载已沉淀业务知识（全量已存在的 operation / object scope；问题视图需要看到全部规则）：
-  ```bash
-  SCOPE_ARGS=(--scope global)
-  for stem in $(ls ontology/operation/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "operation:$stem"); done
-  for stem in $(ls ontology/object/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "object:$stem"); done
-  KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-  ```
-  若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+  `python3 .claude/scripts/state_helper.py begin overview --knowledge all`，只用输出的 `knowledge`（报告前缀仍用本次 overview 的 `ts`）。
 - Read `.claude/agents/question-extraction-agent.md` and dispatch it as a subagent.
-- Dispatch prompt（顶部先注入 KNOWLEDGE_BLOCK 若非空，紧跟 `---` 分隔符）：
+- Dispatch prompt（顶部先注入 `knowledge` 若不为「无」，紧跟 `---` 分隔符）：
   ```
-  {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+  {`knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
   OPERATION_DIR=ontology/operation/
   OBJECT_DIR=ontology/object/
   REPORT_PATH=reports/{YYYYMMDD}-{HHMMSS}-questions.html
   ```
-  （`REPORT_PATH` 与本次 overview 同前缀，便于 iframe 引用；日期时间使用 `Asia/Shanghai`。）
+  （`REPORT_PATH` 与本次 overview 同前缀，便于 iframe 引用。）
 - Wait for the agent to complete (it writes the report itself; no return value needed beyond confirmation).
 - **嵌入到 overview**：编辑本次的 overview HTML，在 tab nav 的 `问题清单` 按钮之后追加 `<button class="tab-btn" data-tab="questions">可响应问题</button>`（如已存在则跳过），并在 `</main>` 之前追加：
   ```html
@@ -188,24 +184,17 @@ On **问题视图**:
 - If user replies **打开问题视图**: 执行 `open reports/{filename}`。
 
 On **积木视图**:
-- 加载已沉淀业务知识（与「问题视图」同一加载逻辑；若本次 overview 已加载过 KNOWLEDGE_BLOCK 可直接复用）：
-  ```bash
-  SCOPE_ARGS=(--scope global)
-  for stem in $(ls ontology/operation/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "operation:$stem"); done
-  for stem in $(ls ontology/object/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "object:$stem"); done
-  KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-  ```
-  若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+- 加载已沉淀业务知识：同「问题视图」（`begin overview --knowledge all`）；本次已加载过可直接复用。
 - Read `.claude/agents/composition-analysis-agent.md` and dispatch it as a subagent.
-- Dispatch prompt（顶部先注入 KNOWLEDGE_BLOCK 若非空，紧跟 `---` 分隔符）：
+- Dispatch prompt（顶部先注入 `knowledge` 若不为「无」，紧跟 `---` 分隔符）：
   ```
-  {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+  {`knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
   OPERATION_DIR=ontology/operation/
   OBJECT_DIR=ontology/object/
   REPORT_PATH=reports/{YYYYMMDD}-{HHMMSS}-composition.html
   ```
-  （`REPORT_PATH` 与本次 overview 同前缀；日期时间使用 `Asia/Shanghai`。）
+  （`REPORT_PATH` 与本次 overview 同前缀。）
 - Wait for the agent to complete.
 - **嵌入到 overview**：编辑本次的 overview HTML，在 tab nav 末尾追加 `<button class="tab-btn" data-tab="composition">积木分析</button>`（如已存在则跳过），并在 `</main>` 之前追加：
   ```html

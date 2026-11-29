@@ -4,27 +4,18 @@ Conduct domain research for an ontology modeling project. The domain is: $ARGUME
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `research`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock research`
-   - `ok` → 继续
-   - `locked:{ts}:{phase}` → `python3 .claude/scripts/state_helper.py recover research` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话
-2. `python3 .claude/scripts/state_helper.py check-prereq research`（research 无前置，应始终返回 ok）
-3. `python3 .claude/scripts/state_helper.py acquire research start`
+1. `python3 .claude/scripts/state_helper.py begin research --knowledge global`（research 无前置；业务知识只取 global，对象/逻辑尚未提取）
+   - `lock` 为 `resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话
 
-4. 加载已沉淀业务知识（仅 global 范围；research 是首阶段，对象/逻辑尚未提取）：
-   ```bash
-   KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load --scope global)
-   ```
-   若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+命令结束前执行 `release research`。
 
-命令结束前执行 `release research` 与 `update-progress`。
-
-5. **只记叫法与待定问题**：`$ARGUMENTS` 里有 `phase=blueprint`（或 `phase=slices`）时，不重做资料分析：先跑一次
+2. **只记叫法与待定问题**：`$ARGUMENTS` 里有 `phase=blueprint`（或 `phase=slices`）时，不重做资料分析：先跑一次
    Step 4.5 的内容验收（只核验，不改报告），通过后直接到 Step 6；没通过按 Step 4.5 的未通过话术处理并停下。
 
 ## 业务知识识别（贯穿整个命令）
 
 整个 research 命令期间始终遵循 `.claude/BUSINESS_KNOWLEDGE_SNIPPET.md`。
-research-agent 的 dispatch prompt 顶部必须注入 `KNOWLEDGE_BLOCK`（若非空）。
+research-agent 的 dispatch prompt 顶部必须注入开场输出的 `knowledge`（为「无」时跳过）。
 
 ## Step 1: Check for existing report
 
@@ -113,7 +104,7 @@ INVENTORY_BLOCK=$(python3 .claude/scripts/research_checker.py capture)
 Read `.claude/agents/research-agent.md` to get the subagent prompt.
 
 Dispatch a general-purpose subagent (Agent tool) with:
-- If `KNOWLEDGE_BLOCK` is non-empty: prepend it (followed by a blank line and `---` separator) **before** the research-agent.md content
+- 开场输出的 `knowledge` 不为「无」时：prepend it (followed by a blank line and `---` separator) **before** the research-agent.md content
 - `INVENTORY_BLOCK` 紧随其后（同样用空行 + `---` 分隔）**prepended before** the research-agent.md content
 - The full contents of `.claude/agents/research-agent.md` as the base prompt
 - Append: `\n\nResearch topic: {TOPIC}`
@@ -124,9 +115,9 @@ Wait for the subagent to complete and return the full structured report.
 
 ## Step 4: Save report（候选稿）
 
-**New research:** Write the returned report to `research/YYYYMMDD-{TOPIC}.md` (use today's `Asia/Shanghai` date, replace spaces with hyphens in filename).
+**New research:** Write the returned report to `research/YYYYMMDD-{TOPIC}.md` (`YYYYMMDD` 取开场 `ts` 的日期部分, replace spaces with hyphens in filename).
 
-**Append mode:** Write the returned report to a new file: `research/YYYYMMDD-{TOPIC}-补充-{SHORT_DIRECTION}.md` (use today's `Asia/Shanghai` date), where SHORT_DIRECTION is a brief slug (1-4 Chinese characters) summarizing the focus directions.
+**Append mode:** Write the returned report to a new file: `research/YYYYMMDD-{TOPIC}-补充-{SHORT_DIRECTION}.md` (`YYYYMMDD` 取开场 `ts` 的日期部分), where SHORT_DIRECTION is a brief slug (1-4 Chinese characters) summarizing the focus directions.
 
 落盘只代表"已保存"，不代表"已验收"。先别向用户宣布资料分析完成，继续 Step 4.5。
 

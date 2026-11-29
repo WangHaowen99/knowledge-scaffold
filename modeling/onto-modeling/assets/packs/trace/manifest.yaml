@@ -2,7 +2,7 @@
 # 官方包保留原命令名（方案第 6 章第 7 项）。存量产物还在原目录（ontology/testcase、ontology/data-mock），
 # 登记成插件产物供「场景模拟」页读；推演结论由 trace_index.py 写进 ext/trace/index/ 的标准索引。
 name: trace
-version: 0.11.1
+version: 0.12.0
 kind: capability
 category: capability
 label: 场景模拟
@@ -15,8 +15,8 @@ badges: [recommended]
 kernel_api: ">=1.0 <2.0"
 page_api: ">=1.0 <2.0"
 engines: [claude, jiuwen]
-depends: {core: ">=0.6"}  # 0.6.0 起节点用 need 写法
-changelog: 「批量验证」改叫「场景模拟」，和节点同名；场景模拟页直接发的批量、单个、交互推演也算场景模拟这一步。
+depends: {core: ">=0.7"}  # 0.7.0 起命令开场用 state_helper begin（0.6.0 起节点用 need 写法）
+changelog: 命令开场改用 core 的 state_helper begin 一条做完查锁、前置、取锁与取时间；报告时间取开场输出，不再另跑 date、mkdir、update-progress。
 contributes:
   commands: [ontology-mock, ontology-trace, ontology-trace-single, ontology-trace-batch, ontology-trace-interactive]
   agents: [trace-agent, mock-data-agent]

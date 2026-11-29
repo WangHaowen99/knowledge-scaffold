@@ -6,25 +6,13 @@ This command is the non-object half of extraction. It requires existing `ontolog
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `extract-operation`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock extract-operation`
-   - `locked:{ts}:{phase}` → `python3 .claude/scripts/state_helper.py recover extract-operation` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `source` / `operation`）。
-2. `python3 .claude/scripts/state_helper.py check-prereq extract-operation`
-   - `missing:对象已提取` → 按 **跳步守卫** 说一句："还没有对象，操作里引用的对象无从对齐。"然后 stop。
-3. `python3 .claude/scripts/state_helper.py acquire extract-operation source`
-4. 加载已沉淀业务知识。SCOPE_HINTS 取已存在的对象/逻辑名：
-   ```bash
-   SCOPE_ARGS=(--scope global)
-   for f in ontology/object/*.md ontology/operation/*.md; do
-       [ -f "$f" ] || continue
-       stem=$(basename "$f" .md)
-       case "$f" in
-           */object/*) SCOPE_ARGS+=(--scope "object:$stem") ;;
-           */operation/*)   SCOPE_ARGS+=(--scope "operation:$stem") ;;
-       esac
-   done
-   KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-   ```
-   若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+```bash
+python3 .claude/scripts/state_helper.py begin extract-operation source --knowledge all
+```
+
+- `lock: resume:{phase}` → 跳到对应阶段接着做（phase 可能是 `source` / `operation`）；`restart` 从头做；工作过程里说一句业务话。
+- `prereq: missing:对象已提取` → 按 **跳步守卫** 说一句："还没有对象，操作里引用的对象无从对齐。"然后 stop。
+- 输出的 `knowledge` 记为 `KNOWLEDGE_BLOCK`（为「无」时置空，跳过注入）。
 
 进入逻辑提取阶段时再调用：
 ```bash
@@ -184,13 +172,20 @@ When called from another command with `MODE = incremental` pre-set：报告模�
 python3 .claude/scripts/state_helper.py acquire extract-operation operation
 ```
 
-Tell user: "**逻辑提取**\n正在从{source_label}中识别和提取业务逻辑..."
+Tell user: "**逻辑提取**\n正在从{source_label}中识别和提取业务逻辑{有规则或指标候选时追加：，同时按报告分类生成规则 {R} 条、指标 {M} 个}..."
 
 > `{source_label}` 取值：`SUMMARY_PATHS` 非空且 `PAIRED_EXCEL_PATHS` 非空且 `REPORT_PATHS` 非空 → "流程图、Excel 补充表和资料分析报告"；`SUMMARY_PATHS` 非空且 `PAIRED_EXCEL_PATHS` 非空 → "流程图和 Excel 补充表"；`SUMMARY_PATHS` 非空且 `REPORT_PATHS` 非空 → "流程图和资料分析报告"；仅 `SUMMARY_PATHS` → "流程图摘要"；仅 `REPORT_PATHS` → "资料分析报告"。
 
-Read `.claude/agents/extract-operation-agent.md`. 派发前运行 `python3 .claude/scripts/field_semantics.py joins`，
-stdout 记为 `JOIN_KEYS`（已声明的关联字段对与各对象的标识字段）；输出里 `truncated` 为 true 时，改用
-`--objects {本轮来源涉及的对象名}` 收窄后重跑。Dispatch it with:
+操作与规则指标两个子任务**在同一条消息里一起派出**，不要等第一个回来再派第二个（`RULE_CANDIDATES` 与
+`METRIC_CANDIDATES` 都为空时只派第一个）。两个子任务各写各的目录、都用 Step 2 最后那次 plan，互不读对方的产物：
+操作子任务只写 `OPERATION_DIR`，规则指标子任务只写 `RULE_DIR` / `METRIC_DIR`、不改操作和对象文档；
+操作到规则的链接由操作子任务按 `RULE_NAMES` 在写步骤时加上。
+
+派发前读 `.claude/agents/extract-operation-agent.md` 与 `.claude/agents/rule-metric-extraction-agent.md`，
+运行 `python3 .claude/scripts/field_semantics.py joins`，stdout 记为 `JOIN_KEYS`（已声明的关联字段对与各对象的标识字段）；
+输出里 `truncated` 为 true 时，改用 `--objects {本轮来源涉及的对象名}` 收窄后重跑。
+
+**操作子任务**的派发提示：
 
 ```
 {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
@@ -211,6 +206,7 @@ OBJECTS_DIR: ontology/object/
 OPERATION_DIR: ontology/operation/
 TEMPLATES_DIR: .claude/templates/
 {仅无报告模式且 MODE=incremental: EXISTING_FILES: {现有文件名}}
+RULE_NAMES: {最新 plan 的 document_names.rule，保留 JSON 结构；没有规则候选或无报告时写 无}
 
 请按照你的指令完整提取所有业务逻辑，写入 OPERATION_DIR。规则与指标不归你处理。
 
@@ -219,15 +215,7 @@ TEMPLATES_DIR: .claude/templates/
 请阅读并遵循 `.claude/BUSINESS_KNOWLEDGE_SNIPPET.md` 的「业务知识识别守则」。
 ```
 
-Wait for completion. Display summary.
-
-**规则与指标提取：** 仅当 `RULE_CANDIDATES` 或 `METRIC_CANDIDATES` 非空时执行。
-
-Tell user: "**规则与指标提取**\n正在按报告分类生成规则 {R} 条、指标 {M} 个..."
-
-派发规则/指标前按 Step 2 的参数重跑 plan，更新 `DOCUMENT_NAMES`；只使用这次最新计划，发现冲突时先处理，不回退到 Step 1.6 的旧计划。
-
-Read `.claude/agents/rule-metric-extraction-agent.md`. Dispatch it with:
+**规则指标子任务**的派发提示（仅当 `RULE_CANDIDATES` 或 `METRIC_CANDIDATES` 非空时派）：
 
 ```
 {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
@@ -245,9 +233,10 @@ RULE_TEMPLATE=.claude/templates/rule-template.md
 METRIC_TEMPLATE=.claude/templates/metric-template.md
 ```
 
-Wait for the JSON summary `{"rules": [...], "metrics": [...], "backlinks_added": N, "skipped": [...]}`。
+两个都回来后再往下走，并展示操作子任务的摘要。规则指标子任务返回 JSON `{"rules": [...], "metrics": [...], "backlinks_added": 0, "skipped": [...]}`：
 派发失败或返回项少于候选数时，把缺的名称逐条告诉用户，不要把缺口留在静默里
 （因最新 `DOCUMENT_NAMES` 中对应项 `exists=true` 跳过的不算缺口；`exists=false` 的候选不可因原名碰巧等于其他文件 stem 而跳过）。
+一个子任务失败只补派失败的那个，不重派已经完成的。
 
 **Coverage check:**
 Dispatch `coverage-check-agent` with:

@@ -135,8 +135,7 @@ Repeat until user confirms（确认后 `acquire trace start`）。**未确认不
 
 User 确认后（无论是 复用、补充 还是 重新生成 路径汇合到这里），把最终的 `SCENARIOS` 写入 `TESTCASE_PATH`：
 
-1. 确保 `ontology/testcase/` 目录存在（用 `mkdir -p` 对应的文件系统操作）。
-2. 读取 `.claude/templates/testcase-template.md` 作为格式参考，按如下 shape 生成内容：
+1. 读取 `.claude/templates/testcase-template.md` 作为格式参考，按如下 shape 生成内容：
 
    ```markdown
    # 测试场景：{OPERATION_NAME}
@@ -155,15 +154,15 @@ User 确认后（无论是 复用、补充 还是 重新生成 路径汇合到�
    ## 场景 2：...
    ```
 
-3. Write to `TESTCASE_PATH`（覆盖既有文件）。
-4. Commit 这份场景文件（独立一次提交，方便回溯 "下次追踪用什么数据"）：
+2. Write to `TESTCASE_PATH`（覆盖既有文件）。
+3. Commit 这份场景文件（独立一次提交，方便回溯 "下次追踪用什么数据"）：
 
    ```bash
    git add ontology/testcase/{OPERATION_NAME}.md
    git commit -m "trace: {OPERATION_NAME} testcases"
    ```
 
-5. Tell user: "场景已保存，下次追踪 **{OPERATION_NAME}** 会自动复用。"
+4. Tell user: "场景已保存，下次追踪 **{OPERATION_NAME}** 会自动复用。"
 
 > 特例：若 `REUSE_MODE = true` 且文件内容未发生变化（即用户选 **复用** 后没做任何修改），跳过写入与 commit。
 
@@ -196,7 +195,7 @@ Wait for it to return a JSON array of trace results. 原样保存到 `tmp/trace-
 
 ## Step 6: Save report
 
-Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-trace.md` using `Asia/Shanghai` time.
+Generate filename: `reports/{ts}-trace.md`（`ts`、报告里的 `{timestamp}` 取 `/ontology-trace` 开场输出的 `ts`、`time`）。
 
 汇总指标：
 - 保留 Step 4 的具体缺失分支列表，不显示覆盖率数字或统计。
@@ -225,7 +224,7 @@ Write the full trace results to the report file。报告**必须**包含以下�
 
 ## Step 7: Present summary
 
-先 `python3 .claude/scripts/state_helper.py release trace` 与 `update-progress`，再 show only the summary in terminal:
+先 `python3 .claude/scripts/state_helper.py release trace`，再 show only the summary in terminal:
 
 "**追踪总结：**
 

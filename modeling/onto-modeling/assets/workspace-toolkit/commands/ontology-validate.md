@@ -4,30 +4,13 @@ Validate the ontology documents in two sequential phases: rule check first, then
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `validate`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock validate`
-2. 若 `$ARGUMENTS` 非空，先按 Step 0.5 预解析目标文件与 `SCOPE`。
-   - 若 `SCOPE = objects` 且 `TARGET_FILES` 非空：这是**对象增量校验**，跳过 `check-prereq validate`；对象提取完成后允许先检验对象，不要求逻辑已提取。
-   - 其他情况继续执行下一条前置检查。
-3. `python3 .claude/scripts/state_helper.py check-prereq validate`
-   - `missing:...` → **跳步守卫** 说一句："还没有逻辑，校验范围不完整。"然后 stop；用户在参数或消息里已经明确要求先校验现有内容时照常往下做，并在小结里写明缺了什么。
-   - 若上一步已识别为对象增量校验，本条不执行。
-4. `python3 .claude/scripts/state_helper.py acquire validate start`
-5. 加载已沉淀业务知识（全量，validate 需要看到所有规则）：
-   ```bash
-   SCOPE_ARGS=(--scope global)
-   while IFS= read -r f; do
-       [ -f "$f" ] || continue
-       stem=$(basename "$f" .md)
-       case "$f" in
-           */object/*) SCOPE_ARGS+=(--scope "object:$stem") ;;
-           */operation/*)   SCOPE_ARGS+=(--scope "operation:$stem") ;;
-       esac
-   done < <(find ontology/object ontology/operation -type f -name '*.md' 2>/dev/null)
-   KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-   ```
-   若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+1. 若 `$ARGUMENTS` 非空，先按 Step 0.5 预解析目标文件与 `SCOPE`。
+2. `python3 .claude/scripts/state_helper.py begin validate --knowledge all`（业务知识全量，validate 需要看到所有规则）
+   - `prereq` 为 `missing:...`（这时开场没有取锁）：
+     - 上一步识别为**对象增量校验**（`SCOPE = objects` 且 `TARGET_FILES` 非空）→ 不提示，`acquire validate start` 后继续；对象提取完成后允许先检验对象，不要求逻辑已提取。
+     - 其他情况 → **跳步守卫** 说一句："还没有逻辑，校验范围不完整。"然后 stop；用户在参数或消息里已经明确要求先校验现有内容时，`acquire validate start` 后照常往下做，并在小结里写明缺了什么。
 
-命令结束前 `release validate` 并 `update-progress validate_last_run {timestamp}`。
+命令结束前 `release validate --stamp validate_last_run`。
 
 ## Step 0.5: Determine validation scope
 
@@ -63,7 +46,7 @@ If $ARGUMENTS is empty, proceed in **full mode** (no message needed).
   - 若全部目标都属于 `ontology/rule/` → `SCOPE = rule`
   - 若全部目标都属于 `ontology/metric/` → `SCOPE = metric`
   - 跨多个分类 → `SCOPE = all`
-- 后续报告文件名统一使用 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md` 与 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`，其中日期时间使用 `Asia/Shanghai`。
+- 后续报告文件名统一使用 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md` 与 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`，其中 `{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`；报告正文里的 `{YYYY-MM-DD HH:MM}` 取开场的 `time`。
 
 ---
 
@@ -95,7 +78,7 @@ Read `.claude/agents/rule-check-agent.md`. Dispatch it as a subagent.
 在 dispatch prompt 顶部（在任何输入变量之前）插入：
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 ```
 
 If incremental mode: include in the dispatch prompt: "TARGET_FILES: {space-separated stems from TARGET_FILES}"
@@ -113,7 +96,7 @@ Wait for it to return a JSON array of issues.
 
 ### A2: Generate rule check report
 
-Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md`（`SCOPE` 已在 Step 0.5 计算；日期时间使用 `Asia/Shanghai`）
+Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md`（`SCOPE` 已在 Step 0.5 计算；`{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`）
 
 Parse the JSON array. Group issues by `file`. Within each file, sort by severity: 错误 → 警告 → 建议. Remove exact duplicates (same `file` + same `message`).
 
@@ -164,7 +147,7 @@ If no simple issues, skip to A5.
 Read `.claude/agents/rule-fix-agent.md`. Dispatch it as a subagent with:
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 RULE_ISSUES = {A3 分类后 simple 列表的 JSON 数组，按列表顺序为每条赋 issue_id = 1..N（仅本 A4 内部使用，不进规则报告）}
 ONTOLOGY_ROOT = ontology/
@@ -302,7 +285,7 @@ git commit -m "fix: address rule check issues"
 3. Read `.claude/agents/semantic-check-agent.md`. 在**同一条消息里**一起派出 `PARTS` 的每个子任务（每部分一个），不要等前一个回来再派下一个。每个派发提示依次是：
    - 第一行按工作区规则「子任务派发」写阅读 agent 文件那句；
    - 紧接两行 `PART: {部分}`、`ISSUES_DIR: {ISSUES_DIR}`（写在知识区块前面：子任务卡片按派发提示前段取名）；
-   - {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+   - {开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
    - If incremental mode: "TARGET_FILES: {space-separated stems from TARGET_FILES}" 与 "RELATED_FILES: {space-separated stems from RELATED_FILES}"
    - If change-only mode (Step 0.5 第 6 条): additionally include `CHANGE_DIFF_CMD: git diff {CHANGE_BASE} -- {TARGET_FILES 的路径，空格分隔}`（子任务自己运行它取 CHANGE_DIFF；不要把 diff 原文抄进派发提示）
    - 底部（在已有的收尾指令之后）追加：
@@ -334,7 +317,7 @@ git commit -m "fix: address rule check issues"
 
 ### B2: Generate semantic check report
 
-Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`（`SCOPE` 沿用 Step 0.5 的取值；日期时间使用 `Asia/Shanghai`）
+Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`（`SCOPE` 沿用 Step 0.5 的取值；`{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`）
 
 Parse the JSON array merged in B1 第 5 步. Group issues by `file`. Within each file, sort by **`confidence` first (high → medium → low)**, then severity (错误 → 警告 → 建议). Remove exact duplicates.
 
@@ -409,7 +392,7 @@ If `B4_SELECTED` is empty, do not enter the fix loop; proceed directly to B6.
 Read `.claude/agents/semantic-fix-agent.md`. Dispatch it as a subagent with:
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 SEMANTIC_ISSUES = {把 B1 合并出的 issue 列表过滤为 B4_SELECTED 子集后的 JSON 数组，每条带上 B2 分配的 issue_id}
 ONTOLOGY_ROOT = ontology/
@@ -531,7 +514,7 @@ git commit -m "fix: address semantic check issues"
 - 命中 → 在 "**校验全部完成**" 文案前**单独一行**按 §10.3「校验报告触发形式」输出提示。本命令本次执行只触发一次。
 - 未命中 → 不输出。
 
-提交后先 `python3 .claude/scripts/state_helper.py release validate` 与 `update-progress validate_last_run {timestamp}`，再写收尾小结。
+提交后先 `python3 .claude/scripts/state_helper.py release validate --stamp validate_last_run`，再写收尾小结。
 
 **Operation 范式 / 断言驱动测试参考提醒（可选）**：按 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §七「校验完成或 trace 场景确认前」与 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §十一「校验完成后」输出提示；若用户本会话已表达"不需要 / 知道了 / 已判别 / 已按断言型补充"，本次不再提示。本命令本次执行只触发一次。
 

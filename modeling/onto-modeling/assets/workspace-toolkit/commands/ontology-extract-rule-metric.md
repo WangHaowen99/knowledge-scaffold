@@ -10,10 +10,9 @@ object / operation / rule / metric / script 五元组（ADR-0004）。
 
 ## Step 0: 前置检查
 
-1. `python3 .claude/scripts/state_helper.py check-lock extract-rule-metric`
+1. `python3 .claude/scripts/state_helper.py begin extract-rule-metric rule-metric`
 2. 前置产物：`ontology/operation/`（或旧 `ontology/logic/`）至少有一个非 index 文档；
-   否则提示先运行 `/ontology-extract-operation`，stop。
-3. `python3 .claude/scripts/state_helper.py acquire extract-rule-metric rule-metric`
+   否则提示先运行 `/ontology-extract-operation`，`release extract-rule-metric` 后 stop。
 
 ## 业务知识识别（贯穿整个命令）
 

@@ -4,14 +4,12 @@ Generate Python scripts from verified operation documents. Scope (if any): $ARGU
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `codegen`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock codegen`
-2. `python3 .claude/scripts/state_helper.py check-prereq codegen`
-   - `missing:逻辑已提取` → **跳步守卫**："继续会导致没有逻辑可生成代码"。选项 **继续** / **先做 逻辑提取**（/ontology-extract-operation）。
+1. `python3 .claude/scripts/state_helper.py begin codegen`
+   - `prereq` 为 `missing:逻辑已提取` → **跳步守卫**："继续会导致没有逻辑可生成代码"。选项 **继续** / **先做 逻辑提取**（/ontology-extract-operation）。
 
    > codegen 只要求 `逻辑已提取`。若逻辑描述中包含外部副作用，只在生成代码中保留注释说明，不再生成单独函数桩。
-3. `python3 .claude/scripts/state_helper.py acquire codegen start`
 
-4. 加载已沉淀业务知识。SCOPE_HINTS = `global` + codegen 范围内的每个 operation + 这些 operation 引用的对象（从各 operation 文档的 `# 与object的关联` section 解析）：
+2. 加载已沉淀业务知识。SCOPE_HINTS = `global` + codegen 范围内的每个 operation + 这些 operation 引用的对象（从各 operation 文档的 `# 与object的关联` section 解析）：
    ```bash
    SCOPE_ARGS=(--scope global)
    for operation in $TARGET_OPERATIONS; do
@@ -31,7 +29,7 @@ Generate Python scripts from verified operation documents. Scope (if any): $ARGU
 
 额外推荐（非强制）：检查 `reports/` 最近是否有未处理的 `[ ]`，若有，提示"建议先跑 /ontology-validate 处理完问题后再生成代码"。
 
-命令结束前 `release codegen` 并 `update-progress`。
+命令结束前 `release codegen`。
 
 ## 业务知识识别 & 应用（贯穿整个命令）
 
@@ -455,6 +453,6 @@ git commit -m "codegen: {TOPIC}"
 
 ## Step 7: Suggest next step
 
-先 `python3 .claude/scripts/state_helper.py release codegen` 与 `update-progress`，再用两三句话小结：生成了哪些脚本、还有什么要用户定；不列下一步菜单（界面的建议条会给出）。
+先 `python3 .claude/scripts/state_helper.py release codegen`，再用两三句话小结：生成了哪些脚本、还有什么要用户定；不列下一步菜单（界面的建议条会给出）。
 
 用户之后在对话里说「场景模拟」「整体视图」「扫描脚本候选」（和界面按钮同名），分别读 `.claude/commands/ontology-trace.md`、`ontology-overview.md`、`ontology-codegen-scan.md` 照做。

@@ -16,14 +16,12 @@
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `evolution`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock evolution`
-   - `locked:{ts}:{phase}` → `python3 .claude/scripts/state_helper.py recover evolution` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话
-2. `python3 .claude/scripts/state_helper.py check-prereq evolution`
-   - `missing:...` → 跳步守卫："还没有可优化的本体产物"。选项 **先做对象提取**（/ontology-extract-object）/ **取消**。
-3. `python3 .claude/scripts/state_helper.py acquire evolution start`
-4. 业务知识按 Step 2 归因出的涉事对象增量加载（`knowledge_helper.py load --scope object:{stem}`），不在此处全量加载。
+1. `python3 .claude/scripts/state_helper.py begin evolution`
+   - `lock` 为 `resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话
+   - `prereq` 为 `missing:...` → 跳步守卫："还没有可优化的本体产物"。选项 **先做对象提取**（/ontology-extract-object）/ **取消**。
+2. 业务知识按 Step 2 归因出的涉事对象增量加载（`knowledge_helper.py load --scope object:{stem}`），不在此处全量加载。
 
-命令结束前 `release evolution` 并 `update-progress evolution_last_run {timestamp}`。
+命令结束前 `release evolution --stamp evolution_last_run`。
 
 ## Step 1: 定位评测轮与失分用例
 
@@ -150,10 +148,10 @@ stopped after a repeated failure."之类只说明运行被中止，真正原因�
 
 ## Step 5: 演进报告
 
-写入 `reports/evolution-{YYYYMMDD}-{HHMMSS}.md`（Asia/Shanghai），结构：
+写入 `reports/evolution-{YYYYMMDD}-{HHMMSS}.md`（开场的 `ts`），结构：
 
 ```markdown
-# 知识包演进报告 — {日期时间}
+# 知识包演进报告 — {开场的 time}
 
 > 依据评测轮：{报告文件名}（总分 {score}，{pass}✓/{fail}✗/{error}⊘）
 
@@ -171,9 +169,8 @@ stopped after a repeated failure."之类只说明运行被中止，真正原因�
 ## Step 6: 收尾
 
 1. `git add ontology/ reports/ && git commit`（Conventional Commits，如 `fix(ontology): 评测演进——补配送单别名与来源Sheet 映射`）。
-2. `python3 .claude/scripts/state_helper.py update-progress evolution_last_run {timestamp}`
-3. `python3 .claude/scripts/state_helper.py release evolution`
-4. 结束语（用户词表话术，两三句，不列下一步菜单）："演进完成：修订 {N} 处，详见这次的演进报告。
+2. `python3 .claude/scripts/state_helper.py release evolution --stamp evolution_last_run`
+3. 结束语（用户词表话术，两三句，不列下一步菜单）："演进完成：修订 {N} 处，详见这次的演进报告。
    发布新版本并重新评测后验证效果——分数以实测为准。"
 
 ## 边界与守则
