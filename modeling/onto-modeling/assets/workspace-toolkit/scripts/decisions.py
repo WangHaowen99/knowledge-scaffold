@@ -56,11 +56,21 @@ _PATH_RE = re.compile(r'(?:\.claude|\.ontology-state|resource|research|ontology|
 _INTERNAL_ID_RE = re.compile(r'\b(?:ITEM|OBJ|OP|OPS|RULE|MET|ISSUE|GAP)-?\d+\b')
 _SNAKE_RE = re.compile(r'\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b')
 _CAMEL_RE = re.compile(r'\b[a-z]+[A-Z][A-Za-z0-9]*\b')
-_LOWER_WORD_RE = re.compile(r'(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])')
+_WORD_RE = re.compile(r'(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])')
+# 只认内部用的英文词：业务里常见的英文（PDF、Excel、SKU、app、数据 Schema）不算。历史决策卡试跑里命中的都在这里
+TECH_WORDS = frozenset((
+    'resource', 'research', 'ontology', 'reports', 'report', 'object', 'objects', 'operation', 'operations', 'rule',
+    'rules', 'metric', 'metrics', 'flowchart', 'semantic', 'json', 'yaml', 'xlsx', 'docx', 'csv', 'md', 'drawio',
+    'mock', 'testcase', 'diff', 'commit', 'todo', 'true', 'false', 'null', 'none', 'purpose', 'agent', 'hook',
+    'prompt', 'sheet', 'text', 'all'))
 _LINK_RE = re.compile(r'\[\[|\]\]')
-# 检查报告里的问题类别名：照搬给用户就是「问了用户答不了的」
-CHECK_NAMES = ('参数未使用', '关联不合理', '逻辑缺陷', '描述歧义', '类型待确认', '类型冲突', '类型非法', '字段引用',
-               '输出可推导', '数据支撑', '生命周期', '命名不一致', '写作风格', '覆盖缺口')
+# 检查报告里的问题类别名：照搬给用户就是「问了用户答不了的」。只放业务里不会这么说的；方括号标签（[未完成项]）另认
+CHECK_NAMES = ('参数未使用', '关联不合理', '逻辑缺陷', '类型待确认', '类型冲突', '类型非法', '字段引用', '输出可推导',
+               '覆盖缺口', '语义检查')
+# 处理方式不是业务判断：选项只是这些词的，问的是平台机制（确认提交、增量还是重做、处理哪些），不该问
+MECHANISM_LABELS = frozenset(('确认', '确认提交', '确认修改', '需要修改', '需要调整', '取消', '跳过', '增量', '重做',
+                              '继续', '完成', '全部', '高置信', '我来提供方案'))
+_TAG_LABEL_RE = re.compile(r'(?<!\[)\[[^\[\]\n]{2,8}\](?!\])|【[^】\n]{2,8}】')
 
 
 class DecisionError(ValueError):
@@ -97,9 +107,10 @@ def user_text_problems(text) -> list:
         problems.append('有内部编号')
     if _LINK_RE.search(text):
         problems.append('有链接写法')
-    if any(name in text for name in CHECK_NAMES):
+    if any(name in text for name in CHECK_NAMES) or _TAG_LABEL_RE.search(text):
         problems.append('有检查项名称')
-    if _SNAKE_RE.search(text) or _CAMEL_RE.search(text) or _LOWER_WORD_RE.search(text):
+    if _SNAKE_RE.search(text) or _CAMEL_RE.search(text) or any(
+            word.lower() in TECH_WORDS for word in _WORD_RE.findall(text)):
         problems.append('有英文字段名')
     return problems
 
@@ -242,6 +253,8 @@ def normalize(root: Path, item) -> tuple[dict | None, str]:
             return None, f'选项「{label}」没写对知识包的改动'
         if label in labels:
             return None, f'选项「{label}」重复'
+        if label in MECHANISM_LABELS:
+            return None, f'选项「{label}」是处理方式，不是业务判断：这类事自己定，不问'
         labels.append(label)
         options.append({'label': label, 'effect': effect})
     recommended = plain_label(item.get('recommended'))

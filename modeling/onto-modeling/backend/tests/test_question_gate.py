@@ -3,7 +3,7 @@
 - 没登记、登记号对不上、问题文字或选项和登记的不一样 → 退回给助手，说明先登记；
 - 答过的题不出卡，答案直接交回；没答的照常出卡，小标题位置显示登记时写的背景；
 - 用户回答、自主构建代答后答案写回清单（代答用登记的把握）；交回引擎的入参不带平台内部的登记信息；
-- 不在命令里（没有执行记录）的提问不设门槛；
+- 不在命令里（没有执行记录）的提问、主线五步以外的命令（场景模拟、插件包的命令）不设门槛；
 - 待处理：清单里没答的问题带着步骤名、选项改动出现；正在对话里问的那一题不重复列；
 - 已定的决定随消息带给助手。
 
@@ -61,6 +61,8 @@ def api(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(deps, "workspaces", workspaces)
     monkeypatch.setattr(auth, "ENABLED", False)
     monkeypatch.setattr(agent_sessions, "_policy_responder", None)
+    # 合成会话的执行记录不落盘：按主线五步之一处理（哪些节点过门槛见 test_only_main_modeling_steps_are_gated）
+    monkeypatch.setattr(question_gate, "applies_to", lambda record: True)
     manager = SessionManager()
     monkeypatch.setattr(agent_sessions, "manager", manager)
     monkeypatch.setattr(session_routes, "manager", manager)
@@ -219,6 +221,13 @@ def test_pending_ledger_questions_in_inbox_and_decisions_in_injection(api):
     assert "决定 1｜门店 · 月销售额｜建成指标" in hint and "还没落到文档里：决定 1" in hint
     _ledger(root).mark_applied(root, ["决定1"])
     assert "还没落到文档里" not in injection.decisions_hint(root)
+
+
+def test_only_main_modeling_steps_are_gated():
+    for node in ("core.research", "core.object", "core.operation", "core.metric", "core.validate"):
+        assert question_gate.applies_to({"node": {"id": node}})
+    for record in (None, {}, {"node": {"id": "core.update"}}, {"node": {"id": "sim.trace"}}):
+        assert not question_gate.applies_to(record)
 
 
 def test_old_toolkit_without_ledger_has_no_gate(tmp_path):

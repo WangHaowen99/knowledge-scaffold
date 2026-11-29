@@ -2101,9 +2101,11 @@ class SessionManager:
         tickets: dict = {}
         if tool_name == timeline.ASK_TOOL and session.exec_id and isinstance(tool_input, dict) \
                 and not _is_plugin(session):
-            from .session_host import question_gate
+            from .session_host import exec_records, question_gate
 
-            gate = await asyncio.to_thread(question_gate.check, session.cwd, tool_input)
+            record = await asyncio.to_thread(exec_records.get, session.project_id, session.exec_id)
+            gated = question_gate.applies_to(record)
+            gate = await asyncio.to_thread(question_gate.check, session.cwd, tool_input) if gated else None
             if gate is not None:
                 # 提问门槛（ADR-0113）：没登记的退回；答过的不出卡，答案直接交回
                 if gate.deny:

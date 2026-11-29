@@ -10,7 +10,8 @@
 答完（用户回答、自主构建代答）后把答案写回清单。清单在助手所在的工作区里（这一轮的副本），这时助手正等着回答，
 不会同时写它；写入另有文件锁。
 
-只管项目锁定的 core 自带登记功能（有 decisions.py）的项目：老 core 的命令不会登记，照旧出卡。插件对话、
+只管主线上照提问规程写的那几步（资料分析、提取对象、提取操作、提取规则与指标、校验），而且工作区里有登记脚本
+（老 core 的命令不会登记，照旧出卡）。其余命令（场景模拟这类问「要模拟哪个」的、插件包的命令）、插件对话、
 不在命令里的自由对话不经这里。
 """
 
@@ -29,6 +30,15 @@ META_KEY = "_decision"
 LEDGER_SCRIPT = "decisions"
 ASK_HINT = ("先把要问的写进草稿，运行 `python3 .claude/scripts/blueprint.py ask <草稿>`，把输出里的卡片原样放进确认卡再问；"
             "输出 decided 的照答案做，不再问")
+
+
+# 照提问规程写的节点：命令里的业务问题都先登记
+GATED_NODES = frozenset(("core.research", "core.object", "core.operation", "core.metric", "core.validate"))
+
+
+def applies_to(record: dict | None) -> bool:
+    """这次执行要不要过门槛：执行记录落在上面这几个节点上。"""
+    return ((record or {}).get("node") or {}).get("id") in GATED_NODES
 
 
 @dataclass

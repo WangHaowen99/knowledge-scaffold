@@ -82,6 +82,10 @@ def test_register_checks_target_and_wording(root):
         (question(conservative="建成指标"), "最稳妥的选项要是推荐项以外的一个选项"),
         (question(confidence=None), "把握"),
         (question(background=""), "资料为什么答不了"),
+        (question(options=[{"label": "增量", "effect": "只补缺的"}, {"label": "重做", "effect": "清空重来"}],
+                  recommended="增量"), "是处理方式，不是业务判断"),
+        (question(title="语义检查的 6 个问题要处理哪些？"), "有检查项名称"),
+        (question(title="[未完成项] 门店的数据来源怎么写？"), "有检查项名称"),
         (question(title="ontology/object/门店.md 里的 month_sales 怎么处理？"), "有文件位置"),
         (question(title="ITEM-07 要不要建？"), "有内部编号"),
         (question(background="检查报了参数未使用"), "有检查项名称"),
@@ -96,7 +100,10 @@ def test_register_checks_target_and_wording(root):
     (root / ".ontology-state" / "table-headers.json").write_text('{"配送单": ["单号"]}', encoding="utf-8")
     ok, failed = module.register(root, {"questions": [question(target={"kind": "item", "name": "配送单"})]})
     assert not failed and ok[0][0] == "ok"
-    # 业务上常见的大写缩写不算英文字段名；范围类落点不查
+    # 业务里常见的英文和词（app、Excel、数据 Schema、生命周期、命名不一致）不算内部写法；范围类落点不查
+    for text in ("手机app下单的订单要不要单独建对象？", "Excel 表里的金额是含税的吗？", "客户生命周期阶段怎么划分？",
+                 "两份资料命名不一致，以哪个为准？", "按 10kV 和 35kV 分开建吗？", "风控规则检查要不要建成规则？"):
+        assert module.user_text_problems(text) == [], text
     ok, failed = module.register(root, {"questions": [
         question(title="门店的 SKU 数要不要单独建成指标？", target={"kind": "scope"})]})
     assert not failed and ok[0][0] == "ok"
