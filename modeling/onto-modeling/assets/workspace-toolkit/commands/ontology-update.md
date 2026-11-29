@@ -9,7 +9,7 @@ Update an already-built ontology based on a reference (free-form prompt text or 
 1. `python3 .claude/scripts/state_helper.py check-lock update`
    - `locked:{ts}:{phase}` → `python3 .claude/scripts/state_helper.py recover update` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `analyze` / `apply` / `validate`；停在 `confirm` 时平台按重来处理）。
 2. `python3 .claude/scripts/state_helper.py check-prereq update`
-   - `missing:逻辑已提取,...` → 按 **跳步守卫** 提示："当前缺少 {阶段列表}，没有可更新的 ontology。" 选项 **先做 逻辑提取**（/ontology-extract-operation）。
+   - `missing:逻辑已提取,...` → 按 **跳步守卫** 说一句："还缺{阶段列表}，没有可更新的内容。"然后 stop。
 3. `python3 .claude/scripts/state_helper.py acquire update analyze`
 4. 加载已沉淀业务知识（全量 + 已存在对象/逻辑 scope）：
 

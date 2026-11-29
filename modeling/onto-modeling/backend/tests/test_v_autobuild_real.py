@@ -21,10 +21,12 @@ def test_ledger_anchor_without_scheme():
 
 
 def test_hint_says_how_to_write_anchor():
-    """注入里说清出处怎么写、写在哪（header 只放置信度：稳定引擎的 header 是短标签）。"""
+    """注入里说清出处写在哪：按提问规程写进登记草稿，不写进给用户看的问题（旧工具没有登记功能时 header 只放置信度）。"""
     from app.services.autobuild import hint
 
-    assert "置信度 0.xx" in hint.INSTRUCTIONS and "resource/" in hint.INSTRUCTIONS
+    assert "提问规程" in hint.INSTRUCTIONS and "出处写在登记草稿里" in hint.INSTRUCTIONS
+    assert "resource/" not in hint.INSTRUCTIONS
+    assert "置信度 0.xx" in hint.INSTRUCTIONS
 
 
 def test_wait_turn_does_not_count_old_error_while_reconnecting(monkeypatch):
