@@ -7,7 +7,7 @@ import {
   Area, Button, Chip, Field, Icon, Inp, KV, Modal, Note, cx,
 } from '../../ui/index.jsx';
 import {
-  basicPatch, createdText, engineCards, modelDisplayName, nameProblem,
+  basicPatch, createdText, engineCards, modelDisplayName, nameProblem, schemaModeRow,
 } from './settingsModel.js';
 import { NameCount, NameLimitHint, limitProjectName, nameAtLimit } from '../projects/NameCount.jsx';
 
@@ -24,7 +24,7 @@ function useNameCheck(name, excludeId, enabled) {
   return res;
 }
 
-export function BasicSection({ archived }) {
+export function BasicSection({ d, put, archived }) {
   const { api } = useApp();
   const { pid, meta, setMeta } = useProject();
   const [form, setForm] = useState({ name: meta.name, goal: meta.goal || '' });
@@ -70,10 +70,51 @@ export function BasicSection({ archived }) {
           </Field>
         </div>
         <div className="row mt12 g16">
-          <KV w="72px" pairs={[['当前版本', meta.version_label || '—'], ['创建', createdText(meta)]]} />
+          <KV w="72px" pairs={[['当前版本', meta.version_label || '—'], ['创建', createdText(meta)], ['对象来源', <SchemaModeValue key="sm" d={d} put={put} archived={archived} />]]} />
         </div>
       </div>
     </div>
+  );
+}
+
+// 对象来源：数据表 / 业务资料；接口说能改时出「改为…」，改成业务资料先确认
+function SchemaModeValue({ d, put, archived }) {
+  const { api } = useApp();
+  const { pid, meta, setMeta } = useProject();
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const row = schemaModeRow(d?.schemaMode, meta);
+  const act = archived ? null : row.action;
+
+  const go = async () => {
+    setBusy(true);
+    try {
+      const res = await api.setSchemaMode(pid, act.to);
+      put('schemaMode', res);
+      setMeta({ ...meta, schema_mode: res.mode });
+      toast(`已${act.label}`, 'check');
+    } catch (e) {
+      toast(errorText(e), 'alert');
+      api.schemaMode(pid).then((r) => put('schemaMode', r)).catch(() => {});
+    } finally {
+      setBusy(false);
+      setConfirm(false);
+    }
+  };
+
+  return (
+    <span className="row g8">
+      {row.value}
+      {act ? <Button size="xs" disabled={busy} onClick={() => (act.confirm ? setConfirm(true) : go())}>{act.label}</Button> : null}
+      {confirm ? (
+        <Modal
+          open onClose={() => setConfirm(false)} icon="filetext" title={`${act.label}？`} w={420}
+          foot={<><Button onClick={() => setConfirm(false)}>取消</Button><Button kind="primary" disabled={busy} onClick={go}>{act.label}</Button></>}
+        >
+          <Note tone="amber">{act.confirm}</Note>
+        </Modal>
+      ) : null}
+    </span>
   );
 }
 
