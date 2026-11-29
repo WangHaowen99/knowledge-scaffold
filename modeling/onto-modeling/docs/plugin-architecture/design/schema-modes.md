@@ -191,3 +191,88 @@
 - **命令**：提取对象按模式分两支；提取对象和提取操作都加两条规则（操作产出写进「输出」；算出来的属性加「派生」标签）。
 - **映射**：`backend/app/services/package_mapping.py` 里，带标签的属性不进映射。
 - **方案确认后**：写 ADR，新词补进 `GLOSSARY.md`，接口编号按 `docs/api-v1.md` 顺延。
+
+## 附录：第二批共用契约
+
+第二批分三路并行：工作区脚本、内核、前端。三路都按下面的格式来，改格式要先改这里。
+
+### 对照结果 `reports/schema-reconcile.json`
+
+由 `schema_reconcile.py report` 写出，内核和前端只读。
+
+```json
+{
+  "version": 1,
+  "mode": "free",
+  "fingerprint": "表与对象的指纹",
+  "counts": {"bound": 0, "table_extra": 0, "ontology_extra": 0, "mismatch": 0, "missing_data": 0, "pending": 0},
+  "items": [
+    {
+      "id": "column:orders.amount",
+      "kind": "column",
+      "category": "table_extra",
+      "reason": "pending",
+      "table": "orders", "column": "amount", "object": null, "attribute": null,
+      "label": "amount",
+      "evidence": "一句话证据",
+      "candidates": [{"object": "订单", "attribute": "金额", "score": 0.8}],
+      "decision": null
+    }
+  ]
+}
+```
+
+- `kind`：`table`、`column`、`object`、`attribute`。
+- `id`：`table:<表>`、`column:<表>.<列>`、`object:<对象>`、`attribute:<对象>.<英文名称>`，资料里提到、本体和表里都没有的写 `mention:<名字>`。
+- `category` 和 `reason`：
+  - `bound`：`reason` 为空。
+  - `table_extra`：`technical` 技术字段、`suggest_add` 建议补进本体、`pending` 待判断、`ignored` 不需要。
+  - `ontology_extra`：`extension` 扩展、`missing_data` 缺数据、`elsewhere` 可能在别处。
+  - `mismatch`：`type` 类型不符、`value` 取值不符、`multi_table` 跨表、`shared_table` 一表多对象、`primary_key` 主键不一致。
+- `counts.missing_data` 是 `reason = missing_data` 的项数，`counts.pending` 是 `reason = pending` 的项数。
+- schema 模式下没有对照这一步，但提取对象时助手记下的“资料里提到、表里没有”的东西，也写进这份结果，`kind` 为 `object` 或 `attribute`、`id` 用 `mention:`、`category = ontology_extra`、`reason = missing_data`。
+
+### 用户决定 `reports/schema-decisions.json`
+
+```json
+{"version": 1, "decisions": {"column:orders.created_at": {"value": "technical", "fingerprint": "这一项当时的指纹", "by": "user"}}}
+```
+
+- `value`：`technical` 或 `ignored`。
+- `by`：`user` 或 `assistant`。
+- 指纹对不上时决定作废。
+- 只用标准库，所以用 JSON，不用 YAML。
+
+### 接口
+
+- `GET /api/v1/projects/{id}/schema-reconcile` → `{"available": bool, "stale": bool, "result": <对照结果或 null>}`。
+- `POST /api/v1/projects/{id}/schema-reconcile/decisions`，body `{"items": [{"id": "...", "value": "technical" | "ignored" | null}]}`，`null` 表示撤销。内核写决定、重写对照结果，在主线提交一次，返回同 GET。
+
+### 流程
+
+- `need` 加一种写法：`{required_when: <条件>, optional_when: <条件>}`。第一个条件成立按必需节点处理；否则第二个成立按可选节点处理；都不成立节点不出现。
+- 内核条件：
+  - `schema_reconcile`：显式选了 schema free 模式，并且有表。
+  - `tables_present`：不是 schema 模式，并且有表（旧项目的对照按可选出现）。
+- `core.reconcile`「对照数据表」：`need: {required_when: schema_reconcile, optional_when: tables_present}`，`after: core.object`，`stale_on: [object_set, schema]`，产出 `reports/schema-reconcile.*`。
+- `stale_on` 新类别 `schema`：数据表资料的用途与 Sheet 范围、数据表文本版、数据源文本版的指纹。
+
+### 提示
+
+- 新 notice `missing_data`：所有必需节点都完成、`counts.missing_data > 0` 时出现。
+
+```json
+{"kind": "missing_data", "count": 3, "text": "缺 3 项数据",
+ "actions": [{"label": "查看", "type": "dialog", "dialog": "missing_data"},
+             {"label": "导出清单", "type": "export", "export": "missing_data"},
+             {"label": "去发布", "type": "navigate", "page": "publish"}]}
+```
+
+- 新 notice `reconcile_pending`：对照结果里有待判断的项时出现。
+
+```json
+{"kind": "reconcile_pending", "count": 2, "text": "2 项待判断",
+ "actions": [{"label": "处理", "type": "dialog", "dialog": "schema_reconcile"}]}
+```
+
+- 发布检查（PB-01）的数据绑定一项加 `missing_data: {"count": n, "items": [<对照结果里 reason = missing_data 的项>]}`。
