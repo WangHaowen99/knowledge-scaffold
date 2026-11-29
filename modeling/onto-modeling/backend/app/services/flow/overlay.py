@@ -17,7 +17,7 @@ import copy
 import logging
 from pathlib import Path
 
-from .need import REQUIRED, need_kind, when_of
+from .need import CONDITIONAL, REQUIRED, need_kind, when_of
 
 _log = logging.getLogger(__name__)
 
@@ -154,6 +154,8 @@ def disabled_nodes(root: Path, flow: dict) -> list[dict]:
                 continue
             condition = when_of(node)
             if condition and not conditions.holds(condition, root):
+                continue
+            if need_kind(node) == CONDITIONAL and conditions.folded(node, root) is None:
                 continue
             out.append({**node, "pack": entry.name, "version": f"{entry.name}@{entry.version}"})
     return out

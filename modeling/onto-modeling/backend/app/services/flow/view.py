@@ -409,6 +409,8 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
                        "stale_scope": stale_scope,
                        "confine_active": _confine_active(flow, root),
                        "schema_mode": schema_mode.read(root),
+                       # 按项目折算的节点（conditions.apply）：助手副本读的是没折算的装配流程，按它折算
+                       "needs": dict(flow.get("folded_needs") or {}),
                        **_session_context(root.name, conversation_id, root, flow, interrupted_exec),
                        **_run_context(root.name), **extra}
     unfinished = _unfinished_step(root.name, conversation_id, [copy, root], flow)
@@ -600,7 +602,7 @@ def _assembly_notice(root: Path) -> list[dict]:
 
 # 写给助手的 flow-state.json 里带的上下文字段
 _CONTEXT_KEYS = ("stage", "changeset", "autobuild", "blueprint", "stale_upstream", "stale_scope", "confine_active",
-                 "schema_mode")
+                 "schema_mode", "needs")
 
 
 def _write_flow_state(root: Path, copy: Path, flow: dict, states: dict, context: dict, suggestions: dict) -> None:

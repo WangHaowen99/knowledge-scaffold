@@ -28,7 +28,7 @@ KIND_LABELS = {**ENTRY_LABELS, "research": "资料分析", "object_set": "对象
                "mock": "模拟数据", "testcase": "测试用例", "diagram": "流程图",
                "solver": "求解契约", "knowledge": "知识",
                # 插件节点的做法变了（flow/state.definition_signature）：「做法有变化」
-               "definition": "做法"}
+               "definition": "做法", "schema": "数据表"}
 
 
 def kinds_text(kinds, names: dict | None = None) -> str:

@@ -30,7 +30,7 @@ import fnmatch
 import hashlib
 import json
 
-from .need import need_problems, normalize_node, primary_command, when_of
+from .need import condition_names, need_problems, normalize_node, primary_command
 
 FLOW_API = 1
 KINDS = ("agent", "script", "human")
@@ -321,7 +321,7 @@ def _activations(contributions: list[tuple[str, str, dict]], nodes: list[dict], 
             problems.append(f"{pack} 的 activation.session 要是本包节点 produces 里的具体文件：{session or '（空）'}")
         out[pack] = {"event": spec["event"], "requires": requires or [], "session": session}
     for node in nodes:
-        if when_of(node) == "activated" and node.get("pack") not in out:
+        if "activated" in condition_names(node) and node.get("pack") not in out:
             problems.append(f"节点 {node['id']} 写了 need: {{when: activated}}，它的包没有声明 activation")
     if out:
         flow["activations"] = out

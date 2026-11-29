@@ -2,7 +2,10 @@
 
 - `required`：上导航栏，计入进度，没做时推荐，自主构建做；
 - `optional`：不上导航栏，挂在它前面最近的必需节点下面，可以跳过，不计入进度；
-- `{when: <内核条件>}`：条件成立时出现，处理完就隐藏（条件见 `conditions.py`，`activated` 按包声明的触发算）。
+- `{when: <内核条件>}`：条件成立时出现，处理完就隐藏（条件见 `conditions.py`，`activated` 按包声明的触发算）；
+- `{required_when: <条件>, optional_when: <条件>}`：按项目折算（`fold`，`conditions.apply` 调）。第一个成立按 required，
+  否则第二个成立按 optional，都不成立节点不出现；`optional_when` 可以不写。折算之后进度、推荐、导航栏、自主构建都只看到
+  required 或 optional：条件节点会被自主构建跳过，必须做的条件步骤（schema free 模式的「对照数据表」）不能这样写。
 
 旧写法装配时折算成 need，自上而下取第一条命中的：
 
@@ -30,8 +33,12 @@ from __future__ import annotations
 REQUIRED = "required"
 OPTIONAL = "optional"
 WHEN = "when"
+REQUIRED_WHEN = "required_when"
+OPTIONAL_WHEN = "optional_when"
+# 还没按项目折算的 {required_when, optional_when}：装配结果、包检查里会有，`model.load_for` 之后没有
+CONDITIONAL = "conditional"
 # FL-01、S-18 的分组：必需 → 必经步骤，可选 → 可选步骤，条件 → 有需要时（「发布前检查」不再有节点，分组为兼容留着）
-SECTION_OF_NEED = {REQUIRED: "required", OPTIONAL: "optional", WHEN: "on_demand"}
+SECTION_OF_NEED = {REQUIRED: "required", OPTIONAL: "optional", WHEN: "on_demand", CONDITIONAL: "required"}
 # 分段遗留，装配时不起作用，静态检查给提示
 LEGACY_DROPPED = ("per_slice", "steps", "slice_steps", "node_titles", "blocks_in")
 _MAINLINE_PLACEMENTS = ("spine", "step", "gate")
@@ -43,12 +50,20 @@ _OPTIONAL_SECTIONS = ("optional", "on_demand")
 SECTIONS = (*_REQUIRED_SECTIONS, *_OPTIONAL_SECTIONS)
 
 
+def _named(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def valid(value) -> bool:
-    """need 的取值合法：required、optional，或只有一个非空 when 的映射。"""
+    """need 的取值合法：required、optional，只有一个非空 when 的映射，或者带非空 required_when、可选非空 optional_when 的映射。"""
     if value in (REQUIRED, OPTIONAL):
         return True
-    return (isinstance(value, dict) and set(value) == {WHEN} and isinstance(value[WHEN], str)
-            and bool(value[WHEN].strip()))
+    if not isinstance(value, dict):
+        return False
+    if set(value) == {WHEN}:
+        return _named(value[WHEN])
+    return (REQUIRED_WHEN in value and set(value) <= {REQUIRED_WHEN, OPTIONAL_WHEN}
+            and all(_named(item) for item in value.values()))
 
 
 def legacy_need(node: dict) -> tuple:
@@ -68,20 +83,42 @@ def need_of(node: dict):
     """节点的 need：写了合法的 need 就用它，否则按旧写法折算。"""
     declared = node.get("need")
     if valid(declared):
-        return {WHEN: declared[WHEN].strip()} if isinstance(declared, dict) else declared
+        if isinstance(declared, dict):
+            return {key: declared[key].strip() for key in (WHEN, REQUIRED_WHEN, OPTIONAL_WHEN) if key in declared}
+        return declared
     return legacy_need(node)[0]
 
 
 def need_kind(node: dict) -> str:
-    """required、optional 或 when。"""
+    """required、optional、when，或者还没折算的 conditional。"""
     need = need_of(node)
-    return WHEN if isinstance(need, dict) else need
+    if isinstance(need, dict):
+        return WHEN if WHEN in need else CONDITIONAL
+    return need
 
 
 def when_of(node: dict) -> str | None:
     """条件节点的条件名；不是条件节点时 None。"""
     need = need_of(node)
-    return need[WHEN] if isinstance(need, dict) else None
+    return need.get(WHEN) if isinstance(need, dict) else None
+
+
+def condition_names(node: dict) -> list[str]:
+    """need 里引用的条件名（when、required_when、optional_when）。"""
+    need = need_of(node)
+    return list(need.values()) if isinstance(need, dict) else []
+
+
+def fold(need, holds) -> str | None:
+    """{required_when, optional_when} 按项目折算：required、optional，或 None（节点不出现）。holds(条件名) → bool。
+    其余写法原样返回。"""
+    if not (isinstance(need, dict) and REQUIRED_WHEN in need):
+        return need
+    if holds(need[REQUIRED_WHEN]):
+        return REQUIRED
+    if need.get(OPTIONAL_WHEN) and holds(need[OPTIONAL_WHEN]):
+        return OPTIONAL
+    return None
 
 
 def need_problems(node: dict) -> list[str]:
@@ -89,7 +126,8 @@ def need_problems(node: dict) -> list[str]:
     node_id = node.get("id") or "（空）"
     problems = []
     if "need" in node and not valid(node["need"]):
-        problems.append(f"节点 {node_id} 的 need 只能是 required、optional 或 {{when: <条件>}}：{node['need']}")
+        problems.append(f"节点 {node_id} 的 need 只能是 required、optional 或 {{when: <条件>}}，"
+                        f"或者 {{required_when: <条件>, optional_when: <条件>}}：{node['need']}")
     if node.get("placement", "spine") not in PLACEMENTS:
         problems.append(f"节点 {node_id} 的挂法 {node.get('placement')} 不认识（改写成 need）")
     if node.get("section", "required") not in SECTIONS:
@@ -129,7 +167,8 @@ def normalize_node(node: dict, *, trusted: bool = True) -> dict:
         out.setdefault("autobuild", False)
     out["need"] = need
     kind = need_kind(out)
-    if kind == REQUIRED:
+    if kind in (REQUIRED, CONDITIONAL):
+        # 按项目折算的节点：旧字段按必需补（成立时按必需节点处理）；折算成可选时 conditions.apply 再整理一遍
         _keep_or(out, "placement", _MAINLINE_PLACEMENTS, "spine")
         _keep_or(out, "section", _REQUIRED_SECTIONS, "required")
         for key in ("optional", "progress", "visible_if", "preempt"):

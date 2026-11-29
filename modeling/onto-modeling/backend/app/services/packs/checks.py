@@ -473,7 +473,7 @@ def _confine_problems(directory: Path, manifest: Manifest, spec) -> list[str]:
 
 
 def _need_problems(directory: Path, manifest: Manifest, flow_data: dict) -> tuple[list[str], list[str]]:
-    """节点的 need（required、optional、{when: <条件>}）写法；分段遗留的字段装配时不起作用，给警告。返回（失败项, 警告项）。"""
+    """节点的 need（required、optional、{when: <条件>}、{required_when: <条件>, optional_when: <条件>}）写法；分段遗留的字段装配时不起作用，给警告。返回（失败项, 警告项）。"""
     nodes, _ = _declared_nodes(directory, manifest)
     hard = [problem for _, node in nodes for problem in node_need.need_problems(node)]
     soft = [f"{rel}: {key} 不再起作用" for rel, node in nodes for key in node_need.LEGACY_DROPPED if key in node]
@@ -501,7 +501,7 @@ def _activation_problems(directory: Path, manifest: Manifest, flow_data: dict) -
     problems = []
     if spec in (None, {}):
         problems += [f"节点 {node.get('id')} 写了 need: {{when: activated}}，但没有声明 activation"
-                     for _, node in nodes if node_need.when_of(node) == "activated"]
+                     for _, node in nodes if "activated" in node_need.condition_names(node)]
     elif not isinstance(spec, dict) or set(spec) != {"event", "requires", "session"}:
         return ["activation 要写 event、requires、session，不能有别的"]
     else:
