@@ -386,7 +386,8 @@ async def import_project(request: Request, body: dict = Body(...)):
                 created = deps.workspaces.import_package_zip(name, archive, owner=owner)
             else:
                 created = deps.workspaces.import_zip(name, archive, owner=owner)
-        deps.workspaces._update_meta(created["id"], created_from="import", schema_mode=schema_modes.FREE, **({"build_mode": build_mode} if build_mode else {}))
+        # 对象来源不写：按没选过的旧项目处理（有表时对照按可选出现，带进来的进度不掉）；迁移包沿用原项目元数据里的
+        deps.workspaces._update_meta(created["id"], created_from="import", **({"build_mode": build_mode} if build_mode else {}))
         return created
 
     created = await asyncio.to_thread(claim_and_import)

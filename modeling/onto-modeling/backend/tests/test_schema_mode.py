@@ -28,7 +28,7 @@ from app.services.workspace import META_FILE, WorkspaceManager
 from tests.autobuild_helpers import project_events
 from tests.test_changesets import main_write, obj
 from tests.test_flow_states import env  # noqa: F401 - 共用 fixture
-from tests.test_name_conflict import _import, _zip
+from tests.test_name_conflict import _import, _transfer, _zip
 
 P = "/api/v1/projects"
 SCHEMA_HINT = injection.SCHEMA_MODE_HINTS["schema"]
@@ -96,15 +96,31 @@ def test_create_rejects_unknown_schema_mode(client, manager):
     assert manager.list_projects() == []
 
 
-def test_example_and_import_are_always_free(client, manager, monkeypatch):
+def test_example_is_free_and_import_stays_legacy(client, manager, monkeypatch):
+    """示例写 free；导入不写对象来源，按没选过的旧项目处理（有表时对照按可选出现，带进来的进度不掉）。"""
     monkeypatch.setattr(manager, "seed_example", lambda *args, **kwargs: None)
     example = client.post(P, json={"name": "示例", "goal": "合成目标", "example": "orders", "schema_mode": "schema"})
     assert example.status_code == 201 and example.json()["schema_mode"] == "free"
     assert _meta(manager, example.json()["id"])["schema_mode"] == "free"
 
     imported = _import(client, "导入的包", _zip({"ontology/object/订单.md": "# 订单\n\n一笔订单\n"}))
-    assert imported.status_code == 201 and imported.json()["schema_mode"] == "free"
-    assert _meta(manager, imported.json()["id"])["schema_mode"] == "free"
+    assert imported.status_code == 201 and imported.json()["schema_mode"] == "free"  # 生效值
+    assert "schema_mode" not in _meta(manager, imported.json()["id"])
+    assert client.get(f"{P}/{imported.json()['id']}/schema-mode").json()["explicit"] is False
+
+
+@pytest.mark.parametrize("source_mode", [None, "schema"])
+def test_transfer_import_keeps_the_source_meta_and_writes_nothing_new(client, manager, tmp_path, source_mode):
+    """迁移包原样迁移：原项目写过对象来源就沿用，没写过的仍是旧项目。"""
+    source = manager.create_project("迁移源")
+    if source_mode:
+        manager._update_meta(source["id"], schema_mode=source_mode)
+    archive = tmp_path / "transfer.zip"
+    manager.export_zip(source["id"], "workspace", archive)
+    manager.delete_project(source["id"])
+    imported = _transfer(client, archive.read_bytes())
+    assert imported.status_code == 201, imported.text
+    assert _meta(manager, imported.json()["id"]).get("schema_mode") == source_mode
 
 
 def test_clone_copies_schema_mode_and_keeps_legacy_implicit(client, manager):
