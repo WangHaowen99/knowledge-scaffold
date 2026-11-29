@@ -4,6 +4,9 @@ The knowledge-base page saves one setting here: ``{"enabled", "api_url", "mode"}
 in its state directory and hands it to every backend that declares ``mineru.settings``: when it is saved,
 and whenever such a backend becomes reachable (a backend restarted, or a deployment step that reset its
 copy). Before anything is saved the backends keep the MinerU configuration of their deployment.
+
+The page's connection tests and mode checks are kept there too, per MinerU address, until the user runs
+them again (``Checks``): a MinerU that changed later is checked again on request, never behind the user's back.
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ import ipaddress
 import json
 import logging
 import os
-import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,6 +28,9 @@ logger = logging.getLogger(__name__)
 FEATURE = "mineru.settings"
 MODES = ("pipeline", "hybrid", "vlm")
 FILE_NAME = "mineru.json"
+CHECKS_FILE_NAME = "mineru-checks.json"
+# addresses whose tests are kept; the least recently tested one goes first
+MAX_CHECKED_ADDRESSES = 20
 MAX_URL_CHARS = 512
 # names the address to use instead; a message for the user, not a request
 LOOPBACK_HINT = "127.0.0.1 和 localhost 在容器里指的是服务自己：同一台机器上的 MinerU 请填 http://host.docker.internal:端口"  # NOSONAR(S5332)
@@ -90,15 +96,55 @@ class Store:
             return None
 
     def save(self, setting: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".mineru-", suffix=".json")
+        _write_json(self.path, setting)
+
+
+class Checks:
+    """The page's connection tests and mode checks, per MinerU address, kept until they are run again.
+
+    One JSON file: ``{address: {"connectivity": {...}, "modes": {mode: {...}}, "updated_at": ...}}``.
+    """
+
+    def __init__(self, directory: str) -> None:
+        self.path = Path(directory) / CHECKS_FILE_NAME
+
+    def all(self) -> dict:
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(setting, fh, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            logger.error("MinerU checks unreadable (%s): %s", self.path, exc)
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def mode(self, url: str, mode: str) -> dict | None:
+        found = ((self.all().get(url) or {}).get("modes") or {}).get(mode)
+        return found if isinstance(found, dict) else None
+
+    def put_mode(self, url: str, result: dict) -> None:
+        self._update(url, lambda record: record.setdefault("modes", {}).update({result["mode"]: result}))
+
+    def put_connectivity(self, url: str, entry: dict) -> None:
+        self._update(url, lambda record: record.update(connectivity=entry))
+
+    def _update(self, url: str, change) -> None:
+        records = self.all()
+        record = records.get(url) if isinstance(records.get(url), dict) else {}
+        change(record)
+        record["updated_at"] = int(time.time())
+        records[url] = record
+        kept = sorted(records.items(), key=lambda item: item[1].get("updated_at") or 0, reverse=True)
+        _write_json(self.path, dict(kept[:MAX_CHECKED_ADDRESSES]))
+
+
+def _write_json(path: Path, value: object) -> None:
+    """Replace a state file whole (a reader never sees half of it): written beside it, then moved over it."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    os.replace(partial, path)
 
 
 def _entry(backend: Backend, **extra: Any) -> dict:
@@ -108,6 +154,12 @@ def _entry(backend: Backend, **extra: Any) -> dict:
 
 def _listed(registry: Registry) -> list[Backend]:
     return [b for b in registry.backends if b.visible]
+
+
+def brief(registry: Registry) -> list[dict]:
+    """The backends without asking them anything: the page opens on this, their states follow (``current``)."""
+
+    return [_entry(b) for b in _listed(registry)]
 
 
 async def _each(registry: Registry, call) -> list[dict]:

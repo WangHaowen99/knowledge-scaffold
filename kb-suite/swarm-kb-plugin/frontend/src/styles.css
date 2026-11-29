@@ -503,6 +503,7 @@ audio.file-media { background: transparent; }
 .mineru-mode-name { font-weight: 600; font-size: var(--font-size-sm); }
 .mineru-mode-hint { font-size: var(--font-size-xs); color: var(--color-text-secondary); line-height: 1.4; }
 .mineru-results { display: flex; flex-direction: column; gap: 6px; margin: -6px 0 14px; }
+.mineru-when { display: block; margin: -8px 0 6px; }
 .mineru-result { display: flex; align-items: center; gap: 6px; font-size: var(--font-size-sm); }
 .mineru-backend { font-weight: 500; min-width: 120px; }
 .mineru-ok { color: var(--color-feedback-success); flex: none; }

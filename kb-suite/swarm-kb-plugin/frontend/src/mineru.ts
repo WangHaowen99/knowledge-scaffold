@@ -5,7 +5,20 @@ export type MineruSetting = { enabled: boolean; api_url: string; mode: MineruMod
 export type Status = { available: boolean; version?: string | null; message?: string | null };
 export type Current = MineruSetting & { source: 'settings' | 'deployment'; status: Status };
 export type BackendEntry = { id: string; label: string; healthy: boolean; supported: boolean; current?: Current; status?: Status; error?: string };
-export type Overview = { saved: MineruSetting | null; backends: BackendEntry[] };
+/** kb-gateway's mode check: one synthetic page parsed with the mode (supported null: it did not finish in time). */
+export type ModeCheck = {
+  mode: MineruMode;
+  supported: boolean | null;
+  slow: boolean;
+  seconds: number | null;
+  message: string | null;
+  checked_at?: number;
+};
+export type Connectivity = { tested_at: number; backends: BackendEntry[] };
+/** What kb-gateway keeps per MinerU address until the user runs the tests again. */
+export type AddressRecord = { connectivity?: Connectivity; modes?: Partial<Record<MineruMode, ModeCheck>> };
+export type Overview = { saved: MineruSetting | null; checks: Record<string, AddressRecord>; backends: BackendEntry[] };
+export type ModeVerdict = { tone: 'ok' | 'warn' | 'bad' | 'pending'; badge: string; text: string };
 
 export const MODES: { key: MineruMode; label: string; hint: string }[] = [
   { key: 'pipeline', label: 'Pipeline', hint: '版面与 OCR 小模型，CPU 可用，推荐' },
@@ -15,12 +28,17 @@ export const MODES: { key: MineruMode; label: string; hint: string }[] = [
 
 export const EMPTY: MineruSetting = { enabled: false, api_url: '', mode: 'pipeline' };
 
-/** The form's starting point: the saved setting, else what a backend runs with from its deployment. */
+/** An address as kb-gateway keys it: no surrounding spaces, no trailing slash. */
+export const normalUrl = (url: string) => url.trim().replace(/\/+$/, '');
+
+/** The form's starting point: the saved setting; before anything is saved, MinerU is off. */
 export function initialSetting(overview: Overview): MineruSetting {
-  if (overview.saved) return overview.saved;
-  const currents = overview.backends.map((b) => b.current).filter((c): c is Current => Boolean(c));
-  const chosen = currents.find((c) => c.enabled) ?? currents[0];
-  return chosen ? { enabled: chosen.enabled, api_url: chosen.api_url, mode: chosen.mode } : EMPTY;
+  return overview.saved ?? EMPTY;
+}
+
+/** An address to offer before anything is saved: the one a backend runs with from its deployment. */
+export function deploymentUrl(backends: BackendEntry[]): string {
+  return backends.map((b) => b.current?.api_url ?? '').find((url) => url) ?? '';
 }
 
 /** One line per backend: reachable (with MinerU's version) or why not. */
@@ -31,11 +49,13 @@ export function statusLine(entry: BackendEntry, status: Status | undefined): { o
   return { ok: false, text: status.message || '连不上' };
 }
 
-/** kb-gateway's mode check: one synthetic page parsed with the mode (supported null: it did not finish in time). */
-export type ModeCheck = { mode: MineruMode; supported: boolean | null; slow: boolean; seconds: number | null; message: string | null };
-export type ModeVerdict = { tone: 'ok' | 'warn' | 'bad' | 'pending'; badge: string; text: string };
-
-export const checkKey = (url: string, mode: MineruMode) => `${url.trim().replace(/\/+$/, '')}|${mode}`;
+/** "11-29 14:30" for a time kb-gateway recorded (seconds since the epoch). */
+export function when(seconds: number | undefined): string {
+  if (!seconds) return '';
+  const d = new Date(seconds * 1000);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
 
 /** What a mode card says about a check: running, usable, usable but slow, or not usable (and why). */
 export function modeVerdict(check: ModeCheck | 'running' | undefined): ModeVerdict | null {

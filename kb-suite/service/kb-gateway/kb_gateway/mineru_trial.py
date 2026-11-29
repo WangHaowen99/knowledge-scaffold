@@ -4,7 +4,7 @@ mineru-api 3.x reports no capabilities: its ``/health`` says nothing about model
 kb-gateway submits a one-page synthetic PDF with the mode's backend and reads the outcome. A task that
 fails names what is missing (the VLM weights for hybrid and vlm, typically); a page that takes long
 means the mode runs without GPU / NPU. mineru-api cannot cancel a task: one still running when the wait
-ends finishes on its own, which is why results are kept for a while per address and mode.
+ends finishes on its own. Results are kept per address and mode (``mineru.Checks``) until checked again.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ import time
 
 import httpx
 
+from .mineru import Checks
+
 BACKENDS = {"pipeline": "pipeline", "hybrid": "hybrid-auto-engine", "vlm": "vlm-auto-engine"}
 LABELS = {"pipeline": "Pipeline", "hybrid": "Hybrid", "vlm": "VLM"}
 # the whole trial, submit to result; a cold MinerU loads its models on the first task
@@ -23,10 +25,8 @@ WAIT_S = 90.0
 SLOW_S = 40.0
 POLL_S = 2.0
 REQUEST_TIMEOUT_S = 15.0
-KEEP_S = 600.0
 # Tests put an httpx.MockTransport here.
 _transport: httpx.AsyncBaseTransport | None = None
-_results: dict[tuple[str, str], tuple[float, dict]] = {}
 _MISSING_MODEL = re.compile(
     r"repo id must be in the form|no such file or directory|does not appear to have a file|not a local folder"
     r"|can't load the configuration|models?-dir|model path|safetensors", re.IGNORECASE)
@@ -77,21 +77,17 @@ def _result(mode: str, supported: bool | None, *, seconds: float | None = None, 
             "message": message, "checked_at": int(time.time())}
 
 
-def kept(url: str, mode: str) -> dict | None:
-    """A result for this address and mode from the last ``KEEP_S`` seconds."""
+async def trial(url: str, mode: str, checks: Checks, *, fresh: bool = False) -> dict:
+    """``{mode, supported, slow, seconds, message, checked_at}``: supported is None when the page did not finish in time.
 
-    found = _results.get((url, mode))
-    return found[1] if found and time.monotonic() - found[0] < KEEP_S else None
+    The kept result for this address and mode, unless ``fresh`` asks MinerU again.
+    """
 
-
-async def trial(url: str, mode: str, *, fresh: bool = False) -> dict:
-    """``{mode, supported, slow, seconds, message, checked_at}``: supported is None when the page did not finish in time."""
-
-    found = None if fresh else kept(url, mode)
+    found = None if fresh else checks.mode(url, mode)
     if found is not None:
         return found
     result = await _run(url, mode)
-    _results[(url, mode)] = (time.monotonic(), result)
+    checks.put_mode(url, result)
     return result
 
 

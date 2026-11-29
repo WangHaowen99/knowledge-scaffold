@@ -16,7 +16,6 @@ import asyncio
 import json
 import logging
 import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -69,15 +68,12 @@ class Store:
             return None
 
     def save(self, setting: dict) -> None:
+        """Replace the file whole (a reader never sees half of it): written beside it, then moved over it."""
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".mineru-", suffix=".json")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(setting, fh, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        partial = self.path.with_name(self.path.name + ".partial")
+        partial.write_text(json.dumps(setting, ensure_ascii=False), encoding="utf-8")
+        os.replace(partial, self.path)
 
 
 class Mineru:

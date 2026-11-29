@@ -45,7 +45,7 @@ METHODS = (
     "wiki.status", "wiki.pages", "wiki.page", "wiki.edit", "wiki.delete", "wiki.graph", "wiki.rebuild",
     "wiki.finalize",
     # the deployment's MinerU setting, kept by kb-gateway for every knowledge backend
-    "mineru.get", "mineru.put", "mineru.test", "mineru.check",
+    "mineru.get", "mineru.status", "mineru.put", "mineru.test", "mineru.check",
     # contract section 9: declared actions, jobs, views, backend settings, evidence, ranges, export, folders
     "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put",
     "evidence.get", "docs.file_range", "docs.export", "folders.list", "folders.delete",
@@ -299,6 +299,8 @@ class KbManagerPlugin(ApplicationPluginExtension):
             return await self._call("POST", f"/v1/kbs/{kb()}/profile/apply")
         if method == "mineru.get":
             return await self._call("GET", "/v1/mineru")
+        if method == "mineru.status":
+            return await self._call("GET", "/v1/mineru/status")
         if method == "mineru.put":
             body = {"enabled": params.get("enabled"), "api_url": str(params.get("api_url") or ""),
                     "mode": str(params.get("mode") or "pipeline")}

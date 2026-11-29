@@ -20,9 +20,14 @@ def _mineru_backend(providers):
 def test_before_anything_is_saved_each_backend_shows_its_own_configuration(env, providers, tmp_path, monkeypatch):
     _mineru_backend(providers)
     with make_client(env, providers, tmp_path, monkeypatch) as c:
+        before = len(providers["kbs"].calls)
         body = c.get("/v1/mineru", headers=auth()).json()
-    assert body["saved"] is None and body["modes"] == ["pipeline", "hybrid", "vlm"]
-    by_id = {b["id"]: b for b in body["backends"]}
+        # the page opens without asking any backend
+        assert len(providers["kbs"].calls) == before
+        status = c.get("/v1/mineru/status", headers=auth()).json()
+    assert body["saved"] is None and body["modes"] == ["pipeline", "hybrid", "vlm"] and body["checks"] == {}
+    assert {b["id"]: b["supported"] for b in body["backends"]} == {"kbs": True, "wk": False}
+    by_id = {b["id"]: b for b in status["backends"]}
     assert by_id["kbs"]["supported"] and by_id["kbs"]["current"]["source"] == "deployment"
     assert not by_id["wk"]["supported"] and "不使用" in by_id["wk"]["error"]
     # nothing saved: nothing handed over at start
@@ -49,7 +54,7 @@ def test_a_setting_that_cannot_work_is_refused_and_not_saved(env, providers, tmp
     _mineru_backend(providers)
     with make_client(env, providers, tmp_path, monkeypatch) as c:
         for bad in ({"enabled": True, "api_url": "", "mode": "pipeline"},
-                    {"enabled": True, "api_url": "ftp://mineru.example.com", "mode": "pipeline"},
+                    {"enabled": True, "api_url": "sftp://mineru.example.com", "mode": "pipeline"},
                     {"enabled": True, "api_url": "https://user@mineru.example.com", "mode": "pipeline"},
                     {"enabled": True, "api_url": "https://mineru.example.com", "mode": "fast"},
                     {"enabled": True, "api_url": "https://127.0.0.1:18732", "mode": "pipeline"},
@@ -78,6 +83,9 @@ def test_the_connection_test_asks_each_backend_from_its_own_network(env, provide
         assert by_id["kbs"]["status"] == {"available": True, "version": "3.4.5", "message": None,
                                           "asked": "https://mineru.example.com:8000"}
         assert "status" not in by_id["wk"]
+        # kept: the page shows the last test of this address when it opens again
+        kept = c.get("/v1/mineru", headers=auth()).json()["checks"]["https://mineru.example.com:8000"]["connectivity"]
+        assert kept["tested_at"] == r.json()["tested_at"] and kept["backends"] == r.json()["backends"]
         assert c.post("/v1/mineru/test", json={"api_url": ""}, headers=auth()).status_code == 400
 
 

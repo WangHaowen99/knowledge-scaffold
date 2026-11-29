@@ -348,6 +348,13 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 
 每个后端按自己的处理流程用 MinerU：kb-service 交给 MinerU 的是图片和扫描版 PDF；WeKnora 和 DA 知识管线（平台）交给 MinerU 的是 PDF、Office 文件和图片。
 
-gateway 给知识库页的接口（`manage` 权限）：`GET /v1/mineru` → `{"saved", "modes", "backends": [{"id", "label", "healthy", "supported", "current" | "error"}]}`；`PUT /v1/mineru` 保存并交给各后端，`backends` 里是各后端采用后的结果；`POST /v1/mineru/test` → `{"api_url", "backends": [{…, "status" | "error"}]}`。
+gateway 给知识库页的接口（`manage` 权限）：
 
-`POST /v1/mineru/check`，请求体 `{"api_url", "mode", "fresh"?}`：校验这台 MinerU 能不能按这个模式解析。mineru-api 3.x 的 `/health` 不报告模型和加速卡，gateway 就用这个模式实际解析一页合成 PDF，最多等 90 秒，结果按地址和模式保留 10 分钟（`fresh: true` 重新校验）。返回 `{"api_url", "mode", "supported", "slow", "seconds", "message", "checked_at"}`：`supported` 为 false 时 `message` 说明缺什么（例如 hybrid、vlm 需要的视觉大模型权重）；为 null 表示 90 秒内没解析完，这个模式在这台 MinerU 上很慢；`slow` 为 true 表示能用但一页就很久（多半没有 GPU / NPU）。`PUT /v1/mineru` 拒绝保存刚校验过、`supported` 为 false 的模式（400，`mode_unsupported`）。mineru-api 不能取消任务，没等完的试解析会在 MinerU 上自己跑完。
+- `GET /v1/mineru` → `{"saved", "modes", "checks", "backends": [{"id", "label", "healthy", "supported"}]}`：不访问后端和 MinerU，页面打开时用。`checks` 是保存下来的测试结果，按 MinerU 地址：`{地址: {"connectivity": {"tested_at", "backends"}, "modes": {模式: 校验结果}, "updated_at"}}`，最多保留最近 20 个地址。
+- `GET /v1/mineru/status` → `{"backends": [{"id", "label", "healthy", "supported", "current" | "error"}]}`：逐个问后端现在生效的设置和能否连上 MinerU。
+- `PUT /v1/mineru`：保存并交给各后端，`backends` 里是各后端采用后的结果。
+- `POST /v1/mineru/test` → `{"api_url", "tested_at", "backends": [{…, "status" | "error"}]}`，结果存进 `checks`。
+
+测试结果一直保存，直到对同一个地址再测一次：MinerU 的部署后来变了，由用户自己重新测试，gateway 不会自己重测。
+
+`POST /v1/mineru/check`，请求体 `{"api_url", "mode", "fresh"?}`：校验这台 MinerU 能不能按这个模式解析。mineru-api 3.x 的 `/health` 不报告模型和加速卡，gateway 就用这个模式实际解析一页合成 PDF，最多等 90 秒，结果按地址和模式存进 `checks`，之后直接返回保存的结果（`fresh: true` 重新校验）。返回 `{"api_url", "mode", "supported", "slow", "seconds", "message", "checked_at"}`：`supported` 为 false 时 `message` 说明缺什么（例如 hybrid、vlm 需要的视觉大模型权重）；为 null 表示 90 秒内没解析完，这个模式在这台 MinerU 上很慢；`slow` 为 true 表示能用但一页就很久（多半没有 GPU / NPU）。`PUT /v1/mineru` 拒绝保存校验结果为 `supported: false` 的模式（400，`mode_unsupported`），重新校验通过后才能保存。mineru-api 不能取消任务，没等完的试解析会在 MinerU 上自己跑完。

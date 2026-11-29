@@ -119,7 +119,7 @@ def test_an_allowed_internal_address_tests_fine(client, fake, monkeypatch):
 
 
 def test_bad_settings_are_refused(client):
-    for bad in ({"enabled": True, "api_url": ""}, {"enabled": True, "api_url": "ftp://x.example.com"},
+    for bad in ({"enabled": True, "api_url": ""}, {"enabled": True, "api_url": "sftp://x.example.com"},
                 {"enabled": True, "api_url": "https://mineru.example.com", "mode": "fast"}):
         assert client.put("/v1/mineru", json=bad).status_code == 400, bad
     assert client.post("/v1/mineru/test", json={"api_url": ""}).status_code == 400
