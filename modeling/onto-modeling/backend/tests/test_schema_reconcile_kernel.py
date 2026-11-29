@@ -251,6 +251,27 @@ def test_post_without_engine_is_503(env, monkeypatch):  # noqa: F811
     assert response.status_code == 503 and response.json()["details"] == {"dependency": "schema_reconcile"}
 
 
+def test_condition_schema_reconciled_means_a_current_result(env, engine):  # noqa: F811
+    """「对照数据表」的完成判定：有结果、指纹等于现在的；按给的目录算（助手副本里算副本）。"""
+    from app.kernel.changesets import worktree
+    from app.services.flow import conditions
+
+    _client, _workspaces, _manager, _project_id, root = env
+    assert "schema_reconciled" in conditions.CONDITIONS
+    assert not conditions.holds("schema_reconciled", root)  # 没有结果
+    _items_file(root)
+    engine.write_report(root, engine.scan(root))
+    assert conditions.holds("schema_reconciled", root)
+    _items_file(root, ITEMS[:1])  # 表或对象变了：结果过时
+    assert not conditions.holds("schema_reconciled", root)
+    copy_root = worktree.copy_path(root)
+    copy_root.mkdir(parents=True)
+    assert not conditions.holds("schema_reconciled", copy_root)  # 副本里还没有结果
+    _items_file(copy_root)
+    engine.write_report(copy_root, engine.scan(copy_root))
+    assert conditions.holds("schema_reconciled", copy_root)
+
+
 # ---- 提示 ----
 
 

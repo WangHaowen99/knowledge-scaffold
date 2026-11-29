@@ -10,6 +10,10 @@
 - `set_decisions(root, items, by)`：写 `reports/schema-decisions.json`，不合法时抛 ValueError。
 
 内核只读结果文件（FL-01 notices、P-18），用户决定经 P-19 写进主线；发布检查（PB-01）的缺数据清单现算，不看结果文件。
+内核条件 `schema_reconciled`（「对照数据表」的完成判定）：有结果，且结果的指纹等于现在的（`is_current`）。
+
+脚本按工作区里的 `.onto/run/flow-state.json` 认对象来源，主线目录里不一定有（写在助手副本里）：脚本的函数收 `mode` 时，
+内核把主线元数据里的 {mode, explicit} 带过去（`_call`）。
 """
 
 from __future__ import annotations
@@ -61,29 +65,45 @@ def _main(root: Path) -> Path:
     return Path(worktree.main_root(Path(root)) or root)
 
 
-def scan(root: Path) -> dict:
-    """现算对照结果。脚本的 scan 收 `mode` 时把主线元数据里的对象来源带过去：后端在主线目录里跑，那里不一定有
-    `.onto/run/flow-state.json`（写在助手副本里）。"""
+def _call(engine: ModuleType, name: str, root: Path):
+    """调脚本的 scan、fingerprint：收 `mode` 时带上主线元数据里的对象来源。"""
     from . import schema_mode
 
-    root = _main(root)
-    engine = module(root)
+    func = getattr(engine, name)
     try:
-        takes_mode = "mode" in inspect.signature(engine.scan).parameters
+        takes_mode = "mode" in inspect.signature(func).parameters
     except (TypeError, ValueError):
         takes_mode = False
-    return engine.scan(root, mode=schema_mode.read(root)) if takes_mode else engine.scan(root)
+    return func(root, mode=schema_mode.read(root)) if takes_mode else func(root)
 
 
-def read_result(root: Path) -> dict | None:
-    """主线上的对照结果；没有、读不出、格式不对时 None。"""
+def scan(root: Path) -> dict:
+    """按主线现算对照结果。"""
+    root = _main(root)
+    return _call(module(root), "scan", root)
+
+
+def _read_at(root: Path) -> dict | None:
     try:
-        data = json.loads((_main(root) / RESULT_REL).read_text(encoding="utf-8"))
+        data = json.loads((Path(root) / RESULT_REL).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         return None
     return data
+
+
+def read_result(root: Path) -> dict | None:
+    """主线上的对照结果；没有、读不出、格式不对时 None。"""
+    return _read_at(_main(root))
+
+
+def is_current(root: Path) -> bool:
+    """root 里（主线或助手副本）有对照结果，且指纹等于现在的。算不出来按否。"""
+    result = _read_at(Path(root))
+    if result is None or not result.get("fingerprint"):
+        return False
+    return str(result["fingerprint"]) == _call(module(Path(root)), "fingerprint", Path(root))
 
 
 def _count(result: dict, reason: str) -> int:
@@ -100,7 +120,8 @@ def view(root: Path) -> dict:
     if result is None:
         return {"available": False, "stale": False, "result": None}
     try:
-        stale = str(result.get("fingerprint") or "") != module(_main(root)).fingerprint(_main(root))
+        main = _main(root)
+        stale = str(result.get("fingerprint") or "") != _call(module(main), "fingerprint", main)
     except Exception:  # noqa: BLE001 - 指纹算不出来不影响看结果
         _log.warning("对照结果的指纹算不出来", exc_info=True)
         stale = False

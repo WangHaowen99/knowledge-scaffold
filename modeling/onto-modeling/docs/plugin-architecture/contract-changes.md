@@ -2677,4 +2677,4 @@ develop 的数据飞轮后端移植到插件化结构。新增 API 契约 3.21b 
 6. **PL-15 上传检查**：节点 `need` 可以写 `{required_when: <条件>, optional_when?: <条件>}`；`stale_on` 可以写新类别 `schema`
    （数据表：用途为 schema 的资料及 Sheet 范围、它们的文本版、数据源资料及文本版），过期原因说「数据表有变化」。
 7. **助手副本 `.onto/run/flow-state.json`**：`context` 加 `needs`（按项目折算的节点 → required|optional）。
-8. **内核条件**：加 `schema_reconcile`（显式选了业务资料并且有表）、`tables_present`（不是 schema 模式并且有表）。
+8. **内核条件**：加 `schema_reconcile`（显式选了业务资料并且有表）、`tables_present`（不是 schema 模式并且有表）、`schema_reconciled`（有对照结果且指纹等于现在的，「对照数据表」的完成判定 `{kernel: schema_reconciled}` 用；按给的目录算，助手副本里算副本）。

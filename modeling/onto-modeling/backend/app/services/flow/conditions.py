@@ -7,6 +7,7 @@
 - `schema_mode`：项目的对象来源是数据表（主线元数据 `schema_mode == "schema"`）；
 - `schema_reconcile`：显式选了 schema free 模式（业务资料），并且项目里有表（「对照数据表」按必需出现）；
 - `tables_present`：不是 schema 模式，并且项目里有表（没选过对象来源的旧项目，「对照数据表」按可选出现）；
+- `schema_reconciled`：有对照结果，且结果的指纹等于现在的（「对照数据表」的完成判定，按给的目录算：助手副本里算副本）；
 - `deterministic_contract_verified`：至少一个启用的确定性契约通过当前修订验证，且静态检查无问题。
 
 三处用法：
@@ -77,6 +78,12 @@ def _tables_present(root: Path) -> bool:
     return not schema_mode.is_schema(main) and schema_mode.has_tables(main)
 
 
+def _schema_reconciled(root: Path) -> bool:
+    from .. import schema_reconcile
+
+    return schema_reconcile.is_current(root)
+
+
 def _deterministic_contract_verified(root: Path) -> bool:
     # 延迟导入，避免流程内核加载时反向初始化发布/Contract 服务。
     from .. import deterministic_contract
@@ -90,6 +97,7 @@ CONDITIONS = {
     "schema_mode": _schema_mode,
     "schema_reconcile": _schema_reconcile,
     "tables_present": _tables_present,
+    "schema_reconciled": _schema_reconciled,
     "deterministic_contract_verified": _deterministic_contract_verified,
 }
 # 条件名 → 结束这一轮（「这一轮不处理」），结束了返回 True、这一轮已经结束返回 False
