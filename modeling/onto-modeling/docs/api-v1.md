@@ -5427,8 +5427,15 @@ type Blueprint = {
   questions: { id: string; title: string; background: string;
                kind?: "goal";             // 资料和建模目标对不上时的目标问题，最多一个
                suggested_goal?: string | null;   // 目标问题的建议改写；选项为「改成：…」「保持原目标」
-               options: { id: string; label: string }[];
-               answer: { option_id?: string; custom_text?: string } | null }[];
+               options: { id: string; label: string; effect?: string }[];   // effect：选它会怎么改知识包（登记来的问题）
+               answer: { option_id?: string; custom_text?: string; by?: "user" | "auto"; at?: time } | null;
+               // 以下只有各步登记来的问题（决定清单，ADR-0113）才有
+               target?: { kind: "object" | "attribute" | "operation" | "rule" | "metric" | "item" | "scope";
+                          name: string; attribute?: string };    // 落点
+               category?: "含义" | "范围" | "冲突" | "取舍";
+               recommended?: string; conservative?: string;  // 选项 id
+               confidence?: number; sources?: string[]; origin?: string;   // origin：登记它的步骤名
+               applied?: boolean; assumption?: boolean }[];
   research: { verified: boolean; report_id: string | null };
   evidence_hint: null;            // 恒为 null（证据采集已删除，ADR-0101）
   revision: string; updated_at: time;
