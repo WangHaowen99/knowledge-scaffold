@@ -290,7 +290,13 @@ git commit -m "fix: address rule check issues"
    python3 .claude/scripts/semantic_issues.py init --mode {MODE}
    ```
 
-   输出的路径记为 `ISSUES_DIR`。
+   输出的路径记为 `ISSUES_DIR`。接着跑脚本检查：语义检查里按写法就能判定的部分（同名属性口径、对象生命周期、写作风格四条等，见 `.claude/VALIDATION_BOUNDARIES.md`「语义检查里由脚本查的部分」）由它查，问题记进同一个目录；它还给四个检查项筛出候选，子任务只判候选。
+
+   ```bash
+   python3 .claude/scripts/semantic_rules.py scan --dir {ISSUES_DIR}
+   ```
+
+   增量模式加 `--files {TARGET_FILES 的名称，空格分隔}`；只查改动模式再加 `--base {CHANGE_BASE}`（改动前就有的问题不记）。退出码不是 0 也不停下，照常派子任务（子任务拿不到候选会自己全量判断）。
 
 2. 定要派的部分 `PARTS`：
    - 全量模式：`operation`、`object`、`cross` 三个；
@@ -315,9 +321,10 @@ git commit -m "fix: address rule check issues"
 4. 子任务都回来后（出错、超时的也算回来）查进度：
 
    ```bash
-   python3 .claude/scripts/semantic_issues.py status --dir {ISSUES_DIR} --parts {PARTS，逗号分隔}
+   python3 .claude/scripts/semantic_issues.py status --dir {ISSUES_DIR} --parts {PARTS，逗号分隔},script
    ```
 
+   - `script`（脚本检查）未标完成：把第 1 步的脚本检查命令原样再跑一次，不派子任务；还没标完成就把「脚本检查」记进 `UNFINISHED_CHECKS`。
    - 有缺项的部分（子任务出错、超时或漏标）**补派一次**：派发提示同第 3 步，另在 `ISSUES_DIR` 那行后加一行 `ONLY_CHECKS: {status 列出的缺项，顿号分隔}`；`all` 没标完成的原样补派一次。已记的问题保留，不要清空目录；几个部分都要补派时同样在同一条消息里一起派。
    - 补派的都回来后再 `status` 一次；还缺的检查项记为 `UNFINISHED_CHECKS`（按部分列，如「对象类：关联合理性、业务合理性」），不再补派。
 

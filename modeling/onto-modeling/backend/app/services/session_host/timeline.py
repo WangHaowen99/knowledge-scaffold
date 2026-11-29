@@ -156,7 +156,7 @@ _SCRIPT_LABELS = {
     "research_review": "复核资料分析", "ontology_checker": "检查知识包", "impact_analysis": "分析影响范围",
     "script_verify": "验证脚本", "script_descriptor": "生成脚本说明", "script_contract": "检查脚本契约",
     "script_argument_shape": "检查脚本入参", "candidate_revision": "整理修订", "report_reconcile": "核对检查报告",
-    "table_profile": "分析数据表", "excel_context": "读取表格",
+    "table_profile": "分析数据表", "excel_context": "读取表格", "semantic_rules": "按规则查语义问题",
     "blueprint": "整理建模蓝图", "verify_artifacts": "核验产物", "query": "查询知识包", "field_semantics": "核对字段口径",
     "operation_relations": "整理操作关系", "industry_rules": "检查行业规则", "check_diagrams": "检查流程图",
     "check_diagram_excel_alignment": "核对流程图与表格", "summarize_diagram": "读取流程图", "batch_summarize": "汇总资料",

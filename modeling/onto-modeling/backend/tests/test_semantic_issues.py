@@ -182,7 +182,7 @@ def test_done_and_status_list_missing_checks(cli, project, issues):
     assert out.splitlines() == [
         f"操作类（operation）：做完 0/{len(issues.CHECKS['operation'])}，缺 {'、'.join(issues.CHECKS['operation'])}；记 0 条",
         "对象类（object）：做完 2/4，缺 业务合理性、关联对象数据支撑；记 1 条",
-        f"跨文档（cross）：做完 0/5，缺 {'、'.join(issues.CHECKS['cross'])}；记 0 条",
+        f"跨文档（cross）：做完 0/3，缺 {'、'.join(issues.CHECKS['cross'])}；记 0 条",
         "有缺项：operation、object、cross",
     ]
 
@@ -257,13 +257,15 @@ def test_manifest_and_validate_command_use_the_script():
     assert "semantic_issues.py" in manifest["contributes"]["scripts"]
     validate = VALIDATE.read_text(encoding="utf-8")
     dispatch = validate.split("### B1:", 1)[1].split("### B2:", 1)[0]
-    for phrase in ("semantic_issues.py init --mode {MODE}", "semantic_issues.py status --dir {ISSUES_DIR}",
+    for phrase in ("semantic_issues.py init --mode {MODE}", "semantic_rules.py scan --dir {ISSUES_DIR}",
+                   "--base {CHANGE_BASE}", "semantic_issues.py status --dir {ISSUES_DIR}", ",script",
                    "semantic_issues.py merge --dir {ISSUES_DIR}", "同一条消息", "PART: {部分}", "ONLY_CHECKS:",
                    "UNFINISHED_CHECKS", "`cross` 总是派"):
         assert phrase in dispatch, phrase
     assert "return a JSON array" not in dispatch
     regression = validate.split("### B5:", 1)[1]
     assert "semantic_issues.py init --mode regression" in regression and "PART: all" in regression
+    assert "semantic_rules.py" not in regression
     assert "未完成的检查项" in validate.split("### B2:", 1)[1].split("### B4", 1)[0]
 
 
