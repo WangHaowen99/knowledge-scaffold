@@ -402,7 +402,7 @@ function NoticeBar({ notices, onGo }) {
   return list.map((n) => (
     <div key={n.kind} className="wb-sug wb-ntc">
       <span className="t"><Icon name="alert" size={13} />{n.text}</span>
-      {n.buttons.map((b) => <span key={b.label} className="s" onClick={() => onGo(b)}>{b.icon ? <Icon name={b.icon} size={12} /> : null}{b.label}</span>)}
+      {n.buttons.map((b) => <span key={b.label} className={cx('s', b.primary && 'p')} onClick={() => onGo(b)}>{b.icon ? <Icon name={b.icon} size={12} /> : null}{b.label}</span>)}
     </div>
   ));
 }
@@ -939,7 +939,6 @@ export default function WorkbenchPage({ route }) {
                 onRerun={() => { setRDialog(null); startNodeAndTell('core.reconcile', { page: 'wb-l2', label: '数据表对照' }); }}
                 onSupply={() => navigate(pagePath('resources', pid), { open: 'upload', purpose: 'schema' })}
                 onPublish={() => navigate(pagePath('publish', pid))}
-                onChanged={() => project.reloadFlow?.()}
               />
             </Suspense>
           ) : null}

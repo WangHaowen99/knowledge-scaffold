@@ -46,11 +46,18 @@ export function defaultTab(result) {
 
 export const tabItems = (result, tab) => itemsOf(result).filter((x) => x.category === tab);
 
-// 一行的两边：表或列 → 对象或属性；只有一边就只显示一边；两边都没有（资料里提到的）用 label
+// 一行的两边：表或列 → 对象或属性；只有一边就只显示一边；两边都没有用 label。
+// label 是人读的名字（属性的中文名称、对象名、列或表的注释），object_label 是属性所属对象名：
+// 本体一侧优先用它们，没有再退回英文名；表一侧照旧显示表名、列名
 const tableSide = (x) => (x.table ? (x.column ? `${x.table}.${x.column}` : x.table) : null);
-// 资料里提到的属性（mention:）可能只有 label
-const attrOf = (x) => x.attribute || (x.kind === 'attribute' ? x.label : null);
-const ontologySide = (x) => (x.object ? (attrOf(x) ? `${x.object}.${attrOf(x)}` : x.object) : null);
+const objName = (x) => (x.kind === 'object' ? x.label || x.object : x.object_label || x.object) || '';
+const attrName = (x) => (x.kind === 'attribute' ? x.label || x.attribute : x.attribute) || '';
+const ontologySide = (x) => {
+  const o = objName(x);
+  const a = attrName(x);
+  if (a) return o ? `${o}.${a}` : a;
+  return o || null;
+};
 export function itemSides(item) {
   const left = tableSide(item);
   const right = ontologySide(item);
@@ -61,25 +68,32 @@ export function itemSides(item) {
 // 一行的按钮：
 // - 已有决定（不需要、确认的技术字段）只给「撤销」；
 // - 待判断、建议补进本体、可能在别处、对不上：「交给助手」；
-// - 表或列的技术字段、待判断：「不需要」（技术字段这一下是确认技术字段，值为 technical）；
-// - 缺数据：「补数据」（跳资料页上传数据表）
+// - 表或列的技术字段、待判断、建议补进本体：「不需要」（技术字段这一下是确认技术字段，值为 technical）；
+// - 缺数据：「补数据」（跳资料页上传数据表）。
+// 结果过期（stale）时按钮都置灰，只留弹窗顶部的「重新对照」
 const ASK = new Set(['pending', 'suggest_add', 'elsewhere']);
-export function itemActions(item) {
-  if (item.decision?.value || item.reason === 'ignored') return [{ key: 'undo', label: '撤销', value: null }];
+const DECIDE = new Set(['technical', 'pending', 'suggest_add']);
+export function itemActions(item, { stale = false } = {}) {
   const out = [];
-  if (ASK.has(item.reason) || item.category === 'mismatch') out.push({ key: 'ask', label: '交给助手' });
-  if (item.reason === 'missing_data') out.push({ key: 'supply', label: '补数据' });
-  const tableItem = item.kind === 'table' || item.kind === 'column';
-  if (tableItem && (item.reason === 'technical' || item.reason === 'pending')) {
-    out.push({ key: 'decide', label: '不需要', value: item.reason === 'technical' ? 'technical' : 'ignored' });
+  if (item.decision?.value || item.reason === 'ignored') out.push({ key: 'undo', label: '撤销', value: null });
+  else {
+    if (ASK.has(item.reason) || item.category === 'mismatch') out.push({ key: 'ask', label: '交给助手' });
+    if (item.reason === 'missing_data') out.push({ key: 'supply', label: '补数据' });
+    const tableItem = item.kind === 'table' || item.kind === 'column';
+    if (tableItem && DECIDE.has(item.reason)) {
+      out.push({ key: 'decide', label: '不需要', value: item.reason === 'technical' ? 'technical' : 'ignored' });
+    }
   }
-  return out;
+  return out.map((a) => ({ ...a, disabled: !!stale }));
 }
 
-// 交给助手的消息：哪一项、什么原因、证据和候选、要它做什么
+// 交给助手的消息：哪一项、什么原因、证据和候选、要它做什么；中文名后面带上英文名称，助手好定位
+const withKey = (name, key) => (name && key && name !== key ? `${name}（${key}）` : name || key || '');
 const sideText = (x) => {
   const left = x.table ? (x.column ? `列 ${x.table}.${x.column}` : `表 ${x.table}`) : null;
-  const right = x.object ? (attrOf(x) ? `属性 ${x.object}.${attrOf(x)}` : `对象 ${x.object}`) : null;
+  const o = objName(x);
+  const a = x.kind === 'attribute' ? withKey(x.label, x.attribute) : x.attribute;
+  const right = a ? `属性 ${o ? `${o}.` : ''}${a}` : o ? `对象 ${o}` : null;
   return [left, right].filter(Boolean).join(' → ') || x.label || x.id;
 };
 const candidateText = (c) => (c.table ? tableSide(c) : ontologySide(c));
@@ -102,28 +116,28 @@ export function reconcileAsk(item) {
 // ---------- 缺数据 ----------
 export const missingItems = (result) => itemsOf(result).filter((x) => x.reason === 'missing_data');
 
-// 对象名、属性名：资料里提到的（mention:）可能只有 label
+// 对象名、属性名（人读的名字优先，没有退回英文名；资料里提到的 mention: 可能只有 label）
 export function missingName(item) {
-  if (item.kind === 'object') return { object: item.object || item.label || '', attribute: '' };
-  return { object: item.object || '', attribute: item.attribute || item.label || '' };
+  if (item.kind === 'object') return { object: objName(item), attribute: '' };
+  return { object: objName(item), attribute: attrName(item) };
 }
 
-// 按对象分组：缺的是整个对象时它记在组上（按钮放组标题那一行），缺的属性列在组里
+// 按对象分组（同一个对象按 object 归到一组，显示用人读的名字）：缺的是整个对象时它记在组上（按钮放组标题那一行），缺的属性列在组里
 export function missingGroups(items) {
   const groups = new Map();
   (items || []).forEach((it) => {
-    const { object } = missingName(it);
-    const g = groups.get(object) || { object, item: null, rows: [] };
-    if (it.kind === 'object') g.item = it;
-    else g.rows.push(it);
-    groups.set(object, g);
+    const key = it.object || missingName(it).object;
+    const g = groups.get(key) || { object: missingName(it).object, item: null, rows: [] };
+    if (it.kind === 'object') { g.item = it; g.object = missingName(it).object; } else g.rows.push(it);
+    groups.set(key, g);
   });
   return [...groups.values()];
 }
 
 // 缺数据三个去处里交给助手的两个：消息写清楚哪个对象的哪个属性要做什么
 export function missingAsk(item, op) {
-  const { object, attribute } = missingName(item);
+  const object = missingName(item).object;
+  const attribute = item.kind === 'object' ? '' : withKey(item.label, item.attribute);
   if (op === 'derive') {
     return attribute
       ? `把「${object}」的属性「${attribute}」改为派生：加「派生」标签，写明由哪个操作写入。`

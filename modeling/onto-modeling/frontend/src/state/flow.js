@@ -69,8 +69,10 @@ export function noticeView(notice) {
   return {
     kind: notice.kind,
     text: notice.text || '',
-    buttons: notice.actions.map((a) => ({
+    // 第一个按钮是下一步，用主色
+    buttons: notice.actions.map((a, i) => ({
       label: a.label,
+      primary: i === 0,
       icon: a.type === 'export' ? 'download' : NOTICE_ICON[a.open] || null,
       kind: noticeKind(a),
       target: a.type === 'dialog' ? a.dialog : a.type === 'export' ? a.export : null,
@@ -104,7 +106,9 @@ export function mergeFlow(flow, patch) {
     const p = (patch.slices || []).find((x) => x.id === s.id);
     return p ? { ...s, ...p, stages: { ...s.stages, ...(p.stages || {}) } } : s;
   });
-  return { ...flow, flow_hash: patch.flow_hash || flow.flow_hash, nodes, slices };
+  // notices_changed 为真时带整份提示，直接替换（对照待判断、缺数据随对照结果变）
+  const notices = patch.notices_changed && Array.isArray(patch.notices) ? patch.notices : flow.notices;
+  return { ...flow, flow_hash: patch.flow_hash || flow.flow_hash, nodes, slices, notices };
 }
 
 // 顶栏轨迹的样式：已完成的几种显示态（需复核、自主完成、通过）都打勾；可补做（导入后越过的资料分析等，ADR-0084）不算待办，淡显；

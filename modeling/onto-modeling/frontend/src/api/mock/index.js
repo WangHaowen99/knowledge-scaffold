@@ -491,6 +491,8 @@ export function createMockServer() {
     const n = rec.result.counts.pending;
     const rest = flow.notices.filter((x) => x.kind !== 'reconcile_pending');
     flow.notices = sc.reconcile && n ? [R.reconcilePendingNotice(n), ...rest] : rest;
+    // 内核在主线提交一次，项目流 flow.updated 带整份提示
+    emitProj(m[1], 'flow.updated', { flow_hash: flow.flow_hash, nodes: [], notices_changed: true, notices: flow.notices });
     return json(200, reconcileView(m[1]));
   });
   on('PUT', '/projects/([^/]+)/build-mode', ({ m, body }) => { const c = cardOf(m[1]); if (c) c.build_mode = body.build_mode; return json(200, { build_mode: body.build_mode, autobuild_running: false, run_id: null }); });

@@ -4,24 +4,24 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as R from '../src/api/mock/reconcile-data.js';
 import {
-  defaultTab, itemActions, itemSides, missingAsk, missingCsv, missingGroups, missingItems, publishMissing, reasonTag,
+  defaultTab, itemActions, itemSides, missingAsk, missingCsv, missingGroups, missingItems, missingName, publishMissing, reasonTag,
   reconcileAsk, reconcileTabs, tabItems,
 } from '../src/pages/workbench/reconcile/reconcileModel.js';
-import { noticeView } from '../src/state/flow.js';
+import { mergeFlow, noticeView } from '../src/state/flow.js';
 
 const item = (o) => ({
   id: 'x', kind: 'column', category: 'table_extra', reason: 'pending', table: null, column: null, object: null, attribute: null,
   label: '', evidence: '', candidates: [], decision: null, ...o,
 });
-const acts = (o) => itemActions(item(o)).map((a) => [a.key, a.label, a.value]);
+const acts = (o, opt) => itemActions(item(o), opt).map((a) => [a.key, a.label, a.value]);
 
 test('流程提示：缺数据三个按钮分别是弹窗、导出、跳页；待判断一个弹窗按钮；文字来自接口', () => {
   const md = noticeView(R.missingDataNotice(3));
   assert.equal(md.text, '缺 3 项数据');
-  assert.deepEqual(md.buttons.map((b) => [b.label, b.kind, b.target, b.icon, b.query]), [
-    ['查看', 'dialog', 'missing_data', null, null],
-    ['导出清单', 'export', 'missing_data', 'download', null],
-    ['去发布', 'navigate', null, null, {}],
+  assert.deepEqual(md.buttons.map((b) => [b.label, b.kind, b.target, b.icon, b.query, b.primary]), [
+    ['查看', 'dialog', 'missing_data', null, null, true],
+    ['导出清单', 'export', 'missing_data', 'download', null, false],
+    ['去发布', 'navigate', null, null, {}, false],
   ]);
   assert.equal(md.buttons[2].action.page, 'publish');
   const rp = noticeView(R.reconcilePendingNotice(2));
@@ -29,6 +29,15 @@ test('流程提示：缺数据三个按钮分别是弹窗、导出、跳页；�
   assert.deepEqual(rp.buttons.map((b) => [b.label, b.kind, b.target]), [['处理', 'dialog', 'schema_reconcile']]);
   // 不认识的动作类型交给建议条那一套
   assert.equal(noticeView({ kind: 'x', text: 't', actions: [{ label: '重试', type: 'retry' }] }).buttons[0].kind, 'action');
+});
+
+test('flow.updated：notices_changed 为真时用带来的整份提示替换，否则保留原来的', () => {
+  const flow = { flow_hash: 'h1', nodes: [{ id: 'a', state: 'ready' }], slices: [], notices: [R.reconcilePendingNotice(2)] };
+  const replaced = mergeFlow(flow, { flow_hash: 'h1', nodes: [], notices_changed: true, notices: [R.missingDataNotice(3)] });
+  assert.deepEqual(replaced.notices.map((n) => n.kind), ['missing_data']);
+  assert.deepEqual(mergeFlow(flow, { flow_hash: 'h1', nodes: [], notices_changed: true, notices: [] }).notices, []);
+  assert.equal(mergeFlow(flow, { flow_hash: 'h1', nodes: [], notices_changed: false }).notices, flow.notices);
+  assert.equal(mergeFlow(flow, { flow_hash: 'h1', nodes: [{ id: 'a', state: 'running' }] }).notices, flow.notices);
 });
 
 test('对照弹窗：四个标签页的数字按 counts，没有 counts 时按 items 数', () => {
@@ -57,7 +66,7 @@ test('对照弹窗：每行按钮按原因与决定给', () => {
   assert.deepEqual(acts({ reason: 'technical' }), [['decide', '不需要', 'technical']]);
   assert.deepEqual(acts({ reason: 'technical', decision: { value: 'technical', by: 'user' } }), [['undo', '撤销', null]]);
   assert.deepEqual(acts({ reason: 'ignored', decision: { value: 'ignored', by: 'user' } }), [['undo', '撤销', null]]);
-  assert.deepEqual(acts({ reason: 'suggest_add', kind: 'table' }), [['ask', '交给助手', undefined]]);
+  assert.deepEqual(acts({ reason: 'suggest_add', kind: 'table' }), [['ask', '交给助手', undefined], ['decide', '不需要', 'ignored']]);
   assert.deepEqual(acts({ category: 'ontology_extra', reason: 'elsewhere', kind: 'attribute' }), [['ask', '交给助手', undefined]]);
   assert.deepEqual(acts({ category: 'ontology_extra', reason: 'missing_data', kind: 'attribute' }), [['supply', '补数据', undefined]]);
   assert.deepEqual(acts({ category: 'ontology_extra', reason: 'extension', kind: 'attribute' }), []);
@@ -65,6 +74,10 @@ test('对照弹窗：每行按钮按原因与决定给', () => {
     assert.deepEqual(acts({ category: 'mismatch', reason }), [['ask', '交给助手', undefined]], reason);
   }
   assert.deepEqual(acts({ category: 'bound', reason: null }), []);
+  // 结果过期：按钮照列，全部置灰
+  assert.deepEqual(itemActions(item({ reason: 'pending' }), { stale: true }).map((a) => [a.label, a.disabled]), [['交给助手', true], ['不需要', true]]);
+  assert.deepEqual(itemActions(item({ reason: 'pending' })).map((a) => a.disabled), [false, false]);
+  assert.equal(itemActions(item({ reason: 'ignored', decision: { value: 'ignored' } }), { stale: true })[0].disabled, true);
   assert.equal(reasonTag(item({ reason: 'primary_key' })).text, '主键不一致');
   assert.equal(reasonTag(item({ reason: null })), null);
 });
@@ -74,6 +87,11 @@ test('对照弹窗：一行两边是表或列 → 对象或属性，只有一边
   assert.deepEqual(itemSides(item({ table: 'orders' })), { left: 'orders', right: null });
   assert.deepEqual(itemSides(item({ object: '订单', attribute: 'is_overdue' })), { left: null, right: '订单.is_overdue' });
   assert.deepEqual(itemSides(item({ id: 'mention:陈列上限', label: '陈列上限' })), { left: '陈列上限', right: null });
+  // 本体一侧优先用 label（属性中文名、对象名）和 object_label（所属对象名），没有退回英文名；表一侧照旧
+  assert.deepEqual(itemSides(item({ kind: 'attribute', category: 'ontology_extra', object: 'store', object_label: '门店', attribute: 'avg_daily_sales', label: '日均销量' })), { left: null, right: '门店.日均销量' });
+  assert.deepEqual(itemSides(item({ kind: 'object', category: 'ontology_extra', object: 'store_request', label: '门店特殊需求' })), { left: null, right: '门店特殊需求' });
+  assert.deepEqual(itemSides(item({ table: 'erp.store', column: 'region_manager', label: '区域经理' })), { left: 'erp.store.region_manager', right: null });
+  assert.deepEqual(itemSides(item({ table: 't', column: 'qty', object: 'order', object_label: '补货单', attribute: 'qty', label: '数量' })), { left: 't.qty', right: '补货单.qty' });
   // 资料里提到的属性只有 label：接在对象后面
   assert.deepEqual(itemSides(item({ id: 'mention:陈列上限', kind: 'attribute', object: '陈列量标准', label: '陈列上限' })), { left: null, right: '陈列量标准.陈列上限' });
 });
@@ -86,6 +104,9 @@ test('交给助手：消息写明哪一项、原因、证据、候选和要做�
   const mismatch = item({ category: 'mismatch', reason: 'type', table: 't', column: 'qty', object: '单', attribute: 'qty' });
   assert.equal(reconcileAsk(mismatch), '数据表对照 · 类型不符：列 t.qty → 属性 单.qty。请核对两边并修正。');
   assert.match(reconcileAsk(item({ kind: 'table', reason: 'suggest_add', table: 'erp.promo' })), /表 erp\.promo。请把它补进本体并绑定。$/);
+  // 有中文名时写中文名，后面带英文名称
+  const labeled = item({ kind: 'attribute', category: 'ontology_extra', reason: 'elsewhere', object: 'order', object_label: '补货单', attribute: 'approver', label: '审批人' });
+  assert.match(reconcileAsk(labeled), /：属性 补货单\.审批人（approver）。/);
 });
 
 test('缺数据弹窗：按对象分组，缺整个对象记在组上，资料里提到的属性用 label', () => {
@@ -98,6 +119,12 @@ test('缺数据弹窗：按对象分组，缺整个对象记在组上，资料�
     ['陈列量标准', null, ['mention:陈列上限']],
   ]);
   assert.deepEqual(missingGroups([]), []);
+  // 分组按 object 归并，显示人读的名字；属性行用中文名称
+  const named = missingGroups([
+    item({ id: 'attribute:sr.qty', kind: 'attribute', object: 'sr', object_label: '门店特殊需求', attribute: 'qty', label: '申请加量' }),
+    item({ id: 'object:sr', kind: 'object', object: 'sr', label: '门店特殊需求' }),
+  ]);
+  assert.deepEqual(named.map((g) => [g.object, g.item?.id, g.rows.map((x) => missingName(x).attribute)]), [['门店特殊需求', 'object:sr', ['申请加量']]]);
 });
 
 test('缺数据弹窗：改为派生、删掉交给助手，消息写清楚哪个对象的哪个属性', () => {
@@ -109,6 +136,8 @@ test('缺数据弹窗：改为派生、删掉交给助手，消息写清楚哪�
   assert.equal(missingAsk(attr, 'drop'), '删掉「门店」的属性「avg_daily_sales」。');
   assert.equal(missingAsk(obj, 'drop'), '删掉对象「门店特殊需求」。');
   assert.equal(missingAsk(mention, 'drop'), '删掉「陈列量标准」的属性「陈列上限」。');
+  const labeled = item({ kind: 'attribute', object: 'store', object_label: '门店', attribute: 'avg_daily_sales', label: '日均销量' });
+  assert.equal(missingAsk(labeled, 'derive'), '把「门店」的属性「日均销量（avg_daily_sales）」改为派生：加「派生」标签，写明由哪个操作写入。');
 });
 
 test('导出清单：UTF-8 BOM、四列、按分组顺序；逗号引号要转义，公式开头加单引号', () => {
@@ -116,7 +145,8 @@ test('导出清单：UTF-8 BOM、四列、按分组顺序；逗号引号要转�
   assert.ok(csv.startsWith('﻿对象,属性,类型,证据\r\n'));
   const lines = csv.slice(1).trimEnd().split('\r\n');
   assert.equal(lines.length, 5);
-  assert.equal(lines[1], '门店,avg_daily_sales,属性,02-门店补货规则：日均销量 ≥80 箱时配额上限 150 箱');
+  assert.equal(lines[1], '门店,日均销量,属性,02-门店补货规则：日均销量 ≥80 箱时配额上限 150 箱');
+  assert.equal(lines[3], '门店特殊需求,申请加量,属性,07-门店C特殊需求.pdf：临时加量 30 箱');
   assert.equal(lines[2], '门店特殊需求,,对象,07-门店C特殊需求.pdf');
   assert.equal(lines[4], '陈列量标准,陈列上限,属性,04-商品陈列说明：每类陈列上限');
   const tricky = missingCsv([item({ kind: 'attribute', object: '甲,乙', attribute: 'a"b', evidence: '=1+1' })]);

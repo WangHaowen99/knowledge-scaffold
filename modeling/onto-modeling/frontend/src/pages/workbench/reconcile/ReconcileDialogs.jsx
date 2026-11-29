@@ -56,7 +56,7 @@ function Status({ data, error }) {
 }
 
 export function ReconcileDialog({
-  onClose, onAssistant, onRerun, onSupply, onChanged,
+  onClose, onAssistant, onRerun, onSupply,
 }) {
   const { api } = useApp();
   const { pid } = useProject();
@@ -70,8 +70,8 @@ export function ReconcileDialog({
   const decide = async (item, value) => {
     setBusy(item.id);
     try {
+      // 提示（待判断数）由项目流 flow.updated 带整份 notices 换掉
       setData(await api.decideSchemaReconcile(pid, [{ id: item.id, value }]));
-      onChanged?.();
     } catch (e) {
       toast(errorText(e), 'alert');
     } finally {
@@ -105,8 +105,8 @@ export function ReconcileDialog({
                   <Sides item={item} />
                   <span className="rc-tag">{tag ? <Chip sm tone={tag.tone}>{tag.text}</Chip> : null}</span>
                   <span className="rc-acts">
-                    {sent.has(item.id) ? <span className="rc-sent">已交给助手</span> : itemActions(item).map((a, i) => (
-                      <Button key={a.key} size="xs" kind={i === 0 ? 'soft' : 'ghost'} disabled={busy === item.id} onClick={() => run(item, a)}>{a.label}</Button>
+                    {sent.has(item.id) ? <span className="rc-sent">已交给助手</span> : itemActions(item, { stale: data.stale }).map((a, i) => (
+                      <Button key={a.key} size="xs" kind={i === 0 ? 'soft' : 'ghost'} disabled={a.disabled || busy === item.id} onClick={() => run(item, a)}>{a.label}</Button>
                     ))}
                   </span>
                 </div>

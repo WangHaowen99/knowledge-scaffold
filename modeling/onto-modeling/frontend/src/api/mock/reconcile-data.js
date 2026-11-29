@@ -10,6 +10,16 @@ const it = (category, reason, kind, o) => {
   };
 };
 const bound = (kind, o) => it('bound', null, kind, o);
+// label：人读的名字（属性的中文名称、对象名、列或表的注释）；属性另带 object_label（所属对象名）
+const LABELS = {
+  'table:erp.replenish_order': '补货单表', 'column:erp.replenish_order.order_no': '补货单号', 'column:erp.replenish_order.store_code': '门店编码',
+  'table:erp.store': '门店表', 'column:erp.store.store_code': '门店编码', 'table:erp.goods_category': '商品品类表',
+  'column:erp.store.region_manager': '区域经理', 'column:erp.replenish_order.urgent_flag': '加急标记', 'table:erp.promo_plan': '促销计划表',
+  'column:erp.replenish_order.created_at': '创建时间', 'column:erp.replenish_order.updated_by': '修改人', 'column:erp.store.legacy_code': '旧编码',
+  'attribute:补货单.is_overdue': '是否逾期', 'attribute:门店.avg_daily_sales': '日均销量', 'object:门店特殊需求': '门店特殊需求',
+  'attribute:门店特殊需求.request_qty': '申请加量', 'attribute:补货单.approver': '审批人',
+  'column:erp.replenish_order.qty': '数量', 'table:erp.replenish_std': '补货标准表',
+};
 
 export function reconcileResult() {
   const items = [
@@ -44,6 +54,10 @@ export function reconcileResult() {
     it('mismatch', 'type', 'column', { table: 'erp.replenish_order', column: 'qty', object: '补货单', attribute: 'qty', evidence: '表里是文本，本体是整数' }),
     it('mismatch', 'shared_table', 'table', { table: 'erp.replenish_std', object: '安全库存标准', evidence: '一张表里同时有安全库存标准和陈列量标准' }),
   ];
+  items.forEach((x) => {
+    if (LABELS[x.id]) x.label = LABELS[x.id];
+    if (x.kind === 'attribute') x.object_label = x.object;
+  });
   return { version: 1, mode: 'free', fingerprint: 'mock-fp-1', counts: countsOf(items), items };
 }
 
