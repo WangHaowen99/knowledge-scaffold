@@ -6,7 +6,7 @@ import { useApp, useProject } from '../../app/context.js';
 import { navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText, relativeTime } from '../../api/errors.js';
-import { catalogCommand, commandNode, scriptRunText, suggestionCommand, overlayRunning } from '../../state/flow.js';
+import { catalogCommand, commandNode, noticeView, scriptRunText, suggestionCommand, overlayRunning } from '../../state/flow.js';
 import {
   filterCatalog, flatItems, menuKey, menuQuery,
 } from '../../state/commandMenu.js';
@@ -391,6 +391,18 @@ function SuggestionBar({ sug, quick = [], onAction, onAll, onQuick, lead }) {
       {note ? <div className="wb-sug-note">{note}</div> : null}
     </div>
   );
+}
+
+// 流程提示（FL-01 notices）里带按钮的那几条，放在建议条上面：一句状态 + 下一步按钮
+function NoticeBar({ notices, onGo }) {
+  const list = (notices || []).map(noticeView).filter(Boolean);
+  if (!list.length) return null;
+  return list.map((n) => (
+    <div key={n.kind} className="wb-sug wb-ntc">
+      <span className="t"><Icon name="alert" size={13} />{n.text}</span>
+      {n.buttons.map((b) => <span key={b.label} className="s" onClick={() => onGo(b)}>{b.icon ? <Icon name={b.icon} size={12} /> : null}{b.label}</span>)}
+    </div>
+  ));
 }
 
 export default function WorkbenchPage({ route }) {
@@ -875,6 +887,7 @@ export default function WorkbenchPage({ route }) {
                 {/* 自主构建的运行对话由运行条说明在做什么、控制暂停停下 */}
                 {ab.running ? null : <RunLine info={runStatus(state)} />}
                 <NextBar next={state.next} running={running} onStart={() => nextOp('start')} onCancel={() => nextOp('cancel')} />
+                {plugin ? null : <NoticeBar notices={flow?.notices} onGo={(b) => (b.query ? navigate(pagePath(b.action.page, pid), b.query) : onSuggestion(b.action, b.label))} />}
                 {/* 插件对话里没有建议条（F17 第 9 条） */}
                 {sugHidden || plugin ? null : (
                   <SuggestionBar

@@ -165,6 +165,21 @@ export function routeTarget(query = {}) {
 }
 export const targetKey = (t) => (t ? JSON.stringify(t) : '');
 
+// 别处跳来直接打开上传或接入数据源：open=upload|datasource，上传可带 purpose 预设用途（不认识的用途不带）
+const OPEN_KINDS = ['upload', 'datasource'];
+export function openIntent(query = {}) {
+  if (!OPEN_KINDS.includes(query.open)) return null;
+  const purpose = query.open === 'upload' && PURPOSE_FALLBACK.some((p) => p.value === query.purpose) ? query.purpose : null;
+  return { open: query.open, purpose };
+}
+// 去掉 open、purpose 后的地址参数（打开过一次就从地址里拿掉，刷新、后退不再重复打开）
+export function withoutIntent(query = {}) {
+  const { open, purpose, ...rest } = query; // eslint-disable-line no-unused-vars
+  return rest;
+}
+// 预设为数据 Schema 的上传只选表格文件
+export const TABLE_ACCEPT = '.xlsx,.xlsm,.xls,.csv';
+
 // 片段的种类：文档块（p:9.2、L12、table:1/row:2/cell:3）或表格单元格（sheet:品类/cell:D1、sheet:Sheet1!A1）
 export function parseFragment(fragment) {
   const f = String(fragment || '');

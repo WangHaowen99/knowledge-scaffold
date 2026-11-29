@@ -205,3 +205,5 @@
 .wb-conv{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:9px;background:#fff;border:1px solid var(--line);font-size:12.5px;font-weight:600;max-width:260px;cursor:pointer}
 .wb-thumb{display:block;width:100%;background:linear-gradient(180deg,#FBFCFE,#F5F8FC);border-radius:10px;border:1px solid var(--line)}
 .wb-thumb text{font-size:11.5px;font-family:var(--font);fill:#0B1A33}
+/* 流程提示（如 schema 模式还没有数据表）：状态一句 + 下一步按钮，排在建议条上面 */
+.wb-ntc .t{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--amber);margin-right:4px}
