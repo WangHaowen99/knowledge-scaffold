@@ -9,6 +9,7 @@
 // 知识包 Hub（HB-01～HB-07）：本人的包、版本、导入、项目所在包的版本（含别人发布的）与共享资料状态
 import { isLocked } from '../../state/readonly.js';
 import * as P from './publish-data.js';
+import * as R from './reconcile-data.js';
 import { entryRef } from './scenario.js';
 
 const zip = () => new Blob(['PK\u0005\u0006'.padEnd(22, '\u0000')]);
@@ -20,7 +21,7 @@ export function nextReleaseVersion(existing) {
 }
 
 export function register(ctx) {
-  const { on, json, err, db, sc, F, cardOf, emitProj, scopeOf, convsOf, hub, convKey, uid } = ctx;
+  const { on, json, err, db, sc, F, cardOf, emitProj, scopeOf, convsOf, hub, convKey, uid, reconcileOf } = ctx;
   const ps = db.pstore || (db.pstore = { issues: new Map(), ran: new Set() });
   const isMain = (pid) => pid === F.MAIN_PID;
   if (sc.publish === 'empty') { db.releases = db.releases || new Map(); db.releases.set(F.MAIN_PID, []); }
@@ -139,6 +140,8 @@ export function register(ctx) {
       status: issues.length ? 'fail' : 'pass', blocking: issues.length > 0, degradable: true,
       summary: issues.length ? `${issues.length} 个对象和数据表对不上` : `${isMain(pid) ? P.OBJECT_COUNT : 8} 个对象都对得上数据表`,
       findings: issues.map((x) => ({ code: x.kind, level: 'error', message: x.message, target: x.object })),
+      // ?mock=missing：数据绑定一项带缺数据清单（schema free 模式第二批）
+      ...(sc.missing ? { missing_data: R.publishMissingData(reconcileOf(pid).result) } : {}),
     });
     if (fmt.format === 'solver') {
       g({

@@ -62,6 +62,8 @@ export function createApi(client) {
     setBuildMode: (id, build_mode) => client.put(`${P(id)}/build-mode`, { build_mode }), // P-13
     schemaMode: (id) => client.get(`${P(id)}/schema-mode`), // 对象来源（schema 模式）
     setSchemaMode: (id, mode) => client.put(`${P(id)}/schema-mode`, { mode }), // 对象来源；不允许的方向回 409 schema_mode_irreversible
+    schemaReconcile: (id) => client.get(`${P(id)}/schema-reconcile`), // 数据表对照结果 {available, stale, result}
+    decideSchemaReconcile: (id, items) => client.post(`${P(id)}/schema-reconcile/decisions`, { items }), // 不需要 / 技术字段 / 撤销（null），返回同上
     projectMcpServers: (id) => client.get(`${P(id)}/mcp-servers`), // P-14
     saveProjectMcpServers: (id, body) => client.put(`${P(id)}/mcp-servers`, body), // P-14
     projectEventsUrl: (id, q) => client.url(`${P(id)}/events`, q), // P-15

@@ -5,6 +5,7 @@
 .pb-sel~.menu{max-height:300px;overflow:auto;min-width:140px}
 .pb-link{cursor:pointer;color:var(--ink2)}
 .pb-link:hover{color:var(--blue);text-decoration:underline}
+.pb-missing{margin-left:-2px;margin-right:4px;color:var(--amber)}
 
 /* 发布卡：一句结论 + 发布按钮，下面一行检查项 */
 .pb-hero{padding:18px 20px}

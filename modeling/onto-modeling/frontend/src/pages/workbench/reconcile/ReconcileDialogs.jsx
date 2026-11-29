@@ -1,0 +1,171 @@
+// 数据表对照与缺数据的两个弹窗（schema free 模式第二批）：工作台的流程提示打开，发布页的缺数据小结复用缺数据弹窗。
+// 数据来自 GET schema-reconcile；「不需要」「撤销」调 POST schema-reconcile/decisions；交给助手、补数据、重新对照、去发布由宿主页面给。
+import { useEffect, useState } from 'react';
+import { useApp, useProject } from '../../../app/context.js';
+import { toast } from '../../../app/toast.jsx';
+import { errorText } from '../../../api/errors.js';
+import {
+  Button, Chip, Icon, Modal, Tabs,
+} from '../../../ui/index.jsx';
+import {
+  defaultTab, downloadMissingCsv, itemActions, itemSides, missingAsk, missingGroups, missingItems, missingName,
+  reasonTag, reconcileAsk, reconcileTabs, tabItems,
+} from './reconcileModel.js';
+import '../../../styles/reconcile.css';
+
+function useReconcile(skip) {
+  const { api } = useApp();
+  const { pid } = useProject();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    if (skip) return undefined;
+    let alive = true;
+    api.schemaReconcile(pid).then((x) => alive && setData(x)).catch((e) => alive && setError(e));
+    return () => { alive = false; };
+  }, [api, pid, skip]);
+  return { data, setData, error };
+}
+
+// 交给助手过的项：按钮换成「已交给助手」
+function useSent(onAssistant) {
+  const [sent, setSent] = useState(() => new Set());
+  const ask = async (id, text) => {
+    if (!(await onAssistant(text))) return;
+    setSent((s) => new Set(s).add(id));
+    toast('已交给助手', 'sparkle');
+  };
+  return [sent, ask];
+}
+
+function Sides({ item }) {
+  const { left, right } = itemSides(item);
+  return (
+    <span className="rc-sides" title={item.evidence || undefined}>
+      {left ? <span className="rc-side">{left}</span> : null}
+      {left && right ? <Icon name="arrow" size={12} className="rc-arrow" /> : null}
+      {right ? <span className="rc-side">{right}</span> : null}
+    </span>
+  );
+}
+
+function Status({ data, error }) {
+  if (error) return <div className="note red"><Icon name="alert" /><div className="grow">{errorText(error)}</div></div>;
+  if (!data) return <div className="rc-empty">读取中…</div>;
+  return null;
+}
+
+export function ReconcileDialog({
+  onClose, onAssistant, onRerun, onSupply,
+}) {
+  const { api } = useApp();
+  const { pid } = useProject();
+  const { data, setData, error } = useReconcile(false);
+  const [tab, setTab] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [sent, ask] = useSent(onAssistant);
+  const result = data?.result || null;
+  const cur = tab || defaultTab(result);
+
+  const decide = async (item, value) => {
+    setBusy(item.id);
+    try {
+      // 提示（待判断数）由项目流 flow.updated 带整份 notices 换掉
+      setData(await api.decideSchemaReconcile(pid, [{ id: item.id, value }]));
+    } catch (e) {
+      toast(errorText(e), 'alert');
+    } finally {
+      setBusy('');
+    }
+  };
+  const run = (item, a) => {
+    if (a.key === 'ask') ask(item.id, reconcileAsk(item));
+    else if (a.key === 'supply') onSupply();
+    else decide(item, a.value);
+  };
+
+  return (
+    <Modal open onClose={onClose} icon="table" title="数据表对照" w={760} foot={<Button onClick={onClose}>关闭</Button>}>
+      <Status data={data} error={error} />
+      {data && !result ? (
+        <div className="rc-empty">
+          <div>还没有对照结果</div>
+          <Button kind="primary" size="sm" icon="play" className="mt8" onClick={onRerun}>对照数据表</Button>
+        </div>
+      ) : null}
+      {result ? (
+        <>
+          {data.stale ? <div className="rc-top"><Button kind="primary" size="sm" icon="refresh" onClick={onRerun}>重新对照</Button></div> : null}
+          <Tabs items={reconcileTabs(result).map((t) => [t.id, t.title, t.count])} value={cur} onChange={setTab} />
+          <div className="rc-list">
+            {tabItems(result, cur).map((item) => {
+              const tag = reasonTag(item);
+              return (
+                <div key={item.id} className="rc-row">
+                  <Sides item={item} />
+                  <span className="rc-tag">{tag ? <Chip sm tone={tag.tone}>{tag.text}</Chip> : null}</span>
+                  <span className="rc-acts">
+                    {sent.has(item.id) ? <span className="rc-sent">已交给助手</span> : itemActions(item, { stale: data.stale }).map((a, i) => (
+                      <Button key={a.key} size="xs" kind={i === 0 ? 'soft' : 'ghost'} disabled={a.disabled || busy === item.id} onClick={() => run(item, a)}>{a.label}</Button>
+                    ))}
+                  </span>
+                </div>
+              );
+            })}
+            {tabItems(result, cur).length ? null : <div className="rc-empty">无</div>}
+          </div>
+        </>
+      ) : null}
+    </Modal>
+  );
+}
+
+// 缺数据：给了 items（发布页 PB-01 带的那一份）就直接用，否则自己读对照结果；没有 onPublish（在发布页里）不出「去发布」
+export function MissingDataDialog({
+  items: given, onClose, onAssistant, onSupply, onPublish,
+}) {
+  const { data, error } = useReconcile(!!given);
+  const [sent, ask] = useSent(onAssistant);
+  const items = given || (data ? missingItems(data.result) : null);
+  const buttons = (item) => (sent.has(item.id) ? <span className="rc-sent">已交给助手</span> : (
+    <span className="rc-acts">
+      <Button size="xs" kind="soft" icon="upload" onClick={onSupply}>补数据</Button>
+      <Button size="xs" kind="ghost" onClick={() => ask(item.id, missingAsk(item, 'derive'))}>改为派生</Button>
+      <Button size="xs" kind="ghost" onClick={() => ask(item.id, missingAsk(item, 'drop'))}>删掉</Button>
+    </span>
+  ));
+  return (
+    <Modal
+      open onClose={onClose} icon="db" title={items ? `缺 ${items.length} 项数据` : '缺数据'} w={720}
+      foot={(
+        <>
+          <Button icon="download" disabled={!items?.length} onClick={() => downloadMissingCsv(items)}>导出清单</Button>
+          {onPublish ? <Button kind="primary" icon="upload" onClick={onPublish}>去发布</Button> : null}
+        </>
+      )}
+    >
+      {given ? null : <Status data={data} error={error} />}
+      {items && !items.length ? <div className="rc-empty">无</div> : null}
+      {items ? missingGroups(items).map((g) => (
+        <div key={g.object} className="md-group">
+          <div className="rc-row md-obj">
+            <span className="rc-sides"><span className="rc-side" title={g.item?.evidence || undefined}>{g.object || '其他'}</span></span>
+            {g.item ? buttons(g.item) : null}
+          </div>
+          {g.rows.map((it) => (
+            <div key={it.id} className="rc-row md-attr">
+              <span className="rc-sides"><span className="rc-side" title={it.evidence || undefined}>{missingName(it).attribute}</span></span>
+              {buttons(it)}
+            </div>
+          ))}
+        </div>
+      )) : null}
+    </Modal>
+  );
+}
+
+export default function ReconcileDialogs({ kind, ...props }) {
+  if (kind === 'schema_reconcile') return <ReconcileDialog {...props} />;
+  if (kind === 'missing_data') return <MissingDataDialog {...props} />;
+  return null;
+}

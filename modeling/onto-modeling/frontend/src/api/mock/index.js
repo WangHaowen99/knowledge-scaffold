@@ -3,11 +3,13 @@
 // 演示状态用地址参数切换：?mock=login:fail,projects:empty,auth:local,maint:readonly,engine:missing,import:conflict,role:user,scope:running|pending
 // ?mock=login:first：账号待改初始密码（ADR-0107）——登录响应与 A-07 带 password_change_required，A-06 改密成功之前
 // 只放行登录一组、A-06、A-07，其余接口 403 password_change_required（契约 2.2）
+// ?mock=reconcile[:stale]：数据表对照有待判断（stale 时结果已过期）；?mock=missing：缺数据提示、发布检查带缺数据清单（reconcile-data.js）
 // ?mock=flow:p1：/flow 按 P1 后端（B3a）的形状返回（4 种状态、命令文本 actions、没有分段），核对前端归一处理
 // ?mock=pm:draft|fail|installed|outdated：主示例项目带一条插件对话（工作台插件开发模式，F17），见 routes-plugin-dev.js
 // 项目所处阶段（工作台显示什么）：?mock=stage:materials 等，见 stageOf；各阶段的对话、流程由 routes-*.js 的 stages 提供。
 // F2、F3 各页的接口按分组放在 routes-*.js，每个文件导出 register(ctx)、可选的 stages、projectStages、lockScope、taskSeeds。
 import * as F from './fixtures.js';
+import * as R from './reconcile-data.js';
 import { StreamHub } from './hub.js';
 import { subagentTask } from './subagent-data.js';
 import * as artifactRoutes from './routes-artifacts.js';
@@ -180,6 +182,12 @@ export function createMockServer() {
     }
     return db.convs.get(pid);
   }
+  function reconcileOf(pid) {
+    db.reconcile = db.reconcile || new Map();
+    if (!db.reconcile.has(pid)) db.reconcile.set(pid, { result: R.reconcileResult(), original: R.reconcileResult() });
+    return db.reconcile.get(pid);
+  }
+  const reconcileView = (pid) => ({ available: true, stale: sc.reconcile === 'stale', result: reconcileOf(pid).result });
   function flowOf(pid) {
     if (!db.flows.has(pid) && sc.flow === 'p1') db.flows.set(pid, F.flowP1());
     if (!db.flows.has(pid)) {
@@ -188,6 +196,21 @@ export function createMockServer() {
       db.flows.set(pid, stage?.flow ? stage.flow(base) : base);
       // ?mock=schema:empty：schema 模式还没有数据表的提示
       if (sc.schema === 'empty') db.flows.get(pid).notices = [F.schemaTablesMissingNotice()];
+      // ?mock=reconcile：数据表对照有待判断；?mock=missing：缺数据（两个可以一起开）
+      const fl = db.flows.get(pid);
+      const rc = reconcileOf(pid).result.counts;
+      // 「对照数据表」一步接在提取对象后面（命令名以工作区脚本为准，mock 里只用来显示）
+      const obj = fl.nodes.findIndex((x) => x.id === 'core.object');
+      if ((sc.reconcile || sc.missing) && obj >= 0) {
+        const done = sc.reconcile === 'stale' ? 'stale' : 'confirmed';
+        fl.nodes.splice(obj + 1, 0, {
+          ...fl.nodes[obj], id: 'core.reconcile', title: '对照数据表', need: 'required',
+          state: done, display_state: done, actions: [{ kind: 'start', label: '对照数据表', target: '/ontology-reconcile' }],
+        });
+      }
+      fl.notices = [...(fl.notices || []),
+        ...(sc.reconcile && rc.pending ? [R.reconcilePendingNotice(rc.pending)] : []),
+        ...(sc.missing && rc.missing_data ? [R.missingDataNotice(rc.missing_data)] : [])];
     }
     return db.flows.get(pid);
   }
@@ -458,6 +481,19 @@ export function createMockServer() {
     if (body.mode !== cur.mode && body.mode !== cur.switchable_to) return err(409, 'schema_mode_irreversible', '对象来源改成业务资料后不能改回数据表');
     if (c) c.schema_mode = body.mode;
     return json(200, schemaModeOf(c || { schema_mode: body.mode }));
+  });
+  // 数据表对照（schema free 模式第二批）：?mock=reconcile:stale 时结果已过期
+  on('GET', '/projects/([^/]+)/schema-reconcile', ({ m }) => json(200, reconcileView(m[1])));
+  on('POST', '/projects/([^/]+)/schema-reconcile/decisions', ({ m, body }) => {
+    const rec = reconcileOf(m[1]);
+    rec.result = R.applyDecisions(rec.result, body.items || [], rec.original);
+    const flow = flowOf(m[1]);
+    const n = rec.result.counts.pending;
+    const rest = flow.notices.filter((x) => x.kind !== 'reconcile_pending');
+    flow.notices = sc.reconcile && n ? [R.reconcilePendingNotice(n), ...rest] : rest;
+    // 内核在主线提交一次，项目流 flow.updated 带整份提示
+    emitProj(m[1], 'flow.updated', { flow_hash: flow.flow_hash, nodes: [], notices_changed: true, notices: flow.notices });
+    return json(200, reconcileView(m[1]));
   });
   on('PUT', '/projects/([^/]+)/build-mode', ({ m, body }) => { const c = cardOf(m[1]); if (c) c.build_mode = body.build_mode; return json(200, { build_mode: body.build_mode, autobuild_running: false, run_id: null }); });
   on('GET', '/projects/([^/]+)/events', ({ m, query }) => hub.open(projKey(m[1]), 'project', query));
@@ -805,7 +841,7 @@ export function createMockServer() {
   const ctx = {
     on, json, err, wait, db, hub, sc, uid, F, cardOf, convKey, projKey, convsOf, flowOf, stageOf,
     emitConv, emitConvTransient, emitProj, emitUser, setSession, scopeOf, setScope, scopeLock, later, runReply,
-    commandHooks, replyHooks, convSeeders, putTask, seedTask, tasksOf, artifactTypeDefs, forbid, authEnabled, maintenance,
+    reconcileOf, commandHooks, replyHooks, convSeeders, putTask, seedTask, tasksOf, artifactTypeDefs, forbid, authEnabled, maintenance,
     // 本服务端自己的入口：分组之间转调（如版本对比读 Studio 分组的 F-02）。不要用 window.__ontoMock，StrictMode 下会建两个服务端
     self: (url, init) => handle(url, init),
   };
