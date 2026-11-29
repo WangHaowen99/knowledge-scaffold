@@ -409,8 +409,10 @@ def resolve_object_tables(
 
         columns = tables.get(table, [])
         lowered_columns = {c.lower(): c for c in columns}
-        # fields 保留全部声明属性（发布包的 `# 字段` 段要完整），column 只在对上列时填
-        fields = [{**f, "column": lowered_columns.get(f["key"].lower(), "")} for f in fields]
+        # fields 保留全部声明属性（发布包的 `# 字段` 段要完整），column 只在对上列时填；
+        # 带「派生」「非库字段」标签的属性不从表里读，表里有同名列也不绑（想映射就去掉标签）
+        fields = [{**f, "column": "" if _is_non_stored(f) else lowered_columns.get(f["key"].lower(), "")}
+                  for f in fields]
         matched = [f for f in fields if f["column"]]
         missing = [f["key"] for f in fields if not f["column"] and not _is_non_stored(f)] if table else []
         if table and not matched:

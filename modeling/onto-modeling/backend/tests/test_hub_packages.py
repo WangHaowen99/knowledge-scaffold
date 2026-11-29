@@ -234,7 +234,7 @@ def test_import_external_then_publish_preserves_manifest_and_package_identity(se
     imported_root = manager.project_root(imported['id'])
     # 同原生导入：标为导入，带进来的产物标「需复核」而不是直接算已确认
     from app.services.flow import state as node_state
-    assert imported['created_from'] == 'import'
+    assert imported['created_from'] == 'import' and imported['schema_mode'] == 'free'
     assert {item['source'] for item in node_state.reviews(imported_root)} == {'import'}
     for rel in ('research/report.md', 'reports/validation.md'):
         path = imported_root / rel
