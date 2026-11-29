@@ -5,12 +5,16 @@
 - `data_sources`：项目里有数据源资料（ADR-0104）；
 - `materials_added`：上传了新资料，这一轮还没处理完；
 - `schema_mode`：项目的对象来源是数据表（主线元数据 `schema_mode == "schema"`）；
+- `schema_reconcile`：显式选了 schema free 模式（业务资料），并且项目里有表（「对照数据表」按必需出现）；
+- `tables_present`：不是 schema 模式，并且项目里有表（没选过对象来源的旧项目，「对照数据表」按可选出现）；
+- `schema_reconciled`：有对照结果，且结果的指纹等于现在的（「对照数据表」的完成判定，按给的目录算：助手副本里算副本）；
 - `deterministic_contract_verified`：至少一个启用的确定性契约通过当前修订验证，且静态检查无问题。
 
 三处用法：
 
 - 节点 `need: {when: <条件>}`（旧写法 `visible_if: <条件>`）：不满足时节点不在本项目的流程里（`apply`，`model.load_for` 调），
-  连线、命令归属、钩子一起去掉，挂在它后面的节点改挂到它的上游；
+  连线、命令归属、钩子一起去掉，挂在它后面的节点改挂到它的上游；`need: {required_when, optional_when}` 同一处折算成
+  required、optional（`need.fold`），都不成立时同样去掉；
 - 探针 `{kernel: <条件>}`：完成判定用。工作区里的 flow_state 不认识，恒为否；后端经 `with_kernel_probes`
   包一层补上（`model.flow_state` 调）。探针定义不变，完成判定签名就不会随结果变；
 - 提示规则 `visible_if: <条件>`：不满足时不注入（`packs/registry.prompt_rules`）。
@@ -27,7 +31,7 @@ import logging
 from pathlib import Path
 
 from . import activation
-from .need import when_of
+from .need import CONDITIONAL, REQUIRED_WHEN, WHEN, fold, need_kind, need_of, normalize_node, when_of
 
 _log = logging.getLogger(__name__)
 
@@ -59,6 +63,27 @@ def _schema_mode(root: Path) -> bool:
     return schema_mode.is_schema(_main_root(root))
 
 
+def _schema_reconcile(root: Path) -> bool:
+    from .. import schema_mode
+
+    main = _main_root(root)
+    state = schema_mode.read(main)
+    return state["explicit"] and state["mode"] == schema_mode.FREE and schema_mode.has_tables(main)
+
+
+def _tables_present(root: Path) -> bool:
+    from .. import schema_mode
+
+    main = _main_root(root)
+    return not schema_mode.is_schema(main) and schema_mode.has_tables(main)
+
+
+def _schema_reconciled(root: Path) -> bool:
+    from .. import schema_reconcile
+
+    return schema_reconcile.is_current(root)
+
+
 def _deterministic_contract_verified(root: Path) -> bool:
     # 延迟导入，避免流程内核加载时反向初始化发布/Contract 服务。
     from .. import deterministic_contract
@@ -70,6 +95,9 @@ CONDITIONS = {
     activation.MATERIALS_ADDED: _materials_added,
     "data_sources": _data_sources,
     "schema_mode": _schema_mode,
+    "schema_reconcile": _schema_reconcile,
+    "tables_present": _tables_present,
+    "schema_reconciled": _schema_reconciled,
     "deterministic_contract_verified": _deterministic_contract_verified,
 }
 # 条件名 → 结束这一轮（「这一轮不处理」），结束了返回 True、这一轮已经结束返回 False
@@ -94,8 +122,7 @@ def end_round(name: str, root: Path, reason: str = "") -> bool | None:
     return None if ender is None else bool(ender(Path(root), reason))
 
 
-def _node_visible(node: dict, flow: dict, root: Path) -> bool:
-    condition = when_of(node)
+def _node_holds(condition: str, node: dict, flow: dict, root: Path) -> bool:
     if condition != "activated":
         return holds(condition, root)
     try:
@@ -105,15 +132,44 @@ def _node_visible(node: dict, flow: dict, root: Path) -> bool:
         return False
 
 
-def apply(flow: dict, root: Path) -> dict:
-    """去掉本项目不出现的节点；没有要去掉的原样返回（不复制）。
+def folded(node: dict, root: Path, flow: dict | None = None):
+    """节点在本项目的 need：required、optional、{when}（条件成立时），或 None（本项目不出现）。"""
+    kind = need_kind(node)
+    if kind == WHEN:
+        return need_of(node) if _node_holds(when_of(node), node, flow or {}, root) else None
+    if kind == CONDITIONAL:
+        return fold(need_of(node), lambda name: _node_holds(name, node, flow or {}, root))
+    return need_of(node)
 
-    返回的流程多 `hidden_nodes`，`flow_hash` 换成去掉之后的摘要：节点集合变了，推给前端的流程摘要也要变。"""
+
+def shown_need(node: dict, root: Path, flow: dict | None = None):
+    """返回给前端的 need：只有 required、optional、{when}（前端不认没折算的写法）。{required_when, optional_when} 给折算结果，
+    本项目不出现时按没成立的条件节点给 `{when: <required_when>}`。"""
+    need = need_of(node)
+    if need_kind(node) != CONDITIONAL:
+        return need
+    value = folded(node, root, flow)
+    return {WHEN: need[REQUIRED_WHEN]} if value is None else value
+
+
+def apply(flow: dict, root: Path) -> dict:
+    """去掉本项目不出现的节点，按项目折算 {required_when, optional_when}；都没有时原样返回（不复制）。
+
+    返回的流程多 `hidden_nodes`（去掉的）、`folded_needs`（折算的节点 → required|optional，写给助手副本的 flow-state.json），
+    `flow_hash` 换成之后的摘要：节点集合、节点的 need 变了，推给前端的流程摘要也要变。"""
     nodes = flow.get("nodes") or []
-    if not any(when_of(node) for node in nodes):
+    if not any(need_kind(node) in (WHEN, CONDITIONAL) for node in nodes):
         return flow
-    hidden = {node["id"] for node in nodes if when_of(node) and not _node_visible(node, flow, root)}
-    if not hidden:
+    hidden, needs = set(), {}
+    for node in nodes:
+        if need_kind(node) not in (WHEN, CONDITIONAL):
+            continue
+        value = folded(node, root, flow)
+        if value is None:
+            hidden.add(node["id"])
+        elif need_kind(node) == CONDITIONAL:
+            needs[node["id"]] = value
+    if not hidden and not needs:
         return flow
     from .assemble import flow_hash
 
@@ -128,10 +184,15 @@ def apply(flow: dict, root: Path) -> dict:
     for node in nodes:
         if node["id"] in hidden:
             continue
+        if node["id"] in needs:
+            # 旧字段按折算结果重新补齐：锁定旧 core 的 flow_state 读的是它们
+            node = normalize_node({**node, "need": needs[node["id"]]})
         if node.get("after") in hidden:
             node = {**node, "after": anchor(node["after"])}
         kept.append(node)
     out = {**flow, "nodes": kept, "hidden_nodes": sorted(hidden)}
+    if needs:
+        out["folded_needs"] = needs
     out["edges"] = [edge for edge in flow.get("edges") or [] if not hidden & {edge.get("from"), edge.get("to")}]
     out["commands"] = {name: spec for name, spec in (flow.get("commands") or {}).items()
                        if not (isinstance(spec, dict) and spec.get("node") in hidden)}

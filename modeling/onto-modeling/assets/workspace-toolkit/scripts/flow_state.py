@@ -169,9 +169,19 @@ def _holds(conditions, probes: dict) -> bool:
 
 # ---- 节点什么时候要做（need）----
 #
-# 节点只用 `need` 表达：required、optional、{when: <内核条件>}。装配时内核已经补上（旧写法折算、旧字段补齐）；
-# 这里再按同一张映射表兜一次底：直接读工具箱源目录里没组装过的 flow.yaml、老装配格式时也认得出。
-# 映射表和内核 services/flow/need.py 的同一份，测试对齐两边。
+# 节点只用 `need` 表达：required、optional、{when: <内核条件>}、{required_when: <条件>, optional_when: <条件>}。
+# 装配时内核已经补上（旧写法折算、旧字段补齐）；这里再按同一张映射表兜一次底：直接读工具箱源目录里没组装过的
+# flow.yaml、老装配格式时也认得出。映射表和内核 services/flow/need.py 的同一份，测试对齐两边。
+#
+# {required_when, optional_when} 要按项目折算，条件只有后端算得出：后端给的流程已经折算过；助手副本里读的是装配目录的
+# flow.yaml（没折算），按后端写进 flow-state.json 的 context.needs 折算（fold_needs）。没记的节点保持 conditional：
+# 不计进度、不推荐（同 need.when 没记的按不出现算）。
+
+_CONDITIONAL_KEYS = ('required_when', 'optional_when')
+
+
+def _named(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
 
 
 def need_of(node: dict):
@@ -179,8 +189,11 @@ def need_of(node: dict):
     need = node.get('need')
     if need in ('required', 'optional'):
         return need
-    if isinstance(need, dict) and set(need) == {'when'} and isinstance(need['when'], str) and need['when'].strip():
+    if isinstance(need, dict) and set(need) == {'when'} and _named(need['when']):
         return {'when': need['when'].strip()}
+    if (isinstance(need, dict) and 'required_when' in need and set(need) <= set(_CONDITIONAL_KEYS)
+            and all(_named(value) for value in need.values())):
+        return {key: need[key].strip() for key in _CONDITIONAL_KEYS if key in need}
     condition = node.get('visible_if')
     if isinstance(condition, str) and condition.strip():
         return {'when': condition.strip()}
@@ -193,9 +206,26 @@ def need_of(node: dict):
 
 
 def need_kind(node: dict) -> str:
-    """required、optional 或 when。"""
+    """required、optional、when，或者还没按项目折算的 conditional。"""
     need = need_of(node)
-    return 'when' if isinstance(need, dict) else need
+    if isinstance(need, dict):
+        return 'when' if 'when' in need else 'conditional'
+    return need
+
+
+def fold_needs(flow: dict, needs) -> dict:
+    """没折算的节点换成后端折算的 need（needs：节点 → required|optional）；没有要换的原样返回。"""
+    if not isinstance(needs, dict):
+        return flow
+    nodes = flow.get('nodes') or []
+
+    def folded(node: dict):
+        value = needs.get(node.get('id'))
+        return value if need_kind(node) == 'conditional' and value in ('required', 'optional') else None
+
+    if not any(folded(node) for node in nodes):
+        return flow
+    return {**flow, 'nodes': [{**node, 'need': folded(node)} if folded(node) else node for node in nodes]}
 
 
 def primary_command(node: dict) -> str:
@@ -638,9 +668,11 @@ def suggest(flow: dict, states: dict, context: dict | None = None, check=None) -
     - probes：探针结果 {名字: bool}，按动作的 `when` 筛动作（不给时不筛）；
     - produced：已有产出的节点编号（`produced()`），没完成时核验动作排第一；
     - confine_active：范围限定生效（限定范围的包这一轮进行中），这时不推过期的节点；
+    - needs：按项目折算的节点 → required|optional（后端写给助手副本，`fold_needs`；后端自己给的流程已经折算过）；
     - stage：旧版线性阶段，不再参与判定（写给助手的 flow-state.json 还带着）。
     """
     context = context or {}
+    flow = fold_needs(flow, context.get('needs'))
     allowed = check or (lambda action: True)
     if context.get('autobuild'):
         controls = [

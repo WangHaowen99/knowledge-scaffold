@@ -60,8 +60,11 @@ KIND_DIRS = {
     "diagram": ("ontology/diagrams",),
     "solver": ("ontology/solver",),
     "knowledge": ("ontology/knowledge",),
+    # 数据表（schema-modes 第 7 节）：不按目录看，按 schema_text 看用途为 schema 的资料、它们的 Sheet 范围和文本版、数据源资料
+    "schema": (),
 }
 SET_KINDS = frozenset({"object_set", "operation_set"})
+SCHEMA = "schema"
 # ADR-0102 之前的 stale_on：没存分类指纹的老记录按它判断定义变没变（键：节点）。建模拆分前按段记的操作一步、
 # 拆分后的提取操作都盯着 object；规则一步并进了指标
 STALE_ON_BEFORE_0102 = {"core.metric": ("object", "operation"), "core.operation": ("object",)}
@@ -158,12 +161,47 @@ def render_tree(lines, prefixes: tuple[str, ...]) -> str:
     return "".join(f"{line}\n" for line in out)
 
 
+def _is_datasource(path: str) -> bool:
+    """数据源资料 `resource/<分组>/<名字>.datasource`（ADR-0104），同 `conditions._data_sources`。"""
+    parts = path.split("/")
+    return len(parts) == 3 and parts[0] == "resource" and parts[2].endswith(".datasource")
+
+
+def schema_text(root: Path, rev: str = "HEAD") -> str:
+    """数据表类别（`schema`）参与摘要的文本：rev 上 `resource/materials.json` 里用途为 schema 的条目及其 Sheet 范围
+    （`schema_selection`），这些资料和它们文本版的 blob，数据源资料和它们文本版的 blob。项目里没有表时为空串。"""
+    from ..workspace.layout import RESOURCE_DIRECTIVES, resource_text_path
+
+    try:
+        directives = json.loads(_git(root, "show", f"{rev}:{RESOURCE_DIRECTIVES}") or "{}")
+    except ValueError:
+        directives = {}
+    chosen = {rel: directive.get("schema_selection") for rel, directive in sorted(directives.items())
+              if isinstance(directive, dict) and directive.get("purpose") == "schema"} if isinstance(directives, dict) else {}
+    datasources = set()
+    lines = (_git(root, "ls-tree", "-r", rev, "--", "resource") or "").splitlines()
+    for line in lines:
+        path = line.split("\t", 1)[-1]
+        if _is_datasource(path):
+            datasources.add(path)
+    watched = {*chosen, *datasources}
+    watched |= {resource_text_path(rel) for rel in watched}
+    kept = [line for line in lines if line.split("\t", 1)[-1] in watched]
+    if not chosen and not kept:
+        return ""
+    return json.dumps(chosen, ensure_ascii=False, sort_keys=True) + "\n" + "".join(f"{line}\n" for line in kept)
+
+
 def fingerprint(root: Path, kinds: list[str]) -> str:
     """stale_on 里各类产物在主线上的树摘要；没有声明 stale_on 时为空串（不会过期）。"""
     dirs = [directory for kind in kinds for directory in KIND_DIRS.get(str(kind), ())]
-    if not dirs:
+    schema = SCHEMA in {str(kind) for kind in kinds}
+    if not dirs and not schema:
         return ""
-    text = render_tree(_ls_tree(root, list(dict.fromkeys(dirs))).splitlines(), set_prefixes(kinds))
+    text = render_tree(_ls_tree(root, list(dict.fromkeys(dirs))).splitlines(), set_prefixes(kinds)) if dirs else ""
+    if schema:
+        # 只在声明了数据表时追加：没声明的节点摘要和原来逐字相同，已有的确认记录接着用
+        text += schema_text(root)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
@@ -234,6 +272,10 @@ def changed_since(root: Path, at, kinds: list[str]) -> list[str] | None:
         return None
     out = []
     for kind in kinds:
+        if str(kind) == SCHEMA:
+            if schema_text(root, base) != schema_text(root):
+                out.append(str(kind))
+            continue
         dirs = KIND_DIRS.get(str(kind), ())
         if not dirs:
             continue
