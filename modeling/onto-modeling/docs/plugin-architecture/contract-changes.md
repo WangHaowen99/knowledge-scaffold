@@ -2640,3 +2640,22 @@ develop 的数据飞轮后端移植到插件化结构。新增 API 契约 3.21b 
 6. **⌘K**：搜「插件中心」也能找到「安装插件 / 能力包…」。
 7. **S-18 全部命令**：脚本节点同导航栏，主条目叫节点名、带 `kind: "node"`，前端调 FL-05 在沙箱里跑；包声明的主命令不再列。
    原来只列节点 `actions` 里的斜杠命令：没声明动作的插件检查步骤在「全部命令」和 ⌘K 里都找不到（复测 V2）。
+
+## 2026-11-29 · 对象来源：schema 模式与 schema free 模式（第一批后端）
+
+依据设计 `design/schema-modes.md`：建项目时选对象从数据表来还是从业务资料来。
+
+1. **项目元数据 `schema_mode`**：`"schema"` | `"free"`。`P-02` 收可选 `schema_mode`（缺省 `free`，非法值 `invalid_argument`）；
+   带 `example`、`P-11` 导入（含迁移包）、`HB-04` 从 Hub 导入一律写 `free`；`P-08` 克隆照抄（原项目没写就不写）。
+   `ProjectMeta` 加 `schema_mode`（生效值，没写的旧项目为 `free`）。原因：项目要记住对象来源，旧项目按原来的做法（业务资料）走。
+2. **新接口 `P-17` `GET/PUT /api/v1/projects/{id}/schema-mode`**：`{mode, explicit, switchable_to}`。只能从 `schema` 改成 `free`；
+   `free` 改成 `schema` 只在主线还没有对象文档时允许，否则 409 `schema_mode_irreversible`。和 `P-13` 一样不看自主构建在不在跑。
+   改了发 `project.updated`（EP-20）。原因：反方向要删对象。
+3. **流程（FL-01）**：`notices` 加 `schema_tables_missing`（schema 模式、项目里没有表、`core.object` 没完成时出现），notice 加可选
+   `actions`（多个去处的按钮，带 `open` 指明资料区打开上传还是接入数据源）。
+4. **内核条件 `schema_mode`**：主线元数据 `schema_mode == "schema"` 时成立，包的节点、探针、提示规则可以引用。
+5. **助手副本 `.onto/run/flow-state.json`**：`context` 加 `schema_mode: {mode, explicit}`，工作区脚本按它分支。
+6. **宿主注入**：目标段多一行对象来源规则（schema：一张表一个对象、不增删对象；free：表只当证据、操作产出写进「输出」），
+   两种都要求算出来的属性加「派生」标签。
+7. **数据映射**：属性规则带「派生」「非库字段」标签的属性一律不绑列（表里有同名列也不绑），NL2SQL 映射不收它；图模式照旧列在
+   `fields` 里但不带 `source_column`，`sources[].fields` 也不收。原因：派生属性由操作写入，按同名列去查会查到别的含义；想映射就去掉标签。

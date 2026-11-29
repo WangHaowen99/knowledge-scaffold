@@ -905,6 +905,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 | `capabilities` | `{[pack_name]: bool}` | 否 | 可选能力包开关。缺省取推荐值；core 必装、忽略；离线部署不可用的包传 true 返回 `pack_unavailable` |
 | `engine` | string | 否 | 引擎 id，缺省取系统默认引擎 |
 | `build_mode` | string | 否 | `L2\|L4`，缺省 `L2` |
+| `schema_mode` | string | 否 | 对象来源：`schema`（数据表，一张表一个对象）\|`free`（业务资料），缺省 `free`；带 `example` 时一律 `free`。非法值同 `build_mode` 报 `invalid_argument` |
 | `example` | `{pack?: string, id: string}` | 否 | 看示例项目：内置示例（`seed_example`）或行业包里的示例项目 |
 
 - 知识包包名由服务端按名称生成（`package_name`），创建后不能改。
@@ -984,7 +985,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 
 - 新项目只归调用者。
 - 启用的能力和锁定版本与原项目一致。
-- 建模目标（`goal`、`background`）、目标的确认状态、建模模式和引擎与原项目一致；之后两边各自修改，互不影响。
+- 建模目标（`goal`、`background`）、目标的确认状态、建模模式、对象来源（`schema_mode`，原项目没写就不写）和引擎与原项目一致；之后两边各自修改，互不影响。
 - 响应 `201`：`ProjectMeta`。
 - 错误：`project_name_conflict`、`project_name_too_long`、`quota_exceeded`。
 
@@ -1032,6 +1033,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
   - 已发布知识包：反向转换，原包完整留底在 `.imported-package/`；导入的产物标「需复核」（来源 `import`）。
   - 工作区压缩包：按原样导入。
 - 导入作为一个变更集校验通过后合入，可撤回（详设 8.2）。
+- 导入的项目对象来源一律 `free`（迁移包也一样；HB-04 从 Hub 导入同此）。
 - 响应 `201`：`ProjectMeta`，加 `landing_page: "wb-l2"`。
 - 错误：
   - `unsupported_archive_kind`（带 `blockers`）、`archive_invalid`；
@@ -1081,6 +1083,22 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 `GET /api/v1/projects/{id}/usage` · 所有者 · 旧：`GET /api/projects/{id}/session/usage` · 审计：否 · 依据：4.2 · 页面：chat-states（第 10 项「项目累计」）
 
 响应 `200`：`{calls, input_tokens, output_tokens, cost: Money, last_activity_at}`。统计口径含全部对话和已删除对话留存的用量。
+
+#### P-17 对象来源
+
+`GET /api/v1/projects/{id}/schema-mode`、`PUT /api/v1/projects/{id}/schema-mode` · 所有者 · 旧：— · 审计：否 · 依据：schema-modes 设计第 1、8 节 · 页面：proj-settings
+
+- 对象来源存在项目元数据 `schema_mode`：`schema` 是一张表一个对象、一列一个属性；`free` 是对象从业务资料来。
+  没有这个字段的旧项目按 `free`，`explicit=false`。
+- GET 响应：`{mode: "schema"|"free", explicit: bool, switchable_to: "free"|"schema"|null}`。
+  - `switchable_to`：`schema` 恒为 `free`；`free` 在主线 `ontology/object/` 下没有对象文档时为 `schema`，否则 `null`。
+- PUT 请求：`{mode}`。
+  - `schema` → `free` 总是允许；`free`（含旧项目）→ `schema` 只在主线还没有对象文档时允许。
+  - 同值幂等；旧项目 PUT `free` 把它写成显式。
+  - 写了元数据就发 `project.updated`（EP-20，`fields: ["schema_mode"]`）。
+  - 和 P-13 一样不看自主构建在不在跑，下一条消息起按新值注入。
+- 响应：GET 的形状。
+- 错误：`invalid_argument`（`mode` 不合法）、`schema_mode_irreversible`（409，`details: {mode, switchable_to}`）、`project_archived`。
 
 ---
 
@@ -2039,6 +2057,9 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   - `slice_stages`、`slices`：恒为 `[]`（不再分段，字段只为兼容留着）；
   - `suggestions`：同 FL-02（推荐五级）；
   - `notices`：合入冲突、插件变更下一条消息生效（新资料不另给提示，由增量更新节点出现、建议条推它）；
+    schema 模式下项目里一张表都没有（没有用途为 `schema` 的资料、也没有数据源资料）且 `core.object` 还没完成时，给
+    `schema_tables_missing`（`text`「还没有数据表」，`action` 去资料区，`actions` 两个按钮：「上传数据表」`open: "upload"`、
+    「接入数据源」`open: "datasource"`）；
   - `autobuild`：运行中时给运行控制。
 
 返回示例：
@@ -4732,7 +4753,7 @@ AuditEntry = {at, actor, action, description}
 | `scenarios` | 场景模拟（插件） | `AR-01`、`AR-02`、`AR-03`、`AR-04`、`AR-05`、`AR-06`、`AR-07`、`AR-09`（类型 `trace.scenario`、`trace.mock`）、`S-20`（场景模拟、交互模拟、补齐过期场景、按场景补生成、行内 ▶）、`S-19`、`CS-06`、`IN-01`（`pack=trace` 角标）、`PL-12` | EP-03、EP-06、EP-10 |
 | `knowledge` | 知识沉淀（插件，已删除，ADR-0101） | — | — |
 | `scripts` | 代码生成与求解（插件） | `SC-01`、`SC-02`、`SC-03`、`SV-01`～`SV-03`、`SV-05`、`ST-04`（脚本只读预览）、`S-20`（扫描、生成脚本、修复、重新生成、按模板重新生成）、`S-19`、`CS-06` | EP-03、EP-06、EP-10 |
-| `proj-settings` | 项目设置 | `P-04`、`P-05`、`P-06`、`P-07`、`P-12`、`P-13`、`P-14`、`C-06`、`A-09`、`AB-01`、`AB-02`、`AB-03`、`AB-18`、`BP-01`（范围里的分段清单）、`PL-05`～`PL-11`、`M-01`～`M-04` | EP-08、EP-20 |
+| `proj-settings` | 项目设置 | `P-04`、`P-05`、`P-06`、`P-07`、`P-12`、`P-13`、`P-14`、`P-17`、`C-06`、`A-09`、`AB-01`、`AB-02`、`AB-03`、`AB-18`、`BP-01`（范围里的分段清单）、`PL-05`～`PL-11`、`M-01`～`M-04` | EP-08、EP-20 |
 | `plugins` | 插件中心 | `PL-01`、`PL-03`、`PL-06`、`PL-07` | EU-01 |
 | `plugin-detail` | 插件详情 | `PL-02`、`PL-03`、`PL-07`、`PL-09`、`PL-05` | — |
 | `plugin-upload` | 上传与审核插件 | `PL-13`～`PL-18` | — |
@@ -5032,6 +5053,7 @@ type ProjectMeta = {
   owner: string; created_at: time; archived: boolean; archived_at: time | null;
   engine: string; engine_label: string;
   build_mode: "L2" | "L4";
+  schema_mode: "schema" | "free"; // 对象来源的生效值；没写的旧项目为 "free"（P-17）
   version_label: string;          // 主线当前版本，如 "v0.12"
   head: string;
   last_release: { version: string; at: time } | null;
@@ -5377,8 +5399,9 @@ type Flow = {
             stages: Record<string, SliceStageState>;
             note: string; no_rules: boolean }[];
   suggestions: Suggestions;
-  notices: { kind: "new_materials" | "changeset_conflict" | "assembly_pending"; count?: number; files?: string[];
-             text: string; action: SuggestionAction }[];
+  notices: { kind: "new_materials" | "changeset_conflict" | "assembly_pending" | "schema_tables_missing";
+             count?: number; files?: string[]; text: string; action: SuggestionAction;
+             actions?: { label: string; type: "navigate"; page: string; open?: string }[] }[];   // actions：多个去处时的按钮
 };
 
 type SuggestionAction =

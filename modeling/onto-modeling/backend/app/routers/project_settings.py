@@ -132,7 +132,10 @@ def put_schema_mode(project_id: str, request: Request, body: dict = Body(...)):
         raise ApiError("schema_mode_irreversible", "已有对象，不能改成按数据表建", 409,
                        {"mode": current["mode"], "switchable_to": schema_mode.switchable_to(current["mode"], root)})
     if not current["explicit"] or current["mode"] != mode:
+        from ..services import project_events
+
         deps.workspaces._update_meta(project_id, schema_mode=mode)
+        project_events.project_changed(project_id, ["schema_mode"])
     return schema_mode.view(deps.workspaces.get_project(project_id), root)
 
 

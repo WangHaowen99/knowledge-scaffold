@@ -25,6 +25,7 @@ from app.services import auth, schema_mode
 from app.services.flow import conditions, view
 from app.services.session_host import injection
 from app.services.workspace import META_FILE, WorkspaceManager
+from tests.autobuild_helpers import project_events
 from tests.test_changesets import main_write, obj
 from tests.test_flow_states import env  # noqa: F401 - 共用 fixture
 from tests.test_name_conflict import _import, _zip
@@ -75,6 +76,13 @@ def test_create_defaults_to_free_and_accepts_schema(client, manager):
     assert _meta(manager, default.json()["id"])["schema_mode"] == "free"
     assert client.get(f"{P}/{default.json()['id']}/schema-mode").json() == {
         "mode": "free", "explicit": True, "switchable_to": "schema"}
+
+    # 改了发 EP-20，同值不发
+    project_id = default.json()["id"]
+    assert _put(client, project_id, "schema").status_code == 200
+    _put(client, project_id, "schema")
+    updated = [event["data"] for event in project_events(project_id, "project.updated")]
+    assert len(updated) == 1 and updated[0]["fields"] == ["schema_mode"] and updated[0]["meta"]["schema_mode"] == "schema"
 
     chosen = client.post(P, json={"name": "表建模", "goal": "合成目标", "schema_mode": "schema"})
     assert chosen.status_code == 201 and chosen.json()["schema_mode"] == "schema"
