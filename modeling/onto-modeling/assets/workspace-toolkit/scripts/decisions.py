@@ -8,7 +8,8 @@
     target       落点 {kind: object|attribute|operation|rule|metric|item|scope, name, attribute?}
     category     含义 | 范围 | 冲突 | 取舍
     options[]    {id, label, effect}：effect 是选它会怎么改知识包
-    recommended  推荐项的选项 id；confidence 推荐项的把握（0～1）；sources 出处（不给用户看）
+    recommended  推荐项的选项 id；confidence 推荐项的把握（0～1）；conservative 最稳妥的选项 id（可选，自主构建
+                 把握不够时选它）；sources 出处（不给用户看）
     origin       哪一步登记的（界面上的步骤名）
     answer       {option_id?, custom_text?, by: user|auto, at}；applied 答案已落到文档里；assumption 没问、按推荐项记的
 
@@ -44,6 +45,7 @@ EFFECT_MAX = 200
 OPTIONS_MAX = 6
 LINE_MAX = 30  # 注入给助手的已定决定最多几条
 RECOMMENDED_TAG = '（推荐）'
+CONSERVATIVE_TAG = '（保守）'
 LOCK_REL = Path('.ontology-state') / 'blueprint.lock'
 _TICKET_RE = re.compile(r'决定\s*(\d{1,4})')
 _TAG_RE = re.compile(r'\s*[（(](?:推荐|保守)[)）]\s*$')
@@ -238,6 +240,9 @@ def normalize(root: Path, item) -> tuple[dict | None, str]:
     recommended = plain_label(item.get('recommended'))
     if recommended not in labels:
         return None, '推荐项要是其中一个选项的名字'
+    conservative = plain_label(item.get('conservative'))
+    if conservative and (conservative not in labels or conservative == recommended):
+        return None, '最稳妥的选项要是推荐项以外的一个选项'
     try:
         confidence = float(item.get('confidence'))
     except (TypeError, ValueError):
@@ -252,9 +257,12 @@ def normalize(root: Path, item) -> tuple[dict | None, str]:
     options.sort(key=lambda option: option['label'] != recommended)
     for index, option in enumerate(options):
         option['id'] = blueprint._option_id(index)
-    return {'title': title, 'background': background, 'target': _target(item['target']), 'category': category,
-            'options': options, 'recommended': options[0]['id'], 'confidence': round(confidence, 2),
-            'sources': sources, 'answer': None, 'applied': False}, ''
+    question = {'title': title, 'background': background, 'target': _target(item['target']), 'category': category,
+                'options': options, 'recommended': options[0]['id'], 'confidence': round(confidence, 2),
+                'sources': sources, 'answer': None, 'applied': False}
+    if conservative:
+        question['conservative'] = next(option['id'] for option in options if option['label'] == conservative)
+    return question, ''
 
 
 def _key(question: dict) -> tuple:
@@ -269,9 +277,14 @@ def find_same(doc: dict, question: dict) -> dict | None:
 
 
 def card(question: dict) -> dict:
-    """AskUserQuestion 的一题：推荐项排第一、label 带「（推荐）」，小标题写登记号。"""
-    options = [{'label': option['label'] + (RECOMMENDED_TAG if option['id'] == question.get('recommended') else ''),
-                'description': option.get('effect') or ''} for option in question.get('options') or []]
+    """AskUserQuestion 的一题：推荐项排第一、label 带「（推荐）」，最稳妥的带「（保守）」，小标题写登记号。"""
+    def tagged(option: dict) -> str:
+        if option['id'] == question.get('recommended'):
+            return option['label'] + RECOMMENDED_TAG
+        return option['label'] + (CONSERVATIVE_TAG if option['id'] == question.get('conservative') else '')
+
+    options = [{'label': tagged(option), 'description': option.get('effect') or ''}
+               for option in question.get('options') or []]
     return {'question': question['title'], 'header': ticket(question['id']), 'options': options, 'multiSelect': False}
 
 
