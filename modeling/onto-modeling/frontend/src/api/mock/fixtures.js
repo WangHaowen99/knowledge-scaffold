@@ -192,6 +192,16 @@ export function packs() {
 }
 
 // ---------- 项目内 ----------
+// schema 模式还没有数据表时流程里的提示（契约 FL-01 notices）
+export const schemaTablesMissingNotice = () => ({
+  kind: 'schema_tables_missing', count: 1, text: '还没有数据表',
+  action: { type: 'navigate', page: 'resources' },
+  actions: [
+    { label: '上传数据表', type: 'navigate', page: 'resources', open: 'upload' },
+    { label: '接入数据源', type: 'navigate', page: 'resources', open: 'datasource' },
+  ],
+});
+
 export function projectMeta(cardItem) {
   const { industry_label, slices, inbox_count, status, autobuild, publishable, landing_page, ...meta } = cardItem;
   return meta;
