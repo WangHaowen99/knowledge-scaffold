@@ -8,7 +8,7 @@ import { ShellG } from '../../shell/Shell.jsx';
 import { Button, Chip, Field, Icon, Menu, Prog, Toggle, cx, useOutside } from '../../ui/index.jsx';
 import { uiChip } from '../plugins/catalogModel.js';
 import { rejectedResourceMessage, uploadRules, validateResourceFiles } from '../../lib/resourceUpload.js';
-import { createBody } from './createBody.js';
+import { createBody, objectSourceApplies } from './createBody.js';
 import { deterministicDependency, deterministicDependencyMissing } from './deterministicDependency.js';
 import { modelDisplayName } from '../settings/settingsModel.js';
 import { NameCount, NameLimitHint, limitProjectName, nameAtLimit } from '../projects/NameCount.jsx';
@@ -19,6 +19,8 @@ const PURPOSES = [['auto', '由助手判断'], ['goal', '建模目标依据'], [
 const PURPOSE_LABEL = Object.fromEntries(PURPOSES);
 const isRequired = (p) => p.required || p.project_status === 'required';
 const CAP_ICON = { core: 'cube', trace: 'flask', codegen: 'code', diagram: 'branch' };
+// 对象来源（schema 模式设计第 6 节）：默认业务资料
+const OBJECT_SOURCES = [['schema', 'table', '数据表', '一张表一个对象'], ['free', 'filetext', '业务资料', '按业务建对象，再和表对照']];
 
 function useNameCheck(api, name) {
   const [res, setRes] = useState(null);
@@ -82,6 +84,7 @@ export default function CreatePage() {
   const [engine, setEngine] = useState('claude');
   const [model, setModel] = useState(null);
   const [buildMode, setBuildMode] = useState('L2');
+  const [schemaMode, setSchemaMode] = useState('free');
   const [busy, setBusy] = useState(false);
   const chk = useNameCheck(api, name);
 
@@ -137,7 +140,7 @@ export default function CreatePage() {
     setBusy(true);
     try {
       const finalName = conflict && chk.conflict?.candidates?.[0] ? chk.conflict.candidates[0] : name;
-      const meta = await api.createProject(createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode }));
+      const meta = await api.createProject(createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode, schemaMode }));
       toast(`项目已创建：${meta.name}`, 'check');
       setTimeout(() => navigate(pagePath(meta.landing_page || 'wb-materials', meta.id)), 600);
     } catch (e) {
@@ -226,6 +229,19 @@ export default function CreatePage() {
                     );
                   })}
                 </div>
+                {objectSourceApplies(starts) ? (
+                  <>
+                    <div className="sec-t" style={{ marginTop: 16 }}><Icon name="cube" size={14} />对象来源</div>
+                    <div className="grid2" style={{ gap: 12 }}>
+                      {OBJECT_SOURCES.map(([k, icon, title, desc]) => (
+                        <div key={k} className={cx('en-mode', schemaMode === k && 'on')} onClick={() => setSchemaMode(k)}>
+                          <div className="row"><b style={{ fontSize: 15 }}>{title}</b><span className="sp" /><span className={cx('rad', schemaMode === k && 'on')} /></div>
+                          <ul><li><Icon name={icon} size={12} />{desc}</li></ul>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
                 <input ref={fileRef} type="file" multiple hidden accept={rules.accept} onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
                 <div className="en-drop mt16" onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
                   <div className="ic"><Icon name="upload" size={20} /></div>

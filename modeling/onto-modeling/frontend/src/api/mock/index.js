@@ -186,6 +186,8 @@ export function createMockServer() {
       const base = F.flow({ trace: true });
       const stage = STAGES[stageOf(pid)];
       db.flows.set(pid, stage?.flow ? stage.flow(base) : base);
+      // ?mock=schema:empty：schema 模式还没有数据表的提示
+      if (sc.schema === 'empty') db.flows.get(pid).notices = [F.schemaTablesMissingNotice()];
     }
     return db.flows.get(pid);
   }
@@ -366,7 +368,7 @@ export function createMockServer() {
     if (chk.reason === 'conflict') return err(409, 'project_name_conflict', '同名项目已存在', { conflict: chk.conflict });
     const id = `${chk.package_name}-${uid().padStart(8, '0')}`.slice(0, 63);
     const c = {
-      ...F.projectCards()[4], id, name: chk.normalized, package_name: chk.package_name, goal: body.goal || '', build_mode: body.build_mode || 'L2',
+      ...F.projectCards()[4], id, name: chk.normalized, package_name: chk.package_name, goal: body.goal || '', build_mode: body.build_mode || 'L2', schema_mode: body.schema_mode || 'free',
       version_label: 'v0.1', last_activity_at: new Date().toISOString(), inbox_count: 0, industry_label: null, created_at: new Date().toISOString(),
     };
     db.cards.unshift(c);
@@ -444,6 +446,19 @@ export function createMockServer() {
     status: 200, headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${encodeURIComponent(cardOf(m[1])?.name || 'project')}-transfer.zip"` },
   }));
   on('GET', '/projects/([^/]+)/build-mode', ({ m }) => json(200, { build_mode: cardOf(m[1])?.build_mode || 'L2', autobuild_running: false, run_id: null }));
+  // 对象来源（schema 模式）：只能从数据表改成业务资料；?mock=schemamode:schema 让示例项目按数据表来
+  const schemaModeOf = (c) => {
+    const mode = c?.schema_mode || (sc.schemamode === 'schema' ? 'schema' : 'free');
+    return { mode, explicit: !!c?.schema_mode, switchable_to: mode === 'schema' ? 'free' : null };
+  };
+  on('GET', '/projects/([^/]+)/schema-mode', ({ m }) => json(200, schemaModeOf(cardOf(m[1]))));
+  on('PUT', '/projects/([^/]+)/schema-mode', ({ m, body }) => {
+    const c = cardOf(m[1]);
+    const cur = schemaModeOf(c);
+    if (body.mode !== cur.mode && body.mode !== cur.switchable_to) return err(409, 'schema_mode_irreversible', '对象来源改成业务资料后不能改回数据表');
+    if (c) c.schema_mode = body.mode;
+    return json(200, schemaModeOf(c || { schema_mode: body.mode }));
+  });
   on('PUT', '/projects/([^/]+)/build-mode', ({ m, body }) => { const c = cardOf(m[1]); if (c) c.build_mode = body.build_mode; return json(200, { build_mode: body.build_mode, autobuild_running: false, run_id: null }); });
   on('GET', '/projects/([^/]+)/events', ({ m, query }) => hub.open(projKey(m[1]), 'project', query));
   on('GET', '/projects/([^/]+)/usage', () => json(200, { calls: 214, input_tokens: 3200000, output_tokens: 410000, cost: { amount: 126, currency: 'CNY' }, last_activity_at: new Date().toISOString() }));

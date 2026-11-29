@@ -5,7 +5,7 @@
 // 新资料不在这里发增量更新：建模之后传了资料，流程里自己出现增量更新节点（R-02、节点模型重构 3）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, useProject } from '../../app/context.js';
-import { navigate, pagePath } from '../../app/router.js';
+import { hrefFor, navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText } from '../../api/errors.js';
 import { PageHead, ShellP } from '../../shell/Shell.jsx';
@@ -20,7 +20,7 @@ import { connectorsReady, editTarget, isSource } from './sourceModel.js';
 import { isSchemaTable, scopeLink } from './sheetScopeModel.js';
 import {
   PURPOSE_FALLBACK, checkUpload, extOf, fileIcon, findMaterial, fmtSize, materialTitle, metaText, sortMaterials,
-  pickDefault, purposeView, refSentence, replaceName, routeTarget, targetKey, textChip,
+  TABLE_ACCEPT, openIntent, pickDefault, purposeView, refSentence, replaceName, routeTarget, targetKey, textChip, withoutIntent,
 } from './resourcesModel.js';
 import '../../styles/evidence.css';
 import '../../styles/resources.css';
@@ -194,7 +194,7 @@ export default function ResourcesPage({ route }) {
   const [over, setOver] = useState(false);
   const [full, toggleFull] = useFullscreen();
   const inputRef = useRef(null);
-  const pickMode = useRef(null); // 文件选择框的用途：null 上传 / {replaceOf} 替换
+  const pickMode = useRef(null); // 文件选择框的用途：null 上传 / {replaceOf} 替换 / {purpose} 按预设用途上传
   const cancelled = useRef(new Set());
   const listRef = useRef(null);
   const [connectors, setConnectors] = useState(null); // DS-01：网关不可用或没有连接器时不出「接入数据源」
@@ -271,7 +271,7 @@ export default function ResourcesPage({ route }) {
 
   // ---------- 上传 ----------
   const patchUp = (key, patch) => setUps((u) => u.map((x) => (x.key === key ? { ...x, ...patch } : x)));
-  const upload = async (files, { replaceOf = null } = {}) => {
+  const upload = async (files, { replaceOf = null, purpose = null } = {}) => {
     const list = [...(files || [])];
     if (!list.length) return;
     // 先在本地挡掉格式不对、太大的（立刻显示红条），其余按顺序上传
@@ -293,7 +293,7 @@ export default function ResourcesPage({ route }) {
       try {
         const up = await services.upload(file, 'material', { projectId: pid, onProgress: (p) => patchUp(key, { pct: p }) });
         if (cancelled.current.has(key)) { api.deleteUpload(up.upload_id).catch(() => {}); continue; }
-        const r = await api.addResources(pid, { upload_id: up.upload_id });
+        const r = await api.addResources(pid, { upload_id: up.upload_id, ...(purpose ? { purpose } : {}) });
         setUps((u) => u.filter((x) => x.key !== key));
         done.push(r);
       } catch (e) {
@@ -320,11 +320,26 @@ export default function ResourcesPage({ route }) {
     pickMode.current = mode;
     const input = inputRef.current;
     if (!input) return;
-    input.accept = mode?.replaceOf ? `.${extOf(mode.replaceOf.name)}` : mode?.textOnly ? '.docx,.doc,.txt,.md' : rules.accept;
+    input.accept = mode?.replaceOf ? `.${extOf(mode.replaceOf.name)}` : mode?.textOnly ? '.docx,.doc,.txt,.md' : mode?.purpose === 'schema' ? TABLE_ACCEPT : rules.accept;
     input.multiple = !mode?.replaceOf;
     input.value = '';
     input.click();
   };
+  // 别处跳来（工作台「还没有数据表」）：open=upload 打开文件选择框，open=datasource 打开接入数据源抽屉；只做一次，做完从地址里去掉
+  const intent = openIntent(route?.query || {});
+  const intentDone = useRef(false);
+  useEffect(() => {
+    if (!intent || intentDone.current) return;
+    if (intent.open === 'datasource') {
+      if (!connectorsReady(connectors)) return; // 连接器还没取到；网关不可用时不出抽屉，页头也没有这个按钮
+      setSrcOpen({ connectors: connectors.items });
+    } else {
+      choose(intent.purpose ? { purpose: intent.purpose } : null);
+    }
+    intentDone.current = true;
+    window.history.replaceState(null, '', hrefFor(pagePath(PAGE, pid), withoutIntent(route.query)));
+  }, [intent?.open, connectors]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const dismissUp = (u) => {
     if (u.state === 'up') cancelled.current.add(u.key);
     setUps((list) => list.filter((x) => x.key !== u.key));
@@ -437,7 +452,7 @@ export default function ResourcesPage({ route }) {
 
       <input
         ref={inputRef} type="file" hidden
-        onChange={(e) => { const mode = pickMode.current; upload(e.target.files, mode?.replaceOf ? { replaceOf: mode.replaceOf } : {}); }}
+        onChange={(e) => { const mode = pickMode.current; upload(e.target.files, mode?.replaceOf ? { replaceOf: mode.replaceOf } : { purpose: mode?.purpose || null }); }}
       />
       <DeleteDialog
         m={del} onClose={() => setDel(null)}

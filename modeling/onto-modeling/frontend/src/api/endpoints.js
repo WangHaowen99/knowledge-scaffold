@@ -60,6 +60,8 @@ export function createApi(client) {
     setEngine: (id, body) => client.put(`${P(id)}/engine`, body), // P-12
     buildMode: (id) => client.get(`${P(id)}/build-mode`), // P-13
     setBuildMode: (id, build_mode) => client.put(`${P(id)}/build-mode`, { build_mode }), // P-13
+    schemaMode: (id) => client.get(`${P(id)}/schema-mode`), // 对象来源（schema 模式）
+    setSchemaMode: (id, mode) => client.put(`${P(id)}/schema-mode`, { mode }), // 对象来源；不允许的方向回 409 schema_mode_irreversible
     projectMcpServers: (id) => client.get(`${P(id)}/mcp-servers`), // P-14
     saveProjectMcpServers: (id, body) => client.put(`${P(id)}/mcp-servers`, body), // P-14
     projectEventsUrl: (id, q) => client.url(`${P(id)}/events`, q), // P-15

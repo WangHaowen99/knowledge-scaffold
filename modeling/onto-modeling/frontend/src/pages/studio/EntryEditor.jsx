@@ -16,7 +16,7 @@ import EvidencePicker from './EvidencePicker.jsx';
 import SourceChips, { useKnownMaterials } from './SourceChips.jsx';
 import { KindChip, KindDot, LockBar, askAssistant, useLockCopy } from './parts.jsx';
 import {
-  CONFIDENCE_CHIP, STALE_DRAFT_TEXT, anchorChipLabel, commitSummary, fieldErrorMap, formFromEntry, hhmm, kindLabel,
+  CONFIDENCE_CHIP, STALE_DRAFT_TEXT, anchorChipLabel, commitSummary, fieldErrorMap, fieldTags, formFromEntry, hhmm, kindLabel,
   openDraft, rejectSummary, resolutionLabel, summarizeFormChanges,
 } from './studioModel.js';
 
@@ -291,6 +291,9 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
 
   const isObject = entry.kind === 'object';
   const fieldsByCol = new Map((entry.fields || []).map((f) => [f.column, f.evidence]));
+  // 派生、非库字段标签跟着已保存的属性规则走（按列名对上）；有标签时属性列放宽，放得下名字和标签
+  const tags = isObject ? fieldTags(entry) : {};
+  const tagged = form.fields.some((f) => tags[f.column]);
   const exclude = [entry.id, ...(form.relations || [])];
   const relRows = (form.relations || []).map((rid) => rows.find((r) => r.id === rid) || { id: rid, name: rid.split(':').pop() });
   const saveText = save.kind === 'saving' ? '正在暂存…'
@@ -351,7 +354,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                 <div className="sec-t mt16">属性 · {form.fields.length}<span className="sp" /><Button size="xs" kind="ghost" icon="plus" onClick={() => change({ fields: [...form.fields, { name: '', column: '', type: '文本', evidence_anchor: null, expert_confirmed: false }] })}>添加属性</Button></div>
                 <div className="tbl-wrap">
                   <table className="tbl stt-ed" style={{ tableLayout: 'fixed' }}>
-                    <colgroup><col style={{ width: 112 }} /><col style={{ width: 150 }} /><col style={{ width: 92 }} /><col /></colgroup>
+                    <colgroup><col style={{ width: tagged ? 172 : 112 }} /><col style={{ width: 150 }} /><col style={{ width: 92 }} /><col /></colgroup>
                     <thead><tr><th>属性</th><th>列名</th><th>类型</th><th>证据</th></tr></thead>
                     <tbody>
                       {form.fields.map((f, i) => {
@@ -359,7 +362,14 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                         const evErr = errs[`fields[${i}].evidence`];
                         return (
                           <tr key={i}>
-                            <td><input className="cell" value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} /></td>
+                            <td>
+                              {tags[f.column] ? (
+                                <div className="row g4">
+                                  <input className="cell" style={{ minWidth: 0 }} value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} />
+                                  <Chip tone={tags[f.column] === '派生' ? 'indigo' : 'gray'} sm>{tags[f.column]}</Chip>
+                                </div>
+                              ) : <input className="cell" value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} />}
+                            </td>
                             <td>
                               <input className={cx('cell mono', colErr && 'err')} value={f.column} placeholder="列名" onChange={(e) => setField(i, { column: e.target.value })} />
                               {colErr ? <div className="xs" style={{ color: 'var(--red)', marginTop: 3 }}>{colErr}</div> : null}

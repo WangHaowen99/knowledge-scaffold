@@ -270,6 +270,12 @@ export function register(ctx) {
     if (STEPS[x.key]) sections.push({ level: 2, title: '步骤', content_md: STEPS[x.key].map((s, i) => `${i + 1}. ${s}`).join('\n') });
     else if (x.kind === 'rule') sections.push({ level: 2, title: '条件与结论', content_md: `${x.name.replace(/^R-\d+\s*/, '')}：满足条件时按规则执行，否则生成审批提示。` });
     else if (x.kind === 'metric') sections.push({ level: 2, title: '口径', content_md: `${x.name.replace(/^M-\d+\s*/, '')} = 统计周期内符合条件的补货单数 ÷ 补货单总数。` });
+    // ?mock=tags：对象带「对象属性清单」表，最后一个属性标派生、倒数第二个标非库字段（Studio 属性标签）
+    if (sc.tags && x.kind === 'object' && fields.length >= 2) {
+      const rule = (i) => (i === fields.length - 1 ? '派生：由 [[补货建议]] 写入' : i === fields.length - 2 ? '非库字段' : '无');
+      const rows = fields.map((f, i) => `| ${f.name} | ${f.column} | | 否 | ${f.type} | 无 | ${rule(i)} |`);
+      sections.push({ level: 1, title: '对象属性清单', content_md: ['| 中文名称 | 英文名称 | 描述 | 主键 | 类型 | 属性别名 | 属性规则 |', '|---|---|---|---|---|---|---|', ...rows].join('\n') });
+    }
     const [table, tableLabel] = TABLE[x.key] || [];
     return {
       id: x.id, kind: x.kind, key: x.key, name: x.name, path: pathOf(x),

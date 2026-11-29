@@ -42,6 +42,21 @@ export function createdText(meta) {
   return [ymd(meta.created_at), CREATED_FROM[meta.created_from]].filter(Boolean).join(' · ');
 }
 
+// 对象来源（schema 模式）：值取接口，接口没回时取项目元数据，都没有按业务资料（旧项目）。
+// switchable_to 决定出不出「改为…」；改成业务资料改后不能改回，要确认
+const SCHEMA_MODE_LABEL = { schema: '数据表', free: '业务资料' };
+export function schemaModeRow(res, meta) {
+  const mode = res?.mode || meta?.schema_mode || 'free';
+  const to = res?.switchable_to;
+  return {
+    mode,
+    value: SCHEMA_MODE_LABEL[mode] || SCHEMA_MODE_LABEL.free,
+    action: SCHEMA_MODE_LABEL[to] && to !== mode
+      ? { to, label: `改为${SCHEMA_MODE_LABEL[to]}`, confirm: to === 'free' ? '改后不能改回' : null }
+      : null,
+  };
+}
+
 // P-05 只带改了的字段
 export function basicPatch(meta, form) {
   const out = {};
