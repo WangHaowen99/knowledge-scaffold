@@ -430,6 +430,7 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
         suggestions = _paused_controls()
     suggestions = {**suggestions, "note": suggestions.get("note"), "rev": next_rev()}
     progress_nodes = [node for node in nodes if node["counts_in_progress"]]
+    required_done = bool(progress_nodes) and all(hits.get(node["id"]) for node in progress_nodes)
     result = {
         "flow_hash": flow.get("flow_hash") or "",
         "nodes": nodes,
@@ -440,7 +441,8 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
         "slice_stages": [],
         "slices": [],
         "suggestions": suggestions,
-        "notices": _notices(suggest_context) + _schema_notice(root, hits) + _assembly_notice(root),
+        "notices": (_notices(suggest_context) + _schema_notice(root, hits)
+                    + _reconcile_notices(root, required_done) + _assembly_notice(root)),
         "stage": stage,
         # 进度：必需节点里主线上满足完成判定的（已确认与过期都算做过）；助手副本里的改动要这一轮合入才算
         "progress": {
@@ -584,6 +586,17 @@ def _schema_notice(root: Path, hits: dict) -> list[dict]:
              "action": {"type": "navigate", "page": "resources"},
              "actions": [{"label": "上传数据表", "type": "navigate", "page": "resources", "open": "upload"},
                          {"label": "接入数据源", "type": "navigate", "page": "resources", "open": "datasource"}]}]
+
+
+def _reconcile_notices(root: Path, required_done: bool) -> list[dict]:
+    """对照结果里的缺数据（必需节点都完成后）、待判断的项（schema-modes 第 5 节）。"""
+    from .. import schema_reconcile
+
+    try:
+        return schema_reconcile.notices(root, required_done=required_done)
+    except Exception:  # noqa: BLE001 - 提示出不来不影响流程
+        _log.warning("对照结果的提示算不出来", exc_info=True)
+        return []
 
 
 def _assembly_notice(root: Path) -> list[dict]:
