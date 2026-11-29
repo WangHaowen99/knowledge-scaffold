@@ -66,8 +66,8 @@ python3 .claude/scripts/research_checker.py check
 Handle reply:
 - **修正** / **人工确认** → 按 `.claude/commands/ontology-research.md` 的 Step 4.5 处理
 - **资料分析** → read `.claude/commands/ontology-research.md` and follow it
-- **提取对象** → 用户坚持时按 `.claude/STEP0_TEMPLATE.md` 的 **跳步守卫** 先提示后果，
-  再由用户决定；不要主动推荐这条路。
+- **提取对象** → 用户坚持时说一句后果（来源报告没过核验，错误字段会带进对象），照 `/ontology-extract-object` 做，当作用户已明确要求不管核验直接提取（它的摘要会写明来源报告未通过内容验收）；
+  不再追问，也不要主动推荐这条路。
 
 **资料分析完成:**
 

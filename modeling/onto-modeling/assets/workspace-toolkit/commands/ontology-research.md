@@ -51,7 +51,7 @@ c) [specific gap or topic]
 d) 自定义方向...
 ```
 
-先 `python3 .claude/scripts/state_helper.py acquire research confirm`，再 ask the user to select one or more directions (or type a custom direction)；回复后 `acquire research start`。Record selected directions as FOCUS_DIRECTIONS.
+不问用户选哪几个方向：`$ARGUMENTS` 或用户消息里给了方向就用它；没给就把上面找出的方向全部作为 FOCUS_DIRECTIONS，在最后的小结里点名补了哪些方向。上面的建议清单不展示给用户。
 
 ## Step 1.4: 资料用途清单
 
@@ -147,10 +147,11 @@ python3 .claude/scripts/research_checker.py check
 - **确定性错误**（计数不符、ID 静默变化、字段不在表头、来源定位不到）→ 按错误项
   修正报告正文，修正后重跑本步骤。失败草稿保留，不删除报告、不重建项目。
 - **待人工确认条目**（输出里标 `[待人工确认]`）→ 条目原文是工作记录，**不要原样转给用户**。
-  逐条按 `INTERACTION_CONVENTIONS.md`「请专家确认卡类」处理：有明确默认做法的（如输出类对象
-  数据来源为「无」、资料用途可按内容判断）直接按默认处理并在报告里写明结论；只有需要业务判断的
-  才改写成业务问题问用户（问之前 `acquire research confirm`，回复后 `acquire research start`）。处理完后在报告「缺口与待决」里把对应条目改成 `- [x]` 并补上结论，
-  再重跑本步骤。
+  逐条按 `INTERACTION_CONVENTIONS.md`「提问规程」与「请专家确认卡类」处理：有明确默认做法的（如输出类对象
+  数据来源为「无」、资料用途可按内容判断）直接按默认处理并在报告里写明结论；只有过了门槛、需要业务判断的
+  才改写成业务问题登记（落点 `item`：报告里的业务名；整体范围的用 `scope`），登记通过后弹卡问用户
+  （问之前 `acquire research confirm`，回复后 `acquire research start`）——这些条目挡着验收，所以要当场问。处理完后在报告「缺口与待决」里把对应条目改成 `- [x]` 并补上结论，
+  再重跑本步骤，答案已写进报告的运行 `python3 .claude/scripts/blueprint.py applied 决定N`。
 - 修正两轮仍不通过时停下来（先 `acquire research confirm`），向用户报告剩余错误项与建议，不要反复重写报告。
 
 **脚本自身报错或缺失**（输出不是上述三种退出码的正常结果）：向用户说明"无法核验"，
@@ -171,26 +172,27 @@ commit 前置 hook 会再跑一次同一检查；未通过时提交会被阻止�
 
 
 **Step 4.5 修正两轮仍未通过时**（不要提议提取对象）：先 `python3 .claude/scripts/state_helper.py acquire research confirm`，
-用业务话说明报告还差什么（哪些出处对不上、哪些字段在表头里找不到），只把需要用户给业务结论的条目问出来，
+用业务话说明报告还差什么（哪些出处对不上、哪些字段在表头里找不到），只把需要用户给业务结论的条目按「提问规程」登记后问出来，
 不列「修正 / 人工确认」这类菜单——怎么改报告是你的事。用户回复后 `acquire research start`，回到 Step 4.5，通过后进 Step 6。
 
 ## Step 6: 统一叫法与待定问题（建模蓝图）
 
-建模不分段，资料分析之后一次提取整个项目（F8）。蓝图文件 `research/blueprint.json` 只记两样东西：资料里同一个东西的
-几种叫法定用哪个、需要用户给业务结论的问题。它**只由脚本写**：你先写一份草稿 JSON，再让脚本校验、编号后落盘。
+建模不分段，资料分析之后一次提取整个项目（F8）。蓝图文件 `research/blueprint.json` 记两样东西：资料里同一个东西的
+几种叫法定用哪个、需要用户给业务结论的问题（各步登记的问题和回答都在这里）。它**只由脚本写**：叫法和目标问题写草稿 JSON
+让 `blueprint.py write` 落盘；其余问题按 `INTERACTION_CONVENTIONS.md`「提问规程」用 `blueprint.py ask` 登记。
 
 1. 读已验收的资料分析报告和资料用途清单，找出：
    - 同一个业务概念在资料里有几种叫法的（如「客户 / 顾客」），定一个用资料里最常用、最正式的叫法；
-   - 需要用户给业务结论的取舍（以哪个为准、要不要建），编号、文件名、格式这些你自己定，不问。
-2. 写草稿 `.ontology-state/blueprint-draft.json`（字段名照写，名称用资料里的业务叫法，不编造）：
+   - 需要用户给业务结论的取舍（以哪个为准、要不要建），编号、文件名、格式这些你自己定，不问；这些问题在第 4 步登记，不写进蓝图草稿。
+2. 写草稿 `.ontology-state/blueprint-draft.json`（字段名照写，名称用资料里的业务叫法，不编造；草稿里只写 slices、terms 和目标问题）：
 
    ```json
    {"slices": [{"name": "全部"}],
     "terms": {"aligned": ["已经统一的叫法"], "ambiguous": [{"variants": ["叫法一", "叫法二"], "chosen": "叫法一"}]},
-    "questions": [{"title": "需要用户回答的业务问题", "background": "为什么要问（一句）", "options": ["选项一", "选项二"]}]}
+    "questions": []}
    ```
 
-   `slices` 固定只写一段「全部」，不要拆。要解决的问题就是平台注入的「建模目标」，草稿里不写目标；读不了的资料由资料区显示，草稿里也不写「不在范围」。
+   `slices` 固定只写一段「全部」，不要拆。`questions` 只放下面说的目标问题，没有就留空。要解决的问题就是平台注入的「建模目标」，草稿里不写目标；读不了的资料由资料区显示，草稿里也不写「不在范围」。
    **资料和建模目标对不上、或目标太笼统**（比如目标说补货单，资料讲的是盘点）时，在 `questions` 里加一个目标问题，
    不要用 AskUserQuestion 问（自主构建时那会被策略代答）：
    `{"kind": "goal", "title": "资料讲的是…，和目标里的…对不上，以哪个为准？", "background": "一句依据",
@@ -202,7 +204,10 @@ commit 前置 hook 会再跑一次同一检查；未通过时提交会被阻止�
    ```
 
    输出 `ok:…` 才算写好；输出 `error:…` 时按提示改草稿再写，不要手工改 `research/blueprint.json`。
-4. 提交：`git add research/blueprint.json && git commit -m "research: 统一叫法与待定问题"`。
+4. 其余要用户给业务结论的问题，按「提问规程」写登记草稿（`origin` 写「资料分析」，落点用 `item`：报告里的业务名，整体范围的用 `scope`），
+   运行 `python3 .claude/scripts/blueprint.py ask <草稿>`。**资料分析阶段登记的问题默认不弹卡**：登记好就留在待处理里等用户回答，
+   答案之后随消息带给提取各步；只有 Step 4.5 那种挡住验收的才当场弹卡。输出 `error` 的照规程改草稿重登，两次不过用 `assume`。
+5. 提交：`git add research/blueprint.json && git commit -m "research: 统一叫法与待定问题"`。
 
 先 `python3 .claude/scripts/state_helper.py release research`，再用一两句说明资料分析的结论、定了几个统一叫法、有几个问题等用户回答；
 不列下一步菜单（界面的建议条会给出），也**不要用提问（AskUserQuestion / ask_user）问「接下来怎么建」**——说完就 Stop，
