@@ -96,8 +96,8 @@ def _ids(built: dict) -> list[str]:
 def test_modeling_is_two_nodes_and_the_rule_step_is_gone():
     bare = assemble.assemble([_core()])
     ids = [node["id"] for node in bare["nodes"]]
-    assert ids == ["core.research", "core.object", "core.operation", "core.update", "core.metric", "core.validate",
-                   "core.publish"]
+    assert ids == ["core.research", "core.object", "core.reconcile", "core.operation", "core.update", "core.metric",
+                   "core.validate", "core.publish"]
     by_id = {node["id"]: node for node in bare["nodes"]}
     found = by_id["core.object"]
     assert (found["title"], found["after"], found["done"], found["stale_on"]) == (
@@ -105,14 +105,15 @@ def test_modeling_is_two_nodes_and_the_rule_step_is_gone():
     assert found["produces"] == ["ontology/object/*"] and "writes" not in found
     found = by_id["core.operation"]
     assert (found["title"], found["after"], found["done"], found["stale_on"]) == (
-        "提取操作", "core.object", ["operation"], ["research", "object_set"])
+        "提取操作", "core.reconcile", ["operation"], ["research", "object_set"])
     assert found["produces"] == ["ontology/operation/*", "ontology/rule/*"]
     assert found["writes"] == ["ontology/logic/*", "ontology/metric/*", "ontology/object/*"]
     assert all(by_id[node_id]["after"] == "core.operation" for node_id in ("core.update", "core.metric", "core.validate"))
     assert not any(node.get("per_slice") or node.get("steps") for node in bare["nodes"])
     # 「规则」一步删了：补抽规则就是指标旁支那一条命令
     assert {name: spec["node"] for name, spec in bare["commands"].items() if spec.get("node")} == {
-        "research": "core.research", "extract-object": "core.object", "extract-operation": "core.operation",
+        "research": "core.research", "extract-object": "core.object", "reconcile-schema": "core.reconcile",
+        "extract-operation": "core.operation",
         "extract-rule-metric": "core.metric", "validate": "core.validate", "update": "core.update"}
     assert bare["aliases"] == {"core.model": "core.operation", "core.rule_metric": "core.metric",
                                "core.consistency": "core.validate"}

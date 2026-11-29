@@ -49,7 +49,8 @@ STEPS = ROUND_STEPS
 OBJECT = "ontology/object/订单.md"
 OPERATION = "ontology/operation/下单.md"
 SCOPE_FILE = ROUND_SCOPE_FILE
-ORDER_WITH_PACK = ["core.research", "diagram.flowchart", "core.object", "core.operation", "intake.scope", "intake.apply",
+ORDER_WITH_PACK = ["core.research", "diagram.flowchart", "core.object", "core.reconcile", "core.operation", "intake.scope",
+                   "intake.apply",
                    "intake.check", "core.update", "core.metric", "core.validate", "trace.trace", "codegen.codegen",
                    "codegen.solver", "core.publish"]
 MAINLINE = ["core.research", "core.object", "core.operation", "intake.scope", "intake.apply", "intake.check",

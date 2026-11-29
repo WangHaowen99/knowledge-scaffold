@@ -24,6 +24,7 @@ contributes:
     - ontology
     - ontology-research
     - ontology-extract-object
+    - ontology-reconcile-schema
     - ontology-extract-operation
     - ontology-extract-rule-metric
     - ontology-validate
@@ -38,6 +39,7 @@ contributes:
     - composition-analysis-agent
     - question-extraction-agent
     - extract-objects-agent
+    - reconcile-schema-agent
     - extract-operation-agent
     - rule-metric-extraction-agent
     - coverage-check-agent

@@ -129,6 +129,9 @@ Set `EXCEL_CONTEXT` = 脚本 stdout。若 stdout 为空，置为 `（无同名 E
 - 退出码 0：stdout 是摘要 JSON。`created` 是这次新生成的对象文件，记为 `GENERATED_FILES`；`skipped` 是已有对象的表；`conflicts`（同名表两边列不同、对象名重名）、`skipped_relations`（多列外键、引用的表不在范围内）写进本轮摘要的注意事项；`no_primary_key` 里的对象要在真实列上标主键。
 - 退出码 2 或 3：把 stdout 里的 `message` 原样告诉用户，`release extract-object` 后停下。不要改成自己提取对象。
 - 之后只补占位：生成的文档里所有 `{待填写…}`（中文名称、描述、属性别名、对象描述、关系名、布尔取值含义），对象别名可以在表名后追加。**不新增、不删除对象，不删属性行，不改「数据来源」「英文名称」。** 表里没有、要算出来的属性可以加，必须带「派生」标签（`派生：由 [[操作名]] 写入`）。
+- 资料里提到、表里没有的对象和属性（覆盖检查的缺口、补占位时看到的）不建对象、不加属性，用 `mention` 记下，进缺数据清单：
+  `python3 .claude/scripts/schema_reconcile.py mention --json '[{"kind": "object", "name": "发票", "evidence": "resource/资料.docx#p:3"}, {"kind": "attribute", "object": "订单", "name": "物流单号", "evidence": "…"}]'`
+  （`evidence` 写出处；退出码 2 时按 `message` 改正重试）。
 - 跳过 Step 2；Step 3 按其中「schema 模式」的写法派子代理。下面几条照样适用于补占位。
 
 **`SCHEMA_MODE = free`：对象从业务资料（流程图摘要、资料分析报告）来，表只当证据。** 能对上业务对象的表，按下面的规则写属性和「数据来源」；对不上任何业务对象的表不建对象。
@@ -228,7 +231,7 @@ CHECK_TYPE: object
 ```
 
 Display coverage results〔自主构建跳过：不展示，只处理缺口〕. Handle gaps（全部补充 / 选择性补充 / 跳过），with one-retry limit；问用户前 `acquire extract-object confirm`，回复后切回 `objects`。
-schema 模式不补建对象：缺口是资料里提到、表里没有的东西，写进本轮摘要的注意事项，不问用户。
+schema 模式不补建对象：缺口是资料里提到、表里没有的东西，按 Step 1.6 用 `mention` 记下，不问用户。
 
 **BFO 参考提醒（可选）**〔自主构建跳过〕：按 `.claude/reference/BFO_MODELING_GUIDE.md` §10 评估是否触发：
 - 用 §10.2 的对象关键词列表对本批次对象文件名做子串匹配，得到 `matched_keywords`（去重，最多取 5 个）。
@@ -272,6 +275,9 @@ schema 模式不补建对象：缺口是资料里提到、表里没有的东西�
 When user confirms（回复 **确认** 或等价的肯定词，如"好的"、"可以"、"没问题"、"继续"、"是"）: `acquire extract-object objects`，then
 
 Determine TOPIC from flowchart summary filenames, research report filenames, or ask user.
+
+`SCHEMA_MODE = schema` 时先 `python3 .claude/scripts/schema_reconcile.py report`（写对照结果，记下的缺数据从这里进清单），
+提交时把 `reports/schema-reconcile.json`、`reports/schema-reconcile.md`、`reports/schema-decisions.json`（有才加）一起加上。
 
 ```bash
 git add ontology/object/

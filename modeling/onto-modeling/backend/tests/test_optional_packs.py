@@ -87,7 +87,8 @@ def test_builtin_optional_packs_are_imported_and_pass_static_checks(env, tmp_pat
 def test_core_no_longer_carries_split_out_commands_and_keeps_knowledge_loading():
     toolkit = ASSETS / "workspace-toolkit"
     commands = {path.stem for path in (toolkit / "commands").glob("*.md")}
-    assert commands == {"ontology", "ontology-research", "ontology-extract-object", "ontology-extract-operation",
+    assert commands == {"ontology", "ontology-research", "ontology-extract-object", "ontology-reconcile-schema",
+                        "ontology-extract-operation",
                         "ontology-extract-rule-metric", "ontology-validate", "ontology-update", "ontology-evolution",
                         "ontology-impact", "ontology-query", "ontology-overview", "version"}
     # 知识的存放与加载留在 core（第 14 章第 15 项）；新增条目的知识沉淀能力已删除，工作区说明不再指向它
@@ -112,7 +113,7 @@ def test_new_project_enables_default_capabilities(env):
     assert "domain-extend-add" not in commands  # 可选包不默认启用
     flow = json.loads((root / ".claude" / "flow.yaml").read_text(encoding="utf-8"))
     assert [node["id"] for node in flow["nodes"]] == [
-        "core.research", "diagram.flowchart", "core.object", "core.operation", "core.update", "core.metric",
+        "core.research", "diagram.flowchart", "core.object", "core.reconcile", "core.operation", "core.update", "core.metric",
         "core.validate", "trace.trace", "codegen.codegen", "codegen.solver", "core.publish"]
     assert flow["commands"]["trace"]["node"] == "trace.trace" and flow["commands"]["flowchart"]["node"] == "diagram.flowchart"
     assert "ontology-codegen-scan" in flow["available_commands"]
@@ -122,13 +123,14 @@ def test_core_only_project_assembles_and_filters_suggestions(env):
     manager, client = env
     root = manager.project_root(manager.create_project("只有核心", packs=[])["id"])
     assert set(_lock_names(root)) == {"core"}
-    assert _commands(root) == {"ontology", "ontology-research", "ontology-extract-object", "ontology-extract-operation",
+    assert _commands(root) == {"ontology", "ontology-research", "ontology-extract-object", "ontology-reconcile-schema",
+                               "ontology-extract-operation",
                                "ontology-extract-rule-metric", "ontology-validate",
                                "ontology-update", "ontology-evolution", "ontology-impact", "ontology-query",
                                "ontology-overview", "version"}
     flow = json.loads((root / ".claude" / "flow.yaml").read_text(encoding="utf-8"))
     assert [node["id"] for node in flow["nodes"]] == [
-        "core.research", "core.object", "core.operation", "core.update", "core.metric", "core.validate",
+        "core.research", "core.object", "core.reconcile", "core.operation", "core.update", "core.metric", "core.validate",
         "core.publish"]
     assert not any(node.get("steps") or node.get("per_slice") for node in flow["nodes"])  # 不再分段，也没有「场景」一步
     suggested = {item.get("command") for items in flow["next_steps"].values() for item in items}
