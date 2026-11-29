@@ -45,7 +45,15 @@ flow_state = _flow_state()
 
 
 def _core() -> tuple[str, str, dict]:
-    return ("core", "0.6.0", yaml.safe_load((TOOLKIT / "flow.yaml").read_text(encoding="utf-8")))
+    """core 的流程。core 自己的「对照数据表」（core.reconcile）去掉，只用合成节点：挂在它后面的改挂到它的上游。"""
+    data = yaml.safe_load((TOOLKIT / "flow.yaml").read_text(encoding="utf-8"))
+    removed = {node["id"]: node.get("after") for node in data["nodes"]
+               if isinstance(node.get("need"), dict) and "required_when" in node["need"]}
+    data["nodes"] = [{**node, "after": removed[node["after"]]} if isinstance(node.get("after"), str)
+                     and node["after"] in removed else node for node in data["nodes"] if node["id"] not in removed]
+    data["commands"] = {name: spec for name, spec in (data.get("commands") or {}).items()
+                        if not (isinstance(spec, dict) and spec.get("node") in removed)}
+    return ("core", "0.6.0", data)
 
 
 def _node(**fields) -> dict:
