@@ -22,6 +22,7 @@
 | 资料分析 | `/ontology-research <领域>` | 对领域资料做系统分析，生成分析报告（写入 `research/`），统一叫法与待定问题写进建模蓝图；`phase=blueprint` 只重做建模蓝图 |
 | 流程图（可选）| `/ontology-flowchart [领域]` | 创建/初始化/刷新业务流程图；流程简单时可跳过 |
 | 对象提取 | `/ontology-extract-object` | 从流程图摘要或分析报告提取业务对象 |
+| 对照数据表 | `/ontology-reconcile-schema` | 把数据表和对象逐项对照，给每一项归类 |
 | 操作提取 | `/ontology-extract-operation` | 基于已确认对象提取业务操作 |
 | 规则与指标 | `/ontology-extract-rule-metric` | 补抽规则、提取指标（可选；操作提取时已一起抽过） |
 | 质量检查 | `/ontology-validate [文件名...]` | 分两阶段校验：规则检查 → 语义检查（报告写入 `reports/`） |

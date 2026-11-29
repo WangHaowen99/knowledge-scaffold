@@ -63,7 +63,7 @@ _GENERIC_AGENT_TYPES = frozenset({"", "general-purpose"})
 # 平台派给子代理的说明里写着读哪个子代理文档（.claude/agents/<名>.md）：按它给中文名
 _AGENT_LABELS = {
     "research-agent": "资料分析", "composition-analysis-agent": "规则组合分析",
-    "question-extraction-agent": "业务问题梳理", "extract-objects-agent": "对象提取",
+    "question-extraction-agent": "业务问题梳理", "extract-objects-agent": "对象提取", "reconcile-schema-agent": "数据表对照",
     "extract-operation-agent": "操作提取", "rule-metric-extraction-agent": "规则与指标提取",
     "coverage-check-agent": "覆盖检查", "rule-check-agent": "规则检查", "rule-fix-agent": "规则修复",
     "semantic-check-agent": "语义检查", "semantic-fix-agent": "语义修复", "update-impact-agent": "影响分析",

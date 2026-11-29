@@ -7,6 +7,7 @@
 - `schema_mode`：项目的对象来源是数据表（主线元数据 `schema_mode == "schema"`）；
 - `schema_reconcile`：显式选了 schema free 模式（业务资料），并且项目里有表（「对照数据表」按必需出现）；
 - `tables_present`：不是 schema 模式，并且项目里有表（没选过对象来源的旧项目，「对照数据表」按可选出现）；
+- `schema_reconcile_done`：有对照结果，且结果按现在的对象来源算（「对照数据表」的完成判定）；
 - `schema_reconciled`：有对照结果，且结果的指纹等于现在的（「对照数据表」的完成判定，按给的目录算：助手副本里算副本）；
 - `deterministic_contract_verified`：至少一个启用的确定性契约通过当前修订验证，且静态检查无问题。
 
@@ -84,6 +85,20 @@ def _schema_reconciled(root: Path) -> bool:
     return schema_reconcile.is_current(root)
 
 
+def _schema_reconcile_done(root: Path) -> bool:
+    """「对照数据表」的完成判定：有对照结果，且结果是按现在的对象来源算的。过时与否交给 stale_on（改一个属性
+    不该让已确认的对照变成没做完）；从「数据表」改成「业务资料」后，提取对象时留下的结果不算对照过。"""
+    import json
+
+    from .. import schema_mode
+
+    try:
+        result = json.loads((Path(root) / "reports" / "schema-reconcile.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(result, dict) and result.get("mode") == schema_mode.read(root)["mode"]
+
+
 def _deterministic_contract_verified(root: Path) -> bool:
     # 延迟导入，避免流程内核加载时反向初始化发布/Contract 服务。
     from .. import deterministic_contract
@@ -98,6 +113,7 @@ CONDITIONS = {
     "schema_reconcile": _schema_reconcile,
     "tables_present": _tables_present,
     "schema_reconciled": _schema_reconciled,
+    "schema_reconcile_done": _schema_reconcile_done,
     "deterministic_contract_verified": _deterministic_contract_verified,
 }
 # 条件名 → 结束这一轮（「这一轮不处理」），结束了返回 True、这一轮已经结束返回 False

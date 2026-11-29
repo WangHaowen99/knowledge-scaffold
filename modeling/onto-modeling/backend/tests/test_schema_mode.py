@@ -348,3 +348,16 @@ def test_flywheel_checks_pass_schema_mode_to_toolkit_scripts(tmp_path, monkeypat
     monkeypatch.setattr(checks.subprocess, "run", fake_run)
     checks._script(root, "ontology_checker.py", "ontology", "--json")
     assert captured[schema_mode.CHECKER_ENV] == "legacy"
+
+
+def test_reconcile_done_requires_a_result_for_the_current_object_source(tmp_path):
+    """从「数据表」改成「业务资料」后，提取对象时留下的对照结果不算对照过。"""
+    root = tmp_path / "p"
+    _write_meta(root, schema_mode="free")
+    assert conditions.holds("schema_reconcile_done", root) is False
+    (root / "reports").mkdir()
+    report = root / "reports" / "schema-reconcile.json"
+    report.write_text(json.dumps({"version": 1, "mode": "schema"}), encoding="utf-8")
+    assert conditions.holds("schema_reconcile_done", root) is False
+    report.write_text(json.dumps({"version": 1, "mode": "free"}), encoding="utf-8")
+    assert conditions.holds("schema_reconcile_done", root) is True
