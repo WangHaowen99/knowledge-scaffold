@@ -108,6 +108,36 @@ export function formFromEntry(entry) {
   };
 }
 
+// 属性标签：「属性规则」单元格里写了派生或非库字段的属性不从表里读（与后端 package_mapping 同一口径）
+export function fieldTag(rule) {
+  const t = String(rule || '');
+  if (t.includes('派生：') || t.includes('派生:')) return '派生';
+  if (t.includes('非库字段')) return '非库字段';
+  return null;
+}
+
+// 条目的属性表在某个章节的 Markdown 表格里（「对象属性清单」）；按英文名称（列名）给出标签，没写英文名称的用中文名称
+const KEY_HEADERS = ['英文名称', '字段 key', '字段key', 'field key', 'key'];
+const CN_HEADERS = ['中文名称', '中文名', '字段名称'];
+const tableCells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+export function fieldTags(entry) {
+  const out = {};
+  (entry?.sections || []).forEach((s) => {
+    const rows = String(s.content_md || '').split('\n').filter((l) => l.trim().startsWith('|')).map(tableCells);
+    const header = rows[0] || [];
+    const rule = header.indexOf('属性规则');
+    if (rule < 0) return;
+    const key = header.findIndex((h) => KEY_HEADERS.includes(h));
+    const cn = header.findIndex((h) => CN_HEADERS.includes(h));
+    rows.slice(2).forEach((r) => {
+      const tag = fieldTag(r[rule]);
+      const k = (key >= 0 && r[key]) || (cn >= 0 && r[cn]) || '';
+      if (tag && k) out[k] = tag;
+    });
+  });
+  return out;
+}
+
 const sameField = (a, b) => a.column === b.column && a.name === b.name && a.type === b.type
   && (a.evidence_anchor ?? null) === (b.evidence_anchor ?? null) && !!a.expert_confirmed === !!b.expert_confirmed;
 
