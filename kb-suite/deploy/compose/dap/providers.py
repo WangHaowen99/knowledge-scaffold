@@ -1,9 +1,9 @@
-"""Print the SQL that points the DA knowledge pipeline at the kb-suite model endpoint.
+"""Print the SQL that points the DA knowledge pipeline (platform knowledge service) at the kb-suite model endpoint.
 
-DA reads its models from settings(key='providers') and only at start-up, so
-run this once the schema exists and restart the container afterwards:
+The service reads its models from settings(key='providers') at start-up, so ./kbsuite.sh up-dap
+runs this once the schema exists and before the service starts:
 
-    python3 providers.py | docker compose exec -T da-kb-postgres psql -U deepanalyze -d deepanalyze
+    python3 providers.py | docker compose exec -T dap-postgres psql -U deepanalyze -d deepanalyze
 
 Reads KBS_LLM_BASE_URL, KBS_LLM_API_KEY and optionally DA_KB_CHAT_MODEL,
 DA_KB_EMBED_MODEL from the environment. The SQL goes to stdout only (the key

@@ -5,7 +5,7 @@ import Markdown from './Markdown';
 import ActionButtons from './actions';
 import { locate } from './evidence';
 import { releaseFile } from './fileStore';
-import { focusView, linesOf, previewKind, textWindow, type Focus } from './preview';
+import { canLocate, focusView, linesOf, previewKind, textWindow, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy } from './format';
 import { declaredActions, declaredViews, has, offers, useKbScope } from './backend';
 import { rpc } from './rpc';
@@ -421,7 +421,9 @@ export default function DocDrawer({
                         key={c.id}
                         chunk={c}
                         editable={can('questions')}
-                        onLocate={c.anchor_id ? () => void locateChunk(c) : undefined}
+                        onLocate={
+                          canLocate(c.anchor_id, { locators: c.source_locators, line_start: c.line_start }) ? () => void locateChunk(c) : undefined
+                        }
                         onSaved={(questions) => setChunks((cur) => cur.map((x) => (x.id === c.id ? { ...x, questions } : x)))}
                       />
                     ))}

@@ -31,8 +31,7 @@ deepanalyze:
         "[Authorization]": "Bearer ${KBS_DA_KEY}"
   # Every push_content card asks the user first: kb-suite answers from evidence material, and a markdown or
   # table card can carry content the user has not seen yet (SEC-F2). By default DA pushes every type but file
-  # without asking. The setting exists in agent-solution common since 2026-11-12 (b5f8658af); an older engine
-  # ignores it and needs da/patches/0003 for the same behaviour.
+  # without asking. The setting exists in agent-solution common since 2026-11-12 (b5f8658af).
   permission:
     push-content:
       fast-path-types: []

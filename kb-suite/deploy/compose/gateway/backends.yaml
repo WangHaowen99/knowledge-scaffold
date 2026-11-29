@@ -6,7 +6,7 @@
 # ids stay valid whichever backend is the default). Every other backend needs a
 # unique id_prefix; its adapter puts it on all ids.
 # Credentials are env var names; the values come from keys.env / gateway.env.
-# optional: true marks a backend that is deployed only on demand (up-da-kb):
+# optional: true marks a backend that is deployed only on demand (up-dap):
 # until it has answered once it is neither listed nor reported unavailable.
 backends:
   - id: kbs
@@ -22,13 +22,7 @@ backends:
     id_prefix: wk_
     # started by ./kbsuite.sh up
     default: true
-  - id: da
-    label: DA 知识管线
-    base_url: http://da-kb-adapter:8080
-    credential_env: KBGW_DA_ADAPTER_KEY
-    id_prefix: da_
-    optional: true
-  # the platform knowledge service behind a second da-kb-adapter (up-dap)
+  # the platform knowledge service behind da-kb-adapter (up-dap)
   - id: dap
     label: DA 知识管线（平台）
     base_url: http://dap-adapter:8080

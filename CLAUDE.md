@@ -237,8 +237,8 @@ Commands for kb-suite (`kb-suite/`, Python 3.11+):
 - Run kb-gateway tests: `cd kb-suite/service/kb-gateway && pip install -e '.[dev]' && python -m pytest -q`
 - Run knowledge backend adapter tests: `cd kb-suite/service && pip install --no-deps ./kb-service && pip install -e ./provider-kit -e './weknora-adapter[dev]' -e './da-kb-adapter[dev]'`, then `python -m pytest -q` in `weknora-adapter/` and `da-kb-adapter/`
 - Run harness provider tests: `cd kb-suite/harness/da-harness && python -m pytest -q tests`, `cd kb-suite/harness/lf-harness && python -m pytest -q tests`
-- Build and run the stack: `cd kb-suite/deploy/compose && ./kbsuite.sh build && ./kbsuite.sh up` (see `kb-suite/deploy/compose/README.md` for secrets and required `*_REPO` variables)
-- Knowledge backends behind kb-gateway: WeKnora is the default backend and `./kbsuite.sh up` starts it (needs `WEKNORA_REPO=<path> ./kbsuite.sh build-weknora-config` first, included in `build`); add the DA knowledge pipeline with `./kbsuite.sh up-da-kb` (after `DA_TS_SRC=<path> ./kbsuite.sh build-da-kb`); the provider contract is `kb-suite/contracts/knowledge-provider/v1/`
+- Build and run the stack: `cd kb-suite/deploy/compose && ./kbsuite.sh build && ./kbsuite.sh up` (see `kb-suite/deploy/compose/README.md` for secrets). Builds need no local clones: `deploy/compose/sources.sh` fetches agent-solution (plus agent-core-java and agent-runtime-java for `build-da`, jiuwenswarm for `build-swarm-dev`) from the remote URLs and branches set by `DA_SOLUTION_URL` / `DA_SOLUTION_BRANCH` / `DA_SOLUTION_REF` and the like, in the environment or `deploy.env`; WeKnora and the Swarm release are used as published images and packages
+- Knowledge backends behind kb-gateway: WeKnora is the default backend and `./kbsuite.sh up` starts it; add the DA knowledge pipeline on the platform knowledge service (taken from agent-solution) with `./kbsuite.sh build-dap && ./kbsuite.sh up-dap`; the provider contract is `kb-suite/contracts/knowledge-provider/v1/`
 
 Commands for the Knowledge Package Hub (`knowledge-hub/`):
 

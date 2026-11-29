@@ -7,7 +7,7 @@
   - `kb-gateway/`：对外的唯一知识接口——知识库页的管理接口、DA 工具接口、MCP，按知识库路由到各个知识后端
   - `kb-service/`：默认的知识后端，负责入库、检索、Wiki、问题生成等
   - `weknora-adapter/`：把 WeKnora 接成知识后端（ID 前缀 `wk_`）
-  - `da-kb-adapter/`：把 DeepAnalyze 原版知识管线接成知识后端（ID 前缀 `da_`）
+  - `da-kb-adapter/`：把 DA 知识管线（平台知识服务，提供 DeepAnalyze 的 `/api/knowledge/*`）接成知识后端（部署时 ID 前缀 `dap_`）
   - `provider-kit/`：适配服务共用的鉴权、ID 前缀和错误格式
   - `lf-service/`：把 agent-solution 的 Loop Forest 包成 DA 兼容的 HTTP 服务
 - `harness/`：openJiuwen harness provider

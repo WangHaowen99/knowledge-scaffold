@@ -88,7 +88,7 @@ function Page({ pdf, n, scale, size, active, box }: { pdf: PDFDocumentProxy; n: 
     };
   }, [pdf, n, scale, active]);
   const shown = own ?? size;
-  const hit = box ? bboxStyle(box, scale) : null;
+  const hit = box ? bboxStyle(box, scale, shown) : null;
   return (
     <div className="pdf-page" data-page={n} style={{ width: shown.width, height: shown.height }}>
       <canvas ref={canvas} style={{ width: shown.width, height: shown.height }} />
@@ -175,7 +175,8 @@ export function PdfPages({ pdf, focus }: { pdf: PDFDocumentProxy; focus?: Focus 
   // evidence: its page, with the box in view
   useEffect(() => {
     if (!base || !width || !focus?.page) return;
-    const hit = bboxStyle(focus.bbox, scale);
+    // the box's offset on its page; pages are taken to be the size of the first one
+    const hit = bboxStyle(focus.bbox, scale, { width: base.width * scale, height: base.height * scale });
     window.requestAnimationFrame(() => go(focus.page as number, hit ? Math.max(0, hit.top - 80) : 0));
     // scale settles once the width is known
   }, [base, width, focus?.page, focus?.bbox?.join(',')]);

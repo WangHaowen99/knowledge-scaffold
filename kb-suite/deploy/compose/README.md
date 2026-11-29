@@ -13,13 +13,13 @@
 | kb-gateway | `kb-suite/kb-gateway:dev` | 127.0.0.1:5195 → 8080 | 对外的知识接口：管理 API、DA 工具接口 `/v1/tools/*`、MCP `/mcp/`，按知识库路由到各知识后端，见下文「知识网关」 |
 | kbs-api | `kb-suite/kb-service:dev` | 127.0.0.1:5198 → 8080 | 默认知识后端（knowledge-provider/v1），另有原生的 DA 工具接口和 MCP |
 | kbs-worker | 同上 | — | 解析、切分、向量化，以及摘要、问题生成、Wiki、知识库描述等增强任务 |
-| kbs-docreader | `kb-suite/docreader:current` | — | 以 WeKnora 发布镜像为底，覆盖了 WeKnora main 的解析源码，用来拿原文定位 |
+| kbs-docreader | `wechatopenai/weknora-docreader` | — | WeKnora 发布的解析服务镜像（与 weknora-docreader 同一个），带原文定位，见下文「kb-service 的解析服务」 |
 | kbs-postgres | `paradedb/paradedb:v0.25.11-pg17` | — | pgvector + 中文 BM25 |
-| da-engine | `kb-suite/deepanalyze-java:current` | 127.0.0.1:5197 → 8192 | DA-java，三个开发分支的源码构建，知识库工具接 kb-service |
+| da-engine | `kb-suite/deepanalyze-java:current` | 127.0.0.1:5197 → 8192 | DA-java，从三个开发分支的远端仓库取源码构建，知识库工具接 kb-gateway |
 | kbs-redis | `redis:7` | — | DA 的任务状态和 Todolist |
 | lf-engine | `kb-suite/loop-forest:current` | 127.0.0.1:5196 → 8193 | Loop Forest 服务（第二个分析引擎），见下文 |
 | weknora-app 等 | `wechatopenai/weknora-*` | — | 默认知识后端：独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
-| da-kb 等 | `kb-suite/da-kb:current` | — | profile `da-kb`：DA 原版知识管线和 `da-kb-adapter`，见下文 |
+| dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | profile `da-platform`：平台知识服务（取自 agent-solution）、它的数据库和 `dap-adapter`，`up-dap` 启动，见下文 |
 
 **模型**：都走阿里云 MaaS 的 OpenAI 兼容接口。向量模型用 `text-embedding-v4`（1024 维），重排用 `qwen3-rerank`；摘要、Swarm 主 agent 和 DA 都用 `qwen-plus`。知识库设置里可以给摘要、问题生成、Wiki、描述分别换模型，可选列表来自 `KBS_CHAT_MODELS`（compose 默认 `qwen-plus,qwen-max,qwen-turbo`）。
 
@@ -38,23 +38,34 @@
   这三把密钥同时是调用 kb-gateway 的密钥（`KBGW_KEYS` 按变量名引用，能力相同）；gateway 调 kb-service 时用 `KBS_PLUGIN_KEY`，原样转发 DA 工具时用 `KBS_DA_KEY`。
 
   密钥绑定的租户取 `DA_TENANT_ID`（默认 `default`），gateway、DA 和 Loop Forest 也用同一个值。第一次 `up` 之后再改它，要先删掉 `keys.env` 重新生成，否则 kb-service 会拒绝 gateway 的请求。
-- **`gateway.env`**：`up` 时生成，`KBGW_WEKNORA_ADAPTER_KEY`、`KBGW_DA_ADAPTER_KEY` 是 gateway 访问两个适配服务的密钥。可选的 `KBS_GATEWAY_BACKENDS` 指向本部署自己的后端清单（绝对路径），不设时用仓库里的 `gateway/backends.yaml`；要换默认后端又不想影响同一工作树的其他部署时用它。
+- **`gateway.env`**：`up` 时生成，`KBGW_WEKNORA_ADAPTER_KEY`、`KBGW_DAP_ADAPTER_KEY`（`up-dap` 时生成）是 gateway 访问两个适配服务的密钥。可选的 `KBS_GATEWAY_BACKENDS` 指向本部署自己的后端清单（绝对路径），不设时用仓库里的 `gateway/backends.yaml`；要换默认后端又不想影响同一工作树的其他部署时用它。
 - **`weknora.env`**：`up`（或单独的 `up-weknora`）生成 WeKnora 实例的数据库、Redis、加密密钥和管理员密码，初始化后再写入 `WEKNORA_API_KEY` 和两个模型 id。
-- **`da-kb.env`**：`up-da-kb` 生成 DA 知识管线的数据库密码。DA 的模型地址和密钥写在它自己的数据库里（`da-kb/providers.py`）。
-- **`deploy.env`**（可选，不含密钥）：这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。
+- **`da-platform.env`**：`up-dap` 生成平台知识管线的数据库密码；自己的 MinerU 也写在这里，见下文。模型地址和密钥由 `up-dap` 写进它的数据库（`dap/providers.py`）。
+- **`deploy.env`**（可选，不含密钥）：这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。另外，源码从哪个远端仓库、哪个分支取，也可以写在这里，见下文「源码」。
 
 ## 操作
 
 在 WSL 里，如果 `PATH` 里的 `docker` 是 Windows 的 `docker.exe`（走 npipe），WSL 路径的 bind mount 会挂成空目录：插件页面、构建脚本都会静默出错。脚本要用 WSL 集成的 Linux CLI 跑。
 
-部分构建要从上游源码仓导出代码，用环境变量指定本地克隆的位置，没设时脚本直接报错退出：
+### 源码
+
+打包只用到本仓库和 agent-solution 两个仓的源码；`SWARM_TAG=dev` 构建开发版 Swarm 时再加 jiuwenswarm。不需要事先克隆：脚本（`sources.sh`）按配置的远端地址取分支的最新提交来构建，只下载需要的那部分历史，缓存在 `build/sources/`（`KBS_SOURCE_CACHE` 可改），下次复用。
+
+| 源码 | 地址（默认） | 分支（默认） | 锁定提交 | 用到的命令 |
+|---|---|---|---|---|
+| agent-solution | `DA_SOLUTION_URL`（`https://gitcode.com/openJiuwen/agent-solution.git`） | `DA_SOLUTION_BRANCH`（`common`） | `DA_SOLUTION_REF` | `build-da`、`build-lf`、`build-dap` |
+| agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
+| agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
+| jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF` | `build-swarm-dev` |
+
+- 这些变量可以在环境里设，也可以写进 `deploy.env`；环境里的优先。锁定提交只接受提交号，不设时取分支的最新提交。
+- agent-core-java、agent-runtime-java 只有 DA-java 要用：agent-solution 依赖的版本还没有发布到 Maven 仓库，只能从源码装进本地 Maven 仓库。发布之后可以去掉。
+- 需要登录的仓库用 git 的凭据管理，不要把用户名、口令或令牌写进地址。
+- 以发布版的形式直接使用、不读源码的：WeKnora 的两个镜像 `wechatopenai/weknora-app`、`wechatopenai/weknora-docreader`（`WEKNORA_VERSION`，默认 `latest`），Swarm 发布版（PyPI 的 `workswarm`，版本取 `SWARM_TAG`，默认 0.2.8）。
 
 | 变量 | 仓库 | 用到的命令 |
 |---|---|---|
-| `SWARM_REPO` | jiuwenswarm | `build`、`build-swarm-dev` |
-| `WEKNORA_REPO` | WeKnora | `build`、`build-docreader`、`build-weknora-config` |
-| `DA_CORE_REPO`、`DA_RUNTIME_REPO`、`DA_SOLUTION_REPO` | agent-core-java、agent-runtime-java、agent-solution | `build-da`（`build-lf` 只用 `DA_SOLUTION_REPO`） |
-| `AGENT_CORE_REPO` | agent-core | `harness/da-harness/e2e/run_contract.sh` |
+| `AGENT_CORE_REPO` | agent-core 的本地克隆 | 只用于 `harness/da-harness/e2e/run_contract.sh`（契约测试），部署不需要 |
 
 ```bash
 cd deploy/compose
@@ -62,11 +73,11 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 ./kbsuite.sh build            # 构建整套镜像，Swarm 默认使用发布版 0.2.8
 ./kbsuite.sh build-kbs        # 只重建 kb-service 镜像
 ./kbsuite.sh build-plugin     # 只重建插件页面（frontend/dist），swarm 重启后生效
-./kbsuite.sh build-swarm-dev  # 插件页面 + develop 版 Swarm 镜像（SWARM_REPO / SWARM_REF，默认 origin/develop）
+./kbsuite.sh build-swarm-dev  # 插件页面 + develop 版 Swarm 镜像（SWARM_URL / SWARM_BRANCH / SWARM_REF）
 ./kbsuite.sh build-swarm      # 插件页面 + 0.2.8 版 Swarm 镜像
-./kbsuite.sh build-docreader  # 只重建 docreader 覆盖镜像（WEKNORA_REPO / WEKNORA_REF）
 ./kbsuite.sh build-da         # 只构建 DA-java（见下）
 ./kbsuite.sh build-lf         # 只构建 Loop Forest 服务（要先 build-da，见下）
+./kbsuite.sh build-dap        # 平台知识服务和它的数据库镜像（见下）
 ./kbsuite.sh up               # 启动；第一次会生成 keys.env；有 DA 镜像时一并启动 da-engine
 ./kbsuite.sh status | logs <服务> | restart <服务> | down
 ```
@@ -84,19 +95,18 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 设计和取舍见 `docs/decisions/knowledge-gateway.md`，后端要实现的接口见 `contracts/knowledge-provider/v1/README.md`。
 
 - **谁连 gateway**：Swarm 的两个插件（`KB_SERVICE_URL`）、主 agent 的 MCP 连接器（`KBS_MCP_URL`）、DA-java 的知识服务插槽（`da/kbs-tools.yml`）、Loop Forest（`LF_KB_MCP_URL`），以及 DA、Loop Forest 作为团队成员时取知识库清单的地址，都指向 `kb-gateway:8080`。
-- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。kb-service 的 ID 不带前缀，换默认后端不影响它已有的知识库；WeKnora 的 ID 以 `wk_` 开头，DA 知识管线以 `da_` 开头。DA 知识管线标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
+- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。kb-service 的 ID 不带前缀，换默认后端不影响它已有的知识库；WeKnora 的 ID 以 `wk_` 开头，DA 知识管线（平台）以 `dap_` 开头。DA 知识管线（平台）标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
 - **跨后端**：知识库页新建知识库时可以选后端；「知识求索」页和 MCP 可以同时选不同后端的知识库，检索时 gateway 并行查询、按排名融合，某个后端失败时其余结果照常返回。
 - **gateway 不读正文**：逐行查找、按标题取章节和锚点、分块上传都由各后端实现（统一接口集的 `grep`、`content.structure`、`uploads`），gateway 只转发、换算数据格式、合并多个后端的结果。
 - **前端按能力显示**：每个知识库带 `backend` 和 `features`。不支持的页签（如 Wiki）、按钮（如取消、问题生成、导入网页）不显示；上传提示和可选文件类型取自后端声明；非 kb-service 后端的设置页按它的 `config_schema` 生成。
 
 ### WeKnora 后端（默认，profile `weknora`）
 
-起一个独立的 WeKnora 实例，不接已在使用的 WeKnora 实例。`./kbsuite.sh up` 会一并启动并初始化它，所以 `up` 之前要先导出它的配置（`build` 已包含这一步）。镜像直接用本机已有的 `wechatopenai/weknora-*`（`WEKNORA_VERSION` 指定标签，默认 `latest`）。适配服务用到了较新的接口（按知识库授权的 API key、`/wiki-search`、取消解析），验证过的是 2026-09-24 构建的镜像（revision `3e8b0bf`）；换版本后先在测试环境跑一遍再上线。
+起一个独立的 WeKnora 实例，不接已在使用的 WeKnora 实例。`./kbsuite.sh up` 会一并启动并初始化它。镜像直接用 WeKnora 发布的 `wechatopenai/weknora-*`（`WEKNORA_VERSION` 指定标签，默认 `latest`），配置用镜像自带的那份，不读 WeKnora 源码。适配服务用到了较新的接口（按知识库授权的 API key、`/wiki-search`、取消解析），验证过的是 2026-09-24 构建的镜像（revision `3e8b0bf`）；换版本后先在测试环境跑一遍再上线。
 
 ```bash
-WEKNORA_REPO=<WeKnora 克隆> ./kbsuite.sh build-weknora-config   # 导出 WeKnora 的 config/config.yaml
-./kbsuite.sh build-gateway                                     # gateway 和两个适配服务
-./kbsuite.sh up-weknora                                        # 只启动或重新初始化 WeKnora（up 已包含）
+./kbsuite.sh build-gateway    # gateway 和两个适配服务
+./kbsuite.sh up-weknora       # 只启动或重新初始化 WeKnora（up 已包含）
 ```
 
 初始化只通过 HTTP 完成（`weknora/bootstrap.py`）：注册一个管理员（`kbgw-owner@example.com`），建一把 full-access 的 API key，注册对话模型 `qwen-plus` 和向量模型 `text-embedding-v4`（1024 维），然后关闭自助注册。可以重复执行，已有的值会保留。重置了 WeKnora 的数据卷时，先删掉 `weknora.env` 再执行：里面的密码、API key、模型 id 和关闭注册的开关都属于旧实例。
@@ -108,47 +118,22 @@ WEKNORA_REPO=<WeKnora 克隆> ./kbsuite.sh build-weknora-config   # 导出 WeKno
 - 检索用 `/knowledge-search`；开了 Wiki 的知识库另外查 `/wiki-search`，结果追加在后面。
 - 设置项只有分块大小、分块重叠和 Wiki 开关。WeKnora 的 PUT 接口改不了模型，所以模型固定为初始化时注册的那两个。
 
-### DA 知识管线后端（profile `da-kb`）
-
-DeepAnalyze 原版（TypeScript）的源码不在本仓库，镜像从外部源码目录构建，只跑后端：
-
-```bash
-DA_TS_SRC=<DeepAnalyze 源码目录> DA_KB_FULL=1 DA_KB_TAG=full ./kbsuite.sh build-da-kb   # 带解析器的完整版
-./kbsuite.sh build-da-kb-pg                                                              # 带中文分词的数据库
-./kbsuite.sh up-da-kb
-```
-
-`deploy.env` 里写 `DA_KB_TAG=full` 和 `DA_KB_PG_IMAGE=kb-suite/da-kb-postgres:zhparser`，compose 就用这两个镜像；不写时用不带解析器的后端和原来的 paradedb 数据库。
-
-用完整版时还要在 `deploy.env` 里写 `DA_KB_EXTRA_FILE_TYPES=pdf,docx,pptx,doc,ppt`。DA 报告不出 docling 和 LibreOffice 能不能用，适配服务默认不声明这几种格式，知识库页上传时就选不了这些文件。
-
-`up-da-kb` 等 DA 建好库表后，把模型配置写进它的 `settings` 表（对话 `qwen-plus`，向量 `text-embedding-v4`），切换中文分词（`da-kb/zhparser.sql`），再重启一次。DA 只在启动时读模型配置，改了配置要重启；模型和解析设置也可以在知识库页的后端设置里改。
-
-- **认证**：DA 后端以 `DA_AUTH_MODE=none` 运行，只挂在 `da-kb` 网络上，这个网络里只有它的数据库和适配服务。
-- **完整版**（`da-kb/Dockerfile.full`）：和 DA 自己的镜像一样，带 CPU 版 torch、docling（RapidOCR）、LibreOffice、ffmpeg，DA 把 docling 作为子进程启动，可以解析 pdf、docx、pptx，以及经 LibreOffice 转换的旧版 Office。不带 MinerU 和 GPU；有 MinerU 服务时在后端设置里填地址即可。第一次解析时 docling 从 HF 镜像下载版面和 OCR 模型到数据卷（`/app/data/hf`），可能超过 DA 默认的 120 秒而被重试一次，之后单篇几十秒。解析时内存约 1–3 GB。
-- **中文分词**（`da-kb/Dockerfile.postgres`）：在 paradedb 镜像上加 DA 自己镜像带的 scws + zhparser，同一个数据目录两个镜像都能用。DA 只在建库时创建 `chinese` 分词配置，缺 zhparser 时退回默认分词（中文关键词检索查不到东西）；`zhparser.sql` 把已有库切到 zhparser 并重算全文向量，可以重复执行，没有 zhparser 时什么都不做。
-- **格式**：不带解析器时只能解析 txt、md、html、xlsx、csv、json、xml、yaml。
-
-适配方式（`service/da-kb-adapter`）：
-- L1 取 DA 的结构化正文页（`structure_md`）；没有时（不经 docling 的文档，DA 的 L1 只是模型写的概览）取 L2 全文，保证读取和逐行查找看到的是完整正文。L0 是 DA 的摘要页。
-- DA 没有分块和单文档接口：分块由适配服务按段落切分 L1；查单个文档时按知识库列出文档后查找，并缓存文档所属的知识库；列表里的摘要按文档版本缓存。
-- 粘贴文本转成 `.md` 文件上传；DA 不支持导入网页和取消处理，这两项不声明。
-- 检索用 `/api/knowledge/search`，DA 的锚点（`{docId}:{type}:{index}`）会加上 `da_` 前缀。
-
 ### DA 知识管线：平台知识服务（profile `da-platform`）
 
-DeepAnalyze 平台仓的知识服务（`packages/service-knowledge`）对外提供与 DA 原版相同的 `/api/knowledge/*`，所以复用 `da-kb-adapter`，再起一个实例，作为第四个后端「DA 知识管线（平台）」，ID 前缀 `dap_`。和 DA 原版后端互不影响，各用各的数据库和数据卷。
+DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 DA 的 `/api/knowledge/*`，经 `da-kb-adapter` 接成后端「DA 知识管线（平台）」，ID 前缀 `dap_`。平台代码原样同步在 agent-solution 的 `common/agents/deepanalyze-java/DeepAnalyze/` 下，所以只从 agent-solution 取源码。
 
 ```bash
-PLATFORM_REPO=<平台仓克隆> PLATFORM_REF=<提交，缺省 HEAD> ./kbsuite.sh build-dap   # 用 git archive 导出后构建，不动平台仓工作区
+./kbsuite.sh build-dap   # 平台知识服务镜像 + 它的数据库镜像，两者取自 agent-solution 的同一个提交
 ./kbsuite.sh up-dap
 ```
 
-- **建表**：平台知识服务不建表。`up-dap` 先用 DA 原版镜像（`kb-suite/da-kb`，要先 `build-da-kb`）起一次 `dap-migrate` 迁移表结构，等 `settings` 表就绪后停掉它，否则两边会各自处理同一批文档。然后写入模型配置（同 `da-kb/providers.py`），再起知识服务和适配服务、重建 gateway。
-- **MinerU**：pdf、docx、pptx 和 OCR 交给 MinerU（3.x、4.x 都可以）。平台在没有配置时缺省用 MinerU 官方公共服务，文档会发往外网，所以这里缺省 `MINERU_ENABLED=false`。有自己的 MinerU 时，在 `$KBS_SECRETS_DIR/da-platform.env` 里写 `DAP_MINERU_ENABLED=true`、`DAP_MINERU_API_URL=<地址>`，并用 `DAP_EXTRA_FILE_TYPES=pdf,docx,pptx,doc,ppt` 告诉适配服务。`settings.mineru_config` 优先于这些变量，`up-dap` 会删掉它。
+- **镜像**：`kb-suite/da-platform-knowledge` 用平台代码自带的 `deploy/knowledge-service.Dockerfile` 构建；`kb-suite/dap-postgres`（`dap/Dockerfile.postgres`）以 `pgvector/pgvector:0.8.7-pg17` 为底，加中文分词（scws + zhparser）和 agent-solution 的建表包（`common/agents/deepanalyze-java/deploy/postgres`）。拉不到 Docker Hub 时，用 `DAP_PG_BASE_IMAGE` 换成镜像站的同一镜像。两个镜像的标签里记着用的是 agent-solution 的哪个提交。
+- **建表**：平台知识服务不建表。`up-dap` 在新库上执行数据库镜像里的建表包（`bootstrap-deepanalyze.sh`，42 张表，要求 pgvector 0.8.7）；库里已经有表时不动它。然后写入模型配置（`dap/providers.py`，对话 `qwen-plus`、向量 `text-embedding-v4`，可用 `DA_KB_CHAT_MODEL`、`DA_KB_EMBED_MODEL` 改），打开上传后自动解析（建表包初始写的是 `auto_process=false`，上传的文档会一直停在待处理），把中文分词切到 zhparser（`dap/zhparser.sql`），再起知识服务和适配服务、重建 gateway。
+- **旧数据卷**：以前用 paradedb 数据库镜像（pgvector 0.8.4）、经 DA 原版镜像迁移建出来的 `dap-pg` 卷，和新的数据库镜像不配套；换用新镜像前先备份并删掉这个卷（`docker volume rm <项目>_dap-pg <项目>_dap-data`），知识库要重新导入。
+- **MinerU**：pdf、docx、pptx 和 OCR 交给 MinerU（3.x、4.x 都可以）。MinerU 单独部署，`kbsuite.sh` 不构建也不启动它。平台在没有配置时缺省用 MinerU 官方公共服务，文档会发往外网，所以这里缺省 `MINERU_ENABLED=false`。有自己的 MinerU 时，在 `$KBS_SECRETS_DIR/da-platform.env` 里写 `DAP_MINERU_ENABLED=true`、`DAP_MINERU_API_URL=<地址>`，并用 `DAP_EXTRA_FILE_TYPES=pdf,docx,pptx,doc,ppt` 告诉适配服务。`settings.mineru_config` 优先于这些变量，`up-dap` 会删掉它。
 - **实体抽取**：缺省开（与平台部署缺省一致），每份文档要多调几次模型，耗时可能超过文档本身的解析；不需要时设 `DAP_ENTITY_EXTRACTION=off`。
-- **中文全文检索**：数据库镜像和 DA 原版后端用同一个（`DA_KB_PG_IMAGE`），`up-dap` 同样执行 `da-kb/zhparser.sql`；用不带 zhparser 的镜像时按默认分词，中文关键词查不到东西。
-- **比 DA 原版少的能力**：平台知识服务对下面这些接口回 501（本期未迁移），也没有 `/api/settings`。适配服务按探测结果声明能力，知识库页对这个后端不显示对应的按钮和设置。
+- **中文全文检索**：建表包按默认分词建 `chinese` 配置，中文文本切不开，中文关键词查不到东西；`zhparser.sql` 把它切到 zhparser 并重算全文向量，可以重复执行，数据库镜像里没有 zhparser 时什么都不做。
+- **比 DA 原版知识管线少的能力**：平台知识服务对下面这些接口回 501（本期未迁移），也没有 `/api/settings`。适配服务按探测结果声明能力，知识库页对这个后端不显示对应的按钮和设置。
 
   | 能力 | DA 原版接口 | 平台 |
   |---|---|---|
@@ -159,7 +144,13 @@ PLATFORM_REPO=<平台仓克隆> PLATFORM_REF=<提交，缺省 HEAD> ./kbsuite.sh
   | 后端设置（模型、解析策略、docling / MinerU / VLM、自动处理、解析优先级） | `/api/settings/*` | 没有；模型由 `up-dap` 写库，MinerU 用 `DAP_MINERU_*` |
 
   其余接口（检索、展开、Wiki、原文、媒体信息、锚点与结构视图、重新处理、重建向量、时间线、图谱、报告）两边都有。
-- **能力**：与 DA 原版后端相同（9 项）；导入网页、取消处理、Wiki、L2 不支持。
+- **能力**：9 项；导入网页、取消处理、Wiki、L2 不支持。
+
+适配方式（`service/da-kb-adapter`）：
+- L1 取 DA 的结构化正文页（`structure_md`）；没有时取 L2 全文，保证读取和逐行查找看到的是完整正文。L0 是 DA 的摘要页。
+- DA 没有分块和单文档接口：分块由适配服务按段落切分 L1；查单个文档时按知识库列出文档后查找，并缓存文档所属的知识库；列表里的摘要按文档版本缓存。
+- 粘贴文本转成 `.md` 文件上传；不支持导入网页和取消处理，这两项不声明。
+- 检索用 `/api/knowledge/search`，DA 的锚点（`{docId}:{type}:{index}`）会加上 `dap_` 前缀。
 
 ### 在旁边起一套测试环境
 
@@ -167,11 +158,11 @@ PLATFORM_REPO=<平台仓克隆> PLATFORM_REF=<提交，缺省 HEAD> ./kbsuite.sh
 
 ```bash
 export KBS_PROJECT=kbgw-test KBS_SECRETS_DIR=~/.config/kbgw-test   # secrets.env 从线上那份复制
-export KBS_TAG=gwtest KBGW_TAG=gwtest DA_KB_TAG=gwtest
+export KBS_TAG=gwtest KBGW_TAG=gwtest
 export KBS_API_PORT=5288 KBS_EDGE_PORT=5289 KBGW_PORT=5285 DA_ENGINE_PORT=5287 LF_ENGINE_PORT=5286
-# 只构建带 gwtest 标签的镜像。不要跑 build：swarm:dev、docreader:current 两边共用，会被覆盖
-./kbsuite.sh build-kbs && ./kbsuite.sh build-gateway && DA_TS_SRC=<DeepAnalyze 源码目录> ./kbsuite.sh build-da-kb
-./kbsuite.sh up && ./kbsuite.sh up-da-kb
+# 只构建带 gwtest 标签的镜像。不要跑 build：swarm 的镜像两边共用，会被覆盖
+./kbsuite.sh build-kbs && ./kbsuite.sh build-gateway
+./kbsuite.sh up
 ./kbsuite.sh down    # 结束后清掉（卷用 docker volume rm 删除）
 ```
 
@@ -189,37 +180,22 @@ export KBS_API_PORT=5288 KBS_EDGE_PORT=5289 KBGW_PORT=5285 DA_ENGINE_PORT=5287 L
 
 设置保存后只对新文档生效；已有文档到「设置 → 应用到已有文档」里批量重跑。
 
-## docreader 覆盖镜像
+## kb-service 的解析服务
 
-WeKnora 发布的 docreader 镜像（09-24 版）不返回原文定位，main 分支的版本已经支持。两边的 `pyproject.toml` 和 `uv.lock` 完全相同，所以 `build-docreader` 不重新编译整个镜像，而是在发布镜像上用 `git archive` 覆盖 main 的 `docreader/` 源码，镜像标签用 WeKnora 的提交号。构建前脚本会比对 `uv.lock`，两边不一致就停下，提示改成从源码完整构建。
-
-覆盖后，PDF 命中会带页码和 bbox，Excel 命中带 sheet 和行号。Word 仍然没有定位，因为 WeKnora 目前只给 PDF 和 Excel 输出定位。
+kb-service 直接用 WeKnora 发布的 docreader 镜像（`wechatopenai/weknora-docreader`，与 WeKnora 后端用的是同一个）。WeKnora v0.8.3 起发布的镜像解析时会返回原文定位：PDF 命中带页码和 bbox，Excel 命中带 sheet 和行号。Word 仍然没有定位，因为 WeKnora 只给 PDF 和 Excel 输出定位。比 v0.8.3 更早的镜像没有原文定位。
 
 ## DA-java
 
 `da/build.sh` 按 DA 的 `deploy-dev` 手册构建：
 
-1. 对三个仓先 `fetch` 再 `git archive` 导出（不碰工作副本）：agent-core-java 和 agent-runtime-java 取 `develop`，agent-solution 取 `common`。
+1. 从远端仓库取三个仓（见上文「源码」）：agent-core-java 和 agent-runtime-java 取 `develop`，agent-solution 取 `common`，各取分支的最新提交，导出后构建。
 2. 用 Maven 依次安装 core、runtime、agent-solution 父 POM、core-ext、runtime-ext，最后打 DA 包。
    - 所有模块的编译目标都是 Java 17，所以用 `maven:3.9-eclipse-temurin-17` 构建。
    - Maven 依赖走华为云镜像，本地仓库缓存在 docker 卷 `kbs-m2`。
 3. 用 `da/Dockerfile` 打镜像。它和 DA 的 `deploy-dev/Dockerfile` 一样，只是把 JRE 基础镜像做成了参数。部署机上拉 `eclipse-temurin:21` 很慢，所以设了 `DA_JRE_IMAGE=eclipse-temurin:17-jre`。
-4. 用 `da/make_kb_spec.py` 从这次构建的 DA 源码里取出 5 个知识库工具的契约（`kb_search`、`expand`、`doc_grep`、`wiki_browse`、`reprocess_document`），生成 `da/build/knowledge-service.json`。
+4. 用 `da/make_kb_spec.py` 从这次构建的 agent-solution 里取出 5 个知识库工具的契约（`common/agents/deepanalyze-java/DeepAnalyze/openapi/`，引擎编译时也从这里取）（`kb_search`、`expand`、`doc_grep`、`wiki_browse`、`reprocess_document`），生成 `da/build/knowledge-service.json`。
 
-这次构建用的三仓提交号记录在镜像标签 `kb-suite.da-baseline` 里；`DA_CORE_REF` / `DA_RUNTIME_REF` / `DA_SOLUTION_REF` 可以锁定提交号重建。`DA_PATCHES="0001 0002 0004"` 只打列出的补丁（某个基线打不上其余补丁时用）；`DA_IMAGE_TAG=<标签>` 把第二个标签从 `:current` 换成别的，测试栈在 `deploy.env` 里写 `DA_TAG=<标签>` 先试，不影响按 `:current` 部署的环境。
-
-**本地补丁**：`da/patches/*.patch` 会在编译前打到导出的源码上，打了哪些记录在镜像标签 `kb-suite.da-patches` 里。上游修复之后就删掉对应的补丁。
-
-- `0001-runtime-mcp-registration-lifecycle`：动态 MCP（`runtimeConfig.mcpServers`）的全局注册。
-  - 复用：DA 每个任务都新建 agent，第二个任务起重复注册时内核返回「id 已存在」，DA 把它当成不可用跳过，团队工具只在第一个任务里能用。现在改成复用已有注册。
-  - 回收：原来注册从不注销，每个团队成员会话都会留下一份注册和一条连接，直到 DA 重启。现在按 agent 视图计数，最后一个卸载时注销并断开连接。
-- `0002-keep-cancel-mark-while-busy`：DA 的 `/cancel` 会标记会话已取消，任务在下一次模型调用前收尾。但每个新请求在被内核以「会话忙」拒绝之前，都会先重新登记会话，顺手清掉这个标记，取消后紧接着重试（每个宿主的下一轮都会这样）就等于撤销了取消，任务一直跑到自然结束。现在会话还有任务在跑时不清标记。实测：修之前每秒重试，取消 90 秒后还在忙；修之后约 5 秒空出来。
-- `0003-push-content-confirm-every-type`：`actrule.yaml` 把 `push_content` 列为“需确认”，但 DA 的场景钩子对 file 以外的类型一律直接放行，表格、Markdown 卡片可能带出用户还没看到的内容。现在每种类型都按权限策略先确认。上游 2026-11-12 起改成了配置项，见下文“推送确认”。
-- `0004-session-output-download`：`push_file` 返回的 `downloadUrl`（`/api/sessions/{sessionId}/output/{fileName}`）原本由 DA 的 TS 后端提供，DA-java 单独部署时没人提供，链接打不开。现在 DA-java 自己提供这个 GET：
-  - 校验和 `/api/agents` 一样：`X-Engine-Secret`，以及 `X-Da-Session-Id` 必须等于路径里的会话 id；
-  - 只读会话 `output/` 下的一级文件，解开符号链接后仍须在里面；
-  - 以附件形式下载，中文文件名按 RFC 5987 编码，支持 Range。
-  - harness 拿到 `push_file` 的结果后用它把文件取回宿主（见 `harness/da-harness/README.md`）。没打这个补丁的镜像回 404，harness 只记日志。
+这次构建用的三仓提交号记录在镜像标签 `kb-suite.da-baseline` 里；`DA_CORE_REF` / `DA_RUNTIME_REF` / `DA_SOLUTION_REF` 可以锁定提交号重建。`DA_IMAGE_TAG=<标签>` 把第二个标签从 `:current` 换成别的，测试栈在 `deploy.env` 里写 `DA_TAG=<标签>` 先试，不影响按 `:current` 部署的环境。DA 的源码不打本地补丁：问题修在 agent-solution 里。
 
 **DA 怎么接 kb-service**：通过 Spring 的附加配置 `da/kbs-tools.yml`（`SPRING_CONFIG_ADDITIONAL_LOCATION`）重定义 `deepanalyze.tool-services`。其中 `base_url` 指向 kb-api，描述文件用上面生成的那份，`auth-headers` 里带 `KBS_DA_KEY`。DA 的 jar 和源码都不改。
 
@@ -360,12 +336,6 @@ agent-solution 里的 `loop-forest` 是一个 Java 库：在 agent-core 的 ReAc
 
 **推送确认**（`da/kbs-tools.yml`）：
 - `deepanalyze.permission.push-content.fast-path-types: []` 表示每种内容卡片都先让用户确认。这是 agent-solution common 2026-11-12 起的配置项。
-- 现在部署的基线 `b70a00246` 不认识这个配置项，会忽略它，同样的效果靠补丁 `0003` 实现。
-
-**DA 本地补丁**（`da/patches/`）：
-- `0002`、`0003` 只适用于 `b70a00246` 基线。按更新的 common 构建时，要先移出这两个，否则 `build-da` 会因补丁打不上而中断。`0001` 在 2026-11-14 的 common 上仍能打上。
-- `0004` 能打在 `b70a00246`（在 0001～0003 之后）、`0eed3c7e0`（在 0001、0002 之后）和 2026-11-16 的 common 上。
-- 补丁必须是 LF 换行，仓库根目录的 `.gitattributes` 已经这样设置。
 
 **重启的顺序**：
 - 只改插件页面时，`build-plugin` 之后要 `docker restart kb-suite-swarm-1`。
@@ -377,7 +347,7 @@ agent-solution 里的 `loop-forest` 是一个 Java 库：在 agent-core 的 ReAc
 - WeKnora 知识库的分块数取自 WeKnora 自己的统计，文档列表里每篇的分块数显示为「—」。
 - 增强服务只预留了接口字段（契约第 8 节），gateway 还不会注册它们。
 
-- Word 的命中没有页码，原因见上文 docreader 一节。
+- Word 的命中没有页码，原因见上文「kb-service 的解析服务」。
 - 图片要接入 OCR 或 VLM 才能入库，目前会直接拒绝图片文件；所以 WeKnora 的多模态、图片向量、ASR 相关设置都没有做。
 - WeKnora 的知识图谱（Neo4j）、FAQ 知识库、标签和自动打标签、数据源同步、共享，以及智能体（对话）设置都没有做；对话侧的设置在 Swarm 里。
 - Wiki 没有目录树（WeKnora 的 folders）、问题标记（issues）和 agent 写页面的工具；页面按类型分组浏览。

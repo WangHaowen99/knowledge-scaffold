@@ -1,0 +1,36 @@
+# Postgres for the DA knowledge pipeline on the platform knowledge service (./kbsuite.sh build-dap).
+#
+# - Base: pgvector 0.8.7 on PostgreSQL 17, the version agent-solution's schema package
+#   (common/agents/deepanalyze-java/deploy/postgres) requires; its SQL refuses any other vector version.
+# - The Chinese word segmentation DeepAnalyze's own database ships (scws + zhparser). Without it DA's
+#   keyword search falls back to the default parser, which does not split Chinese text, so Chinese
+#   keyword queries find nothing. zhparser.sql switches DA's "chinese" configuration to it after the
+#   schema exists.
+# - python3, which the schema package's bootstrap-deepanalyze.sh needs, and the package itself in
+#   /opt/deepanalyze-schema: build-dap exports it from the same agent-solution commit as the service.
+ARG PG_IMAGE=pgvector/pgvector:0.8.7-pg17
+FROM ${PG_IMAGE}
+
+# Debian mirror for slow networks (the PostgreSQL apt repo stays upstream); empty keeps the image's sources
+ARG APT_MIRROR=http://mirrors.huaweicloud.com
+ARG SCWS_URL=https://github.com/hightman/scws/archive/refs/tags/1.2.3.tar.gz
+ARG ZHPARSER_URL=https://github.com/amutu/zhparser/archive/refs/heads/master.tar.gz
+RUN set -e \
+ && if [ -n "$APT_MIRROR" ]; then \
+      sed -i "s#http://deb.debian.org#$APT_MIRROR#g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-17 wget ca-certificates \
+      autoconf automake libtool pkg-config \
+ && cd /tmp && wget -q "$SCWS_URL" -O scws.tar.gz && tar xzf scws.tar.gz && cd scws-* \
+ && autoreconf -fi && ./configure --prefix=/usr && make -j"$(nproc)" && make install && ldconfig \
+ && cd /tmp && wget -q "$ZHPARSER_URL" -O zhparser.tar.gz && tar xzf zhparser.tar.gz && cd zhparser-* \
+ && SCWS_HOME=/usr make && SCWS_HOME=/usr make install \
+ && rm -rf /tmp/scws* /tmp/zhparser* \
+ && apt-get purge -y build-essential postgresql-server-dev-17 autoconf automake libtool pkg-config wget \
+ && apt-get autoremove -y && apt-get clean && rm -rf /var/lib/apt/lists/* \
+ && python3 -c "import hashlib, json, pathlib"
+
+COPY schema/ /opt/deepanalyze-schema/
+LABEL kb-suite.schema-source="agent-solution common/agents/deepanalyze-java/deploy/postgres"

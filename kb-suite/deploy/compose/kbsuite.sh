@@ -1,25 +1,26 @@
 #!/usr/bin/env bash
 # Manage the kb-suite stack with Docker Compose.
 #
-#   ./kbsuite.sh build      build kb-service, kb-gateway + adapters, plugin frontend, docreader, WeKnora config and Swarm (default release 0.2.8)
+#   ./kbsuite.sh build      build kb-service, kb-gateway + adapters, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-kbs         kb-service image only
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
-#   ./kbsuite.sh build-docreader   docreader overlay from $WEKNORA_REPO@$WEKNORA_REF
-#   ./kbsuite.sh build-da          DA-java from core/runtime develop + solution common
+#   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
-#   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (default 0.2.8, with the DA harness provider)
-#   ./kbsuite.sh build-swarm-dev   plugin pages + Swarm image from $SWARM_REPO@$SWARM_REF (develop)
+#   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
+#   ./kbsuite.sh build-swarm-dev   plugin pages + Swarm image from the jiuwenswarm branch SWARM_BRANCH (develop)
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA knowledge-pipeline adapters
-#   ./kbsuite.sh build-da-kb       DA knowledge pipeline image from $DA_TS_SRC (a DeepAnalyze source tree);
-#                                  DA_KB_FULL=1 adds DA's document parsers (docling on CPU, LibreOffice, ffmpeg)
-#   ./kbsuite.sh build-da-kb-pg    Postgres image for DA with Chinese word segmentation (zhparser)
-#   ./kbsuite.sh build-weknora-config   WeKnora config.yaml from $WEKNORA_REPO@$WEKNORA_REF
-#   ./kbsuite.sh build-dap         platform knowledge service image from $PLATFORM_REPO@$PLATFORM_REF (DeepAnalyze platform repo)
+#   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh up         start everything, WeKnora (the default knowledge backend) included; bootstraps keys on first run
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
-#   ./kbsuite.sh up-da-kb          start the DA knowledge-pipeline backend and point it at the models
-#   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap and build-da-kb)
+#   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
 #   ./kbsuite.sh status | logs [service] | restart [service] | down
+#
+# Source code comes from this repository and from agent-solution (DA-java, Loop Forest, the platform
+# knowledge service and its schema), fetched from the remote repositories sources.sh lists; no local
+# clone is needed. DA-java also fetches agent-core-java and agent-runtime-java, which are not on a
+# Maven repository yet; build-swarm-dev fetches jiuwenswarm. Used as released: the WeKnora images
+# (wechatopenai/weknora-app, weknora-docreader; WEKNORA_VERSION, default latest; the docreader image
+# also parses for kb-service) and Swarm from PyPI (workswarm==SWARM_TAG).
 #
 # KBS_PROJECT (default kb-suite) and the *_PORT variables in compose.yaml run a
 # second stack next to the first; give it its own KBS_SECRETS_DIR as well.
@@ -28,12 +29,12 @@
 #   secrets.env  KBS_PG_PASSWORD, KBS_LLM_BASE_URL, KBS_LLM_API_KEY, KBS_RERANK_URL,
 #                SWARM_API_BASE, SWARM_API_KEY, DA_ENGINE_SECRET
 #   keys.env     written by `bootstrap`: KBS_PLUGIN_KEY, KBS_MCP_KEY, KBS_DA_KEY
-#   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY (gateway -> adapters)
+#   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY (gateway -> adapters)
 #   weknora.env  generated passwords; `up-weknora` adds WEKNORA_API_KEY and the model ids
-#   da-kb.env    generated: DA_KB_DB_PASSWORD
 #   da-platform.env  generated: DAP_DB_PASSWORD; set DAP_MINERU_ENABLED=true, DAP_MINERU_API_URL and
 #                DAP_EXTRA_FILE_TYPES yourself when a MinerU of your own is available
-#   deploy.env   optional, not secret: SWARM_TAG, KB_PLUGINS_SRC (where build-plugin stages the plugins)
+#   deploy.env   optional, not secret: SWARM_TAG, KB_PLUGINS_SRC (where build-plugin stages the plugins),
+#                and the source URLs, branches and pinned commits of sources.sh
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -44,7 +45,7 @@ KEYS="$KBS_SECRETS_DIR/keys.env"
 
 PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
-ENV_FILES=(secrets.env gateway.env weknora.env da-kb.env da-platform.env deploy.env)
+ENV_FILES=(secrets.env gateway.env weknora.env da-platform.env deploy.env)
 
 compose() {
   local args=() name
@@ -53,7 +54,7 @@ compose() {
   done
   docker compose -p "$PROJECT" "${args[@]}" -f "$HERE/compose.yaml" "$@"
 }
-compose_all() { compose --profile weknora --profile da-kb --profile da-platform "$@"; }
+compose_all() { compose --profile weknora --profile da-platform "$@"; }
 
 # gen_env FILE VAR... : add a random value for each VAR not yet in FILE (mode 600)
 gen_env() {
@@ -122,22 +123,6 @@ build_plugin() {
     chown -R $(id -u):$(id -g) /out/kb-manager /out/da-analyst"
 }
 
-build_docreader() {
-  local repo="${WEKNORA_REPO:?set WEKNORA_REPO to a WeKnora clone}" ref="${WEKNORA_REF:-HEAD}"
-  local base="${DOCREADER_BASE:-wechatopenai/weknora-docreader:latest}" ctx commit
-  ctx="$(mktemp -d)"
-  commit="$(git -C "$repo" rev-parse --short "$ref")"
-  git -C "$repo" archive "$ref" docreader | tar -x -C "$ctx"
-  # The overlay keeps the base image's virtualenv, so dependencies must match.
-  docker run --rm --entrypoint cat "$base" /app/uv.lock | cmp -s - "$ctx/docreader/uv.lock" || {
-    echo "uv.lock differs between $base and WeKnora $commit; rebuild docreader from source instead" >&2
-    rm -rf "$ctx"; return 1; }
-  cp "$HERE/docreader/Dockerfile" "$ctx/Dockerfile"
-  docker build -t kb-suite/docreader:"$commit" -t kb-suite/docreader:current \
-    --build-arg BASE_IMAGE="$base" --build-arg WEKNORA_COMMIT="$commit" "$ctx"
-  rm -rf "$ctx"
-}
-
 bootstrap() {
   touch "$KEYS" && chmod 600 "$KEYS"
   compose run --rm --no-deps --user "$(id -u):$(id -g)" -v "$KBS_SECRETS_DIR:/secrets" kbs-api \
@@ -149,6 +134,15 @@ shift || true
 if [ -z "${SWARM_TAG+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   env_export "$KBS_SECRETS_DIR/deploy.env" SWARM_TAG
 fi
+# where the sources come from (sources.sh): the environment first, then deploy.env, then the defaults
+# shellcheck source=sources.sh
+. "$HERE/sources.sh"
+if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  for setting in "${SOURCE_SETTINGS[@]}"; do
+    [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
+  done
+fi
+source_defaults
 swarm_release=0.2.8
 case "${SWARM_TAG:-}" in
   0.2.*) swarm_release="$SWARM_TAG" ;;
@@ -165,14 +159,14 @@ build_swarm() {
     --build-context da-harness="$ROOT/harness/da-harness" "$HERE/swarm"
 }
 
-# 开发版 Swarm：只 fetch 再 git archive 导出 $SWARM_REPO@$SWARM_REF，不碰工作副本。
+# 开发版 Swarm：从 SWARM_URL 取 SWARM_BRANCH 的最新提交（或 SWARM_REF 锁定的提交），导出后构建。
 build_swarm_dev() {
-  local repo="${SWARM_REPO:?set SWARM_REPO to a jiuwenswarm clone}" ref="${SWARM_REF:-origin/develop}" commit src
-  git -C "$repo" fetch -q origin develop
-  commit="$(git -C "$repo" rev-parse --short=9 "$ref")"
+  local commit src
+  commit="$(fetch_source swarm "$SWARM_URL" "$SWARM_BRANCH" "$SWARM_REF")"
+  commit="${commit:0:9}"
   src="$HERE/swarm/build/src-$commit"
   if [ ! -d "$src" ]; then
-    mkdir -p "$src.tmp" && git -C "$repo" archive "$commit" | tar -x -C "$src.tmp" && mv "$src.tmp" "$src"
+    rm -rf "$src.tmp" && export_source swarm "$commit" "$src.tmp" && mv "$src.tmp" "$src"
   fi
   docker build -f "$HERE/swarm/Dockerfile.dev" \
     --build-context swarm-src="$src" --build-context da-harness="$ROOT/harness/da-harness" \
@@ -190,27 +184,9 @@ build_gateway() {
   done
 }
 
-# DeepAnalyze's source is not in this repository; build from a checkout given by DA_TS_SRC.
-build_da_kb() {
-  local src="${DA_TS_SRC:?set DA_TS_SRC to a DeepAnalyze source tree}" file="Dockerfile"
-  [ "${DA_KB_FULL:-}" = 1 ] && file="Dockerfile.full"
-  docker build -f "$HERE/da-kb/$file" -t kb-suite/da-kb:"${DA_KB_TAG:-current}" "$src"
-}
-
-build_da_kb_pg() {
-  docker build -f "$HERE/da-kb/Dockerfile.postgres" -t kb-suite/da-kb-postgres:zhparser "$HERE/da-kb"
-}
-
-build_weknora_config() {
-  local repo="${WEKNORA_REPO:?set WEKNORA_REPO to a WeKnora clone}" ref="${WEKNORA_REF:-HEAD}"
-  mkdir -p "$HERE/weknora/build"
-  git -C "$repo" show "$ref:config/config.yaml" >"$HERE/weknora/build/config.yaml"
-}
-
 up_weknora() {
   require_secrets
-  [ -f "$HERE/weknora/build/config.yaml" ] || { echo "run ./kbsuite.sh build-weknora-config first" >&2; exit 1; }
-  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY KBGW_DA_ADAPTER_KEY
+  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY
   gen_env weknora.env WEKNORA_DB_PASSWORD WEKNORA_REDIS_PASSWORD WEKNORA_AES_KEY WEKNORA_JWT_SECRET WEKNORA_ADMIN_PASSWORD
   compose --profile weknora up -d weknora-postgres weknora-redis weknora-docreader weknora-app
   wait_healthy weknora-app
@@ -230,73 +206,60 @@ up_weknora() {
   compose up -d --force-recreate kb-gateway
 }
 
-up_da_kb() {
-  require_secrets
-  docker image inspect kb-suite/da-kb:"${DA_KB_TAG:-current}" >/dev/null 2>&1 ||
-    { echo "DA knowledge pipeline image missing (run ./kbsuite.sh build-da-kb)" >&2; exit 1; }
-  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY KBGW_DA_ADAPTER_KEY
-  gen_env da-kb.env DA_KB_DB_PASSWORD
-  compose --profile da-kb up -d da-kb-postgres da-kb
-  local psql=(compose --profile da-kb exec -T da-kb-postgres psql -U deepanalyze -d deepanalyze -v ON_ERROR_STOP=1 -tA)
-  local i
-  for i in $(seq 1 60); do
-    [ "$("${psql[@]}" -c "SELECT 1 FROM settings WHERE key = 'providers'" 2>/dev/null)" = 1 ] && break
-    sleep 2
-  done
-  # DA reads its models only at start-up: write them, then restart
-  (env_export "$SECRETS" KBS_LLM_BASE_URL KBS_LLM_API_KEY DA_KB_CHAT_MODEL DA_KB_EMBED_MODEL
-   python3 "$HERE/da-kb/providers.py") | "${psql[@]}" >/dev/null
-  # Chinese keyword search: switch DA's text search configuration to zhparser when the image has it
-  "${psql[@]}" <"$HERE/da-kb/zhparser.sql" >/dev/null
-  compose --profile da-kb restart da-kb
-  compose --profile da-kb up -d da-kb-adapter
-  compose up -d --force-recreate kb-gateway
-}
-
-# The DeepAnalyze platform repo's knowledge service, exported with git archive so the
-# checkout (and its node_modules links) is never touched.
+# The DeepAnalyze platform knowledge service as agent-solution carries it, and the database image with
+# agent-solution's schema package from the same commit (dap/Dockerfile.postgres).
 build_dap() {
-  local repo="${PLATFORM_REPO:?set PLATFORM_REPO to a DeepAnalyze platform repo clone}" ref="${PLATFORM_REF:-HEAD}" commit ctx
-  commit="$(git -C "$repo" rev-parse --short=7 "$ref")"
+  local commit short ctx
+  commit="$(solution_commit)"
+  short="${commit:0:9}"
   ctx="$(mktemp -d)"
-  git -C "$repo" archive "$commit" | tar -x -C "$ctx"
-  docker build -f "$ctx/deploy/knowledge-service.Dockerfile" --label kb-suite.platform-commit="$commit" \
-    -t kb-suite/da-platform-knowledge:"$commit" -t kb-suite/da-platform-knowledge:current "$ctx"
+  export_source solution "$commit" "$ctx/src" "$SOLUTION_PLATFORM_DIR" "$SOLUTION_SCHEMA_DIR"
+  docker build -f "$ctx/src/$SOLUTION_PLATFORM_DIR/deploy/knowledge-service.Dockerfile" \
+    --label kb-suite.platform-source="agent-solution:$short" \
+    -t kb-suite/da-platform-knowledge:"$short" -t kb-suite/da-platform-knowledge:current "$ctx/src/$SOLUTION_PLATFORM_DIR"
+  mkdir -p "$ctx/pg"
+  cp "$HERE/dap/Dockerfile.postgres" "$ctx/pg/Dockerfile"
+  cp -r "$ctx/src/$SOLUTION_SCHEMA_DIR" "$ctx/pg/schema"
+  # DAP_PG_BASE_IMAGE: a mirror, or an approved digest, of pgvector/pgvector:0.8.7-pg17;
+  # DAP_APT_MIRROR: the Debian mirror the build installs from ("" keeps the image's own sources)
+  docker build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
+    --label kb-suite.schema-source="agent-solution:$short" \
+    -t kb-suite/dap-postgres:"$short" -t kb-suite/dap-postgres:current "$ctx/pg"
   rm -rf "$ctx"
 }
 
 up_dap() {
   require_secrets
-  docker image inspect kb-suite/da-platform-knowledge:"${DAP_TAG:-current}" >/dev/null 2>&1 ||
-    { echo "platform knowledge service image missing (run ./kbsuite.sh build-dap)" >&2; exit 1; }
-  docker image inspect kb-suite/da-kb:"${DA_KB_TAG:-current}" >/dev/null 2>&1 ||
-    { echo "DA backend image for the schema migration missing (run ./kbsuite.sh build-da-kb)" >&2; exit 1; }
-  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY KBGW_DA_ADAPTER_KEY KBGW_DAP_ADAPTER_KEY
+  local image
+  for image in "kb-suite/da-platform-knowledge:${DAP_TAG:-current}" "${DAP_PG_IMAGE:-kb-suite/dap-postgres:current}"; do
+    docker image inspect "$image" >/dev/null 2>&1 || { echo "$image missing (run ./kbsuite.sh build-dap)" >&2; exit 1; }
+  done
+  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY KBGW_DAP_ADAPTER_KEY
   gen_env da-platform.env DAP_DB_PASSWORD
-  # the platform creates no tables: the DA backend migrates the schema, then stops again
   compose --profile da-platform up -d dap-postgres
   local psql=(compose --profile da-platform exec -T dap-postgres psql -U deepanalyze -d deepanalyze -v ON_ERROR_STOP=1 -tA)
-  local i ready=""
-  # pg_isready passes on the first start while the init server still refuses TCP; the migration
-  # connects over the network and does not retry, so wait for a TCP connection first
+  local i
+  # pg_isready passes on the first start while the init server still refuses TCP; wait for a TCP connection
   for i in $(seq 1 60); do
     compose --profile da-platform exec -T dap-postgres pg_isready -h 127.0.0.1 -U deepanalyze -d deepanalyze >/dev/null 2>&1 && break
     sleep 2
   done
-  compose --profile da-platform up -d dap-migrate
-  for i in $(seq 1 90); do
-    ready="$("${psql[@]}" -c "SELECT 1 FROM settings WHERE key = 'providers'" 2>/dev/null)" || true
-    [ "$ready" = 1 ] && break
-    sleep 2
-  done
-  compose --profile da-platform stop dap-migrate
-  [ "$ready" = 1 ] || { echo "schema migration did not finish (./kbsuite.sh logs dap-migrate)" >&2; exit 1; }
+  # The platform creates no tables. A new database gets agent-solution's schema package, baked into the
+  # database image; the package refuses a database that already has tables, so an existing one is kept.
+  if [ "$("${psql[@]}" -c "SELECT to_regclass('public.settings') IS NOT NULL")" != t ]; then
+    compose --profile da-platform exec -T -e PGUSER=deepanalyze -e PGDATABASE=deepanalyze dap-postgres \
+      sh -c 'sh /opt/deepanalyze-schema/bootstrap-deepanalyze.sh' ||
+      { echo "schema initialization failed (./kbsuite.sh logs dap-postgres)" >&2; exit 1; }
+  fi
   (env_export "$SECRETS" KBS_LLM_BASE_URL KBS_LLM_API_KEY DA_KB_CHAT_MODEL DA_KB_EMBED_MODEL
-   python3 "$HERE/da-kb/providers.py") | "${psql[@]}" >/dev/null
+   python3 "$HERE/dap/providers.py") | "${psql[@]}" >/dev/null
   # settings.mineru_config outranks the platform's MINERU_* variables; DAP_MINERU_* is the only MinerU setting here
   "${psql[@]}" -c "DELETE FROM settings WHERE key = 'mineru_config'" >/dev/null
-  # same database image as DA's own backend (DA_KB_PG_IMAGE): Chinese keyword search when it has zhparser
-  "${psql[@]}" <"$HERE/da-kb/zhparser.sql" >/dev/null
+  # the schema package seeds auto_process=false; kb-gateway expects an upload to be parsed without a further call
+  "${psql[@]}" -c "INSERT INTO settings (key, value) VALUES ('auto_process', 'true'::jsonb)
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value" >/dev/null
+  # Chinese keyword search: switch DA's "chinese" text search configuration to zhparser
+  "${psql[@]}" <"$HERE/dap/zhparser.sql" >/dev/null
   compose --profile da-platform up -d dap-knowledge
   wait_healthy dap-knowledge
   compose --profile da-platform up -d dap-adapter
@@ -308,8 +271,6 @@ case "$cmd" in
     docker build -t kb-suite/kb-service:"${KBS_TAG:-dev}" "$ROOT/service/kb-service"
     build_gateway
     build_plugin
-    build_docreader
-    build_weknora_config
     case "${SWARM_TAG:-$swarm_release}" in
       0.2.*) build_swarm ;;
       *) build_swarm_dev ;;
@@ -324,7 +285,7 @@ case "$cmd" in
     compose up -d kbs-postgres kbs-docreader kbs-api kbs-worker
     wait_healthy kbs-api
     if ! grep -q '^KBS_MCP_KEY=' "$KEYS" 2>/dev/null; then bootstrap; fi
-    gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY KBGW_DA_ADAPTER_KEY
+    gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY
     # WeKnora is the default knowledge backend (gateway/backends.yaml); this also (re)starts kb-gateway
     up_weknora
     wait_healthy kb-gateway
@@ -342,20 +303,15 @@ case "$cmd" in
     compose ps
     ;;
   bootstrap) require_secrets; bootstrap ;;
-  build-docreader) build_docreader ;;
   build-da) "$HERE/da/build.sh" ;;
   build-lf) "$HERE/lf/build.sh" ;;
   build-gateway) build_gateway ;;
-  build-da-kb) build_da_kb ;;
-  build-da-kb-pg) build_da_kb_pg ;;
-  build-weknora-config) build_weknora_config ;;
   build-dap) build_dap ;;
   up-weknora) up_weknora ;;
-  up-da-kb) up_da_kb ;;
   up-dap) up_dap ;;
   status) compose_all ps ;;
   logs) compose_all logs -f --tail=200 "$@" ;;
   restart) compose_all restart "$@" ;;
   down) compose_all down ;;
-  *) sed -n '2,25p' "$0"; exit 1 ;;
+  *) sed -n '2,26p' "$0"; exit 1 ;;
 esac
