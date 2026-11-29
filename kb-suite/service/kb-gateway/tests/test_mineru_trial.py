@@ -10,7 +10,7 @@ from conftest import auth, make_client
 
 from kb_gateway import mineru_trial
 
-URL = "http://mineru.example.com:8000"
+URL = "https://mineru.example.com:8000"
 NO_WEIGHTS = "Repo id must be in the form 'repo_name' or 'namespace/repo_name': '/models/missing-vlm'."
 
 
@@ -93,7 +93,7 @@ def test_the_page_checks_a_mode_and_saving_a_mode_found_unsupported_is_refused(e
     mineru(hybrid_auto_engine="failed")
     providers["kbs"].features.append("mineru.settings")
     with make_client(env, providers, tmp_path, monkeypatch) as c:
-        r = c.post("/v1/mineru/check", json={"api_url": URL + "/", "mode": "hybrid"}, headers=auth())
+        r = c.post("/v1/mineru/check", json={"api_url": "https://mineru.example.com:8000/", "mode": "hybrid"}, headers=auth())
         assert r.status_code == 200 and r.json()["api_url"] == URL and r.json()["supported"] is False
         refused = c.put("/v1/mineru", json={"enabled": True, "api_url": URL, "mode": "hybrid"}, headers=auth())
         assert refused.status_code == 400 and refused.json()["error"]["code"] == "mode_unsupported"

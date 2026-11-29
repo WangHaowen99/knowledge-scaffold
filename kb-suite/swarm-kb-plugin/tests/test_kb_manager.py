@@ -209,11 +209,11 @@ def test_mineru_setting_goes_to_the_gateway(call: Any, ext: Any) -> None:
     call.gateway.routes[("PUT", "/v1/mineru")] = echo_json
     call.gateway.routes[("POST", "/v1/mineru/test")] = echo_json
     assert call("mineru.get", {}) == {"saved": None, "backends": []}
-    setting = {"enabled": True, "api_url": "http://mineru.example.com:8000", "mode": "hybrid"}
+    setting = {"enabled": True, "api_url": "https://mineru.example.com:8000", "mode": "hybrid"}
     assert call("mineru.put", {**setting, "extra": "dropped"}) == setting
-    assert call("mineru.test", {"api_url": "http://mineru.example.com:8000"}) == {"api_url": "http://mineru.example.com:8000"}
+    assert call("mineru.test", {"api_url": "https://mineru.example.com:8000"}) == {"api_url": "https://mineru.example.com:8000"}
     with pytest.raises(ext.RpcError):
-        call("mineru.put", {"enabled": "yes", "api_url": "http://mineru.example.com"})
+        call("mineru.put", {"enabled": "yes", "api_url": "https://mineru.example.com"})
     call.gateway.routes[("POST", "/v1/mineru/check")] = echo_json
-    assert call("mineru.check", {"api_url": "http://mineru.example.com:8000", "mode": "vlm"}) == {
-        "api_url": "http://mineru.example.com:8000", "mode": "vlm", "fresh": False}
+    assert call("mineru.check", {"api_url": "https://mineru.example.com:8000", "mode": "vlm"}) == {
+        "api_url": "https://mineru.example.com:8000", "mode": "vlm", "fresh": False}

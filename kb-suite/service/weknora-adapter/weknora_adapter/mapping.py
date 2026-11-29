@@ -70,7 +70,14 @@ def listed_host(host: str, entries: list[str]) -> bool:
                 nets.append(ipaddress.ip_network(entry, strict=False))
             except ValueError:
                 continue
-    return bool(nets) and any(a.version == n.version and a in n for a in addresses_of(host) for n in nets)
+    return bool(nets) and any(_in_networks(address, nets) for address in addresses_of(host))
+
+
+def _in_networks(address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+                 nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network]) -> bool:
+    """Whether ``address`` lies in one of ``nets`` of its own IP version."""
+
+    return any(address.version == net.version and address in net for net in nets)
 
 
 def parse_only_host(url: str, entries: list[str]) -> bool:

@@ -26,6 +26,8 @@ FEATURE = "mineru.settings"
 MODES = ("pipeline", "hybrid", "vlm")
 FILE_NAME = "mineru.json"
 MAX_URL_CHARS = 512
+# names the address to use instead; a message for the user, not a request
+LOOPBACK_HINT = "127.0.0.1 和 localhost 在容器里指的是服务自己：同一台机器上的 MinerU 请填 http://host.docker.internal:端口"  # NOSONAR(S5332)
 PUSH_TIMEOUT_S = 30.0
 TEST_TIMEOUT_S = 15.0
 
@@ -61,8 +63,8 @@ def check_url(value: Any) -> str:
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise UpstreamError(400, "bad_request", "MinerU 地址要以 http:// 或 https:// 开头，并带上主机名")
     if _loopback(parts.hostname):
-        raise UpstreamError(400, "bad_request", "127.0.0.1 和 localhost 在容器里指的是服务自己：同一台机器上的 MinerU 请填 http://host.docker.internal:端口")
-    if parts.username or parts.password or parts.query or parts.fragment:
+        raise UpstreamError(400, "bad_request", LOOPBACK_HINT)
+    if any((parts.username, parts.password, parts.query, parts.fragment)):
         raise UpstreamError(400, "bad_request", "MinerU 地址不能带用户名、密码、查询参数或锚点")
     return url
 

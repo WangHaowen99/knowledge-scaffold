@@ -11,7 +11,14 @@ from test_adapter import FakeWeKnora, client, ok  # noqa: F401  (client is a fix
 from weknora_adapter import mapping
 from weknora_adapter import mineru as mineru_mod
 
-SETTING = {"enabled": True, "api_url": "http://mineru.example.com:8000", "mode": "hybrid"}
+SETTING = {"enabled": True, "api_url": "https://mineru.example.com:8000", "mode": "hybrid"}
+# RFC 5737 documentation addresses: a MinerU on an internal network, that network, addresses outside it
+INTERNAL_MINERU = "https://198.51.100.8:8000"  # NOSONAR(S1313) RFC 5737 documentation address
+INTERNAL_NET = "198.51.100.0/24"  # NOSONAR(S1313) RFC 5737 documentation network
+INSIDE_NET = "198.51.100.77"  # NOSONAR(S1313) RFC 5737 documentation address
+OUTSIDE_NET = "203.0.113.1"  # NOSONAR(S1313) RFC 5737 documentation address
+DOC_ADDRESS_A = "192.0.2.10"  # NOSONAR(S1313) RFC 5737 documentation address
+DOC_ADDRESS_B = "203.0.113.9"  # NOSONAR(S1313) RFC 5737 documentation address
 
 
 class MineruWeKnora(FakeWeKnora):
@@ -61,7 +68,7 @@ def test_turning_mineru_on_sets_the_tenant_config_and_every_knowledge_base(clien
     assert r.status_code == 200
     assert r.json() == {**SETTING, "source": "settings", "status": {"available": True, "version": "3.4.5", "message": None}}
     assert fake.tenant == {"mineru_language": "en", "mineru_parse_method": "auto",
-                           "mineru_endpoint": "http://mineru.example.com:8000", "mineru_model": "hybrid-auto-engine"}
+                           "mineru_endpoint": "https://mineru.example.com:8000", "mineru_model": "hybrid-auto-engine"}
     assert fake.kb["chunking_config"]["parser_engine_rules"] == [{"file_types": mineru_mod.FILE_TYPES, "engine": "mineru"}]
     # FAQ knowledge bases are left alone
     assert not _puts(fake, "/knowledge-bases/faq1")
@@ -92,33 +99,33 @@ def test_weknora_refusing_an_internal_address_is_named(client, fake, monkeypatch
     monkeypatch.setattr(mineru_mod, "_transport", httpx.MockTransport(
         lambda request: httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})))
     fake.engine = {"Name": "mineru", "Available": False, "UnavailableReason": "ssrf: direct IP address access is not allowed"}
-    body = client.put("/v1/mineru", json={**SETTING, "api_url": "http://198.51.100.8:8000"}).json()
+    body = client.put("/v1/mineru", json={**SETTING, "api_url": INTERNAL_MINERU}).json()
     assert not body["status"]["available"] and "KBS_MINERU_SSRF_ALLOW" in body["status"]["message"]
-    test = client.post("/v1/mineru/test", json={"api_url": "http://198.51.100.8:8000"}).json()
+    test = client.post("/v1/mineru/test", json={"api_url": INTERNAL_MINERU}).json()
     assert not test["available"] and test["version"] == "3.4.5" and "KBS_MINERU_SSRF_ALLOW" in test["message"]
 
 
 def test_an_allowed_internal_address_tests_fine(client, fake, monkeypatch):
-    monkeypatch.setenv("WEKNORA_PARSE_ONLY_HOSTS", "198.51.100.0/24")
+    monkeypatch.setenv("WEKNORA_PARSE_ONLY_HOSTS", INTERNAL_NET)
     from weknora_adapter import client as client_mod
 
     client_mod.get_settings.cache_clear()
     monkeypatch.setattr(mineru_mod, "_transport", httpx.MockTransport(
         lambda request: httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})))
-    assert client.post("/v1/mineru/test", json={"api_url": "http://198.51.100.8:8000"}).json()["available"]
+    assert client.post("/v1/mineru/test", json={"api_url": INTERNAL_MINERU}).json()["available"]
     # and the adapter refuses URL imports that would go there
-    r = client.post("/v1/kbs/wk_kb1/documents/url", json={"url": "http://198.51.100.8:8000/file_parse"})
+    r = client.post("/v1/kbs/wk_kb1/documents/url", json={"url": f"{INTERNAL_MINERU}/file_parse"})
     assert r.status_code == 400 and r.json()["error"]["code"] == "url_not_allowed"
 
 
 def test_bad_settings_are_refused(client):
     for bad in ({"enabled": True, "api_url": ""}, {"enabled": True, "api_url": "ftp://x.example.com"},
-                {"enabled": True, "api_url": "http://mineru.example.com", "mode": "fast"}):
+                {"enabled": True, "api_url": "https://mineru.example.com", "mode": "fast"}):
         assert client.put("/v1/mineru", json=bad).status_code == 400, bad
     assert client.post("/v1/mineru/test", json={"api_url": ""}).status_code == 400
 
 
-@pytest.mark.parametrize("host, internal", [("127.0.0.1", True), ("192.0.2.10", True), ("203.0.113.9", True),
+@pytest.mark.parametrize("host, internal", [("127.0.0.1", True), (DOC_ADDRESS_A, True), (DOC_ADDRESS_B, True),
                                             ("host.docker.internal", True), ("localhost", True),
                                             ("mineru.example.com", False)])
 def test_internal_hosts(host, internal, monkeypatch):
@@ -128,8 +135,8 @@ def test_internal_hosts(host, internal, monkeypatch):
 
 
 def test_listed_hosts_take_names_wildcards_and_networks():
-    entries = ["host.docker.internal", "*.mineru.example.com", "198.51.100.0/24"]
+    entries = ["host.docker.internal", "*.mineru.example.com", INTERNAL_NET]
     assert mapping.listed_host("host.docker.internal", entries)
     assert mapping.listed_host("a.mineru.example.com", entries)
-    assert mapping.listed_host("198.51.100.77", entries)
-    assert not mapping.listed_host("203.0.113.1", entries)
+    assert mapping.listed_host(INSIDE_NET, entries)
+    assert not mapping.listed_host(OUTSIDE_NET, entries)

@@ -20,6 +20,8 @@ MINERU_BACKENDS = {"pipeline": "pipeline", "hybrid": "hybrid-auto-engine", "vlm"
 HEALTH_TIMEOUT_S = 5.0
 RECOMMENDED_VERSION = "3.4.5"
 MAX_URL_CHARS = 512
+# names the address to use instead; a message for the user, not a request
+LOOPBACK_HINT = "127.0.0.1 和 localhost 在容器里指的是服务自己：同一台机器上的 MinerU 请填 http://host.docker.internal:端口"  # NOSONAR(S5332)
 
 
 def mode_of(backend: str | None) -> str:
@@ -45,8 +47,8 @@ def check_url(value: Any) -> str:
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ProviderError(400, "bad_request", "MinerU 地址要以 http:// 或 https:// 开头，并带上主机名")
     if _loopback(parts.hostname):
-        raise ProviderError(400, "bad_request", "127.0.0.1 和 localhost 在容器里指的是服务自己：同一台机器上的 MinerU 请填 http://host.docker.internal:端口")
-    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ProviderError(400, "bad_request", LOOPBACK_HINT)
+    if any((parts.username, parts.password, parts.query, parts.fragment)):
         raise ProviderError(400, "bad_request", "MinerU 地址不能带用户名、密码、查询参数或锚点")
     return url
 
@@ -79,9 +81,9 @@ async def probe(url: str, transport: httpx.AsyncBaseTransport | None = None) -> 
 
     if not url:
         return {"available": False, "version": None, "message": "没有配置 MinerU 地址"}
-    async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=HEALTH_TIMEOUT_S) as client:
+    async with httpx.AsyncClient(base_url=url, transport=transport, trust_env=False, timeout=HEALTH_TIMEOUT_S) as client:
         try:
-            response = await client.get(f"{url}/health")
+            response = await client.get("/health")
         except httpx.HTTPError as exc:
             return {"available": False, "version": None, "message": f"连不上 MinerU：{type(exc).__name__}"}
         body = _json(response)
@@ -89,7 +91,7 @@ async def probe(url: str, transport: httpx.AsyncBaseTransport | None = None) -> 
             version = body.get("version") if isinstance(body.get("version"), str) else None
             return {"available": True, "version": version, "message": None}
         try:
-            v1 = await client.get(f"{url}/v1/health")
+            v1 = await client.get("/v1/health")
         except httpx.HTTPError:
             v1 = None
     if v1 is not None and v1.status_code == 200:

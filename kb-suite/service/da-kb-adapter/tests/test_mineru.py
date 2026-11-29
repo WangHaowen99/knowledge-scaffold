@@ -12,8 +12,8 @@ from da_kb_adapter import mineru as mineru_mod
 from da_kb_adapter.app import DaKb, create_app
 from da_kb_adapter.mineru import Mineru
 
-SETTING = {"enabled": True, "api_url": "http://mineru.example.com:8000", "mode": "vlm"}
-DEPLOYMENT = {"enabled": True, "api_url": "http://host.docker.internal:18732", "mode": "pipeline"}
+SETTING = {"enabled": True, "api_url": "https://mineru.example.com:8000", "mode": "vlm"}
+DEPLOYMENT = {"enabled": True, "api_url": "https://host.docker.internal:18732", "mode": "pipeline"}
 
 
 class MemoryRows:
@@ -67,7 +67,7 @@ def test_a_handed_over_setting_becomes_the_row_the_platform_reads(monkeypatch):
         caps = c.get("/v1/capabilities").json()
     assert r.status_code == 200
     assert r.json() == {**SETTING, "source": "settings", "status": {"available": True, "version": "3.4.5", "message": None}}
-    assert rows.row == {"mode": "remote", "enabled": True, "apiUrl": "http://mineru.example.com:8000",
+    assert rows.row == {"mode": "remote", "enabled": True, "apiUrl": "https://mineru.example.com:8000",
                         "defaultBackend": "vlm-auto-engine", "source": "kb-suite", "kbSuiteMode": "vlm"}
     assert {"pdf", "pptx", "png"} <= set(caps["file_types"])
 
@@ -92,9 +92,9 @@ def test_bad_settings_are_refused_and_nothing_is_written(monkeypatch):
     rows = MemoryRows()
     with _client(monkeypatch, rows) as c:
         for bad in ({"enabled": True, "api_url": ""}, {"enabled": True, "api_url": "javascript:alert(1)"},
-                    {"enabled": True, "api_url": "http://mineru.example.com", "mode": "hybrid-http-client"}):
+                    {"enabled": True, "api_url": "https://mineru.example.com", "mode": "hybrid-http-client"}):
             assert c.put("/v1/mineru", json=bad).status_code == 400, bad
-        assert c.post("/v1/mineru/test", json={"api_url": "http://mineru.example.com"}).json()["available"]
+        assert c.post("/v1/mineru/test", json={"api_url": "https://mineru.example.com"}).json()["available"]
     assert rows.puts == []
 
 

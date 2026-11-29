@@ -87,7 +87,8 @@ def kept(url: str, mode: str) -> dict | None:
 async def trial(url: str, mode: str, *, fresh: bool = False) -> dict:
     """``{mode, supported, slow, seconds, message, checked_at}``: supported is None when the page did not finish in time."""
 
-    if not fresh and (found := kept(url, mode)) is not None:
+    found = None if fresh else kept(url, mode)
+    if found is not None:
         return found
     result = await _run(url, mode)
     _results[(url, mode)] = (time.monotonic(), result)
@@ -98,9 +99,9 @@ async def _run(url: str, mode: str) -> dict:
     started = time.monotonic()
     form = {"backend": BACKENDS[mode], "return_md": "true", "lang_list": "ch"}
     files = {"files": ("mode-check.pdf", mini_pdf(), "application/pdf")}
-    async with httpx.AsyncClient(transport=_transport, trust_env=False, timeout=REQUEST_TIMEOUT_S) as client:
+    async with httpx.AsyncClient(base_url=url, transport=_transport, trust_env=False, timeout=REQUEST_TIMEOUT_S) as client:
         try:
-            response = await client.post(f"{url}/tasks", data=form, files=files)
+            response = await client.post("/tasks", data=form, files=files)
         except httpx.HTTPError as exc:
             return _result(mode, False, message=f"连不上 MinerU：{type(exc).__name__}")
         if response.status_code == 404:
@@ -111,7 +112,7 @@ async def _run(url: str, mode: str) -> dict:
         while time.monotonic() - started < WAIT_S:
             await asyncio.sleep(POLL_S)
             try:
-                status = await client.get(f"{url}/tasks/{task_id}")
+                status = await client.get(f"/tasks/{task_id}")
             except httpx.HTTPError:
                 continue
             state = str(_field(status, "status") or "").lower()

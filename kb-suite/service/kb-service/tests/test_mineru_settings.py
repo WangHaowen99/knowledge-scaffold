@@ -53,17 +53,17 @@ def test_without_a_saved_setting_the_deployment_variables_apply(table, deploymen
 
 
 def test_a_saved_setting_wins_and_turns_into_the_mineru_backend(table, deployment):
-    asyncio.run(mineru_settings.save({"enabled": True, "api_url": "http://mineru.example.com", "mode": "hybrid"}))
+    asyncio.run(mineru_settings.save({"enabled": True, "api_url": "https://mineru.example.com", "mode": "hybrid"}))
     assert table.rows["mineru"]["mode"] == "hybrid"
     mineru_settings._cache = None
     mineru = asyncio.run(mineru_settings.current())
     assert (mineru.enabled, mineru.api_url, mineru.backend, mineru.source) == (
-        True, "http://mineru.example.com", "hybrid-auto-engine", "settings")
+        True, "https://mineru.example.com", "hybrid-auto-engine", "settings")
     assert "png" in supported_types(deployment, mineru)
 
 
 def test_parsing_reads_the_saved_address_and_mode(table, deployment, monkeypatch):
-    asyncio.run(mineru_settings.save({"enabled": True, "api_url": "http://mineru.example.com", "mode": "vlm"}))
+    asyncio.run(mineru_settings.save({"enabled": True, "api_url": "https://mineru.example.com", "mode": "vlm"}))
     forms: list[bytes] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -83,11 +83,11 @@ def test_parsing_reads_the_saved_address_and_mode(table, deployment, monkeypatch
 @pytest.mark.parametrize("body, reason", [
     ({"enabled": True, "api_url": "", "mode": "pipeline"}, "访问地址"),
     ({"enabled": True, "api_url": "file:///etc/passwd", "mode": "pipeline"}, "http"),
-    ({"enabled": True, "api_url": "http://a:b@mineru.example.com", "mode": "pipeline"}, "用户名"),
-    ({"enabled": True, "api_url": "http://mineru.example.com", "mode": "turbo"}, "解析模式"),
-    ({"enabled": True, "api_url": "http://127.0.0.1:18732", "mode": "pipeline"}, "host.docker.internal"),
-    ({"enabled": True, "api_url": "http://localhost:8000", "mode": "pipeline"}, "host.docker.internal"),
-    ({"enabled": 1, "api_url": "http://mineru.example.com"}, "enabled"),
+    ({"enabled": True, "api_url": "https://user@mineru.example.com", "mode": "pipeline"}, "用户名"),
+    ({"enabled": True, "api_url": "https://mineru.example.com", "mode": "turbo"}, "解析模式"),
+    ({"enabled": True, "api_url": "https://127.0.0.1:18732", "mode": "pipeline"}, "host.docker.internal"),
+    ({"enabled": True, "api_url": "https://localhost:8000", "mode": "pipeline"}, "host.docker.internal"),
+    ({"enabled": 1, "api_url": "https://mineru.example.com"}, "enabled"),
 ])
 def test_a_setting_that_cannot_work_is_refused(body, reason):
     with pytest.raises(mineru_settings.SettingError) as info:
@@ -102,31 +102,31 @@ def test_the_probe_names_mineru_4_and_unreachable_addresses(monkeypatch):
         return httpx.Response(404)
 
     monkeypatch.setattr(mineru_settings, "_transport", httpx.MockTransport(v4))
-    status = asyncio.run(mineru_settings.probe("http://mineru.example.com"))
+    status = asyncio.run(mineru_settings.probe("https://mineru.example.com"))
     assert not status["available"] and "4.x" in status["message"]
 
     def healthy(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})
 
     monkeypatch.setattr(mineru_settings, "_transport", httpx.MockTransport(healthy))
-    assert asyncio.run(mineru_settings.probe("http://mineru.example.com")) == {
+    assert asyncio.run(mineru_settings.probe("https://mineru.example.com")) == {
         "available": True, "version": "3.4.5", "message": None}
 
     def refused(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused")
 
     monkeypatch.setattr(mineru_settings, "_transport", httpx.MockTransport(refused))
-    assert "连不上" in asyncio.run(mineru_settings.probe("http://mineru.example.com"))["message"]
+    assert "连不上" in asyncio.run(mineru_settings.probe("https://mineru.example.com"))["message"]
 
 
 def test_the_api_saves_and_shows_the_setting(api_client, table, deployment, monkeypatch):
     monkeypatch.setattr(mineru_settings, "_transport", httpx.MockTransport(
         lambda request: httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})))
-    r = api_client.put("/v1/mineru", json={"enabled": True, "api_url": "http://mineru.example.com/", "mode": "pipeline"})
+    r = api_client.put("/v1/mineru", json={"enabled": True, "api_url": "https://mineru.example.com/", "mode": "pipeline"})
     assert r.status_code == 200
-    assert r.json() == {"enabled": True, "api_url": "http://mineru.example.com", "mode": "pipeline", "source": "settings",
+    assert r.json() == {"enabled": True, "api_url": "https://mineru.example.com", "mode": "pipeline", "source": "settings",
                         "status": {"available": True, "version": "3.4.5", "message": None}}
     assert api_client.get("/v1/mineru").json()["source"] == "settings"
     assert api_client.put("/v1/mineru", json={"enabled": True, "api_url": "", "mode": "pipeline"}).status_code == 400
-    assert api_client.post("/v1/mineru/test", json={"api_url": "http://mineru.example.com"}).json()["available"]
+    assert api_client.post("/v1/mineru/test", json={"api_url": "https://mineru.example.com"}).json()["available"]
     assert "mineru.settings" in api_client.get("/v1/capabilities").json()["features"]
