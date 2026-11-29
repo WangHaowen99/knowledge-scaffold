@@ -1033,7 +1033,8 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
   - 已发布知识包：反向转换，原包完整留底在 `.imported-package/`；导入的产物标「需复核」（来源 `import`）。
   - 工作区压缩包：按原样导入。
 - 导入作为一个变更集校验通过后合入，可撤回（详设 8.2）。
-- 导入的项目对象来源一律 `free`（迁移包也一样；HB-04 从 Hub 导入同此）。
+- 导入不写对象来源（`schema_mode`），按没选过的旧项目处理：生效值 `free`、`explicit=false`，有表时「对照数据表」按可选出现，
+  带进来的进度不掉；迁移包沿用原项目元数据里的（原项目没写就不写）。HB-04 从 Hub 导入同此。
 - 响应 `201`：`ProjectMeta`，加 `landing_page: "wb-l2"`。
 - 错误：
   - `unsupported_archive_kind`（带 `blockers`）、`archive_invalid`；
@@ -4562,7 +4563,7 @@ AuditEntry = {at, actor, action, description}
 
 | 编号 | type | 载荷 | 用在哪 | 依据 |
 |---|---|---|---|---|
-| EP-01 | `flow.updated` | `{flow_hash, nodes: [{id, state, flags, progress}], slices: [], suggestions_changed: bool}`，只含变化的节点（`slices` 不再分段，恒为空） | 主线进度条、projects 卡片 | ㊴ |
+| EP-01 | `flow.updated` | `{flow_hash, nodes: [{id, state, flags, progress}], slices: [], suggestions_changed: bool, notices_changed: bool, notices?: FL-01 notices}`，只含变化的节点（`slices` 不再分段，恒为空）；节点、建议、提示有一样变了就发，提示变了时带整份 `notices`（缺数据、待判断这类提示可能只随对照结果变） | 主线进度条、projects 卡片 | ㊴ |
 | EP-02 | `inbox.updated` | `{counts: {total, by_filter, by_pack}, added: string[], removed: string[], changed: string[]}` | 左栏工作台角标、「待处理 N」、inbox 列表、插件页角标 | ㊴ |
 | EP-03 | `scope.updated` | `ScopeLock` | Studio、流程图弹窗、场景模拟、代码生成的锁定条和只读；两态「助手运行中 / 修改待确认」，自主构建下是「当前这一步自动合入为止」 | 4.3、方案 C10 |
 | EP-04 | `changeset.updated` | `{changeset_id, state: "open"\|"pending_confirm"\|"merged"\|"discarded"\|"conflict", source, conversation_id, version_label: string\|null}` | wb-l2「这一轮」卡、inbox | 8.2 |

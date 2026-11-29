@@ -2678,3 +2678,8 @@ develop 的数据飞轮后端移植到插件化结构。新增 API 契约 3.21b 
    （数据表：用途为 schema 的资料及 Sheet 范围、它们的文本版、数据源资料及文本版），过期原因说「数据表有变化」。
 7. **助手副本 `.onto/run/flow-state.json`**：`context` 加 `needs`（按项目折算的节点 → required|optional）。
 8. **内核条件**：加 `schema_reconcile`（显式选了业务资料并且有表）、`tables_present`（不是 schema 模式并且有表）、`schema_reconciled`（有对照结果且指纹等于现在的，「对照数据表」的完成判定 `{kernel: schema_reconciled}` 用；按给的目录算，助手副本里算副本）。
+9. **导入不再写对象来源**（修订第一批第 1 条）：`P-11` 导入、`HB-04` 从 Hub 导入不写 `schema_mode`，按没选过的旧项目处理
+   （有表时「对照数据表」按可选出现，带进来的进度不掉）；迁移包沿用原项目元数据里的；带 `example` 的示例项目仍写 `free`。
+   原因：导入的项目多半已经建完，写成显式 free 后有表就要求必做对照，进度从 100% 掉下来。
+10. **EP-01 `flow.updated`**：加 `notices_changed`，提示变了也发，并带整份 `notices`。原因：缺数据、待判断只随对照结果变，
+   节点和建议都不变，原来不发，工作台要等下一次别的变化才看得到。
