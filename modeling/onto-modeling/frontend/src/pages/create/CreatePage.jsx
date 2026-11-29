@@ -8,7 +8,7 @@ import { ShellG } from '../../shell/Shell.jsx';
 import { Button, Chip, Field, Icon, Menu, Prog, Toggle, cx, useOutside } from '../../ui/index.jsx';
 import { uiChip } from '../plugins/catalogModel.js';
 import { rejectedResourceMessage, uploadRules, validateResourceFiles } from '../../lib/resourceUpload.js';
-import { createBody, objectSourceApplies } from './createBody.js';
+import { createBody, defaultPurpose, objectSourceApplies } from './createBody.js';
 import { deterministicDependency, deterministicDependencyMissing } from './deterministicDependency.js';
 import { modelDisplayName } from '../settings/settingsModel.js';
 import { NameCount, NameLimitHint, limitProjectName, nameAtLimit } from '../projects/NameCount.jsx';
@@ -33,12 +33,12 @@ function useNameCheck(api, name) {
   return res;
 }
 
-function FileRow({ f, onPurpose, onRemove }) {
+function FileRow({ f, fallback = 'auto', onPurpose, onRemove }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useOutside(ref, () => setOpen(false), open);
   const isTable = /\.(xlsx?|xlsm|csv)$/i.test(f.name);
-  const purpose = f.purpose && f.purpose !== 'auto' ? f.purpose : (f.upload?.detected?.purpose || 'auto');
+  const purpose = f.purpose && f.purpose !== 'auto' ? f.purpose : (fallback !== 'auto' ? fallback : (f.upload?.detected?.purpose || 'auto'));
   return (
     <div className="en-fl">
       <span style={{ color: 'var(--blue)' }}><Icon name={isTable ? 'table' : 'filetext'} size={14} /></span>
@@ -119,6 +119,8 @@ export default function CreatePage() {
     setFiles((fs) => fs.filter((x) => x.key !== f.key));
   };
 
+  // 对象来源选了「数据表」：拖放区与表格文件的默认用途都按数据表引导
+  const tablesFirst = schemaMode === 'schema' && objectSourceApplies(starts);
   const conflict = chk?.reason === 'conflict';
   const sysPacks = packs.filter((p) => p.category === 'system');
   const capPacks = packs.filter((p) => p.category === 'capability');
@@ -245,7 +247,7 @@ export default function CreatePage() {
                 <input ref={fileRef} type="file" multiple hidden accept={rules.accept} onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
                 <div className="en-drop mt16" onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
                   <div className="ic"><Icon name="upload" size={20} /></div>
-                  <b style={{ color: 'var(--ink)' }}>把资料拖到这里，或点击选择</b>
+                  <b style={{ color: 'var(--ink)' }}>{tablesFirst ? '把数据表拖到这里，或点击选择' : '把资料拖到这里，或点击选择'}</b>
                   <div className="sm mt4">Markdown / TXT / PDF / Word / Excel / CSV / Drawio / 图片 · 单个文件不超过 20 MB</div>
                 </div>
                 {files.length ? (
@@ -256,7 +258,7 @@ export default function CreatePage() {
                     </div>
                     <div className="col" style={{ gap: 6 }}>
                       {files.map((f) => (
-                        <FileRow key={f.key} f={f} onRemove={() => removeFile(f)} onPurpose={(p) => setFiles((fs) => fs.map((x) => (x.key === f.key ? { ...x, purpose: p } : x)))} />
+                        <FileRow key={f.key} f={f} fallback={defaultPurpose(f.name, tablesFirst ? 'schema' : null)} onRemove={() => removeFile(f)} onPurpose={(p) => setFiles((fs) => fs.map((x) => (x.key === f.key ? { ...x, purpose: p } : x)))} />
                       ))}
                     </div>
                   </>

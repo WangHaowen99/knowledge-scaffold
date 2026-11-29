@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as F from '../src/api/mock/fixtures.js';
-import { createBody, objectSourceApplies } from '../src/pages/create/createBody.js';
+import { createBody, defaultPurpose, objectSourceApplies } from '../src/pages/create/createBody.js';
 import { openIntent, withoutIntent } from '../src/pages/resources/resourcesModel.js';
 import { schemaModeRow } from '../src/pages/settings/settingsModel.js';
 import { fieldTag, fieldTags } from '../src/pages/studio/studioModel.js';
@@ -116,4 +116,19 @@ test('mock：新建带 schema_mode、对象来源只能从数据表改成业务�
   const back = await call('PUT', P, { mode: 'schema' });
   assert.equal(back.status, 409);
   assert.equal((await back.json()).code, 'schema_mode_irreversible');
+});
+
+test('对象来源选数据表：没手动指定用途的表格文件按数据表上传', () => {
+  const base = { name: '项目', goal: '目标', industries: [], systems: [], caps: {}, engine: 'claude', buildMode: 'L2' };
+  const files = [
+    { name: '订单.xlsx', purpose: 'auto', upload: { upload_id: 'u1' } },
+    { name: '制度.pdf', purpose: 'auto', upload: { upload_id: 'u2' } },
+    { name: '术语.csv', purpose: 'term', upload: { upload_id: 'u3' } },
+  ];
+  const purposes = (s) => createBody({ ...base, files, ...s }).materials.map((m) => m.purpose);
+  assert.deepEqual(purposes({ starts: ['upload'], schemaMode: 'schema' }), ['schema', 'auto', 'term']);
+  assert.deepEqual(purposes({ starts: ['upload'], schemaMode: 'free' }), ['auto', 'auto', 'term']);
+  assert.deepEqual(purposes({ starts: ['upload', 'example'], schemaMode: 'schema' }), ['auto', 'auto', 'term']);
+  assert.equal(defaultPurpose('a.XLSM', 'schema'), 'schema');
+  assert.equal(defaultPurpose('a.md', 'schema'), 'auto');
 });
