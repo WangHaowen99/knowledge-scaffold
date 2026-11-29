@@ -294,7 +294,8 @@ def test_flow_refresh_sends_only_changed_nodes(env):
     envelope = project_events.refresh_flow(project_id)
     assert envelope is not None and envelope["type"] == "flow.updated"
     data = envelope["data"]
-    assert set(data) == {"flow_hash", "nodes", "slices", "suggestions_changed"}
+    assert set(data) == {"flow_hash", "nodes", "slices", "suggestions_changed", "notices_changed"}
+    assert data["notices_changed"] is False  # 提示没变不带 notices
     assert data["nodes"] and all(set(node) >= {"id", "state", "flags", "progress"} for node in data["nodes"])
     for node_id in ("core.object", "core.operation"):
         assert {"id": node_id, "state": "confirmed"}.items() <= next(

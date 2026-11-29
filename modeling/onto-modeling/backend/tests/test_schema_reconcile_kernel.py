@@ -333,6 +333,25 @@ def test_schema_mode_mentions_still_raise_missing_data(env, engine, monkeypatch)
     assert notices["missing_data"]["count"] == 1 and "reconcile_pending" not in notices
 
 
+def test_notice_changes_alone_push_flow_updated(env, engine):  # noqa: F811
+    """缺数据、待判断只随结果文件变（节点、建议不变）：提示变了也发 flow.updated，带整份 notices。"""
+    from app.services import project_events
+
+    _client, _workspaces, _manager, project_id, root = env
+    project_events.ensure_baseline(project_id)
+    assert project_events.refresh_flow(project_id) is None
+    _items_file(root)
+    engine.write_report(root, engine.scan(root))
+    envelope = project_events.refresh_flow(project_id)
+    assert envelope is not None and envelope["type"] == "flow.updated"
+    data = envelope["data"]
+    assert data["notices_changed"] is True and data["nodes"] == [] and data["suggestions_changed"] is False
+    assert [item["kind"] for item in data["notices"]] == ["reconcile_pending"]
+    assert project_events.refresh_flow(project_id) is None  # 没再变不发
+    (root / schema_reconcile.RESULT_REL).unlink()
+    assert project_events.refresh_flow(project_id)["data"]["notices"] == []
+
+
 # ---- 发布检查 ----
 
 
