@@ -279,3 +279,56 @@ def test_has_tables_tolerates_missing_or_malformed_directives(tmp_path):
     assert not schema_mode.has_tables(root)
     shutil.rmtree(root / "resource")
     assert not schema_mode.has_tables(root)
+
+
+def _write_meta(root: Path, **fields) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / META_FILE).write_text(json.dumps(fields, ensure_ascii=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({"schema_mode": "schema"}, "schema"), ({"schema_mode": "free"}, "free"), ({}, "legacy"),
+])
+def test_checker_env_value_marks_legacy_projects(tmp_path, fields, expected):
+    _write_meta(tmp_path / "p", **fields)
+    assert schema_mode.checker_env_value(tmp_path / "p") == expected
+
+
+def test_merge_gate_passes_schema_mode_to_the_checker_and_rechecks_after_a_switch(tmp_path, monkeypatch):
+    """合入门禁在导出的临时目录里跑检查器，那里没有 flow-state.json：模式靠环境变量带过去；改了模式不用缓存的旧结果。"""
+    from app.kernel.changesets import gates
+
+    root = tmp_path / "p"
+    _write_meta(root, schema_mode="schema")
+    script = tmp_path / "ontology_checker.py"
+    script.write_text("", encoding="utf-8")
+    seen: list[str] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(kwargs["env"].get(schema_mode.CHECKER_ENV))
+        return type("R", (), {"stdout": "[]", "stderr": ""})()
+
+    monkeypatch.setattr(gates, "_checker", lambda _root: script)
+    monkeypatch.setattr(gates, "_export", lambda *_args: None)
+    monkeypatch.setattr(gates.subprocess, "run", fake_run)
+    tree = "t-schema-mode-gate"
+    assert gates.run(root, tree) == []
+    _write_meta(root, schema_mode="free")
+    gates.run(root, tree)
+    assert seen == ["schema", "free"]
+
+
+def test_flywheel_checks_pass_schema_mode_to_toolkit_scripts(tmp_path, monkeypatch):
+    from app.services.flywheel import checks
+
+    root = tmp_path / "p"
+    _write_meta(root)
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured.update(kwargs["env"])
+        return type("R", (), {"stdout": "[]"})()
+
+    monkeypatch.setattr(checks.subprocess, "run", fake_run)
+    checks._script(root, "ontology_checker.py", "ontology", "--json")
+    assert captured[schema_mode.CHECKER_ENV] == "legacy"

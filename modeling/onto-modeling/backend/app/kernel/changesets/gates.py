@@ -66,8 +66,12 @@ def _checker(root: Path) -> Path:
 
 def run(root: Path, tree: str) -> list[dict]:
     """在 tree（树对象）上跑规则检查，返回问题列表（ontology_checker --json 的条目）。"""
+    from ...services import schema_mode
+
     root = Path(root)
-    key = (str(root), tree)
+    # 对象来源决定新检查的严重级别，改了模式同一棵树也要重查
+    mode = schema_mode.checker_env_value(root)
+    key = (str(root), tree, mode)
     with _cache_lock:
         if key in _cache:
             return _cache[key]
@@ -81,7 +85,8 @@ def run(root: Path, tree: str) -> list[dict]:
             result = subprocess.run(  # NOSONAR(S4721) 固定参数列表跑受信的检查脚本，不经 shell
                 # 脚本契约、绑定与安全和知识包导出同一份实现，合入时一并查，不等到发布才拦
                 ["python3", str(script), str(workdir / "ontology"), "--json", "--include-mock", "--include-scripts"],
-                cwd=workdir, capture_output=True, text=True, timeout=CHECK_TIMEOUT_SECONDS, env=minimal_env(),
+                cwd=workdir, capture_output=True, text=True, timeout=CHECK_TIMEOUT_SECONDS,
+                env={**minimal_env(), schema_mode.CHECKER_ENV: mode},
             )
         except subprocess.TimeoutExpired as exc:
             raise GateUnavailable("规则检查超时") from exc

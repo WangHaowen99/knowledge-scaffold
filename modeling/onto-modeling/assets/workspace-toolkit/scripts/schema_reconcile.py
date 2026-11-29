@@ -464,17 +464,25 @@ def _taken_names(root: Path) -> set[str]:
     return taken
 
 
+def _object_name(comment: str) -> str:
+    """表注释当对象名时去掉末尾的「表」：对象是业务事物（订单），不是表（订单表）。"""
+    name = comment.strip()
+    return name[:-1] if len(name) > 1 and name.endswith("表") else name
+
+
 def _assign_names(tables: list[dict], taken: set[str]) -> tuple[dict, list]:
-    """{表名: 对象名}：表注释（合法、各表之间不重复、不和已有条目重名）优先，否则用表名；都不行记冲突。"""
+    """{表名: 对象名}：表注释（去掉末尾「表」；合法、各表之间不重复、不和已有条目重名）优先，否则用表名；都不行记冲突。"""
     comments: dict[str, int] = {}
     for table in tables:
-        if _usable_name(table["comment"]):
-            comments[table["comment"].lower()] = comments.get(table["comment"].lower(), 0) + 1
+        candidate = _object_name(table["comment"])
+        if _usable_name(candidate):
+            comments[candidate.lower()] = comments.get(candidate.lower(), 0) + 1
     names, conflicts = {}, []
     for table in tables:
         options = []
-        if _usable_name(table["comment"]) and comments[table["comment"].lower()] == 1:
-            options.append(table["comment"])
+        candidate = _object_name(table["comment"])
+        if _usable_name(candidate) and comments[candidate.lower()] == 1:
+            options.append(candidate)
         options.append(table["name"])
         chosen = next((option for option in options if _usable_name(option) and option.lower() not in taken), "")
         if not chosen:

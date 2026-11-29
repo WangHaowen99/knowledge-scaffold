@@ -1679,7 +1679,10 @@ def check_intermediate_objects(all_docs: dict, check_docs: dict, tables: dict, m
     for stem, doc in all_docs.items():
         if doc.doc_type != 'operation':
             continue
-        for link in mm.parse_links(doc.sections.get('输出', '')):
+        # 「与object的关联」里的「输出数据的对象」一行和「输出」章节同义
+        associated = '\n'.join(line for line in doc.sections.get('与object的关联', '').splitlines()
+                               if line.strip().lstrip('-* ').startswith('输出数据的对象'))
+        for link in mm.parse_links(doc.sections.get('输出', '') + '\n' + associated):
             target = _resolve_link(link.full_name, all_docs)
             if target and all_docs[target].doc_type == 'object' and stem not in produced.setdefault(target, []):
                 produced[target].append(stem)

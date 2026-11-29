@@ -400,3 +400,27 @@ def test_incremental_check_scopes_object_problems(toolkit, tmp_path):
     assert by_category(issues, "中间态对象") == []
     issues = checker_issues(toolkit, root, target_files=["催收"])
     assert [i["file"] for i in by_category(issues, "中间态对象")] == ["object/催收记录.md"]
+
+
+def test_generate_drops_trailing_table_suffix_from_comment(toolkit, tmp_path):
+    """表注释「订单表」生成的对象叫「订单」：对象是业务事物，不是表。"""
+    reconcile, _ = toolkit
+    root = tmp_path / "ws"
+    add_datasource(root, [{**ORDERS, "comment": "订单表"}, {**CUSTOMER, "comment": "表"}], [])
+    set_mode(root, "schema")
+    summary, code = reconcile.generate(root)
+    assert code == 0
+    assert sorted(item["file"] for item in summary["created"]) == ["ontology/object/表.md", "ontology/object/订单.md"]
+
+
+def test_intermediate_object_listed_as_output_data_object(toolkit, tmp_path):
+    """「与object的关联」里的「输出数据的对象」和「输出」章节同义。"""
+    root = workspace(tmp_path, "free")
+    set_mode(root, "free", True)
+    write_object(root, "补货建议", "无", [ROW.format("sku", "是", "无")])
+    (root / "ontology" / "operation").mkdir(parents=True)
+    (root / "ontology" / "operation" / "补货.md").write_text(
+        "# 业务描述\n合成。\n\n# 与object的关联\n- 输入数据的对象：无\n- 输出数据的对象：[[补货建议]]\n\n"
+        "# 输入\n无\n\n# 输出\n无\n\n# 逻辑描述\n1. 合成。\n", encoding="utf-8")
+    intermediate = by_category(checker_issues(toolkit, root), "中间态对象")
+    assert [issue["file"] for issue in intermediate] == ["object/补货建议.md"]

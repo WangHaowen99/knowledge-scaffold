@@ -51,6 +51,18 @@ def is_schema(root: Path) -> bool:
     return read(root)["mode"] == SCHEMA
 
 
+# 后端在临时目录里跑工作区检查脚本时（合入门禁、飞轮检查），目录里没有 `.onto/run/flow-state.json`，
+# 用这个环境变量把模式带过去；取值同 `schema_reconcile.project_mode` 认的 schema / free / legacy
+CHECKER_ENV = "ONTO_SCHEMA_MODE"
+LEGACY = "legacy"
+
+
+def checker_env_value(root: Path) -> str:
+    """旧项目（没设置）是 legacy：新检查对它只报警告。"""
+    state = read(root)
+    return state["mode"] if state["explicit"] else LEGACY
+
+
 def has_objects(root: Path) -> bool:
     """主线 `ontology/object/` 下有没有对象文档（index.md 是目录页，不算）。"""
     folder = _main(root) / "ontology" / "object"
