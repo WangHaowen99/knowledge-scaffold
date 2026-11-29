@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..services import mainline
+from ..services import mainline, schema_mode
 from .deps import iso
 
 ENGINE_LABELS = {"claude": "稳定引擎", "jiuwen": "内测引擎"}
@@ -71,6 +71,7 @@ def project_meta(meta: dict, root: Path) -> dict:
         "engine": engine,
         "engine_label": engine_label(engine),
         "build_mode": meta.get("build_mode") or "L2",
+        "schema_mode": schema_mode.of_meta(meta)["mode"],
         "version_label": state["version_label"],
         "head": state["head"],
         "last_release": {"version": last["version"], "at": iso(last.get("at"))} if last else None,

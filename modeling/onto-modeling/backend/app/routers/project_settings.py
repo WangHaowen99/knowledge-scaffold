@@ -1,4 +1,4 @@
-"""项目设置（API 契约 3.4、3.1）：C-06 可用引擎、P-12 引擎、P-13 构建方式、P-14 助手可用的 MCP 服务器。"""
+"""项目设置（API 契约 3.4、3.1）：C-06 可用引擎、P-12 引擎、P-13 构建方式、P-14 助手可用的 MCP 服务器、P-17 对象来源。"""
 
 from __future__ import annotations
 
@@ -107,6 +107,36 @@ def put_build_mode(project_id: str, request: Request, body: dict = Body(...)):
         raise ApiError("invalid_argument", "build_mode 取值不合法", 400, {"fields": {"build_mode": "enum"}})
     deps.workspaces._update_meta(project_id, build_mode=mode)
     return _build_mode(project_id)
+
+
+@router.get("/projects/{project_id}/schema-mode")
+def get_schema_mode(project_id: str, request: Request):
+    from ..services import schema_mode
+
+    root = deps.require_owner(project_id, request)
+    return schema_mode.view(deps.workspaces.get_project(project_id), root)
+
+
+@router.put("/projects/{project_id}/schema-mode")
+def put_schema_mode(project_id: str, request: Request, body: dict = Body(...)):
+    """对象来源：schema → free 总能改；free → schema 只在主线还没有对象时能改；同值幂等（旧项目写成显式）。
+    和构建方式一样不看自主构建在不在跑：下一条消息起按新值注入。"""
+    from ..services import schema_mode
+
+    root = deps.require_writable(project_id, request)
+    mode = body.get("mode")
+    if mode not in schema_mode.MODES:
+        raise ApiError("invalid_argument", "mode 取值不合法", 400, {"fields": {"mode": "enum"}})
+    current = schema_mode.of_meta(deps.workspaces.get_project(project_id))
+    if not schema_mode.allowed(current, mode, root):
+        raise ApiError("schema_mode_irreversible", "已有对象，不能改成按数据表建", 409,
+                       {"mode": current["mode"], "switchable_to": schema_mode.switchable_to(current["mode"], root)})
+    if not current["explicit"] or current["mode"] != mode:
+        from ..services import project_events
+
+        deps.workspaces._update_meta(project_id, schema_mode=mode)
+        project_events.project_changed(project_id, ["schema_mode"])
+    return schema_mode.view(deps.workspaces.get_project(project_id), root)
 
 
 def _mcp_servers(project_id: str) -> dict:

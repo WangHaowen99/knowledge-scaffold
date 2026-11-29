@@ -420,7 +420,7 @@ def conversation_changed(project_id: str, conversation_id: str, *, deleted: bool
 
 
 def project_changed(project_id: str, fields: list[str]) -> None:
-    """EP-20：项目元数据改了（改名、构建方式、归档）。"""
+    """EP-20：项目元数据改了（改名、构建方式、对象来源、归档）。"""
     from ..api import views
 
     def publish():

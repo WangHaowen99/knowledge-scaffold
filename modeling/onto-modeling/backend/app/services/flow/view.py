@@ -25,6 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
+from .. import schema_mode
 from . import model, overlay
 from . import state as node_state
 from .need import OPTIONAL, REQUIRED, SECTION_OF_NEED, WHEN, need_kind, need_of
@@ -407,6 +408,7 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
                        "stale_upstream": _stale_upstream(flow, simple_states, states),
                        "stale_scope": stale_scope,
                        "confine_active": _confine_active(flow, root),
+                       "schema_mode": schema_mode.read(root),
                        **_session_context(root.name, conversation_id, root, flow, interrupted_exec),
                        **_run_context(root.name), **extra}
     unfinished = _unfinished_step(root.name, conversation_id, [copy, root], flow)
@@ -436,7 +438,7 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
         "slice_stages": [],
         "slices": [],
         "suggestions": suggestions,
-        "notices": _notices(suggest_context) + _assembly_notice(root),
+        "notices": _notices(suggest_context) + _schema_notice(root, hits) + _assembly_notice(root),
         "stage": stage,
         # 进度：必需节点里主线上满足完成判定的（已确认与过期都算做过）；助手副本里的改动要这一轮合入才算
         "progress": {
@@ -569,6 +571,19 @@ def _notices(context: dict) -> list[dict]:
     return []
 
 
+SCHEMA_OBJECT_NODE = "core.object"
+
+
+def _schema_notice(root: Path, hits: dict) -> list[dict]:
+    """schema 模式按表生成对象：项目里一张表都没有、提取对象还没做完时，提示先传表或接数据源。"""
+    if hits.get(SCHEMA_OBJECT_NODE) or not schema_mode.is_schema(root) or schema_mode.has_tables(root):
+        return []
+    return [{"kind": "schema_tables_missing", "count": 1, "text": "还没有数据表",
+             "action": {"type": "navigate", "page": "resources"},
+             "actions": [{"label": "上传数据表", "type": "navigate", "page": "resources", "open": "upload"},
+                         {"label": "接入数据源", "type": "navigate", "page": "resources", "open": "datasource"}]}]
+
+
 def _assembly_notice(root: Path) -> list[dict]:
     """启用、升级、停用了包还没生效（下一条消息前切换）：流程按生效中的装配显示，另给一条提示（契约 7.8 notices）。"""
     from ...api import deps
@@ -584,7 +599,8 @@ def _assembly_notice(root: Path) -> list[dict]:
 
 
 # 写给助手的 flow-state.json 里带的上下文字段
-_CONTEXT_KEYS = ("stage", "changeset", "autobuild", "blueprint", "stale_upstream", "stale_scope", "confine_active")
+_CONTEXT_KEYS = ("stage", "changeset", "autobuild", "blueprint", "stale_upstream", "stale_scope", "confine_active",
+                 "schema_mode")
 
 
 def _write_flow_state(root: Path, copy: Path, flow: dict, states: dict, context: dict, suggestions: dict) -> None:

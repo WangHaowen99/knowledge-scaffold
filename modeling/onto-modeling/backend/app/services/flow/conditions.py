@@ -4,6 +4,7 @@
 
 - `data_sources`：项目里有数据源资料（ADR-0104）；
 - `materials_added`：上传了新资料，这一轮还没处理完；
+- `schema_mode`：项目的对象来源是数据表（主线元数据 `schema_mode == "schema"`）；
 - `deterministic_contract_verified`：至少一个启用的确定性契约通过当前修订验证，且静态检查无问题。
 
 三处用法：
@@ -52,6 +53,12 @@ def _main_root(root: Path) -> Path:
     return Path(worktree.main_root(Path(root)) or root)
 
 
+def _schema_mode(root: Path) -> bool:
+    from .. import schema_mode
+
+    return schema_mode.is_schema(_main_root(root))
+
+
 def _deterministic_contract_verified(root: Path) -> bool:
     # 延迟导入，避免流程内核加载时反向初始化发布/Contract 服务。
     from .. import deterministic_contract
@@ -62,6 +69,7 @@ def _deterministic_contract_verified(root: Path) -> bool:
 CONDITIONS = {
     activation.MATERIALS_ADDED: _materials_added,
     "data_sources": _data_sources,
+    "schema_mode": _schema_mode,
     "deterministic_contract_verified": _deterministic_contract_verified,
 }
 # 条件名 → 结束这一轮（「这一轮不处理」），结束了返回 True、这一轮已经结束返回 False
