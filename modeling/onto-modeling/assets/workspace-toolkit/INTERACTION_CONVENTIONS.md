@@ -147,7 +147,7 @@
 - `origin`：界面上的步骤名（资料分析、提取对象、提取操作、提取规则与指标、校验）。
 - `target.kind`：`object` / `attribute`（再写 `attribute`）/ `operation` / `rule` / `metric` / `item`（资料分析报告里的业务名，还没建成条目的用它）/ `scope`（整个建模范围）。
 - `category`：`含义` / `范围` / `冲突` / `取舍`；冲突类 `sources` 至少两处。
-- 每个选项写 `effect`（选了它知识包怎么改）；`recommended` 写推荐选项的 label；`confidence` 写 0～1 的把握。
+- 每个选项写 `effect`（选了它知识包怎么改）；`recommended` 写推荐选项的 label；`confidence` 写 0～1 的把握；有比推荐项更稳妥、更好撤回的选项时写进 `conservative`（自主构建把握不够时选它）。
 - 出处只写在 `sources`，不进 `title`、`background`、选项这些给用户看的文字；这些文字也不写文件路径、内部编号、检查项名称、英文名称。
 
 **按输出做。** 每题一行，顺序同草稿：

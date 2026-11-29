@@ -153,7 +153,14 @@ def _has_attribute(path: Path, attribute: str) -> bool:
     return False
 
 
-def _in_research(root: Path, name: str) -> bool:
+def _known_item(root: Path, name: str) -> bool:
+    """还没建成条目的业务名：资料分析报告里写过，或是数据表的表名（提取对象整理出的表头清单）。"""
+    headers = Path(root) / '.ontology-state' / 'table-headers.json'
+    try:
+        if name in headers.read_text(encoding='utf-8'):
+            return True
+    except OSError:
+        pass
     directory = Path(root) / 'research'
     if not directory.is_dir():
         return False
@@ -178,7 +185,7 @@ def target_problem(root: Path, target) -> str:
     if not name:
         return '落点要写名称'
     if kind == 'item':
-        return '' if _in_research(root, name) else f'资料分析报告里找不到「{name}」'
+        return '' if _known_item(root, name) else f'资料分析报告和数据表里都找不到「{name}」'
     if kind == 'attribute':
         attribute = str(target.get('attribute') or '').strip()
         if not attribute:

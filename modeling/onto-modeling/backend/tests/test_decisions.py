@@ -73,12 +73,13 @@ def test_register_checks_target_and_wording(root):
     cases = [
         (question(target={"kind": "object", "name": "仓库"}), "找不到对象「仓库」"),
         (question(target={"kind": "attribute", "name": "门店", "attribute": "面积"}), "没有属性「面积」"),
-        (question(target={"kind": "item", "name": "配送单"}), "资料分析报告里找不到「配送单」"),
+        (question(target={"kind": "item", "name": "配送单"}), "资料分析报告和数据表里都找不到「配送单」"),
         (question(category="其他"), "类型只能是"),
         (question(category="冲突"), "冲突类要写至少两处出处"),
         (question(options=[{"label": "要", "effect": "建"}]), "选项要"),
         (question(options=[{"label": "要", "effect": "建"}, {"label": "不要", "effect": ""}]), "没写对知识包的改动"),
         (question(recommended="都行"), "推荐项要是其中一个选项"),
+        (question(conservative="建成指标"), "最稳妥的选项要是推荐项以外的一个选项"),
         (question(confidence=None), "把握"),
         (question(background=""), "资料为什么答不了"),
         (question(title="ontology/object/门店.md 里的 month_sales 怎么处理？"), "有文件位置"),
@@ -90,6 +91,11 @@ def test_register_checks_target_and_wording(root):
         results, failed = module.register(root, {"questions": [item]})
         assert failed and results[0][0] == "error" and expected in results[0][2], (item, results)
     assert bp().load(root) is None or not bp().load(root).get("questions")
+    # 数据表的表名也算业务项（还没建成对象的表）
+    (root / ".ontology-state").mkdir(exist_ok=True)
+    (root / ".ontology-state" / "table-headers.json").write_text('{"配送单": ["单号"]}', encoding="utf-8")
+    ok, failed = module.register(root, {"questions": [question(target={"kind": "item", "name": "配送单"})]})
+    assert not failed and ok[0][0] == "ok"
     # 业务上常见的大写缩写不算英文字段名；范围类落点不查
     ok, failed = module.register(root, {"questions": [
         question(title="门店的 SKU 数要不要单独建成指标？", target={"kind": "scope"})]})
