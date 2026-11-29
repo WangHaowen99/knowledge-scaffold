@@ -2650,3 +2650,11 @@ develop 的数据飞轮后端移植到插件化结构。新增 API 契约 3.21b 
    `recommended` 标推荐项。同一题正在对话里问、或自主构建挂起着时，不再另列清单里的那一项。
 3. **决策卡（EC-32）**：建模命令运行中，没在决定清单里登记的决策卡不出卡，直接退回给助手（工具结果里说明怎么登记）；登记过、
    已经答了的题也不出卡，答案直接交回。出卡时 `background_md` 是登记时写的背景。老 core 锁定的项目不受影响。
+
+## 2026-11-29 · 思考开关对稳定引擎接的非 Claude 模型生效（ADR-0114）
+
+1. **SY-19 关**：稳定引擎接非 Claude 模型（模型名不含 `claude`）时，除 `MAX_THINKING_TOKENS=0` 外再经 `CLAUDE_CODE_EXTRA_BODY`
+   带 `ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY`（默认 `{"thinking": {"type": "disabled"}}`）。原来 CLI 不认识这些模型，什么参数都不发，
+   模型按网关默认照常思考、不封顶，开关只对内测引擎生效。
+2. **SY-19 开**：同样条件下带 `ONTO_WEB_CLAUDE_EXTRA_BODY`（默认给思考封顶 16000 token）。
+3. 两项新部署配置，新会话生效；部署里原有的 `CLAUDE_CODE_EXTRA_BODY` 字段保留，同名字段以平台为准。

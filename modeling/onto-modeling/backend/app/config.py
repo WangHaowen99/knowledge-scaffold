@@ -27,6 +27,10 @@ PERMISSION_MODE = _env("ONTO_WEB_PERMISSION_MODE")
 
 # 私有网关兼容：多轮回放空 thinking 块会被部分网关 400 拒绝，设 0 关闭扩展思考
 MAX_THINKING_TOKENS = _env("ONTO_WEB_MAX_THINKING_TOKENS")
+# 稳定引擎接非 Claude 模型时，思考打开 / 关着每次请求附带的参数（JSON）：CLI 不认识这些模型，MAX_THINKING_TOKENS=0
+# 不会发关闭参数，模型按网关默认照常思考、不封顶；经 CLAUDE_CODE_EXTRA_BODY 明确带上（ADR-0114）。空 = 不附带
+CLAUDE_EXTRA_BODY = _env("ONTO_WEB_CLAUDE_EXTRA_BODY")
+CLAUDE_QUIET_EXTRA_BODY = _env("ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY")
 
 # 会话池（方案 4.1.1）：活跃子进程上限；8G 内存建议 12，超限先驱逐空闲会话再排队。
 # 运维面（O-16）可在线调整，覆盖值存数据目录，启动时由 ops_state 套用到这两个属性上

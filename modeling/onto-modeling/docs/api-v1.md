@@ -3919,8 +3919,10 @@ AuditEntry = {at, actor, action, description}
 `PUT /api/v1/admin/settings/thinking` · admin · 旧：— · 审计：是 · 依据：自主构建提速（11-18 用户定） · 页面：sys（模型接入）
 
 - 请求：`{on: bool}`。模型先思考再回答，两个引擎都管；没设过 = 关。
-- 关：稳定引擎 `MAX_THINKING_TOKENS=0`；内测引擎每次请求带 `ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`（默认 `{"enable_thinking": false}`）。
-  开：稳定引擎沿用 `ONTO_WEB_MAX_THINKING_TOKENS`（没配 = CLI 默认）；内测引擎带 `ONTO_WEB_JIUWEN_EXTRA_BODY`（默认给思考封顶 16000 token）。
+- 关：稳定引擎 `MAX_THINKING_TOKENS=0`，接非 Claude 模型时再经 `CLAUDE_CODE_EXTRA_BODY` 带 `ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY`
+  （默认 `{"thinking": {"type": "disabled"}}`）；内测引擎每次请求带 `ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`（默认 `{"enable_thinking": false}`）。
+  开：稳定引擎沿用 `ONTO_WEB_MAX_THINKING_TOKENS`（没配 = CLI 默认），接非 Claude 模型时带 `ONTO_WEB_CLAUDE_EXTRA_BODY`（默认给思考封顶
+  16000 token）；内测引擎带 `ONTO_WEB_JIUWEN_EXTRA_BODY`（默认给思考封顶 16000 token）。非 Claude 模型 = 模型名不含 `claude`（ADR-0114）。
 - 计入会话配置指纹：在线会话在下一条消息前重连，自主构建从下一步起生效。
 - 响应：`{on}`。
 
