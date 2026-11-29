@@ -30,7 +30,7 @@ import logging
 from pathlib import Path
 
 from . import activation
-from .need import CONDITIONAL, WHEN, fold, need_kind, need_of, normalize_node, when_of
+from .need import CONDITIONAL, REQUIRED_WHEN, WHEN, fold, need_kind, need_of, normalize_node, when_of
 
 _log = logging.getLogger(__name__)
 
@@ -132,6 +132,16 @@ def folded(node: dict, root: Path, flow: dict | None = None):
     if kind == CONDITIONAL:
         return fold(need_of(node), lambda name: _node_holds(name, node, flow or {}, root))
     return need_of(node)
+
+
+def shown_need(node: dict, root: Path, flow: dict | None = None):
+    """返回给前端的 need：只有 required、optional、{when}（前端不认没折算的写法）。{required_when, optional_when} 给折算结果，
+    本项目不出现时按没成立的条件节点给 `{when: <required_when>}`。"""
+    need = need_of(node)
+    if need_kind(node) != CONDITIONAL:
+        return need
+    value = folded(node, root, flow)
+    return {WHEN: need[REQUIRED_WHEN]} if value is None else value
 
 
 def apply(flow: dict, root: Path) -> dict:

@@ -216,7 +216,56 @@ def test_disabled_pack_lists_only_nodes_that_would_appear(env, monkeypatch):  # 
     monkeypatch.setattr("app.services.packs.lockfile.read", lambda root: type("L", (), {"packs": [Entry()]})())
     assert overlay.disabled_nodes(root, flow_model.load_for(root)) == []
     _tables(root)
-    assert [node["id"] for node in overlay.disabled_nodes(root, flow_model.load_for(root))] == [NODE]
+    listed = overlay.disabled_nodes(root, flow_model.load_for(root))
+    assert [node["id"] for node in listed] == [NODE]
+    # 已停用的节点也按折算结果给前端（旧项目、有表：可选）
+    monkeypatch.setattr(view, "_plugin_ref", lambda node: {"name": "x", "label": "x"})
+    assert view._disabled_view(listed[0], {})["need"] == "optional"
+
+
+def _needs_shown(nodes: list[dict]) -> set:
+    """前端只认 required、optional、{when}。"""
+    out = set()
+    for node in nodes:
+        value = node["need"]
+        assert value in ("required", "optional") or (isinstance(value, dict) and set(value) == {"when"}), node["id"]
+        out.add(value if isinstance(value, str) else "when")
+    return out
+
+
+@pytest.mark.parametrize("case", ["required", "optional", "hidden"])
+def test_flow_api_never_returns_the_unfolded_need(env, reconcile_flow, case):  # noqa: F811
+    client, workspaces, _manager, project_id, root = env
+    _project(workspaces, project_id, root, case)
+    body = client.get(f"/api/v1/projects/{project_id}/flow")
+    assert body.status_code == 200, body.text
+    nodes = {node["id"]: node for node in body.json()["nodes"]}
+    _needs_shown(list(nodes.values()))
+    assert (nodes.get(NODE) or {}).get("need") == (None if case == "hidden" else case)
+
+
+@pytest.mark.parametrize("case, expected", [("required", "required"), ("optional", "optional"),
+                                            ("hidden", {"when": "schema_reconcile"})])
+def test_shown_need_folds_for_the_frontend(env, case, expected):  # noqa: F811
+    """插件开发模式的包内容（草稿）等直接读包声明的地方也按本项目折算；不出现的按没成立的条件节点给。"""
+    _client, workspaces, _manager, project_id, root = env
+    _project(workspaces, project_id, root, case)
+    assert conditions.shown_need(_node(need=NEED), root) == expected
+    assert conditions.shown_need(_node(need="optional"), root) == "optional"
+    assert conditions.shown_need(_node(need={"when": "materials_added"}), root) == {"when": "materials_added"}
+
+
+def test_plugin_draft_contents_fold_the_need(env, tmp_path):  # noqa: F811
+    from app.services.packs import manifest as mf
+    from app.services.plugin_mode import drafts
+    from tests.pack_helpers import make_node_pack
+
+    _client, workspaces, _manager, project_id, root = env
+    _project(workspaces, project_id, root, "optional")
+    node = _node(id="naming.check", need=NEED, actions=[{"label": "检查", "command": "/naming-check"}])
+    directory = make_node_pack(tmp_path / "draft", flow={"nodes": [node]})
+    shown = drafts.contents(root, directory, mf.load(directory))
+    assert [item["need"] for item in shown["nodes"]] == ["optional"]
 
 
 def test_pack_check_accepts_conditional_need_and_requires_activation_for_activated(tmp_path):
