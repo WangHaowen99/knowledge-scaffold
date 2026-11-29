@@ -6,7 +6,8 @@
 绑定 = 对象「# 数据来源」首行写了这张表（与后端 package_mapping 同口径：大小写不敏感，「无」表示不绑）。
 
 项目模式（设计 schema-modes 第 1、8 节）：先看环境变量 ONTO_SCHEMA_MODE（schema / free / legacy，后端跑检查时用它
-覆盖），再读后端写给助手副本的 `.onto/run/flow-state.json` 里的 context.schema_mode；都没有就是旧项目
+覆盖），再看主线目录的项目元数据 `.onto-web.json` 的 schema_mode（有这个文件就以它为准），再读后端写给助手副本的
+`.onto/run/flow-state.json` 里的 context.schema_mode；都没有就是旧项目
 （{"mode": "free", "explicit": false}）。只用标准库，后端按路径加载同一份。
 
 用法（工作区根目录执行）：
@@ -56,6 +57,7 @@ import table_profile  # noqa: E402
 
 MODE_ENV = "ONTO_SCHEMA_MODE"
 FLOW_STATE_FILE = Path(".onto") / "run" / "flow-state.json"
+META_FILE = Path(".onto-web.json")
 OBJECT_DIR = Path("ontology") / "object"
 MAX_TABLES = 300
 SAMPLE_LIMIT = field_semantics.PROFILE_ROW_LIMIT
@@ -88,6 +90,14 @@ def project_mode(root: Path) -> dict:
         return {"mode": override, "explicit": True}
     if override == "legacy":
         return {"mode": "free", "explicit": False}
+    # 主线目录有项目元数据（助手副本里没有）：以它为准，缺字段就是旧项目
+    try:
+        meta = json.loads((Path(root) / META_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = None
+    if isinstance(meta, dict):
+        value = meta.get("schema_mode")
+        return {"mode": value, "explicit": True} if value in ("schema", "free") else {"mode": "free", "explicit": False}
     try:
         data = json.loads((Path(root) / FLOW_STATE_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1079,7 +1089,7 @@ def _mention_items(mentions: list[dict], objects: dict, tables: list[dict]) -> l
 
 
 def _classify(root: Path) -> tuple[dict, list[dict]]:
-    """→ ({mode, unread}, 带内部指纹 `_fp` 的全部项，已套用决定、排好序)。"""
+    """→ ({unread}, 带内部指纹 `_fp` 的全部项，已套用决定、排好序)。"""
     root = Path(root)
     found = scan_tables(root)
     tables = found["tables"]
@@ -1119,7 +1129,7 @@ def _classify(root: Path) -> tuple[dict, list[dict]]:
             item["decision"] = {"value": decision["value"], "by": decision.get("by") or "user"}
     items.sort(key=lambda item: (CATEGORIES.index(item["category"]), item["id"]))
     unread = sorted({Path(entry["file"]).name for entry in found["unread"]} | {Path(rel).name for rel in found["missing_text"]})
-    return {"mode": project_mode(root)["mode"], "unread": unread}, items
+    return {"unread": unread}, items
 
 
 def _counts(items: list[dict]) -> dict:
@@ -1132,12 +1142,14 @@ def _counts(items: list[dict]) -> dict:
     return counts
 
 
-def scan(root: Path) -> dict:
+def scan(root: Path, mode: dict | None = None) -> dict:
     """对照结果（契约「对照结果」）：四类、原因、候选、证据，套用指纹仍对得上的决定。不写文件，同输入同输出。
+    mode 是对象来源 {"mode", "explicit"}（同 project_mode）；不传时按工作区读。
     契约之外多一个 `unread`：没读到的数据表资料（还没转成文本、Sheet 范围要重新确认），这些表不在对照里。"""
+    mode = mode or project_mode(root)
     meta, items = _classify(root)
     public = [{key: value for key, value in item.items() if not key.startswith("_")} for item in items]
-    return {"version": RESULT_VERSION, "mode": meta["mode"], "fingerprint": fingerprint(root),
+    return {"version": RESULT_VERSION, "mode": mode["mode"], "fingerprint": fingerprint(root, mode),
             "counts": _counts(public), "items": public, "unread": meta["unread"]}
 
 
@@ -1159,7 +1171,7 @@ def _source_digest(path: Path) -> bytes:
     return digest.digest()
 
 
-def fingerprint(root: Path) -> str:
+def fingerprint(root: Path, mode: dict | None = None) -> str:
     """表与对象的指纹：对象来源、数据表资料（Sheet 范围与读到的内容）、对象文档的英文名称、数据来源与属性表
     （标签写在属性规则里，一并算上）。操作、决定、助手记下的不算：它们变了结果要重写，但对照不用重做。"""
     root = Path(root)
@@ -1168,7 +1180,8 @@ def fingerprint(root: Path) -> str:
     def feed(*parts) -> None:
         digest.update(json.dumps(parts, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8") + b"\n")
 
-    feed("engine", ENGINE_VERSION, project_mode(root))
+    mode = mode or project_mode(root)
+    feed("engine", ENGINE_VERSION, {"mode": mode.get("mode"), "explicit": bool(mode.get("explicit"))})
     directives = table_profile.load_directives(root)
     directives = directives if isinstance(directives, dict) else {}
     for rel in sorted(table_profile.registered_table_files(root)):
@@ -1191,14 +1204,14 @@ def fingerprint(root: Path) -> str:
     return digest.hexdigest()[:16]
 
 
-def is_current(root: Path) -> bool:
-    """对照结果存在，且指纹等于当前指纹（流程里「对照数据表」的完成判定）。"""
+def is_current(root: Path, mode: dict | None = None) -> bool:
+    """对照结果存在，且指纹等于当前指纹（结果没过时）。"""
     try:
         data = json.loads((Path(root) / RESULT_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return (isinstance(data, dict) and data.get("version") == RESULT_VERSION
-            and data.get("fingerprint") == fingerprint(root))
+            and data.get("fingerprint") == fingerprint(root, mode))
 
 
 # ---- 写结果 ----

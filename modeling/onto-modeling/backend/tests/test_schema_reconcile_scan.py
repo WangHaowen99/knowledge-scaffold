@@ -311,6 +311,31 @@ def test_fingerprint_covers_tables_objects_and_mode(reconcile, tmp_path):
     assert reconcile.fingerprint(root) != second
 
 
+def test_mode_from_project_meta_and_argument(reconcile, tmp_path, monkeypatch):
+    """主线目录有项目元数据时以它为准（flow-state 可能没有或是旧的）；内核调用时直接传对象来源。"""
+    root = workspace(tmp_path, "schema")
+    meta = root / ".onto-web.json"
+    meta.write_text(json.dumps({"name": "合成", "schema_mode": "free"}), encoding="utf-8")
+    assert reconcile.project_mode(root) == {"mode": "free", "explicit": True}
+    meta.write_text(json.dumps({"name": "合成"}), encoding="utf-8")
+    assert reconcile.project_mode(root) == {"mode": "free", "explicit": False}  # 缺字段是旧项目
+    meta.write_text(json.dumps({"schema_mode": "schema"}), encoding="utf-8")
+    assert reconcile.project_mode(root)["mode"] == "schema"
+    monkeypatch.setenv("ONTO_SCHEMA_MODE", "free")  # 环境变量仍然优先
+    assert reconcile.project_mode(root) == {"mode": "free", "explicit": True}
+    monkeypatch.delenv("ONTO_SCHEMA_MODE")
+    meta.unlink()
+    assert reconcile.project_mode(root) == {"mode": "schema", "explicit": True}  # 再看 flow-state
+
+    free = {"mode": "free", "explicit": True}
+    result = reconcile.scan(root, mode=free)
+    assert result["mode"] == "free" and result["fingerprint"] == reconcile.fingerprint(root, free)
+    assert reconcile.fingerprint(root, free) != reconcile.fingerprint(root)
+    assert reconcile.fingerprint(root, {"mode": "schema", "explicit": True}) == reconcile.fingerprint(root)
+    reconcile.write_report(root, result)
+    assert reconcile.is_current(root, free) and not reconcile.is_current(root)
+
+
 def test_write_report_and_is_current(reconcile, tmp_path):
     root = workspace(tmp_path)
     assert reconcile.is_current(root) is False
