@@ -26,6 +26,8 @@ x-kbs-env: &kbs-env
   KBS_UPLOAD_PART_MB: "2"
   # MinerU OCR for images and scanned PDFs (off by default). A MinerU on the host
   # is reached as http://host.docker.internal:<port>; one OCR task can take a few GB.
+  # These are the deployment's default: the MinerU setting saved on the knowledge-base page
+  # (kept by kb-gateway, contract 9.9) replaces enabled, address and mode for every backend.
   KBS_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
   KBS_MINERU_API_URL: ${KBS_MINERU_API_URL:-}
   KBS_MINERU_TIMEOUT_S: ${KBS_MINERU_TIMEOUT_S:-600}
@@ -73,6 +75,9 @@ services:
     environment: *kbs-env
     volumes:
       - kbs-files:/data/files
+    # the MinerU connection test is asked from here
+    extra_hosts:
+      - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${KBS_API_PORT:-5198}:8080"
     depends_on:
@@ -248,6 +253,11 @@ services:
     volumes:
       # a deployment can mount its own list (KBS_GATEWAY_BACKENDS in gateway.env), e.g. to pick another default
       - ${KBS_GATEWAY_BACKENDS:-./gateway/backends.yaml}:/etc/kb-gateway/backends.yaml:ro
+      # the MinerU setting saved on the knowledge-base page, handed to every backend
+      - kb-gateway-state:/data
+    # the page's MinerU mode check parses a synthetic page on MinerU from here
+    extra_hosts:
+      - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${KBGW_PORT:-5195}:8080"
     depends_on:
@@ -321,9 +331,15 @@ services:
       LANGFUSE_PUBLIC_KEY: ""
       LANGFUSE_SECRET_KEY: ""
       NEO4J_ENABLE: ""
+      # WeKnora refuses internal addresses (SSRF check) unless listed: the MinerU hosts it may reach.
+      # host.docker.internal covers a MinerU on this machine; another internal MinerU goes into
+      # KBS_MINERU_SSRF_ALLOW (names, "*.name" or CIDR, comma separated) and needs ./kbsuite.sh up
+      SSRF_WHITELIST_EXTRA: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
     volumes:
       - weknora-files:/data/files
       - weknora-docreader-tmp:/tmp/docreader:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       weknora-postgres:
         condition: service_healthy
@@ -350,6 +366,13 @@ services:
       WEKNORA_API_BASE: http://weknora-app:8080/api/v1
       WEKNORA_ADAPTER_KEY: ${KBGW_WEKNORA_ADAPTER_KEY:-}
       WEKNORA_ID_PREFIX: wk_
+      # hosts WeKnora may reach only for MinerU: the adapter refuses URL imports that point there
+      WEKNORA_PARSE_ONLY_HOSTS: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
+    volumes:
+      # the MinerU setting kb-gateway hands over
+      - weknora-adapter-state:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       weknora-app:
         condition: service_healthy
@@ -424,7 +447,15 @@ services:
       # pdf, docx, pptx (and doc, ppt through LibreOffice) need MinerU
       DA_KB_EXTRA_FILE_TYPES: ${DAP_EXTRA_FILE_TYPES:-}
       DA_KB_UPLOAD_DIR: /tmp/dap-adapter-uploads
+      # the MinerU setting kb-gateway hands over goes into settings.mineru_config, which the platform
+      # reads before every parse; until then the platform's own DAP_MINERU_* apply
+      DA_KB_PG_HOST: dap-postgres
+      DA_KB_PG_PASSWORD: ${DAP_DB_PASSWORD:-}
+      DA_KB_MINERU_ENABLED: ${DAP_MINERU_ENABLED:-false}
+      DA_KB_MINERU_URL: ${DAP_MINERU_API_URL:-}
     networks: [default, dap]
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       dap-knowledge:
         condition: service_started
@@ -434,6 +465,8 @@ networks:
   dap: {}
 
 volumes:
+  kb-gateway-state:
+  weknora-adapter-state:
   weknora-pg:
   weknora-files:
   weknora-docreader-tmp:

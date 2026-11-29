@@ -23,6 +23,9 @@ COPY pyproject.toml ./
 COPY weknora_adapter ./weknora_adapter
 RUN pip install --no-cache-dir --no-deps .
 
+# the MinerU setting kb-gateway hands over; compose mounts a volume here
+RUN mkdir -p /data && chown nobody /data
 USER nobody
+VOLUME /data
 EXPOSE 8080
 CMD ["uvicorn", "weknora_adapter.main:app", "--host", "0.0.0.0", "--port", "8080"]

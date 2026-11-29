@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     refresh_interval_s: float = 60.0
     backend_timeout_s: float = 120.0
     search_timeout_s: float = 30.0
+    # settings the knowledge-base page saves for the whole deployment (the MinerU setting)
+    state_dir: str = "/data"
 
 
 @lru_cache

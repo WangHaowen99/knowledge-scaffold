@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from ..config import Settings, get_settings
+from ..mineru_settings import Mineru, from_deployment
 
 
 class ParseError(Exception):
@@ -57,31 +58,39 @@ DOCREADER_TYPES = {
     "pdf", "docx", "doc", "pptx", "ppt", "xls", "html", "htm", "epub", "mhtml", "xmind",
 }
 IMAGE_TYPES = {"jpg", "jpeg", "png", "gif", "bmp", "tiff", "webp"}
-# Only read when the matching service is configured (KBS_MINERU_*, KBS_ASR_*).
+# Only read when the matching service is configured (the MinerU setting, KBS_ASR_*).
 MINERU_IMAGE_TYPES = IMAGE_TYPES | {"tif"}
 MINERU_DOC_TYPES = {"pdf"}
 AUDIO_TYPES = {"mp3", "wav", "flac", "aac", "ogg", "m4a", "wma"}
 
 
-def mineru_types(settings: Settings) -> set[str]:
-    """Extensions handed to MinerU: images directly, PDFs only when docreader finds no text."""
+def mineru_types(settings: Settings, mineru: Mineru | None = None) -> set[str]:
+    """Extensions handed to MinerU: images directly, PDFs only when docreader finds no text.
 
-    if not settings.mineru_enabled:
+    ``mineru`` is the MinerU setting in effect (``mineru_settings.current()``); without one the
+    deployment's KBS_MINERU_* variables decide.
+    """
+
+    if not (mineru or from_deployment(settings)).enabled:
         return set()
     wanted = {name.strip().lstrip(".").lower() for name in settings.mineru_file_types.split(",")}
     return wanted & (MINERU_IMAGE_TYPES | MINERU_DOC_TYPES)
 
 
-def supported_types(settings: Settings) -> set[str]:
+def supported_types(settings: Settings, mineru: Mineru | None = None) -> set[str]:
     types = TEXT_TYPES | TABLE_TYPES | NATIVE_SHEET_TYPES | JSON_TYPES | DOCREADER_TYPES
-    types |= mineru_types(settings) & MINERU_IMAGE_TYPES
+    types |= mineru_types(settings, mineru) & MINERU_IMAGE_TYPES
     if settings.asr_enabled:
         types |= AUDIO_TYPES
     return types
 
 
-# Settings are read from the environment once per process.
-SUPPORTED_TYPES = supported_types(get_settings())
+async def current_supported_types() -> set[str]:
+    """The file types kb-service takes now: images only while MinerU is on."""
+
+    from ..mineru_settings import current
+
+    return supported_types(get_settings(), await current())
 
 _slots: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
 
@@ -185,15 +194,18 @@ async def parse_file(file_name: str, data: bytes, engine_rules: dict[str, str] |
     from . import native
     from .docreader_client import read_file
 
+    from ..mineru_settings import current
+
     settings = get_settings()
     file_type = file_type_of(file_name)
     check_container(file_type, data)
     engine = (engine_rules or {}).get(file_type) or "auto"
-    ocr_types = mineru_types(settings)
+    mineru = await current()
+    ocr_types = mineru_types(settings, mineru)
     if file_type in ocr_types & MINERU_IMAGE_TYPES:
         from .mineru_client import read_image
 
-        result = await read_image(file_name, data)
+        result = await read_image(file_name, data, mineru)
     elif settings.asr_enabled and file_type in AUDIO_TYPES:
         from .asr_client import transcribe
 
@@ -220,7 +232,7 @@ async def parse_file(file_name: str, data: bytes, engine_rules: dict[str, str] |
     if file_type in ocr_types & MINERU_DOC_TYPES:
         from .mineru_client import rescue_scanned
 
-        result = await rescue_scanned(file_name, data, result)
+        result = await rescue_scanned(file_name, data, result, mineru)
     markdown, blocks = normalize_newlines(result.markdown, result.source_blocks)
     result.markdown, result.source_blocks = markdown, blocks
     if not result.markdown.strip():

@@ -130,7 +130,7 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
 - **镜像**：`kb-suite/da-platform-knowledge` 用平台代码自带的 `deploy/knowledge-service.Dockerfile` 构建；`kb-suite/dap-postgres`（`dap/Dockerfile.postgres`）以 `pgvector/pgvector:0.8.7-pg17` 为底，加中文分词（scws + zhparser）和 agent-solution 的建表包（`common/agents/deepanalyze-java/deploy/postgres`）。拉不到 Docker Hub 时，用 `DAP_PG_BASE_IMAGE` 换成镜像站的同一镜像。两个镜像的标签里记着用的是 agent-solution 的哪个提交。
 - **建表**：平台知识服务不建表。`up-dap` 在新库上执行数据库镜像里的建表包（`bootstrap-deepanalyze.sh`，42 张表，要求 pgvector 0.8.7）；库里已经有表时不动它。然后写入模型配置（`dap/providers.py`，对话 `qwen-plus`、向量 `text-embedding-v4`，可用 `DA_KB_CHAT_MODEL`、`DA_KB_EMBED_MODEL` 改），打开上传后自动解析（建表包初始写的是 `auto_process=false`，上传的文档会一直停在待处理），把中文分词切到 zhparser（`dap/zhparser.sql`），再起知识服务和适配服务、重建 gateway。
 - **旧数据卷**：以前用 paradedb 数据库镜像（pgvector 0.8.4）、经 DA 原版镜像迁移建出来的 `dap-pg` 卷，和新的数据库镜像不配套；换用新镜像前先备份并删掉这个卷（`docker volume rm <项目>_dap-pg <项目>_dap-data`），知识库要重新导入。
-- **MinerU**：pdf、docx、pptx 和 OCR 交给 MinerU（3.x、4.x 都可以）。MinerU 单独部署，`kbsuite.sh` 不构建也不启动它。平台在没有配置时缺省用 MinerU 官方公共服务，文档会发往外网，所以这里缺省 `MINERU_ENABLED=false`。有自己的 MinerU 时，在 `$KBS_SECRETS_DIR/da-platform.env` 里写 `DAP_MINERU_ENABLED=true`、`DAP_MINERU_API_URL=<地址>`，并用 `DAP_EXTRA_FILE_TYPES=pdf,docx,pptx,doc,ppt` 告诉适配服务。`settings.mineru_config` 优先于这些变量，`up-dap` 会删掉它。
+- **MinerU**：pdf、docx、pptx 和 OCR 交给 MinerU（3.x、4.x 都可以）。MinerU 单独部署，`kbsuite.sh` 不构建也不启动它，地址在知识库页的「MinerU」设置里填（见下文「MinerU 设置」）。平台在没有配置时缺省用 MinerU 官方公共服务，文档会发往外网，所以这里缺省 `MINERU_ENABLED=false`。部署时也可以在 `$KBS_SECRETS_DIR/da-platform.env` 里写 `DAP_MINERU_ENABLED=true`、`DAP_MINERU_API_URL=<地址>`，并用 `DAP_EXTRA_FILE_TYPES=pdf,docx,pptx,doc,ppt` 告诉适配服务；页面上保存过设置后，以页面为准。`settings.mineru_config` 优先于这些变量：页面的设置就写在这里（带 `"source": "kb-suite"`），`up-dap` 只删别人写的那一行。
 - **实体抽取**：缺省开（与平台部署缺省一致），每份文档要多调几次模型，耗时可能超过文档本身的解析；不需要时设 `DAP_ENTITY_EXTRACTION=off`。
 - **中文全文检索**：建表包按默认分词建 `chinese` 配置，中文文本切不开，中文关键词查不到东西；`zhparser.sql` 把它切到 zhparser 并重算全文向量，可以重复执行，数据库镜像里没有 zhparser 时什么都不做。
 - **比 DA 原版知识管线少的能力**：平台知识服务对下面这些接口回 501（本期未迁移），也没有 `/api/settings`。适配服务按探测结果声明能力，知识库页对这个后端不显示对应的按钮和设置。
@@ -141,7 +141,7 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
   | 文档导出（Markdown、JSON 等） | `GET /kbs/{kb}/documents/{doc}/export/{format}` | 501 |
   | 质量审计与报告 | `POST …/documents/{doc}/quality-audit`、`GET /kbs/{kb}/quality-report` | 501 |
   | 深度预处理（全局概览、跨页表格、图片核查） | `/kbs/{kb}/preprocess`、`/status`、`/cancel`、`/report` | 501 |
-  | 后端设置（模型、解析策略、docling / MinerU / VLM、自动处理、解析优先级） | `/api/settings/*` | 没有；模型由 `up-dap` 写库，MinerU 用 `DAP_MINERU_*` |
+  | 后端设置（模型、解析策略、docling / MinerU / VLM、自动处理、解析优先级） | `/api/settings/*` | 没有；模型由 `up-dap` 写库，MinerU 用知识库页的设置或 `DAP_MINERU_*` |
 
   其余接口（检索、展开、Wiki、原文、媒体信息、锚点与结构视图、重新处理、重建向量、时间线、图谱、报告）两边都有。
 - **能力**：9 项；导入网页、取消处理、Wiki、L2 不支持。
@@ -303,6 +303,25 @@ agent-solution 里的 `loop-forest` 是一个 Java 库：在 agent-core 的 ReAc
 - 「知识求索」页右上角可以切换引擎（DeepAnalyze / Loop Forest），每个引擎各自保留会话。
 - 集群模式下让 leader 用 `spawn_teammate` 时把 `cli_agent` 填成 `loopforest`。Swarm 侧的变量是 `LF_BASE_URL`、`LF_ENGINE_SECRET`、`LF_TENANT_ID`、`LF_KB_CATALOG_URL`、`LF_KB_CATALOG_KEY_ENV`、`LF_MCP_BRIDGE_HOST`，compose 已经配好。
 
+## MinerU 设置（知识库页）
+
+MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建也不启动它。部署好以后，在知识库页左栏标题旁的「MinerU」里填写访问地址、测试连通性、选解析模式（Pipeline / Hybrid / VLM），保存后对所有知识后端生效，不用重新部署：
+
+- 设置保存在 kb-gateway 的数据卷 `kb-gateway-state` 里，gateway 交给每个后端（契约 9.9）。后端重启、或者 `up-dap` 重建平台知识服务以后，gateway 会再交一次。
+- kb-service 存进自己的数据库，worker 最多 10 秒后用上新设置。它交给 MinerU 的是图片和扫描版 PDF。
+- WeKnora：适配服务把地址和模式写进 WeKnora 租户的解析引擎配置，并给每个文档知识库（包括以后新建的）加上「PDF、Office、图片走 MinerU」的规则；关闭时去掉规则。
+- DA 知识管线（平台）：适配服务把设置写进平台数据库的 `settings.mineru_config`，平台每次解析前都会读。
+- 连通性测试由每个后端从自己的网络去访问 MinerU 的 `/health`，结果按后端分别列出。
+- 选解析模式时页面会校验这台 MinerU 能不能跑这个模式：mineru-api 不报告自己有哪些模型、有没有 GPU，gateway 就用这个模式实际解析一页合成 PDF（最多等 90 秒）。缺少视觉大模型权重时 Hybrid、VLM 会标「不可用」并说明原因，这样的模式不能保存；能跑但一页就很久（多半没有 GPU / NPU）时标「很慢」，仍可保存。
+- 启用开关、连通性测试结果和三种模式的校验结果都保存在 gateway 里（按 MinerU 地址），下次打开直接显示，不会自动重测；MinerU 的部署变了，点「测试连通性」或「重新校验」再测。还没保存过设置时，启用开关默认关闭。
+
+地址怎么填：
+
+- MinerU 和 WorkSwarm 在同一台机器上：填 `http://host.docker.internal:<端口>`。不要填 `127.0.0.1` 或 `localhost`，它们在容器里指的是服务自己，页面会直接拒绝。Linux 上 MinerU 的端口要绑定在 docker0 能访问到的地址上（例如所有网卡，再用防火墙挡住外部访问），只绑定 `127.0.0.1` 时容器里访问不到。
+- MinerU 在别的机器上：填那台机器的地址。WeKnora 出于 SSRF 防护会拒绝内网地址，默认只放行 `host.docker.internal`；别的内网 MinerU 要在 `deploy.env` 里写 `KBS_MINERU_SSRF_ALLOW=<主机名、*.域名或网段，逗号分隔>`（写了就不再包含 `host.docker.internal`，需要时一起写上），再执行 `./kbsuite.sh up`。WeKnora 适配服务会拒绝用户导入指向这些地址的网址。
+
+页面上还没保存过设置时，各后端用部署时的配置：kb-service 用 `KBS_MINERU_*`，平台知识管线用 `DAP_MINERU_*`，WeKnora 不用 MinerU。
+
 ## 安全、识别与作答相关的配置（2026-11 测试迭代）
 
 **入口的访问控制**（`edge`）：
@@ -310,7 +329,7 @@ agent-solution 里的 `loop-forest` 是一个 Java 库：在 agent-core 的 ReAc
 - WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面，登录鉴权仍要由 Swarm 提供。
 
 **图片、扫描件和录音**（kb-service，默认关闭）：
-- `KBS_MINERU_ENABLED=true`，加上 `KBS_MINERU_API_URL`（例如 `http://mineru.example.com:8000`），就交给 MinerU 识别文字。
+- `KBS_MINERU_ENABLED=true`，加上 `KBS_MINERU_API_URL`（例如 `http://mineru.example.com:8000`），就交给 MinerU 识别文字。这是部署时的缺省值，知识库页的「MinerU」设置保存后以页面为准。
 - 可调项：
   - `KBS_MINERU_TIMEOUT_S`（600）、`KBS_MINERU_CONCURRENCY`（1）、`KBS_MINERU_BACKEND`（`pipeline`）；
   - `KBS_MINERU_FILE_TYPES`：默认 `pdf` 和常见图片；

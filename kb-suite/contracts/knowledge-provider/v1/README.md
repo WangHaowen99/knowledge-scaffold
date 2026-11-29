@@ -236,6 +236,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 | `documents.export` | `GET /v1/documents/{doc_id}/export/{format}` | `export_formats` |
 | `folders` | `GET /v1/kbs/{kb_id}/folders` | |
 | `folders.delete` | `DELETE /v1/kbs/{kb_id}/folders?path=` | |
+| `mineru.settings` | `GET /v1/mineru`、`PUT /v1/mineru`、`POST /v1/mineru/test` | |
 
 ### 9.1 动作（`actions`）
 
@@ -329,3 +330,31 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 - `GET /v1/kbs/{kb_id}/folders` → `{"items": [{"path": "a/b", "documents": 12}]}`，`path` 不带首尾 `/`，根目录不列出。
 - 声明 `folders` 的后端，`GET /v1/kbs/{kb_id}/documents` 还接受 `folder=a/b`：只列该目录（含子目录）下的文档，`total` 也按筛选后计数。
 - `DELETE /v1/kbs/{kb_id}/folders?path=a/b` → 204，删除该目录下（含子目录）的全部文档。
+
+### 9.9 MinerU 设置（`mineru.settings`）
+
+整套部署共用一份 MinerU 设置：知识库页保存在 gateway 里，gateway 交给每个声明了 `mineru.settings` 的后端。保存时交一次；后端每次变得可用（第一次应答、重启或断开后恢复）时再交一次，免得后端自己的那份被部署步骤重置。还没保存过时 gateway 不交，后端用自己部署时的 MinerU 配置。
+
+设置的形状：`{"enabled": true, "api_url": "http://mineru.example.com:8000", "mode": "pipeline"}`。
+
+- `api_url`：http(s) 地址，不带用户名、密码、查询参数和锚点，末尾不带 `/`。`enabled` 为 true 时必填。
+- `mode`：`pipeline` / `hybrid` / `vlm`。后端换成 mineru-api 3.x 的后端名：`pipeline`、`hybrid-auto-engine`、`vlm-auto-engine`。
+
+后端的接口（都要 `manage` 权限）：
+
+- `GET /v1/mineru` → 现在生效的设置，加上 `source`（`settings`：gateway 交来的；`deployment`：部署配置）和 `status`（`{"available", "version", "message"}`，后端从自己的网络访问 MinerU 的 `/health` 得到）。
+- `PUT /v1/mineru`：采用 gateway 交来的设置，保存在后端自己那里（重启后仍然有效），从下一次解析起生效。不合规时回 400。响应同 GET。
+- `POST /v1/mineru/test`，请求体 `{"api_url": "…"}` → `{"available", "version", "message"}`：只测试，不保存。MinerU 4.x（只有 `/v1` 接口）在 `message` 里说明不支持。
+
+每个后端按自己的处理流程用 MinerU：kb-service 交给 MinerU 的是图片和扫描版 PDF；WeKnora 和 DA 知识管线（平台）交给 MinerU 的是 PDF、Office 文件和图片。
+
+gateway 给知识库页的接口（`manage` 权限）：
+
+- `GET /v1/mineru` → `{"saved", "modes", "checks", "backends": [{"id", "label", "healthy", "supported"}]}`：不访问后端和 MinerU，页面打开时用。`checks` 是保存下来的测试结果，按 MinerU 地址：`{地址: {"connectivity": {"tested_at", "backends"}, "modes": {模式: 校验结果}, "updated_at"}}`，最多保留最近 20 个地址。
+- `GET /v1/mineru/status` → `{"backends": [{"id", "label", "healthy", "supported", "current" | "error"}]}`：逐个问后端现在生效的设置和能否连上 MinerU。
+- `PUT /v1/mineru`：保存并交给各后端，`backends` 里是各后端采用后的结果。
+- `POST /v1/mineru/test` → `{"api_url", "tested_at", "backends": [{…, "status" | "error"}]}`，结果存进 `checks`。
+
+测试结果一直保存，直到对同一个地址再测一次：MinerU 的部署后来变了，由用户自己重新测试，gateway 不会自己重测。
+
+`POST /v1/mineru/check`，请求体 `{"api_url", "mode", "fresh"?}`：校验这台 MinerU 能不能按这个模式解析。mineru-api 3.x 的 `/health` 不报告模型和加速卡，gateway 就用这个模式实际解析一页合成 PDF，最多等 90 秒，结果按地址和模式存进 `checks`，之后直接返回保存的结果（`fresh: true` 重新校验）。返回 `{"api_url", "mode", "supported", "slow", "seconds", "message", "checked_at"}`：`supported` 为 false 时 `message` 说明缺什么（例如 hybrid、vlm 需要的视觉大模型权重）；为 null 表示 90 秒内没解析完，这个模式在这台 MinerU 上很慢；`slow` 为 true 表示能用但一页就很久（多半没有 GPU / NPU）。`PUT /v1/mineru` 拒绝保存校验结果为 `supported: false` 的模式（400，`mode_unsupported`），重新校验通过后才能保存。mineru-api 不能取消任务，没等完的试解析会在 MinerU 上自己跑完。

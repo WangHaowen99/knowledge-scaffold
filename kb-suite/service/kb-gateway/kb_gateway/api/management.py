@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
-from .. import notes, ops
+from .. import mineru, mineru_trial, notes, ops
 from ..auth import CAP_INGEST, CAP_MANAGE, CAP_RETRIEVE, AuthError, Principal, check_scope
-from ..deps import need, registry
+from ..deps import need, registry, state
 from ..registry import Backend, UpstreamError, require
 
 router = APIRouter(prefix="/v1")
@@ -421,6 +422,60 @@ async def put_backend_settings(request: Request, backend: str | None = None,
     if not isinstance(values, dict):
         raise UpstreamError(400, "bad_request", "设置必须是对象")
     return await _forward(registry().get(backend), "PUT", "/v1/settings", "settings", json=values)
+
+
+# the deployment's MinerU setting (contract 9.9): saved here, handed to every backend that takes it
+@router.get("/mineru")
+async def get_mineru(_: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    """What the page opens on, without asking any backend or MinerU: the saved setting and the kept checks."""
+
+    return {"saved": state().mineru.load(), "modes": list(mineru.MODES), "checks": state().mineru_checks.all(),
+            "backends": mineru.brief(registry())}
+
+
+@router.get("/mineru/status")
+async def get_mineru_status(_: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    """Each backend's MinerU setting in effect and whether it reaches MinerU now (asks every backend)."""
+
+    return {"backends": await mineru.current(registry())}
+
+
+@router.put("/mineru")
+async def put_mineru(request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    setting = mineru.check(await request.json())
+    # a mode this MinerU was found unable to run is refused (until the user checks it again)
+    found = state().mineru_checks.mode(setting["api_url"], setting["mode"]) if setting["enabled"] else None
+    if found is not None and found["supported"] is False:
+        raise UpstreamError(400, "mode_unsupported", found["message"] or "这台 MinerU 不支持这个解析模式")
+    state().mineru.save(setting)
+    return {"saved": setting, "modes": list(mineru.MODES), "backends": await mineru.apply(registry(), setting)}
+
+
+@router.post("/mineru/test")
+async def test_mineru(request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    body = await request.json()
+    url = mineru.check_url(body.get("api_url") if isinstance(body, dict) else None)
+    if not url:
+        raise UpstreamError(400, "bad_request", "请填写 MinerU 访问地址")
+    entry = {"tested_at": int(time.time()), "backends": await mineru.test(registry(), url)}
+    state().mineru_checks.put_connectivity(url, entry)
+    return {"api_url": url, **entry}
+
+
+@router.post("/mineru/check")
+async def check_mineru_mode(request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    """Whether the MinerU at ``api_url`` can parse in ``mode``: a one-page synthetic PDF, parsed for real."""
+
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise UpstreamError(400, "bad_request", "请求体必须是对象")
+    url = mineru.check_url(body.get("api_url"))
+    if not url:
+        raise UpstreamError(400, "bad_request", "请填写 MinerU 访问地址")
+    mode = body.get("mode")
+    if mode not in mineru.MODES:
+        raise UpstreamError(400, "bad_request", f"解析模式只能是 {' / '.join(mineru.MODES)}")
+    return {"api_url": url, **await mineru_trial.trial(url, mode, state().mineru_checks, fresh=bool(body.get("fresh")))}
 
 
 @router.get("/evidence/{anchor_id}")

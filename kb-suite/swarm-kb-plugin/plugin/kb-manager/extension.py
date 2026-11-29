@@ -44,6 +44,8 @@ METHODS = (
     "upload.begin", "upload.part", "upload.complete", "search",
     "wiki.status", "wiki.pages", "wiki.page", "wiki.edit", "wiki.delete", "wiki.graph", "wiki.rebuild",
     "wiki.finalize",
+    # the deployment's MinerU setting, kept by kb-gateway for every knowledge backend
+    "mineru.get", "mineru.status", "mineru.put", "mineru.test", "mineru.check",
     # contract section 9: declared actions, jobs, views, backend settings, evidence, ranges, export, folders
     "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put",
     "evidence.get", "docs.file_range", "docs.export", "folders.list", "folders.delete",
@@ -295,6 +297,22 @@ class KbManagerPlugin(ApplicationPluginExtension):
             return await self._call("POST", f"/v1/kbs/{kb()}/profile/generate")
         if method == "kbs.profile_apply":
             return await self._call("POST", f"/v1/kbs/{kb()}/profile/apply")
+        if method == "mineru.get":
+            return await self._call("GET", "/v1/mineru")
+        if method == "mineru.status":
+            return await self._call("GET", "/v1/mineru/status")
+        if method == "mineru.put":
+            body = {"enabled": params.get("enabled"), "api_url": str(params.get("api_url") or ""),
+                    "mode": str(params.get("mode") or "pipeline")}
+            if not isinstance(body["enabled"], bool):
+                raise RpcError("bad_request", "enabled 必须是 true 或 false")
+            return await self._call("PUT", "/v1/mineru", json=body)
+        if method == "mineru.test":
+            return await self._call("POST", "/v1/mineru/test", json={"api_url": str(params.get("api_url") or "")})
+        if method == "mineru.check":
+            body = {"api_url": str(params.get("api_url") or ""), "mode": str(params.get("mode") or ""),
+                    "fresh": bool(params.get("fresh"))}
+            return await self._call("POST", "/v1/mineru/check", json=body)
         if method == "config.meta":
             query = {"backend": params["backend"]} if params.get("backend") else None
             return await self._call("GET", "/v1/config/meta", params=query)

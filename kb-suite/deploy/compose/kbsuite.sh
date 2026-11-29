@@ -253,8 +253,9 @@ up_dap() {
   fi
   (env_export "$SECRETS" KBS_LLM_BASE_URL KBS_LLM_API_KEY DA_KB_CHAT_MODEL DA_KB_EMBED_MODEL
    python3 "$HERE/dap/providers.py") | "${psql[@]}" >/dev/null
-  # settings.mineru_config outranks the platform's MINERU_* variables; DAP_MINERU_* is the only MinerU setting here
-  "${psql[@]}" -c "DELETE FROM settings WHERE key = 'mineru_config'" >/dev/null
+  # settings.mineru_config outranks the platform's MINERU_* variables: a row someone else wrote goes, so that
+  # DAP_MINERU_* apply; the one kb-suite wrote (the MinerU setting saved on the knowledge-base page) stays
+  "${psql[@]}" -c "DELETE FROM settings WHERE key = 'mineru_config' AND value->>'source' IS DISTINCT FROM 'kb-suite'" >/dev/null
   # the schema package seeds auto_process=false; kb-gateway expects an upload to be parsed without a further call
   "${psql[@]}" -c "INSERT INTO settings (key, value) VALUES ('auto_process', 'true'::jsonb)
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value" >/dev/null

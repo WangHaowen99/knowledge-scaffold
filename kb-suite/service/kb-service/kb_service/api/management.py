@@ -15,9 +15,10 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from .. import __version__, auth, db, documents, jobs, kb_config, profile, questions, retrieval, storage, text_structure
+from .. import __version__, auth, db, documents, jobs, kb_config, mineru_settings, profile, questions, retrieval, storage
+from .. import text_structure
 from ..config import get_settings
-from ..parsing import SUPPORTED_TYPES, docreader_client
+from ..parsing import current_supported_types, docreader_client
 from ..wiki import jobs as wiki_jobs
 from .common import Caller, need
 
@@ -113,7 +114,7 @@ async def _kb_view(row) -> dict:
 async def config_meta(caller: Caller = Depends(need(auth.CAP_RETRIEVE))) -> dict:
     meta = kb_config.describe()
     meta["parser_engines"] = await docreader_client.list_engines()
-    meta["file_types"] = sorted(SUPPORTED_TYPES)
+    meta["file_types"] = sorted(await current_supported_types())
     return meta
 
 
@@ -121,7 +122,7 @@ CAPABILITY_FEATURES = (
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url",
     "documents.delete", "documents.reprocess", "documents.cancel", "documents.file", "content.L2",
     "wiki.read", "wiki.write", "questions", "profile", "config.meta", "tools.da",
-    "grep", "content.structure", "uploads",
+    "grep", "content.structure", "uploads", "mineru.settings",
 )
 
 
@@ -134,10 +135,41 @@ async def capabilities(caller: Caller = Depends(need(auth.CAP_RETRIEVE))) -> dic
         "role": "base",
         "provider": {"type": "kb-service", "version": __version__, "label": "kb-service"},
         "features": list(CAPABILITY_FEATURES),
-        "file_types": sorted(SUPPORTED_TYPES),
+        "file_types": sorted(await current_supported_types()),
         "limits": {"max_upload_mb": get_settings().max_upload_mb, "max_top_k": 50},
         "config_schema": None,
     }
+
+
+# ---- the deployment's MinerU setting (contract 9.9), handed over by kb-gateway ----------------------
+
+
+def _setting_error(exc: mineru_settings.SettingError) -> documents.DocumentError:
+    return documents.DocumentError(400, "bad_request", str(exc))
+
+
+@router.get("/mineru")
+async def get_mineru(caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    return await mineru_settings.view(await mineru_settings.current())
+
+
+@router.put("/mineru")
+async def put_mineru(request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    try:
+        setting = mineru_settings.check_setting(await request.json())
+    except mineru_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    return await mineru_settings.view(await mineru_settings.save(setting))
+
+
+@router.post("/mineru/test")
+async def test_mineru(request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    body = await request.json()
+    try:
+        url = mineru_settings.check_url(body.get("api_url") if isinstance(body, dict) else None)
+    except mineru_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    return await mineru_settings.probe(url)
 
 
 @router.get("/me")

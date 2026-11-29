@@ -15,8 +15,10 @@ COPY pyproject.toml ./
 COPY kb_gateway ./kb_gateway
 RUN pip install --no-cache-dir --no-deps .
 
-RUN useradd -r -u 10001 kbgw
+RUN useradd -r -u 10001 kbgw && mkdir -p /data && chown kbgw /data
 USER kbgw
+# settings the knowledge-base page saves for the whole deployment; compose mounts a volume here
+VOLUME /data
 
 EXPOSE 8080
 # h11: DA-java's HttpClient sends "Upgrade: h2c", which httptools rejects (same as kb-service)
