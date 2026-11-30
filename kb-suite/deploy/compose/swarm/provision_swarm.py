@@ -191,9 +191,25 @@ def _report_failures(payload: dict) -> list[str]:
     return failures
 
 
+def _already_active(payload: dict) -> list[str]:
+    """Package IDs the install refused because that package is already active (an earlier start)."""
+    found = []
+    for report in payload.get("reports") or []:
+        error = report.get("error") if isinstance(report.get("error"), dict) else {}
+        message = str(error.get("message") or "").lower()
+        if "already active" in message and report.get("package_id"):
+            found.append(str(report["package_id"]))
+    return found
+
+
 async def install_system_packages(swarm: SwarmClient) -> None:
+    """Install the image's system plugin packages; one already active from an earlier start is uninstalled
+    and installed again, so the version in the image is the one that runs (as with the expert packages)."""
     for archive in sorted(EXTENSION_PKGS.glob("*.zip")):
         payload = await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)
+        for package_id in _already_active(payload):
+            await swarm.call("extensions.v2.uninstall", {"package_id": package_id}, timeout_s=180)
+            payload = await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)
         failures = _report_failures(payload)
         if failures:
             raise RpcFailed(f"install {archive.name}: {'; '.join(failures)}")

@@ -396,10 +396,13 @@ case "$cmd" in
       wait_healthy kb-auth
     fi
     compose up -d swarm edge
-    if docker image inspect kb-suite/deepanalyze-java:"${DA_TAG:-current}" >/dev/null 2>&1; then
-      compose up -d kbs-redis da-engine
-    else
+    if ! docker image inspect kb-suite/deepanalyze-java:"${DA_TAG:-current}" >/dev/null 2>&1; then
       echo "DA image missing, skipped da-engine (run ./kbsuite.sh build-da)"
+    elif [ ! -f "$HERE/da/build/knowledge-service.json" ]; then
+      # without it Docker mounts an empty directory there and the engine fails to start
+      echo "da/build/knowledge-service.json missing, skipped da-engine (run ./kbsuite.sh build-da)"
+    else
+      compose up -d kbs-redis da-engine
     fi
     if docker image inspect kb-suite/loop-forest:"${LF_TAG:-current}" >/dev/null 2>&1; then
       compose up -d lf-engine
