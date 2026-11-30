@@ -74,3 +74,25 @@ export function saveBlock(enabled: boolean, check: ModeCheck | 'running' | undef
   if (check?.supported === false) return '这台 MinerU 不支持所选的解析模式';
   return null;
 }
+
+/** A mode card's short verdict: 「可用 · 3.2 秒/页」, 「很慢 · 95 秒/页」, 「不可用」 or 「校验中…」. */
+export function cardVerdict(check: ModeCheck | 'running' | undefined): { tone: ModeVerdict['tone']; text: string } | null {
+  const verdict = modeVerdict(check);
+  if (!verdict) return null;
+  const seconds = check && check !== 'running' && check.seconds !== null && check.supported !== false ? ` · ${check.seconds} 秒/页` : '';
+  return { tone: verdict.tone, text: `${verdict.badge}${seconds}` };
+}
+
+/**
+ * A backend's row: what it reaches at the address in the form once that address was tested, else the
+ * MinerU it uses now. ``detail`` (where the setting comes from, the address in use) goes in the tooltip.
+ */
+export function backendRow(entry: BackendEntry, tested: BackendEntry | undefined, url: string): { ok: boolean; text: string; detail: string } {
+  const using = entry.current;
+  const source = using ? (using.source === 'settings' ? '页面设置' : '部署配置') : '';
+  const address = using?.api_url && normalUrl(using.api_url) !== url ? using.api_url : '';
+  const line = tested ? statusLine(tested, tested.status) : statusLine(entry, using?.status);
+  const text = line.ok ? line.text.replace(/^已连接（MinerU (.+)）$/, '已连通 · MinerU $1').replace(/^已连接$/, '已连通') : line.text;
+  const detail = [tested ? '测试结果' : source ? `现在使用${source}` : '', address].filter(Boolean).join('：');
+  return { ok: line.ok, text, detail };
+}

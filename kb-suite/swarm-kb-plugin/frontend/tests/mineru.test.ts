@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deploymentUrl, initialSetting, modeVerdict, normalUrl, saveBlock, statusLine, when } from '../src/mineru.ts';
+import { backendRow, cardVerdict, deploymentUrl, initialSetting, modeVerdict, normalUrl, saveBlock, statusLine, when } from '../src/mineru.ts';
 
 const backend = (extra: object) => ({ id: 'kbs', label: 'kb-service', healthy: true, supported: true, ...extra });
 
@@ -44,4 +44,18 @@ test('addresses are keyed without spaces or a trailing slash; recorded times rea
   assert.equal(normalUrl(' https://mineru.example.com:8000/ '), 'https://mineru.example.com:8000');
   assert.match(when(1795900000), /^\d{2}-\d{2} \d{2}:\d{2}$/);
   assert.equal(when(undefined), '');
+});
+
+test('a mode card says the verdict and the time per page in a few words', () => {
+  assert.equal(cardVerdict(undefined), null);
+  assert.deepEqual(cardVerdict('running'), { tone: 'pending', text: '校验中…' });
+  assert.deepEqual(cardVerdict({ mode: 'pipeline', supported: true, slow: false, seconds: 3.2, message: null }), { tone: 'ok', text: '可用 · 3.2 秒/页' });
+  assert.deepEqual(cardVerdict({ mode: 'vlm', supported: false, slow: false, seconds: null, message: '没有权重' }), { tone: 'bad', text: '不可用' });
+});
+
+test('a backend row shows the test of the address once there is one, else what the backend uses now', () => {
+  const entry = backend({ current: { enabled: true, api_url: 'http://mineru.example.com:8000', mode: 'pipeline', source: 'settings', status: { available: true, version: '3.4.5' } } });
+  assert.deepEqual(backendRow(entry, undefined, 'http://mineru.example.com:8000'), { ok: true, text: '已连通 · MinerU 3.4.5', detail: '现在使用页面设置' });
+  const failed = backend({ status: { available: false, message: '连不上' } });
+  assert.deepEqual(backendRow(entry, failed, 'http://other.example.com:8000'), { ok: false, text: '连不上', detail: '测试结果：http://mineru.example.com:8000' });
 });

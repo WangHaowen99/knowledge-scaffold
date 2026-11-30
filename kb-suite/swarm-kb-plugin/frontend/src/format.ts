@@ -92,3 +92,10 @@ export function sourceLabel(doc: DocumentItem): string {
   if (doc.source_type === 'text') return '文本';
   return (doc.file_type ?? '').toUpperCase() || '文件';
 }
+
+/** A short type tag for a document: its extension, WEB for a page, TXT for pasted text. */
+export function typeTag(doc: Pick<DocumentItem, 'file_type' | 'source_type'>): string {
+  if (doc.source_type === 'url') return 'WEB';
+  if (doc.source_type === 'text') return 'TXT';
+  return (doc.file_type ?? 'file').toUpperCase().slice(0, 4);
+}
