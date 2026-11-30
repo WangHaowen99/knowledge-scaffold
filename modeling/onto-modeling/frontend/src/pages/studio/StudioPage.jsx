@@ -12,9 +12,10 @@ import { inlineTokens } from '../workbench/md.js';
 import '../../styles/studio.css';
 import { KindDot, LockIcon, LockMark, PlugMark, askAssistant, copyText, gotoEntry, useLockCopy } from './parts.jsx';
 import {
-  CONFIDENCE_CHIP, KIND_META, backlinkView, evidenceShortLabel, isStaleDraft, kindDotStyle, kindLabel, relationText,
+  CONFIDENCE_CHIP, KIND_META, backlinkView, evidenceShortLabel, isStaleDraft, kindDotStyle, kindLabel, relationText, sourceRefsIn,
 } from './studioModel.js';
 import { hasErView } from './erModel.js';
+import { SourceChip } from './SourceChips.jsx';
 
 // 包选用了 ER 视图（R23）时才加载：页面 studio-er，或 studio?view=er
 const StudioErView = lazy(() => import('./StudioErView.jsx'));
@@ -130,9 +131,10 @@ function EvidenceCell({ cell }) {
   );
 }
 
-function EvidenceCard({ item, pid, origin }) {
+function EvidenceCard({ item, pid, origin, entry }) {
   const [conf, tone] = CONFIDENCE_CHIP[item.confidence] || [];
   const page = item.resolved?.page || 'resources';
+  const upstream = entry?.base_protection ? sourceRefsIn(item.anchor)[0] : null;
   return (
     <div className="card pad mb8" style={{ padding: '10px 12px' }}>
       <div className="row">
@@ -144,7 +146,8 @@ function EvidenceCard({ item, pid, origin }) {
       {item.used_for?.length ? <div className="xs muted mt4">用于属性{item.used_for.map((u) => `「${u}」`).join('、')}</div>
         : item.resolved?.location_label ? <div className="xs muted mt4">{item.resolved.location_label}</div> : null}
       <div className="row mt8">
-        <Button size="xs" onClick={() => navigate(pagePath(page, pid), { anchor: item.anchor, from: window.location.hash.replace(/^#/, ''), fromLabel: origin || '' })}>查看原文</Button>
+        {upstream ? <SourceChip item={upstream} entry={entry.path} origin={origin} />
+          : <Button size="xs" onClick={() => navigate(pagePath(page, pid), { anchor: item.anchor, from: window.location.hash.replace(/^#/, ''), fromLabel: origin || '' })}>查看原文</Button>}
         <span className="sp" />
         <Button size="xs" kind="ghost" icon="copy" title="复制锚点" onClick={async () => toast((await copyText(item.anchor)) ? '已复制锚点' : '复制失败，请手动选择', 'copy')} />
       </div>
@@ -249,7 +252,7 @@ function SidePanel({ entry, evidence, loading, onClose, onSelect }) {
       ) : null}
       {tab === 'ev' ? (
         <div className="bd">
-          {evidence ? evItems.map((it) => <EvidenceCard key={it.anchor + it.title} item={it} pid={pid} origin={entry.path?.split('/').pop()} />) : <div className="xs muted">正在读取…</div>}
+          {evidence ? evItems.map((it) => <EvidenceCard key={it.anchor + it.title} item={it} pid={pid} origin={entry.path?.split('/').pop()} entry={entry} />) : <div className="xs muted">正在读取…</div>}
           {evidence && !evItems.length ? <div className="xs muted">还没有证据锚点</div> : null}
         </div>
       ) : null}

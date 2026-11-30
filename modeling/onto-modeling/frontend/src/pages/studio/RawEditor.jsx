@@ -13,6 +13,7 @@ import { enqueueLatestDraftSave } from '../../lib/studioDraftQueue.js';
 import { Button, Chip, Icon, Modal, Note } from '../../ui/index.jsx';
 import { LockBar, copyText } from './parts.jsx';
 import { STALE_DRAFT_TEXT, fmtBytes, hhmm, rawNotices } from './studioModel.js';
+import { inheritanceEditing } from './inheritanceEditing.js';
 
 const AUTOSAVE_MS = 2000;
 const WHO = { assistant: '助手', web: '网页', studio: 'Studio', mcp: 'MCP 客户端', autobuild: '自主构建' };
@@ -57,16 +58,17 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
 
   const notes = rawNotices(file, draft);
   const changed = conflict;
-  const readOnly = !!notes.big || !!lockInfo;
+  const inheritedReadonly = inheritanceEditing(entry).rawReadonly;
+  const readOnly = !!notes.big || !!lockInfo || inheritedReadonly;
   const modified = file && text != null && text !== file.content;
   const unsaved = modified || !!notes.restored;
 
   // 改动随手暂存（和结构化编辑共用一份草稿），切去别处稍后回来还在；失败的留到下次再存
-  const putDraft = useCallback(() => cancelling.current ? Promise.resolve({ ok: true, saved: false }) : enqueueLatestDraftSave(saveQueue, dirty, async () => {
+  const putDraft = useCallback(() => entry.write_pause || cancelling.current ? Promise.resolve({ ok: true, saved: false }) : enqueueLatestDraftSave(saveQueue, dirty, async () => {
     const r = await api.saveStudioDraft(pid, entry.id, { base_revision: baseRef.current, content: textRef.current });
     setDraft(r.draft);
     return r;
-  }), [api, pid, entry.id]);
+  }), [api, pid, entry.id, entry.write_pause]);
   useEffect(() => {
     if (!dirty.current) return undefined;
     const t = setTimeout(putDraft, AUTOSAVE_MS);
@@ -156,6 +158,7 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
       ) : (
         <div style={{ padding: '12px 16px 0' }} className="col">
           {lockInfo ? <LockBar info={lockInfo} lock={lock} /> : null}
+          {inheritedReadonly ? <Note tone="gray" icon="lock">{entry.write_pause ? inheritanceEditing(entry).notice : '继承扩展模式下原文只读。对象的本地新增属性和关系请在结构化编辑中维护。'}</Note> : null}
           {notes.restored ? <Note icon="history">已恢复上次未保存的草稿（{hhmm(notes.restored.at)}）</Note> : null}
           {notes.stale && !changed ? (
             <div className="note amber">

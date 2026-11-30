@@ -16,17 +16,17 @@ MANIFEST_FILE = "manifest.yaml"
 CHECKSUMS_FILE = "checksums.sha256"
 
 # 内核接口版本：包清单 kernel_api 的比对对象，内核随版本发布（H3）时才会变
-KERNEL_API = "1.0"
+KERNEL_API = "1.1"
 # 平台页面接口版本（详设 5.9.6）：包声明的 page_api 不满足时不让启用、升级。
 # 1.1：上传包可以带自己的页面（pages[].ui 指向本包的编辑器，在隔离 iframe 里跑，ADR-0105）
-PAGE_API = "1.1"
+PAGE_API = "1.2"
 # 流程定义格式版本（flow.yaml 的 flow_api）
 FLOW_API = 1
 # 包自带界面的窄接口版本（ADR-0055）：上传包的 iframe 编辑器与平台之间 postMessage 协议的版本。
 # 1.1：加页面模式与 artifact.list、upload.*、file.download、studio.open（ADR-0105），1.0 的方法不变
-UI_API = "1.1"
-# 包自带界面的目录与编辑器入口（ADR-0055）：官方包（镜像内置）的编辑器随平台编译，入口是 ui/<id>/index.jsx；
-# 上传包只能是构建好的静态资源，经不同源的 iframe 加载，入口是 ui/<id>/index.html
+UI_API = "1.2"
+# 编辑器入口（ADR-0055）：官方包默认随前端编译，入口是 ui/<id>/index.jsx。
+# 上传包及声明 ui_mode: iframe 的官方包使用隔离 iframe，入口是 ui/<id>/index.html。
 UI_DIR = "ui"
 EDITOR_ENTRY_BUNDLED = "index.jsx"
 EDITOR_ENTRY_IFRAME = "index.html"
@@ -244,6 +244,22 @@ class Manifest:
     def subpages(self) -> list[dict]:
         return [dict(item) for item in self.contributes.get("subpages") or [] if isinstance(item, dict)]
 
+    def settings(self) -> list[dict]:
+        """按项目保存的设置声明；不与全局 config 混用。"""
+        from copy import deepcopy
+
+        return deepcopy(self.contributes.get("settings") or [])
+
+    def protection(self) -> dict | None:
+        from copy import deepcopy
+
+        return deepcopy(self.contributes.get("protect"))
+
+    def create_options(self) -> list[dict]:
+        from copy import deepcopy
+
+        return deepcopy(self.contributes.get("create_options") or [])
+
     def custom_pages(self) -> list[dict]:
         """包自己的页面（ADR-0105）：不是内置页、带 ui 的那些。"""
         return [page for page in self.pages() if page.get("id") not in BUILTIN_PAGES and page.get("ui")]
@@ -253,6 +269,9 @@ class Manifest:
         return [{"id": str(item["id"]), "title": str(item.get("title") or item["id"]), "kind": str(item.get("kind") or ""),
                  "max": int(item.get("max") or UPLOAD_MAX_ITEMS)}
                 for item in self.contributes.get("uploads") or [] if isinstance(item, dict) and item.get("id")]
+
+    def uses_iframe_ui(self, *, official: bool) -> bool:
+        return not official or self.raw.get("ui_mode") == "iframe"
 
     def editors(self) -> list[dict]:
         """包自带的编辑器（ADR-0055）：`{id, title, ui_api}`；视图 `detail.editor` 按 id 引用。"""
@@ -319,6 +338,8 @@ def parse(data: dict) -> Manifest:
     page_api = str(data.get("page_api") or "")
     if page_api and not valid_range(page_api):
         problems.append(f"page_api 范围写法不合法：{page_api}")
+    if "ui_mode" in data and data["ui_mode"] not in ("bundled", "iframe"):
+        problems.append("ui_mode 必须是 bundled 或 iframe")
     engines = data.get("engines") or list(ENGINES)
     if not isinstance(engines, list) or any(engine not in ENGINES for engine in engines):
         problems.append(f"engines 只能取 {' / '.join(ENGINES)}")
@@ -347,6 +368,9 @@ def parse(data: dict) -> Manifest:
         problems.append("contributes 必须是映射")
         contributes = {}
     normalized = dict(contributes)
+    from .project_settings import declaration_problems
+
+    problems.extend(declaration_problems(contributes))
     for key in LIST_FIELDS + ("pages", "subpages", "editors", "uploads"):
         normalized[key] = _as_list(contributes.get(key), problems, key)
     editor_ids = set()

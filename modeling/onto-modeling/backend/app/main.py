@@ -28,6 +28,9 @@ async def _lifespan(app: FastAPI):
     # 启动恢复（详设 8.3、方案 B8）：任何会话开始之前，按登记顺序跑完各模块的恢复步骤——清残留锁、
     # 补提交写入意图、存量迁移、核对装配目录、修对话历史、把没结束的执行改判中断——并留存报告（O-35）
     await asyncio.to_thread(startup_recovery.run, deps.workspaces, include_background=False)
+    from .services.dependencies.operations import recover as recover_dependency_updates
+
+    await asyncio.to_thread(recover_dependency_updates, deps.workspaces)
     manager.start_background()  # 空闲会话回收（方案 4.1.1）
     from .services import material_conversion
 

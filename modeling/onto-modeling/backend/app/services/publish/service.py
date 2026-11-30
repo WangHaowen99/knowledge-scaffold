@@ -192,6 +192,11 @@ def content_checks(manager, project_id: str, root: Path, treeish: str) -> dict:
                 manager, project_id, tree, solver, deterministic, bool(parts["script_findings"]),
             )
         parts["pack_gates"] = _pack_gates(manager, root, treeish)
+        from ..dependencies.integration import publish_gate
+
+        dependency_gate = publish_gate(manager, project_id, root, treeish)
+        if dependency_gate is not None:
+            parts["pack_gates"].append(dependency_gate)
     except WorkspaceError as exc:
         if exc.code not in ("release_tree_unsafe", "release_tree_mismatch"):
             raise

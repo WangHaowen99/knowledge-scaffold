@@ -119,8 +119,10 @@ test('官方编辑器的键与界面接口版本范围', () => {
   assert.equal(uiApiSatisfies(''), true);
   assert.equal(uiApiSatisfies('>=1.0 <2.0'), true);
   assert.equal(uiApiSatisfies('>=1.1'), true);
-  assert.equal(uiApiSatisfies('>=1.2'), false);
-  assert.equal(uiApiSatisfies('1.1'), true);
+  assert.equal(uiApiSatisfies('>=1.2'), true);
+  assert.equal(uiApiSatisfies('>=1.3'), false);
+  assert.equal(uiApiSatisfies('1.1'), false);
+  assert.equal(uiApiSatisfies('1.2'), true);
   assert.equal(uiApiSatisfies('>=abc'), false);
 });
 
@@ -169,8 +171,9 @@ test('窄接口消息：不是窄接口的消息忽略；版本、id、方法、
   assert.deepEqual(code({ ...req('artifact.read', {}), id: '' }), ['invalid_message', null]);
   assert.deepEqual(code({ ...req('artifact.read', {}), id: 'x'.repeat(65) }), ['invalid_message', null]);
   assert.deepEqual(code(req('artifact.read', ['n1'])), ['invalid_argument', 'r1']);
-  assert.deepEqual(METHODS, ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get',
+  assert.deepEqual(METHODS.slice(0, 12), ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get',
     'artifact.list', 'upload.list', 'upload.put', 'upload.delete', 'file.download', 'studio.open', 'command.tasks']);
+  assert.ok(METHODS.includes('deps.switch') && METHODS.includes('graph.query'));
 });
 
 test('窄接口读写：缺省是打开的那份；只能读写本包登记的产物，别的包、本体条目一律拒绝', async () => {

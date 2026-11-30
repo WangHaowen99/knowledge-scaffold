@@ -93,8 +93,10 @@ def make_report(rows, total=None, subtotal=None, changes=NO_CHANGE_ROW, gaps="�
         else:
             lines += [f"{name}：合成说明" for name in names]
         lines.append("")
-    lines += ["# 详细信息", f"## {rows[0].name if rows else '合成条目'}", "合成属性说明。", "",
-              "# 业务项清单"]
+    lines.append("# 详细信息")
+    for name in dict.fromkeys(entry.name for entry in rows):
+        lines += [f"## {name}", "合成属性说明。", ""]
+    lines.append("# 业务项清单")
     if category_column:
         lines += ["| 业务项ID | 业务项名称 | 分类 | 规则ID | 引用字段 | 来源位置 |",
                   "| --- | --- | --- | --- | --- | --- |"]
@@ -189,6 +191,53 @@ def test_correct_report_passes(workspace, toolkit):
     assert result["status"] == review.PASSED, result["issues"]
     assert checker.check_exit_code(result) == 0
     assert review.review_status(workspace)["status"] == review.PASSED
+
+
+@pytest.mark.parametrize("category", CANDIDATE_SECTIONS)
+def test_inventory_item_needs_a_matching_detail_heading(workspace, toolkit, category):
+    checker, review = toolkit
+    rows = [row("ITEM-01", "RULE-01", name="合成明细", category=category)]
+    text = make_report(rows).replace("## 合成明细\n合成属性说明。", "- **合成明细**：只有摘要")
+    write_report(workspace, text)
+    result = checker.run_check(workspace)
+    assert result["status"] == review.FAILED
+    assert categories(result) == {"详情缺失"}
+    assert "合成明细" in result["issues"][0]["message"]
+
+
+@pytest.mark.parametrize("replacement", [
+    "```markdown\n## 合成明细\n示例，不是详情。\n```",
+    "",
+])
+def test_candidate_text_and_code_examples_cannot_replace_detail_sections(workspace, toolkit, replacement):
+    checker, review = toolkit
+    text = make_report([row("ITEM-01", "RULE-01", name="合成明细")])
+    text = text.replace("## 合成明细\n合成属性说明。", replacement)
+    text += "\n# 附录\n## 合成明细\n不在详细信息内。\n"
+    write_report(workspace, text)
+    assert "详情缺失" in categories(checker.run_check(workspace))
+
+
+def test_duplicate_detail_titles_block_acceptance(workspace, toolkit):
+    checker, review = toolkit
+    text = make_report(GOOD_ROWS).replace("合成属性说明。", "合成属性说明。\n\n## 名称ITEM-01\n重复详情。", 1)
+    write_report(workspace, text)
+    result = checker.run_check(workspace)
+    assert result["status"] == review.FAILED
+    assert categories(result) == {"详情重复"}
+
+
+def test_previous_checker_receipt_requires_recheck(workspace, toolkit):
+    checker, review = toolkit
+    write_report(workspace, make_report(GOOD_ROWS))
+    assert checker.run_check(workspace)["status"] == review.PASSED
+    receipt = workspace / review.REVIEW_FILE
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    data["checker_version"] = 3
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    status = review.review_status(workspace)
+    assert status["status"] == review.PENDING
+    assert status["reason"] == review.REASON_CHECKER_UPGRADED
 
 
 @pytest.mark.parametrize("report,expected", [

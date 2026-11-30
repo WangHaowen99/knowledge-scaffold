@@ -339,6 +339,9 @@ def _switch(manager, project_id: str, mutate, message: str, actor: str, *, pack:
             raise PackError("pack_unavailable", "部署里没有基础建模能力，不能管理插件", 409, {"reason": "not_installed"})
         new_lock = lock.copy()
         result = mutate(new_lock)
+        from ..dependencies.integration import check_pack_switch
+
+        check_pack_switch(manager, project_id, lock, new_lock)
         plan = _plan_or_raise(runtime, new_lock)
         runtime.assembler.build(plan)
         record = changes.begin(manager, project_id, purpose=message.removeprefix("plugin: "), pack=pack, kind=kind,

@@ -854,6 +854,9 @@ def _ontology_kind(call: Call, path: Path, scope: tuple[list[str], list[str]] | 
 
 
 def guard_scope(call: Call) -> str | None:
+    inherited = _guard_dependency(call)
+    if inherited:
+        return inherited
     scope = _active_scope(call)
     found = []
     for target in call.targets:
@@ -898,6 +901,38 @@ def guard_scope(call: Call) -> str | None:
         "案例/方案类知识请建模为 ontology/rule/ 下的场景规则（触发特征 → 方案要点），并 wikilink 关联涉事对象。"
     )
     return f"ontology/ 下不允许自创目录：{reasons}。允许的子目录以 ontology_checker 白名单为准；{packaged_hint}"
+
+
+def _guard_dependency(call: Call) -> str | None:
+    lock = call.root / ".onto/deps.lock"
+    if not lock.is_file():
+        return None
+    try:
+        deps = json.loads(lock.read_text(encoding="utf-8"))["deps"]
+        if not isinstance(deps, dict):
+            raise ValueError("invalid lock")
+        levels = json.loads((call.root / ".onto/run/dependency-protection.json").read_text(encoding="utf-8"))["levels"]
+        for name in deps:
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name):
+                raise ValueError("invalid dependency")
+            directory = call.root / ".onto/base" / name
+            if directory.is_symlink() or not directory.is_dir():
+                raise ValueError("missing base")
+            for entry in directory.rglob("*"):
+                if entry.is_symlink():
+                    raise ValueError("unsafe base")
+                if not entry.is_file() or entry.name == "index.md":
+                    continue
+                protected = call.root / "ontology" / entry.relative_to(directory)
+                for target in call.targets:
+                    if target.destructive and target.path is not None and _covers(target, protected):
+                        return "继承条目不能删除或改名；请保留底座内容，在允许范围内新增或定制。"
+                    if (levels[name] == "readonly" and entry.relative_to(directory).parts[0] != "object"
+                            and target.path is not None and _covers(target, protected)):
+                        return "该继承条目只读；请新增本地条目引用或调用它。"
+    except (OSError, ValueError, KeyError):
+        return "无法读取公共底座保护状态，按拒绝写入处理。"
+    return None
 
 
 # ---- 范围限定（ADR-0085） ----

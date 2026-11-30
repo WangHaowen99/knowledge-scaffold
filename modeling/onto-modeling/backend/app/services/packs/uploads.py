@@ -227,7 +227,7 @@ class UploadStore:
             core_names = checks.declared_names(self.repository.manifest(builtin.CORE, stable), core_dir)
         try:
             manifest, items = checks.run(pack, self.repository, tenant=private or bool(record.get("tenant_label")),
-                                         core_names=core_names)
+                                         core_names=core_names, private=private)
         except Exception as exc:  # noqa: BLE001 - 检查本身出错也要落成「失败」，不能一直停在 checking
             _log.exception("静态检查出错：%s", upload_id)
             manifest, items = None, [checks.item("internal", "静态检查", "fail", f"检查过程出错：{type(exc).__name__}")]

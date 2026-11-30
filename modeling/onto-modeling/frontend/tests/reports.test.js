@@ -4,10 +4,24 @@ import * as F from '../src/api/mock/fixtures.js';
 import { StreamHub } from '../src/api/mock/hub.js';
 import { register } from '../src/api/mock/routes-reports.js';
 import {
-  LINK_STATS, PURPOSE_LABEL, fmtDuration, fmtSince, fmtStamp, infoPairs, linkKind, locateTarget, materialCounts, progressView, repairView,
+  LINK_STATS, PURPOSE_LABEL, fmtDuration, fmtSince, fmtStamp, infoPairs, linkKind, locateTarget, materialCounts, progressView, repairView, researchVerificationBadge,
 } from '../src/pages/reports/reportModel.js';
 
 const at = (m, d, h, mi) => new Date(2026, m - 1, d, h, mi).toISOString();
+
+test('核验标记报告实际来源计数，缺少详细小节不显示通过', () => {
+  assert.equal(researchVerificationBadge(null), null);
+  assert.equal(researchVerificationBadge({ total: 0, passed: 0 }), null);
+  assert.deepEqual(researchVerificationBadge({ total: 3, passed: 3, pending: 0 }), {
+    label: '来源核验 3/3', tone: 'blue', icon: 'check',
+  });
+  assert.deepEqual(researchVerificationBadge({ total: 3, passed: 2, unverifiable: 1 }), {
+    label: '来源核验 2/3', tone: 'amber', icon: 'alert',
+  });
+  assert.deepEqual(researchVerificationBadge({ total: 3, passed: 3 }, true), {
+    label: '详情待补', tone: 'amber', icon: 'alert',
+  });
+});
 
 test('时间与耗时的写法', () => {
   assert.equal(fmtStamp(at(10, 31, 21, 52)), '10-31 21:52');

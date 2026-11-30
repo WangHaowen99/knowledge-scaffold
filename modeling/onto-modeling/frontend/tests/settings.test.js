@@ -129,6 +129,7 @@ test('能力表：界面列、状态 chip、行内按钮与设计稿一致', () 
   const labelsOf = (p) => { const r = rowActions(p); return [r.note || null, r.buttons.map((b) => b.label), r.more.map((b) => b.label)]; };
   const labels = (n) => labelsOf(by(n));
   assert.deepEqual(labels('core'), [null, [], []]);
+  assert.deepEqual(labelsOf({ ...by('core'), actions: ['upgrade', 'rollback', 'disable'] }), [null, ['升级', '回滚'], []]);
   assert.deepEqual(labels('trace'), [null, ['撤销切换'], []]);
   assert.deepEqual(labels('industry-retail'), [null, ['停用'], []]);
   assert.deepEqual(labels('codegen'), [null, ['回滚', '停用'], []]);

@@ -737,6 +737,13 @@ def _merged_tree(manager, project_id: str, root: Path, record: dict, main: str, 
         if worktree.is_protected(rel):
             picks[rel] = main
     merged_tree = _tree_with(root, merged_tree, picks)
+    from ...services.dependencies.integration import protect_merge
+
+    base_findings = protect_merge(manager, project_id, root, merged_tree,
+                                 [rel for _status, rel in worktree.diff(root, main, merged_tree)])
+    if base_findings:
+        # A rejected inherited edit cannot be selected from the assistant copy.
+        merged_tree = _tree_with(root, merged_tree, {item["path"]: main for item in base_findings})
     if forbid_deletes:
         # 自主构建硬性不做「删除已确认的内容」（详设 1.6 #2、8.5）：主线上已有的本体文件被删、被改名，这一步不合入
         removed = [rel for status, rel in worktree.diff(root, main, merged_tree)
@@ -748,6 +755,10 @@ def _merged_tree(manager, project_id: str, root: Path, record: dict, main: str, 
     except Exception:  # noqa: BLE001 - 检查跑不起来不挡合入（只提示），记一笔
         _log.warning("项目 %s 合入 %s 时检查没跑起来", project_id, record["id"], exc_info=True)
         result = {"errors": 0, "warnings": 0, "findings": [], "unavailable": True}
+    if base_findings:
+        result["findings"] = list(result.get("findings") or []) + [
+            {**item, "level": "error", "label": "底座保护", "resolution": "mainline"} for item in base_findings[:50]]
+        result["errors"] = int(result.get("errors") or 0) + len(base_findings)
     return merged_tree, result
 
 

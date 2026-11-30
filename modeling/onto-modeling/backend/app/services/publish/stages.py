@@ -57,9 +57,16 @@ def readiness(manager, project_id: str) -> dict:
     """四个必经阶段各自是否完成，与缺的阶段。"""
     root = manager.project_root(project_id)
     research_blocking = _research_blocking(root)
+    inherited_research = False
+    if not _stage_has_visible_file(root, ("research",)):
+        from ..dependencies.research import inherited_analysis
+
+        inherited_research = inherited_analysis(manager, project_id, root)
     stages = []
     for key, title, rel_paths in PUBLISH_REQUIRED_STAGES:
         finished = _stage_has_visible_file(root, rel_paths)
+        if key == "research" and inherited_research:
+            finished = True
         if key == "research" and research_blocking:
             finished = False
         stages.append({"key": key, "title": title, "finished": finished})

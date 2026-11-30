@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import yaml
+import pytest
 
 from app import config
 from app.kernel_guards import _guard_common
@@ -128,6 +129,52 @@ def test_files_pile_up_within_a_round(env):  # noqa: F811
     second = activation.load(root)[KEY]
     assert second["files"] == ["resource/others/第一份.md", "resource/others/第二份.md"]
     assert second["commit"] == second_commit and second["at"] > first["at"]
+
+
+def test_batch_import_fires_once_after_all_materials_are_committed(env, monkeypatch):  # noqa: F811
+    _client, workspaces, _manager, project_id, root = env
+    _modeled(root)
+    fired = []
+    fire = activation.fire
+
+    def observed(base, event, *, commit, files):
+        assert all((base / path).is_file() for path in files)
+        assert git(base, "rev-parse", "HEAD").strip() == commit
+        fired.append((event, files))
+        return fire(base, event, commit=commit, files=files)
+
+    monkeypatch.setattr(activation, "fire", observed)
+    saved = workspaces.import_resources(project_id, [
+        {"subdir": "others", "filename": name, "data": "# 合成资料\n".encode("utf-8")}
+        for name in ("material_a.md", "material_b.md")
+    ], "import: synthetic materials")
+    paths = ["resource/others/material_a.md", "resource/others/material_b.md"]
+    assert fired == [("materials_added", paths)]
+    assert activation.load(root)[KEY]["files"] == paths
+    assert activation.load(root)[KEY]["commit"] == saved["commit"]
+    assert "core.update" in _nodes(root)
+
+
+def test_empty_batch_does_not_start_a_materials_round(env, monkeypatch):  # noqa: F811
+    _client, workspaces, _manager, project_id, _root = env
+    monkeypatch.setattr(activation, "fire", lambda *_args, **_kwargs: pytest.fail("empty batch fired"))
+    assert workspaces.import_resources(project_id, [], "import: empty synthetic batch") == {"saved": [], "commit": ""}
+
+
+def test_initial_materials_wait_for_analysis_before_recommending_update(env):  # noqa: F811
+    """合成继承内容已有对象和操作；新增资料先进入分析，不因继承内容跳过必需上游。"""
+    _client, workspaces, _manager, project_id, root = env
+    main_write(root, "ontology/object/object_a.md", obj("object_a", "合成继承对象"))
+    main_write(root, "ontology/operation/operation_a.md", "# 合成继承操作\n读取[[object_a]]。\n")
+    _upload(workspaces, project_id, "material_a.md")
+    assert activation.load(root)[KEY]["files"] == ["resource/others/material_a.md"]
+    assert view.build(root)["suggestions"]["primary"]["label"] == "资料分析"
+
+    main_write(root, "research/report_a.md", "# 合成资料分析\n新增合成要求。\n")
+    from app.services.flow import state
+
+    state.confirm(root, model.load_for(root), ["core.object", "core.operation"])
+    assert view.build(root)["suggestions"]["primary"]["label"] == "增量更新"
 
 
 # ---- 这一轮处理完 ----

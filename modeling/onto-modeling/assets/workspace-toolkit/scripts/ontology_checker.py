@@ -586,6 +586,54 @@ def _rel(doc: OntologyDoc) -> str:
     return doc.path.name
 
 
+def markdown_headings(raw: str) -> list[tuple[int, str, int]]:
+    """ATX 标题及零基行号；代码块里的示例标题不参与来源定位。"""
+    result, fence = [], None
+    for index, line in enumerate(raw.splitlines()):
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*$', line)
+        if heading:
+            title = re.sub(r'[ \t]+#+[ \t]*$', '', heading[2]).strip()
+            result.append((len(heading[1]), title, index))
+    return result
+
+
+def check_report_source_anchors(doc: OntologyDoc, root: Path) -> list:
+    """核对显式引用的本地资料分析报告小节，不把候选列表里的同名文本当成标题。"""
+    pattern = r'`(research/[^`\r\n]+\.md)#([^`\r\n]+)`|\[[^\]\r\n]*\]\((research/[^#\r\n]+\.md)#([^\r\n]+?)\)'
+    references = set()
+    for match in re.finditer(pattern, doc.raw):
+        path, anchor = match.group(1, 2) if match[1] else match.group(3, 4)
+        references.add((path, anchor.strip()))
+    issues = []
+    for rel, anchor in sorted(references):
+        path = root / rel
+        if not path.resolve().is_relative_to(root.resolve()):
+            issues.append(Issue(_rel(doc), '错误', '来源小节失效', '报告来源路径超出当前工作区', '规则检查'))
+            continue
+        # 发布包和继承项目可以不含 research/；非本地来源由带权限的来源解析器处理。
+        if not path.is_file():
+            continue
+        try:
+            titles = [title for _level, title, _line in markdown_headings(path.read_text(encoding='utf-8'))]
+        except (OSError, UnicodeError):
+            issues.append(Issue(_rel(doc), '错误', '来源小节失效', f'来源报告无法读取：{rel}', '规则检查'))
+            continue
+        if titles.count(anchor) != 1:
+            reason = '不存在' if anchor not in titles else '不唯一'
+            issues.append(Issue(_rel(doc), '错误', '来源小节失效',
+                                f'来源报告「{rel}」的小节「{anchor}」{reason}；核对实际标题后修正来源，不能用候选摘要代替详细小节',
+                                '规则检查'))
+    return issues
+
+
 # --- Rule / Metric checks（通用结构 + 链接存在性）---
 
 def check_entity_structure(doc: OntologyDoc, required_sections: list, cn: str) -> list:
@@ -2451,6 +2499,7 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
     for doc in check_docs.values():
         issues += check_todo_placeholders(doc)
         issues += check_entity_keys(doc)
+        issues += check_report_source_anchors(doc, Path(ontology_dir).resolve().parent)
         if doc.doc_type in ('operation', 'rule'):
             if field_index is None:
                 field_index, joins = _field_index(all_docs, tables), declared_joins(all_docs, tables)

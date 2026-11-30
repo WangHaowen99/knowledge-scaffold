@@ -34,11 +34,12 @@ SNAPSHOT_MAX_NAMES = 100
 # 原样进 zip 的后端代码：路径相对 app/，在 zip 里保持同样的层级，相对导入不用改
 CHECKER_SOURCES = (
     "services/packs/manifest.py", "services/packs/repository.py", "services/packs/checks.py",
+    "services/packs/project_settings.py", "services/workspace/errors.py",
     "services/packs/extensions.py", "services/flow/need.py", "kernel/artifacts/registry.py",
     # 多源连接器的 source 段校验（ADR-0104），只用标准库
     "evidence/sources.py",
 )
-_CHECKER_PACKAGES = ("", "services/", "services/packs/", "services/flow/", "services/onto_mcp/", "kernel/",
+_CHECKER_PACKAGES = ("", "services/", "services/packs/", "services/flow/", "services/onto_mcp/", "services/workspace/", "kernel/",
                      "kernel/artifacts/", "evidence/")
 _SKILLS = {
     "capability": {
@@ -90,6 +91,7 @@ PLUGIN_MODE_CATEGORIES = ("capability", "industry", "system")
 # 静态检查项（references/protocol.md 的表）；id 和 checks.run、PL-22 报告里的一致
 _CHECK_NOTES = (
     ("manifest", "`manifest.yaml` 能解析，必填字段合法"),
+    ("declaration_not_allowed", "私装插件不能声明 `protect` 或 `create_options`，这些声明须由平台审核发布"),
     ("checksums", "`checksums.sha256` 和文件一致，`pack_tool.py` 负责写"),
     ("symlinks", "不含符号链接"),
     ("declared", "`contributes` 声明的命令、子代理、skill、脚本都存在；有文件没声明给警告"),

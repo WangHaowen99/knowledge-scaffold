@@ -8,6 +8,8 @@ const C = (id, cid) => `${P(id)}/conversations/${enc(cid)}`;
 const OPS = { ops: true };
 // 确认评测、修改数据飞轮设置时转交 refresh token：评测服务用它登记后台评测登录
 const refreshHeader = (token) => (token ? { 'X-Refresh-Token': token } : {});
+const dependencyRequest = (intent, body, send) => body.request_id
+  ? send(body) : withRequestId(intent + ':' + JSON.stringify(body), (request_id) => send({ ...body, request_id }));
 
 export function createApi(client) {
   return {
@@ -44,6 +46,22 @@ export function createApi(client) {
     // 3.4 项目
     projects: (query) => client.get('/projects', { query }), // P-01
     createProject: (body) => client.post('/projects', body), // P-02
+    dependencyCreateOptions: () => client.get('/dependency-projects/options'),
+    dependencySources: (requestOptions) => client.get('/dependency-projects/sources', requestOptions),
+    dependencySourceVersions: (id, requestOptions) => client.get('/dependency-projects/sources/' + enc(id) + '/versions', requestOptions),
+    createDependencyProject: (body) => dependencyRequest('inherit-create', body, (value) => client.post('/dependency-projects', value)),
+    dependencyStatus: (id) => client.get(P(id) + '/deps'),
+    dependencyAvailability: (id, name) => client.get(P(id) + '/deps/' + enc(name) + '/availability'),
+    restoreDependencyMember: (id, name, body) => client.post(P(id) + '/deps/' + enc(name) + '/restore-member', body),
+    detachDependency: (id, name, body = {}) => dependencyRequest('inherit-detach:' + id, body, (value) => client.post(P(id) + '/deps/' + enc(name) + '/detach', value)),
+    cancelDependencyUpdate: (id, body) => dependencyRequest('inherit-cancel:' + id, body, (value) => client.del(P(id) + '/write-pause', value)),
+    notifyDependencyRelease: (id, release, body = {}) => dependencyRequest('inherit-notify:' + release, body, (value) => client.post(P(id) + '/releases/' + enc(release) + '/notify', value)),
+    stopDependencyRelease: (id, release, body) => dependencyRequest('inherit-stop:' + release, body, (value) => client.post(P(id) + '/releases/' + enc(release) + '/stop-recommend', value)),
+    pluginDependencyCall: (id, name, method, params = {}) => {
+      const send = (value) => client.post(P(id) + '/packs/' + enc(name) + '/dependency-call', { method, params: value });
+      return ['deps.begin', 'write.pause', 'deps.switch', 'write.resume', 'settings.set'].includes(method)
+        ? dependencyRequest('inherit-plugin:' + id + ':' + name + ':' + method, params, send) : send(params);
+    },
     nameCheck: (name, excludeProjectId) => client.get('/projects/name-check', { query: { name, exclude_project_id: excludeProjectId } }), // P-03
     project: (id) => client.get(P(id)), // P-04
     patchProject: (id, body) => client.patch(P(id), body), // P-05
@@ -86,6 +104,8 @@ export function createApi(client) {
     resourceSchemaPreview: (id, path, force) => client.get(`${P(id)}/resources/schema-preview`, { query: { path, ...(force ? { force: true } : {}) } }), // R-16
     reconvertResource: (id, path) => client.post(`${P(id)}/resources/convert`, { path }), // R-14（数据源资料即重新采集）
     resourceSourcePreview: (id, path, anchor) => client.get(`${P(id)}/resources/source-preview`, { query: { path, anchor: anchor || undefined } }), // R-17
+    upstreamMaterials: (id, entry) => client.get(`${P(id)}/deps/materials`, { query: { entry } }),
+    upstreamMaterialRead: (id, query) => client.get(`${P(id)}/deps/materials/read`, { query }),
     // 3.19a 数据源（ADR-0104）
     sourceConnectors: () => client.get('/source-connectors'), // DS-01
     addSource: (id, body) => client.post(`${P(id)}/sources`, body), // DS-02

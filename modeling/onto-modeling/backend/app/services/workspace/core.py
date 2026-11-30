@@ -172,7 +172,7 @@ class WorkspaceCore:
     # ---- 项目 CRUD ----
 
     def create_project(self, name: str, owner: str = "", background: str = "", *,
-                       packs: list[str] | None = None, **extra) -> dict:
+                       packs: list[str] | None = None, initialize=None, **extra) -> dict:
         """建项目：目录、资产挂载、gitignore、知识包目录与基线提交。extra 是额外写进元数据的字段
         （goal、build_mode、created_from 等，契约 P-02）；packs 是新建向导选的能力包与行业包
         （None = 缺省启用的能力包，写进锁文件）。"""
@@ -210,6 +210,8 @@ class WorkspaceCore:
         self._atomic_write_text(
             root / META_FILE, json.dumps(meta, ensure_ascii=False, indent=2)
         )
+        if initialize is not None:
+            initialize(root)
 
         _git(root, "init")
         _git(root, "config", "user.name", "Onto Modeling")
@@ -469,6 +471,10 @@ class WorkspaceCore:
         _git(dest_root, "add", "-A")
         _git(dest_root, "commit", "-q", "-m", stamped(f"clone: 自 {project_id} 克隆", Origin("import", owner), dest_root),
              "--allow-empty")
+        if (source_root / ".onto/deps.lock").exists():
+            from ..dependencies.lifecycle import clone_settings
+
+            clone_settings(self, project_id, meta["id"])
         return self.get_project(meta["id"])
 
     def delete_project(self, project_id: str) -> None:

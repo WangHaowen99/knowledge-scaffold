@@ -184,12 +184,25 @@ def _pin(pid, receipt, linked):
 
 
 def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None):
+    # Serialize publication input capture with beginning a dependency update.
+    with manager._project_lock(pid):
+        return _freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
+
+
+def _freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None):
     """按提交导出只读树，冻结到请求目录的 input/：之后的门禁与渲染只读这份副本，工作区再改也不影响本次发布。"""
     from .publish.service import resolve_commit
     from .publish.tree import release_tree
+    from .dependencies.integration import require_unpaused, tree_findings
+
+    require_unpaused(manager, pid)
 
     root = manager.project_root(pid)
     commit = resolve_commit(root, commit)
+    base_problems = tree_findings(manager, pid, root, commit)
+    if base_problems:
+        raise WorkspaceError('继承内容未通过底座保护检查', 409, 'base_protected',
+                             {'problems': base_problems[:50], 'total': len(base_problems)})
     target = folder / 'input'
     shutil.rmtree(target, ignore_errors=True)
     with release_tree(root, commit) as tree:

@@ -2750,6 +2750,50 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - 只读主线已提交的内容：文件原样给，目录用 `git archive` 打成 `<目录名>.zip`；超过 100 MiB 回 `413`。
 - 响应 `200`，`Content-Disposition: attachment`。错误：`invalid_argument`、`not_found`、`pack_not_enabled`、`payload_too_large`。
 
+#### PL-34 插件项目设置
+
+`GET /api/v1/projects/{id}/packs/{name}/settings` 返回 `{values, revision}`；`PUT` 接收 `{request_id, values}`，仅所有者且项目可写。设置按清单类型与单向规则校验，保存在非 Git 平台配置中。有效依赖更新期间拒绝改变设置。
+
+#### PL-35 新建继承项目
+
+`GET /api/v1/dependency-projects/options`、`/sources`、`/sources/{source_id}/versions` 提供可用插件声明、当前账号来源及版本状态。`POST /api/v1/dependency-projects` 接收新建向导字段以及 `request_id`、`option`、`source`、`settings`；成功为 `201`，返回项目及可执行的 `inheritance_init`。
+
+`source = {pack, source_project_id, ontology_id, release_id, version, digest}`。只接受当前账号自己的建模项目发布且通知过的固定版本。项目、插件设置、完整底座与依赖锁初始化完成后才暴露项目。没有给已有项目附加依赖的接口。
+
+#### PL-36 依赖及成员恢复
+
+`GET /api/v1/projects/{id}/deps` 返回 `{format:1, deps, protection, update}`。插件声明无法读取时附 `protection_error`，保留平台取消入口；普通写入继续拒绝。
+
+`POST /api/v1/projects/{id}/deps/{name}/restore-member` 接收 `{path, member, expected_head}`，恢复当前底座定义并显式清除覆盖。`member` 是 `body`、`file` 或属性／关系身份的 JSON 字符串。返回 `{commit, path, member}`。Studio 只对存在明确覆盖的成员显示入口。
+
+#### PL-37 固定版本更新
+
+- `GET .../deps/{name}/versions?offset=0&limit=100`：已发布版本及 `recommendation`、`selectable`、停止推荐原因。
+- `POST .../deps/{name}/updates`：`{request_id, release_id}`，返回唯一有效 `update`；固定主线、模式、插件、解析器与目标摘要。
+- `POST .../deps/updates/{update_id}/preview`：`{choices?, edits?}`。不传时恢复保存的选择；`choices` 接受 `upstream`、`local`、`manual` 或 `{action:"rename", key}`，按冲突与模式限制；`edits` 为本体相对路径到完整候选文本的映射，最多 100 个文件、单文件 512 KiB、总计 2 MiB。响应含冲突、三方比较、保护检查及已保存选择；每次展示至多 20 个冲突，未处理项优先，重新检查后展示后续未处理项。
+- `POST .../deps/updates/{update_id}/complete`：`{request_id}`，重新计算并全量检查，通过后原子保存且解除暂停，重复成功请求返回原提交。
+- `DELETE .../write-pause`：`{request_id, update_id}`，仅取消对应有效批次；旧任务永久失效，不能解除其他批次暂停。提交正在恢复时保持暂停。
+
+暂存记录不进入发布输入。更新期间其他编辑、构建、回退、发布及模式变更返回 `423 write_paused`。迟到结果返回 `409 update_inactive`，固定输入或候选变化返回 `409 update_input_changed`，违反底座规则返回 `409 base_protected`。
+
+#### PL-38 版本通知与停止推荐
+
+`POST .../releases/{release_id}/notify` 接收 `{request_id}`；`POST .../releases/{release_id}/stop-recommend` 接收 `{request_id, reason}`。来源项目不需要安装场景构建插件。状态操作与通知登记幂等，不生成内容迭代，也不替下游发起更新。
+
+`GET .../notices?offset=0&limit=100` 分页读取项目通知；`POST .../notices/{notice_id}/read` 仅标记已读。停止推荐不影响已采用版本或已经开始的有效更新。
+
+#### PL-39 来源状态与转为独立项目
+
+`GET .../deps/{name}/availability` 返回 `{available, reason}`。来源项目／包删除或访问权撤销时，`POST .../deps/{name}/detach` 接收 `{request_id}`，保留本体、归档记录、移除底座和依赖并保存转换提交。来源仍可用或仅临时通信故障时拒绝。转换前历史可查看，不能回退到转换前提交。
+
+#### PL-40 继承关系与窄接口 1.2
+
+`GET .../deps/graph?offset=0&limit=100&commit=`：仅返回当前账号可见节点、两端可见的边、实际采用版本与模式／更新状态。`commit` 指定当前项目历史提交时从该提交读来源。响应含 `nodes`、`edges`、`total`、`next_offset`、`next_node_offset`、`project_id` 及当前项目发布历史，分页上限 100。
+
+`POST .../packs/{name}/dependency-call` 接收 `{method, params}`，用于插件窄接口。新增 `deps.get/summary/versions/begin/preview/switch`、`settings.get/set`、`write.pause/resume`、`notices.list`、`graph.query`。除图查询外须声明对应依赖，写入须带稳定请求标识。`deps.summary` 只返回条目计数、最多 5 条活动及资料文件名，不返回正文或认证信息。
+
+窄接口另加 `project.open`：只导航到受支持的项目页面，目标项目先核对访问权，插件页核对目标项目已启用的页面；不接受任意 URL。内核接口 1.1、页面及窄接口 1.2；旧声明保持兼容。
+
 #### PL-41 将 beta 上传推广到 stable
 
 `POST /api/v1/admin/packs/uploads/{upload_id}/promote` · admin · 审计：`pack.promote` · 页面：plugin-upload
@@ -6107,3 +6151,10 @@ type ErrorRecord = {
 | 4 | 发布版本号：设计稿和详设 8.2 都用主线版本（v0.13），代码是 `0.1.N` | `0.{n}.0`（8.1#54） |
 | 5 | SSE：方案 D14 说 `flow.updated` 复用会话事件流 | 另设项目流（8.1#11） |
 | 6 | 用户管理：方案 E8 说留在管理员，设计稿放在运维中心 | 接口在业务面，写操作只有 admin，ops 只读（8.1#27） |
+# 上游原始资料
+
+`GET /api/v1/projects/{project_id}/deps/materials?entry=ontology/rule/rule_a.md` 列出当前条目仍引用的继承资料，返回 `items`（dependency、path、fragments、available、source 或 reason）及 truncated。每次核对两侧所有权和固定 release、摘要及来源提交。
+
+`GET /api/v1/projects/{project_id}/deps/materials/read` 使用 entry、path、dependency（默认 public）、anchor、offset、limit、text_offset 按需读取。最多 50 段、每段 1000 字符；返回 next_offset、每段 next_text_offset、source 和 anchor_found。Word、Excel、PDF 只读取同一来源提交的转换文本，缺失或与原件哈希不符时返回不可读原因。
+
+`GET /api/v1/projects/{project_id}/deps/materials/raw` 使用 entry、path、dependency 下载该固定版本原件，响应为 attachment、no-store。仅支持条目与底座共同引用的资料路径，不接受任意项目或提交参数。

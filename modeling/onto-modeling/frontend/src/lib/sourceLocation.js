@@ -142,6 +142,42 @@ export function findHeadingIndex(headings, anchor) {
   return exact >= 0 ? exact : texts.findIndex((text) => text.includes(anchor));
 }
 
+// 报告的真实标题优先；旧报告缺少详情时只回退到唯一的同名候选摘要，并明确说明。
+export function locateReportSection(raw, anchor) {
+  if (!anchor) return { line: -1, kind: 'none', message: '' };
+  const lines = String(raw || '').split(/\r?\n/);
+  const headings = [];
+  const candidates = [];
+  let fence = '';
+  let section = '';
+  const candidateSections = new Set(['核心业务对象候选', '核心业务逻辑候选', '核心规则候选', '核心指标候选']);
+  lines.forEach((line, index) => {
+    const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
+      return;
+    }
+    if (marker) { fence = marker[1]; return; }
+    const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
+    if (heading) {
+      const title = heading[2].replace(/[ \t]+#+[ \t]*$/, '').trim();
+      headings.push({ title, line: index });
+      if (heading[1].length === 1) section = title;
+      return;
+    }
+    const candidate = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\*\*([^*\n]+)\*\*/.exec(line);
+    if (candidateSections.has(section) && candidate?.[1]?.trim() === anchor) candidates.push(index);
+  });
+  const exact = headings.filter((heading) => heading.title === anchor);
+  if (exact.length === 1) return { line: exact[0].line, kind: 'heading', message: '' };
+  if (!exact.length && candidates.length === 1) {
+    return { line: candidates[0], kind: 'candidate', message: '未找到小节「' + anchor + '」，已定位到同名候选记录；报告缺少对应详细小节。' };
+  }
+  const partial = headings.filter((heading) => heading.title.includes(anchor));
+  if (!exact.length && !candidates.length && partial.length === 1) return { line: partial[0].line, kind: 'heading', message: '' };
+  return { line: -1, kind: 'missing', message: '未找到可唯一定位的小节「' + anchor + '」，显示文档开头。' };
+}
+
 // 正文里识别到的 `路径#小节`：小节名末尾多出的右括号属于外层括号，例如
 // 「（见 research/报告.md#退款时限）」，截下来放回正文
 export function trimHeadingRef(text) {

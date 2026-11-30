@@ -18,7 +18,8 @@ PACKAGE_SOURCE_DIRS = (
     "ontology/object", "ontology/operation", "ontology/logic", "ontology/rule",
     "ontology/metric", "ontology/scripts", solver_contract.SOLVER_DIR, deterministic_contract.CONTRACT_DIR,
 )
-PACKAGE_SOURCE_PATHS = (*PACKAGE_SOURCE_DIRS, "resource")
+DEPENDENCY_SOURCE_PATHS = (".onto/deps.lock", ".onto/bindings")
+PACKAGE_SOURCE_PATHS = (*PACKAGE_SOURCE_DIRS, "resource", *DEPENDENCY_SOURCE_PATHS)
 
 _PACKAGE_SCRIPT_STEM_RE = re.compile(r"[A-Za-z0-9_.-]+")
 

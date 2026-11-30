@@ -20,7 +20,7 @@ import { RULE_OWNER_COLUMNS, studioOwnerFilters, studioRuleColumnsVisible, studi
 
 const NEW_KINDS = [['object', '对象'], ['operation', '操作'], ['rule', '规则'], ['metric', '指标']];
 
-function NewEntryDialog({ open, onClose, onCreated, flowchartEnabled }) {
+function NewEntryDialog({ open, onClose, onCreated, flowchartEnabled, writePaused }) {
   const { api } = useApp();
   const { pid } = useProject();
   const [kind, setKind] = useState('object');
@@ -30,6 +30,7 @@ function NewEntryDialog({ open, onClose, onCreated, flowchartEnabled }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (open) { setName(''); setKey(''); setErr(null); } }, [open]);
   const create = async () => {
+    if (writePaused) return;
     if (!name.trim()) { setErr('名称不能为空'); return; }
     setBusy(true);
     try {
@@ -51,7 +52,7 @@ function NewEntryDialog({ open, onClose, onCreated, flowchartEnabled }) {
       icon="plus"
       title="新建条目"
       w={480}
-      foot={<><Button onClick={onClose}>取消</Button><Button kind="primary" disabled={busy} onClick={create}>新建</Button></>}
+      foot={<><Button onClick={onClose}>取消</Button><Button kind="primary" disabled={busy || writePaused} onClick={create}>新建</Button></>}
     >
       <div className="col" style={{ gap: 12 }}>
         <Field label="类型"><Seg items={kinds} value={kind} onChange={setKind} /></Field>
@@ -85,7 +86,7 @@ export default function StudioTablePage({ route }) {
       const rows = flowchartEnabled ? mergeFlowchartRows(r.items || [], artifacts) : (r.items || []).filter((x) => x.kind !== 'flowchart');
       const counts = { ...r.counts, flowchart: flowchartEnabled ? rows.filter((x) => x.kind === 'flowchart').length : null };
       counts.all = rows.length;
-      setData({ rows, counts });
+      setData({ rows, counts, write_pause: r.write_pause });
     } catch (e) {
       toast(errorText(e), 'alert');
     }
@@ -142,7 +143,7 @@ export default function StudioTablePage({ route }) {
           <div className="card-h">
             <h3>知识包条目</h3>
             <span className="sp" />
-            <Button size="sm" icon="plus" onClick={() => setNewOpen(true)}>新建</Button>
+            <Button size="sm" icon="plus" disabled={!!data?.write_pause} onClick={() => setNewOpen(true)}>新建</Button>
           </div>
           <div className="row" style={{ padding: '12px 16px 10px', gap: 10 }}>
             <Seg
@@ -185,6 +186,7 @@ export default function StudioTablePage({ route }) {
       <NewEntryDialog
         open={newOpen}
         flowchartEnabled={flowchartEnabled}
+        writePaused={!!data?.write_pause}
         onClose={() => setNewOpen(false)}
         onCreated={(id) => { setNewOpen(false); setTick((t) => t + 1); select(id); }}
       />

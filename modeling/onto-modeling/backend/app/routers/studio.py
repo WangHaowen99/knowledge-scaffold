@@ -111,6 +111,16 @@ def _locked(scope: dict, entry_id: str, rel: str | None = None) -> bool:
     return changesets.locked(scope, entry=entry_id, path=rel)
 
 
+def _write_pause(project_id: str) -> dict | None:
+    from ..services.dependencies import UpdateStore
+    from ..services.dependencies.storage import state_path
+
+    if not state_path(deps.workspaces, f"updates/{project_id}.json").exists():
+        return None
+    batch = UpdateStore(deps.workspaces).current(project_id)
+    return {"update_id": batch["update_id"], "target_version": batch["target"]["version"]} if batch else None
+
+
 @router.get("/graph")
 def graph(project_id: str, request: Request, include_mentions: bool = True):
     root = deps.require_owner(project_id, request)
@@ -208,6 +218,7 @@ def entries(
     return {
         "items": page["items"], "next_cursor": page["next_cursor"], "counts": counts,
         "kinds": [{"kind": kind_, "label": KIND_LABELS[kind_], "plugin": None} for kind_ in KINDS],
+        "write_pause": _write_pause(project_id),
     }
 
 
@@ -320,8 +331,19 @@ def entry_detail(project_id: str, entry_id: str, request: Request):
         "revision": _content_revision(target.read_bytes()),
         "head": mainline.state(root)["head"],
         "lock": scope if _locked(scope, f"{kind}:{key}", rel) else None,
+        "write_pause": _write_pause(project_id),
         "draft": _draft_view(draft),
+        **_base_protection(project_id, root, rel),
     }
+
+
+def _base_protection(project_id, root, rel):
+    if not (root / ".onto/deps.lock").exists():
+        return {}
+    from ..services.dependencies.protection import entry_protection
+
+    information = entry_protection(deps.workspaces, project_id, root, rel)
+    return {"base_protection": information} if information else {}
 
 
 @router.get("/entries/{entry_id}/flow")
@@ -361,8 +383,25 @@ def entry_evidence(project_id: str, entry_id: str, request: Request):
             # 属性表里的出处：这一行的第一格是属性名
             if cells and cells[0] and cells[0] not in item["used_for"]:
                 item["used_for"].append(cells[0])
-    return {"snapshot_basis": [],
-            "items": [{**item, "resolved": material_text.resolve(root, item["anchor"])} for item in items.values()]}
+    upstream = {}
+    if (root / ".onto/deps.lock").exists():
+        from ..services.dependencies.materials import list_materials
+
+        upstream = {item["path"]: item for item in list_materials(
+            deps.workspaces, project_id, rel, actor=deps.actor(request))["items"]}
+    resolved_items = []
+    for item in items.values():
+        parsed = material_text.parse_anchor(item["anchor"])
+        source = upstream.get(parsed["path"]) if parsed else None
+        if source is not None:
+            resolved = {"anchor": item["anchor"], "scheme": "file", "resolved": source["available"],
+                        "reason": source.get("reason", ""), "source": source.get("source"),
+                        "location_label": material_text.location_label(parsed["fragment"]),
+                        "page": "resources", "upstream": True, "text": "", "highlights": []}
+        else:
+            resolved = material_text.resolve(root, item["anchor"])
+        resolved_items.append({**item, "resolved": resolved})
+    return {"snapshot_basis": [], "items": resolved_items}
 
 
 # ---- ST-07 草稿、ST-08 提交 ----
@@ -400,6 +439,9 @@ async def save_draft(project_id: str, entry_id: str, request: Request):
     target = deps.workspaces._resolve_inside(root, rel)
     try:
         with deps.workspaces._project_lock(project_id):
+            from ..services.dependencies.integration import require_unpaused
+
+            require_unpaused(deps.workspaces, project_id)
             current = _content_revision(target.read_bytes() if target.is_file() else b"")
             studio_service.save_draft(project_id, rel, content, str(body.get("base_revision") or ""),
                                       deps.actor(request), form=form if isinstance(form, dict) else None,
@@ -414,7 +456,11 @@ async def save_draft(project_id: str, entry_id: str, request: Request):
 def discard_draft(project_id: str, entry_id: str, request: Request):
     root = deps.require_owner(project_id, request)
     rel, _, _ = entry_path(root, entry_id)
-    studio_service.discard_draft(project_id, rel, deps.actor(request))
+    from ..services.dependencies.integration import require_unpaused
+
+    with deps.workspaces._project_lock(project_id):
+        require_unpaused(deps.workspaces, project_id)
+        studio_service.discard_draft(project_id, rel, deps.actor(request))
     return Response(status_code=204)
 
 
@@ -424,6 +470,9 @@ async def submit(project_id: str, entry_id: str, request: Request):
     from ..services.agent_sessions import manager
 
     root = deps.require_writable(project_id, request)
+    from ..services.dependencies.integration import require_unpaused
+
+    require_unpaused(deps.workspaces, project_id)
     rel, kind, key = entry_path(root, entry_id)
     body = await deps.json_body(request)
     user = deps.actor(request) or "本机用户"

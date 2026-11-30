@@ -10,13 +10,16 @@ import { Button, Card, Chip, Ev, Icon, KV, Note, Prog, Ring, Seg, St, cx } from 
 import { inlineTokens } from '../workbench/md.js';
 import { anchorChipLabel } from '../studio/studioModel.js';
 import { Doc, useAttachmentAnswer } from '../evaluation/EvaluationDoc.jsx';
-import { findHeadingIndex } from '../../lib/sourceLocation.js';
+import { locateReportSection } from '../../lib/sourceLocation.js';
 import '../../styles/evaluation.css';
 import { SourceText, useKnownMaterials } from '../studio/SourceChips.jsx';
+import UpstreamSourcePreview from '../studio/UpstreamSourcePreview.jsx';
+import { inheritedReportSource } from '../studio/sourceNavigation.js';
+import '../../styles/studio.css';
 import '../../styles/reports.css';
 import {
   ITEM_STATUS, LINK_STATS, PURPOSE_LABEL, PURPOSE_TONE, RECHECK_KINDS, fmtStamp, infoPairs, linkKind,
-  locateTarget, materialCounts, progressView, repairView,
+  locateTarget, materialCounts, progressView, repairView, researchVerificationBadge,
 } from './reportModel.js';
 
 const FIX_TOAST = '已发给助手';
@@ -136,14 +139,12 @@ function RawPane({ raw, section, answers = null, back = null }) {
   const known = useKnownMaterials();
   const origin = raw?.path ? raw.path.split('/').pop() : '';
   const lines = raw ? raw.content_md.split('\n') : [];
-  // 从芯片带小节打开（develop FilePreviewBody）：标题全文相同优先，其次包含小节名；找不到提示并显示开头
-  const heads = lines.map((line, i) => [/^#{1,3}\s+(.*)$/.exec(line.trim())?.[1]?.trim(), i]).filter(([t]) => t != null);
-  const found = section ? findHeadingIndex(heads.map(([t]) => t), section) : -1;
-  const at = found >= 0 ? heads[found][1] : -1;
+  const location = locateReportSection(raw?.content_md, section);
+  const at = location.line;
   useLayoutEffect(() => { bodyRef.current?.querySelector('.rp-at')?.scrollIntoView({ block: 'start' }); }, [raw, at]);
   useEffect(() => {
-    if (raw && section && at < 0) toast(`小节「${section}」在文档里已不存在，显示文档开头`, 'alert');
-  }, [raw, section, at]);
+    if (raw && location.message) toast(location.message, 'alert');
+  }, [raw, location.message]);
   return (
     <div className="bd">
       <div className="row mb12">
@@ -151,6 +152,7 @@ function RawPane({ raw, section, answers = null, back = null }) {
         <span className="sp" />
         <Button size="xs" icon="copy" disabled={!raw} onClick={async () => { try { await navigator.clipboard.writeText(raw.content_md); toast('已复制', 'copy'); } catch { toast('复制失败，请手动选择', 'alert'); } }}>复制</Button>
       </div>
+      {raw && location.message ? <div role="status" className="mb12"><Note tone="amber">{location.message}</Note></div> : null}
       {raw && answers && at < 0 ? (
         <Doc content={raw.content_md} onOpenAnswer={answers.open} />
       ) : raw ? (
@@ -224,29 +226,54 @@ export default function ReportsPage({ route }) {
   const [pane, setPane] = useState('items');
   const [verification, setVerification] = useState(null);
   const [tick, setTick] = useState(0);
+  const [loadError, setLoadError] = useState('');
+  const [upstream, setUpstream] = useState(null);
+  const [sourceOpen, setSourceOpen] = useState(false);
   const fail = useCallback((e) => toast(errorText(e), 'alert'), []);
   const attachment = useAttachmentAnswer(api, pid);
 
   useEffect(() => { api.reports(pid).then((r) => setList(r.items || [])).catch(fail); }, [api, pid, tick, fail]);
   const selectedId = route.query?.report || list?.[0]?.id || '';
+  const section = route.query?.section || '';
+  const sourceFrom = route.query?.from || '';
   const select = (id) => navigate(pagePath('reports', pid), { report: id });
 
   useEffect(() => {
     if (!selectedId) return undefined;
     let alive = true;
-    Promise.all([api.report(pid, selectedId), api.reportItems(pid, selectedId)])
-      .then(([r, it]) => { if (alive) { setReport(r); setItems(it); } })
-      .catch((e) => { if (alive) fail(e); });
+    setLoadError('');
+    setUpstream(null);
+    setSourceOpen(false);
+    setRaw(null);
+    (async () => {
+      try {
+        const [r, it, text] = await Promise.all([api.report(pid, selectedId), api.reportItems(pid, selectedId),
+          section ? api.reportRaw(pid, selectedId) : Promise.resolve(null)]);
+        if (alive) { setReport(r); setItems(it); setRaw(text); }
+      } catch (error) {
+        if (error.status === 404 && section && sourceFrom) {
+          try {
+            const source = await inheritedReportSource(api, pid, { report: selectedId, section, from: sourceFrom });
+            if (source) {
+              if (alive) { setUpstream(source); setSourceOpen(true); }
+              return;
+            }
+          } catch (failure) { error = failure; }
+        }
+        if (alive) setLoadError(errorText(error));
+      }
+    })();
     return () => { alive = false; };
-  }, [api, pid, selectedId, tick, fail]);
+  }, [api, pid, selectedId, section, sourceFrom, tick]);
   // 规则「来源」里的报告小节跳来（?section=）：直接看原文并定位到那一节
-  const section = route.query?.section || '';
-  useEffect(() => { setRaw(null); }, [selectedId]);
   useEffect(() => { setPane(section ? 'raw' : 'items'); }, [selectedId, section]);
   useEffect(() => {
-    if (pane !== 'raw' || !selectedId) return;
-    api.reportRaw(pid, selectedId).then(setRaw).catch(fail);
-  }, [api, pid, pane, selectedId, tick, fail]);
+    if (pane !== 'raw' || !selectedId || section) return undefined;
+    let alive = true;
+    api.reportRaw(pid, selectedId).then((text) => { if (alive) setRaw(text); })
+      .catch((error) => { if (alive) setLoadError(errorText(error)); });
+    return () => { alive = false; };
+  }, [api, pid, pane, selectedId, section, tick]);
   // 资料分析报告：核验结果以 R-09 为准（拿不到时用报告里的摘要）
   useEffect(() => {
     if (report?.type !== 'research') return;
@@ -286,6 +313,8 @@ export default function ReportsPage({ route }) {
   const prog = progressView(current);
   const isLink = current?.type === 'link';
   const isResearch = current?.type === 'research';
+  const sourceBadge = researchVerificationBadge(verification || current?.extras?.verification,
+    !!(section && raw && locateReportSection(raw.content_md, section).kind === 'candidate'));
 
   // 从条目的出处芯片点进来（?from=）：「返回 <文档名>」回到那里（develop 的 onBackToOrigin）
   const back = section && route.query?.from ? (
@@ -296,7 +325,7 @@ export default function ReportsPage({ route }) {
   if (current) {
     const actions = isResearch ? (
       <>
-        {verification || current.extras?.verification ? <Chip tone="blue" icon="check" sm>已核验</Chip> : null}
+        {sourceBadge ? <Chip tone={sourceBadge.tone} icon={sourceBadge.icon} sm>{sourceBadge.label}</Chip> : null}
         <Button size="sm" icon="map" onClick={() => navigate(pagePath('wb-materials', pid), { dialog: 'material_map' })}>看资料地图</Button>
       </>
     ) : (
@@ -367,8 +396,9 @@ export default function ReportsPage({ route }) {
           </div>
         </aside>
         <section className="rp-c card">
-          {header}
-          {body || <div className="rp-empty">{list && !list.length ? '选一份报告查看' : '正在读取…'}</div>}
+          {loadError ? <div className="bd"><div role="alert"><Note tone="amber">{loadError}</Note></div><div className="row mt12">{back}<Button size="sm" onClick={reload}>重试</Button></div></div>
+            : upstream ? <div className="bd"><h3>{upstream.item.path.split('/').pop()}</h3><p className="sm mt12">上游报告 · 来源版本 {upstream.item.source?.version || '不可用'}</p><div className="row mt12">{back}<Button size="sm" onClick={() => setSourceOpen(true)}>查看上游原文</Button></div></div>
+              : <>{header}{body || <div className="rp-empty">{list && !list.length ? '选一份报告查看' : '正在读取…'}</div>}</>}
         </section>
         <aside className="rp-side">
           <Card title="这份报告" icon="info"><KV w="72px" pairs={infoPairs(current)} /></Card>
@@ -379,6 +409,7 @@ export default function ReportsPage({ route }) {
         </aside>
       </div>
       {attachment.modal}
+      {sourceOpen && upstream ? <UpstreamSourcePreview entry={upstream.entry} item={upstream.item} anchor={section} onClose={() => setSourceOpen(false)} /> : null}
     </ShellP>
   );
 }

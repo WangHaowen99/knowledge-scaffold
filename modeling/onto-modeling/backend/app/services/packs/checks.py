@@ -44,7 +44,7 @@ PROMPT_HARD_BYTES = 4 * 1024 * 1024
 _KERNEL_SCRIPT_PREFIXES = ("_guard_common",)
 # 保留的包名：官方命令都是 /ontology-…，叫 ontology 的上传包能冒用整套命令前缀（审查第 1 条）。
 # core 只有管理员以旧资产包方式上传 core 新版本时可用（租户不行，见下面的 names 检查）
-RESERVED_PACK_NAMES = ("ontology", "onto", "kernel", "platform", "core")
+RESERVED_PACK_NAMES = ("ontology", "onto", "kernel", "platform", "core", "scenario-builder")
 
 
 
@@ -133,12 +133,13 @@ def _view_editor_refs(directory: Path, manifest: Manifest) -> list[tuple[str, st
 def _ui_problems(directory: Path, files: list[str], manifest: Manifest, *, official: bool) -> tuple[list[str], list[str]]:
     """包自带界面（ADR-0055）：编辑器入口要在、视图引用的编辑器要声明；上传包的 ui/ 只能是构建好的静态资源。
 
-    官方包（镜像内置）的 ui/ 是随平台一起编译的源码，入口 ui/<id>/index.jsx；上传包的入口是 ui/<id>/index.html，
-    只在不同源的 iframe 里跑。返回（失败项, 警告项）。
+    官方包默认使用 ui/<id>/index.jsx。隔离 iframe 使用静态资源和 ui/<id>/index.html 入口。
+    返回（失败项, 警告项）。
     """
     hard, soft = [], []
     ui_files = [rel for rel in files if Path(rel).parts[0] == mf.UI_DIR]
-    entry_name = mf.EDITOR_ENTRY_BUNDLED if official else mf.EDITOR_ENTRY_IFRAME
+    iframe = manifest.uses_iframe_ui(official=official)
+    entry_name = mf.EDITOR_ENTRY_IFRAME if iframe else mf.EDITOR_ENTRY_BUNDLED
     editors = manifest.editors()
     declared = {editor["id"] for editor in editors}
     for editor in editors:
@@ -150,7 +151,7 @@ def _ui_problems(directory: Path, files: list[str], manifest: Manifest, *, offic
     for view_rel, editor_id in _view_editor_refs(directory, manifest):
         if editor_id not in declared:
             hard.append(f"{view_rel} 引用的编辑器 {editor_id} 没有在 contributes.editors 里声明")
-    if not official:
+    if iframe:
         for rel in ui_files:
             parts = Path(rel).parts
             name = parts[-1]
@@ -188,7 +189,7 @@ def _provider_problems(directory: Path, manifest: Manifest) -> list[str]:
 
 
 def _page_problems(manifest: Manifest, *, official: bool) -> list[str]:
-    """清单里的页面：内置页照旧；别的页面要是上传包、id 合规、ui 指向本包声明的编辑器、包内不重复。"""
+    """自带页面用隔离 iframe，id 合规且 ui 指向本包编辑器。"""
     problems, seen = [], set()
     editors = {editor["id"] for editor in manifest.editors()}
     for page in manifest.pages():
@@ -201,8 +202,8 @@ def _page_problems(manifest: Manifest, *, official: bool) -> list[str]:
         ui = page.get("ui")
         if not ui:
             problems.append(f"页面 {page_id} 不是平台内置页面，要用 ui 指向本包的编辑器")
-        elif official:
-            problems.append(f"页面 {page_id}：官方包的界面随平台编译，暂不支持自带页面")
+        elif not manifest.uses_iframe_ui(official=official):
+            problems.append(f"页面 {page_id} 需要声明 ui_mode: iframe")
         elif not isinstance(page_id, str) or not mf.PAGE_ID_RE.match(page_id):
             problems.append(f"页面 id 不合法（小写字母开头，字母、数字、连字符）：{page_id!r}")
         elif ui not in editors:
@@ -534,11 +535,13 @@ def _flow_data(directory: Path, manifest: Manifest) -> dict | None:
 
 
 def run(directory: Path, repository: PackRepository | None = None, *, tenant: bool = False,
-        core_names: dict[str, set[str]] | None = None, official: bool = False) -> tuple[Manifest | None, list[dict]]:
+        core_names: dict[str, set[str]] | None = None, official: bool = False,
+        private: bool = False) -> tuple[Manifest | None, list[dict]]:
     """对解压后的包目录做全部静态检查，返回（清单或 None, 检查项列表）。
 
     core_names：当前 stable core 的命令、子代理、skill、脚本名，非 core 包不能与之重名。
     official：镜像内置的官方包（只有入库来源是 builtin 的才算，上传的包一律 False，清单里写了 official 也不算）。
+    private：用户私装入口，不从清单 publisher 或租户标签推断。
     """
     directory = Path(directory)
     checks: list[dict] = []
@@ -548,6 +551,13 @@ def run(directory: Path, repository: PackRepository | None = None, *, tenant: bo
     except ManifestError as exc:
         checks.append(_check("manifest", "清单格式与必填字段", "fail", "；".join(exc.problems)))
         return None, checks
+
+    if manifest.protection() or manifest.create_options():
+        checks.append(_check(
+            "declaration_not_allowed", "强能力只允许平台审核发布的插件声明",
+            "fail" if private else "pass",
+            "私装插件不能声明 protect 或 create_options" if private else "",
+        ))
 
     problems = verify_checksums(directory)
     checks.append(_check("checksums", "校验和一致", "fail" if problems else "pass", "；".join(problems[:10])))
@@ -649,7 +659,7 @@ def run(directory: Path, repository: PackRepository | None = None, *, tenant: bo
               if not any(script in str(item.get("command")) for script in names["scripts"])]
     checks.append(_check("hooks", "hooks 只追加拒绝型", "fail" if hooks else "pass", "；".join(hooks)))
 
-    # 页面：选平台内置的，或者上传包用 ui 指向本包的编辑器、在隔离 iframe 里画（ADR-0105）
+    # 页面由平台提供，或通过 ui 引用隔离 iframe 编辑器（ADR-0105）。
     pages = _page_problems(manifest, official=official and not tenant)
     pages += [f"子页挂在非内核页面 {sub.get('parent')}" for sub in manifest.subpages()
               if sub.get("parent") not in mf.KERNEL_PAGES]

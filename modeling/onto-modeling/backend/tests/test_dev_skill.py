@@ -250,6 +250,10 @@ RUN = {"commands/my-pack-run.md": "跑 $ARGUMENTS\n"}
 # 用例名 → （造包, 应该失败的检查项）。凭据拼出来写，仓库里不留长得像凭据的字面量
 CASES = {
     "合格": (lambda b: _plain(b), set()),
+    "项目设置声明合格": (lambda b: _plain(b, contributes={"settings": [
+        {"key": "show_note", "type": "bool", "default": False}]}), set()),
+    "项目设置默认值类型错误": (lambda b: _plain(b, contributes={"settings": [
+        {"key": "show_note", "type": "bool", "default": "false"}]}), {"manifest"}),
     "带依赖的公开包": (lambda b: _plain(b, depends={"core": ">=0.1"}), set()),
     "没声明的脚本只给警告": (lambda b: _plain(b, files={**RUN, "scripts/tool.py": "print(1)\n"}, contributes={"scripts": []}), set()),
     "清单不合法": (lambda b: _plain(b, kernel_api="不是范围"), {"manifest"}),

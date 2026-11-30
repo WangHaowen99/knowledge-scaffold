@@ -104,6 +104,14 @@ if [ -n "$PROTECTED_STAGED" ]; then
     block_error "$REASON"
 fi
 
+# Dependency identities are checked against the staged tree.
+if [ -f ".onto/deps.lock" ]; then
+    DEPENDENCY_ERROR=$(python3 .claude/scripts/dependency_check.py 2>&1)
+    if [ $? -ne 0 ]; then
+        block_error "$DEPENDENCY_ERROR"
+    fi
+fi
+
 # --- 符号链接：助手的提交里不能有（链接可以指到工作区外，进了版本，检出、回退、导出都会带着它）---------
 LINKS_STAGED=$(git -c core.quotePath=false diff --cached --raw --no-renames --diff-filter=ACMT 2>/dev/null \
     | awk -F '\t' '{ split($1, m, " "); if (m[2] == "120000") print $2 }' || true)

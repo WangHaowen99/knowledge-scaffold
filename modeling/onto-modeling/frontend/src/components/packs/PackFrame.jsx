@@ -40,6 +40,7 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
     pack: editor.pack, version: session?.pack?.version || editor.version, label: session?.pack?.label || editor.pack,
     editor: { id: editor.id, title: editor.title }, artifact, page, types: types || session?.types || [],
     readonly: !!readonly, commands: session?.commands || [], uploads: session?.uploads || [], state: limits.current,
+    dependencyProtection: !!session?.dependency_protection,
   };
   // 本页发出的命令记在这个来源下（S-19 按它查还在跑的任务，项目流 command.progress 按它转给页面）
   const originPage = page ? page.key : 'artifact';
@@ -80,6 +81,15 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
       commandTasks: async () => {
         const r = await api.commandTasks(pid, { origin_page: originPage });
         return { items: (r.items || []).map(taskView) };
+      },
+      dependencyCall: (method, params) => api.pluginDependencyCall(pid, editor.pack, method, params),
+      openProjectPage: async (target, projectId = pid) => {
+        await api.project(projectId);
+        if (target.includes(':')) {
+          const value = await api.extensions(projectId);
+          if (!(value.pages || []).some((item) => item.id === target)) throw new Error('目标项目未启用此插件页面');
+        }
+        navigate(pagePath(target, projectId));
       },
       theme: () => {
         const style = getComputedStyle(document.documentElement);
