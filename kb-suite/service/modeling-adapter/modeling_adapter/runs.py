@@ -1,0 +1,996 @@
+"""Build runs: drive onto-modeling through the mainline and turn its streams into contract events (§6).
+
+One ``RunDriver`` task per active run. It follows two engine streams — the conversation stream (S-13) of the
+conversation the run works in and the project stream (P-15) — and re-reads snapshots (FL-01, S-05, AB-05) every
+``poll_s`` seconds, so a missed frame only delays an event.
+
+``guided`` (陪伴): the run creates its own conversation and walks the steps research → objects → operations →
+rules_metrics → validate. For each step it asks the engine what to do next (FL-02) and does it when the suggestion
+belongs to that step or is about the conversation (retry, resume, answer first); otherwise it starts the node
+(FL-05). A step is done when its node is confirmed on the mainline (FL-01). The assistant's questions become
+contract ``question`` events; answers go back with S-11.
+
+``auto`` (自主): research runs first (on an L4 project the engine answers its questions by policy), then the
+blueprint's goal question if any goes to the user, then one auto-build run (AB-03/AB-04) covers the remaining
+steps. Suspended questions (AB-14) go to the user; their answers (AB-15) make the engine redo that part.
+
+Both end with the publish check (PB-01): ``check``, then ``changes`` and ``ready_to_publish`` when it passes.
+
+The engine's incremental-update node (``core.update``, shown after new materials are added to a project that
+already has objects and operations) is not one of the contract's steps: the run ends that round (FL-03) and
+re-runs the mainline instead, which also refreshes everything the new materials touch.
+
+The assistant's own prose is not forwarded: the run reports each finished step as one sentence built from
+engine facts. Only replies to the user's own words (``steer``) are forwarded, until that round ends.
+
+Tokens: background work runs as the run's user (``identity`` keeps that user's latest delegation). When no
+usable delegation is left, the run waits (``state: waiting_user, reason: delegation_expired``) and a later
+request for it with a fresh token (reading its events, answering, steering) picks it up again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import httpx
+
+from onto_kit.errors import ApiError
+from onto_kit.sse import Event, EventLog
+
+from . import translate as tr
+from .engine import EngineClient
+from .identity import Principal
+from .store import Store
+
+logger = logging.getLogger(__name__)
+
+# guided: how many engine actions one step may take before it counts as failed
+STEP_ATTEMPTS = 4
+# polls a node may stay "running" after its round ended before the run asks the engine what is left
+STUCK_POLLS = 3
+# polls to wait for a sent action to make the conversation busy before treating it as already done
+BUSY_GRACE_POLLS = 6
+# an idle conversation whose command task never reports an end: stop waiting after this many polls
+IDLE_LIMIT_POLLS = 30
+SESSION_BUSY = ("connecting", "running", "waiting_user", "queued")
+SESSION_IDLE = ("idle", "error", "closed")
+TASK_DONE = ("done", "failed", "interrupted", "cancelled")
+AUTOBUILD_ENDED = ("completed", "stopped", "budget_exhausted", "failed", "converted")
+AUTOBUILD_OVERRIDES = {"scope": {"include_optional": True}}
+PROVENANCE_CONCURRENCY = 8
+
+
+class StepFailed(Exception):
+    def __init__(self, step: str, message: str, code: str = "step_failed") -> None:
+        super().__init__(message)
+        self.step = step
+        self.message = message
+        self.code = code
+
+
+class RunCancelled(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# event log
+# ---------------------------------------------------------------------------
+
+
+class RunLog:
+    """A run's contract events: an ``onto_kit.sse.EventLog`` for live followers, persisted for replay."""
+
+    def __init__(self, run_id: str, store: Store, events: list[Event] | None = None, closed: bool = False) -> None:
+        self.run_id = run_id
+        self.store = store
+        self.events = EventLog(events=list(events or []), closed=closed)
+        # no driver is working on the run (its delegation ran out): live followers are let go
+        self.detached = False
+
+    @classmethod
+    def load(cls, run_id: str, store: Store, closed: bool) -> "RunLog":
+        rows = store.events(run_id)
+        return cls(run_id, store, [Event(row["seq"], row["type"], row["data"], row["at"]) for row in rows], closed)
+
+    async def emit(self, type_: str, data: dict) -> Event:
+        event = await self.events.append(type_, data)
+        self.store.add_event(self.run_id, event.seq, event.type, event.data, event.at)
+        return event
+
+    async def close(self) -> None:
+        await self.events.close()
+
+    @property
+    def closed(self) -> bool:
+        return self.events.closed
+
+
+# ---------------------------------------------------------------------------
+# check (shared by runs and GET publish/check)
+# ---------------------------------------------------------------------------
+
+
+async def provenance(engine: EngineClient, pid: str) -> tuple[int, int]:
+    """(entries citing a source material, all entries), from ST-03 and ST-06."""
+    rows = await engine.entries(pid)
+    gate = asyncio.Semaphore(PROVENANCE_CONCURRENCY)
+
+    async def cited(row: dict) -> bool:
+        async with gate:
+            try:
+                data = await engine.evidence(pid, str(row.get("id")))
+            except ApiError:
+                return False
+        return bool(data.get("items"))
+
+    results = await asyncio.gather(*(cited(row) for row in rows))
+    return sum(1 for value in results if value), len(rows)
+
+
+async def compute_check(engine: EngineClient, pid: str) -> dict:
+    view = await engine.publish_check(pid)
+    return tr.check_event(view, await provenance(engine, pid))
+
+
+# ---------------------------------------------------------------------------
+# engine stream watcher
+# ---------------------------------------------------------------------------
+
+
+class Watcher:
+    """Follows one engine SSE stream into a queue, reconnecting from the last id it saw."""
+
+    def __init__(self, engine: EngineClient, path: str, queue: asyncio.Queue, *, conversation: bool,
+                 after: int = 0, backoff_s: float = 1.0) -> None:
+        self.engine = engine
+        self.path = path
+        self.queue = queue
+        self.conversation = conversation
+        self.after = after
+        self.last_event_id = ""
+        self.backoff_s = backoff_s
+        self.task: asyncio.Task | None = None
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.task
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                params = {"after": self.after} if self.conversation else None
+                last_id = "" if self.conversation else self.last_event_id
+                async for envelope in self.engine.stream(self.path, params, last_id):
+                    self._note(envelope)
+                    await self.queue.put(envelope)
+            except asyncio.CancelledError:
+                raise
+            except (ApiError, httpx.HTTPError) as exc:
+                logger.info("engine stream %s dropped: %s", self.path, type(exc).__name__)
+            await asyncio.sleep(self.backoff_s)
+
+    def _note(self, envelope: dict) -> None:
+        raw = str(envelope.get("id") or "")
+        if not raw:
+            return
+        if self.conversation and raw.isdigit():
+            self.after = max(self.after, int(raw))
+        elif not self.conversation:
+            self.last_event_id = raw
+
+
+# ---------------------------------------------------------------------------
+# driver
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Action:
+    kind: str  # start | command | send | retry | resume | wait
+    node: str = ""
+    text: str = ""
+    exec_id: str = ""
+
+
+class RunDriver:
+    def __init__(self, manager: "RunManager", run: dict, workspace: dict, log: RunLog, engine: EngineClient) -> None:
+        self.manager = manager
+        self.store = manager.store
+        self.poll_s = manager.poll_s
+        self.run_id = run["id"]
+        self.mode = run["mode"]
+        self.instruction_pending = str(run.get("instruction") or "").strip()
+        self.workspace = workspace
+        self.pid = workspace["project_id"]
+        self.log = log
+        self.engine = engine
+        self.data: dict = dict(run.get("data") or {})
+        self.queue: asyncio.Queue = asyncio.Queue()
+        self.conversation_watcher: Watcher | None = None
+        self.project_watcher: Watcher | None = None
+        self.task: asyncio.Task | None = None
+        self.state = run.get("state") or "queued"
+        self.nodes: dict[str, dict] = {}
+        self.forced: dict[str, str] = {}
+        self.results: dict[str, str] = dict(self.data.get("results") or {})
+        self.current_step = ""
+        self.done_seen: set[str] = set()
+        self.last_steps = ""
+        self.session_state = "idle"
+        self.busy_seen = False
+        self.forward_replies = False
+        self.task_states: dict[str, str] = {}
+        self.flow_dirty = True
+        self.materials_dirty = False
+        self.start_entries: dict[str, dict] = {}
+        self.check: dict | None = None
+        self.check_head = ""
+        self.last_error = ""
+        self.answered = asyncio.Event()
+
+    # ---- lifecycle ----
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self._main())
+
+    async def _main(self) -> None:
+        try:
+            await self._set_state("running")
+            await self._prepare()
+            if self.mode == "auto":
+                await self._auto()
+            else:
+                await self._guided()
+            await self._conclude()
+        except asyncio.CancelledError:
+            raise
+        except RunCancelled:
+            await self._finish("cancelled")
+        except StepFailed as exc:
+            self.forced[exc.step] = "failed"
+            await self._emit_steps()
+            await self._finish("failed", exc.code, exc.message)
+        except ApiError as exc:
+            if exc.code == "auth_required":
+                await self._detach()
+            else:
+                logger.warning("run %s failed: %s %s", self.run_id, exc.code, exc.message)
+                await self._finish("failed", exc.code, exc.message)
+        except Exception:  # noqa: BLE001 - a broken run must still end with a finished event
+            logger.exception("run %s crashed", self.run_id)
+            await self._finish("failed", "internal", "适配服务内部错误")
+        finally:
+            await self._stop_watchers()
+            self.manager.forget_driver(self.run_id, self)
+
+    async def _stop_watchers(self) -> None:
+        for watcher in (self.conversation_watcher, self.project_watcher):
+            if watcher is not None:
+                await watcher.stop()
+
+    async def _set_state(self, state: str, reason: str | None = None) -> None:
+        if state == self.state and reason is None:
+            return
+        self.state = state
+        self.store.set_run_state(self.run_id, state)
+        data = {"state": state}
+        if reason:
+            data["reason"] = reason
+        await self.log.emit("state", data)
+
+    async def _finish(self, state: str, code: str = "", message: str = "") -> None:
+        """The run's last event; ``error`` is ``{code, message}`` as in ontology-agent/v1 §5."""
+        if self.log.closed:
+            return
+        data: dict[str, Any] = {"state": state}
+        if code:
+            data["error"] = {"code": code, "message": message}
+        self.store.set_run_state(self.run_id, state, message or None, finished=True)
+        self.state = state
+        await self.log.emit("finished", data)
+        await self.log.close()
+
+    async def _detach(self) -> None:
+        """No usable delegation: stop driving; a request with a fresh token restarts the driver.
+
+        Open event streams end at their next heartbeat, so onto-hub reconnects (with a renewed token).
+        """
+        self.store.set_run_state(self.run_id, "waiting_user")
+        self.state = "waiting_user"
+        await self.log.emit("state", {"state": "waiting_user", "reason": "delegation_expired"})
+        self.log.detached = True
+
+    def _save(self, **fields: Any) -> None:
+        self.data.update(fields)
+        self.store.update_run_data(self.run_id, **fields)
+
+    # ---- engine events ----
+
+    async def _watch_conversation(self, conversation_id: str, after: int = 0) -> None:
+        if self.conversation_watcher is not None:
+            await self.conversation_watcher.stop()
+        path = f"api/v1/projects/{self.pid}/conversations/{conversation_id}/events"
+        self.conversation_watcher = Watcher(self.engine, path, self.queue, conversation=True, after=after,
+                                            backoff_s=self.poll_s)
+        self.conversation_watcher.start()
+        self.session_state = "idle"
+
+    def _watch_project(self) -> None:
+        path = f"api/v1/projects/{self.pid}/events"
+        self.project_watcher = Watcher(self.engine, path, self.queue, conversation=False, backoff_s=self.poll_s)
+        self.project_watcher.start()
+
+    async def _pump(self, timeout: float) -> bool:
+        """Handle engine events for up to ``timeout`` seconds; True when something arrived."""
+        try:
+            envelope = await asyncio.wait_for(self.queue.get(), timeout)
+        except asyncio.TimeoutError:
+            return False
+        await self._handle(envelope)
+        while not self.queue.empty():
+            await self._handle(self.queue.get_nowait())
+        return True
+
+    async def _handle(self, envelope: dict) -> None:
+        kind = str(envelope.get("type") or "")
+        data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+        if "conversation_id" in envelope:
+            if envelope.get("conversation_id") != self.data.get("conversation_id"):
+                return
+            raw = str(envelope.get("id") or "")
+            if raw.isdigit() and int(raw) > int(self.data.get("conv_after") or 0):
+                self._save(conv_after=int(raw))
+            await self._on_conversation(kind, data)
+        else:
+            self._on_project(kind, data)
+
+    async def _on_conversation(self, kind: str, data: dict) -> None:
+        if kind == "session.state":
+            self.session_state = str(data.get("state") or "idle")
+            if self.session_state in SESSION_BUSY:
+                self.busy_seen = True
+            elif self.forward_replies and self.busy_seen:
+                self.forward_replies = False  # the round that answered the user's words is over
+        elif kind == "session.error":
+            self.last_error = str(data.get("message") or "")
+        elif kind == "message.assistant" and self.forward_replies:
+            text = tr.clean_text(data.get("text_md"))
+            if text:
+                await self.log.emit("message", {"text": text})
+        elif kind == "question.asked":
+            await self._on_question(data)
+        elif kind == "question.answered":
+            by = "policy" if data.get("by") == "autobuild_policy" else "user"
+            await self._engine_resolved(str(data.get("question_id") or ""), data.get("answer") or {}, by)
+        elif kind == "question.withdrawn":
+            await self._engine_resolved(str(data.get("question_id") or ""), {}, "policy", withdrawn=True)
+
+    def _on_project(self, kind: str, data: dict) -> None:
+        if kind in ("flow.updated", "stream.reset", "workspace.changed"):
+            self.flow_dirty = True
+        if kind in ("materials.updated", "stream.reset"):
+            self.materials_dirty = True
+        if kind == "command.progress" and data.get("task_id"):
+            self.task_states[str(data["task_id"])] = str(data.get("state") or "")
+
+    # ---- questions ----
+
+    async def _on_question(self, question: dict) -> None:
+        if question.get("state") not in (None, "open"):
+            return
+        data = tr.engine_question(question)
+        await self._ask("conversation", str(question.get("question_id") or ""),
+                        str(self.data.get("conversation_id") or ""), data)
+
+    async def _ask(self, kind: str, engine_ref: str, conversation_id: str, data: dict) -> None:
+        row, created = self.store.add_question(wid=self.workspace["id"], rid=self.run_id, kind=kind,
+                                               engine_ref=engine_ref, conversation_id=conversation_id, data=data)
+        if not created:
+            return
+        await self.log.emit("question", {"question_id": row["id"], **data})
+        await self._waiting_changed()
+
+    async def _engine_resolved(self, engine_ref: str, answer: dict, by: str, withdrawn: bool = False) -> None:
+        """A conversation question answered or dropped in the engine."""
+        row = self.store.question_by_ref(self.workspace["id"], "conversation", engine_ref)
+        if row is None:
+            return
+        await self.resolve(row, answer, by, withdrawn=withdrawn)
+
+    async def resolve(self, row: dict, answer: dict, by: str, *, withdrawn: bool = False) -> None:
+        if not self.store.resolve_question(row["id"]):
+            return
+        data: dict[str, Any] = {"question_id": row["id"], "by": by}
+        for key in ("option_id", "option_ids", "custom_text"):
+            if answer.get(key):
+                data[key] = answer[key]
+        if withdrawn:
+            data["withdrawn"] = True
+        await self.log.emit("question.resolved", data)
+        self.answered.set()
+        await self._waiting_changed()
+
+    async def _withdraw_stale_questions(self) -> None:
+        """The round is over with nothing open: a question still open here timed out or was dropped there."""
+        for row in self._open_questions():
+            if row["kind"] == "conversation" and row["conversation_id"] == self._cid():
+                await self.resolve(row, {}, "policy", withdrawn=True)
+
+    def _open_questions(self) -> list[dict]:
+        return self.store.open_questions(self.run_id)
+
+    async def _waiting_changed(self) -> None:
+        if self.log.closed:
+            return
+        await self._set_state("waiting_user" if self._open_questions() else "running")
+        await self._emit_steps()
+
+    async def _wait_answers(self, refresh: Callable[[], Any] | None = None) -> None:
+        """Until every open question of this run is answered (or withdrawn)."""
+        while self._open_questions():
+            self.answered.clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.answered.wait(), self.poll_s)
+            await self._pump(0)
+            if refresh is not None:
+                await refresh()
+
+    # ---- steps ----
+
+    def _step_items(self) -> list[dict]:
+        waiting = bool(self._open_questions())
+        items = []
+        for step, title, node in tr.STEPS:
+            base = tr.step_state(self.nodes.get(node))
+            state = self.forced.get(step) or base
+            if step == self.current_step and state == "pending":
+                state = "running"
+            if step == self.current_step and waiting and state == "running":
+                state = "waiting_user"
+            item = {"id": step, "title": title, "state": state}
+            if self.results.get(step):
+                item["result"] = self.results[step]
+            items.append(item)
+        return items
+
+    async def _emit_steps(self) -> None:
+        if self.log.closed:
+            return
+        items = self._step_items()
+        encoded = json.dumps(items, ensure_ascii=False, sort_keys=True)
+        if encoded != self.last_steps:
+            self.last_steps = encoded
+            await self.log.emit("steps", {"items": items})
+
+    async def _refresh_flow(self) -> None:
+        flow = await self.engine.flow(self.pid)
+        self.nodes = tr.nodes_by_id(flow)
+        self.flow_dirty = False
+        await self._dismiss_update()
+        for step in tr.BUILD_STEPS:
+            state = tr.step_state(self.nodes.get(tr.NODE[step]))
+            if state != "done":
+                self.done_seen.discard(step)
+                continue
+            if step not in self.done_seen:
+                self.done_seen.add(step)
+                await self._step_done(step)
+        await self._emit_steps()
+
+    async def _dismiss_update(self) -> None:
+        node = self.nodes.get(tr.UPDATE_NODE)
+        if node is None or node.get("state") in ("running", "skipped") or self.data.get("update_dismissed"):
+            return
+        with contextlib.suppress(ApiError):
+            await self.engine.skip_node(self.pid, tr.UPDATE_NODE, "kb-suite 按主线重新构建")
+        self._save(update_dismissed=True)
+        self.nodes.pop(tr.UPDATE_NODE, None)
+
+    async def _entries_now(self) -> dict[str, dict]:
+        return tr.snapshot(await self.engine.entries(self.pid))
+
+    async def _step_done(self, step: str) -> None:
+        """A step became done during this run: its result, a sentence, and for some steps a card event."""
+        counts = tr.counts_of(await self.engine.stats(self.pid))
+        diff = tr.entries_diff(self.start_entries, await self._entries_now())
+        materials = None
+        check = None
+        if step == "research":
+            map_data = await self.engine.material_map(self.pid)
+            materials = tr.materials_used(map_data)
+            await self._emit_materials(map_data, done=True)
+        if step == "validate":
+            check = await self._run_check()
+        result = tr.step_result(step, counts=counts, diff=diff, materials=materials, check=check)
+        if result:
+            self.results[step] = result
+            self._save(results=self.results)
+        if step == "validate":
+            return  # the check card says it
+        sentence = tr.step_sentence(step, counts=counts, diff=diff, base_label=self._base_label(),
+                                    materials=materials, check=check)
+        if sentence:
+            await self.log.emit("message", {"text": sentence})
+
+    def _base_label(self) -> str:
+        version = self.workspace.get("base_version")
+        return f"v{version}" if version else ""
+
+    async def _emit_materials(self, map_data: dict | None = None, *, done: bool | None = None) -> None:
+        map_data = map_data if map_data is not None else await self.engine.material_map(self.pid)
+        if done is None:
+            done = tr.step_state(self.nodes.get(tr.NODE["research"])) == "done"
+        sources = self.store.material_sources(self.workspace["id"])
+        await self.log.emit("materials", tr.materials_event(map_data, sources, done))
+        self.materials_dirty = False
+
+    async def _run_check(self) -> dict:
+        head = str((await self.engine.stats(self.pid)).get("head") or "")
+        if self.check is not None and head and head == self.check_head:
+            return self.check
+        self.check = await compute_check(self.engine, self.pid)
+        self.check_head = head
+        await self.log.emit("check", self.check)
+        return self.check
+
+    async def _tick(self) -> None:
+        """Snapshots that changed since the last look."""
+        if self.flow_dirty:
+            await self._refresh_flow()
+        if self.materials_dirty and self.current_step == "research":
+            await self._emit_materials()
+
+    # ---- preparation ----
+
+    async def _prepare(self) -> None:
+        self._watch_project()
+        stored = self.data.get("start_entries")
+        if isinstance(stored, dict):
+            self.start_entries = stored
+        else:
+            self.start_entries = await self._entries_now()
+            self._save(start_entries=self.start_entries)
+        flow = await self.engine.flow(self.pid)
+        self.nodes = tr.nodes_by_id(flow)
+        self.done_seen = {step for step in tr.BUILD_STEPS if tr.step_state(self.nodes.get(tr.NODE[step])) == "done"}
+        await self._dismiss_update()
+        await self._emit_steps()
+        if tr.step_state(self.nodes.get(tr.NODE["research"])) != "done":
+            await self._emit_materials(done=False)
+        conversation_id = str(self.data.get("conversation_id") or "")
+        if not conversation_id:
+            title = "kb-suite · 自主构建前的资料分析" if self.mode == "auto" else "kb-suite · 构建"
+            conversation_id = await self.engine.create_conversation(self.pid, title)
+            self._save(conversation_id=conversation_id, conv_after=0)
+        await self._watch_conversation(conversation_id, int(self.data.get("conv_after") or 0))
+        await self._waiting_changed()
+
+    # ---- guided ----
+
+    async def _guided(self) -> None:
+        for step in tr.BUILD_STEPS:
+            await self._drive_step(step)
+            if step == "research":
+                await self._goal_question()
+        self.current_step = ""
+
+    async def _drive_step(self, step: str) -> None:
+        node_id = tr.NODE[step]
+        self.current_step = step
+        attempts = 0
+        stuck = 0
+        while True:
+            await self._refresh_flow()
+            state = tr.step_state(self.nodes.get(node_id))
+            if state in ("done", "skipped"):
+                return
+            if attempts >= STEP_ATTEMPTS:
+                reason = f"：{self.last_error}" if self.last_error else ""
+                raise StepFailed(step, f"「{tr.TITLE[step]}」没能完成{reason}")
+            action = self._pick(await self.engine.suggestions(self.pid, self._cid()), node_id, attempts)
+            if action is None and state == "running" and stuck < STUCK_POLLS:
+                stuck += 1
+                await self._pump(self.poll_s)
+                continue
+            if action is None:
+                action = Action("start", node=node_id)
+            if action.kind == "wait":
+                if not self._open_questions():
+                    await self._pump(self.poll_s)  # the engine's question has not reached us yet
+                await self._wait_answers()
+                continue
+            stuck = 0
+            attempts += 1
+            task_id = await self._execute(action)
+            await self._wait_round(task_id)
+
+    def _cid(self) -> str:
+        return str(self.data.get("conversation_id") or "")
+
+    @staticmethod
+    def _owns(item: dict, node_id: str) -> bool:
+        sid = str(item.get("id") or "")
+        return sid == f"refresh:{node_id}" or sid.startswith(f"{node_id}#")
+
+    def _pick(self, suggestions: dict, node_id: str, attempts: int) -> Action | None:
+        """What FL-02 says to do now, if it is about this step or about the conversation itself."""
+        if suggestions.get("mode") == "waiting_decision":
+            return Action("wait")
+        primary = suggestions.get("primary") or {}
+        action = primary.get("action") or {}
+        kind = action.get("type")
+        if kind == "retry":
+            return Action("retry")
+        if kind == "resume_exec" and action.get("exec_id"):
+            return Action("resume", exec_id=str(action["exec_id"]))
+        if kind != "send":
+            return None
+        if self._owns(primary, node_id):
+            kind = "command" if action.get("command") else "send"
+            return Action(kind, node=node_id, text=str(action.get("text") or ""))
+        if primary.get("id") == "continue" and attempts:
+            return Action("send", text=str(action.get("text") or "继续"))
+        return None
+
+    async def _execute(self, action: Action) -> str:
+        """Send one action to the engine; returns the command task id when there is one."""
+        cid = self._cid()
+        self.busy_seen = False
+        instruction = ""
+        if action.kind in ("start", "command", "send"):
+            instruction, self.instruction_pending = self.instruction_pending, ""
+        try:
+            if action.kind == "start":
+                target = tr.node_target(self.nodes.get(action.node))
+                if instruction and target:
+                    reply = await self.engine.command(self.pid, cid, target, instruction)
+                else:
+                    reply = await self.engine.start_node(self.pid, action.node, cid)
+            elif action.kind == "command":
+                reply = await self.engine.command(self.pid, cid, action.text.strip(), instruction)
+            elif action.kind == "retry":
+                reply = await self.engine.retry(self.pid, cid)
+            elif action.kind == "resume":
+                reply = await self.engine.resume_exec(self.pid, action.exec_id, cid)
+            else:
+                text = f"{action.text}\n\n{instruction}" if instruction else action.text
+                reply = await self.engine.send_message(self.pid, cid, text)
+        except ApiError as exc:
+            if exc.code in ("auth_required", "unavailable"):
+                raise
+            # busy, a guard that says no now, a node that cannot start: the step loop looks again
+            logger.info("run %s: engine refused %s: %s", self.run_id, action.kind, exc.message)
+            self.last_error = exc.message
+            return ""
+        return str(((reply or {}).get("task") or {}).get("task_id") or "")
+
+    async def _conversation_state(self) -> tuple[str, list]:
+        view = await self.engine.conversation(self.pid, self._cid())
+        return str(view.get("state") or "idle"), list(view.get("open_questions") or [])
+
+    async def _task_state(self, task_id: str) -> str:
+        if self.task_states.get(task_id) in TASK_DONE:
+            return self.task_states[task_id]
+        for task in await self.engine.tasks(self.pid):
+            if task.get("task_id") == task_id:
+                self.task_states[task_id] = str(task.get("state") or "")
+        return self.task_states.get(task_id, "")
+
+    async def _wait_round(self, task_id: str = "") -> None:
+        """Until the conversation finished the round the last action started (questions are answered meanwhile)."""
+        polls = 0
+        idle = 0
+        while True:
+            await self._pump(self.poll_s)
+            await self._tick()
+            polls += 1
+            state, open_questions = await self._conversation_state()
+            if state in SESSION_BUSY or open_questions:
+                self.busy_seen = True
+                idle = 0
+                continue
+            idle += 1
+            await self._withdraw_stale_questions()
+            if await self._round_over(task_id, polls, idle):
+                break
+        await self._refresh_flow()
+
+    async def _round_over(self, task_id: str, polls: int, idle: int) -> bool:
+        """The conversation is idle: is the round the last action started over?"""
+        if not task_id:
+            return self.busy_seen or polls > BUSY_GRACE_POLLS
+        task = await self._task_state(task_id)
+        if task in TASK_DONE or idle > IDLE_LIMIT_POLLS:
+            return True
+        # waiting_user here: the command waits for a typed reply; the step loop decides what to do
+        return task in ("", "waiting_user") and polls > BUSY_GRACE_POLLS
+
+    # ---- auto ----
+
+    async def _auto(self) -> None:
+        if not self.data.get("autobuild_run_id"):
+            await self.engine.set_build_mode(self.pid, "L4")
+            await self._drive_step("research")
+            await self._goal_question()
+            try:
+                preview = await self.engine.autobuild_preview(self.pid, AUTOBUILD_OVERRIDES)
+            except ApiError as exc:
+                if (exc.extra.get("engine_details") or {}).get("fields", {}).get("scope") == "empty":
+                    self.current_step = ""
+                    return  # every step after research is already done
+                raise
+            started = await self.engine.autobuild_start(self.pid, str(preview.get("preview_token") or ""),
+                                                        take_over=bool(preview.get("busy")))
+            conversation_id = str(started.get("conversation_id") or "")
+            self._save(autobuild_run_id=str(started.get("run_id") or ""), conversation_id=conversation_id, conv_after=0)
+            await self._watch_conversation(conversation_id, 0)
+        await self._follow_autobuild()
+        await self._settle_suspensions()
+        with contextlib.suppress(ApiError):
+            await self.engine.autobuild_acknowledge(self.pid, self.data["autobuild_run_id"])
+        self.current_step = ""
+
+    async def _follow_autobuild(self) -> None:
+        run_id = str(self.data.get("autobuild_run_id") or "")
+        state = ""
+        while state not in AUTOBUILD_ENDED:
+            await self._pump(self.poll_s)
+            run = await self.engine.autobuild_run(self.pid, run_id)
+            current = (run.get("current") or {}).get("slice_id")
+            self.current_step = tr.STEP_OF_NODE.get(str(current or ""), "")
+            await self._refresh_flow()
+            await self._refresh_suspensions()
+            state = str(run.get("state") or "")
+            if state == "paused" and self.state != "waiting_user":
+                # the engine paused it (e.g. the user's quota ran out); it continues when resumed there
+                await self._set_state("waiting_user", "autobuild_paused")
+            elif state == "running" and self.state == "waiting_user" and not self._open_questions():
+                await self._set_state("running")
+        if state in ("stopped", "converted"):
+            raise RunCancelled()
+        if state != "completed":
+            step = self.current_step or "validate"
+            raise StepFailed(step, f"自主构建没有跑完（{state}）", "autobuild_failed")
+
+    async def _refresh_suspensions(self) -> None:
+        run_id = str(self.data.get("autobuild_run_id") or "")
+        if not run_id:
+            return
+        for item in await self.engine.suspensions(self.pid, run_id):
+            engine_ref = str(item.get("id") or "")
+            if item.get("state") == "open":
+                await self._ask("suspension", engine_ref, self._cid(), tr.suspension_question(item))
+                continue
+            row = self.store.question_by_ref(self.workspace["id"], "suspension", engine_ref)
+            if row is not None and row["state"] == "open":
+                await self.resolve(row, {}, "user")
+
+    async def _settle_suspensions(self) -> None:
+        """Suspended questions answered after the run ended make the engine redo that part: wait for it."""
+        while self._open_questions():
+            await self._wait_answers(self._refresh_suspensions)
+            await self._wait_round()
+
+    # ---- goal question (blueprint) ----
+
+    async def _goal_question(self) -> None:
+        pending = _pending_goal(await self.engine.blueprint(self.pid))
+        for item in pending:
+            await self._ask("blueprint", str(item.get("id")), "", tr.blueprint_question(item))
+        if pending:
+            await self._wait_answers(self._recheck_goal)
+
+    async def _recheck_goal(self) -> None:
+        blueprint = await self.engine.blueprint(self.pid)
+        for item in (blueprint or {}).get("questions") or []:
+            row = self.store.question_by_ref(self.workspace["id"], "blueprint", str(item.get("id")))
+            if row is not None and row["state"] == "open" and item.get("answer"):
+                await self.resolve(row, item.get("answer") or {}, "user")
+
+    # ---- conclusion ----
+
+    async def _conclude(self) -> None:
+        await self._refresh_flow()
+        check = await self._run_check()
+        if "validate" not in self.results:
+            self.results["validate"] = tr.step_result("validate", counts={}, diff={}, check=check) or ""
+        if not check["passed"]:
+            self.forced["validate"] = "failed"
+            await self._emit_steps()
+            await self._finish("failed", "check_failed", f"发布检查有 {tr.failing_count(check)} 项没通过")
+            return
+        diff = tr.entries_diff(self.start_entries, await self._entries_now())
+        await self.log.emit("changes", tr.changes_event(diff))
+        counts = tr.counts_of(await self.engine.stats(self.pid))
+        await self.log.emit("ready_to_publish", {"counts": counts,
+                                                 "delta": tr.counts_delta(counts, self.workspace.get("baseline"))})
+        self.forced["publish"] = "waiting_user"
+        self.results["publish"] = "等你确认"
+        await self._emit_steps()
+        await self._finish("completed")
+
+
+# ---------------------------------------------------------------------------
+# manager
+# ---------------------------------------------------------------------------
+
+
+class RunManager:
+    def __init__(self, store: Store, engine_for: Callable[[Principal], EngineClient], *, poll_s: float = 5.0) -> None:
+        self.store = store
+        self.engine_for = engine_for
+        self.poll_s = poll_s
+        self.logs: dict[str, RunLog] = {}
+        self.drivers: dict[str, RunDriver] = {}
+
+    def log(self, run: dict) -> RunLog:
+        log = self.logs.get(run["id"])
+        if log is None:
+            log = RunLog.load(run["id"], self.store, closed=finished(run))
+            self.logs[run["id"]] = log
+        return log
+
+    def forget_driver(self, run_id: str, driver: RunDriver) -> None:
+        if self.drivers.get(run_id) is driver:
+            self.drivers.pop(run_id, None)
+
+    def ensure_driver(self, run: dict, workspace: dict) -> RunDriver | None:
+        """A live driver for an active run (after a restart or a lapsed delegation, a new one picks it up)."""
+        if finished(run):
+            return None
+        driver = self.drivers.get(run["id"])
+        if driver is not None:
+            return driver
+        engine = self.engine_for((run["tenant"], run["user"]))
+        log = self.log(run)
+        log.detached = False
+        driver = RunDriver(self, run, workspace, log, engine)
+        self.drivers[run["id"]] = driver
+        driver.start()
+        return driver
+
+    async def start(self, workspace: dict, principal: Principal, mode: str, instruction: str) -> dict:
+        if self.store.active_run(workspace["id"]) is not None:
+            raise ApiError("conflict", "这个工作区有一次构建还没结束")
+        run = self.store.add_run(wid=workspace["id"], mode=mode, instruction=instruction,
+                                 tenant=principal[0], user=principal[1])
+        self.ensure_driver(run, workspace)
+        return run
+
+    async def cancel(self, run: dict, workspace: dict, principal: Principal) -> None:
+        if finished(run):
+            return
+        engine = self.engine_for(principal)
+        data = run.get("data") or {}
+        try:
+            if data.get("autobuild_run_id"):
+                await engine.autobuild_stop(workspace["project_id"], data["autobuild_run_id"])
+            elif data.get("conversation_id"):
+                await engine.interrupt(workspace["project_id"], data["conversation_id"])
+        except ApiError as exc:
+            if exc.code in ("auth_required", "unavailable"):
+                raise
+            logger.info("cancel %s: engine said %s", run["id"], exc.message)
+        driver = self.drivers.pop(run["id"], None)
+        if driver is not None and driver.task is not None:
+            driver.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await driver.task
+        log = self.log(run)
+        if not log.closed:
+            self.store.set_run_state(run["id"], "cancelled", finished=True)
+            await log.emit("finished", {"state": "cancelled"})
+            await log.close()
+
+    async def steer(self, run: dict, workspace: dict, principal: Principal, text: str) -> dict:
+        conversation_id = (run.get("data") or {}).get("conversation_id")
+        if finished(run) or not conversation_id:
+            raise ApiError("conflict", "这次构建不在进行中")
+        driver = self.drivers.get(run["id"])
+        if driver is not None:
+            driver.forward_replies = True
+        reply = await self.engine_for(principal).send_message(workspace["project_id"], conversation_id, text)
+        return {"ok": True, "delivery": reply.get("delivery")}
+
+    async def answer(self, question: dict, workspace: dict, principal: Principal, body: dict) -> dict:
+        if question["state"] != "open":
+            raise ApiError("conflict", "这个问题已经回答过或已失效")
+        answer = _checked_answer(question["data"], body)
+        engine = self.engine_for(principal)
+        pid = workspace["project_id"]
+        if question["kind"] == "conversation":
+            try:
+                await engine.answer(pid, question["conversation_id"], question["engine_ref"], answer)
+            except ApiError as exc:
+                if exc.extra.get("engine_code") == "question_gone":
+                    await self._withdrawn(question)
+                raise
+        elif question["kind"] == "blueprint":
+            blueprint = await engine.blueprint(pid) or {}
+            single = {key: answer[key] for key in ("option_id", "custom_text") if answer.get(key)}
+            await engine.answer_blueprint(pid, str(blueprint.get("revision") or ""),
+                                          {"question_id": question["engine_ref"], **single})
+        else:
+            single = {key: answer[key] for key in ("option_id", "custom_text") if answer.get(key)}
+            await engine.answer_suspension(pid, question["engine_ref"], single)
+        run = self.store.run(question["run_id"])
+        driver = self.drivers.get(question["run_id"])
+        if driver is not None:
+            await driver.resolve(question, answer, "user")
+        elif run is not None:
+            await self._resolve_offline(run, question, answer)
+        return {"question_id": question["id"], "state": "resolved"}
+
+    async def _withdrawn(self, question: dict) -> None:
+        driver = self.drivers.get(question["run_id"])
+        if driver is not None:
+            await driver.resolve(question, {}, "policy", withdrawn=True)
+            return
+        run = self.store.run(question["run_id"])
+        if run is not None and self.store.resolve_question(question["id"]):
+            log = self.log(run)
+            if not log.closed:
+                await log.emit("question.resolved", {"question_id": question["id"], "by": "policy", "withdrawn": True})
+
+    async def _resolve_offline(self, run: dict, question: dict, answer: dict) -> None:
+        if not self.store.resolve_question(question["id"]):
+            return
+        log = self.log(run)
+        if not log.closed:
+            await log.emit("question.resolved", {"question_id": question["id"], "by": "user", **answer})
+
+    async def shutdown(self) -> None:
+        for driver in list(self.drivers.values()):
+            if driver.task is not None:
+                driver.task.cancel()
+        for driver in list(self.drivers.values()):
+            if driver.task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await driver.task
+        self.drivers.clear()
+
+
+def _pending_goal(blueprint: dict | None) -> list[dict]:
+    """The blueprint's goal questions nobody answered (the engine never answers them by policy)."""
+    questions = (blueprint or {}).get("questions") or []
+    return [item for item in questions if item.get("kind") == "goal" and not item.get("answer")]
+
+
+def finished(run: dict) -> bool:
+    return run.get("finished_at") is not None
+
+
+def _checked_answer(question: dict, body: dict) -> dict:
+    """``{option_id}`` or ``{custom_text}`` (``option_ids`` for multi-select), checked against the question."""
+    options = {str(item.get("id")) for item in question.get("options") or []}
+    option_id = str(body.get("option_id") or "")
+    given = body.get("option_ids")
+    option_ids = [str(item) for item in given] if isinstance(given, list) else []
+    custom = str(body.get("custom_text") or "").strip()
+    chosen = [option_id] if option_id else option_ids
+    if not chosen and not custom:
+        raise ApiError("bad_request", "要选一个选项或写下回答")
+    if any(item not in options for item in chosen):
+        raise ApiError("bad_request", "选项不存在")
+    if custom and not question.get("allow_custom", True):
+        raise ApiError("bad_request", "这个问题只能从选项里选")
+    if len(chosen) > 1 and not question.get("multi"):
+        raise ApiError("bad_request", "这个问题只能选一个")
+    answer: dict[str, Any] = {}
+    if option_id:
+        answer["option_id"] = option_id
+    elif option_ids:
+        answer["option_ids"] = option_ids
+    if custom:
+        answer["custom_text"] = custom
+    return answer

@@ -1,0 +1,348 @@
+"""Build runs against the fake engine.
+
+The event translation for guided and auto, questions, steer, cancel, replay and pick-up after a restart.
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+
+from onto_kit.errors import ApiError
+
+from modeling_adapter.app import _frames, create_app
+
+from .conftest import Adapter, of_type, settings_for
+from .fake_onto_modeling import package_zip
+
+SOURCE = {"kind": "kb", "kb_id": "kb1", "doc_id": "d1", "folder": "运行规程/巡检", "title": "巡检规程"}
+
+
+async def _workspace(adapter: Adapter, **body) -> str:
+    resp = await adapter.call("POST", "/v1/workspaces", json={"package_id": "pkg_demo", "name": "设备运维本体", **body})
+    assert resp.status_code in (200, 201), resp.text
+    return resp.json()["workspace_id"]
+
+
+async def _material(adapter: Adapter, wid: str, filename: str, source: dict) -> dict:
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/materials",
+                              files={"file": (filename, b"%PDF-1.4 synthetic", "application/pdf")},
+                              data={"meta": json.dumps({"source": source}, ensure_ascii=False)})
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+async def _run(adapter: Adapter, wid: str, mode: str = "guided", instruction: str = "用巡检规程更新本体") -> str:
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/runs", json={"mode": mode, "instruction": instruction})
+    assert resp.status_code == 201, resp.text
+    return resp.json()["run_id"]
+
+
+def _last_steps(events: list[dict]) -> dict:
+    steps = of_type(events, "steps")
+    return {item["id"]: item for item in steps[-1]["items"]} if steps else {}
+
+
+def _step(events: list[dict], step: str) -> str:
+    return (_last_steps(events).get(step) or {}).get("state", "")
+
+
+async def test_guided_run_translates_the_mainline(adapter, engine):
+    engine.node_questions["core.object"] = {"title": "「巡检点」和已有对象「设备」是同一个吗？",
+                                            "background": "见 file:resource/others/巡检规程.pdf#p:13",
+                                            "options": ["同一个，作为别名合并（推荐）", "不同，新建对象", "先跳过"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    await _material(adapter, wid, "应急预案.pdf", {**SOURCE, "doc_id": "d2", "folder": "运行规程/应急处置"})
+    rid = await _run(adapter, wid)
+
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    question = of_type(events, "question")[0]
+    assert question["title"] == "「巡检点」和已有对象「设备」是同一个吗？"
+    assert [o["label"] for o in question["options"]] == ["同一个，作为别名合并", "不同，新建对象", "先跳过"]
+    assert question["options"][0]["recommended"] is True
+    assert question["allow_custom"] is True
+    assert question["anchors"] == ["file:resource/others/巡检规程.pdf#p:13"]
+    steps = _last_steps(await adapter.wait_for(rid, lambda evs: _step(evs, "objects") == "waiting_user"))
+    assert steps["research"]["state"] == "done" and steps["research"]["result"] == "2 份"
+    assert of_type(adapter.events(rid), "state")[-1]["state"] == "waiting_user"
+
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{question['question_id']}/answer",
+                              json={"option_id": question["options"][0]["id"]})
+    assert resp.status_code == 200, resp.text
+    events = await adapter.wait_finished(rid)
+
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    resolved = of_type(events, "question.resolved")
+    assert resolved == [{"question_id": question["question_id"], "by": "user", "option_id": "0.0"}]
+    messages = [m["text"] for m in of_type(events, "message")]
+    assert messages[0] == "资料分析：2 份资料，选用 2 份。"
+    # names in the engine's entry order (ST-03 sorts by name)
+    assert messages[1] == "提取对象：3 个，新增" + "".join(f"「{n}」" for n in sorted(engine.objects)) + "。"
+    assert messages[2] == "提取操作：新增" + "".join(f"「{n}」" for n in sorted(engine.operations)) + "。"
+    assert messages[3] == "提取规则与指标：新增 1 条规则，新增 1 个指标。"
+    materials = of_type(events, "materials")
+    assert materials[0]["done"] is False
+    assert materials[-1] == {"groups": [{"name": "运行规程/巡检", "used": 1, "total": 1},
+                                        {"name": "运行规程/应急处置", "used": 1, "total": 1}],
+                             "read_pct": 100, "done": True}
+    check = of_type(events, "check")[-1]
+    assert check["passed"] is True
+    assert [(i["id"], i["status"], i["value"], i["blocking"]) for i in check["items"]] == [
+        ("structure", "ok", "通过", False),
+        ("provenance", "ok", "7 / 8", False),
+        ("mapping", "warn", "不挡发布", False),
+    ]
+    assert of_type(events, "changes")[-1]["added"] == {"objects": 3, "operations": 3, "rules": 1, "metrics": 1}
+    assert of_type(events, "ready_to_publish")[-1] == {
+        "counts": {"objects": 3, "operations": 3, "rules": 1, "metrics": 1, "scripts": 0}, "delta": {}}
+    final = _last_steps(events)
+    order = ("research", "objects", "operations", "rules_metrics", "validate", "publish")
+    assert [final[s]["state"] for s in order] == ["done", "done", "done", "done", "done", "waiting_user"]
+    assert final["validate"]["result"] == "通过" and final["operations"]["result"] == "+3"
+    # the instruction went with the first command; the assistant's prose was not forwarded
+    project = next(iter(engine.projects.values()))
+    first = next(iter(project.conversations.values())).history
+    assert any("用巡检规程更新本体" in e["data"].get("text", "") for e in first if e["type"] == "message.user")
+    assert not any("写入" in text for text in messages)
+    workspace = (await adapter.call("GET", f"/v1/workspaces/{wid}")).json()
+    assert workspace["state"] == "idle" and workspace["counts"]["objects"] == 3
+
+
+async def test_guided_run_follows_the_engine_next_step_for_verification(adapter, engine):
+    engine.research_needs_verify = True
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid, instruction="")
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1]["state"] == "completed"
+    project = next(iter(engine.projects.values()))
+    sent = []
+    for conversation in project.conversations.values():
+        sent += [e["data"]["text"] for e in conversation.history if e["type"] == "message.user"]
+    assert any(text.startswith("运行 python3") for text in sent)
+
+
+async def test_base_import_and_new_materials_rerun_the_mainline(engine, service_key, tmp_path):
+    zip_bytes = package_zip(["设备", "工单", "巡检记录"], ["派发工单"])
+
+    def hub(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/packages/pkg_demo/versions/1.2.0/package.zip"
+        assert request.headers["authorization"] == "Bearer hub-key-for-tests"
+        return httpx.Response(200, content=zip_bytes)
+
+    settings = settings_for(engine.url, tmp_path, ontohub_key="hub-key-for-tests")
+    other = Adapter(create_app(settings, hub_transport=httpx.MockTransport(hub)), service_key)
+    try:
+        wid = await _workspace(other, base={"version": "1.2.0",
+                                            "zip_url": "/v1/packages/pkg_demo/versions/1.2.0/package.zip"})
+        project = next(iter(engine.projects.values()))
+        assert project.imported and project.goal.startswith("用上传的资料构建")
+        await _material(other, wid, "巡检规程.pdf", SOURCE)
+        assert "core.update" in project.nodes
+        rid = await _run(other, wid)
+        events = await other.wait_finished(rid)
+        assert of_type(events, "finished")[-1]["state"] == "completed"
+        assert "core.update" not in project.nodes
+        messages = [m["text"] for m in of_type(events, "message")]
+        assert "提取对象：3 个，和 v1.2.0 一致。" in messages
+        assert of_type(events, "ready_to_publish")[-1]["delta"] == {"operations": 2, "rules": 1, "metrics": 1}
+        start = of_type(events, "steps")[0]["items"]
+        assert {i["id"]: i["state"] for i in start}["objects"] == "pending"  # imported, not yet reviewed
+    finally:
+        await other.close()
+
+
+async def test_auto_run_goal_question_and_suspension(adapter, engine):
+    engine.goal_question = True
+    engine.suspension_at = "core.operation"
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid, mode="auto")
+
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    goal = of_type(events, "question")[0]
+    assert goal["title"] == "资料只讲了巡检，目标里的工单还要建吗？"
+    assert goal["options"][0] == {"id": "keep", "label": "保持原目标", "recommended": True}
+    assert goal["anchors"] == ["file:resource/others/巡检规程.pdf#p:3"]
+    project = next(iter(engine.projects.values()))
+    assert project.build_mode == "L4"
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{goal['question_id']}/answer",
+                              json={"custom_text": "两样都建"})
+    assert resp.status_code == 200, resp.text
+    assert project.blueprint["questions"][0]["answer"] == {"custom_text": "两样都建"}
+
+    events = await adapter.wait_for(rid, lambda evs: len(of_type(evs, "question")) == 2)
+    suspension = of_type(events, "question")[1]
+    assert suspension["title"] == "「巡检记录」要不要按班次拆开？"
+    assert "跳过这一项" in suspension["background"]
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{suspension['question_id']}/answer",
+                              json={"option_id": "0.0"})
+    assert resp.status_code == 200, resp.text
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1]["state"] == "completed"
+    run = next(r for r in project.runs.values() if r.get("run_id"))
+    assert run["units"] == ["core.object", "core.operation", "core.metric", "core.validate"]
+    assert run["suspensions"][0]["state"] == "answered"
+    assert [r["by"] for r in of_type(events, "question.resolved")] == ["user", "user"]
+    assert project.build_mode == "L2"  # acknowledged after the run
+    assert of_type(events, "ready_to_publish")
+
+
+async def test_steer_forwards_the_reply_and_cancel_ends_the_run(adapter, engine):
+    engine.node_questions["core.object"] = {"title": "要不要合并？", "options": ["合并（推荐）", "不合并"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/runs/{rid}/steer", json={"text": "为什么要合并"})
+    assert resp.status_code == 200, resp.text
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/runs/{rid}/cancel")
+    assert resp.status_code == 200 and resp.json()["state"] == "cancelled"
+    events = adapter.events(rid)
+    assert of_type(events, "finished")[-1] == {"state": "cancelled"}
+    workspace = (await adapter.call("GET", f"/v1/workspaces/{wid}")).json()
+    assert workspace["state"] == "idle" and workspace["current_run"] is None
+    # a new run may start now
+    assert (await adapter.call("POST", f"/v1/workspaces/{wid}/runs", json={"mode": "guided"})).status_code == 201
+
+
+async def test_steer_reply_is_forwarded(adapter, engine):
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    engine.round_delay = 0.3
+    rid = await _run(adapter, wid)
+    await adapter.wait_for(rid, lambda evs: _step(evs, "research") == "running")
+    project = next(iter(engine.projects.values()))
+    await adapter.wait_for(rid, lambda evs: any(c.state != "idle" for c in project.conversations.values()))
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/runs/{rid}/steer", json={"text": "先看巡检"})
+    assert resp.status_code == 200 and resp.json()["delivery"] == "deferred"
+    def replied(evs: list[dict]) -> bool:
+        return any("已完成资料分析" in m["text"] for m in of_type(evs, "message"))
+
+    events = await adapter.wait_for(rid, replied)
+    forwarded = [m["text"] for m in of_type(events, "message") if "已完成" in m["text"]]
+    assert forwarded == ["已完成资料分析，写入 设备 等条目。"]  # [[links]] become names
+    assert not of_type(events, "message.delta")  # raw fragments would carry the engine's markup
+    await adapter.wait_finished(rid, timeout=30)
+
+
+async def test_one_active_run_per_workspace(adapter, engine):
+    engine.node_questions["core.research"] = {"title": "还有别的资料吗？", "options": ["没有了"]}
+    wid = await _workspace(adapter)
+    rid = await _run(adapter, wid)
+    await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/runs", json={"mode": "guided"})
+    assert resp.status_code == 409 and resp.json()["error"]["code"] == "conflict"
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/releases", json={"request_id": "r1"})
+    assert resp.status_code == 409
+
+
+async def test_events_replay_after_and_last_event_id(adapter, engine):
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_finished(rid)
+    resp = await adapter.call("GET", f"/v1/workspaces/{wid}/runs/{rid}/events", params={"after": 3})
+    assert resp.status_code == 200
+    frames = [f for f in resp.text.split("\n\n") if f.startswith("id: ")]
+    assert [int(f.split("\n")[0][4:]) for f in frames] == [e["seq"] for e in events if e["seq"] > 3]
+    assert "event: finished" in frames[-1]
+    resp = await adapter.call("GET", f"/v1/workspaces/{wid}/runs/{rid}/events",
+                              headers={"Last-Event-ID": str(len(events) - 1)})
+    assert [f for f in resp.text.split("\n\n") if f.startswith("id: ")] == [frames[-1]]
+
+
+async def test_a_new_adapter_picks_up_an_active_run(engine, service_key, tmp_path):
+    engine.node_questions["core.object"] = {"title": "要不要合并？", "options": ["合并（推荐）", "不合并"]}
+    first = Adapter(create_app(settings_for(engine.url, tmp_path)), service_key)
+    wid = await _workspace(first)
+    await _material(first, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(first, wid)
+    events = await first.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    seen = len(events)
+    question = of_type(events, "question")[0]
+    await first.close()  # the process goes away while the run waits for the user
+
+    second = Adapter(create_app(settings_for(engine.url, tmp_path)), service_key)
+    try:
+        # answering through the new process forwards to the engine and restarts the driver
+        resp = await second.call("POST", f"/v1/workspaces/{wid}/questions/{question['question_id']}/answer",
+                                 json={"option_id": "0.1"})
+        assert resp.status_code == 200, resp.text
+        events = await second.wait_finished(rid)
+        assert of_type(events, "finished")[-1]["state"] == "completed"
+        assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+        assert len(events) > seen
+        assert len(of_type(events, "question")) == 1  # not asked again after the restart
+    finally:
+        await second.close()
+
+
+async def test_a_question_dropped_by_the_engine_is_withdrawn_and_the_step_recovers(adapter, engine):
+    engine.node_questions["core.object"] = {"title": "要不要合并？", "options": ["合并（推荐）", "不合并"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    qid = of_type(events, "question")[0]["question_id"]
+    # someone interrupts the round in the engine's own UI: the question goes away without an event
+    project = next(iter(engine.projects.values()))
+    cid = next(iter(project.conversations))
+    async with httpx.AsyncClient(base_url=engine.url, trust_env=False) as client:
+        resp = await client.post(f"/api/v1/projects/{project.id}/conversations/{cid}/interrupt")
+        assert resp.status_code == 200
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "question.resolved") == [{"question_id": qid, "by": "policy", "withdrawn": True}]
+    assert of_type(events, "finished")[-1]["state"] == "completed"
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{qid}/answer", json={"option_id": "0.0"})
+    assert resp.status_code == 409
+
+
+class FlakyIdentity:
+    """The static identity, except that it can be told the user's delegation has run out."""
+
+    mode = "exchange"
+
+    def __init__(self) -> None:
+        self.lapsed = False
+
+    def remember(self, caller) -> None:
+        if caller.user:
+            self.lapsed = False  # a fresh request brings a fresh delegation
+
+    async def token(self, principal):
+        if self.lapsed:
+            raise ApiError("auth_required", "委托令牌已过期，需要新的委托")
+        return None
+
+    def invalidate(self, principal) -> None:
+        return None
+
+
+async def test_a_lapsed_delegation_detaches_the_run_until_the_next_request(engine, service_key, tmp_path):
+    engine.node_questions["core.object"] = {"title": "要不要合并？", "options": ["合并（推荐）", "不合并"]}
+    identity = FlakyIdentity()
+    adapter = Adapter(create_app(settings_for(engine.url, tmp_path), identity=identity), service_key)
+    try:
+        wid = await _workspace(adapter)
+        await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+        rid = await _run(adapter, wid)
+        events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+        identity.lapsed = True
+        events = await adapter.wait_for(rid, lambda evs: {"state": "waiting_user", "reason": "delegation_expired"}
+                                        in of_type(evs, "state"))
+        assert rid not in adapter.app.state.manager.drivers
+        log = adapter.app.state.manager.log(adapter.app.state.store.run(rid))
+        assert log.detached and not log.closed
+        frames = [frame async for frame in _frames(log, len(events), heartbeat_s=0.05)]
+        assert frames == ["retry: 3000\n\n"]  # the open stream lets go, so onto-hub reconnects
+        # the answer comes with a fresh delegation: the run carries on
+        qid = of_type(events, "question")[0]["question_id"]
+        resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{qid}/answer", json={"option_id": "0.0"})
+        assert resp.status_code == 200, resp.text
+        events = await adapter.wait_finished(rid)
+        assert of_type(events, "finished")[-1] == {"state": "completed"}
+    finally:
+        await adapter.close()
