@@ -11,18 +11,19 @@ export type NavTarget =
   | { kind: 'task'; agent: string; intent?: string; package?: { id: string; name?: string; version?: string | null } }
   | { kind: 'package'; hash: string }
   | { kind: 'connector'; hash: string }
-  | { kind: 'kb'; kb_id?: string; doc_id?: string; page?: number; anchor?: string; title?: string };
+  | { kind: 'kb'; kb_id?: string; doc_id?: string; page?: number; quote?: string; title?: string };
 
 const PACKAGE_HASH = /^#\/packages(\/|\?|$)/;
 const CONNECTOR_HASH = /^#\/connectors(\/|\?|$)/;
 export const CONNECTOR_TAB_KEY = 'kb-onto-datasource';
 
-/** The 知识库 page's route to a document (proposed; the page ignores routes it does not know). */
-export function kbHash(target: { kb_id?: string; doc_id?: string; page?: number; anchor?: string }): string {
+/** The 知识库 page's route to a document: `#/kbs/<kb>/docs/<doc>?page=&text=` (the passage, to highlight it). */
+export function kbHash(target: { kb_id?: string; doc_id?: string; page?: number; quote?: string }): string {
   if (!target.kb_id) return '';
   const query = new URLSearchParams();
   if (target.page) query.set('page', String(target.page));
-  if (target.anchor) query.set('anchor', target.anchor);
+  const quote = target.quote?.trim();
+  if (quote) query.set('text', quote.slice(0, 200));
   const qs = query.toString();
   const doc = target.doc_id ? `/docs/${encodeURIComponent(target.doc_id)}` : '';
   return `#/kbs/${encodeURIComponent(target.kb_id)}${doc}${qs ? `?${qs}` : ''}`;

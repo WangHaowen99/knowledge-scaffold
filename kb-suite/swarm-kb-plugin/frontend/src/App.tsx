@@ -1,5 +1,6 @@
 import { Database, Library, Plus, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { parseKbRoute, type KbRoute } from './route';
 import DocumentsTab from './DocumentsTab';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
@@ -220,6 +221,18 @@ function Shell() {
   const [connected, setConnected] = useState(rpc.connected);
   const [unavailable, setUnavailable] = useState<{ id: string; label: string; error: string | null }[]>([]);
   const backends = useBackends();
+  // `#/kbs/<kb>[/docs/<doc>]` from another plugin's page; cleared once followed so the same link works again
+  const [route, setRoute] = useState<KbRoute | null>(() => parseKbRoute(window.location.hash));
+  const followed = useCallback(() => {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    setRoute(null);
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseKbRoute(window.location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   useEffect(() => {
     const off = rpc.onStatus(setConnected);
@@ -245,6 +258,19 @@ function Shell() {
   useEffect(() => {
     void loadKbs();
   }, [loadKbs]);
+
+  useEffect(() => {
+    if (!route || !kbs) return;
+    if (!kbs.some((k) => k.id === route.kb)) {
+      notify('找不到这个知识库', true);
+      followed();
+      return;
+    }
+    setCreating(false);
+    setSelected(route.kb);
+    setTab('docs');
+    if (!route.doc) followed();
+  }, [route, kbs, notify, followed]);
 
   const kb = useMemo(() => kbs?.find((k) => k.id === selected) ?? null, [kbs, selected]);
   const manyBackends = (backends?.length ?? 0) > 1;
@@ -386,7 +412,15 @@ function Shell() {
                 />
               </div>
               <div className="main-body">
-                {shownTab === 'docs' ? <DocumentsTab key={kb.id} kb={kb} onChanged={loadKbs} /> : null}
+                {shownTab === 'docs' ? (
+                  <DocumentsTab
+                    key={kb.id}
+                    kb={kb}
+                    onChanged={loadKbs}
+                    opening={route?.doc && route.kb === kb.id ? { doc: route.doc, focus: route.focus } : null}
+                    onOpened={followed}
+                  />
+                ) : null}
                 {shownTab === 'wiki' ? <WikiTab key={kb.id} kb={kb} onOpenSettings={() => setTab('settings')} /> : null}
                 {kbViews
                   .filter((v) => shownTab === `view:${v.id}`)

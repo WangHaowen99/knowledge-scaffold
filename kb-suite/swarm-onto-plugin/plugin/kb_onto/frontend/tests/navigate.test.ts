@@ -53,7 +53,10 @@ describe('targets', () => {
   });
 
   it('opens the knowledge base page at a document', () => {
-    expect(nav.kbHash({ kb_id: 'kb 1', doc_id: 'd/1', page: 12, anchor: 'p:12' })).toBe('#/kbs/kb%201/docs/d%2F1?page=12&anchor=p%3A12');
+    expect(nav.kbHash({ kb_id: 'kb 1', doc_id: 'd/1', page: 12, quote: ' 偏差超过 5% ' })).toBe(
+      '#/kbs/kb%201/docs/d%2F1?page=12&text=%E5%81%8F%E5%B7%AE%E8%B6%85%E8%BF%87+5%25',
+    );
+    expect(nav.kbHash({ doc_id: 'd1' })).toBe('');
     expect(nav.navigateTo({ kind: 'kb', kb_id: 'kb1', doc_id: 'd1', page: 3 })).toBe(true);
     expect(host.openKbPage).toHaveBeenCalledWith('#/kbs/kb1/docs/d1?page=3');
   });

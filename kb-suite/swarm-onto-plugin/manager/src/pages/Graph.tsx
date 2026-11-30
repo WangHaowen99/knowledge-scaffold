@@ -253,7 +253,7 @@ function sourceLine(p: Provenance): string {
 }
 
 function openSource(p: Provenance) {
-  navigate({ kind: 'kb', kb_id: p.doc.kb_id, doc_id: p.doc.doc_id, page: p.doc.page, anchor: p.anchor, title: p.doc.title });
+  navigate({ kind: 'kb', kb_id: p.doc.kb_id, doc_id: p.doc.doc_id, page: p.doc.page, quote: p.quote, title: p.doc.title });
 }
 
 export function SourceList({ sources }: { sources: Provenance[] }) {

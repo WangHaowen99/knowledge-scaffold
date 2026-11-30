@@ -228,7 +228,8 @@ function EntryPanel({ d, ctx }: { d: LineageDetail; ctx: PkgCtx }) {
       setAsking(false);
     }
   };
-  const locate = (p: Provenance) => navigate({ kind: 'kb', kb_id: p.doc.kb_id, doc_id: p.doc.doc_id, page: p.doc.page, anchor: p.anchor, title: p.doc.title });
+  const locate = (p: Provenance) =>
+    navigate({ kind: 'kb', kb_id: p.doc.kb_id, doc_id: p.doc.doc_id, page: p.doc.page, quote: p.quote, title: p.doc.title });
   const history = d.history ?? [];
   return (
     <>

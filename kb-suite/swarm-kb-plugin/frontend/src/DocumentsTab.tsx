@@ -8,6 +8,7 @@ import { useConfigMeta } from './meta';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase } from './types';
+import type { Focus } from './preview';
 import { unsupportedType } from './fileTypes';
 import { parentUploadFolder } from './folderUpload';
 import { ACCEPT, MAX_FILE_MB, uploadFile, UploadResultUnknown, type ProcessOverrides } from './upload';
@@ -223,7 +224,18 @@ function TextModal({ kbId, overrides, onClose, onDone }: { kbId: string; overrid
   );
 }
 
-export default function DocumentsTab({ kb, onChanged }: { kb: KnowledgeBase; onChanged: () => void }) {
+export default function DocumentsTab({
+  kb,
+  onChanged,
+  opening,
+  onOpened,
+}: {
+  kb: KnowledgeBase;
+  onChanged: () => void;
+  /** a document to open on arrival (the page's address), at a page or passage */
+  opening?: { doc: string; focus?: Focus } | null;
+  onOpened?: () => void;
+}) {
   const notify = useToast();
   const [docs, setDocs] = useState<DocumentItem[] | null>(null);
   const [total, setTotal] = useState(0);
@@ -237,6 +249,16 @@ export default function DocumentsTab({ kb, onChanged }: { kb: KnowledgeBase; onC
   const [modal, setModal] = useState<'url' | 'text' | 'options' | null>(null);
   const [overrides, setOverrides] = useState<ProcessOverrides | null>(null);
   const [openDoc, setOpenDoc] = useState<string | null>(null);
+  const [openFocus, setOpenFocus] = useState<Focus | undefined>(undefined);
+  const openTarget = opening?.doc;
+
+  useEffect(() => {
+    if (!opening) return;
+    setOpenDoc(opening.doc);
+    setOpenFocus(opening.focus);
+    onOpened?.();
+    // once per arrival: the address is cleared right after
+  }, [openTarget]);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const canPickFolder = 'webkitdirectory' in HTMLInputElement.prototype;
@@ -547,7 +569,13 @@ export default function DocumentsTab({ kb, onChanged }: { kb: KnowledgeBase; onC
               {docs.map((doc) => {
                 const st = statusOf(doc);
                 return (
-                  <tr key={doc.id} onClick={() => setOpenDoc(doc.id)}>
+                  <tr
+                    key={doc.id}
+                    onClick={() => {
+                      setOpenDoc(doc.id);
+                      setOpenFocus(undefined);
+                    }}
+                  >
                     <td>
                       <div className="doc-title" title={doc.title}>
                         {doc.title}
@@ -652,7 +680,11 @@ export default function DocumentsTab({ kb, onChanged }: { kb: KnowledgeBase; onC
         <DocDrawer
           docId={openDoc}
           features={kb.features}
-          onClose={() => setOpenDoc(null)}
+          focus={openFocus}
+          onClose={() => {
+            setOpenDoc(null);
+            setOpenFocus(undefined);
+          }}
           onChanged={() => {
             void load();
             onChanged();

@@ -19,7 +19,7 @@ export type NavTarget =
   // 扩展 › 连接器广场 › 数据源 at a hash route
   | { kind: 'connector'; hash: string }
   // the knowledge base page with a document opened at a place
-  | { kind: 'kb'; kb_id?: string; doc_id?: string; page?: number; anchor?: string; title?: string };
+  | { kind: 'kb'; kb_id?: string; doc_id?: string; page?: number; quote?: string; title?: string };
 
 const ACK_MS = 500;
 let seq = 0;
