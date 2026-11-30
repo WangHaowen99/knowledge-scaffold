@@ -1,0 +1,1006 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 20:42:47 +0800
+Subject: [PATCH 5/6] =?UTF-8?q?feat(web):=20bundled=20=E6=8F=92=E4=BB=B6?=
+ =?UTF-8?q?=E7=9A=84=E4=BB=BB=E5=8A=A1=E9=A1=B5=E5=87=BA=E5=8F=A3?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+给 extensions/*/frontend/index.tsx 增加可选导出，没有插件导出时什么都不渲染：
+- applicationPluginTaskInputAbove：标题与输入框之间（欢迎页和对话页）
+- applicationPluginTaskInputToolbar：输入框工具栏「+」之后
+- applicationPluginTaskInputChips：输入框里、文本上方（已选内容的标签）
+- applicationPluginTaskInputHide：按当前专家隐藏模式、权限、项目目录
+- applicationPluginTaskWelcome：按当前专家换欢迎页标题、占位语、推荐问题
+- applicationPluginCodeBlocks：按语言名并入 Markdown 代码块注册表
+- applicationPluginConnectorTabs：扩展 › 连接器广场的页签；window 事件
+  jiuwenswarm:connector-market:open-tab（detail.key）切到连接器广场并选中该页签
+- applicationPluginSessionIcon：任务列表每行左侧的图标
+
+出口在首次使用时收集，插件组件各自包在错误边界里，查询函数抛错按未设置处理。
+单测 npm run test:application-plugin-outlets。
+---
+ docs/zh/application-plugins.md                |  24 ++-
+ .../channels/web/frontend/package.json        |   1 +
+ .../ApplicationPluginOutlet.tsx               |  78 ++++++++-
+ .../applicationPlugins/connectorTabRequest.ts |  38 ++++
+ .../src/applicationPlugins/sessionAgent.ts    |  24 +++
+ .../src/applicationPlugins/taskOutlets.tsx    | 164 ++++++++++++++++++
+ .../frontend/src/applicationPlugins/types.ts  |  55 +++++-
+ .../src/components/ChatPanel/InputArea.tsx    |  34 +++-
+ .../src/components/ChatPanel/index.tsx        |  45 ++++-
+ .../ConnectorMarket/MarketplacePage.tsx       |  39 ++++-
+ .../src/components/ConnectorMarket/index.tsx  |   3 +
+ .../MarkdownRenderer/codeBlocks/registry.tsx  |  16 +-
+ .../sidebar/ConversationSidebar.tsx           |  13 ++
+ .../applicationPluginTaskOutlets.test.mjs     | 121 +++++++++++++
+ 14 files changed, 640 insertions(+), 15 deletions(-)
+ create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts
+ create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
+ create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+ create mode 100644 jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+
+diff --git a/docs/zh/application-plugins.md b/docs/zh/application-plugins.md
+index cf37ce531..86de11dcf 100644
+--- a/docs/zh/application-plugins.md
++++ b/docs/zh/application-plugins.md
+@@ -119,7 +119,29 @@ export const applicationPluginSettings = MyPluginSettings;
+ ```
+ 
+ 核心前端会在 **扩展 → 应用插件** 中发现并挂载该组件，但不解释任何业务配置字段。设置组件应
+-通过插件自己的 RPC 读写环境变量或私有存储。用于重新启用插件的管理 RPC 可在注册时声明：
++通过插件自己的 RPC 读写环境变量或私有存储。
++
++任务页还提供以下可选出口（类型见 `src/applicationPlugins/types.ts`）。没有插件导出时什么都不渲染，
++宿主保持原样；插件组件出错只丢掉它自己那一块：
++
++| 导出名 | 位置与作用 |
++| --- | --- |
++| `applicationPluginTaskInputAbove` | 标题与输入框之间（欢迎页和对话页） |
++| `applicationPluginTaskInputToolbar` | 输入框工具栏「+」之后 |
++| `applicationPluginTaskInputChips` | 输入框里、文本上方（已选内容的标签）；组件返回 null 时不占位 |
++| `applicationPluginTaskInputHide(ctx)` | 按当前专家隐藏模式、权限、项目目录 |
++| `applicationPluginTaskWelcome(ctx)` | 按当前专家换欢迎页标题、输入框占位语、推荐问题 |
++| `applicationPluginCodeBlocks` | 按语言名渲染 Markdown 代码块（不覆盖 mermaid、svg） |
++| `applicationPluginConnectorTabs` | **扩展 → 连接器广场** 的页签 |
++| `applicationPluginSessionIcon(ctx)` | 任务列表每行左侧的图标 |
++
++`ctx` 为 `{ agentTemplateName }`：当前会话选中的专家，原生智能体为空。
++
++插件要打开自己的连接器广场页签时，派发
++`window.dispatchEvent(new CustomEvent('jiuwenswarm:connector-market:open-tab', { detail: { key } }))`，
++宿主切到 **扩展 → 连接器广场** 并选中该 `key` 的页签。
++
++用于重新启用插件的管理 RPC 可在注册时声明：
+ 
+ ```python
+ channel.register_method(
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+index 38b869ea7..52d88b522 100644
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -11,6 +11,7 @@
+     "test:editable-combobox": "esbuild src/components/SessionSidebar/EditableCombobox.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/editable-combobox/EditableCombobox.mjs && node --test tests/editableCombobox.test.mjs",
+     "test:ttse-work-mode": "node scripts/test-ttse-work-mode.mjs",
+     "test:plugin-replacement": "node --test tests/pluginReplacement.test.mjs",
++    "test:application-plugin-outlets": "esbuild src/applicationPlugins/taskOutlets.tsx src/applicationPlugins/connectorTabRequest.ts --bundle --packages=external --platform=node --format=esm --jsx=automatic --outdir=node_modules/.cache/application-plugin-outlets --out-extension:.js=.mjs && node --test tests/applicationPluginTaskOutlets.test.mjs",
+     "test:multimodal-model-dialog": "node --test tests/multimodalModelDialog.test.mjs",
+     "test:multimodal-settings": "esbuild src/features/settings/services/multimodalSettings.ts src/features/settings/services/SettingsSaveQueue.ts src/components/form/core/FormStore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/multimodal-settings && node --test tests/multimodalSettings.test.mjs tests/multimodalSelect.test.mjs tests/multimodalSaving.test.mjs",
+     "test:free-model-campaign-error": "esbuild src/features/free-models/campaignError.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/free-model-campaign-error/campaignError.mjs && node --test tests/freeModelCampaignError.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+index 1e7c4fdbb..04b1dc64c 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -1,14 +1,30 @@
+-import type { ComponentType } from 'react';
++import type { ComponentType, FunctionComponent, ReactNode } from 'react';
+ 
+ import type {
++  ApplicationPluginAgentContext,
++  ApplicationPluginConnectorTab,
+   ApplicationPluginContribution,
+   ApplicationPluginSettingsProps,
++  ApplicationPluginTaskInputAboveProps,
+   ApplicationPluginTaskInputActionProps,
++  ApplicationPluginTaskInputChipsProps,
++  ApplicationPluginTaskInputHidden,
++  ApplicationPluginTaskInputToolbarProps,
+   ApplicationPluginTaskRuntimeProps,
++  ApplicationPluginTaskWelcome,
+ } from './types';
++import {
++  collectTaskOutlets,
++  firstAnswer,
++  mergeTaskInputHidden,
++  pluginCodeBlockRenderer,
++  renderPluginComponents,
++  type TaskOutletModule,
++  type TaskOutlets,
++} from './taskOutlets';
+ import './applicationPlugins.css';
+ 
+-type BundledPluginModule = {
++type BundledPluginModule = TaskOutletModule & {
+   applicationPluginBeforeChatSend?: (sessionId: string) => Promise<void>;
+   applicationPluginId?: string;
+   applicationPluginSettings?: ComponentType<ApplicationPluginSettingsProps>;
+@@ -44,6 +60,64 @@ for (const module of Object.values(bundledModules)) {
+   }
+ }
+ 
++// Task page outlets are collected on first use, not at import: a plugin module may import host
++// modules that import this one, and its exports are complete only once every module has loaded.
++let taskOutlets: TaskOutlets | undefined;
++function outlets(): TaskOutlets {
++  taskOutlets ??= collectTaskOutlets(Object.values(bundledModules));
++  return taskOutlets;
++}
++const codeBlockRenderers = new Map<string, FunctionComponent<{ code: string; complete: boolean }>>();
++
++/** Between the title and the composer (welcome page and conversation); nothing without plugins. */
++export function ApplicationPluginTaskInputAbove(props: ApplicationPluginTaskInputAboveProps) {
++  return renderPluginComponents(outlets().inputAbove, props);
++}
++
++/** On the composer toolbar after the "+" menu; nothing without plugins. */
++export function ApplicationPluginTaskInputToolbar(props: ApplicationPluginTaskInputToolbarProps) {
++  return renderPluginComponents(outlets().inputToolbar, props);
++}
++
++/** Inside the composer above the text (picked items as chips); nothing without plugins. */
++export function ApplicationPluginTaskInputChips(props: ApplicationPluginTaskInputChipsProps) {
++  return renderPluginComponents(outlets().inputChips, props);
++}
++
++/** Host composer controls to hide for this expert; all false without plugins. */
++export function applicationPluginTaskInputHidden(
++  ctx: ApplicationPluginAgentContext,
++): Required<ApplicationPluginTaskInputHidden> {
++  return mergeTaskInputHidden(outlets().inputHide, ctx);
++}
++
++/** Welcome page overrides for this expert; undefined keeps the host's page. */
++export function applicationPluginTaskWelcome(ctx: ApplicationPluginAgentContext): ApplicationPluginTaskWelcome | undefined {
++  return firstAnswer(outlets().welcome, ctx);
++}
++
++/** A plugin's renderer for a fenced code block language, adapted to the Markdown renderer; undefined when none. */
++export function applicationPluginCodeBlock(language: string): FunctionComponent<{ code: string; complete: boolean }> | undefined {
++  const name = language.trim().toLowerCase();
++  const cached = codeBlockRenderers.get(name);
++  if (cached) return cached;
++  const Renderer = outlets().codeBlocks.get(name);
++  if (!Renderer) return undefined;
++  const adapted = pluginCodeBlockRenderer(name, Renderer);
++  codeBlockRenderers.set(name, adapted);
++  return adapted;
++}
++
++/** Tabs plugins add to Extensions › Connector market. */
++export function applicationPluginConnectorTabs(): readonly ApplicationPluginConnectorTab[] {
++  return outlets().connectorTabs;
++}
++
++/** The icon a plugin shows before a task in the task list; undefined keeps the row as it is. */
++export function applicationPluginSessionIcon(ctx: ApplicationPluginAgentContext): ReactNode | undefined {
++  return firstAnswer(outlets().sessionIcon, ctx);
++}
++
+ export function applicationPluginSettingsComponent(
+   pluginId: string,
+ ): ComponentType<ApplicationPluginSettingsProps> | undefined {
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts
+new file mode 100644
+index 000000000..59532f7c5
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts
+@@ -0,0 +1,38 @@
++/**
++ * Opening a plugin's tab of Extensions › Connector market from anywhere:
++ * `window.dispatchEvent(new CustomEvent('jiuwenswarm:connector-market:open-tab', { detail: { key } }))`.
++ *
++ * The page may not be mounted yet, so the key waits here until the market reads it (the same
++ * one-shot handshake as the market's "manage" view), and a mounted market is told directly.
++ */
++export const OPEN_CONNECTOR_TAB_EVENT = 'jiuwenswarm:connector-market:open-tab';
++const SELECTED_EVENT = 'jiuwenswarm:connector-market:tab-selected';
++
++let pendingKey: string | null = null;
++let installed = false;
++
++export function takePendingConnectorTab(): string | null {
++  const key = pendingKey;
++  pendingKey = null;
++  return key;
++}
++
++/** Listen for open requests once per page; each one navigates to the connector market. */
++export function installConnectorTabRequests(): void {
++  if (installed || typeof window === 'undefined') return;
++  installed = true;
++  window.addEventListener(OPEN_CONNECTOR_TAB_EVENT, (event) => {
++    const key = (event as CustomEvent<{ key?: unknown } | undefined>).detail?.key;
++    if (typeof key !== 'string' || !key.trim()) return;
++    pendingKey = key.trim();
++    window.dispatchEvent(new CustomEvent<string>(SELECTED_EVENT, { detail: pendingKey }));
++    window.dispatchEvent(new CustomEvent<string>('jiuwen:nav', { detail: 'connectorMarket' }));
++  });
++}
++
++/** Called with the key while the market is mounted; returns the unsubscribe function. */
++export function onConnectorTabSelected(listener: (key: string) => void): () => void {
++  const handler = (event: Event) => listener((event as CustomEvent<string>).detail);
++  window.addEventListener(SELECTED_EVENT, handler);
++  return () => window.removeEventListener(SELECTED_EVENT, handler);
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
+new file mode 100644
+index 000000000..77bffffe7
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
+@@ -0,0 +1,24 @@
++import { useSessionStore } from '../stores';
++
++type SessionStoreState = ReturnType<typeof useSessionStore.getState>;
++
++/**
++ * The expert a task session runs on, for plugin outlets: the composer's selection when there is
++ * one, else the expert saved with the session. Undefined for the native agent and in team mode.
++ */
++export function sessionAgentTemplateName(state: SessionStoreState, sessionId?: string | null): string | undefined {
++  if (!sessionId) return undefined;
++  const runtime = state.runtimes[sessionId];
++  if (runtime && runtime.mode !== 'agent') return undefined;
++  const intent = runtime?.agentSelectionIntent;
++  if (intent?.kind === 'select') return intent.id.trim() || undefined;
++  if (intent?.kind === 'clear') return undefined;
++  const session = state.currentSession?.session_id === sessionId
++    ? state.currentSession
++    : state.sessions.find((item) => item.session_id === sessionId);
++  return session?.session_equipment?.agent_template_name?.trim() || undefined;
++}
++
++export function useSessionAgentTemplateName(sessionId?: string | null): string | undefined {
++  return useSessionStore((state) => sessionAgentTemplateName(state, sessionId));
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+new file mode 100644
+index 000000000..0af90c01f
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+@@ -0,0 +1,164 @@
++/**
++ * Task page outlets that bundled application plugins may fill (all optional exports of
++ * `extensions/<name>/frontend/index.tsx`). With no plugin exporting them every outlet renders
++ * nothing and every query answers "use the host's default", so the host looks as before.
++ *
++ * A plugin that throws must not take the task page down: components render inside an error
++ * boundary that drops just that plugin's piece, and query functions that throw count as unset.
++ */
++import { Component, type ComponentType, type ErrorInfo, type FunctionComponent, type ReactNode } from 'react';
++
++import type {
++  ApplicationPluginAgentContext,
++  ApplicationPluginCodeBlockProps,
++  ApplicationPluginConnectorTab,
++  ApplicationPluginTaskInputAboveProps,
++  ApplicationPluginTaskInputChipsProps,
++  ApplicationPluginTaskInputHidden,
++  ApplicationPluginTaskInputToolbarProps,
++  ApplicationPluginTaskWelcome,
++} from './types';
++
++export interface TaskOutletModule {
++  applicationPluginTaskInputAbove?: ComponentType<ApplicationPluginTaskInputAboveProps>;
++  applicationPluginTaskInputToolbar?: ComponentType<ApplicationPluginTaskInputToolbarProps>;
++  applicationPluginTaskInputChips?: ComponentType<ApplicationPluginTaskInputChipsProps>;
++  applicationPluginTaskInputHide?: (ctx: ApplicationPluginAgentContext) => ApplicationPluginTaskInputHidden | undefined;
++  applicationPluginTaskWelcome?: (ctx: ApplicationPluginAgentContext) => ApplicationPluginTaskWelcome | undefined;
++  applicationPluginCodeBlocks?: Record<string, ComponentType<ApplicationPluginCodeBlockProps>>;
++  applicationPluginConnectorTabs?: ApplicationPluginConnectorTab[];
++  applicationPluginSessionIcon?: (ctx: ApplicationPluginAgentContext) => ReactNode | undefined;
++}
++
++type AgentQuery<T> = (ctx: ApplicationPluginAgentContext) => T | undefined;
++
++export interface TaskOutlets {
++  inputAbove: ComponentType<ApplicationPluginTaskInputAboveProps>[];
++  inputToolbar: ComponentType<ApplicationPluginTaskInputToolbarProps>[];
++  inputChips: ComponentType<ApplicationPluginTaskInputChipsProps>[];
++  inputHide: AgentQuery<ApplicationPluginTaskInputHidden>[];
++  welcome: AgentQuery<ApplicationPluginTaskWelcome>[];
++  codeBlocks: Map<string, ComponentType<ApplicationPluginCodeBlockProps>>;
++  connectorTabs: ApplicationPluginConnectorTab[];
++  sessionIcon: AgentQuery<ReactNode>[];
++}
++
++function isComponent(value: unknown): value is ComponentType<never> {
++  return typeof value === 'function' || (typeof value === 'object' && value !== null && '$$typeof' in value);
++}
++
++function validTab(tab: unknown): tab is ApplicationPluginConnectorTab {
++  if (!tab || typeof tab !== 'object') return false;
++  const { key, label, Component: Tab } = tab as Partial<ApplicationPluginConnectorTab>;
++  return typeof key === 'string' && key.trim() !== '' && typeof label === 'string' && isComponent(Tab);
++}
++
++/** Collect the outlets of every module; the first plugin to claim a code block language or tab key keeps it. */
++export function collectTaskOutlets(modules: readonly TaskOutletModule[]): TaskOutlets {
++  const outlets: TaskOutlets = {
++    inputAbove: [],
++    inputToolbar: [],
++    inputChips: [],
++    inputHide: [],
++    welcome: [],
++    codeBlocks: new Map(),
++    connectorTabs: [],
++    sessionIcon: [],
++  };
++  for (const module of modules) {
++    if (isComponent(module.applicationPluginTaskInputAbove)) outlets.inputAbove.push(module.applicationPluginTaskInputAbove);
++    if (isComponent(module.applicationPluginTaskInputToolbar)) outlets.inputToolbar.push(module.applicationPluginTaskInputToolbar);
++    if (isComponent(module.applicationPluginTaskInputChips)) outlets.inputChips.push(module.applicationPluginTaskInputChips);
++    if (typeof module.applicationPluginTaskInputHide === 'function') outlets.inputHide.push(module.applicationPluginTaskInputHide);
++    if (typeof module.applicationPluginTaskWelcome === 'function') outlets.welcome.push(module.applicationPluginTaskWelcome);
++    if (typeof module.applicationPluginSessionIcon === 'function') outlets.sessionIcon.push(module.applicationPluginSessionIcon);
++    for (const [language, renderer] of Object.entries(module.applicationPluginCodeBlocks ?? {})) {
++      const name = language.trim().toLowerCase();
++      if (name && isComponent(renderer) && !outlets.codeBlocks.has(name)) outlets.codeBlocks.set(name, renderer);
++    }
++    for (const tab of Array.isArray(module.applicationPluginConnectorTabs) ? module.applicationPluginConnectorTabs : []) {
++      if (validTab(tab) && !outlets.connectorTabs.some((known) => known.key === tab.key)) outlets.connectorTabs.push(tab);
++    }
++  }
++  return outlets;
++}
++
++/** Renders nothing once its plugin child has thrown; the rest of the page goes on. */
++export class PluginBoundary extends Component<{ children?: ReactNode }, { failed: boolean }> {
++  state = { failed: false };
++
++  static getDerivedStateFromError(): { failed: boolean } {
++    return { failed: true };
++  }
++
++  componentDidCatch(error: unknown, info: ErrorInfo): void {
++    console.error('[application-plugin] outlet failed', error, info.componentStack);
++  }
++
++  render(): ReactNode {
++    return this.state.failed ? null : this.props.children ?? null;
++  }
++}
++
++/** Every plugin's component with the same props, each behind its own boundary; null when there is none. */
++export function renderPluginComponents<P extends object>(components: readonly ComponentType<P>[], props: P): ReactNode {
++  if (components.length === 0) return null;
++  return (
++    <>
++      {components.map((Outlet, index) => (
++        <PluginBoundary key={index}>
++          <Outlet {...props} />
++        </PluginBoundary>
++      ))}
++    </>
++  );
++}
++
++function ask<T>(query: AgentQuery<T>, ctx: ApplicationPluginAgentContext): T | undefined {
++  try {
++    return query(ctx);
++  } catch (error) {
++    console.error('[application-plugin] query failed', error);
++    return undefined;
++  }
++}
++
++/** A host control is hidden when any plugin asks for it. */
++export function mergeTaskInputHidden(
++  queries: readonly AgentQuery<ApplicationPluginTaskInputHidden>[],
++  ctx: ApplicationPluginAgentContext,
++): Required<ApplicationPluginTaskInputHidden> {
++  const hidden = { mode: false, permission: false, projectDir: false };
++  for (const query of queries) {
++    const answer = ask(query, ctx);
++    hidden.mode ||= answer?.mode === true;
++    hidden.permission ||= answer?.permission === true;
++    hidden.projectDir ||= answer?.projectDir === true;
++  }
++  return hidden;
++}
++
++/** The first plugin that answers for this expert decides. */
++export function firstAnswer<T>(queries: readonly AgentQuery<T>[], ctx: ApplicationPluginAgentContext): T | undefined {
++  for (const query of queries) {
++    const answer = ask(query, ctx);
++    if (answer !== undefined && answer !== null) return answer;
++  }
++  return undefined;
++}
++
++/** A code block renderer adapted to the host's fenced-code contract, stable per language. */
++export function pluginCodeBlockRenderer(
++  language: string,
++  Renderer: ComponentType<ApplicationPluginCodeBlockProps>,
++): FunctionComponent<{ code: string; complete: boolean }> {
++  function PluginCodeBlock({ code, complete }: { code: string; complete: boolean }) {
++    return (
++      <PluginBoundary>
++        <Renderer code={code} language={language} streaming={!complete} />
++      </PluginBoundary>
++    );
++  }
++  PluginCodeBlock.displayName = `PluginCodeBlock(${language})`;
++  return PluginCodeBlock;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
+index dbb9436ab..428e99e50 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
+@@ -1,4 +1,4 @@
+-import type { ReactNode } from 'react';
++import type { ComponentType, ReactNode } from 'react';
+ import type { FileDownloadItem, ToolCall, ToolResult } from '../types';
+ 
+ export type ApplicationPluginNavKey = `app:${string}`;
+@@ -57,3 +57,56 @@ export interface ApplicationPluginTaskRuntimeProps {
+   onToolResult: (sessionId: string, toolResult: ToolResult, updatedAt?: string) => void;
+   onFileItems: (sessionId: string, files: FileDownloadItem[], timestampIso?: string) => void;
+ }
++
++/** Which expert a task session runs on; undefined for the native agent (Jiuwen). */
++export interface ApplicationPluginAgentContext {
++  agentTemplateName?: string;
++}
++
++/** Between the title and the composer, on the welcome page and in a conversation. */
++export interface ApplicationPluginTaskInputAboveProps {
++  sessionId?: string;
++  hasHistory: boolean;
++  ensureSession: () => Promise<string>;
++}
++
++/** Inside the composer, above the text: chips for what the user picked; render nothing when there is none. */
++export interface ApplicationPluginTaskInputChipsProps {
++  sessionId?: string;
++  agentTemplateName?: string;
++}
++
++/** On the composer toolbar, after the "+" menu. */
++export interface ApplicationPluginTaskInputToolbarProps {
++  sessionId?: string;
++  agentTemplateName?: string;
++  ensureSession: () => Promise<string>;
++}
++
++/** Host composer controls a plugin hides for the current expert. */
++export interface ApplicationPluginTaskInputHidden {
++  mode?: boolean;
++  permission?: boolean;
++  projectDir?: boolean;
++}
++
++/** Welcome page overrides for the current expert; a missing field keeps the host's. */
++export interface ApplicationPluginTaskWelcome {
++  title?: string;
++  placeholder?: string;
++  suggestions?: string[];
++}
++
++/** A fenced code block a plugin renders, picked by the block's language name. */
++export interface ApplicationPluginCodeBlockProps {
++  code: string;
++  language: string;
++  streaming?: boolean;
++}
++
++/** A tab a plugin adds to Extensions › Connector market. */
++export interface ApplicationPluginConnectorTab {
++  key: string;
++  label: string;
++  Component: ComponentType;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+index c23222c09..db8f69158 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+@@ -234,7 +234,13 @@ import { isImeCompositionKey } from './imeComposition';
+ import { useTaskAsr } from '../../features/taskAsr/useTaskAsr';
+ import { RecordingWaveform } from '../../features/taskAsr/RecordingWaveform';
+ import { useTaskAsrEnabled } from '../../features/taskAsr/featureFlag';
+-import { ApplicationPluginTaskInputActions } from '../../applicationPlugins/ApplicationPluginOutlet';
++import {
++  ApplicationPluginTaskInputActions,
++  ApplicationPluginTaskInputChips,
++  ApplicationPluginTaskInputToolbar,
++  applicationPluginTaskInputHidden,
++} from '../../applicationPlugins/ApplicationPluginOutlet';
++import { useSessionAgentTemplateName } from '../../applicationPlugins/sessionAgent';
+ 
+ /** 输入栏下拉所需的最小技能数据结构（与 SkillPanel 中的 SkillItem 保持一致） */
+ type InputAreaSkillItem = {
+@@ -1295,6 +1301,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+ 
+   const isWorkContextLocked = Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
+   const showWorkContextRow = !enterprise && activeSessionId === NEW_CONVERSATION_ID;
++  // Plugin outlets: an expert's plugin may hide the mode, permission and project controls.
++  const pluginAgentTemplateName = useSessionAgentTemplateName(activeSessionId);
++  const pluginInputHidden = applicationPluginTaskInputHidden({ agentTemplateName: pluginAgentTemplateName });
++  const showProjectRow = showWorkContextRow && !pluginInputHidden.projectDir;
++  const ensurePluginSession = useCallback(async () => {
++    const sessionId = await onEnsureSession();
++    if (!sessionId) throw new Error(t('network.requestFailed'));
++    return sessionId;
++  }, [onEnsureSession, t]);
+   /** Goal 入口是否适用于当前上下文（agent 模式 + 已接入 onSetGoal，如欢迎页新会话就不适用） */
+   const canUseGoalMenu = !enterprise && isAgentMode && Boolean(onSetGoal);
+   // bugfix 2026092201 bug001 第2轮修订：原来只跟 armed 挂钩（发送后 armed 变 false 就消失，
+@@ -4189,7 +4204,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
+   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
+   const showSlashSuggestionBelow =
+-    showWorkContextRow && (composerSuggestion?.kind === 'slash' || composerSuggestion?.kind === 'skill');
++    showProjectRow && (composerSuggestion?.kind === 'slash' || composerSuggestion?.kind === 'skill');
+ 
+   return (
+     <>
+@@ -4272,6 +4287,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+           )}
+ 
+           <div className="chat-input-body" data-testid="chat-panel-input-body">
++            <ApplicationPluginTaskInputChips
++              sessionId={activeSessionId ?? undefined}
++              agentTemplateName={pluginAgentTemplateName}
++            />
+             {(attachments.length > 0 || referencedAssetCards.length > 0 || isPreparingFiles) && (
+               <div className="chat-input-attachment-panel" data-testid="chat-panel-input-attachment-panel">
+                 <div
+@@ -5341,6 +5360,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                       document.body,
+                     )}
+                 </div>
++                <ApplicationPluginTaskInputToolbar
++                  sessionId={activeSessionId ?? undefined}
++                  agentTemplateName={pluginAgentTemplateName}
++                  ensureSession={ensurePluginSession}
++                />
+                 {workMode === 'design' && showWorkContextRow && (
+                   <div className="chat-mode-select" data-testid="chat-panel-video-generation">
+                     <div
+@@ -5358,6 +5382,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                 )}
+                 {workMode !== 'design' && (
+                 <>
++                {!pluginInputHidden.mode && (
+                 <div
+                   ref={modeMenuRef}
+                   className={clsx('chat-mode-select', isModeMenuOpen && 'chat-mode-select--open')}
+@@ -5490,6 +5515,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                       document.body,
+                     )}
+                 </div>
++                )}
+                 {enterprise && isTeamMode && activeSessionId === NEW_CONVERSATION_ID && teamQuotaHint ? (
+                   <span
+                     className={clsx('chat-team-quota-hint', teamCreateBlocked && 'chat-team-quota-hint--blocked')}
+@@ -5498,7 +5524,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                     {teamQuotaHint}
+                   </span>
+                 ) : null}
+-                {!enterprise && !isTeamMode && (
++                {!enterprise && !isTeamMode && !pluginInputHidden.permission && (
+                   <PermissionSelector
+                     mode={mode}
+                     permissionProfile={permissionProfile}
+@@ -5859,7 +5885,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+             </div>
+           </div>
+ 
+-          {showWorkContextRow ? (
++          {showProjectRow ? (
+             <div className="chat-work-context-wrapper" data-testid="chat-panel-work-context-wrapper">
+               {showSlashSuggestionBelow && composerSuggestion && (
+                 <ComposerSuggestionMenu
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+index 5b2d7f02e..945e67536 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+@@ -93,7 +93,12 @@ import {
+   type LocalFilePick,
+ } from '../../features/workspace/localFilePicker';
+ import { useDesktopLocalFilePickerReady, useWelcomeBubblePosition } from '../../hooks';
+-import { flushApplicationConversationHistory } from '../../applicationPlugins/ApplicationPluginOutlet';
++import {
++  ApplicationPluginTaskInputAbove,
++  applicationPluginTaskWelcome,
++  flushApplicationConversationHistory,
++} from '../../applicationPlugins/ApplicationPluginOutlet';
++import { useSessionAgentTemplateName } from '../../applicationPlugins/sessionAgent';
+ import { toast } from '../ui/Toast/toastStore';
+ import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
+ import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
+@@ -1279,6 +1284,14 @@ export const ChatPanel = React.memo(function ChatPanel({
+     npcSession || conversationCreated || isHistoryRestoring || historyPager || hasTimelineContent || hasPendingQuestion,
+   );
+   const isGroupCreateWelcome = welcomeVariant === 'group-create';
++  // Plugin outlets (none: the host's own page): the expert this task runs on picks the welcome text.
++  const agentTemplateName = useSessionAgentTemplateName(activeSessionId);
++  const pluginWelcome = applicationPluginTaskWelcome({ agentTemplateName });
++  const ensurePluginSession = useCallback(async () => {
++    const sessionId = await onEnsureSession();
++    if (!sessionId) throw new Error(t('network.requestFailed'));
++    return sessionId;
++  }, [onEnsureSession, t]);
+   const historyLoadedBatchSeq = historyPager?.loadedBatchSeq ?? 0;
+   const historyPublishedBatchSeq = historyPager?.publishedBatchSeq ?? 0;
+   const historyHasMore = historyPager?.hasMore ?? false;
+@@ -2523,7 +2536,7 @@ export const ChatPanel = React.memo(function ChatPanel({
+                 />
+               )}
+               <h2 className="chat-welcome__heading" data-testid="chat-panel-welcome-heading">
+-                {isGroupCreateWelcome ? <GroupCreateWelcomeHeading /> : <WelcomeHeading workMode={workMode} />}
++                {isGroupCreateWelcome ? <GroupCreateWelcomeHeading /> : pluginWelcome?.title ?? <WelcomeHeading workMode={workMode} />}
+               </h2>
+               <div className="chat-welcome__composer" data-testid="chat-panel-welcome-composer">
+                 {!isGroupCreateWelcome && (
+@@ -2589,6 +2602,11 @@ export const ChatPanel = React.memo(function ChatPanel({
+                     />
+                   </>
+                 )}
++                <ApplicationPluginTaskInputAbove
++                  sessionId={activeSessionId ?? undefined}
++                  hasHistory={hasTimelineContent}
++                  ensureSession={ensurePluginSession}
++                />
+                 <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+                 <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
+                 <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
+@@ -2618,10 +2636,26 @@ export const ChatPanel = React.memo(function ChatPanel({
+                   onResumeGoal={onResumeGoal}
+                   onRefreshGoal={onRefreshGoal}
+                   onClearGoal={onClearGoal}
++                  suggestionPlaceholder={pluginWelcome?.placeholder}
+                 />
+                 <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+               </div>
+-              {topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
++              {pluginWelcome?.suggestions && !isGroupCreateWelcome ? (
++                <div className="chat-suggestions" data-testid="chat-panel-plugin-suggestions">
++                  <h2 className="chat-suggestions__title">{t('chat.topicStarter.recommendedForYou')}</h2>
++                  {pluginWelcome.suggestions.map((text) => (
++                    <div key={text} className="chat-suggestion-card" data-testid="chat-panel-plugin-suggestion">
++                      <button
++                        type="button"
++                        className="chat-suggestion-card__main"
++                        onClick={() => { void handleSendMessage(text); }}
++                      >
++                        <span className="chat-suggestion-card__text">{text}</span>
++                      </button>
++                    </div>
++                  ))}
++                </div>
++              ) : topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
+                 {recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
+                   <div
+                     className="chat-suggestions__title"
+@@ -2702,6 +2736,11 @@ export const ChatPanel = React.memo(function ChatPanel({
+       )}
+       {hasConversation && !npcSession && (
+         <div ref={composeRef} className="chat-compose" data-testid="chat-panel-compose">
++          <ApplicationPluginTaskInputAbove
++            sessionId={activeSessionId ?? undefined}
++            hasHistory={hasTimelineContent}
++            ensureSession={ensurePluginSession}
++          />
+           <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+           <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
+           <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+index d9351ffe7..52c3734a3 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+@@ -42,6 +42,15 @@ import {
+   type Suites,
+ } from '../../features/officeAddins/officeAddins';
+ import { toast } from '../ui/Toast/toastStore';
++import { applicationPluginConnectorTabs } from '../../applicationPlugins/ApplicationPluginOutlet';
++import { PluginBoundary } from '../../applicationPlugins/taskOutlets';
++import {
++  installConnectorTabRequests,
++  onConnectorTabSelected,
++  takePendingConnectorTab,
++} from '../../applicationPlugins/connectorTabRequest';
++
++installConnectorTabRequests();
+ 
+ export type MarketKind = 'plugin' | 'mcp';
+ // 应用市场（原 'app' tab）已提升为侧边栏一级入口（AppMarketPage），扩展页不再承载。
+@@ -120,6 +129,15 @@ export function MarketplacePage({
+ }: MarketplacePageProps) {
+   const { t, i18n } = useTranslation();
+   const enterpriseEdition = isEnterprise();
++  // Tabs bundled plugins add (none: the host's three). A plugin tab shows its own page instead of the lists.
++  const pluginTabs = applicationPluginConnectorTabs();
++  const [pluginTabKey, setPluginTabKey] = useState<string | null>(() => takePendingConnectorTab());
++  useEffect(() => onConnectorTabSelected((key) => {
++    takePendingConnectorTab();
++    setPluginTabKey(key);
++  }), []);
++  const activePluginTab = pluginTabs.find((tab) => tab.key === pluginTabKey);
++  const ActivePluginPage = activePluginTab?.Component;
+ 
+   const systemPluginTags = (pkg: SystemPluginSummary): string[] => {
+     const source = pkg.source === 'hub'
+@@ -678,8 +696,12 @@ export function MarketplacePage({
+               wrapperTestId="connector-market-tabs"
+               itemTestId="connector-market-tab"
+               className="page-tabs"
+-              value={topTab}
+-              onChange={onTopTabChange}
++              value={activePluginTab ? `plugin:${activePluginTab.key}` : topTab}
++              onChange={(value: string) => {
++                const tab = pluginTabs.find((item) => `plugin:${item.key}` === value);
++                setPluginTabKey(tab ? tab.key : null);
++                if (!tab) onTopTabChange(value as TopTab);
++              }}
+               items={[
+                 // Enterprise hides the plugin plaza; personal keeps plugin / mcp / my.
+                 ...(enterpriseEdition
+@@ -689,11 +711,12 @@ export function MarketplacePage({
+                   value: tab,
+                   label: t(tab === 'my' ? 'connectorMarket.tabs.my' : `connectorMarket.tabs.${tab}Market`),
+                 })),
++                ...pluginTabs.map((tab) => ({ value: `plugin:${tab.key}`, label: tab.label })),
+               ]}
+             />
+           </div>
+ 
+-          <div className="flex items-center gap-3">
++          <div className={ActivePluginPage ? 'hidden' : 'flex items-center gap-3'}>
+             <InstallationFilterSelect value={installationFilter} onChange={setInstallationFilter} />
+             <PageToolbarSearch
+               wrapperTestId="connector-market-search"
+@@ -779,6 +802,14 @@ export function MarketplacePage({
+         </div>
+       </div>
+ 
++      {ActivePluginPage ? (
++        <div className="page-scroll min-h-0 flex-1 overflow-y-auto" data-testid="connector-market-plugin-tab">
++          <PluginBoundary>
++            <ActivePluginPage />
++          </PluginBoundary>
++        </div>
++      ) : (
++      <>
+       {/* 企业版连接器广场：与技能广场一致，展示当前目录源页签（单源也显示）。 */}
+       {topTab === 'mcp' && connectorSources.length > 0 && (
+         <div className="page-shell">
+@@ -1073,6 +1104,8 @@ export function MarketplacePage({
+         ) : null}
+         </div>
+       </div>
++      </>
++      )}
+ 
+       {tokenTarget && (
+         <ConnectTokenModal
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
+index 7e8838d7e..8d5c9e5c0 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
+@@ -23,6 +23,7 @@ import {
+   connectorApi,
+   type ConnectorSourceProvider,
+ } from '../../services/connectorApi';
++import { onConnectorTabSelected } from '../../applicationPlugins/connectorTabRequest';
+ 
+ // "管理我的插件/MCP" 一次性跳转握手：调用方（InputArea.tsx 的扩展面板）先把目标 tab 存进这个
+ // 模块级变量，再触发 `jiuwen:nav` 切到 connectorMarket——ConnectorMarketPanel 挂载是这次导航
+@@ -100,6 +101,8 @@ export function ConnectorMarketPanel({
+ }: ConnectorMarketPanelProps = {}) {
+   const { t } = useTranslation();
+   const [view, setView] = useState<View>({ name: 'market' });
++  // A plugin asked for one of its tabs: show the market, which selects the tab.
++  useEffect(() => onConnectorTabSelected(() => setView({ name: 'market' })), []);
+   // Enterprise hides the plugin plaza; personal keeps the original default.
+   const [topTab, setTopTab] = useState<TopTab>(() =>
+     pendingManageView ? 'my' : isEnterprise() ? 'mcp' : 'plugin',
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx b/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx
+index b74b6c8af..341a70d06 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx
+@@ -1,4 +1,5 @@
+ import type { JSX } from 'react';
++import { applicationPluginCodeBlock } from '../../../applicationPlugins/ApplicationPluginOutlet';
+ import { MermaidDiagram } from '../diagrams/MermaidDiagram';
+ import { SvgDiagram } from '../diagrams/SvgDiagram';
+ import type { FencedCodeAdapter, FencedCodeBlock, FencedCodeRendererProps } from './types';
+@@ -22,8 +23,21 @@ const FENCED_CODE_ADAPTERS: readonly FencedCodeAdapter[] = [
+ 
+ const ADAPTERS_BY_LANGUAGE = new Map(FENCED_CODE_ADAPTERS.map(adapter => [adapter.language, adapter]));
+ 
++const pluginAdapters = new Map<string, FencedCodeAdapter>();
++
++/** A bundled plugin's renderer for a language the host does not render itself; it sees streaming blocks too. */
++function pluginAdapter(language: string): FencedCodeAdapter | undefined {
++  const cached = pluginAdapters.get(language);
++  if (cached) return cached;
++  const Renderer = applicationPluginCodeBlock(language);
++  if (!Renderer) return undefined;
++  const adapter = { language, renderWhileStreaming: true, Renderer };
++  pluginAdapters.set(language, adapter);
++  return adapter;
++}
++
+ export function getFencedCodeAdapter(block: FencedCodeBlock): FencedCodeAdapter | null {
+-  const adapter = ADAPTERS_BY_LANGUAGE.get(block.language);
++  const adapter = ADAPTERS_BY_LANGUAGE.get(block.language) ?? pluginAdapter(block.language);
+   if (!adapter) return null;
+   if (!block.complete && !adapter.renderWhileStreaming) return null;
+   return adapter;
+diff --git a/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx b/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
+index 7ab0b6385..9e2813c6f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
+@@ -51,6 +51,9 @@ import PlusIcon from '../../assets/work-mode/plus.svg?react';
+ import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
+ import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
+ import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
++import { applicationPluginSessionIcon } from '../../applicationPlugins/ApplicationPluginOutlet';
++import { useSessionAgentTemplateName } from '../../applicationPlugins/sessionAgent';
++import { PluginBoundary } from '../../applicationPlugins/taskOutlets';
+ 
+ const pluginTaskStyles: WebUIStyleOverrides = {
+   Button: {
+@@ -210,6 +213,11 @@ function ConversationListItem({
+     align: 'left',
+   });
+   const title = getSessionTitle(session, t('multiSession.untitled'));
++  // A plugin may mark the task with its expert's icon (none: the row as it was).
++  const runtimeAgent = useSessionAgentTemplateName(session.session_id);
++  const pluginIcon = applicationPluginSessionIcon({
++    agentTemplateName: runtimeAgent ?? (session.session_equipment?.agent_template_name?.trim() || undefined),
++  });
+   const titleTooltipHandlers = {
+     onMouseEnter: (event: React.MouseEvent<HTMLSpanElement>) => {
+       const el = event.currentTarget;
+@@ -297,6 +305,11 @@ function ConversationListItem({
+         onClick={onSelect}
+         data-testid="multi-session-conversation-list-item-main"
+       >
++        {pluginIcon ? (
++          <span className="inline-flex shrink-0 items-center" data-testid="multi-session-conversation-list-item-plugin-icon">
++            <PluginBoundary>{pluginIcon}</PluginBoundary>
++          </span>
++        ) : null}
+         <span
+           className="conversation-list-item__title"
+           data-testid="multi-session-conversation-list-item-title"
+diff --git a/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+new file mode 100644
+index 000000000..d976db9df
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+@@ -0,0 +1,121 @@
++import assert from 'node:assert/strict';
++import { after, test } from 'node:test';
++import { JSDOM } from 'jsdom';
++
++const dom = new JSDOM('<!doctype html><html><body></body></html>');
++for (const [key, value] of Object.entries({
++  window: dom.window, document: dom.window.document, navigator: dom.window.navigator, CustomEvent: dom.window.CustomEvent,
++  IS_REACT_ACT_ENVIRONMENT: true,
++})) {
++  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
++}
++after(() => dom.window.close());
++
++const { act, createElement } = await import('react');
++const { createRoot } = await import('react-dom/client');
++const outlets = await import('../node_modules/.cache/application-plugin-outlets/taskOutlets.mjs');
++
++async function render(node) {
++  const host = document.createElement('div');
++  document.body.appendChild(host);
++  const root = createRoot(host);
++  await act(async () => root.render(node));
++  return { host, unmount: () => act(async () => root.unmount()) };
++}
++
++test('without plugins every outlet is empty and the host keeps its defaults', async () => {
++  const none = outlets.collectTaskOutlets([{}, { applicationPluginId: 'video-duplex', default: () => null }]);
++  assert.deepEqual(none.inputAbove, []);
++  assert.deepEqual(none.inputToolbar, []);
++  assert.deepEqual(none.inputChips, []);
++  assert.equal(none.codeBlocks.size, 0);
++  assert.deepEqual(none.connectorTabs, []);
++  assert.equal(outlets.renderPluginComponents(none.inputAbove, { hasHistory: false }), null);
++  assert.deepEqual(outlets.mergeTaskInputHidden(none.inputHide, { agentTemplateName: 'kb-modeling' }),
++    { mode: false, permission: false, projectDir: false });
++  assert.equal(outlets.firstAnswer(none.welcome, { agentTemplateName: 'kb-modeling' }), undefined);
++  assert.equal(outlets.firstAnswer(none.sessionIcon, {}), undefined);
++
++  const { host, unmount } = await render(createElement(() => outlets.renderPluginComponents(none.inputToolbar, {})));
++  assert.equal(host.innerHTML, '');
++  await unmount();
++});
++
++test('plugin exports are collected; hide flags merge, the first answer and the first claim win', () => {
++  const Card = () => null;
++  const Other = () => null;
++  const Tab = () => null;
++  const Chips = () => null;
++  const first = {
++    applicationPluginTaskInputChips: Chips,
++    applicationPluginTaskInputHide: ({ agentTemplateName }) =>
++      (agentTemplateName === 'kb-modeling' ? { mode: true, projectDir: true } : undefined),
++    applicationPluginTaskWelcome: ({ agentTemplateName }) =>
++      (agentTemplateName === 'kb-modeling' ? { title: 'WorkSwarm 建模', suggestions: ['a'] } : undefined),
++    applicationPluginCodeBlocks: { 'KB-Card': Card },
++    applicationPluginConnectorTabs: [{ key: 'ds', label: '数据源', Component: Tab }, { key: '', label: 'x', Component: Tab }],
++  };
++  const second = {
++    applicationPluginTaskInputHide: () => ({ permission: true }),
++    applicationPluginTaskWelcome: () => ({ title: 'other' }),
++    applicationPluginCodeBlocks: { 'kb-card': Other, 'not-a-component': 'x' },
++    applicationPluginConnectorTabs: [{ key: 'ds', label: 'again', Component: Tab }],
++  };
++  const all = outlets.collectTaskOutlets([first, second]);
++  assert.deepEqual(outlets.mergeTaskInputHidden(all.inputHide, { agentTemplateName: 'kb-modeling' }),
++    { mode: true, permission: true, projectDir: true });
++  assert.deepEqual(outlets.mergeTaskInputHidden(all.inputHide, {}), { mode: false, permission: true, projectDir: false });
++  assert.equal(outlets.firstAnswer(all.welcome, { agentTemplateName: 'kb-modeling' }).title, 'WorkSwarm 建模');
++  assert.equal(outlets.firstAnswer(all.welcome, {}).title, 'other');
++  assert.equal(all.codeBlocks.get('kb-card'), Card);
++  assert.equal(all.codeBlocks.size, 1);
++  assert.deepEqual(all.connectorTabs.map((tab) => tab.label), ['数据源']);
++  assert.deepEqual(all.inputChips, [Chips]);
++});
++
++test('a failing plugin drops only its own piece', async () => {
++  const originalError = console.error;
++  console.error = () => {};
++  try {
++    const Broken = () => { throw new Error('boom'); };
++    const Fine = ({ hasHistory }) => createElement('span', null, hasHistory ? 'history' : 'fresh');
++    const all = outlets.collectTaskOutlets([
++      { applicationPluginTaskInputAbove: Broken, applicationPluginTaskWelcome: () => { throw new Error('x'); } },
++      { applicationPluginTaskInputAbove: Fine, applicationPluginTaskWelcome: () => ({ title: 'ok' }) },
++    ]);
++    const { host, unmount } = await render(
++      createElement(() => outlets.renderPluginComponents(all.inputAbove, { hasHistory: true })));
++    assert.equal(host.textContent, 'history');
++    await unmount();
++    assert.equal(outlets.firstAnswer(all.welcome, {}).title, 'ok');
++  } finally {
++    console.error = originalError;
++  }
++});
++
++test('a plugin code block sees its language and whether the block is still streaming', async () => {
++  const seen = [];
++  const Renderer = (props) => { seen.push(props); return createElement('b', null, props.code); };
++  const Block = outlets.pluginCodeBlockRenderer('kb-card', Renderer);
++  const { host, unmount } = await render(createElement(Block, { code: '{"card":"crd_1"}', complete: false }));
++  assert.equal(host.textContent, '{"card":"crd_1"}');
++  assert.deepEqual(seen.at(-1), { code: '{"card":"crd_1"}', language: 'kb-card', streaming: true });
++  await unmount();
++});
++
++test('a plugin can ask for its connector market tab from anywhere', async () => {
++  const requests = await import('../node_modules/.cache/application-plugin-outlets/connectorTabRequest.mjs');
++  const navigations = [];
++  const selected = [];
++  window.addEventListener('jiuwen:nav', (event) => navigations.push(event.detail));
++  requests.installConnectorTabRequests();
++  requests.installConnectorTabRequests();
++  const stop = requests.onConnectorTabSelected((key) => selected.push(key));
++  window.dispatchEvent(new window.CustomEvent('jiuwenswarm:connector-market:open-tab', { detail: { key: ' kb-datasource ' } }));
++  window.dispatchEvent(new window.CustomEvent('jiuwenswarm:connector-market:open-tab', { detail: { key: 3 } }));
++  stop();
++  assert.deepEqual(navigations, ['connectorMarket']);
++  assert.deepEqual(selected, ['kb-datasource']);
++  assert.equal(requests.takePendingConnectorTab(), 'kb-datasource');
++  assert.equal(requests.takePendingConnectorTab(), null);
++});
