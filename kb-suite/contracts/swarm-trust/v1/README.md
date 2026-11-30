@@ -23,7 +23,7 @@ kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（`deploy/comp
 |---|---|---|---|
 | `typ` | `JWT` | `principal+jwt` | `deleg+jwt` |
 | `iss` | 登录服务（kb-auth 为 `kb-auth`） | `swarm`（可配置） | `swarm`（可配置） |
-| `aud` | `swarm` | `swarm` | 接收方：`kb-gateway`、`swarm-llm`、`swarm-mcp` |
+| `aud` | `swarm` | `swarm` | 接收方：`kb-gateway`、`swarm-llm`、`swarm-mcp`、`onto-hub`、`onto-data`、`ks-auth` |
 | 有效期 | 5 分钟 | 12 小时 | 10 分钟 |
 | 公钥 | 登录服务的 `/.well-known/jwks.json` | Swarm 的 `/.well-known/jwks.json` | 同左 |
 
@@ -51,7 +51,34 @@ kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（`deploy/comp
 | `llm:invoke` | 经代理入口调模型 |
 | `mcp:invoke` | 经代理入口调连接器 |
 
+本体包服务（onto-hub）、数据服务（onto-data）和 knowledge-scaffold 上游的权限：
+
+| scope | 能力 |
+|---|---|
+| `onto:read` | 看本体包、用本体包提问 |
+| `onto:write` | 构建、发布、改映射草稿 |
+| `onto:manage` | 本体包权限、当前版本、删除、发布映射修订；智能体启停 |
+| `data:read` | 读数据源结构、按映射查询数据 |
+| `data:manage` | 建、改、删连接器，填凭据 |
+| `ks:act` | 以用户身份在 knowledge-scaffold 上游（建模、消费、评测）办事；只用来换 `aud=ks-auth` 的令牌，auth-server 交换时要求带它 |
+
 实际能力 = 服务密钥的能力 ∩ 令牌的 scope ∩ 用户在这个知识库上的角色（见 kb-gateway `access.py`）。
+本体包、数据源上的角色由 onto-hub、onto-data 自己判定（见 `ontology-package/v1` §2、`ontology-data/v1`）。
+
+参与者第一次出现时的默认 scope：
+
+| 参与者 | 默认 scope |
+|---|---|
+| `agent:kb-modeling`、`agent:kb-consumer` | `onto:read onto:write data:read kb:read ks:act` |
+| `plugin:kb-onto` | `onto:read onto:write onto:manage data:read data:manage kb:read ks:act` |
+| 其他 `plugin:*` | `kb:read kb:write kb:manage` |
+| 其他 `agent:*` | `kb:read llm:invoke mcp:invoke` |
+| `mcp:*` | `kb:read mcp:invoke` |
+| `team:*` | `llm:invoke mcp:invoke kb:read` |
+
+委托令牌只发给列出的接收方：`kb-gateway`、`swarm-llm`、`swarm-mcp`、`onto-hub`、`onto-data`、`ks-auth`，
+以及委托连接器登记的接收方（Swarm 的 `JIUWENSWARM_TRUST_AUDIENCES` 可改）。持委托令牌换另一个接收方的令牌时，
+scope 只能缩小，用户、参与者、会话、追踪编号和 `gnt` 不变。
 
 ## 4. 请求头
 
