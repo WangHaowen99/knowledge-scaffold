@@ -1758,8 +1758,9 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 `POST /api/v1/projects/{id}/conversations` · 所有者 · 旧：`POST /api/projects/{id}/session/conversations` · 审计：是 · 依据：ADR 0013 · 页面：chat-states
 
 - 请求：`{title?: string}`。
-- 响应 `201`：`Conversation`。发第一条消息时引擎才换绑过来。
-- 错误：`session_busy`（当前有对话在运行）。
+- 响应 `201`：`Conversation`。发第一条消息时引擎才换绑过来。插件对话（`kind: "plugin"`）建时标题是占位的「新插件」，没绑草稿前
+  首条消息换掉它（同建模对话的自动标题），绑草稿后是插件名。
+- 错误：`session_busy`（当前有对话在运行）。另一条对话只是在等你回答（决策卡、确认卡）时不算，照常新建。
 
 #### S-03 重命名对话
 
@@ -1823,6 +1824,9 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   这时还没有用户气泡，`message_id` 为 null，开始时才写 `message.user`（`delivery="immediate"`，带原来的 `origin`）。最多存一条，已有时回 `next_occupied`。
 - `deferred`：自主构建运行对话里的补充说明，下一步开始前带给助手（不打断运行）。
 - `queued`：会话池满，排队。
+
+另一条对话只是在等你回答（决策卡、确认卡）时不回 `session_busy`：那条对话没回答的问题按 `reason`「已转到别的对话」撤回（EC-34），
+这一轮停下、记为打断（EC-05，可以从打断处继续），引擎让给这条。S-20 发命令同样处理。
 
 错误：
 
@@ -1940,6 +1944,8 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - 条目：`label` 是按钮名（主命令叫节点名，和 FL-01 节点动作、建议条、对话气泡、排队条、执行记录同一个叫法）；`target` 是完整命令
   文本（`/ontology-research 追加`），前端发 S-20 时拆成 `command`、`text` 并带 `display_label`；`node_id` 是按钮所在的节点；
   `primary` 表示是这个节点的主命令；`command` 是命令名（`target` 的第一个词），界面不显示；`description` 恒为空串。
+- 脚本节点（`kind: script`，不是面板节点）同导航栏：主条目叫节点名、`kind: "node"`、`target` 和 `node_id` 是节点编号、`command` 为空串，
+  前端调 FL-05 在沙箱里跑；包另外声明的主命令不列（没声明命令的脚本步骤也列）。其余条目没有 `kind` 字段，照旧发 S-20。
 - 界面（节点模型重构 2b 前端）：输入框打「/」或点「全部命令」打开菜单，每次打开重取一次。分组、条目和响应一致，组名就是节点名，
   只显示按钮名（不显示 `description`、命令名和条数）。斜杠后面接着打字按 `label` 筛（不分大小写），↑↓ 选、回车执行、Esc 只关菜单；
   没有匹配时菜单收起，回车按原文发送。⌘K 用同一份数据、同一套筛法，叫法一样。执行发 `S-20`：`target` 拆成 `command`、`text`，
@@ -2120,7 +2126,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   `/ontology-trace 全部`（原来 `/ontology-trace`，会先问做哪种）。
 - 刷新过期节点：节点声明了 `refresh_scope: changed_entries`、此刻过期且算得出改动范围时，命令改为 `<主命令> <条目名…> --since <确认时提交前 12 位>`（只查改动，ADR-0100）；算不出时照旧。
 - 响应 `202`：同 `S-20`。
-- 脚本节点（`kind: script`）当场在沙箱里跑完，响应 `200`：节点视图加 `run: {state, output, commit, version_label, duration_ms, runtime, warnings}`。`warnings: [{code: "pack_gate", level: "warning", message, gate, path}]` 是输出没过的包提交门禁：只提示，输出照常写进版本（F3b）。
+- 脚本节点（`kind: script`）当场在沙箱里跑完，跑完按主线现状重记这一步的基线（过期、做法变了的重跑后放行），响应 `200`：节点视图加 `run: {state, output, commit, version_label, duration_ms, runtime, warnings}`。`warnings: [{code: "pack_gate", level: "warning", message, gate, path}]` 是输出没过的包提交门禁：只提示，输出照常写进版本（F3b）。
 - 错误：`node_not_found`、`flow_assembly_failed`、`autobuild_running`。
 
 #### BP-01 建模蓝图
@@ -2475,7 +2481,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   | `checks` | `CompatCheck[]` | 内核接口 `kernel_api`、会话引擎、依赖、命令 / 子代理 / 脚本名唯一、流程组装、`page_api` |
   | `brings` | object | `{summary_md, commands: int, agents: int, skills: int, nodes: [{id, title, placement}], pages: [{id, title}], subpages: [{parent, id, title}]}` |
   | `ui_effect` | object | `{kind: "page"\|"subpages"\|"none"\|"kernel", text}`，如「启用后左栏出现「场景模拟」」 |
-  | `effective` | string | `next_message\|next_safe_point\|immediate`：行业包这类纯数据包是 `immediate` |
+  | `effective` | string | `next_message\|next_safe_point\|immediate`：行业包这类纯数据包是 `immediate`；项目里没有助手在跑（不在跑、排队、连接、等确认，没有自主构建）时启用当场生效，也是 `immediate` |
   | `impact` | object | `{needs_review_after_upgrade: int, affected_artifacts: int, note}`：节点完成判定变化等 |
   | `blocked_reason` | string \| null | 如「需要先升级基础建模能力」 |
 
@@ -2496,7 +2502,8 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - 请求：`{name, version?: string}`，缺省取 stable 最新版。
 - 效果：
   - 改 `packs.lock`，作为一个变更集自动合入（`Onto-Source: plugin`），可撤回；
-  - 下一条消息前重新装配。
+  - 项目里没有助手在跑时当场重新装配（`effective: "immediate"`，导航栏、全部命令、发布检查随项目流 `assembly.updated`、
+    `flow.updated` 刷新；引擎还连着的话下一条消息照样按指纹重连）；有一轮在跑时下一条消息前重新装配。PL-07～PL-10 同。
 - 响应 `201`：`{pack: ProjectPack, commit, version_label, effective: "next_message"|"next_safe_point"|"immediate", extensions_pending_hash}`。
 - 错误：`pack_not_found`、`pack_already_enabled`、`pack_incompatible`、`pack_unavailable`、`page_api_unsupported`、`flow_assembly_failed`、`write_scope_locked`。
 
@@ -2507,6 +2514,8 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - 请求：`{to_version: string, effective?: "next_message"|"next_autobuild"}`。
   - `next_autobuild` 对应「只在下次自主构建时启用新版本」。
 - 节点完成判定变了的话，旧的「已确认」标为「需复核」（6.9）。
+- 插件节点的做法变了（脚本节点的脚本、agent 节点主命令文件的内容），旧的「已确认」作废、按过期处理（FL-01 `stale`），
+  重跑后放行；只改节点名、说明不算。
 - 响应：同 `PL-06`。
 - 错误：同 `PL-06`，加 `pack_not_enabled`、`pack_version_not_found`。
 
@@ -2913,6 +2922,13 @@ ADR-0098：端到端验证在发布后的独立评测里做，onto 不再收回�
 旧路径 `GET /api/projects/{id}/package/solver-validations/latest` 回 `410 endpoint_removed`。`SV-01` 的响应去掉
 `gate`、`receipt`，改带 `requires_validation_after_publish: bool`（启用了需要验证的求解契约时为 true，发布时要确认）。
 
+#### SV-05 旧验证用例导出
+
+`GET /api/v1/projects/{id}/solver/validation-cases` · 所有者 · 旧：`GET /api/projects/{id}/package/solver-validations/cases` · 审计：否 · 依据：develop !640 · 页面：scripts（求解验证卡「导出验证用例（JSON）」）
+
+- 只读导出建模侧原有的验证用例（`.ontology-state/solver-validation-cases.json`，已停止维护），供导入独立评测的求解验证集。
+- 响应：`{cases: object[]}`；文件不存在、损坏或结构不对时 `cases` 为空，只保留对象形态的条目。界面为空时提示「建模侧没有保存过验证用例」，不下载。
+
 ---
 
 ### 3.19 证据源
@@ -3303,25 +3319,11 @@ ADR-0101 随反馈演进包删除了 `ES-07` 和读批次的 `R-11`、`R-12`、�
 
 `POST /api/v1/projects/{id}/evaluations/{run_id}/modeling-result` 随评测优化删除。
 
-#### ES-09 旧版评测记录
+#### ES-09～ES-11 旧版评测记录（已删除，develop !640）
 
-`GET /api/v1/projects/{id}/legacy-evaluations` · 所有者 · 旧：`GET /api/projects/{id}/eval/status`（410，successor 指这里） · 审计：否 · 页面：publish
-
-- 评测移出 onto 之前最近一轮的「评测执行详情」（develop 的 `GET /eval/status` 里的 `state`），只读；状态读 `.ontology-state/eval.json`，启动迁移不再删它。
-- 响应：`{state}`。`state` 没有旧记录时是 `{}`；仍是 `running` 的显示为 `interrupted`（旧运行器已删，不改盘上记录），`resumable` 恒为 false。
-  `evolution`、`evolution_enabled` 随反馈演进包删除（ADR-0101）。
-
-#### ES-10 旧版评测报告
-
-`GET /api/v1/projects/{id}/legacy-evaluations/{id}` · 所有者 · 审计：否 · 页面：publish
-
-- `{id}` 是报告文件名去掉 `.md`（`eval-<日期>-<时间>`）。响应：`{id, path, content, truncated}`，最多 2 MiB。
-
-#### ES-11 旧版报告的完整回答
-
-`GET /api/v1/projects/{id}/legacy-evaluations/{id}/answers/{result_id}` · 所有者 · 审计：否 · 页面：publish
-
-- 读同名 `.answers.json` 附件（develop 报告预览的首选来源）。响应：同 `ES-05`。错误：`answer_not_found`（「完整回答证据不可用」或「完整回答证据不存在或不属于当前评测轮次」）、`not_found`。
+develop 删除了建模服务里的数据评测接口和「旧版评测记录」入口，本组随之删除：`GET /api/v1/projects/{id}/legacy-evaluations`、
+`…/legacy-evaluations/{id}`、`…/legacy-evaluations/{id}/answers/{result_id}` 回 `404 not_found`。工作区里已有的 `reports/eval-*.md`
+和附件留在文件树里，`.ontology-state/eval.json` 留着不读。旧接口 `/api/projects/{id}/eval/*` 读写都回 `410 endpoint_removed`，没有替代。
 
 #### ES-12 旧版报告的评测优化（已删除，ADR-0101）
 
@@ -3926,8 +3928,10 @@ AuditEntry = {at, actor, action, description}
 `PUT /api/v1/admin/settings/thinking` · admin · 旧：— · 审计：是 · 依据：自主构建提速（11-18 用户定） · 页面：sys（模型接入）
 
 - 请求：`{on: bool}`。模型先思考再回答，两个引擎都管；没设过 = 关。
-- 关：稳定引擎 `MAX_THINKING_TOKENS=0`；内测引擎每次请求带 `ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`（默认 `{"enable_thinking": false}`）。
-  开：稳定引擎沿用 `ONTO_WEB_MAX_THINKING_TOKENS`（没配 = CLI 默认）；内测引擎带 `ONTO_WEB_JIUWEN_EXTRA_BODY`（默认给思考封顶 16000 token）。
+- 关：稳定引擎 `MAX_THINKING_TOKENS=0`，接非 Claude 模型时再经 `CLAUDE_CODE_EXTRA_BODY` 带 `ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY`
+  （默认 `{"thinking": {"type": "disabled"}}`）；内测引擎每次请求带 `ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`（默认 `{"enable_thinking": false}`）。
+  开：稳定引擎沿用 `ONTO_WEB_MAX_THINKING_TOKENS`（没配 = CLI 默认），接非 Claude 模型时带 `ONTO_WEB_CLAUDE_EXTRA_BODY`（默认给思考封顶
+  16000 token）；内测引擎带 `ONTO_WEB_JIUWEN_EXTRA_BODY`（默认给思考封顶 16000 token）。非 Claude 模型 = 模型名不含 `claude`（ADR-0114）。
 - 计入会话配置指纹：在线会话在下一条消息前重连，自主构建从下一步起生效。
 - 响应：`{on}`。
 
@@ -4747,7 +4751,7 @@ AuditEntry = {at, actor, action, description}
 | `versions` | 版本历史与对比 | `V-01`～`V-08`、`F-06`、`F-03` | EP-05 |
 | `scenarios` | 场景模拟（插件） | `AR-01`、`AR-02`、`AR-03`、`AR-04`、`AR-05`、`AR-06`、`AR-07`、`AR-09`（类型 `trace.scenario`、`trace.mock`）、`S-20`（场景模拟、交互模拟、补齐过期场景、按场景补生成、行内 ▶）、`S-19`、`CS-06`、`IN-01`（`pack=trace` 角标）、`PL-12` | EP-03、EP-06、EP-10 |
 | `knowledge` | 知识沉淀（插件，已删除，ADR-0101） | — | — |
-| `scripts` | 代码生成与求解（插件） | `SC-01`、`SC-02`、`SC-03`、`SV-01`～`SV-03`、`ST-04`（脚本只读预览）、`S-20`（扫描、生成脚本、修复、重新生成、按模板重新生成）、`S-19`、`CS-06` | EP-03、EP-06、EP-10 |
+| `scripts` | 代码生成与求解（插件） | `SC-01`、`SC-02`、`SC-03`、`SV-01`～`SV-03`、`SV-05`、`ST-04`（脚本只读预览）、`S-20`（扫描、生成脚本、修复、重新生成、按模板重新生成）、`S-19`、`CS-06` | EP-03、EP-06、EP-10 |
 | `proj-settings` | 项目设置 | `P-04`、`P-05`、`P-06`、`P-07`、`P-12`、`P-13`、`P-14`、`C-06`、`A-09`、`AB-01`、`AB-02`、`AB-03`、`AB-18`、`BP-01`（范围里的分段清单）、`PL-05`～`PL-11`、`M-01`～`M-04` | EP-08、EP-20 |
 | `plugins` | 插件中心 | `PL-01`、`PL-03`、`PL-06`、`PL-07` | EU-01 |
 | `plugin-detail` | 插件详情 | `PL-02`、`PL-03`、`PL-07`、`PL-09`、`PL-05` | — |
@@ -4803,7 +4807,8 @@ AuditEntry = {at, actor, action, description}
 | `PUT /api/projects/{id}/package/solver-contract` | `SV-02` | 改写；`baseRevision` 改为 `base_revision` |
 | `POST /api/projects/{id}/package/solver-contract/check` | `SV-03` | 改写 |
 | `GET /api/projects/{id}/package/solver-validations/latest` | —（SV-04 退役，ADR-0098） | 删除 |
-| `GET/PUT /api/projects/{id}/package/solver-validations/cases` | — | 删除（第 11 章、14#2） |
+| `GET /api/projects/{id}/package/solver-validations/cases` | `SV-05` | 改写（只读导出，同 develop） |
+| `PUT /api/projects/{id}/package/solver-validations/cases` | — | 删除（第 11 章、14#2） |
 | `POST /api/projects/{id}/package/solver-validations` | —（求解验证在评测服务里做，ADR-0098） | 删除 |
 | `POST /api/projects/{id}/objects/{key}/data-source` | `PB-02` | 改写；方法改 PUT |
 | `GET /api/projects/{id}/files` | `F-01` | 改写；去掉写副作用 |
@@ -4819,7 +4824,7 @@ AuditEntry = {at, actor, action, description}
 | `PATCH /api/projects/{id}/resource-meta` | `R-03` | 改写 |
 | `DELETE /api/projects/{id}/resources` | `R-04` | 改写 |
 | `GET/PUT /api/projects/{id}/mcp` | `P-14` | 改写 |
-| `GET/POST/PUT/DELETE /api/projects/{id}/eval/*`（18 个） | GET 的替代是 `ES-09`（旧版评测记录只读） | 删除（第 11 章、ADR-0092） |
+| `GET/POST/PUT/DELETE /api/projects/{id}/eval/*`（18 个） | —（旧版评测记录随 develop !640 删除） | 删除（第 11 章、ADR-0092） |
 | `GET/PUT /api/projects/{id}/engine` | `P-12` | 改写 |
 | `GET /api/projects/{id}/studio/graph` | `ST-02` | 改写 |
 | `GET /api/projects/{id}/studio/elements/{eid}/flow` | `ST-05` | 改写 |
@@ -5333,6 +5338,7 @@ type CommandItem = {
   target: string;                 // 节点模型重构 2b：完整命令文本，如「/ontology-research 追加」
   pack: string; node_id: string;  // 按钮所在的节点
   primary: boolean;               // 节点模型重构 2b：是不是这个节点的主命令
+  kind?: "node";                  // 脚本节点的主条目：按 node_id 调 FL-05，不发 S-20
   args_schema: object | null;
   available: boolean; unavailable_reason: string | null;
 };
@@ -5356,6 +5362,8 @@ type ProgressStep = { id: string; text: string; meta: string; state: "done" | "r
 ```ts
 // 详设 6.6：8 种状态 + 2 个附加标记
 type NodeState = "not_ready" | "ready" | "running" | "pending_confirm" | "confirmed" | "stale" | "skipped" | "blocked";
+// blocked：挡住它的关卡没过。发布前的关卡（blocks 含 core.publish）过期也算没过；挂在建模步骤前的关卡过期不挡。
+// 导航栏上脚本节点的主按钮调 FL-05（在沙箱里跑脚本），不发包里声明的同名命令。
 
 type FlowNode = {
   id: string; title: string;      // core.validate 的 title 恒为「校验」（11-05 起场景模拟包不再改它的显示名）
@@ -5439,8 +5447,15 @@ type Blueprint = {
   questions: { id: string; title: string; background: string;
                kind?: "goal";             // 资料和建模目标对不上时的目标问题，最多一个
                suggested_goal?: string | null;   // 目标问题的建议改写；选项为「改成：…」「保持原目标」
-               options: { id: string; label: string }[];
-               answer: { option_id?: string; custom_text?: string } | null }[];
+               options: { id: string; label: string; effect?: string }[];   // effect：选它会怎么改知识包（登记来的问题）
+               answer: { option_id?: string; custom_text?: string; by?: "user" | "auto"; at?: time } | null;
+               // 以下只有各步登记来的问题（决定清单，ADR-0113）才有
+               target?: { kind: "object" | "attribute" | "operation" | "rule" | "metric" | "item" | "scope";
+                          name: string; attribute?: string };    // 落点
+               category?: "含义" | "范围" | "冲突" | "取舍";
+               recommended?: string; conservative?: string;  // 选项 id
+               confidence?: number; sources?: string[]; origin?: string;   // origin：登记它的步骤名
+               applied?: boolean; assumption?: boolean }[];
   research: { verified: boolean; report_id: string | null };
   evidence_hint: null;            // 恒为 null（证据采集已删除，ADR-0101）
   revision: string; updated_at: time;
@@ -5725,7 +5740,7 @@ type GateResult = {
   id: string; order: number; title: string;
   source: { kind: "platform" | "pack" | "flow"; label: string; pack?: string };
   status: "pass" | "fail" | "not_run" | "warn";
-  summary: string;                // 「3 个对象和数据表对不上」「还没运行 · 挡住发布」
+  summary: string;                // 「3 个对象和数据表对不上」「还没运行」；流程关卡通过时「已完成」「已跳过」，过期是「过期」（挡发布）
   blocking: boolean; degradable: boolean;
   findings: Finding[];
   action: SuggestionAction | null;   // 如合规检查「去运行」

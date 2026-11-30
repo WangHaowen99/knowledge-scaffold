@@ -136,6 +136,23 @@ def test_iteration_entries_expose_revert_permission(hub):
     assert all(item['can_revert'] is False for item in result['items'])
 
 
+def test_tag_entry_follows_write_permission(tmp_path, monkeypatch):
+    """develop !647：历史条目带 can_tag，与标记接口的写权限一致。本分支项目只有所有者能看历史、能标记，
+    所以历史里恒为 true；非所有者读历史、打标记都被拒（见 test_ownership）。"""
+    manager = WorkspaceManager(tmp_path / 'modeling', tmp_path / 'assets')
+    monkeypatch.setattr(config, 'DATA_DIR', tmp_path / 'modeling')
+    monkeypatch.setattr(deps, 'workspaces', manager)
+    monkeypatch.setattr(auth, 'ENABLED', False)
+    monkeypatch.setattr(config, 'BACKUP_INTERVAL_HOURS', 0)
+    pid = manager.create_project('project_alpha')['id']
+    manager.write_file(pid, 'notes.md', 'synthetic content')
+    with TestClient(app) as client:
+        history = client.get(f'/api/v1/projects/{pid}/history').json()['items']
+        assert history and all(item['can_tag'] is True for item in history)
+        tagged = client.post(f'/api/v1/projects/{pid}/versions/tags', json={'commit': history[0]['commit'], 'label': '合成标记'})
+        assert tagged.status_code == 201
+
+
 @pytest.mark.parametrize('cursor', ['x', '1', '1:', '-1:0', '1:2:3', '1:on'])
 def test_invalid_cursor_is_rejected(cursor):
     with pytest.raises(WorkspaceError) as exc:

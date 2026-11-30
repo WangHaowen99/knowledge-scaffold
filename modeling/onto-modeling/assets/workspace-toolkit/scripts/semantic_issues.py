@@ -10,7 +10,9 @@
 目录 `.ontology-state/semantic/<运行号>/`（不进版本）：
     run.json        运行模式：full / incremental / change（只查改动）/ regression（修复后回归）
     <部分>.jsonl    这一部分记下的问题，一行一条
-    <部分>.done     做完的检查项，一行一个；`*` 表示整份做完（PART=all）
+    <部分>.done     做完的检查项，一行一个；`*` 表示整份做完（PART=all、script）
+
+部分 script 是 `semantic_rules.py scan` 记的：语义检查里按写法能判定的部分由脚本先查，问题和模型查的合并成同一份报告。
 
 子命令：
     init [--mode M]                     建运行目录，打印路径
@@ -40,14 +42,17 @@ _RUN_NAME = re.compile(r'\d{8}-\d{6}-[0-9a-f]{4}')
 CHECKS = {
     'operation': (
         '逻辑步骤完整性', '输入参数使用', '输出可推导性', '子流程调用合理性', '前提与逻辑一致性', '对象关联分类',
-        '流程关联完整性', '兜底完整性', '空值语义区分', 'Data/Operation 内容边界与口径一致', '写作风格',
+        '兜底完整性', '空值语义区分', 'Data/Operation 内容边界与口径一致', '写作风格',
     ),
     'object': ('描述歧义', '关联合理性', '业务合理性', '关联对象数据支撑'),
-    'cross': ('对象生命周期', '字段引用', '语义口径一致性', '派生属性声明完整性', '规则冲突检测'),
+    'cross': ('字段引用', '派生属性声明完整性', '规则冲突检测'),
 }
 WHOLE_PART = 'all'
-PARTS = (*CHECKS, WHOLE_PART)
-PART_LABELS = {'operation': '操作类', 'object': '对象类', 'cross': '跨文档', WHOLE_PART: '整份'}
+SCRIPT_PART = 'script'
+PARTS = (*CHECKS, WHOLE_PART, SCRIPT_PART)
+PART_LABELS = {
+    'operation': '操作类', 'object': '对象类', 'cross': '跨文档', WHOLE_PART: '整份', SCRIPT_PART: '脚本检查',
+}
 WHOLE_MARK = '*'
 
 SEVERITIES = ('错误', '警告', '建议')
@@ -148,21 +153,21 @@ def _done_items(run_dir: Path, part: str) -> list[str]:
 
 def _missing(run_dir: Path, part: str) -> list[str]:
     done = set(_done_items(run_dir, part))
-    if part == WHOLE_PART:
+    if part not in CHECKS:
         return [] if WHOLE_MARK in done else [PART_LABELS[part]]
     return [name for name in CHECKS[part] if name not in done]
 
 
 def mark_done(run_dir: Path, part: str, raw_check: str | None) -> str:
     check = _check(part, raw_check)
-    if part != WHOLE_PART and check is None:
+    if part in CHECKS and check is None:
         left = '、'.join(_missing(run_dir, part)) or '无'
         raise UsageError(f'PART={part} 要带 --check <检查项>；还没做完的：{left}')
     item = check or WHOLE_MARK
     if item not in _done_items(run_dir, part):
         with (run_dir / f'{part}.done').open('a', encoding='utf-8') as handle:
             handle.write(item + '\n')
-    if part == WHOLE_PART:
+    if part not in CHECKS:
         return f'已标做完：{check}' if check else '已标完成：整份检查做完了'
     left = _missing(run_dir, part)
     if not left:
@@ -313,7 +318,7 @@ def status(run_dir: Path, parts: list[str]) -> str:
     for part in parts:
         count = len(_read_issues(run_dir / f'{part}.jsonl'))
         missing = _missing(run_dir, part)
-        if part == WHOLE_PART:
+        if part not in CHECKS:
             state = '已标完成' if not missing else '未标完成'
         else:
             total = len(CHECKS[part])

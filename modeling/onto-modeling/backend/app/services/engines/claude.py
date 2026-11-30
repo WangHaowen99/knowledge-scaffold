@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
 import time
 import uuid
 from pathlib import Path
@@ -22,6 +24,7 @@ from .. import subagent_result
 from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, safe_json
 from .jiuwen_progress import THINKING_EVERY
 
+_log = logging.getLogger(__name__)
 _RAW_ERROR_PATTERN = None  # 延迟编译
 _CONFIG_ERROR_PATTERN = None
 
@@ -189,12 +192,43 @@ def _session_env(owner: str = "") -> dict:
     if owner:
         # 个人配置出错要让本次连接失败，吞掉会悄悄改用部署机的 Key
         env.update(model_settings.session_env(owner))
-        return env
-    try:
-        env.update(model_settings.session_env())
-    except Exception:
-        pass
+    else:
+        try:
+            env.update(model_settings.session_env())
+        except Exception:  # noqa: BLE001 - 管理员配置读不出时沿用部署环境变量（原行为）
+            _log.warning("读取管理员模型配置失败，沿用部署环境", exc_info=True)
+    body = _thinking_extra_body(env, model_settings.thinking_enabled())
+    if body:
+        env["CLAUDE_CODE_EXTRA_BODY"] = body
     return env
+
+
+def _json_object(raw: str, name: str) -> dict:
+    try:
+        value = json.loads(raw) if raw else {}
+    except ValueError:
+        _log.warning("%s 不是合法 JSON，忽略", name)
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _thinking_extra_body(env: dict, thinking: bool) -> str:
+    """思考开关对非 Claude 模型生效（ADR-0114），返回要设的 CLAUDE_CODE_EXTRA_BODY；不用设时返回空串。
+
+    CLI 只给它认识的 Claude 模型发思考参数；接 GLM、千问等模型时 MAX_THINKING_TOKENS=0 什么也不发，
+    模型按网关默认照常思考、不封顶。这里明确带上：关 = ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY，开 = ONTO_WEB_CLAUDE_EXTRA_BODY。
+    部署里原有的 CLAUDE_CODE_EXTRA_BODY 字段保留，同名字段以这里为准。没配模型（CLI 默认）或模型名含 claude 时
+    交给 CLI 自己处理。
+    """
+    model = str(env.get("ANTHROPIC_MODEL") or os.environ.get("ANTHROPIC_MODEL") or "")
+    if not model or "claude" in model.lower():
+        return ""
+    name = "ONTO_WEB_CLAUDE_EXTRA_BODY" if thinking else "ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY"
+    body = _json_object(config.CLAUDE_EXTRA_BODY if thinking else config.CLAUDE_QUIET_EXTRA_BODY, name)
+    if not body:
+        return ""
+    base = _json_object(os.environ.get("CLAUDE_CODE_EXTRA_BODY") or "", "CLAUDE_CODE_EXTRA_BODY")
+    return json.dumps({**base, **body}, ensure_ascii=False)
 
 
 def _is_session_state(message: Any) -> bool:

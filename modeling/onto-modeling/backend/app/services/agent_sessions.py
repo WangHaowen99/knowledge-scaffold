@@ -288,6 +288,8 @@ def purge_history(project_id: str) -> None:
 # 超时即硬终止引擎（续接点保留，下一条消息 resume）——保证"停止"按钮总能停
 INTERRUPT_TIMEOUT_SECONDS = 10
 KILL_TIMEOUT_SECONDS = 5
+# 在别的对话里发消息时，引擎绑着的那条只是在等你回答：它的问题按这个理由撤回（release_waiting）
+RELEASE_REASON = "已转到别的对话"
 # 判定执行超时时 session_error 带的 reason，前端据此把这一轮没收尾的子任务卡显示成「执行超时」
 STALL_TIMEOUT_REASON = "stall_timeout"
 # 停机时回收全部引擎的总时长上限。docker 停机宽限期 30 秒，uvicorn 先等连接关闭最多
@@ -320,6 +322,8 @@ class PendingPermission:
     # 资料分析里拿掉的流程走向问题（F3）：原始提问与已定的回答（原问题 → 回答），交回引擎时合进去
     full_input: dict | None = None
     preset: dict = field(default_factory=dict)
+    # 登记过的题（ADR-0113）：问题文字 → 决定清单里的问题编号；答完写回清单，待处理里不再重复列清单里的那一项
+    tickets: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -500,6 +504,11 @@ class Session:
 
     def is_connecting(self) -> bool:
         return self.connect_task is not None and not self.connect_task.done()
+
+
+def _waiting_only(session: "Session") -> bool:
+    return (bool(session.pending_permissions) and not session.is_connecting() and session.sending == 0
+            and session.state != "queued")
 
 
 def _recyclable(session: "Session") -> bool:
@@ -810,6 +819,29 @@ class SessionManager:
             "busy": _busy(session),
             "waiting": bool(session.pending_permissions),
         }
+
+    def waiting_only(self, project_id: str) -> bool:
+        """引擎绑着的对话只是在等你回答（决策卡、确认卡），没有在连接、排队或处理中的发送。"""
+        session = self._sessions.get(project_id)
+        return session is not None and _waiting_only(session)
+
+    async def release_waiting(self, project_id: str, conversation_id: str | None) -> bool:
+        """要在另一条对话里用引擎，而引擎绑着的那条只是在等你回答：问题按 RELEASE_REASON 撤回、这一轮停下（记为打断，
+        那条对话里可以从打断处继续），让出引擎。一张没人答的卡不该占住整个项目（同 take_over，先作答再打断）。
+        返回是否让出了；不需要让（没绑、绑的就是这条、在真跑）时 False。"""
+        session = self._sessions.get(project_id)
+        if session is None or not _waiting_only(session):
+            return False
+        if session.conversation_id == self.resolve_conversation(project_id, conversation_id):
+            return False
+        for request in list(session.pending_permissions.values()):
+            if not request.future.done():
+                request.future.set_result({"behavior": "deny", "message": RELEASE_REASON})
+        await self.interrupt(project_id, session.conversation_id)
+        deadline = time.monotonic() + INTERRUPT_TIMEOUT_SECONDS
+        while _busy(session) and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        return not _busy(session)
 
     async def take_over(self, project_id: str, reason: str) -> dict:
         """自主构建要开始而引擎正忙：没回答的问题按 reason 撤回、这一轮打断，等它停下。
@@ -2066,6 +2098,23 @@ class SessionManager:
                 full_input, tool_input = tool_input, stripped
                 if not stripped.get("questions"):
                     return {"behavior": "allow", "updated_input": {**full_input, "answers": preset}}
+        tickets: dict = {}
+        if tool_name == timeline.ASK_TOOL and session.exec_id and isinstance(tool_input, dict) \
+                and not _is_plugin(session):
+            from .session_host import exec_records, question_gate
+
+            record = await asyncio.to_thread(exec_records.get, session.project_id, session.exec_id)
+            gated = question_gate.applies_to(record)
+            gate = await asyncio.to_thread(question_gate.check, session.cwd, tool_input) if gated else None
+            if gate is not None:
+                # 提问门槛（ADR-0113）：没登记的退回；答过的不出卡，答案直接交回
+                if gate.deny:
+                    return {"behavior": "deny", "message": gate.deny}
+                preset = {**preset, **gate.preset}
+                full_input = full_input if full_input is not None else tool_input
+                if gate.display is None:
+                    return {"behavior": "allow", "updated_input": {**full_input, "answers": preset}}
+                tool_input, tickets = gate.display, gate.tickets
         if _policy_responder is not None:
             try:
                 decision = await _policy_responder(session, tool_name, tool_input, title, description)
@@ -2073,10 +2122,17 @@ class SessionManager:
                 _log.exception("项目 %s 的自主构建代答失败", session.project_id)
                 decision = None
             if decision is not None:
-                if preset and decision.get("behavior") == "allow":
+                if full_input is not None and decision.get("behavior") == "allow":
                     given = decision.get("updated_input") or {}
                     decision = {**decision, "updated_input": {**full_input, "answers": {
                         **preset, **(given.get("answers") or {})}}}
+                if tickets and decision.get("behavior") == "allow":
+                    from .autobuild.decide import SUSPEND_ANSWER
+                    from .session_host import question_gate
+
+                    await asyncio.to_thread(question_gate.record, session.cwd, tickets,
+                                            (decision.get("updated_input") or {}).get("answers") or {},
+                                            by="auto", skip=(SUSPEND_ANSWER,))
                 return decision
         request = PendingPermission(
             id=uuid.uuid4().hex[:12],
@@ -2087,6 +2143,7 @@ class SessionManager:
             future=asyncio.get_running_loop().create_future(),
             full_input=full_input,
             preset=preset,
+            tickets=tickets,
         )
         session.pending_permissions[request.id] = request
         timeout = config.PERMISSION_TIMEOUT_SECONDS
@@ -2127,6 +2184,11 @@ class SessionManager:
         finally:
             session.pending_permissions.pop(request.id, None)
             session.last_activity = time.time()  # 等确认的时间不算引擎无响应
+        if tickets and decision.get("behavior") == "allow":
+            from .session_host import question_gate
+
+            await asyncio.to_thread(question_gate.record, session.cwd, tickets,
+                                    (decision.get("updated_input") or {}).get("answers") or {}, by="user")
         if request.questions:
             answered = {item.get("question_id") for item in request.answers.values()}
             for question in request.questions:

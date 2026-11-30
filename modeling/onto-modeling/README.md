@@ -188,6 +188,11 @@ resume 续接模型上下文，界面无感。运行中的会话连续 `ONTO_WEB
 模型默认不思考（系统设置 → 模型接入 →「思考」，两个引擎都管）：关时稳定引擎 `MAX_THINKING_TOKENS=0`，内测引擎每次请求带
 `ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`；打开后内测引擎每次请求带 `ONTO_WEB_JIUWEN_EXTRA_BODY`（默认 `{"thinking_budget": 16000}`，
 给思考封顶，免得一次调用思考到输出上限；网关不认时改成它认的写法，留空 = 不附带）。
+稳定引擎接非 Claude 模型（GLM、千问等）时，CLI 不认识这个模型，`MAX_THINKING_TOKENS=0` 不会发关闭参数，模型照常思考、不封顶；
+平台经 `CLAUDE_CODE_EXTRA_BODY` 明确带上：关时 `ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY`（默认 `{"thinking": {"type": "disabled"}}`），
+开时 `ONTO_WEB_CLAUDE_EXTRA_BODY`（默认 `{"thinking": {"type": "enabled", "budget_tokens": 16000}}`），部署里原有的
+`CLAUDE_CODE_EXTRA_BODY` 字段保留（ADR-0114）。模型名含 `claude` 或没配模型时交给 CLI 自己处理。稳定引擎一个会话共用一份参数，
+agent 文件里「不思考」的标记只对内测引擎生效。
 
 agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githooks/`，各项目 `core.hooksPath` 指向它）：
 提交那一刻检查真实暂存区（`git add -A && git commit` 写在一行也查得到），提交说明带 `Onto-Source: agent`、
@@ -363,7 +368,8 @@ agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githo
 - **装配目录**：数据目录 `assembled/<哈希>/`，内核守卫 + 已启用的包按锁文件组装，锁文件相同的项目共用；
   项目的 `.claude` 是指向它的相对链接，`CLAUDE.md`、`README.md` 指向 `.claude/` 里的同名文件。
   切换用原子替换软链，装配失败项目保持原版本。
-- **生效时机**：纯数据包（行业知识）马上生效；能力包从下一条消息开始生效，正在进行的一轮跑完旧版本；
+- **生效时机**：纯数据包（行业知识）马上生效；能力包在项目里没有助手在跑时当场生效，有一轮在跑时从下一条消息开始生效，
+  正在进行的一轮跑完旧版本；
   跟随 stable 的项目在下一条消息前升级到通道版本。`GET /api/v1/projects/{id}/assembly` 看是否有待生效的切换。
 - **启动核对**：服务启动、会话开始之前逐个项目核对 `.claude` 指向的装配目录在不在、内容对不对、和锁文件
   一致不一致，不对就重新装配；没有锁文件的存量项目写一份并提交一次。
@@ -562,8 +568,8 @@ Hub 的包与版本标识，版本页按它标出发布。旧项目已有同号�
 - **发布前结构自检**：发布检查和提交 Hub 前，按正式发布的参数导出知识包，用 consumer 的导入规则检查
   （规则副本在 `backend/app/services/consumer_package_rules/`，来源与同步步骤见其中的 `PROVENANCE.md`）。
   consumer 会拒绝的包列在发布检查的「知识包结构」一栏，不能降级发布。consumer 调整了数量上限时，在本服务
-  设同名变量：`ONTOLOGY_OBJECT_MAX_COUNT`（默认 200）、`ONTOLOGY_OPERATION_MAX_COUNT`（100）、
-  `ENTITY_ATTRIBUTE_MAX_COUNT`（100）、`ONTOLOGY_OPERATION_MAX_CHARS`（15000）。consumer 把 `objects/index.md` 目录也当一个
+  设同名变量：`ONTOLOGY_OBJECT_MAX_COUNT`（默认 1000）、`ONTOLOGY_OPERATION_MAX_COUNT`（500）、
+  `ENTITY_ATTRIBUTE_MAX_COUNT`（300）、`ONTOLOGY_OPERATION_MAX_CHARS`（30000）。consumer 把 `objects/index.md` 目录也当一个
   实体数属性，对象数实际不能超过 `ENTITY_ATTRIBUTE_MAX_COUNT`。
 - **求解验证**：迁到评测服务，发布只受求解契约静态检查与结构自检约束。当前求解契约修订没有通过的求解验证时，
   发布要确认「求解能力尚未经端到端验证」（MCP 发布带 `solver_unverified_acknowledged: true`），否则返回 409。
@@ -584,7 +590,7 @@ Hub 的包与版本标识，版本页按它标出发布。旧项目已有同号�
     `ONTO_EVALUATION_SERVICE_TOKEN`：评测完成通知，先落盘再应答，评测侧重试到收到 2xx。
 - **评测要统一账号登录**：本地模式下发布记录不出评测列。
 - **评测优化**：由知识包数据飞轮做（见下一节），工作台没有单独的「评测优化」入口。
-- **旧版评测记录**：发布页「旧版评测记录」只读查看（没有旧记录时不出现）；新建旧评测、改用例和数据源的接口返回 410。
+- **旧评测接口**：建模服务不提供数据评测接口（develop !640），旧版评测记录已删除，工作区里已有的 `reports/eval-*.md` 留在文件树中；旧接口返回 410。
 
 ADR-0020 定下的三份契约随 Hub 与独立评测退役：包出（X-01 发布列表）、验证回执（X-04、求解候选包）、
 外部反馈（X-05，`feedback.write`）。评测结果改由数据飞轮导入工作区（ADR-0108）。
@@ -602,8 +608,8 @@ ADR-0020 定下的三份契约随 Hub 与独立评测退役：包出（X-01 发�
 
 **升级迁移**（启动时一次性、幂等）：各项目 `.ontology-state/eval-data/` 里评测上传的数据表，凡有 Sheet
 被对象的数据绑定用到（声明或推断），复制进 `resource/excel/` 并在 `materials.json` 标为 `schema`，
-单独提交（只提交这些路径）；随后删除 `.ontology-state/` 下的评测数据（上传表、`eval.json`、求解验证用例）
-与项目元数据里的 Modeling 关联字段，最后删除数据目录下的评测数据源配置（`eval-data-sources/`，含连接密码）
+单独提交（只提交这些路径）；随后删除 `.ontology-state/` 下的评测上传表与项目元数据里的 Modeling 关联字段
+（`eval.json` 留着不读；旧求解验证用例保留，在求解页只读导出，见 API 契约 SV-05），最后删除数据目录下的评测数据源配置（`eval-data-sources/`，含连接密码）
 与 Modeling 清理队列。单个项目迁移失败只记运维错误日志，下次启动重试；数据源配置不等它，照删。
 
 升级后注意：
@@ -669,7 +675,7 @@ Linux 全量用装了它的测试镜像。
 Consumer → Hub → Onto Modeling → 评测：仓库根 `deploy/build.sh` 产出含四者的完整离线包，`deploy/deploy.sh`
 部署（源码树或解压后的发布包均可）；`--onto-modeling-only` 只部署本服务，不碰 Hub 和评测。分离安装脚本的
 `--consumer-package`、`--onto-modeling-package`、`--knowledge-hub-package`、`--evaluation-package` 四项必填。
-见仓库根 `deploy/README.md`。
+安装入口须与发布包版本一致，见仓库根 `deploy/README.md`。
 
 ```bash
 ./build.sh <version> [amd|arm]     # 产出 dist/onto-modeling-<version>-linux-<arch>.tar.gz
@@ -693,7 +699,7 @@ docker compose up --build          # 本地从源码起本服务（onto-modeling
   索引不可达时兜底；宿主 Python 更低时环境标记无法按 3.11 求值、供应不完整，脚本跳过这一步，
   避免大包在宿主和镜像内各下一遍；
 - 运行镜像基于 `python:3.11-slim`、前端构建用 `node:22-slim`，与 auth-server /
-  consumer / modeling 同基础镜像，复用已拉取的层；
+  consumer 同基础镜像，复用已拉取的层；
 - npm 与 pip 均挂 BuildKit 缓存，同机重复构建不再重新下载。
 
 目标机部署流程与容量规划（含 AVX 预检、降级兼容包）见 `deploy/README.md`。
@@ -708,8 +714,7 @@ docker compose up --build          # 本地从源码起本服务（onto-modeling
 ## 项目级本地 MCP
 
 在项目设置的 MCP 页面创建 Token 并复制 Read / Change 地址。MCP 直接读写当前
-Onto 工作区，新建、导入和克隆项目无需创建 Modeling 关联。旧 Modeling MCP
-地址及 Token 不会自动迁移，请为本地端点重新创建 Token。
+Onto 工作区，新建、导入和克隆项目无需额外关联。
 
 - HTTP：`/api/v1/onto-mcp/{project_id}/{read|change}/mcp`。
 - SSE：`/api/v1/onto-mcp/{project_id}/{read|change}/sse`。
@@ -738,6 +743,28 @@ Onto 工作区，新建、导入和克隆项目无需创建 Modeling 关联。�
   芯片置灰，锚点失效时提示并显示开头；原文上方有「返回 <文档名>」。PDF 和图片在平台内打开，其他格式给下载入口。
 - `research_checker.py` 同时核对出处：文件不存在、锚点找不到、省略文件路径都不放行。
 - 发布包里规则正文原样带出，consumer 按 Markdown 显示这一节，不提供跳转。
+
+## 对象关系的身份与重复检查
+
+关系身份是规范化后的“源对象、关系名、目标对象、源关联字段、目标关联字段”。源对象和目标
+对象的文件各声明一次是同一关系的两端描述，合并为一条；同一文件里再次声明身份相同的关系
+才算重复，拒绝导出，并同时提示首次声明和重复声明的源文件及行号。同一对对象允许存在同名
+但关联字段不同的关系。箭头括注和标准表会解析为相同的字段对；未写字段按空字段对比较，
+不从其他声明补猜。知识包导出和发布前结构检查使用同一规则。
+
+允许自关联；自关联的重复声明同样按上述完整身份检查。图模式有明确字段时按字段值
+建立关联，未写字段时沿用同表同一行的关联语义。
+
+Studio 图接口 `GET /api/projects/{pid}/studio/graph` 中对象之间的关系与导出用同一套身份：源对象、
+关系名、目标对象和两端关联字段都相同才算同一条。两端重复声明只画一条；名称或关联字段不同的关系
+各画一条，同一对对象的同名关系在边标签里注明字段，如 `上级仓区（parent_area_id → area_id）`。
+同一对节点之间的多条关系画成分开的弧线。对象类型自关联（如仓区的上级仍是仓区）同样返回，画成节点
+上方带箭头的环线，多条环线由内到外嵌套。导出不认的声明（如关联字段不在属性清单里、旧产物
+「# 文档名 + ## 关联对象」里的写法）退回逐行扫描：同方向已有正式关系时不再显示，否则显示一条；
+自关联不走这条退路。正文里提到对象自己、操作调用自己等自引用不成边。
+
+正常关系会在导出、导入后保留；存量关系名称包含端点名称或基数时仍可导出。
+实现和验证范围见 [issue #367 修复记录](../../docs/issue-367-regression-review.md)。
 
 ## Studio 图谱的对象关系
 

@@ -156,7 +156,7 @@ _SCRIPT_LABELS = {
     "research_review": "复核资料分析", "ontology_checker": "检查知识包", "impact_analysis": "分析影响范围",
     "script_verify": "验证脚本", "script_descriptor": "生成脚本说明", "script_contract": "检查脚本契约",
     "script_argument_shape": "检查脚本入参", "candidate_revision": "整理修订", "report_reconcile": "核对检查报告",
-    "table_profile": "分析数据表", "excel_context": "读取表格",
+    "table_profile": "分析数据表", "excel_context": "读取表格", "semantic_rules": "按规则查语义问题",
     "blueprint": "整理建模蓝图", "verify_artifacts": "核验产物", "query": "查询知识包", "field_semantics": "核对字段口径",
     "operation_relations": "整理操作关系", "industry_rules": "检查行业规则", "check_diagrams": "检查流程图",
     "check_diagram_excel_alignment": "核对流程图与表格", "summarize_diagram": "读取流程图", "batch_summarize": "汇总资料",
@@ -269,6 +269,8 @@ class Turn:
     turn_id: str
     title: str = "工作过程"
     started: float = field(default_factory=time.time)
+    # 用时按单调时钟算：墙上时钟会被校时往回拨，算出过负数（「-8 秒」）
+    started_mono: float = field(default_factory=time.monotonic)
     group_revision: int = 0
     steps: list = field(default_factory=list)
     hidden_steps: int = 0
@@ -312,7 +314,7 @@ class Turn:
         record = self.progress_record()
         self.segment += 1
         self.steps, self.hidden_steps, self.group_revision = [], 0, 0
-        self.started, self.state = time.time(), "running"
+        self.started, self.started_mono, self.state = time.time(), time.monotonic(), "running"
         return record
 
     def add_step(self, key: str | None, text: str, state: str = "running") -> None:
@@ -355,7 +357,7 @@ class Turn:
             "interrupted": f"已打断 · 完成了 {done} 步",
             "waiting": f"等你回答 · 已完成 {done} 步",
         }.get(self.state, "")
-        duration = None if running else int((time.time() - self.started) * 1000)
+        duration = None if running else max(0, int((time.monotonic() - self.started_mono) * 1000))
         return {
             "group_id": self.group_id,
             "title": self.title,

@@ -1,6 +1,7 @@
 """Synthetic CCE package and cross-release contract checks."""
 
 import argparse
+import base64
 import importlib.util
 import hashlib
 import io
@@ -66,7 +67,7 @@ class CceContractTests(unittest.TestCase):
         root = self.base / "modeling-cce-demo-amd64"
         (root / "images").mkdir(parents=True)
         records = {}
-        for image_id in ("ontoModeling", "knowledgeHub", "evaluation"):
+        for image_id in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation"):
             image = root / "images" / f"{image_id}.tar"
             image.write_bytes(b"synthetic image archive")
             records[image_id] = dict(archive=str(image.relative_to(root)), archiveSha256=checksum(image),
@@ -795,6 +796,21 @@ class CceContractTests(unittest.TestCase):
         self.assertIn("-sandbox-gateway", services)
         self.assertEqual(values["modeling"]["workloads"]["sandboxGateway"]["resources"]["requests"]["memory"], "256Mi")
 
+    def test_cce_chart_declares_connector_gateway(self):
+        """资料转文本与数据源采集（ADR-0073、ADR-0104）：单独镜像、非 root、只读根，Onto 经 Service 名访问。"""
+        workloads = (ROOT / "chart/templates/workloads.yaml").read_text()
+        services = (ROOT / "chart/templates/services.yaml").read_text()
+        defaults = yaml.safe_load((ROOT / "chart/values.yaml").read_text())
+        self.assertIn("-connector-gateway", workloads)
+        self.assertIn(".Values.global.resolvedImages.connectorGateway", workloads)
+        self.assertIn("ONTO_WEB_CONNECTOR_GATEWAY_URL", workloads)
+        self.assertIn("-connector-gateway:8120", workloads)
+        self.assertIn("/api/v1/connector/issuer-key", workloads)
+        self.assertIn("ONTO_CONNECTOR_EGRESS_DENY", workloads)
+        self.assertIn("-connector-gateway", services)
+        self.assertIn("connectorGateway", defaults["global"]["resolvedImages"])
+        self.assertEqual(defaults["modeling"]["workloads"]["connectorGateway"]["resources"]["limits"]["memory"], "1536Mi")
+
     def test_modeling_auth_admin_secret_is_optional_and_injected_for_management(self):
         defaults = yaml.safe_load((ROOT / "chart/values.yaml").read_text())
         values = yaml.safe_load((ROOT / "values.customer.example.yaml").read_text())
@@ -802,21 +818,29 @@ class CceContractTests(unittest.TestCase):
         import jsonschema
         merged = INSTALL.merge(defaults, values)
         merged["global"]["resolvedImages"] = {name: "registry.example.com/app@sha256:" + "a" * 64
-            for name in ("ontoModeling", "knowledgeHub", "evaluation", "jiuwenbox")}
+            for name in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation", "jiuwenbox")}
         jsonschema.validate(merged, schema)
         values["modeling"]["secrets"]["authAdminToken"] = {"name": "modeling-auth-client", "key": "admin-token"}
         merged = INSTALL.merge(defaults, values)
         merged["global"]["resolvedImages"] = {name: "registry.example.com/app@sha256:" + "a" * 64
-            for name in ("ontoModeling", "knowledgeHub", "evaluation", "jiuwenbox")}
+            for name in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation", "jiuwenbox")}
         jsonschema.validate(merged, schema)
         template = (ROOT / "chart/templates/workloads.yaml").read_text()
         self.assertIn("ONTO_WEB_AUTH_ADMIN_TOKEN", template)
         self.assertIn(".Values.modeling.secrets.authAdminToken.name", template)
 
-    def test_modeling_verify_checks_sandbox_gateway(self):
-        source = (ROOT / "install-cce.py").read_text()
-        self.assertIn("deployment/{args.release}-sandbox-gateway", source)
-        self.assertIn("-sandbox-gateway:8110/health", source)
+    def test_modeling_verify_checks_sandbox_and_connector_gateways(self):
+        self.assertEqual(INSTALL.GATEWAYS, (("sandbox-gateway", 8110), ("connector-gateway", 8120)))
+        args = SimpleNamespace(context="example", namespace="modeling-test", release="modeling", timeout_seconds=10)
+        calls = []
+        with mock.patch.object(INSTALL, "run", side_effect=lambda *argv: calls.append(argv) or ""):
+            INSTALL.verify(args, self.base)
+        rollouts = [item[-2] for item in calls if "rollout" in item]
+        self.assertIn("deployment/modeling-sandbox-gateway", rollouts)
+        self.assertIn("deployment/modeling-connector-gateway", rollouts)
+        health = [item[-1] for item in calls if "exec" in item and "deployment/modeling-onto" in item]
+        self.assertEqual(health, ["http://modeling-sandbox-gateway:8110/health",
+                                  "http://modeling-connector-gateway:8120/health"])
 
     def test_modeling_verify_retries_gateway_during_endpoint_recreation(self):
         args = SimpleNamespace(context="example", namespace="modeling-test", release="modeling",
@@ -842,7 +866,7 @@ class CceContractTests(unittest.TestCase):
         for item in calls:
             if "exec" in item and "deployment/modeling-onto" in item:
                 gateway_checks.append(item)
-        self.assertEqual(len(gateway_checks), 2)
+        self.assertEqual(len(gateway_checks), 3)  # 沙箱网关重试一次，连接器网关一次
         pause.assert_called_once_with(2)
 
     def test_evaluation_listener_can_use_a_custom_external_port(self):
@@ -859,11 +883,11 @@ class CceContractTests(unittest.TestCase):
         values_path = self.base / "modeling-values.yaml"
         values_path.write_text(yaml.safe_dump(values))
         images = {key: "registry.example.com/app@sha256:" + "a" * 64
-                  for key in ("ontoModeling", "knowledgeHub", "evaluation", "jiuwenbox")}
+                  for key in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation", "jiuwenbox")}
         images_path = self.base / "modeling-images.yaml"
         images_path.write_text(yaml.safe_dump({"global": {"resolvedImages": images}}))
         release = {"platform": "linux-amd64", "images": {
-            key: {} for key in ("ontoModeling", "knowledgeHub", "evaluation")},
+            key: {} for key in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation")},
             "imageDependencies": {"jiuwenbox": {}}}
         args = SimpleNamespace(values=values_path, resolved_images=images_path,
                                release="modeling", namespace="modeling-test")
@@ -1021,6 +1045,101 @@ class CceContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "independent Consumer contract"):
             JOINT.validate_cross_side(config, packages, consumer_values, modeling_values, candidate)
 
+    def test_joint_integration_refs_match_consumer_credential_owners(self):
+        config = {"consumer": {"namespace": "consumer-demo"},
+                  "modeling": {"releaseName": "modeling", "namespace": "modeling-demo"}}
+        consumer = {"global": {"integration": {
+            "serviceTokenSecret": {"name": "modeling-source", "key": "token"},
+            "evaluationTokenSecret": {"name": "evaluation-source", "key": "token"}}},
+            "hub": {"enabled": True, "baseUrl": "https://modeling-hub.modeling-demo.svc.cluster.local:8200",
+                    "tokenSecret": {"name": "hub-source", "key": "token"}},
+            "flywheel": {"evaluationUrl": "https://modeling-evaluation.modeling-demo.svc.cluster.local:5180",
+                         "tokenSecret": {"name": "feedback-source", "key": "token"}}}
+        def local(name, source):
+            return {"name": name, "key": "token", "sourceRef": {
+                "namespace": "consumer-demo", "name": source, "key": "token"}}
+        modeling = {"hub": {"secrets": {"consumerToken": local("hub", "hub-source")}},
+                    "evaluation": {"feedback": {"enabled": True}, "secrets": {
+                        "consumerToken": local("evaluation", "evaluation-source"),
+                        "flywheelToken": local("feedback", "feedback-source")}}}
+        JOINT.validate_integration_refs(config, consumer, modeling)
+        for section, key in (("hub", "consumerToken"), ("evaluation", "consumerToken"),
+                             ("evaluation", "flywheelToken")):
+            changed = json.loads(json.dumps(modeling))
+            changed[section]["secrets"][key]["sourceRef"]["name"] = "wrong-source"
+            with self.assertRaisesRegex(ConfigError, "sourceRef differs"):
+                JOINT.validate_integration_refs(config, consumer, changed)
+        missing = json.loads(json.dumps(modeling))
+        missing["evaluation"]["secrets"]["flywheelToken"] = {"name": "", "key": ""}
+        with self.assertRaisesRegex(ConfigError, "flywheelToken"):
+            JOINT.validate_integration_refs(config, consumer, missing)
+        wrong_address = json.loads(json.dumps(consumer))
+        wrong_address["flywheel"]["evaluationUrl"] += "/evaluation/api"
+        with self.assertRaisesRegex(ConfigError, "Modeling Service"):
+            JOINT.validate_integration_refs(config, wrong_address, modeling)
+        del wrong_address["flywheel"]["evaluationUrl"]
+        with self.assertRaisesRegex(ConfigError, "evaluationUrl"):
+            JOINT.validate_integration_refs(config, wrong_address, modeling)
+
+    def test_joint_defaults_consumer_owned_secrets_without_changing_input_values(self):
+        config = {"consumer": {"namespace": "consumer-demo"},
+                  "modeling": {"releaseName": "modeling", "namespace": "modeling-demo",
+                               "values": self.base / "modeling-values.yaml"}}
+        consumer = {"global": {"integration": {
+            "serviceTokenSecret": {"name": "integration-source", "key": "service-token"},
+            "evaluationTokenSecret": {"name": "evaluation-source", "key": "evaluation-token"}}},
+            "hub": {"enabled": True, "tokenSecret": {"name": "hub-source", "key": "hub-token"}},
+            "flywheel": {"tokenSecret": {"name": "flywheel-source", "key": "flywheel-token"}}}
+        original = {"hub": {"secrets": {"consumerToken": {"name": "", "key": ""}}},
+                    "evaluation": {"feedback": {"enabled": True}, "secrets": {
+                        "consumerToken": {"name": "", "key": ""},
+                        "flywheelToken": {"name": "", "key": ""}}}}
+        config["modeling"]["values"].write_text(yaml.safe_dump(original))
+        effective, values = JOINT.effective_modeling_values(
+            config, consumer, self.base / "modeling-effective-values.yaml")
+        self.assertEqual(yaml.safe_load(config["modeling"]["values"].read_text()), original)
+        for path, local_name, source_name, source_key in (
+            (("hub", "secrets", "consumerToken"), "modeling-hub-consumer", "hub-source", "hub-token"),
+            (("evaluation", "secrets", "consumerToken"), "modeling-evaluation-consumer", "evaluation-source", "evaluation-token"),
+            (("evaluation", "secrets", "flywheelToken"), "modeling-flywheel-consumer", "flywheel-source", "flywheel-token"),
+        ):
+            reference = values[path[0]][path[1]][path[2]]
+            self.assertEqual(reference["name"], local_name)
+            self.assertEqual(reference["sourceRef"], {"namespace": "consumer-demo", "name": source_name, "key": source_key})
+        self.assertEqual(read_yaml(effective["modeling"]["values"]), values)
+        disabled = json.loads(json.dumps(original))
+        disabled["evaluation"]["feedback"]["enabled"] = False
+        consumer["hub"]["enabled"] = False
+        self.assertEqual(JOINT.default_consumer_secret_refs(config, consumer, disabled)["hub"]["secrets"]["consumerToken"],
+                         {"name": "", "key": ""})
+        self.assertEqual(JOINT.default_consumer_secret_refs(config, consumer, disabled)["evaluation"]["secrets"]["flywheelToken"],
+                         {"name": "", "key": ""})
+
+    def test_retired_integration_secret_is_optional_and_legacy_backup_remains_usable(self):
+        schema = json.loads((ROOT / "chart/values.schema.json").read_text())
+        values = INSTALL.merge(yaml.safe_load((ROOT / "chart/values.yaml").read_text()),
+                               yaml.safe_load((ROOT / "values.customer.example.yaml").read_text()))
+        values["global"]["resolvedImages"] = {name: "registry.example.com/app@sha256:" + "a" * 64
+            for name in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation", "jiuwenbox")}
+        import jsonschema
+        jsonschema.validate(values, schema)
+        self.assertNotIn("integration", values["global"])
+        legacy_values = json.loads(json.dumps(values))
+        legacy_values["global"]["integration"] = {"serviceTokenSecret": {"name": "old", "key": "token"}}
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(legacy_values, schema)
+        consumer = {"global": {"integration": {"serviceTokenSecret": {"name": "consumer-owned", "key": "token"}}}}
+        config = {"consumer": {"namespace": "consumer-demo"},
+                  "modeling": {"releaseName": "modeling", "namespace": "modeling-demo"}}
+        self.assertEqual(JOINT.default_consumer_secret_refs(config, consumer, values), values)
+        old = {"global": {"integration": {"serviceTokenSecret": {"name": "modeling-integration", "key": "token"}}}}
+        active = {"modeling-notify": "uid-notify", "modeling-hub-internal": "uid-hub"}
+        recorded = {**active, "modeling-integration": "uid-retired"}
+        self.assertTrue(INSTALL._secret_identities_match(recorded, active, old))
+        self.assertFalse(INSTALL._secret_identities_match({**recorded, "modeling-notify": "changed"}, active, old))
+        self.assertFalse(INSTALL._secret_identities_match({**recorded, "unrelated": "uid"}, active, old))
+        self.assertFalse(INSTALL._secret_identities_match(recorded, active, {}))
+
     def test_modeling_preflight_checks_existing_resources_when_consumer_services_are_deferred(self):
         args = SimpleNamespace(context="synthetic", namespace="modeling-demo", release="modeling")
         merged = INSTALL.merge(
@@ -1040,16 +1159,14 @@ class CceContractTests(unittest.TestCase):
                 return {"items": [{"metadata": {"labels": {"kubernetes.io/arch": "amd64"}},
                                    "spec": {"unschedulable": False}}]}
             if kind == "service":
-                if rest[0] == "consumer-auth":
+                if rest[0] == merged["externalAuth"]["serviceName"]:
                     return {"spec": {"ports": [{"port": 5056}]}}
                 raise ConfigError("Consumer Service is missing")
             raise AssertionError((verb, kind, rest))
         with mock.patch.object(INSTALL, "kube", side_effect=resource) as calls, \
              mock.patch.object(INSTALL, "validate_auth_owner"), \
              mock.patch.object(INSTALL, "probe_auth_from_modeling"), \
-             mock.patch.object(INSTALL, "_optional_json", side_effect=lambda _args, *argv:
-                               {"type": "Opaque", "data": {"service-token": "synthetic"}}
-                               if argv[-1] == "modeling-integration" else None):
+             mock.patch.object(INSTALL, "_optional_json", return_value=None):
             INSTALL.preflight(args, merged, check_external_services=False)
             self.assertTrue(any(call.args[1:3] == ("get", "service") for call in calls.call_args_list))
             self.assertEqual(sum(call.args[2] == "pvc" for call in calls.call_args_list), 3)
@@ -1061,8 +1178,6 @@ class CceContractTests(unittest.TestCase):
                 return {"spec": {"ports": [{"port": 9999}]}}
             return resource(_args, verb, kind, *rest)
         def present_secret(_args, *argv):
-            if argv[-1] == "modeling-integration":
-                return {"type": "Opaque", "data": {"service-token": "synthetic"}}
             return None
         with mock.patch.object(INSTALL, "kube", side_effect=wrong_port), \
              mock.patch.object(INSTALL, "_optional_json", side_effect=present_secret):
@@ -1070,7 +1185,7 @@ class CceContractTests(unittest.TestCase):
                 INSTALL.preflight(args, merged)
         def ready_service(_args, verb, kind, *rest):
             if kind == "service":
-                return {"spec": {"ports": [{"port": 5056 if rest[0] == "consumer-auth" else 5055}]}}
+                return {"spec": {"ports": [{"port": 5056 if rest[0] == merged["externalAuth"]["serviceName"] else 5055}]}}
             return resource(_args, verb, kind, *rest)
         with mock.patch.object(INSTALL, "kube", side_effect=ready_service), \
              mock.patch.object(INSTALL, "validate_auth_owner"), \
@@ -1100,8 +1215,6 @@ class CceContractTests(unittest.TestCase):
             raise AssertionError((verb, kind, rest))
 
         def optional(_args, *rest):
-            if rest[-1] == "modeling-integration":
-                return {"type": "Opaque", "data": {"service-token": "synthetic"}}
             return None
 
         with mock.patch.object(INSTALL, "kube", side_effect=resource), \
@@ -1113,7 +1226,7 @@ class CceContractTests(unittest.TestCase):
                 INSTALL.preflight(args, merged)
 
         def optional_wrong_port(_args, *rest):
-            if rest[-3:] == ("get", "service", "consumer-auth"):
+            if rest[-3:] == ("get", "service", merged["externalAuth"]["serviceName"]):
                 return {"spec": {"ports": [{"port": 9090}]}}
             return optional(_args, *rest)
 
@@ -1870,7 +1983,7 @@ class CceContractTests(unittest.TestCase):
                   "modeling": {"workloads": {"onto": {"nodeSelector": {}}}}}
         before = {"core": {"claimName": "core-data"}, "onto": {"claimName": "onto-data"}}
         summary = {"schemaVersion": "core-project-migration/v1", "sourceProjects": 2,
-                   "migrated": 1, "skipped": 1}
+                   "migrated": 1, "skipped": 1, "excluded": 1}
         created = []
         calls = []
 
@@ -2914,7 +3027,7 @@ class CceContractTests(unittest.TestCase):
         old = sys.argv
         try:
             sys.argv = ["package-cce.py", "--version", "demo", "--arch", "amd64", "--output", str(output)]
-            for image_id in ("ontoModeling", "knowledgeHub", "evaluation"):
+            for image_id in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation"):
                 sys.argv.extend(("--image", f"{image_id}=registry.example.com/{image_id}@sha256:" + "a" * 64))
             from contextlib import redirect_stdout
             from io import StringIO
@@ -2929,10 +3042,11 @@ class CceContractTests(unittest.TestCase):
             self.assertIn("modeling-cce-demo-amd64/deploy/chart/Chart.yaml", names)
             self.assertIn("modeling-cce-demo-amd64/deploy/upgrade.py", names)
             self.assertIn("modeling-cce-demo-amd64/images/knowledgeHub.tar", names)
+            self.assertIn("modeling-cce-demo-amd64/images/connectorGateway.tar", names)
             self.assertIn("modeling-cce-demo-amd64/images/evaluation.tar", names)
             release = yaml.safe_load(stream.extractfile("modeling-cce-demo-amd64/release.yaml"))
             chart = yaml.safe_load(stream.extractfile("modeling-cce-demo-amd64/deploy/chart/Chart.yaml"))
-        self.assertEqual(set(release["images"]), {"ontoModeling", "knowledgeHub", "evaluation"})
+        self.assertEqual(set(release["images"]), {"ontoModeling", "connectorGateway", "knowledgeHub", "evaluation"})
         self.assertEqual(chart["appVersion"], release["releaseVersion"])
         self.assertEqual(release["imageDependencies"]["jiuwenbox"]["sourceSide"], "consumer")
         unpacked = self.base / "unpacked"
@@ -2970,14 +3084,14 @@ class CceContractTests(unittest.TestCase):
             sys.argv = old
         self.assertFalse(any(command[:2] == ("docker", "pull") for command in calls))
         self.assertFalse(any(command[:2] == ("docker", "tag") for command in calls))
-        self.assertEqual(len([command for command in calls if command[:2] == ("docker", "save")]), 3)
+        self.assertEqual(len([command for command in calls if command[:2] == ("docker", "save")]), 4)
         unpacked = self.base / "unpacked-local"
         unpacked.mkdir()
         release = validate_release(safe_extract(output, unpacked, "modeling"), "modeling")
         self.assertTrue(all(record["sourceManifestDigest"] is None for record in release["images"].values()))
         self.assertEqual({record["archiveRef"] for record in release["images"].values()}, {
-            "modeling-offline/onto-modeling:demo", "modeling-offline/knowledge-hub:demo",
-            "modeling-offline/evaluation:demo",
+            "modeling-offline/onto-modeling:demo", "modeling-offline/onto-modeling-connector-gateway:demo",
+            "modeling-offline/knowledge-hub:demo", "modeling-offline/evaluation:demo",
         })
 
     def test_package_copies_chart_source_when_helm_is_unavailable(self):
@@ -3091,7 +3205,7 @@ class CceContractTests(unittest.TestCase):
         run_test_command(["bash", str(script_dir / "build-images.sh"), "demo", "amd64"],
                        env=environment, check=True, capture_output=True, text=True)
         local_calls = calls.read_text().splitlines()
-        self.assertEqual(sum("--load" in line for line in local_calls), 3)
+        self.assertEqual(sum("--load" in line for line in local_calls), 4)  # 含连接器网关
         self.assertFalse(any("--push" in line or "imagetools" in line for line in local_calls))
         self.assertTrue(any("modeling-offline/onto-modeling:demo" in line for line in local_calls))
         self.assertTrue(any(f"--build-arg PIP_INDEX_URL={default_index}" in line
@@ -3100,8 +3214,8 @@ class CceContractTests(unittest.TestCase):
         run_test_command(["bash", str(script_dir / "build-images.sh"), "demo", "amd64", "registry.example.com/demo"],
                        env=environment, check=True, capture_output=True, text=True)
         registry_calls = calls.read_text().splitlines()
-        self.assertEqual(sum("--push" in line for line in registry_calls), 3)
-        self.assertEqual(sum("imagetools inspect" in line for line in registry_calls), 3)
+        self.assertEqual(sum("--push" in line for line in registry_calls), 4)
+        self.assertEqual(sum("imagetools inspect" in line for line in registry_calls), 4)
         self.assertFalse(any("--load" in line for line in registry_calls))
 
     def test_build_script_prepares_missing_dependencies_then_reuses_cache(self):
@@ -3142,7 +3256,10 @@ class CceContractTests(unittest.TestCase):
         self.assertEqual(sum(line.startswith("pip:") for line in first_calls), 1)
         self.assertTrue(any(line.startswith("pip:") and f"-i {index_url}" in line for line in first_calls))
         self.assertEqual(sum(line.startswith("npm:") for line in first_calls), 1)
-        self.assertEqual(sum(line.startswith("docker:buildx build") for line in first_calls), 3)
+        self.assertEqual(sum(line.startswith("docker:buildx build") for line in first_calls), 4)
+        # 连接器网关是同一个 Dockerfile 的 connector-gateway 目标，单独打镜像
+        self.assertTrue(any("--target connector-gateway" in line and "onto-modeling-connector-gateway:demo" in line
+                            for line in first_calls))
         marker = root / "modeling/onto-modeling/vendor/wheels/.prepared-amd64"
         self.assertEqual(marker.read_text().strip(),
                          f"{checksum(requirements)}:{hashlib.sha256(index_url.encode()).hexdigest()}")
@@ -3152,7 +3269,7 @@ class CceContractTests(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stderr)
         second_calls = calls.read_text().splitlines()
         self.assertFalse(any(line.startswith("pip:") or line.startswith("npm:") for line in second_calls))
-        self.assertEqual(sum(line.startswith("docker:buildx build") for line in second_calls), 3)
+        self.assertEqual(sum(line.startswith("docker:buildx build") for line in second_calls), 4)
         requirements.write_text("synthetic-package==2.0\n")
         calls.unlink()
         third = run_test_command(command, env=environment, check=False, capture_output=True, text=True)
@@ -3194,13 +3311,13 @@ class CceContractTests(unittest.TestCase):
         self.assertFalse((root / "modeling/onto-modeling/vendor/drawio/webapp/index.html").exists())
         docker_calls = calls.read_text().splitlines()
         self.assertFalse(any(line.startswith("run") for line in docker_calls))
-        self.assertEqual(sum(line.startswith("buildx build") for line in docker_calls), 3)
+        self.assertEqual(sum(line.startswith("buildx build") for line in docker_calls), 4)
         calls.unlink()
         second = run_test_command(["bash", str(script_dir / "build-images.sh"), "demo", "amd64"],
                                 env=environment, capture_output=True, text=True)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn("host npm unavailable", second.stderr)
-        self.assertEqual(sum(line.startswith("buildx build") for line in calls.read_text().splitlines()), 3)
+        self.assertEqual(sum(line.startswith("buildx build") for line in calls.read_text().splitlines()), 4)
 
         for name in ("mktemp", "rm"):
             (binary / name).symlink_to(shutil.which(name))
@@ -3212,7 +3329,7 @@ class CceContractTests(unittest.TestCase):
                                      env=environment, capture_output=True, text=True)
         self.assertEqual(failed_pack.returncode, 0, failed_pack.stderr)
         self.assertIn("drawio preparation failed", failed_pack.stderr)
-        self.assertEqual(sum(line.startswith("buildx build") for line in calls.read_text().splitlines()), 3)
+        self.assertEqual(sum(line.startswith("buildx build") for line in calls.read_text().splitlines()), 4)
 
     def test_build_offline_orchestrates_steps_and_default_output(self):
         script_dir = self.base / "modeling/deploy/cce"
@@ -3285,7 +3402,9 @@ class CceContractTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = calls.read_text().splitlines()
-        self.assertLess(lines.index("docker:image rm modeling-offline/onto-modeling:demo modeling-offline/knowledge-hub:demo modeling-offline/evaluation:demo"),
+        self.assertLess(lines.index("docker:image rm modeling-offline/onto-modeling:demo "
+                                    "modeling-offline/onto-modeling-connector-gateway:demo "
+                                    "modeling-offline/knowledge-hub:demo modeling-offline/evaluation:demo"),
                         len(lines))
 
     def test_hub_evaluation_chart_and_secret_contract(self):
@@ -3318,16 +3437,51 @@ class CceContractTests(unittest.TestCase):
         self.assertEqual(source.count('.Values.evaluation.secrets.notificationToken.key'), 2)
         self.assertIn("notificationToken", values["evaluation"]["secrets"])
         self.assertIn("notificationToken", schema["properties"]["evaluation"]["properties"]["secrets"]["required"])
+        self.assertEqual(values["evaluation"]["feedback"], {"enabled": False, "notifyRuns": False})
+        self.assertIn("flywheelToken", schema["properties"]["evaluation"]["properties"]["secrets"]["properties"])
+        self.assertIn("EVAL_FLYWHEEL_SERVICE_TOKEN", source)
+        self.assertIn("EVAL_FEEDBACK_ENABLED", source)
+        self.assertIn("EVAL_NOTIFY_FEEDBACK_RUNS", source)
         self.assertNotIn('"{{ include "modeling.name" . }}-hub-internal"', source)
+
+    def test_flywheel_values_render_and_validate(self):
+        import jsonschema
+        defaults = yaml.safe_load((ROOT / "chart/values.yaml").read_text())
+        schema = json.loads((ROOT / "chart/values.schema.json").read_text())
+        values = INSTALL.merge(defaults, yaml.safe_load((ROOT / "values.customer.example.yaml").read_text()))
+        values["global"]["resolvedImages"] = {name: "registry.example.com/app@sha256:" + "a" * 64
+            for name in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation", "jiuwenbox")}
+        values["evaluation"]["feedback"] = {"enabled": True, "notifyRuns": True}
+        values["evaluation"]["secrets"]["flywheelToken"] = {"name": "feedback-credential", "key": "token"}
+        jsonschema.validate(values, schema)
+        helm = shutil.which("helm")
+        self.assertIsNotNone(helm)
+        rendered = run_test_command([str(Path(helm).resolve()), "template", "modeling-demo", str(ROOT / "chart"),
+                                     "-f", str(ROOT / "values.customer.example.yaml"),
+                                     "--set", "evaluation.feedback.enabled=true,evaluation.feedback.notifyRuns=true",
+                                     "--set", "evaluation.secrets.flywheelToken.name=feedback-credential,evaluation.secrets.flywheelToken.key=token",
+                                     "--set", "global.resolvedImages.ontoModeling=example/onto@sha256:" + "a" * 64,
+                                     "--set", "global.resolvedImages.connectorGateway=example/gateway@sha256:" + "a" * 64,
+                                     "--set", "global.resolvedImages.knowledgeHub=example/hub@sha256:" + "a" * 64,
+                                     "--set", "global.resolvedImages.evaluation=example/eval@sha256:" + "a" * 64,
+                                     "--set", "global.resolvedImages.jiuwenbox=example/box@sha256:" + "a" * 64],
+                                    capture_output=True, text=True, check=True)
+        deployments = [item for item in yaml.safe_load_all(rendered.stdout)
+                       if item and item.get("kind") == "Deployment" and item["metadata"]["name"].endswith("-evaluation")]
+        env = {item["name"]: item for item in deployments[0]["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(env["EVAL_FEEDBACK_ENABLED"]["value"], "true")
+        self.assertEqual(env["EVAL_NOTIFY_FEEDBACK_RUNS"]["value"], "true")
+        self.assertEqual(env["EVAL_FLYWHEEL_SERVICE_TOKEN"]["valueFrom"]["secretKeyRef"],
+                         {"name": "feedback-credential", "key": "token"})
 
     def test_hub_evaluation_secret_creation_and_resume_reuses_existing(self):
         args = SimpleNamespace(context="synthetic", namespace="modeling-demo", release="modeling")
         saved = {}
         created = []
         source_value = "c3ludGhldGljLXNlcnZpY2UtdG9rZW4="
+        feedback_value = base64.b64encode(b"f" * 40).decode()
         source = {"type": "Opaque", "data": {"service-token": source_value}}
         merged = {
-            "global": {"integration": {"serviceTokenSecret": {"name": "integration", "key": "service-token"}}},
             "hub": {"secrets": {"internal": {"name": "hub-keys", "modelingTokenKey": "onto-key",
                                               "evaluationTokenKey": "eval-key"},
                                 "consumerToken": {"name": "", "key": ""}}},
@@ -3335,13 +3489,16 @@ class CceContractTests(unittest.TestCase):
                                        "notificationToken": {"name": "custom-notify", "key": "notify-key"},
                                        "consumerToken": {"name": "consumer-evaluation", "key": "service-token",
                                             "sourceRef": {"namespace": "consumer-demo", "name": "source", "key": "service-token"}},
+                                       "flywheelToken": {"name": "consumer-feedback", "key": "feedback-token",
+                                            "sourceRef": {"namespace": "consumer-demo", "name": "feedback-source", "key": "feedback-token"}},
                                        "judgeApiKey": {"name": "", "key": ""},
                                        "sqlConfig": {"name": "", "key": ""}}},
         }
-        saved[(args.namespace, "integration")] = {"type": "Opaque", "data": {"service-token": source_value}}
         def get_secret(_args, name, namespace=None):
             if (namespace or args.namespace, name) == ("consumer-demo", "source"):
                 return source
+            if (namespace or args.namespace, name) == ("consumer-demo", "feedback-source"):
+                return {"type": "Opaque", "data": {"feedback-token": feedback_value}}
             return saved.get((namespace or args.namespace, name))
         def create(_command, *, input, **_kwargs):
             document = json.loads(input)
@@ -3353,22 +3510,22 @@ class CceContractTests(unittest.TestCase):
             INSTALL.ensure_application_secrets(args, merged)
             first = dict(saved)
             INSTALL.ensure_application_secrets(args, merged)
-        self.assertEqual(len(created), 4)
+        self.assertEqual(len(created), 5)
+        self.assertNotIn((args.namespace, "integration"), saved)
         self.assertEqual(saved, first)
         self.assertIn("notify-key", saved[(args.namespace, "custom-notify")]["data"])
         self.assertIn((args.namespace, "hub-keys"), saved)
         self.assertEqual(set(saved[(args.namespace, "hub-keys")]["data"]), {"onto-key", "eval-key"})
         self.assertIn("fernet-key", saved[(args.namespace, "eval-keys")]["data"])
         self.assertEqual(saved[(args.namespace, "consumer-evaluation")]["data"]["service-token"], source_value)
+        self.assertEqual(saved[(args.namespace, "consumer-feedback")]["data"]["feedback-token"], feedback_value)
 
-    def test_hub_internal_tokens_cannot_reuse_modeling_token(self):
+    def test_hub_internal_tokens_must_be_distinct(self):
         args = SimpleNamespace(context="synthetic", namespace="modeling-demo", release="modeling")
-        merged = {"global": {"integration": {"serviceTokenSecret": {"name": "integration", "key": "service-token"}}},
-                  "hub": {"secrets": {"internal": {"name": "custom-hub", "modelingTokenKey": "onto-key",
+        merged = {"hub": {"secrets": {"internal": {"name": "custom-hub", "modelingTokenKey": "onto-key",
                                                     "evaluationTokenKey": "eval-key"}}}}
         def get_secret(_args, name, namespace=None):
-            values = {"custom-hub": {"onto-key": "same", "eval-key": "different"},
-                      "integration": {"service-token": "same"}}
+            values = {"custom-hub": {"onto-key": "same", "eval-key": "same"}}
             data = values.get(name)
             if data is None:
                 raise AssertionError(f"unexpected synthetic Secret: {name}")
@@ -3376,6 +3533,29 @@ class CceContractTests(unittest.TestCase):
         with mock.patch.object(INSTALL, "_read_secret", side_effect=get_secret):
             with self.assertRaisesRegex(ConfigError, "must be distinct"):
                 INSTALL._assert_distinct_internal_tokens(args, merged)
+
+    def test_flywheel_token_must_differ_from_other_service_tokens(self):
+        args = SimpleNamespace(namespace="modeling-demo")
+        merged = {"hub": {"secrets": {"internal": {"name": "hub-internal", "modelingTokenKey": "onto",
+                                                    "evaluationTokenKey": "evaluation"},
+                                      "consumerToken": {"name": "hub-consumer", "key": "token"}}},
+                  "evaluation": {"secrets": {"flywheelToken": {"name": "flywheel", "key": "token"},
+                                             "consumerToken": {"name": "evaluation-consumer", "key": "token"},
+                                             "notificationToken": {"name": "notification", "key": "token"}}}}
+        other_token = base64.b64encode(b"d" * 40).decode()
+        values = {}
+        for name in ("hub-consumer", "evaluation-consumer", "notification"):
+            values[name] = {"type": "Opaque", "data": {"token": other_token}}
+        values["hub-internal"] = {"type": "Opaque", "data": {"onto": "other", "evaluation": "another"}}
+        values["flywheel"] = {"type": "Opaque", "data": {"token": base64.b64encode(b"u" * 40).decode()}}
+        with mock.patch.object(INSTALL, "_read_secret", side_effect=lambda _args, name: values[name]):
+            INSTALL._assert_distinct_flywheel_token(args, merged)
+            values["flywheel"]["data"]["token"] = base64.b64encode(b"short").decode()
+            with self.assertRaisesRegex(ConfigError, "at least 32"):
+                INSTALL._assert_distinct_flywheel_token(args, merged)
+            values["flywheel"]["data"]["token"] = other_token
+            with self.assertRaisesRegex(ConfigError, "must differ"):
+                INSTALL._assert_distinct_flywheel_token(args, merged)
 
     def test_notification_secret_must_have_a_token_when_reused(self):
         args = SimpleNamespace(context="synthetic", namespace="modeling-demo", release="modeling")
@@ -3387,7 +3567,6 @@ class CceContractTests(unittest.TestCase):
     def test_precreated_internal_secrets_are_reused_without_create_permission(self):
         args = SimpleNamespace(context="synthetic", namespace="modeling-demo", release="modeling")
         merged = {
-            "global": {"integration": {"serviceTokenSecret": {"name": "integration", "key": "service-token"}}},
             "hub": {"secrets": {"internal": {"name": "custom-hub", "modelingTokenKey": "onto-key",
                                               "evaluationTokenKey": "eval-key"},
                                 "consumerToken": {"name": "", "key": ""}}},
@@ -3401,7 +3580,6 @@ class CceContractTests(unittest.TestCase):
             "custom-hub": {"onto-key": "first", "eval-key": "second"},
             "custom-evaluation": {"fernet-key": "third"},
             "precreated-notify": {"notification-key": "fifth"},
-            "integration": {"service-token": "fourth"},
         }
         def get_secret(_args, name):
             data = secrets.get(name)
@@ -3415,7 +3593,6 @@ class CceContractTests(unittest.TestCase):
     def test_internal_secret_create_failure_requires_precreation(self):
         args = SimpleNamespace(context="synthetic", namespace="modeling-demo", release="modeling")
         merged = {
-            "global": {"integration": {"serviceTokenSecret": {"name": "integration", "key": "service-token"}}},
             "hub": {"secrets": {"internal": {"name": "custom-hub", "modelingTokenKey": "onto-key",
                                               "evaluationTokenKey": "eval-key"},
                                 "consumerToken": {"name": "", "key": ""}}},
@@ -3462,7 +3639,6 @@ class CceContractTests(unittest.TestCase):
     def test_evaluation_secret_source_mismatch_blocks_reuse(self):
         args = SimpleNamespace(context="synthetic", namespace="modeling-demo", release="modeling")
         merged = {
-            "global": {"integration": {"serviceTokenSecret": {"name": "integration", "key": "service-token"}}},
             "hub": {"secrets": {"internal": {"name": "modeling-hub-internal", "modelingTokenKey": "modeling-token",
                                               "evaluationTokenKey": "evaluation-token"},
                                 "consumerToken": {"name": "", "key": ""}}},
@@ -3475,7 +3651,7 @@ class CceContractTests(unittest.TestCase):
             data = {"modeling-hub-internal": {"modeling-token": "a", "evaluation-token": "b"},
                     "modeling-evaluation-internal": {"encryption-key": "c"},
                     "modeling-notify": {"service-token": "e"},
-                    "integration": {"service-token": "d"}, "consumer-evaluation": {"service-token": "old"},
+                    "consumer-evaluation": {"service-token": "old"},
                     "source": {"service-token": "new"}}[name]
             return {"type": "Opaque", "data": data}
         with mock.patch.object(INSTALL, "_read_secret", side_effect=get_secret):

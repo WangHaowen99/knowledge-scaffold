@@ -71,3 +71,17 @@ test('执行条目发它的完整命令文本（target）带上按钮名，和�
   const scene = flatItems(filterCatalog(catalog, '场景'))[0];
   assert.deepEqual(catalogCommand(scene), { command: '/ontology-trace', text: '全部', display_label: '场景模拟' });
 });
+
+test('脚本步骤（kind node）同导航栏：按节点 ID 跑，不发斜杠命令', () => {
+  const item = { id: 'pk.check#run', label: '检查对象主键', kind: 'node', command: '', target: 'pk.check', node_id: 'pk.check' };
+  assert.deepEqual(catalogCommand(item), { node_id: 'pk.check', display_label: '检查对象主键' });
+  assert.deepEqual(flatItems(filterCatalog({ groups: [{ id: 'g', label: '检查对象主键', items: [item] }] }, '主键')), [item]);
+});
+
+test('跑完脚本步骤提示「步骤名：结论」；不是脚本运行或没有结论不提示', async () => {
+  const { scriptRunText } = await import('../src/state/flow.js');
+  const node = { id: 'pk.check', title: '检查对象主键', last_run: { state: 'passed', summary: '10 个对象，都标了主键' } };
+  assert.equal(scriptRunText({ node, flow_hash: 'h', run: { state: 'passed', commit: null } }), '检查对象主键：10 个对象，都标了主键');
+  assert.equal(scriptRunText({ node, flow_hash: 'h', question: {} }), '');
+  assert.equal(scriptRunText({ node: { ...node, last_run: { summary: ' ' } }, run: {} }), '');
+});

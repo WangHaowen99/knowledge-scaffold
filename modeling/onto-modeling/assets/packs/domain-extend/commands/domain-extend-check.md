@@ -7,9 +7,7 @@ description: 核对底座：领域本体包条目是否和导入时逐字一致�
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `domain-extend-check`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock domain-extend-check`
-2. `python3 .claude/scripts/state_helper.py check-prereq domain-extend-check`
-3. `python3 .claude/scripts/state_helper.py acquire domain-extend-check start`
+1. `python3 .claude/scripts/state_helper.py begin domain-extend-check`
 
 要问用户时先 `acquire domain-extend-check confirm`，用户回复后 `acquire domain-extend-check start`。
 

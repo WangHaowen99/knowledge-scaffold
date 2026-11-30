@@ -233,6 +233,24 @@ def bind_plugin(project_id: str, conversation_id: str, name: str, label: str = "
         return _view(project_id, conversation_id, found)
 
 
+def sync_plugin_title(project_id: str, name: str, label: str) -> list[str]:
+    """草稿改了名字（label）：绑定它、没手工改过标题的插件对话跟着改名。返回改了标题的对话。"""
+    title = (label or "").strip()[:TITLE_MAX]
+    if not title:
+        return []
+    changed = []
+    with _lock:
+        conversations = _load(project_id)
+        for conversation_id, entry in conversations.items():
+            if (entry.get("kind") == "plugin" and entry.get("plugin") == name and not entry.get("title_manual")
+                    and entry.get("title") != title):
+                entry["title"] = title
+                changed.append(conversation_id)
+        if changed:
+            _write(project_id, conversations)
+    return changed
+
+
 def plugin_conversation(project_id: str, name: str) -> str | None:
     """绑定这份草稿的插件对话（最近更新的那条）；没有时 None。"""
     with _lock:
@@ -256,11 +274,14 @@ def rename(project_id: str, conversation_id: str, title: str) -> dict:
 
 
 def note_message(project_id: str, conversation_id: str, text: str) -> None:
-    """首条用户消息落定自动标题；已有标题（含手动命名）不覆盖。"""
+    """首条用户消息落定自动标题；已有标题（含手动命名）不覆盖。插件对话建时的「新插件」只是占位，
+    没绑草稿前照样换成首条消息（不然几条新对话都叫「新插件」，只能靠时间区分）；绑了草稿后标题是插件名。"""
     with _lock:
         conversations = _load(project_id)
         entry = conversations.get(conversation_id)
-        if entry is None or entry.get("title"):
+        placeholder = (entry is not None and entry.get("kind") == "plugin" and not entry.get("plugin")
+                       and not entry.get("title_manual") and entry.get("title") == PLUGIN_TITLE)
+        if entry is None or (entry.get("title") and not placeholder):
             return
         title = auto_title(text)
         if not title:

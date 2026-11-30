@@ -124,6 +124,20 @@ def terms_hint(project_root: Path) -> str:
     return f"{line}（资料分析定的，条目命名和正文照用）" if line else ""
 
 
+def decisions_hint(project_root: Path) -> str:
+    """决定清单里已答的决定和还没落实的（ADR-0113）：照着建、不再问；读助手所在的工作区。老 core 没有决定清单、
+    读不出时返回空串。"""
+    from .question_gate import ledger
+
+    module = ledger(Path(project_root))
+    if module is None:
+        return ""
+    try:
+        return module.decisions_line(module.blueprint.load(Path(project_root)))
+    except Exception:  # noqa: BLE001 - 清单读不出来不挡消息，本条不带
+        return ""
+
+
 def build_context(
     project_root: Path,
     *,
@@ -147,7 +161,8 @@ def build_context(
         return InjectionResult(text=text, digest=digest, stage_hint=text)
     hint = stage_hint(project_root)
     goal = "\n".join(part for part in (goal_hint(project_root), terms_hint(project_root),
-                                       handover_hint(project_root, conversation_id)) if part)
+                                       decisions_hint(project_root), handover_hint(project_root, conversation_id))
+                     if part)
     digest = last_injected
     stage_part = ""
     if hint is not None or goal:

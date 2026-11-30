@@ -4,12 +4,10 @@ Generate mock test data for all business objects. Topic (if any): $ARGUMENTS
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `mock`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock mock`
-   - `locked:...` → `python3 .claude/scripts/state_helper.py recover mock` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话。
-2. `python3 .claude/scripts/state_helper.py check-prereq mock`
-   - `missing:对象已提取` → **跳步守卫**："继续会导致没有对象定义可生成测试数据"。选项 **继续** / **先做 对象提取**（/ontology-extract-object）。
-3. `python3 .claude/scripts/state_helper.py acquire mock start`
-4. 加载已沉淀业务知识。SCOPE_HINTS = `global` + 每个待 mock 的对象名（在 Step 1 选定 OBJECTS 列表后追加）：
+1. `python3 .claude/scripts/state_helper.py begin mock`
+   - `lock` 为 `resume:{phase}` → 跳到对应阶段接着做；`restart` → 已清理、重新开始；工作过程里说一句业务话。
+   - `prereq` 为 `missing:对象已提取` → **跳步守卫**："继续会导致没有对象定义可生成测试数据"。选项 **继续** / **先做 对象提取**（/ontology-extract-object）。
+2. 加载已沉淀业务知识。SCOPE_HINTS = `global` + 每个待 mock 的对象名（在 Step 1 选定 OBJECTS 列表后追加）：
    ```bash
    SCOPE_ARGS=(--scope global)
    for obj in $OBJECTS; do
@@ -21,7 +19,7 @@ Generate mock test data for all business objects. Topic (if any): $ARGUMENTS
 
    > 注：OBJECTS 在 Step 1 选定后才能确定，此 load 在 Step 1 完成后实际执行。
 
-命令结束前 `release mock` 并 `update-progress`。
+命令结束前 `release mock`。
 
 ## 业务知识识别（贯穿整个命令）
 
@@ -77,7 +75,7 @@ Wait for completion. Display summary to user.
 
 ## Step 3.5: Rule-level integrity check
 
-Generate report filename: `reports/{YYYYMMDD}-{HHMMSS}-mock-rule.md`（命名与 `/ontology-validate` 的 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md` 对齐；这里 `SCOPE = mock`，日期时间使用 `Asia/Shanghai`）。Ensure `reports/` exists.
+Generate report filename: `reports/{ts}-mock-rule.md`（命名与 `/ontology-validate` 的 `reports/{ts}-{SCOPE}-rule.md` 对齐；这里 `SCOPE = mock`，`ts` 与报告里的时间取开场输出）。
 
 Run the ontology checker with `--include-mock` to verify primary-key uniqueness and foreign-key integrity:
 
@@ -87,7 +85,7 @@ python3 .claude/scripts/ontology_checker.py ontology/ --include-mock --json
 
 Parse the JSON. Filter to issues whose `file` starts with `data-mock/`.
 
-Write the mock rule report to `reports/{YYYYMMDD}-{HHMMSS}-mock-rule.md` using only filtered mock issues:
+Write the mock rule report to `reports/{ts}-mock-rule.md` using only filtered mock issues:
 
 ```markdown
 ## Mock 规则检查结果 {YYYY-MM-DD HH:MM} Asia/Shanghai
@@ -150,6 +148,6 @@ git commit -m "mock: {TOPIC} test data"
 
 ## Step 6: Suggest next step
 
-先 `python3 .claude/scripts/state_helper.py release mock` 与 `update-progress`，再用两三句话小结：生成了哪些对象的测试数据、还有什么要用户定；不列下一步菜单（界面的建议条会给出）。
+先 `python3 .claude/scripts/state_helper.py release mock`，再用两三句话小结：生成了哪些对象的测试数据、还有什么要用户定；不列下一步菜单（界面的建议条会给出）。
 
 If user later replies **追踪**: ask "要追踪哪个逻辑（如「创建订单」）？或回复 **全部** 追踪所有逻辑：", then read `.claude/commands/ontology-trace.md` and follow it with `ontology/operation/{用户说的逻辑}.md`（用户回复 **全部** 时传 `全部`）.

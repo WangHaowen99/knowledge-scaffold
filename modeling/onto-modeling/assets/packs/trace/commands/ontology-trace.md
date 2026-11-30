@@ -4,13 +4,11 @@ Trace operation with concrete scenarios and mock data to find operation gaps. Th
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `trace`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock trace`
-2. `python3 .claude/scripts/state_helper.py check-prereq trace`
-   - `missing:逻辑已提取` → **跳步守卫**："继续会导致没有逻辑可供追踪"。选项 **继续** / **先做 逻辑提取**（/ontology-extract-operation）。
-3. `python3 .claude/scripts/state_helper.py acquire trace start`
-4. 本入口只做路由，不加载 scoped knowledge。各模式文件在确定 operation/object scope 后自行加载业务知识。
+1. `python3 .claude/scripts/state_helper.py begin trace`
+   - `prereq` 为 `missing:逻辑已提取` → **跳步守卫**："继续会导致没有逻辑可供追踪"。选项 **继续** / **先做 逻辑提取**（/ontology-extract-operation）。
+2. 本入口只做路由，不加载 scoped knowledge。各模式文件在确定 operation/object scope 后自行加载业务知识；报告文件名、时间用这里开场输出的 `ts`、`time`。
 
-命令结束前 `release trace` 并 `update-progress`。
+命令结束前 `release trace`。
 
 ## 业务知识识别（贯穿整个命令）
 

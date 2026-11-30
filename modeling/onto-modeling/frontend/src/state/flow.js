@@ -113,8 +113,18 @@ export function actionKind(action) {
 
 // 节点下拉里这个节点自己的按钮（FL-01 actions，动作的 when 后端已经筛过）：主命令在前、变体在后。
 // 过期时后端在最前面多给一条 refresh（叫节点名，发只查改动条目的命令），它顶替主命令；跳过、恢复、旧的「去确认」不在这里
+// 脚本节点由内核在沙箱里跑（FL-05）：节点名是主按钮（kind node，target 是节点 ID）；包另外声明的同名命令不再列
+// （原来点它是助手按命令自己读文件判断，没跑脚本）。人工节点照旧按声明的动作（发布去页面）；面板节点在插件页里操作
+const KERNEL_KINDS = ['script'];
+
 export function nodeButtons(node) {
   const acts = (node?.actions || []).filter((a) => ['start', 'refresh'].includes(a.kind) && String(a.target || '').trim());
+  if (KERNEL_KINDS.includes(node?.kind) && !node.panel) {
+    const reason = acts.find((a) => a.kind === 'refresh')?.reason || '';
+    const rest = acts.filter((a) => a.kind === 'start' && a.label !== node.title);
+    return [{ label: node.title, target: node.id, kind: 'node', primary: true, reason },
+      ...rest.map((a) => ({ label: a.label, target: String(a.target).trim(), kind: actionKind(a), primary: false, reason: a.reason || '' }))];
+  }
   const refresh = acts.find((a) => a.kind === 'refresh');
   const starts = acts.filter((a) => a.kind === 'start');
   const primary = refresh || starts.find((a) => !a.hook && a.label === node.title) || starts[0];
@@ -183,7 +193,17 @@ export function commandFromTarget(target) {
 
 // 全部命令（S-18）的条目 → S-20 请求体：发条目的完整命令文本（target，「/ontology-research 追加」），带上按钮名；
 // 对话里的名字由服务端按名字表取。老响应没有 target 时发命令名
+// FL-05 跑完脚本步骤的提示：结果和上次一样时步骤条、报告都不变，不提示就看不出跑过（复测 R1）
+// resp 是 FL-05 的响应 {node, flow_hash, run}：结论在 node.last_run.summary（脚本输出第一行）
+export function scriptRunText(resp) {
+  const node = resp?.node;
+  const summary = resp?.run && String(node?.last_run?.summary || '').trim();
+  return summary ? `${node.title || ''}：${summary}` : '';
+}
+
 export function catalogCommand(item) {
+  // 脚本步骤（S-18 kind node）同导航栏：由内核在沙箱里跑（FL-05），调用方按 node_id 走 startNode
+  if (item?.kind === 'node') return { node_id: item.node_id || item.target, display_label: item.label || '' };
   return { ...commandFromTarget(item?.target || item?.command), display_label: item?.label || '' };
 }
 

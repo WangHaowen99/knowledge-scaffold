@@ -15,11 +15,14 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 
 from ...api.errors import ApiError
 from . import plan, store, views
+
+_log = logging.getLogger(__name__)
 
 REVIEW_PAGE = {"page": "inbox", "label": "改判"}
 ANSWER_PAGE = {"page": "inbox", "label": "回答挂起的问题"}
@@ -119,6 +122,20 @@ def accept_high(project_id: str, run_id: str) -> dict:
     return {"accepted": len(accepted), "threshold": threshold}
 
 
+def _to_ledger(project_id: str, ticket: str | None, label: str) -> None:
+    """登记过的题（ADR-0113）：回答、改判写回决定清单，助手之后按它建、不再问。写不进（助手正在改这个项目）时
+    只记日志：发给助手的那条消息里带着回答，照样能补上。"""
+    if not ticket:
+        return
+    from ..flow import blueprint
+    from ..workspace.errors import WorkspaceError
+
+    try:
+        blueprint.answer_by_label(_ws(), project_id, ticket, label, actor="autobuild_review")
+    except WorkspaceError:
+        _log.warning("项目 %s 决定 %s 的回答没写进决定清单", project_id, ticket, exc_info=True)
+
+
 def _option_label(item: dict, body: dict) -> str:
     custom = str(body.get("custom_text") or "").strip()
     if custom:
@@ -185,6 +202,7 @@ async def rejudge(project_id: str, entry_id: str, body: dict) -> dict:
     run = store.update(project_id, run["run_id"], change)
     _count("rejudged", project_id)
     entry = next(item for item in run["ledger"] if item["id"] == entry_id)
+    _to_ledger(project_id, entry.get("ticket"), label)
     title = f"改判：{entry.get('summary') or entry.get('question')}"
     active = store.active(project_id)
     if active is not None:
@@ -247,6 +265,8 @@ async def answer(project_id: str, suspension_id: str, body: dict) -> dict:
 
     run = store.update(project_id, run["run_id"], change)
     item = next(entry for entry in run["suspensions"] if entry["id"] == suspension_id)
+    if label:
+        _to_ledger(project_id, item.get("ticket"), label)
     task = None
     if state == "answered":
         active = store.active(project_id)

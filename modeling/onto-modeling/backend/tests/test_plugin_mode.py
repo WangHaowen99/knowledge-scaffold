@@ -26,7 +26,7 @@ from app.routers import sessions as session_routes
 from app.services import agent_sessions, auth, conversation_store, streams
 from app.services.agent_sessions import SessionManager
 from app.services.engines.jiuwen_assets import JiuwenAssetLoader
-from app.services.packs import builtin, lockfile
+from app.services.packs import builtin, dev_skill, lockfile
 from app.services.plugin_mode import assembly, drafts
 from app.services.session_host import exec_records, fingerprint, injection
 from app.services.workspace import WorkspaceManager
@@ -175,8 +175,7 @@ def test_plugin_dev_assembly_contents_and_stable_hash(env):
     _client, manager, tmp_path = env
     directory = assembly.ensure(manager)
     assert directory.parent == tmp_path / "data" / "plugin-dev" and directory.name == assembly.digest(manager)
-    assert (directory / "CLAUDE.md").read_text(encoding="utf-8") == (
-        Path(config.ASSETS_DIR) / "plugin-mode" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert (directory / "CLAUDE.md").read_text(encoding="utf-8") == assembly.rules(manager)
     for category in ("capability", "industry", "system"):
         skill = directory / "plugin-dev" / category
         for rel in ("SKILL.md", "platform.json", "references/protocol.md", f"references/{category}.md",
@@ -195,6 +194,26 @@ def test_plugin_dev_assembly_contents_and_stable_hash(env):
     # 内容不变，哈希不变：清掉进程缓存再生成还是同一个目录
     assembly.clear_cache()
     assert assembly.ensure(manager) == directory and assembly.is_plugin_dev(directory)
+
+
+def test_plugin_rules_take_the_categories_from_the_dev_skill(env):
+    """平台能力说明只有一处（开发 skill）：规则资产里不手写分类，装配时生成；连接器包说清原因和该走的路。"""
+    _client, manager, _tmp_path = env
+    template = (Path(config.ASSETS_DIR) / "plugin-mode" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert template.count(assembly.CATEGORIES_SLOT) == 1
+    for word in ("`capability`", "`industry`", "`system`", "连接器", "网关", "内置页"):
+        assert word not in template, word
+    assert assembly.CATEGORIES is dev_skill.PLUGIN_MODE_CATEGORIES
+    rules = assembly.rules(manager)
+    assert assembly.CATEGORIES_SLOT not in rules
+    for category in dev_skill.PLUGIN_MODE_CATEGORIES:
+        skill = dev_skill._SKILLS[category]
+        assert f"`{category}` {skill['label']}：{skill['trigger']}" in rules
+        assert f".claude/plugin-dev/{category}/SKILL.md" in rules
+    # 页面：能力包能带自带页面（ADR-0105）；连接器：资料页接入数据源、管理员信任（ADR-0104），不是打进镜像
+    assert "包自带的页面" in rules and "打进" not in rules
+    assert "「接入数据源」" in rules and "「信任」" in rules
+    assert "MySQL" in rules and "PostgreSQL" in rules  # 随镜像的官方连接器，取自包仓库
 
 
 def test_both_engines_read_the_plugin_rules_and_the_offline_tool_works(env):
@@ -293,6 +312,23 @@ def test_plugin_conversation_create_and_bind(env):
     second = conversation_store.create(project_id, kind="plugin")
     conversation_store.rename(project_id, second["id"], "我的插件")
     assert conversation_store.bind_plugin(project_id, second["id"], "x-pack", "某包")["title"] == "我的插件"
+
+
+def test_plugin_conversation_takes_its_first_message_as_title_until_bound(env):
+    """几条还没写出草稿的插件对话不能都叫「新插件」：首条消息换掉占位标题，绑了草稿后改叫插件名。"""
+    client, _manager, _tmp = env
+    project_id = project(client)
+    first = conversation_store.create(project_id, kind="plugin")
+    conversation_store.note_message(project_id, first["id"], "做一个发布前的命名检查")
+    assert conversation_store.entry(project_id, first["id"])["title"] == "做一个发布前的命名检查"
+    conversation_store.note_message(project_id, first["id"], "再加一条")  # 已有标题不再换
+    assert conversation_store.entry(project_id, first["id"])["title"] == "做一个发布前的命名检查"
+    assert conversation_store.bind_plugin(project_id, first["id"], "naming", "命名检查")["title"] == "命名检查"
+    # 手工命名成「新插件」的不算占位
+    manual = conversation_store.create(project_id, kind="plugin")
+    conversation_store.rename(project_id, manual["id"], "新插件")
+    conversation_store.note_message(project_id, manual["id"], "别的需求")
+    assert conversation_store.entry(project_id, manual["id"])["title"] == "新插件"
 
 
 class _Engine:
@@ -603,14 +639,14 @@ def test_reverting_the_draft_to_an_installed_version_rolls_back_without_a_new_up
     put_draft(root, make_node_pack(tmp_path / "src", tenant=True))
     url = f"{_drafts(project_id)}/naming"
     original = (root / "plugins/naming/commands/naming-check.md").read_text(encoding="utf-8")
+    original_manifest = (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8")
     assert client.post(f"{url}/install", json={}, headers=AS_OWNER).json()["version"] == "0.1.0"
     client.put(f"{url}/files", json={"path": "commands/naming-check.md", "content": "按新约定检查 $ARGUMENTS\n"},
                headers=AS_OWNER)
     assert client.post(f"{url}/install", json={}, headers=AS_OWNER).json()["version"] == "0.1.1"
     uploads = len(client.get(MINE, headers=AS_OWNER).json()["items"])
-    # 撤回到 0.1.0 的内容：清单号和内容都和装过的 0.1.0 一样
-    manifest = (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8").replace("version: 0.1.1", "version: 0.1.0")
-    client.put(f"{url}/files", json={"path": "manifest.yaml", "content": manifest}, headers=AS_OWNER)
+    # 撤回到 0.1.0 的内容：清单（版本号、平台补的更新说明）和内容都和装过的 0.1.0 一样
+    client.put(f"{url}/files", json={"path": "manifest.yaml", "content": original_manifest}, headers=AS_OWNER)
     client.put(f"{url}/files", json={"path": "commands/naming-check.md", "content": original}, headers=AS_OWNER)
     draft = client.get(url, headers=AS_OWNER).json()["install"]
     assert draft["state"] == "outdated" and draft["reuse"] is True and draft["next_version"] == "0.1.0"
@@ -619,6 +655,82 @@ def test_reverting_the_draft_to_an_installed_version_rolls_back_without_a_new_up
     assert back.json()["version"] == "0.1.0" and back.json()["upload_id"] is None
     assert lockfile.read(root).get("naming").version == "0.1.0"
     assert len(client.get(MINE, headers=AS_OWNER).json()["items"]) == uploads
+
+
+def test_install_writes_its_own_changelog_instead_of_copying_the_last_one(env, tmp_path):
+    """网页上手改、助手忘了改更新说明：再装时不沿用上一版的说明，平台补一句改了哪些文件；写了新说明的照用。"""
+    client, manager, _tmp = env
+    project_id = project(client)
+    root = manager.project_root(project_id)
+    put_draft(root, make_node_pack(tmp_path / "src", tenant=True, changelog="首个版本。"))
+    url = f"{_drafts(project_id)}/naming"
+    repository = manager.packs.repository
+    assert client.post(f"{url}/install", json={}, headers=AS_OWNER).json()["version"] == "0.1.0"
+    client.put(f"{url}/files", json={"path": "commands/naming-check.md", "content": "按新约定检查 $ARGUMENTS\n"},
+               headers=AS_OWNER)
+    assert client.post(f"{url}/install", json={}, headers=AS_OWNER).json()["version"] == "0.1.1"
+    manifest = yaml.safe_load((root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["version"] == "0.1.1" and manifest["changelog"] == "改了 commands/naming-check.md。"
+    assert repository.manifest("naming", "0.1.1").raw["changelog"] == "改了 commands/naming-check.md。"
+    assert repository.manifest("naming", "0.1.0").raw["changelog"] == "首个版本。"
+    # 写了新说明（版本号没升，平台升）：照用
+    text = (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8")
+    client.put(f"{url}/files", json={"path": "manifest.yaml",
+                                     "content": drafts.with_changelog(text, "检查范围加上操作。")}, headers=AS_OWNER)
+    assert client.post(f"{url}/install", json={}, headers=AS_OWNER).json()["version"] == "0.1.2"
+    assert repository.manifest("naming", "0.1.2").raw["changelog"] == "检查范围加上操作。"
+
+
+def test_with_changelog_keeps_the_rest_of_the_manifest():
+    single = "name: demo\n# 注释\nversion: 0.1.0\nchangelog: 旧说明\nkind: node\n"
+    assert drafts.with_changelog(single, "改了 a.md。") == 'name: demo\n# 注释\nversion: 0.1.0\nchangelog: "改了 a.md。"\nkind: node\n'
+    block = "name: demo\nchangelog: |\n  第一行\n  第二行\nversion: 0.1.0\n"
+    assert yaml.safe_load(drafts.with_changelog(block, "新说明")) == {"name": "demo", "changelog": "新说明", "version": "0.1.0"}
+    assert yaml.safe_load(drafts.with_changelog("name: demo\n", "新说明"))["changelog"] == "新说明"
+    assert drafts.changelog_note(["a.md", "b.md", "c.md", "d.md"]) == "改了 a.md、b.md、c.md 等 4 个文件。"
+
+
+def test_broken_manifest_still_shows_what_can_be_read(env, tmp_path):
+    """清单写坏（版本号不合法）：卡片标题、版本号、流程节点照读得出的显示，预检报没过。"""
+    client, manager, _tmp = env
+    project_id = project(client)
+    root = manager.project_root(project_id)
+    put_draft(root, make_node_pack(tmp_path / "src"))
+    url = f"{_drafts(project_id)}/naming"
+    text = (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8").replace("version: 0.1.0", "version: abc")
+    assert client.put(f"{url}/files", json={"path": "manifest.yaml", "content": text}, headers=AS_OWNER).status_code == 200
+    view = client.get(url, headers=AS_OWNER).json()
+    assert view["manifest_ok"] is False and view["precheck"]["state"] == "failed"
+    assert view["label"] == "naming 包" and view["version"] == "abc" and view["category"] == "capability"
+    assert [node["id"] for node in view["contents"]["nodes"]] == ["naming.check"]
+    assert view["contents"]["commands"] == [{"name": "naming-check", "label": "naming-check"}]
+    assert view["install"]["next_version"] is None
+
+
+def test_plugin_conversation_title_follows_the_draft_label(env, tmp_path):
+    """草稿改了名字（网页上改、一轮合入、撤回）：绑定它的插件对话跟着改名；手工改过标题的不动。"""
+    client, manager, _tmp = env
+    project_id = project(client)
+    root = manager.project_root(project_id)
+    put_draft(root, make_node_pack(tmp_path / "src"))
+    follows = conversation_store.create(project_id, kind="plugin")["id"]
+    conversation_store.bind_plugin(project_id, follows, "naming", "naming 包")
+    manual = conversation_store.create(project_id, kind="plugin")["id"]
+    conversation_store.bind_plugin(project_id, manual, "naming", "naming 包")
+    conversation_store.rename(project_id, manual, "我起的名字")
+    url = f"{_drafts(project_id)}/naming"
+    text = (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8").replace("label: naming 包", "label: 命名与主键检查")
+    assert text != (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8")
+    assert client.put(f"{url}/files", json={"path": "manifest.yaml", "content": text}, headers=AS_OWNER).status_code == 200
+    titles = {item["id"]: item["title"] for item in
+              client.get(f"/api/v1/projects/{project_id}/conversations", headers=AS_OWNER).json()["items"]}
+    assert titles[follows] == "命名与主键检查" and titles[manual] == "我起的名字"
+    updated = [event["data"]["conversation"]["id"] for event in buffered(project_id, "conversation.updated")]
+    assert follows in updated and manual not in updated
+    # 清单写坏、读不出名字：标题不动
+    assert client.put(f"{url}/files", json={"path": "manifest.yaml", "content": "name: [\n"},
+                      headers=AS_OWNER).status_code == 200
+    assert conversation_store.entry(project_id, follows)["title"] == "命名与主键检查"
 
 
 def test_install_refuses_failed_prechecks_and_taken_names(env, tmp_path):

@@ -152,6 +152,12 @@ def run_script(manager, project_id: str, node: dict, *, actor: str) -> dict:
             _record_run(root, node["id"], "failed", summary)
         raise
     _record_run(root, node["id"], "passed", _first_line(stdout) or run["output"])
+    # 跑完按主线现状重记基线（同 agent 节点的变更集合入）：过期、做法变了的这一步重跑后放行。原来脚本节点
+    # 一旦过期，重跑也一直是过期
+    from . import model
+    from . import state as node_state
+
+    node_state.confirm(root, model.load_for(root), [node["id"]])
     return run
 
 
@@ -307,6 +313,11 @@ def answer(manager, project_id: str, question_id: str, body: dict, *, actor: str
         data = _load(root)
         data[question_id] = {**item, "state": "answered", "answered_at": now, "answer": {"option_id": option_id}}
         _save(root, data)
+    # 同脚本节点：回答后按主线现状重记基线，过期后重新回答的这一步放行
+    from . import model
+    from . import state as node_state
+
+    node_state.confirm(root, model.load_for(root), [item["node_id"]])
     record = {"question_id": question_id, "answer": {"option_id": option_id}, "by": "user",
               "summary": f"选了 {chosen['key']}：{chosen['label']}", "answered_at": None}
     from ..session_host.views import iso

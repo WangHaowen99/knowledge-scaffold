@@ -17,6 +17,10 @@
 - 语义问题只给出定位和处理建议；用户应修改 `resource/` 中的原始 drawio/xlsx 后，回复刷新选项，由代理内部执行刷新并继续引导重新校验
 - 每个阶段的检查结果展示后**必须等待用户回复**，不要自动继续下一步
 
+## Step 0: 开场
+
+只读命令，开场不取锁（`.claude/STEP0_TEMPLATE.md` 第 1 步）：`python3 .claude/scripts/state_helper.py begin validate-diagrams`。报告文件名、日期用它输出的 `ts`、`time`。
+
 ## 刷新模式速查
 
 当任一阶段提示用户回 `resource/` 修改原始 drawio/xlsx 时，必须同时展示以下速查，方便用户直接选择刷新方式。用户只需回复右侧选项，不需要输入 slash 指令；代理内部执行对应刷新脚本。
@@ -241,7 +245,7 @@ python3 .claude/scripts/check_diagrams.py ontology/diagrams/图名1.drawio ontol
 
 ### 步骤 B3：生成语义分析报告
 
-将所有分析结果写入 `reports/{YYYYMMDD}-{HHMMSS}-diagrams-semantic.md`（使用当前 `Asia/Shanghai` 时间，格式 `YYYYMMDD-HHMMSS`），严格按以下格式：
+将所有分析结果写入 `reports/{ts}-diagrams-semantic.md`（`ts`、下面的日期取开场输出），严格按以下格式：
 
 ```markdown
 # 流程图语义分析报告

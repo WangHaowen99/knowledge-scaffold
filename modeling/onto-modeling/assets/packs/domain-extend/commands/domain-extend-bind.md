@@ -7,10 +7,8 @@ description: 锁定领域本体包底座：底座条目只读，新增条目不�
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `domain-extend-bind`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock domain-extend-bind`
-2. `python3 .claude/scripts/state_helper.py check-prereq domain-extend-bind`
-   - `missing:...` → 跳步守卫："这个项目还没有本体条目，领域包扩展要以导入的领域本体包为底座"。选项 **导入领域本体包**（在项目列表从知识包 Hub 导入，或上传发布包）/ **取消**。
-3. `python3 .claude/scripts/state_helper.py acquire domain-extend-bind start`
+1. `python3 .claude/scripts/state_helper.py begin domain-extend-bind`
+   - `prereq` 为 `missing:...` → 跳步守卫："这个项目还没有本体条目，领域包扩展要以导入的领域本体包为底座"。选项 **导入领域本体包**（在项目列表从知识包 Hub 导入，或上传发布包）/ **取消**。
 
 要问用户时先 `acquire domain-extend-bind confirm`，用户回复后 `acquire domain-extend-bind start`。
 

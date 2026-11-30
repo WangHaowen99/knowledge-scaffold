@@ -6,26 +6,9 @@ Update an already-built ontology based on a reference (free-form prompt text or 
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `update`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock update`
-   - `locked:{ts}:{phase}` → `python3 .claude/scripts/state_helper.py recover update` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `analyze` / `apply` / `validate`；停在 `confirm` 时平台按重来处理）。
-2. `python3 .claude/scripts/state_helper.py check-prereq update`
-   - `missing:逻辑已提取,...` → 按 **跳步守卫** 提示："当前缺少 {阶段列表}，没有可更新的 ontology。" 选项 **先做 逻辑提取**（/ontology-extract-operation）。
-3. `python3 .claude/scripts/state_helper.py acquire update analyze`
-4. 加载已沉淀业务知识（全量 + 已存在对象/逻辑 scope）：
-
-   ```bash
-   SCOPE_ARGS=(--scope global)
-   for f in ontology/object/*.md ontology/operation/*.md; do
-       [ -f "$f" ] || continue
-       stem=$(basename "$f" .md)
-       case "$f" in
-           */object/*) SCOPE_ARGS+=(--scope "object:$stem") ;;
-           */operation/*)   SCOPE_ARGS+=(--scope "operation:$stem") ;;
-       esac
-   done
-   KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-   ```
-   若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+1. `python3 .claude/scripts/state_helper.py begin update analyze --knowledge all`（业务知识：全量 + 已存在对象/逻辑）
+   - `lock` 为 `resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `analyze` / `apply` / `validate`；停在 `confirm` 时平台按重来处理）。
+   - `prereq` 为 `missing:逻辑已提取,...` → 按 **跳步守卫** 说一句："还缺{阶段列表}，没有可更新的内容。"然后 stop。
 
 进入新阶段时同步切换锁：`acquire update {analyze|confirm|apply|validate}`。
 
@@ -86,7 +69,7 @@ update-impact-agent / update-apply-agent 的 prompt 都需 transclude 该文件�
 Read `.claude/agents/update-impact-agent.md`. Dispatch it as a subagent with：
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 REFERENCE_KIND: {file 或 inline}
 REFERENCE_PATH: {若 file，写路径；否则省略此行}
@@ -212,7 +195,7 @@ Handle reply:
 Read `.claude/agents/update-apply-agent.md`. Dispatch it as a subagent with：
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 REFERENCE_KIND: {file 或 inline}
 REFERENCE_PATH: {若 file，写路径；否则省略此行}
@@ -298,7 +281,7 @@ EOF
 
 ## Note on 续执（resume）
 
-若 Step 0 的 `recover update` 输出 `resume:{phase}`（停在 `confirm` 的由平台按重来处理，不会走到这里）：
+若 Step 0 开场的 `lock` 为 `resume:{phase}`（停在 `confirm` 的由平台按重来处理，不会走到这里）：
 - `phase = analyze` → 重新跑 Step 2（agent 是无状态的，重做一次即可）
 - `phase = apply` → 读 plan，跳过已成功执行的条目（按 git status 推断），继续剩余条目；`UPDATE_BASE` 取 plan 的 `base_commit`，不要重新取 HEAD
 - `phase = validate` → 直接读 plan 中的 changed stems 进 ontology-validate，同样带上 `--since {base_commit}`

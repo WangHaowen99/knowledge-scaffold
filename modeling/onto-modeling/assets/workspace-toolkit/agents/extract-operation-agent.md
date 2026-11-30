@@ -24,6 +24,7 @@ dispatching command 会在你 prompt 顶部注入 `# 已沉淀业务知识（自
 - `TEMPLATES_DIR`: path to templates (e.g. `.claude/templates/`)
 - `DOCUMENT_NAMES`（报告模式）: 对账 plan 返回的原名、path、exists 与 frontmatter，包含报告操作和流程图补充项。缺失或用户改名后先运行 `python3 .claude/scripts/report_reconcile.py plan --json --reports {REPORT_PATHS} --summaries {SUMMARY_PATHS 中未跳过的路径}`，并为已决定改名的流程图附加 `--alias 文档名=流程图名`；naming_conflicts 非空时停止写入并返回冲突。
 - `EXISTING_FILES`（仅无报告模式，可选）: 已存在的文件名；报告模式忽略此参数，仅使用最新 `DOCUMENT_NAMES`。
+- `RULE_NAMES`（报告模式，可选）: 本轮同时生成的规则的原名与文件路径（对账 plan 的 `document_names.rule`）。规则文档由另一个子任务同时在写，你不写也不读它们；写成 `无` 时没有。
 - `补充提取目标` (optional): only extract these names
 
 **At least one of `SUMMARY_PATHS` / `REPORT_PATHS` is guaranteed to be non-empty** — if both are empty, stop and report rather than fabricate operation.
@@ -48,7 +49,7 @@ Read `.claude/reference/OPERATION_STYLE_GUIDE.md` —— 这是"逻辑描述"段
   - 在 `FLOWCHART_SKIPPED` 里：不生成。
   报告里的操作不因为"没有对应的流程图"而跳过；流程图独有的流程也不因为"报告里没有"而丢掉。
 - **With Excel 补充表**: Excel 中同名流程的「业务活动」行 refines the matching flowchart operation. Use row-level descriptions, objects, fields, conditions, formulas, and rules to fill `输入` / `输出` / `与object的关联` / `逻辑描述`. Do not create a separate operation document for each Excel row unless the source explicitly marks it as a reusable sub-process.
-- **Research reports only**: 候选就是 `OPERATION_CANDIDATES`（报告「业务项清单」里分类为 `操作` 的名称，与「核心业务逻辑候选」的加粗名一一对应）。不要再从小节标题或动宾短语里另找候选——分类为 `规则` / `指标` 的条目由 `rule-metric-extraction-agent` 写入 `ontology/rule/` 与 `ontology/metric/`，**不归你处理**；把它们写进 operation 目录会让发布包和 studio 图谱把规则当成操作。只有 `OPERATION_CANDIDATES` 写成 `(无报告分类，按来源材料识别)` 时，才回退到按「核心业务逻辑候选」的加粗名识别。When the report does not supply step-by-step flow, write a best-effort sequence in `逻辑描述` and flag unclear steps with `TODO: 待补充逻辑步骤`.
+- **Research reports only**: 候选就是 `OPERATION_CANDIDATES`（报告「业务项清单」里分类为 `操作` 的名称，与「核心业务逻辑候选」的加粗名一一对应）。不要再从小节标题或动宾短语里另找候选——分类为 `规则` / `指标` 的条目由 `rule-metric-extraction-agent` 写入 `ontology/rule/` 与 `ontology/metric/`，**不归你处理**；把它们写进 operation 目录会让发布包和 studio 图谱把规则当成操作。报告指明由某个操作执行的规则，在该操作 `逻辑描述` 的对应步骤后写 `（规则：[[文件名]]）`，文件名取 `RULE_NAMES` 里该规则 path 的 stem；报告没指明执行方的不写，不要为凑链接改写步骤。只有 `OPERATION_CANDIDATES` 写成 `(无报告分类，按来源材料识别)` 时，才回退到按「核心业务逻辑候选」的加粗名识别。When the report does not supply step-by-step flow, write a best-effort sequence in `逻辑描述` and flag unclear steps with `TODO: 待补充逻辑步骤`.
 
 **Flowchart data-flow fidelity (when SUMMARY_PATHS is non-empty):**
 - Treat each flowchart summary's `## 节点列表` and `## 流程连接` as a paired source. Build the operation from both the node annotations and the edge chain, not from node names alone.
@@ -109,7 +110,7 @@ For each candidate:
 
 Rules:
 - File name = operation/process name in Chinese，**不得以「规则」或「指标」结尾**：判定条款写进本文档的 `逻辑描述`，独立成文档的规则与指标属于 `ontology/rule/`、`ontology/metric/`。报告来源的操作保留 `OPERATION_CANDIDATES` 原名，实际文件路径与原名记录使用 `DOCUMENT_NAMES`，不要自行替换标点。文件名就是知识包里的操作 key：不超过 80 字符，不含 `/ \ # ? & |` 与 `..`。
-- 单个操作文档不超过 15000 字符、全项目操作不超过 100 个（consumer 导入上限）；篇幅过长时拆成子操作。
+- 单个操作文档默认不超过 30000 字符、全项目操作默认不超过 500 个（consumer 默认导入上限，部署覆盖时以实际配置为准）；篇幅过长时拆成子操作。
 - 与operation的关联（双向强约束）：
   - `调用operation` 行的 `[[X]]` 集合必须**等于** `逻辑描述` 中所有 `调用[[X]]逻辑文档` 调用点的集合（多一个少一个都会被 rule-check 拦下）。
   - `被operation调用` 行**只在**本 operation 真的由某个父 operation 在其 `逻辑描述` 中显式 `调用[[本operation]]逻辑文档` 时才填父 operation；否则按下表填"无（…触发方式…）"。这是一个反向关系，写错会被规则层和语义层各拦一次。

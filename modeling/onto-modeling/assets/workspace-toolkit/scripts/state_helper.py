@@ -24,7 +24,14 @@ acquire 时写、release 时删；内核守卫只放行这些路径（方案 D11
     recover <command>                   check-lock 输出 locked 时由平台定续做还是重来（不问用户）：
                                         resume:{phase}（锁归本会话，从该阶段接着做）/ restart（已清理）/ ok
     force-release <command>             强制删除锁（清理残留）
-    release <command>                   正常结束时释放锁
+    begin <command> [phase] [--knowledge global|objects|all]
+                                        命令开场一次做完（ADR-0112）：查锁（残留自动清、上次没做完
+                                        按 recover 定）、查前置、取锁、
+                                        取北京时间、建 reports/、按范围加载业务知识；逐行输出
+                                        lock / prereq / [stage] / phase / time / ts / [knowledge]。
+                                        前置缺时不取锁（命令说一句缺什么就停）；流程里没声明等回复（没有
+                                        lock_waits）的只读命令不取锁
+    release <command> [--stamp <key> …] 正常结束时释放锁；--stamp 把这些进度项记成现在的北京时间
     update-progress <key> <value> …     键值对更新 progress.json
     show-progress                       打印 progress.json
     detect-stage                        按主流程定义推断当前建模阶段
@@ -245,37 +252,44 @@ def _read_lock(path: Path):
         return None
 
 
-def check_lock(command: str) -> int:
+def _lock_status(command: str) -> str:
+    """ok / own:{ts}:{phase} / locked:{ts}:{phase} / stale:{ts}:{phase}（check-lock 的输出）。"""
     path = _lock_path(command)
     data = _read_lock(path)
     if data is None:
         # Either no lock, or a corrupt one. Distinguish so caller can react:
         # missing file → ok; corrupt JSON → treat as stale so callers recover.
-        if path.exists():
-            print('stale:unknown:unknown')
-        else:
-            print('ok')
-        return 0
+        return 'stale:unknown:unknown' if path.exists() else 'ok'
     ts = data.get('started_at', 'unknown')
     phase = data.get('phase', 'unknown')
     age = _lock_age_hours(ts)
     # Owner gone → lock is orphaned regardless of age.
     if _owner_alive(data) is False:
-        print(f'stale:{ts}:{phase}')
-        return 0
+        return f'stale:{ts}:{phase}'
     owner, _ = _session_owner()
     if owner and data.get('owner') == owner:
         # 本会话自己拿的锁（上下文压缩后记不清了再查到的就是它）：接着做，不当残留清掉
-        print(f'own:{ts}:{phase}')
-        return 0
+        return f'own:{ts}:{phase}'
     if age is not None and age > STALE_LOCK_HOURS:
-        print(f'stale:{ts}:{phase}')
-    else:
-        print(f'locked:{ts}:{phase}')
+        return f'stale:{ts}:{phase}'
+    return f'locked:{ts}:{phase}'
+
+
+def check_lock(command: str) -> int:
+    sys.stdout.write(_lock_status(command) + '\n')
     return 0
 
 
 def acquire(command: str, phase: str) -> int:
+    ok, message, detail = _acquire(command, phase)
+    sys.stdout.write(message + '\n')
+    if not ok:
+        sys.stderr.write(detail + '\n')
+        return 2
+    return 0
+
+
+def _acquire(command: str, phase: str) -> tuple:
     """Write the lock for this command.
 
     Behavior:
@@ -290,7 +304,7 @@ def acquire(command: str, phase: str) -> int:
     - Existing lock from a different LIVE session → refuse with
       `conflict:{ts}:{phase}` on stdout, recovery hint on stderr, exit code 2.
 
-    Returns 0 on success, 2 on conflict.
+    Returns (ok, stdout 那一行, 冲突时给 stderr 的说明)。
     """
     _ensure_dir()
     path = _lock_path(command)
@@ -307,15 +321,13 @@ def acquire(command: str, phase: str) -> int:
         else:
             ts = existing.get('started_at', 'unknown')
             existing_phase = existing.get('phase', 'unknown')
-            print(f'conflict:{ts}:{existing_phase}')
-            print(
+            detail = (
                 f'另一活跃会话正在持有 {command} 锁'
                 f'（{_owner_label(existing)}, phase={existing_phase}, started={ts}）。\n'
                 f'若确认无其他会话在跑，执行：'
-                f'python3 .claude/scripts/state_helper.py force-release {command}',
-                file=sys.stderr,
+                f'python3 .claude/scripts/state_helper.py force-release {command}'
             )
-            return 2
+            return False, f'conflict:{ts}:{existing_phase}', detail
     payload = {
         'command': command,
         'phase': phase,
@@ -328,8 +340,7 @@ def acquire(command: str, phase: str) -> int:
         payload['owner_pid'] = ppid
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
     _mark_active(command, phase)
-    print('ok')
-    return 0
+    return True, 'ok', ''
 
 
 # ---- 写入范围（方案 D11）----
@@ -404,25 +415,27 @@ RESTART_PHASES = {'start', 'default', 'confirm', 'unknown', ''}
 
 
 def recover(command: str) -> int:
+    sys.stdout.write(_recover(command) + '\n')
+    return 0
+
+
+def _recover(command: str) -> str:
     """上次没做完的同名命令（check-lock 输出 locked 时）怎么办，由平台按状态定、不问用户（F4c）：
-    锁停在有名字的阶段 → 续做，锁归这次调用的会话，输出 `resume:{phase}`；
-    看不出做到哪 → 清理重来，输出 `restart`；没有锁 → `ok`。"""
+    锁停在有名字的阶段 → 续做，锁归这次调用的会话，返回 `resume:{phase}`；
+    看不出做到哪 → 清理重来，返回 `restart`；没有锁 → `ok`。"""
     path = _lock_path(command)
     data = _read_lock(path)
     if data is None:
         if path.exists():
             path.unlink()
             _clear_active(command)
-            print('restart')
-        else:
-            print('ok')
-        return 0
+            return 'restart'
+        return 'ok'
     phase = str(data.get('phase') or '')
     if phase in RESTART_PHASES:
         path.unlink()
         _clear_active(command)
-        print('restart')
-        return 0
+        return 'restart'
     owner, ppid = _session_owner()
     payload = {key: value for key, value in data.items() if key not in ('owner', 'owner_pid')}
     payload['pid'] = os.getpid()
@@ -432,37 +445,159 @@ def recover(command: str) -> int:
         payload['owner_pid'] = ppid
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
     _mark_active(command, phase)
-    print(f'resume:{phase}')
-    return 0
+    return f'resume:{phase}'
 
 
-def force_release(command: str) -> int:
+def _drop_lock(command: str) -> None:
     path = _lock_path(command)
     if path.exists():
         path.unlink()
     _clear_active(command)
+
+
+def force_release(command: str) -> int:
+    _drop_lock(command)
     print('ok')
     return 0
 
 
-def release(command: str) -> int:
+def release(command: str, stamps: list | None = None) -> int:
     """Release the lock and snapshot current stage into progress.json.
 
     Doing it here (instead of leaving it to a separate update-progress call)
     guarantees progress.json always reflects the last completed command —
     commands no longer need to remember to pass explicit args.
+    stamps：顺带把这些进度项记成现在的北京时间（原来要另跑一次 update-progress）。
     """
-    path = _lock_path(command)
-    if path.exists():
-        path.unlink()
-    _clear_active(command)
+    _drop_lock(command)
     data = _load_progress()
     data['last_command'] = command
     data['stage'] = _compute_stage()
     data['updated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    if stamps:
+        now = _now_shanghai().strftime('%Y-%m-%d %H:%M:%S')
+        for key in stamps:
+            data[key] = now
     _save_progress(data)
     print('ok')
     return 0
+
+
+# ---- 命令开场（ADR-0112）----
+# 开场原来是五六次工具调用：check-lock、（recover / force-release）、check-prereq、acquire、
+# knowledge_helper load、取时间、建目录。每次调用前模型都要先生成一次，确定性的记账却占了好几轮往返。
+# begin 一次做完，输出给模型的结论；各步的判断规则不变，旧子命令保留（旧版命令文档、插件还在用）。
+
+REPORTS_DIR = Path('reports')
+KNOWLEDGE_SCOPES = ('global', 'objects', 'all')
+
+
+def _now_shanghai():
+    from datetime import datetime, timedelta, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo('Asia/Shanghai')
+    except Exception:  # 没有时区数据库：北京时间没有夏令时，固定 +8
+        zone = timezone(timedelta(hours=8))
+    return datetime.now(zone)
+
+
+def _holds_lock(command: str) -> bool:
+    """流程里声明了的命令按 lock_waits 定（不等回复的是只读命令，不取锁）；没声明的照旧取锁。"""
+    try:
+        spec = (_flow().get('commands') or {}).get(command)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(spec, dict):
+        return True
+    return bool(spec.get('lock_waits'))
+
+
+def _stems(directory: str) -> list:
+    folder = Path('ontology') / directory
+    if not folder.is_dir():
+        return []
+    return sorted(path.stem for path in folder.glob('*.md') if path.name != 'index.md')
+
+
+def _knowledge(scope: str) -> str:
+    """和命令文档里原来的 SCOPE_ARGS 循环同一个范围：global；objects 加全部对象；all 再加全部操作。"""
+    args = ['--scope', 'global']
+    if scope in ('objects', 'all'):
+        for stem in _stems('object'):
+            args += ['--scope', f'object:{stem}']
+    if scope == 'all':
+        for stem in _stems('operation'):
+            args += ['--scope', f'operation:{stem}']
+    script = Path(__file__).resolve().parent / 'knowledge_helper.py'
+    try:
+        result = subprocess.run(  # NOSONAR(S4721) 固定的解释器与脚本，参数是文件名，不经 shell
+            [sys.executable, str(script), 'load', *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    text = (result.stdout or '').strip() if result.returncode == 0 else ''
+    return '' if text in ('', '（暂无相关业务知识）') else text
+
+
+def begin(command: str, phase: str = 'start', knowledge: str | None = None) -> int:
+    """命令开场：输出逐行 `键: 值`，命令文档按这些值分支。
+
+    lock    ok / own:{phase}（本会话拿过，上下文压缩后再进来）/ resume:{phase}（上次没做完，接着做）/
+            restart（上次没做完、看不出做到哪，已清理）/ conflict:{ts}:{phase}（别的会话在跑）/ none（只读命令）
+    prereq  ok / missing:{阶段},…；缺时多一行 stage（detect-stage 的结果）
+    phase   锁现在的阶段；前置缺时不取锁（命令说一句缺什么就停，跳步守卫），只读命令、conflict 时同样为 none
+    time    北京时间；ts 是报告文件名用的 YYYYMMDD-HHMMSS
+    knowledge  给了 --knowledge 才有：业务知识正文（没有时为「无」），原样贴进子任务派发提示
+    """
+    lines = []
+    code = 0
+    hold = _holds_lock(command)
+    resumed = None
+    if hold:
+        status = _lock_status(command)
+        kind = status.split(':', 1)[0]
+        lock_line = 'ok'
+        if kind == 'stale':
+            _drop_lock(command)
+        elif kind == 'locked':
+            outcome = _recover(command)
+            if outcome.startswith('resume:'):
+                resumed = outcome.split(':', 1)[1]
+            lock_line = outcome
+        elif kind == 'own':
+            lock_line = f"own:{status.rsplit(':', 1)[1]}"
+        lines.append(f'lock: {lock_line}')
+    else:
+        lines.append('lock: none')
+    missing = flow_state.missing_prereqs(_flow(), command, _compute_stage())
+    lines.append(f'prereq: missing:{",".join(missing)}' if missing else 'prereq: ok')
+    if missing:
+        lines.append(f'stage: {_compute_stage()}')
+    if not hold or (missing and resumed is None):
+        lines.append('phase: none')
+    elif resumed is not None:
+        lines.append(f'phase: {resumed}')
+    else:
+        ok, message, detail = _acquire(command, phase)
+        if ok:
+            lines.append(f'phase: {phase}')
+        else:
+            lines[0] = f'lock: {message}'
+            lines.append('phase: none')
+            sys.stderr.write(detail + '\n')
+            code = 2
+    now = _now_shanghai()
+    lines.append(f"time: {now.strftime('%Y-%m-%d %H:%M:%S')} 北京时间")
+    lines.append(f"ts: {now.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass  # 建不了目录不挡开场；写报告时会报出来
+    if knowledge:
+        block = _knowledge(knowledge)
+        lines.append(f'knowledge:\n{block}' if block else 'knowledge: 无')
+    sys.stdout.write('\n'.join(lines) + '\n')
+    return code
 
 
 def update_progress(pairs: list) -> int:
@@ -654,8 +789,26 @@ def main():
         name = need('acquire <command> [phase]')
         return 1 if name is None else acquire(name, args[1] if len(args) > 1 else 'default')
     if cmd == 'release':
-        name = need('release <command>')
-        return 1 if name is None else release(name)
+        name = need('release <command> [--stamp <key> …]')
+        if name is None:
+            return 1
+        rest = args[1:]
+        stamps = [rest[i + 1] for i, item in enumerate(rest[:-1]) if item == '--stamp']
+        return release(name, stamps)
+    if cmd == 'begin':
+        name = need('begin <command> [phase] [--knowledge global|objects|all]')
+        if name is None:
+            return 1
+        rest = args[1:]
+        scope = None
+        if '--knowledge' in rest:
+            index = rest.index('--knowledge')
+            scope = rest[index + 1] if index + 1 < len(rest) else ''
+            rest = rest[:index] + rest[index + 2:]
+            if scope not in KNOWLEDGE_SCOPES:
+                sys.stderr.write(f'--knowledge 只能是 {"/".join(KNOWLEDGE_SCOPES)}\n')
+                return 1
+        return begin(name, rest[0] if rest else 'start', scope)
     if cmd == 'force-release':
         name = need('force-release <command>')
         return 1 if name is None else force_release(name)

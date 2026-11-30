@@ -123,7 +123,7 @@ Do not directly edit operation files without user confirmation.
 After the user stops or all desired branches are covered:
 - Save confirmed scenarios to `ontology/testcase/{OPERATION_NAME}.md` using `.claude/templates/testcase-template.md`.
 - Save any confirmed normal mock rows under `ontology/data-mock/`.
-- Write a walkthrough report to `reports/{YYYYMMDD}-{HHMMSS}-walkthrough-{OPERATION_NAME}.md` using `Asia/Shanghai` time, with:
+- Write a walkthrough report to `reports/{ts}-walkthrough-{OPERATION_NAME}.md`（`ts` 取 `/ontology-trace` 开场输出）, with:
   - branch coverage checklist
   - generated/updated mock data files
   - testcase path
@@ -132,7 +132,7 @@ After the user stops or all desired branches are covered:
 - Commit testcase files separately with `git commit -m "trace: {OPERATION_NAME} interactive testcases"` after user confirms.
 - If mock data files changed, commit them separately with `git commit -m "mock: {OPERATION_NAME} walkthrough data"` after user confirms.
 
-Final prompt（先 `python3 .claude/scripts/state_helper.py release trace` 与 `update-progress`；不列下一步菜单，界面的建议条会给出）:
+Final prompt（先 `python3 .claude/scripts/state_helper.py release trace`；不列下一步菜单，界面的建议条会给出）:
 
 ```
 交互模拟已完成。

@@ -79,6 +79,20 @@ def gate(name: str) -> threading.Event:
     return event
 
 
+def ask_registered(drafts: list[dict], *, into: list | None = None, origin: str = "提取对象"):
+    """照提问规程（ADR-0113）先在工作区登记，再用登记输出的卡片提问；答过的不问。"""
+    async def action(ctx):
+        ledger = contracts.for_project(Path(ctx.cwd)).load("decisions")
+        results, failed = ledger.register(Path(ctx.cwd), {"origin": origin, "questions": drafts})
+        assert not failed, results
+        cards = [content for status, _label, content in results if status in ("ok", "pending")]
+        if cards:
+            decision = await ctx.request_permission("AskUserQuestion", {"questions": cards}, None, None)
+            if into is not None:
+                into.append(decision)
+    return action
+
+
 def ask(questions: list[dict], *, into: list | None = None, tool: str = "AskUserQuestion"):
     """引擎在这一步里提问（AskUserQuestion）或请求确认，答案记进 into。"""
     async def action(ctx):
@@ -229,7 +243,21 @@ def _no_gate(*args, **kwargs):
 
 @pytest.fixture()
 def ab(tmp_path: Path, monkeypatch):
-    """一个有蓝图草案的项目；门禁放行（合成文档不全，门禁另有用例）。"""
+    """一个有蓝图草案的项目；门禁放行（合成文档不全，门禁另有用例）。假引擎照老 core 的样子提问（不登记），
+    这里按没有登记功能的工作区处理、不设提问门槛；登记过的题用 `ab_registered`。"""
+    from app.services.session_host import question_gate
+
+    monkeypatch.setattr(question_gate, "ledger", lambda root: None)
+    yield from _project(tmp_path, monkeypatch)
+
+
+@pytest.fixture()
+def ab_registered(tmp_path: Path, monkeypatch):
+    """同 ab，提问门槛照常（ADR-0113）：假引擎要先登记再问（`ask_registered`）。"""
+    yield from _project(tmp_path, monkeypatch)
+
+
+def _project(tmp_path: Path, monkeypatch):
     from app import wiring
 
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
