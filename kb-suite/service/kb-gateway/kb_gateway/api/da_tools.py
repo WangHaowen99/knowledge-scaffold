@@ -49,15 +49,16 @@ def _tokens(text: str) -> int:
     return max(1, int(len(text) / 1.5)) if text else 0
 
 
-def _context(request: Request, capability: str) -> list[str]:
+async def _context(request: Request, capability: str) -> list[str]:
+    """The session's knowledge bases (X-Kb-Scope), cut to what the key and, for a bound session, the user may read."""
     missing = [h for h in REQUIRED_HEADERS if not request.headers.get(h)]
     if missing:
         raise AuthError(400, f"missing required headers: {', '.join(missing)}")
-    principal = caller(request, capability)
+    principal = await caller(request, capability)
     scope = parse_scope_header(request.headers.get("x-kb-scope"))
     if not scope:
         raise AuthError(403, "knowledge base scope is empty")
-    if principal.kb_allowlist:
+    if principal.scoped:
         scope = [kb for kb in scope if kb in principal.kb_allowlist]
         if not scope:
             raise AuthError(403, "knowledge base scope is outside the key's allowlist")
@@ -316,7 +317,7 @@ async def _search_group(backend: Backend, request: Request, scope: list[str], id
 @router.post("/kb_search")
 @_flags_instructions
 async def kb_search(request: Request) -> Response:
-    scope = _context(request, CAP_RETRIEVE)
+    scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     kb_ids, warning = _narrow(scope, body.get("kbIds"))
     if not kb_ids:
@@ -464,7 +465,7 @@ async def _expand_one(scope: list[str], body: dict) -> dict:
 @router.post("/expand")
 @_flags_instructions
 async def expand(request: Request) -> Response:
-    scope = _context(request, CAP_RETRIEVE)
+    scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     doc_ids = [str(d) for d in body.get("docIds") or []]
     targets = doc_ids or [_split_page_id(str(body.get("pageId") or body.get("docId") or ""))[0]]
@@ -516,7 +517,7 @@ def _grep_failed(pattern: str, scope: list[str], kb_ids: list[str], exc: Upstrea
 @router.post("/doc_grep")
 @_flags_instructions
 async def doc_grep(request: Request) -> Response:
-    scope = _context(request, CAP_RETRIEVE)
+    scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     pattern = str(body.get("pattern") or "")
     if not pattern:
@@ -727,7 +728,7 @@ async def _browse(request: Request, scope: list[str], body: dict) -> Response:
 @router.post("/wiki_browse")
 @_flags_instructions
 async def wiki_browse(request: Request) -> Response:
-    scope = _context(request, CAP_RETRIEVE)
+    scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     try:
         return await _browse(request, scope, body)
@@ -746,7 +747,7 @@ async def wiki_browse(request: Request) -> Response:
 
 @router.post("/reprocess_document")
 async def reprocess_document(request: Request) -> Response:
-    scope = _context(request, CAP_REPROCESS)
+    scope = await _context(request, CAP_REPROCESS)
     body = await request.json()
     doc_id = str(body.get("docId") or "")
     backend = registry().route(doc_id)

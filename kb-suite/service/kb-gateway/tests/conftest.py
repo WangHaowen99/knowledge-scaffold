@@ -259,7 +259,7 @@ def providers():
 
 
 def make_client(env, providers, tmp_path, monkeypatch, extra_backends: list[dict] | None = None, *,
-                default: str = "kbs", kbs_prefix: str = "") -> TestClient:
+                default: str = "kbs", kbs_prefix: str = "", trust=None) -> TestClient:
     monkeypatch.setenv("KBGW_UPLOAD_DIR", str(tmp_path / "uploads"))
     monkeypatch.setenv("KBGW_STATE_DIR", str(tmp_path / "state"))
     from kb_gateway import config
@@ -292,6 +292,8 @@ def make_client(env, providers, tmp_path, monkeypatch, extra_backends: list[dict
         }
     )
     state = State(registry=Registry.from_configs(backends, transport=transport), keys=KeyRing(parse_keys(KEYS)))
+    if trust is not None:
+        state.trust = trust
     return TestClient(create_app(state))
 
 
