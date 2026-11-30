@@ -24,4 +24,4 @@ uses:
 
 # 出处
 
-- `file:resource/others/补水泵运行维护手册.pdf#p:7` 每小时启停超过 6 次时检查定压控制参数。
+- `file:resource/others/补水泵运行维护手册.pdf#p:7` 补水泵每小时启停超过 6 次时，应检查定压控制参数。

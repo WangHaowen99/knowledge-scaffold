@@ -24,4 +24,4 @@ uses:
 
 # 出处
 
-- `file:resource/others/二次网运行调节规程.pdf#p:5` 供水温度按室外温度曲线取值。
+- `file:resource/others/二次网运行调节规程.pdf#p:5` 二次网供水温度按室外温度曲线调节，每 2 小时校核一次。
