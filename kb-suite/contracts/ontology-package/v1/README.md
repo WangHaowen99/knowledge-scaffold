@@ -144,7 +144,20 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 | `GET …/versions/{ver}/evaluations` | 这个版本的评测记录 `[{id, state, score, cases, passed, partial, failed, at}]` |
 | `POST …/versions/{ver}/evaluations` | 发起评测 `{set_id?}`，返回 `{id, state: queued}` |
 | `GET /v1/evaluations/{eid}/failures` | 失败题 `[{case_id, question, expected, actual, verdict, reason, category: knowledge\|usage\|data}]` |
-| `POST /v1/packages/{pid}/optimizations` | 「用 RSI 优化」的准备：`{version, evaluation_id}`。onto-hub 按失败题归因分流：知识类（缺失、语义模糊）排进建模请求；数据映射类进数据源待处理；其余作为 RSI 题集。返回 `{routed: {modeling: n, mapping: n}, rsi: {name, target_agent: "kb-consumer", package: {id, version}, dataset: {cases: [{case_id, input, reference: {answer}}]}}}`。插件后端拿 `rsi` 部分在 Swarm 里创建并启动 RSI 任务（RSI 驱动三方智能体见设计文档 D13） |
+| `POST /v1/packages/{pid}/optimizations` | 「用 RSI 优化」的准备：`{version, evaluation_id}`。onto-hub 按失败题归因分流：知识类（A 缺失、B 语义模糊）排进建模请求；数据映射类（C）进数据源待处理；题目本身有问题（D）进「题目待修」待处理；运行异常（E）只提示重测；其余作为 RSI 题集。返回 `{routed: {modeling: n, mapping: n}, rsi: {name, target_agent: "kb-consumer", package: {id, version}, dataset: {cases: [{case_id, input, reference: {answer}}]}}}`。插件后端拿 `rsi` 部分在 Swarm 里创建并启动 RSI 任务（RSI 驱动三方智能体见设计文档 D13） |
+
+## 9.1 Hub 兼容的取包接口
+
+评测服务只会从知识包 Hub 取包（按 `{ontology_id, release_id, package_digest}`）。onto-hub 提供 Hub 的四个只读接口，评测服务的 Hub 地址指向 onto-hub，就能直接评测 onto-hub 里的任何版本（含映射修订版）：
+
+| 接口 | 映射 |
+|---|---|
+| `GET /hub-compat/api/packages` | 调用者能看的包，`ontology_id` = 包 ID |
+| `GET /hub-compat/api/packages/{ontology_id}/releases` | 版本列表，`release_id` = 版本号 |
+| `GET /hub-compat/api/packages/{ontology_id}/releases/{release_id}` | 版本回执，`package_digest` = 版本摘要 |
+| `GET /hub-compat/api/packages/{ontology_id}/releases/{release_id}/package` | 版本包文件（映射文件按 §3.2 生成），响应头 `X-Package-Digest` |
+
+鉴权照 Hub：`X-Hub-Service-Token`（onto-hub 部署配置里的评测服务令牌）加用户的 auth-server 令牌（onto-hub 按 auth-server 的公钥验签，用户名去掉联邦前缀 `kbs.<租户>.` 后对回 kb-suite 用户判权限）。
 
 ## 10. 事件
 
