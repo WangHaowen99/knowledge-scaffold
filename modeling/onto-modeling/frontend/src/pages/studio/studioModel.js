@@ -87,7 +87,7 @@ export function lockActionTarget(action, lock) {
 }
 
 // ---------- 结构化编辑：表单与草稿 ----------
-export function formFromEntry(entry) {
+export function formFromEntry(entry, savedForm = null) {
   if (!entry) return null;
   return {
     name: entry.name || '',
@@ -95,20 +95,30 @@ export function formFromEntry(entry) {
     description: entry.description || '',
     fields: (entry.fields || []).map((f) => ({
       name: f.name, column: f.column, type: f.type, unit: f.unit,
+      ...(f.rules !== undefined ? { rules: f.rules } : {}),
       evidence_anchor: f.evidence?.anchor ?? null,
       expert_confirmed: !!f.evidence?.expert_confirmed,
     })),
-    // 本条目自己声明的关联：关系声明里去掉反向的（反向的在「被谁引用」里，归对方的文件管）
+    // 对象声明已经按边方向投影；对方的回链不能抵消出向对象关系。
+    // 操作的输入/支撑对象在图上指向操作，但仍是操作原文声明的关联。
     relations: (entry.relations?.declared || []).map((r) => r.target.id)
-      .filter((id, i, a) => a.indexOf(id) === i && !(entry.backlinks || []).some((b) => b.source?.id === id)),
+      .filter((id, i, a) => a.indexOf(id) === i && (
+        (entry.kind === 'object' && id.startsWith('object:'))
+        || (entry.kind === 'operation' && id.startsWith('object:'))
+        || !(entry.backlinks || []).some((b) => b.source?.id === id)
+      )),
     data_source: entry.data_source && entry.data_source.kind !== 'unset'
       ? { kind: entry.data_source.kind, value: entry.data_source.value ?? undefined }
       : { kind: 'none' },
-    sections: Object.fromEntries((entry.sections || []).filter((s) => s.level >= 2).map((s) => [s.title, s.content_md])),
+    ...savedForm,
+    // API 已排除文档标题；当前模板用一级章节，历史格式用二级章节。
+    // 旧草稿补回原文中遗漏的章节，已编辑和显式清空的内容优先。
+    sections: { ...Object.fromEntries((entry.sections || []).map((s) => [s.title, s.content_md || ''])), ...savedForm?.sections },
   };
 }
 
 const sameField = (a, b) => a.column === b.column && a.name === b.name && a.type === b.type
+  && (a.rules ?? '') === (b.rules ?? '')
   && (a.evidence_anchor ?? null) === (b.evidence_anchor ?? null) && !!a.expert_confirmed === !!b.expert_confirmed;
 
 /**
@@ -139,8 +149,9 @@ export function summarizeFormChanges(entry, form) {
   if (rel(form.relations) !== rel(base.relations)) out.push('修改关联对象');
   const ds = (d) => `${d?.kind || 'none'}:${d?.value || ''}`;
   if (ds(form.data_source) !== ds(base.data_source)) out.push('修改数据来源');
-  const secs = new Set([...Object.keys(base.sections || {}), ...Object.keys(form.sections || {})]);
-  secs.forEach((t) => { if ((base.sections?.[t] || '') !== (form.sections?.[t] || '')) out.push(`修改「${t}」`); });
+  const sections = { ...base.sections, ...form.sections };
+  const secs = new Set([...Object.keys(base.sections || {}), ...Object.keys(sections)]);
+  secs.forEach((t) => { if ((base.sections?.[t] || '') !== (sections[t] || '')) out.push(`修改「${t}」`); });
   return out;
 }
 
@@ -208,7 +219,7 @@ export function anchorChipLabel(anchor) {
 // 章节正文里的出处芯片（develop CenterPane 的识别规则）：行内代码里的资料路径（可带锚点）、报告路径带小节，
 // 以及正文里直接写的这两种路径。返回 [{type: 'source' | 'heading', path, anchor}]，按出现顺序去重
 const CODE_RE = /`([^`\n]+)`/g;
-const PATH_RE = /(?:research|reports|ontology|knowledge|resource)\/[^\s`）)，。;；:"'<>|]+\.(?:md|mmd|drawio|xlsx|xlsm|html|py|csv|docx|pdf|png|jpe?g)(?:#(?:L\d+|p:\d+|table:\d+\/row:\d+\/cell:\d+|sheet:[^\s`）)，。;；"'<>|]+![A-Z]+\d+|[^\s`，。；;、,|"'<>「」【】[\]]+))?/g;
+const PATH_RE = /(?:research|reports|ontology|knowledge|resource)\/[^\s`）)，。;；:"'<>|]+\.(?:md|mmd|drawio|xlsx|xlsm|html|py|csv|docx|pdf|png|jpe?g)(?:#(?:L\d+(?:-L?\d+)?|p:\d+|table:\d+\/row:\d+\/cell:\d+|sheet:[^\s`）)，。;；"'<>|]+![A-Z]+\d+|[^\s`，。；;、,|"'<>「」【】[\]]+))?/g;
 export function sourceRefsIn(text) {
   const out = [];
   const push = (ref) => {

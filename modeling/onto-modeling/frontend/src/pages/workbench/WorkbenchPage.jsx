@@ -573,12 +573,16 @@ export default function WorkbenchPage({ route }) {
   // 发消息、发命令、建议条共用一个提交中拦截（develop !596）
   const submitGuard = useMemo(createSubmitGuard, []);
   const submitOnce = useCallback(async (fn, skipped) => {
+    if (!cid || !state.loaded) {
+      toast('正在加载对话，请稍候…', 'info');
+      return skipped;
+    }
     if (submitGuard.busy()) {
       toast(SUBMITTING_TEXT, 'info');
       return skipped;
     }
     return submitGuard.run(fn);
-  }, [submitGuard]);
+  }, [submitGuard, cid, state.loaded]);
   const lastSent = useRef(null);
   const interrupt = useCallback(async () => {
     try {
@@ -793,7 +797,7 @@ export default function WorkbenchPage({ route }) {
   // 资料分析节点没确认：还在读资料（含还没传资料）
   const research = (flow?.nodes || []).find((n) => n.id === 'core.research');
   const researching = !!research && !['confirmed', 'skipped'].includes(research.state);
-  const st0 = composerState({ sessionState: state.session.state, archived: meta?.archived, maintenance, autobuildRunning: !!state.session.autobuild || ab.running, researching: !plugin && researching });
+  const st0 = composerState({ sessionState: state.session.state, archived: meta?.archived, maintenance, autobuildRunning: !!state.session.autobuild || ab.running, researching: !plugin && researching, conversationReady: !!cid && !!state.loaded });
   const st = plugin && !st0.disabled && !st0.delivery && !st0.warn ? { ...st0, placeholder: '描述要做的插件…' } : st0;
   const wbCtx = useMemo(() => {
     const entries = {};

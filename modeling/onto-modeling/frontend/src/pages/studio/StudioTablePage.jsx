@@ -10,6 +10,7 @@ import { ShellP } from '../../shell/Shell.jsx';
 import { Button, Field, Icon, Inp, Modal, Seg } from '../../ui/index.jsx';
 import '../../styles/studio.css';
 import EntryEditor from './EntryEditor.jsx';
+import { allEntryPages } from './entryPages.js';
 import FlowchartPanel from './FlowchartPanel.jsx';
 import { KindChip, LockIcon, PlugMark, RowStatus, useLockCopy } from './parts.jsx';
 import { filterRows, kindSegments, mergeFlowchartRows, rowQuery } from './studioModel.js';
@@ -76,10 +77,10 @@ export default function StudioTablePage({ route }) {
 
   const load = useCallback(async () => {
     try {
-      const r = await api.studioEntries(pid, { limit: 500 });
+      const r = await allEntryPages((params) => api.studioEntries(pid, params));
       let artifacts = null;
       if (flowchartEnabled) {
-        try { artifacts = (await api.artifacts(pid, 'diagram.flowchart', { limit: 200 })).items || null; } catch { artifacts = null; }
+        try { artifacts = (await allEntryPages((params) => api.artifacts(pid, 'diagram.flowchart', params))).items || null; } catch { artifacts = null; }
       }
       const rows = flowchartEnabled ? mergeFlowchartRows(r.items || [], artifacts) : (r.items || []).filter((x) => x.kind !== 'flowchart');
       const counts = { ...r.counts, flowchart: flowchartEnabled ? rows.filter((x) => x.kind === 'flowchart').length : null };

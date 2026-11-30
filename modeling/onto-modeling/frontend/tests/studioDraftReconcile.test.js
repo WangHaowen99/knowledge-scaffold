@@ -22,7 +22,7 @@ test('Studio does not load a draft bound to an obsolete baseline', () => {
   assert.match(STALE_DRAFT_TEXT, /上次草稿基于旧版本，未自动载入/);
   // 结构化编辑：stale 草稿不载入，按当前正式内容打开并提示；新的暂存以当前版本为底
   assert.match(editor, /const \{ active: d, stale \} = openDraft\(e\.draft\)/);
-  assert.match(editor, /setForm\(d\?\.form \|\| formFromEntry\(e\)\)/);
+  assert.match(editor, /setForm\(formFromEntry\(e, d\?\.form\)\)/);
   assert.match(editor, /baseRef\.current = d\?\.base_revision \|\| e\.revision/);
   assert.match(editor, /\{STALE_DRAFT_TEXT\}/);
   // 原文编辑同口径

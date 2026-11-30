@@ -80,11 +80,12 @@ def test_list_detail_items_and_raw(env):
                     "at": rule["at"], "summary": "错误 1 · 警告 1", "path": "reports/20261102-120000-all-rule.md"}
     research = by_id["research:20261102-合成补货"]
     assert research["type"] == "research" and research["path"] == "research/20261102-合成补货.md"
-    assert research["summary"] == "核验 1/4"
+    assert research["summary"] == "核验 2/4"
     assert [item["id"] for item in client.get(f"{base}/reports", params={"type": "research"}).json()["items"]] == [
         "research:20261102-合成补货"]
     detail = client.get(f"{base}/reports/20261102-120000-all-rule").json()
     assert detail["progress"] == {"handled": 1, "total": 3} and detail["mode"] == "full"
+    assert detail["scope_text"] == "全部条目" and detail["duration_ms"] is None
     first = detail["items"][0]
     assert first["code"] == "E-ROUTE-01" and first["level"] == "error" and first["status"] == "pending"
     assert first["text"] == "操作[[受理补货申请]]的输出没有交接对象"
@@ -107,7 +108,7 @@ def test_research_report_and_summary_card(env):
     client, _workspaces, _pid, root, base = env
     got = client.get(f"{base}/reports/research%3A20261102-合成补货").json()
     assert got["type"] == "research" and got["mode"] == "research" and got["items"] == []
-    assert got["progress"] == {"handled": 1, "total": 4}
+    assert got["progress"] == {"handled": 2, "total": 4}
     extras = got["extras"]
     assert extras["total"] == 1 and extras["read_pct"] == 100
     assert extras["found"] == {"items": 4, "terms": 0, "rule_candidates": 1}

@@ -278,12 +278,28 @@ def entry_detail(project_id: str, entry_id: str, request: Request):
             declared.append({"target": ref, "label": edge.get("label") or ""})
         else:
             mentions.append({"target": ref, "where": "在正文中提到"})
+    if kind == "operation":
+        # 图里的输入/支撑边指向操作；表单还需要原文声明的这些对象关联。
+        from ..kernel import metamodel
+
+        section = next((item["content"] for item in element["sections"]
+                        if item["title"] == "与object的关联"), "")
+        declared_ids = {item["target"]["id"] for item in declared}
+        for name in metamodel.for_project(root).link_names(section, set(by_name)):
+            other = by_name.get(name)
+            if not other or other["kind"] != "object":
+                continue
+            ref = entry_ref(other["kind"], other["id"], other["label"])
+            if ref["id"] not in declared_ids:
+                declared.append({"target": ref, "label": "关联对象"})
+                declared_ids.add(ref["id"])
     backlinks = [
         {"source": entry_ref(item["kind"], item["name"], item["label"]), "relation": "references", "locked": False}
         for item in element["backlinks"]
     ]
     fields = [
         {"name": item["label"], "column": item["key"], "type": item["type"], "primary_key": item["primaryKey"],
+         "rules": item.get("rules", ""),
          "evidence": {"anchor": None, "label": "", "scheme": None, "confidence": None,
                       "expert_confirmed": False, "missing": True}}
         for item in node.get("fields") or []

@@ -218,6 +218,7 @@ def verification(manager, project_id: str, parsed: dict | None = None) -> dict:
     main = manager.project_root(project_id)
     parsed = parsed or parse(where)
     checker = _script(where, "research_checker")
+    context = checker.CheckContext(main, {})
     receipt = review(where)
     pending_text = " ".join(str(item.get("item") or "") for item in receipt["manual_pending"])
     items = []
@@ -243,7 +244,8 @@ def verification(manager, project_id: str, parsed: dict | None = None) -> dict:
                 item.update(status="pending", reason="新增编号待确认")
             elif ids:
                 text = _segment_text(main, rel, fragment)
-                missing = [value for value in ids if not checker._contains_id(text, value)]
+                missing = [value for _level, _label, value in checker._trace_ids(
+                    row["item_id"], row["rule_id"], rel, context, source_text=text, anchor=fragment)]
                 if missing:
                     item.update(status="unverifiable", reason=f"原文里没有编号 {'、'.join(missing)}")
         items.append(item)
@@ -313,6 +315,24 @@ def _mentioned(parsed: dict, rel: str) -> bool:
     return any(rel in text or material_text.name_positions(text, name) for text in parsed["texts"].values())
 
 
+def _read_current(where: Path, main: Path, parsed: dict, rel: str) -> bool:
+    if not _mentioned(parsed, rel):
+        return False
+    try:
+        module = _script(where, "research_review")
+        receipt = module.load_review(where) or {}
+        expected = (receipt.get("inputs") or {}).get(rel)
+        if expected:
+            return module.file_revision(main / rel) == expected
+        # Legacy reports without a source fingerprint cannot certify a newer
+        # material revision merely by mentioning its unchanged filename.
+        cited = [where / report for report, text in parsed["texts"].items()
+                 if rel in text or material_text.name_positions(text, rel.rsplit("/", 1)[-1])]
+        return any(path.is_file() and path.stat().st_mtime >= (main / rel).stat().st_mtime for path in cited)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def pack_enabled(main: Path, name: str) -> bool:
     from .packs import lockfile
 
@@ -341,6 +361,7 @@ def _table_fields(main: Path, rel: str, directive: dict | None = None) -> int:
 
 def map_items(manager, project_id: str, parsed: dict, found_problems: list[dict]) -> list[dict]:
     main = manager.project_root(project_id)
+    where = base(manager, project_id)
     directives = manager.resource_directives(project_id)
     items = []
     for rel in material_paths(main):
@@ -348,7 +369,7 @@ def map_items(manager, project_id: str, parsed: dict, found_problems: list[dict]
             continue
         directive = directives.get(rel)
         purpose = directive.get("purpose", "auto") if isinstance(directive, dict) else "auto"
-        read = _mentioned(parsed, rel)
+        read = _read_current(where, main, parsed, rel)
         cited = [row for row in parsed["rows"] if rel in row["location"] or rel.rsplit("/", 1)[-1] in row["location"]]
         counts = {"objects": sum(1 for row in cited if row["category"] == "对象"), "terms": 0}
         rules = sum(1 for row in cited if row["category"] == "规则")
@@ -396,7 +417,7 @@ def coverage(manager, project_id: str, rel: str) -> dict | None:
     parsed = parse(where)
     if not parsed["reports"]:
         return None
-    read = _mentioned(parsed, rel)
+    read = _read_current(where, manager.project_root(project_id), parsed, rel)
     return {"read_sections": "", "read_pct": 100 if read else 0,
             "complete": bool(read and review(where)["status"] == "passed")}
 
@@ -408,8 +429,8 @@ def material_coverage(manager, project_id: str) -> dict[str, dict | None]:
     main = manager.project_root(project_id)
     if not parsed["reports"]:
         return {}
-    return {rel: {"read_pct": 100 if _mentioned(parsed, rel) else 0,
-                  "label": "已读" if _mentioned(parsed, rel) else "未读"} for rel in material_paths(main)}
+    return {rel: {"read_pct": 100 if _read_current(where, main, parsed, rel) else 0,
+                  "label": "已读" if _read_current(where, main, parsed, rel) else "未读"} for rel in material_paths(main)}
 
 
 def promote(manager, project_id: str, problem_id: str, target: str, *, actor: str) -> dict:

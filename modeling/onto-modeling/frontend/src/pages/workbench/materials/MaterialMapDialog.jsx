@@ -10,7 +10,7 @@ import {
 } from '../../../ui/index.jsx';
 import { AnchorText, MatIcon, pageCommand, useMaterialUpload } from './parts.jsx';
 import {
-  APPEND_ANALYSIS, PURPOSES, countPairs, parseAnchor, purposeLabel, readState,
+  APPEND_ANALYSIS, PURPOSES, countPairs, parseAnchor, purposeLabel, readState, verificationBadge,
 } from './model.js';
 import { VerificationDrawer } from './VerificationDrawer.jsx';
 import { useSheetScope } from '../../resources/SheetScope.jsx';
@@ -137,10 +137,9 @@ function Marked({ text, highlights }) {
   return out;
 }
 
-function VerifyChip({ v, onClick }) {
-  if (!v || !v.checked_at) return <span className="chip gray en-map-chip"><Icon name="shieldok" />待核验</span>;
-  if (v.unverifiable) return <span className="chip amber en-map-chip" onClick={onClick}><Icon name="shieldok" />已自动核验 · {v.unverifiable} 条来源无法核验<Icon name="chev" /></span>;
-  return <span className="chip teal en-map-chip" onClick={onClick}><Icon name="shieldok" />已自动核验 · {v.pending ? `${v.pending} 条待核验` : '全部通过'}<Icon name="chev" /></span>;
+function VerifyChip({ v, current, onClick }) {
+  const badge = verificationBadge(v, current);
+  return <span className={`chip ${badge.tone} en-map-chip`} onClick={v?.checked_at ? onClick : undefined}><Icon name="shieldok" />{badge.text}{v?.checked_at ? <Icon name="chev" /> : null}</span>;
 }
 
 export function MaterialMapDialog({ onClose, initialVerify = false }) {
@@ -238,7 +237,7 @@ export function MaterialMapDialog({ onClose, initialVerify = false }) {
               <Chip tone="line">{map.total} 份资料 · 已读 {map.read_pct}%</Chip>
               <span className="sp" />
               <Button size="sm" icon="plus" onClick={appendAnalysis}>{APPEND_ANALYSIS.label}</Button>
-              <VerifyChip v={map.verification} onClick={() => setVerify(true)} />
+              <VerifyChip v={map.verification} current={map.can_generate_blueprint} onClick={() => setVerify(true)} />
             </div>
             <div className="en-mm mt12">
               <div className="en-mc-g">

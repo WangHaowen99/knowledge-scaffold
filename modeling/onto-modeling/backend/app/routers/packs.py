@@ -317,7 +317,7 @@ def _upload_view(record: dict, *, full: bool = False) -> dict:
         "tenant_label": record.get("tenant_label"), "scope": record.get("scope"), "state": record["state"],
         "summary": record["summary"],
         "manifest_ok": record["manifest_ok"], "checksums_ok": record["checksums_ok"],
-        "name": record.get("name"), "version": record.get("version"),
+        "name": record.get("name"), "version": record.get("version"), "channel": record.get("channel"),
     }
     if full:
         view["manifest"] = record.get("manifest")
@@ -411,6 +411,16 @@ async def publish_upload(upload_id: str, request: Request):
     label = deps.workspaces.packs.repository.manifest(record["name"], record["version"]).label
     return {"pack": {"name": record["name"], "version": record["version"], "label": label},
             "channel": channel, "rollout": rollout}
+
+
+@router.post("/api/v1/admin/packs/uploads/{upload_id}/promote")
+async def promote_upload(upload_id: str, request: Request):
+    """Promote a published beta upload to stable without changing its package bytes or version."""
+    deps.require_role(request, "admin")
+    with _errors():
+        record = await asyncio.to_thread(_uploads().promote_to_stable, upload_id, by=deps.actor(request))
+    _audit(request, "pack.promote", {"name": record["name"], "version": record["version"], "to": "stable"})
+    return _upload_view(record, full=True)
 
 
 @router.post("/api/v1/admin/packs/uploads/{upload_id}/reject")

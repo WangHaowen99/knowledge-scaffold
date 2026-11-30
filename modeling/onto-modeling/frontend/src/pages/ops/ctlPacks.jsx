@@ -81,6 +81,9 @@ export function PacksSection({
   const rollout = (it, percent, by) => run(`roll:${it.name}@${it.version}`, () => api.ops.setPackRollout(it.name, it.version, { percent, by }), {
     ok: `已把 ${it.name} ${it.version} 的灰度调到 ${percent}%`,
   }).then(after('packs', 'core'));
+  const promotePack = (it) => run(`promote:${it.name}@${it.version}`, () => api.ops.promotePackToStable(it.name, it.version), {
+    ok: `已把 ${it.name} ${it.version} 推广到 stable`,
+  }).then(after('packs', 'core', 'versions'));
   const rollback = (it) => run('pack', () => api.ops.rollbackPackChannel(it.name, { channel: it.channel, to_version: it.rollback_to }), {
     ok: `已把 ${it.name} 的 ${it.channel} 通道回滚到 ${it.rollback_to}`,
   }).then(after('packs', 'core', 'versions'));
@@ -109,6 +112,8 @@ export function PacksSection({
       <ViewChip v={BREAKER[it.breaker]} />,
       <div className="row g4">
         <RolloutButton item={it} act={a.rollout} busy={busy === `roll:${it.name}@${it.version}`} onApply={(p, by) => rollout(it, p, by)} />
+        {it.channel === 'beta' ? <Button size="xs" kind="soft" disabled={!perm.opsWrite || busy === `promote:${it.name}@${it.version}`}
+          title={deny || '将这个 beta 版本设为 stable'} onClick={() => setDialog({ kind: 'promote', item: it })}>推广到 stable</Button> : null}
         <Button size="xs" disabled={a.rollback.disabled} title={a.rollback.title} onClick={() => setDialog({ kind: 'rollback', item: it })}>回滚</Button>
         <Button size="xs" kind="ghost" disabled={a.disable.disabled} title={a.disable.title} onClick={() => setDialog({ kind: 'disable', item: it })}>禁用</Button>
         <Button
@@ -164,6 +169,13 @@ export function PacksSection({
         </div>
       </div>
 
+      <ConfirmModal
+        open={dialog?.kind === 'promote'} onClose={close} icon="upload"
+        title={it ? `将 ${it.name} ${it.version} 推广到 stable？` : ''}
+        sub="stable 会切到此版本，旧版本仍保留。"
+        note="跟随 stable 的项目下一条消息前升级；固定版本的项目不受影响。推广后 beta 灰度会清零。"
+        okText="推广到 stable" onConfirm={() => promotePack(it)}
+      />
       <ConfirmModal
         open={dialog?.kind === 'rollback'} onClose={close} icon="history" title={it ? `把 ${it.name} 的 ${it.channel} 通道回滚到 ${it.rollback_to}？` : ''}
         sub="已锁定版本的项目不受影响" noteTone="gray" noteIcon="info"

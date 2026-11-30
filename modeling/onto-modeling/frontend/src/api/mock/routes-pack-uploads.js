@@ -22,7 +22,7 @@ export function uploadView(rec, full = false) {
   const view = {
     id: rec.id, filename: rec.filename, size: rec.size, uploaded_at: rec.uploaded_at, uploaded_by: rec.uploaded_by,
     tenant_label: rec.tenant_label, scope: rec.scope || null, state: rec.state, summary: rec.summary, manifest_ok: rec.manifest_ok, checksums_ok: rec.checksums_ok,
-    name: rec.name, version: rec.version,
+    name: rec.name, version: rec.version, channel: rec.channel || null,
   };
   return full ? { ...view, manifest: rec.manifest, checks: rec.checks, timeline: rec.timeline } : view;
 }
@@ -122,6 +122,16 @@ export function register(ctx) {
     rec.timeline.push({ at: new Date().toISOString(), actor: user.username, text: `发布到 ${body.channel}`, state: 'published' });
     const label = F.packs().find((p) => p.name === rec.name)?.label || rec.name;
     return json(200, { pack: { name: rec.name, version: rec.version, label }, channel: body.channel, rollout: r });
+  })());
+
+  on('POST', '/admin/packs/uploads/([^/]+)/promote', ({ user, m }) => forbid(user, ADMIN) || (() => {
+    const rec = find(m[1]);
+    if (!rec) return notFound();
+    if (rec.state !== 'published' || rec.channel !== 'beta') return err(409, 'pack_upload_state', '只有已发布到 beta 的上传可以推广');
+    rec.channel = 'stable';
+    rec.rollout = { by: 'project', percent: 100, targets: [] };
+    rec.timeline.push({ at: new Date().toISOString(), actor: user.username, text: '推广到 stable', state: 'published' });
+    return json(200, uploadView(rec, true));
   })());
 
   // PL-18 退回（reason 必填；不通知上传者，B3a 第 13 条）

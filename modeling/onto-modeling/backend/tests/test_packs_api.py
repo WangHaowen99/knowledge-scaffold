@@ -78,6 +78,32 @@ def test_upload_check_publish_and_report(env):
     assert again.status_code == 409 and again.json()["code"] == "pack_upload_state"
 
 
+def test_beta_upload_promotes_same_immutable_version_to_stable(env):
+    client, manager, _, tmp_path = env
+    source = make_pack(tmp_path / "src" / "0.1.3", "sample-capability", "0.1.3", tenant=True,
+                       files={"commands/sample-capability-run.md": "合成命令\n"})
+    accepted = upload(client, zipped(source), tenant="合成租户")
+    upload_id = accepted.json()["id"]
+    checked = client.get(f"/api/v1/admin/packs/uploads/{upload_id}").json()
+    assert checked["state"] == "passed", checked["checks"]
+    published = client.post(f"/api/v1/admin/packs/uploads/{upload_id}/publish",
+                            json={"channel": "beta", "rollout": {"by": "project", "percent": 10}})
+    assert published.status_code == 200, published.text
+
+    promoted = client.post(f"/api/v1/admin/packs/uploads/{upload_id}/promote")
+    assert promoted.status_code == 200, promoted.text
+    view = promoted.json()
+    assert view["channel"] == "stable" and view["version"] == "0.1.3"
+    assert view["timeline"][-1]["text"] == "推广到 stable"
+    repository = manager.packs.repository
+    assert repository.channel("sample-capability", "stable") == "0.1.3"
+    beta = repository.channel_entry("sample-capability")["beta"]
+    assert beta["version"] == "0.1.3" and beta["percent"] == 0 and beta["targets"] == []
+
+    rejected = client.post(f"/api/v1/admin/packs/uploads/{upload_id}/promote")
+    assert rejected.status_code == 409 and rejected.json()["code"] == "pack_upload_state"
+
+
 def test_tenant_pack_with_frontend_code_fails_and_cannot_publish(env):
     client, manager, _, tmp_path = env
     source = make_pack(tmp_path / "src", "dash", "1.0.0", tenant=True,

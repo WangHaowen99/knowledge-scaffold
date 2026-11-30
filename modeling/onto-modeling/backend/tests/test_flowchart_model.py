@@ -281,15 +281,16 @@ def test_parse_plain_drawio_infers_types(tmp_path):
     assert nodes["a"]["refs"] == [] and nodes["a"]["pending"] is False and nodes["a"]["description"] == ""
 
     edges = {e["id"]: e for e in model["edges"]}
-    assert list(edges) == ["c1", "c2", "c3", "c4", "c5", "c6", "c7"]   # 端点缺失或不是节点的跳过
+    assert list(edges) == ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8"]
     assert {k: e["type"] for k, e in edges.items()} == {
-        "c1": "seq", "c2": "seq", "c3": "cond", "c4": "cond", "c5": "exc", "c6": "data", "c7": "exc",
+        "c1": "seq", "c2": "seq", "c3": "cond", "c4": "cond", "c5": "exc", "c6": "data", "c7": "exc", "c8": "seq",
     }
     assert (edges["c3"]["label"], edges["c3"]["condition"]) == ("是", "是")
     assert (edges["c4"]["label"], edges["c4"]["condition"]) == ("否", "否")
     assert edges["c1"]["condition"] == "" and edges["c5"]["condition"] == ""
 
-    assert flowchart.summary(model) == "7 个节点 · 7 条连线"
+    assert flowchart.summary(model) == "7 个节点 · 8 条连线"
+    assert any(e["code"] == "FLOW-EDGE-DANGLING" for e in flowchart.validate(model)[0])
 
 
 def test_parse_bare_graph_model_uses_key_and_include_xml():

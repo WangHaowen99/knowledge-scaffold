@@ -185,7 +185,10 @@ def items_of(root: Path, text: str) -> list[dict]:
             code, content = code_match.group(1), content[code_match.end():]
         level = raw.get("severity", "error")
         # 分在「警告」小节下、或规则码是 W- 开头的是警告
-        if (code or "").startswith("W-") or "警告" in str(raw.get("group") or "") or "warning" in str(raw.get("group") or "").lower():
+        explicit = report_items.explicit_severity(str(raw.get("text") or ""))
+        if explicit is not None:
+            level = explicit
+        elif (code or "").startswith("W-") or "警告" in str(raw.get("group") or "") or "warning" in str(raw.get("group") or "").lower():
             level = "warning"
         elif (code or "").startswith("E-") or "错误" in str(raw.get("group") or ""):
             level = "error"
@@ -193,6 +196,11 @@ def items_of(root: Path, text: str) -> list[dict]:
         link = _LINK.search(content)
         if link:
             target = _entry_by_name(root, link.group(1))
+        if target is None:
+            path_match = re.search(r"(?:ontology/)?(?:object|operation|logic|rule|metric)/([^\s`，,；;]+)\.md",
+                                   str(raw.get("group") or "") + " " + content)
+            if path_match:
+                target = _entry_by_name(root, path_match.group(1))
         out.append({
             "id": str(raw.get("id")), "code": code, "level": level, "text": content,
             # 小节标题可能是条目文件路径（按文件分组的报告）：界面上换成业务名（F4b-paths）
@@ -278,7 +286,14 @@ def detail(manager, project_id: str, report_id: str) -> dict:
     items = items_of(where, text)
     parsed = report_items.parse(text)
     extras = {key: value for key, value in parsed.items() if key not in ("items", "summary")} or None
-    return {**summary, "scope_text": "", "mode": "full", "duration_ms": None, "previous": None,
+    scope = re.search(r"^\s*(?:[-*]\s*)?(?:\*\*)?(?:检查范围|校验范围|范围)(?:\*\*)?[：:]\s*(.+)$", text, re.M)
+    duration = re.search(r"^\s*(?:[-*]\s*)?(?:\*\*)?(?:检查耗时|校验耗时|耗时)(?:\*\*)?[：:]\s*(\d+(?:\.\d+)?)\s*(毫秒|ms|秒|s|分钟|min)\s*$", text, re.M)
+    duration_ms = None
+    if duration:
+        duration_ms = round(float(duration.group(1)) * {"毫秒": 1, "ms": 1, "秒": 1000, "s": 1000,
+                                                     "分钟": 60000, "min": 60000}[duration.group(2)])
+    return {**summary, "scope_text": scope.group(1).strip() if scope else "", "mode": "full",
+            "duration_ms": duration_ms, "previous": None,
             "progress": {"handled": sum(1 for item in items if item["status"] in HANDLED), "total": len(items)},
             "items": items[:ITEMS_PAGE], "items_next_cursor": None, "repair": None, "arbitration": None,
             "extras": extras}

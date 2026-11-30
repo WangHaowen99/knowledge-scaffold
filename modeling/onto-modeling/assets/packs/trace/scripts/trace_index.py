@@ -101,6 +101,21 @@ def _trace_log(result: dict) -> str:
     return text[:LOG_MAX]
 
 
+def _operation_fingerprints(operation: str) -> dict[str, str | None]:
+    fingerprints = {f"operation:{operation}": None}
+    if not operation or operation.startswith(".") or any(char in operation for char in ("/", "\\", "\x00")):
+        return fingerprints
+    root = Path.cwd().resolve()
+    for directory in ("ontology/operation", "ontology/logic"):
+        path = Path(directory) / f"{operation}.md"
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            continue
+        if path.is_file():
+            fingerprints[f"operation:{operation}"] = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            break
+    return fingerprints
+
+
 def record(testcase: Path, results_path: Path) -> list[str]:
     """把一份场景文件的推演结果写进索引，返回写入的键。"""
     payload = parse_source(testcase)
@@ -111,6 +126,8 @@ def record(testcase: Path, results_path: Path) -> list[str]:
     source_sha = hashlib.sha256(testcase.read_bytes()).hexdigest()[:16]
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     stem = testcase.stem
+    operation = str(payload.get("operation") or stem)
+    reference_fingerprints = _operation_fingerprints(operation)
     written = []
     records = {item.get("key"): item for item in _read_jsonl(SCENARIOS_INDEX)}
     for scenario in payload["scenarios"]:
@@ -133,6 +150,7 @@ def record(testcase: Path, results_path: Path) -> list[str]:
             "sections": {"推演记录": _trace_log(result)},
             "source": testcase.as_posix(),
             "source_sha256": source_sha,
+            "reference_fingerprints": reference_fingerprints,
         }
         written.append(key)
     # 场景文件里已经没有的旧键去掉

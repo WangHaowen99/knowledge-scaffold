@@ -1,6 +1,6 @@
 // 自主构建的对话卡片（契约 4.7：autobuild_start、slice_progress、auto_decision、suspension、run_report），样式见 autobuild.css
 import { useContext, useEffect, useState } from 'react';
-import { useApp } from '../../app/context.js';
+import { useApp, useProject } from '../../app/context.js';
 import { navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText } from '../../api/errors.js';
@@ -11,6 +11,7 @@ import {
 } from './autobuildModel.js';
 import { multiSlice, unitTitle } from '../../state/flow.js';
 import { CC, Tli, WbCtx } from './parts.jsx';
+import { acknowledgeReport } from './runReportActions.js';
 import '../../styles/autobuild.css';
 
 const POLICY_ICON = { 范围: 'layers', 拿不准时: 'scale' };
@@ -126,6 +127,7 @@ function ReportRow({ row, card, multi, scenarios, onRevert, busy }) {
 // 运行报告卡：产出汇总、每一步一行的结果（老运行按段跑的是每段一行）、去复核
 function RunReportCard({ card }) {
   const { api } = useApp();
+  const { setMeta } = useProject();
   const { pid } = useContext(WbCtx);
   const ab = useAutobuildCtx();
   const [busy, setBusy] = useState(false);
@@ -147,12 +149,15 @@ function RunReportCard({ card }) {
   };
   const toL2 = async () => {
     if (ab?.run?.run_id === card.run_id && (ab.running || ab.paused)) { ab.act('convert_to_l2'); return; }
+    setBusy(true);
     try {
-      const r = await api.conversations(pid);
-      const c = (r.items || []).find((x) => x.kind !== 'autobuild');
+      const { project, conversation: c } = await acknowledgeReport(api, pid, card.run_id);
+      setMeta((m) => (m ? { ...m, build_mode: project.build_mode } : m));
       navigate(pagePath('wb-l2', pid), c ? { c: c.id } : undefined);
     } catch (e) {
       toast(errorText(e), 'alert');
+    } finally {
+      setBusy(false);
     }
   };
   return (
@@ -161,7 +166,7 @@ function RunReportCard({ card }) {
       foot={(
         <>
           <span className="sp" />
-          <Button size="sm" kind="ghost" icon="hand" onClick={toL2}>转为陪伴继续</Button>
+          <Button size="sm" kind="ghost" icon="hand" disabled={busy} onClick={toL2}>转为陪伴继续</Button>
           <Button size="sm" kind="primary" icon="inbox" onClick={() => navigate(pagePath('inbox', pid), { filter: 'autobuild_review' })}>{review ? `去复核 ${review} 项` : '去待处理'}</Button>
         </>
       )}

@@ -287,6 +287,33 @@ class UploadStore:
             record["timeline"].append({"at": time.time(), "actor": by, "text": f"发布到 {channel}", "state": "published"})
             return self._save(record)
 
+    def promote_to_stable(self, upload_id: str, *, by: str) -> dict:
+        """Promote this published beta upload without repacking its immutable version."""
+        with _LOCK:
+            record = self.get(upload_id)
+            if record.get("state") != "published" or record.get("channel") != "beta":
+                raise UploadError("pack_upload_state", "只有已发布到 beta 的上传可以推广", 409,
+                                  {"state": record.get("state"), "channel": record.get("channel")})
+
+            name, version = record.get("name"), record.get("version")
+            beta = self.repository.channel_entry(name).get("beta")
+            if not isinstance(beta, dict) or beta.get("version") != version:
+                raise UploadError("beta_version_not_current", "这个版本已不是 beta 通道当前版本", 409)
+            stable = self.repository.channel(name, "stable")
+            if stable and stable != version and mf.version_key(version) <= mf.version_key(stable):
+                raise UploadError("pack_version_not_newer", "只能把比当前 stable 更新的 beta 版本推广", 409,
+                                  {"stable": stable, "version": version})
+            try:
+                self.repository.set_channel(name, "stable", version, by=by)
+            except RepositoryError as exc:
+                raise UploadError(exc.code, str(exc), exc.status, exc.details) from exc
+
+            record["channel"] = "stable"
+            record["rollout"] = {"by": "project", "percent": 100, "targets": []}
+            record["timeline"].append({"at": time.time(), "actor": by,
+                                       "text": "推广到 stable", "state": "published"})
+            return self._save(record)
+
     def install_private(self, upload_id: str, *, by: str) -> dict:
         """普通用户装自己的包：入库、占下包名。别人看不见，只有本人能启用到项目。"""
         with _LOCK:

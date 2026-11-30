@@ -168,6 +168,13 @@ When called from another command with `MODE = incremental` pre-set：报告模�
 
 ## Step 3: Execute operation extraction
 
+**先生成，再按回执校验：** 候选分类、来源、对象字段与模板已齐备时，立即按下面的派遣流程生成产物。
+模板和本命令是格式契约，不以阅读 `ontology_checker.py`、`onto_metamodel.py`、`field_semantics.py`
+等校验器实现作为生成前置条件。`field_semantics.py joins` 等已列明的只读命令照常运行；不要将
+“运行校验命令”替换成搜索其函数、正则或实现。初稿生成后运行本命令规定的核验和对账，按返回的
+具体文件、类别与消息修正本批产物。没有生成产物前不得连续开展校验器源码探索；遇到工具拒绝
+不得改写同类命令绕过保护，记录阻塞并说明未完成项。此约束不跳过任何核验、覆盖或人工确认步骤。
+
 ```bash
 python3 .claude/scripts/state_helper.py acquire extract-operation operation
 ```

@@ -306,6 +306,20 @@ test('mock：发布写进通道，失败项 422、已发布 409、同名同版�
   assert.deepEqual([exists.status, exists.body.code], [409, 'pack_version_exists']);
 });
 
+test('mock：已发布到 beta 的上传可推广到 stable，重复推广拒绝', async () => {
+  const h = harness();
+  const [good] = (await h.call('GET', U)).body.items;
+  const published = await h.call('POST', `${U}/${good.id}/publish`, {
+    channel: 'beta', rollout: { by: 'project', percent: 10 }, auto_breaker: true,
+  });
+  assert.equal(published.status, 200);
+  const promoted = await h.call('POST', `${U}/${good.id}/promote`);
+  assert.equal(promoted.status, 200);
+  assert.equal(promoted.body.channel, 'stable');
+  assert.equal(promoted.body.timeline.at(-1).text, '推广到 stable');
+  assert.equal((await h.call('POST', `${U}/${good.id}/promote`)).status, 409);
+});
+
 test('mock：upload:exists 让 industry-retail 1.1.0 一发布就 409', async () => {
   const h = harness({ upload: 'exists' });
   const [good] = (await h.call('GET', U)).body.items;

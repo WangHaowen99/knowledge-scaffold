@@ -55,6 +55,15 @@ test('报告路径换报告 id（同后端 reports.id_of）', () => {
   assert.equal(reportIdOf('reports/规则检查.md'), '规则检查');
 });
 
+test('行号范围在裸路径和行内代码中均保留完整锚点，后续正文保持原样', () => {
+  const ref = { type: 'source', path: 'resource/others/source_demo.md', anchor: 'L10-L12' };
+  assert.deepEqual(sourceRefsIn('resource/others/source_demo.md#L10-L12。'), [ref]);
+  assert.deepEqual(sourceRefsIn('`resource/others/source_demo.md#L10-L12`'), [ref]);
+  assert.deepEqual(sourceTokens('resource/others/source_demo.md#L10-L12。'), [
+    { t: 'source', path: ref.path, anchor: ref.anchor }, { t: 'text', v: '。' },
+  ]);
+});
+
 test('流程图行的最后更新时间取产物的修改时间', () => {
   const row = artifactToRow({ key: 'f1', title: '合成流程', status: { value: 'confirmed' }, updated_at: '2026-01-02T03:04:05.000Z' });
   assert.equal(row.updated_at, '2026-01-02T03:04:05.000Z');

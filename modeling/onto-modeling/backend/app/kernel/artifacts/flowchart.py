@@ -620,8 +620,12 @@ def _cells(graph: ET.Element) -> list[_Cell]:
         else:
             continue
         cid = el.get("id")
-        if not cid or cid in cells:
+        if not cid:
+            if cell.get("vertex") == "1" or cell.get("edge") == "1":
+                raise FlowchartError("节点或连线缺少 id")
             continue
+        if cid in cells:
+            raise FlowchartError(f"节点或连线 id「{cid}」重复")
         geo = cell.find("mxGeometry")
         get = geo.get if geo is not None else (lambda _k: None)
         points = [
@@ -675,15 +679,20 @@ def _build(cells: list[_Cell], *, key: str, page_name: str, storage: str) -> _Do
     indeg: dict[str, int] = {}
     outdeg: dict[str, int] = {}
     for c in cells:
-        if not c.edge or c.source not in pre or c.target not in pre:
+        if not c.edge:
             continue
+        if c.source not in pre or c.target not in pre:
+            # Decorative connections to known non-node cells stay outside the
+            # flow model; missing endpoints must never disappear from checking.
+            if c.source in by_id and c.target in by_id:
+                continue
         label = _plain(c.label, c.style) or " ".join(edge_labels.get(c.id, []))
-        etype = _edge_type(c, label, pre[c.source])
+        etype = _edge_type(c, label, pre.get(c.source, "step"))
         if "condition" in c.attrs:
             condition = c.attrs["condition"]
         else:
             condition = label if etype == "cond" else ""
-        edges.append({"id": c.id, "type": etype, "from": c.source, "to": c.target,
+        edges.append({"id": c.id, "type": etype, "from": c.source or "", "to": c.target or "",
                       "label": label, "condition": condition})
         carried[c.id] = {"condition"} & c.attrs.keys()
         outdeg[c.source] = outdeg.get(c.source, 0) + 1
@@ -781,6 +790,8 @@ def _attach_annotations(
         center = (ox + a.x + (a.w or 0.0) / 2, oy + a.y + (a.h or 0.0) / 2)
         near = []
         for edge in edges:
+            if edge["from"] not in centers or edge["to"] not in centers:
+                continue
             if edge["label"] or edge["condition"] or outdeg.get(edge["from"], 0) <= 1 or edge["id"] in attached.values():
                 continue
             ex, ey = _offset(by_id[edge["id"]].parent, by_id)

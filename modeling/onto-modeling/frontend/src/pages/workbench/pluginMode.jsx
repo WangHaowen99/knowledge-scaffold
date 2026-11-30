@@ -5,6 +5,7 @@ import {
 import { useApp, useProject } from '../../app/context.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText, packActionErrorText } from '../../api/errors.js';
+import { createLatestRequest } from '../../lib/latestRequest.js';
 import { Button, Chip, Drawer, Icon, cx } from '../../ui/index.jsx';
 import { CC, MSys } from './parts.jsx';
 import {
@@ -28,14 +29,21 @@ export function usePluginDrafts() {
   const { pid, subscribe } = useProject();
   const [drafts, setDrafts] = useState({});
   const wanted = useRef(new Set());
+  const requests = useRef(new Map());
   const reload = useCallback((name) => {
     wanted.current.add(name);
-    return api.pluginDraft(pid, name)
-      .then((v) => { setDrafts((d) => ({ ...d, [name]: v })); return v; })
-      .catch((e) => { setDrafts((d) => ({ ...d, [name]: viewOf(d[name]) || { error: e } })); return null; });
+    if (!requests.current.has(name)) requests.current.set(name, createLatestRequest());
+    return requests.current.get(name).run(() => api.pluginDraft(pid, name), {
+      success: (v) => setDrafts((d) => ({ ...d, [name]: v })),
+      failure: (e) => setDrafts((d) => ({ ...d, [name]: viewOf(d[name]) || { error: e } })),
+      settled: () => {},
+    });
   }, [api, pid]);
   const ensure = useCallback((name) => { if (name && !wanted.current.has(name)) reload(name); }, [reload]);
-  const put = useCallback((v) => { if (v?.name) setDrafts((d) => ({ ...d, [v.name]: v })); }, []);
+  const put = useCallback((v) => {
+    if (v?.name) { requests.current.get(v.name)?.invalidate(); setDrafts((d) => ({ ...d, [v.name]: v })); }
+  }, []);
+  useEffect(() => () => { requests.current.forEach((r) => r.invalidate()); }, [pid]);
   useEffect(() => subscribe((env) => {
     if (env.type !== 'plugin_drafts.changed') return;
     (env.data?.names || [...wanted.current]).filter((n) => wanted.current.has(n)).forEach(reload);
@@ -164,9 +172,13 @@ export function PluginDraftCard({ card, cardKey }) {
   const { pid } = useProject();
   const pm = usePlugin();
   const { name } = card;
-  useEffect(() => { pm?.ensure(name); }, [pm?.ensure, name]); // eslint-disable-line react-hooks/exhaustive-deps
   const draft = viewOf(pm?.drafts[name]);
   const latest = !!pm && pm.latestCards[name] === cardKey;
+  // 新一轮卡片到达时重新读取已合入的草稿，不能沿用上一轮已安装的缓存。
+  useEffect(() => {
+    if (latest) pm?.reload(name);
+    else pm?.ensure(name);
+  }, [pm?.ensure, pm?.reload, name, cardKey, latest]); // eslint-disable-line react-hooks/exhaustive-deps
   const [installFailed, setInstallFailed] = useState(null);
   const [busy, setBusy] = useState(null);
   const [csState, setCsState] = useState(null);

@@ -2750,6 +2750,15 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - 只读主线已提交的内容：文件原样给，目录用 `git archive` 打成 `<目录名>.zip`；超过 100 MiB 回 `413`。
 - 响应 `200`，`Content-Disposition: attachment`。错误：`invalid_argument`、`not_found`、`pack_not_enabled`、`payload_too_large`。
 
+#### PL-41 将 beta 上传推广到 stable
+
+`POST /api/v1/admin/packs/uploads/{upload_id}/promote` · admin · 审计：`pack.promote` · 页面：plugin-upload
+
+- 只能推广仍是当前 beta 通道版本的已发布上传。推广只切换通道，保留同一包的版本号和内容，不重新打包；已有 stable 时允许目标版本与当前 stable 相同或更新，拒绝降级。
+- stable 指针切换后，beta 灰度清零；跟随 stable 的项目下一条消息前生效，固定版本的项目不变。
+- 响应：完整 `PackUpload`，其中 `channel="stable"`，审核时间线追加「推广到 stable」。
+- 错误：`pack_upload_state`、`beta_version_not_current`、`pack_version_not_newer`。
+
 ### 3.17 插件产物与通用视图
 
 依据详设 5.9.4、5.9.5、方案 C13。
@@ -4420,6 +4429,15 @@ AuditEntry = {at, actor, action, description}
 
 - 删除分两段：先移走，再清除；进程中途重启会接着清。
 - 响应 `202`。
+
+#### O-55 将插件 beta 版本推广到 stable
+
+`POST /api/v1/ops/packs/{name}/{version}/promote` · ops · 审计：`plugin.promote` · 页面：ops-ctl（插件运维）
+
+- 只能推广当前 beta 通道上的管理员上传版本。推广沿用已检查的不可变包，保留版本号和内容，不重新上传；已有 stable 时允许目标版本与当前 stable 相同或更新，拒绝降级。
+- stable 指针切换后 beta 灰度比例与名单清零；跟随 stable 的项目下一条消息前升级，固定版本项目不变。
+- 响应：O-25 的插件版本行。
+- 错误：`beta_upload_not_found`、`pack_upload_state`、`beta_version_not_current`、`pack_version_not_newer`。
 
 ---
 
