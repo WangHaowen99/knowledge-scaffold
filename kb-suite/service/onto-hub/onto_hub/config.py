@@ -1,0 +1,57 @@
+"""onto-hub settings (environment variables with the ``ONTOHUB_`` prefix)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+TRUST_MODES = ("off", "optional", "required")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="ONTOHUB_")
+
+    # who may call: "name=ENV_VAR:cap,cap;..." with caps read, write, manage (key values come from the named env vars)
+    keys: str = ""
+    # the tenant packages belong to when calls carry no delegation token (trust off, or a bare service key)
+    tenant: str = "default"
+    # delegation tokens from Swarm (contract swarm-trust/v1): off | optional | required
+    trust_mode: str = "off"
+    trust_jwks_url: str = ""
+    trust_issuer: str = "swarm"
+    trust_audience: str = "onto-hub"
+    # with trust_mode=required calls with these keys must carry a token (comma separated key names)
+    trust_required_keys: str = "plugin,agent"
+    # Swarm's token endpoint, to renew delegation tokens of long runs before they expire
+    swarm_token_url: str = ""
+    # SQLite database and the package files (``packages/<pid>/<ver>.zip``); compose mounts a volume here
+    state_dir: str = "/data"
+    # how the adapters reach onto-hub (zip_url of a version); empty = not reachable from outside
+    public_url: str = ""
+    # onto-data (contract ontology-data/v1): mapping counts and connectors of a version
+    data_url: str = ""
+    data_key: str = ""
+    # kb-gateway: titles, knowledge base names and existence of the documents provenance anchors point to
+    kbgw_url: str = ""
+    kbgw_key: str = ""
+    # the agent adapters (contracts modeling-agent/v1, consumer-agent/v1); used by the runs part
+    modeling_url: str = ""
+    modeling_key: str = ""
+    consumer_url: str = ""
+    consumer_key: str = ""
+    upstream_timeout_s: float = 10.0
+    # largest package file accepted (contract: 64 MB)
+    max_package_mb: int = 64
+    # events of GET /v1/events stay replayable this long (contract: 30 minutes)
+    event_buffer_s: int = 1800
+    # demo deployments: register the packages found here when the registry is empty (see README)
+    seed_dir: str = ""
+
+    def required_keys(self) -> frozenset[str]:
+        return frozenset(k.strip() for k in self.trust_required_keys.split(",") if k.strip())
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
