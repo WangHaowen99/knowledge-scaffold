@@ -1,4 +1,6 @@
-# JiuwenSwarm 开发版运行镜像：从 develop 源码构建（参照仓库自带的 docker/Dockerfile.claw），不改源码。
+# JiuwenSwarm 开发版运行镜像：从 develop 源码构建（参照仓库自带的 docker/Dockerfile.claw）。
+# 构建时打上 patches/ 里的可信层补丁（swarm-trust/v1）。补丁基于 patches/BASE 记的提交，
+# 打不上就构建失败；补丁默认关闭（JIUWENSWARM_TRUST_MODE=off），关闭时 Swarm 行为不变。
 # 构建上下文：
 #   swarm-src   git archive 导出的 jiuwenswarm 源码
 #   da-harness  本仓库的 DeepAnalyze harness provider，打成 wheel，启动后经 Swarm 的自定义 agent 上传接口安装
@@ -25,7 +27,13 @@ RUN sed -i 's#deb.debian.org#mirrors.tuna.tsinghua.edu.cn#g' /etc/apt/sources.li
 
 COPY --from=swarm-src . /opt/src/jiuwenswarm
 COPY --from=web /src/jiuwenswarm/channels/web/frontend/dist /opt/src/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
-RUN pip install --no-cache-dir /opt/src/jiuwenswarm && rm -rf /opt/src/jiuwenswarm
+COPY patches /opt/src/swarm-patches
+RUN cd /opt/src/jiuwenswarm \
+ && for patch in /opt/src/swarm-patches/*.patch; do \
+      git apply --check "$patch" || { echo "patch $(basename "$patch") does not apply: build against $(cat /opt/src/swarm-patches/BASE)" >&2; exit 1; }; \
+      git apply "$patch"; \
+    done \
+ && pip install --no-cache-dir /opt/src/jiuwenswarm && rm -rf /opt/src/jiuwenswarm /opt/src/swarm-patches
 
 COPY --from=da-harness pyproject.toml /opt/src/da-harness/pyproject.toml
 COPY --from=da-harness deepanalyze_harness /opt/src/da-harness/deepanalyze_harness
