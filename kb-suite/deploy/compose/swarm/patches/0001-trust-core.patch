@@ -24,12 +24,12 @@ Content-Transfer-Encoding: 8bit
  jiuwenswarm/trust/entry.py           |  90 ++++++
  jiuwenswarm/trust/http_routes.py     | 399 +++++++++++++++++++++++++++
  jiuwenswarm/trust/jws.py             | 146 ++++++++++
- jiuwenswarm/trust/runtime.py         | 120 ++++++++
+ jiuwenswarm/trust/runtime.py         | 125 +++++++++
  jiuwenswarm/trust/service.py         | 237 ++++++++++++++++
  jiuwenswarm/trust/store.py           | 217 +++++++++++++++
  jiuwenswarm/trust/upstream.py        | 126 +++++++++
- tests/unit_tests/trust/test_trust.py | 344 +++++++++++++++++++++++
- 10 files changed, 1801 insertions(+)
+ tests/unit_tests/trust/test_trust.py | 347 +++++++++++++++++++++++
+ 10 files changed, 1809 insertions(+)
  create mode 100644 jiuwenswarm/trust/__init__.py
  create mode 100644 jiuwenswarm/trust/config.py
  create mode 100644 jiuwenswarm/trust/entry.py
@@ -830,10 +830,10 @@ index 000000000..d48c6a2c5
 +    return claims
 diff --git a/jiuwenswarm/trust/runtime.py b/jiuwenswarm/trust/runtime.py
 new file mode 100644
-index 000000000..2f58d67a2
+index 000000000..c1d5df86e
 --- /dev/null
 +++ b/jiuwenswarm/trust/runtime.py
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,125 @@
 +# coding: utf-8
 +"""In-process hooks: what Swarm's own connections and team members get instead of secrets.
 +
@@ -844,6 +844,7 @@ index 000000000..2f58d67a2
 +from __future__ import annotations
 +
 +import copy
++import hashlib
 +import logging
 +import re
 +from typing import Any
@@ -899,8 +900,12 @@ index 000000000..2f58d67a2
 +
 +
 +def team_actor(spec: dict[str, Any]) -> str:
++    """``team:<name>``; a name without ASCII letters (a Chinese team name) becomes a short stable hash."""
 +    name = str(spec.get("team_name") or spec.get("name") or "team")
-+    return "team:" + (_NAME_RE.sub("-", name).strip("-")[:60] or "team")
++    slug = _NAME_RE.sub("-", name).strip("-")[:60]
++    if not slug or slug.strip("-._") == "":
++        slug = "t" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
++    return f"team:{slug}"
 +
 +
 +def proxied_model_pool(pool: list[dict[str, Any]], actor: str) -> list[dict[str, Any]]:
@@ -1554,10 +1559,10 @@ index 000000000..c6c4e7a88
 +            continue
 diff --git a/tests/unit_tests/trust/test_trust.py b/tests/unit_tests/trust/test_trust.py
 new file mode 100644
-index 000000000..5cc9a79ba
+index 000000000..61543c41d
 --- /dev/null
 +++ b/tests/unit_tests/trust/test_trust.py
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,347 @@
 +# coding: utf-8
 +"""Trust layer: tokens, tickets, the entry gate and the proxy entries (swarm-trust/v1)."""
 +
@@ -1891,7 +1896,10 @@ index 000000000..5cc9a79ba
 +    assert proxied[0]["api_key"].startswith("swt1.") and proxied[0]["api_base_url"].endswith("/trust/v1/llm")
 +    assert proxied[1] == pool[1]
 +    assert set(runtime.member_env("agent:deepanalyze")) == {"SWARM_TRUST_TICKET", "SWARM_TRUST_URL"}
-+    assert runtime.team_actor({"team_name": "财务 分析"}) .startswith("team:")
++    assert runtime.team_actor({"team_name": "rnd helper"}) == "team:rnd-helper"
++    chinese = runtime.team_actor({"team_name": "研发助手"})
++    assert chinese.startswith("team:t") and chinese == runtime.team_actor({"team_name": "研发助手"})
++    assert chinese != runtime.team_actor({"team_name": "财务助手"})
 +
 +
 +def test_session_owner_check(svc, monkeypatch):
