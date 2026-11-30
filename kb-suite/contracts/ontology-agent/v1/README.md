@@ -1,0 +1,129 @@
+# ontology-agent/v1
+
+Swarm 里的三方智能体（建模、消费）经 onto-hub 运行的接口，以及对话卡片的协议。调用方有三个：
+- Swarm 里的两个 provider（`kb-modeling`、`kb-consumer`）；
+- 任务页的 bundled 插件（卡片渲染、按钮动作、输入框底栏的选择）；
+- 插件后端（转发）。
+
+provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，再把 run 的事件转回 Swarm 的输出。智能体本身是谁、怎么跑，由 onto-hub 经 `modeling-agent/v1`、`consumer-agent/v1` 对接，provider 不知道。
+
+## 1. 名词
+
+| 名词 | 意思 |
+|---|---|
+| 会话 | Swarm 的主对话会话，用 Swarm 的会话 ID（`host_session_id`）标识。一个会话只属于一个智能体（Swarm 规定三方专家绑定后不能换） |
+| 会话上下文 | 用户在输入框底栏选的知识库、本体包、数据源，按会话存在 onto-hub |
+| run | 智能体对一条用户消息的一次处理 |
+| 卡片 | run 输出里的富内容。输出文本里只放卡片的引用，卡片的内容和实时状态在 onto-hub |
+
+## 2. 通用约定
+
+鉴权、错误、时间同 `ontology-package/v1` §2。另有两条：
+- provider 每轮用票据向 Swarm 换一张 `aud=onto-hub`、`scope="onto:read onto:write data:read"` 的委托令牌，放进 `X-Delegation-Token`。长任务由 onto-hub 在令牌的 `gnt` 之前用它向 Swarm 续期。
+- 浏览器里的插件经插件后端转发，插件后端用 `plugin:kb-onto` 身份换令牌。
+
+## 3. 会话上下文
+
+| 接口 | 说明 |
+|---|---|
+| `GET /v1/sessions/{session_id}/context` | `{agent: "modeling"\|"consumer"\|null, kbs: [{kb_id, name, folder?: {path, name, documents}}], package: {id, name, version, mode: "base"\|"locked"}\|null, connectors: [{id, name}], locked: bool}` |
+| `PUT /v1/sessions/{session_id}/context` | 同上字段（不含 `locked`）。会话已开始（`locked=true`）后，`package` 不能再改，回 409 `conflict` |
+
+规则：
+- 建模会话：`package.mode = "base"`，表示「基于这个版本继续构建」；不选包表示新建包。
+- 消费会话：`package.mode = "locked"`，只能选已发布的版本。第一条消息之后版本锁定，不再变。没选时用包的当前版本，再没有就报错，提示先选包。
+- 原生 Jiuwen 会话也可以存上下文。Swarm 的系统插件包在 `prompt.context` 事件里按会话 ID 读出来，作为一段上下文交给模型。
+
+## 4. run
+
+| 接口 | 说明 |
+|---|---|
+| `POST /v1/runs` | `{session_id, agent: "modeling"\|"consumer", message: {text, message_id}, turn: <整数>}`；返回 201 `{run_id, state}`。同一会话同一时刻只有一个未结束的 run，否则回 409 `conflict` |
+| `GET /v1/runs/{run_id}` | `{run_id, session_id, agent, state, created_at, finished_at?, error?}` |
+| `GET /v1/runs/{run_id}/events?after=<seq>` | SSE，见 §5 |
+| `POST /v1/runs/{run_id}/steer` | `{text}`：运行中用户补充的话。建模转为对话插话，消费在下一轮生效 |
+| `POST /v1/runs/{run_id}/cancel` | 取消，终态 `cancelled` |
+
+`state`：`queued`、`running`、`waiting_user`（有卡片等用户操作）、`completed`、`failed`、`cancelled`。
+
+## 5. run 事件
+
+帧格式 `id: <seq>\nevent: <type>\ndata: <json>\n\n`；`seq` 从 1 开始，同一 run 内单调递增；用 `?after=` 或 `Last-Event-ID` 续读。run 结束后保留 24 小时。
+
+| type | data | provider 怎么转给 Swarm |
+|---|---|---|
+| `output.delta` | `{text}` | 回答通道的文本增量。卡片以代码块形式出现在文本里，见 §6 |
+| `state` | `{state, reason?}` | — |
+| `todo` | `{items: [{id, title, state: pending\|running\|done\|failed\|waiting, result?}]}` | `todo` 事项（右侧「进度」） |
+| `reference` | `{items: [{kind: package\|kb\|connector\|script, id, title, meta, locked?}]}` | 右侧「参考信息」 |
+| `artifact` | `{items: [{kind: package_version, title, meta, link}]}` | `file` 事项（右侧「产物」） |
+| `usage` | `{input_tokens, output_tokens}` | 用量 |
+| `finished` | `{state, error?: {code, message}}` | 一轮结束 |
+
+provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出现一次，卡片代码块前后各有一个空行。
+
+## 6. 卡片
+
+### 6.1 在文本里的写法
+
+````
+```kb-card
+{"card": "crd_…", "type": "evidence_chain"}
+```
+````
+
+前端的 `kb-card` 代码块渲染器按 `card` 编号取状态，订阅更新，按 `type` 选组件。刷新页面后，代码块还在消息历史里，状态从 onto-hub 重新读，所以卡片可以复原。
+
+### 6.2 取状态与订阅
+
+| 接口 | 说明 |
+|---|---|
+| `GET /v1/cards/{card_id}` | `{card_id, run_id, type, rev, state, actions: [{id, label, enabled}]}` |
+| `GET /v1/runs/{run_id}/cards/events?after=<seq>` | SSE：`card` 事件 `{card_id, rev, state, actions}`，每次状态变化推一整份 |
+| `POST /v1/cards/{card_id}/actions/{action_id}` | `{args?}`；返回新的卡片对象。动作要求的角色见下表 |
+
+### 6.3 卡片类型
+
+时间一律是 ISO 8601。状态里的 `t` 字段（卡片出现、每一步开始和结束的时刻）供前端排入场动画。
+
+| type | 谁用 | state | 动作 |
+|---|---|---|---|
+| `material_analysis` | 建模 | `{summary, done: bool, groups: [{name, used, total}]}` | — |
+| `question` | 建模 | `{title, background, cite?: 出处项, options: [{id, label, recommended}], selected?, answered: bool}` | `select {option_id}`、`answer {option_id\|custom_text}` |
+| `check` | 建模 | `{passed: bool, items: [{id, label, status: ok\|warn\|fail, value, blocking}]}` | — |
+| `publish` | 建模 | `{version, counts: {objects, operations, rules, metrics}, delta: {…}, published: bool}` | `view_changes`、`publish`（要 `onto:write`） |
+| `published_line` | 建模 | `{package_id, version, default_for_new: bool}` | `open_package` |
+| `open_package` | 消费 | `{package, version, objects, done: bool}` | — |
+| `datasource_setup` | 消费 | `{objects: [..], connector?: {id, name, type}, mode: null\|"ai"\|"manual", log: [{status: ok\|warn, text, result, t}], ready: bool, confirmed: bool, summary?}` | `auto`、`manual`、`adjust`、`confirm` |
+| `steps` | 消费 | `{items: [{kind: query_data\|run_script\|match_rule\|search_kb\|read_ontology, label, target, result, state: running\|done\|failed, t0, t1?}]}` | — |
+| `reasoning_path` | 消费 | `{nodes: [{id, no, label, type: object\|operation\|rule\|metric, value?, t}], edges: [{from, to, label}], context_nodes: [{id, label, type}]}` | — |
+| `answer` | 消费 | `{blocks: [{kind: p\|b\|li, text, cites: [引用]}], streaming: bool}` | `open_evidence {evidence_id}` |
+| `evidence_chain` | 消费 | `{package_version, data_as_of, rows: [{conclusion: {title, sub}, middle: [证据节点], leaves: [证据节点]}]}` | `open_evidence {evidence_id}` |
+
+引用：`{kind: data\|script\|rule\|source, label, evidence_id?}`。有 `evidence_id` 的标签可以点，点开打开抽屉。
+
+证据节点：`{evidence_id?, kind: calc\|query\|rule\|source, title, sub}`。
+
+### 6.4 证据详情（抽屉）
+
+`GET /v1/evidence/{evidence_id}`：
+
+| kind | 字段 |
+|---|---|
+| `query` | `{connector: {name, type}, generated_by: "mapping", account: "readonly", elapsed_ms, queries: [{title, statement, language: sql\|cypher, columns, rows (≤50), row_count, highlight_column?, note}]}`。数据来自 onto-data 的查询日志，见 `ontology-data/v1` §7 |
+| `calc` | `{script: {path, package_version}, elapsed_ms, exit_code, input, output, sandbox: {network, files, timeout_s}, source}`。`sandbox` 按消费端实际的运行方式如实填写 |
+| `source` | `{doc: 出处项里的 doc, page_text: [{kind: h3\|h4\|p, text, highlight: bool}], header, footer, open_link}`。PDF、Excel 能定位到页；Word 只能到段落 |
+| `rule` | `{entry_id, title, summary, path, version}` |
+
+最坏大小：`query` 每段 50 行、每个单元格截到 200 字；`source` 一页正文截到 6000 字。
+
+## 7. 智能体信息（设置页用）
+
+`GET /v1/agents`：`[{id: "kb-modeling"\|"kb-consumer", name, description, version, enabled, backend: {contract, provider, version, healthy}}]`
+`PUT /v1/agents/{id}`：`{enabled}`，要求租户角色 `onto-admin`。
+
+`GET /v1/shared-settings`：`{model: {name}, knowledge: {kbs, packages}, datasources: {connectors}, sandbox: {enabled}}`；`PUT` 同字段（只能改 `model.name`、`sandbox.enabled`），onto-hub 下发到两个适配服务。
+
+## 8. 兼容
+
+字段只增不改；卡片新增 `type` 时，前端遇到不认识的类型只显示一行「此卡片需要更新插件」。
