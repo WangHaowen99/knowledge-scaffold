@@ -1,0 +1,72 @@
+/* Copied from the design prototype (uaf-film app/css/swarm.css); rules for pages this app does not have are removed. */
+
+
+.cchip { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px 0 4px; border-radius: 8px; background: #f4f4f5; font-size: 12.5px; color: #27272a; white-space: nowrap; }
+.cchip svg.i { width: 13px; height: 13px; color: #a1a1aa; }
+
+/* right panel (floating, like Swarm's 进度 / 团队 / 素材 / 产物 / 参考信息) */
+.rf { display: flex; align-items: center; gap: 9px; height: 40px; font-size: 13px; }
+.rf .kt { width: 24px; height: 24px; border-radius: 7px; font-size: 11px; }
+.rf .ic { width: 24px; height: 24px; border-radius: 7px; background: #f4f4f5; color: #52525b; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.rf .ic svg.i { width: 13px; height: 13px; }
+.rf .tx { flex: 1; min-width: 0; }
+.rf .tx b { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rf .tx i { font-style: normal; font-size: 11.5px; color: #a1a1aa; }
+.rf .lk { color: #a1a1aa; display: flex; }
+.rf .lk svg.i { width: 13px; height: 13px; }
+
+/* settings */
+.tg { width: 42px; height: 24px; border-radius: 12px; background: #d4d4d8; position: relative; flex-shrink: 0; }
+.tg::after { content: ''; position: absolute; width: 20px; height: 20px; border-radius: 50%; background: #fff; top: 2px; left: 2px; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+.tg.on { background: #191919; }
+.tg.on::after { left: 20px; }
+
+/* ---- revision 2: Agent Hub avatars, data source, reasoning path, connector config ---- */
+.hav { flex-shrink: 0; object-fit: contain; display: inline-block; }
+
+/* data source needed card */
+.alog { padding: 6px 14px 4px; }
+.alog .l { height: 30px; display: flex; align-items: center; gap: 9px; font-size: 13px; color: #3f3f46; }
+.alog .l .ok { color: #16a34a; display: flex; }
+.alog .l .wa { color: #d97706; display: flex; }
+.alog .l svg.i { width: 14px; height: 14px; }
+.alog .l .r { margin-left: auto; font-size: 12px; color: #a1a1aa; }
+.alog .l code { font-family: "SF Mono", Menlo, monospace; font-size: 11.5px; color: #52525b; }
+
+/* connector config page */
+.cpage { flex: 1; min-width: 0; padding: 30px 48px 0; background: #fff; overflow: hidden; }
+.crumb { font-size: 13px; color: #8a8a8a; display: flex; align-items: center; gap: 6px; }
+.crumb svg.i { width: 12px; height: 12px; }
+.cttl { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.cttl h1 { font-size: 26px; font-weight: 700; }
+.cgrid { display: flex; gap: 28px; margin-top: 22px; }
+.cform { flex: 1; min-width: 0; }
+.clbl { font-size: 13px; color: #71717a; margin: 0 0 10px; }
+.ctypes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.ctype { height: 52px; border: 1px solid #e4e4e7; border-radius: 12px; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 13.5px; }
+.ctype .ic { width: 30px; height: 30px; border-radius: 9px; background: #f4f4f5; display: flex; align-items: center; justify-content: center; color: #3f3f46; font-size: 11px; font-weight: 700; }
+.ctype .ic svg.i { width: 16px; height: 16px; }
+.ctype i { font-style: normal; font-size: 11.5px; color: #a1a1aa; display: block; }
+.ctype.on { border: 1.5px solid #191919; }
+.frow { display: flex; align-items: center; gap: 14px; height: 50px; }
+.frow > label { width: 84px; font-size: 13.5px; color: #3f3f46; flex-shrink: 0; }
+.inp { flex: 1; height: 38px; border: 1px solid #e4e4e7; border-radius: 10px; padding: 0 12px; font-size: 13.5px; display: flex; align-items: center; gap: 8px; color: #191919; }
+.inp .m { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; }
+.inp .sp { flex: 1; }
+.inp svg.i { width: 14px; height: 14px; color: #a1a1aa; }
+.inp.ai { background: #f7f9ff; border-color: #dbe5fb; }
+.inp.need { border-color: #191919; box-shadow: 0 0 0 3px #f1f1f3; }
+.aib { font-size: 10.5px; font-weight: 600; color: #2459c4; background: #e5edfd; border-radius: 5px; padding: 0 5px; line-height: 16px; }
+.hb2 { font-size: 11.5px; color: #8a8a8a; display: inline-flex; align-items: center; gap: 4px; }
+.hb2 svg.i { width: 12px; height: 12px; }
+.cbtns { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-left: 98px; }
+.tres { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #16a34a; margin-left: 6px; }
+.tres svg.i { width: 14px; height: 14px; }
+.cai { width: 380px; flex-shrink: 0; border: 1px solid #e6e6e6; border-radius: 16px; padding: 16px 18px; }
+.cai .ah { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+.cai .ah svg.i { width: 16px; height: 16px; color: #2459c4; }
+.cai .pin { margin-top: 12px; border: 1px solid #e4e4e7; border-radius: 12px; padding: 10px 12px; font-size: 13px; line-height: 1.65; color: #3f3f46; }
+.cai .pin .cchip { margin-top: 8px; height: 26px; }
+.cai .alog { padding: 8px 0 0; }
+.cai .used { margin-top: 12px; border-top: 1px solid #f0f0f2; padding-top: 12px; font-size: 12.5px; color: #71717a; }
+.cai .used .rf { height: 36px; }
