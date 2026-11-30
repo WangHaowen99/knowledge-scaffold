@@ -22,6 +22,11 @@ AGENTS = (
     ("kb-modeling", "建模", "本体包构建", "modeling-agent/v1"),
     ("kb-consumer", "消费", "本体包消费", "consumer-agent/v1"),
 )
+# third-party agents Swarm runs without onto-hub (their own harness provider); listed for the settings page,
+# their switch is kept here and honoured by the agent switcher, onto-hub cannot check their backend
+LISTED_AGENTS = (
+    ("deepanalyze", "DeepAnalyze", "长程分析", "harness:deepanalyze"),
+)
 
 
 class AgentInfo:
@@ -61,11 +66,15 @@ class AgentInfo:
             backend = await self._backend(agent_id, contract)
             out.append({"id": agent_id, "name": name, "description": description, "version": backend["version"],
                         "enabled": bool(enabled.get(agent_id, True)), "backend": backend})
+        for agent_id, name, description, contract in LISTED_AGENTS:
+            backend = {"contract": contract, "provider": name, "version": "", "healthy": None}
+            out.append({"id": agent_id, "name": name, "description": description, "version": "",
+                        "enabled": bool(enabled.get(agent_id, True)), "backend": backend})
         return out
 
     async def set_enabled(self, caller: Caller, agent_id: str, enabled: bool) -> dict:
         _require_admin(caller)
-        if agent_id not in {a[0] for a in AGENTS}:
+        if agent_id not in {a[0] for a in (*AGENTS, *LISTED_AGENTS)}:
             raise ApiError("not_found", "没有这个智能体")
         state = self._enabled()
         state[agent_id] = bool(enabled)

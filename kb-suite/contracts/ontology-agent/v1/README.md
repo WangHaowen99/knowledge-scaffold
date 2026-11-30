@@ -19,7 +19,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 ## 2. 通用约定
 
 鉴权、错误、时间同 `ontology-package/v1` §2。另有两条：
-- provider 每轮用票据向 Swarm 换一张 `aud=onto-hub`、`scope="onto:read onto:write data:read"` 的委托令牌，放进 `X-Delegation-Token`。长任务由 onto-hub 在令牌的 `gnt` 之前用它向 Swarm 续期。
+- provider 每轮用票据向 Swarm 换一张 `aud=onto-hub`、`scope="onto:read onto:write data:read kb:read ks:act"` 的委托令牌，放进 `X-Delegation-Token`。长任务由 onto-hub 在令牌的 `gnt` 之前用它向 Swarm 续期。
 - 浏览器里的插件经插件后端转发，插件后端用 `plugin:kb-onto` 身份换令牌。
 
 ## 3. 会话上下文
@@ -56,7 +56,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 | `state` | `{state, reason?}` | — |
 | `todo` | `{items: [{id, title, state: pending\|running\|done\|failed\|waiting, result?}]}` | `todo` 事项（右侧「进度」） |
 | `reference` | `{items: [{kind: package\|kb\|connector\|script, id, title, meta, locked?}]}` | 右侧「参考信息」 |
-| `artifact` | `{items: [{kind: package_version, title, meta, link}]}` | `file` 事项（右侧「产物」） |
+| `artifact` | `{items: [{kind: package_version, title, meta, link}]}`，`link` 是 onto-hub 上的版本包地址 `/v1/packages/{pid}/versions/{ver}/package.zip`（provider 只下载 onto-hub 同源的链接） | `file` 事项（右侧「产物」） |
 | `usage` | `{input_tokens, output_tokens}` | 用量 |
 | `finished` | `{state, error?: {code, message}}` | 一轮结束 |
 
@@ -119,7 +119,7 @@ provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出�
 
 ## 7. 智能体信息（设置页用）
 
-`GET /v1/agents`：`[{id: "kb-modeling"\|"kb-consumer", name, description, version, enabled, backend: {contract, provider, version, healthy}}]`
+`GET /v1/agents`：`[{id: "kb-modeling"\|"kb-consumer"\|"deepanalyze", name, description, version, enabled, backend: {contract, provider, version, healthy}}]`。DeepAnalyze 由 Swarm 用它自己的 provider 运行，onto-hub 只记开关（切换条据此隐藏），查不了它的后端，`healthy` 为 `null`
 `PUT /v1/agents/{id}`：`{enabled}`，要求租户角色 `onto-admin`。
 
 `GET /v1/shared-settings`：`{model: {name}, knowledge: {kbs, packages}, datasources: {connectors}, sandbox: {enabled}}`；`PUT` 同字段（只能改 `model.name`、`sandbox.enabled`），onto-hub 下发到两个适配服务。

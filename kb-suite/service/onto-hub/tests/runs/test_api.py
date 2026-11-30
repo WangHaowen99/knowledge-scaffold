@@ -120,7 +120,9 @@ async def test_card_action_permissions(hub):
 async def test_agents_and_shared_settings(hub):
     agents = (await hub.client.get("/v1/agents", headers=hub.headers())).json()
     assert [(a["id"], a["name"], a["description"], a["enabled"]) for a in agents] == [
-        ("kb-modeling", "建模", "本体包构建", True), ("kb-consumer", "消费", "本体包消费", True)]
+        ("kb-modeling", "建模", "本体包构建", True), ("kb-consumer", "消费", "本体包消费", True),
+        ("deepanalyze", "DeepAnalyze", "长程分析", True)]
+    assert agents[2]["backend"]["healthy"] is None
     assert agents[0]["backend"] == {"contract": "modeling-agent/v1", "provider": "建模", "version": "0.9.0",
                                     "healthy": True}
     assert agents[0]["version"] == "0.9.0"
