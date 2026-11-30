@@ -24,6 +24,7 @@ export class MockBackend implements Transport {
   hub = new HubState();
   data = new DataState();
   latency = 60;
+  private rsiTasks: { id: string; version: string; rsi: { task_id: string; adopted: boolean } }[] = [];
   private routes: { method: string; service: string; re: RegExp; h: Handler }[] = [];
   private hubEvents: HubEvent[] = [];
   private hubListeners = new Set<(e: HubEvent) => void>();
@@ -42,7 +43,14 @@ export class MockBackend implements Transport {
   call<T>(method: string, params: Record<string, unknown>): Promise<T> {
     let result: unknown = null;
     if (method === 'whoami') result = { user: D.ME.id, name: D.ME.name, roles: [] };
-    else if (method === 'rsi_start') result = { task_id: `rsi_${String(params.name ?? '').length.toString().padStart(4, '0')}` };
+    else if (method === 'rsi_start') {
+      result = { task_id: `rsi_${String(params.name ?? '').length.toString().padStart(4, '0')}` };
+      this.rsiTasks.push({ id: `opt_${this.rsiTasks.length + 1}`, version: String((params.package as { version?: string })?.version ?? ''), rsi: { task_id: (result as { task_id: string }).task_id, adopted: false } });
+    } else if (method === 'rsi_status') result = { task_id: params.task_id, state: 'completed', iteration: 3, max_iterations: 3, best_score: 0.92, baseline: 0.88 };
+    else if (method === 'rsi_adopt') {
+      for (const r of this.rsiTasks) if (r.rsi.task_id === params.task_id) r.rsi.adopted = true;
+      result = { text: '…' };
+    }
     return new Promise((resolve) => setTimeout(() => resolve(result as T), this.latency));
   }
 
@@ -209,6 +217,10 @@ export class MockBackend implements Transport {
       return ok({ items, total: items.length });
     });
     this.on('hub', 'GET', '/v1/evaluations/([^/]+)/failures', () => ok({ items: H.failures(), total: H.failures().length }));
+    this.on('hub', 'GET', `${PKG}/optimizations`, ({ q }) => {
+      const items = this.rsiTasks.filter((r) => !q.version || r.version === q.version).slice().reverse();
+      return ok({ items, total: items.length });
+    });
     this.on('hub', 'POST', `${PKG}/optimizations`, ({ body }) => {
       const b = body as { version?: string; evaluation_id?: string };
       if (!b.evaluation_id) return { status: 400, body: { error: { code: 'bad_request', message: '缺少 evaluation_id' } } };

@@ -159,7 +159,11 @@ export type RsiSpec = {
   package: { id: string; version: string };
   dataset: { cases: { case_id: string; input: string; reference?: { answer?: string } }[] };
 };
-export type Optimization = { routed: { modeling: number; mapping: number }; rsi: RsiSpec };
+export type Optimization = { id?: string; routed: { modeling: number; mapping: number }; rsi: (RsiSpec & { optimization_id?: string }) | null };
+// GET /v1/packages/{pid}/optimizations?version= (ontology-package/v1 §9): the RSI task is recorded by the plugin
+export type OptimizationRecord = { id: string; version: string; routed?: { modeling: number; mapping: number }; rsi?: { task_id?: string; adopted?: boolean } | null };
+// plugin.kb_onto.rsi_status
+export type RsiStatus = { task_id: string; state: string; iteration?: number; max_iterations?: number; best_score?: number; baseline?: number; failure_reason?: string };
 export type EvalCase = { question: string; reference?: string; execution_mode?: string };
 
 // ontology-data/v1 §3

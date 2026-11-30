@@ -3,7 +3,7 @@
 import type {
   Access, Autofill, Connector, ConnectorSchema, ConnectorTest, ConnectorType, Diff, EntryDetail, Evaluation,
   Failure, FileNode, Graph, Lineage, LineageDetail, Mapping, MappingOp, MappingPatchResult, MappingTest,
-  Optimization, Overview, PackageDetail, PackageSettings, PackageSummary, Sample, SearchHit, VersionInfo,
+  Optimization, OptimizationRecord, Overview, PackageDetail, PackageSettings, PackageSummary, RsiStatus, Sample, SearchHit, VersionInfo,
 } from './types.ts';
 import type { ApiRequest, Method, Query, Service, StreamHandlers, Transport } from './transport.ts';
 import { asList, toApiError } from './transport.ts';
@@ -109,8 +109,17 @@ export class Api {
     return this.send('hub', 'POST', `/v1/packages/${enc(pid)}/optimizations`, { version: ver, evaluation_id: evaluationId });
   }
   // two steps (§9): onto-hub routes the failures and prepares the RSI task, the plugin starts it in Swarm
-  rsiStart(rsi: Optimization['rsi']): Promise<{ task_id: string }> {
+  rsiStart(rsi: NonNullable<Optimization['rsi']>): Promise<{ task_id: string }> {
     return this.transport.call('rsi_start', rsi as unknown as Record<string, unknown>);
+  }
+  async optimizations(pid: string, ver: string): Promise<OptimizationRecord[]> {
+    return asList<OptimizationRecord>(await this.get('hub', `/v1/packages/${enc(pid)}/optimizations`, { version: ver }));
+  }
+  rsiStatus(taskId: string): Promise<RsiStatus> {
+    return this.transport.call('rsi_status', { task_id: taskId });
+  }
+  rsiAdopt(taskId: string, pid: string): Promise<unknown> {
+    return this.transport.call('rsi_adopt', { task_id: taskId, package_id: pid });
   }
   whoami(): Promise<{ user: string; name?: string; roles?: string[] }> {
     return this.transport.call('whoami', {});

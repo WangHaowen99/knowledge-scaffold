@@ -107,8 +107,15 @@ test('connector AI fill never fills the password; test needs it; RSI is prepared
   assert.equal((await api.testConnector({ type: 'neo4j', config: fill.config, secrets: { password: `pw-${Date.now()}` } })).ok, true);
   const prep = await api.optimize(PID, '1.3.0', 'ev_hs_130');
   assert.ok(prep.routed.modeling > 0);
+  assert.ok(prep.rsi);
   assert.equal(prep.rsi.package.version, '1.3.0');
-  assert.ok((await api.rsiStart(prep.rsi)).task_id);
+  const started = await api.rsiStart(prep.rsi);
+  assert.ok(started.task_id);
+  const records = await api.optimizations(PID, '1.3.0');
+  assert.equal(records[0]?.rsi?.task_id, started.task_id);
+  assert.equal((await api.rsiStatus(started.task_id)).state, 'completed');
+  await api.rsiAdopt(started.task_id, PID);
+  assert.equal((await api.optimizations(PID, '1.3.0'))[0]?.rsi?.adopted, true);
 });
 
 test('settings take an imported question set; deleting a locked package is refused', async () => {

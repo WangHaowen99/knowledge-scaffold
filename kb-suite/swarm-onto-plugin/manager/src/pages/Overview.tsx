@@ -1,7 +1,7 @@
 // 概览 (ontology-package/v1 §4): numbers, health, to-dos, usage, evaluation, changes, sources.
 
-import { Fragment, useState } from 'react';
-import type { DiffChange, Failure, Overview, SourceItem, Todo } from '../api/types.ts';
+import { Fragment, useEffect, useState } from 'react';
+import type { DiffChange, Failure, Overview, RsiStatus, SourceItem, Todo } from '../api/types.ts';
 import { firstChar, mmdd, TYPE_CLS, TYPE_LABEL } from '../logic/format.ts';
 import { parseTab } from '../logic/route.ts';
 import { A, Ava, Kt, Spin, Tap, TBtn, toast } from '../ui/common.tsx';
@@ -111,6 +111,7 @@ function Usage({ o, ver }: { o: Overview; ver: string }) {
 function EvalCard({ o, ctx, evaluationId, onFailures }: { o: Overview; ctx: PkgCtx; evaluationId: string | null; onFailures: () => void }) {
   const api = useApi();
   const [busy, setBusy] = useState(false);
+  const [rsiTick, setRsiTick] = useState(0);
   const e = o.eval;
   const optimize = async () => {
     if (!evaluationId) {
@@ -121,9 +122,14 @@ function EvalCard({ o, ctx, evaluationId, onFailures }: { o: Overview; ctx: PkgC
     setBusy(true);
     try {
       const prep = await api.optimize(ctx.pid, ctx.ver, evaluationId);
-      await api.rsiStart(prep.rsi);
       const toModeling = prep.routed?.modeling ?? 0;
+      if (!prep.rsi) {
+        toast(toModeling > 0 ? `${toModeling} 题已交建模，没有要交给 RSI 的题` : '没有要优化的失败题');
+        return;
+      }
+      await api.rsiStart({ ...prep.rsi, optimization_id: prep.rsi.optimization_id ?? prep.id });
       toast(`已创建 RSI 任务：${prep.rsi.name}${toModeling > 0 ? `，${toModeling} 题已交建模` : ''}`);
+      setRsiTick((t) => t + 1);
     } catch (err) {
       toast((err as Error).message, true);
     } finally {
@@ -158,6 +164,74 @@ function EvalCard({ o, ctx, evaluationId, onFailures }: { o: Overview; ctx: PkgC
           {busy ? <Spin /> : <Icon name="sparkle" style={{ width: 13, height: 13 }} />}用 RSI 优化
         </Tap>
       </div>
+      <RsiLine ctx={ctx} tick={rsiTick} />
+    </div>
+  );
+}
+
+// The latest RSI task of this version (recorded on onto-hub by the plugin), its progress from Swarm, and
+// adopting its result as the package's answer guide (ontology-package/v1 §8, §9).
+const RSI_RUNNING = new Set(['created', 'queued', 'running']);
+const RSI_POLL_MS = 15000;
+
+function RsiLine({ ctx, tick }: { ctx: PkgCtx; tick: number }) {
+  const api = useApi();
+  const records = useLoad(`p:${ctx.pid}:${ctx.ver}:opt:${tick}`, () => api.optimizations(ctx.pid, ctx.ver));
+  const latest = records.data?.find((r) => r.rsi?.task_id) ?? null;
+  const taskId = latest?.rsi?.task_id ?? null;
+  const [status, setStatus] = useState<RsiStatus | null>(null);
+  const [adopted, setAdopted] = useState(false);
+  const [working, setWorking] = useState(false);
+  useEffect(() => {
+    if (!taskId) return undefined;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const found = await api.rsiStatus(taskId);
+        if (!live) return;
+        setStatus(found);
+        if (RSI_RUNNING.has(found.state)) timer = setTimeout(poll, RSI_POLL_MS);
+      } catch {
+        if (live) setStatus(null);
+      }
+    };
+    void poll();
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [api, taskId]);
+  if (!taskId || !status) return null;
+  const done = status.state === 'completed';
+  const adopt = async () => {
+    if (working) return;
+    setWorking(true);
+    try {
+      await api.rsiAdopt(taskId, ctx.pid);
+      setAdopted(true);
+      toast('已采纳为本体包的回答指引，新提问生效');
+    } catch (err) {
+      toast((err as Error).message, true);
+    } finally {
+      setWorking(false);
+    }
+  };
+  let text: string;
+  if (RSI_RUNNING.has(status.state)) {
+    text = status.iteration ? `RSI 优化中 · 第 ${status.iteration}${status.max_iterations ? ` / ${status.max_iterations}` : ''} 轮` : 'RSI 优化排队中';
+  } else if (done) {
+    text = `RSI 完成${status.best_score != null ? ` · ${Math.round(status.best_score * 100)} 分` : ''}${status.baseline != null ? `（原 ${Math.round(status.baseline * 100)}）` : ''}`;
+  } else {
+    text = `RSI ${status.state === 'failed' ? '失败' : '已停止'}${status.failure_reason ? ` · ${status.failure_reason}` : ''}`;
+  }
+  const isAdopted = adopted || Boolean(latest?.rsi?.adopted);
+  return (
+    <div className="orow" style={{ marginTop: 10 }}>
+      {RSI_RUNNING.has(status.state) && <Spin />}{text}
+      <span style={{ flex: 1 }} />
+      {done && (isAdopted ? <span style={{ color: '#16a34a' }}>已采纳</span>
+        : <Tap className="btn sm" onClick={adopt}>{working ? <Spin /> : null}采纳</Tap>)}
     </div>
   );
 }
