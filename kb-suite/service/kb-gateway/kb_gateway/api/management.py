@@ -139,9 +139,15 @@ async def list_docs(
     recursive: bool | None = None,
     _: Principal = Depends(need(CAP_RETRIEVE)),
 ) -> Response:
-    params = {k: v for k, v in {"status": status, "q": q, "limit": limit, "offset": offset, "folder": folder,
-                                "recursive": None if recursive is None else str(recursive).lower()}.items()
-              if v is not None}
+    given = {
+        "status": status,
+        "q": q,
+        "limit": limit,
+        "offset": offset,
+        "folder": folder,
+        "recursive": None if recursive is None else str(recursive).lower(),
+    }
+    params = {k: v for k, v in given.items() if v is not None}
     return _guarded(await _forward(_kb(kb_id), "GET", f"/v1/kbs/{kb_id}/documents", params=params))
 
 

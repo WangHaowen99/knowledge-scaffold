@@ -901,14 +901,20 @@ def test_folders_are_declared_and_counted_from_the_document_list(client, fake):
     assert top["file_types"] == {"pdf": 1, "docx": 1}
 
 
+def _listed_ids(response) -> list[str]:
+    return [d["id"] for d in response.json()["items"]]
+
+
 def test_document_list_filters_by_folder_and_level(client, fake):
     _folder_docs(fake)
-    ids = lambda r: [d["id"] for d in r.json()["items"]]  # noqa: E731
-    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "/规程/"})) == ["wk_k1", "wk_k2"]
-    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "规程", "recursive": "false"})) == ["wk_k2"]
-    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"recursive": "false"})) == ["wk_k3"]
+    assert _listed_ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "/规程/"})) == ["wk_k1", "wk_k2"]
+    this_level = client.get("/v1/kbs/wk_kb1/documents", params={"folder": "规程", "recursive": "false"})
+    assert _listed_ids(this_level) == ["wk_k2"]
+    assert _listed_ids(client.get("/v1/kbs/wk_kb1/documents", params={"recursive": "false"})) == ["wk_k3"]
     # a status filter on a folder looks through its subfolders too
-    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "规程", "status": "completed"})) == ["wk_k1"]
+    assert _listed_ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "规程", "status": "completed"})) == [
+        "wk_k1"
+    ]
 
 
 def test_folder_delete_removes_every_document_below_it(client, fake):

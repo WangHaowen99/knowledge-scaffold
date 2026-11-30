@@ -793,6 +793,23 @@ def wiki_page(
     }
 
 
+def _graph_page_shown(node: dict, slug: str, center: str | None) -> bool:
+    """Index pages only as the centre of the graph."""
+
+    return node.get("page_type") != "index" or slug == center
+
+
+def _graph_link(edge: object, nodes: dict[str, dict]) -> tuple[str, str] | None:
+    """(source, target) of an edge between two different pages of the graph; None for any other."""
+
+    if not isinstance(edge, dict):
+        return None
+    source, target = edge.get("source"), edge.get("target")
+    if source not in nodes or target not in nodes or source == target:
+        return None
+    return source, target
+
+
 def graph_view(overview: dict, ego: dict | None, center: str | None, limit: int) -> dict:
     """Contract wiki graph from WeKnora's overview graph and, with ``center``, its ego graph around the centre.
 
@@ -806,19 +823,15 @@ def graph_view(overview: dict, ego: dict | None, center: str | None, limit: int)
     for body in bodies:
         for n in body.get("nodes") or []:
             slug = n.get("slug") if isinstance(n, dict) else None
-            if slug and slug not in nodes and (n.get("page_type") != "index" or slug == center):
+            if slug and slug not in nodes and _graph_page_shown(n, slug, center):
                 nodes[slug] = n
-    pairs = sorted(
-        {
-            (e.get("source"), e.get("target"))
-            for body in bodies
-            for e in body.get("edges") or []
-            if isinstance(e, dict)
-            and e.get("source") in nodes
-            and e.get("target") in nodes
-            and e.get("source") != e.get("target")
-        }
-    )
+    found: set[tuple[str, str]] = set()
+    for body in bodies:
+        for e in body.get("edges") or []:
+            pair = _graph_link(e, nodes)
+            if pair:
+                found.add(pair)
+    pairs = sorted(found)
 
     def links(slug: str) -> int:
         return int(nodes[slug].get("link_count") or 0)
