@@ -1,16 +1,22 @@
-"""``plugin.kb_onto.rsi_start``: an RSI task in Swarm from the question set onto-hub prepared.
+"""RSI tasks in Swarm that optimise how the consumer agent answers with a package (contract ontology-package/v1 §9).
 
-The package page's 「用 RSI 优化」 first asks onto-hub (``POST /v1/packages/{pid}/optimizations``, contract
-ontology-package/v1 §9), which routes failed questions and returns the part meant for RSI:
-``{name, target_agent, package: {id, version}, dataset: {cases: [...]}}``. This module
+``plugin.kb_onto.rsi_start``: the package page's 「用 RSI 优化」 first asks onto-hub
+(``POST /v1/packages/{pid}/optimizations``), which routes failed questions and returns the part meant for RSI:
+``{name, target_agent, package: {id, version}, dataset: {cases: [...]}}`` plus the optimisation record ID.
+This module
 
 1. writes ``dataset`` as a JSON file under Swarm's RSI dataset root (``RSI_DATASET_ROOT``, else the RSI
    workspace), in a ``kb-onto/`` folder; RSI copies it into the task when the task is created;
-2. asks AgentServer (the host's agent client) for ``rsi.task.create`` (scenario HARNESS, judged by a model,
-   three rounds, Swarm's default model, the third-party expert to optimise) and ``rsi.training.start``;
-3. returns ``{task_id, name}``.
+2. asks AgentServer for ``rsi.task.create``: scenario HARNESS judged by a model, three rounds, Swarm's default
+   model as optimiser, the third-party expert as the target, and the package each case is answered with
+   (``target_agent_metadata.session_context``, as the session context of a conversation);
+3. records the task on onto-hub (``…/optimizations/{oid}/rsi-task``), then ``rsi.training.start``.
 
-Swarm is reached only through ``SwarmHost``; tests hand in a stand-in.
+``plugin.kb_onto.rsi_status`` reads the task and its report; ``plugin.kb_onto.rsi_adopt`` takes the best prompt
+(``rsi.harness.install`` returns it for a third-party expert, nothing is installed) and puts it before the
+package's answer guide on onto-hub.
+
+Swarm is reached only through ``SwarmHost`` and onto-hub through the ``hub`` callable; tests hand in stand-ins.
 """
 
 from __future__ import annotations
@@ -22,17 +28,21 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 PLUGIN_DIR = "kb-onto"
-# the create field that names the third-party expert RSI drives; the name follows the RSI change for it
+# the create fields that name the third-party expert RSI drives and what each case hands it
 TARGET_AGENT_FIELD = "target_agent_template"
+TARGET_METADATA_FIELD = "target_agent_metadata"
+MAX_TARGET_METADATA = 16 * 1024
 MAX_ITERATIONS = 3
 EVALUATION_METHOD = "llm_as_judge"
 MAX_CASES = 1000
 MAX_DATASET = 5 * 1024 * 1024
 CALL_TIMEOUT_S = 60.0
 _AGENT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+# IDs that travel in URL paths (package, optimisation record, RSI task)
+_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _FILE_PART = re.compile(r"[^A-Za-z0-9_.-]+")
 _FALSE = frozenset({"false", "0", "no", "off"})
 
@@ -71,14 +81,67 @@ def _cases(params: dict[str, Any]) -> list[dict[str, Any]]:
     return cases
 
 
+def _ref(params: Any, name: str) -> str:
+    value = params.get(name) if isinstance(params, dict) else None
+    if not isinstance(value, str) or not _REF.match(value):
+        raise RsiError("bad_request", f"{name} 不合法")
+    return value
+
+
 def check_request(params: Any) -> dict[str, Any]:
     if not isinstance(params, dict):
         raise RsiError("bad_request", "参数应为对象")
     target = _text(params, "target_agent", 64)
     if not _AGENT_ID.match(target):
         raise RsiError("bad_request", "target_agent 不合法")
-    return {"name": _text(params, "name", 100), "target_agent": target, "package": _package(params),
-            "cases": _cases(params)}
+    package = _package(params)
+    if not _REF.match(package["id"]):
+        raise RsiError("bad_request", "package.id 不合法")
+    return {"name": _text(params, "name", 100), "target_agent": target, "package": package,
+            "optimization_id": _ref(params, "optimization_id"), "cases": _cases(params)}
+
+
+def target_metadata(package: dict[str, str]) -> dict[str, Any]:
+    """What each case gives the expert: the package locked as in a consumer conversation."""
+    metadata = {"session_context": {"package": {"id": package["id"], "version": package["version"], "mode": "locked"}}}
+    if len(json.dumps(metadata, ensure_ascii=False).encode("utf-8")) > MAX_TARGET_METADATA:
+        raise RsiError("bad_request", "target_agent_metadata 超过 16 KB")
+    return metadata
+
+
+def _number(value: Any) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _first(*values: Any) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def status_of(task: dict[str, Any], report: dict[str, Any] | None) -> dict[str, Any]:
+    """``{state, iteration?, best_score?, baseline?, …}`` from ``rsi.task.get`` and ``rsi.report.get``."""
+    progress = task.get("progress") if isinstance(task.get("progress"), dict) else {}
+    report = report or {}
+    metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
+    config = task.get("config") if isinstance(task.get("config"), dict) else {}
+    found = {
+        "state": str(task.get("status") or report.get("status") or "unknown").lower(),
+        "name": task.get("name"),
+        "iteration": _first(_number(progress.get("iteration")), _number(metrics.get("iterations"))),
+        "max_iterations": _number(config.get("max_iterations")),
+        "best_score": _number(report.get("best_score")),
+        "baseline": _first(_number(report.get("baseline")), _number(progress.get("baseline"))),
+        "failure_reason": task.get("failure_reason"),
+    }
+    out: dict[str, Any] = {}
+    for key, value in found.items():
+        if value is not None:
+            out[key] = value
+    return out
 
 
 def _enabled(value: Any) -> bool:
@@ -166,6 +229,18 @@ def _refused(method: str, payload: dict[str, Any]) -> RsiError:
     return RsiError("rsi_failed", f"{method} 失败：{message}（{code}）", 502)
 
 
+Hub = Callable[[str, str, Any], Awaitable[dict[str, Any]]]
+
+
+def _hub_error(action: str, reply: dict[str, Any]) -> RsiError:
+    body = reply.get("body")
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    code = error.get("code") if isinstance(error, dict) else None
+    status = int(reply.get("status") or 502)
+    return RsiError(str(code or "unavailable"), f"{action}：{message or status}", status)
+
+
 class RsiStarter:
     def __init__(self, host: SwarmHost | None = None) -> None:
         self.host = host or SwarmHost()
@@ -183,7 +258,7 @@ class RsiStarter:
             raise _refused(method, payload)
         return payload
 
-    async def start(self, client: Any, params: Any, *, session_id: str | None = None,
+    async def start(self, client: Any, params: Any, *, hub: Hub, session_id: str | None = None,
                     user_id: str | None = None) -> dict[str, Any]:
         request = check_request(params)
         if not self.host.rsi_enabled():
@@ -196,9 +271,11 @@ class RsiStarter:
         path = write_dataset(self.host.dataset_dir(), request)
         create = {
             "scenario": "HARNESS", "name": request["name"], "input_file": str(path),
-            "model_refs": {"optimizer": model, "tester": model},
+            # a third-party expert answers the cases itself: no tester model
+            "model_refs": {"optimizer": model},
             "evaluation_method": EVALUATION_METHOD, "max_iterations": MAX_ITERATIONS,
             TARGET_AGENT_FIELD: request["target_agent"],
+            TARGET_METADATA_FIELD: target_metadata(request["package"]),
         }
         try:
             created = await self._call(client, "rsi.task.create", create, session_id=session_id, user_id=user_id)
@@ -208,6 +285,11 @@ class RsiStarter:
         task_id = str(created.get("task_id") or "")
         if not task_id:
             raise RsiError("rsi_failed", "rsi.task.create 没有返回 task_id", 502)
+        record = f"/v1/packages/{request['package']['id']}/optimizations/{request['optimization_id']}/rsi-task"
+        registered = await hub("POST", record, {"task_id": task_id})
+        if int(registered.get("status") or 0) >= 400:
+            where = f"RSI 任务「{request['name']}」（{task_id}）已创建，但没能记到本体包上，没有启动"
+            raise _hub_error(where, registered)
         try:
             await self._call(client, "rsi.training.start", {"task_id": task_id}, session_id=session_id,
                              user_id=user_id)
@@ -215,3 +297,35 @@ class RsiStarter:
             raise RsiError(exc.code, f"RSI 任务「{request['name']}」已创建但没能启动：{exc.message}",
                            exc.status) from exc
         return {"task_id": task_id, "name": request["name"]}
+
+    async def status(self, client: Any, params: Any, *, session_id: str | None = None,
+                     user_id: str | None = None) -> dict[str, Any]:
+        """``plugin.kb_onto.rsi_status``: the task's state, round and scores; the report is optional."""
+        task_id = _ref(params, "task_id")
+        if client is None:
+            raise RsiError("unavailable", "AgentServer 不可用", 503)
+        task = await self._call(client, "rsi.task.get", {"task_id": task_id}, session_id=session_id, user_id=user_id)
+        try:
+            report = await self._call(client, "rsi.report.get", {"task_id": task_id}, session_id=session_id,
+                                      user_id=user_id)
+        except RsiError:
+            report = None  # a task that has not run has no report yet
+        return {"task_id": task_id, **status_of(task, report)}
+
+    async def adopt(self, client: Any, params: Any, *, hub: Hub, session_id: str | None = None,
+                    user_id: str | None = None) -> dict[str, Any]:
+        """``plugin.kb_onto.rsi_adopt``: the best prompt goes before the package's answer guide."""
+        task_id = _ref(params, "task_id")
+        package_id = _ref(params, "package_id")
+        if client is None:
+            raise RsiError("unavailable", "AgentServer 不可用", 503)
+        result = await self._call(client, "rsi.harness.install", {"task_id": task_id}, session_id=session_id,
+                                  user_id=user_id)
+        instructions = result.get("instructions")
+        if not isinstance(instructions, str) or not instructions.strip():
+            raise RsiError("rsi_no_result", "这个 RSI 任务还没有可采纳的结果", 409)
+        reply = await hub("POST", f"/v1/packages/{package_id}/answer-guide",
+                          {"instructions": instructions, "mode": "prepend", "rsi_task_id": task_id})
+        if int(reply.get("status") or 0) >= 400:
+            raise _hub_error("回答指引没有更新", reply)
+        return {"task_id": task_id, "instructions": instructions, "answer_guide": reply.get("body")}

@@ -9,7 +9,7 @@ What it adds to Swarm:
 
   * ``plugin.kb_onto.request`` (host ``/ws``): one HTTP call to onto-hub, onto-data or kb-gateway;
   * ``plugin.kb_onto.whoami``: the user the services will see;
-  * ``plugin.kb_onto.rsi_start``: an RSI task in Swarm for the question set onto-hub prepared (``rsi.py``);
+  * ``plugin.kb_onto.rsi_start``, ``rsi_status``, ``rsi_adopt``: RSI tasks in Swarm for a package (``rsi.py``);
   * the plugin's own socket ``/ws/plugins/kb-onto``: ``subscribe`` / ``unsubscribe`` server-sent event
     streams, each event sent on as ``{type: "event", id, seq, event, data}``.
 
@@ -175,7 +175,7 @@ class KbOntoPlugin(ApplicationPluginExtension):
 
     def __init__(self, forwarder: Any = None, rsi_starter: Any = None) -> None:
         self._forwarder = forwarder or forward.Forwarder()
-        self._rsi = rsi_starter or rsi.RsiStarter()
+        self._rsi_runner = rsi_starter or rsi.RsiStarter()
         self._services: Any = None
 
     async def initialize(self, config: Any) -> None:
@@ -200,6 +200,8 @@ class KbOntoPlugin(ApplicationPluginExtension):
         channel.register_method(f"{RPC_PREFIX}request", self._handler(channel, self._request), local_only=True)
         channel.register_method(f"{RPC_PREFIX}whoami", self._handler(channel, self._whoami), local_only=True)
         channel.register_method(f"{RPC_PREFIX}rsi_start", self._handler(channel, self._rsi_start), local_only=True)
+        channel.register_method(f"{RPC_PREFIX}rsi_status", self._handler(channel, self._rsi_status), local_only=True)
+        channel.register_method(f"{RPC_PREFIX}rsi_adopt", self._handler(channel, self._rsi_adopt), local_only=True)
 
     async def _request(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
         del session_id
@@ -218,13 +220,35 @@ class KbOntoPlugin(ApplicationPluginExtension):
         except RuntimeError:
             return None
 
-    async def _rsi_start(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
+    def _hub(self, principal: str) -> Any:
+        """onto-hub for the RSI calls, as the signed-in user; a refusal comes back as an answer, not an error."""
+
+        async def call(method: str, path: str, body: Any) -> dict[str, Any]:
+            try:
+                return await self._forwarder.request(principal, {"service": "hub", "method": method, "path": path,
+                                                                 "body": body})
+            except RpcError as exc:
+                return {"status": exc.status, "body": {"error": {"code": exc.code, "message": exc.message}}}
+
+        return call
+
+    async def _rsi(self, principal: str, run: Callable[..., Awaitable[dict[str, Any]]], params: dict[str, Any],
+                   session_id: Any, **extra: Any) -> dict[str, Any]:
         me = await self._forwarder.whoami(principal)
         user = me.get("user") if me.get("user") != "local" else None
         try:
-            return await self._rsi.start(self._agent_client(), params, session_id=session_id or None, user_id=user)
+            return await run(self._agent_client(), params, session_id=session_id or None, user_id=user, **extra)
         except rsi.RsiError as exc:
             raise RpcError(exc.code, exc.message, exc.status) from exc
+
+    async def _rsi_start(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
+        return await self._rsi(principal, self._rsi_runner.start, params, session_id, hub=self._hub(principal))
+
+    async def _rsi_status(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
+        return await self._rsi(principal, self._rsi_runner.status, params, session_id)
+
+    async def _rsi_adopt(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
+        return await self._rsi(principal, self._rsi_runner.adopt, params, session_id, hub=self._hub(principal))
 
     @staticmethod
     def _handler(channel: Any, call: Callable[..., Awaitable[dict[str, Any]]]) -> Any:

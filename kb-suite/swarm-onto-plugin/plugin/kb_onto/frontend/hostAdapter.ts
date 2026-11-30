@@ -17,6 +17,7 @@ const AUTH_SESSION_KEY = 'jiuwenswarm.auth.sessionId';
 const NEW_SESSION_BUTTON = '[data-testid="session-sidebar-new-session-button"]';
 const PLUGIN_FRAME = 'iframe.application-plugin-frame';
 const CONNECTOR_TAB = (key: string) => `button[data-testid="connector-market-tab"][data-variant="plugin:${key}"]`;
+const CONNECTOR_TAB_EVENT = 'jiuwenswarm:connector-market:open-tab';
 const WAIT_MS = 4000;
 
 export interface HostError extends Error {
@@ -133,8 +134,17 @@ export function openPackageRoute(hash: string): void {
   whenPresent(() => pluginFrame(`${ASSET_BASE}manager/`), (frame) => routeFrame(frame, hash));
 }
 
+export interface PackageTarget {
+  package_id?: string;
+  version?: string;
+  tab?: string;
+  sel?: string;
+  /** open the overview's version-by-version comparison */
+  diff?: boolean;
+}
+
 /** The 本体包 page at a package, version and tab. */
-export function openPackagePage(target?: { package_id?: string; version?: string; tab?: string; sel?: string }): void {
+export function openPackagePage(target?: PackageTarget): void {
   if (!target?.package_id) {
     openPackageRoute(target?.tab === 'ds' ? '#/packages?tab=ds' : '#/packages');
     return;
@@ -143,15 +153,29 @@ export function openPackagePage(target?: { package_id?: string; version?: string
   if (target.version) query.set('ver', target.version);
   if (target.tab && target.tab !== 'ov') query.set('tab', target.tab);
   if (target.sel) query.set('sel', target.sel);
+  if (target.diff) query.set('diff', '1');
   const qs = query.toString();
   openPackageRoute(`#/packages/${encodeURIComponent(target.package_id)}${qs ? `?${qs}` : ''}`);
 }
 
-/** 扩展 › 连接器广场, on a tab a plugin added. */
+function tabActive(button: HTMLElement): boolean {
+  return button.getAttribute('aria-selected') === 'true' || button.classList.contains('is-active');
+}
+
+/**
+ * 扩展 › 连接器广场, on a tab a plugin added: the host's open-tab event, sent again once the page shows (it may
+ * mount after the switch); a host without the event gets its tab button clicked.
+ */
 export function openConnectorTab(tabKey: string): void {
+  const ask = () => window.dispatchEvent(new CustomEvent(CONNECTOR_TAB_EVENT, { detail: { key: tabKey } }));
   openNav(CONNECTOR_NAV_KEY);
+  ask();
   whenPresent(() => document.querySelector<HTMLElement>(CONNECTOR_TAB(tabKey)), (button) => {
-    if (button.getAttribute('aria-selected') !== 'true' && !button.classList.contains('is-active')) button.click();
+    if (tabActive(button)) return;
+    ask();
+    window.setTimeout(() => {
+      if (!tabActive(button)) button.click();
+    }, 100);
   });
 }
 

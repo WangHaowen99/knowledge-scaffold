@@ -61,6 +61,8 @@ export type Counts = Partial<Record<'objects' | 'operations' | 'rules' | 'metric
 
 export interface PublishState {
   t?: string;
+  /** not in §6.3 yet; without it the package of the conversation is used */
+  package_id?: string;
   version?: string;
   counts?: Counts;
   delta?: Counts;

@@ -18,6 +18,7 @@ import types
 from pathlib import Path
 from typing import Any, Callable
 from unittest import mock
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -279,7 +280,7 @@ def test_text_and_binary_bodies(rig: Any) -> None:
     files = "/v1/packages/p/versions/1.0.0/files/objects/补水泵.md"
     rig.upstream.routes[("GET", "hub.example.org", files)] = answer(
         200, text="# 补水泵\n", headers=[(b"content-type", b"text/plain; charset=utf-8"),
-                                         (b"x-entry-id", "object:补水泵".encode())])
+                                         (b"x-entry-id", quote("object:补水泵").encode())])
     zip_path = "/v1/packages/p/versions/1.0.0/package.zip"
     rig.upstream.routes[("GET", "hub.example.org", zip_path)] = answer(
         200, content=b"PK\x03\x04", headers={"content-type": "application/zip", "x-package-digest": "sha256:00"})
@@ -348,7 +349,8 @@ def test_rpc_methods_and_answers(rig: Any) -> None:
     channel = Channel()
     plugin = rig.ext.KbOntoPlugin(rig.forwarder)
     plugin.bind_web_channel(channel, None)
-    assert set(channel.methods) == {"plugin.kb_onto.request", "plugin.kb_onto.whoami", "plugin.kb_onto.rsi_start"}
+    names = ("request", "whoami", "rsi_start", "rsi_status", "rsi_adopt")
+    assert set(channel.methods) == {f"plugin.kb_onto.{name}" for name in names}
     assert all(local for _, local in channel.methods.values())
     rig.upstream.routes[("GET", "hub.example.org", "/v1/agents")] = answer(200, json=[])
     ws = types.SimpleNamespace(headers={"X-Swarm-Principal": PRINCIPAL})
