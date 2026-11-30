@@ -114,10 +114,7 @@ _STEP3_INTERACTION_POLICY_ALLOWED = (
     "known. If a manual operation execution path is missing required user-provided information, or "
     "the loaded operation logic explicitly asks the user to choose an option or approve a "
     "checkpoint, call `request_user_interaction` and stop. Do not continue with tools or "
-    "assumptions until the user response arrives in a later turn. "
-    "Do not invent an approval checkpoint merely to present intermediate or completed read-only "
-    "query or calculation results. When the requested work is complete, return the final answer "
-    "directly unless the loaded operation explicitly requires a remaining human decision."
+    "assumptions until the user response arrives in a later turn."
 )
 
 
