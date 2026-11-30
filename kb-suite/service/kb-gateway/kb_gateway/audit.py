@@ -58,6 +58,10 @@ class AuditLog:
     def query(self, *, tenant: str, trace: str = "", user: str = "", limit: int = 200) -> list[dict]:
         with self._lock:
             items = list(self._recent)
-        out = [e for e in reversed(items) if e.get("tenant") == tenant
-               and (not trace or e.get("trace") == trace) and (not user or e.get("user") == user)]
-        return out[:limit]
+
+        def wanted(entry: dict) -> bool:
+            if entry.get("tenant") != tenant:
+                return False
+            return (not trace or entry.get("trace") == trace) and (not user or entry.get("user") == user)
+
+        return [entry for entry in reversed(items) if wanted(entry)][:limit]

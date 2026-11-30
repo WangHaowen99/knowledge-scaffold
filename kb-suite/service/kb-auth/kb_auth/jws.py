@@ -115,7 +115,7 @@ def verify(token: str, keys: Mapping[str, Ed25519PublicKey], *, issuer: str, aud
     try:
         header = json.loads(b64url_decode(parts[0]))
         claims = json.loads(b64url_decode(parts[1]))
-    except (ValueError, UnicodeDecodeError) as exc:
+    except ValueError as exc:  # UnicodeDecodeError is a ValueError
         raise JwsError("bad token encoding") from exc
     if not isinstance(header, dict) or not isinstance(claims, dict):
         raise JwsError("bad token encoding")

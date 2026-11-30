@@ -1,7 +1,9 @@
 # Tests intentionally inspect internal state.
 # pylint: disable=protected-access
-"""Swarm trust in the plugins (contract swarm-trust/v1): the delegation token reaches kb-gateway, a refusal
-stops the call, and the knowledge-analysis history is kept per signed-in user.
+"""Swarm trust in the plugins (contract swarm-trust/v1).
+
+The delegation token reaches kb-gateway, a refusal stops the call, and the knowledge-analysis history is
+kept per signed-in user.
 
 Runs without Swarm: the SDK import is stubbed when Swarm is not installed, Swarm's token endpoint and the
 gateway are httpx mock transports. The da-analyst part needs openjiuwen (the Swarm image has it).

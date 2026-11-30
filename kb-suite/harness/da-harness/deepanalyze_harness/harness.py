@@ -60,7 +60,7 @@ from openjiuwen.harness_providers.base import (
 from .bridge import McpBridge, passthrough
 from .config import DeepAnalyzeConfig
 from .mapping import DaItemTracker, DaTurnState, FileFetch, json_safe
-from .trust import TOKEN_HEADER, TrustFailed, TurnIdentity, gateway_base
+from .trust import DELEGATION_HEADER, TrustFailed, TurnIdentity, gateway_base
 
 logger = logging.getLogger(__name__)
 
@@ -343,7 +343,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         key_env = self._config.kb_catalog_key_env
         headers = {"Authorization": f"Bearer {self._config.getenv(key_env)}"} if key_env else {}
         if delegation:
-            headers[TOKEN_HEADER] = delegation
+            headers[DELEGATION_HEADER] = delegation
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
                 response = await client.get(url, headers=headers)

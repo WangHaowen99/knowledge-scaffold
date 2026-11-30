@@ -32,8 +32,8 @@ from .auth import CAP_INGEST, CAP_MANAGE, CAP_REPROCESS, CAP_RETRIEVE, AuthError
 
 logger = logging.getLogger(__name__)
 
-TOKEN_HEADER = "x-delegation-token"
-TOKEN_TYPE = "deleg+jwt"
+DELEGATION_HEADER = "x-delegation-token"
+DELEGATION_TYP = "deleg+jwt"
 LEEWAY_S = 30
 # a binding never outlives this, whatever the token's grant says
 MAX_BINDING_S = 24 * 3600
@@ -135,7 +135,7 @@ def decode(token: str, keys: Mapping[str, Ed25519PublicKey], *, issuer: str, aud
         raise AuthError(401, "malformed delegation token") from exc
     if not isinstance(header, dict) or not isinstance(claims, dict):
         raise AuthError(401, "malformed delegation token")
-    if header.get("alg") != "EdDSA" or header.get("typ") != TOKEN_TYPE:
+    if header.get("alg") != "EdDSA" or header.get("typ") != DELEGATION_TYP:
         raise AuthError(401, "not a delegation token")
     key = keys.get(str(header.get("kid") or ""))
     if key is None:
@@ -232,9 +232,12 @@ class SessionBindings:
 
 @dataclass
 class Trust:
-    """The gateway's delegation settings: ``off`` ignores tokens, ``optional`` honours them when present,
-    ``required`` also gives the keys in ``required_keys`` no knowledge base when a call carries no user
-    (the call itself still works: an MCP handshake or a tool listing needs nobody's data)."""
+    """The gateway's delegation settings.
+
+    ``off`` ignores tokens, ``optional`` honours them when present, ``required`` also gives the keys in
+    ``required_keys`` no knowledge base when a call carries no user (the call itself still works: an MCP
+    handshake or a tool listing needs nobody's data).
+    """
 
     mode: str = "off"
     verifier: Verifier | None = None
@@ -260,10 +263,11 @@ class Trust:
         """The user a call is made for, or None; raises 401 for a bad token."""
         if not self.enabled:
             return None
-        token = headers.get(TOKEN_HEADER)
+        token = headers.get(DELEGATION_HEADER)
         found: Delegation | None = None
         if token:
-            assert self.verifier is not None
+            if self.verifier is None:
+                raise AuthError(500, "delegation tokens are on but no verifier is configured")
             found = await self.verifier.verify(token)
         elif key_name in self.binding_keys and headers.get("x-session-id"):
             found = self.bindings.get(headers["x-session-id"])

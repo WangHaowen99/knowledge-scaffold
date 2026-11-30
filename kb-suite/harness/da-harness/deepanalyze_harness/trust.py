@@ -23,14 +23,14 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
-TOKEN_HEADER = "X-Delegation-Token"
-TOKEN_PATH = "/trust/v1/token"
+DELEGATION_HEADER = "X-Delegation-Token"
+ISSUE_PATH = "/trust/v1/token"
 SESSIONS_PATH = "/v1/trust/sessions/"
 
 
@@ -51,8 +51,11 @@ def gateway_base(kb_gateway_url: str, kb_catalog_url: str) -> str:
 
 
 def bound_ids(session_id: str) -> list[str]:
-    """DA's session id as the harness builds it (``<tenant>:<prefix><host id>``) and without the tenant part:
-    which of the two DA puts in X-Session-Id is DA's business, both are bound."""
+    """DA's session id as the harness builds it and without the tenant part.
+
+    The harness builds ``<tenant>:<prefix><host id>``; which of the two DA puts in X-Session-Id is DA's
+    business, so both are bound.
+    """
     ids = [session_id]
     if ":" in session_id:
         ids.append(session_id.split(":", 1)[1])
@@ -88,7 +91,8 @@ class TurnIdentity:
         body = {"audience": "kb-gateway", "actor": self.actor, "scope": "kb:read", "session": session_id}
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
-                resp = await client.post(self._trust_url + TOKEN_PATH, json=body, headers=self._credential())
+                resp = await client.post(urljoin(self._trust_url, ISSUE_PATH), json=body,
+                                         headers=self._credential())
         except httpx.HTTPError as exc:
             raise TrustFailed(f"无法向 Swarm 申请委托令牌：{type(exc).__name__}") from exc
         if resp.status_code == 404:
@@ -107,7 +111,7 @@ class TurnIdentity:
             return
         if not self._gateway_url:
             raise TrustFailed("没有知识网关地址，无法把 DA 会话绑定到用户（配置 kb_gateway_url 或 kb_catalog_url）")
-        headers = {TOKEN_HEADER: token}
+        headers = {DELEGATION_HEADER: token}
         if self._service_key:
             headers["Authorization"] = f"Bearer {self._service_key}"
         try:

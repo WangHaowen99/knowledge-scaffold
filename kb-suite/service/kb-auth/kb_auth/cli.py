@@ -10,16 +10,16 @@ from .users import hash_password
 
 def main(argv: list[str]) -> int:
     if argv[1:] != ["hash-password"]:
-        print("usage: python -m kb_auth.cli hash-password", file=sys.stderr)
+        sys.stderr.write("usage: python -m kb_auth.cli hash-password\n")
         return 2
     first = getpass.getpass("password: ")
     if len(first) < 8:
-        print("use at least 8 characters", file=sys.stderr)
+        sys.stderr.write("use at least 8 characters\n")
         return 1
     if getpass.getpass("again: ") != first:
-        print("the two entries differ", file=sys.stderr)
+        sys.stderr.write("the two entries differ\n")
         return 1
-    print(hash_password(first))
+    sys.stdout.write(hash_password(first) + "\n")
     return 0
 
 

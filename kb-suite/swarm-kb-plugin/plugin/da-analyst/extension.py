@@ -955,7 +955,7 @@ async def _catalog(token: str = "") -> tuple[list[dict[str, Any]], list[dict[str
     key = os.getenv("KBS_PLUGIN_KEY", "")
     headers = {"Authorization": f"Bearer {key}"}
     if token:
-        headers[trust.TOKEN_HEADER] = token  # the signed-in user's knowledge bases only
+        headers[trust.DELEGATION_HEADER] = token  # the signed-in user's knowledge bases only
     try:
         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
             resp = await client.get(f"{base}/v1/kbs", headers=headers)

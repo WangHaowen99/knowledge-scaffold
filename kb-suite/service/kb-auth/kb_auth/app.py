@@ -124,9 +124,10 @@ def _secret(path: Path) -> bytes:
 
 def _safe_next(target: str | None) -> str:
     """Only same-site paths: an open redirect would hand the session to another site."""
-    if not target or not target.startswith("/") or target.startswith("//") or "\\" in target:
+    if not target or "\\" in target:
         return "/"
-    return target
+    same_site = target.startswith("/") and not target.startswith("//")
+    return target if same_site else "/"
 
 
 def assertion_claims(user: User, settings: Settings, now: float) -> dict:

@@ -174,7 +174,7 @@ async def _read_capped(resp: httpx.Response, cap: int, message: str) -> bytes:
 async def _stamp_delegation(request: httpx.Request) -> None:
     token = _CALL_TOKEN.get()
     if token:
-        request.headers[trust.TOKEN_HEADER] = token
+        request.headers[trust.DELEGATION_HEADER] = token
 
 
 class KbManagerPlugin(ApplicationPluginExtension):

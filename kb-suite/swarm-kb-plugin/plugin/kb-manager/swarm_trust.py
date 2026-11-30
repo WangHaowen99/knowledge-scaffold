@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import time
+from urllib.parse import urljoin
 from collections import OrderedDict
 from typing import Any
 
@@ -34,8 +35,8 @@ import httpx
 logger = logging.getLogger(__name__)
 
 PRINCIPAL_HEADER = "X-Swarm-Principal"
-TOKEN_HEADER = "X-Delegation-Token"
-TOKEN_PATH = "/trust/v1/token"
+DELEGATION_HEADER = "X-Delegation-Token"
+ISSUE_PATH = "/trust/v1/token"
 # a cached token is replaced this long before it expires
 REFRESH_EARLY_S = 60.0
 CACHE_LIMIT = 256
@@ -124,7 +125,8 @@ class DelegationSource:
             body["session"] = session
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
-                resp = await client.post(trust_url() + TOKEN_PATH, json=body, headers={PRINCIPAL_HEADER: principal})
+                resp = await client.post(urljoin(trust_url(), ISSUE_PATH), json=body,
+                                         headers={PRINCIPAL_HEADER: principal})
         except httpx.HTTPError as exc:
             logger.info("no Swarm token endpoint (%s): calls go out with the service key only", type(exc).__name__)
             self._unavailable_until = now + UNAVAILABLE_RETRY_S

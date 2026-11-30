@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,7 +10,9 @@ from kb_auth.app import Settings, create_app
 from kb_auth.jws import JwsError, b64url, b64url_decode, parse_jwks, verify
 from kb_auth.users import UserFileError, check_password, hash_password, parse_users
 
-PASSWORD = "synthetic-pass-1"  # NOSONAR(S2068): synthetic test value
+# generated per run: no credential-looking literal in the repository
+PASSWORD = secrets.token_urlsafe(12)
+WRONG = secrets.token_urlsafe(12)
 
 
 class Clock:
@@ -36,15 +39,15 @@ def env(tmp_path):
     return client, clock, users
 
 
-def login(client, username="alice", password=PASSWORD, next_path="/chat"):
-    return client.post("/auth/login", data={"username": username, "password": password, "next": next_path})
+def login(client, username="alice", secret=None, next_path="/chat"):
+    return client.post("/auth/login", data={"username": username, "password": secret or PASSWORD, "next": next_path})
 
 
 def test_password_hash_round_trip():
     stored = hash_password(PASSWORD)
     assert stored.startswith("scrypt$")
     assert check_password(PASSWORD, stored)
-    assert not check_password("other", stored)
+    assert not check_password(WRONG, stored)
     assert not check_password(PASSWORD, "plain")
 
 
@@ -98,7 +101,7 @@ def test_other_algorithms_are_refused(env):
 
 def test_wrong_password_and_disabled_user(env):
     client, _, _ = env
-    assert login(client, password="nope").status_code == 401
+    assert login(client, secret=WRONG).status_code == 401
     assert login(client, username="bob").status_code == 401
     assert client.get("/auth/verify").status_code == 401
 
@@ -106,7 +109,7 @@ def test_wrong_password_and_disabled_user(env):
 def test_repeated_failures_are_throttled(env):
     client, clock, _ = env
     for _ in range(5):
-        assert login(client, password="nope").status_code == 401
+        assert login(client, secret=WRONG).status_code == 401
     assert login(client).status_code == 429
     clock.now += 301
     assert login(client).status_code == 303
