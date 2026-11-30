@@ -104,7 +104,7 @@ class Settings:
             gateway_timeout_s=_int(env, "CONSUMER_ADAPTER_GATEWAY_TIMEOUT_S", 30),
             gateway_max_rows=_int(env, "CONSUMER_ADAPTER_GATEWAY_MAX_ROWS", 200),
             hub_url=(env.get("CONSUMER_ADAPTER_HUB_URL") or "").strip(),
-            hub_key=env.get("CONSUMER_ADAPTER_HUB_KEY") or "",
+            hub_key=env.get("ONTOHUB_CONSUMER_KEY") or "",
             sandbox_mode=_choice(env, "CONSUMER_ADAPTER_SANDBOX_MODE", "local", SANDBOX_MODES),
             script_timeout_s=_int(env, "CONSUMER_ADAPTER_SCRIPT_TIMEOUT_S", 300),
             model_base_url_envs=_names(env.get("CONSUMER_ADAPTER_MODEL_BASE_URL_ENVS", ""), DEFAULT_MODEL_BASE_URL_ENV),
