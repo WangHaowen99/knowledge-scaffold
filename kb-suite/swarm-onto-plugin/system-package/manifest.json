@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "kb-onto-settings",
+    "version": "0.1.0",
+    "domain": "agentserver"
+  },
+  "display": {
+    "name": { "zh": "本体包智能体", "en": "Ontology agents" },
+    "description": {
+      "zh": "设置里管理三方智能体与共用设置；把会话选中的知识库、本体包交给 Jiuwen。",
+      "en": "Manages third-party agents and shared settings; hands the session's knowledge bases and package to Jiuwen."
+    },
+    "tags": [{ "zh": "本体包", "en": "Ontology" }, { "zh": "设置", "en": "Settings" }],
+    "avatar": "assets/avatar.png",
+    "events": [
+      { "name": "prompt.context", "description": { "zh": "把会话选中的知识库、本体包加进用户消息", "en": "Adds the session's knowledge bases and package to the user message" } },
+      { "name": "ui.ready", "description": { "zh": "画出设置里的两节", "en": "Renders the two settings sections" } },
+      { "name": "ui.change", "description": { "zh": "启用或停用三方智能体", "en": "Switches a third-party agent on or off" } }
+    ]
+  },
+  "extensions": [
+    { "id": "kb-onto-settings", "runtime": "backend", "module": "kb_onto_settings/extension.py" }
+  ],
+  "ui": {
+    "apiVersion": 1,
+    "items": [
+      {
+        "type": "web.slot.contribution", "slot": "application.settings", "kind": "section",
+        "id": "third-party-agents",
+        "location": { "menu": "agent", "after": "external-cli-agents" },
+        "title": { "zh": "三方智能体", "en": "Third-party agents" }
+      },
+      {
+        "type": "web.slot.contribution", "slot": "application.settings",
+        "id": "agents",
+        "location": { "menu": "agent", "section": "kb-onto-settings::third-party-agents" },
+        "renderer": { "kind": "webui-tree" }, "scope": "application"
+      },
+      {
+        "type": "web.slot.contribution", "slot": "application.settings", "kind": "section",
+        "id": "shared-settings",
+        "location": { "menu": "agent", "after": "kb-onto-settings::third-party-agents" },
+        "title": { "zh": "共用设置", "en": "Shared settings" }
+      },
+      {
+        "type": "web.slot.contribution", "slot": "application.settings",
+        "id": "shared",
+        "location": { "menu": "agent", "section": "kb-onto-settings::shared-settings" },
+        "renderer": { "kind": "webui-tree" }, "scope": "application"
+      }
+    ]
+  }
+}
