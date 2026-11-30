@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Upstream sources for the kb-suite images, taken straight from their remote repositories:
 # no local clone is needed. Sourced by kbsuite.sh, da/build.sh and lf/build.sh.
 #
@@ -9,6 +10,15 @@
 #   core      DA_CORE_URL / DA_CORE_BRANCH (develop) / DA_CORE_REF             build-da
 #   runtime   DA_RUNTIME_URL / DA_RUNTIME_BRANCH (develop) / DA_RUNTIME_REF    build-da
 #   swarm     SWARM_URL / SWARM_BRANCH (develop) / SWARM_REF                   build-swarm-dev only
+#   modeling  KS_URL / KS_MODELING_BRANCH (PR 555) / KS_MODELING_REF           build-onto-upstream (onto-modeling, connector-gateway, knowledge-hub)
+#   ks-auth   KS_URL / KS_AUTH_BRANCH (feat/auth-server-token-exchange) / KS_AUTH_REF   build-onto-upstream (ks-auth)
+#   ks-eval   KS_URL / KS_EVAL_BRANCH (develop) / KS_EVAL_REF                  build-onto-upstream (eval-service)
+#   consumer  DA_SOLUTION_URL / KS_CONSUMER_BRANCH (main) / KS_CONSUMER_REF    build-onto-upstream (ks-consumer, jiuwenbox)
+#
+# KS_URL is the knowledge-scaffold repository (this one): when unset, the URL of this checkout's remote
+# "origin". The four onto sources can come from a local repository instead (ONTO_MODELING_SRC, KS_AUTH_SRC,
+# KS_EVAL_SRC, KS_CONSUMER_SRC: a clone or worktree; *_SRC_REF picks the commit, default HEAD). Either way only
+# committed files are built: they are taken with `git archive`, never from a working tree.
 #
 # agent-core-java and agent-runtime-java are built from source only because the versions agent-solution
 # needs are not published to a Maven repository yet. A repository that needs a login uses git's credential
@@ -18,7 +28,11 @@
 # only as deep as needed, and reused by the next build.
 
 SOURCE_SETTINGS=(DA_SOLUTION_URL DA_SOLUTION_BRANCH DA_SOLUTION_REF DA_CORE_URL DA_CORE_BRANCH DA_CORE_REF
-  DA_RUNTIME_URL DA_RUNTIME_BRANCH DA_RUNTIME_REF SWARM_URL SWARM_BRANCH SWARM_REF)
+  DA_RUNTIME_URL DA_RUNTIME_BRANCH DA_RUNTIME_REF SWARM_URL SWARM_BRANCH SWARM_REF
+  KS_URL KS_MODELING_BRANCH KS_MODELING_REF KS_AUTH_BRANCH KS_AUTH_REF KS_EVAL_BRANCH KS_EVAL_REF
+  KS_CONSUMER_BRANCH KS_CONSUMER_REF
+  ONTO_MODELING_SRC ONTO_MODELING_SRC_REF KS_AUTH_SRC KS_AUTH_SRC_REF KS_EVAL_SRC KS_EVAL_SRC_REF
+  KS_CONSUMER_SRC KS_CONSUMER_SRC_REF)
 
 # source_defaults: fill in what neither the environment nor deploy.env set, and export the lot for
 # the build scripts kbsuite.sh starts
@@ -28,6 +42,12 @@ source_defaults() {
   : "${DA_RUNTIME_URL:=https://gitcode.com/openJiuwen/agent-runtime-java.git}" "${DA_RUNTIME_BRANCH:=develop}"
   : "${SWARM_URL:=https://gitcode.com/openJiuwen/jiuwenswarm.git}" "${SWARM_BRANCH:=develop}"
   : "${DA_SOLUTION_REF:=}" "${DA_CORE_REF:=}" "${DA_RUNTIME_REF:=}" "${SWARM_REF:=}"
+  : "${KS_URL:=$(git -C "$(dirname "${BASH_SOURCE[0]}")" remote get-url origin 2>/dev/null || true)}"
+  : "${KS_MODELING_BRANCH:=feat/develop-onto-modeling-plugin-architecture}" "${KS_MODELING_REF:=}"
+  : "${KS_AUTH_BRANCH:=feat/auth-server-token-exchange}" "${KS_AUTH_REF:=}"
+  : "${KS_EVAL_BRANCH:=develop}" "${KS_EVAL_REF:=}" "${KS_CONSUMER_BRANCH:=main}" "${KS_CONSUMER_REF:=}"
+  : "${ONTO_MODELING_SRC:=}" "${ONTO_MODELING_SRC_REF:=HEAD}" "${KS_AUTH_SRC:=}" "${KS_AUTH_SRC_REF:=HEAD}"
+  : "${KS_EVAL_SRC:=}" "${KS_EVAL_SRC_REF:=HEAD}" "${KS_CONSUMER_SRC:=}" "${KS_CONSUMER_SRC_REF:=HEAD}"
   export "${SOURCE_SETTINGS[@]}"
 }
 KBS_SOURCE_CACHE="${KBS_SOURCE_CACHE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/build/sources}"
@@ -70,4 +90,31 @@ export_source() {
 # solution_commit: the agent-solution commit to build (DA_SOLUTION_REF, or the branch's latest)
 solution_commit() {
   fetch_source solution "$DA_SOLUTION_URL" "$DA_SOLUTION_BRANCH" "${DA_SOLUTION_REF:-}"
+}
+
+# resolve_source NAME LOCAL_REPO LOCAL_REF URL BRANCH [REF]: print the full commit id to build. With LOCAL_REPO
+# (a clone or worktree) it is LOCAL_REF there and nothing is fetched; otherwise the branch's latest commit, or the
+# pinned REF, fetched into the cache NAME.git.
+resolve_source() {
+  local name="$1" repo="$2" local_ref="${3:-HEAD}" url="$4" branch="$5" ref="${6:-}"
+  if [ -n "$repo" ]; then
+    git -C "$repo" rev-parse --verify --quiet "$local_ref^{commit}" ||
+      { echo "$name: no commit $local_ref in $repo" >&2; return 1; }
+    return
+  fi
+  [ -n "$url" ] || { echo "$name: no repository URL (set it in deploy.env, or point the *_SRC variable at a local clone)" >&2; return 1; }
+  fetch_source "$name" "$url" "$branch" "$ref"
+}
+
+# archive_source NAME LOCAL_REPO COMMIT DEST PATH...: write the committed files of PATHs at COMMIT into DEST,
+# from LOCAL_REPO when given, otherwise from the cache NAME.git. Uncommitted changes never get in.
+archive_source() {
+  local name="$1" repo="$2" commit="$3" dest="$4"
+  shift 4
+  if [ -z "$repo" ]; then
+    export_source "$name" "$commit" "$dest" "$@"
+    return
+  fi
+  mkdir -p "$dest"
+  git -C "$repo" archive "$commit" "$@" | tar -x -C "$dest"
 }

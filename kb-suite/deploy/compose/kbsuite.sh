@@ -15,6 +15,12 @@
 #   ./kbsuite.sh up         start everything, WeKnora (the default knowledge backend) included; bootstraps keys on first run
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
 #   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
+#   ./kbsuite.sh build-onto        the ontology-package agents' services: onto-hub, onto-data, modeling-adapter, consumer-adapter
+#   ./kbsuite.sh build-onto-upstream [name...]  what they drive: ks-auth knowledge-hub onto-modeling connector-gateway
+#                                  ks-consumer jiuwenbox eval-service (default all; sources in sources.sh)
+#   ./kbsuite.sh bootstrap-onto    write onto.env and onto-federation.json (up-onto does it too; needs the ks-auth image)
+#   ./kbsuite.sh up-onto           start profile onto next to the running stack (after up)
+#   ./kbsuite.sh seed-onto         demo databases, the demo package and the demo connectors (sets KBS_ONTO_DEMO=on)
 #   ./kbsuite.sh status | logs [service] | restart [service] | down
 #
 # KBS_TRUST_MODE=on (environment or deploy.env) turns on login and the trust layer (contract
@@ -33,14 +39,18 @@
 #
 # Secrets live in $KBS_SECRETS_DIR (default ~/.config/kb-suite), never in git:
 #   secrets.env  KBS_PG_PASSWORD, KBS_LLM_BASE_URL, KBS_LLM_API_KEY, KBS_RERANK_URL,
-#                SWARM_API_BASE, SWARM_API_KEY, DA_ENGINE_SECRET
+#                SWARM_API_BASE, SWARM_API_KEY, DA_ENGINE_SECRET; for profile onto also KBS_ANTHROPIC_BASE_URL,
+#                KBS_ANTHROPIC_AUTH_TOKEN, KBS_ANTHROPIC_MODEL (onto-modeling's stable engine) and optionally
+#                KBS_ONTO_LLM_MODEL, KBS_CONSUMER_LLM_MODEL, KBS_EVAL_JUDGE_MODEL (all default qwen-plus)
 #   keys.env     written by `bootstrap`: KBS_PLUGIN_KEY, KBS_MCP_KEY, KBS_DA_KEY
 #   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY (gateway -> adapters)
 #   weknora.env  generated passwords; `up-weknora` adds WEKNORA_API_KEY and the model ids
 #   da-platform.env  generated: DAP_DB_PASSWORD; set DAP_MINERU_ENABLED=true, DAP_MINERU_API_URL and
 #                DAP_EXTRA_FILE_TYPES yourself when a MinerU of your own is available
+#   onto.env     written by up-onto (bootstrap-onto): the keys and passwords of profile onto, mode 600;
+#                onto-federation.json next to it is ks-auth's token exchange (client secrets as SHA-256 only)
 #   deploy.env   optional, not secret: SWARM_TAG, KB_PLUGINS_SRC (where build-plugin stages the plugins),
-#                KBS_TRUST_MODE, and the source URLs, branches and pinned commits of sources.sh
+#                KBS_TRUST_MODE, KBS_ONTO_DEMO, and the source URLs, branches and pinned commits of sources.sh
 #   users.yaml   with KBS_TRUST_MODE=on: who may log in (scrypt hashes from `add-user`), mode 640
 set -euo pipefail
 
@@ -53,7 +63,7 @@ USERS="$KBS_SECRETS_DIR/users.yaml"
 
 PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
-ENV_FILES=(secrets.env gateway.env weknora.env da-platform.env deploy.env)
+ENV_FILES=(secrets.env gateway.env weknora.env da-platform.env onto.env deploy.env)
 
 compose() {
   local args=() name
@@ -61,9 +71,13 @@ compose() {
     [ -f "$KBS_SECRETS_DIR/$name" ] && args+=(--env-file "$KBS_SECRETS_DIR/$name")
   done
   if trust_on; then args+=(--profile trust); fi
+  # once profile onto is bootstrapped kb-gateway also takes onto-hub's and the kb-onto plugin's keys
+  if [ -f "$KBS_SECRETS_DIR/onto.env" ]; then
+    export KBS_GATEWAY_ONTO_KEYS=";ontohub=KBS_ONTOHUB_KEY:retrieve;ontoplugin=KBS_ONTOPLUGIN_KEY:retrieve"
+  fi
   docker compose -p "$PROJECT" "${args[@]}" -f "$HERE/compose.yaml" "$@"
 }
-compose_all() { compose --profile weknora --profile da-platform "$@"; }
+compose_all() { compose --profile weknora --profile da-platform --profile onto "$@"; }
 
 # gen_env FILE VAR... : add a random value for each VAR not yet in FILE (mode 600)
 gen_env() {
@@ -184,13 +198,25 @@ fi
 if [ -z "${KBS_TRUST_MODE+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   env_export "$KBS_SECRETS_DIR/deploy.env" KBS_TRUST_MODE
 fi
+if [ -z "${KBS_ONTO_DEMO+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  env_export "$KBS_SECRETS_DIR/deploy.env" KBS_ONTO_DEMO
+fi
+# shellcheck source=onto/onto.sh
+. "$HERE/onto/onto.sh"
 if trust_on; then
   # compose.yaml reads these: the gateway refuses plugin/MCP/DA key calls without a user, the edge asks kb-auth
   export KBS_GATEWAY_TRUST_MODE="${KBS_GATEWAY_TRUST_MODE:-required}"
   export KBS_EDGE_CONF="${KBS_EDGE_CONF:-./edge/nginx.trust.conf}"
   KBS_GID="$(id -g)"
   export KBS_GID
+  # profile onto: every call carries a delegation token, the adapters act as that user (ks-auth token exchange)
+  export KBS_ONTO_TRUST_MODE=required KBS_ONTO_IDENTITY=exchange
+else
+  # profile onto without the trust layer: X-User-Id, and the adapters share one ks-auth account (demo only)
+  export KBS_ONTO_TRUST_MODE=off KBS_ONTO_IDENTITY=static KBS_ONTO_STATIC_USER="$ONTO_ACCOUNT"
 fi
+# seed-onto: onto-hub imports the demo package into an empty registry
+if [ "${KBS_ONTO_DEMO:-off}" = on ]; then export KBS_ONTO_SEED_DIR=/seed; fi
 # where the sources come from (sources.sh): the environment first, then deploy.env, then the defaults
 # shellcheck source=sources.sh
 . "$HERE/sources.sh"
@@ -380,9 +406,14 @@ case "$cmd" in
   build-dap) build_dap ;;
   up-weknora) up_weknora ;;
   up-dap) up_dap ;;
+  build-onto) build_onto ;;
+  build-onto-upstream) build_onto_upstream "$@" ;;
+  bootstrap-onto) require_secrets; bootstrap_onto ;;
+  up-onto) up_onto ;;
+  seed-onto) seed_onto ;;
   status) compose_all ps ;;
   logs) compose_all logs -f --tail=200 "$@" ;;
   restart) compose_all restart "$@" ;;
   down) compose_all down ;;
-  *) sed -n '2,33p' "$0"; exit 1 ;;
+  *) sed -n '2,55p' "$0"; exit 1 ;;
 esac
