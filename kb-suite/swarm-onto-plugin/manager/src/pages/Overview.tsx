@@ -9,11 +9,17 @@ import { Icon } from '../ui/Icon.tsx';
 import { useApi, useLoad } from '../ui/load.ts';
 import type { PkgCtx } from './PackagePage.tsx';
 
+function diffRequested(): boolean {
+  const query = window.location.hash.split('?')[1] ?? '';
+  return new URLSearchParams(query).get('diff') === '1';
+}
+
 export function OverviewTab({ ctx }: { ctx: PkgCtx }) {
   const api = useApi();
   const ov = useLoad(`p:${ctx.pid}:${ctx.ver}:ov`, () => api.overview(ctx.pid, ctx.ver));
   const evals = useLoad(`p:${ctx.pid}:${ctx.ver}:evals`, () => api.evaluations(ctx.pid, ctx.ver));
-  const [drawer, setDrawer] = useState<'failures' | 'diff' | null>(null);
+  // deep link from the publish card's 「查看变更」: #/packages/<pid>?ver=<v>&diff=1 opens the comparison
+  const [drawer, setDrawer] = useState<'failures' | 'diff' | null>(() => (diffRequested() ? 'diff' : null));
   const o = ov.data;
   if (ov.error) return <div className="errline"><Icon name="x" />{ov.error.message}</div>;
   if (!o) return null;
