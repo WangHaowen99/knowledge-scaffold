@@ -435,7 +435,7 @@ users:
 ./kbsuite.sh build-onto             # 四个 kb-suite 服务
 ./kbsuite.sh build-onto-upstream    # 七个上游镜像；也可以只构建其中几个：build-onto-upstream ks-auth eval-service
 ./kbsuite.sh up-onto                # 生成 onto.env 和令牌交换配置，起 profile onto，重建 kb-gateway 和 swarm 带上新密钥
-./kbsuite.sh seed-onto              # 演示：两个演示库、onto-hub 里的示例包、onto-data 里的两个连接器
+./kbsuite.sh seed-onto              # 演示：两个演示库、onto-hub 里的示例包、onto-data 里的两个连接器、知识库「换热站运维知识库」
 ```
 
 分支还没推到远端时用本地仓库构建（只取已提交的内容）：
@@ -493,7 +493,7 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 - 可信层打开时 `seed-onto` 建不了连接器（onto-data 要用户的委托令牌），只打印要在连接器页填的参数；示例包的主人是 `local`，只有 `onto-admin` 看得到。
 - jiuwenbox 要特权容器；在不允许的环境里（部分 Kubernetes、rootless Docker）消费端会退回本地子进程跑脚本，计算抽屉里的「网络关闭、只读」就不成立。
 - 建模的代码生成脚本验证要 sandbox-gateway，这里没有部署；连接器网关只做文档转换，没有 `biz-egress` 出口，建模不直连业务库（数据都经 onto-data）。
-- 示例包的出处资料（`materials.json`）指向「换热站运维知识库」，知识库本身要另外导入，否则血缘页显示「已不在知识库」。
+- 示例包的出处资料（`materials.json`）指向「换热站运维知识库」。`seed-onto` 经 kb-gateway 建这个库，按目录上传 `onto/demo/kb/files` 下的 21 份合成资料（规程、手册、检修记录），已有的不重传；解析是异步的，进度看知识库页。可信层打开时插件密钥没有用户身份，只打印要在知识库页用「上传文件夹」传的目录。资料由 `onto/demo/kb/build.py` 从 `kb_content.py` 生成（要一个含中文的字体，`KB_DEMO_FONT`），改了内容要重新生成并提交。
 - ks-auth 的 issuer 是 `http://ks-auth:5056`，和 knowledge-scaffold 自带部署的 `http://auth-server:5056` 不同，两边的令牌不通用。
 
 ## 安全、识别与作答相关的配置（2026-11 测试迭代）

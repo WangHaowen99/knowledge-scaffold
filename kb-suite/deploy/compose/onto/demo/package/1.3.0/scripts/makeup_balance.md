@@ -24,4 +24,4 @@ uses:
 
 # 出处
 
-- `file:resource/others/失水补水管理规定.docx#p:2` 补水量与补水箱液位变化偏差超过 5% 时查明原因。
+- `file:resource/others/失水补水管理规定.docx#p:2` 各站应每日核算补水量，并与补水箱液位变化核对，偏差超过 5% 时查明原因。

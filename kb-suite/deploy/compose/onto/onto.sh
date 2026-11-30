@@ -7,7 +7,8 @@
 #                                 jiuwenbox, eval-service from their repositories (sources.sh), committed files only
 #   bootstrap_onto                onto.env (keys, passwords) and onto-federation.json (ks-auth token exchange)
 #   up_onto                       start the profile next to the running stack
-#   seed_onto                     demo databases, the demo package in onto-hub, the demo connectors in onto-data
+#   seed_onto                     demo databases, the demo package in onto-hub, the demo connectors in onto-data,
+#                                 the demo knowledge base 换热站运维知识库 in kb-gateway (onto/demo/kb/files)
 
 ONTO_ENV="$KBS_SECRETS_DIR/onto.env"
 ONTO_FEDERATION="$KBS_SECRETS_DIR/onto-federation.json"
@@ -313,7 +314,19 @@ onto_seed_graph() {
   return 1
 }
 
+# The demo knowledge base (onto/demo/kb/files, built by onto/demo/kb/build.py) through kb-gateway's management API
+# with the plugin key; safe to repeat. With the trust layer on the key needs a user: it only says what to upload.
+# KBS_DEMO_KB_BACKEND (optional) is the kb-gateway backend id to create it on, default the gateway's default.
+onto_seed_kb() {
+  [ -d "$HERE/onto/demo/kb/files" ] || { echo "no onto/demo/kb/files: the demo knowledge base stays empty" >&2; return 1; }
+  (env_export "$KEYS" KBS_PLUGIN_KEY &&
+    docker run --rm --network "${PROJECT}_default" -v "$HERE/onto/demo/kb:/kb:ro" \
+      -e KBGW_URL=http://kb-gateway:8080 -e KBS_PLUGIN_KEY -e KBGW_TRUST_MODE="${KBS_GATEWAY_TRUST_MODE:-off}" \
+      -e KBS_DEMO_KB_BACKEND="${KBS_DEMO_KB_BACKEND:-}" "$(onto_image onto-hub)" python /kb/seed_kb.py /kb/files)
+}
+
 seed_onto() {
+  local status=0
   require_secrets
   [ -f "$ONTO_ENV" ] || { echo "run ./kbsuite.sh up-onto first" >&2; exit 1; }
   if [ "${KBS_ONTO_DEMO:-off}" != on ]; then
@@ -336,7 +349,10 @@ seed_onto() {
     docker run --rm --network "${PROJECT}_default" -v "$HERE/onto/seed.py:/seed.py:ro" \
       -e ONTOHUB_URL=http://onto-hub:8080 -e ONTODATA_URL=http://onto-data:8080 -e ONTOHUB_PLUGIN_KEY \
       -e ONTODATA_PLUGIN_KEY -e ONTO_DEMO_PG_READER_PASSWORD -e ONTO_DEMO_NEO4J_PASSWORD \
-      -e KBS_ONTO_TRUST_MODE="${KBS_ONTO_TRUST_MODE:-off}" "$(onto_image onto-hub)" python /seed.py)
+      -e KBS_ONTO_TRUST_MODE="${KBS_ONTO_TRUST_MODE:-off}" "$(onto_image onto-hub)" python /seed.py) || status=$?
+  # the knowledge base does not depend on the steps above: seeded even when a connector test failed
+  onto_seed_kb || status=$?
+  return "$status"
 }
 
 onto_compose() { compose --profile onto "$@"; }
