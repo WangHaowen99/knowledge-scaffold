@@ -102,6 +102,15 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
 
 ## 6. 数据网关（消费端 `api_gateway` 1.0）
 
+### 6.0 消费端怎么用数据网关（决定了目录的写法）
+
+消费端的 `api_gateway` 规划器是确定性的（agent-solution `consumer/backend/agent/tools/business_data/api_gateway/operation_planner.py`、`mapping_resolver.py`）：
+- 查哪些字段：模型调 `business_data_search(entity, query)` 时，`query` 文本里出现的字段名（包内映射文件 `fields` 的键）。
+- 选哪个操作：资源下 `output_fields` 包含全部所查字段的操作，必须恰好一个，否则报「多个 Operation 都能返回目标字段」。
+- 参数：只填 `input_schema.required` 里的参数，按参数定义里的 `x-extractor.pattern`（命名分组 `group`）从 `query` 文本抽取，必须恰好一个候选；可选参数从不填。
+
+所以每个资源只有一个操作，输出全部属性；只有一个必填参数 `q`，用「整句」正则取到 `query` 原文。onto-data 自己把 `q` 解析成结构化条件（见 6.2），再按映射确定性生成语句。
+
 ### 6.1 `GET /v1/catalog?profile=<包 ID>@<版本>`
 
 ```json
@@ -109,35 +118,43 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
  "resources": [{
    "id": "补水泵", "title": "补水泵", "description": "热源厂定压补水系统的水泵",
    "operations": [{
-     "id": "list", "title": "按条件列出补水泵",
-     "input_schema": {"type": "object", "properties": {
-        "filters": {"type": "object", "description": "按属性过滤，键为属性名", "properties": {"泵编号": {"type": "string"}, "站号": {"type": "string"}}},
-        "time_range": {"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}}},
-        "aggregate": {"type": "string", "enum": ["none", "sum", "avg", "latest"]}},
-       "additionalProperties": false},
-     "output_fields": [{"name": "泵编号", "type": "string"}, {"name": "小时补水量", "type": "number", "unit": "m³/h"}]
+     "id": "query", "title": "按问题查询补水泵",
+     "input_schema": {"type": "object", "required": ["q"], "additionalProperties": false,
+       "properties": {"q": {"type": "string", "maxLength": 2000,
+         "description": "查询要求原文，含对象标识、相关对象、时间范围",
+         "x-extractor": {"pattern": "^(?P<value>[\\s\\S]{1,2000})$", "group": "value"}}}},
+     "output_fields": ["泵编号", "型号", "额定流量", "运行状态", "运行频率", "小时补水量"]
    }]
  }]}
 ```
 
-- 每个有映射的对象是一个资源，资源 ID = 对象 key（和包内 `mappings/object-data-mappings.json` 的 `resource` 一致）。
+- 每个有映射的对象是一个资源，资源 ID = 对象 key（和包内 `mappings/object-data-mappings.json` 的 `resource` 一致）。`output_fields` 是字段名字符串列表，等于映射文件里这个对象 `fields` 的键（只含已映射、未标「不接数据」的属性）。
 - `revision` = `r<映射集 rev>`。补空让 `rev` 变化，消费端刷新目录后就能用新对象。
-- 对象之间的关系作为过滤条件暴露：`filters` 里可以写相关对象的标识属性（例如「换热站.站号」），网关按关系的关联键做 join。
 
 ### 6.2 `POST /v1/query`
 
-请求即消费端发出的结构（`protocol_version`、`request_id`、`profile`、`catalog_revision`、`resource`、`operation`、`arguments`、`page.limit`），带 `Idempotency-Key`。
+请求即消费端发出的结构（`protocol_version`、`request_id`、`profile`、`catalog_revision`、`resource`、`operation`、`arguments: {q}`、`page.limit`），带 `Idempotency-Key`。
 
-响应：
+onto-data 把 `q` 解析成结构化条件：
+- 本对象的标识值、相关对象的标识值（经映射里的关系和关联键过滤，例如「3 号站」→ 换热站.站号 = S03，再按「补水泵 归属 换热站」的关联键连过去）；
+- 时间范围（「11 月 29 日」「2026-11-29」「昨天」，以服务器时区和当前日期为准）；
+- 聚合方式（明细、合计、平均、最新）。
+
+解析先用确定性规则：标识值从映射列的取值字典里匹配，日期用正则。规则解析不出来时，才用一次结构化模型调用，输出必须通过映射校验（只能引用已映射的属性和已知取值）。解析结果和生成的语句都记进查询日志。
+
+成功响应：
 
 ```json
-{"request_id": "…", "data": {"schema": [{"name": "泵编号", "type": "string"}], "rows": [{"泵编号": "P-07"}]},
- "metadata": {"config_revision": "r7", "row_count": 1, "query_id": "q_…"},
+{"protocol_version": "1.0", "status": "succeeded", "request_id": "…",
+ "data": {"schema": [{"name": "泵编号", "type": "string"}], "rows": [{"泵编号": "P-07"}]},
+ "metadata": {"config_revision": "r7", "row_count": 1, "query_id": "q_…", "filters": "站号 = S03；11-29"},
  "page": {"truncated": false, "next_cursor": null}}
 ```
 
-- 语句由映射确定性生成（SQL 或 Cypher），不让模型写。只读护栏、语句超时 15 秒、行数上限取 `page.limit` 与 1000 的较小值。
-- `catalog_revision` 和当前不符时回 409 `{error: {code: "revision_mismatch"}}`，消费端会刷新目录重试。
+失败响应（HTTP 4xx/5xx）：`{"protocol_version": "1.0", "status": "failed", "request_id": "…", "error": {"code", "message", "retryable"}}`。`catalog_revision` 和当前不符时 `code` 为 `revision_mismatch`（HTTP 409），消费端会刷新目录重试。
+
+- 行里只能有 `data.schema` 声明的字段；`metadata.row_count` 必须等于行数；`request_id` 原样回显。
+- 只读护栏、语句超时 15 秒、行数上限取 `page.limit` 与 1000 的较小值。
 
 ### 6.3 `GET /v1/health`
 

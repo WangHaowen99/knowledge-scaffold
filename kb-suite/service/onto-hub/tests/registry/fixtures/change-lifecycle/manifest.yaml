@@ -1,0 +1,8 @@
+kind: ontology-package
+schema_version: "0.1"
+id: synthetic-change-lifecycle
+name: 通用工程变更案例知识包
+description: 以9个标准数据映射对象描述模块化检测装置的接口模块升级，覆盖6台候选中4台适用的范围、物料、作业、质量、交付和成本主链。
+version: 1.0.0
+language: zh-CN
+status: released

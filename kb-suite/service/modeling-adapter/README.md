@@ -1,0 +1,114 @@
+# modeling-adapter
+
+把 knowledge-scaffold 的建模服务 onto-modeling（PR 555 插件化版，`/api/v1`）翻译成 kb-suite 的
+`contracts/modeling-agent/v1`。onto-hub 只认契约，换建模引擎只换这个服务。
+
+## 做什么
+
+| 契约 | onto-modeling（接口编号见它的 `docs/api-v1.md`，以代码为准） |
+|---|---|
+| `POST /v1/workspaces` | 新建项目 `P-02`；给了 `base` 时从 onto-hub 取版本 zip，`U-01`（`project_import`）+ `P-11` 导入为已发布包，再 `PATCH` 写目标。一个包一个工作区，再调同一个 `package_id` 返回原来那个 |
+| `POST/GET /v1/workspaces/{wid}/materials` | `R-02` 上传；`R-01` + 资料地图 `R-07` 列出。`meta.source` 存在本服务的 SQLite 里，资料路径 → 知识库文档 |
+| `POST /v1/workspaces/{wid}/runs` | `guided`：本次构建自己的对话里逐步做，每步先看 `FL-02` 下一步，属于这一步的照做，否则 `FL-05` 开始节点；`auto`：项目切到 L4，先做资料分析，再 `AB-03/04` 自主构建 |
+| `GET …/runs/{rid}/events` | 对话流 `S-13` + 项目流 `P-15` + 快照（`FL-01`、`S-05`、`AB-05`）翻成契约 §6 的事件；可续读（`?after=`、`Last-Event-ID`），事件存在 SQLite 里，重启后照样续 |
+| `POST …/runs/{rid}/steer`、`cancel` | `S-07` 插话；陪伴打断 `S-08`，自主构建在安全点停 `AB-07` |
+| `POST /v1/workspaces/{wid}/questions/{qid}/answer` | 对话里的提问 `S-11`；蓝图的目标问题 `BP-02`；自主构建挂起的问题 `AB-15` |
+| `GET …/publish/check` | `PB-01` 门禁 + 条目出处（`ST-03` 每个条目 `ST-06` 有没有 `file:` 出处） |
+| `POST …/releases`、`GET …/releases/{ref}/package.zip` | `PB-03`（数据绑定放宽发布，映射由 onto-data 管）、`PB-07`；响应带 `hub_ref` |
+
+步骤和节点：`research`=`core.research`、`objects`=`core.object`、`operations`=`core.operation`、
+`rules_metrics`=`core.metric`、`validate`=`core.validate`、`publish`=`core.publish`。
+
+事件怎么来：
+
+- `steps`：节点状态（导入后带「需复核」的算没做完），当前步骤在跑，有问题等人时 `waiting_user`；
+- `materials`：资料地图按 `meta.source.folder` 聚合，`name` 是完整的文件夹路径（onto-hub 再换成相对用户所选文件夹的叫法）；
+  被资料分析报告引用或抽出了条目的算「选用」；
+- `message`：每一步做完一句话，只用引擎事实拼（数量、新增条目名、和基础版本是否一致）；助手自己的正文不转，
+  只有用户 `steer` 之后那一轮的回复转（去掉 `[[链接]]` 等标记）。不发 `message.delta`：引擎的流式片段带着标记，
+  拼不干净；
+- `question` / `question.resolved`：选项去掉「其他，我来说」（改为 `allow_custom`），去掉「（推荐）」标记改成
+  `recommended`；出处锚点取 `anchors` 和正文里的 `file:resource/…`。引擎那边超时、打断掉的问题记成
+  `{by: "policy", withdrawn: true}`；
+- `check`：结构与引用（知识包结构、确定性契约、求解契约门禁合并）、条目出处 `有出处 / 全部`（八成以上算通过）、
+  数据绑定（没对上时「还没接数据源，属性对不上数据 · 不挡发布」）、建模阶段和插件关卡各一行；
+- `changes`、`ready_to_publish`：本次构建开始时和结束时的条目表比较；`delta` 和上次发布（或导入的基础版本）比；
+- `finished`：`completed`（发布步骤停在 `waiting_user`，等 onto-hub 发起发布）；失败时 `failed` 带
+  `error: {code, message}`，发布检查不过是 `check_failed`，自主构建没跑完是 `autobuild_failed`；取消是 `cancelled`。
+  问题等人回答时不发 `finished`，只发 `question` 和 `state: waiting_user`，回答后同一个构建接着往下跑。
+
+引擎在已有对象、操作的项目上加了新资料后会出现「增量更新」节点（`core.update`）。契约的步骤里没有它，
+本服务结束这一轮（`FL-03`），按主线重新做一遍。
+
+## 身份（契约 §8）
+
+`MODELING_ADAPTER_IDENTITY`：
+
+- `exchange`（生产）：onto-hub 带来的委托令牌（`aud=onto-hub`）先到 Swarm `POST /trust/v1/token` 缩成
+  `aud=ks-auth`、只留 `ks:act`，再到 auth-server 做 RFC 8693 令牌交换，拿这个用户的 auth-server 令牌调建模。
+  按用户缓存到过期前两分钟；构建在后台跑时，本服务在委托令牌快过期时自己到 Swarm 续（不超过它的 `gnt`）。
+  续不了时构建停下（`state: waiting_user, reason: delegation_expired`），已打开的事件流在下一次心跳时断开，onto-hub
+  重连（读事件）、回答、插话时带来新令牌，构建就接着跑。
+- `static`：**只给开发和测试用，不是生产方式**。一个固定的建模账号登录（`POST /api/v1/auth/login`，过期用
+  `/api/v1/auth/refresh`），所有人都以它的身份建模，引擎分不出人，发布到 Hub 的也是这个账号。建模没开登录（本地模式）
+  时不带令牌。只在 auth-server 还没有令牌交换时用。
+
+onto-modeling 一个项目只有一个所有者。`exchange` 下工作区归第一次建它的人，别的 builder 调这个工作区时引擎回
+`forbidden`。
+
+## 配置（环境变量，前缀 `MODELING_ADAPTER_`）
+
+| 变量 | 说明 |
+|---|---|
+| `ENGINE_URL` | onto-modeling 地址（必填），如 `http://onto-modeling:8100` |
+| `KEYS` | onto-hub 调本服务用的服务密钥：`hub=MODELING_ADAPTER_HUB_KEY:read,write`（冒号前是放密钥值的环境变量名，就是 onto-hub 出示的那把 `MODELING_ADAPTER_HUB_KEY`） |
+| `TRUST_MODE` | `off` / `optional` / `required`（默认），同 onto-kit |
+| `JWKS_URL`、`TRUST_ISSUER`、`DELEGATION_AUDIENCE` | Swarm 公钥、签发方（默认 `swarm`）、委托令牌的 aud（默认 `onto-hub`） |
+| `IDENTITY` | `exchange`（默认）/ `static` |
+| `SWARM_TOKEN_URL`、`KS_AUDIENCE`、`SWARM_SCOPE`、`SWARM_ACTOR` | `exchange`：Swarm 换令牌地址；auth-server 在 Swarm 的名字（默认 `ks-auth`）；缩到的 scope（默认 `ks:act`，可信层默认授予 `agent:kb-modeling`、`agent:kb-consumer`、`plugin:kb-onto`）；本服务在日志里的叫法（默认 `agent:kb-modeling`，只作审计说明：请求里的 actor 用收到的令牌里的那个，Swarm 换发时也保留它） |
+| `AUTH_TOKEN_URL`、`AUTH_CLIENT_ID`、`AUTH_CLIENT_SECRET`、`AUTH_AUDIENCE` | `exchange`：auth-server 的 `/token`、本服务的客户端（默认 `modeling-adapter`）和密钥、要的 audience（默认 `knowledge-scaffold`） |
+| `STATIC_USERNAME`、`STATIC_PASSWORD` | `static` 用的账号 |
+| `ONTOHUB_URL` | `base.zip_url` 只能指向这里（和 onto-hub 的 `PUBLIC_URL` 一致） |
+| `ONTOHUB_MODELING_KEY`（不带前缀） | 本服务到 onto-hub 取基础版本 zip 时出示的密钥（命名照「被调方_调用方_KEY」）；onto-hub 的 `ONTOHUB_KEYS` 里要有一项用它、带 `read`。取包时同时带用户的委托令牌 |
+| `DATA_DIR` | SQLite 所在目录，默认 `/data` |
+| `POLL_S`、`ENGINE_TIMEOUT_S` | 快照轮询间隔（默认 5 秒）、单次调用超时（默认 30 秒） |
+
+## 部署要点
+
+- 需要的建模栈服务：
+  - **onto-modeling**（PR 555）：必需。`ONTO_WEB_AUTH_URL` 指向下面的 auth-server；
+  - **连接器网关**（onto-modeling 镜像的 `connector-gateway` 目标，8120）：实际必需，没有它 PDF、Word、Excel
+    一直「等待转换」，建模命令也一直等；
+  - **auth-server**：`exchange` 身份和发布都要。需要加上 RFC 8693 令牌交换（`AUTH_FEDERATION_CONFIG`：可信签发方
+    Swarm、`audience=ks-auth`、`required_scope=ks:act`、`allowed_actors` 写上 onto-hub 委托令牌里的 actor，客户端
+    `modeling-adapter` 和它的密钥）。建模、消费、Hub、评测四家要指向同一个 auth-server、同一个 issuer；
+  - **knowledge-hub**：发布必需（建模把包写进 Hub，`hub_ref` 给评测服务取包用）；
+  - 模型网关：建模自己要。
+- 本服务和 onto-modeling、auth-server、Swarm 的 `/trust/v1/token`、onto-hub 要在同一个部署网络里；auth-server 不对外。
+- 一个卷挂 `/data`。构建事件、问题、资料来源都在里面；令牌只在内存，重启后在跑的构建等 onto-hub 带新令牌来续。
+- 健康检查：`GET /v1/health`（不要密钥）。
+- 镜像：`docker build --build-context onto-kit=<kb-suite>/service/onto-kit <kb-suite>/service/modeling-adapter`，
+  容器内 8080，非 root。
+- 不提供评测（`capabilities.features` 里没有 `evaluation`，`/v1/evaluations*` 回 501）。
+
+## 开发
+
+```
+python3 -m venv /tmp/modeling-adapter-venv
+/tmp/modeling-adapter-venv/bin/pip install -e ../onto-kit -e '.[dev]'
+/tmp/modeling-adapter-venv/bin/python -m pytest -q
+```
+
+测试用 `tests/fake_onto_modeling.py`（照 PR 555 代码行为写的假建模服务，起在本机随机端口），Swarm 和 auth-server
+用 `httpx.MockTransport`。
+
+对真实 PR 555 栈跑最短序列（默认跳过）：
+
+```
+MODELING_ADAPTER_REAL_URL=http://<onto-modeling>:8100 \
+MODELING_ADAPTER_REAL_USERNAME=<账号> MODELING_ADAPTER_REAL_PASSWORD=<口令> \
+python tests/contract/run_against_real.py
+```
+
+可选 `MODELING_ADAPTER_REAL_MODE=auto`、`MODELING_ADAPTER_REAL_RELEASE=1`（连发布和下载一起跑，要有 auth-server 和 Hub）、
+`MODELING_ADAPTER_REAL_MATERIAL=<文件>`。脚本在引擎里留下一个项目，跑完手动删。

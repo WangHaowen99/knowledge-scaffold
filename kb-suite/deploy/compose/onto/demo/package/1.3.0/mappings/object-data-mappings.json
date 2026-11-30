@@ -1,0 +1,42 @@
+{
+  "schema_version": "0.1",
+  "default_provider_alias": "data",
+  "objects": {
+    "补水泵": {
+      "provider_alias": "data",
+      "resource": "pump_spec",
+      "primary_key": [
+        "泵编号"
+      ],
+      "fields": {
+        "泵编号": {
+          "source": "泵编号",
+          "source_column": "pump_id",
+          "type": "string",
+          "required": true
+        },
+        "型号": {
+          "source": "型号",
+          "source_column": "model",
+          "type": "string",
+          "required": false
+        }
+      }
+    },
+    "换热站": {
+      "provider_alias": "data",
+      "resource": "station_info",
+      "primary_key": [
+        "站号"
+      ],
+      "fields": {
+        "站号": {
+          "source": "站号",
+          "source_column": "station_no",
+          "type": "string",
+          "required": true
+        }
+      }
+    }
+  }
+}
