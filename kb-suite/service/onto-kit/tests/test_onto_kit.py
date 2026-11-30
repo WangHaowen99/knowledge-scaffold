@@ -104,3 +104,29 @@ def test_resume_point():
     assert resume_point(None, "7") == 7
     assert resume_point(3, "7") == 3
     assert resume_point(None, "x") == 0
+
+
+async def test_token_exchange_caches_per_user():
+    import httpx
+
+    from onto_kit.delegation import Delegation
+    from onto_kit.exchange import GRANT_TYPE, TokenExchanger
+
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        form = dict(x.split("=", 1) for x in request.content.decode().split("&"))
+        calls.append(form)
+        assert form["grant_type"] == GRANT_TYPE.replace(":", "%3A")
+        return httpx.Response(200, json={"access_token": f"up-{len(calls)}", "expires_in": 3600})
+
+    import secrets
+
+    exchanger = TokenExchanger("https://auth.example.com/token", "adapter", secrets.token_hex(8), "knowledge-scaffold",
+                               transport=httpx.MockTransport(handler))
+    alice = Delegation(user="alice", tenant="t", actor="agent:x", token="tok-a")
+    first = await exchanger.token_for(alice)
+    second = await exchanger.token_for(alice)
+    assert first.access_token == second.access_token == "up-1"
+    bob = Delegation(user="bob", tenant="t", actor="agent:x", token="tok-b")
+    assert (await exchanger.token_for(bob)).access_token == "up-2"
