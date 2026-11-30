@@ -1,0 +1,75 @@
+/* Copied from the design prototype (uaf-film app/css/onto2.css); rules for pages this app does not have are removed. */
+/* 本体包页 v3：概览、放射图谱、聚合血缘、按连接器分组的数据源；次要文字对比度统一提到 #71717a、最小 12px */
+.nd.kb .km, .nd .c, .wmeta, .lbl, .src .p, .sr, .mt th { color: #71717a; }
+.nd.ver .vt2 { margin-left: auto; font-size: 11.5px; color: #71717a; display: inline-flex; align-items: center; gap: 5px; }
+.nd.ver .cur { font-size: 11px; line-height: 17px; padding: 0 6px; border-radius: 5px; background: #e3f5ec; color: #1b8a5a; font-weight: 500; }
+.tbtn { height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid #e4e4e7; font-size: 12.5px; display: inline-flex; align-items: center; gap: 5px; color: #3f3f46; background: #fff; }
+.tbtn svg.i { width: 13px; height: 13px; }
+
+/* overview */
+.oband { margin-top: 22px; height: 104px; border: 1px solid var(--b); border-radius: 16px; display: flex; align-items: center; padding: 0 28px; background: linear-gradient(100deg, #fff 55%, #fafafa 100%); }
+.oband .kp { margin-right: 40px; }
+.oband .kp b { display: block; font-size: 28px; font-weight: 500; letter-spacing: -.5px; line-height: 34px; }
+.oband .kp span { font-size: 12.5px; color: #71717a; display: flex; align-items: center; gap: 5px; }
+.oband .div { width: 1px; height: 56px; background: #efeff1; margin: 0 28px 0 auto; }
+.hm { width: 290px; display: flex; flex-direction: column; gap: 9px; }
+.hm .r { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: #52525b; }
+.hm .r .k { width: 32px; }
+.hm .r .b { flex: 1; height: 5px; border-radius: 3px; background: #f0f0f2; overflow: hidden; }
+.hm .r .b i { display: block; height: 100%; border-radius: 3px; }
+.hm .r .v { width: 58px; text-align: right; font-variant-numeric: tabular-nums; color: #18181b; font-weight: 500; }
+.ogrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+.ocard { border: 1px solid var(--b); border-radius: 16px; padding: 16px 18px; background: #fff; }
+.ocard .oh { display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 600; height: 24px; }
+.ocard .oh .sp { flex: 1; }
+.ocard .oh a { font-size: 12.5px; font-weight: 400; color: #2459c4; }
+.todo { height: 38px; display: flex; align-items: center; gap: 9px; font-size: 13px; color: #27272a; border-top: 1px solid #f4f4f5; }
+.todo:first-of-type { border-top: none; }
+.todo .dt { width: 7px; height: 7px; }
+.todo a { margin-left: auto; font-size: 12.5px; color: #2459c4; display: inline-flex; align-items: center; gap: 2px; }
+.todo a svg.i { width: 12px; height: 12px; }
+.big { font-size: 30px; font-weight: 500; letter-spacing: -.5px; line-height: 38px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.big small { font-size: 13px; color: #71717a; font-weight: 400; margin-left: 6px; letter-spacing: 0; }
+.orow { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #52525b; margin-top: 10px; }
+.orow .up { color: #16a34a; font-weight: 500; }
+.ocard .acts { display: flex; gap: 8px; margin-top: 14px; }
+.ogrid2 { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+.chg { height: 38px; display: flex; align-items: center; gap: 10px; font-size: 13px; border-top: 1px solid #f4f4f5; }
+.chg:first-of-type { border-top: none; }
+.chg .tag { font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 5px; font-weight: 500; }
+.chg .tag.add { background: #e3f5ec; color: #1b8a5a; }
+.chg .tag.mod { background: #fff3e0; color: #b26a00; }
+.chg .nm { font-weight: 500; }
+.chg .ds { color: #71717a; margin-left: auto; font-size: 12.5px; }
+
+/* radial graph */
+.ern { position: absolute; width: 132px; height: 42px; border: 1px solid #c9d6f5; border-radius: 12px; background: #fff; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 13px; font-weight: 600; z-index: 1; }
+.ern .d { width: 8px; height: 8px; border-radius: 50%; }
+.ern em { margin-left: auto; font-style: normal; font-size: 11.5px; color: #71717a; font-weight: 400; }
+.er.big { width: 190px; }
+.legend { position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: #71717a; z-index: 2; background: rgba(255,255,255,.9); padding: 4px 8px; border-radius: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend .dt { width: 7px; height: 7px; }
+
+/* aggregated lineage */
+.lgh { position: absolute; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: #71717a; z-index: 1; height: 26px; }
+.lgh b { color: #18181b; font-weight: 600; font-size: 13px; }
+.lgh .kt { width: 22px; height: 22px; border-radius: 7px; font-size: 10.5px; }
+.lgh .ic { width: 22px; height: 22px; border-radius: 7px; background: #f4f4f5; color: #52525b; display: flex; align-items: center; justify-content: center; }
+.lgh .ic svg.i { width: 12px; height: 12px; }
+.lgh .cv { color: #a1a1aa; display: flex; }
+.lgh .cv svg.i { width: 13px; height: 13px; }
+.lgh.mute b { font-weight: 500; color: #52525b; }
+.blk { position: absolute; width: 210px; border: 1px solid #e4e4e7; border-radius: 12px; background: #fff; z-index: 1; }
+.blk .bh { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 13px; font-weight: 600; }
+.blk .bh em { font-style: normal; font-weight: 400; color: #71717a; font-size: 12px; margin-left: auto; }
+.blk .bi { height: 30px; display: flex; align-items: center; gap: 7px; padding: 0 12px; font-size: 12.5px; color: #3f3f46; border-top: 1px solid #f4f4f5; }
+.blk .bi.sel { background: #18181b; color: #fff; font-weight: 600; }
+.blk .bi.mu { color: #71717a; }
+.blk .bi .d { width: 7px; height: 7px; border-radius: 50%; }
+.blk.warn { border-color: #f5c97a; background: #fffcf5; }
+.blk.warn .bh { color: #b26a00; }
+
+/* grouped datasource table */
+.vbar { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; background: #fffaf0; border-bottom: 1px solid #f7e6c4; font-size: 13px; color: #8a5a00; border-radius: 16px 16px 0 0; }
+.vbar .sp { flex: 1; }
