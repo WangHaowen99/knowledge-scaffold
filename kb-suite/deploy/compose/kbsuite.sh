@@ -111,7 +111,8 @@ build_plugin() {
   if [ "$out" != "$repo" ]; then
     for p in kb-manager da-analyst; do
       mkdir -p "$out/$p"
-      cp "$repo/$p/extension.py" "$repo/$p/extension.yaml" "$out/$p/"
+      # extension.py plus the modules it loads from its own directory (swarm_trust.py)
+      cp "$repo/$p/"*.py "$repo/$p/extension.yaml" "$out/$p/"
     done
   fi
   docker run --rm -v "$ROOT/swarm-kb-plugin:/src:ro" -v "$out:/out" docker.1ms.run/library/node:22-slim sh -c "
