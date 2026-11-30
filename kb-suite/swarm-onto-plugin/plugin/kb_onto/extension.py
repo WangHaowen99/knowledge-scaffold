@@ -220,7 +220,7 @@ class KbOntoPlugin(ApplicationPluginExtension):
 
     async def _rsi_start(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
         me = await self._forwarder.whoami(principal)
-        user = me["user"] if me["user"] != "local" else None
+        user = me.get("user") if me.get("user") != "local" else None
         try:
             return await self._rsi.start(self._agent_client(), params, session_id=session_id or None, user_id=user)
         except rsi.RsiError as exc:

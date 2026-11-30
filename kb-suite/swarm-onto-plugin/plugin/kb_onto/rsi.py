@@ -177,7 +177,7 @@ class RsiStarter:
                 self.host.call(client, method, params, session_id=session_id, user_id=user_id), CALL_TIMEOUT_S)
         except asyncio.TimeoutError as exc:
             raise RsiError("unavailable", f"{method} 没有及时应答", 503) from exc
-        except (ConnectionError, OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError) as exc:
             raise RsiError("unavailable", f"连不上 AgentServer：{exc}", 503) from exc
         if not ok:
             raise _refused(method, payload)

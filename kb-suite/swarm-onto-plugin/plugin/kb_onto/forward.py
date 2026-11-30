@@ -124,7 +124,9 @@ def service_of(name: Any) -> Service:
 
 
 def _under(path: str, prefix: str) -> bool:
-    return path == prefix or path.startswith(prefix + "/")
+    """Whether the path is the prefix or below it, segment by segment."""
+    prefix_parts = prefix.split("/")
+    return path.split("/")[:len(prefix_parts)] == prefix_parts
 
 
 def check_path(service: Service, path: Any) -> str:
@@ -258,7 +260,11 @@ def _strings(values: Any) -> list[str]:
 
 
 def _without(pairs: list[tuple[str, str]], key: str) -> list[tuple[str, str]]:
-    return [pair for pair in pairs if pair[0] != key]
+    kept: list[tuple[str, str]] = []
+    for pair in pairs:
+        if pair[0] != key:
+            kept.append(pair)
+    return kept
 
 
 def _parse_data(text: str) -> Any:

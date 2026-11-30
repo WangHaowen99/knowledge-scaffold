@@ -1,9 +1,10 @@
 # Tests intentionally inspect internal state and error paths.
 # pylint: disable=protected-access
-"""plugin.kb_onto.rsi_start: the question set lands in the RSI dataset root, AgentServer creates and starts the
-task with the default model and the target expert, and every refusal is a clear error.
+"""plugin.kb_onto.rsi_start: an RSI task from the question set onto-hub prepared.
 
-Swarm (config, paths, AgentServer) is a stand-in; the plugin's own code is real. Synthetic data only.
+The question set lands in the RSI dataset root, AgentServer creates and starts the task with the default model
+and the target expert, and every refusal is a clear error. Swarm (config, paths, AgentServer) is a stand-in;
+the plugin's own code is real. Synthetic data only.
 """
 
 from __future__ import annotations
@@ -177,12 +178,22 @@ def test_agent_server_unreachable(ext: Any, tmp_path: Path) -> None:
 
 def test_swarm_host_reads_switch_model_and_root(ext: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config = {"rsi": {"enabled": "false"}, "models": {"default": {"model_client_config": {"model_name": "m-1"}}}}
+    def read_config() -> dict:
+        return config
+
+    def default_models(cfg: dict) -> list:
+        del cfg
+        return [{"model_client_config": {"model_name": "m-2"}}]
+
+    def rsi_dir() -> Path:
+        return tmp_path / "rsi"
+
     fake = types.ModuleType("jiuwenswarm.common.config")
-    fake.get_config_raw = lambda: config
-    fake.get_config = lambda: config
-    fake.get_default_models = lambda cfg: [{"model_client_config": {"model_name": "m-2"}}]
+    fake.get_config_raw = read_config
+    fake.get_config = read_config
+    fake.get_default_models = default_models
     paths = types.ModuleType("jiuwenswarm.common.paths")
-    paths.get_rsi_dir = lambda: tmp_path / "rsi"
+    paths.get_rsi_dir = rsi_dir
     modules = {"jiuwenswarm": types.ModuleType("jiuwenswarm"),
                "jiuwenswarm.common": types.ModuleType("jiuwenswarm.common"),
                "jiuwenswarm.common.config": fake, "jiuwenswarm.common.paths": paths}
@@ -225,7 +236,10 @@ class Forwarder:
 def test_rpc_uses_the_hosts_agent_client(ext: Any, tmp_path: Path) -> None:
     host = Host(tmp_path)
     channel = Channel()
-    services = types.SimpleNamespace(require_agent_client=lambda: "routed-client")
+    def routed_client() -> str:
+        return "routed-client"
+
+    services = types.SimpleNamespace(require_agent_client=routed_client)
     plugin = ext.KbOntoPlugin(Forwarder(), ext.rsi.RsiStarter(host))
     plugin.bind_web_channel(channel, services)
     ws = types.SimpleNamespace(headers={})

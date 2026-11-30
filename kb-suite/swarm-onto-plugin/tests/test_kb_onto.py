@@ -1,10 +1,9 @@
 # Tests intentionally inspect internal state and error paths.
 # pylint: disable=protected-access
-"""kb-onto plugin backend: only the contract paths leave, with the service key and the user's delegation token;
-event streams reach the page frame by frame.
+"""kb-onto plugin backend: contract paths only, with the service key and the user's delegation token.
 
-Runs without Swarm: the SDK import is stubbed when Swarm is not installed, Swarm's token endpoint and the three
-services are httpx mock transports. Synthetic data only.
+Event streams reach the page frame by frame. Runs without Swarm: the SDK import is stubbed when Swarm is
+not installed, Swarm's token endpoint and the three services are httpx mock transports. Synthetic data only.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import asyncio
 import base64
 import importlib.util
 import json
+import secrets
 import sys
 import types
 from pathlib import Path
@@ -25,7 +25,7 @@ import pytest
 PLUGIN = Path(__file__).resolve().parents[1] / "plugin" / "kb_onto"
 KB_MANAGER_TRUST = Path(__file__).resolve().parents[2] / "swarm-kb-plugin" / "plugin" / "kb-manager" / "swarm_trust.py"
 CLIENT_HOST = "192.0.2.10"  # NOSONAR(S1313) RFC 5737 documentation address
-PRINCIPAL = "principal-token-for-tests"
+PRINCIPAL = secrets.token_urlsafe(24)  # stands for the principal token Swarm puts on a connection
 
 
 def _sdk_stand_in() -> dict[str, types.ModuleType]:
@@ -81,6 +81,21 @@ class Swarm:
         return httpx.Response(200, json={"token": fake_token(body["audience"]), "expires_at": 2_000_000_000})
 
 
+def answer(status: int, **kwargs: Any) -> Callable[[httpx.Request], httpx.Response]:
+    """A route that answers every request the same way."""
+
+    def route(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(status, **kwargs)
+
+    return route
+
+
+def events(*frames: tuple[int, str, dict]) -> Callable[[httpx.Request], httpx.Response]:
+    """A route that answers with an event stream."""
+    return answer(200, headers={"content-type": "text/event-stream"}, content=sse(*frames))
+
+
 class Upstream:
     """The three services behind the plugin; ``routes`` maps (method, host, path) to a response factory."""
 
@@ -96,11 +111,15 @@ class Upstream:
         return route(request)
 
 
+# service keys are made up when the tests run
+KEYS = {name: secrets.token_urlsafe(16) for name in ("HUB", "DATA", "KBGW")}
+
+
 @pytest.fixture()
 def env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, host in (("HUB", "hub.example.org"), ("DATA", "data.example.org"), ("KBGW", "kbgw.example.org")):
         monkeypatch.setenv(f"KBONTO_{name}_URL", f"https://{host}")
-        monkeypatch.setenv(f"KBONTO_{name}_KEY", f"key-{name.lower()}-for-tests")
+        monkeypatch.setenv(f"KBONTO_{name}_KEY", KEYS[name])
 
 
 @pytest.fixture()
@@ -191,15 +210,18 @@ def test_stream_paths(ext: Any) -> None:
 
 
 def test_request_carries_key_token_query_body_and_if_match(rig: Any) -> None:
-    rig.upstream.routes[("PUT", "hub.example.org", "/v1/sessions/s1/context")] = lambda request: httpx.Response(
-        200, json={"echo": json.loads(request.content)}, headers={"etag": '"r7"', "x-internal": "kept-out"})
+    def echo(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"echo": json.loads(request.content)},
+                              headers={"etag": '"r7"', "x-internal": "kept-out"})
+
+    rig.upstream.routes[("PUT", "hub.example.org", "/v1/sessions/s1/context")] = echo
     result = call(rig, {"service": "hub", "method": "put", "path": "/v1/sessions/s1/context",
                         "query": {"dry": True, "tag": ["a", "b"], "skip": None},
                         "body": {"kbs": [{"kb_id": "kb1", "name": "换热站运维知识库"}]}, "if_match": '"r6"'})
     assert result == {"status": 200, "body": {"echo": {"kbs": [{"kb_id": "kb1", "name": "换热站运维知识库"}]}},
                       "headers": {"etag": '"r7"', "content-type": "application/json"}}
     sent = rig.upstream.requests[-1]
-    assert sent.headers["authorization"] == "Bearer key-hub-for-tests"
+    assert sent.headers["authorization"] == f"Bearer {KEYS['HUB']}"
     assert sent.headers["x-delegation-token"] == fake_token("onto-hub")
     assert sent.headers["if-match"] == '"r6"'
     assert sent.headers["content-type"] == "application/json"
@@ -210,27 +232,27 @@ def test_request_carries_key_token_query_body_and_if_match(rig: Any) -> None:
 
 def test_each_service_gets_its_own_key_and_audience(rig: Any) -> None:
     for (method, host, path) in (("GET", "data.example.org", "/v1/connectors"), ("GET", "kbgw.example.org", "/v1/kbs")):
-        rig.upstream.routes[(method, host, path)] = lambda request: httpx.Response(200, json={"items": []})
+        rig.upstream.routes[(method, host, path)] = answer(200, json={"items": []})
     call(rig, {"service": "data", "method": "GET", "path": "/v1/connectors"})
     call(rig, {"service": "kb", "method": "GET", "path": "/v1/kbs"})
     data_req, kb_req = rig.upstream.requests
-    assert data_req.headers["authorization"] == "Bearer key-data-for-tests"
+    assert data_req.headers["authorization"] == f"Bearer {KEYS['DATA']}"
     assert data_req.headers["x-delegation-token"] == fake_token("onto-data")
-    assert kb_req.headers["authorization"] == "Bearer key-kbgw-for-tests"
+    assert kb_req.headers["authorization"] == f"Bearer {KEYS['KBGW']}"
     assert kb_req.headers["x-delegation-token"] == fake_token("kb-gateway")
     assert [(a["audience"], a["scope"]) for a in rig.swarm.asked] == [
         ("onto-data", "data:read data:manage"), ("kb-gateway", "kb:read")]
 
 
 def test_tokens_are_cached_per_service(rig: Any) -> None:
-    rig.upstream.routes[("GET", "hub.example.org", "/v1/packages")] = lambda request: httpx.Response(200, json=[])
+    rig.upstream.routes[("GET", "hub.example.org", "/v1/packages")] = answer(200, json=[])
     for _ in range(3):
         call(rig, {"service": "hub", "method": "GET", "path": "/v1/packages"})
     assert len(rig.swarm.asked) == 1
 
 
 def test_without_trust_only_the_key_goes(rig: Any) -> None:
-    rig.upstream.routes[("GET", "hub.example.org", "/v1/packages")] = lambda request: httpx.Response(200, json=[])
+    rig.upstream.routes[("GET", "hub.example.org", "/v1/packages")] = answer(200, json=[])
     assert call(rig, {"service": "hub", "path": "/v1/packages"}, principal="")["status"] == 200
     assert "x-delegation-token" not in rig.upstream.requests[-1].headers
     assert rig.swarm.asked == []
@@ -247,7 +269,7 @@ def test_trust_refusal_stops_the_call(rig: Any) -> None:
 
 def test_upstream_errors_come_back_as_results(rig: Any) -> None:
     rig.upstream.routes[("POST", "hub.example.org", "/v1/cards/crd_1/actions/publish")] = (
-        lambda request: httpx.Response(403, json={"error": {"code": "forbidden", "message": "要 onto:write"}}))
+        answer(403, json={"error": {"code": "forbidden", "message": "要 onto:write"}}))
     result = call(rig, {"service": "hub", "method": "POST", "path": "/v1/cards/crd_1/actions/publish", "body": {}})
     assert result["status"] == 403
     assert result["body"] == {"error": {"code": "forbidden", "message": "要 onto:write"}}
@@ -255,11 +277,11 @@ def test_upstream_errors_come_back_as_results(rig: Any) -> None:
 
 def test_text_and_binary_bodies(rig: Any) -> None:
     files = "/v1/packages/p/versions/1.0.0/files/objects/补水泵.md"
-    rig.upstream.routes[("GET", "hub.example.org", files)] = lambda request: httpx.Response(
+    rig.upstream.routes[("GET", "hub.example.org", files)] = answer(
         200, text="# 补水泵\n", headers=[(b"content-type", b"text/plain; charset=utf-8"),
                                          (b"x-entry-id", "object:补水泵".encode())])
     zip_path = "/v1/packages/p/versions/1.0.0/package.zip"
-    rig.upstream.routes[("GET", "hub.example.org", zip_path)] = lambda request: httpx.Response(
+    rig.upstream.routes[("GET", "hub.example.org", zip_path)] = answer(
         200, content=b"PK\x03\x04", headers={"content-type": "application/zip", "x-package-digest": "sha256:00"})
     text = call(rig, {"service": "hub", "method": "GET", "path": files})
     assert text["body"] == "# 补水泵\n" and text["headers"]["x-entry-id"] == "object:补水泵"
@@ -270,7 +292,7 @@ def test_text_and_binary_bodies(rig: Any) -> None:
 
 def test_oversized_answer_is_refused(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rig.ext.forward, "MAX_RESPONSE", 10)
-    rig.upstream.routes[("GET", "hub.example.org", "/v1/packages")] = lambda request: httpx.Response(
+    rig.upstream.routes[("GET", "hub.example.org", "/v1/packages")] = answer(
         200, json={"items": ["x" * 50]})
     with pytest.raises(rig.ext.RpcError) as err:
         call(rig, {"service": "hub", "method": "GET", "path": "/v1/packages"})
@@ -328,7 +350,7 @@ def test_rpc_methods_and_answers(rig: Any) -> None:
     plugin.bind_web_channel(channel, None)
     assert set(channel.methods) == {"plugin.kb_onto.request", "plugin.kb_onto.whoami", "plugin.kb_onto.rsi_start"}
     assert all(local for _, local in channel.methods.values())
-    rig.upstream.routes[("GET", "hub.example.org", "/v1/agents")] = lambda request: httpx.Response(200, json=[])
+    rig.upstream.routes[("GET", "hub.example.org", "/v1/agents")] = answer(200, json=[])
     ws = types.SimpleNamespace(headers={"X-Swarm-Principal": PRINCIPAL})
     request, _ = channel.methods["plugin.kb_onto.request"]
     asyncio.run(request(ws, "r1", {"service": "hub", "method": "GET", "path": "/v1/agents"}, None))
@@ -376,7 +398,7 @@ class Socket:
         app = types.SimpleNamespace(state=types.SimpleNamespace(web_channel=channel)) if channel else None
         self.scope = {"type": "websocket", "path": "/ws/plugins/kb-onto", "query_string": b"",
                       "client": (CLIENT_HOST, 50000), "app": app}
-        self.headers = {"origin": "http://localhost:5199", "X-Swarm-Principal": principal}
+        self.headers = {"origin": "https://swarm.example.org", "X-Swarm-Principal": principal}
         self.inbox: asyncio.Queue = asyncio.Queue()
         self.sent: list[dict] = []
         self.accepted = False
@@ -410,7 +432,7 @@ class Socket:
 
 def test_subscribe_forwards_events_then_end(rig: Any) -> None:
     path = "/v1/runs/run_1/cards/events"
-    rig.upstream.routes[("GET", "hub.example.org", path)] = lambda request: httpx.Response(
+    rig.upstream.routes[("GET", "hub.example.org", path)] = answer(
         200, headers={"content-type": "text/event-stream"},
         content=sse((4, "card", {"card_id": "crd_1", "rev": 2, "state": {"done": True}}),
                     (5, "card", {"card_id": "crd_2", "rev": 1, "state": {}})))
@@ -436,12 +458,12 @@ def test_subscribe_forwards_events_then_end(rig: Any) -> None:
     sent = rig.upstream.requests[-1]
     assert sent.url.params["after"] == "3"
     assert sent.headers["accept"] == "text/event-stream"
-    assert sent.headers["authorization"] == "Bearer key-hub-for-tests"
+    assert sent.headers["authorization"] == f"Bearer {KEYS['HUB']}"
     assert sent.headers["x-delegation-token"] == fake_token("onto-hub")
 
 
 def test_subscribe_with_query(rig: Any) -> None:
-    rig.upstream.routes[("GET", "hub.example.org", "/v1/events")] = lambda request: httpx.Response(
+    rig.upstream.routes[("GET", "hub.example.org", "/v1/events")] = answer(
         200, headers={"content-type": "text/event-stream"}, content=sse((1, "package.updated", {"id": "p1"})))
     session_frames: list[dict] = []
 
@@ -552,7 +574,7 @@ def test_unsubscribe_and_disconnect_cancel_streams(rig: Any) -> None:
 
 def test_subscription_limit(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rig.ext, "MAX_SUBSCRIPTIONS", 1)
-    rig.upstream.routes[("GET", "hub.example.org", "/v1/runs/r1/events")] = lambda request: httpx.Response(
+    rig.upstream.routes[("GET", "hub.example.org", "/v1/runs/r1/events")] = answer(
         200, headers={"content-type": "text/event-stream"}, stream=SlowStream())
     frames: list[dict] = []
 
@@ -576,7 +598,7 @@ def test_subscription_limit(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_sse_reader(ext: Any) -> None:
     reader = ext.forward.SseReader()
     lines = [": ping", "id: 7", "event: output.delta", "data: {\"text\":", "data: \"你好\"}", "", "data: plain", ""]
-    events = [event for event in map(reader.line, lines) if event is not None]
+    events = list(filter(None, map(reader.line, lines)))
     assert events == [{"seq": 7, "event": "output.delta", "data": {"text": "你好"}},
                       {"seq": None, "event": "message", "data": "plain"}]
 
