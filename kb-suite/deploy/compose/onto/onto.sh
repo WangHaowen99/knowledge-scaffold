@@ -231,6 +231,8 @@ bootstrap_onto() {
   onto_gen b64 KSCONSUMER_SECRET_KEY
   onto_gen fernet KSEVAL_SECRET_KEY
   onto_gen password KSAUTH_ADMIN_PASSWORD KSAUTH_SVC_PASSWORD
+  # the third-party experts Swarm may run (patch 0003); only a deployment with profile onto turns them on
+  onto_set KBS_EXTERNAL_HARNESS_PROVIDERS "${KBS_EXTERNAL_HARNESS_PROVIDERS:-kb-modeling,kb-consumer,deepanalyze}"
   onto_federation
 }
 
