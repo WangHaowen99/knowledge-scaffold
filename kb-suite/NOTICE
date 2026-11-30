@@ -30,3 +30,33 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 The WeKnora docreader container image is used unmodified at runtime.
+
+---
+
+kb-suite contains code copied from openJiuwen DataSwarm (Apache License 2.0):
+
+- service/onto-data/onto_data/vendor/dataswarm/sql_guard.py
+  (from jiuwenswarm/channels/web/dataagent/connectors/sql_guard.py; the DuckDB write-statement parser removed)
+- service/onto-data/onto_data/vendor/dataswarm/database_scope.py
+  (from jiuwenswarm/channels/web/dataagent/connectors/database_scope.py; import paths changed)
+- service/onto-data/onto_data/vendor/dataswarm/errors.py
+  (from jiuwenswarm/channels/web/dataagent/connectors/errors.py; only the classes used are kept)
+- service/onto-data/onto_data/vendor/dataswarm/dialect_registry.py
+  (from jiuwenswarm/common/dialect_registry.py; dialect_of_ref() removed, one docstring re-wrapped)
+- service/onto-data/onto_data/vendor/dataswarm/sql_dialect_ops.py
+  (from jiuwenswarm/common/sql_dialect_ops.py; time_bucket() removed, imports moved to module level)
+- service/onto-data/onto_data/vendor/dataswarm/connection_options.py
+  (from jiuwenswarm/common/connection_options.py; license header added)
+
+Each file keeps the original copyright line and states its changes. Those portions are subject to:
+
+Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files except in
+compliance with the License. You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed under the License is
+distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and limitations under the License.
