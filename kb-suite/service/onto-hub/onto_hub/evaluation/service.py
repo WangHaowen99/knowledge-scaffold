@@ -608,6 +608,9 @@ class Evaluations:
                 raise ApiError("conflict", "失败归因还在生成，稍后再试")
             result = await self._route(row, caller)
             routed = {"id": new_id("opt"), **result}
+            if routed["rsi"] is not None:
+                # the plugin's rsi_start takes the rsi part as it is and records the task under this ID
+                routed["rsi"]["optimization_id"] = routed["id"]
             self.store.insert_optimization({"id": routed["id"], "package_id": package_id, "version": version,
                                             "evaluation_id": evaluation_id, "routed": routed,
                                             "created_at": self._now()})

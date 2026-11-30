@@ -226,6 +226,7 @@ async def test_failures_carry_their_category_and_optimization_routes_them_once(h
         {"kind": "eval_case_fix", "count": 1, "goto": "settings"}]
     rsi = value["rsi"]
     assert rsi["target_agent"] == "kb-consumer" and rsi["package"] == {"id": PACKAGE, "version": "1.3.0"}
+    assert rsi["optimization_id"] == value["id"]
     # D (the question) and E (a runtime error) stay out of RSI; an unknown or missing attribution goes in
     assert rsi["dataset"]["cases"] == [
         {"case_id": "q6", "input": synthetic_cases(6)[5]["question"], "reference": {"answer": "合成参考答案 6"}},
