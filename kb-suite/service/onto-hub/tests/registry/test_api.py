@@ -2,8 +2,6 @@ import io
 import json
 import zipfile
 
-from onto_kit.caller import Caller
-
 
 def test_healthz(hub):
     body = hub.client.get("/healthz").json()
@@ -169,10 +167,15 @@ def test_patch_settings_and_access(hub, demo_package):
     patched = hub.client.patch(url, headers={**hub.headers(), "If-Match": revision}, json={"description": "新说明"})
     assert patched.status_code == 200 and patched.json()["description"] == "新说明"
     settings = hub.client.put(f"{url}/settings", headers=hub.headers(),
-                              json={"default_version": "1.0.0", "eval": {"set_id": "set-1", "cases": 36,
-                                                                         "auto_before_publish": True}})
+                              json={"default_version": "1.0.0", "eval": {"auto_before_publish": True}})
     assert settings.json() == {"default_version": "1.0.0",
-                               "eval": {"set_id": "set-1", "cases": 36, "auto_before_publish": True}}
+                               "eval": {"set_id": None, "cases": 0, "auto_before_publish": True}}
+    imported = hub.client.put(f"{url}/settings", headers=hub.headers(), json={"eval": {"import": [
+        {"question": "合成问题一", "reference": "合成答案一"}, {"question": "合成问题二"}]}}).json()["eval"]
+    assert imported["set_id"].startswith("es_") and imported["cases"] == 2 and imported["auto_before_publish"]
+    assert hub.client.get(f"{url}/settings", headers=hub.headers()).json()["eval"] == imported
+    bad_set = hub.client.put(f"{url}/settings", headers=hub.headers(), json={"eval": {"import": []}})
+    assert bad_set.status_code == 400
     assert hub.client.get(url, headers=hub.headers()).json()["current_version"] == "1.0.0"
     unknown = hub.client.put(f"{url}/settings", headers=hub.headers(), json={"default_version": "7.0.0"})
     assert unknown.status_code == 400
@@ -210,41 +213,77 @@ def test_requests_are_queued(hub, demo_package):
     assert hub.client.post(url, headers=hub.headers(), json=no_entry).status_code == 400
 
 
-def test_evaluations_without_and_with_a_port(hub, make_hub, demo_package, demo_zip, upload, fake_evaluation):
+def test_evaluations_answer_unavailable_until_the_evaluation_service_is_configured(hub, demo_package):
     url = f"/v1/packages/{demo_package}/versions/1.1.0/evaluations"
-    unavailable = hub.client.post(url, headers=hub.headers(), json={})
-    assert unavailable.status_code == 503 and unavailable.json()["error"]["code"] == "unavailable"
     assert hub.client.get(url, headers=hub.headers()).json() == {"items": [], "total": 0}
-
-    evaluation = fake_evaluation
-    other = make_hub(evaluation=evaluation)
-    package_id = other.client.post("/v1/packages", headers=other.headers(), json={"name": "p"}).json()["id"]
-    upload(other, package_id, demo_zip("1.2.0"))
-    upload(other, package_id, demo_zip("1.3.0"))
-    url = f"/v1/packages/{package_id}/versions/1.1.0/evaluations"
-    started = other.client.post(url, headers=other.headers(), json={"set_id": "set-1"}).json()
-    assert started["state"] == "queued" and evaluation.started[0]["zip_path"].endswith(f"{package_id}/1.1.0.zip")
-
-    async def finish():
-        old = await other.registry.start_evaluation(package_id, "1.0.0", None, _service_caller())
-        await other.registry.update_evaluation(old["id"], state="completed", score=86, cases=36, passed=30,
-                                               partial=2, failed=4)
-        await other.registry.update_evaluation(started["id"], state="completed", score=88, cases=36, passed=31,
-                                               partial=1, failed=4, failures=[
-                                                   {"case_id": "c1", "question": "q", "category": "data"},
-                                                   {"case_id": "c2", "question": "q", "category": "odd"}])
-
-    other.run(finish)
-    listed = other.client.get(url, headers=other.headers()).json()["items"]
-    assert listed[0]["score"] == 88 and listed[0]["state"] == "completed"
-    version = other.client.get(f"/v1/packages/{package_id}/versions/1.1.0", headers=other.headers()).json()
-    assert version["health"]["eval"]["score"] == 88 and version["health"]["eval"]["previous"] == 86
-    failures = other.client.get(f"/v1/evaluations/{started['id']}/failures", headers=other.headers()).json()
-    assert [f["category"] for f in failures["items"]] == ["data", "knowledge"]
-    optimized = other.client.post(f"/v1/packages/{package_id}/optimizations", headers=other.headers(),
-                                  json={"version": "1.1.0", "evaluation_id": started["id"]})
-    assert optimized.status_code == 201 and optimized.json()["target"]["cases"] == 2
+    hub.client.put(f"/v1/packages/{demo_package}/settings", headers=hub.headers(),
+                   json={"eval": {"import": [{"question": "合成问题", "reference": "合成答案"}]}})
+    unavailable = hub.client.post(url, headers=hub.headers(), json={})
+    assert unavailable.status_code == 503 and "ONTOHUB_EVAL_URL" in unavailable.json()["error"]["message"]
+    version = hub.client.get(f"/v1/packages/{demo_package}/versions/1.1.0", headers=hub.headers()).json()
+    assert version["health"]["eval"] is None
 
 
-def _service_caller():
-    return Caller(key="plugin", capabilities=frozenset({"read", "write", "manage"}), user="local", tenant="default")
+class RecordingEvaluations:
+    """Stands in for the evaluation part to check what the registry asks of it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def latest_summary(self, package_id, version, parent=None):
+        self.calls.append(("latest_summary", version, parent))
+        return {"score": 88, "cases": 36, "failed": 4, "at": "t", "previous": 86, "evaluation_id": "ev_1"}
+
+    def todos(self, package_id, version):
+        return [{"kind": "eval_mapping", "count": 2, "goto": "datasource"}]
+
+    def settings_view(self, package_id):
+        return {"set_id": "es_1", "cases": 36, "auto_before_publish": True}
+
+    async def update_settings(self, package_id, body, caller):
+        self.calls.append(("update_settings", body, caller.user))
+        return self.settings_view(package_id)
+
+    async def on_version_created(self, package_id, version, *, delegation, name=""):
+        self.calls.append(("on_version_created", version, delegation.user, name))
+        return {"id": "ev_2", "state": "queued"}
+
+    def forget_package(self, package_id):
+        self.calls.append(("forget_package", package_id))
+
+
+def test_the_registry_reads_evaluations_from_the_evaluation_part(make_hub, demo_zip, upload):
+    hub = make_hub(mode="optional")
+    hooks = RecordingEvaluations()
+    hub.registry.evaluations = hooks
+    token = hub.token("u1")
+    headers = hub.headers(token=token)
+    package_id = hub.client.post("/v1/packages", headers=headers, json={"name": "合成本体"}).json()["id"]
+    upload(hub, package_id, demo_zip("1.2.0"), headers=headers)
+    upload(hub, package_id, demo_zip("1.3.0"))
+    # only a registration that carries the user's delegation starts the automatic evaluation
+    assert [c for c in hooks.calls if c[0] == "on_version_created"] == [("on_version_created", "1.0.0", "u1", "u1")]
+    version = hub.client.get(f"/v1/packages/{package_id}/versions/1.1.0", headers=headers).json()
+    assert version["health"]["eval"]["score"] == 88 and ("latest_summary", "1.1.0", "1.0.0") in hooks.calls
+    overview = hub.client.get(f"/v1/packages/{package_id}/versions/1.1.0/overview", headers=headers).json()
+    assert overview["eval"]["previous"] == 86
+    assert {"kind": "eval_mapping", "count": 2, "goto": "datasource"} in overview["todos"]
+    settings = hub.client.put(f"/v1/packages/{package_id}/settings", headers=headers,
+                              json={"eval": {"auto_before_publish": False}}).json()
+    assert settings["eval"] == {"set_id": "es_1", "cases": 36, "auto_before_publish": True}
+    assert ("update_settings", {"auto_before_publish": False}, "u1") in hooks.calls
+    assert hub.client.delete(f"/v1/packages/{package_id}", headers=headers).status_code == 204
+    assert hooks.calls[-1] == ("forget_package", package_id)
+
+
+def test_evaluation_requests_name_failed_questions_instead_of_an_entry(hub, demo_package):
+    url = f"/v1/packages/{demo_package}/requests"
+    body = {"kind": "eval_fix", "version": "1.1.0", "evaluation_id": "ev_1", "attribution": "A",
+            "cases": [{"case_id": "q1", "question": "合成问题"}]}
+    created = hub.client.post(url, headers=hub.headers(), json=body)
+    assert created.status_code == 201, created.text
+    pending = hub.run(hub.registry.pending_requests, demo_package)
+    assert pending[0]["kind"] == "eval_fix" and pending[0]["entry_id"] == ""
+    assert pending[0]["detail"]["cases"] == [{"case_id": "q1", "question": "合成问题"}]
+    wrong_entry = hub.client.post(url, headers=hub.headers(), json={**body, "entry_id": "object:无"})
+    assert wrong_entry.status_code == 400

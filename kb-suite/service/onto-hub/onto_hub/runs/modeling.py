@@ -545,8 +545,9 @@ class ModelingFlow:
                       "release_ref": release.get("release_ref"), "run_id": self.handle.run_id}
             if isinstance(release.get("hub_ref"), dict):
                 origin["hub_ref"] = release["hub_ref"]
+            # the publisher's delegation: "evaluate before publishing" runs the evaluation as them
             version = await self.s.registry.register_release(pid, zip_bytes=zip_bytes, created_by=call.identity.brief,
-                                                             origin=origin)
+                                                             origin=origin, delegation=call.identity.delegation)
             self.version = version
             number = str(version.get("version") or self.next)
             await self.ctx.update_card(card_id, lambda s: s.update(published=True, version=number),

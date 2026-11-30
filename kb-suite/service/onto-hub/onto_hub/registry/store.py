@@ -23,7 +23,7 @@ from .versioning import is_version
 
 PACKAGE_ID_RE = re.compile(r"^pkg_[a-z0-9]{12}$")
 JSON_COLUMNS = {"building", "extends", "access", "settings", "origin", "created_by", "counts", "provenance",
-                "manifest", "source", "failures", "detail"}
+                "manifest", "source", "detail"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS packages (
@@ -56,11 +56,6 @@ CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY, package_id TEXT NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL,
   entry_id TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   created_by TEXT NOT NULL, detail TEXT
-);
-CREATE TABLE IF NOT EXISTS evaluations (
-  id TEXT PRIMARY KEY, package_id TEXT NOT NULL, version TEXT NOT NULL, set_id TEXT, state TEXT NOT NULL,
-  score REAL, cases INTEGER, passed INTEGER, partial INTEGER, failed INTEGER, at TEXT,
-  failures TEXT, created_at TEXT NOT NULL, created_by TEXT NOT NULL
 );
 """
 

@@ -1,4 +1,8 @@
-"""The onto-hub application: ``create_app`` wires settings, callers, storage and the registry routes."""
+"""The onto-hub application: ``create_app`` wires settings, callers, storage and the routes.
+
+The routes are the registry's, the runs', the evaluations' and the Hub-compatible API the evaluation service
+fetches packages from.
+"""
 
 from __future__ import annotations
 
@@ -14,8 +18,9 @@ from .clients.data import DataClient
 from .clients.kbgw import KbgwClient
 from .config import Settings, get_settings
 from .deps import build_access
+from .evaluation import api as evaluation_api
+from .hubcompat import api as hubcompat_api
 from .registry import api as registry_api
-from .registry.evaluation import EvaluationPort
 from .registry.events import EventHub
 from .registry.port import Registry
 from .registry.seed import seed
@@ -26,13 +31,13 @@ from .runs.settings import RunsSettings
 logger = logging.getLogger(__name__)
 
 
-def build_registry(settings: Settings, *, evaluation: EvaluationPort | None = None) -> Registry:
+def build_registry(settings: Settings) -> Registry:
     timeout = settings.upstream_timeout_s
     return Registry(
         Store(settings.state_dir), tenant=settings.tenant,
         data=DataClient(settings.data_url, settings.data_key, timeout_s=timeout),
         kbgw=KbgwClient(settings.kbgw_url, settings.kbgw_key, timeout_s=timeout),
-        events=EventHub(settings.event_buffer_s), evaluation=evaluation,
+        events=EventHub(settings.event_buffer_s),
         max_package_bytes=settings.max_package_mb * 1024 * 1024,
     )
 
@@ -65,6 +70,7 @@ def create_app(settings: Settings | None = None, *, registry: Registry | None = 
             if created:
                 logger.info("seeded %d package(s) from %s", len(created), settings.seed_dir)
         yield
+        await app.state.evaluations.aclose()
         for client in (registry.data, registry.kbgw):
             if client is not None:
                 await client.aclose()
@@ -77,6 +83,9 @@ def create_app(settings: Settings | None = None, *, registry: Registry | None = 
     install_error_handlers(app)
     app.include_router(registry_api.router)
     runs_api.install(app, registry=registry, settings=runs_settings(settings, access))
+    releases = hubcompat_api.install(app, registry=registry, settings=settings)
+    evaluation_api.install(app, registry=registry, settings=settings, packages=releases)
+    registry.evaluations = app.state.evaluations
 
     @app.get("/healthz")
     async def healthz() -> dict:
