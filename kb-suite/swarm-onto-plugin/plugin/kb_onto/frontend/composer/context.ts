@@ -1,0 +1,207 @@
+// The session context (ontology-agent/v1 §3): the knowledge base, package and data source chosen under the
+// composer, kept by onto-hub per Swarm session. Before a conversation exists the choice is a draft per agent;
+// the first choice creates the session (ensureSession) and stores it.
+import { useEffect, useSyncExternalStore } from 'react';
+import { ApiError, call, seg } from '../api';
+import { activeSessionId, openPackagePage } from '../hostAdapter';
+import type { PackageTarget } from '../hostAdapter';
+import type { AgentInfo } from '../agents';
+
+export interface KbRef {
+  kb_id: string;
+  name: string;
+  folder?: { path: string; name: string; documents?: number };
+}
+
+export interface PackageRef {
+  id: string;
+  name: string;
+  version: string;
+  mode: 'base' | 'locked';
+}
+
+export interface ConnectorRef {
+  id: string;
+  name: string;
+}
+
+export interface SessionContext {
+  agent: 'modeling' | 'consumer' | null;
+  kbs: KbRef[];
+  package: PackageRef | null;
+  connectors: ConnectorRef[];
+  locked?: boolean;
+}
+
+interface Slot {
+  ctx: SessionContext;
+  error: string | null;
+  loaded: boolean;
+  loading?: Promise<void>;
+}
+
+const EMPTY: SessionContext = { agent: null, kbs: [], package: null, connectors: [] };
+const slots = new Map<string, Slot>();
+const listeners = new Set<() => void>();
+
+function changed(): void {
+  for (const listener of listeners) listener();
+}
+
+function keyOf(sessionId: string | undefined, agent: AgentInfo): string {
+  return sessionId ? `s:${sessionId}` : `new:${agent.key}`;
+}
+
+function slot(key: string): Slot {
+  let found = slots.get(key);
+  if (!found) {
+    found = { ctx: EMPTY, error: null, loaded: key.startsWith('new:') };
+    slots.set(key, found);
+  }
+  return found;
+}
+
+function set(key: string, patch: Partial<Slot>): void {
+  slots.set(key, { ...slot(key), ...patch });
+  changed();
+}
+
+function normalise(body: unknown): SessionContext {
+  const raw = (body && typeof body === 'object' ? body : {}) as Partial<SessionContext>;
+  return {
+    agent: raw.agent ?? null, kbs: raw.kbs || [], package: raw.package || null, connectors: raw.connectors || [],
+    locked: Boolean(raw.locked),
+  };
+}
+
+async function load(sessionId: string, force = false): Promise<void> {
+  const key = `s:${sessionId}`;
+  const found = slot(key);
+  if ((found.loaded && !force) || found.loading) return found.loading;
+  const loading = call<SessionContext>('hub', 'GET', `/v1/sessions/${seg(sessionId)}/context`)
+    .then((reply) => {
+      if (reply.status === 404) set(key, { loaded: true });
+      else if (reply.status < 400) set(key, { ctx: normalise(reply.body), loaded: true, error: null });
+      else set(key, { loaded: true, error: (reply.body as { error?: { message?: string } })?.error?.message || '读取会话设置失败' });
+    })
+    .catch((err: unknown) => set(key, { loaded: true, error: err instanceof Error ? err.message : String(err) }))
+    .finally(() => {
+      slot(key).loading = undefined;
+    });
+  slots.set(key, { ...found, loading });
+  return loading;
+}
+
+function body(ctx: SessionContext): Record<string, unknown> {
+  return { agent: ctx.agent, kbs: ctx.kbs, package: ctx.package, connectors: ctx.connectors };
+}
+
+/** Store a change; resolves when onto-hub has it. A refused change rolls back and leaves its error. */
+async function update(sessionId: string | undefined, agent: AgentInfo, patch: Partial<SessionContext>,
+  ensureSession: () => Promise<string | null>): Promise<void> {
+  const draftKey = keyOf(sessionId, agent);
+  const before = slot(draftKey).ctx;
+  const next: SessionContext = { ...before, ...patch, agent: agent.contextAgent };
+  set(draftKey, { ctx: next, error: null });
+  let sid = sessionId;
+  try {
+    sid = sessionId || (await ensureSession()) || undefined;
+  } catch {
+    sid = undefined;
+  }
+  if (!sid) {
+    set(draftKey, { error: '会话还没建好，稍后再选一次' });
+    return;
+  }
+  const key = `s:${sid}`;
+  if (key !== draftKey) slots.delete(draftKey);
+  set(key, { ctx: next, loaded: true, error: null });
+  try {
+    const reply = await call<SessionContext>('hub', 'PUT', `/v1/sessions/${seg(sid)}/context`, { body: body(next) });
+    if (reply.status >= 400) {
+      const message = (reply.body as { error?: { message?: string } })?.error?.message;
+      throw new ApiError('conflict', reply.status === 409 ? '会话已经开始，本体包不能再换' : message || '保存失败', reply.status);
+    }
+    if (reply.body && typeof reply.body === 'object') set(key, { ctx: normalise(reply.body) });
+  } catch (err) {
+    set(key, { ctx: before, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+export interface ContextHandle {
+  ctx: SessionContext;
+  error: string | null;
+  update(patch: Partial<SessionContext>): Promise<void>;
+}
+
+export function useSessionContext(sessionId: string | undefined, agent: AgentInfo,
+  ensureSession: () => Promise<string | null>): ContextHandle {
+  const key = keyOf(sessionId, agent);
+  const current = useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => slot(key),
+  );
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    void load(sessionId);
+    const reload = () => void load(sessionId, true);
+    window.addEventListener('kb-onto:context-changed', reload);
+    return () => window.removeEventListener('kb-onto:context-changed', reload);
+  }, [sessionId]);
+  return { ctx: current.ctx, error: current.error, update: (patch) => update(sessionId, agent, patch, ensureSession) };
+}
+
+/** The package page at the package the open conversation uses; `target` fills in or overrides the rest. */
+export async function openPackageOfActiveSession(target: PackageTarget = { tab: 'ds' }): Promise<void> {
+  const sid = activeSessionId();
+  if (sid) await load(sid);
+  const pkg = sid ? slot(`s:${sid}`).ctx.package : null;
+  const given = Object.fromEntries(Object.entries(target).filter(([, value]) => value !== undefined)) as PackageTarget;
+  openPackagePage(pkg ? { package_id: pkg.id, version: pkg.version, ...given } : given);
+}
+
+// ---- a package chosen from elsewhere (the 本体包 page's 「提问」「构建」) ------------------------------------
+
+export interface PendingPackage {
+  id: string;
+  name?: string;
+  version?: string | null;
+}
+
+const pending = new Map<string, PendingPackage>();
+
+/** The package the next new conversation with this agent starts with. */
+export const PENDING_EVENT = 'kb-onto:pending-package';
+
+export function setPendingPackage(agentKey: string, pkg: PendingPackage): void {
+  pending.set(agentKey, pkg);
+  window.dispatchEvent(new CustomEvent(PENDING_EVENT));
+}
+
+export function takePendingPackage(agentKey: string): PendingPackage | null {
+  const found = pending.get(agentKey) ?? null;
+  pending.delete(agentKey);
+  return found;
+}
+
+/** A pending package as the context stores it: its name and a version (the current one when none was given). */
+export async function resolvePending(pkg: PendingPackage, agent: AgentInfo): Promise<PackageRef> {
+  let { name, version } = pkg;
+  if (!name || !version) {
+    const reply = await call<{ name?: string; current_version?: string | null; latest_version?: string | null }>(
+      'hub', 'GET', `/v1/packages/${seg(pkg.id)}`);
+    const body = reply.status < 400 ? reply.body : {};
+    name ||= body.name || pkg.id;
+    version ||= body.current_version || body.latest_version || '';
+  }
+  return { id: pkg.id, name, version: version || '', mode: agent.key === 'model' ? 'base' : 'locked' };
+}
+
+/** Test seam. */
+export function resetContexts(): void {
+  slots.clear();
+  pending.clear();
+}

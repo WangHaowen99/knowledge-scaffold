@@ -1,0 +1,21 @@
+# Built with ../../onto_harness copied next to this file (see the README and Dockerfile.dev).
+[project]
+name = "kb-consumer-harness"
+version = "0.1.0"
+description = "openJiuwen harness provider kb-consumer: kb-suite's consumer agent through onto-hub"
+requires-python = ">=3.11"
+dependencies = [
+  "openjiuwen>=0.1.19",
+  "httpx>=0.27,<1.0",
+]
+
+# Exactly one provider per wheel (a Swarm custom agent has one entry point).
+[project.entry-points."openjiuwen.harness_providers"]
+kb-consumer = "onto_harness.provider:ConsumerHarnessProvider"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["onto_harness*"]

@@ -65,7 +65,8 @@ kb-suite 的本体包登记表（onto-hub）对外提供的接口。调用方是
 ```
 
 - `health.mapping` 按**属性**计数（`total` = 所有对象的属性数之和），由 onto-data 提供，见 `ontology-data/v1` §5。
-- `health.eval` 没评测过时为 `null`。
+- `health.eval` 没评测过时为 `null`；有值时带 `evaluation_id`。
+- 新登记的版本（发布版和映射修订版）自动成为当前版本。
 
 ### 3.2 包内的映射文件
 
@@ -99,17 +100,17 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 
 | 接口 | 说明 | 上限 |
 |---|---|---|
-| `GET …/versions/{ver}/graph?center=<条目ID>&mode=two_hop\|all&types=object,operation,rule,metric,script` | 节点 `{id, type, key, label, attributes_count}`；边 `{source, target, kind: relation\|reference, label, direction: out\|in}`。`relation` 是对象之间的关系（取自对象文档的「# 关系」表或「关联对象」）；`reference` 是操作、规则、指标、脚本对对象的引用（`uses.objects`）。`two_hop` 时只给中心节点、一跳邻居、每个邻居最多 1 个二跳节点和引用中心的条目，节点带 `hop: 0\|1\|2` | `all` 时 500 节点 |
+| `GET …/versions/{ver}/graph?center=<条目ID>&mode=two_hop\|all&types=object,operation,rule,metric,script` | 节点 `{id, type, key, label, attributes_count}`；边 `{source, target, kind: relation\|reference, label, direction: out\|in}`。`relation` 是对象之间的关系（取自对象文档的「# 关系」表或「关联对象」）；`reference` 是操作、规则、指标、脚本对对象的引用（`uses.objects`）。不给 `center` 时取关系最多的对象作中心。`two_hop` 时只给中心节点、一跳邻居、每个邻居最多 1 个二跳节点和引用中心的条目，节点带 `hop: 0\|1\|2` | `all` 时 500 节点 |
 | `GET …/versions/{ver}/entries/{entry_id}` | 条目详情：`{id, type, key, title, path, aliases[], summary, attributes: [{key, name, type, unit, mapping: {connector_id, connector_name, table, column, status}\|null}], relations: [{label, target, direction, join?: "src_col → dst_col"}], referenced_by: [{id, type, title}], uses: [{id, type, title}], sources: [见 §6 出处项]}` | 属性 100、出处 20 |
 | `GET …/versions/{ver}/files` | 文件树 `{path, kind: dir\|file, size?, count?}`，按包内目录 | 2000 项 |
 | `GET …/versions/{ver}/files/{path}` | 文件原文 `text/plain; charset=utf-8`，响应头 `X-Entry-Id`（是条目时） | 1 MB |
-| `GET …/versions/{ver}/search?q=` | 按标题、别名、正文搜条目和文件 | 50 项 |
+| `GET …/versions/{ver}/search?q=` | 按标题、别名、正文搜条目和文件：`{items: [{kind: entry, id, type, title, snippet?} \| {kind: file, path, title}], total}` | 50 项 |
 
 ## 6. 血缘
 
 | 接口 | 说明 |
 |---|---|
-| `GET …/versions/{ver}/lineage?filter=all\|no_provenance&source=<来源 ID>` | 左列来源组 `[{id, kind: kb\|upload\|connector, name, documents?, tables?, items: [{id, title, kind: pdf\|doc\|xls\|…}]}]`；右列条目组 `[{type, count, entries: [{id, title, sources_count}]}]`，外加 `no_provenance: {count, entries}`；`links: [{source_doc, entry_id}]`（`filter=all` 时只给每组前 5 条和计数，选中条目再查详情） |
+| `GET …/versions/{ver}/lineage?filter=all\|no_provenance&source=<来源 ID>` | 左列来源组 `[{id, kind: kb\|upload\|connector, name, documents?, tables?, items: [{id, title, kind: pdf\|doc\|xls\|…}]}]`；右列条目组 `[{type, count, entries: [{id, title, sources_count}]}]`，外加 `no_provenance: {count, entries}`；`links: [{source_doc, entry_id}]`（只给页面上显示出来的条目的连线）；`flows: [{source: <来源组 ID>, type: <条目类型>, count}]` 是全部出处按「来源组 × 条目类型」的计数，聚合束线的粗细按它画 |
 | `GET …/versions/{ver}/lineage/entries/{entry_id}` | 选中条目：`{entry, summary, sources: [出处项], history: [{version, note}]}` |
 
 出处项：
@@ -136,6 +137,8 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 |---|---|
 | `GET/PUT /v1/packages/{pid}/access` | `{owner, members: [{type: user\|group, id, name, role: owner\|builder\|asker, size?}], tenant_read: bool}`；只有 `owner` 和 `onto-admin` 能改 |
 | `GET/PUT /v1/packages/{pid}/settings` | `{default_version, eval: {set_id\|null, cases, auto_before_publish: bool}}`；改 `default_version` 不影响已锁定的会话 |
+| `GET /v1/packages/{pid}/answer-guide` | 包的回答指引 `{text, updated_at, updated_by, source: manual\|rsi, history: [{at, source, rsi_task_id?}]}`。消费 run 的 `instructions` = 宿主系统提示 + 空行 + 回答指引（≤8000 字，超出时截断旧指引的尾部） |
+| `POST /v1/packages/{pid}/answer-guide` | `{instructions, mode: prepend\|replace, rsi_task_id?}`：采纳 RSI 结果时用 `prepend`（新指引放在旧指引前面，和 RSI 评测时的拼法一致）；要求 `owner` |
 
 ## 9. 评测与优化
 
@@ -144,7 +147,24 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 | `GET …/versions/{ver}/evaluations` | 这个版本的评测记录 `[{id, state, score, cases, passed, partial, failed, at}]` |
 | `POST …/versions/{ver}/evaluations` | 发起评测 `{set_id?}`，返回 `{id, state: queued}` |
 | `GET /v1/evaluations/{eid}/failures` | 失败题 `[{case_id, question, expected, actual, verdict, reason, category: knowledge\|usage\|data}]` |
-| `POST /v1/packages/{pid}/optimizations` | 「用 RSI 优化」的准备：`{version, evaluation_id}`。onto-hub 按失败题归因分流：知识类（缺失、语义模糊）排进建模请求；数据映射类进数据源待处理；其余作为 RSI 题集。返回 `{routed: {modeling: n, mapping: n}, rsi: {name, target_agent: "kb-consumer", package: {id, version}, dataset: {cases: [{case_id, input, reference: {answer}}]}}}`。插件后端拿 `rsi` 部分在 Swarm 里创建并启动 RSI 任务（RSI 驱动三方智能体见设计文档 D13） |
+| `POST /v1/packages/{pid}/optimizations` | 「用 RSI 优化」的准备：`{version, evaluation_id}`。onto-hub 按失败题归因分流：知识类（A 缺失、B 语义模糊）排进建模请求；数据映射类（C）进数据源待处理；题目本身有问题（D）进「题目待修」待处理；运行异常（E）只提示重测；其余作为 RSI 题集。返回 `{routed: {modeling: n, mapping: n}, rsi: {name, target_agent: "kb-consumer", package: {id, version}, dataset: {cases: [{case_id, input, reference: {answer}}]}}}`。插件后端拿 `rsi` 部分在 Swarm 里创建并启动 RSI 任务（RSI 驱动三方智能体见设计文档 D13） |
+
+RSI 任务的记录：`POST /v1/packages/{pid}/optimizations/{oid}/rsi-task {task_id}`（插件后端在 Swarm 里建好任务后登记）；`GET /v1/packages/{pid}/optimizations?version=` 列出优化记录 `[{id, version, routed, rsi: {task_id, state?, best_score?, adopted}}]`，概览「评测与优化」卡显示最近一条。RSI 任务的状态由插件后端从 Swarm 读，onto-hub 只存编号和是否已采纳。
+
+## 9.1 Hub 兼容的取包接口
+
+评测服务只会从知识包 Hub 取包（按 `{ontology_id, release_id, package_digest}`）。onto-hub 提供 Hub 的四个只读接口，评测服务的 Hub 地址指向 onto-hub，就能直接评测 onto-hub 里的任何版本（含映射修订版）：
+
+| 接口 | 映射 |
+|---|---|
+| `GET /hub-compat/api/packages` | 调用者能看的包，`ontology_id` = 包 ID |
+| `GET /hub-compat/api/packages/{ontology_id}/releases` | 版本列表，`release_id` = 版本号 |
+| `GET /hub-compat/api/packages/{ontology_id}/releases/{release_id}` | 版本回执，`package_digest` = 版本摘要 |
+| `GET /hub-compat/api/packages/{ontology_id}/releases/{release_id}/package` | 版本包文件（映射文件按 §3.2 生成），响应头 `X-Package-Digest` |
+
+`release_id` 只允许 `[A-Za-z0-9_-]`，所以版本号里的点换成连字符（`1.3.0` → `1-3-0`）。评测服务要求包文件顶层目录、manifest 的 `id`、`ontology_id` 三者一致，所以这里给出的包文件把顶层目录和 manifest `id` 改成包 ID，其余文件逐字节不变。
+
+鉴权照 Hub：`X-Hub-Service-Token`（onto-hub 部署配置里的评测服务令牌）加用户的 auth-server 令牌（onto-hub 按 auth-server 的公钥验签，用户名去掉联邦前缀 `kbs.<租户>.` 后对回 kb-suite 用户判权限）。
 
 ## 10. 事件
 

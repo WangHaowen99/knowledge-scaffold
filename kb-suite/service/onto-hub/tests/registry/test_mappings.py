@@ -52,3 +52,22 @@ def test_render_replaces_mapping_and_version_and_keeps_entries(demo_zip):
     assert pump == package.files["objects/补水泵.md"]
     assert render_zip(package, "1.1.0") == data
     assert digest(data).startswith("sha256:") and len(digest(data)) == 71
+
+
+def test_revision_mapping_file_leaves_out_attributes_onto_data_no_longer_serves(hub, demo_zip):
+    import json
+    import zipfile
+    from io import BytesIO
+
+    registry = hub.registry
+    package_id = hub.run(registry.create_package, name="p", description="", owner="alice")["id"]
+    hub.run(registry.register_release, package_id, zip_bytes=demo_zip("1.3.0"), origin={}, created_by={})
+    served = {"objects": {"补水泵": {"fields": {"泵编号": {}, "型号": {}}}}}
+    revision = hub.run(registry.register_revision, package_id, parent="1.0.0", origin={"kind": "mapping"},
+                       created_by={}, data_mappings=served)
+    assert revision["version"] == "1.0.1"
+    with zipfile.ZipFile(registry.zip_path(package_id, "1.0.1")) as archive:
+        name = next(n for n in archive.namelist() if n.endswith("mappings/object-data-mappings.json"))
+        mapping = json.loads(archive.read(name))
+    assert set(mapping["objects"]["补水泵"]["fields"]) == {"泵编号", "型号"}
+    assert "一次网" in mapping["objects"], "objects onto-data does not list keep every attribute"

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 from onto_kit.caller import Caller
+from onto_kit.delegation import Delegation
 
 
 class RegistryPort(Protocol):
@@ -26,7 +27,7 @@ class RegistryPort(Protocol):
     async def set_building(self, package_id: str, *, run_id: str | None, progress: dict | None) -> None: ...
 
     async def register_release(self, package_id: str, *, zip_bytes: bytes, origin: dict,
-                               created_by: dict) -> dict: ...
+                               created_by: dict, delegation: Delegation | None = None) -> dict: ...
 
     def zip_path(self, package_id: str, version: str) -> str: ...
 

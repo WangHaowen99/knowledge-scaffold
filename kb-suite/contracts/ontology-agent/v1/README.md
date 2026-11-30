@@ -19,7 +19,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 ## 2. 通用约定
 
 鉴权、错误、时间同 `ontology-package/v1` §2。另有两条：
-- provider 每轮用票据向 Swarm 换一张 `aud=onto-hub`、`scope="onto:read onto:write data:read"` 的委托令牌，放进 `X-Delegation-Token`。长任务由 onto-hub 在令牌的 `gnt` 之前用它向 Swarm 续期。
+- provider 每轮用票据向 Swarm 换一张 `aud=onto-hub`、`scope="onto:read onto:write data:read kb:read ks:act"` 的委托令牌，放进 `X-Delegation-Token`。长任务由 onto-hub 在令牌的 `gnt` 之前用它向 Swarm 续期。
 - 浏览器里的插件经插件后端转发，插件后端用 `plugin:kb-onto` 身份换令牌。
 
 ## 3. 会话上下文
@@ -38,7 +38,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 
 | 接口 | 说明 |
 |---|---|
-| `POST /v1/runs` | `{session_id, agent: "modeling"\|"consumer", message: {text, message_id}, turn: <整数>, instructions?: string}`；返回 201 `{run_id, state}`。同一会话同一时刻只有一个未结束的 run，否则回 409 `conflict`。`instructions` 是宿主给智能体的系统提示（Swarm 专家的提示词段、RSI 优化中的候选提示词），≤8000 字；消费 run 原样交给 `consumer-agent/v1` 的 `instructions`，建模 run 作为构建说明的前言 |
+| `POST /v1/runs` | `{session_id, agent: "modeling"\|"consumer", message: {text, message_id}, turn: <整数>, instructions?: string}`；返回 201 `{run_id, state}`。同一会话同一时刻只有一个未结束的 run，否则回 409 `conflict`。`instructions` 是宿主给智能体的系统提示（Swarm 专家的提示词段、RSI 优化中的候选提示词），≤8000 字；消费 run 交给 `consumer-agent/v1` 的 `instructions` 时，后面再拼上这个包的回答指引（`ontology-package/v1` §8）；建模 run 作为构建说明的前言 |
 | `GET /v1/runs/{run_id}` | `{run_id, session_id, agent, state, created_at, finished_at?, error?}` |
 | `GET /v1/runs/{run_id}/events?after=<seq>` | SSE，见 §5 |
 | `POST /v1/runs/{run_id}/steer` | `{text}`：运行中用户补充的话。建模转为对话插话，消费在下一轮生效 |
@@ -56,7 +56,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 | `state` | `{state, reason?}` | — |
 | `todo` | `{items: [{id, title, state: pending\|running\|done\|failed\|waiting, result?}]}` | `todo` 事项（右侧「进度」） |
 | `reference` | `{items: [{kind: package\|kb\|connector\|script, id, title, meta, locked?}]}` | 右侧「参考信息」 |
-| `artifact` | `{items: [{kind: package_version, title, meta, link}]}` | `file` 事项（右侧「产物」） |
+| `artifact` | `{items: [{kind: package_version, title, meta, link}]}`，`link` 是 onto-hub 上的版本包地址 `/v1/packages/{pid}/versions/{ver}/package.zip`（provider 只下载 onto-hub 同源的链接） | `file` 事项（右侧「产物」） |
 | `usage` | `{input_tokens, output_tokens}` | 用量 |
 | `finished` | `{state, error?: {code, message}}` | 一轮结束 |
 
@@ -119,7 +119,7 @@ provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出�
 
 ## 7. 智能体信息（设置页用）
 
-`GET /v1/agents`：`[{id: "kb-modeling"\|"kb-consumer", name, description, version, enabled, backend: {contract, provider, version, healthy}}]`
+`GET /v1/agents`：`[{id: "kb-modeling"\|"kb-consumer"\|"deepanalyze", name, description, version, enabled, backend: {contract, provider, version, healthy}}]`。DeepAnalyze 由 Swarm 用它自己的 provider 运行，onto-hub 只记开关（切换条据此隐藏），查不了它的后端，`healthy` 为 `null`
 `PUT /v1/agents/{id}`：`{enabled}`，要求租户角色 `onto-admin`。
 
 `GET /v1/shared-settings`：`{model: {name}, knowledge: {kbs, packages}, datasources: {connectors}, sandbox: {enabled}}`；`PUT` 同字段（只能改 `model.name`、`sandbox.enabled`），onto-hub 下发到两个适配服务。

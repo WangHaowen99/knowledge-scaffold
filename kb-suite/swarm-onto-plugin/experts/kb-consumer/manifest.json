@@ -1,0 +1,28 @@
+{
+  "package_type": "agent_template",
+  "name": "kb-consumer",
+  "version": "0.1.0",
+  "display_name": {
+    "zh": "消费",
+    "en": "Consumer"
+  },
+  "description": "本体包消费",
+  "display_description": {
+    "zh": "本体包消费",
+    "en": "Answers with ontology packages"
+  },
+  "avatar": "avatar.png",
+  "persona": {
+    "dir": "./persona"
+  },
+  "tags": [
+    {
+      "zh": "三方Harness",
+      "en": "External Harness"
+    }
+  ],
+  "runtime": {
+    "provider_name": "kb-consumer",
+    "config": {}
+  }
+}

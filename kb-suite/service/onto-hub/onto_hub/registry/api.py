@@ -168,11 +168,14 @@ async def register_version(request: Request, package_id: str, caller: Caller = D
     origin = meta.get("origin") if isinstance(meta.get("origin"), dict) else {}
     registry = _registry(request)
     if kind == REVISION:
+        data_mappings = meta.get("mappings") if isinstance(meta.get("mappings"), dict) else None
         return await registry.register_revision(package_id, parent=str(meta.get("parent") or ""), origin=origin,
-                                                created_by=_who(caller), zip_bytes=data)
+                                                created_by=_who(caller), zip_bytes=data,
+                                                delegation=caller.delegation, data_mappings=data_mappings)
     if data is None:
         raise ApiError("bad_request", "发布版本要带 zip_url 或上传 file")
-    return await registry.register_release(package_id, zip_bytes=data, origin=origin, created_by=_who(caller))
+    return await registry.register_release(package_id, zip_bytes=data, origin=origin, created_by=_who(caller),
+                                           delegation=caller.delegation)
 
 
 @router.get("/packages/{package_id}/versions/{version}")
@@ -300,42 +303,20 @@ async def get_settings(request: Request, package_id: str, caller: Caller = Depen
 async def put_settings(request: Request, package_id: str, body: dict = Body(...),
                        caller: Caller = Depends(need(MANAGE))) -> dict:
     _authorize(request, caller, package_id, MANAGE)
-    return await _registry(request).put_settings(package_id, body)
+    return await _registry(request).put_settings(package_id, body, caller)
 
 
-# ---------- evaluations ----------
-
-@router.get("/packages/{package_id}/versions/{version}/evaluations")
-async def list_evaluations(request: Request, package_id: str, version: str,
-                           caller: Caller = Depends(need(READ))) -> dict:
-    _version(request, caller, package_id, version)
-    items = _registry(request).list_evaluations(package_id, version)
-    return {"items": items, "total": len(items)}
+@router.get("/packages/{package_id}/answer-guide")
+async def get_answer_guide(request: Request, package_id: str, caller: Caller = Depends(need(READ))) -> dict:
+    _authorize(request, caller, package_id, READ)
+    return _registry(request).answer_guide(package_id)
 
 
-@router.post("/packages/{package_id}/versions/{version}/evaluations", status_code=201)
-async def start_evaluation(request: Request, package_id: str, version: str, body: dict = Body(default={}),
-                           caller: Caller = Depends(need(WRITE))) -> dict:
-    _authorize(request, caller, package_id, WRITE)
-    _version(request, caller, package_id, version)
-    set_id = body.get("set_id") if isinstance(body.get("set_id"), str) else None
-    return await _registry(request).start_evaluation(package_id, version, set_id, caller)
-
-
-@router.get("/evaluations/{evaluation_id}/failures")
-async def failures(request: Request, evaluation_id: str, caller: Caller = Depends(need(READ))) -> dict:
-    row = _registry(request).evaluation_row(evaluation_id)
-    _authorize(request, caller, row["package_id"], READ)
-    items = row["failures"] or []
-    return {"items": items, "total": len(items)}
-
-
-@router.post("/packages/{package_id}/optimizations", status_code=201)
-async def optimize(request: Request, package_id: str, body: dict = Body(...),
-                   caller: Caller = Depends(need(WRITE))) -> dict:
-    _authorize(request, caller, package_id, WRITE)
-    return await _registry(request).optimize(package_id, str(body.get("version") or ""),
-                                             str(body.get("evaluation_id") or ""))
+@router.post("/packages/{package_id}/answer-guide")
+async def post_answer_guide(request: Request, package_id: str, body: dict = Body(...),
+                            caller: Caller = Depends(need(MANAGE))) -> dict:
+    _authorize(request, caller, package_id, MANAGE)
+    return await _registry(request).put_answer_guide(package_id, body, caller)
 
 
 # ---------- events ----------

@@ -26,6 +26,7 @@ onto-hub 对「消费引擎」的要求。消费引擎加载本体包、回答�
 | `PUT /v1/packages/{pid}/versions/{ver}` | `{zip_url, digest, data_gateway: {url, profile, token_env}}`。适配服务下载 zip、导入引擎，并把这个包的数据源配成数据网关（profile 一般为 `<pid>@<ver>`）。同一 digest 重复调用直接返回 `{ready: true}` |
 | `POST /v1/sessions` | `{package_id, version, title?}` → `{session_id}`。适配服务按用户分引擎工作空间（避开引擎每人每工作空间的会话上限） |
 | `DELETE /v1/sessions/{sid}` | — |
+| `POST /v1/evaluation-workspaces` | `{package_id}` → `{workspace_id}`：给当前用户、这个包一个评测专用的引擎工作空间（不共享、不用于会话），评测服务按它跑题。同一用户同一包重复调用返回同一个 |
 
 ## 5. run
 

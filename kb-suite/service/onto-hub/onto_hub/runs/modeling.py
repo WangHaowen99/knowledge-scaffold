@@ -481,7 +481,7 @@ class ModelingFlow:
     async def _on_ready(self, data: dict) -> None:
         counts = data.get("counts") or {}
         delta = data.get("delta") or self.changes.get("added") or {}
-        state = {"version": self.next,
+        state = {"version": self.next, "package_id": (getattr(self, "package", None) or {}).get("id"),
                  "counts": {k: int(counts.get(k) or 0) for k in ("objects", "operations", "rules", "metrics")},
                  "delta": delta, "published": False, "changes": self.changes, "changes_open": False}
         actions = [{"id": "view_changes", "label": "查看变更", "enabled": True},
@@ -545,8 +545,9 @@ class ModelingFlow:
                       "release_ref": release.get("release_ref"), "run_id": self.handle.run_id}
             if isinstance(release.get("hub_ref"), dict):
                 origin["hub_ref"] = release["hub_ref"]
+            # the publisher's delegation: "evaluate before publishing" runs the evaluation as them
             version = await self.s.registry.register_release(pid, zip_bytes=zip_bytes, created_by=call.identity.brief,
-                                                             origin=origin)
+                                                             origin=origin, delegation=call.identity.delegation)
             self.version = version
             number = str(version.get("version") or self.next)
             await self.ctx.update_card(card_id, lambda s: s.update(published=True, version=number),

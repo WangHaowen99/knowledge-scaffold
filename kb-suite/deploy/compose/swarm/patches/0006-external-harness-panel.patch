@@ -1,0 +1,685 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 20:47:21 +0800
+Subject: [PATCH 6/6] =?UTF-8?q?feat(harness):=20=E4=B8=89=E6=96=B9?=
+ =?UTF-8?q?=E4=B8=93=E5=AE=B6=E4=BA=A4=E4=BB=98=E7=9A=84=E6=96=87=E4=BB=B6?=
+ =?UTF-8?q?=E5=92=8C=E5=8F=82=E8=80=83=E4=BF=A1=E6=81=AF=E8=BF=9B=E5=8F=B3?=
+ =?UTF-8?q?=E4=BE=A7=E9=9D=A2=E6=9D=BF?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+配合 agent-core 的条目投影（todo、subagent、file、reference）：
+- file.delivered：只给 harness 工作区内的普通文件签下载令牌，转成和
+  send_file_to_user 一样的 chat.file，进「产物」；渠道不允许发文件或企业版时不发；
+  团队流丢弃，不转发裸路径
+- references.updated：整表转成浏览器事件 harness.references（Web 通道整份转发
+  harness.* 的载荷，白名单外的事件只剩 content），右侧「参考信息」在技能之前列出
+  （标题 + 说明一行）；每个会话只保留最新一份
+- todo.updated、subagent_* 沿用原生解析，不用改
+
+单测：tests/unit_tests/agentserver/test_external_harness_helpers.py；
+前端 npm run test:external-references。
+---
+ .../channels/web/frontend/package.json        |   1 +
+ .../src/components/ToolPanel/index.tsx        |  26 +-
+ .../externalReferences/referenceStore.ts      |  65 +++++
+ .../web/frontend/src/hooks/useWebSocket.ts    |   7 +
+ .../tests/externalReferences.test.mjs         |  37 +++
+ .../agent_adapter/external_harness_helpers.py | 128 +++++++++-
+ jiuwenswarm/server/utils/stream_utils.py      |   6 +
+ .../test_external_harness_helpers.py          | 239 ++++++++++++++++++
+ 8 files changed, 500 insertions(+), 9 deletions(-)
+ create mode 100644 jiuwenswarm/channels/web/frontend/src/features/externalReferences/referenceStore.ts
+ create mode 100644 jiuwenswarm/channels/web/frontend/tests/externalReferences.test.mjs
+
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+index 52d88b522..0724f6e17 100644
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -11,6 +11,7 @@
+     "test:editable-combobox": "esbuild src/components/SessionSidebar/EditableCombobox.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/editable-combobox/EditableCombobox.mjs && node --test tests/editableCombobox.test.mjs",
+     "test:ttse-work-mode": "node scripts/test-ttse-work-mode.mjs",
+     "test:plugin-replacement": "node --test tests/pluginReplacement.test.mjs",
++    "test:external-references": "esbuild src/features/externalReferences/referenceStore.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/external-references/referenceStore.mjs && node --test tests/externalReferences.test.mjs",
+     "test:application-plugin-outlets": "esbuild src/applicationPlugins/taskOutlets.tsx src/applicationPlugins/connectorTabRequest.ts --bundle --packages=external --platform=node --format=esm --jsx=automatic --outdir=node_modules/.cache/application-plugin-outlets --out-extension:.js=.mjs && node --test tests/applicationPluginTaskOutlets.test.mjs",
+     "test:multimodal-model-dialog": "node --test tests/multimodalModelDialog.test.mjs",
+     "test:multimodal-settings": "esbuild src/features/settings/services/multimodalSettings.ts src/features/settings/services/SettingsSaveQueue.ts src/components/form/core/FormStore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/multimodal-settings && node --test tests/multimodalSettings.test.mjs tests/multimodalSelect.test.mjs tests/multimodalSaving.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
+index fddc196a3..eb3f7b9d2 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
+@@ -63,6 +63,11 @@ import './ToolPanel.css';
+ import { SessionAssetList } from '../../features/sessionAssets/SessionAssetList';
+ import { selectSessionAssets, useSessionAssetsStore } from '../../features/sessionAssets/sessionAssets';
+ import { applicationTasksToTeamTasks, EMPTY_APPLICATION_TASKS, useApplicationTaskStore } from '../../applicationPlugins/taskProgressStore';
++import {
++  EMPTY_EXTERNAL_REFERENCES,
++  externalReferencesToTasks,
++  useExternalReferenceStore,
++} from '../../features/externalReferences/referenceStore';
+ 
+ /** 规划/性能模式下把 TodoItem 降级映射为 TeamTask，复用 TaskPlanningPanel 紧凑态样式 */
+ function todoItemToTeamTask(todo: TodoItem): TeamTask {
+@@ -259,6 +264,13 @@ export function ToolPanel({
+       status: 'completed' as const,
+     }));
+   }, [messages, toolExecutions]);
++  const externalReferences = useExternalReferenceStore(
++    (s) => s.sessions[activeSessionId ?? ''] ?? EMPTY_EXTERNAL_REFERENCES,
++  );
++  const referenceTasks = useMemo(
++    () => [...externalReferencesToTasks(externalReferences), ...skillTasks],
++    [externalReferences, skillTasks],
++  );
+   const teamLeaderMemberIds = useSessionStore(s => s.runtimes[conversationId]?.teamLeaderMemberIds ?? []);
+   const memberTasks = useMemo(
+     () =>
+@@ -973,20 +985,26 @@ export function ToolPanel({
+         <CollapsibleSection
+           title={t('references.tab')}
+           icon={<img src={artifactsIcon} width={16} height={16} aria-hidden="true" />}
+-          childCount={skillTasks.length}
++          childCount={referenceTasks.length}
+           showExpandButton={false}
+           dataTestId="tool-panel-references"
+           defaultCollapsed
+           autoExpandOnContent
+         >
+           <CompactTaskList
+-            tasks={skillTasks}
++            tasks={referenceTasks}
+             members={[]}
+             hideAssignee
+             emptyText={t('references.empty')}
+             emptyIllustration={emptyReferencesIcon}
+-            renderStatusIcon={() => (
+-              <img src={skillIcon} width={16} height={16} aria-hidden="true" className="shrink-0" />
++            renderStatusIcon={(task) => (
++              <img
++                src={task.task_id.startsWith('reference:') ? artifactsIcon : skillIcon}
++                width={16}
++                height={16}
++                aria-hidden="true"
++                className="shrink-0"
++              />
+             )}
+           />
+         </CollapsibleSection>
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/externalReferences/referenceStore.ts b/jiuwenswarm/channels/web/frontend/src/features/externalReferences/referenceStore.ts
+new file mode 100644
+index 000000000..0b73d3cf0
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/features/externalReferences/referenceStore.ts
+@@ -0,0 +1,65 @@
++import { create } from 'zustand';
++import type { TeamTask } from '../../stores/sessionStore';
++
++/**
++ * What a third-party agent consulted in its latest turn (a knowledge base, an ontology
++ * package, a data source, a script ...), from its `harness.references` events. Each event
++ * carries the whole list; the right panel shows it under References next to the skills used.
++ */
++export interface ExternalReference {
++  id?: string;
++  kind: string;
++  title: string;
++  meta?: string;
++  locked?: boolean;
++}
++
++const MAX_REFERENCES = 100;
++export const EMPTY_EXTERNAL_REFERENCES: ExternalReference[] = [];
++
++function readReference(raw: unknown): ExternalReference | null {
++  if (!raw || typeof raw !== 'object') return null;
++  const value = raw as Record<string, unknown>;
++  const title = typeof value.title === 'string' ? value.title.trim() : '';
++  if (!title) return null;
++  return {
++    ...(typeof value.id === 'string' && value.id ? { id: value.id } : {}),
++    kind: typeof value.kind === 'string' && value.kind ? value.kind : 'other',
++    title,
++    meta: typeof value.meta === 'string' ? value.meta : '',
++    locked: value.locked === true,
++  };
++}
++
++/** The references an event carries; anything but a list of titled entries reads as empty. */
++export function readExternalReferences(items: unknown): ExternalReference[] {
++  if (!Array.isArray(items)) return EMPTY_EXTERNAL_REFERENCES;
++  const out: ExternalReference[] = [];
++  for (const item of items.slice(0, MAX_REFERENCES)) {
++    const reference = readReference(item);
++    if (reference) out.push(reference);
++  }
++  return out;
++}
++
++export const useExternalReferenceStore = create<{
++  sessions: Record<string, ExternalReference[]>;
++  setReferences: (sessionId: string, items: unknown) => void;
++}>((set) => ({
++  sessions: {},
++  setReferences: (sessionId, items) =>
++    set((state) => {
++      if (!sessionId || sessionId === 'new') return state;
++      return { sessions: { ...state.sessions, [sessionId]: readExternalReferences(items) } };
++    }),
++}));
++
++/** References as rows of the panel's compact list: title, with the meta line under it. */
++export function externalReferencesToTasks(references: ExternalReference[]): TeamTask[] {
++  return references.map((reference, index) => ({
++    task_id: `reference:${reference.id ?? `${reference.kind}:${index}`}`,
++    title: reference.title,
++    content: reference.meta || undefined,
++    status: 'completed' as const,
++  }));
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+index 0261658e6..2347cb439 100644
+--- a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
++++ b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+@@ -24,6 +24,7 @@ import {
+ } from '../features/sessionAssets/sessionAssets';
+ import { useEffect, useRef, useCallback, useState } from 'react';
+ import { registerApplicationQuestionController } from '../applicationPlugins/taskProgressStore';
++import { useExternalReferenceStore } from '../features/externalReferences/referenceStore';
+ import { toast } from '../components/ui/Toast/toastStore';
+ import { isSkillPackagePrompt } from '../components/InteractionSlot/promptRouting';
+ import { useTranslation } from 'react-i18next';
+@@ -4891,6 +4892,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+         const todos = Array.isArray(payload.todos) ? payload.todos : [];
+         useTodoStore.getState().setTodos(sessionId, todos as Parameters<ReturnType<typeof useTodoStore.getState>['setTodos']>[1]);
+       }),
++      // A third-party agent's references (what its turn consulted), shown in the right panel.
++      webClient.on('harness.references', ({ payload }) => {
++        const sessionId = resolveEventSessionId(payload);
++        if (!sessionId) return;
++        useExternalReferenceStore.getState().setReferences(sessionId, payload.items);
++      }),
+       webClient.on('goal.snapshot', ({ payload }) => {
+         if (shouldDropDuplicatedEvent('goal.snapshot', payload)) return;
+         applyGoalSnapshot(payload);
+diff --git a/jiuwenswarm/channels/web/frontend/tests/externalReferences.test.mjs b/jiuwenswarm/channels/web/frontend/tests/externalReferences.test.mjs
+new file mode 100644
+index 000000000..a617ad3be
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/externalReferences.test.mjs
+@@ -0,0 +1,37 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++
++const {
++  externalReferencesToTasks,
++  readExternalReferences,
++  useExternalReferenceStore,
++} = await import('../node_modules/.cache/external-references/referenceStore.mjs');
++
++test('a references event replaces the session list with its titled entries', () => {
++  const store = useExternalReferenceStore.getState();
++  store.setReferences('s1', [
++    { id: 'pkg_1@1.3.0', kind: 'package', title: ' 换热站运维本体 v1.3.0 ', meta: '本会话锁定此版本', locked: true },
++    { kind: 'kb', title: '换热站运维知识库', meta: 3 },
++    { kind: 'script' },
++    'junk',
++  ]);
++  store.setReferences('new', [{ kind: 'kb', title: 'ignored' }]);
++  assert.deepEqual(useExternalReferenceStore.getState().sessions.s1, [
++    { id: 'pkg_1@1.3.0', kind: 'package', title: '换热站运维本体 v1.3.0', meta: '本会话锁定此版本', locked: true },
++    { kind: 'kb', title: '换热站运维知识库', meta: '', locked: false },
++  ]);
++  assert.equal(useExternalReferenceStore.getState().sessions.new, undefined);
++  useExternalReferenceStore.getState().setReferences('s1', 'not a list');
++  assert.deepEqual(useExternalReferenceStore.getState().sessions.s1, []);
++});
++
++test('references become completed rows with the meta line under the title', () => {
++  const rows = externalReferencesToTasks(readExternalReferences([
++    { id: 'kb_1', kind: 'kb', title: '换热站运维知识库', meta: '3 处引用' },
++    { kind: 'script', title: 'calc_loss_rate.py' },
++  ]));
++  assert.deepEqual(rows, [
++    { task_id: 'reference:kb_1', title: '换热站运维知识库', content: '3 处引用', status: 'completed' },
++    { task_id: 'reference:script:1', title: 'calc_loss_rate.py', content: undefined, status: 'completed' },
++  ]);
++});
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+index 582bbc7a1..087266414 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+@@ -57,6 +57,15 @@ logger = logging.getLogger(__name__)
+ _BINDING_LOCK = threading.RLock()
+ _EXTERNAL_HARNESS_KIND = "external_harness"
+ _TERMINAL_KINDS = frozenset({"finished", "failed", "aborted"})
++# Chunk types HarnessIOAdapter gives a file the provider delivered and the list of
++# what a turn consulted (agent-core ``harness_providers.item_projection``). Kept literal
++# so this module still imports against an agent-core that predates them.
++_FILE_DELIVERED = "file.delivered"
++_REFERENCES_UPDATED = "references.updated"
++# The browser event for it. The web channel forwards harness.* payloads whole; an event
++# outside its allowlists would reach the browser as {session_id, content} only.
++_REFERENCES_EVENT = "harness.references"
++_MAX_REFERENCES = 100
+ _PROVIDER_TO_CLI_AGENT = {
+     "claudecode": "claude",
+     "codex": "codex",
+@@ -1371,6 +1380,14 @@ def _bind_external_workspace(adapter: Any, inputs: dict[str, Any]) -> None:
+         adapter._project_dir = selected  # pylint: disable=protected-access
+ 
+ 
++def _external_session_id(adapter: Any, request: AgentRequest) -> str:
++    return str(
++        getattr(adapter, "_parent_session_id", None)
++        or request.session_id
++        or "default"
++    )
++
++
+ def _external_workspace(adapter: Any, session_id: str) -> Path:
+     project_dir = str(getattr(adapter, "_project_dir", "") or "").strip()
+     if project_dir:
+@@ -1389,11 +1406,7 @@ async def _ensure_external_harness(
+     binding = getattr(adapter, "_external_harness_binding", None)
+     if not isinstance(binding, dict):
+         raise ValueError(_error_text("binding_missing"))
+-    session_id = str(
+-        getattr(adapter, "_parent_session_id", None)
+-        or request.session_id
+-        or "default"
+-    )
++    session_id = _external_session_id(adapter, request)
+     language_resolver = getattr(adapter, "_resolve_runtime_language", None)
+     if callable(language_resolver):
+         language = language_resolver()
+@@ -1513,6 +1526,89 @@ def _project_external_user_input(chunk: OutputSchema) -> dict[str, Any] | None:
+     }
+ 
+ 
++def _delivered_file_event(
++    adapter: Any,
++    request: AgentRequest,
++    payload: Any,
++) -> dict[str, Any] | None:
++    """Turn a file the External Harness delivered into a ``chat.file`` event.
++
++    The entry matches what ``send_file_to_user`` sends. Its download token lets
++    whoever holds it read the path it signs, so a token is issued only for a
++    regular file inside the workspace this harness was started in (symlinks
++    resolved), on a channel that allows file delivery. Enterprise deployments
++    deliver files through the object store, which this path does not do, so
++    they get no event.
++    """
++    from jiuwenswarm.agents.harness.common.tools.file_delivery_policy import (
++        is_send_file_enabled,
++    )
++    from jiuwenswarm.agents.harness.common.tools.send_file_to_user import (
++        looks_like_skill_package,
++    )
++    from jiuwenswarm.agents.harness.common.tools.web_file_download import (
++        build_file_download_info,
++    )
++    from jiuwenswarm.common.config import get_config
++    from jiuwenswarm.enterprise import is_enterprise
++
++    if not isinstance(payload, dict) or is_enterprise():
++        return None
++    if not is_send_file_enabled(get_config(), str(request.channel_id or "")):
++        return None
++    raw_path = payload.get("path")
++    if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
++        return None
++    session_id = _external_session_id(adapter, request)
++    workspace = _external_workspace(adapter, session_id)
++    try:
++        path = Path(raw_path).resolve(strict=True)
++    except (OSError, RuntimeError, ValueError):
++        return None
++    if path == workspace or not path.is_relative_to(workspace) or not path.is_file():
++        return None
++    name = Path(str(payload.get("name") or "")).name
++    if name in ("", ".", ".."):
++        name = path.name
++    download = build_file_download_info(
++        str(path),
++        name,
++        session_id,
++        user_id=str(getattr(request, "user_id", None) or ""),
++    )
++    return {
++        "event_type": "chat.file",
++        "files": [
++            {
++                "path": str(path),
++                **download,
++                "is_skill_package": looks_like_skill_package(path),
++            }
++        ],
++    }
++
++
++def _references_event(payload: Any) -> dict[str, Any] | None:
++    """What a turn consulted, for the right panel's references; None when malformed.
++
++    agent-core already rebuilt the list from known fields; only its shape is
++    checked again here, since the stream is the browser's input.
++    """
++    raw = payload.get("items") if isinstance(payload, dict) else None
++    if not isinstance(raw, list):
++        return None
++    items = [
++        {
++            key: entry[key]
++            for key in ("id", "kind", "title", "meta", "locked")
++            if key in entry
++        }
++        for entry in raw[:_MAX_REFERENCES]
++        if isinstance(entry, dict) and isinstance(entry.get("title"), str)
++    ]
++    return {"event_type": _REFERENCES_EVENT, "items": items}
++
++
+ async def _parse_external_chunk(chunk: OutputSchema, *, has_streamed_answer: bool) -> dict[str, Any] | None:
+     projected = _project_external_user_input(chunk)
+     if projected is not None:
+@@ -1705,6 +1801,28 @@ async def process_external_harness_stream(
+                     )
+                 return
+ 
++            if chunk.type == _FILE_DELIVERED:
++                event = await asyncio.to_thread(
++                    _delivered_file_event,
++                    adapter,
++                    request,
++                    chunk.payload,
++                )
++                if event is None:
++                    logger.info(
++                        "External Harness file not delivered for session %s: "
++                        "outside the workspace, not a file, or delivery is off",
++                        request.session_id,
++                    )
++                else:
++                    yield _response_chunk(request, event, complete=False)
++                continue
++            if chunk.type == _REFERENCES_UPDATED:
++                event = _references_event(chunk.payload)
++                if event is not None:
++                    yield _response_chunk(request, event, complete=False)
++                continue
++
+             parsed = await _parse_external_chunk(
+                 chunk,
+                 has_streamed_answer=has_streamed_answer,
+diff --git a/jiuwenswarm/server/utils/stream_utils.py b/jiuwenswarm/server/utils/stream_utils.py
+index d6f69bf11..cd5297c03 100644
+--- a/jiuwenswarm/server/utils/stream_utils.py
++++ b/jiuwenswarm/server/utils/stream_utils.py
+@@ -342,6 +342,12 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
+     if chunk_type == "chat.ask_user_question":
+         return parse_ask_user_question_payload(payload)
+ 
++    if chunk_type == "file.delivered":
++        # A file an External Harness delivered. Only the External Harness
++        # expert stream issues its download link (as chat.file); other streams
++        # drop it rather than forward a bare host path.
++        return None
++
+     if isinstance(chunk_type, str) and "." in chunk_type:
+         if chunk_type == "context.usage":
+             usage_payload = normalize_context_usage_payload(payload)
+diff --git a/tests/unit_tests/agentserver/test_external_harness_helpers.py b/tests/unit_tests/agentserver/test_external_harness_helpers.py
+index 819bae98f..75506d00f 100644
+--- a/tests/unit_tests/agentserver/test_external_harness_helpers.py
++++ b/tests/unit_tests/agentserver/test_external_harness_helpers.py
+@@ -32,6 +32,7 @@ from jiuwenswarm.server.runtime.session.session_metadata import (
+     get_session_metadata,
+     init_session_metadata,
+ )
++from jiuwenswarm.server.utils.stream_utils import parse_stream_chunk
+ 
+ 
+ @pytest.mark.skipif(sys.platform != "win32", reason="Windows CLI preservation")
+@@ -1260,3 +1261,241 @@ async def test_external_user_input_question_carries_the_interrupt_id() -> None:
+     assert parsed["request_id"] == "ext-q"
+     assert parsed["interrupt_id"] == "ext-q"
+     assert parsed["kind"] == "ask_user"
++
++
++
++
++def _external_turn_adapter(workspace: Path, *chunks: OutputSchema) -> SimpleNamespace:
++    """A session bound to a running External Harness whose next turn yields ``chunks``."""
++    turn = [
++        OutputSchema(type=TURN_LIFECYCLE, index=0, payload={"turn_id": "turn-1", "kind": "started"}),
++        *chunks,
++        OutputSchema(
++            type=TURN_LIFECYCLE,
++            index=99,
++            payload={"turn_id": "turn-1", "kind": "finished", "final_output": "done"},
++        ),
++    ]
++
++    async def _outputs():
++        for chunk in turn:
++            yield chunk
++
++    io = SimpleNamespace(
++        state=HarnessState.IDLE,
++        has_pending_interrupt=lambda: False,
++        send=AsyncMock(
++            return_value=SendReceipt(
++                message_id="message-1",
++                turn_id="turn-1",
++                accepted_mode=DeliveryMode.AUTO,
++            )
++        ),
++        outputs=_outputs,
++    )
++    return SimpleNamespace(
++        _external_harness=io,
++        _external_harness_binding={
++            "kind": "external_harness",
++            "agent_template_name": "custom-expert",
++            "provider_name": "custom",
++        },
++        _parent_session_id="external-session",
++        _project_dir=str(workspace),
++    )
++
++
++async def _run_external_turn(adapter: SimpleNamespace, *, channel_id: str = "web") -> list[dict[str, Any]]:
++    request = AgentRequest(
++        request_id="external-request",
++        channel_id=channel_id,
++        session_id="external-session",
++        req_method=ReqMethod.CHAT_SEND,
++        params={"query": "write the report"},
++    )
++    return [
++        chunk.payload
++        async for chunk in external_harness_helpers.process_external_harness_stream(
++            adapter,
++            request,
++            {"query": "write the report"},
++        )
++    ]
++
++
++def _delivered(path: Path | str, name: str = "report.md") -> OutputSchema:
++    return OutputSchema(
++        type="file.delivered",
++        index=1,
++        payload={"path": str(path), "name": name, "size": 1, "mime_type": "text/markdown", "item_id": "call-1:file"},
++    )
++
++
++@pytest.mark.asyncio
++async def test_external_delivered_file_becomes_a_chat_file_with_a_download_link(tmp_path: Path) -> None:
++    from jiuwenswarm.agents.harness.common.tools.web_file_download import validate_file_download_token
++
++    workspace = tmp_path / "workspace"
++    (workspace / "out").mkdir(parents=True)
++    report = workspace / "out" / "report.txt"
++    report.write_text("report", encoding="utf-8")
++
++    payloads = await _run_external_turn(_external_turn_adapter(workspace, _delivered(report, "../Report.txt")))
++
++    assert [payload["event_type"] for payload in payloads] == ["chat.file", "chat.final"]
++    [entry] = payloads[0]["files"]
++    assert entry["path"] == str(report.resolve())
++    # Size and type are the host's own reading, as for send_file_to_user, not the provider's claim.
++    assert (entry["name"], entry["size"], entry["mime_type"]) == ("Report.txt", report.stat().st_size, "text/plain")
++    assert entry["is_skill_package"] is False
++    assert entry["download_url"].startswith("/file-api/download?token=")
++    token = validate_file_download_token(entry["download_token"], session_id="external-session")
++    assert token is not None
++    assert token["path"] == str(report.resolve())
++
++
++@pytest.mark.parametrize("case", ["outside", "symlink_out", "directory", "relative", "missing", "workspace"])
++@pytest.mark.asyncio
++async def test_external_file_outside_the_workspace_gets_no_download_link(tmp_path: Path, case: str) -> None:
++    workspace = tmp_path / "workspace"
++    (workspace / "sub").mkdir(parents=True)
++    secret = tmp_path / "secret.txt"
++    secret.write_text("secret", encoding="utf-8")
++    if case == "symlink_out":
++        link = workspace / "report.md"
++        try:
++            link.symlink_to(secret)
++        except OSError:
++            pytest.skip("symlinks are not permitted here")
++    paths = {
++        "outside": secret,
++        "symlink_out": workspace / "report.md",
++        "directory": workspace / "sub",
++        "relative": "report.md",
++        "missing": workspace / "missing.md",
++        "workspace": workspace,
++    }
++
++    payloads = await _run_external_turn(_external_turn_adapter(workspace, _delivered(paths[case])))
++
++    assert payloads == [{"event_type": "chat.final", "content": "done"}]
++
++
++@pytest.mark.asyncio
++async def test_external_file_follows_the_channel_and_edition_delivery_policy(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    import jiuwenswarm.enterprise as enterprise
++
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    report = workspace / "report.md"
++    report.write_text("# report", encoding="utf-8")
++
++    # Xiaoyi has no file delivery path at all (file_delivery_policy).
++    no_delivery = await _run_external_turn(
++        _external_turn_adapter(workspace, _delivered(report)),
++        channel_id="xiaoyi",
++    )
++    monkeypatch.setattr(enterprise, "is_enterprise", lambda: True)
++    enterprise_edition = await _run_external_turn(_external_turn_adapter(workspace, _delivered(report)))
++
++    assert no_delivery == [{"event_type": "chat.final", "content": "done"}]
++    assert enterprise_edition == [{"event_type": "chat.final", "content": "done"}]
++
++
++@pytest.mark.asyncio
++async def test_external_todo_and_subagent_chunks_render(tmp_path: Path) -> None:
++    """The panel chunks an External Harness emits reuse the native agent's parsing."""
++    todo = OutputSchema(
++        type="todo.updated",
++        index=1,
++        payload={"todos": [{"id": "t1", "content": "Collect", "activeForm": "Collect", "status": "in_progress"}]},
++    )
++    status = OutputSchema(
++        type="subagent_updated",
++        index=2,
++        payload={
++            "subagent_updated": {
++                "subagent_id": "sub-1",
++                "sub_session_id": "sub-1",
++                "parent_session_id": "external-session",
++                "subagent_type": "pipeline",
++                "display_name": "reviewer",
++                "role": "",
++                "task_description": "Check the numbers",
++                "status": "running",
++                "turn_outcome": None,
++                "closed_at": None,
++                "closed_reason": None,
++                "error": None,
++                "created_at": 1.0,
++                "updated_at": 1.0,
++                "revision": 1,
++                "lifecycle": "live",
++                "can_send_input": False,
++                "needs_resume": False,
++            }
++        },
++    )
++    activity = OutputSchema(
++        type="subagent_activity",
++        index=3,
++        payload={
++            "subagent_activity": {
++                "subagent_id": "sub-1",
++                "task_id": "sub-1",
++                "seq": 1,
++                "kind": "thinking",
++                "summary": "plan",
++                "at_ms": 2.0,
++                "phase_id": 0,
++                "parent_session_id": "external-session",
++            }
++        },
++    )
++
++    payloads = await _run_external_turn(_external_turn_adapter(tmp_path, todo, status, activity))
++
++    assert [payload["event_type"] for payload in payloads] == [
++        "todo.updated",
++        "chat.subtask_update",
++        "chat.subagent_activity",
++        "chat.final",
++    ]
++    assert payloads[0]["todos"][0]["status"] == "in_progress"
++    assert payloads[1]["subagent_id"] == "sub-1"
++
++
++def test_team_stream_drops_a_delivered_file() -> None:
++    assert parse_stream_chunk(_delivered("/srv/workspace/report.md")) is None
++
++
++@pytest.mark.asyncio
++async def test_external_references_become_a_reference_list_event(tmp_path: Path) -> None:
++    references = OutputSchema(
++        type="references.updated",
++        index=1,
++        payload={
++            "items": [
++                {"kind": "package", "title": "Heat station ontology v1.3.0", "meta": "locked", "locked": True,
++                 "id": "pkg_1@1.3.0", "extra": "dropped"},
++                {"kind": "kb", "meta": "no title"},
++            ]
++        },
++    )
++    malformed = OutputSchema(type="references.updated", index=2, payload={"items": "x"})
++
++    payloads = await _run_external_turn(_external_turn_adapter(tmp_path, references, malformed))
++
++    assert payloads == [
++        {
++            "event_type": "harness.references",
++            "items": [
++                {"id": "pkg_1@1.3.0", "kind": "package", "title": "Heat station ontology v1.3.0", "meta": "locked",
++                 "locked": True},
++            ],
++        },
++        {"event_type": "chat.final", "content": "done"},
++    ]

@@ -9,7 +9,9 @@ from typing import Mapping
 IDENTITY_MODES = ("exchange", "static")
 GATEWAY_MODES = ("relay", "direct")
 SANDBOX_MODES = ("jiuwenbox", "local")
-DEFAULT_GATEWAY_TOKEN_ENV = "CONSUMER_ADAPTER_GATEWAY_TOKEN"  # noqa: S105 - the name of an env var, not a secret
+# names of env vars, not secrets: onto-data's gateway key (what onto-hub sends as token_env) and the older name
+DEFAULT_GATEWAY_TOKEN_ENV = "ONTODATA_GATEWAY_KEY"  # noqa: S105
+DEFAULT_GATEWAY_TOKEN_ENVS = "ONTODATA_GATEWAY_KEY,CONSUMER_ADAPTER_GATEWAY_TOKEN"  # noqa: S105
 DEFAULT_MODEL_BASE_URL_ENV = "CONSUMER_ADAPTER_MODEL_BASE_URL"
 
 
@@ -60,7 +62,7 @@ class Settings:
     service_password: str = field(default="", repr=False)
     gateway_mode: str = "relay"
     relay_url: str = ""
-    gateway_token_envs: frozenset[str] = frozenset({DEFAULT_GATEWAY_TOKEN_ENV})
+    gateway_token_envs: frozenset[str] = frozenset(DEFAULT_GATEWAY_TOKEN_ENVS.split(","))
     gateway_timeout_s: int = 30
     gateway_max_rows: int = 200
     hub_url: str = ""
@@ -100,7 +102,7 @@ class Settings:
             service_password=env.get("CONSUMER_ADAPTER_SERVICE_PASSWORD") or "",
             gateway_mode=_choice(env, "CONSUMER_ADAPTER_GATEWAY_MODE", "relay", GATEWAY_MODES),
             relay_url=(env.get("CONSUMER_ADAPTER_RELAY_URL") or "").strip(),
-            gateway_token_envs=_names(env.get("CONSUMER_ADAPTER_GATEWAY_TOKEN_ENVS", ""), DEFAULT_GATEWAY_TOKEN_ENV),
+            gateway_token_envs=_names(env.get("CONSUMER_ADAPTER_GATEWAY_TOKEN_ENVS", ""), DEFAULT_GATEWAY_TOKEN_ENVS),
             gateway_timeout_s=_int(env, "CONSUMER_ADAPTER_GATEWAY_TIMEOUT_S", 30),
             gateway_max_rows=_int(env, "CONSUMER_ADAPTER_GATEWAY_MAX_ROWS", 200),
             hub_url=(env.get("CONSUMER_ADAPTER_HUB_URL") or "").strip(),

@@ -27,7 +27,7 @@ onto-hub 只认本契约，不认识具体的建模产品。
 ```json
 {"contract": "modeling-agent/v1",
  "provider": {"type": "onto-modeling", "version": "…", "label": "建模"},
- "features": ["materials.map", "questions", "auto_build", "check", "release.zip", "anchors.file", "evaluation"],
+ "features": ["materials.map", "questions", "auto_build", "check", "release.zip", "anchors.file"],
  "limits": {"max_material_mb": 20, "max_materials": 500}}
 ```
 
@@ -84,13 +84,9 @@ onto-hub 自己保存 `path → source` 的对照，用来把出处换算成知�
 
 引擎需要什么身份由适配服务负责换取，onto-hub 只给委托令牌。参考实现的做法：用委托令牌向 auth-server 做 RFC 8693 令牌交换（`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`），拿到这个用户的 auth-server 令牌去调 onto-modeling。工作区属于这个用户；同一个包的工作区由包的 `builder` 共同使用，适配服务在引擎侧把他们加为项目成员（引擎支持时）或以包的主人身份运行（引擎只支持单一所有者时，审计里另记实际操作人）。
 
-## 9. 评测（可选能力 `evaluation`）
+## 9. 评测
 
-| 接口 | 说明 |
-|---|---|
-| `POST /v1/evaluations` | `{package_zip_url, version_label, set_id?, data_gateway: {url, token_ref, profile}}`；返回 `{evaluation_id}` |
-| `GET /v1/evaluations/{eid}` | `{state, score, cases, passed, partial, failed, at}` |
-| `GET /v1/evaluations/{eid}/failures` | `[{case_id, question, expected, actual, verdict, reason}]` |
+不在本契约里。评测由 onto-hub 直接对接评测服务（设计文档 D14），建模引擎不参与。
 
 ## 10. 兼容
 

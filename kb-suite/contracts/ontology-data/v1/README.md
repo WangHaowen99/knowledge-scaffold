@@ -73,6 +73,12 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
 }
 ```
 
+界面用到的可选字段（有就照它显示，没有时页面自己生成文字）：
+- 顶层 `suggestions: [{connector_id, name, type, state: "unbound"|"bound", hint}]`：建议绑定的连接器，例如「管网图谱 · Neo4j · 管段、阀门的连接关系」。
+- 对象上 `notes: [{status: ok|warn, text}]`：「AI 怎么配的」，例如「规格表：泵编号不重复，一台泵一行，作主表」。
+- 关联键上 `label`：键的业务名（如「泵编号」「站号」），当前键和候选键都带。
+- 还没配的对象也列在 `objects` 里，`tables` 为空数组。
+
 `status` 取值：`auto`（AI 有把握，直接生效）、`pending`（AI 没把握，已生效但标黄等人确认）、`confirmed`（人确认过）、`manual`（人改过）、`skipped`（人标为不接数据）、`missing`（库里找不到对应字段）。
 
 ### 4.2 版本规则：补空不改版，改动出修订版
@@ -93,7 +99,8 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
 | `PATCH /v1/packages/{pid}/versions/{ver}/mapping` | `{ops: [{op: set_join, object, table, join}\|{op: set_attribute, object, attribute, table, column}\|{op: confirm, object, attribute?\|table?}\|{op: skip, object, attribute}\|{op: remove, object}]}`，带 `If-Match: <rev>`。返回 `{rev, draft, applied: [{op, to: current\|draft}]}` |
 | `DELETE /v1/packages/{pid}/mapping/draft` | 放弃草稿 |
 | `POST /v1/packages/{pid}/mapping/draft/publish` | 发布草稿：onto-data 调 onto-hub 登记修订版，返回 `{version}` |
-| `POST /v1/packages/{pid}/versions/{ver}/mapping/test` | `{object?, sample: {filters?}, use_draft: bool}`：试查一个对象（不给就每个对象各查一次）。返回 `{results: [{object, ok, rows, row_count, columns: [{name, table}], elapsed_ms, query_id, problems: [{kind: fanout\|empty\|type\|error, detail}]}]}`。`fanout` 表示主表一行对出了多行（例如一台泵对出 3 行） |
+| `POST /v1/packages/{pid}/versions/{ver}/mapping/test` | `{object?, sample: {filters?}, use_draft: bool}`：试查一个对象（不给就每个对象各查一次）。返回 `{sample_label, sample_at, results: [{object, ok, rows, row_count, columns: [{name, table}], elapsed_ms, query_id, summary, problems: [{kind: fanout\|empty\|type\|error, detail}]}]}`。`fanout` 表示主表一行对出了多行（例如一台泵对出 3 行）；`summary` 是一句结论（「3 台泵对出 9 行，每台重复 3 次」「3 台泵各 1 行，三张表拼进同一行」）；`sample_label` 是样本的说法（「3 号站的补水泵」），`sample_at` 是样本时刻。不给 `sample.filters` 时 onto-data 自己挑一个有数据的样本 |
+| 绑定连接器 | 就是 `POST …/mapping/auto {connector_id}`：用这个连接器给还没配的对象做 AI 自动配置 |
 | `GET /v1/packages/{pid}/versions/{ver}/mapping/needs?objects=` | 给定对象里哪些还没映射，onto-hub 在消费前检查用 |
 
 ## 5. 给 onto-hub 的计数

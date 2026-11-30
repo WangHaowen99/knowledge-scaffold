@@ -153,3 +153,14 @@ async def test_workspace_limit_of_the_consumer_is_reported(stack):
         resp = await client.put(f"/v1/packages/{PACKAGE_ID}/versions/1.3.0", json=stack.publish("1.3.0"))
     assert resp.status_code == 409
     assert "WORKSPACE_MAX_COUNT" in resp.json()["error"]["message"]
+
+
+async def test_token_env_defaults_to_onto_datas_gateway_key(stack):
+    # onto-hub sends token_env ONTODATA_GATEWAY_KEY; without it the adapter uses the same name
+    async with stack.client() as client:
+        body = stack.publish("1.3.0")
+        body["data_gateway"].pop("token_env")
+        resp = await client.put(f"/v1/packages/{PACKAGE_ID}/versions/1.3.0", json=body)
+    assert resp.status_code == 200
+    assert resp.json()["data_gateway"]["ok"] is True
+    assert stack.state.store.package(PACKAGE_ID, "1.3.0").token_env == "ONTODATA_GATEWAY_KEY"  # noqa: S105 - an env var name

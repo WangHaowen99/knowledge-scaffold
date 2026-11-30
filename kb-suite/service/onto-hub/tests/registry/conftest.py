@@ -127,18 +127,6 @@ class FakeKbgw:
         return httpx.Response(404, json={"error": {"code": "not_found", "message": "gone"}})
 
 
-class FakeEvaluation:
-    def __init__(self) -> None:
-        self.started: list[dict[str, Any]] = []
-
-    async def start(self, **kwargs: Any) -> None:
-        self.started.append(kwargs)
-
-    async def optimize(self, **kwargs: Any) -> dict:
-        return {"id": "opt_1", "target": {"agent": "kb-modeling", "package": kwargs["package_id"],
-                                          "cases": len(kwargs["failures"])}, "links": []}
-
-
 @dataclass
 class Hub:
     client: TestClient
@@ -168,8 +156,7 @@ class Hub:
 def make_hub(tmp_path):
     clients: list[TestClient] = []
 
-    def make(*, mode: str = "off", with_data: bool = True, with_kbgw: bool = True,
-             evaluation: Any = None) -> Hub:
+    def make(*, mode: str = "off", with_data: bool = True, with_kbgw: bool = True) -> Hub:
         keys = {"plugin": secrets.token_hex(12), "agent": secrets.token_hex(12), "data": secrets.token_hex(12)}
         env = {"T_PLUGIN": keys["plugin"], "T_AGENT": keys["agent"], "T_DATA": keys["data"]}
         settings = Settings(keys="plugin=T_PLUGIN:read,write,manage;agent=T_AGENT:read,write;data=T_DATA:read",
@@ -182,8 +169,7 @@ def make_hub(tmp_path):
             data_client = DataClient(DATA_URL, secrets.token_hex(4), transport=httpx.MockTransport(data.handle))
         if kbgw is not None:
             kbgw_client = KbgwClient(KBGW_URL, secrets.token_hex(4), transport=httpx.MockTransport(kbgw.handle))
-        registry = Registry(Store(settings.state_dir), data=data_client, kbgw=kbgw_client, events=EventHub(),
-                            evaluation=evaluation)
+        registry = Registry(Store(settings.state_dir), data=data_client, kbgw=kbgw_client, events=EventHub())
         access = build_access(settings, env=env, verifier=minter.verifier("onto-hub") if mode != "off" else None)
         client = TestClient(create_app(settings, registry=registry, access=access))
         client.__enter__()
@@ -218,11 +204,6 @@ def demo_dir() -> Path:
 def upload():
     """Register a version with a multipart upload: ``upload(hub, package_id, zip_bytes, kind=, parent=)``."""
     return _upload
-
-
-@pytest.fixture
-def fake_evaluation() -> FakeEvaluation:
-    return FakeEvaluation()
 
 
 @pytest.fixture
