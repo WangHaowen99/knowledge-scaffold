@@ -1,5 +1,8 @@
-"""The onto-hub application: ``create_app`` wires settings, callers, storage and the routes (registry, runs,
-evaluations and the Hub-compatible API the evaluation service fetches packages from)."""
+"""The onto-hub application: ``create_app`` wires settings, callers, storage and the routes.
+
+The routes are the registry's, the runs', the evaluations' and the Hub-compatible API the evaluation service
+fetches packages from.
+"""
 
 from __future__ import annotations
 

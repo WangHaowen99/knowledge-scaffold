@@ -560,8 +560,11 @@ class Evaluations:
                 "at": latest["finished_at"], "previous": previous, "evaluation_id": latest["id"]}
 
     def todos(self, package_id: str, version: str) -> list[dict[str, Any]]:
-        """Overview todos of this part: failed cases attributed to the data mapping (for the data source page)
-        and to the question itself (for the question set in the settings)."""
+        """Overview todos of this part.
+
+        Failed cases attributed to the data mapping (for the data source page) and to the question itself (for
+        the question set in the settings).
+        """
         counts: dict[str, int] = {}
         for todo in self.store.todos(package_id, version):
             counts[todo["kind"]] = counts.get(todo["kind"], 0) + 1
@@ -603,9 +606,42 @@ class Evaluations:
                 raise ApiError("conflict", "评测还没有完成")
             if (row.get("attribution") or {}).get("state") == "pending":
                 raise ApiError("conflict", "失败归因还在生成，稍后再试")
-            routed = await self._route(row, caller)
+            result = await self._route(row, caller)
+            routed = {"id": new_id("opt"), **result}
+            self.store.insert_optimization({"id": routed["id"], "package_id": package_id, "version": version,
+                                            "evaluation_id": evaluation_id, "routed": routed,
+                                            "created_at": self._now()})
             await self._update(evaluation_id, routed=routed)
             return routed
+
+    @staticmethod
+    def optimization_item(row: dict[str, Any]) -> dict[str, Any]:
+        """An optimization as listed: what was routed, and the RSI task started from it (state is Swarm's)."""
+        routed = row["routed"]
+        rsi = {"task_id": row["rsi_task_id"], "adopted": bool(row["adopted"])} if row["rsi_task_id"] else None
+        return {"id": row["id"], "version": row["version"], "evaluation_id": row["evaluation_id"],
+                "routed": routed.get("routed"), "retest": routed.get("retest") or [],
+                "cases": len(((routed.get("rsi") or {}).get("dataset") or {}).get("cases") or []),
+                "rsi": rsi, "at": row["created_at"]}
+
+    def optimizations(self, package_id: str, version: str | None) -> list[dict[str, Any]]:
+        return [self.optimization_item(row) for row in self.store.optimizations(package_id, version)]
+
+    def record_rsi_task(self, package_id: str, optimization_id: str, task_id: str) -> dict[str, Any]:
+        """The plugin backend started the RSI task of an optimization in Swarm; remember its ID."""
+        row = self.store.optimization(optimization_id)
+        if row is None or row["package_id"] != package_id:
+            raise ApiError("not_found", "优化记录不存在")
+        if not (row["routed"].get("rsi") or {}).get("dataset"):
+            raise ApiError("conflict", "这次优化没有 RSI 题集")
+        if row["rsi_task_id"] not in (None, task_id):
+            raise ApiError("conflict", "这次优化已经登记过另一个 RSI 任务")
+        self.store.set_rsi_task(optimization_id, task_id)
+        return self.optimization_item(self.store.optimization(optimization_id))
+
+    def mark_adopted(self, package_id: str, task_id: str) -> int:
+        """For the answer guide (§8): an RSI task's result was adopted. Returns how many records it marked."""
+        return self.store.mark_adopted(package_id, task_id)
 
     @staticmethod
     def _failing_ids(row: dict[str, Any], attribution: dict[str, Any], failing: dict[str, Any]) -> list[str]:
@@ -619,7 +655,7 @@ class Evaluations:
 
     async def _route(self, row: dict[str, Any], caller: Caller) -> dict[str, Any]:
         failing = {item["case_id"]: item for item in self.failures(row)}
-        sent: dict[str, set[str]] = {"modeling": set(), "mapping": set(), "case_fix": set(), "retest": set()}
+        modeling, mapping, case_fix, retest = set(), set(), set(), set()
         requests, todos = [], []
         for attribution in (row.get("attribution") or {}).get("rows") or []:
             ids = self._failing_ids(row, attribution, failing)
@@ -630,18 +666,21 @@ class Evaluations:
                 body = self._request_body(row, attribution, [failing[i] for i in ids])
                 created = await self.registry.create_request(row["package_id"], body, caller)
                 requests.append(str(created.get("request_id") or created.get("id") or ""))
-                sent["modeling"].update(ids)
-            elif code in (TO_MAPPING, TO_CASE_FIX):
-                kind = "mapping" if code == TO_MAPPING else "case_fix"
-                todos += [self._todo(row, kind, attribution, failing[i]) for i in ids]
-                sent[kind].update(ids)
+                modeling.update(ids)
+            elif code == TO_MAPPING:
+                todos += [self._todo(row, "mapping", attribution, failing[i]) for i in ids]
+                mapping.update(ids)
+            elif code == TO_CASE_FIX:
+                todos += [self._todo(row, "case_fix", attribution, failing[i]) for i in ids]
+                case_fix.update(ids)
             elif code == TO_RETEST:
-                sent["retest"].update(ids)
+                retest.update(ids)
         self.store.add_todos(todos)
-        routed = set().union(*sent.values())
+        routed = modeling | mapping | case_fix | retest
         rest = [failing[i] for i in row["case_ids"] if i in failing and i not in routed]
-        retest = [i for i in row["case_ids"] if i in sent["retest"]]
-        return {"routed": {kind: len(ids) for kind, ids in sent.items()}, "requests": requests, "retest": retest,
+        counts = {"modeling": len(modeling), "mapping": len(mapping), "case_fix": len(case_fix),
+                  "retest": len(retest)}
+        return {"routed": counts, "requests": requests, "retest": [i for i in row["case_ids"] if i in retest],
                 "rsi": await self._rsi(row, rest, self._full_texts(row))}
 
     @staticmethod

@@ -1,8 +1,8 @@
 """Routes of contract ontology-package/v1 §9 (evaluations and optimization), mounted with ``install``.
 
-Besides the contract's four routes there are two read routes over the stored snapshot, so every package
-member can see a finished evaluation, not only the user who started it at the evaluation service:
-``GET /v1/evaluations/{eid}`` (summary) and ``GET /v1/evaluations/{eid}/results`` (every case).
+Besides the contract's routes (including the RSI task records of §9) there are two read routes over the
+stored snapshot, so every package member can see a finished evaluation, not only the user who started it at
+the evaluation service: ``GET /v1/evaluations/{eid}`` (summary) and ``GET /v1/evaluations/{eid}/results``.
 
 Who may do what: the service key's capability (narrowed by the delegation's scopes) and the caller's role on
 the package — ``asker`` reads, ``builder`` also starts evaluations and optimizations.
@@ -40,6 +40,11 @@ router = APIRouter(prefix="/v1", tags=["evaluations"])
 class StartBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     set_id: str | None = Field(default=None, max_length=64)
+
+
+class RsiTaskBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
 class OptimizeBody(BaseModel):
@@ -132,6 +137,20 @@ async def get_results(request: Request, evaluation_id: str, limit: int = Query(D
 async def optimize(request: Request, package_id: str, body: OptimizeBody) -> dict[str, Any]:
     caller = await _authorize(request, package_id, WRITE)
     return await _service(request).optimize(package_id, body.version, body.evaluation_id, caller)
+
+
+@router.get("/packages/{package_id}/optimizations")
+async def list_optimizations(request: Request, package_id: str, version: str | None = Query(None, max_length=64),
+                             limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
+                             offset: int = Query(0, ge=0)) -> dict[str, Any]:
+    await _authorize(request, package_id, READ)
+    return _page(_service(request).optimizations(package_id, version), limit, offset)
+
+
+@router.post("/packages/{package_id}/optimizations/{optimization_id}/rsi-task")
+async def record_rsi_task(request: Request, package_id: str, optimization_id: str, body: RsiTaskBody) -> dict:
+    await _authorize(request, package_id, WRITE)
+    return _service(request).record_rsi_task(package_id, optimization_id, body.task_id)
 
 
 def install(app: FastAPI, *, registry: EvaluationRegistry, settings: Any, packages: PackageRefs | None = None,

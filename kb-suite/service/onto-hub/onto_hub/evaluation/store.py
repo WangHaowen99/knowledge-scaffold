@@ -5,6 +5,7 @@
 - ``remote_sets`` / ``remote_sources``: per user, the evaluation service's own records made from them (the
   evaluation service keeps every record private to one user, so each user gets a copy)
 - ``evaluations``: one row per evaluation, with the result snapshot once the run stops
+- ``optimizations``: each routing of an evaluation's failed cases and the RSI task started from it
 - ``todos``: failed cases attributed to the data mapping (``mapping``, on the data source page) or to the
   question itself (``case_fix``, on the question set)
 """
@@ -37,6 +38,10 @@ CREATE TABLE IF NOT EXISTS evaluations (
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT);
 CREATE INDEX IF NOT EXISTS evaluations_by_version ON evaluations (package_id, version, created_at);
 CREATE INDEX IF NOT EXISTS evaluations_by_user ON evaluations (tenant, user, state);
+CREATE TABLE IF NOT EXISTS optimizations (
+  id TEXT PRIMARY KEY, package_id TEXT NOT NULL, version TEXT NOT NULL, evaluation_id TEXT NOT NULL,
+  routed TEXT NOT NULL, rsi_task_id TEXT, adopted INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS optimizations_by_version ON optimizations (package_id, version, created_at);
 CREATE TABLE IF NOT EXISTS todos (
   evaluation_id TEXT NOT NULL, case_id TEXT NOT NULL, kind TEXT NOT NULL, package_id TEXT NOT NULL,
   version TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (evaluation_id, case_id, kind));
@@ -184,9 +189,35 @@ class EvalStore:
     def forget_package(self, package_id: str) -> None:
         """Drop everything of a deleted package; the evaluation service keeps its users' own records."""
         with self._lock, self._db:
-            for table in ("todos", "evaluations", "remote_sources", "eval_settings", "eval_sets"):
+            for table in ("todos", "optimizations", "evaluations", "remote_sources", "eval_settings", "eval_sets"):
                 self._db.execute(f"DELETE FROM {table} WHERE package_id = ?", (package_id,))  # NOSONAR(S2077) fixed
             self._db.execute("DELETE FROM remote_sets WHERE set_id NOT IN (SELECT id FROM eval_sets)")
+
+    # ---- optimizations ----
+
+    def insert_optimization(self, row: dict[str, Any]) -> None:
+        self._write("INSERT INTO optimizations (id, package_id, version, evaluation_id, routed, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)", (row["id"], row["package_id"], row["version"], row["evaluation_id"],
+                                                   _encode("routed", row["routed"]), row["created_at"]))
+
+    def optimization(self, optimization_id: str) -> dict[str, Any] | None:
+        return self._one("SELECT * FROM optimizations WHERE id = ?", (optimization_id,))
+
+    def optimizations(self, package_id: str, version: str | None = None) -> list[dict[str, Any]]:
+        if version is None:
+            return self._all("SELECT * FROM optimizations WHERE package_id = ? ORDER BY created_at DESC, rowid DESC",
+                             (package_id,))
+        return self._all("SELECT * FROM optimizations WHERE package_id = ? AND version = ?"
+                         " ORDER BY created_at DESC, rowid DESC", (package_id, version))
+
+    def set_rsi_task(self, optimization_id: str, task_id: str) -> None:
+        self._write("UPDATE optimizations SET rsi_task_id = ? WHERE id = ?", (task_id, optimization_id))
+
+    def mark_adopted(self, package_id: str, task_id: str) -> int:
+        with self._lock, self._db:
+            cursor = self._db.execute("UPDATE optimizations SET adopted = 1 WHERE package_id = ? AND rsi_task_id = ?",
+                                      (package_id, task_id))
+            return cursor.rowcount
 
     # ---- todos ----
 

@@ -677,8 +677,11 @@ class Registry:
     # ---------- requests ----------
 
     async def create_request(self, package_id: str, body: dict[str, Any], caller: Caller) -> dict:
-        """``add_provenance`` names an entry; ``eval_fix`` (from an evaluation's optimization) carries the failed
-        questions of one attributed root cause, kept in ``detail`` with the request."""
+        """Queue a request for the package's modeling workspace.
+
+        ``add_provenance`` names an entry; ``eval_fix`` (from an evaluation's optimization) carries the failed
+        questions of one attributed root cause, kept in ``detail`` with the request.
+        """
         kind, version, entry_id = body.get("kind"), str(body.get("version") or ""), str(body.get("entry_id") or "")
         if kind not in REQUEST_KINDS:
             raise ApiError("bad_request", f"kind 只能取 {', '.join(REQUEST_KINDS)}")

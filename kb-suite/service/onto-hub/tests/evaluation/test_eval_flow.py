@@ -234,6 +234,24 @@ async def test_failures_carry_their_category_and_optimization_routes_them_once(h
     again = await harness.client.post(f"/v1/packages/{PACKAGE}/optimizations", json=body,
                                       headers=harness.headers("olga"))
     assert again.json() == value and len(harness.registry.requests) == 2
+    # the plugin backend records the RSI task it started from this optimization
+    url = f"/v1/packages/{PACKAGE}/optimizations"
+    listed = (await harness.client.get(f"{url}?version=1.3.0", headers=harness.headers("bob"))).json()
+    assert listed["total"] == 1 and listed["items"][0]["id"] == value["id"] and listed["items"][0]["rsi"] is None
+    assert listed["items"][0]["routed"] == value["routed"] and listed["items"][0]["cases"] == 2
+    task = {"task_id": "rsi-task-0001"}
+    assert (await harness.client.post(f"{url}/{value['id']}/rsi-task", json=task,
+                                      headers=harness.headers("bob"))).status_code == 403
+    recorded = await harness.client.post(f"{url}/{value['id']}/rsi-task", json=task, headers=harness.headers("alice"))
+    assert recorded.status_code == 200 and recorded.json()["rsi"] == {"task_id": "rsi-task-0001", "adopted": False}
+    other = await harness.client.post(f"{url}/{value['id']}/rsi-task", json={"task_id": "rsi-task-0002"},
+                                      headers=harness.headers("alice"))
+    assert other.status_code == 409
+    assert (await harness.client.post(f"{url}/opt_unknown/rsi-task", json=task,
+                                      headers=harness.headers("alice"))).status_code == 404
+    assert harness.service.mark_adopted(PACKAGE, "rsi-task-0001") == 1
+    adopted = (await harness.client.get(url, headers=harness.headers("bob"))).json()["items"][0]["rsi"]
+    assert adopted == {"task_id": "rsi-task-0001", "adopted": True}
     wrong = await harness.client.post(f"/v1/packages/{PACKAGE}/optimizations",
                                       json={"version": "1.2.0", "evaluation_id": row["id"]},
                                       headers=harness.headers("alice"))

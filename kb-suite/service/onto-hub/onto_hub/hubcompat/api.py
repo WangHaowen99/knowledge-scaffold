@@ -144,8 +144,10 @@ async def download(request: Request, ontology_id: str, release_id: str) -> Respo
 
 def install(app: FastAPI, *, registry: Any, settings: Any, clock: Callable[[], float] | None = None,
             transport: httpx.AsyncBaseTransport | None = None) -> Releases:
-    """Mount the routes, put ``HubCompat`` on ``app.state.hubcompat`` and return its ``Releases`` (the
-    evaluation part asks it what to fetch)."""
+    """Mount the routes and put ``HubCompat`` on ``app.state.hubcompat``.
+
+    Returns its ``Releases``: the evaluation part asks it what the evaluation service should fetch.
+    """
     verifier_options: dict[str, Any] = {"transport": transport}
     if clock is not None:
         verifier_options["clock"] = clock
