@@ -20,6 +20,8 @@ from .registry.events import EventHub
 from .registry.port import Registry
 from .registry.seed import seed
 from .registry.store import Store
+from .runs import api as runs_api
+from .runs.settings import RunsSettings
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,20 @@ def build_registry(settings: Settings, *, evaluation: EvaluationPort | None = No
         kbgw=KbgwClient(settings.kbgw_url, settings.kbgw_key, timeout_s=timeout),
         events=EventHub(settings.event_buffer_s), evaluation=evaluation,
         max_package_bytes=settings.max_package_mb * 1024 * 1024,
+    )
+
+
+def runs_settings(settings: Settings, access: Access) -> RunsSettings:
+    return RunsSettings(
+        access=access, data_dir=settings.state_dir,
+        modeling_url=settings.modeling_url, modeling_key=settings.modeling_key,
+        consumer_url=settings.consumer_url, consumer_key=settings.consumer_key,
+        data_url=settings.data_url, data_key=settings.data_key,
+        data_gateway_url=settings.data_gateway_url, data_gateway_token_env=settings.data_gateway_token_env,
+        kbgw_url=settings.kbgw_url, kbgw_key=settings.kbgw_key, public_url=settings.public_url,
+        swarm_token_url=settings.swarm_token_url, llm_base_url=settings.llm_base_url,
+        llm_model=settings.llm_model, llm_api_key=settings.llm_api_key, llm_timeout_s=settings.llm_timeout_s,
+        model_name=settings.model_name, package_link=settings.package_link, document_link=settings.document_link,
     )
 
 
@@ -60,9 +76,7 @@ def create_app(settings: Settings | None = None, *, registry: Registry | None = 
     app.state.access = access
     install_error_handlers(app)
     app.include_router(registry_api.router)
-    # The runs part (contract ontology-agent/v1) is mounted here at integration:
-    #   from .runs import api as runs_api
-    #   runs_api.install(app, registry=registry, settings=settings)
+    runs_api.install(app, registry=registry, settings=runs_settings(settings, access))
 
     @app.get("/healthz")
     async def healthz() -> dict:
