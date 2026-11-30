@@ -573,6 +573,7 @@ services:
       # user's ks-auth token, checked against ks-auth's keys
       ONTOHUB_HUBCOMPAT_SERVICE_TOKEN: ${ONTOHUB_EVAL_KEY:-}
       ONTOHUB_KS_AUTH_JWKS_URL: http://ks-auth:5056/jwks.json
+      ONTOHUB_KS_AUTH_ISSUER: http://ks-auth:5056
       # `seed-onto` (KBS_ONTO_DEMO=on): an empty registry gets the demo package of ./onto/demo/package
       ONTOHUB_SEED_DIR: ${KBS_ONTO_SEED_DIR:-}
     volumes:
