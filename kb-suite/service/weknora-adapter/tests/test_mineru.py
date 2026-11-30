@@ -6,7 +6,7 @@ import json
 
 import httpx
 import pytest
-from test_adapter import FakeWeKnora, client, ok  # noqa: F401  (client is a fixture)
+from test_adapter import FakeWeKnora, adapter_client, ok  # noqa: F401  (imports the client fixture)
 
 from weknora_adapter import mapping
 from weknora_adapter import mineru as mineru_mod
@@ -66,10 +66,16 @@ def test_turning_mineru_on_sets_the_tenant_config_and_every_knowledge_base(clien
     assert client.get("/v1/mineru").json()["source"] == "deployment"
     r = client.put("/v1/mineru", json=SETTING)
     assert r.status_code == 200
-    assert r.json() == {**SETTING, "source": "settings", "status": {"available": True, "version": "3.4.5", "message": None}}
+    assert r.json() == {
+        **SETTING,
+        "source": "settings",
+        "status": {"available": True, "version": "3.4.5", "message": None},
+    }
     assert fake.tenant == {"mineru_language": "en", "mineru_parse_method": "auto",
                            "mineru_endpoint": "https://mineru.example.com:8000", "mineru_model": "hybrid-auto-engine"}
-    assert fake.kb["chunking_config"]["parser_engine_rules"] == [{"file_types": mineru_mod.FILE_TYPES, "engine": "mineru"}]
+    assert fake.kb["chunking_config"]["parser_engine_rules"] == [
+        {"file_types": mineru_mod.FILE_TYPES, "engine": "mineru"},
+    ]
     # FAQ knowledge bases are left alone
     assert not _puts(fake, "/knowledge-bases/faq1")
     assert json.loads((tmp_path / "state" / "mineru.json").read_text(encoding="utf-8")) == SETTING
@@ -98,7 +104,11 @@ def test_turning_mineru_off_drops_the_rule_and_keeps_other_engines(client, fake)
 def test_weknora_refusing_an_internal_address_is_named(client, fake, monkeypatch):
     monkeypatch.setattr(mineru_mod, "_transport", httpx.MockTransport(
         lambda request: httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})))
-    fake.engine = {"Name": "mineru", "Available": False, "UnavailableReason": "ssrf: direct IP address access is not allowed"}
+    fake.engine = {
+        "Name": "mineru",
+        "Available": False,
+        "UnavailableReason": "ssrf: direct IP address access is not allowed",
+    }
     body = client.put("/v1/mineru", json={**SETTING, "api_url": INTERNAL_MINERU}).json()
     assert not body["status"]["available"] and "KBS_MINERU_SSRF_ALLOW" in body["status"]["message"]
     test = client.post("/v1/mineru/test", json={"api_url": INTERNAL_MINERU}).json()

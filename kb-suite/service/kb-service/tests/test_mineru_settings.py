@@ -52,10 +52,10 @@ def test_without_a_saved_setting_the_deployment_variables_apply(table, deploymen
     assert (mineru.enabled, mineru.source) == (False, "deployment")
 
 
-def test_a_saved_setting_wins_and_turns_into_the_mineru_backend(table, deployment):
+def test_a_saved_setting_wins_and_turns_into_the_mineru_backend(table, deployment, monkeypatch):
     asyncio.run(mineru_settings.save({"enabled": True, "api_url": "https://mineru.example.com", "mode": "hybrid"}))
     assert table.rows["mineru"]["mode"] == "hybrid"
-    mineru_settings._cache = None
+    monkeypatch.setattr(mineru_settings, "TTL_S", 0)
     mineru = asyncio.run(mineru_settings.current())
     assert (mineru.enabled, mineru.api_url, mineru.backend, mineru.source) == (
         True, "https://mineru.example.com", "hybrid-auto-engine", "settings")
@@ -122,10 +122,17 @@ def test_the_probe_names_mineru_4_and_unreachable_addresses(monkeypatch):
 def test_the_api_saves_and_shows_the_setting(api_client, table, deployment, monkeypatch):
     monkeypatch.setattr(mineru_settings, "_transport", httpx.MockTransport(
         lambda request: httpx.Response(200, json={"status": "healthy", "version": "3.4.5"})))
-    r = api_client.put("/v1/mineru", json={"enabled": True, "api_url": "https://mineru.example.com/", "mode": "pipeline"})
+    r = api_client.put(
+        "/v1/mineru", json={"enabled": True, "api_url": "https://mineru.example.com/", "mode": "pipeline"},
+    )
     assert r.status_code == 200
-    assert r.json() == {"enabled": True, "api_url": "https://mineru.example.com", "mode": "pipeline", "source": "settings",
-                        "status": {"available": True, "version": "3.4.5", "message": None}}
+    assert r.json() == {
+        "enabled": True,
+        "api_url": "https://mineru.example.com",
+        "mode": "pipeline",
+        "source": "settings",
+        "status": {"available": True, "version": "3.4.5", "message": None},
+    }
     assert api_client.get("/v1/mineru").json()["source"] == "settings"
     assert api_client.put("/v1/mineru", json={"enabled": True, "api_url": "", "mode": "pipeline"}).status_code == 400
     assert api_client.post("/v1/mineru/test", json={"api_url": "https://mineru.example.com"}).json()["available"]

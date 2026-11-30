@@ -15,7 +15,9 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from .. import __version__, auth, db, documents, jobs, kb_config, mineru_settings, profile, questions, retrieval, storage
+from .. import (
+    __version__, auth, db, documents, jobs, kb_config, mineru_settings, profile, questions, retrieval, storage,
+)
 from .. import text_structure
 from ..config import get_settings
 from ..parsing import current_supported_types, docreader_client

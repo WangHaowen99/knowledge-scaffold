@@ -68,7 +68,8 @@ class Rows:
     async def put(self, row: dict) -> None:
         pool = await self._conn()
         await pool.execute(
-            "INSERT INTO settings (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            "INSERT INTO settings (key, value) VALUES ($1, $2::jsonb) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             KEY, json.dumps(row, ensure_ascii=False),
         )
 

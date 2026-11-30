@@ -208,7 +208,9 @@ def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int
     }
 
 
-def create_body(body: dict, *, embedding_model_id: str, chat_model_id: str, mineru_types: list[str] | None = None) -> dict:
+def create_body(
+    body: dict, *, embedding_model_id: str, chat_model_id: str, mineru_types: list[str] | None = None,
+) -> dict:
     config = body.get("config") or {}
     wiki = bool(config.get("wiki_enabled"))
     size = _config_int(config, "chunk_size")

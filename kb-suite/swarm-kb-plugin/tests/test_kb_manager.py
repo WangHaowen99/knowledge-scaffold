@@ -223,7 +223,9 @@ def test_mineru_setting_goes_to_the_gateway(call: Any, ext: Any) -> None:
     assert call("mineru.status", {}) == {"backends": []}
     setting = {"enabled": True, "api_url": "https://mineru.example.com:8000", "mode": "hybrid"}
     assert call("mineru.put", {**setting, "extra": "dropped"}) == setting
-    assert call("mineru.test", {"api_url": "https://mineru.example.com:8000"}) == {"api_url": "https://mineru.example.com:8000"}
+    assert call("mineru.test", {"api_url": "https://mineru.example.com:8000"}) == {
+        "api_url": "https://mineru.example.com:8000",
+    }
     with pytest.raises(ext.RpcError):
         call("mineru.put", {"enabled": "yes", "api_url": "https://mineru.example.com"})
     call.gateway.routes[("POST", "/v1/mineru/check")] = echo_json
