@@ -3,8 +3,10 @@
 知识服务（kb-service，部分移植自 WeKnora）、知识网关（kb-gateway）与 JiuwenSwarm 集成件：
 
 - `contracts/knowledge-provider/v1/`：知识后端统一接口集（每个基础后端实现，kb-gateway 调用）
+- `contracts/swarm-trust/v1/`：多人共用时「替谁办事、能做什么」的约定（身份断言、委托令牌、代理入口、治理接口）
 - `service/`：后端服务
-  - `kb-gateway/`：对外的唯一知识接口——知识库页的管理接口、DA 工具接口、MCP，按知识库路由到各个知识后端
+  - `kb-gateway/`：对外的唯一知识接口——知识库页的管理接口、DA 工具接口、MCP，按知识库路由到各个知识后端；可信层打开时按委托令牌和知识库权限判定
+  - `kb-auth/`：登录服务，给 edge 签发身份断言（只在可信层打开时部署）
   - `kb-service/`：默认的知识后端，负责入库、检索、Wiki、问题生成等
   - `weknora-adapter/`：把 WeKnora 接成知识后端（ID 前缀 `wk_`）
   - `da-kb-adapter/`：把 DA 知识管线（平台知识服务，提供 DeepAnalyze 的 `/api/knowledge/*`）接成知识后端（部署时 ID 前缀 `dap_`）
@@ -14,7 +16,7 @@
   - `da-harness/`：把 DeepAnalyze-Java 包成 harness provider（入口点 `deepanalyze`）
   - `lf-harness/`：Loop Forest 的 harness provider（入口点 `loopforest`）
 - `swarm-kb-plugin/`：JiuwenSwarm 应用插件（「知识库」管理页、「知识求索」页）
-- `deploy/compose/`：Docker Compose 部署清单和构建脚本，说明见其中的 `README.md`
+- `deploy/compose/`：Docker Compose 部署清单和构建脚本，说明见其中的 `README.md`；`swarm/patches/` 是开发版 Swarm 的可信层补丁
 
 在知识库的「文档」页点「上传文件」，可选择一个或多个文件，也可选择一个文件夹，导入其中各级子目录里的文件。文件夹上传会保留相对目录，失败的文件会逐项显示原因。
 
@@ -27,6 +29,7 @@ Python 包要求 3.11 及以上，各包独立安装：
 ```bash
 cd kb-suite/service/kb-service && pip install -e '.[dev]' && python -m pytest -q
 cd kb-suite/service/kb-gateway && pip install -e '.[dev]' && python -m pytest -q
+cd kb-suite/service/kb-auth && pip install -e '.[dev]' && python -m pytest -q
 # 适配服务只用到 kb-service 的 kb_service.text_structure（正文窗口、锚点、逐行查找），装 kb-service 时不装依赖
 cd kb-suite/service && pip install --no-deps ./kb-service && pip install -e ./provider-kit -e './weknora-adapter[dev]' -e './da-kb-adapter[dev]' \
   && (cd weknora-adapter && python -m pytest -q) && (cd da-kb-adapter && python -m pytest -q)

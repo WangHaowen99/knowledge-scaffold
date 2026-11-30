@@ -235,6 +235,8 @@ Commands for kb-suite (`kb-suite/`, Python 3.11+):
 
 - Run kb-service tests: `cd kb-suite/service/kb-service && pip install -e '.[dev]' && python -m pytest -q`
 - Run kb-gateway tests: `cd kb-suite/service/kb-gateway && pip install -e '.[dev]' && python -m pytest -q`
+- Run kb-auth tests (login for the trust layer): `cd kb-suite/service/kb-auth && pip install -e '.[dev]' && python -m pytest -q`
+- Swarm trust-layer patches live in `kb-suite/deploy/compose/swarm/patches/` (applied by `Dockerfile.dev`, base commit in `BASE`); their unit tests run from a patched jiuwenswarm checkout: `python -m pytest -q --noconftest tests/unit_tests/trust`. The contract is `kb-suite/contracts/swarm-trust/v1/`
 - Run knowledge backend adapter tests: `cd kb-suite/service && pip install --no-deps ./kb-service && pip install -e ./provider-kit -e './weknora-adapter[dev]' -e './da-kb-adapter[dev]'`, then `python -m pytest -q` in `weknora-adapter/` and `da-kb-adapter/`
 - Run harness provider tests: `cd kb-suite/harness/da-harness && python -m pytest -q tests`, `cd kb-suite/harness/lf-harness && python -m pytest -q tests`
 - Build and run the stack: `cd kb-suite/deploy/compose && ./kbsuite.sh build && ./kbsuite.sh up` (see `kb-suite/deploy/compose/README.md` for secrets). Builds need no local clones: `deploy/compose/sources.sh` fetches agent-solution (plus agent-core-java and agent-runtime-java for `build-da`, jiuwenswarm for `build-swarm-dev`) from the remote URLs and branches set by `DA_SOLUTION_URL` / `DA_SOLUTION_BRANCH` / `DA_SOLUTION_REF` and the like, in the environment or `deploy.env`; WeKnora and the Swarm release are used as published images and packages
