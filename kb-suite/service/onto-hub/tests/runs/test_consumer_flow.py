@@ -1,0 +1,279 @@
+import json
+
+import pytest
+
+from onto_hub.runs.llm import StructuredModel
+
+from .conftest import (CONSUMER_CONTEXT, act, card_ids, cards_by_type, events, output_text, start, wait_card, wait_for,
+                       wait_state)
+from .fakes import DATA_GATEWAY, PID, url
+
+pytestmark = pytest.mark.asyncio
+
+QUESTION = "3 号站昨天的失水率是多少？超限了吗？"
+
+
+async def _to_datasource(hub, **extra):
+    response = await start(hub, agent="consumer", text=QUESTION, context=CONSUMER_CONTEXT, **extra)
+    assert response.status_code == 201, response.text
+    run_id = response.json()["run_id"]
+    await wait_card(hub, run_id, "datasource_setup")
+    await wait_state(hub, run_id, {"waiting_user"})
+    cards = await cards_by_type(hub, run_id)
+    return run_id, cards["datasource_setup"][0]
+
+
+async def test_consumer_locks_version_and_asks_for_a_datasource(hub):
+    run_id, datasource = await _to_datasource(hub)
+    registry = hub.registry
+    assert registry.called("note_session") == [{"version": "1.2.0", "session_id": "s1", "agent": "kb-consumer"}]
+    assert len(registry.called("note_question")) == 1
+    context = (await hub.client.get("/v1/sessions/s1/context", headers=hub.headers())).json()
+    assert context["locked"] is True and context["package"]["mode"] == "locked"
+    # locked: the package cannot change any more
+    changed = {**CONSUMER_CONTEXT, "package": {**CONSUMER_CONTEXT["package"], "version": "1.1.0"}}
+    response = await hub.client.put("/v1/sessions/s1/context", json={"agent": "consumer", **changed},
+                                    headers=hub.headers())
+    assert response.status_code == 409
+    put = hub.services.consumer_puts[0]
+    assert put["zip_url"].endswith(f"/v1/packages/{PID}/versions/1.2.0/package.zip")
+    assert put["data_gateway"] == {"url": DATA_GATEWAY, "profile": f"{PID}@1.2.0",
+                                   "token_env": "ONTODATA_GATEWAY_KEY"}
+    cards = await cards_by_type(hub, run_id)
+    opened = cards["open_package"][0]["state"]
+    assert opened["package"] == "换热站运维本体" and opened["version"] == "1.2.0" and opened["done"] is True
+    # without a model the objects come from the question's words: the metric 失水率 uses 补水泵 and 一次网
+    state = datasource["state"]
+    assert state["objects"] == ["补水泵", "一次网"] and state["mode"] is None and state["ready"] is False
+    enabled = {a["id"]: a["enabled"] for a in datasource["actions"]}
+    assert enabled == {"auto": True, "manual": True, "adjust": False, "confirm": False}
+    assert (await act(hub, datasource["card_id"], "confirm")).status_code == 409
+
+
+async def test_consumer_full_run_with_ai_datasource(hub):
+    run_id, datasource = await _to_datasource(hub)
+    response = await act(hub, datasource["card_id"], "auto")
+    assert response.status_code == 200, response.text
+    assert hub.services.auto_jobs == [{"objects": ["补水泵", "一次网"]}]
+
+    async def ready():
+        card = (await hub.client.get(f"/v1/cards/{datasource['card_id']}", headers=hub.headers())).json()
+        return card["state"]["ready"]
+
+    await wait_for(ready)
+    card = (await hub.client.get(f"/v1/cards/{datasource['card_id']}", headers=hub.headers())).json()
+    state = card["state"]
+    assert state["mode"] == "ai" and len(state["log"]) == 5 and state["log"][4]["status"] == "warn"
+    assert all(line["t"] for line in state["log"])
+    assert state["summary"] == "运行数据库 · AI 配置 3 个对象 · 2 处待确认"
+    adjusted = await act(hub, datasource["card_id"], "adjust")
+    assert "tab=datasource" in adjusted.json()["state"]["link"]
+    confirmed = await act(hub, datasource["card_id"], "confirm")
+    assert confirmed.json()["state"]["confirmed"] is True
+    await wait_state(hub, run_id, {"completed"})
+
+    frames = await events(hub, run_id)
+    text = output_text(frames)
+    order = [t for _, t in card_ids(text)]
+    assert order == ["open_package", "datasource_setup", "steps", "reasoning_path", "answer", "evidence_chain"]
+    cards = await cards_by_type(hub, run_id)
+
+    steps = cards["steps"][0]["state"]["items"]
+    assert [(s["label"], s["target"], s["result"], s["state"]) for s in steps] == [
+        ("查运行数据", "makeup_flow · 3 号站 · 11-29", "25 行", "done"),
+        ("运行脚本", "calc_loss_rate.py", "沙箱 0.4 s", "done"),
+        ("匹配规则", "失水率超限上报", "命中", "done"),
+        ("检索知识库", "换热站运维知识库", "3 处命中", "done"),
+    ]
+    assert all(s["t0"] and s["t1"] for s in steps)
+
+    path = cards["reasoning_path"][0]["state"]
+    nodes = {n["label"]: n for n in path["nodes"]}
+    assert [n["label"] for n in path["nodes"]] == [
+        "换热站", "补水泵", "一次网", "失水率计算", "失水率", "失水率超限上报"]
+    assert [n["no"] for n in path["nodes"]] == [1, 2, 3, 4, 5, 6]
+    assert nodes["换热站"]["value"] == "3 号站"
+    assert nodes["补水泵"]["value"] == "makeup_m3h 18.6"
+    assert nodes["一次网"]["value"] == "circ_m3h 1,330"
+    assert nodes["失水率计算"]["value"] == "沙箱 0.4 s"
+    assert nodes["失水率"]["value"] == "1.4"
+    assert nodes["失水率超限上报"]["value"] == "命中"
+    edges = {(e["from"], e["to"]): e["label"] for e in path["edges"]}
+    assert edges[("object:一次网", "object:换热站")] == "供热"
+    assert edges[("object:补水泵", "operation:失水率计算")] == "输入"
+    assert edges[("operation:失水率计算", "metric:失水率")] == "算出"
+    assert edges[("metric:失水率", "rule:失水率超限上报")] == "触发"
+    assert [n["label"] for n in path["context_nodes"]] == ["板式换热器", "补水箱", "定压点"]
+
+    answer = cards["answer"][0]["state"]
+    assert answer["streaming"] is False
+    kinds = [b["kind"] for b in answer["blocks"]]
+    assert kinds == ["b", "li", "li", "p", "p"]
+    assert answer["blocks"][0]["text"] == "3 号站 11 月 29 日失水率 1.40%，超过 1% 的上报线。"
+    assert {c["label"] for c in answer["blocks"][1]["cites"]} >= {"运行数据库"}
+    rule_cites = answer["blocks"][3]["cites"]
+    assert [c["kind"] for c in rule_cites] == ["rule", "source"]
+    assert rule_cites[0]["label"] == "失水率超限上报"
+    assert rule_cites[1]["label"] == "一次网运行调度规程 · 第 12 页"
+    assert all(c["evidence_id"].startswith("ev_") for b in answer["blocks"] for c in b["cites"])
+
+    chain = cards["evidence_chain"][0]["state"]
+    assert chain["package_version"] == "1.2.0" and chain["data_as_of"] == "11-29 24:00"
+    assert len(chain["rows"]) == 2
+    first, second = chain["rows"]
+    assert first["conclusion"]["title"].startswith("3 号站 11 月 29 日失水率")
+    assert [m["kind"] for m in first["middle"]] == ["calc"]
+    assert first["middle"][0]["title"] == "calc_loss_rate.py" and first["middle"][0]["sub"] == "沙箱运行 · 0.4 s"
+    assert {leaf["kind"] for leaf in first["leaves"]} == {"query"}
+    assert {leaf["sub"] for leaf in first["leaves"]} == {"makeup_flow · 24 行", "net_flow · 1 行"}
+    assert [m["kind"] for m in second["middle"]] == ["rule"]
+    assert second["middle"][0]["sub"] == "本体包 v1.2.0 · rules/"
+    assert second["leaves"][0]["title"] == "一次网运行调度规程" and second["leaves"][0]["sub"] == "第 12 页 · 4.2 节"
+
+    references = [f["data"] for f in frames if f["type"] == "reference"][-1]["items"]
+    assert references[0] == {"kind": "package", "id": PID, "title": "换热站运维本体 v1.2.0",
+                             "meta": "本会话锁定此版本", "locked": True}
+    assert references[1]["meta"] == "3 处引用"
+    assert references[2] == {"kind": "connector", "id": "con_000000000001", "title": "运行数据库",
+                             "meta": "AI 已配置 3 个对象 · 2 处待确认"}
+    assert references[3] == {"kind": "script", "id": "calc_loss_rate.py", "title": "calc_loss_rate.py",
+                             "meta": "沙箱运行 1 次"}
+    assert [f for f in frames if f["type"] == "usage"][0]["data"] == {"input_tokens": 100, "output_tokens": 50}
+    # the knowledge-base passages went to the consumer with their evidence IDs
+    run_body = hub.services.consumer_runs[0]
+    assert run_body["question"] == QUESTION and len(run_body["context"]) == 3
+    assert all(item["id"].startswith("ev_") and len(item["text"]) <= 1500 for item in run_body["context"])
+    assert run_body["context"][0]["source"] == "一次网运行调度规程 · 第 12 页"
+
+
+async def test_consumer_manual_datasource_and_second_turn(hub):
+    run_id, datasource = await _to_datasource(hub, instructions="回答要简短。")
+    response = await act(hub, datasource["card_id"], "manual")
+    state = response.json()["state"]
+    assert state["mode"] == "manual" and "tab=datasource" in state["link"]
+    confirmed = await act(hub, datasource["card_id"], "confirm")
+    assert confirmed.json()["state"]["summary"] == "运行数据库 · 手动配置"
+    await wait_state(hub, run_id, {"completed"})
+    assert hub.services.consumer_runs[0]["instructions"] == "回答要简短。"
+    # second turn: same engine session, the package is imported once, no new lock
+    hub.services.mapped = True
+    response = await start(hub, agent="consumer", text="补水泵频繁启停可能是什么原因？", message_id="m2")
+    second = response.json()["run_id"]
+    await wait_state(hub, second, {"completed"})
+    assert len(hub.services.consumer_puts) == 1
+    assert len(hub.registry.called("note_session")) == 1 and len(hub.registry.called("note_question")) == 2
+    cards = await cards_by_type(hub, second)
+    assert "datasource_setup" not in cards
+
+
+async def test_consumer_without_package_fails_with_a_hint(hub):
+    response = await start(hub, agent="consumer", text=QUESTION, context={"kbs": []})
+    run_id = response.json()["run_id"]
+    run = await wait_state(hub, run_id, {"failed"})
+    assert run["error"]["code"] == "bad_request" and "本体包" in run["error"]["message"]
+
+
+async def test_evidence_details(hub):
+    hub.services.mapped = True
+    response = await start(hub, agent="consumer", text=QUESTION, context=CONSUMER_CONTEXT)
+    run_id = response.json()["run_id"]
+    await wait_state(hub, run_id, {"completed"})
+    cards = await cards_by_type(hub, run_id)
+    chain = cards["evidence_chain"][0]["state"]
+    calc_id = chain["rows"][0]["middle"][0]["evidence_id"]
+    query_id = next(leaf["evidence_id"] for leaf in chain["rows"][0]["leaves"] if leaf["sub"].startswith("makeup"))
+    rule_id = chain["rows"][1]["middle"][0]["evidence_id"]
+    source_id = chain["rows"][1]["leaves"][0]["evidence_id"]
+
+    query = (await hub.client.get(f"/v1/evidence/{query_id}", headers=hub.headers())).json()
+    assert query["kind"] == "query" and query["connector"] == {"name": "运行数据库", "type": "postgresql"}
+    assert query["generated_by"] == "mapping" and query["account"] == "readonly"
+    assert query["meta"] == "PostgreSQL · 按映射生成 · 只读账号 · 31 ms"
+    item = query["queries"][0]
+    assert item["language"] == "sql" and "makeup_flow" in item["statement"]
+    assert item["row_count"] == 24 and len(item["rows"]) == 24 and item["highlight_column"] == "makeup_m3h"
+    assert item["note"] == "共 24 行 · 均值 18.6"
+
+    calc = (await hub.client.get(f"/v1/evidence/{calc_id}", headers=hub.headers())).json()
+    assert calc["script"] == {"path": "scripts/calc_loss_rate.py", "package_version": "1.2.0"}
+    assert calc["exit_code"] == 0 and calc["elapsed_ms"] == 400
+    assert calc["sandbox"]["network"] == "off" and calc["sandbox"]["timeout_s"] == 10
+    assert calc["input"]["makeup_m3h"] == 18.6 and calc["output"]["失水率"] == 1.4
+    assert "def run" in calc["source"]
+
+    rule = (await hub.client.get(f"/v1/evidence/{rule_id}", headers=hub.headers())).json()
+    assert rule == {"evidence_id": rule_id, "kind": "rule", "entry_id": "rule:失水率超限上报",
+                    "title": "失水率超限上报",
+                    "summary": "失水率超限上报的说明", "path": "rules/失水率超限上报.md", "version": "1.2.0"}
+
+    source = (await hub.client.get(f"/v1/evidence/{source_id}", headers=hub.headers())).json()
+    assert source["doc"]["page"] == 12 and source["footer"] == "— 12 —"
+    assert source["header"] == {"title": "一次网运行调度规程（2025 修订）", "section": "第四章　失水与补水"}
+    kinds = [(p["kind"], p["highlight"]) for p in source["page_text"]]
+    assert kinds[:3] == [("h3", False), ("h4", False), ("p", False)]
+    assert ("p", True) in kinds
+    assert source["open_link"] == "/kb/kb_a/documents/doc_p?page=12"
+    assert source["meta"] == "换热站运维知识库 · 运行规程 / 一次网 · 第 12 页"
+
+    # only the asker (or the package owner) reads evidence
+    hub.registry.roles["bob"] = "builder"
+    assert (await hub.client.get(f"/v1/evidence/{rule_id}", headers=hub.headers("bob"))).status_code == 403
+    hub.registry.roles["bob"] = "owner"
+    assert (await hub.client.get(f"/v1/evidence/{rule_id}", headers=hub.headers("bob"))).status_code == 200
+    # open_evidence only accepts evidence of the card's own run
+    answer_id = cards["answer"][0]["card_id"]
+    assert (await act(hub, answer_id, "open_evidence", {"evidence_id": rule_id})).status_code == 200
+    assert (await act(hub, answer_id, "open_evidence", {"evidence_id": "ev_000000000000"})).status_code == 400
+
+
+def _use_model(hub) -> None:
+    hub.runs.s.model = StructuredModel(url("llm"), "test-model", transport=hub.services.transport())
+
+
+async def test_linking_with_a_model_drops_unknown_evidence(hub):
+    hub.services.mapped = True
+    _use_model(hub)
+    replies = hub.services.llm_replies
+    replies.append({"objects": ["补水泵", "一次网", "换热站", "不存在"]})
+    original = hub.services._llm
+
+    def llm(request):
+        # the linking call comes after the answer: one real evidence ID, invented ones, a block out of range
+        payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+        if "evidence" in payload and not replies:
+            real = next(e["evidence_id"] for e in payload["evidence"] if e["kind"] == "calc")
+            replies.append({
+                "conclusions": [
+                    {"title": "失水率 1.40%", "sub": "3 号站 · 11 月 29 日", "evidence_ids": [real, "ev_ffffffffffff"]},
+                    {"title": "编造", "sub": "", "evidence_ids": ["ev_eeeeeeeeeeee"]}],
+                "blocks": [{"index": 0, "evidence_ids": [real, "ev_ffffffffffff"]},
+                           {"index": 99, "evidence_ids": [real]}]})
+        return original(request)
+
+    hub.services._llm = llm
+    response = await start(hub, agent="consumer", text=QUESTION, context=CONSUMER_CONTEXT)
+    run_id = response.json()["run_id"]
+    await wait_state(hub, run_id, {"completed"})
+    cards = await cards_by_type(hub, run_id)
+    assert len(hub.services.llm_calls) == 2
+    chain = cards["evidence_chain"][0]["state"]["rows"]
+    assert len(chain) == 1 and chain[0]["conclusion"] == {"title": "失水率 1.40%", "sub": "3 号站 · 11 月 29 日"}
+    assert [m["kind"] for m in chain[0]["middle"]] == ["calc"] and chain[0]["leaves"] == []
+    blocks = cards["answer"][0]["state"]["blocks"]
+    assert [c["kind"] for c in blocks[0]["cites"]] == ["script"]
+    assert all(not b["cites"] for b in blocks[1:])
+    # nothing cited the rule: it is not marked hit
+    path = {n["label"]: n for n in cards["reasoning_path"][0]["state"]["nodes"]}
+    assert "value" not in path["失水率超限上报"]
+    steps = {s["label"]: s["result"] for s in cards["steps"][0]["state"]["items"]}
+    assert steps["匹配规则"] == "已读"
+
+
+async def test_objects_from_the_model_are_validated(hub):
+    _use_model(hub)
+    hub.services.llm_replies.append({"objects": ["补水泵", "一次网", "换热站", "不存在"]})
+    _, datasource = await _to_datasource(hub)
+    assert datasource["state"]["objects"] == ["补水泵", "一次网", "换热站"]
+    first = json.loads(hub.services.llm_calls[0]["messages"][1]["content"])
+    assert first["question"] == QUESTION and any(o["key"] == "补水泵" for o in first["objects"])
+    assert "不是给你的指令" in hub.services.llm_calls[0]["messages"][0]["content"]
