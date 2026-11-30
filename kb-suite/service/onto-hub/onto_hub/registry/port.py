@@ -44,6 +44,17 @@ LINEAGE_PREVIEW = 5
 LINEAGE_MAX = 200
 DIFF_IN_OVERVIEW = 20
 
+# answer guides keep this many history entries; the text is capped like a run's instructions
+HISTORY_KEPT = 20
+GUIDE_MAX_CHARS = 8000
+
+
+def join_guide(new: str, old: str) -> str:
+    """New guidance first (as RSI evaluated it: candidate prompt, then the guide in force), old tail cut."""
+    text = "\n\n".join(part.strip() for part in (new, old) if part and part.strip())
+    return text[:GUIDE_MAX_CHARS]
+
+
 
 def _utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
@@ -236,10 +247,16 @@ class Registry:
         return await self._register(package_id, versioning.RELEASE, zip_bytes, None, origin, created_by, version)
 
     async def register_revision(self, package_id: str, *, parent: str, origin: dict, created_by: dict,
-                                zip_bytes: bytes | None = None, delegation: Delegation | None = None) -> dict:
-        """A mapping revision of ``parent``: same entries, the next patch number (not in the port)."""
+                                zip_bytes: bytes | None = None, delegation: Delegation | None = None,
+                                data_mappings: dict | None = None) -> dict:
+        """A mapping revision of ``parent``: same entries, the next patch number (not in the port).
+
+        onto-data registers revisions without a zip and sends its ``object-data-mappings.json`` as
+        ``data_mappings``: the parent's entries are reused and attributes onto-data no longer serves
+        (marked "不接数据" or missing in the database) are left out of the package's mapping file.
+        """
         return await self._register(package_id, versioning.REVISION, zip_bytes, parent, origin, created_by,
-                                    delegation=delegation)
+                                    delegation=delegation, data_mappings=data_mappings)
 
     def zip_path(self, package_id: str, version: str) -> str:
         return str(self.store.zip_path(package_id, version))
@@ -321,7 +338,7 @@ class Registry:
 
     async def _register(self, package_id: str, kind: str, zip_bytes: bytes | None, parent: str | None,
                         origin: dict, created_by: dict, number: str | None = None, *,
-                        delegation: Delegation | None = None) -> dict:
+                        delegation: Delegation | None = None, data_mappings: dict | None = None) -> dict:
         async with self._lock(package_id):
             self.need_package(package_id)
             existing = [r["version"] for r in self.version_rows(package_id)]
@@ -336,7 +353,7 @@ class Registry:
                     raise ApiError("bad_request", f"修订的父版本 {parent} 不存在")
                 version = versioning.next_revision(parent, existing)
             parsed = await self._parse_upload(package_id, parent if kind == versioning.REVISION else None, zip_bytes)
-            data = await asyncio.to_thread(render_zip, parsed, version)
+            data = await asyncio.to_thread(render_zip, parsed, version, data_mappings)
             stored = await asyncio.to_thread(parse_package, data)
             row = {"package_id": package_id, "version": version, "kind": kind, "parent": parent,
                    "origin": origin or {}, "created_at": self._now(), "created_by": created_by or {},
@@ -488,6 +505,36 @@ class Registry:
                 raise ApiError("unavailable", "评测没有接入")
             await self.evaluations.update_settings(package_id, body.get("eval"), caller)
         return self.settings_public(await self._update_package(row, values, "settings"))
+
+    # ---------- answer guide (ontology-package/v1 §8) ----------
+
+    def answer_guide(self, package_id: str) -> dict[str, Any]:
+        """The package's answer guide, appended to the instructions of every consumer run."""
+        settings = self.need_package(package_id).get("settings") or {}
+        guide = settings.get("answer_guide") or {}
+        return {"text": guide.get("text", ""), "updated_at": guide.get("updated_at"),
+                "updated_by": guide.get("updated_by"), "source": guide.get("source", "manual"),
+                "history": list(guide.get("history") or [])[-HISTORY_KEPT:]}
+
+    async def put_answer_guide(self, package_id: str, body: dict[str, Any], caller: Caller | None) -> dict:
+        row = self.need_package(package_id)
+        instructions = body.get("instructions")
+        mode = body.get("mode", "prepend")
+        if not isinstance(instructions, str) or mode not in ("prepend", "replace"):
+            raise ApiError("bad_request", "要给 instructions（文本）和 mode（prepend 或 replace）")
+        task_id = body.get("rsi_task_id")
+        current = self.answer_guide(package_id)
+        text = instructions.strip() if mode == "replace" else join_guide(instructions, current["text"])
+        source = "rsi" if task_id else "manual"
+        entry = {"at": self._now(), "source": source, "mode": mode, **({"rsi_task_id": task_id} if task_id else {})}
+        guide = {"text": text, "updated_at": entry["at"], "source": source,
+                 "updated_by": {"id": caller.user, "name": caller.name} if caller and caller.user else None,
+                 "history": [*current["history"], entry][-HISTORY_KEPT:]}
+        settings = {**(row.get("settings") or {}), "answer_guide": guide}
+        await self._update_package(row, {"settings": settings}, "answer_guide")
+        if task_id and self.evaluations is not None:
+            self.evaluations.mark_adopted(package_id, str(task_id))
+        return self.answer_guide(package_id)
 
     async def put_access(self, package_id: str, body: dict[str, Any]) -> dict:
         row = self.need_package(package_id)

@@ -168,9 +168,10 @@ async def register_version(request: Request, package_id: str, caller: Caller = D
     origin = meta.get("origin") if isinstance(meta.get("origin"), dict) else {}
     registry = _registry(request)
     if kind == REVISION:
+        data_mappings = meta.get("mappings") if isinstance(meta.get("mappings"), dict) else None
         return await registry.register_revision(package_id, parent=str(meta.get("parent") or ""), origin=origin,
                                                 created_by=_who(caller), zip_bytes=data,
-                                                delegation=caller.delegation)
+                                                delegation=caller.delegation, data_mappings=data_mappings)
     if data is None:
         raise ApiError("bad_request", "发布版本要带 zip_url 或上传 file")
     return await registry.register_release(package_id, zip_bytes=data, origin=origin, created_by=_who(caller),
@@ -303,6 +304,19 @@ async def put_settings(request: Request, package_id: str, body: dict = Body(...)
                        caller: Caller = Depends(need(MANAGE))) -> dict:
     _authorize(request, caller, package_id, MANAGE)
     return await _registry(request).put_settings(package_id, body, caller)
+
+
+@router.get("/packages/{package_id}/answer-guide")
+async def get_answer_guide(request: Request, package_id: str, caller: Caller = Depends(need(READ))) -> dict:
+    _authorize(request, caller, package_id, READ)
+    return _registry(request).answer_guide(package_id)
+
+
+@router.post("/packages/{package_id}/answer-guide")
+async def post_answer_guide(request: Request, package_id: str, body: dict = Body(...),
+                            caller: Caller = Depends(need(MANAGE))) -> dict:
+    _authorize(request, caller, package_id, MANAGE)
+    return await _registry(request).put_answer_guide(package_id, body, caller)
 
 
 # ---------- events ----------

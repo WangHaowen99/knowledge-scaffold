@@ -57,7 +57,25 @@ def _primary_key(object_key: str, attributes: list[dict[str, Any]], original: di
     return keys[:1]
 
 
-def object_data_mappings(package: ParsedPackage) -> dict[str, Any]:
+def _kept_fields(data_mappings: dict[str, Any] | None) -> dict[str, set[str]]:
+    """Per object, the attributes onto-data still serves (skipped and missing ones are left out).
+
+    ``data_mappings`` is onto-data's ``object-data-mappings.json`` for the revision; objects it does not
+    list keep every attribute (they are simply not mapped yet, see the module docstring).
+    """
+    objects = (data_mappings or {}).get("objects")
+    if not isinstance(objects, dict):
+        return {}
+    kept: dict[str, set[str]] = {}
+    for key, value in objects.items():
+        fields = value.get("fields") if isinstance(value, dict) else None
+        if isinstance(fields, dict):
+            kept[str(key)] = {str(name) for name in fields}
+    return kept
+
+
+def object_data_mappings(package: ParsedPackage, data_mappings: dict[str, Any] | None = None) -> dict[str, Any]:
+    kept = _kept_fields(data_mappings)
     original = package.original_mappings.get("objects") or {}
     original = original if isinstance(original, dict) else {}
     objects: dict[str, Any] = {}
@@ -66,13 +84,16 @@ def object_data_mappings(package: ParsedPackage) -> dict[str, Any]:
             continue
         old_fields = (original.get(entry.key) or {}).get("fields") or {}
         fields = {}
-        for attribute in entry.attributes:
+        attributes = [a for a in entry.attributes if entry.key not in kept or a["key"] in kept[entry.key]]
+        if not attributes:
+            continue
+        for attribute in attributes:
             old_type = (old_fields.get(attribute["key"]) or {}).get("type") if isinstance(old_fields, dict) else None
             fields[attribute["key"]] = {"source": attribute["key"],
                                         "type": old_type or field_type(attribute["type"], attribute["unit"]),
                                         "required": False}
         objects[entry.key] = {"provider_alias": PROVIDER_ALIAS, "resource": entry.key,
-                              "primary_key": _primary_key(entry.key, entry.attributes, original),
+                              "primary_key": _primary_key(entry.key, attributes, original),
                               "fields": fields}
     return {"schema_version": "0.1", "default_provider_alias": PROVIDER_ALIAS, "objects": objects}
 
@@ -87,10 +108,11 @@ def _manifest_with_version(raw: bytes, version: str) -> bytes:
     return text.encode("utf-8")
 
 
-def render_zip(package: ParsedPackage, version: str) -> bytes:
-    """The zip onto-hub stores and serves for ``version``."""
+def render_zip(package: ParsedPackage, version: str, data_mappings: dict[str, Any] | None = None) -> bytes:
+    """The zip onto-hub stores and serves for ``version`` (``data_mappings``: onto-data's file, revisions only)."""
     files = dict(package.files)
-    files[MAPPINGS_FILE] = (json.dumps(object_data_mappings(package), ensure_ascii=False, indent=2) + "\n").encode()
+    rendered = object_data_mappings(package, data_mappings)
+    files[MAPPINGS_FILE] = (json.dumps(rendered, ensure_ascii=False, indent=2) + "\n").encode()
     if MANIFEST in files:
         files[MANIFEST] = _manifest_with_version(files[MANIFEST], version)
     prefix = f"{package.root}/" if package.root else ""

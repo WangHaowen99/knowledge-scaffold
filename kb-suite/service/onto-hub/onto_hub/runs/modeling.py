@@ -481,7 +481,7 @@ class ModelingFlow:
     async def _on_ready(self, data: dict) -> None:
         counts = data.get("counts") or {}
         delta = data.get("delta") or self.changes.get("added") or {}
-        state = {"version": self.next,
+        state = {"version": self.next, "package_id": (getattr(self, "package", None) or {}).get("id"),
                  "counts": {k: int(counts.get(k) or 0) for k in ("objects", "operations", "rules", "metrics")},
                  "delta": delta, "published": False, "changes": self.changes, "changes_open": False}
         actions = [{"id": "view_changes", "label": "查看变更", "enabled": True},

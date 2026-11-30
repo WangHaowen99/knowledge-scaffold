@@ -49,6 +49,9 @@ OBJECTS_SYSTEM = (
     '输出 {"objects": [key]}。'
 )
 
+# consumer-agent/v1 §5: instructions are at most 8000 characters
+INSTRUCTIONS_LIMIT = 8000
+
 
 def _iso(at: float | None = None) -> str:
     moment = datetime.fromtimestamp(at, timezone.utc) if at else datetime.now(timezone.utc)
@@ -367,6 +370,18 @@ class ConsumerFlow:
 
     # ---- the consumer run ------------------------------------------------------------------------
 
+    def _instructions(self) -> str:
+        """The host's system prompt, then the package's answer guide (ontology-agent/v1 §4), at most 8000 chars."""
+        guide_of = getattr(self.s.registry, "answer_guide", None)
+        guide = ""
+        if guide_of is not None:
+            try:
+                guide = str((guide_of(self.pid) or {}).get("text") or "")
+            except ApiError:
+                guide = ""
+        text = "\n\n".join(part.strip() for part in (self.handle.instructions, guide) if part and part.strip())
+        return text[:INSTRUCTIONS_LIMIT]
+
     async def _run_consumer(self, engine_session: str, context: list[dict]) -> None:
         notes = list((self.session.get("engine") or {}).get("notes") or []) + self.handle.steer_queue
         self.handle.steer_queue = []
@@ -378,7 +393,7 @@ class ConsumerFlow:
         who = await self.handle.identity.hub()
         self.engine_run = await self.s.consumer.start_run(
             who, engine_session, question=self.handle.message, context=context,
-            instructions=self.handle.instructions or None, idempotency_key=f"{self.handle.run_id}:run")
+            instructions=self._instructions() or None, idempotency_key=f"{self.handle.run_id}:run")
         self.handle.on_steer = self._steer
         self.handle.on_cancel.append(self._cancel)
         failures = 0
