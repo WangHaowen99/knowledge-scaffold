@@ -158,7 +158,9 @@ def role_parsers(provider_settings: object) -> set[str]:
 
     if not isinstance(provider_settings, dict):
         return set()
-    enabled = {p.get("id") for p in provider_settings.get("providers") or [] if isinstance(p, dict) and p.get("enabled")}
+    enabled = {
+        p.get("id") for p in provider_settings.get("providers") or [] if isinstance(p, dict) and p.get("enabled")
+    }
     defaults = provider_settings.get("defaults") or {}
     return {parser for role, parser in ROLE_PARSERS.items() if defaults.get(role) and defaults.get(role) in enabled}
 

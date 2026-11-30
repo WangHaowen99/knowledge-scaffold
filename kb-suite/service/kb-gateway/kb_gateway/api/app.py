@@ -74,6 +74,6 @@ def create_app(gateway: State | None = None) -> FastAPI:
     app.include_router(management.router)
     app.include_router(da_tools.router)
     # a session manager runs once; each app (tests build several) needs its own
-    mcp._session_manager = None  # noqa: SLF001
+    mcp._session_manager = None  # pylint: disable=protected-access  # noqa: SLF001
     app.mount("/mcp", AuthenticatedMcpApp(mcp.streamable_http_app()))
     return app

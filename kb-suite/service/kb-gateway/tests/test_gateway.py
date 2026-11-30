@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +29,10 @@ def _backend(**kw):
         # a bare hex character would capture the default backend's UUIDs
         ([_backend(default=True), _backend(id="b", id_prefix="a")], "ending in '_'"),
         ([_backend(default=True, optional=True)], "cannot be optional"),
-        ([_backend(default=True), _backend(id="b", id_prefix="x_"), _backend(id="c", id_prefix="x_")], "duplicate id prefixes"),
+        (
+            [_backend(default=True), _backend(id="b", id_prefix="x_"), _backend(id="c", id_prefix="x_")],
+            "duplicate id prefixes",
+        ),
         ([], "no backends"),
     ],
 )

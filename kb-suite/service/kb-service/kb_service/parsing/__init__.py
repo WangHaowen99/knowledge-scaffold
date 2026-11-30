@@ -127,7 +127,10 @@ def file_type_of(name: str) -> str:
 
 
 def normalize_newlines(markdown: str, blocks: list[SourceBlock]) -> tuple[str, list[SourceBlock]]:
-    """Drop ``\\r`` and NUL (PostgreSQL text cannot hold it) and shift block offsets so they still point at the same text."""
+    """Drop ``\\r`` and NUL, which PostgreSQL text cannot hold.
+
+    Shift block offsets so they still point at the same text.
+    """
 
     if "\r" not in markdown and "\x00" not in markdown:
         return markdown, blocks
@@ -187,9 +190,11 @@ def check_container(file_type: str, data: bytes) -> None:
 
 
 async def parse_file(file_name: str, data: bytes, engine_rules: dict[str, str] | None = None) -> ParseResult:
-    """Route a file to a parser. ``engine_rules`` maps an extension to a
-    docreader engine (builtin, markitdown, ...); ``auto`` or no rule keeps the
-    default routing below."""
+    """Route a file to a parser.
+
+    ``engine_rules`` maps an extension to a docreader engine (builtin,
+    markitdown, ...); ``auto`` or no rule keeps the default routing below.
+    """
 
     from . import native
     from .docreader_client import read_file

@@ -1,4 +1,7 @@
-"""The shared text-encoding guess (kb_service.text_decode), used by kb-service and both adapters (synthetic text only)."""
+"""The shared text-encoding guess (kb_service.text_decode).
+
+Used by kb-service and both adapters with synthetic text only.
+"""
 
 from __future__ import annotations
 

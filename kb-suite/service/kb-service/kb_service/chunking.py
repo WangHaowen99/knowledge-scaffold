@@ -209,7 +209,7 @@ def section_bounds(blocks: list[Block], pos: int, text_len: int) -> tuple[int, i
     )
     start, level = (0, 6) if head is None else (blocks[head].start, blocks[head].level)
     end = text_len
-    for block in blocks[(idx if head is None else head) + 1 :]:
+    for block in blocks[(idx if head is None else head) + 1:]:
         if block.kind == "heading" and block.level <= level:
             end = block.start
             break

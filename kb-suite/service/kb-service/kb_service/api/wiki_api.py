@@ -64,7 +64,7 @@ async def wiki_status(kb_id: str, caller: Caller = Depends(need(auth.CAP_RETRIEV
 @router.get("/pages")
 async def list_pages(
     kb_id: str,
-    type: str | None = Query(None, pattern="^(summary|entity|concept|index)$"),
+    page_type: str | None = Query(None, alias="type", pattern="^(summary|entity|concept|index)$"),
     q: str | None = None,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -81,12 +81,12 @@ async def list_pages(
         " ORDER BY CASE page_type WHEN 'index' THEN 0 WHEN 'summary' THEN 1 ELSE 2 END, title"
         " LIMIT $4 OFFSET $5",
         kb_id,
-        type,
+        page_type,
         q,
         limit,
         offset,
     )
-    total = await db.pool().fetchval(f"SELECT count(*) FROM wiki_pages{where}", kb_id, type, q)
+    total = await db.pool().fetchval(f"SELECT count(*) FROM wiki_pages{where}", kb_id, page_type, q)
     return {"items": [dict(r) for r in rows], "total": int(total or 0)}
 
 
@@ -189,4 +189,3 @@ async def finalize_now(kb_id: str, caller: Caller = Depends(need(auth.CAP_MANAGE
     async with db.pool().acquire() as conn:
         await jobs.enqueue_kb_once(conn, jobs.KIND_WIKI_FINALIZE, kb_id, delay_s=0)
     return {"queued": 1}
-

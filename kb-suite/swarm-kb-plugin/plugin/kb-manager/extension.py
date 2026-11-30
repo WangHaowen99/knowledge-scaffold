@@ -288,7 +288,11 @@ class KbManagerPlugin(ApplicationPluginExtension):
             }
             return await self._call("POST", "/v1/kbs", json=body)
         if method == "kbs.update":
-            body = {k: params.get(k) for k in ("name", "description", "chunk_size", "chunk_overlap", "config") if k in params}
+            body = {
+                k: params.get(k)
+                for k in ("name", "description", "chunk_size", "chunk_overlap", "config")
+                if k in params
+            }
             return await self._call("PATCH", f"/v1/kbs/{kb()}", json=body)
         if method == "kbs.reprocess":
             body = {"target": _p(params, "target", required=True), "reset_wiki": bool(params.get("reset_wiki"))}
@@ -329,7 +333,9 @@ class KbManagerPlugin(ApplicationPluginExtension):
             query = {"offset": int(params.get("offset") or 0), "limit": int(params.get("limit") or 20)}
             return await self._call("GET", f"/v1/documents/{doc()}/chunks", params=query)
         if method == "docs.content":
-            return await self._call("GET", f"/v1/documents/{doc()}/content", params={"level": params.get("level") or "L1"})
+            return await self._call(
+                "GET", f"/v1/documents/{doc()}/content", params={"level": params.get("level") or "L1"}
+            )
         if method == "docs.file":
             resp, data = await self._download(
                 f"/v1/documents/{doc()}/file", MAX_FILE_DOWNLOAD, "文件过大，无法在页面内下载",
@@ -488,7 +494,11 @@ class KbManagerPlugin(ApplicationPluginExtension):
                     raise self._error(resp)
                 partial = resp.status_code == 206
                 start, total = _content_range(resp.headers.get("content-range", "")) if partial else (None, None)
-                if not partial and "content-encoding" not in resp.headers and resp.headers.get("content-length", "").isdigit():
+                if (
+                    not partial
+                    and "content-encoding" not in resp.headers
+                    and resp.headers.get("content-length", "").isdigit()
+                ):
                     total = int(resp.headers["content-length"])
                 skip = 0 if partial else offset
                 buf, seen, ended = bytearray(), 0, True

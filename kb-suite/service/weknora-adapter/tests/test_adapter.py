@@ -51,9 +51,23 @@ class FakeWeKnora:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api/v1")
-        body = json.loads(request.content) if request.headers.get("content-type", "").startswith("application/json") and request.content else {}
-        self.calls.append((request.method, path, {"body": body, "params": dict(request.url.params), "raw": request.content,
-                                                  "raw_path": request.url.raw_path}))
+        body = (
+            json.loads(request.content)
+            if request.headers.get("content-type", "").startswith("application/json") and request.content
+            else {}
+        )
+        self.calls.append(
+            (
+                request.method,
+                path,
+                {
+                    "body": body,
+                    "params": dict(request.url.params),
+                    "raw": request.content,
+                    "raw_path": request.url.raw_path,
+                },
+            )
+        )
         params = request.url.params
         if path == "/health":
             return httpx.Response(200, json={"status": "ok"})
@@ -124,8 +138,8 @@ def fake():
     return FakeWeKnora()
 
 
-@pytest.fixture
-def client(fake, monkeypatch, tmp_path):
+@pytest.fixture(name="client")
+def adapter_client(fake, monkeypatch, tmp_path):
     monkeypatch.setenv("WEKNORA_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("WEKNORA_ADAPTER_KEY", "adapter-key")
     monkeypatch.setenv("WEKNORA_EMBEDDING_MODEL_ID", "emb")
@@ -152,7 +166,14 @@ def test_kbs_are_prefixed_and_faq_bases_hidden(client):
     items = client.get("/v1/kbs").json()["items"]
     assert [kb["id"] for kb in items] == ["wk_kb1"]
     # documents is the document list's total (1 here), not WeKnora's knowledge_count (2)
-    assert items[0]["stats"] == {"documents": 1, "completed": 0, "processing": 1, "failed": 1, "cancelled": 0, "chunks": 3}
+    assert items[0]["stats"] == {
+        "documents": 1,
+        "completed": 0,
+        "processing": 1,
+        "failed": 1,
+        "cancelled": 0,
+        "chunks": 3,
+    }
     assert items[0]["config"] == {"chunk_size": 500, "chunk_overlap": 50, "wiki_enabled": True}
 
 
@@ -251,7 +272,9 @@ def test_chunked_upload_ingests_through_weknora(client, fake, tmp_path, monkeypa
     doc = client.post(f"/v1/uploads/{begin['upload_id']}/complete")
     assert doc.status_code == 201 and doc.json()["id"] == "wk_k9"
     assert fake.calls[-1][1] == "/knowledge-bases/kb1/knowledge/file" and b"# x" in fake.calls[-1][2]["raw"]
-    bad = client.post("/v1/uploads", json={"kb_id": "wk_kb1", "file_name": "a.md", "file_size": 3, "sha256": "0" * 64}).json()
+    bad = client.post(
+        "/v1/uploads", json={"kb_id": "wk_kb1", "file_name": "a.md", "file_size": 3, "sha256": "0" * 64}
+    ).json()
     client.put(f"/v1/uploads/{bad['upload_id']}/parts/0", content=b"# x")
     assert client.post(f"/v1/uploads/{bad['upload_id']}/complete").json()["error"]["code"] == "checksum_mismatch"
 
@@ -276,8 +299,10 @@ def test_ids_that_were_never_issued_do_not_reach_weknora(client, fake):
 
 
 def _docs(n: int, status: str = "completed") -> list[dict]:
-    return [{"id": f"k{i}", "knowledge_base_id": "kb1", "parse_status": status, "created_at": f"2026-01-01T00:{99 - i:02d}"}
-            for i in range(n)]
+    return [
+        {"id": f"k{i}", "knowledge_base_id": "kb1", "parse_status": status, "created_at": f"2026-01-01T00:{99 - i:02d}"}
+        for i in range(n)
+    ]
 
 
 def test_document_window_with_an_unaligned_offset(client, fake):
@@ -298,7 +323,10 @@ def test_status_filter_covers_every_weknora_status_behind_it(client, fake):
 def test_no_non_contract_status_and_cancelled_is_not_completed(client, fake):
     fake.docs = [{**fake.doc, "parse_status": "deleting"}, {**fake.doc, "id": "k2", "parse_status": "cancelled"}]
     fake.kb = {**fake.kb, "knowledge_count": 5}
-    assert [d["parse_status"] for d in client.get("/v1/kbs/wk_kb1/documents").json()["items"]] == ["processing", "cancelled"]
+    assert [d["parse_status"] for d in client.get("/v1/kbs/wk_kb1/documents").json()["items"]] == [
+        "processing",
+        "cancelled",
+    ]
     stats = client.get("/v1/kbs/wk_kb1").json()["stats"]
     assert stats["cancelled"] == 1 and stats["documents"] == 2 and stats["completed"] == 0
 
@@ -339,13 +367,17 @@ def test_min_score_does_not_filter_on_the_weknora_score(client):
 
 
 def test_matched_content_is_not_reported_as_a_question(client):
-    hit = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "include_wiki": False}).json()["items"][0]
+    hit = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "include_wiki": False}).json()[
+        "items"
+    ][0]
     assert "matched_question" not in hit
 
 
 def test_search_is_capped_and_ordered_with_wiki_hits(client, fake):
     fake.hits = [{**fake.hits[0], "id": f"c{i}", "score": s} for i, s in enumerate([0.2, 0.9, 0.5])]
-    plain = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "top_k": 2, "include_wiki": False}).json()
+    plain = client.post(
+        "/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "top_k": 2, "include_wiki": False}
+    ).json()
     assert [h["chunk_id"] for h in plain["items"]] == ["wk_c1", "wk_c2"]
     mixed = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "top_k": 2}).json()["items"]
     scores = [h["score"] for h in mixed]
@@ -362,10 +394,16 @@ def test_l2_is_unsupported(client):
 
 
 def test_cleared_numbers_mean_not_set(client, fake):
-    assert client.post("/v1/kbs", json={"name": "新库", "config": {"chunk_size": None, "chunk_overlap": None}}).status_code == 201
+    assert (
+        client.post("/v1/kbs", json={"name": "新库", "config": {"chunk_size": None, "chunk_overlap": None}}).status_code
+        == 201
+    )
     sent = next(c for c in fake.calls if c[:2] == ("POST", "/knowledge-bases"))[2]["body"]["chunking_config"]
     assert (sent["chunk_size"], sent["chunk_overlap"]) == (1000, 200)
-    assert client.patch("/v1/kbs/wk_kb1", json={"config": {"chunk_overlap": None, "wiki_enabled": None}}).status_code == 200
+    assert (
+        client.patch("/v1/kbs/wk_kb1", json={"config": {"chunk_overlap": None, "wiki_enabled": None}}).status_code
+        == 200
+    )
     put = next(c for c in fake.calls if c[:2] == ("PUT", "/knowledge-bases/kb1"))[2]["body"]["config"]
     assert put["chunking_config"]["chunk_overlap"] == 50 and put["indexing_strategy"]["wiki_enabled"] is True
 
@@ -373,7 +411,11 @@ def test_cleared_numbers_mean_not_set(client, fake):
 def test_bad_numbers_are_a_400(client):
     for config in ({"chunk_size": "abc"}, {"chunk_size": 50}, {"chunk_overlap": 2.5}, {"chunk_size": True}):
         r = client.post("/v1/kbs", json={"name": "新库", "config": config})
-        assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request" and "整数" in r.json()["error"]["message"]
+        assert (
+            r.status_code == 400
+            and r.json()["error"]["code"] == "bad_request"
+            and "整数" in r.json()["error"]["message"]
+        )
     r = client.patch("/v1/kbs/wk_kb1", json={"config": {"chunk_overlap": 600}})
     assert r.status_code == 400 and "分块重叠" in r.json()["error"]["message"]
 
@@ -482,7 +524,9 @@ def test_text_files_reach_weknora_as_utf8(client, fake):
 
 def test_text_of_unknown_encoding_is_refused_not_garbled(client, fake):
     r = client.post("/v1/kbs/wk_kb1/documents", files={"file": ("x.txt", bytes(range(256)) * 4)})
-    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_encoding" and "UTF-8" in r.json()["error"]["message"]
+    assert (
+        r.status_code == 400 and r.json()["error"]["code"] == "bad_encoding" and "UTF-8" in r.json()["error"]["message"]
+    )
     assert not any(c[1].endswith("/knowledge/file") for c in fake.calls)
     # other types are WeKnora's to read
     assert client.post("/v1/kbs/wk_kb1/documents", files={"file": ("x.pdf", bytes(range(256)))}).status_code == 201
@@ -501,8 +545,12 @@ def test_json_reaches_weknora_as_text_and_shows_as_json(client, fake):
     client.post("/v1/kbs/wk_kb1/documents", files={"file": ("notes.txt", b"plain")})
     assert _file_part(fake.calls[-1][2]["raw"])[0] == "notes.txt"
 
-    fake.hits = [{**fake.hits[0], "knowledge_title": "list.JSON.as-text.txt", "knowledge_filename": "list.JSON.as-text.txt"}]
-    hit = client.post("/v1/search", json={"query": "SAMPLE", "kb_ids": ["wk_kb1"], "include_wiki": False}).json()["items"][0]
+    fake.hits = [
+        {**fake.hits[0], "knowledge_title": "list.JSON.as-text.txt", "knowledge_filename": "list.JSON.as-text.txt"}
+    ]
+    hit = client.post("/v1/search", json={"query": "SAMPLE", "kb_ids": ["wk_kb1"], "include_wiki": False}).json()[
+        "items"
+    ][0]
     assert (hit["title"], hit["file_name"]) == ("list.JSON", "list.JSON")
     fake.download_disposition = "attachment; filename*=UTF-8''%E6%95%B0%E6%8D%AE.json.as-text.txt"
     assert client.get("/v1/documents/wk_k1/file").headers["content-disposition"] == \
@@ -517,7 +565,10 @@ def test_users_own_json_txt_files_keep_their_name(client, fake):
     hit = client.post("/v1/search", json={"query": "a", "kb_ids": ["wk_kb1"], "include_wiki": False}).json()["items"][0]
     assert hit["title"] == "导出.json.txt"
     fake.download_disposition = 'attachment; filename="export.json.txt"'
-    assert client.get("/v1/documents/wk_k1/file").headers["content-disposition"] == 'attachment; filename="export.json.txt"'
+    assert (
+        client.get("/v1/documents/wk_k1/file").headers["content-disposition"]
+        == 'attachment; filename="export.json.txt"'
+    )
 
 
 def test_json_can_stay_with_weknoras_json_reader(client, fake, monkeypatch):
@@ -626,13 +677,20 @@ def test_stitch_drops_the_table_header_repeated_on_continued_chunks():
 def test_search_puts_passages_with_the_identifier_first(client, fake):
     # WeKnora's own ranking misses the identifier; the adapter scans the parsed text for it
     text = "# 合成异常记录\n\n第 1 行无关。\n错误码 E-0x1F3A 表示电池容量衰减超限。\n结尾。"
-    fake.docs = [fake.doc, {**fake.doc, "id": "k5", "title": "异常记录", "file_name": "c32.md", "parse_status": "completed"}]
+    fake.docs = [
+        fake.doc,
+        {**fake.doc, "id": "k5", "title": "异常记录", "file_name": "c32.md", "parse_status": "completed"},
+    ]
     fake.extra_chunks["k5"] = [{"id": "c50", "chunk_index": 0, "content": text, "start_at": 0, "end_at": len(text)}]
     data = client.post("/v1/search", json={"query": "E-0x1F3A 是什么错误", "kb_ids": ["wk_kb1"], "top_k": 5,
                                            "include_wiki": False}).json()
     first = data["items"][0]
     assert first["doc_id"] == "wk_k5" and "E-0x1F3A" in first["content"] and first["matched_by"] == ["exact"]
-    assert first["line_start"] == 1 and first["content"].startswith("# 合成异常记录") and data["items"][1]["doc_id"] == "wk_k1"
+    assert (
+        first["line_start"] == 1
+        and first["content"].startswith("# 合成异常记录")
+        and data["items"][1]["doc_id"] == "wk_k1"
+    )
     scores = [h["score"] for h in data["items"]]
     assert scores == sorted(scores, reverse=True)  # best-first even after the exact matches moved up
     # a query without an identifier is left as WeKnora ranked it
@@ -647,7 +705,6 @@ def test_documents_carry_their_chunk_count_once_counted(client, fake):
     fake.doc = {**fake.doc, "parse_status": "completed", "updated_at": "2026-01-01T00:00:00Z"}
     fake.docs = [fake.doc]
     client.get("/v1/kbs/wk_kb1")
-    import time
     for _ in range(50):
         items = client.get("/v1/kbs/wk_kb1/documents").json()["items"]
         if items[0]["chunk_count"] is not None:

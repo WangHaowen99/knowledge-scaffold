@@ -88,9 +88,14 @@ class FakeMinerU:
             self.in_flight -= 1
             return httpx.Response(
                 200,
-                json={"task_id": task_id, "results": {"scan": {"md_content": self.md, "content_list": json.dumps(self.content_list)}}},
+                json={
+                    "task_id": task_id,
+                    "results": {"scan": {"md_content": self.md, "content_list": json.dumps(self.content_list)}},
+                },
             )
-        return httpx.Response(200, json={"task_id": task_id, "status": self.state_of(task_id), "error": self.error or None})
+        return httpx.Response(
+            200, json={"task_id": task_id, "status": self.state_of(task_id), "error": self.error or None}
+        )
 
 
 @pytest.fixture
@@ -164,7 +169,11 @@ def test_capabilities_declare_image_types_when_mineru_is_on():
 
 
 def test_image_text_comes_from_mineru(mineru):
-    fake = mineru(FakeMinerU(md="# 合成票据\n\n合成编号 KB-0001\n\n![](images/abc.jpg)\n", states=("pending", "processing", "completed")))
+    fake = mineru(
+        FakeMinerU(
+            md="# 合成票据\n\n合成编号 KB-0001\n\n![](images/abc.jpg)\n", states=("pending", "processing", "completed")
+        )
+    )
     result = asyncio.run(parse_file("scan.png", PNG))
     assert "合成编号 KB-0001" in result.markdown and "images/" not in result.markdown
     assert result.engine == "mineru-pipeline" and result.source_blocks == []
@@ -291,7 +300,10 @@ async def _scanned_docreader(file_name, file_type, data, *, engine="builtin") ->
 async def _text_docreader(file_name, file_type, data, *, engine="builtin") -> ParseResult:
     page_text = "合成正文段落。" * 20
     markdown = "\n\n".join([page_text] * 3)
-    blocks = [SourceBlock(i * (len(page_text) + 2), i * (len(page_text) + 2) + len(page_text), {"type": "pdf", "page": i + 1}) for i in range(3)]
+    blocks = [
+        SourceBlock(i * (len(page_text) + 2), i * (len(page_text) + 2) + len(page_text), {"type": "pdf", "page": i + 1})
+        for i in range(3)
+    ]
     return ParseResult(markdown=markdown, engine="docreader-builtin", source_blocks=blocks)
 
 
@@ -314,7 +326,7 @@ def test_scanned_pdf_is_read_again_by_mineru(mineru, monkeypatch):
     assert result.title == "合成扫描件"
     assert result.metadata["ocr_reason"] == "scanned_pdf" and result.metadata["page_count"] == "3"
     assert form_field(fake.forms[0], "parse_method") == "ocr"
-    pages = {b.locator["page"]: result.markdown[b.start : b.end] for b in result.source_blocks}
+    pages = {b.locator["page"]: result.markdown[b.start: b.end] for b in result.source_blocks}
     assert sorted(pages) == [1, 2, 3]
     assert pages[1].startswith("# 第一章") and "Alpha" in pages[1]
     assert "Beta" in pages[2] and "Delta" in pages[3]

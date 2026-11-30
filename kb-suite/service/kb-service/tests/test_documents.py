@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """Uploads and renames answer with readable errors instead of 500 (synthetic data, fake database)."""
 
 from __future__ import annotations

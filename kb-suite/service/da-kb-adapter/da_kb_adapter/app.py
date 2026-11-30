@@ -125,6 +125,10 @@ class DaKb:
         # (doc id, version) -> text items with page and box from DA's raw parser JSON
         self._items: dict[tuple[str, str], list[dict]] = {}
 
+    def clear_settings_schema(self) -> None:
+        """Refresh the settings schema after a successful settings update."""
+        self._schema = None
+
     @classmethod
     def from_settings(cls) -> "DaKb":
         s = get_settings()
@@ -287,7 +291,9 @@ class DaKb:
         known = True
         if found_routes.get("settings.providers"):
             try:
-                found |= offering.role_parsers(await self.json("GET", "/providers", api=SETTINGS, timeout=PROBE_TIMEOUT_S))
+                found |= offering.role_parsers(
+                    await self.json("GET", "/providers", api=SETTINGS, timeout=PROBE_TIMEOUT_S)
+                )
             except ProviderError:
                 known = False
         if found_routes.get("settings.mineru"):
@@ -304,13 +310,16 @@ class DaKb:
             self._parsers = (now, found)
         return found
 
-    def _remember(self, cache: dict, key: tuple, value: Any) -> Any:
+    @staticmethod
+    def _remember(cache: dict, key: tuple, value: Any) -> Any:
         cache[key] = value
         while len(cache) > MAX_CACHED_DOCS:
             cache.pop(next(iter(cache)))
         return value
 
-    async def anchors_in(self, kb_id: str, doc_id: str, text: str, page_id: str | None = None) -> list[tuple[int, str, dict]]:
+    async def anchors_in(
+        self, kb_id: str, doc_id: str, text: str, page_id: str | None = None
+    ) -> list[tuple[int, str, dict]]:
         """DA's anchors of a document placed in ``text`` (its structure page): [(offset, raw id, anchor)].
 
         Empty when DA keeps no anchors for the document (plain documents) or
@@ -328,7 +337,9 @@ class DaKb:
                 if page_id is None or page.get("id") == page_id:
                     anchors += [a for a in page.get("anchors") or [] if str(a.get("id") or "").startswith(f"{doc_id}:")]
         by_id = {a["id"]: a for a in anchors}
-        located = [(at, raw_id, by_id[raw_id]) for at, raw_id in await asyncio.to_thread(mapping.locate_anchors, text, anchors)]
+        located = [
+            (at, raw_id, by_id[raw_id]) for at, raw_id in await asyncio.to_thread(mapping.locate_anchors, text, anchors)
+        ]
         return self._remember(self._located, key, located)
 
     async def raw_items(self, kb_id: str, doc_id: str, version: str) -> list[dict]:
@@ -529,12 +540,16 @@ def _router() -> APIRouter:
             features = [*features, "mineru.settings"]
             extra = await _mineru.file_types(extra)
         return {
-            "contract": CONTRACT, "role": "base",
+            "contract": CONTRACT,
+            "role": "base",
             "provider": {"type": "deepanalyze", "version": __version__, "label": s.label},
-            "features": features, "file_types": offering.file_types(await da().parsers(found), extra),
+            "features": features,
+            "file_types": offering.file_types(await da().parsers(found), extra),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": None,
-            "actions": offer["actions"], "views": offer["views"], "export_formats": offer["export_formats"],
+            "actions": offer["actions"],
+            "views": offer["views"],
+            "export_formats": offer["export_formats"],
             "settings_schema": await da().settings_schema(offer["settings"]),
             "search_options_schema": mapping.SEARCH_OPTIONS_SCHEMA,
         }
@@ -616,7 +631,9 @@ def _router() -> APIRouter:
     async def get_doc(doc_id: str) -> dict:
         raw = ids().inp(doc_id, "文档")
         kb_id, doc = await da().locate(raw)
-        summary = await da().summary(kb_id, raw, str(doc.get("updated_at") or "")) if doc.get("status") == "ready" else None
+        summary = (
+            await da().summary(kb_id, raw, str(doc.get("updated_at") or "")) if doc.get("status") == "ready" else None
+        )
         return mapping.doc_view(doc, kb_id, ids(), summary=summary)
 
     @router.get("/documents/{doc_id}/content")
@@ -637,7 +654,10 @@ def _router() -> APIRouter:
 
     @router.get("/documents/{doc_id}/structure")
     async def get_structure(
-        doc_id: str, offset: int = Query(0, ge=0), limit: int = Query(30000, ge=0, le=200000), heading: str | None = None,
+        doc_id: str,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(30000, ge=0, le=200000),
+        heading: str | None = None,
     ) -> dict:
         raw = ids().inp(doc_id, "文档")
         kb_id = await da().kb_of(raw)
@@ -647,7 +667,9 @@ def _router() -> APIRouter:
         if located:
             # the anchors handed out are DA's own, so evidence and DA's search name the same passages
             end = win["offset"] + len(win.get("content") or "")
-            win["anchors"] = await asyncio.to_thread(mapping.window_anchors, l1, doc_id, located, win["offset"], end, ids())
+            win["anchors"] = await asyncio.to_thread(
+                mapping.window_anchors, l1, doc_id, located, win["offset"], end, ids()
+            )
         return win
 
     @router.post("/grep")
@@ -702,7 +724,7 @@ def _router() -> APIRouter:
         kb_id = da().doc_kb.get(raw)
         if size is None or kb_id is None:
             kb_id, doc = await da().locate(raw)
-            size = mapping._int(doc.get("file_size"))
+            size = mapping.int_or_none(doc.get("file_size"))
             if size is not None:
                 da().sizes[raw] = size
         if size is None:
@@ -954,7 +976,7 @@ async def _page_ref(raw_kb: str, page_id: str, titles: dict[str, str]) -> dict |
         return {"slug": mapping.summary_slug(doc_id), "title": titles.get(doc_id) or doc_id, "page_type": "summary"}
     kind = page.get("pageType")
     if kind in mapping.WIKI_TYPE:
-        return {"slug": mapping.page_slug(kind, page_id), "title": mapping._page_title(page.get("title") or ""),
+        return {"slug": mapping.page_slug(kind, page_id), "title": mapping.page_title(page.get("title") or ""),
                 "page_type": mapping.WIKI_TYPE[kind]}
     return None
 
@@ -999,7 +1021,9 @@ def _wiki_router() -> APIRouter:
     @router.get("/status")
     async def wiki_status(kb_id: str) -> dict:
         raw_kb = await _wiki_kb(kb_id)
-        docs, reports, graph_pages = await asyncio.gather(da().documents(raw_kb), _reports(raw_kb), _graph_pages(raw_kb))
+        docs, reports, graph_pages = await asyncio.gather(
+            da().documents(raw_kb), _reports(raw_kb), _graph_pages(raw_kb)
+        )
         statuses = [mapping.doc_status(d) for d in docs]
         ready = [d for d in docs if d.get("status") == "ready"]
         pages = {"summary": len(ready)}
@@ -1011,32 +1035,44 @@ def _wiki_router() -> APIRouter:
         stamps += [str(r.get("updatedAt")) for r in reports if r.get("updatedAt")]
         failed = [d for d in docs if mapping.doc_status(d) == "failed"]
         return {
-            "enabled": True, "pages": pages, "updated_at": max(stamps, default=None),
-            "documents": {s: statuses.count(s) for s in ("completed", "processing", "pending", "failed") if s in statuses},
+            "enabled": True,
+            "pages": pages,
+            "updated_at": max(stamps, default=None),
+            "documents": {
+                s: statuses.count(s) for s in ("completed", "processing", "pending", "failed") if s in statuses
+            },
             "pending_jobs": 0,
-            "errors": [{"id": ids().out(d["id"]), "title": mapping.doc_title(d), "wiki_error": d.get("processing_error")}
-                       for d in failed[:10]],
+            "errors": [
+                {"id": ids().out(d["id"]), "title": mapping.doc_title(d), "wiki_error": d.get("processing_error")}
+                for d in failed[:10]
+            ],
         }
 
     @router.get("/pages")
     async def wiki_pages(
-        kb_id: str, type: str | None = Query(None, pattern="^(summary|entity|concept|index)$"), q: str | None = None,
+        kb_id: str, page_type: str | None = Query(None, alias="type", pattern="^(summary|entity|concept|index)$"),
+        q: str | None = None,
         limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0),
     ) -> dict:
         raw_kb = await _wiki_kb(kb_id)
-        ready = [d for d in await da().documents(raw_kb) if d.get("status") == "ready"] if type in (None, "summary") else []
-        reports = await _reports(raw_kb) if type in (None, "concept") else []
-        graph_pages = [p for p in await _graph_pages(raw_kb) if type in (None, mapping.WIKI_TYPE[p["type"]])] \
-            if type in (None, "entity", "concept") else []
+        ready = (
+            [d for d in await da().documents(raw_kb) if d.get("status") == "ready"]
+            if page_type in (None, "summary") else []
+        )
+        reports = await _reports(raw_kb) if page_type in (None, "concept") else []
+        graph_pages = [p for p in await _graph_pages(raw_kb) if page_type in (None, mapping.WIKI_TYPE[p["type"]])] \
+            if page_type in (None, "entity", "concept") else []
         ready.sort(key=mapping.doc_title)
-        others = [("report", r, r.get("title") or "") for r in reports] + [(p["type"], p, p["title"]) for p in graph_pages]
-        others.sort(key=lambda o: (o[0] != "entity", mapping._page_title(o[2])))
+        others = [("report", r, r.get("title") or "") for r in reports] + [
+            (p["type"], p, p["title"]) for p in graph_pages
+        ]
+        others.sort(key=lambda item: (item[0] != "entity", mapping.page_title(item[2])))
         summaries: dict[str, str | None] = {}
         if q:
             needle = q.lower()
             summaries = await da().summaries(raw_kb, ready)
             ready = [d for d in ready if _mentions(needle, mapping.doc_title(d), summaries.get(d["id"]))]
-            others = [o for o in others if needle in o[2].lower()]
+            others = [item for item in others if needle in item[2].lower()]
         rows: list[tuple[str, dict]] = [("summary", d) for d in ready] + [(kind, page) for kind, page, _ in others]
         window = rows[offset:offset + limit]
         if not q:
@@ -1085,8 +1121,15 @@ def _wiki_router() -> APIRouter:
         sources = []
         if kind == "report" and await da().serves("reports"):
             found = await da().json("GET", f"/reports/{segment(item_id)}/sources", api=REPORTS) or {}
-            sources = [{"id": ids().out(s["docId"]), "title": titles.get(s["docId"]) or s.get("originalName") or s["docId"],
-                        "file_name": s.get("originalName")} for s in found.get("sources") or [] if s.get("docId")]
+            sources = [
+                {
+                    "id": ids().out(s["docId"]),
+                    "title": titles.get(s["docId"]) or s.get("originalName") or s["docId"],
+                    "file_name": s.get("originalName"),
+                }
+                for s in found.get("sources") or []
+                if s.get("docId")
+            ]
         elif kind != "report":
             # an entity's sources are the documents that mention it
             by_id = {d["id"]: d for d in docs}
@@ -1104,12 +1147,12 @@ def _wiki_router() -> APIRouter:
         docs, reports, graph = await asyncio.gather(da().documents(raw_kb), _reports(raw_kb), da().graph(raw_kb))
         nodes = {mapping.summary_slug(d["id"]): {"title": mapping.doc_title(d), "page_type": "summary"}
                  for d in docs if d.get("status") == "ready"}
-        nodes.update({mapping.page_slug("report", r["id"]): {"title": mapping._page_title(r.get("title") or ""),
+        nodes.update({mapping.page_slug("report", r["id"]): {"title": mapping.page_title(r.get("title") or ""),
                                                              "page_type": "concept"} for r in reports})
         kinds = {n.get("id"): n.get("type") for n in graph.get("nodes") or []}
         for n in graph.get("nodes") or []:
             if n.get("type") in ("entity", "concept"):
-                nodes[mapping.page_slug(n["type"], n["id"])] = {"title": mapping._page_title(n.get("label") or ""),
+                nodes[mapping.page_slug(n["type"], n["id"])] = {"title": mapping.page_title(n.get("label") or ""),
                                                                "page_type": mapping.WIKI_TYPE[n["type"]]}
         titles = {d["id"]: mapping.doc_title(d) for d in docs}
         slugs: dict[str, str | None] = {}
@@ -1190,9 +1233,17 @@ def _request_outcome(action: str, record: dict | None) -> dict:
         done = sum(r.get("status") == "regenerated" for r in rows)
         failed = sum(str(r.get("status") or "").startswith("failed") for r in rows)
         message = f"重新生成 {done} 篇" + (f"，{failed} 篇失败" if failed else "")
-        report = {"items": [{"文档": r.get("filename"),
-                             "结果": SUMMARY_RESULT.get(r.get("status"), str(r.get("status") or "").replace("failed:", "失败："))}
-                            for r in rows]}
+        report = {
+            "items": [
+                {
+                    "文档": r.get("filename"),
+                    "结果": SUMMARY_RESULT.get(
+                        r.get("status"), str(r.get("status") or "").replace("failed:", "失败：")
+                    ),
+                }
+                for r in rows
+            ]
+        }
         return {"status": "completed", "message": message, "finished": record.get("finished"), "report": report}
     message = f"已用 {result.get('provider')}（{result.get('dimension')} 维）重建" if result.get("provider") else None
     return {"status": "completed", "message": message, "finished": record.get("finished")}
@@ -1239,7 +1290,9 @@ async def _preprocess_status(raw_kb: str) -> tuple[dict, datetime]:
     """DA's preprocess status and DA's time (the start of a run is on DA's clock too)."""
 
     response = await da().send("GET", f"/kbs/{segment(raw_kb, '知识库')}/preprocess/status")
-    return (response.json() if response.content else {}) or {}, jobs.started_at(response.headers.get("date")) + timedelta(seconds=1)
+    return (response.json() if response.content else {}) or {}, jobs.started_at(
+        response.headers.get("date")
+    ) + timedelta(seconds=1)
 
 
 async def _start_kb_action(action: str, raw_kb: str) -> str:
@@ -1412,12 +1465,16 @@ def _extended_router() -> APIRouter:
         result = await da().json("POST", f"/kbs/{segment(raw_kb, '知识库')}/preprocess/cancel") or {}
         if not result.get("cancelled"):
             raise ProviderError(409, "not_cancellable", "没有正在运行的预处理")
-        record = da().jobs.get(raw_job) or da().remember(raw_job, {"action": "preprocess", "kb": raw_kb, "started": started})
+        record = da().jobs.get(raw_job) or da().remember(
+            raw_job, {"action": "preprocess", "kb": raw_kb, "started": started}
+        )
         record["cancelled"] = True
         return await _job(raw_job)
 
     @router.get("/kbs/{kb_id}/jobs")
-    async def list_jobs(kb_id: str, status: str | None = Query(None, pattern="^(queued|running|completed|failed|cancelled)$")) -> dict:
+    async def list_jobs(
+        kb_id: str, status: str | None = Query(None, pattern="^(queued|running|completed|failed|cancelled)$")
+    ) -> dict:
         raw_kb = ids().inp(kb_id, "知识库")
         if "jobs" not in (await da().offer())["features"]:
             raise ProviderError(501, "unsupported", f"{get_settings().label}没有任务")
@@ -1460,7 +1517,7 @@ def _extended_router() -> APIRouter:
         changes = backend_settings.changes(schema, backend_settings.values(raw), patch)
         if changes:
             await _apply_settings(changes, raw)
-            da()._schema = None
+            da().clear_settings_schema()
             raw = await _settings_raw()
         return backend_settings.values(raw)
 
@@ -1522,7 +1579,9 @@ def _extended_router() -> APIRouter:
             text = await da().l1(kb_id, raw) if fmt == "md" else ""
             if not text:
                 raise ProviderError(404, "not_found", f"这篇文档没有可导出的 {fmt}") from exc
-            return Response(text, media_type="text/markdown; charset=utf-8", headers={"content-disposition": disposition})
+            return Response(
+                text, media_type="text/markdown; charset=utf-8", headers={"content-disposition": disposition}
+            )
         return _relay(upstream, set(), extra={"content-disposition": disposition})
 
     # ---- folders ----

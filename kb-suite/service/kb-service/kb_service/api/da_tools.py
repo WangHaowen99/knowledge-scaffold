@@ -120,7 +120,9 @@ async def _linked(caller: Caller, scope: list[str], page_id: str, seen: set[str]
                 "title": page["title"],
                 "score": 0.0,
                 "relevance": 0.0,
-                "snippet": wiki_links.plain(((page["summary"] + "\n") if page["summary"] else "") + page["content"][:600]),
+                "snippet": wiki_links.plain(
+                    ((page["summary"] + "\n") if page["summary"] else "") + page["content"][:600]
+                ),
                 "source": "link",
                 "level": "wiki",
                 "pageType": WIKI_PAGE_TYPES.get(page["page_type"], "overview"),
@@ -252,7 +254,9 @@ async def expand(request: Request) -> JSONResponse:
         "level": level,
         "pageId": _page_id(doc_id, level),
         "childPages": [
-            {"pageId": _page_id(doc_id, lv), "level": lv, "title": doc["title"]} for lv in ("L0", "L1", "L2") if lv != level
+            {"pageId": _page_id(doc_id, lv), "level": lv, "title": doc["title"]}
+            for lv in ("L0", "L1", "L2")
+            if lv != level
         ],
     }
     if level == "L0":
@@ -421,7 +425,13 @@ async def wiki_browse(request: Request) -> JSONResponse:
             if page_type and page_type != ptype:
                 continue
             pages.append(
-                {"id": _page_id(d["id"], level), "docId": d["id"], "pageType": ptype, "title": d["title"], "tokenCount": tokens}
+                {
+                    "id": _page_id(d["id"], level),
+                    "docId": d["id"],
+                    "pageType": ptype,
+                    "title": d["title"],
+                    "tokenCount": tokens,
+                }
             )
     if not page_type or page_type in WIKI_DA_TYPES:
         rows = await db.pool().fetch(
@@ -523,7 +533,12 @@ def _op(name: str, summary: str, properties: dict, required: list[str]) -> dict:
 
 
 def tool_spec(base_url: str = "") -> dict:
-    s, n, b, a = {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "array", "items": {"type": "string"}}
+    s, n, b, a = (
+        {"type": "string"},
+        {"type": "number"},
+        {"type": "boolean"},
+        {"type": "array", "items": {"type": "string"}},
+    )
     paths = {
         "/v1/tools/kb_search": _op(
             "kb_search",
@@ -536,7 +551,17 @@ def tool_spec(base_url: str = "") -> dict:
         "/v1/tools/expand": _op(
             "expand",
             "逐层展开文档内容（L0 摘要 / L1 结构化 Markdown / L2 解析定位数据）。L1 返回 anchors，锚点 ID 须逐字复制。",
-            {"pageId": s, "docId": s, "docIds": a, "kbId": s, "targetLevel": s, "format": s, "heading": s, "tokenBudget": n, "offset": n},
+            {
+                "pageId": s,
+                "docId": s,
+                "docIds": a,
+                "kbId": s,
+                "targetLevel": s,
+                "format": s,
+                "heading": s,
+                "tokenBudget": n,
+                "offset": n,
+            },
             [],
         ),
         "/v1/tools/doc_grep": _op(

@@ -25,7 +25,10 @@ class FakeMinerU:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == "/tasks":
-            backend = next(b for b in ("hybrid-auto-engine", "vlm-auto-engine", "pipeline") if b.encode() in request.content)
+            backend = next(
+                name for name in ("hybrid-auto-engine", "vlm-auto-engine", "pipeline")
+                if name.encode() in request.content
+            )
             self.submitted.append(backend)
             self.tasks[f"t{len(self.submitted)}"] = backend
             return httpx.Response(202, json={"task_id": f"t{len(self.submitted)}", "status": "pending"})
@@ -99,13 +102,19 @@ def test_the_page_checks_a_mode_and_saving_a_mode_found_unsupported_is_refused(e
     mineru(hybrid_auto_engine="failed")
     providers["kbs"].features.append("mineru.settings")
     with make_client(env, providers, tmp_path, monkeypatch) as c:
-        r = c.post("/v1/mineru/check", json={"api_url": "https://mineru.example.com:8000/", "mode": "hybrid"}, headers=auth())
+        r = c.post(
+            "/v1/mineru/check", json={"api_url": "https://mineru.example.com:8000/", "mode": "hybrid"}, headers=auth(),
+        )
         assert r.status_code == 200 and r.json()["api_url"] == URL and r.json()["supported"] is False
         refused = c.put("/v1/mineru", json={"enabled": True, "api_url": URL, "mode": "hybrid"}, headers=auth())
         assert refused.status_code == 400 and refused.json()["error"]["code"] == "mode_unsupported"
-        assert c.put("/v1/mineru", json={"enabled": True, "api_url": URL, "mode": "pipeline"}, headers=auth()).status_code == 200
+        assert c.put(
+            "/v1/mineru", json={"enabled": True, "api_url": URL, "mode": "pipeline"}, headers=auth(),
+        ).status_code == 200
         assert c.post("/v1/mineru/check", json={"api_url": URL, "mode": "fast"}, headers=auth()).status_code == 400
-        assert c.post("/v1/mineru/check", json={"api_url": URL, "mode": "vlm"}, headers=auth("mcp-key")).status_code == 403
+        assert c.post(
+            "/v1/mineru/check", json={"api_url": URL, "mode": "vlm"}, headers=auth("mcp-key"),
+        ).status_code == 403
 
 
 def test_a_mode_found_unsupported_stays_refused_after_a_restart(env, providers, tmp_path, monkeypatch, mineru):
@@ -120,5 +129,9 @@ def test_a_mode_found_unsupported_stays_refused_after_a_restart(env, providers, 
         assert refused.status_code == 400
         # checked again after MinerU got its weights: saving works
         mineru(vlm_auto_engine="completed")
-        assert c.post("/v1/mineru/check", json={"api_url": URL, "mode": "vlm", "fresh": True}, headers=auth()).json()["supported"]
-        assert c.put("/v1/mineru", json={"enabled": True, "api_url": URL, "mode": "vlm"}, headers=auth()).status_code == 200
+        assert c.post(
+            "/v1/mineru/check", json={"api_url": URL, "mode": "vlm", "fresh": True}, headers=auth(),
+        ).json()["supported"]
+        assert c.put(
+            "/v1/mineru", json={"enabled": True, "api_url": URL, "mode": "vlm"}, headers=auth(),
+        ).status_code == 200

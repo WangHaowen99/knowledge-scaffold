@@ -43,10 +43,12 @@ class FakeProvider:
         self.mineru = {"enabled": False, "api_url": "", "mode": "pipeline", "source": "deployment",
                        "status": {"available": False, "version": None, "message": "没有配置 MinerU 地址"}}
 
-    def _json(self, data, status: int = 200) -> httpx.Response:
+    @staticmethod
+    def _json(data, status: int = 200) -> httpx.Response:
         return httpx.Response(status, json=data)
 
-    def _doc(self, doc: dict) -> dict:
+    @staticmethod
+    def _doc(doc: dict) -> dict:
         return {k: v for k, v in doc.items() if not k.startswith("_")}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -73,11 +75,21 @@ class FakeProvider:
         if path == "/v1/kbs" and request.method == "GET":
             return self._json({"items": list(self.kbs.values())})
         if path == "/v1/kbs" and request.method == "POST":
-            kb = {"id": f"{next(iter(self.kbs))[:-3]}kb9", "name": body["name"], "description": "", "config": {}, "stats": {}}
+            kb = {
+                "id": f"{next(iter(self.kbs))[:-3]}kb9",
+                "name": body["name"],
+                "description": "",
+                "config": {},
+                "stats": {},
+            }
             return self._json(kb, 201)
         m = re.match(r"^/v1/kbs/([^/]+)$", path)
         if m:
-            return self._json(self.kbs[m.group(1)]) if m.group(1) in self.kbs else self._json({"error": {"code": "not_found", "message": "no"}}, 404)
+            return (
+                self._json(self.kbs[m.group(1)])
+                if m.group(1) in self.kbs
+                else self._json({"error": {"code": "not_found", "message": "no"}}, 404)
+            )
         m = re.match(r"^/v1/kbs/([^/]+)/documents$", path)
         if m:
             if request.method == "POST":
@@ -119,8 +131,19 @@ class FakeProvider:
                         return self._json({"error": {"code": "not_found", "message": "no section"}}, 404)
                     content = l1[start:]
                 limit = int(request.url.params.get("limit", 30000))
-                anchors = [] if limit == 0 else [{"id": f"{doc['id']}:paragraph:0", "type": "paragraph", "line_start": 3,
-                                                  "preview": content[:20], "section_title": None}]
+                anchors = (
+                    []
+                    if limit == 0
+                    else [
+                        {
+                            "id": f"{doc['id']}:paragraph:0",
+                            "type": "paragraph",
+                            "line_start": 3,
+                            "preview": content[:20],
+                            "section_title": None,
+                        }
+                    ]
+                )
                 return self._json({"content": content[:limit], "offset": 0, "total_chars": len(l1), "has_more": False,
                                    "outline": [line.lstrip("# ") for line in l1.split("\n") if line.startswith("#")],
                                    "anchors": anchors})
@@ -129,11 +152,20 @@ class FakeProvider:
             matches, total = [], 0
             per_doc, max_results = int(body.get("max_lines_per_doc") or 10), int(body.get("max_results") or 50)
             for d in self.docs.values():
-                lines = [{"line_number": i, "text": t} for i, t in enumerate(d["_l1"].split("\n"), 1) if body["pattern"] in t]
+                lines = [
+                    {"line_number": i, "text": t} for i, t in enumerate(d["_l1"].split("\n"), 1) if body["pattern"] in t
+                ]
                 if lines:
                     total += len(lines)
-                    matches.append({"doc_id": d["id"], "kb_id": d["kb_id"], "title": d["title"], "file_name": d["file_name"],
-                                    "lines": lines[:per_doc]})
+                    matches.append(
+                        {
+                            "doc_id": d["id"],
+                            "kb_id": d["kb_id"],
+                            "title": d["title"],
+                            "file_name": d["file_name"],
+                            "lines": lines[:per_doc],
+                        }
+                    )
             return self._json({"pattern": body["pattern"], "search_mode": "regex", "total_documents": len(matches),
                                "total_matches": total, "has_more": len(matches) > max_results,
                                "matches": matches[:max_results]})
@@ -145,7 +177,9 @@ class FakeProvider:
             self.parts[int(m.group(2))] = request.content
             return self._json({"upload_id": m.group(1), "index": int(m.group(2))})
         if re.match(r"^/v1/uploads/[^/]+/complete$", path):
-            return self._json({"id": f"{self.prefix}new", "kb_id": self.uploads[-1]["begin"]["kb_id"], "parse_status": "pending"}, 201)
+            return self._json(
+                {"id": f"{self.prefix}new", "kb_id": self.uploads[-1]["begin"]["kb_id"], "parse_status": "pending"}, 201
+            )
         if path == "/v1/search":
             if self.fail_search:
                 return self._json({"error": {"code": "boom", "message": "检索挂了"}}, 500)
@@ -160,7 +194,11 @@ class FakeProvider:
                              "wiki_slug": "entity/pump", "wiki_type": "entity", "wiki_sources": [doc["id"]]})
             out = {"query": body.get("query"), "items": hits}
             if body.get("trace"):
-                out["trace"] = {"counts": {"fused": len(hits), "returned": len(hits)}, "reranked": False, "variants": []}
+                out["trace"] = {
+                    "counts": {"fused": len(hits), "returned": len(hits)},
+                    "reranked": False,
+                    "variants": [],
+                }
             return self._json(out)
         m = re.match(r"^/v1/kbs/([^/]+)/wiki/(.+)$", path)
         if m:
@@ -176,11 +214,20 @@ class FakeProvider:
         if path.startswith("/v1/tools/"):
             tool = path.rsplit("/", 1)[1]
             if tool == "kb_search":
-                return self._json([{"pageId": "d1:L1", "kbId": "kb1", "docId": "d1", "title": "native", "native": True}])
+                return self._json(
+                    [{"pageId": "d1:L1", "kbId": "kb1", "docId": "d1", "title": "native", "native": True}]
+                )
             if tool == "doc_grep":
-                return self._json({"pattern": body["pattern"], "searchMode": "regex", "totalMatches": 1,
-                                   "totalDocuments": 1, "hasMore": False,
-                                   "matches": [{"docId": "d1", "kbId": "kb1", "lines": [{"lineNumber": 3, "text": "native"}]}]})
+                return self._json(
+                    {
+                        "pattern": body["pattern"],
+                        "searchMode": "regex",
+                        "totalMatches": 1,
+                        "totalDocuments": 1,
+                        "hasMore": False,
+                        "matches": [{"docId": "d1", "kbId": "kb1", "lines": [{"lineNumber": 3, "text": "native"}]}],
+                    }
+                )
             return self._json({"native": tool, "scope": request.headers.get("x-kb-scope")})
         return self._json({"error": {"code": "not_found", "message": path}}, 404)
 
@@ -196,8 +243,16 @@ def env(monkeypatch):
 
 @pytest.fixture
 def providers():
-    common = ["kbs.write", "ingest.file", "documents.reprocess", "documents.file", "wiki.read", "content.structure", "grep",
-              "uploads"]
+    common = [
+        "kbs.write",
+        "ingest.file",
+        "documents.reprocess",
+        "documents.file",
+        "wiki.read",
+        "content.structure",
+        "grep",
+        "uploads",
+    ]
     kbs = FakeProvider("kb-service", "", [*common, "questions", "tools.da"])
     wk = FakeProvider("weknora", "wk_", common)
     return {"kbs": kbs, "wk": wk}
@@ -213,13 +268,29 @@ def make_client(env, providers, tmp_path, monkeypatch, extra_backends: list[dict
     # each test backend "x" is served by providers["x"] at https://x.example.com
     hosts = {f"{name}.example.com": provider for name, provider in providers.items()}
     transport = httpx.MockTransport(lambda request: hosts[request.url.host].handle(request))
-    backends = parse_backends({"backends": [
-        {"id": "kbs", "base_url": "https://kbs.example.com", "credential_env": "KBS_CRED", "tools_credential_env": "KBS_TOOLS_CRED",
-         "default": default == "kbs", "id_prefix": kbs_prefix},
-        {"id": "wk", "label": "WeKnora", "base_url": "https://wk.example.com", "credential_env": "WK_CRED", "id_prefix": "wk_",
-         "default": default == "wk"},
-        *(extra_backends or []),
-    ]})
+    backends = parse_backends(
+        {
+            "backends": [
+                {
+                    "id": "kbs",
+                    "base_url": "https://kbs.example.com",
+                    "credential_env": "KBS_CRED",
+                    "tools_credential_env": "KBS_TOOLS_CRED",
+                    "default": default == "kbs",
+                    "id_prefix": kbs_prefix,
+                },
+                {
+                    "id": "wk",
+                    "label": "WeKnora",
+                    "base_url": "https://wk.example.com",
+                    "credential_env": "WK_CRED",
+                    "id_prefix": "wk_",
+                    "default": default == "wk",
+                },
+                *(extra_backends or []),
+            ]
+        }
+    )
     state = State(registry=Registry.from_configs(backends, transport=transport), keys=KeyRing(parse_keys(KEYS)))
     return TestClient(create_app(state))
 

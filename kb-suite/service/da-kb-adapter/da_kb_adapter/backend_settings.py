@@ -194,8 +194,11 @@ def _auto_process(value: Any) -> bool:
 
 
 def values(raw: dict) -> dict:
-    """Current values from DA's routes: ``providers`` (providers + defaults), ``strategies``, ``parsing_mode``,
-    ``auto_process`` and one entry per group of ``CONFIGS``, each only when the backend serves it."""
+    """Return current values from the routes served by DA.
+
+    These include ``providers`` (providers and defaults), ``strategies``,
+    ``parsing_mode``, ``auto_process``, and one entry per group of ``CONFIGS``.
+    """
 
     out: dict[str, Any] = {}
     if "providers" in raw:
@@ -205,8 +208,10 @@ def values(raw: dict) -> dict:
         providers = _providers(provider_settings)
         if providers:
             out["providers"] = {
-                p["id"]: {f.key: (MASK if p.get("apiKey") else None) if f.key == "api_key" else _from_da(f, p.get(f.da_key))
-                          for f in _provider_fields(p)}
+                p["id"]: {
+                    f.key: (MASK if p.get("apiKey") else None) if f.key == "api_key" else _from_da(f, p.get(f.da_key))
+                    for f in _provider_fields(p)
+                }
                 for p in providers
             }
     processing = {"auto_process": lambda: _auto_process(raw.get("auto_process")),
@@ -353,6 +358,8 @@ def reorder(strategies: list, first: dict[str, str]) -> list:
             out.append(strategy)
             continue
         entries = sorted(strategy.get("pipelines") or [], key=lambda p: p.get("priority") or 0)
-        entries = [p for p in entries if p.get("pipeline") == chosen] + [p for p in entries if p.get("pipeline") != chosen]
+        entries = [p for p in entries if p.get("pipeline") == chosen] + [
+            p for p in entries if p.get("pipeline") != chosen
+        ]
         out.append({**strategy, "pipelines": [{**p, "priority": i + 1} for i, p in enumerate(entries)]})
     return out

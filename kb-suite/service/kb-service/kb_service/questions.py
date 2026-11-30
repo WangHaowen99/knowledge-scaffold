@@ -24,8 +24,11 @@ MIN_CHUNK_CHARS = 20
 CONTEXT_CHARS = 600
 QUESTION_TYPES = {"text", "table"}
 
-PROMPT = """You are a question generation assistant optimizing for search retrieval. Your goal is to generate the questions that <main_content> can BEST answer — the questions a user would ask when they truly need this information.
-Note: <surrounding_context> (if present) is only for helping you understand <main_content> better. Generate questions ONLY about <main_content>.
+PROMPT = """You are a question generation assistant optimizing for search retrieval. Your goal is to generate \
+the questions that <main_content> can BEST answer — the questions a user would ask when they truly need this \
+information.
+Note: <surrounding_context> (if present) is only for helping you understand <main_content> better. Generate \
+questions ONLY about <main_content>.
 
 {context}
 <main_content>
@@ -36,7 +39,8 @@ Document name: {doc_name}
 
 ## Question Quality Rules
 - Focus on questions where this content provides a COMPLETE or SUBSTANTIAL answer, not just a passing mention
-- Prioritize questions about the main theme, key concepts, how-tos, and conclusions — NOT trivial details or isolated facts
+- Prioritize questions about the main theme, key concepts, how-tos, and conclusions — NOT trivial details or \
+isolated facts
 - Each question must be self-contained: NO pronouns or references (e.g. "it", "this", "该文档"); use specific names
 - Questions should reflect real user search intent, within 30 words each
 

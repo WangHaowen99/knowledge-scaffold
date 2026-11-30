@@ -331,7 +331,9 @@ def _router():
         if level == "L2":
             raise ProviderError(501, "unsupported", "WeKnora 不提供 L2 解析数据")
         if level == "L0":
-            return PlainTextResponse((await _doc(doc_id)).get("description") or "", media_type="text/markdown; charset=utf-8")
+            return PlainTextResponse(
+                (await _doc(doc_id)).get("description") or "", media_type="text/markdown; charset=utf-8"
+            )
         return PlainTextResponse(await _l1(doc_id), media_type="text/markdown; charset=utf-8")
 
     async def _l1(doc_id: str) -> str:
@@ -340,7 +342,10 @@ def _router():
 
     @router.get("/documents/{doc_id}/structure")
     async def get_structure(
-        doc_id: str, offset: int = Query(0, ge=0), limit: int = Query(30000, ge=0, le=200000), heading: str | None = None,
+        doc_id: str,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(30000, ge=0, le=200000),
+        heading: str | None = None,
     ) -> dict:
         return await reading.structure(await _l1(doc_id), doc_id, offset=offset, limit=limit, heading=heading)
 
@@ -354,7 +359,11 @@ def _router():
         body = await request.json()
         wanted = [ids().inp(k, "知识库") for k in body.get("kb_ids") or []]
         if not wanted:
-            wanted = [k["id"] for k in await wk().data("GET", "/knowledge-bases") or [] if k.get("type", "document") == "document"]
+            wanted = [
+                k["id"]
+                for k in await wk().data("GET", "/knowledge-bases") or []
+                if k.get("type", "document") == "document"
+            ]
         docs = [d for kb in wanted for d in await _kb_docs(kb)]
         return await reading.grep(docs, lambda d: _l1(d["id"]), str(body.get("pattern") or ""),
                                   max_results=int(body.get("max_results") or 50),
@@ -364,7 +373,11 @@ def _router():
     async def get_file(doc_id: str) -> StreamingResponse:
         upstream = await wk().send("GET", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/download", stream=True)
         # the body is relayed decoded, so a compressed upstream's content-length would be wrong
-        passed = {"content-disposition"} if "content-encoding" in upstream.headers else {"content-disposition", "content-length"}
+        passed = (
+            {"content-disposition"}
+            if "content-encoding" in upstream.headers
+            else {"content-disposition", "content-length"}
+        )
         headers = {k.lower(): v for k, v in upstream.headers.items() if k.lower() in passed}
         if "content-disposition" in headers:
             headers["content-disposition"] = mapping.display_name(headers["content-disposition"])
@@ -574,11 +587,11 @@ def _router():
 
     @router.get("/kbs/{kb_id}/wiki/pages")
     async def wiki_pages(
-        kb_id: str, type: str | None = None, q: str | None = None,
+        kb_id: str, page_type: str | None = Query(None, alias="type"), q: str | None = None,
         limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0),
     ) -> dict:
         raw_kb = ids().inp(kb_id, "知识库")
-        types: list[str | None] = mapping.upstream_values(mapping.WIKI_TYPE, type) if type else [None]
+        types: list[str | None] = mapping.upstream_values(mapping.WIKI_TYPE, page_type) if page_type else [None]
         if not types:
             return {"items": [], "total": 0}
 
@@ -614,8 +627,18 @@ def _router():
             body = await _wiki(ids().inp(kb_id, "知识库"), "graph", params=params) or {}
         except WikiDisabled:
             body = {}
-        nodes = [{"slug": n.get("slug"), "title": n.get("title"), "page_type": mapping.WIKI_TYPE.get(n.get("page_type") or "", "concept"),
-                  "degree": int(n.get("link_count") or 0)} for n in body.get("nodes") or []]
-        return {"nodes": nodes, "edges": [{"source": e.get("source"), "target": e.get("target")} for e in body.get("edges") or []]}
+        nodes = [
+            {
+                "slug": n.get("slug"),
+                "title": n.get("title"),
+                "page_type": mapping.WIKI_TYPE.get(n.get("page_type") or "", "concept"),
+                "degree": int(n.get("link_count") or 0),
+            }
+            for n in body.get("nodes") or []
+        ]
+        return {
+            "nodes": nodes,
+            "edges": [{"source": e.get("source"), "target": e.get("target")} for e in body.get("edges") or []],
+        }
 
     return router

@@ -45,7 +45,11 @@ def _guarded(response: Response) -> Response:
             data = json.loads(response.body)
         except ValueError:
             return response
-        return Response(json.dumps(data, ensure_ascii=False), media_type=media) if notes.guard_summaries(data) else response
+        return (
+            Response(json.dumps(data, ensure_ascii=False), media_type=media)
+            if notes.guard_summaries(data)
+            else response
+        )
     guarded = notes.guard_summary(response.body.decode("utf-8", "replace"))
     return response if guarded is None else Response(guarded, media_type=media)
 
@@ -158,7 +162,9 @@ async def upload_doc(
 
 @router.post("/kbs/{kb_id}/documents/text", status_code=201)
 async def text_doc(kb_id: str, request: Request, _: Principal = Depends(need(CAP_INGEST))) -> Response:
-    return await _forward(_kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/text", "ingest.text", json=await request.json())
+    return await _forward(
+        _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/text", "ingest.text", json=await request.json()
+    )
 
 
 @router.post("/kbs/{kb_id}/documents/url", status_code=201)
@@ -178,7 +184,9 @@ async def get_chunks(
     limit: int = Query(20, ge=1, le=200),
     _: Principal = Depends(need(CAP_RETRIEVE)),
 ) -> Response:
-    return await _forward(_kb(doc_id), "GET", f"/v1/documents/{doc_id}/chunks", params={"offset": offset, "limit": limit})
+    return await _forward(
+        _kb(doc_id), "GET", f"/v1/documents/{doc_id}/chunks", params={"offset": offset, "limit": limit}
+    )
 
 
 @router.get("/documents/{doc_id}/content")
@@ -207,7 +215,9 @@ async def get_structure(
 _FILE_HEADERS = {"content-disposition", "content-length", "content-encoding", "content-range", "accept-ranges"}
 
 
-async def _stream(backend: Backend, path: str, feature: str = "documents.file", headers: dict | None = None) -> StreamingResponse:
+async def _stream(
+    backend: Backend, path: str, feature: str = "documents.file", headers: dict | None = None
+) -> StreamingResponse:
     require(backend, feature)
     upstream = await backend.send("GET", path, stream=True, timeout=600, headers=headers)
     passed = {k: v for k, v in upstream.headers.items() if k.lower() in _FILE_HEADERS}
@@ -260,7 +270,9 @@ async def regenerate_questions(doc_id: str, _: Principal = Depends(need(CAP_INGE
 
 @router.put("/chunks/{chunk_id}/questions")
 async def put_chunk_questions(chunk_id: str, request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> Response:
-    return await _forward(_kb(chunk_id), "PUT", f"/v1/chunks/{chunk_id}/questions", "questions", json=await request.json())
+    return await _forward(
+        _kb(chunk_id), "PUT", f"/v1/chunks/{chunk_id}/questions", "questions", json=await request.json()
+    )
 
 
 # ---- uploads -------------------------------------------------------------------
@@ -275,8 +287,15 @@ async def init_upload(request: Request, _: Principal = Depends(need(CAP_INGEST))
 
 @router.put("/uploads/{upload_id}/parts/{index}")
 async def put_part(upload_id: str, index: int, request: Request, _: Principal = Depends(need(CAP_INGEST))) -> Response:
-    return await _forward(_kb(upload_id), "PUT", f"/v1/uploads/{upload_id}/parts/{index}", "uploads",
-                          content=await request.body(), headers={"Content-Type": "application/octet-stream"}, timeout=300)
+    return await _forward(
+        _kb(upload_id),
+        "PUT",
+        f"/v1/uploads/{upload_id}/parts/{index}",
+        "uploads",
+        content=await request.body(),
+        headers={"Content-Type": "application/octet-stream"},
+        timeout=300,
+    )
 
 
 @router.post("/uploads/{upload_id}/complete", status_code=201)
@@ -374,7 +393,9 @@ async def kb_action(kb_id: str, action: str, request: Request, _: Principal = De
 
 
 @router.post("/documents/{doc_id}/actions/{action}")
-async def document_action(doc_id: str, action: str, request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> Response:
+async def document_action(
+    doc_id: str, action: str, request: Request, _: Principal = Depends(need(CAP_MANAGE))
+) -> Response:
     return await _action(_kb(doc_id), "document", doc_id, action, request)
 
 
@@ -390,13 +411,17 @@ async def cancel_job(job_id: str, _: Principal = Depends(need(CAP_MANAGE))) -> R
 
 @router.get("/kbs/{kb_id}/jobs")
 async def list_jobs(kb_id: str, status: str | None = None, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
-    return await _forward(_kb(kb_id), "GET", f"/v1/kbs/{kb_id}/jobs", "jobs", params={"status": status} if status else None)
+    return await _forward(
+        _kb(kb_id), "GET", f"/v1/kbs/{kb_id}/jobs", "jobs", params={"status": status} if status else None
+    )
 
 
 async def _view(backend: Backend, scope: str, item_id: str, view: str) -> Response:
     _declared(backend, "views", view, scope, "views")
     # views are written by the backend from the documents, like summaries
-    return _guarded(_relay(await backend.send("GET", f"/v1/{'kbs' if scope == 'kb' else 'documents'}/{item_id}/views/{view}")))
+    return _guarded(
+        _relay(await backend.send("GET", f"/v1/{'kbs' if scope == 'kb' else 'documents'}/{item_id}/views/{view}"))
+    )
 
 
 @router.get("/kbs/{kb_id}/views/{view}")

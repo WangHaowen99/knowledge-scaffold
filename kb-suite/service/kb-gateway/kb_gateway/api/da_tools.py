@@ -282,8 +282,9 @@ async def _search_group(backend: Backend, request: Request, scope: list[str], id
     if _native_ok(backend):
         headers = {h: request.headers[h] for h in ("x-session-id", "x-request-id") if h in request.headers}
         headers["X-Kb-Scope"] = ",".join(_subset(scope, backend))
-        data = await backend.json("POST", "/v1/tools/kb_search", tools=True, headers=headers, json={**body, "kbIds": ids},
-                                  timeout=timeout)
+        data = await backend.json(
+            "POST", "/v1/tools/kb_search", tools=True, headers=headers, json={**body, "kbIds": ids}, timeout=timeout
+        )
         if isinstance(data, list):
             return data, []
         data = data or {}
@@ -407,9 +408,14 @@ async def _expand_one(scope: list[str], body: dict) -> dict:
     backend = registry().route(doc_id)
     levels = [lv for lv in LEVEL_TYPES if lv != "L2" or backend.has("content.L2")]
     base = {
-        "docId": doc_id, "filename": doc.get("file_name"), "title": doc.get("title"), "level": level,
+        "docId": doc_id,
+        "filename": doc.get("file_name"),
+        "title": doc.get("title"),
+        "level": level,
         "pageId": f"{doc_id}:{level}",
-        "childPages": [{"pageId": f"{doc_id}:{lv}", "level": lv, "title": doc.get("title")} for lv in levels if lv != level],
+        "childPages": [
+            {"pageId": f"{doc_id}:{lv}", "level": lv, "title": doc.get("title")} for lv in levels if lv != level
+        ],
     }
     if level == "L0":
         content = doc.get("summary") or ""
@@ -525,8 +531,13 @@ async def doc_grep(request: Request) -> Response:
         backend = registry().by_id[next(iter(owners))]
         if _native_ok(backend):
             try:
-                return await _native(backend, request, scope, {**body, "maxResults": max_results, "maxLinesPerPage": max_lines},
-                                     annotate=lambda data: _grep_notes(data, scope, max_lines, max_results))
+                return await _native(
+                    backend,
+                    request,
+                    scope,
+                    {**body, "maxResults": max_results, "maxLinesPerPage": max_lines},
+                    annotate=lambda data: _grep_notes(data, scope, max_lines, max_results),
+                )
             except UpstreamError as exc:
                 return JSONResponse(_grep_failed(pattern, scope, kb_ids, exc))
     try:
@@ -534,7 +545,9 @@ async def doc_grep(request: Request) -> Response:
                                               max_lines_per_doc=max_lines))
     except UpstreamError as exc:
         return JSONResponse(_grep_failed(pattern, scope, kb_ids, exc))
-    result.update({"totalPages": result["totalDocuments"], "maxLinesPerPage": max_lines, "total": result["totalMatches"]})
+    result.update(
+        {"totalPages": result["totalDocuments"], "maxLinesPerPage": max_lines, "total": result["totalMatches"]}
+    )
     if warning:
         result["message"] = warning
     unsupported = notes.unsupported_message(registry(), kb_ids, result.get("skipped_backends") or [], "逐行查找")
@@ -578,13 +591,23 @@ async def _wiki_page(scope: list[str], page_id: str) -> dict:
         raise
     content = page.get("content") or ""
     return {
-        "id": page_id, "kbId": kb_id, "docId": None,
+        "id": page_id,
+        "kbId": kb_id,
+        "docId": None,
         "pageType": WIKI_PAGE_TYPES.get(page.get("page_type") or "", "overview"),
-        "title": page.get("title"), "summary": page.get("summary"), "slug": slug,
-        "tokenCount": _tokens(content), "content": content[:L1_PAGE_CHARS], "truncated": len(content) > L1_PAGE_CHARS,
+        "title": page.get("title"),
+        "summary": page.get("summary"),
+        "slug": slug,
+        "tokenCount": _tokens(content),
+        "content": content[:L1_PAGE_CHARS],
+        "truncated": len(content) > L1_PAGE_CHARS,
         "sourceDocIds": page.get("source_doc_ids") or [],
-        "linksTo": [{"pageId": _wiki_page_id(kb_id, x["slug"]), "title": x.get("title")} for x in page.get("links_to") or []],
-        "linkedFrom": [{"pageId": _wiki_page_id(kb_id, x["slug"]), "title": x.get("title")} for x in page.get("linked_from") or []],
+        "linksTo": [
+            {"pageId": _wiki_page_id(kb_id, x["slug"]), "title": x.get("title")} for x in page.get("links_to") or []
+        ],
+        "linkedFrom": [
+            {"pageId": _wiki_page_id(kb_id, x["slug"]), "title": x.get("title")} for x in page.get("linked_from") or []
+        ],
     }
 
 
@@ -614,7 +637,9 @@ def _categories(docs: list[dict]) -> list[dict]:
     categories: dict[str, dict] = {}
     for d in docs:
         folder = (d.get("folder_path") or "").replace("\\", "/").strip("/")
-        cat = "/".join([p for p in folder.split("/") if p][-2:]) if folder else _file_type_label(d.get("file_type") or "")
+        cat = (
+            "/".join([p for p in folder.split("/") if p][-2:]) if folder else _file_type_label(d.get("file_type") or "")
+        )
         entry = categories.setdefault(cat, {"type": cat, "count": 0, "sampleFiles": []})
         entry["count"] += 1
         if len(entry["sampleFiles"]) < 3:
@@ -777,7 +802,12 @@ def _op(name: str, summary: str, properties: dict, required: list[str]) -> dict:
 
 
 def tool_spec(base_url: str = "") -> dict:
-    s, n, b, a = {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "array", "items": {"type": "string"}}
+    s, n, b, a = (
+        {"type": "string"},
+        {"type": "number"},
+        {"type": "boolean"},
+        {"type": "array", "items": {"type": "string"}},
+    )
     paths = {
         "/v1/tools/kb_search": _op(
             "kb_search",

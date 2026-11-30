@@ -143,7 +143,9 @@ def test_search_result_for_a_later_article_keeps_its_own_chapter(monkeypatch):
                  "_kbs_with_questions"):
         monkeypatch.setattr(retrieval, name, empty)
 
-    hits = asyncio.run(retrieval.search("tenant_demo", ["kb_demo"], "履约保证金", top_k=5, options={"rerank_enabled": False}))
+    hits = asyncio.run(
+        retrieval.search("tenant_demo", ["kb_demo"], "履约保证金", top_k=5, options={"rerank_enabled": False})
+    )
     deposit = next(h for h in hits if "第二十一条" in h.content)
     assert deposit.context_header == "第四章 合同"
     assert "第十二条" not in deposit.content

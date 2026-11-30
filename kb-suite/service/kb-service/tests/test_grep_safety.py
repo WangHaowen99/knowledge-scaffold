@@ -1,4 +1,9 @@
-"""doc_grep with untrusted patterns: exponential patterns are refused, slow ones time out, the service keeps answering."""
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
+"""doc_grep with untrusted patterns.
+
+Exponential patterns are refused, slow ones time out, and the service keeps answering.
+"""
 
 from __future__ import annotations
 
@@ -184,8 +189,8 @@ def test_callers_queued_behind_a_timeout_fail_fast(monkeypatch, fresh_pool):
     started = time.perf_counter()
     outcomes = _run_together(8, lambda: pool.grep(regex, "7" * 400, 5))
     elapsed = time.perf_counter() - started
-    timeouts = [o for o in outcomes if "单篇文档超过" in o]
-    paused = [o for o in outcomes if "暂停使用" in o]
+    timeouts = [outcome for outcome in outcomes if "单篇文档超过" in outcome]
+    paused = [outcome for outcome in outcomes if "暂停使用" in outcome]
     assert len(timeouts) == 1 and len(paused) == 7  # the queued callers did not run their 0.5 s each
     assert elapsed < 3
 

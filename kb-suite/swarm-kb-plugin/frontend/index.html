@@ -7,7 +7,14 @@
     <script>
       // theme.ts copies Swarm's tokens once the bundle runs; until then take the
       // host page's background so switching pages does not flash white.
-      try { document.documentElement.style.background = getComputedStyle(parent.document.body).backgroundColor; } catch (e) {}
+      try {
+        const hostBody = window.parent.document.body;
+        if (hostBody) {
+          document.documentElement.style.background = window.parent.getComputedStyle(hostBody).backgroundColor;
+        }
+      } catch {
+        document.documentElement.style.background = 'Canvas';
+      }
     </script>
   </head>
   <body>

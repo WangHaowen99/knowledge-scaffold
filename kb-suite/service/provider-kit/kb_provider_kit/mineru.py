@@ -71,7 +71,7 @@ def check_setting(body: Any) -> dict:
 
 
 def view(setting: dict, source: str, status: dict) -> dict:
-    """The body of ``GET`` / ``PUT /v1/mineru``: the setting in effect, where it comes from and whether MinerU answers."""
+    """Body of ``GET`` / ``PUT /v1/mineru``: the active setting, its source and whether MinerU answers."""
 
     return {**setting, "source": source, "status": status}
 
@@ -81,7 +81,9 @@ async def probe(url: str, transport: httpx.AsyncBaseTransport | None = None) -> 
 
     if not url:
         return {"available": False, "version": None, "message": "没有配置 MinerU 地址"}
-    async with httpx.AsyncClient(base_url=url, transport=transport, trust_env=False, timeout=HEALTH_TIMEOUT_S) as client:
+    async with httpx.AsyncClient(
+        base_url=url, transport=transport, trust_env=False, timeout=HEALTH_TIMEOUT_S,
+    ) as client:
         try:
             response = await client.get("/health")
         except httpx.HTTPError as exc:

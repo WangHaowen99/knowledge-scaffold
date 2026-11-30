@@ -21,7 +21,7 @@ log_policy.quiet_http_clients()
 
 
 @contextlib.asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_application: FastAPI):
     settings = get_settings()
     await db.migrate(settings.database_url)
     await db.connect(settings.database_url)
@@ -45,26 +45,26 @@ async def _warm_up() -> None:
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="kb-service", version=__version__, lifespan=lifespan)
+    application = FastAPI(title="kb-service", version=__version__, lifespan=lifespan)
 
-    @app.exception_handler(AuthError)
+    @application.exception_handler(AuthError)
     async def _auth_error(_: Request, exc: AuthError) -> JSONResponse:
         return JSONResponse(error_body("auth", exc.message), status_code=exc.status)
 
-    @app.exception_handler(DocumentError)
+    @application.exception_handler(DocumentError)
     async def _doc_error(_: Request, exc: DocumentError) -> JSONResponse:
         return JSONResponse(error_body(exc.code, exc.message, **exc.extra), status_code=exc.status)
 
-    @app.get("/healthz")
+    @application.get("/healthz")
     async def healthz() -> dict:
         await db.pool().fetchval("SELECT 1")
         return {"status": "ok", "version": __version__}
 
-    app.include_router(management.router)
-    app.include_router(wiki_api.router)
-    app.include_router(da_tools.router)
-    app.mount("/mcp", AuthenticatedMcpApp(mcp.streamable_http_app()))
-    return app
+    application.include_router(management.router)
+    application.include_router(wiki_api.router)
+    application.include_router(da_tools.router)
+    application.mount("/mcp", AuthenticatedMcpApp(mcp.streamable_http_app()))
+    return application
 
 
 app = create_app()

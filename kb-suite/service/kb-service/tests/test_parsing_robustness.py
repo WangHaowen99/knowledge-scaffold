@@ -131,4 +131,4 @@ def test_valid_containers_pass_the_check():
 def test_normalize_drops_nul_and_shifts_blocks():
     markdown = "ab\x00c\r\nd"
     out, blocks = normalize_newlines(markdown, [SourceBlock(4, 7, {"page": 1})])
-    assert out == "abc\nd" and out[blocks[0].start : blocks[0].end] == "\nd"
+    assert out == "abc\nd" and out[blocks[0].start: blocks[0].end] == "\nd"

@@ -1,5 +1,10 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openjiuwen.core.session.stream.OutputSchema;
 
@@ -15,7 +20,6 @@ import java.util.Map;
  * One model call is one DA "turn"; tool events belong to the turn that requested them.
  */
 final class ChunkTranslator {
-
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final LfTask task;
@@ -42,17 +46,13 @@ final class ChunkTranslator {
                     delta("content_delta", payload.get("content"));
                 }
             }
-            case "tool_call" -> task.emit("tool_call", map(
-                    "id", payload.get("tool_call_id"),
-                    "toolName", payload.get("tool_name"),
-                    "input", arguments(payload.get("arguments")),
-                    "turn", turn));
-            case "tool_output" -> task.emit("tool_result", map(
-                    "id", payload.get("tool_call_id"),
-                    "toolName", payload.get("tool_name"),
-                    "output", "error".equals(payload.get("status"))
-                            ? map("error", payload.get("error")) : payload.get("result"),
-                    "turn", turn));
+            case "tool_call" -> task.emit("tool_call", with(
+                    with(map("id", payload.get("tool_call_id"), "toolName", payload.get("tool_name")),
+                            "input", arguments(payload.get("arguments"))), "turn", turn));
+            case "tool_output" -> task.emit("tool_result", with(
+                    with(map("id", payload.get("tool_call_id"), "toolName", payload.get("tool_name")),
+                            "output", "error".equals(payload.get("status"))
+                                    ? map("error", payload.get("error")) : payload.get("result")), "turn", turn));
             case "llm_usage" -> closeTurn(payload.get("usage_metadata"));
             case "answer" -> {
                 if ("error".equals(payload.get("result_type"))) {
@@ -62,7 +62,7 @@ final class ChunkTranslator {
                 }
             }
             default -> {
-                // other chunk types (retries, external tool requests) are not part of the DA surface
+                return; // Unsupported chunks do not produce DA events.
             }
         }
     }
@@ -131,7 +131,7 @@ final class ChunkTranslator {
         if (raw instanceof String text && !text.isBlank()) {
             try {
                 return JSON.readValue(text, Object.class);
-            } catch (Exception ignored) {
+            } catch (JsonProcessingException ignored) {
                 return text;
             }
         }
@@ -146,14 +146,21 @@ final class ChunkTranslator {
         return Map.of("content", String.valueOf(payload));
     }
 
-    static Map<String, Object> map(Object... kv) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < kv.length; i += 2) {
-            if (kv[i + 1] != null) {
-                out.put(String.valueOf(kv[i]), kv[i + 1]);
-            }
+    static Map<String, Object> with(Map<String, Object> out, String key, Object value) {
+        if (value != null) {
+            out.put(key, value);
         }
         return out;
+    }
+
+    static Map<String, Object> map(String key, Object value) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        return with(out, key, value);
+    }
+
+    static Map<String, Object> map(String key1, Object value1, String key2, Object value2) {
+        Map<String, Object> out = map(key1, value1);
+        return with(out, key2, value2);
     }
 
     static String truncate(String text, int max) {

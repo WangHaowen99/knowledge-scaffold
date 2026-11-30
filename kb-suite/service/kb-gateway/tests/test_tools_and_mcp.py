@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 from __future__ import annotations
 
 import asyncio
@@ -11,9 +13,15 @@ from kb_gateway.auth import Principal
 
 
 def test_da_tools_need_headers_and_a_scope(client):
-    assert client.post("/v1/tools/kb_search", headers={"Authorization": "Bearer da-key"}, json={"query": "x"}).status_code == 400
+    assert (
+        client.post("/v1/tools/kb_search", headers={"Authorization": "Bearer da-key"}, json={"query": "x"}).status_code
+        == 400
+    )
     assert client.post("/v1/tools/kb_search", headers=da(""), json={"query": "x"}).status_code == 403
-    assert client.post("/v1/tools/reprocess_document", headers=da("kb1", key="mcp-key"), json={"docId": "d1"}).status_code == 403
+    assert (
+        client.post("/v1/tools/reprocess_document", headers=da("kb1", key="mcp-key"), json={"docId": "d1"}).status_code
+        == 403
+    )
 
 
 def test_native_backend_gets_the_call_unchanged(client, providers):
@@ -37,7 +45,9 @@ def test_kb_search_page_types_filter_wiki(client):
 
 
 def test_expand_l1_forwards_to_the_structure_endpoint(client, providers):
-    data = client.post("/v1/tools/expand", headers=da("wk_kb1"), json={"pageId": "wk_d1:L1", "tokenBudget": 2000}).json()
+    data = client.post(
+        "/v1/tools/expand", headers=da("wk_kb1"), json={"pageId": "wk_d1:L1", "tokenBudget": 2000}
+    ).json()
     assert data["level"] == "L1" and "循环泵" in data["content"]
     assert data["anchors"] == [{"id": "wk_d1:paragraph:0", "type": "paragraph", "lineStart": 3,
                                 "preview": data["content"][:20], "sectionTitle": None}]
@@ -74,7 +84,9 @@ def test_expand_batch_and_l2_on_generic_backend(client):
 def test_wiki_browse_generic(client):
     page = client.post("/v1/tools/wiki_browse", headers=da("wk_kb1"), json={"pageId": "wiki:wk_kb1/entity/pump"}).json()
     assert page["title"] == "离心泵" and page["linksTo"][0]["pageId"] == "wiki:wk_kb1/concept/pressure"
-    listing = client.post("/v1/tools/wiki_browse", headers=da("wk_kb1"), json={"kbId": "wk_kb1", "listDocuments": True}).json()
+    listing = client.post(
+        "/v1/tools/wiki_browse", headers=da("wk_kb1"), json={"kbId": "wk_kb1", "listDocuments": True}
+    ).json()
     assert listing["totalDocuments"] == 1 and listing["documents"][0]["abstractPageId"] == "wk_d1:L0"
     pages = client.post("/v1/tools/wiki_browse", headers=da("wk_kb1"), json={"kbId": "wk_kb1"}).json()
     assert {p["pageType"] for p in pages["pages"]} == {"abstract", "structure_md", "entity"}
@@ -163,7 +175,9 @@ def test_doc_grep_clamps_limits_before_forwarding(client, providers):
 def test_readonly_backend_is_not_asked_to_reprocess(env, providers, tmp_path, monkeypatch):
     from conftest import make_client
 
-    providers["ro"] = type(providers["kbs"])("kb-service", "ro_", ["tools.da", "documents.reprocess", "content.structure"])
+    providers["ro"] = type(providers["kbs"])(
+        "kb-service", "ro_", ["tools.da", "documents.reprocess", "content.structure"]
+    )
     with make_client(env, providers, tmp_path, monkeypatch,
                      [{"id": "ro", "base_url": "https://ro.example.com", "id_prefix": "ro_", "readonly": True}]) as c:
         data = c.post("/v1/tools/reprocess_document", headers=da("ro_kb1"), json={"docId": "ro_d1"}).json()
@@ -188,7 +202,6 @@ def test_ids_with_path_syntax_never_reach_a_backend(client, providers):
     client.post("/v1/tools/expand", headers=da("wk_kb1"), json={"docId": "wk_d1/../wk_d2"})
     assert client.get("/v1/documents/wk_d1%3Fx=1", headers={"Authorization": "Bearer plugin-key"}).status_code == 400
     assert {name: len(p.calls) for name, p in providers.items()} == before
-
 
 
 def test_cross_backend_kb_search_uses_the_short_timeout(client, monkeypatch):
@@ -249,7 +262,6 @@ def test_reprocess_says_a_requested_processor_is_not_applied(client, providers):
 
     def native(request):
         if request.url.path == "/v1/tools/reprocess_document":
-            import httpx
             return httpx.Response(200, json={"kbId": "kb1", "docId": "d1", "status": "queued", "message": "已重新排队处理"})
         return real(request)
 

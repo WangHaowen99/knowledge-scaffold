@@ -62,7 +62,9 @@ def test_a_setting_that_cannot_work_is_refused_and_not_saved(env, providers, tmp
                     {"enabled": "yes", "api_url": "https://mineru.example.com"}, ["x"]):
             assert c.put("/v1/mineru", json=bad, headers=auth()).status_code == 400, bad
         # turning MinerU off needs no address
-        assert c.put("/v1/mineru", json={"enabled": False, "api_url": "", "mode": "pipeline"}, headers=auth()).status_code == 200
+        assert c.put(
+            "/v1/mineru", json={"enabled": False, "api_url": "", "mode": "pipeline"}, headers=auth(),
+        ).status_code == 200
 
 
 def test_only_a_managing_key_reads_or_changes_the_setting(env, providers, tmp_path, monkeypatch):
@@ -70,7 +72,9 @@ def test_only_a_managing_key_reads_or_changes_the_setting(env, providers, tmp_pa
     with make_client(env, providers, tmp_path, monkeypatch) as c:
         assert c.get("/v1/mineru", headers=auth("mcp-key")).status_code == 403
         assert c.put("/v1/mineru", json=SETTING, headers=auth("mcp-key")).status_code == 403
-        assert c.post("/v1/mineru/test", json={"api_url": "https://mineru.example.com"}, headers=auth("mcp-key")).status_code == 403
+        assert c.post(
+            "/v1/mineru/test", json={"api_url": "https://mineru.example.com"}, headers=auth("mcp-key"),
+        ).status_code == 403
     assert not (tmp_path / "state" / "mineru.json").exists()
 
 
@@ -105,8 +109,10 @@ def test_a_backend_that_comes_back_gets_the_saved_setting_again(env, providers, 
 def test_a_saved_setting_is_handed_over_when_the_gateway_starts(env, providers, tmp_path, monkeypatch):
     kbs = _mineru_backend(providers)
     (tmp_path / "state").mkdir()
-    (tmp_path / "state" / "mineru.json").write_text(json.dumps({"enabled": True, "api_url": "https://mineru.example.com",
-                                                                "mode": "vlm"}), encoding="utf-8")
+    (tmp_path / "state" / "mineru.json").write_text(
+        json.dumps({"enabled": True, "api_url": "https://mineru.example.com", "mode": "vlm"}),
+        encoding="utf-8",
+    )
     with make_client(env, providers, tmp_path, monkeypatch):
         pass
     assert kbs.mineru["mode"] == "vlm" and kbs.mineru["source"] == "settings"

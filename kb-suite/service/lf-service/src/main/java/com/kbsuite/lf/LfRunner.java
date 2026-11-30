@@ -1,4 +1,12 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
+
+import static com.kbsuite.lf.ChunkTranslator.map;
+import static com.kbsuite.lf.ChunkTranslator.truncate;
+import static com.kbsuite.lf.ChunkTranslator.with;
 
 import com.openjiuwen.agents.reactrails.loopforest.LoopForestSuite;
 import com.openjiuwen.agents.reactrails.loopforest.execution.SubAgentExecutor;
@@ -11,15 +19,14 @@ import com.openjiuwen.core.session.stream.StreamMode;
 import com.openjiuwen.core.singleagent.agents.ReActAgent;
 import com.openjiuwen.core.singleagent.agents.ReActAgentConfig;
 import com.openjiuwen.core.singleagent.schema.AgentCard;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-
-import static com.kbsuite.lf.ChunkTranslator.map;
-import static com.kbsuite.lf.ChunkTranslator.truncate;
+import java.util.concurrent.CompletionException;
 
 /**
  * Runs one task on a loop-forest agent.
@@ -30,7 +37,6 @@ import static com.kbsuite.lf.ChunkTranslator.truncate;
  * or steered. Fork branches run on plain ReActAgents with the same model and MCP tools.
  */
 final class LfRunner implements Engine {
-
     private static final Logger LOGGER = LoggerFactory.getLogger(LfRunner.class);
 
     static final String BRANCH_PROMPT = String.join("\n",
@@ -79,6 +85,7 @@ final class LfRunner implements Engine {
                         cfg.historyTurns());
             }
         } catch (RuntimeException | Error failure) {
+            // The agent framework may fail through several unchecked types; every run needs a terminal SSE event.
             LOGGER.warn("task {} failed", task.taskId(), failure);
             task.emit("error", map("code", "ENGINE_ERROR",
                     "message", truncate(String.valueOf(failure.getMessage()), 500)));
@@ -99,9 +106,10 @@ final class LfRunner implements Engine {
             mounts.attach(branch);
             Object result = branch.invoke("子任务：" + subGoal, null);
             String output = result instanceof Map<?, ?> m ? String.valueOf(m.get("output")) : String.valueOf(result);
-            task.emit("branch", map("phase", "finished", "goal", truncate(subGoal, 300), "chars", output.length()));
+            task.emit("branch", with(map("phase", "finished", "goal", truncate(subGoal, 300)),
+                    "chars", output.length()));
             return truncate(output, 6000);
-        } catch (RuntimeException failure) {
+        } catch (IllegalArgumentException | IllegalStateException | CompletionException failure) {
             LOGGER.warn("branch of task {} failed", task.taskId(), failure);
             task.emit("branch", map("phase", "failed", "goal", truncate(subGoal, 300)));
             return "分支执行失败：" + truncate(String.valueOf(failure.getMessage()), 300);

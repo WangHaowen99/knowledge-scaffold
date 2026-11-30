@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """DeepAnalyzeHarness against a fake DA engine (httpx.MockTransport)."""
 
 from __future__ import annotations

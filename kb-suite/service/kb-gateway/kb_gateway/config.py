@@ -77,7 +77,9 @@ def _backend(raw: dict) -> BackendConfig:
     if not _ID_RE.match(backend.id):
         raise ConfigError(f"backend id {backend.id!r} must match {_ID_RE.pattern}")
     if backend.id_prefix and not _PREFIX_RE.match(backend.id_prefix):
-        raise ConfigError(f"id_prefix {backend.id_prefix!r} of backend {backend.id} must be letters/digits ending in '_'")
+        raise ConfigError(
+            f"id_prefix {backend.id_prefix!r} of backend {backend.id} must be letters/digits ending in '_'"
+        )
     if backend.default and backend.optional:
         raise ConfigError(f"default backend {backend.id} cannot be optional")
     return backend

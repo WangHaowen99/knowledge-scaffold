@@ -240,7 +240,9 @@ class Registry:
         self.on_ready: list[Callable[[Backend], Awaitable[None]]] = []
 
     @classmethod
-    def from_configs(cls, configs: list[BackendConfig], transport: httpx.AsyncBaseTransport | None = None) -> "Registry":
+    def from_configs(
+        cls, configs: list[BackendConfig], transport: httpx.AsyncBaseTransport | None = None
+    ) -> "Registry":
         backends = [
             Backend(c, httpx.AsyncClient(base_url=c.base_url, transport=transport, trust_env=False))
             for c in configs
@@ -298,6 +300,8 @@ def require(backend: Backend, feature: str | None = None) -> None:
     """``feature=None`` checks only health: core operations every backend implements."""
 
     if not backend.healthy:
-        raise UpstreamError(503, "backend_unavailable", f"{backend.config.label} 当前不可用：{backend.last_error}", backend.id)
+        raise UpstreamError(
+            503, "backend_unavailable", f"{backend.config.label} 当前不可用：{backend.last_error}", backend.id
+        )
     if feature and not backend.has(feature):
         raise UpstreamError(501, "unsupported", f"{backend.config.label} 不支持此操作（{feature}）", backend.id)

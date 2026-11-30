@@ -23,9 +23,9 @@ class State:
 _state: State | None = None
 
 
-def set_state(state: State | None) -> None:
+def set_state(new_state: State | None) -> None:
     global _state
-    _state = state
+    _state = new_state
 
 
 def state() -> State:

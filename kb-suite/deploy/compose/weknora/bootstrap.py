@@ -65,7 +65,9 @@ def _wait(client: httpx.Client) -> None:
 def _token(client: httpx.Client, email: str, password: str) -> tuple[str, int]:
     login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
     if login.status_code == 401:
-        reg = client.post("/api/v1/auth/register", json={"username": "kbgw-owner", "email": email, "password": password})
+        reg = client.post(
+            "/api/v1/auth/register", json={"username": "kbgw-owner", "email": email, "password": password}
+        )
         reg.raise_for_status()
         logger.info("registered owner account")
         login = client.post("/api/v1/auth/login", json={"email": email, "password": password})

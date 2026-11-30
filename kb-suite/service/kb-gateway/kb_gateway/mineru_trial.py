@@ -73,13 +73,20 @@ def explain(mode: str, error: str) -> str:
 
 def _result(mode: str, supported: bool | None, *, seconds: float | None = None, message: str | None = None,
             slow: bool = False) -> dict:
-    return {"mode": mode, "supported": supported, "slow": slow, "seconds": None if seconds is None else round(seconds, 1),
-            "message": message, "checked_at": int(time.time())}
+    return {
+        "mode": mode,
+        "supported": supported,
+        "slow": slow,
+        "seconds": None if seconds is None else round(seconds, 1),
+        "message": message,
+        "checked_at": int(time.time()),
+    }
 
 
 async def trial(url: str, mode: str, checks: Checks, *, fresh: bool = False) -> dict:
-    """``{mode, supported, slow, seconds, message, checked_at}``: supported is None when the page did not finish in time.
+    """Return ``{mode, supported, slow, seconds, message, checked_at}``.
 
+    ``supported`` is None when the page did not finish in time.
     The kept result for this address and mode, unless ``fresh`` asks MinerU again.
     """
 
@@ -95,7 +102,9 @@ async def _run(url: str, mode: str) -> dict:
     started = time.monotonic()
     form = {"backend": BACKENDS[mode], "return_md": "true", "lang_list": "ch"}
     files = {"files": ("mode-check.pdf", mini_pdf(), "application/pdf")}
-    async with httpx.AsyncClient(base_url=url, transport=_transport, trust_env=False, timeout=REQUEST_TIMEOUT_S) as client:
+    async with httpx.AsyncClient(
+        base_url=url, transport=_transport, trust_env=False, timeout=REQUEST_TIMEOUT_S,
+    ) as client:
         try:
             response = await client.post("/tasks", data=form, files=files)
         except httpx.HTTPError as exc:

@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """Contract v1.1 mechanisms (section 9): the gateway forwards only what a backend declared."""
 
 from __future__ import annotations
@@ -263,11 +265,15 @@ def test_show_source_prefers_evidence_when_declared(v11):
     from kb_gateway.auth import Principal
 
     client, provider = v11
-    result = _mcp(mcp_server.show_source("v_d1", anchor_id="v_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"})))
+    result = _mcp(
+        mcp_server.show_source("v_d1", anchor_id="v_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"}))
+    )
     assert result.structuredContent["source"]["locators"][0]["bbox"] == [1.0, 2.0, 3.0, 4.0]
     assert provider.calls[-1][1] == "/v1/evidence/v_d1:paragraph:3"
     # an anchor of another document is not followed
-    result = _mcp(mcp_server.show_source("v_d1", anchor_id="wk_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"})))
+    result = _mcp(
+        mcp_server.show_source("v_d1", anchor_id="wk_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"}))
+    )
     assert result.structuredContent is None and "没有找到" in result.content[0].text
 
 

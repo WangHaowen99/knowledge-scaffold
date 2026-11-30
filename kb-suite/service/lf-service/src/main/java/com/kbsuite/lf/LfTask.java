@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
 
 import java.util.ArrayList;
@@ -10,11 +14,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * One run: its SSE event log (replayable by event id), cancel flag and steering inbox.
  */
 final class LfTask {
-
-    /** One SSE event; ids are {@code <taskId>-<n>} like DA's. */
-    record SseEvent(String id, String event, Map<String, Object> data) {
-    }
-
     private final String taskId;
     private final String sessionId;
     private final List<SseEvent> events = new ArrayList<>();
@@ -104,5 +103,9 @@ final class LfTask {
             }
         }
         return 0;
+    }
+
+    /** One SSE event; ids are {@code <taskId>-<n>} like DA's. */
+    record SseEvent(String id, String event, Map<String, Object> data) {
     }
 }

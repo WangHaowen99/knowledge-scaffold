@@ -166,7 +166,9 @@ async def _run(settings: Settings, base: str, file_name: str, data: bytes, backe
             )
         _check(resp, "提交任务")
         body = _json(resp)
-        task_id = next((v for v in (body.get("task_id"), body.get("id"), body.get("taskId")) if isinstance(v, str) and v), "")
+        task_id = next(
+            (v for v in (body.get("task_id"), body.get("id"), body.get("taskId")) if isinstance(v, str) and v), ""
+        )
         if not task_id:
             raise ParseError("mineru_error", "MinerU 提交任务的响应里没有任务 ID（task_id）")
         while True:
@@ -191,7 +193,9 @@ def _check(resp: httpx.Response, stage: str) -> None:
     if resp.is_success:
         return
     body = _json(resp)
-    detail = next((v for v in (body.get("detail"), body.get("error"), body.get("message")) if isinstance(v, str) and v), "")
+    detail = next(
+        (v for v in (body.get("detail"), body.get("error"), body.get("message")) if isinstance(v, str) and v), ""
+    )
     detail = (detail or resp.text or "").strip()[:300]
     server_side = resp.status_code >= 500
     raise ParseError(
@@ -234,7 +238,11 @@ def _page_blocks(markdown: str, content_list) -> list[SourceBlock]:
     starts: list[tuple[int, int]] = []
     cursor = 0
     for item in content_list:
-        if not isinstance(item, dict) or item.get("type") not in _IN_MARKDOWN or not isinstance(item.get("page_idx"), int):
+        if (
+            not isinstance(item, dict)
+            or item.get("type") not in _IN_MARKDOWN
+            or not isinstance(item.get("page_idx"), int)
+        ):
             continue
         needle = str(item.get("text") or item.get("table_body") or "").strip()[:30]
         found = markdown.find(needle, cursor) if needle else -1

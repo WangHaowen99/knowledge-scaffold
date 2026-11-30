@@ -1,15 +1,20 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 import com.openjiuwen.core.session.stream.OutputSchema;
+
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-
+/** Checks translation of Loop Forest chunks into DA compatible SSE events. */
 class ChunkTranslatorTest {
-
     private static List<String> names(LfTask task) throws InterruptedException {
         return task.await(0, 0).stream().map(LfTask.SseEvent::event).toList();
     }
