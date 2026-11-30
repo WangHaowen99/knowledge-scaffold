@@ -88,7 +88,7 @@ async def test_capabilities_and_health(stack):
 
 
 async def test_read_only_key_cannot_write(stack_factory):
-    stack = stack_factory(keys_spec="hub=T_ONTOHUB_CONSUMER_KEY:read")
+    stack = stack_factory(keys_spec="hub=T_CONSUMER_ADAPTER_HUB_KEY:read")
     async with stack.client() as client:
         assert (await client.get("/v1/capabilities")).status_code == 200
         resp = await client.post("/v1/sessions", json={"package_id": PACKAGE_ID, "version": "1.3.0"})
