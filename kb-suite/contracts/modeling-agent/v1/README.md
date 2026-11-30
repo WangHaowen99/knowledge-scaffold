@@ -75,7 +75,7 @@ onto-hub 自己保存 `path → source` 的对照，用来把出处换算成知�
 | 接口 | 说明 |
 |---|---|
 | `GET /v1/workspaces/{wid}/publish/check` | 同 `check` 事件的 data |
-| `POST /v1/workspaces/{wid}/releases` | `{request_id}`。返回 `{release_ref, digest, created_at}` |
+| `POST /v1/workspaces/{wid}/releases` | `{request_id}`。返回 `{release_ref, digest, created_at, hub_ref?: {ontology_id, release_id, package_digest}}`。`hub_ref` 是引擎把包同时发布到知识包 Hub 时的引用，评测服务按它取包 |
 | `GET /v1/workspaces/{wid}/releases/{release_ref}/package.zip` | 包文件 |
 
 发布不改 onto-hub 的登记表；onto-hub 取到 zip 后自己登记新版本。

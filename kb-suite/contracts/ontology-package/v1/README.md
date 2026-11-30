@@ -144,7 +144,7 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 | `GET …/versions/{ver}/evaluations` | 这个版本的评测记录 `[{id, state, score, cases, passed, partial, failed, at}]` |
 | `POST …/versions/{ver}/evaluations` | 发起评测 `{set_id?}`，返回 `{id, state: queued}` |
 | `GET /v1/evaluations/{eid}/failures` | 失败题 `[{case_id, question, expected, actual, verdict, reason, category: knowledge\|usage\|data}]` |
-| `POST /v1/packages/{pid}/optimizations` | 「用 RSI 优化」：`{version, evaluation_id}`，返回 `{id, target: {agent, package, cases}, links}`；按失败题分类分流，见设计文档 |
+| `POST /v1/packages/{pid}/optimizations` | 「用 RSI 优化」的准备：`{version, evaluation_id}`。onto-hub 按失败题归因分流：知识类（缺失、语义模糊）排进建模请求；数据映射类进数据源待处理；其余作为 RSI 题集。返回 `{routed: {modeling: n, mapping: n}, rsi: {name, target_agent: "kb-consumer", package: {id, version}, dataset: {cases: [{case_id, input, reference: {answer}}]}}}`。插件后端拿 `rsi` 部分在 Swarm 里创建并启动 RSI 任务（RSI 驱动三方智能体见设计文档 D13） |
 
 ## 10. 事件
 

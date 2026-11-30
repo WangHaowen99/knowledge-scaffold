@@ -38,7 +38,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 
 | 接口 | 说明 |
 |---|---|
-| `POST /v1/runs` | `{session_id, agent: "modeling"\|"consumer", message: {text, message_id}, turn: <整数>}`；返回 201 `{run_id, state}`。同一会话同一时刻只有一个未结束的 run，否则回 409 `conflict` |
+| `POST /v1/runs` | `{session_id, agent: "modeling"\|"consumer", message: {text, message_id}, turn: <整数>, instructions?: string}`；返回 201 `{run_id, state}`。同一会话同一时刻只有一个未结束的 run，否则回 409 `conflict`。`instructions` 是宿主给智能体的系统提示（Swarm 专家的提示词段、RSI 优化中的候选提示词），≤8000 字；消费 run 原样交给 `consumer-agent/v1` 的 `instructions`，建模 run 作为构建说明的前言 |
 | `GET /v1/runs/{run_id}` | `{run_id, session_id, agent, state, created_at, finished_at?, error?}` |
 | `GET /v1/runs/{run_id}/events?after=<seq>` | SSE，见 §5 |
 | `POST /v1/runs/{run_id}/steer` | `{text}`：运行中用户补充的话。建模转为对话插话，消费在下一轮生效 |
