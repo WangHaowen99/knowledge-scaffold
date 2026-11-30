@@ -1,6 +1,7 @@
 // The `kb-card` code block (ontology-agent/v1 §6.1): the agent's text carries only a card reference; the card's
 // content and live state come from onto-hub.
 import { openPackagePage } from '../hostAdapter';
+import type { PackageTarget } from '../hostAdapter';
 import { openPackageOfActiveSession } from '../composer/context';
 import { act, actionEnabled, openEvidence, useCard, useDrawer } from './store';
 import { CardErrorView, UnknownCardView, VIEWS } from './views';
@@ -21,9 +22,9 @@ export function parseCardRef(code: string): CardRef | null {
   }
 }
 
-function openPackage(target: { package_id?: string; version?: string; tab?: string }): void {
+function openPackage(target: PackageTarget): void {
   if (target.package_id) openPackagePage(target);
-  else void openPackageOfActiveSession(target.tab);
+  else void openPackageOfActiveSession(target);
 }
 
 export function KbCard({ cardId }: { cardId: string }) {

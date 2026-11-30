@@ -20,6 +20,15 @@ export interface ToolbarProps {
   ensureSession(): Promise<string | null>;
 }
 
+/** The chips outlet gets no ensureSession: chips exist only once a choice has made the session. */
+export interface ChipsProps {
+  sessionId?: string;
+  agentTemplateName?: string;
+  ensureSession?(): Promise<string | null>;
+}
+
+const noSession = async (): Promise<string | null> => null;
+
 // ---- chips: in their own outlet above the input when Swarm has one, else after the buttons ----------------
 
 let chipOutlets = 0;
@@ -84,8 +93,8 @@ export function Chips({ handle }: { handle: ContextHandle }) {
   );
 }
 
-/** The chips outlet (above the input). */
-export function TaskInputChips(props: ToolbarProps) {
+/** The chips outlet (in the composer, above the input). */
+export function TaskInputChips(props: ChipsProps) {
   useEffect(() => {
     chipOutletChanged(1);
     return () => chipOutletChanged(-1);
@@ -95,8 +104,8 @@ export function TaskInputChips(props: ToolbarProps) {
   return <ChipsFor agent={agent} {...props} />;
 }
 
-function ChipsFor({ agent, sessionId, ensureSession }: ToolbarProps & { agent: AgentInfo }) {
-  const handle = useSessionContext(sessionId, agent, ensureSession);
+function ChipsFor({ agent, sessionId, ensureSession }: ChipsProps & { agent: AgentInfo }) {
+  const handle = useSessionContext(sessionId, agent, ensureSession ?? noSession);
   return <div className="kbo-root"><Chips handle={handle} /></div>;
 }
 

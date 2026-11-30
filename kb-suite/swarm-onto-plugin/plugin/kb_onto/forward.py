@@ -33,6 +33,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import unquote
 
 import httpx
 
@@ -232,12 +233,13 @@ async def read_capped(resp: httpx.Response, cap: int) -> bytes:
 
 
 def kept_headers(headers: httpx.Headers) -> dict[str, str]:
-    """The headers the pages use; values are read as UTF-8 (an entry ID can carry Chinese)."""
+    """The headers the pages use; the entry ID comes percent-encoded (it can carry Chinese) and goes out plain."""
     kept: dict[str, str] = {}
     for raw_name, raw_value in headers.raw:
         name = raw_name.decode("latin-1").lower()
         if name in KEPT_HEADERS and name not in kept:
-            kept[name] = raw_value.decode("utf-8", errors="replace")
+            value = raw_value.decode("utf-8", errors="replace")
+            kept[name] = unquote(value) if name == "x-entry-id" else value
     return kept
 
 

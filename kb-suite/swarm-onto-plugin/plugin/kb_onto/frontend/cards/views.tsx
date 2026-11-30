@@ -25,7 +25,7 @@ export interface ViewProps<S> {
   /** evidence open in the drawer, for the highlighted label */
   openEvidenceId?: string | null;
   openEvidence(id: string): void;
-  openPackage(target: { package_id?: string; version?: string; tab?: string }): void;
+  openPackage(target: { package_id?: string; version?: string; tab?: string; diff?: boolean }): void;
 }
 
 const PATH_COLOURS: Record<NodeType, string> = { object: '#2f6fe4', operation: '#e59a1a', rule: '#8b5cf6', metric: '#16a34a' };
@@ -180,7 +180,7 @@ function signed(value: number): string {
   return value > 0 ? `+${value}` : String(value);
 }
 
-export function PublishView({ card, clock, now: fixed, act, enabled }: ViewProps<PublishState>) {
+export function PublishView({ card, clock, now: fixed, act, enabled, openPackage }: ViewProps<PublishState>) {
   const s = card.state;
   const appear = appearAt(clock, s);
   const now = useClock(appear + 400, fixed);
@@ -202,8 +202,10 @@ export function PublishView({ card, clock, now: fixed, act, enabled }: ViewProps
             <span className="kbo-done-line" style={{ margin: 0 }}><Ok />已发布</span>
           ) : (
             <>
-              <span className={`kbo-btn kbo-sm${enabled('view_changes') ? '' : ' kbo-dis'}`}
-                onClick={() => enabled('view_changes') && run('view_changes')}>查看变更</span>
+              <span className="kbo-btn kbo-sm" onClick={() => {
+                if (enabled('view_changes')) run('view_changes');
+                openPackage({ package_id: s.package_id, version: s.version, tab: 'ov', diff: true });
+              }}>查看变更</span>
               <span className={`kbo-btn kbo-sm kbo-pri${enabled('publish') ? '' : ' kbo-dis'}`}
                 onClick={() => enabled('publish') && run('publish')}>发布 {version}</span>
             </>

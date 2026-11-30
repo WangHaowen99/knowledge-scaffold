@@ -4,6 +4,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { ApiError, call, seg } from '../api';
 import { activeSessionId, openPackagePage } from '../hostAdapter';
+import type { PackageTarget } from '../hostAdapter';
 import type { AgentInfo } from '../agents';
 
 export interface KbRef {
@@ -153,12 +154,13 @@ export function useSessionContext(sessionId: string | undefined, agent: AgentInf
   return { ctx: current.ctx, error: current.error, update: (patch) => update(sessionId, agent, patch, ensureSession) };
 }
 
-/** The package page at the package the open conversation uses (its data-source tab by default). */
-export async function openPackageOfActiveSession(tab = 'ds'): Promise<void> {
+/** The package page at the package the open conversation uses; `target` fills in or overrides the rest. */
+export async function openPackageOfActiveSession(target: PackageTarget = { tab: 'ds' }): Promise<void> {
   const sid = activeSessionId();
   if (sid) await load(sid);
   const pkg = sid ? slot(`s:${sid}`).ctx.package : null;
-  openPackagePage(pkg ? { package_id: pkg.id, version: pkg.version, tab } : { tab });
+  const given = Object.fromEntries(Object.entries(target).filter(([, value]) => value !== undefined)) as PackageTarget;
+  openPackagePage(pkg ? { package_id: pkg.id, version: pkg.version, ...given } : given);
 }
 
 // ---- a package chosen from elsewhere (the 本体包 page's 「提问」「构建」) ------------------------------------

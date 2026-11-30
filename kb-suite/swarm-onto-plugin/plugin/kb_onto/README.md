@@ -4,7 +4,7 @@
 
 | 部分 | 文件 | 做什么 |
 |---|---|---|
-| 插件后端 | `extension.py`、`forward.py`、`rsi.py`、`swarm_trust.py` | 只转发。页面经它调 onto-hub、onto-data、kb-gateway（带服务密钥和 `plugin:kb-onto` 的委托令牌），订阅事件流，创建 RSI 任务 |
+| 插件后端 | `extension.py`、`forward.py`、`rsi.py`、`swarm_trust.py` | 只转发。页面经它调 onto-hub、onto-data、kb-gateway（带服务密钥和 `plugin:kb-onto` 的委托令牌），订阅事件流，创建、查询、采纳 RSI 任务 |
 | 任务页（bundled 前端） | `frontend/index.tsx` 及同目录 | 智能体切换条、欢迎页文案、知识库/本体包/数据源选择、对话卡片、证据抽屉、连接器广场的「数据源」页签、替插件 iframe 切页 |
 | 左侧「本体包」页 | `frontend/dist/manager/`（manager 应用的构建产物，另一个目录产出） | iframe 页 |
 
@@ -13,12 +13,15 @@
 ## 对外接口
 
 - 宿主 `/ws` 上的方法：
-  - `plugin.kb_onto.request {service: hub|data|kb, method, path, query?, body?, if_match?}` → `{status, body, headers}`。`path` 只放行各服务契约里的前缀（`kb` 只读，前缀 `/v1/kbs`），其余回 403；上游的错误按原样放在 `status`、`body` 里；`text/*` 的 `body` 是字符串，二进制是 `{base64, content_type}`（8 MB 以内）；`headers` 只带 `etag`、`x-package-digest`、`x-entry-id`、`content-type`。
+  - `plugin.kb_onto.request {service: hub|data|kb, method, path, query?, body?, if_match?}` → `{status, body, headers}`。`path` 只放行各服务契约里的前缀（`kb` 只读，前缀 `/v1/kbs`），其余回 403；上游的错误按原样放在 `status`、`body` 里；`text/*` 的 `body` 是字符串，二进制是 `{base64, content_type}`（8 MB 以内）；`headers` 只带 `etag`、`x-package-digest`、`x-entry-id`（百分号编码解开后的原文）、`content-type`。
   - `plugin.kb_onto.whoami` → `{user, name, roles}`（没有可信层时是 `local`）。
-  - `plugin.kb_onto.rsi_start {name, target_agent, package: {id, version}, dataset: {cases}}` → `{task_id, name}`：题集写到 RSI 题集根目录的 `kb-onto/` 下，经 AgentServer 调 `rsi.task.create`（HARNESS、`llm_as_judge`、3 轮、Swarm 默认模型、`target_agent_template`）和 `rsi.training.start`。
+  - `plugin.kb_onto.rsi_start {name, target_agent, package: {id, version}, optimization_id, dataset: {cases}}` → `{task_id, name}`：题集写到 RSI 题集根目录的 `kb-onto/` 下；经 AgentServer 调 `rsi.task.create`（HARNESS、`llm_as_judge`、3 轮、优化模型用 Swarm 默认模型、`target_agent_template`、`target_agent_metadata.session_context.package` 锁定这个版本）；记到 onto-hub `POST /v1/packages/{pid}/optimizations/{oid}/rsi-task`；再 `rsi.training.start`。
+  - `plugin.kb_onto.rsi_status {task_id}` → `{task_id, state, name?, iteration?, max_iterations?, best_score?, baseline?, failure_reason?}`（`rsi.task.get` + `rsi.report.get`）。
+  - `plugin.kb_onto.rsi_adopt {task_id, package_id}` → `{task_id, instructions, answer_guide}`：`rsi.harness.install` 取最优提示词（三方专家任务不装插件），再 `POST /v1/packages/{pid}/answer-guide {instructions, mode: prepend, rsi_task_id}`。
 - 插件自己的 WebSocket `/ws/plugins/kb-onto`：发 `{type: subscribe, id, service, path, query?, after?}`、`{type: unsubscribe, id}`；收 `{type: event, id, seq, event, data}`、`{type: end, id}`、`{type: error, id, code, message}`。只放行契约里的事件流路径。
 - 插件 iframe 切页：iframe 向父页面 `postMessage({type: 'kb-onto:navigate', id, target})`（只认同源、来自本插件 iframe 的消息），这边切好后回 `{type: 'kb-onto:navigate:ack', id}`。`target` 见 `frontend/navigate.ts`：任务页（选好智能体，带包时等于在底栏选了这个包）、本体包页的 hash 路由、连接器广场「数据源」页签的 hash 路由、知识库页（建议路由 `#/kbs/<kb>/docs/<doc>?page=&anchor=`，知识库页还不认）。
-- 任务页导出名见 `frontend/index.tsx`，和 Swarm 前端补丁的出口一一对应；`applicationPluginTaskInputChips`（输入框上方的已选标签）补丁里还没有，没有时标签显示在工具栏按钮后面。
+- 本体包页由这边打开时设它的 hash：`#/packages/<pid>?ver=&tab=&sel=`，发布卡「查看变更」另带 `diff=1`（请 manager 据此打开「逐项对比」抽屉）。连接器广场的页签用宿主事件 `jiuwenswarm:connector-market:open-tab {key}` 选中，宿主没有这个事件时点页签按钮。
+- 任务页导出名见 `frontend/index.tsx`，和 Swarm 前端补丁的出口一一对应。已选标签挂在 `applicationPluginTaskInputChips`（输入框里、文本框上方）；宿主没有这个出口时标签显示在工具栏按钮后面。
 
 ## 部署要点
 
