@@ -156,8 +156,11 @@ services:
       # 本体包智能体（profile onto）：主对话可选的三方 provider；两个 provider 经 onto-hub 跑建模、消费，
       # 插件 kb-onto 转发 onto-hub、onto-data、kb-gateway。密钥来自 onto.env，没跑过 up-onto 时为空
       JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS: ${KBS_EXTERNAL_HARNESS_PROVIDERS:-kb-modeling,kb-consumer,deepanalyze}
+      # provider kb-modeling / kb-consumer
       ONTOHUB_URL: http://onto-hub:8080
       ONTOHUB_AGENT_KEY: ${ONTOHUB_AGENT_KEY:-}
+      # system plugin package kb-onto-settings (ONTOHUB_PLUGIN_KEY) and plugin kb_onto (KBONTO_*): the same plugin key
+      ONTOHUB_PLUGIN_KEY: ${ONTOHUB_PLUGIN_KEY:-}
       KBONTO_HUB_URL: http://onto-hub:8080
       KBONTO_HUB_KEY: ${ONTOHUB_PLUGIN_KEY:-}
       KBONTO_DATA_URL: http://onto-data:8080

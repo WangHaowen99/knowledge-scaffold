@@ -244,9 +244,10 @@ build_swarm() {
 
 # 开发版 Swarm：从 SWARM_URL 取 SWARM_REF 锁定的提交，导出后构建。Dockerfile.dev 会打上 swarm/patches/*.patch，
 # 补丁只对 swarm/patches/BASE 记的基线保证能打上，所以没设 SWARM_REF 时用这个基线（而不是分支的最新提交）；
-# 设了就照用，补丁打不上时构建失败并提示基线。
+# 设了就照用，补丁打不上时构建失败并提示基线。agent-core（openjiuwen）同理：AGENT_CORE_URL 的
+# AGENT_CORE_REF，不设时用 swarm/patches/agent-core/BASE（Swarm 基线锁定的提交），镜像里打上 patches/agent-core/*.patch。
 build_swarm_dev() {
-  local commit src ref="$SWARM_REF"
+  local commit src ref="$SWARM_REF" core core_src core_ref="$AGENT_CORE_REF"
   if [ -z "$ref" ] && [ -f "$HERE/swarm/patches/BASE" ]; then
     ref="$(tr -d '[:space:]' <"$HERE/swarm/patches/BASE")"
   fi
@@ -256,10 +257,20 @@ build_swarm_dev() {
   if [ ! -d "$src" ]; then
     rm -rf "$src.tmp" && export_source swarm "$commit" "$src.tmp" && mv "$src.tmp" "$src"
   fi
+  if [ -z "$core_ref" ] && [ -f "$HERE/swarm/patches/agent-core/BASE" ]; then
+    core_ref="$(tr -d '[:space:]' <"$HERE/swarm/patches/agent-core/BASE")"
+  fi
+  core="$(fetch_source agent-core "$AGENT_CORE_URL" "$AGENT_CORE_BRANCH" "$core_ref")"
+  core="${core:0:9}"
+  core_src="$HERE/swarm/build/agent-core-$core"
+  if [ ! -d "$core_src" ]; then
+    rm -rf "$core_src.tmp" && export_source agent-core "$core" "$core_src.tmp" && mv "$core_src.tmp" "$core_src"
+  fi
   docker build -f "$HERE/swarm/Dockerfile.dev" \
-    --build-context swarm-src="$src" --build-context da-harness="$ROOT/harness/da-harness" \
-    --build-context lf-harness="$ROOT/harness/lf-harness" \
-    --label kb-suite.swarm-commit="$commit" \
+    --build-context swarm-src="$src" --build-context agent-core-src="$core_src" \
+    --build-context da-harness="$ROOT/harness/da-harness" --build-context lf-harness="$ROOT/harness/lf-harness" \
+    --build-context onto-harness="$ROOT/harness/onto-harness" --build-context swarm-onto-plugin="$ROOT/swarm-onto-plugin" \
+    --label kb-suite.swarm-commit="$commit" --label kb-suite.agent-core-commit="$core" \
     -t kb-suite/swarm:"dev-$commit" -t kb-suite/swarm:dev "$HERE/swarm"
 }
 

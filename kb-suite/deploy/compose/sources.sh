@@ -10,6 +10,8 @@
 #   core      DA_CORE_URL / DA_CORE_BRANCH (develop) / DA_CORE_REF             build-da
 #   runtime   DA_RUNTIME_URL / DA_RUNTIME_BRANCH (develop) / DA_RUNTIME_REF    build-da
 #   swarm     SWARM_URL / SWARM_BRANCH (develop) / SWARM_REF                   build-swarm-dev only
+#   agent-core  AGENT_CORE_URL / AGENT_CORE_BRANCH (develop) / AGENT_CORE_REF    build-swarm-dev only (default ref:
+#             swarm/patches/agent-core/BASE, the openjiuwen commit Swarm pins)
 #   modeling  KS_URL / KS_MODELING_BRANCH (PR 555) / KS_MODELING_REF           build-onto-upstream (onto-modeling, connector-gateway, knowledge-hub)
 #   ks-auth   KS_URL / KS_AUTH_BRANCH (feat/auth-server-token-exchange) / KS_AUTH_REF   build-onto-upstream (ks-auth)
 #   ks-eval   KS_URL / KS_EVAL_BRANCH (develop) / KS_EVAL_REF                  build-onto-upstream (eval-service)
@@ -29,6 +31,7 @@
 
 SOURCE_SETTINGS=(DA_SOLUTION_URL DA_SOLUTION_BRANCH DA_SOLUTION_REF DA_CORE_URL DA_CORE_BRANCH DA_CORE_REF
   DA_RUNTIME_URL DA_RUNTIME_BRANCH DA_RUNTIME_REF SWARM_URL SWARM_BRANCH SWARM_REF
+  AGENT_CORE_URL AGENT_CORE_BRANCH AGENT_CORE_REF
   KS_URL KS_MODELING_BRANCH KS_MODELING_REF KS_AUTH_BRANCH KS_AUTH_REF KS_EVAL_BRANCH KS_EVAL_REF
   KS_CONSUMER_BRANCH KS_CONSUMER_REF
   ONTO_MODELING_SRC ONTO_MODELING_SRC_REF KS_AUTH_SRC KS_AUTH_SRC_REF KS_EVAL_SRC KS_EVAL_SRC_REF
@@ -41,7 +44,8 @@ source_defaults() {
   : "${DA_CORE_URL:=https://gitcode.com/openJiuwen/agent-core-java.git}" "${DA_CORE_BRANCH:=develop}"
   : "${DA_RUNTIME_URL:=https://gitcode.com/openJiuwen/agent-runtime-java.git}" "${DA_RUNTIME_BRANCH:=develop}"
   : "${SWARM_URL:=https://gitcode.com/openJiuwen/jiuwenswarm.git}" "${SWARM_BRANCH:=develop}"
-  : "${DA_SOLUTION_REF:=}" "${DA_CORE_REF:=}" "${DA_RUNTIME_REF:=}" "${SWARM_REF:=}"
+  : "${AGENT_CORE_URL:=https://gitcode.com/openJiuwen/agent-core.git}" "${AGENT_CORE_BRANCH:=develop}"
+  : "${DA_SOLUTION_REF:=}" "${DA_CORE_REF:=}" "${DA_RUNTIME_REF:=}" "${SWARM_REF:=}" "${AGENT_CORE_REF:=}"
   : "${KS_URL:=$(git -C "$(dirname "${BASH_SOURCE[0]}")" remote get-url origin 2>/dev/null || true)}"
   : "${KS_MODELING_BRANCH:=feat/develop-onto-modeling-plugin-architecture}" "${KS_MODELING_REF:=}"
   : "${KS_AUTH_BRANCH:=feat/auth-server-token-exchange}" "${KS_AUTH_REF:=}"

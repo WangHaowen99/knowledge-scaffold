@@ -238,20 +238,18 @@ bootstrap_onto() {
 # address containers see (host-gateway), plus KBS_ONTO_EGRESS_DENY_EXTRA. Written to onto.env on every up-onto,
 # as the network can be recreated with another subnet.
 onto_egress_deny() {
-  local deny="" net subnet host
-  for net in "${PROJECT}_default" bridge; do
-    for subnet in $(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$net" 2>/dev/null); do
-      deny="${deny:+$deny,}$subnet"
-    done
+  local deny subnet host
+  # the deployment network has to exist (up-onto starts ks-auth on it first)
+  deny="$(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}},{{end}}' "${PROJECT}_default" 2>/dev/null)" || deny=""
+  [ -n "$deny" ] || { echo "cannot read the subnet of network ${PROJECT}_default" >&2; return 1; }
+  deny="${deny%,}"
+  for subnet in $(docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' bridge 2>/dev/null); do
+    deny="$deny,$subnet"
   done
   host="$(docker run --rm --add-host kbs-host:host-gateway "$(onto_image onto-hub)" \
     python -c 'import socket; print(socket.gethostbyname("kbs-host"))' 2>/dev/null)" || host=""
   [ -z "$host" ] || deny="$deny,$host/32"
   [ -z "${KBS_ONTO_EGRESS_DENY_EXTRA:-}" ] || deny="$deny,$KBS_ONTO_EGRESS_DENY_EXTRA"
-  case "$deny" in
-    */*) ;;
-    *) echo "cannot read the subnet of network ${PROJECT}_default" >&2; return 1 ;;
-  esac
   onto_set ONTODATA_EGRESS_DENY "$deny"
 }
 
@@ -267,6 +265,11 @@ onto_account() {
 up_onto() {
   require_secrets
   require_trust
+  # the providers, the kb_onto plugin and the expert packages only exist in the development Swarm image
+  case "${SWARM_TAG:-}" in
+    dev|dev-*) ;;
+    *) echo "profile onto needs the development Swarm: SWARM_TAG=dev (./kbsuite.sh build-swarm-dev)" >&2; exit 1 ;;
+  esac
   [ -f "$KEYS" ] || { echo "start the stack first (./kbsuite.sh up): the onto services join it" >&2; exit 1; }
   local svc missing=""
   for svc in "${ONTO_SERVICES[@]}" "${ONTO_UPSTREAM[@]}"; do

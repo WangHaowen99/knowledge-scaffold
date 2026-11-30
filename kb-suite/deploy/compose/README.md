@@ -61,6 +61,7 @@
 | agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
 | agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
 | jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF`（不设时用 `swarm/patches/BASE` 记的补丁基线：开发版镜像要打 `swarm/patches/` 的补丁，只对这个基线保证能打上） | `build-swarm-dev` |
+| agent-core（openjiuwen） | `AGENT_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core.git`） | `AGENT_CORE_BRANCH`（`develop`） | `AGENT_CORE_REF`（不设时用 `swarm/patches/agent-core/BASE`：Swarm 基线锁定的提交，`swarm/patches/agent-core/` 的补丁打在它上面） | `build-swarm-dev` |
 | knowledge-scaffold（建模 PR 555：onto-modeling、连接器网关、knowledge-hub） | `KS_URL`（不设时取本仓库检出的 `origin` 地址） | `KS_MODELING_BRANCH`（`feat/develop-onto-modeling-plugin-architecture`） | `KS_MODELING_REF` | `build-onto-upstream` |
 | knowledge-scaffold（auth-server，带令牌交换） | `KS_URL` | `KS_AUTH_BRANCH`（`feat/auth-server-token-exchange`） | `KS_AUTH_REF` | `build-onto-upstream` |
 | knowledge-scaffold（eval-service） | `KS_URL` | `KS_EVAL_BRANCH`（`develop`） | `KS_EVAL_REF` | `build-onto-upstream` |
@@ -412,6 +413,7 @@ users:
 | onto-data | `kb-suite/onto-data` | `service/onto-data` | 127.0.0.1:5193 → 8080 | 连接器（密码加密）、映射、试查，消费端的数据网关；唯一拿业务库密码的服务 |
 | modeling-adapter | `kb-suite/modeling-adapter` | `service/modeling-adapter` | — | onto-hub ⇄ onto-modeling |
 | consumer-adapter | `kb-suite/consumer-adapter` | `service/consumer-adapter` | — | onto-hub ⇄ 消费端；消费端查数经它中转到 onto-data |
+| swarm（开发版） | `kb-suite/swarm:dev` | `build-swarm-dev`，另用 `harness/onto-harness`、`swarm-onto-plugin` 和打过补丁的 agent-core | 不变 | 镜像里带建模、消费两个 provider，插件 kb_onto、三个专家包和系统插件包；容器多了 `ONTOHUB_URL`、`ONTOHUB_AGENT_KEY`、`ONTOHUB_PLUGIN_KEY`、`KBONTO_*` 和 `JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS=kb-modeling,kb-consumer,deepanalyze`（缺了三个专家装不上） |
 | ks-auth | `kb-suite/ks-auth` | knowledge-scaffold `auth-server/` | — | 建模、Hub、消费、评测共用的账号服务（issuer `http://ks-auth:5056`），开着 RFC 8693 令牌交换 |
 | knowledge-hub | `kb-suite/knowledge-hub` | 同上 PR 555 的 `knowledge-hub/` | — | 建模发布要写进 Hub；评测不再从它取包 |
 | onto-modeling | `kb-suite/onto-modeling` | PR 555 的 `modeling/onto-modeling` | — | 建模智能体 `/api/v1` |
@@ -425,7 +427,10 @@ users:
 
 ### 操作
 
+本体包智能体要开发版 Swarm（provider 白名单、前端出口、右侧面板等补丁，插件 kb_onto 和专家包都在镜像里），`deploy.env` 里设 `SWARM_TAG=dev`：
+
 ```bash
+./kbsuite.sh build-swarm-dev        # 开发版 Swarm，带两个 provider、插件 kb_onto、专家包和系统插件包
 ./kbsuite.sh up                     # 先起 kb-suite 本身
 ./kbsuite.sh build-onto             # 四个 kb-suite 服务
 ./kbsuite.sh build-onto-upstream    # 七个上游镜像；也可以只构建其中几个：build-onto-upstream ks-auth eval-service
@@ -474,7 +479,7 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 
 ### 可信层
 
-`KBS_TRUST_MODE=on` 时，`kbsuite.sh` 把四个 kb-suite 服务设成 `*_TRUST_MODE=required`（公钥和换令牌地址都指 `http://swarm:5173`），适配服务的身份设成 `exchange`：拿 onto-hub 转来的委托令牌先到 Swarm 换成 `aud=ks-auth`，再到 ks-auth 换成这个人的令牌，建模、消费、Hub、评测里看到的都是真人（`kbs.<租户>.<用户>`）。Swarm 里 `plugin:kb-onto`、`agent:kb-modeling`、`agent:kb-consumer` 三个参与者要被授予 `ks:act` 和 `onto:*`、`data:*`（由 `swarm/provision_swarm.py` 设）。
+`KBS_TRUST_MODE=on` 时，`kbsuite.sh` 把四个 kb-suite 服务设成 `*_TRUST_MODE=required`（公钥和换令牌地址都指 `http://swarm:5173`），适配服务的身份设成 `exchange`：拿 onto-hub 转来的委托令牌先到 Swarm 换成 `aud=ks-auth`，再到 ks-auth 换成这个人的令牌，建模、消费、Hub、评测里看到的都是真人（`kbs.<租户>.<用户>`）。`plugin:kb-onto`、`agent:kb-modeling`、`agent:kb-consumer` 三个参与者的 `ks:act`、`onto:*`、`data:*` 由 Swarm 补丁 0004 的默认 scope 给出，委托令牌可发给的接收方默认已含 `onto-hub`、`onto-data`、`ks-auth`（`JIUWENSWARM_TRUST_AUDIENCES` 可改）。
 
 关闭时，服务按 `X-User-Id` 认人（缺省 `local`，视为管理员），两个适配服务的身份是 `static`：所有人共用 ks-auth 里的 `onto-svc`（管理员）。**这只适合本机演示。** 消费适配服务在两种模式下都用 `onto-svc` 读写消费端的系统模型设置。
 
