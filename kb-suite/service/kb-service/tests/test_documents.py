@@ -132,3 +132,39 @@ def test_download_header_and_list_view_carry_only_the_file_name(api_client, monk
     disposition = r.headers["content-disposition"]
     assert 'filename="evil.md"' in disposition and ".." not in disposition and "/" not in disposition
     assert management._doc_view(doc)["file_name"] == "evil.md"
+
+
+@pytest.mark.parametrize(
+    ("kb_cfg", "overrides", "status"),
+    [
+        ({"questions": {"enabled": False}}, None, 409),
+        ({"questions": {"enabled": True}, "indexing": {"rag_enabled": False}}, None, 409),
+        ({"questions": {"enabled": False}}, {"questions": {"enabled": True}}, 200),
+        ({"questions": {"enabled": True}}, None, 200),
+    ],
+)
+def test_question_regeneration_needs_question_generation_on(api_client, fake_pool, stored, monkeypatch, kb_cfg,
+                                                           overrides, status):
+    doc = {"id": "doc_demo", "kb_id": "kb_demo", "parse_status": "completed", "attempt": 1,
+           "process_overrides": overrides}
+    updates: list[str] = []
+
+    async def get_document(tenant_id, doc_id, kb_ids=None):
+        return doc
+
+    def handler(kind, sql, args):
+        if sql.startswith("SELECT config FROM knowledge_bases"):
+            return kb_cfg
+        if sql.startswith("UPDATE documents"):
+            updates.append(sql)
+        return None
+
+    monkeypatch.setattr(management.retrieval, "get_document", get_document)
+    fake_pool(handler)
+    r = api_client.post("/v1/documents/doc_demo/questions/regenerate")
+    assert r.status_code == status
+    if status == 409:
+        assert r.json()["error"] == {"code": "questions_disabled", "message": "知识库没有开启生成问题"}
+        assert updates == []
+    else:
+        assert r.json()["question_status"] == "pending" and len(updates) == 1

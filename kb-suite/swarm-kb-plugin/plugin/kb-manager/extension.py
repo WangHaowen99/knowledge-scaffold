@@ -326,6 +326,9 @@ class KbManagerPlugin(ApplicationPluginExtension):
             query = {k: params[k] for k in ("status", "q", "limit", "offset") if params.get(k) not in (None, "")}
             if _folder(params, "folder"):
                 query["folder"] = _folder(params, "folder")
+            # only the folder itself (the top level without a folder), not its subfolders
+            if params.get("recursive") is False:
+                query["recursive"] = "false"
             return await self._call("GET", f"/v1/kbs/{kb()}/documents", params=query)
         if method == "docs.get":
             return await self._call("GET", f"/v1/documents/{doc()}")

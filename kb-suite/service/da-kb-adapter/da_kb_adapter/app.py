@@ -58,6 +58,9 @@ MAX_GRAPH_NODES = 20000
 MAX_JOBS = 500
 MAX_LISTED_JOBS = 50
 MAX_LINKED_PAGES = 50
+# pages read one at a time to name them: graph nodes without their document (older platform builds),
+# links of a graph centre that DA's capped graph leaves out
+MAX_PAGE_LOOKUPS = 200
 # per-document caches (anchors placed in the L1 text, items of the parser's JSON)
 MAX_CACHED_DOCS = 128
 # keyword hits come without text (DA's full-text search keeps none): the page is read for these many
@@ -248,7 +251,9 @@ class DaKb:
             return None
         # without an overview DA hands back a structure page or the page itself
         page = await self.page(kb_id, page_id, page_type="overview")
-        return page if page.get("pageType") == "overview" else None
+        if page.get("pageType") != "overview":
+            return None
+        return {**page, "content": mapping.unfence(page.get("content") or "")}
 
     async def _probe(self, method: str, api: str, path: str) -> bool | None:
         try:
@@ -418,7 +423,7 @@ class DaKb:
             return self._summaries[key]
         async with self._gate:
             found = await self.expand(kb_id, doc_id, "L0")
-        text = (found or {}).get("content") or None
+        text = mapping.unfence((found or {}).get("content") or "") or None
         if version:
             self._summaries[key] = text
         return text
@@ -611,12 +616,12 @@ def _router() -> APIRouter:
     @router.get("/kbs/{kb_id}/documents")
     async def list_docs(
         kb_id: str, status: str | None = None, q: str | None = None, folder: str | None = None,
-        limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0), recursive: bool = True,
     ) -> dict:
         raw_kb = ids().inp(kb_id, "知识库")
         docs = await da().documents(raw_kb)
-        if mapping.norm_folder(folder):
-            docs = [d for d in docs if mapping.in_folder(d, mapping.norm_folder(folder))]
+        if mapping.norm_folder(folder) or not recursive:
+            docs = [d for d in docs if mapping.in_folder(d, mapping.norm_folder(folder), recursive)]
         if status:
             docs = [d for d in docs if mapping.doc_status(d) == status]
         if q:
@@ -824,6 +829,7 @@ def _router() -> APIRouter:
 
     @router.post("/search")
     async def search(request: Request) -> dict:
+        started = time.perf_counter()
         body = await request.json()
         query = str(body.get("query") or "").strip()
         if not query:
@@ -837,7 +843,7 @@ def _router() -> APIRouter:
             params.update(topK=top_k * 2, levels=",".join(levels or mapping.LEVELS), **({"mode": mode} if mode else {}))
         if kb_ids:
             params["kbIds"] = ",".join(kb_ids)
-        results = mapping.leveled_results((await da().json("GET", "/search", params=params) or {}).get("results") or [])
+        raw = (await da().json("GET", "/search", params=params) or {}).get("results") or []
         wiki = body.get("include_wiki") is not False
 
         def wanted(r: dict) -> bool:
@@ -846,16 +852,25 @@ def _router() -> APIRouter:
                 return False
             return bool(r.get("docId")) or (wiki and r.get("pageType") in mapping.WIKI_TYPE and bool(r.get("kbId")))
 
-        results = [r for r in results if wanted(r)]
+        results = [r for r in mapping.leveled_results(raw) if wanted(r)]
         await _fill_hits(results[:MAX_FILLED_HITS], query)
         filenames: dict[str, str] = {}
+        folders: dict[str, str] = {}
         for kb_id in {r["kbId"] for r in results if r.get("docId")}:
             for doc in await da().documents(kb_id):
                 filenames[doc["id"]] = doc.get("filename") or ""
+                folders[doc["id"]] = mapping.norm_folder(doc.get("folder_path"))
         # DA's score is a rank-fusion score, not a 0-1 relevance: relevance stays null and
         # min_score (defined on relevance) is not applied
-        items = mapping.distinct_hits([mapping.hit_view(r, ids(), filenames) for r in results])[:top_k]
-        return {"query": query, "items": items}
+        hits = mapping.distinct_hits([mapping.hit_view(r, ids(), filenames, folders) for r in results])
+        items = hits[:top_k]
+        out: dict[str, Any] = {"query": query, "items": items}
+        if body.get("trace"):
+            counts = {**mapping.recall_counts(raw, wanted), "fused": len(results), "selected": len(hits),
+                      "returned": len(items)}
+            out["trace"] = {"counts": counts, "reranked": False, "variants": [],
+                            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1)}
+        return out
 
     return router
 
@@ -981,10 +996,22 @@ async def _page_ref(raw_kb: str, page_id: str, titles: dict[str, str]) -> dict |
     return None
 
 
-async def _links(raw_kb: str, page_ids: list[str], own_slug: str, titles: dict[str, str]) -> tuple[list, list]:
-    """(links_to, linked_from) of DA pages from DA's wiki links (entity extraction makes them)."""
+async def _page_refs(raw_kb: str, page_ids: list[str], titles: dict[str, str]) -> dict[str, dict | None]:
+    """page id -> ``_page_ref``, a few pages at a time."""
 
-    outgoing, incoming = [], []
+    gate = asyncio.Semaphore(SUMMARY_CONCURRENCY)
+
+    async def one(page_id: str) -> dict | None:
+        async with gate:
+            return await _page_ref(raw_kb, page_id, titles)
+
+    return dict(zip(page_ids, await asyncio.gather(*(one(p) for p in page_ids)), strict=True))
+
+
+async def _wiki_raw(raw_kb: str, page_ids: list[str]) -> list[dict]:
+    """DA's wiki pages (with their links) of ``page_ids``; ids DA has no page for are left out."""
+
+    pages = []
     for page_id in page_ids:
         try:
             page = await da().json("GET", f"/{segment(raw_kb, '知识库')}/wiki/{segment(page_id, '页面')}")
@@ -992,21 +1019,97 @@ async def _links(raw_kb: str, page_ids: list[str], own_slug: str, titles: dict[s
             if exc.status == 404:
                 continue
             raise
-        for link in (page or {}).get("links") or []:
-            if link.get("sourcePageId") == page_id and link.get("targetPageId") not in page_ids:
-                outgoing.append(link["targetPageId"])
-            elif link.get("targetPageId") == page_id and link.get("sourcePageId") not in page_ids:
-                incoming.append(link["sourcePageId"])
+        # DA falls back to a page whose title contains the path; only the page itself counts
+        if page and page.get("id") == page_id:
+            pages.append(page)
+    return pages
 
-    async def refs(pids: list[str]) -> list[dict]:
+
+async def _links(raw_kb: str, pages: list[dict], own_slug: str, titles: dict[str, str]) -> tuple[list, list]:
+    """(links_to, linked_from) of DA pages (``_wiki_raw``) from DA's wiki links (entity extraction makes them)."""
+
+    outgoing, incoming = mapping.link_ends(pages)
+
+    async def refs(page_ids: list[str]) -> list[dict]:
         out: dict[str, dict] = {}
-        for pid in list(dict.fromkeys(pids))[:MAX_LINKED_PAGES]:
-            ref = await _page_ref(raw_kb, pid, titles)
+        for ref in (await _page_refs(raw_kb, page_ids[:MAX_LINKED_PAGES], titles)).values():
             if ref and ref["slug"] != own_slug:
                 out.setdefault(ref["slug"], ref)
         return list(out.values())
 
     return await refs(outgoing), await refs(incoming)
+
+
+async def _doc_pages(raw_kb: str, doc_id: str) -> tuple[dict | None, dict | None, list[str]]:
+    """A document's abstract (expand L0), its overview page, and the ids of its pages that carry wiki links.
+
+    Entity extraction links a document's L1 page (overview or structure) to its entities.
+    """
+
+    abstract = await da().expand(raw_kb, doc_id, "L0")
+    overview = await da().overview(raw_kb, doc_id, (abstract or {}).get("pageId"))
+    l1 = await da().expand(raw_kb, doc_id, "L1")
+    candidates = ((abstract or {}).get("pageId"), (overview or {}).get("id"), (l1 or {}).get("pageId"))
+    return abstract, overview, list(dict.fromkeys(p for p in candidates if p))
+
+
+async def _graph_slugs(raw_kb: str, graph: dict, titles: dict[str, str]) -> dict[str, str]:
+    """DA page id -> contract slug of the nodes of DA's page graph.
+
+    A document's node names its document. Older platform builds draw one node per page
+    without it: those document pages are looked up, at most ``MAX_PAGE_LOOKUPS`` of them.
+    """
+
+    slugs: dict[str, str] = {}
+    unnamed: list[str] = []
+    for n in graph.get("nodes") or []:
+        page_id, kind = n.get("id"), n.get("type")
+        if not page_id:
+            continue
+        if kind in mapping.WIKI_TYPE:
+            slugs[page_id] = mapping.page_slug(kind, page_id)
+        elif n.get("docId"):
+            slugs[page_id] = mapping.summary_slug(n["docId"])
+        else:
+            unnamed.append(page_id)
+    refs = await _page_refs(raw_kb, unnamed[:MAX_PAGE_LOOKUPS], titles)
+    slugs.update({page_id: ref["slug"] for page_id, ref in refs.items() if ref})
+    return slugs
+
+
+async def _center_links(raw_kb: str, center: str, nodes: dict[str, dict], slugs: dict[str, str],
+                        titles: dict[str, str]) -> tuple[dict[str, dict], list[tuple[str, str]]]:
+    """(pages to add, links) of a graph centre, read from the centre's own pages.
+
+    DA's graph keeps only its most linked pages, so it may lack the centre or some of its neighbours.
+    """
+
+    parsed = mapping.parse_slug(center)
+    if parsed is None:
+        return {}, []
+    kind, item_id = parsed
+    added: dict[str, dict] = {}
+    if kind == "summary":
+        if center not in nodes:
+            return {}, []
+        pages = await _wiki_raw(raw_kb, (await _doc_pages(raw_kb, item_id))[2])
+    else:
+        pages = [p for p in await _wiki_raw(raw_kb, [item_id]) if p.get("pageType") == kind]
+        if not pages:
+            return {}, []
+        added[center] = {"title": mapping.page_title(pages[0].get("title") or ""),
+                         "page_type": mapping.WIKI_TYPE[kind]}
+    outgoing, incoming = mapping.link_ends(pages)
+    unnamed = [p for p in dict.fromkeys(outgoing + incoming) if p not in slugs][:MAX_PAGE_LOOKUPS]
+    named = dict(slugs)
+    for page_id, ref in (await _page_refs(raw_kb, unnamed, titles)).items():
+        if ref:
+            named[page_id] = ref["slug"]
+            # a document's summary page exists only for a ready document, which ``nodes`` already holds
+            if ref["page_type"] != "summary":
+                added.setdefault(ref["slug"], {"title": ref["title"], "page_type": ref["page_type"]})
+    edges = [(center, named[p]) for p in outgoing if p in named] + [(named[p], center) for p in incoming if p in named]
+    return added, edges
 
 
 async def _wiki_kb(kb_id: str) -> str:
@@ -1034,9 +1137,12 @@ def _wiki_router() -> APIRouter:
         stamps = [str(d.get("updated_at")) for d in ready if d.get("updated_at")]
         stamps += [str(r.get("updatedAt")) for r in reports if r.get("updatedAt")]
         failed = [d for d in docs if mapping.doc_status(d) == "failed"]
+        # DA caps its page graph (500 nodes): the entity and concept counts are then only those it returned
+        partial = bool((await da().graph(raw_kb)).get("truncated"))
         return {
             "enabled": True,
             "pages": pages,
+            **({"partial": True} if partial else {}),
             "updated_at": max(stamps, default=None),
             "documents": {
                 s: statuses.count(s) for s in ("completed", "processing", "pending", "failed") if s in statuses
@@ -1090,20 +1196,16 @@ def _wiki_router() -> APIRouter:
         kind, item_id = parsed
         docs = await da().documents(raw_kb)
         titles = {d["id"]: mapping.doc_title(d) for d in docs}
+        by_id = {d["id"]: d for d in docs}
         if kind == "summary":
             doc = next((d for d in docs if d["id"] == item_id and d.get("status") == "ready"), None)
             if doc is None:
                 raise not_found("Wiki 页面")
-            abstract = await da().expand(raw_kb, item_id, "L0")
-            overview = await da().overview(raw_kb, item_id, (abstract or {}).get("pageId"))
-            summary = (abstract or {}).get("content") or ""
-            # entity extraction links a document's L1 page (overview or structure) to its entities
-            l1 = await da().expand(raw_kb, item_id, "L1")
-            candidates = ((abstract or {}).get("pageId"), (overview or {}).get("id"), (l1 or {}).get("pageId"))
-            page_ids = list(dict.fromkeys(p for p in candidates if p))
+            abstract, overview, page_ids = await _doc_pages(raw_kb, item_id)
+            summary = mapping.unfence((abstract or {}).get("content") or "")
             own = mapping.summary_slug(item_id)
-            links_to, linked_from = await _links(raw_kb, page_ids, own, titles)
-            sources = [{"id": ids().out(item_id), "title": titles[item_id], "file_name": doc.get("filename")}]
+            links_to, linked_from = await _links(raw_kb, await _wiki_raw(raw_kb, page_ids), own, titles)
+            sources = [mapping.wiki_source(item_id, titles[item_id], doc.get("filename"), doc, ids())]
             item = mapping.summary_item(doc, ids(), summary)
             content = (overview or {}).get("content") or summary
             return mapping.wiki_page(item, raw_kb, content, ids(), links_to=links_to, linked_from=linked_from,
@@ -1117,26 +1219,27 @@ def _wiki_router() -> APIRouter:
         # DA falls back to a page whose title contains the path; only the page itself counts
         if not page or page.get("id") != item_id or page.get("pageType") != kind:
             raise not_found("Wiki 页面")
-        links_to, linked_from = await _links(raw_kb, [item_id], slug, titles)
+        links_to, linked_from = await _links(raw_kb, [page], slug, titles)
         sources = []
         if kind == "report" and await da().serves("reports"):
             found = await da().json("GET", f"/reports/{segment(item_id)}/sources", api=REPORTS) or {}
             sources = [
-                {
-                    "id": ids().out(s["docId"]),
-                    "title": titles.get(s["docId"]) or s.get("originalName") or s["docId"],
-                    "file_name": s.get("originalName"),
-                }
+                mapping.wiki_source(
+                    s["docId"],
+                    titles.get(s["docId"]) or s.get("originalName") or s["docId"],
+                    s.get("originalName"),
+                    by_id.get(s["docId"]),
+                    ids(),
+                )
                 for s in found.get("sources") or []
                 if s.get("docId")
             ]
         elif kind != "report":
             # an entity's sources are the documents that mention it
-            by_id = {d["id"]: d for d in docs}
             mentioned = [r["slug"].split("/", 1)[1] for r in linked_from + links_to if r["page_type"] == "summary"]
-            sources = [{"id": ids().out(doc_id), "title": titles[doc_id], "file_name": by_id[doc_id].get("filename")}
+            sources = [mapping.wiki_source(doc_id, titles[doc_id], by_id[doc_id].get("filename"), by_id[doc_id], ids())
                        for doc_id in mentioned if doc_id in by_id]
-        content = page.get("content") or ""
+        content = mapping.unfence(page.get("content") or "")
         item = mapping.page_item(kind, page, ids(), summary=mapping.plain_snippet(content), sources=len(sources))
         return mapping.wiki_page(item, raw_kb, content, ids(), links_to=links_to, linked_from=linked_from,
                                  sources=sources)
@@ -1149,30 +1252,20 @@ def _wiki_router() -> APIRouter:
                  for d in docs if d.get("status") == "ready"}
         nodes.update({mapping.page_slug("report", r["id"]): {"title": mapping.page_title(r.get("title") or ""),
                                                              "page_type": "concept"} for r in reports})
-        kinds = {n.get("id"): n.get("type") for n in graph.get("nodes") or []}
         for n in graph.get("nodes") or []:
             if n.get("type") in ("entity", "concept"):
                 nodes[mapping.page_slug(n["type"], n["id"])] = {"title": mapping.page_title(n.get("label") or ""),
                                                                "page_type": mapping.WIKI_TYPE[n["type"]]}
         titles = {d["id"]: mapping.doc_title(d) for d in docs}
-        slugs: dict[str, str | None] = {}
-
-        async def slug_of(page_id: str) -> str | None:
-            if page_id not in slugs:
-                kind = kinds.get(page_id)
-                if kind in mapping.WIKI_TYPE:
-                    slugs[page_id] = mapping.page_slug(kind, page_id)
-                else:
-                    # a document's page (abstract, overview, ...): its document is the node
-                    ref = await _page_ref(raw_kb, page_id, titles) if len(slugs) < MAX_LINKED_PAGES * 4 else None
-                    slugs[page_id] = ref["slug"] if ref else None
-            return slugs[page_id]
-
-        edges = []
-        for e in graph.get("edges") or []:
-            source, target = await slug_of(e.get("source")), await slug_of(e.get("target"))
-            if source and target:
-                edges.append((source, target))
+        slugs = await _graph_slugs(raw_kb, graph, titles)
+        edges = [(slugs[e["source"]], slugs[e["target"]]) for e in graph.get("edges") or []
+                 if e.get("source") in slugs and e.get("target") in slugs]
+        if center and graph.get("truncated"):
+            added, center_edges = await _center_links(raw_kb, center, nodes, slugs, titles)
+            for slug, node in added.items():
+                nodes.setdefault(slug, node)
+            edges += center_edges
+        # link counts are taken within DA's graph; a truncated one holds only DA's most linked pages
         return mapping.graph_view(nodes, edges, center, limit)
 
     return router

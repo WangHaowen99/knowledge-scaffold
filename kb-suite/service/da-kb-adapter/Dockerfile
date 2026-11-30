@@ -13,7 +13,8 @@ RUN pip install --no-cache-dir \
 
 # Build with: docker build --build-context provider-kit=<kb-suite>/service/provider-kit \
 #   --build-context kb-service=<kb-suite>/service/kb-service <kb-suite>/service/da-kb-adapter
-# From kb-service only kb_service.text_structure (and chunking) is used, so it goes in without dependencies.
+# From kb-service only modules that need nothing beyond the standard library are used
+# (text_structure, chunking, wiki.links), so it goes in without dependencies.
 COPY --from=provider-kit . /opt/src/provider-kit
 COPY --from=kb-service pyproject.toml /opt/src/kb-service/pyproject.toml
 COPY --from=kb-service kb_service /opt/src/kb-service/kb_service

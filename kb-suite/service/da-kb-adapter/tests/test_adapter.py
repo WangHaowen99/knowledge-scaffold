@@ -126,6 +126,7 @@ class FakeDaExtras:
         self.now = datetime(2026, 1, 2, tzinfo=timezone.utc)
         self.down = False
         self.abstract = "泵房规程摘要"
+        self.overview = OVERVIEW
         # the structure page's text (DA's L1 of a structured document)
         self.l1_text = "LLM 概览"
         self.raw: dict | None = None
@@ -143,6 +144,7 @@ class FakeDaExtras:
         self.graph_nodes: list = [{"id": "p-l0", "label": "Abstract: d1", "type": "document"},
                                   {"id": "r1", "label": "泵房分析报告", "type": "report"}]
         self.graph_edges: list = []
+        self.graph_truncated = False
         self.wiki_pages = {
             "r1": {"id": "r1", "pageType": "report", "title": "泵房分析报告",
                    "content": "# 泵房分析报告\n\n> 生成于测试\n\n出口压力偏低的原因分析。", "links": []},
@@ -254,7 +256,8 @@ class FakeDaExtras:
             if sub == "/timeline/k1":
                 return _json(200, {"kbId": "k1", "events": self.events, "totalCount": len(self.events)})
             if sub == "/graph/k1":
-                return _json(200, {"kbId": "k1", "nodes": self.graph_nodes, "edges": self.graph_edges})
+                return _json(200, {"kbId": "k1", "nodes": self.graph_nodes, "edges": self.graph_edges,
+                                   **({"truncated": True} if self.graph_truncated else {})})
             return None
         return self.knowledge(method, path, params, body)
 
@@ -334,18 +337,43 @@ class FakeDaExtras:
         if m and params.get("pageType") == "overview":
             if self.fake.structured:
                 return _json(200, {"id": "p-l1", "level": "L1", "pageType": "structure_md", "docId": "d1"})
-            return _json(200, {"id": "p-ov", "level": "L1", "pageType": "overview", "docId": "d1", "content": OVERVIEW})
+            return _json(
+                200, {"id": "p-ov", "level": "L1", "pageType": "overview", "docId": "d1", "content": self.overview}
+            )
         if m and m.group(1) in self.pages and not params.get("level"):
             page = self.pages[m.group(1)]
             return _json(200, {"id": m.group(1), "title": page.get("title") or m.group(1), **page})
         if path == "/search" and self.leveled is not None:
             return _json(200, {"results": self.leveled})
         if path == "/search" and params.get("levels"):
-            return _json(200, {"results": {
-                "L0": [{"pageId": "p-l0", "kbId": "k1", "docId": "d1", "title": "Abstract: d1", "score": 0.5,
-                        "snippet": "摘要命中"}],
-                "L2": [{"pageId": "p-l2", "kbId": "k1", "docId": "d1", "title": "Document: d1", "score": 0.9,
-                        "snippet": "全文<mark>命中</mark>", "anchorId": "d1:paragraph:1"}]}})
+            return _json(
+                200,
+                {
+                    "results": {
+                        "L0": [
+                            {
+                                "pageId": "p-l0",
+                                "kbId": "k1",
+                                "docId": "d1",
+                                "title": "Abstract: d1",
+                                "score": 0.5,
+                                "snippet": "摘要命中",
+                            }
+                        ],
+                        "L2": [
+                            {
+                                "pageId": "p-l2",
+                                "kbId": "k1",
+                                "docId": "d1",
+                                "title": "Document: d1",
+                                "score": 0.9,
+                                "snippet": "全文<mark>命中</mark>",
+                                "anchorId": "d1:paragraph:1",
+                            }
+                        ],
+                    }
+                },
+            )
         return None
 
     def setting(self, method: str, path: str, body):
@@ -420,7 +448,7 @@ def test_capabilities(client):
 def test_kbs_count_statuses(client):
     kb = client.get("/v1/kbs").json()["items"][0]
     assert kb["id"] == "da_k1"
-    assert kb["stats"] == {"documents": 2, "completed": 1, "processing": 0, "failed": 0, "cancelled": 1}
+    assert kb["stats"] == {"documents": 2, "completed": 1, "processing": 0, "queued": 0, "failed": 0, "cancelled": 1}
 
 
 def test_documents_map_status_and_size(client):
@@ -623,9 +651,11 @@ def test_text_files_reach_da_as_utf8(client, fake):
     gb18030 = "GB18030 编码测试\n生僻字：𠀀𪚥龘；标记 SAMPLE-GB-0001。\n"
     utf16 = "UTF-16 编码测试，标记 SAMPLE-U16-0001。"
     gbk = "采购价格联动会议纪要（合成样例）：基准价上调，联动系数不变。"
-    for name, data, text in (("c15.txt", gb18030.encode("gb18030"), gb18030),
-                             ("c17.txt", utf16.encode("utf-16-le"), utf16),
-                             ("a15.md", gbk.encode("gbk"), gbk)):
+    for name, data, text in (
+        ("c15.txt", gb18030.encode("gb18030"), gb18030),
+        ("c17.txt", utf16.encode("utf-16-le"), utf16),
+        ("a15.md", gbk.encode("gbk"), gbk),
+    ):
         assert client.post("/v1/kbs/da_k1/documents", files={"file": (name, data)}).status_code == 201, name
         assert _file_part(_uploads(fake)[-1]["raw"])[1] == text.encode("utf-8"), name
     bom_csv = "\ufeff日期,指标,数值\n2026-01-01,样例,1\n".encode("utf-8")
@@ -649,12 +679,14 @@ def test_text_of_unknown_encoding_is_refused_not_garbled(client, fake, tmp_path,
 def test_search_keeps_one_whole_page_hit_per_document():
     from da_kb_adapter.mapping import distinct_hits
 
-    hits = [{"doc_id": "da_a05", "anchor_id": None, "page_type": "structure_md"},
-            {"doc_id": "da_a05", "anchor_id": None, "page_type": "fulltext"},
-            {"doc_id": "da_a05", "anchor_id": None, "page_type": "abstract"},
-            {"doc_id": "da_a04", "anchor_id": None, "page_type": "structure_md"},
-            {"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:2", "page_type": "structure_md"},
-            {"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:2", "page_type": "structure_md"}]
+    hits = [
+        {"doc_id": "da_a05", "anchor_id": None, "page_type": "structure_md"},
+        {"doc_id": "da_a05", "anchor_id": None, "page_type": "fulltext"},
+        {"doc_id": "da_a05", "anchor_id": None, "page_type": "abstract"},
+        {"doc_id": "da_a04", "anchor_id": None, "page_type": "structure_md"},
+        {"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:2", "page_type": "structure_md"},
+        {"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:2", "page_type": "structure_md"},
+    ]
     kept = distinct_hits(hits)
     assert [(h["doc_id"], h["anchor_id"], h["page_type"]) for h in kept] == [
         ("da_a05", None, "structure_md"),
@@ -667,9 +699,11 @@ def test_search_drops_the_same_text_of_a_document_shown_twice():
     from da_kb_adapter.mapping import distinct_hits
 
     same = "第十二条 实施日期"
-    hits = [{"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:1", "content": same},
-            {"doc_id": "da_a05", "anchor_id": None, "content": " 第十二条  实施日期 "},
-            {"doc_id": "da_a04", "anchor_id": None, "content": same}]
+    hits = [
+        {"doc_id": "da_a05", "anchor_id": "da_a05:paragraph:1", "content": same},
+        {"doc_id": "da_a05", "anchor_id": None, "content": " 第十二条  实施日期 "},
+        {"doc_id": "da_a04", "anchor_id": None, "content": same},
+    ]
     assert [(h["doc_id"], h["anchor_id"]) for h in distinct_hits(hits)] == [
         ("da_a05", "da_a05:paragraph:1"),
         ("da_a04", None),
@@ -679,19 +713,31 @@ def test_search_drops_the_same_text_of_a_document_shown_twice():
 def test_search_puts_each_documents_best_hit_first():
     from da_kb_adapter.mapping import distinct_hits
 
-    hits = [{"doc_id": "da_a05", "anchor_id": "da_a05:table:1", "content": "正文"},
-            {"doc_id": "da_a05", "anchor_id": None, "content": "摘要甲"},
-            {"doc_id": "da_a04", "anchor_id": "da_a04:paragraph:2", "content": "正文乙"},
-            {"doc_id": "da_a04", "anchor_id": None, "content": "摘要乙"},
-            {"doc_id": "da_a10", "anchor_id": None, "content": "摘要丙"}]
+    hits = [
+        {"doc_id": "da_a05", "anchor_id": "da_a05:table:1", "content": "正文"},
+        {"doc_id": "da_a05", "anchor_id": None, "content": "摘要甲"},
+        {"doc_id": "da_a04", "anchor_id": "da_a04:paragraph:2", "content": "正文乙"},
+        {"doc_id": "da_a04", "anchor_id": None, "content": "摘要乙"},
+        {"doc_id": "da_a10", "anchor_id": None, "content": "摘要丙"},
+    ]
     assert [h["content"] for h in distinct_hits(hits)] == ["正文", "正文乙", "摘要丙", "摘要甲", "摘要乙"]
 
 
 # ---- v1.1: what is declared follows what the backend serves ---------------------------------------
 
 CONTRACT_DIR = Path(__file__).resolve().parents[3] / "contracts" / "knowledge-provider" / "v1"
-SECTION_9 = {"actions", "jobs", "views", "settings", "search.options", "evidence", "documents.file.range",
-             "documents.export", "folders", "folders.delete"}
+SECTION_9 = {
+    "actions",
+    "jobs",
+    "views",
+    "settings",
+    "search.options",
+    "evidence",
+    "documents.file.range",
+    "documents.export",
+    "folders",
+    "folders.delete",
+}
 
 
 def _probes(fake: FakeDa) -> int:
@@ -705,9 +751,15 @@ def _platform(monkeypatch):
 def test_capabilities_declare_what_da_serves(client):
     caps = client.get("/v1/capabilities").json()
     assert SECTION_9 | {"wiki.read"} <= set(caps["features"])
-    assert [a["id"] for a in caps["actions"]] == ["process_pending", "regenerate_summaries", "reindex",
-                                                   "rebuild_embeddings", "preprocess", "regenerate_summary",
-                                                   "quality_audit"]
+    assert [a["id"] for a in caps["actions"]] == [
+        "process_pending",
+        "regenerate_summaries",
+        "reindex",
+        "rebuild_embeddings",
+        "preprocess",
+        "regenerate_summary",
+        "quality_audit",
+    ]
     assert all(a["confirm"] for a in caps["actions"] if a["id"] in {"reindex", "rebuild_embeddings", "preprocess"})
     assert [v["id"] for v in caps["views"]] == ["overview", "structure_map", "media", "quality_report", "timeline"]
     assert caps["export_formats"] == ["md", "json", "doctags", "manifest"]
@@ -741,10 +793,14 @@ def test_platform_without_da_ts_routes_drops_those_features(monkeypatch):
         assert caps["export_formats"] == ["md"]
         assert {"wiki.read", "jobs", "evidence", "folders.delete", "documents.file.range"} <= set(caps["features"])
         # what is not declared answers 501, it does not fail later
-        for method, path in (("POST", "/v1/kbs/da_k1/actions/preprocess"), ("GET", "/v1/settings"),
-                             ("PUT", "/v1/settings"), ("GET", "/v1/kbs/da_k1/views/quality_report"),
-                             ("POST", "/v1/documents/da_d1/actions/quality_audit"),
-                             ("GET", "/v1/documents/da_d1/export/json")):
+        for method, path in (
+            ("POST", "/v1/kbs/da_k1/actions/preprocess"),
+            ("GET", "/v1/settings"),
+            ("PUT", "/v1/settings"),
+            ("GET", "/v1/kbs/da_k1/views/quality_report"),
+            ("POST", "/v1/documents/da_d1/actions/quality_audit"),
+            ("GET", "/v1/documents/da_d1/export/json"),
+        ):
             r = c.request(method, path, json={})
             assert r.status_code == 501 and r.json()["error"]["code"] == "unsupported", path
         r = c.get("/v1/documents/da_d1/export/md")
@@ -795,14 +851,27 @@ def test_probe_answers_are_read_strictly():
 def test_folders_are_derived_and_filter_the_list(client, fake):
     fake.docs = [
         {**fake.docs[0], "id": "a1", "folder_path": "规程/泵房"},
-        {**fake.docs[0], "id": "a2", "folder_path": "规程"},
+        {**fake.docs[0], "id": "a2", "folder_path": "规程", "status": "uploaded", "filename": "表.xlsx"},
         {**fake.docs[0], "id": "a3", "folder_path": ""},
     ]
-    assert client.get("/v1/kbs/da_k1/folders").json() == {"items": [{"path": "规程", "documents": 2},
-                                                                   {"path": "规程/泵房", "documents": 1}]}
+    items = client.get("/v1/kbs/da_k1/folders").json()["items"]
+    assert [(i["path"], i["documents"]) for i in items] == [("规程", 2), ("规程/泵房", 1)]
+    assert {k: items[0][k] for k in ("completed", "processing", "queued", "failed", "cancelled")} == {
+        "completed": 1,
+        "processing": 1,
+        "queued": 1,
+        "failed": 0,
+        "cancelled": 0,
+    }
+    assert items[0]["file_types"] == {"md": 1, "xlsx": 1}
     listed = client.get("/v1/kbs/da_k1/documents", params={"folder": "/规程/"}).json()
     assert listed["total"] == 2 and {d["id"] for d in listed["items"]} == {"da_a1", "da_a2"}
     assert client.get("/v1/kbs/da_k1/documents", params={"folder": "规程/泵房"}).json()["total"] == 1
+    # only the folder itself, or only the top level
+    level = client.get("/v1/kbs/da_k1/documents", params={"folder": "规程", "recursive": "false"}).json()
+    assert [d["id"] for d in level["items"]] == ["da_a2"]
+    top = client.get("/v1/kbs/da_k1/documents", params={"recursive": "false"}).json()
+    assert [d["id"] for d in top["items"]] == ["da_a3"]
 
 
 def test_folder_delete_goes_to_da_after_checking_the_path(client, fake):
@@ -902,8 +971,10 @@ def test_request_actions_run_in_the_background_with_a_report(client, fake):
     assert done["status"] == "completed" and done["message"] == "重新生成 1 篇" and done["has_report"]
     report = _job(client, job["id"], report="true")["report"]
     assert report["media_type"] == "application/json"
-    assert report["content"]["items"] == [{"文档": "泵房规程.md", "结果": "已重新生成"},
-                                          {"文档": "坏.pdf", "结果": "未处理完"}]
+    assert report["content"]["items"] == [
+        {"文档": "泵房规程.md", "结果": "已重新生成"},
+        {"文档": "坏.pdf", "结果": "未处理完"},
+    ]
     # the summary cache does not hold on to the old abstract
     assert client.get("/v1/kbs/da_k1/documents").json()["items"][0]["summary"] == "补全后的摘要"
     rebuilt = _settle(client, client.post("/v1/kbs/da_k1/actions/rebuild_embeddings").json()["job"]["id"])
@@ -930,14 +1001,20 @@ def test_preprocess_runs_cancels_and_reports(client, fake):
     assert cancelled["status"] == "cancelled" and not cancelled["cancellable"]
     assert [c for c in fake.calls if c[1] == "/kbs/k1/preprocess/cancel"]
     # a later run that finished leaves a report
-    fake.extras.pre_status = {"running": False, "lastStatus": "success", "lastPreprocessedAt": "2026-01-03T00:00:00Z",
-                              "lastReport": {"content": "# 预处理报告"}}
+    fake.extras.pre_status = {
+        "running": False,
+        "lastStatus": "success",
+        "lastPreprocessedAt": "2026-01-03T00:00:00Z",
+        "lastReport": {"content": "# 预处理报告"},
+    }
     fake.extras.report_md = "# 预处理报告\n\n合并了 2 张表"
     fake.extras.now = datetime(2026, 1, 2, 12, tzinfo=timezone.utc)
     second = client.post("/v1/kbs/da_k1/actions/preprocess").json()["job"]
     assert second["status"] == "completed" and second["has_report"]
-    assert _job(client, second["id"], report="true")["report"] == {"media_type": "text/markdown",
-                                                                    "content": "# 预处理报告\n\n合并了 2 张表"}
+    assert _job(client, second["id"], report="true")["report"] == {
+        "media_type": "text/markdown",
+        "content": "# 预处理报告\n\n合并了 2 张表",
+    }
 
 
 def test_jobs_list_shows_preprocess_runs_started_in_da_itself(client, fake):
@@ -947,8 +1024,12 @@ def test_jobs_list_shows_preprocess_runs_started_in_da_itself(client, fake):
 
 
 def test_undeclared_actions_and_scopes_are_unsupported(client, fake):
-    for path in ("/v1/kbs/da_k1/actions/regenerate_summary", "/v1/documents/da_d1/actions/reindex",
-                 "/v1/kbs/da_k1/actions/drop_all", "/v1/kbs/da_k1/actions/Bad-Id"):
+    for path in (
+        "/v1/kbs/da_k1/actions/regenerate_summary",
+        "/v1/documents/da_d1/actions/reindex",
+        "/v1/kbs/da_k1/actions/drop_all",
+        "/v1/kbs/da_k1/actions/Bad-Id",
+    ):
         r = client.post(path, json={})
         assert r.status_code == 501 and r.json()["error"]["code"] == "unsupported", path
     assert client.post("/v1/documents/da_d1/actions/quality_audit", json={"params": "x"}).status_code == 400
@@ -977,13 +1058,24 @@ def test_document_views(client, fake):
     r = client.get("/v1/documents/da_d1/views/overview")
     assert r.status_code == 200 and r.text == OVERVIEW and r.headers["content-type"].startswith("text/markdown")
     assert client.get("/v1/documents/da_d1/views/structure_map").status_code == 404
-    fake.extras.structure_map = [{"id": "s1", "title": "泵房规程", "anchors": [
-        {"id": "d1:heading:0", "type": "heading", "preview": "泵房规程", "lineStart": 0}]}]
+    fake.extras.structure_map = [
+        {
+            "id": "s1",
+            "title": "泵房规程",
+            "anchors": [{"id": "d1:heading:0", "type": "heading", "preview": "泵房规程", "lineStart": 0}],
+        }
+    ]
     rows = client.get("/v1/documents/da_d1/views/structure_map").json()["items"]
     assert rows == [{"章节": "泵房规程", "类型": "标题", "内容": "泵房规程", "锚点": "da_d1:heading:0"}]
     assert client.get("/v1/documents/da_d1/views/media").status_code == 404
-    fake.extras.media = {"type": "audio", "audio": {"duration": 30, "speakers": ["甲"],
-                                                    "turns": [{"speaker": "甲", "text": "压力正常", "start": 1, "end": 3}]}}
+    fake.extras.media = {
+        "type": "audio",
+        "audio": {
+            "duration": 30,
+            "speakers": ["甲"],
+            "turns": [{"speaker": "甲", "text": "压力正常", "start": 1, "end": 3}],
+        },
+    }
     media = client.get("/v1/documents/da_d1/views/media").json()
     assert media["类型"] == "音频" and media["对话"] == [{"开始": 1, "结束": 3, "说话人": "甲", "内容": "压力正常"}]
 
@@ -999,10 +1091,19 @@ def test_kb_views(client, fake):
     rows = client.get("/v1/kbs/da_k1/views/quality_report").json()["items"]
     assert [(r["文档"], r["评分"], r["问题"]) for r in rows] == [("泵房规程.md", 62, "表格缺表头")]
     assert client.get("/v1/kbs/da_k1/views/timeline").status_code == 404
-    fake.extras.events = [{"date": "2026-01-01", "title": "联锁停机", "description": "压力低于 0.3 MPa",
-                           "sourcePageId": "p-ov", "sourceTitle": "Overview: d1"}]
+    fake.extras.events = [
+        {
+            "date": "2026-01-01",
+            "title": "联锁停机",
+            "description": "压力低于 0.3 MPa",
+            "sourcePageId": "p-ov",
+            "sourceTitle": "Overview: d1",
+        }
+    ]
     events = client.get("/v1/kbs/da_k1/views/timeline").json()["events"]
-    assert events == [{"date": "2026-01-01", "title": "联锁停机", "description": "压力低于 0.3 MPa", "source": "泵房规程"}]
+    assert events == [
+        {"date": "2026-01-01", "title": "联锁停机", "description": "压力低于 0.3 MPa", "source": "泵房规程"}
+    ]
     assert client.get("/v1/kbs/da_k1/views/overview").status_code == 501
 
 
@@ -1022,15 +1123,25 @@ def test_settings_map_da_groups_and_mask_keys(client):
 
 def test_settings_put_writes_only_what_changed(client, fake):
     current = client.get("/v1/settings").json()
-    patch = {**current, "models": {**current["models"], "summarizer": "emb"},
-             "providers": {"main-llm": {**current["providers"]["main-llm"], "model": "qwen-max"}},
-             "processing": {"auto_process": False, "parsing_mode": "quality"},
-             "pipelines": {"pdf": "docling"}, "docling": {**current["docling"], "parallelism": 8},
-             "vlm": {**current["vlm"], "timeout": 60}}
+    patch = {
+        **current,
+        "models": {**current["models"], "summarizer": "emb"},
+        "providers": {"main-llm": {**current["providers"]["main-llm"], "model": "qwen-max"}},
+        "processing": {"auto_process": False, "parsing_mode": "quality"},
+        "pipelines": {"pdf": "docling"},
+        "docling": {**current["docling"], "parallelism": 8},
+        "vlm": {**current["vlm"], "timeout": 60},
+    }
     after = client.put("/v1/settings", json=patch).json()
     writes = dict(fake.extras.writes)
-    assert set(writes) == {"/providers/main-llm", "/defaults", "/key/auto_process", "/pipeline-strategies",
-                           "/docling-config", "/vlm-config"}
+    assert set(writes) == {
+        "/providers/main-llm",
+        "/defaults",
+        "/key/auto_process",
+        "/pipeline-strategies",
+        "/docling-config",
+        "/vlm-config",
+    }
     # an unchanged key goes back masked, so DA keeps it
     assert (
         writes["/providers/main-llm"]["apiKey"] == "••••••••abcd"
@@ -1056,9 +1167,16 @@ def test_settings_secrets_can_be_replaced_or_cleared(client, fake):
 
 
 def test_settings_put_refuses_bad_values(client, fake):
-    for patch in ({"nope": {}}, {"docling": {"table_mode": "slow"}}, {"docling": {"parallelism": "8"}},
-                  {"docling": {"parallelism": 99}}, {"providers": {"ghost": {"model": "x"}}},
-                  {"models": {"main": "ghost"}}, {"processing": {"auto_process": "no"}}, ["x"]):
+    for patch in (
+        {"nope": {}},
+        {"docling": {"table_mode": "slow"}},
+        {"docling": {"parallelism": "8"}},
+        {"docling": {"parallelism": 99}},
+        {"providers": {"ghost": {"model": "x"}}},
+        {"models": {"main": "ghost"}},
+        {"processing": {"auto_process": "no"}},
+        ["x"],
+    ):
         r = client.put("/v1/settings", json=patch)
         assert r.status_code == 400, patch
     assert fake.extras.writes == []
@@ -1069,9 +1187,16 @@ def test_settings_put_refuses_bad_values(client, fake):
 
 def test_evidence_from_a_da_anchor_with_page_and_box(client, fake):
     fake.extras.anchors["d1:paragraph:1"] = {
-        "anchor": {"id": "d1:paragraph:1", "doc_id": "d1", "kb_id": "k1", "element_type": "paragraph",
-                   "page_number": 2, "line_start": 2, "content_preview": "每班记录出口压力。",
-                   "metadata": {"source": "mineru"}},
+        "anchor": {
+            "id": "d1:paragraph:1",
+            "doc_id": "d1",
+            "kb_id": "k1",
+            "element_type": "paragraph",
+            "page_number": 2,
+            "line_start": 2,
+            "content_preview": "每班记录出口压力。",
+            "metadata": {"source": "mineru"},
+        },
         "rawContext": {"type": "text", "bbox": [72, 140.5, 520, 188]},
     }
     ev = client.get("/v1/evidence/da_d1:paragraph:1").json()
@@ -1085,8 +1210,15 @@ def test_evidence_from_a_da_anchor_with_page_and_box(client, fake):
 def test_evidence_keeps_the_platform_page_number_of_a_mineru_anchor(client, fake):
     # the platform writes MinerU pages from 1: the first page stays page 1
     fake.extras.anchors["d1:paragraph:1"] = {
-        "anchor": {"id": "d1:paragraph:1", "doc_id": "d1", "kb_id": "k1", "element_type": "paragraph",
-                   "page_number": 1, "content_preview": "每班记录出口压力。", "metadata": {"source": "mineru"}},
+        "anchor": {
+            "id": "d1:paragraph:1",
+            "doc_id": "d1",
+            "kb_id": "k1",
+            "element_type": "paragraph",
+            "page_number": 1,
+            "content_preview": "每班记录出口压力。",
+            "metadata": {"source": "mineru"},
+        },
         "rawContext": {"type": "text", "bbox": [69, 61, 498, 75]},
     }
     ev = client.get("/v1/evidence/da_d1:paragraph:1").json()
@@ -1094,10 +1226,18 @@ def test_evidence_keeps_the_platform_page_number_of_a_mineru_anchor(client, fake
 
 
 def test_evidence_of_a_media_turn_has_its_time(client, fake):
-    fake.extras.anchors["d1:turn:0"] = {"anchor": {
-        "id": "d1:turn:0", "doc_id": "d1", "kb_id": "k1", "element_type": "turn", "page_number": 12,
-        "content_preview": "每班记录出口压力。", "section_title": "说话人甲",
-        "metadata": {"startTime": 12.5, "endTime": 20}}}
+    fake.extras.anchors["d1:turn:0"] = {
+        "anchor": {
+            "id": "d1:turn:0",
+            "doc_id": "d1",
+            "kb_id": "k1",
+            "element_type": "turn",
+            "page_number": 12,
+            "content_preview": "每班记录出口压力。",
+            "section_title": "说话人甲",
+            "metadata": {"startTime": 12.5, "endTime": 20},
+        }
+    }
     ev = client.get("/v1/evidence/da_d1:turn:0").json()
     assert ev["locators"] == [{"time_start": 12.5, "time_end": 20, "line_start": 5, "line_end": 5}]
     assert ev["section_title"] == "说话人甲"
@@ -1146,19 +1286,24 @@ def test_wiki_lists_document_summaries_and_reports(client):
     pages = client.get("/v1/kbs/da_k1/wiki/pages").json()
     assert pages["total"] == 2
     assert [(p["slug"], p["page_type"], p["title"], p["summary"]) for p in pages["items"]] == [
-        ("summary/d1", "summary", "泵房规程", "泵房规程摘要"), ("report/r1", "concept", "泵房分析报告", "")]
+        ("summary/d1", "summary", "泵房规程", "泵房规程摘要"),
+        ("report/r1", "concept", "泵房分析报告", ""),
+    ]
     assert client.get("/v1/kbs/da_k1/wiki/pages", params={"type": "concept"}).json()["total"] == 1
     assert client.get("/v1/kbs/da_k1/wiki/pages", params={"q": "摘要"}).json()["items"][0]["slug"] == "summary/d1"
 
 
-def test_wiki_pages_read_overview_and_reports(client):
+def test_wiki_pages_read_overview_and_reports(client, fake):
+    fake.docs = [{**fake.docs[0], "folder_path": "/规程\\泵房/"}, *fake.docs[1:]]
     page = client.get("/v1/kbs/da_k1/wiki/page", params={"slug": "summary/d1"}).json()
     assert page["content"] == OVERVIEW and page["summary"] == "泵房规程摘要"
-    assert page["sources"] == [{"id": "da_d1", "title": "泵房规程", "file_name": "泵房规程.md"}]
+    assert page["sources"] == [
+        {"id": "da_d1", "title": "泵房规程", "file_name": "泵房规程.md", "folder_path": "规程/泵房"}
+    ]
     assert page["source_doc_ids"] == ["da_d1"] and page["revisions"] == [] and page["aliases"] == []
     report = client.get("/v1/kbs/da_k1/wiki/page", params={"slug": "report/r1"}).json()
     assert report["page_type"] == "concept" and report["summary"] == "出口压力偏低的原因分析。"
-    assert report["source_doc_ids"] == ["da_d1"]
+    assert report["source_doc_ids"] == ["da_d1"] and report["sources"][0]["folder_path"] == "规程/泵房"
     for slug in ("report/nope", "summary/d2", "entity/r1", "summary/../x", "index/x", "report/a/b"):
         assert client.get("/v1/kbs/da_k1/wiki/page", params={"slug": slug}).status_code == 404, slug
 
@@ -1166,16 +1311,29 @@ def test_wiki_pages_read_overview_and_reports(client):
 def test_platform_entities_and_links_come_through_the_wiki(monkeypatch):
     fake = FakeDa(platform=True)
     x = fake.extras
-    x.graph_nodes += [{"id": "p-l1", "label": "Overview: d1", "type": "document"},
-                      {"id": "e1", "label": "循环泵", "type": "entity"}, {"id": "e2", "label": "冷却塔", "type": "entity"}]
-    x.graph_edges = [{"source": "p-l1", "target": "e1", "type": "entity_ref"},
-                     {"source": "e1", "target": "e2", "type": "forward"}]
+    x.graph_nodes += [
+        {"id": "p-l1", "label": "Overview: d1", "type": "document"},
+        {"id": "e1", "label": "循环泵", "type": "entity"},
+        {"id": "e2", "label": "冷却塔", "type": "entity"},
+    ]
+    x.graph_edges = [
+        {"source": "p-l1", "target": "e1", "type": "entity_ref"},
+        {"source": "e1", "target": "e2", "type": "forward"},
+    ]
     x.wiki_pages["p-l1"]["links"] = [{"sourcePageId": "p-l1", "targetPageId": "e1", "linkType": "entity_ref"}]
-    x.wiki_pages["e1"] = {"id": "e1", "pageType": "entity", "title": "循环泵", "content": "# 循环泵\n\n类型: 设备", "links": [
-        {"sourcePageId": "p-l1", "targetPageId": "e1", "linkType": "entity_ref"},
-        {"sourcePageId": "e1", "targetPageId": "e2", "linkType": "forward"}]}
+    x.wiki_pages["e1"] = {
+        "id": "e1",
+        "pageType": "entity",
+        "title": "循环泵",
+        "content": "# 循环泵\n\n类型: 设备",
+        "links": [
+            {"sourcePageId": "p-l1", "targetPageId": "e1", "linkType": "entity_ref"},
+            {"sourcePageId": "e1", "targetPageId": "e2", "linkType": "forward"},
+        ],
+    }
     with _client(fake, monkeypatch) as c:
-        assert c.get("/v1/kbs/da_k1/wiki/status").json()["pages"] == {"summary": 1, "entity": 2, "concept": 1}
+        status = c.get("/v1/kbs/da_k1/wiki/status").json()
+        assert status["pages"] == {"summary": 1, "entity": 2, "concept": 1} and "partial" not in status
         entities = c.get("/v1/kbs/da_k1/wiki/pages", params={"type": "entity"}).json()
         assert [p["slug"] for p in entities["items"]] == ["entity/e2", "entity/e1"]
         page = c.get("/v1/kbs/da_k1/wiki/page", params={"slug": "entity/e1"}).json()
@@ -1192,34 +1350,191 @@ def test_platform_entities_and_links_come_through_the_wiki(monkeypatch):
             ("entity/e1", "entity/e2"),
         }
         assert {n["slug"]: n["degree"] for n in graph["nodes"]}["entity/e1"] == 2
+        # by link count, then slug
+        assert [n["slug"] for n in graph["nodes"]] == ["entity/e1", "entity/e2", "summary/d1", "report/r1"]
         centered = c.get("/v1/kbs/da_k1/wiki/graph", params={"center": "entity/e2"}).json()
-        assert {n["slug"] for n in centered["nodes"]} == {"entity/e1", "entity/e2"}
+        # the centre, its neighbours, then the others by link count
+        assert [n["slug"] for n in centered["nodes"]] == ["entity/e2", "entity/e1", "summary/d1", "report/r1"]
+        assert [
+            n["slug"]
+            for n in c.get("/v1/kbs/da_k1/wiki/graph", params={"center": "entity/e2", "limit": 2}).json()["nodes"]
+        ] == ["entity/e2", "entity/e1"]
         # the graph is walked once for the wiki tab, not once per request
         assert len([call for call in fake.calls if call[1] == "/api/reports/graph/k1"]) == 1
         hits = c.post("/v1/search", json={"query": "出口压力"}).json()["items"]
         assert any(h["chunk_type"] == "wiki_page" for h in hits)
 
 
+def test_graph_keeps_every_document_entity_link(monkeypatch):
+    fake = FakeDa(platform=True)
+    fake.docs.append(
+        {
+            "id": "d3",
+            "kb_id": "k1",
+            "filename": "冷却塔手册.md",
+            "status": "ready",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+    )
+    x = fake.extras
+    # hundreds of entities listed before the documents, as DA lists a large graph
+    x.graph_nodes = [
+        *({"id": f"e{i}", "label": f"实体{i}", "type": "entity"} for i in range(300)),
+        {"id": "p-d3", "label": "冷却塔手册.md", "type": "document", "docId": "d3"},
+        # an older platform build: one node per page, without its document
+        {"id": "p-l1", "label": "Overview: d1", "type": "document"},
+    ]
+    x.graph_edges = [
+        {"source": "p-l1" if i % 2 else "p-d3", "target": f"e{i}", "type": "entity_ref"} for i in range(300)
+    ]
+    with _client(fake, monkeypatch) as c:
+        graph = c.get("/v1/kbs/da_k1/wiki/graph", params={"limit": 2000}).json()
+    edges = {(e["source"], e["target"]) for e in graph["edges"]}
+    assert len(edges) == 300 and {s for s, _ in edges} == {"summary/d1", "summary/d3"}
+    assert {n["slug"]: n["degree"] for n in graph["nodes"]}["summary/d3"] == 150
+    # only the node without its document is looked up
+    assert [call[1] for call in fake.calls if call[1].startswith("/kbs/k1/pages/")] == ["/kbs/k1/pages/p-l1"]
+
+
+def test_graph_view_orders_pages_as_kb_service_does():
+    from da_kb_adapter.mapping import graph_view
+
+    # titles in the opposite order of the slugs: ties go by slug
+    nodes = {s: {"title": t, "page_type": "entity"} for s, t in zip("abcde", "zyxwv", strict=True)}
+    # links in + out: a 3, b 2, c 1, d 1, e 1
+    edges = [("a", "b"), ("b", "a"), ("c", "a"), ("d", "e"), ("e", "e")]
+    overview = graph_view(nodes, edges, None, 4)
+    assert [n["slug"] for n in overview["nodes"]] == ["a", "b", "c", "d"]
+    assert [n["degree"] for n in overview["nodes"]] == [3, 2, 1, 1]
+    centred = graph_view(nodes, edges, "e", 3)
+    assert [n["slug"] for n in centred["nodes"]] == ["e", "d", "a"]
+    assert centred["edges"] == [{"source": "d", "target": "e"}]
+    assert [n["slug"] for n in graph_view(nodes, edges, "gone", 2)["nodes"]] == ["a", "b"]
+
+
+def test_graph_centre_outside_das_capped_graph_brings_its_links(monkeypatch):
+    fake = FakeDa(platform=True)
+    x = fake.extras
+    x.graph_truncated = True
+    x.graph_nodes = [
+        {"id": "p-l1", "label": "泵房规程.md", "type": "document", "docId": "d1"},
+        {"id": "e1", "label": "循环泵", "type": "entity"},
+        {"id": "e2", "label": "冷却塔", "type": "entity"},
+    ]
+    x.graph_edges = [
+        {"source": "p-l1", "target": "e1", "type": "entity_ref"},
+        {"source": "e1", "target": "e2", "type": "forward"},
+    ]
+    # e8 and e9 are beyond DA's node cap
+    x.wiki_pages["p-l1"]["links"] = [
+        {"sourcePageId": "p-l1", "targetPageId": "e1", "linkType": "entity_ref"},
+        {"sourcePageId": "p-l1", "targetPageId": "e9", "linkType": "entity_ref"},
+    ]
+    x.wiki_pages["e9"] = {
+        "id": "e9",
+        "pageType": "entity",
+        "title": "热交换器",
+        "links": [
+            {"sourcePageId": "p-l1", "targetPageId": "e9", "linkType": "entity_ref"},
+            {"sourcePageId": "e9", "targetPageId": "e8", "linkType": "forward"},
+        ],
+    }
+    x.pages["e8"] = {"pageType": "entity", "docId": None, "title": "板式换热器"}
+    x.pages["e9"] = {"pageType": "entity", "docId": None, "title": "热交换器"}
+    with _client(fake, monkeypatch) as c:
+        graph = c.get("/v1/kbs/da_k1/wiki/graph", params={"center": "entity/e9", "limit": 4}).json()
+        assert [(n["slug"], n["title"]) for n in graph["nodes"]] == [
+            ("entity/e9", "热交换器"),
+            ("summary/d1", "泵房规程"),
+            ("entity/e8", "板式换热器"),
+            ("entity/e1", "循环泵"),
+        ]
+        assert {(e["source"], e["target"]) for e in graph["edges"]} == {
+            ("summary/d1", "entity/e9"),
+            ("entity/e9", "entity/e8"),
+            ("summary/d1", "entity/e1"),
+        }
+        doc = c.get("/v1/kbs/da_k1/wiki/graph", params={"center": "summary/d1", "limit": 3}).json()
+        assert [n["slug"] for n in doc["nodes"]] == ["summary/d1", "entity/e1", "entity/e9"]
+        # a centre DA does not know gives the overview
+        unknown = c.get("/v1/kbs/da_k1/wiki/graph", params={"center": "entity/nope"}).json()
+        assert [n["slug"] for n in unknown["nodes"]] == ["entity/e1", "entity/e2", "summary/d1", "report/r1"]
+
+
+def test_a_fence_around_a_whole_page_is_taken_off():
+    from da_kb_adapter.mapping import unfence
+
+    for wrapped in (
+        "```markdown\n# 概览\n\n正文\n```",
+        "```md\n# 概览\n\n正文\n```",
+        "```\n# 概览\n\n正文\n```",
+        "\n```Markdown \n# 概览\n\n正文\n```\n",
+    ):
+        assert unfence(wrapped) == "# 概览\n\n正文", wrapped
+    nested = '```markdown\n# 概览\n\n```json\n{"a": 1}\n```\n\n结论\n```'
+    assert unfence(nested) == '# 概览\n\n```json\n{"a": 1}\n```\n\n结论'
+    for kept in (
+        "# 概览\n\n```python\nx = 1\n```",
+        "```python\nx = 1\n```",
+        "```markdown\n甲\n```\n\n乙\n\n```python\nx\n```",
+        "```",
+        "正文",
+    ):
+        assert unfence(kept) == kept, kept
+
+
+def test_pages_das_model_fenced_whole_show_as_markdown_with_links(client, fake):
+    x = fake.extras
+    x.overview = "```markdown\n# 结构化概览\n\n循环泵出口压力偏低。\n```"
+    x.abstract = "```md\n泵房规程摘要\n```"
+    x.wiki_pages["p-l1"]["links"] = [{"sourcePageId": "p-l1", "targetPageId": "e1", "linkType": "entity_ref"}]
+    x.wiki_pages["e1"] = {
+        "id": "e1",
+        "pageType": "entity",
+        "title": "循环泵",
+        "content": "```\n# 循环泵\n\n类型: 设备，见泵房规程\n```",
+        "links": [{"sourcePageId": "p-l1", "targetPageId": "e1", "linkType": "entity_ref"}],
+    }
+    page = client.get("/v1/kbs/da_k1/wiki/page", params={"slug": "summary/d1"}).json()
+    assert page["content"] == "# 结构化概览\n\n[[entity/e1|循环泵]]出口压力偏低。" and page["summary"] == "泵房规程摘要"
+    entity = client.get("/v1/kbs/da_k1/wiki/page", params={"slug": "entity/e1"}).json()
+    assert entity["content"] == "# 循环泵\n\n类型: 设备，见[[summary/d1|泵房规程]]"
+    assert entity["summary"] == "类型: 设备，见泵房规程"
+    assert client.get("/v1/kbs/da_k1/wiki/pages").json()["items"][0]["summary"] == "泵房规程摘要"
+    assert client.get("/v1/documents/da_d1").json()["summary"] == "泵房规程摘要"
+    assert client.get("/v1/documents/da_d1/content", params={"level": "L0"}).text == "泵房规程摘要"
+    assert client.get("/v1/documents/da_d1/views/overview").text == "# 结构化概览\n\n循环泵出口压力偏低。"
+
+
 def test_wiki_search_hits_are_not_merged_with_each_other():
     from da_kb_adapter.mapping import distinct_hits
 
-    hits = [{"doc_id": None, "chunk_id": "da_e1", "anchor_id": None, "content": "循环泵"},
-            {"doc_id": None, "chunk_id": "da_e2", "anchor_id": None, "content": "冷却塔"},
-            {"doc_id": "da_d1", "chunk_id": "da_p", "anchor_id": None, "content": "正文"}]
+    hits = [
+        {"doc_id": None, "chunk_id": "da_e1", "anchor_id": None, "content": "循环泵"},
+        {"doc_id": None, "chunk_id": "da_e2", "anchor_id": None, "content": "冷却塔"},
+        {"doc_id": "da_d1", "chunk_id": "da_p", "anchor_id": None, "content": "正文"},
+    ]
     assert [h["chunk_id"] for h in distinct_hits(hits)] == ["da_e1", "da_e2", "da_p"]
 
 
 # ---- what DA keeps of a parsed PDF: anchors, docling JSON, DocTags ------------------------------------
 
-STRUCTURED = ("## 示例换热站运行规程\n\n第一章 适用范围\n\n本规程适用于一号机组。\n\n"
-              "- 一次网供水温度控制在 95 摄氏度以下。\n\n循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。\n")
+STRUCTURED = (
+    "## 示例换热站运行规程\n\n第一章 适用范围\n\n本规程适用于一号机组。\n\n"
+    "- 一次网供水温度控制在 95 摄氏度以下。\n\n循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。\n"
+)
 # DA's anchors of STRUCTURED: every paragraph claims line 2 (DA's markdown anchors share the first one's line)
 DA_ANCHORS = [
     {"id": "d1:paragraph:0", "type": "paragraph", "preview": "第一章 适用范围", "lineStart": 2},
     {"id": "d1:heading:0", "type": "heading", "preview": "示例换热站运行规程", "lineStart": 0},
     {"id": "d1:paragraph:1", "type": "paragraph", "preview": "本规程适用于一号机组。", "lineStart": 2},
     {"id": "d1:paragraph:2", "type": "paragraph", "preview": "- 一次网供水温度控制在 95 摄氏度以下。", "lineStart": 2},
-    {"id": "d1:paragraph:3", "type": "paragraph", "preview": "循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。", "lineStart": 2},
+    {
+        "id": "d1:paragraph:3",
+        "type": "paragraph",
+        "preview": "循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。",
+        "lineStart": 2,
+    },
 ]
 DOCLING = {
     "schema_name": "DoclingDocument",
@@ -1254,8 +1569,19 @@ def _structured(monkeypatch, fake: FakeDa | None = None):
 def test_keyword_hits_get_their_text_and_the_anchor_at_it(monkeypatch):
     fake, client = _structured(monkeypatch)
     # DA's full-text search keeps no text, and then names the page's first anchor
-    fake.extras.leveled = {"L1": [{"pageId": "p-md", "kbId": "k1", "docId": "d1", "title": "示例", "snippet": "",
-                                   "score": 0.7, "anchorId": "d1:paragraph:0"}]}
+    fake.extras.leveled = {
+        "L1": [
+            {
+                "pageId": "p-md",
+                "kbId": "k1",
+                "docId": "d1",
+                "title": "示例",
+                "snippet": "",
+                "score": 0.7,
+                "anchorId": "d1:paragraph:0",
+            }
+        ]
+    }
     with client as c:
         body = {"query": "循环水泵轴承温度", "options": {"mode": "keyword"}}
         (hit,) = c.post("/v1/search", json=body).json()["items"]
@@ -1267,8 +1593,18 @@ def test_full_text_hits_get_the_anchor_at_their_passage(monkeypatch):
     fake, client = _structured(monkeypatch)
     # DA's default (hybrid) search hits the full-text page (L2): text, no anchor
     fake.extras.pages["p-ft"] = {"pageType": "fulltext", "docId": "d1", "content": STRUCTURED}
-    fake.extras.leveled = {"L2": [{"pageId": "p-ft", "kbId": "k1", "docId": "d1", "title": "示例", "score": 0.03,
-                                   "snippet": "...一号机组。\n\n- 一次网供水温度控制在 95 摄氏度以下。\n\n循环水泵轴承温度超过"}]}
+    fake.extras.leveled = {
+        "L2": [
+            {
+                "pageId": "p-ft",
+                "kbId": "k1",
+                "docId": "d1",
+                "title": "示例",
+                "score": 0.03,
+                "snippet": "...一号机组。\n\n- 一次网供水温度控制在 95 摄氏度以下。\n\n循环水泵轴承温度超过",
+            }
+        ]
+    }
     with client as c:
         (hit,) = c.post("/v1/search", json={"query": "循环水泵轴承温度"}).json()["items"]
         assert hit["anchor_id"] == "da_d1:paragraph:3"
@@ -1281,24 +1617,55 @@ def test_full_text_hits_get_the_anchor_at_their_passage(monkeypatch):
 def test_a_keyword_hit_whose_passage_has_no_anchor_names_none(monkeypatch):
     fake, client = _structured(monkeypatch)
     fake.extras.structure_map = []
-    fake.extras.leveled = {"L1": [{"pageId": "p-md", "kbId": "k1", "docId": "d1", "title": "示例", "snippet": "",
-                                   "score": 0.7, "anchorId": "d1:paragraph:0"}]}
+    fake.extras.leveled = {
+        "L1": [
+            {
+                "pageId": "p-md",
+                "kbId": "k1",
+                "docId": "d1",
+                "title": "示例",
+                "snippet": "",
+                "score": 0.7,
+                "anchorId": "d1:paragraph:0",
+            }
+        ]
+    }
     with client as c:
         (hit,) = c.post("/v1/search", json={"query": "轴承", "options": {"mode": "keyword"}}).json()["items"]
     assert "轴承" in hit["content"] and hit["anchor_id"] is None
 
 
 def test_doctags_never_reach_hit_text(client, fake):
-    fake.extras.leveled = {"L1": [{"pageId": "p-dt", "kbId": "k1", "docId": "d1", "title": "示例", "score": 0.6,
-                                   "snippet": "<doctag><text><loc_119><loc_302><loc_124><loc_310>板式换热器"
-                                              "二次侧压力保持在 0.6 至 0.8 兆帕之间。</text>"}]}
+    fake.extras.leveled = {
+        "L1": [
+            {
+                "pageId": "p-dt",
+                "kbId": "k1",
+                "docId": "d1",
+                "title": "示例",
+                "score": 0.6,
+                "snippet": "<doctag><text><loc_119><loc_302><loc_124><loc_310>板式换热器"
+                "二次侧压力保持在 0.6 至 0.8 兆帕之间。</text>",
+            }
+        ]
+    }
     (hit,) = client.post("/v1/search", json={"query": "板式换热器", "options": {"mode": "vector"}}).json()["items"]
     assert hit["content"] == "板式换热器二次侧压力保持在 0.6 至 0.8 兆帕之间。"
 
 
 def test_tags_cut_by_the_snippet_are_dropped(client, fake):
-    fake.extras.leveled = {"L1": [{"pageId": "p-dt", "kbId": "k1", "docId": "d1", "title": "示例", "score": 0.6,
-                                   "snippet": "...119><loc_302>板式换热器二次侧压力。\n循环水泵<loc_1"}]}
+    fake.extras.leveled = {
+        "L1": [
+            {
+                "pageId": "p-dt",
+                "kbId": "k1",
+                "docId": "d1",
+                "title": "示例",
+                "score": 0.6,
+                "snippet": "...119><loc_302>板式换热器二次侧压力。\n循环水泵<loc_1",
+            }
+        ]
+    }
     (hit,) = client.post("/v1/search", json={"query": "板式换热器", "options": {"mode": "vector"}}).json()["items"]
     assert hit["content"] == "...板式换热器二次侧压力。\n循环水泵"
 
@@ -1326,9 +1693,19 @@ def test_evidence_gets_page_and_box_from_the_docling_json(monkeypatch):
     fake, client = _structured(monkeypatch)
     fake.extras.raw = DOCLING
     # DA's anchors made from docling's markdown have no page and no JSON path
-    fake.extras.anchors["d1:paragraph:3"] = {"anchor": {
-        "id": "d1:paragraph:3", "doc_id": "d1", "kb_id": "k1", "element_type": "paragraph", "page_number": None,
-        "raw_json_path": "", "line_start": 2, "content_preview": "循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。", "metadata": {}}}
+    fake.extras.anchors["d1:paragraph:3"] = {
+        "anchor": {
+            "id": "d1:paragraph:3",
+            "doc_id": "d1",
+            "kb_id": "k1",
+            "element_type": "paragraph",
+            "page_number": None,
+            "raw_json_path": "",
+            "line_start": 2,
+            "content_preview": "循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。",
+            "metadata": {},
+        }
+    }
     with client as c:
         ev = c.get("/v1/evidence/da_d1:paragraph:3").json()
         # top-left origin: y = page height - docling's bottom-left y
@@ -1351,8 +1728,20 @@ def test_evidence_without_a_matching_item_keeps_its_lines(monkeypatch):
 def test_parser_items_from_mineru_and_docling():
     from da_kb_adapter.mapping import match_item, raw_items
 
-    mineru = {"pdf_info": [{"para_blocks": []}, {"para_blocks": [
-        {"type": "text", "bbox": [50, 60, 300, 80], "lines": [{"spans": [{"content": "补水量异常"}, {"content": "增大"}]}]}]}]}
+    mineru = {
+        "pdf_info": [
+            {"para_blocks": []},
+            {
+                "para_blocks": [
+                    {
+                        "type": "text",
+                        "bbox": [50, 60, 300, 80],
+                        "lines": [{"spans": [{"content": "补水量异常"}, {"content": "增大"}]}],
+                    }
+                ]
+            },
+        ]
+    }
     assert match_item(raw_items(mineru), "补水量异常增大时排查") == {"page": 2, "bbox": [50.0, 60.0, 300.0, 80.0]}
     items = raw_items(DOCLING)
     # a passage holding several items gets the box around them
@@ -1366,8 +1755,12 @@ def test_structure_windows_name_das_own_anchors(monkeypatch):
     with client as c:
         anchors = c.get("/v1/documents/da_d1/structure").json()["anchors"]
     assert [(a["id"], a["line_start"]) for a in anchors] == [
-        ("da_d1:heading:0", 1), ("da_d1:paragraph:0", 3), ("da_d1:paragraph:1", 5), ("da_d1:paragraph:2", 7),
-        ("da_d1:paragraph:3", 9)]
+        ("da_d1:heading:0", 1),
+        ("da_d1:paragraph:0", 3),
+        ("da_d1:paragraph:1", 5),
+        ("da_d1:paragraph:2", 7),
+        ("da_d1:paragraph:3", 9),
+    ]
     assert anchors[4]["section_title"] == "示例换热站运行规程" and anchors[4]["preview"].startswith("循环水泵轴承")
 
 
@@ -1382,15 +1775,25 @@ def test_chunk_anchors_follow_the_text_not_das_line_numbers():
     from da_kb_adapter.mapping import anchor_for, locate_anchors
 
     located = locate_anchors(STRUCTURED, DA_ANCHORS)
-    assert [a for _, a in located] == ["d1:heading:0", "d1:paragraph:0", "d1:paragraph:1", "d1:paragraph:2",
-                                       "d1:paragraph:3"]
+    assert [a for _, a in located] == [
+        "d1:heading:0",
+        "d1:paragraph:0",
+        "d1:paragraph:1",
+        "d1:paragraph:2",
+        "d1:paragraph:3",
+    ]
     pieces = split_chunks(STRUCTURED, size=40)
     found = [anchor_for(located, start, start + len(text)) for _, start, text in pieces]
     assert found[0] == "d1:heading:0" and found[-1] == "d1:paragraph:3"
     # repeated text is placed in order
     twice = "甲\n\n重复段落\n\n乙\n\n重复段落\n"
-    again = locate_anchors(twice, [{"id": "x:paragraph:1", "type": "paragraph", "preview": "重复段落"},
-                                   {"id": "x:paragraph:3", "type": "paragraph", "preview": "重复段落"}])
+    again = locate_anchors(
+        twice,
+        [
+            {"id": "x:paragraph:1", "type": "paragraph", "preview": "重复段落"},
+            {"id": "x:paragraph:3", "type": "paragraph", "preview": "重复段落"},
+        ],
+    )
     assert again == [(3, "x:paragraph:1"), (12, "x:paragraph:3")]
 
 
@@ -1438,3 +1841,93 @@ def test_evidence_does_not_mix_block_numbering_with_das_anchors(monkeypatch):
         assert "一次网供水温度" in c.get("/v1/evidence/da_d1:paragraph:2").json()["text"]
         # a block anchor DA does not have is not answered with another block
         assert c.get("/v1/evidence/da_d1:list:0").status_code == 404
+
+
+def test_search_hits_carry_their_documents_folder(client, fake):
+    fake.docs = [{**fake.docs[0], "folder_path": "规程/泵房"}, *fake.docs[1:]]
+    hit = client.post("/v1/search", json={"query": "出口压力", "kb_ids": ["da_k1"], "include_wiki": False}).json()[
+        "items"
+    ][0]
+    assert hit["doc_id"] == "da_d1" and hit["folder_path"] == "规程/泵房"
+
+
+def test_wiki_status_says_when_the_platform_cut_its_page_graph(monkeypatch):
+    fake = FakeDa(platform=True)
+    fake.extras.graph_nodes += [{"id": "e1", "label": "循环泵", "type": "entity"}]
+    fake.extras.graph_truncated = True
+    with _client(fake, monkeypatch) as c:
+        status = c.get("/v1/kbs/da_k1/wiki/status").json()
+    assert status["partial"] is True and status["pages"]["entity"] == 1
+
+
+# ---- search trace and tags, linked wiki text ------------------------------------------------------
+
+
+def test_search_trace_counts_what_da_found_per_level(client):
+    body = {"query": "出口压力", "kb_ids": ["da_k1"], "top_k": 5}
+    plain = client.post("/v1/search", json=body).json()
+    assert "trace" not in plain
+    data = client.post("/v1/search", json={**body, "trace": True}).json()
+    trace = data["trace"]
+    # the hit outside the requested knowledge bases is not counted either
+    assert trace["counts"] == {"L1": 1, "wiki": 1, "fused": 2, "selected": 2, "returned": 2}
+    assert trace["reranked"] is False and trace["variants"] == [] and trace["elapsed_ms"] >= 0
+    hit, report = data["items"]
+    assert hit["tags"] == ["概览与结构"] and hit["level"] == "L1"
+    assert "tags" not in report
+
+
+def test_search_trace_of_a_level_search(client):
+    body = {
+        "query": "命中",
+        "kb_ids": ["da_k1"],
+        "top_k": 1,
+        "trace": True,
+        "options": {"levels": {"L0": True, "L1": False, "L2": True}},
+    }
+    data = client.post("/v1/search", json=body).json()
+    assert data["trace"]["counts"] == {"L0": 1, "L2": 1, "fused": 2, "selected": 2, "returned": 1}
+    assert [h["tags"] for h in data["items"]] == [["全文"]]
+    body = {**body, "top_k": 5}
+    assert [h["tags"] for h in client.post("/v1/search", json=body).json()["items"]] == [["全文"], ["摘要"]]
+
+
+def test_link_titles_links_the_first_safe_mention_of_each_linked_page():
+    from da_kb_adapter.mapping import link_titles
+
+    content = "# 循环泵\n\n`冷却塔` 不链接。循环泵房内的冷却塔与[[entity/x|循环泵]]相连，冷却塔再出现。A 设备"
+    refs = [
+        {"slug": "entity/e2", "title": "冷却塔"},
+        {"slug": "summary/d9", "title": "冷却塔"},
+        {"slug": "entity/e3", "title": "循环泵房"},
+        {"slug": "entity/e1", "title": "循环泵"},
+        {"slug": "entity/e4", "title": "A"},
+        {"slug": "entity/e5", "title": "坏[标题]"},
+        {"slug": "entity/e0", "title": "设备"},
+    ]
+    # longest title first; never in a heading, code or an existing link; one link per title; not the page itself
+    assert link_titles(content, refs, "entity/e0") == (
+        "# 循环泵\n\n`冷却塔` 不链接。[[entity/e3|循环泵房]]内的[[entity/e2|冷却塔]]与[[entity/x|循环泵]]相连，"
+        "冷却塔再出现。A 设备"
+    )
+
+
+def test_wiki_page_text_links_its_linked_pages(monkeypatch):
+    fake = FakeDa(platform=True)
+    x = fake.extras
+    x.graph_nodes += [
+        {"id": "e1", "label": "循环泵", "type": "entity"},
+        {"id": "e2", "label": "冷却塔", "type": "entity"},
+    ]
+    x.wiki_pages["e1"] = {
+        "id": "e1",
+        "pageType": "entity",
+        "title": "循环泵",
+        "content": "# 循环泵\n\n类型: 设备\n\n出现上下文:\n- 循环泵向冷却塔供水\n- 冷却塔回水",
+        "links": [{"sourcePageId": "e1", "targetPageId": "e2", "linkType": "forward"}],
+    }
+    with _client(fake, monkeypatch) as c:
+        page = c.get("/v1/kbs/da_k1/wiki/page", params={"slug": "entity/e1"}).json()
+    # the heading and the page's own name stay plain; the summary has no link syntax
+    assert page["content"] == "# 循环泵\n\n类型: 设备\n\n出现上下文:\n- 循环泵向[[entity/e2|冷却塔]]供水\n- 冷却塔回水"
+    assert page["summary"] == "类型: 设备"

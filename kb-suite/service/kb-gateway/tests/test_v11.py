@@ -219,6 +219,9 @@ def test_folders(v11):
     assert client.delete("/v1/kbs/v_kb1/folders", headers=auth()).status_code == 422
     client.get("/v1/kbs/v_kb1/documents?folder=规程", headers=auth())
     assert provider.calls[-1][2]["params"]["folder"] == "规程"
+    assert "recursive" not in provider.calls[-1][2]["params"]
+    client.get("/v1/kbs/v_kb1/documents?folder=规程&recursive=false", headers=auth())
+    assert provider.calls[-1][2]["params"]["recursive"] == "false"
 
 
 def test_readonly_backend_loses_write_mechanisms(env, providers, tmp_path, monkeypatch):

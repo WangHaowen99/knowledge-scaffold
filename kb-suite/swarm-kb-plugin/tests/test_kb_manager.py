@@ -202,6 +202,10 @@ def test_folders(call: Any, ext: Any) -> None:
     assert call.gateway.requests[-1].url.params["folder"] == "a/b"
     call("docs.list", {"kb_id": "k"})
     assert "folder" not in call.gateway.requests[-1].url.params
+    call("docs.list", {"kb_id": "k", "folder": "a", "recursive": False})
+    assert call.gateway.requests[-1].url.params["recursive"] == "false"
+    call("docs.list", {"kb_id": "k", "recursive": True})
+    assert "recursive" not in call.gateway.requests[-1].url.params
     assert call("folders.delete", {"kb_id": "k", "path": "a/b"}) is None
     assert call.gateway.requests[-1].url.params["path"] == "a/b"
     for path in ("", "/", "a/../b", "a//b"):

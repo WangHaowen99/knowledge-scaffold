@@ -48,6 +48,27 @@ class FakeWeKnora:
         self.extra_chunks: dict[str, list[dict]] = {}
         self.url_answer: httpx.Response | None = None
         self.download_disposition = 'attachment; filename="pump.pdf"'
+        # the tenant's retrieval settings as a fresh WeKnora keeps them: every value unset
+        self.retrieval_config = {"embedding_top_k": 0, "vector_threshold": 0, "keyword_threshold": 0, "rerank_top_k": 0,
+                                 "rerank_threshold": 0, "rerank_model_id": ""}
+        self.models = [{"id": "m1", "type": "Embedding", "status": "active"}]
+        self.search_meta = {
+            "rerank": {"applied": False, "outcome": "no_model", "candidate_count": 50, "result_count": 1}
+        }
+        self.wiki_page = {
+            "id": "w1",
+            "slug": "entity/pump",
+            "title": "循环泵",
+            "page_type": "entity",
+            "content": "正文",
+            "out_links": ["concept/pressure"],
+            "in_links": ["index"],
+            "in_link_titles": {"index": "索引"},
+            "source_refs": ["k1|泵手册"],
+        }
+        self.wiki_graph: httpx.Response | dict = {"nodes": [], "edges": []}
+        # the answer to mode=ego when it differs from the overview's
+        self.wiki_ego: httpx.Response | dict | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api/v1")
@@ -86,13 +107,21 @@ class FakeWeKnora:
                 return ok([], total=self.failed, page=1, page_size=1)
             docs = [d for d in self.docs if not status or d["parse_status"] == status]
             page, size = int(params.get("page", 1)), int(params.get("page_size", 20))
-            return ok(docs[(page - 1) * size: page * size], total=len(docs), page=page, page_size=size)
+            return ok(docs[(page - 1) * size : page * size], total=len(docs), page=page, page_size=size)
         if path.endswith("/knowledge/file"):
             # WeKnora titles a file after the fileName field, without its folder
             found = re.search(rb'name="fileName"\r\n\r\n(.*?)\r\n', request.content)
             name = found.group(1).decode().rsplit("/", 1)[-1] if found else self.doc["file_name"]
-            return ok({**self.doc, "id": "k9", "parse_status": "pending", "title": name, "file_name": name,
-                       "file_type": name.rsplit(".", 1)[-1]})
+            return ok(
+                {
+                    **self.doc,
+                    "id": "k9",
+                    "parse_status": "pending",
+                    "title": name,
+                    "file_name": name,
+                    "file_type": name.rsplit(".", 1)[-1],
+                }
+            )
         if path.endswith("/knowledge/url"):
             return self.url_answer or ok({**self.doc, "id": "k7", "type": "url", "source": body["url"]})
         if path.endswith("/knowledge/manual"):
@@ -101,35 +130,62 @@ class FakeWeKnora:
             return ok(self.doc)
         if path == "/knowledge/missing":
             return httpx.Response(404, json={"success": False, "error": {"code": 1003, "message": "not found"}})
+        m = re.match(r"^/knowledge/([^/]+)$", path)
+        if m and request.method == "DELETE":
+            return ok(None)
+        if m and request.method == "GET" and any(d["id"] == m.group(1) for d in self.docs):
+            return ok(next(d for d in self.docs if d["id"] == m.group(1)))
         if path == "/chunks/k1":
             page, size = int(request.url.params["page"]), int(request.url.params["page_size"])
             chunks = _chunks()
-            return ok(chunks[(page - 1) * size: page * size], total=len(chunks), page=page, page_size=size)
+            return ok(chunks[(page - 1) * size : page * size], total=len(chunks), page=page, page_size=size)
         m = re.match(r"^/chunks/([^/]+)$", path)
         if m and m.group(1) in self.extra_chunks:
             chunks = self.extra_chunks[m.group(1)]
             page, size = int(params.get("page", 1)), int(params.get("page_size", 20))
-            return ok(chunks[(page - 1) * size: page * size], total=len(chunks), page=page, page_size=size)
+            return ok(chunks[(page - 1) * size : page * size], total=len(chunks), page=page, page_size=size)
         if m and m.group(1) in self.chunk_totals:
             return ok([], total=self.chunk_totals[m.group(1)], page=1, page_size=1)
         if path == "/knowledge-search":
-            return ok(self.hits)
+            return ok(self.hits, meta=self.search_meta)
+        if path == "/tenants/kv/retrieval-config":
+            return (
+                self.retrieval_config
+                if isinstance(self.retrieval_config, httpx.Response)
+                else ok(self.retrieval_config)
+            )
+        if path == "/models":
+            return ok(self.models)
         if path == "/wiki-search":
-            return ok([{"id": "w1", "knowledge_base_id": "kb1", "slug": "entity/pump", "title": "循环泵",
-                        "page_type": "entity", "summary": "泵"}])
+            return ok(
+                [
+                    {
+                        "id": "w1",
+                        "knowledge_base_id": "kb1",
+                        "slug": "entity/pump",
+                        "title": "循环泵",
+                        "page_type": "entity",
+                        "summary": "泵",
+                    }
+                ]
+            )
         if path == "/knowledgebase/kb1/wiki/pages/entity/pump":
-            return httpx.Response(200, json={"id": "w1", "slug": "entity/pump", "title": "循环泵", "page_type": "entity",
-                                             "content": "正文", "out_links": ["concept/pressure"], "in_links": ["index"],
-                                             "in_link_titles": {"index": "索引"}, "source_refs": ["k1|泵手册"]})
+            return httpx.Response(200, json=self.wiki_page)
+        if path == "/knowledgebase/kb1/wiki/graph":
+            answer = self.wiki_ego if params.get("mode") == "ego" and self.wiki_ego is not None else self.wiki_graph
+            return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
         if path.startswith("/knowledgebase/kb2/wiki/"):
             return httpx.Response(400, json={"error": "Wiki feature is not enabled"})
         if path == "/knowledgebase/kb1/wiki/pages":
             pages = [w for w in self.wiki_pages if not params.get("page_type") or w["page_type"] == params["page_type"]]
             page, size = int(params.get("page", 1)), int(params.get("page_size", 20))
-            return httpx.Response(200, json={"pages": pages[(page - 1) * size: page * size], "total": len(pages)})
+            return httpx.Response(200, json={"pages": pages[(page - 1) * size : page * size], "total": len(pages)})
         if path == "/knowledge/k1/download":
-            return httpx.Response(200, content=b"%PDF", headers={"content-type": "application/pdf",
-                                                                 "content-disposition": self.download_disposition})
+            return httpx.Response(
+                200,
+                content=b"%PDF",
+                headers={"content-type": "application/pdf", "content-disposition": self.download_disposition},
+            )
         return httpx.Response(404, json={"success": False, "error": {"code": 1003, "message": path}})
 
 
@@ -173,6 +229,7 @@ def test_kbs_are_prefixed_and_faq_bases_hidden(client):
         "failed": 1,
         "cancelled": 0,
         "chunks": 3,
+        "queued": 0,
     }
     assert items[0]["config"] == {"chunk_size": 500, "chunk_overlap": 50, "wiki_enabled": True}
 
@@ -205,7 +262,9 @@ def test_text_documents_are_published(client, fake):
 
 
 def test_upload_keeps_folder_in_file_name(client, fake):
-    doc = client.post("/v1/kbs/wk_kb1/documents", files={"file": ("a.md", b"# x")}, data={"folder_path": "手册/泵"}).json()
+    doc = client.post(
+        "/v1/kbs/wk_kb1/documents", files={"file": ("a.md", b"# x")}, data={"folder_path": "手册/泵"}
+    ).json()
     assert doc["id"] == "wk_k9"
     raw = fake.calls[-1][2]["raw"]
     assert "手册/泵/a.md".encode() in raw and b'name="channel"' in raw
@@ -241,7 +300,8 @@ def test_search_maps_hits_and_adds_wiki(client, fake):
 
 def test_wiki_page_and_disabled_wiki(client):
     page = client.get("/v1/kbs/wk_kb1/wiki/page", params={"slug": "entity/pump"}).json()
-    assert page["sources"] == [{"id": "wk_k1", "title": "泵手册"}] and page["linked_from"][0]["title"] == "索引"
+    assert page["sources"] == [{"id": "wk_k1", "title": "泵手册", "file_name": "pump.pdf", "folder_path": ""}]
+    assert page["linked_from"][0]["title"] == "索引"
     assert client.get("/v1/kbs/wk_kb2/wiki/status").json()["enabled"] is False
 
 
@@ -333,8 +393,11 @@ def test_no_non_contract_status_and_cancelled_is_not_completed(client, fake):
 
 def test_document_total_follows_the_list_not_the_lagging_count(client, fake):
     # WeKnora deletes in the background and its knowledge_count stays stale for minutes
-    fake.docs = [{**fake.doc, "parse_status": "completed"}, {**fake.doc, "id": "k2", "parse_status": "completed"},
-                 {**fake.doc, "id": "k3", "parse_status": "completed"}]
+    fake.docs = [
+        {**fake.doc, "parse_status": "completed"},
+        {**fake.doc, "id": "k2", "parse_status": "completed"},
+        {**fake.doc, "id": "k3", "parse_status": "completed"},
+    ]
     fake.kb = {**fake.kb, "knowledge_count": 7, "processing_count": 0}
     fake.failed = 0
     stats = client.get("/v1/kbs/wk_kb1").json()["stats"]
@@ -342,8 +405,10 @@ def test_document_total_follows_the_list_not_the_lagging_count(client, fake):
 
 
 def test_wiki_pages_concept_filter_and_window(client, fake):
-    fake.wiki_pages = [{"id": f"w{i}", "slug": f"p{i}", "title": f"页{i}", "page_type": t}
-                       for i, t in enumerate(["concept", "synthesis", "entity", "comparison", "concept"])]
+    fake.wiki_pages = [
+        {"id": f"w{i}", "slug": f"p{i}", "title": f"页{i}", "page_type": t}
+        for i, t in enumerate(["concept", "synthesis", "entity", "comparison", "concept"])
+    ]
     concept = client.get("/v1/kbs/wk_kb1/wiki/pages", params={"type": "concept"}).json()
     assert sorted(p["slug"] for p in concept["items"]) == ["p0", "p1", "p3", "p4"] and concept["total"] == 4
     assert {p["page_type"] for p in concept["items"]} == {"concept"}
@@ -355,14 +420,78 @@ def test_wiki_pages_concept_filter_and_window(client, fake):
 def test_wiki_pages_and_graph_are_empty_when_wiki_is_off(client):
     assert client.get("/v1/kbs/wk_kb2/wiki/pages").json() == {"items": [], "total": 0}
     assert client.get("/v1/kbs/wk_kb2/wiki/graph").json() == {"nodes": [], "edges": []}
+    assert client.get("/v1/kbs/wk_kb2/wiki/graph", params={"center": "entity/pump"}).json() == {
+        "nodes": [],
+        "edges": [],
+    }
+
+
+def _graph_node(slug: str, link_count: int, page_type: str = "entity") -> dict:
+    return {"slug": slug, "title": slug.rsplit("/", 1)[-1], "page_type": page_type, "link_count": link_count}
+
+
+# WeKnora's overview order: link count, then its own tie-breaks (here entity/z was updated last)
+OVERVIEW_GRAPH = {
+    "nodes": [
+        _graph_node("concept/d", 3, "synthesis"),
+        _graph_node("entity/z", 2),
+        _graph_node("entity/a", 2),
+        _graph_node("entity/c", 1),
+    ],
+    "edges": [
+        {"source": "concept/d", "target": "entity/z"},
+        {"source": "concept/d", "target": "entity/a"},
+        {"source": "concept/d", "target": "entity/c"},
+        {"source": "entity/z", "target": "entity/a"},
+    ],
+}
+
+
+def test_wiki_graph_overview_ranks_by_link_count_then_slug(client, fake):
+    fake.wiki_graph = OVERVIEW_GRAPH
+    graph = client.get("/v1/kbs/wk_kb1/wiki/graph", params={"limit": 2}).json()
+    assert [(n["slug"], n["page_type"], n["degree"]) for n in graph["nodes"]] == [
+        ("concept/d", "concept", 3),
+        ("entity/a", "entity", 2),
+    ]
+    assert graph["edges"] == [{"source": "concept/d", "target": "entity/a"}]
+    # the pool is read whatever the limit, so the ties are ranked over all of it
+    sent = [c[2]["params"] for c in fake.calls if c[1] == "/knowledgebase/kb1/wiki/graph"]
+    assert sent == [{"mode": "overview", "limit": "2000"}]
+
+
+def test_wiki_graph_centre_then_neighbours_then_the_most_linked(client, fake):
+    fake.wiki_graph = OVERVIEW_GRAPH
+    # a page outside the overview pool, linked with entity/c only; the index page is no subject
+    fake.wiki_ego = {
+        "nodes": [_graph_node("entity/lone", 1), _graph_node("entity/c", 1), _graph_node("index", 1, "index")],
+        "edges": [{"source": "entity/lone", "target": "entity/c"}, {"source": "index", "target": "entity/lone"}],
+    }
+    graph = client.get("/v1/kbs/wk_kb1/wiki/graph", params={"center": "entity/lone", "limit": 3}).json()
+    assert [n["slug"] for n in graph["nodes"]] == ["entity/lone", "entity/c", "concept/d"]
+    assert {(e["source"], e["target"]) for e in graph["edges"]} == {
+        ("entity/lone", "entity/c"),
+        ("concept/d", "entity/c"),
+    }
+    ego = next(c[2]["params"] for c in fake.calls if c[2]["params"].get("mode") == "ego")
+    assert ego["center"] == "entity/lone" and ego["depth"] == "1" and "index" in ego["types"].split(",")
+    # an index page is shown only as the centre
+    fake.wiki_ego = {"nodes": [_graph_node("index", 0, "index")], "edges": []}
+    centred = client.get("/v1/kbs/wk_kb1/wiki/graph", params={"center": "index", "limit": 2}).json()
+    assert [(n["slug"], n["page_type"]) for n in centred["nodes"]] == [("index", "index"), ("concept/d", "concept")]
+    # a centre WeKnora does not have gives the overview
+    fake.wiki_ego = httpx.Response(500, json={"error": 'ego center slug "gone" not found'})
+    unknown = client.get("/v1/kbs/wk_kb1/wiki/graph", params={"center": "gone"}).json()
+    assert [n["slug"] for n in unknown["nodes"]] == ["concept/d", "entity/a", "entity/z", "entity/c"]
 
 
 # ---- search ------------------------------------------------------------------------
 
 
 def test_min_score_does_not_filter_on_the_weknora_score(client):
-    data = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "min_score": 0.99,
-                                           "include_wiki": False}).json()
+    data = client.post(
+        "/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "min_score": 0.99, "include_wiki": False}
+    ).json()
     assert len(data["items"]) == 1 and data["items"][0]["relevance"] is None
 
 
@@ -435,9 +564,11 @@ def _chunk_calls(fake: FakeWeKnora) -> list[str]:
 def test_chunk_stats_add_up_the_documents_when_weknora_counts_none(client, fake):
     # WeKnora fills chunk_count for FAQ knowledge bases only
     fake.kb = {**fake.kb, "chunk_count": 0, "knowledge_count": 3, "processing_count": 1}
-    fake.docs = [{**fake.doc, "updated_at": "2026-01-01T00:00:00Z"},
-                 {**fake.doc, "id": "k2", "parse_status": "completed", "updated_at": "2026-01-01T00:00:00Z"},
-                 {**fake.doc, "id": "k3", "parse_status": "pending"}]
+    fake.docs = [
+        {**fake.doc, "updated_at": "2026-01-01T00:00:00Z"},
+        {**fake.doc, "id": "k2", "parse_status": "completed", "updated_at": "2026-01-01T00:00:00Z"},
+        {**fake.doc, "id": "k3", "parse_status": "pending"},
+    ]
     fake.chunk_totals = {"k2": 2, "k3": 99}
     assert client.get("/v1/kbs/wk_kb1").json()["stats"]["chunks"] == 3 + 2
     assert client.get("/v1/kbs").json()["items"][0]["stats"]["chunks"] == 3 + 2
@@ -553,8 +684,10 @@ def test_json_reaches_weknora_as_text_and_shows_as_json(client, fake):
     ][0]
     assert (hit["title"], hit["file_name"]) == ("list.JSON", "list.JSON")
     fake.download_disposition = "attachment; filename*=UTF-8''%E6%95%B0%E6%8D%AE.json.as-text.txt"
-    assert client.get("/v1/documents/wk_k1/file").headers["content-disposition"] == \
-        "attachment; filename*=UTF-8''%E6%95%B0%E6%8D%AE.json"
+    assert (
+        client.get("/v1/documents/wk_k1/file").headers["content-disposition"]
+        == "attachment; filename*=UTF-8''%E6%95%B0%E6%8D%AE.json"
+    )
 
 
 def test_users_own_json_txt_files_keep_their_name(client, fake):
@@ -590,8 +723,9 @@ def test_only_the_base_name_is_fitted_under_a_folder(client, fake):
     # WeKnora splits fileName at its last '/': the folder goes to folder_path (varchar(1024),
     # fitted by WeKnora itself), the base name to file_name and title (varchar(255))
     folder = "/".join(["很长的文件夹名" * 10] * 3)
-    doc = client.post("/v1/kbs/wk_kb1/documents", files={"file": ("名" * 300 + ".md", b"# x")},
-                      data={"folder_path": folder}).json()
+    doc = client.post(
+        "/v1/kbs/wk_kb1/documents", files={"file": ("名" * 300 + ".md", b"# x")}, data={"folder_path": folder}
+    ).json()
     sent_folder, _, sent_name = _form_field(fake.calls[-1][2]["raw"], "fileName").rpartition("/")
     assert sent_folder == folder and len(sent_name) == 255 and sent_name.endswith("….md")
     assert len(doc["title"]) == 255 and doc["title"] == sent_name
@@ -610,11 +744,15 @@ def test_long_titles_are_cut_to_weknoras_column(client, fake):
 # ---- URL import: refused addresses ---------------------------------------------------------
 
 # the shape of WeKnora's SSRF answer (FormatSSRFError), synthetic addresses
-SSRF_RESOLVED = ("URL 未通过安全校验：SSRF validation failed: hostname intranet.example.com resolves to restricted IP "
-                 "192.0.2.15: private IP。如该地址确实可信，请联系运维在服务端环境变量 SSRF_WHITELIST_EXTRA 中加入该主机，"
-                 "示例：SSRF_WHITELIST_EXTRA=intranet.example.com,*.example.com,192.0.2.0/24")
-SSRF_DIRECT_IP = ("URL 未通过安全校验：SSRF validation failed: direct IP address access is not allowed, use domain name "
-                  "or add to SSRF_WHITELIST。如该地址确实可信，请联系运维在服务端环境变量 SSRF_WHITELIST_EXTRA 中加入该主机")
+SSRF_RESOLVED = (
+    "URL 未通过安全校验：SSRF validation failed: hostname intranet.example.com resolves to restricted IP "
+    "192.0.2.15: private IP。如该地址确实可信，请联系运维在服务端环境变量 SSRF_WHITELIST_EXTRA 中加入该主机，"
+    "示例：SSRF_WHITELIST_EXTRA=intranet.example.com,*.example.com,192.0.2.0/24"
+)
+SSRF_DIRECT_IP = (
+    "URL 未通过安全校验：SSRF validation failed: direct IP address access is not allowed, use domain name "
+    "or add to SSRF_WHITELIST。如该地址确实可信，请联系运维在服务端环境变量 SSRF_WHITELIST_EXTRA 中加入该主机"
+)
 
 
 def _weknora_error(status: int, message: str) -> httpx.Response:
@@ -631,8 +769,11 @@ def test_refused_internal_urls_do_not_reveal_the_network(client, fake):
     fake.url_answer = _weknora_error(500, "invalid URL")
     r = client.post("/v1/kbs/wk_kb1/documents/url", json={"url": "https://intranet.example.com/"})
     assert r.status_code == 400 and "不允许导入内部或私有地址" in r.json()["error"]["message"]
-    fake.url_answer = _weknora_error(400, "URL 未通过安全校验：SSRF validation failed: DNS resolution failed for hostname "
-                                          "nowhere.example.com: cannot verify if it resolves to safe IP")
+    fake.url_answer = _weknora_error(
+        400,
+        "URL 未通过安全校验：SSRF validation failed: DNS resolution failed for hostname "
+        "nowhere.example.com: cannot verify if it resolves to safe IP",
+    )
     r = client.post("/v1/kbs/wk_kb1/documents/url", json={"url": "https://nowhere.example.com/"})
     assert r.status_code == 400 and r.json()["error"]["message"] == "无法解析网址中的域名，请检查网址"
 
@@ -646,9 +787,16 @@ def test_url_import_still_works_and_other_errors_lose_addresses(client, fake):
 
 
 def test_failed_url_documents_hide_the_address_they_tried(client, fake):
-    fake.docs = [{**fake.doc, "type": "url", "source": "https://www.example.com/", "parse_status": "failed",
-                  "error_message": "2026-01-01 10:20:30 fetch failed: dial tcp 192.0.2.15:443, [2001:db8::15]:443: "
-                                   "connection refused"}]
+    fake.docs = [
+        {
+            **fake.doc,
+            "type": "url",
+            "source": "https://www.example.com/",
+            "parse_status": "failed",
+            "error_message": "2026-01-01 10:20:30 fetch failed: dial tcp 192.0.2.15:443, [2001:db8::15]:443: "
+            "connection refused",
+        }
+    ]
     error = client.get("/v1/kbs/wk_kb1/documents").json()["items"][0]["error_message"]
     assert "192.0.2.15" not in error and "2001:db8" not in error  # NOSONAR(S1313) RFC 5737 / RFC 3849 addresses
     assert error.startswith("2026-01-01 10:20:30 fetch failed") and "connection refused" in error
@@ -660,17 +808,27 @@ def test_stitch_drops_the_table_header_repeated_on_continued_chunks():
     rows2 = "| 2021-01-03 | 3 |\n"
     text = head + rows1 + rows2
     a = len(head + rows1)
-    chunks = [{"chunk_index": 0, "content": head + rows1, "start_at": 0, "end_at": a},
-              {"chunk_index": 1, "content": head + rows2, "start_at": a, "end_at": len(text)}]
+    chunks = [
+        {"chunk_index": 0, "content": head + rows1, "start_at": 0, "end_at": a},
+        {"chunk_index": 1, "content": head + rows2, "start_at": a, "end_at": len(text)},
+    ]
     assert stitch(chunks) == text
     # overlapping continuation: the header and the overlap both go
-    overlap = [{"chunk_index": 0, "content": head + rows1, "start_at": 0, "end_at": a},
-               {"chunk_index": 1, "content": head + "| 2021-01-02 | 2 |\n" + rows2,
-                "start_at": a - len("| 2021-01-02 | 2 |\n"), "end_at": len(text)}]
+    overlap = [
+        {"chunk_index": 0, "content": head + rows1, "start_at": 0, "end_at": a},
+        {
+            "chunk_index": 1,
+            "content": head + "| 2021-01-02 | 2 |\n" + rows2,
+            "start_at": a - len("| 2021-01-02 | 2 |\n"),
+            "end_at": len(text),
+        },
+    ]
     assert stitch(overlap) == text
     # extra text that is not table rows is kept (joined as before)
-    odd = [{"chunk_index": 0, "content": "甲\n", "start_at": 0, "end_at": 2},
-           {"chunk_index": 1, "content": "前言\n乙", "start_at": 2, "end_at": 3}]
+    odd = [
+        {"chunk_index": 0, "content": "甲\n", "start_at": 0, "end_at": 2},
+        {"chunk_index": 1, "content": "前言\n乙", "start_at": 2, "end_at": 3},
+    ]
     assert stitch(odd) == "甲\n\n\n前言\n乙"
 
 
@@ -682,8 +840,9 @@ def test_search_puts_passages_with_the_identifier_first(client, fake):
         {**fake.doc, "id": "k5", "title": "异常记录", "file_name": "c32.md", "parse_status": "completed"},
     ]
     fake.extra_chunks["k5"] = [{"id": "c50", "chunk_index": 0, "content": text, "start_at": 0, "end_at": len(text)}]
-    data = client.post("/v1/search", json={"query": "E-0x1F3A 是什么错误", "kb_ids": ["wk_kb1"], "top_k": 5,
-                                           "include_wiki": False}).json()
+    data = client.post(
+        "/v1/search", json={"query": "E-0x1F3A 是什么错误", "kb_ids": ["wk_kb1"], "top_k": 5, "include_wiki": False}
+    ).json()
     first = data["items"][0]
     assert first["doc_id"] == "wk_k5" and "E-0x1F3A" in first["content"] and first["matched_by"] == ["exact"]
     assert (
@@ -712,3 +871,269 @@ def test_documents_carry_their_chunk_count_once_counted(client, fake):
         time.sleep(0.05)
     assert items[0]["chunk_count"] == 3
     assert client.get("/v1/documents/wk_k1").json()["chunk_count"] == 3
+
+
+# ---- folders (contract 9.8) ------------------------------------------------------------------
+
+
+def _folder_docs(fake) -> None:
+    fake.docs = [
+        {**fake.doc, "id": "k1", "folder_path": "规程/一次网", "parse_status": "completed", "created_at": "2026-01-03"},
+        {
+            **fake.doc,
+            "id": "k2",
+            "folder_path": "规程",
+            "parse_status": "pending",
+            "file_type": "DOCX",
+            "created_at": "2026-01-02",
+        },
+        {**fake.doc, "id": "k3", "folder_path": "", "parse_status": "failed", "created_at": "2026-01-01"},
+    ]
+
+
+def test_folders_are_declared_and_counted_from_the_document_list(client, fake):
+    assert {"folders", "folders.delete"} <= set(client.get("/v1/capabilities").json()["features"])
+    _folder_docs(fake)
+    items = client.get("/v1/kbs/wk_kb1/folders").json()["items"]
+    assert [(i["path"], i["documents"]) for i in items] == [("规程", 2), ("规程/一次网", 1)]
+    top = items[0]
+    assert (top["completed"], top["processing"], top["queued"], top["failed"]) == (1, 1, 1, 0)
+    assert top["file_types"] == {"pdf": 1, "docx": 1}
+
+
+def test_document_list_filters_by_folder_and_level(client, fake):
+    _folder_docs(fake)
+    ids = lambda r: [d["id"] for d in r.json()["items"]]  # noqa: E731
+    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "/规程/"})) == ["wk_k1", "wk_k2"]
+    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "规程", "recursive": "false"})) == ["wk_k2"]
+    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"recursive": "false"})) == ["wk_k3"]
+    # a status filter on a folder looks through its subfolders too
+    assert ids(client.get("/v1/kbs/wk_kb1/documents", params={"folder": "规程", "status": "completed"})) == ["wk_k1"]
+
+
+def test_folder_delete_removes_every_document_below_it(client, fake):
+    _folder_docs(fake)
+    assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "规程"}).status_code == 204
+    assert sorted(c[1] for c in fake.calls if c[0] == "DELETE") == ["/knowledge/k1", "/knowledge/k2"]
+    assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "别处"}).status_code == 404
+    assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "a/../b"}).status_code == 400
+
+
+def test_queued_documents_are_counted_on_their_own(client, fake):
+    _folder_docs(fake)
+    assert client.get("/v1/kbs/wk_kb1").json()["stats"]["queued"] == 1
+
+
+def test_search_hits_carry_their_documents_folder(client, fake):
+    _folder_docs(fake)
+    fake.doc = fake.docs[0]
+    hit = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "include_wiki": False}).json()[
+        "items"
+    ][0]
+    assert hit["doc_id"] == "wk_k1" and hit["folder_path"] == "规程/一次网"
+
+
+# ---- search options, trace, hit routes and lines -------------------------------------------
+
+
+def _sent_search(fake) -> dict:
+    return [c for c in fake.calls if c[1] == "/knowledge-search"][-1][2]["body"]
+
+
+def _search(client, **body) -> dict:
+    return client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "include_wiki": False, **body}).json()
+
+
+def test_search_options_default_to_weknoras_retrieval_settings(client, fake):
+    fake.retrieval_config = {**fake.retrieval_config, "vector_threshold": 0.4}
+    fake.models.append({"id": "m2", "type": "Rerank", "status": "active"})
+    caps = client.get("/v1/capabilities").json()
+    assert "search.options" in caps["features"]
+    props = caps["search_options_schema"]["properties"]
+    # an unset keyword threshold is WeKnora's own default
+    assert {k: v["default"] for k, v in props.items()} == {
+        "rerank_enabled": True,
+        "vector_threshold": 0.4,
+        "keyword_threshold": 0.3,
+    }
+    assert (props["vector_threshold"]["minimum"], props["vector_threshold"]["maximum"]) == (0, 1)
+    fake.retrieval_config = {**fake.retrieval_config, "vector_threshold": 0.6}
+    client.get("/v1/capabilities")
+    assert sum(c[1] == "/tenants/kv/retrieval-config" for c in fake.calls) == 1
+
+
+def test_search_option_defaults_without_a_rerank_model_or_settings(client, fake):
+    # no rerank model and none named: WeKnora searches without reranking
+    props = client.get("/v1/capabilities").json()["search_options_schema"]["properties"]
+    assert (props["rerank_enabled"]["default"], props["vector_threshold"]["default"]) == (False, 0.15)
+
+
+def test_search_option_defaults_survive_an_unreadable_setting(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("WEKNORA_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("WEKNORA_ADAPTER_KEY", "adapter-key")
+    client_mod.get_settings.cache_clear()
+    fake.retrieval_config = httpx.Response(500, json={"success": False, "error": {"code": 1, "message": "down"}})
+    weknora = WeKnora(httpx.AsyncClient(base_url="https://wk.example.com/api/v1", transport=httpx.MockTransport(fake)))
+    with TestClient(create_app(weknora), headers={"Authorization": "Bearer adapter-key"}) as c:
+        props = c.get("/v1/capabilities").json()["search_options_schema"]["properties"]
+    assert {k: v["default"] for k, v in props.items()} == {
+        "rerank_enabled": False,
+        "vector_threshold": 0.15,
+        "keyword_threshold": 0.3,
+    }
+    client_mod.get_settings.cache_clear()
+
+
+def test_search_sends_only_the_options_the_caller_set(client, fake):
+    _search(client)
+    assert not {"vector_threshold", "keyword_threshold", "rerank"} & set(_sent_search(fake))
+    _search(client, options={"vector_threshold": 0.4, "keyword_threshold": None, "rerank_enabled": False, "mode": "x"})
+    sent = _sent_search(fake)
+    assert sent["vector_threshold"] == 0.4 and sent["rerank"] == {"enabled": False} and "keyword_threshold" not in sent
+    # the request's own rerank switch wins
+    _search(client, options={"rerank_enabled": False, "keyword_threshold": 0}, rerank=True)
+    assert _sent_search(fake)["rerank"] == {"enabled": True} and _sent_search(fake)["keyword_threshold"] == 0.0
+    for options in (
+        {"vector_threshold": 1.5},
+        {"keyword_threshold": "abc"},
+        {"vector_threshold": True},
+        {"rerank_enabled": "yes"},
+    ):
+        r = client.post("/v1/search", json={"query": "压力", "options": options})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "bad_request", options
+
+
+def test_search_trace_holds_only_what_weknora_tells(client, fake):
+    assert "trace" not in _search(client)
+    data = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "trace": True}).json()
+    trace = data["trace"]
+    # fused is the candidate count of WeKnora's rerank stage; the wiki search found one page
+    assert trace["counts"] == {"fused": 50, "selected": 1, "wiki_keyword": 1, "returned": 2}
+    assert trace["reranked"] is False and isinstance(trace["elapsed_ms"], float)
+    # with rerank off WeKnora reports the result count as candidates: no fused count then
+    fake.search_meta = {"rerank": {"applied": False, "outcome": "disabled", "candidate_count": 1, "result_count": 1}}
+    counts = _search(client, trace=True, options={"rerank_enabled": False})["trace"]["counts"]
+    assert counts == {"selected": 1, "returned": 1}
+    fake.search_meta = {"rerank": {"applied": True, "outcome": "ok", "candidate_count": 30, "result_count": 1}}
+    assert _search(client, trace=True)["trace"]["reranked"] is True
+    counts = _search(client, query="E-0x1F3A 是什么", trace=True)["trace"]["counts"]
+    assert counts["exact"] == 0 and counts["fused"] == 30
+
+
+def test_hits_name_the_route_that_found_them(client, fake):
+    question = {"generated_questions": [{"id": "q1", "question": "出口压力低到多少会停机？"}]}
+    fake.hits = [
+        {**fake.hits[0], "id": "c1", "match_type": 0, "score": 0.9},
+        {**fake.hits[0], "id": "c2", "match_type": 1, "score": 0.8},
+        {
+            **fake.hits[0],
+            "id": "c3",
+            "match_type": 0,
+            "score": 0.7,
+            "chunk_metadata": question,
+            "matched_content": "泵手册\n出口压力低到多少会停机？",
+        },
+        # a parent chunk returned for its matched child names no leg
+        {**fake.hits[0], "id": "c4", "match_type": 4, "score": 0.6},
+    ]
+    items = client.post("/v1/search", json={"query": "压力", "kb_ids": ["wk_kb1"], "top_k": 8}).json()["items"]
+    routes = {h["chunk_id"]: h.get("matched_by") for h in items}
+    assert routes == {
+        "wk_c1": ["vector"],
+        "wk_c2": ["keyword"],
+        "wk_c3": ["question", "vector"],
+        "wk_c4": None,
+        "wk_w1": ["keyword", "wiki"],
+    }
+
+
+def test_identifier_hits_keep_their_leg(client, fake):
+    fake.hits = [{**fake.hits[0], "content": "错误码 E-0x1F3A 表示超限", "match_type": 1}]
+    hit = _search(client, query="E-0x1F3A 是什么")["items"][0]
+    assert hit["matched_by"] == ["exact", "keyword"]
+
+
+def test_hits_without_a_page_get_their_l1_line(client, fake):
+    def hit(chunk: str, start: int, end: int, **extra) -> dict:
+        return {
+            **fake.hits[0],
+            "id": chunk,
+            "content": TEXT[start:end],
+            "start_at": start,
+            "end_at": end,
+            "source_locators": [],
+            **extra,
+        }
+
+    fake.hits = [
+        hit("c1", 16, 44, score=0.9),
+        # WeKnora merged two neighbouring chunks into one hit
+        hit("c0", 0, 44, score=0.8),
+        hit("c2", 40, len(TEXT), score=0.7, source_locators=[{"type": "pdf", "page": 3}]),
+        {**hit("c5", 16, 44, score=0.6), "start_at": 0, "end_at": 28},
+        {**hit("s1", 0, 0, score=0.5), "content": "文档摘要"},
+    ]
+    items = _search(client, top_k=8)["items"]
+    lines = {h["chunk_id"]: h["line_start"] for h in items}
+    # a page-located hit, and offsets that do not point at the hit's own text, stay null
+    assert lines == {"wk_c1": 3, "wk_c0": 1, "wk_c2": None, "wk_c5": None, "wk_s1": None}
+
+
+def test_hits_with_a_page_do_not_read_the_document(client, fake):
+    fake.hits = [{**fake.hits[0], "start_at": 16, "end_at": 44}]
+    assert _search(client)["items"][0]["line_start"] is None
+    assert not any(c[1].startswith("/chunks/") for c in fake.calls)
+
+
+# ---- wiki page links and sources -----------------------------------------------------------
+
+
+def test_wiki_page_links_carry_titles_and_types(client, fake):
+    fake.wiki_page = {**fake.wiki_page, "out_links": ["concept/pressure", "gone"]}
+    fake.wiki_graph = {
+        "nodes": [
+            {"slug": "entity/pump", "title": "循环泵", "page_type": "entity"},
+            {"slug": "concept/pressure", "title": "出口压力", "page_type": "synthesis"},
+            {"slug": "index", "title": "目录", "page_type": "index"},
+        ],
+        "edges": [],
+    }
+    page = client.get("/v1/kbs/wk_kb1/wiki/page", params={"slug": "entity/pump"}).json()
+    assert page["links_to"] == [
+        {"slug": "concept/pressure", "title": "出口压力", "page_type": "concept"},
+        {"slug": "gone", "title": "gone", "page_type": None},
+    ]
+    assert page["linked_from"] == [{"slug": "index", "title": "目录", "page_type": "index"}]
+    graph = [c for c in fake.calls if c[1] == "/knowledgebase/kb1/wiki/graph"]
+    assert (
+        len(graph) == 1 and graph[0][2]["params"]["mode"] == "ego" and graph[0][2]["params"]["center"] == "entity/pump"
+    )
+    assert "index" in graph[0][2]["params"]["types"].split(",")
+
+
+def test_wiki_page_links_fall_back_when_the_graph_fails(client, fake):
+    fake.wiki_graph = httpx.Response(500, json={"error": "boom"})
+    page = client.get("/v1/kbs/wk_kb1/wiki/page", params={"slug": "entity/pump"}).json()
+    assert page["links_to"] == [{"slug": "concept/pressure", "title": "concept/pressure", "page_type": None}]
+    assert page["linked_from"] == [{"slug": "index", "title": "索引", "page_type": None}]
+
+
+def test_wiki_sources_carry_their_folder(client, fake, monkeypatch):
+    from weknora_adapter import app as app_mod
+
+    fake.doc = {**fake.doc, "folder_path": "/手册/泵/"}
+    fake.docs = [fake.doc]
+    fake.wiki_page = {**fake.wiki_page, "source_refs": [" k1 | 泵手册 ", "missing|旧文档", "k1"]}
+    page = client.get("/v1/kbs/wk_kb1/wiki/page", params={"slug": "entity/pump"}).json()
+    assert page["sources"] == [
+        {"id": "wk_k1", "title": "泵手册", "file_name": "pump.pdf", "folder_path": "手册/泵"},
+        {"id": "wk_missing", "title": "旧文档", "file_name": None, "folder_path": None},
+        {"id": "wk_k1", "title": "泵手册", "file_name": "pump.pdf", "folder_path": "手册/泵"},
+    ]
+    assert page["source_doc_ids"] == ["wk_k1", "wk_missing", "wk_k1"]
+    # many sources are looked up in the document list instead of one by one
+    monkeypatch.setattr(app_mod, "WIKI_SOURCE_LOOKUPS", 1)
+    fake.calls.clear()
+    page = client.get("/v1/kbs/wk_kb1/wiki/page", params={"slug": "entity/pump"}).json()
+    assert [s["folder_path"] for s in page["sources"]] == ["手册/泵", None, "手册/泵"]
+    assert not any(c[1].startswith("/knowledge/") for c in fake.calls)
