@@ -78,6 +78,23 @@ When a delegated run continues into the next turn, DA replays `workflow_start` a
 - `mime_type` comes from DA's `mimeType`, else from the response, else from the extension.
 - Fail soft: with no working directory, a 404 (a DA image without patch `0004`), another origin, a network error or an oversize file, the provider logs a warning and emits no `file` item. The `tool` item and the turn are unaffected.
 
+## Who a turn runs for (Swarm trust)
+
+DA-java sends its own service key and its session id on knowledge-tool calls; it cannot forward a user's token. With Swarm's trust mode on (contract `contracts/swarm-trust/v1`), the provider ties each turn to a user before DA runs (`trust.py`):
+
+1. It asks Swarm (`POST <trust_url>/trust/v1/token`) for a delegation token: `audience=kb-gateway`, `actor=agent:<card name>`, `scope=kb:read`, `session=<DA session id>`. It presents `trust_principal` (the principal token a plugin host such as 知识求索 passes) or the ticket an openJiuwen team puts in the member's `env` as `SWARM_TRUST_TICKET`. The ticket is read from that mapping only, never from the process environment.
+2. Without a `kb_ids` scope, the catalog (`kb_catalog_url`) is read with that token, so "every knowledge base" is every one the user may read.
+3. It binds DA's session id at kb-gateway (`PUT /v1/trust/sessions/<id>`, with the `kb_catalog_key_env` key and the token), both as `<tenant>:<prefix><host id>` and without the tenant part. kb-gateway then answers that session's tool calls for this user only.
+
+| Key | Default | |
+|---|---|---|
+| `trust_principal` | — | principal token from a plugin host; not shown in `repr` |
+| `trust_ticket` | `env["SWARM_TRUST_TICKET"]` | a team member's ticket; not shown in `repr` |
+| `trust_url` | `env["SWARM_TRUST_URL"]`, `$SWARM_TRUST_URL`, `http://127.0.0.1:$FRONTEND_PORT` | Swarm's web port inside its container |
+| `kb_gateway_url` | `kb_catalog_url` without `/v1/kbs` | where the session is bound |
+
+Without a principal or ticket nothing of this happens. A Swarm without the token endpoint (404) also leaves the turn as before. Any other refusal by Swarm or the gateway fails the turn with `TRUST_REFUSED` before DA runs.
+
 ## Tests
 
 In the Swarm image, which has openjiuwen installed:
