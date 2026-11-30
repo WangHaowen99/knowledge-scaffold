@@ -46,7 +46,7 @@ def build_access(settings: Settings, env: Mapping[str, str] | None = None,
                  verifier: Verifier | None = None) -> Access:
     keys = parse_keys(settings.keys_spec, CAPABILITIES, env)
     if not keys:
-        raise ValueError("CONSUMER_ADAPTER_KEYS is required, e.g. hub=ONTOHUB_CONSUMER_KEY:read,write,manage")
+        raise ValueError("CONSUMER_ADAPTER_KEYS is required, e.g. hub=CONSUMER_ADAPTER_HUB_KEY:read,write,manage")
     if verifier is None and settings.trust_mode != "off":
         if not settings.jwks_url:
             raise ValueError("CONSUMER_ADAPTER_JWKS_URL is required when the trust mode is not off")

@@ -38,6 +38,10 @@ class SessionCreate(BaseModel):
     title: str = Field(default="", max_length=500)
 
 
+class EvaluationWorkspaceCreate(BaseModel):
+    package_id: str = Field(min_length=1, max_length=200)
+
+
 class ContextItem(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     text: str = Field(default="", max_length=20000)
@@ -110,6 +114,11 @@ def build_router(app_state: Any) -> APIRouter:
         caller = await caller_for(request, "write")
         await workspaces().delete_session(caller, session_id)
         return {"deleted": True}
+
+    @router.post("/evaluation-workspaces")
+    async def evaluation_workspace(body: EvaluationWorkspaceCreate, request: Request) -> dict:
+        caller = await caller_for(request, "write")
+        return {"workspace_id": await workspaces().evaluation_workspace(caller, body.package_id)}
 
     @router.post("/sessions/{session_id}/runs", status_code=201)
     async def create_run(session_id: str, body: RunCreate, request: Request,

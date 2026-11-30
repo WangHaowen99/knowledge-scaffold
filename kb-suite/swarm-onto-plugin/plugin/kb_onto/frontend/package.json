@@ -1,0 +1,25 @@
+{
+  "name": "kb-onto-task-plugin",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Dev tooling only: type check, unit tests and the standalone preview of the bundled task-page plugin. Swarm compiles index.tsx with its own toolchain.",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "vite --config dev/vite.config.ts",
+    "shots": "node dev/shots.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "playwright-core": "1.63.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}

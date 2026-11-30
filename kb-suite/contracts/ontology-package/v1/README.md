@@ -136,6 +136,8 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 |---|---|
 | `GET/PUT /v1/packages/{pid}/access` | `{owner, members: [{type: user\|group, id, name, role: owner\|builder\|asker, size?}], tenant_read: bool}`；只有 `owner` 和 `onto-admin` 能改 |
 | `GET/PUT /v1/packages/{pid}/settings` | `{default_version, eval: {set_id\|null, cases, auto_before_publish: bool}}`；改 `default_version` 不影响已锁定的会话 |
+| `GET /v1/packages/{pid}/answer-guide` | 包的回答指引 `{text, updated_at, updated_by, source: manual\|rsi, history: [{at, source, rsi_task_id?}]}`。消费 run 的 `instructions` = 宿主系统提示 + 空行 + 回答指引（≤8000 字，超出时截断旧指引的尾部） |
+| `POST /v1/packages/{pid}/answer-guide` | `{instructions, mode: prepend\|replace, rsi_task_id?}`：采纳 RSI 结果时用 `prepend`（新指引放在旧指引前面，和 RSI 评测时的拼法一致）；要求 `owner` |
 
 ## 9. 评测与优化
 
@@ -145,6 +147,8 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 | `POST …/versions/{ver}/evaluations` | 发起评测 `{set_id?}`，返回 `{id, state: queued}` |
 | `GET /v1/evaluations/{eid}/failures` | 失败题 `[{case_id, question, expected, actual, verdict, reason, category: knowledge\|usage\|data}]` |
 | `POST /v1/packages/{pid}/optimizations` | 「用 RSI 优化」的准备：`{version, evaluation_id}`。onto-hub 按失败题归因分流：知识类（A 缺失、B 语义模糊）排进建模请求；数据映射类（C）进数据源待处理；题目本身有问题（D）进「题目待修」待处理；运行异常（E）只提示重测；其余作为 RSI 题集。返回 `{routed: {modeling: n, mapping: n}, rsi: {name, target_agent: "kb-consumer", package: {id, version}, dataset: {cases: [{case_id, input, reference: {answer}}]}}}`。插件后端拿 `rsi` 部分在 Swarm 里创建并启动 RSI 任务（RSI 驱动三方智能体见设计文档 D13） |
+
+RSI 任务的记录：`POST /v1/packages/{pid}/optimizations/{oid}/rsi-task {task_id}`（插件后端在 Swarm 里建好任务后登记）；`GET /v1/packages/{pid}/optimizations?version=` 列出优化记录 `[{id, version, routed, rsi: {task_id, state?, best_score?, adopted}}]`，概览「评测与优化」卡显示最近一条。RSI 任务的状态由插件后端从 Swarm 读，onto-hub 只存编号和是否已采纳。
 
 ## 9.1 Hub 兼容的取包接口
 

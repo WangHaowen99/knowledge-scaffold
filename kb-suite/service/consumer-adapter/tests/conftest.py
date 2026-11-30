@@ -97,7 +97,7 @@ class Stack:
         zip_url = self.servers["identity"].url(f"/hub/v1/packages/{PACKAGE_ID}/versions/{version}/package.zip")
         return {"zip_url": zip_url, "digest": digest_of(content),
                 "data_gateway": {"url": self.servers["gateway"].url(), "profile": f"{PACKAGE_ID}@{version}",
-                                 "token_env": "CONSUMER_ADAPTER_GATEWAY_TOKEN"}}
+                                 "token_env": "ONTODATA_GATEWAY_KEY"}}
 
 
 def build_stack(tmp_path, monkeypatch, **overrides: Any) -> Stack:
@@ -108,9 +108,9 @@ def build_stack(tmp_path, monkeypatch, **overrides: Any) -> Stack:
     servers = {"consumer": Server(consumer.app), "gateway": Server(gateway.app), "identity": Server(identity.app)}
     adapter_port_holder = Server(None)
     adapter_key = secrets.token_urlsafe(24)
-    monkeypatch.setenv("CONSUMER_ADAPTER_GATEWAY_TOKEN", gateway.token)
+    monkeypatch.setenv("ONTODATA_GATEWAY_KEY", gateway.token)
     values: dict[str, Any] = {
-        "engine_url": servers["consumer"].url(), "keys_spec": "hub=T_ONTOHUB_CONSUMER_KEY:read,write,manage",
+        "engine_url": servers["consumer"].url(), "keys_spec": "hub=T_CONSUMER_ADAPTER_HUB_KEY:read,write,manage",
         "trust_mode": "required", "identity": "exchange",
         "swarm_token_url": servers["identity"].url("/trust/v1/token"),
         "auth_token_url": servers["identity"].url("/token"), "auth_client_secret": identity.client_secret,
@@ -120,7 +120,7 @@ def build_stack(tmp_path, monkeypatch, **overrides: Any) -> Stack:
     values.update(overrides)
     settings = Settings(**values)
     settings.check()
-    env = {"T_ONTOHUB_CONSUMER_KEY": adapter_key}
+    env = {"T_CONSUMER_ADAPTER_HUB_KEY": adapter_key}
     verifier = minter.verifier("onto-hub") if settings.trust_mode != "off" else None
     state = build_state(settings, access=build_access(settings, env, verifier=verifier))
     adapter_port_holder.app = create_app(state=state)

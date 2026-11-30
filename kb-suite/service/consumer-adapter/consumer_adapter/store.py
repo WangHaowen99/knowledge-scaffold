@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   session_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, user TEXT NOT NULL, package_id TEXT NOT NULL,
   version TEXT NOT NULL, workspace_id TEXT NOT NULL, engine_session_id TEXT NOT NULL, title TEXT NOT NULL,
   created_at REAL NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS evaluation_workspaces (
+  tenant TEXT NOT NULL, user TEXT NOT NULL, package_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+  created_at REAL NOT NULL, PRIMARY KEY (tenant, user, package_id));
 CREATE TABLE IF NOT EXISTS idempotency (
   scope TEXT NOT NULL, key TEXT NOT NULL, reply TEXT NOT NULL, created_at REAL NOT NULL,
   PRIMARY KEY (scope, key));
@@ -179,6 +182,17 @@ class Store:
     def count_session(self, workspace_id: str, delta: int) -> None:
         self._run("UPDATE workspaces SET live_sessions=MAX(0, live_sessions + ?), used_at=? WHERE workspace_id=?",
                   (delta, time.time(), workspace_id))
+
+    # ---- evaluation workspaces (one per user and package, never used for sessions) ---------------
+
+    def evaluation_workspace(self, tenant: str, user: str, package_id: str) -> str | None:
+        row = self._one("SELECT workspace_id FROM evaluation_workspaces WHERE tenant=? AND user=? AND package_id=?",
+                        (tenant, user, package_id))
+        return row[0] if row else None
+
+    def add_evaluation_workspace(self, tenant: str, user: str, package_id: str, workspace_id: str) -> None:
+        self._run("INSERT OR IGNORE INTO evaluation_workspaces VALUES (?,?,?,?,?)",
+                  (tenant, user, package_id, workspace_id, time.time()))
 
     # ---- sessions -------------------------------------------------------------------------------
 
