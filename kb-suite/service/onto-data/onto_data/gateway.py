@@ -1,0 +1,218 @@
+"""The consumer's ``api_gateway`` 1.0 protocol (contract ontology-data/v1 §6).
+
+How the consumer uses it (agent-solution ``api_gateway/operation_planner.py``, ``mapping_resolver.py`` and
+``providers/api_gateway.py``), and what follows for this module:
+- the fields asked for are the field names found in the model's query text; the operation is the one whose
+  ``output_fields`` (field names, as strings) contain them all, and it must be the only one — so each
+  resource has exactly one operation, ``query``, listing every mapped attribute;
+- only ``input_schema.required`` parameters are filled, each by its ``x-extractor`` pattern with exactly one
+  candidate — so the one required parameter ``q`` takes the whole query text, and onto-data turns it into
+  conditions itself (``query/understand.py``);
+- the catalog needs ``protocol_version == "1.0"``, the ``profile`` echoed, a non-empty ``revision``, unique
+  resource and operation ids, ``input_schema`` an object with ``required`` a list and ``properties`` an
+  object, and a non-empty ``output_fields`` list;
+- a query answer needs ``protocol_version == "1.0"``, ``status == "succeeded"``, ``request_id`` echoed,
+  ``data.schema`` a list of unique named fields, every row's keys within the schema,
+  ``metadata.config_revision`` equal to the request's ``catalog_revision``, ``metadata.row_count`` equal to
+  the number of rows, ``page.truncated`` a bool and ``page.next_cursor`` a string or null. Failures keep
+  ``protocol_version`` and carry ``status: "failed"`` and ``error.code`` (``revision_mismatch``, HTTP 409,
+  makes the consumer refresh the catalog and retry).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from onto_kit.errors import ApiError
+
+from .connectors.base import ConnectorFailure
+from .connectors.sensitive import is_sensitive
+from .connectors.sql import dialect_of
+from .deps import State
+from .mapping.model import configured, find_object, is_mapped
+from .mapping.service import Mappings
+from .query.build import Args
+from .query.run import execute, graph_item
+from .query.understand import Field_, now_local, understand
+from .vendor.dataswarm.dialect_registry import OTHER, TEXT, logical_type
+
+PROTOCOL = "1.0"
+OPERATION = "query"
+MAX_Q = 2000
+Q_SCHEMA = {"type": "object", "required": ["q"], "additionalProperties": False,
+            "properties": {"q": {"type": "string", "maxLength": MAX_Q,
+                                 "description": "查询要求原文，含对象标识、相关对象、时间范围",
+                                 "x-extractor": {"pattern": "^(?P<value>[\\s\\S]{1,2000})$", "group": "value"}}}}
+VALUES_TTL_S = 300.0
+MAX_VALUES = 1000
+
+
+def split_profile(profile: str) -> tuple[str, str]:
+    package_id, sep, version = (profile or "").partition("@")
+    if not sep or not package_id or not version:
+        raise ApiError("bad_request", "profile 要写成 <包 ID>@<版本>")
+    return package_id, version
+
+
+def revision_of(mapping: dict[str, Any]) -> str:
+    return f"r{int(mapping.get('rev') or 0)}"
+
+
+def _operation(key: str, fields: list[str]) -> dict[str, Any]:
+    return {"id": OPERATION, "title": f"按问题查询{key}", "input_schema": json.loads(json.dumps(Q_SCHEMA)),
+            "output_fields": fields}
+
+
+def _resource(mapping: dict[str, Any], obj: dict[str, Any]) -> dict[str, Any] | None:
+    fields = [a["key"] for a in obj.get("attributes") or [] if is_mapped(a)]
+    if not fields:
+        return None
+    defn = (mapping.get("defs") or {}).get(obj["key"]) or {}
+    return {"id": obj["key"], "title": defn.get("title") or obj["key"], "description": defn.get("summary") or "",
+            "operations": [_operation(obj["key"], fields)]}
+
+
+def _graph_resource(key: str, item: dict[str, Any]) -> dict[str, Any] | None:
+    props = item.get("properties") or {name: name for name in item.get("fields") or []}
+    if not props:
+        return None
+    return {"id": key, "title": key, "description": f"图数据库节点 {item.get('target')}",
+            "operations": [_operation(key, list(props))]}
+
+
+def catalog(profile: str, mapping: dict[str, Any]) -> dict[str, Any]:
+    resources = []
+    seen: set[str] = set()
+    for obj in mapping.get("objects") or []:
+        if obj.get("removed") or not configured(obj):
+            continue
+        resource = _resource(mapping, obj)
+        if resource is not None:
+            resources.append(resource)
+            seen.add(obj["key"])
+    for group in mapping.get("graph") or []:
+        for item in group.get("items") or []:
+            usable = item.get("kind") == "node" and not item.get("part") and item.get("object") not in seen
+            resource = _graph_resource(item["object"], item) if usable else None
+            if resource is not None:
+                resources.append(resource)
+                seen.add(item["object"])
+    return {"protocol_version": PROTOCOL, "profile": profile, "revision": revision_of(mapping),
+            "resources": resources}
+
+
+def failure(request_id: str, code: str, message: str, *, retryable: bool = False, status: int = 400) -> ApiError:
+    error = ApiError(code, message, status=status)
+    error.gateway_body = {"protocol_version": PROTOCOL, "status": "failed", "request_id": request_id,
+                          "error": {"code": code, "message": message, "retryable": retryable}}
+    return error
+
+
+def _cursor(value: Any) -> int:
+    if value in (None, ""):
+        return 0
+    try:
+        return max(0, int(str(value).removeprefix("o:")))
+    except ValueError:
+        return 0
+
+
+def value_loader(state: State) -> Any:
+    """Distinct values of a text column, cached five minutes; ``None`` for other or sensitive columns."""
+
+    async def load(f: Field_) -> list[str] | None:
+        item = state.store.get_connector(f.connector_id)
+        if item is None:
+            return None
+        cache_key = (f.connector_id, f.table, f.column)
+        cached = state.values.get(cache_key)
+        if cached is not None and time.monotonic() - cached[0] < VALUES_TTL_S:
+            return cached[1]
+        schema = await state.schema(item)
+        table = next((t for t in schema.get("tables") or [] if t["name"] == f.table), None)
+        column = next((c for c in (table or {}).get("columns") or [] if c["name"] == f.column), None)
+        conn = state.connectors.open(item)
+        if column is None or is_sensitive(column["name"], column.get("comment")):
+            return None
+        try:
+            kind = logical_type(dialect_of(conn.source.type), column.get("type") or "")
+        except ValueError:
+            kind = OTHER
+        if kind not in (TEXT, OTHER):
+            return None
+        col = conn.quote(f.column)
+        sql = f"SELECT DISTINCT {col} AS v FROM {conn.qualified(f.table)} WHERE {col} IS NOT NULL ORDER BY {col}"
+        try:
+            result = await state.connectors.call(item["id"], lambda: conn.run(sql, limit=MAX_VALUES))
+        except ConnectorFailure:
+            return None
+        values = [str(r["v"]) for r in result.rows if r.get("v") not in (None, "")]
+        state.values[cache_key] = (time.monotonic(), values)
+        return values
+
+    return load
+
+
+async def query(state: State, body: dict[str, Any]) -> dict[str, Any]:
+    request_id = str(body.get("request_id") or "")
+    if body.get("protocol_version") != PROTOCOL:
+        raise failure(request_id, "unsupported_protocol", "只支持协议 1.0")
+    if not request_id:
+        raise failure(request_id, "bad_request", "缺少 request_id")
+    profile = str(body.get("profile") or "")
+    try:
+        package_id, version = split_profile(profile)
+    except ApiError as exc:
+        raise failure(request_id, "bad_request", exc.message) from exc
+    mapping = await Mappings(state).load(package_id, version, None)
+    current = revision_of(mapping)
+    if str(body.get("catalog_revision") or "") != current:
+        raise failure(request_id, "revision_mismatch", f"目录已更新到 {current}", status=409)
+    resource = str(body.get("resource") or "")
+    if str(body.get("operation") or "") != OPERATION:
+        raise failure(request_id, "unknown_operation", f"资源只有操作 {OPERATION}")
+    obj = find_object(mapping, resource)
+    known = (obj is not None and configured(obj) and not obj.get("removed")) or graph_item(mapping, resource)
+    if not known:
+        raise failure(request_id, "unknown_resource", f"没有资源「{resource}」", status=404)
+    arguments = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+    q = arguments.get("q")
+    if not isinstance(q, str) or not q.strip() or len(q) > MAX_Q:
+        raise failure(request_id, "invalid_arguments", "arguments.q 要是 1 到 2000 字的查询原文")
+    page = body.get("page") if isinstance(body.get("page"), dict) else {}
+    try:
+        limit = max(1, min(int(page.get("limit") or 100), state.settings.max_rows))
+    except (TypeError, ValueError) as exc:
+        raise failure(request_id, "invalid_arguments", "page.limit 要是正整数") from exc
+    parsed = await understand(q, mapping, resource, load_values=value_loader(state), llm=state.llm, now=now_local())
+    args = Args(filters=parsed.filters, time_from=parsed.time_from, time_to=parsed.time_to,
+                aggregate=parsed.aggregate, group_by=parsed.group_by, limit=limit, offset=_cursor(page.get("cursor")))
+    try:
+        executed = await execute(state, mapping, resource, args, kind="gateway", request_id=request_id,
+                                 profile=profile, operation=OPERATION,
+                                 extra={"q": q, "parsed": parsed.as_dict(), "filters": parsed.summary()})
+    except ConnectorFailure as exc:
+        raise failure(request_id, "query_failed", exc.message, retryable=True, status=502) from exc
+    except ApiError as exc:
+        raise failure(request_id, "invalid_arguments", exc.message) from exc
+    rows, truncated = _fit(executed.visible_rows(mask=False), executed.truncated, state.settings.max_response_bytes)
+    next_cursor = f"o:{args.offset + len(rows)}" if truncated else None
+    return {"protocol_version": PROTOCOL, "status": "succeeded", "request_id": request_id,
+            "data": {"schema": [f.schema() for f in executed.plan.visible], "rows": rows},
+            "metadata": {"config_revision": current, "row_count": len(rows), "query_id": executed.query_id,
+                         "filters": parsed.summary(), "connector": executed.connector["name"],
+                         "elapsed_ms": executed.elapsed_ms},
+            "page": {"truncated": truncated, "next_cursor": next_cursor}}
+
+
+def _fit(rows: list[dict[str, Any]], truncated: bool, max_bytes: int) -> tuple[list[dict[str, Any]], bool]:
+    """Drop rows from the end until the response stays under ``max_bytes`` (4 MB) with room for the envelope."""
+    budget = max_bytes - 16 * 1024
+    size = 0
+    for index, row in enumerate(rows):
+        size += len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 1
+        if size > budget:
+            return rows[:index], True
+    return rows, truncated
