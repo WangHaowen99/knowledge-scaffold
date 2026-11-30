@@ -221,6 +221,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             )
 
     async def _open_session(self, context: HarnessContext) -> str | None:
+        self._identity.adopt_ticket(str((context.env or {}).get("SWARM_TRUST_TICKET") or ""))
         self._tenant_id = self._config.tenant_id or str(context.metadata.get("tenant_id") or "")
         meta_kbs = context.metadata.get("kb_ids")
         self._kb_ids = tuple(str(k) for k in meta_kbs) if isinstance(meta_kbs, (list, tuple)) else self._config.kb_ids

@@ -79,6 +79,12 @@ class TurnIdentity:
     def enabled(self) -> bool:
         return bool(self._principal or self._ticket)
 
+    def adopt_ticket(self, ticket: str) -> None:
+        """A ticket the host put in this harness's context env (the main conversation's external harness),
+        used when the provider config carried none (a team member gets it in its config env instead)."""
+        if ticket and not (self._principal or self._ticket):
+            self._ticket = ticket
+
     def _credential(self) -> dict[str, str]:
         if self._principal:
             return {"X-Swarm-Principal": self._principal}
