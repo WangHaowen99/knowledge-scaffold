@@ -6,7 +6,7 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from .. import __version__
+from .. import __version__, mineru
 from ..auth import AuthError, KeyRing, parse_keys
 from ..config import get_settings, load_backends
 from ..deps import State, set_state, state
@@ -30,12 +30,19 @@ async def lifespan(app: FastAPI):
     else:
         set_state(app.state.gateway)
     registry = state().registry
+    store = state().mineru
+
+    async def hand_over(backend):
+        await mineru.hand_over(store, backend)
+
+    registry.on_ready.append(hand_over)
     await registry.refresh()
     for backend in registry.backends:
         logger.info("backend %s (%s): %s", backend.id, backend.type, "ok" if backend.healthy else backend.last_error)
     registry.start(settings.refresh_interval_s)
     async with mcp.session_manager.run():
         yield
+    registry.on_ready.remove(hand_over)
     await registry.close()
     set_state(None)
 

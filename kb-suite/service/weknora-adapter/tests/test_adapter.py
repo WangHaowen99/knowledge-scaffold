@@ -139,7 +139,8 @@ def fake():
 
 
 @pytest.fixture
-def client(fake, monkeypatch):
+def client(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("WEKNORA_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("WEKNORA_ADAPTER_KEY", "adapter-key")
     monkeypatch.setenv("WEKNORA_EMBEDDING_MODEL_ID", "emb")
     monkeypatch.setenv("WEKNORA_CHAT_MODEL_ID", "chat")

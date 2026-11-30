@@ -48,15 +48,26 @@ export function rangeCalls(begin: number, end: number, size = RANGE_BYTES): { of
   return out;
 }
 
-/** CSS box of a PDF-point bbox `[x0, y0, x1, y1]` (origin top-left) on a page drawn at `scale`. */
-export function bboxStyle(bbox: number[] | null | undefined, scale: number): { left: number; top: number; width: number; height: number } | null {
+/**
+ * CSS box of a bbox `[x0, y0, x1, y1]` (origin top-left) on a page drawn `page` pixels wide and high, at `scale` pixels
+ * per PDF point. A bbox whose four values all lie in [0, 1] is in fractions of the page (WeKnora's parser, behind
+ * kb-service and WeKnora, gives those); any other is in PDF points.
+ */
+export function bboxStyle(
+  bbox: number[] | null | undefined,
+  scale: number,
+  page: { width: number; height: number },
+): { left: number; top: number; width: number; height: number } | null {
   if (!bbox || bbox.length !== 4 || bbox.some((v) => typeof v !== 'number' || !Number.isFinite(v))) return null;
   const [x0, y0, x1, y1] = bbox;
+  const fractions = bbox.every((v) => v >= 0 && v <= 1);
+  const sx = fractions ? page.width : scale;
+  const sy = fractions ? page.height : scale;
   return {
-    left: Math.min(x0, x1) * scale,
-    top: Math.min(y0, y1) * scale,
-    width: Math.abs(x1 - x0) * scale,
-    height: Math.abs(y1 - y0) * scale,
+    left: Math.min(x0, x1) * sx,
+    top: Math.min(y0, y1) * sy,
+    width: Math.abs(x1 - x0) * sx,
+    height: Math.abs(y1 - y0) * sy,
   };
 }
 
@@ -97,6 +108,11 @@ export function focusOf(source: {
   }
   if (source.text?.trim()) focus.text = source.text.trim();
   return focus;
+}
+
+/** Whether a hit or chunk can be located: an anchor for the backend's evidence, or a page or line of its own. */
+export function canLocate(anchorId: string | null | undefined, own: { locators?: Locator[] | null; line_start?: number | null }): boolean {
+  return Boolean(anchorId) || Object.keys(focusOf(own)).length > 0;
 }
 
 /** Which drawer view shows a focus best for a file of `kind`; `file` only when the original can be shown. */

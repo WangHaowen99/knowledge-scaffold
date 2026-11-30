@@ -1078,8 +1078,19 @@ def test_evidence_from_a_da_anchor_with_page_and_box(client, fake):
     assert ev["doc_id"] == "da_d1" and ev["kb_id"] == "da_k1" and ev["title"] == "泵房规程"
     assert ev["text"] == "每班记录出口压力。" and ev["section_title"] == "泵房规程"
     # DA's line of a paragraph is not trusted: the line comes from the text
-    assert ev["locators"] == [{"page": 3, "bbox": [72.0, 140.5, 520.0, 188.0], "line_start": 5, "line_end": 5}]
+    assert ev["locators"] == [{"page": 2, "bbox": [72.0, 140.5, 520.0, 188.0], "line_start": 5, "line_end": 5}]
     assert "联锁停机" in ev["context_before"]
+
+
+def test_evidence_keeps_the_platform_page_number_of_a_mineru_anchor(client, fake):
+    # the platform writes MinerU pages from 1: the first page stays page 1
+    fake.extras.anchors["d1:paragraph:1"] = {
+        "anchor": {"id": "d1:paragraph:1", "doc_id": "d1", "kb_id": "k1", "element_type": "paragraph",
+                   "page_number": 1, "content_preview": "每班记录出口压力。", "metadata": {"source": "mineru"}},
+        "rawContext": {"type": "text", "bbox": [69, 61, 498, 75]},
+    }
+    ev = client.get("/v1/evidence/da_d1:paragraph:1").json()
+    assert ev["locators"][0]["page"] == 1 and ev["locators"][0]["bbox"] == [69.0, 61.0, 498.0, 75.0]
 
 
 def test_evidence_of_a_media_turn_has_its_time(client, fake):

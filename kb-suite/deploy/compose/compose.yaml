@@ -1,7 +1,8 @@
 # kb-suite: kb-service + docreader + ParadeDB, kb-gateway in front of the
 # knowledge backends, and JiuwenSwarm (unmodified) with the plugins and MCP.
-# Optional knowledge backends behind the gateway: profile "weknora" (a WeKnora
-# instance of its own) and profile "da-kb" (the DeepAnalyze knowledge pipeline).
+# Knowledge backends behind the gateway besides kb-service: profile "weknora" (a
+# WeKnora instance of its own, started by `up`) and profile "da-platform" (the DA
+# knowledge pipeline on the platform knowledge service, started by `up-dap`).
 #
 # Use ./kbsuite.sh rather than calling docker compose directly; it passes the
 # env files that live outside the repository. KBS_PROJECT and the *_PORT
@@ -25,6 +26,8 @@ x-kbs-env: &kbs-env
   KBS_UPLOAD_PART_MB: "2"
   # MinerU OCR for images and scanned PDFs (off by default). A MinerU on the host
   # is reached as http://host.docker.internal:<port>; one OCR task can take a few GB.
+  # These are the deployment's default: the MinerU setting saved on the knowledge-base page
+  # (kept by kb-gateway, contract 9.9) replaces enabled, address and mode for every backend.
   KBS_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
   KBS_MINERU_API_URL: ${KBS_MINERU_API_URL:-}
   KBS_MINERU_TIMEOUT_S: ${KBS_MINERU_TIMEOUT_S:-600}
@@ -56,8 +59,10 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # WeKnora's released docreader, the same image as weknora-docreader: since WeKnora v0.8.3 it returns
+  # the source locators kb-service keeps (PDF page and box, Excel sheet and rows)
   kbs-docreader:
-    image: kb-suite/docreader:${DOCREADER_TAG:-current}
+    image: wechatopenai/weknora-docreader:${WEKNORA_VERSION:-latest}
     environment:
       DOCREADER_GRPC_MAX_WORKERS: "2"
       DOCREADER_PDF_RENDER_MAX_WORKERS: "1"
@@ -70,6 +75,9 @@ services:
     environment: *kbs-env
     volumes:
       - kbs-files:/data/files
+    # the MinerU connection test is asked from here
+    extra_hosts:
+      - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${KBS_API_PORT:-5198}:8080"
     depends_on:
@@ -245,6 +253,11 @@ services:
     volumes:
       # a deployment can mount its own list (KBS_GATEWAY_BACKENDS in gateway.env), e.g. to pick another default
       - ${KBS_GATEWAY_BACKENDS:-./gateway/backends.yaml}:/etc/kb-gateway/backends.yaml:ro
+      # the MinerU setting saved on the knowledge-base page, handed to every backend
+      - kb-gateway-state:/data
+    # the page's MinerU mode check parses a synthetic page on MinerU from here
+    extra_hosts:
+      - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${KBGW_PORT:-5195}:8080"
     depends_on:
@@ -318,10 +331,15 @@ services:
       LANGFUSE_PUBLIC_KEY: ""
       LANGFUSE_SECRET_KEY: ""
       NEO4J_ENABLE: ""
+      # WeKnora refuses internal addresses (SSRF check) unless listed: the MinerU hosts it may reach.
+      # host.docker.internal covers a MinerU on this machine; another internal MinerU goes into
+      # KBS_MINERU_SSRF_ALLOW (names, "*.name" or CIDR, comma separated) and needs ./kbsuite.sh up
+      SSRF_WHITELIST_EXTRA: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
     volumes:
       - weknora-files:/data/files
       - weknora-docreader-tmp:/tmp/docreader:ro
-      - ./weknora/build/config.yaml:/app/config/config.yaml:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       weknora-postgres:
         condition: service_healthy
@@ -348,75 +366,26 @@ services:
       WEKNORA_API_BASE: http://weknora-app:8080/api/v1
       WEKNORA_ADAPTER_KEY: ${KBGW_WEKNORA_ADAPTER_KEY:-}
       WEKNORA_ID_PREFIX: wk_
+      # hosts WeKnora may reach only for MinerU: the adapter refuses URL imports that point there
+      WEKNORA_PARSE_ONLY_HOSTS: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
+    volumes:
+      # the MinerU setting kb-gateway hands over
+      - weknora-adapter-state:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       weknora-app:
         condition: service_healthy
     restart: unless-stopped
 
-  # ---- DA knowledge pipeline backend (profile da-kb) ----
-  # The DA backend runs without authentication (DA_AUTH_MODE=none), so it sits on
-  # its own network that only its database and the adapter join.
-  da-kb-postgres:
-    profiles: [da-kb]
-    # DA_KB_PG_IMAGE=kb-suite/da-kb-postgres:zhparser (./kbsuite.sh build-da-kb-pg) adds the Chinese word
-    # segmentation DA's keyword search relies on; the same data directory works with either image
-    image: ${DA_KB_PG_IMAGE:-paradedb/paradedb:v0.25.11-pg17}
-    environment:
-      POSTGRES_USER: deepanalyze
-      POSTGRES_PASSWORD: ${DA_KB_DB_PASSWORD:-}
-      POSTGRES_DB: deepanalyze
-    volumes:
-      - da-kb-pg:/var/lib/postgresql/data
-    networks: [da-kb]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U deepanalyze -d deepanalyze"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  da-kb:
-    profiles: [da-kb]
-    image: kb-suite/da-kb:${DA_KB_TAG:-current}
-    environment:
-      PG_HOST: da-kb-postgres
-      PG_PORT: "5432"
-      PG_DATABASE: deepanalyze
-      PG_USER: deepanalyze
-      PG_PASSWORD: ${DA_KB_DB_PASSWORD:-}
-      DATA_DIR: /app/data
-      DA_AUTH_MODE: none
-      DA_SKIP_WIZARD: "true"
-    volumes:
-      - da-kb-data:/app/data
-    networks: [da-kb]
-    depends_on:
-      da-kb-postgres:
-        condition: service_healthy
-    restart: unless-stopped
-
-  da-kb-adapter:
-    profiles: [da-kb]
-    image: kb-suite/da-kb-adapter:${KBGW_TAG:-dev}
-    environment:
-      DA_KB_BASE_URL: http://da-kb:21000
-      DA_KB_ADAPTER_KEY: ${KBGW_DA_ADAPTER_KEY:-}
-      DA_KB_ID_PREFIX: da_
-      DA_KB_EXTRA_FILE_TYPES: ${DA_KB_EXTRA_FILE_TYPES:-}
-    networks: [default, da-kb]
-    depends_on:
-      da-kb:
-        condition: service_started
-    restart: unless-stopped
-
   # ---- DA knowledge pipeline on the platform knowledge service (profile da-platform) ----
-  # The platform's knowledge service (DeepAnalyze platform repo, packages/service-knowledge)
-  # serves DA's /api/knowledge/* unchanged, so it sits behind a second da-kb-adapter.
-  # It creates no tables: dap-migrate (the DA TypeScript backend) runs once to migrate
-  # the schema and is stopped again, otherwise both would process the same documents.
+  # The platform's knowledge service (DeepAnalyze platform code as agent-solution carries it,
+  # packages/service-knowledge) serves DA's /api/knowledge/* and sits behind da-kb-adapter.
+  # It creates no tables: `up-dap` runs agent-solution's schema package, which the database
+  # image carries (dap/Dockerfile.postgres), once on a new database.
   dap-postgres:
     profiles: [da-platform]
-    image: ${DA_KB_PG_IMAGE:-paradedb/paradedb:v0.25.11-pg17}
+    image: ${DAP_PG_IMAGE:-kb-suite/dap-postgres:current}
     environment:
       POSTGRES_USER: deepanalyze
       POSTGRES_PASSWORD: ${DAP_DB_PASSWORD:-}
@@ -430,24 +399,6 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
-
-  dap-migrate:
-    profiles: [da-platform]
-    image: kb-suite/da-kb:${DA_KB_TAG:-current}
-    environment:
-      PG_HOST: dap-postgres
-      PG_PORT: "5432"
-      PG_DATABASE: deepanalyze
-      PG_USER: deepanalyze
-      PG_PASSWORD: ${DAP_DB_PASSWORD:-}
-      DATA_DIR: /app/data
-      DA_AUTH_MODE: none
-      DA_SKIP_WIZARD: "true"
-    networks: [dap]
-    depends_on:
-      dap-postgres:
-        condition: service_healthy
-    restart: "no"
 
   dap-knowledge:
     profiles: [da-platform]
@@ -496,22 +447,29 @@ services:
       # pdf, docx, pptx (and doc, ppt through LibreOffice) need MinerU
       DA_KB_EXTRA_FILE_TYPES: ${DAP_EXTRA_FILE_TYPES:-}
       DA_KB_UPLOAD_DIR: /tmp/dap-adapter-uploads
+      # the MinerU setting kb-gateway hands over goes into settings.mineru_config, which the platform
+      # reads before every parse; until then the platform's own DAP_MINERU_* apply
+      DA_KB_PG_HOST: dap-postgres
+      DA_KB_PG_PASSWORD: ${DAP_DB_PASSWORD:-}
+      DA_KB_MINERU_ENABLED: ${DAP_MINERU_ENABLED:-false}
+      DA_KB_MINERU_URL: ${DAP_MINERU_API_URL:-}
     networks: [default, dap]
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       dap-knowledge:
         condition: service_started
     restart: unless-stopped
 
 networks:
-  da-kb: {}
   dap: {}
 
 volumes:
+  kb-gateway-state:
+  weknora-adapter-state:
   weknora-pg:
   weknora-files:
   weknora-docreader-tmp:
-  da-kb-pg:
-  da-kb-data:
   dap-pg:
   dap-data:
   kbs-redis:

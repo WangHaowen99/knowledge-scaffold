@@ -8,7 +8,7 @@ import uuid
 import asyncpg
 
 from . import db, jobs, storage, url_guard
-from .parsing import SUPPORTED_TYPES, file_type_of
+from .parsing import current_supported_types, file_type_of
 
 MAX_FILE_NAME_CHARS = 255
 # Storage file names stay well under the common 255-byte limit (CJK takes 3 bytes, ".tmp" is appended).
@@ -137,7 +137,7 @@ async def create_file_document(
 ) -> dict:
     file_name = clean_file_name(file_name)
     file_type = file_type_of(file_name)
-    if file_type not in SUPPORTED_TYPES:
+    if file_type not in await current_supported_types():
         raise DocumentError(415, "unsupported_type", f"不支持的文件类型: .{file_type or '?'}")
     if not data:
         raise DocumentError(400, "empty_file", "文件为空")

@@ -1,8 +1,9 @@
-import { Database, Library, Plus } from 'lucide-react';
+import { Database, Library, Plus, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import DocumentsTab from './DocumentsTab';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
+import MineruSettings from './MineruSettings';
 import { EnrichSection, ParsingSection, WikiSection } from './KbConfigForm';
 import SchemaForm, { schemaDefaults, schemaProblems } from './SchemaForm';
 import SearchTab from './SearchTab';
@@ -215,6 +216,7 @@ function Shell() {
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('docs');
   const [creating, setCreating] = useState(false);
+  const [mineruOpen, setMineruOpen] = useState(false);
   const [connected, setConnected] = useState(rpc.connected);
   const [unavailable, setUnavailable] = useState<{ id: string; label: string; error: string | null }[]>([]);
   const backends = useBackends();
@@ -262,9 +264,20 @@ function Shell() {
       <aside className="sidebar">
         <div className="sidebar-head">
           <span className="sidebar-title">知识库</span>
-          <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
-            新建
-          </Button>
+          <span className="sidebar-actions">
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<SlidersHorizontal size={14} />}
+              title="MinerU 解析设置，对所有知识后端生效"
+              onClick={() => setMineruOpen(true)}
+            >
+              MinerU
+            </Button>
+            <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
+              新建
+            </Button>
+          </span>
         </div>
         <div className="kb-list">
           {kbs === null ? (
@@ -416,6 +429,7 @@ function Shell() {
         </main>
       </KbScopeContext.Provider>
 
+      {mineruOpen ? <MineruSettings onClose={() => setMineruOpen(false)} /> : null}
       {creating ? (
         <CreateKbModal
           onClose={() => setCreating(false)}

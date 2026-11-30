@@ -2,7 +2,7 @@
 # 只在 da/kbs-tools.yml 的 deepanalyze.prompt-assembly.system-prompt.clauses 列出时装配进主智能体。
 # 子智能体（工作流成员、delegate_task、技能子 agent）用同一组规则，放在
 # ../../segments/output-format.zh.md 末尾：改这里要同步改那里。
-asset-version: "1.3.0"
+asset-version: "1.4.0"
 injection-target: "system-prompt"
 enable-flag: "deepanalyze.prompt-assembly.system-prompt.enabled"
 base-core-template-version: "not-applicable"

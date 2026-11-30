@@ -212,3 +212,20 @@ def test_folders(call: Any, ext: Any) -> None:
 def test_evidence_keeps_colons(call: Any) -> None:
     call.gateway.routes[("GET", "/v1/evidence/d1:table:3")] = reply(200, json={"anchor_id": "d1:table:3"})
     assert call("evidence.get", {"anchor_id": "d1:table:3"}) == {"anchor_id": "d1:table:3"}
+
+
+def test_mineru_setting_goes_to_the_gateway(call: Any, ext: Any) -> None:
+    call.gateway.routes[("GET", "/v1/mineru")] = reply(200, json={"saved": None, "backends": []})
+    call.gateway.routes[("PUT", "/v1/mineru")] = echo_json
+    call.gateway.routes[("POST", "/v1/mineru/test")] = echo_json
+    assert call("mineru.get", {}) == {"saved": None, "backends": []}
+    call.gateway.routes[("GET", "/v1/mineru/status")] = reply(200, json={"backends": []})
+    assert call("mineru.status", {}) == {"backends": []}
+    setting = {"enabled": True, "api_url": "https://mineru.example.com:8000", "mode": "hybrid"}
+    assert call("mineru.put", {**setting, "extra": "dropped"}) == setting
+    assert call("mineru.test", {"api_url": "https://mineru.example.com:8000"}) == {"api_url": "https://mineru.example.com:8000"}
+    with pytest.raises(ext.RpcError):
+        call("mineru.put", {"enabled": "yes", "api_url": "https://mineru.example.com"})
+    call.gateway.routes[("POST", "/v1/mineru/check")] = echo_json
+    assert call("mineru.check", {"api_url": "https://mineru.example.com:8000", "mode": "vlm"}) == {
+        "api_url": "https://mineru.example.com:8000", "mode": "vlm", "fresh": False}

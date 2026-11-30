@@ -20,10 +20,12 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response, Streami
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from kb_provider_kit import CONTRACT, Ids, ProviderError, check_bearer, install_error_handler, not_found, segment
+from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
 
 from . import __version__, backend_settings, jobs, mapping, offering
+from .mineru import Mineru, Rows
 from .offering import EXPORTS, PREVIEW, REPORTS, SETTINGS
 
 SUMMARY_CONCURRENCY = 8
@@ -77,6 +79,17 @@ class Settings(BaseSettings):
     id_prefix: str = "da_"
     label: str = "DA 知识管线"
     upload_dir: str = "/tmp/da-kb-adapter-uploads"
+    # the platform database, where the MinerU setting kb-gateway hands over goes (settings.mineru_config);
+    # without a host the adapter does not take the setting
+    pg_host: str = ""
+    pg_port: int = 5432
+    pg_database: str = "deepanalyze"
+    pg_user: str = "deepanalyze"
+    pg_password: str = ""
+    # the platform's own MinerU configuration (DAP_MINERU_*), shown until a setting is handed over
+    mineru_enabled: bool = False
+    mineru_url: str = ""
+    mineru_mode: str = "pipeline"
 
 
 @lru_cache
@@ -451,6 +464,7 @@ class DaKb:
 
 
 _da: DaKb | None = None
+_mineru: Mineru | None = None
 
 
 def da() -> DaKb:
@@ -459,18 +473,43 @@ def da() -> DaKb:
     return _da
 
 
+def mineru() -> Mineru:
+    if _mineru is None:
+        raise ProviderError(501, "unsupported", "这个后端不使用 MinerU 设置")
+    return _mineru
+
+
+def _mineru_from_settings() -> Mineru | None:
+    s = get_settings()
+    if not s.pg_host:
+        return None
+    try:
+        url = kit.check_url(s.mineru_url)
+    except ProviderError:
+        url = ""
+    mode = s.mineru_mode if s.mineru_mode in kit.MODES else kit.mode_of(s.mineru_mode)
+    rows = Rows({"host": s.pg_host, "port": s.pg_port, "database": s.pg_database, "user": s.pg_user,
+                 "password": s.pg_password})
+    return Mineru(rows, {"enabled": bool(s.mineru_enabled and url), "api_url": url, "mode": mode})
+
+
 def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
 
-def create_app(backend: DaKb | None = None) -> FastAPI:
+def create_app(backend: DaKb | None = None, mineru_service: Mineru | None = None) -> FastAPI:
+    """``backend`` and ``mineru_service`` are injected by tests; production builds them from settings."""
+
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        global _da
+        global _da, _mineru
         _da = backend or DaKb.from_settings()
+        _mineru = mineru_service or (None if backend is not None else _mineru_from_settings())
         yield
         await _da.aclose()
-        _da = None
+        if _mineru is not None:
+            await _mineru.aclose()
+        _da = _mineru = None
 
     app = FastAPI(title="da-kb-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -496,11 +535,15 @@ def _router() -> APIRouter:
         extra = [t.strip() for t in s.extra_file_types.split(",") if t.strip()]
         found = await da().routes()
         offer = offering.offer(found)
+        features = FEATURES + offer["features"]
+        if _mineru is not None:
+            features = [*features, "mineru.settings"]
+            extra = await _mineru.file_types(extra)
         return {
             "contract": CONTRACT,
             "role": "base",
             "provider": {"type": "deepanalyze", "version": __version__, "label": s.label},
-            "features": FEATURES + offer["features"],
+            "features": features,
             "file_types": offering.file_types(await da().parsers(found), extra),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": None,
@@ -510,6 +553,24 @@ def _router() -> APIRouter:
             "settings_schema": await da().settings_schema(offer["settings"]),
             "search_options_schema": mapping.SEARCH_OPTIONS_SCHEMA,
         }
+
+    # ---- the deployment's MinerU setting (contract 9.9), handed over by kb-gateway ----
+
+    @router.get("/mineru")
+    async def get_mineru() -> dict:
+        return await mineru().view()
+
+    @router.put("/mineru")
+    async def put_mineru(request: Request) -> dict:
+        return await mineru().take(kit.check_setting(await request.json()))
+
+    @router.post("/mineru/test")
+    async def test_mineru(request: Request) -> dict:
+        body = await request.json()
+        url = kit.check_url(body.get("api_url") if isinstance(body, dict) else None)
+        if not url:
+            raise ProviderError(400, "bad_request", "请填写 MinerU 访问地址")
+        return await mineru().test(url)
 
     # ---- knowledge bases ------------------------------------------------
 

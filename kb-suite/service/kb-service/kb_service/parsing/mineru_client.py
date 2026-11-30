@@ -1,4 +1,4 @@
-"""MinerU client: OCR for images and scanned PDFs (KBS_MINERU_*).
+"""MinerU client: OCR for images and scanned PDFs (the MinerU setting in effect, ``mineru_settings``).
 
 Same protocol and defaults as the DA knowledge pipeline platform's client for
 mineru-api 3.x: ``POST /tasks`` (multipart form), poll ``GET /tasks/{id}``,
@@ -18,6 +18,7 @@ import time
 import httpx
 
 from ..config import Settings, get_settings
+from ..mineru_settings import Mineru
 from . import ParseError, ParseResult, SourceBlock, service_slot
 
 logger = logging.getLogger(__name__)
@@ -39,14 +40,14 @@ _ANY_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>", re.IGNORECASE)
 _SPACE = re.compile(r"\s+")
 
 
-async def read_image(file_name: str, data: bytes) -> ParseResult:
-    result = await _parse(file_name, data, with_pages=False)
+async def read_image(file_name: str, data: bytes, mineru: Mineru) -> ParseResult:
+    result = await _parse(file_name, data, mineru, with_pages=False)
     if not text_chars(result.markdown):
         raise ParseError("empty_content", "MinerU 没有在图片中识别出文字")
     return result
 
 
-async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult) -> ParseResult:
+async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult, mineru: Mineru) -> ParseResult:
     """Re-read a PDF with MinerU when docreader found (almost) no text in it, i.e. a scan."""
 
     pages = page_count(parsed)
@@ -54,7 +55,7 @@ async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult) -> Pa
     if chars >= get_settings().mineru_scanned_chars_per_page * pages:
         return parsed
     logger.info("PDF has %d characters on %d pages, reading it with MinerU", chars, pages)
-    result = await _parse(file_name, data, with_pages=True)
+    result = await _parse(file_name, data, mineru, with_pages=True)
     if not text_chars(result.markdown):
         logger.info("MinerU found no text either, keeping the docreader result")
         return parsed
@@ -80,12 +81,12 @@ def page_count(parsed: ParseResult) -> int:
         return 1
 
 
-async def _parse(file_name: str, data: bytes, *, with_pages: bool) -> ParseResult:
+async def _parse(file_name: str, data: bytes, mineru: Mineru, *, with_pages: bool) -> ParseResult:
     settings = get_settings()
-    base = settings.mineru_api_url.strip().rstrip("/")
+    base = mineru.api_url
     if not base:
         raise ParseError("mineru_error", "已开启 MinerU（KBS_MINERU_ENABLED），但没有配置地址 KBS_MINERU_API_URL")
-    backend = settings.mineru_backend.strip() or "pipeline"
+    backend = mineru.backend
     async with service_slot("mineru", settings.mineru_concurrency, settings.mineru_timeout_s):
         try:
             payload, task_id = await _run(settings, base, file_name, data, backend)
