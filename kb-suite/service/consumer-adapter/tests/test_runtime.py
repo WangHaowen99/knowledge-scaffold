@@ -73,7 +73,7 @@ async def test_non_admin_service_account_cannot_set_the_model(stack_factory):
 
 
 async def test_setting_the_model_needs_the_manage_capability(stack_factory):
-    stack = stack_factory(keys_spec="hub=T_ONTOHUB_CONSUMER_KEY:read,write")
+    stack = stack_factory(keys_spec="hub=T_CONSUMER_ADAPTER_HUB_KEY:read,write")
     async with stack.client() as client:
         resp = await client.put("/v1/runtime/model", json={"name": "model-z"})
     assert resp.status_code == 403

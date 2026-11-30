@@ -8,6 +8,7 @@
 |---|---|
 | `PUT /v1/packages/{pid}/versions/{ver}` | 从 onto-hub 下载 zip（核对 digest，按 digest 缓存在 `/data/packages`），导入调用者在这个版本上的工作空间（`POST /agentic/ontologies/import-zip`），把数据源配成 `api_gateway`（`PUT …/data-source` + `POST …/data-source/test`）。同一 digest 重复调用不再下载、不再导入；同一版本来了新 digest（映射补空）就覆盖导入 |
 | `POST /v1/sessions` | 建消费端会话并带 `selected_ontology_id`；工作空间里只有这一个版本，锁定的就是它，返回前核对 `metadata.selected_ontology_version` |
+| `POST /v1/evaluation-workspaces` | 以调用者身份建一个评测专用工作空间（`kbs-eval-…`，名字带 `eval`），一人一包一个，不共享、不建会话、本服务不往里导包也不配数据源（评测服务自己做）。重复调用返回同一个；消费端里没了就按原编号重建 |
 | `POST /v1/sessions/{sid}/runs` | `POST /agentic/runs`（带 `Idempotency-Key` 和 `arguments.selected_ontology_id/_version`），订阅 SSE 并归一成契约事件 |
 | `POST /v1/runs/{rid}/interactions/{iid}` | 消费端要求新开 run：带 `interaction_response` 再 `POST /agentic/runs`，事件续在同一个 `rid` 上 |
 | `POST /v1/runs/{rid}/cancel` | 运行中：`POST /agentic/runs/{id}/cancel`；等回答时：`POST /agentic/sessions/{sid}/interactions/{iid}/cancel` |
@@ -33,7 +34,7 @@
 
 消费端的 `api_gateway` 每次查询自己生成 `request_id` 发给网关，但它的公开事件里没有这个编号（`api_gateway_search.py` 只发计划的资源和操作）。所以默认（`CONSUMER_ADAPTER_GATEWAY_MODE=relay`）数据源的 `url` 指向本服务的 `/relay/<binding>/`：
 - 每个工作空间一个 binding 和一个只有它知道的密钥（存在消费端加密的数据源配置里，本服务只存哈希）；
-- 中转核对密钥和 `profile`，记下 `request_id`、资源、操作，原样转给 onto-data，带上真正的网关令牌（`CONSUMER_ADAPTER_GATEWAY_TOKEN`，不进消费端）；
+- 中转核对密钥和 `profile`，记下 `request_id`、资源、操作，原样转给 onto-data，带上真正的网关令牌（`ONTODATA_GATEWAY_KEY`，不进消费端）；
 - `business_data_search` 结束时，按它的「Provider计划」进度事件认领本次 run 开始后的记录，这就是 `output.request_ids`，和 onto-data 查询日志里的 `request_id` 一一对应。
 
 同一用户同一版本的两个会话同时查同一个资源时，两边的编号可能互换（先来先得）；数据都是这个用户的，不会串到别人。`direct` 模式把 onto-data 地址和令牌直接交给消费端，此时 `request_ids` 为空。
@@ -61,7 +62,7 @@
 
 ## 鉴权
 
-服务密钥 + 委托令牌，用 `onto_kit.caller.Access`：`CONSUMER_ADAPTER_KEYS="hub=ONTOHUB_CONSUMER_KEY:read,write,manage"`（值在环境变量里）。`read`：能力、健康、事件、工具输出、证据、运行环境；`write`：包、会话、run、回答、取消；`manage`：改模型。`CONSUMER_ADAPTER_TRUST_MODE=required`（默认）时没有委托令牌回 401。会话和 run 只有创建它的用户能看到。
+服务密钥 + 委托令牌，用 `onto_kit.caller.Access`：`CONSUMER_ADAPTER_KEYS="hub=CONSUMER_ADAPTER_HUB_KEY:read,write,manage"`（值在环境变量里，和 onto-hub 外发给本服务的密钥同名）。`read`：能力、健康、事件、工具输出、证据、运行环境；`write`：包、会话、评测工作空间、run、回答、取消；`manage`：改模型。`CONSUMER_ADAPTER_TRUST_MODE=required`（默认）时没有委托令牌回 401。会话和 run 只有创建它的用户能看到。
 
 ## 环境变量
 
@@ -77,9 +78,9 @@
 | `CONSUMER_ADAPTER_SERVICE_USERNAME` / `_PASSWORD` | — | 消费端账号：`static` 模式全部调用；两种模式下读写系统模型设置 |
 | `CONSUMER_ADAPTER_GATEWAY_MODE` | `relay` | `relay`/`direct` |
 | `CONSUMER_ADAPTER_RELAY_URL` | relay 时必填 | 消费端访问本服务的地址，如 `http://consumer-adapter:8080/` |
-| `CONSUMER_ADAPTER_GATEWAY_TOKEN` | — | onto-data 数据网关的令牌。`PUT /v1/packages` 的 `token_env` 只能是 `CONSUMER_ADAPTER_GATEWAY_TOKEN_ENVS` 列出的名字（默认就是这一个） |
+| `ONTODATA_GATEWAY_KEY` | — | onto-data 数据网关的令牌（onto-hub 默认就在 `token_env` 里写这个名字；没写时也用它）。`token_env` 只能是 `CONSUMER_ADAPTER_GATEWAY_TOKEN_ENVS` 列出的名字，默认 `ONTODATA_GATEWAY_KEY,CONSUMER_ADAPTER_GATEWAY_TOKEN` |
 | `CONSUMER_ADAPTER_GATEWAY_TIMEOUT_S` / `_GATEWAY_MAX_ROWS` | `30` / `200` | 写进消费端数据源配置的超时和行数上限 |
-| `CONSUMER_ADAPTER_HUB_URL` / `_HUB_KEY` | — | 只有 `zip_url` 在这个地址下时才带上 `Authorization: Bearer <HUB_KEY>` 和调用者的委托令牌去下载 |
+| `CONSUMER_ADAPTER_HUB_URL` / `ONTOHUB_CONSUMER_KEY` | — | 本服务到 onto-hub 取包时出示的密钥（命名照「被调方_调用方_KEY」）；只有 `zip_url` 在 `HUB_URL` 下时才带上它和调用者的委托令牌 |
 | `CONSUMER_ADAPTER_SANDBOX_MODE` | `local` | `jiuwenbox`/`local`，必须和消费端的 `SANDBOX_EXECUTION_MODE` 一致（`prefer`↔`jiuwenbox`，`legacy`↔`local`） |
 | `CONSUMER_ADAPTER_SCRIPT_TIMEOUT_S` | `300` | 读不到消费端系统配置时报的脚本超时 |
 | `CONSUMER_ADAPTER_MODEL_BASE_URL_ENVS` | `CONSUMER_ADAPTER_MODEL_BASE_URL` | `PUT /v1/runtime/model` 的 `base_url_env` 只能取这些名字 |

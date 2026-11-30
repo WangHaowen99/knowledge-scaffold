@@ -35,7 +35,7 @@ from onto_kit.caller import Caller
 from onto_kit.errors import ApiError
 
 from .config import DEFAULT_GATEWAY_TOKEN_ENV, Settings
-from .engine import EngineClient, EngineError, dir_url, is_web_url, seg
+from .engine import EngineClient, EngineError, dir_url, is_web_url, raise_for, seg
 from .identity import EngineAuth, with_engine_token
 from .relay import secret_digest
 from .store import PackageRow, SessionRow, Store, WorkspaceRow
@@ -56,6 +56,12 @@ def workspace_id_for(tenant: str, user: str, package_id: str, version: str, shar
     """Deterministic, so a lost local store finds its workspaces again in the consumer."""
     raw = "\n".join((tenant, user, package_id, version, str(shard))).encode("utf-8")
     return "kbs-" + hashlib.sha256(raw).hexdigest()[:24]
+
+
+def evaluation_workspace_id_for(tenant: str, user: str, package_id: str) -> str:
+    """Same idea, in its own namespace (``kbs-eval-``): never equal to a session workspace's id."""
+    raw = "\n".join((tenant, user, package_id, "evaluation")).encode("utf-8")
+    return "kbs-eval-" + hashlib.sha256(raw).hexdigest()[:24]
 
 
 @dataclass
@@ -204,8 +210,12 @@ class Workspaces:
 
     async def _create_engine_workspace(self, token: str, workspace: WorkspaceRow) -> None:
         suffix = f" #{workspace.shard + 1}" if workspace.shard else ""
-        body = {"id": workspace.workspace_id, "name": f"kb-suite {workspace.package_id}@{workspace.version}{suffix}",
-                "description": "kb-suite 消费会话的工作空间（由消费适配服务管理）"}
+        await self._create_named_workspace(token, workspace.workspace_id,
+                                           f"kb-suite {workspace.package_id}@{workspace.version}{suffix}",
+                                           "kb-suite 消费会话的工作空间（由消费适配服务管理）")
+
+    async def _create_named_workspace(self, token: str, workspace_id: str, name: str, description: str) -> None:
+        body = {"id": workspace_id, "name": name, "description": description}
         resp = await self.engine.call("POST", "/agentic/workspaces", token=token, json_body=body, check=False)
         if resp.status_code < 400:
             return
@@ -215,7 +225,7 @@ class Workspaces:
             detail = resp.text
         if resp.status_code == 400 and "已存在" in detail:
             # created before the local store was lost: usable if this identity can reach it
-            await self.engine.call("GET", f"/agentic/workspaces/{seg(workspace.workspace_id)}", token=token)
+            await self.engine.call("GET", f"/agentic/workspaces/{seg(workspace_id)}", token=token)
             return
         if resp.status_code == 400 and _LIMIT_HINT in detail:
             raise ApiError("conflict", f"消费端里这个用户的工作空间已到上限：{detail}。"
@@ -286,6 +296,34 @@ class Workspaces:
                                    ok=ok, message=message)
         if not ok:
             logger.warning("data source test failed for %s: %s", workspace.workspace_id, message[:200])
+
+    # ---- evaluation workspaces -------------------------------------------------------------------
+
+    async def evaluation_workspace(self, caller: Caller, package_id: str) -> str:
+        """This user's evaluation workspace for the package: one per user and package, not shared, no sessions.
+
+        The evaluation service imports the package and sets the data source there itself. A workspace that
+        disappeared from the consumer is created again under the same id.
+        """
+        tenant, user = user_key(caller)
+        async with self._lock(("evaluation", tenant, user, package_id)):
+            workspace_id = self.store.evaluation_workspace(tenant, user, package_id)
+            if workspace_id is None:
+                workspace_id = evaluation_workspace_id_for(tenant, user, package_id)
+            await with_engine_token(self.auth, caller,
+                                    lambda token: self._ensure_evaluation_workspace(token, workspace_id, package_id))
+            self.store.add_evaluation_workspace(tenant, user, package_id, workspace_id)
+        return workspace_id
+
+    async def _ensure_evaluation_workspace(self, token: str, workspace_id: str, package_id: str) -> None:
+        path = f"/agentic/workspaces/{seg(workspace_id)}"
+        existing = await self.engine.call("GET", path, token=token, check=False)
+        if existing.status_code < 400:
+            return
+        if existing.status_code != 404:
+            raise_for(existing)
+        await self._create_named_workspace(token, workspace_id, f"kb-suite {package_id} eval",
+                                           "kb-suite 评测专用工作空间（由消费适配服务管理，不用于会话）")
 
     # ---- sessions -------------------------------------------------------------------------------
 
