@@ -1,8 +1,25 @@
 // The agent switcher between the welcome title and the composer (design prototype: paintHome #ags). Choosing
 // sets the expert of the conversation being written; a conversation with messages keeps its expert, so the
 // switcher shows only before the first message, as in the design.
-import { AGENT_ORDER, AGENTS, agentOf } from '../agents';
+import { useEffect, useState } from 'react';
+import { AGENT_ORDER, AGENTS, agentOf, disabledTemplates } from '../agents';
+import { hubGet } from '../api';
 import { chooseAgent, useChosenTemplate } from '../hostAdapter';
+
+/** The expert templates switched off in the settings, read once per mount. */
+function useDisabledTemplates(): Set<string> {
+  const [disabled, setDisabled] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    let live = true;
+    hubGet<unknown>('/v1/agents').then((listed) => {
+      if (live) setDisabled(disabledTemplates(listed));
+    }).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  return disabled;
+}
 
 export interface SwitcherProps {
   sessionId?: string;
@@ -12,12 +29,13 @@ export interface SwitcherProps {
 
 export function Switcher({ sessionId, hasHistory }: SwitcherProps) {
   const chosen = useChosenTemplate(sessionId);
+  const disabled = useDisabledTemplates();
   if (hasHistory) return null;
   const current = agentOf(chosen);
   return (
     <div className="kbo-root kbo-switch">
       <div className="kbo-agents" role="radiogroup" aria-label="智能体">
-        {AGENT_ORDER.map((key) => {
+        {AGENT_ORDER.filter((key) => !AGENTS[key].template || !disabled.has(AGENTS[key].template as string)).map((key) => {
           const agent = AGENTS[key];
           const on = current?.key === key;
           return (

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { codeSpans, compactJson, fileKind, highlight, millis, provenanceLabel, seconds, shortTitle } from '../cards/format';
 import { asOfLabel, reveal } from '../cards/views';
+import { disabledTemplates } from '../agents';
 
 describe('text shaping', () => {
   it('shortens document titles and labels a provenance', () => {
@@ -43,4 +44,11 @@ describe('text shaping', () => {
     expect(reveal(blocks, 4)[1]).toEqual({ kind: 'li', text: '丁', full: false, cites: [{ kind: 'data', label: '库' }] });
     expect(reveal(blocks, 99).every((block) => block.full)).toBe(true);
   });
+});
+
+describe('agent switches', () => {
+  it('hides agents switched off in the settings; a failed lookup hides nothing', () => {
+  expect([...disabledTemplates([{ id: 'kb-modeling', enabled: true }, { id: 'deepanalyze', enabled: false }])]).toEqual(['deepanalyze']);
+  expect(disabledTemplates(null).size).toBe(0);
+});
 });

@@ -62,3 +62,15 @@ export function agentOf(template: string | null | undefined): AgentInfo | null {
 export function isOntologyAgent(agent: AgentInfo | null): boolean {
   return agent?.key === 'model' || agent?.key === 'consume';
 }
+
+/** Agents an administrator switched off in the settings (ontology-agent/v1 §7 `enabled: false`). Jiuwen is
+ * Swarm's own and always shown; when onto-hub cannot be asked nothing is hidden. */
+export function disabledTemplates(listed: unknown): Set<string> {
+  const out = new Set<string>();
+  if (!Array.isArray(listed)) return out;
+  for (const item of listed) {
+    const entry = item as { id?: unknown; enabled?: unknown };
+    if (typeof entry.id === 'string' && entry.enabled === false) out.add(entry.id);
+  }
+  return out;
+}
