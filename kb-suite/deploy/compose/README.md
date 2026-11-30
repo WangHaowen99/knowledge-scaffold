@@ -20,6 +20,7 @@
 | lf-engine | `kb-suite/loop-forest:current` | 127.0.0.1:5196 → 8193 | Loop Forest 服务（第二个分析引擎），见下文 |
 | weknora-app 等 | `wechatopenai/weknora-*` | — | 默认知识后端：独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
 | dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | profile `da-platform`：平台知识服务（取自 agent-solution）、它的数据库和 `dap-adapter`，`up-dap` 启动，见下文 |
+| kb-auth | `kb-suite/kb-auth:dev` | 只在 compose 网络内（8080） | profile `trust`：登录页和身份断言，`KBS_TRUST_MODE=on` 时启动，见下文「登录与可信层」 |
 
 **模型**：都走阿里云 MaaS 的 OpenAI 兼容接口。向量模型用 `text-embedding-v4`（1024 维），重排用 `qwen3-rerank`；摘要、Swarm 主 agent 和 DA 都用 `qwen-plus`。知识库设置里可以给摘要、问题生成、Wiki、描述分别换模型，可选列表来自 `KBS_CHAT_MODELS`（compose 默认 `qwen-plus,qwen-max,qwen-turbo`）。
 
@@ -41,7 +42,8 @@
 - **`gateway.env`**：`up` 时生成，`KBGW_WEKNORA_ADAPTER_KEY`、`KBGW_DAP_ADAPTER_KEY`（`up-dap` 时生成）是 gateway 访问两个适配服务的密钥。可选的 `KBS_GATEWAY_BACKENDS` 指向本部署自己的后端清单（绝对路径），不设时用仓库里的 `gateway/backends.yaml`；要换默认后端又不想影响同一工作树的其他部署时用它。
 - **`weknora.env`**：`up`（或单独的 `up-weknora`）生成 WeKnora 实例的数据库、Redis、加密密钥和管理员密码，初始化后再写入 `WEKNORA_API_KEY` 和两个模型 id。
 - **`da-platform.env`**：`up-dap` 生成平台知识管线的数据库密码；自己的 MinerU 也写在这里，见下文。模型地址和密钥由 `up-dap` 写进它的数据库（`dap/providers.py`）。
-- **`deploy.env`**（可选，不含密钥）：这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。另外，源码从哪个远端仓库、哪个分支取，也可以写在这里，见下文「源码」。
+- **`users.yaml`**（只在 `KBS_TRUST_MODE=on` 时需要）：谁能登录，密码只存 scrypt 哈希，权限 640，见下文「登录与可信层」。
+- **`deploy.env`**（可选，不含密钥）：是否打开登录与可信层（`KBS_TRUST_MODE`），这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。另外，源码从哪个远端仓库、哪个分支取，也可以写在这里，见下文「源码」。
 
 ## 操作
 
@@ -56,7 +58,7 @@
 | agent-solution | `DA_SOLUTION_URL`（`https://gitcode.com/openJiuwen/agent-solution.git`） | `DA_SOLUTION_BRANCH`（`common`） | `DA_SOLUTION_REF` | `build-da`、`build-lf`、`build-dap` |
 | agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
 | agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
-| jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF` | `build-swarm-dev` |
+| jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF`（不设时用 `swarm/patches/BASE` 记的补丁基线：开发版镜像要打 `swarm/patches/` 的补丁，只对这个基线保证能打上） | `build-swarm-dev` |
 
 - 这些变量可以在环境里设，也可以写进 `deploy.env`；环境里的优先。锁定提交只接受提交号，不设时取分支的最新提交。
 - agent-core-java、agent-runtime-java 只有 DA-java 要用：agent-solution 依赖的版本还没有发布到 Maven 仓库，只能从源码装进本地 Maven 仓库。发布之后可以去掉。
@@ -322,11 +324,80 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 
 页面上还没保存过设置时，各后端用部署时的配置：kb-service 用 `KBS_MINERU_*`，平台知识管线用 `DAP_MINERU_*`，WeKnora 不用 MinerU。
 
+## 登录与可信层（KBS_TRUST_MODE=on）
+
+默认关闭。关闭时本节的一切都不生效，行为和以前一样。
+
+**解决什么**：默认部署的入口不认人。插件、Swarm 的知识库连接器和 DA 调知识网关时，都只带一把服务密钥，网关分不出是谁在查，所有人看到同样的知识库和知识求索历史。打开以后：
+
+- 进入口要先登录。登录服务 kb-auth 给每个请求签一张 5 分钟的身份断言，Swarm 只认验过签名的断言。
+- Swarm（打了补丁的开发版）替登录用户给插件和三方 agent 签委托令牌：写明替谁办事、谁在办、能做什么，10 分钟有效。
+- 知识网关验令牌，按知识库授权。新建的库只有主人能看；主人可以共享给用户或用户组（查看、编辑、管理三档），也可以设成本租户全员可看。
+- 知识求索的历史和推送的文件按人分开（`history/<用户>/`、`files/<用户>/`）。
+- DA 和 Loop Forest 每轮开始前把自己的会话绑到用户，网关按这个用户回答 DA 的工具调用。
+
+各方怎么对接，见契约 `kb-suite/contracts/swarm-trust/v1/`。
+
+**怎么开**：
+
+1. 构建 kb-auth：`./kbsuite.sh build-auth`（`build` 也会构建它）。Swarm 要用打了补丁的开发版：`./kbsuite.sh build-swarm-dev`，并设 `SWARM_TAG=dev`。发布版没有这些补丁，脚本会拒绝启动。
+2. 加用户：`./kbsuite.sh add-user`。它让你输入密码（不回显），只打印哈希，再给出 `users.yaml` 的写法。把条目写进 `$KBS_SECRETS_DIR/users.yaml`。不要把明文密码写进任何文件或命令行。
+3. 在 `deploy.env` 写 `KBS_TRUST_MODE=on`，然后 `./kbsuite.sh up`。
+
+`users.yaml` 的格式（示例数据）：
+
+```yaml
+users:
+  - id: alice              # 用户编号：小写字母、数字和 . _ -
+    name: 张三
+    tenant: default        # 租户
+    groups: [finance]      # 用户组，共享知识库时用
+    roles: [kb-admin]      # 可省略，见下表
+    password: "scrypt$16384$8$1$<盐>$<哈希>"
+  - id: bob
+    name: 李四
+    tenant: default
+    groups: [rnd]
+    password: "scrypt$16384$8$1$<盐>$<哈希>"
+    disabled: false        # true：停用，下一次请求就要重新登录，而且登录不了
+```
+
+- 文件改了会自动重读，加人、停用都不用重启。
+- 脚本把它设成 640，kb-auth 容器靠部署用户的组读它。
+
+| 角色 | 能做什么 |
+|---|---|
+| `kb-admin` | 管理本租户的全部知识库，包括登录前建的库；可以给库换主人；改 MinerU 等部署级设置 |
+| `swarm-admin` | 在 Swarm 里启用、停用参与者（插件、三方 agent、连接器），查看全部用量和审计 |
+
+**登录前建的知识库**：它们没有共享记录，归 `DA_TENANT_ID`（默认 `default`）这个租户。本租户的人都能看，只有 `kb-admin` 能改。要让以前的库继续可见，用户的 `tenant` 写成同一个值。
+
+**各部分怎么变**（kbsuite.sh 按 `KBS_TRUST_MODE` 设好，不用手改）：
+
+- **edge**：换成 `edge/nginx.trust.conf`。
+  - 每个请求先问 kb-auth。没登录时，浏览器打开页面会跳到 `/auth/login`，接口和 WebSocket 回 401。
+  - 客户端自己带的 `X-Identity-Assertion`、`X-User-Id`、`X-Swarm-Principal`、`X-Swarm-Ticket` 一律被覆盖。
+  - Swarm 只给部署网络内部用的 `/trust/v1/token`、`/trust/v1/llm`、`/trust/v1/mcp`、`/trust/v1/audit` 对外回 404。
+- **kb-auth**（profile `trust`）：签名密钥和会话密钥在卷 `kb-auth-state`，首次启动时生成。cookie 默认不带 Secure，因为默认入口是本机 http；入口前面有 https 时设 `KBS_SECURE_COOKIE=true`。
+- **swarm**：`JIUWENSWARM_TRUST_*`，含义写在 compose.yaml 里。
+- **kb-gateway**：`KBGW_TRUST_MODE=required`，从 Swarm 的 `/.well-known/jwks.json` 取公钥。插件、MCP、DA 三把密钥的调用不带用户时一律拒绝。共享记录和判定日志在卷 `kb-gateway-state`（`access.db`、`audit.jsonl`）。
+
+**和 Swarm 补丁的关系**：登录、身份断言和知识侧的授权在 kb-suite 里。认人、替用户签令牌、代理入口、参与者管理、用量和审计，都要改 Swarm 内核，由 `swarm/patches/` 里的补丁在构建开发版镜像时打上。两边只靠契约对接：补丁合入上游以后，kb-suite 这边不用改。
+
+**限制**：
+
+- 页面上还没有退出登录的入口。登录 12 小时后过期；停用用户立即生效。
+- WebSocket 连接只在握手时验一次身份。连上以后登录过期或被停用，不会断开，下次重连才生效。
+- 共享只能通过网关接口（`PUT /v1/kbs/{kb_id}/access`）设置，知识库页还没有共享界面。
+- DA 的知识工具调用靠会话绑定认人。provider 把 DA 会话编号带租户和不带租户的两种写法都绑了；DA 实际用哪一种，以真实 DA 的联调为准。
+- 登录失败次数记在 kb-auth 的内存里，重启后清零。
+- kb-service、WeKnora 等后端本身仍是单租户，用户之间的隔离由知识网关的授权记录完成。
+
 ## 安全、识别与作答相关的配置（2026-11 测试迭代）
 
 **入口的访问控制**（`edge`）：
 - 默认只绑定本机（`KBS_EDGE_BIND`，默认 `127.0.0.1`），只接受 `localhost`、`127.0.0.1`、`[::1]` 这几个 Host。其他机器要访问时设 `KBS_EDGE_BIND=0.0.0.0`，并把访问用的主机名或 IP 写进 `KBS_EDGE_HOSTS`（空格分隔），可以防 DNS 重绑定。
-- WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面，登录鉴权仍要由 Swarm 提供。
+- WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面；要认人，打开下文的「登录与可信层」。
 
 **图片、扫描件和录音**（kb-service，默认关闭）：
 - `KBS_MINERU_ENABLED=true`，加上 `KBS_MINERU_API_URL`（例如 `http://mineru.example.com:8000`），就交给 MinerU 识别文字。这是部署时的缺省值，知识库页的「MinerU」设置保存后以页面为准。
@@ -370,7 +441,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 - 图片要接入 OCR 或 VLM 才能入库，目前会直接拒绝图片文件；所以 WeKnora 的多模态、图片向量、ASR 相关设置都没有做。
 - WeKnora 的知识图谱（Neo4j）、FAQ 知识库、标签和自动打标签、数据源同步、共享，以及智能体（对话）设置都没有做；对话侧的设置在 Swarm 里。
 - Wiki 没有目录树（WeKnora 的 folders）、问题标记（issues）和 agent 写页面的工具；页面按类型分组浏览。
-- 只有一个租户：`default`。
+- 知识后端只有一个租户：`default`。打开登录与可信层后，用户之间的隔离由知识网关的授权记录完成，见「登录与可信层」。
 - 开发版 Swarm 的单 Agent 模式（主 agent）还不能挂第三方 provider，DA 只能当团队成员或在「知识求索」页里用。专家模板的外部运行时也只认 codex 和 claudecode。
 - DA 写的文件留在 DA 容器里，团队工作区里看不到，结果只能通过消息传回来。
 - leader 不会自己把「deepanalyze」和 `cli_agent` 参数对上，没写明时会改用专家（实测第一次就是这样）。
