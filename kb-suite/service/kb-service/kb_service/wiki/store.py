@@ -72,6 +72,21 @@ async def pages_for_doc(kb_id: str, doc_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+async def pages_for_chunks(kb_id: str, doc_id: str, chunk_ids: list[str]) -> dict[str, list[dict]]:
+    """The pages citing each of ``chunk_ids`` (chunks of ``doc_id``), from the pages' ``chunk_refs``."""
+
+    wanted = set(chunk_ids)
+    out: dict[str, list[dict]] = {}
+    for page in await pages_for_doc(kb_id, doc_id):
+        for chunk_id in (page.get("chunk_refs") or {}).get(doc_id) or []:
+            if chunk_id in wanted:
+                out.setdefault(chunk_id, []).append(
+                    {"slug": page["slug"], "title": page["title"], "page_type": page["page_type"]})
+    for pages in out.values():
+        pages.sort(key=lambda p: p["title"])
+    return out
+
+
 async def similar(kb_id: str, names: list[str], page_type: str, limit: int = 5) -> list[dict]:
     """Surface-similar existing pages for dedup (pg_trgm on normalised titles)."""
 
@@ -206,9 +221,11 @@ async def embed_pages(pages: list[dict]) -> None:
         return
     texts = [f"{p['title']}\n{p['summary']}\n{p['content'][:EMBED_CHARS]}" for p in pages]
     vectors = await models_client.embed(texts)
-    await db.pool().executemany(
-        "UPDATE wiki_pages SET embedding = $2::halfvec, dimension = $3 WHERE id = $1",
-        [(p["id"], vector_literal(v), len(v)) for p, v in zip(pages, vectors)],
+    # one statement per batch: each statement writes its own BM25 segment (no mutable segment)
+    await db.pool().execute(
+        "UPDATE wiki_pages w SET embedding = r.embedding::halfvec, dimension = r.dimension"
+        " FROM jsonb_to_recordset($1::jsonb) AS r(id text, embedding text, dimension integer) WHERE w.id = r.id",
+        [{"id": p["id"], "embedding": vector_literal(v), "dimension": len(v)} for p, v in zip(pages, vectors)],
     )
 
 
@@ -224,9 +241,11 @@ async def refresh_links(kb_id: str) -> None:
     for src, targets in outs.items():
         for target in targets:
             ins[target].append(src)
-    await db.pool().executemany(
-        "UPDATE wiki_pages SET out_links = $2, in_links = $3 WHERE id = $1",
-        [(r["id"], outs[r["slug"]], sorted(ins[r["slug"]])) for r in rows],
+    # one statement for the whole knowledge base (each statement writes its own BM25 segment)
+    await db.pool().execute(
+        "UPDATE wiki_pages w SET out_links = r.out_links, in_links = r.in_links"
+        " FROM jsonb_to_recordset($1::jsonb) AS r(id text, out_links text[], in_links text[]) WHERE w.id = r.id",
+        [{"id": r["id"], "out_links": outs[r["slug"]], "in_links": sorted(ins[r["slug"]])} for r in rows],
     )
 
 
