@@ -59,7 +59,7 @@ COPY --from=src /opt/src/jiuwenswarm /src
 WORKDIR /src/jiuwenswarm/channels/web/frontend
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --registry=${NPM_REGISTRY} --no-audit --no-fund --loglevel=error && npm run build
-# 本体包页（manager）：Vite 构建，产物作为插件 kb_onto 的 iframe 页面（frontend/dist）
+# 本体包页（manager）：Vite 构建，产物作为插件 kb_onto 的 iframe 页面（frontend/dist/manager，入口 manager/index.html）
 COPY --from=swarm-onto-plugin . /opt/plugin
 RUN --mount=type=cache,target=/root/.npm \
     mkdir -p /opt/manager-dist \
@@ -87,7 +87,8 @@ RUN pip install --no-cache-dir --no-deps --force-reinstall /opt/src/agent-core \
 COPY --from=web /opt/manager-dist /opt/src/manager-dist
 RUN pkg="$(python -c 'import jiuwenswarm, pathlib; print(pathlib.Path(jiuwenswarm.__file__).resolve().parent)')" \
  && if [ -d "$pkg/extensions/kb_onto" ] && [ -n "$(ls -A /opt/src/manager-dist)" ]; then \
-      mkdir -p "$pkg/extensions/kb_onto/frontend/dist" && cp -R /opt/src/manager-dist/. "$pkg/extensions/kb_onto/frontend/dist/"; \
+      mkdir -p "$pkg/extensions/kb_onto/frontend/dist/manager" \
+      && cp -R /opt/src/manager-dist/. "$pkg/extensions/kb_onto/frontend/dist/manager/"; \
     fi \
  && rm -rf /opt/src/manager-dist
 
