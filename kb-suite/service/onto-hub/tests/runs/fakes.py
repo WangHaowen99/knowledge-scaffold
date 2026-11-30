@@ -113,7 +113,8 @@ class FakeRegistry:
     async def set_building(self, package_id: str, *, run_id: str | None, progress: dict | None) -> None:
         self.calls.append(("set_building", {"package_id": package_id, "run_id": run_id, "progress": progress}))
 
-    async def register_release(self, package_id: str, *, zip_bytes: bytes, origin: dict, created_by: dict) -> dict:
+    async def register_release(self, package_id: str, *, zip_bytes: bytes, origin: dict, created_by: dict,
+                               delegation: Any = None) -> dict:
         package = self.packages[package_id]
         latest = package.get("latest_version")
         number = "1.0.0" if not latest else f"1.{int(latest.split('.')[1]) + 1}.0"

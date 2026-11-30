@@ -2,12 +2,13 @@
 
 One evaluation goes like this:
 
-1. ``start`` checks what can be checked at once (configuration, the user's delegation, the version's Hub
-   reference, the question set, no other open evaluation of this user, the token exchange) and records the
-   evaluation as ``queued``.
+1. ``start`` checks what can be checked at once (configuration, the user's delegation, the version, the
+   question set, no other open evaluation of this user, the token exchange) and records the evaluation as
+   ``queued``.
 2. A background task, as the user who started it, copies the question set and an ``api_gateway`` data source
-   into the evaluation service (records there are private to one user), prepares the Hub release and starts
-   the run.
+   into the evaluation service (records there are private to one user), has it prepare the version (fetched
+   from onto-hub's Hub-compatible API, ``{ontology_id: <package>, release_id: <version>, package_digest}``;
+   a mapping revision is evaluated as itself) and starts the run.
 3. While the run lasts the task renews the delegation at Swarm and, when the auth-server token has less than
    ``renew_below_s`` left, exchanges it again and hands it to the run (``POST /runs/{id}/credentials``).
 4. When the run stops the task stores the snapshot: the report score, counts and every case (question,
@@ -23,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -39,7 +39,7 @@ from . import results as res
 from .client import EvalServiceClient
 from .config import EvalConfig
 from .credentials import Credentials
-from .ports import EvaluationRegistry, EvaluationWorkspaces
+from .ports import EvaluationRegistry, EvaluationWorkspaces, PackageRefs
 from .store import EvalStore
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,9 @@ FETCH_CONCURRENCY = 4
 MIN_PUSH_INTERVAL_S = 60.0
 RSI_NAME_CHARS = 100
 REMOTE_NAME_CHARS = 128
-HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# attribution codes and where their failed cases go (contract ontology-package/v1 §9)
+TO_MODELING, TO_MAPPING, TO_CASE_FIX, TO_RETEST = ("A", "B"), "C", "D", "E"
+TODO_KINDS = {"mapping": ("eval_mapping", "datasource"), "case_fix": ("eval_case_fix", "settings")}
 
 
 def new_id(prefix: str) -> str:
@@ -66,17 +68,6 @@ def new_id(prefix: str) -> str:
 def failed_count(summary: dict[str, Any]) -> int:
     """Failed questions as the package page shows them: judged wrong, or no usable answer."""
     return int(summary.get("fail") or 0) + int(summary.get("error") or 0)
-
-
-def hub_ref_of(ref: Any) -> dict[str, str] | None:
-    if not isinstance(ref, dict):
-        return None
-    ontology_id, release_id = str(ref.get("ontology_id") or ""), str(ref.get("release_id") or "")
-    if not ontology_id or not release_id:
-        return None
-    digest = str(ref.get("package_digest") or "").lower().removeprefix("sha256:")
-    return {"ontology_id": ontology_id, "release_id": release_id,
-            "package_digest": digest if HEX64.fullmatch(digest) else ""}
 
 
 def _case_brief(item: dict[str, Any]) -> dict[str, Any]:
@@ -100,9 +91,10 @@ class _Login:
 class Evaluations:
     def __init__(self, *, registry: EvaluationRegistry, store: EvalStore, config: EvalConfig,
                  client: EvalServiceClient | None, credentials: Credentials | None,
-                 workspaces: EvaluationWorkspaces | None, clock: Callable[[], float] = time.time,
-                 sleep=asyncio.sleep) -> None:
+                 workspaces: EvaluationWorkspaces | None, packages: PackageRefs | None,
+                 clock: Callable[[], float] = time.time, sleep=asyncio.sleep) -> None:
         self.registry = registry
+        self.packages = packages
         self.store = store
         self.config = config
         self.client = client
@@ -123,7 +115,8 @@ class Evaluations:
         missing = self.config.missing()
         if missing:
             raise ApiError("unavailable", "评测服务没有接好，缺配置：" + "、".join(missing))
-        if self.client is None or self.credentials is None or self.workspaces is None:
+        parts = (self.client, self.credentials, self.workspaces, self.packages)
+        if any(part is None for part in parts):
             raise ApiError("unavailable", "评测服务没有接好")
 
     async def _publish(self, row: dict[str, Any]) -> None:
@@ -261,24 +254,6 @@ class Evaluations:
 
     # ---------- starting ----------
 
-    async def _hub_ref(self, package_id: str, version: dict[str, Any]) -> dict[str, str]:
-        """The Hub release the evaluation service fetches.
-
-        It is the version's own, or for a mapping revision (same entries as its parent) the nearest release
-        ancestor's.
-        """
-        current, seen = version, set()
-        while current is not None:
-            found = hub_ref_of((current.get("origin") or {}).get("hub_ref"))
-            if found:
-                return found
-            parent = current.get("parent")
-            if current.get("kind") != "revision" or not parent or parent in seen:
-                break
-            seen.add(parent)
-            current = await self.registry.get_version(package_id, parent)
-        raise ApiError("conflict", "这个版本没有知识包 Hub 引用（建模发布时没有同步到 Hub），评测服务取不到包")
-
     def _chosen_set(self, package_id: str, set_id: str | None) -> dict[str, Any]:
         chosen = set_id or self.store.settings(package_id)["set_id"]
         if not chosen:
@@ -290,14 +265,15 @@ class Evaluations:
 
     async def start(self, package_id: str, version: str, *, set_id: str | None, caller: Caller,
                     auto: bool = False) -> dict[str, Any]:
+        return await self._start(package_id, version, set_id, caller.delegation, caller.name, auto)
+
+    async def _start(self, package_id: str, version: str, set_id: str | None, delegation: Delegation | None,
+                     name: str, auto: bool) -> dict[str, Any]:
         self._require_enabled()
-        delegation = caller.delegation
         if delegation is None or not delegation.token:
             raise ApiError("auth_required", "评测要以用户身份发起（缺委托令牌）")
-        version_row = await self.registry.get_version(package_id, version)
-        if version_row is None:
+        if await self.registry.get_version(package_id, version) is None:
             raise ApiError("not_found", "版本不存在")
-        await self._hub_ref(package_id, version_row)
         set_row = self._chosen_set(package_id, set_id)
         async with self._start_lock:
             open_rows = self.store.open_evaluations(delegation.tenant, delegation.user)
@@ -310,23 +286,25 @@ class Evaluations:
             row = {"id": new_id("ev"), "package_id": package_id, "version": version, "set_id": set_row["id"],
                    "set_revision": set_row["revision"], "case_ids": [c["case_id"] for c in set_row["cases"]],
                    "state": "queued", "auto": int(auto), "tenant": delegation.tenant, "user": delegation.user,
-                   "user_name": caller.name or delegation.user, "created_at": stamp, "updated_at": stamp}
+                   "user_name": name or delegation.user, "created_at": stamp, "updated_at": stamp}
             self.store.insert_evaluation(row)
         await self._publish(row)
         self._spawn(row["id"], delegation)
         return {"id": row["id"], "state": "queued"}
 
-    async def on_version_created(self, package_id: str, version: str, *, caller: Caller) -> dict[str, Any] | None:
+    async def on_version_created(self, package_id: str, version: str, *, delegation: Delegation | None,
+                                 name: str = "") -> dict[str, Any] | None:
         """Hook for a newly registered version: evaluate it when "evaluate before publishing" is on.
 
-        Returns ``{id, state}``, ``{error: {code, message}}`` when it could not start, or None when the switch
-        is off. Never raises: publishing must not fail because of an evaluation.
+        Runs as the user who registered the version (their delegation). Returns ``{id, state}``,
+        ``{error: {code, message}}`` when it could not start, or None when the switch is off. Never raises:
+        publishing must not fail because of an evaluation.
         """
         settings = self.store.settings(package_id)
         if not settings["auto_before_publish"] or not settings["set_id"]:
             return None
         try:
-            return await self.start(package_id, version, set_id=None, caller=caller, auto=True)
+            return await self._start(package_id, version, None, delegation, name, True)
         except ApiError as exc:
             logger.warning("automatic evaluation of %s@%s not started: %s", package_id, version, exc.message)
             return {"error": {"code": exc.code, "message": exc.message}}
@@ -410,15 +388,12 @@ class Evaluations:
         set_row = self.store.eval_set(row["set_id"])
         if set_row is None or set_row["revision"] != row["set_revision"]:
             raise ApiError("conflict", "发起评测后题集改过，请重新发起")
-        version = await self.registry.get_version(row["package_id"], row["version"])
-        if version is None:
-            raise ApiError("not_found", "版本不存在")
-        hub_ref = await self._hub_ref(row["package_id"], version)
+        package_ref = await self.packages.package_ref(row["package_id"], row["version"])
         token = login.token.access_token
         remote_set, set_revision = await self._ensure_remote_set(token, set_row, login.delegation)
         workspace_id = await self.workspaces.evaluation_workspace(login.delegation, row["package_id"])
         source_id = await self._ensure_source(token, row, workspace_id, login.delegation)
-        prep = await self.client.prepare(token, request_id=f"{row['id']}-prep", package_ref=hub_ref,
+        prep = await self.client.prepare(token, request_id=f"{row['id']}-prep", package_ref=package_ref,
                                          data_source_id=source_id)
         if prep.get("status") != "ready":
             raise ApiError("unavailable", "评测服务没有准备好这个包")
@@ -426,7 +401,7 @@ class Evaluations:
             "request_id": row["id"], "preparation_id": prep["id"], "eval_set_id": remote_set,
             "eval_set_revision": set_revision, "concurrency": self.config.concurrency})
         remote = {"eval_set_id": remote_set, "case_revision": set_revision, "data_source_id": source_id,
-                  "preparation_id": prep["id"], "package_ref": hub_ref}
+                  "preparation_id": prep["id"], "package_ref": package_ref}
         return await self._update(row["id"], run_id=str(run["id"]), workspace_id=workspace_id, remote=remote,
                                   state="running", error=None)
 
@@ -585,9 +560,16 @@ class Evaluations:
                 "at": latest["finished_at"], "previous": previous, "evaluation_id": latest["id"]}
 
     def todos(self, package_id: str, version: str) -> list[dict[str, Any]]:
-        """Overview todos of this part: failed cases attributed to the data mapping, for the data source page."""
-        count = len(self.store.mapping_todos(package_id, version))
-        return [{"kind": "eval_mapping", "count": count, "goto": "datasource"}] if count else []
+        """Overview todos of this part: failed cases attributed to the data mapping (for the data source page)
+        and to the question itself (for the question set in the settings)."""
+        counts: dict[str, int] = {}
+        for todo in self.store.todos(package_id, version):
+            counts[todo["kind"]] = counts.get(todo["kind"], 0) + 1
+        found = []
+        for kind, (name, goto) in TODO_KINDS.items():
+            if counts.get(kind):
+                found.append({"kind": name, "count": counts[kind], "goto": goto})
+        return found
 
     def forget_package(self, package_id: str) -> None:
         self.store.forget_package(package_id)
@@ -604,8 +586,10 @@ class Evaluations:
     async def optimize(self, package_id: str, version: str, evaluation_id: str, caller: Caller) -> dict[str, Any]:
         """Route failed cases by attribution.
 
-        A/B go to the modeling workspace as requests, C to the data source page, everything else into an RSI
-        question set. Done once per evaluation; repeated calls return the first result.
+        A/B go to the modeling workspace as requests, C to the data source page's todos, D (the question itself)
+        to the question set's todos, E (a runtime error) is only listed for a new run; the rest, attributed
+        otherwise or not at all, make the RSI question set. Done once per evaluation; repeated calls return the
+        first result.
         """
         row = self.evaluation(evaluation_id)
         if (row["package_id"], row["version"]) != (package_id, version):
@@ -623,28 +607,42 @@ class Evaluations:
             await self._update(evaluation_id, routed=routed)
             return routed
 
+    @staticmethod
+    def _failing_ids(row: dict[str, Any], attribution: dict[str, Any], failing: dict[str, Any]) -> list[str]:
+        """Case IDs of an attribution row's 1-based case numbers that failed in this evaluation."""
+        ids = []
+        for number in attribution["cases"]:
+            case_id = row["case_ids"][number - 1] if 1 <= number <= len(row["case_ids"]) else None
+            if case_id in failing:
+                ids.append(case_id)
+        return ids
+
     async def _route(self, row: dict[str, Any], caller: Caller) -> dict[str, Any]:
         failing = {item["case_id"]: item for item in self.failures(row)}
-        texts = self._full_texts(row)
-        knowledge, data, requests, todos = set(), set(), [], []
+        sent: dict[str, set[str]] = {"modeling": set(), "mapping": set(), "case_fix": set(), "retest": set()}
+        requests, todos = [], []
         for attribution in (row.get("attribution") or {}).get("rows") or []:
-            ids = []
-            for number in attribution["cases"]:
-                case_id = row["case_ids"][number - 1] if 1 <= number <= len(row["case_ids"]) else None
-                if case_id in failing:
-                    ids.append(case_id)
-            if attribution["code"] in ("A", "B") and ids:
+            ids = self._failing_ids(row, attribution, failing)
+            code = attribution["code"]
+            if not ids:
+                continue
+            if code in TO_MODELING:
                 body = self._request_body(row, attribution, [failing[i] for i in ids])
                 created = await self.registry.create_request(row["package_id"], body, caller)
                 requests.append(str(created.get("request_id") or created.get("id") or ""))
-                knowledge.update(ids)
-            elif attribution["code"] == "C" and ids:
-                todos += [self._todo(row, attribution, failing[i]) for i in ids]
-                data.update(ids)
-        self.store.add_mapping_todos(todos)
-        rest = [failing[i] for i in row["case_ids"] if i in failing and i not in knowledge | data]
-        return {"routed": {"modeling": len(knowledge), "mapping": len(data)}, "requests": requests,
-                "rsi": await self._rsi(row, rest, texts)}
+                sent["modeling"].update(ids)
+            elif code in (TO_MAPPING, TO_CASE_FIX):
+                kind = "mapping" if code == TO_MAPPING else "case_fix"
+                todos += [self._todo(row, kind, attribution, failing[i]) for i in ids]
+                sent[kind].update(ids)
+            elif code == TO_RETEST:
+                sent["retest"].update(ids)
+        self.store.add_todos(todos)
+        routed = set().union(*sent.values())
+        rest = [failing[i] for i in row["case_ids"] if i in failing and i not in routed]
+        retest = [i for i in row["case_ids"] if i in sent["retest"]]
+        return {"routed": {kind: len(ids) for kind, ids in sent.items()}, "requests": requests, "retest": retest,
+                "rsi": await self._rsi(row, rest, self._full_texts(row))}
 
     @staticmethod
     def _request_body(row: dict[str, Any], attribution: dict[str, Any], items: list[dict[str, Any]]) -> dict:
@@ -655,11 +653,12 @@ class Evaluations:
                 "evidence": attribution["evidence"], "suggestion": attribution["suggestion"],
                 "targets": attribution["targets"], "cases": cases}
 
-    def _todo(self, row: dict[str, Any], attribution: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
+    def _todo(self, row: dict[str, Any], kind: str, attribution: dict[str, Any],
+              item: dict[str, Any]) -> dict[str, Any]:
         detail = {"question": item["question"], "expected": item["expected"], "reason": item["reason"],
                   "label": attribution["label"], "evidence": attribution["evidence"],
                   "suggestion": attribution["suggestion"], "targets": attribution["targets"]}
-        return {"evaluation_id": row["id"], "case_id": item["case_id"], "package_id": row["package_id"],
+        return {"evaluation_id": row["id"], "case_id": item["case_id"], "kind": kind, "package_id": row["package_id"],
                 "version": row["version"], "detail": detail, "created_at": self._now()}
 
     async def _rsi(self, row: dict[str, Any], items: list[dict[str, Any]],

@@ -10,7 +10,7 @@ import asyncio
 import dataclasses
 
 import pytest
-from eval_harness import HUB, PACKAGE, synthetic_cases
+from eval_harness import PACKAGE, served_digest, synthetic_cases
 from fake_eval_service import Plan
 from onto_kit.errors import ApiError
 
@@ -22,8 +22,10 @@ SUGGESTIONS = TABLE_HEAD + (
     "| 2 | 2 | B 语义模糊 | 合成依据二 | 补充别名 | — |\n"
     "| 3 | 3 | C 数据映射 | 合成依据三 | 改补水泵的映射 | — |\n"
     "| 4 | 4 | D 用例问题 | 合成依据四 | 核对参考答案 | — |\n"
-    "| 5 | 5 | E 运行异常 | 合成依据五 | 检查消费服务 | — |\n")
-MIXED = ["fail", "fail", "partial", "fail", "error", "pass"]
+    "| 5 | 5 | E 运行异常 | 合成依据五 | 检查消费服务 | — |\n"
+    "| 6 | 6 | 证据不足 | 合成依据六 | 人工复核 | — |\n")
+# case 7 fails without any attribution row, case 8 passes
+MIXED = ["fail", "fail", "partial", "fail", "error", "fail", "fail", "pass"]
 
 
 async def evaluated(harness, version: str = "1.3.0", user: str = "alice", **body) -> dict:
@@ -71,7 +73,9 @@ async def test_an_evaluation_runs_as_its_starter_and_its_snapshot_is_readable_by
     workspace = harness.upstreams.workspace_calls[0]
     assert workspace == {"user": "alice", "package_id": PACKAGE}
     assert prep["owner"] == "alice" and prep["request_id"] == f"{row['id']}-prep"
-    assert prep["package_ref"] == {**HUB, "package_digest": "a" * 64}
+    # onto-hub's own version through its Hub-compatible API
+    assert prep["package_ref"] == {"ontology_id": PACKAGE, "release_id": "1-3-0",
+                                   "package_digest": served_digest("1.3.0")}
     assert prep["connection"] == {"url": "https://data.example.com/gateway", "profile": f"{PACKAGE}@1.3.0",
                                   "token": harness.config.gateway_token, "evaluation_workspace_id": row["workspace_id"]}
     assert row["workspace_id"].startswith("kbs-eval-")
@@ -175,22 +179,19 @@ async def test_the_previous_score_shows_only_on_the_same_set_revision(harness):
     assert harness.service.latest_summary(PACKAGE, "9.9.9") is None
 
 
-async def test_a_mapping_revision_uses_its_parents_hub_release_and_its_own_profile(harness):
+async def test_a_mapping_revision_is_evaluated_as_itself(harness):
     harness.registry.add_version("1.3.1", kind="revision", parent="1.3.0")
-    harness.registry.add_version("1.4.0", parent="1.3.1")
     await harness.import_set(synthetic_cases(1))
     row = await evaluated(harness, "1.3.1")
     assert row["state"] == "completed", row["error"]
     prep = harness.evals.preparations[0]
-    assert prep["package_ref"]["release_id"] == HUB["release_id"]
+    assert prep["package_ref"] == {"ontology_id": PACKAGE, "release_id": "1-3-1",
+                                   "package_digest": served_digest("1.3.1")}
     assert prep["connection"]["profile"] == f"{PACKAGE}@1.3.1"
-    # a release without a Hub reference cannot be evaluated: refused at once
-    response = await harness.start("1.4.0")
-    assert response.status_code == 409 and "Hub" in response.json()["error"]["message"]
 
 
 async def test_failures_carry_their_category_and_optimization_routes_them_once(harness):
-    await harness.import_set(synthetic_cases(6))
+    await harness.import_set(synthetic_cases(8))
     harness.evals.plan = Plan(verdicts=MIXED, polls=2, suggestions=SUGGESTIONS, suggestions_polls=2)
     row = await evaluated(harness)
     assert row["attribution"]["state"] == "ready"
@@ -198,7 +199,7 @@ async def test_failures_carry_their_category_and_optimization_routes_them_once(h
     items = failures.json()["items"]
     assert [(i["case_id"], i["verdict"], i["category"]) for i in items] == [
         ("q1", "fail", "knowledge"), ("q2", "fail", "knowledge"), ("q3", "partial", "data"), ("q4", "fail", "usage"),
-        ("q5", "error", "usage")]
+        ("q5", "error", "usage"), ("q6", "fail", "usage"), ("q7", "fail", "usage")]
     assert items[0]["attributions"][0]["targets"] == ["ontology/rule/失水率.md"]
     assert items[0]["question"] == synthetic_cases(1)[0]["question"] and items[0]["actual"] == "合成回答 1"
     only_data = await harness.client.get(f"/v1/evaluations/{row['id']}/failures?category=data",
@@ -214,17 +215,21 @@ async def test_failures_carry_their_category_and_optimization_routes_them_once(h
                                        headers=harness.headers("alice"))
     assert routed.status_code == 200, routed.text
     value = routed.json()
-    assert value["routed"] == {"modeling": 2, "mapping": 1} and value["requests"] == ["req_0001", "req_0002"]
+    assert value["routed"] == {"modeling": 2, "mapping": 1, "case_fix": 1, "retest": 1}
+    assert value["requests"] == ["req_0001", "req_0002"] and value["retest"] == ["q5"]
     requests = harness.registry.requests
     assert [(r[1]["kind"], r[1]["attribution"], [c["case_id"] for c in r[1]["cases"]]) for r in requests] == [
         ("eval_fix", "A", ["q1"]), ("eval_fix", "B", ["q2"])]
     assert requests[0][1]["evaluation_id"] == row["id"] and requests[0][2] == "alice"
-    assert harness.service.todos(PACKAGE, "1.3.0") == [{"kind": "eval_mapping", "count": 1, "goto": "datasource"}]
+    assert harness.service.todos(PACKAGE, "1.3.0") == [
+        {"kind": "eval_mapping", "count": 1, "goto": "datasource"},
+        {"kind": "eval_case_fix", "count": 1, "goto": "settings"}]
     rsi = value["rsi"]
     assert rsi["target_agent"] == "kb-consumer" and rsi["package"] == {"id": PACKAGE, "version": "1.3.0"}
+    # D (the question) and E (a runtime error) stay out of RSI; an unknown or missing attribution goes in
     assert rsi["dataset"]["cases"] == [
-        {"case_id": "q4", "input": synthetic_cases(4)[3]["question"], "reference": {"answer": "合成参考答案 4"}},
-        {"case_id": "q5", "input": synthetic_cases(5)[4]["question"], "reference": {"answer": "合成参考答案 5"}}]
+        {"case_id": "q6", "input": synthetic_cases(6)[5]["question"], "reference": {"answer": "合成参考答案 6"}},
+        {"case_id": "q7", "input": synthetic_cases(7)[6]["question"], "reference": {"answer": "合成参考答案 7"}}]
     assert "换热站运维本体" in rsi["name"]
     again = await harness.client.post(f"/v1/packages/{PACKAGE}/optimizations", json=body,
                                       headers=harness.headers("olga"))
@@ -252,7 +257,7 @@ async def test_optimization_waits_for_the_attribution_and_without_one_sends_ever
     assert row["attribution"]["state"] == "unavailable"
     routed = await harness.client.post(f"/v1/packages/{PACKAGE}/optimizations", json=body,
                                        headers=harness.headers("alice"))
-    assert routed.json()["routed"] == {"modeling": 0, "mapping": 0}
+    assert routed.json()["routed"] == {"modeling": 0, "mapping": 0, "case_fix": 0, "retest": 0}
     assert [c["case_id"] for c in routed.json()["rsi"]["dataset"]["cases"]] == ["q1"]
 
 
@@ -275,7 +280,7 @@ async def test_one_open_evaluation_per_user_and_errors_of_the_evaluation_service
     second = await harness.start("1.2.0")
     assert second.status_code == 409 and second.json()["error"]["evaluation_id"] == first.json()["id"]
     await harness.settle(first.json()["id"])
-    harness.evals.releases.clear()
+    harness.evals.releases.clear()  # the evaluation service cannot fetch the version
     failed = await evaluated(harness, "1.2.0")
     assert failed["state"] == "failed" and failed["error"]["code"] == "not_found"
     assert failed["error"]["message"].startswith("评测服务：")
@@ -310,16 +315,18 @@ async def test_an_unconfigured_evaluation_service_answers_unavailable(harness):
 
 
 async def test_publishing_a_version_starts_an_evaluation_when_the_switch_is_on(harness):
-    caller = await harness.caller("alice")
-    assert await harness.service.on_version_created(PACKAGE, "1.3.0", caller=caller) is None
+    delegation = (await harness.caller("alice")).delegation
+    hook = harness.service.on_version_created
+    assert await hook(PACKAGE, "1.3.0", delegation=delegation, name="Alice") is None
     await harness.import_set(synthetic_cases(1), auto_before_publish=True)
-    started = await harness.service.on_version_created(PACKAGE, "1.3.0", caller=caller)
+    started = await hook(PACKAGE, "1.3.0", delegation=delegation, name="Alice")
     assert started["state"] == "queued"
     row = await harness.settle(started["id"])
-    assert row["auto"] == 1 and row["state"] == "completed"
-    harness.registry.add_version("1.5.0")
-    refused = await harness.service.on_version_created(PACKAGE, "1.5.0", caller=caller)
-    assert refused["error"]["code"] == "conflict"
+    assert (row["auto"], row["state"], row["user_name"]) == (1, "completed", "Alice")
+    unknown = await hook(PACKAGE, "9.9.9", delegation=delegation)
+    assert unknown["error"]["code"] == "not_found"
+    anonymous = await hook(PACKAGE, "1.3.0", delegation=None)
+    assert anonymous["error"]["code"] == "auth_required"
 
 
 async def test_forgetting_a_package_drops_its_evaluations(harness):

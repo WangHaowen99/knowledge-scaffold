@@ -20,7 +20,7 @@ from urllib.parse import parse_qs
 import httpx
 from fastapi import FastAPI
 from onto_kit.caller import Access, Caller
-from onto_kit.errors import install_error_handlers
+from onto_kit.errors import ApiError, install_error_handlers
 from onto_kit.keys import KeyRing, parse_keys
 from onto_kit.testing import TokenMinter
 
@@ -37,8 +37,12 @@ CAPABILITIES = ("read", "write", "manage")
 SCOPE_FOR = {"read": frozenset({"onto:read"}), "write": frozenset({"onto:write"}),
              "manage": frozenset({"onto:manage"})}
 PACKAGE = "pkg_demo00000001"
-HUB = {"ontology_id": "heat_station_ops", "release_id": "release_0003",
-       "package_digest": "sha256:" + "a" * 64}
+def release_of(version: str) -> str:
+    return version.replace(".", "-")
+
+
+def served_digest(version: str) -> str:
+    return hashlib.sha256(f"{PACKAGE}@{version}".encode()).hexdigest()
 
 
 class Clock:
@@ -54,20 +58,32 @@ def claims_of(token: str) -> dict[str, Any]:
     return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
 
 
+class FakeReleases:
+    """The Hub-compatible API's view of the registry's versions (onto_hub.hubcompat.package.Releases)."""
+
+    def __init__(self, registry: "FakeRegistry") -> None:
+        self.registry = registry
+
+    async def package_ref(self, package_id: str, version: str) -> dict[str, str]:
+        if (package_id, version) not in self.registry.versions:
+            raise ApiError("not_found", "版本不存在")
+        return {"ontology_id": package_id, "release_id": release_of(version), "package_digest": served_digest(version)}
+
+
 class FakeRegistry:
-    def __init__(self) -> None:
+    def __init__(self, evals: Any = None) -> None:
+        self.evals = evals
         self.packages: dict[str, dict[str, Any]] = {PACKAGE: {"id": PACKAGE, "name": "换热站运维本体"}}
         self.versions: dict[tuple[str, str], dict[str, Any]] = {}
         self.roles: dict[tuple[str, str], str] = {}
         self.requests: list[tuple[str, dict[str, Any], str | None]] = []
         self.events: list[tuple[str, str, dict[str, Any]]] = []
 
-    def add_version(self, version: str, *, kind: str = "release", parent: str | None = None,
-                    hub_ref: dict[str, Any] | None = None) -> None:
+    def add_version(self, version: str, *, kind: str = "release", parent: str | None = None) -> None:
         origin = {"kind": "modeling" if kind == "release" else "mapping"}
-        if hub_ref is not None:
-            origin["hub_ref"] = hub_ref
         self.versions[(PACKAGE, version)] = {"version": version, "kind": kind, "parent": parent, "origin": origin}
+        if self.evals is not None:
+            self.evals.releases.add((PACKAGE, release_of(version)))
 
     async def get_package(self, package_id: str) -> dict | None:
         return self.packages.get(package_id)
@@ -220,7 +236,6 @@ async def build(tmp_path) -> Harness:
     minter = TokenMinter()
     auth = FakeAuth(clock)
     evals = FakeEvalService(auth)
-    evals.releases.add((HUB["ontology_id"], HUB["release_id"]))
     upstreams = Upstreams(clock=clock, minter=minter, auth=auth, eval_app=evals.app, client_id="onto-hub",
                           client_secret=secrets.token_urlsafe(24), consumer_key=secrets.token_urlsafe(24))
     service_key = secrets.token_urlsafe(24)
@@ -241,14 +256,13 @@ async def build(tmp_path) -> Harness:
         clock.now += seconds
         await asyncio.sleep(0)
 
-    registry = FakeRegistry()
-    registry.add_version("1.2.0", hub_ref={**HUB, "release_id": "release_0002"})
-    registry.add_version("1.3.0", parent="1.2.0", hub_ref=HUB)
-    evals.releases.add((HUB["ontology_id"], "release_0002"))
+    registry = FakeRegistry(evals)
+    registry.add_version("1.2.0")
+    registry.add_version("1.3.0", parent="1.2.0")
     for user, role in (("alice", "builder"), ("bob", "asker"), ("olga", "owner")):
         registry.roles[(PACKAGE, user)] = role
-    install(app, registry=registry, settings=SimpleNamespace(), config=config, transport=upstreams.transport(),
-            clock=clock, sleep=sleep)
+    install(app, registry=registry, settings=SimpleNamespace(), packages=FakeReleases(registry), config=config,
+            transport=upstreams.transport(), clock=clock, sleep=sleep)
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://hub.example.com")
     return Harness(app=app, client=client, clock=clock, minter=minter, registry=registry, evals=evals,
                    upstreams=upstreams, config=config, service_key=service_key)

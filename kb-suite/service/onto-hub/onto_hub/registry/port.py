@@ -11,9 +11,10 @@ import asyncio
 import datetime as dt
 import logging
 from collections import OrderedDict
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from onto_kit.caller import Caller
+from onto_kit.delegation import Delegation
 from onto_kit.errors import ApiError
 
 from ..clients.data import DataClient
@@ -23,7 +24,6 @@ from . import diff as diffs
 from . import events as ev
 from . import provenance as prov
 from . import versioning, views
-from .evaluation import EVAL_STATES, MAX_FAILURES, EvaluationPort, clean_failure
 from .mappings import digest, render_zip
 from .package import MANIFEST, TYPES, PackageError, ParsedPackage, parse_package
 from .store import Store, check_package_id, new_id
@@ -36,7 +36,9 @@ MAX_DESCRIPTION = 2000
 DEFAULT_LIMIT, MAX_LIMIT = 50, 200
 AGENT_NAMES = {"kb-consumer": "消费", "kb-modeling": "建模", "deepanalyze": "DeepAnalyze", "jiuwen": "Jiuwen"}
 AGENT_IDS = {"consumer": "kb-consumer", "modeling": "kb-modeling"}
-REQUEST_KINDS = ("add_provenance",)
+REQUEST_KINDS = ("add_provenance", "eval_fix")
+# kinds whose request names one entry of the version (an eval_fix names failed questions instead)
+ENTRY_REQUEST_KINDS = ("add_provenance",)
 REQUEST_STATES = ("queued", "running", "done", "failed", "cancelled")
 LINEAGE_PREVIEW = 5
 LINEAGE_MAX = 200
@@ -54,6 +56,26 @@ def page(limit: int | None, offset: int | None) -> tuple[int, int]:
     return limit, offset or 0
 
 
+class EvaluationHooks(Protocol):
+    """What the registry asks of the evaluation part (``onto_hub.evaluation.service.Evaluations``)."""
+
+    def latest_summary(self, package_id: str, version: str, parent: str | None = None) -> dict | None: ...
+
+    def todos(self, package_id: str, version: str) -> list[dict]: ...
+
+    def settings_view(self, package_id: str) -> dict: ...
+
+    async def update_settings(self, package_id: str, body: Any, caller: Caller) -> dict: ...
+
+    async def on_version_created(self, package_id: str, version: str, *, delegation: Delegation | None,
+                                 name: str = "") -> dict | None: ...
+
+    def forget_package(self, package_id: str) -> None: ...
+
+
+NO_EVAL_SETTINGS = {"set_id": None, "cases": 0, "auto_before_publish": False}
+
+
 def _zero_counts() -> dict[str, int]:
     return {"objects": 0, "relations": 0, "operations": 0, "rules": 0, "metrics": 0, "scripts": 0}
 
@@ -69,14 +91,15 @@ def _same_entries(parent: ParsedPackage, child: ParsedPackage) -> bool:
 class Registry:
     def __init__(self, store: Store, *, tenant: str = "default", data: DataClient | None = None,
                  kbgw: KbgwClient | None = None, events: ev.EventHub | None = None,
-                 evaluation: EvaluationPort | None = None, max_package_bytes: int = 64 * 1024 * 1024,
+                 evaluations: EvaluationHooks | None = None, max_package_bytes: int = 64 * 1024 * 1024,
                  clock: Callable[[], dt.datetime] | None = None) -> None:
         self.store = store
         self.tenant = tenant
         self.data = data
         self.kbgw = kbgw
         self.events = events or ev.EventHub()
-        self.evaluation = evaluation
+        # set by the app once the evaluation part is installed (it needs the registry first)
+        self.evaluations = evaluations
         self.max_package_bytes = max_package_bytes
         self._clock = clock or _utc_now
         self._parsed: OrderedDict[tuple[str, str, str], ParsedPackage] = OrderedDict()
@@ -199,8 +222,10 @@ class Registry:
         await self.events.publish(ev.BUILDING_PROGRESS, package_id, {"building": building})
 
     async def register_release(self, package_id: str, *, zip_bytes: bytes, origin: dict,
-                               created_by: dict) -> dict:
-        return await self._register(package_id, versioning.RELEASE, zip_bytes, None, origin, created_by)
+                               created_by: dict, delegation: Delegation | None = None) -> dict:
+        """``delegation``: the publishing user's, for the automatic evaluation (not in the port)."""
+        return await self._register(package_id, versioning.RELEASE, zip_bytes, None, origin, created_by,
+                                    delegation=delegation)
 
     async def import_release(self, package_id: str, *, version: str, zip_bytes: bytes, origin: dict,
                              created_by: dict) -> dict:
@@ -211,9 +236,10 @@ class Registry:
         return await self._register(package_id, versioning.RELEASE, zip_bytes, None, origin, created_by, version)
 
     async def register_revision(self, package_id: str, *, parent: str, origin: dict, created_by: dict,
-                                zip_bytes: bytes | None = None) -> dict:
+                                zip_bytes: bytes | None = None, delegation: Delegation | None = None) -> dict:
         """A mapping revision of ``parent``: same entries, the next patch number (not in the port)."""
-        return await self._register(package_id, versioning.REVISION, zip_bytes, parent, origin, created_by)
+        return await self._register(package_id, versioning.REVISION, zip_bytes, parent, origin, created_by,
+                                    delegation=delegation)
 
     def zip_path(self, package_id: str, version: str) -> str:
         return str(self.store.zip_path(package_id, version))
@@ -294,7 +320,8 @@ class Registry:
     # ---------- registration ----------
 
     async def _register(self, package_id: str, kind: str, zip_bytes: bytes | None, parent: str | None,
-                        origin: dict, created_by: dict, number: str | None = None) -> dict:
+                        origin: dict, created_by: dict, number: str | None = None, *,
+                        delegation: Delegation | None = None) -> dict:
         async with self._lock(package_id):
             self.need_package(package_id)
             existing = [r["version"] for r in self.version_rows(package_id)]
@@ -330,6 +357,10 @@ class Registry:
             self._remember_parsed(package_id, version, row["digest"], stored)
         await self.events.publish(ev.VERSION_CREATED, package_id, {"version": version, "kind": kind})
         await self.events.publish(ev.PACKAGE_UPDATED, package_id, {"change": "current_version", "version": version})
+        if self.evaluations is not None and delegation is not None:
+            # "evaluate before publishing": never raises, a failed start is logged and evented by the hook
+            await self.evaluations.on_version_created(package_id, version, delegation=delegation,
+                                                      name=str((created_by or {}).get("name") or ""))
         return await self.version_public(self.need_version(package_id, version), version)
 
     async def _parse_upload(self, package_id: str, parent: str | None, zip_bytes: bytes | None) -> ParsedPackage:
@@ -430,19 +461,21 @@ class Registry:
             with self.store.transaction() as conn:
                 for table, column in (("versions", "package_id"), ("materials", "package_id"),
                                       ("questions", "package_id"), ("requests", "package_id"),
-                                      ("evaluations", "package_id"), ("packages", "id")):
+                                      ("packages", "id")):
                     conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (package_id,))  # NOSONAR(S2077)
             await asyncio.to_thread(self.store.remove_package_files, package_id)
         for key in [k for k in self._parsed if k[0] == package_id]:
             self._parsed.pop(key, None)
+        if self.evaluations is not None:
+            self.evaluations.forget_package(package_id)
         await self.events.publish(ev.PACKAGE_UPDATED, package_id, {"change": "deleted"})
 
     def settings_public(self, row: dict[str, Any]) -> dict[str, Any]:
-        stored = row["settings"] or {}
-        return {"default_version": row["current_version"],
-                "eval": stored.get("eval") or {"set_id": None, "cases": 0, "auto_before_publish": False}}
+        """``eval`` comes from the evaluation part, which keeps the package's question set."""
+        found = self.evaluations.settings_view(row["id"]) if self.evaluations is not None else None
+        return {"default_version": row["current_version"], "eval": found or dict(NO_EVAL_SETTINGS)}
 
-    async def put_settings(self, package_id: str, body: dict[str, Any]) -> dict:
+    async def put_settings(self, package_id: str, body: dict[str, Any], caller: Caller | None = None) -> dict:
         row = self.need_package(package_id)
         values: dict[str, Any] = {}
         if "default_version" in body:
@@ -451,7 +484,9 @@ class Registry:
                 raise ApiError("bad_request", "default_version 要是这个包已有的版本")
             values["current_version"] = version
         if "eval" in body:
-            values["settings"] = {**(row["settings"] or {}), "eval": _eval_settings(body.get("eval"))}
+            if self.evaluations is None or caller is None:
+                raise ApiError("unavailable", "评测没有接入")
+            await self.evaluations.update_settings(package_id, body.get("eval"), caller)
         return self.settings_public(await self._update_package(row, values, "settings"))
 
     async def put_access(self, package_id: str, body: dict[str, Any]) -> dict:
@@ -606,9 +641,12 @@ class Registry:
         version_obj = await self.version_public(version_row, row["current_version"], _mapping_health(summary))
         package = await self.parsed(package_id, version)
         sources, _, _ = await self._lineage_sources(package_id, version, package)
+        todos = _todos(package, summary)
+        if self.evaluations is not None:
+            todos += self.evaluations.todos(package_id, version)
         return {
             "counts": version_obj["counts"], "health": version_obj["health"],
-            "todos": _todos(package, summary),
+            "todos": todos,
             "usage": self._usage(package_id, version),
             "eval": version_obj["health"]["eval"],
             "diff": await self.diff(package_id, version, None, DIFF_IN_OVERVIEW),
@@ -639,15 +677,19 @@ class Registry:
     # ---------- requests ----------
 
     async def create_request(self, package_id: str, body: dict[str, Any], caller: Caller) -> dict:
+        """``add_provenance`` names an entry; ``eval_fix`` (from an evaluation's optimization) carries the failed
+        questions of one attributed root cause, kept in ``detail`` with the request."""
         kind, version, entry_id = body.get("kind"), str(body.get("version") or ""), str(body.get("entry_id") or "")
         if kind not in REQUEST_KINDS:
             raise ApiError("bad_request", f"kind 只能取 {', '.join(REQUEST_KINDS)}")
         package = await self.parsed(package_id, version)
-        if entry_id not in package.by_id:
+        needs_entry = kind in ENTRY_REQUEST_KINDS or bool(entry_id)
+        if needs_entry and entry_id not in package.by_id:
             raise ApiError("bad_request", f"条目 {entry_id} 不存在")
+        detail = {k: v for k, v in body.items() if k not in ("kind", "version", "entry_id")} or None
         stamp = self._now()
         row = {"id": new_id("req"), "package_id": package_id, "version": version, "kind": kind,
-               "entry_id": entry_id, "state": "queued", "created_at": stamp, "updated_at": stamp,
+               "entry_id": entry_id, "state": "queued", "created_at": stamp, "updated_at": stamp, "detail": detail,
                "created_by": {"id": caller.user or caller.key, "name": caller.name or caller.user or caller.key}}
         with self.store.transaction() as conn:
             Store.insert(conn, "requests", row)
@@ -658,81 +700,9 @@ class Registry:
     # ---------- evaluations ----------
 
     def _eval_health(self, package_id: str, version: str, parent: str | None) -> dict[str, Any] | None:
-        latest = self._latest_eval(package_id, version)
-        if latest is None:
+        if self.evaluations is None:
             return None
-        before = self._latest_eval(package_id, parent) if parent else None
-        return {"score": latest["score"], "cases": latest["cases"], "failed": latest["failed"], "at": latest["at"],
-                "previous": before["score"] if before else None}
-
-    def _latest_eval(self, package_id: str, version: str) -> dict[str, Any] | None:
-        return self.store.one("SELECT * FROM evaluations WHERE package_id = ? AND version = ? AND state = 'completed'"
-                              " ORDER BY at DESC LIMIT 1", (package_id, version))
-
-    def list_evaluations(self, package_id: str, version: str) -> list[dict[str, Any]]:
-        rows = self.store.all("SELECT * FROM evaluations WHERE package_id = ? AND version = ? ORDER BY created_at DESC",
-                              (package_id, version))
-        return [_eval_public(r) for r in rows]
-
-    async def start_evaluation(self, package_id: str, version: str, set_id: str | None, caller: Caller) -> dict:
-        self.need_version(package_id, version)
-        if self.evaluation is None:
-            raise ApiError("unavailable", "评测服务还没有接入")
-        set_id = set_id or (self.settings_public(self.need_package(package_id))["eval"].get("set_id"))
-        stamp = self._now()
-        row = {"id": new_id("ev"), "package_id": package_id, "version": version, "set_id": set_id, "state": "queued",
-               "created_at": stamp, "created_by": {"id": caller.user or caller.key}}
-        with self.store.transaction() as conn:
-            Store.insert(conn, "evaluations", row)
-        try:
-            await self.evaluation.start(evaluation_id=row["id"], package_id=package_id, version=version,
-                                        zip_path=self.zip_path(package_id, version), set_id=set_id)
-        except ApiError:
-            await self.update_evaluation(row["id"], state="failed")
-            raise
-        await self.events.publish(ev.EVALUATION_UPDATED, package_id, {"evaluation_id": row["id"], "state": "queued",
-                                                                      "version": version})
-        return {"id": row["id"], "state": "queued"}
-
-    async def update_evaluation(self, evaluation_id: str, *, state: str, score: float | None = None,
-                                cases: int | None = None, passed: int | None = None, partial: int | None = None,
-                                failed: int | None = None, at: str | None = None,
-                                failures: list[dict] | None = None) -> None:
-        """Called by the ``EvaluationPort`` implementation as an evaluation progresses."""
-        if state not in EVAL_STATES:
-            raise ValueError(f"unknown evaluation state {state!r}")
-        row = self.store.one("SELECT * FROM evaluations WHERE id = ?", (evaluation_id,))
-        if row is None:
-            raise ApiError("not_found", "评测不存在")
-        values: dict[str, Any] = {"state": state}
-        for name, value in (("score", score), ("cases", cases), ("passed", passed), ("partial", partial),
-                            ("failed", failed)):
-            if value is not None:
-                values[name] = value
-        if state == "completed":
-            values["at"] = at or self._now()
-        if failures is not None:
-            values["failures"] = [clean_failure(f) for f in failures[:MAX_FAILURES]]
-        with self.store.transaction() as conn:
-            Store.update(conn, "evaluations", {"id": evaluation_id}, values)
-        await self.events.publish(ev.EVALUATION_UPDATED, row["package_id"],
-                                  {"evaluation_id": evaluation_id, "state": state, "version": row["version"]})
-
-    def evaluation_row(self, evaluation_id: str) -> dict[str, Any]:
-        row = self.store.one("SELECT * FROM evaluations WHERE id = ?", (evaluation_id,))
-        if row is None:
-            raise ApiError("not_found", "评测不存在")
-        return row
-
-    async def optimize(self, package_id: str, version: str, evaluation_id: str) -> dict:
-        row = self.evaluation_row(evaluation_id)
-        if row["package_id"] != package_id or row["version"] != version:
-            raise ApiError("bad_request", "评测不属于这个包版本")
-        optimize = getattr(self.evaluation, "optimize", None)
-        if optimize is None:
-            raise ApiError("unavailable", "RSI 优化还没有接入")
-        return await optimize(package_id=package_id, version=version, evaluation_id=evaluation_id,
-                              failures=row["failures"] or [])
+        return self.evaluations.latest_summary(package_id, version, parent)
 
 
 # ---------- helpers ----------
@@ -809,19 +779,3 @@ def _attach_mapping(out: dict[str, Any], key: str, mapping: dict[str, Any] | Non
 
 def _complete_join(join: Any) -> bool:
     return isinstance(join, dict) and bool(join.get("from")) and bool(join.get("to"))
-
-
-def _eval_settings(raw: Any) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise ApiError("bad_request", "eval 要是对象")
-    set_id = raw.get("set_id")
-    cases = raw.get("cases", 0)
-    if (set_id is not None and not isinstance(set_id, str)) or not isinstance(cases, int):
-        raise ApiError("bad_request", "eval.set_id 要是字符串或 null，eval.cases 要是整数")
-    return {"set_id": set_id, "cases": cases, "auto_before_publish": bool(raw.get("auto_before_publish"))}
-
-
-def _eval_public(row: dict[str, Any]) -> dict[str, Any]:
-    return {"id": row["id"], "state": row["state"], "score": row["score"], "cases": row["cases"],
-            "passed": row["passed"], "partial": row["partial"], "failed": row["failed"], "at": row["at"],
-            "set_id": row["set_id"]}

@@ -5,7 +5,8 @@
 - ``remote_sets`` / ``remote_sources``: per user, the evaluation service's own records made from them (the
   evaluation service keeps every record private to one user, so each user gets a copy)
 - ``evaluations``: one row per evaluation, with the result snapshot once the run stops
-- ``mapping_todos``: failed cases attributed to the data mapping, waiting on the data source page
+- ``todos``: failed cases attributed to the data mapping (``mapping``, on the data source page) or to the
+  question itself (``case_fix``, on the question set)
 """
 
 from __future__ import annotations
@@ -36,9 +37,10 @@ CREATE TABLE IF NOT EXISTS evaluations (
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT);
 CREATE INDEX IF NOT EXISTS evaluations_by_version ON evaluations (package_id, version, created_at);
 CREATE INDEX IF NOT EXISTS evaluations_by_user ON evaluations (tenant, user, state);
-CREATE TABLE IF NOT EXISTS mapping_todos (
-  evaluation_id TEXT NOT NULL, case_id TEXT NOT NULL, package_id TEXT NOT NULL, version TEXT NOT NULL,
-  detail TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (evaluation_id, case_id));
+CREATE TABLE IF NOT EXISTS todos (
+  evaluation_id TEXT NOT NULL, case_id TEXT NOT NULL, kind TEXT NOT NULL, package_id TEXT NOT NULL,
+  version TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (evaluation_id, case_id, kind));
+CREATE INDEX IF NOT EXISTS todos_by_version ON todos (package_id, version);
 """
 JSON_COLUMNS = ("case_ids", "remote", "error", "summary", "results", "attribution", "routed", "cases", "detail")
 EVALUATION_COLUMNS = ("package_id", "version", "set_id", "set_revision", "case_ids", "state", "auto", "tenant", "user",
@@ -182,19 +184,19 @@ class EvalStore:
     def forget_package(self, package_id: str) -> None:
         """Drop everything of a deleted package; the evaluation service keeps its users' own records."""
         with self._lock, self._db:
-            for table in ("mapping_todos", "evaluations", "remote_sources", "eval_settings", "eval_sets"):
+            for table in ("todos", "evaluations", "remote_sources", "eval_settings", "eval_sets"):
                 self._db.execute(f"DELETE FROM {table} WHERE package_id = ?", (package_id,))  # NOSONAR(S2077) fixed
             self._db.execute("DELETE FROM remote_sets WHERE set_id NOT IN (SELECT id FROM eval_sets)")
 
-    # ---- data mapping todos ----
+    # ---- todos ----
 
-    def add_mapping_todos(self, items: list[dict[str, Any]]) -> None:
+    def add_todos(self, items: list[dict[str, Any]]) -> None:
         with self._lock, self._db:
             for item in items:
-                self._db.execute("INSERT OR REPLACE INTO mapping_todos VALUES (?, ?, ?, ?, ?, ?)",
-                                 (item["evaluation_id"], item["case_id"], item["package_id"], item["version"],
-                                  _encode("detail", item["detail"]), item["created_at"]))
+                self._db.execute("INSERT OR REPLACE INTO todos VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                 (item["evaluation_id"], item["case_id"], item["kind"], item["package_id"],
+                                  item["version"], _encode("detail", item["detail"]), item["created_at"]))
 
-    def mapping_todos(self, package_id: str, version: str) -> list[dict[str, Any]]:
-        return self._all("SELECT * FROM mapping_todos WHERE package_id = ? AND version = ?"
-                         " ORDER BY created_at, case_id", (package_id, version))
+    def todos(self, package_id: str, version: str) -> list[dict[str, Any]]:
+        return self._all("SELECT * FROM todos WHERE package_id = ? AND version = ? ORDER BY created_at, case_id",
+                         (package_id, version))

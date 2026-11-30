@@ -15,7 +15,7 @@ from onto_hub.evaluation import cases as case_sets
 from onto_hub.evaluation import results as res
 from onto_hub.evaluation.config import EvalConfig
 from onto_hub.evaluation.credentials import token_expiry
-from onto_hub.evaluation.service import failed_count, hub_ref_of
+from onto_hub.evaluation.service import failed_count
 
 SUGGESTIONS = """# 评测优化建议 — 2027-01-15 16:00
 
@@ -128,21 +128,14 @@ def test_categories_prefer_knowledge_then_data():
     assert res.attribution_by_case(rows, ["q1"]) == {"q1": [rows[0]]}
 
 
-def test_hub_references_are_normalized_for_the_evaluation_service():
-    digest = "B" * 64
-    assert hub_ref_of({"ontology_id": "o", "release_id": "r", "package_digest": f"sha256:{digest}"}) == {
-        "ontology_id": "o", "release_id": "r", "package_digest": digest.lower()}
-    assert hub_ref_of({"ontology_id": "o", "release_id": "r", "package_digest": "short"})["package_digest"] == ""
-    assert hub_ref_of({"ontology_id": "o"}) is None and hub_ref_of("o") is None
-
-
 def test_settings_come_from_the_environment_and_onto_hub_settings():
     key = secrets.token_urlsafe(16)
     settings = type("Settings", (), {"state_dir": "/tmp/onto-hub-test", "swarm_token_url": "https://swarm.example.com/t",
-                                     "data_url": "https://data.example.com", "consumer_url": "https://c.example.com",
-                                     "consumer_key": key})()
-    env = {"ONTOHUB_EVAL_URL": "https://eval.example.com", "ONTOHUB_EVAL_GATEWAY_TOKEN_ENV": "GATEWAY_KEY_FOR_TEST",
-           "GATEWAY_KEY_FOR_TEST": key, "ONTOHUB_EVAL_AUTH_TOKEN_URL": "https://auth.example.com/token",
+                                     "data_gateway_url": "https://data.example.com",
+                                     "data_gateway_token_env": "GATEWAY_KEY_FOR_TEST",
+                                     "consumer_url": "https://c.example.com", "consumer_key": key})()
+    env = {"ONTOHUB_EVAL_URL": "https://eval.example.com", "GATEWAY_KEY_FOR_TEST": key,
+           "ONTOHUB_EVAL_AUTH_TOKEN_URL": "https://auth.example.com/token",
            "ONTOHUB_EVAL_AUTH_CLIENT_SECRET": key, "ONTOHUB_EVAL_POLL_S": "5"}
     config = EvalConfig.from_env(env, settings)
     assert config.missing() == []

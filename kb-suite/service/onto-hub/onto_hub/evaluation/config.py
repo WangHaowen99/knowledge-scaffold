@@ -1,18 +1,19 @@
 """Settings of the evaluation part (environment variables ``ONTOHUB_EVAL_*``).
 
-Values the rest of onto-hub already has (state directory, Swarm token endpoint, onto-data, consumer adapter)
-are taken from the onto-hub settings object when the variable here is empty. Secret values are read from the
-environment only and never come from a configuration file.
+Values the rest of onto-hub already has (state directory, Swarm token endpoint, data gateway, consumer
+adapter) come from the onto-hub settings object. Secret values are read from the environment only and never
+come from a configuration file.
 
 Required for evaluations (without them starting one answers 503 and says which are missing):
 
 - ``ONTOHUB_EVAL_URL``: the evaluation service's origin (it serves ``/evaluation/api``)
-- ``ONTOHUB_EVAL_GATEWAY_URL``: onto-data's data gateway as the consumer engine reaches it (default
-  ``ONTOHUB_DATA_URL``), and its key in ``ONTODATA_GATEWAY_KEY`` (another variable name with
-  ``ONTOHUB_EVAL_GATEWAY_TOKEN_ENV``)
+- the data gateway as the consumer engine reaches it (``ONTOHUB_EVAL_GATEWAY_URL``, default
+  ``ONTOHUB_DATA_GATEWAY_URL``) and the gateway key itself in onto-hub's environment, in the variable named by
+  ``ONTOHUB_EVAL_GATEWAY_TOKEN_ENV`` (default ``ONTOHUB_DATA_GATEWAY_TOKEN_ENV``, i.e. ``ONTODATA_GATEWAY_KEY``):
+  the evaluation service hands it to the consumer engine with the data source
 - ``ONTOHUB_EVAL_AUTH_TOKEN_URL``, ``ONTOHUB_EVAL_AUTH_CLIENT_SECRET``: auth-server's ``/token`` and the secret
   of client ``onto-hub`` (``ONTOHUB_EVAL_AUTH_CLIENT_ID``, ``ONTOHUB_EVAL_AUTH_AUDIENCE`` to change the defaults)
-- ``ONTOHUB_SWARM_TOKEN_URL`` and ``ONTOHUB_CONSUMER_URL`` / ``ONTOHUB_CONSUMER_KEY`` (shared with onto-hub)
+- ``ONTOHUB_SWARM_TOKEN_URL``, ``ONTOHUB_CONSUMER_URL`` and ``CONSUMER_ADAPTER_HUB_KEY`` (onto-hub settings)
 
 Optional: ``ONTOHUB_EVAL_CONCURRENCY`` (4), ``ONTOHUB_EVAL_POLL_S`` (15), ``ONTOHUB_EVAL_TIMEOUT_S`` (30),
 ``ONTOHUB_EVAL_PREPARE_TIMEOUT_S`` (180), ``ONTOHUB_EVAL_RENEW_BELOW_S`` (600),
@@ -92,28 +93,29 @@ class EvalConfig:
     def from_env(cls, env: Mapping[str, str] | None = None, settings: Any = None) -> "EvalConfig":
         env = os.environ if env is None else env
 
-        def shared(name: str, attribute: str, default: str = "") -> str:
-            return _text(env, name) or str(getattr(settings, attribute, "") or default)
+        def shared(attribute: str, default: str = "") -> str:
+            return str(getattr(settings, attribute, "") or default)
 
-        token_env = _text(env, "ONTOHUB_EVAL_GATEWAY_TOKEN_ENV", DEFAULT_GATEWAY_KEY_VAR)
+        token_env = _text(env, "ONTOHUB_EVAL_GATEWAY_TOKEN_ENV",
+                          shared("data_gateway_token_env", DEFAULT_GATEWAY_KEY_VAR))
         concurrency = int(_number(env, "ONTOHUB_EVAL_CONCURRENCY", 4))
         if concurrency > 16:
             raise ValueError("ONTOHUB_EVAL_CONCURRENCY must be at most 16")
         return cls(
             service_url=_text(env, "ONTOHUB_EVAL_URL"),
-            gateway_url=shared("ONTOHUB_EVAL_GATEWAY_URL", "data_url"),
+            gateway_url=_text(env, "ONTOHUB_EVAL_GATEWAY_URL") or shared("data_gateway_url"),
             gateway_token_env=token_env,
             gateway_token=_text(env, token_env),
             auth_token_url=_text(env, "ONTOHUB_EVAL_AUTH_TOKEN_URL"),
             auth_client_id=_text(env, "ONTOHUB_EVAL_AUTH_CLIENT_ID", "onto-hub"),
             auth_client_secret=_text(env, "ONTOHUB_EVAL_AUTH_CLIENT_SECRET"),
             auth_audience=_text(env, "ONTOHUB_EVAL_AUTH_AUDIENCE", "knowledge-scaffold"),
-            swarm_token_url=shared("ONTOHUB_SWARM_TOKEN_URL", "swarm_token_url"),
+            swarm_token_url=shared("swarm_token_url"),
             swarm_audience=_text(env, "ONTOHUB_EVAL_SWARM_AUDIENCE", "ks-auth"),
             swarm_scope=_text(env, "ONTOHUB_EVAL_SWARM_SCOPE", "ks:act"),
-            consumer_url=shared("ONTOHUB_CONSUMER_URL", "consumer_url"),
-            consumer_key=shared("ONTOHUB_CONSUMER_KEY", "consumer_key"),
-            state_dir=shared("ONTOHUB_STATE_DIR", "state_dir", "/data"),
+            consumer_url=shared("consumer_url"),
+            consumer_key=shared("consumer_key"),
+            state_dir=shared("state_dir", "/data"),
             concurrency=concurrency,
             poll_s=_number(env, "ONTOHUB_EVAL_POLL_S", 15.0),
             timeout_s=_number(env, "ONTOHUB_EVAL_TIMEOUT_S", 30.0),

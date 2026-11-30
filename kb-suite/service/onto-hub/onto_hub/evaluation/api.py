@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .client import EvalServiceClient
 from .config import EvalConfig
 from .credentials import Credentials
-from .ports import EvaluationRegistry, EvaluationWorkspaces
+from .ports import EvaluationRegistry, EvaluationWorkspaces, PackageRefs
 from .service import Evaluations
 from .store import EvalStore
 from .workspaces import ConsumerWorkspaces
@@ -134,13 +134,15 @@ async def optimize(request: Request, package_id: str, body: OptimizeBody) -> dic
     return await _service(request).optimize(package_id, body.version, body.evaluation_id, caller)
 
 
-def install(app: FastAPI, *, registry: EvaluationRegistry, settings: Any, config: EvalConfig | None = None,
-            workspaces: EvaluationWorkspaces | None = None, transport: httpx.AsyncBaseTransport | None = None,
-            clock: Callable[[], float] = time.time, sleep=asyncio.sleep) -> None:
+def install(app: FastAPI, *, registry: EvaluationRegistry, settings: Any, packages: PackageRefs | None = None,
+            config: EvalConfig | None = None, workspaces: EvaluationWorkspaces | None = None,
+            transport: httpx.AsyncBaseTransport | None = None, clock: Callable[[], float] = time.time,
+            sleep=asyncio.sleep) -> None:
     """Mount the routes and put ``Evaluations`` on ``app.state.evaluations``.
 
-    ``settings`` is onto-hub's settings object (``state_dir``, ``swarm_token_url``, ``data_url``,
-    ``consumer_url``, ``consumer_key`` are read from it when the ``ONTOHUB_EVAL_*`` variables are empty). The
+    ``settings`` is onto-hub's settings object (``state_dir``, ``swarm_token_url``, ``data_gateway_url``,
+    ``data_gateway_token_env``, ``consumer_url``, ``consumer_key``). ``packages`` is the Hub-compatible API's
+    ``Releases`` (what the evaluation service fetches for a version); without it evaluations answer 503. The
     other arguments are for tests. The delegation verifier is ``app.state.access.verifier``, read when needed.
     Call ``await app.state.evaluations.aclose()`` when the app shuts down."""
     config = config or EvalConfig.from_env(settings=settings)
@@ -160,5 +162,5 @@ def install(app: FastAPI, *, registry: EvaluationRegistry, settings: Any, config
                                         transport=transport)
     app.state.evaluations = Evaluations(registry=registry, store=EvalStore(config.state_dir), config=config,
                                         client=client, credentials=credentials, workspaces=workspaces,
-                                        clock=clock, sleep=sleep)
+                                        packages=packages, clock=clock, sleep=sleep)
     app.include_router(router)

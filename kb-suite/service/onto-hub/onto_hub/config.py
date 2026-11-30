@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     event_buffer_s: int = 1800
     # demo deployments: register the packages found here when the registry is empty (see README)
     seed_dir: str = ""
+    # Hub-compatible package API for the evaluation service (ontology-package/v1 §9.1): the service token it
+    # sends (its EVAL_HUB_SERVICE_TOKEN) and how its users' auth-server tokens are checked
+    hubcompat_service_token: str = ""
+    ks_auth_jwks_url: str = ""
+    ks_auth_issuer: str = ""
+    ks_auth_audience: str = "knowledge-scaffold"
+    # federated auth-server users are named <prefix><tenant>.<user>
+    ks_auth_user_prefix: str = "kbs."
 
     def required_keys(self) -> frozenset[str]:
         return frozenset(k.strip() for k in self.trust_required_keys.split(",") if k.strip())
