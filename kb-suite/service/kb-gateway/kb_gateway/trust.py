@@ -233,7 +233,8 @@ class SessionBindings:
 @dataclass
 class Trust:
     """The gateway's delegation settings: ``off`` ignores tokens, ``optional`` honours them when present,
-    ``required`` also refuses the keys in ``required_keys`` when a call carries no user."""
+    ``required`` also gives the keys in ``required_keys`` no knowledge base when a call carries no user
+    (the call itself still works: an MCP handshake or a tool listing needs nobody's data)."""
 
     mode: str = "off"
     verifier: Verifier | None = None
@@ -252,8 +253,11 @@ class Trust:
     def enabled(self) -> bool:
         return self.mode != "off"
 
+    def user_required(self, key_name: str) -> bool:
+        return self.mode == "required" and key_name in self.required_keys
+
     async def delegation(self, key_name: str, headers: Mapping[str, str]) -> Delegation | None:
-        """The user a call is made for, or None; raises 401 for a bad token or a missing required one."""
+        """The user a call is made for, or None; raises 401 for a bad token."""
         if not self.enabled:
             return None
         token = headers.get(TOKEN_HEADER)
@@ -263,6 +267,4 @@ class Trust:
             found = await self.verifier.verify(token)
         elif key_name in self.binding_keys and headers.get("x-session-id"):
             found = self.bindings.get(headers["x-session-id"])
-        if found is None and self.mode == "required" and key_name in self.required_keys:
-            raise AuthError(401, "this caller must act for a signed-in user (no delegation token)")
         return found

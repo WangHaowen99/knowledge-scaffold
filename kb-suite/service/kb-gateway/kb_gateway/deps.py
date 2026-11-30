@@ -93,6 +93,10 @@ async def resolve(headers: Mapping[str, str]) -> Principal:
     principal = current.keys.authenticate(extract_token(headers))
     user = await current.trust.delegation(principal.name, headers)
     if user is None:
+        if current.trust.user_required(principal.name):
+            # fail closed: nobody to act for, so no knowledge base and nothing to change
+            return replace(principal, capabilities=principal.capabilities & {CAP_RETRIEVE}, kb_allowlist=(),
+                           restricted=True)
         return principal
     readable = [kb for kb, access in current.access.get_many(await current.all_kb_ids()).items()
                 if access.allows(user, READ)]
@@ -124,6 +128,8 @@ def authorize(principal: Principal, kb_id: str, action: str, path: str = "") -> 
     """The user's role on ``kb_id`` must cover ``action``; a bare service key keeps its old reach."""
     user = principal.user
     if user is None:
+        if principal.scoped and kb_id not in principal.kb_allowlist:
+            raise AuthError(403, "这个调用没有代表任何用户，不能访问知识库")
         return
     current = state()
     allowed = current.access.get(kb_id).allows(user, action)
@@ -162,7 +168,7 @@ def on_doc(capability: str):
 
     async def dependency(doc_id: str, request: Request) -> Principal:
         principal = await caller(request, capability)
-        if principal.user is not None:
+        if principal.user is not None or principal.scoped:
             authorize(principal, await kb_of_document(doc_id), ACTION_OF[capability], request.url.path)
         return principal
 

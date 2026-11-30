@@ -72,7 +72,9 @@ async def me(principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
 
 
 def _require_admin(principal: Principal) -> None:
-    """Deployment-wide settings: with a user, only a kb-admin may read or change them."""
+    """Deployment-wide settings: with a user, only a kb-admin may change them; a scoped call without one never."""
+    if principal.user is None and principal.restricted:
+        raise AuthError(403, "这个调用没有代表任何用户，不能修改部署级设置")
     if principal.user is not None and not principal.user.is_admin():
         state().audit.write(principal.user, principal.name, MANAGE, "deployment settings", "denied")
         raise AuthError(403, "只有知识库管理员可以修改部署级设置")
@@ -94,6 +96,8 @@ async def config_meta(backend: str | None = None, _: Principal = Depends(need(CA
 @router.get("/kbs")
 async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
     items, unavailable = await ops.list_kbs(registry())
+    if principal.user is None and principal.restricted:
+        items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
     if principal.user is not None:
         # a user sees the knowledge bases they may read, each with their role on it
         access = state().access.get_many([kb["id"] for kb in items if kb["id"] in principal.kb_allowlist])

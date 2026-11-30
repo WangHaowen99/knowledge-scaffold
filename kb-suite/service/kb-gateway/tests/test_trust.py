@@ -78,7 +78,13 @@ def test_without_a_token_a_key_keeps_its_reach_unless_required(trusted):
     with trusted("optional") as client:
         assert ids(client.get("/v1/kbs", headers=auth())) == {"kb1", "wk_kb1"}
     with trusted("required") as client:
-        assert client.get("/v1/kbs", headers=auth()).status_code == 401
+        # no user: the call works but reaches no knowledge base and changes nothing
+        assert ids(client.get("/v1/kbs", headers=auth())) == set()
+        assert client.get("/v1/kbs/kb1", headers=auth()).status_code == 403
+        assert client.get("/v1/documents/d1", headers=auth()).status_code == 403
+        assert client.post("/v1/kbs", headers=auth(), json={"name": "x"}).status_code == 403
+        assert client.put("/v1/mineru", headers=auth(),
+                          json={"enabled": False, "api_url": "", "mode": "pipeline"}).status_code == 403
 
 
 def test_legacy_knowledge_bases_are_visible_in_their_tenant_only(trusted):
@@ -161,7 +167,7 @@ def test_deployment_settings_need_a_kb_admin(trusted):
 def test_da_session_binding(trusted):
     with trusted("required") as client:
         # an unbound DA session cannot act for anybody
-        assert client.post("/v1/tools/kb_search", headers=da("kb1"), json={"query": "x"}).status_code == 401
+        assert client.post("/v1/tools/kb_search", headers=da("kb1"), json={"query": "x"}).status_code == 403
         resp = client.put("/v1/trust/sessions/s1", headers=as_user(token("carol", tenant="tenant-b",
                                                                          actor="agent:deepanalyze"), "mcp-key"))
         assert resp.status_code == 200 and resp.json()["user"] == "carol"

@@ -97,7 +97,7 @@ kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（`deploy/comp
 |---|---|---|
 | `KBS_TRUST_MODE`（kb-suite） | `off`（默认）\| `on` | `on`：edge 要求登录，Swarm 入口验身份断言，网关按 `required` 校验 |
 | `JIUWENSWARM_TRUST_MODE`（Swarm 补丁） | `off` \| `on` | `off` 时补丁不改变 Swarm 的任何行为 |
-| `KBGW_TRUST_MODE`（网关） | `off` \| `optional` \| `required` | `optional` 有令牌就校验；`required` 另外拒绝不带用户的 `plugin`、`mcp`、`da` 密钥调用 |
+| `KBGW_TRUST_MODE`（网关） | `off` \| `optional` \| `required` | `optional` 有令牌就校验；`required` 时 `plugin`、`mcp`、`da` 密钥的调用不带用户就看不到任何知识库、也改不了设置（调用本身照常应答，MCP 握手和列工具不受影响） |
 
 ## 8. 兼容
 
