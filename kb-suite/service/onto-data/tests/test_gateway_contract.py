@@ -160,7 +160,8 @@ def test_a_numbered_station_that_is_not_there_is_reported_not_dropped(mapped):
     planned = plan(catalog, "补水泵", requested_fields(field_keys, question), field_keys, question, 100)
     body = {"protocol_version": "1.0", "request_id": "request_nomatch", "profile": PROFILE,
             "catalog_revision": planned["revision"], "resource": planned["resource"],
-            "operation": planned["operation"], "arguments": planned["arguments"], "page": {"limit": 100, "cursor": None}}
+            "operation": planned["operation"], "arguments": planned["arguments"],
+            "page": {"limit": 100, "cursor": None}}
     resp = mapped.client.post("/v1/query", json=body,
                               headers=mapped.headers("gateway", user=None, **{"Idempotency-Key": "request_nomatch"}))
     assert resp.status_code == 404

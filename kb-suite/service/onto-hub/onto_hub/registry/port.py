@@ -468,7 +468,8 @@ class Registry:
             found = mats.borrow_ids(rows)
             missing = {p: s for p, s in rows.items() if p not in found and mats.needs_ids(s)}
             asked = self._ids_asked.get(package_id)
-            if missing and self.kbgw is not None and (asked is None or time.monotonic() - asked >= IDS_RETRY_S):
+            due = asked is None or time.monotonic() - asked >= IDS_RETRY_S
+            if missing and self.kbgw is not None and due:
                 self._ids_asked[package_id] = time.monotonic()
                 found.update(await mats.look_up(self.kbgw, missing))
             if found:

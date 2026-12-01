@@ -130,7 +130,8 @@ def test_categories_prefer_knowledge_then_data():
 
 def test_settings_come_from_the_environment_and_onto_hub_settings():
     key = secrets.token_urlsafe(16)
-    settings = type("Settings", (), {"state_dir": "/tmp/onto-hub-test", "swarm_token_url": "https://swarm.example.com/t",
+    settings = type("Settings", (), {"state_dir": "/tmp/onto-hub-test",
+                                     "swarm_token_url": "https://swarm.example.com/t",
                                      "data_gateway_url": "https://data.example.com",
                                      "data_gateway_token_env": "GATEWAY_KEY_FOR_TEST",
                                      "consumer_url": "https://c.example.com", "consumer_key": key})()

@@ -169,7 +169,8 @@ class SwarmHost:
         return _enabled(section.get("enabled") if isinstance(section, dict) else None)
 
     def default_model(self) -> str:
-        from jiuwenswarm.common.config import get_config, get_default_models  # noqa: PLC0415 - Swarm modules, present only in Swarm
+        # Swarm's own modules, present only inside Swarm
+        from jiuwenswarm.common.config import get_config, get_default_models  # noqa: PLC0415
 
         config = get_config() or {}
         models = config.get("models") if isinstance(config, dict) else None
@@ -192,7 +193,8 @@ class SwarmHost:
 
     async def call(self, client: Any, method: str, params: dict[str, Any], *, session_id: str | None,
                    user_id: str | None) -> tuple[bool, dict[str, Any]]:
-        from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields  # noqa: PLC0415 - Swarm modules, present only in Swarm
+        # Swarm's own modules, present only inside Swarm
+        from jiuwenswarm.common.e2a.request_wire import e2a_from_agent_fields  # noqa: PLC0415
 
         envelope = e2a_from_agent_fields(
             request_id=f"kb-onto-rsi-{time.time_ns()}", req_method=method, params=params,

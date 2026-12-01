@@ -126,7 +126,7 @@ def _cn_number(text: str) -> int | None:
     head, _, tail = text.partition("十")
     tens = _CN_DIGITS.get(head) if head else 1
     ones = _CN_DIGITS.get(tail) if tail else 0
-    if tens is None or ones is None or len(head) > 1 or len(tail) > 1:
+    if None in (tens, ones) or max(len(head), len(tail)) > 1:
         return None
     return tens * 10 + ones
 
@@ -331,7 +331,8 @@ async def understand(q: str, mapping: dict[str, Any], key: str, *, load_values: 
                     measures=_named_attributes(q, mapping, key))
     parsed.leftover = [t for t in _LEFTOVER.findall(leftover_text) if not t.isdigit() or len(t) > 1]
     values = {**categorical, **identifying}
-    if (parsed.leftover or numbered) and llm is not None and llm.available:
+    model_usable = llm is not None and llm.available
+    if (parsed.leftover or numbered) and model_usable:
         await _ask_model(parsed, q, key, fields_, values, llm, model_timeout_s)
     parsed.unresolved = [ref for ref in numbered if not any(_owner(k, key).endswith(ref[-1]) for k in parsed.filters)]
     return parsed

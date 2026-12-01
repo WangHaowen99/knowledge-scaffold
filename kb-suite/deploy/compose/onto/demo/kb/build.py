@@ -354,7 +354,8 @@ def normalize_zip(data: bytes, day: date) -> bytes:
         for info in source.infolist():
             body = source.read(info.filename)
             if info.filename == "docProps/core.xml":
-                body = _CORE_DATE.sub(lambda m: f"{m.group(1)}{stamp}{m.group(3)}", body.decode("utf-8")).encode("utf-8")
+                text = _CORE_DATE.sub(lambda m: f"{m.group(1)}{stamp}{m.group(3)}", body.decode("utf-8"))
+                body = text.encode("utf-8")
             if info.filename == "docProps/app.xml":
                 body = _APPLICATION.sub(f"<Application>{AUTHOR}</Application>", body.decode("utf-8")).encode("utf-8")
             member = zipfile.ZipInfo(info.filename, date_time=(day.year, day.month, day.day, 0, 0, 0))

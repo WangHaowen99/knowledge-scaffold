@@ -172,7 +172,9 @@ def create_app(settings: Settings | None = None, *, clock=time.time) -> FastAPI:
         return login_page(_safe_next(next))
 
     @app.post("/auth/login")
-    async def login(username: str = Form(""), password: str = Form(""), next: str = Form("/")) -> Response:  # noqa: A002
+    async def login(
+        username: str = Form(""), password: str = Form(""), next: str = Form("/"),  # noqa: A002
+    ) -> Response:
         now = clock()
         name = username.strip().lower()
         target = _safe_next(next)

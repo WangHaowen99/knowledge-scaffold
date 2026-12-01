@@ -206,8 +206,8 @@ def rerun_target(node: dict | None) -> str:
     head = target.split()[0]
     for action in (node or {}).get("actions") or []:
         words = str(action.get("target") or "").split()
-        if action.get("kind") == "start" and not action.get("verify") and words[:1] == [head] \
-                and RESEARCH_APPEND in words[1:]:
+        appends = words[:1] == [head] and RESEARCH_APPEND in words[1:]
+        if action.get("kind") == "start" and not action.get("verify") and appends:
             return " ".join(words)
     return f"{head} {RESEARCH_APPEND}"
 
