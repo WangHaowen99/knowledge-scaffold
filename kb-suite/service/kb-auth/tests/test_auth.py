@@ -53,7 +53,7 @@ def test_password_hash_round_trip():
 
 def test_plain_passwords_are_rejected():
     with pytest.raises(UserFileError):
-        parse_users({"users": [{"id": "alice", "tenant": "t", "password": "secret"}]})
+        parse_users({"users": [{"id": "alice", "tenant": "t", "password": PASSWORD}]})
 
 
 def test_verify_without_session_is_401(env):
@@ -153,3 +153,16 @@ def test_login_page_escapes_next(env):
     client, _, _ = env
     page = client.get('/auth/login?next=/"><script>').text
     assert "<script>" not in page
+
+
+def test_cli_prints_hash_to_stdout_and_errors_to_stderr(monkeypatch, capsys):
+    from kb_auth import cli
+
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": PASSWORD)
+    assert cli.main(["cli", "hash-password"]) == 0
+    out, err = capsys.readouterr()
+    assert check_password(PASSWORD, out.strip()) and err == ""
+
+    assert cli.main(["cli"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("usage:")

@@ -237,7 +237,7 @@ def test_jwks_is_fetched_once_and_again_for_a_new_key(monkeypatch):
 
     monkeypatch.setattr(trust_mod.httpx, "AsyncClient", FakeClient)
     monkeypatch.setattr(trust_mod, "JWKS_MIN_REFRESH_S", 0.0)
-    verifier = Verifier("http://swarm.example.com/jwks", ISSUER, AUDIENCE)
+    verifier = Verifier("https://swarm.example.com/jwks", ISSUER, AUDIENCE)
     assert asyncio.run(verifier.verify(token())).user == "alice"
     assert asyncio.run(verifier.verify(token())).user == "alice"
     assert len(calls) == 1

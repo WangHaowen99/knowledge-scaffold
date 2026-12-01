@@ -15,8 +15,8 @@ from deepanalyze_harness import DeepAnalyzeConfig, DeepAnalyzeHarness
 
 from test_harness import TEXT_TURN, FakeDA, context, payloads, run_turn, sse
 
-GATEWAY = "http://kb-gateway.example.com"
-SWARM = "http://swarm.example.com"
+GATEWAY = "https://kb-gateway.example.com"
+SWARM = "https://swarm.example.com"
 
 
 class World(FakeDA):
