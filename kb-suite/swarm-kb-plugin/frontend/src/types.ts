@@ -166,7 +166,7 @@ export interface DocumentItem {
   error_message: string | null;
   summary: string | null;
   summary_status: string;
-  chunk_count: number;
+  chunk_count: number | null;
   l1_chars: number | null;
   created_at: string;
   processed_at: string | null;
