@@ -2771,6 +2771,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - `GET .../deps/{name}/versions?offset=0&limit=100`：已发布版本及 `recommendation`、`selectable`、停止推荐原因。
 - `POST .../deps/{name}/updates`：`{request_id, release_id}`，返回唯一有效 `update`；固定主线、模式、插件、解析器与目标摘要。
 - `POST .../deps/updates/{update_id}/preview`：`{choices?, edits?}`。不传时恢复保存的选择；`choices` 接受 `upstream`、`local`、`manual` 或 `{action:"rename", key}`，按冲突与模式限制；`edits` 为本体相对路径到完整候选文本的映射，最多 100 个文件、单文件 512 KiB、总计 2 MiB。响应含冲突、三方比较、保护检查及已保存选择；每次展示至多 20 个冲突，未处理项优先，重新检查后展示后续未处理项。
+  人工文本只用于最终选择 `manual` 的冲突。整文件冲突使用完整人工候选；对象成员或正文冲突只从中读取选中的部分，其余内容沿用正常合并结果。
 - `POST .../deps/updates/{update_id}/complete`：`{request_id}`，重新计算并全量检查，通过后原子保存且解除暂停，重复成功请求返回原提交。
 - `DELETE .../write-pause`：`{request_id, update_id}`，仅取消对应有效批次；旧任务永久失效，不能解除其他批次暂停。提交正在恢复时保持暂停。
 

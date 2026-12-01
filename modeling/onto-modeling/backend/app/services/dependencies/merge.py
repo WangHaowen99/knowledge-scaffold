@@ -8,6 +8,8 @@ from pathlib import Path
 
 from ..workspace.errors import WorkspaceError
 
+_MANUAL = object()
+
 
 def _migrate_local_links(files, source, target, model):
     """Rename only explicit local wiki links; upstream bytes stay untouched."""
@@ -149,6 +151,8 @@ def merge_files(old: dict[str, bytes], new: dict[str, bytes], local: dict[str, b
             conflicts.append(item)
             return current
         resolutions.append({"id": handle, "choice": choice, "kind": kind})
+        if choice == "manual":
+            return edits[path].encode("utf-8") if handle == path else _MANUAL
         return upstream if choice == "upstream" else current
 
     for path in sorted(set(old) | set(new) | set(local)):
@@ -172,16 +176,13 @@ def merge_files(old: dict[str, bytes], new: dict[str, bytes], local: dict[str, b
         elif upstream == before or upstream == current:
             selected = current
         elif path.startswith("object/") and path.endswith(".md") and current is not None:
-            selected = _merge_object(path, before, upstream, current, model, resolve, level, overrides)
+            selected = _merge_object(path, before, upstream, current, model, resolve, level, overrides,
+                                     edits.get(path))
         else:
             selected = resolve(path, "modified", path, before, upstream, current,
                                ["upstream", "local"] if level == "retain" else ["upstream"])
         if selected is not None:
             output[path] = selected
-    for path, content in edits.items():
-        if path not in output:
-            raise WorkspaceError("人工候选只能编辑本次本体文件", 400, "invalid_argument")
-        output[path] = content.encode("utf-8")
     for conflict in review:
         content = output.get(conflict["path"].removeprefix("ontology/"), b"")
         conflict["candidate"] = content.decode("utf-8", errors="replace")[:32000]
@@ -189,11 +190,22 @@ def merge_files(old: dict[str, bytes], new: dict[str, bytes], local: dict[str, b
     return {"files": output, "conflicts": conflicts, "resolutions": resolutions, "review": review}
 
 
-def _merge_object(path, old, new, local, model, resolve, level, overrides):
+def _merge_object(path, old, new, local, model, resolve, level, overrides, draft):
     key = model.decode_filename(Path(path).stem)
     a, b, c = [model.parse_member_view(data.decode("utf-8"), object_key=key) for data in (old, new, local)]
     if not all(view["valid"] for view in (a, b, c)):
         return resolve(path, "parse_failed", path, old, new, local, ["upstream"])
+    draft_view = None
+
+    def manual_view():
+        nonlocal draft_view
+        if draft_view is None:
+            draft_view = model.parse_member_view(draft, object_key=key)
+            if not draft_view["valid"]:
+                raise WorkspaceError("无法解析人工候选中的对象成员", 409, "merge_parse_failed",
+                                     {"path": "ontology/" + path})
+        return draft_view
+
     selected = {}
     for identity in sorted(set(a["members"]) | set(b["members"]) | set(c["members"])):
         group = "attributes" if identity[0] == "attribute" else "relations"
@@ -217,7 +229,14 @@ def _merge_object(path, old, new, local, model, resolve, level, overrides):
         else:
             pick = resolve(handle, "modified_member", path, av, bv, cv,
                            ["upstream", "local"] if level == "retain" else ["upstream"])
-        if pick is not None:
+        if pick is _MANUAL:
+            row = manual_view()["members"].get(identity)
+            if row is not None:
+                selected[identity] = row
+            elif bv is not None:
+                raise WorkspaceError("人工候选须保留选中的继承成员", 409, "merge_parse_failed",
+                                     {"path": "ontology/" + path, "member": member})
+        elif pick is not None:
             selected[identity] = b["members"][identity] if pick is bv else c["members"][identity]
     body_covered = any(record.get("path") == "ontology/" + path and record.get("member") == "body"
                        for record in overrides.values())
@@ -228,6 +247,9 @@ def _merge_object(path, old, new, local, model, resolve, level, overrides):
     else:
         template = resolve(path + "#body", "modified_body", path, old, new, local,
                            ["upstream", "local"] if level == "retain" else ["upstream"])
+        if template is _MANUAL:
+            manual_view()
+            template = draft.encode("utf-8")
     try:
         return replace_members(template, selected, model, key)
     except WorkspaceError:

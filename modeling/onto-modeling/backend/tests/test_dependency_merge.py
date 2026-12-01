@@ -91,6 +91,36 @@ def test_manual_candidate_keeps_conflict_review_and_full_file():
     assert result["review"][0]["candidate"] == content
 
 
+@pytest.mark.parametrize("choice, expected", [("upstream", b"upstream rule"), ("local", b"local rule")])
+def test_changing_manual_choice_ignores_the_old_draft(choice, expected):
+    path = "rule/rule_a.md"
+    result = merge_files(
+        {path: b"baseline rule"}, {path: b"upstream rule"}, {path: b"local rule"},
+        contracts.default().onto_metamodel, level="retain",
+        choices={path: choice}, edits={path: "old synthetic draft"},
+    )
+    assert not result["conflicts"]
+    assert result["resolutions"][0]["choice"] == choice
+    assert result["files"][path] == expected
+
+
+def test_manual_file_draft_respects_an_explicit_member_choice():
+    old = DOC.replace("\n\n# 关联对象", "\n" + FIELD + "\n# 关联对象")
+    upstream = old.replace("合成编号", "upstream id").replace("合成名称", "upstream name")
+    local = old.replace("合成编号", "local id").replace("合成名称", "local name")
+    conflicts = merge(old=old, new=upstream, local=local, level="retain")["conflicts"]
+    id_conflict, name_conflict = [item["id"] for item in conflicts]
+    choices = {id_conflict: "upstream", name_conflict: "manual"}
+    draft = local.replace("local name", "reviewed name")
+    result = merge(old=old, new=upstream, local=local, level="retain", choices=choices, edits={PATH: draft})
+    assert not result["conflicts"]
+    assert result["files"][PATH].decode() == draft.replace("local id", "upstream id")
+
+
+def test_unselected_draft_does_not_change_conflict_free_file():
+    assert merge(edits={PATH: "unselected draft"})["files"][PATH] == DOC.encode()
+
+
 def test_merge_renders_reordered_columns_without_changing_meaning():
     upstream = DOC.replace("中文名称 | 英文名称 | 类型 | 描述", "英文名称 | 类型 | 描述 | 中文名称")
     upstream = upstream.replace("编号 | item_id | string | 合成编号", "item_id | string | upstream | 编号")

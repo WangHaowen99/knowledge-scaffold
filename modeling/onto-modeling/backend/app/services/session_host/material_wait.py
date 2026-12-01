@@ -17,6 +17,7 @@ from pathlib import Path
 COMMANDS = frozenset({
     "/ontology-research", "/ontology-extract-object", "/ontology-extract-operation",
     "/ontology-extract-rule-metric", "/ontology-validate",
+    "/scenario-builder-init", "/scenario-builder-build",
 })
 REASON = "waiting_materials"
 WAIT_LIMIT_S = 600
