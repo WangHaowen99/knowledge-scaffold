@@ -36,7 +36,8 @@ class StructuredModel:
     def available(self) -> bool:
         return bool(self.base_url and self.model)
 
-    async def ask(self, system: str, payload: dict[str, Any]) -> dict | None:
+    async def ask(self, system: str, payload: dict[str, Any], *, timeout_s: float | None = None) -> dict | None:
+        """``timeout_s`` caps this call below the client's own timeout (a caller with rules to fall back on)."""
         if not self.available:
             return None
         body = {
@@ -46,7 +47,8 @@ class StructuredModel:
         }
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:
-            async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_s, transport=self.transport,
+            timeout = min(self.timeout_s, timeout_s) if timeout_s else self.timeout_s
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=timeout, transport=self.transport,
                                          trust_env=False) as client:
                 response = await client.post("chat/completions", json=body, headers=headers)
             response.raise_for_status()

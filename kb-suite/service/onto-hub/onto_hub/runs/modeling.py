@@ -57,8 +57,17 @@ def next_version(package: dict) -> str:
         return "1.0.0"
 
 
+# a name in 「」 right before 本体包/本体/包, or right after 本体包/包名/名为/叫/命名为 (not any quoted word: 「运行班组」
+# in 「给对象「运行班组」补出处」 is an object)
+_PACKAGE_NAMED = re.compile(r"「([^「」\n]{1,40})」\s*的?\s*(?:本体包|本体|包)|(?:本体包|包名|名为|叫做|叫|命名为)\s*[:：]?\s*「([^「」\n]{1,40})」")
+
+
 def package_name_for(kbs: list[dict], message: str) -> str:
-    """A new package is named after the knowledge base it is built from (「换热站运维知识库」→「换热站运维本体」)."""
+    """A new package takes the name the user gave it in 「」 (「构建「补水系统」本体包」→「补水系统」); otherwise it is
+    named after the knowledge base it is built from (「换热站运维知识库」→「换热站运维本体」)."""
+    named = _PACKAGE_NAMED.search(message or "")
+    if named:
+        return (named.group(1) or named.group(2)).strip()
     for kb in kbs:
         name = str(kb.get("name") or "").strip()
         if name:
@@ -494,6 +503,10 @@ class ModelingFlow:
             return
 
         def resolve(state: dict) -> None:
+            if data.get("withdrawn"):
+                # nobody answered: the engine dropped the question; the preselected option was not chosen
+                state["withdrawn"] = True
+                return
             state["answered"] = True
             if data.get("option_id"):
                 state["selected"] = str(data["option_id"])
@@ -549,6 +562,8 @@ class ModelingFlow:
         state = card["state"]
         if state.get("answered"):
             raise ApiError("conflict", "这个问题已经回答过了")
+        if state.get("withdrawn"):
+            raise ApiError("conflict", "这个问题已经失效")
         option_ids = {o["id"] for o in state.get("options") or []}
         option_id = args.get("option_id")
         if option_id is not None and str(option_id) not in option_ids:

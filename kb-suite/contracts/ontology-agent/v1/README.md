@@ -89,7 +89,7 @@ provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出�
 | type | 谁用 | state | 动作 |
 |---|---|---|---|
 | `material_analysis` | 建模 | `{summary, done: bool, groups: [{name, used, total}]}` | — |
-| `question` | 建模 | `{title, background, cite?: 出处项, options: [{id, label, recommended}], selected?, answered: bool}` | `select {option_id}`、`answer {option_id\|custom_text}` |
+| `question` | 建模 | `{title, background, cite?: 出处项, options: [{id, label, recommended}], selected?, answered: bool, by?: user\|policy, withdrawn?: bool}`。`withdrawn`：没人回答、问题已撤，动作都关掉 | `select {option_id}`、`answer {option_id\|custom_text}` |
 | `check` | 建模 | `{passed: bool, items: [{id, label, status: ok\|warn\|fail, value, blocking}]}` | — |
 | `publish` | 建模 | `{version, counts: {objects, operations, rules, metrics}, delta: {…}, published: bool, package_id, changes: [{op: add\|modify\|remove, type, key, title, summary}], changes_total, changes_open}`；`changes` 出卡时就带上（最多 500 条，`summary` 只在修改说出改了什么时有），`view_changes` 只记 `changes_open` | `view_changes`、`publish`（要 `onto:write`） |
 | `published_line` | 建模 | `{package_id, version, default_for_new: bool}` | `open_package` |
@@ -100,7 +100,7 @@ provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出�
 | `answer` | 消费 | `{blocks: [{kind: p\|b\|li, text, cites: [引用]}], streaming: bool}`。Markdown 表格单独成一块 `p`，行与行之间保留换行；`text` 里不出现证据号（回答自己写的 `ev_…` 认得的转成 `cites`，认不得的去掉） | `open_evidence {evidence_id}` |
 | `evidence_chain` | 消费 | `{package_version, data_as_of, rows: [{conclusion: {title, sub}, middle: [证据节点], leaves: [证据节点]}]}` | `open_evidence {evidence_id}` |
 
-引用：`{kind: data\|script\|rule\|source, label, evidence_id?}`。有 `evidence_id` 的标签可以点，点开打开抽屉。同一段检索命中被回答里几句话引用、各句落在不同段落时，每个段落一条 `source` 证据（标签各自写到条、节），点开只亮那句话依据的段落；一句话照抄了两段时两段都亮。
+引用：`{kind: data\|script\|rule\|source, label, evidence_id?, file?: pdf\|doc\|xls\|ppt\|md\|web}`。`file` 只在 `source` 上有，是原文的文件类型（`label` 不带扩展名）。有 `evidence_id` 的标签可以点，点开打开抽屉。同一段检索命中被回答里几句话引用、各句落在不同段落时，每个段落一条 `source` 证据（标签各自写到条、节），点开只亮那句话依据的段落；一句话照抄了两段时两段都亮。
 
 证据节点：`{evidence_id?, kind: calc\|query\|rule\|source, title, sub}`。结论的 `title` 写结论本身，不会是表格行。
 

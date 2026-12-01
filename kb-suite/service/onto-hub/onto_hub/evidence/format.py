@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import datetime, timedelta
@@ -14,6 +15,18 @@ _MATCH_LABEL = re.compile(r"\(\s*\w*\s*:\s*([A-Za-z_]\w*)")
 CONNECTOR_TYPES = {"postgresql": "PostgreSQL", "mysql": "MySQL", "sqlserver": "SQL Server", "neo4j": "Neo4j"}
 FILE_KINDS = {"pdf": "pdf", "doc": "doc", "docx": "doc", "xls": "xls", "xlsx": "xls", "csv": "xls", "ppt": "ppt",
               "pptx": "ppt", "md": "md", "txt": "md", "html": "web", "htm": "web"}
+
+
+def structured(value: Any) -> Any:
+    """A script's printed JSON (``'{"loss_rate": 1.26}'``) as the object it is, so it reads as keys and values
+    rather than an escaped string; anything else as it came."""
+    if not isinstance(value, str) or value.strip()[:1] not in ("{", "["):
+        return value
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return value
+    return parsed if isinstance(parsed, (dict, list)) else value
 
 
 def short_title(title: str) -> str:

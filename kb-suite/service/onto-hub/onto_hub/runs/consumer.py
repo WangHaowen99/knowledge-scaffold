@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 import time
 import zipfile
 from datetime import datetime, timezone
@@ -52,9 +53,16 @@ _OWN_FIELDS = ("evidence_id", "run_id", "session_id", "package_id", "version")
 
 OBJECTS_SYSTEM = (
     "根据业务问题判断：回答它要查哪些业务对象的运行数据。只能从 objects 里选 key；"
-    "related 列出操作、指标、规则各用到哪些对象，可作参考。不需要查数据时给空数组。"
-    '输出 {"objects": [key]}。'
+    "related 列出操作、指标、规则各用到哪些对象，可作参考。"
+    "问题里按编号或名称点到的具体对象（如「3 号站」是一个换热站）是查询的过滤条件，它所属的对象也要选。"
+    '不需要查数据时给空数组。输出 {"objects": [key]}。'
 )
+# how long the run waits for the model's object choice; without it in time the question's words decide
+OBJECTS_MODEL_TIMEOUT_S = 20.0
+# a thing by its number: 「3 号站」「三号站」「12号补水泵」; what follows 「号」 is where the object's name ends
+_NUMBERED = re.compile(r"(?<![0-9A-Za-z.])([0-9]{1,3}|[零〇一二两三四五六七八九十]{1,3})\s*号\s*([\u4e00-\u9fff]{1,8})")
+# more objects than this ending in the same characters: the reference names none of them in particular
+NUMBERED_MAX = 3
 
 # consumer-agent/v1 §5: instructions are at most 8000 characters
 INSTRUCTIONS_LIMIT = 8000
@@ -88,6 +96,31 @@ def keyword_objects(index: EntryIndex, question: str) -> list[str]:
             found.append(entry_id)
         else:
             found.extend(_used_objects(index, entry_id))
+    return list(dict.fromkeys(found))
+
+
+def _names(entry: dict) -> list[str]:
+    return [str(n) for n in (entry.get("title"), entry.get("key"), *(entry.get("aliases") or [])) if n]
+
+
+def numbered_objects(index: EntryIndex, question: str) -> list[str]:
+    """Objects the question names one of by its number: 「三号站」 is a 换热站 (its name ends in 站), 「7 号补水泵」 a
+    补水泵. The question filters by it, so its data is needed even when no operation or metric uses it. The object
+    whose name shares the longest ending with the words after 「号」 wins; a tie on one character keeps them all
+    (up to ``NUMBERED_MAX``)."""
+    objects = index.of_type("object")
+    found: list[str] = []
+    for _number, tail in _NUMBERED.findall(question or ""):
+        best, size = [], 0
+        for entry in objects:
+            shared = max((k for name in _names(entry) for k in range(len(name), 0, -1)
+                          if tail.startswith(name[-k:])), default=0)
+            if shared and shared > size:
+                best, size = [str(entry["id"])], shared
+            elif shared and shared == size:
+                best.append(str(entry["id"]))
+        if 0 < len(best) <= NUMBERED_MAX:
+            found.extend(best)
     return list(dict.fromkeys(found))
 
 
@@ -225,6 +258,9 @@ class ConsumerFlow:
     # ---- data sources -----------------------------------------------------------------------
 
     async def _needed_objects(self) -> list[str]:
+        """The objects whose data the question needs: the model's choice (the question's words without one), plus
+        every object the question names a thing of by its number (「三号站」 → 换热站), which the query filters by
+        and which the model may leave out. No data needed, nothing added."""
         objects = self.index.of_type("object")
         if not objects:
             return []
@@ -232,10 +268,16 @@ class ConsumerFlow:
         related = [e for e in self.index.by_id.values() if e.get("type") in ("operation", "metric", "rule")]
         payload = {"question": self.handle.message, "objects": [_object_brief(o) for o in objects],
                    "related": [_related_brief(e) for e in related]}
-        answer = await self.s.model.ask(OBJECTS_SYSTEM, payload) if self.s.model.available else None
+        answer = None
+        if self.s.model.available:
+            answer = await self.s.model.ask(OBJECTS_SYSTEM, payload, timeout_s=OBJECTS_MODEL_TIMEOUT_S)
         if isinstance(answer, dict) and isinstance(answer.get("objects"), list):
-            return [known[str(k)] for k in answer["objects"] if str(k) in known]
-        return keyword_objects(self.index, self.handle.message)
+            picked = [known[str(k)] for k in answer["objects"] if str(k) in known]
+        else:
+            picked = keyword_objects(self.index, self.handle.message)
+        if not picked:
+            return []
+        return list(dict.fromkeys([*picked, *numbered_objects(self.index, self.handle.message)]))
 
     async def _check_datasources(self) -> None:
         needed = await self._needed_objects()
@@ -612,11 +654,12 @@ class ConsumerFlow:
         key = (call["input"] or {}).get("operation_key")
         script = self._script_entry(call["target_id"], key) or {}
         path = str(script.get("path") or (f"scripts/{key}.py" if key else ""))
-        result = output.get("result")
+        # the validated result, else what the script printed (often JSON as text)
+        result = fmt.structured(output.get("result") if output.get("result") is not None else output.get("stdout"))
         runtime = await self._runtime()
         record = self._keep(ev.calc_record(
             path=path, version=self.version, elapsed_ms=call["elapsed_ms"], ok=True, arguments=arguments,
-            output=result if result is not None else output.get("stdout"), source=self._script_source(path),
+            output=result, source=self._script_source(path),
             runtime=runtime))
         call.update(record=record["evidence_id"], script=record["title"],
                     word=fmt.sandbox_word(fmt.effective_sandbox(runtime).get("mode")))
@@ -678,9 +721,11 @@ class ConsumerFlow:
 
     def _step_target(self, kind: str, calls: list[dict]) -> str:
         if kind == "query_data":
-            call = calls[0]
-            arguments = (call["input"] or {}).get("arguments") or call["input"]
-            parts = [call.get("table") or self.index.title(call["target_id"] or "")]
+            # every query the row count adds up (the done ones once any is done), so 「补水泵 · 一次网」 goes with
+            # 72 + 24 = 96 行 and not 「补水泵」 alone
+            counted = [c for c in calls if c["state"] == "done"] or calls
+            arguments = (counted[0]["input"] or {}).get("arguments") or counted[0]["input"]
+            parts = list(dict.fromkeys(c.get("table") or self.index.title(c["target_id"] or "") for c in counted))
             parts.extend(list(filter_values(self.index, arguments).values())[:2])
             parts.append(_date_label(arguments))
             return " · ".join(p for p in parts if p)

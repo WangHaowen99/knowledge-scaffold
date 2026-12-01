@@ -11,7 +11,7 @@ from onto_hub.evidence import format as fmt
 from onto_hub.evidence.store import summarize_query
 from onto_hub.evidence import pagetext
 from onto_hub.runs.answer import Block, fallback_linking, link, parse_blocks, validate_linking
-from onto_hub.runs.consumer import datasource_summary, keyword_objects
+from onto_hub.runs.consumer import datasource_summary, keyword_objects, numbered_objects
 from onto_hub.runs.datasvc import missing_of
 from onto_hub.runs.db import Db
 from onto_hub.runs.http import parse_sse
@@ -35,6 +35,13 @@ def test_modeling_helpers():
     assert next_version({}) == "1.0.0"
     assert package_name_for([{"name": "换热站运维知识库"}], "x") == "换热站运维本体"
     assert package_name_for([], "给安全生产本体补充动火作业规则") == "给安全生产本体补充动火作业规则"
+    # a name the user gave in 「」 wins over the knowledge base's
+    kb = [{"name": "建模小样"}]
+    assert package_name_for(kb, "用这份资料构建「补水系统」本体包") == "补水系统"
+    assert package_name_for(kb, "新建一个本体包，名为「定压补水」") == "定压补水"
+    assert package_name_for(kb, "建「补水系统」的本体") == "补水系统"
+    # a quoted object is not a package name
+    assert package_name_for(kb, "给对象「运行班组」补出处") == "建模小样本体"
     assert build_instruction("", "做") == "做"
     assert build_instruction("系统提示", "做") == "系统提示\n\n做"
     items = check_items([{"id": "mapping", "status": "ok", "value": "18 / 18", "label": "映射", "blocking": False},
@@ -56,6 +63,18 @@ def test_parse_blocks():
     # a decimal point is not the end of a sentence
     assert parse_blocks("失水率 1.40 超过 1.0")[0].text == "失水率 1.40 超过 1.0"
     assert parse_blocks("- 只有列表")[0].kind == "li"
+
+
+def test_a_tool_error_object_in_the_answer_shows_as_its_message():
+    text = ("⚠️ 同一个工具错误已重复出现 4 次，已自动停止。\n\n"
+            '阻塞原因：{"success":false,"status":"error","provider":"api_gateway","error_code":"no_match",'
+            '"message":"「补水泵」的数据里没有找到3 号站对应的记录；请用库里的名称或编号再查","retryable":false,"resource":')
+    blocks = parse_blocks(text)
+    assert blocks[-1].text == "阻塞原因：「补水泵」的数据里没有找到3 号站对应的记录；请用库里的名称或编号再查"
+    assert "{" not in "".join(b.text for b in blocks)
+    # an error without words is left out; other JSON the answer quotes stays
+    assert parse_blocks('查数失败：{"error_code":"timeout"}')[0].text == "查数失败："
+    assert parse_blocks('脚本输出 {"loss_rate": 1.26}。')[0].text == '脚本输出 {"loss_rate": 1.26}。'
 
 
 def test_a_table_is_a_block_of_its_own_with_its_rows():
@@ -222,6 +241,10 @@ def test_keyword_objects_and_summary():
     index = EntryIndex(demo_entries())
     assert keyword_objects(index, "补水泵频繁启停可能是什么原因？") == ["object:补水泵"]
     assert keyword_objects(index, "今天天气") == []
+    # a thing named by its number is of the object its name ends like
+    assert numbered_objects(index, "三号站昨天的失水率是多少？") == ["object:换热站"]
+    assert numbered_objects(index, "3 号站和 7号补水泵") == ["object:换热站", "object:补水泵"]
+    assert numbered_objects(index, "11 月 29 号的失水率") == []
     assert datasource_summary({"objects": 3, "pending": 2}, "运行数据库", 2) == (
         "运行数据库 · AI 配置 3 个对象 · 2 处待确认", "AI 已配置 3 个对象 · 2 处待确认")
     assert datasource_summary("已配好", "x", 1) == ("已配好", "已配好")

@@ -21,3 +21,11 @@ def test_a_fallback_to_a_local_process_is_not_called_a_sandbox():
 
 def test_an_adapter_without_effective_is_taken_at_its_word():
     assert _calc({"sandbox": CONFIGURED})["sub"].startswith("沙箱运行")
+
+
+def test_a_printed_json_output_is_kept_as_keys_and_values():
+    record = calc_record(path="scripts/calc_loss_rate.py", version="1.3.0", elapsed_ms=100, ok=True,
+                         arguments={"makeup_total": 403.0}, output='{"loss_rate": 1.26}\n', source="", runtime={})
+    assert record["detail"]["output"] == {"loss_rate": 1.26}
+    assert calc_record(path="x.py", version="1", elapsed_ms=1, ok=True, arguments={}, output="1.26 ok", source="",
+                       runtime={})["detail"]["output"] == "1.26 ok"

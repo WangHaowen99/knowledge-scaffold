@@ -12,10 +12,12 @@ Either way, what the answer cited itself is in a conclusion. The answer's tags a
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..evidence import format as fmt
 from .llm import StructuredModel
 
 # an evidence ID: onto-hub's (``ev_`` + 12 hex) or one the consumer engine made up its own way
@@ -34,6 +36,10 @@ _HEADING = re.compile(r"^\s*#{1,6}\s+")
 _EMPHASIS = re.compile(r"\*\*|__|`")
 _SENTENCE = re.compile(r"^(.+?(?:[。！？!?]|\.(?=\s|$)))\s*(.*)$", re.S)
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?%?")
+# a tool's error object passed on into the answer as it was (the consumer engine's 「阻塞原因：{…}」)
+_JSON_START = re.compile(r'\{\s*"[A-Za-z_][\w-]*"\s*:')
+_JSON_ERROR = re.compile(r'"(?:error_code|error)"\s*:|"success"\s*:\s*false|"status"\s*:\s*"(?:error|failed)"')
+_JSON_MESSAGE = re.compile(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)')
 _CLAUSE = re.compile(r"[，,；;。！？!?]")
 
 MAX_CONCLUSIONS = 4
@@ -67,8 +73,58 @@ class Linking:
     conclusions: list[dict]
 
 
+def _json_end(text: str, start: int) -> int:
+    """Where the JSON object starting at ``start`` closes; the end of the text when it was cut short."""
+    depth, quoted, escaped = 0, False, False
+    for index in range(start, len(text)):
+        char = text[index]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return len(text)
+
+
+def _error_words(blob: str) -> str:
+    found = _JSON_MESSAGE.search(blob)
+    if not found:
+        return ""
+    try:
+        return str(json.loads(f'"{found.group(1)}"'))
+    except ValueError:
+        return found.group(1)
+
+
+def without_error_json(line: str) -> str:
+    """A tool's error object in the answer → its message (left out when it has none); other JSON stays."""
+    out: list[str] = []
+    position = 0
+    while True:
+        found = _JSON_START.search(line, position)
+        if found is None:
+            out.append(line[position:])
+            return "".join(out)
+        end = _json_end(line, found.start())
+        blob = line[found.start():end]
+        out.append(line[position:found.start()])
+        out.append(_error_words(blob) if _JSON_ERROR.search(blob) else blob)
+        position = end
+
+
 def _clean(line: str) -> tuple[str, list[str]]:
     marks: list[str] = []
+    line = without_error_json(line)
 
     def take(match: re.Match) -> str:
         marks.extend(_MARK_ID.findall(match.group(0)))
@@ -350,6 +406,9 @@ def cites_of(ids: list[str], by_id: dict[str, dict]) -> list[dict]:
             continue
         cite = {"kind": CITE_KINDS[record["kind"]], "label": record.get("cite_label") or record.get("title") or "",
                 "evidence_id": evidence_id}
+        if record["kind"] == "source":
+            # the label drops the extension: the file type goes with it (a Word or Excel file is not a PDF)
+            cite["file"] = fmt.file_kind(str(((record.get("detail") or {}).get("doc") or {}).get("title") or ""))
         if (cite["kind"], cite["label"]) in seen:
             continue
         seen.add((cite["kind"], cite["label"]))

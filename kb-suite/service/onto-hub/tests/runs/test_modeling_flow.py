@@ -5,8 +5,8 @@ import pytest
 from onto_hub.runs.modeling import NO_DATA_LABEL
 
 from .conftest import (KB_CONTEXT, MODELING_CONTEXT, act, card_ids, cards_by_type, events, output_text, start,
-                       wait_card, wait_state)
-from .fakes import PID
+                       wait_card, wait_for, wait_state)
+from .fakes import MODELING_PHASE_1, PID
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,6 +51,28 @@ async def test_modeling_imports_materials_and_asks(hub):
     assert references[0]["title"] == "换热站运维知识库 / 运行规程" and references[0]["meta"] == "选用 16 份"
     assert references[1] == {"kind": "package", "id": PID, "title": "换热站运维本体 v1.2.0", "meta": "基础版本"}
     assert registry.called("set_building")[-1]["run_id"] == run_id
+
+
+async def test_a_question_nobody_answered_is_not_shown_as_confirmed(hub):
+    # the engine dropped the question (it waited too long); the adapter says so with ``withdrawn``
+    hub.services.modeling_phase_1 = [
+        *[e for e in MODELING_PHASE_1 if e[0] < 7],
+        (7, "question.resolved", {"question_id": "q1", "by": "policy", "withdrawn": True}),
+        (8, "finished", {"state": "waiting_user"}),
+    ]
+    response = await start(hub, agent="modeling", text="用新上传的检修记录补充设备对象", context=MODELING_CONTEXT)
+    run_id = response.json()["run_id"]
+
+    async def withdrawn() -> bool:
+        cards = await cards_by_type(hub, run_id)
+        return bool(cards.get("question")) and bool(cards["question"][0]["state"].get("withdrawn"))
+
+    await wait_for(withdrawn)
+    question = (await cards_by_type(hub, run_id))["question"][0]
+    assert question["state"]["answered"] is False and "by" not in question["state"]
+    assert not any(a["enabled"] for a in question["actions"])
+    assert (await act(hub, question["card_id"], "answer", {"option_id": "o1"})).status_code == 409
+    assert hub.services.answered == []
 
 
 async def test_modeling_answer_check_publish(hub):

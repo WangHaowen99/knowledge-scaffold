@@ -153,6 +153,7 @@ def query_record(entries: list[dict], *, connector: dict | None) -> dict:
 
 def calc_record(*, path: str, version: str, elapsed_ms: int, ok: bool, arguments: Any, output: Any, source: str,
                 runtime: dict) -> dict:
+    arguments, output = fmt.structured(arguments), fmt.structured(output)
     configured = runtime.get("sandbox") or {}
     sandbox = fmt.effective_sandbox(runtime)
     word = fmt.sandbox_word(sandbox.get("mode"))

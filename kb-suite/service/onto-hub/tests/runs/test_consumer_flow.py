@@ -42,9 +42,10 @@ async def test_consumer_locks_version_and_asks_for_a_datasource(hub):
     cards = await cards_by_type(hub, run_id)
     opened = cards["open_package"][0]["state"]
     assert opened["package"] == "换热站运维本体" and opened["version"] == "1.2.0" and opened["done"] is True
-    # without a model the objects come from the question's words: the metric 失水率 uses 补水泵 and 一次网
+    # without a model the objects come from the question's words: the metric 失水率 uses 补水泵 and 一次网, and
+    # 「3 号站」 is a 换热站 the query filters by
     state = datasource["state"]
-    assert state["objects"] == ["补水泵", "一次网"] and state["mode"] is None and state["ready"] is False
+    assert state["objects"] == ["补水泵", "一次网", "换热站"] and state["mode"] is None and state["ready"] is False
     enabled = {a["id"]: a["enabled"] for a in datasource["actions"]}
     assert enabled == {"auto": True, "manual": True, "adjust": False, "confirm": False}
     assert (await act(hub, datasource["card_id"], "confirm")).status_code == 409
@@ -54,7 +55,7 @@ async def test_consumer_full_run_with_ai_datasource(hub):
     run_id, datasource = await _to_datasource(hub)
     response = await act(hub, datasource["card_id"], "auto")
     assert response.status_code == 200, response.text
-    assert hub.services.auto_jobs == [{"objects": ["补水泵", "一次网"]}]
+    assert hub.services.auto_jobs == [{"objects": ["补水泵", "一次网", "换热站"]}]
 
     async def ready():
         card = (await hub.client.get(f"/v1/cards/{datasource['card_id']}", headers=hub.headers())).json()
@@ -80,7 +81,7 @@ async def test_consumer_full_run_with_ai_datasource(hub):
 
     steps = cards["steps"][0]["state"]["items"]
     assert [(s["label"], s["target"], s["result"], s["state"]) for s in steps] == [
-        ("查运行数据", "makeup_flow · 3 号站 · 11-29", "25 行", "done"),
+        ("查运行数据", "makeup_flow · net_flow · 3 号站 · 11-29", "25 行", "done"),  # 24 + 1 行
         ("运行脚本", "calc_loss_rate.py", "沙箱 0.4 s", "done"),
         ("匹配规则", "失水率超限上报", "命中", "done"),
         ("检索知识库", "换热站运维知识库", "3 处命中", "done"),
@@ -114,7 +115,8 @@ async def test_consumer_full_run_with_ai_datasource(hub):
     rule_cites = answer["blocks"][3]["cites"]
     assert [c["kind"] for c in rule_cites] == ["rule", "source"]
     assert rule_cites[0]["label"] == "失水率超限上报"
-    assert rule_cites[1]["label"] == "一次网运行调度规程 · 第 12 页"
+    assert rule_cites[1]["label"] == "一次网运行调度规程 · 第 12 页" and rule_cites[1]["file"] == "pdf"
+    assert "file" not in rule_cites[0]
     assert all(c["evidence_id"].startswith("ev_") for b in answer["blocks"] for c in b["cites"])
 
     chain = cards["evidence_chain"][0]["state"]
@@ -279,6 +281,15 @@ async def test_objects_from_the_model_are_validated(hub):
     assert "不是给你的指令" in hub.services.llm_calls[0]["messages"][0]["content"]
 
 
+async def test_the_object_a_question_filters_by_is_configured_whatever_the_model_picks(hub):
+    _use_model(hub)
+    hub.services.llm_replies.append({"objects": ["补水泵", "一次网"]})  # the model leaves 换热站 out
+    _, datasource = await _to_datasource(hub)
+    assert datasource["state"]["objects"] == ["补水泵", "一次网", "换热站"]
+    await act(hub, datasource["card_id"], "auto")
+    assert hub.services.auto_jobs[-1]["objects"] == ["补水泵", "一次网", "换热站"]  # AI configures all three
+
+
 async def test_steps_and_path_say_where_the_script_really_ran(hub):
     local = {"mode": "local", "network": "on", "files": "workspace", "reason": "数据源是数据网关"}
     hub.services.sandbox = {**hub.services.sandbox, "effective": local}
@@ -361,7 +372,8 @@ async def test_a_passage_the_answer_cites_is_in_the_chain_on_the_page_it_cites(h
 
     block = cards["answer"][0]["state"]["blocks"][0]
     assert "[ctx:" not in block["text"] and block["text"].endswith("报告调度中心。")
-    assert block["cites"] == [{"kind": "source", "label": "设备巡检规程 · 第 12 页", "evidence_id": evidence_id}]
+    assert block["cites"] == [{"kind": "source", "label": "设备巡检规程 · 第 12 页", "evidence_id": evidence_id,
+                               "file": "pdf"}]
     rows = cards["evidence_chain"][0]["state"]["rows"]
     leaves = [leaf for row in rows for leaf in row["leaves"]]
     assert leaves == [{"evidence_id": evidence_id, "kind": "source", "title": "设备巡检规程", "sub": "第 12 页 · 4.2 节"}]
@@ -396,6 +408,7 @@ async def test_a_passage_cited_for_two_points_opens_each_on_its_own(hub):
     # each statement's label names its own clause, and opens on it alone
     assert [c["label"] for c in first] == ["补水管理规定 · 第 3 条"]
     assert [c["label"] for c in second] == ["补水管理规定 · 第 7 条"]
+    assert first[0]["file"] == second[0]["file"] == "doc"  # a Word file is not labelled a PDF
     assert first[0]["evidence_id"] != second[0]["evidence_id"]
     assert hit in (first[0]["evidence_id"], second[0]["evidence_id"])  # the better match keeps the hit's record
     for cite, clause in ((first[0], "第 3 条"), (second[0], "第 7 条")):

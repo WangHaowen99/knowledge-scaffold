@@ -350,6 +350,8 @@ class FakeServices:
         self.token_factory = None
         # a list of events, or a function of the run request (to cite the context IDs it was given)
         self.consumer_events = CONSUMER_EVENTS
+        # the modeling run's events up to its first stop (the question)
+        self.modeling_phase_1 = MODELING_PHASE_1
         self.search_hits = SEARCH_HITS
         self.chunks = {"doc_p": CHUNKS_P, "doc_q": CHUNKS_Q, "doc_g": CHUNKS_G}
         self.release_hub_ref = {"ontology_id": "ont_1", "release_id": "rel_1", "package_digest": "sha256:" + "1" * 64}
@@ -407,7 +409,7 @@ class FakeServices:
             return _json({"run_id": "mr_1"}, 201)
         if path.endswith("/events"):
             after = self._after(request)
-            events = MODELING_PHASE_1 + (MODELING_PHASE_2 if self.answered else [])
+            events = self.modeling_phase_1 + (MODELING_PHASE_2 if self.answered else [])
             return _sse_response(events, after)
         if "/questions/" in path:
             self.answered.append(self._body(request))

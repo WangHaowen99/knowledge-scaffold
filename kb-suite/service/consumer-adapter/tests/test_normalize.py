@@ -179,3 +179,12 @@ def test_settings_refuse_impossible_combinations():
     assert settings.sandbox_mode == "jiuwenbox" and settings.gateway_mode == "direct"
     with pytest.raises(ValueError):
         Settings.from_env({**base, "CONSUMER_ADAPTER_SANDBOX_MODE": "docker"})
+
+
+def test_a_data_gateway_error_reads_as_its_message():
+    raw = ('{"success": false, "status": "error", "provider": "api_gateway", "error_code": "no_match", '
+           '"message": "「补水泵」的数据里没有找到 3 号站对应的记录"}')
+    assert normalize.tool_error({"error": raw}) == "「补水泵」的数据里没有找到 3 号站对应的记录"
+    assert normalize.tool_error({"error": {"error": {"code": "x", "message": "连不上"}}}) == "连不上"
+    assert normalize.tool_error({"error": "{not json"}) == "{not json"
+    assert normalize.tool_error({"error_code": "timeout"}) == "timeout"

@@ -142,9 +142,14 @@ def summary(kind: str, status: str, output: Mapping[str, Any], error: str = "") 
 
 
 def tool_error(payload: Mapping[str, Any]) -> str:
+    """The words of a failed tool's error; a data gateway error comes as its JSON text, whose ``message`` it is."""
     error = payload.get("error")
+    if isinstance(error, str) and error.lstrip().startswith("{"):
+        parsed = parse_output(error)
+        error = parsed if parsed is not None else error
     if isinstance(error, Mapping):
-        error = error.get("message") or error.get("detail")
+        nested = error.get("error") if isinstance(error.get("error"), Mapping) else {}
+        error = error.get("message") or error.get("detail") or nested.get("message") or error.get("error_code")
     return str(error or payload.get("error_code") or "")[:MAX_SUMMARY_CHARS]
 
 
