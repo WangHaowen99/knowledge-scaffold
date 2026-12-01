@@ -1,0 +1,8 @@
+backends:
+  - id: weknora
+    label: WeKnora
+    base_url: http://weknora-adapter:8080
+    credential_env: WEKNORA_ADAPTER_KEY
+    id_prefix: wk_
+    default: true
+    authz: true

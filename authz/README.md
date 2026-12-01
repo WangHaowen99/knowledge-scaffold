@@ -2,6 +2,8 @@
 
 独立的 HTTP 权限服务。FastAPI 提供判定、资源与身份同步及管理接口。PostgreSQL 保存身份、资源、角色、授予和审计记录，OpenFGA 判断有效权限。服务自身无需持久卷。
 
+把已有的 WeKnora 接入并启用按终端用户的权限管理，见 [WeKnora 接入权限管理说明](../kb-suite/service/weknora-adapter/docs/authz-integration.md)。
+
 ## 接口
 
 除 `GET /healthz` 外，所有业务接口要求 `Authorization: Bearer <key>`。完整请求和响应见 [OpenAPI](openapi/authz-v1.yaml)。

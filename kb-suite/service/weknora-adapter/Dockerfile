@@ -9,7 +9,7 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
 WORKDIR /app
 RUN pip install --no-cache-dir \
       "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30,<1.0" "httpx>=0.27,<1.0" \
-      "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9"
+      "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9" "asyncpg>=0.29,<0.31"
 
 # Build with: docker build --build-context provider-kit=<kb-suite>/service/provider-kit \
 #   --build-context kb-service=<kb-suite>/service/kb-service <kb-suite>/service/weknora-adapter

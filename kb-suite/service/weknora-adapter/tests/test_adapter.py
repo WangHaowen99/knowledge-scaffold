@@ -207,8 +207,228 @@ def adapter_client(fake, monkeypatch, tmp_path):
     client_mod.get_settings.cache_clear()
 
 
+class FakeTenantWeKnora:
+    def __init__(self):
+        self.backends = {"tenant_a": FakeWeKnora(), "tenant_b": FakeWeKnora()}
+        self.calls = []
+        self.revoked = set()
+        self.kbs = {}
+        for tenant, backend in self.backends.items():
+            suffix = "1" if tenant == "tenant_a" else "2"
+            kb = f"kb{suffix}"
+            backend.kb.update(id=kb, tenant_id=tenant)
+            backend.doc.update(id=f"k{suffix}", knowledge_base_id=kb)
+            backend.hits[0].update(id=f"c{suffix}", knowledge_id=f"k{suffix}", knowledge_base_id=kb)
+            self.kbs[kb] = backend.kb
+        second = self.backends["tenant_b"]
+        second.hits[0]["score"] = 0.95
+        second.extra_chunks["k2"] = _chunks()
+
+    def __call__(self, request):
+        tenant = {"demo-key-a": "tenant_a", "demo-key-b": "tenant_b"}.get(request.headers.get("X-API-Key"))
+        path = request.url.path.removeprefix("/api/v1")
+        body = json.loads(request.content) if request.headers.get("content-type") == "application/json" else {}
+        self.calls.append((tenant, request.method, path, body))
+        if tenant is None or tenant in self.revoked and path != "/health":
+            return httpx.Response(401, json={"error": "unavailable"})
+        backend = self.backends[tenant]
+        if path == "/knowledge-bases" and request.method == "GET":
+            owned = [row for row in self.kbs.values() if row["tenant_id"] == tenant]
+            return ok(owned + ([self.kbs["kb1"]] if tenant == "tenant_b" and "kb1" in self.kbs else []))
+        if path == "/shared-knowledge-bases":
+            return ok([{"knowledge_base": self.kbs["kb1"]}] if tenant == "tenant_b" and "kb1" in self.kbs else [])
+        if path == "/knowledge-bases" and request.method == "POST":
+            created = {**backend.kb, "id": "kb_new", "name": body["name"]}
+            self.kbs["kb_new"] = created
+            return ok(created)
+        if match := re.match(r"^/(?:knowledge-bases|knowledgebase)/([^/]+)", path):
+            row = self.kbs.get(match[1])
+            if row is None or row["tenant_id"] != tenant:
+                return httpx.Response(404, json={"error": "not found"})
+            if path == f"/knowledge-bases/{match[1]}":
+                if request.method == "DELETE":
+                    self.kbs.pop(match[1])
+                    return httpx.Response(204)
+                return ok(row)
+            if path == f"/knowledgebase/{match[1]}/wiki/pages":
+                return httpx.Response(200, json={"pages": [], "total": 0})
+        if match := re.fullmatch(r"/knowledge/([^/]+)", path):
+            if match[1] == backend.doc["id"]:
+                return ok(backend.doc)
+            if tenant == "tenant_a" and match[1] == "k2":
+                return httpx.Response(403, json={"error": "forbidden"})
+        return backend(request)
+
+
+@pytest.fixture
+def tenant_adapter(monkeypatch, tmp_path):
+    fake = FakeTenantWeKnora()
+    monkeypatch.setenv("WEKNORA_API_BASE", "https://wk.example.com/api/v1")
+    monkeypatch.setenv("WEKNORA_API_KEY", "demo-key-a")
+    monkeypatch.setenv("WEKNORA_CHANNEL_B", "demo-key-b")
+    monkeypatch.setenv("WEKNORA_TENANT_KEYS", "tenant_b=WEKNORA_CHANNEL_B,tenant_a=WEKNORA_API_KEY")
+    monkeypatch.delenv("WEKNORA_DEFAULT_TENANT", raising=False)
+    monkeypatch.setenv("WEKNORA_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("WEKNORA_ADAPTER_KEY", "adapter-key")
+    monkeypatch.setenv("WEKNORA_EMBEDDING_MODEL_ID", "emb")
+
+    def start():
+        client_mod.get_settings.cache_clear()
+        return TestClient(create_app(WeKnora.from_settings(httpx.MockTransport(fake))),
+                          headers={"Authorization": "Bearer adapter-key"})
+
+    yield fake, start
+    client_mod.get_settings.cache_clear()
+
+
+def test_tenant_routes_knowledge_base_operations(tenant_adapter):
+    fake, start = tenant_adapter
+    with start() as client:
+        assert client.get("/v1/kbs/wk_kb2").status_code == 200
+        assert client.patch("/v1/kbs/wk_kb2", json={"name": "合成库"}).status_code == 200
+        assert client.get("/v1/kbs/wk_kb2/documents").json()["items"][0]["id"] == "wk_k2"
+        assert client.post("/v1/kbs/wk_kb2/documents", files={"file": ("example.md", b"synthetic")}).status_code == 201
+        assert client.get("/v1/kbs/wk_kb2/wiki/pages").status_code == 200
+        assert client.delete("/v1/kbs/wk_kb2").status_code == 204
+        assert client.get("/v1/kbs/wk_kb2").status_code == 404
+    calls = [entry for entry in fake.calls if "/kb2" in entry[2]]
+    assert {tenant for tenant, _, _, _ in calls} == {"tenant_b"}
+    assert {method for _, method, _, _ in calls} == {"GET", "PUT", "POST", "DELETE"}
+
+
+def test_shared_library_is_deduplicated_and_routed_to_owner(tenant_adapter):
+    fake, start = tenant_adapter
+    with start() as client:
+        listed = client.get("/v1/kbs").json()["items"]
+        assert sorted(kb["id"] for kb in listed) == ["wk_kb1", "wk_kb2"]
+    assert {tenant for tenant, _, path, _ in fake.calls if "/kb1" in path} == {"tenant_a"}
+
+
+def test_catalog_refreshes_for_unknown_library(tenant_adapter):
+    fake, start = tenant_adapter
+    with start() as client:
+        assert client.get("/v1/kbs/wk_kb1").status_code == 200
+        fake.kbs["kb_new"] = {**fake.kbs["kb2"], "id": "kb_new"}
+        assert client.get("/v1/kbs/wk_kb_new").status_code == 200
+    assert sum(path == "/knowledge-bases" for _, _, path, _ in fake.calls) == 4
+
+
+def test_catalog_ttl_removes_externally_deleted_library(tenant_adapter, monkeypatch):
+    fake, start = tenant_adapter
+    clock = [100.0]
+    monkeypatch.setattr(client_mod, "monotonic", lambda: clock[0])
+    with start() as client:
+        assert len(client.get("/v1/kbs").json()["items"]) == 2
+        fake.kbs.pop("kb2")
+        clock[0] += 31
+        before = len(fake.calls)
+        assert client.get("/v1/kbs/wk_kb2").status_code == 404
+        assert [item["id"] for item in client.get("/v1/kbs").json()["items"]] == ["wk_kb1"]
+    assert not any(path == "/knowledge-bases/kb2" for _, _, path, _ in fake.calls[before:])
+
+
+def test_cross_tenant_search_merges_scores_and_caches_document_owners(tenant_adapter):
+    fake, start = tenant_adapter
+    with start() as client:
+        result = client.post("/v1/search", json={"query": "手册", "kb_ids": ["wk_kb1", "wk_kb2"],
+                                                "top_k": 1, "include_wiki": False}).json()
+        assert [(item["kb_id"], item["score"]) for item in result["items"]] == [("wk_kb2", 0.95)]
+        assert client.get("/v1/documents/wk_k2/chunks").status_code == 200
+    calls = {tenant: body["knowledge_base_ids"] for tenant, _, path, body in fake.calls if path == "/knowledge-search"}
+    assert calls == {"tenant_a": ["kb1"], "tenant_b": ["kb2"]}
+    # search now reads hit documents for their details; the cached owner sends that read to tenant_b only
+    assert {tenant for tenant, _, path, _ in fake.calls if path == "/knowledge/k2"} <= {"tenant_b"}
+
+
+def test_cross_tenant_grep_routes_reads_by_library_and_document(tenant_adapter):
+    fake, start = tenant_adapter
+    with start() as client:
+        response = client.post("/v1/grep", json={"pattern": "巡检", "kb_ids": ["wk_kb1", "wk_kb2"]})
+        assert response.status_code == 200
+        assert {match["doc_id"] for match in response.json()["matches"]} == {"wk_k1", "wk_k2"}
+    assert {tenant for tenant, _, path, _ in fake.calls if path == "/chunks/k2"} == {"tenant_b"}
+
+
+def test_document_cache_miss_probes_404_and_403_then_hits(tenant_adapter, monkeypatch):
+    fake, start = tenant_adapter
+    monkeypatch.setenv("WEKNORA_TENANT_KEYS", "tenant_a=WEKNORA_API_KEY,tenant_b=WEKNORA_CHANNEL_B")
+    with start() as client:
+        assert client.get("/v1/documents/wk_missing").status_code == 404
+        assert client.get("/v1/documents/wk_k2").status_code == 200
+        assert client.get("/v1/documents/wk_k2/chunks").status_code == 200
+    assert [tenant for tenant, _, path, _ in fake.calls if path == "/knowledge/missing"] == ["tenant_a", "tenant_b"]
+    assert [tenant for tenant, _, path, _ in fake.calls if path == "/knowledge/k2"] == ["tenant_a", "tenant_b"]
+
+
+def test_document_list_fills_route_cache(tenant_adapter):
+    fake, start = tenant_adapter
+    with start() as client:
+        assert client.get("/v1/kbs/wk_kb2/documents").status_code == 200
+        assert client.get("/v1/documents/wk_k2/chunks").status_code == 200
+    assert not any(path == "/knowledge/k2" for _, _, path, _ in fake.calls)
+
+
+@pytest.mark.parametrize("default,owner", [("tenant_b", "tenant_b"), ("", "tenant_a")])
+def test_create_uses_configured_or_legacy_default_tenant(tenant_adapter, monkeypatch, default, owner):
+    fake, start = tenant_adapter
+    monkeypatch.setenv("WEKNORA_DEFAULT_TENANT", default)
+    with start() as client:
+        assert client.post("/v1/kbs", json={"name": "合成库"}).json()["id"] == "wk_kb_new"
+    assert [tenant for tenant, method, path, _ in fake.calls if (method, path) == ("POST", "/knowledge-bases")] == [owner]
+
+
+def test_legacy_key_keeps_existing_behavior(tenant_adapter, monkeypatch):
+    fake, start = tenant_adapter
+    monkeypatch.delenv("WEKNORA_TENANT_KEYS")
+    with start() as client:
+        assert client.get("/healthz").json() == {"status": "ok"}
+        assert [item["id"] for item in client.get("/v1/kbs").json()["items"]] == ["wk_kb1"]
+        assert client.get("/v1/documents/wk_k1").status_code == 200
+    assert not any(path == "/shared-knowledge-bases" for _, _, path, _ in fake.calls)
+    assert {tenant for tenant, _, _, _ in fake.calls} == {"tenant_a"}
+
+
+def test_legacy_default_channel_can_be_separate_from_tenant_mapping(tenant_adapter, monkeypatch):
+    fake, start = tenant_adapter
+    monkeypatch.setenv("WEKNORA_TENANT_KEYS", "tenant_b=WEKNORA_CHANNEL_B")
+    with start() as client:
+        assert sorted(item["id"] for item in client.get("/v1/kbs").json()["items"]) == ["wk_kb1", "wk_kb2"]
+        assert client.post("/v1/kbs", json={"name": "合成库"}).json()["id"] == "wk_kb_new"
+    assert [tenant for tenant, method, path, _ in fake.calls if (method, path) == ("POST", "/knowledge-bases")] == ["tenant_a"]
+
+
+def test_revoked_tenant_is_reported_without_breaking_healthy_tenant(tenant_adapter):
+    fake, start = tenant_adapter
+    with start() as client:
+        assert client.get("/v1/kbs/wk_kb1").status_code == 200
+        fake.revoked.add("tenant_a")
+        listed = client.get("/v1/kbs").json()["items"]
+        assert [item["id"] for item in listed] == ["wk_kb2"]
+        assert client.get("/healthz").json() == {"status": "degraded", "unavailable_tenants": ["tenant_a"]}
+        assert client.get("/v1/kbs/wk_kb2").status_code == 200
+        assert client.get("/v1/kbs/wk_kb1").status_code == 502
+        result = client.post("/v1/search", json={"query": "手册", "kb_ids": ["wk_kb1", "wk_kb2"],
+                                                "include_wiki": False}).json()
+        assert [item["kb_id"] for item in result["items"]] == ["wk_kb2"]
+        fake.revoked.add("tenant_b")
+        assert client.get("/healthz").status_code == 503
+
+
 def test_key_is_required(client):
     assert client.get("/v1/capabilities", headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+def test_authz_sync_status_uses_adapter_key_and_exposes_latest(client):
+    from types import SimpleNamespace
+
+    path = "/v1/authz-sync/status"
+    assert client.get(path, headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.get(path).json() == {"enabled": False, "latest": None}
+    runner = SimpleNamespace(latest=None)
+    client.app.state.authz_sync = runner
+    assert client.get(path).json() == {"enabled": True, "latest": None}
+    runner.latest = {"comparison": {"total": 4, "matched": 4, "differences": 0}}
+    assert client.get(path).json() == {"enabled": True, "latest": runner.latest}
 
 
 def test_capabilities_declare_contract_and_schema(client):

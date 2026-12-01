@@ -358,12 +358,16 @@ services:
   weknora-adapter:
     profiles: [weknora]
     image: kb-suite/weknora-adapter:${KBGW_TAG:-dev}
-    # only what the adapter needs from weknora.env, not the instance's DB/Redis/JWT secrets
+    # only what the adapter needs from weknora.env, not the instance's DB/Redis/JWT secrets;
+    # optional weknora-authz.env carries per-workspace channel keys and authz-sync settings
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/weknora-authz.env
+        required: false
     environment:
       WEKNORA_API_KEY: ${WEKNORA_API_KEY:-}
       WEKNORA_EMBEDDING_MODEL_ID: ${WEKNORA_EMBEDDING_MODEL_ID:-}
       WEKNORA_CHAT_MODEL_ID: ${WEKNORA_CHAT_MODEL_ID:-}
-      WEKNORA_API_BASE: http://weknora-app:8080/api/v1
+      WEKNORA_API_BASE: ${WEKNORA_API_BASE:-http://weknora-app:8080/api/v1}
       WEKNORA_ADAPTER_KEY: ${KBGW_WEKNORA_ADAPTER_KEY:-}
       WEKNORA_ID_PREFIX: wk_
       # hosts WeKnora may reach only for MinerU: the adapter refuses URL imports that point there
