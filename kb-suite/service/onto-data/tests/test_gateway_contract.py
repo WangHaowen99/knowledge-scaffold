@@ -144,3 +144,25 @@ def test_query_log_records_statement_and_conditions(mapped):
     assert one.json()["query_id"] == entry["query_id"]
     hidden = mapped.client.get(f"/v1/queries/{entry['query_id']}", headers=mapped.headers(user="u-builder"))
     assert hidden.status_code == 404
+
+
+def test_chinese_station_number_filters_like_digits(mapped):
+    digits, _, _ = _ask(mapped, "补水泵", "3 号站 11 月 29 日小时补水量合计")
+    chinese, payload, _ = _ask(mapped, "补水泵", "三号站 11 月 29 日小时补水量合计")
+    assert chinese["rows"] == digits["rows"] and chinese["rows"]
+    assert "3 号站" in payload["metadata"]["filters"]
+
+
+def test_a_numbered_station_that_is_not_there_is_reported_not_dropped(mapped):
+    catalog = _catalog(mapped)
+    field_keys, _ = _fields(mapped, "补水泵")
+    question = "9 号站 11 月 29 日小时补水量合计"
+    planned = plan(catalog, "补水泵", requested_fields(field_keys, question), field_keys, question, 100)
+    body = {"protocol_version": "1.0", "request_id": "request_nomatch", "profile": PROFILE,
+            "catalog_revision": planned["revision"], "resource": planned["resource"],
+            "operation": planned["operation"], "arguments": planned["arguments"], "page": {"limit": 100, "cursor": None}}
+    resp = mapped.client.post("/v1/query", json=body,
+                              headers=mapped.headers("gateway", user=None, **{"Idempotency-Key": "request_nomatch"}))
+    assert resp.status_code == 404
+    assert resp.json()["status"] == "failed" and resp.json()["error"]["code"] == "no_match"
+    assert "9 号" in resp.json()["error"]["message"]

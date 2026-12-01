@@ -187,6 +187,10 @@ async def query(state: State, body: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError) as exc:
         raise failure(request_id, "invalid_arguments", "page.limit 要是正整数") from exc
     parsed = await understand(q, mapping, resource, load_values=value_loader(state), llm=state.llm, now=now_local())
+    if parsed.unresolved:
+        # rather than drop the condition and answer for everything
+        raise failure(request_id, "no_match", f"「{resource}」的数据里没有找到{'、'.join(parsed.unresolved)}对应的记录；"
+                      "请用库里的名称或编号再查", status=404)
     args = Args(filters=parsed.filters, time_from=parsed.time_from, time_to=parsed.time_to,
                 aggregate=parsed.aggregate, group_by=parsed.group_by, limit=limit, offset=_cursor(page.get("cursor")))
     try:

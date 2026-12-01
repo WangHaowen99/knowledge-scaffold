@@ -9,7 +9,7 @@ import httpx
 
 from conftest import PKG, add_connector, make_env, mapping_of, run_auto, sqlite_opener
 from onto_data.llm import Llm
-from onto_data.query.understand import match_values, parse_aggregate, parse_time, understand
+from onto_data.query.understand import arabic_numbers, match_values, parse_aggregate, parse_time, understand
 
 STEPS = ["read_schema", "map_objects", "map_attributes", "find_joins", "test"]
 
@@ -130,7 +130,7 @@ async def test_model_fallback_is_checked_against_known_values(mapped):
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
     llm = Llm("http://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
-    parsed = await understand("7 号泵 X7 的运行状态", mapping, "补水泵", load_values=load, llm=llm, now=NOW)
+    parsed = await understand("第七台泵 X7 的运行状态", mapping, "补水泵", load_values=load, llm=llm, now=NOW)
     assert parsed.filters == {"泵编号": "P-07"} and parsed.source == "model"
     plain = await understand("3 号站 P-08 运行状态", mapping, "补水泵", load_values=load, llm=llm, now=NOW)
     assert plain.filters == {"换热站.站名": "3 号站", "泵编号": "P-08"} and plain.source == "rules"
@@ -188,3 +188,31 @@ def test_graph_connector_mapped_by_model(tmp_path, engine):
         assert groups[0]["connector_id"] == graph_id
         assert set(items) == {("管段", "(:Pipe)"), ("连接", "[:CONNECTS]")}
         assert all(i["status"] == "pending" for i in items.values())
+
+
+async def test_numbered_things_in_chinese_and_ones_that_are_not_there(mapped):
+    mapping = mapped.store.get_mapping(PKG, "1.3.0")
+
+    async def load(field):
+        return {"换热站.站名": ["3 号站", "13 号站"], "换热站.站号": ["S03", "S13"]}.get(field.key)
+
+    async def ask(q):
+        return await understand(q, mapping, "补水泵", load_values=load, llm=None, now=NOW)
+
+    assert arabic_numbers("一次网和二次网") == "一次网和二次网"
+    assert arabic_numbers("二十九号泵、十号站、两号") == "29号泵、10号站、2号"
+    three = await ask("三号站昨天的小时补水量合计")
+    assert three.filters in ({"换热站.站名": "3 号站"}, {"换热站.站号": "S03"}) and three.unresolved == []
+    assert (await ask("十三号站")).filters == {"换热站.站名": "13 号站"}
+    # by the station's number when the mapping has no station names (S13 → 13)
+    by_code = await understand("十三号站", mapping, "补水泵", now=NOW, llm=None,
+                               load_values=lambda f: _values({"换热站.站号": ["S03", "S13"]}, f))
+    assert by_code.filters == {"换热站.站号": "S13"}
+    unknown = await ask("九号站的小时补水量")
+    assert unknown.filters == {} and unknown.unresolved == ["9 号站"]
+    # 「29号的」 is a day of the month, not a numbered thing
+    assert (await ask("29号的小时补水量")).unresolved == []
+
+
+async def _values(table, field):
+    return table.get(field.key)

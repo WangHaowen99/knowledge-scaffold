@@ -8,7 +8,11 @@ Rules first:
   names are taken out of the text (so 「运行状态」 is not read as the value 「运行」);
 - dates by regular expressions (``2026-11-29``, 「11 月 29 日」, 「昨天」, an hour 「10 点」), relative to the
   server's clock and time zone;
-- aggregation words: 合计/总计 → sum, 平均/均值 → avg, 最新/当前 → latest; 「每小时/逐时」 groups by time.
+- aggregation words: 合计/总计 → sum, 平均/均值 → avg, 最新/当前 → latest; 「每小时/逐时」 groups by time;
+- a numbered thing (「3 号站」, 「三号站」, 「7 号泵」) is the identifying value of the object named after 「号」
+  whose number is that one (换热站 S03, 补水泵 P-07), when exactly one is; one the rules and the model cannot
+  place (「9 号站」 with no such station) is reported back (``unresolved``) instead of being dropped, which
+  would quietly query every station.
 
 Only when identifiers are left over that the rules could not place (letters or digits outside any known
 value, date or field name) is the model asked, once, with typed output; every condition it returns must
@@ -41,6 +45,11 @@ _DATE_SHORT = re.compile(r"(?<![\d-])(\d{1,2})-(\d{1,2})(?![\d-])")
 _HOUR = re.compile(r"(?<!\d)(\d{1,2})\s*(?:点|时|:00)(?!\d)")
 _RELATIVE = {"前天": -2, "昨天": -1, "昨日": -1, "今天": 0, "今日": 0}
 _LEFTOVER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_CN_NUMBERED = re.compile(r"([零〇一二两三四五六七八九十]{1,3})(?=\s*号)")
+# a thing by its number (3 号站, 12号泵); a date's 「29 号」 is gone once parse_time has taken the date out
+# a thing by its number and the first character of what it is (3 号站, 12号泵); 「29 号的」 is a day
+_NUMBERED = re.compile(r"(?<![0-9A-Za-z.])(\d{1,3})\s*号\s*([\u4e00-\u9fff])")
 
 
 @dataclass
@@ -64,6 +73,7 @@ class Parsed:
     group_by: str = "none"
     source: str = "rules"
     leftover: list[str] = field(default_factory=list)
+    unresolved: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         parts = []
@@ -103,6 +113,56 @@ def _time_label(start: str | None, end: str | None) -> str:
             return a.strftime("%m-%d %H:00")
         return f"{a:%m-%d %H:%M} 至 {b:%m-%d %H:%M}"
     return f"{start or ''} 起" if start else f"{end} 前"
+
+
+def _cn_number(text: str) -> int | None:
+    """一 … 九十九 as a number; None for anything else (二三)."""
+    if "十" not in text:
+        return _CN_DIGITS.get(text) if len(text) == 1 else None
+    head, _, tail = text.partition("十")
+    tens = _CN_DIGITS.get(head) if head else 1
+    ones = _CN_DIGITS.get(tail) if tail else 0
+    if tens is None or ones is None or len(head) > 1 or len(tail) > 1:
+        return None
+    return tens * 10 + ones
+
+
+def arabic_numbers(q: str) -> str:
+    """Chinese numerals right before 「号」 as digits: 「三号站」 → 「3号站」 (「一次网」 stays)."""
+    def one(match: re.Match[str]) -> str:
+        number = _cn_number(match.group(1))
+        return match.group(1) if number is None else str(number)
+    return _CN_NUMBERED.sub(one, q)
+
+
+def _number_of(value: str) -> int | None:
+    """The one number in an identifying value (S03 → 3, P-07 → 7, 「3 号站」 → 3); None with none or several."""
+    numbers = re.findall(r"\d+", str(value))
+    return int(numbers[0]) if len(numbers) == 1 else None
+
+
+def match_numbered(text: str, values: dict[str, list[str]], resource: str) -> tuple[dict[str, list[str]], list[str]]:
+    """Place 「N 号<thing>」 left in ``text``; returns the matches and the references left unplaced."""
+    found: dict[str, list[str]] = {}
+    unplaced: list[str] = []
+    for number, noun in _NUMBERED.findall(text):
+        if noun == "的":
+            continue
+        hits = []
+        for key, known in values.items():
+            if not _owner(key, resource).endswith(noun):
+                continue
+            same = [v for v in known if _number_of(v) == int(number)]
+            if len(same) == 1:
+                hits.append((key, same[0]))
+        if len(hits) == 1:
+            key, value = hits[0]
+            found.setdefault(key, [])
+            if value not in found[key]:
+                found[key].append(value)
+        else:
+            unplaced.append(f"{int(number)} 号{noun}")
+    return found, unplaced
 
 
 def _norm(text: str) -> str:
@@ -238,6 +298,7 @@ ValueLoader = Callable[[Field_], Any]
 
 async def understand(q: str, mapping: dict[str, Any], key: str, *, load_values: ValueLoader, llm: Llm | None,
                      now: dt.datetime, defs: dict[str, Any] | None = None) -> Parsed:
+    q = arabic_numbers(q)
     fields_ = filter_fields(mapping, key)
     identifying: dict[str, list[str]] = {}
     categorical: dict[str, list[str]] = {}
@@ -256,13 +317,22 @@ async def understand(q: str, mapping: dict[str, Any], key: str, *, load_values: 
     more, leftover_text = match_values(rest, categorical, skip=names)
     for k, v in more.items():
         found.setdefault(k, v)
+    # what neither pass placed: 「3 号站」 by the station's number when the mapping has no station names
+    by_number, numbered = match_numbered(leftover_text, identifying, key)
+    for k, v in by_number.items():
+        found.setdefault(k, v)
     parsed = Parsed(filters={k: (v[0] if len(v) == 1 else v) for k, v in found.items()}, time_from=time_from,
                     time_to=time_to, aggregate=aggregate, group_by=group_by)
     parsed.leftover = [t for t in _LEFTOVER.findall(leftover_text) if not t.isdigit() or len(t) > 1]
     values = {**categorical, **identifying}
-    if parsed.leftover and llm is not None and llm.available:
+    if (parsed.leftover or numbered) and llm is not None and llm.available:
         await _ask_model(parsed, q, key, fields_, values, llm)
+    parsed.unresolved = [ref for ref in numbered if not any(_owner(k, key).endswith(ref[-1]) for k in parsed.filters)]
     return parsed
+
+
+def _owner(field_key: str, resource: str) -> str:
+    return field_key.split(".", 1)[0] if "." in field_key else resource
 
 
 def _all_names(mapping: dict[str, Any]) -> list[str]:
