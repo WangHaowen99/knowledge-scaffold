@@ -1,10 +1,11 @@
 """The answer card and the evidence chain card, from one linking of the answer to the collected evidence.
 
 ``parse_blocks`` turns the streamed answer into blocks: the first sentence bold (``b``), list items (``li``),
-paragraphs (``p``). ``link`` decides which evidence each block and each conclusion rests on: one structured
-model call (1–4 conclusions, each citing only known ``evidence_id``s; unknown IDs are dropped), or, without a
-model, rules (a conclusion per paragraph; evidence matched by the numbers and rule names in the text).
-The answer's tags and the chain use the same linking.
+paragraphs (``p``), and takes out the citations the answer wrote itself (``[ctx:ev_…]``, the form the consumer
+adapter asks for, or ``[ev_…]``). ``link`` decides which evidence each block and each conclusion rests on: one
+structured model call (1–4 conclusions, each citing only known ``evidence_id``s; unknown IDs are dropped), or,
+without a model, rules (a conclusion per paragraph; evidence matched by the numbers and rule names in the text).
+Either way, what the answer cited itself is in a conclusion. The answer's tags and the chain use the same linking.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from typing import Any
 
 from .llm import StructuredModel
 
-_MARK = re.compile(r"\s*[\[【(（]\s*(ev_[0-9a-f]{12})\s*[\]】)）]")
+_ID = r"(?:ctx\s*[:：]\s*)?ev_[0-9a-f]{12}"
+_MARK = re.compile(r"\s*[\[【(（]\s*(" + _ID + r"(?:\s*[,，、;；]\s*" + _ID + r")*)\s*[\]】)）]")
+_MARK_ID = re.compile(r"ev_[0-9a-f]{12}")
 _ITEM = re.compile(r"^\s*(?:[-*•·]|\d+[.、)）])\s+")
 _HEADING = re.compile(r"^\s*#{1,6}\s+")
 _EMPHASIS = re.compile(r"\*\*|__|`")
@@ -33,6 +36,7 @@ MIDDLE_KINDS = ("calc", "rule")
 LINK_SYSTEM = (
     "你把一段业务回答拆成 1 到 4 条结论，并为每条结论和回答的每一块标出依据。"
     "依据只能从给出的 evidence 列表里选 evidence_id，不能编造；没有依据的结论不要写。"
+    "块里的 cited 是回答自己标的出处，结论用到这一块时把它们也算作依据。"
     "结论 title 不超过 16 字，写结论本身（例如「失水率 1.40%」）；sub 不超过 24 字，写范围或要求。"
     '输出 {"conclusions": [{"title", "sub", "evidence_ids": []}], "blocks": [{"index", "evidence_ids": []}]}。'
 )
@@ -52,7 +56,7 @@ class Linking:
 
 
 def _clean(line: str) -> tuple[str, list[str]]:
-    marks = _MARK.findall(line)
+    marks = [mark for group in _MARK.findall(line) for mark in _MARK_ID.findall(group)]
     text = _MARK.sub("", line)
     text = _EMPHASIS.sub("", _HEADING.sub("", text)).strip()
     return text, marks
@@ -157,7 +161,12 @@ def _title_and_sub(text: str) -> tuple[str, str]:
 
 
 def fallback_linking(blocks: list[Block], records: list[dict]) -> Linking:
-    per_block = {i: match_block(block, records) for i, block in enumerate(blocks)}
+    known = {r["evidence_id"] for r in records}
+    per_block = {}
+    for index, block in enumerate(blocks):
+        found = match_block(block, records)
+        found.extend(m for m in block.marks if m in known and m not in found)
+        per_block[index] = found
     groups: list[list[int]] = []
     for index, block in enumerate(blocks):
         if block.kind == "li" and groups:
@@ -207,15 +216,36 @@ async def link(model: StructuredModel, blocks: list[Block], records: list[dict])
     known = {r["evidence_id"] for r in records}
     linking = None
     if blocks and records and model.available:
-        payload = {"answer_blocks": [{"index": i, "kind": b.kind, "text": b.text} for i, b in enumerate(blocks)],
+        payload = {"answer_blocks": [{"index": i, "kind": b.kind, "text": b.text,
+                                      "cited": [m for m in b.marks if m in known]} for i, b in enumerate(blocks)],
                    "evidence": [_evidence_brief(r) for r in records]}
         linking = validate_linking(await model.ask(LINK_SYSTEM, payload), known, len(blocks))
     if linking is None:
         linking = fallback_linking(blocks, records)
+    _keep_marks(linking, blocks, known)
     for index, block in enumerate(blocks):
         cited = linking.blocks.setdefault(index, [])
         cited.extend(m for m in block.marks if m in known and m not in cited)
     return linking
+
+
+def _keep_marks(linking: Linking, blocks: list[Block], known: set[str]) -> None:
+    """Evidence the answer cited itself but no conclusion holds: into the conclusion sharing most evidence with the
+    citing block, else a conclusion of its own (from the block's words), else the first conclusion."""
+    for index, block in enumerate(blocks):
+        held = {e for c in linking.conclusions for e in c["evidence_ids"]}
+        missing = [m for m in dict.fromkeys(block.marks) if m in known and m not in held]
+        if not missing:
+            continue
+        near = set(linking.blocks.get(index, []))
+        best = max(linking.conclusions, key=lambda c: len(near & set(c["evidence_ids"])), default=None)
+        if best is not None and near & set(best["evidence_ids"]):
+            best["evidence_ids"].extend(missing)
+        elif len(linking.conclusions) < MAX_CONCLUSIONS:
+            title, sub = _title_and_sub(block.text)
+            linking.conclusions.append({"title": title, "sub": sub, "evidence_ids": missing})
+        elif linking.conclusions:
+            linking.conclusions[0]["evidence_ids"].extend(missing)
 
 
 def cites_of(ids: list[str], by_id: dict[str, dict]) -> list[dict]:

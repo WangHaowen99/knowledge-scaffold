@@ -24,6 +24,7 @@ from onto_kit.errors import ApiError
 from ..cards import types as ct
 from ..cards.store import iso_now
 from ..evidence import format as fmt
+from ..evidence import pagetext
 from ..evidence import store as ev
 from . import answer as ans
 from .context import ActionCall, RunContext
@@ -36,6 +37,9 @@ logger = logging.getLogger(__name__)
 STEP_LABELS = {"query_data": "查运行数据", "run_script": "运行脚本", "match_rule": "匹配规则",
                "search_kb": "检索知识库"}
 STEP_ORDER = list(STEP_LABELS)
+# answer text held back (no card yet) while there is no reasoning path card: up to this many characters since the
+# last tool call it is taken for the model's narration before calling tools
+ANSWER_HOLD_CHARS = 200
 CONTEXT_TEXT_MAX = 1500
 CONTEXT_ITEMS_MAX = 6
 ANSWER_FLUSH_S = 0.2
@@ -138,6 +142,8 @@ class ConsumerFlow:
         self.tasks: list[asyncio.Task] = []
         self.answer_text = ""
         self.answer_flushed = 0.0
+        # answer text since the last tool call started or finished
+        self.text_since_tool = 0
         self.engine_run = ""
         self.cursor = 0
         self.interaction: str | None = None
@@ -360,6 +366,9 @@ class ConsumerFlow:
                "kb_name": kb_names.get(str(hit.get("kb_id")), ""), "folder": None, "page": page, "locator": locator}
         record = ev.source_record(doc, quote=str(hit.get("content") or "")[:300], anchor=hit.get("anchor_id"),
                                   origin="search")
+        # the passage the consumer got and its pages: the answer's citation is pinned to a paragraph of it
+        record["passage"] = str(hit.get("content") or "")[:CONTEXT_TEXT_MAX]
+        record["pages"] = sorted({p for p in pages if isinstance(p, int)})
         return self._keep(record)
 
     def _keep(self, record: dict) -> dict:
@@ -473,6 +482,7 @@ class ConsumerFlow:
         return None
 
     async def _tool_started(self, data: dict) -> None:
+        self.text_since_tool = 0
         call_id = str(data.get("call_id") or "")
         kind = str(data.get("kind") or "")
         target_id = self._target_id(data)
@@ -493,6 +503,7 @@ class ConsumerFlow:
         call = self.calls.get(str(data.get("call_id") or ""))
         if call is None:
             return
+        self.text_since_tool = 0
         ok = data.get("status") == "ok"
         call.update(state="done" if ok else "failed", t1=iso_now(), elapsed_ms=int(data.get("elapsed_ms") or 0),
                     summary=str(data.get("summary") or ""))
@@ -708,13 +719,20 @@ class ConsumerFlow:
         card = self.s.cards.get(self.cards[ct.STEPS]) or {}
         return any(i.get("kind") == "search_kb" for i in (card.get("state") or {}).get("items") or [])
 
-    async def _update_path(self) -> None:
+    async def _update_path(self, *, now: bool = False) -> None:
+        """The reasoning path card, once the path has a node, whether or not the answer card is there yet.
+
+        Cards keep the order they are made in: steps → reasoning_path → answer (contract §6.3). The path card waits
+        for the steps card (made here with the knowledge search when there is one), unless the answer card is about
+        to be made (``now``); the answer card waits for the path card (``_answer_may_open``). A path whose first
+        node comes after the answer card still gets its card."""
         if self.path is None or not self.path.nodes:
             return
         state = self.path.state()
         card_id = self.cards.get(ct.REASONING_PATH)
         if card_id is None:
-            if ct.ANSWER in self.cards:
+            await self._update_steps(with_search=True)
+            if ct.STEPS not in self.cards and not now and ct.ANSWER not in self.cards:
                 return
             card = await self.ctx.card(ct.REASONING_PATH, state)
             self.cards[ct.REASONING_PATH] = card["card_id"]
@@ -727,16 +745,29 @@ class ConsumerFlow:
         if not text:
             return
         self.answer_text += text
+        self.text_since_tool += len(text)
         if ct.ANSWER not in self.cards:
-            await self._update_steps(with_search=True)
-            await self._update_path()
-            blocks = ans.parse_blocks(self.answer_text)
-            card = await self.ctx.card(ct.ANSWER, ans.answer_state(blocks, None, {}, streaming=True))
-            self.cards[ct.ANSWER] = card["card_id"]
-            self.answer_flushed = time.monotonic()
+            if self._answer_may_open():
+                await self._open_answer()
             return
         if time.monotonic() - self.answer_flushed >= ANSWER_FLUSH_S:
             await self._flush_answer()
+
+    def _answer_may_open(self) -> bool:
+        """Text before any tool ran is mostly the model saying what it will look up; opening the answer card on it
+        puts the answer above the steps and the path. Wait until no tool runs and the path card is out, or the text
+        since the last tool call is long enough to be the answer itself (a question that reads no entry)."""
+        if any(c["state"] == "running" for c in self.calls.values()):
+            return False
+        return ct.REASONING_PATH in self.cards or self.text_since_tool >= ANSWER_HOLD_CHARS
+
+    async def _open_answer(self) -> None:
+        await self._update_steps(with_search=True)
+        await self._update_path(now=True)
+        blocks = ans.parse_blocks(self.answer_text)
+        card = await self.ctx.card(ct.ANSWER, ans.answer_state(blocks, None, {}, streaming=True))
+        self.cards[ct.ANSWER] = card["card_id"]
+        self.answer_flushed = time.monotonic()
 
     async def _flush_answer(self) -> None:
         blocks = ans.parse_blocks(self.answer_text)
@@ -753,10 +784,11 @@ class ConsumerFlow:
 
     async def _finish(self) -> None:
         await self._update_steps(with_search=True)
-        await self._update_path()
+        await self._update_path(now=True)
         blocks = ans.parse_blocks(self.answer_text)
         by_id = {r["evidence_id"]: r for r in self.records}
         linking = await ans.link(self.s.model, blocks, self.records)
+        self._pin_sources(blocks, linking, by_id)
         state = ans.answer_state(blocks, linking, by_id, streaming=False)
         if ct.ANSWER in self.cards:
             await self.ctx.update_card(self.cards[ct.ANSWER], lambda s: s.update(state))
@@ -770,6 +802,40 @@ class ConsumerFlow:
             await self.ctx.card(ct.EVIDENCE_CHAIN, {"package_version": self.version, "data_as_of": self.data_as_of,
                                                     "rows": rows})
         await self._references()
+
+    def _pin_sources(self, blocks: list[ans.Block], linking: ans.Linking, by_id: dict[str, dict]) -> None:
+        """A knowledge-base passage the answer cites, pinned to the paragraphs the citing words rest on: the closest
+        one gives the page, chapter and clause, and with the others on that page what the drawer highlights. A hit's
+        page is where its chunk starts, often a page or two before the paragraph cited."""
+        citing: dict[str, list[str]] = {}
+        for index, ids in linking.blocks.items():
+            for evidence_id in ids:
+                if 0 <= index < len(blocks):
+                    citing.setdefault(evidence_id, []).append(blocks[index].text)
+        in_blocks = set(citing)
+        for conclusion in linking.conclusions:
+            for evidence_id in conclusion["evidence_ids"]:
+                if evidence_id not in in_blocks:
+                    citing.setdefault(evidence_id, []).append(f"{conclusion['title']} {conclusion['sub']}")
+        for evidence_id, texts in citing.items():
+            record = by_id.get(evidence_id)
+            if record is None or record["kind"] != "source" or not record.get("passage"):
+                continue
+            doc = dict(record["detail"].get("doc") or {})
+            pages = list(record.get("pages") or [])
+            found = [c for c in (pagetext.cite(record["passage"], pages, [text], str(doc.get("title") or ""))
+                                 for text in dict.fromkeys(texts)) if c is not None]
+            if not found:
+                continue
+            best = max(found, key=lambda c: c.score)
+            quotes = list(dict.fromkeys(c.quote for c in found if c.page == best.page))
+            if best.page is not None:
+                doc["page"] = best.page
+            if best.locator:
+                doc["locator"] = best.locator
+            record["detail"].update(doc=doc, quote=best.quote, quotes=quotes, section=best.section)
+            record.update(sub=fmt.source_sub(doc), cite_label=fmt.source_label(doc))
+            self.s.evidence.save(record)
 
     async def _mark_rule_hits(self, hits: set[str]) -> None:
         changed = False

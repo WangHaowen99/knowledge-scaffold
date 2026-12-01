@@ -9,20 +9,22 @@ from onto_hub.cards.store import CardStore, card_block
 from onto_hub.clients.kbsearch import page_items
 from onto_hub.evidence import format as fmt
 from onto_hub.evidence.store import summarize_query
-from onto_hub.runs.answer import Block, fallback_linking, parse_blocks, validate_linking
+from onto_hub.evidence import pagetext
+from onto_hub.runs.answer import Block, fallback_linking, link, parse_blocks, validate_linking
 from onto_hub.runs.consumer import datasource_summary, keyword_objects
 from onto_hub.runs.datasvc import missing_of
 from onto_hub.runs.db import Db
 from onto_hub.runs.http import parse_sse
 from onto_hub.runs.identity import Identity
 from onto_hub.runs.manager import Runs
-from onto_hub.runs.modeling import build_instruction, check_items, next_version, package_name_for, step_items
+from onto_hub.runs.modeling import (build_instruction, change_rows, check_items, next_version, package_name_for,
+                                    step_items)
 from onto_hub.runs.reasoning import EntryIndex, ReasoningPath
 from onto_kit.delegation import Delegation
 from onto_kit.errors import ApiError
 from onto_kit.testing import TokenMinter
 
-from .fakes import CHUNKS_P, RULE_QUOTE, demo_entries, demo_relations, query_log
+from .fakes import CHUNKS_P, CHUNKS_Q, RULE_QUOTE, demo_entries, demo_relations, query_log
 
 TOKEN_URL = "https://swarm.example.org/trust/v1/token"  # noqa: S105  an endpoint, not a token
 
@@ -80,6 +82,90 @@ def test_fallback_linking_matches_numbers_and_rules():
     assert linking.blocks[0] == ["ev_q"] and linking.blocks[2] == ["ev_r", "ev_s"]
     assert [c["evidence_ids"] for c in linking.conclusions] == [["ev_q"], ["ev_r", "ev_s"]]
     assert linking.conclusions[0]["title"] == "补水量 18.6 m³/h" and linking.conclusions[0]["sub"] == "日期 11 月 29 日"
+
+
+def test_citations_the_answer_writes_itself():
+    blocks = parse_blocks("上报线 1% [ctx:ev_0123456789ab]；查漏线 2%【ctx：ev_aaaaaaaaaaaa、ctx:ev_bbbbbbbbbbbb】。")
+    assert blocks[0].text == "上报线 1%；查漏线 2%。"
+    assert blocks[0].marks == ["ev_0123456789ab", "ev_aaaaaaaaaaaa", "ev_bbbbbbbbbbbb"]
+    # without a model: a block that only cites a passage still makes a conclusion resting on it
+    records = [{"evidence_id": "ev_0123456789ab", "kind": "source", "title": "调度规程"}]
+    linking = fallback_linking([Block("p", "超过 1% 要报告调度中心", ["ev_0123456789ab"])], records)
+    assert linking.conclusions[0]["evidence_ids"] == ["ev_0123456789ab"]
+
+
+class _Model:
+    available = True
+
+    def __init__(self, reply: dict) -> None:
+        self.reply = reply
+        self.payload: dict | None = None
+
+    async def ask(self, system: str, payload: dict) -> dict:
+        self.payload = payload
+        return self.reply
+
+
+@pytest.mark.asyncio
+async def test_a_model_linking_keeps_what_the_answer_cited():
+    records = [{"evidence_id": "ev_" + "0" * 12, "kind": "rule", "title": "失水率超限上报"},
+               {"evidence_id": "ev_" + "1" * 12, "kind": "source", "title": "调度规程"},
+               {"evidence_id": "ev_" + "2" * 12, "kind": "source", "title": "管理规定"}]
+    rule, source, other = (r["evidence_id"] for r in records)
+    blocks = [Block("p", "超过 1% 要上报", [source]), Block("p", "连续三日超限重点排查", [other])]
+    model = _Model({"conclusions": [{"title": "要上报", "sub": "", "evidence_ids": [rule]}],
+                    "blocks": [{"index": 0, "evidence_ids": [rule]}]})
+    linking = await link(model, blocks, records)
+    assert model.payload["answer_blocks"][0]["cited"] == [source]
+    # the block shares the rule with the first conclusion; the second block gets a conclusion of its own
+    assert linking.conclusions[0]["evidence_ids"] == [rule, source]
+    assert linking.conclusions[1] == {"title": "连续三日超限重点排查", "sub": "", "evidence_ids": [other]}
+    assert linking.blocks[0] == [rule, source] and linking.blocks[1] == [other]
+
+
+def test_pages_of_a_chunk_and_the_cited_paragraph():
+    chunk = CHUNKS_Q[0]
+    pages = pagetext.split_pages(chunk["content"], pagetext.chunk_pages(chunk))
+    assert [number for number, _ in pages] == [11, 12, 13]
+    # without page-number lines, blocks match pages by order; otherwise the chunk stays on its first page
+    assert [n for n, _ in pagetext.split_pages("甲\n\n乙", [3, 4])] == [3, 4]
+    assert pagetext.split_pages("甲\n\n乙\n\n丙", [3, 4]) == [(3, "甲"), (3, "乙"), (3, "丙")]
+    assert pagetext.split_pages("甲", [5]) == [(5, "甲")]
+    found = pagetext.cite(chunk["content"], [11, 12, 13], ["失水率超过 1% 要在 15 分钟内报告调度中心"],
+                          "设备巡检规程（试行）.pdf")
+    assert found.page == 12 and found.section == "第四章 失水与补水" and found.locator == "4.2 节"
+    assert found.quote == "小时失水率超过 1% 时，值班员应在 15 分钟内报告调度中心，说明失水量和补水泵运行台数。"
+    assert pagetext.cite(chunk["content"], [11, 12, 13], ["完全无关的话"], "") is None
+    article = pagetext.cite("# 管理规定\n\n第 3 条　失水率超过 1% 的应立即报告。\n\n第 4 条　按日汇总。", [],
+                            ["超过 1% 立即报告"])
+    assert article.page is None and article.locator == "第 3 条"
+
+
+def test_page_text_of_the_page_a_quote_is_on():
+    quote = "小时失水率超过 1% 时，值班员应在 15 分钟内报告调度中心，说明失水量和补水泵运行台数。"
+    # asked for the hit's first page; the quote is on the next one
+    number, blocks = pagetext.page_blocks(CHUNKS_Q, 11, [quote])
+    assert number == 12 and len(blocks) == 1
+    text = pagetext.page_items([{"content": b} for b in blocks], [quote], title="设备巡检规程（试行）.pdf",
+                               page=number)
+    assert text.section == "第四章 失水与补水" and text.page == 12
+    assert [(i["kind"], i["highlight"]) for i in text.items] == [
+        ("h3", False), ("h4", False), ("p", False), ("h4", False), ("p", True)]
+    # chunks overlap: the same page in two chunks shows once
+    twice = [*CHUNKS_Q, {"content": CHUNKS_Q[0]["content"].split("\n\n")[2], "source_locators": [{"page": 13}]}]
+    assert len(pagetext.page_blocks(twice, 13, [])[1]) == 1
+    # a page without a chapter heading takes the running header's
+    page13 = pagetext.page_items([{"content": pagetext.page_blocks(CHUNKS_Q, 13, [])[1][0]}], [],
+                                 title="设备巡检规程（试行）.pdf")
+    assert page13.section == "第四章 失水与补水" and page13.items[0]["text"] == "4.3 补水与定压"
+
+
+def test_change_rows():
+    rows = change_rows({"added": {"objects": 2, "rules": 1}, "modified": [{"type": "rule", "key": "k",
+                                                                          "summary": "修改「k」"}]})
+    assert rows == [{"op": "add", "type": "object", "key": "", "title": "2 个对象", "summary": ""},
+                    {"op": "add", "type": "rule", "key": "", "title": "1 条规则", "summary": ""},
+                    {"op": "modify", "type": "rule", "key": "k", "title": "k", "summary": ""}]
 
 
 def test_entry_index_and_path():

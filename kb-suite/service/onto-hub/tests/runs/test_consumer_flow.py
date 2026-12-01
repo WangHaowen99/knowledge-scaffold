@@ -6,7 +6,7 @@ from onto_hub.runs.llm import StructuredModel
 
 from .conftest import (CONSUMER_CONTEXT, act, card_ids, cards_by_type, events, output_text, start, wait_card, wait_for,
                        wait_state)
-from .fakes import DATA_GATEWAY, PID, url
+from .fakes import CONSUMER_EVENTS, DATA_GATEWAY, PID, SEARCH_HIT_G, SEARCH_HIT_Q, url
 
 pytestmark = pytest.mark.asyncio
 
@@ -297,3 +297,104 @@ async def test_steps_and_path_say_where_the_script_really_ran(hub):
     assert script["result"] == "本地 0.4 s"
     nodes = {n["label"]: n for n in cards["reasoning_path"][0]["state"]["nodes"]}
     assert nodes["失水率计算"]["value"] == "本地 0.4 s"
+
+
+async def _run_mapped(hub, context: dict = CONSUMER_CONTEXT) -> tuple[str, list[str], dict]:
+    hub.services.mapped = True
+    response = await start(hub, agent="consumer", text=QUESTION, context=context)
+    run_id = response.json()["run_id"]
+    await wait_state(hub, run_id, {"completed"})
+    order = [t for _, t in card_ids(output_text(await events(hub, run_id)))]
+    return run_id, order, await cards_by_type(hub, run_id)
+
+
+async def test_the_path_card_comes_before_an_answer_the_model_began_before_its_steps(hub):
+    # the model says what it will look up before calling any tool: that text must not open the answer card yet
+    narration = (1, "answer.delta", {"text": "我先查一下 3 号站昨天的补水量和循环水量。\n\n"})
+    hub.services.consumer_events = [narration] + [(seq + 1, kind, data) for seq, kind, data in CONSUMER_EVENTS]
+    _, order, cards = await _run_mapped(hub)
+    assert order == ["open_package", "steps", "reasoning_path", "answer", "evidence_chain"]
+    assert [n["label"] for n in cards["reasoning_path"][0]["state"]["nodes"]][:3] == ["换热站", "补水泵", "一次网"]
+    assert cards["answer"][0]["state"]["blocks"][0]["text"] == "我先查一下 3 号站昨天的补水量和循环水量。"
+
+
+async def test_an_answer_that_only_reads_the_ontology_keeps_the_card_order(hub):
+    narration = "我先看看补水泵的定义。"
+    answer = "补水泵频繁启停多半是定压点压力波动或补水箱液位过低。"
+    hub.services.consumer_events = [
+        (1, "answer.delta", {"text": narration + "\n\n"}),
+        (2, "tool.started", {"call_id": "c0", "kind": "read_ontology", "target": {"type": "object", "key": "补水泵"},
+                             "input": {}}),
+        (3, "tool.finished", {"call_id": "c0", "status": "ok", "elapsed_ms": 5, "summary": "对象", "output": {}}),
+        (4, "answer.delta", {"text": answer}),
+        (5, "finished", {"state": "completed", "content": narration + answer})]
+    _, order, cards = await _run_mapped(hub)
+    assert order == ["open_package", "steps", "reasoning_path", "answer"]
+    assert [i["kind"] for i in cards["steps"][0]["state"]["items"]] == ["search_kb"]
+    assert [n["label"] for n in cards["reasoning_path"][0]["state"]["nodes"]] == ["补水泵"]
+
+
+async def test_without_a_knowledge_base_the_path_still_follows_the_steps(hub):
+    # an entry read before any step has no steps card to follow yet: the path card waits for the first step
+    read = [(1, "tool.started", {"call_id": "r0", "kind": "read_ontology",
+                                 "target": {"type": "operation", "key": "失水率计算"}, "input": {}}),
+            (2, "tool.finished", {"call_id": "r0", "status": "ok", "elapsed_ms": 3, "summary": "操作", "output": {}})]
+    hub.services.consumer_events = read + [(seq + 2, kind, data) for seq, kind, data in CONSUMER_EVENTS]
+    _, order, cards = await _run_mapped(hub, {**CONSUMER_CONTEXT, "kbs": []})
+    assert order == ["open_package", "steps", "reasoning_path", "answer", "evidence_chain"]
+    assert "失水率计算" in [n["label"] for n in cards["reasoning_path"][0]["state"]["nodes"]]
+
+
+def _cites_the_passage(run: dict) -> list:
+    passage = next(item["id"] for item in run["context"] if item["source"].startswith("设备巡检规程"))
+    text = f"按规程，小时失水率超过 1% 时要在 15 分钟内报告调度中心 [ctx:{passage}]。"
+    return [(1, "answer.delta", {"text": text}), (2, "finished", {"state": "completed", "content": text})]
+
+
+async def test_a_passage_the_answer_cites_is_in_the_chain_on_the_page_it_cites(hub):
+    hub.services.search_hits = [SEARCH_HIT_Q]
+    hub.services.consumer_events = _cites_the_passage
+    run_id, _, cards = await _run_mapped(hub)
+    context = hub.services.consumer_runs[0]["context"]
+    assert context[0]["source"] == "设备巡检规程 · 第 11 页"  # the hit's chunk starts on page 11
+    evidence_id = context[0]["id"]
+
+    block = cards["answer"][0]["state"]["blocks"][0]
+    assert "[ctx:" not in block["text"] and block["text"].endswith("报告调度中心。")
+    assert block["cites"] == [{"kind": "source", "label": "设备巡检规程 · 第 12 页", "evidence_id": evidence_id}]
+    rows = cards["evidence_chain"][0]["state"]["rows"]
+    leaves = [leaf for row in rows for leaf in row["leaves"]]
+    assert leaves == [{"evidence_id": evidence_id, "kind": "source", "title": "设备巡检规程", "sub": "第 12 页 · 4.2 节"}]
+
+    source = (await hub.client.get(f"/v1/evidence/{evidence_id}", headers=hub.headers())).json()
+    assert source["header"] == {"title": "设备巡检规程（试行）", "section": "第四章 失水与补水"}
+    assert source["footer"] == "— 12 —" and source["doc"]["page"] == 12
+    assert source["open_link"] == "/kb/kb_a/documents/doc_q?page=12"
+    texts = [(p["kind"], p["text"], p["highlight"]) for p in source["page_text"]]
+    assert texts[0] == ("h3", "第四章 失水与补水", False)
+    assert ("p", "小时失水率超过 1% 时，值班员应在 15 分钟内报告调度中心，说明失水量和补水泵运行台数。", True) in texts
+    assert sum(1 for _, _, highlight in texts if highlight) == 1
+    # only that page: not the page before or after, not the running header or the page number
+    assert not any("交接班" in text or "4.3" in text or "设备巡检规程" in text or "— 12 —" in text
+                   for _, text, _ in texts)
+    assert run_id
+
+
+async def test_a_passage_cited_for_two_points_highlights_both(hub):
+    hub.services.search_hits = [SEARCH_HIT_G]
+
+    def events(run: dict) -> list:
+        passage = run["context"][0]["id"]
+        text = (f"失水率超过 1% 时当班人员要立即报告调度 [ctx:{passage}]。\n\n"
+                f"连续三日超过 1% 的站会被列为重点排查对象 [ctx:{passage}]。")
+        return [(1, "answer.delta", {"text": text}), (2, "finished", {"state": "completed", "content": text})]
+
+    hub.services.consumer_events = events
+    _, _, cards = await _run_mapped(hub)
+    evidence_id = hub.services.consumer_runs[0]["context"][0]["id"]
+    labels = {c["label"] for b in cards["answer"][0]["state"]["blocks"] for c in b["cites"]}
+    assert labels <= {"补水管理规定 · 第 3 条", "补水管理规定 · 第 7 条"} and len(labels) == 1
+    source = (await hub.client.get(f"/v1/evidence/{evidence_id}", headers=hub.headers())).json()
+    highlighted = [p["text"][:5] for p in source["page_text"] if p["highlight"]]
+    assert highlighted == ["第 3 条", "第 7 条"]
+    assert source["header"] == {"title": "补水管理规定", "section": "补水管理规定"} and source["footer"] == ""

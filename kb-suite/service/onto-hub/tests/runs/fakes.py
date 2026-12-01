@@ -201,9 +201,17 @@ MODELING_PHASE_2 = [
     (11, "message.delta", {"text": "提取规则与指标：新增 3 条规则，"}),
     (12, "message.delta", {"text": "修改「失水率超限上报」阈值 1.5% → 1%。"}),
     (13, "message", {"text": "提取规则与指标：新增 3 条规则，修改「失水率超限上报」阈值 1.5% → 1%。"}),
-    (14, "changes", {"added": {"operations": 3, "rules": 3}, "modified": [{"type": "rule", "key": "失水率超限上报",
-                                                                           "summary": "阈值 1.5% → 1%"}],
-                     "removed": []}),
+    (14, "changes", {"added": {"operations": 3, "rules": 3},
+                     "added_items": [{"type": "operation", "key": "管网泄漏处置", "name": "管网泄漏处置"},
+                                     {"type": "operation", "key": "分段关阀", "name": "分段关阀"},
+                                     {"type": "operation", "key": "补水量核算", "name": "补水量核算"},
+                                     {"type": "rule", "key": "泄漏查漏启动", "name": "泄漏查漏启动"},
+                                     {"type": "rule", "key": "分段关阀审批", "name": "分段关阀审批"},
+                                     {"type": "rule", "key": "补水量偏差检查", "name": "补水量偏差检查"}],
+                     "modified": [{"type": "rule", "key": "失水率超限上报", "name": "失水率超限上报",
+                                   "summary": "阈值 1.5% → 1%"},
+                                  {"type": "object", "key": "补水泵", "name": "补水泵", "summary": "修改「补水泵」"}],
+                     "removed": [{"type": "metric", "key": "旧补水指标", "name": "旧补水指标"}]}),
     (15, "check", {"passed": True, "items": [
         {"id": "structure", "label": "结构", "status": "ok", "value": "ok", "blocking": True},
         {"id": "provenance", "label": "出处", "status": "warn", "value": "48 / 55", "blocking": False},
@@ -300,6 +308,28 @@ CHUNKS_P = [
 ]
 
 
+# a regulation as PDF parsers write it: a page is a blank-line block with the running header and 「— N —」; the chunk
+# starts on the page before the clause the answer cites
+CHUNKS_Q = [
+    {"id": "q0", "seq": 0, "source_locators": [{"page": 11}, {"page": 12}, {"page": 13}],
+     "content": "设备巡检规程（试行） 第三章 运行记录\n3.9 交接班\n交接班时应说明设备状态和未完成的工单。\n— 11 —\n\n"
+                "设备巡检规程（试行） 第四章 失水与补水\n— 12 —\n第四章 失水与补水\n4.1 一般规定\n"
+                "补水由定压补水系统承担，各站不得擅自从管网取水。\n4.2 失水量控制\n"
+                "小时失水率超过 1% 时，值班员应在 15 分钟内报告调度中心，说明失水量和补水\n"
+                "泵运行台数。\n\n"
+                "设备巡检规程（试行） 第四章 失水与补水\n— 13 —\n4.3 补水与定压\n补水装置启停由定压点压力控制。"},
+]
+# a Word document: no pages, one article per paragraph
+CHUNKS_G = [{"id": "g0", "seq": 0, "source_locators": [],
+             "content": "# 补水管理规定\n\n第 3 条　失水率超过 1% 的，当班人员应立即报告调度。\n\n"
+                        "第 4 条　补水量按站逐日汇总。\n\n第 7 条　失水率连续三日超过 1% 的站列为重点排查对象。"}]
+SEARCH_HIT_G = {"chunk_id": "g0", "doc_id": "doc_g", "kb_id": KB, "title": "补水管理规定.docx",
+                "content": CHUNKS_G[0]["content"], "locators": [], "context_header": "", "score": 3.0}
+SEARCH_HIT_Q = {"chunk_id": "q0", "doc_id": "doc_q", "kb_id": KB, "title": "设备巡检规程（试行）.pdf",
+                "content": CHUNKS_Q[0]["content"], "locators": [{"page": 11}, {"page": 12}, {"page": 13}],
+                "context_header": "", "score": 4.0}
+
+
 class FakeServices:
     """One MockTransport handler for every downstream service."""
 
@@ -318,7 +348,10 @@ class FakeServices:
         self.llm_calls: list[dict] = []
         self.tokens_issued: list[dict] = []
         self.token_factory = None
+        # a list of events, or a function of the run request (to cite the context IDs it was given)
         self.consumer_events = CONSUMER_EVENTS
+        self.search_hits = SEARCH_HITS
+        self.chunks = {"doc_p": CHUNKS_P, "doc_q": CHUNKS_Q, "doc_g": CHUNKS_G}
         self.release_hub_ref = {"ontology_id": "ont_1", "release_id": "rel_1", "package_digest": "sha256:" + "1" * 64}
 
     def transport(self) -> httpx.MockTransport:
@@ -411,7 +444,10 @@ class FakeServices:
             self.consumer_runs.append(self._body(request))
             return _json({"run_id": f"cr_{len(self.consumer_runs)}"}, 201)
         if path.endswith("/events"):
-            return _sse_response(self.consumer_events, self._after(request))
+            events = self.consumer_events
+            if callable(events):
+                events = events(self.consumer_runs[-1])
+            return _sse_response(events, self._after(request))
         if path.endswith("/cancel") or "/interactions/" in path:
             return _json({})
         return _json({"error": {"code": "not_found", "message": path}}, 404)
@@ -461,9 +497,10 @@ class FakeServices:
         if path.endswith("/file"):
             return httpx.Response(200, content=b"%PDF-1.4 synthetic", headers={"content-type": "application/pdf"})
         if path == "/v1/search":
-            return _json({"query": self._body(request).get("query"), "items": SEARCH_HITS})
-        if path == "/v1/documents/doc_p/chunks":
-            return _json({"items": CHUNKS_P, "total": len(CHUNKS_P), "offset": 0})
+            return _json({"query": self._body(request).get("query"), "items": self.search_hits})
+        if path.startswith("/v1/documents/") and path.endswith("/chunks"):
+            chunks = self.chunks.get(path.split("/")[3], [])
+            return _json({"items": chunks, "total": len(chunks), "offset": 0})
         return _json({"error": {"code": "not_found", "message": path}}, 404)
 
     # ---- model, Swarm ----------------------------------------------------------------------

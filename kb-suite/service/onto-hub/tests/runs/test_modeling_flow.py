@@ -77,8 +77,17 @@ async def test_modeling_answer_check_publish(hub):
     publish = cards["publish"][0]
     assert publish["state"]["version"] == "1.3.0" and publish["state"]["delta"] == {"operations": 3, "rules": 3}
     assert {a["id"]: a["label"] for a in publish["actions"]}["publish"] == "发布 v1.3.0"
+    # the version does not exist yet: the card itself carries what it changes
+    changes = publish["state"]["changes"]
+    assert changes[0] == {"op": "add", "type": "operation", "key": "管网泄漏处置", "title": "管网泄漏处置",
+                          "summary": ""}
+    assert [(c["op"], c["title"]) for c in changes[6:]] == [
+        ("modify", "失水率超限上报"), ("modify", "补水泵"), ("remove", "旧补水指标")]
+    assert changes[6]["summary"] == "阈值 1.5% → 1%" and changes[7]["summary"] == ""
+    assert publish["state"]["changes_total"] == 9 and publish["state"]["changes_open"] is False
     viewed = await act(hub, publish["card_id"], "view_changes")
     assert viewed.json()["state"]["changes_open"] is True
+    assert viewed.json()["state"]["changes"] == changes
 
     response = await act(hub, publish["card_id"], "publish")
     assert response.status_code == 200, response.text

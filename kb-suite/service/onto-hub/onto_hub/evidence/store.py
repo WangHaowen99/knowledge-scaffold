@@ -210,6 +210,10 @@ class EvidenceStore:
     def get(self, evidence_id: str) -> dict | None:
         return self._db.get_evidence(evidence_id)
 
+    def save(self, record: dict) -> None:
+        """Store a record changed after it was added (a source pinned to the paragraph the answer cites)."""
+        self._db.put_evidence(record)
+
     async def detail(self, record: dict, who: Who) -> dict:
         out = {"evidence_id": record["evidence_id"], "kind": record["kind"], **record.get("detail", {})}
         if record["kind"] != "source":
@@ -222,30 +226,46 @@ class EvidenceStore:
                 record["detail"].update(page)
                 self._db.put_evidence(record)
         out.update(record["detail"])
-        out.pop("anchor", None)
+        for key in ("anchor", "section", "quotes"):
+            out.pop(key, None)
         return out
 
     async def _page(self, detail: dict, who: Who) -> dict:
         doc = detail.get("doc") or {}
         quote = str(detail.get("quote") or "")
+        # what the answer rests on: the paragraphs a cited passage was pinned to, else the quote
+        marks = [str(m) for m in detail.get("quotes") or [] if m] or ([quote] if quote else [])
         fallback = [{"kind": "p", "text": quote, "highlight": True}] if quote else []
         page = doc.get("page") if isinstance(doc.get("page"), int) else None
         title = os.path.splitext(str(doc.get("title") or ""))[0]
-        folder = " / ".join(p for p in str(doc.get("folder") or "").split("/") if p)
-        meta = " · ".join(p for p in (str(doc.get("kb_name") or ""), folder, f"第 {page} 页" if page else "") if p)
-        base = {"header": {"title": title, "section": ""}, "footer": f"— {page} —" if page else "", "meta": meta,
-                "open_link": None, "page_text": fallback}
-        usable = doc.get("kind") == "kb" and doc.get("doc_id") and detail.get("resolvable", True)
+        usable = bool(doc.get("kind") == "kb" and doc.get("doc_id") and detail.get("resolvable", True))
+        base = self._frame(doc, page, title, str(detail.get("section") or ""), usable)
+        base["page_text"] = fallback
         if not usable:
             return base
-        link = self._document_link.format(kb_id=doc.get("kb_id") or "", doc_id=doc["doc_id"])
-        base["open_link"] = f"{link}?page={page}" if page else link
         try:
-            text = await self._kb.page(who, str(doc["doc_id"]), page=page, marks=[quote] if quote else [])
+            text = await self._kb.page(who, str(doc["doc_id"]), page=page, marks=marks,
+                                       title=str(doc.get("title") or ""))
         except ApiError as exc:
             logger.warning("page text of a source unavailable: %s", exc.code)
             return {**base, "retry": True}
-        if text.items:
-            base["page_text"] = text.items
-            base["header"]["section"] = text.section
+        if not text.items:
+            return base
+        if text.page is not None and text.page != page:
+            # the quote is on another page of the passage than the hit's first one
+            doc = {**doc, "page": text.page}
+            base = {**self._frame(doc, text.page, title, str(detail.get("section") or ""), usable), "doc": doc}
+        base["page_text"] = text.items
+        base["header"]["section"] = text.section or base["header"]["section"] or text.heading
         return base
+
+    def _frame(self, doc: dict, page: int | None, title: str, section: str, usable: bool) -> dict:
+        """Header, footer, meta and link of a source page (§6.4); the link only for a document kb-gateway has."""
+        folder = " / ".join(p for p in str(doc.get("folder") or "").split("/") if p)
+        meta = " · ".join(p for p in (str(doc.get("kb_name") or ""), folder, f"第 {page} 页" if page else "") if p)
+        link = None
+        if usable:
+            link = self._document_link.format(kb_id=doc.get("kb_id") or "", doc_id=doc["doc_id"])
+            link = f"{link}?page={page}" if page else link
+        return {"header": {"title": title, "section": section}, "footer": f"— {page} —" if page else "",
+                "meta": meta, "open_link": link}

@@ -36,6 +36,10 @@ WAITING = "等你确认"
 CHECK_LABELS = {"structure": "结构与引用检查", "provenance": "条目出处"}
 NO_DATA_LABEL = "还没接数据源，属性对不上数据"
 TYPE_WORDS = {"objects": "对象", "operations": "操作", "rules": "规则", "metrics": "指标", "scripts": "脚本"}
+SINGULAR = {"objects": "object", "operations": "operation", "rules": "rule", "metrics": "metric", "scripts": "script"}
+# rows of the publish card's change list (ontology-package/v1 §7 caps a diff at the same number)
+CHANGES_SHOWN = 500
+_PLAIN_MODIFY = re.compile(r"^修改「[^」]*」$")
 UPLOADS_IN_PARALLEL = 4
 RECONNECTS = 5
 _PAGE_ANCHOR = re.compile(r"#p:(\d+)")
@@ -94,6 +98,35 @@ def step_items(items: list[dict], *, publish_state: str | None, publish_result: 
             entry["result"] = str(result)
         out.append(entry)
     return out
+
+
+def change_rows(data: dict) -> list[dict]:
+    """The build's changes as the publish card lists them: ``[{op: add|modify|remove, type, key, title, summary}]``,
+    the item shape of a version diff (ontology-package/v1 §7). An adapter that only counts what it added gives one
+    row per type; a summary that only repeats the name is left empty."""
+    def row(op: str, item: Any) -> dict | None:
+        if not isinstance(item, dict):
+            return None
+        key = str(item.get("key") or "")
+        title = str(item.get("name") or item.get("title") or key)
+        if not title:
+            return None
+        summary = str(item.get("summary") or "") if op == "modify" else ""
+        return {"op": op, "type": str(item.get("type") or ""), "key": key, "title": title,
+                "summary": "" if _PLAIN_MODIFY.match(summary) else summary}
+
+    rows: list[dict | None] = []
+    if isinstance(data.get("added_items"), list):
+        rows += [row("add", item) for item in data["added_items"]]
+    else:
+        for plural, count in (data.get("added") or {}).items():
+            if isinstance(count, int) and count > 0:
+                word = "条" if plural == "rules" else "个"
+                rows.append({"op": "add", "type": SINGULAR.get(plural, plural), "key": "",
+                             "title": f"{count} {word}{TYPE_WORDS.get(plural, plural)}", "summary": ""})
+    rows += [row("modify", item) for item in data.get("modified") or []]
+    rows += [row("remove", item) for item in data.get("removed") or []]
+    return [item for item in rows if item]
 
 
 def _option(option: dict) -> dict:
@@ -194,6 +227,7 @@ class ModelingFlow:
         self.questions: dict[str, str] = {}
         self.last_steps: list[dict] = []
         self.changes: dict = {}
+        self.change_list: list[dict] = []
         self.materials_used: int | None = None
         self.materials_total = 0
         self.delta_text = ""
@@ -484,15 +518,19 @@ class ModelingFlow:
     async def _on_changes(self, data: dict) -> None:
         self.changes = {"added": data.get("added") or {}, "modified": data.get("modified") or [],
                         "removed": data.get("removed") or []}
+        self.change_list = change_rows(data)
         words = delta_words(self.changes["added"])
         await self._artifact(f"草稿 · {words}" if words else "草稿")
 
     async def _on_ready(self, data: dict) -> None:
         counts = data.get("counts") or {}
         delta = data.get("delta") or self.changes.get("added") or {}
+        # the version does not exist before publishing: the card carries its change list (「查看变更」 opens it in
+        # place; ``view_changes`` only records that it was opened)
         state = {"version": self.next, "package_id": (getattr(self, "package", None) or {}).get("id"),
                  "counts": {k: int(counts.get(k) or 0) for k in ("objects", "operations", "rules", "metrics")},
-                 "delta": delta, "published": False, "changes": self.changes, "changes_open": False}
+                 "delta": delta, "published": False, "changes": self.change_list[:CHANGES_SHOWN],
+                 "changes_total": len(self.change_list), "changes_open": False}
         actions = [{"id": "view_changes", "label": "查看变更", "enabled": True},
                    {"id": "publish", "label": f"发布 v{self.next}", "enabled": True}]
         card = await self.ctx.card(ct.PUBLISH, state, actions)

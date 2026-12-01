@@ -6,100 +6,25 @@ Search before a consumer run, the page text of a source, and the original files 
 
 from __future__ import annotations
 
-import re
-from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from ..evidence.pagetext import PageText, normalize, page_blocks, page_items
 from ..runs.http import ServiceClient, Who
+
+__all__ = ["KbSearch", "PageText", "page_items"]
 
 FILE_TIMEOUT = httpx.Timeout(300.0, connect=5.0)
 CHUNK_PAGE = 200
 MAX_CHUNKS = 4000
 DOC_PAGE = 500
-PAGE_TEXT_MAX = 6000
-_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
-_SPACE = re.compile(r"\s+")
 
 
 def _seg(value: str) -> str:
     return quote(str(value), safe="")
-
-
-def normalize(text: str) -> str:
-    return _SPACE.sub("", text or "").strip("。．.，,；;：:")
-
-
-@dataclass(frozen=True)
-class PageText:
-    items: list[dict]
-    section: str
-
-
-def _chunk_pages(chunk: dict) -> set[int]:
-    pages = set()
-    for loc in chunk.get("source_locators") or chunk.get("locators") or []:
-        page = loc.get("page") if isinstance(loc, dict) else None
-        if isinstance(page, int):
-            pages.add(page)
-    return pages
-
-
-def _blocks_of(content: str) -> list[tuple[int, str]]:
-    """(heading level or 0 for a paragraph, text) for each block of a chunk's markdown."""
-    out: list[tuple[int, str]] = []
-    paragraph: list[str] = []
-    for line in (content or "").splitlines():
-        heading = _HEADING.match(line.strip())
-        if heading or not line.strip():
-            if paragraph:
-                out.append((0, " ".join(paragraph)))
-                paragraph = []
-            if heading:
-                out.append((len(heading.group(1)), heading.group(2).strip()))
-            continue
-        paragraph.append(line.strip())
-    if paragraph:
-        out.append((0, " ".join(paragraph)))
-    return out
-
-
-def _highlighted(text: str, marks: list[str]) -> bool:
-    flat = normalize(text)
-    for mark in marks:
-        core = mark[:24]
-        if not core:
-            continue
-        if core in flat:
-            return True
-        # a short paragraph quoted in full by a longer mark
-        if len(flat) >= 12 and flat in mark:
-            return True
-    return False
-
-
-def page_items(chunks: list[dict], marks: list[str]) -> PageText:
-    """Turn the chunks of one page into ``page_text`` items: the shallowest heading level is h3, deeper h4."""
-    blocks = [block for chunk in chunks for block in _blocks_of(str(chunk.get("content") or ""))]
-    levels = [level for level, _ in blocks if level]
-    top = min(levels) if levels else 0
-    normalized = [normalize(m) for m in marks if m]
-    items, used, section = [], 0, ""
-    for level, block_text in blocks:
-        if used >= PAGE_TEXT_MAX:
-            break
-        text = block_text[: PAGE_TEXT_MAX - used]
-        used += len(text)
-        if level:
-            kind = "h3" if level == top else "h4"
-            section = section or (text if kind == "h3" else "")
-            items.append({"kind": kind, "text": text, "highlight": False})
-            continue
-        items.append({"kind": "p", "text": text, "highlight": _highlighted(text, normalized)})
-    return PageText(items, section)
 
 
 class KbSearch(ServiceClient):
@@ -137,14 +62,16 @@ class KbSearch(ServiceClient):
         response = await self.request("GET", f"/v1/documents/{_seg(doc_id)}/file", who, timeout=FILE_TIMEOUT)
         return response.content, response.headers.get("content-type", "application/octet-stream")
 
-    async def page(self, who: Who, doc_id: str, *, page: int | None, marks: list[str]) -> PageText:
-        """The text of one page (PDF, Excel), or the passage around the first mark (Word and others)."""
+    async def page(self, who: Who, doc_id: str, *, page: int | None, marks: list[str], title: str = "") -> PageText:
+        """The text of one page (PDF, Excel): the asked page, or the page the mark is on when it is on another one;
+        for Word and others the passage around the first mark. ``title`` is the document's, to drop running headers."""
         chunks = await self._chunks(who, doc_id)
         if page is not None:
-            on_page = [c for c in chunks if page in _chunk_pages(c)]
-            if on_page:
-                return page_items(on_page, marks)
-        return page_items(_around_mark(chunks, marks), marks)
+            found = page_blocks(chunks, page, marks)
+            if found:
+                number, blocks = found
+                return page_items([{"content": block} for block in blocks], marks, title=title, page=number)
+        return page_items(_around_mark(chunks, marks), marks, title=title)
 
     async def _chunks(self, who: Who, doc_id: str) -> list[dict]:
         chunks: list[dict] = []

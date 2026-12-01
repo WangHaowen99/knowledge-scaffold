@@ -91,7 +91,7 @@ provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出�
 | `material_analysis` | 建模 | `{summary, done: bool, groups: [{name, used, total}]}` | — |
 | `question` | 建模 | `{title, background, cite?: 出处项, options: [{id, label, recommended}], selected?, answered: bool}` | `select {option_id}`、`answer {option_id\|custom_text}` |
 | `check` | 建模 | `{passed: bool, items: [{id, label, status: ok\|warn\|fail, value, blocking}]}` | — |
-| `publish` | 建模 | `{version, counts: {objects, operations, rules, metrics}, delta: {…}, published: bool}` | `view_changes`、`publish`（要 `onto:write`） |
+| `publish` | 建模 | `{version, counts: {objects, operations, rules, metrics}, delta: {…}, published: bool, package_id, changes: [{op: add\|modify\|remove, type, key, title, summary}], changes_total, changes_open}`；`changes` 出卡时就带上（最多 500 条，`summary` 只在修改说出改了什么时有），`view_changes` 只记 `changes_open` | `view_changes`、`publish`（要 `onto:write`） |
 | `published_line` | 建模 | `{package_id, version, default_for_new: bool}` | `open_package` |
 | `open_package` | 消费 | `{package, version, objects, done: bool}` | — |
 | `datasource_setup` | 消费 | `{objects: [..], connector?: {id, name, type}, mode: null\|"ai"\|"manual", log: [{status: ok\|warn, text, result, t}], ready: bool, confirmed: bool, summary?}` | `auto`、`manual`、`adjust`、`confirm` |
