@@ -20,12 +20,12 @@ def remote_result(deps, payload):
 
 @pytest.mark.parametrize('payload,code,expected', [
     ({'status': 'failed', 'error': {'error_code': 'TOOL_LOOP_STOPPED', 'message': 'Synthetic repeated tool failure'}},
-     'consumer_run_failed', 'consumer 执行失败（TOOL_LOOP_STOPPED）：Synthetic repeated tool failure'),
+     'consumer_run_failed', '问答执行失败（TOOL_LOOP_STOPPED）：Synthetic repeated tool failure'),
     ({'status': 'failed', 'error': {'error_code': 'SERVICE_RESTARTED', 'message': 'Execution failed'}},
-     'consumer_run_failed', 'consumer 执行失败（SERVICE_RESTARTED）'),
-    ({'status': 'failed'}, 'consumer_run_failed', 'consumer 执行失败（UNKNOWN）'),
-    ({'status': 'completed', 'result': {'content': ''}}, 'consumer_empty_answer', 'consumer 运行已完成，但未返回可判分的回答'),
-    ({'status': 'awaiting_input'}, 'consumer_awaiting_input', 'consumer 运行在等待用户补充信息，评测无法交互作答'),
+     'consumer_run_failed', '问答执行失败（SERVICE_RESTARTED）'),
+    ({'status': 'failed'}, 'consumer_run_failed', '问答执行失败（UNKNOWN）'),
+    ({'status': 'completed', 'result': {'content': ''}}, 'consumer_empty_answer', '问答已完成，未收到可判分的回答'),
+    ({'status': 'awaiting_input'}, 'consumer_awaiting_input', '问答正在等待用户补充信息，评测无法继续此用例'),
 ])
 def test_execution_errors_carry_consumer_reason(environment, payload, code, expected):
     client, app, deps, cfg = environment
@@ -94,7 +94,7 @@ def test_failed_session_preparation_gives_up_after_six_submissions(environment, 
     assert len({session for _, session in submitted}) == 6 and delays == [1, 2, 3, 4, 5]
     case = client.get(f"/evaluation/api/runs/{record['id']}/results/0/answer").json()
     assert case['status'] == 'execution_error'
-    assert case['error']['message'] == 'consumer 执行失败（UNKNOWN）：会话运行状态准备失败（已换新会话重试 5 次）'
+    assert case['error']['message'] == '问答执行失败（UNKNOWN）：会话运行状态准备失败（已换新会话重试 5 次）'
 
 
 def test_other_consumer_failures_are_not_retried(environment, monkeypatch):

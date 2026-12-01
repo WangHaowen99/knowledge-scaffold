@@ -47,12 +47,12 @@ def test_invalid_relations_block_preparation_before_any_import(environment, monk
     tables = {} if mode == 'none' else {name: {'columns': ['id', 'fk'], 'rows': []} for name in ('items', 'others')}
     monkeypatch.setattr(app.state.engine.data, 'freeze', lambda owner, value: (source, tables))
     response = client.post('/evaluation/api/package-preparations', json={
-        'request_id': 'synthetic_invalid', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}})
+        'request_id': 'synthetic_invalid', 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}})
     assert response.status_code == 422
     body = response.json()
     assert body['code'] == 'EVALUATION_PACKAGE_INVALID'
     assert 'objects/item.md' in body['details']['problems'][0] and '行' in body['details']['problems'][0]
-    assert not deps.workspaces and not deps.submissions and not deps.requests
+    assert not deps.provisioned_workspaces and not deps.submissions and not deps.requests
     assert client.get('/evaluation/api/runs').json()['total'] == 0
 
 
@@ -100,7 +100,7 @@ def test_legacy_names_create_run_and_old_preparations_are_revalidated(environmen
     client, app, deps, _ = environment
     install(deps, archive_with(TABLE + '| 1:N | other | fk | id |\n'))
     prep = client.post('/evaluation/api/package-preparations', json={
-        'request_id': 'synthetic_valid', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}).json()
+        'request_id': 'synthetic_valid', 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}).json()
     owner, record = app.state.store.find(prep['id'], 'preparations')
     if legacy:
         record.pop('relation_validation')
@@ -122,14 +122,14 @@ def test_old_preparation_cannot_bypass_invalid_original_package(environment):
     cases = client.post('/evaluation/api/eval-sets', json={'name': 'Synthetic set', 'cases': [{'question': 'Synthetic', 'reference': '2'}]}).json()
     response = client.post('/evaluation/api/runs', json={'request_id': 'synthetic_old', 'preparation_id': prep['id'], 'eval_set_id': cases['id']})
     assert response.status_code == 422 and response.json()['code'] == 'EVALUATION_PACKAGE_INVALID'
-    assert not deps.submissions and not deps.workspaces
+    assert not deps.submissions and not deps.provisioned_workspaces
 
 
 def test_package_changed_after_preparation_is_rejected_before_workspace_creation(environment, monkeypatch):
     client, app, deps, _ = environment
     install(deps, archive_with(TABLE + '| 1:N | other | fk | id |\n'))
     prep = client.post('/evaluation/api/package-preparations', json={
-        'request_id': 'synthetic_pinned', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}).json()
+        'request_id': 'synthetic_pinned', 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}).json()
     cases = client.post('/evaluation/api/eval-sets', json={'name': 'Synthetic set', 'cases': [{'question': 'Synthetic', 'reference': '2'}]}).json()
     monkeypatch.setattr(app.state.engine, 'start', lambda *args: None)
     response = client.post('/evaluation/api/runs', json={
@@ -143,7 +143,7 @@ def test_package_changed_after_preparation_is_rejected_before_workspace_creation
     with pytest.raises(Failure) as error:
         engine._execute(owner, response.json()['id'])
     assert error.value.code == 'package_changed'
-    assert not deps.workspaces and not deps.submissions
+    assert not deps.provisioned_workspaces and not deps.submissions
 
 
 def test_relation_declared_in_both_endpoint_documents_is_one_relation():

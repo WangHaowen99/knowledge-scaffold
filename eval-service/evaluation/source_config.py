@@ -17,9 +17,8 @@ SCOPE_VALUE = re.compile(r'[a-z][a-z0-9_-]{0,63}')
 
 def scope_missing(provider, connection):
     """Why the connection cannot be evaluated yet, or '' when its isolation scope is filled in."""
-    if provider == 'neo4j':
-        return '' if connection.get('workspace_value') else '请在新建评测中选中该数据源，填写 Workspace 对应值'
-    return '' if connection.get('evaluation_workspace_id') else '请在新建评测中选中该数据源，填写评测工作空间 ID'
+    key = 'workspace_value' if provider == 'neo4j' else 'evaluation_workspace_id'
+    return '' if connection.get(key) else '请在新建评测中选中该数据源，绑定工作空间并保存隔离范围'
 
 
 class SourceConfig:
@@ -72,7 +71,7 @@ class SourceConfig:
             if not re.fullmatch(r'[A-Za-z0-9_]{1,60}', value['scene']):
                 raise Failure('connection_invalid', 'Scene 须为 1-60 个英文字母、数字或下划线', 422)
             if value['evaluation_workspace_id'] and not SCOPE_VALUE.fullmatch(value['evaluation_workspace_id']):
-                raise Failure('connection_invalid', '评测工作空间 ID 须以小写字母开头，最多 64 个小写字母、数字、连字符或下划线', 422)
+                raise Failure('connection_invalid', '工作空间绑定无效，请重新选择', 422)
         return value
 
     def scope(self, owner, record, values):
@@ -89,6 +88,14 @@ class SourceConfig:
         if provider == 'neo4j' and record.get('import_data') and not value['ontology_property']:
             raise Failure('graph_scope_required', '导入图数据需要 Ontology 隔离字段', 422)
         return value
+
+    def workspace_id(self, source):
+        """Read the saved Consumer workspace ID without exposing connection details."""
+        if source.get('mode') != 'connection' or not source.get('connection'):
+            return ''
+        connection = self.store.decrypt(source['connection'])
+        key = 'workspace_value' if source.get('provider') == 'neo4j' else 'evaluation_workspace_id'
+        return connection.get(key, '')
 
     def require_scope(self, source):
         """An external connection evaluates in the scope chosen for it in the new-evaluation wizard."""

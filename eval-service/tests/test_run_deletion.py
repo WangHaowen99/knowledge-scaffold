@@ -7,17 +7,14 @@ def owner_of(client):
     return client.get('/evaluation/api/session').json()['subject']
 
 
-def test_interrupted_run_without_consumer_submissions_can_be_deleted(environment):
+def test_interrupted_run_without_consumer_submissions_can_be_deleted(environment, monkeypatch):
     client, app, deps, cfg = environment
-    original = deps.json
+    def outage(*args, **kwargs):
+        raise Failure('dependency_unavailable', 'Synthetic outage', 503)
 
-    def dependency(method, base, path, **kwargs):
-        if path.startswith('/agentic/internal/evaluation/workspaces'):
-            raise Failure('dependency_rejected', 'Synthetic not found', 404, 'dependency', upstream_status=404)
-        return original(method, base, path, **kwargs)
-
-    deps.json = dependency
-    record = run(client, preparation(client))
+    prep = preparation(client)
+    monkeypatch.setattr(app.state.engine.consumer, 'install', outage)
+    record = run(client, prep)
     assert wait(client, record['id'])['status'] == 'interrupted'
     assert client.delete(f"/evaluation/api/runs/{record['id']}").json() == {'deleted': True}
     assert client.get(f"/evaluation/api/runs/{record['id']}").status_code == 404

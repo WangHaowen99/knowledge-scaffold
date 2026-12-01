@@ -139,7 +139,7 @@ def graph_source(client, import_data=False):
 
 def prepare(client, source_id='', release='release_solver', name='prepare_solver'):
     response = client.post('/evaluation/api/package-preparations', json={
-        'request_id': name, 'package_ref': {'ontology_id': PACKAGE, 'release_id': release}, 'data_source_id': source_id})
+        'request_id': name, 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': PACKAGE, 'release_id': release}, 'data_source_id': source_id})
     assert response.status_code == 200, response.text
     return response.json()['id']
 
