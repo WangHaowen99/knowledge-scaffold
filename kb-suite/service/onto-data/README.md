@@ -64,6 +64,7 @@ docker build --build-context onto-kit=kb-suite/service/onto-kit -t onto-data kb-
 | `ONTOHUB_DATA_KEY` | onto-data 调 onto-hub 时出示的密钥（onto-hub 那边要给它 `read,manage`，登记修订版要 manage） |
 | `ONTODATA_SWARM_TOKEN_URL` | Swarm 的 `POST /trust/v1/token`。以用户身份调 onto-hub 前，用收到的委托令牌换一张 `aud=onto-hub` 的令牌（scope 取原令牌里 `onto:*` 的部分，没有就 `onto:read`），按有效期缓存。可信层关闭时不用 |
 | `ONTODATA_LLM_BASE_URL`、`ONTODATA_LLM_MODEL`、`ONTODATA_LLM_API_KEY` | OpenAI 兼容模型，可选。用于 AI 填表、自动配置的复核、规则解析不出的查询原文；不配时全部走规则，结果里写明 |
+| `ONTODATA_LLM_TIMEOUT_S`（60）、`ONTODATA_LLM_QUERY_TIMEOUT_S`（12）、`ONTODATA_LLM_REVIEW_TIMEOUT_S`（40） | 单次模型调用的上限；查询里解析原文的模型调用（含重试）的总时长，要留在消费端一次查数约 30 秒之内；自动配置里每个复核（字段、每个图连接器）的总时长，几个复核同时跑。超时就用规则结果，自动配置的进度里记一行 |
 | `ONTODATA_EGRESS_DENY` | 拒绝连接的网段，逗号分隔，填部署网络的网段（例如 compose 网络）。回环、链路本地、组播、未指定地址始终拒绝 |
 | `ONTODATA_EGRESS_ALLOW` | 例外放行的主机名或网段，例如部署网络里的演示库 `demo-db` |
 | `ONTODATA_STATEMENT_TIMEOUT_S`、`ONTODATA_CONNECT_TIMEOUT_S`、`ONTODATA_MAX_ROWS`、`ONTODATA_CONNECTOR_CONCURRENCY`、`ONTODATA_QUERY_LOG_DAYS` | 默认 15、5、1000、4、30，对应契约 §7、§8 |

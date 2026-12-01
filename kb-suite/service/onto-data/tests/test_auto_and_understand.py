@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
+import time
 
 import httpx
 
@@ -216,3 +218,71 @@ async def test_numbered_things_in_chinese_and_ones_that_are_not_there(mapped):
 
 async def _values(table, field):
     return table.get(field.key)
+
+
+# ---------------------------------------------------------------- a slow model
+def _slow_model(seconds: float):
+    async def handle(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(seconds)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+    return httpx.MockTransport(handle)
+
+
+def test_a_slow_model_costs_the_job_its_review_budget_once(tmp_path, engine):
+    from conftest import CommentedSqlite
+    from onto_data.connectors.base import Limits, Source
+
+    def opener(source):
+        if source.type == "neo4j":
+            return _FakeGraph()
+        return CommentedSqlite(Source(source.id, "sqlite", {}), limits=Limits(), engine_factory=lambda: engine)
+
+    env = make_env(tmp_path, opener=opener, llm_transport=_slow_model(30), llm_review_timeout_s=1.5)
+    with env.client:
+        add_connector(env)
+        resp = env.client.post("/v1/connectors", headers=env.headers(),
+                               json={"name": "管网图谱", "type": "neo4j", "secrets": {"password": "p" * 12},
+                                     "config": {"uri": "bolt://graph.example.com:7687", "user": "reader"}})
+        assert resp.status_code == 201, resp.text
+        started = time.monotonic()
+        events = run_auto(env, objects=["补水泵", "一次网"])
+        took = time.monotonic() - started
+    # the table review and the graph review wait side by side, each within the budget: once 1.5 s, not twice
+    assert took < 2.8, took
+    assert events[-1][1]["ok"], events[-1]
+    warned = [d["text"] for name, d in events if name == "log" and d["status"] == "warn"]
+    assert "字段的 AI 复核没完成，先按名称对上" in warned
+    assert "管网图谱 的 AI 对图没完成，先按名称对上" in warned
+    # the rule result went in
+    pump = next(o for o in mapping_of(env)["objects"] if o["key"] == "补水泵")
+    assert pump["tables"]
+
+
+async def test_a_slow_model_does_not_hold_a_query_past_its_budget(mapped):
+    mapping = mapped.store.get_mapping(PKG, "1.3.0")
+
+    async def load(field):
+        return {"泵编号": ["P-07", "P-08"], "换热站.站名": ["3 号站"], "换热站.站号": ["S03"]}.get(field.key)
+
+    llm = Llm("http://llm.example.com/v1", "m", "", transport=_slow_model(30))
+    started = time.monotonic()
+    parsed = await understand("第七台泵 X7 的运行状态", mapping, "补水泵", load_values=load, llm=llm, now=NOW,
+                              model_timeout_s=1.5)
+    assert time.monotonic() - started < 2.5
+    assert parsed.source == "rules" and "泵编号" not in parsed.filters
+
+
+async def test_a_typed_call_shares_its_budget_with_the_retry():
+    calls = []
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(time.monotonic())
+        await asyncio.sleep(0.8)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
+
+    llm = Llm("http://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
+    from onto_data.query.understand import Understanding
+    started = time.monotonic()
+    assert await llm.typed(Understanding, system="s", user="u", timeout_s=1.5) is None
+    # the first answer was malformed; 0.7 s left is not worth a second call
+    assert len(calls) == 1 and time.monotonic() - started < 1.4

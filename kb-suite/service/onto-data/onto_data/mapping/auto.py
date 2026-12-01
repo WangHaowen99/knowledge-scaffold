@@ -4,6 +4,10 @@ Steps: ``read_schema`` → ``map_objects`` → ``map_attributes`` → ``find_joi
 fills gaps (objects without a mapping, attributes and relations without one), so it goes into the current
 set (「补空不改版」); the trial queries run before the write, and a join they catch fanning out is kept
 ``pending``.
+
+The model passes of ``map_attributes`` (the tables' open items, each graph connector) are optional: they run side
+by side, each within ``llm_review_timeout_s``; one that does not answer in time leaves the rule result and a ``warn``
+line, so a slow model costs the job that long once and not once per pass.
 """
 
 from __future__ import annotations
@@ -178,8 +182,8 @@ class AutoRun:
         await self.step("map_attributes", "running")
         for plan in plans:
             engine.assign_attributes(plan)
-        reviewed = await self._review(plans, sources)
-        await self._review_graph([defs[k] for k in targets], sources, graph_items)
+        reviewed, _ = await asyncio.gather(self._review(plans, sources),
+                                           self._review_graph([defs[k] for k in targets], sources, graph_items))
         await self.step("map_attributes", "done", _attr_result(plans, current))
 
         await self.step("find_joins", "running")
@@ -285,9 +289,11 @@ class AutoRun:
         payload = [_review_payload(p, by_id[p.connector_id]) for p in open_plans]
         system = ("你在把本体对象对到数据库的表和字段。只能从给出的表和字段里选，选不出就填 null。"
                   "每个属性给一个 0 到 1 的把握度。")
-        result = await self.state.llm.typed(Review, system=system, user=fenced(payload))
+        result = await self.state.llm.typed(Review, system=system, user=fenced(payload),
+                                            timeout_s=self.state.settings.llm_review_timeout_s)
         if result is None:
             logger.info("model review of job %s failed; rule results kept", self.job.id)
+            await self.log("warn", "字段的 AI 复核没完成，先按名称对上", "规则结果")
             return {}
         return {o.key: o.model_dump() for o in result.objects}
 
@@ -305,15 +311,22 @@ class AutoRun:
                     "relations": [r.get("label") for r in d.get("relations") or []]} for d in defs]
         system = ("你把本体对象对到图数据库的节点标签，把对象的关系或组成部分对到关系类型。只能用给出的标签和关系类型；"
                   "对象的一部分（如一次网的管段）写在 part。对不上就不要输出。")
-        for source in graphs:
+
+        async def review(source: Source) -> GraphReview | None:
             schema = source.schema
             payload = {"objects": objects,
                        "labels": [{"name": lab["name"], "properties": lab.get("properties") or []}
                                   for lab in schema.get("labels") or []],
                        "relationships": [{"type": r["type"], "from": r.get("from"), "to": r.get("to")}
                                          for r in schema.get("relationships") or []]}
-            result = await self.state.llm.typed(GraphReview, system=system, user=fenced(payload))
+            return await self.state.llm.typed(GraphReview, system=system, user=fenced(payload),
+                                              timeout_s=self.state.settings.llm_review_timeout_s)
+
+        results = await asyncio.gather(*(review(source) for source in graphs))
+        for source, result in zip(graphs, results, strict=True):
+            schema = source.schema
             if result is None:
+                await self.log("warn", f"{source.item['name']} 的 AI 对图没完成，先按名称对上", "规则结果")
                 continue
             found = items.setdefault(source.item["id"], [])
             for pick in result.items:

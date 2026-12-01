@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 
-from conftest import PKG
+from conftest import PKG, add_connector, run_auto
 from consumer_rules import Refused, check_catalog, check_query, plan, project, requested_fields
 
 PROFILE = f"{PKG}@1.3.0"
@@ -166,6 +166,24 @@ def test_a_numbered_station_that_is_not_there_is_reported_not_dropped(mapped):
     assert resp.status_code == 404
     assert resp.json()["status"] == "failed" and resp.json()["error"]["code"] == "no_match"
     assert "9 号" in resp.json()["error"]["message"]
+
+
+def test_a_station_the_mapping_cannot_reach_yet_says_what_to_configure(env):
+    env.connector_id = add_connector(env)
+    assert run_auto(env, objects=["补水泵", "一次网"])[-1][1]["ok"]  # 换热站 left out
+    catalog = _catalog(env)
+    field_keys, _ = _fields(env, "补水泵")
+    question = "3 号站 11 月 29 日小时补水量合计"
+    planned = plan(catalog, "补水泵", requested_fields(field_keys, question), field_keys, question, 100)
+    body = {"protocol_version": "1.0", "request_id": "request_unmapped", "profile": PROFILE,
+            "catalog_revision": planned["revision"], "resource": planned["resource"],
+            "operation": planned["operation"], "arguments": planned["arguments"],
+            "page": {"limit": 100, "cursor": None}}
+    resp = env.client.post("/v1/query", json=body,
+                           headers=env.headers("gateway", user=None, **{"Idempotency-Key": "request_unmapped"}))
+    assert resp.status_code == 404 and resp.json()["error"]["code"] == "no_match"
+    assert resp.json()["error"]["message"] == ("按3 号站查「补水泵」要经过「换热站」，「换热站」还没配好数据；"
+                                               "先在本体包的数据源里配上再查")
 
 
 def _request(question: str, instructions: str = "", passages: tuple[str, ...] = ()) -> str:

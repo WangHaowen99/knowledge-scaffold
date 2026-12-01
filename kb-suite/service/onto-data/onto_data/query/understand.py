@@ -301,7 +301,8 @@ ValueLoader = Callable[[Field_], Any]
 
 
 async def understand(q: str, mapping: dict[str, Any], key: str, *, load_values: ValueLoader, llm: Llm | None,
-                     now: dt.datetime, defs: dict[str, Any] | None = None) -> Parsed:
+                     now: dt.datetime, defs: dict[str, Any] | None = None,
+                     model_timeout_s: float | None = None) -> Parsed:
     q = arabic_numbers(q)
     fields_ = filter_fields(mapping, key)
     identifying: dict[str, list[str]] = {}
@@ -331,7 +332,7 @@ async def understand(q: str, mapping: dict[str, Any], key: str, *, load_values: 
     parsed.leftover = [t for t in _LEFTOVER.findall(leftover_text) if not t.isdigit() or len(t) > 1]
     values = {**categorical, **identifying}
     if (parsed.leftover or numbered) and llm is not None and llm.available:
-        await _ask_model(parsed, q, key, fields_, values, llm)
+        await _ask_model(parsed, q, key, fields_, values, llm, model_timeout_s)
     parsed.unresolved = [ref for ref in numbered if not any(_owner(k, key).endswith(ref[-1]) for k in parsed.filters)]
     return parsed
 
@@ -357,12 +358,12 @@ def _all_names(mapping: dict[str, Any]) -> list[str]:
 
 
 async def _ask_model(parsed: Parsed, q: str, key: str, fields_: list[Field_], values: dict[str, list[str]],
-                     llm: Llm) -> None:
+                     llm: Llm, timeout_s: float | None = None) -> None:
     allowed = {f.key: values.get(f.key, [])[:100] for f in fields_ if f.key in values}
     system = (f"你把一句查询要求拆成对「{key}」数据的过滤条件。field 只能用给出的字段名，value 只能用该字段给出的取值；"
               "拿不准就不要输出这个条件。aggregate 取 none、sum、avg、latest。")
     payload = {"query": data_text(q, 2000), "fields": allowed}
-    result = await llm.typed(Understanding, system=system, user=fenced(payload))
+    result = await llm.typed(Understanding, system=system, user=fenced(payload), timeout_s=timeout_s)
     if result is None:
         return
     known = {k: {_norm(v): v for v in vs} for k, vs in allowed.items()}

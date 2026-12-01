@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     llm_model: str = ""
     llm_api_key: str = ""
     llm_timeout_s: float = 60.0
+    # what a model call may take inside a query: the consumer gives a gateway call about 30 s in all, and the rules
+    # have answered already (a slower model means a ReadTimeout there, a 「连接错误」 to the consumer)
+    llm_query_timeout_s: float = 12.0
+    # what the optional review passes of 「AI 自动配置」 may take (they run side by side); the rule result stays
+    llm_review_timeout_s: float = 40.0
 
     # egress: loopback and link-local are always refused; these CIDRs are refused too (the deployment
     # network). ``egress_allow`` lists hosts or CIDRs that are let through anyway (a demo database).

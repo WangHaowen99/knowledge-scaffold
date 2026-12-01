@@ -200,9 +200,15 @@ async def query(state: State, body: dict[str, Any]) -> dict[str, Any]:
         limit = max(1, min(int(page.get("limit") or 100), state.settings.max_rows))
     except (TypeError, ValueError) as exc:
         raise failure(request_id, "invalid_arguments", "page.limit 要是正整数") from exc
-    parsed = await understand(q, mapping, resource, load_values=value_loader(state), llm=state.llm, now=now_local())
+    parsed = await understand(q, mapping, resource, load_values=value_loader(state), llm=state.llm, now=now_local(),
+                              model_timeout_s=state.settings.llm_query_timeout_s)
     if parsed.unresolved:
         # rather than drop the condition and answer for everything
+        blocked = unreachable(mapping, resource, parsed.unresolved)
+        if blocked:
+            names = "、".join(f"「{key}」" for key in blocked)
+            raise failure(request_id, "no_match", f"按{'、'.join(parsed.unresolved)}查「{resource}」要经过{names}，"
+                          f"{names}还没配好数据；先在本体包的数据源里配上再查", status=404)
         raise failure(request_id, "no_match", f"「{resource}」的数据里没有找到{'、'.join(parsed.unresolved)}对应的记录；"
                       "请用库里的名称或编号再查", status=404)
     args = Args(filters=parsed.filters, time_from=parsed.time_from, time_to=parsed.time_to,
@@ -224,6 +230,26 @@ async def query(state: State, body: dict[str, Any]) -> dict[str, Any]:
                          "filters": parsed.summary(), "connector": executed.connector["name"],
                          "elapsed_ms": executed.elapsed_ms},
             "page": {"truncated": truncated, "next_cursor": next_cursor}}
+
+
+def unreachable(mapping: dict[str, Any], resource: str, refs: list[str]) -> list[str]:
+    """The objects numbered references name (「3 号站」 → the object whose name ends in 站) that ``resource`` cannot
+    be filtered by yet: the object has no mapping, or the relation to it has no join. Then the reference was not
+    「not in the data」 but 「not reachable」, and the user can fix that."""
+    joined = {rel.get("target") for rel in mapping.get("relations") or []
+              if rel.get("source") == resource and (rel.get("join") or {}).get("to")}
+    found: list[str] = []
+    for ref in refs:
+        noun = ref[-1:]
+        for key, defn in (mapping.get("defs") or {}).items():
+            names = [key, defn.get("title"), *(defn.get("aliases") or [])]
+            if key == resource or not noun or not any(str(name or "").endswith(noun) for name in names):
+                continue
+            obj = find_object(mapping, key)
+            ready = obj is not None and configured(obj) and not obj.get("removed") and key in joined
+            if not ready and key not in found:
+                found.append(key)
+    return found
 
 
 def _fit(rows: list[dict[str, Any]], truncated: bool, max_bytes: int) -> tuple[list[dict[str, Any]], bool]:
