@@ -65,6 +65,14 @@ class State:
     def forget_schema(self, connector_id: str) -> None:
         self._schemas.pop(connector_id, None)
 
+    def forget_package(self, package_id: str) -> None:
+        """Drop what is held in memory for a package: roles from onto-hub, and running 「AI 自动配置」 jobs
+        (left running, one would write its mapping set back). Schemas and column values are per connector."""
+        self.hub.forget_package(package_id)
+        for job in self.jobs.values():
+            if job.package_id == package_id and not job.finished:
+                job.stop("本体包已删除")
+
 
 def state_of(request: Request) -> State:
     return request.app.state.onto_data

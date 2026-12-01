@@ -18,6 +18,7 @@ from ..connectors.sensitive import MASK, sensitive_columns
 from ..connectors.service import new_id
 from ..deps import MANAGE, READ, State, actor, caller_of, is_admin, state_of
 from ..mapping.model import connectors_used
+from ..mapping.service import Mappings
 
 router = APIRouter()
 
@@ -36,6 +37,28 @@ def _used_by(state: State) -> dict[str, list[dict[str, Any]]]:
             out.setdefault(cid, []).append({"package_id": package_id, "name": state.store.package_name(package_id),
                                             "version": mapping["version"], "objects_mapped": len(objects)})
     return out
+
+
+async def _orphans_using(state: State, cid: str) -> list[str]:
+    """The packages whose mappings use the connector, when onto-hub has deleted every one of them.
+
+    Mappings of a deleted package are left over (onto-hub could not reach onto-data when it deleted it); they
+    must not keep the connector. Any package onto-hub still has, or cannot vouch for, refuses with 409.
+    """
+    blocking: dict[str, str] = {}
+    for mapping in state.store.iter_mappings():
+        if cid in connectors_used(mapping):
+            blocking.setdefault(mapping["package_id"], mapping["version"])
+    for package_id, version in blocking.items():
+        try:
+            gone = await state.hub.package_gone(package_id)
+        except ApiError as exc:
+            raise ApiError("conflict", "用到这个连接器的本体包暂时无法向 onto-hub 确认是否已删除，稍后再试",
+                           package_id=package_id, version=version) from exc
+        if not gone:
+            raise ApiError("conflict", "有本体包的映射用到这个连接器，先改掉映射再删除",
+                           package_id=package_id, version=version)
+    return list(blocking)
 
 
 def _may_change(caller: Caller, item: dict[str, Any]) -> None:
@@ -118,10 +141,10 @@ async def delete_connector(cid: str, request: Request, caller: Caller = Depends(
     state = state_of(request)
     item = state.connectors.get(cid, caller.tenant)
     _may_change(caller, item)
-    for mapping in state.store.iter_mappings():
-        if cid in connectors_used(mapping):
-            raise ApiError("conflict", "有本体包的映射用到这个连接器，先改掉映射再删除",
-                           package_id=mapping["package_id"], version=mapping["version"])
+    orphans = await _orphans_using(state, cid)
+    mappings = Mappings(state)
+    for package_id in orphans:
+        mappings.purge(package_id)
     state.connectors.forget(cid)
     state.forget_schema(cid)
     state.store.delete_connector(cid)

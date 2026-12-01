@@ -44,7 +44,7 @@ ONTOHUB_STATE_DIR=/tmp/onto-hub ONTOHUB_KEYS='plugin=ONTOHUB_PLUGIN_KEY:read,wri
 | `SWARM_TOKEN_URL` | 空 | 长任务续期委托令牌（运行编排用） |
 | `STATE_DIR` | `/data` | 数据目录 |
 | `PUBLIC_URL` | 空 | 适配服务取包文件用的 onto-hub 地址 |
-| `DATA_URL`、`DATA_KEY` | 空 | onto-data：映射计数、连接器、对象映射。不配或不可用时概览里映射为 `null`，页面照常 |
+| `DATA_URL`、`DATA_KEY` | 空 | onto-data：映射计数、连接器、对象映射，删包后请它删掉这个包的映射（密钥要带 `manage`）。不配或不可用时概览里映射为 `null`，页面照常，删包照删 |
 | `KBGW_URL`、`KBGW_KEY` | 空 | kb-gateway：出处文档的标题、目录、知识库名，以及文档是否还在 |
 | `MODELING_URL`/`MODELING_KEY`、`CONSUMER_URL`/`CONSUMER_KEY` | 空 | 两个适配服务（运行编排用） |
 | `UPSTREAM_TIMEOUT_S` | `10` | 调上游的超时 |

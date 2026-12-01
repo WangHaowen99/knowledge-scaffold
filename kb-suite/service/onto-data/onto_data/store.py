@@ -168,6 +168,23 @@ class Store:
         row = self._one("SELECT name FROM packages WHERE package_id = ?", (package_id,))
         return row["name"] if row else package_id
 
+    # ---- a whole package (the query log stays: it ages out on its own) ----
+    def has_package(self, package_id: str) -> bool:
+        """Whether anything is kept for the package: a mapping set of any version, a draft, its name."""
+        row = self._one("SELECT 1 FROM mapping_sets WHERE package_id = ? UNION ALL"
+                        " SELECT 1 FROM drafts WHERE package_id = ? UNION ALL"
+                        " SELECT 1 FROM packages WHERE package_id = ? LIMIT 1", (package_id,) * 3)
+        return row is not None
+
+    def delete_package(self, package_id: str) -> int:
+        """Remove the package's mapping sets (every version), draft and name at once; how many sets went."""
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            removed = self._db.execute("DELETE FROM mapping_sets WHERE package_id = ?", (package_id,)).rowcount
+            self._db.execute("DELETE FROM drafts WHERE package_id = ?", (package_id,))
+            self._db.execute("DELETE FROM packages WHERE package_id = ?", (package_id,))
+            return removed
+
     # ---- query log ----
     def add_query(self, entry: dict[str, Any]) -> None:
         self._run(

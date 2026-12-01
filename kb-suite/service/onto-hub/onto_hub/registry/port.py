@@ -485,6 +485,8 @@ class Registry:
             self._parsed.pop(key, None)
         if self.evaluations is not None:
             self.evaluations.forget_package(package_id)
+        if self.data is not None:
+            await self.data.drop_package(package_id)
         await self.events.publish(ev.PACKAGE_UPDATED, package_id, {"change": "deleted"})
 
     def settings_public(self, row: dict[str, Any]) -> dict[str, Any]:

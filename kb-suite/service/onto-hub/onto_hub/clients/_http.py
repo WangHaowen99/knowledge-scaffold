@@ -67,6 +67,17 @@ class JsonClient:
         self._cache[path] = (time.monotonic(), value)
         return value
 
+    async def delete(self, path: str) -> int | None:
+        """The status code of a DELETE; None when the service is not configured or unavailable."""
+        if self._client is None:
+            return None
+        try:
+            response = await self._client.delete(path.lstrip("/"))
+        except httpx.HTTPError as exc:
+            logger.warning("%s unavailable: %s", self.base_url, type(exc).__name__)
+            return None
+        return response.status_code
+
     def forget(self) -> None:
         self._cache.clear()
 

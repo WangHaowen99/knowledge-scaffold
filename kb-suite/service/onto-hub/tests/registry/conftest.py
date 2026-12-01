@@ -84,15 +84,25 @@ def materials() -> dict[str, dict[str, Any]]:
 
 @dataclass
 class FakeData:
-    """onto-data: mapping summary and mapping of every version (synthetic)."""
+    """onto-data: mapping summary and mapping of every version (synthetic), dropping a package's mappings.
+
+    ``up = False`` answers 503, ``reachable = False`` fails to connect.
+    """
 
     up: bool = True
+    reachable: bool = True
     calls: list[str] = field(default_factory=list)
+    drops: list[httpx.Request] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request.url.path)
+        if not self.reachable:
+            raise httpx.ConnectError("onto-data is down", request=request)
         if not self.up:
             return httpx.Response(503, json={"error": {"code": "unavailable", "message": "down"}})
+        if request.method == "DELETE" and request.url.path.endswith("/mapping"):
+            self.drops.append(request)
+            return httpx.Response(204)
         if request.url.path.endswith("/mapping/summary"):
             return httpx.Response(200, json={
                 "attributes": {"mapped": 12, "total": 54, "pending": 2, "skipped": 0, "missing": 1},

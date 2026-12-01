@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import PKG, FakeSwarm, add_connector, make_env, mapping_of, run_auto, sqlite_opener
+from onto_data.mapping.model import empty_set
 from onto_kit.testing import TokenMinter
 
 
@@ -65,6 +66,17 @@ def test_token_is_exchanged_for_onto_hub_and_cached(trusted):
 def test_exchange_defaults_to_onto_read(trusted):
     trusted.client.get(f"/v1/packages/{PKG}/versions/1.3.0/mapping", headers=_headers(trusted, "u-owner", "data:read"))
     assert trusted.swarm.calls[-1]["body"]["scope"] == "onto:read"
+
+
+def test_onto_hub_drops_a_deleted_package_without_a_token(trusted):
+    trusted.store.put_mapping(empty_set(PKG, "1.3.0"))
+    trusted.hub.deleted.add(PKG)
+    path = f"/v1/packages/{PKG}/mapping"
+    assert trusted.client.delete(path, headers=_headers(trusted)).status_code == 401
+    assert trusted.client.delete(path, headers=_headers(trusted, key="hub")).status_code == 204
+    asked = trusted.hub.calls[-1]
+    assert "x-delegation-token" not in asked.headers and "x-user-id" not in asked.headers
+    assert not trusted.store.has_package(PKG)
 
 
 def test_trust_off_sends_user_header_and_no_token(env):
