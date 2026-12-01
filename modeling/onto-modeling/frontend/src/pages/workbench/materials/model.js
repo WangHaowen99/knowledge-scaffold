@@ -154,6 +154,12 @@ export function verificationNote(items = []) {
 
 // ---------- 建模蓝图（BP-01 / BP-02） ----------
 // F8 起不分段：蓝图只记统一叫法与待定问题，保存只带改过的叫法和回答（mode=draft，同待处理里回答）
+export function blueprintTermCounts(terms = {}) {
+  const ambiguous = terms.ambiguous || [];
+  const chosen = ambiguous.filter((term) => term.chosen?.trim()).length;
+  return { aligned: (terms.aligned || []).length + chosen, ambiguous: ambiguous.length - chosen };
+}
+
 export function blueprintPayload(bp, edit) {
   const body = { base_revision: bp.revision, mode: 'draft' };
   const terms = (bp.terms?.ambiguous || []).filter((t) => edit.terms[t.id] && edit.terms[t.id] !== t.chosen).map((t) => ({ term_id: t.id, chosen: edit.terms[t.id] }));

@@ -142,6 +142,28 @@ def test_terms_and_answers_go_into_the_brief():
     assert module.terms_line(many).count("（不用") == module.TERMS_LINE_MAX
 
 
+@pytest.mark.parametrize("selected, expected", [
+    ([], {"aligned": 1, "ambiguous": 2}),
+    (["t1"], {"aligned": 2, "ambiguous": 1}),
+    (["t1", "t2"], {"aligned": 3, "ambiguous": 0}),
+])
+def test_blueprint_card_counts_only_unresolved_terms(selected, expected):
+    module = bp()
+    doc = module.from_draft({
+        "goal_md": "合成目标",
+        "terms": {"aligned": ["term_base"], "ambiguous": [
+            {"variants": ["term_a", "alias_a"]}, {"variants": ["term_b", "alias_b"]},
+        ]},
+    })
+    doc = module.apply_edit(doc, {"mode": "draft", "term_choices": [
+        {"term_id": term_id, "chosen": "term_a" if term_id == "t1" else "term_b"} for term_id in selected
+    ]})
+    card = blueprint_service.blueprint_card(module, doc, "synthetic-card", research_verified=False)
+    assert card["terms"] == expected
+    assert len(doc["terms"]["ambiguous"]) == 2
+    assert sum(bool(item["chosen"]) for item in doc["terms"]["ambiguous"]) == len(selected)
+
+
 def test_cli_writes_checks_and_briefs_full_mode(tmp_path):
     draft = {**DRAFT, "terms": {"aligned": ["门店"], "ambiguous": [{"variants": ["临期", "近效期"], "chosen": "临期"}]}}
     (tmp_path / "draft.json").write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
@@ -231,6 +253,35 @@ def test_blueprint_read_save_and_revision_conflict_on_mainline(env):
     assert client.put(base, json={"base_revision": "", "mode": "bogus"}).json()["code"] == "invalid_argument"
 
 
+def test_saved_term_choices_update_existing_cards_and_history(env):
+    client, _workspaces, manager, project_id, root = env
+    module = bp()
+    doc = module.from_draft(DRAFT)
+    _write_mainline(root, doc)
+    original = blueprint_service.blueprint_card(module, doc, "synthetic-card", research_verified=False)
+    manager.append_record(project_id, "default", {"type": "card", "payload": original})
+    blueprint_service._register(root, "default", original["card_id"])
+    base = f"/api/v1/projects/{project_id}/blueprint"
+    got = client.get(base).json()
+    saved = client.put(base, json={"base_revision": got["revision"], "mode": "draft",
+                                   "term_choices": [{"term_id": "t1", "chosen": "临期"}]})
+    assert saved.status_code == 200
+    updates = [event["payload"] for event in manager.get_history(project_id, "default")
+               if event.get("type") == "card_updated"]
+    assert updates[-1]["terms"] == {"aligned": 2, "ambiguous": 0}
+    assert client.get(base).json()["terms"]["ambiguous"][0]["chosen"] == "临期"
+    # A historical card without a matching update must also reflect saved choices.
+    stale = {**original, "card_id": "unregistered-synthetic-card"}
+    manager.append_record(project_id, "default", {"type": "card", "payload": stale})
+    before = manager.get_history(project_id, "default")
+    history = client.get(f"/api/v1/projects/{project_id}/conversations/default/messages").json()["items"]
+    cards = [item["data"] for item in history if item["type"] == "card"]
+    assert {item["card_id"] for item in cards} == {"synthetic-card", "unregistered-synthetic-card"}
+    assert all(item["terms"] == {"aligned": 2, "ambiguous": 0} for item in cards)
+    assert manager.get_history(project_id, "default") == before
+    assert original["terms"] == {"aligned": 1, "ambiguous": 1}
+
+
 def test_confirm_l4_is_409_until_autobuild_registers_and_l2_starts_modeling(env, monkeypatch):
     """BP-03 仍可调（F8 之前的界面与脚本）：L2 发建模第一步，全量模式不带分段。"""
     client, _workspaces, manager, project_id, root = env
@@ -280,7 +331,9 @@ def _research_turn(manager, project_id, root):
 
     async def turn():
         await manager.send(project_id, root, "生成建模蓝图", username="employee_0001")
-        await settle(manager, project_id)
+        await settle(manager, project_id, until=lambda session: session.state == "idle" and any(
+            event.get("type") == "card" and (event.get("payload") or {}).get("card_type") == "blueprint"
+            for event in session.events), rounds=1000)
         await manager.shutdown()
 
     asyncio.run(turn())
@@ -318,6 +371,9 @@ def test_blueprint_from_the_research_turn_is_on_mainline_and_confirm_only_marks_
     updated = [event["payload"] for event in manager.get_history(project_id, "default")
                if event.get("type") == "card_updated" and event["payload"].get("card_type") == "blueprint"]
     assert updated and updated[-1]["version_label"] == "草案 v2"
+    assert updated[-1]["terms"] == {"aligned": 2, "ambiguous": 0}
+    reopened = client.get(base).json()
+    assert reopened["terms"]["ambiguous"][0]["chosen"] == "临期"
     # 回答问题（待处理 IN-03）
     answered = client.post(f"/api/v1/projects/{project_id}/inbox/decision:bq-q1/actions",
                            json={"action": "answer", "option_id": "A"})
