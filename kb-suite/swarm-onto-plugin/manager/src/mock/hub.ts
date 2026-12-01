@@ -80,7 +80,7 @@ function objectFile(e: Entry, data: DataState, ver: string): string {
 function entryFile(e: Entry): string {
   if (e.path === 'scripts/calc_loss_rate.py') return D.PY_LOSS;
   if (e.type === 'script') {
-    return `"""${e.summary}"""\nfrom ontology_script_sdk import query, result\n\n\ndef run(station: str, day: str) -> dict:\n    rows = query("${e.title}", station=station, day=day)\n    return result(rows=rows)`;
+    return `"""${e.summary}只做计算，输入由调用方先查好。"""\n\nimport argparse\nimport json\n\n\ndef main() -> None:\n    parser = argparse.ArgumentParser(description=__doc__)\n    parser.add_argument("--value", type=float, required=True, help="输入值")\n    args = parser.parse_args()\n    print(json.dumps({"value": args.value}, ensure_ascii=False))\n\n\nif __name__ == "__main__":\n    main()`;
   }
   const uses = e.uses.map((u) => `- [[${u.split(':')[1]}]]`);
   const cites = e.cites.map((c) => {

@@ -7,20 +7,30 @@ bound_operation: 二次网温度调节
 runtime: python
 entrypoint: supply_temp_check.py
 timeout_seconds: 10
+data_access: none
 uses:
   objects: [二次网, 温度传感器]
 ---
 
 # 用途
 
-供操作「二次网温度调节」调用，二次网目标供水温度。只读本体包和数据网关，不访问网络。
+供操作「二次网温度调节」调用，按室外温度曲线算出二次网目标供水温度，并给出当前供水温度的偏差。只做计算，不读数据源，不访问网络；所需数值由调用方先查好再传入。
 
 # 输入参数
 
 | 参数 key | CLI 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- | --- |
-| station | --station | string | 是 | 站号 |
-| outdoor | --outdoor | number | 是 | 室外温度 ℃ |
+| outdoor | --outdoor | number | 是 | 室外温度，℃ |
+| current_supply | --current-supply | number | 是 | 二次网.供水温度的最新值，℃ |
+
+# 输出
+
+stdout 是一个 JSON 对象：
+
+| 输出 key | 中文名 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| supply_target | 目标供水温度 | number | 室外温度曲线插值，两端之外取端点值，℃ |
+| deviation | 偏差 | number | 当前供水温度 − 目标供水温度，℃ |
 
 # 出处
 
