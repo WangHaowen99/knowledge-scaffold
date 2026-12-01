@@ -171,6 +171,26 @@ async def test_cancel_stops_the_engine_run(hub):
     assert hub.registry.called("set_building")[-1]["run_id"] is None
 
 
+async def test_cancel_ends_the_run_before_the_engine_run(hub, monkeypatch):
+    """The engine run's ``finished: cancelled`` must not reach a run still going: it would end it as failed."""
+    from onto_hub.runs.modeling import ModelingFlow
+
+    seen = []
+    original = ModelingFlow._cancel
+
+    async def watched(self):
+        seen.append((self.handle.task.done(), self.handle.state))
+        await original(self)
+
+    monkeypatch.setattr(ModelingFlow, "_cancel", watched)
+    run_id = await _to_question(hub)
+    response = await hub.client.post(f"/v1/runs/{run_id}/cancel", headers=hub.headers())
+    assert response.json()["state"] == "cancelled"
+    assert seen == [(True, "cancelled")]
+    assert hub.services.seen("modeling", "/cancel")
+    assert hub.registry.called("set_building")[-1]["run_id"] is None
+
+
 async def test_steer_goes_to_the_engine(hub):
     run_id = await _to_question(hub)
     response = await hub.client.post(f"/v1/runs/{run_id}/steer", json={"text": "二次网先跳过"}, headers=hub.headers())
@@ -189,3 +209,38 @@ async def test_modeling_without_materials_stops_before_the_engine(hub):
     run = (await hub.client.get(f"/v1/runs/{run_id}", headers=hub.headers())).json()
     assert run["error"]["code"] == "bad_request" and "选择知识库" in run["error"]["message"]
     assert hub.services.seen("modeling", "/runs") == []
+
+
+async def test_a_restart_lets_go_of_the_package_a_run_was_building(tmp_path, key_env):
+    """onto-hub stopped mid-build: the run cannot go on, and the package must not stay「构建中」for good."""
+    import dataclasses
+
+    from fastapi import FastAPI
+
+    from onto_hub.runs.api import install
+    from onto_kit.caller import Access
+    from onto_kit.errors import install_error_handlers
+    from onto_kit.keys import KeyRing, parse_keys
+
+    from .conftest import make_settings
+    from .fakes import FakeRegistry, FakeServices
+
+    registry = FakeRegistry(tmp_path)
+    ring = KeyRing(parse_keys("agent=AGENT_KEY:read,write", ("read", "write", "manage"), key_env))
+    settings = dataclasses.replace(make_settings(FakeServices(), Access(keys=ring)), data_dir=str(tmp_path / "runs"))
+
+    def app() -> FastAPI:
+        instance = FastAPI()
+        install_error_handlers(instance)
+        install(instance, registry=registry, settings=settings)
+        return instance
+
+    first = app()
+    db = first.state.onto_runs.s.db
+    db.insert_run({"run_id": "run_cut", "session_id": "s_cut", "agent": "modeling", "message_id": "m1",
+                   "owner": "alice", "state": "running", "created_at": 1.0})
+    db.set_run_package("run_cut", {"id": PID, "version": "1.2.0"})
+    second = app()
+    await second.state.onto_runs.release_orphans()
+    assert registry.called("set_building")[-1] == {"package_id": PID, "run_id": None, "progress": None}
+    assert second.state.onto_runs.s.db.get_run("run_cut")["state"] == "failed"

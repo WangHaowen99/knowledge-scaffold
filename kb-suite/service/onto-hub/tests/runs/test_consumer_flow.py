@@ -380,7 +380,7 @@ async def test_a_passage_the_answer_cites_is_in_the_chain_on_the_page_it_cites(h
     assert run_id
 
 
-async def test_a_passage_cited_for_two_points_highlights_both(hub):
+async def test_a_passage_cited_for_two_points_opens_each_on_its_own(hub):
     hub.services.search_hits = [SEARCH_HIT_G]
 
     def events(run: dict) -> list:
@@ -391,10 +391,32 @@ async def test_a_passage_cited_for_two_points_highlights_both(hub):
 
     hub.services.consumer_events = events
     _, _, cards = await _run_mapped(hub)
-    evidence_id = hub.services.consumer_runs[0]["context"][0]["id"]
-    labels = {c["label"] for b in cards["answer"][0]["state"]["blocks"] for c in b["cites"]}
-    assert labels <= {"补水管理规定 · 第 3 条", "补水管理规定 · 第 7 条"} and len(labels) == 1
-    source = (await hub.client.get(f"/v1/evidence/{evidence_id}", headers=hub.headers())).json()
-    highlighted = [p["text"][:5] for p in source["page_text"] if p["highlight"]]
-    assert highlighted == ["第 3 条", "第 7 条"]
-    assert source["header"] == {"title": "补水管理规定", "section": "补水管理规定"} and source["footer"] == ""
+    hit = hub.services.consumer_runs[0]["context"][0]["id"]
+    first, second = (block["cites"] for block in cards["answer"][0]["state"]["blocks"])
+    # each statement's label names its own clause, and opens on it alone
+    assert [c["label"] for c in first] == ["补水管理规定 · 第 3 条"]
+    assert [c["label"] for c in second] == ["补水管理规定 · 第 7 条"]
+    assert first[0]["evidence_id"] != second[0]["evidence_id"]
+    assert hit in (first[0]["evidence_id"], second[0]["evidence_id"])  # the better match keeps the hit's record
+    for cite, clause in ((first[0], "第 3 条"), (second[0], "第 7 条")):
+        source = (await hub.client.get(f"/v1/evidence/{cite['evidence_id']}", headers=hub.headers())).json()
+        assert [p["text"][:5] for p in source["page_text"] if p["highlight"]] == [clause]
+        assert source["header"] == {"title": "补水管理规定", "section": "补水管理规定"} and source["footer"] == ""
+    leaves = {leaf["sub"] for row in cards["evidence_chain"][0]["state"]["rows"] for leaf in row["leaves"]}
+    assert leaves == {"第 3 条", "第 7 条"}
+
+
+async def test_one_statement_quoting_two_clauses_highlights_both(hub):
+    hub.services.search_hits = [SEARCH_HIT_G]
+
+    def events(run: dict) -> list:
+        passage = run["context"][0]["id"]
+        text = (f"规定写明：失水率超过 1% 的，当班人员应立即报告调度；失水率连续三日超过 1% 的站列为重点排查对象"
+                f" [ctx:{passage}]。")
+        return [(1, "answer.delta", {"text": text}), (2, "finished", {"state": "completed", "content": text})]
+
+    hub.services.consumer_events = events
+    _, _, cards = await _run_mapped(hub)
+    cite = cards["answer"][0]["state"]["blocks"][0]["cites"][0]
+    source = (await hub.client.get(f"/v1/evidence/{cite['evidence_id']}", headers=hub.headers())).json()
+    assert [p["text"][:5] for p in source["page_text"] if p["highlight"]] == ["第 3 条", "第 7 条"]

@@ -1,8 +1,10 @@
 """The answer card and the evidence chain card, from one linking of the answer to the collected evidence.
 
 ``parse_blocks`` turns the streamed answer into blocks: the first sentence bold (``b``), list items (``li``),
-paragraphs (``p``), and takes out the citations the answer wrote itself (``[ctx:ev_…]``, the form the consumer
-adapter asks for, or ``[ev_…]``). ``link`` decides which evidence each block and each conclusion rests on: one
+paragraphs (``p``; a Markdown table is a paragraph of its own, its rows kept one per line), and takes out the evidence
+IDs the answer wrote itself: ``[ctx:ev_…]`` (the form the consumer adapter asks for), ``[ev_…]``, and bare or labelled
+ones (「（evidence_id: ev_…）」「运行证据 ev_…」). Known IDs become the block's citations, the others are dropped: a
+reader cannot use an ID. ``link`` decides which evidence each block and each conclusion rests on: one
 structured model call (1–4 conclusions, each citing only known ``evidence_id``s; unknown IDs are dropped), or,
 without a model, rules (a conclusion per paragraph; evidence matched by the numbers and rule names in the text).
 Either way, what the answer cited itself is in a conclusion. The answer's tags and the chain use the same linking.
@@ -16,9 +18,17 @@ from typing import Any
 
 from .llm import StructuredModel
 
-_ID = r"(?:ctx\s*[:：]\s*)?ev_[0-9a-f]{12}"
-_MARK = re.compile(r"\s*[\[【(（]\s*(" + _ID + r"(?:\s*[,，、;；]\s*" + _ID + r")*)\s*[\]】)）]")
-_MARK_ID = re.compile(r"ev_[0-9a-f]{12}")
+# an evidence ID: onto-hub's (``ev_`` + 12 hex) or one the consumer engine made up its own way
+_EV = r"(?<![0-9A-Za-z_])ev_[0-9A-Za-z]{8,64}(?![0-9A-Za-z_])"
+_EV_LABEL = r"(?:(?:ctx|evidence[ _]?ids?|证据编号|证据号|运行证据|证据|详见|参见|见)\s*[:：=]?\s*)?"
+_EV_GROUP = _EV_LABEL + _EV + r"(?:\s*(?:[,，、;；]|和|与|及)\s*" + _EV_LABEL + _EV + r")*"
+_MARK = re.compile(r"\s*[\[【(（]\s*" + _EV_GROUP + r"\s*[\]】)）]")
+_LOOSE_MARK = re.compile(r"\s*[,，、;；:：]?\s*" + _EV_GROUP)
+_MARK_ID = re.compile(_EV)
+_EMPTY_BRACKETS = re.compile(r"\s*[\[【(（]\s*[,，、;；:：]?\s*[\]】)）]")
+_BRACKET_LEAD = re.compile(r"([\[【(（])\s*[,，、;；]\s*")
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_RULE = re.compile(r"^[\s|:\-]+$")
 _ITEM = re.compile(r"^\s*(?:[-*•·]|\d+[.、)）])\s+")
 _HEADING = re.compile(r"^\s*#{1,6}\s+")
 _EMPHASIS = re.compile(r"\*\*|__|`")
@@ -47,6 +57,8 @@ class Block:
     kind: str
     text: str
     marks: list[str] = field(default_factory=list)
+    # a Markdown table (shown as ``p``, rows one per line)
+    table: bool = False
 
 
 @dataclass
@@ -56,27 +68,46 @@ class Linking:
 
 
 def _clean(line: str) -> tuple[str, list[str]]:
-    marks = [mark for group in _MARK.findall(line) for mark in _MARK_ID.findall(group)]
-    text = _MARK.sub("", line)
+    marks: list[str] = []
+
+    def take(match: re.Match) -> str:
+        marks.extend(_MARK_ID.findall(match.group(0)))
+        return ""
+
+    text = _LOOSE_MARK.sub(take, _MARK.sub(take, line))
+    text = _BRACKET_LEAD.sub(r"\1", _EMPTY_BRACKETS.sub("", text))
     text = _EMPHASIS.sub("", _HEADING.sub("", text)).strip()
-    return text, marks
+    return text, list(dict.fromkeys(marks))
 
 
 def parse_blocks(text: str) -> list[Block]:
     blocks: list[Block] = []
     paragraph: list[str] = []
     marks: list[str] = []
+    table: list[str] = []
 
     def flush() -> None:
         if paragraph:
             blocks.append(Block("p", "".join(paragraph).strip(), list(marks)))
+        elif table:
+            blocks.append(Block("p", "\n".join(table), list(marks), table=True))
         paragraph.clear()
+        table.clear()
         marks.clear()
 
     for line in (text or "").splitlines():
         if not line.strip():
             flush()
             continue
+        if _TABLE_ROW.match(line):
+            if paragraph:
+                flush()
+            row, row_marks = _clean(line)
+            table.append(row)
+            marks.extend(row_marks)
+            continue
+        if table:
+            flush()
         if _HEADING.match(line):
             flush()
             heading, heading_marks = _clean(line)
@@ -97,7 +128,7 @@ def parse_blocks(text: str) -> list[Block]:
 
 
 def _bold_first(blocks: list[Block]) -> list[Block]:
-    if not blocks or blocks[0].kind != "p":
+    if not blocks or blocks[0].kind != "p" or blocks[0].table:
         return blocks
     first = _SENTENCE.match(blocks[0].text)
     if not first:
@@ -154,10 +185,47 @@ def match_block(block: Block, records: list[dict]) -> list[str]:
 
 
 def _title_and_sub(text: str) -> tuple[str, str]:
+    rows = table_rows(text)
+    if rows:
+        return _table_title(rows)
     parts = [p.strip() for p in _CLAUSE.split(text or "") if p.strip()]
     title = parts[0][:TITLE_MAX] if parts else ""
     sub = parts[1][:SUB_MAX] if len(parts) > 1 else ""
     return title, sub
+
+
+def table_rows(text: str) -> list[list[str]]:
+    """The data rows of a Markdown table (head and rule rows left out); [] when ``text`` is not one."""
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    if len(lines) < 3 or not all(_TABLE_ROW.match(line) for line in lines) or not _TABLE_RULE.match(lines[1]):
+        return []
+    return [[cell.strip() for cell in line.strip().strip("|").split("|")] for line in lines[2:]]
+
+
+def _cells_text(cells: list[str], limit: int) -> str:
+    """A row's cells one after another, as many whole cells as fit in ``limit`` (the first one cut if it must)."""
+    out = ""
+    for cell in (c for c in cells if c):
+        joined = f"{out} {cell}".strip()
+        if len(joined) > limit:
+            return out or joined[:limit]
+        out = joined
+    return out
+
+
+def _table_title(rows: list[list[str]]) -> tuple[str, str]:
+    """A table as a conclusion: the item and value of its last row with a number (where a result usually is) as the
+    title, those of the first row as the sub; never the table's own markup."""
+    numbered = [row for row in rows if _NUMBER.search(" ".join(row))]
+    last = numbered[-1] if numbered else rows[-1]
+    title = _cells_text(last[:2], TITLE_MAX)
+    sub = _cells_text(rows[0][:2], SUB_MAX) if rows[0] is not last else ""
+    return title, sub
+
+
+def _plain_title(text: str, limit: int) -> str:
+    """A conclusion's words without table markup (a model may copy a table row into them)."""
+    return re.sub(r"\s+", " ", re.sub(r"\|+|-{3,}", " ", text or "")).strip()[:limit]
 
 
 def fallback_linking(blocks: list[Block], records: list[dict]) -> Linking:
@@ -195,8 +263,9 @@ def validate_linking(raw: Any, known: set[str], n_blocks: int) -> Linking | None
             continue
         ids = [str(e) for e in item.get("evidence_ids") or [] if str(e) in known]
         if ids:
-            conclusions.append({"title": str(item.get("title") or "")[:TITLE_MAX],
-                                "sub": str(item.get("sub") or "")[:SUB_MAX], "evidence_ids": list(dict.fromkeys(ids))})
+            conclusions.append({"title": _plain_title(str(item.get("title") or ""), TITLE_MAX),
+                                "sub": _plain_title(str(item.get("sub") or ""), SUB_MAX),
+                                "evidence_ids": list(dict.fromkeys(ids))})
     blocks: dict[int, list[str]] = {}
     for item in raw.get("blocks") or []:
         index = item.get("index") if isinstance(item, dict) else None
@@ -246,6 +315,31 @@ def _keep_marks(linking: Linking, blocks: list[Block], known: set[str]) -> None:
             linking.conclusions.append({"title": title, "sub": sub, "evidence_ids": missing})
         elif linking.conclusions:
             linking.conclusions[0]["evidence_ids"].extend(missing)
+
+
+Owner = tuple[str, int]  # ("block", index) or ("conclusion", index)
+
+
+def citing(blocks: list[Block], linking: Linking) -> dict[str, list[tuple[Owner, str]]]:
+    """Evidence ID → the statements citing it, with their words: answer blocks, and conclusions (title and sub)."""
+    out: dict[str, list[tuple[Owner, str]]] = {}
+    for index, ids in sorted(linking.blocks.items()):
+        if 0 <= index < len(blocks):
+            for evidence_id in dict.fromkeys(ids):
+                out.setdefault(evidence_id, []).append((("block", index), blocks[index].text))
+    for index, conclusion in enumerate(linking.conclusions):
+        words = f"{conclusion['title']} {conclusion['sub']}".strip()
+        for evidence_id in dict.fromkeys(conclusion["evidence_ids"]):
+            out.setdefault(evidence_id, []).append((("conclusion", index), words))
+    return out
+
+
+def recite(linking: Linking, owners: list[Owner], old: str, new: str) -> None:
+    """These statements cite ``new`` where they cited ``old``."""
+    for kind, index in owners:
+        holder = linking.blocks if kind == "block" else linking.conclusions[index]
+        key = index if kind == "block" else "evidence_ids"
+        holder[key] = list(dict.fromkeys(new if evidence_id == old else evidence_id for evidence_id in holder[key]))
 
 
 def cites_of(ids: list[str], by_id: dict[str, dict]) -> list[dict]:

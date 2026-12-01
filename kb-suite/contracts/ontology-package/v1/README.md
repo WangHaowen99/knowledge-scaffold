@@ -47,6 +47,8 @@ kb-suite 的本体包登记表（onto-hub）对外提供的接口。调用方是
 | `GET /v1/packages/{pid}/versions/{ver}/package.zip` | 版本的包文件（ontology-package 0.1/0.2，`mappings/object-data-mappings.json` 由 onto-hub 按 §3.2 生成）。响应头 `X-Package-Digest: sha256:<hex>` | 64 MB |
 | `POST /v1/packages/{pid}/versions` | 只给 onto-hub 内部和管理员用：登记一个版本 `{kind: release\|revision, parent?, zip_url\|upload_id, origin}` | — |
 
+`building` 只在一个建模 run 进行中时有值：run 结束（完成、失败、取消）就清空；onto-hub 重启时还没结束的建模 run 记为失败，它占着的包在启动时清空 `building`。
+
 版本对象：
 
 ```json

@@ -12,6 +12,7 @@ mappings and the query log; kb-gateway the knowledge base.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 import zipfile
@@ -46,6 +47,8 @@ ANSWER_FLUSH_S = 0.2
 RECONNECTS = 5
 SOURCE_MAX = 20
 SCRIPT_SOURCE_MAX = 20000
+# what the evidence store sets on a record it keeps: a copy of a hit's record gets its own
+_OWN_FIELDS = ("evidence_id", "run_id", "session_id", "package_id", "version")
 
 OBJECTS_SYSTEM = (
     "根据业务问题判断：回答它要查哪些业务对象的运行数据。只能从 objects 里选 key；"
@@ -804,38 +807,41 @@ class ConsumerFlow:
         await self._references()
 
     def _pin_sources(self, blocks: list[ans.Block], linking: ans.Linking, by_id: dict[str, dict]) -> None:
-        """A knowledge-base passage the answer cites, pinned to the paragraphs the citing words rest on: the closest
-        one gives the page, chapter and clause, and with the others on that page what the drawer highlights. A hit's
-        page is where its chunk starts, often a page or two before the paragraph cited."""
-        citing: dict[str, list[str]] = {}
-        for index, ids in linking.blocks.items():
-            for evidence_id in ids:
-                if 0 <= index < len(blocks):
-                    citing.setdefault(evidence_id, []).append(blocks[index].text)
-        in_blocks = set(citing)
-        for conclusion in linking.conclusions:
-            for evidence_id in conclusion["evidence_ids"]:
-                if evidence_id not in in_blocks:
-                    citing.setdefault(evidence_id, []).append(f"{conclusion['title']} {conclusion['sub']}")
-        for evidence_id, texts in citing.items():
+        """A knowledge-base passage the answer cites, pinned to the paragraph each citing statement rests on: that
+        paragraph gives the page, chapter and clause, and is the one the drawer highlights. Statements of one passage
+        resting on different paragraphs get a record each (a copy of the hit's), so each label opens on its own
+        paragraph; the group that matches best keeps the hit's record. A hit's page is where its chunk starts, often
+        a page or two before the paragraph cited."""
+        for evidence_id, owners in ans.citing(blocks, linking).items():
             record = by_id.get(evidence_id)
             if record is None or record["kind"] != "source" or not record.get("passage"):
                 continue
-            doc = dict(record["detail"].get("doc") or {})
-            pages = list(record.get("pages") or [])
-            found = [c for c in (pagetext.cite(record["passage"], pages, [text], str(doc.get("title") or ""))
-                                 for text in dict.fromkeys(texts)) if c is not None]
-            if not found:
-                continue
-            best = max(found, key=lambda c: c.score)
-            quotes = list(dict.fromkeys(c.quote for c in found if c.page == best.page))
-            if best.page is not None:
-                doc["page"] = best.page
-            if best.locator:
-                doc["locator"] = best.locator
-            record["detail"].update(doc=doc, quote=best.quote, quotes=quotes, section=best.section)
-            record.update(sub=fmt.source_sub(doc), cite_label=fmt.source_label(doc))
-            self.s.evidence.save(record)
+            title = str((record["detail"].get("doc") or {}).get("title") or "")
+            groups: dict[tuple, list[tuple[tuple[str, int], pagetext.Citation]]] = {}
+            for owner, text in owners:
+                found = pagetext.cite(record["passage"], list(record.get("pages") or []), [text], title)
+                if found is not None:
+                    groups.setdefault((found.page, found.quotes), []).append((owner, found))
+            ranked = sorted(groups.values(), key=lambda members: -max(found.score for _, found in members))
+            base = {key: copy.deepcopy(value) for key, value in record.items() if key not in _OWN_FIELDS}
+            for rank, members in enumerate(ranked):
+                target = record
+                if rank:
+                    target = self._keep(copy.deepcopy(base))
+                    by_id[target["evidence_id"]] = target
+                    ans.recite(linking, [owner for owner, _ in members], evidence_id, target["evidence_id"])
+                self._pin(target, max((found for _, found in members), key=lambda found: found.score))
+
+    def _pin(self, record: dict, found: pagetext.Citation) -> None:
+        doc = dict(record["detail"].get("doc") or {})
+        if found.page is not None:
+            doc["page"] = found.page
+        if found.locator:
+            doc["locator"] = found.locator
+        record["detail"].update(doc=doc, quote=found.quote, quotes=list(found.quotes or (found.quote,)),
+                                section=found.section)
+        record.update(sub=fmt.source_sub(doc), cite_label=fmt.source_label(doc))
+        self.s.evidence.save(record)
 
     async def _mark_rule_hits(self, hits: set[str]) -> None:
         changed = False

@@ -54,6 +54,8 @@ class Runs:
         self.s = services
         self.handles: dict[str, RunHandle] = {}
         self._swept = 0.0
+        # packages a run marked as building when onto-hub stopped (``release_orphans`` clears them)
+        self._orphaned: set[str] = set()
         self._recover()
 
     # ---- housekeeping -------------------------------------------------------------------
@@ -63,6 +65,18 @@ class Runs:
         for run in self.s.db.unfinished_runs():
             self.s.db.set_run_state(run["run_id"], "failed", finished_at=time.time(),
                                     error={"code": "interrupted", "message": "onto-hub 重启，这次运行中断了"})
+            package_id = (run.get("package") or {}).get("id") if run.get("agent") == "modeling" else None
+            if package_id:
+                self._orphaned.add(str(package_id))
+
+    async def release_orphans(self) -> None:
+        """The packages those runs were building are no longer building (called once the app has started)."""
+        for package_id in sorted(self._orphaned):
+            try:
+                await self.s.registry.set_building(package_id, run_id=None, progress=None)
+            except ApiError as exc:  # a package deleted meanwhile has nothing to clear
+                logger.info("building state of %s not cleared: %s", package_id, exc.code)
+        self._orphaned.clear()
 
     def sweep(self) -> None:
         now = time.time()
@@ -267,17 +281,20 @@ class Runs:
         return {"run_id": run_id, "state": handle.state}
 
     async def cancel(self, caller: Caller, run_id: str) -> dict:
+        """The run's own task stops first (it ends ``cancelled`` and lets go of the package it was building), then
+        the downstream run: the other way round, the downstream ``finished`` could end this run as failed."""
         caller.require("read")
         handle = self._live(caller, run_id)
+        logger.info("run %s: cancel requested", run_id)
+        if handle.task is not None and not handle.task.done():
+            handle.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
+                await asyncio.wait_for(asyncio.shield(handle.task), CANCEL_WAIT_S)
         for hook in handle.on_cancel:
             try:
                 await hook()
             except ApiError as exc:
                 logger.warning("downstream cancel failed: %s", exc.code)
-        if handle.task is not None and not handle.task.done():
-            handle.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
-                await asyncio.wait_for(asyncio.shield(handle.task), CANCEL_WAIT_S)
         await self._finish(handle, "cancelled")
         return self.get(caller, run_id)
 

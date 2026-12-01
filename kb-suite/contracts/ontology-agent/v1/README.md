@@ -42,7 +42,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 | `GET /v1/runs/{run_id}` | `{run_id, session_id, agent, state, created_at, finished_at?, error?}` |
 | `GET /v1/runs/{run_id}/events?after=<seq>` | SSE，见 §5 |
 | `POST /v1/runs/{run_id}/steer` | `{text}`：运行中用户补充的话。建模转为对话插话，消费在下一轮生效 |
-| `POST /v1/runs/{run_id}/cancel` | 取消，终态 `cancelled` |
+| `POST /v1/runs/{run_id}/cancel` | 取消，终态 `cancelled`。先停本 run（建模 run 随即放开本体包的「构建中」），再取消下游的建模或消费 run；宿主的轮次结束而 run 没收到 `finished`（流断了、宿主停了）时，宿主应取消它 |
 
 `state`：`queued`、`running`、`waiting_user`（有卡片等用户操作）、`completed`、`failed`、`cancelled`。
 
@@ -97,12 +97,12 @@ provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出�
 | `datasource_setup` | 消费 | `{objects: [..], connector?: {id, name, type}, mode: null\|"ai"\|"manual", log: [{status: ok\|warn, text, result, t}], ready: bool, confirmed: bool, summary?}` | `auto`、`manual`、`adjust`、`confirm` |
 | `steps` | 消费 | `{items: [{kind: query_data\|run_script\|match_rule\|search_kb\|read_ontology, label, target, result, state: running\|done\|failed, t0, t1?}]}` | — |
 | `reasoning_path` | 消费 | `{nodes: [{id, no, label, type: object\|operation\|rule\|metric, value?, t}], edges: [{from, to, label}], context_nodes: [{id, label, type}]}` | — |
-| `answer` | 消费 | `{blocks: [{kind: p\|b\|li, text, cites: [引用]}], streaming: bool}` | `open_evidence {evidence_id}` |
+| `answer` | 消费 | `{blocks: [{kind: p\|b\|li, text, cites: [引用]}], streaming: bool}`。Markdown 表格单独成一块 `p`，行与行之间保留换行；`text` 里不出现证据号（回答自己写的 `ev_…` 认得的转成 `cites`，认不得的去掉） | `open_evidence {evidence_id}` |
 | `evidence_chain` | 消费 | `{package_version, data_as_of, rows: [{conclusion: {title, sub}, middle: [证据节点], leaves: [证据节点]}]}` | `open_evidence {evidence_id}` |
 
-引用：`{kind: data\|script\|rule\|source, label, evidence_id?}`。有 `evidence_id` 的标签可以点，点开打开抽屉。
+引用：`{kind: data\|script\|rule\|source, label, evidence_id?}`。有 `evidence_id` 的标签可以点，点开打开抽屉。同一段检索命中被回答里几句话引用、各句落在不同段落时，每个段落一条 `source` 证据（标签各自写到条、节），点开只亮那句话依据的段落；一句话照抄了两段时两段都亮。
 
-证据节点：`{evidence_id?, kind: calc\|query\|rule\|source, title, sub}`。
+证据节点：`{evidence_id?, kind: calc\|query\|rule\|source, title, sub}`。结论的 `title` 写结论本身，不会是表格行。
 
 ### 6.4 证据详情（抽屉）
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 PAGE_TEXT_MAX = 6000
 # the first characters of a quote that must appear in a paragraph for it to count as the quoted one
@@ -20,6 +20,10 @@ MARK_CORE = 24
 CITE_MIN_CHARS = 8
 # least bigram overlap (cosine) between the citing text and a paragraph to pin the citation on it
 CITE_MIN_SCORE = 0.2
+# a paragraph a citing text copies a run of this many characters from (punctuation and spaces aside) is cited too
+QUOTED_RUN = 16
+# a paragraph this long or longer, quoted in full by a longer mark, is the one the mark rests on
+QUOTED_PARAGRAPH = 12
 
 _BLANK = re.compile(r"\n\s*\n")
 _SPACE = re.compile(r"\s+")
@@ -168,18 +172,26 @@ def blocks_of(content: str, title: str = "") -> Blocks:
     return out
 
 
-def _highlighted(text: str, marks: list[str]) -> bool:
-    flat = normalize(text)
-    for mark in marks:
-        core = mark[:MARK_CORE]
-        if not core:
-            continue
-        if core in flat:
-            return True
-        # a short paragraph quoted in full by a longer mark
-        if len(flat) >= 12 and flat in mark:
-            return True
-    return False
+def rests_on(paragraphs: list[str], mark: str) -> int | None:
+    """The one paragraph a mark (a quote, normalized) rests on: among those holding its start (or opening it whole),
+    else those it quotes in full (a mark longer than a paragraph), the one sharing most with it; None when there is
+    none. One per mark: a quote lights the paragraph it was taken from, not every paragraph it touches."""
+    core = mark[:MARK_CORE]
+    if not core:
+        return None
+    flats = [normalize(text) for text in paragraphs]
+    found = [index for index, flat in enumerate(flats)
+             if core in flat or (len(flat) >= CITE_MIN_CHARS and mark.startswith(flat))]
+    if not found:
+        found = [index for index, flat in enumerate(flats) if len(flat) >= QUOTED_PARAGRAPH and flat in mark]
+    if not found:
+        return None
+    wanted = _bigrams(mark)
+    return max(found, key=lambda index: _score(_bigrams(paragraphs[index]), wanted))
+
+
+def _score(have: set[str], wanted: set[str]) -> float:
+    return len(have & wanted) / (len(have) * len(wanted)) ** 0.5 if have and wanted else 0.0
 
 
 @dataclass(frozen=True)
@@ -194,36 +206,39 @@ class PageText:
 
 
 def page_items(chunks: list[dict], marks: list[str], *, title: str = "", page: int | None = None) -> PageText:
-    """``page_text`` items of the given chunks: the shallowest heading level is h3, deeper h4; a paragraph that
-    holds a mark is highlighted. ``section`` is the chapter the first highlighted paragraph is in: the last chapter
-    heading before it, else the running header's (without a mark: the running header's, else the last chapter
-    heading on the page)."""
+    """``page_text`` items of the given chunks: the shallowest heading level is h3, deeper h4; each mark highlights
+    the one paragraph it rests on (``rests_on``). ``section`` is the chapter the first highlighted paragraph is in:
+    the last chapter heading before it, else the running header's (without a mark: the running header's, else the
+    last chapter heading on the page)."""
     parsed = [blocks_of(str(chunk.get("content") or ""), title) for chunk in chunks]
     blocks = [item for part in parsed for item in part.items]
     running = next((part.running for part in parsed if part.running), "")
     levels = [level for level, _ in blocks if level]
     top = min(levels) if levels else 0
-    normalized = [normalize(m) for m in marks if m]
     items: list[dict] = []
     used = 0
     first_heading = ""
-    chapter_before = ""
-    marked = False
     for level, block_text in blocks:
         if used >= PAGE_TEXT_MAX:
             break
         text = block_text[: PAGE_TEXT_MAX - used]
         used += len(text)
-        if level:
-            kind = "h3" if level == top else "h4"
-            first_heading = first_heading or (text if kind == "h3" else "")
-            if not marked and is_chapter(text):
-                chapter_before = text
-            items.append({"kind": kind, "text": text, "highlight": False})
-            continue
-        highlight = _highlighted(text, normalized)
-        marked = marked or highlight
-        items.append({"kind": "p", "text": text, "highlight": highlight})
+        kind = ("h3" if level == top else "h4") if level else "p"
+        first_heading = first_heading or (text if kind == "h3" else "")
+        items.append({"kind": kind, "text": text, "highlight": False})
+    paragraphs = [index for index, item in enumerate(items) if item["kind"] == "p"]
+    for mark in (normalize(m) for m in marks if m):
+        found = rests_on([items[index]["text"] for index in paragraphs], mark)
+        if found is not None:
+            items[paragraphs[found]]["highlight"] = True
+    chapter_before = ""
+    marked = False
+    for item in items:
+        if item["highlight"]:
+            marked = True
+            break
+        if item["kind"] != "p" and is_chapter(item["text"]):
+            chapter_before = item["text"]
     section = (chapter_before or running) if marked else (running or chapter_before)
     return PageText(items, section, page, first_heading)
 
@@ -273,16 +288,26 @@ class Citation:
     section: str
     locator: str
     score: float
+    # what the citing text rests on: ``quote``, and another paragraph on that page only when the text copies from it too
+    quotes: tuple[str, ...] = ()
+
+
+def _copies_from(citing: str, paragraph: str) -> bool:
+    """The citing text holds a run of ``QUOTED_RUN`` characters of the paragraph (punctuation and spaces aside)."""
+    have, wanted = _plain(paragraph), _plain(citing)
+    return any(have[start:start + QUOTED_RUN] in wanted for start in range(len(have) - QUOTED_RUN + 1))
 
 
 def cite(passage: str, pages: list[int], citing: list[str], title: str = "") -> Citation | None:
     """The paragraph of ``passage`` (a hit's text, on ``pages``) closest to the ``citing`` text (the answer's words
     that cite it), with its page, chapter and clause; None when no paragraph is close enough."""
-    wanted = _bigrams(" ".join(citing))
+    joined = " ".join(citing)
+    wanted = _bigrams(joined)
     if not wanted:
         return None
     best: Citation | None = None
     section = ""
+    paragraphs: list[tuple[int | None, str]] = []
     for number, block in split_pages(passage or "", pages):
         parsed = blocks_of(block, title)
         chapter = parsed.running or section
@@ -299,7 +324,8 @@ def cite(passage: str, pages: list[int], citing: list[str], title: str = "") -> 
             have = _bigrams(text)
             if not have:
                 continue
-            score = len(have & wanted) / (len(have) * len(wanted)) ** 0.5
+            paragraphs.append((number, text))
+            score = _score(have, wanted)
             article = _ARTICLE.match(text)
             locator = clause or (_SPACE.sub(" ", article.group(1)) if article else "")
             if best is None or score > best.score:
@@ -307,4 +333,6 @@ def cite(passage: str, pages: list[int], citing: list[str], title: str = "") -> 
         section = chapter
     if best is None or best.score < CITE_MIN_SCORE:
         return None
-    return best
+    also = [text for number, text in paragraphs
+            if number == best.page and text != best.quote and _copies_from(joined, text)]
+    return replace(best, quotes=tuple(dict.fromkeys([best.quote, *also])))

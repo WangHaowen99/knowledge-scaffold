@@ -58,6 +58,42 @@ def test_parse_blocks():
     assert parse_blocks("- 只有列表")[0].kind == "li"
 
 
+def test_a_table_is_a_block_of_its_own_with_its_rows():
+    text = ("数据已查到：\n| 项目 | 数值 | 数据来源 |\n|---|---|---|\n"
+            "| 补水量合计 | 403.0 m³ | 补水泵查询（evidence_id: ev_a252d799d0374a88b1798db4a0b0761c） |\n"
+            "| 失水率 | 1.27% | 计算 [ctx:ev_0123456789ab] |\n以上为结果。")
+    blocks = parse_blocks(text)
+    assert [(b.kind, b.table) for b in blocks] == [("b", False), ("p", True), ("p", False)]
+    assert blocks[1].text == ("| 项目 | 数值 | 数据来源 |\n|---|---|---|\n| 补水量合计 | 403.0 m³ | 补水泵查询 |\n"
+                              "| 失水率 | 1.27% | 计算 |")
+    assert blocks[1].marks == ["ev_a252d799d0374a88b1798db4a0b0761c", "ev_0123456789ab"]
+
+
+def test_evidence_ids_the_answer_writes_are_taken_out():
+    cases = {
+        "合计 403.0 m³（运行证据 ev_2dcc7e19162a48f9a7641d8c2c3e9caf）": "合计 403.0 m³",
+        "循环水量 31,818 m³，证据 ev_f127e7ec3e3c4ad2861162c68f5cc9a5。": "循环水量 31,818 m³。",
+        "见 ev_0123456789ab 与 ev_aaaaaaaaaaaa": "",
+        "超过 1% 要上报（evidence_id: ev_0123456789ab，规程 4.2）": "超过 1% 要上报（规程 4.2）",
+        "level_ev_0123456789ab 不是证据号": "level_ev_0123456789ab 不是证据号",
+    }
+    for written, shown in cases.items():
+        blocks = parse_blocks(written)
+        assert (blocks[0].text if blocks else "") == shown, written
+    assert parse_blocks("上报线 1%，见 ev_0123456789ab。")[0].marks == ["ev_0123456789ab"]
+
+
+def test_a_conclusion_from_a_table_names_its_result():
+    table = "| 项目 | 数值 |\n|---|---|\n| 补水量合计 | 403.0 m³ |\n| 循环水量合计 | 31,818 m³ |\n| 失水率 | 1.27% |"
+    records = [{"evidence_id": "ev_q", "kind": "query", "numbers": [403.0]}]
+    linking = fallback_linking([Block("p", table, table=True)], records)
+    assert linking.conclusions[0]["title"] == "失水率 1.27%"
+    assert linking.conclusions[0]["sub"] == "补水量合计 403.0 m³"
+    raw = {"conclusions": [{"title": "| 失水率 | 1.27% |", "sub": "|---|---|", "evidence_ids": ["ev_q"]}]}
+    model = validate_linking(raw, {"ev_q"}, 1)
+    assert model.conclusions[0]["title"] == "失水率 1.27%" and model.conclusions[0]["sub"] == ""
+
+
 def test_validate_linking_drops_unknown():
     known = {"ev_aaaaaaaaaaaa"}
     raw = {"conclusions": [{"title": "很长的结论标题超过了十八个字的上限要截断", "sub": "s",
@@ -221,6 +257,28 @@ def test_summarize_query_truncates_cells():
     item = summarize_query(entry)["item"]
     assert len(item["rows"]) == 50 and len(item["rows"][0][0]) == 200
     assert summarize_query(query_log("req-1")[0])["item"]["note"] == "共 24 行 · 均值 18.6"
+
+
+def test_a_mark_lights_one_paragraph():
+    content = "第一段说失水率怎么算。\n\n第二段说超过 1% 要报告调度中心。\n\n第三段说超过 2% 要查漏。"
+    # a quote longer than a paragraph (a hit's opening text): only the paragraph it starts in
+    whole = page_items([{"content": content}], ["第一段说失水率怎么算。第二段说超过 1% 要报告调度中心。"])
+    assert [i["highlight"] for i in whole.items] == [True, False, False]
+    # each quoted paragraph once, and only those
+    two = page_items([{"content": content}], ["第二段说超过 1% 要报告调度中心。", "第三段说超过 2% 要查漏。"])
+    assert [i["highlight"] for i in two.items] == [False, True, True]
+    # the same paragraph twice (overlapping chunks): lit once
+    twice = page_items([{"content": content}, {"content": content}], ["第二段说超过 1% 要报告调度中心。"])
+    assert sum(i["highlight"] for i in twice.items) == 1
+
+
+def test_a_citation_rests_on_a_second_paragraph_only_when_it_copies_from_it():
+    passage = ("第 3 条　失水率超过 1% 的，当班人员应立即报告调度并记录补水量。\n\n"
+               "第 7 条　调度中心每月汇总各站补水量和失水率。失水率连续三日超过 1% 的换热站列为重点排查对象。")
+    one = pagetext.cite(passage, [], ["已超过 1% 上报线，按规定当班人员要立即报告调度。"])
+    assert one.locator == "第 3 条" and len(one.quotes) == 1
+    both = pagetext.cite(passage, [], ["当班人员应立即报告调度并记录补水量；失水率连续三日超过 1% 的换热站列为重点排查对象。"])
+    assert len(both.quotes) == 2
 
 
 def test_page_items_marks_the_quote():

@@ -65,6 +65,7 @@ def create_app(settings: Settings | None = None, *, registry: Registry | None = 
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
+        await app.state.onto_runs.release_orphans()
         if settings.seed_dir:
             created = await seed(registry, settings.seed_dir)
             if created:
