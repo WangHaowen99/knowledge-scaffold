@@ -1,4 +1,5 @@
-"""onto-hub client (contract ontology-package/v1): package roles, object definitions, revision versions.
+"""onto-hub client (contract ontology-package/v1): package roles, whether a package still exists, object
+definitions, revision versions.
 
 Calls carry ``ONTOHUB_DATA_KEY`` as the service key. For a user, onto-hub needs a delegation token with
 ``aud=onto-hub``; the token onto-data received is ``aud=onto-data``, so it is exchanged first at Swarm
@@ -131,17 +132,21 @@ class Hub:
             headers["X-User-Id"] = caller.user
         return headers
 
-    async def _request(self, method: str, path: str, caller: Caller | None, *, params: dict | None = None,
-                       body: Any = None) -> Any:
+    async def _send(self, method: str, path: str, caller: Caller | None, *, params: dict | None = None,
+                    body: Any = None) -> httpx.Response:
         if not self.configured:
             raise ApiError("unavailable", "没有配置 onto-hub 地址（ONTODATA_HUB_URL）")
         headers = await self._headers(caller)
         try:
             async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_s, trust_env=False,
                                          transport=self._transport) as client:
-                resp = await client.request(method, path.lstrip("/"), params=params, json=body, headers=headers)
+                return await client.request(method, path.lstrip("/"), params=params, json=body, headers=headers)
         except httpx.HTTPError as exc:
             raise ApiError("unavailable", f"onto-hub 不可用：{type(exc).__name__}") from exc
+
+    async def _request(self, method: str, path: str, caller: Caller | None, *, params: dict | None = None,
+                       body: Any = None) -> Any:
+        resp = await self._send(method, path, caller, params=params, body=body)
         if resp.status_code == 404:
             raise ApiError("not_found", "onto-hub 里没有这个包或版本")
         if resp.status_code in (401, 403):
@@ -177,6 +182,23 @@ class Hub:
         name = str(pkg.get("name") or "")
         self._roles[key] = (time.monotonic(), role, name)
         return role, name
+
+    async def package_gone(self, package_id: str) -> bool:
+        """Whether onto-hub no longer has the package; asked without a user, so onto-hub looks at every package.
+
+        True only for onto-hub's own answer that it does not exist (404 with the contract's error body, code
+        ``not_found``); False while it is there. Anything else — not configured, unreachable, refused, a 404 from
+        something that is not onto-hub — raises ``unavailable``: what is not known to be gone stays.
+        """
+        resp = await self._send("GET", f"v1/packages/{_seg(package_id)}", None)
+        if resp.status_code == 200:
+            return False
+        if resp.status_code == 404 and _error_code(resp) == "not_found":
+            return True
+        raise ApiError("unavailable", f"onto-hub 没有说清这个包还在不在（HTTP {resp.status_code}）")
+
+    def forget_package(self, package_id: str) -> None:
+        self._roles = {k: v for k, v in self._roles.items() if k[2] != package_id}
 
     async def version(self, package_id: str, version: str, caller: Caller | None) -> dict[str, Any]:
         data = await self._request("GET", f"v1/packages/{_seg(package_id)}/versions/{_seg(version)}", caller)
@@ -228,13 +250,22 @@ class Hub:
         return data
 
 
-def _error_message(resp: httpx.Response) -> str:
+def _error(resp: httpx.Response) -> dict[str, Any]:
+    """The contract's ``{"error": {...}}`` object of an answer, or empty."""
     try:
         body = resp.json()
     except ValueError:
-        return ""
+        return {}
     error = body.get("error") if isinstance(body, dict) else None
-    return str(error.get("message") or "") if isinstance(error, dict) else ""
+    return error if isinstance(error, dict) else {}
+
+
+def _error_message(resp: httpx.Response) -> str:
+    return str(_error(resp).get("message") or "")
+
+
+def _error_code(resp: httpx.Response) -> str:
+    return str(_error(resp).get("code") or "")
 
 
 def _definition(node: dict[str, Any], entry: dict[str, Any], keys_by_id: dict[Any, str]) -> dict[str, Any]:

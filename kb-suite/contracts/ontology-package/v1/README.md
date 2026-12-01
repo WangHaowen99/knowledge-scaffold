@@ -41,7 +41,7 @@ kb-suite 的本体包登记表（onto-hub）对外提供的接口。调用方是
 | `POST /v1/packages` | 新建空包 `{name, description?, extends?}`，状态 `building` | — |
 | `GET /v1/packages/{pid}` | 包详情，另带 `settings`（见 §8） | — |
 | `PATCH /v1/packages/{pid}` | 改 `name`、`description`；带 `If-Match: <revision>` | — |
-| `DELETE /v1/packages/{pid}` | 删除全部版本。有会话锁定任一版本时回 409 `conflict`，`detail.locked_sessions` 给出数量 | — |
+| `DELETE /v1/packages/{pid}` | 删除全部版本，再请 onto-data 删掉这个包的映射（ontology-data/v1 §4.3），onto-data 没部署或没删成只记日志。有会话锁定任一版本时回 409 `conflict`，`detail.locked_sessions` 给出数量 | — |
 | `GET /v1/packages/{pid}/versions` | 版本列表，新的在前。每项见下 | 200 项 |
 | `GET /v1/packages/{pid}/versions/{ver}` | 版本详情 | — |
 | `GET /v1/packages/{pid}/versions/{ver}/package.zip` | 版本的包文件（ontology-package 0.1/0.2，`mappings/object-data-mappings.json` 由 onto-hub 按 §3.2 生成）。响应头 `X-Package-Digest: sha256:<hex>` | 64 MB |

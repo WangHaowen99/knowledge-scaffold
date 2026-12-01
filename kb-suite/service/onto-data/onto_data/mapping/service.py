@@ -253,6 +253,27 @@ class Mappings:
         self.store.delete_draft(package_id)
         return {"version": new_version}
 
+    # ---- a deleted package ----
+    async def drop(self, package_id: str) -> int:
+        """Remove everything kept for a package onto-hub no longer has (contract §4.3); how many sets went.
+
+        Only onto-hub saying the package is gone lets this delete: 409 while it is there, 503 when onto-hub
+        cannot tell. Nothing kept → nothing to ask, so a repeated call succeeds without onto-hub.
+        """
+        running = any(j.package_id == package_id and not j.finished for j in self.state.jobs.values())
+        if not self.store.has_package(package_id) and not running:
+            self.state.forget_package(package_id)
+            return 0
+        if not await self.state.hub.package_gone(package_id):
+            raise ApiError("conflict", "onto-hub 里还有这个本体包，它的映射跟着包一起删")
+        return self.purge(package_id)
+
+    def purge(self, package_id: str) -> int:
+        """Remove a package's mapping sets, draft, name and in-memory state; the caller made sure it is gone."""
+        removed = self.store.delete_package(package_id)
+        self.state.forget_package(package_id)
+        return removed
+
 
 CONNECTION_WORDS = ("连接", "连通", "相连", "上游", "下游", "拓扑", "接入")
 

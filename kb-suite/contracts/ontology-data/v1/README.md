@@ -32,7 +32,7 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
 | `GET /v1/connectors` | `[{id, name, type, config (不含密钥), status: connected\|error\|untested, created_by, used_by: [{package_id, name, objects_mapped}]}]` |
 | `POST /v1/connectors` | `{name, type, config, secrets: {password}}` → 201。`secrets` 只写不读 |
 | `PATCH /v1/connectors/{cid}` | 改名字、配置；`secrets` 省略表示沿用 |
-| `DELETE /v1/connectors/{cid}` | 有映射引用时回 409 `conflict` |
+| `DELETE /v1/connectors/{cid}` | 有映射引用时回 409 `conflict`，`package_id`、`version` 指出是哪个包。引用它的包都已被 onto-hub 删除时（判断同 §4.3），先删掉这些包的映射再删连接器；onto-hub 确认不了时照样 409 |
 | `POST /v1/connectors/test` | `{type, config, secrets?, connector_id?}` → `{ok, elapsed_ms, checks: [{id: reach\|auth\|readonly\|schema, ok, detail}], summary}`。`readonly` 检查发现账号能写时不通过 |
 | `GET /v1/connectors/{cid}/schema` | 关系库：`{tables: [{name, comment, row_estimate, primary_key, columns: [{name, type, comment, nullable}], foreign_keys: [{columns, ref_table, ref_columns}]}]}`；图库：`{labels: [{name, count_estimate, properties: [..]}], relationships: [{type, from, to, properties}]}`。上限 500 张表 |
 | `GET /v1/connectors/{cid}/tables/{table}/sample?columns=&limit=5` | 样例行。敏感列（按列名、注释识别）一律遮蔽 |
@@ -97,6 +97,7 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
 | `POST /v1/packages/{pid}/versions/{ver}/mapping/auto` | `{connector_id?, objects?: [..]}`：AI 自动配置。不给 `objects` 时只配还没配的对象。返回 `{job_id}` |
 | `GET /v1/jobs/{job_id}/events` | SSE：`step {id: read_schema\|map_objects\|map_attributes\|find_joins\|test, state, result}`、`log {status, text, result}`、`finished {summary}` |
 | `PATCH /v1/packages/{pid}/versions/{ver}/mapping` | `{ops: [{op: set_join, object, table, join}\|{op: set_attribute, object, attribute, table, column}\|{op: confirm, object, attribute?\|table?}\|{op: skip, object, attribute}\|{op: remove, object}]}`，带 `If-Match: <rev>`。返回 `{rev, draft, applied: [{op, to: current\|draft}]}` |
+| `DELETE /v1/packages/{pid}/mapping` | onto-hub 删包后调用（`hub` 密钥，不带用户），要 `manage`：删掉这个包所有版本的映射集和草稿，停掉它正在跑的自动配置（`finished` 带 `error.code: cancelled`）。onto-data 先不带用户向 onto-hub 查这个包（`GET /v1/packages/{pid}`），回 404 且错误码 `not_found` 才删；包还在回 409 `conflict`，onto-hub 不可用或回答别的回 503 `unavailable`。onto-data 里已经没有这个包的东西时直接 204，不问 onto-hub。查询日志不删，到期自然清掉 |
 | `DELETE /v1/packages/{pid}/mapping/draft` | 放弃草稿 |
 | `POST /v1/packages/{pid}/mapping/draft/publish` | 发布草稿：onto-data 调 onto-hub 登记修订版，返回 `{version}` |
 | `POST /v1/packages/{pid}/versions/{ver}/mapping/test` | `{object?, sample: {filters?}, use_draft: bool}`：试查一个对象（不给就每个对象各查一次）。返回 `{sample_label, sample_at, results: [{object, ok, rows, row_count, columns: [{name, table}], elapsed_ms, query_id, summary, problems: [{kind: fanout\|empty\|type\|error, detail}]}]}`。`fanout` 表示主表一行对出了多行（例如一台泵对出 3 行）；`summary` 是一句结论（「3 台泵对出 9 行，每台重复 3 次」「3 台泵各 1 行，三张表拼进同一行」）；`sample_label` 是样本的说法（「3 号站的补水泵」），`sample_at` 是样本时刻。不给 `sample.filters` 时 onto-data 自己挑一个有数据的样本 |

@@ -46,6 +46,12 @@ class Job:
     created_at: float = field(default_factory=time.time)
     finished: bool = False
     task: asyncio.Task | None = None
+    stop_reason: str = ""
+
+    def stop(self, reason: str) -> None:
+        self.stop_reason = reason
+        if self.task is not None:
+            self.task.cancel()
 
 
 @dataclass
@@ -116,6 +122,11 @@ async def _guarded(state: State, job: Job, body: dict[str, Any], caller: Caller)
         logger.exception("auto mapping job %s failed", job.id)
         await job.events.append("finished", {"ok": False, "summary": None,
                                              "error": {"code": "internal", "message": type(exc).__name__}})
+    except asyncio.CancelledError:
+        if job.stop_reason:
+            await job.events.append("finished", {"ok": False, "summary": None,
+                                                 "error": {"code": "cancelled", "message": job.stop_reason}})
+        raise
     finally:
         job.finished = True
         await job.events.close()

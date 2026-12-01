@@ -156,7 +156,12 @@ OBJECTS: dict[str, dict[str, Any]] = {
 
 
 class FakeHub:
-    """onto-hub on a MockTransport: roles per user, the demo package, version registration."""
+    """onto-hub on a MockTransport: roles per user, the demo package, version registration.
+
+    A call without a user acts for onto-data itself and sees the package, as in onto-hub. ``deleted`` lists
+    packages onto-hub has deleted, ``reachable = False`` makes every call fail to connect, ``foreign_404``
+    answers like something other than onto-hub (a plain 404 page).
+    """
 
     def __init__(self) -> None:
         self.roles: dict[str, str] = {"u-owner": "owner", "u-builder": "builder", "u-asker": "asker"}
@@ -164,6 +169,9 @@ class FakeHub:
                                                     "1.2.0": {"version": "1.2.0", "parent": None}}
         self.calls: list[httpx.Request] = []
         self.registered: list[dict[str, Any]] = []
+        self.deleted: set[str] = set()
+        self.reachable = True
+        self.foreign_404 = False
 
     def user_of(self, request: httpx.Request) -> str | None:
         token = request.headers.get("x-delegation-token")
@@ -175,12 +183,19 @@ class FakeHub:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
+        if not self.reachable:
+            raise httpx.ConnectError("onto-hub is down", request=request)
         path = unquote(request.url.path)
         parts = path.strip("/").split("/")
-        if parts[:2] != ["v1", "packages"] or len(parts) < 3 or parts[2] != PKG:
+        if parts[:2] != ["v1", "packages"] or len(parts) < 3 or parts[2] != PKG or PKG in self.deleted:
+            if self.foreign_404:
+                return httpx.Response(404, text="Not Found")
             return httpx.Response(404, json={"error": {"code": "not_found", "message": "no"}})
         if len(parts) == 3:
-            role = self.roles.get(self.user_of(request) or "")
+            user = self.user_of(request)
+            if user is None:
+                return httpx.Response(200, json={"id": PKG, "name": "换热站运维本体", "access": {"role": "owner"}})
+            role = self.roles.get(user)
             if role is None:
                 return httpx.Response(404, json={"error": {"code": "not_found", "message": "no"}})
             return httpx.Response(200, json={"id": PKG, "name": "换热站运维本体", "access": {"role": role}})
@@ -304,7 +319,11 @@ def add_connector(env: Env, name: str = "运行数据库") -> str:
 def run_auto(env: Env, version: str = "1.3.0", **body: Any) -> list[tuple[str, dict[str, Any]]]:
     resp = env.client.post(f"/v1/packages/{PKG}/versions/{version}/mapping/auto", headers=env.headers(), json=body)
     assert resp.status_code == 202, resp.text
-    job_id = resp.json()["job_id"]
+    return job_events(env, resp.json()["job_id"])
+
+
+def job_events(env: Env, job_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """A job's events, read until its stream ends."""
     events = []
     with env.client.stream("GET", f"/v1/jobs/{job_id}/events", headers=env.headers()) as stream:
         name = None

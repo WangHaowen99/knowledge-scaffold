@@ -66,6 +66,14 @@ async def job_events(job_id: str, request: Request, after: int | None = Query(No
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@router.delete("/v1/packages/{pid}/mapping", status_code=204)
+async def drop_package_mapping(pid: str, request: Request, caller: Caller = Depends(caller_of)) -> Response:
+    """Every version's mapping set and the draft of a package onto-hub has deleted (onto-hub calls it)."""
+    caller.require(MANAGE)
+    await Mappings(state_of(request)).drop(pid)
+    return Response(status_code=204)
+
+
 @router.delete("/v1/packages/{pid}/mapping/draft", status_code=204)
 async def discard_draft(pid: str, request: Request, caller: Caller = Depends(caller_of)) -> Response:
     caller.require(MANAGE)
