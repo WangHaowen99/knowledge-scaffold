@@ -6,6 +6,10 @@ The conditions follow agent-solution ``common/knowledge-scaffold/consumer/backen
 ``agent/tools/business_data/api_gateway/operation_planner.py`` (``plan_catalog_query``) and
 ``mapping_resolver.py`` (requested fields). Each function returns an error code (the consumer's) or the
 result; a test failing here means the consumer would refuse onto-data's answer.
+
+The ``query`` / ``question`` text below is what the consumer plans from: the user's latest message
+(``business_data_search._latest_user_request``), not the model's tool argument — in kb-suite, consumer-adapter's
+rendered request with instructions and knowledge-base passages around the question.
 """
 
 from __future__ import annotations

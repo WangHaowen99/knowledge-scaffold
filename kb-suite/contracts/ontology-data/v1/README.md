@@ -111,12 +111,13 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
 
 ### 6.0 消费端怎么用数据网关（决定了目录的写法）
 
-消费端的 `api_gateway` 规划器是确定性的（agent-solution `consumer/backend/agent/tools/business_data/api_gateway/operation_planner.py`、`mapping_resolver.py`）：
-- 查哪些字段：模型调 `business_data_search(entity, query)` 时，`query` 文本里出现的字段名（包内映射文件 `fields` 的键）。
+消费端的 `api_gateway` 规划器是确定性的（agent-solution `consumer/backend/agent/tools/business_data_search.py`、`api_gateway/operation_planner.py`、`mapping_resolver.py`、`entity_preflight.py`）：
+- 规划用的文本：用户最近一条消息，不是模型调 `business_data_search(entity, query)` 时写的 `query`（没有用户消息时才用 `query`）。kb-suite 里这条消息是 consumer-adapter 拼好的请求：`【回答要求】` 加宿主提示、`【问题】` 加问题，再接 `\n\n---\n以下是从知识库检索到的参考资料…` 和知识库段落（`consumer-agent/v1` §5）。
+- 查哪些字段：这条消息里出现的字段名（包内映射文件 `fields` 的键）。模型选的对象一个字段名都没出现时，换成唯一一个出现了字段名的对象；没有就报 `ENTITY_FIELD_MISMATCH`。
 - 选哪个操作：资源下 `output_fields` 包含全部所查字段的操作，必须恰好一个，否则报「多个 Operation 都能返回目标字段」。
-- 参数：只填 `input_schema.required` 里的参数，按参数定义里的 `x-extractor.pattern`（命名分组 `group`）从 `query` 文本抽取，必须恰好一个候选；可选参数从不填。
+- 参数：只填 `input_schema.required` 里的参数，按参数定义里的 `x-extractor.pattern`（命名分组 `group`）从这条消息抽取，必须恰好一个候选，否则报 `MISSING_ARGUMENTS`；可选参数从不填。
 
-所以每个资源只有一个操作，输出全部属性；只有一个必填参数 `q`，用「整句」正则取到 `query` 原文。onto-data 自己把 `q` 解析成结构化条件（见 6.2），再按映射确定性生成语句。
+所以每个资源只有一个操作，输出全部属性；只有一个必填参数 `q`，正则只取问题本身：消息里第一个出现在知识库段落之前的「【问题】」行之后、到段落开头或消息末尾为止的文字；没有这一行时（直接在消费端提问）从消息开头算起；最长 2000 字。宿主提示和知识库段落不进 `q`（段落里常有别的站号、日期，进了会变成查询条件）。onto-data 自己把 `q` 解析成结构化条件（见 6.2），再按映射确定性生成语句。
 
 ### 6.1 `GET /v1/catalog?profile=<包 ID>@<版本>`
 
@@ -128,8 +129,8 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
      "id": "query", "title": "按问题查询补水泵",
      "input_schema": {"type": "object", "required": ["q"], "additionalProperties": false,
        "properties": {"q": {"type": "string", "maxLength": 2000,
-         "description": "查询要求原文，含对象标识、相关对象、时间范围",
-         "x-extractor": {"pattern": "^(?P<value>[\\s\\S]{1,2000})$", "group": "value"}}}},
+         "description": "用户问题原文，含对象标识、相关对象、时间范围",
+         "x-extractor": {"pattern": "\\A(?:(?:(?!\\n\\n---\\n以下是从知识库检索到的参考资料)[\\s\\S])*?(?:\\A|\\n)【问题】\\n)?(?P<value>[\\s\\S]{1,2000}?)(?=\\n\\n---\\n以下是从知识库检索到的参考资料|\\Z)", "group": "value"}}}},
      "output_fields": ["泵编号", "型号", "额定流量", "运行状态", "运行频率", "小时补水量"]
    }]
  }]}
@@ -145,7 +146,7 @@ kb-suite 的数据服务（onto-data）对外的接口，分两部分：
 onto-data 把 `q` 解析成结构化条件：
 - 本对象的标识值、相关对象的标识值（经映射里的关系和关联键过滤，例如「3 号站」→ 换热站.站号 = S03，再按「补水泵 归属 换热站」的关联键连过去）；
 - 时间范围（「11 月 29 日」「2026-11-29」「昨天」，以服务器时区和当前日期为准）；
-- 聚合方式（明细、合计、平均、最新）。
+- 聚合方式（明细、合计、平均、最新）。合计、平均只算 `q` 里点了名的数值属性（「小时补水量合计」），一个都没点名时算全部数值属性。
 
 解析先用确定性规则：标识值从映射列的取值字典里匹配，日期用正则。规则解析不出来时，才用一次结构化模型调用，输出必须通过映射校验（只能引用已映射的属性和已知取值）。解析结果和生成的语句都记进查询日志。
 
@@ -161,6 +162,7 @@ onto-data 把 `q` 解析成结构化条件：
 失败响应（HTTP 4xx/5xx）：`{"protocol_version": "1.0", "status": "failed", "request_id": "…", "error": {"code", "message", "retryable"}}`。`catalog_revision` 和当前不符时 `code` 为 `revision_mismatch`（HTTP 409），消费端会刷新目录重试。
 
 - 行里只能有 `data.schema` 声明的字段；`metadata.row_count` 必须等于行数；`request_id` 原样回显。
+- `data.schema` 总是含资源的全部属性：消费端要的字段（见 6.0，可能来自知识库段落）不在 schema 里就整条拒收。合计、平均的结果里没算的属性值为 null。
 - 只读护栏、语句超时 15 秒、行数上限取 `page.limit` 与 1000 的较小值。
 
 ### 6.3 `GET /v1/health`

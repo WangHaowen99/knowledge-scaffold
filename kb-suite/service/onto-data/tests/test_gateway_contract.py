@@ -166,3 +166,77 @@ def test_a_numbered_station_that_is_not_there_is_reported_not_dropped(mapped):
     assert resp.status_code == 404
     assert resp.json()["status"] == "failed" and resp.json()["error"]["code"] == "no_match"
     assert "9 号" in resp.json()["error"]["message"]
+
+
+def _request(question: str, instructions: str = "", passages: tuple[str, ...] = ()) -> str:
+    """The user message the consumer plans from: consumer-adapter's ``normalize.render_question`` layout."""
+    head = f"【回答要求】\n{instructions}\n\n【问题】\n{question}" if instructions else question
+    if not passages:
+        return head
+    lead = "以下是从知识库检索到的参考资料。回答用到某一段时，在相关句子末尾写上它的编号，例如 [ctx:k1]；没用到的不要写，也不要编造编号。"
+    parts = [head, "", "---", lead]
+    for index, text in enumerate(passages, 1):
+        parts.extend(["", f"[ctx:k{index}]（来源：调度规程）", text])
+    return "\n".join(parts)
+
+
+# knowledge-base passages name other stations and dates; with them the request runs past 2000 characters
+PASSAGES = tuple(f"第 {n} 条：1 号站 2025-12-0{n} 失水率超过 1% 时 15 分钟内上报调度中心，【问题】\n补水量以流量计为准。" * 12
+                 for n in range(1, 4))
+QUESTION = "3 号站 2026-11-29 10 点 补水泵 小时补水量"
+
+
+@pytest.mark.parametrize("message", [
+    QUESTION,
+    _request(QUESTION, instructions="先查数据再作答。\n\n---\n每个结论给出依据。"),
+    _request(QUESTION, instructions="先查数据再作答。", passages=PASSAGES),
+    _request(QUESTION, passages=PASSAGES),
+    _request(f"【问题】\n{QUESTION}"),
+], ids=["bare", "instructions", "instructions+passages", "passages", "marker-typed-by-user"])
+def test_q_is_the_question_out_of_the_rendered_request(mapped, message):
+    catalog = _catalog(mapped)
+    field_keys, _ = _fields(mapped, "补水泵")
+    planned = plan(catalog, "补水泵", requested_fields(field_keys, message), field_keys, message)
+    assert planned["arguments"] == {"q": QUESTION}
+
+
+def test_a_question_over_the_limit_is_still_refused(mapped):
+    catalog = _catalog(mapped)
+    field_keys, _ = _fields(mapped, "补水泵")
+    message = _request("小时补水量" + "很" * 2000, instructions="先查数据再作答。", passages=PASSAGES)
+    with pytest.raises(Refused) as info:
+        plan(catalog, "补水泵", requested_fields(field_keys, message), field_keys, message)
+    assert info.value.code == "MISSING_ARGUMENTS"
+
+
+def test_passages_do_not_change_the_conditions(mapped):
+    bare, _, _ = _ask(mapped, "补水泵", QUESTION)
+    message = _request(QUESTION, instructions="先查数据再作答。", passages=PASSAGES)
+    assert len(message) > 2000
+    rendered, payload, _ = _ask(mapped, "补水泵", message)
+    assert rendered["rows"] == bare["rows"] and rendered["rows"]
+    assert "3 号站" in payload["metadata"]["filters"] and "1 号站" not in payload["metadata"]["filters"]
+
+
+def test_a_total_still_answers_every_field_the_request_names(mapped):
+    # the passages name 型号、运行状态、额定流量, so the consumer asks for them too and checks the schema has them
+    passages = ("补水泵按型号登记，运行状态每班巡检，额定流量见铭牌。" + "补水量以流量计为准。" * 120,)
+    message = _request("3 号站 11 月 29 日小时补水量合计", instructions="先查数据再作答。", passages=passages)
+    field_keys, _ = _fields(mapped, "补水泵")
+    assert {"型号", "运行状态", "额定流量", "小时补水量"} <= set(requested_fields(field_keys, message))
+    hourly, _, _ = _ask(mapped, "补水泵", "3 号站 11 月 29 日每小时小时补水量合计")
+    data, payload, _ = _ask(mapped, "补水泵", message)
+    [row] = data["rows"]
+    assert row["小时补水量"] == pytest.approx(sum(r["小时补水量"] for r in hourly["rows"]))
+    assert row["型号"] is None and row["运行状态"] is None and row["额定流量"] is None
+    assert "小时补水量合计" in payload["metadata"]["filters"]
+
+
+def test_a_total_totals_the_numbers_named_or_else_all_of_them(mapped):
+    _, payload, _ = _ask(mapped, "补水泵", "3 号站 11 月 29 日 小时补水量 运行频率 汇总")
+    [row] = payload["data"]["rows"]
+    assert row["小时补水量"] is not None and row["运行频率"] is not None and row["额定流量"] is None
+    _, payload, _ = _ask(mapped, "补水泵", "3 号站 11 月 29 日补水泵 型号 合计")
+    [row] = payload["data"]["rows"]
+    numbers = [f["name"] for f in payload["data"]["schema"] if f["type"] == "number"]
+    assert numbers and all(row[name] is not None for name in numbers) and row["型号"] is None

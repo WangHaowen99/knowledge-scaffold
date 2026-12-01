@@ -164,6 +164,10 @@ def render_question(question: str, context: list[Mapping[str, Any]], instruction
     ``arguments`` for deterministic operations, and ontology selection), so the answer instructions go in
     front of the question and the knowledge-base passages onto-hub found go after it, each tagged
     ``[ctx:<id>]``. Without instructions or passages the request is the question alone.
+
+    The consumer's ``api_gateway`` planner reads this text, not the model's query, and onto-data's catalog cuts
+    the question out of it by the 「【问题】」 line and the passages' opening line (ontology-data/v1 §6.0); change
+    those two only together with onto-data's ``gateway.Q_PATTERN``.
     """
     head = question
     if instructions.strip():

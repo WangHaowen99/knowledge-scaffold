@@ -7,7 +7,9 @@ An object's query starts at its primary table and brings in each detail table by
 - a related object's identifying attribute (``换热站.站号``) filters through the relation's join key.
 
 Output columns are the attribute keys (the names the consumer's mapping file uses), the series time as
-``时间``, and hidden key columns (``__k0``…) the trial query uses to see fan-out.
+``时间``, and hidden key columns (``__k0``…) the trial query uses to see fan-out. A sum or average keeps every
+attribute column: the numeric ones asked for (``Args.measures``; none named → every numeric one) carry the
+total, the rest are null — the consumer refuses an answer whose schema lacks a field it asked for.
 """
 
 from __future__ import annotations
@@ -43,6 +45,8 @@ class Args:
     group_by: str = "none"
     limit: int = 100
     offset: int = 0
+    # the attributes a sum or average totals; empty → every numeric attribute
+    measures: tuple[str, ...] = ()
 
 
 @dataclass
@@ -362,12 +366,16 @@ class SqlBuilder:
         if grouped:
             out_fields.append(OutField(TIME_FIELD, "datetime"))
             select.append(exp.alias_(time_expr.copy(), TIME_FIELD, quoted=True))
-        for field_, expr in fields:
-            if field_.type == "number" and not field_.hidden:
-                out_fields.append(field_)
-                select.append(exp.alias_(fn(this=expr), field_.name, quoted=True))
-        if not select:
+        numeric = [f.name for f, _ in fields if f.type == "number" and not f.hidden and f.name != TIME_FIELD]
+        totals = [name for name in numeric if name in args.measures] or numeric
+        if not totals:
             raise ApiError("bad_request", "这个对象没有可以汇总的数值属性")
+        for field_, expr in fields:
+            if field_.hidden or field_.name == TIME_FIELD:
+                continue
+            out_fields.append(field_)
+            value = fn(this=expr) if field_.name in totals else exp.Null()
+            select.append(exp.alias_(value, field_.name, quoted=True))
         query = query.select(*select)
         if grouped:
             query = query.group_by(time_expr.copy()).order_by(time_expr.copy())

@@ -32,7 +32,7 @@ onto-hub 对「消费引擎」的要求。消费引擎加载本体包、回答�
 
 | 接口 | 说明 |
 |---|---|
-| `POST /v1/sessions/{sid}/runs` | `{question, context: [{id, text, source}], instructions?: string}`。`instructions` 是回答指引（≤8000 字），适配服务把它放在问题前面交给引擎（引擎有系统提示注入面时优先用注入面）。`context` 是 onto-hub 预先从知识库检索的段落（每条 ≤1500 字，最多 6 条），适配服务把它附在问题后面交给引擎，并要求引用时带 `id`。返回 `{run_id}` |
+| `POST /v1/sessions/{sid}/runs` | `{question, context: [{id, text, source}], instructions?: string}`。`instructions` 是回答指引（≤8000 字），适配服务把它放在问题前面交给引擎（引擎有系统提示注入面时优先用注入面）。`context` 是 onto-hub 预先从知识库检索的段落（每条 ≤1500 字，最多 6 条），适配服务把它附在问题后面交给引擎，并要求引用时带 `id`。拼法：`【回答要求】\n<instructions>\n\n【问题】\n<question>`，段落以 `\n\n---\n以下是从知识库检索到的参考资料` 开头；消费端查数据网关时按这条文本规划，onto-data 的目录靠「【问题】」行和段落开头切出问题（`ontology-data/v1` §6.0），改拼法要同时改 onto-data。返回 `{run_id}` |
 | `GET /v1/runs/{rid}/events?after=` | SSE，见下 |
 | `POST /v1/runs/{rid}/cancel` | — |
 | `POST /v1/runs/{rid}/interactions/{iid}` | `{option_id}` 或 `{text}`：回答引擎的追问。适配服务负责续上（引擎要求新开 run 的，由适配服务在内部开，对 onto-hub 仍是同一个 `rid`） |

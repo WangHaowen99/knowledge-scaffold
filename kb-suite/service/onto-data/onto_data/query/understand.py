@@ -9,6 +9,7 @@ Rules first:
 - dates by regular expressions (``2026-11-29``, 「11 月 29 日」, 「昨天」, an hour 「10 点」), relative to the
   server's clock and time zone;
 - aggregation words: 合计/总计 → sum, 平均/均值 → avg, 最新/当前 → latest; 「每小时/逐时」 groups by time;
+  a sum or average totals the attributes ``q`` names (「小时补水量合计」), or every numeric one when it names none;
 - a numbered thing (「3 号站」, 「三号站」, 「7 号泵」) is the identifying value of the object named after 「号」
   whose number is that one (换热站 S03, 补水泵 P-07), when exactly one is; one the rules and the model cannot
   place (「9 号站」 with no such station) is reported back (``unresolved``) instead of being dropped, which
@@ -71,6 +72,7 @@ class Parsed:
     time_to: str | None = None
     aggregate: str = "none"
     group_by: str = "none"
+    measures: list[str] = field(default_factory=list)
     source: str = "rules"
     leftover: list[str] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)
@@ -84,12 +86,14 @@ class Parsed:
             parts.append(_time_label(self.time_from, self.time_to))
         words = {"sum": "合计", "avg": "平均", "latest": "最新"}
         if self.aggregate in words:
-            parts.append(words.get(self.aggregate, "") + ("（按时间）" if self.group_by == "time" else ""))
+            named = "、".join(self.measures) if self.aggregate in ("sum", "avg") else ""
+            parts.append(named + words[self.aggregate] + ("（按时间）" if self.group_by == "time" else ""))
         return "；".join(parts) or "无条件"
 
     def as_dict(self) -> dict[str, Any]:
         return {"filters": self.filters, "time_from": self.time_from, "time_to": self.time_to,
-                "aggregate": self.aggregate, "group_by": self.group_by, "source": self.source}
+                "aggregate": self.aggregate, "group_by": self.group_by, "measures": self.measures,
+                "source": self.source}
 
 
 class Condition(BaseModel):
@@ -322,13 +326,19 @@ async def understand(q: str, mapping: dict[str, Any], key: str, *, load_values: 
     for k, v in by_number.items():
         found.setdefault(k, v)
     parsed = Parsed(filters={k: (v[0] if len(v) == 1 else v) for k, v in found.items()}, time_from=time_from,
-                    time_to=time_to, aggregate=aggregate, group_by=group_by)
+                    time_to=time_to, aggregate=aggregate, group_by=group_by,
+                    measures=_named_attributes(q, mapping, key))
     parsed.leftover = [t for t in _LEFTOVER.findall(leftover_text) if not t.isdigit() or len(t) > 1]
     values = {**categorical, **identifying}
     if (parsed.leftover or numbered) and llm is not None and llm.available:
         await _ask_model(parsed, q, key, fields_, values, llm)
     parsed.unresolved = [ref for ref in numbered if not any(_owner(k, key).endswith(ref[-1]) for k in parsed.filters)]
     return parsed
+
+
+def _named_attributes(q: str, mapping: dict[str, Any], key: str) -> list[str]:
+    obj = find_object(mapping, key) or {}
+    return [a["key"] for a in obj.get("attributes") or [] if is_mapped(a) and a["key"] in q]
 
 
 def _owner(field_key: str, resource: str) -> str:

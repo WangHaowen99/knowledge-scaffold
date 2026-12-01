@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -92,6 +93,23 @@ def test_render_question_limits_and_ignores_bad_ids():
     assert normalize.render_question("问题", []) == "问题"
     assert normalize.render_question("问题", [], "  ") == "问题"
     assert normalize.render_question("问题", [], "简短作答") == "【回答要求】\n简短作答\n\n【问题】\n问题"
+
+
+# onto-data's catalog extractor for ``q`` (onto-data ``gateway.Q_PATTERN``), applied by the consumer's planner
+_DATA_GATEWAY_Q = re.compile(
+    r"\A(?:(?:(?!\n\n---\n以下是从知识库检索到的参考资料)[\s\S])*?(?:\A|\n)【问题】\n)?"
+    r"(?P<value>[\s\S]{1,2000}?)(?=\n\n---\n以下是从知识库检索到的参考资料|\Z)")
+
+
+@pytest.mark.parametrize("instructions", ["", "先查数据再作答。\n\n---\n每个结论给出依据。"])
+@pytest.mark.parametrize("passages", [0, 6])
+def test_data_gateway_finds_the_question_in_the_request(instructions, passages):
+    question = "3 号站昨天补水泵的小时补水量合计是多少？"
+    context = [{"id": f"k{i}", "text": "1 号站 2025-12-01 失水率超过 1% 要上报。" * 60, "source": "规程"}
+               for i in range(passages)]
+    text = normalize.render_question(question, context, instructions)
+    found = [m.group("value") for m in _DATA_GATEWAY_Q.finditer(text)]
+    assert found == [question]
 
 
 def test_interaction_view_and_terminal_payloads():

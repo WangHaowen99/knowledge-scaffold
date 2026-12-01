@@ -1,13 +1,17 @@
 """The consumer's ``api_gateway`` 1.0 protocol (contract ontology-data/v1 §6).
 
-How the consumer uses it (agent-solution ``api_gateway/operation_planner.py``, ``mapping_resolver.py`` and
-``providers/api_gateway.py``), and what follows for this module:
-- the fields asked for are the field names found in the model's query text; the operation is the one whose
-  ``output_fields`` (field names, as strings) contain them all, and it must be the only one — so each
-  resource has exactly one operation, ``query``, listing every mapped attribute;
+How the consumer uses it (agent-solution ``api_gateway/operation_planner.py``, ``mapping_resolver.py``,
+``entity_preflight.py``, ``business_data_search.py`` and ``providers/api_gateway.py``), and what follows for
+this module:
+- it plans from the user's latest message, not from the ``query`` the model writes for ``business_data_search``
+  (the model's text is used only when there is no user message). For kb-suite that message is
+  consumer-adapter's rendered request: the host's instructions, the question, then the knowledge-base passages;
+- the fields asked for are the field names found in that message (none → ``ENTITY_FIELD_MISMATCH``); the
+  operation is the one whose ``output_fields`` (field names, as strings) contain them all, and it must be the
+  only one — so each resource has exactly one operation, ``query``, listing every mapped attribute;
 - only ``input_schema.required`` parameters are filled, each by its ``x-extractor`` pattern with exactly one
-  candidate — so the one required parameter ``q`` takes the whole query text, and onto-data turns it into
-  conditions itself (``query/understand.py``);
+  candidate — so the one required parameter ``q`` is the question cut out of that message (``Q_PATTERN``),
+  and onto-data turns it into conditions itself (``query/understand.py``);
 - the catalog needs ``protocol_version == "1.0"``, the ``profile`` echoed, a non-empty ``revision``, unique
   resource and operation ids, ``input_schema`` an object with ``required`` a list and ``properties`` an
   object, and a non-empty ``output_fields`` list;
@@ -16,7 +20,9 @@ How the consumer uses it (agent-solution ``api_gateway/operation_planner.py``, `
   ``metadata.config_revision`` equal to the request's ``catalog_revision``, ``metadata.row_count`` equal to
   the number of rows, ``page.truncated`` a bool and ``page.next_cursor`` a string or null. Failures keep
   ``protocol_version`` and carry ``status: "failed"`` and ``error.code`` (``revision_mismatch``, HTTP 409,
-  makes the consumer refresh the catalog and retry).
+  makes the consumer refresh the catalog and retry);
+- every field asked for must be in ``data.schema`` — and passages name fields the question doesn't — so the
+  schema always lists every attribute, a total included (``query/build.py``).
 """
 
 from __future__ import annotations
@@ -41,10 +47,18 @@ from .vendor.dataswarm.dialect_registry import OTHER, TEXT, logical_type
 PROTOCOL = "1.0"
 OPERATION = "query"
 MAX_Q = 2000
+# consumer-adapter's request layout (consumer-agent/v1 §5): ``【回答要求】\n<instructions>\n\n【问题】\n<question>``,
+# then ``\n\n---\n以下是从知识库检索到的参考资料…`` and the passages. ``q`` is the question alone: what follows the
+# first 「【问题】」 line ahead of the passages, up to the passages or the end; a message without that line
+# (a question typed straight into the consumer) counts from the start. Instructions and passages stay out of
+# ``q`` (passages name other stations and dates), and a long request still yields exactly one candidate.
+_PASSAGES = r"\n\n---\n以下是从知识库检索到的参考资料"
+Q_PATTERN = (rf"\A(?:(?:(?!{_PASSAGES})[\s\S])*?(?:\A|\n)【问题】\n)?"
+             rf"(?P<value>[\s\S]{{1,{MAX_Q}}}?)(?={_PASSAGES}|\Z)")
 Q_SCHEMA = {"type": "object", "required": ["q"], "additionalProperties": False,
             "properties": {"q": {"type": "string", "maxLength": MAX_Q,
-                                 "description": "查询要求原文，含对象标识、相关对象、时间范围",
-                                 "x-extractor": {"pattern": "^(?P<value>[\\s\\S]{1,2000})$", "group": "value"}}}}
+                                 "description": "用户问题原文，含对象标识、相关对象、时间范围",
+                                 "x-extractor": {"pattern": Q_PATTERN, "group": "value"}}}}
 VALUES_TTL_S = 300.0
 MAX_VALUES = 1000
 
@@ -192,7 +206,8 @@ async def query(state: State, body: dict[str, Any]) -> dict[str, Any]:
         raise failure(request_id, "no_match", f"「{resource}」的数据里没有找到{'、'.join(parsed.unresolved)}对应的记录；"
                       "请用库里的名称或编号再查", status=404)
     args = Args(filters=parsed.filters, time_from=parsed.time_from, time_to=parsed.time_to,
-                aggregate=parsed.aggregate, group_by=parsed.group_by, limit=limit, offset=_cursor(page.get("cursor")))
+                aggregate=parsed.aggregate, group_by=parsed.group_by, measures=tuple(parsed.measures), limit=limit,
+                offset=_cursor(page.get("cursor")))
     try:
         executed = await execute(state, mapping, resource, args, kind="gateway", request_id=request_id,
                                  profile=profile, operation=OPERATION,
