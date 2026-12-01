@@ -493,6 +493,7 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 - 可信层打开时 `seed-onto` 建不了连接器（onto-data 要用户的委托令牌），只打印要在连接器页填的参数；示例包的主人是 `local`，只有 `onto-admin` 看得到。
 - jiuwenbox 要特权容器；在不允许的环境里（部分 Kubernetes、rootless Docker）消费端会退回本地子进程跑脚本，计算抽屉里的「网络关闭、只读」就不成立。
 - 建模的代码生成脚本验证要 sandbox-gateway，这里没有部署；连接器网关只做文档转换，没有 `biz-egress` 出口，建模不直连业务库（数据都经 onto-data）。
+- 每次 `seed-onto` 都把演示库的读数（`ts`、`read_at` 列）整体平移整天，让最新一天是「昨天」（按 `TZ`，默认 Asia/Shanghai；onto-data 和消费端也按它理解「今天」「昨天」）。
 - 示例包的出处资料（`materials.json`）指向「换热站运维知识库」。`seed-onto` 经 kb-gateway 建这个库，按目录上传 `onto/demo/kb/files` 下的 21 份合成资料（规程、手册、检修记录），已有的不重传；解析是异步的，进度看知识库页。可信层打开时插件密钥没有用户身份，只打印要在知识库页用「上传文件夹」传的目录。资料由 `onto/demo/kb/build.py` 从 `kb_content.py` 生成（要一个含中文的字体，`KB_DEMO_FONT`），改了内容要重新生成并提交。
 - ks-auth 的 issuer 是 `http://ks-auth:5056`，和 knowledge-scaffold 自带部署的 `http://auth-server:5056` 不同，两边的令牌不通用。
 

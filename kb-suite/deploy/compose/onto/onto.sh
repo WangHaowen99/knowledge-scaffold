@@ -339,6 +339,9 @@ seed_onto() {
   onto_compose up -d onto-demo-pg onto-demo-neo4j
   wait_healthy onto-demo-pg
   wait_healthy onto-demo-neo4j
+  # the readings end yesterday (in the deployment's zone, like onto-data's 「昨天」)
+  onto_compose exec -T -e PGTZ="${TZ:-Asia/Shanghai}" onto-demo-pg psql -q -v ON_ERROR_STOP=1 -U ops_admin -d ops \
+    <"$HERE/onto/demo/db/shift_dates.sql" || status=$?
   if [ -f "$HERE/onto/demo/db/neo4j.cypher" ]; then
     onto_seed_graph
   fi

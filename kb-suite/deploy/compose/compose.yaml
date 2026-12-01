@@ -596,6 +596,8 @@ services:
     profiles: [onto]
     image: kb-suite/onto-data:${ONTO_TAG:-dev}
     environment:
+      # 「今天」「昨天」按用户所在时区算（查询里的相对日期）
+      TZ: ${TZ:-Asia/Shanghai}
       ONTODATA_KEYS: plugin=ONTODATA_PLUGIN_KEY:read,manage;hub=ONTODATA_HUB_KEY:read,manage;gateway=ONTODATA_GATEWAY_KEY:query
       ONTODATA_PLUGIN_KEY: ${ONTODATA_PLUGIN_KEY:-}
       ONTODATA_HUB_KEY: ${ONTODATA_HUB_KEY:-}
@@ -828,6 +830,8 @@ services:
     image: kb-suite/ks-consumer:${ONTO_UPSTREAM_TAG:-current}
     stop_grace_period: 45s
     environment:
+      # the date the agent calls today, same zone as onto-data
+      TZ: ${TZ:-Asia/Shanghai}
       PYTHONUNBUFFERED: "1"
       PROJECT_ROOT: /app/.onto-runtime
       DETERMINISTIC_ARTIFACT_STAGING_ROOT: /run/onto-deterministic-artifacts
