@@ -1,14 +1,14 @@
-import { CheckCircle2, CircleAlert, RefreshCw, TriangleAlert } from 'lucide-react';
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useState } from 'react';
 import {
   EMPTY,
   MODES,
+  backendRow,
+  cardVerdict,
   deploymentUrl,
   initialSetting,
   modeVerdict,
   normalUrl,
   saveBlock,
-  statusLine,
   when,
   type AddressRecord,
   type BackendEntry,
@@ -16,45 +16,20 @@ import {
   type MineruMode,
   type MineruSetting,
   type ModeCheck,
-  type ModeVerdict,
   type Overview,
-  type Status,
 } from './mineru';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
-import { Badge, Button, Field, Modal, Spinner, Switch } from './ui';
+import { Button, Modal, Spinner, Switch } from './ui';
 
-function Results({ entries, pick }: { entries: BackendEntry[]; pick: (e: BackendEntry) => Status | undefined }) {
-  return (
-    <div className="mineru-results">
-      {entries.map((entry) => {
-        const line = statusLine(entry, pick(entry));
-        return (
-          <div key={entry.id} className="mineru-result">
-            {line.ok ? <CheckCircle2 size={14} className="mineru-ok" /> : <CircleAlert size={14} className="mineru-bad" />}
-            <span className="mineru-backend">{entry.label}</span>
-            <span className={line.ok ? '' : 'muted'}>{line.text}</span>
-            {entry.current ? <Badge>{entry.current.source === 'settings' ? '页面设置' : '部署配置'}</Badge> : null}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-const VERDICT_ICONS: Record<ModeVerdict['tone'], ReactElement> = {
-  ok: <CheckCircle2 size={14} className="mineru-ok" />,
-  warn: <TriangleAlert size={14} className="mineru-warn" />,
-  bad: <CircleAlert size={14} className="mineru-bad" />,
-  pending: <Spinner size={14} />,
-};
+const ADDRESS_HINT = '同一台机器上的 MinerU 填 http://host.docker.internal:端口，不要填 127.0.0.1 或 localhost';
 
 /**
  * The deployment's MinerU setting: kept by kb-gateway and handed to every knowledge backend.
  *
  * It opens on what kb-gateway keeps (the saved setting, the last connection test and mode checks of each
- * address) without asking MinerU anything; tests and checks run only when the user asks for them, and
- * their results are kept until run again. The backends' own states load beside it.
+ * address) without asking MinerU anything; 测试 checks the connection and the chosen mode, picking a mode
+ * checks it once, and results are kept until run again. The backends' own states load beside it.
  */
 export default function MineruSettings({ onClose }: { onClose: () => void }) {
   const notify = useToast();
@@ -120,10 +95,11 @@ export default function MineruSettings({ onClose }: { onClose: () => void }) {
     if (form.enabled) void check(mode, false);
   };
 
+  // 测试: whether every backend reaches the address, and whether the chosen mode works there
   const test = async () => {
     const address = url;
     setTesting(true);
-    if (form.enabled) void check(form.mode, true);
+    void check(form.mode, true);
     try {
       const found = await rpc.call<Connectivity>('mineru.test', { api_url: address });
       keep(address, (r) => ({ ...r, connectivity: { tested_at: found.tested_at, backends: found.backends } }));
@@ -150,23 +126,25 @@ export default function MineruSettings({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const verdict = form.enabled ? modeVerdict(chosen) : null;
   const tested = record?.connectivity;
+  const rows = statuses ?? tested?.backends ?? [];
+  const testRunning = testing || chosen === 'running';
   return (
     <Modal
-      title="MinerU 设置"
-      width={560}
+      title="MinerU 解析"
+      width={640}
+      className="mineru-modal"
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>关闭</Button>
+          <Button onClick={onClose}>取消</Button>
           <Button
             variant="primary"
             title={blocked ?? undefined}
             disabled={!overview || saving || (form.enabled && !url) || blocked !== null}
             onClick={() => void save()}
           >
-            {saving ? '保存中…' : chosen === 'running' && form.enabled ? '校验中…' : '保存配置'}
+            {saving ? '保存中…' : chosen === 'running' && form.enabled ? '校验中…' : '保存'}
           </Button>
         </>
       }
@@ -175,90 +153,80 @@ export default function MineruSettings({ onClose }: { onClose: () => void }) {
       {!overview && !error ? <Spinner /> : null}
       {overview ? (
         <>
-          <p className="muted mineru-intro">
-            对所有知识后端生效：kb-service 用它识别图片和扫描件，WeKnora 和 DA 知识管线用它解析 PDF、Office 文件和图片。MinerU 需要单独部署（mineru-api 3.x，建议 3.4.5）。
-          </p>
           <Switch
             checked={form.enabled}
             onChange={(enabled) => {
               setForm({ ...form, enabled });
               if (enabled) void check(form.mode, false);
             }}
-            label="启用 MinerU"
-            hint={overview.saved ? '关闭后各后端都不再把文档交给 MinerU' : '还没有保存过设置：打开并保存后各后端才使用这里的 MinerU'}
+            label="用 MinerU 解析 PDF 和图片"
           />
-          <Field label="访问地址" hint="同一台机器上的 MinerU 填 http://host.docker.internal:端口；不要填 127.0.0.1 或 localhost">
-            <div className="row-inline">
+          <section className="mineru-section">
+            <label className="mineru-section-title" htmlFor="mineru-url">
+              服务地址
+            </label>
+            <div className="mineru-url-row">
               <input
+                id="mineru-url"
                 className="input mineru-url"
                 value={form.api_url}
                 placeholder="http://mineru.example.com:8000"
+                title={ADDRESS_HINT}
                 onChange={(e) => setForm({ ...form, api_url: e.target.value })}
               />
-              <Button icon={<RefreshCw size={13} />} disabled={!url || testing} onClick={() => void test()}>
-                {testing ? '测试中…' : '测试连通性'}
+              <Button disabled={!url || testRunning} title="测试连通性和所选的解析模式" onClick={() => void test()}>
+                {testRunning ? '测试中…' : '测试'}
               </Button>
             </div>
-          </Field>
-          {tested ? (
-            <>
-              <span className="field-hint mineru-when">上次测试：{when(tested.tested_at)}</span>
-              <Results entries={tested.backends} pick={(e) => e.status} />
-            </>
-          ) : null}
-          <div className="field">
-            <span className="field-label">解析模式</span>
-            <div className="mineru-modes" role="radiogroup" aria-label="解析模式">
-              {MODES.map((mode) => {
-                const found = modeVerdict(checkOf(mode.key));
-                return (
-                  <button
-                    key={mode.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={form.mode === mode.key}
-                    className={`mineru-mode ${form.mode === mode.key ? 'mineru-mode-active' : ''}`}
-                    onClick={() => pick(mode.key)}
-                  >
-                    <span className="mineru-mode-name">
-                      {mode.label}
-                      {found ? <span className={`mineru-verdict mineru-verdict-${found.tone}`}>{found.badge}</span> : null}
+          </section>
+
+          <div className="mineru-modes" role="radiogroup" aria-label="解析模式">
+            {MODES.map((mode) => {
+              const active = form.mode === mode.key;
+              const found = checkOf(mode.key);
+              const verdict = cardVerdict(found);
+              const detail = modeVerdict(found);
+              const at = found && found !== 'running' && found.checked_at ? `（${when(found.checked_at)} 校验）` : '';
+              return (
+                <button
+                  key={mode.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={`mineru-mode ${active ? 'mineru-mode-active' : ''}`}
+                  onClick={() => pick(mode.key)}
+                >
+                  <span className="mineru-mode-name">{mode.label}</span>
+                  <span className="mineru-mode-hint">{mode.hint}</span>
+                  {verdict ? (
+                    <span className={`mineru-verdict mineru-verdict-${verdict.tone}`} title={detail ? `${detail.text}${at}` : undefined}>
+                      {verdict.tone === 'pending' ? <Spinner size={10} /> : null}
+                      {verdict.text}
                     </span>
-                    <span className="mineru-mode-hint">{mode.hint}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {verdict ? (
-              <div className="mineru-check">
-                {VERDICT_ICONS[verdict.tone]}
-                <span>
-                  {verdict.text}
-                  {chosen && chosen !== 'running' && chosen.checked_at ? `（${when(chosen.checked_at)} 校验）` : ''}
-                </span>
-                {chosen !== 'running' ? (
-                  <button type="button" className="link-btn" onClick={() => void check(form.mode, true)}>
-                    重新校验
-                  </button>
-                ) : null}
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mineru-backends" title={tested ? `上次测试 ${when(tested.tested_at)}` : undefined}>
+            {statuses === null && !tested ? (
+              <div className="mineru-backend-row muted">
+                <Spinner size={12} /> 正在读取各后端的状态…
               </div>
             ) : null}
-            {form.enabled && !chosen && url ? (
-              <button type="button" className="link-btn mineru-check" onClick={() => void check(form.mode, true)}>
-                校验这个模式能不能用
-              </button>
-            ) : null}
-          </div>
-          <div className="field">
-            <span className="field-label">各知识后端现在的状态</span>
-            {statuses === null ? (
-              <span className="field-hint">
-                <Spinner size={12} /> 正在读取各后端的状态…
-              </span>
-            ) : (
-              <Results entries={statuses} pick={(e) => e.current?.status} />
-            )}
-            {!overview.saved ? <span className="field-hint">还没有在页面上保存过，各后端用部署时的配置</span> : null}
+            {rows.map((entry) => {
+              const row = backendRow(entry, tested?.backends.find((b) => b.id === entry.id), url);
+              return (
+                <div key={entry.id} className="mineru-backend-row" title={row.detail || undefined}>
+                  <i className={`mineru-dot ${row.ok ? 'mineru-dot-ok' : 'mineru-dot-bad'}`} />
+                  <span className="mineru-backend-name">{entry.label}</span>
+                  <span className={`mineru-backend-status ${row.ok ? '' : 'mineru-backend-bad'}`} title={row.text}>
+                    {row.text}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </>
       ) : null}

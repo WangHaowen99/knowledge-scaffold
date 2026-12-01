@@ -16,7 +16,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={notify}>
       {children}
-      {toast ? <div className={`toast ${toast.error ? 'toast-error' : ''}`}>{toast.text}</div> : null}
+      {toast ? (
+        <div className={`toast ${toast.error ? 'toast-error' : ''}`} role={toast.error ? 'alert' : 'status'}>
+          <span className="toast-dot" />
+          {toast.text}
+        </div>
+      ) : null}
     </ToastContext.Provider>
   );
 }

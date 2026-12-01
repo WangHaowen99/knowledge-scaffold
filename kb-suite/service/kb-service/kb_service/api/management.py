@@ -16,12 +16,14 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .. import (
-    __version__, auth, db, documents, jobs, kb_config, mineru_settings, profile, questions, retrieval, storage,
+    __version__, auth, db, documents, folders, jobs, kb_config, mineru_settings, pipeline, profile, questions,
+    retrieval, storage,
 )
 from .. import text_structure
 from ..config import get_settings
 from ..parsing import current_supported_types, docreader_client
 from ..wiki import jobs as wiki_jobs
+from ..wiki import store as wiki_store
 from .common import Caller, need
 
 router = APIRouter(prefix="/v1")
@@ -82,7 +84,9 @@ async def _kb_view(row) -> dict:
         "SELECT count(*) FILTER (WHERE deleted_at IS NULL) AS documents,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'completed') AS completed,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status IN ('pending','processing')) AS processing,"
+        " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'pending') AS queued,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'failed') AS failed,"
+        " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'cancelled') AS cancelled,"
         " coalesce(sum(chunk_count) FILTER (WHERE deleted_at IS NULL), 0) AS chunks,"
         " coalesce(sum(question_count) FILTER (WHERE deleted_at IS NULL), 0) AS questions,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND (summary_status IN ('pending','processing')"
@@ -124,7 +128,7 @@ CAPABILITY_FEATURES = (
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url",
     "documents.delete", "documents.reprocess", "documents.cancel", "documents.file", "content.L2",
     "wiki.read", "wiki.write", "questions", "profile", "config.meta", "tools.da",
-    "grep", "content.structure", "uploads", "mineru.settings",
+    "grep", "content.structure", "uploads", "mineru.settings", "folders", "folders.delete",
 )
 
 
@@ -317,6 +321,15 @@ async def apply_profile(kb_id: str, caller: Caller = Depends(need(auth.CAP_MANAG
     return await _kb_view(row)
 
 
+_DOC_FILTER = (
+    "kb_id = $1 AND deleted_at IS NULL"
+    " AND ($2::text IS NULL OR parse_status = $2)"
+    " AND ($3::text IS NULL OR title ILIKE '%' || $3 || '%' OR file_name ILIKE '%' || $3 || '%')"
+    f" AND ($4::text IS NULL OR {folders.SQL_PATH} = $4"
+    f" OR ($5::bool AND left({folders.SQL_PATH}, length($4) + 1) = $4 || '/'))"
+)
+
+
 @router.get("/kbs/{kb_id}/documents")
 async def list_docs(
     kb_id: str,
@@ -324,29 +337,67 @@ async def list_docs(
     q: str | None = None,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    folder: str | None = None,
+    recursive: bool = True,
     caller: Caller = Depends(need(auth.CAP_RETRIEVE)),
 ) -> dict:
+    """``folder`` lists that folder and its subfolders; ``recursive=false`` only the folder itself
+    (the top level when no folder is given)."""
+
     await caller.check_kb(kb_id)
+    where = folders.norm(folder) if folder is not None or not recursive else None
+    if recursive and where == "":
+        where = None
     rows = await db.pool().fetch(
-        "SELECT * FROM documents WHERE kb_id = $1 AND deleted_at IS NULL"
-        " AND ($2::text IS NULL OR parse_status = $2)"
-        " AND ($3::text IS NULL OR title ILIKE '%' || $3 || '%' OR file_name ILIKE '%' || $3 || '%')"
-        " ORDER BY created_at DESC LIMIT $4 OFFSET $5",
+        f"SELECT * FROM documents WHERE {_DOC_FILTER} ORDER BY created_at DESC LIMIT $6 OFFSET $7",
         kb_id,
         status,
         q,
+        where,
+        recursive,
         limit,
         offset,
     )
     total = await db.pool().fetchval(
-        "SELECT count(*) FROM documents WHERE kb_id = $1 AND deleted_at IS NULL"
-        " AND ($2::text IS NULL OR parse_status = $2)"
-        " AND ($3::text IS NULL OR title ILIKE '%' || $3 || '%' OR file_name ILIKE '%' || $3 || '%')",
-        kb_id,
-        status,
-        q,
+        f"SELECT count(*) FROM documents WHERE {_DOC_FILTER}", kb_id, status, q, where, recursive
     )
     return {"items": [_doc_view(dict(r)) for r in rows], "total": int(total)}
+
+
+@router.get("/kbs/{kb_id}/folders")
+async def list_folders(kb_id: str, caller: Caller = Depends(need(auth.CAP_RETRIEVE))) -> dict:
+    await caller.check_kb(kb_id)
+    rows = await db.pool().fetch(
+        f"SELECT {folders.SQL_PATH} AS folder, parse_status, coalesce(nullif(file_type, ''), source_type) AS kind,"
+        " count(*) AS n, coalesce(sum(chunk_count), 0) AS chunks"
+        " FROM documents WHERE kb_id = $1 AND deleted_at IS NULL GROUP BY 1, 2, 3",
+        kb_id,
+    )
+    return {"items": folders.summarize(rows)}
+
+
+@router.delete("/kbs/{kb_id}/folders", status_code=204)
+async def delete_folder(
+    kb_id: str, path: str = Query(..., min_length=1), caller: Caller = Depends(need(auth.CAP_INGEST))
+) -> None:
+    await caller.check_kb(kb_id)
+    folder = folders.norm(path)
+    if not folders.valid(folder):
+        raise documents.DocumentError(400, "bad_request", "需要文件夹路径")
+    rows = await db.pool().fetch(
+        f"SELECT id FROM documents WHERE kb_id = $1 AND deleted_at IS NULL"
+        f" AND ({folders.SQL_PATH} = $2 OR left({folders.SQL_PATH}, length($2) + 1) = $2 || '/')",
+        kb_id,
+        folder,
+    )
+    if not rows:
+        raise documents.DocumentError(404, "not_found", "文件夹不存在")
+    for row in rows:
+        try:
+            await documents.delete(caller.tenant_id, row["id"])
+        except documents.DocumentError as exc:
+            if exc.status != 404:  # deleted meanwhile
+                raise
 
 
 def _check_size(size: int) -> None:
@@ -429,17 +480,23 @@ async def get_chunks(
     limit: int = Query(20, ge=1, le=200),
     caller: Caller = Depends(need(auth.CAP_RETRIEVE)),
 ) -> dict:
-    await _doc_for(caller, doc_id)
+    doc = await _doc_for(caller, doc_id)
     items, total = await retrieval.read_chunks(doc_id, offset=offset, limit=limit)
-    qmap = await questions.questions_for_chunks([c["id"] for c in items])
+    chunk_ids = [c["id"] for c in items]
+    qmap = await questions.questions_for_chunks(chunk_ids)
+    wmap = await wiki_store.pages_for_chunks(doc["kb_id"], doc_id, chunk_ids)
     for item in items:
         item["questions"] = qmap.get(item["id"], [])
+        item["wiki_pages"] = wmap.get(item["id"], [])
     return {"items": items, "total": total, "offset": offset}
 
 
 @router.post("/documents/{doc_id}/questions/regenerate")
 async def regenerate_questions(doc_id: str, caller: Caller = Depends(need(auth.CAP_INGEST))) -> dict:
     doc = await _doc_for(caller, doc_id)
+    kb_raw = await db.pool().fetchval("SELECT config FROM knowledge_bases WHERE id = $1", doc["kb_id"])
+    if not questions.enabled(pipeline.doc_config({**doc, "kb_config": kb_raw})):
+        raise documents.DocumentError(409, "questions_disabled", "知识库没有开启生成问题")
     if doc["parse_status"] != "completed":
         raise documents.DocumentError(409, "not_ready", "文档还没有解析完成")
     async with db.pool().acquire() as conn:

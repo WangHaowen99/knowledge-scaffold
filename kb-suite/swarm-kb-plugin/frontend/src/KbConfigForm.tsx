@@ -289,68 +289,123 @@ export function WikiSection({ config, meta, patch }: { config: KbConfig; meta: C
   );
 }
 
-export function RetrievalSection({ value, onChange, rerankModel }: { value: RetrievalConfig; onChange: (v: Partial<RetrievalConfig>) => void; rerankModel?: string | null }) {
+export function RetrievalSection({
+  value,
+  onChange,
+  rerankModel,
+  rerankUnavailable = false,
+  hide,
+  changed,
+}: {
+  value: RetrievalConfig;
+  onChange: (v: Partial<RetrievalConfig>) => void;
+  rerankModel?: string | null;
+  /** no rerank model to use here: the switch cannot be turned on */
+  rerankUnavailable?: boolean;
+  /** settings shown elsewhere on the page */
+  hide?: readonly (keyof RetrievalConfig)[];
+  /** settings that differ from the saved ones, marked (each field is wrapped only when this is given) */
+  changed?: ReadonlySet<keyof RetrievalConfig>;
+}) {
   const r = value;
+  const show = (key: keyof RetrievalConfig, field: ReactNode) =>
+    hide?.includes(key) ? null : changed ? <div className={changed.has(key) ? 'param-changed' : undefined}>{field}</div> : field;
   return (
     <>
       <Group title="召回" hint="向量和关键词两路并行召回，阈值按各自知识库的设置过滤。">
         <div className="cfg-pair">
-          <Switch checked={r.vector_enabled} onChange={(v) => onChange({ vector_enabled: v })} label="向量检索" />
+          {show('vector_enabled', <Switch checked={r.vector_enabled} onChange={(v) => onChange({ vector_enabled: v })} label="向量检索" />)}
           <div className="row">
-            <NumberField label="向量召回数" min={1} max={200} value={r.vector_top_k} disabled={!r.vector_enabled} onChange={(v) => onChange({ vector_top_k: v })} />
-            <NumberField label="向量相似度阈值" hint="0–1，余弦相似度，默认 0.2。" min={0} max={1} step={0.05} value={r.vector_threshold} disabled={!r.vector_enabled} onChange={(v) => onChange({ vector_threshold: v })} />
+            {show('vector_top_k', <NumberField label="向量召回数" min={1} max={200} value={r.vector_top_k} disabled={!r.vector_enabled} onChange={(v) => onChange({ vector_top_k: v })} />)}
+            {show(
+              'vector_threshold',
+              <NumberField label="向量相似度阈值" hint="0–1，余弦相似度，默认 0.2。" min={0} max={1} step={0.05} value={r.vector_threshold} disabled={!r.vector_enabled} onChange={(v) => onChange({ vector_threshold: v })} />,
+            )}
           </div>
         </div>
         <div className="cfg-pair">
-          <Switch checked={r.keyword_enabled} onChange={(v) => onChange({ keyword_enabled: v })} label="关键词检索（BM25，中文分词）" />
+          {show('keyword_enabled', <Switch checked={r.keyword_enabled} onChange={(v) => onChange({ keyword_enabled: v })} label="关键词检索（BM25，中文分词）" />)}
           <div className="row">
-            <NumberField label="关键词召回数" min={1} max={200} value={r.keyword_top_k} disabled={!r.keyword_enabled} onChange={(v) => onChange({ keyword_top_k: v })} />
-            <NumberField label="关键词阈值" hint="0–1，按本次最高分归一化，默认 0（不过滤）。" min={0} max={1} step={0.05} value={r.keyword_threshold} disabled={!r.keyword_enabled} onChange={(v) => onChange({ keyword_threshold: v })} />
+            {show('keyword_top_k', <NumberField label="关键词召回数" min={1} max={200} value={r.keyword_top_k} disabled={!r.keyword_enabled} onChange={(v) => onChange({ keyword_top_k: v })} />)}
+            {show(
+              'keyword_threshold',
+              <NumberField label="关键词阈值" hint="0–1，按本次最高分归一化，默认 0（不过滤）。" min={0} max={1} step={0.05} value={r.keyword_threshold} disabled={!r.keyword_enabled} onChange={(v) => onChange({ keyword_threshold: v })} />,
+            )}
           </div>
         </div>
-        <Switch checked={r.use_questions} onChange={(v) => onChange({ use_questions: v })} label="匹配生成的问题" hint="开启了 AI 问题生成时，问题命中也算该分块命中。" />
-        <Switch checked={r.query_expansion} onChange={(v) => onChange({ query_expansion: v })} label="查询扩展" hint="召回不足时，去掉疑问词、按标点拆句再做几次关键词检索（不调用模型）。" />
+        {show('use_questions', <Switch checked={r.use_questions} onChange={(v) => onChange({ use_questions: v })} label="匹配生成的问题" hint="开启了 AI 问题生成时，问题命中也算该分块命中。" />)}
+        {show(
+          'query_expansion',
+          <Switch checked={r.query_expansion} onChange={(v) => onChange({ query_expansion: v })} label="查询扩展" hint="召回不足时，去掉疑问词、按标点拆句再做几次关键词检索（不调用模型）。" />,
+        )}
       </Group>
       <Group title="融合" hint="两路结果用加权 RRF 合并：分数 = Σ 权重 /（k + 名次）。">
         <div className="row">
-          <NumberField label="RRF k" min={1} max={1000} value={r.rrf_k} onChange={(v) => onChange({ rrf_k: v })} />
-          <NumberField label="向量权重" min={0} max={5} step={0.1} value={r.vector_weight} onChange={(v) => onChange({ vector_weight: v })} />
-          <NumberField label="关键词权重" min={0} max={5} step={0.1} value={r.keyword_weight} onChange={(v) => onChange({ keyword_weight: v })} />
+          {show('rrf_k', <NumberField label="RRF k" min={1} max={1000} value={r.rrf_k} onChange={(v) => onChange({ rrf_k: v })} />)}
+          {show('vector_weight', <NumberField label="向量权重" min={0} max={5} step={0.1} value={r.vector_weight} onChange={(v) => onChange({ vector_weight: v })} />)}
+          {show('keyword_weight', <NumberField label="关键词权重" min={0} max={5} step={0.1} value={r.keyword_weight} onChange={(v) => onChange({ keyword_weight: v })} />)}
         </div>
       </Group>
       <Group title="重排" hint={rerankModel ? `重排模型：${rerankModel}` : '服务没有配置重排模型，重排不会生效。'}>
-        <Switch checked={r.rerank_enabled} onChange={(v) => onChange({ rerank_enabled: v })} label="模型重排" />
+        {show('rerank_enabled', <Switch checked={r.rerank_enabled} onChange={(v) => onChange({ rerank_enabled: v })} label="模型重排" disabled={rerankUnavailable} />)}
         <div className="row">
-          <NumberField label="送去重排的候选数" min={1} max={200} value={r.rerank_candidates} disabled={!r.rerank_enabled} onChange={(v) => onChange({ rerank_candidates: v })} />
-          <NumberField
-            label="重排阈值"
-            hint="低于阈值的丢弃；都不过时阈值大于 0.3 会降到 0.7 倍再试一次，仍为空则保留最好的一条（≥0.15）。"
-            min={-10}
-            max={10}
-            step={0.05}
-            value={r.rerank_threshold}
-            disabled={!r.rerank_enabled}
-            onChange={(v) => onChange({ rerank_threshold: v })}
-          />
+          {show(
+            'rerank_candidates',
+            <NumberField label="送去重排的候选数" min={1} max={200} value={r.rerank_candidates} disabled={!r.rerank_enabled} onChange={(v) => onChange({ rerank_candidates: v })} />,
+          )}
+          {show(
+            'rerank_threshold',
+            <NumberField
+              label="重排阈值"
+              hint="低于阈值的丢弃；都不过时阈值大于 0.3 会降到 0.7 倍再试一次，仍为空则保留最好的一条（≥0.15）。"
+              min={-10}
+              max={10}
+              step={0.05}
+              value={r.rerank_threshold}
+              disabled={!r.rerank_enabled}
+              onChange={(v) => onChange({ rerank_threshold: v })}
+            />,
+          )}
         </div>
-        <Switch checked={r.composite_score} disabled={!r.rerank_enabled} onChange={(v) => onChange({ composite_score: v })} label="复合打分" hint="最终分 = 0.6 × 重排分 + 0.3 × 召回分 + 0.1。关闭则只用重排分。" />
+        {show(
+          'composite_score',
+          <Switch checked={r.composite_score} disabled={!r.rerank_enabled} onChange={(v) => onChange({ composite_score: v })} label="复合打分" hint="最终分 = 0.6 × 重排分 + 0.3 × 召回分 + 0.1。关闭则只用重排分。" />,
+        )}
       </Group>
       <Group title="结果整理">
         <div className="cfg-pair">
-          <Switch checked={r.mmr_enabled} onChange={(v) => onChange({ mmr_enabled: v })} label="MMR 多样性" hint="挑结果时扣掉和已选结果重复的部分，避免几条都在说同一件事。" />
-          <NumberField label="相关性权重 λ" hint="0–1，默认 0.7；越小越强调多样性。" min={0} max={1} step={0.05} value={r.mmr_lambda} disabled={!r.mmr_enabled} onChange={(v) => onChange({ mmr_lambda: v })} />
+          {show('mmr_enabled', <Switch checked={r.mmr_enabled} onChange={(v) => onChange({ mmr_enabled: v })} label="MMR 多样性" hint="挑结果时扣掉和已选结果重复的部分，避免几条都在说同一件事。" />)}
+          {show(
+            'mmr_lambda',
+            <NumberField label="相关性权重 λ" hint="0–1，默认 0.7；越小越强调多样性。" min={0} max={1} step={0.05} value={r.mmr_lambda} disabled={!r.mmr_enabled} onChange={(v) => onChange({ mmr_lambda: v })} />,
+          )}
         </div>
-        <Switch checked={r.merge_adjacent} onChange={(v) => onChange({ merge_adjacent: v })} label="合并相邻分块" hint="同一文档里前后相连或重叠的命中合成一条。" />
+        {show('merge_adjacent', <Switch checked={r.merge_adjacent} onChange={(v) => onChange({ merge_adjacent: v })} label="合并相邻分块" hint="同一文档里前后相连或重叠的命中合成一条。" />)}
         <div className="cfg-pair">
-          <Switch checked={r.expand_enabled} disabled={r.parent_child} onChange={(v) => onChange({ expand_enabled: v })} label="短片段补上下文" hint="命中片段太短时，向前后各取一部分原文补齐。" />
+          {show(
+            'expand_enabled',
+            <Switch checked={r.expand_enabled} disabled={r.parent_child} onChange={(v) => onChange({ expand_enabled: v })} label="短片段补上下文" hint="命中片段太短时，向前后各取一部分原文补齐。" />,
+          )}
           <div className="row">
-            <NumberField label="少于多少字时补" min={0} max={4000} step={50} value={r.expand_min_chars} disabled={!r.expand_enabled || r.parent_child} onChange={(v) => onChange({ expand_min_chars: v })} />
-            <NumberField label="补齐到多少字" min={100} max={8000} step={50} value={r.expand_max_chars} disabled={!r.expand_enabled || r.parent_child} onChange={(v) => onChange({ expand_max_chars: v })} />
+            {show(
+              'expand_min_chars',
+              <NumberField label="少于多少字时补" min={0} max={4000} step={50} value={r.expand_min_chars} disabled={!r.expand_enabled || r.parent_child} onChange={(v) => onChange({ expand_min_chars: v })} />,
+            )}
+            {show(
+              'expand_max_chars',
+              <NumberField label="补齐到多少字" min={100} max={8000} step={50} value={r.expand_max_chars} disabled={!r.expand_enabled || r.parent_child} onChange={(v) => onChange({ expand_max_chars: v })} />,
+            )}
           </div>
         </div>
         <div className="cfg-pair">
-          <Switch checked={r.parent_child} onChange={(v) => onChange({ parent_child: v })} label="父子分块" hint="用小分块匹配，返回它所在的整个章节（不超过父块大小）。开启后不再做短片段补齐。" />
-          <NumberField label="父块大小（字符）" min={512} max={8192} step={256} value={r.parent_chunk_size} disabled={!r.parent_child} onChange={(v) => onChange({ parent_chunk_size: v })} />
+          {show(
+            'parent_child',
+            <Switch checked={r.parent_child} onChange={(v) => onChange({ parent_child: v })} label="父子分块" hint="用小分块匹配，返回它所在的整个章节（不超过父块大小）。开启后不再做短片段补齐。" />,
+          )}
+          {show(
+            'parent_chunk_size',
+            <NumberField label="父块大小（字符）" min={512} max={8192} step={256} value={r.parent_chunk_size} disabled={!r.parent_child} onChange={(v) => onChange({ parent_chunk_size: v })} />,
+          )}
         </div>
       </Group>
     </>

@@ -37,6 +37,7 @@
 | `bad_pattern` | 400 | `POST /v1/grep` | 正则写法会导致灾难性回溯（嵌套量词、可重叠的分支） |
 | `pattern_timeout` | 400 | `POST /v1/grep` | 正则在时限内没有匹配完 |
 | `search_unavailable` | 503 | `POST /v1/search` | 检索整体不可用（如向量模型和全文检索都失败）。部分降级时不报错，见第 5.4 节的 `warnings` |
+| `questions_disabled` | 409 | `POST /v1/documents/{doc_id}/questions/regenerate` | 这篇文档适用的设置（知识库配置加上传时的处理设置）没有开启生成问题；kb-service 关闭 RAG 索引时也算 |
 | `checksum_mismatch` | 400 | 分块上传 | 大小或 sha256 不符 |
 
 文档解析失败不是 HTTP 错误：文档的 `parse_status` 为 `failed`，`error_message` 写给人看的原因；kb-service 另在 `error_code` 里给出机器可读的原因，如 `mineru_error`（调用 MinerU 识别图片或扫描件失败）、`asr_error`（调用语音转写失败）、`bad_encoding`、`parse_failed`。
@@ -113,7 +114,7 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 | `name` | string | |
 | `description` | string | |
 | `created_at` / `updated_at` | string | |
-| `stats` | object | 至少 `documents`、`completed`、`processing`、`failed`（int）；可另带 `cancelled`，已取消的文档不算作 `completed` |
+| `stats` | object | 至少 `documents`、`completed`、`processing`、`failed`（int）；可另带 `cancelled`，已取消的文档不算作 `completed`；可另带 `queued`，是 `processing` 中还在排队、没开始处理的文档数 |
 | `config` | object | 后端私有配置，形状由 `config_schema` 描述 |
 
 `POST /v1/kbs`：`{"name", "description", "config"?}` → 201 `Kb`。`PATCH` 同形状、字段可选。`DELETE` → 204。
@@ -153,21 +154,25 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 - `level=L2` → `application/json`，解析定位数据（可选能力 `content.L2`）。
 - `GET /v1/documents/{doc_id}/chunks?offset=0&limit=20` → `{"items": [Chunk], "total": int, "offset": int}`，`limit` 上限 200，按阅读顺序。
 
-`Chunk`：`id`、`seq`（从 0 起的阅读顺序）、`chunk_type`（`text` / `table` / `image` / …）、`content`、`context_header`（标题路径，可为空串）、`line_start`（在 L1 中的起始行，未知为 null）、`anchor_id`（可为 null）、`source_locators`（`[{page?, bbox?, sheet?, row_start?, row_end?, slide?}]`，`bbox` 的单位见 9.6）。
+`Chunk`：`id`、`seq`（从 0 起的阅读顺序）、`chunk_type`（`text` / `table` / `image` / …）、`content`、`context_header`（标题路径，可为空串）、`line_start`（在 L1 中的起始行，未知为 null）、`anchor_id`（可为 null）、`source_locators`（`[{page?, bbox?, sheet?, row_start?, row_end?, slide?}]`，`bbox` 的单位见 9.6）。声明 `wiki.read` 的后端可另带 `wiki_pages`：引用这个分块的 Wiki 页面，`[{slug, title, page_type}]`；不知道时不出现。
 
 ### 5.4 检索
 
 `POST /v1/search`：
 
 ```json
-{"query": "…", "kb_ids": ["…"], "top_k": 8, "min_score": null, "rerank": null, "include_wiki": true, "options": null}
+{"query": "…", "kb_ids": ["…"], "top_k": 8, "min_score": null, "rerank": null, "include_wiki": true, "options": null, "trace": false}
 ```
 
 - `kb_ids` 为空时检索该后端全部知识库。`top_k` 上限 50。
 - `min_score` 按 `relevance` 过滤，不按 `score`；`relevance` 始终为 null 的后端忽略它。
-- 响应 `{"query": "…", "items": [Hit], "warnings"?: ["…"]}`，按相关度降序。`warnings` 只在部分降级时出现（如向量检索失败、只用了全文检索），每条是给人看的说明；检索整体不可用时返回 503 `search_unavailable`。
+- 响应 `{"query": "…", "items": [Hit], "warnings"?: ["…"], "trace"?: {…}}`，按相关度降序。`warnings` 只在部分降级时出现（如向量检索失败、只用了全文检索），每条是给人看的说明；检索整体不可用时返回 503 `search_unavailable`。
+- `trace` 为 true 时响应可带 `trace`：`{"counts": {…}, "reranked": bool, "variants"?: ["…"], "elapsed_ms"?: number}`，说明这次检索各步留下多少条。
+  - `counts` 的键取下列中后端知道的那些，不知道的不出现：各路召回 `vector`、`keyword`、`question_vector`、`question_keyword`、`wiki_vector`、`wiki_keyword`，之后依次是 `fused`（融合后）、`after_rerank`（重排过阈值）、`selected`（去重、筛选后入选）、`returned`（返回）。后端可另带自己的键（如 DA 知识管线按层级的召回数 `L0`、`L1`、`L2` 和 Wiki 页数 `wiki`），页面不认识的键可以不显示。
+  - `reranked`：这次检索有没有经过重排模型。`variants`：扩展出的查询。`elapsed_ms`：后端内的耗时。
+  - 跨后端检索时 gateway 不合并 `trace`：只有一个后端给出时才透传，另加 `backend`。
 
-`Hit`：`chunk_id`、`doc_id`、`kb_id`、`seq`、`chunk_type`、`title`（文档标题）、`file_name`、`context_header`、`content`、`score`（后端自己的分数，不同后端之间不可比）、`relevance`（0–1，可为 null）、`line_start`、`anchor_id`、`locators`，可选 `matched_by`（命中途径列表，如 `vector`、`keyword`、`exact`；`exact` 表示查询里的编号、型号等在正文里原样出现，这类命中排在前面）。Wiki 命中的 `chunk_type` 为 `wiki_page`，另带 `wiki_slug`、`wiki_type`、`wiki_sources`。
+`Hit`：`chunk_id`、`doc_id`、`kb_id`、`seq`、`chunk_type`、`title`（文档标题）、`file_name`、`context_header`、`content`、`score`（后端自己的分数，不同后端之间不可比）、`relevance`（0–1，可为 null）、`line_start`、`anchor_id`、`locators`，可选 `matched_by`（命中途径列表，如 `vector`、`keyword`、`exact`；`exact` 表示查询里的编号、型号等在正文里原样出现，这类命中排在前面）。可选 `folder_path`：文档所在的文件夹（同 `Document.folder_path`，不带首尾 `/`，根目录为空串），Wiki 命中没有这个字段。可选 `tags`：`[str]`，后端想在命中上显示的短标签（如命中所在的层级：摘要 / 概览与结构 / 全文），按顺序显示。Wiki 命中的 `chunk_type` 为 `wiki_page`，另带 `wiki_slug`、`wiki_type`、`wiki_sources`。
 
 跨后端检索由 gateway 并行调用各后端，再按排名融合（RRF，k=60）；gateway 不比较各后端的 `score`。
 
@@ -191,10 +196,10 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 
 路径和形状同 kb-service 的 `api/wiki_api.py`：
 
-- `GET /v1/kbs/{kb_id}/wiki/status` → `{"enabled", "pages": {type: n}, "documents": {...}, "pending_jobs", "errors"}`
+- `GET /v1/kbs/{kb_id}/wiki/status` → `{"enabled", "pages": {type: n}, "documents": {...}, "pending_jobs", "errors"}`；后端只数到一部分页面时（例如上游只返回有上限的页面图）可以带 `"partial": true`，此时 `pages` 是下限
 - `GET .../wiki/pages?type=&q=&limit=200&offset=0` → `{"items": [{id, slug, title, page_type, summary, ...}], "total"}`，`page_type` 取 `summary` / `entity` / `concept` / `index`
-- `GET .../wiki/page?slug=` → 页面详情，含 `content`、`links_to`、`linked_from`、`sources`、`source_doc_ids`
-- `GET .../wiki/graph?center=&limit=300` → `{"nodes": [...], "edges": [...]}`
+- `GET .../wiki/page?slug=` → 页面详情，含 `content`、`links_to`、`linked_from`、`sources`、`source_doc_ids`。`content` 是 Markdown，指向其他页面的链接写作 `[[slug|文字]]`。`sources` 每项 `{id, title, file_name}`，可另带 `folder_path`（同 `Document.folder_path` 的规范化；后端查不到这篇文档时为 null）
+- `GET .../wiki/graph?center=&limit=300` → `{"nodes": [{slug, title, page_type, degree}], "edges": [{source, target}]}`。不带 `center` 时取链接数（`degree`，入链加出链）最多的 `limit` 个页面，不含 index 页；带 `center` 时先放该页、再放它的邻居，余下名额同样按链接数补满（链接数相同按 `slug` 排），边只连返回的页面。
 - 知识库没开 Wiki 时，`status` 返回 `"enabled": false`，`pages` 和 `graph` 返回空结果（不是错误），`page` 返回 404。
 - `slug` 可以含 `/`（如 `entity/pump`），由后端自己校验；gateway 不转发含 `..`、`?`、`#`、`%` 的 slug。
 
@@ -327,8 +332,10 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 
 ### 9.8 文件夹（`folders` / `folders.delete`）
 
-- `GET /v1/kbs/{kb_id}/folders` → `{"items": [{"path": "a/b", "documents": 12}]}`，`path` 不带首尾 `/`，根目录不列出。
+- `GET /v1/kbs/{kb_id}/folders` → `{"items": [{"path": "a/b", "documents": 12}]}`，`path` 不带首尾 `/`，根目录不列出。只有子文件夹里有文档的文件夹也列出；`documents` 含子目录。
+  - 每项可另带含子目录的统计：`completed`、`processing`、`queued`、`failed`、`cancelled`（含义同 5.1 的 `stats`），`chunks`（分块数），`file_types`（按文件类型的文档数，如 `{"pdf": 3}`）。没有的字段不出现。
 - 声明 `folders` 的后端，`GET /v1/kbs/{kb_id}/documents` 还接受 `folder=a/b`：只列该目录（含子目录）下的文档，`total` 也按筛选后计数。
+  - 另可接受 `recursive=false`：只列该目录本身的文档，不含子目录；不带 `folder` 时只列根目录的文档。不认识这个参数的后端照常返回含子目录的结果。
 - `DELETE /v1/kbs/{kb_id}/folders?path=a/b` → 204，删除该目录下（含子目录）的全部文档。
 
 ### 9.9 MinerU 设置（`mineru.settings`）

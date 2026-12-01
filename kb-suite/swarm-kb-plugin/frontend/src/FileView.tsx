@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { PdfPages, openPdf } from './PdfView';
+import { PdfPages, openPdf, type ChunkBox } from './PdfView';
 import { loadBlob, type LoadedFile } from './fileStore';
 import { formatBytes } from './format';
 import { MAX_PREVIEW_BYTES, previewKind, type Focus, type PreviewKind } from './preview';
@@ -32,7 +32,9 @@ function Loading({ load }: { load: Load | null }) {
   );
 }
 
-function Pdf({ docId, ranged, focus }: { docId: string; ranged: boolean; focus?: Focus }) {
+type Layer = { boxes: ChunkBox[]; active?: string | null; onPick?: (id: string) => void };
+
+function Pdf({ docId, ranged, focus, layer }: { docId: string; ranged: boolean; focus?: Focus; layer?: Layer }) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [load, setLoad] = useState<Load | null>(null);
@@ -47,7 +49,7 @@ function Pdf({ docId, ranged, focus }: { docId: string; ranged: boolean; focus?:
   }, [docId, ranged]);
   if (error) return <div className="error-box">{error}</div>;
   if (!pdf) return <Loading load={load} />;
-  return <PdfPages pdf={pdf} focus={focus} />;
+  return <PdfPages pdf={pdf} focus={focus} layer={layer} />;
 }
 
 function Docx({ blob }: { blob: Blob }) {
@@ -139,10 +141,11 @@ export function canPreview(doc: DocumentItem): boolean {
 }
 
 /** The original file of a document, shown as itself. */
-export default function FileView({ doc, ranged, focus }: { doc: DocumentItem; ranged: boolean; focus?: Focus }) {
+/** ``layer``: chunk boxes drawn over a PDF (other kinds have no page boxes). */
+export default function FileView({ doc, ranged, focus, layer }: { doc: DocumentItem; ranged: boolean; focus?: Focus; layer?: Layer }) {
   const kind = previewKind(doc.file_type);
   if ((doc.file_size ?? 0) > MAX_PREVIEW_BYTES) return <Empty title="文件过大，无法预览" />;
   if (kind === 'none') return <Empty title="无法预览这种文件" />;
-  if (kind === 'pdf') return <Pdf docId={doc.id} ranged={ranged} focus={focus} />;
+  if (kind === 'pdf') return <Pdf docId={doc.id} ranged={ranged} focus={focus} layer={layer} />;
   return <Blobbed docId={doc.id} doc={doc} kind={kind} focus={focus} />;
 }

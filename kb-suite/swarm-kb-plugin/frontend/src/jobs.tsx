@@ -1,4 +1,4 @@
-import { FileText, RefreshCw, Square } from 'lucide-react';
+import { FileText, Square } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import DocDrawer from './DocDrawer';
 import { offers, type BackendInfo } from './backend';
@@ -6,7 +6,7 @@ import { formatTime, type Tone } from './format';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase } from './types';
-import { Badge, Button, Empty, Modal, Spinner } from './ui';
+import { Badge, Empty, Modal, Spinner } from './ui';
 import { ContentView } from './views';
 
 export interface Job {
@@ -40,8 +40,9 @@ export interface JobsState {
 }
 
 /**
- * Jobs of the knowledge base on screen, when its backend has them. Polled only while one is queued or
- * running; ``onSettled`` runs when one of those finishes (its results may change counts and documents).
+ * Jobs of the knowledge base on screen, when its backend has them. Polled every 3 s while one is queued or
+ * running, every 15 s otherwise; ``onSettled`` runs when one of those finishes (its results may change counts
+ * and documents).
  */
 export function useJobs(kb: KnowledgeBase | null, onSettled: () => void): JobsState {
   const kbId = kb?.id ?? null;
@@ -72,10 +73,10 @@ export function useJobs(kb: KnowledgeBase | null, onSettled: () => void): JobsSt
 
   const running = items?.filter(jobActive).length ?? 0;
   useEffect(() => {
-    if (!running) return undefined;
-    const timer = window.setInterval(() => void refresh(), 3000);
+    if (!enabled || !kbId) return undefined;
+    const timer = window.setInterval(() => void refresh(), running ? 3000 : 15000);
     return () => window.clearInterval(timer);
-  }, [running, refresh]);
+  }, [enabled, kbId, running, refresh]);
 
   const refreshNow = useCallback(() => void refresh(), [refresh]);
   return { items, running, refresh: refreshNow };
@@ -114,7 +115,7 @@ export function JobsTab({ kb, backend, jobs }: { kb: KnowledgeBase; backend: Bac
   const { items, refresh } = jobs;
   const labelOf = (job: Job) => backend?.actions?.find((a) => a.id === job.action)?.label ?? job.action;
 
-  // opening the tab shows the current state even when nothing was running (no polling then)
+  // opening the tab shows the current state at once, not at the next poll
   useEffect(() => refresh(), []);
 
   // document jobs show the document's title, looked up once per document
@@ -150,20 +151,16 @@ export function JobsTab({ kb, backend, jobs }: { kb: KnowledgeBase; backend: Bac
   }
   return (
     <div>
-      <div className="toolbar">
-        <span className="grow" />
-        <Button variant="ghost" icon={<RefreshCw size={14} />} onClick={refresh} title="刷新" />
-      </div>
       {items.length === 0 ? (
         <Empty title="还没有任务" />
       ) : (
-        <table className="table table-static">
+        <table className="table table-static jobs-table">
           <thead>
             <tr>
               <th>任务</th>
               <th>状态</th>
+              <th>进度</th>
               <th>开始</th>
-              <th>结束</th>
               <th />
             </tr>
           </thead>
@@ -171,6 +168,7 @@ export function JobsTab({ kb, backend, jobs }: { kb: KnowledgeBase; backend: Bac
             {items.map((job) => {
               const st = STATUS[job.status] ?? { label: job.status, tone: 'neutral' as Tone };
               const active = jobActive(job);
+              const percent = job.progress === null ? null : Math.round(Math.min(1, Math.max(0, job.progress)) * 100);
               return (
                 <tr key={job.id}>
                   <td>
@@ -189,23 +187,26 @@ export function JobsTab({ kb, backend, jobs }: { kb: KnowledgeBase; backend: Bac
                     ) : null}
                   </td>
                   <td>
-                    <div className="job-status">
-                      <Badge tone={st.tone}>
-                        {active ? <Spinner size={10} /> : null}
-                        {st.label}
-                      </Badge>
-                      {active && job.progress !== null ? (
-                        <>
-                          <div className="progress job-progress">
-                            <div style={{ width: `${Math.round(job.progress * 100)}%` }} />
-                          </div>
-                          <span className="num muted">{Math.round(job.progress * 100)}%</span>
-                        </>
-                      ) : null}
-                    </div>
+                    <Badge tone={st.tone}>
+                      {active ? <Spinner size={10} /> : null}
+                      {st.label}
+                    </Badge>
                   </td>
-                  <td className="muted">{formatTime(job.started_at)}</td>
-                  <td className="muted">{formatTime(job.finished_at)}</td>
+                  <td>
+                    {percent === null ? (
+                      <span className="muted">—</span>
+                    ) : (
+                      <div className="job-status">
+                        <div className="progress job-progress" role="progressbar" aria-label={labelOf(job)} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+                          <div style={{ width: `${percent}%` }} />
+                        </div>
+                        <span className="num muted">{percent}%</span>
+                      </div>
+                    )}
+                  </td>
+                  <td className="muted" title={job.finished_at ? `结束 ${formatTime(job.finished_at)}` : undefined}>
+                    {formatTime(job.started_at)}
+                  </td>
                   <td>
                     <div className="actions">
                       {job.has_report ? (
