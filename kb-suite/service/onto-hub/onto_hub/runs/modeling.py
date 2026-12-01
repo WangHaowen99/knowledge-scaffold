@@ -219,6 +219,7 @@ class ModelingFlow:
         await self._report_references()
         await self._artifact("草稿")
         await self._import_materials(who)
+        await self._require_materials(who)
         self.engine_run = await self.s.modeling.start_run(
             who, self.workspace_id, instruction=build_instruction(self.handle.instructions, self.handle.message),
             mode="guided", idempotency_key=f"{self.handle.run_id}:start")
@@ -284,6 +285,14 @@ class ModelingFlow:
                 await self._upload(who, kb_who, kb, doc, max_bytes)
 
         await asyncio.gather(*(one(kb, doc) for kb, doc in pending))
+
+    async def _require_materials(self, who) -> None:
+        """Building reads materials: with none in the workspace the engine could only stop and ask for uploads."""
+        if await self.s.modeling.materials(who, self.workspace_id):
+            return
+        if not any(kb.get("kb_id") for kb in self.context.get("kbs") or []):
+            raise ApiError("bad_request", "请先在输入框下方选择知识库：建模要从里面的资料提取")
+        raise ApiError("bad_request", "选中的知识库里没有能交给建模的资料（没有原文件，或超过大小上限）")
 
     async def _upload(self, who, kb_who, kb: dict, doc: dict, max_bytes: int) -> None:
         doc_id = str(doc.get("id"))

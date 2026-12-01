@@ -359,6 +359,9 @@ class FakeServices:
             return _json({"workspace_id": "mw_1"}, 201)
         if path == "/v1/workspaces/mw_1" and method == "GET":
             return _json({"workspace_id": "mw_1", "state": "idle"})
+        if path.endswith("/materials") and method == "GET":
+            return _json([{"material_id": f"m{i + 1}", "path": f"resource/others/{u['source']['doc_id']}.pdf",
+                           "source": u["source"], "state": "converted"} for i, u in enumerate(self.uploads)])
         if path.endswith("/materials") and method == "POST":
             text = request.content.decode("utf-8", "replace")
             meta = json.loads(text.split('name="meta"', 1)[1].split("\r\n\r\n", 1)[1].split("\r\n--", 1)[0])

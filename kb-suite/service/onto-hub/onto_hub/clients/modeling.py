@@ -39,6 +39,10 @@ class ModelingClient(ServiceClient):
     async def get_workspace(self, who: Who, workspace_id: str) -> dict:
         return await self.json("GET", f"/v1/workspaces/{_seg(workspace_id)}", who)
 
+    async def materials(self, who: Who, workspace_id: str) -> list[dict]:
+        out = await self.json("GET", f"/v1/workspaces/{_seg(workspace_id)}/materials", who)
+        return [item for item in out or [] if isinstance(item, dict)]
+
     async def upload_material(self, who: Who, workspace_id: str, *, file_name: str, content: bytes,
                               content_type: str, source: dict, idempotency_key: str | None = None) -> dict:
         files = {"file": (file_name, content, content_type or "application/octet-stream")}

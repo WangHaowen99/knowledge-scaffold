@@ -170,3 +170,13 @@ async def test_steer_goes_to_the_engine(hub):
     assert steer and json.loads(steer[0].content) == {"text": "二次网先跳过"}
     other = await hub.client.post(f"/v1/runs/{run_id}/steer", json={"text": "x"}, headers=hub.headers("bob"))
     assert other.status_code == 403
+
+
+async def test_modeling_without_materials_stops_before_the_engine(hub):
+    context = {"package": MODELING_CONTEXT["package"]}
+    response = await start(hub, agent="modeling", text="补齐一次网的操作和规则", context=context)
+    run_id = response.json()["run_id"]
+    await wait_state(hub, run_id, {"failed"})
+    run = (await hub.client.get(f"/v1/runs/{run_id}", headers=hub.headers())).json()
+    assert run["error"]["code"] == "bad_request" and "选择知识库" in run["error"]["message"]
+    assert hub.services.seen("modeling", "/runs") == []
