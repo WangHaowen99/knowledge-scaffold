@@ -98,7 +98,7 @@ export function totalEntries(c: Partial<Record<string, number>> | null | undefin
 }
 
 // "3 号站 · 11-29" style sample descriptions are the server's; locate strings are ours
-export function pageLabel(doc: { page?: number; locator?: string }): string {
+export function pageLabel(doc: { page?: number | null; locator?: string | null }): string {
   if (doc.page != null) return `第 ${doc.page} 页`;
   return doc.locator ?? '';
 }

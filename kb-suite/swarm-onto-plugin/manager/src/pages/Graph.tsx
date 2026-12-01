@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { EntryDetail, EntryType, Graph, Provenance } from '../api/types.ts';
-import { navigate } from '../host.ts';
+import { openSource } from '../host.ts';
 import { entryKey, fileKind, pageLabel, totalEntries, TYPE_CLS, TYPE_LABEL } from '../logic/format.ts';
 import { interpolate, layoutAll, layoutTwoHop, neighbourSegment, type Placed, type Point } from '../logic/graphLayout.ts';
 import { Fi, Tap, TBtn, fadeStyle } from '../ui/common.tsx';
@@ -250,10 +250,6 @@ function sourceLine(p: Provenance): string {
   const where = p.doc.kind === 'kb' ? p.doc.kb_name ?? '知识库' : p.doc.kind === 'upload' ? '上传资料' : '数据表';
   const at = pageLabel(p.doc);
   return at ? `${where} · ${at}` : where;
-}
-
-function openSource(p: Provenance) {
-  navigate({ kind: 'kb', kb_id: p.doc.kb_id, doc_id: p.doc.doc_id, page: p.doc.page, quote: p.quote, title: p.doc.title });
 }
 
 export function SourceList({ sources }: { sources: Provenance[] }) {

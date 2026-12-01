@@ -3,10 +3,11 @@
 // sources in blue; quotes and version history on the right; "请建模补出处".
 
 import { useMemo, useState } from 'react';
-import type { EntryType, Lineage, LineageDetail, Provenance } from '../api/types.ts';
-import { navigate } from '../host.ts';
+import type { EntryType, Lineage, LineageDetail, LineageGroup, Provenance } from '../api/types.ts';
+import { navigate, openSource } from '../host.ts';
 import { entryType, fileKind, firstChar, pageLabel, provenancePrompt, TYPE_CLS, TYPE_DIR, TYPE_LABEL } from '../logic/format.ts';
 import { curvePath, docsOf, layoutLineage, type DocRef } from '../logic/lineageLayout.ts';
+import { packageKbs, type KbRef } from '../logic/sources.ts';
 import { Fi, Kt, Spin, Tap, TBtn } from '../ui/common.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { useApi, useLoad } from '../ui/load.ts';
@@ -136,7 +137,7 @@ export function LineageTab({ ctx }: { ctx: PkgCtx }) {
           {lin.error && <div className="empty2">{lin.error.message}</div>}
         </div>
         <div className="wside" data-k="lside">
-          {mode === 'entry' && shownDetail && <EntryPanel d={shownDetail} ctx={ctx} />}
+          {mode === 'entry' && shownDetail && <EntryPanel d={shownDetail} ctx={ctx} groups={data?.sources} />}
           {mode === 'doc' && <DocPanel data={data} doc={doc} targets={docTargets} onEntry={(id) => { setMode('entry'); select(id); }} />}
         </div>
       </div>
@@ -211,27 +212,40 @@ function quoteSource(p: Provenance): string {
   return at ? `${p.doc.title} · ${at}` : p.doc.title;
 }
 
-function EntryPanel({ d, ctx }: { d: LineageDetail; ctx: PkgCtx }) {
+// how long 请建模补出处 waits for the package's knowledge bases when the lineage has not loaded yet
+const KBS_WAIT_MS = 3000;
+
+function EntryPanel({ d, ctx, groups }: { d: LineageDetail; ctx: PkgCtx; groups?: LineageGroup[] }) {
+  const api = useApi();
   const [asking, setAsking] = useState(false);
   const t = d.entry.type;
   const path = d.entry.path ?? `${TYPE_DIR[t]}/${d.entry.title}.md`;
-  // a modeling conversation on this package and version, its composer holding the request; the switch to the
-  // task page is the feedback (without a host the navigation says where to go)
+  // the knowledge bases the package's materials come from, to search for the source in; none when they cannot be
+  // had in time (the request then goes with the package alone)
+  const packageKbsNow = async (): Promise<KbRef[]> => {
+    if (groups) return packageKbs(groups);
+    let timer = 0;
+    const late = new Promise<KbRef[]>((resolve) => { timer = window.setTimeout(() => resolve([]), KBS_WAIT_MS); });
+    const loaded = api.lineage(ctx.pid, ctx.ver).then((l) => packageKbs(l.sources), () => []);
+    return Promise.race([loaded, late]).finally(() => window.clearTimeout(timer));
+  };
+  // a modeling conversation on this package and version, with its knowledge bases, its composer holding the
+  // request; the switch to the task page is the feedback (without a host the navigation says where to go)
   const askModeling = async () => {
     if (asking) return;
     setAsking(true);
     try {
+      const kbs = await packageKbsNow();
       await navigate({
         kind: 'task', agent: 'kb-modeling', intent: 'build',
         package: { id: ctx.pkg.id, name: ctx.pkg.name, version: ctx.ver },
+        ...(kbs.length ? { kbs } : {}),
         prompt: provenancePrompt({ type: t, title: d.entry.title, path }),
       });
     } finally {
       setAsking(false);
     }
   };
-  const locate = (p: Provenance) =>
-    navigate({ kind: 'kb', kb_id: p.doc.kb_id, doc_id: p.doc.doc_id, page: p.doc.page, quote: p.quote, title: p.doc.title });
   const history = d.history ?? [];
   return (
     <>
@@ -250,7 +264,7 @@ function EntryPanel({ d, ctx }: { d: LineageDetail; ctx: PkgCtx }) {
               {p.quote ?? p.doc.title}
               <div className="qsrc">
                 <Fi t={fileKind(p.doc.title, 'pdf')} />{quoteSource(p)}
-                {p.resolvable === false ? <span style={{ marginLeft: 'auto', color: '#b26a00' }}>原文已不在知识库</span> : <a role="button" tabIndex={0} onClick={() => locate(p)}><Icon name="pin" />定位</a>}
+                {p.resolvable === false ? <span style={{ marginLeft: 'auto', color: '#b26a00' }}>原文已不在知识库</span> : <a role="button" tabIndex={0} onClick={() => openSource(p)}><Icon name="pin" />定位</a>}
               </div>
             </div>
           ))}

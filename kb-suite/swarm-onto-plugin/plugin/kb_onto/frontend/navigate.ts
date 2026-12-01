@@ -5,30 +5,78 @@ import { AGENTS, agentOf } from './agents';
 import type { AgentKey } from './agents';
 import { fromPluginFrame, openConnectorTab, openKbPage, openPackageRoute, startWithAgent } from './hostAdapter';
 import { setPendingStart } from './composer/context';
+import type { KbRef } from './composer/context';
 import { requestConnectorRoute } from './connector/ConnectorTab';
 
 export type NavTarget =
-  | { kind: 'task'; agent: string; intent?: string; package?: { id: string; name?: string; version?: string | null }; prompt?: string }
+  | {
+      kind: 'task'; agent: string; intent?: string; package?: { id: string; name?: string; version?: string | null }; prompt?: string;
+      /** knowledge bases for the conversation (a modeling request that has to find text in the package's materials) */
+      kbs?: { kb_id: string; name?: string }[];
+    }
   | { kind: 'package'; hash: string }
   | { kind: 'connector'; hash: string }
-  | { kind: 'kb'; kb_id?: string; doc_id?: string; page?: number; quote?: string; title?: string };
+  // a document by ids, or, when its material was never tied to ids, by knowledge base name, title and folder
+  | KbTarget;
+
+export type KbTarget = {
+  kind: 'kb'; kb_id?: string | null; doc_id?: string | null; kb_name?: string | null; title?: string | null; folder?: string | null;
+  page?: number | null; quote?: string | null;
+};
 
 const PACKAGE_HASH = /^#\/packages(\/|\?|$)/;
 const CONNECTOR_HASH = /^#\/connectors(\/|\?|$)/;
 export const CONNECTOR_TAB_KEY = 'kb-onto-datasource';
-// text a frame may put in the composer; the frame is this plugin's, the cap only keeps a mistake small
+// what a frame may hand over (text for the composer, names, knowledge bases); the frame is this plugin's, the caps
+// only keep a mistake small
 const MAX_PROMPT = 2000;
+const MAX_NAME = 300;
+const MAX_KBS = 20;
 
-/** The 知识库 page's route to a document: `#/kbs/<kb>/docs/<doc>?page=&text=` (the passage, to highlight it). */
-export function kbHash(target: { kb_id?: string; doc_id?: string; page?: number; quote?: string }): string {
-  if (!target.kb_id) return '';
+function text(value: unknown, max = MAX_NAME): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+/**
+ * The 知识库 page's route to a document (its `route.ts`): `#/kbs/<kb>/docs/<doc>?page=&text=` by ids; without a
+ * document id `#/kbs/<kb>?title=&folder=…`, without a knowledge base id `#/kbs?kb_name=&title=&folder=…`; the page
+ * looks names up. `text` is the passage, to highlight it. Empty when the target names no knowledge base.
+ */
+export function kbHash(target: Omit<KbTarget, 'kind'>): string {
+  const kb = text(target.kb_id);
+  const kbName = text(target.kb_name);
+  if (!kb && !kbName) return '';
+  const doc = text(target.doc_id);
+  const title = doc ? '' : text(target.title);
   const query = new URLSearchParams();
-  if (target.page) query.set('page', String(target.page));
-  const quote = target.quote?.trim();
-  if (quote) query.set('text', quote.slice(0, 200));
+  if (!kb) query.set('kb_name', kbName);
+  if (title) {
+    query.set('title', title);
+    const folder = text(target.folder, 1000);
+    if (folder) query.set('folder', folder);
+  }
+  if (doc || title) {
+    const page = Number(target.page);
+    if (Number.isInteger(page) && page > 0) query.set('page', String(page));
+    const quote = text(target.quote, 200);
+    if (quote) query.set('text', quote);
+  }
   const qs = query.toString();
-  const doc = target.doc_id ? `/docs/${encodeURIComponent(target.doc_id)}` : '';
-  return `#/kbs/${encodeURIComponent(target.kb_id)}${doc}${qs ? `?${qs}` : ''}`;
+  const path = kb ? `/${encodeURIComponent(kb)}${doc ? `/docs/${encodeURIComponent(doc)}` : ''}` : '';
+  return `#/kbs${path}${qs ? `?${qs}` : ''}`;
+}
+
+/** The knowledge bases a frame hands a new conversation: well-formed ones, each once. */
+export function kbRefs(value: unknown): KbRef[] {
+  if (!Array.isArray(value)) return [];
+  const out: KbRef[] = [];
+  for (const item of value) {
+    const kbId = text((item as { kb_id?: unknown } | null)?.kb_id, 200);
+    if (!kbId || out.some((kb) => kb.kb_id === kbId)) continue;
+    out.push({ kb_id: kbId, name: text((item as { name?: unknown }).name, 200) || kbId });
+    if (out.length === MAX_KBS) break;
+  }
+  return out;
 }
 
 /** Carry out a switch; false when the target is not one this side knows. */
@@ -38,9 +86,12 @@ export function navigateTo(target: NavTarget): boolean {
     if (!agent || (agent.key !== 'model' && agent.key !== 'consume')) return false;
     // the new conversation first: a toolbar still showing picks the package and text up for the conversation it opens
     startWithAgent(AGENTS[agent.key].template as string);
-    const prompt = typeof target.prompt === 'string' ? target.prompt.trim().slice(0, MAX_PROMPT) : '';
+    const prompt = text(target.prompt, MAX_PROMPT);
     const pkg = target.package?.id ? target.package : undefined;
-    if (pkg || prompt) setPendingStart(agent.key as AgentKey, { package: pkg, prompt: prompt || undefined });
+    const kbs = kbRefs(target.kbs);
+    if (pkg || prompt || kbs.length) {
+      setPendingStart(agent.key as AgentKey, { package: pkg, prompt: prompt || undefined, ...(kbs.length ? { kbs } : {}) });
+    }
     return true;
   }
   if (target.kind === 'package' && PACKAGE_HASH.test(target.hash || '')) {

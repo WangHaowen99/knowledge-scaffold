@@ -175,9 +175,10 @@ export interface PendingPackage {
   version?: string | null;
 }
 
-/** What the next new conversation with an agent starts with: a package, and text for the composer. */
+/** What the next new conversation with an agent starts with: a package, knowledge bases, and text for the composer. */
 export interface PendingStart {
   package?: PendingPackage;
+  kbs?: KbRef[];
   prompt?: string;
 }
 
@@ -210,18 +211,27 @@ export async function resolvePending(pkg: PendingPackage, agent: AgentInfo): Pro
 }
 
 /**
- * Carry out a pending start for the new conversation: the package is chosen as if picked from the list (which
- * makes the session), then the text goes into that session's composer for the user to read and send. It is not
- * sent from here: the context has to be stored before the first message, and a build is long enough to deserve a
- * look first.
+ * Carry out a pending start for the new conversation: the package and knowledge bases are chosen as if picked from
+ * the lists, in one change (which makes the session), then the text goes into that session's composer for the user
+ * to read and send. It is not sent from here: the context has to be stored before the first message, and a build is
+ * long enough to deserve a look first. A package that cannot be looked up is left out; the rest still goes.
  */
 export async function applyPendingStart(agent: AgentInfo, update: ContextHandle['update']): Promise<boolean> {
   const start = takePendingStart(agent.key);
   if (!start) return false;
-  let sessionId: string | null = null;
+  const patch: Partial<SessionContext> = {};
   if (start.package) {
     try {
-      sessionId = await update({ package: await resolvePending(start.package, agent) });
+      patch.package = await resolvePending(start.package, agent);
+    } catch {
+      // chosen by hand then
+    }
+  }
+  if (start.kbs?.length) patch.kbs = start.kbs;
+  let sessionId: string | null = null;
+  if (Object.keys(patch).length) {
+    try {
+      sessionId = await update(patch);
     } catch {
       sessionId = activeSessionId();
     }

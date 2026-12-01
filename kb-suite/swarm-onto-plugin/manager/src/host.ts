@@ -8,16 +8,19 @@
 // answer within 500 ms the page falls back: package and connector pages open
 // inside this iframe (it serves both routes), the rest shows a hint.
 
+import type { Provenance } from './api/types.ts';
 import { connectorHash, packageHash } from './logic/route.ts';
+import { sourceTarget, type KbRef, type KbTarget } from './logic/sources.ts';
 import { toast } from './ui/common.tsx';
 
 export type NavTarget =
-  // the task page with an agent picked, the package (and version) chosen and, with `prompt`, the composer filled
+  // the task page with an agent picked, the package (and version) and knowledge bases chosen and, with `prompt`, the composer filled
   | {
       kind: 'task';
       agent: 'kb-modeling' | 'kb-consumer';
       intent: 'new' | 'ask' | 'build';
       package?: { id: string; name: string; version: string | null };
+      kbs?: KbRef[];
       prompt?: string;
     }
   // the 本体包 navigation page at a hash route
@@ -25,7 +28,7 @@ export type NavTarget =
   // 扩展 › 连接器广场 › 数据源 at a hash route
   | { kind: 'connector'; hash: string }
   // the knowledge base page with a document opened at a place
-  | { kind: 'kb'; kb_id?: string; doc_id?: string; page?: number; quote?: string; title?: string };
+  | KbTarget;
 
 const ACK_MS = 500;
 let seq = 0;
@@ -73,6 +76,14 @@ export async function navigate(target: NavTarget): Promise<void> {
     return;
   }
   toast(`到「知识库」打开 ${target.title ?? '原文'}${target.page ? ` 第 ${target.page} 页` : ''}`);
+}
+
+/** The 知识库 page at a provenance item's document; a source outside the knowledge bases says so instead. */
+export function openSource(p: Provenance): Promise<void> {
+  const target = sourceTarget(p);
+  if (target) return navigate(target);
+  toast('这份资料不在知识库里');
+  return Promise.resolve();
 }
 
 export function openPackage(r: Parameters<typeof packageHash>[0]): Promise<void> {

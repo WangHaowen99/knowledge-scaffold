@@ -282,7 +282,7 @@ export class HubState {
   lineage(source: string | null, data: DataState, ver: string): Lineage {
     const groupItems = (g: 'kb' | 'upload' | 'table') => D.DOCS.filter((d) => d.group === g).map((d) => ({ id: d.id, title: d.title, kind: d.title.split('.').pop() }));
     const sources: Lineage['sources'] = [
-      { id: D.KB.id, kind: 'kb', name: D.KB.name, documents: 18, items: groupItems('kb') },
+      { id: D.KB.id, kind: 'kb', name: D.KB.name, kb_id: D.KB.id, documents: 18, items: groupItems('kb') },
       { id: 'upload', kind: 'upload', name: '上传资料', documents: 2, items: groupItems('upload') },
       { id: D.RUN_DB, kind: 'connector', name: '运行数据库', tables: 3, items: groupItems('table') },
     ];

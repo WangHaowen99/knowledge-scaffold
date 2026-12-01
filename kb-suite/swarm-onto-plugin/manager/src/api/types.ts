@@ -100,13 +100,14 @@ export type SearchHit = { kind?: 'entry' | 'file'; id?: string; type?: EntryType
 // §6
 export type ProvenanceDoc = {
   kind: 'kb' | 'upload' | 'table';
-  kb_id?: string;
-  doc_id?: string;
+  // null when the material was never tied to a knowledge base document (kb_name, folder and title still say which)
+  kb_id?: string | null;
+  doc_id?: string | null;
   title: string;
-  kb_name?: string;
-  folder?: string;
-  page?: number;
-  locator?: string;
+  kb_name?: string | null;
+  folder?: string | null;
+  page?: number | null;
+  locator?: string | null;
   connector_id?: string;
 };
 export type Provenance = { anchor: string; quote?: string; doc: ProvenanceDoc; resolvable?: boolean };
@@ -115,6 +116,8 @@ export type LineageGroup = {
   id: string;
   kind: 'kb' | 'upload' | 'connector';
   name: string;
+  /** a knowledge base group whose documents are tied to ids */
+  kb_id?: string | null;
   documents?: number;
   tables?: number;
   items: { id: string; title: string; kind?: string }[];

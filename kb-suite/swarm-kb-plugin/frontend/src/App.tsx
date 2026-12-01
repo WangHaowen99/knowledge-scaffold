@@ -1,6 +1,6 @@
 import { Database, Library, Plus, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { parseKbRoute, type KbRoute } from './route';
+import { parseKbRoute, resolveKbRoute, type Arrival, type KbRoute } from './route';
 import DocumentsTab from './DocumentsTab';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
@@ -15,7 +15,7 @@ import { KbScopeContext, declaredActions, declaredViews, has, nativeConfig, offe
 import { useConfigMeta } from './meta';
 import { rpc } from './rpc';
 import { ToastProvider, errorText, useToast } from './toast';
-import type { ConfigMeta, KnowledgeBase } from './types';
+import type { ConfigMeta, DocumentItem, KnowledgeBase } from './types';
 import { Badge, Button, Empty, Field, Modal, Spinner, Switch, Tabs } from './ui';
 import { ViewPane } from './views';
 
@@ -221,11 +221,14 @@ function Shell() {
   const [connected, setConnected] = useState(rpc.connected);
   const [unavailable, setUnavailable] = useState<{ id: string; label: string; error: string | null }[]>([]);
   const backends = useBackends();
-  // `#/kbs/<kb>[/docs/<doc>]` from another plugin's page; cleared once followed so the same link works again
+  // `#/kbs/…` from another plugin's page (route.ts); cleared once followed so the same link works again
   const [route, setRoute] = useState<KbRoute | null>(() => parseKbRoute(window.location.hash));
+  // the route with ids, once a route that names its knowledge base or document has been looked up
+  const [arrival, setArrival] = useState<Arrival | null>(null);
   const followed = useCallback(() => {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     setRoute(null);
+    setArrival(null);
   }, []);
 
   useEffect(() => {
@@ -260,16 +263,36 @@ function Shell() {
   }, [loadKbs]);
 
   useEffect(() => {
-    if (!route || !kbs) return;
-    if (!kbs.some((k) => k.id === route.kb)) {
-      notify('找不到这个知识库', true);
-      followed();
-      return;
-    }
-    setCreating(false);
-    setSelected(route.kb);
-    setTab('docs');
-    if (!route.doc) followed();
+    if (!route || !kbs) return undefined;
+    let live = true;
+    const list = async (kbId: string, q?: string) =>
+      (await rpc.call<{ items: DocumentItem[] }>('docs.list', { kb_id: kbId, q, limit: 200 })).items;
+    resolveKbRoute(route, kbs, list)
+      .then((found) => {
+        if (!live) return;
+        if (!found.kb) {
+          notify(route.kbName ? `找不到知识库「${route.kbName}」` : '找不到这个知识库', true);
+          followed();
+          return;
+        }
+        setCreating(false);
+        setSelected(found.kb);
+        setTab('docs');
+        if (found.doc) {
+          setArrival(found);
+          return;
+        }
+        if (route.title) notify(`知识库里找不到「${route.title}」`, true);
+        followed();
+      })
+      .catch((err) => {
+        if (!live) return;
+        notify(errorText(err), true);
+        followed();
+      });
+    return () => {
+      live = false;
+    };
   }, [route, kbs, notify, followed]);
 
   const kb = useMemo(() => kbs?.find((k) => k.id === selected) ?? null, [kbs, selected]);
@@ -417,7 +440,7 @@ function Shell() {
                     key={kb.id}
                     kb={kb}
                     onChanged={loadKbs}
-                    opening={route?.doc && route.kb === kb.id ? { doc: route.doc, focus: route.focus } : null}
+                    opening={arrival?.doc && arrival.kb === kb.id ? { doc: arrival.doc, focus: arrival.focus } : null}
                     onOpened={followed}
                   />
                 ) : null}

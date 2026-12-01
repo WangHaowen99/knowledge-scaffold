@@ -34,10 +34,10 @@ npm run dev       # 开发服务器
 - **请求**：页面自己连宿主 `/ws`（登录会话取 `localStorage['jiuwenswarm.auth.sessionId']` 放在 `?auth_session=`），调 `plugin.kb_onto.request`，参数 `{service, method, path, query?, body?, if_match?}`，回 `{status, body, headers}`。另用 `plugin.kb_onto.whoami`（设置页认出「我」）和 `plugin.kb_onto.rsi_start`（「用 RSI 优化」第二步，参数是 hub 返回的 `rsi`）。
 - **流**：插件 WS `/ws/plugins/kb-onto`，发 `{type:'subscribe', id, service, path, query?, after?}`，收 `event`/`end`/`error`；断线重连后按最后的 `seq` 续订。用到 hub `/v1/events`（`query: {package}`）和 data `/v1/jobs/{id}/events`。
 - **跨页跳转**：宿主的导航是 React 状态，iframe 改不了。页面向父窗口（同源）发 `{type: 'kb-onto:navigate', id, target}`，宿主侧切完页回 `{type: 'kb-onto:navigate:ack', id}`；500 ms 没有回音时，包页和连接器页在本 iframe 里打开，其余显示一句提示。`target`：
-  - `{kind: 'task', agent: 'kb-modeling'|'kb-consumer', intent: 'new'|'ask'|'build', package?: {id, name, version}, prompt?}`：树上的「+」、头部「提问」「继续构建」；血缘里「请建模补出处」带上 `prompt`（写明条目和文件），任务页把它填进新建模会话的输入框，由用户发出；
+  - `{kind: 'task', agent: 'kb-modeling'|'kb-consumer', intent: 'new'|'ask'|'build', package?: {id, name, version}, kbs?: [{kb_id, name}], prompt?}`：树上的「+」、头部「提问」「继续构建」；血缘里「请建模补出处」带上 `prompt`（写明条目和文件）和 `kbs`（血缘来源组里带 `kb_id` 的知识库，3 秒内取不到就不带），任务页把包和知识库写进新建模会话的设置、把 `prompt` 填进输入框，由用户发出；
   - `{kind: 'package', hash}`：切到「本体包」导航页并把 iframe 的 hash 设成 `hash`；
   - `{kind: 'connector', hash}`：切到「扩展 › 连接器广场 › 数据源」页签，同上；
-  - `{kind: 'kb', kb_id, doc_id, page, anchor, title}`：出处的「定位」，打开知识库原文。
+  - `{kind: 'kb', kb_id?, doc_id?, kb_name?, title, folder?, page?, quote?}`：出处的「定位」，打开知识库原文（`logic/sources.ts` 的 `sourceTarget`）；出处没有 id 时靠 `kb_name`、`title`、`folder` 由知识库页去查；上传资料和数据表不在知识库里，点了只提示。
 - **主题**：只同步宿主 `<html>` 的 `data-theme`、`data-color-mode`；样式用设计稿自己的变量，不拷宿主的 CSS 变量。
 
 ## 部署要点

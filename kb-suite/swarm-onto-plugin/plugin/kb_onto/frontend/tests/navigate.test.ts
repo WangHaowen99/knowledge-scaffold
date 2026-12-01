@@ -52,6 +52,20 @@ describe('targets', () => {
     expect(context.takePendingStart('model')?.prompt?.length).toBe(2000);
   });
 
+  it('hands over the knowledge bases for the conversation, each once and well-formed', () => {
+    expect(nav.navigateTo({
+      kind: 'task', agent: 'kb-modeling', intent: 'build', package: { id: 'pkg_1', version: '1.3.0' }, prompt: '补出处',
+      kbs: [{ kb_id: 'kb_ops', name: '换热站运维知识库' }, { kb_id: 'kb_ops', name: '重复' }, { kb_id: 'kb_dev' },
+        { name: '没有 id' } as never, null as never, { kb_id: 42 } as never],
+    })).toBe(true);
+    expect(context.takePendingStart('model')).toEqual({
+      package: { id: 'pkg_1', version: '1.3.0' }, prompt: '补出处',
+      kbs: [{ kb_id: 'kb_ops', name: '换热站运维知识库' }, { kb_id: 'kb_dev', name: 'kb_dev' }],
+    });
+    nav.navigateTo({ kind: 'task', agent: 'kb-modeling', package: { id: 'pkg_1' }, kbs: 'kb_ops' as never });
+    expect(context.takePendingStart('model')).toEqual({ package: { id: 'pkg_1' } });
+  });
+
   it('routes the package page and the connector tab by hash, refusing other hashes', () => {
     expect(nav.navigateTo({ kind: 'package', hash: '#/packages/pkg_1?ver=1.3.0&tab=ds' })).toBe(true);
     expect(host.openPackageRoute).toHaveBeenCalledWith('#/packages/pkg_1?ver=1.3.0&tab=ds');
@@ -69,6 +83,27 @@ describe('targets', () => {
     expect(nav.kbHash({ doc_id: 'd1' })).toBe('');
     expect(nav.navigateTo({ kind: 'kb', kb_id: 'kb1', doc_id: 'd1', page: 3 })).toBe(true);
     expect(host.openKbPage).toHaveBeenCalledWith('#/kbs/kb1/docs/d1?page=3');
+  });
+
+  // A provenance item whose material was never tied to ids (a seeded package's PDF) has only names. It used to
+  // give an empty hash: the 知识库 page opened on its list. The 知识库 page's route test parses this same string.
+  it('opens a document known only by names, for the 知识库 page to look up', () => {
+    const target = {
+      kind: 'kb' as const, kb_id: null, doc_id: null, kb_name: '换热站运维知识库', title: '一次网运行调度规程（2025 修订）.pdf',
+      folder: '运行规程/一次网', page: 12, quote: '失水率',
+    };
+    const hash = '#/kbs?kb_name=%E6%8D%A2%E7%83%AD%E7%AB%99%E8%BF%90%E7%BB%B4%E7%9F%A5%E8%AF%86%E5%BA%93'
+      + '&title=%E4%B8%80%E6%AC%A1%E7%BD%91%E8%BF%90%E8%A1%8C%E8%B0%83%E5%BA%A6%E8%A7%84%E7%A8%8B%EF%BC%882025+%E4%BF%AE%E8%AE%A2%EF%BC%89.pdf'
+      + '&folder=%E8%BF%90%E8%A1%8C%E8%A7%84%E7%A8%8B%2F%E4%B8%80%E6%AC%A1%E7%BD%91&page=12&text=%E5%A4%B1%E6%B0%B4%E7%8E%87';
+    expect(nav.kbHash(target)).toBe(hash);
+    expect(nav.navigateTo(target)).toBe(true);
+    expect(host.openKbPage).toHaveBeenCalledWith(hash);
+    // a knowledge base id without a document id: the title is looked up in that knowledge base
+    expect(nav.kbHash({ kb_id: 'kb1', title: 'a.pdf', page: 2 })).toBe('#/kbs/kb1?title=a.pdf&page=2');
+    // ids win over names; a knowledge base alone carries no place
+    expect(nav.kbHash({ kb_id: 'kb1', doc_id: 'd1', kb_name: '库', title: 'a.pdf' })).toBe('#/kbs/kb1/docs/d1');
+    expect(nav.kbHash({ kb_id: 'kb1', page: 3 })).toBe('#/kbs/kb1');
+    expect(nav.kbHash({ title: 'a.pdf', page: 3 })).toBe('');
   });
 });
 

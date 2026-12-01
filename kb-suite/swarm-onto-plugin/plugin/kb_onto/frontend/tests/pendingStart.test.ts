@@ -44,6 +44,26 @@ describe('pending start', () => {
     expect(host.fillComposer).toHaveBeenCalledWith(null, '补出处');
   });
 
+  it('chooses the knowledge bases with the package, in one change', async () => {
+    const update = vi.fn(async () => 'web_3');
+    const kbs = [{ kb_id: 'kb_ops', name: '换热站运维知识库' }, { kb_id: 'kb_dev', name: '设备手册库' }];
+    context.setPendingStart('model', { package: { id: 'pkg_1', name: '包', version: '1.3.0' }, kbs, prompt: '补出处' });
+    await context.applyPendingStart(AGENTS.model, update);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({ package: { id: 'pkg_1', name: '包', version: '1.3.0', mode: 'base' }, kbs });
+    expect(host.fillComposer).toHaveBeenCalledWith('web_3', '补出处');
+  });
+
+  it('the knowledge bases still go when the package cannot be looked up', async () => {
+    call.mockRejectedValue(new Error('offline'));
+    const update = vi.fn(async () => 'web_4');
+    const kbs = [{ kb_id: 'kb_ops', name: '换热站运维知识库' }];
+    context.setPendingStart('model', { package: { id: 'pkg_1' }, kbs, prompt: '补出处' });
+    await context.applyPendingStart(AGENTS.model, update);
+    expect(update).toHaveBeenCalledWith({ kbs });
+    expect(host.fillComposer).toHaveBeenCalledWith('web_4', '补出处');
+  });
+
   it('a package alone leaves the composer as it is', async () => {
     context.setPendingStart('consume', { package: { id: 'pkg_1', name: '包', version: '1.3.0' } });
     await context.applyPendingStart(AGENTS.consume, vi.fn(async () => 'web_2'));
