@@ -240,8 +240,9 @@ class Consumer:
                     else:
                         item={'n':len(items)+1,'tool':name[:64],'status':'started','input':''}
                         items.append(item)
-                    failed=str(payload.get('status') or '').strip().lower() in ('error','failed')
-                    item['status']='failed' if failed else 'completed'
+                    status=str(payload.get('status') or '').strip().lower()
+                    failed=status in ('error','failed')
+                    item['status']='failed' if failed else 'skipped' if status=='skipped' else 'completed'
                     item['output']=preview(payload.get('output_preview'))
                     if failed:
                         error=error_text(payload.get('error'))

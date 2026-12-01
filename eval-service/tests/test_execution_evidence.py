@@ -74,6 +74,37 @@ def test_no_query_ontology_only_failure_and_success():
     assert gate(events)['status'] == 'review'
 
 
+def test_intercepted_lookup_is_neither_query_evidence_nor_a_query_failure():
+    events = replay(count=2)
+    events[1]['payload']['input_preview']['action'] = 'lookup_values'
+    events[2]['payload'].update(status='skipped', output_preview=json.dumps({
+        'status': 'skipped', 'error_code': 'VALUE_BINDING_UNSUPPORTED',
+    }))
+    collected = evidence.collect(events)
+    assert collected['trace_complete']
+    assert collected['query_failures'] == 0
+    assert [receipt['action'] for receipt in collected['receipts']] == ['query']
+    assert gate(events)['status'] == 'review'
+
+    events[3:] = [dict(events[-1], seq=4)]
+    assert gate(events)['status'] == 'missing_query'
+
+
+def test_judge_preview_keeps_query_records_when_diagnostics_exceed_its_budget():
+    events = replay()
+    finished = events[2]['payload']
+    output = json.loads(finished['output_preview'])
+    output['action_contract'] = {'response_audit': 'x' * evidence.PREVIEW_CHARS}
+    finished['output_preview'] = json.dumps(output)
+    receipt = evidence.collect(events)['receipts'][0]
+    assert json.loads(receipt['output'])['records'] == [{'count': 2}]
+    assert gate(events)['status'] == 'review'
+
+    output['truncated'] = True
+    finished['output_preview'] = json.dumps(output)
+    assert gate(events)['status'] == 'unverifiable'
+
+
 @pytest.mark.parametrize('assessment,expected', [
     ({'status': 'supported', 'reason': 'Synthetic record count matches', 'receipt_ids': ['synthetic-call-0']}, 'verified'),
     ({'status': 'supported', 'reason': 'Synthetic claim', 'receipt_ids': ['forged']}, 'unverifiable'),
