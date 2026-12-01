@@ -63,7 +63,7 @@ onto-hub 自己保存 `path → source` 的对照，用来把出处换算成知�
 | `message` | `{text}`：给用户看的一句进展，例如「提取对象：18 个，和 v1.2.0 一致；有一处要你确认。」 |
 | `message.delta` | `{text}`：流式片段 |
 | `question` | `{question_id, title, background, anchors: ["file:…"], options: [{id, label, recommended: bool}], allow_custom: bool}` |
-| `question.resolved` | `{question_id, option_id?, custom_text?, by: user\|policy}` |
+| `question.resolved` | `{question_id, option_id?, custom_text?, by: user\|policy, withdrawn?: true}`。`withdrawn` 表示没人回答、引擎把问题撤了（不是作答，不带选项）。引擎等太久撤掉的卡如果问的是已登记、还没回答的决定，不发这个事件：卡保持打开，之后的回答写进决定清单，同一个决定不再出第二张卡 |
 | `check` | `{passed: bool, items: [{id: structure\|provenance\|mapping\|…, label, status: ok\|warn\|fail, value, blocking: bool}]}` |
 | `changes` | `{added: {operations: 3, rules: 3}, added_items: [{type, key, name}], modified: [{type, key, name, summary}], removed: [{type, key, name}]}`；三个列表每类最多 500 条 |
 | `ready_to_publish` | `{counts: {objects, operations, rules, metrics, scripts}, delta: {…}}` |

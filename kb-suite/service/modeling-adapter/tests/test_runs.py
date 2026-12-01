@@ -479,6 +479,99 @@ async def test_a_card_for_a_registered_decision_gets_the_registered_sources(adap
     assert len(of_type(events, "question")) == 1  # answered on the card: not asked again from the blueprint
 
 
+async def test_a_decision_card_the_engine_drops_stays_the_one_card_and_its_answer_reaches_the_list(adapter, engine):
+    # the engine waits for a card a while, then goes on without the answer; the decision stays open in its list
+    engine.question_timeout_s = 0.3
+    engine.node_questions["core.object"] = {
+        "title": "「巡检点」和已有对象「设备」是同一个吗？", "options": ["同一个（推荐）", "不同"],
+        "sources": ["resource/others/巡检规程.pdf 第 13 页：设备上的检查位置"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    question = of_type(events, "question")[0]
+    project = next(iter(engine.projects.values()))
+    # the round went on after the engine dropped the card; before the next step the run waits for the decision
+    events = await adapter.wait_for(rid, lambda evs: _step(evs, "objects") == "done"
+                                    and of_type(evs, "state")[-1]["state"] == "waiting_user")
+    assert _step(events, "operations") in ("pending", "waiting_user")
+    assert not of_type(events, "question.resolved")  # not shown as answered: nobody answered it
+    assert len(of_type(events, "question")) == 1  # and not asked a second time from the decision list
+    assert project.blueprint["questions"][0]["answer"] is None
+
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{question['question_id']}/answer",
+                              json={"option_id": "0.0"})
+    assert resp.status_code == 200, resp.text
+    # the card's option goes to the decision list as the list's own option
+    assert project.blueprint["questions"][0]["answer"] == {"option_id": "A"}
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    assert of_type(events, "question.resolved") == [{"question_id": question["question_id"], "by": "user",
+                                                     "option_id": "0.0"}]
+    assert len(of_type(events, "question")) == 1
+
+
+async def test_a_dropped_card_answered_late_still_reaches_the_decision_list(adapter, engine):
+    engine.question_timeout_s = 0.3
+    engine.node_questions["core.object"] = {"title": "要不要合并？", "options": ["合并（推荐）", "不合并"],
+                                            "sources": ["resource/others/巡检规程.pdf 第 2 页"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    question = of_type(events, "question")[0]
+    project = next(iter(engine.projects.values()))
+    store, manager = adapter.app.state.store, adapter.app.state.manager
+    linked = lambda _: (store.question(question["question_id"]) or {}).get("data", {}).get("decision")  # noqa: E731
+    await adapter.wait_for(rid, linked)
+    # the answer was read before the adapter saw the engine drop the card: S-11 says the card is gone
+    stale = store.question(question["question_id"])
+    stale = {**stale, "data": {k: v for k, v in stale["data"].items() if k != "decision"}}
+    result = await manager.answer(stale, store.workspace(wid), ("default", "alice"), {"option_id": "0.1"})
+    assert result == {"question_id": question["question_id"], "state": "resolved"}
+    assert project.blueprint["questions"][0]["answer"] == {"option_id": "B"}
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    assert len(of_type(events, "question")) == 1
+
+
+async def test_an_answer_given_while_the_assistant_still_writes_goes_in_before_the_next_step(adapter, engine):
+    engine.question_timeout_s = 0.3
+    engine.after_drop_s = 1.0  # the round goes on a while after the card was dropped
+    engine.node_questions["core.object"] = {"title": "要不要合并？", "options": ["合并（推荐）", "不合并"],
+                                            "sources": ["resource/others/巡检规程.pdf 第 2 页"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    qid = of_type(events, "question")[0]["question_id"]
+    store = adapter.app.state.store
+    project = next(iter(engine.projects.values()))
+    await adapter.wait_for(rid, lambda _: (store.question(qid) or {}).get("data", {}).get("decision"))
+    # the decision list is locked while the round runs: the answer is taken and kept
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{qid}/answer", json={"option_id": "0.1"})
+    assert resp.status_code == 200, resp.text
+    assert project.blueprint["questions"][0]["answer"] is None
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    assert project.blueprint["questions"][0]["answer"] == {"option_id": "B"}
+    assert project.blueprint["questions"][0].get("applied")  # a later round applied it
+    assert of_type(events, "question.resolved") == [{"question_id": qid, "by": "user", "option_id": "0.1"}]
+    assert not store.deferred_answers(rid)
+
+
+async def test_a_dropped_card_without_a_registered_decision_is_withdrawn(adapter, engine):
+    engine.question_timeout_s = 0.2
+    engine.node_questions["core.object"] = {"title": "要不要合并？", "options": ["合并（推荐）", "不合并"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_finished(rid)
+    qid = of_type(events, "question")[0]["question_id"]
+    assert of_type(events, "question.resolved") == [{"question_id": qid, "by": "policy", "withdrawn": True}]
+    assert of_type(events, "finished")[-1]["state"] == "completed"
+
+
 def _validate_commands(engine) -> list[str]:
     project = next(iter(engine.projects.values()))
     texts = [e["data"]["text"] for conv in project.conversations.values() for e in conv.history

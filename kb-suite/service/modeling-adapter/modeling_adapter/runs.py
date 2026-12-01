@@ -17,6 +17,11 @@ decisions the assistant registered in the blueprint but left unanswered (BP-01 `
 them only in its inbox and does not wait for them), and answers them with BP-02, so the next command applies them.
 After the last step it asks once more (that step may register decisions while it runs) before the publish card;
 those answers are applied by one more validate round.
+A card for a registered decision that the engine drops unanswered (it waits ten minutes, then the assistant goes
+on without the answer and the decision stays open in the list) is not withdrawn: it stays open and stands for the
+decision (``data.decision``), so the decision is asked once and its answer goes in with BP-02. While the assistant
+still writes that round the list cannot be written (423 ``write_scope_locked``): the answer is kept
+(``data.deferred``) and written before the next action.
 When check reports still hold unhandled items (FL-01 ``stage`` 校验待审阅), the validate command goes with the
 engine's own inbox wording for them: a plain re-run writes new reports and leaves the old items as they are.
 
@@ -82,6 +87,8 @@ REPORTS_PENDING_STAGE = "校验待审阅"
 REPORTS_PENDING_TEXT = "处理 reports/ 下各份检查报告里还没处理的 [ ] 条目，包括之前几轮报告里留下的"
 # guided: how many times decisions registered by the last round are asked (and applied) before the publish card
 PUBLISH_DECISION_ROUNDS = 3
+# BP-02 refused while the assistant writes the round's copy of the decision list
+WRITE_LOCKED = "write_scope_locked"
 
 
 class StepFailed(Exception):
@@ -483,7 +490,30 @@ class RunDriver:
         row = self.store.question_by_ref(self.workspace["id"], "conversation", engine_ref)
         if row is None:
             return
+        if withdrawn and await self._carry_to_decision(row):
+            return
         await self.resolve(row, answer, by, withdrawn=withdrawn)
+
+    async def _carry_to_decision(self, row: dict) -> bool:
+        """An open card the engine dropped unanswered that asks a registered decision still open: it stays open
+        for that decision (True). Withdrawing it would show a dead card, and the decision would be asked again."""
+        if row["state"] != "open" or row["kind"] != "conversation":
+            return False
+        if row["data"].get("decision"):
+            return True
+        try:
+            questions = await self._blueprint_questions()
+        except ApiError as exc:
+            if exc.code == "auth_required":
+                raise
+            return False
+        decision = tr.open_decision(questions, str(row["data"].get("title") or ""))
+        if decision is None:
+            return False
+        self.store.link_decision(row["id"], str(decision["id"]))
+        logger.info("run %s: card %s dropped by the engine stays open for decision %s", self.run_id, row["id"],
+                    decision["id"])
+        return True
 
     async def resolve(self, row: dict, answer: dict, by: str, *, withdrawn: bool = False) -> None:
         if not self.store.resolve_question(row["id"]):
@@ -501,7 +531,9 @@ class RunDriver:
     async def _withdraw_stale_questions(self) -> None:
         """The round is over with nothing open: a question still open here timed out or was dropped there."""
         for row in self._open_questions():
-            if row["kind"] == "conversation" and row["conversation_id"] == self._cid():
+            if row["kind"] != "conversation" or row["conversation_id"] != self._cid() or row["data"].get("decision"):
+                continue
+            if not await self._carry_to_decision(row):
                 await self.resolve(row, {}, "policy", withdrawn=True)
 
     def _open_questions(self) -> list[dict]:
@@ -991,22 +1023,58 @@ class RunDriver:
         ``guided`` asks every one: a decision the assistant registered (``blueprint.py ask``) without putting it on a
         card stays unanswered in the engine, which builds on regardless. ``auto`` asks the goal question only;
         the engine's policy decides the rest."""
+        wrote = await self._write_deferred()
         pending = _pending_questions(await self._blueprint_questions(), goal_only=self.mode == "auto")
+        deferred = {_decision_of(row) for row in self.store.deferred_answers(self.run_id)}
+        pending = [item for item in pending if str(item.get("id")) not in deferred]
         if pending:
+            open_rows = self._open_questions()
+            # already on a card: one the engine dropped (stands for the decision) or one it still waits on
+            linked = {str(row["data"]["decision"]) for row in open_rows if row["data"].get("decision")}
+            shown = {str(row["data"].get("title") or "") for row in open_rows if row["kind"] == "conversation"}
             paths = await self._material_paths()
             for item in pending:
+                if str(item.get("id")) in linked or tr.clean_text(str(item.get("title") or "请确认"), 400) in shown:
+                    continue
                 await self._ask("blueprint", str(item.get("id")), "", tr.blueprint_question(item, paths=paths))
-        if not any(row["kind"] == "blueprint" for row in self._open_questions()):
-            return False
+        if not any(row["kind"] == "blueprint" or row["data"].get("decision") for row in self._open_questions()):
+            return wrote
         await self._wait_answers(self._recheck_decisions)
         return True
 
+    async def _write_deferred(self) -> bool:
+        """Answers the decision list could not take while the assistant wrote its round: written now, between
+        rounds, so the next command applies them. True when one went in."""
+        wrote = False
+        for row in self.store.deferred_answers(self.run_id):
+            try:
+                await RunManager.answer_decision(self.engine, self.pid, row, _decision_of(row), row["data"]["deferred"])
+                wrote = True
+            except ApiError as exc:
+                if exc.extra.get("engine_code") == WRITE_LOCKED:
+                    continue
+                if exc.code in ("auth_required", "unavailable"):
+                    raise
+                logger.warning("run %s: deferred answer to %s not taken: %s", self.run_id, _decision_of(row),
+                               exc.message)
+            self.store.defer_answer(row["id"], None)
+        return wrote
+
     async def _recheck_decisions(self) -> None:
+        """Decisions answered somewhere else (the engine's own inbox) close their cards here."""
+        linked = {str(row["data"]["decision"]): row for row in self._open_questions() if row["data"].get("decision")}
         for item in await self._blueprint_questions():
-            row = self.store.question_by_ref(self.workspace["id"], "blueprint", str(item.get("id")))
             answer = item.get("answer") or {}
-            if row is not None and row["state"] == "open" and answer:
-                await self.resolve(row, answer, "policy" if answer.get("by") == "auto" else "user")
+            if not answer:
+                continue
+            by = "policy" if answer.get("by") == "auto" else "user"
+            row = linked.get(str(item.get("id")))
+            if row is not None:
+                await self.resolve(row, tr.card_answer(row["data"].get("options") or [], item, answer), by)
+                continue
+            row = self.store.question_by_ref(self.workspace["id"], "blueprint", str(item.get("id")))
+            if row is not None and row["state"] == "open":
+                await self.resolve(row, answer, by)
 
     # ---- conclusion ----
 
@@ -1121,18 +1189,27 @@ class RunManager:
         answer = _checked_answer(question["data"], body)
         engine = self.engine_for(principal)
         pid = workspace["project_id"]
-        if question["kind"] == "conversation":
+        decision_id = str(question["data"].get("decision") or "")
+        if question["kind"] == "conversation" and not decision_id:
             try:
                 await engine.answer(pid, question["conversation_id"], question["engine_ref"], answer)
             except ApiError as exc:
-                if exc.extra.get("engine_code") == "question_gone":
+                if exc.extra.get("engine_code") != "question_gone":
+                    raise
+                # the engine dropped the card just now: a registered decision still takes the answer
+                decision_id = await self._carry(engine, pid, question)
+                if not decision_id:
                     await self._withdrawn(question)
-                raise
-        elif question["kind"] == "blueprint":
-            blueprint = await engine.blueprint(pid) or {}
-            single = {key: answer[key] for key in ("option_id", "custom_text") if answer.get(key)}
-            await engine.answer_blueprint(pid, str(blueprint.get("revision") or ""),
-                                          {"question_id": question["engine_ref"], **single})
+                    raise
+                await self.answer_decision(engine, pid, question, decision_id, answer)
+        elif question["kind"] in ("blueprint", "conversation"):
+            try:
+                await self.answer_decision(engine, pid, question, decision_id or question["engine_ref"], answer)
+            except ApiError as exc:
+                if exc.extra.get("engine_code") != WRITE_LOCKED or question["run_id"] not in self.drivers:
+                    raise
+                # the assistant is still writing this round: the run writes the answer before its next action
+                self.store.defer_answer(question["id"], answer)
         else:
             single = {key: answer[key] for key in ("option_id", "custom_text") if answer.get(key)}
             await engine.answer_suspension(pid, question["engine_ref"], single)
@@ -1143,6 +1220,24 @@ class RunManager:
         elif run is not None:
             await self._resolve_offline(run, question, answer)
         return {"question_id": question["id"], "state": "resolved"}
+
+    @staticmethod
+    async def answer_decision(engine: EngineClient, pid: str, question: dict, decision_id: str, answer: dict) -> None:
+        """BP-02 for a decision, the card's option taken to the decision's own option ids."""
+        blueprint = await engine.blueprint(pid) or {}
+        decision = next((item for item in blueprint.get("questions") or []
+                         if isinstance(item, dict) and str(item.get("id")) == decision_id), {})
+        reply = tr.decision_reply(question["data"].get("options") or [], decision, answer)
+        await engine.answer_blueprint(pid, str(blueprint.get("revision") or ""), {"question_id": decision_id, **reply})
+
+    async def _carry(self, engine: EngineClient, pid: str, question: dict) -> str:
+        """The registered decision, still open, that a dropped card asks; the card is linked to it."""
+        blueprint = await engine.blueprint(pid) or {}
+        decision = tr.open_decision(blueprint.get("questions") or [], str(question["data"].get("title") or ""))
+        if decision is None:
+            return ""
+        self.store.link_decision(question["id"], str(decision["id"]))
+        return str(decision["id"])
 
     async def _withdrawn(self, question: dict) -> None:
         driver = self.drivers.get(question["run_id"])
@@ -1177,6 +1272,11 @@ def _pending_questions(questions: list[dict], *, goal_only: bool) -> list[dict]:
     """The blueprint questions nobody answered; ``goal_only``: just the goal question (never answered by policy)."""
     return [item for item in questions
             if not item.get("answer") and item.get("id") and (item.get("kind") == "goal" or not goal_only)]
+
+
+def _decision_of(row: dict) -> str:
+    """The decision a question row answers: its own ref for a decision card, the linked one for a dropped card."""
+    return str(row["data"].get("decision") or row["engine_ref"])
 
 
 def finished(run: dict) -> bool:

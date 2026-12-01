@@ -154,3 +154,23 @@ def test_words_that_wait_for_the_user_and_decision_tickets():
     assert tr.asks_user("请确认上报线按 1% 执行。")
     assert not tr.asks_user("已完成校验，写入 设备 等条目。")
     assert tr.decision_ticket("q12") == "决定 12"
+
+
+def test_a_card_and_its_registered_decision_meet_by_title_and_option_label():
+    decision = {"id": "q1", "title": "4 条旧版规则怎么处理？", "recommended": "A", "answer": None,
+                "options": [{"id": "A", "label": "删除旧版"}, {"id": "B", "label": "只删一条"},
+                            {"id": "C", "label": "全部保留"}]}
+    card = [{"id": "0.0", "label": "删除旧版", "recommended": True}, {"id": "0.1", "label": "只删一条"},
+            {"id": "0.2", "label": "全部保留"}]
+    assert tr.open_decision([decision], "4 条旧版规则怎么处理？") is decision
+    assert tr.open_decision([{**decision, "answer": {"option_id": "A"}}], "4 条旧版规则怎么处理？") is None
+    assert tr.open_decision([decision], "别的问题") is None
+    # the card's option → the list's option; the list's own ids pass through; words go as words
+    assert tr.decision_reply(card, decision, {"option_id": "0.1"}) == {"option_id": "B"}
+    assert tr.decision_reply(card, decision, {"option_id": "A"}) == {"option_id": "A"}
+    assert tr.decision_reply(card, decision, {"custom_text": "先放着"}) == {"custom_text": "先放着"}
+    assert tr.decision_reply([{"id": "0.3", "label": "改成新版（推荐）"}], decision, {"option_id": "0.3"}) == {
+        "custom_text": "改成新版"}
+    # and back: an answer given in the engine's inbox closes the card on the card's option
+    assert tr.card_answer(card, decision, {"option_id": "C", "by": "user"}) == {"option_id": "0.2"}
+    assert tr.card_answer(card, decision, {"custom_text": "先放着"}) == {"custom_text": "先放着"}

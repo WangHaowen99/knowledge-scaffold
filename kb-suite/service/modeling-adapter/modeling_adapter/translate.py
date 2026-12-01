@@ -236,6 +236,54 @@ def blueprint_question(question: dict, *, paths: Iterable[str] = ()) -> dict:
             "allow_custom": True, "multi": False}
 
 
+def open_decision(questions: Iterable[dict], title: str) -> dict | None:
+    """The registered, still unanswered decision a card asks (BP-01 ``questions[]``).
+
+    The engine lets a card through only with the registered title (ADR-0113 question gate), so the title as the
+    contract question shows it (``clean_text``) finds it."""
+    for item in questions:
+        if not isinstance(item, dict) or item.get("answer") or not item.get("id"):
+            continue
+        if title and clean_text(str(item.get("title") or "请确认"), 400) == title:
+            return item
+    return None
+
+
+def decision_reply(card_options: Iterable[dict], decision: dict, answer: dict) -> dict:
+    """A card's answer as the decision list takes it (BP-02 ``answers[]`` item without ``question_id``).
+
+    A card first asked in the conversation has the engine's card option ids (``0.0``); the decision list has its
+    own (``A``). The same label is the same option (the gate checks that); a label it lacks goes as the user's
+    words, as the engine itself records an answer it cannot place."""
+    if answer.get("custom_text") and not answer.get("option_id"):
+        return {"custom_text": str(answer["custom_text"])}
+    chosen = str(answer.get("option_id") or "")
+    if not chosen:
+        ids = answer.get("option_ids") or []
+        chosen = str(ids[0]) if ids else ""
+    options = [item for item in decision.get("options") or [] if isinstance(item, dict)]
+    if any(str(item.get("id")) == chosen for item in options):
+        return {"option_id": chosen}
+    label = next((str(item.get("label") or "") for item in card_options if str(item.get("id")) == chosen), "")
+    plain = plain_label(label)[0]
+    match = next((item for item in options if plain_label(item.get("label"))[0] == plain), None) if plain else None
+    if match is not None:
+        return {"option_id": str(match.get("id"))}
+    return {"custom_text": plain or str(answer.get("custom_text") or "")}
+
+
+def card_answer(card_options: Iterable[dict], decision: dict, recorded: dict) -> dict:
+    """The decision list's answer (answered somewhere else) in the card's terms, for ``question.resolved``."""
+    if recorded.get("custom_text") and not recorded.get("option_id"):
+        return {"custom_text": str(recorded["custom_text"])}
+    chosen = str(recorded.get("option_id") or "")
+    label = next((plain_label(item.get("label"))[0] for item in decision.get("options") or []
+                  if isinstance(item, dict) and str(item.get("id")) == chosen), "")
+    match = next((str(item.get("id")) for item in card_options
+                  if str(item.get("id")) == chosen or (label and plain_label(item.get("label"))[0] == label)), "")
+    return {"option_id": match} if match else {}
+
+
 def suspension_question(item: dict) -> dict:
     """An auto-build ``Suspension`` (AB-14) left for a person."""
     background = "；".join(part for part in (str(item.get("reason") or ""), str(item.get("handled_as") or "")) if part)

@@ -105,6 +105,12 @@ class Fake:
     # node -> {"title", "options": [labels], "background", "sources"?}: asked once, during that node's round;
     # with ``sources`` it is registered in the decision list first
     node_questions: dict[str, dict] = field(default_factory=dict)
+    # a card nobody answers within this many seconds is withdrawn (「等待回答超时」) and the round goes on without
+    # the answer; a registered decision stays unanswered in the decision list (the engine's permission timeout)
+    question_timeout_s: float | None = None
+    # how long the round goes on after the card was dropped; meanwhile BP-02 is refused (423 write_scope_locked),
+    # as the decision list is in the round's copy the assistant is writing
+    after_drop_s: float = 0.0
     goal_question: bool = False
     # decisions research registers in the blueprint without asking them on a card
     decisions: list[dict] = field(default_factory=list)
@@ -383,7 +389,14 @@ async def _ask(fake: Fake, project: Project, conv: Conversation, spec: dict) -> 
     conv.waiters[request_id] = future
     _conv_event(project, conv, "question.asked", question)
     _set_session(project, conv, "waiting_user")
-    answer = await future
+    try:
+        answer = await asyncio.wait_for(asyncio.shield(future), fake.question_timeout_s)
+    except asyncio.TimeoutError:
+        question["state"] = "withdrawn"
+        _conv_event(project, conv, "question.withdrawn", {"question_id": request_id, "reason": "等待回答超时"})
+        _set_session(project, conv, "running")
+        await asyncio.sleep(fake.after_drop_s)
+        return
     question.update(state="answered", answer=answer)
     if registered is not None:
         registered["answer"] = {**answer, "by": "user"}
@@ -870,6 +883,8 @@ def create_fake_app(fake: Fake) -> FastAPI:  # noqa: C901 - one route table
         body = await request.json()
         if project.blueprint is None:
             raise EngineError(404, "blueprint_not_found")
+        if fake.after_drop_s and any(conv.state != "idle" for conv in project.conversations.values()):
+            raise EngineError(423, "write_scope_locked", "助手正在改这个项目，先打断或等它停下")
         if body.get("base_revision") != project.blueprint["revision"]:
             raise EngineError(409, "revision_conflict")
         for answer_item in body.get("answers") or []:

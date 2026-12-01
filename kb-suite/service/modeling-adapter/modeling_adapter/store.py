@@ -236,6 +236,30 @@ class Store:
         self._run("UPDATE questions SET run_id=? WHERE id=? AND state='open'", (rid, qid))
         return self.question(qid)
 
+    def link_decision(self, qid: str, decision_id: str) -> dict | None:
+        """An open card the engine dropped unanswered now stands for a registered decision (``data.decision``):
+        its answer goes to the decision list."""
+        row = self.question(qid)
+        if row is None or row["state"] != "open":
+            return row
+        self._run("UPDATE questions SET data=? WHERE id=? AND state='open'",
+                  (_dumps({**row["data"], "decision": decision_id}), qid))
+        return self.question(qid)
+
+    def defer_answer(self, qid: str, answer: dict | None) -> None:
+        """An answer the decision list could not take yet (the assistant is writing the round's copy); None: taken."""
+        row = self.question(qid)
+        if row is None:
+            return
+        data = {key: value for key, value in row["data"].items() if key != "deferred"}
+        if answer is not None:
+            data["deferred"] = answer
+        self._run("UPDATE questions SET data=? WHERE id=?", (_dumps(data), qid))
+
+    def deferred_answers(self, rid: str) -> list[dict]:
+        rows = self._all("SELECT * FROM questions WHERE run_id=? ORDER BY created_at", (rid,))
+        return [row for row in (self._question(r) for r in rows) if row and row["data"].get("deferred")]
+
     def question_by_ref(self, wid: str, kind: str, engine_ref: str) -> dict | None:
         return self._question(self._one("SELECT * FROM questions WHERE workspace_id=? AND kind=? AND engine_ref=?",
                                          (wid, kind, engine_ref)))
