@@ -91,6 +91,13 @@ def data_as_of(value: str | None) -> str | None:
     return f"{moment.month:02d}-{moment.day:02d} {moment.hour:02d}:{moment.minute:02d}"
 
 
+def effective_sandbox(runtime: dict) -> dict:
+    """How the consumer actually runs a package's scripts (consumer-agent/v1 §7 ``effective``); an older adapter
+    only says what is configured."""
+    configured = runtime.get("sandbox") or {}
+    return configured.get("effective") or configured
+
+
 def sandbox_word(mode: str | None) -> str:
     """How a script ran: 「沙箱」 under jiuwenbox, 「本地」 otherwise (the consumer's effective mode)."""
     return "沙箱" if mode == "jiuwenbox" else "本地"

@@ -154,8 +154,7 @@ def query_record(entries: list[dict], *, connector: dict | None) -> dict:
 def calc_record(*, path: str, version: str, elapsed_ms: int, ok: bool, arguments: Any, output: Any, source: str,
                 runtime: dict) -> dict:
     configured = runtime.get("sandbox") or {}
-    # how scripts actually run (consumer-agent/v1 §7 ``effective``); older adapters only say what is configured
-    sandbox = configured.get("effective") or configured
+    sandbox = fmt.effective_sandbox(runtime)
     word = fmt.sandbox_word(sandbox.get("mode"))
     name = os.path.basename(path) or path
     folder = os.path.dirname(path)

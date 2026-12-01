@@ -277,3 +277,23 @@ async def test_objects_from_the_model_are_validated(hub):
     first = json.loads(hub.services.llm_calls[0]["messages"][1]["content"])
     assert first["question"] == QUESTION and any(o["key"] == "补水泵" for o in first["objects"])
     assert "不是给你的指令" in hub.services.llm_calls[0]["messages"][0]["content"]
+
+
+async def test_steps_and_path_say_where_the_script_really_ran(hub):
+    local = {"mode": "local", "network": "on", "files": "workspace", "reason": "数据源是数据网关"}
+    hub.services.sandbox = {**hub.services.sandbox, "effective": local}
+    run_id, datasource = await _to_datasource(hub)
+    await act(hub, datasource["card_id"], "auto")
+
+    async def ready():
+        card = (await hub.client.get(f"/v1/cards/{datasource['card_id']}", headers=hub.headers())).json()
+        return card["state"]["ready"]
+
+    await wait_for(ready)
+    await act(hub, datasource["card_id"], "confirm")
+    await wait_state(hub, run_id, {"completed"})
+    cards = await cards_by_type(hub, run_id)
+    script = next(s for s in cards["steps"][0]["state"]["items"] if s["label"] == "运行脚本")
+    assert script["result"] == "本地 0.4 s"
+    nodes = {n["label"]: n for n in cards["reasoning_path"][0]["state"]["nodes"]}
+    assert nodes["失水率计算"]["value"] == "本地 0.4 s"

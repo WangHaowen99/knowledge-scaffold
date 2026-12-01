@@ -310,6 +310,8 @@ class FakeServices:
         self.workspaces: list[dict] = []
         self.mapped = False
         self.consumer_runs: list[dict] = []
+        # consumer-adapter's GET /v1/runtime sandbox (an older adapter: no ``effective``)
+        self.sandbox: dict = {"mode": "jiuwenbox", "network": "off", "files": "read_only_package", "timeout_s": 10}
         self.consumer_puts: list[dict] = []
         self.auto_jobs: list[dict] = []
         self.llm_replies: list[dict] = []
@@ -397,8 +399,7 @@ class FakeServices:
         if path == "/v1/health":
             return _json({"ok": True})
         if path == "/v1/runtime":
-            return _json({"sandbox": {"mode": "jiuwenbox", "network": "off", "files": "read_only_package",
-                                      "timeout_s": 10}, "model": {"name": "qwen-plus"}})
+            return _json({"sandbox": self.sandbox, "model": {"name": "qwen-plus"}})
         if path == "/v1/runtime/model":
             return _json({})
         if path.startswith("/v1/packages/") and method == "PUT":

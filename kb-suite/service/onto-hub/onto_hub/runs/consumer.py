@@ -605,7 +605,7 @@ class ConsumerFlow:
             output=result if result is not None else output.get("stdout"), source=self._script_source(path),
             runtime=runtime))
         call.update(record=record["evidence_id"], script=record["title"],
-                    word=fmt.sandbox_word((runtime.get("sandbox") or {}).get("mode")))
+                    word=fmt.sandbox_word(fmt.effective_sandbox(runtime).get("mode")))
         self.path.set_value(call["target_id"], f"{call['word']} {fmt.seconds(call['elapsed_ms'])}")
         for metric in self.index.of_type("metric"):
             value = metric_value(self.index, str(metric["id"]), result)
@@ -683,7 +683,7 @@ class ConsumerFlow:
         if kind == "query_data":
             return f"{sum(int(c.get('rows') or 0) for c in done)} 行"
         if kind == "run_script":
-            word = done[0].get("word") or "沙箱"
+            word = done[0].get("word") or "本地"
             if len(done) == 1:
                 return f"{word} {fmt.seconds(done[0].get('elapsed_ms'))}"
             return f"{word} {len(done)} 次"
@@ -801,7 +801,7 @@ class ConsumerFlow:
             if call["kind"] == "run_script" and call.get("script"):
                 scripts.setdefault(call["script"], []).append(call)
         for script, calls in scripts.items():
-            word = calls[0].get("word") or "沙箱"
+            word = calls[0].get("word") or "本地"
             items.append({"kind": "script", "id": script, "title": script, "meta": f"{word}运行 {len(calls)} 次"})
         await self.ctx.reference(items)
 
