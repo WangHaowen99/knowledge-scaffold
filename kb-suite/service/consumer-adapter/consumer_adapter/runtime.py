@@ -23,11 +23,19 @@ from .identity import EngineAuth, with_engine_token
 logger = logging.getLogger(__name__)
 
 
+LOCAL = {"mode": "local", "network": "on", "files": "workspace"}
+# the consumer tries jiuwenbox only for nl2sql_http and mindsdb data sources; a package here is bound to the data
+# gateway (api_gateway), so its scripts fall back to a local subprocess (logged there as SANDBOX_SECURITY_FALLBACK)
+GATEWAY_FALLBACK = "数据源是数据网关（api_gateway）时消费端不进沙箱，脚本在消费端旁的子进程里运行"
+
+
 def sandbox_view(settings: Settings, timeout_s: int) -> dict[str, Any]:
+    """What the deployment configured, and under ``effective`` how a package's script actually runs."""
     if settings.sandbox_mode == "jiuwenbox":
-        # jiuwenbox mounts the package read-only and allows egress only to the run's data proxy
-        return {"mode": "jiuwenbox", "network": "off", "files": "read_only_package", "timeout_s": timeout_s}
-    return {"mode": "local", "network": "on", "files": "workspace", "timeout_s": timeout_s}
+        # jiuwenbox would mount the package read-only and allow egress only to the run's data proxy
+        return {"mode": "jiuwenbox", "network": "off", "files": "read_only_package", "timeout_s": timeout_s,
+                "effective": {**LOCAL, "reason": GATEWAY_FALLBACK}}
+    return {**LOCAL, "timeout_s": timeout_s, "effective": dict(LOCAL)}
 
 
 def effective_model(config: Mapping[str, Any]) -> str | None:

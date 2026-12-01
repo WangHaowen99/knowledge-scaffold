@@ -57,7 +57,7 @@ onto-hub 对「消费引擎」的要求。消费引擎加载本体包、回答�
 
 ## 7. 运行环境（设置页、计算抽屉用）
 
-`GET /v1/runtime`：`{sandbox: {mode: "jiuwenbox"\|"local", network: "off"\|"on", files: "read_only_package"\|"workspace", timeout_s}, model: {name}}`。
+`GET /v1/runtime`：`{sandbox: {mode: "jiuwenbox"\|"local", network: "off"\|"on", files: "read_only_package"\|"workspace", timeout_s, effective: {mode, network, files, reason?}}, model: {name}}`。`mode` 等是部署配置；`effective` 是本体包脚本实际怎么跑：消费端只对 nl2sql_http、mindsdb 数据源进沙箱，绑数据网关的包退回本地子进程，证据链按 `effective` 写。
 
 `PUT /v1/runtime/model`：`{name, base_url_env?}`，由 onto-hub 下发共用设置。
 

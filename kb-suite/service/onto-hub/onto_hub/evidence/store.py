@@ -153,7 +153,9 @@ def query_record(entries: list[dict], *, connector: dict | None) -> dict:
 
 def calc_record(*, path: str, version: str, elapsed_ms: int, ok: bool, arguments: Any, output: Any, source: str,
                 runtime: dict) -> dict:
-    sandbox = runtime.get("sandbox") or {}
+    configured = runtime.get("sandbox") or {}
+    # how scripts actually run (consumer-agent/v1 §7 ``effective``); older adapters only say what is configured
+    sandbox = configured.get("effective") or configured
     word = fmt.sandbox_word(sandbox.get("mode"))
     name = os.path.basename(path) or path
     folder = os.path.dirname(path)
@@ -164,7 +166,8 @@ def calc_record(*, path: str, version: str, elapsed_ms: int, ok: bool, arguments
         "detail": {"script": {"path": path, "package_version": version}, "elapsed_ms": elapsed_ms,
                    "exit_code": exit_code, "input": arguments, "output": output,
                    "sandbox": {"network": sandbox.get("network"), "files": sandbox.get("files"),
-                               "timeout_s": sandbox.get("timeout_s"), "mode": sandbox.get("mode")},
+                               "timeout_s": configured.get("timeout_s"), "mode": sandbox.get("mode"),
+                               "reason": sandbox.get("reason")},
                    "source": source, "title": f"{name} · {word}运行",
                    "meta": _dotted(f"本体包 v{version}", _dir(folder), fmt.seconds(elapsed_ms), f"退出码 {exit_code}")},
     }

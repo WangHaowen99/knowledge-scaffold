@@ -92,5 +92,5 @@ def data_as_of(value: str | None) -> str | None:
 
 
 def sandbox_word(mode: str | None) -> str:
-    """How a script ran: 「沙箱」 under jiuwenbox, 「本地」 otherwise (as the consumer is configured)."""
+    """How a script ran: 「沙箱」 under jiuwenbox, 「本地」 otherwise (the consumer's effective mode)."""
     return "沙箱" if mode == "jiuwenbox" else "本地"

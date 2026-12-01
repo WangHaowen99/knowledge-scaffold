@@ -8,7 +8,8 @@ import secrets
 async def test_runtime_reports_local_scripts_by_default(stack):
     async with stack.client() as client:
         resp = await client.get("/v1/runtime")
-    assert resp.json() == {"sandbox": {"mode": "local", "network": "on", "files": "workspace", "timeout_s": 120},
+    assert resp.json() == {"sandbox": {"mode": "local", "network": "on", "files": "workspace", "timeout_s": 120,
+                                       "effective": {"mode": "local", "network": "on", "files": "workspace"}},
                            "model": {"name": "model-a"}}
 
 
@@ -18,8 +19,11 @@ async def test_runtime_reports_jiuwenbox_when_the_deployment_declares_it(stack_f
         {"id": "p1", "model": "model-b", "is_default": True}, {"id": "p2", "model": "model-c", "is_default": False}]
     async with stack.client() as client:
         resp = await client.get("/v1/runtime")
-    assert resp.json()["sandbox"] == {"mode": "jiuwenbox", "network": "off", "files": "read_only_package",
-                                      "timeout_s": 120}
+    sandbox = resp.json()["sandbox"]
+    assert {k: sandbox[k] for k in ("mode", "network", "files", "timeout_s")} == {
+        "mode": "jiuwenbox", "network": "off", "files": "read_only_package", "timeout_s": 120}
+    # scripts of a package bound to the data gateway still run locally
+    assert sandbox["effective"]["mode"] == "local" and "api_gateway" in sandbox["effective"]["reason"]
     assert resp.json()["model"] == {"name": "model-b"}
 
 
