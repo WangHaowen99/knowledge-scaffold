@@ -19,8 +19,15 @@ const STREAM_PATH = '/ws/plugins/kb-onto';
 const AUTH_SESSION_KEY = 'jiuwenswarm.auth.sessionId';
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: unknown) => void; timer: number };
-type ResFrame = { type?: string; id?: string; ok?: boolean; payload?: { result?: unknown }; error?: string; code?: string };
+type ResFrame = { type?: string; id?: string; ok?: boolean; payload?: unknown; error?: string; code?: string };
 type StreamFrame = { type?: string; id?: string; seq?: number; event?: string; data?: unknown; code?: string; message?: string };
+
+/** A `res` frame: the host's channel puts the method's answer in `payload` as it is ({status, body, headers}). */
+export function settle(msg: ResFrame): { ok: true; value: unknown } | { ok: false; error: ApiError } {
+  if (msg.ok) return { ok: true, value: msg.payload };
+  const status = (msg.payload as { status?: unknown } | undefined)?.status;
+  return { ok: false, error: new ApiError(msg.code ?? 'error', msg.error ?? '请求失败', typeof status === 'number' ? status : 502) };
+}
 
 function wsBase(): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -120,8 +127,9 @@ export class PluginTransport implements Transport {
     if (!entry) return;
     this.pending.delete(msg.id);
     window.clearTimeout(entry.timer);
-    if (msg.ok) entry.resolve(msg.payload?.result);
-    else entry.reject(new ApiError(msg.code ?? 'error', msg.error ?? '请求失败', 502));
+    const settled = settle(msg);
+    if (settled.ok) entry.resolve(settled.value);
+    else entry.reject(settled.error);
   }
 
   private failPending(): void {
