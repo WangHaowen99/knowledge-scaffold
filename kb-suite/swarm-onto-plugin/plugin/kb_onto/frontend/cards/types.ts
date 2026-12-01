@@ -197,7 +197,8 @@ export interface SourceEvidence {
   kind: 'source';
   doc?: SourceDoc;
   page_text?: Array<{ kind: 'h3' | 'h4' | 'p'; text: string; highlight?: boolean }>;
-  header?: string | string[];
+  /** the page's running head: the document on the left, its chapter on the right */
+  header?: { title?: string; section?: string };
   footer?: string;
   open_link?: string;
 }

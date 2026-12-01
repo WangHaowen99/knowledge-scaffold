@@ -78,7 +78,7 @@ const EVIDENCE: Record<string, Json> = {
     kind: 'source',
     doc: { kind: 'kb', kb_id: 'kb_demo0003', doc_id: 'doc_demo01', title: '一次网运行调度规程（2025 修订）.pdf',
       kb_name: '换热站运维知识库', folder: '运行规程/一次网', page: 12, locator: '4.2 节' },
-    header: ['一次网运行调度规程（2025 修订）', '第四章 失水与补水'],
+    header: { title: '一次网运行调度规程（2025 修订）', section: '第四章 失水与补水' },
     page_text: [
       { kind: 'h3', text: '第四章　失水与补水' },
       { kind: 'h4', text: '4.1　一般规定' },

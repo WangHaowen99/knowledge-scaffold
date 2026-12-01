@@ -112,11 +112,16 @@ function CalcBody({ ev }: { ev: CalcEvidence }) {
   );
 }
 
+/** The running head's parts, document first (a part onto-hub left empty is not shown). */
+export function headerParts(header: SourceEvidence['header']): string[] {
+  return [header?.title, header?.section].filter((part): part is string => typeof part === 'string' && part !== '');
+}
+
 function SourceBody({ ev }: { ev: SourceEvidence }) {
   const doc = ev.doc || {};
   const where = doc.page ? `第 ${doc.page} 页` : doc.locator || '';
   const meta = [doc.kb_name, (doc.folder || '').split('/').filter(Boolean).join(' / '), where].filter(Boolean).join(' · ');
-  const header = Array.isArray(ev.header) ? ev.header : [ev.header || ''];
+  const header = headerParts(ev.header);
   return (
     <>
       <Head icon={<FileBadge kind={fileKind(doc.title)} size="xl" />} title={doc.title || ''} meta={meta} />

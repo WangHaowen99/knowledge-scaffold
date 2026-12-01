@@ -112,7 +112,7 @@ provider 不解析卡片。onto-hub 保证：同一张卡片在文本里只出�
 |---|---|
 | `query` | `{connector: {name, type}, generated_by: "mapping", account: "readonly", elapsed_ms, queries: [{title, statement, language: sql\|cypher, columns, rows (≤50), row_count, highlight_column?, note}]}`。数据来自 onto-data 的查询日志，见 `ontology-data/v1` §7 |
 | `calc` | `{script: {path, package_version}, elapsed_ms, exit_code, input, output, sandbox: {network, files, timeout_s}, source}`。`sandbox` 按消费端实际的运行方式如实填写 |
-| `source` | `{doc: 出处项里的 doc, page_text: [{kind: h3\|h4\|p, text, highlight: bool}], header, footer, open_link}`。PDF、Excel 能定位到页；Word 只能到段落 |
+| `source` | `{doc: 出处项里的 doc, page_text: [{kind: h3\|h4\|p, text, highlight: bool}], header: {title, section}, footer, open_link}`（`header` 是页眉：左边文档名、右边章节）。PDF、Excel 能定位到页；Word 只能到段落 |
 | `rule` | `{entry_id, title, summary, path, version}` |
 
 最坏大小：`query` 每段 50 行、每个单元格截到 200 字；`source` 一页正文截到 6000 字。
