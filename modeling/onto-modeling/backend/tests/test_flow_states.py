@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 
@@ -216,6 +217,39 @@ def _commit_file(root: Path, rel: str, text: str) -> None:
     (root / rel).write_text(text, encoding="utf-8")
     proc.run(["git", "add", rel], cwd=root, check=True)
     proc.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", rel], cwd=root, check=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("report_changed", [False, True])
+def test_research_index_refresh_preserves_real_report_changes(tmp_path, legacy, report_changed):
+    """合成报告：目录和蓝图更新不让提取过期，旧基线迁移也不能掩盖正文变更。"""
+    root = _gate_root(tmp_path)
+    (root / "research").mkdir()
+    _commit_file(root, "research/index.md", "# 合成资料分析目录\n")
+    _commit_file(root, "research/report_a.md", "# 合成资料分析\n原始合成要求。\n")
+    flow = {"nodes": [{"id": "core.object", "done": ["object"], "stale_on": ["research"]}], "probes": {}}
+    hits = {"core.object": True}
+    node_state.compute(root, flow, hits)
+    stored = node_state.load(root)
+    if legacy:
+        tree = proc.git(root, "ls-tree", "-r", "HEAD", "--", "research")
+        old_fp = hashlib.sha256(tree.encode("utf-8")).hexdigest()[:16]
+        stored["nodes"]["core.object"].update(fp=old_fp, kinds={"research": old_fp})
+        stored["nodes"]["core.object"].pop("fp_version")
+        node_state.save(root, stored)
+    baseline = stored["nodes"]["core.object"]["rev"]
+    _commit_file(root, "research/blueprint.json", '{"questions": []}\n')
+    _commit_file(root, "research/index.md", "# 合成资料分析目录\n- report_a.md\n- blueprint.json\n")
+    if report_changed:
+        _commit_file(root, "research/report_a.md", "# 合成资料分析\n新增合成要求。\n")
+    result = node_state.compute(root, flow, hits)["core.object"]
+    assert result["state"] == ("stale" if report_changed else "confirmed")
+    if report_changed:
+        assert result["changed"] == ["research"]
+    saved = node_state.load(root)["nodes"]["core.object"]
+    assert saved["rev"] == baseline
+    assert saved["fp_version"] == node_state.FINGERPRINT_VERSION
+    assert node_state.fingerprint(root, ["research"], rev=baseline) == saved["fp"]
 
 
 def test_stale_gate_blocks_publish_but_not_modeling_steps(tmp_path):

@@ -182,9 +182,16 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False) -> list[dict]
     """一轮出 result 之后：执行记录记为等待或完成，任务收尾，项目流重算流程；返回要广播的下一步建议。"""
     bound: set[str] = set()
     if session.exec_id and not session.interrupting:  # 打断中先出的 result：执行记录由打断记为中断
+        flow = _flow(session.cwd)
         record = _safe("执行记录收尾", exec_records.finish_turn, session.project_id, session.exec_id, session.cwd,
-                       waiting_user=waiting_user, flow=_flow(session.cwd), wrap_up=not failed)
+                       waiting_user=waiting_user, flow=flow, wrap_up=not failed)
         if record is not None:
+            if record.get("state") == "done" and not failed and not waiting_user:
+                from ...api import deps
+                from . import completion
+
+                _safe("确认无内容变更的提取", completion.confirm_unchanged, deps.workspaces,
+                      session.cwd, flow, record)
             if record.get("task_id"):
                 bound.add(record["task_id"])
             _safe("发执行记录", publish_exec, session.project_id, record, session.cwd)
