@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import zipfile
@@ -257,6 +258,49 @@ async def test_steer_and_interrupt_go_to_the_run(key: str) -> None:
     await harness.stop()
 
     assert stack.posted("/v1/runs/run_1/steer")[0]["body"] == {"text": "再加一条规则"}
+    assert len(stack.posted("/v1/runs/run_1/cancel")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_loses_its_run_cancels_it(key: str) -> None:
+    del key
+    stack = Stack(events=[("state", {"state": "running"}), ("output.delta", {"text": "半截"})])
+    harness = make(stack, reconnect_max_attempts=1)
+    await harness.start(context())
+    end = finished(await run_turn(harness))
+    await harness.stop()
+
+    assert end.kind is TurnEventKind.FAILED and end.result.error.code == "STREAM_LOST"
+    # the run on onto-hub would build on unseen: cancelled once, not again when the harness stops
+    assert len(stack.posted("/v1/runs/run_1/cancel")) == 1
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_harness_cancels_the_run_still_going(key: str) -> None:
+    del key
+    stack = Stack()
+    opened, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/events"):
+            async def frames():
+                yield b'id: 1\nevent: state\ndata: {"state": "running"}\n\n'
+                opened.set()
+                await cancelled.wait()  # the run goes on until onto-hub takes the cancel
+                yield b'id: 2\nevent: finished\ndata: {"state": "cancelled"}\n\n'
+
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=frames())
+        if request.url.path.endswith("/cancel"):
+            cancelled.set()
+        return stack.handle(request)
+
+    harness = ModelingHarness(OntoHarnessConfig.from_mapping({"reconnect_backoff_s": 0.01}),
+                              transport=httpx.MockTransport(handle))
+    await harness.start(context())
+    await harness.send(HarnessInput(content=envelope("构建示例本体")))
+    await asyncio.wait_for(opened.wait(), 5)
+    await asyncio.wait_for(harness.stop(), 10)
+
     assert len(stack.posted("/v1/runs/run_1/cancel")) == 1
 
 

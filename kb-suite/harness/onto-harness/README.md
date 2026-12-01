@@ -29,7 +29,7 @@ One code base (`onto_harness/`), two wheels: `packaging/kb-modeling` and `packag
 
 RSI evaluation: when the start context's `metadata` has an `rsi` key (a case Swarm's RSI starts), the provider first writes `metadata.session_context` (`{package: {id, version, mode: "locked"}, kbs?, connectors?}`) to `PUT /v1/sessions/{host_session_id}/context` with `agent` set, then creates the run as usual; the candidate prompt arrives as the system prompt and goes out as `instructions`.
 
-Steering (text added while a run goes on) is `POST /v1/runs/{id}/steer`; interrupting is `POST /v1/runs/{id}/cancel`.
+Steering (text added while a run goes on) is `POST /v1/runs/{id}/steer`; interrupting is `POST /v1/runs/{id}/cancel`. A run must not go on where nobody sees it: the provider also cancels it when the turn ends without the run's `finished` (the stream stayed lost after the reconnects) and when the harness stops while it is still going.
 
 Artifacts: only links on onto-hub's own origin are fetched (the request carries the service key), at most `max_file_bytes` (64 MB), written under a temporary name and renamed. Without a working directory, or when the download fails, the turn goes on without the file.
 

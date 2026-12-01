@@ -19,6 +19,7 @@ The agent itself runs behind onto-hub; this harness only translates.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -61,6 +62,8 @@ VERSION = "0.1.0"
 RUNS_PATH = "v1/runs"
 SESSIONS_PATH = "v1/sessions"
 _CONTEXT_KEYS = ("kbs", "package", "connectors")
+# how long stopping the harness waits for onto-hub to take the cancel of a run still going
+STOP_CANCEL_TIMEOUT_S = 5.0
 _UNSAFE_NAME = re.compile(r"[\\/:*?\"<>|\x00-\x1f\x7f]+")
 
 
@@ -141,6 +144,8 @@ class OntoHubHarness(SerializedTurnHarness):
         self._instructions = ""
         self._turns = 0
         self._run_id: str | None = None
+        # the run is still going on onto-hub: no ``finished`` read and no cancel taken
+        self._run_open = False
         self._run_started = asyncio.Event()
         self._stream: httpx.Response | None = None
         self._abort_timer: asyncio.Task[None] | None = None
@@ -208,6 +213,10 @@ class OntoHubHarness(SerializedTurnHarness):
         return text
 
     async def _close_session(self) -> None:
+        # stopping the harness ends its accepted turns: a run still going on onto-hub would build on unseen
+        if self._run_open and self._http is not None:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._cancel_run(), STOP_CANCEL_TIMEOUT_S)
         stream, self._stream = self._stream, None
         if stream is not None:
             await stream.aclose()
@@ -318,10 +327,18 @@ class OntoHubHarness(SerializedTurnHarness):
                                          category="server_unavailable", retryable=True))
         state.run_id = run_id
         self._run_id = run_id
+        self._run_open = True
         self._run_started.set()
         if turn.abort_requested:
             await self._cancel_run()
         failure = await self._follow(turn, state, headers)
+        if state.finished:
+            self._run_open = False
+        elif self._run_open and not turn.stop_requested:
+            # the turn is over without the run's end (stream lost, aborted before it settled): the run must not go on
+            # unseen; when the harness stops, closing the session does this
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._cancel_run(), STOP_CANCEL_TIMEOUT_S)
         timer, self._abort_timer = self._abort_timer, None
         if timer is not None:
             timer.cancel()
@@ -428,12 +445,18 @@ class OntoHubHarness(SerializedTurnHarness):
             headers = await self._headers()
             resp = await self._http.post(f"{RUNS_PATH}/{self._run_id}/{action}", json=body or {}, headers=headers)
         except (httpx.HTTPError, TrustFailed) as exc:
-            logger.warning("%s: %s failed: %s", self.card.name, action, type(exc).__name__)
+            logger.warning("%s: %s of run %s failed: %s", self.card.name, action, self._run_id, type(exc).__name__)
             return False
-        return resp.status_code < 400
+        if resp.status_code >= 400:
+            logger.warning("%s: onto-hub refused %s of run %s: HTTP %d", self.card.name, action, self._run_id,
+                           resp.status_code)
+            return False
+        return True
 
     async def _cancel_run(self) -> None:
-        await self._post_run("cancel")
+        logger.info("%s: cancelling run %s", self.card.name, self._run_id)
+        if await self._post_run("cancel"):
+            self._run_open = False
 
     async def _steer(self, turn: PendingTurn, content: HarnessInput, *, message_id: str | None = None) -> None:
         _ = turn, message_id
