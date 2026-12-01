@@ -53,7 +53,6 @@ TODO_STATUS = {
 }
 WAITING_NOTE = "等你确认"
 REFERENCE_KINDS = frozenset({"package", "kb", "connector", "script"})
-TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
 
 
 def json_safe(value: Any) -> Any:
@@ -142,6 +141,8 @@ class RunTurnState:
     error: TurnError | None = None
     last_seq: int = 0
     artifacts: int = 0
+    # set by the ``finished`` event only: onto-hub sends ``state: failed`` first and the error with ``finished``
+    ended: bool = False
 
     def _output_id(self) -> str:
         return f"{self.run_id}:answer"
@@ -206,6 +207,7 @@ class RunTurnState:
         return [Mapped(UsageUpdatedEvent(usage=TurnUsage(**delta), mode=UsageUpdateMode.DELTA))]
 
     def _finish(self, data: dict[str, Any]) -> None:
+        self.ended = True
         state = data.get("state")
         self.state = state if isinstance(state, str) else "failed"
         error = data.get("error")
@@ -221,7 +223,7 @@ class RunTurnState:
 
     @property
     def finished(self) -> bool:
-        return self.state in TERMINAL_STATES
+        return self.ended
 
     def _messages(self, final_text: str) -> tuple[TurnMessage, ...]:
         messages = [TurnMessage(

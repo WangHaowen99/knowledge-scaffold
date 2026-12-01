@@ -232,6 +232,20 @@ async def test_a_failed_run_fails_the_turn(key: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_error_comes_with_finished_after_the_state(key: str) -> None:
+    del key
+    failed = {"state": "failed", "error": {"code": "bad_request", "message": "请先在输入框下方选择本体包"}}
+    stack = Stack(events=[("state", {"state": "failed"}), ("finished", failed)])
+    harness = make(stack)
+    await harness.start(context())
+    end = finished(await run_turn(harness))
+    await harness.stop()
+
+    assert end.kind is TurnEventKind.FAILED
+    assert (end.result.error.code, end.result.error.message) == ("bad_request", "请先在输入框下方选择本体包")
+
+
+@pytest.mark.asyncio
 async def test_steer_and_interrupt_go_to_the_run(key: str) -> None:
     del key
     stack = Stack()
