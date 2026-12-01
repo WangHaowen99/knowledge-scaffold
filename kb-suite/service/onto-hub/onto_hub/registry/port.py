@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import time
 from collections import OrderedDict
 from typing import Any, Callable, Protocol
 
@@ -22,6 +23,7 @@ from ..clients.kbgw import KbgwClient
 from . import access as acl
 from . import diff as diffs
 from . import events as ev
+from . import materials as mats
 from . import provenance as prov
 from . import versioning, views
 from .mappings import digest, render_zip
@@ -43,6 +45,8 @@ REQUEST_STATES = ("queued", "running", "done", "failed", "cancelled")
 LINEAGE_PREVIEW = 5
 LINEAGE_MAX = 200
 DIFF_IN_OVERVIEW = 20
+# a package whose materials kb-gateway could not give ids is asked again after this long
+IDS_RETRY_S = 300.0
 
 # answer guides keep this many history entries; the text is capped like a run's instructions
 HISTORY_KEPT = 20
@@ -115,6 +119,8 @@ class Registry:
         self._clock = clock or _utc_now
         self._parsed: OrderedDict[tuple[str, str, str], ParsedPackage] = OrderedDict()
         self._locks: dict[str, asyncio.Lock] = {}
+        self._ids_locks: dict[str, asyncio.Lock] = {}
+        self._ids_asked: dict[str, float] = {}
 
     # ---------- rows ----------
 
@@ -273,22 +279,37 @@ class Registry:
 
         None when the anchor's material is unknown or no longer in the knowledge base.
         """
-        item = await self.resolver(package_id).item(anchor)
+        item = await (await self.resolver(package_id)).item(anchor)
         return item["doc"] if item["resolvable"] else None
 
     async def source_item(self, package_id: str, anchor: str, quote: str = "") -> dict:
         """The whole §6 provenance item of an anchor (not in the port)."""
-        return await self.resolver(package_id).item(anchor, quote)
+        return await (await self.resolver(package_id)).item(anchor, quote)
 
     async def remember_material(self, package_id: str, *, path: str, source: dict) -> None:
+        """Record which document a material path stands for.
+
+        Records of the same document share their ids: modeling registers 「a_b.pdf」 with ids, the seeded
+        「a b.pdf」 without; whichever comes second, both end up with the ids.
+        """
         self.need_package(package_id)
         parts = prov.split_anchor(f"file:{path}")
         if parts is None:
             raise ApiError("bad_request", f"资料路径不合法：{path!r}")
-        values = {"source": prov.clean_source(source or {}), "updated_at": self._now()}
+        path, stamp = parts[0], self._now()
         with self.store.transaction() as conn:
-            if not Store.update(conn, "materials", {"package_id": package_id, "path": parts[0]}, values):
-                Store.insert(conn, "materials", {"package_id": package_id, "path": parts[0], **values})
+            rows = {r["path"]: r["source"] for r in conn.execute(
+                "SELECT path, source FROM materials WHERE package_id = ? ORDER BY rowid", (package_id,))}
+            rows[path] = prov.clean_source(source or {})
+            borrowed = mats.borrow_ids(rows)
+            values = {"source": mats.with_ids(rows[path], borrowed.pop(path, {})), "updated_at": stamp}
+            if not Store.update(conn, "materials", {"package_id": package_id, "path": path}, values):
+                Store.insert(conn, "materials", {"package_id": package_id, "path": path, **values})
+            for other, ids in borrowed.items():
+                Store.update(conn, "materials", {"package_id": package_id, "path": other},
+                             {"source": mats.with_ids(rows[other], ids), "updated_at": stamp})
+        # a new record may be what the others were waiting for
+        self._ids_asked.pop(package_id, None)
 
     async def role_of(self, caller: Caller, package_id: str) -> str | None:
         row = self.package_row(package_id)
@@ -421,9 +442,51 @@ class Registry:
         self._remember_parsed(package_id, version, row["digest"], parsed)
         return parsed
 
-    def resolver(self, package_id: str) -> prov.Resolver:
-        rows = self.store.all("SELECT path, source FROM materials WHERE package_id = ?", (package_id,))
-        return prov.Resolver(self.kbgw, {r["path"]: r["source"] for r in rows})
+    async def resolver(self, package_id: str) -> prov.Resolver:
+        return prov.Resolver(self.kbgw, await self.material_sources(package_id))
+
+    def _material_rows(self, package_id: str) -> dict[str, dict[str, Any]]:
+        rows = self.store.all("SELECT path, source FROM materials WHERE package_id = ? ORDER BY rowid",
+                              (package_id,))
+        return {r["path"]: r["source"] for r in rows}
+
+    async def material_sources(self, package_id: str) -> dict[str, dict[str, Any]]:
+        """The package's material records (path → source, in recorded order), knowledge-base ids filled in.
+
+        A record of a knowledge-base document without ``doc_id`` (a seeded package names its documents only) takes
+        the ids of another record of the same document, else they are looked up in kb-gateway by knowledge base
+        name, folder and title. Found ids are written to the record, so this costs nothing once every record has
+        them; a package kb-gateway could not complete is asked again after ``IDS_RETRY_S``. While one read looks
+        ids up, the others go on with the records as they are.
+        """
+        rows = self._material_rows(package_id)
+        lock = self._ids_locks.setdefault(package_id, asyncio.Lock())
+        if not any(mats.needs_ids(s) for s in rows.values()) or lock.locked():
+            return rows
+        async with lock:
+            rows = self._material_rows(package_id)
+            found = mats.borrow_ids(rows)
+            missing = {p: s for p, s in rows.items() if p not in found and mats.needs_ids(s)}
+            asked = self._ids_asked.get(package_id)
+            if missing and self.kbgw is not None and (asked is None or time.monotonic() - asked >= IDS_RETRY_S):
+                self._ids_asked[package_id] = time.monotonic()
+                found.update(await mats.look_up(self.kbgw, missing))
+            if found:
+                self._write_ids(package_id, found)
+            return self._material_rows(package_id) if found else rows
+
+    def _write_ids(self, package_id: str, found: dict[str, mats.Ids]) -> None:
+        """Add ids to records that still lack them (a registration meanwhile wins)."""
+        stamp = self._now()
+        with self.store.transaction() as conn:
+            for path, ids in found.items():
+                row = conn.execute("SELECT source FROM materials WHERE package_id = ? AND path = ?",
+                                   (package_id, path)).fetchone()
+                if row is None or not mats.needs_ids(row["source"]):
+                    continue
+                Store.update(conn, "materials", {"package_id": package_id, "path": path},
+                             {"source": mats.with_ids(row["source"], ids), "updated_at": stamp})
+        logger.info("filled knowledge-base ids of %d materials", len(found))
 
     # ---------- packages (API) ----------
 
@@ -483,6 +546,7 @@ class Registry:
             await asyncio.to_thread(self.store.remove_package_files, package_id)
         for key in [k for k in self._parsed if k[0] == package_id]:
             self._parsed.pop(key, None)
+        self._ids_asked.pop(package_id, None)
         if self.evaluations is not None:
             self.evaluations.forget_package(package_id)
         if self.data is not None:
@@ -566,7 +630,7 @@ class Registry:
         if entry is None:
             raise ApiError("not_found", f"条目 {entry_id} 不存在")
         out = views.entry_base(package, entry)
-        resolver = self.resolver(package_id)
+        resolver = await self.resolver(package_id)
         out["sources"] = [await resolver.item(a["anchor"], a["quote"]) for a in entry.anchors[:views.MAX_SOURCES]]
         mapping = await self.data.mapping(package_id, version) if self.data else None
         summary = await self.data.summary(package_id, version) if self.data else None
@@ -606,7 +670,8 @@ class Registry:
         }
 
     async def _lineage_sources(self, package_id: str, version: str, package: ParsedPackage):
-        resolver = self.resolver(package_id)
+        """Source groups (a knowledge base is one group, by ``kb_id``), one item per document, and the links."""
+        resolver = await self.resolver(package_id)
         groups: dict[str, dict[str, Any]] = {}
         links: list[dict[str, str]] = []
         paths: dict[str, list[str]] = {}
@@ -615,18 +680,17 @@ class Registry:
                 parts = prov.split_anchor(anchor["anchor"])
                 if parts and entry.id not in paths.setdefault(parts[0], []):
                     paths[parts[0]].append(entry.id)
-        for path in list(resolver.materials) + [p for p in paths if resolver.material(p) is None]:
+        for path in resolver.documents() + [p for p in paths if resolver.material(p) is None]:
             resolved = await resolver.path(path)
             group_id, kind, name = prov.group_of(resolved.doc)
             group = groups.setdefault(group_id, {"id": group_id, "kind": kind, "name": name, "items": []})
-            if kind == "kb" and resolved.doc.get("kb_id"):
-                group["kb_id"] = resolved.doc["kb_id"]
+            if kind == "kb":
+                group["kb_id"] = group.get("kb_id") or resolved.doc.get("kb_id")
             item = prov.doc_item(path, resolved.doc)
             if item["id"] not in {i["id"] for i in group["items"]}:
                 group["items"].append(item)
         for path, entry_ids in paths.items():
-            material = resolver.material(path)
-            item_id = f"doc:{material[0] if material else path}"
+            item_id = resolver.item_id(path)
             links.extend({"source_doc": item_id, "entry_id": entry_id} for entry_id in entry_ids)
         for group in groups.values():
             group["documents"] = len(group["items"])
@@ -662,7 +726,7 @@ class Registry:
         entry = package.by_id.get(entry_id)
         if entry is None:
             raise ApiError("not_found", f"条目 {entry_id} 不存在")
-        resolver = self.resolver(package_id)
+        resolver = await self.resolver(package_id)
         return {
             "entry": {"id": entry.id, "type": entry.type, "key": entry.key, "title": entry.title, "path": entry.path},
             "summary": entry.summary,

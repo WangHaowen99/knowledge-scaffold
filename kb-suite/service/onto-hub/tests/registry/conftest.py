@@ -122,12 +122,25 @@ class FakeData:
 
 @dataclass
 class FakeKbgw:
-    """kb-gateway: one document that exists and one that was deleted."""
+    """kb-gateway: one document that exists and one that was deleted.
+
+    With ``kbs`` set it also lists those knowledge bases and the documents of ``docs`` (by knowledge base id, paged
+    like knowledge-provider/v1 §5.2) and serves each of them by id; ``up = False`` answers 503.
+    """
 
     calls: list[str] = field(default_factory=list)
+    kbs: list[dict[str, Any]] | None = None
+    docs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    up: bool = True
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request.url.path)
+        if not self.up:
+            return httpx.Response(503, json={"error": {"code": "unavailable", "message": "down"}})
+        if self.kbs is not None:
+            listed = self._listed(request)
+            if listed is not None:
+                return listed
         if request.url.path == "/v1/documents/doc-p12":
             return httpx.Response(200, json={"id": "doc-p12", "kb_id": "kb-ops",
                                              "title": "一次网运行调度规程（2025 修订）.pdf",
@@ -135,6 +148,19 @@ class FakeKbgw:
         if request.url.path == "/v1/kbs/kb-ops":
             return httpx.Response(200, json={"id": "kb-ops", "name": "换热站运维知识库"})
         return httpx.Response(404, json={"error": {"code": "not_found", "message": "gone"}})
+
+    def _listed(self, request: httpx.Request) -> httpx.Response | None:
+        path = request.url.path
+        if path == "/v1/kbs":
+            return httpx.Response(200, json={"items": self.kbs})
+        for kb_id, docs in self.docs.items():
+            if path == f"/v1/kbs/{kb_id}/documents":
+                offset, limit = int(request.url.params.get("offset", 0)), int(request.url.params.get("limit", 100))
+                return httpx.Response(200, json={"items": docs[offset:offset + limit], "total": len(docs)})
+            for doc in docs:
+                if path == f"/v1/documents/{doc['id']}":
+                    return httpx.Response(200, json=doc)
+        return None
 
 
 @dataclass

@@ -3,7 +3,8 @@
 An anchor is ``file:<material path>[#fragment]`` as modeling writes it. The runs part records, for every
 material it hands to modeling, which knowledge base document it came from (``remember_material``); here an
 anchor's path is looked up in those records, and kb-gateway supplies the current title, folder and
-knowledge base name and tells whether the document still exists.
+knowledge base name and tells whether the document still exists. Several paths can stand for one document (a
+seeded name and the name modeling stored it under): records with the same ``doc_id`` are one document.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..clients.kbgw import MISSING, KbgwClient
+from .materials import file_key
 from .views import file_kind
 
 PAGE_RE = re.compile(r"(?:^|/)p(?:age)?:?(\d+)$")
@@ -75,19 +77,41 @@ class Resolver:
     """
 
     def __init__(self, kbgw: KbgwClient | None, materials: dict[str, dict[str, Any]]) -> None:
+        """``materials`` in the order they were recorded: the first path of a document stands for it."""
         self.kbgw = kbgw
         self.materials = materials
-        self._by_name: dict[str, list[str]] = {}
-        for path in materials:
-            self._by_name.setdefault(posixpath.basename(path), []).append(path)
+        self._first: dict[str, str] = {}
+        self._by_name: dict[Any, list[str]] = {}
+        firsts: dict[tuple[str, str], str] = {}
+        for path, source in materials.items():
+            identity = ("doc", source["doc_id"]) if source.get("doc_id") else ("path", path)
+            self._first[path] = firsts.setdefault(identity, path)
+            base = posixpath.basename(path)
+            for key in (base, file_key(base)):
+                if key:
+                    self._by_name.setdefault(key, []).append(path)
+
+    def documents(self) -> list[str]:
+        """One recorded path per document."""
+        return [path for path in self.materials if self._first[path] == path]
 
     def material(self, path: str) -> tuple[str, dict[str, Any]] | None:
+        """The record of a path: the same path, else the one document with the same file name, else with the same
+        name up to width and spacing (modeling stores 「a b.pdf」 as 「a_b.pdf」)."""
         if path in self.materials:
             return path, self.materials[path]
-        same_name = self._by_name.get(posixpath.basename(path)) or []
-        if len(same_name) == 1:
-            return same_name[0], self.materials[same_name[0]]
+        base = posixpath.basename(path)
+        for key in (base, file_key(base)):
+            documents = {self._first[p] for p in self._by_name.get(key) or []} if key else set()
+            if len(documents) == 1:
+                found = documents.pop()
+                return found, self.materials[found]
         return None
+
+    def item_id(self, path: str) -> str:
+        """The lineage item of an anchor path: ``doc:<the first recorded path of its document>``."""
+        found = self.material(path)
+        return f"doc:{self._first[found[0]] if found else path}"
 
     async def path(self, path: str) -> Resolved:
         found = self.material(path)
@@ -144,5 +168,7 @@ def group_of(doc: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def doc_item(path: str, doc: dict[str, Any]) -> dict[str, Any]:
-    return {"id": f"doc:{path}", "title": doc.get("title") or posixpath.basename(path),
-            "kind": file_kind(doc.get("title") or path)}
+    """A source group's item; a title without an extension (kb-service titles) takes the kind of the path."""
+    title = doc.get("title") or posixpath.basename(path)
+    kind = file_kind(title)
+    return {"id": f"doc:{path}", "title": title, "kind": file_kind(path) if kind == "file" else kind}
