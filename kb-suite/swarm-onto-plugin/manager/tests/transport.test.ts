@@ -26,3 +26,21 @@ test('a plugin answer is the payload itself; a refusal keeps its status', async 
   const broken = settle({ type: 'res', id: 'c', ok: false });
   if (!broken.ok) assert.equal(broken.error.status, 502);
 });
+
+test('ids and file paths go to the plugin as they are, one checked segment each', async () => {
+  const { Api, seg } = await import('../src/api/client.ts');
+  const seen: string[] = [];
+  const transport = {
+    request: async (req: { path: string }) => {
+      seen.push(req.path);
+      return { status: 200, body: {}, headers: {} };
+    },
+    subscribe: () => ({ close() {} }),
+  };
+  const api = new Api(transport as never);
+  await api.entry('pkg_1', '1.3.0', 'object:一次网');
+  await api.file('pkg_1', '1.3.0', 'objects/一次网.md');
+  assert.deepEqual(seen, ['/v1/packages/pkg_1/versions/1.3.0/entries/object:一次网',
+    '/v1/packages/pkg_1/versions/1.3.0/files/objects/一次网.md']);
+  for (const bad of ['', '..', 'a/b', 'a%2Fb', 'a?b']) assert.throws(() => seg(bad));
+});
