@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { hold, readRange, readWhole, tooLarge, type Progress } from './fileStore';
-import { MAX_PREVIEW_BYTES, bboxStyle, type Focus } from './preview';
+import { MAX_PREVIEW_BYTES, bboxStyle, pagesAround, passageBoxes, type Focus, type PdfTextRun } from './preview';
 
 type PdfJs = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 
@@ -60,7 +60,11 @@ export function openPdf(docId: string, ranged: boolean, onProgress?: Progress, o
 
 type Size = { width: number; height: number };
 
-function Page({ pdf, n, scale, size, active, box }: { pdf: PDFDocumentProxy; n: number; scale: number; size: Size; active: boolean; box: number[] | null }) {
+const NO_MARKS: number[][] = [];
+
+function Page({ pdf, n, scale, size, active, box, marks }: {
+  pdf: PDFDocumentProxy; n: number; scale: number; size: Size; active: boolean; box: number[] | null; marks: number[][];
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [own, setOwn] = useState<Size | null>(null);
   useEffect(() => {
@@ -93,8 +97,46 @@ function Page({ pdf, n, scale, size, active, box }: { pdf: PDFDocumentProxy; n: 
     <div className="pdf-page" data-page={n} style={{ width: shown.width, height: shown.height }}>
       <canvas ref={canvas} style={{ width: shown.width, height: shown.height }} />
       {hit ? <div className="pdf-hit" style={hit} /> : null}
+      {marks.map((m, i) => {
+        const style = bboxStyle(m, scale, shown);
+        return style ? <div key={i} className="pdf-mark" style={style} /> : null;
+      })}
     </div>
   );
+}
+
+type Marks = { page: number; boxes: number[][] };
+
+/**
+ * A passage given as text (no box from the backend): looked up in the text of its page, then the pages next to
+ * it, and marked line by line.
+ */
+function usePassageMarks(pdf: PDFDocumentProxy, focus?: Focus): Marks | null {
+  const [marks, setMarks] = useState<Marks | null>(null);
+  const text = focus?.bbox ? undefined : focus?.text;
+  useEffect(() => {
+    setMarks(null);
+    if (!text) return undefined;
+    let alive = true;
+    void (async () => {
+      for (const n of pagesAround(focus?.page, pdf.numPages)) {
+        const page = await pdf.getPage(n);
+        const viewport = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        const runs = content.items.filter((item): item is PdfTextRun & typeof item => 'str' in item);
+        const boxes = passageBoxes(runs, viewport.transform, text);
+        if (!alive) return;
+        if (boxes) {
+          setMarks({ page: n, boxes });
+          return;
+        }
+      }
+    })().catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [pdf, focus?.page, text]);
+  return marks;
 }
 
 /** Pages stacked at the drawer's width; only pages near the view are drawn. */
@@ -105,6 +147,7 @@ export function PdfPages({ pdf, focus }: { pdf: PDFDocumentProxy; focus?: Focus 
   const [near, setNear] = useState<Set<number>>(() => new Set([1]));
   const [current, setCurrent] = useState(1);
   const [typed, setTyped] = useState<string | null>(null);
+  const marks = usePassageMarks(pdf, focus);
   const count = pdf.numPages;
   const scale = base && width ? width / base.width : 1;
 
@@ -172,14 +215,15 @@ export function PdfPages({ pdf, focus }: { pdf: PDFDocumentProxy; focus?: Focus 
     sc.scrollTop += page.getBoundingClientRect().top - sc.getBoundingClientRect().top - 48 + offset;
   };
 
-  // evidence: its page, with the box in view
+  // evidence: its page, with the box (or the passage, once found) in view
   useEffect(() => {
-    if (!base || !width || !focus?.page) return;
+    const page = marks?.page ?? focus?.page;
+    if (!base || !width || !page) return;
     // the box's offset on its page; pages are taken to be the size of the first one
-    const hit = bboxStyle(focus.bbox, scale, { width: base.width * scale, height: base.height * scale });
-    window.requestAnimationFrame(() => go(focus.page as number, hit ? Math.max(0, hit.top - 80) : 0));
+    const hit = bboxStyle(marks?.boxes[0] ?? focus?.bbox, scale, { width: base.width * scale, height: base.height * scale });
+    window.requestAnimationFrame(() => go(page, hit ? Math.max(0, hit.top - 80) : 0));
     // scale settles once the width is known
-  }, [base, width, focus?.page, focus?.bbox?.join(',')]);
+  }, [base, width, focus?.page, focus?.bbox?.join(','), marks]);
 
   const size = base ? { width: base.width * scale, height: base.height * scale } : { width, height: width * 1.3 };
   return (
@@ -208,7 +252,16 @@ export function PdfPages({ pdf, focus }: { pdf: PDFDocumentProxy; focus?: Focus 
       </div>
       {base && width
         ? Array.from({ length: count }, (_, i) => i + 1).map((n) => (
-            <Page key={n} pdf={pdf} n={n} scale={scale} size={size} active={near.has(n)} box={focus?.page === n ? focus.bbox ?? null : null} />
+            <Page
+              key={n}
+              pdf={pdf}
+              n={n}
+              scale={scale}
+              size={size}
+              active={near.has(n)}
+              box={focus?.page === n ? focus.bbox ?? null : null}
+              marks={marks?.page === n ? marks.boxes : NO_MARKS}
+            />
           ))
         : null}
     </div>
