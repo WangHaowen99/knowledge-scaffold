@@ -65,7 +65,7 @@ onto-hub 自己保存 `path → source` 的对照，用来把出处换算成知�
 | `question` | `{question_id, title, background, anchors: ["file:…"], options: [{id, label, recommended: bool}], allow_custom: bool}` |
 | `question.resolved` | `{question_id, option_id?, custom_text?, by: user\|policy}` |
 | `check` | `{passed: bool, items: [{id: structure\|provenance\|mapping\|…, label, status: ok\|warn\|fail, value, blocking: bool}]}` |
-| `changes` | `{added: {operations: 3, rules: 3}, modified: [{type, key, summary}], removed: []}` |
+| `changes` | `{added: {operations: 3, rules: 3}, added_items: [{type, key, name}], modified: [{type, key, name, summary}], removed: [{type, key, name}]}`；三个列表每类最多 500 条 |
 | `ready_to_publish` | `{counts: {objects, operations, rules, metrics, scripts}, delta: {…}}` |
 | `state` | `{state}` |
 | `finished` | `{state: completed\|failed\|cancelled\|waiting_user, error?}` |

@@ -107,6 +107,8 @@ class Fake:
     goal_question: bool = False
     # decisions research registers in the blueprint without asking them on a card
     decisions: list[dict] = field(default_factory=list)
+    # node -> a decision that node's round registers without a card, its reply saying it waits for the answer
+    late_decisions: dict[str, dict] = field(default_factory=dict)
     # validate leaves an unhandled report item: "clears" when asked to handle report items, "stays" never
     pending_report: str = ""
     research_needs_verify: bool = False
@@ -335,7 +337,12 @@ def _apply(fake: Fake, project: Project, node: str, text: str = "") -> None:
             _entry(project, "metric", name)
     elif node == "core.update":
         pass
-    elif node == "core.validate" and fake.pending_report:
+    if node == "core.validate":
+        # A5.4: answered decisions not yet in the documents are applied and marked
+        for question in _blueprint(project)["questions"]:
+            if question.get("answer") and not question.get("applied"):
+                question["applied"] = True
+    if node == "core.validate" and fake.pending_report:
         if project.reports_pending and "[ ]" in text and fake.pending_report == "clears":
             project.reports_pending = False
         else:
@@ -390,6 +397,10 @@ async def _round(fake: Fake, project: Project, conv: Conversation, text: str, no
         reply = f"已完成{TITLES[node]}，写入 [[{fake.objects[0]}]] 等条目。"
         if project.reports_pending and node == "core.validate":
             reply = "校验做完了。还要你定：**巡检点**要不要并到 [[设备]]？报告里留着这一条。"
+        late = fake.late_decisions.get(node)
+        if late and not any(q["id"] == late["id"] for q in _blueprint(project)["questions"]):
+            _blueprint(project)["questions"].append({**late, "answer": None, "applied": False})
+            reply = f"还有 1 个要你定：{late['title']}等你回答后我照着改。"
     elif text.startswith("运行 python3"):
         _apply(fake, project, "core.research")
         reply = "资料分析报告核验通过。"

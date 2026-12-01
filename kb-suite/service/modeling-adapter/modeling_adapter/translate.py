@@ -45,6 +45,8 @@ GATE_STATUS = {"pass": "ok", "warn": "warn", "fail": "fail"}
 STRUCTURE_GATES = ("package_structure", "deterministic_contract", "solver_contract")
 TEXT_MAX = 2000
 NAMES_SHOWN = 3
+# entries listed per kind of change in a ``changes`` event (the counts stay whole)
+CHANGES_MAX = 500
 
 _LINK = re.compile(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]")
 _FENCE = re.compile(r"```.*?```", re.S)
@@ -54,6 +56,8 @@ _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
 _PLACE = re.compile(r"#([^\s`'\"<>()\[\]（）「」『』，。；、：]+)")
 _PAGE_WORD = re.compile(r"p(?:age)?:?(\d+)", re.I)
 _PAGE_TEXT = re.compile(r"\s*第\s*(\d+)\s*页")
+# the assistant's words that wait for the user (「还有 1 个要你定…等你回答后我照着改」)
+_ASKS_USER = re.compile(r"等你|要你|请你|需要你|由你|你来定|你决定|请确认|请回答|回答后|确认后")
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +72,16 @@ def clean_text(text: str | None, limit: int = TEXT_MAX) -> str:
     out = _HEADING.sub("", out).replace("**", "").replace("__", "").replace("`", "")
     out = re.sub(r"\n{3,}", "\n\n", out).strip()
     return out if len(out) <= limit else out[: limit - 1].rstrip() + "…"
+
+
+def asks_user(text: str | None) -> bool:
+    """The assistant's words wait for the user's answer or confirmation."""
+    return bool(_ASKS_USER.search(str(text or "")))
+
+
+def decision_ticket(question_id: str) -> str:
+    """A decision's id → how the engine names it to the assistant: ``q3`` →「决定 3」(``decisions.ticket``)."""
+    return f"决定 {str(question_id).lstrip('q')}"
 
 
 def anchors_in(*texts: str | None, paths: Iterable[str] = ()) -> list[str]:
@@ -329,15 +343,19 @@ def entries_diff(before: dict[str, dict], after: dict[str, dict]) -> dict:
 
 
 def changes_event(diff: dict) -> dict:
+    """Contract ``changes``; ``added_items`` names what ``added`` counts (onto-hub lists it on the publish card)."""
     added: dict[str, int] = {}
     for entry in diff["added"]:
         plural = PLURAL.get(entry["kind"], entry["kind"])
         added[plural] = added.get(plural, 0) + 1
     return {
         "added": added,
-        "modified": [{"type": entry["kind"], "key": entry["key"], "summary": f"修改「{entry['name']}」"}
-                     for entry in diff["modified"]],
-        "removed": [{"type": entry["kind"], "key": entry["key"]} for entry in diff["removed"]],
+        "added_items": [{"type": entry["kind"], "key": entry["key"], "name": entry["name"]}
+                        for entry in diff["added"][:CHANGES_MAX]],
+        "modified": [{"type": entry["kind"], "key": entry["key"], "name": entry["name"],
+                      "summary": f"修改「{entry['name']}」"} for entry in diff["modified"][:CHANGES_MAX]],
+        "removed": [{"type": entry["kind"], "key": entry["key"], "name": entry["name"]}
+                    for entry in diff["removed"][:CHANGES_MAX]],
     }
 
 

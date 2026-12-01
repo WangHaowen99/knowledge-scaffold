@@ -11,6 +11,8 @@ belongs to that step or is about the conversation (retry, resume, answer first);
 contract ``question`` events; answers go back with S-11. Before each action the run also asks the user the
 decisions the assistant registered in the blueprint but left unanswered (BP-01 ``questions[]``; the engine lists
 them only in its inbox and does not wait for them), and answers them with BP-02, so the next command applies them.
+After the last step it asks once more (that step may register decisions while it runs) before the publish card;
+those answers are applied by one more validate round.
 When check reports still hold unhandled items (FL-01 ``stage`` 校验待审阅), the validate command goes with the
 engine's own inbox wording for them: a plain re-run writes new reports and leaves the old items as they are.
 
@@ -26,7 +28,8 @@ re-runs the mainline instead, which also refreshes everything the new materials 
 
 The assistant's own prose is not forwarded: the run reports each finished step as one sentence built from
 engine facts. Only replies to the user's own words (``steer``) are forwarded, until that round ends, and the
-assistant's last words when a step cannot be finished (they say what it still waits for).
+assistant's last words when a step cannot be finished or, before the publish card, when they wait for the user
+(they say what it still waits for).
 
 Tokens: background work runs as the run's user (``identity`` keeps that user's latest delegation). When no
 usable delegation is left, the run waits (``state: waiting_user, reason: delegation_expired``) and a later
@@ -73,6 +76,8 @@ PROVENANCE_CONCURRENCY = 8
 # ``send_to_assistant``); it does not list numbered items (``12. [ ]``) though they block too, so ask for all.
 REPORTS_PENDING_STAGE = "校验待审阅"
 REPORTS_PENDING_TEXT = "处理 reports/ 下各份检查报告里还没处理的 [ ] 条目，包括之前几轮报告里留下的"
+# guided: how many times decisions registered by the last round are asked (and applied) before the publish card
+PUBLISH_DECISION_ROUNDS = 3
 
 
 class StepFailed(Exception):
@@ -250,6 +255,9 @@ class RunDriver:
         self.stage = ""
         # the assistant's last words in the round the last action started (cleaned)
         self.last_reply = ""
+        # actions this driver sent, and the last words it passed on (not twice)
+        self.actions_sent = 0
+        self.words_sent = ""
         self.answered = asyncio.Event()
 
     # ---- lifecycle ----
@@ -641,7 +649,50 @@ class RunDriver:
         # blueprint questions are asked before the next action (``_drive_step``): its command applies the answers
         for step in tr.BUILD_STEPS:
             await self._drive_step(step)
+        await self._before_publish()
         self.current_step = ""
+
+    async def _before_publish(self) -> None:
+        """What the last round left for the user, before the publish card.
+
+        The check before each action does not see a decision the last command registered while it ran (validate
+        registers them too): ask those here. Their answers go back with BP-02; one more validate round applies them
+        (its A5.4 step works through the answered decisions not yet in the documents) and checks again, and may
+        register new ones. The assistant's last words that wait for the user go out as a message, card or not."""
+        for _ in range(PUBLISH_DECISION_ROUNDS):
+            await self._forward_waiting_words()
+            asked = {str(item.get("id")) for item in
+                     _pending_questions(await self._blueprint_questions(), goal_only=False)}
+            self.forced["validate"] = "waiting_user"
+            try:
+                waited = await self._decisions()
+            finally:
+                self.forced.pop("validate", None)
+                await self._emit_steps()
+            answered = [str(item.get("id")) for item in await self._blueprint_questions()
+                        if str(item.get("id")) in asked and item.get("answer") and not item.get("applied")]
+            if not waited or not answered:
+                return
+            await self._apply_decisions(answered)
+
+    async def _forward_waiting_words(self) -> None:
+        if not self.actions_sent:
+            return  # nothing ran in this driver: no last words of ours
+        words = await self._last_words()
+        if words and words != self.words_sent and tr.asks_user(words):
+            self.words_sent = words
+            await self.log.emit("message", {"text": words})
+
+    async def _apply_decisions(self, question_ids: list[str]) -> None:
+        """One validate round that applies the decisions just answered, then validate until it is done again."""
+        self.current_step = "validate"
+        tickets = "、".join(tr.decision_ticket(qid) for qid in question_ids)
+        action = Action("start", node=tr.NODE["validate"])
+        hint = "\n\n".join(part for part in (f"用户刚答了{tickets}：先照答案改好对应的文档并标记落实，再做校验。",
+                                             self._hint("validate", action)) if part)
+        task_id = await self._execute(action, hint)
+        await self._wait_round(task_id)
+        await self._drive_step("validate")
 
     async def _drive_step(self, step: str) -> None:
         node_id = tr.NODE[step]
@@ -722,6 +773,7 @@ class RunDriver:
         cid = self._cid()
         self.busy_seen = False
         self.last_reply = ""
+        self.actions_sent += 1
         instruction = ""
         if action.kind in ("start", "command", "send"):
             instruction, self.instruction_pending = self.instruction_pending, ""

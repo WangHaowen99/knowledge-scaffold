@@ -98,8 +98,9 @@ def test_changes_sentences_and_results():
     diff = tr.entries_diff(before, after)
     assert tr.changes_event(diff) == {
         "added": {"operations": 1, "rules": 1},
-        "modified": [{"type": "rule", "key": "超限", "summary": "修改「失水率超限上报」"}],
-        "removed": [{"type": "metric", "key": "旧"}]}
+        "added_items": [{"type": "operation", "key": "a", "name": "分段关阀"}, {"type": "rule", "key": "b", "name": "b"}],
+        "modified": [{"type": "rule", "key": "超限", "name": "失水率超限上报", "summary": "修改「失水率超限上报」"}],
+        "removed": [{"type": "metric", "key": "旧", "name": "旧指标"}]}
     counts = {"objects": 1, "operations": 1, "rules": 2, "metrics": 0, "scripts": 0}
     sentence = tr.step_sentence("objects", counts=counts, diff=diff, base_label="v1.2.0")
     assert sentence == "提取对象：1 个，和 v1.2.0 一致。"
@@ -143,3 +144,13 @@ def test_blueprint_decision_question():
         "options": [{"id": "A", "label": "按修订版", "recommended": True},
                     {"id": "B", "label": "保留现有", "recommended": False}],
         "allow_custom": True, "multi": False}
+    # sources that are ontology entries give no anchor; the question stays
+    entries_only = {**question, "sources": ["object/补水泵.md#对象描述", "object/补水箱.md#关联对象"]}
+    assert tr.blueprint_question(entries_only, paths=["resource/others/规程.pdf"])["anchors"] == []
+
+
+def test_words_that_wait_for_the_user_and_decision_tickets():
+    assert tr.asks_user("还有 1 个要你定：补水泵归哪？等你回答后我照着改。")
+    assert tr.asks_user("请确认上报线按 1% 执行。")
+    assert not tr.asks_user("已完成校验，写入 设备 等条目。")
+    assert tr.decision_ticket("q12") == "决定 12"

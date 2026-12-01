@@ -467,3 +467,51 @@ async def test_an_unanswered_decision_is_asked_again_by_the_next_run(adapter, en
     events = await adapter.wait_finished(second)
     assert of_type(events, "finished")[-1] == {"state": "completed"}
     assert of_type(events, "question.resolved")[-1]["option_id"] == "B"
+
+
+# registered by the validate round while it runs; its sources are ontology entries, not materials
+LATE_DECISION = {"id": "q1", "title": "「巡检点」归属设备还是工单？", "category": "冲突",
+                 "background": "对象描述说是设备上的检查位置，关联对象却指向工单。",
+                 "options": [{"id": "A", "label": "归属设备", "effect": "保留归属→设备"},
+                             {"id": "B", "label": "归属工单", "effect": "归属改为→工单"}],
+                 "recommended": "A", "confidence": 0.7,
+                 "sources": ["object/巡检点.md#对象描述", "object/设备.md#关联对象"]}
+
+
+async def test_a_decision_the_last_step_registers_is_asked_before_publishing(adapter, engine):
+    engine.late_decisions["core.validate"] = LATE_DECISION
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    question = of_type(events, "question")[0]
+    assert question["title"] == "「巡检点」归属设备还是工单？"
+    assert question["options"][0] == {"id": "A", "label": "归属设备", "recommended": True}
+    assert question["anchors"] == []  # entry files are not materials: no anchor, the question is asked all the same
+    # the assistant's words that wait for the answer go out before the card; no publish card yet
+    message = of_type(events, "message")[-1]["text"]
+    assert message == "还有 1 个要你定：「巡检点」归属设备还是工单？等你回答后我照着改。"
+    order = [e["type"] for e in events if e["type"] in ("check", "message", "question")]
+    assert order[-3:] == ["check", "message", "question"]
+    assert not of_type(events, "ready_to_publish")
+    events = await adapter.wait_for(rid, lambda evs: _step(evs, "validate") == "waiting_user")
+    assert of_type(events, "state")[-1]["state"] == "waiting_user"
+
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{question['question_id']}/answer",
+                              json={"option_id": "B"})
+    assert resp.status_code == 200, resp.text
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    assert of_type(events, "question.resolved") == [{"question_id": question["question_id"], "by": "user",
+                                                     "option_id": "B"}]
+    assert len(of_type(events, "ready_to_publish")) == 1
+    # one more validate round applied the answer (A5.4) before the publish card
+    first, second = _validate_commands(engine)
+    assert first.strip() == "/ontology-validate"
+    assert second.startswith("/ontology-validate") and "决定 1" in second
+    project = next(iter(engine.projects.values()))
+    decision = project.blueprint["questions"][0]
+    assert decision["answer"] == {"option_id": "B"} and decision["applied"] is True
+    assert _step(events, "validate") == "done" and _step(events, "publish") == "waiting_user"
+    assert len(of_type(events, "question")) == 1
