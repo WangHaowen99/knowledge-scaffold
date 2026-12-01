@@ -96,10 +96,24 @@ Set `EXCEL_CONTEXT` = 脚本 stdout。若 stdout 为空，置为 `（无同名 E
 
 ## Step 1.6: 资料用途约束（schema / term / 数据表表头）
 
+先看项目的对象来源：`python3 .claude/scripts/schema_reconcile.py mode`，stdout 的 `mode` 记为 `SCHEMA_MODE`（`schema`：一张表一个对象；`free`：对象从业务资料来，没选过对象来源的旧项目也是 `free`）。
+
+**`SCHEMA_MODE = schema`：对象由程序按表生成，不由你提取。** 运行 `python3 .claude/scripts/schema_reconcile.py generate`：
+
+- 退出码 0：stdout 是摘要 JSON。`created` 是这次新生成的对象文件，记为 `GENERATED_FILES`；`skipped` 是已有对象的表；`conflicts`（同名表两边列不同、对象名重名）、`skipped_relations`（多列外键、引用的表不在范围内）写进本轮摘要的注意事项；`no_primary_key` 里的对象要在真实列上标主键。
+- 退出码 2 或 3：把 stdout 里的 `message` 原样告诉用户，`release extract-object` 后停下。不要改成自己提取对象。
+- 之后只补占位：生成的文档里所有 `{待填写…}`（中文名称、描述、属性别名、对象描述、关系名、布尔取值含义），对象别名可以在表名后追加。**不新增、不删除对象，不删属性行，不改「数据来源」「英文名称」。** 表里没有、要算出来的属性可以加，必须带「派生」标签（`派生：由 [[操作名]] 写入`）。
+- 资料里提到、表里没有的对象和属性（覆盖检查的缺口、补占位时看到的）不建对象、不加属性，用 `mention` 记下，进缺数据清单：
+  `python3 .claude/scripts/schema_reconcile.py mention --json '[{"kind": "object", "name": "发票", "evidence": "resource/资料.docx#p:3"}, {"kind": "attribute", "object": "订单", "name": "物流单号", "evidence": "…"}]'`
+  （`evidence` 写出处；退出码 2 时按 `message` 改正重试）。
+- 跳过 Step 2；Step 3 按其中「schema 模式」的写法派子代理。下面几条照样适用于补占位。
+
+**`SCHEMA_MODE = free`：对象从业务资料（流程图摘要、资料分析报告）来，表只当证据。** 能对上业务对象的表，按下面的规则写属性和「数据来源」；对不上任何业务对象的表不建对象。
+
 读取 `resource/materials.json`（不存在则跳过本步）：
 
-- 存在 `purpose=schema` 的表格时，这些表是对象与属性的**事实来源**：
-  - 每个 Sheet 对应一个候选对象，属性英文名称必须逐列取自真实表头，不得虚构、改名或合并列；
+- 存在 `purpose=schema` 的表格时，这些表是表名、列名的**事实来源**：
+  - 属性英文名称必须逐列取自真实表头，不得虚构、改名或合并列；
   - 类型与主键候选只能标注为"推断"；样例行只用于类型判断，不得据此编造业务含义或必填性；
   - 空表头、重名列、主键歧义 → 不自行决断：按 `INTERACTION_CONVENTIONS.md`「提问规程」登记（落点 `item`：这张表对应的业务名；类型「含义」），登记通过后先 `acquire extract-object confirm` 再弹卡，回复后切回 `source`。
 - 存在 `purpose=term` 的术语表时，对象命名、别名、属性中文名必须与术语表对齐；冲突时以术语表为准并在文档"来源"处标注。
@@ -111,6 +125,8 @@ Set `EXCEL_CONTEXT` = 脚本 stdout。若 stdout 为空，置为 `（无同名 E
 - `TABLE_HEADERS_FILE` 非空时再运行 `python3 .claude/scripts/table_profile.py --profile`，stdout 记为 `TABLE_PROFILE`（每列取值形态的计数与推断类型，不含单元格原值，每表最多读 2000 行）。`omitted_tables` 非空时用 `--profile --tables {这些表名}` 分批补读，合并后再传给 agent。`TABLE_HEADERS_FILE` 为 `（无）` 时 `TABLE_PROFILE` 也记为 `（无）`。它是属性「类型」的取值证据：类型与取值矛盾、数值列无依据地写成字符串，提取后的规则检查会报「类型冲突」「类型待确认」。
 
 ## Step 2: Determine object mode
+
+`SCHEMA_MODE = schema` 时跳过本步：`generate` 只给还没有对象的表生成，已有对象不动。
 
 List `ontology/object/*.md`.
 
@@ -134,6 +150,8 @@ Tell user: "**对象提取**\n正在从{source_label}中识别和提取业务对
 
 > `{source_label}` 取值：`SUMMARY_PATHS` 非空且 `PAIRED_EXCEL_PATHS` 非空且 `REPORT_PATHS` 非空 → "流程图、Excel 补充表和资料分析报告"；`SUMMARY_PATHS` 非空且 `PAIRED_EXCEL_PATHS` 非空 → "流程图和 Excel 补充表"；`SUMMARY_PATHS` 非空且 `REPORT_PATHS` 非空 → "流程图和资料分析报告"；仅 `SUMMARY_PATHS` → "流程图摘要"；仅 `REPORT_PATHS` → "资料分析报告"。
 
+**schema 模式**：`GENERATED_FILES` 为空时不派子代理，跳到下面的覆盖检查。否则照下面派子代理，prompt 里带 `GENERATED_FILES`；子代理只补这些文件里的占位。
+
 Read `.claude/agents/extract-objects-agent.md`. Dispatch it as a subagent with:
 
 ```
@@ -150,6 +168,8 @@ TABLE_PROFILE:
 REPORT_PATHS: {资料分析报告路径，无则省略此行}
 OBJECTS_DIR: ontology/object/
 TEMPLATES_DIR: .claude/templates/
+SCHEMA_MODE: {SCHEMA_MODE}
+{如 SCHEMA_MODE=schema: GENERATED_FILES: {逗号分隔的 GENERATED_FILES}}
 {如 MODE=incremental: EXISTING_FILES: {逗号分隔的现有文件名}}
 
 请按照你的指令完整提取所有业务对象，写入对应目录。
@@ -177,6 +197,7 @@ CHECK_TYPE: object
 ```
 
 覆盖结果不整张展示，也不问怎么补：缺的对象全部补充（只补一轮），小结里点名补了哪些；补不了的写原因。缺的对象是不是该建要业务判断时（资料只提了一句、像是别的业务的），按 `INTERACTION_CONVENTIONS.md`「提问规程」登记（落点 `item`，类型「范围」）。
+schema 模式不补建对象：缺口是资料里提到、表里没有的东西，按 Step 1.6 用 `mention` 记下，不问用户。
 
 **BFO 参考提醒（可选）**〔自主构建跳过〕：按 `.claude/reference/BFO_MODELING_GUIDE.md` §10 评估是否触发：
 - 用 §10.2 的对象关键词列表对本批次对象文件名做子串匹配，得到 `matched_keywords`（去重，最多取 5 个）。
@@ -222,6 +243,9 @@ CHECK_TYPE: object
 **有改动时提交：** `python3 .claude/scripts/state_helper.py acquire extract-object objects`，then
 
 Determine TOPIC from flowchart summary filenames or research report filenames（取不到时用「对象」，不问用户）.
+
+`SCHEMA_MODE = schema` 时先 `python3 .claude/scripts/schema_reconcile.py report`（写对照结果，记下的缺数据从这里进清单），
+提交时把 `reports/schema-reconcile.json`、`reports/schema-reconcile.md`、`reports/schema-decisions.json`（有才加）一起加上。
 
 ```bash
 git add ontology/object/

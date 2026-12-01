@@ -127,6 +127,7 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
         issues, solver, script_findings + structure["findings"], tree_error,
         packs=pack_gates, stages=stages, deterministic=deterministic, objects=objects,
     )
+    _attach_missing_data(root, gate_list)
     return {
         "commit": commit,
         "blocking": sum(1 for item in issues if item["blocking"]),
@@ -153,6 +154,19 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
         "checked_at": time.time(),
         "duration_ms": int((time.time() - started) * 1000),
     }
+
+
+def _attach_missing_data(root: Path, gate_list: list[dict]) -> None:
+    """数据绑定一项带上缺数据清单 `missing_data: {count, items}`（schema-modes 第 5 节）：按主线现算，不挡发布；
+    算不出来时不带这个字段。"""
+    from .. import schema_reconcile
+
+    missing = schema_reconcile.missing_data(root)
+    if missing is None:
+        return
+    for gate in gate_list:
+        if gate.get("id") == "data_binding":
+            gate["missing_data"] = missing
 
 
 def content_checks(manager, project_id: str, root: Path, treeish: str) -> dict:

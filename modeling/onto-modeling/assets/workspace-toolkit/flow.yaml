@@ -57,6 +57,8 @@ probes:
   metric: {files: [ontology/metric], glob: "*.md", recursive: true}
   # 发布过：工作区里有 release/* 标签（发布流程打的，PB-03）
   released: {tags: "release/*"}
+  # 对照过：有按现在的对象来源算的对照结果（过时与否交给 stale_on，不绑指纹：改一个属性不该让已确认的对照变成没做完）
+  schema_reconcile_report: {kernel: schema_reconcile_done}
 
 # 旧节点编号 → 现在的节点：没升级的包里写的锚点、钩子宿主、命令归属照样认。建模（core.model）拆成提取对象、提取操作，
 # 挂在建模后面的锚点算到提取操作；规则与指标成了指标旁支；全局一致性 11-05 删了，挂在它上面的锚点算到校验
@@ -90,11 +92,26 @@ nodes:
     produces: ["ontology/object/*"]
     actions:
       - {label: 提取对象, command: /ontology-extract-object}
+  # 对照数据表（设计 schema-modes 第 3 节）：对象来源是业务资料且有表时必做（对照可能补建对象，要赶在提取操作之前），
+  # 没选过对象来源的旧项目有表时可选（做完的旧项目进度不能掉），对象来源是数据表时不出现。有对照结果算做过；
+  # 对象增删、数据表资料变了退回过期
+  - id: core.reconcile
+    title: 对照数据表
+    kind: agent
+    need: {required_when: schema_reconcile, optional_when: tables_present}
+    after: core.object
+    done: [schema_reconcile_report]
+    stale_on: [object_set, schema]
+    produces: ["reports/schema-reconcile.*"]
+    # 绑定会改对象文档，属性改名还会同步其他条目文档里的引用
+    writes: ["reports/schema-decisions.json", "ontology/*"]
+    actions:
+      - {label: 对照数据表, command: /ontology-reconcile-schema}
   - id: core.operation
     title: 提取操作
     kind: agent
     need: required
-    after: core.object
+    after: core.reconcile
     done: [operation]
     # 重新提取操作只盯资料分析和对象清单（增删改名）；对象内容改了交给校验查（ADR-0102）
     stale_on: [research, object_set]
@@ -173,6 +190,7 @@ stages:
 commands:
   research: {node: core.research, requires: [], lock_waits: [confirm]}
   extract-object: {node: core.object, requires: [资料分析完成], lock_waits: [confirm]}
+  reconcile-schema: {node: core.reconcile, requires: [对象已提取], lock_waits: [confirm]}
   extract-operation: {node: core.operation, requires: [对象已提取], lock_waits: [confirm]}
   extract-rule-metric: {node: core.metric, requires: [], lock_waits: [confirm]}
   validate: {node: core.validate, requires: [逻辑已提取, 对象已提取], lock_waits: [confirm]}

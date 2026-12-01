@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..flow.need import OPTIONAL, WHEN, legacy_need, need_kind, primary_command
+from ..flow.need import CONDITIONAL, OPTIONAL, WHEN, legacy_need, need_kind, primary_command
 
 START_AFTER = "core.research"
 STATE_TEXT = {"confirmed": "已确认", "stale": "有过期", "skipped": "已跳过", "running": "进行中", "pending_confirm": "待确认"}
@@ -46,9 +46,10 @@ def _command(node: dict) -> str:
 
 def eligible(node: dict, include_optional: bool) -> bool:
     """自主构建能不能做这个节点：必需节点做，可选节点只在「包括可选步骤」时做；条件节点、`autobuild: false`、人工、面板、
-    没有主命令的不做。没整理过的流程（老装配格式、测试里手写的）里旧写法的按需节点同样不做（装配时会补 `autobuild: false`）。"""
+    没有主命令的不做。没整理过的流程（老装配格式、测试里手写的）里旧写法的按需节点同样不做（装配时会补 `autobuild: false`）。
+    `{required_when, optional_when}` 按项目折算后（`model.load_for`）按 required、optional 判；没折算的不做。"""
     kind = need_kind(node)
-    if kind == WHEN or (kind == OPTIONAL and not include_optional):
+    if kind in (WHEN, CONDITIONAL) or (kind == OPTIONAL and not include_optional):
         return False
     on_demand = "need" not in node and legacy_need(node)[1]
     return not (node.get("autobuild") is False or on_demand or node.get("kind") == "human" or node.get("panel")

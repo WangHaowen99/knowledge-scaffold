@@ -2641,6 +2641,49 @@ develop 的数据飞轮后端移植到插件化结构。新增 API 契约 3.21b 
 7. **S-18 全部命令**：脚本节点同导航栏，主条目叫节点名、带 `kind: "node"`，前端调 FL-05 在沙箱里跑；包声明的主命令不再列。
    原来只列节点 `actions` 里的斜杠命令：没声明动作的插件检查步骤在「全部命令」和 ⌘K 里都找不到（复测 V2）。
 
+## 2026-11-29 · 对象来源：schema 模式与 schema free 模式（第一批后端）
+
+依据设计 `design/schema-modes.md`：建项目时选对象从数据表来还是从业务资料来。
+
+1. **项目元数据 `schema_mode`**：`"schema"` | `"free"`。`P-02` 收可选 `schema_mode`（缺省 `free`，非法值 `invalid_argument`）；
+   带 `example`、`P-11` 导入（含迁移包）、`HB-04` 从 Hub 导入一律写 `free`；`P-08` 克隆照抄（原项目没写就不写）。
+   `ProjectMeta` 加 `schema_mode`（生效值，没写的旧项目为 `free`）。原因：项目要记住对象来源，旧项目按原来的做法（业务资料）走。
+2. **新接口 `P-17` `GET/PUT /api/v1/projects/{id}/schema-mode`**：`{mode, explicit, switchable_to}`。只能从 `schema` 改成 `free`；
+   `free` 改成 `schema` 只在主线还没有对象文档时允许，否则 409 `schema_mode_irreversible`。和 `P-13` 一样不看自主构建在不在跑。
+   改了发 `project.updated`（EP-20）。原因：反方向要删对象。
+3. **流程（FL-01）**：`notices` 加 `schema_tables_missing`（schema 模式、项目里没有表、`core.object` 没完成时出现），notice 加可选
+   `actions`（多个去处的按钮，带 `open` 指明资料区打开上传还是接入数据源）。
+4. **内核条件 `schema_mode`**：主线元数据 `schema_mode == "schema"` 时成立，包的节点、探针、提示规则可以引用。
+5. **助手副本 `.onto/run/flow-state.json`**：`context` 加 `schema_mode: {mode, explicit}`，工作区脚本按它分支。
+6. **宿主注入**：目标段多一行对象来源规则（schema：一张表一个对象、不增删对象；free：表只当证据、操作产出写进「输出」），
+   两种都要求算出来的属性加「派生」标签。
+7. **数据映射**：属性规则带「派生」「非库字段」标签的属性一律不绑列（表里有同名列也不绑），NL2SQL 映射不收它；图模式照旧列在
+   `fields` 里但不带 `source_column`，`sources[].fields` 也不收。原因：派生属性由操作写入，按同名列去查会查到别的含义；想映射就去掉标签。
+
+## 2026-11-29 · 对照数据表（schema-modes 第二批内核）
+
+依据设计 `design/schema-modes.md` 第 3、5、7 节与附录「第二批共用契约」。
+
+1. **新接口 `P-18` `GET /api/v1/projects/{id}/schema-reconcile`**：`{available, stale, result}`，读主线上的对照结果，`stale` 按表与对象的
+   指纹比。原因：工作台的对照卡、缺数据卡要看结果和它过没过期。
+2. **新接口 `P-19` `POST /api/v1/projects/{id}/schema-reconcile/decisions`**：`{items: [{id, value: technical|ignored|null}]}`；写用户决定、
+   重写对照结果，主线提交一次，返回同 P-18；不合法 400 `invalid_argument`（脚本给的原因原样回），对照引擎加载不了 503
+   `service_unavailable`（`dependency: "schema_reconcile"`）。原因：表里多出的项由用户定为技术字段或不需要。
+3. **FL-01 notices**：加 `missing_data`（必需节点都完成、结果里有缺数据）与 `reconcile_pending`（结果里有待判断的项），只有 `actions`、
+   没有 `action`；`actions` 加 `type: "dialog"`、`type: "export"` 两种。notice 的 `action` 因此改成可选。
+4. **FL-01 与其他返回节点 `need` 的地方**：流程声明可以写 `{required_when, optional_when}`（ADR-0106 补充），接口只返回折算后的
+   `required`、`optional`（不出现的节点不在 `nodes` 里），插件草稿内容里不出现的给 `{when: <required_when>}`。前端照旧只认三种值。
+5. **PB-01 数据绑定一项**：加 `missing_data: {count, items}`，按主线现算，不改状态、不挡发布；算不出来时没有这个字段。
+6. **PL-15 上传检查**：节点 `need` 可以写 `{required_when: <条件>, optional_when?: <条件>}`；`stale_on` 可以写新类别 `schema`
+   （数据表：用途为 schema 的资料及 Sheet 范围、它们的文本版、数据源资料及文本版），过期原因说「数据表有变化」。
+7. **助手副本 `.onto/run/flow-state.json`**：`context` 加 `needs`（按项目折算的节点 → required|optional）。
+8. **内核条件**：加 `schema_reconcile`（显式选了业务资料并且有表）、`tables_present`（不是 schema 模式并且有表）、`schema_reconciled`（有对照结果且指纹等于现在的，「对照数据表」的完成判定 `{kernel: schema_reconciled}` 用；按给的目录算，助手副本里算副本）。
+9. **导入不再写对象来源**（修订第一批第 1 条）：`P-11` 导入、`HB-04` 从 Hub 导入不写 `schema_mode`，按没选过的旧项目处理
+   （有表时「对照数据表」按可选出现，带进来的进度不掉）；迁移包沿用原项目元数据里的；带 `example` 的示例项目仍写 `free`。
+   原因：导入的项目多半已经建完，写成显式 free 后有表就要求必做对照，进度从 100% 掉下来。
+10. **EP-01 `flow.updated`**：加 `notices_changed`，提示变了也发，并带整份 `notices`。原因：缺数据、待判断只随对照结果变，
+   节点和建议都不变，原来不发，工作台要等下一次别的变化才看得到。
+
 ## 2026-11-29 · 提问门槛与决定清单（ADR-0113）
 
 1. **Blueprint.questions（BP-01、IN-02）**：各步登记来的问题也在这里（决定清单），多 `target`、`category`、`recommended`、

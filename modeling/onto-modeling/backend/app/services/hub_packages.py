@@ -547,6 +547,7 @@ def import_package(manager, body, token, subject, username):
                 meta = staging.import_package_zip(body['name'], archive, owner=username)
                 # 与 P-03 导入知识包同口径：标为导入；带进来的产物没经本项目确认，已满足完成判定的节点标「需复核」
                 # （详设 6.6）。节点状态存在数据目录，要等项目搬到正式位置后再标
+                # 对象来源不写，按没选过的旧项目处理（同 P-11）
                 staging._update_meta(meta['id'], created_from='import')
                 meta = staging.get_project(meta['id'])
                 transport.save(task_path, {'input': body, 'project_id': meta['id']})

@@ -58,6 +58,37 @@ export function normalizeFlow(raw) {
 }
 
 // 节点集合变了（如启用、停用了节点包）时 flow_hash 跟着变；增量只能合已有节点，这时要重取整份流程（FL-01）
+// 流程提示（FL-01 notices）：带 actions 的（如 schema 模式还没有数据表、对照待判断、缺数据）出文字和一排按钮；
+// 只有 action 的旧提示前端一直不画，这里照旧返回 null。
+// 按钮 kind：navigate 跳页（带 query）、dialog 打开弹窗（schema_reconcile 数据表对照、missing_data 缺数据）、
+// export 下载清单（missing_data），其余交给建议条同一套动作
+const NOTICE_ICON = { upload: 'upload', datasource: 'db' };
+const noticeKind = (a) => (a.type === 'dialog' || a.type === 'export' || a.type === 'navigate' ? a.type : 'action');
+export function noticeView(notice) {
+  if (!Array.isArray(notice?.actions) || !notice.actions.length) return null;
+  return {
+    kind: notice.kind,
+    text: notice.text || '',
+    // 第一个按钮是下一步，用主色
+    buttons: notice.actions.map((a, i) => ({
+      label: a.label,
+      primary: i === 0,
+      icon: a.type === 'export' ? 'download' : NOTICE_ICON[a.open] || null,
+      kind: noticeKind(a),
+      target: a.type === 'dialog' ? a.dialog : a.type === 'export' ? a.export : null,
+      action: a,
+      query: noticeQuery(notice, a),
+    })),
+  };
+}
+// 跳页按钮的地址参数：open 交给目标页（资料区据它打开上传或接入数据源）；还没有数据表时上传的用途预设为数据 Schema
+function noticeQuery(notice, a) {
+  if (a.type !== 'navigate') return null;
+  const q = { ...(a.params || {}), ...(a.open ? { open: a.open } : {}) };
+  if (notice.kind === 'schema_tables_missing' && a.open === 'upload') q.purpose = 'schema';
+  return q;
+}
+
 export const flowNeedsReload = (flow, patch) => !!flow && !!patch?.flow_hash && patch.flow_hash !== flow.flow_hash;
 
 // 项目流里流程增量合进快照
@@ -75,7 +106,9 @@ export function mergeFlow(flow, patch) {
     const p = (patch.slices || []).find((x) => x.id === s.id);
     return p ? { ...s, ...p, stages: { ...s.stages, ...(p.stages || {}) } } : s;
   });
-  return { ...flow, flow_hash: patch.flow_hash || flow.flow_hash, nodes, slices };
+  // notices_changed 为真时带整份提示，直接替换（对照待判断、缺数据随对照结果变）
+  const notices = patch.notices_changed && Array.isArray(patch.notices) ? patch.notices : flow.notices;
+  return { ...flow, flow_hash: patch.flow_hash || flow.flow_hash, nodes, slices, notices };
 }
 
 // 顶栏轨迹的样式：已完成的几种显示态（需复核、自主完成、通过）都打勾；可补做（导入后越过的资料分析等，ADR-0084）不算待办，淡显；

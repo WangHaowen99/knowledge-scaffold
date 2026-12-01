@@ -44,7 +44,7 @@ def running_reasons(manager, project_id) -> list:
 
 
 @pytest.mark.parametrize("command", [
-    "/ontology-extract-object", "/scenario-builder-init", "/scenario-builder-build",
+    "/ontology-extract-object", "/ontology-reconcile-schema", "/scenario-builder-init", "/scenario-builder-build",
 ])
 def test_modeling_command_waits_for_conversion_then_starts(host, quick, command):
     manager, project_id, root = host

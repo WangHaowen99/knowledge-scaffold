@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from ..api import deps, views
 from ..api.errors import ApiError
 from ..services import audit, ownership, package_archive, project_events, uploads
+from ..services import schema_mode as schema_modes
 from ..services.name_conflict import MAX_DISPLAY_NAME_LENGTH
 from ..services.workspace import NameConflictError, WorkspaceError, remove_tree
 from ..services.workspace.layout import _slugify
@@ -221,12 +222,17 @@ def create_project(request: Request, body: dict = Body(...)):
     build_mode = body.get("build_mode") or "L2"
     if build_mode not in BUILD_MODES:
         raise ApiError("invalid_argument", "build_mode 取值不合法", 400, {"fields": {"build_mode": "enum"}})
+    schema_mode = body.get("schema_mode") or schema_modes.FREE
+    if schema_mode not in schema_modes.MODES:
+        raise ApiError("invalid_argument", "schema_mode 取值不合法", 400, {"fields": {"schema_mode": "enum"}})
     packs = _selected_packs(body, deps.actor(request))
     engine = _engine_or_default(body.get("engine"))
     owner = deps.actor(request) if deps.user(request) is not None else ""
     materials = _materials(body, deps.actor(request))
     example = body.get("example")
-    extra = {"goal": goal, "build_mode": build_mode, "created_from": "example" if example else "wizard"}
+    # 示例项目的对象本来就从业务资料来：一律 free
+    extra = {"goal": goal, "build_mode": build_mode, "created_from": "example" if example else "wizard",
+             "schema_mode": schema_modes.FREE if example else schema_mode}
     if engine:
         extra["engine"] = engine
     with deps.workspaces.name_claim(name, _viewer(request)):
@@ -380,6 +386,7 @@ async def import_project(request: Request, body: dict = Body(...)):
                 created = deps.workspaces.import_package_zip(name, archive, owner=owner)
             else:
                 created = deps.workspaces.import_zip(name, archive, owner=owner)
+        # 对象来源不写：按没选过的旧项目处理（有表时对照按可选出现，带进来的进度不掉）；迁移包沿用原项目元数据里的
         deps.workspaces._update_meta(created["id"], created_from="import", **({"build_mode": build_mode} if build_mode else {}))
         return created
 

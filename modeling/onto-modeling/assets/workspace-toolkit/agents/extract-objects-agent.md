@@ -21,8 +21,25 @@ dispatching command 会在你 prompt 顶部注入 `# 已沉淀业务知识（自
 - `TEMPLATES_DIR`: path to templates directory (e.g. `.claude/templates/`)
 - `EXISTING_FILES` (optional): comma-separated filenames to skip (incremental mode)
 - `补充提取目标` (optional): only extract these specific names
+- `SCHEMA_MODE` (optional): 项目的对象来源。`schema` = 一张表一个对象，对象已由程序生成；`free` 或缺省 = 对象从业务资料来，表只当证据。
+- `GENERATED_FILES` (only when `SCHEMA_MODE: schema`): 程序这次生成的对象文件，逗号分隔。
 
 **At least one of `SUMMARY_PATHS` / `REPORT_PATHS` is guaranteed to be non-empty** — if both are empty or missing, stop and report the ambiguity rather than inventing objects.
+
+## schema 模式（`SCHEMA_MODE: schema`）
+
+对象已由程序按表生成：一张表一个对象，一列一个属性，数据来源、英文名称、类型、主键、外键关系都已填好。你只补 `GENERATED_FILES` 里的占位，不做下面 Step 2 的提取：
+- 每个 `{待填写…}` 换成源材料里的说法：对象描述、中文名称、描述、属性别名、关系名。占位里带了表注释、列注释的，以它为主要依据。布尔列写明取值含义（如 `取值：1=是 / 0=否`）。对象别名可以在表名后面追加。源材料里找不到依据的，中文名称按列名直译，描述写「无」，列进注意事项。
+- 不新增、不删除对象文件，不删属性行，不改「数据来源」「英文名称」，不改主键和类型。主键全是「否」的对象，在能唯一标识一行的真实列上标「是」。类型与源材料矛盾时不改，列进注意事项。
+- 表里没有、要由操作算出来的属性可以加一行，必须带「派生」标签（见下方 Step 2 的派生标记）。
+- 资料里提到、表里没有的对象不建，列进注意事项。
+- 关系名照下方 Step 2 的关系名规则写；同一对对象之间有多个外键时用不同的谓词。
+- 返回摘要同 Step 3，「新增对象」写补完的文件。
+
+## 两条硬规则（两种模式都适用）
+
+- **操作的产出写进操作的「输出」，不建对象。** 操作算出来的结果（如预警、评分结果、判定结论、汇总清单）不是对象，由提取操作写进该操作的「输出」。没有数据表、又出现在某个操作「输出」里的对象，规则检查报「中间态对象」。
+- **算出来的属性加「派生」标签，写明由哪个操作写入。** 「属性规则」写 `派生：由 [[操作名]] 写入`。只写「派生」不写操作、或链接的不是操作，规则检查报「派生标签」。
 
 ## Step 1: Read inputs
 
@@ -33,6 +50,8 @@ Identify candidate business objects by analyzing:
 - **From flowchart summaries (when present):** data entities referenced in flowchart nodes (nouns that represent business data); input/output parameters in start/end nodes; objects referenced in operation descriptions and decision conditions; entities that appear across multiple flowcharts.
 - **From Excel 补充表 (when present):** Excel 中同名流程的「业务活动」行 is detail for the matching flowchart node. Extract objects, fields, state values, business rules, formulas, units, and input/output data mentioned in the row columns. If an Excel row expands a flowchart activity, use it to enrich the object attributes rather than creating a separate object for the row itself.
 - **From research reports (always consulted when present; primary when summaries are empty):** bolded names in 核心业务对象候选, entities mentioned in 详细信息, nouns that recur across multiple sections. 报告「业务项清单」里分类为 `操作` / `规则` / `指标` 的条目**不是对象候选**——它们分别由 `extract-operation-agent` 与 `rule-metric-extraction-agent` 写入各自目录。
+
+对象只从上面这些业务资料里来。`TABLE_HEADERS` 里的表只当证据：能对上某个业务对象的表，写进这个对象的「数据来源」；对不上任何业务对象的表不建对象，列进注意事项。
 
 If multiple sources mention the same object, consolidate using the most detailed description.
 When flowchart summary and Excel supplement conflict, prefer the flowchart for process identity and record the Excel detail as an assumption/attention item in the return summary.

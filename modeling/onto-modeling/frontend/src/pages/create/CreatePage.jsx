@@ -8,7 +8,7 @@ import { ShellG } from '../../shell/Shell.jsx';
 import { Button, Chip, Field, Icon, Menu, Prog, Toggle, cx, useOutside } from '../../ui/index.jsx';
 import { uiChip } from '../plugins/catalogModel.js';
 import { rejectedResourceMessage, uploadRules, validateResourceFiles } from '../../lib/resourceUpload.js';
-import { createBody } from './createBody.js';
+import { createBody, defaultPurpose, objectSourceApplies } from './createBody.js';
 import { deterministicDependency, deterministicDependencyMissing } from './deterministicDependency.js';
 import { modelDisplayName } from '../settings/settingsModel.js';
 import { NameCount, NameLimitHint, limitProjectName, nameAtLimit } from '../projects/NameCount.jsx';
@@ -20,6 +20,8 @@ const PURPOSES = [['auto', '由助手判断'], ['goal', '建模目标依据'], [
 const PURPOSE_LABEL = Object.fromEntries(PURPOSES);
 const isRequired = (p) => p.required || p.project_status === 'required';
 const CAP_ICON = { core: 'cube', trace: 'flask', codegen: 'code', diagram: 'branch' };
+// 对象来源（schema 模式设计第 6 节）：默认业务资料
+const OBJECT_SOURCES = [['schema', 'table', '数据表', '一张表一个对象'], ['free', 'filetext', '业务资料', '按业务建对象，再和表对照']];
 
 function useNameCheck(api, name) {
   const [res, setRes] = useState(null);
@@ -32,12 +34,12 @@ function useNameCheck(api, name) {
   return res;
 }
 
-function FileRow({ f, onPurpose, onRemove }) {
+function FileRow({ f, fallback = 'auto', onPurpose, onRemove }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useOutside(ref, () => setOpen(false), open);
   const isTable = /\.(xlsx?|xlsm|csv)$/i.test(f.name);
-  const purpose = f.purpose && f.purpose !== 'auto' ? f.purpose : (f.upload?.detected?.purpose || 'auto');
+  const purpose = f.purpose && f.purpose !== 'auto' ? f.purpose : (fallback !== 'auto' ? fallback : (f.upload?.detected?.purpose || 'auto'));
   return (
     <div className="en-fl">
       <span style={{ color: 'var(--blue)' }}><Icon name={isTable ? 'table' : 'filetext'} size={14} /></span>
@@ -83,6 +85,7 @@ export default function CreatePage() {
   const [engine, setEngine] = useState('claude');
   const [model, setModel] = useState(null);
   const [buildMode, setBuildMode] = useState('L2');
+  const [schemaMode, setSchemaMode] = useState('free');
   const [busy, setBusy] = useState(false);
   const [inheritOptions, setInheritOptions] = useState([]);
   const [inheritance, setInheritance] = useState(null);
@@ -120,6 +123,8 @@ export default function CreatePage() {
     setFiles((fs) => fs.filter((x) => x.key !== f.key));
   };
 
+  // 对象来源选了「数据表」：拖放区与表格文件的默认用途都按数据表引导
+  const tablesFirst = !inheritance && schemaMode === 'schema' && objectSourceApplies(starts);
   const conflict = chk?.reason === 'conflict';
   const sysPacks = packs.filter((p) => p.category === 'system');
   const capPacks = packs.filter((p) => p.category === 'capability');
@@ -146,7 +151,7 @@ export default function CreatePage() {
         ? await api.createDependencyProject({ ...createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode }), option: inheritance.option,
           source: inheritance.source, settings: { mode: inheritance.mode }, engine, build_mode: buildMode,
           materials: files.filter((f) => f.upload).map((f) => ({ upload_id: f.upload.upload_id, purpose: f.purpose || 'auto' })) })
-        : await api.createProject(createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode }));
+        : await api.createProject(createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode, schemaMode }));
       toast(`项目已创建：${meta.name}`, 'check');
       if (meta.inheritance_init) {
         try {
@@ -244,10 +249,23 @@ export default function CreatePage() {
                   })}
                 </div>
                 <InheritanceFields api={api} options={inheritOptions} value={inheritance} onChange={setInheritance} />
+                {!inheritance && objectSourceApplies(starts) ? (
+                  <>
+                    <div className="sec-t" style={{ marginTop: 16 }}><Icon name="cube" size={14} />对象来源</div>
+                    <div className="grid2" style={{ gap: 12 }}>
+                      {OBJECT_SOURCES.map(([k, icon, title, desc]) => (
+                        <div key={k} className={cx('en-mode', schemaMode === k && 'on')} onClick={() => setSchemaMode(k)}>
+                          <div className="row"><b style={{ fontSize: 15 }}>{title}</b><span className="sp" /><span className={cx('rad', schemaMode === k && 'on')} /></div>
+                          <ul><li><Icon name={icon} size={12} />{desc}</li></ul>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
                 <input ref={fileRef} type="file" multiple hidden accept={rules.accept} onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
                 <div className="en-drop mt16" onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}>
                   <div className="ic"><Icon name="upload" size={20} /></div>
-                  <b style={{ color: 'var(--ink)' }}>把资料拖到这里，或点击选择</b>
+                  <b style={{ color: 'var(--ink)' }}>{tablesFirst ? '把数据表拖到这里，或点击选择' : '把资料拖到这里，或点击选择'}</b>
                   <div className="sm mt4">Markdown / TXT / PDF / Word / Excel / CSV / Drawio / 图片 · 单个文件不超过 20 MB</div>
                 </div>
                 {files.length ? (
@@ -258,7 +276,7 @@ export default function CreatePage() {
                     </div>
                     <div className="col" style={{ gap: 6 }}>
                       {files.map((f) => (
-                        <FileRow key={f.key} f={f} onRemove={() => removeFile(f)} onPurpose={(p) => setFiles((fs) => fs.map((x) => (x.key === f.key ? { ...x, purpose: p } : x)))} />
+                        <FileRow key={f.key} f={f} fallback={defaultPurpose(f.name, tablesFirst ? 'schema' : null)} onRemove={() => removeFile(f)} onPurpose={(p) => setFiles((fs) => fs.map((x) => (x.key === f.key ? { ...x, purpose: p } : x)))} />
                       ))}
                     </div>
                   </>

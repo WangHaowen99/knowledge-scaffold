@@ -242,6 +242,35 @@ def test_derived_and_non_stored_attributes_are_not_missing_columns(tmp_path):
     assert [f["key"] for f in item["fields"]] == ["ORDER_ID", "SCORE", "TAX_RATE", "REMARK"]
 
 
+@pytest.mark.parametrize("tag", ["派生：由 [[计算评分]] 写入", "非库字段"])
+def test_tagged_attributes_are_not_bound_even_with_a_same_name_column(tmp_path, tag):
+    """带「派生」「非库字段」标签的属性不从表里读：表里有同名列也不绑，NL2SQL 映射里没有它，图模式列出但不带列。"""
+    root = make_workspace(tmp_path, {"T_ORDER": ["ORDER_ID", "AMOUNT", "SCORE"]})
+    doc = root / "ontology" / "object" / "订单.md"
+    doc.write_text(
+        "# 数据来源\nT_ORDER\n\n# 对象属性清单\n"
+        "| 中文名称 | 英文名称 | 描述 | 主键 | 类型 | 属性别名 | 属性规则 |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| 订单号 | ORDER_ID | 说明 | 是 | 字符串 | 无 | 无 |\n"
+        "| 金额 | AMOUNT | 说明 | 否 | 数值 | 无 | 无 |\n"
+        f"| 评分 | SCORE | 说明 | 否 | 数值 | 无 | {tag} |\n",
+        encoding="utf-8",
+    )
+    result = package_mapping.resolve_object_tables(root)
+    item = result["objects"]["订单"]
+    assert {f["key"]: f["column"] for f in item["fields"]} == {"ORDER_ID": "ORDER_ID", "AMOUNT": "AMOUNT", "SCORE": ""}
+    assert item["matched_columns"] == 2 and item["missing_columns"] == []
+
+    nl2sql = package_mapping.object_data_mappings(result)["objects"]["订单"]
+    assert set(nl2sql["fields"]) == {"ORDER_ID", "AMOUNT"}
+    assert set(nl2sql["sources"][0]["fields"]) == {"ORDER_ID", "AMOUNT"}
+    graph = package_mapping.object_data_mappings(result, graph=True)["objects"]["订单"]
+    assert set(graph["fields"]) == {"ORDER_ID", "AMOUNT", "SCORE"}
+    assert "source_column" not in graph["fields"]["SCORE"]
+    assert graph["fields"]["AMOUNT"]["source_column"] == "AMOUNT"
+    assert set(graph["sources"][0]["fields"]) == {"ORDER_ID", "AMOUNT"}
+
+
 def test_unmatched_attributes_stay_in_fields_but_not_in_mapping(tmp_path):
     root = make_workspace(tmp_path, {"T_ORDER": ["ORDER_ID", "AMOUNT"]})
     write_object(

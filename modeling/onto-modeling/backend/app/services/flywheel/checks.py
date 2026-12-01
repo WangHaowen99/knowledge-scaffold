@@ -37,6 +37,9 @@ def _script(root, name, *args):
     # 只传必要的环境变量：检查脚本不需要服务凭据
     env = {key: os.environ[key] for key in ('PATH', 'HOME', 'LANG') if key in os.environ}
     env['PYTHONIOENCODING'] = 'utf-8'
+    # 检查脚本按对象来源定新检查的严重级别（ADR-0110）
+    from .. import schema_mode
+    env[schema_mode.CHECKER_ENV] = schema_mode.checker_env_value(Path(root))
     result = subprocess.run(  # NOSONAR(S4721): fixed toolkit script and arguments, no shell
         [sys.executable, '-E', '-s', str(script), *args], cwd=root, env=env, shell=False,
         capture_output=True, text=True, encoding='utf-8', timeout=SCRIPT_TIMEOUT)

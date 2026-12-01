@@ -102,7 +102,7 @@ _CHECK_NOTES = (
     ("node_pack", "只有 `kind: node` 有这一项：只带允许的组成，节点编号、锚点、四类节点各自的声明都对"),
     ("write_scope", "节点写入范围不碰受保护目录，脚本节点的输出、人工节点的记录落在写入范围里"),
     ("node_entry", "节点的主命令（`actions` 里第一个带 `command` 的动作）、节点钩子的命令是本包的"),
-    ("node_need", "节点写错 `need` 或带了分段遗留字段时才有这一项：`need` 只能是 `required`、`optional`、`{when: <条件>}`；`per_slice`、`steps`、`slice_steps`、`node_titles`、`blocks_in` 不再起作用，给警告"),
+    ("node_need", "节点写错 `need` 或带了分段遗留字段时才有这一项：`need` 只能是 `required`、`optional`、`{when: <条件>}`、`{required_when: <条件>, optional_when: <条件>}`；`per_slice`、`steps`、`slice_steps`、`node_titles`、`blocks_in` 不再起作用，给警告"),
     ("autobuild", "包里有节点时才有这一项：列出写了 `autobuild: true`、自主构建会执行的节点（有就给警告，让审核的人看到）；没写的不进自主构建"),
     ("confine", "`flow.yaml` 声明了 `confine` 时才有这一项：只写 `scope_file`，是具体文件，不在 `ontology/` 和受保护目录下，落在本包节点的 `produces` 里"),
     ("activation", "`flow.yaml` 声明了 `activation` 或节点写了 `need: {when: activated}` 时才有这一项：`event` 是内核给的事件（现在只有 `materials_added`），`requires` 是本包声明的探针，`session` 是本包节点 produces 里的具体文件"),
@@ -240,7 +240,7 @@ def protocol_markdown(snapshot: dict) -> str:
 
 ## 节点
 
-- 什么时候要做 `need`：`required`（上导航栏、计入进度、没做时推荐）、`optional`（挂在前面最近的必需节点下面，可以跳过，不计入进度）、`{{when: <内核条件>}}`（条件成立时出现：`activated` 按本包的触发；`materials_added` 是上传了新资料、内核增量更新这一轮还没处理完，做完一次增量更新、发布过或用户选了「这一轮不处理」就不成立）。缺省 `required`。旧写法 `placement`、`section`、`optional`、`progress`、`visible_if` 还能装配，按映射折算成 `need`，新包不要再写。节点要写锚点 `after` 或 `before`。
+- 什么时候要做 `need`：`required`（上导航栏、计入进度、没做时推荐）、`optional`（挂在前面最近的必需节点下面，可以跳过，不计入进度）、`{{when: <内核条件>}}`（条件成立时出现：`activated` 按本包的触发；`materials_added` 是上传了新资料、内核增量更新这一轮还没处理完，做完一次增量更新、发布过或用户选了「这一轮不处理」就不成立）、`{{required_when: <条件>, optional_when: <条件>}}`（按项目折算：第一个条件成立按 `required`，否则第二个成立按 `optional`，都不成立不出现；`optional_when` 可不写）。缺省 `required`。旧写法 `placement`、`section`、`optional`、`progress`、`visible_if` 还能装配，按映射折算成 `need`，新包不要再写。节点要写锚点 `after` 或 `before`。
 - 主命令：`actions` 里第一个带 `command`（或 `page`）的动作，开始节点、自主构建都用它；`agent` 节点的主命令要是本包的命令。`entry` 不用再写。
 - 节点名就是主命令名：主命令的叫法装配时换成节点 `title`，导航栏、全部命令、建议条、对话气泡都叫这一个名字。其余动作是变体，按钮名单独拿出来也要看得懂（写「追加资料分析」，不写「追加」），界面上不加节点名前缀。
 - 范围限定 `confine`（`flow.yaml` 顶层，可选）：`{{scope_file: <路径>}}`。范围文件合入主线、`status` 是 `active` 时，基线提交里有、`editable` 里没有的本体条目助手不能写也不能删，新增条目不限；范围文件只能在它所属节点的命令运行时写。一次装配最多一个包声明。

@@ -32,6 +32,7 @@ function useSettingsData(pid) {
     engine: () => api.engine(pid),
     model: () => api.modelSettings(),
     buildMode: () => api.buildMode(pid),
+    schemaMode: () => api.schemaMode(pid),
     policy: () => api.autobuildPolicy(pid),
     runs: () => api.autobuildRuns(pid),
     packs: () => api.projectPacks(pid),
@@ -153,7 +154,7 @@ export default function Page({ route }) {
           {!ready ? <div className="card pad muted sm">正在读取项目设置…</div> : (
             <>
               {archived ? <Note tone="amber" icon="archive">项目已归档，只读。在「危险操作」里恢复。</Note> : null}
-              <BasicSection archived={archived} />
+              <BasicSection d={d} put={put} archived={archived} />
               <EngineSection d={d} put={put} archived={archived} active={active} />
               <BuildSection d={d} put={put} reload={reload} archived={archived} active={active} autoStart={autoStart} onAutoStarted={() => setAutoStart(false)} />
               <PacksSection d={d} reload={reload} archived={archived} />

@@ -109,6 +109,22 @@ def goal_hint(project_root: Path) -> str:
     return f"建模目标（建项目时用户写的，以它为准；不要改写，也不要另拟一份）：{goal}"
 
 
+SCHEMA_MODE_HINTS = {
+    "schema": "对象来源：数据表。一张表一个对象，一列一个属性；不新增、不删除对象；算出来的属性加「派生」标签。",
+    "free": "对象来源：业务资料。对象从业务资料来，表只当证据；操作的产出写进操作的「输出」，不建对象；"
+            "算出来的属性加「派生」标签。",
+}
+
+
+def schema_mode_hint(project_root: Path) -> str:
+    """项目的对象来源（schema 模式 / schema free 模式）：从主线元数据读，没设置的旧项目按 free；
+    读不到元数据（不是项目工作区）时返回空串。"""
+    from .. import schema_mode
+
+    meta = schema_mode.main_meta(Path(project_root))
+    return "" if meta is None else SCHEMA_MODE_HINTS[schema_mode.of_meta(meta)["mode"]]
+
+
 def terms_hint(project_root: Path) -> str:
     """资料分析定下的统一叫法（F8：不分段以后由这里带给建模命令，原来在段说明里）。读助手所在的工作区
     （副本里刚写的蓝图也算）；没有蓝图、没有定下的叫法、项目锁定的旧 core 没有这个函数时返回空串。"""
@@ -160,7 +176,7 @@ def build_context(
         text = plugin if session_start or digest != last_injected else ""
         return InjectionResult(text=text, digest=digest, stage_hint=text)
     hint = stage_hint(project_root)
-    goal = "\n".join(part for part in (goal_hint(project_root), terms_hint(project_root),
+    goal = "\n".join(part for part in (goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
                                        decisions_hint(project_root), handover_hint(project_root, conversation_id))
                      if part)
     digest = last_injected
