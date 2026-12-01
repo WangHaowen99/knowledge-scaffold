@@ -7,7 +7,11 @@ conversation the run works in and the project stream (P-15) — and re-reads sna
 ``guided`` (陪伴): the run creates its own conversation and walks the steps research → objects → operations →
 rules_metrics → validate. For each step it asks the engine what to do next (FL-02) and does it when the suggestion
 belongs to that step or is about the conversation (retry, resume, answer first); otherwise it starts the node
-(FL-05). A step is done when its node is confirmed on the mainline (FL-01). The assistant's questions become
+(FL-05). A step is done when its node is confirmed on the mainline (FL-01), or when the node's own command ran to its
+end in this run and saved nothing (S-15 ``state: done``, ``saved.files: 0``) while its done check already holds
+(FL-01 ``stale``, or ``confirmed`` flagged for review): the engine confirms a node only when a round's changes merge,
+so an incremental build whose materials add nothing to a step would otherwise refresh it forever. An optional node
+whose command saved nothing and that has no output is skipped (FL-03). The assistant's questions become
 contract ``question`` events; answers go back with S-11. Before each action the run also asks the user the
 decisions the assistant registered in the blueprint but left unanswered (BP-01 ``questions[]``; the engine lists
 them only in its inbox and does not wait for them), and answers them with BP-02, so the next command applies them.
@@ -245,6 +249,12 @@ class RunDriver:
         self.busy_seen = False
         self.forward_replies = False
         self.task_states: dict[str, str] = {}
+        # command task -> its execution record (CM ``exec_id``, from ``command.progress``)
+        self.task_execs: dict[str, str] = {}
+        # steps whose command ran in this run and found nothing to change (see the module docstring)
+        self.settled: set[str] = set(self.data.get("settled") or [])
+        # the last round of the current step ran its command to the end and wrote nothing
+        self.empty_round = False
         self.flow_dirty = True
         self.materials_dirty = False
         self.start_entries: dict[str, dict] = {}
@@ -420,6 +430,8 @@ class RunDriver:
             self.materials_dirty = True
         if kind == "command.progress" and data.get("task_id"):
             self.task_states[str(data["task_id"])] = str(data.get("state") or "")
+            if data.get("exec_id"):
+                self.task_execs[str(data["task_id"])] = str(data["exec_id"])
 
     # ---- questions ----
 
@@ -513,11 +525,19 @@ class RunDriver:
 
     # ---- steps ----
 
+    def _step_state(self, step: str) -> str:
+        """The step's state from FL-01, done as well when this run settled it (``_settle``)."""
+        node = self.nodes.get(tr.NODE[step])
+        state = tr.step_state(node)
+        if state == "pending" and step in self.settled and tr.holds(node):
+            return "done"
+        return state
+
     def _step_items(self) -> list[dict]:
         waiting = bool(self._open_questions())
         items = []
-        for step, title, node in tr.STEPS:
-            base = tr.step_state(self.nodes.get(node))
+        for step, title, _node in tr.STEPS:
+            base = self._step_state(step)
             state = self.forced.get(step) or base
             if step == self.current_step and state == "pending":
                 state = "running"
@@ -545,7 +565,7 @@ class RunDriver:
         self.flow_dirty = False
         await self._dismiss_update()
         for step in tr.BUILD_STEPS:
-            state = tr.step_state(self.nodes.get(tr.NODE[step]))
+            state = self._step_state(step)
             if state != "done":
                 self.done_seen.discard(step)
                 continue
@@ -630,7 +650,7 @@ class RunDriver:
         flow = await self.engine.flow(self.pid)
         self.nodes = tr.nodes_by_id(flow)
         self.stage = str(flow.get("stage") or "")
-        self.done_seen = {step for step in tr.BUILD_STEPS if tr.step_state(self.nodes.get(tr.NODE[step])) == "done"}
+        self.done_seen = {step for step in tr.BUILD_STEPS if self._step_state(step) == "done"}
         await self._dismiss_update()
         await self._emit_steps()
         if tr.step_state(self.nodes.get(tr.NODE["research"])) != "done":
@@ -698,11 +718,12 @@ class RunDriver:
         node_id = tr.NODE[step]
         self.current_step = step
         self.last_error = ""
+        self.empty_round = False
         attempts = 0
         stuck = 0
         while True:
             await self._refresh_flow()
-            state = tr.step_state(self.nodes.get(node_id))
+            state = self._step_state(step)
             if state in ("done", "skipped"):
                 return
             if attempts >= STEP_ATTEMPTS:
@@ -726,6 +747,56 @@ class RunDriver:
             attempts += 1
             task_id = await self._execute(action, self._hint(step, action))
             await self._wait_round(task_id)
+            await self._settle(step, task_id)
+
+    async def _settle(self, step: str, task_id: str) -> None:
+        """After a round: when the node's own command ran to its end and saved nothing, take the engine at its word.
+
+        The engine confirms an agent node only when a round's changes merge into the mainline. A command that finds
+        nothing to add (an incremental build whose materials bring no new objects) merges nothing, so the node stays
+        ``stale`` (or ``confirmed`` with ``needs_review`` after an import) and FL-02 keeps offering the same refresh.
+        Its done check already holds then: the step counts as done for this run. An optional node without output is
+        skipped (FL-03), the way the engine's own page settles it."""
+        node_id = tr.NODE[step]
+        self.empty_round = False
+        if self._step_state(step) in ("done", "skipped", "running") or not await self._saved_nothing(node_id, task_id):
+            return
+        self.empty_round = True
+        node = self.nodes.get(node_id) or {}
+        if tr.holds(node):
+            self.settled.add(step)
+            self._save(settled=sorted(self.settled))
+            logger.info("run %s: %s ran without changes; its step counts as done", self.run_id, node_id)
+        elif node.get("optional"):
+            try:
+                await self.engine.skip_node(self.pid, node_id, "这一步没有可提取的内容")
+            except ApiError as exc:
+                if exc.code in ("auth_required", "unavailable"):
+                    raise
+                logger.info("run %s: engine kept %s: %s", self.run_id, node_id, exc.message)
+                return
+        else:
+            return
+        await self._refresh_flow()
+
+    async def _saved_nothing(self, node_id: str, task_id: str) -> bool:
+        """The round's command task ran the node's own command to its end (S-15 ``state: done``) and saved no file."""
+        if not task_id:
+            return False
+        exec_id = self.task_execs.get(task_id) if self.task_states.get(task_id) == "done" else ""
+        if not exec_id:
+            # the project stream may have missed the end; the engine lists finished tasks only when asked
+            task = next((item for item in await self.engine.tasks(self.pid, "done")
+                         if item.get("task_id") == task_id), None)
+            if task is None or not task.get("exec_id"):
+                return False
+            exec_id = str(task["exec_id"])
+            self.task_states[task_id], self.task_execs[task_id] = "done", exec_id
+        record = next((item for item in await self.engine.execs(self.pid, self._cid(), "done")
+                       if item.get("id") == exec_id), None)
+        if record is None or (record.get("node") or {}).get("id") != node_id:
+            return False
+        return int((record.get("saved") or {}).get("files") or 0) == 0
 
     def _hint(self, step: str, action: Action) -> str:
         """What goes with the step's own command besides the user's instruction."""
@@ -738,6 +809,8 @@ class RunDriver:
             return self.last_error
         if step == "validate" and self.stage == REPORTS_PENDING_STAGE:
             return "检查报告里还有没处理的问题"
+        if self.empty_round:
+            return "这一步跑完了，但没有写出内容"
         return ""
 
     def _cid(self) -> str:
@@ -1008,6 +1081,13 @@ class RunManager:
     async def cancel(self, run: dict, workspace: dict, principal: Principal) -> None:
         if finished(run):
             return
+        # the driver stops first: interrupted, the conversation reads idle and a live driver would send the next step
+        driver = self.drivers.pop(run["id"], None)
+        if driver is not None and driver.task is not None:
+            driver.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await driver.task
+        run = self.store.run(run["id"]) or run
         engine = self.engine_for(principal)
         data = run.get("data") or {}
         try:
@@ -1019,11 +1099,6 @@ class RunManager:
             if exc.code in ("auth_required", "unavailable"):
                 raise
             logger.info("cancel %s: engine said %s", run["id"], exc.message)
-        driver = self.drivers.pop(run["id"], None)
-        if driver is not None and driver.task is not None:
-            driver.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await driver.task
         log = self.log(run)
         if not log.closed:
             self.store.set_run_state(run["id"], "cancelled", finished=True)

@@ -150,8 +150,71 @@ async def test_base_import_and_new_materials_rerun_the_mainline(engine, service_
         assert of_type(events, "ready_to_publish")[-1]["delta"] == {"operations": 2, "rules": 1, "metrics": 1}
         start = of_type(events, "steps")[0]["items"]
         assert {i["id"]: i["state"] for i in start}["objects"] == "pending"  # imported, not yet reviewed
+        # the materials bring no new object: one extract round that saved nothing is enough, though the engine
+        # keeps the node stale (only a merged change confirms it) and FL-02 keeps offering its refresh
+        assert len(_commands(engine, "/ontology-extract-object")) == 1
+        assert project.nodes["core.object"]["state"] == "stale"
+        assert _step(events, "objects") == "done"
     finally:
         await other.close()
+
+
+def _commands(engine, command: str) -> list[str]:
+    project = next(iter(engine.projects.values()))
+    texts = [e["data"]["text"] for conv in project.conversations.values() for e in conv.history
+             if e["type"] == "message.user"]
+    return [text for text in texts if text.startswith(command)]
+
+
+async def test_a_step_settled_without_changes_stays_done_after_a_restart(engine, service_key, tmp_path):
+    zip_bytes = package_zip(["设备", "工单", "巡检记录"], ["派发工单"])
+    hub = httpx.MockTransport(lambda request: httpx.Response(200, content=zip_bytes))
+    settings = settings_for(engine.url, tmp_path, ontohub_key="hub-key-for-tests")
+    first = Adapter(create_app(settings, hub_transport=hub), service_key)
+    engine.node_questions["core.operation"] = {"title": "「派发工单」要拆开吗？", "options": ["不拆（推荐）", "拆开"]}
+    try:
+        wid = await _workspace(first, base={"version": "1.2.0",
+                                            "zip_url": "/v1/packages/pkg_demo/versions/1.2.0/package.zip"})
+        await _material(first, wid, "巡检规程.pdf", SOURCE)
+        rid = await _run(first, wid)
+        await first.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    finally:
+        await first.close()
+    second = Adapter(create_app(settings, hub_transport=hub), service_key)
+    try:
+        qid = of_type(second.events(rid), "question")[0]["question_id"]
+        resp = await second.call("POST", f"/v1/workspaces/{wid}/questions/{qid}/answer", json={"option_id": "0.0"})
+        assert resp.status_code == 200, resp.text
+        events = await second.wait_finished(rid)
+        assert of_type(events, "finished")[-1] == {"state": "completed"}
+        assert len(_commands(engine, "/ontology-extract-object")) == 1
+        assert [m["text"] for m in of_type(events, "message")].count("提取对象：3 个，和 v1.2.0 一致。") == 1
+    finally:
+        await second.close()
+
+
+async def test_an_optional_step_with_nothing_to_extract_is_skipped(adapter, engine):
+    engine.metrics = ()
+    engine.rules = ()
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    assert _step(events, "rules_metrics") == "skipped"
+    assert len(_commands(engine, "/ontology-extract-rule-metric")) == 1
+    project = next(iter(engine.projects.values()))
+    assert project.nodes["core.metric"]["state"] == "skipped"
+
+
+async def test_a_required_step_that_writes_nothing_fails_and_says_so(adapter, engine):
+    engine.objects = ()
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {
+        "state": "failed", "error": {"code": "step_failed", "message": "「提取对象」没能完成：这一步跑完了，但没有写出内容"}}
 
 
 async def test_auto_run_goal_question_and_suspension(adapter, engine):
@@ -202,6 +265,7 @@ async def test_steer_forwards_the_reply_and_cancel_ends_the_run(adapter, engine)
     assert resp.status_code == 200 and resp.json()["state"] == "cancelled"
     events = adapter.events(rid)
     assert of_type(events, "finished")[-1] == {"state": "cancelled"}
+    assert any(path.endswith("/interrupt") for _, path, _ in engine.requests)
     workspace = (await adapter.call("GET", f"/v1/workspaces/{wid}")).json()
     assert workspace["state"] == "idle" and workspace["current_run"] is None
     # a new run may start now
@@ -333,7 +397,8 @@ async def test_a_lapsed_delegation_detaches_the_run_until_the_next_request(engin
         identity.lapsed = True
         events = await adapter.wait_for(rid, lambda evs: {"state": "waiting_user", "reason": "delegation_expired"}
                                         in of_type(evs, "state"))
-        assert rid not in adapter.app.state.manager.drivers
+        # the driver lets go of the run right after that event (it stops its engine streams first)
+        await adapter.wait_for(rid, lambda _: rid not in adapter.app.state.manager.drivers, timeout=2)
         log = adapter.app.state.manager.log(adapter.app.state.store.run(rid))
         assert log.detached and not log.closed
         frames = [frame async for frame in _frames(log, len(events), heartbeat_s=0.05)]
@@ -515,3 +580,25 @@ async def test_a_decision_the_last_step_registers_is_asked_before_publishing(ada
     assert decision["answer"] == {"option_id": "B"} and decision["applied"] is True
     assert _step(events, "validate") == "done" and _step(events, "publish") == "waiting_user"
     assert len(of_type(events, "question")) == 1
+
+
+async def test_cancel_stops_the_driver_before_it_interrupts_the_engine(adapter, engine, monkeypatch):
+    """Interrupted, the conversation reads idle: a driver still going would send the next step's command."""
+    from modeling_adapter.engine import EngineClient
+
+    engine.round_delay = 0.3
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    await adapter.wait_for(rid, lambda evs: _step(evs, "research") == "running")
+    driving: list[bool] = []
+    interrupt = EngineClient.interrupt
+
+    async def watched(self, pid, cid):
+        driving.append(rid in adapter.app.state.manager.drivers)
+        return await interrupt(self, pid, cid)
+
+    monkeypatch.setattr(EngineClient, "interrupt", watched)
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/runs/{rid}/cancel")
+    assert resp.status_code == 200 and resp.json()["state"] == "cancelled"
+    assert driving == [False]

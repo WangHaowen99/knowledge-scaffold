@@ -87,6 +87,7 @@ class Project:
     conversations: dict[str, Conversation] = field(default_factory=dict)
     subscribers: list[asyncio.Queue] = field(default_factory=list)
     tasks: dict[str, dict] = field(default_factory=dict)
+    execs: dict[str, dict] = field(default_factory=dict)
     blueprint: dict | None = None
     runs: dict[str, dict] = field(default_factory=dict)
     releases: list[dict] = field(default_factory=list)
@@ -203,15 +204,21 @@ def _confirmed(project: Project, node: str) -> bool:
     return item["state"] == "confirmed"
 
 
+def _hit(project: Project, node: str) -> bool:
+    """The node's done check holds on the mainline: confirmed, or stale (done before its inputs changed)."""
+    return _node(project, node)["state"] in ("confirmed", "stale")
+
+
 def _recompute(project: Project) -> None:
-    """A node is ready once every required node before it is confirmed (enough for the adapter's tests)."""
+    """A node is ready once every required node before it is done, confirmed or stale (enough for the adapter's
+    tests)."""
     previous_done = True
     for node in MAINLINE[:-1]:
         item = _node(project, node)
         if item["state"] in ("not_ready", "ready"):
             item["state"] = "ready" if previous_done else "not_ready"
         if node != "core.metric":
-            previous_done = previous_done and item["state"] == "confirmed"
+            previous_done = previous_done and item["state"] in ("confirmed", "stale")
     publish = _node(project, "core.publish")
     if publish["state"] != "confirmed":
         publish["state"] = "ready" if all(_confirmed(project, node) for node in REQUIRED) else "not_ready"
@@ -232,7 +239,7 @@ def _flow_view(project: Project) -> dict:
             actions.append({"kind": "start", "label": TITLES[node], "target": f"{COMMANDS[node]} "})
         nodes.append({"id": node, "title": TITLES[node], "state": item["state"],
                       "flags": {"needs_review": item["needs_review"], "disabled": False, "backfill": False},
-                      "actions": actions})
+                      "optional": node == "core.metric", "actions": actions})
     done = sum(1 for node in REQUIRED if _confirmed(project, node))
     return {"flow_hash": "fake", "nodes": nodes, "edges": [], "sections": [], "progress": {"done": done, "total": 5},
             "stage": "校验待审阅" if project.reports_pending else ""}
@@ -302,13 +309,15 @@ def _blueprint(project: Project) -> dict:
     return project.blueprint
 
 
-def _apply(fake: Fake, project: Project, node: str, text: str = "") -> None:
+def _apply(fake: Fake, project: Project, node: str, text: str = "") -> int:
+    """What the node's round does; returns the files it wrote. Only a round that wrote something merges, and only a
+    merge confirms the node (``wiring._confirm_nodes``): a round that wrote nothing leaves the node as it was."""
     if node == "core.research":
         project.read = set(project.resources)
         project.research_rounds += 1
         if fake.research_needs_verify and project.research_rounds == 1:
             _node(project, node)["state"] = "ready"  # produced, report not yet verified
-            return
+            return 1
         _node(project, node)["state"] = "confirmed"
         if fake.goal_question and not any(q.get("kind") == "goal" for q in _blueprint(project)["questions"]):
             _blueprint(project)["questions"].append({
@@ -321,23 +330,28 @@ def _apply(fake: Fake, project: Project, node: str, text: str = "") -> None:
                 _blueprint(project)["questions"].append({**decision, "answer": None})
         for later in ("core.object", "core.operation"):
             if _confirmed(project, later):
-                _node(project, later).update(state="stale", needs_review=False)
-        return
+                _node(project, later)["state"] = "stale"  # the review flag of an import stays
+        return 1
+    written = 0
     if node == "core.object":
         for name in fake.objects:
             if f"object:{name}" not in project.entries:
                 _entry(project, "object", name)
+                written += 1
     elif node == "core.operation":
         for name in fake.operations:
             _entry(project, "operation", name)
         for name in fake.rules:
             _entry(project, "rule", name, anchored=False)
+        written = len(fake.operations) + len(fake.rules)
     elif node == "core.metric":
         for name in fake.metrics:
             _entry(project, "metric", name)
+        written = len(fake.metrics)
     elif node == "core.update":
         pass
     if node == "core.validate":
+        written = 1  # a check report
         # A5.4: answered decisions not yet in the documents are applied and marked
         for question in _blueprint(project)["questions"]:
             if question.get("answer") and not question.get("applied"):
@@ -348,8 +362,10 @@ def _apply(fake: Fake, project: Project, node: str, text: str = "") -> None:
         else:
             project.reports_pending = True  # the round wrote a report with an item left for later
             _node(project, node)["state"] = "ready"
-            return
-    _node(project, node).update(state="confirmed", needs_review=False)
+            return written
+    if written:
+        _node(project, node).update(state="confirmed", needs_review=False)
+    return written
 
 
 async def _ask(fake: Fake, project: Project, conv: Conversation, spec: dict) -> None:
@@ -384,6 +400,7 @@ async def _round(fake: Fake, project: Project, conv: Conversation, text: str, no
     if task_id:
         project.tasks[task_id]["state"] = "running"
         _project_event(fake, project, "command.progress", dict(project.tasks[task_id]))
+    before = dict(_node(project, node)) if node else {}
     if node:
         _node(project, node)["state"] = "running"
         _project_event(fake, project, "flow.updated", {"nodes": [{"id": node, "state": "running"}]})
@@ -392,9 +409,13 @@ async def _round(fake: Fake, project: Project, conv: Conversation, text: str, no
     if spec and node not in project.asked:
         project.asked.add(node)
         await _ask(fake, project, conv, spec)
+    written = 0
     if node:
-        _apply(fake, project, node, text)
-        reply = f"已完成{TITLES[node]}，写入 [[{fake.objects[0]}]] 等条目。"
+        written = _apply(fake, project, node, text)
+        if not written and _node(project, node)["state"] == "running":
+            project.nodes[node] = before  # nothing merged: the node is as it was
+        reply = f"已完成{TITLES[node]}，写入 [[{fake.objects[0]}]] 等条目。" if written and fake.objects else \
+            f"{TITLES[node]}做完了，没有要新增的。"
         if project.reports_pending and node == "core.validate":
             reply = "校验做完了。还要你定：**巡检点**要不要并到 [[设备]]？报告里留着这一条。"
         late = fake.late_decisions.get(node)
@@ -415,6 +436,9 @@ async def _round(fake: Fake, project: Project, conv: Conversation, text: str, no
                                                   "usage": {}, "cost": {"amount": 0, "currency": "USD"}})
     _set_session(project, conv, "idle")
     if task_id:
+        record = project.execs.get(project.tasks[task_id].get("exec_id") or "")
+        if record is not None:
+            record.update(state="done", saved={"files": written, "version_label": f"v0.{project.head}"})
         project.tasks[task_id]["state"] = "done"
         _project_event(fake, project, "command.progress", dict(project.tasks[task_id]))
     _project_event(fake, project, "flow.updated", {"nodes": []})
@@ -429,8 +453,12 @@ def _dispatch(fake: Fake, project: Project, cid: str, text: str, node: str | Non
     task_id = None
     if command:
         task_id = f"task-{fake.next()}"
+        exec_id = f"ex-{fake.next()}"
+        project.execs[exec_id] = {"id": exec_id, "conversation_id": cid, "node": {"id": node or "", "title": ""},
+                                  "state": "running", "saved": {"files": 0, "version_label": None},
+                                  "at": next(fake._counter)}
         project.tasks[task_id] = {"task_id": task_id, "state": "queued", "conversation_id": cid,
-                                  "origin": {"page": "kb-suite", "label": ""}}
+                                  "origin": {"page": "kb-suite", "label": ""}, "exec_id": exec_id}
     conv.state = "connecting"
     asyncio.get_running_loop().create_task(_round(fake, project, conv, text, node, task_id))
     task = project.tasks.get(task_id) if task_id else None
@@ -625,7 +653,7 @@ def create_fake_app(fake: Fake) -> FastAPI:  # noqa: C901 - one route table
         path = f"resource/{group}/{file.filename}"
         replaced = path in project.resources
         project.resources[path] = {"data": data, "text_state": "converted" if suffix in ("pdf", "docx") else "native"}
-        has_model = _confirmed(project, "core.object") and _confirmed(project, "core.operation")
+        has_model = _hit(project, "core.object") and _hit(project, "core.operation")
         if has_model:
             project.nodes["core.update"] = {"state": "ready", "needs_review": False}
         material = {"path": path, "name": file.filename, "title": file.filename, "group": group,
@@ -702,6 +730,9 @@ def create_fake_app(fake: Fake) -> FastAPI:  # noqa: C901 - one route table
         for task in project.tasks.values():
             if task["conversation_id"] == cid and task["state"] in ("queued", "running"):
                 task["state"] = "interrupted"
+                record = project.execs.get(task.get("exec_id") or "")
+                if record is not None:
+                    record["state"] = "interrupted"
         for item in project.nodes.values():
             if item["state"] == "running":
                 item["state"] = "ready"
@@ -809,9 +840,20 @@ def create_fake_app(fake: Fake) -> FastAPI:  # noqa: C901 - one route table
                             status_code=202)
 
     @app.get("/api/v1/projects/{pid}/commands/tasks")
-    async def tasks(pid: str, request: Request, origin_page: str = ""):
+    async def tasks(pid: str, request: Request, origin_page: str = "", state: str = ""):
         project = _project(fake, request, pid)
-        return {"items": [dict(task) for task in project.tasks.values()]}
+        states = [item for item in state.split(",") if item] or ["queued", "running", "waiting_user"]
+        return {"items": [dict(task) for task in project.tasks.values() if task["state"] in states]}
+
+    @app.get("/api/v1/projects/{pid}/execs")
+    async def execs(pid: str, request: Request, conversation_id: str = "", state: str = "", limit: int = 0):
+        project = _project(fake, request, pid)
+        states = [item for item in state.split(",") if item]
+        rows = sorted(project.execs.values(), key=lambda item: item["at"], reverse=True)
+        rows = [{k: v for k, v in row.items() if k != "at"} for row in rows
+                if (not conversation_id or row["conversation_id"] == conversation_id)
+                and (not states or row["state"] in states)]
+        return {"items": rows[:limit or 50], "next_cursor": None}
 
     # ---- blueprint ----
 
@@ -948,7 +990,10 @@ def create_fake_app(fake: Fake) -> FastAPI:  # noqa: C901 - one route table
 
     def _gates(project: Project) -> list[dict]:
         gates = []
-        if not all(_confirmed(project, node) for node in REQUIRED):
+        # publish/stages.py: each mainline stage has content (not the node's state)
+        kinds = {entry["kind"] for entry in project.entries.values()}
+        if not (_hit(project, "core.research") and {"object", "operation"} <= kinds
+                and _hit(project, "core.validate")):
             gates.append({"id": "modeling_stages", "title": "建模阶段", "status": "fail",
                           "summary": "还没有完成质量检查", "blocking": True, "degradable": False, "findings": []})
         gates.append({"id": "data_binding", "title": "数据绑定", "status": "warn",

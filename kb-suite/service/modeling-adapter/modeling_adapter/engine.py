@@ -24,6 +24,8 @@ _STATUS_CODES = {400: "bad_request", 401: "auth_required", 403: "forbidden", 404
                  410: "conflict", 413: "payload_too_large", 415: "bad_request", 422: "conflict", 423: "conflict"}
 ORIGIN = {"page": "kb-suite", "label": "kb-suite 构建"}
 PAGE_LIMIT = 200
+# execution records read to find the one a round ran (newest first; a run has a few per step)
+EXECS_LIMIT = 20
 # an SSE stream with no frame for this long is dead (the engine pings every 15 s)
 SSE_READ_TIMEOUT_S = 60.0
 
@@ -176,8 +178,15 @@ class EngineClient:
             body["text"] = text
         return await self.post(f"api/v1/projects/{pid}/commands", body)
 
-    async def tasks(self, pid: str) -> list[dict]:
-        return (await self.get(f"api/v1/projects/{pid}/commands/tasks", origin_page=ORIGIN["page"])).get("items") or []
+    async def tasks(self, pid: str, states: str = "") -> list[dict]:
+        """CM tasks of kb-suite; the engine lists only active ones unless ``states`` (comma-separated) says more."""
+        return (await self.get(f"api/v1/projects/{pid}/commands/tasks", origin_page=ORIGIN["page"],
+                               state=states)).get("items") or []
+
+    async def execs(self, pid: str, cid: str, states: str = "") -> list[dict]:
+        """S-15 execution records of one conversation, newest first (first page)."""
+        return (await self.get(f"api/v1/projects/{pid}/execs", conversation_id=cid, state=states,
+                               limit=EXECS_LIMIT)).get("items") or []
 
     # ---- flow (FL-01, FL-02, FL-03, FL-05), blueprint (BP-01, BP-02) ----
 

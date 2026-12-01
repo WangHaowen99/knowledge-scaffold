@@ -58,7 +58,7 @@ onto-hub 自己保存 `path → source` 的对照，用来把出处换算成知�
 
 | type | data |
 |---|---|
-| `steps` | `{items: [{id, title, state: pending\|running\|waiting_user\|done\|skipped\|failed, result?}]}`，每次变化推整份 |
+| `steps` | `{items: [{id, title, state: pending\|running\|waiting_user\|done\|skipped\|failed, result?}]}`，每次变化推整份。一步做完但没有可改的（增量构建里资料没带来新内容）也是 `done`；可选步骤没有内容是 `skipped` |
 | `materials` | `{groups: [{name, used, total}], read_pct, done: bool}`。`groups` 按资料的 `folder` 聚合 |
 | `message` | `{text}`：给用户看的一句进展，例如「提取对象：18 个，和 v1.2.0 一致；有一处要你确认。」 |
 | `message.delta` | `{text}`：流式片段 |

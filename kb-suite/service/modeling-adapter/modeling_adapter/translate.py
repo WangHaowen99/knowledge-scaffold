@@ -170,6 +170,12 @@ def step_state(node: dict | None) -> str:
     return "pending"
 
 
+def holds(node: dict | None) -> bool:
+    """The node's done check holds on the mainline: FL-01 ``confirmed`` (flagged for review or not), or ``stale``
+    (done before its inputs changed)."""
+    return str((node or {}).get("state") or "") in ("confirmed", "stale")
+
+
 def nodes_by_id(flow: dict) -> dict[str, dict]:
     return {str(node.get("id")): node for node in flow.get("nodes") or [] if isinstance(node, dict)}
 
