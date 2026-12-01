@@ -34,6 +34,10 @@ STEP_OF_NODE = {node: step for step, _, node in STEPS}
 BUILD_STEPS = STEP_IDS[:-1]
 # the engine's incremental-update node: not one of the contract steps (see runs.py)
 UPDATE_NODE = "core.update"
+# the argument of the research command's append variant (「追加资料分析」, ``ontology-research.md`` Step 1)
+RESEARCH_APPEND = "追加"
+# materials named in the research round of a later build; more are counted
+UNREAD_NAMED = 20
 
 KINDS = ("object", "operation", "rule", "metric", "script")
 PLURAL = {"object": "objects", "operation": "operations", "rule": "rules", "metric": "metrics", "script": "scripts"}
@@ -187,6 +191,36 @@ def node_target(node: dict | None) -> str:
         if action.get("kind") in ("refresh", "start") and target.startswith("/") and not action.get("verify"):
             return target.strip()
     return ""
+
+
+def rerun_target(node: dict | None) -> str:
+    """The command that runs a node again in a build after the one that did it.
+
+    Research takes its 「追加资料分析」 variant (``/ontology-research 追加``, offered once there is a report): on a
+    project with a report the node's primary command only re-checks that report and reads nothing new
+    (``ontology-research.md`` Step 1). The other nodes take ``node_target`` (a stale validate gets the engine's
+    scoped refresh)."""
+    target = node_target(node)
+    if str((node or {}).get("id") or "") != NODE["research"] or not target:
+        return target
+    head = target.split()[0]
+    for action in (node or {}).get("actions") or []:
+        words = str(action.get("target") or "").split()
+        if action.get("kind") == "start" and not action.get("verify") and words[:1] == [head] \
+                and RESEARCH_APPEND in words[1:]:
+            return " ".join(words)
+    return f"{head} {RESEARCH_APPEND}"
+
+
+def unread_hint(map_data: dict) -> str:
+    """The materials the research report does not cover yet (R-07 ``status`` not ``done``), named for the round
+    that appends to the report; empty when there are none."""
+    paths = [str(item.get("path")) for item in map_data.get("items") or []
+             if item.get("path") and item.get("status") != "done"]
+    if not paths:
+        return ""
+    more = f" 等 {len(paths)} 份" if len(paths) > UNREAD_NAMED else ""
+    return f"资料区里这些资料还没读进资料分析，这次要读：{'、'.join(paths[:UNREAD_NAMED])}{more}"
 
 
 # ---------------------------------------------------------------------------

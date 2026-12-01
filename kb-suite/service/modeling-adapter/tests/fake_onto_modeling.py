@@ -14,7 +14,9 @@ It follows the engine's code where the adapter depends on it (onto-modeling, bra
   registered title and its answer is written back; a decision can also stay registered without a card;
 - validate is done only when no check report has an unhandled ``[ ]`` item; FL-01 ``stage`` is 校验待审阅 meanwhile;
 - imported published packages: nodes with products are confirmed and flagged ``needs_review``; research makes
-  objects and operations stale; new materials on a project with objects and operations show ``core.update``;
+  objects and operations stale; new materials on a project with objects and operations show ``core.update`` and
+  leave every other node as it was; with a report, research's primary command only re-checks it, its 「追加资料分析」
+  variant (offered once there is a report) reads the materials; extraction adds only what is missing;
 - auto build: units after research (metric only with ``include_optional``), suspensions (AB-14/15), states;
 - publish check gates (``publish/gates.py``), releases with a Hub receipt, PB-07 download headers.
 
@@ -47,6 +49,13 @@ COMMANDS = {"core.research": "/ontology-research 仅基于本地文档", "core.o
             "core.metric": "/ontology-extract-rule-metric", "core.validate": "/ontology-validate"}
 VERIFY_TEXT = "运行 python3 .claude/scripts/research_checker.py 核验资料分析报告"
 COMMAND_NODES = {command.split()[0]: node for node, command in COMMANDS.items()}
+# research's 「追加资料分析」 variant (flow.yaml ``when: [research_report]``)
+RESEARCH_APPEND = "/ontology-research 追加"
+
+
+def _appends(text: str) -> bool:
+    words = (text or "").split()
+    return words[:1] == ["/ontology-research"] and "追加" in words[1:]
 
 
 class EngineError(Exception):
@@ -94,6 +103,8 @@ class Project:
     head: int = 1
     asked: set[str] = field(default_factory=set)
     research_rounds: int = 0
+    # the messages of the research rounds that read the materials
+    research_texts: list[str] = field(default_factory=list)
     imported: bool = False
     reports_pending: bool = False
 
@@ -243,6 +254,9 @@ def _flow_view(project: Project) -> dict:
                 actions.append({"kind": "refresh", "label": TITLES[node], "target": f"{COMMANDS[node]} ",
                                 "reason": "对象有变化"})
             actions.append({"kind": "start", "label": TITLES[node], "target": f"{COMMANDS[node]} "})
+        if node == "core.research" and project.research_rounds:
+            actions.append({"kind": "start", "label": "追加资料分析", "target": RESEARCH_APPEND})
+            actions.append({"kind": "start", "label": "核验资料分析报告", "target": VERIFY_TEXT, "verify": True})
         nodes.append({"id": node, "title": TITLES[node], "state": item["state"],
                       "flags": {"needs_review": item["needs_review"], "disabled": False, "backfill": False},
                       "optional": node == "core.metric", "actions": actions})
@@ -318,8 +332,12 @@ def _blueprint(project: Project) -> dict:
 def _apply(fake: Fake, project: Project, node: str, text: str = "") -> int:
     """What the node's round does; returns the files it wrote. Only a round that wrote something merges, and only a
     merge confirms the node (``wiring._confirm_nodes``): a round that wrote nothing leaves the node as it was."""
+    if node == "core.research" and project.research_rounds and not _appends(text) \
+            and _confirmed(project, "core.research"):
+        return 0  # ontology-research Step 1: with a report and no 「追加」 it re-checks the report, reads nothing new
     if node == "core.research":
         project.read = set(project.resources)
+        project.research_texts.append(text)
         project.research_rounds += 1
         if fake.research_needs_verify and project.research_rounds == 1:
             _node(project, node)["state"] = "ready"  # produced, report not yet verified
@@ -351,9 +369,11 @@ def _apply(fake: Fake, project: Project, node: str, text: str = "") -> int:
             _entry(project, "rule", name, anchored=False)
         written = len(fake.operations) + len(fake.rules)
     elif node == "core.metric":
+        # supplements what is missing: metrics already there are left as they are
         for name in fake.metrics:
-            _entry(project, "metric", name)
-        written = len(fake.metrics)
+            if f"metric:{name}" not in project.entries:
+                _entry(project, "metric", name)
+                written += 1
     elif node == "core.update":
         pass
     if node == "core.validate":

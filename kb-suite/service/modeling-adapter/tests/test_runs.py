@@ -159,6 +159,88 @@ async def test_base_import_and_new_materials_rerun_the_mainline(engine, service_
         await other.close()
 
 
+async def test_a_run_after_a_published_build_runs_every_step_again(adapter, engine):
+    """The workspace an earlier build finished and published: every node is confirmed, and new materials leave it
+    so. The next run still sends every step's command and counts a step done only after that."""
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    first = await _run(adapter, wid)
+    assert of_type(await adapter.wait_finished(first), "finished")[-1] == {"state": "completed"}
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/releases", json={"request_id": "r1"})
+    assert resp.status_code == 201, resp.text
+    project = next(iter(engine.projects.values()))
+    earlier = set(project.conversations)
+    await _material(adapter, wid, "定压规程.pdf", {**SOURCE, "doc_id": "d2", "title": "定压规程"})
+    assert project.nodes["core.update"]["state"] == "ready"
+    assert all(project.nodes[node]["state"] == "confirmed" for node in
+               ("core.research", "core.object", "core.operation", "core.metric", "core.validate"))
+
+    instruction = "补充定压规程里的规则和指标，对象保持不变"
+    second = await _run(adapter, wid, instruction=instruction)
+    events = await adapter.wait_finished(second)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    start = of_type(events, "steps")[0]["items"]
+    assert {item["id"]: item["state"] for item in start} == {
+        "research": "pending", "objects": "pending", "operations": "pending", "rules_metrics": "pending",
+        "validate": "pending", "publish": "pending"}
+
+    # every step sent its command in this run's own conversation, research as 「追加资料分析」
+    conversation = next(conv for cid, conv in project.conversations.items() if cid not in earlier)
+    sent = [e["data"]["text"] for e in conversation.history if e["type"] == "message.user"]
+    assert [text.split("\n")[0].strip() for text in sent] == [
+        "/ontology-research 追加", "/ontology-extract-object", "/ontology-extract-operation",
+        "/ontology-extract-rule-metric", "/ontology-validate"]
+    assert [instruction in text for text in sent] == [True, True, True, True, False]
+    # the new material was read into the analysis, named in the command
+    assert project.read == {"resource/others/巡检规程.pdf", "resource/others/定压规程.pdf"}
+    assert "resource/others/定压规程.pdf" in project.research_texts[-1]
+    assert "core.update" not in project.nodes
+
+    # nothing new for objects (the node stays stale) nor for rules and metrics (it stays confirmed): done all the same
+    assert project.nodes["core.object"]["state"] == "stale"
+    final = _last_steps(events)
+    assert [final[s]["state"] for s in ("research", "objects", "operations", "rules_metrics", "validate")] == \
+        ["done"] * 5
+    assert final["publish"]["state"] == "waiting_user"
+    # each step was done only after its command: one sentence per step, in step order, before the publish card
+    messages = [m["text"] for m in of_type(events, "message")]
+    assert [text.split("：")[0] for text in messages] == ["资料分析", "提取对象", "提取操作", "提取规则与指标"]
+    assert messages[1] == "提取对象：3 个。"
+    order = [e["type"] for e in events if e["type"] in ("check", "ready_to_publish")]
+    assert order == ["check", "ready_to_publish"]
+
+
+async def test_a_rerun_picked_up_after_a_restart_neither_repeats_nor_skips_steps(engine, service_key, tmp_path):
+    first = Adapter(create_app(settings_for(engine.url, tmp_path)), service_key)
+    try:
+        wid = await _workspace(first)
+        await _material(first, wid, "巡检规程.pdf", SOURCE)
+        assert of_type(await first.wait_finished(await _run(first, wid)), "finished")[-1]["state"] == "completed"
+        resp = await first.call("POST", f"/v1/workspaces/{wid}/releases", json={"request_id": "r1"})
+        assert resp.status_code == 201, resp.text
+        await _material(first, wid, "定压规程.pdf", {**SOURCE, "doc_id": "d2", "title": "定压规程"})
+        engine.node_questions["core.operation"] = {"title": "「定压」要单独建操作吗？", "options": ["要（推荐）", "不要"]}
+        rid = await _run(first, wid)
+        await first.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    finally:
+        await first.close()
+    project = next(iter(engine.projects.values()))
+    conversation = list(project.conversations.values())[-1]
+    second = Adapter(create_app(settings_for(engine.url, tmp_path)), service_key)
+    try:
+        qid = of_type(second.events(rid), "question")[0]["question_id"]
+        resp = await second.call("POST", f"/v1/workspaces/{wid}/questions/{qid}/answer", json={"option_id": "0.0"})
+        assert resp.status_code == 200, resp.text
+        events = await second.wait_finished(rid)
+        assert of_type(events, "finished")[-1] == {"state": "completed"}
+        heads = [e["data"]["text"].split("\n")[0].strip() for e in conversation.history if e["type"] == "message.user"]
+        assert heads == ["/ontology-research 追加", "/ontology-extract-object", "/ontology-extract-operation",
+                         "/ontology-extract-rule-metric", "/ontology-validate"]
+        assert all(item["state"] == "done" for item in _last_steps(events).values() if item["id"] != "publish")
+    finally:
+        await second.close()
+
+
 def _commands(engine, command: str) -> list[str]:
     project = next(iter(engine.projects.values()))
     texts = [e["data"]["text"] for conv in project.conversations.values() for e in conv.history
