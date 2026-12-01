@@ -1,8 +1,8 @@
 // The answer card's text as it comes from onto-hub, made fit to show: the consumer's citation markers
 // `[ctx:<evidence id>]` become source labels at the end of their block (contract ontology-agent/v1 §6.3: cites
-// are labels, not text), Markdown tables become tables, a lone `---` a rule and `> ` a quote. onto-hub joins a
-// paragraph's lines without a break, so a table can arrive as one line, `| a | b || --- | --- || 1 | 2 |`: rows are
-// cut by the column count of the delimiter row.
+// are labels, not text), Markdown tables become tables, a lone `---` a rule and `> ` a quote. onto-hub sends a
+// table as its own block with its rows on separate lines; an older onto-hub joined them into one line,
+// `| a | b || --- | --- || 1 | 2 |`, so rows are also cut by the column count of the delimiter row.
 import type { AnswerBlock, Cite } from './types';
 
 export type Segment =

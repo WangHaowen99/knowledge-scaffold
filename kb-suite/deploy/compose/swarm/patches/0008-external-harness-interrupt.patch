@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Tue, 1 Dec 2026 17:34:24 +0800
+Subject: [PATCH 8/8] =?UTF-8?q?fix(harness):=20=E5=81=9C=E6=AD=A2=E4=B8=89?=
+ =?UTF-8?q?=E6=96=B9=E4=B8=93=E5=AE=B6=E7=9A=84=E4=B8=80=E8=BD=AE=E6=97=B6?=
+ =?UTF-8?q?=E8=B0=83=E5=88=B0=E5=AE=83=E7=9A=84=E5=8F=96=E6=B6=88?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+interrupt 在执行驱动上判断是否三方专家（getattr(self, ...)），而绑定在适配器（owner）上，同文件 start/stop 也都读 owner；于是一直走 DeepAgent 的取消分支，三方专家的 harness 从没收到取消，后台 run 继续跑。
+---
+ .../runtime/agent_adapter/sdk_execution.py    |  5 +++--
+ .../test_external_harness_steer.py            | 21 +++++++++++++++++++
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/sdk_execution.py b/jiuwenswarm/server/runtime/agent_adapter/sdk_execution.py
+index c79311389..4666bb901 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/sdk_execution.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/sdk_execution.py
+@@ -287,12 +287,13 @@ class SDKExecutionDriver:
+                 finally:
+                     await owner._evict_idle_session_adapters()
+ 
+-        if getattr(self, "_external_harness_binding", None) is not None:
++        # the binding lives on the adapter (``owner``), as in start/stop; the driver never has it
++        if getattr(owner, "_external_harness_binding", None) is not None:
+             from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
+                 process_external_harness_interrupt,
+             )
+ 
+-            return await process_external_harness_interrupt(self, request)
++            return await process_external_harness_interrupt(owner, request)
+ 
+         intent = request.params.get("intent", "cancel")
+         new_input = request.params.get("new_input")
+diff --git a/tests/unit_tests/agentserver/test_external_harness_steer.py b/tests/unit_tests/agentserver/test_external_harness_steer.py
+index 3b2dfea95..03d68910c 100644
+--- a/tests/unit_tests/agentserver/test_external_harness_steer.py
++++ b/tests/unit_tests/agentserver/test_external_harness_steer.py
+@@ -999,3 +999,24 @@ async def test_a_new_stream_drops_the_steers_no_facade_took(caplog) -> None:
+         reading.cancel()
+         await asyncio.gather(reading, return_exceptions=True)
+     assert "steer-0" in caplog.text
++
++
++@pytest.mark.asyncio
++async def test_cancelling_an_external_harness_session_reaches_the_harness(monkeypatch) -> None:
++    answer = object()
++    interrupt = AsyncMock(return_value=answer)
++    monkeypatch.setattr(external_harness_helpers, "process_external_harness_interrupt", interrupt)
++    adapter = SimpleNamespace(
++        _external_harness_binding={"kind": "external_harness"},
++        _is_session_scoped_adapter=True,
++        _instance=None,
++    )
++    driver = SDKExecutionDriver(adapter, create_session=AsyncMock())
++    request = AgentRequest(
++        request_id="c1", channel_id="web", session_id="steer-session",
++        req_method=ReqMethod.CHAT_CANCEL if hasattr(ReqMethod, "CHAT_CANCEL") else ReqMethod.CHAT_SEND,
++        params={"intent": "cancel"},
++    )
++
++    assert await driver.interrupt(request) is answer
++    interrupt.assert_awaited_once_with(adapter, request)

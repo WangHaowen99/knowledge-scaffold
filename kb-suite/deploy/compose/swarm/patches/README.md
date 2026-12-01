@@ -11,6 +11,7 @@
 | `0005-web-plugin-outlets.patch` | 前端出口：bundled 插件可导出 `applicationPluginTaskInputAbove`、`…TaskInputToolbar`、`…TaskInputHide`、`…TaskWelcome`、`…CodeBlocks`、`…ConnectorTabs`、`…SessionIcon`（挂在 `ChatPanel`、`InputArea`、Markdown 代码块注册表、连接器广场、任务列表）；没有插件时什么都不渲染；对话建立前插件拿不到占位会话 id（第一次选择时经 ensureSession 建会话），这样建的会话用第一条消息命名。单测 `npm run test:application-plugin-outlets` |
 | `0006-external-harness-panel.patch` | 三方专家的右侧面板：交付的文件转成带下载链接的 `chat.file`（产物），参考信息转成浏览器事件 `harness.references` 进「参考信息」；单测在 `tests/unit_tests/agentserver/test_external_harness_helpers.py`、`npm run test:external-references` |
 | `0007-rsi-target-agent.patch` | RSI 优化三方智能体：实验可选目标智能体（provider），评测题经 agent-core 的 harness provider 执行后端拉起 provider；单测 `tests/unit_tests/rsi/test_target_agent.py`、前端 `tests/rsiTargetAgent.test.mjs` |
+| `0008-external-harness-interrupt.patch` | 停止三方专家的一轮时调到它的取消（执行驱动原来在自己身上找三方专家绑定，绑定其实在适配器上，取消一直走 DeepAgent 分支）；单测 `tests/unit_tests/agentserver/test_external_harness_steer.py` |
 
 `agent-core/` 下是 agent-core（openjiuwen）的补丁，基线是 Swarm 的 pyproject 锁定的提交，记在 `agent-core/BASE`：
 
