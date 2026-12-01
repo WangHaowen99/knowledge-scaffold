@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: kb-suite <kb-suite@example.com>
 Date: Mon, 30 Nov 2026 20:42:47 +0800
-Subject: [PATCH 5/6] =?UTF-8?q?feat(web):=20bundled=20=E6=8F=92=E4=BB=B6?=
+Subject: [PATCH 5/7] =?UTF-8?q?feat(web):=20bundled=20=E6=8F=92=E4=BB=B6?=
  =?UTF-8?q?=E7=9A=84=E4=BB=BB=E5=8A=A1=E9=A1=B5=E5=87=BA=E5=8F=A3?=
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -23,19 +23,19 @@ Content-Transfer-Encoding: 8bit
 ---
  docs/zh/application-plugins.md                |  24 ++-
  .../channels/web/frontend/package.json        |   1 +
- .../ApplicationPluginOutlet.tsx               |  78 ++++++++-
+ .../ApplicationPluginOutlet.tsx               |  78 +++++++-
  .../applicationPlugins/connectorTabRequest.ts |  38 ++++
  .../src/applicationPlugins/sessionAgent.ts    |  24 +++
- .../src/applicationPlugins/taskOutlets.tsx    | 164 ++++++++++++++++++
+ .../src/applicationPlugins/taskOutlets.tsx    | 175 ++++++++++++++++++
  .../frontend/src/applicationPlugins/types.ts  |  55 +++++-
  .../src/components/ChatPanel/InputArea.tsx    |  34 +++-
  .../src/components/ChatPanel/index.tsx        |  45 ++++-
- .../ConnectorMarket/MarketplacePage.tsx       |  39 ++++-
+ .../ConnectorMarket/MarketplacePage.tsx       |  39 +++-
  .../src/components/ConnectorMarket/index.tsx  |   3 +
  .../MarkdownRenderer/codeBlocks/registry.tsx  |  16 +-
  .../sidebar/ConversationSidebar.tsx           |  13 ++
- .../applicationPluginTaskOutlets.test.mjs     | 121 +++++++++++++
- 14 files changed, 640 insertions(+), 15 deletions(-)
+ .../applicationPluginTaskOutlets.test.mjs     | 129 +++++++++++++
+ 14 files changed, 659 insertions(+), 15 deletions(-)
  create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts
  create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
  create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
@@ -266,10 +266,10 @@ index 000000000..77bffffe7
 +}
 diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
 new file mode 100644
-index 000000000..0af90c01f
+index 000000000..0e2f57e8c
 --- /dev/null
 +++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,175 @@
 +/**
 + * Task page outlets that bundled application plugins may fill (all optional exports of
 + * `extensions/<name>/frontend/index.tsx`). With no plugin exporting them every outlet renders
@@ -372,14 +372,25 @@ index 000000000..0af90c01f
 +  }
 +}
 +
++// The id the host shows a conversation under before it is created: NEW_CONVERSATION_ID of
++// multi-session/state/newConversationLifecycle.ts (not imported: that module pulls in the stores).
++const UNCREATED_SESSION_ID = 'new';
++
++/** The props plugins get: no `sessionId` until the conversation exists, so a plugin creates it (ensureSession). */
++export function pluginProps<P extends object>(props: P): P {
++  const { sessionId } = props as { sessionId?: unknown };
++  return sessionId === UNCREATED_SESSION_ID ? { ...props, sessionId: undefined } : props;
++}
++
 +/** Every plugin's component with the same props, each behind its own boundary; null when there is none. */
 +export function renderPluginComponents<P extends object>(components: readonly ComponentType<P>[], props: P): ReactNode {
 +  if (components.length === 0) return null;
++  const shown = pluginProps(props);
 +  return (
 +    <>
 +      {components.map((Outlet, index) => (
 +        <PluginBoundary key={index}>
-+          <Outlet {...props} />
++          <Outlet {...shown} />
 +        </PluginBoundary>
 +      ))}
 +    </>
@@ -879,10 +890,10 @@ index 7ab0b6385..9e2813c6f 100644
            data-testid="multi-session-conversation-list-item-title"
 diff --git a/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
 new file mode 100644
-index 000000000..d976db9df
+index 000000000..579f68434
 --- /dev/null
 +++ b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,129 @@
 +import assert from 'node:assert/strict';
 +import { after, test } from 'node:test';
 +import { JSDOM } from 'jsdom';
@@ -1003,4 +1014,12 @@ index 000000000..d976db9df
 +  assert.deepEqual(selected, ['kb-datasource']);
 +  assert.equal(requests.takePendingConnectorTab(), 'kb-datasource');
 +  assert.equal(requests.takePendingConnectorTab(), null);
++});
++
++test('plugins see no session while the conversation is not created yet', () => {
++  assert.equal(outlets.pluginProps({ sessionId: 'new', hasHistory: false }).sessionId, undefined);
++  assert.equal(outlets.pluginProps({ sessionId: 'new', hasHistory: false }).hasHistory, false);
++  assert.equal(outlets.pluginProps({ sessionId: 'web_1a2b' }).sessionId, 'web_1a2b');
++  const props = { hasHistory: true };
++  assert.equal(outlets.pluginProps(props), props);
 +});
