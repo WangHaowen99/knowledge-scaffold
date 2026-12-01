@@ -78,7 +78,8 @@ export function textChip(m) {
   const c = TEXT_CHIPS[m?.text?.state];
   if (!c) return null;
   // 数据源的「转换」是采集：叫法换成采集中、等待采集、采集失败
-  const text = (isSource(m) && SOURCE_STATE_TEXT[m.text.state]) || c[0];
+  const text = (isSource(m) && SOURCE_STATE_TEXT[m.text.state])
+    || (m.text.state === 'unsupported' && ['image', 'html'].includes(m.kind) ? '文字提取暂不支持' : c[0]);
   return { text, tone: c[1], icon: c[2], title: m.text.reason || undefined };
 }
 // 要转的文档（PDF、Word、Excel、图片等），不含本身就是文本的和流程图

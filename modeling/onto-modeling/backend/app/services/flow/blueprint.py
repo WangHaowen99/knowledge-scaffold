@@ -269,6 +269,31 @@ def answer(manager, project_id: str, question_id: str, reply: dict, *, actor: st
     return view(manager, project_id)
 
 
+def answer_by_label(manager, project_id: str, question_id: str, label: str, *, actor: str) -> bool:
+    """按选项文字回答决定清单里的一题（ADR-0113：自主构建挂起的问题答了、代答被改判时）：文字对上选项记选项，
+    否则记成用户的说法。问题不在时 False；写不进（助手正在改这个项目）时抛 WorkspaceError，由调用方决定。"""
+    loaded = read(manager, project_id)
+    question = next((item for item in ((loaded or {}).get("doc") or {}).get("questions") or []
+                     if item.get("id") == question_id), None)
+    if question is None or not str(label or "").strip():
+        return False
+    plain = contracts_plain_label(loaded["root"], label)
+    option = next((item for item in question.get("options") or [] if item.get("label") == plain), None)
+    reply = {"option_id": option["id"]} if option else {"custom_text": str(label).strip()}
+    answer(manager, project_id, question_id, reply, actor=actor)
+    return True
+
+
+def contracts_plain_label(root: Path, label: str) -> str:
+    """去掉选项文字末尾的「（推荐）」「（保守）」。"""
+    from ..packs import contracts
+
+    try:
+        return contracts.module_for(Path(root), "decisions").plain_label(label)
+    except Exception:  # noqa: BLE001 - 老 core 没有决定清单：原样比
+        return str(label or "").strip()
+
+
 def add_question(manager, project_id: str, title: str, *, actor: str, background: str = "") -> str:
     """资料问题记为待答问题（R-10）：加进蓝图的「待你回答」（同时进待处理的决策），返回问题编号。"""
     import copy

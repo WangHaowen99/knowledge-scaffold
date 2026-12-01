@@ -11,8 +11,9 @@
 
 还没开始运行、构建方式是自主构建的项目，资料分析里的提问见 prerun.py。
 
-置信度、依据怎么来：自主构建注入里要求助手把置信度写在问题的 header 里（「置信度 0.85」），问题里写出处锚点；
-推荐项、保守项在选项 label 里标「（推荐）」「（保守）」。没写置信度按 0.5 算（总是低于阈值）。
+置信度、依据怎么来：登记过的题（ADR-0113，提问门槛附在入参里）取登记时写的把握和出处；没登记的（老 core）
+照旧从问题的 header 里读「置信度 0.85」、从问题里找出处锚点。推荐项、保守项在选项 label 里标「（推荐）」「（保守）」。
+没写置信度按 0.5 算（总是低于阈值）。
 """
 
 from __future__ import annotations
@@ -130,10 +131,11 @@ def plain_label(option: dict) -> str:
 def decide(question: dict, raw: dict, advanced: dict) -> dict:
     """一个问题怎么答：{kind: decision|suspension, option?, confidence, assumption, text}。"""
     header = str(raw.get("header") or "")
+    registered = _registered(raw).get("confidence")
     descriptions = " ".join(str(option.get("description") or "") for option in raw.get("options") or []
                             if isinstance(option, dict))
     text = " ".join((question.get("title") or "", header, descriptions))
-    value = confidence(header) or confidence(text)
+    value = float(registered) if isinstance(registered, (int, float)) else confidence(header) or confidence(text)
     value = UNSTATED_CONFIDENCE if value is None else value
     threshold = float(advanced.get("confidence_threshold") or 0.8)
     options = _options(question)
@@ -149,6 +151,14 @@ def decide(question: dict, raw: dict, advanced: dict) -> dict:
     conservative = next((option for option in options if tag(option) == "保守"), None)
     chosen = (conservative or recommended or options[0]) if below else (recommended or options[0])
     return {"kind": "decision", "option": chosen, "confidence": value, "assumption": below, "text": text}
+
+
+def _registered(raw: dict) -> dict:
+    """提问门槛附上的登记信息（问题编号、把握、出处）；没登记的题是空字典。"""
+    from ..session_host.question_gate import META_KEY
+
+    meta = raw.get(META_KEY) if isinstance(raw, dict) else None
+    return meta if isinstance(meta, dict) else {}
 
 
 def _unit_ref(run: dict) -> dict:
@@ -186,13 +196,15 @@ def record(project_id: str, run_id: str, questions: list[dict], raws: list[dict]
                 continue
             outcome = decide(question, raw, advanced)
             options = [{**option, "recommended": False} for option in _options(question)]
-            found = anchors(outcome["text"])
+            registered = _registered(raw)
+            found = anchors(" ".join(registered["sources"])) if registered.get("sources") else anchors(outcome["text"])
             if outcome["kind"] == "suspension":
                 item = {"id": f"sp-{uuid.uuid4().hex[:8]}", "run_id": run["run_id"], "at": now, "slice": ref,
                         "title": question.get("title") or "", "reason": outcome["reason"],
                         "handled_as": "跳过这一项，先做下一步", "kind": "question", "options": options,
                         "allow_custom": True, "actions": [], "state": "open", "step": step, "exec_id": exec_id,
-                        "confidence": outcome["confidence"], "anchors": found}
+                        "confidence": outcome["confidence"], "anchors": found,
+                        "ticket": registered.get("question_id")}
                 if handed_over:
                     item.update(handed_over=True, handled_as="跳过和它相关的部分，先做别的")
                 run.setdefault("suspensions", []).append(item)
@@ -212,6 +224,7 @@ def record(project_id: str, run_id: str, questions: list[dict], raws: list[dict]
                 "reason_text": "没有把握，先按最稳妥的做法往下做，等你复核" if outcome["assumption"] else "有把握，按推荐的做法",
                 "summary": f"{ref['name']}：{plain_label(chosen)}" if ref["name"] else plain_label(chosen),
                 "step": step, "exec_id": exec_id, "option_id": chosen["id"],
+                "ticket": registered.get("question_id"),
             }
             if handed_over:
                 entry.update(handed_over=True, reason_text=HANDED_OVER_PREFIX + entry["reason_text"])

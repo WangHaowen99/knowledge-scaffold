@@ -101,6 +101,34 @@ def test_states_follow_exec_records_changesets_and_mainline(env, monkeypatch):
     assert after["progress"]["done"] == progress_before + 2
 
 
+def test_autobuild_confirmation_keeps_baseline_during_refresh(env, monkeypatch):
+    """合成场景：合入后的刷新仍拿到旧完成判定时，不能删掉自主构建的确认基线。"""
+    from app import wiring
+
+    _client, _workspaces, _manager, project_id, root = env
+    main_write(root, "ontology/object/object_a.md", obj("object_a", "合成对象"))
+    flow = flow_model.load_for(root)
+    confirm = node_state.confirm
+
+    def refresh_after_confirmation(*args, **kwargs):
+        confirm(*args, **kwargs)
+        node_state.compute(root, flow, {}, project_id=project_id)
+
+    monkeypatch.setattr(node_state, "confirm", refresh_after_confirmation)
+    wiring._confirm_nodes(project_id, ["core.object"], {
+        "needs_review": True, "run_id": "run-1", "slice_id": "core.object", "paths": [],
+    })
+    saved = node_state.load(root)["nodes"]["core.object"]
+    assert isinstance(saved["fp"], str) and saved["sig"] and saved["rev"]
+    built = node_state.compute(root, flow, {"core.object": True}, project_id=project_id)
+    assert built["core.object"]["display_state"] == "auto"
+    assert saved["needs_review"]["source"] == "autobuild"
+    # 后来真的改了输入，仍须显示过期，不能靠复核标记掩盖变化。
+    main_write(root, "research/update.md", "# 合成资料\n\n新增合成要求。\n")
+    built = node_state.compute(root, flow, {"core.object": True}, project_id=project_id)
+    assert built["core.object"]["display_state"] == "stale"
+
+
 def test_stale_when_upstream_fingerprint_changes(env):
     _client, workspaces, _manager, project_id, root = env
     main_write(root, "ontology/object/门店.md", obj("门店", "合成门店"))
@@ -255,6 +283,29 @@ def test_plugin_node_method_change_makes_it_stale_core_untouched(tmp_path):
     node_state.save(root, stored)
     assert node_state.compute(root, flow, hits)["x.lint"]["state"] == "confirmed"
     assert node_state.load(root)["nodes"]["x.lint"]["def"]
+
+
+def test_plugin_confirmation_keeps_definition_and_autobuild_review(tmp_path):
+    """合成插件：自主构建确认须同时保存做法签名和复核标记；做法更新后仍须过期。"""
+    root = _gate_root(tmp_path)
+    command = root / ".claude" / "commands" / "x-review.md"
+    command.parent.mkdir(parents=True)
+    command.write_text("合成复核规则\n", encoding="utf-8")
+    flow = {"nodes": [{"id": "x.review", "pack": "x", "done": ["r"],
+                       "actions": [{"command": "/x-review"}]}], "probes": {}}
+    review = {"source": "autobuild", "run_id": "run-1"}
+    node_state.confirm(root, flow, ["x.review"], review=review)
+    saved = node_state.load(root)["nodes"]["x.review"]
+    assert saved["def"] == node_state.definition_signature(root, flow["nodes"][0])
+    assert saved["needs_review"] == review
+    assert node_state.compute(root, flow, {"x.review": True})["x.review"]["display_state"] == "auto"
+
+    command.write_text("更新后的合成复核规则\n", encoding="utf-8")
+    changed = node_state.compute(root, flow, {"x.review": True})["x.review"]
+    assert changed["state"] == "stale" and node_state.DEFINITION in changed["changed"]
+    node_state.confirm(root, flow, ["x.review"])
+    assert "needs_review" not in node_state.load(root)["nodes"]["x.review"]
+    assert node_state.compute(root, flow, {"x.review": True})["x.review"]["state"] == "confirmed"
 
 
 def test_needs_review_after_upgrade_and_import(env):

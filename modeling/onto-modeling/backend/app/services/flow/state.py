@@ -568,7 +568,7 @@ def display(state: str, flags: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def confirm(root: Path, flow: dict, node_ids: list[str]) -> None:
+def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None = None) -> None:
     """变更集合入后：这几个节点按主线现状重新记基线（输入指纹、判定签名），不再过期。"""
     root = Path(root)
     by_id = {node["id"]: node for node in flow.get("nodes") or []}
@@ -585,6 +585,8 @@ def confirm(root: Path, flow: dict, node_ids: list[str]) -> None:
             stored["nodes"][node_id] = {"fp": fingerprint(root, kinds), "kinds": kind_fingerprints(root, kinds),
                                         "sig": done_signature(flow, node), "at": time.time(), "rev": _head(root),
                                         **({"def": definition} if definition else {})}
+            if review is not None:
+                stored["nodes"][node_id]["needs_review"] = dict(review)
             stored["skipped"].pop(node_id, None)
         save(root, stored)
 
@@ -628,9 +630,9 @@ def mark_written_by_autobuild(root: Path, flow: dict, node_ids: list[str], hits:
         return []
     with _lock:
         known = set(load(root)["nodes"])
-    confirm(root, flow, [node_id for node_id in done if node_id not in known])
-    mark_needs_review(root, done, "autobuild", run_id=review.get("run_id"), slice_id=review.get("slice_id"),
-                      note=note)
+        confirm(root, flow, [node_id for node_id in done if node_id not in known])
+        mark_needs_review(root, done, "autobuild", run_id=review.get("run_id"), slice_id=review.get("slice_id"),
+                          note=note)
     return done
 
 

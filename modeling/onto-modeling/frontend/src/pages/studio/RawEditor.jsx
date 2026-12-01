@@ -30,6 +30,7 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [error, setError] = useState(null);
   const dirty = useRef(false);
+  const cancelling = useRef(false);
   const textRef = useRef(text);
   textRef.current = text;
   const saveQueue = useRef(Promise.resolve());
@@ -61,7 +62,7 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
   const unsaved = modified || !!notes.restored;
 
   // 改动随手暂存（和结构化编辑共用一份草稿），切去别处稍后回来还在；失败的留到下次再存
-  const putDraft = useCallback(() => enqueueLatestDraftSave(saveQueue, dirty, async () => {
+  const putDraft = useCallback(() => cancelling.current ? Promise.resolve({ ok: true, saved: false }) : enqueueLatestDraftSave(saveQueue, dirty, async () => {
     const r = await api.saveStudioDraft(pid, entry.id, { base_revision: baseRef.current, content: textRef.current });
     setDraft(r.draft);
     return r;
@@ -76,6 +77,7 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
   useEffect(() => () => { flushRef.current(); }, []);
 
   const save = async () => {
+    if (readOnly) return;
     dirty.current = false;
     await saveQueue.current; // 排着的暂存先落地
     setSaveNote(null);
@@ -107,12 +109,19 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
     }
   };
   const cancel = async () => {
+    cancelling.current = true;
     setCancelOpen(false);
     dirty.current = false;
     await saveQueue.current; // 等正在存的那次落地，免得放弃之后又被它存回来
-    try { if (draft || notes.restored) await api.discardStudioDraft(pid, entry.id); } catch { /* 草稿已经没了 */ }
-    toast('已放弃修改', 'undo');
-    onBack();
+    try {
+      await api.discardStudioDraft(pid, entry.id);
+      toast('已放弃修改', 'undo');
+      onBack();
+    } catch (e) {
+      cancelling.current = false;
+      dirty.current = true;
+      toast(errorText(e), 'alert');
+    }
   };
   const download = async () => {
     try {

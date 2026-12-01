@@ -184,7 +184,7 @@ stages:
   - {name: 完成, when: [operation, validation_report, "!reports_pending"]}
 
 # 命令 → 所属节点与前置阶段（check-prereq：每个前置阶段都要已到达，输出 ok 或 missing:…）
-# lock_waits：命令停下来等用户在对话里回复时锁切到的阶段（STEP0_TEMPLATE 第 4 步）。声明了表示命令遵守
+# lock_waits：命令停下来等用户在对话里回复时锁切到的阶段（STEP0_TEMPLATE 第 2 步）。声明了表示命令遵守
 # 「等回复切 confirm、收尾先释放锁」的约定：一轮正常结束、这次保存过、没有没提交的改动、锁却不在这些阶段时，
 # 平台代为释放锁（助手做完了忘了放）；没声明的命令只在建议条上主推「继续」
 commands:

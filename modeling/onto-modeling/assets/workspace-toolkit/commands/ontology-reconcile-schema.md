@@ -10,11 +10,14 @@
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `reconcile-schema`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock reconcile-schema`（`locked:…` → `recover reconcile-schema`，按 STEP0 处理）。
-2. `python3 .claude/scripts/state_helper.py check-prereq reconcile-schema`
-   - `missing:对象已提取` → 按 **跳步守卫** 提示："还没有对象，没有东西可以和数据表对照。" 选项 **先做 提取对象**（/ontology-extract-object）。
-3. `python3 .claude/scripts/state_helper.py acquire reconcile-schema reconcile`
-4. `python3 .claude/scripts/schema_reconcile.py mode`：`mode` 为 `schema` 时告诉用户"对象来源是数据表，对象由程序按表生成，不用对照。"，`release reconcile-schema` 后停下。
+```bash
+python3 .claude/scripts/state_helper.py begin reconcile-schema reconcile
+```
+
+- `lock: resume:{phase}` → 接着做；`restart` 从头做。
+- `prereq: missing:对象已提取` → 按 **跳步守卫** 提示："还没有对象，没有东西可以和数据表对照。" 选项 **先做 提取对象**（/ontology-extract-object），然后停下。
+
+然后 `python3 .claude/scripts/schema_reconcile.py mode`：`mode` 为 `schema` 时告诉用户"对象来源是数据表，对象由程序按表生成，不用对照。"，`release reconcile-schema` 后停下。
 
 命令结束前 `release reconcile-schema`。
 

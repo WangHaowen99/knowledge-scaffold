@@ -47,6 +47,8 @@ In the 信息来源 section of your report, list local documents under "**本地
 
 ## Step 2: Return structured report in Chinese
 
+读完本轮资料和只读来源快照后，直接按下方完整模板返回报告正文及摘要。报告落盘、确定性对账和内容验收由主调命令负责；不要先读取 research_checker.py、research_review.py 等校验器实现来推测格式，不把源码探索当作报告生成前置。工具拒绝或确有缺口时返回具体原因，不绕过拒绝、不用读取更多实现代替报告。
+
 报告正文用中文，段落标题逐字照抄下面的模板（落盘后由
 `.claude/scripts/research_checker.py` 做确定性对账，段落名或列名不一致会判结构缺失）。
 

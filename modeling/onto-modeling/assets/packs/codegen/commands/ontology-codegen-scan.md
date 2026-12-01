@@ -4,16 +4,16 @@ Scan all operation docs to identify which business flows (an operation together 
 
 ## Step 0: 前置检查
 
-这是**只读分析命令**，不需要锁。按 `.claude/STEP0_TEMPLATE.md` 的约定只做第 2 步（阶段前置）：
+这是**只读分析命令**，开场不取锁（`.claude/STEP0_TEMPLATE.md` 第 1 步）：
 
 ```bash
-python3 .claude/scripts/state_helper.py check-prereq codegen-scan
+python3 .claude/scripts/state_helper.py begin codegen-scan --knowledge global
 ```
 
-- 输出 `ok` → 继续。
-- 输出 `missing:逻辑已提取` → **跳步守卫**："当前缺少逻辑文档，扫描结果会是空的。"选项 **继续** / **先做 逻辑提取**（/ontology-extract-operation）。
+- `prereq` 为 `ok` → 继续。
+- `prereq` 为 `missing:逻辑已提取` → **跳步守卫**："当前缺少逻辑文档，扫描结果会是空的。"选项 **继续** / **先做 逻辑提取**（/ontology-extract-operation）。
 
-> 不调用 `check-lock` / `acquire` / `release`：本命令不写文档（仅生成只读报告到 `reports/`），不进入阶段状态，不更新 progress。
+> 不调用 `acquire` / `release`：本命令不写文档（仅生成只读报告到 `reports/`），不进入阶段状态，不更新 progress。
 
 ## Step 1: 路径变量
 
@@ -23,13 +23,10 @@ OBJECT_DIR="ontology/object"
 SCRIPTS_DIR="ontology/scripts"
 ```
 
-## Step 2: 加载业务知识（global）
+## Step 2: 业务知识（global）
 
-```bash
-KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load --scope global)
-```
-
-若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+开场输出的 `knowledge` 记为 `KNOWLEDGE_BLOCK`（值为 `无` 时为空，跳过注入）。从 `/ontology-codegen` 进来时没有这一行，改跑
+`python3 .claude/scripts/knowledge_helper.py load --scope global`，输出 `（暂无相关业务知识）` 时为空。
 
 > 本命令扫全量 operation、不预选 scope，故只注入 `global` 知识。具体 operation / object 的脚本化约束（如 SQL 形态）会在 `/ontology-codegen` 真正生成时按 scope 再次加载。
 
@@ -37,13 +34,7 @@ KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load --scope globa
 
 Read `.claude/agents/script-candidate-agent.md`. Dispatch it as a subagent。
 
-计算 `REPORT_PATH`：
-
-```bash
-TS=$(TZ=Asia/Shanghai date +%Y%m%d-%H%M%S)
-REPORT_PATH="reports/${TS}-codegen-candidates.md"
-mkdir -p reports
-```
+`REPORT_PATH` = `reports/{ts}-codegen-candidates.md`（`ts` 取开场输出）。
 
 在 dispatch prompt 顶部（在任何输入变量之前）插入：
 

@@ -6,12 +6,12 @@
 # （如 0.1.0+3f9a1c2d）：内容变了就是新版本，包仓库里的版本目录永不改写。
 # 新增命令、子代理、脚本时同步下面的清单（静态检查核对「声明的都存在、存在的都声明」）。
 name: core
-version: 0.6.2
+version: 0.7.0
 kind: capability
 category: capability
 label: 基础建模能力
 description: 资料分析、建模、指标、校验、发布、增量更新、评测优化、影响分析、业务知识的存放与加载、共享契约库。
-changelog: 恢复评测优化命令 /ontology-evolution 与泛化性检查脚本 check_eval_generalization.py，供知识包数据飞轮使用（ADR-0108）。
+changelog: 命令开场合成一条 state_helper begin（查锁、查前置、取锁、取时间、建报告目录、加载业务知识），收尾的进度时间并进 release --stamp；提取操作的操作与规则指标两个子任务同时派出（ADR-0112）。
 publisher:
   kind: official
   label: 平台
@@ -56,6 +56,7 @@ contributes:
     - check_diagrams.py
     - check_eval_data.py
     - check_eval_generalization.py
+    - decisions.py
     - excel_context.py
     - field_semantics.py
     - flow_state.py
@@ -78,6 +79,7 @@ contributes:
     - script_verify.py
     - seed_example.py
     - semantic_issues.py
+    - semantic_rules.py
     - solver_evaluator_contract.py
     - source_extract.py
     - state_helper.py

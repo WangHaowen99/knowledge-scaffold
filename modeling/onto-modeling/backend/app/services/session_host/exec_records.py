@@ -48,7 +48,7 @@ PHASE_LABELS = {
     "rule-metric": "写入规则与指标", "validate": "校验", "fix": "修复", "commit": "保存版本",
     "analyze": "影响分析", "apply": "执行更新", "check": "检查", "confirm": "等你确认", "awaiting_user": "等你回复",
 }
-# 命令停下来等你在对话里回复时锁切到的阶段（STEP0_TEMPLATE 第 4 步）：这时锁在是正常的，不算没收尾。
+# 命令停下来等你在对话里回复时锁切到的阶段（STEP0_TEMPLATE 第 2 步）：这时锁在是正常的，不算没收尾。
 # 命令在流程里声明了 lock_waits 的以声明为准，声明了就表示这条命令遵守这个约定（平台可以代为收尾）
 WAITING_PHASES = ("confirm", "awaiting_user")
 STATE_HELPER_PREFIX = "/ontology-"

@@ -161,7 +161,8 @@ def test_human_node_card_and_blueprint_questions_share_the_decision_group(env):
                        json={"action": "answer", "option_id": "pass"}).status_code == 200
     remaining = [item["id"] for item in client.get(base, params={"filter": "decision"}).json()["items"]]
     assert remaining == []
-    assert client.get(f"/api/v1/projects/{project_id}/blueprint").json()["questions"][0]["answer"] == {"option_id": "A"}
+    answer = client.get(f"/api/v1/projects/{project_id}/blueprint").json()["questions"][0]["answer"]
+    assert answer["option_id"] == "A" and answer["by"] == "user"
 
 
 def test_publish_node_is_a_page_and_flow_gates_follow_platform_gates(env):

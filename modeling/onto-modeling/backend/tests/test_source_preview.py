@@ -108,6 +108,18 @@ def test_text_lines_and_window_around_anchor(tmp_path: Path, monkeypatch):
     assert result["total"] == 20
 
 
+def test_text_line_range_anchor_finds_all_lines_and_context(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(source_preview, "WINDOW", 8)
+    monkeypatch.setattr(source_preview, "CONTEXT_BEFORE", 2)
+    text = tmp_path / "合成资料.md"
+    text.write_text("\n".join(f"合成第 {n} 行" for n in range(1, 21)), encoding="utf-8")
+    result = source_preview.preview(text, "L12-L15")
+    assert result["anchor_found"] is True
+    assert [segment["anchor"] for segment in result["segments"]] == [
+        "L10", "L11", "L12", "L13", "L14", "L15", "L16", "L17",
+    ]
+
+
 def test_long_segment_is_truncated(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(source_preview, "MAX_TEXT", 10)
     text = tmp_path / "长段.txt"

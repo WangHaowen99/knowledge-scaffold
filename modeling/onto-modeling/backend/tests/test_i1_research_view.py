@@ -121,10 +121,10 @@ def test_map_candidates_verification_from_the_report(env):
     verification = client.get(f"{base}/materials/verification").json()
     statuses = {item["subject"]: (item["status"], item["reason"]) for item in verification["items"]}
     assert statuses["ITEM-01 门店"] == ("passed", None)
-    assert statuses["ITEM-02 受理补货申请"] == ("unverifiable", "原文里没有编号 ITEM-02")
+    assert statuses["ITEM-02 受理补货申请"] == ("passed", None)
     assert statuses["ITEM-03 超量规则"] == ("unverifiable", "原文里找不到这个位置")
     assert statuses["ITEM-04 门店等级"] == ("unverifiable", "没有来源位置")
-    assert verification["total"] == 4 and verification["passed"] == 1 and verification["problems"] == 3
+    assert verification["total"] == 4 and verification["passed"] == 2 and verification["problems"] == 2
     first = verification["items"][0]
     # F4c：给人看的出处是「资料名 · 位置」，行号换成它所在的小节标题（ADR-0075）
     assert first["anchor"] == "file:resource/others/01-补货说明.md#L3"

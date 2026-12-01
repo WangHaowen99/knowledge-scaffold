@@ -242,7 +242,7 @@ function TargetPicker({ by, options, chosen, onAdd, onRemove }) {
   );
 }
 
-export function PublishCard({ upload, rollout, busy, error, onPublish, onHold }) {
+export function PublishCard({ upload, rollout, busy, error, onPublish, onPromote, onHold }) {
   const [form, setForm] = useState(defaultPublishForm);
   useEffect(() => { setForm(defaultPublishForm()); }, [upload?.id]);
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
@@ -255,9 +255,16 @@ export function PublishCard({ upload, rollout, busy, error, onPublish, onHold })
     const tone = { failed: 'red', published: 'teal', rejected: 'gray' }[upload.state] || 'gray';
     return (
       <Card title={title} icon="upload">
-        <Note tone={tone} icon={{ checking: 'clock', published: 'check' }[upload.state]}>{block}</Note>
+        <Note tone={tone} icon={{ checking: 'clock', published: 'check' }[upload.state]}>
+          {upload.state === 'published' && upload.channel ? `已发布到 ${upload.channel}` : block}
+        </Note>
         {upload.state === 'published' ? (
-          <div className="row mt12"><Button size="sm" icon="activity" onClick={() => navigate(pagePath('ops-ctl'))}>去运维中心</Button></div>
+          <div className="row mt12">
+            {upload.channel === 'beta' ? <Button size="sm" kind="primary" disabled={busy} onClick={() => onPromote?.(upload)}>推广到 stable</Button>
+              : <Chip tone="teal" sm>stable</Chip>}
+            <span className="sp" />
+            <Button size="sm" icon="activity" onClick={() => navigate(pagePath('ops-ctl'))}>去运维中心</Button>
+          </div>
         ) : null}
       </Card>
     );
@@ -299,6 +306,25 @@ export function PublishCard({ upload, rollout, busy, error, onPublish, onHold })
         <Button kind="ghost" disabled={busy} onClick={() => { setForm(defaultPublishForm()); onHold(upload); }}>暂不发布</Button>
       </div>
     </Card>
+  );
+}
+
+export function PromoteModal({ upload, busy, error, onClose, onConfirm }) {
+  return (
+    <Modal
+      open={!!upload} icon="upload" w={520}
+      title={upload ? `推广 ${uploadTitle(upload)} 到 stable？` : ''}
+      onClose={onClose}
+      foot={(
+        <>
+          <Button onClick={onClose}>取消</Button>
+          <Button kind="primary" disabled={busy} onClick={onConfirm}>推广到 stable</Button>
+        </>
+      )}
+    >
+      <Note tone="amber">stable 将切到此版本；跟随 stable 的项目下一条消息前升级，固定版本的项目不受影响。推广后 beta 灰度会清零。</Note>
+      {error ? <Note tone="red" className="mt8">{error}</Note> : null}
+    </Modal>
   );
 }
 

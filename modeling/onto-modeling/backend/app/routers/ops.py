@@ -788,6 +788,27 @@ def ops_pack_rollout(name: str, version: str, body: RolloutBody, request: Reques
     return item
 
 
+@router.post("/packs/{name}/{version}/promote")
+def ops_pack_promote(name: str, version: str, request: Request):
+    """Promote the current beta upload to stable without changing its immutable package version."""
+    _write(request)
+    from ..services.packs.governance import pack_item
+    from ..services.packs.uploads import UploadError, UploadStore
+
+    store = UploadStore(deps.workspaces.packs.repository, deps.workspaces.assets_dir)
+    record = next((item for item in store.list(state="published")
+                   if item.get("name") == name and item.get("version") == version and item.get("channel") == "beta"), None)
+    if record is None:
+        raise ApiError("beta_upload_not_found", "找不到对应的已发布 beta 上传", 404)
+    try:
+        store.promote_to_stable(record["id"], by=deps.actor(request))
+    except UploadError as exc:
+        raise ApiError(exc.code, str(exc), exc.status, exc.details) from exc
+    audit.log(deps.actor(request), "POST", request.url.path,
+              {"plugin.promote": f"{name}@{version}", "from": "beta", "to": "stable"})
+    return pack_item(deps.workspaces, name, version)
+
+
 class ChannelRollbackBody(BaseModel):
     channel: str
     to_version: str

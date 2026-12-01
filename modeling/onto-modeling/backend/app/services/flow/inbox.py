@@ -148,13 +148,24 @@ def _decisions(project_id: str) -> list[dict]:
         for question in request.questions or []:
             if question["question_id"] in request.answers:
                 continue
+            ticket = (getattr(request, "tickets", None) or {}).get(_raw_text(request, question))
             items.append(_item("decision", question["question_id"], question.get("title") or "需要你决定",
                                source="assistant", batchable=False,
                                impact=[{"label": "改动预览", "items": [ref.get("name") or ref.get("title") or ""
                                                                     for ref in question.get("affected") or []]}]
                                if question.get("affected") else [],
-                               extra={"question": question, "conversation_id": session.conversation_id}))
+                               extra={"question": question, "conversation_id": session.conversation_id,
+                                      "ticket": ticket}))
     return items
+
+
+def _raw_text(request, question: dict) -> str:
+    """拆好的一题对应的原始问题文字（登记号按它记）。"""
+    raw = (request.tool_input or {}).get("questions") or []
+    index = next((position for position, item in enumerate(request.questions or [])
+                  if item["question_id"] == question["question_id"]), -1)
+    item = raw[index] if 0 <= index < len(raw) else None
+    return str(item.get("question")) if isinstance(item, dict) else question.get("title") or ""
 
 
 def _human_nodes(root: Path, flow: dict) -> list[dict]:
@@ -191,10 +202,12 @@ def _blueprint_questions(manager, project_id: str) -> list[dict]:
         if question.get("answer"):
             continue
         source_id = f"bq-{question['id']}"
-        options = [{"id": option["id"], "key": option["id"], "label": option["label"], "consequence": "",
-                    "recommended": False, "preview": None, "custom": False} for option in question.get("options") or []]
+        options = [{"id": option["id"], "key": option["id"], "label": option["label"],
+                    "consequence": option.get("effect") or "", "recommended": option["id"] == question.get("recommended"),
+                    "preview": None, "custom": False} for option in question.get("options") or []]
         detail = {"question_id": source_id, "kind": "decision", "conversation_id": None, "exec_id": None,
-                  "step_label": "建模蓝图", "eyebrow": "", "title": question.get("title") or "",
+                  "step_label": question.get("origin") or "建模蓝图", "eyebrow": "",
+                  "title": question.get("title") or "",
                   "background_md": question.get("background") or "", "anchors": [], "options": options,
                   "multi": False, "allow_custom": True, "custom_placeholder": "", "state": "open", "answer": None,
                   "inbox_item_id": f"decision:{source_id}", "affected": []}
@@ -487,6 +500,11 @@ def collect(manager, project_id: str) -> list[dict]:
             items += source()
         except Exception:  # noqa: BLE001 - 一类来源出错不挡别的
             logging.getLogger(__name__).exception("待处理来源出错（项目 %s）", project_id)
+    # 决定清单里的问题正在对话里问、或自主构建挂起着时，只列那一项，不重复列清单里的（ADR-0113）
+    live = {(item.get("_extra") or {}).get("ticket") or ((item.get("_extra") or {}).get("suspension") or {}).get("ticket")
+            for item in items}
+    live.discard(None)
+    items = [item for item in items if (item.get("_extra") or {}).get("blueprint_question") not in live]
     ignored = dismissed(root)
     for item in items:
         record = ignored.get(item["id"])

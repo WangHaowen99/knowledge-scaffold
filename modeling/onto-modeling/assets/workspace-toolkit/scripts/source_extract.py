@@ -347,22 +347,72 @@ def _line_in(anchor: str, low: int, high: int) -> bool:
     return bool(found) and low <= int(found[1]) <= high
 
 
+def segment_span(segments: list[dict], anchor: str) -> tuple[int, int] | None:
+    """Locate an exact anchor or inclusive line range without changing source text."""
+    lines = LINE_RANGE.fullmatch(anchor)
+    hits = [i for i, segment in enumerate(segments) if (
+        _line_in(segment['anchor'], int(lines[1]), int(lines[2])) if lines
+        else segment['anchor'] == anchor)]
+    return (hits[0], hits[-1]) if hits else None
+
+
+def _report_span(segments: list[dict], anchor: str) -> tuple[int, int] | None:
+    """Include the matching heading and its nested sections, ignoring fenced code."""
+    headings, fence = [], None
+    for index, segment in enumerate(segments):
+        text = segment['text'].strip()
+        marker = re.match(r'^(`{3,}|~{3,})', text)
+        if marker:
+            token = marker[1]
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence) and not text[len(token):].strip():
+                fence = None
+            continue
+        match = re.match(r'^(#{1,6})\s+(.*)$', text) if fence is None else None
+        if match:
+            headings.append((index, len(match[1]), match[2].strip()))
+    hit = next((row for row in headings if row[2] == anchor), None)
+    if hit is None:
+        hit = next((row for row in headings if anchor in row[2]), None)
+    if hit is None:
+        return None
+    start, level, _ = hit
+    end = next((index - 1 for index, depth, _ in headings if index > start and depth <= level), len(segments) - 1)
+    return start, end
+
+
+def segment_page(result: dict, *, anchor: str = '', report: bool = False,
+                 offset: int = 0, limit: int = 20, text_offset: int = 0) -> dict:
+    """A shared preview contract: at most 50 segments of 1000 characters."""
+    segments = result.get('segments', [])
+    span = segment_span(segments, anchor) if anchor else None
+    if anchor and span is None and report:
+        span = _report_span(segments, anchor)
+    found = span is not None if anchor else None
+    if anchor:
+        segments = segments[span[0]:span[1] + 1] if span is not None else []
+    offset, limit, start = max(0, offset), max(1, min(limit, 50)), max(0, text_offset)
+    if start:
+        limit = 1
+    return {**result, 'anchor_found': found, 'total': len(segments), 'offset': offset,
+            'segments': [{**segment, 'text': segment['text'][start:start + 1000],
+                          'truncated': start > 0 or len(segment['text']) > start + 1000,
+                          'next_text_offset': start + 1000 if len(segment['text']) > start + 1000 else None}
+                         for segment in segments[offset:offset + limit]],
+            'next_offset': offset + limit if offset + limit < len(segments) else None}
+
+
 def located_text(result: dict, anchor: str = '') -> str:
     if result['status'] != 'ok':
         raise ValueError(result.get('reason', '无法核验来源'))
     segments = result['segments']
     if not anchor:
         return '\n'.join(s['text'] for s in segments)
-    lines = LINE_RANGE.fullmatch(anchor)
-    if lines:
-        # 行号范围 L40-L46：范围里有正文的各行（空行不出段）
-        low, high = int(lines[1]), int(lines[2])
-        matches = [s['text'] for s in segments if _line_in(s['anchor'], low, high)]
-    else:
-        matches = [s['text'] for s in segments if s['anchor'] == anchor]
-    if not matches:
+    span = segment_span(segments, anchor)
+    if span is None:
         raise ValueError(f'来源锚点不存在：{anchor}')
-    return '\n'.join(matches)
+    return '\n'.join(segment['text'] for segment in segments[span[0]:span[1] + 1])
 
 
 TEXT_DIR = 'resource/text'
@@ -449,20 +499,12 @@ def main() -> int:
         return 2
     result = extract(target)
     result['cite'] = cite
-    segments = result.pop('segments')
-    if args.anchor:
-        segments = [s for s in segments if s['anchor'] == args.anchor]
-        if not segments and result['status'] == 'ok':
-            result.update(status='unverifiable', reason='来源锚点不存在')
-    offset, limit = max(0, args.offset), max(1, min(args.limit, 50))
-    page = segments[offset:offset + limit]
-    # Bound individual segments too, explicitly marking incomplete display (not evidence).
-    start = max(0, args.text_offset)
-    result.update(total=len(segments), offset=offset,
-                  segments=[{**s, 'text': s['text'][start:start + 1000], 'text_offset': start,
-                             'truncated': start > 0 or len(s['text']) > start + 1000,
-                             'next_text_offset': start + 1000 if len(s['text']) > start + 1000 else None} for s in page],
-                  next_offset=offset + limit if offset + limit < len(segments) else None)
+    result = segment_page(result, anchor=args.anchor, report=rel.startswith(('research/', 'reports/')),
+                          offset=args.offset, limit=args.limit, text_offset=args.text_offset)
+    if args.anchor and not result['anchor_found'] and result['status'] == 'ok':
+        result.update(status='unverifiable', reason='来源锚点不存在')
+    for segment in result['segments']:
+        segment['text_offset'] = max(0, args.text_offset)
     _print_json(result)
     return 0 if result['status'] == 'ok' else 2
 

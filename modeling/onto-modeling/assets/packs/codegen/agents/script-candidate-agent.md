@@ -111,7 +111,7 @@ consumer 选中哪个 operation，就执行绑定在它上面的一个脚本，�
 
 ### Step 3：写 markdown 报告
 
-将判断结果写入 `REPORT_PATH`，结构如下：
+将判断结果写入 `REPORT_PATH`，结构如下（标题里的时间取 `REPORT_PATH` 文件名开头的 `YYYYMMDD-HHMMSS`，不要另跑 `date`）：
 
 ```markdown
 # 脚本化候选扫描 — {YYYY-MM-DD HH:MM} Asia/Shanghai

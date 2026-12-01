@@ -8,11 +8,9 @@ argument-hint: 要增加的功能
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `domain-extend-add`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock domain-extend-add`
-2. `python3 .claude/scripts/state_helper.py check-prereq domain-extend-add`
-3. `python3 .claude/scripts/state_helper.py acquire domain-extend-add start`
-4. `python3 .claude/scripts/domain_extend.py status`：底座锁定不是「已锁定」→ 告诉用户先锁定底座（/domain-extend-bind），`release domain-extend-add` 后结束。
-5. 业务知识按涉及的对象加载：`python3 .claude/scripts/knowledge_helper.py load --scope global --scope object:<对象名> ...`，
+1. `python3 .claude/scripts/state_helper.py begin domain-extend-add`
+2. `python3 .claude/scripts/domain_extend.py status`：底座锁定不是「已锁定」→ 告诉用户先锁定底座（/domain-extend-bind），`release domain-extend-add` 后结束。
+3. 业务知识按涉及的对象加载：`python3 .claude/scripts/knowledge_helper.py load --scope global --scope object:<对象名> ...`，
    遵循 `.claude/BUSINESS_KNOWLEDGE_SNIPPET.md`。
 
 要问用户时先 `acquire domain-extend-add confirm`，用户回复后 `acquire domain-extend-add start`。

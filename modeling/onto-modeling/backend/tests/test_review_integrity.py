@@ -71,6 +71,36 @@ def test_trace_never_silently_skips_lines(tmp_path, scripts, line):
         trace.parse_source(path)
 
 
+@pytest.mark.parametrize('input_block', ['{}', '\n  {}', '`{}`'])
+def test_trace_preserves_explicit_empty_input_object(tmp_path, scripts, input_block):
+    trace, _ = scripts
+    path = tmp_path / 'empty-input.md'
+    path.write_text('# 测试场景：operation_demo\n\n## 场景 1：未提供字段\n\n'
+                    f'- **输入**：{input_block}\n- **预期路径**：拒绝\n- **数据来源**：合成输入\n',
+                    encoding='utf-8')
+    payload = trace.parse_source(path)
+    assert payload['scenarios'][0]['inputs'] == {}
+    assert trace.verify(path, payload) == payload
+    result = {'scenario_id': '1', 'source_sha256': payload['source_sha256'], 'initial_inputs': {}}
+    trace.verify_results(payload, [result])
+    for changed in (None, {'value': None}, {'value': ''}, {'value': 0}):
+        with pytest.raises(ValueError, match='实际初始输入不一致'):
+            trace.verify_results(payload, [{**result, 'initial_inputs': changed}])
+
+
+@pytest.mark.parametrize('input_block', ['', '\n', '{}\n  - `value` = `0`',
+                                        '{"value": null}', '[]', '{} ignored',
+                                        '{}\n- **输入**：{}'])
+def test_trace_rejects_ambiguous_or_mixed_empty_input(tmp_path, scripts, input_block):
+    trace, _ = scripts
+    path = tmp_path / 'invalid-input.md'
+    path.write_text('# 测试场景：operation_demo\n\n## 场景 1：未提供字段\n\n'
+                    f'- **输入**：{input_block}\n- **预期路径**：拒绝\n- **数据来源**：合成输入\n',
+                    encoding='utf-8')
+    with pytest.raises(ValueError):
+        trace.parse_source(path)
+
+
 def docx(path, cell_xml='<w:p><w:r><w:t>ITEM-01</w:t></w:r></w:p>'):
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -201,6 +231,22 @@ def test_docx_cell_paragraphs_do_not_merge_rule_ids(tmp_path, scripts):
     docx(path, '<w:p><w:r><w:t>RULE-01</w:t></w:r></w:p>'
                '<w:p><w:r><w:t>RULE-02</w:t></w:r></w:p>')
     assert source.located_text(source.extract(path), 'table:1/row:1/cell:1') == 'RULE-01\nRULE-02'
+
+
+def test_source_cli_inclusive_range_and_missing_anchor(tmp_path, scripts):
+    import subprocess
+    import sys
+    _, source = scripts
+    path = tmp_path / 'source.txt'
+    path.write_text('synthetic first\nsynthetic second\nsynthetic third\n', encoding='utf-8')
+    for anchor, code, expected in [('L2-L3', 0, ['L2', 'L3']), ('L9', 2, [])]:
+        process = subprocess.run([sys.executable, '-I', source.__file__, str(path), '--anchor', anchor],
+                                 capture_output=True, timeout=30, cwd=tmp_path, env=child_environment(tmp_path))
+        result = json.loads(process.stdout.decode('utf-8'))
+        assert process.returncode == code, process.stderr
+        assert [segment['anchor'] for segment in result['segments']] == expected
+        assert result['anchor_found'] is bool(expected)
+        assert result['status'] == ('ok' if expected else 'unverifiable')
 
 
 def test_source_cli_long_segment_continuation_is_lossless(tmp_path, scripts):

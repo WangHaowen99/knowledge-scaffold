@@ -68,7 +68,7 @@ If `WITH_SAVED` 非空，`acquire trace confirm` 后询问用户（回复后 `ac
 
 ### Step B3: Build JOBS list and one-shot dispatch
 
-固定本次 batch 的时间戳 `BATCH_TS = {YYYYMMDD}-{HHMMSS}`，使用 `Asia/Shanghai` 时间；每个 per-operation 报告与汇总报告共用同一个 `BATCH_TS`，便于关联回溯。
+本次 batch 的时间戳 `BATCH_TS` 取 `/ontology-trace` 开场输出的 `ts`；每个 per-operation 报告与汇总报告共用同一个 `BATCH_TS`，便于关联回溯。
 
 #### B3.1 组装 OPERATION_JOBS
 
@@ -138,7 +138,7 @@ git commit -m "trace: batch testcases ({N} operations)"
 
 （`{N}` = `JOB_SUMMARIES` 中 `generated_testcase: true` 的数量。若全为 false，跳过本次 commit。）
 
-Also write a combined summary to `reports/{BATCH_TS}-trace-batch.md`：
+Also write a combined summary to `reports/{BATCH_TS}-trace-batch.md`（`{timestamp}` 取开场输出的 `time`）：
 
 从 JOB_SUMMARIES 取具体缺失分支与推演结果。branch_metrics 仅用于内部缺项检查，不对用户展示覆盖率、分母或百分比；推演通过率保留。
 
@@ -177,7 +177,7 @@ Also write a combined summary to `reports/{BATCH_TS}-trace-batch.md`：
 
 ### Step B5: Present summary
 
-先 `python3 .claude/scripts/state_helper.py release trace` 与 `update-progress`，再 show only the combined summary in terminal:
+先 `python3 .claude/scripts/state_helper.py release trace`，再 show only the combined summary in terminal:
 
 "批量追踪完成。
 - 已追踪：{N} 个逻辑，{scenario_total} 个场景

@@ -264,6 +264,7 @@ def preview(project_id: str, request: Request, path: str = "", around: str = "",
         "coverage": research_view.coverage(deps.workspaces, project_id, rel),
         "blocks": data["blocks"],
         "next_cursor": data["next_cursor"],
+        **({"reason": data["reason"]} if data.get("reason") else {}),
     }
 
 

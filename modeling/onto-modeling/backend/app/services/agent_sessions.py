@@ -322,6 +322,8 @@ class PendingPermission:
     # 资料分析里拿掉的流程走向问题（F3）：原始提问与已定的回答（原问题 → 回答），交回引擎时合进去
     full_input: dict | None = None
     preset: dict = field(default_factory=dict)
+    # 登记过的题（ADR-0113）：问题文字 → 决定清单里的问题编号；答完写回清单，待处理里不再重复列清单里的那一项
+    tickets: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -2096,6 +2098,23 @@ class SessionManager:
                 full_input, tool_input = tool_input, stripped
                 if not stripped.get("questions"):
                     return {"behavior": "allow", "updated_input": {**full_input, "answers": preset}}
+        tickets: dict = {}
+        if tool_name == timeline.ASK_TOOL and session.exec_id and isinstance(tool_input, dict) \
+                and not _is_plugin(session):
+            from .session_host import exec_records, question_gate
+
+            record = await asyncio.to_thread(exec_records.get, session.project_id, session.exec_id)
+            gated = question_gate.applies_to(record)
+            gate = await asyncio.to_thread(question_gate.check, session.cwd, tool_input) if gated else None
+            if gate is not None:
+                # 提问门槛（ADR-0113）：没登记的退回；答过的不出卡，答案直接交回
+                if gate.deny:
+                    return {"behavior": "deny", "message": gate.deny}
+                preset = {**preset, **gate.preset}
+                full_input = full_input if full_input is not None else tool_input
+                if gate.display is None:
+                    return {"behavior": "allow", "updated_input": {**full_input, "answers": preset}}
+                tool_input, tickets = gate.display, gate.tickets
         if _policy_responder is not None:
             try:
                 decision = await _policy_responder(session, tool_name, tool_input, title, description)
@@ -2103,10 +2122,17 @@ class SessionManager:
                 _log.exception("项目 %s 的自主构建代答失败", session.project_id)
                 decision = None
             if decision is not None:
-                if preset and decision.get("behavior") == "allow":
+                if full_input is not None and decision.get("behavior") == "allow":
                     given = decision.get("updated_input") or {}
                     decision = {**decision, "updated_input": {**full_input, "answers": {
                         **preset, **(given.get("answers") or {})}}}
+                if tickets and decision.get("behavior") == "allow":
+                    from .autobuild.decide import SUSPEND_ANSWER
+                    from .session_host import question_gate
+
+                    await asyncio.to_thread(question_gate.record, session.cwd, tickets,
+                                            (decision.get("updated_input") or {}).get("answers") or {},
+                                            by="auto", skip=(SUSPEND_ANSWER,))
                 return decision
         request = PendingPermission(
             id=uuid.uuid4().hex[:12],
@@ -2117,6 +2143,7 @@ class SessionManager:
             future=asyncio.get_running_loop().create_future(),
             full_input=full_input,
             preset=preset,
+            tickets=tickets,
         )
         session.pending_permissions[request.id] = request
         timeout = config.PERMISSION_TIMEOUT_SECONDS
@@ -2157,6 +2184,11 @@ class SessionManager:
         finally:
             session.pending_permissions.pop(request.id, None)
             session.last_activity = time.time()  # 等确认的时间不算引擎无响应
+        if tickets and decision.get("behavior") == "allow":
+            from .session_host import question_gate
+
+            await asyncio.to_thread(question_gate.record, session.cwd, tickets,
+                                    (decision.get("updated_input") or {}).get("answers") or {}, by="user")
         if request.questions:
             answered = {item.get("question_id") for item in request.answers.values()}
             for question in request.questions:

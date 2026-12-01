@@ -17,7 +17,7 @@ import SourceChips, { useKnownMaterials } from './SourceChips.jsx';
 import { KindChip, KindDot, LockBar, askAssistant, useLockCopy } from './parts.jsx';
 import {
   CONFIDENCE_CHIP, STALE_DRAFT_TEXT, anchorChipLabel, commitSummary, fieldErrorMap, fieldTags, formFromEntry, hhmm, kindLabel,
-  openDraft, rejectSummary, resolutionLabel, summarizeFormChanges,
+  openDraft, rejectSummary, resolutionLabel, sourceRefsIn, summarizeFormChanges,
 } from './studioModel.js';
 
 const AUTOSAVE_MS = 2000;
@@ -122,6 +122,54 @@ function ResultNote({ result, pid }) {
   );
 }
 
+function resizeSectionTextarea(textarea) {
+  if (!textarea) return;
+  const maxHeight = Math.floor(window.innerHeight * 0.6);
+  textarea.style.height = 'auto';
+  textarea.style.height = `${Math.min(textarea.scrollHeight, maxHeight)}px`;
+  textarea.style.overflowY = textarea.scrollHeight > maxHeight ? 'auto' : 'hidden';
+}
+
+function SectionField({ title, text, disabled, origin, known, onChange }) {
+  const hasSources = sourceRefsIn(text).length > 0;
+  const [editorOpen, setEditorOpen] = useState(() => !hasSources);
+  const areaRef = useRef(null);
+
+  useEffect(() => {
+    if (hasSources && !editorOpen) return;
+    resizeSectionTextarea(areaRef.current?.querySelector('textarea'));
+  }, [editorOpen, hasSources, text]);
+
+  const area = (
+    <div ref={areaRef}>
+      <Area
+        className="stt-section-area"
+        disabled={disabled}
+        value={text}
+        aria-label={title}
+        onChange={onChange}
+        onInput={(event) => resizeSectionTextarea(event.currentTarget)}
+        textareaStyle={{ height: 'auto', minHeight: 64, maxHeight: '60vh' }}
+      />
+    </div>
+  );
+
+  return (
+    <Field label={title}>
+      {hasSources ? (
+        <>
+          <SourceChips text={text} origin={origin} known={known} />
+          <details className="stt-source-editor" open={editorOpen}
+            onToggle={(event) => setEditorOpen(event.currentTarget.open)}>
+            <summary><Icon name="edit" size={13} />{disabled ? '查看原文' : '编辑来源'}</summary>
+            {area}
+          </details>
+        </>
+      ) : area}
+    </Field>
+  );
+}
+
 export default function EntryEditor({ id, rows, onChanged, tick }) {
   const { api } = useApp();
   const { pid, scope, meta } = useProject();
@@ -140,6 +188,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const [dsDraft, setDsDraft] = useState(null);
   const [anchorLabels, setAnchorLabels] = useState({});
   const dirty = useRef(false);
+  const localEdits = useRef(false);
   const formRef = useRef(null);
   formRef.current = form;
   const saveQueue = useRef(Promise.resolve());
@@ -147,14 +196,18 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const hasDraftRef = useRef(false);
   const [, setNow] = useState(0);
 
-  const load = useCallback(async ({ keepResult } = {}) => {
+  const load = useCallback(async ({ keepResult, preserveEdits = false } = {}) => {
     try {
       await saveQueue.current; // 排着的暂存先落地，再读
       const e = await api.studioEntry(pid, id);
+      if (preserveEdits && (localEdits.current || dirty.current)) {
+        if (baseRef.current !== e.revision) setStaleDraft(true);
+        return;
+      }
       setEntry(e);
       setError(null);
       const { active: d, stale } = openDraft(e.draft);
-      setForm(d?.form || formFromEntry(e));
+      setForm(formFromEntry(e, d?.form));
       setHasDraft(!!d);
       hasDraftRef.current = !!d;
       setStaleDraft(!!stale);
@@ -163,6 +216,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       setSave({ kind: 'idle', at: d?.updated_at || null });
       setDsDraft(null);
       dirty.current = false;
+      localEdits.current = !!d;
       if (!keepResult) setResult(null);
     } catch (e) {
       setError(e);
@@ -228,6 +282,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
 
   const change = (patch) => {
     dirty.current = true;
+    localEdits.current = true;
     setForm((f) => ({ ...f, ...patch }));
   };
   const setField = (i, patch) => change({ fields: form.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
@@ -238,6 +293,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const changes = useMemo(() => (entry && form ? summarizeFormChanges(entry, form) : []), [entry, form]);
 
   const submit = async () => {
+    if (localEdits.current) dirty.current = true;
     const flushed = await putDraft();
     if (!flushed.ok) return;
     if (!hasDraftRef.current && !flushed.saved) { toast('没有改动', 'info'); return; }
@@ -247,6 +303,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
     try {
       const r = await api.submitStudioEntry(pid, id, {});
       if (r.result === 'committed') {
+        localEdits.current = false;
         const label = (anchor) => r.entry?.fields?.find((f) => f.evidence?.anchor === anchor)?.evidence?.label;
         setResult({ kind: 'pass', version: r.version_label, summary: commitSummary(summarizeFormChanges(before, submitted), submitted, label) });
         toast(`检查通过，已保存为新版本 ${r.version_label}`, 'check');
@@ -269,6 +326,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
     setDiscardOpen(false);
     try {
       dirty.current = false;
+      localEdits.current = false;
       await saveQueue.current; // 等正在存的那次落地，免得放弃之后又被它存回来
       if (hasDraftRef.current || staleDraft) await api.discardStudioDraft(pid, id);
       toast('已放弃草稿', 'undo');
@@ -280,7 +338,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   };
 
   // 别处改了这个条目（助手、MCP）：没有本地改动时重新读
-  useEffect(() => { if (tick && !dirty.current && !raw) load({ keepResult: true }); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (tick && !dirty.current && !raw) load({ keepResult: true, preserveEdits: true }); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) {
     return <div className="stt-r card"><div className="sd-empty">{errorText(error)}</div></div>;
@@ -294,7 +352,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   // 派生、非库字段标签跟着已保存的属性规则走（按列名对上）；有标签时属性列放宽，放得下名字和标签
   const tags = isObject ? fieldTags(entry) : {};
   const tagged = form.fields.some((f) => tags[f.column]);
-  const exclude = [entry.id, ...(form.relations || [])];
+  const exclude = [...(isObject ? [] : [entry.id]), ...(form.relations || [])];
   const relRows = (form.relations || []).map((rid) => rows.find((r) => r.id === rid) || { id: rid, name: rid.split(':').pop() });
   const saveText = save.kind === 'saving' ? '正在暂存…'
     : save.kind === 'error' ? '暂存失败，稍后再试'
@@ -393,8 +451,8 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
             ) : (
               Object.entries(form.sections || {}).map(([title, text]) => (
                 <div className="mt12" key={title}>
-                  <Field label={title}><Area minHeight={96} textareaStyle={{ height: 78 }} value={text} onChange={(e) => change({ sections: { ...form.sections, [title]: e.target.value } })} /></Field>
-                  <SourceChips text={text} origin={entry.path.split('/').pop()} known={known} />
+                  <SectionField title={title} text={text} origin={entry.path.split('/').pop()} known={known}
+                    onChange={(event) => change({ sections: { ...form.sections, [title]: event.target.value } })} />
                 </div>
               ))
             )}

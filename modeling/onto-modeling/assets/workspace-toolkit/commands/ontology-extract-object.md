@@ -6,25 +6,12 @@ This command is the object-only half of extraction. It reads flowchart summaries
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `extract-object`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock extract-object`
-   - `locked:{ts}:{phase}` → `python3 .claude/scripts/state_helper.py recover extract-object` 由平台定（不问用户）：`resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `source` / `objects`）。
-2. `python3 .claude/scripts/state_helper.py check-prereq extract-object`
-   - `missing:资料分析完成` → 先 `python3 .claude/scripts/state_helper.py detect-stage` 区分两种情况：
-     - `未开始` → 按 **跳步守卫** 提示："当前既无资料分析报告也无流程图，提取无源。" 选项 **先做 资料分析**（/ontology-research）/ **先做 流程图**（/ontology-flowchart）。
-     - `资料分析待核验` → 报告已存在但内容未通过验收。按 **跳步守卫** 提示："资料分析报告的计数、ID 或引用字段尚未对账，直接提取会把错误字段和 ID 带进对象、规则与追溯。" 选项 **先做 核验**（`python3 .claude/scripts/research_checker.py check`，按 `/ontology-research` 的 Step 4.5 处理结果）；用户仍选 **继续** 时照常放行，但在本轮摘要里标注"来源报告未通过内容验收"。
+1. `python3 .claude/scripts/state_helper.py begin extract-object source --knowledge objects`（业务知识取 global 与已存在的对象；首次提取时只有 global）
+   - `lock` 为 `resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `source` / `objects`）。
+   - `prereq` 为 `missing:资料分析完成` → 按 `stage` 行区分两种情况：
+     - `未开始` → 按 **跳步守卫** 说一句："还没有资料分析报告，也没有流程图，对象提取没有来源。"然后 stop。
+     - `资料分析待核验` → 报告已存在但内容未通过验收。按 **跳步守卫** 说一句："资料分析报告还没通过核验，直接提取会把错误字段和 ID 带进对象、规则与追溯。"然后 stop（界面的建议条会给出「核验资料分析报告」）。用户在参数或消息里已经明确要求不管核验直接提取时，`acquire extract-object source` 后照常放行，但在本轮摘要里标注"来源报告未通过内容验收"。
    - 若只有研究报告（已验收）或只有流程图，prereq 会通过；Step 1 会依据实际存在的素材决定提取模式。
-3. `python3 .claude/scripts/state_helper.py acquire extract-object source`
-4. 加载已沉淀业务知识。SCOPE_HINTS 取已存在的对象名（首次提取时仅 `global`）：
-   ```bash
-   SCOPE_ARGS=(--scope global)
-   for f in ontology/object/*.md; do
-       [ -f "$f" ] || continue
-       stem=$(basename "$f" .md)
-       SCOPE_ARGS+=(--scope "object:$stem")
-   done
-   KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-   ```
-   若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
 
 进入对象提取阶段时再调用：
 ```bash
@@ -56,22 +43,15 @@ python3 .claude/scripts/research_checker.py status
 
 - `SUMMARIES` 非空 → 置 `REPORTS = empty`，按模式 B 只用流程图继续，并告诉用户：
   "资料分析报告「{报告名}」还没通过内容核验，这次只按流程图提取对象；核验通过后再补充报告里的内容。"
-- `SUMMARIES` 为空（报告是唯一来源）→ 用户已在 Step 0 的跳步守卫里选过 **继续** 时，
-  保留 `REPORTS` 并在本轮摘要里标注"来源报告未通过内容验收"；否则先
-  `python3 .claude/scripts/state_helper.py acquire extract-object confirm`，按
-  `.claude/STEP0_TEMPLATE.md` 的 **跳步守卫** 给出同样的后果说明与选项
-  （**先做 核验** / **继续** / **取消**），用户选 **继续** 才保留 `REPORTS`（切回 `acquire extract-object source`），
-  选 **取消** 时先 `python3 .claude/scripts/state_helper.py release extract-object` 再 stop。
+- `SUMMARIES` 为空（报告是唯一来源）→ 用户在参数或消息里已经明确要求不管核验直接提取时，
+  保留 `REPORTS` 并在本轮摘要里标注"来源报告未通过内容验收"；否则按 `.claude/STEP0_TEMPLATE.md` 的
+  **跳步守卫** 说一句同样的后果，`python3 .claude/scripts/state_helper.py release extract-object` 后 stop（不列选项）。
 
 根据存在情况分四种模式：
 
 **模式 A — 两者都为空：**
 Tell user:
-"未找到流程图摘要，也未找到资料分析报告。对象提取需要至少一个来源，请先：
-- 回复 **资料分析**（/ontology-research）→ 做资料分析
-- 回复 **流程图**（/ontology-flowchart）→ 直接画流程图
-"
-任一选择都会离开本命令，因此在等待用户回复前先释放锁：
+"还没有流程图，也没有资料分析报告，对象提取没有来源。"（不列下一步选项，界面的建议条会给出。）
 ```bash
 python3 .claude/scripts/state_helper.py release extract-object
 ```
@@ -104,15 +84,9 @@ python3 .claude/scripts/excel_context.py --summary {逐个 SUMMARY_PATHS} --exce
 
 Set `EXCEL_CONTEXT` = 脚本 stdout。若 stdout 为空，置为 `（无同名 Excel 补充表）`。
 
-若 `ORPHAN_EXCEL_PATHS` 非空，提取前先 `python3 .claude/scripts/state_helper.py acquire extract-object confirm`，再提示用户：
+若 `ORPHAN_EXCEL_PATHS` 非空，不问用户：这些没有对应流程图的 Excel 不作为这次提取的来源（避免把其他流程的细节串进来），忽略它们继续 Step 2，小结里说一句「{这些 Excel 的文件名} 没有对应的流程图，这次没有用」。
 
-"发现没有对应流程图的 Excel：{这些 Excel 的文件名}。它们不作为这次提取的来源，避免把其他流程的细节串进来。
-- 回复 **继续** → 忽略这些孤立 Excel，继续提取
-- 回复 **校验流程图** → 先检查流程图与 Excel 是否对齐
-- 回复 **刷新** → 从资料区重新刷新流程图、Excel 和流程图摘要
-"
-
-- **继续**（或默认）: `acquire extract-object source`；忽略 `ORPHAN_EXCEL_PATHS`，继续 Step 2。
+用户之后在对话里说「校验流程图」「刷新」时：
 - **校验流程图**: `python3 .claude/scripts/state_helper.py release extract-object`；read `.claude/commands/ontology-validate-diagrams.md`（图示能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow it；Stop this command。
 - **刷新**: `python3 .claude/scripts/state_helper.py release extract-object`；read `.claude/commands/ontology-flowchart.md`（图示能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow refresh branch；Stop this command。
 
@@ -141,7 +115,7 @@ Set `EXCEL_CONTEXT` = 脚本 stdout。若 stdout 为空，置为 `（无同名 E
 - 存在 `purpose=schema` 的表格时，这些表是表名、列名的**事实来源**：
   - 属性英文名称必须逐列取自真实表头，不得虚构、改名或合并列；
   - 类型与主键候选只能标注为"推断"；样例行只用于类型判断，不得据此编造业务含义或必填性；
-  - 空表头、重名列、主键歧义 → 先 `acquire extract-object confirm`，用业务化的选项询问用户，不自行决断；回复后切回 `source`。
+  - 空表头、重名列、主键歧义 → 不自行决断：按 `INTERACTION_CONVENTIONS.md`「提问规程」登记（落点 `item`：这张表对应的业务名；类型「含义」），登记通过后先 `acquire extract-object confirm` 再弹卡，回复后切回 `source`。
 - 存在 `purpose=term` 的术语表时，对象命名、别名、属性中文名必须与术语表对齐；冲突时以术语表为准并在文档"来源"处标注。
 - 需要全文读取的资料（`reading_mode=full`，或没有写 `reading_mode` 的文档类资料，规则见 CLAUDE.md 8.1）在提取前必须已全文读取。
 - 运行 `python3 .claude/scripts/table_profile.py --headers`：全部表头写进 `.ontology-state/table-headers.json`，stdout 是摘要 JSON（`status`、`file`、`tables` 表名 → 列数、`missing_text`）。表头不在对话里转述：要看时读这个文件，派子代理时只传路径。`tables` 非空时 `TABLE_HEADERS_FILE` 记为 `file`，否则记为 `（无）`。命令退出码为 2 且提示「Sheet 范围需要在资料区重新确认」时停止提取，请用户在资料页确认该表格的 Sheet 范围，不要退回遍历全部 Sheet；范围外的 Sheet 只作参考资料，不能当物理表或字段来源。
@@ -156,23 +130,15 @@ Set `EXCEL_CONTEXT` = 脚本 stdout。若 stdout 为空，置为 `（无同名 E
 
 List `ontology/object/*.md`.
 
-If object files already exist and MODE is not pre-set, `python3 .claude/scripts/state_helper.py acquire extract-object confirm` 后问（Step 3 的 `acquire extract-object objects` 会切回）:
+If object files already exist and MODE is not pre-set，不问用户：默认 **增量**（只补充缺失对象，不覆盖已有对象）；
+`$ARGUMENTS` 或用户这次的消息里明确说了「重做」「重新提取」「清空重来」时才 **重做**。
 
-```
-已发现对象文档 {M} 个。
-
-- 回复 **增量** → 只补充缺失对象，不覆盖已有对象
-- 回复 **重做** → 清空已有对象后重新提取
-```
-
-Handle user choice:
 - **增量**: set `MODE = incremental`; collect `EXISTING_FILES` from current `ontology/object/*.md` stems.
 - **重做**: clear `ontology/object/*.md`; set `MODE = full`.
-- **完成**: `python3 .claude/scripts/state_helper.py release extract-object`，Stop.
 
 If object files do not exist, set `MODE = full`.
 
-When called from another command with `MODE = incremental` pre-set, skip this prompt and collect `EXISTING_FILES` from current `ontology/object/*.md`.
+When called from another command with `MODE = incremental` pre-set, collect `EXISTING_FILES` from current `ontology/object/*.md`.
 
 ## Step 3: Execute object extraction
 
@@ -189,7 +155,7 @@ Tell user: "**对象提取**\n正在从{source_label}中识别和提取业务对
 Read `.claude/agents/extract-objects-agent.md`. Dispatch it as a subagent with:
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 SUMMARY_PATHS: {逗号分隔的摘要文件路径}
 PAIRED_EXCEL_PATHS: {逗号分隔的同名 Excel 路径；无则写 (无同名 Excel 补充表)}
@@ -220,7 +186,7 @@ Tell user: "正在检查对象覆盖度..."
 
 Dispatch `coverage-check-agent` with:
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 SOURCE_PATHS: {SUMMARY_PATHS、PAIRED_EXCEL_PATHS 与 REPORT_PATHS 的并集，逗号分隔；至少有一个}
 EXCEL_CONTEXT:
@@ -230,7 +196,7 @@ OBJECTS_DIR: ontology/object/
 CHECK_TYPE: object
 ```
 
-Display coverage results〔自主构建跳过：不展示，只处理缺口〕. Handle gaps（全部补充 / 选择性补充 / 跳过），with one-retry limit；问用户前 `acquire extract-object confirm`，回复后切回 `objects`。
+覆盖结果不整张展示，也不问怎么补：缺的对象全部补充（只补一轮），小结里点名补了哪些；补不了的写原因。缺的对象是不是该建要业务判断时（资料只提了一句、像是别的业务的），按 `INTERACTION_CONVENTIONS.md`「提问规程」登记（落点 `item`，类型「范围」）。
 schema 模式不补建对象：缺口是资料里提到、表里没有的东西，按 Step 1.6 用 `mention` 记下，不问用户。
 
 **BFO 参考提醒（可选）**〔自主构建跳过〕：按 `.claude/reference/BFO_MODELING_GUIDE.md` §10 评估是否触发：
@@ -240,13 +206,13 @@ schema 模式不补建对象：缺口是资料里提到、表里没有的东西�
 
 收尾前确认提取和覆盖检查子任务均已实际结束；中断、仍在运行或返回不完整时不得宣布完成。
 运行 `python3 .claude/scripts/verify_artifacts.py objects --files {本轮应生成的文件路径，逐项加引号}`，
-清单取本轮提取计划和已有覆盖结果，不仅罗列当前已落盘文件；缺失不算通过。仅退出码 0 可进入确认；
+清单取本轮提取计划和已有覆盖结果，不仅罗列当前已落盘文件；缺失不算通过。仅退出码 0 可提交；
 1 为确定性错误，2 为产物缺失、执行失败或文件变化。此步骤不调用模型、不替代原覆盖检查，提交复用同修订回执。
 指向还没提取的操作、规则的 `[[链接]]`（派生标记、关联）只报警告，保留原样，不要改成纯文本——提取操作后自然对上。
 
-**确认前验收（四项分开展示，不合并成一个「完成度」）：**
+**提交前验收（四项分开核对，不合并成一个「完成度」）：**
 运行 `python3 .claude/scripts/field_semantics.py types --files {本轮对象文件路径，逐项加引号}`
-（退出码 0 无冲突；1 有冲突或非法类型；2 无法核验），按下表展示〔自主构建跳过展示：只看退出码，`failed` 照下方候选修订修正〕：
+（退出码 0 无冲突；1 有冲突或非法类型；2 无法核验），按下表核对。整张表不展示给用户：小结里只列最多 5 项需要用户看的，每项写明理由（如「门店编号按文本保留：有前导零」）。
 
 | 验收项 | 依据 | 展示内容 |
 | --- | --- | --- |
@@ -255,13 +221,13 @@ schema 模式不补建对象：缺口是资料里提到、表里没有的东西�
 | 类型验收 | types 输出的 `status`、`counts`、`items` | `passed` 通过；`pending` 待确认（列出待确认与标识混合字段）；`failed` 不通过（列出冲突与非法类型字段的声明类型、数据推断、依据）；`unverified` 未验证（列出未验证字段及原因）；`unverifiable` 无法核验（写明 reason） |
 | 导入验证 | types 输出的 `import_validation` | 本命令不执行导入，显示「未执行」 |
 
-- 没有执行的检查不得显示为通过。types 退出码 2（登记的数据表缺失、无法解析或缺解析依赖）时，类型验收显示「无法核验：{reason}」，不得写成通过或省略。
+- 没有执行的检查不得在小结里写成通过。types 退出码 2（登记的数据表缺失、无法解析或缺解析依赖）时，类型验收显示「无法核验：{reason}」，不得写成通过或省略。
 - 整列为空、只有表头、未绑定数据表的字段是「未验证」，既不是「通过」，也不能据此定为字符串。
-- 类型验收 `failed` 时不进入确认：按下方候选修订流程修正后重新核验。`pending` 不逐条问用户：这些字段保持现有类型，在验收表的类型验收一栏和本轮摘要里列为「待确认」（字段、声明类型、数据推断、依据），用户在确认时一并看；要改的走下方候选修订流程，保留的在属性规则写明 `文本保留：原因`、`混合标识：归一化规则` 或布尔取值含义。不得自行补零、去零、改大小写。
+- 类型验收 `failed` 时不提交：按下方候选修订流程修正后重新核验。`pending` 逐个落实，不留给用户事后看：数据或资料能定的，自己定——要改类型的走下方候选修订流程，保留的在属性规则写明 `文本保留：原因`、`混合标识：归一化规则` 或布尔取值含义（写了这些，校验不再报「类型待确认」）；数据和资料都定不了的（如同一列既有编号又有名称、看不出该按哪种用），按 `INTERACTION_CONVENTIONS.md`「提问规程」登记（落点是这个属性，类型「含义」），用户回答后照答案写属性规则，再运行 `blueprint.py applied`。不得自行补零、去零、改大小写。
 - `unverifiable` 且带 `missing_text` 时，类型验收显示「无法核验：{reason}」，同 Step 1.6 点名这些还没有文本版的资料，不请用户标 Schema。
 - `items` 只列前 80 条；`omitted` 非零时注明「另有 N 条未列出」。
 
-`python3 .claude/scripts/state_helper.py acquire extract-object confirm`，then ask: "对象产物已生成，共 {N} 个，验收结果如上。如需修改请直接说明；确认无误请回复 **确认**。"〔自主构建跳过：不拿确认锁、不问，直接提交〕
+验收通过（`verify_artifacts.py` 退出码 0，类型验收不是 `failed`）就直接提交，陪伴建模和自主构建一样，不请用户回复「确认」：每轮结束自动存成版本，用户要改直接说，要撤回在界面上撤回这一轮。
 
 **修改已生成或已确认的对象文档（候选修订，不直接覆盖）：**
 用户要求修改时，不直接编辑 `ontology/object/` 下的文件：
@@ -270,11 +236,11 @@ schema 模式不补建对象：缺口是资料里提到、表里没有的东西�
 3. `python3 .claude/scripts/candidate_revision.py check`：在临时副本里叠加候选跑整计划规则检查。退出码 0 通过；1 候选引入新错误（展示 `new_errors`，继续改候选后重新 check）或确认版本已被改动（`stale`，reject 后重新 start）；2 无法核验（展示 reason，不得接受）。
 4. 用户已经在确认卡里选了修订方向、或在对话里说清了要怎么改时，check 通过就直接 `python3 .claude/scripts/candidate_revision.py accept` 写回，正文说明改了哪些（不再问「是否接受这份候选修订」；每轮结束自动存成版本，用户可以撤回这一轮）。只有用户说要先看差异再定时，问之前 `acquire extract-object confirm`，回复后切回 `objects`，同意后 accept；不同意时 `python3 .claude/scripts/candidate_revision.py reject --reason "{原因}"`，工作区文件不动。校验后候选又改过、确认版本被改动或资料与数据表有变化时 accept 会拒绝，按提示重新 check。
 5. accept 后重新运行上面的 `verify_artifacts.py` 与 `field_semantics.py types`，不复用旧回执与旧结论。
-6. 存量对象里的 `字符串`、`数字` 类型不自动改写；要改时同样走本流程，由用户确认差异后接受。
+6. 存量对象里的 `字符串`、`数字` 类型不自动改写；要改时同样走本流程（按第 4 条）。
 
-When user confirms（回复 **确认** 或等价的肯定词，如"好的"、"可以"、"没问题"、"继续"、"是"）: `acquire extract-object objects`，then
+**提交：** `python3 .claude/scripts/state_helper.py acquire extract-object objects`，then
 
-Determine TOPIC from flowchart summary filenames, research report filenames, or ask user.
+Determine TOPIC from flowchart summary filenames or research report filenames（取不到时用「对象」，不问用户）.
 
 `SCHEMA_MODE = schema` 时先 `python3 .claude/scripts/schema_reconcile.py report`（写对照结果，记下的缺数据从这里进清单），
 提交时把 `reports/schema-reconcile.json`、`reports/schema-reconcile.md`、`reports/schema-decisions.json`（有才加）一起加上。
@@ -284,7 +250,7 @@ git add ontology/object/
 git commit -m "extract: {TOPIC} objects"
 ```
 
-先 `python3 .claude/scripts/state_helper.py release extract-object`，再用两三句话小结：提取了多少对象、还有什么要用户定；不列下一步菜单（界面的建议条会给出）。
+先 `python3 .claude/scripts/state_helper.py release extract-object`，再用两三句话小结：提取了多少对象、补了哪些、登记了几个问题等用户回答，加上最多 5 项需要用户看的（写明理由）；不列下一步菜单（界面的建议条会给出），也不请用户回复「确认」。
 用户之后在对话里说「检验对象」「提取逻辑」，按下面的分支做。
 
 内部执行时，`{OBJECT_STEMS}` 为当前 `ontology/object/*.md` 的文件名 stem，空格分隔。不要在用户可见提示中展开这些对象名称。

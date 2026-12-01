@@ -130,6 +130,13 @@ export const VERIFY_STATUS = {
   passed: { label: '通过', tone: 'teal', icon: 'check', rank: 2 },
 };
 
+export function verificationBadge(v, current) {
+  if (!v?.checked_at) return { tone: 'gray', text: '待核验' };
+  if (v.unverifiable) return { tone: 'amber', text: `已自动核验 · ${v.unverifiable} 条来源无法核验` };
+  if (current === false) return { tone: 'gray', text: '待重新核验' };
+  return { tone: 'teal', text: `已自动核验 · ${v.pending ? `${v.pending} 条待核验` : '全部通过'}` };
+}
+
 // 有问题的在前；通过的默认只露几条，其余收起
 export function verificationRows(items = [], { passedShown = 2, expanded = false } = {}) {
   const sorted = [...items].sort((a, b) => (VERIFY_STATUS[a.status]?.rank ?? 3) - (VERIFY_STATUS[b.status]?.rank ?? 3));

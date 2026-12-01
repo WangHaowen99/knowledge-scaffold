@@ -63,3 +63,18 @@ def test_shared_drawio_structure_case(checker, tmp_path, case):
         assert result['issues'] == []
     else:
         assert any(expected in issue for issue in result['issues'])
+
+
+def test_editor_start_end_types_agree_with_full_checker(checker, tmp_path):
+    from app.kernel.artifacts import flowchart
+
+    model = {"process": {"name": "synthetic_flow"}, "nodes": [
+        {"id": "start", "type": "start", "label": "Start", "x": 0, "y": 0},
+        {"id": "end", "type": "end", "label": "End", "x": 0, "y": 100},
+    ], "edges": [{"id": "edge", "type": "seq", "from": "start", "to": "end"}]}
+    path = tmp_path / "synthetic_flow.drawio"
+    path.write_text(flowchart.render(model), encoding="utf-8")
+    assert flowchart.validate(flowchart.parse(path.read_bytes()))[0] == []
+    result = checker.check_diagram(path, legend_path=tmp_path / "absent.drawio")
+    assert result["start"] == 1 and result["end"] == 1
+    assert result["issues"] == []

@@ -21,7 +21,7 @@ from ..kernel import metamodel
 from ..kernel.artifacts import index as artifact_index
 from ..kernel.metamodel import mm
 from . import package_mapping
-from .document_metadata import name_frontmatter, report_name
+from .document_metadata import name_frontmatter, report_name, validate_frontmatter
 from .workspace import gitops
 
 SECTION = re.compile(r"^(#{1,2})\s+(.+)$", re.MULTILINE)
@@ -431,6 +431,7 @@ def _object_fields(table: str) -> list[dict]:
                 "cnName": name or key,
                 "label": name or key,
                 "description": record.get("描述", "").strip(),
+                "rules": record.get("属性规则", "").strip(),
                 "type": record.get("类型", "").strip(),
                 "primaryKey": record.get("主键", "").strip() == "是",
             }
@@ -848,6 +849,10 @@ def deterministic_check(root: Path, rel_path: str, content: str) -> dict:
     errors: list[str] = []
     review: list[str] = []
     hints: list[str] = []
+    try:
+        validate_frontmatter(content)
+    except ValueError as exc:
+        return {"errors": [str(exc)], "review": [], "hints": []}
     schema = schema_for(rel_path)
     if schema is None:
         review.append("非对象/逻辑文档，Studio 无法做确定性判定")

@@ -188,6 +188,11 @@ resume 续接模型上下文，界面无感。运行中的会话连续 `ONTO_WEB
 模型默认不思考（系统设置 → 模型接入 →「思考」，两个引擎都管）：关时稳定引擎 `MAX_THINKING_TOKENS=0`，内测引擎每次请求带
 `ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY`；打开后内测引擎每次请求带 `ONTO_WEB_JIUWEN_EXTRA_BODY`（默认 `{"thinking_budget": 16000}`，
 给思考封顶，免得一次调用思考到输出上限；网关不认时改成它认的写法，留空 = 不附带）。
+稳定引擎接非 Claude 模型（GLM、千问等）时，CLI 不认识这个模型，`MAX_THINKING_TOKENS=0` 不会发关闭参数，模型照常思考、不封顶；
+平台经 `CLAUDE_CODE_EXTRA_BODY` 明确带上：关时 `ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY`（默认 `{"thinking": {"type": "disabled"}}`），
+开时 `ONTO_WEB_CLAUDE_EXTRA_BODY`（默认 `{"thinking": {"type": "enabled", "budget_tokens": 16000}}`），部署里原有的
+`CLAUDE_CODE_EXTRA_BODY` 字段保留（ADR-0114）。模型名含 `claude` 或没配模型时交给 CLI 自己处理。稳定引擎一个会话共用一份参数，
+agent 文件里「不思考」的标记只对内测引擎生效。
 
 agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githooks/`，各项目 `core.hooksPath` 指向它）：
 提交那一刻检查真实暂存区（`git add -A && git commit` 写在一行也查得到），提交说明带 `Onto-Source: agent`、

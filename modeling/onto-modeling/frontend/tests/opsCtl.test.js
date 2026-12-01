@@ -327,7 +327,7 @@ function mockServer(sc = {}, maintenance = null) {
     }
     return { status: 404 };
   };
-  return { call, events, ops, admin };
+  return { call, events, ops, admin, state: ctx.state };
 }
 const O = '/api/v1/ops';
 
@@ -425,6 +425,18 @@ test('mock 插件运维：灰度、熔断 → 半开、重复熔断 409、禁用
   const rb = await call('POST', `${O}/packs/codegen/rollback`, { channel: 'stable', to_version: '0.9.1' });
   assert.equal(rb.body.version, '0.9.1');
   assert.equal((await call('PUT', `${O}/packs/nope/1.0.0/rollout`, { percent: 1 })).body.code, 'pack_version_not_found');
+});
+
+test('mock 插件 beta 版本推广到 stable：稳定通道切换，非运维角色拒绝', async () => {
+  const h = mockServer();
+  h.state.packs.push({ name: 'sample-capability', kind: 'capability', version: '0.1.3', channel: 'beta',
+    rollout_pct: 10, rollout_by: 'project', error_rate_pct: 0, breaker: 'closed', projects_using: 0 });
+  const path = `${O}/packs/sample-capability/0.1.3/promote`;
+  const promoted = await h.call('POST', path);
+  assert.equal(promoted.status, 200);
+  assert.equal(promoted.body.channel, 'stable');
+  assert.equal(promoted.body.rollout_pct, 100);
+  assert.equal((await h.call('POST', path, null, h.admin)).status, 403);
 });
 
 test('mock core 默认版本：真实版本号，推广、回滚前先备份包仓库（保留 3 份）', async () => {

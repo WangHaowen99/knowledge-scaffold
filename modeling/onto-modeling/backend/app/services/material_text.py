@@ -219,7 +219,7 @@ def resolve(root: Path, anchor: str) -> dict:
     if not fragment:
         text, highlights = _join([seg["text"] for seg in segments[:3]], None)
     else:
-        found = _span(segments, fragment, lines)
+        found = segment_span(segments, fragment)
         if found is None:
             return _unresolved(anchor, SCHEME_FILE, "not_found", name, location, material)
         start, end = found
@@ -232,20 +232,11 @@ def resolve(root: Path, anchor: str) -> dict:
             "confidence": None, "snapshot_id": None, "page": "resources"}
 
 
-def _line_in(anchor: str, low: int, high: int) -> bool:
-    """单行锚点 Ln 的行号落在 [low, high] 里。"""
-    found = re.fullmatch(r"L(\d+)", anchor)
-    return bool(found) and low <= int(found.group(1)) <= high
+def segment_span(segments: list[dict], fragment: str) -> tuple[int, int] | None:
+    """Find the segment span for an exact anchor or an inclusive line range."""
+    from .toolkit import source_extract
 
-
-def _span(segments: list[dict], fragment: str, lines) -> tuple[int, int] | None:
-    """片段命中的段落下标 [起, 止]：行号范围 L12-L15 取范围里的各行，其余按片段原样找。"""
-    if lines and lines.group(2):
-        low, high = int(lines.group(1)), int(lines.group(2))
-        hits = [i for i, seg in enumerate(segments) if _line_in(seg["anchor"], low, high)]
-        return (hits[0], hits[-1]) if hits else None
-    index = next((i for i, seg in enumerate(segments) if seg["anchor"] == fragment), None)
-    return None if index is None else (index, index)
+    return source_extract.segment_span(segments, str(fragment or ""))
 
 
 def _clip(text: str, limit: int) -> str:
@@ -316,7 +307,8 @@ def blocks(root: Path, rel: str, *, around: str = "", limit: int = 0, cursor: st
     limit = max(1, min(int(limit or BLOCKS_DEFAULT), BLOCKS_MAX))
     result = extract(root, rel)
     if result.get("status") != "ok":
-        return {"blocks": [], "next_cursor": None, "readable": False}
+        return {"blocks": [], "next_cursor": None, "readable": False,
+                "reason": result.get("reason") or "这份资料暂时无法读取文字，请检查文件或下载原件。"}
     markdown = rel.lower().endswith((".md", ".markdown"))
     segments = result.get("segments") or []
     start = 0
@@ -327,7 +319,7 @@ def blocks(root: Path, rel: str, *, around: str = "", limit: int = 0, cursor: st
         start = offset
     elif around:
         # 行号范围 L12-L15 按第一行定位
-        found = _span(segments, around, _LINES.fullmatch(around))
+        found = segment_span(segments, around)
         if found is not None:
             start = max(0, found[0] - limit // 2)
     end = start + limit

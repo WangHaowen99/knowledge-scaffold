@@ -7,11 +7,9 @@ Generate or update the declarative solver evaluator for a solver contract. Solve
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `solver-evaluator`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock solver-evaluator`
-2. `python3 .claude/scripts/state_helper.py check-prereq solver-evaluator`
-   - `missing:对象已提取` → **跳步守卫**："继续会导致没有对象和属性可供映射"。选项 **继续** / **先做 对象提取**（/ontology-extract-object）。
-3. `python3 .claude/scripts/state_helper.py acquire solver-evaluator start`
-4. 加载已沉淀业务知识。SCOPE_HINTS = `global` + Step 1 确定的 operation + Step 2 选用的对象（确定后再执行）：
+1. `python3 .claude/scripts/state_helper.py begin solver-evaluator`
+   - `prereq` 为 `missing:对象已提取` → **跳步守卫**："继续会导致没有对象和属性可供映射"。选项 **继续** / **先做 对象提取**（/ontology-extract-object）。
+2. 加载已沉淀业务知识。SCOPE_HINTS = `global` + Step 1 确定的 operation + Step 2 选用的对象（确定后再执行）：
    ```bash
    SCOPE_ARGS=(--scope global --scope "operation:$OPERATION")
    for obj in $REFERENCED_OBJECTS; do
@@ -64,7 +62,7 @@ Generate or update the declarative solver evaluator for a solver contract. Solve
    - 某个逻辑列在本对象的字段表里没有、但能经另一个对象查到（例如本对象只记录了另一个对象的 ID 或名称，所需的列在那个对象上）→ 写成一跳关联 `{"lookup": 关联对象, "match": {本对象属性: 关联对象属性}, "field": 关联对象属性}`，见模板注释。
    - **不要**为凑齐逻辑列修改对象文档或补造属性：图谱数据里没有这个属性，Consumer 取到的只会是空值。经一跳关联也查不到的列，停下来问用户数据从哪里来。
 3. 读 `ontology/rule/`、`ontology/metric/` 中与能力、修正系数、储罐库存、生产工况相关的文档。
-4. 选定要用的对象（含 lookup 关联对象）后，执行 Step 0 第 4 步加载业务知识。
+4. 选定要用的对象（含 lookup 关联对象）后，执行 Step 0 第 2 步加载业务知识。
 
 参数来源只有三种：本体文档、业务知识、用户回答。**不能编造**，也不能把 `ontology/data-mock/` 的模拟数据当作真实参数。
 

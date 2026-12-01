@@ -125,7 +125,7 @@ def test_terms_and_answers_go_into_the_brief():
     answered = module.apply_edit(doc, {"mode": "draft", "term_choices": [{"term_id": "t1", "chosen": "临期"}],
                                        "answers": [{"question_id": "q1", "option_id": "A"}]})
     assert answered["version_no"] == 1
-    assert answered["terms"]["ambiguous"][0]["chosen"] == "临期" and answered["questions"][0]["answer"] == {"option_id": "A"}
+    assert answered["terms"]["ambiguous"][0]["chosen"] == "临期" and {k: answered["questions"][0]["answer"][k] for k in ("option_id", "by")} == {"option_id": "A", "by": "user"}
     assert module.terms_line(answered) == "统一叫法：临期（不用 近效期）"
     assert module.brief(answered, "all") == "全量模式：按全部资料建模。\n统一叫法：临期（不用 近效期）"
     adjusted = module.apply_edit(answered, {"mode": "adjust", "term_choices": [{"term_id": "t1", "chosen": "近效期"}]})
@@ -322,7 +322,8 @@ def test_blueprint_from_the_research_turn_is_on_mainline_and_confirm_only_marks_
     answered = client.post(f"/api/v1/projects/{project_id}/inbox/decision:bq-q1/actions",
                            json={"action": "answer", "option_id": "A"})
     assert answered.status_code == 200, answered.text
-    assert client.get(base).json()["questions"][0]["answer"] == {"option_id": "A"}
+    answer = client.get(base).json()["questions"][0]["answer"]
+    assert answer["option_id"] == "A" and answer["by"] == "user" and answer["at"]
     # 确认蓝图：只在主线上标已确认
     confirmed = client.post(f"{base}/confirm", json={"base_revision": client.get(base).json()["revision"],
                                                      "next": "L2"})

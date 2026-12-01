@@ -7,12 +7,21 @@ import { trackNodes } from '../src/state/flow.js';
 import { composerState } from '../src/state/readonly.js';
 import {
   MATERIAL_DIALOGS, acceptLabel, anchorLabel, anchorTokens, countPairs, miniStatus, parseAnchor, purposeLabel, readState,
-  shortPosition, unreadText, verificationNote, verificationRows,
+  shortPosition, unreadText, verificationBadge, verificationNote, verificationRows,
 } from '../src/pages/workbench/materials/model.js';
 
 const item = (o) => ({
   path: 'resource/others/x.docx', name: 'x.docx', kind: 'doc', purpose: 'evidence', purpose_auto: true, read_pct: 100, status: 'done',
   position: null, queue_reason: null, contradiction: null, blocked: null, counts: { objects: 3, rules: 0, terms: 4 }, ...o,
+});
+
+test('material replacement cannot retain a passed verification badge from an old receipt', () => {
+  const checked = { checked_at: '2026-01-01T00:00:00Z', total: 3, passed: 3, pending: 0, unverifiable: 0 };
+  assert.deepEqual(verificationBadge(checked, true), { tone: 'teal', text: '已自动核验 · 全部通过' });
+  assert.deepEqual(verificationBadge(checked, false), { tone: 'gray', text: '待重新核验' });
+  assert.deepEqual(verificationBadge(null, false), { tone: 'gray', text: '待核验' });
+  assert.equal(verificationBadge({ ...checked, unverifiable: 1 }, false).text, '已自动核验 · 1 条来源无法核验');
+  assert.equal(verificationBadge({ ...checked, pending: 1 }, true).text, '已自动核验 · 1 条待核验');
 });
 
 test('读取状态：读完 / 读取中 / 排队中 / 读了一部分', () => {
