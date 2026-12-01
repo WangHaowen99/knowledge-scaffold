@@ -93,6 +93,10 @@ def build_prompt(title: str, chunk: dict, prev: dict | None, nxt: dict | None, c
     )
 
 
+def enabled(cfg: KbConfig) -> bool:
+    return cfg.questions.enabled and cfg.indexing.rag_enabled
+
+
 async def _load(doc_id: str, attempt: int) -> dict:
     row = await db.pool().fetchrow(
         "SELECT d.id, d.tenant_id, d.kb_id, d.title, d.attempt, d.parse_status, d.deleted_at,"
@@ -147,15 +151,28 @@ async def store_questions(doc: dict, questions: dict[str, list[str]], *, replace
                 await conn.execute(
                     "DELETE FROM chunk_questions WHERE chunk_id = ANY($1::text[])", list(questions)
                 )
-            await conn.executemany(
+            # one statement: without a mutable segment each statement writes its own BM25 segment
+            await conn.execute(
                 "INSERT INTO chunk_questions (id, tenant_id, kb_id, document_id, chunk_id, seq, question,"
                 " embedding, dimension)"
-                " SELECT $1, $2, $3, $4, $5, $6, $7, $8::halfvec, $9"
-                " WHERE EXISTS (SELECT 1 FROM chunks WHERE id = $5)",
+                " SELECT r.id, $2, $3, $4, r.chunk_id, r.seq, r.question, r.embedding::halfvec, r.dimension"
+                " FROM jsonb_to_recordset($1::jsonb) AS r(id text, chunk_id text, seq integer, question text,"
+                " embedding text, dimension integer)"
+                " WHERE EXISTS (SELECT 1 FROM chunks WHERE id = r.chunk_id)",
                 [
-                    (qid, doc["tenant_id"], doc["kb_id"], doc["id"], chunk_id, seq, q, vector_literal(vec), len(vec))
+                    {
+                        "id": qid,
+                        "chunk_id": chunk_id,
+                        "seq": seq,
+                        "question": q,
+                        "embedding": vector_literal(vec),
+                        "dimension": len(vec),
+                    }
                     for (qid, chunk_id, seq, q), vec in zip(rows, vectors)
                 ],
+                doc["tenant_id"],
+                doc["kb_id"],
+                doc["id"],
             )
             total = await conn.fetchval("SELECT count(*) FROM chunk_questions WHERE document_id = $1", doc["id"])
             await conn.execute(
@@ -169,7 +186,7 @@ async def handle_questions(job: jobs.Job) -> None:
     attempt = int(job.payload["attempt"])
     doc = await _load(doc_id, attempt)
     cfg = doc_config(doc)
-    if not (cfg.questions.enabled and cfg.indexing.rag_enabled):
+    if not enabled(cfg):
         await db.pool().execute(
             "UPDATE documents SET question_status = 'none' WHERE id = $1 AND attempt = $2", doc_id, attempt
         )

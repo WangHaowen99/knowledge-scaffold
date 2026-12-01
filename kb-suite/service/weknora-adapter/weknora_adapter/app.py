@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, File, Form, Query, Request, UploadFile
@@ -32,6 +33,7 @@ FILE_TYPES = ["pdf", "docx", "doc", "txt", "md", "markdown", "xlsx", "xls", "csv
 FEATURES = [
     "kbs.write", "ingest.file", "ingest.text", "ingest.url", "documents.delete", "documents.reprocess",
     "documents.cancel", "documents.file", "wiki.read", "content.structure", "grep", "uploads", "mineru.settings",
+    "folders", "folders.delete", "search.options",
 ]
 # WeKnora's largest page_size for knowledge lists
 DOC_PAGE = 1000
@@ -39,16 +41,38 @@ DOC_PAGE = 1000
 EXACT_MAX_DOCS = 300
 EXACT_CONCURRENCY = 8
 EXACT_BUDGET_S = 8.0
+# documents deleted at a time for a folder, and looked up at a time for the folders of search hits
+FOLDER_DELETE_CONCURRENCY = 4
+FOLDER_LOOKUP_CONCURRENCY = 8
 # a knowledge base's chunk total is recomputed in the background once it is this old,
 # or as soon as its document or processing count changes
 CHUNK_TTL_S = 10.0
 # longest a knowledge-base view waits for a chunk total being computed; without one
 # the view leaves "chunks" out and the next view has it
 CHUNK_WAIT_S = 2.0
+# the tenant's retrieval settings (the search options' defaults): read again once this old,
+# a failed read sooner; each read waits this long at most
+RETRIEVAL_TTL_S = 60.0
+RETRIEVAL_RETRY_S = 10.0
+RETRIEVAL_TIMEOUT_S = 3.0
+# documents whose L1 is read to give search hits without a page their line, at a time, time budget
+LINE_MAX_DOCS = 20
+LINE_CONCURRENCY = 8
+LINE_BUDGET_S = 3.0
+# a wiki page's sources are looked up one by one up to this many, else from the document list
+WIKI_SOURCE_LOOKUPS = 20
+# longest a wiki page waits for the titles and types of the pages it links with
+WIKI_LINKS_WAIT_S = 3.0
+WIKI_LINKS_LIMIT = 2000
+# WeKnora breaks link-count ties by its own order (familiar pages, page type, update time): this many of
+# its most linked pages are read and ranked again by link count and slug, the order kb-service uses
+WIKI_GRAPH_POOL = 2000
 
 _client: WeKnora | None = None
 _chunks: ChunkStats | None = None
 _mineru: Mineru | None = None
+# (expires at, retrieval defaults)
+_retrieval: tuple[float, dict] | None = None
 
 
 class WikiDisabled(ProviderError):
@@ -129,6 +153,26 @@ async def _count_chunks(raw_doc: str) -> int:
     return int(body.get("total") or 0)
 
 
+async def _retrieval_defaults() -> dict:
+    """The tenant's retrieval settings as search option defaults, cached briefly; WeKnora's own
+    defaults while they cannot be read (capabilities must answer all the same)."""
+
+    global _retrieval
+    now = time.monotonic()
+    if _retrieval and _retrieval[0] > now:
+        return _retrieval[1]
+    answers = await asyncio.gather(
+        wk().data("GET", "/tenants/kv/retrieval-config", timeout=RETRIEVAL_TIMEOUT_S),
+        wk().data("GET", "/models", timeout=RETRIEVAL_TIMEOUT_S), return_exceptions=True)
+    failed = [a for a in answers if isinstance(a, Exception)]
+    for exc in failed:
+        logger.warning("WeKnora retrieval settings not read: %s", exc)
+    config, models = (None if isinstance(a, Exception) else a for a in answers)
+    defaults = mapping.retrieval_defaults(config, models)
+    _retrieval = (now + (RETRIEVAL_RETRY_S if failed else RETRIEVAL_TTL_S), defaults)
+    return defaults
+
+
 def ids() -> Ids:
     return Ids(get_settings().id_prefix)
 
@@ -140,8 +184,9 @@ def authorized(request: Request) -> None:
 def create_app(client: WeKnora | None = None) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        global _client, _chunks, _mineru
+        global _client, _chunks, _mineru, _retrieval
         _client = client or WeKnora.from_settings()
+        _retrieval = None
         _chunks = ChunkStats(_list_knowledge, _count_chunks, ttl_s=CHUNK_TTL_S)
         _mineru = Mineru(_client, Store(get_settings().state_dir))
         # WeKnora may still be starting: put the MinerU setting into it in the background
@@ -150,7 +195,7 @@ def create_app(client: WeKnora | None = None) -> FastAPI:
         ensure.cancel()
         await _chunks.aclose()
         await _client.aclose()
-        _client = _chunks = _mineru = None
+        _client = _chunks = _mineru = _retrieval = None
 
     app = FastAPI(title="weknora-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -180,6 +225,7 @@ def _router():
             "features": FEATURES, "file_types": FILE_TYPES + (MINERU_IMAGE_TYPES if mineru().file_types() else []),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": mapping.CONFIG_SCHEMA,
+            "search_options_schema": mapping.search_options_schema(await _retrieval_defaults()),
         }
 
     # ---- the deployment's MinerU setting (contract 9.9), handed over by kb-gateway ----
@@ -220,11 +266,11 @@ def _router():
         chunk_stats().peek(raw)
         # the document total comes from the document list: WeKnora's knowledge_count lags behind a
         # background delete by minutes
-        documents, failed, cancelled, _ = await asyncio.gather(
+        documents, failed, cancelled, queued, _ = await asyncio.gather(
             _count(raw["id"], None), _count(raw["id"], "failed"), _count(raw["id"], "cancelled"),
-            chunk_stats().settle([raw["id"]], CHUNK_WAIT_S))
+            _count(raw["id"], "pending"), chunk_stats().settle([raw["id"]], CHUNK_WAIT_S))
         return mapping.kb_view(raw, ids(), failed=failed, cancelled=cancelled, chunks=chunk_stats().peek(raw),
-                               documents=documents)
+                               documents=documents, queued=queued)
 
     @router.get("/kbs")
     async def list_kbs() -> dict:
@@ -271,7 +317,22 @@ def _router():
         q: str | None = None,
         limit: int = Query(100, ge=1, le=500),
         offset: int = Query(0, ge=0),
+        folder: str | None = None,
+        recursive: bool = True,
     ) -> dict:
+        folder = mapping.norm_folder(folder)
+        if folder or not recursive:
+            # WeKnora lists by knowledge base only: the folder is filtered here, over the whole list
+            docs = [d for d in await _views(ids().inp(kb_id, "知识库")) if mapping.in_folder(d, folder, recursive)]
+            if status:
+                docs = [d for d in docs if d["parse_status"] == status]
+            if q:
+                needle = q.lower()
+                docs = [
+                    d for d in docs if needle in (d["title"] or "").lower() or needle in (d["file_name"] or "").lower()
+                ]
+            docs.sort(key=lambda d: str(d.get("created_at") or ""), reverse=True)
+            return {"items": docs[offset : offset + limit], "total": len(docs)}
         path = f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge"
         statuses: list[str | None] = mapping.upstream_values(mapping.PARSE_STATUS, status) if status else [None]
         if not statuses:
@@ -287,8 +348,9 @@ def _router():
             return body.get("data") or [], int(body.get("total") or 0)
 
         # WeKnora lists newest first
-        items, total = await window(fetch, statuses, offset, limit, key=lambda k: str(k.get("created_at") or ""),
-                                    reverse=True)
+        items, total = await window(
+            fetch, statuses, offset, limit, key=lambda k: str(k.get("created_at") or ""), reverse=True
+        )
         return {"items": [mapping.doc_view(k, ids(), chunk_stats().doc_count(k)) for k in items], "total": total}
 
     async def _doc(doc_id: str) -> dict:
@@ -350,8 +412,12 @@ def _router():
         return await reading.structure(await _l1(doc_id), doc_id, offset=offset, limit=limit, heading=heading)
 
     async def _kb_docs(raw_kb: str) -> list[dict]:
-        body = await wk().call("GET", f"/knowledge-bases/{segment(raw_kb)}/knowledge",
-                               params={"page": 1, "page_size": DOC_PAGE}) or {}
+        body = (
+            await wk().call(
+                "GET", f"/knowledge-bases/{segment(raw_kb)}/knowledge", params={"page": 1, "page_size": DOC_PAGE}
+            )
+            or {}
+        )
         return [mapping.doc_view(k, ids()) for k in body.get("data") or []]
 
     @router.post("/grep")
@@ -365,9 +431,13 @@ def _router():
                 if k.get("type", "document") == "document"
             ]
         docs = [d for kb in wanted for d in await _kb_docs(kb)]
-        return await reading.grep(docs, lambda d: _l1(d["id"]), str(body.get("pattern") or ""),
-                                  max_results=int(body.get("max_results") or 50),
-                                  max_lines_per_doc=int(body.get("max_lines_per_doc") or 10))
+        return await reading.grep(
+            docs,
+            lambda d: _l1(d["id"]),
+            str(body.get("pattern") or ""),
+            max_results=int(body.get("max_results") or 50),
+            max_lines_per_doc=int(body.get("max_lines_per_doc") or 10),
+        )
 
     @router.get("/documents/{doc_id}/file")
     async def get_file(doc_id: str) -> StreamingResponse:
@@ -393,10 +463,18 @@ def _router():
 
     @router.post("/kbs/{kb_id}/documents", status_code=201)
     async def upload(
-        kb_id: str, file: UploadFile = File(...), folder_path: str = Form(""), process_overrides: str = Form(""),
+        kb_id: str,
+        file: UploadFile = File(...),
+        folder_path: str = Form(""),
+        process_overrides: str = Form(""),
     ) -> dict:
-        return await _ingest_file(ids().inp(kb_id, "知识库"), file.filename or "upload", await file.read(), folder_path,
-                                  file.content_type or "application/octet-stream")
+        return await _ingest_file(
+            ids().inp(kb_id, "知识库"),
+            file.filename or "upload",
+            await file.read(),
+            folder_path,
+            file.content_type or "application/octet-stream",
+        )
 
     async def _ingest_file(raw_kb: str, name: str, data: bytes, folder_path: str, content_type: str) -> dict:
         # WeKnora reads UTF-16 without a byte order mark byte by byte and marks the result parsed
@@ -407,8 +485,11 @@ def _router():
             content_type = "text/plain; charset=utf-8"
         display = f"{folder_path.strip('/')}/{name}" if folder_path.strip("/") else name
         doc = await wk().data(
-            "POST", f"/knowledge-bases/{segment(raw_kb)}/knowledge/file",
-            files={"file": (name, data, content_type)}, data={"fileName": display, "channel": "api"}, timeout=600,
+            "POST",
+            f"/knowledge-bases/{segment(raw_kb)}/knowledge/file",
+            files={"file": (name, data, content_type)},
+            data={"fileName": display, "channel": "api"},
+            timeout=600,
         )
         return mapping.doc_view(doc, ids())
 
@@ -429,8 +510,9 @@ def _router():
     async def upload_complete(upload_id: str) -> dict:
         store = _uploads()
         meta, data = await asyncio.to_thread(store.assemble, upload_id)
-        doc = await _ingest_file(ids().inp(meta["kb_id"], "知识库"), meta["file_name"], data, meta["folder_path"],
-                                 "application/octet-stream")
+        doc = await _ingest_file(
+            ids().inp(meta["kb_id"], "知识库"), meta["file_name"], data, meta["folder_path"], "application/octet-stream"
+        )
         await asyncio.to_thread(store.drop, upload_id)
         return doc
 
@@ -443,8 +525,11 @@ def _router():
         title = str(body.get("title") or "").strip() or text.strip().split("\n", 1)[0][:60]
         # a title over WeKnora's column would only come back as a raw database error
         title = textfiles.fit_text(title, max_chars=mapping.MAX_TITLE_CHARS)
-        doc = await wk().data("POST", f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/manual",
-                              json={"title": title, "content": text, "status": "publish", "channel": "api"})
+        doc = await wk().data(
+            "POST",
+            f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/manual",
+            json={"title": title, "content": text, "status": "publish", "channel": "api"},
+        )
         return mapping.doc_view(doc, ids())
 
     @router.post("/kbs/{kb_id}/documents/url", status_code=201)
@@ -454,11 +539,40 @@ def _router():
         if await asyncio.to_thread(mapping.parse_only_host, url, allowed_hosts()):
             raise ProviderError(400, "url_not_allowed", mapping.URL_REFUSED)
         try:
-            doc = await wk().data("POST", f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/url",
-                                  json={"url": url, "channel": "api"})
+            doc = await wk().data(
+                "POST",
+                f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge/url",
+                json={"url": url, "channel": "api"},
+            )
         except ProviderError as exc:
             raise mapping.url_import_error(exc) from exc
         return mapping.doc_view(doc, ids())
+
+    async def _views(raw_kb: str) -> list[dict]:
+        """Every document of a knowledge base as a document view (chunk counts as far as counted)."""
+
+        return [mapping.doc_view(k, ids(), chunk_stats().doc_count(k)) for k in await _list_knowledge(raw_kb)]
+
+    @router.get("/kbs/{kb_id}/folders")
+    async def list_folders(kb_id: str) -> dict:
+        return {"items": mapping.folders(await _views(ids().inp(kb_id, "知识库")))}
+
+    @router.delete("/kbs/{kb_id}/folders", status_code=204)
+    async def delete_folder(kb_id: str, path: str = "") -> Response:
+        folder = mapping.norm_folder(path)
+        if not folder or any(part in (".", "..") for part in folder.split("/")):
+            raise ProviderError(400, "bad_request", "需要文件夹路径")
+        inside = [d for d in await _views(ids().inp(kb_id, "知识库")) if mapping.in_folder(d, folder)]
+        if not inside:
+            raise not_found("文件夹")
+        gate = asyncio.Semaphore(FOLDER_DELETE_CONCURRENCY)
+
+        async def remove(doc: dict) -> None:
+            async with gate:
+                await wk().call("DELETE", f"/knowledge/{segment(ids().inp(doc['id'], '文档'))}")
+
+        await asyncio.gather(*(remove(d) for d in inside))
+        return Response(status_code=204)
 
     @router.delete("/documents/{doc_id}", status_code=204)
     async def delete_doc(doc_id: str) -> Response:
@@ -479,35 +593,116 @@ def _router():
 
     @router.post("/search")
     async def search(request: Request) -> dict:
+        started = time.perf_counter()
         body = await request.json()
         query = str(body.get("query") or "").strip()
         if not query:
             raise ProviderError(400, "bad_request", "query 不能为空")
         top_k = max(1, min(int(body.get("top_k") or 8), 50))
+        overrides = mapping.search_overrides(body.get("options"), body.get("rerank"))
         kbs = await wk().data("GET", "/knowledge-bases") or []
         by_id = {k["id"]: k for k in kbs if k.get("type", "document") == "document"}
         wanted = [ids().inp(k, "知识库") for k in body.get("kb_ids") or []] or list(by_id)
         wanted = [k for k in wanted if k in by_id]
         if not wanted:
             return {"query": query, "items": []}
-        results = await wk().data("POST", "/knowledge-search",
-                                  json={"query": query, "knowledge_base_ids": wanted, "match_count": top_k}) or []
+        answer = await wk().call(
+            "POST",
+            "/knowledge-search",
+            json={"query": query, "knowledge_base_ids": wanted, "match_count": top_k, **overrides},
+        )
+        results = (answer or {}).get("data") or []
         # WeKnora's score mixes vector, keyword and rerank scales: it is not a 0-1 relevance,
         # so relevance stays null and min_score (defined on relevance) is not applied
         hits = sorted((mapping.hit_view(r, ids()) for r in results), key=lambda h: -h["score"])
+        spans = {ids().out(r.get("id")): (r.get("start_at"), r.get("end_at")) for r in results}
         terms = postprocess.identifier_terms(query)
         if terms:
             hits = await _with_exact(wanted, terms, hits)
         wiki_kbs = [k for k in wanted if (by_id[k].get("indexing_strategy") or {}).get("wiki_enabled")]
-        pages: list[dict] = []
+        pages: list[dict] | None = None
         if body.get("include_wiki", True) and wiki_kbs:
-            pages = await wk().data("POST", "/wiki-search",
-                                    json={"query": query, "knowledge_base_ids": wiki_kbs, "limit": 3}) or []
+            pages = (
+                await wk().data(
+                    "POST", "/wiki-search", json={"query": query, "knowledge_base_ids": wiki_kbs, "limit": 3}
+                )
+                or []
+            )
         if pages:
             items = mapping.fuse(hits, [mapping.wiki_hit_view(p, ids()) for p in pages], top_k)
         else:
             items = hits[:top_k]
-        return {"query": query, "items": items}
+        await asyncio.gather(_with_folders(items), _with_lines(items, spans))
+        out: dict[str, Any] = {"query": query, "items": items}
+        if body.get("trace") is True:
+            out["trace"] = mapping.search_trace(
+                (answer or {}).get("meta"),
+                selected=len(results),
+                returned=len(items),
+                wiki=None if pages is None else len(pages),
+                exact=sum("exact" in (h.get("matched_by") or []) for h in hits) if terms else None,
+                elapsed_ms=round((time.perf_counter() - started) * 1000, 1),
+            )
+        return out
+
+    async def _docs_by_id(doc_ids: list[str]) -> dict[str, dict | None]:
+        """WeKnora's document for each id (as issued); None for one not found or not read."""
+
+        gate = asyncio.Semaphore(FOLDER_LOOKUP_CONCURRENCY)
+
+        async def one(doc_id: str) -> tuple[str, dict | None]:
+            async with gate:
+                try:
+                    return doc_id, await wk().data("GET", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}") or None
+                except ProviderError:
+                    return doc_id, None
+
+        return dict(await asyncio.gather(*(one(d) for d in dict.fromkeys(doc_ids))))
+
+    async def _with_folders(hits: list[dict]) -> None:
+        """``folder_path`` on document hits: WeKnora's search result names the document, not its folder."""
+
+        found = await _docs_by_id([h["doc_id"] for h in hits if h.get("doc_id") and "folder_path" not in h])
+        for h in hits:
+            if found.get(h.get("doc_id")) is not None:
+                h["folder_path"] = mapping.norm_folder(found[h["doc_id"]].get("folder_path"))
+
+    async def _with_lines(hits: list[dict], spans: dict[str, tuple[Any, Any]]) -> None:
+        """``line_start`` on document hits without a page locator (PDF hits are located by page).
+
+        WeKnora gives a hit's offsets in the parsed text; the document's L1 is read to turn
+        them into a line (at most LINE_MAX_DOCS documents within LINE_BUDGET_S; others stay null).
+        """
+
+        def wants(h: dict) -> bool:
+            start, end = spans.get(h.get("chunk_id")) or (None, None)
+            # a summary chunk is not part of the parsed text: its offsets are 0, 0
+            return (
+                bool(h.get("doc_id"))
+                and h.get("line_start") is None
+                and isinstance(start, int)
+                and isinstance(end, int)
+                and start < end
+                and not any("page" in loc for loc in h.get("locators") or [])
+            )
+
+        docs = list(dict.fromkeys(h["doc_id"] for h in hits if wants(h)))[:LINE_MAX_DOCS]
+        if not docs:
+            return
+        gate = asyncio.Semaphore(LINE_CONCURRENCY)
+
+        async def read(doc_id: str) -> tuple[str, str]:
+            async with gate:
+                return doc_id, await _l1(doc_id)
+
+        tasks = [asyncio.create_task(read(d)) for d in docs]
+        done, pending = await asyncio.wait(tasks, timeout=LINE_BUDGET_S)
+        for task in pending:
+            task.cancel()
+        texts = dict(t.result() for t in done if not t.exception())
+        for h in hits:
+            if wants(h) and h["doc_id"] in texts:
+                h["line_start"] = mapping.line_of(texts[h["doc_id"]], h.get("content") or "", *spans[h["chunk_id"]])
 
     async def _with_exact(wanted: list[str], terms: list[str], hits: list[dict]) -> list[dict]:
         """Put passages that contain an identifier of the query (E-0x1F3A, v3.2.1-rc4) first.
@@ -533,8 +728,9 @@ def _router():
         docs: list[dict] = []
         try:
             for kb in wanted:
-                docs.extend(d for d in await _kb_docs(kb)
-                            if d.get("parse_status") == "completed" and d["id"] not in covered)
+                docs.extend(
+                    d for d in await _kb_docs(kb) if d.get("parse_status") == "completed" and d["id"] not in covered
+                )
         except ProviderError as exc:
             logger.warning("exact identifier scan skipped: %s", exc)
             docs = []
@@ -550,7 +746,7 @@ def _router():
             # documents keep their listing order, so the result does not depend on read timing
             extra = [t.result() for t in tasks if t in done and not t.exception() and t.result() is not None]
         for h in containing:
-            h["matched_by"] = ["exact"]
+            h["matched_by"] = sorted({*(h.get("matched_by") or []), "exact"})
         rest = [h for h in hits if h not in containing]
         # the exact matches go first: give them the top score, so the list still reads best-first
         top = max((float(h.get("score") or 0.0) for h in hits), default=1.0) or 1.0
@@ -582,13 +778,22 @@ def _router():
         for page_type, n in (stats.get("pages_by_type") or {}).items():
             key = mapping.WIKI_TYPE.get(page_type, "concept")
             pages[key] = pages.get(key, 0) + int(n)
-        return {"enabled": True, "pages": pages, "updated_at": None, "documents": {},
-                "pending_jobs": int(stats.get("pending_tasks") or 0), "errors": []}
+        return {
+            "enabled": True,
+            "pages": pages,
+            "updated_at": None,
+            "documents": {},
+            "pending_jobs": int(stats.get("pending_tasks") or 0),
+            "errors": [],
+        }
 
     @router.get("/kbs/{kb_id}/wiki/pages")
     async def wiki_pages(
-        kb_id: str, page_type: str | None = Query(None, alias="type"), q: str | None = None,
-        limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0),
+        kb_id: str,
+        page_type: str | None = Query(None, alias="type"),
+        q: str | None = None,
+        limit: int = Query(200, ge=1, le=1000),
+        offset: int = Query(0, ge=0),
     ) -> dict:
         raw_kb = ids().inp(kb_id, "知识库")
         types: list[str | None] = mapping.upstream_values(mapping.WIKI_TYPE, page_type) if page_type else [None]
@@ -605,8 +810,9 @@ def _router():
             return body.get("pages") or [], int(body.get("total") or 0)
 
         try:
-            pages, total = await window(fetch, types, offset, limit, key=lambda p: str(p.get("title") or ""),
-                                        reverse=False)
+            pages, total = await window(
+                fetch, types, offset, limit, key=lambda p: str(p.get("title") or ""), reverse=False
+            )
         except WikiDisabled:
             # the knowledge-base page shows its own "Wiki is off" state from wiki/status
             return {"items": [], "total": 0}
@@ -614,31 +820,88 @@ def _router():
 
     @router.get("/kbs/{kb_id}/wiki/page")
     async def wiki_page(kb_id: str, slug: str) -> dict:
+        raw_kb = ids().inp(kb_id, "知识库")
         # slugs may hold '/' (entity/pump); each part is encoded and '..' is refused
-        page = await _wiki(ids().inp(kb_id, "知识库"), "pages/" + segments(slug, "Wiki 页面"))
-        return mapping.wiki_page(page, ids())
+        path = "pages/" + segments(slug, "Wiki 页面")
+        neighbours = asyncio.create_task(_wiki_neighbours(raw_kb, slug))
+        try:
+            page = await _wiki(raw_kb, path)
+        except BaseException:
+            neighbours.cancel()
+            raise
+        docs, nodes = await asyncio.gather(
+            _wiki_sources(raw_kb, [raw for raw, _ in mapping.source_refs(page.get("source_refs"))]), neighbours
+        )
+        return mapping.wiki_page(page, ids(), nodes=nodes, docs=docs)
+
+    async def _wiki_neighbours(raw_kb: str, slug: str) -> dict[str, dict]:
+        """slug -> graph node (title, page_type) of the pages a wiki page links with, as far as found in time.
+
+        The page detail names its links by slug only (and titles its backlinks); one ego graph
+        request around the page names them all. WeKnora leaves index pages out of the graph
+        unless asked for, so every page type is listed.
+        """
+
+        params = {
+            "mode": "ego",
+            "center": slug,
+            "depth": 1,
+            "limit": WIKI_LINKS_LIMIT,
+            "types": ",".join(mapping.WIKI_TYPE),
+        }
+        try:
+            body = await asyncio.wait_for(_wiki(raw_kb, "graph", params=params), WIKI_LINKS_WAIT_S) or {}
+        except (ProviderError, asyncio.TimeoutError) as exc:
+            logger.info("titles of the pages linked with %s not read: %r", slug, exc)
+            return {}
+        return {n["slug"]: n for n in body.get("nodes") or [] if isinstance(n, dict) and n.get("slug")}
+
+    async def _wiki_sources(raw_kb: str, raw_ids: list[str]) -> dict[str, dict | None]:
+        """knowledge id -> WeKnora document of a wiki page's sources; None for one not found."""
+
+        if len(raw_ids) <= WIKI_SOURCE_LOOKUPS:
+            found = await _docs_by_id([ids().out(r) for r in raw_ids])
+            return {r: found.get(ids().out(r)) for r in raw_ids}
+        try:
+            listed = {k["id"]: k for k in await _list_knowledge(raw_kb)}
+        except ProviderError as exc:
+            logger.warning("wiki sources not looked up: %s", exc)
+            return {}
+        return {r: listed.get(r) for r in raw_ids}
 
     @router.get("/kbs/{kb_id}/wiki/graph")
     async def wiki_graph(kb_id: str, center: str | None = None, limit: int = Query(300, ge=1, le=2000)) -> dict:
-        params: dict[str, Any] = {"limit": limit, "mode": "ego" if center else "overview"}
-        if center:
-            params["center"] = center
+        raw_kb = ids().inp(kb_id, "知识库")
+        pool = _wiki(raw_kb, "graph", params={"mode": "overview", "limit": WIKI_GRAPH_POOL})
         try:
-            body = await _wiki(ids().inp(kb_id, "知识库"), "graph", params=params) or {}
+            if center:
+                overview, ego = await asyncio.gather(pool, _wiki_ego(raw_kb, center))
+            else:
+                overview, ego = await pool, None
         except WikiDisabled:
-            body = {}
-        nodes = [
-            {
-                "slug": n.get("slug"),
-                "title": n.get("title"),
-                "page_type": mapping.WIKI_TYPE.get(n.get("page_type") or "", "concept"),
-                "degree": int(n.get("link_count") or 0),
-            }
-            for n in body.get("nodes") or []
-        ]
-        return {
-            "nodes": nodes,
-            "edges": [{"source": e.get("source"), "target": e.get("target")} for e in body.get("edges") or []],
+            return {"nodes": [], "edges": []}
+        return mapping.graph_view(overview or {}, ego, center, limit)
+
+    async def _wiki_ego(raw_kb: str, center: str) -> dict | None:
+        """WeKnora's graph of ``center`` and its neighbours; None when WeKnora cannot place the centre.
+
+        Every page type is listed, so an index page can be the centre.
+        """
+
+        params = {
+            "mode": "ego",
+            "center": center,
+            "depth": 1,
+            "limit": WIKI_LINKS_LIMIT,
+            "types": ",".join(mapping.WIKI_TYPE),
         }
+        try:
+            return await _wiki(raw_kb, "graph", params=params) or {}
+        except WikiDisabled:
+            raise
+        except ProviderError as exc:
+            # WeKnora answers a centre it does not have with a 500; kb-service then shows the overview
+            logger.info("wiki graph around %s not read: %s", center, exc)
+            return None
 
     return router

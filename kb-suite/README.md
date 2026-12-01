@@ -16,7 +16,7 @@
 - `swarm-kb-plugin/`：JiuwenSwarm 应用插件（「知识库」管理页、「知识求索」页）
 - `deploy/compose/`：Docker Compose 部署清单和构建脚本，说明见其中的 `README.md`
 
-在知识库的「文档」页点「上传文件」，可选择一个或多个文件，也可选择一个文件夹，导入其中各级子目录里的文件。文件夹上传会保留相对目录，失败的文件会逐项显示原因。
+知识库页左栏是目录树（知识库为根，选中的知识库展开成文件夹树），首页显示文档到分块、生成问题、Wiki 页的数字和各状态的文件数，文件夹页列出这一层的文件，筛选时包括子文件夹。右上角的「上传」把文件、文件夹（保留相对目录）、网页或文本放进当前文件夹，旁边的检索框做检索测试，并在目录树上标出命中所在的文件夹。页面的完整说明见 `swarm-kb-plugin/README.md`。
 
 设计文档见 `docs/`，架构决策见 `docs/decisions/`。第三方代码来源见 `NOTICE`。
 
@@ -32,7 +32,7 @@ cd kb-suite/service && pip install --no-deps ./kb-service && pip install -e ./pr
   && (cd weknora-adapter && python -m pytest -q) && (cd da-kb-adapter && python -m pytest -q)
 cd kb-suite/harness/da-harness && pip install '.[dev]' && python -m pytest -q tests
 cd kb-suite/harness/lf-harness && pip install ../da-harness '.[dev]' && python -m pytest -q tests
-cd kb-suite/swarm-kb-plugin/frontend && npm ci && npx tsc --noEmit && KB_APP=kb npx vite build --outDir /tmp/kb-manager
+cd kb-suite/swarm-kb-plugin/frontend && npm ci && npm test && npx tsc --noEmit && KB_APP=kb npx vite build --outDir /tmp/kb-manager
 ```
 
 `service/lf-service` 依赖 openJiuwen 的 Java 构件，要先跑过 `deploy/compose/kbsuite.sh build-da`，再在 `kbs-m2` Maven 卷里执行 `mvn test`。

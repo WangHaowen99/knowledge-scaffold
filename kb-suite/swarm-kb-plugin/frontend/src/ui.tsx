@@ -1,9 +1,9 @@
 import { ChevronDown, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import type { Tone } from './format';
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'danger-solid';
   size?: 'sm' | 'md';
   icon?: ReactNode;
 };
@@ -46,12 +46,14 @@ export function Modal({
   children,
   footer,
   width = 480,
+  className = '',
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
+  className?: string;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -60,7 +62,7 @@ export function Modal({
   }, [onClose]);
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ width }} role="dialog" aria-label={title}>
+      <div className={`modal ${className}`} style={{ width }} role="dialog" aria-label={title}>
         <div className="modal-head">
           <div className="modal-title">{title}</div>
           <button className="icon-btn" onClick={onClose} aria-label="关闭">
@@ -73,6 +75,54 @@ export function Modal({
     </div>
   );
 }
+
+export interface ConfirmOptions {
+  title: string;
+  message: ReactNode;
+  /** the confirming button; 删除 by default */
+  confirmLabel?: string;
+  /** a destructive action gets a red button (the default) */
+  danger?: boolean;
+}
+
+type Ask = (options: ConfirmOptions) => Promise<boolean>;
+const ConfirmContext = createContext<Ask>((options) => Promise.resolve(window.confirm(options.title)));
+
+/** In-page confirmations (title, dimmed backdrop, 取消 and the action) for everything below it, instead of the browser's confirm box. */
+export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const [pending, setPending] = useState<(ConfirmOptions & { resolve: (ok: boolean) => void }) | null>(null);
+  const ask = useCallback<Ask>((options) => new Promise<boolean>((resolve) => setPending({ ...options, resolve })), []);
+  const finish = (ok: boolean) => {
+    pending?.resolve(ok);
+    setPending(null);
+  };
+  return (
+    <ConfirmContext.Provider value={ask}>
+      {children}
+      {pending ? (
+        <Modal
+          title={pending.title}
+          width={440}
+          className="confirm-modal"
+          onClose={() => finish(false)}
+          footer={
+            <>
+              <Button onClick={() => finish(false)}>取消</Button>
+              <Button variant={pending.danger === false ? 'primary' : 'danger-solid'} autoFocus onClick={() => finish(true)}>
+                {pending.confirmLabel ?? '删除'}
+              </Button>
+            </>
+          }
+        >
+          <p className="confirm-text">{pending.message}</p>
+        </Modal>
+      ) : null}
+    </ConfirmContext.Provider>
+  );
+}
+
+/** Ask for a confirmation; resolves to whether the user confirmed. */
+export const useConfirm = (): Ask => useContext(ConfirmContext);
 
 export function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string | null; children: ReactNode }) {
   return (
@@ -88,13 +138,16 @@ export function Tabs<T extends string>({
   value,
   items,
   onChange,
+  variant = 'line',
 }: {
   value: T;
   items: { key: T; label: string; extra?: ReactNode }[];
   onChange: (key: T) => void;
+  /** ``pill``: rounded buttons, the selected one filled */
+  variant?: 'line' | 'pill';
 }) {
   return (
-    <div className="tabs" role="tablist">
+    <div className={`tabs ${variant === 'pill' ? 'tabs-pill' : ''}`} role="tablist">
       {items.map((item) => (
         <button
           key={item.key}
