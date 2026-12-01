@@ -22,7 +22,7 @@ ONTOHUB_STATE_DIR=/tmp/onto-hub ONTOHUB_KEYS='plugin=ONTOHUB_PLUGIN_KEY:read,wri
   uvicorn onto_hub.main:app --port 8090
 ```
 
-`ONTOHUB_SEED_DIR` 指向示例包目录时，空库启动会登记合成的「换热站运维本体」v1.2.0、v1.3.0 和它们的出处资料。示例包的源文件在 `kb-suite/deploy/compose/onto/demo/package/`，`python build.py` 打出 zip。
+`ONTOHUB_SEED_DIR` 指向示例包目录时，空库启动会登记合成的「换热站运维本体」v1.2.0、v1.3.0 和它们的出处资料。出处资料只有知识库名、文件夹和标题，知识库和文档 ID 在第一次读到时经 kb-gateway 补上并写回（示例知识库要先导入，见部署的 `seed-onto`）。示例包的源文件在 `kb-suite/deploy/compose/onto/demo/package/`，`python build.py` 打出 zip。
 
 ## 存储
 
@@ -45,7 +45,7 @@ ONTOHUB_STATE_DIR=/tmp/onto-hub ONTOHUB_KEYS='plugin=ONTOHUB_PLUGIN_KEY:read,wri
 | `STATE_DIR` | `/data` | 数据目录 |
 | `PUBLIC_URL` | 空 | 适配服务取包文件用的 onto-hub 地址 |
 | `DATA_URL`、`DATA_KEY` | 空 | onto-data：映射计数、连接器、对象映射，删包后请它删掉这个包的映射（密钥要带 `manage`）。不配或不可用时概览里映射为 `null`，页面照常，删包照删 |
-| `KBGW_URL`、`KBGW_KEY` | 空 | kb-gateway：出处文档的标题、目录、知识库名，以及文档是否还在 |
+| `KBGW_URL`、`KBGW_KEY` | 空 | kb-gateway：出处文档的标题、目录、知识库名，以及文档是否还在；出处只登记了名字时按库名、标题和文件夹补知识库和文档 ID（每个库最多读 5000 篇文档，没补全的包 5 分钟后再试） |
 | `MODELING_URL`/`MODELING_KEY`、`CONSUMER_URL`/`CONSUMER_KEY` | 空 | 两个适配服务（运行编排用） |
 | `UPSTREAM_TIMEOUT_S` | `10` | 调上游的超时 |
 | `MAX_PACKAGE_MB` | `64` | 包文件上限 |

@@ -112,8 +112,13 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 
 | 接口 | 说明 |
 |---|---|
-| `GET …/versions/{ver}/lineage?filter=all\|no_provenance&source=<来源 ID>` | 左列来源组 `[{id, kind: kb\|upload\|connector, name, documents?, tables?, items: [{id, title, kind: pdf\|doc\|xls\|…}]}]`；右列条目组 `[{type, count, entries: [{id, title, sources_count}]}]`，外加 `no_provenance: {count, entries}`；`links: [{source_doc, entry_id}]`（只给页面上显示出来的条目的连线）；`flows: [{source: <来源组 ID>, type: <条目类型>, count}]` 是全部出处按「来源组 × 条目类型」的计数，聚合束线的粗细按它画 |
+| `GET …/versions/{ver}/lineage?filter=all\|no_provenance&source=<来源 ID>` | 左列来源组 `[{id, kind: kb\|upload\|connector, name, kb_id?, documents?, tables?, items: [{id, title, kind: pdf\|doc\|xls\|…}]}]`（来源组见下）；右列条目组 `[{type, count, entries: [{id, title, sources_count}]}]`，外加 `no_provenance: {count, entries}`；`links: [{source_doc, entry_id}]`（只给页面上显示出来的条目的连线）；`flows: [{source: <来源组 ID>, type: <条目类型>, count}]` 是全部出处按「来源组 × 条目类型」的计数，聚合束线的粗细按它画 |
 | `GET …/versions/{ver}/lineage/entries/{entry_id}` | 选中条目：`{entry, summary, sources: [出处项], history: [{version, note}]}` |
+
+来源组：
+
+- `kind=kb` 的组是一个知识库，按 `kb_id` 合成一组，`id` 为 `kb:<kb_id>`，带 `kb_id`。资料只登记了知识库名、onto-hub 也没查到这个库时，`kb_id` 为 `null`，组按库名区分（`id` 为 `kb:<库名>`）。
+- 组里一份文档只出一项。同一份文档可能登记过几个资料路径（例如示例包用原名，建模把文件名里的空白换成 `_` 后另存一份），`doc_id` 相同的算同一份，项的 `id` 取最先登记的路径。
 
 出处项：
 
@@ -126,6 +131,10 @@ onto-hub 生成的 `mappings/object-data-mappings.json` 只写「对象 → 数�
 ```
 
 - `doc.kind` 取 `kb`（来自知识库）、`upload`（直接上传给建模的资料）、`table`（数据源表）。
+- `doc.kb_id`、`doc.doc_id` 可以为 `null`。资料只登记了知识库名、文件夹和标题时（例如示例包），onto-hub 第一次读到它就经 kb-gateway 按库名找库、按标题和文件夹找文档，找到的 ID 写回资料记录；找不到时保持 `null`，过一段时间再找，调用方可按 `kb_name`、`folder`、`title` 自己定位。只找到库时只有 `kb_id`。
+  - 标题比较不计全角半角、大小写、空白和下划线（以及建模换成 `_` 的「|，。；、#」），扩展名必须相同；先认完全同名的，再认这样宽松同名的。
+  - 同名的多份文档按文件夹区分；资料没记文件夹、或几份都在同一文件夹时分不清，不补。
+- `doc.page` 为 `null` 表示锚点里没有页码（按行、按表格单元格定位的看 `locator`）；`locator` 也可以为 `null`。
 - `resolvable=false` 表示锚点指向的资料已不在知识库里。
 - `POST /v1/packages/{pid}/requests {kind: "add_provenance", entry_id, version}`：请建模给这一条补出处。onto-hub 把它排进这个包的建模工作区，返回 `{request_id, state: queued}`。
 
