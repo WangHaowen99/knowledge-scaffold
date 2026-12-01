@@ -734,7 +734,7 @@ export default function DocDrawer({
             <dt>正文字数</dt>
             <dd>{doc.l1_chars != null ? doc.l1_chars.toLocaleString() : '—'}</dd>
             <dt>分块数</dt>
-            <dd>{doc.chunk_count.toLocaleString()}</dd>
+            <dd>{doc.chunk_count?.toLocaleString() ?? '—'}</dd>
             <dt>摘要</dt>
             <dd>{ENRICH_LABEL[doc.summary_status] ?? doc.summary_status}</dd>
             <dt>生成问题</dt>
