@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import bisect
+import html
 import re
+from collections import Counter
 from collections.abc import Callable
 from urllib.parse import quote
 
@@ -112,7 +115,8 @@ def split_chunks(text: str, size: int = CHUNK_CHARS) -> list[tuple[int, int, str
     return pieces
 
 
-def chunk_view(doc_id: str, seq: int, line_start: int, content: str, ids: Ids, anchor_id: str | None = None) -> dict:
+def chunk_view(doc_id: str, seq: int, line_start: int, content: str, ids: Ids, anchor_id: str | None = None,
+               locators: list[dict] | None = None) -> dict:
     return {
         "id": ids.out(f"{doc_id}.{seq}"),
         "seq": seq,
@@ -121,7 +125,7 @@ def chunk_view(doc_id: str, seq: int, line_start: int, content: str, ids: Ids, a
         "context_header": "",
         "line_start": line_start,
         "anchor_id": anchor_id,
-        "source_locators": [],
+        "source_locators": locators or [],
         "questions": [],
     }
 
@@ -436,6 +440,17 @@ def plain_snippet(markdown: str, limit: int = 160) -> str:
 _WHOLE_FENCE = re.compile(r"(`{3,})[ \t]*(?:markdown|md)?[ \t]*", re.IGNORECASE)
 
 
+# a Markdown image held in the text as a data URI: DA with image inlining on (and documents parsed before
+# it was switched off) keeps each picture as tens of thousands of base64 characters
+_INLINE_IMAGE = re.compile(r"!\[([^\]]*)\]\(data:[^)]*\)")
+
+
+def without_inline_images(text: str) -> str:
+    """Images held as base64 become ``[图片]`` (``[图片：说明]`` with a caption), on the same line, so line numbers stay."""
+
+    return _INLINE_IMAGE.sub(lambda m: f"[图片：{m.group(1).strip()}]" if m.group(1).strip() else "[图片]", text)
+
+
 def unfence(text: str) -> str:
     """``text`` without a code fence that encloses all of it; fences around only a part stay.
 
@@ -504,9 +519,6 @@ def graph_view(nodes: dict[str, dict], edges: list[tuple[str, str]], center: str
 
 # ---- views (contract views) -----------------------------------------------------------------
 
-ANCHOR_TYPE = {"heading": "标题", "paragraph": "段落", "table": "表格", "image": "图片", "code": "代码",
-               "list": "列表", "formula": "公式", "turn": "对话", "scene": "场景"}
-
 
 def quality_rows(report: dict) -> list[dict]:
     """Documents DA has audited, worst first."""
@@ -527,45 +539,6 @@ def quality_rows(report: dict) -> list[dict]:
         key=lambda r: (not isinstance(r["评分"], (int, float)), r["评分"] if isinstance(r["评分"], (int, float)) else 0)
     )
     return rows
-
-
-def structure_rows(structure_map: list, ids: Ids) -> list[dict]:
-    """DA's structure map (structure pages and their anchors) as one row per anchor."""
-
-    rows = []
-    for page in structure_map or []:
-        anchors = page.get("anchors") or []
-        if not anchors:
-            rows.append({"章节": page.get("title"), "类型": None, "内容": None, "锚点": None})
-        for a in anchors:
-            rows.append({"章节": a.get("sectionTitle") or page.get("title"),
-                         "类型": ANCHOR_TYPE.get(a.get("type") or "", a.get("type")),
-                         "内容": a.get("preview"), "锚点": ids.out(a.get("id"))})
-    return rows
-
-
-def _turns(turns: list) -> list[dict]:
-    return [{"开始": t.get("start"), "结束": t.get("end"), "说话人": t.get("speaker"), "内容": t.get("text")}
-            for t in turns or [] if isinstance(t, dict)]
-
-
-def media_view(meta: dict) -> dict | None:
-    kind = meta.get("type")
-    if kind == "image":
-        image = meta.get("image") or {}
-        return {"类型": "图片", "宽": image.get("width"), "高": image.get("height"), "描述": image.get("description") or None}
-    if kind == "audio":
-        audio = meta.get("audio") or {}
-        return {"类型": "音频", "时长（秒）": audio.get("duration"), "说话人": audio.get("speakers") or [],
-                "对话": _turns(audio.get("turns"))}
-    if kind == "video":
-        video = meta.get("video") or {}
-        transcript = video.get("transcript") or {}
-        scenes = [{"开始": s.get("start"), "结束": s.get("end"), "描述": s.get("description")}
-                  for s in video.get("scenes") or [] if isinstance(s, dict)]
-        return {"类型": "视频", "时长（秒）": video.get("duration"), "关键帧": video.get("frameCount"), "场景": scenes,
-                "说话人": transcript.get("speakers") or [], "对话": _turns(transcript.get("turns"))}
-    return None
 
 
 def timeline_events(data: dict, titles: dict[str, str]) -> list[dict]:
@@ -833,6 +806,14 @@ def _norm(text: object) -> str:
     return re.sub(r"[\W_]+", "", str(text or "")).lower()
 
 
+def _span_text(span: dict) -> str:
+    """A MinerU span's words: its text, or a table's cells without the HTML around them."""
+
+    if span.get("html"):
+        return html.unescape(re.sub(r"<[^>]+>", "", str(span["html"])))
+    return str(span.get("content") or "")
+
+
 def raw_items(raw: object) -> list[dict]:
     """Text items of DA's raw parser JSON with their page (from 1) and box ([x0, y0, x1, y1], points, top-left)."""
 
@@ -842,10 +823,14 @@ def raw_items(raw: object) -> list[dict]:
     if isinstance(raw.get("pdf_info"), list):  # MinerU: boxes are top-left already
         for page_idx, page in enumerate(raw["pdf_info"]):
             for block in (page or {}).get("para_blocks") or []:
-                spans = [s.get("content") or "" for line in block.get("lines") or [] for s in line.get("spans") or []]
+                # a table or figure holds its body, caption and footnote as blocks of its own
+                parts = [block, *(b for b in block.get("blocks") or [] if isinstance(b, dict))]
+                lines = [line for part in parts for line in part.get("lines") or []]
+                spans = [_span_text(s) for line in lines for s in line.get("spans") or []]
+                text = _norm("".join(spans))
                 box = block.get("bbox")
-                if spans and isinstance(box, list) and len(box) == 4:
-                    items.append({"text": _norm("".join(spans)), "page": page_idx + 1, "bbox": [float(v) for v in box]})
+                if text and isinstance(box, list) and len(box) == 4:
+                    items.append({"text": text, "page": page_idx + 1, "bbox": [float(v) for v in box]})
         return items
     heights = {
         str(k): (v.get("size") or {}).get("height") for k, v in (raw.get("pages") or {}).items() if isinstance(v, dict)
@@ -879,6 +864,58 @@ def raw_items(raw: object) -> list[dict]:
                 }
             )
     return items
+
+
+# file types whose parser pages are worth naming on a chunk: a PDF's pages (with boxes to draw on the
+# original) and a deck's slides
+_PAGED = {"pdf": "page", "ppt": "slide", "pptx": "slide"}
+PAGED_TYPES = frozenset(_PAGED)
+
+
+def chunk_locators(file_type: str | None, texts: list[str], items: list[dict]) -> list[list[dict]]:
+    """Where each chunk of a document sits in the original, from the parser items its text holds.
+
+    One locator per page: a PDF gets the page and the box around the chunk's items on it, a deck
+    the slide. A text the parser found more than once, or that occurs more than once in the
+    document (a running header, a repeated heading), does not tell where a chunk is and is left
+    out. A chunk holding no whole item, being part of a longer paragraph, takes the item its first
+    words lie in.
+    """
+
+    key = _PAGED.get((file_type or "").lower())
+    if key is None or not items:
+        return [[] for _ in texts]
+    needles = [_norm(t) for t in texts]
+    starts, at = [], 0
+    for needle in needles:
+        starts.append(at)
+        at += len(needle) + 1
+    # the separator is not a word character, so no item text runs across two chunks
+    joined = "\x00".join(needles)
+    owned: list[list[dict]] = [[] for _ in texts]
+    seen = Counter(item["text"] for item in items)
+    for item in items:
+        text = item["text"]
+        if len(text) < 4 or seen[text] > 1:
+            continue
+        found = joined.find(text)
+        if found == -1 or joined.find(text, found + 1) != -1:
+            continue
+        owned[bisect.bisect_right(starts, found) - 1].append(item)
+    out: list[list[dict]] = []
+    for needle, mine in zip(needles, owned):
+        if not mine:
+            head = needle[:40]
+            first = next((i for i in items if len(head) >= 8 and head in i["text"]), None)
+            mine = [first] if first else []
+        pages: dict[int, list[float]] = {}
+        for item in mine:
+            box, have = item["bbox"], pages.get(item["page"])
+            pages[item["page"]] = list(box) if have is None else [
+                min(have[0], box[0]), min(have[1], box[1]), max(have[2], box[2]), max(have[3], box[3])
+            ]
+        out.append([{"page": p, "bbox": b} if key == "page" else {"slide": p} for p, b in sorted(pages.items())])
+    return out
 
 
 def match_item(items: list[dict], text: str) -> dict | None:

@@ -1,7 +1,16 @@
 // Synthetic file names and text only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bboxStyle, blobType, canLocate, focusOf, focusView, linesOf, previewKind, rangeCalls, textWindow } from '../src/preview.ts';
+import { bboxStyle, blobType, canLocate, focusOf, focusView, linesOf, previewKind, rangeCalls, textWindow, withoutInlineImages } from '../src/preview.ts';
+
+test('pictures held as base64 show as a placeholder on the same line', () => {
+  const picture = `![](data:image/jpeg;base64,${'QUJD'.repeat(20000)})`;
+  const text = `合成标题\n\n${picture}\n\n![流程图](${picture.slice(4)}\n图片里的文字 SYN-IMG-3300`;
+  const shown = withoutInlineImages(text);
+  assert.equal(shown, '合成标题\n\n[图片]\n\n[图片：流程图]\n图片里的文字 SYN-IMG-3300');
+  assert.equal(shown.split('\n').length, text.split('\n').length);
+  assert.equal(withoutInlineImages('![](images/a.jpg)'), '![](images/a.jpg)');
+});
 
 test('the kind of preview comes from the extension, then the content type', () => {
   assert.equal(previewKind('PDF'), 'pdf');

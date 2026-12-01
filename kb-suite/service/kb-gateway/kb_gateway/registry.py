@@ -21,7 +21,7 @@ WRITE_FEATURES = frozenset({
     "actions", "settings", "folders.delete", "mineru.settings",
 })
 # what a backend declares about its v1.1 mechanisms; handed to the knowledge-base page as is
-DECLARATIONS = ("actions", "views", "settings_schema", "search_options_schema", "export_formats")
+DECLARATIONS = ("actions", "views", "tab_labels", "settings_schema", "search_options_schema", "export_formats")
 
 
 class UpstreamError(Exception):
