@@ -3,7 +3,7 @@
 // the first choice creates the session (ensureSession) and stores it.
 import { useEffect, useSyncExternalStore } from 'react';
 import { ApiError, call, seg } from '../api';
-import { activeSessionId, openPackagePage } from '../hostAdapter';
+import { activeSessionId, fillComposer, openPackagePage } from '../hostAdapter';
 import type { PackageTarget } from '../hostAdapter';
 import type { AgentInfo } from '../agents';
 
@@ -96,9 +96,12 @@ function body(ctx: SessionContext): Record<string, unknown> {
   return { agent: ctx.agent, kbs: ctx.kbs, package: ctx.package, connectors: ctx.connectors };
 }
 
-/** Store a change; resolves when onto-hub has it. A refused change rolls back and leaves its error. */
+/**
+ * Store a change; resolves when onto-hub has it, with the session it went to (null when none could be made). A
+ * refused change rolls back and leaves its error.
+ */
 async function update(sessionId: string | undefined, agent: AgentInfo, patch: Partial<SessionContext>,
-  ensureSession: () => Promise<string | null>): Promise<void> {
+  ensureSession: () => Promise<string | null>): Promise<string | null> {
   const draftKey = keyOf(sessionId, agent);
   const before = slot(draftKey).ctx;
   const next: SessionContext = { ...before, ...patch, agent: agent.contextAgent };
@@ -111,7 +114,7 @@ async function update(sessionId: string | undefined, agent: AgentInfo, patch: Pa
   }
   if (!sid) {
     set(draftKey, { error: '会话还没建好，稍后再选一次' });
-    return;
+    return null;
   }
   const key = `s:${sid}`;
   if (key !== draftKey) slots.delete(draftKey);
@@ -126,12 +129,13 @@ async function update(sessionId: string | undefined, agent: AgentInfo, patch: Pa
   } catch (err) {
     set(key, { ctx: before, error: err instanceof Error ? err.message : String(err) });
   }
+  return sid;
 }
 
 export interface ContextHandle {
   ctx: SessionContext;
   error: string | null;
-  update(patch: Partial<SessionContext>): Promise<void>;
+  update(patch: Partial<SessionContext>): Promise<string | null>;
 }
 
 export function useSessionContext(sessionId: string | undefined, agent: AgentInfo,
@@ -163,7 +167,7 @@ export async function openPackageOfActiveSession(target: PackageTarget = { tab: 
   openPackagePage(pkg ? { package_id: pkg.id, version: pkg.version, ...given } : given);
 }
 
-// ---- a package chosen from elsewhere (the 本体包 page's 「提问」「构建」) ------------------------------------
+// ---- a start chosen elsewhere (the 本体包 page's 「提问」「继续构建」「请建模补出处」) -------------------------------
 
 export interface PendingPackage {
   id: string;
@@ -171,17 +175,22 @@ export interface PendingPackage {
   version?: string | null;
 }
 
-const pending = new Map<string, PendingPackage>();
+/** What the next new conversation with an agent starts with: a package, and text for the composer. */
+export interface PendingStart {
+  package?: PendingPackage;
+  prompt?: string;
+}
 
-/** The package the next new conversation with this agent starts with. */
+const pending = new Map<string, PendingStart>();
+
 export const PENDING_EVENT = 'kb-onto:pending-package';
 
-export function setPendingPackage(agentKey: string, pkg: PendingPackage): void {
-  pending.set(agentKey, pkg);
+export function setPendingStart(agentKey: string, start: PendingStart): void {
+  pending.set(agentKey, start);
   window.dispatchEvent(new CustomEvent(PENDING_EVENT));
 }
 
-export function takePendingPackage(agentKey: string): PendingPackage | null {
+export function takePendingStart(agentKey: string): PendingStart | null {
   const found = pending.get(agentKey) ?? null;
   pending.delete(agentKey);
   return found;
@@ -198,6 +207,27 @@ export async function resolvePending(pkg: PendingPackage, agent: AgentInfo): Pro
     version ||= body.current_version || body.latest_version || '';
   }
   return { id: pkg.id, name, version: version || '', mode: agent.key === 'model' ? 'base' : 'locked' };
+}
+
+/**
+ * Carry out a pending start for the new conversation: the package is chosen as if picked from the list (which
+ * makes the session), then the text goes into that session's composer for the user to read and send. It is not
+ * sent from here: the context has to be stored before the first message, and a build is long enough to deserve a
+ * look first.
+ */
+export async function applyPendingStart(agent: AgentInfo, update: ContextHandle['update']): Promise<boolean> {
+  const start = takePendingStart(agent.key);
+  if (!start) return false;
+  let sessionId: string | null = null;
+  if (start.package) {
+    try {
+      sessionId = await update({ package: await resolvePending(start.package, agent) });
+    } catch {
+      sessionId = activeSessionId();
+    }
+  }
+  if (start.prompt) fillComposer(sessionId, start.prompt);
+  return true;
 }
 
 /** Test seam. */

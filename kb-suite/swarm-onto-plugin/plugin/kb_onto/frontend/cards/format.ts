@@ -36,6 +36,12 @@ export function provenanceLabel(cite: Provenance | undefined): string {
   return [shortTitle(doc.title), where].filter(Boolean).join(' · ');
 }
 
+/** How a script ran, in the words of the step and evidence cards: 「沙箱运行」 in jiuwenbox, 「本地运行」 otherwise; 「运行」 when not said. */
+export function runLabel(mode: string | undefined): string {
+  if (mode === 'jiuwenbox') return '沙箱运行';
+  return mode ? '本地运行' : '运行';
+}
+
 export function seconds(ms: number | undefined): string {
   if (ms == null) return '';
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
@@ -108,4 +114,54 @@ function mergePlain(tokens: Token[]): Token[] {
 /** `makeup_flow` in a log line shows as code, everything else as text. */
 export function codeSpans(text: string): Array<{ text: string; code: boolean }> {
   return text.split(/`([^`]*)`/).map((part, index) => ({ text: part, code: index % 2 === 1 })).filter((p) => p.text);
+}
+
+// ---- the publish card's change list ----------------------------------------------------------------------------
+
+export type ChangeOp = 'add' | 'modify' | 'remove';
+
+export interface ChangeRow {
+  op: ChangeOp;
+  /** entry type (object, operation, rule, metric, script), for the dot */
+  type?: string;
+  title: string;
+  /** what changed, when it says more than the title */
+  note?: string;
+}
+
+export const TYPE_NAMES: Record<string, string> = { object: '对象', operation: '操作', rule: '规则', metric: '指标', script: '脚本' };
+const SINGULAR: Record<string, string> = { objects: 'object', operations: 'operation', rules: 'rule', metrics: 'metric', scripts: 'script' };
+const COUNT_WORD: Record<string, string> = { rule: '条' };
+const OPS: Record<string, ChangeOp> = { add: 'add', added: 'add', modify: 'modify', modified: 'modify', remove: 'remove', removed: 'remove' };
+
+function entryRow(op: ChangeOp, raw: unknown): ChangeRow | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  const text = (key: string) => (typeof item[key] === 'string' ? (item[key] as string) : '');
+  const type = SINGULAR[text('type') || text('kind')] || text('type') || text('kind') || undefined;
+  const title = text('title') || text('name') || text('key');
+  if (!title) return null;
+  // the modeling adapter's summary is often just 「修改「名字」」: no more than the title
+  const summary = text('summary');
+  const note = summary && !/^修改「[^」]*」$/.test(summary) ? summary : undefined;
+  return { op: OPS[text('op')] ?? op, type, title, note };
+}
+
+/**
+ * The publish card's `changes` as rows: a list of `{op, type, key, title, summary}` (the item shape of a version
+ * diff, ontology-package/v1 §7), or, from an older onto-hub, the modeling event's `{added, modified, removed}` with
+ * `added` counted per type (one row per type).
+ */
+export function changeRows(changes: unknown): ChangeRow[] {
+  const rows = (op: ChangeOp, list: unknown) => (Array.isArray(list) ? list.map((item) => entryRow(op, item)).filter((r): r is ChangeRow => r != null) : []);
+  if (Array.isArray(changes)) return rows('modify', changes);
+  if (!changes || typeof changes !== 'object') return [];
+  const c = changes as Record<string, unknown>;
+  const added = Object.entries((c.added as Record<string, unknown>) || {})
+    .filter(([, n]) => typeof n === 'number' && n > 0)
+    .map(([key, n]) => {
+      const type = SINGULAR[key] || key;
+      return { op: 'add' as const, type, title: `${n} ${COUNT_WORD[type] || '个'}${TYPE_NAMES[type] || key}` };
+    });
+  return [...added, ...rows('modify', c.modified), ...rows('remove', c.removed)];
 }

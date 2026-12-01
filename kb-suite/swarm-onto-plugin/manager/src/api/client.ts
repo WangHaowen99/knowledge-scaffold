@@ -90,9 +90,6 @@ export class Api {
   diff(pid: string, ver: string, against?: string): Promise<Diff> {
     return this.get('hub', `${this.ver(pid, ver)}/diff`, { against });
   }
-  requestProvenance(pid: string, ver: string, entryId: string): Promise<{ request_id: string; state: string }> {
-    return this.send('hub', 'POST', `/v1/packages/${seg(pid)}/requests`, { kind: 'add_provenance', entry_id: entryId, version: ver });
-  }
   access(pid: string): Promise<Access> {
     return this.get('hub', `/v1/packages/${seg(pid)}/access`);
   }

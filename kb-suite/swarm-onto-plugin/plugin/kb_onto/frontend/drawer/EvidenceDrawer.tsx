@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
 import { FileBadge, Icon, Spin } from '../ui/icons';
 import { enter, useNow } from '../ui/motion';
 import { closeEvidence, loadEvidence, useDrawer } from '../cards/store';
-import { baseName, compactJson, dirName, fileKind, highlight, millis, seconds } from '../cards/format';
+import { baseName, compactJson, dirName, fileKind, highlight, millis, runLabel, seconds } from '../cards/format';
 import type { CalcEvidence, Evidence, QueryEvidence, RuleEvidence, SourceEvidence } from '../cards/types';
 
 const MAX_ROWS = 6;
@@ -81,22 +81,30 @@ function QueryBody({ ev }: { ev: QueryEvidence }) {
   );
 }
 
+const FILES: Record<string, string> = {
+  package_readonly: '只读本体包', read_only_package: '只读本体包', readonly: '只读', none: '不可访问', readwrite: '可读写', workspace: '工作区',
+};
+
 function sandboxRows(ev: CalcEvidence): Array<[string, string]> {
   const box = ev.sandbox;
   if (!box) return [];
   const network = box.network === true || box.network === 'on' ? '开启' : box.network === false || box.network === 'off' ? '关闭' : String(box.network ?? '');
-  const files: Record<string, string> = { package_readonly: '只读本体包', readonly: '只读', none: '不可访问', readwrite: '可读写' };
-  return [['网络', network], ['文件', files[box.files || ''] || box.files || ''], ['限时', box.timeout_s != null ? `${box.timeout_s} s` : '']];
+  return [['网络', network], ['文件', FILES[box.files || ''] || box.files || ''], ['限时', box.timeout_s != null ? `${box.timeout_s} s` : '']];
+}
+
+/** The drawer's head for a calculation: onto-hub's own words, else the file and how it actually ran. */
+export function calcTitle(ev: CalcEvidence): string {
+  return ev.title || `${baseName(ev.script?.path)} · ${runLabel(ev.sandbox?.mode)}`;
 }
 
 function CalcBody({ ev }: { ev: CalcEvidence }) {
   const path = ev.script?.path;
   const meta = [ev.script?.package_version ? `本体包 v${ev.script.package_version}` : '', dirName(path), seconds(ev.elapsed_ms),
     ev.exit_code != null ? `退出码 ${ev.exit_code}` : ''].filter(Boolean).join(' · ');
+  const local = Boolean(ev.sandbox?.mode) && ev.sandbox?.mode !== 'jiuwenbox';
   return (
     <>
-      <Head icon={<FileBadge kind={fileKind(path) === 'md' ? 'py' : fileKind(path)} size="xl" />}
-        title={`${baseName(path)} · ${ev.sandbox ? '沙箱运行' : '运行'}`} meta={meta} />
+      <Head icon={<FileBadge kind={fileKind(path) === 'md' ? 'py' : fileKind(path)} size="xl" />} title={calcTitle(ev)} meta={meta} />
       <div className="kbo-dbody">
         <div className="kbo-dsec">输入</div><Code source={compactJson(ev.input)} />
         <div className="kbo-dsec">输出</div><Code source={compactJson(ev.output)} />
@@ -104,6 +112,7 @@ function CalcBody({ ev }: { ev: CalcEvidence }) {
           <>
             <div className="kbo-dsec">运行环境</div>
             {sandboxRows(ev).map(([k, v]) => <div className="kbo-dkv" key={k}><span>{k}</span><b>{v}</b></div>)}
+            {local ? <Note text={ev.sandbox.reason} /> : null}
           </>
         ) : null}
         <div className="kbo-dsec">脚本</div><Code source={ev.source || ''} />

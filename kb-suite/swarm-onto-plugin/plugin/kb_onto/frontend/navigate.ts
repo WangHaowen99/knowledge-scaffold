@@ -4,11 +4,11 @@
 import { AGENTS, agentOf } from './agents';
 import type { AgentKey } from './agents';
 import { fromPluginFrame, openConnectorTab, openKbPage, openPackageRoute, startWithAgent } from './hostAdapter';
-import { setPendingPackage } from './composer/context';
+import { setPendingStart } from './composer/context';
 import { requestConnectorRoute } from './connector/ConnectorTab';
 
 export type NavTarget =
-  | { kind: 'task'; agent: string; intent?: string; package?: { id: string; name?: string; version?: string | null } }
+  | { kind: 'task'; agent: string; intent?: string; package?: { id: string; name?: string; version?: string | null }; prompt?: string }
   | { kind: 'package'; hash: string }
   | { kind: 'connector'; hash: string }
   | { kind: 'kb'; kb_id?: string; doc_id?: string; page?: number; quote?: string; title?: string };
@@ -16,6 +16,8 @@ export type NavTarget =
 const PACKAGE_HASH = /^#\/packages(\/|\?|$)/;
 const CONNECTOR_HASH = /^#\/connectors(\/|\?|$)/;
 export const CONNECTOR_TAB_KEY = 'kb-onto-datasource';
+// text a frame may put in the composer; the frame is this plugin's, the cap only keeps a mistake small
+const MAX_PROMPT = 2000;
 
 /** The 知识库 page's route to a document: `#/kbs/<kb>/docs/<doc>?page=&text=` (the passage, to highlight it). */
 export function kbHash(target: { kb_id?: string; doc_id?: string; page?: number; quote?: string }): string {
@@ -34,9 +36,11 @@ export function navigateTo(target: NavTarget): boolean {
   if (target.kind === 'task') {
     const agent = agentOf(target.agent);
     if (!agent || (agent.key !== 'model' && agent.key !== 'consume')) return false;
-    // the new conversation first: a toolbar still showing picks the package up for the conversation it opens
+    // the new conversation first: a toolbar still showing picks the package and text up for the conversation it opens
     startWithAgent(AGENTS[agent.key].template as string);
-    if (target.package?.id) setPendingPackage(agent.key as AgentKey, target.package);
+    const prompt = typeof target.prompt === 'string' ? target.prompt.trim().slice(0, MAX_PROMPT) : '';
+    const pkg = target.package?.id ? target.package : undefined;
+    if (pkg || prompt) setPendingStart(agent.key as AgentKey, { package: pkg, prompt: prompt || undefined });
     return true;
   }
   if (target.kind === 'package' && PACKAGE_HASH.test(target.hash || '')) {

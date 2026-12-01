@@ -102,6 +102,35 @@ describe('answer', () => {
     expect(render('answer', state, 5, LIVE, { openEvidenceId: 'ev-p12' })).toContain('kbo-ct kbo-hot kbo-click');
   });
 
+  it('turns the consumer markers into labels and a table joined onto one line into a table', () => {
+    const blocks = [
+      { kind: 'p', text: '| 判定线 | 阈值 | 依据 ||---|---|---|| 上报线 | > 1% | 15 分钟内报告调度中心 [ctx:ev_00000000c1a1] |' },
+      { kind: 'p', text: '连续三日超过 1% 列为重点排查 [ctx:ev_00000000c1a1]。',
+        cites: [{ kind: 'rule', label: '失水率重点排查', evidence_id: 'ev_000000000001' }] },
+      { kind: 'p', text: '按规程上报 [ctx:ev_000000000002]', cites: [{ kind: 'source', label: '调度规程 · 第 12 页', evidence_id: 'ev_000000000002' }] },
+    ];
+    const html = render('answer', { t: iso(0), streaming: false, blocks }, 30);
+    expect(html).not.toContain('[ctx:');
+    expect(html).not.toContain('||');
+    expect(html).toContain('<table class="kbo-atable"><thead><tr><th>判定线</th><th>阈值</th><th>依据</th></tr></thead>');
+    expect(html).toContain('<td>15 分钟内报告调度中心</td>');
+    // the marker's evidence is a label of its block; without a name lookup it reads 原文
+    expect(count(html, 'data-evidence="ev_00000000c1a1"')).toBe(2);
+    expect(html).toContain('原文</span>');
+    // evidence the block cites already is not labelled twice
+    expect(count(html, 'data-evidence="ev_000000000002"')).toBe(1);
+  });
+
+  it('names a marker label after another label of the card for the same evidence', () => {
+    const blocks = [
+      { kind: 'p', text: '上报 [ctx:ev_00000000c1a1]' },
+      { kind: 'p', text: '查漏', cites: [{ kind: 'source', label: '失水补水管理规定 · 第 4 页', evidence_id: 'ev_00000000c1a1' }] },
+    ];
+    const html = render('answer', { t: iso(0), streaming: false, blocks }, 30, HISTORY);
+    expect(count(html, '失水补水管理规定 · 第 4 页')).toBe(2);
+    expect(html).not.toContain('原文</span>');
+  });
+
   it('keeps a cursor at the end while the answer is still being written', () => {
     expect(render('answer', { ...state, streaming: true }, 5)).toContain('kbo-ans-cursor');
   });
@@ -134,6 +163,28 @@ describe('modeling cards', () => {
     expect(render('publish', { ...state, published: true }, 1)).toContain('已发布');
     const line = render('published_line', { t: iso(0), package_id: 'p', version: '1.3.0', default_for_new: true }, 1);
     expect(line).toContain('已发布 v1.3.0，新会话默认使用');
+  });
+
+  it('opens the changes inside the card before publishing; after publishing it goes to the package page', () => {
+    const changes = { added: { operations: 3 }, modified: [{ type: 'rule', key: '失水率超限上报', summary: '阈值 1.5% → 1%' }], removed: [] };
+    const state = { t: iso(0), version: '1.4.0', package_id: 'p', counts: { operations: 11 }, delta: { operations: 3 }, published: false, changes };
+    const closed = render('publish', state, 1);
+    expect(closed).toContain('查看变更');
+    expect(closed).not.toContain('kbo-changes');
+    const open = render('publish', { ...state, changes_open: true }, 1);
+    expect(open).toContain('收起变更');
+    expect(open).toContain('<span class="kbo-tag kbo-add">新增</span><i class="kbo-d kbo-c-operation"></i><span class="kbo-nm">3 个操作</span>');
+    expect(open).toContain('失水率超限上报</span><span class="kbo-ds">阈值 1.5% → 1%</span>');
+    const published = render('publish', { ...state, changes_open: true, published: true }, 1);
+    expect(published).toContain('已发布');
+    expect(published).toContain('查看变更');
+    expect(published).not.toContain('kbo-changes');
+    expect(render('publish', { ...state, changes: {}, changes_open: true }, 1)).toContain('条目没有变化');
+    // onto-hub's list shape, cut short
+    const listed = render('publish', { ...state, changes_open: true, changes_total: 3,
+      changes: [{ op: 'add', type: 'object', key: 'k', title: '操作票', summary: '' }] }, 1);
+    expect(listed).toContain('<span class="kbo-nm">操作票</span>');
+    expect(listed).toContain('另有 2 条');
   });
 
   it('marks a failed check', () => {
@@ -181,6 +232,12 @@ describe('consumer cards', () => {
     expect(html).toContain('kbo-evn kbo-q kbo-hot kbo-click');
     expect(html).toContain('<span class="kbo-etg">计算</span>');
     expect(count(html, 'kbo-click')).toBe(2);
+  });
+
+  it('leaves the consumer markers out of the chain labels', () => {
+    const state = { t: iso(0), package_version: '1.3.0', rows: [{ conclusion: { title: '要上报', sub: '15 分钟内报告调度中心 [ctx:ev_9' } }] };
+    const html = render('evidence_chain', state, 5);
+    expect(html).toContain('<i>15 分钟内报告调度中心</i>');
   });
 });
 

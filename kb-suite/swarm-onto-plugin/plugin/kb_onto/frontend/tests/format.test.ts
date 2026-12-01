@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { codeSpans, compactJson, fileKind, highlight, millis, provenanceLabel, seconds, shortTitle } from '../cards/format';
-import { asOfLabel, reveal } from '../cards/views';
+import { changeRows, codeSpans, compactJson, fileKind, highlight, millis, provenanceLabel, seconds, shortTitle } from '../cards/format';
+import { asOfLabel } from '../cards/views';
 import { disabledTemplates } from '../agents';
 
 describe('text shaping', () => {
@@ -37,13 +37,6 @@ describe('text shaping', () => {
     expect(asOfLabel('2026-11-29T16:30:00+08:00')).toBe('11-29 16:30');
     expect(asOfLabel('昨天')).toBe('昨天');
   });
-
-  it('reveals the answer character by character, cites only after a block is complete', () => {
-    const blocks = [{ kind: 'b' as const, text: '甲乙丙' }, { kind: 'li' as const, text: '丁戊', cites: [{ kind: 'data' as const, label: '库' }] }];
-    expect(reveal(blocks, 2)).toEqual([{ kind: 'b', text: '甲乙', full: false, cites: [] }]);
-    expect(reveal(blocks, 4)[1]).toEqual({ kind: 'li', text: '丁', full: false, cites: [{ kind: 'data', label: '库' }] });
-    expect(reveal(blocks, 99).every((block) => block.full)).toBe(true);
-  });
 });
 
 describe('agent switches', () => {
@@ -51,4 +44,30 @@ describe('agent switches', () => {
   expect([...disabledTemplates([{ id: 'kb-modeling', enabled: true }, { id: 'deepanalyze', enabled: false }])]).toEqual(['deepanalyze']);
   expect(disabledTemplates(null).size).toBe(0);
 });
+});
+
+describe('publish card changes', () => {
+  it('reads the modeling event shape: counts per type, modified and removed entries', () => {
+    const rows = changeRows({
+      added: { objects: 6, rules: 30, metrics: 0 },
+      modified: [{ type: 'object', key: '补水泵', summary: '修改「补水泵」' }, { type: 'rule', key: '失水率超限上报', summary: '阈值 1.5% → 1%' }],
+      removed: [{ type: 'operation', key: '旧操作' }],
+    });
+    expect(rows).toEqual([
+      { op: 'add', type: 'object', title: '6 个对象' },
+      { op: 'add', type: 'rule', title: '30 条规则' },
+      { op: 'modify', type: 'object', title: '补水泵', note: undefined },
+      { op: 'modify', type: 'rule', title: '失水率超限上报', note: '阈值 1.5% → 1%' },
+      { op: 'remove', type: 'operation', title: '旧操作', note: undefined },
+    ]);
+  });
+
+  it('reads the list shape of a version diff', () => {
+    expect(changeRows([{ op: 'add', type: 'metric', key: 'm', title: '失水率' }, { op: 'remove', type: 'rule', key: 'r' }])).toEqual([
+      { op: 'add', type: 'metric', title: '失水率', note: undefined },
+      { op: 'remove', type: 'rule', title: 'r', note: undefined },
+    ]);
+    expect(changeRows(undefined)).toEqual([]);
+    expect(changeRows({ added: {}, modified: [], removed: [] })).toEqual([]);
+  });
 });

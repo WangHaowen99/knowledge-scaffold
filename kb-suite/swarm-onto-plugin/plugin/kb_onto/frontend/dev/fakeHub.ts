@@ -70,7 +70,7 @@ const EVIDENCE: Record<string, Json> = {
     kind: 'calc', script: { path: 'scripts/calc_loss_rate.py', package_version: '1.3.0' }, elapsed_ms: 400, exit_code: 0,
     input: { station: 'S03', day: '2026-11-29', makeup_m3h: 18.6, circ_m3h: 1330 },
     output: { loss_rate: 1.4, over_report: true, over_leak: false },
-    sandbox: { network: false, files: 'package_readonly', timeout_s: 10 },
+    sandbox: { network: false, files: 'package_readonly', timeout_s: 10, mode: 'jiuwenbox' },
     source: 'def run(station, day):\n    makeup = query("补水泵.小时补水量", ...)\n    circ = query("一次网.循环水量", ...)\n'
       + '    rate = round(sum(makeup) / sum(circ) * 100, 2)\n    return result(loss_rate=rate, over_report=rate > 1.0)',
   },
@@ -257,6 +257,8 @@ function modelAfterAnswer(runId: string): void {
   }));
   later(6.8, () => newCard(runId, 'publish', {
     version: '1.3.0', counts: { objects: 18, operations: 11, rules: 13, metrics: 6 }, delta: { operations: 3, rules: 3 }, published: false,
+    package_id: 'pkg_demo0004',
+    changes: { added: { operations: 3, rules: 3 }, modified: [{ type: 'rule', key: '失水率超限上报', summary: '阈值 1.5% → 1%' }], removed: [] },
   }, ['view_changes', 'publish']));
 }
 
@@ -287,6 +289,8 @@ function cardAction(card: FakeCard, action: string, args: Json): FakeCard {
   } else if (card.type === 'question' && action === 'answer') {
     change(card, { selected: args.option_id, answered: true });
     modelAfterAnswer(card.run_id);
+  } else if (card.type === 'publish' && action === 'view_changes') {
+    change(card, { changes_open: true });
   } else if (card.type === 'publish' && action === 'publish') {
     change(card, { published: true });
     later(0.8, () => newCard(card.run_id, 'published_line', { package_id: 'pkg_demo0004', version: '1.3.0', default_for_new: true }));

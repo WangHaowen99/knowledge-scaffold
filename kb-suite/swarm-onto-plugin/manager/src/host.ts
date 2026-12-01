@@ -12,8 +12,14 @@ import { connectorHash, packageHash } from './logic/route.ts';
 import { toast } from './ui/common.tsx';
 
 export type NavTarget =
-  // the task page with an agent picked and the package (and version) chosen
-  | { kind: 'task'; agent: 'kb-modeling' | 'kb-consumer'; intent: 'new' | 'ask' | 'build'; package?: { id: string; name: string; version: string | null } }
+  // the task page with an agent picked, the package (and version) chosen and, with `prompt`, the composer filled
+  | {
+      kind: 'task';
+      agent: 'kb-modeling' | 'kb-consumer';
+      intent: 'new' | 'ask' | 'build';
+      package?: { id: string; name: string; version: string | null };
+      prompt?: string;
+    }
   // the 本体包 navigation page at a hash route
   | { kind: 'package'; hash: string }
   // 扩展 › 连接器广场 › 数据源 at a hash route

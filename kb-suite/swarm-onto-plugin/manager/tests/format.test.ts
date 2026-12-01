@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cnCount, entryKey, entryType, fileKind, formatSize, nextRevision, packageMeta, shortVersion, totalEntries } from '../src/logic/format.ts';
+import { cnCount, entryKey, entryType, fileKind, formatSize, nextRevision, packageMeta, provenancePrompt, shortVersion, totalEntries } from '../src/logic/format.ts';
 
 test('a mapping revision bumps the patch number only', () => {
   assert.equal(nextRevision('1.3.0'), '1.3.1');
@@ -36,4 +36,12 @@ test('sizes, short versions, counts and package meta', () => {
   const ext = { ...base, id: 'pkg_b', name: '乙', extends: { package_id: 'pkg_a' } };
   assert.equal(packageMeta(base, [base, ext]), '3 对象 · 1 操作');
   assert.equal(packageMeta(ext, [base, ext]), '扩展自 甲');
+});
+
+test('the modeling request for a missing source names the entry and its file', () => {
+  assert.equal(
+    provenancePrompt({ type: 'object', title: '运行班组', path: 'objects/运行班组.md' }),
+    '给对象「运行班组」（objects/运行班组.md）补出处：在资料里找到能支撑它的原文，写进这一条的出处。只补出处，不改别的内容；资料里找不到就告诉我。',
+  );
+  assert.match(provenancePrompt({ type: 'rule', title: '失水率超限上报' }), /^给规则「失水率超限上报」（rules\/失水率超限上报\.md）补出处/);
 });

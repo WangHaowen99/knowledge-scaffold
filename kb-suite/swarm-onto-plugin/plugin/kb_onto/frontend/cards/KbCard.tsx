@@ -3,7 +3,8 @@
 import { openPackagePage } from '../hostAdapter';
 import type { PackageTarget } from '../hostAdapter';
 import { openPackageOfActiveSession } from '../composer/context';
-import { act, actionEnabled, openEvidence, useCard, useDrawer } from './store';
+import { baseName, provenanceLabel } from './format';
+import { act, actionEnabled, loadEvidence, openEvidence, useCard, useDrawer } from './store';
 import { CardErrorView, UnknownCardView, VIEWS } from './views';
 import type { ViewProps } from './views';
 
@@ -27,6 +28,15 @@ function openPackage(target: PackageTarget): void {
   else void openPackageOfActiveSession(target);
 }
 
+/** What a label says for evidence the answer cited only by its ID: the document and page, the rule, the script. */
+async function evidenceLabel(id: string): Promise<string> {
+  const evidence = await loadEvidence(id);
+  if (evidence.kind === 'source') return provenanceLabel({ doc: evidence.doc });
+  if (evidence.kind === 'rule') return evidence.title || '';
+  if (evidence.kind === 'calc') return baseName(evidence.script?.path);
+  return evidence.connector?.name || '';
+}
+
 export function KbCard({ cardId }: { cardId: string }) {
   const { card, clock, error } = useCard(cardId);
   const drawer = useDrawer();
@@ -41,6 +51,7 @@ export function KbCard({ cardId }: { cardId: string }) {
     openEvidenceId: drawer?.id ?? null,
     openEvidence,
     openPackage,
+    evidenceLabel,
   };
   return <View {...props} />;
 }

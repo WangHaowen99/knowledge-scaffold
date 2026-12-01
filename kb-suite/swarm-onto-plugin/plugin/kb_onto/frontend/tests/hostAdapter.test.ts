@@ -81,3 +81,16 @@ describe('page switches', () => {
     expect(click).not.toHaveBeenCalled();
   });
 });
+
+describe('composer text', () => {
+  it('goes into the session draft and the event that refreshes an open composer', async () => {
+    const host = await import('../hostAdapter');
+    const { useChatStore } = await import('@/stores/chatStore');
+    host.fillComposer('web_1', '补出处');
+    host.fillComposer(null, '新会话');
+    expect((useChatStore.getState() as unknown as { inputs: Record<string, string> }).inputs).toMatchObject({ web_1: '补出处', new: '新会话' });
+    expect(events.filter((e) => e.type === 'chat-input-sync').map((e) => e.detail)).toEqual([
+      { sessionId: 'web_1', value: '补出处' }, { sessionId: 'new', value: '新会话' },
+    ]);
+  });
+});

@@ -5,9 +5,9 @@
 import { useMemo, useState } from 'react';
 import type { EntryType, Lineage, LineageDetail, Provenance } from '../api/types.ts';
 import { navigate } from '../host.ts';
-import { entryType, fileKind, firstChar, pageLabel, TYPE_CLS, TYPE_DIR, TYPE_LABEL } from '../logic/format.ts';
+import { entryType, fileKind, firstChar, pageLabel, provenancePrompt, TYPE_CLS, TYPE_DIR, TYPE_LABEL } from '../logic/format.ts';
 import { curvePath, docsOf, layoutLineage, type DocRef } from '../logic/lineageLayout.ts';
-import { Fi, Kt, Spin, Tap, TBtn, toast } from '../ui/common.tsx';
+import { Fi, Kt, Spin, Tap, TBtn } from '../ui/common.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { useApi, useLoad } from '../ui/load.ts';
 import { normalizeEntryId } from './Graph.tsx';
@@ -212,18 +212,20 @@ function quoteSource(p: Provenance): string {
 }
 
 function EntryPanel({ d, ctx }: { d: LineageDetail; ctx: PkgCtx }) {
-  const api = useApi();
   const [asking, setAsking] = useState(false);
   const t = d.entry.type;
   const path = d.entry.path ?? `${TYPE_DIR[t]}/${d.entry.title}.md`;
+  // a modeling conversation on this package and version, its composer holding the request; the switch to the
+  // task page is the feedback (without a host the navigation says where to go)
   const askModeling = async () => {
     if (asking) return;
     setAsking(true);
     try {
-      await api.requestProvenance(ctx.pid, ctx.ver, d.entry.id);
-      toast(`已发给建模：补「${d.entry.title}」的出处`);
-    } catch (e) {
-      toast((e as Error).message, true);
+      await navigate({
+        kind: 'task', agent: 'kb-modeling', intent: 'build',
+        package: { id: ctx.pkg.id, name: ctx.pkg.name, version: ctx.ver },
+        prompt: provenancePrompt({ type: t, title: d.entry.title, path }),
+      });
     } finally {
       setAsking(false);
     }

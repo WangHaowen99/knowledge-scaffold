@@ -185,6 +185,17 @@ export function openKbPage(hash: string): void {
   whenPresent(() => pluginFrame(KB_ASSET_BASE), (frame) => routeFrame(frame, hash));
 }
 
+/**
+ * Put text in a session's composer, the way the host puts an unsent message back: its draft in the chat store
+ * (which moves with the draft when the new conversation becomes a session) and the event that refreshes an open
+ * composer. No session yet is the new conversation.
+ */
+export function fillComposer(sessionId: string | null, text: string): void {
+  const target = sessionId || NEW_CONVERSATION_ID;
+  useChatStore.getState().setInputValue(target, text);
+  window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId: target, value: text } }));
+}
+
 /** Start a new conversation with an expert chosen, the way the switcher does. */
 export function startWithAgent(template: string): void {
   chooseAgent(undefined, true, template);

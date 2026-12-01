@@ -19,8 +19,8 @@
   - `plugin.kb_onto.rsi_status {task_id}` → `{task_id, state, name?, iteration?, max_iterations?, best_score?, baseline?, failure_reason?}`（`rsi.task.get` + `rsi.report.get`）。
   - `plugin.kb_onto.rsi_adopt {task_id, package_id}` → `{task_id, instructions, answer_guide}`：`rsi.harness.install` 取最优提示词（三方专家任务不装插件），再 `POST /v1/packages/{pid}/answer-guide {instructions, mode: prepend, rsi_task_id}`。
 - 插件自己的 WebSocket `/ws/plugins/kb-onto`：发 `{type: subscribe, id, service, path, query?, after?}`、`{type: unsubscribe, id}`；收 `{type: event, id, seq, event, data}`、`{type: end, id}`、`{type: error, id, code, message}`。只放行契约里的事件流路径。
-- 插件 iframe 切页：iframe 向父页面 `postMessage({type: 'kb-onto:navigate', id, target})`（只认同源、来自本插件 iframe 的消息），这边切好后回 `{type: 'kb-onto:navigate:ack', id}`。`target` 见 `frontend/navigate.ts`：任务页（选好智能体，带包时等于在底栏选了这个包）、本体包页的 hash 路由、连接器广场「数据源」页签的 hash 路由、知识库页（建议路由 `#/kbs/<kb>/docs/<doc>?page=&anchor=`，知识库页还不认）。
-- 本体包页由这边打开时设它的 hash：`#/packages/<pid>?ver=&tab=&sel=`，发布卡「查看变更」另带 `diff=1`（请 manager 据此打开「逐项对比」抽屉）。连接器广场的页签用宿主事件 `jiuwenswarm:connector-market:open-tab {key}` 选中，宿主没有这个事件时点页签按钮。
+- 插件 iframe 切页：iframe 向父页面 `postMessage({type: 'kb-onto:navigate', id, target})`（只认同源、来自本插件 iframe 的消息），这边切好后回 `{type: 'kb-onto:navigate:ack', id}`。`target` 见 `frontend/navigate.ts`：任务页（选好智能体，带包时等于在底栏选了这个包；带 `prompt` 时选好包、建出会话后把它填进输入框，用宿主自己的草稿通道 `setInputValue` + `chat-input-sync`，不替用户发送）、本体包页的 hash 路由、连接器广场「数据源」页签的 hash 路由、知识库页（建议路由 `#/kbs/<kb>/docs/<doc>?page=&anchor=`，知识库页还不认）。
+- 本体包页由这边打开时设它的 hash：`#/packages/<pid>?ver=&tab=&sel=`，已发布的发布卡「查看变更」另带 `diff=1`（manager 据此打开「逐项对比」抽屉）；还没发布时版本不存在，变更在卡里展开（读卡片 `state.changes`）。连接器广场的页签用宿主事件 `jiuwenswarm:connector-market:open-tab {key}` 选中，宿主没有这个事件时点页签按钮。
 - 任务页导出名见 `frontend/index.tsx`，和 Swarm 前端补丁的出口一一对应。已选标签挂在 `applicationPluginTaskInputChips`（输入框里、文本框上方）；宿主没有这个出口时标签显示在工具栏按钮后面。
 
 ## 部署要点

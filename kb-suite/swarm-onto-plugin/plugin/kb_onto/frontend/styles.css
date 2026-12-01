@@ -141,9 +141,18 @@
 .kbo-pv b { color: #18181b; font-weight: 600; }
 .kbo-pv em { font-style: normal; color: #16a34a; margin-left: 2px; }
 .kbo-pubact { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-.kbo-changes { margin-top: 10px; border-top: 1px solid #f2f2f4; padding-top: 6px; font-size: 12.5px; }
-.kbo-changes > div { display: flex; gap: 10px; height: 26px; align-items: center; }
-.kbo-changes i { font-style: normal; color: #71717a; }
+.kbo-changes { margin-top: 10px; border-top: 1px solid #f2f2f4; padding-top: 6px; font-size: 12.5px; max-height: 236px; overflow-y: auto; }
+.kbo-changes > div { display: flex; gap: 8px; height: 26px; align-items: center; white-space: nowrap; }
+.kbo-changes .kbo-ds { color: #71717a; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.kbo-changes .kbo-nm { overflow: hidden; text-overflow: ellipsis; }
+.kbo-changes .kbo-d { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; margin: 0; }
+.kbo-tag { font-size: 11px; line-height: 18px; padding: 0 6px; border-radius: 5px; font-weight: 500; flex-shrink: 0; }
+.kbo-tag.kbo-add { background: #e3f5ec; color: #1b8a5a; }
+.kbo-tag.kbo-mod, .kbo-tag.kbo-rm { background: #fff3e0; color: #b26a00; }
+.kbo-c-object { background: #2f6fe4; }
+.kbo-c-operation { background: #e59a1a; }
+.kbo-c-metric { background: #16a34a; }
+.kbo-c-script { background: #71717a; }
 
 .kbo-sumline { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border: 1px solid #ececef; border-radius: 10px; font-size: 13px; color: #3f3f46; margin-top: 10px; }
 .kbo-sumline .kbo-i { width: 14px; height: 14px; }
@@ -188,6 +197,11 @@
 .kbo-root .kbo-bd b { font-weight: 600; color: #111; }
 .kbo-root .kbo-bd ul { padding-left: 18px; margin: 4px 0; list-style: disc; }
 .kbo-root .kbo-bd li { display: list-item; margin: 0; padding: 0; }
+.kbo-root .kbo-bd .kbo-atable { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 8px 0; font-size: 13px; line-height: 1.55; }
+.kbo-root .kbo-bd .kbo-atable th, .kbo-root .kbo-bd .kbo-atable td { border: 1px solid #e4e4e7; padding: 5px 10px; text-align: left; vertical-align: top; }
+.kbo-root .kbo-bd .kbo-atable th { background: #f4f4f5; font-weight: 600; color: #27272a; white-space: nowrap; }
+.kbo-root .kbo-bd .kbo-aquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid #e4e4e7; color: #52525b; }
+.kbo-root .kbo-bd .kbo-ahr { border: none; border-top: 1px solid #f2f2f4; margin: 10px 0; }
 .kbo-ct { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px 0 5px; border-radius: 6px; background: #f4f4f5; font-size: 11.5px; color: #3f3f46; vertical-align: 1px; white-space: nowrap; margin-left: 2px; }
 .kbo-ct .kbo-fi { width: 15px; height: 15px; border-radius: 4px; font-size: 5.8px; }
 .kbo-ct .kbo-d { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }

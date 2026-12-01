@@ -58,6 +58,12 @@ export const TYPE_LABEL: Record<EntryType, string> = { object: '对象', operati
 export const TYPE_CLS: Record<EntryType, string> = { object: 'obj', operation: 'op', rule: 'rule', metric: 'met', script: '' };
 export const TYPE_DIR: Record<EntryType, string> = { object: 'objects', operation: 'operations', rule: 'rules', metric: 'metrics', script: 'scripts' };
 
+/** The modeling request for an entry without a source: which entry, what to do, what not to touch. */
+export function provenancePrompt(entry: { type: EntryType; title: string; path?: string | null }): string {
+  const path = entry.path || `${TYPE_DIR[entry.type]}/${entry.title}.md`;
+  return `给${TYPE_LABEL[entry.type]}「${entry.title}」（${path}）补出处：在资料里找到能支撑它的原文，写进这一条的出处。只补出处，不改别的内容；资料里找不到就告诉我。`;
+}
+
 export function entryType(id: string): EntryType {
   const t = id.split(':', 1)[0];
   return (['object', 'operation', 'rule', 'metric', 'script'] as string[]).includes(t) ? (t as EntryType) : 'object';

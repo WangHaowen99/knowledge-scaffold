@@ -8,6 +8,8 @@ const host = {
   openKbPage: vi.fn(),
   openPackageRoute: vi.fn(),
   startWithAgent: vi.fn(),
+  fillComposer: vi.fn(),
+  activeSessionId: vi.fn(() => null),
   ASSET_BASE: '/api/application-plugins/kb-onto/assets/',
 };
 vi.mock('../hostAdapter', () => host);
@@ -36,10 +38,18 @@ describe('targets', () => {
   it('opens a task with the agent, then hands the package to the new conversation', () => {
     expect(nav.navigateTo({ kind: 'task', agent: 'kb-consumer', intent: 'ask', package: { id: 'pkg_1', name: '包', version: '1.3.0' } })).toBe(true);
     expect(host.startWithAgent).toHaveBeenCalledWith('kb-consumer');
-    expect(context.takePendingPackage('consume')).toEqual({ id: 'pkg_1', name: '包', version: '1.3.0' });
+    expect(context.takePendingStart('consume')).toEqual({ package: { id: 'pkg_1', name: '包', version: '1.3.0' }, prompt: undefined });
     expect(nav.navigateTo({ kind: 'task', agent: 'kb-modeling', intent: 'new' })).toBe(true);
-    expect(context.takePendingPackage('model')).toBeNull();
+    expect(context.takePendingStart('model')).toBeNull();
     expect(nav.navigateTo({ kind: 'task', agent: 'someone-else' })).toBe(false);
+  });
+
+  it('hands over text for the composer with the package', () => {
+    const prompt = '给对象「运行班组」（objects/运行班组.md）补出处';
+    expect(nav.navigateTo({ kind: 'task', agent: 'kb-modeling', intent: 'build', package: { id: 'pkg_1', version: '1.4.0' }, prompt: `  ${prompt} ` })).toBe(true);
+    expect(context.takePendingStart('model')).toEqual({ package: { id: 'pkg_1', version: '1.4.0' }, prompt });
+    nav.navigateTo({ kind: 'task', agent: 'kb-modeling', prompt: 'x'.repeat(5000) });
+    expect(context.takePendingStart('model')?.prompt?.length).toBe(2000);
   });
 
   it('routes the package page and the connector tab by hash, refusing other hashes', () => {

@@ -98,6 +98,12 @@ function App() {
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
   const [sent, setSent] = useState<{ question: string; agent: 'model' | 'consume' } | null>(null);
   const [draft, setDraft] = useState('');
+  // the host's way to put text in the composer (the plugin's fillComposer)
+  useEffect(() => {
+    const onSync = (event: Event) => setDraft((event as CustomEvent<{ value: string }>).detail.value);
+    window.addEventListener('chat-input-sync', onSync);
+    return () => window.removeEventListener('chat-input-sync', onSync);
+  }, []);
   const agent = agentOf(chosen) ?? AGENTS.jiuwen;
   const welcome = plugin.applicationPluginTaskWelcome({ agentTemplateName: chosen });
   const hide = plugin.applicationPluginTaskInputHide({ agentTemplateName: chosen });

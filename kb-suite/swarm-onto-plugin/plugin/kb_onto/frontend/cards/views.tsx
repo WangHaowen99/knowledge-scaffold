@@ -8,10 +8,13 @@ import { age, at, clamp01, easeOut, enter, fade, shown, useNow } from '../ui/mot
 import type { Moment } from '../ui/motion';
 import { appearAt, local, pace, settleAt } from './timeline';
 import type { CardClock } from './timeline';
-import { codeSpans, fileKind, provenanceLabel } from './format';
+import { prepareAnswer, revealAnswer, stripMarkers } from './answerText';
+import type { Segment } from './answerText';
+import { changeRows, codeSpans, fileKind, provenanceLabel } from './format';
+import type { ChangeRow } from './format';
 import { layoutPath } from './path';
 import type {
-  AnswerBlock, AnswerState, Card, CheckState, Cite, DatasourceSetup, EvidenceChain, EvidenceNode, MaterialAnalysis,
+  AnswerState, Card, CheckState, Cite, DatasourceSetup, EvidenceChain, EvidenceNode, MaterialAnalysis,
   NodeType, OpenPackageState, PublishedLine, PublishState, QuestionState, ReasoningPath, StepsState,
 } from './types';
 
@@ -26,6 +29,8 @@ export interface ViewProps<S> {
   openEvidenceId?: string | null;
   openEvidence(id: string): void;
   openPackage(target: { package_id?: string; version?: string; tab?: string; diff?: boolean }): void;
+  /** a label for evidence the answer cites without one (its document and page); none in tests */
+  evidenceLabel?(id: string): Promise<string>;
 }
 
 const PATH_COLOURS: Record<NodeType, string> = { object: '#2f6fe4', operation: '#e59a1a', rule: '#8b5cf6', metric: '#16a34a' };
@@ -180,12 +185,38 @@ function signed(value: number): string {
   return value > 0 ? `+${value}` : String(value);
 }
 
+const CHANGE_TAGS: Record<ChangeRow['op'], [string, string]> = { add: ['kbo-add', '新增'], modify: ['kbo-mod', '修改'], remove: ['kbo-rm', '删除'] };
+
+function ChangeList({ rows, total }: { rows: ChangeRow[]; total?: number }) {
+  const more = (total ?? 0) - rows.length;
+  return (
+    <div className="kbo-changes">
+      {rows.length === 0 ? <div style={{ color: '#71717a' }}>条目没有变化</div> : rows.map((row, index) => (
+        <div key={index}>
+          <span className={`kbo-tag ${CHANGE_TAGS[row.op][0]}`}>{CHANGE_TAGS[row.op][1]}</span>
+          <i className={`kbo-d kbo-c-${row.type || 'object'}`} />
+          <span className="kbo-nm">{row.title}</span>
+          {row.note ? <span className="kbo-ds">{row.note}</span> : null}
+        </div>
+      ))}
+      {more > 0 ? <div style={{ color: '#71717a' }}>另有 {more} 条</div> : null}
+    </div>
+  );
+}
+
 export function PublishView({ card, clock, now: fixed, act, enabled, openPackage }: ViewProps<PublishState>) {
   const s = card.state;
   const appear = appearAt(clock, s);
   const now = useClock(appear + 400, fixed);
   const [run, error] = useAction(act);
+  // before publishing the version does not exist anywhere else: its changes open here, in the card
+  const [open, setOpen] = useState(Boolean(s.changes_open));
+  const rows = useMemo(() => changeRows(s.changes), [s.changes]);
   const version = s.version ? `v${s.version}` : '';
+  const toggle = () => {
+    if (!open && !s.changes_open && enabled('view_changes')) run('view_changes');
+    setOpen(!open);
+  };
   return (
     <div className="kbo-mcard" style={enter(appear, now)}>
       <div className="kbo-pubcard">
@@ -199,25 +230,20 @@ export function PublishView({ card, clock, now: fixed, act, enabled, openPackage
         </div>
         <div className="kbo-act kbo-pubact">
           {s.published ? (
-            <span className="kbo-done-line" style={{ margin: 0 }}><Ok />已发布</span>
+            <>
+              <span className="kbo-done-line" style={{ margin: 0 }}><Ok />已发布</span>
+              <span className="kbo-btn kbo-sm"
+                onClick={() => openPackage({ package_id: s.package_id, version: s.version, tab: 'ov', diff: true })}>查看变更</span>
+            </>
           ) : (
             <>
-              <span className="kbo-btn kbo-sm" onClick={() => {
-                if (enabled('view_changes')) run('view_changes');
-                openPackage({ package_id: s.package_id, version: s.version, tab: 'ov', diff: true });
-              }}>查看变更</span>
+              <span className="kbo-btn kbo-sm" onClick={toggle}>{open ? '收起变更' : '查看变更'}</span>
               <span className={`kbo-btn kbo-sm kbo-pri${enabled('publish') ? '' : ' kbo-dis'}`}
                 onClick={() => enabled('publish') && run('publish')}>发布 {version}</span>
             </>
           )}
         </div>
-        {s.changes?.length ? (
-          <div className="kbo-changes">
-            {s.changes.map((change, index) => (
-              <div key={index}><span>{change.title}</span><i>{change.summary}</i></div>
-            ))}
-          </div>
-        ) : null}
+        {open && !s.published ? <ChangeList rows={rows} total={s.changes_total} /> : null}
         <ErrorLine error={error} />
       </div>
     </div>
@@ -434,61 +460,92 @@ export function ReasoningPathView({ card, clock, now: fixed }: ViewProps<Reasoni
 
 export const TYPE_RATE = 32; // characters a second, as in the design
 
-export interface RevealedBlock {
-  kind: AnswerBlock['kind'];
-  text: string;
-  full: boolean;
-  cites: Cite[];
+/** Labels of cited evidence that came without one, looked up once each. */
+function useEvidenceLabels(ids: string[], resolve?: (id: string) => Promise<string>): Record<string, string> {
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  const key = ids.join(',');
+  useEffect(() => {
+    if (!resolve || !key) return undefined;
+    let live = true;
+    for (const id of key.split(',')) {
+      resolve(id).then((label) => live && label && setLabels((cur) => ({ ...cur, [id]: label }))).catch(() => undefined);
+    }
+    return () => {
+      live = false;
+    };
+  }, [key, resolve]);
+  return labels;
 }
 
-/** The answer as far as `count` characters reach. */
-export function reveal(blocks: AnswerBlock[], count: number): RevealedBlock[] {
-  const out: RevealedBlock[] = [];
-  let left = count;
-  for (const block of blocks) {
-    if (left <= 0) break;
-    const chars = [...block.text];
-    out.push({ kind: block.kind, text: chars.slice(0, left).join(''), full: left >= chars.length, cites: block.cites || [] });
-    left -= chars.length;
-  }
-  return out;
+function AnswerTable({ table }: { table: Extract<Segment, { kind: 'table' }> }) {
+  return (
+    <table className="kbo-atable">
+      <thead><tr>{table.head.map((cell, i) => <th key={i}>{cell}</th>)}</tr></thead>
+      <tbody>{table.rows.map((row, r) => <tr key={r}>{row.map((cell, i) => <td key={i}>{cell}</td>)}</tr>)}</tbody>
+    </table>
+  );
 }
 
-export function AnswerView({ card, clock, now: fixed, openEvidence, openEvidenceId }: ViewProps<AnswerState>) {
+export function AnswerView({ card, clock, now: fixed, openEvidence, openEvidenceId, evidenceLabel }: ViewProps<AnswerState>) {
   const s = card.state;
-  const blocks = s.blocks || [];
+  const pieces = useMemo(() => prepareAnswer(s.blocks || []), [s.blocks]);
+  // a marker's evidence has no label of its own: another label of the card, or the evidence itself, names it
+  const named = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const cite of pieces.flatMap((piece) => piece.cites)) if (cite.evidence_id && cite.label) out[cite.evidence_id] ??= cite.label;
+    return out;
+  }, [pieces]);
+  const unnamed = useMemo(() => [...new Set(pieces.flatMap((piece) => piece.cites)
+    .filter((cite) => cite.evidence_id && !cite.label && !named[cite.evidence_id]).map((cite) => cite.evidence_id as string))], [pieces, named]);
+  const looked = useEvidenceLabels(unnamed, evidenceLabel);
   const appear = appearAt(clock, s);
-  const total = blocks.reduce((sum, block) => sum + [...block.text].length, 0);
+  const total = pieces.reduce((sum, piece) => sum + piece.length, 0);
   const now = useClock(s.streaming ? Infinity : appear + (total / TYPE_RATE) * 1000 + 300, fixed);
   const count = appear === -Infinity ? total : Math.floor(Math.max(0, age(appear, now)) * TYPE_RATE);
-  const parts = reveal(blocks, count);
-  const typing = parts.length > 0 && (!parts[parts.length - 1].full || parts.length < blocks.length);
+  const parts = revealAnswer(pieces, count);
+  const typing = parts.length > 0 && (!parts[parts.length - 1].full || parts.length < pieces.length);
   const cursorAtEnd = Boolean(s.streaming) && !typing && parts.length > 0;
   if (!shown(appear, now)) return null;
   const nodes: ReactNode[] = [];
   let list: ReactNode[] = [];
   parts.forEach((part, index) => {
-    const last = index === parts.length - 1;
-    const body = (
-      <>
-        {part.kind === 'b' ? <b>{part.text}</b> : part.text}
-        {part.full && part.cites.length ? ' ' : null}
-        {part.full ? part.cites.map((cite, i) => (
-          <CiteChip key={i} cite={cite} hot={Boolean(cite.evidence_id) && cite.evidence_id === openEvidenceId}
-            onOpen={openEvidence} />
-        )) : null}
-        {!part.full || (last && cursorAtEnd) ? <span className="kbo-ans-cursor" /> : null}
-      </>
-    );
-    if (part.kind === 'li') {
-      list.push(<li key={index}>{body}</li>);
-      return;
-    }
-    if (list.length) {
+    const { piece } = part;
+    if (list.length && piece.kind !== 'li') {
       nodes.push(<ul key={`u${index}`}>{list}</ul>);
       list = [];
     }
-    nodes.push(<p key={index}>{body}</p>);
+    if (piece.kind === 'hr') {
+      nodes.push(<hr key={index} className="kbo-ahr" />);
+      return;
+    }
+    const cursor = !part.full || (index === parts.length - 1 && cursorAtEnd);
+    const labelled = part.full && piece.cites.length > 0;
+    const tail = (
+      <>
+        {labelled ? ' ' : null}
+        {labelled ? piece.cites.map((cite, i) => {
+          const id = cite.evidence_id;
+          const label = cite.label || (id && (named[id] || looked[id])) || '原文';
+          return <CiteChip key={i} cite={{ ...cite, label }} hot={Boolean(id) && id === openEvidenceId} onOpen={openEvidence} />;
+        }) : null}
+        {cursor ? <span className="kbo-ans-cursor" /> : null}
+      </>
+    );
+    const words = (value: string) => (piece.kind === 'b' ? <b>{value}</b> : value);
+    const hasTable = part.segments.some((segment) => segment.kind === 'table');
+    // text and tables of one block: the labels and the cursor go after whatever comes last
+    const lastSegment = part.segments[part.segments.length - 1];
+    const content = hasTable ? (
+      <>
+        {part.segments.map((segment, i) => (segment.kind === 'table' ? <AnswerTable key={i} table={segment} /> : (
+          <p key={i}>{words(segment.text)}{segment === lastSegment ? tail : null}</p>
+        )))}
+        {lastSegment.kind === 'table' && (labelled || cursor) ? <p>{tail}</p> : null}
+      </>
+    ) : <>{words(part.segments.map((segment) => (segment.kind === 'text' ? segment.text : '')).join(''))}{tail}</>;
+    if (piece.kind === 'li') list.push(<li key={index}>{content}</li>);
+    else if (piece.kind === 'quote') nodes.push(<blockquote key={index} className="kbo-aquote">{content}</blockquote>);
+    else nodes.push(hasTable ? <div key={index}>{content}</div> : <p key={index}>{content}</p>);
   });
   if (list.length) nodes.push(<ul key="u-end">{list}</ul>);
   return <div className="kbo-bd">{nodes}</div>;
@@ -522,7 +579,7 @@ export function EvidenceChainView({ card, clock, now: fixed, openEvidence, openE
     return (
       <div key={key} className={`kbo-evn kbo-${cls}${id && id === openEvidenceId ? ' kbo-hot' : ''}${id ? ' kbo-click' : ''}`}
         style={enter(moment, now, 0, 0.3, 4)} data-evidence={id} onClick={id ? () => openEvidence(id) : undefined}>
-        <span className="kbo-etg">{tag}</span><b>{item.title}</b><i>{item.sub}</i>
+        <span className="kbo-etg">{tag}</span><b>{stripMarkers(item.title)}</b><i>{stripMarkers(item.sub)}</i>
       </div>
     );
   };

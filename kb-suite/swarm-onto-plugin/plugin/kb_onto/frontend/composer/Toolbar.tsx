@@ -9,7 +9,7 @@ import { agentOf, isOntologyAgent } from '../agents';
 import type { AgentInfo } from '../agents';
 import { openPackagePage } from '../hostAdapter';
 import { Chevron, Icon, Tile } from '../ui/icons';
-import { PENDING_EVENT, resolvePending, takePendingPackage, useSessionContext } from './context';
+import { applyPendingStart, PENDING_EVENT, useSessionContext } from './context';
 import type { ConnectorRef, ContextHandle, KbRef, PackageRef, SessionContext } from './context';
 
 type Pop = 'kb' | 'pkg' | 'ds';
@@ -391,12 +391,10 @@ function ToolButton({ open, icon, label, onClick, anchor }: { open: boolean; ico
 function OntologyToolbar({ agent, sessionId, ensureSession }: ToolbarProps & { agent: AgentInfo }) {
   const handle = useSessionContext(sessionId, agent, ensureSession);
   useEffect(() => {
-    // a package chosen on the 本体包 page («提问», «构建») is chosen here, as if picked from the list
+    // a start chosen on the 本体包 page («提问», «构建», «请建模补出处»): its package as if picked from the list,
+    // its text in the composer
     if (sessionId) return undefined;
-    const apply = () => {
-      const pkg = takePendingPackage(agent.key);
-      if (pkg) void resolvePending(pkg, agent).then((ref) => handle.update({ package: ref }));
-    };
+    const apply = () => void applyPendingStart(agent, handle.update);
     apply();
     window.addEventListener(PENDING_EVENT, apply);
     return () => window.removeEventListener(PENDING_EVENT, apply);

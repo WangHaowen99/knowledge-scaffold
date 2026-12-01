@@ -67,7 +67,12 @@ export interface PublishState {
   counts?: Counts;
   delta?: Counts;
   published?: boolean;
-  changes?: Array<{ op?: string; title?: string; summary?: string }>;
+  /** what this version changes; shape varies by sender, read through changeRows */
+  changes?: unknown;
+  /** rows in all, when `changes` lists only the first of them */
+  changes_total?: number;
+  /** the 「查看变更」 action was taken (onto-hub keeps the list open after a reload) */
+  changes_open?: boolean;
 }
 
 export interface PublishedLine {
@@ -184,12 +189,15 @@ export interface QueryEvidence {
 
 export interface CalcEvidence {
   kind: 'calc';
+  /** the drawer's head as onto-hub words it, e.g. 「失水率计算.md · 本地运行」 */
+  title?: string;
   script?: { path?: string; package_version?: string };
   elapsed_ms?: number;
   exit_code?: number;
   input?: unknown;
   output?: unknown;
-  sandbox?: { network?: boolean | string; files?: string; timeout_s?: number };
+  /** how the script actually ran (consumer-agent/v1 §7 `effective`); `reason` says why it did not go to the sandbox */
+  sandbox?: { network?: boolean | string; files?: string; timeout_s?: number; mode?: string; reason?: string };
   source?: string;
 }
 
