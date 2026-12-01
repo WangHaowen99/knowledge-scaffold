@@ -29,7 +29,6 @@ def confirm_unchanged(manager, root: Path, flow: dict, record: dict) -> bool:
     recorded_node = record.get("node") or {}
     if (main is None or main.name != record.get("project_id") or node is None
             or recorded_node.get("id") != node_id or recorded_node.get("version") != node.get("version", "")
-            or phase not in (record.get("phases_seen") or [])
             or ((flow.get("commands") or {}).get(record["command_name"]) or {}).get("node") != node_id):
         return False
     started, ended = record.get("started_at"), record.get("ended_at")
@@ -47,8 +46,17 @@ def confirm_unchanged(manager, root: Path, flow: dict, record: dict) -> bool:
         if not model.flow_state(main).node_hits(flow, main).get(node_id):
             return False
         # status_only never reruns a checker to manufacture completion evidence.
-        review = contracts.module_for(main, "verify_artifacts").verify(root, kind, status_only=True)
-        checked = review.get("checked_at")
+        verifier = contracts.module_for(main, "verify_artifacts")
+        review = verifier.verify(root, kind, status_only=True)
+        if getattr(verifier, "EXEC_RECEIPT_VERSION", 0) >= 1:
+            run = review.get("extraction_run")
+            if not isinstance(run, dict) or run.get("id") != record["id"]:
+                return False
+            checked = run.get("verified_at")
+        else:
+            if phase not in (record.get("phases_seen") or []):
+                return False
+            checked = review.get("verified_at", review.get("checked_at"))
         if (review.get("status") != "passed" or not isinstance(checked, (int, float))
                 or not started <= checked <= ended):
             return False

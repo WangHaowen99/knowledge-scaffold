@@ -33,6 +33,16 @@ def create_options(manager, actor: str) -> list[dict]:
     return result
 
 
+def _queue_imported(task, task_path):
+    """A staging write can be consumed before the live workspace exists."""
+    from ..material_conversion.service import enqueue
+
+    if "conversion_paths" in task:
+        for path in task["conversion_paths"]:
+            enqueue(task["project_id"], path)
+        write_state(task_path, {k: v for k, v in task.items() if k != "conversion_paths"})
+
+
 def _resume(manager, task, folder, identity, actor):
     if task.get("identity") not in (None, identity):
         raise WorkspaceError("请求标识已用于其他参数", 409, "request_conflict")
@@ -49,6 +59,7 @@ def _resume(manager, task, folder, identity, actor):
     if manager.packs.assembler.active(target) is None:
         manager.packs.reconcile(target)
     DependencyCatalog(manager).sync_project(pid, load_lock(target), _git(target, "rev-parse", "HEAD").strip())
+    _queue_imported(task, folder / "task.json")
     return {**meta, "inheritance_init": task["initialization"]}
 
 
@@ -175,8 +186,7 @@ def create(manager, body: dict, *, token: str, subject: str, actor: str, selecte
                     initialize=initialize, created_from="inherit",
                     goal=str(body.get("goal") or ""), build_mode=build_mode, **({"engine": engine} if engine else {}))
                 pid, root = meta["id"], stage.project_root(meta["id"])
-                if materials:
-                    stage.import_resources(pid, materials, "import: inherited project materials", actor)
+                imported = stage.import_resources(pid, materials, "import: inherited project materials", actor) if materials else {}
                 project_settings.update(stage, pid, manifest, values, actor=actor,
                                         request_id=request_id, initializing=True)
                 from .protection import enforce
@@ -189,10 +199,14 @@ def create(manager, body: dict, *, token: str, subject: str, actor: str, selecte
                 settings_target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(settings_source, settings_target)
                 commit = _git(root, "rev-parse", "HEAD").strip()
-                write_state(task_path, {"format": 1, "identity": identity, "project_id": pid,
-                                       "initialization": {"pack": selected["pack"], "command": selected["init"]}})
+                task = {"format": 1, "identity": identity, "project_id": pid,
+                        "initialization": {"pack": selected["pack"], "command": selected["init"]}}
+                if imported:
+                    task["conversion_paths"] = [item["path"] for item in imported["saved"]]
+                write_state(task_path, task)
                 _move_staged(manager, root, manager.workspaces_dir / pid)
                 DependencyCatalog(manager).sync_project(pid, {"format": 1, "deps": {selected["dependency"]: reference}}, commit)
+                _queue_imported(task, task_path)
                 if materials:
                     for item in materials:
                         uploads.consume(item["upload_id"])

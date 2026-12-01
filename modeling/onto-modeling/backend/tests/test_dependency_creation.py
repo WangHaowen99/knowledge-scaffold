@@ -96,6 +96,57 @@ def test_failed_initialization_does_not_expose_project(creation, monkeypatch):
     assert len(list(manager._project_dirs())) == 1
 
 
+@pytest.mark.parametrize("interrupt_move", [False, True])
+def test_imported_word_requeued_after_workspace_becomes_visible(creation, monkeypatch, interrupt_move):
+    """Synthetic Word: consume staging event immediately, including crash recovery."""
+    import io
+    from docx import Document
+    from app.kernel.writepath import events
+    from app.services import uploads
+    from app.services.dependencies import creation as service
+    from app.services.material_conversion import service as conversion
+
+    manager, body, _ = creation
+    payload = io.BytesIO()
+    document = Document()
+    document.add_paragraph("Synthetic material for project_alpha.")
+    document.save(payload)
+    upload = uploads.create("operator_a", "material", "material_a.docx", payload.getvalue())
+    body["materials"] = [{"upload_id": upload["upload_id"]}]
+    monkeypatch.setattr(conversion, "_manager", lambda: manager)
+    observed = []
+
+    def consume_staging(event):
+        for path in event.paths:
+            if path.endswith("material_a.docx"):
+                assert conversion.process(event.project_id, path) is None
+                observed.append("early")
+
+    def queue_visible(pid, path):
+        assert (manager.project_root(pid) / path).read_bytes() == payload.getvalue()
+        observed.append("visible")
+
+    monkeypatch.setattr(conversion, "enqueue", queue_visible)
+    unsubscribe = events.subscribe(consume_staging)
+    move = service._move_staged
+    if interrupt_move:
+        monkeypatch.setattr(service, "_move_staged",
+                            lambda *_: (_ for _ in ()).throw(RuntimeError("synthetic interruption")))
+    try:
+        if interrupt_move:
+            with pytest.raises(RuntimeError, match="synthetic interruption"):
+                create(manager, body, token="synthetic-token", subject="synthetic-subject", actor="operator_a")
+            assert observed == ["early"]
+            monkeypatch.setattr(service, "_move_staged", move)
+        first = create(manager, body, token="synthetic-token", subject="synthetic-subject", actor="operator_a")
+        assert observed == ["early", "visible"]
+        repeated = create(manager, body, token="synthetic-token", subject="synthetic-subject", actor="operator_a")
+        assert first["id"] == repeated["id"]
+        assert observed == ["early", "visible"]
+    finally:
+        unsubscribe()
+
+
 def test_stop_recommendation_prevents_new_project(creation):
     manager, body, source = creation
     DependencyCatalog(manager).transition(source, body["source"], action="stop",

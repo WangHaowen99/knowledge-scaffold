@@ -1,6 +1,7 @@
 """Synthetic regressions for extraction refreshes that produce no file changes."""
 
 from contextlib import nullcontext
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -57,7 +58,18 @@ def _run(root, flow, command, phase):
     record = exec_records.start(root.name, "default", root=root, flow=flow,
                                 command="/ontology-" + command, command_name=command)
     exec_records.update(root.name, record["id"], phases_seen=["source", phase])
+    marker = root / ".onto/run/exec.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"exec_id": record["id"], "node": record["node"]["id"]}), encoding="utf-8")
+    lock = root / f".ontology-state/lock-{command}.json"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text(json.dumps({"command": command, "phase": phase}), encoding="utf-8")
     return record
+
+
+def _finish(root, flow, record):
+    (root / f'.ontology-state/lock-{record["command_name"]}.json').unlink()
+    return exec_records.finish_turn(root.name, record["id"], root, flow=flow, wrap_up=True)
 
 
 @pytest.mark.parametrize("command,kind,phase,node", [
@@ -69,7 +81,7 @@ def test_verified_unchanged_extraction_confirms_only_its_node(extraction, comman
     record = _run(root, flow, command, phase)
     review = verifier.verify(root, kind)
     assert review["status"] == "passed"
-    record = exec_records.finish_turn(root.name, record["id"], root, flow=flow, wrap_up=True)
+    record = _finish(root, flow, record)
     before = proc.git(root, "rev-parse", "HEAD")
     assert completion.confirm_unchanged(manager, root, flow, record)
     after = state.compute(root, flow, {"core.object": True, "core.operation": True})
@@ -82,8 +94,21 @@ def test_verified_unchanged_extraction_confirms_only_its_node(extraction, comman
     assert not completion.confirm_unchanged(manager, root, flow, updated)
 
 
+def test_explicit_cached_verification_confirms_current_run(extraction):
+    root, flow, manager, verifier, _commit = extraction
+    previous = verifier.verify(root, "objects")
+    record = _run(root, flow, "extract-object", "objects")
+    current = verifier.verify(root, "objects")
+    assert current["cached"]
+    assert current["checked_at"] == previous["checked_at"]
+    record = _finish(root, flow, record)
+    assert completion.confirm_unchanged(manager, root, flow, record)
+    assert state.compute(root, flow, {"core.object": True})["core.object"]["state"] == "confirmed"
+
+
 @pytest.mark.parametrize("blocked", ["no_receipt", "old_receipt", "partial_receipt", "failed_receipt",
-                                    "inputs_changed", "dirty", "source_only", "interrupted", "waiting"])
+                                    "inputs_changed", "dirty", "source_only", "interrupted", "waiting",
+                                    "other_execution", "generic_check"])
 def test_unchanged_extraction_does_not_confirm_incomplete_or_stale_evidence(extraction, blocked):
     root, flow, manager, verifier, commit = extraction
     if blocked == "old_receipt":
@@ -91,14 +116,21 @@ def test_unchanged_extraction_does_not_confirm_incomplete_or_stale_evidence(extr
     if blocked == "failed_receipt":
         commit("ontology/object/Entity0.md", "# 合成不完整对象\n")
     record = _run(root, flow, "extract-object", "objects")
+    if blocked == "source_only":
+        (root / ".ontology-state/lock-extract-object.json").write_text(
+            json.dumps({"command": "extract-object", "phase": "source"}), encoding="utf-8")
+    if blocked in ("other_execution", "generic_check"):
+        (root / ".onto/run/exec.json").write_text(
+            json.dumps({"exec_id": "ex-other", "node": "core.object"}), encoding="utf-8")
     if blocked not in ("no_receipt", "old_receipt"):
-        review = verifier.verify(root, "objects", ["Entity0"] if blocked == "partial_receipt" else None)
+        kind = "ontology" if blocked == "generic_check" else "objects"
+        review = verifier.verify(root, kind, ["Entity0"] if blocked == "partial_receipt" else None)
         assert review["status"] == ("failed" if blocked == "failed_receipt" else "passed")
     if blocked == "inputs_changed":
         commit("research/report_a.md", "# 合成资料分析\n执行途中又新增合成要求。\n")
     if blocked == "dirty":
         (root / "ontology/object/Entity0.md").write_text("# 合成未保存改动\n", encoding="utf-8")
-    record = exec_records.finish_turn(root.name, record["id"], root, flow=flow, wrap_up=True)
+    record = _finish(root, flow, record)
     if blocked == "source_only":
         record["phases_seen"] = ["source"]
     if blocked in ("interrupted", "waiting"):
@@ -122,6 +154,30 @@ def test_turn_completion_only_confirms_successful_runs(extraction, monkeypatch, 
     monkeypatch.setattr(turns, "suggestions_record", lambda _session: None)
     session = SimpleNamespace(exec_id=record["id"], interrupting=False, cwd=root,
                               project_id=root.name, conversation_id="default")
+    (root / ".ontology-state/lock-extract-object.json").unlink()
     turns.end_turn(session, failed=failed)
     item = state.compute(root, flow, {"core.object": True, "core.operation": True})["core.object"]
     assert item["state"] == ("stale" if failed else "confirmed")
+
+
+def test_verification_and_release_in_one_tool_call_does_not_require_observed_phase(extraction):
+    root, flow, manager, verifier, _commit = extraction
+    record = _run(root, flow, "extract-object", "objects")
+    exec_records.update(root.name, record["id"], phases_seen=["source"])
+    review = verifier.verify(root, "objects")
+    assert review["extraction_run"]["id"] == record["id"]
+    record = _finish(root, flow, record)
+    assert record["phases_seen"] == ["source"]
+    assert completion.confirm_unchanged(manager, root, flow, record)
+
+
+def test_status_read_does_not_stamp_an_old_receipt_for_the_current_execution(extraction):
+    root, flow, manager, verifier, _commit = extraction
+    previous = _run(root, flow, "extract-object", "objects")
+    verifier.verify(root, "objects")
+    _finish(root, flow, previous)
+    current = _run(root, flow, "extract-object", "objects")
+    review = verifier.verify(root, "objects", status_only=True)
+    assert review["extraction_run"]["id"] == previous["id"]
+    current = _finish(root, flow, current)
+    assert not completion.confirm_unchanged(manager, root, flow, current)
