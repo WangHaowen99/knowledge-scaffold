@@ -241,6 +241,19 @@
         }
       }
     },
+    "tab_labels": {
+      "type": "object",
+      "description": "文档详情里摘要（summary）和正文（content）页签的名称，后端有自己的叫法时声明",
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "settings_schema": {
       "type": [
         "object",

@@ -331,7 +331,8 @@ class KbManagerPlugin(ApplicationPluginExtension):
                 query["recursive"] = "false"
             return await self._call("GET", f"/v1/kbs/{kb()}/documents", params=query)
         if method == "docs.get":
-            return await self._call("GET", f"/v1/documents/{doc()}")
+            # the detail card shows the chunk and word counts some backends only work out on request
+            return await self._call("GET", f"/v1/documents/{doc()}", params={"counts": "true"})
         if method == "docs.chunks":
             query = {"offset": int(params.get("offset") or 0), "limit": int(params.get("limit") or 20)}
             return await self._call("GET", f"/v1/documents/{doc()}/chunks", params=query)

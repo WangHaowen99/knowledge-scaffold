@@ -226,7 +226,11 @@ def _file_result(body: dict) -> dict:
 
 
 def _page_blocks(markdown: str, content_list) -> list[SourceBlock]:
-    """Page ranges of the Markdown, found by locating each content_list item in it in order."""
+    """Where each content_list item sits in the Markdown, with its page and box.
+
+    Items are located in order; each runs up to the next one found. The box is kept as
+    fractions of the page (MinerU gives thousandths of the page width and height).
+    """
 
     if isinstance(content_list, str):
         try:
@@ -235,7 +239,7 @@ def _page_blocks(markdown: str, content_list) -> list[SourceBlock]:
             return []
     if not isinstance(content_list, list):
         return []
-    starts: list[tuple[int, int]] = []
+    starts: list[tuple[int, dict]] = []
     cursor = 0
     for item in content_list:
         if (
@@ -249,13 +253,25 @@ def _page_blocks(markdown: str, content_list) -> list[SourceBlock]:
         if found < 0:
             continue
         cursor = found + len(needle)
-        if starts and starts[-1][1] == item["page_idx"]:
-            continue
         line_start = markdown.rfind("\n", 0, found) + 1
-        starts.append((0 if not starts else max(line_start, starts[-1][0]), item["page_idx"]))
+        locator = {"type": "pdf", "page": item["page_idx"] + 1}
+        box = _page_fractions(item.get("bbox"))
+        if box:
+            locator["bbox"] = box
+        starts.append((0 if not starts else max(line_start, starts[-1][0]), locator))
     blocks = []
-    for index, (start, page) in enumerate(starts):
+    for index, (start, locator) in enumerate(starts):
         end = starts[index + 1][0] if index + 1 < len(starts) else len(markdown)
         if end > start:
-            blocks.append(SourceBlock(start, end, {"type": "pdf", "page": page + 1}))
+            blocks.append(SourceBlock(start, end, locator))
     return blocks
+
+
+def _page_fractions(box) -> list[float] | None:
+    """A content_list box ``[x0, y0, x1, y1]`` in thousandths of the page, as fractions; None when malformed."""
+
+    if not isinstance(box, list) or len(box) != 4 or not all(isinstance(v, (int, float)) for v in box):
+        return None
+    if not all(0 <= v <= 1000 for v in box) or box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    return [round(v / 1000, 4) for v in box]

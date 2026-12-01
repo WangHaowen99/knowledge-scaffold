@@ -84,6 +84,12 @@ def echo_json(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=json.loads(request.content))
 
 
+def test_document_detail_asks_for_counts(call: Any) -> None:
+    call.gateway.routes[("GET", "/v1/documents/d1")] = reply(200, json={"id": "d1", "chunk_count": 3})
+    assert call("docs.get", {"doc_id": "d1"}) == {"id": "d1", "chunk_count": 3}
+    assert call.gateway.requests[-1].url.params["counts"] == "true"
+
+
 def test_action_forwards_params(call: Any) -> None:
     call.gateway.routes[("POST", "/v1/kbs/da-1/actions/rebuild_index")] = reply(
         200, json={"job": {"id": "da-job-1", "status": "queued"}})
