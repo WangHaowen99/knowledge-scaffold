@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, Mapping
 
 CAP_MANAGE = "manage"
@@ -33,6 +33,7 @@ class Principal:
     capabilities: frozenset[str]
     # empty = every knowledge base; set by X-KB-Scope on MCP connections
     kb_allowlist: tuple[str, ...] = field(default=())
+    end_user: str | None = None
 
     def require(self, capability: str) -> None:
         if capability not in self.capabilities:
@@ -105,7 +106,7 @@ def narrow(principal: Principal, requested: Iterable[str]) -> Principal:
         wanted = tuple(kb for kb in wanted if kb in principal.kb_allowlist)
         if not wanted:
             raise AuthError(403, "X-KB-Scope is outside the key's knowledge bases")
-    return Principal(principal.name, principal.capabilities, wanted)
+    return replace(principal, kb_allowlist=wanted)
 
 
 def check_scope(principal: Principal, kb_ids: Iterable[str]) -> list[str]:

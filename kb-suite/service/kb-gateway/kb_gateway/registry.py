@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -268,6 +268,9 @@ class Registry:
         for item_id in item_ids:
             groups.setdefault(self.route(item_id).id, []).append(item_id)
         return groups
+
+    def authz_ids(self, item_ids: Iterable[str]) -> set[str]:
+        return {item_id for item_id in item_ids if self.route(item_id).config.authz}
 
     def healthy(self) -> list[Backend]:
         return [b for b in self.backends if b.healthy]

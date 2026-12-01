@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    mem_limit: 192m
+    environment:
+      POSTGRES_USER: authz
+      POSTGRES_DB: authz
+      POSTGRES_PASSWORD: ${AUTHZ_DB_PASSWORD:?set AUTHZ_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:${AUTHZ_POSTGRES_PORT:-15434}:5432"
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./init-openfga.sh:/docker-entrypoint-initdb.d/10-openfga.sh:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, localhost, -U, authz, -d, authz]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  migrate:
+    image: openfga/openfga:${AUTHZ_OPENFGA_TAG:-v1.23.0}
+    mem_limit: 128m
+    command: [migrate, --datastore-engine, postgres]
+    environment:
+      OPENFGA_DATASTORE_URI: postgres://authz:${AUTHZ_DB_PASSWORD:?set AUTHZ_DB_PASSWORD}@postgres:5432/openfga?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  openfga:
+    image: openfga/openfga:${AUTHZ_OPENFGA_TAG:-v1.23.0}
+    mem_limit: 128m
+    command: [run]
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: postgres://authz:${AUTHZ_DB_PASSWORD:?set AUTHZ_DB_PASSWORD}@postgres:5432/openfga?sslmode=disable
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LOG_LEVEL: warn
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${AUTHZ_OPENFGA_PORT:-18092}:8080"
+
+  authz:
+    build: ..
+    mem_limit: 160m
+    command: [uvicorn, authz_service.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log]
+    restart: on-failure:5
+    environment:
+      AUTHZ_DATABASE_URL: postgres://authz:${AUTHZ_DB_PASSWORD:?set AUTHZ_DB_PASSWORD}@postgres:5432/authz?sslmode=disable
+      AUTHZ_OPENFGA_URL: http://openfga:8080
+      AUTHZ_ACCESS_LOG_REQUIRED: ${AUTHZ_ACCESS_LOG_REQUIRED:-true}
+      AUTHZ_ACCESS_LOG_DAYS: ${AUTHZ_ACCESS_LOG_DAYS:-90}
+      AUTHZ_KEYS: wk-sync@wk=AUTHZ_SOURCE_KEY:resources,identity,admin;gateway=AUTHZ_ACCESS_KEY:access;platform-sync@platform=AUTHZ_PLATFORM_KEY:identity;admin=AUTHZ_ADMIN_KEY:admin
+      AUTHZ_SOURCE_KEY: ${AUTHZ_SOURCE_KEY:?set AUTHZ_SOURCE_KEY}
+      AUTHZ_ACCESS_KEY: ${AUTHZ_ACCESS_KEY:?set AUTHZ_ACCESS_KEY}
+      AUTHZ_PLATFORM_KEY: ${AUTHZ_PLATFORM_KEY:?set AUTHZ_PLATFORM_KEY}
+      AUTHZ_ADMIN_KEY: ${AUTHZ_ADMIN_KEY:?set AUTHZ_ADMIN_KEY}
+      AUTHZ_AUTHSERVER_URL: ${AUTHZ_AUTHSERVER_URL:-}
+      AUTHZ_AUTHSERVER_TOKEN_ENV: ${AUTHZ_AUTHSERVER_TOKEN_ENV-${AUTHZ_CONNECTOR_TOKEN:+AUTHZ_CONNECTOR_TOKEN}}
+      AUTHZ_AUTHSERVER_SYNC_SECONDS: ${AUTHZ_AUTHSERVER_SYNC_SECONDS:-60}
+      AUTHZ_CONNECTOR_TOKEN: ${AUTHZ_CONNECTOR_TOKEN:-}
+    depends_on:
+      openfga:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${AUTHZ_HTTP_PORT:-18091}:8080"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=5)"]
+      interval: 3s
+      timeout: 6s
+      retries: 25
+
+volumes:
+  database:

@@ -1,0 +1,5 @@
+sources:
+  - id: wk
+    token_env: AUTHZ_SOURCE_KEY
+    principal_prefix: ext:wk/
+    resource_prefix: wk_

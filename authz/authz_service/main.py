@@ -1,0 +1,138 @@
+import asyncio
+import hashlib
+import json
+import logging
+from contextlib import AsyncExitStack, asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from .access_journal import Logs
+from .api import access, admin, identity, log_query, resources
+from .config import ROOT, Settings, load_sources, read_secret
+from .connector import ConnectorError, connector_caller, fetch_users
+from .deps import KeyRing
+from .engine import Engine, EngineError
+from .pdp import PDP
+from .roles import Roles
+from .store import DB_ERRORS, Store
+from .sync import Sync
+
+logger = logging.getLogger(__name__)
+
+
+async def periodic(seconds, operation, errors, message, *, immediate=False):
+    if not immediate:
+        await asyncio.sleep(seconds)
+    while True:
+        try:
+            await operation()
+        except errors:
+            logger.warning(message)
+        await asyncio.sleep(seconds)
+
+
+async def cancel_task(task):
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    settings = Settings()
+    sources = load_sources(settings.sources_file)
+    keys = KeyRing(settings.keys, sources)
+    roles = Roles(ROOT / "model/roles.yaml")
+    model = json.loads((ROOT / "model/model.json").read_text())
+    model_hash = hashlib.sha256((ROOT / "model/model.fga").read_bytes()).hexdigest()
+    if bool(settings.authserver_url) != bool(settings.authserver_token_env):
+        raise ValueError("connector requires both URL and token environment variable name")
+    async with AsyncExitStack() as stack:
+        client = await stack.enter_async_context(
+            httpx.AsyncClient(base_url=settings.openfga_url, timeout=8, trust_env=False)
+        )
+        engine = Engine(client)
+        store = await Store.connect(settings.database_url.get_secret_value(), engine, roles)
+        stack.push_async_callback(store.pool.close)
+        await store.start(sources, [caller for _, caller in keys.entries], model, model_hash)
+        sync = Sync(store, roles, sources)
+        app.state.keys = keys
+        app.state.sync = sync
+        app.state.store = store
+        app.state.pdp = PDP(store, engine, roles)
+        logs = Logs(store.pool, required=settings.access_log_required, days=settings.access_log_days)
+        app.state.logs = logs
+        retention = asyncio.create_task(
+            periodic(86400, logs.prune, DB_ERRORS, "access log retention cleanup failed", immediate=True)
+        )
+        stack.push_async_callback(cancel_task, retention)
+        recovery = asyncio.create_task(
+            periodic(5, store.recover, DB_ERRORS + (EngineError,), "authorization tuple synchronization pending")
+        )
+        stack.push_async_callback(cancel_task, recovery)
+        if settings.authserver_url:
+            token = read_secret(settings.authserver_token_env)
+            connector = await stack.enter_async_context(
+                httpx.AsyncClient(base_url=settings.authserver_url, timeout=10, trust_env=False)
+            )
+
+            async def poll():
+                users = await fetch_users(connector, token)
+                await sync.platform_users(connector_caller, users)
+
+            task = asyncio.create_task(
+                periodic(
+                    settings.authserver_sync_seconds,
+                    poll,
+                    DB_ERRORS + (httpx.HTTPError, ConnectorError, EngineError),
+                    "platform account synchronization failed",
+                    immediate=True,
+                )
+            )
+            stack.push_async_callback(cancel_task, task)
+        yield
+
+
+class ErrorResponse(access.Input):
+    detail: str
+
+
+def create_app():
+    app = FastAPI(
+        title="Authorization Service",
+        version="1.0",
+        lifespan=lifespan,
+        responses={
+            503: {"model": ErrorResponse, "description": "Dependency unavailable. Treat this response as a denial."},
+        },
+    )
+
+    async def database_error(request: Request, exc: Exception):
+        return JSONResponse(status_code=503, content={"detail": "authorization database unavailable"})
+
+    for error in DB_ERRORS:
+        app.add_exception_handler(error, database_error)
+
+    @app.exception_handler(EngineError)
+    async def engine_error(request: Request, exc: EngineError):
+        return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        details = [{field: error[field] for field in ("loc", "msg", "type")} for error in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": details})
+
+    for router in (access.router, resources.router, identity.router, admin.router, log_query.router):
+        app.include_router(router)
+
+    @app.get("/healthz", tags=["health"])
+    async def health(request: Request):
+        await request.app.state.store.health()
+        return {"status": "ok"}
+
+    return app
+
+
+app = create_app()

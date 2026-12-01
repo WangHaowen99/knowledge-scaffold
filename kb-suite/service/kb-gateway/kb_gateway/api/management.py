@@ -12,10 +12,12 @@ from fastapi.responses import Response, StreamingResponse
 
 from .. import mineru, mineru_trial, notes, ops
 from ..auth import CAP_INGEST, CAP_MANAGE, CAP_RETRIEVE, AuthError, Principal, check_scope
+from ..authz import CONFIGURE, CREATE, DELETE, EXPORT, META, RETRIEVE, VIEW, WRITE
 from ..deps import need, registry, state
 from ..registry import Backend, UpstreamError, require
+from ..request_context import RestRoute
 
-router = APIRouter(prefix="/v1")
+router = APIRouter(prefix="/v1", route_class=RestRoute)
 
 
 def _relay(response) -> Response:
@@ -79,49 +81,60 @@ async def config_meta(backend: str | None = None, _: Principal = Depends(need(CA
 
 
 @router.get("/kbs")
-async def list_kbs(_: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
-    items, unavailable = await ops.list_kbs(registry())
+async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
+    items, unavailable = await ops.list_kbs(registry(), principal)
     return {"items": items, "unavailable_backends": unavailable}
 
 
 @router.post("/kbs", status_code=201)
-async def create_kb(request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> dict:
+async def create_kb(request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
     body = await request.json()
     backend = registry().get(body.pop("backend", None))
+    await ops.require_end_user(principal, backend, CREATE)
+    if ops.protected(principal, backend):
+        policy = state().authz
+        if policy.enforcing:
+            raise UpstreamError(403, "create_in_backend_ui", "请在 WeKnora 界面创建知识库")
+        policy.removed(principal.end_user, "create_in_backend_ui", set(), "write", dropped=1)
     require(backend, "kbs.write")
     kb = await backend.json("POST", "/v1/kbs", json=body)
     return ops.annotate_kb(kb, backend)
 
 
 @router.get("/kbs/{kb_id}")
-async def get_kb(kb_id: str, _: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
+async def get_kb(kb_id: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
     backend = _kb(kb_id)
+    await ops.require_kb(registry(), principal, kb_id, META)
     require(backend)
     return ops.annotate_kb(await backend.json("GET", f"/v1/kbs/{kb_id}"), backend)
 
 
 @router.patch("/kbs/{kb_id}")
-async def patch_kb(kb_id: str, request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> dict:
+async def patch_kb(kb_id: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
     backend = _kb(kb_id)
+    await ops.require_kb(registry(), principal, kb_id, CONFIGURE, owner=backend)
     require(backend, "kbs.write")
     kb = await backend.json("PATCH", f"/v1/kbs/{kb_id}", json=await request.json())
     return ops.annotate_kb(kb, backend)
 
 
 @router.delete("/kbs/{kb_id}", status_code=204)
-async def delete_kb(kb_id: str, _: Principal = Depends(need(CAP_MANAGE))) -> Response:
+async def delete_kb(kb_id: str, principal: Principal = Depends(need(CAP_MANAGE))) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, DELETE)
     return await _forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}", "kbs.write")
 
 
 @router.post("/kbs/{kb_id}/reprocess")
-async def reprocess_kb(kb_id: str, request: Request, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def reprocess_kb(kb_id: str, request: Request, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, WRITE)
     return await _forward(_kb(kb_id), "POST", f"/v1/kbs/{kb_id}/reprocess", "kbs.reprocess", json=await request.json())
 
 
 @router.post("/kbs/{kb_id}/profile/{action}")
-async def profile(kb_id: str, action: str, _: Principal = Depends(need(CAP_MANAGE))) -> Response:
+async def profile(kb_id: str, action: str, principal: Principal = Depends(need(CAP_MANAGE))) -> Response:
     if action not in {"generate", "apply"}:
         raise UpstreamError(404, "not_found", f"未知操作 {action}")
+    await ops.require_kb(registry(), principal, kb_id, CONFIGURE)
     return await _forward(_kb(kb_id), "POST", f"/v1/kbs/{kb_id}/profile/{action}", "profile")
 
 
@@ -137,8 +150,9 @@ async def list_docs(
     offset: int = Query(0, ge=0),
     folder: str | None = None,
     recursive: bool | None = None,
-    _: Principal = Depends(need(CAP_RETRIEVE)),
+    principal: Principal = Depends(need(CAP_RETRIEVE)),
 ) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, VIEW)
     given = {
         "status": status,
         "q": q,
@@ -157,8 +171,9 @@ async def upload_doc(
     file: UploadFile = File(...),
     folder_path: str = Form(""),
     process_overrides: str = Form(""),
-    _: Principal = Depends(need(CAP_INGEST)),
+    principal: Principal = Depends(need(CAP_INGEST)),
 ) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, WRITE)
     data = await file.read()
     return await _forward(
         _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents", "ingest.file",
@@ -169,20 +184,33 @@ async def upload_doc(
 
 
 @router.post("/kbs/{kb_id}/documents/text", status_code=201)
-async def text_doc(kb_id: str, request: Request, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def text_doc(kb_id: str, request: Request, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, WRITE)
     return await _forward(
         _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/text", "ingest.text", json=await request.json()
     )
 
 
 @router.post("/kbs/{kb_id}/documents/url", status_code=201)
-async def url_doc(kb_id: str, request: Request, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def url_doc(kb_id: str, request: Request, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, WRITE)
     return await _forward(_kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/url", "ingest.url", json=await request.json())
 
 
 @router.get("/documents/{doc_id}")
-async def get_doc(doc_id: str, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
-    return _guarded(await _forward(_kb(doc_id), "GET", f"/v1/documents/{doc_id}"))
+async def get_doc(doc_id: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+    backend = _kb(doc_id)
+    await ops.require_end_user(principal, backend, VIEW)
+    require(backend)
+    response = await backend.send("GET", f"/v1/documents/{doc_id}")
+    if ops.protected(principal, backend):
+        try:
+            document = response.json()
+        except ValueError:
+            document = None
+        await ops.require_kb(registry(), principal, document.get("kb_id") if isinstance(document, dict) else None,
+                             VIEW, owner=backend)
+    return _guarded(_relay(response))
 
 
 @router.get("/documents/{doc_id}/chunks")
@@ -190,8 +218,9 @@ async def get_chunks(
     doc_id: str,
     offset: int = Query(0, ge=0),
     limit: int = Query(20, ge=1, le=200),
-    _: Principal = Depends(need(CAP_RETRIEVE)),
+    principal: Principal = Depends(need(CAP_RETRIEVE)),
 ) -> Response:
+    await ops.require_document(registry(), principal, doc_id)
     return await _forward(
         _kb(doc_id), "GET", f"/v1/documents/{doc_id}/chunks", params={"offset": offset, "limit": limit}
     )
@@ -199,8 +228,9 @@ async def get_chunks(
 
 @router.get("/documents/{doc_id}/content")
 async def get_content(
-    doc_id: str, level: str = Query("L1", pattern="^L[012]$"), _: Principal = Depends(need(CAP_RETRIEVE))
+    doc_id: str, level: str = Query("L1", pattern="^L[012]$"), principal: Principal = Depends(need(CAP_RETRIEVE))
 ) -> Response:
+    await ops.require_document(registry(), principal, doc_id)
     feature = "content.L2" if level == "L2" else None
     response = await _forward(_kb(doc_id), "GET", f"/v1/documents/{doc_id}/content", feature, params={"level": level})
     return _guarded(response) if level == "L0" else response
@@ -212,8 +242,9 @@ async def get_structure(
     offset: int = Query(0, ge=0),
     limit: int = Query(30000, ge=0, le=200000),
     heading: str | None = None,
-    _: Principal = Depends(need(CAP_RETRIEVE)),
+    principal: Principal = Depends(need(CAP_RETRIEVE)),
 ) -> Response:
+    await ops.require_document(registry(), principal, doc_id)
     params = {k: v for k, v in {"offset": offset, "limit": limit, "heading": heading}.items() if v is not None}
     return await _forward(_kb(doc_id), "GET", f"/v1/documents/{doc_id}/structure", "content.structure", params=params)
 
@@ -243,8 +274,11 @@ async def _stream(
 
 @router.get("/documents/{doc_id}/file")
 async def get_file(
-    doc_id: str, range_header: str | None = Header(None, alias="Range"), _: Principal = Depends(need(CAP_RETRIEVE)),
+    doc_id: str,
+    range_header: str | None = Header(None, alias="Range"),
+    principal: Principal = Depends(need(CAP_RETRIEVE)),
 ) -> StreamingResponse:
+    await ops.require_document(registry(), principal, doc_id, EXPORT)
     backend = _kb(doc_id)
     # a backend without documents.file.range gets no Range and answers with the whole file (200)
     headers = {"Range": range_header} if range_header and backend.has("documents.file.range") else None
@@ -252,34 +286,46 @@ async def get_file(
 
 
 @router.get("/documents/{doc_id}/assets/{name:path}")
-async def get_asset(doc_id: str, name: str, _: Principal = Depends(need(CAP_RETRIEVE))) -> StreamingResponse:
+async def get_asset(doc_id: str, name: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> StreamingResponse:
+    await ops.require_document(registry(), principal, doc_id, VIEW)
     return await _stream(_kb(doc_id), f"/v1/documents/{doc_id}/assets/{name}")
 
 
 @router.post("/documents/{doc_id}/reprocess")
-async def reprocess_doc(doc_id: str, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def reprocess_doc(doc_id: str, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await ops.require_document(registry(), principal, doc_id, WRITE)
     return await _forward(_kb(doc_id), "POST", f"/v1/documents/{doc_id}/reprocess", "documents.reprocess")
 
 
 @router.post("/documents/{doc_id}/cancel")
-async def cancel_doc(doc_id: str, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def cancel_doc(doc_id: str, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await ops.require_document(registry(), principal, doc_id, WRITE)
     return await _forward(_kb(doc_id), "POST", f"/v1/documents/{doc_id}/cancel", "documents.cancel")
 
 
 @router.delete("/documents/{doc_id}", status_code=204)
-async def delete_doc(doc_id: str, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def delete_doc(doc_id: str, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await ops.require_document(registry(), principal, doc_id, WRITE)
     return await _forward(_kb(doc_id), "DELETE", f"/v1/documents/{doc_id}", "documents.delete")
 
 
 @router.post("/documents/{doc_id}/questions/regenerate")
-async def regenerate_questions(doc_id: str, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def regenerate_questions(doc_id: str, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await ops.require_document(registry(), principal, doc_id, WRITE)
     return await _forward(_kb(doc_id), "POST", f"/v1/documents/{doc_id}/questions/regenerate", "questions")
 
 
 @router.put("/chunks/{chunk_id}/questions")
-async def put_chunk_questions(chunk_id: str, request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> Response:
+async def put_chunk_questions(chunk_id: str, request: Request,
+                              principal: Principal = Depends(need(CAP_MANAGE))) -> Response:
+    backend = _kb(chunk_id)
+    await ops.require_end_user(principal, backend, WRITE)
+    if ops.protected(principal, backend):
+        require(backend, "questions")
+        chunk = await ops.write_target(backend, f"/v1/chunks/{chunk_id}")
+        await _require_write_target(backend, principal, chunk)
     return await _forward(
-        _kb(chunk_id), "PUT", f"/v1/chunks/{chunk_id}/questions", "questions", json=await request.json()
+        backend, "PUT", f"/v1/chunks/{chunk_id}/questions", "questions", json=await request.json()
     )
 
 
@@ -288,13 +334,27 @@ async def put_chunk_questions(chunk_id: str, request: Request, _: Principal = De
 
 # A session lives on the backend that owns the knowledge base; its upload_id carries that backend's prefix.
 @router.post("/uploads", status_code=201)
-async def init_upload(request: Request, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def init_upload(request: Request, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
     body = await request.json()
-    return await _forward(_kb(str(body.get("kb_id") or "")), "POST", "/v1/uploads", "uploads", json=body)
+    kb_id = body.get("kb_id")
+    backend = _kb(str(kb_id or ""))
+    await ops.require_kb(registry(), principal, kb_id, WRITE, owner=backend)
+    result = await _forward(backend, "POST", "/v1/uploads", "uploads", json=body)
+    if backend.config.authz and isinstance(kb_id, str) and backend.owns(kb_id):
+        try:
+            upload = json.loads(result.body)
+        except ValueError:
+            upload = None
+        upload_id = upload.get("upload_id") if isinstance(upload, dict) else None
+        if isinstance(upload_id, str) and upload_id and _kb(upload_id) is backend:
+            state().upload_scopes.remember(upload_id, kb_id)
+    return result
 
 
 @router.put("/uploads/{upload_id}/parts/{index}")
-async def put_part(upload_id: str, index: int, request: Request, _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def put_part(upload_id: str, index: int, request: Request,
+                   principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await _require_upload(principal, upload_id)
     return await _forward(
         _kb(upload_id),
         "PUT",
@@ -307,8 +367,19 @@ async def put_part(upload_id: str, index: int, request: Request, _: Principal = 
 
 
 @router.post("/uploads/{upload_id}/complete", status_code=201)
-async def complete_upload(upload_id: str, _: Principal = Depends(need(CAP_INGEST))) -> Response:
-    return await _forward(_kb(upload_id), "POST", f"/v1/uploads/{upload_id}/complete", "uploads", timeout=600)
+async def complete_upload(upload_id: str, principal: Principal = Depends(need(CAP_INGEST))) -> Response:
+    await _require_upload(principal, upload_id)
+    result = await _forward(_kb(upload_id), "POST", f"/v1/uploads/{upload_id}/complete", "uploads", timeout=600)
+    state().upload_scopes.forget(upload_id)
+    return result
+
+
+async def _require_upload(principal: Principal, upload_id: str) -> None:
+    backend = _kb(upload_id)
+    kb_id = state().upload_scopes.lookup(upload_id)
+    await ops.require_end_user(principal, backend, WRITE, resource_id=kb_id)
+    if ops.protected(principal, backend):
+        await ops.require_kb(registry(), principal, kb_id, WRITE, owner=backend)
 
 
 # ---- search -------------------------------------------------------------------
@@ -323,7 +394,7 @@ async def search(request: Request, principal: Principal = Depends(need(CAP_RETRI
     kb_ids = check_scope(principal, body.get("kb_ids") or principal.kb_allowlist)
     top_k = max(1, min(int(body.get("top_k") or 8), 50))
     extra = {k: v for k, v in body.items() if k not in {"kb_ids", "top_k"}}
-    hits, failed, traces, warnings = await ops.search(registry(), kb_ids, extra, top_k)
+    hits, failed, traces, warnings = await ops.search(registry(), kb_ids, extra, top_k, principal=principal)
     out: dict = {"query": query, "items": hits}
     if failed:
         out["failed_backends"] = failed
@@ -339,18 +410,26 @@ async def search(request: Request, principal: Principal = Depends(need(CAP_RETRI
 async def grep(request: Request, principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
     body = await request.json()
     kb_ids = check_scope(principal, body.get("kb_ids") or principal.kb_allowlist)
-    return await ops.grep(registry(), kb_ids, str(body.get("pattern") or ""),
-                          max_results=max(1, min(int(body.get("max_results") or 50), ops.GREP_MAX_RESULTS)),
-                          max_lines_per_doc=max(1, min(int(body.get("max_lines_per_doc") or 10),
-                                                   ops.GREP_MAX_LINES_PER_DOC)))
+    return await ops.grep(
+        registry(),
+        kb_ids,
+        str(body.get("pattern") or ""),
+        principal=principal,
+        max_results=max(1, min(int(body.get("max_results") or 50), ops.GREP_MAX_RESULTS)),
+        max_lines_per_doc=max(1, min(int(body.get("max_lines_per_doc") or 10), ops.GREP_MAX_LINES_PER_DOC)),
+    )
 
 
 # ---- wiki ---------------------------------------------------------------------
 
 
 # the contract's wiki endpoints; anything else would reach other backend paths with the gateway's credential
-WIKI_ENDPOINTS = {"GET": {"status", "pages", "page", "graph"}, "PUT": {"page"}, "DELETE": {"page"},
-                  "POST": {"rebuild", "finalize"}}
+WIKI_ENDPOINTS = {
+    "GET": {"status", "pages", "page", "graph"},
+    "PUT": {"page"},
+    "DELETE": {"page"},
+    "POST": {"rebuild", "finalize"},
+}
 
 
 @router.api_route("/kbs/{kb_id}/wiki/{rest}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -360,13 +439,22 @@ async def wiki(kb_id: str, rest: str, request: Request) -> Response:
     if rest not in WIKI_ENDPOINTS[request.method]:
         raise UpstreamError(404, "not_found", f"没有这个 Wiki 接口：{request.method} {rest}")
     write = request.method != "GET"
-    caller(request, CAP_MANAGE if write else CAP_RETRIEVE)
+    principal = await caller(request, CAP_MANAGE if write else CAP_RETRIEVE)
+    backend = _kb(kb_id)
+    await ops.require_kb(registry(), principal, kb_id, WRITE if write else VIEW)
     body = await request.body()
-    return await _forward(
-        _kb(kb_id), request.method, f"/v1/kbs/{kb_id}/wiki/{rest}", "wiki.write" if write else "wiki.read",
-        params=dict(request.query_params), content=body or None,
+    response = await _forward(
+        backend,
+        request.method,
+        f"/v1/kbs/{kb_id}/wiki/{rest}",
+        "wiki.write" if write else "wiki.read",
+        params=dict(request.query_params),
+        content=body or None,
         headers={"Content-Type": request.headers.get("content-type", "application/json")} if body else None,
     )
+    if not write and rest == "page" and ops.protected(principal, backend):
+        await ops.require_wiki_sources(registry(), principal, backend, kb_id, json.loads(response.body))
+    return response
 
 
 # ---- v1.1: actions, jobs, views, settings, evidence, export, folders (contract section 9) -------------
@@ -396,29 +484,58 @@ async def _action(backend: Backend, scope: str, item_id: str, action: str, reque
 
 
 @router.post("/kbs/{kb_id}/actions/{action}")
-async def kb_action(kb_id: str, action: str, request: Request, _: Principal = Depends(need(CAP_MANAGE))) -> Response:
+async def kb_action(kb_id: str, action: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, WRITE)
     return await _action(_kb(kb_id), "kb", kb_id, action, request)
 
 
 @router.post("/documents/{doc_id}/actions/{action}")
 async def document_action(
-    doc_id: str, action: str, request: Request, _: Principal = Depends(need(CAP_MANAGE))
+    doc_id: str, action: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))
 ) -> Response:
+    await ops.require_document(registry(), principal, doc_id, WRITE)
     return await _action(_kb(doc_id), "document", doc_id, action, request)
 
 
 @router.get("/jobs/{job_id}")
-async def get_job(job_id: str, report: bool = False, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
-    return await _forward(_kb(job_id), "GET", f"/v1/jobs/{job_id}", "jobs", params={"report": str(report).lower()})
+async def get_job(job_id: str, report: bool = False, principal: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+    backend = _kb(job_id)
+    await ops.require_end_user(principal, backend, VIEW)
+    response = await _forward(backend, "GET", f"/v1/jobs/{job_id}", "jobs", params={"report": str(report).lower()})
+    if ops.protected(principal, backend):
+        job = json.loads(response.body)
+        if not job.get("kb_id") and job.get("doc_id") and _kb(job["doc_id"]) is backend:
+            await ops.require_document(registry(), principal, job["doc_id"])
+        else:
+            await ops.require_kb(registry(), principal, job.get("kb_id"), VIEW, owner=backend)
+    return response
 
 
 @router.post("/jobs/{job_id}/cancel")
-async def cancel_job(job_id: str, _: Principal = Depends(need(CAP_MANAGE))) -> Response:
-    return await _forward(_kb(job_id), "POST", f"/v1/jobs/{job_id}/cancel", "jobs")
+async def cancel_job(job_id: str, principal: Principal = Depends(need(CAP_MANAGE))) -> Response:
+    backend = _kb(job_id)
+    await ops.require_end_user(principal, backend, WRITE)
+    if ops.protected(principal, backend):
+        require(backend, "jobs")
+        job = await ops.write_target(backend, f"/v1/jobs/{job_id}")
+        await _require_write_target(backend, principal, job)
+    return await _forward(backend, "POST", f"/v1/jobs/{job_id}/cancel", "jobs")
+
+
+async def _require_write_target(backend: Backend, principal: Principal, target: dict) -> None:
+    doc_id = target.get("doc_id")
+    kb_id = target.get("kb_id")
+    if not kb_id and isinstance(doc_id, str) and doc_id and _kb(doc_id) is backend:
+        await ops.require_document(registry(), principal, doc_id, WRITE)
+    else:
+        await ops.require_kb(registry(), principal, kb_id, WRITE, owner=backend)
 
 
 @router.get("/kbs/{kb_id}/jobs")
-async def list_jobs(kb_id: str, status: str | None = None, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+async def list_jobs(
+    kb_id: str, status: str | None = None, principal: Principal = Depends(need(CAP_RETRIEVE))
+) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, VIEW)
     return await _forward(
         _kb(kb_id), "GET", f"/v1/kbs/{kb_id}/jobs", "jobs", params={"status": status} if status else None
     )
@@ -433,12 +550,14 @@ async def _view(backend: Backend, scope: str, item_id: str, view: str) -> Respon
 
 
 @router.get("/kbs/{kb_id}/views/{view}")
-async def kb_view(kb_id: str, view: str, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+async def kb_view(kb_id: str, view: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, VIEW)
     return await _view(_kb(kb_id), "kb", kb_id, view)
 
 
 @router.get("/documents/{doc_id}/views/{view}")
-async def document_view(doc_id: str, view: str, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+async def document_view(doc_id: str, view: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+    await ops.require_document(registry(), principal, doc_id)
     return await _view(_kb(doc_id), "document", doc_id, view)
 
 
@@ -449,8 +568,9 @@ async def get_backend_settings(backend: str | None = None, _: Principal = Depend
 
 
 @router.put("/settings")
-async def put_backend_settings(request: Request, backend: str | None = None,
-                               _: Principal = Depends(need(CAP_MANAGE))) -> Response:
+async def put_backend_settings(
+    request: Request, backend: str | None = None, _: Principal = Depends(need(CAP_MANAGE))
+) -> Response:
     values = await request.json()
     if not isinstance(values, dict):
         raise UpstreamError(400, "bad_request", "设置必须是对象")
@@ -462,8 +582,12 @@ async def put_backend_settings(request: Request, backend: str | None = None,
 async def get_mineru(_: Principal = Depends(need(CAP_MANAGE))) -> dict:
     """What the page opens on, without asking any backend or MinerU: the saved setting and the kept checks."""
 
-    return {"saved": state().mineru.load(), "modes": list(mineru.MODES), "checks": state().mineru_checks.all(),
-            "backends": mineru.brief(registry())}
+    return {
+        "saved": state().mineru.load(),
+        "modes": list(mineru.MODES),
+        "checks": state().mineru_checks.all(),
+        "backends": mineru.brief(registry()),
+    }
 
 
 @router.get("/mineru/status")
@@ -514,7 +638,9 @@ async def check_mineru_mode(request: Request, _: Principal = Depends(need(CAP_MA
 @router.get("/evidence/{anchor_id}")
 async def get_evidence(anchor_id: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
     # anchors are "{docId}:{type}:{index}": the document id decides the backend
-    backend = _kb(anchor_id.split(":", 1)[0])
+    doc_id = anchor_id.split(":", 1)[0]
+    backend = _kb(doc_id)
+    await ops.require_end_user(principal, backend, RETRIEVE)
     require(backend, "evidence")
     evidence = await backend.json("GET", f"/v1/evidence/{anchor_id}")
     if not isinstance(evidence, dict):
@@ -522,12 +648,14 @@ async def get_evidence(anchor_id: str, principal: Principal = Depends(need(CAP_R
     # a scoped connection only reads evidence from its own knowledge bases
     if principal.kb_allowlist and evidence.get("kb_id") not in principal.kb_allowlist:
         raise AuthError(403, "knowledge base outside this connection's scope")
+    await ops.require_kb(registry(), principal, evidence.get("kb_id"), RETRIEVE, owner=backend)
     return evidence
 
 
 @router.get("/documents/{doc_id}/export/{fmt}")
-async def export_doc(doc_id: str, fmt: str, _: Principal = Depends(need(CAP_RETRIEVE))) -> StreamingResponse:
+async def export_doc(doc_id: str, fmt: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> StreamingResponse:
     backend = _kb(doc_id)
+    await ops.require_document(registry(), principal, doc_id, EXPORT)
     require(backend, "documents.export")
     if fmt not in backend.declared("export_formats"):
         raise UpstreamError(501, "unsupported", f"{backend.config.label} 不能导出为 {fmt}", backend.id)
@@ -535,11 +663,14 @@ async def export_doc(doc_id: str, fmt: str, _: Principal = Depends(need(CAP_RETR
 
 
 @router.get("/kbs/{kb_id}/folders")
-async def list_folders(kb_id: str, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+async def list_folders(kb_id: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, VIEW)
     return await _forward(_kb(kb_id), "GET", f"/v1/kbs/{kb_id}/folders", "folders")
 
 
 @router.delete("/kbs/{kb_id}/folders", status_code=204)
-async def delete_folder(kb_id: str, path: str = Query(..., min_length=1),
-                        _: Principal = Depends(need(CAP_INGEST))) -> Response:
+async def delete_folder(
+    kb_id: str, path: str = Query(..., min_length=1), principal: Principal = Depends(need(CAP_INGEST))
+) -> Response:
+    await ops.require_kb(registry(), principal, kb_id, WRITE)
     return await _forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}/folders", "folders.delete", params={"path": path})
