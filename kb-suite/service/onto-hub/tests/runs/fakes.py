@@ -96,6 +96,9 @@ class FakeRegistry:
     async def get_package(self, package_id: str) -> dict | None:
         return self.packages.get(package_id)
 
+    def list_packages(self, caller) -> list[tuple[dict, str]]:
+        return [(row, "owner") for row in self.packages.values()]
+
     async def get_version(self, package_id: str, version: str) -> dict | None:
         return self.versions.get((package_id, version))
 

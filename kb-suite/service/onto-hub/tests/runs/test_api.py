@@ -135,8 +135,10 @@ async def test_agents_and_shared_settings(hub):
     assert (await hub.client.put("/v1/agents/kb-nobody", json={"enabled": True},
                                  headers=hub.headers("local"))).status_code == 404
 
+    # a draft (a build that has not published) is not counted
+    hub.registry.packages["draft"] = {"id": "draft", "name": "草稿", "status": "draft", "current_version": None}
     shared = (await hub.client.get("/v1/shared-settings", headers=hub.headers())).json()
-    assert shared == {"model": {"name": "qwen-plus"}, "knowledge": {"kbs": 4, "packages": None},
+    assert shared == {"model": {"name": "qwen-plus"}, "knowledge": {"kbs": 4, "packages": 1},
                       "datasources": {"connectors": 2}, "sandbox": {"enabled": True}}
     denied = await hub.client.put("/v1/shared-settings", json={"model": {"name": "m2"}}, headers=hub.headers())
     assert denied.status_code == 403

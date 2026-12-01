@@ -257,6 +257,7 @@ function PkgPop({ handle, agent, close }: { handle: ContextHandle; agent: AgentI
   const current = handle.ctx.package;
   const versionOf = (pkg: PackageItem) => chosen[pkg.id]
     ?? (current?.id === pkg.id ? current.version : pkg.current_version || pkg.latest_version || '');
+  // the consumer answers from a published version; a draft (a build that has not published yet) is only for modeling
   const usable = (pkg: PackageItem) => forModel || Boolean(pkg.current_version);
   const pick = (pkg: PackageItem, version = versionOf(pkg)) => {
     if (!usable(pkg)) return;
@@ -264,14 +265,16 @@ function PkgPop({ handle, agent, close }: { handle: ContextHandle; agent: AgentI
     void handle.update({ package: ref });
     close();
   };
-  const list = (data || []).filter((pkg) => !query.trim() || pkg.name.toLowerCase().includes(query.trim().toLowerCase()));
+  const list = (data || [])
+    .filter(usable)
+    .filter((pkg) => !query.trim() || pkg.name.toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <>
       <Search value={query} onChange={setQuery} placeholder="搜索本体包" />
       {list.map((pkg) => {
         const version = versionOf(pkg);
         return (
-          <div key={pkg.id} className={`kbo-pr${usable(pkg) ? '' : ' kbo-off'}`} onClick={() => pick(pkg)}>
+          <div key={pkg.id} className="kbo-pr" onClick={() => pick(pkg)}>
             <Tile id={pkg.id} name={pkg.name} />
             <div className="kbo-tx"><b>{pkg.name}</b><i>{packageMeta(pkg)}</i></div>
             {version && usable(pkg) ? (

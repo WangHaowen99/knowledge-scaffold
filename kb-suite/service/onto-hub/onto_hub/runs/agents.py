@@ -116,12 +116,13 @@ class AgentInfo:
         return await self.s.data.connectors(await identity.for_audience("onto-data", "data:read"))
 
     async def _packages(self, caller: Caller) -> int | None:
+        """Packages the caller can use: visible to them and with a current version (drafts are not counted)."""
         # not in RegistryPort: used when the registry offers it
-        count = getattr(self.s.registry, "count_packages", None)
-        if count is None:
+        listing = getattr(self.s.registry, "list_packages", None)
+        if listing is None:
             return None
         try:
-            return int(await count(caller))
+            return sum(1 for row, _role in listing(caller) if row.get("current_version"))
         except ApiError:
             return None
 
