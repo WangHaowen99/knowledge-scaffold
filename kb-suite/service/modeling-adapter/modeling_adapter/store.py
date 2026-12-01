@@ -231,6 +231,11 @@ class Store:
     def question(self, qid: str) -> dict | None:
         return self._question(self._one("SELECT * FROM questions WHERE id=?", (qid,)))
 
+    def move_question(self, qid: str, rid: str) -> dict | None:
+        """An open question goes on with another run (its first run ended before anyone answered it)."""
+        self._run("UPDATE questions SET run_id=? WHERE id=? AND state='open'", (rid, qid))
+        return self.question(qid)
+
     def question_by_ref(self, wid: str, kind: str, engine_ref: str) -> dict | None:
         return self._question(self._one("SELECT * FROM questions WHERE workspace_id=? AND kind=? AND engine_ref=?",
                                          (wid, kind, engine_ref)))

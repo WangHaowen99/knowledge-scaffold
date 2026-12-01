@@ -131,6 +131,15 @@ async def test_materials_upload_list_and_sources(adapter, engine):
                    "source": SOURCE, "state": "converted", "read": "none", "used": False}
 
 
+async def test_material_names_the_engine_cannot_cite_are_rewritten(adapter, engine):
+    wid = await _workspace(adapter)
+    resp = await _upload(adapter, wid, "巡检规程（2024 修订）、附录#2.md", {**SOURCE, "title": "巡检规程（2024 修订）"})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["path"] == "resource/others/巡检规程（2024_修订）_附录_2.md"
+    rows = (await adapter.call("GET", f"/v1/workspaces/{wid}/materials")).json()
+    assert rows[0]["source"]["title"] == "巡检规程（2024 修订）"
+
+
 async def test_material_meta_and_size_are_checked(adapter):
     wid = await _workspace(adapter)
     resp = await adapter.call("POST", f"/v1/workspaces/{wid}/materials", files={"file": ("a.md", b"x", "text/plain")},

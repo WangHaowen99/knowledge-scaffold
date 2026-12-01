@@ -8,7 +8,11 @@ conversation the run works in and the project stream (P-15) — and re-reads sna
 rules_metrics → validate. For each step it asks the engine what to do next (FL-02) and does it when the suggestion
 belongs to that step or is about the conversation (retry, resume, answer first); otherwise it starts the node
 (FL-05). A step is done when its node is confirmed on the mainline (FL-01). The assistant's questions become
-contract ``question`` events; answers go back with S-11.
+contract ``question`` events; answers go back with S-11. Before each action the run also asks the user the
+decisions the assistant registered in the blueprint but left unanswered (BP-01 ``questions[]``; the engine lists
+them only in its inbox and does not wait for them), and answers them with BP-02, so the next command applies them.
+When check reports still hold unhandled items (FL-01 ``stage`` 校验待审阅), the validate command goes with the
+engine's own inbox wording for them: a plain re-run writes new reports and leaves the old items as they are.
 
 ``auto`` (自主): research runs first (on an L4 project the engine answers its questions by policy), then the
 blueprint's goal question if any goes to the user, then one auto-build run (AB-03/AB-04) covers the remaining
@@ -21,7 +25,8 @@ already has objects and operations) is not one of the contract's steps: the run 
 re-runs the mainline instead, which also refreshes everything the new materials touch.
 
 The assistant's own prose is not forwarded: the run reports each finished step as one sentence built from
-engine facts. Only replies to the user's own words (``steer``) are forwarded, until that round ends.
+engine facts. Only replies to the user's own words (``steer``) are forwarded, until that round ends, and the
+assistant's last words when a step cannot be finished (they say what it still waits for).
 
 Tokens: background work runs as the run's user (``identity`` keeps that user's latest delegation). When no
 usable delegation is left, the run waits (``state: waiting_user, reason: delegation_expired``) and a later
@@ -63,6 +68,11 @@ TASK_DONE = ("done", "failed", "interrupted", "cancelled")
 AUTOBUILD_ENDED = ("completed", "stopped", "budget_exhausted", "failed", "converted")
 AUTOBUILD_OVERRIDES = {"scope": {"include_optional": True}}
 PROVENANCE_CONCURRENCY = 8
+# FL-01 ``stage`` while a check report under reports/ has an unhandled ``[ ]`` item: the validate node is not done
+# until they are handled. The engine's inbox sends ``/ontology-validate`` with this request for one report (IN-02
+# ``send_to_assistant``); it does not list numbered items (``12. [ ]``) though they block too, so ask for all.
+REPORTS_PENDING_STAGE = "校验待审阅"
+REPORTS_PENDING_TEXT = "处理 reports/ 下各份检查报告里还没处理的 [ ] 条目，包括之前几轮报告里留下的"
 
 
 class StepFailed(Exception):
@@ -236,6 +246,10 @@ class RunDriver:
         self.check: dict | None = None
         self.check_head = ""
         self.last_error = ""
+        # FL-01 ``stage`` (the engine's linear stage) at the last flow read
+        self.stage = ""
+        # the assistant's last words in the round the last action started (cleaned)
+        self.last_reply = ""
         self.answered = asyncio.Event()
 
     # ---- lifecycle ----
@@ -259,6 +273,11 @@ class RunDriver:
         except StepFailed as exc:
             self.forced[exc.step] = "failed"
             await self._emit_steps()
+            last_words = ""
+            with contextlib.suppress(ApiError, httpx.HTTPError):  # the run still has to end with ``finished``
+                last_words = await self._last_words()
+            if last_words:
+                await self.log.emit("message", {"text": last_words})
             await self._finish("failed", exc.code, exc.message)
         except ApiError as exc:
             if exc.code == "auth_required":
@@ -341,6 +360,15 @@ class RunDriver:
             await self._handle(self.queue.get_nowait())
         return True
 
+    async def _last_words(self) -> str:
+        """The assistant's last words in the last round: its message can still be on the stream when the
+        conversation already reads idle, so take what has arrived and give it one poll if there is none."""
+        while not self.queue.empty():
+            await self._handle(self.queue.get_nowait())
+        if not self.last_reply:
+            await self._pump(self.poll_s)
+        return self.last_reply
+
     async def _handle(self, envelope: dict) -> None:
         kind = str(envelope.get("type") or "")
         data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
@@ -363,9 +391,11 @@ class RunDriver:
                 self.forward_replies = False  # the round that answered the user's words is over
         elif kind == "session.error":
             self.last_error = str(data.get("message") or "")
-        elif kind == "message.assistant" and self.forward_replies:
+        elif kind == "message.assistant":
             text = tr.clean_text(data.get("text_md"))
             if text:
+                self.last_reply = text
+            if text and self.forward_replies:
                 await self.log.emit("message", {"text": text})
         elif kind == "question.asked":
             await self._on_question(data)
@@ -388,15 +418,43 @@ class RunDriver:
     async def _on_question(self, question: dict) -> None:
         if question.get("state") not in (None, "open"):
             return
-        data = tr.engine_question(question)
+        title = str(question.get("title") or "")
+        # a card asks a registered decision with the registered title; its sources are only in the blueprint
+        registered: list[dict] = []
+        with contextlib.suppress(ApiError):  # the card goes out without them rather than not at all
+            registered = await self._blueprint_questions()
+        sources = next((item.get("sources") or [] for item in registered if item.get("title") == title), [])
+        data = tr.engine_question(question, paths=await self._material_paths(),
+                                  sources=[str(item) for item in sources if isinstance(item, str)])
         await self._ask("conversation", str(question.get("question_id") or ""),
                         str(self.data.get("conversation_id") or ""), data)
+
+    async def _blueprint_questions(self) -> list[dict]:
+        """BP-01 ``questions[]``; none when the engine cannot read the blueprint (that alone does not stop a build)."""
+        try:
+            blueprint = await self.engine.blueprint(self.pid)
+        except ApiError as exc:
+            if exc.code in ("auth_required", "unavailable"):
+                raise
+            logger.info("run %s: blueprint not readable: %s", self.run_id, exc.message)
+            return []
+        return [item for item in (blueprint or {}).get("questions") or [] if isinstance(item, dict)]
+
+    async def _material_paths(self) -> list[str]:
+        """The engine's material paths (R-01), so anchors keep names with brackets and spaces whole."""
+        paths = set(self.store.material_sources(self.workspace["id"]))
+        with contextlib.suppress(ApiError):
+            paths.update(str(item.get("path") or "") for item in await self.engine.resources(self.pid))
+        return sorted(path for path in paths if path)
 
     async def _ask(self, kind: str, engine_ref: str, conversation_id: str, data: dict) -> None:
         row, created = self.store.add_question(wid=self.workspace["id"], rid=self.run_id, kind=kind,
                                                engine_ref=engine_ref, conversation_id=conversation_id, data=data)
         if not created:
-            return
+            # a blueprint question stays open in the engine after the run that asked it ended: ask it again here
+            if kind != "blueprint" or row["state"] != "open" or row["run_id"] == self.run_id:
+                return
+            row = self.store.move_question(row["id"], self.run_id) or row
         await self.log.emit("question", {"question_id": row["id"], **data})
         await self._waiting_changed()
 
@@ -475,6 +533,7 @@ class RunDriver:
     async def _refresh_flow(self) -> None:
         flow = await self.engine.flow(self.pid)
         self.nodes = tr.nodes_by_id(flow)
+        self.stage = str(flow.get("stage") or "")
         self.flow_dirty = False
         await self._dismiss_update()
         for step in tr.BUILD_STEPS:
@@ -562,6 +621,7 @@ class RunDriver:
             self._save(start_entries=self.start_entries)
         flow = await self.engine.flow(self.pid)
         self.nodes = tr.nodes_by_id(flow)
+        self.stage = str(flow.get("stage") or "")
         self.done_seen = {step for step in tr.BUILD_STEPS if tr.step_state(self.nodes.get(tr.NODE[step])) == "done"}
         await self._dismiss_update()
         await self._emit_steps()
@@ -578,15 +638,15 @@ class RunDriver:
     # ---- guided ----
 
     async def _guided(self) -> None:
+        # blueprint questions are asked before the next action (``_drive_step``): its command applies the answers
         for step in tr.BUILD_STEPS:
             await self._drive_step(step)
-            if step == "research":
-                await self._goal_question()
         self.current_step = ""
 
     async def _drive_step(self, step: str) -> None:
         node_id = tr.NODE[step]
         self.current_step = step
+        self.last_error = ""
         attempts = 0
         stuck = 0
         while True:
@@ -595,8 +655,10 @@ class RunDriver:
             if state in ("done", "skipped"):
                 return
             if attempts >= STEP_ATTEMPTS:
-                reason = f"：{self.last_error}" if self.last_error else ""
-                raise StepFailed(step, f"「{tr.TITLE[step]}」没能完成{reason}")
+                reason = self._why_not_done(step)
+                raise StepFailed(step, f"「{tr.TITLE[step]}」没能完成" + (f"：{reason}" if reason else ""))
+            if await self._decisions():
+                continue  # answered meanwhile: look at the flow again before acting
             action = self._pick(await self.engine.suggestions(self.pid, self._cid()), node_id, attempts)
             if action is None and state == "running" and stuck < STUCK_POLLS:
                 stuck += 1
@@ -611,8 +673,21 @@ class RunDriver:
                 continue
             stuck = 0
             attempts += 1
-            task_id = await self._execute(action)
+            task_id = await self._execute(action, self._hint(step, action))
             await self._wait_round(task_id)
+
+    def _hint(self, step: str, action: Action) -> str:
+        """What goes with the step's own command besides the user's instruction."""
+        if step == "validate" and action.kind in ("start", "command") and self.stage == REPORTS_PENDING_STAGE:
+            return REPORTS_PENDING_TEXT
+        return ""
+
+    def _why_not_done(self, step: str) -> str:
+        if self.last_error:
+            return self.last_error
+        if step == "validate" and self.stage == REPORTS_PENDING_STAGE:
+            return "检查报告里还有没处理的问题"
+        return ""
 
     def _cid(self) -> str:
         return str(self.data.get("conversation_id") or "")
@@ -642,28 +717,30 @@ class RunDriver:
             return Action("send", text=str(action.get("text") or "继续"))
         return None
 
-    async def _execute(self, action: Action) -> str:
+    async def _execute(self, action: Action, hint: str = "") -> str:
         """Send one action to the engine; returns the command task id when there is one."""
         cid = self._cid()
         self.busy_seen = False
+        self.last_reply = ""
         instruction = ""
         if action.kind in ("start", "command", "send"):
             instruction, self.instruction_pending = self.instruction_pending, ""
+        extra = "\n\n".join(part for part in (instruction, hint) if part)
         try:
             if action.kind == "start":
                 target = tr.node_target(self.nodes.get(action.node))
-                if instruction and target:
-                    reply = await self.engine.command(self.pid, cid, target, instruction)
+                if extra and target:
+                    reply = await self.engine.command(self.pid, cid, target, extra)
                 else:
                     reply = await self.engine.start_node(self.pid, action.node, cid)
             elif action.kind == "command":
-                reply = await self.engine.command(self.pid, cid, action.text.strip(), instruction)
+                reply = await self.engine.command(self.pid, cid, action.text.strip(), extra)
             elif action.kind == "retry":
                 reply = await self.engine.retry(self.pid, cid)
             elif action.kind == "resume":
                 reply = await self.engine.resume_exec(self.pid, action.exec_id, cid)
             else:
-                text = f"{action.text}\n\n{instruction}" if instruction else action.text
+                text = f"{action.text}\n\n{extra}" if extra else action.text
                 reply = await self.engine.send_message(self.pid, cid, text)
         except ApiError as exc:
             if exc.code in ("auth_required", "unavailable"):
@@ -721,7 +798,7 @@ class RunDriver:
         if not self.data.get("autobuild_run_id"):
             await self.engine.set_build_mode(self.pid, "L4")
             await self._drive_step("research")
-            await self._goal_question()
+            await self._decisions()
             try:
                 preview = await self.engine.autobuild_preview(self.pid, AUTOBUILD_OVERRIDES)
             except ApiError as exc:
@@ -781,21 +858,30 @@ class RunDriver:
             await self._wait_answers(self._refresh_suspensions)
             await self._wait_round()
 
-    # ---- goal question (blueprint) ----
+    # ---- blueprint questions: the goal question, registered decisions ----
 
-    async def _goal_question(self) -> None:
-        pending = _pending_goal(await self.engine.blueprint(self.pid))
-        for item in pending:
-            await self._ask("blueprint", str(item.get("id")), "", tr.blueprint_question(item))
+    async def _decisions(self) -> bool:
+        """Ask the blueprint's unanswered questions and wait for the answers; True when it waited.
+
+        ``guided`` asks every one: a decision the assistant registered (``blueprint.py ask``) without putting it on a
+        card stays unanswered in the engine, which builds on regardless. ``auto`` asks the goal question only;
+        the engine's policy decides the rest."""
+        pending = _pending_questions(await self._blueprint_questions(), goal_only=self.mode == "auto")
         if pending:
-            await self._wait_answers(self._recheck_goal)
+            paths = await self._material_paths()
+            for item in pending:
+                await self._ask("blueprint", str(item.get("id")), "", tr.blueprint_question(item, paths=paths))
+        if not any(row["kind"] == "blueprint" for row in self._open_questions()):
+            return False
+        await self._wait_answers(self._recheck_decisions)
+        return True
 
-    async def _recheck_goal(self) -> None:
-        blueprint = await self.engine.blueprint(self.pid)
-        for item in (blueprint or {}).get("questions") or []:
+    async def _recheck_decisions(self) -> None:
+        for item in await self._blueprint_questions():
             row = self.store.question_by_ref(self.workspace["id"], "blueprint", str(item.get("id")))
-            if row is not None and row["state"] == "open" and item.get("answer"):
-                await self.resolve(row, item.get("answer") or {}, "user")
+            answer = item.get("answer") or {}
+            if row is not None and row["state"] == "open" and answer:
+                await self.resolve(row, answer, "policy" if answer.get("by") == "auto" else "user")
 
     # ---- conclusion ----
 
@@ -960,10 +1046,10 @@ class RunManager:
         self.drivers.clear()
 
 
-def _pending_goal(blueprint: dict | None) -> list[dict]:
-    """The blueprint's goal questions nobody answered (the engine never answers them by policy)."""
-    questions = (blueprint or {}).get("questions") or []
-    return [item for item in questions if item.get("kind") == "goal" and not item.get("answer")]
+def _pending_questions(questions: list[dict], *, goal_only: bool) -> list[dict]:
+    """The blueprint questions nobody answered; ``goal_only``: just the goal question (never answered by policy)."""
+    return [item for item in questions
+            if not item.get("answer") and item.get("id") and (item.get("kind") == "goal" or not goal_only)]
 
 
 def finished(run: dict) -> bool:

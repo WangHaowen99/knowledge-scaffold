@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import posixpath
+import re
 from pathlib import Path, PurePosixPath
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urljoin, urlsplit
@@ -47,6 +48,10 @@ MAX_MATERIALS = 500
 MAX_BASE_ZIP_BYTES = 64 * 1024 * 1024
 DEFAULT_GOAL = "用上传的资料构建「{name}」本体包：整理业务对象、操作、规则和指标。"
 MODES = ("guided", "auto")
+# The engine's report checker reads a source location up to whitespace or 「|，。；、」, so a material whose name
+# holds one of them can never be cited and the research report never passes; ``#`` starts the place in an anchor
+# (``file:<path>#p:3``) for the engine and for onto-hub alike.
+ENGINE_NAME_BREAKS = re.compile(r"[\s|，。；、#]+")
 
 
 def _engine_factory(settings: Settings, identity: Identity,
@@ -95,7 +100,10 @@ def _under(base: str, url: str) -> bool:
 
 
 def _safe_filename(name: str) -> str:
+    """The material's file name in the engine. Characters the engine cannot read back in a source location become
+    ``_`` (see ``ENGINE_NAME_BREAKS``); the original title stays in ``meta.source``."""
     base = PurePosixPath(str(name or "").replace("\\", "/")).name.lstrip(".").strip()
+    base = ENGINE_NAME_BREAKS.sub("_", base)
     if not base:
         raise ApiError("bad_request", "文件名不合法")
     return base

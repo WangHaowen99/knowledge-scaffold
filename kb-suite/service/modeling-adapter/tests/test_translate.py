@@ -114,3 +114,32 @@ def test_changes_sentences_and_results():
     assert tr.names_text(["a", "b", "c", "d"]) == "「a」「b」「c」等 4 个"
     assert tr.counts_delta(counts, {"objects": 1, "operations": 0}) == {"operations": 1, "rules": 2}
     assert tr.counts_delta(counts, None) == {}
+
+
+def test_anchors_keep_material_names_with_brackets_and_spaces():
+    paths = ["resource/others/规程（2024 修订）.pdf", "resource/others/规程.pdf", "resource/excel/台账.xlsx"]
+    sources = ["resource/others/规程（2024 修订）.pdf 第 12 页：超过 1% 上报",
+               "ontology/rule/超限上报.md：超过 1.5% 上报",
+               "resource/others/规程.pdf#page:3。", "resource/excel/台账.xlsx#sheet:泵!A1，见表头"]
+    assert tr.source_anchors(sources, paths) == ["file:resource/others/规程（2024 修订）.pdf#p:12",
+                                                 "file:resource/others/规程.pdf#p:3",
+                                                 "file:resource/excel/台账.xlsx#sheet:泵!A1"]
+    assert tr.source_anchors(sources, []) == []
+    # the pattern alone cuts such a name at the bracket; with the paths known it is kept whole
+    text = "见 resource/others/规程（2024 修订）.pdf#p:2 和 resource/others/附录.pdf"
+    assert tr.anchors_in(text) == ["file:resource/others/规程", "file:resource/others/附录.pdf"]
+    assert tr.anchors_in(text, paths=paths) == ["file:resource/others/规程（2024 修订）.pdf#p:2",
+                                                "file:resource/others/附录.pdf"]
+
+
+def test_blueprint_decision_question():
+    question = {"id": "q1", "title": "上报线按哪个口径？", "background": "现有规则和修订版不一样。", "category": "冲突",
+                "options": [{"id": "A", "label": "按修订版", "effect": "改规则"},
+                            {"id": "B", "label": "保留现有", "effect": "不改"}],
+                "recommended": "A", "sources": ["resource/others/规程.pdf 第 3 页：…"], "answer": None}
+    assert tr.blueprint_question(question, paths=["resource/others/规程.pdf"]) == {
+        "title": "上报线按哪个口径？", "background": "现有规则和修订版不一样。",
+        "anchors": ["file:resource/others/规程.pdf#p:3"],
+        "options": [{"id": "A", "label": "按修订版", "recommended": True},
+                    {"id": "B", "label": "保留现有", "recommended": False}],
+        "allow_custom": True, "multi": False}

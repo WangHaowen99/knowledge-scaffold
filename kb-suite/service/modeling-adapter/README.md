@@ -8,11 +8,11 @@
 | 契约 | onto-modeling（接口编号见它的 `docs/api-v1.md`，以代码为准） |
 |---|---|
 | `POST /v1/workspaces` | 新建项目 `P-02`；给了 `base` 时从 onto-hub 取版本 zip，`U-01`（`project_import`）+ `P-11` 导入为已发布包，再 `PATCH` 写目标。一个包一个工作区，再调同一个 `package_id` 返回原来那个 |
-| `POST/GET /v1/workspaces/{wid}/materials` | `R-02` 上传；`R-01` + 资料地图 `R-07` 列出。`meta.source` 存在本服务的 SQLite 里，资料路径 → 知识库文档 |
+| `POST/GET /v1/workspaces/{wid}/materials` | `R-02` 上传；`R-01` + 资料地图 `R-07` 列出。`meta.source` 存在本服务的 SQLite 里，资料路径 → 知识库文档。文件名里的空白、`|，。；、#` 换成 `_`（引擎的出处核验读到这些字符就断开，带它们的资料永远核验不过）；原名留在 `meta.source.title` |
 | `POST /v1/workspaces/{wid}/runs` | `guided`：本次构建自己的对话里逐步做，每步先看 `FL-02` 下一步，属于这一步的照做，否则 `FL-05` 开始节点；`auto`：项目切到 L4，先做资料分析，再 `AB-03/04` 自主构建 |
 | `GET …/runs/{rid}/events` | 对话流 `S-13` + 项目流 `P-15` + 快照（`FL-01`、`S-05`、`AB-05`）翻成契约 §6 的事件；可续读（`?after=`、`Last-Event-ID`），事件存在 SQLite 里，重启后照样续 |
 | `POST …/runs/{rid}/steer`、`cancel` | `S-07` 插话；陪伴打断 `S-08`，自主构建在安全点停 `AB-07` |
-| `POST /v1/workspaces/{wid}/questions/{qid}/answer` | 对话里的提问 `S-11`；蓝图的目标问题 `BP-02`；自主构建挂起的问题 `AB-15` |
+| `POST /v1/workspaces/{wid}/questions/{qid}/answer` | 对话里的提问 `S-11`；蓝图里的问题（目标问题、登记的决定）`BP-02`；自主构建挂起的问题 `AB-15` |
 | `GET …/publish/check` | `PB-01` 门禁 + 条目出处（`ST-03` 每个条目 `ST-06` 有没有 `file:` 出处） |
 | `POST …/releases`、`GET …/releases/{ref}/package.zip` | `PB-03`（数据绑定放宽发布，映射由 onto-data 管）、`PB-07`；响应带 `hub_ref` |
 
@@ -25,17 +25,26 @@
 - `materials`：资料地图按 `meta.source.folder` 聚合，`name` 是完整的文件夹路径（onto-hub 再换成相对用户所选文件夹的叫法）；
   被资料分析报告引用或抽出了条目的算「选用」；
 - `message`：每一步做完一句话，只用引擎事实拼（数量、新增条目名、和基础版本是否一致）；助手自己的正文不转，
-  只有用户 `steer` 之后那一轮的回复转（去掉 `[[链接]]` 等标记）。不发 `message.delta`：引擎的流式片段带着标记，
-  拼不干净；
+  只有用户 `steer` 之后那一轮的回复转（去掉 `[[链接]]` 等标记），以及一步没能做完时助手最后那段话（它说了还在等什么）。
+  不发 `message.delta`：引擎的流式片段带着标记，拼不干净；
 - `question` / `question.resolved`：选项去掉「其他，我来说」（改为 `allow_custom`），去掉「（推荐）」标记改成
-  `recommended`；出处锚点取 `anchors` 和正文里的 `file:resource/…`。引擎那边超时、打断掉的问题记成
+  `recommended`；出处锚点取 `anchors`、同一题在决定清单里登记的 `sources`、正文里的 `file:resource/…`，资料路径按
+  引擎的资料清单整段认（名字里有括号、空格也不截断），条目文件不算出处。引擎那边超时、打断掉的问题记成
   `{by: "policy", withdrawn: true}`；
+- 蓝图里没答的问题（`BP-01 questions[]`）：`guided` 在每次发命令前都问——助手登记了决定却没出卡时，引擎只把它放进
+  待处理、照旧往下建，这里不问就没人看得到；答案经 `BP-02` 写回，下一条命令照它改。`auto` 只问目标问题，其余由引擎
+  按策略代答。上一次构建没答完就结束的，下一次构建再问；
 - `check`：结构与引用（知识包结构、确定性契约、求解契约门禁合并）、条目出处 `有出处 / 全部`（八成以上算通过）、
   数据绑定（没对上时「还没接数据源，属性对不上数据 · 不挡发布」）、建模阶段和插件关卡各一行；
 - `changes`、`ready_to_publish`：本次构建开始时和结束时的条目表比较；`delta` 和上次发布（或导入的基础版本）比；
 - `finished`：`completed`（发布步骤停在 `waiting_user`，等 onto-hub 发起发布）；失败时 `failed` 带
-  `error: {code, message}`，发布检查不过是 `check_failed`，自主构建没跑完是 `autobuild_failed`；取消是 `cancelled`。
+  `error: {code, message}`，一步做了 4 次还没完成是 `step_failed`（`message` 带原因，比如「检查报告里还有没处理的问题」），
+  发布检查不过是 `check_failed`，自主构建没跑完是 `autobuild_failed`；取消是 `cancelled`。
   问题等人回答时不发 `finished`，只发 `question` 和 `state: waiting_user`，回答后同一个构建接着往下跑。
+
+校验节点要等 `reports/` 下所有检查报告都没有 `[ ]` 条目才算完成（`FL-01 stage` 这时是「校验待审阅」）。校验命令每次
+写新报告，不回头处理旧报告里留下的条目，单纯重跑不会收敛；这时本服务照引擎待处理里「发给助手修复」的做法，
+在 `/ontology-validate` 后面附上「处理各份检查报告里还没处理的 [ ] 条目」。
 
 引擎在已有对象、操作的项目上加了新资料后会出现「增量更新」节点（`core.update`）。契约的步骤里没有它，
 本服务结束这一轮（`FL-03`），按主线重新做一遍。

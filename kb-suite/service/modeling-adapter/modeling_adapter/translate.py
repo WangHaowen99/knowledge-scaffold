@@ -51,6 +51,9 @@ _FENCE = re.compile(r"```.*?```", re.S)
 _ANCHOR = re.compile(r"(?:file:)?(resource/[^\s`'\"<>()\[\]（）「」『』，。；、]+)")
 _TAG = re.compile(r"\s*[（(](推荐|保守|recommended)[)）]\s*$", re.I)
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
+_PLACE = re.compile(r"#([^\s`'\"<>()\[\]（）「」『』，。；、：]+)")
+_PAGE_WORD = re.compile(r"p(?:age)?:?(\d+)", re.I)
+_PAGE_TEXT = re.compile(r"\s*第\s*(\d+)\s*页")
 
 
 # ---------------------------------------------------------------------------
@@ -67,15 +70,56 @@ def clean_text(text: str | None, limit: int = TEXT_MAX) -> str:
     return out if len(out) <= limit else out[: limit - 1].rstrip() + "…"
 
 
-def anchors_in(*texts: str | None) -> list[str]:
-    """``file:resource/...`` anchors written in the text (with or without the ``file:`` prefix)."""
-    found: list[str] = []
+def anchors_in(*texts: str | None, paths: Iterable[str] = ()) -> list[str]:
+    """``file:resource/...`` anchors written in the text (with or without the ``file:`` prefix).
+
+    The engine's material ``paths`` are found as written (names may hold brackets and spaces); the pattern only
+    adds paths that are not the start of one of those (a cut-off name is not an anchor)."""
+    found = source_anchors(texts, paths)
+    known = [anchor[5:].split("#", 1)[0] for anchor in found]
     for text in texts:
         for match in _ANCHOR.finditer(str(text or "")):
-            anchor = "file:" + match.group(1).rstrip(".,;:")
+            raw = match.group(1).rstrip(".,;:")
+            if any(path.startswith(raw.split("#", 1)[0]) for path in known):
+                continue
+            anchor = "file:" + raw
             if anchor not in found:
                 found.append(anchor)
     return found
+
+
+def source_anchors(texts: Iterable[str | None], paths: Iterable[str]) -> list[str]:
+    """Anchors for the known material ``paths`` written in free text, the place taken from what follows the path.
+
+    ``resource/others/规程（修订）.pdf 第 12 页：…`` → ``file:resource/others/规程（修订）.pdf#p:12``. Other paths
+    (an ontology entry, an unknown file) give nothing: onto-hub can only show materials it knows."""
+    known = sorted({str(path) for path in paths if path}, key=len, reverse=True)
+    found: list[str] = []
+    for text in texts:
+        text = str(text or "")
+        taken: list[tuple[int, int]] = []
+        for path in known:
+            start = text.find(path)
+            while start >= 0:
+                end = start + len(path)
+                if not any(begin <= start < stop for begin, stop in taken):
+                    taken.append((start, end))
+                    anchor = f"file:{path}{_place(text[end:])}"
+                    if anchor not in found:
+                        found.append(anchor)
+                start = text.find(path, end)
+    return found
+
+
+def _place(after: str) -> str:
+    """The ``#…`` part of an anchor from the text right after a path: ``#p:3`` / ``#page:3`` / ``#L12`` / 「第 3 页」."""
+    match = _PLACE.match(after)
+    value = match.group(1).rstrip(".,;:") if match else ""
+    if value:
+        page = _PAGE_WORD.fullmatch(value)
+        return f"#p:{page.group(1)}" if page else f"#{value}"
+    match = _PAGE_TEXT.match(after)
+    return f"#p:{match.group(1)}" if match else ""
 
 
 def plain_label(label: str | None) -> tuple[str, bool]:
@@ -130,35 +174,46 @@ def node_target(node: dict | None) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _options(items: Iterable[dict], *, skip_custom: bool = True) -> list[dict]:
+def _options(items: Iterable[dict], *, skip_custom: bool = True, recommended_id: str | None = None) -> list[dict]:
     options = []
     for item in items:
         if not isinstance(item, dict) or (skip_custom and item.get("custom")):
             continue
         label, tagged = plain_label(item.get("label"))
-        recommended = bool(item.get("recommended")) or tagged
+        recommended = bool(item.get("recommended")) or tagged or (
+            recommended_id is not None and str(item.get("id")) == str(recommended_id))
         options.append({"id": str(item.get("id")), "label": label, "recommended": recommended})
     return options
 
 
-def engine_question(question: dict) -> dict:
-    """onto-modeling ``Question`` (EC-32) -> contract ``question`` data (without ``question_id``)."""
+def engine_question(question: dict, *, paths: Iterable[str] = (), sources: Iterable[str] = ()) -> dict:
+    """onto-modeling ``Question`` (EC-32) -> contract ``question`` data (without ``question_id``).
+
+    ``sources`` are those of the same question in the decision list (the engine does not put them on the card)."""
     title = str(question.get("title") or "请确认")
     background = str(question.get("background_md") or "")
     given = [str(item.get("anchor")) for item in question.get("anchors") or [] if isinstance(item, dict)]
-    anchors = list(dict.fromkeys([*given, *anchors_in(title, background)]))
+    paths = list(paths)
+    anchors = list(dict.fromkeys([*given, *source_anchors(sources, paths), *anchors_in(title, background,
+                                                                                       paths=paths)]))
     return {"title": clean_text(title, 400), "background": clean_text(background), "anchors": anchors,
             "options": _options(question.get("options") or []),
             "allow_custom": bool(question.get("allow_custom", True)), "multi": bool(question.get("multi"))}
 
 
-def blueprint_question(question: dict) -> dict:
-    """A question written into the modeling blueprint (BP-01 ``questions[]``), e.g. the goal question."""
+def blueprint_question(question: dict, *, paths: Iterable[str] = ()) -> dict:
+    """A question in the modeling blueprint (BP-01 ``questions[]``): the goal question, or a decision a step
+    registered (``recommended`` is the option id, ``sources`` say where in the materials it comes from)."""
     title = str(question.get("title") or "请确认")
     background = str(question.get("background") or "")
-    return {"title": clean_text(title, 400), "background": clean_text(background),
-            "anchors": anchors_in(title, background),
-            "options": _options(question.get("options") or [], skip_custom=False), "allow_custom": True, "multi": False}
+    paths = list(paths)
+    sources = [str(item) for item in question.get("sources") or [] if isinstance(item, str)]
+    anchors = list(dict.fromkeys([*source_anchors(sources, paths), *anchors_in(title, background, paths=paths)]))
+    recommended = question.get("recommended")
+    return {"title": clean_text(title, 400), "background": clean_text(background), "anchors": anchors,
+            "options": _options(question.get("options") or [], skip_custom=False,
+                                recommended_id=str(recommended) if recommended else None),
+            "allow_custom": True, "multi": False}
 
 
 def suspension_question(item: dict) -> dict:

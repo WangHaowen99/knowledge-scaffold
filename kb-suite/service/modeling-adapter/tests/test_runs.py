@@ -346,3 +346,124 @@ async def test_a_lapsed_delegation_detaches_the_run_until_the_next_request(engin
         assert of_type(events, "finished")[-1] == {"state": "completed"}
     finally:
         await adapter.close()
+
+
+DECISION = {"id": "q2", "title": "工单超时上报线按哪个口径？", "category": "冲突",
+            "background": "现有规则写 4 小时，修订版规程写 2 小时。",
+            "options": [{"id": "A", "label": "按修订版 2 小时", "effect": "改现有规则"},
+                        {"id": "B", "label": "保留 4 小时", "effect": "不改"}],
+            "recommended": "A", "confidence": 0.8,
+            "sources": ["resource/others/巡检规程（修订版）.pdf 第 7 页：超过 2 小时上报",
+                        "ontology/rule/工单超时上报.md：超过 4 小时上报"]}
+
+
+async def test_guided_run_asks_a_registered_decision_before_going_on(adapter, engine):
+    engine.decisions = [DECISION]
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程（修订版）.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    question = of_type(events, "question")[0]
+    assert question["title"] == "工单超时上报线按哪个口径？"
+    assert question["options"] == [{"id": "A", "label": "按修订版 2 小时", "recommended": True},
+                                   {"id": "B", "label": "保留 4 小时", "recommended": False}]
+    # the place in the material, not the ontology entry it conflicts with
+    assert question["anchors"] == ["file:resource/others/巡检规程（修订版）.pdf#p:7"]
+    events = await adapter.wait_for(rid, lambda evs: _step(evs, "objects") == "waiting_user")
+    assert of_type(events, "state")[-1]["state"] == "waiting_user"
+    project = next(iter(engine.projects.values()))
+    assert project.nodes["core.object"]["state"] != "confirmed"  # the answer comes before the next step
+
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{question['question_id']}/answer",
+                              json={"option_id": "A"})
+    assert resp.status_code == 200, resp.text
+    assert project.blueprint["questions"][0]["answer"] == {"option_id": "A"}
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    assert of_type(events, "question.resolved") == [{"question_id": question["question_id"], "by": "user",
+                                                     "option_id": "A"}]
+    assert len(of_type(events, "question")) == 1
+
+
+async def test_auto_run_leaves_registered_decisions_to_the_engine(adapter, engine):
+    engine.decisions = [DECISION]
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid, mode="auto")
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1]["state"] == "completed"
+    assert not of_type(events, "question")
+
+
+async def test_a_card_for_a_registered_decision_gets_the_registered_sources(adapter, engine):
+    engine.node_questions["core.object"] = {
+        "title": "「巡检点」和已有对象「设备」是同一个吗？", "options": ["同一个（推荐）", "不同"],
+        "sources": ["resource/others/巡检规程（修订版）.pdf#page:13 写的是设备上的检查位置"]}
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程（修订版）.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_for(rid, lambda evs: bool(of_type(evs, "question")))
+    question = of_type(events, "question")[0]
+    assert question["anchors"] == ["file:resource/others/巡检规程（修订版）.pdf#p:13"]
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{question['question_id']}/answer",
+                              json={"option_id": "0.0"})
+    assert resp.status_code == 200, resp.text
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1]["state"] == "completed"
+    assert len(of_type(events, "question")) == 1  # answered on the card: not asked again from the blueprint
+
+
+def _validate_commands(engine) -> list[str]:
+    project = next(iter(engine.projects.values()))
+    texts = [e["data"]["text"] for conv in project.conversations.values() for e in conv.history
+             if e["type"] == "message.user"]
+    return [text for text in texts if text.startswith("/ontology-validate")]
+
+
+async def test_validate_asks_for_the_report_items_earlier_rounds_left(adapter, engine):
+    engine.pending_report = "clears"
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    first, second = _validate_commands(engine)
+    assert first.strip() == "/ontology-validate"
+    assert "[ ]" in second and "之前几轮" in second
+
+
+async def test_validate_that_cannot_finish_says_why_and_passes_on_the_last_words(adapter, engine):
+    engine.pending_report = "stays"
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    rid = await _run(adapter, wid)
+    events = await adapter.wait_finished(rid)
+    assert of_type(events, "finished")[-1] == {
+        "state": "failed", "error": {"code": "step_failed", "message": "「校验」没能完成：检查报告里还有没处理的问题"}}
+    assert len(_validate_commands(engine)) == 4
+    # the assistant's last words say what it waits for; markup removed
+    assert of_type(events, "message")[-1] == {"text": "校验做完了。还要你定：巡检点要不要并到 设备？报告里留着这一条。"}
+    assert _step(events, "validate") == "failed"
+
+
+async def test_an_unanswered_decision_is_asked_again_by_the_next_run(adapter, engine):
+    engine.decisions = [DECISION]
+    wid = await _workspace(adapter)
+    await _material(adapter, wid, "巡检规程.pdf", SOURCE)
+    first = await _run(adapter, wid)
+    events = await adapter.wait_for(first, lambda evs: bool(of_type(evs, "question")))
+    asked = of_type(events, "question")[0]
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/runs/{first}/cancel")
+    assert resp.status_code == 200, resp.text
+
+    second = await _run(adapter, wid)
+    events = await adapter.wait_for(second, lambda evs: bool(of_type(evs, "question")))
+    again = of_type(events, "question")[0]
+    assert again["question_id"] == asked["question_id"] and again["title"] == asked["title"]
+    resp = await adapter.call("POST", f"/v1/workspaces/{wid}/questions/{again['question_id']}/answer",
+                              json={"option_id": "B"})
+    assert resp.status_code == 200, resp.text
+    events = await adapter.wait_finished(second)
+    assert of_type(events, "finished")[-1] == {"state": "completed"}
+    assert of_type(events, "question.resolved")[-1]["option_id"] == "B"

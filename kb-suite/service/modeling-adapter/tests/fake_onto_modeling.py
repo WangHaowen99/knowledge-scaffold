@@ -10,6 +10,9 @@ It follows the engine's code where the adapter depends on it (onto-modeling, bra
 - flow nodes and states (FL-01), the suggestion item ids ``<node>#<n>`` / ``refresh:<node>`` and actions
   ``{type: send, text, command?}`` (FL-02, ``flow_state._node_items``); a verify action has no command;
 - each round merged at its end (F3): a node is ``confirmed`` once its round finishes;
+- the decision list (ADR-0113) is the blueprint's ``questions[]``: a card asks a registered decision with its
+  registered title and its answer is written back; a decision can also stay registered without a card;
+- validate is done only when no check report has an unhandled ``[ ]`` item; FL-01 ``stage`` is 校验待审阅 meanwhile;
 - imported published packages: nodes with products are confirmed and flagged ``needs_review``; research makes
   objects and operations stale; new materials on a project with objects and operations show ``core.update``;
 - auto build: units after research (metric only with ``include_optional``), suspensions (AB-14/15), states;
@@ -91,15 +94,21 @@ class Project:
     asked: set[str] = field(default_factory=set)
     research_rounds: int = 0
     imported: bool = False
+    reports_pending: bool = False
 
 
 @dataclass
 class Fake:
     auth_enabled: bool = False
     accounts: dict[str, str] = field(default_factory=dict)
-    # node -> {"title", "options": [labels], "background"}: asked once, during that node's round
+    # node -> {"title", "options": [labels], "background", "sources"?}: asked once, during that node's round;
+    # with ``sources`` it is registered in the decision list first
     node_questions: dict[str, dict] = field(default_factory=dict)
     goal_question: bool = False
+    # decisions research registers in the blueprint without asking them on a card
+    decisions: list[dict] = field(default_factory=list)
+    # validate leaves an unhandled report item: "clears" when asked to handle report items, "stays" never
+    pending_report: str = ""
     research_needs_verify: bool = False
     # node -> suspension asked during that auto-build unit
     suspension_at: str | None = None
@@ -223,7 +232,8 @@ def _flow_view(project: Project) -> dict:
                       "flags": {"needs_review": item["needs_review"], "disabled": False, "backfill": False},
                       "actions": actions})
     done = sum(1 for node in REQUIRED if _confirmed(project, node))
-    return {"flow_hash": "fake", "nodes": nodes, "edges": [], "sections": [], "progress": {"done": done, "total": 5}}
+    return {"flow_hash": "fake", "nodes": nodes, "edges": [], "sections": [], "progress": {"done": done, "total": 5},
+            "stage": "校验待审阅" if project.reports_pending else ""}
 
 
 def _item(sid: str, label: str, action: dict, priority: int) -> dict:
@@ -284,7 +294,13 @@ def _question(request_id: str, conv: Conversation, spec: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _apply(fake: Fake, project: Project, node: str) -> None:
+def _blueprint(project: Project) -> dict:
+    if project.blueprint is None:
+        project.blueprint = {"revision": "r1", "questions": []}
+    return project.blueprint
+
+
+def _apply(fake: Fake, project: Project, node: str, text: str = "") -> None:
     if node == "core.research":
         project.read = set(project.resources)
         project.research_rounds += 1
@@ -292,12 +308,15 @@ def _apply(fake: Fake, project: Project, node: str) -> None:
             _node(project, node)["state"] = "ready"  # produced, report not yet verified
             return
         _node(project, node)["state"] = "confirmed"
-        if fake.goal_question and project.blueprint is None:
-            project.blueprint = {"revision": "r1", "questions": [{
+        if fake.goal_question and not any(q.get("kind") == "goal" for q in _blueprint(project)["questions"]):
+            _blueprint(project)["questions"].append({
                 "id": "q1", "kind": "goal", "title": "资料只讲了巡检，目标里的工单还要建吗？",
                 "background": "见 file:resource/others/巡检规程.pdf#p:3",
                 "options": [{"id": "keep", "label": "保持原目标（推荐）"}, {"id": "narrow", "label": "只建巡检"}],
-                "answer": None}]}
+                "answer": None})
+        for decision in fake.decisions:
+            if not any(q["id"] == decision["id"] for q in _blueprint(project)["questions"]):
+                _blueprint(project)["questions"].append({**decision, "answer": None})
         for later in ("core.object", "core.operation"):
             if _confirmed(project, later):
                 _node(project, later).update(state="stale", needs_review=False)
@@ -316,10 +335,24 @@ def _apply(fake: Fake, project: Project, node: str) -> None:
             _entry(project, "metric", name)
     elif node == "core.update":
         pass
+    elif node == "core.validate" and fake.pending_report:
+        if project.reports_pending and "[ ]" in text and fake.pending_report == "clears":
+            project.reports_pending = False
+        else:
+            project.reports_pending = True  # the round wrote a report with an item left for later
+            _node(project, node)["state"] = "ready"
+            return
     _node(project, node).update(state="confirmed", needs_review=False)
 
 
 async def _ask(fake: Fake, project: Project, conv: Conversation, spec: dict) -> None:
+    registered = None
+    if spec.get("sources"):
+        registered = {"id": f"q{len(_blueprint(project)['questions']) + 1}", "title": spec["title"],
+                      "background": spec.get("background", ""), "sources": list(spec["sources"]),
+                      "options": [{"id": chr(65 + n), "label": label} for n, label in enumerate(spec["options"])],
+                      "answer": None}
+        _blueprint(project)["questions"].append(registered)
     request_id = f"perm-{uuid.uuid4().hex[:8]}"
     question = _question(request_id, conv, spec)
     conv.questions[request_id] = question
@@ -329,6 +362,8 @@ async def _ask(fake: Fake, project: Project, conv: Conversation, spec: dict) -> 
     _set_session(project, conv, "waiting_user")
     answer = await future
     question.update(state="answered", answer=answer)
+    if registered is not None:
+        registered["answer"] = {**answer, "by": "user"}
     _conv_event(project, conv, "question.answered", {"question_id": request_id, "answer": answer, "by": "user",
                                                      "summary": "已回答", "answered_at": iso()})
     _set_session(project, conv, "running")
@@ -351,8 +386,10 @@ async def _round(fake: Fake, project: Project, conv: Conversation, text: str, no
         project.asked.add(node)
         await _ask(fake, project, conv, spec)
     if node:
-        _apply(fake, project, node)
+        _apply(fake, project, node, text)
         reply = f"已完成{TITLES[node]}，写入 [[{fake.objects[0]}]] 等条目。"
+        if project.reports_pending and node == "core.validate":
+            reply = "校验做完了。还要你定：**巡检点**要不要并到 [[设备]]？报告里留着这一条。"
     elif text.startswith("运行 python3"):
         _apply(fake, project, "core.research")
         reply = "资料分析报告核验通过。"
