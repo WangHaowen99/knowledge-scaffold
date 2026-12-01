@@ -15,10 +15,13 @@ from onto_kit.caller import Access, Caller
 from onto_kit.delegation import Verifier
 from onto_kit.keys import KeyRing, parse_keys
 
+from .clients.data import answering_onto_data
 from .config import Settings
 
 READ, WRITE, MANAGE = "read", "write", "manage"
 CAPABILITIES = (READ, WRITE, MANAGE)
+# the name of onto-data's key in ONTOHUB_KEYS
+DATA_SERVICE_KEY = "data"
 SCOPE_FOR = {
     READ: frozenset({"onto:read"}),
     WRITE: frozenset({"onto:write"}),
@@ -42,6 +45,8 @@ async def caller(request: Request) -> Caller:
     if found is None:
         found = await request.app.state.access.from_request(request)
         request.scope["ontohub.caller"] = found
+    if found.key == DATA_SERVICE_KEY:
+        answering_onto_data()
     return found
 
 

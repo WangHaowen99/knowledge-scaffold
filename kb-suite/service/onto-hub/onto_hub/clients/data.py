@@ -2,15 +2,27 @@
 
 Everything here is optional for the registry: when onto-data is not deployed or does not answer, the
 overview shows ``health.mapping = null`` and no connector sources, and entry attributes carry no mapping.
+
+onto-data reads packages from onto-hub too (a version's parent, its objects, the caller's role). While onto-hub
+answers such a request it does not ask onto-data back: the two would wait on each other until a timeout, and a
+few of those at once use up the connection pool. ``answering_onto_data()`` marks the request (deps.caller).
 """
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
 
 from ._http import NOT_FOUND, JsonClient, segment
+
+_ANSWERING_ONTO_DATA: ContextVar[bool] = ContextVar("ontohub_answering_onto_data", default=False)
+
+
+def answering_onto_data() -> None:
+    """The current request comes from onto-data: nothing in it asks onto-data."""
+    _ANSWERING_ONTO_DATA.set(True)
 
 
 class DataClient:
@@ -23,6 +35,8 @@ class DataClient:
         return self._http.configured
 
     async def _get(self, package_id: str, version: str, tail: str) -> dict[str, Any] | None:
+        if _ANSWERING_ONTO_DATA.get():
+            return None
         value = await self._http.get(f"v1/packages/{segment(package_id)}/versions/{segment(version)}/{tail}")
         return value if isinstance(value, dict) and value is not NOT_FOUND else None
 
