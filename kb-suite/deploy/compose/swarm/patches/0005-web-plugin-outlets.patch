@@ -23,6 +23,7 @@ Content-Transfer-Encoding: 8bit
 ---
  docs/zh/application-plugins.md                |  24 ++-
  .../channels/web/frontend/package.json        |   1 +
+ jiuwenswarm/channels/web/frontend/src/App.tsx |  12 +-
  .../ApplicationPluginOutlet.tsx               |  78 +++++++-
  .../applicationPlugins/connectorTabRequest.ts |  38 ++++
  .../src/applicationPlugins/sessionAgent.ts    |  24 +++
@@ -35,7 +36,7 @@ Content-Transfer-Encoding: 8bit
  .../MarkdownRenderer/codeBlocks/registry.tsx  |  16 +-
  .../sidebar/ConversationSidebar.tsx           |  13 ++
  .../applicationPluginTaskOutlets.test.mjs     | 129 +++++++++++++
- 14 files changed, 659 insertions(+), 15 deletions(-)
+ 15 files changed, 670 insertions(+), 16 deletions(-)
  create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts
  create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
  create mode 100644 jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
@@ -88,6 +89,50 @@ index 38b869ea7..52d88b522 100644
      "test:multimodal-model-dialog": "node --test tests/multimodalModelDialog.test.mjs",
      "test:multimodal-settings": "esbuild src/features/settings/services/multimodalSettings.ts src/features/settings/services/SettingsSaveQueue.ts src/components/form/core/FormStore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/multimodal-settings && node --test tests/multimodalSettings.test.mjs tests/multimodalSelect.test.mjs tests/multimodalSaving.test.mjs",
      "test:free-model-campaign-error": "esbuild src/features/free-models/campaignError.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/free-model-campaign-error/campaignError.mjs && node --test tests/freeModelCampaignError.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+index d3cb99b19..21d1f6422 100644
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -869,6 +869,8 @@ function AppContent({
+   const historyCursorFailuresRef = useRef(new Map<string, HistoryRestoreFailure>());
+   const historyRevealTargetRef = useRef(new Map<string, number>());
+   const creatingSessionRef = useRef(false);
++  // conversations an application plugin created before their first message: named after that message
++  const untitledPluginSessionsRef = useRef(new Set<string>());
+   const pendingAppEditsRef = useRef(new Map<string, Promise<Session>>());
+   const appEditTokensRef = useRef(new Map<string, string>());
+   const [appEditSessionToReveal, setAppEditSessionToReveal] = useState<string | null>(null);
+@@ -3850,7 +3852,8 @@ function AppContent({
+     useSessionStore.getState().setAgentSelectionIntent(NEW_CONVERSATION_ID, { kind: 'select', id: agentId });
+   }, [enterNewConversation]);
+ 
+-  const ensureApplicationPluginSession = useCallback(async (initialTitle = 'Application conversation') => {
++  const ensureApplicationPluginSession = useCallback(async (givenTitle?: string) => {
++    const initialTitle = givenTitle ?? 'Application conversation';
+     const currentSessionId = sessionIdRef.current;
+     if (!currentSessionId) return null;
+     if (currentSessionId !== NEW_CONVERSATION_ID) return currentSessionId;
+@@ -3972,6 +3975,7 @@ function AppContent({
+       createdSession.is_processing = false;
+       useWorkspaceStore.getState().upsertSession(createdSession, { isNew: true });
+       sessionIdsCreatedInThisPageRef.current.add(newSid);
++      if (givenTitle === undefined) untitledPluginSessionsRef.current.add(newSid);
+       useChatStore.getState().setProcessing(NEW_CONVERSATION_ID, false);
+       useChatStore.getState().setProcessing(newSid, false);
+       sessionIdRef.current = newSid;
+@@ -4291,6 +4295,12 @@ function AppContent({
+     disposeInFlightHistoryHandles(currentSessionId);
+     const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+     if (sent === true) {
++      if (untitledPluginSessionsRef.current.delete(currentSessionId)) {
++        // as a conversation started from the composer is: titled with its first message
++        void useWorkspaceStore.getState()
++          .renameSession(currentSessionId, createConversationTitle(content).slice(0, 100))
++          .catch((error) => console.warn('Failed to title the conversation after its first message:', error));
++      }
+       const sessionState = useSessionStore.getState();
+       const session =
+         sessionState.currentSession?.session_id === currentSessionId
 diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
 index 1e7c4fdbb..04b1dc64c 100644
 --- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx

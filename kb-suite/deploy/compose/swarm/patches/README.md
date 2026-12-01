@@ -8,7 +8,7 @@
 | `0002-trust-hooks.patch` | 在 Swarm 原有代码里接入：Web 入口（`app_web.py` 的请求解析）、主 agent 的连接器配置（`interface_deep.py`）、团队模型池（`team_manager.py`）、外部成员的环境变量（`config_loader.py`）、会话归属检查（`execution_requests.py`） |
 | `0003-external-harness-providers.patch` | 三方专家可用的 provider：内置 `claudecode`、`codex` 加 `JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS` 列出的名字（`extension_package_manager.py`）；单测在 `tests/unit_tests/server/extensions/test_extension_package_manager.py` |
 | `0004-trust-onto-scopes.patch` | 可信层补充：权限词 `onto:*`、`data:*` 和 `agent:kb-modeling`、`agent:kb-consumer`、`plugin:kb-onto` 的默认 scope；委托令牌只发给列出的接收方（`JIUWENSWARM_TRUST_AUDIENCES`）；主对话三方专家启动时在 `HarnessContext.env` 拿到票据 |
-| `0005-web-plugin-outlets.patch` | 前端出口：bundled 插件可导出 `applicationPluginTaskInputAbove`、`…TaskInputToolbar`、`…TaskInputHide`、`…TaskWelcome`、`…CodeBlocks`、`…ConnectorTabs`、`…SessionIcon`（挂在 `ChatPanel`、`InputArea`、Markdown 代码块注册表、连接器广场、任务列表）；没有插件时什么都不渲染。单测 `npm run test:application-plugin-outlets` |
+| `0005-web-plugin-outlets.patch` | 前端出口：bundled 插件可导出 `applicationPluginTaskInputAbove`、`…TaskInputToolbar`、`…TaskInputHide`、`…TaskWelcome`、`…CodeBlocks`、`…ConnectorTabs`、`…SessionIcon`（挂在 `ChatPanel`、`InputArea`、Markdown 代码块注册表、连接器广场、任务列表）；没有插件时什么都不渲染；对话建立前插件拿不到占位会话 id（第一次选择时经 ensureSession 建会话），这样建的会话用第一条消息命名。单测 `npm run test:application-plugin-outlets` |
 | `0006-external-harness-panel.patch` | 三方专家的右侧面板：交付的文件转成带下载链接的 `chat.file`（产物），参考信息转成浏览器事件 `harness.references` 进「参考信息」；单测在 `tests/unit_tests/agentserver/test_external_harness_helpers.py`、`npm run test:external-references` |
 | `0007-rsi-target-agent.patch` | RSI 优化三方智能体：实验可选目标智能体（provider），评测题经 agent-core 的 harness provider 执行后端拉起 provider；单测 `tests/unit_tests/rsi/test_target_agent.py`、前端 `tests/rsiTargetAgent.test.mjs` |
 
