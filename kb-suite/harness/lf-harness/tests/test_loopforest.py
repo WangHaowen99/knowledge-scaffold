@@ -66,3 +66,11 @@ async def test_turn_and_team_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [e.event for e in events if isinstance(e.event, TurnLifecycleEvent)][-1].kind is TurnEventKind.FINISHED
     assert "远端的 Loop Forest 引擎" in bodies[0]["input"]
     await harness.stop()
+
+
+def test_team_member_acts_as_loopforest_for_its_user() -> None:
+    """A team hands the member's ticket in env; the harness asks Swarm as agent:loopforest."""
+    env = {**LF_ENV, "SWARM_TRUST_TICKET": "member-ticket", "LF_KB_CATALOG_URL": "http://gw.example.com/v1/kbs"}
+    harness = LoopForestHarnessProvider.create({"env": env})
+    assert harness._identity.actor == "agent:loopforest"  # pylint: disable=protected-access
+    assert harness._identity.enabled  # pylint: disable=protected-access

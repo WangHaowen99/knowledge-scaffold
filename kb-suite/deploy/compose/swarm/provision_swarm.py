@@ -13,6 +13,13 @@ calls the web UI makes:
   3. every provider wheel baked into the image as a custom agent: the settings
      page's upload (``POST /file-api/external-cli/custom-agents``), then its
      switch (``config.set external_cli_agent_<name>_enabled``)
+  4. the ontology agents' expert packages (建模, 消费, DeepAnalyze; their providers are
+     pip-installed in the image): ``agent_templates.delete`` (the copy of an earlier
+     image), ``agent_templates.import_local``, ``agent_templates.install``
+  5. the system plugin package kb-onto-settings (settings sections, session context for
+     Jiuwen): ``extensions.v2.install``; the same version already installed is kept
+  6. offers a kb-suite deployment does not want (``config.set``): the free models and
+     model-generated next-input suggestions
 
 Every step is idempotent; a failed step is logged and the rest still run.
 """
@@ -41,6 +48,11 @@ _BASE_URL = urlsplit(BASE)
 WS_URL = urlunsplit((_BASE_URL.scheme.replace("http", "ws", 1), _BASE_URL.netloc,
                      posixpath.join(_BASE_URL.path or "/", "ws"), "", ""))
 WHEELS = Path(os.environ.get("KB_SUITE_WHEELS", "/opt/kb-suite/wheels"))
+EXPERTS = Path(os.environ.get("KB_SUITE_EXPERTS", "/opt/kb-suite/experts"))
+EXTENSION_PKGS = Path(os.environ.get("KB_SUITE_EXTENSION_PKGS", "/opt/kb-suite/extension-pkgs"))
+# Swarm offers that a kb-suite deployment has already decided (its own models) or that spend model
+# calls on next-input suggestions, which would also replace the ontology agents' input hints.
+QUIET_SETTINGS = {"enable_free_models": "false", "prompt_suggestion_enabled": "false"}
 READY_TIMEOUT_S = 600
 MCP_NAME = "kb-service"
 EXPERT_ID = "kb-qa"
@@ -154,6 +166,62 @@ async def install_custom_agents(client: httpx.AsyncClient, swarm: SwarmClient) -
         logger.info("custom agent %s %s installed and enabled", name, agent.get("version") or "")
 
 
+async def install_experts(swarm: SwarmClient) -> None:
+    """Every expert package baked into the image, replacing the copy an earlier image installed."""
+    for package in sorted(path for path in EXPERTS.iterdir() if (path / "manifest.json").is_file()):
+        expert_id = json.loads((package / "manifest.json").read_text(encoding="utf-8"))["name"]
+        try:
+            await swarm.call("agent_templates.delete", {"id": expert_id})
+        except RpcFailed:
+            pass  # not installed yet
+        await swarm.call("agent_templates.import_local", {"path": str(package)})
+        await swarm.call("agent_templates.install", {"id": expert_id})
+        logger.info("expert %s imported and installed", expert_id)
+
+
+def _report_failures(payload: dict) -> list[str]:
+    """Failed install reports, except "this version is already installed"."""
+    failures = []
+    for report in payload.get("reports") or []:
+        status = str(report.get("status") or "").lower()
+        error = report.get("error") if isinstance(report.get("error"), dict) else {}
+        if status in ("success", "succeeded") or error.get("code") == "PACKAGE_EXISTS":
+            continue
+        failures.append(f"{report.get('package_id') or ''} {status}: {error.get('message') or error.get('code') or ''}")
+    return failures
+
+
+def _already_active(payload: dict) -> list[str]:
+    """Package IDs the install refused because that package is already active (an earlier start)."""
+    found = []
+    for report in payload.get("reports") or []:
+        error = report.get("error") if isinstance(report.get("error"), dict) else {}
+        message = str(error.get("message") or "").lower()
+        if "already active" in message and report.get("package_id"):
+            found.append(str(report["package_id"]))
+    return found
+
+
+async def install_system_packages(swarm: SwarmClient) -> None:
+    """Install the image's system plugin packages; one already active from an earlier start is uninstalled
+    and installed again, so the version in the image is the one that runs (as with the expert packages)."""
+    for archive in sorted(EXTENSION_PKGS.glob("*.zip")):
+        payload = await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)
+        for package_id in _already_active(payload):
+            await swarm.call("extensions.v2.uninstall", {"package_id": package_id}, timeout_s=180)
+            payload = await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)
+        failures = _report_failures(payload)
+        if failures:
+            raise RpcFailed(f"install {archive.name}: {'; '.join(failures)}")
+        logger.info("system plugin package %s installed", archive.name)
+
+
+async def quiet_prompts(swarm: SwarmClient) -> None:
+    for key, value in QUIET_SETTINGS.items():
+        await swarm.call("config.set", {key: value})
+    logger.info("prompts off: %s", ", ".join(QUIET_SETTINGS))
+
+
 async def skip_model_setup_guide(swarm: SwarmClient) -> None:
     """The deployment configures the model (configure_swarm.py), so the first-run guide has nothing to do.
 
@@ -179,6 +247,9 @@ async def main() -> int:
             ("connector", lambda: register_connector(swarm)),
             ("expert", lambda: ensure_expert(swarm)),
             ("custom agents", lambda: install_custom_agents(client, swarm)),
+            ("ontology experts", lambda: install_experts(swarm)),
+            ("system plugin packages", lambda: install_system_packages(swarm)),
+            ("prompts", lambda: quiet_prompts(swarm)),
         )
         for label, step in steps:
             try:

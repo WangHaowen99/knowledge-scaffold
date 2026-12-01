@@ -20,6 +20,8 @@
 | lf-engine | `kb-suite/loop-forest:current` | 127.0.0.1:5196 → 8193 | Loop Forest 服务（第二个分析引擎），见下文 |
 | weknora-app 等 | `wechatopenai/weknora-*` | — | 默认知识后端：独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
 | dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | profile `da-platform`：平台知识服务（取自 agent-solution）、它的数据库和 `dap-adapter`，`up-dap` 启动，见下文 |
+| kb-auth | `kb-suite/kb-auth:dev` | 只在 compose 网络内（8080） | profile `trust`：登录页和身份断言，`KBS_TRUST_MODE=on` 时启动，见下文「登录与可信层」 |
+| onto-hub 等 | `kb-suite/onto-hub:dev` 等 | 127.0.0.1:5191、5193 | profile `onto`：本体包智能体（建模、消费）和它们驱动的上游栈，`up-onto` 启动，见下文「本体包智能体」 |
 
 **模型**：都走阿里云 MaaS 的 OpenAI 兼容接口。向量模型用 `text-embedding-v4`（1024 维），重排用 `qwen3-rerank`；摘要、Swarm 主 agent 和 DA 都用 `qwen-plus`。知识库设置里可以给摘要、问题生成、Wiki、描述分别换模型，可选列表来自 `KBS_CHAT_MODELS`（compose 默认 `qwen-plus,qwen-max,qwen-turbo`）。
 
@@ -41,7 +43,9 @@
 - **`gateway.env`**：`up` 时生成，`KBGW_WEKNORA_ADAPTER_KEY`、`KBGW_DAP_ADAPTER_KEY`（`up-dap` 时生成）是 gateway 访问两个适配服务的密钥。可选的 `KBS_GATEWAY_BACKENDS` 指向本部署自己的后端清单（绝对路径），不设时用仓库里的 `gateway/backends.yaml`；要换默认后端又不想影响同一工作树的其他部署时用它。
 - **`weknora.env`**：`up`（或单独的 `up-weknora`）生成 WeKnora 实例的数据库、Redis、加密密钥和管理员密码，初始化后再写入 `WEKNORA_API_KEY` 和两个模型 id。
 - **`da-platform.env`**：`up-dap` 生成平台知识管线的数据库密码；自己的 MinerU 也写在这里，见下文。模型地址和密钥由 `up-dap` 写进它的数据库（`dap/providers.py`）。
-- **`deploy.env`**（可选，不含密钥）：这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。另外，源码从哪个远端仓库、哪个分支取，也可以写在这里，见下文「源码」。
+- **`onto.env`**、**`onto-federation.json`**：`up-onto`（或 `bootstrap-onto`）生成，见下文「本体包智能体」。
+- **`users.yaml`**（只在 `KBS_TRUST_MODE=on` 时需要）：谁能登录，密码只存 scrypt 哈希，权限 640，见下文「登录与可信层」。
+- **`deploy.env`**（可选，不含密钥）：是否打开登录与可信层（`KBS_TRUST_MODE`），这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。另外，源码从哪个远端仓库、哪个分支取，也可以写在这里，见下文「源码」。
 
 ## 操作
 
@@ -56,9 +60,15 @@
 | agent-solution | `DA_SOLUTION_URL`（`https://gitcode.com/openJiuwen/agent-solution.git`） | `DA_SOLUTION_BRANCH`（`common`） | `DA_SOLUTION_REF` | `build-da`、`build-lf`、`build-dap` |
 | agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
 | agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
-| jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF` | `build-swarm-dev` |
+| jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF`（不设时用 `swarm/patches/BASE` 记的补丁基线：开发版镜像要打 `swarm/patches/` 的补丁，只对这个基线保证能打上） | `build-swarm-dev` |
+| agent-core（openjiuwen） | `AGENT_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core.git`） | `AGENT_CORE_BRANCH`（`develop`） | `AGENT_CORE_REF`（不设时用 `swarm/patches/agent-core/BASE`：Swarm 基线锁定的提交，`swarm/patches/agent-core/` 的补丁打在它上面） | `build-swarm-dev` |
+| knowledge-scaffold（建模 PR 555：onto-modeling、连接器网关、knowledge-hub） | `KS_URL`（不设时取本仓库检出的 `origin` 地址） | `KS_MODELING_BRANCH`（`feat/develop-onto-modeling-plugin-architecture`） | `KS_MODELING_REF` | `build-onto-upstream` |
+| knowledge-scaffold（auth-server，带令牌交换） | `KS_URL` | `KS_AUTH_BRANCH`（`feat/auth-server-token-exchange`） | `KS_AUTH_REF` | `build-onto-upstream` |
+| knowledge-scaffold（eval-service） | `KS_URL` | `KS_EVAL_BRANCH`（`develop`） | `KS_EVAL_REF` | `build-onto-upstream` |
+| agent-solution（消费端、jiuwenbox） | `DA_SOLUTION_URL` | `KS_CONSUMER_BRANCH`（`main`） | `KS_CONSUMER_REF` | `build-onto-upstream` |
 
 - 这些变量可以在环境里设，也可以写进 `deploy.env`；环境里的优先。锁定提交只接受提交号，不设时取分支的最新提交。
+- profile `onto` 的四个来源可以改用本地仓库：`ONTO_MODELING_SRC`、`KS_AUTH_SRC`、`KS_EVAL_SRC`、`KS_CONSUMER_SRC` 指向一个克隆或 worktree，`*_SRC_REF` 选提交（默认 `HEAD`），这时不访问远端。两种方式都用 `git archive` 取已提交的文件，工作区里没提交的改动不会进镜像。分支还没推到远端时用这种方式。
 - agent-core-java、agent-runtime-java 只有 DA-java 要用：agent-solution 依赖的版本还没有发布到 Maven 仓库，只能从源码装进本地 Maven 仓库。发布之后可以去掉。
 - 需要登录的仓库用 git 的凭据管理，不要把用户名、口令或令牌写进地址。
 - 以发布版的形式直接使用、不读源码的：WeKnora 的两个镜像 `wechatopenai/weknora-app`、`wechatopenai/weknora-docreader`（`WEKNORA_VERSION`，默认 `latest`），Swarm 发布版（PyPI 的 `workswarm`，版本取 `SWARM_TAG`，默认 0.2.8）。
@@ -322,11 +332,176 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 
 页面上还没保存过设置时，各后端用部署时的配置：kb-service 用 `KBS_MINERU_*`，平台知识管线用 `DAP_MINERU_*`，WeKnora 不用 MinerU。
 
+## 登录与可信层（KBS_TRUST_MODE=on）
+
+默认关闭。关闭时本节的一切都不生效，行为和以前一样。
+
+**解决什么**：默认部署的入口不认人。插件、Swarm 的知识库连接器和 DA 调知识网关时，都只带一把服务密钥，网关分不出是谁在查，所有人看到同样的知识库和知识求索历史。打开以后：
+
+- 进入口要先登录。登录服务 kb-auth 给每个请求签一张 5 分钟的身份断言，Swarm 只认验过签名的断言。
+- Swarm（打了补丁的开发版）替登录用户给插件和三方 agent 签委托令牌：写明替谁办事、谁在办、能做什么，10 分钟有效。
+- 知识网关验令牌，按知识库授权。新建的库只有主人能看；主人可以共享给用户或用户组（查看、编辑、管理三档），也可以设成本租户全员可看。
+- 知识求索的历史和推送的文件按人分开（`history/<用户>/`、`files/<用户>/`）。
+- DA 和 Loop Forest 每轮开始前把自己的会话绑到用户，网关按这个用户回答 DA 的工具调用。
+
+各方怎么对接，见契约 `kb-suite/contracts/swarm-trust/v1/`。
+
+**怎么开**：
+
+1. 构建 kb-auth：`./kbsuite.sh build-auth`（`build` 也会构建它）。Swarm 要用打了补丁的开发版：`./kbsuite.sh build-swarm-dev`，并设 `SWARM_TAG=dev`。发布版没有这些补丁，脚本会拒绝启动。
+2. 加用户：`./kbsuite.sh add-user`。它让你输入密码（不回显），只打印哈希，再给出 `users.yaml` 的写法。把条目写进 `$KBS_SECRETS_DIR/users.yaml`。不要把明文密码写进任何文件或命令行。
+3. 在 `deploy.env` 写 `KBS_TRUST_MODE=on`，然后 `./kbsuite.sh up`。
+
+`users.yaml` 的格式（示例数据）：
+
+```yaml
+users:
+  - id: alice              # 用户编号：小写字母、数字和 . _ -
+    name: 张三
+    tenant: default        # 租户
+    groups: [finance]      # 用户组，共享知识库时用
+    roles: [kb-admin]      # 可省略，见下表
+    password: "scrypt$16384$8$1$<盐>$<哈希>"
+  - id: bob
+    name: 李四
+    tenant: default
+    groups: [rnd]
+    password: "scrypt$16384$8$1$<盐>$<哈希>"
+    disabled: false        # true：停用，下一次请求就要重新登录，而且登录不了
+```
+
+- 文件改了会自动重读，加人、停用都不用重启。
+- 脚本把它设成 640，kb-auth 容器靠部署用户的组读它。
+
+| 角色 | 能做什么 |
+|---|---|
+| `kb-admin` | 管理本租户的全部知识库，包括登录前建的库；可以给库换主人；改 MinerU 等部署级设置 |
+| `swarm-admin` | 在 Swarm 里启用、停用参与者（插件、三方 agent、连接器），查看全部用量和审计 |
+
+**登录前建的知识库**：它们没有共享记录，归 `DA_TENANT_ID`（默认 `default`）这个租户。本租户的人都能看，只有 `kb-admin` 能改。要让以前的库继续可见，用户的 `tenant` 写成同一个值。
+
+**各部分怎么变**（kbsuite.sh 按 `KBS_TRUST_MODE` 设好，不用手改）：
+
+- **edge**：换成 `edge/nginx.trust.conf`。
+  - 每个请求先问 kb-auth。没登录时，浏览器打开页面会跳到 `/auth/login`，接口和 WebSocket 回 401。
+  - 客户端自己带的 `X-Identity-Assertion`、`X-User-Id`、`X-Swarm-Principal`、`X-Swarm-Ticket` 一律被覆盖。
+  - Swarm 只给部署网络内部用的 `/trust/v1/token`、`/trust/v1/llm`、`/trust/v1/mcp`、`/trust/v1/audit` 对外回 404。
+- **kb-auth**（profile `trust`）：签名密钥和会话密钥在卷 `kb-auth-state`，首次启动时生成。cookie 默认不带 Secure，因为默认入口是本机 http；入口前面有 https 时设 `KBS_SECURE_COOKIE=true`。
+- **swarm**：`JIUWENSWARM_TRUST_*`，含义写在 compose.yaml 里。
+- **kb-gateway**：`KBGW_TRUST_MODE=required`，从 Swarm 的 `/.well-known/jwks.json` 取公钥。插件、MCP、DA 三把密钥的调用不带用户时一律拒绝。共享记录和判定日志在卷 `kb-gateway-state`（`access.db`、`audit.jsonl`）。
+
+**和 Swarm 补丁的关系**：登录、身份断言和知识侧的授权在 kb-suite 里。认人、替用户签令牌、代理入口、参与者管理、用量和审计，都要改 Swarm 内核，由 `swarm/patches/` 里的补丁在构建开发版镜像时打上。两边只靠契约对接：补丁合入上游以后，kb-suite 这边不用改。
+
+**限制**：
+
+- 页面上还没有退出登录的入口。登录 12 小时后过期；停用用户立即生效。
+- WebSocket 连接只在握手时验一次身份。连上以后登录过期或被停用，不会断开，下次重连才生效。
+- 共享只能通过网关接口（`PUT /v1/kbs/{kb_id}/access`）设置，知识库页还没有共享界面。
+- DA 的知识工具调用靠会话绑定认人。provider 把 DA 会话编号带租户和不带租户的两种写法都绑了；DA 实际用哪一种，以真实 DA 的联调为准。
+- 登录失败次数记在 kb-auth 的内存里，重启后清零。
+- kb-service、WeKnora 等后端本身仍是单租户，用户之间的隔离由知识网关的授权记录完成。
+
+## 本体包智能体（profile onto）
+
+在 Swarm 里用建模智能体从知识库资料构建本体包，用消费智能体基于本体包和业务数据回答问题。设计见 `kb-suite/docs/本体包智能体接入方案-2026-11-30.md`，接口见 `kb-suite/contracts/` 下的 `ontology-*`、`modeling-agent`、`consumer-agent`。
+
+### 组成
+
+| 服务 | 镜像 | 来源 | 端口 | 作用 |
+|---|---|---|---|---|
+| onto-hub | `kb-suite/onto-hub` | `service/onto-hub` | 127.0.0.1:5191 → 8080 | 本体包登记表、两个智能体的运行编排、卡片、证据；评测经它调 eval-service，并给评测服务提供 Hub 兼容的取包接口 `/hub-compat` |
+| onto-data | `kb-suite/onto-data` | `service/onto-data` | 127.0.0.1:5193 → 8080 | 连接器（密码加密）、映射、试查，消费端的数据网关；唯一拿业务库密码的服务 |
+| modeling-adapter | `kb-suite/modeling-adapter` | `service/modeling-adapter` | — | onto-hub ⇄ onto-modeling |
+| consumer-adapter | `kb-suite/consumer-adapter` | `service/consumer-adapter` | — | onto-hub ⇄ 消费端；消费端查数经它中转到 onto-data |
+| swarm（开发版） | `kb-suite/swarm:dev` | `build-swarm-dev`，另用 `harness/onto-harness`、`swarm-onto-plugin` 和打过补丁的 agent-core | 不变 | 镜像里带建模、消费两个 provider，插件 kb_onto、三个专家包和系统插件包；容器多了 `ONTOHUB_URL`、`ONTOHUB_AGENT_KEY`、`ONTOHUB_PLUGIN_KEY`、`KBONTO_*` 和 `JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS=kb-modeling,kb-consumer,deepanalyze`（缺了三个专家装不上） |
+| ks-auth | `kb-suite/ks-auth` | knowledge-scaffold `auth-server/` | — | 建模、Hub、消费、评测共用的账号服务（issuer `http://ks-auth:5056`），开着 RFC 8693 令牌交换 |
+| knowledge-hub | `kb-suite/knowledge-hub` | 同上 PR 555 的 `knowledge-hub/` | — | 建模发布要写进 Hub；评测不再从它取包 |
+| onto-modeling | `kb-suite/onto-modeling` | PR 555 的 `modeling/onto-modeling` | — | 建模智能体 `/api/v1` |
+| connector-gateway | `kb-suite/connector-gateway` | 同一 Dockerfile 的 `connector-gateway` 目标 | — | PDF、Word、Excel 转文本；只在内部网络 `onto-connector` 上 |
+| ks-consumer | `kb-suite/ks-consumer` | agent-solution `common/knowledge-scaffold/consumer` | — | 消费智能体 `/agentic/*`，单 worker、单副本；脚本在 jiuwenbox 里跑（`SANDBOX_EXECUTION_MODE=prefer`） |
+| jiuwenbox | `kb-suite/jiuwenbox` | agent-solution 的 `deploy/build_jiuwenbox.sh` | — | 脚本沙箱，经 UNIX 套接字访问；要 `SYS_ADMIN`、`NET_ADMIN`、宿主 cgroup，seccomp 和 AppArmor 关闭 |
+| eval-service | `kb-suite/eval-service` | knowledge-scaffold `eval-service/` | — | 评测；包从 onto-hub 取，不给建模发完成通知 |
+| onto-demo-pg、onto-demo-neo4j | `postgres:16`、`neo4j:5-community` | `onto/demo/db/` | — | 合成的演示业务库，只在网络 `onto-biz` 上，`seed-onto` 启动 |
+
+四个 kb-suite 服务的镜像标签是 `ONTO_TAG`（默认 `dev`），七个上游镜像是 `ONTO_UPSTREAM_TAG`（默认 `current`），另打一个源码提交号的标签，并带 `kb-suite.source` 标签。上游栈都不发布端口；在旁边并起第二套时另设 `ONTOHUB_PORT`、`ONTODATA_PORT`。
+
+### 操作
+
+本体包智能体要开发版 Swarm（provider 白名单、前端出口、右侧面板等补丁，插件 kb_onto 和专家包都在镜像里），`deploy.env` 里设 `SWARM_TAG=dev`：
+
+```bash
+./kbsuite.sh build-swarm-dev        # 开发版 Swarm，带两个 provider、插件 kb_onto、专家包和系统插件包
+./kbsuite.sh up                     # 先起 kb-suite 本身
+./kbsuite.sh build-onto             # 四个 kb-suite 服务
+./kbsuite.sh build-onto-upstream    # 七个上游镜像；也可以只构建其中几个：build-onto-upstream ks-auth eval-service
+./kbsuite.sh up-onto                # 生成 onto.env 和令牌交换配置，起 profile onto，重建 kb-gateway 和 swarm 带上新密钥
+./kbsuite.sh seed-onto              # 演示：两个演示库、onto-hub 里的示例包、onto-data 里的两个连接器、知识库「换热站运维知识库」
+```
+
+分支还没推到远端时用本地仓库构建（只取已提交的内容）：
+
+```bash
+KS_AUTH_SRC=<auth-server 令牌交换分支的 worktree> \
+ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/develop-onto-modeling-plugin-architecture \
+./kbsuite.sh build-onto-upstream ks-auth onto-modeling connector-gateway knowledge-hub
+```
+
+- `up-onto` 的顺序：ks-auth（建服务账号 `onto-svc`）→ 建模栈、jiuwenbox → 消费端、评测 →（演示开着时）演示库 → onto-data、onto-hub、两个适配服务 → kb-gateway → swarm。重复执行只改变了配置的容器会重建。
+- `seed-onto` 把 `KBS_ONTO_DEMO=on` 写进 `deploy.env`：以后 `up-onto` 也起演示库，onto-hub 带 `ONTOHUB_SEED_DIR`。示例包只在 onto-hub 登记表为空时由 onto-hub 自己导入（保留 1.2.0、1.3.0 两个版本号和资料出处，这两样 API 里没有）；连接器经 onto-data 的 `POST /v1/connectors` 建，同名的不重建。演示库的建表脚本只在新卷上执行一次。
+- `status`、`logs`、`restart`、`down` 已包含 profile onto。
+
+### 密钥与配置
+
+`onto.env`（权限 600）由 `up-onto` 第一次运行时生成，以后只补缺的项。命名规则「被调方_调用方_KEY」：调用方出示给被调方的密钥。每个容器只拿到自己用的那几项。
+
+| 变量 | 谁出示 → 谁验 |
+|---|---|
+| `ONTOHUB_PLUGIN_KEY`、`ONTOHUB_AGENT_KEY` | Swarm 插件 kb-onto（`KBONTO_HUB_KEY`）、provider → onto-hub |
+| `ONTOHUB_DATA_KEY`、`ONTOHUB_MODELING_KEY`、`ONTOHUB_CONSUMER_KEY` | onto-data、两个适配服务 → onto-hub |
+| `ONTOHUB_EVAL_KEY` | eval-service（`EVAL_HUB_SERVICE_TOKEN`）→ onto-hub 的 `/hub-compat`（`ONTOHUB_HUBCOMPAT_SERVICE_TOKEN`） |
+| `ONTODATA_PLUGIN_KEY`、`ONTODATA_HUB_KEY`、`ONTODATA_GATEWAY_KEY` | 插件（`KBONTO_DATA_KEY`）、onto-hub、消费端的数据网关 → onto-data |
+| `MODELING_ADAPTER_HUB_KEY`、`CONSUMER_ADAPTER_HUB_KEY` | onto-hub → 两个适配服务 |
+| `KBS_ONTOHUB_KEY`、`KBS_ONTOPLUGIN_KEY` | onto-hub、插件（`KBONTO_KBGW_KEY`）→ kb-gateway，能力都是 `retrieve`。`onto.env` 存在时 `kbsuite.sh` 才把这两项加进 `KBGW_KEYS` |
+| `KSAUTH_MODELING_KEY`、`KSAUTH_CONSUMER_KEY`、`KSAUTH_ONTOHUB_KEY` | 三个令牌交换客户端 `modeling-adapter`、`consumer-adapter`、`onto-hub` → ks-auth。ks-auth 只存 SHA-256（`onto-federation.json`，用 auth-server 自己的 `hash-secret` 算，生成后跑一遍它的 `check`） |
+| `KSAUTH_ADMIN_TOKEN`、`KSAUTH_ADMIN_PASSWORD`、`KSAUTH_SVC_PASSWORD` | ks-auth 的管理令牌（建模、消费的用户管理也用它）、`admin` 的初始密码、服务账号 `onto-svc` 的密码 |
+| `KSHUB_MODELING_KEY` | onto-modeling → knowledge-hub |
+| `ONTODATA_SECRET_KEY`、`KSMODELING_SECRET_KEY`、`KSCONSUMER_SECRET_KEY`、`KSEVAL_SECRET_KEY` | onto-data 连接器密码、建模个人 Key、消费端连接密钥、评测的加密主密钥 |
+| `ONTO_DEMO_*_PASSWORD` | 演示库 |
+| `ONTODATA_EGRESS_DENY` | 不是密钥：`up-onto` 每次按部署网络、Docker 默认网桥和宿主地址重算，onto-data 不连这些地址；`KBS_ONTO_EGRESS_DENY_EXTRA` 追加 |
+
+`onto-federation.json` 的内容：可信签发方 Swarm（`iss=swarm`，JWKS `http://swarm:5173/.well-known/jwks.json`），只收 `aud=ks-auth`、scope 含 `ks:act`、行为方是 `agent:kb-modeling`、`agent:kb-consumer`、`plugin:kb-onto` 的委托令牌，联邦用户名前缀 `kbs.`，固定 `user` 角色。
+
+**模型**（写在 `secrets.env`）：
+
+- onto-hub、onto-data、建模的内测引擎、消费端、评测的判分模型都用已有的 `KBS_LLM_BASE_URL`、`KBS_LLM_API_KEY`（OpenAI 兼容）；模型名分别是 `KBS_ONTO_LLM_MODEL`、`KBS_CONSUMER_LLM_MODEL`、`KBS_EVAL_JUDGE_MODEL`，默认都是 `qwen-plus`。判分模型要支持工具调用；它的地址解析到内网时，要把主机名写进 `KBS_EVAL_JUDGE_ALLOWED_HOSTS`。
+- 建模的稳定引擎（Claude Code CLI）要 Anthropic 兼容的地址：`KBS_ANTHROPIC_BASE_URL`、`KBS_ANTHROPIC_AUTH_TOKEN`、`KBS_ANTHROPIC_MODEL`。模型窗口小于 200K 时还要在建模的配置中心设上下文窗口。
+- `KBS_MODELING_MAX_SESSIONS`（默认 4）是建模同时在线的引擎会话数，稳定引擎每个约 400 MB。
+
+### 可信层
+
+`KBS_TRUST_MODE=on` 时，`kbsuite.sh` 把四个 kb-suite 服务设成 `*_TRUST_MODE=required`（公钥和换令牌地址都指 `http://swarm:5173`），适配服务的身份设成 `exchange`：拿 onto-hub 转来的委托令牌先到 Swarm 换成 `aud=ks-auth`，再到 ks-auth 换成这个人的令牌，建模、消费、Hub、评测里看到的都是真人（`kbs.<租户>.<用户>`）。`plugin:kb-onto`、`agent:kb-modeling`、`agent:kb-consumer` 三个参与者的 `ks:act`、`onto:*`、`data:*` 由 Swarm 补丁 0004 的默认 scope 给出，委托令牌可发给的接收方默认已含 `onto-hub`、`onto-data`、`ks-auth`（`JIUWENSWARM_TRUST_AUDIENCES` 可改）。
+
+关闭时，服务按 `X-User-Id` 认人（缺省 `local`，视为管理员），两个适配服务的身份是 `static`：所有人共用 ks-auth 里的 `onto-svc`（管理员）。**这只适合本机演示。** 消费适配服务在两种模式下都用 `onto-svc` 读写消费端的系统模型设置。
+
+### 资源
+
+估算（没有整套实测过）：kb-suite 本身（含 WeKnora，不含 DA、Loop Forest）空闲约 4 GB，profile onto 加演示库空闲约 2.5–3 GB（其中 Neo4j 约 0.8 GB）；建模每个在线会话再加约 400 MB，连接器网关转大文件时最多 1.5 GB，消费端每次跑脚本在沙箱里再占几百 MB。给 Docker 至少 10 GB 内存、4 核，同时建模和问答时 12 GB 更稳。镜像约 14 GB（Swarm 3.5 GB、建模 2.2 GB、消费端 2 GB、jiuwenbox 1.4 GB）。
+
+### 已知限制
+
+- auth-server 的令牌交换（`feat/auth-server-token-exchange`）和评测服务的 `api_gateway` 数据源（`feat/eval-service-api-gateway-source`）还没合入 develop；评测默认按 develop 构建，要评测走数据网关时改 `KS_EVAL_BRANCH` 或 `KS_EVAL_SRC`。
+- 可信层打开时 `seed-onto` 建不了连接器（onto-data 要用户的委托令牌），只打印要在连接器页填的参数；示例包的主人是 `local`，只有 `onto-admin` 看得到。
+- jiuwenbox 要特权容器；在不允许的环境里（部分 Kubernetes、rootless Docker）消费端会退回本地子进程跑脚本，计算抽屉里的「网络关闭、只读」就不成立。
+- 建模的代码生成脚本验证要 sandbox-gateway，这里没有部署；连接器网关只做文档转换，没有 `biz-egress` 出口，建模不直连业务库（数据都经 onto-data）。
+- 每次 `seed-onto` 都把演示库的读数（`ts`、`read_at` 列）整体平移整天，让最新一天是「昨天」（按 `TZ`，默认 Asia/Shanghai；onto-data 和消费端也按它理解「今天」「昨天」）。
+- 示例包的出处资料（`materials.json`）指向「换热站运维知识库」。`seed-onto` 经 kb-gateway 建这个库，按目录上传 `onto/demo/kb/files` 下的 21 份合成资料（规程、手册、检修记录），已有的不重传；解析是异步的，进度看知识库页。可信层打开时插件密钥没有用户身份，只打印要在知识库页用「上传文件夹」传的目录。资料由 `onto/demo/kb/build.py` 从 `kb_content.py` 生成（要一个含中文的字体，`KB_DEMO_FONT`），改了内容要重新生成并提交。
+- ks-auth 的 issuer 是 `http://ks-auth:5056`，和 knowledge-scaffold 自带部署的 `http://auth-server:5056` 不同，两边的令牌不通用。
+
 ## 安全、识别与作答相关的配置（2026-11 测试迭代）
 
 **入口的访问控制**（`edge`）：
 - 默认只绑定本机（`KBS_EDGE_BIND`，默认 `127.0.0.1`），只接受 `localhost`、`127.0.0.1`、`[::1]` 这几个 Host。其他机器要访问时设 `KBS_EDGE_BIND=0.0.0.0`，并把访问用的主机名或 IP 写进 `KBS_EDGE_HOSTS`（空格分隔），可以防 DNS 重绑定。
-- WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面，登录鉴权仍要由 Swarm 提供。
+- WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面；要认人，打开下文的「登录与可信层」。
 
 **图片、扫描件和录音**（kb-service，默认关闭）：
 - `KBS_MINERU_ENABLED=true`，加上 `KBS_MINERU_API_URL`（例如 `http://mineru.example.com:8000`），就交给 MinerU 识别文字。这是部署时的缺省值，知识库页的「MinerU」设置保存后以页面为准。
@@ -370,7 +545,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 - 图片要接入 OCR 或 VLM 才能入库，目前会直接拒绝图片文件；所以 WeKnora 的多模态、图片向量、ASR 相关设置都没有做。
 - WeKnora 的知识图谱（Neo4j）、FAQ 知识库、标签和自动打标签、数据源同步、共享，以及智能体（对话）设置都没有做；对话侧的设置在 Swarm 里。
 - Wiki 没有目录树（WeKnora 的 folders）、问题标记（issues）和 agent 写页面的工具；页面按类型分组浏览。
-- 只有一个租户：`default`。
+- 知识后端只有一个租户：`default`。打开登录与可信层后，用户之间的隔离由知识网关的授权记录完成，见「登录与可信层」。
 - 开发版 Swarm 的单 Agent 模式（主 agent）还不能挂第三方 provider，DA 只能当团队成员或在「知识求索」页里用。专家模板的外部运行时也只认 codex 和 claudecode。
 - DA 写的文件留在 DA 容器里，团队工作区里看不到，结果只能通过消息传回来。
 - leader 不会自己把「deepanalyze」和 `cli_agent` 参数对上，没写明时会改用专家（实测第一次就是这样）。

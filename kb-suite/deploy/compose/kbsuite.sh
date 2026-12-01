@@ -9,11 +9,23 @@
 #   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
 #   ./kbsuite.sh build-swarm-dev   plugin pages + Swarm image from the jiuwenswarm branch SWARM_BRANCH (develop)
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA knowledge-pipeline adapters
+#   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
+#   ./kbsuite.sh add-user          hash a password for a new entry of users.yaml (the password is not stored)
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh up         start everything, WeKnora (the default knowledge backend) included; bootstraps keys on first run
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
 #   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
+#   ./kbsuite.sh build-onto        the ontology-package agents' services: onto-hub, onto-data, modeling-adapter, consumer-adapter
+#   ./kbsuite.sh build-onto-upstream [name...]  what they drive: ks-auth knowledge-hub onto-modeling connector-gateway
+#                                  ks-consumer jiuwenbox eval-service (default all; sources in sources.sh)
+#   ./kbsuite.sh bootstrap-onto    write onto.env and onto-federation.json (up-onto does it too; needs the ks-auth image)
+#   ./kbsuite.sh up-onto           start profile onto next to the running stack (after up)
+#   ./kbsuite.sh seed-onto         demo databases, the demo package and the demo connectors (sets KBS_ONTO_DEMO=on)
 #   ./kbsuite.sh status | logs [service] | restart [service] | down
+#
+# KBS_TRUST_MODE=on (environment or deploy.env) turns on login and the trust layer (contract
+# swarm-trust/v1): kb-auth with $KBS_SECRETS_DIR/users.yaml, the login edge (edge/nginx.trust.conf),
+# KBGW_TRUST_MODE=required, and Swarm's trust patch; it needs the development Swarm image (SWARM_TAG=dev).
 #
 # Source code comes from this repository and from agent-solution (DA-java, Loop Forest, the platform
 # knowledge service and its schema), fetched from the remote repositories sources.sh lists; no local
@@ -27,14 +39,19 @@
 #
 # Secrets live in $KBS_SECRETS_DIR (default ~/.config/kb-suite), never in git:
 #   secrets.env  KBS_PG_PASSWORD, KBS_LLM_BASE_URL, KBS_LLM_API_KEY, KBS_RERANK_URL,
-#                SWARM_API_BASE, SWARM_API_KEY, DA_ENGINE_SECRET
+#                SWARM_API_BASE, SWARM_API_KEY, DA_ENGINE_SECRET; for profile onto also KBS_ANTHROPIC_BASE_URL,
+#                KBS_ANTHROPIC_AUTH_TOKEN, KBS_ANTHROPIC_MODEL (onto-modeling's stable engine) and optionally
+#                KBS_ONTO_LLM_MODEL, KBS_CONSUMER_LLM_MODEL, KBS_EVAL_JUDGE_MODEL (all default qwen-plus)
 #   keys.env     written by `bootstrap`: KBS_PLUGIN_KEY, KBS_MCP_KEY, KBS_DA_KEY
 #   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY (gateway -> adapters)
 #   weknora.env  generated passwords; `up-weknora` adds WEKNORA_API_KEY and the model ids
 #   da-platform.env  generated: DAP_DB_PASSWORD; set DAP_MINERU_ENABLED=true, DAP_MINERU_API_URL and
 #                DAP_EXTRA_FILE_TYPES yourself when a MinerU of your own is available
+#   onto.env     written by up-onto (bootstrap-onto): the keys and passwords of profile onto, mode 600;
+#                onto-federation.json next to it is ks-auth's token exchange (client secrets as SHA-256 only)
 #   deploy.env   optional, not secret: SWARM_TAG, KB_PLUGINS_SRC (where build-plugin stages the plugins),
-#                and the source URLs, branches and pinned commits of sources.sh
+#                KBS_TRUST_MODE, KBS_ONTO_DEMO, and the source URLs, branches and pinned commits of sources.sh
+#   users.yaml   with KBS_TRUST_MODE=on: who may log in (scrypt hashes from `add-user`), mode 640
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -42,19 +59,25 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 export KBS_SECRETS_DIR="${KBS_SECRETS_DIR:-$HOME/.config/kb-suite}"
 SECRETS="$KBS_SECRETS_DIR/secrets.env"
 KEYS="$KBS_SECRETS_DIR/keys.env"
+USERS="$KBS_SECRETS_DIR/users.yaml"
 
 PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
-ENV_FILES=(secrets.env gateway.env weknora.env da-platform.env deploy.env)
+ENV_FILES=(secrets.env gateway.env weknora.env da-platform.env onto.env deploy.env)
 
 compose() {
   local args=() name
   for name in "${ENV_FILES[@]}"; do
     [ -f "$KBS_SECRETS_DIR/$name" ] && args+=(--env-file "$KBS_SECRETS_DIR/$name")
   done
+  if trust_on; then args+=(--profile trust); fi
+  # once profile onto is bootstrapped kb-gateway also takes onto-hub's and the kb-onto plugin's keys
+  if [ -f "$KBS_SECRETS_DIR/onto.env" ]; then
+    export KBS_GATEWAY_ONTO_KEYS=";ontohub=KBS_ONTOHUB_KEY:retrieve;ontoplugin=KBS_ONTOPLUGIN_KEY:retrieve"
+  fi
   docker compose -p "$PROJECT" "${args[@]}" -f "$HERE/compose.yaml" "$@"
 }
-compose_all() { compose --profile weknora --profile da-platform "$@"; }
+compose_all() { compose --profile weknora --profile da-platform --profile onto "$@"; }
 
 # gen_env FILE VAR... : add a random value for each VAR not yet in FILE (mode 600)
 gen_env() {
@@ -84,6 +107,43 @@ env_export() {
   done
 }
 
+trust_on() { [ "${KBS_TRUST_MODE:-off}" = on ]; }
+
+# login and the trust layer need a Swarm with the trust patch and somebody who may log in
+require_trust() {
+  trust_on || return 0
+  case "${SWARM_TAG:-$swarm_release}" in
+    dev|dev-*) ;;
+    *) echo "KBS_TRUST_MODE=on needs the patched development Swarm: SWARM_TAG=dev (./kbsuite.sh build-swarm-dev)" >&2
+       exit 1 ;;
+  esac
+  [ -f "$USERS" ] || { echo "missing $USERS: run ./kbsuite.sh add-user (see deploy/compose/README.md)" >&2; exit 1; }
+  # read inside kb-auth through the deploying user's group (KBS_GID), never by everyone
+  chmod 640 "$USERS"
+  docker image inspect kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" >/dev/null 2>&1 ||
+    { echo "kb-suite/kb-auth:${KBAUTH_TAG:-dev} missing (run ./kbsuite.sh build-auth)" >&2; exit 1; }
+}
+
+build_auth() { docker build -t kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" "$ROOT/service/kb-auth"; }
+
+# A new user: the password is typed into kb-auth's own hashing command (no echo) and only the hash is printed.
+add_user() {
+  docker image inspect kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" >/dev/null 2>&1 || build_auth
+  echo "Type the new user's password (not echoed). Put the printed hash into $USERS:"
+  docker run --rm -it kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" python -m kb_auth.cli hash-password
+  cat <<EOF
+
+An entry of $USERS (it is re-read on change, no restart):
+users:
+  - id: <user id: a-z 0-9 . _ ->
+    name: <display name>
+    tenant: ${DA_TENANT_ID:-default}      # knowledge bases made before login belong to this tenant
+    groups: []                 # knowledge bases can be shared with a group
+    roles: []                  # kb-admin: every knowledge base of the tenant; swarm-admin: participants, usage, audit
+    password: "<the scrypt line printed above>"
+EOF
+}
+
 require_secrets() {
   [ -f "$SECRETS" ] || { echo "missing $SECRETS (see deploy/compose/README.md)" >&2; exit 1; }
 }
@@ -111,7 +171,8 @@ build_plugin() {
   if [ "$out" != "$repo" ]; then
     for p in kb-manager da-analyst; do
       mkdir -p "$out/$p"
-      cp "$repo/$p/extension.py" "$repo/$p/extension.yaml" "$out/$p/"
+      # extension.py plus the modules it loads from its own directory (swarm_trust.py)
+      cp "$repo/$p/"*.py "$repo/$p/extension.yaml" "$out/$p/"
     done
   fi
   docker run --rm -v "$ROOT/swarm-kb-plugin:/src:ro" -v "$out:/out" docker.1ms.run/library/node:22-slim sh -c "
@@ -134,6 +195,28 @@ shift || true
 if [ -z "${SWARM_TAG+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   env_export "$KBS_SECRETS_DIR/deploy.env" SWARM_TAG
 fi
+if [ -z "${KBS_TRUST_MODE+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  env_export "$KBS_SECRETS_DIR/deploy.env" KBS_TRUST_MODE
+fi
+if [ -z "${KBS_ONTO_DEMO+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  env_export "$KBS_SECRETS_DIR/deploy.env" KBS_ONTO_DEMO
+fi
+# shellcheck source=onto/onto.sh
+. "$HERE/onto/onto.sh"
+if trust_on; then
+  # compose.yaml reads these: the gateway refuses plugin/MCP/DA key calls without a user, the edge asks kb-auth
+  export KBS_GATEWAY_TRUST_MODE="${KBS_GATEWAY_TRUST_MODE:-required}"
+  export KBS_EDGE_CONF="${KBS_EDGE_CONF:-./edge/nginx.trust.conf}"
+  KBS_GID="$(id -g)"
+  export KBS_GID
+  # profile onto: every call carries a delegation token, the adapters act as that user (ks-auth token exchange)
+  export KBS_ONTO_TRUST_MODE=required KBS_ONTO_IDENTITY=exchange
+else
+  # profile onto without the trust layer: X-User-Id, and the adapters share one ks-auth account (demo only)
+  export KBS_ONTO_TRUST_MODE=off KBS_ONTO_IDENTITY=static KBS_ONTO_STATIC_USER="$ONTO_ACCOUNT"
+fi
+# seed-onto: onto-hub imports the demo package into an empty registry
+if [ "${KBS_ONTO_DEMO:-off}" = on ]; then export KBS_ONTO_SEED_DIR=/seed; fi
 # where the sources come from (sources.sh): the environment first, then deploy.env, then the defaults
 # shellcheck source=sources.sh
 . "$HERE/sources.sh"
@@ -159,19 +242,35 @@ build_swarm() {
     --build-context da-harness="$ROOT/harness/da-harness" "$HERE/swarm"
 }
 
-# 开发版 Swarm：从 SWARM_URL 取 SWARM_BRANCH 的最新提交（或 SWARM_REF 锁定的提交），导出后构建。
+# 开发版 Swarm：从 SWARM_URL 取 SWARM_REF 锁定的提交，导出后构建。Dockerfile.dev 会打上 swarm/patches/*.patch，
+# 补丁只对 swarm/patches/BASE 记的基线保证能打上，所以没设 SWARM_REF 时用这个基线（而不是分支的最新提交）；
+# 设了就照用，补丁打不上时构建失败并提示基线。agent-core（openjiuwen）同理：AGENT_CORE_URL 的
+# AGENT_CORE_REF，不设时用 swarm/patches/agent-core/BASE（Swarm 基线锁定的提交），镜像里打上 patches/agent-core/*.patch。
 build_swarm_dev() {
-  local commit src
-  commit="$(fetch_source swarm "$SWARM_URL" "$SWARM_BRANCH" "$SWARM_REF")"
+  local commit src ref="$SWARM_REF" core core_src core_ref="$AGENT_CORE_REF"
+  if [ -z "$ref" ] && [ -f "$HERE/swarm/patches/BASE" ]; then
+    ref="$(tr -d '[:space:]' <"$HERE/swarm/patches/BASE")"
+  fi
+  commit="$(fetch_source swarm "$SWARM_URL" "$SWARM_BRANCH" "$ref")"
   commit="${commit:0:9}"
   src="$HERE/swarm/build/src-$commit"
   if [ ! -d "$src" ]; then
     rm -rf "$src.tmp" && export_source swarm "$commit" "$src.tmp" && mv "$src.tmp" "$src"
   fi
+  if [ -z "$core_ref" ] && [ -f "$HERE/swarm/patches/agent-core/BASE" ]; then
+    core_ref="$(tr -d '[:space:]' <"$HERE/swarm/patches/agent-core/BASE")"
+  fi
+  core="$(fetch_source agent-core "$AGENT_CORE_URL" "$AGENT_CORE_BRANCH" "$core_ref")"
+  core="${core:0:9}"
+  core_src="$HERE/swarm/build/agent-core-$core"
+  if [ ! -d "$core_src" ]; then
+    rm -rf "$core_src.tmp" && export_source agent-core "$core" "$core_src.tmp" && mv "$core_src.tmp" "$core_src"
+  fi
   docker build -f "$HERE/swarm/Dockerfile.dev" \
-    --build-context swarm-src="$src" --build-context da-harness="$ROOT/harness/da-harness" \
-    --build-context lf-harness="$ROOT/harness/lf-harness" \
-    --label kb-suite.swarm-commit="$commit" \
+    --build-context swarm-src="$src" --build-context agent-core-src="$core_src" \
+    --build-context da-harness="$ROOT/harness/da-harness" --build-context lf-harness="$ROOT/harness/lf-harness" \
+    --build-context onto-harness="$ROOT/harness/onto-harness" --build-context swarm-onto-plugin="$ROOT/swarm-onto-plugin" \
+    --label kb-suite.swarm-commit="$commit" --label kb-suite.agent-core-commit="$core" \
     -t kb-suite/swarm:"dev-$commit" -t kb-suite/swarm:dev "$HERE/swarm"
 }
 
@@ -271,6 +370,7 @@ case "$cmd" in
   build)
     docker build -t kb-suite/kb-service:"${KBS_TAG:-dev}" "$ROOT/service/kb-service"
     build_gateway
+    build_auth
     build_plugin
     case "${SWARM_TAG:-$swarm_release}" in
       0.2.*) build_swarm ;;
@@ -283,6 +383,7 @@ case "$cmd" in
   build-swarm-dev) build_plugin; build_swarm_dev ;;
   up)
     require_secrets
+    require_trust
     compose up -d kbs-postgres kbs-docreader kbs-api kbs-worker
     wait_healthy kbs-api
     if ! grep -q '^KBS_MCP_KEY=' "$KEYS" 2>/dev/null; then bootstrap; fi
@@ -290,11 +391,18 @@ case "$cmd" in
     # WeKnora is the default knowledge backend (gateway/backends.yaml); this also (re)starts kb-gateway
     up_weknora
     wait_healthy kb-gateway
+    if trust_on; then
+      compose up -d kb-auth
+      wait_healthy kb-auth
+    fi
     compose up -d swarm edge
-    if docker image inspect kb-suite/deepanalyze-java:"${DA_TAG:-current}" >/dev/null 2>&1; then
-      compose up -d kbs-redis da-engine
-    else
+    if ! docker image inspect kb-suite/deepanalyze-java:"${DA_TAG:-current}" >/dev/null 2>&1; then
       echo "DA image missing, skipped da-engine (run ./kbsuite.sh build-da)"
+    elif [ ! -f "$HERE/da/build/knowledge-service.json" ]; then
+      # without it Docker mounts an empty directory there and the engine fails to start
+      echo "da/build/knowledge-service.json missing, skipped da-engine (run ./kbsuite.sh build-da)"
+    else
+      compose up -d kbs-redis da-engine
     fi
     if docker image inspect kb-suite/loop-forest:"${LF_TAG:-current}" >/dev/null 2>&1; then
       compose up -d lf-engine
@@ -307,12 +415,19 @@ case "$cmd" in
   build-da) "$HERE/da/build.sh" ;;
   build-lf) "$HERE/lf/build.sh" ;;
   build-gateway) build_gateway ;;
+  build-auth) build_auth ;;
+  add-user) add_user ;;
   build-dap) build_dap ;;
   up-weknora) up_weknora ;;
   up-dap) up_dap ;;
+  build-onto) build_onto ;;
+  build-onto-upstream) build_onto_upstream "$@" ;;
+  bootstrap-onto) require_secrets; bootstrap_onto ;;
+  up-onto) up_onto ;;
+  seed-onto) seed_onto ;;
   status) compose_all ps ;;
   logs) compose_all logs -f --tail=200 "$@" ;;
   restart) compose_all restart "$@" ;;
   down) compose_all down ;;
-  *) sed -n '2,26p' "$0"; exit 1 ;;
+  *) sed -n '2,55p' "$0"; exit 1 ;;
 esac

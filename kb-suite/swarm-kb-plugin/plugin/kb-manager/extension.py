@@ -12,6 +12,10 @@ export formats; knowledge-provider contract section 9) reaches the page through
 ``backends.list``; the methods below only forward calls about those
 declarations, the gateway refuses anything a backend did not declare.
 
+When Swarm's trust mode is on, each call also carries a delegation token for
+the signed-in user (``swarm_trust.py``), so the gateway answers with that
+user's knowledge bases and roles; the service key alone says "kb-manager".
+
 Environment:
     KB_SERVICE_URL   e.g. http://kbs-api:8080
     KBS_PLUGIN_KEY   kb-service key with manage/ingest/retrieve
@@ -20,9 +24,12 @@ Environment:
 from __future__ import annotations
 
 import base64
+import contextvars
+import importlib.util
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
@@ -32,7 +39,22 @@ from jiuwenswarm.extensions.sdk import ApplicationPluginExtension, FrontendContr
 
 logger = logging.getLogger(__name__)
 
+
+def _load_sibling(name: str) -> Any:
+    """A module next to this file; loaded by path because the host imports extension.py on its own."""
+    spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+trust = _load_sibling("swarm_trust")
+
 PLUGIN_ID = "kb-manager"
+ACTOR = f"plugin:{PLUGIN_ID}"
+SCOPE = "kb:read kb:write kb:manage"
+# the delegation token of the RPC being handled, stamped on every gateway request it makes
+_CALL_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar("kb_manager_delegation", default="")
 RPC_PREFIX = "plugin.kb_manager."
 # the page's whole API; anything else is not reachable from the browser
 METHODS = (
@@ -149,11 +171,18 @@ async def _read_capped(resp: httpx.Response, cap: int, message: str) -> bytes:
     return bytes(buf)
 
 
+async def _stamp_delegation(request: httpx.Request) -> None:
+    token = _CALL_TOKEN.get()
+    if token:
+        request.headers[trust.DELEGATION_HEADER] = token
+
+
 class KbManagerPlugin(ApplicationPluginExtension):
     plugin_id = PLUGIN_ID
 
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
+        self._delegation = trust.DelegationSource(ACTOR, SCOPE)
 
     async def initialize(self, config: Any) -> None:
         del config
@@ -183,7 +212,9 @@ class KbManagerPlugin(ApplicationPluginExtension):
     def _rpc_handler(self, channel: Any, name: str) -> Any:
         async def handler(ws: Any, req_id: str, params: Any, session_id: Any) -> None:
             del session_id
+            stamp = None
             try:
+                stamp = _CALL_TOKEN.set(await self._delegation_for(ws))
                 result = await self._dispatch(name, params if isinstance(params, dict) else {})
             except RpcError as exc:
                 await channel.send_response(ws, req_id, ok=False, payload={"status": exc.status},
@@ -194,10 +225,20 @@ class KbManagerPlugin(ApplicationPluginExtension):
                 await channel.send_response(ws, req_id, ok=False, payload={"status": 500}, error=str(exc),
                                             code="internal")
                 return
+            finally:
+                if stamp is not None:
+                    _CALL_TOKEN.reset(stamp)
             # payload must be an object; lists and markdown text travel under "result"
             await channel.send_response(ws, req_id, ok=True, payload={"result": result})
 
         return handler
+
+    async def _delegation_for(self, ws: Any) -> str:
+        """The caller's delegation token, "" without Swarm trust; a refusal ends the call (no service-key fallback)."""
+        try:
+            return await self._delegation.token(trust.principal_of(ws))
+        except trust.TrustRefused as exc:
+            raise RpcError("trust_refused", str(exc), 403) from exc
 
     # ---- kb-service HTTP --------------------------------------------------
 
@@ -212,6 +253,7 @@ class KbManagerPlugin(ApplicationPluginExtension):
                 headers={"Authorization": f"Bearer {key}"},
                 timeout=httpx.Timeout(120.0, connect=10.0),
                 trust_env=False,
+                event_hooks={"request": [_stamp_delegation]},
             )
         return self._client
 
