@@ -65,7 +65,7 @@ export function CiteChip({ cite, hot, onOpen }: { cite: Cite; hot?: boolean; onO
   if (cite.kind === 'data') mark = <Icon name="db" />;
   else if (cite.kind === 'script') mark = <FileBadge kind={fileKind(cite.label) === 'md' ? 'py' : fileKind(cite.label)} />;
   else if (cite.kind === 'rule') mark = <i className="kbo-d kbo-c-rule" />;
-  else mark = <FileBadge kind="pdf" />;
+  else mark = <FileBadge kind={cite.file || 'pdf'} />;
   const clickable = Boolean(cite.evidence_id && onOpen);
   return (
     <span
@@ -119,8 +119,9 @@ export function QuestionView({ card, clock, now: fixed, act, enabled }: ViewProp
     if (s.selected) setPicked(s.selected);
   }, [s.selected]);
   const [run, error] = useAction(act);
+  const closed = Boolean(s.answered || s.withdrawn);
   const choose = (id: string) => {
-    if (s.answered) return;
+    if (closed) return;
     setPicked(id);
     if (enabled('select')) run('select', { option_id: id });
   };
@@ -131,17 +132,19 @@ export function QuestionView({ card, clock, now: fixed, act, enabled }: ViewProp
         {s.background || s.cite ? (
           <div className="kbo-qq">
             {s.background}
-            {s.cite?.doc ? <CiteChip cite={{ kind: 'source', label: provenanceLabel(s.cite) }} /> : null}
+            {s.cite?.doc ? <CiteChip cite={{ kind: 'source', label: provenanceLabel(s.cite), file: fileKind(s.cite.doc.title) }} /> : null}
           </div>
         ) : null}
         {(s.options || []).map((option) => (
-          <div key={option.id} className={`kbo-opt${picked === option.id ? ' kbo-on' : ''}`} onClick={() => choose(option.id)}>
+          <div key={option.id} className={`kbo-opt${picked === option.id && !s.withdrawn ? ' kbo-on' : ''}`} onClick={() => choose(option.id)}>
             <span className="kbo-rdo" />{option.label}{option.recommended ? <span className="kbo-rcm">推荐</span> : null}
           </div>
         ))}
         <div className="kbo-act">
           {s.answered ? (
             <span className="kbo-done-line" style={{ margin: 0 }}><Ok />已确认</span>
+          ) : s.withdrawn ? (
+            <span className="kbo-done-line kbo-gone" style={{ margin: 0 }}>已失效</span>
           ) : (
             <span
               className={`kbo-btn kbo-sm kbo-pri${picked && enabled('answer') ? '' : ' kbo-dis'}`}

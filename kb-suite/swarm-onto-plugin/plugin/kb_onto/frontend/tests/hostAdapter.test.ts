@@ -94,3 +94,40 @@ describe('composer text', () => {
     ]);
   });
 });
+
+describe('leaving the task page', () => {
+  let observed: Array<{ callback: () => void; disconnected: boolean }> = [];
+  let page: object | null = null;
+
+  beforeEach(() => {
+    observed = [];
+    page = {};
+    vi.stubGlobal('MutationObserver', class {
+      entry: { callback: () => void; disconnected: boolean };
+      constructor(callback: () => void) { this.entry = { callback, disconnected: false }; observed.push(this.entry); }
+      observe() { return undefined; }
+      disconnect() { this.entry.disconnected = true; }
+    });
+    vi.stubGlobal('document', { body: {}, querySelector: (selector: string) => (selector === '.chat-layout' ? page : null) });
+  });
+
+  it('tells once the conversation is gone, not while it shows', async () => {
+    const host = await import('../hostAdapter');
+    const left = vi.fn();
+    host.whenTaskPageLeft(left);
+    observed[0].callback(); // the drawer itself or the answer changed: still on the task page
+    expect(left).not.toHaveBeenCalled();
+    page = null; // another page of the navigation
+    observed[0].callback();
+    expect(left).toHaveBeenCalledTimes(1);
+    expect(observed[0].disconnected).toBe(true);
+  });
+
+  it('watches nothing where the task page is not laid out as expected', async () => {
+    const host = await import('../hostAdapter');
+    page = null;
+    const stop = host.whenTaskPageLeft(vi.fn());
+    expect(observed).toEqual([]);
+    stop();
+  });
+});

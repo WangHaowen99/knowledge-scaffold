@@ -98,6 +98,20 @@ describe('answer', () => {
     expect(done).toContain('data-evidence="ev-p12"');
   });
 
+  it('marks a source label with its file type', () => {
+    const blocks = [{ kind: 'p', text: '按规定上报', cites: [
+      { kind: 'source', label: '失水补水管理规定 · 第 3 条', evidence_id: 'ev-d', file: 'doc' },
+      { kind: 'source', label: '补水泵铭牌参数', evidence_id: 'ev-x', file: 'xls' },
+      { kind: 'source', label: '调度规程 · 第 12 页', evidence_id: 'ev-p' }] }];
+    const html = render('answer', { t: iso(0), streaming: false, blocks }, 30);
+    expect(html).toContain('kbo-fi-doc">DOC</span>失水补水管理规定');
+    expect(html).toContain('kbo-fi-xls">XLS</span>补水泵铭牌参数');
+    expect(html).toContain('kbo-fi-pdf">PDF</span>调度规程');
+    const question = render('question', { t: iso(0), title: '?', options: [], answered: false,
+      cite: { doc: { title: '失水补水管理规定.docx' } } }, 1);
+    expect(question).toContain('kbo-fi-doc');
+  });
+
   it('highlights the label whose evidence is open', () => {
     expect(render('answer', state, 5, LIVE, { openEvidenceId: 'ev-p12' })).toContain('kbo-ct kbo-hot kbo-click');
   });
@@ -152,6 +166,16 @@ describe('modeling cards', () => {
     expect(open).toContain('一次网运行调度规程 · 第 13 页');
     expect(open).toContain('kbo-dis'); // the answer action is not enabled on this card
     expect(render('question', { ...state, answered: true }, 1)).toContain('已确认');
+  });
+
+  it('shows a question nobody answered as no longer open, with nothing chosen', () => {
+    const state = { t: iso(0), title: '是同一个吗？', options: [{ id: 'a', label: '不同' }, { id: 'b', label: '同一个', recommended: true }],
+      selected: 'b', answered: false, withdrawn: true };
+    const html = render('question', state, 1);
+    expect(html).toContain('已失效');
+    expect(html).not.toContain('已确认');
+    expect(html).not.toContain('kbo-on');
+    expect(html).not.toContain('kbo-btn');
   });
 
   it('shows counts with changes, and the published state', () => {

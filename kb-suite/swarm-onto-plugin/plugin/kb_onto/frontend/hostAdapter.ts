@@ -16,6 +16,8 @@ export const KB_ASSET_BASE = '/api/application-plugins/kb-manager/assets/';
 const AUTH_SESSION_KEY = 'jiuwenswarm.auth.sessionId';
 const NEW_SESSION_BUTTON = '[data-testid="session-sidebar-new-session-button"]';
 const PLUGIN_FRAME = 'iframe.application-plugin-frame';
+// the task page's conversation layout; Swarm unmounts it when another page of its left-hand navigation shows
+const TASK_PAGE = '.chat-layout';
 const CONNECTOR_TAB = (key: string) => `button[data-testid="connector-market-tab"][data-variant="plugin:${key}"]`;
 const CONNECTOR_TAB_EVENT = 'jiuwenswarm:connector-market:open-tab';
 const WAIT_MS = 4000;
@@ -95,6 +97,22 @@ export function fromPluginFrame(source: MessageEventSource | null): boolean {
     if (frame.contentWindow === source && (frame.getAttribute('src') || '').startsWith(ASSET_BASE)) return true;
   }
   return false;
+}
+
+/**
+ * Calls `left` once the task page is no longer shown (another page of the left-hand navigation was picked, by the
+ * user or by a page switch). Watches only while the task page is there to begin with, so a host that lays it out
+ * differently never closes anything. Returns the remover.
+ */
+export function whenTaskPageLeft(left: () => void): () => void {
+  if (typeof MutationObserver === 'undefined' || !document.querySelector(TASK_PAGE)) return () => undefined;
+  const observer = new MutationObserver(() => {
+    if (document.querySelector(TASK_PAGE)) return;
+    observer.disconnect();
+    left();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return () => observer.disconnect();
 }
 
 /** Calls `found` with the first element matching `find()` within a few seconds of a page switch. */

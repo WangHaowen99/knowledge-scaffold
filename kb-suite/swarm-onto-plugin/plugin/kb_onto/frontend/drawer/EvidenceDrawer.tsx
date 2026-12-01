@@ -7,7 +7,8 @@ import { createPortal } from 'react-dom';
 import { FileBadge, Icon, Spin } from '../ui/icons';
 import { enter, useNow } from '../ui/motion';
 import { closeEvidence, loadEvidence, useDrawer } from '../cards/store';
-import { baseName, compactJson, dirName, fileKind, highlight, millis, runLabel, seconds } from '../cards/format';
+import { whenTaskPageLeft } from '../hostAdapter';
+import { baseName, compactJson, dirName, fileKind, highlight, millis, parsedJson, runLabel, seconds } from '../cards/format';
 import type { CalcEvidence, Evidence, QueryEvidence, RuleEvidence, SourceEvidence } from '../cards/types';
 
 const MAX_ROWS = 6;
@@ -106,8 +107,8 @@ function CalcBody({ ev }: { ev: CalcEvidence }) {
     <>
       <Head icon={<FileBadge kind={fileKind(path) === 'md' ? 'py' : fileKind(path)} size="xl" />} title={calcTitle(ev)} meta={meta} />
       <div className="kbo-dbody">
-        <div className="kbo-dsec">输入</div><Code source={compactJson(ev.input)} />
-        <div className="kbo-dsec">输出</div><Code source={compactJson(ev.output)} />
+        <div className="kbo-dsec">输入</div><Code source={compactJson(parsedJson(ev.input))} />
+        <div className="kbo-dsec">输出</div><Code source={compactJson(parsedJson(ev.output))} />
         {ev.sandbox ? (
           <>
             <div className="kbo-dsec">运行环境</div>
@@ -204,6 +205,8 @@ export function EvidenceDrawer() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [Boolean(open)]);
+  // the drawer belongs to the conversation: another page of the left-hand navigation closes it
+  useEffect(() => (open ? whenTaskPageLeft(closeEvidence) : undefined), [Boolean(open)]);
   if (!open) return null;
   const view = loaded?.id === open.id ? loaded : { evidence: null, error: null };
   return createPortal(<EvidenceDrawerView evidence={view.evidence} error={view.error} at={open.at} now={now} />, document.body);

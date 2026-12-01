@@ -52,6 +52,18 @@ export function millis(ms: number | undefined): string {
 }
 
 /** JSON on a few short lines, `{"a": 1, "b": 2,` then ` "c": 3}`, as in the drawer design. */
+/** A value printed as JSON text (`'{"loss_rate":1.26}'`) as the object it is; anything else as it came. */
+export function parsedJson(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const text = value.trim();
+  if (!text.startsWith('{') && !text.startsWith('[')) return value;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return value;
+  }
+}
+
 export function compactJson(value: unknown, width = 44): string {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return JSON.stringify(value, null, 1) ?? '';
   const items = Object.entries(value as Record<string, unknown>).map(([k, v]) => `${JSON.stringify(k)}: ${JSON.stringify(v)}`);

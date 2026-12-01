@@ -20,6 +20,12 @@ describe('calculation drawer', () => {
     expect(out).toContain('数据源是数据网关时不进沙箱');
   });
 
+  it('an output the script printed as JSON text reads as keys and values', () => {
+    const out = html({ ...calc({ mode: 'local' }), output: '{"loss_rate":1.26}' });
+    expect(out).not.toContain('\\&quot;');
+    expect(out.replace(/<[^>]+>/g, '')).toContain('{&quot;loss_rate&quot;: 1.26}');
+  });
+
   it('a script run in the sandbox shows no reason', () => {
     const out = html(calc({ mode: 'jiuwenbox', network: 'off', files: 'read_only_package', timeout_s: 10, reason: '不该出现' }));
     expect(out).toContain('calc_loss_rate.py · 沙箱运行');

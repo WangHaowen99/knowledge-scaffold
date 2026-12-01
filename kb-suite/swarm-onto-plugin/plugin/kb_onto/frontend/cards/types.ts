@@ -49,6 +49,8 @@ export interface QuestionState {
   options?: Array<{ id: string; label: string; recommended?: boolean }>;
   selected?: string;
   answered?: boolean;
+  /** nobody answered and the engine dropped the question */
+  withdrawn?: boolean;
 }
 
 export interface CheckState {
@@ -145,6 +147,8 @@ export interface Cite {
   kind: 'data' | 'script' | 'rule' | 'source';
   label: string;
   evidence_id?: string;
+  /** a source's file type (pdf, doc, xls…); the label has no extension */
+  file?: string;
 }
 
 export interface AnswerBlock {
