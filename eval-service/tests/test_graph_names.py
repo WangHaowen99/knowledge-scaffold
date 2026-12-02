@@ -58,7 +58,7 @@ def test_preparing_a_graph_import_reports_a_bad_name_before_any_run(environment,
     bad = {'objects': {'含`反引号': MAPPING['objects'][LABEL]}}
     monkeypatch.setattr(api_module, 'generate_mapping', lambda raw, tables, graph: (bad, {'objects': {}, 'relations': {}}))
     response = client.post('/evaluation/api/package-preparations', json={
-        'request_id': 'prepare_bad_name', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'},
+        'request_id': 'prepare_bad_name', 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'},
         'data_source_id': source['id']})
     assert response.status_code == 422 and response.json()['code'] == 'invalid_graph_name'
     assert '对象名' in response.json()['message']

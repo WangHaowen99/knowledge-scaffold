@@ -160,7 +160,7 @@ def test_feedback_becomes_a_report_that_says_what_users_reported(flywheel):
     assert run['origin'] == 'consumer_feedback' and run['optimization']['status'] == 'awaiting_review'
     assert run['summary']['planned'] == 2 and run['artifacts']['suggestions'] == 'pending'
     report = env.client.get(f"/evaluation/api/runs/{run['id']}/artifacts/report.md").text
-    assert '# 消费反馈评测报告' in report and '本次没有执行评测用例' in report and '本报告不计算得分' in report
+    assert '# 用户反馈评测报告' in report and '本次没有执行评测用例' in report and '本报告不计算得分' in report
     assert '### 1. ❌ fail' in report and '### 2. ⚠️ partial' in report
     assert '- **问题**：Synthetic question two' in report and 'Synthetic expected' in report
     assert '用户反馈：答案错误（Synthetic wrong period）' in report and '`execute_script`' in report

@@ -51,6 +51,14 @@ export function canResume(run) {
     'graph_confirmation_required',
   ].includes(run.error?.code);
 }
+export function runDeletionMessage(run) {
+  const workspace = run.managed_workspace && run.workspace
+    ? '系统为本轮创建的临时工作空间及其中的内容会一并删除。'
+    : run.workspace ? '所绑定的工作空间及其中的知识包和数据源配置会保留。' : '';
+  const dataset = run.summary?.inputs?.temporary_sql_dataset
+    ? '本轮导入的临时 SQL 数据会一并清理。' : '';
+  return `将删除任务 ${shortId(run.id)} 的运行记录。${workspace}${dataset}已保存的评测数据源和外部数据库中的数据会保留。`;
+}
 export function datasetIssue(run) {
   const code = run.error?.code || '';
   if (!code.startsWith('dataset_')) return null;
@@ -320,8 +328,9 @@ export function passRate(summary) {
 }
 // Which consumer workspace a data source's run uses, as the wizard explains it.
 export function sourceWorkspace(source) {
-  if (!source || source.mode !== 'connection') return '使用评测专用空间';
-  return source.provider === 'neo4j' ? '使用 Workspace 对应的空间' : '使用你填写的评测工作空间';
+  if (!source) return '选择工作空间';
+  if (source.mode !== 'connection') return '使用评测专用空间';
+  return source.provider === 'neo4j' ? '使用 Workspace 对应的空间' : '使用数据源绑定的评测工作空间';
 }
 // How long a stopped run took, from start to finish.
 export function duration(run) {
@@ -478,12 +487,11 @@ export function sourceSummary(source) {
   if (source.mode === 'dataset') return `上传数据 · ${source.input_ids?.length || 0} 个文件`;
   return `${source.provider === 'neo4j' ? 'Neo4j 图库' : 'NL2SQL 外部连接'}${source.import_data ? ' · 评测前导入图数据' : ' · 查询已有数据'}`;
 }
-// 新建评测中哪一步预览数据源：上传的数据在选择数据源时预览映射；导入图数据的 Neo4j 连接到准备与确认时
-// 再预览图导入（实体、实例与关系），选择数据源时只填隔离范围。0 表示不预览
-export function previewStep(source) {
-  if (source?.mode === 'dataset') return 1;
-  return source?.mode === 'connection' && source.provider === 'neo4j' && source.import_data ? 3 : 0;
-}
+// 上传的数据和 Neo4j 图导入都在选择数据源时校验映射。
+export const requiresSourcePreview = (source) =>
+  source?.mode === 'dataset' || (
+    source?.mode === 'connection' && source.provider === 'neo4j' && source.import_data === true
+  );
 // Same Neo4j scope properties as the consumer graph backend.
 export const GRAPH_SCOPE_DEFAULTS = { workspace_property: 'd2o_workspace_id', ontology_property: 'd2o_ontology_id' };
 // 外部连接的评测隔离范围：在新建评测选中数据源时填写，随数据源保存；规则与后端 source_config 一致
@@ -507,13 +515,13 @@ export function scopeErrors(source, values) {
   const errors = {};
   const value = (key) => String(values[key] || '').trim();
   if (source?.provider !== 'neo4j') {
-    if (!value('evaluation_workspace_id')) errors.evaluation_workspace_id = '请填写评测工作空间 ID';
+    if (!value('evaluation_workspace_id')) errors.evaluation_workspace_id = '请先选择或新建工作空间';
     else if (!SCOPE_VALUE.test(value('evaluation_workspace_id'))) errors.evaluation_workspace_id = SCOPE_VALUE_RULE;
     return errors;
   }
   if (!value('workspace_property')) errors.workspace_property = '请填写 Workspace 隔离字段';
   else if (!SCOPE_IDENTIFIER.test(value('workspace_property'))) errors.workspace_property = '字段名格式无效';
-  if (!value('workspace_value')) errors.workspace_value = '请填写 Workspace 对应值';
+  if (!value('workspace_value')) errors.workspace_value = '请先选择或新建工作空间';
   else if (!SCOPE_VALUE.test(value('workspace_value'))) errors.workspace_value = SCOPE_VALUE_RULE;
   if (!value('ontology_property')) {
     if (source.import_data) errors.ontology_property = '导入图数据需要 Ontology 隔离字段';

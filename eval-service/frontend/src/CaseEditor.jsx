@@ -71,6 +71,7 @@ export function CaseEditor({
     anchor.click();
     URL.revokeObjectURL(url);
   }
+  const existingCases = form.cases.filter((item) => item.question.trim() || item.reference?.trim()).length;
   const body = (
     <div className="case-editor">
       {error && (
@@ -211,7 +212,7 @@ export function CaseEditor({
       {imported && (
         <Confirm
           title="确认导入评测用例"
-          label="替换当前用例"
+          label={existingCases ? '替换当前用例' : '导入用例'}
           onClose={() => setImported(null)}
           onConfirm={async () => {
             change({ ...form, cases: imported });
@@ -220,7 +221,10 @@ export function CaseEditor({
         >
           <p>
             已识别 {imported.length} 条用例，其中 {imported.filter((c) => !c.reference).length}{' '}
-            条无参考答案。确认后替换编辑区的用例，保存后生效。
+            条无参考答案。
+            {existingCases
+              ? `确认后替换编辑区的 ${existingCases} 条用例，保存后生效。`
+              : '确认后将用例导入编辑区，保存后生效。'}
           </p>
           <div className="import-example">
             <strong>第一条预览</strong>

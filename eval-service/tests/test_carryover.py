@@ -270,7 +270,7 @@ def test_an_evaluation_push_never_carries_another_version(service):
     settled(client, first['id'])
     raw = synthetic_package('0.1.2')
     deps.releases['release_demo_next'] = (raw, dict(deps.receipt, release_id='release_demo_next', version='0.1.2', package_digest=digest(raw)))
-    prep = client.post('/evaluation/api/package-preparations', json={'request_id': 'prepare_next', 'package_ref': {
+    prep = client.post('/evaluation/api/package-preparations', json={'request_id': 'prepare_next', 'workspace_id': 'workspace_demo', 'package_ref': {
         'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo_next'}}).json()
     second = start(client, prep, [('Synthetic new version failure', '2')], 'run_version_new')
     assert settled(client, second['id'])['artifacts']['carryover'] is None

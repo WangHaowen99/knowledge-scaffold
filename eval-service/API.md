@@ -24,15 +24,18 @@
 | `GET /packages`、`/packages/{id}/releases` | 当前用户 Hub 包及正式版本列表 |
 | `GET /packages/{id}/releases/{rid}` | 精确版本回执，用于跳转到历史版本 |
 | `GET /packages/{id}/releases/{rid}/solver-operations` | 该版本启用的求解操作：solver_key、title、decision_model、profile_id、input_schema（不超过 16 KiB，超出时只给 input_schema_truncated）；最多 64 项，供编辑求解验证集 |
-| `GET/POST /eval-sets`、`/data-sources`、`/solver-sets` | 用户定义列表和创建 |
+| `GET/POST /eval-sets`、`/data-sources`、`/solver-sets` | 用户定义列表和创建。数据源列表返回已绑定的 workspace_id |
 | `GET/PUT/DELETE /eval-sets/{id}`、`/data-sources/{id}`、`/solver-sets/{id}` | 读取、带 revision 更新、删除定义；不改历史快照。数据源读取额外返回 connection_view、secret_configured 和 inputs 文件元数据，不返回凭据值 |
 | `POST /data-source-tests` | provider 为 nl2sql_http 或 nl2sql_template，connection、可选 data_source_id；使用固定 SELECT 1 测试连接，返回 success、message、tested_at，不保存配置 |
+| `GET /workspaces` | 列出当前用户独占且可用于评测的 Consumer 工作空间，返回 ID、名称和创建时间 |
+| `POST /workspaces` | 显式创建用户管理空间，传 name、request_id 和可选 id。未填 id 时按名称分配可用 ID。相同创建请求可安全重试，返回 ID、名称和创建时间 |
+| `GET /workspaces/{id}` | 校验指定空间。无数据源评测传 ontology_id，同时校验所选包在该空间没有已配置的连接 |
 | `PUT /data-sources/{id}/scope` | revision 及该 Provider 的隔离范围：Neo4j 为 workspace_property、workspace_value、ontology_property，NL2SQL 为 evaluation_workspace_id。只改这几项，其余配置与凭据不变，修订号加一；对应值须小写字母开头、最多 64 个字符；导入图数据时 Ontology 隔离字段必填；非外部连接返回 scope_unsupported（422）。保存数据源时这几项可暂空，准备评测时缺少返回 scope_required（422） |
 | `POST /data-source-previews` | data_source_id、package_ref；只读预览对象绑定、实体实例与关系数量、缺失列、警告和截断标志；不发布或写入外部数据 |
 | `POST /graph-import-checks` | data_source_id、package_ref、可选 preparation_id；只读检查 Workspace 与 Ontology 同时匹配的节点、范围内关系和跨范围关系，返回 id、scope、计数、expires_at、import_state；启动用检查必须绑定 preparation_id |
 | `POST /inputs` | multipart file，CSV/XLSX，返回受控句柄和摘要 |
 | `GET /inputs/{id}` | 当前主体上传文件的元数据，不返回内容 |
-| `POST /package-preparations` | request_id、package_ref、可选 data_source_id；冻结输入、生成 mapping、必要时发布快照。同一基础版本加相同 mapping 复用已提交的评测快照，不再占用新版本号 |
+| `POST /package-preparations` | request_id、package_ref、可选 data_source_id；冻结输入、生成 mapping、必要时发布快照。同一基础版本加相同 mapping 复用已提交的评测快照，不再占用新版本号。无数据源和外部连接任务显式传入 workspace_id，外部连接必须与已保存的隔离值一致。返回 workspace_binding，启动和恢复复用该绑定并重新校验空间可用性。 |
 | `GET /package-preparations/{id}` | 状态、固定包引用及有界映射预览 |
 | `POST /package-publications` | request_id、preparation_id；创建正式 mapping 派生版本，返回 Hub 回执 |
 | `GET /package-publications` | 分页查询本地发布任务及 Hub 回执 |

@@ -117,7 +117,7 @@ export function FeedbackList({ navigate }) {
   return (
     <>
       <Heading title="用户反馈">
-        消费服务用户提交的错误问答和改进建议，按知识包汇总。经知识包负责人核对并交付后，由建模按优化建议修改知识包。
+        用户提交的错误问答和改进建议，按知识包汇总。经知识包负责人核对并交付后，由建模按优化建议修改知识包。
       </Heading>
       <Flow />
       {error && <Alert tone="red">{error}</Alert>}
@@ -126,7 +126,7 @@ export function FeedbackList({ navigate }) {
       ) : !list.length ? (
         <section className="panel">
           <Empty title="暂无用户反馈" icon="message">
-            消费服务推送反馈后，这里按知识包显示。
+            收到反馈后，这里按知识包显示。
           </Empty>
         </section>
       ) : (
@@ -1013,7 +1013,7 @@ function RunContent({ run, handling, navigate }) {
       {tab === 'suggestions' &&
         (!proposals.length ? (
           <Empty title="没有用户建议" icon="message">
-            用户在消费服务里提交的建议会显示在这里。
+            用户在问答中提交的建议会显示在这里。
           </Empty>
         ) : (
           <ProposalTable rows={proposals.map((item) => ({ run, item }))} />

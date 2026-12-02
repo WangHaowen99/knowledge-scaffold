@@ -135,7 +135,7 @@ def preparation(client, name='prepare_graph', content=b'id,value\nitem_0001,2\n'
     }).json()
     ref = {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}
     response = client.post('/evaluation/api/package-preparations', json={
-        'request_id': name, 'package_ref': ref, 'data_source_id': source['id'],
+        'request_id': name, 'workspace_id': 'workspace_demo', 'package_ref': ref, 'data_source_id': source['id'],
     })
     assert response.status_code == 200, response.text
     prep = response.json()

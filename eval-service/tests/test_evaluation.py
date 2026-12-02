@@ -61,7 +61,11 @@ class Dependencies:
         self.roles={}
         self.judge_calls=[]
         self.lock=threading.Lock()
-        self.workspaces={}
+        self.workspaces={
+            key:{'id':key,'name':'Synthetic workspace','role':'admin','members':[]}
+            for key in ('workspace_demo','workspace_next','workspace_other','workspace_sql_demo')
+        }
+        self.provisioned_workspaces=[]
         self.submitted_models=[]
         self.events=''
         self.profiles=[
@@ -112,11 +116,14 @@ class Dependencies:
                     self.fail_commit_response=False
                     raise Failure('network','Unknown result',503)
             return row
-        if path=='/agentic/internal/evaluation/workspaces': return {'workspace':{'id':'eval-'+kwargs['json']['run_id']}}
+        if path=='/agentic/internal/evaluation/workspaces':
+            self.provisioned_workspaces.append(kwargs['json']['run_id'])
+            return {'workspace':{'id':'eval-'+kwargs['json']['run_id']}}
         if path=='/agentic/workspaces' and method=='GET':
-            return {'workspaces':[{'id':'workspace_personal_demo'}],'preferred_workspace_id':'workspace_personal_demo'}
+            return {'workspaces':list(self.workspaces.values()),'preferred_workspace_id':'workspace_personal_demo'}
         if path=='/agentic/workspaces' and method=='POST':
             body=kwargs['json']
+            self.provisioned_workspaces.append(body['id'])
             self.workspaces[body['id']]={'id':body['id'],'name':body['name'],'role':'admin','members':[]}
             return self.workspaces[body['id']]
         if path.startswith('/agentic/workspaces/') and method=='GET':
@@ -126,6 +133,7 @@ class Dependencies:
         if path=='/agentic/model-profiles': return {'default_profile_id':'global:synthetic','profiles':self.profiles}
         if path.endswith('/import-zip'): return {'success':True}
         if path.endswith('/active-version'): return {'active_version':kwargs['json']['version']}
+        if path.endswith('/data-source') and method=='GET': return {'configured':False}
         if path.endswith('/data-source'): return consumer_data_source(kwargs['json'])
         if path.endswith('/data-source/test'): return {'success':True}
         if path=='/agentic/runs':
@@ -190,7 +198,7 @@ def test_refresh_proxy_distinguishes_invalid_credentials_from_temporary_failures
 
 
 def preparation(client,request_id='prepare_demo'):
-    response=client.post('/evaluation/api/package-preparations',json={'request_id':request_id,'package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'}})
+    response=client.post('/evaluation/api/package-preparations',json={'request_id':request_id,'workspace_id':'workspace_demo','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'}})
     assert response.status_code==200,response.text
     return response.json()
 
@@ -458,7 +466,7 @@ def test_connection_data_source_failure_never_starts_question(environment,monkey
     source=client.post('/evaluation/api/data-sources',json={'name':'Synthetic graph','mode':'connection','provider':'neo4j',
         'connection':{'uri':'bolt://localhost:7687','username':'operator_a','password':'synthetic-invalid-password',
                       'workspace_value':'workspace_demo'},'tables':{'items':['id','value']}}).json()
-    p=client.post('/evaluation/api/package-preparations',json={'request_id':'connection_demo','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'},'data_source_id':source['id']})
+    p=client.post('/evaluation/api/package-preparations',json={'request_id':'connection_demo','workspace_id':'workspace_demo','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'},'data_source_id':source['id']})
     assert p.status_code==200,p.text
     record=run(client,p.json())
     assert wait(client,record['id'])['status']=='interrupted'
@@ -561,3 +569,48 @@ def test_judge_refuses_a_configuration_changed_after_run_creation(environment):
     with pytest.raises(Failure) as exc:
         app.state.engine.judge.score('Synthetic question','2','2',expected={'model':'synthetic','revision':'0','rule_version':'1'})
     assert exc.value.code=='configuration_changed'
+
+
+def test_rerun_reuses_only_the_verified_hub_release(environment):
+    client, app, deps, _ = environment
+    original = deps.json
+    initial = wait(client, run(client, preparation(client))['id'])
+    assert initial['status'] == 'completed'
+    imports = []
+    activate = []
+    installed = dict(deps.receipt, from_hub=True)
+
+    def consumer(method, base, path, **kwargs):
+        if path.endswith('/import-zip'):
+            imports.append(kwargs.get('data'))
+            raise Failure('dependency_rejected', 'Hub protected', 409, 'dependency',
+                          upstream_status=409, upstream_code='HUB_PACKAGE_READ_ONLY')
+        if path == '/agentic/hub/installs':
+            assert kwargs['json']['items'] == [{
+                'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo', 'activate': False,
+            }]
+            return {'items': [{'status': 'already_installed'}]}
+        if path == '/agentic/hub/bindings':
+            return {'items': [{
+                'ontology_id': 'knowledge_package_demo', 'installed_releases': [installed],
+            }]}
+        if path.endswith('/active-version'):
+            activate.append(kwargs['workspace'])
+        return original(method, base, path, **kwargs)
+
+    deps.json = consumer
+    rerun_path = f"/evaluation/api/runs/{initial['id']}/reruns"
+    payload = {'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}
+    rerun = client.post(rerun_path, json=dict(payload, request_id='verified_rerun'))
+    assert rerun.status_code == 202
+    completed = wait(client, rerun.json()['id'])
+    assert completed['status'] == 'completed', completed.get('error')
+    assert completed['workspace_binding'] == initial['workspace_binding']
+
+    installed['package_digest'] = '0' * 64
+    rerun = client.post(rerun_path, json=dict(payload, request_id='mismatched_rerun'))
+    assert rerun.status_code == 202
+    interrupted = wait(client, rerun.json()['id'])
+    assert interrupted['error']['code'] == 'workspace_package_conflict'
+    assert imports == [None, None]
+    assert activate == [initial['workspace']]

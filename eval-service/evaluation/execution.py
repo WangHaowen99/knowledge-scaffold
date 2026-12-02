@@ -1,10 +1,12 @@
 """Durable attempts, remote reconciliation and separate Judge retries."""
 import base64
 import json
+import posixpath
 import random
 import re
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
@@ -155,25 +157,81 @@ class Consumer:
 
     def ensure(self,token,run_id):
         if not self.config.consumer_token:
-            raise Failure('consumer_unconfigured','请配置受限 evaluation 消费凭据',503)
+            raise Failure('consumer_unconfigured','请管理员配置评测服务访问工作空间的凭据',503)
         try:
             result=self.call('POST','/internal/evaluation/workspaces',token,
                              headers={'X-Evaluation-Service-Token':self.config.consumer_token},json={'run_id':run_id})
         except Failure as exc:
             status=exc.upstream_status or exc.status
             messages={
-                401:'consumer 未接受用户登录，请重新登录后恢复评测',
-                403:'consumer 拒绝创建评测空间，请检查用户授权和评测服务凭据是否匹配',
-                404:'consumer 评测空间创建接口不可用，请更新并重新部署 consumer',
-                409:'consumer 评测空间创建冲突，请检查空间归属和用户状态',
+                401:'登录已失效，请重新登录后恢复评测',
+                403:'无权创建评测工作空间，请管理员检查用户授权与服务凭据',
+                404:'评测工作空间创建功能不可用，请管理员检查工作空间服务的版本和部署',
+                409:'创建评测工作空间时发生冲突，请检查空间归属和账号状态',
             }
-            raise Failure('consumer_workspace_rejected',messages.get(status,'consumer 评测空间创建失败，请检查 consumer 服务后恢复'),
+            raise Failure('consumer_workspace_rejected',messages.get(status,'创建评测工作空间失败，请管理员检查工作空间服务后恢复评测'),
                           exc.status, 'workspace_prepare',upstream_status=status) from exc
         workspace=result.get('workspace') if isinstance(result,dict) else None
         workspace_id=workspace.get('id') if isinstance(workspace,dict) else None
         if not isinstance(workspace_id,str) or not EVAL_WORKSPACE.fullmatch(workspace_id):
-            raise Failure('consumer_workspace_protocol','consumer 未返回有效的评测空间标识，请检查服务版本',502,'workspace_prepare')
+            raise Failure('consumer_workspace_protocol','评测工作空间创建结果无效，请管理员检查工作空间服务的版本',502,'workspace_prepare')
         return workspace_id
+
+    def workspace_failure(self, exc, *, creating=False):
+        status=exc.upstream_status or exc.status
+        if status==401:
+            return Failure('workspace_login_required','登录已失效，请重新登录',401,'workspace_prepare',upstream_status=status)
+        code={
+            'WORKSPACE_ID_CONFLICT': ('workspace_id_conflict','此隔离值已被工作空间使用，请选择与该范围对应的本人独占空间',409),
+            'WORKSPACE_NAME_CONFLICT': ('workspace_name_conflict','当前账号已拥有同名工作空间，请换一个名称或选择已有空间',409),
+            'WORKSPACE_QUOTA_EXCEEDED': ('workspace_quota','已达到工作空间数量上限',409),
+            'WORKSPACE_INVALID': ('workspace_invalid','工作空间名称或隔离值无效',422),
+        }.get(exc.upstream_code)
+        if code:
+            return Failure(*code,'workspace_prepare',upstream_status=status)
+        if status==403 and not creating:
+            return Failure('workspace_not_owned','请选择本人独占的工作空间',409,'workspace_prepare')
+        if status==404 and not creating:
+            return Failure('workspace_missing','工作空间不存在，请选择现有空间或主动新建',409,'workspace_prepare')
+        return Failure('consumer_workspace_unavailable','工作空间服务暂不可用，请检查部署和服务授权',503,'workspace_prepare')
+
+    @staticmethod
+    def eligible_workspace(item):
+        return item.get('role')=='admin' and not item.get('members') and not item.get('is_default') and item.get('purpose')!='evaluation'
+
+    def workspace_options(self,token):
+        try:
+            listing=self.call('GET','/workspaces',token)
+        except Failure as exc:
+            raise self.workspace_failure(exc,creating=True) from exc
+        return [dict(id=item['id'],name=item['name'],created_at=item.get('created_at'))
+                for item in listing.get('workspaces',[]) if self.eligible_workspace(item)]
+
+    def create_user_workspace(self,token,body):
+        if not self.config.consumer_token:
+            raise Failure('consumer_unconfigured','请管理员配置评测服务访问工作空间的凭据',503)
+        try:
+            item=self.call('POST','/internal/evaluation/user-workspaces',token,headers=self.traffic(),json=body)
+        except Failure as exc:
+            raise self.workspace_failure(exc,creating=True) from exc
+        workspace_id=item.get('id') if isinstance(item,dict) else None
+        if not isinstance(workspace_id,str) or (body['id'] and workspace_id!=body['id']):
+            raise Failure('consumer_workspace_protocol','工作空间创建结果无效，请重试',502,'workspace_prepare')
+        workspace=self.validate_workspace(token,workspace_id)
+        return dict(workspace,created_at=item.get('created_at'))
+
+    def validate_workspace(self,token,workspace_id,ontology_id=''):
+        try:
+            item=self.call('GET',f"/workspaces/{quote(workspace_id,safe='')}",token)
+        except Failure as exc:
+            raise self.workspace_failure(exc) from exc
+        if item.get('id')!=workspace_id or not self.eligible_workspace(item):
+            raise Failure('workspace_not_owned','请选择本人独占且非系统托管、非全局默认的工作空间',409,'workspace_prepare')
+        if ontology_id:
+            source=self.call('GET',f"/ontologies/{quote(ontology_id,safe='')}/data-source",token,workspace_id)
+            if source.get('configured') is not False:
+                raise Failure('workspace_data_source_configured','所选工作空间中的目标知识包已配置数据源；请选择其他空间，或修改该知识包已有的数据源配置后重试',409,'workspace_prepare')
+        return {'id':workspace_id,'name':item['name']}
 
     def scope_workspace(self,token,workspace_id):
         """Use the consumer workspace whose ID the data source names, with a name equal to that ID.
@@ -182,23 +240,23 @@ class Consumer:
         when this user owns it and has not shared it, because the run imports and activates a package there.
         """
         path=f"/workspaces/{quote(workspace_id,safe='')}"
-        taken=Failure('workspace_not_owned',f'consumer 工作空间 {workspace_id} 不是你独占的空间，评测不会在他人或共享的空间中导入知识包；请更换数据源中的工作空间 ID',409,'workspace_prepare')
+        taken=Failure('workspace_not_owned','请选择本人独占的工作空间并保存数据源的隔离范围',409,'workspace_prepare')
         try:
             current=self.call('GET',path,token)
         except Failure as exc:
             status=exc.upstream_status or exc.status
             if status==403: raise taken from exc
             if status!=404:
-                raise Failure('consumer_workspace_rejected','consumer 工作空间查询失败，请检查 consumer 服务后恢复',exc.status,'workspace_prepare',upstream_status=status) from exc
+                raise Failure('consumer_workspace_rejected','查询工作空间失败，请管理员检查工作空间服务后恢复评测',exc.status,'workspace_prepare',upstream_status=status) from exc
             try:
                 self.call('POST','/workspaces',token,json={'id':workspace_id,'name':workspace_id,
-                                                           'description':'知识包评测按数据源配置的工作空间 ID 创建'})
+                                                           'description':'根据数据源的隔离范围创建，用于知识包评测'})
                 return workspace_id
             except Failure as rejected:
                 try:
                     current=self.call('GET',path,token)  # A concurrent request may have created it.
                 except Failure:
-                    raise Failure('workspace_create_failed',f'consumer 无法创建工作空间 {workspace_id}：ID 可能已被其他账号占用，或已达到工作空间数量上限',
+                    raise Failure('workspace_create_failed','无法创建工作空间，可能是对应范围已被占用，或已达到工作空间数量上限',
                                   409,'workspace_prepare') from rejected
         # consumer reports the owner relationship as role "admin".
         if not isinstance(current,dict) or current.get('role')!='admin' or current.get('members'):
@@ -264,7 +322,7 @@ class Consumer:
         ids=[item.get('id') for item in listing.get('workspaces') or [] if isinstance(item,dict)]
         workspace=listing.get('preferred_workspace_id') or (ids[0] if ids else '')
         if not workspace:
-            raise Failure('workspace_missing','当前账号在 consumer 中没有可用的工作空间',409)
+            raise Failure('workspace_missing','当前账号没有可用的工作空间',409)
         value=self.call('GET','/model-profiles',token,workspace)
         return [model_choice(item) for item in value.get('profiles') or [] if selectable_model(item)][:100]
 
@@ -272,12 +330,55 @@ class Consumer:
         value=self.call('GET','/model-profiles',token,ws)
         profiles=value.get('profiles') or []
         if requested and not any(selectable_model(item) and item['id']==requested for item in profiles):
-            raise Failure('model_unavailable','所选问答模型已不在 consumer 全局模型池或个人模型池，或已停用，请重新选择后创建新轮次',
+            raise Failure('model_unavailable','所选问答模型已不在全局模型池或个人模型池，或已停用，请重新选择后创建新轮次',
                           409,'preparing')
         selected=requested or value.get('default_profile_id')
         if not selected:
-            raise Failure('model_unconfigured','consumer 默认问答模型未配置',503,'preparing')
+            raise Failure('model_unconfigured','尚未配置默认问答模型',503,'preparing')
         return dict(id=selected,revision=digest(value),profiles=value)
+
+    def install_hub_release(self,token,ws,receipt):
+        """Reuse Consumer's verified Hub installation when its local package is protected."""
+        conflict=Failure('workspace_package_conflict',
+                         '所选空间中的知识包由 Hub 管理，无法安装所选版本。请确认该版本可在知识包库中获取，或选择专用评测空间',
+                         409,'package_install')
+        if receipt.get('kind')!='release':
+            raise conflict
+        ontology_id,release_id=receipt['ontology_id'],receipt['release_id']
+        try:
+            launch=self.call('POST','/hub/installs',token,ws,json={
+                'request_id':'evaluation-'+uuid.uuid4().hex,
+                'items':[{'ontology_id':ontology_id,'release_id':release_id,'activate':False}],
+            })
+            item=(launch.get('items') or [{}])[0]
+            if item.get('status')=='accepted' and item.get('job_id'):
+                path=posixpath.join('/hub/jobs',quote(item['job_id'],safe=''))
+                deadline=time.monotonic()+60
+                while time.monotonic()<deadline:
+                    job=self.call('GET',path,token,ws)
+                    status=job.get('status')
+                    if status=='succeeded':
+                        break
+                    if job.get('can_resume') or status in ('rejected','expired','cancelled'):
+                        raise conflict
+                    time.sleep(.5)
+                else:
+                    raise Failure('workspace_package_install_pending','知识包版本仍在安装，请稍后恢复评测',503,'package_install')
+            elif item.get('status')!='already_installed':
+                raise conflict
+            bindings=self.call('GET','/hub/bindings',token,ws)
+        except Failure as exc:
+            if exc.code=='dependency_rejected' and exc.status in (404,409,422):
+                raise conflict from exc
+            raise
+        release_fields=('release_id','version','package_digest')
+        for binding in bindings.get('items',[]):
+            if binding.get('ontology_id')!=ontology_id:
+                continue
+            for row in binding.get('installed_releases',[]):
+                if row.get('from_hub') is True and all(row.get(key)==receipt[key] for key in release_fields):
+                    return
+        raise conflict
 
     def install(self,token,ws,raw,receipt):
         """Import and activate the exact Hub bytes; returns consumer's import response, which lists unusable operations."""
@@ -288,20 +389,25 @@ class Consumer:
                 # Overwriting cannot help: consumer keeps one package per name and an ID other than this one holds it.
                 if exc.upstream_code=='ontology_name_conflict':
                     raise Failure('package_name_conflict','评测工作空间中已有同名但本体 ID 不同的知识包（常见于知识包身份统一前导入的旧版本），'
-                                  '无法安装本次评测的版本。请在消费服务中删除该工作空间里的旧知识包，或在数据源中更换评测工作空间后恢复评测',
+                                  '无法安装本次评测的版本。请在该工作空间中删除旧知识包，或在数据源中更换评测工作空间后恢复评测',
                                   409,'package_install') from exc
                 raise
         try:
             imported=upload()
         except Failure as exc:
             if exc.status!=409 or exc.code=='package_name_conflict': raise
-            # Retry the exact immutable Hub bytes of this version, also in a reused graph workspace.
-            imported=upload(data={'action':'overwrite_version'})
+            if exc.upstream_code=='HUB_PACKAGE_READ_ONLY':
+                self.install_hub_release(token,ws,receipt)
+                imported=None
+            else:
+                # Retry the exact immutable Hub bytes of this version, also in a reused graph workspace.
+                imported=upload(data={'action':'overwrite_version'})
+        options={'headers':self.traffic()} if imported is None else {}
         result=self.call('PUT',f"/ontologies/{quote(receipt['ontology_id'],safe='')}/active-version",token,ws,
-                         json={'version':receipt['version']})
+                         json={'version':receipt['version']},**options)
         if result.get('active_version')!=receipt['version']:
-            raise Failure('activation_mismatch','消费激活版本不一致',409,'package_activate')
-        return imported
+            raise Failure('activation_mismatch','已激活的知识包版本与本轮选定版本不一致',409,'package_activate')
+        return result if imported is None else imported
 
     def events(self,token,ws,remote_id,limit):
         """The replayed public events of one finished consumer run."""
@@ -333,18 +439,18 @@ def consumer_failure(remote):
     """Why a consumer run produced no answer, from its public status and error fields (message <= 1000 chars)."""
     status=remote.get('status')
     if status=='cancelled':
-        return {'code':'consumer_cancelled','message':'consumer 运行已取消','phase':'cases'}
+        return {'code':'consumer_cancelled','message':'问答已取消','phase':'cases'}
     if status=='awaiting_input':
-        return {'code':'consumer_awaiting_input','message':'consumer 运行在等待用户补充信息，评测无法交互作答','phase':'cases'}
+        return {'code':'consumer_awaiting_input','message':'问答正在等待用户补充信息，评测无法继续此用例','phase':'cases'}
     if status=='completed':
-        return {'code':'consumer_empty_answer','message':'consumer 运行已完成，但未返回可判分的回答','phase':'cases'}
+        return {'code':'consumer_empty_answer','message':'问答已完成，未收到可判分的回答','phase':'cases'}
     error=remote.get('error') if isinstance(remote.get('error'),dict) else {}
     code=str(error.get('error_code') or '').strip()[:100] or 'UNKNOWN'
     detail=str(error.get('message') or '').strip()[:1000]
     # consumer reports "Execution failed" when it has no more specific detail.
     suffix=f'：{detail}' if detail and detail!='Execution failed' else ''
     return {'code':'consumer_run_failed','consumer_error_code':code,
-            'message':f'consumer 执行失败（{code}）{suffix}','phase':'cases'}
+            'message':f'问答执行失败（{code}）{suffix}','phase':'cases'}
 
 
 def prepare_failed(remote):
@@ -410,7 +516,8 @@ def report(run):
                 judged_pass_rate=counts['pass']/valid if valid else None,
                 package_ref=run.get('package_ref'),model={k:v for k,v in (run.get('model') or {}).items() if k!='profiles'},judge=run.get('judge'),status=run['status'],
                 inputs={'preparation_id':run.get('preparation_id'),'case_revision':run.get('case_revision'),
-                        'data_source_id':run.get('source',{}).get('id'),'data_source_revision':run.get('source',{}).get('revision')},
+                        'data_source_id':run.get('source',{}).get('id'),'data_source_revision':run.get('source',{}).get('revision'),
+                        'temporary_sql_dataset':dataset(run.get('source') or {})},
                 reproducibility_note='外部连接数据可能变化，固定配置不保证数据完全复现' if run.get('source',{}).get('mode')=='connection' else '')
 
 
@@ -550,6 +657,13 @@ class Engine:
         if not isinstance(config,dict): return ''
         return str(config.get('workspace_value' if source.get('provider')=='neo4j' else 'evaluation_workspace_id') or '')
 
+    def validate_run_workspace(self,token,binding,source,ontology_id):
+        if source['mode']=='connection':
+            configured=self.configured_workspace({'source':source})
+            if configured!=binding['id']:
+                raise Failure('workspace_scope_mismatch','数据源隔离范围与所选工作空间不一致，请重新选择并保存',409,'workspace_prepare')
+        return self.consumer.validate_workspace(token,binding['id'],ontology_id if source['mode']=='none' else '')
+
     def stop(self,owner,rid):
         with self.guard:
             run=self.store.get(owner,rid,'runs')
@@ -586,6 +700,8 @@ class Engine:
             self._cancel(owner,rid,run)
             return
         if not run.get('started_at'): run=self.update(owner,rid,started_at=time.time(),error=None)
+        if run.get('workspace_binding'):
+            self.validate_run_workspace(token,run['workspace_binding'],run['source'],run['package_ref']['ontology_id'])
         solver=run.get('run_type')=='solver'
         # Solver validation is judged by deterministic assertions; only data evaluation needs the Judge.
         if not solver:
@@ -630,8 +746,8 @@ class Engine:
                 probe=self.consumer.call('POST',f"/ontologies/{quote(run['package_ref']['ontology_id'],safe='')}/data-source/test",token,ws,json={})
                 if probe.get('success') is not True:
                     if dataset(source_definition):
-                        raise Failure('dataset_query_unavailable', '请管理员确认 Consumer 能访问查询入口；使用同一 MySQL 连接时，可修正入口后恢复本任务。',503,'data_import')
-                    raise Failure('data_source_unavailable','消费数据源连接检查失败',503,'data_import')
+                        raise Failure('dataset_query_unavailable', '请管理员确认问答服务能访问查询入口；使用同一 MySQL 连接时，可修正入口后恢复本任务。',503,'data_import')
+                    raise Failure('data_source_unavailable','数据源连接检查失败',503,'data_import')
             run=self.update(owner,rid,data_ready=True)
         if run['source'].get('provider')=='neo4j' and run['source'].get('import_data'):
             self.data.graph.ensure_current(rid,run['source'],run['package_ref']['ontology_id'])
@@ -673,7 +789,7 @@ class Engine:
         if unsettled:
             # Their questions may still be running on consumer's side, or consumer was unavailable: resume reconciles them.
             self.update(owner,rid,status='interrupted',phase='finished',error={'code':'cases_unsettled','phase':'cases','retryable':True,
-                        'message':f'有 {unsettled} 条用例未完成（依赖服务暂不可用或消费仍在执行），请稍后点击“恢复”，只会处理这些用例'})
+                        'message':f'有 {unsettled} 条用例未完成（依赖服务暂不可用或问答仍在执行），请稍后点击“恢复”，只会处理这些用例'})
             return
         self.update(owner,rid,status='interrupted' if any(c['status']=='judge_error' for c in run['cases']) else 'completed',
                     phase='finished')
@@ -725,7 +841,7 @@ class Engine:
                 while True:
                     if self.stopping: return
                     if time.monotonic()>deadline:
-                        raise Failure('remote_timeout','消费运行 15 分钟仍未结束，请稍后恢复对账',504,'cases')
+                        raise Failure('remote_timeout','问答超过 15 分钟，请稍后恢复评测以同步结果',504,'cases')
                     cancelling=self.store.get(owner,rid,'runs').get('cancel_requested',False)
                     if cancelling:
                         self.remote(owner,rid,lambda t: self.consumer.call('POST',f'{remote_path}/cancel',t,ws,json={},headers=self.consumer.traffic()))
@@ -812,7 +928,7 @@ class Engine:
             calls=solver_validation.observe(self.consumer.events(token,ws,case['remote_id'],solver_validation.EVENT_LIMIT))
         except Failure as exc:
             case.update(status='execution_error',error={'code':'solver_events_unavailable','phase':'cases',
-                        'message':f'无法读取 consumer 运行事件，未能取证：{exc.message}'})
+                        'message':f'无法读取问答运行事件：{exc.message}'})
             self.save_case(owner,rid,index,case)
             return
         result=solver_validation.case_result(case,calls,remote)
