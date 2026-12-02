@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as F from '../src/api/mock/fixtures.js';
 import { mockData, register, stages } from '../src/api/mock/routes-materials.js';
-import { blueprintPayload, goalPending, goalQuestion, isDirty } from '../src/pages/workbench/materials/model.js';
+import { blueprintPayload, blueprintTermCounts, goalPending, goalQuestion, isDirty } from '../src/pages/workbench/materials/model.js';
 
 const bp = () => mockData.blueprintOf();
 const editOf = (b) => ({
@@ -27,6 +27,20 @@ test('BP-02 请求体：F8 起不分段，只带改过的叫法和回答，按�
   assert.equal(isDirty({ base_revision: 'r', mode: 'draft', slices: [] }), false);
 });
 
+test('术语摘要只统计未统一叫法，保存后的选项仍可回看', () => {
+  const terms = { aligned: ['term_base'], ambiguous: [
+    { id: 't1', variants: ['term_a', 'alias_a'], chosen: 'term_a' },
+    { id: 't2', variants: ['term_b', 'alias_b'], chosen: null },
+  ] };
+  const before = structuredClone(terms);
+  assert.deepEqual(blueprintTermCounts(terms), { aligned: 2, ambiguous: 1 });
+  assert.deepEqual(terms, before);
+  assert.deepEqual(blueprintTermCounts({ ...terms, ambiguous: terms.ambiguous.map((term) => ({
+    ...term, chosen: term.variants[0],
+  })) }), { aligned: 3, ambiguous: 0 });
+  assert.deepEqual(blueprintTermCounts(), { aligned: 0, ambiguous: 0 });
+});
+
 test('mock 蓝图：只有一段「全部」，蓝图卡没有确认按钮', () => {
   const b = bp();
   assert.deepEqual(b.slices.map((s) => s.id), ['all']);
@@ -34,7 +48,7 @@ test('mock 蓝图：只有一段「全部」，蓝图卡没有确认按钮', () 
   assert.deepEqual(card.confirm_options, []);
   assert.equal(card.status, null);
   assert.equal(card.questions_pending, 3);
-  assert.deepEqual(card.terms, { aligned: 13, ambiguous: 2 });
+  assert.deepEqual(card.terms, { aligned: 14, ambiguous: 1 });
 });
 
 // mock 路由：BP-01 / BP-02 / BP-03
@@ -78,6 +92,7 @@ test('BP-02：版本号冲突 409；保存叫法与回答不改草案号，并�
   assert.equal(r.body.terms.ambiguous.find((t) => t.id === 't-expiry').chosen, '临期');
   const card = s.events.filter((e) => e.type === 'card.updated').at(-1).data;
   assert.equal(card.questions_pending, 2);
+  assert.deepEqual(card.terms, { aligned: 15, ambiguous: 0 });
   assert.deepEqual(card.confirm_options, []);
 });
 

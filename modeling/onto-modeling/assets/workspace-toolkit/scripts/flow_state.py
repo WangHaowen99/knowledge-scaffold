@@ -595,6 +595,20 @@ def _flow_levels(flow: dict, states: dict, context: dict):
     flags_of = {node_id: (item or {}).get('flags') or {} for node_id, item in states.items()}
     causes = context.get('stale_upstream') or {}
     confined = bool(context.get('confine_active'))
+    by_id = {node['id']: node for node in nodes}
+
+    def unfinished_upstream(node: dict):
+        """新资料仍需经过未完成的必需上游，即便继承产出让它曾被标成可补做。"""
+        anchor = node.get('after')
+        seen = set()
+        missing = None
+        while anchor in by_id and anchor not in seen:
+            seen.add(anchor)
+            upstream = by_id[anchor]
+            if need_kind(upstream) == 'required' and state_of.get(anchor) not in ('confirmed', 'stale', 'skipped'):
+                missing = upstream
+            anchor = upstream.get('after')
+        return missing
 
     def stale_hit(node: dict) -> tuple:
         reason = stale_reason(causes.get(node['id']) or '')
@@ -605,6 +619,11 @@ def _flow_levels(flow: dict, states: dict, context: dict):
     for node in nodes:
         state, kind = state_of.get(node['id']), need_kind(node)
         if kind == 'when' and state not in ('confirmed', 'skipped'):
+            # 内核资料更新要先补齐输入分析；其他包的触发顺序仍由各自流程决定。
+            upstream = unfinished_upstream(node) if need_of(node).get('when') == 'materials_added' else None
+            if upstream is not None:
+                return _node_items(upstream, context, level=3, reason='新增资料需要先完成上游步骤',
+                                   state=state_of.get(upstream['id'])), False
             return _node_items(node, context, level=2, reason=_condition_reason(flow, node), state=state), False
         if kind == 'required' and state == 'stale' and not confined and not handed_down(node, nodes, state_of):
             return stale_hit(node)

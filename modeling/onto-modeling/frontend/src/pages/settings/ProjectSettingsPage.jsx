@@ -14,6 +14,7 @@ import { BuildSection } from './BuildSection.jsx';
 import { DangerSection } from './DangerSection.jsx';
 import { McpOutSection, McpServersSection } from './McpSections.jsx';
 import { PacksSection } from './PacksSection.jsx';
+import { DependencySection } from './DependencySection.jsx';
 import { SECTIONS, activeSection, sectionTarget } from './settingsModel.js';
 import '../../styles/evidence.css';
 import '../../styles/settings.css';
@@ -157,6 +158,7 @@ export default function Page({ route }) {
               <EngineSection d={d} put={put} archived={archived} active={active} />
               <BuildSection d={d} put={put} reload={reload} archived={archived} active={active} autoStart={autoStart} onAutoStarted={() => setAutoStart(false)} />
               <PacksSection d={d} reload={reload} archived={archived} />
+              <DependencySection archived={archived} />
               <McpServersSection d={d} put={put} archived={archived} />
               <McpOutSection d={d} reload={reload} />
               <DangerSection archived={archived} />

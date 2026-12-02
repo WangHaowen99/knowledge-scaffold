@@ -393,17 +393,17 @@ agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githo
   `chips`、`fields`，`component` 选平台的专用卡片组件如 `flowchart`），包不带卡片代码。编辑器可以随包发布：清单
   `contributes.editors: [{id, title, ui_api}]`，视图 `detail.editor: <id>` 引用，双击产物时打开它（没有编辑器时用平台专用
   组件或通用详情）。
-  - 官方包（镜像内置）：入口 `ui/<id>/index.jsx`，默认导出接 `{artifact, onClose}` 的 React 组件，随平台一起编译、
+  - 官方包默认编译进前端，入口 `ui/<id>/index.jsx`，默认导出接 `{artifact, onClose}` 的 React 组件，随平台一起编译、
     按包懒加载，包没启用时不加载；怎么引平台模块与第三方库见下面「包作者：官方包界面代码」。流程图编辑器就在
     `assets/packs/diagram/ui/flowchart/`。
-  - 上传包：`ui/` 里只能放构建好的静态资源（html、js、css、json、图片、字体），入口 `ui/<id>/index.html`，脚本写成
+  - 上传包和声明 `ui_mode: iframe` 的官方包：`ui/` 里只能放构建好的静态资源（html、js、css、json、图片、字体），入口 `ui/<id>/index.html`，脚本写成
     外部文件。编辑器在不同源的 iframe 里跑，拿不到登录态、自己发不了请求，只能经窄接口（界面接口 1.0）：先往父窗口发
     `{onto_ui: "1.0", connect: true}` 握手，平台转交一个 MessagePort，之后请求 `{onto_ui, id, method, params}`、回应
     `{onto_ui, id, ok, result | error}` 都走它。方法有 `context.get`、`artifact.read`、`artifact.save`（就是 AR-05，助手正在改时
     如实回 423）、`chat.command`（只能发本包清单里的命令，参数是短的单行值，5 秒一条）、`theme.get`。编辑器把自己导航到别的
     页面，平台就关掉它。编辑器的只读状态随写入范围变（`context.get` 给初值，之后推 `readonly.changed`）。包名不能叫
     `ontology` 这类保留名，命令不能和已入库的包重名。合成样例在 `backend/tests/fixtures/packs/sticky-notes/`。
-  - 上传包自己的页面（ADR-0105，界面接口 1.1）：清单 `pages: [{id, nav: {title, icon, order}, ui: <编辑器 id>}]`，左栏出现
+  - 插件隔离页面（ADR-0105，界面接口 1.1）：清单 `pages: [{id, nav: {title, icon, order}, ui: <编辑器 id>}]`，左栏出现
     `<包名>:<页面 id>`，整页就是这个编辑器的 iframe（`context.get` 里 `page` 有值、`artifact` 为空）。页面另能用
     `artifact.list`（本包产物）、`upload.list / put / delete`（清单 `uploads: [{id, title, kind: knowledge-package, max}]` 声明的
     上传位，文件落在 `ext/<包>/uploads/<上传位>/`，助手只读）、`file.download`（`ext/<包>/` 下已提交的文件，目录打 zip）、
@@ -429,9 +429,11 @@ agent 自己的 `git commit` 经内核发布的 git 钩子（数据目录 `githo
   `reports/` 下没有未处理的 `[ ]`。包可以用 `slice_steps` 往按段的节点里加步骤、用 `node_titles` 改主线节点的显示名；core 的 `aliases`
   让还没升级的包写的旧节点编号照样认。
 
+场景本体构建随平台启动登记。新建项目选择继承时，平台自动启用该插件。继承关系图仍通过插件包导入。
+
 ### 包作者：官方包界面代码
 
-官方包的 `ui/<id>/` 随平台前端一起编译，但目录在 `assets/packs/<包>/ui/`，不在前端工程里（ADR-0055 补充第 1 条）：
+采用默认编译模式的官方包，其 `ui/<id>/` 随平台前端一起编译，但目录在 `assets/packs/<包>/ui/`，不在前端工程里（ADR-0055 补充第 1 条）：
 
 - 平台模块一律写 `@onto/<src 下的路径>`（如 `@onto/app/context.js`、`@onto/styles/flowchart.css`），不写指向
   `frontend/src` 的相对路径。`@onto/` 在开发服务器、单测（`frontend/tests/pack-resolve-hooks.mjs`）和镜像构建里指同一处，

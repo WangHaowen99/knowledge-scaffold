@@ -208,10 +208,9 @@ export function statusChip(p) {
   return { tone: 'teal', icon: 'check', text: '已启用' };
 }
 
-// 行内按钮：有升级时「升级」+ 更多（停用）；有回滚时「回滚」「停用」；否则「停用」；必装的没有按钮（状态列已标「必装」）
+// 必装能力仍可升级、回滚，只禁止停用；可选能力沿用现有行内操作。
 export function rowActions(p) {
-  const a = p.actions || [];
-  if (p.status === 'required') return { buttons: [], more: [] };
+  const a = (p.actions || []).filter((op) => p.status !== 'required' || op !== 'disable');
   if (a.includes('cancel_pending')) return { buttons: [{ op: 'cancel_pending', label: '撤销切换' }], more: [] };
   if (a.includes('enable')) return { buttons: [{ op: 'enable', label: '启用', kind: 'soft' }], more: [] };
   const buttons = [];

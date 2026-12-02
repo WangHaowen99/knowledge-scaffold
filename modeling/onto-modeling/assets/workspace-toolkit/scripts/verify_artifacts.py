@@ -23,6 +23,7 @@ import table_profile
 import ontology_checker
 
 VERSION = 2
+EXEC_RECEIPT_VERSION = 1
 # 指向还不存在的文档的链接：提取分步做（先对象、后操作与规则），中途必然有，增量更新时新对象引用新操作也一样。
 # 本批核验与提交只当警告，不拦；校验时 ontology_checker 全量检查照样按错误报，发布前要修掉。
 PENDING_LINK_CATEGORIES = ('链接失效', '引用失效')
@@ -33,6 +34,8 @@ GROUPS = {
     'ontology': ('object', 'operation', 'logic', 'rule', 'metric', 'action'),
 }
 RECEIPT_DIR = Path('.ontology-state/artifact-reviews')
+EXEC_PHASES = {'objects': ('extract-object', 'core.object', 'objects'),
+               'operations': ('extract-operation', 'core.operation', 'operation')}
 
 
 def _contained(root: Path, path: Path) -> Path:
@@ -140,10 +143,28 @@ def _write_receipt(path: Path, data: dict) -> None:
             Path(name).unlink()
 
 
+def _extraction_exec(root: Path, kind: str) -> str | None:
+    spec = EXEC_PHASES.get(kind)
+    if spec is None:
+        return None
+    command, node, phase = spec
+    try:
+        marker = json.loads((root / '.onto/run/exec.json').read_text(encoding='utf-8'))
+        lock = json.loads((root / f'.ontology-state/lock-{command}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(marker, dict) and marker.get('node') == node and isinstance(lock, dict)
+            and lock.get('command') == command and lock.get('phase') == phase):
+        value = marker.get('exec_id')
+        return value if isinstance(value, str) and value else None
+    return None
+
+
 def verify(root: Path, kind: str, names: list[str] | None = None, *, status_only=False) -> dict:
     start = time.perf_counter()
     root = root.resolve()
     mode = 'diagrams' if kind == 'diagrams' else 'ontology'
+    exec_id = _extraction_exec(root, kind) if not status_only else None
     paths = targets(root, kind, names)
     result = dict(status='pending', reason='no_artifacts', checked_files=0, issues=[], cached=False)
     if not paths:
@@ -176,9 +197,14 @@ def verify(root: Path, kind: str, names: list[str] | None = None, *, status_only
             result = dict(version=VERSION, status='failed' if any(i['severity'] == '错误' for i in issues)
                           else 'passed', reason='checked', inputs=inputs, targets=relative_paths,
                           checked_files=len(paths), checked_at=time.time(), issues=issues, cached=False)
-            _write_receipt(path, result)
     else:
         result['reason'] = 'no_current_receipt'
+    if not status_only and result.get('status') in ('passed', 'failed'):
+        result['verified_at'] = time.time()
+        # A generic check may share the same cache entry; only a matching extraction can stamp it.
+        if exec_id and _extraction_exec(root, kind) == exec_id:
+            result['extraction_run'] = {'id': exec_id, 'verified_at': result['verified_at']}
+        _write_receipt(path, result)
     result.update(receipt=path.relative_to(root).as_posix(), elapsed_ms=round((time.perf_counter()-start)*1000, 3))
     return result
 

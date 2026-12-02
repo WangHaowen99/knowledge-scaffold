@@ -189,6 +189,9 @@ class VersionsMixin:
             raise WorkspaceError("当前已是该版本，无需回退", 400, "nothing_to_revert")
         if _run_git(root, ("merge-base", "--is-ancestor", target, "HEAD")).returncode != 0:
             raise WorkspaceError("只能回退到当前版本历史中的提交", 400, "invalid_commit")
+        from ..dependencies.lifecycle import check_rollback_boundary
+
+        check_rollback_boundary(self, root.name, target)
         return target
 
     def revert_to(self, project_id: str, commit: str, author: str = "", expected_head: str = "",
@@ -205,6 +208,9 @@ class VersionsMixin:
         with ChangeTx(self, project_id, Origin("revert", author), summary=f"回退到 {(commit or '')[:8]}",
                       expected_head=expected_head or None) as tx:
             root = tx.root
+            from ..dependencies.integration import require_unpaused
+
+            require_unpaused(self, project_id)
             if busy_check is not None:
                 busy_check(root)
             if expected_head and tx.base_head != expected_head:

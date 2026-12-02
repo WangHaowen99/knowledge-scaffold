@@ -7,6 +7,7 @@
 import { ANCHORS, ANCHOR_RESOLUTIONS, MAIN_PID, projectCards } from './fixtures.js';
 import { catalogFor, materialView, previewBlocks, previewCoverage, textBlocksOf, textVersionOf, webCommit } from './resources-data.js';
 import { ENTRIES, MATERIALS } from './scenario.js';
+import { blueprintTermCounts } from '../../pages/workbench/materials/model.js';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -267,7 +268,7 @@ function blueprintCard(bp) {
     open: { kind: 'dialog', target: 'blueprint' },
     version_label: bp.version_label, state: bp.state, goal_md: bp.goal_md, goal_anchor: null, goal_anchor_label: null,
     goal_question: null, slices: bp.slices,
-    terms: { aligned: bp.terms.aligned.length, ambiguous: bp.terms.ambiguous.length },
+    terms: blueprintTermCounts(bp.terms),
     questions_pending: bp.questions.filter((q) => !q.answer).length,
     research_verified: !!bp.research?.verified,
   };

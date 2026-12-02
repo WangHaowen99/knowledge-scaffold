@@ -1,6 +1,6 @@
-"""上传包自带界面的静态资源（ADR-0055）：按项目、按锁定版本、凭短期票据从包仓库发 `ui/` 下的文件。
+"""插件隔离界面的静态资源（ADR-0055）：按项目、按锁定版本、凭短期票据提供 `ui/` 下的文件。
 
-- 只发上传包的：官方包（入库来源 builtin）的界面代码随平台编译，不从这里走；
+- 隔离页面包括上传包和声明 ui_mode: iframe 的官方包；
 - 票据在路径里（`/api/v1/pack-ui/<票据>/<ui/ 下的路径>`），iframe 里的相对引用自动带上；票据只授权读这个包
   这个版本的 `ui/`，不是登录态，泄露给 iframe 里的代码也拿不到别的东西；
 - 每次读都按项目锁文件重查：包停用、换了版本，旧票据立即打不开；
@@ -92,18 +92,28 @@ def _plain_number(value) -> bool:
 
 def _enabled_view(manager, project_id: str, pack: str) -> registry.PackView | None:
     root = manager.project_root(project_id)
-    return next((view for view in registry.desired_packs(manager, root) if view.name == pack), None)
+    view = next((view for view in registry.desired_packs(manager, root) if view.name == pack), None)
+    if view and view.manifest.protection():
+        from ..dependencies.integration import require_plugin_execution
+        from ..workspace.errors import WorkspaceError
+        from .lockfile import read
+
+        try:
+            require_plugin_execution(manager, read(root).get(pack))
+        except WorkspaceError as exc:
+            raise PackUiError(exc.code, str(exc), exc.status, exc.details) from exc
+    return view
 
 
 def open_session(manager, project_id: str, pack: str, editor_id: str, *, user: str) -> dict:
-    """给本项目启用中的上传包的一个编辑器发票据，返回 iframe 地址。"""
+    """为本项目已启用插件的隔离编辑器签发票据。"""
     view = _enabled_view(manager, project_id, pack)
     if view is None:
         raise PackUiError("pack_not_enabled", "本项目没启用这个插件", 409, {"pack": pack})
     editor = next((item for item in view.manifest.editors() if item["id"] == editor_id), None)
     if editor is None:
         raise PackUiError("not_found", "插件没有这个编辑器", 404, {"pack": pack, "editor": editor_id})
-    if view.official:
+    if not view.manifest.uses_iframe_ui(official=view.official):
         raise PackUiError("invalid_argument", "官方插件的编辑器随平台加载，不用单独申请", 400, {"mode": "bundled"})
     if editor["ui_api"] and not mf.satisfies(mf.UI_API, editor["ui_api"]):
         raise PackUiError("page_api_unsupported", "平台的界面接口版本不够，这个编辑器打不开", 409,
@@ -137,6 +147,7 @@ def open_session(manager, project_id: str, pack: str, editor_id: str, *, user: s
         # 窄接口 1.1（ADR-0105）：本包登记的产物类型（artifact.* 只认这些）与上传位（upload.* 只认这些）
         "types": _pack_types(view),
         "uploads": view.manifest.uploads(),
+        **({"dependency_protection": True} if view.manifest.protection() else {}),
     }
 
 
@@ -209,7 +220,8 @@ def resolve(manager, token: str, rel: str) -> tuple[Path, str]:
         view = _enabled_view(manager, ticket.project_id, ticket.pack)
     except Exception:  # noqa: BLE001 - 项目已删除
         view = None
-    if view is None or view.version != ticket.version or view.official:
+    if (view is None or view.version != ticket.version
+            or not view.manifest.uses_iframe_ui(official=view.official)):
         with _lock:
             _tickets.pop(token, None)
         raise PackUiError("pack_not_enabled", "插件已停用或换了版本，请重新打开", 404, {"pack": ticket.pack})

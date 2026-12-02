@@ -366,7 +366,7 @@ class ChangeTx:
 
     def __init__(self, manager, project_id: str, origin: Origin, *, summary: str = "",
                  target: ChangeTarget | None = None, expected_head: str | None = None,
-                 rollback_on_crash: bool = False):
+                 rollback_on_crash: bool = False, dependency_update: str | None = None):
         self.manager = manager
         self.project_id = project_id
         self.origin = origin
@@ -376,6 +376,8 @@ class ChangeTx:
         self.expected_head = expected_head
         # 整批写入（一轮的合入）：崩溃后启动恢复整批回滚，而不是把已落盘的部分补提交
         self.rollback_on_crash = rollback_on_crash
+        # Only the platform's final dependency switch passes a committing batch.
+        self.dependency_update = dependency_update
         self.root: Path | None = None
         self.base_head = ""
         self.result: TxResult | None = None
@@ -452,6 +454,9 @@ class ChangeTx:
         """写入范围只读（方案 C10）：落在助手的写入范围里就 423，什么都还没写。"""
         if self._scope is not None and rel not in self._paths:
             self._scope.check([rel])
+        from ...services.dependencies.integration import require_unpaused
+
+        require_unpaused(self.manager, self.project_id, completing=self.dependency_update)
 
     def _remember(self, rel: str, path: Path) -> None:
         self._check_scope(rel)
@@ -548,7 +553,12 @@ class ChangeTx:
             return self.result
         from ...governance import telemetry
 
+        from ...services.dependencies.integration import before_commit
+
+        before_commit(self)
         self._derive()
+        if (self.root / ".onto/deps.lock").exists():
+            before_commit(self, record=False)
         # 包声明的提交门禁只提示（F3b：建模过程中检查不拦，发布时由发布门禁链拦），问题随结果交给调用方
         errors = _gate_errors(self.manager, self.project_id, self.root, list(self._paths), self.origin)
         values = trailers(self.origin, self.root)

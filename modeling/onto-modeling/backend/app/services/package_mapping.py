@@ -268,6 +268,10 @@ def read_source_tables(root: Path) -> dict[str, list[str]]:
             continue
         for name, headers in read_table_headers(path, directive).items():
             tables.setdefault(name, headers)
+    if (root / ".onto/deps.lock").exists():
+        from .packs import contracts
+
+        return contracts.default().load("inherited_tables").merge(root, tables)
     return tables
 
 

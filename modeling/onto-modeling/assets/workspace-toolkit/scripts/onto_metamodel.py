@@ -381,6 +381,227 @@ def parse_document(kind: str, text: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# 成员视图：继承保护与合并使用；不改变旧 parse_document 的第一列匹配语义
+# ---------------------------------------------------------------------------
+
+_MEMBER_FIELD_SECTIONS = frozenset({"对象属性清单", "字段"})
+_MEMBER_RELATION_SECTIONS = frozenset({"关联对象", "关系"})
+_MEMBER_HEADERS = {
+    "key": ("英文名称", "字段 key", "字段key", "field key", "key"),
+    "cn": ("中文名称", "中文名", "字段名称"),
+    "desc": ("描述", "说明", "业务说明"),
+    "primary": ("主键",), "type": ("类型",),
+    "alias": ("属性别名", "别名"), "rule": ("属性规则",),
+}
+
+
+def _member_empty(value: str) -> bool:
+    return value.strip().lower() in {"", "无", "-", "—", "–", "n/a"}
+
+
+def _member_cells(line: str) -> list[str]:
+    return [cell.strip().replace("\\|", "|") for cell in
+            _TABLE_SPLIT_RE.split(line.strip().strip("|"))]
+
+
+def _member_header(value: str) -> str:
+    normalized = value.replace(" ", "").lower()
+    return next((key for key, aliases in _MEMBER_HEADERS.items()
+                 if normalized in {alias.replace(" ", "").lower() for alias in aliases}), value)
+
+
+def _member_sections(lines: list[str]) -> list[tuple[str, int, int]]:
+    headings = []
+    fence = ""
+    for index, line in enumerate(lines):
+        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if marker:
+            if not fence:
+                fence = marker[1][0]
+            elif marker[1][0] == fence:
+                fence = ""
+            continue
+        match = _HEADING_RE.match(line) if not fence else None
+        if match:
+            headings.append((index, len(match[1]), _section_title(match[2])))
+    ones = [heading for heading in headings if heading[1] == 1]
+    document_title = ones[0][0] if len(ones) == 1 and any(h[1] == 2 for h in headings) else -1
+    starts = [h for h in headings if h[0] != document_title]
+    sections = [("", 0, starts[0][0] if starts else len(lines))]
+    for position, (index, _level, title) in enumerate(starts):
+        end = starts[position + 1][0] if position + 1 < len(starts) else len(lines)
+        sections.append((title, index + 1, end))
+    return sections
+
+
+def _member_arrows(value: str) -> list[str]:
+    parts, stack = [], []
+    closing = {"(": ")", "（": "）", "[": "]", "【": "】"}
+    start = index = 0
+    while index < len(value):
+        char = value[index]
+        if char in closing:
+            stack.append(closing[char])
+        elif char in closing.values():
+            if not stack or stack.pop() != char:
+                raise ValueError("关系括号未配对")
+        arrow = "→" if char == "→" else "->" if value.startswith("->", index) else ""
+        if not stack and arrow:
+            parts.append(value[start:index].strip())
+            index += len(arrow)
+            start = index
+        else:
+            index += 1
+    if stack:
+        raise ValueError("关系括号未配对")
+    return [*parts, value[start:].strip()]
+
+
+def _member_endpoint(value: str, object_key: str) -> str:
+    link = parse_link(value)
+    name = link.full_name if link else value.strip()
+    return object_key if name in {"当前对象", "当前对象名"} else name
+
+
+def _member_relation(value: str, object_key: str) -> tuple[tuple, dict] | None:
+    parts = _member_arrows(value)
+    if any(part.startswith("{") for part in parts):
+        return None
+    if len(parts) != 3 or any(_member_empty(part) for part in parts):
+        raise ValueError("关系格式应为：源对象 → 关系名 → 目标对象")
+    match = re.fullmatch(r"([^()（）]+)[（(]([^()（）]*)[）)]", parts[1])
+    name, note = (tuple(part.strip() for part in match.groups()) if match else (parts[1], ""))
+    source, target = (_member_endpoint(parts[index], object_key) for index in (0, 2))
+    if not source or not target or _member_empty(name):
+        raise ValueError("关系缺少源对象、关系名或目标对象")
+    return (source, name, target), {"note": note, "source_join": "", "target_join": "", "evidence": ""}
+
+
+def parse_member_view(text: str, object_key: str = "") -> dict:
+    """对象成员视图，新增 API；旧文档、发布解析的行为保持不变。
+
+    attributes 按英文名称索引，值使用规范列名（key/cn/desc/primary/type/alias/rule），未知列原样保留；
+    relations 按 (源对象, 关系名, 目标对象) 索引；body 保存剔除成员后的章节正文和文档标题。
+    members 以 ('attribute', key) 或 ('relation', source, name, target) 索引原文及一基行号，
+    raw 包含原换行，可用于定点替换。errors 非空时 valid=False，调用方必须按整条只读处理。
+    不自动把有歧义的行归为本地新增，也不推断属性重命名。
+    """
+    raw_lines = (text or "").splitlines(keepends=True)
+    lines = [line.rstrip("\r\n") for line in raw_lines]
+    result = {"attributes": {}, "relations": {}, "body": [], "members": {}, "errors": []}
+
+    def error(code: str, index: int, message: str) -> None:
+        result["errors"].append({"code": code, "line": index + 1, "message": message})
+
+    def add(kind: str, key, value: dict, index: int) -> None:
+        collection = result["attributes" if kind == "attribute" else "relations"]
+        if key in collection:
+            error("duplicate_member", index, "成员标识重复")
+            return
+        collection[key] = value
+        identity = (kind, key) if kind == "attribute" else (kind, *key)
+        result["members"][identity] = {"line": index + 1, "end_line": index + 1,
+                                       "raw": raw_lines[index], "columns": list(table) if table else None}
+
+    for title, start, end in _member_sections(lines):
+        if title not in _MEMBER_FIELD_SECTIONS | _MEMBER_RELATION_SECTIONS:
+            body = "\n".join(lines[start:end]).strip()
+            if title or body:
+                result["body"].append((title, body))
+            continue
+        remaining = []
+        table = []
+        expect_rule = False
+        fence = ""
+        for index in range(start, end):
+            raw = lines[index]
+            value = raw.strip()
+            marker = re.match(r"^(`{3,}|~{3,})", value)
+            if marker or fence:
+                if marker:
+                    if not fence:
+                        fence = marker[1][0]
+                    elif marker[1][0] == fence:
+                        fence = ""
+                if expect_rule:
+                    error("invalid_table_separator", index, "成员表缺少有效分隔行")
+                table, expect_rule = [], False
+                remaining.append(raw)
+                continue
+            if value.startswith("|"):
+                cells = _member_cells(value)
+                if not table:
+                    table = [_member_header(cell) for cell in cells] if title in _MEMBER_FIELD_SECTIONS else cells
+                    expect_rule = True
+                    required = "key" in table if title in _MEMBER_FIELD_SECTIONS else (
+                        bool({"关系", "关系名"} & set(table)) and bool({"目标对象", "目标"} & set(table)))
+                    if not required or len(set(table)) != len(table):
+                        error("invalid_member_header", index, "成员表缺少身份列或列名重复")
+                    continue
+                if expect_rule:
+                    expect_rule = False
+                    if len(cells) != len(table) or not all(re.fullmatch(r":?-+:?", cell) for cell in cells):
+                        error("invalid_table_separator", index, "成员表缺少有效分隔行")
+                    continue
+                if len(cells) != len(table):
+                    error("invalid_member_row", index, "成员行列数与表头不一致")
+                    continue
+                row = dict(zip(table, cells))
+                if title in _MEMBER_FIELD_SECTIONS:
+                    key = row.get("key", "")
+                    if key.startswith("{") or all(_member_empty(cell) for cell in cells):
+                        continue
+                    if _member_empty(key):
+                        error("missing_member_key", index, "属性缺少英文名称")
+                    else:
+                        add("attribute", key, row, index)
+                else:
+                    name = row.get("关系", row.get("关系名", ""))
+                    target = row.get("目标对象", row.get("目标", ""))
+                    if name.startswith("{") or all(_member_empty(cell) for cell in cells):
+                        continue
+                    if _member_empty(name) or _member_empty(target) or not object_key:
+                        error("missing_member_key", index, "关系缺少源对象、关系名或目标对象")
+                    else:
+                        key = (object_key, name, _member_endpoint(target, object_key))
+                        add("relation", key, {"note": row.get("说明", ""), "evidence": row.get("证据", ""),
+                            "source_join": row.get("源关联字段", ""), "target_join": row.get("目标关联字段", "")}, index)
+                continue
+            if expect_rule:
+                error("invalid_table_separator", index, "成员表缺少有效分隔行")
+                expect_rule = False
+            table = []
+            if title in _MEMBER_RELATION_SECTIONS:
+                candidate = value.lstrip("-*").strip()
+                if _member_empty(candidate) or candidate.startswith("{") or re.match(r"^无\s*[（(，,。：:；;]", candidate):
+                    continue
+                if candidate.startswith(">"):
+                    remaining.append(raw)
+                    continue
+                try:
+                    relation = _member_relation(candidate, object_key)
+                    if relation is not None:
+                        add("relation", *relation, index)
+                except ValueError as exc:
+                    error("invalid_relation", index, str(exc))
+                    remaining.append(raw)
+            else:
+                if not _member_empty(value) and not value.startswith("{"):
+                    remaining.append(raw)
+        if expect_rule:
+            error("invalid_table_separator", max(start, end - 1), "成员表缺少有效分隔行")
+        if fence:
+            error("unclosed_member_fence", max(start, end - 1), "成员章节的代码块未闭合")
+        # 标准成员节没有成员时也保留其说明；空节不影响新增首个成员。
+        body = "\n".join(remaining).strip()
+        if body:
+            canonical = "对象属性清单" if title in _MEMBER_FIELD_SECTIONS else "关联对象"
+            result["body"].append((canonical, body))
+    result["valid"] = not result["errors"]
+    return result
+
+
+# ---------------------------------------------------------------------------
 # 文件名编码（key 规则）
 # ---------------------------------------------------------------------------
 

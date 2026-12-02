@@ -112,6 +112,14 @@ export function materialCounts(c) {
 
 // ---------- 规则「来源」里的报告小节（`research/报告.md#小节名`）：打开报告原文并定位 ----------
 
+export function researchVerificationBadge(verification, missingDetails = false) {
+  if (missingDetails) return { label: '详情待补', tone: 'amber', icon: 'alert' };
+  if (!verification || !Number.isFinite(verification.total) || verification.total <= 0) return null;
+  const passed = verification.passed ?? 0;
+  const all = passed === verification.total && !(verification.unverifiable || verification.problems || verification.pending);
+  return { label: '来源核验 ' + passed + '/' + verification.total, tone: all ? 'blue' : 'amber', icon: all ? 'check' : 'alert' };
+}
+
 // 报告路径 → 报告 id（同后端 reports.id_of）：research/20260101-订单.md → research:20260101-订单；reports/x.md → x
 export function reportIdOf(path) {
   const p = String(path || '').replace(/\.md$/, '');

@@ -2,7 +2,7 @@
 // 放弃草稿、写入范围锁定条；「编辑原文（高级）」切到 RawEditor（F-02 / F-03）。
 // 打开时总是读条目最新内容（develop !608 的「进入编辑前重读」），基于旧版本的草稿（stale）不自动载入；
 // 暂存按顺序排队，慢的旧请求盖不掉新内容
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useApp, useProject } from '../../app/context.js';
 import { navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
@@ -13,6 +13,8 @@ import {
   Area, Button, Chip, Field, Icon, Inp, Modal, Note, cx, useOutside,
 } from '../../ui/index.jsx';
 import EvidencePicker from './EvidencePicker.jsx';
+import RestoreInherited from './RestoreInherited.jsx';
+import { inheritedRelation, inheritanceEditing } from './inheritanceEditing.js';
 import SourceChips, { useKnownMaterials } from './SourceChips.jsx';
 import { KindChip, KindDot, LockBar, askAssistant, useLockCopy } from './parts.jsx';
 import {
@@ -62,22 +64,24 @@ function EvidenceInput({ field, cell, label: resolved, onChange, onPick, err }) 
   );
 }
 
-function RelationPicker({ rows, exclude, onPick }) {
+function RelationPicker({ rows, exclude, onPick, disabled, describedBy }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const ref = useRef(null);
   useOutside(ref, () => setOpen(false), open);
+  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   const hits = rows.filter((r) => r.kind !== 'flowchart' && !exclude.includes(r.id) && (!q || r.name.includes(q) || r.key.includes(q))).slice(0, 12);
   return (
     <span className="stt-rel" ref={ref}>
-      <span className="chip gray" style={{ cursor: 'pointer' }} onClick={() => setOpen((v) => !v)}><Icon name="plus" />添加关联</span>
-      {open ? (
+      <button type="button" className="chip gray" disabled={disabled} aria-describedby={describedBy}
+        aria-expanded={open && !disabled} onClick={() => setOpen((v) => !v)}><Icon name="plus" />添加关联</button>
+      {open && !disabled ? (
         <div className="menu">
           <Inp icon="search" autoFocus placeholder="搜索条目名、Key" value={q} onChange={(e) => setQ(e.target.value)} />
           {hits.map((r) => (
-            <div key={r.id} className="mi" onClick={() => { onPick(r); setOpen(false); setQ(''); }}>
+            <button type="button" key={r.id} className="mi" onClick={() => { onPick(r); setOpen(false); setQ(''); }}>
               <KindDot kind={r.kind} size={8} /><span>{r.name}</span><span className="k">{kindLabel(r.kind)}</span>
-            </div>
+            </button>
           ))}
           {!hits.length ? <div className="xs muted" style={{ padding: '6px 10px' }}>没有匹配的条目</div> : null}
         </div>
@@ -130,7 +134,7 @@ function resizeSectionTextarea(textarea) {
   textarea.style.overflowY = textarea.scrollHeight > maxHeight ? 'auto' : 'hidden';
 }
 
-function SectionField({ title, text, disabled, origin, known, onChange }) {
+function SectionField({ title, text, disabled, origin, known, entry, onChange }) {
   const hasSources = sourceRefsIn(text).length > 0;
   const [editorOpen, setEditorOpen] = useState(() => !hasSources);
   const areaRef = useRef(null);
@@ -158,7 +162,7 @@ function SectionField({ title, text, disabled, origin, known, onChange }) {
     <Field label={title}>
       {hasSources ? (
         <>
-          <SourceChips text={text} origin={origin} known={known} />
+          <SourceChips text={text} origin={origin} known={known} entry={entry} />
           <details className="stt-source-editor" open={editorOpen}
             onToggle={(event) => setEditorOpen(event.currentTarget.open)}>
             <summary><Icon name="edit" size={13} />{disabled ? '查看原文' : '编辑来源'}</summary>
@@ -173,6 +177,7 @@ function SectionField({ title, text, disabled, origin, known, onChange }) {
 export default function EntryEditor({ id, rows, onChanged, tick }) {
   const { api } = useApp();
   const { pid, scope, meta } = useProject();
+  const inheritanceNoteId = useId();
   const lockFor = useLockCopy();
   const [entry, setEntry] = useState(null);
   const [error, setError] = useState(null);
@@ -201,6 +206,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       await saveQueue.current; // 排着的暂存先落地，再读
       const e = await api.studioEntry(pid, id);
       if (preserveEdits && (localEdits.current || dirty.current)) {
+        setEntry((previous) => ({ ...previous, write_pause: e.write_pause, base_protection: e.base_protection }));
         if (baseRef.current !== e.revision) setStaleDraft(true);
         return;
       }
@@ -229,6 +235,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
 
   // 返回 {ok, saved}：saved 表示这次确实存了一份草稿。排队执行，排到时才读最新的表单
   const putDraft = useCallback(async () => {
+    if (entry?.write_pause) return { ok: true, saved: false };
     const out = await enqueueLatestDraftSave(saveQueue, dirty, () => {
       setSave({ kind: 'saving', at: null });
       return api.saveStudioDraft(pid, id, { base_revision: baseRef.current, form: formRef.current });
@@ -249,7 +256,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       toast(unsupported && e.serverMessage ? e.serverMessage : errorText(e), 'alert');
     }
     return out;
-  }, [api, pid, id]);
+  }, [api, pid, id, entry?.write_pause]);
 
   // 自动暂存：停手 2 秒存一次（契约 ST-07 建议节流）
   useEffect(() => {
@@ -281,6 +288,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   }, [api, pid, unknownKey]);
 
   const change = (patch) => {
+    if (inheritanceEditing(entry).wholeEntryReadonly) return;
     dirty.current = true;
     localEdits.current = true;
     setForm((f) => ({ ...f, ...patch }));
@@ -293,6 +301,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const changes = useMemo(() => (entry && form ? summarizeFormChanges(entry, form) : []), [entry, form]);
 
   const submit = async () => {
+    if (inheritanceEditing(entry).wholeEntryReadonly) return;
     if (localEdits.current) dirty.current = true;
     const flushed = await putDraft();
     if (!flushed.ok) return;
@@ -348,6 +357,10 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   }
 
   const isObject = entry.kind === 'object';
+  const baseProtection = entry.base_protection;
+  const updatePaused = !!entry.write_pause;
+  const baseReadonly = !!baseProtection?.readonly;
+  const editState = inheritanceEditing(entry);
   const fieldsByCol = new Map((entry.fields || []).map((f) => [f.column, f.evidence]));
   // 派生、非库字段标签跟着已保存的属性规则走（按列名对上）；有标签时属性列放宽，放得下名字和标签
   const tags = isObject ? fieldTags(entry) : {};
@@ -366,9 +379,9 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
         <KindChip kind={entry.kind} />
         <span className="mono xs muted">{entry.key}</span>
         <span className="sp" />
-        <Button size="sm" icon="sparkle" onClick={() => askAssistant(pid, entry.id)}>问助手</Button>
+        <Button size="sm" icon="sparkle" disabled={updatePaused} onClick={() => askAssistant(pid, entry.id)}>问助手</Button>
         <Button size="sm" kind="ghost" icon={raw ? 'arrowl' : 'code'} onClick={async () => { if (!raw) await putDraft(); setRaw((v) => !v); if (raw) load({ keepResult: true }); }}>
-          {raw ? '返回结构化编辑' : '编辑原文（高级）'}
+          {raw ? '返回结构化编辑' : editState.rawReadonly ? '查看原文' : '编辑原文（高级）'}
         </Button>
       </div>
       {raw ? (
@@ -398,24 +411,30 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
             </div>
           ) : null}
           <div className={cx('bd', lockInfo && 'stt-lock')}>
+            {baseProtection || updatePaused ? <Note tone="gray" icon="lock" className="mb12"><span id={inheritanceNoteId}>{editState.notice}</span></Note> : null}
             {staleDraft ? <Note tone="amber" icon="history" className="mb12">{STALE_DRAFT_TEXT}</Note> : null}
             {hasDraft && entry.draft && !entry.draft.form ? <Note tone="gray" icon="code" className="mb12">这份草稿在原文里，去「编辑原文（高级）」继续</Note> : null}
             <div className="grid2">
-              <Field label="名称" req><Inp value={form.name} onChange={(e) => change({ name: e.target.value })} /></Field>
-              <Field label="Key"><Inp mono value={form.key} onChange={(e) => change({ key: e.target.value })} /></Field>
+              <Field label="名称" req><Inp disabled={updatePaused || baseReadonly} value={form.name} onChange={(e) => change({ name: e.target.value })} /></Field>
+              <Field label="Key"><Inp disabled={updatePaused || !!baseProtection} mono value={form.key} onChange={(e) => change({ key: e.target.value })} /></Field>
             </div>
             <div className="mt12">
-              <Field label="描述"><Area minHeight={58} textareaStyle={{ height: 40 }} value={form.description} onChange={(e) => change({ description: e.target.value })} /></Field>
+              <Field label="描述"><Area disabled={updatePaused || baseReadonly} minHeight={58} textareaStyle={{ height: 40 }} value={form.description} onChange={(e) => change({ description: e.target.value })} /></Field>
+              {baseProtection ? <RestoreInherited api={api} pid={pid} entry={entry} member={isObject ? 'body' : 'file'}
+                disabled={updatePaused || !!lockInfo || hasDraft || staleDraft || !!changes.length || submitting}
+                onRestored={async () => { await load(); onChanged?.(); }} /> : null}
             </div>
             {isObject ? (
               <>
-                <div className="sec-t mt16">属性 · {form.fields.length}<span className="sp" /><Button size="xs" kind="ghost" icon="plus" onClick={() => change({ fields: [...form.fields, { name: '', column: '', type: '文本', evidence_anchor: null, expert_confirmed: false }] })}>添加属性</Button></div>
+                <div className="sec-t mt16">属性 · {form.fields.length}<span className="sp" /><Button size="xs" kind="ghost" icon="plus" disabled={updatePaused} onClick={() => change({ fields: [...form.fields, { name: '', column: '', type: '文本', evidence_anchor: null, expert_confirmed: false }] })}>添加属性</Button></div>
                 <div className="tbl-wrap">
                   <table className="tbl stt-ed" style={{ tableLayout: 'fixed' }}>
                     <colgroup><col style={{ width: tagged ? 172 : 112 }} /><col style={{ width: 150 }} /><col style={{ width: 92 }} /><col /></colgroup>
                     <thead><tr><th>属性</th><th>列名</th><th>类型</th><th>证据</th></tr></thead>
                     <tbody>
                       {form.fields.map((f, i) => {
+                        const inherited = baseProtection?.attributes?.includes(f.column);
+                        const readonly = updatePaused || baseReadonly && inherited;
                         const colErr = errs[`fields[${i}].column`];
                         const evErr = errs[`fields[${i}].evidence`];
                         return (
@@ -423,23 +442,32 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                             <td>
                               {tags[f.column] ? (
                                 <div className="row g4">
-                                  <input className="cell" style={{ minWidth: 0 }} value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} />
+                                  <input disabled={readonly} className="cell" style={{ minWidth: 0 }} value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} />
                                   <Chip tone={tags[f.column] === '派生' ? 'indigo' : 'gray'} sm>{tags[f.column]}</Chip>
                                 </div>
-                              ) : <input className="cell" value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} />}
+                              ) : <input disabled={readonly} className="cell" value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} />}
                             </td>
                             <td>
-                              <input className={cx('cell mono', colErr && 'err')} value={f.column} placeholder="列名" onChange={(e) => setField(i, { column: e.target.value })} />
+                              <input disabled={updatePaused || inherited} className={cx('cell mono', colErr && 'err')} value={f.column} placeholder="列名" onChange={(e) => setField(i, { column: e.target.value })} />
                               {colErr ? <div className="xs" style={{ color: 'var(--red)', marginTop: 3 }}>{colErr}</div> : null}
                             </td>
-                            <td><input className="cell" value={f.type} onChange={(e) => setField(i, { type: e.target.value })} /></td>
+                            <td><input disabled={readonly} className="cell" value={f.type} onChange={(e) => setField(i, { type: e.target.value })} />
+                              {baseProtection && !inherited ? <label className="xs muted">属性规则
+                                <input name={`field-rules-${i}`} className="cell" disabled={updatePaused} value={f.rules ?? ''}
+                                  onChange={(e) => setField(i, { rules: e.target.value })} />
+                              </label> : null}
+                            </td>
                             <td style={{ position: 'relative' }}>
-                              <EvidenceInput
+                              {readonly ? <span className="xs muted">{f.evidence_anchor || '继承资料依据'}</span> : <EvidenceInput
                                 field={f} cell={fieldsByCol.get(f.column)} label={anchorLabels[f.evidence_anchor]} err={evErr}
                                 onChange={(p) => setField(i, p)}
                                 onPick={(anchor, label) => { setAnchorLabels((m) => ({ ...m, [anchor]: label })); setField(i, { evidence_anchor: anchor }); }}
-                              />
-                              <button type="button" className="rm" title="删除这个属性" style={{ position: 'absolute', right: 2, top: 10 }} onClick={() => change({ fields: form.fields.filter((_, j) => j !== i) })}><Icon name="x" size={12} /></button>
+                              />}
+                              {inherited ? <RestoreInherited api={api} pid={pid} entry={entry}
+                                member={baseProtection.restore_members.find((item) => { try { const [kind, key] = JSON.parse(item.id); return kind === 'attributes' && key === f.column; } catch { return false; } })?.id}
+                                disabled={updatePaused || !!lockInfo || hasDraft || staleDraft || !!changes.length || submitting}
+                                onRestored={async () => { await load(); onChanged?.(); }} /> : null}
+                              {!inherited ? <button type="button" className="rm" title="删除这个属性" disabled={updatePaused} style={{ position: 'absolute', right: 2, top: 10 }} onClick={() => change({ fields: form.fields.filter((_, j) => j !== i) })}><Icon name="x" size={12} /></button> : null}
                             </td>
                           </tr>
                         );
@@ -451,8 +479,15 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
             ) : (
               Object.entries(form.sections || {}).map(([title, text]) => (
                 <div className="mt12" key={title}>
-                  <SectionField title={title} text={text} origin={entry.path.split('/').pop()} known={known}
-                    onChange={(event) => change({ sections: { ...form.sections, [title]: event.target.value } })} />
+                  <SectionField
+                    title={title}
+                    text={text}
+                    disabled={updatePaused || baseReadonly}
+                    origin={entry.path.split('/').pop()}
+                    known={known}
+                    entry={entry.path}
+                    onChange={(event) => change({ sections: { ...form.sections, [title]: event.target.value } })}
+                  />
                 </div>
               ))
             )}
@@ -461,11 +496,19 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
               {relRows.map((r) => (
                 <span key={r.id} className="chip line">
                   <Icon name="link" />{r.name}
-                  <span className="faint" style={{ marginLeft: 4, cursor: 'pointer' }} onClick={() => change({ relations: form.relations.filter((x) => x !== r.id) })}>×</span>
+                  {!inheritedRelation(entry, r) ? <button type="button" className="faint" aria-label={`移除关联 ${r.name}`} style={{ marginLeft: 4, cursor: 'pointer' }} onClick={() => change({ relations: form.relations.filter((x) => x !== r.id) })}>×</button> : null}
                 </span>
               ))}
-              <RelationPicker rows={rows.filter((r) => (isObject ? r.kind === 'object' : true))} exclude={exclude} onPick={(r) => change({ relations: [...(form.relations || []), r.id] })} />
+              <RelationPicker rows={rows.filter((r) => (isObject ? r.kind === 'object' : true))} exclude={exclude}
+                disabled={editState.wholeEntryReadonly} describedBy={baseProtection || updatePaused ? inheritanceNoteId : undefined}
+                onPick={(r) => change({ relations: [...(form.relations || []), r.id] })} />
             </div>
+            {(baseProtection?.restore_members || []).filter((item) => item.id.startsWith('["relations"')).map((item) => (
+              <div key={item.id} className="row g8 mt8"><span className="xs muted">{item.label}</span>
+                <RestoreInherited api={api} pid={pid} entry={entry} member={item.id}
+                  disabled={updatePaused || !!lockInfo || hasDraft || staleDraft || !!changes.length || submitting}
+                  onRestored={async () => { await load(); onChanged?.(); }} /></div>
+            ))}
             {isObject ? (
               <div className="mt16">
                 <Field label="数据来源">
@@ -473,6 +516,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                     icon="db"
                     placeholder="不落库填「无」"
                     value={dsDraft ?? dsText(form, entry)}
+                    disabled={updatePaused || baseReadonly}
                     onChange={(e) => setDsDraft(e.target.value)}
                     onBlur={() => { if (dsDraft != null) { change({ data_source: parseDs(dsDraft) }); setDsDraft(null); } }}
                   />
@@ -482,8 +526,8 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
           </div>
           <div className="stt-ft">
             <span className="sp" />
-            <Button kind="ghost" disabled={!hasDraft && !staleDraft && !changes.length} onClick={() => setDiscardOpen(true)}>放弃草稿</Button>
-            <Button kind="primary" icon="check" disabled={!!lockInfo || submitting} onClick={submit}>{submitting ? '检查中…' : '保存'}</Button>
+            <Button kind="ghost" disabled={updatePaused || !hasDraft && !staleDraft && !changes.length} onClick={() => setDiscardOpen(true)}>放弃草稿</Button>
+            <Button kind="primary" icon="check" disabled={!!lockInfo || submitting || editState.wholeEntryReadonly} onClick={submit}>{submitting ? '检查中…' : '保存'}</Button>
           </div>
         </>
       )}

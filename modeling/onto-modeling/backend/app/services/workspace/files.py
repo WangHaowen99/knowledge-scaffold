@@ -455,7 +455,7 @@ class FilesMixin:
             if detected:
                 result["detected"] = detected
         if commit_id:
-            # 传了新资料：按包声明的触发算一次（ADR-0091）。一批资料的 import_resources 只用于新建项目，没有已建内容
+            # 传了新资料：按包声明的触发算一次（ADR-0091）。批量导入在整批提交后统一触发。
             from ..flow import activation
 
             activation.fire(root, "materials_added", commit=commit_id, files=[rel])
@@ -480,6 +480,10 @@ class FilesMixin:
             with ChangeTx(self, project_id, Origin("import", author), summary="导入资料") as tx:
                 tx.touch(*[item["path"] for item in saved], RESOURCE_DIRECTIVES, snapshot=False)
                 commit = tx.commit(f"{message}{_by(author)}").commit
+            from ..flow import activation
+
+            activation.fire(self.project_root(project_id), "materials_added", commit=commit,
+                            files=[item["path"] for item in saved])
         return {"saved": saved, "commit": commit}
 
     def _update_upload_directive(

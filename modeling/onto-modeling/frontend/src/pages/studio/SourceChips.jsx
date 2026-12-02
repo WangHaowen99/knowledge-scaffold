@@ -8,6 +8,9 @@ import { Chip } from '../../ui/index.jsx';
 import { extensionOf, sourceChipLabel } from '../../lib/sourceLocation.js';
 import { reportIdOf } from '../reports/reportModel.js';
 import { sourceRefsIn, sourceTokens } from './studioModel.js';
+import { errorText } from '../../api/errors.js';
+import UpstreamSourcePreview from './UpstreamSourcePreview.jsx';
+import { findUpstreamSource } from './sourceNavigation.js';
 
 const EXT_ICON = { xlsx: 'table', xlsm: 'table', xls: 'table', csv: 'table', png: 'image', jpg: 'image', jpeg: 'image' };
 
@@ -28,10 +31,25 @@ export function useKnownMaterials() {
 
 // 一个出处芯片：资料路径带锚点显示「文件名 · 位置」（资料已删除置灰，点了说明原因），报告路径带小节打开报告原文定位；
 // 跳过去后「返回 <origin>」回到当前页面
-export function SourceChip({ item, origin, known }) {
+export function SourceChip({ item, origin, known, entry }) {
+  const { api } = useApp();
   const { pid } = useProject();
-  const missing = item.type === 'source' && known && !known.has(item.path);
-  const open = () => {
+  const [upstream, setUpstream] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const missing = !entry && item.type === 'source' && known && !known.has(item.path);
+  const open = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const source = await findUpstreamSource(api, pid, entry, item);
+      if (source) {
+        setUpstream(source);
+        return;
+      }
+    } catch (failure) {
+      toast(errorText(failure), 'alert');
+      return;
+    } finally { setBusy(false); }
     const back = { from: window.location.hash.replace(/^#/, ''), fromLabel: origin || '' };
     if (item.type === 'heading') {
       navigate(pagePath('reports', pid), { report: reportIdOf(item.path), section: item.anchor, ...back });
@@ -42,23 +60,28 @@ export function SourceChip({ item, origin, known }) {
     }
   };
   return (
+    <>
     <Chip
       tone="line" sm icon={EXT_ICON[extensionOf(item.path)] || 'filetext'}
       className={`stt-src${missing ? ' missing' : ''}`} title={item.anchor ? `${item.path}#${item.anchor}` : item.path}
-      role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); open(); }} onKeyDown={(e) => e.key === 'Enter' && open()}
+      role="button" tabIndex={0} aria-busy={busy} onClick={(e) => { e.stopPropagation(); open(); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') open(); if (e.key === ' ') e.preventDefault(); }}
+      onKeyUp={(e) => { if (e.key === ' ') open(); }}
     >
       {sourceChipLabel(item.path, item.anchor)}
     </Chip>
+    {upstream ? <UpstreamSourcePreview entry={entry} item={upstream} anchor={item.anchor} onClose={() => setUpstream(null)} /> : null}
+    </>
   );
 }
 
 // 条目章节下面的一排芯片（develop Studio 详情里正文的资料芯片）
-export default function SourceChips({ text, origin, known }) {
+export default function SourceChips({ text, origin, known, entry }) {
   const refs = sourceRefsIn(text);
   if (!refs.length) return null;
   return (
     <div className="row wrap mt4" style={{ gap: 6 }}>
-      {refs.map((ref) => <SourceChip key={`${ref.path}#${ref.anchor}`} item={ref} origin={origin} known={known} />)}
+      {refs.map((ref) => <SourceChip key={`${ref.path}#${ref.anchor}`} item={ref} origin={origin} known={known} entry={entry} />)}
     </div>
   );
 }

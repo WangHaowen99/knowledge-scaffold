@@ -310,7 +310,9 @@ python3 .claude/scripts/report_reconcile.py check --reports {REPORT_PATHS，空�
 4. 用户已经在确认卡里选了修订方向、或在对话里说清了要怎么改时，check 通过就直接 `python3 .claude/scripts/candidate_revision.py accept` 写回，正文说明改了哪些（不再问「是否接受这份候选修订」；每轮结束自动存成版本，用户可以撤回这一轮）。只有用户说要先看差异再定时，问之前 `acquire extract-operation confirm`，回复后切回 `operation`，同意后 accept；不同意时 `python3 .claude/scripts/candidate_revision.py reject --reason "{原因}"`，工作区文件不动。
 5. accept 后重新运行上面的 `verify_artifacts.py`，不复用旧回执。
 
-**提交：** `python3 .claude/scripts/state_helper.py acquire extract-operation operation`，then
+**无改动收尾：** 对照本轮实际来源完成覆盖检查、上述对账与核验后，如果本轮不需要新增或修改条目，仍要在 `operation` 阶段、释放锁之前执行一次 `python3 .claude/scripts/verify_artifacts.py operations`（不带 `--files` 或 `--status`）。上轮的结论、已有操作或只读回执不能代替这一步；该命令通过后不生成空提交，直接释放锁并总结本轮结果。未完成覆盖检查、没有可用来源或核验未通过时，不得用这一步确认完成。不要推断界面已切换到哪个建议，界面由平台根据回执更新。
+
+**有改动时提交：** `python3 .claude/scripts/state_helper.py acquire extract-operation operation`，then
 
 Determine TOPIC from flowchart summary filenames or research report filenames（取不到时用「逻辑」，不问用户）.
 
@@ -319,7 +321,7 @@ git add ontology/operation/ ontology/rule/ ontology/metric/
 git commit -m "extract: {TOPIC} operation{本轮产出规则或指标时追加 /rule/metric}" {REPORT_PATHS 非空时追加 -m "对账：{对账结果的逐类计数，一行}"；有 RECONCILE_NOTES 时再追加 -m "差异说明：{逐条原因}"}
 ```
 
-提交后先 `python3 .claude/scripts/state_helper.py release extract-operation`，再写下面的小结；不列下一步菜单（界面的建议条会给出）。用户之后在对话里说「校验」「整体视图」，按下面的分支做。
+收尾时先 `python3 .claude/scripts/state_helper.py release extract-operation`，再写下面的小结；不列下一步菜单（界面的建议条会给出）。用户之后在对话里说「校验」「整体视图」，按下面的分支做。
 
 **Operation 范式参考提醒（可选）**：按 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §七「逻辑提取完成后」输出提示；若用户本会话已表达"不需要 / 知道了 / 已判别"，本次不再提示。该提醒与 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §十一的逻辑提取完成后提醒合并输出。
 

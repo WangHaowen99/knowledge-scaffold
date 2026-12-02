@@ -330,6 +330,27 @@ def test_conditions_read_the_mainline_from_the_assistant_copy(tmp_path):
 # ---- 过期类别 schema ----
 
 
+def test_schema_fingerprint_at_old_revision_keeps_the_old_table_baseline(tmp_path):
+    """合成资料：合并两条指纹逻辑后，迁移旧基线不能混入当前数据表内容。"""
+    root = tmp_path / "workspace_demo"
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "user.name", "operator_a")
+    git(root, "config", "user.email", "user@example.com")
+    main_write(root, "resource/excel/table_demo.csv", "id,value\n1,2\n")
+    main_write(root, "resource/materials.json", json.dumps({
+        "resource/excel/table_demo.csv": {"purpose": "schema"},
+    }))
+    base = git(root, "rev-parse", "HEAD").strip()
+    kinds = ["research", "schema"]
+    expected = node_state.fingerprint(root, kinds)
+    expected_kinds = node_state.kind_fingerprints(root, kinds)
+    main_write(root, "resource/excel/table_demo.csv", "id,value\n1,3\n")
+    assert node_state.fingerprint(root, kinds) != expected
+    assert node_state.fingerprint(root, kinds, rev=base) == expected
+    assert node_state.kind_fingerprints(root, kinds, rev=base) == expected_kinds
+
+
 def test_schema_fingerprint_watches_tables_only(env):  # noqa: F811
     _client, _workspaces, _manager, _project_id, root = env
     kinds = ["object_set", "schema"]

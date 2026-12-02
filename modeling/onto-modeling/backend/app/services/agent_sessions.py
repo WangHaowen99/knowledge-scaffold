@@ -953,6 +953,11 @@ class SessionManager:
         text = (text or "").strip()
         if not text:
             raise SessionError("消息不能为空")
+        from ..api import deps
+        from .dependencies.integration import require_unpaused, turn_needs_check
+
+        if turn_needs_check(deps.workspaces, project_id, cwd):
+            await asyncio.to_thread(require_unpaused, deps.workspaces, project_id)
         autobuild_run = (meta or {}).get("autobuild_run")
         _ensure_no_autobuild(project_id, autobuild_run)
         engine_cls = self._engine_class_for(project_id)
@@ -1532,6 +1537,11 @@ class SessionManager:
 
     @staticmethod
     async def _send_turn(session: Session, engine: Any, text: str) -> None:
+        from ..api import deps
+        from .dependencies.integration import prepare_agent_turn, turn_needs_check
+
+        if session.cwd and turn_needs_check(deps.workspaces, session.project_id, session.cwd):
+            await asyncio.to_thread(prepare_agent_turn, deps.workspaces, session.project_id, session.cwd)
         # 先计数再发送：发送期间读循环可能收到上一轮的 result，计数为零就会触发待重载断开
         session.turns_in_flight += 1
         session.interrupt_requested = False  # 新一轮开始，上一轮的停止不再生效
@@ -1619,6 +1629,7 @@ class SessionManager:
     async def _connect(self, session: Session) -> None:
         project_id = session.project_id
         started_at = time.monotonic()
+        engine = None
         try:
             # 连接前（没有正在跑的一轮）按锁文件装配并原子切换 .claude，新实例读到的就是新版本
             await asyncio.to_thread(_fingerprint.prepare, project_id)
@@ -1691,6 +1702,10 @@ class SessionManager:
             if session.discarded:  # 项目已删除，工作区没了连接失败是预期内的，不报错
                 return
             error_id = self._log_error(session, "session_connect", str(exc))
+            if session.reader_task:
+                session.reader_task.cancel()
+            if engine is not None:
+                await _stop_engine(engine)
             session.engine = None
             # 失败轮的消息已留在历史中；重试只能发送新受理的消息，不能重放积压命令
             session.pending_prompts.clear()

@@ -415,6 +415,8 @@ def blueprint_card(module, doc: dict, card_id: str, *, research_verified: bool, 
     if main is not None:
         _humanize_questions(data["questions"], main)
     goal_question = next((item for item in data["questions"] if item.get("kind") == "goal"), None)
+    terms = data["terms"]
+    chosen = sum(bool((item.get("chosen") or "").strip()) for item in terms["ambiguous"])
     return {
         "card_id": card_id, "card_type": "blueprint", "eyebrow": "", "title": f"建模蓝图 · {data['version_label']}",
         "subtitle": "", "status": {"key": "confirmed", "label": "已确认"} if data["state"] == "confirmed" else None,
@@ -425,7 +427,7 @@ def blueprint_card(module, doc: dict, card_id: str, *, research_verified: bool, 
         "goal_question": {"id": goal_question["id"], "title": goal_question["title"],
                           "answered": bool(goal_question.get("answer"))} if goal_question else None,
         "slices": data["slices"],
-        "terms": {"aligned": len(data["terms"]["aligned"]), "ambiguous": len(data["terms"]["ambiguous"])},
+        "terms": {"aligned": len(terms["aligned"]) + chosen, "ambiguous": len(terms["ambiguous"]) - chosen},
         "questions_pending": sum(1 for item in data["questions"] if not item.get("answer")),
         "research_verified": research_verified,
         "confirm_options": confirm_options(data["state"]),
@@ -435,6 +437,28 @@ def blueprint_card(module, doc: dict, card_id: str, *, research_verified: bool, 
 def confirm_options(state: str) -> list[dict]:
     """蓝图卡底部的确认按钮：F8 起不分段、蓝图不用确认，恒为空（BP-03 仍可调，给 F8 之前的界面与脚本）。"""
     return []
+
+
+def refresh_cards(manager, project_id: str, envelopes: list[dict]) -> list[dict]:
+    """Project persisted blueprint cards from the current saved choices."""
+    if not any((item.get("data") or {}).get("card_type") == "blueprint" for item in envelopes):
+        return envelopes
+    try:
+        loaded = read(manager, project_id)
+    except WorkspaceError:
+        return envelopes
+    if loaded is None:
+        return envelopes
+    module = script(loaded["root"])
+    verified = _research(loaded["base"])["verified"]
+    goal = project_goal(manager, project_id)
+    return [
+        {**item, "data": blueprint_card(module, loaded["doc"], item["data"]["card_id"],
+                                       research_verified=verified, goal=goal, main=loaded["root"])}
+        if (item.get("data") or {}).get("card_type") == "blueprint" and item["data"].get("card_id")
+        else item
+        for item in envelopes
+    ]
 
 
 def research_card(root: Path, card_id: str) -> dict | None:

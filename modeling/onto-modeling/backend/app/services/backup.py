@@ -116,6 +116,8 @@ def _data_entries(manager) -> list[Path]:
         audit._legacy_file(),
         # 包仓库（插件运行时的 data/packs/）：包版本不可修改，项目按 packs.lock 锁定其中的版本
         Path(config.DATA_DIR) / "packs",
+        Path(manager.data_dir) / "pack-project-settings",
+        Path(manager.data_dir) / "dependencies",
         # 变更集记录、节点状态的依据、变更点清单（B4b）。助手副本（data/changesets/）不备：副本分支在工作区的
         # .git 里，恢复后启动核对按分支重建副本，没提交的改动会丢
         Path(config.DATA_DIR) / "changeset-state",

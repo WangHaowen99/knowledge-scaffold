@@ -38,6 +38,7 @@ from pathlib import Path
 
 import field_semantics
 import table_sources
+import inherited_tables
 
 # .datasource：数据源资料（ADR-0104），和 Excel 一样读采集出的文本版
 TABLE_SUFFIXES = (".xlsx", ".xlsm", ".xls", ".csv", ".datasource")
@@ -174,7 +175,7 @@ def missing_text_versions(root: Path) -> list[str]:
 
 def schema_status(root: Path) -> str:
     """ok；no_schema 没有 schema 表格资料；text_missing 有 schema 资料还没有文本版。"""
-    if not registered_table_files(root):
+    if not registered_table_files(root) and not inherited_tables.read(root):
         return "no_schema"
     return "text_missing" if missing_text_versions(root) else "ok"
 
@@ -261,7 +262,7 @@ def table_headers(root: Path) -> dict[str, list[str]]:
             continue
         for name, headers in read_tables(path, directives.get(rel)).items():
             tables.setdefault(name, headers)
-    return tables
+    return inherited_tables.merge(root, tables)
 
 
 def read_profiles(path: Path) -> dict[str, dict]:
@@ -365,7 +366,7 @@ def load_registered_tables(root: Path) -> tuple[dict, dict]:
             tables.setdefault(name, columns)
         # 取值画像也只看范围内的 Sheet：参考 Sheet 的取值不能当字段类型的证据
         _merge_profiles(profiles, {name: profile for name, profile in read_profiles(path).items() if name in headers})
-    return tables, profiles
+    return inherited_tables.merge(root, tables), profiles
 
 
 def _readable(path: Path, excel_ok: bool) -> bool:

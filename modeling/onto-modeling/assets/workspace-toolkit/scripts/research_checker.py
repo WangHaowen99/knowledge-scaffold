@@ -47,7 +47,7 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import research_review
 import source_extract
 from table_profile import load_directives, table_headers, within_workspace
-from ontology_checker import extract_sections, parse_markdown_table
+from ontology_checker import extract_sections, markdown_headings, parse_markdown_table
 
 ERROR = '错误'
 WARNING = '警告'
@@ -564,6 +564,29 @@ def _check_rows(rel: str, rows: list[dict], ctx: CheckContext) -> list[dict]:
     return issues
 
 
+def _check_detail_sections(rel: str, raw: str, rows: list[dict]) -> list[dict]:
+    """清单中每项都必须在「详细信息」内有唯一的同名小节。"""
+    titles = []
+    in_details = False
+    for level, title, _line in markdown_headings(raw):
+        if level == 1:
+            in_details = title == '详细信息'
+        elif in_details:
+            titles.append(title)
+    names = sorted({row.get('业务项名称', '').strip() for row in rows} - {''})
+    missing = [name for name in names if name not in titles]
+    duplicates = [name for name in names if titles.count(name) > 1]
+    issues = []
+    if missing:
+        issues.append(_issue(rel, ERROR, '详情缺失',
+                             f'「详细信息」缺少 {len(missing)} 个同名小节：{_clip(missing)}。'
+                             '逐项依据原资料补齐标题与详情；候选摘要、清单行和代码块中的标题不能代替详情'))
+    if duplicates:
+        issues.append(_issue(rel, ERROR, '详情重复',
+                             f'「详细信息」同名小节不唯一：{_clip(duplicates)}。合并来源依据后保留唯一小节'))
+    return issues
+
+
 def _check_detail_sources(rel: str, raw: str, ctx: CheckContext) -> list[dict]:
     """「详细信息」的资料出处要能定位：它们会写进规则的「原始资料来源」，页面据此打开原文。
 
@@ -631,6 +654,7 @@ def check_report(root: Path, rel: str, ctx: CheckContext) -> tuple[list, list]:
 
     issues += _check_counts(rel, sections, rows)
     issues += _check_categories(rel, sections, rows)
+    issues += _check_detail_sections(rel, raw, rows)
     issues += _check_duplicates(rel, rows)
     issues += _check_rows(rel, rows, ctx)
     issues += _check_detail_sources(rel, raw, ctx)

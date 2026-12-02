@@ -126,21 +126,26 @@ def purge(root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-# 不算进上游指纹的文件：建模蓝图在 research/ 下，改蓝图不该让提取对象过期
+# 建模蓝图与自动目录索引不是资料分析正文，不能让提取对象过期。
 FINGERPRINT_EXCLUDE = ("research/blueprint.json",)
+FINGERPRINT_VERSION = 2
 
 
-def _ls_tree(root: Path, dirs: list[str]) -> str:
+def _fingerprint_excluded(path: str) -> bool:
+    return path in FINGERPRINT_EXCLUDE or path.startswith("research/") and Path(path).name.lower() == "index.md"
+
+
+def _ls_tree(root: Path, dirs: list[str], rev: str = "HEAD") -> str:
     try:
         result = subprocess.run(  # NOSONAR(S4721) 固定 git 子命令，参数列表不经 shell
-            ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "HEAD", "--", *dirs], cwd=root,
+            ["git", "-c", "core.quotepath=false", "ls-tree", "-r", rev, "--", *dirs], cwd=root,
             capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return ""
     if result.returncode != 0:
         return ""
     return "".join(line + "\n" for line in result.stdout.splitlines()
-                   if line.split("\t", 1)[-1] not in FINGERPRINT_EXCLUDE)
+                   if not _fingerprint_excluded(line.split("\t", 1)[-1]))
 
 
 def set_prefixes(kinds) -> tuple[str, ...]:
@@ -192,22 +197,22 @@ def schema_text(root: Path, rev: str = "HEAD") -> str:
     return json.dumps(chosen, ensure_ascii=False, sort_keys=True) + "\n" + "".join(f"{line}\n" for line in kept)
 
 
-def fingerprint(root: Path, kinds: list[str]) -> str:
+def fingerprint(root: Path, kinds: list[str], *, rev: str = "HEAD") -> str:
     """stale_on 里各类产物在主线上的树摘要；没有声明 stale_on 时为空串（不会过期）。"""
     dirs = [directory for kind in kinds for directory in KIND_DIRS.get(str(kind), ())]
     schema = SCHEMA in {str(kind) for kind in kinds}
     if not dirs and not schema:
         return ""
-    text = render_tree(_ls_tree(root, list(dict.fromkeys(dirs))).splitlines(), set_prefixes(kinds)) if dirs else ""
+    text = render_tree(_ls_tree(root, list(dict.fromkeys(dirs)), rev).splitlines(), set_prefixes(kinds)) if dirs else ""
     if schema:
         # 只在声明了数据表时追加：没声明的节点摘要和原来逐字相同，已有的确认记录接着用
-        text += schema_text(root)
+        text += schema_text(root, rev)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def kind_fingerprints(root: Path, kinds: list[str]) -> dict[str, str]:
+def kind_fingerprints(root: Path, kinds: list[str], *, rev: str = "HEAD") -> dict[str, str]:
     """按类别分开的输入指纹：过期时据此说出是哪几类变了（「对象有变化」），不是把 stale_on 整个列出来。"""
-    return {str(kind): fingerprint(root, [kind]) for kind in kinds}
+    return {str(kind): fingerprint(root, [kind], rev=rev) for kind in kinds}
 
 
 def changed_kinds(root: Path, record: dict, kinds: list[str]) -> list[str]:
@@ -243,6 +248,19 @@ def baseline_rev(root: Path, record: dict) -> str | None:
     """确认记录对应的主线提交：记下的 rev；老记录没存 rev 时按确认时刻沿主线找。"""
     rev = record.get("rev")
     return rev if isinstance(rev, str) and rev else _rev_at(root, record.get("at"))
+
+
+def rebaseline_index_filter(root: Path, record: dict, kinds: list[str]) -> bool:
+    """旧指纹包含资料分析索引：按原确认提交重算，保留确认之后真实报告的变化。"""
+    if record.get("fp_version") == FINGERPRINT_VERSION:
+        return False
+    if "research" in kinds:
+        base = baseline_rev(root, record)
+        if not base or _git(root, "cat-file", "-e", f"{base}^{{commit}}") is None:
+            return False
+        record.update(fp=fingerprint(root, kinds, rev=base), kinds=kind_fingerprints(root, kinds, rev=base))
+    record["fp_version"] = FINGERPRINT_VERSION
+    return True
 
 
 def rebaseline_redefined(root: Path, record: dict, kinds: list[str], fingerprint_now: str, kinds_now,
@@ -284,7 +302,7 @@ def changed_since(root: Path, at, kinds: list[str]) -> list[str] | None:
         names = _git(root, "diff", "--name-only", *only, base, "HEAD", "--", *dirs)
         if names is None:
             return None
-        if any(name not in FINGERPRINT_EXCLUDE for name in names.splitlines()):
+        if any(not _fingerprint_excluded(name) for name in names.splitlines()):
             out.append(str(kind))
     return out
 
@@ -322,7 +340,7 @@ def changed_entries(root: Path, record: dict, kinds: list[str]) -> dict | None:
         return None
     names = set()
     for status, path in zip(fields[0::2], fields[1::2]):
-        if path in FINGERPRINT_EXCLUDE:
+        if _fingerprint_excluded(path):
             continue
         name = _entry_name(path)
         if status not in ("A", "M") or name is None:
@@ -497,7 +515,8 @@ def compute(root: Path, flow: dict, hits: dict[str, bool], *, project_id: str | 
                 signature = done_signature(flow, node)
                 definition = definition_signature(root, node)
                 if record is None:
-                    record = {"fp": fp(node), "kinds": kind_fingerprints(root, list(node.get("stale_on") or [])),
+                    record = {"fp": fp(node), "fp_version": FINGERPRINT_VERSION,
+                              "kinds": kind_fingerprints(root, list(node.get("stale_on") or [])),
                               "sig": signature, "at": time.time(), "rev": _head(root),
                               **({"def": definition} if definition else {})}
                     stored["nodes"][node_id] = record
@@ -514,6 +533,8 @@ def compute(root: Path, flow: dict, hits: dict[str, bool], *, project_id: str | 
                 stale_on = list(node.get("stale_on") or [])
                 if rebaseline_redefined(root, record, stale_on, fp(node), lambda: kind_fingerprints(root, stale_on),
                                         STALE_ON_BEFORE_0102.get(node_id)):
+                    changed = True
+                if rebaseline_index_filter(root, record, stale_on):
                     changed = True
                 method_changed = bool(definition) and record.get("def") != definition
                 state = "stale" if method_changed or record.get("fp", "") != fp(node) else "confirmed"
@@ -582,7 +603,8 @@ def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None 
             # 人确认过（重做后确认生效）：需复核标记去掉（审查第 21 条）；补做完的可选节点不再算跳过
             kinds = list(node.get("stale_on") or [])
             definition = definition_signature(root, node)
-            stored["nodes"][node_id] = {"fp": fingerprint(root, kinds), "kinds": kind_fingerprints(root, kinds),
+            stored["nodes"][node_id] = {"fp": fingerprint(root, kinds), "fp_version": FINGERPRINT_VERSION,
+                                        "kinds": kind_fingerprints(root, kinds),
                                         "sig": done_signature(flow, node), "at": time.time(), "rev": _head(root),
                                         **({"def": definition} if definition else {})}
             if review is not None:
@@ -742,7 +764,7 @@ def _load_migrated(root: Path) -> dict:
 
 SPLIT_NODES = ("core.object", "core.operation")
 LEGACY_MODEL = "core.model"
-_CARRIED = ("fp", "kinds", "at", "rev", "needs_review")
+_CARRIED = ("fp", "fp_version", "kinds", "at", "rev", "needs_review")
 
 
 def carried(flow: dict, node_id: str, source) -> dict | None:

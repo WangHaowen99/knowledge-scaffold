@@ -158,10 +158,33 @@ class PackRuntime:
             _log.warning("项目 %s 的锁文件坏了，按 stable 重写：%s", Path(root).name, exc)
             lock = None
         if lock is None:
+            if (Path(root) / ".onto/deps.lock").exists():
+                from ..workspace.errors import WorkspaceError
+
+                raise WorkspaceError("受保护依赖的插件锁缺失，请恢复后继续", 409, "dependency_pinned")
             lock = self.default_lock(selection)
             if lock is None:
                 return None, False
             return lock, lockfile.write(root, lock)
+        if (Path(root) / ".onto/deps.lock").exists():
+            # A protected dependency must never silently lose its locked plugin
+            # during normalization. Missing versions require explicit recovery.
+            from ..dependencies import load_lock
+            from ..workspace.errors import WorkspaceError
+
+            for reference in load_lock(root)["deps"].values():
+                entry = lock.get(reference["pack"])
+                if entry is None or not self.repository.has(entry.name, entry.version):
+                    raise WorkspaceError("受保护依赖的插件版本缺失，请恢复后继续", 409, "dependency_pinned")
+            candidate, changed = self.normalize(lock)
+            from types import SimpleNamespace
+            from contextlib import nullcontext
+            from ..dependencies.integration import check_pack_switch
+
+            manager = SimpleNamespace(project_root=lambda _: Path(root), packs=self, data_dir=self.data_dir,
+                                      _project_lock=lambda _: nullcontext())
+            check_pack_switch(manager, Path(root).name, lock, candidate)
+            return candidate, (lockfile.write(root, candidate) if changed else False)
         lock, changed = self.normalize(lock)
         return lock, (lockfile.write(root, lock) if changed else False)
 
@@ -197,6 +220,24 @@ class PackRuntime:
             if not latest or latest == entry.version:
                 continue
             before = (entry.version, entry.sha256)
+            if (Path(root) / ".onto/deps.lock").exists():
+                from ..dependencies import UpdateStore, load_lock
+                from ..workspace.errors import WorkspaceError
+                from .project_settings import protection_compatibility
+                from types import SimpleNamespace
+                from contextlib import nullcontext
+
+                references = load_lock(root)["deps"].values()
+                if entry.name == CORE or any(ref["pack"] == entry.name for ref in references):
+                    manager = SimpleNamespace(data_dir=self.data_dir, _project_lock=lambda _: nullcontext())
+                    try:
+                        paused = UpdateStore(manager).current(Path(root).name)
+                        issues = protection_compatibility(self.repository.manifest(entry.name, entry.version),
+                                                          self.repository.manifest(entry.name, latest)) if entry.name != CORE else []
+                    except (WorkspaceError, OSError, ValueError):
+                        continue
+                    if paused or issues:
+                        continue
             entry.version, entry.sha256 = latest, self.repository.digest(entry.name, latest)
             if guarded and not self._plannable(lock):
                 entry.version, entry.sha256 = before

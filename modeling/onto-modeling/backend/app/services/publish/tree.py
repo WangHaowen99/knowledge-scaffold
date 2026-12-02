@@ -11,13 +11,15 @@ from .. import package_mapping
 from ..workspace.errors import WorkspaceError
 from ..workspace.gitops import _changed_paths, _git
 from ..workspace.layout import RESOURCE_DIRECTIVES
-from .layout import PACKAGE_SOURCE_DIRS, PACKAGE_SOURCE_PATHS
+from .layout import DEPENDENCY_SOURCE_PATHS, PACKAGE_SOURCE_DIRS, PACKAGE_SOURCE_PATHS
 
 
 def is_package_source(path: str) -> bool:
     """仓库相对路径是否会被发布读取：PACKAGE_SOURCE_DIRS 下的文件，资料区只算用途清单、表格和表格的文本版
     （Excel 表头从文本版读，ADR-0076）。"""
     if path == RESOURCE_DIRECTIVES:
+        return True
+    if path == ".onto/deps.lock" or path.startswith(".onto/bindings/"):
         return True
     if path.startswith("resource/text/") and path.endswith(".md"):
         return Path(path[:-3]).suffix.lower() in package_mapping.TABLE_SUFFIXES
@@ -42,6 +44,9 @@ def release_tree(root: Path, commit: str):
         present = [path for path in top.split("\0") if path]
         resources = _git(root, "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", commit, "--", "resource")
         present += [path for path in resources.split("\0") if path and is_package_source(path)]
+        dependencies = _git(root, "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", commit,
+                            "--", *DEPENDENCY_SOURCE_PATHS)
+        present += [path for path in dependencies.split("\0") if path and is_package_source(path)]
         if present:
             archive = Path(scratch) / "release.tar"
             _git(

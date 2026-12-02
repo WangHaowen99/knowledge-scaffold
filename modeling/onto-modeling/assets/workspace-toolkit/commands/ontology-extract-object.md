@@ -238,7 +238,9 @@ schema 模式不补建对象：缺口是资料里提到、表里没有的东西�
 5. accept 后重新运行上面的 `verify_artifacts.py` 与 `field_semantics.py types`，不复用旧回执与旧结论。
 6. 存量对象里的 `字符串`、`数字` 类型不自动改写；要改时同样走本流程（按第 4 条）。
 
-**提交：** `python3 .claude/scripts/state_helper.py acquire extract-object objects`，then
+**无改动收尾：** 对照本轮实际来源确认对象覆盖、完成上述核验与类型检查后，如果本轮不需要新增或修改对象，仍要在 `objects` 阶段、释放锁之前执行一次 `python3 .claude/scripts/verify_artifacts.py objects`（不带 `--files` 或 `--status`）。上轮的结论、已有对象或只读回执不能代替这一步；该命令通过后不生成空提交，直接释放锁并总结本轮结果。未完成覆盖检查、没有可用来源或核验未通过时，不得用这一步确认完成。不要推断界面已切换到哪个建议，界面由平台根据回执更新。
+
+**有改动时提交：** `python3 .claude/scripts/state_helper.py acquire extract-object objects`，then
 
 Determine TOPIC from flowchart summary filenames or research report filenames（取不到时用「对象」，不问用户）.
 

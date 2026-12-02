@@ -12,6 +12,7 @@ import {
 } from '../evaluation/ReleaseEvaluation.jsx';
 import { usePopMenu } from '../versions/popMenu.js';
 import { fmtStamp } from '../versions/versionsModel.js';
+import ReleaseRecommendation from './ReleaseRecommendation.jsx';
 import { VERSIONS_PAGE, localReleaseRows, releaseRows, releaseSource } from './publishCheckModel.js';
 import { releaseGate } from './publishModel.js';
 
@@ -146,6 +147,7 @@ export default function PublishedVersions({
                           {ev && !offline ? <StartEvaluation ev={ev} release={row} /> : null}
                           {!offline ? <span className="pb-link xs" role="button" onClick={() => onCompare({ releaseId: row.release_id, version: row.version })}>对比</span> : null}
                           <DownloadMenu row={row} busy={downloading === row.release_id} onHub={downloadHub} onLocal={onDownloadLocal} onManifest={onManifest} />
+                          {!offline && row.release_id ? <ReleaseRecommendation projectId={projectId} releaseId={row.release_id} /> : null}
                         </span>
                       </td>
                     </tr>

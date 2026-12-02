@@ -12,6 +12,7 @@ import { createBody, defaultPurpose, objectSourceApplies } from './createBody.js
 import { deterministicDependency, deterministicDependencyMissing } from './deterministicDependency.js';
 import { modelDisplayName } from '../settings/settingsModel.js';
 import { NameCount, NameLimitHint, limitProjectName, nameAtLimit } from '../projects/NameCount.jsx';
+import InheritanceFields from './InheritanceFields.jsx';
 
 const STEPS = ['目标', '起点与资料', '行业与能力', '引擎与构建方式'];
 const EXAMPLES = ['店长一句话说明需求，按规则自动生成补货单', '根据业主报修判断故障紧急程度并派维修工单', '按订单预测和站点约束求解骑手排班方案'];
@@ -86,6 +87,8 @@ export default function CreatePage() {
   const [buildMode, setBuildMode] = useState('L2');
   const [schemaMode, setSchemaMode] = useState('free');
   const [busy, setBusy] = useState(false);
+  const [inheritOptions, setInheritOptions] = useState([]);
+  const [inheritance, setInheritance] = useState(null);
   const chk = useNameCheck(api, name);
 
   useEffect(() => {
@@ -99,6 +102,7 @@ export default function CreatePage() {
     }).catch((e) => toast(errorText(e), 'alert'));
     api.engines().then((r) => { setEngines(r); setEngine(r.default || 'claude'); }).catch(() => {});
     api.modelSettings().then(setModel).catch(() => {});
+    api.dependencyCreateOptions().then((r) => setInheritOptions(r.items || [])).catch(() => {});
   }, [api]);
 
   const addFiles = (list) => {
@@ -120,7 +124,7 @@ export default function CreatePage() {
   };
 
   // 对象来源选了「数据表」：拖放区与表格文件的默认用途都按数据表引导
-  const tablesFirst = schemaMode === 'schema' && objectSourceApplies(starts);
+  const tablesFirst = !inheritance && schemaMode === 'schema' && objectSourceApplies(starts);
   const conflict = chk?.reason === 'conflict';
   const sysPacks = packs.filter((p) => p.category === 'system');
   const capPacks = packs.filter((p) => p.category === 'capability');
@@ -139,11 +143,24 @@ export default function CreatePage() {
       toast(`“${deterministicRequires?.pack.label || '确定性执行'}”依赖“${deterministicRequires?.label || '代码生成与求解'} ${deterministicRequires?.range || '>=0.9'}”，请先开启该能力包`, 'alert');
       return;
     }
+    if (inheritance && !inheritance.source) { setStep(2); toast('请选择已通知的公共版本', 'alert'); return; }
     setBusy(true);
     try {
       const finalName = conflict && chk.conflict?.candidates?.[0] ? chk.conflict.candidates[0] : name;
-      const meta = await api.createProject(createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode, schemaMode }));
+      const meta = inheritance
+        ? await api.createDependencyProject({ ...createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode }), option: inheritance.option,
+          source: inheritance.source, settings: { mode: inheritance.mode }, engine, build_mode: buildMode,
+          materials: files.filter((f) => f.upload).map((f) => ({ upload_id: f.upload.upload_id, purpose: f.purpose || 'auto' })) })
+        : await api.createProject(createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode, schemaMode }));
       toast(`项目已创建：${meta.name}`, 'check');
+      if (meta.inheritance_init) {
+        try {
+          await api.sendCommand(meta.id, { command: meta.inheritance_init.command, args: {},
+            origin: { page: 'create', label: '初始化本体继承', pack: meta.inheritance_init.pack } });
+        } catch (error) {
+          toast('项目已创建，初始化核对未启动，可在场景本体页重试。', 'alert');
+        }
+      }
       setTimeout(() => navigate(pagePath(meta.landing_page || 'wb-materials', meta.id)), 600);
     } catch (e) {
       if (e.code?.startsWith('project_name')) setStep(1);
@@ -231,7 +248,8 @@ export default function CreatePage() {
                     );
                   })}
                 </div>
-                {objectSourceApplies(starts) ? (
+                <InheritanceFields api={api} options={inheritOptions} value={inheritance} onChange={setInheritance} />
+                {!inheritance && objectSourceApplies(starts) ? (
                   <>
                     <div className="sec-t" style={{ marginTop: 16 }}><Icon name="cube" size={14} />对象来源</div>
                     <div className="grid2" style={{ gap: 12 }}>

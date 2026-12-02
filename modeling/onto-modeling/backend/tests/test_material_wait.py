@@ -43,12 +43,15 @@ def running_reasons(manager, project_id) -> list:
             if event.get("type") == "session_state" and event.get("state") == "running"]
 
 
-def test_modeling_command_waits_for_conversion_then_starts(host, quick):
+@pytest.mark.parametrize("command", [
+    "/ontology-extract-object", "/ontology-reconcile-schema", "/scenario-builder-init", "/scenario-builder-build",
+])
+def test_modeling_command_waits_for_conversion_then_starts(host, quick, command):
     manager, project_id, root = host
     put_material(root, project_id, "converting")
 
     async def scenario():
-        await manager.send(project_id, root, "/ontology-extract-object")
+        await manager.send(project_id, root, command)
         await asyncio.sleep(0.05)
         session = manager.get(project_id)
         waiting = (session.state, list(FakeEngine.sent), session.material_wait is not None)
@@ -58,7 +61,7 @@ def test_modeling_command_waits_for_conversion_then_starts(host, quick):
         return waiting
 
     assert asyncio.run(scenario()) == ("running", [], True)
-    assert FakeEngine.sent == ["/ontology-extract-object"]
+    assert FakeEngine.sent == [command]
     # 状态先带「在等资料」，等完换回普通的运行中
     assert running_reasons(manager, project_id)[:2] == [material_wait.REASON, None]
 

@@ -238,8 +238,10 @@ def conversation_messages(project_id: str, cid: str, request: Request, before_se
         if envelope is not None and "id" in envelope:
             envelopes.append(envelope)
     envelopes.reverse()
+    from ..services.flow import blueprint
+
     return {
-        "items": timeline.collapse(envelopes),
+        "items": blueprint.refresh_cards(deps.workspaces, project_id, timeline.collapse(envelopes)),
         "has_more": any(_has_envelope(event, project_id, conversation_id) for event in history[:start]),
         "first_seq": int(envelopes[0]["id"]) if envelopes else None,
         "last_seq": len(history) if history else None,

@@ -15,7 +15,9 @@ import { UI_API } from './packUi.js';
 
 export { UI_API };
 export const METHODS = ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get',
-  'artifact.list', 'upload.list', 'upload.put', 'upload.delete', 'file.download', 'studio.open', 'command.tasks'];
+  'artifact.list', 'upload.list', 'upload.put', 'upload.delete', 'file.download', 'studio.open', 'command.tasks',
+  'deps.get', 'deps.versions', 'deps.begin', 'deps.preview', 'deps.switch', 'write.pause', 'write.resume',
+  'settings.get', 'settings.set', 'notices.list', 'graph.query', 'deps.summary', 'project.open'];
 // 主题变量：只给设计系统里的颜色、圆角、字体这几样
 export const THEME_VARS = ['--ink', '--sub', '--muted', '--faint', '--line', '--panel', '--panel2', '--bg', '--blue', '--blue3',
   '--teal', '--amber', '--red', '--green', '--radius', '--font'];
@@ -199,7 +201,21 @@ function throttle(ctx, deps) {
  */
 export async function handle(call, ctx, deps) {
   try {
+    if (/^(deps|write|settings|notices|graph)\./.test(call.method)) {
+      needPage(ctx);
+      if (call.method !== 'graph.query' && !ctx.dependencyProtection) fail('forbidden', '插件未声明依赖保护能力');
+      return await deps.dependencyCall(call.method, call.params);
+    }
     switch (call.method) {
+      case 'project.open': {
+        needPage(ctx);
+        const { page, project_id: projectId } = call.params;
+        if (!['wb-l2', 'studio', 'resources', 'publish', 'proj-settings'].includes(page)
+          && !(typeof page === 'string' && /^[a-z][a-z0-9-]{1,39}:[a-z][a-z0-9-]{0,39}$/.test(page))) fail('invalid_argument', '页面不可用');
+        if (projectId !== undefined && !shortLine(projectId, 128)) fail('invalid_argument', '项目标识无效');
+        await deps.openProjectPage(page, projectId);
+        return {};
+      }
       case 'context.get':
         return {
           ui_api: UI_API, pack: { name: ctx.pack, version: ctx.version, label: ctx.label }, editor: ctx.editor,

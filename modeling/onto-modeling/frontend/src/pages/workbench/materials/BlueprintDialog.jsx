@@ -8,7 +8,7 @@ import { errorText } from '../../../api/errors.js';
 import {
   Button, Icon, Modal, Note, cx,
 } from '../../../ui/index.jsx';
-import { blueprintPayload, goalQuestion, isDirty } from './model.js';
+import { blueprintPayload, blueprintTermCounts, goalQuestion, isDirty } from './model.js';
 import '../../../styles/materials.css';
 
 function initEdit(bp) {
@@ -69,6 +69,7 @@ export function BlueprintDialog({ onClose }) {
   };
 
   const terms = bp?.terms || { aligned: [], ambiguous: [] };
+  const termCounts = blueprintTermCounts(terms);
   // 目标问题放在「要解决的问题」下面答，其余问题照旧在「待你回答」
   const goalAsk = goalQuestion(bp?.questions || []);
   const questions = (bp?.questions || []).filter((q) => q !== goalAsk);
@@ -131,7 +132,7 @@ export function BlueprintDialog({ onClose }) {
           </div>
 
           <div className="en-bp-sec">
-            <h4><Icon name="book" size={14} />术语与口径 <span className="n">{terms.aligned.length} 条已对齐 · {terms.ambiguous.length} 条有歧义</span></h4>
+            <h4><Icon name="book" size={14} />术语与口径 <span className="n">{termCounts.aligned} 条已对齐 · {termCounts.ambiguous} 条待统一</span></h4>
             <div className="row wrap" style={{ gap: 6 }}>
               {terms.aligned.map((t) => <span key={t} className="chip blue sm"><Icon name="check" />{t}</span>)}
             </div>
@@ -139,7 +140,7 @@ export function BlueprintDialog({ onClose }) {
               <div className="row wrap mt12" style={{ gap: 10 }}>
                 {terms.ambiguous.map((t) => (
                   <div className="en-term" key={t.id}>
-                    <b>{t.variants.join(' / ')}</b><span className="xs muted">统一叫：</span>
+                    <b>{t.variants.join(' / ')}</b><span className="xs muted">{t.chosen ? '已统一：' : '统一叫：'}</span>
                     {t.variants.map((v) => (
                       <span key={v} className={cx('o', edit.terms[t.id] === v && 'on')} onClick={() => setEdit((e) => ({ ...e, terms: { ...e.terms, [t.id]: v } }))}>{v}</span>
                     ))}

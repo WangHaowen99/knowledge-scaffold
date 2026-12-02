@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { formFromEntry, summarizeFormChanges } from '../src/pages/studio/studioModel.js';
+import { inheritedRelation, inheritanceEditing } from '../src/pages/studio/inheritanceEditing.js';
 
 // Fully synthetic objects; both documents declare the same directed relation.
 const target = { id: 'object:object_b', key: 'object_b', kind: 'object', name: 'object_b' };
@@ -18,15 +19,29 @@ test('a local attribute rule change remains visible in the form diff', () => {
   assert.deepEqual(summarizeFormChanges(entry, form), ['修改属性「local_note」']);
 });
 
-test('outgoing object relations survive reciprocal references', () => {
-  const entry = { kind: 'object', id: 'object:object_a', key: 'object_a', name: 'object_a',
-    relations: { declared: [outgoing, outgoing], mentions: [] }, backlinks: [backlink] };
-  const before = structuredClone(entry);
-  const form = formFromEntry(entry);
-  assert.deepEqual(form.relations, [target.id]);
-  assert.deepEqual(summarizeFormChanges(entry, form), []);
-  assert.deepEqual(entry, before);
-});
+for (const mode of ['ordinary', 'extend', 'custom']) {
+  test(`${mode}: a reciprocal document reference does not hide a declared object relation`, () => {
+    const base_protection = mode === 'ordinary' ? undefined : {
+      readonly: mode === 'extend', attributes: [], relations: [],
+    };
+    const entry = {
+      id: 'object:object_a', key: 'object_a', kind: 'object', name: 'object_a',
+      relations: { declared: [outgoing, outgoing], mentions: [] },
+      backlinks: [backlink], base_protection,
+    };
+    const before = structuredClone(entry);
+    const form = formFromEntry(entry);
+    assert.deepEqual(form.relations, [target.id]);
+    assert.deepEqual(summarizeFormChanges(entry, form), []);
+    assert.deepEqual(entry, before);
+    assert.equal(inheritanceEditing(entry).rawReadonly, mode === 'extend');
+    assert.equal(inheritedRelation(entry, target), false);
+    if (base_protection) {
+      entry.base_protection.relations = [['object_a', 'links_to', 'object_b']];
+      assert.equal(inheritedRelation(entry, target), true);
+    }
+  });
+}
 
 test('a backlink alone does not become an outgoing object relation', () => {
   const entry = { kind: 'object', relations: { declared: [], mentions: [outgoing] }, backlinks: [backlink] };

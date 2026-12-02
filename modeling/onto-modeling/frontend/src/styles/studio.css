@@ -79,6 +79,8 @@
 .stt-fcv .ph{position:absolute;inset:0;display:grid;place-items:center;color:var(--ink3);font-size:12.5px}
 .stt-ft{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;background:#fff;border-radius:0 0 14px 14px}
 .stt-rel{position:relative}
+.stt-rel>button:disabled{opacity:.5;cursor:not-allowed}
+.stt-rel button.mi{width:100%;text-align:start}
 .stt-rel .menu{position:absolute;top:30px;left:0;z-index:30;width:260px;max-height:240px;overflow:auto}
 .stt-rel .menu .inp{margin:4px 4px 6px}
 /* 填证据：先选资料、再选位置（EvidencePicker，挂在 body 上固定定位） */
@@ -140,3 +142,9 @@
 .stt-source-editor summary:hover{background:var(--panel3)}
 .stt-source-editor summary:focus-visible{outline:2px solid var(--blue3);outline-offset:2px}
 .stt-section-area textarea{height:auto;min-height:64px;max-height:60vh;overflow-y:hidden;resize:vertical}
+/* Fixed-release upstream source preview. Native dialog owns focus and dismissal. */
+.stt-upstream-dialog { width: min(860px, 90vw); max-height: 85vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 20px; color: var(--ink); background: var(--bg); }
+.stt-upstream-dialog:modal { overscroll-behavior: contain; }
+.stt-upstream-dialog::backdrop { background: rgb(0 0 0 / 35%); overflow: hidden; overscroll-behavior: contain; }
+.stt-upstream-dialog h1 { font-size: 18px; margin: 0; }
+.stt-upstream-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
