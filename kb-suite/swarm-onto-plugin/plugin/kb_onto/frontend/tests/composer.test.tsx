@@ -34,7 +34,9 @@ describe('composer pickers', () => {
       package: { id: 'pkg_1', name: '换热站运维本体', version: '1.3.0', mode: 'locked' },
       locked: true,
     });
-    expect(html).toContain('换热站运维知识库<span class="kbo-sep">›</span>设备手册');
+    expect(html).toContain('kbo-cchip kbo-cchip-kb');
+    expect(html).toContain('kbo-cchip kbo-cchip-pkg');
+    expect(html).toMatch(/换热站运维知识库<svg class="kbo-i kbo-sep"[^>]*>.*?<\/svg>设备手册/);
     expect(html).toContain('<span class="kbo-v">v1.3.0</span>');
     expect(html).toContain('kbo-lk');
     expect(html.match(/kbo-x/g)?.length).toBe(1); // only the knowledge base can be removed

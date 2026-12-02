@@ -20,14 +20,12 @@ export interface ToolbarProps {
   ensureSession(): Promise<string | null>;
 }
 
-/** The chips outlet gets no ensureSession: chips exist only once a choice has made the session. */
+/** The chips outlet; picks before the conversation exists are a draft shown here too. */
 export interface ChipsProps {
   sessionId?: string;
   agentTemplateName?: string;
   ensureSession?(): Promise<string | null>;
 }
-
-const noSession = async (): Promise<string | null> => null;
 
 // ---- chips: in their own outlet above the input when Swarm has one, else after the buttons ----------------
 
@@ -51,11 +49,12 @@ function useChipOutletMounted(): boolean {
 
 export function Chips({ handle }: { handle: ContextHandle }) {
   const { ctx } = handle;
-  const chips: Array<{ key: string; body: ReactNode; remove?: () => void }> = [];
+  const chips: Array<{ key: string; kind: 'kb' | 'pkg'; body: ReactNode; remove?: () => void }> = [];
   for (const kb of ctx.kbs) {
     chips.push({
       key: `kb:${kb.kb_id}:${kb.folder?.path || ''}`,
-      body: <><Icon name="book" />{kb.name}{kb.folder ? <><span className="kbo-sep">›</span>{kb.folder.name}</> : null}</>,
+      kind: 'kb',
+      body: <><Icon name="book" />{kb.name}{kb.folder ? <><Icon name="right" className="kbo-sep" />{kb.folder.name}</> : null}</>,
       remove: () => void handle.update({ kbs: ctx.kbs.filter((item) => item !== kb) }),
     });
   }
@@ -63,6 +62,7 @@ export function Chips({ handle }: { handle: ContextHandle }) {
     const pkg = ctx.package;
     chips.push({
       key: `pkg:${pkg.id}`,
+      kind: 'pkg',
       body: <><Icon name="cube" />{pkg.mode === 'base' ? <span className="kbo-k">基于</span> : null}{pkg.name}
         {pkg.version ? <span className="kbo-v">v{pkg.version}</span> : null}
         {ctx.locked ? <span className="kbo-lk" title="本会话已锁定此版本"><Icon name="lock" /></span> : null}</>,
@@ -73,7 +73,7 @@ export function Chips({ handle }: { handle: ContextHandle }) {
   return (
     <div className="kbo-chips">
       {chips.map((chip) => (
-        <span className="kbo-cchip" key={chip.key}>
+        <span className={`kbo-cchip kbo-cchip-${chip.kind}`} key={chip.key}>
           {chip.body}
           {chip.remove ? <span className="kbo-x" role="button" aria-label="移除" onClick={chip.remove}><Icon name="x" /></span> : null}
         </span>
@@ -94,8 +94,8 @@ export function TaskInputChips(props: ChipsProps) {
   return <ChipsFor agent={agent} {...props} />;
 }
 
-function ChipsFor({ agent, sessionId, ensureSession }: ChipsProps & { agent: AgentInfo }) {
-  const handle = useSessionContext(sessionId, agent, ensureSession ?? noSession);
+function ChipsFor({ agent, sessionId }: ChipsProps & { agent: AgentInfo }) {
+  const handle = useSessionContext(sessionId, agent);
   return <div className="kbo-root kbo-chips-outlet"><Chips handle={handle} /></div>;
 }
 
@@ -347,8 +347,8 @@ function ToolButton({ open, icon, label, onClick, anchor }: { open: boolean; ico
   );
 }
 
-function OntologyToolbar({ agent, sessionId, ensureSession }: ToolbarProps & { agent: AgentInfo }) {
-  const handle = useSessionContext(sessionId, agent, ensureSession);
+function OntologyToolbar({ agent, sessionId }: ToolbarProps & { agent: AgentInfo }) {
+  const handle = useSessionContext(sessionId, agent);
   useEffect(() => {
     // a start chosen on the 本体包 page («提问», «构建», «请建模补出处»): its package as if picked from the list,
     // its text in the composer
