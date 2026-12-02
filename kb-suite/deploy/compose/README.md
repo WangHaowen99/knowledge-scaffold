@@ -502,6 +502,7 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 **入口的访问控制**（`edge`）：
 - 默认只绑定本机（`KBS_EDGE_BIND`，默认 `127.0.0.1`），只接受 `localhost`、`127.0.0.1`、`[::1]` 这几个 Host。其他机器要访问时设 `KBS_EDGE_BIND=0.0.0.0`，并把访问用的主机名或 IP 写进 `KBS_EDGE_HOSTS`（空格分隔），可以防 DNS 重绑定。
 - WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面；要认人，打开下文的「登录与可信层」。
+- 开发版 Swarm 自己也检查 WebSocket 的 Origin，只认白名单里的主机名。`configure_swarm.py` 每次启动按 `localhost`、`127.0.0.1` 加上 `KBS_EDGE_HOSTS` 重写这份白名单，所以改了 `KBS_EDGE_HOSTS` 要重建 `edge` 和 `swarm` 两个容器；只重建 `edge` 时页面能打开，但会提示 WebSocket 连接异常。
 
 **图片、扫描件和录音**（kb-service，默认关闭）：
 - `KBS_MINERU_ENABLED=true`，加上 `KBS_MINERU_API_URL`（例如 `http://mineru.example.com:8000`），就交给 MinerU 识别文字。这是部署时的缺省值，知识库页的「MinerU」设置保存后以页面为准。

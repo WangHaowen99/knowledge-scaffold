@@ -146,6 +146,8 @@ services:
       # 可信层（swarm-trust/v1，Swarm 补丁实现）：on 时入口只认 edge 转来的身份断言、给插件和三方 agent 签委托令牌；
       # off（默认）时补丁不改变 Swarm 的任何行为。未打补丁的 Swarm 忽略这些变量
       JIUWENSWARM_TRUST_MODE: ${KBS_TRUST_MODE:-off}
+      # Swarm 自己的 WebSocket Origin 检查跟入口放行的主机名一致（configure_swarm.py 写进 config/.env）
+      KBS_EDGE_HOSTS: ${KBS_EDGE_HOSTS:-}
       JIUWENSWARM_TRUST_IDENTITY_JWKS_URL: http://kb-auth:8080/.well-known/jwks.json
       JIUWENSWARM_TRUST_IDENTITY_ISSUER: kb-auth
       JIUWENSWARM_TRUST_ISSUER: swarm
