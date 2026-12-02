@@ -136,10 +136,12 @@ class Judge:
             admission = None
             if check_admission:
                 admission = value.get('answer_admission')
-                if (not isinstance(admission, dict) or admission.get('status') not in ANSWER_ADMISSION_STATES
-                        or not isinstance(admission.get('reason'), str) or not admission['reason'].strip()):
+                if not isinstance(admission, dict) or admission.get('status') not in ANSWER_ADMISSION_STATES:
                     raise ValueError()
-                admission = {'status': admission['status'], 'reason': redact(admission['reason'])[:1000]}
+                reason = admission.get('reason')
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError()
+                admission = {'status': admission['status'], 'reason': redact(reason)[:1000]}
                 if admission['status'] != 'answer' or not reference:
                     return {'answer_admission': admission}
             if value.get('verdict') not in ('pass','partial','fail'):
@@ -822,7 +824,8 @@ class Engine:
             terminal = {**replay_terminal, **execution_evidence.terminal_metadata(result)}
             case['evidence'].update(terminal)
             answer=final_answer(response)
-            if uses_run_contract(run['judge']) and (blocker := answer_blocker(response, terminal)):
+            blocker = answer_blocker(response, terminal) if uses_run_contract(run['judge']) else None
+            if blocker:
                 case.update(status='manual', answer_admission=blocker)
                 if answer:
                     case['answer'] = answer
@@ -952,7 +955,8 @@ class Engine:
                     self.settle_solver(owner,rid,run['workspace'],index,case,remote,token)
                     continue
                 metadata = execution_evidence.terminal_metadata(execution_evidence.object_value(remote.get('result')))
-                if uses_run_contract(run.get('judge')) and (blocker := answer_blocker(remote, metadata)):
+                blocker = answer_blocker(remote, metadata) if uses_run_contract(run.get('judge')) else None
+                if blocker:
                     case.update(status='manual', answer_admission=blocker)
                     answer = final_answer(remote)
                     if answer:
