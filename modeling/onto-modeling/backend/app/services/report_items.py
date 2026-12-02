@@ -20,6 +20,7 @@ TRACE_SUCCESS = re.compile(r"^结论[：:]\s*正常走完[，,].*与推演一致
 TRACE_HASH = re.compile(r"^场景文件哈希.*前后一致[，,].*正文未重写[。.]?$")
 _ITEM_PREFIX = re.compile(r"^(?:\[[ xX]\]|✅|🔧|⏭\ufe0f?|[🔴🟡🔵])\s*")
 _ISSUE_GROUP = re.compile(r"\.md(?:\s|,|$)|错误|警告|建议|问题|发现|回归|error|warning|issue|finding", re.I)
+_METADATA = re.compile(r"^(?:平均推演通过率|推演通过率|详细报告|问题概览|确认时间|资料来源|选择范围|本轮范围|场景文件哈希)[：:]", re.I)
 
 
 def explicit_severity(content: str) -> str | None:
@@ -41,7 +42,8 @@ def parse(text: str) -> dict:
     items = []
     group = ""
     summary_lines = []
-    trace = bool(re.search(r"^#\s+追踪报告", text, re.M))
+    trace = bool(re.search(r"^#\s+(?:追踪报告|批量追踪汇总|交互模拟报告)", text, re.M))
+    decision = bool(re.search(r"^#\s+.*(?:流程选择|流程确认|核心(?:业务)?流程选择|核心流程确认)", text, re.M))
     section = ""
     coverage = False
     # 标准模板的元信息/复核摘要在问题分组之前，不应成为待修复问题。
@@ -62,6 +64,14 @@ def parse(text: str) -> dict:
             continue
         content = match.group(1).strip()
         severity = explicit_severity(content)
+        if severity is None and _METADATA.match(content):
+            continue
+        if decision and severity is None and not _ISSUE_GROUP.search(group):
+            continue
+        if trace and severity is None and section in {"总体统计", "问题热点（按类型聚合）"}:
+            continue
+        if trace and severity is None and content.startswith("待补场景"):
+            severity = "warning"
         if trace and severity is None:
             if TRACE_SUCCESS.match(content) or (section == "场景正文一致性" and TRACE_HASH.match(content)):
                 continue

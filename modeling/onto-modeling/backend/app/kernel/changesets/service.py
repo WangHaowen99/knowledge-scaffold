@@ -33,7 +33,7 @@ from pathlib import Path
 from ...services import workspace_labels
 from ...services.workspace.errors import WorkspaceError
 from ...services.workspace.gitops import _git, _run_git
-from . import entity_diff, gates, store, worktree
+from . import entity_diff, gates, repair, store, worktree
 
 _log = logging.getLogger(__name__)
 
@@ -107,6 +107,9 @@ def copy_for_turn(manager, project_id: str, root: Path, *, claude_override=_KEEP
         settle(manager, project_id)
     except Exception:  # noqa: BLE001 - 合不进去的留在变更集里，不挡这一轮
         _log.warning("项目 %s 上一轮遗留的修改没合入", project_id, exc_info=True)
+    pending = store.current(root)
+    if pending and pending.get("repair_scope") and pending.get("tree") and pending.get("state") != "open":
+        raise WorkspaceError("请先应用或放弃修复候选", 409, "repair_review_pending")
     try:
         with manager._project_lock(project_id):
             if claude_override is not _KEEP_OVERRIDE:
@@ -242,9 +245,11 @@ def observe(manager, project_id: str, *, running: bool, conversation_id: str | N
     if copy is None:
         return None
     with manager._project_lock(project_id):
+        record = store.current(root)
         if not running:
             # 每轮收尾把副本里新出的验收回执带回主线：只跑了验证、没改文件的一轮也要带（审查第 11 条）
-            worktree.collect_state(root, copy)
+            if not (record or {}).get("repair_scope"):
+                worktree.collect_state(root, copy)
             # 一轮结束：这一轮建的、指向工作区外的符号链接删掉，不进快照、不让后端的读接口跟着走
             worktree.drop_escaping_links(copy)
             worktree.drop_escaping_links(root)
@@ -252,12 +257,13 @@ def observe(manager, project_id: str, *, running: bool, conversation_id: str | N
         snap = worktree.snapshot(copy)
         changes = [(status, rel) for status, rel in (worktree.diff(root, base, snap) if base else [])
                    if not worktree.is_protected(rel)]
-        record = store.current(root)
         if not changes:
-            if record is not None and record["state"] in ("open", "pending_confirm") and record.get("tree"):
+            if record is not None and record["state"] in ("open", "pending_confirm") and (
+                    record.get("tree") or (not running and record.get("repair_scope"))):
                 # 助手把改动又改回去了：这个变更集是空的，悄悄关掉。先占着、还没改过的（自主构建的一步）不关
                 closed = store.update(root, record["id"], state="discarded", closed_at=time.time(), empty=True)
                 _notify(project_id, "changeset", closed)
+                return closed if record.get("repair_scope") else None
             return None
         described = describe(manager, root, changes)
         fields = {
@@ -322,7 +328,7 @@ def _publish_findings(manager, project_id: str, tree: str) -> list[dict]:
 
 def open_changeset(manager, project_id: str, *, source: str = "assistant", build_mode: str = "L2",
                    purpose: str = "", conversation_id: str | None = None, run_id: str | None = None,
-                   slice_id: str | None = None) -> dict:
+                   slice_id: str | None = None, repair_scope: dict | None = None) -> dict:
     """先占一个变更集（P3 自主构建每个单元开始前调：source="autobuild"、build_mode="L4"、run_id、slice_id 记单元）。
 
     已有没关闭的变更集时返回它（同一项目同一时刻只有一个）；之后 `observe` 往里记改动。
@@ -331,12 +337,14 @@ def open_changeset(manager, project_id: str, *, source: str = "assistant", build
     with manager._project_lock(project_id):
         found = store.current(root)
         if found is not None:
+            if repair_scope:
+                raise WorkspaceError("已有候选尚未处理", 409, "repair_review_pending")
             return found
         copy = existing_copy(root)
         base = worktree.merge_base(root, copy) if copy is not None else worktree.rev(root)
         record = store.create(root, source=source, build_mode=build_mode, purpose=purpose, base=base,
                               conversation_id=conversation_id, run_id=run_id, slice_id=slice_id,
-                              state="open")
+                              state="open", **({"repair_scope": repair_scope} if repair_scope else {}))
     _notify(project_id, "changeset", record)
     return record
 
@@ -543,6 +551,10 @@ def round_card(manager, project_id: str, record: dict, card_id: str) -> dict:
         "inbox_item_id": f"changeset_conflict:{record['id']}" if card_state == "conflict" else None,
         "from": record.get("base"),
         "to": record.get("head"),
+        **({"requires_review": True, "review_base": record["repair_scope"]["base"],
+            "review_tree": record.get("tree"),
+            "can_apply": bool(record.get("checks") is not None and not record["checks"].get("errors")
+                              and not record["checks"].get("unavailable"))} if record.get("repair_scope") else {}),
     }
 
 
@@ -667,7 +679,7 @@ def _conflict_check(manager, root: Path, base: str, main: str, head: str,
 
 def merge(manager, project_id: str, changeset_id: str, *, actor: str, expected_head: str | None = None,
           choices: dict[str, str] | None = None, source: str | None = None, needs_review: bool = False,
-          message: str | None = None, auto: bool = False) -> dict:
+          message: str | None = None, auto: bool = False, expected_tree: str | None = None) -> dict:
     """合入：一轮结束时的自动合入（`settle`，auto=True：会话宿主在这一轮收尾时调，不再查助手在不在跑）、
     选好冲突后重试（CS-07）、自主构建每一步自动合入（source="autobuild"、needs_review=True）。
 
@@ -691,8 +703,22 @@ def merge(manager, project_id: str, changeset_id: str, *, actor: str, expected_h
         # 合入检查照样只提示，问题记进改动卡与待处理（F8）
         collected = bool(worktree.commit_pending(copy, "chore: 收拢这一轮没提交的改动"))
         head = worktree.rev(copy)
+        if record.get("repair_scope") and (not expected_tree or expected_tree != record.get("tree")
+                                             or expected_tree != worktree.tree_of(copy, head)):
+            raise WorkspaceError("候选内容已变化，请重新查看改动后确认", 409, "repair_candidate_changed")
         merged_tree, result = _merged_tree(manager, project_id, root, record, main, head, choices,
                                            forbid_deletes=source == "autobuild")
+        repair.check_scripts(root, main, merged_tree)
+        repair.check_scope(root, record, main, merged_tree)
+        if record.get("repair_scope"):
+            try:
+                result = repair.full_checks(root, merged_tree)
+            except Exception as exc:
+                raise WorkspaceError("完整检查不可用，修复候选未应用", 503, "check_unavailable") from exc
+        if record.get("repair_failed"):
+            raise WorkspaceError("修复运行失败，候选未应用，请放弃后重试", 409, "repair_failed")
+        if record.get("repair_scope") and (result.get("errors") or result.get("unavailable")):
+            raise WorkspaceError("修复候选未通过完整检查，未应用", 422, "check_rejected", result)
         commit, hinted = _write_merge(manager, project_id, root, record, main, merged_tree, actor=actor,
                                       source=source, message=message)
         if hinted:
@@ -700,7 +726,8 @@ def merge(manager, project_id: str, changeset_id: str, *, actor: str, expected_h
                       + sum(1 for item in hinted if item["level"] == "error"),
                       "findings": [*hinted, *(result.get("findings") or [])][:200]}
         version_label = _label(root, commit or main)
-        worktree.collect_state(root, copy)
+        if not record.get("repair_scope"):
+            worktree.collect_state(root, copy)
         worktree.reset(root, copy, worktree.rev(root))
         now = time.time()
         record = store.update(root, record["id"], state="merged", closed_at=now, conflict=None,
@@ -847,6 +874,10 @@ def settle(manager, project_id: str, *, actor: str | None = None, announce: bool
     record = store.current(root)
     if record is None:
         return None
+    if record.get("repair_scope") and record.get("repair_failed") and not record.get("tree"):
+        closed = store.update(root, record["id"], state="discarded", closed_at=time.time(), empty=True)
+        _notify(project_id, "changeset", closed)
+        return {"state": "discarded", "record": closed, "version_label": None}
     if not turn_over and record.get("source", "assistant") == "assistant" and activity(project_id).get("running"):
         return None
     if record["state"] == "conflict":
@@ -859,11 +890,40 @@ def settle(manager, project_id: str, *, actor: str | None = None, announce: bool
         if autobuild:
             store.update(root, record["id"], state="discarded", closed_at=time.time(), empty=True)
         return None
+    if record.get("repair_scope"):
+        try:
+            main = worktree.rev(root)
+            repair.check_scripts(root, main, record["tree"])
+            repair.check_scope(root, record, main, record["tree"])
+            checks = repair.full_checks(root, record["tree"])
+            if record.get("repair_failed"):
+                checks = {**checks, "errors": int(checks.get("errors") or 0) + 1,
+                          "findings": [*(checks.get("findings") or []),
+                                       {"code": "repair_failed", "level": "error", "message": "修复运行失败，候选未应用"}]}
+        except WorkspaceError as exc:
+            findings = (exc.details or {}).get("findings") or [
+                {"code": exc.code, "level": "error", "message": str(exc), "path": path}
+                for path in (exc.details or {}).get("paths", [""])]
+            checks = {"errors": len(findings), "warnings": 0, "findings": findings}
+        except Exception:
+            checks = {"errors": 1, "warnings": 0, "unavailable": True, "findings": [
+                {"code": "check_unavailable", "level": "error", "message": "完整检查暂不可用，候选未应用"}]}
+        record = store.update(root, record["id"], state="pending_confirm", checks={**checks, "tree": record["tree"]})
+        _notify(project_id, "changeset", record)
+        _announce(project_id, record, announce)
+        return {"state": "pending_confirm", "record": record, "version_label": None}
     owner = actor or str((manager.get_project(project_id) or {}).get("owner") or "") or "system"
     try:
         result = merge(manager, project_id, record["id"], actor=owner, auto=True,
                        source="autobuild" if autobuild else None, needs_review=autobuild)
     except WorkspaceError as exc:
+        if exc.code == "check_rejected":
+            findings = (exc.details or {}).get("findings") or []
+            record = store.update(root, record["id"], state="pending_confirm",
+                                  checks={"errors": len(findings), "warnings": 0, "findings": findings})
+            _notify(project_id, "changeset", record)
+            _announce(project_id, record, announce)
+            return {"state": "pending_confirm", "record": record, "version_label": None}
         if exc.code == "merge_conflict":
             found = store.get(root, record["id"]) or record
             _announce(project_id, found, announce)

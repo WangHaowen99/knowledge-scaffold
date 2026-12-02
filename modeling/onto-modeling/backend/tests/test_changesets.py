@@ -404,7 +404,7 @@ def test_round_card_open_changeset_and_merge_notice(api, monkeypatch):
 
     async def run_turn():
         await manager.send(project_id, root, "补一个门店对象", username="employee_0001")
-        await settle(manager, project_id)
+        await settle(manager, project_id, until=lambda s: s.state == "idle" and not s.sending and not s.finishing, rounds=3000)
 
     asyncio.run(run_turn())
     history = manager.get_history(project_id, "default")

@@ -653,6 +653,7 @@ export default function WorkbenchPage({ route }) {
     answerDrafts: answerDrafts.current,
     // 出错交给卡片处理：问题已失效（410）时卡片留着草稿只读显示，其他错误卡片提示后可再提交
     answer: (qid, body) => api.answerQuestion(pid, cid, qid, body),
+    applyRepair: async (cs, base, tree) => api.mergeChangeset(pid, cs, base, tree),
     later: () => navigate(pagePath('inbox', pid)),
     // 撤回这一轮（CS-05）：回到上一个版本，另存一个版本；之后又改过同一条时服务端说明原因、不撤
     discard: async (cs) => {

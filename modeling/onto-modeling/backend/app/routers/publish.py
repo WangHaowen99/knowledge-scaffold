@@ -160,7 +160,7 @@ def _solver_view(solver: dict) -> dict:
 
 
 def _last_release(project_id: str, root, last: dict | None) -> dict | None:
-    if not last:
+    if not isinstance(last, dict) or not isinstance(last.get("version"), str) or not last["version"].strip():
         return None
     try:
         return record_view(project_id, find_release(project_id, last["version"]), root)

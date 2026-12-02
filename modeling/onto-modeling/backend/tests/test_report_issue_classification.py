@@ -3,6 +3,40 @@
 from app.services import report_items, reports
 
 
+def test_batch_trace_statistics_are_not_errors_and_missing_coverage_is_warning():
+    text = """# 批量追踪汇总（synthetic）
+## 总体统计
+- 逻辑文件数：1
+- 平均推演通过率：—%（无场景可推演）
+## 按逻辑文件
+### synthetic_flow
+- 待补场景：未提供具体业务规则
+- 推演通过率：0/0（—%）
+- 问题概览：无
+- 详细报告：无（未生成详细报告）
+## 问题热点（按类型聚合）
+- 无
+"""
+    items = report_items.parse(text)["items"]
+    assert len(items) == 1 and items[0]["severity"] == "warning"
+
+
+def test_core_flow_selection_explanations_are_not_repair_findings():
+    text = """# 核心业务流程选择（访谈准备）
+## 本次确认
+- **核心业务流程：合成校验**
+- 确认方式：界面选择
+## 依据资料
+- 唯一资料：synthetic_manual.md
+## 本轮边界
+- 只保存流程选择
+## 真正问题
+- ❌ 缺少必需规则
+"""
+    items = report_items.parse(text)["items"]
+    assert len(items) == 1 and items[0]["text"] == "❌ 缺少必需规则"
+
+
 def test_standard_markers_take_priority_over_body_keywords(tmp_path):
     text = """## 语义检查结果
 - 生成日期：2026-11-26

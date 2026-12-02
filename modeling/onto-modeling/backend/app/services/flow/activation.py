@@ -123,7 +123,7 @@ def _built(main: Path) -> bool:
 
 
 def _updated_since(project_id: str, at: float) -> bool:
-    """上传之后开始的增量更新有一次正常做完了（走到过执行更新）。"""
+    """上传之后开始的增量更新已执行，或明确记录本次无需改动。"""
     from ..session_host import exec_records
 
     for record in exec_records.query(project_id, ["done"]):  # 新的在前；中断、放弃的不在里面
@@ -131,6 +131,8 @@ def _updated_since(project_id: str, at: float) -> bool:
             break
         if record.get("command_name") != UPDATE_COMMAND and exec_records.node_of(record) != UPDATE_NODE:
             continue
+        if record.get("command_name") == UPDATE_COMMAND and record.get("outcome") == "no_changes":
+            return True
         if set(record.get("phases_seen") or ()) & set(UPDATE_APPLIED_PHASES):
             return True
     return False

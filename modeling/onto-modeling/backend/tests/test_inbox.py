@@ -243,6 +243,26 @@ def test_decision_items_come_from_the_live_session(env):
     manager._sessions.pop(project_id, None)
 
 
+def test_multi_answer_keeps_all_selected_ids(env):
+    client, _workspaces, manager, project_id, _root = env
+    session = Session(id="synthetic", project_id=project_id, conversation_id="default")
+    question = {"question_id": "synthetic_multi", "title": "Select synthetic choices", "multi": True,
+                "options": [{"id": "one", "key": "A", "label": "one"}, {"id": "two", "key": "B", "label": "two"}]}
+
+    async def make():
+        future = asyncio.get_running_loop().create_future()
+        session.pending_permissions["synthetic_request"] = PendingPermission(
+            "synthetic_request", "AskUserQuestion", {}, None, None, future=future, questions=[question])
+        manager._sessions[project_id] = session
+
+    asyncio.run(make())
+    response = client.post(f"/api/v1/projects/{project_id}/inbox/decision:synthetic_multi/actions",
+                           json={"action": "answer", "option_ids": ["one", "two"]})
+    assert response.status_code == 200, response.text
+    assert session.pending_permissions["synthetic_request"].answers["synthetic_multi"]["answer"]["option_ids"] == ["one", "two"]
+    manager._sessions.pop(project_id, None)
+
+
 def test_change_list_is_captured_with_its_conversation_and_executed(env):
     client, workspaces, manager, project_id, root = env
     main_write(root, "ontology/object/门店.md", obj("门店", "合成门店"))

@@ -31,7 +31,7 @@ acquire 时写、release 时删；内核守卫只放行这些路径（方案 D11
                                         lock / prereq / [stage] / phase / time / ts / [knowledge]。
                                         前置缺时不取锁（命令说一句缺什么就停）；流程里没声明等回复（没有
                                         lock_waits）的只读命令不取锁
-    release <command> [--stamp <key> …] 正常结束时释放锁；--stamp 把这些进度项记成现在的北京时间
+    release <command> [--stamp <key> …] [--no-changes] 正常结束时释放锁；update 的 --no-changes 记录本次空分析结果
     update-progress <key> <value> …     键值对更新 progress.json
     show-progress                       打印 progress.json
     detect-stage                        按主流程定义推断当前建模阶段
@@ -461,6 +461,28 @@ def force_release(command: str) -> int:
     return 0
 
 
+def _record_empty_update() -> bool:
+    """Bind an explicit empty analysis result to the current host execution."""
+    try:
+        if (_read_lock(_lock_path('update')) or {}).get('phase') != 'analyze':
+            return False
+        plan = STATE_DIR / 'update-plan.json'
+        if json.loads(plan.read_text(encoding='utf-8')) != []:
+            return False
+        marker_path = Path('.onto/run/exec.json')
+        if marker_path.exists():
+            marker = json.loads(marker_path.read_text(encoding='utf-8'))
+            if not isinstance(marker, dict) or not marker.get('exec_id'):
+                return False
+            if plan.stat().st_mtime < marker_path.stat().st_mtime:
+                return False
+            (STATE_DIR / 'update-no-changes.json').write_text(
+                json.dumps({'exec_id': marker['exec_id']}), encoding='utf-8')
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def release(command: str, stamps: list | None = None) -> int:
     """Release the lock and snapshot current stage into progress.json.
 
@@ -794,6 +816,10 @@ def main():
             return 1
         rest = args[1:]
         stamps = [rest[i + 1] for i, item in enumerate(rest[:-1]) if item == '--stamp']
+        if '--no-changes' in rest:
+            if name != 'update' or not _record_empty_update():
+                print('需要本次分析的空变更清单，且更新仍在分析阶段。', file=sys.stderr)
+                return 1
         return release(name, stamps)
     if cmd == 'begin':
         name = need('begin <command> [phase] [--knowledge global|objects|all]')

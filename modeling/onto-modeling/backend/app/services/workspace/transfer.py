@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..script_env import minimal_env
 from .errors import WorkspaceError
-from .gitops import _changed_paths, _ensure_gitignore_entries, _git, _untrack_state_in_index
+from .gitops import _changed_paths, _ensure_gitignore_entries, _git, _run_git, _untrack_state_in_index
 from .layout import EXPORT_ONTOLOGY_DIRS, IMPORT_SKIP_TOP, META_FILE, _default_engine, _is_run_state, _slugify
 
 
@@ -72,10 +72,10 @@ class TransferMixin:
             raise WorkspaceError("不是有效的项目迁移包（压缩包无法解析）") from exc
 
     def import_transfer_zip(self, archive_path: Path, owner: str = "", name: str = "") -> dict:
-        """导入迁移包（workspace 导出 zip）：恢复完整工作区含 git 版本历史。
+        """导入迁移包：保留内容与 git 历史，作为本部署的普通项目使用。
 
         与 import_zip 的区别：保留 .git（但剥离 hooks，防止恶意钩子），
-        沿用原 meta 的统计，仅重写 id/name/owner/created_at。name 为空时沿用
+        不恢复源部署的插件锁、继承关系与运行状态。name 为空时沿用
         迁移包里的任务名；同名冲突后改名导入时传入新名称。
         """
         import zipfile
@@ -88,7 +88,7 @@ class TransferMixin:
             root.mkdir(parents=True)
             for info in zf.infolist():
                 if self._zip_member_skipped(
-                    info, (".claude", "CLAUDE.md", "README.md"), skip_git_hooks=True
+                    info, (".claude", "CLAUDE.md", "README.md", ".onto", ".ontology-state"), skip_git_hooks=True
                 ):
                     continue
                 if (info.external_attr >> 28) == 0xA:
@@ -105,18 +105,16 @@ class TransferMixin:
                 k: v
                 for k, v in old_meta.items()
                 # members 是单人所有权之前的成员表，旧迁移包里可能还带着
-                if k not in ("members", "modeling_project_id")
+                if k not in ("members", "modeling_project_id", "imported_history_head")
             },
             "id": project_id,
             "name": name,
             "owner": owner or "",
             "created_at": int(time.time()),
+            "created_from": "import",
             # 引擎是部署侧配置而非包内容：导入方按本部署的默认引擎跑
             "engine": _default_engine(),
         }
-        self._atomic_write_text(
-            root / META_FILE, json.dumps(meta, ensure_ascii=False, indent=2)
-        )
         if not (root / ".git").is_dir():
             _git(root, "init")
         else:
@@ -124,6 +122,10 @@ class TransferMixin:
 
             # 原环境的助手副本登记与副本分支（没确认的改动）不随迁移包带过来（ADR-0046）
             changeset_copies.strip_copy_metadata(root)
+            previous = _run_git(root, ("rev-parse", "--verify", "HEAD^{commit}"))
+            if previous.returncode == 0:
+                meta["imported_history_head"] = previous.stdout.strip()
+        self._atomic_write_text(root / META_FILE, json.dumps(meta, ensure_ascii=False, indent=2))
         _git(root, "config", "user.name", "Onto Modeling")
         _git(root, "config", "user.email", "onto-modeling@example.invalid")
         # 保险：禁用可能随包携带的 hooks 路径配置

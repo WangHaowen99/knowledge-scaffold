@@ -91,7 +91,8 @@ class Worker:
             assembly_dir=Path(assembly) if assembly else None,
             engine_instance=data.get("engine_instance") or "",
             injector=injection.Injector(Path(data["cwd"]), data.get("conversation_id") or "default",
-                                        assembly_changed=bool(data.get("assembly_changed"))),
+                                        assembly_changed=bool(data.get("assembly_changed")),
+                                        recovery_hint=str(data.get("recovery_hint") or "")),
         )
 
     async def handle(self, message: dict) -> None:

@@ -278,14 +278,26 @@ def search(project_id: str, request: Request, q: str = "", groups: str = "", lim
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        lines = [line for line in text.splitlines() if needle in line.lower()]
+        lines = [(number, line) for number, line in enumerate(text.splitlines(), 1) if needle in line.lower()]
         if not lines and needle not in path.stem.lower():
             continue
         totals[group] += 1
         if len(found[group]) < limit:
             target, page, title = _hit_target(group, rel, project_id)
-            snippet = (lines[0].strip() if lines else title)[:160]
-            found[group].append({"group": group, "title": title, "snippet": snippet, "target": target, "page": page})
+            snippet = (lines[0][1].strip() if lines else title)[:160]
+            params = {}
+            if group == "materials":
+                params = {"path": rel}
+                if lines:
+                    anchor = f"file:{quote(rel, safe='/')}#L{lines[0][0]}"
+                    target = {**target, "anchor": anchor, "line": lines[0][0]}
+                    params = {"anchor": anchor}
+            elif group == "entries":
+                params = {"entry": target["id"]}
+            elif group == "reports":
+                params = {"report": target["report_id"]}
+            found[group].append({"group": group, "title": title, "snippet": snippet, "target": target,
+                                 "page": page, "params": params})
     result_groups = [{"group": group, "total": totals[group], "items": found[group]} for group in wanted]
     referenced = sum(1 for hit in found.get("entries", []) if hit["title"].lower() != needle)
     return {
@@ -410,11 +422,16 @@ def report_raw(project_id: str, report_id: str, request: Request):
 @router.post("/reports/{report_id:path}/fix")
 async def report_fix(project_id: str, report_id: str, request: Request):
     """RP-05：把还没修复的条目发给助手（同 S-20，发校验命令并带上条目）；不传 item_ids 是全部未修复的。"""
+    root = deps.require_writable(project_id, request)
+    body = await deps.json_body(request)
+    return await dispatch_report_fix(project_id, report_id, request, body, root)
+
+
+async def dispatch_report_fix(project_id: str, report_id: str, request: Request, body: dict, root: Path,
+                              *, origin_page: str = "reports"):
     from ..services import reports
     from . import sessions as session_routes
 
-    root = deps.require_writable(project_id, request)
-    body = await deps.json_body(request)
     wanted = body.get("item_ids")
     if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted)):
         raise ApiError("invalid_argument", "item_ids 要是文字列表", 400, {"fields": {"item_ids": "list"}})
@@ -425,9 +442,25 @@ async def report_fix(project_id: str, report_id: str, request: Request):
     rel = reports.rel_of(report_id) if report_id != reports.LINK_ID else "链接检查报告"
     lines = "\n".join(f"{n}. {item['code'] + ' ' if item['code'] else ''}{item['text']}" for n, item in enumerate(targets, 1))
     shown = rel if report_id == reports.LINK_ID else workspace_labels.path_label(rel) or "检查报告"
-    payload = {"command": "/ontology-validate", "origin": {"page": "reports", "label": "发给助手"},
+    from ..kernel.artifacts import index as artifact_index
+    from ..services import project_events
+
+    paths = []
+    for item in targets:
+        target = (item.get("location") or {}).get("target") or {}
+        path = artifact_index.entity_path(root, target.get("kind", ""), target.get("key", ""))
+        if path is None or artifact_index.inside_no_links(root, path.relative_to(root).as_posix()) is None:
+            raise ApiError("repair_target_missing", "部分问题没有可核对的目标条目，请先定位并选择具体条目", 409)
+        paths.append(path.relative_to(root).as_posix())
+    scope = {"base": mainline.state(root)["head"], "paths": sorted(set(paths)),
+             "report": rel, "item_ids": [item["id"] for item in targets]}
+    payload = {"command": "/ontology-validate", "origin": {"page": origin_page, "label": "发给助手"},
                "text": f"修复报告 {rel} 里的这些条目，改完重新检查：\n{lines}", "conversation_id": "-",
                "display_text": f"修复{shown}里的这些条目，改完重新检查：\n{lines}"}
+    # Scope is resolved from server-side report items, never accepted from the request body.
+    payload["_repair_scope"] = scope
+    payload["text"] += "\n仅修改以下选定条目，其他条目保持原样；如需联动请停止并说明：\n" + "\n".join(
+        ref["name"] for ref in project_events.entry_refs(root, scope["paths"]))
     return await session_routes.dispatch_command(project_id, root, request, payload)
 
 

@@ -24,7 +24,7 @@ test('对比编辑器把没保存的内容登记给回退保护，离开页面�
   assert.match(page, /const dirty = !!diff && text !== diff\.right/);
   assert.match(page, /setWorkspaceDirty\('diff-editor', dirty\)/);
   assert.match(page, /setWorkspaceDirty\('diff-editor', false\)/);
-  assert.match(page, /if \(hasWorkspaceDirty\(\)\) \{\n\s+toast\('当前页面有未保存修改，请先保存或放弃后再回退'/);
+  assert.match(page, /if \(hasWorkspaceDirty\(\)\) \{\r?\n\s+toast\('当前页面有未保存修改，请先保存或放弃后再回退'/);
 });
 
 test('回退带上预览时的主线版本，成功后提示并报出没清理掉的派生状态（develop 同）', () => {

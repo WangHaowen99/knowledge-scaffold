@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -40,7 +41,18 @@ def rollback_changes(root: Path, target: str, head: str = "HEAD") -> dict[str, l
     records = _git(root, "-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", "-z",
                    target, head, "--").split("\0")
     out: dict[str, list[str]] = {"restore": [], "delete": [], "create": []}
+    try:
+        imported_head = json.loads((root / META_FILE).read_text(encoding="utf-8")).get("imported_history_head")
+    except (OSError, ValueError, AttributeError):
+        imported_head = None
+    # 只从源项目的版本恢复业务内容。本地导入之后的版本仍遵循普通回退规则。
+    from_imported_history = (
+        isinstance(imported_head, str) and re.fullmatch(r"[0-9a-f]{40,64}", imported_head)
+        and _run_git(root, ("merge-base", "--is-ancestor", target, imported_head)).returncode == 0
+    )
     for status, rel in zip(records[0::2], records[1::2]):
+        if from_imported_history and rel.split("/", 1)[0] == ".onto":
+            continue
         if rollback_managed(rel):
             out["delete" if status == "A" else "restore"].append(rel)
             if status == "D":

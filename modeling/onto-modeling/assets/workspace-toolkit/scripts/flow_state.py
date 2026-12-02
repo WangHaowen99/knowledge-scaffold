@@ -714,7 +714,8 @@ def suggest(flow: dict, states: dict, context: dict | None = None, check=None) -
     if waiting:
         label = (waiting.get('label') if isinstance(waiting, dict) else '') or ''
         return {'mode': 'normal', 'primary': None, 'secondary': [], 'all_commands': True,
-                'note': f"「{label}」在等你回复上面的问题" if label else '助手在等你回复上面的问题'}
+                'note': (waiting.get('question') if isinstance(waiting, dict) else None) or
+                        (f"「{label}」在等你回复上面的问题" if label else '助手在等你回复上面的问题')}
     goal = [item for item in _goal_items(context) if allowed(item['action'])]
     if goal:
         return _shaped('normal', goal, False)

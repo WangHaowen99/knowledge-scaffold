@@ -122,6 +122,7 @@ export function RoundChangesCard({ card, scope }) {
   const ref = useRef(null);
   // F3：一轮结束就合入成版本；卡片只说改了什么，按钮只留撤回这一轮（合入冲突时去待处理）
   const st = roundState(card);
+  useEffect(() => { setDiff(null); setShowDiff(false); }, [card.review_tree]);
 
   const toggleDiff = async () => {
     if (!showDiff && !diff) {
@@ -154,6 +155,14 @@ export function RoundChangesCard({ card, scope }) {
         foot={(
           <>
             <Button size="sm" kind="ghost" icon="eye" onClick={toggleDiff}>{showDiff ? '收起改动' : '查看改动'}</Button>
+            {st === 'pending' && card.requires_review ? (
+              <>
+                <Button size="sm" kind="primary" disabled={busy || !showDiff || !card.can_apply} onClick={() => run(async () => {
+                  try { await actions.applyRepair(card.changeset_id, card.review_base, card.review_tree); } catch (e) { actions.fail?.(e); }
+                })}>确认应用修复</Button>
+                <Button size="sm" disabled={busy} onClick={() => run(() => actions.discard(card.changeset_id))}>放弃候选</Button>
+              </>
+            ) : null}
             {st === 'merged' ? <Button size="sm" kind="ghost" icon="undo" disabled={busy} onClick={() => run(() => actions.discard(card.changeset_id))}>撤回这一轮</Button> : null}
             <span className="sp" />
             {st === 'merged' ? <span className="wx-ok"><Icon name="check" size={14} />{card.merged_version_label || card.status?.label}</span>

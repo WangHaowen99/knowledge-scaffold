@@ -195,10 +195,10 @@ def analyze_impact(stem: str, category: str, all_docs: dict, mock_dir: Path, tes
     # Mock-data scan
     if mock_dir.exists():
         for f in sorted(mock_dir.glob('*.md')):
-            if f.stem == stem:
+            if f.stem == 'index' or f.name.startswith('.'):
                 continue
             tables = _parse_mock_tables(f)
-            hit = False
+            hit = category == 'object' and f.stem == stem
             for rows in tables.values():
                 for row in rows:
                     for val in row.values():

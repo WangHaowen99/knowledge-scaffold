@@ -130,9 +130,15 @@ export function confirmLabel(item, detail) {
 export function confirmPlan(item, detail, sel, text) {
   if (!item) return { error: '没有选中的事项' };
   const opts = optionsOf(item, detail);
-  const custom = text != null && text.trim() ? { custom_text: text.trim() } : null;
-  const picked = sel != null && opts[sel] && !opts[sel].custom ? { option_id: opts[sel].id } : null;
+  const multi = item.kind === 'decision' && !!detail?.multi;
+  const selected = (Array.isArray(sel) ? sel : sel == null ? [] : [sel]).filter((i) => opts[i]);
+  const customSelected = selected.some((i) => opts[i].custom);
+  const custom = (!multi || customSelected) && text?.trim() ? { custom_text: text.trim() } : null;
+  const ids = selected.filter((i) => !opts[i].custom).map((i) => opts[i].id);
+  const picked = ids.length ? (multi ? { option_ids: ids } : { option_id: ids[0] }) : null;
   const answer = (action) => {
+    if (multi && customSelected && !custom) return { error: '先写下你的方向' };
+    if (multi && (picked || custom)) return { action, body: { ...picked, ...custom } };
     if (custom) return { action, body: custom };
     if (picked) return { action, body: picked };
     return { error: sel != null && opts[sel]?.custom ? '先写下你的方向' : pickHint(opts) };
@@ -156,6 +162,15 @@ export function confirmPlan(item, detail, sel, text) {
     case 'resumable': return { action: 'resume', body: {} };
     default: return item.actions?.includes('dismiss') ? { action: 'dismiss', body: {} } : { error: '这一项要在对应的页面里处理' };
   }
+}
+
+export const isPicked = (selection, index) => Array.isArray(selection) ? selection.includes(index) : selection === index;
+
+export function toggleOption(selection, index, options, multi) {
+  if (!multi) return index;
+  const picked = (Array.isArray(selection) ? selection : selection == null ? [] : [selection])
+    .filter((i) => options[i]);
+  return picked.includes(index) ? picked.filter((i) => i !== index) : [...picked, index];
 }
 
 // 出处的短标签：「§9.2」「品类表 D12」

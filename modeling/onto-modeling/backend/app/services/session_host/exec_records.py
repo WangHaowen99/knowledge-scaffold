@@ -257,6 +257,9 @@ def waiting_for_reply(phase: str | None, flow: dict | None, command_name: str) -
     """锁在「等你回复」的阶段。"""
     if phase is None:
         return False
+    # Older project assemblies declare only confirm for the built-in update.
+    if command_name == "update" and phase in ("reference", "reference_path"):
+        return True
     return phase in (_declared_waits(flow, command_name) or WAITING_PHASES)
 
 
@@ -415,6 +418,13 @@ def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool
             record["state"] = "waiting"
         else:
             record.update(state="done", ended_at=now)
+            if wrap_up and command == "update" and record["saved"]["files"] == 0:
+                try:
+                    receipt = json.loads((Path(root) / ".ontology-state/update-no-changes.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    receipt = None
+                if receipt == {"exec_id": exec_id}:
+                    record["outcome"] = "no_changes"
         _write(record)
         return record
 

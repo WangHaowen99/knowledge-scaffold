@@ -148,6 +148,97 @@ def test_fix_and_recheck(env):
     assert bad.status_code == 400 and bad.json()["code"] == "invalid_argument"
 
 
+def test_search_material_preserves_exact_matching_line(env):
+    client, _manager, _pid, root, base = env
+    path = "resource/others/synthetic_search.md"
+    main_write(root, path, "\n".join(["Synthetic prefix"] * 20 + ["synthetic_unique_match"]))
+    body = client.get(f"{base}/search", params={"q": "synthetic_unique_match", "groups": "materials"}).json()
+    hit = body["groups"][0]["items"][0]
+    assert hit["params"] == {"anchor": f"file:{path}#L21"}
+    assert hit["target"]["line"] == 21
+    named = client.get(f"{base}/search", params={"q": "synthetic_search", "groups": "materials"}).json()["groups"][0]["items"][0]
+    assert named["params"] == {"path": path}
+
+
+@pytest.mark.parametrize("out_of_scope", [False, True])
+def test_report_fix_waits_for_review_and_scope_is_enforced(env, monkeypatch, out_of_scope):
+    from app.kernel.changesets import service, store, worktree
+    from tests.test_changesets import agent_write, obj
+    from tests.test_pack_host_wiring import wait
+    from tests.test_session_host import result
+
+    client, manager, pid, root, base = env
+    main_write(root, "ontology/object/synthetic_selected.md", obj("synthetic_selected", "Synthetic original"))
+    main_write(root, "reports/synthetic_repair.md", "# Synthetic check\n### object/synthetic_selected.md\n- ❌ Synthetic issue\n")
+    head = worktree.rev(root)
+    original = (root / "ontology/object/synthetic_selected.md").read_bytes()
+
+    def write(ctx):
+        agent_write(Path(ctx.cwd), "ontology/object/synthetic_selected.md", obj("synthetic_selected", "Synthetic repaired"))
+        if out_of_scope:
+            agent_write(Path(ctx.cwd), "ontology/object/synthetic_other.md", obj("synthetic_other", "Synthetic unrelated"))
+
+    monkeypatch.setattr(service.repair, "full_checks", lambda *args: {"errors": 0, "warnings": 0, "findings": []})
+    FakeEngine.scripts = [[write, result()]]
+    response = client.post(f"{base}/reports/synthetic_repair/fix", json={"item_ids": ["1"]})
+    assert response.status_code == 202, response.text
+    wait(lambda: (store.current(root) or {}).get("state") == "pending_confirm"
+         and (store.current(root) or {}).get("checks") is not None
+         and not service.activity(pid).get("running"))
+    pending = store.current(root)
+    assert pending["repair_scope"]["paths"] == ["ontology/object/synthetic_selected.md"]
+    assert worktree.rev(root) == head and (root / "ontology/object/synthetic_selected.md").read_bytes() == original
+    request = {"expected_head": head, "expected_tree": pending["tree"]}
+    applied = client.post(f"{base}/changesets/{pending['id']}/merge", json=request)
+    if out_of_scope:
+        assert applied.status_code == 422 and applied.json()["code"] == "repair_scope_exceeded"
+        assert worktree.rev(root) == head
+        assert not (root / "ontology/object/synthetic_other.md").exists()
+    else:
+        assert applied.status_code == 200, applied.text
+        assert "Synthetic repaired" in (root / "ontology/object/synthetic_selected.md").read_text()
+        assert client.post(f"{base}/changesets/{pending['id']}/merge", json=request).status_code == 409
+
+
+def test_report_repair_rejects_unlocated_items_before_starting(env):
+    client, _manager, _pid, _root, base = env
+    response = client.post(f"{base}/reports/20261102-120000-all-rule/fix", json={"item_ids": ["3"]})
+    assert response.status_code == 409 and response.json()["code"] == "repair_target_missing"
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_empty_or_failed_report_repair_does_not_auto_apply(env, failed):
+    from app.kernel.changesets import service, store, worktree
+    from tests.test_changesets import agent_write, obj
+    from tests.test_pack_host_wiring import wait
+    from tests.test_session_host import result
+
+    client, _manager, pid, root, base = env
+    main_write(root, "ontology/object/synthetic_selected.md", obj("synthetic_selected", "Synthetic original"))
+    main_write(root, "reports/synthetic_failure.md", "# Synthetic check\n### object/synthetic_selected.md\n- ❌ Synthetic issue\n")
+    head = worktree.rev(root)
+
+    def write(ctx):
+        agent_write(Path(ctx.cwd), "ontology/object/synthetic_selected.md", obj("synthetic_selected", "Synthetic partial repair"))
+
+    FakeEngine.scripts = [[write, result(is_error=True)] if failed else [result()]]
+    response = client.post(f"{base}/reports/synthetic_failure/fix", json={"item_ids": ["1"]})
+    assert response.status_code == 202, response.text
+    wait(lambda: store.all_records(root) and store.all_records(root)[0].get("state") != "open"
+         and not service.activity(pid).get("running"))
+    record = store.all_records(root)[0]
+    assert worktree.rev(root) == head
+    if failed:
+        applied = client.post(f"{base}/changesets/{record['id']}/merge", json={"expected_tree": record["tree"]})
+        assert applied.status_code == 409 and applied.json()["code"] == "repair_failed"
+        session = session_routes.manager.get(pid)
+        session.state = "error"
+        retried = client.post(f"{base}/conversations/{session.conversation_id}/retry", json={})
+        assert retried.status_code == 409 and retried.json()["code"] == "repair_replan_required"
+    else:
+        assert record["state"] == "discarded" and store.current(root) is None
+
+
 def test_skipped_items_count_as_handled_and_validation_completes(env):
     """端到端验证发现：用户明确选「跳过」的问题原来留 `[ ]`，校验完成不了、发布一直挡着。跳过记 ⏭️，修好的记 ✅ / 🔧：
     报告页算已处理，流程探针（只认 `[ ]`）算校验完成。"""

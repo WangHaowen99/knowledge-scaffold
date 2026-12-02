@@ -318,7 +318,10 @@ def _mentioned(parsed: dict, rel: str) -> bool:
 def _read_current(where: Path, main: Path, parsed: dict, rel: str) -> bool:
     if not _mentioned(parsed, rel):
         return False
+    # Merely mentioning an unreadable file (including in a failure list) is not a read receipt.
     try:
+        if material_text.extract(main, rel).get("status") != "ok":
+            return False
         module = _script(where, "research_review")
         receipt = module.load_review(where) or {}
         expected = (receipt.get("inputs") or {}).get(rel)

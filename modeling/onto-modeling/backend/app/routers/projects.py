@@ -340,7 +340,7 @@ def inspect_import(request: Request, body: dict = Body(...)):
     name = (body.get("name") or "").strip() or result["suggested_name"]
     result.pop("summary")
     result["name_check"] = name_check(name, request)
-    # 迁移包原样恢复进度，没有要推算的起点
+    # 迁移包由本地流程按已有产物计算进度，不指定起始节点。
     start = None if result["kind"] == "transfer" else _start_node(result["counts"])
     result["after_import"] = {
         "capabilities": [],
@@ -353,7 +353,7 @@ def inspect_import(request: Request, body: dict = Body(...)):
 
 @router.post("/import")
 async def import_project(request: Request, body: dict = Body(...)):
-    """格式自动识别：迁移包原样恢复（含版本历史），已发布知识包反向转换，工作区压缩包原样导入。"""
+    """自动识别迁移包、已发布知识包和工作区压缩包，导入为普通项目。"""
     upload_id = str(body.get("upload_id") or "")
     meta, archive = _staged_archive(upload_id, deps.actor(request))
     name = _check_name(body.get("name", ""))

@@ -78,6 +78,7 @@ RUN --mount=type=bind,source=vendor/wheels,target=/tmp/wheels \
     -r requirements.txt
 
 COPY backend/app ./app
+COPY --chmod=0755 backend/app/governance/bin/onto-agent-cli backend/app/governance/bin/onto-agent-shell ./app/governance/bin/
 COPY backend/scripts ./scripts
 RUN chmod 755 /app/scripts/onto-deterministic-check.py \
     && ln -s /app/scripts/onto-deterministic-check.py /usr/local/bin/onto-deterministic-check

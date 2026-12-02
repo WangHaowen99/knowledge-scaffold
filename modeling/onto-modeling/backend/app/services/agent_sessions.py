@@ -30,7 +30,7 @@ from .conversation_store import DEFAULT_ID as DEFAULT_CONVERSATION
 from .engines import EngineContext, get_engine_class
 from .engines.base import CONFIG_ERROR, FRIENDLY_ERROR, safe_json as _safe_json
 from .session_host import fingerprint as _fingerprint
-from .session_host import injection, material_wait, timeline, turns
+from .session_host import injection, material_wait, repetition, timeline, turns
 from .session_host.views import iso as views_iso
 
 # 兼容重导出：既有测试与调用方从本模块取这些符号（引擎实现已移至 engines/claude.py）
@@ -390,6 +390,12 @@ class Session:
     last_error_id: str | None = None
     retries: int = 0
     last_prompt: str = ""
+    last_report_repair: bool = False
+    # Automatic recovery is bounded to one attempt per explicit command.
+    recover_repetition: bool = False
+    repetition_retried: bool = False
+    recovering_output: bool = False
+    recovery_answers: list[dict] = field(default_factory=list)
     last_day: str = ""
     # 刚被打断：这一轮随后出的 result 不覆盖「打断之后」的建议条
     keep_suggestions: bool = False
@@ -956,6 +962,13 @@ class SessionManager:
         from ..api import deps
         from .dependencies.integration import require_unpaused, turn_needs_check
 
+        from ..kernel.changesets import store as changeset_store
+        pending_repair = changeset_store.current(cwd)
+        if (meta or {}).get("repair_scope") and pending_repair:
+            raise SessionError("已有修改尚未完成，请先处理后再修复报告", 409)
+        if pending_repair and pending_repair.get("repair_scope") and pending_repair.get("state") != "open":
+            raise SessionError("请先查看并应用或放弃待审阅的修复候选", 409)
+
         if turn_needs_check(deps.workspaces, project_id, cwd):
             await asyncio.to_thread(require_unpaused, deps.workspaces, project_id)
         autobuild_run = (meta or {}).get("autobuild_run")
@@ -1088,6 +1101,8 @@ class SessionManager:
         # 在跑（含消息已收下、引擎还在连接或排队）：平台不再把消息塞给引擎排着（引擎排着的平台不知道，执行记录会
         # 挂错命令）。文字插进这一轮，命令代存到这一轮结束
         if not chained and _occupied(session):
+            if meta.get("repair_scope"):
+                raise SessionError("助手已有任务正在运行，请完成后再发起报告修复", 409)
             if _is_command(text, meta):
                 return await self._hold_next(session, cwd, text, meta, username)
             return await self._steer(session, cwd, text, meta)
@@ -1096,6 +1111,15 @@ class SessionManager:
         if not session.run_id:
             await self._settle_leftover(session)
         session.cwd = await asyncio.to_thread(_agent_cwd, session.project_id, cwd, plugin=_is_plugin(session))
+        if meta.get("repair_scope"):
+            from ..api import deps
+            from ..kernel.changesets import service as changesets, worktree
+
+            if not worktree.is_copy(session.cwd):
+                raise SessionError("修复工作副本不可用，未开始修改", 503)
+            await asyncio.to_thread(changesets.open_changeset, deps.workspaces, session.project_id,
+                                    conversation_id=session.conversation_id, purpose="报告修复候选",
+                                    repair_scope=meta["repair_scope"])
         session.round_base_commit, session.round_base_tree = await asyncio.to_thread(_round_start, session.cwd)
         if session.engine is not None and session.engine_cwd != session.cwd:
             # 这一轮的工作目录换了（建副本失败退回主线、或副本恢复了）：引擎还在旧目录里改，改动就进不了
@@ -1128,8 +1152,19 @@ class SessionManager:
             )
         await asyncio.to_thread(turns.begin, session, text, task_id=meta.get("task_id"),
                                 resume_exec=meta.get("resume_exec"), label=meta.get("command_label"))
+        session.last_report_repair = bool(meta.get("repair_scope"))
+        if session.last_report_repair and session.exec_id:
+            from .session_host import exec_records
+
+            await asyncio.to_thread(exec_records.update, session.project_id, session.exec_id, report_repair=True)
         session.turn = timeline.Turn.new(session.turn_title)
         session.last_prompt = text
+        session.recover_repetition = (
+            session.kind == "chat" and not session.run_id and not session.last_report_repair
+            and bool(session.exec_id and timeline._leading_command(text) and not meta.get("publish_readiness"))
+        )
+        session.repetition_retried = False
+        session.recovery_answers.clear()
         project_events.scope_changed(session.project_id)
         if chained:
             # 接着上一轮开始：状态一直是 running，只把这一轮的开始时间换掉
@@ -1228,6 +1263,7 @@ class SessionManager:
         等那条交给引擎后再送（_flush_steers）。"""
         if session.cwd is None:
             session.cwd = cwd
+        session.recover_repetition = False
         record = self._user_message(session, text, meta, delivery="steer")
         if not session.discarded:
             conversation_store.note_message(
@@ -1613,6 +1649,7 @@ class SessionManager:
             injector=injection.Injector(
                 session.cwd, conversation_id,
                 assembly_changed=session.assembly_changed,
+                recovery_hint=repetition.recovery_hint(session.recovery_answers) if session.repetition_retried else "",
             ) if session.cwd is not None else None,
             engine_instance=session.engine_instance,
         )
@@ -1689,7 +1726,7 @@ class SessionManager:
                 started.update(window=window, compact_at=compact_at)
             session.broadcast(started)
             prompts, session.pending_prompts = session.pending_prompts, []
-            if prompts and session.cwd:
+            if prompts and session.cwd and not session.repetition_retried:
                 session.round_base_commit, session.round_base_tree = await asyncio.to_thread(
                     _round_start, session.cwd
                 )
@@ -2003,6 +2040,9 @@ class SessionManager:
         session.last_submitted_prompt = None
         # 代存的命令留着但不自动开始（你按了停止，就是要停下来）
         self._pause_next(project_id, conversation_id)
+        if session.recovering_output and not session.pending_prompts:
+            session.interrupt_requested = True
+            return False
         if self._drop_material_wait(session):
             # 命令还在等资料、没交给引擎：撤回它，执行记为你打断，回到空闲
             self.returned_steers[key] = self._return_steers(session, None)
@@ -2014,9 +2054,12 @@ class SessionManager:
             async with self._lock:
                 if project_id in self._waiters:
                     self._waiters.remove(project_id)
+                cancel_recovery = session.repetition_retried and bool(session.pending_prompts)
                 session.pending_prompts.clear()
                 self._broadcast_queue_positions()
             self.returned_steers[key] = self._return_steers(session, None)
+            if cancel_recovery:
+                await self._mark_user_interrupt(session, by=by)
             if not session.is_connecting():
                 session.set_state("idle")
             return False
@@ -2097,6 +2140,9 @@ class SessionManager:
         代答（autobuild/prerun）。登记的策略自己判断归不归它管，不归时返回 None。
         资料分析里「接下来怎么建」这类流程走向的问题（任何构建方式）不出卡、不代答，回答「停在蓝图确认」（F3）。
         """
+        if tool_name != timeline.ASK_TOOL:
+            # A permission decision is tied to the original tool call and cannot be replayed.
+            session.recover_repetition = False
         if tool_name == timeline.ASK_TOOL:
             problem = timeline.question_problem(tool_input)
             if problem:
@@ -2205,6 +2251,13 @@ class SessionManager:
             await asyncio.to_thread(question_gate.record, session.cwd, tickets,
                                     (decision.get("updated_input") or {}).get("answers") or {}, by="user")
         if request.questions:
+            if session.recover_repetition:
+                answers = (decision.get("updated_input") or {}).get("answers") or {}
+                session.recovery_answers.append({
+                    "questions": [item["title"] for item in request.questions],
+                    "answers": answers if decision.get("behavior") == "allow" else {},
+                    "status": "answered" if decision.get("behavior") == "allow" else "unanswered",
+                })
             answered = {item.get("question_id") for item in request.answers.values()}
             for question in request.questions:
                 if question["question_id"] in answered:
@@ -2441,11 +2494,40 @@ class SessionManager:
             return
         from ..kernel.changesets import worktree
 
+        if not self._mark_failed_repair(session):
+            return
+
         if worktree.is_copy(session.cwd):
             self._spawn(self._observe_changeset(session, force=True))
 
+    @staticmethod
+    def _mark_failed_repair(session: Session) -> bool:
+        """Keep repair candidates pending without blocking session cleanup.
+
+        Return False when the project is gone or the failure could not be
+        recorded: neither case may proceed to automatic changeset settlement.
+        """
+        from ..api import deps
+        from ..kernel.changesets import store as changeset_store
+        from .workspace.errors import WorkspaceError
+
+        try:
+            root = deps.workspaces.project_root(session.project_id)
+            pending = changeset_store.current(root)
+            if pending and pending.get("repair_scope"):
+                return changeset_store.update(root, pending["id"], repair_failed=True) is not None
+            return True
+        except WorkspaceError as exc:
+            if exc.code == "project_not_found":
+                return False
+            _log.warning("项目 %s 修复失败状态未能记录，保留候选供复核", session.project_id, exc_info=True)
+        except Exception:  # noqa: BLE001 - 状态收尾继续，无法标记的候选不得自动合入
+            _log.warning("项目 %s 修复失败状态未能记录，保留候选供复核", session.project_id, exc_info=True)
+        return False
+
     async def _read_loop(self, session: Session) -> None:
         engine = session.engine
+        output = repetition.Repetition()
         # 公共标签（详设 4.10.2）：读循环是独立任务，这里设的标签只作用于这一个会话的日志与指标
         context.set_label("project", session.project_id)
         context.set_label("session", session.conversation_id)
@@ -2455,6 +2537,21 @@ class SessionManager:
             # 子代理「思考中」是引擎按时补的节拍，只说明还在等模型、不算有动静：网关不响应时照样判执行超时
             if not (kind == "subagent_activity" and event.get("kind") == "thinking"):
                 session.last_activity = time.time()
+            if (session.recover_repetition and not session.interrupt_requested and not session.interrupting
+                    and not session.pending_permissions and not session.open_subagents):
+                if kind == "stream_delta" and event.get("kind") == "text":
+                    repeated = output.feed(event.get("text") or "")
+                elif kind == "assistant_message" and not event.get("subagent") and not event.get("parent_tool_use_id"):
+                    output = repetition.Repetition()
+                    repeated = output.message(event)
+                    output = repetition.Repetition()
+                else:
+                    repeated = False
+                if repeated and session.turns_in_flight == 1:
+                    await self._recover_repeated_output(session, engine)
+                    return
+            if kind in ("tool_results", "result"):
+                output = repetition.Repetition()
             if kind == "_engine_end":
                 # 引擎终止：closed（重启/终止）静默收尾，error 给用户出错卡；exited（运行时自行退出）在这一轮
                 # 还在跑时算出错，空闲时同空闲回收（ADR-0089）：停着等下一句的执行不动，下一条消息重新连接
@@ -2517,6 +2614,65 @@ class SessionManager:
                         # 跑的过程中节流地看副本：副本里已改的实体随时进写入范围（方案 C10）
                         await self._observe_changeset(session, running=True)
 
+    async def _recover_repeated_output(self, session: Session, engine: Any) -> None:
+        """Retry once with fresh model context when the current step can be recovered."""
+        session.recovering_output = True
+        try:
+            connection = session.connect_task
+            if connection is not None:
+                await connection
+            # End the old runtime before inspecting the workspace or opening a replacement.
+            await _stop_engine(engine)
+            if self._sessions.get(session.project_id) is not session:
+                return
+            session.engine = None
+            session.turns_in_flight = 0
+            retry = False
+            if (not session.interrupt_requested and not session.repetition_retried
+                    and session.exec_id and session.cwd):
+                from .session_host import exec_records
+
+                original = (session.round_base_commit, session.round_base_tree)
+                record = exec_records.get(session.project_id, session.exec_id) or {}
+                phase = exec_records.lock_phase(session.cwd, record.get("command_name") or "")
+                retry = bool(
+                    all(original) and record
+                    and (await asyncio.to_thread(_round_start, session.cwd) == original
+                         or repetition.can_resume_files(record, phase))
+                    and session.recover_repetition
+                    and repetition.recovery_hint(session.recovery_answers)
+                )
+            if self._sessions.get(session.project_id) is not session:
+                return
+            if session.interrupt_requested:
+                self.returned_steers[(session.project_id, session.conversation_id)] = self._return_steers(session, None)
+                await self._mark_user_interrupt(session)
+                session.set_state("idle")
+                await self._drain_waiters()
+                return
+            clear_resume_id(session.project_id, session.conversation_id)
+            session.sdk_session_id = None
+            if retry:
+                session.repetition_retried = True
+                # Replace the unfinished live bubble using its existing message id.
+                if session.turn is not None and session.turn.stream_message_id:
+                    event = {"type": "assistant_message", "blocks": [
+                        {"kind": "text", "text": "模型输出出现循环，正在从项目当前进度继续本轮。"}]}
+                    for record, transient in timeline.ingest(session.turn, event):
+                        session.broadcast(record, transient=transient)
+                self._show_running(session, "正在恢复本轮执行")
+                session.broadcast({"type": CONTEXT_RESET})
+                session.pending_prompts.append(session.last_prompt)
+                await self._request_slot(session)
+                return
+            session.broadcast({"type": CONTEXT_RESET})
+            message = "检测到模型重复输出，本轮未完成。可以重试或从已保存的进度继续。"
+            error_id = self._log_error(session, "repeated_output", "模型输出重复，未继续自动恢复")
+            self._turn_failed(session, error_id, message, reason="repeated_output")
+            await self._drain_waiters()
+        finally:
+            session.recovering_output = False
+
     async def _finish_turn(self, session: Session, event: dict, engine_name: str) -> bool:
         """一轮出 result：收起工作过程、记用量、产物变更卡、执行记录与任务收尾、下一步建议。
 
@@ -2534,7 +2690,11 @@ class SessionManager:
         telemetry.record_turn(session.project_id, event, engine_name)
         session.turns_in_flight = max(0, session.turns_in_flight - 1)
         session.open_subagents.clear()
-        await self._emit_workspace_changes(session)
+        can_settle = True
+        if failed or session.interrupting or session.interrupt_requested:
+            can_settle = await asyncio.to_thread(self._mark_failed_repair, session)
+        if can_settle:
+            await self._emit_workspace_changes(session)
         session.retries = 0 if not failed else session.retries
         stopping = session.interrupting or session.interrupt_requested
         message_ids = event.get("message_ids")
@@ -2575,7 +2735,7 @@ class SessionManager:
         from .publish import readiness
         from .session_host import exec_records
 
-        if session.run_id or session.cwd is None or _is_plugin(session):
+        if session.run_id or session.cwd is None or _is_plugin(session) or session.last_report_repair:
             return False
         if session.readiness_round:
             return True
