@@ -117,7 +117,8 @@ async def list_versions(request: Request, package_id: str, limit: int | None = N
 
 
 async def _download(url: str, limit: int) -> bytes:
-    if not url.startswith(("http://", "https://")):
+    scheme, separator, _ = url.partition("://")
+    if not separator or scheme not in ("http", "https"):
         raise ApiError("bad_request", "zip_url 只能是 http(s) 地址")
     chunks, size = [], 0
     try:

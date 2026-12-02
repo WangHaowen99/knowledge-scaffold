@@ -18,6 +18,7 @@ on every successful ``query_data``, a terminal ``finished``. Exit code 0 = all c
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import uuid
@@ -32,8 +33,18 @@ REQUIRED = ("CA_CONTRACT_URL", "CA_CONTRACT_KEY", "CA_CONTRACT_DELEGATION", "CA_
 
 
 def say(text: str) -> None:
-    sys.stdout.write(text + "\n")
-    sys.stdout.flush()
+    """Write one line through logging, unformatted, to stdout."""
+    logger = logging.getLogger("consumer_adapter.contract")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.info("%s", text)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
 
 
 class Check:

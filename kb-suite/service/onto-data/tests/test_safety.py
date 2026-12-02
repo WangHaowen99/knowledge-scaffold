@@ -18,6 +18,18 @@ from onto_data.vendor.dataswarm.errors import QueryValidationError
 from onto_data.vendor.dataswarm.sql_guard import validate_read_only_sql
 from onto_kit.errors import ApiError
 
+METADATA_ADDRESS = "169.254.169.254"  # NOSONAR(S1313) link-local cloud metadata, must be refused
+MAPPED_LOOPBACK = "::ffff:127.0.0.1"  # NOSONAR(S1313) IPv4-mapped loopback, must be refused
+LINK_LOCAL_V6 = "fe80::1"  # NOSONAR(S1313) IPv6 link-local, must be refused
+MULTICAST = "224.0.0.1"  # NOSONAR(S1313) multicast, must be refused
+DENIED_NET = "192.0.2.0/24"  # NOSONAR(S1313) RFC 5737 documentation network
+DENIED_HOST = "192.0.2.5"  # NOSONAR(S1313) RFC 5737 documentation address
+ALLOWED_BY_NAME = "192.0.2.9"  # NOSONAR(S1313) RFC 5737 documentation address
+ALLOWED_NET = "198.51.100.0/24"  # NOSONAR(S1313) RFC 5737 documentation network
+ALLOWED_HOST = "198.51.100.7"  # NOSONAR(S1313) RFC 5737 documentation address
+PUBLIC_HOST = "203.0.113.10"  # NOSONAR(S1313) RFC 5737, stands in for a public address
+RESOLVED_HOST = "203.0.113.5"  # NOSONAR(S1313) RFC 5737, stands in for a public address
+
 
 # ---- AES-256-GCM ----
 def test_secret_round_trip_and_binding():
@@ -25,9 +37,9 @@ def test_secret_round_trip_and_binding():
     password = base64.b64encode(os.urandom(9)).decode()
     sealed = box.seal({"password": password}, context="con_a")
     assert password not in sealed
-    assert box.open(sealed, context="con_a") == {"password": password}
+    assert box.unseal(sealed, context="con_a") == {"password": password}
     with pytest.raises(SecretError):
-        box.open(sealed, context="con_b")
+        box.unseal(sealed, context="con_b")
     assert box.seal({"password": password}, context="con_a") != sealed
 
 
@@ -37,9 +49,9 @@ def test_secret_tamper_and_wrong_key_fail():
     raw = bytearray(base64.b64decode(sealed[3:]))
     raw[-1] ^= 1
     with pytest.raises(SecretError):
-        box.open("v1:" + base64.b64encode(bytes(raw)).decode(), context="c")
+        box.unseal("v1:" + base64.b64encode(bytes(raw)).decode(), context="c")
     with pytest.raises(SecretError):
-        SecretBox(os.urandom(32)).open(sealed, context="c")
+        SecretBox(os.urandom(32)).unseal(sealed, context="c")
 
 
 def test_master_key_formats():
@@ -124,8 +136,8 @@ def test_mysql_grants_reading():
 
 
 # ---- egress ----
-@pytest.mark.parametrize("address", ["127.0.0.1", "::1", "169.254.169.254", "0.0.0.0", "::ffff:127.0.0.1",
-                                     "fe80::1", "224.0.0.1"])
+@pytest.mark.parametrize("address", ["127.0.0.1", "::1", METADATA_ADDRESS, "0.0.0.0", MAPPED_LOOPBACK,
+                                     LINK_LOCAL_V6, MULTICAST])
 def test_egress_refuses_local_addresses(address):
     with pytest.raises(ApiError) as info:
         EgressPolicy.from_settings("", "").check_address("db.example.com", address)
@@ -133,12 +145,12 @@ def test_egress_refuses_local_addresses(address):
 
 
 def test_egress_deploy_network_and_allow_list():
-    policy = EgressPolicy.from_settings("192.0.2.0/24", "demo-db,198.51.100.0/24")
+    policy = EgressPolicy.from_settings(DENIED_NET, f"demo-db,{ALLOWED_NET}")
     with pytest.raises(ApiError):
-        policy.check_address("onto-hub", "192.0.2.5")
-    policy.check_address("demo-db", "192.0.2.9")
-    policy.check_address("db.example.com", "198.51.100.7")
-    policy.check_address("db.example.com", "203.0.113.10")
+        policy.check_address("onto-hub", DENIED_HOST)
+    policy.check_address("demo-db", ALLOWED_BY_NAME)
+    policy.check_address("db.example.com", ALLOWED_HOST)
+    policy.check_address("db.example.com", PUBLIC_HOST)
 
 
 def test_egress_resolves_and_checks(monkeypatch):
@@ -147,9 +159,9 @@ def test_egress_resolves_and_checks(monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("127.0.0.1", 5432))])
     with pytest.raises(ApiError):
         EgressPolicy.from_settings("", "").resolve("db.example.com", 5432)
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("203.0.113.5", 5432))])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (RESOLVED_HOST, 5432))])
     target = EgressPolicy.from_settings("", "").resolve("db.example.com", 5432)
-    assert target.address == "203.0.113.5"
+    assert target.address == RESOLVED_HOST
     for bad in ("db.example.com/x", "user@db.example.com", ""):
         with pytest.raises(ApiError):
             EgressPolicy.from_settings("", "").resolve(bad, 5432)

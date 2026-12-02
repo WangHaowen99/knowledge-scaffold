@@ -33,7 +33,7 @@ import httpx
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+    sys.path.append(str(HERE))
 
 from kb_content import KB_DESCRIPTION, KB_NAME  # noqa: E402
 
@@ -206,7 +206,7 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None,
     if env.get("KBGW_TRUST_MODE", "off") == "required":
         describe(root, write)
         return OK
-    base = env.get("KBGW_URL", "http://kb-gateway:8080").rstrip("/")
+    base = env.get("KBGW_URL", "http://kb-gateway:8080").rstrip("/")  # NOSONAR(S5332) deployment-internal address
     headers = {"Authorization": f"Bearer {env.get('KBS_PLUGIN_KEY', '')}"}
     try:
         # trust_env=False: deployment-internal addresses never go through a proxy

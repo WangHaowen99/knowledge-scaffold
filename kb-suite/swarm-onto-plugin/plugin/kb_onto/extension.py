@@ -153,8 +153,6 @@ class StreamSession:
             await self._send({"type": "end", "id": sub_id})
         except RpcError as exc:
             await self._send({"type": "error", "id": sub_id, "code": exc.code, "message": exc.message})
-        except asyncio.CancelledError:
-            raise
         except Exception:  # noqa: BLE001 - one broken stream must not take the socket down
             logger.exception("[%s] stream %s failed", PLUGIN_ID, path)
             with contextlib.suppress(Exception):

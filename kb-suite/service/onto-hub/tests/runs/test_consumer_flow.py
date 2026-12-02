@@ -310,7 +310,9 @@ async def test_steps_and_path_say_where_the_script_really_ran(hub):
     assert nodes["失水率计算"]["value"] == "本地 0.4 s"
 
 
-async def _run_mapped(hub, context: dict = CONSUMER_CONTEXT) -> tuple[str, list[str], dict]:
+async def _run_mapped(hub, context: dict | None = None) -> tuple[str, list[str], dict]:
+    if context is None:
+        context = CONSUMER_CONTEXT
     hub.services.mapped = True
     response = await start(hub, agent="consumer", text=QUESTION, context=context)
     run_id = response.json()["run_id"]

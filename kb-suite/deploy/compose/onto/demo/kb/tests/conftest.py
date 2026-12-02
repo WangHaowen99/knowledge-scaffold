@@ -11,7 +11,7 @@ import pytest
 
 KB_DIR = Path(__file__).resolve().parents[1]
 if str(KB_DIR) not in sys.path:
-    sys.path.insert(0, str(KB_DIR))
+    sys.path.append(str(KB_DIR))
 
 
 def _load_build() -> ModuleType:
@@ -30,6 +30,7 @@ def kb_build() -> ModuleType:
 @pytest.fixture(scope="session")
 def font_path(kb_build: ModuleType) -> Path:
     try:
-        return kb_build.find_font()
+        found = kb_build.find_font()
     except kb_build.BuildError as exc:
         pytest.skip(f"no font to build with: {exc}")
+    return found

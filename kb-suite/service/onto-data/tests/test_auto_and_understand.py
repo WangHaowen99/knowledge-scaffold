@@ -131,7 +131,7 @@ async def test_model_fallback_is_checked_against_known_values(mapped):
                                  {"field": "密码", "value": "x"}], "aggregate": "none"}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
-    llm = Llm("http://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
+    llm = Llm("https://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
     parsed = await understand("第七台泵 X7 的运行状态", mapping, "补水泵", load_values=load, llm=llm, now=NOW)
     assert parsed.filters == {"泵编号": "P-07"} and parsed.source == "model"
     plain = await understand("3 号站 P-08 运行状态", mapping, "补水泵", load_values=load, llm=llm, now=NOW)
@@ -264,7 +264,7 @@ async def test_a_slow_model_does_not_hold_a_query_past_its_budget(mapped):
     async def load(field):
         return {"泵编号": ["P-07", "P-08"], "换热站.站名": ["3 号站"], "换热站.站号": ["S03"]}.get(field.key)
 
-    llm = Llm("http://llm.example.com/v1", "m", "", transport=_slow_model(30))
+    llm = Llm("https://llm.example.com/v1", "m", "", transport=_slow_model(30))
     started = time.monotonic()
     parsed = await understand("第七台泵 X7 的运行状态", mapping, "补水泵", load_values=load, llm=llm, now=NOW,
                               model_timeout_s=1.5)
@@ -280,7 +280,7 @@ async def test_a_typed_call_shares_its_budget_with_the_retry():
         await asyncio.sleep(0.8)
         return httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
 
-    llm = Llm("http://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
+    llm = Llm("https://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
     from onto_data.query.understand import Understanding
     started = time.monotonic()
     assert await llm.typed(Understanding, system="s", user="u", timeout_s=1.5) is None

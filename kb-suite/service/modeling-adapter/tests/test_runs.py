@@ -172,8 +172,8 @@ async def test_a_run_after_a_published_build_runs_every_step_again(adapter, engi
     earlier = set(project.conversations)
     await _material(adapter, wid, "定压规程.pdf", {**SOURCE, "doc_id": "d2", "title": "定压规程"})
     assert project.nodes["core.update"]["state"] == "ready"
-    assert all(project.nodes[node]["state"] == "confirmed" for node in
-               ("core.research", "core.object", "core.operation", "core.metric", "core.validate"))
+    built = ("core.research", "core.object", "core.operation", "core.metric", "core.validate")
+    assert all(project.nodes[node]["state"] == "confirmed" for node in built)
 
     instruction = "补充定压规程里的规则和指标，对象保持不变"
     second = await _run(adapter, wid, instruction=instruction)
@@ -243,8 +243,9 @@ async def test_a_rerun_picked_up_after_a_restart_neither_repeats_nor_skips_steps
 
 def _commands(engine, command: str) -> list[str]:
     project = next(iter(engine.projects.values()))
-    texts = [e["data"]["text"] for conv in project.conversations.values() for e in conv.history
-             if e["type"] == "message.user"]
+    texts = []
+    for conv in project.conversations.values():
+        texts += [e["data"]["text"] for e in conv.history if e["type"] == "message.user"]
     return [text for text in texts if text.startswith(command)]
 
 
@@ -604,7 +605,10 @@ async def test_a_dropped_card_answered_late_still_reaches_the_decision_list(adap
     question = of_type(events, "question")[0]
     project = next(iter(engine.projects.values()))
     store, manager = adapter.app.state.store, adapter.app.state.manager
-    linked = lambda _: (store.question(question["question_id"]) or {}).get("data", {}).get("decision")  # noqa: E731
+
+    def linked(_events: list[dict]):
+        return (store.question(question.get("question_id")) or {}).get("data", {}).get("decision")
+
     await adapter.wait_for(rid, linked)
     # the answer was read before the adapter saw the engine drop the card: S-11 says the card is gone
     stale = store.question(question["question_id"])
@@ -655,10 +659,7 @@ async def test_a_dropped_card_without_a_registered_decision_is_withdrawn(adapter
 
 
 def _validate_commands(engine) -> list[str]:
-    project = next(iter(engine.projects.values()))
-    texts = [e["data"]["text"] for conv in project.conversations.values() for e in conv.history
-             if e["type"] == "message.user"]
-    return [text for text in texts if text.startswith("/ontology-validate")]
+    return _commands(engine, "/ontology-validate")
 
 
 async def test_validate_asks_for_the_report_items_earlier_rounds_left(adapter, engine):

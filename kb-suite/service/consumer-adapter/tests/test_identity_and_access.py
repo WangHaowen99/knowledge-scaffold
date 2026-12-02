@@ -104,18 +104,20 @@ async def test_static_identity_logs_in_once_and_keeps_users_apart(stack_factory)
     for user in ("u1", "u2"):
         async with stack.client(None) as client:
             client.headers["X-User-Id"] = user
-            sessions[user] = await open_session(stack, client)
-            resp = await client.post(f"/v1/sessions/{sessions[user]}/runs", json={"question": "P-07 正常吗"})
+            session_id = await open_session(stack, client)
+            sessions[user] = session_id
+            resp = await client.post(f"/v1/sessions/{session_id}/runs", json={"question": "P-07 正常吗"})
             await read_events(client, resp.json()["run_id"])
     logins = [r for r in stack.consumer.requests if r[1] == "/auth/login"]
     assert len(logins) == 1
     assert stack.identity.swarm_calls == [] and stack.identity.exchange_calls == []
     store = stack.state.store
-    assert store.session(sessions["u1"]).workspace_id != store.session(sessions["u2"]).workspace_id
+    first, second = sessions.get("u1"), sessions.get("u2")
+    assert store.session(first).workspace_id != store.session(second).workspace_id
     assert {w["owner"] for w in stack.consumer.workspaces.values()} == {"svc-consumer"}
     async with stack.client(None) as other:
         other.headers["X-User-Id"] = "u2"
-        assert (await other.delete(f"/v1/sessions/{sessions['u1']}")).status_code == 404
+        assert (await other.delete(f"/v1/sessions/{first}")).status_code == 404
 
 
 async def relay_target(stack) -> tuple[str, str]:

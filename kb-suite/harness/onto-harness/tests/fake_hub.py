@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import logging
 import re
 import sys
 import threading
@@ -32,6 +33,7 @@ PACKAGE_ZIP_PATH = "/v1/packages/pkg_demo00000001/versions/1.0.0/package.zip"
 _RUN_EVENTS = re.compile(r"^/v1/runs/([^/]+)/events$")
 _RUN_ACTION = re.compile(r"^/v1/runs/([^/]+)/(steer|cancel)$")
 _SESSION_CONTEXT = re.compile(r"^/v1/sessions/([^/]+)/context$")
+logger = logging.getLogger("fake_hub")
 
 
 def run_events(agent: str) -> list[tuple[str, dict[str, Any]]]:
@@ -170,9 +172,18 @@ def serve(port: int, host: str = "0.0.0.0") -> None:  # NOSONAR(S104) - a test s
         do_GET = do_POST = do_PUT = _reply
 
         def log_message(self, fmt: str, *args: Any) -> None:
-            sys.stdout.write(f"[fake-hub] {fmt % args}\n")
+            logger.info("[fake-hub] %s", fmt % args)
 
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    try:
+        ThreadingHTTPServer((host, port), Handler).serve_forever()
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
 
 
 if __name__ == "__main__":

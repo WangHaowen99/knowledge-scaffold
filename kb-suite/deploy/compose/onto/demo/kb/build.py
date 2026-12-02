@@ -21,6 +21,7 @@ import argparse
 import contextlib
 import hashlib
 import io
+import logging
 import os
 import re
 import sys
@@ -29,7 +30,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from functools import partial
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, TextIO
 from xml.sax.saxutils import escape
 
 from docx import Document as new_docx
@@ -54,7 +55,7 @@ from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, 
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+    sys.path.append(str(HERE))
 
 from kb_content import DOCUMENTS, WORKBOOKS, Document, Page, Workbook  # noqa: E402
 
@@ -515,6 +516,21 @@ def stale(files: dict[Path, bytes], target: Path) -> list[Path]:
     return sorted(path for path in target.rglob("*") if path.is_file() and path.relative_to(target) not in files)
 
 
+def _emit(stream: TextIO, message: str) -> None:
+    """Write one line through logging, unformatted, to the given stream."""
+    logger = logging.getLogger("demo_kb.build")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.info("%s", message)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the demo knowledge base files.")
     parser.add_argument("--font", help=f"Noto Sans SC TrueType file (default: ${FONT_ENV}, then the font folders)")
@@ -525,16 +541,16 @@ def main(argv: list[str] | None = None) -> int:
         fonts = prepare_fonts(font, charset())
         files = render_all(fonts)
     except BuildError as exc:
-        sys.stderr.write(f"build failed: {exc}\n")
+        _emit(sys.stderr, f"build failed: {exc}")
         return 1
     target = Path(args.out)
     for path in write(files, target):
-        sys.stdout.write(f"{path.relative_to(target)}  {path.stat().st_size} bytes\n")
-    sys.stdout.write(f"{len(files)} files, {sum(len(d) for d in files.values())} bytes; font {font.name}\n")
+        _emit(sys.stdout, f"{path.relative_to(target)}  {path.stat().st_size} bytes")
+    _emit(sys.stdout, f"{len(files)} files, {sum(len(d) for d in files.values())} bytes; font {font.name}")
     if fonts.sha256 != FONT_SHA256:
-        sys.stdout.write("note: not the pinned Noto Sans SC, so the PDF bytes differ from the committed files\n")
+        _emit(sys.stdout, "note: not the pinned Noto Sans SC, so the PDF bytes differ from the committed files")
     for path in stale(files, target):
-        sys.stdout.write(f"stale, not part of the build (delete it): {path.relative_to(target)}\n")
+        _emit(sys.stdout, f"stale, not part of the build (delete it): {path.relative_to(target)}")
     return 0
 
 

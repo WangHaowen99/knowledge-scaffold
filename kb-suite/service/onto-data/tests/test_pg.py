@@ -28,7 +28,8 @@ DOCKER = shutil.which("docker") or "docker"
 
 
 def _docker(*args: str) -> str:
-    return subprocess.run([DOCKER, *args], check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(  # NOSONAR(S4721) test-only docker CLI, argv list without a shell
+        [DOCKER, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture(scope="module")
@@ -46,7 +47,8 @@ def pg():
         _wait(info)
         yield info
     finally:
-        subprocess.run([DOCKER, "rm", "-f", name], capture_output=True, check=False)
+        subprocess.run(  # NOSONAR(S4721) test-only docker CLI, argv list without a shell
+            [DOCKER, "rm", "-f", name], capture_output=True, check=False)
 
 
 def _wait(info: dict) -> None:

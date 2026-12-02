@@ -298,8 +298,9 @@ class Registry:
             raise ApiError("bad_request", f"资料路径不合法：{path!r}")
         path, stamp = parts[0], self._now()
         with self.store.transaction() as conn:
-            rows = {r["path"]: r["source"] for r in conn.execute(
-                "SELECT path, source FROM materials WHERE package_id = ? ORDER BY rowid", (package_id,))}
+            found = conn.execute("SELECT path, source FROM materials WHERE package_id = ? ORDER BY rowid",
+                                 (package_id,)).fetchall()
+            rows = {r["path"]: r["source"] for r in found}
             rows[path] = prov.clean_source(source or {})
             borrowed = mats.borrow_ids(rows)
             values = {"source": mats.with_ids(rows[path], borrowed.pop(path, {})), "updated_at": stamp}

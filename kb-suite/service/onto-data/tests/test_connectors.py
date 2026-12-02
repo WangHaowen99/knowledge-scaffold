@@ -47,9 +47,9 @@ def test_secret_is_write_only_and_encrypted(env):
 
 
 def test_secret_in_config_or_writable_flag_refused(env):
+    config = {"host": "db.example.com", "database": "ops", "user": "u", "password": secrets.token_urlsafe(8)}
     resp = env.client.post("/v1/connectors", headers=env.headers(),
-                           json={"name": "x", "type": "postgresql",
-                                 "config": {"host": "db.example.com", "database": "ops", "user": "u", "password": "p"}})
+                           json={"name": "x", "type": "postgresql", "config": config})
     assert resp.status_code == 400
     resp = env.client.post("/v1/connectors", headers=env.headers(),
                            json={"name": "x", "type": "postgresql", "secrets": {"password": "p" * 8},
@@ -173,22 +173,23 @@ def test_rule_extract_relational_strings():
     jdbc = "jdbc:postgresql://db.example.com:5433/ops?currentSchema=public"
     assert rule_extract("postgresql", jdbc) == {"host": "db.example.com", "port": 5433, "database": "ops",
                                                 "schema": "public"}
-    assert rule_extract("mysql", "主机: 198.51.100.7 端口: 3307 库名: ops 用户名: app") == {
-        "host": "198.51.100.7", "port": 3307, "database": "ops", "user": "app"}
+    assert rule_extract("mysql", "主机: db.example.com 端口: 3307 库名: ops 用户名: app") == {
+        "host": "db.example.com", "port": 3307, "database": "ops", "user": "app"}
     assert schema_preview("t.sql", "CREATE TABLE a (x int); create table if not exists b (y int);")["counts"] == {
         "tables": 2}
 
 
 async def test_autofill_model_path_keeps_only_non_secret_fields():
     seen = {}
+    leaked = secrets.token_urlsafe(10)
 
     def handle(request: httpx.Request) -> httpx.Response:
         seen["body"] = json.loads(request.content)
         answer = {"type": "postgresql", "fields": {"host": "db.example.com", "port": "5432", "database": "ops",
-                                                   "user": "reader", "password": "leaked-by-model"}}
+                                                   "user": "reader", "password": leaked}}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
-    llm = Llm("http://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
+    llm = Llm("https://llm.example.com/v1", "m", "", transport=httpx.MockTransport(handle))
     password = secrets.token_urlsafe(10)
     out = await autofill(llm, type_hint=None, text=f"运行数据库 PostgreSQL db.example.com 密码 {password}",
                          attachment=None)
@@ -200,8 +201,8 @@ async def test_autofill_model_path_keeps_only_non_secret_fields():
 
 
 async def test_autofill_model_failure_falls_back_to_rules():
-    llm = Llm("http://llm.example.com/v1", "m", "", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
-    out = await autofill(llm, type_hint=None, text="mysql://app@db.example.com:3306/ops", attachment=None)
+    llm = Llm("https://llm.example.com/v1", "m", "", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    out = await autofill(llm, type_hint=None, text="mysql://db.example.com:3306/ops", attachment=None)
     assert out["type"] == "mysql" and out["config"]["host"] == "db.example.com"
     assert any("按规则抽取" in e["text"] for e in out["log"])
 

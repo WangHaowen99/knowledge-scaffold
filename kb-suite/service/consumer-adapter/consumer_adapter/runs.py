@@ -216,8 +216,6 @@ class Runs:
                 logger.info("run %s: engine stream error %s", run.run_id, exc.engine_status)
             except (ApiError, httpx.HTTPError) as exc:
                 logger.info("run %s: engine stream interrupted (%s)", run.run_id, type(exc).__name__)
-            except asyncio.CancelledError:
-                raise
             except Exception:  # noqa: BLE001 - a bug in one run must end that run, not leave it hanging
                 logger.exception("run %s: event pump failed", run.run_id)
                 await self._finish(run, "failed", error={"code": "adapter_error", "message": "消费适配服务内部错误"})

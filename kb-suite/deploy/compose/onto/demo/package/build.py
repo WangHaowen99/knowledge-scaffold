@@ -10,14 +10,30 @@ their provenance documents on an empty deployment (``ONTOHUB_SEED_DIR``).
 from __future__ import annotations
 
 import io
+import logging
 import sys
 import zipfile
 from pathlib import Path
+from typing import TextIO
 
 HERE = Path(__file__).resolve().parent
 ROOT = "heat-station-ops"
 VERSIONS = ("1.2.0", "1.3.0")
 EPOCH = (1980, 1, 1, 0, 0, 0)
+
+
+def emit(stream: TextIO, text: str) -> None:
+    logger = logging.getLogger(__name__)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.info("%s", text)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
 
 
 def build(version: str) -> bytes:
@@ -38,7 +54,7 @@ def main(argv: list[str]) -> int:
     for version in VERSIONS:
         path = target / f"{ROOT}-{version}.zip"
         path.write_bytes(build(version))
-        sys.stdout.write(f"{path}\n")
+        emit(sys.stdout, str(path))
     return 0
 
 

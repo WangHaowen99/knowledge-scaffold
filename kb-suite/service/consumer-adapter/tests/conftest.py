@@ -170,7 +170,8 @@ async def read_events(client: httpx.AsyncClient, run_id: str, *, stop: Callable[
 
     async def collect() -> None:
         async with client.stream("GET", f"/v1/runs/{run_id}/events", params={"after": after}) as resp:
-            assert resp.status_code == 200, await resp.aread()
+            if resp.status_code != 200:
+                raise AssertionError(await resp.aread())
             current: dict[str, Any] = {}
             async for line in resp.aiter_lines():
                 if line.startswith("id:"):
@@ -191,7 +192,9 @@ async def read_events(client: httpx.AsyncClient, run_id: str, *, stop: Callable[
 
 async def open_session(stack: Stack, client: httpx.AsyncClient, version: str = "1.3.0") -> str:
     resp = await client.put(f"/v1/packages/{PACKAGE_ID}/versions/{version}", json=stack.publish(version))
-    assert resp.status_code == 200, resp.text
+    if resp.status_code != 200:
+        raise AssertionError(resp.text)
     created = await client.post("/v1/sessions", json={"package_id": PACKAGE_ID, "version": version})
-    assert created.status_code == 201, created.text
+    if created.status_code != 201:
+        raise AssertionError(created.text)
     return created.json()["session_id"]

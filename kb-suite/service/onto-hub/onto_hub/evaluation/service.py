@@ -352,8 +352,6 @@ class Evaluations:
         login = _Login(delegation)
         try:
             await self._run(evaluation_id, login)
-        except asyncio.CancelledError:
-            raise
         except ApiError as exc:
             state = "waiting_auth" if exc.code == "auth_required" else "failed"
             await self._update(evaluation_id, state=state, error={"code": exc.code, "message": exc.message})
@@ -607,11 +605,13 @@ class Evaluations:
             if (row.get("attribution") or {}).get("state") == "pending":
                 raise ApiError("conflict", "失败归因还在生成，稍后再试")
             result = await self._route(row, caller)
-            routed = {"id": new_id("opt"), **result}
-            if routed["rsi"] is not None:
+            optimization_id = new_id("opt")
+            routed = {"id": optimization_id, **result}
+            rsi = routed.get("rsi")
+            if rsi is not None:
                 # the plugin's rsi_start takes the rsi part as it is and records the task under this ID
-                routed["rsi"]["optimization_id"] = routed["id"]
-            self.store.insert_optimization({"id": routed["id"], "package_id": package_id, "version": version,
+                rsi["optimization_id"] = optimization_id
+            self.store.insert_optimization({"id": optimization_id, "package_id": package_id, "version": version,
                                             "evaluation_id": evaluation_id, "routed": routed,
                                             "created_at": self._now()})
             await self._update(evaluation_id, routed=routed)

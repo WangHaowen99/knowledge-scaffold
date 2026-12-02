@@ -53,7 +53,7 @@ class State:
         fresh = cached is not None and time.monotonic() - cached[0] < SCHEMA_TTL_S
         if fresh and not refresh and cached[1] == item["updated_at"]:
             return cached[2]
-        conn = self.connectors.open(item)
+        conn = self.connectors.connection(item)
         schema = await self.connectors.call(item["id"], conn.schema)
         self._schemas[item["id"]] = (time.monotonic(), item["updated_at"], schema)
         return schema

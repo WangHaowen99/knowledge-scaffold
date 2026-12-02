@@ -5,26 +5,44 @@
 
 import argparse
 import json
+import logging
 import math
 import sys
+from typing import TextIO
 
 MAX_STEP = 0.02  # 《定压补水系统运行规程》：每次调整幅度不超过 0.02 MPa
 
 
-def fail(code: str, message: str) -> None:
-    print("ONTO_PUBLIC_ERROR:" + json.dumps({"code": code, "message": message}, ensure_ascii=False), file=sys.stderr)
-    sys.exit(1)
+class PublicError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def emit(stream: TextIO, message: str) -> None:
+    logger = logging.getLogger(__name__)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.info("%s", message)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         head, _, detail = message.partition(": ")
         if head == "the following arguments are required":
-            fail("MISSING_ARGUMENT", "缺少参数 " + detail)
+            raise PublicError("MISSING_ARGUMENT", "缺少参数 " + detail)
         if head.startswith("argument "):
             name = head.removeprefix("argument ")
-            fail("INVALID_ARGUMENT", name + (" " + detail if detail.startswith("要") else " 的值不对"))
-        fail("INVALID_ARGUMENT", "有不认识的参数")
+            raise PublicError("INVALID_ARGUMENT", name + (" " + detail if detail.startswith("要") else " 的值不对"))
+        raise PublicError("INVALID_ARGUMENT", "有不认识的参数")
 
 
 def number(text: str) -> float:
@@ -40,19 +58,26 @@ def number(text: str) -> float:
 def compute(current: float, target: float) -> dict:
     for flag, value in (("--current", current), ("--target", target)):
         if value <= 0:
-            fail("OUT_OF_RANGE", flag + " 要大于 0")
+            raise PublicError("OUT_OF_RANGE", flag + " 要大于 0")
     step = max(-MAX_STEP, min(MAX_STEP, target - current))
     return {"setpoint": round(current + step, 3), "step": round(step, 3),
             "clipped": abs(target - current) > MAX_STEP, "max_step": MAX_STEP}
 
 
-def main() -> None:
+def main() -> int:
     parser = Parser(description=__doc__)
     parser.add_argument("--current", type=number, required=True, help="当前设定压力，MPa")
     parser.add_argument("--target", type=number, required=True, help="目标压力，MPa")
-    args = parser.parse_args()
-    print(json.dumps(compute(args.current, args.target), ensure_ascii=False))
+    try:
+        args = parser.parse_args()
+        result = compute(args.current, args.target)
+    except PublicError as error:
+        payload = {"code": error.code, "message": error.message}
+        emit(sys.stderr, "ONTO_PUBLIC_ERROR:" + json.dumps(payload, ensure_ascii=False))
+        return 1
+    emit(sys.stdout, json.dumps(result, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

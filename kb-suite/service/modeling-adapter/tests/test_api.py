@@ -106,7 +106,7 @@ async def test_workspace_recreated_when_the_engine_project_is_gone(adapter, engi
 
 async def test_base_zip_url_must_point_to_onto_hub(adapter):
     resp = await adapter.call("POST", "/v1/workspaces", json={
-        "package_id": "p", "name": "n", "base": {"version": "1.0.0", "zip_url": "http://elsewhere.example.com/x.zip"}})
+        "package_id": "p", "name": "n", "base": {"version": "1.0.0", "zip_url": "https://elsewhere.example.com/x.zip"}})
     assert resp.status_code == 400 and resp.json()["error"]["code"] == "bad_request"
 
 
@@ -255,11 +255,11 @@ async def test_evaluation_is_not_offered(adapter, method):
 def test_settings_from_env():
     from modeling_adapter.config import Settings
 
-    env = {"MODELING_ADAPTER_ENGINE_URL": "http://modeling.example.org/", "MODELING_ADAPTER_IDENTITY": "static",
+    env = {"MODELING_ADAPTER_ENGINE_URL": "https://modeling.example.org/", "MODELING_ADAPTER_IDENTITY": "static",
            "MODELING_ADAPTER_SWARM_SCOPE": "ks:act ks:read", "ONTOHUB_MODELING_KEY": "value-from-shared-name",
            "MODELING_ADAPTER_POLL_S": "2"}
     settings = Settings.from_env(env)
-    assert settings.engine_url == "http://modeling.example.org"
+    assert settings.engine_url == "https://modeling.example.org"
     assert settings.swarm_scopes == ("ks:act", "ks:read") and settings.poll_s == 2.0
     assert settings.ontohub_key == "value-from-shared-name"
     with pytest.raises(ValueError):

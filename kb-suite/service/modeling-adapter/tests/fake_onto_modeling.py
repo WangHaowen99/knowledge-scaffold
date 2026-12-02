@@ -329,12 +329,16 @@ def _blueprint(project: Project) -> dict:
     return project.blueprint
 
 
+def _rechecks_report(project: Project, text: str) -> bool:
+    """ontology-research Step 1: with a report and no 「追加」 it re-checks the report, reads nothing new."""
+    return bool(project.research_rounds) and not _appends(text) and _confirmed(project, "core.research")
+
+
 def _apply(fake: Fake, project: Project, node: str, text: str = "") -> int:
     """What the node's round does; returns the files it wrote. Only a round that wrote something merges, and only a
     merge confirms the node (``wiring._confirm_nodes``): a round that wrote nothing leaves the node as it was."""
-    if node == "core.research" and project.research_rounds and not _appends(text) \
-            and _confirmed(project, "core.research"):
-        return 0  # ontology-research Step 1: with a report and no 「追加」 it re-checks the report, reads nothing new
+    if node == "core.research" and _rechecks_report(project, text):
+        return 0
     if node == "core.research":
         project.read = set(project.resources)
         project.research_texts.append(text)
@@ -883,10 +887,14 @@ def create_fake_app(fake: Fake) -> FastAPI:  # noqa: C901 - one route table
         project = _project(fake, request, pid)
         states = [item for item in state.split(",") if item]
         rows = sorted(project.execs.values(), key=lambda item: item["at"], reverse=True)
-        rows = [{k: v for k, v in row.items() if k != "at"} for row in rows
-                if (not conversation_id or row["conversation_id"] == conversation_id)
-                and (not states or row["state"] in states)]
-        return {"items": rows[:limit or 50], "next_cursor": None}
+        items = []
+        for row in rows:
+            if conversation_id and row.get("conversation_id") != conversation_id:
+                continue
+            if states and row.get("state") not in states:
+                continue
+            items.append({k: v for k, v in row.items() if k != "at"})
+        return {"items": items[:limit or 50], "next_cursor": None}
 
     # ---- blueprint ----
 

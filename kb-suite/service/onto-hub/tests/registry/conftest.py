@@ -246,10 +246,13 @@ def upload():
 def demo_package(hub, demo_zip) -> str:
     """The demo package registered as 1.0.0 (from 1.2.0) and 1.1.0 (from 1.3.0) with its materials."""
     created = hub.client.post("/v1/packages", headers=hub.headers(), json={"name": "换热站运维本体"})
-    assert created.status_code == 201, created.text
+    if created.status_code != 201:
+        raise AssertionError(created.text)
     package_id = created.json()["id"]
     for version in ("1.2.0", "1.3.0"):
-        assert _upload(hub, package_id, demo_zip(version)).status_code == 201
+        uploaded = _upload(hub, package_id, demo_zip(version))
+        if uploaded.status_code != 201:
+            raise AssertionError(uploaded.text)
 
     for path, source in materials().items():
         hub.run(hub.registry.remember_material, package_id, path=path, source=source)

@@ -1,5 +1,8 @@
-"""seed_kb.py against a fake kb-gateway (httpx.MockTransport): creates the knowledge base once, uploads each file
-once with its folder, counts duplicates as there, reports failures, stays away under the trust layer."""
+"""seed_kb.py against a fake kb-gateway (httpx.MockTransport).
+
+Creates the knowledge base once, uploads each file once with its folder, counts duplicates as there, reports
+failures, stays away under the trust layer.
+"""
 
 from __future__ import annotations
 

@@ -12,12 +12,13 @@ Standard library only: it runs in the ks-auth image.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, TextIO
 
 TIMEOUT_S = 10
 # deployment-internal addresses: never through a proxy
@@ -86,21 +87,36 @@ def ensure(base: str, admin_token: str, username: str, password: str, role: str)
     return "password reset"
 
 
+def _emit(stream: TextIO, message: str) -> None:
+    """Write one line through logging, unformatted, to the given stream."""
+    logger = logging.getLogger("onto.account")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.info("%s", message)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+
+
 def main() -> int:
-    base = os.environ.get("KSAUTH_URL", "http://ks-auth:5056")
+    base = os.environ.get("KSAUTH_URL", "http://ks-auth:5056")  # NOSONAR(S5332) deployment-internal address
     admin_token = os.environ.get("KSAUTH_ADMIN_TOKEN", "")
     username = os.environ.get("ONTO_ACCOUNT", "onto-svc")
     password = os.environ.get("ONTO_ACCOUNT_PASSWORD", "")
     role = os.environ.get("ONTO_ACCOUNT_ROLE", "admin")
     if not (admin_token and password):
-        sys.stderr.write("KSAUTH_ADMIN_TOKEN and ONTO_ACCOUNT_PASSWORD are required\n")
+        _emit(sys.stderr, "KSAUTH_ADMIN_TOKEN and ONTO_ACCOUNT_PASSWORD are required")
         return 2
     try:
         outcome = ensure(base, admin_token, username, password, role)
     except (Failure, OSError) as exc:
-        sys.stderr.write(f"ks-auth account {username}: {exc}\n")
+        _emit(sys.stderr, f"ks-auth account {username}: {exc}")
         return 1
-    sys.stdout.write(f"ks-auth account {username}: {outcome}\n")
+    _emit(sys.stdout, f"ks-auth account {username}: {outcome}")
     return 0
 
 

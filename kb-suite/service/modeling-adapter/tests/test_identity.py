@@ -26,8 +26,8 @@ from modeling_adapter.identity import ExchangeIdentity, StaticIdentity, build_id
 
 from .conftest import Adapter, of_type, settings_for
 
-SWARM_URL = "http://swarm.example.org/trust/v1/token"
-AUTH_URL = "http://auth.example.org/token"
+SWARM_URL = "https://swarm.example.org/trust/v1/token"
+AUTH_URL = "https://auth.example.org/token"
 
 
 class Clock:
@@ -168,7 +168,7 @@ async def test_static_identity_logs_in_and_refreshes():
                                          "expires_in": 900})
 
     clock = Clock()
-    identity = StaticIdentity(engine_url="http://modeling.example.org", username="builder",
+    identity = StaticIdentity(engine_url="https://modeling.example.org", username="builder",
                               password=secrets.token_hex(6), clock=clock, transport=httpx.MockTransport(engine))
     assert await identity.token(("t", "anyone")) == "at:builder:1"
     assert await identity.token(("t", "someone-else")) == "at:builder:1"
@@ -181,16 +181,16 @@ async def test_static_identity_without_engine_auth_sends_no_token():
     def engine(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"auth": {"enabled": False}})
 
-    identity = StaticIdentity(engine_url="http://modeling.example.org", username="", password="",
+    identity = StaticIdentity(engine_url="https://modeling.example.org", username="", password="",
                               transport=httpx.MockTransport(engine))
     assert await identity.token(("t", "u")) is None
 
 
 def test_build_identity_requires_the_exchange_settings(tmp_path):
-    settings = settings_for("http://modeling.example.org", tmp_path, identity="exchange", trust_mode="required")
+    settings = settings_for("https://modeling.example.org", tmp_path, identity="exchange", trust_mode="required")
     with pytest.raises(ValueError):
         settings.check()
-    assert build_identity(settings_for("http://modeling.example.org", tmp_path)).mode == "static"
+    assert build_identity(settings_for("https://modeling.example.org", tmp_path)).mode == "static"
 
 
 async def test_a_run_as_a_federated_user(engine, service_key, tmp_path):
@@ -199,7 +199,7 @@ async def test_a_run_as_a_federated_user(engine, service_key, tmp_path):
     minter = TokenMinter()
     upstream = Upstream(minter, secrets.token_hex(8))
     settings = settings_for(engine.url, tmp_path, identity="exchange", trust_mode="required",
-                            jwks_url="http://swarm.example.org/.well-known/jwks.json", swarm_token_url=SWARM_URL,
+                            jwks_url="https://swarm.example.org/.well-known/jwks.json", swarm_token_url=SWARM_URL,
                             auth_token_url=AUTH_URL, auth_client_secret=upstream.secret)
     app = create_app(settings, identity_transport=httpx.MockTransport(upstream), verifier=minter.verifier("onto-hub"))
     adapter = Adapter(app, service_key)

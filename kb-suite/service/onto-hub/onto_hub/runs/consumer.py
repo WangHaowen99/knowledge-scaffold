@@ -103,6 +103,17 @@ def _names(entry: dict) -> list[str]:
     return [str(n) for n in (entry.get("title"), entry.get("key"), *(entry.get("aliases") or [])) if n]
 
 
+def _shared_ending(entry: dict, tail: str) -> int:
+    """Length of the longest ending of one of the entry's names that ``tail`` starts with (0 when none does)."""
+    longest = 0
+    for name in _names(entry):
+        for size in range(len(name), longest, -1):
+            if tail.startswith(name[-size:]):
+                longest = size
+                break
+    return longest
+
+
 def numbered_objects(index: EntryIndex, question: str) -> list[str]:
     """Objects the question names one of by its number: 「三号站」 is a 换热站 (its name ends in 站), 「7 号补水泵」 a
     补水泵. The question filters by it, so its data is needed even when no operation or metric uses it. The object
@@ -113,8 +124,7 @@ def numbered_objects(index: EntryIndex, question: str) -> list[str]:
     for _number, tail in _NUMBERED.findall(question or ""):
         best, size = [], 0
         for entry in objects:
-            shared = max((k for name in _names(entry) for k in range(len(name), 0, -1)
-                          if tail.startswith(name[-k:])), default=0)
+            shared = _shared_ending(entry, tail)
             if shared and shared > size:
                 best, size = [str(entry["id"])], shared
             elif shared and shared == size:

@@ -169,7 +169,7 @@ async def _scalar(state: State, connector_id: str, sql: str) -> dict[str, Any]:
     item = state.store.get_connector(connector_id)
     if item is None:
         return {}
-    conn = state.connectors.open(item)
+    conn = state.connectors.connection(item)
     try:
         result = await state.connectors.call(connector_id, lambda: conn.run(sql, limit=1))
     except ConnectorFailure:
@@ -192,14 +192,14 @@ async def pick_sample(state: State, mapping: dict[str, Any], keys: list[str]) ->
     for rel in mapping.get("relations") or []:
         if rel.get("source") in keys and (rel.get("join") or {}).get("from"):
             targets.setdefault(rel["target"], []).append(rel)
-    for target in sorted(targets, key=lambda t: -len(targets[t])):
-        found = await _related_value(state, mapping, target, targets[target][0])
+    for target, rels in sorted(targets.items(), key=lambda pair: -len(pair[1])):
+        found = await _related_value(state, mapping, target, rels[0])
         if found is not None:
             ident, value, label = found
             for key in keys:
                 if key == target:
                     sample.filters[key] = {ident: value}
-                elif key in {r["source"] for r in targets[target]}:
+                elif key in {r.get("source") for r in rels}:
                     sample.filters[key] = {f"{target}.{ident}": value}
             sample.label = label
             break
@@ -222,7 +222,7 @@ async def _related_value(state: State, mapping: dict[str, Any], target_key: str,
     item = state.store.get_connector(source.get("connector_id") or "")
     if item is None:
         return None
-    conn = state.connectors.open(item)
+    conn = state.connectors.connection(item)
     col = conn.quote(column)
     row = await _scalar(state, item["id"], f"SELECT {col} AS v, COUNT(*) AS n FROM {conn.qualified(table)} "
                                            f"WHERE {col} IS NOT NULL GROUP BY {col} ORDER BY COUNT(*) DESC, {col}")
@@ -233,7 +233,7 @@ async def _related_value(state: State, mapping: dict[str, Any], target_key: str,
     name_attr = next((a for a in target.get("attributes") or [] if is_mapped(a) and "名" in a["key"]), None)
     ident_attr = next((a for a in target.get("attributes") or [] if a["key"] == ident and is_mapped(a)), None)
     if name_attr and ident_attr and name_attr["table"] == ident_attr["table"]:
-        target_conn = state.connectors.open(state.store.get_connector(target["connector_id"]))
+        target_conn = state.connectors.connection(state.store.get_connector(target["connector_id"]))
         named = await _scalar(state, target["connector_id"],
                               f"SELECT {target_conn.quote(name_attr['column'])} AS v "
                               f"FROM {target_conn.qualified(name_attr['table'])} "
@@ -249,7 +249,7 @@ async def _latest_time(state: State, mapping: dict[str, Any], keys: list[str]) -
         item = state.store.get_connector(obj.get("connector_id") or "")
         if item is None:
             continue
-        conn = state.connectors.open(item)
+        conn = state.connectors.connection(item)
         for table in obj.get("tables") or []:
             series = table.get("role") == "primary" or table.get("pick") == "series"
             if not table.get("order_by") or not series:

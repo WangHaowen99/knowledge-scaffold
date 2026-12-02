@@ -106,14 +106,16 @@ def parse_frames(text: str) -> list[dict]:
                 continue
             name, _, value = line.partition(": ")
             fields[name] = value
-        if "event" in fields:
-            out.append({"seq": int(fields["id"]), "type": fields["event"], "data": json.loads(fields["data"])})
+        event = fields.get("event")
+        if event is not None:
+            out.append({"seq": int(fields.get("id", "")), "type": event, "data": json.loads(fields.get("data", ""))})
     return out
 
 
 async def events(hub: Hub, run_id: str, user: str = "alice", **params) -> list[dict]:
     response = await hub.client.get(f"/v1/runs/{run_id}/events", params=params, headers=hub.headers(user))
-    assert response.status_code == 200, response.text
+    if response.status_code != 200:
+        raise AssertionError(response.text)
     return parse_frames(response.text)
 
 
@@ -131,7 +133,8 @@ def card_ids(text: str) -> list[tuple[str, str]]:
 
 async def card(hub: Hub, card_id: str, user: str = "alice") -> dict:
     response = await hub.client.get(f"/v1/cards/{card_id}", headers=hub.headers(user, "plugin"))
-    assert response.status_code == 200, response.text
+    if response.status_code != 200:
+        raise AssertionError(response.text)
     return response.json()
 
 
@@ -156,7 +159,8 @@ async def start(hub: Hub, *, agent: str, text: str, session: str = "s1", user: s
     if context is not None:
         response = await hub.client.put(f"/v1/sessions/{session}/context", json={"agent": agent, **context},
                                         headers=hub.headers(user))
-        assert response.status_code == 200, response.text
+        if response.status_code != 200:
+            raise AssertionError(response.text)
     body = {"session_id": session, "agent": agent, "message": {"text": text, "message_id": message_id}, "turn": 1,
             **extra}
     return await hub.client.post("/v1/runs", json=body, headers=hub.headers(user))

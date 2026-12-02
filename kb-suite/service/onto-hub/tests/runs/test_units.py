@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -343,12 +344,7 @@ def test_restart_marks_running_runs_failed(tmp_path):
     db.insert_run({"run_id": "run_a", "session_id": "s", "agent": "consumer", "message_id": "m", "owner": "u",
                    "state": "running", "created_at": time.time()})
 
-    class Services:
-        pass
-
-    services = Services()
-    services.db = Db(str(tmp_path))
-    Runs(services)
+    Runs(SimpleNamespace(db=Db(str(tmp_path))))
     run = Db(str(tmp_path)).get_run("run_a")
     assert run["state"] == "failed" and run["error"]["code"] == "interrupted" and run["finished_at"]
 

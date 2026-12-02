@@ -26,8 +26,8 @@ from onto_data.connectors.sql import SqlConnector
 from onto_data.store import Store
 
 PKG = "pkg_demo00000001"
-HUB_BASE = "http://onto-hub.example.com"
-SWARM_ENDPOINT = "http://swarm.example.com/trust/v1/token"
+HUB_BASE = "https://onto-hub.example.com"
+SWARM_ENDPOINT = "https://swarm.example.com/trust/v1/token"
 
 COMMENTS: dict[str, dict[str, str]] = {
     "station_info": {"": "换热站表", "station_no": "站号", "name": "站名", "district": "片区", "address": "地址"},
@@ -187,7 +187,8 @@ class FakeHub:
             raise httpx.ConnectError("onto-hub is down", request=request)
         path = unquote(request.url.path)
         parts = path.strip("/").split("/")
-        if parts[:2] != ["v1", "packages"] or len(parts) < 3 or parts[2] != PKG or PKG in self.deleted:
+        known = parts[:2] == ["v1", "packages"] and len(parts) >= 3 and parts[2] == PKG
+        if not known or PKG in self.deleted:
             if self.foreign_404:
                 return httpx.Response(404, text="Not Found")
             return httpx.Response(404, json={"error": {"code": "not_found", "message": "no"}})
@@ -283,7 +284,7 @@ def make_env(tmp_path, *, opener=None, trust_mode: str = "off", verifier=None, s
     settings = Settings(keys=KEYS, state_dir=str(tmp_path), secret_key=base64.b64encode(os.urandom(32)).decode(),
                         hub_url=HUB_BASE, hub_key=keys["ONTOHUB_DATA_KEY"], trust_mode=trust_mode,
                         swarm_token_url=SWARM_ENDPOINT if swarm else "",
-                        llm_base_url="http://llm.example.com/v1" if llm_transport else "",
+                        llm_base_url="https://llm.example.com/v1" if llm_transport else "",
                         llm_model="m" if llm_transport else "", **settings_overrides)
     store = Store(tmp_path / "onto-data.db")
     app = create_app(settings, store=store, hub_transport=httpx.MockTransport(hub.handle), opener=opener,
@@ -312,13 +313,15 @@ def add_connector(env: Env, name: str = "运行数据库") -> str:
                            json={"name": name, "type": "postgresql",
                                  "config": {"host": "db.example.com", "database": "ops", "user": "reader"},
                                  "secrets": {"password": secrets.token_urlsafe(12)}})
-    assert resp.status_code == 201, resp.text
+    if resp.status_code != 201:
+        raise AssertionError(resp.text)
     return resp.json()["id"]
 
 
 def run_auto(env: Env, version: str = "1.3.0", **body: Any) -> list[tuple[str, dict[str, Any]]]:
     resp = env.client.post(f"/v1/packages/{PKG}/versions/{version}/mapping/auto", headers=env.headers(), json=body)
-    assert resp.status_code == 202, resp.text
+    if resp.status_code != 202:
+        raise AssertionError(resp.text)
     return job_events(env, resp.json()["job_id"])
 
 
@@ -341,11 +344,14 @@ def mapped(env):
     """The demo package mapped by the automatic configuration onto the SQLite tables."""
     env.connector_id = add_connector(env)
     events = run_auto(env)
-    assert events[-1][0] == "finished" and events[-1][1]["ok"], events[-1]
+    last = events[-1]
+    if last[0] != "finished" or not last[1].get("ok"):
+        raise AssertionError(last)
     return env
 
 
 def mapping_of(env: Env, version: str = "1.3.0") -> dict[str, Any]:
     resp = env.client.get(f"/v1/packages/{PKG}/versions/{version}/mapping", headers=env.headers())
-    assert resp.status_code == 200, resp.text
+    if resp.status_code != 200:
+        raise AssertionError(resp.text)
     return resp.json()

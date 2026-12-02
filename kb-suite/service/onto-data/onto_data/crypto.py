@@ -46,7 +46,7 @@ class SecretBox:
     def __init__(self, master_key: bytes) -> None:
         if len(master_key) != KEY_BYTES:
             raise SecretError("the master key must be 32 bytes")
-        self._aead = AESGCM(master_key)
+        self._aead = AESGCM(master_key)  # NOSONAR(S4787) AES-256-GCM, fresh random nonce per value
 
     def seal(self, secrets: dict[str, str], *, context: str) -> str:
         nonce = os.urandom(NONCE_BYTES)
@@ -54,7 +54,7 @@ class SecretBox:
         sealed = self._aead.encrypt(nonce, plain, context.encode("utf-8"))
         return PREFIX + base64.b64encode(nonce + sealed).decode("ascii")
 
-    def open(self, token: str, *, context: str) -> dict[str, str]:
+    def unseal(self, token: str, *, context: str) -> dict[str, str]:
         if not token:
             return {}
         if not token.startswith(PREFIX):

@@ -5,26 +5,44 @@
 
 import argparse
 import json
+import logging
 import math
 import sys
+from typing import TextIO
 
 LIMIT = 6.0  # 《补水泵运行维护手册》：每小时启停超过 6 次时检查定压控制参数
 
 
-def fail(code: str, message: str) -> None:
-    print("ONTO_PUBLIC_ERROR:" + json.dumps({"code": code, "message": message}, ensure_ascii=False), file=sys.stderr)
-    sys.exit(1)
+class PublicError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def emit(stream: TextIO, message: str) -> None:
+    logger = logging.getLogger(__name__)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.info("%s", message)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         head, _, detail = message.partition(": ")
         if head == "the following arguments are required":
-            fail("MISSING_ARGUMENT", "缺少参数 " + detail)
+            raise PublicError("MISSING_ARGUMENT", "缺少参数 " + detail)
         if head.startswith("argument "):
             name = head.removeprefix("argument ")
-            fail("INVALID_ARGUMENT", name + (" " + detail if detail.startswith("要") else " 的值不对"))
-        fail("INVALID_ARGUMENT", "有不认识的参数")
+            raise PublicError("INVALID_ARGUMENT", name + (" " + detail if detail.startswith("要") else " 的值不对"))
+        raise PublicError("INVALID_ARGUMENT", "有不认识的参数")
 
 
 def number(text: str) -> float:
@@ -46,22 +64,29 @@ def count(text: str) -> int:
 
 def compute(starts: int, run_hours: float) -> dict:
     if starts < 0:
-        fail("OUT_OF_RANGE", "--starts 不能是负数")
+        raise PublicError("OUT_OF_RANGE", "--starts 不能是负数")
     if not 0 <= run_hours <= 24:
-        fail("OUT_OF_RANGE", "--run-hours 要在 0～24 之间")
+        raise PublicError("OUT_OF_RANGE", "--run-hours 要在 0～24 之间")
     rate = round(starts / max(1.0, run_hours), 1)
     switch = rate > LIMIT
     reason = f"启停频次 {rate} 次/小时，超过 {LIMIT:g} 次/小时" if switch else ""
     return {"start_rate": rate, "switch": switch, "reason": reason, "limit": LIMIT}
 
 
-def main() -> None:
+def main() -> int:
     parser = Parser(description=__doc__)
     parser.add_argument("--starts", type=count, required=True, help="当日启动次数")
     parser.add_argument("--run-hours", type=number, required=True, help="当日运行小时，h")
-    args = parser.parse_args()
-    print(json.dumps(compute(args.starts, args.run_hours), ensure_ascii=False))
+    try:
+        args = parser.parse_args()
+        result = compute(args.starts, args.run_hours)
+    except PublicError as error:
+        payload = {"code": error.code, "message": error.message}
+        emit(sys.stderr, "ONTO_PUBLIC_ERROR:" + json.dumps(payload, ensure_ascii=False))
+        return 1
+    emit(sys.stdout, json.dumps(result, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,6 +1,6 @@
 """Connector records and live connections.
 
-Records live in the store with the secrets sealed; ``open`` decrypts them only to hand them to a driver.
+Records live in the store with the secrets sealed; ``connection`` decrypts them only to hand them to a driver.
 Drivers are blocking, so calls run in worker threads, at most ``connector_concurrency`` at a time per
 connector (contract §8 「每个连接器并发 4」).
 """
@@ -56,7 +56,7 @@ class Connectors:
         if item.get("secret"):
             if self.box is None:
                 raise ApiError("unavailable", "没有配置 ONTODATA_SECRET_KEY，解不开连接器密码")
-            secrets = self.box.open(item["secret"], context=item["id"])
+            secrets = self.box.unseal(item["secret"], context=item["id"])
         return Source(id=item["id"], type=item["type"], config=dict(item["config"]), secrets=secrets,
                       name=item["name"])
 
@@ -82,7 +82,7 @@ class Connectors:
             return GraphConnector(source, limits=self.limits, policy=self.policy)
         return SqlConnector(source, limits=self.limits, policy=self.policy)
 
-    def open(self, item: dict[str, Any]) -> Any:
+    def connection(self, item: dict[str, Any]) -> Any:
         cached = self._live.get(item["id"])
         if cached is not None and cached[0] == item["updated_at"]:
             return cached[1]

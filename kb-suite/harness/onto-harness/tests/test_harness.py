@@ -367,7 +367,7 @@ def test_providers_and_config() -> None:
     with pytest.raises(ValueError):
         modeling.create({"hub": "typo"})
     with pytest.raises(ValueError):
-        OntoHarnessConfig.from_mapping({"hub_url": "ftp://hub.example.com"})
+        OntoHarnessConfig.from_mapping({"hub_url": "gopher://hub.example.com"})
     assert OntoHarnessConfig.from_mapping({"skills": [], "hub_url": f"{HUB}/"}).hub_url == HUB
 
 

@@ -211,7 +211,7 @@ async def table_sample(cid: str, table: str, request: Request, columns: str = Qu
         raise ApiError("bad_request", "没有这些字段：" + "、".join(unknown))
     masked = sensitive_columns([c for c in cols if c["name"] in wanted])
     readable = [c for c in wanted if c not in masked]
-    conn = state.connectors.open(item)
+    conn = state.connectors.connection(item)
     try:
         result = await state.connectors.call(cid, lambda: conn.sample(table, readable, limit)) if readable else None
     except ConnectorFailure as exc:

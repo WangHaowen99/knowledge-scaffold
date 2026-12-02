@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 
 import pytest
 
@@ -167,13 +168,15 @@ def test_persisted_events_and_urls():
 
 def test_settings_refuse_impossible_combinations():
     base = {"CONSUMER_ADAPTER_ENGINE_URL": "https://consumer.example.com", "CONSUMER_ADAPTER_KEYS": "a=B:read"}
+    service_password = secrets.token_urlsafe(12)
     with pytest.raises(ValueError, match="identity=exchange"):
         Settings.from_env({**base, "CONSUMER_ADAPTER_RELAY_URL": "https://adapter.example.com/"})
     with pytest.raises(ValueError, match="RELAY_URL"):
         Settings.from_env({**base, "CONSUMER_ADAPTER_IDENTITY": "static", "CONSUMER_ADAPTER_SERVICE_USERNAME": "s",
-                           "CONSUMER_ADAPTER_SERVICE_PASSWORD": "p"})
+                           "CONSUMER_ADAPTER_SERVICE_PASSWORD": service_password})
     settings = Settings.from_env({**base, "CONSUMER_ADAPTER_IDENTITY": "static", "CONSUMER_ADAPTER_TRUST_MODE": "off",
-                                  "CONSUMER_ADAPTER_SERVICE_USERNAME": "s", "CONSUMER_ADAPTER_SERVICE_PASSWORD": "p",
+                                  "CONSUMER_ADAPTER_SERVICE_USERNAME": "s",
+                                  "CONSUMER_ADAPTER_SERVICE_PASSWORD": service_password,
                                   "CONSUMER_ADAPTER_GATEWAY_MODE": "direct",
                                   "CONSUMER_ADAPTER_SANDBOX_MODE": "jiuwenbox"})
     assert settings.sandbox_mode == "jiuwenbox" and settings.gateway_mode == "direct"

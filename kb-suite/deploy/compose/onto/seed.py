@@ -120,8 +120,8 @@ def main(env: dict[str, str] | None = None, write: Callable[[str], Any] = sys.st
         write("trust layer on: both calls need a user; check the package on the package page\n")
         describe_connectors(write)
         return OK
-    hub_url = env.get("ONTOHUB_URL", "http://onto-hub:8080")
-    data_url = env.get("ONTODATA_URL", "http://onto-data:8080")
+    hub_url = env.get("ONTOHUB_URL", "http://onto-hub:8080")  # NOSONAR(S5332) deployment-internal address
+    data_url = env.get("ONTODATA_URL", "http://onto-data:8080")  # NOSONAR(S5332) deployment-internal address
     try:
         with _client(hub_url, env.get("ONTOHUB_PLUGIN_KEY", ""), transport) as hub:
             packages = check_packages(hub, write)

@@ -1,5 +1,7 @@
-"""Deleting a package has onto-data drop its mappings (ontology-data/v1 §4.3); onto-data failing or missing
-does not stop the deletion."""
+"""Deleting a package has onto-data drop its mappings (ontology-data/v1 §4.3).
+
+onto-data failing or missing does not stop the deletion.
+"""
 
 from __future__ import annotations
 

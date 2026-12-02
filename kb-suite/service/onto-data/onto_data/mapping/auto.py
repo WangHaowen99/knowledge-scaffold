@@ -248,7 +248,7 @@ class AutoRun:
                 continue
             kind = _kind(item)
             await self.log("ok", f"找到连接器 {item['name']}", kinds.type_of(item["type"])["label"])
-            source = Source(item, kind, schema, conn=self.state.connectors.open(item))
+            source = Source(item, kind, schema, conn=self.state.connectors.connection(item))
             if kind == kinds.RELATIONAL:
                 dialect = source.conn.dialect if isinstance(source.conn, SqlConnector) else "postgres"
                 source.tables = engine.tables_of(schema, dialect)

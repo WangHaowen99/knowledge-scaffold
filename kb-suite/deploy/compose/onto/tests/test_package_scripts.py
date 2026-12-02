@@ -1,6 +1,9 @@
-"""The demo package's scripts as the consumer runs them: ``python <script> --flag value``, a JSON object on stdout,
-and on failure a non-zero exit with one ``ONTO_PUBLIC_ERROR:{code, message}`` line on stderr. The parameter table
-of each script's ``.md`` (the first table of its body, which is all the consumer reads) matches the script's flags."""
+"""The demo package's scripts as the consumer runs them.
+
+``python <script> --flag value``, a JSON object on stdout, and on failure a non-zero exit with one
+``ONTO_PUBLIC_ERROR:{code, message}`` line on stderr. The parameter table of each script's ``.md`` (the first
+table of its body, which is all the consumer reads) matches the script's flags.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "demo" / "package"
 VERSIONS = ("1.2.0", "1.3.0")
-STDLIB = {"argparse", "json", "math", "sys"}
+STDLIB = {"argparse", "json", "logging", "math", "sys", "typing"}
 PUBLIC_ERROR = re.compile(r"^ONTO_PUBLIC_ERROR:(\{.*\})$", re.M)
 CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
@@ -51,7 +54,8 @@ SCRIPTS = [(version, key) for version in VERSIONS for key in CASES]
 
 def run(version: str, key: str, arguments: dict[str, str]) -> subprocess.CompletedProcess[str]:
     argv = [part for flag, value in arguments.items() for part in (flag, value)]
-    return subprocess.run([sys.executable, "-B", str(PACKAGE / version / "scripts" / f"{key}.py"), *argv],
+    command = [sys.executable, "-B", str(PACKAGE / version / "scripts" / f"{key}.py"), *argv]
+    return subprocess.run(command,  # NOSONAR(S4721) fixed argv of this interpreter and the package's own script
                           capture_output=True, text=True, encoding="utf-8", timeout=30, check=False)
 
 
@@ -63,6 +67,16 @@ def public_error(completed: subprocess.CompletedProcess[str]) -> dict:
     payload = json.loads(match.group(1))
     assert CODE.fullmatch(payload["code"]) and payload["message"]
     return payload
+
+
+def imported_roots(source: str) -> set[str]:
+    roots = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            roots.add(node.module.split(".")[0])
+    return roots
 
 
 def frontmatter_and_body(path: Path) -> tuple[str, str]:
@@ -115,11 +129,7 @@ def test_descriptor_matches_script(version: str, key: str) -> None:
     assert [row["CLI 参数"] for row in table] == list(CASES[key][0])
     assert all(row["参数 key"] == row["CLI 参数"].removeprefix("--").replace("-", "_") for row in table)
     source = (PACKAGE / version / "scripts" / f"{key}.py").read_text(encoding="utf-8")
-    imported = {alias.name.split(".")[0] for node in ast.walk(ast.parse(source))
-                if isinstance(node, ast.Import) for alias in node.names}
-    imported |= {node.module.split(".")[0] for node in ast.walk(ast.parse(source))
-                 if isinstance(node, ast.ImportFrom) and node.module}
-    assert imported <= STDLIB
+    assert imported_roots(source) <= STDLIB
 
 
 def test_the_loss_rate_script_leaves_the_lines_to_the_rules() -> None:

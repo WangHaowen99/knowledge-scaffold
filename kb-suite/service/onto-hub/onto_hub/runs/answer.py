@@ -24,8 +24,8 @@ from .llm import StructuredModel
 _EV = r"(?<![0-9A-Za-z_])ev_[0-9A-Za-z]{8,64}(?![0-9A-Za-z_])"
 _EV_LABEL = r"(?:(?:ctx|evidence[ _]?ids?|证据编号|证据号|运行证据|证据|详见|参见|见)\s*[:：=]?\s*)?"
 _EV_GROUP = _EV_LABEL + _EV + r"(?:\s*(?:[,，、;；]|和|与|及)\s*" + _EV_LABEL + _EV + r")*"
-_MARK = re.compile(r"\s*[\[【(（]\s*" + _EV_GROUP + r"\s*[\]】)）]")
-_LOOSE_MARK = re.compile(r"\s*[,，、;；:：]?\s*" + _EV_GROUP)
+_MARK = re.compile(rf"\s*[\[【(（]\s*{_EV_GROUP}\s*[\]】)）]")
+_LOOSE_MARK = re.compile(rf"\s*[,，、;；:：]?\s*{_EV_GROUP}")
 _MARK_ID = re.compile(_EV)
 _EMPTY_BRACKETS = re.compile(r"\s*[\[【(（]\s*[,，、;；:：]?\s*[\]】)）]")
 _BRACKET_LEAD = re.compile(r"([\[【(（])\s*[,，、;；]\s*")

@@ -208,8 +208,6 @@ class Watcher:
                 async for envelope in self.engine.stream(self.path, params, last_id):
                     self._note(envelope)
                     await self.queue.put(envelope)
-            except asyncio.CancelledError:
-                raise
             except (ApiError, httpx.HTTPError) as exc:
                 logger.info("engine stream %s dropped: %s", self.path, type(exc).__name__)
             await asyncio.sleep(self.backoff_s)
@@ -305,8 +303,6 @@ class RunDriver:
             else:
                 await self._guided()
             await self._conclude()
-        except asyncio.CancelledError:
-            raise
         except RunCancelled:
             await self._finish("cancelled")
         except StepFailed as exc:
@@ -746,8 +742,8 @@ class RunDriver:
         register new ones. The assistant's last words that wait for the user go out as a message, card or not."""
         for _ in range(PUBLISH_DECISION_ROUNDS):
             await self._forward_waiting_words()
-            asked = {str(item.get("id")) for item in
-                     _pending_questions(await self._blueprint_questions(), goal_only=False)}
+            pending = _pending_questions(await self._blueprint_questions(), goal_only=False)
+            asked = {str(item.get("id")) for item in pending}
             self.forced["validate"] = "waiting_user"
             try:
                 waited = await self._decisions()
@@ -773,8 +769,8 @@ class RunDriver:
         self.current_step = "validate"
         tickets = "、".join(tr.decision_ticket(qid) for qid in question_ids)
         action = Action("start", node=tr.NODE["validate"])
-        hint = "\n\n".join(part for part in (f"用户刚答了{tickets}：先照答案改好对应的文档并标记落实，再做校验。",
-                                             await self._hint("validate", action)) if part)
+        lead = f"用户刚答了{tickets}：先照答案改好对应的文档并标记落实，再做校验。"
+        hint = "\n\n".join(part for part in (lead, await self._hint("validate", action)) if part)
         task_id = await self._execute("validate", action, hint)
         await self._wait_round(task_id)
         await self._drive_step("validate")

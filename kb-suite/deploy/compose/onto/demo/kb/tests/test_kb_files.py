@@ -1,5 +1,8 @@
-"""The committed files of the demo knowledge base: the pages the demo cites, the nameplate sheet against the demo
-database, every source the demo package cites, no duties of the operation team, synthetic metadata, sizes."""
+"""The committed files of the demo knowledge base.
+
+The pages the demo cites, the nameplate sheet against the demo database, every source the demo package cites, no
+duties of the operation team, synthetic metadata, sizes.
+"""
 
 from __future__ import annotations
 
@@ -39,7 +42,10 @@ def pdf_pages(path: Path) -> list[str]:
 
 def docx_text(path: Path) -> str:
     document = open_docx(path)
-    cells = [cell.text for grid in document.tables for row in grid.rows for cell in row.cells]
+    cells = []
+    for grid in document.tables:
+        for row in grid.rows:
+            cells.extend(cell.text for cell in row.cells)
     return flat("".join(p.text for p in document.paragraphs) + "".join(cells))
 
 
@@ -151,11 +157,19 @@ def test_every_source_the_demo_package_cites_in_the_knowledge_base_is_there_on_i
 
 
 def _all_blocks() -> list[str]:
-    blocks = [block for spec in kb_content.DOCUMENTS for page in spec.pages for block in page.blocks]
+    blocks = []
+    for spec in kb_content.DOCUMENTS:
+        for page in spec.pages:
+            blocks.extend(page.blocks)
     texts = [block[1] for block in blocks if block[0] != "toc" and isinstance(block[1], str)]
-    tables = [str(cell) for block in blocks if block[0] == "table" for row in block[1] for cell in row]
-    sheets = [str(cell) for book in kb_content.WORKBOOKS for sheet in book.sheets for row in sheet.rows
-              for cell in row]
+    tables = []
+    for block in blocks:
+        if block[0] == "table":
+            tables.extend(str(cell) for row in block[1] for cell in row)
+    sheets = []
+    for book in kb_content.WORKBOOKS:
+        for sheet in book.sheets:
+            sheets.extend(str(cell) for row in sheet.rows for cell in row)
     return texts + tables + sheets
 
 

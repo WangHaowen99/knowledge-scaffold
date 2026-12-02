@@ -147,7 +147,7 @@ def value_loader(state: State) -> Any:
         schema = await state.schema(item)
         table = next((t for t in schema.get("tables") or [] if t["name"] == f.table), None)
         column = next((c for c in (table or {}).get("columns") or [] if c["name"] == f.column), None)
-        conn = state.connectors.open(item)
+        conn = state.connectors.connection(item)
         if column is None or is_sensitive(column["name"], column.get("comment")):
             return None
         try:

@@ -28,7 +28,8 @@ DOCKER = shutil.which("docker") or "docker"
 
 
 def _docker(*args: str) -> str:
-    return subprocess.run([DOCKER, *args], check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(  # NOSONAR(S4721) test-only docker CLI, argv list without a shell
+        [DOCKER, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture(scope="module")
@@ -43,8 +44,9 @@ def graph():
         port = int(_docker("port", name, "7687/tcp").splitlines()[0].rsplit(":", 1)[1])
         deadline = time.time() + 120
         while time.time() < deadline:
-            done = subprocess.run([DOCKER, "exec", name, "cypher-shell", "-u", "neo4j", "-p", password,
-                                   "-f", "/seed/neo4j.cypher"], capture_output=True, text=True, check=False)
+            done = subprocess.run(  # NOSONAR(S4721) test-only docker CLI, argv list without a shell
+                [DOCKER, "exec", name, "cypher-shell", "-u", "neo4j", "-p", password, "-f", "/seed/neo4j.cypher"],
+                capture_output=True, text=True, check=False)
             if done.returncode == 0:
                 break
             time.sleep(2)
@@ -56,7 +58,8 @@ def graph():
         yield conn
         conn.close()
     finally:
-        subprocess.run([DOCKER, "rm", "-f", name], capture_output=True, check=False)
+        subprocess.run(  # NOSONAR(S4721) test-only docker CLI, argv list without a shell
+            [DOCKER, "rm", "-f", name], capture_output=True, check=False)
 
 
 def test_connection_and_schema(graph):

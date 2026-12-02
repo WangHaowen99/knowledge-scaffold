@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 import sys
@@ -76,7 +77,7 @@ async def shortest_sequence() -> dict:
         app = create_app(settings)
         headers = {"Authorization": f"Bearer {key}", "X-User-Id": "contract-test"}
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://adapter.example.org", headers=headers,
+        async with httpx.AsyncClient(transport=transport, base_url="https://adapter.example.org", headers=headers,
                                      timeout=120) as client:
             try:
                 return await _sequence(app, client)
@@ -158,8 +159,28 @@ async def test_shortest_sequence_against_real_stack():
     await shortest_sequence()
 
 
-if __name__ == "__main__":
+def _emit(message: str) -> None:
+    """Write one line to stdout through logging, unformatted."""
+    logger = logging.getLogger("modeling_adapter.contract")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    try:
+        logger.info("%s", message)
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+
+
+def main() -> int:
     if not REAL_URL:
-        sys.stdout.write("skipped: set MODELING_ADAPTER_REAL_URL to run against a real PR 555 stack\n")
-        sys.exit(0)
-    sys.stdout.write(json.dumps(asyncio.run(shortest_sequence()), ensure_ascii=False) + "\n")
+        _emit("skipped: set MODELING_ADAPTER_REAL_URL to run against a real PR 555 stack")
+        return 0
+    _emit(json.dumps(asyncio.run(shortest_sequence()), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -63,7 +63,7 @@ async def plan_for(state: State, mapping: dict[str, Any], key: str, args: Args) 
     obj = find_object(mapping, key)
     if obj is not None and primary_table(obj) is not None and not obj.get("removed"):
         item = state.connectors.get(obj["connector_id"])
-        conn = state.connectors.open(item)
+        conn = state.connectors.connection(item)
         schema = await state.schema(item)
         types = {(t["name"], c["name"]): c.get("type") or "" for t in schema.get("tables") or []
                  for c in t.get("columns") or []}
@@ -74,7 +74,7 @@ async def plan_for(state: State, mapping: dict[str, Any], key: str, args: Args) 
     if found is None:
         raise ApiError("not_found", f"对象「{key}」没有映射")
     item = state.connectors.get(found[0])
-    return build_cypher(key, found[1], args, found[0]), item, state.connectors.open(item)
+    return build_cypher(key, found[1], args, found[0]), item, state.connectors.connection(item)
 
 
 def _schema_of(conn: Any) -> str | None:

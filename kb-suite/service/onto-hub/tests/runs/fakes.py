@@ -195,6 +195,7 @@ MODELING_PHASE_1 = [
                             {"id": "operations", "state": "waiting_user"}]}),
     (8, "finished", {"state": "waiting_user"}),
 ]
+_DONE_STEPS = ("research", "objects", "operations", "rules_metrics", "validate")
 MODELING_PHASE_2 = [
     (9, "question.resolved", {"question_id": "q1", "option_id": "o1", "by": "user"}),
     (10, "message", {"text": "提取操作：新增「管网泄漏处置」「分段关阀」「补水量核算」。"}),
@@ -218,8 +219,7 @@ MODELING_PHASE_2 = [
         {"id": "mapping", "label": "映射", "status": "warn", "value": "0 / 18", "blocking": False}]}),
     (16, "ready_to_publish", {"counts": {"objects": 18, "operations": 11, "rules": 13, "metrics": 6, "scripts": 7},
                               "delta": {"operations": 3, "rules": 3}}),
-    (17, "steps", {"items": [{"id": s, "state": "done"} for s in
-                             ("research", "objects", "operations", "rules_metrics", "validate")]
+    (17, "steps", {"items": [{"id": s, "state": "done"} for s in _DONE_STEPS]
                    + [{"id": "publish", "state": "pending"}]}),
     (18, "finished", {"state": "completed"}),
 ]

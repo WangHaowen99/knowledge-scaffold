@@ -63,7 +63,7 @@ def service_key(monkeypatch):
 
 def settings_for(engine_url: str, data_dir, **overrides) -> Settings:
     values = dict(engine_url=engine_url, keys=f"hub={KEY_VAR}:read,write", trust_mode="off", identity="static",
-                  data_dir=str(data_dir), poll_s=0.05, ontohub_url="http://onto-hub.example.org")
+                  data_dir=str(data_dir), poll_s=0.05, ontohub_url="https://onto-hub.example.org")
     values.update(overrides)
     return Settings(**values)
 
@@ -72,7 +72,7 @@ class Adapter:
     def __init__(self, app, key: str) -> None:
         self.app = app
         self.key = key
-        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://adapter.example.org")
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://adapter.example.org")
 
     def headers(self, user: str = "alice", **extra: str) -> dict:
         return {"Authorization": f"Bearer {self.key}", "X-User-Id": user, **extra}
