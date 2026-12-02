@@ -111,12 +111,8 @@ def map_snapshot(snapshot: Snapshot) -> Desired:
     for share in snapshot.shares:
         members = organizations.get(share.org, {})
         library = libraries.get(share.item)
-        if (
-            share.source not in members
-            or library is None
-            or library.tenant != share.source
-            or share.permission not in ORG_TIERS
-        ):
+        invalid_library = library is None or library.tenant != share.source
+        if share.source not in members or invalid_library or share.permission not in ORG_TIERS:
             continue
         rank = org_tiers.index(share.permission)
         for tier in org_tiers[: rank + 1]:

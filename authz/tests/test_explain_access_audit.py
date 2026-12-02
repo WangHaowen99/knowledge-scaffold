@@ -71,12 +71,8 @@ class FakeExplainConnection:
                 if link["platform_user"] != platform_uid:
                     continue
                 for p in self.principals:
-                    if (
-                        p["type"] == "user"
-                        and p["id"] == link["external_user"]
-                        and p["source"] != "platform"
-                        and p["enabled"]
-                    ):
+                    is_external_user = p["type"] == "user" and p["source"] != "platform"
+                    if is_external_user and p["id"] == link["external_user"] and p["enabled"]:
                         results.append(
                             {
                                 "id": p["id"],
@@ -98,9 +94,13 @@ class FakeExplainConnection:
             res_type, res_id, parent_space = args
             out = []
             for g in self.grants:
-                if (g["resource_type"] == res_type and g["resource_id"] == res_id) or (
-                    parent_space is not None and g["resource_type"] == "space" and g["resource_id"] == parent_space
-                ):
+                direct_match = g["resource_type"] == res_type and g["resource_id"] == res_id
+                space_match = (
+                    parent_space is not None
+                    and g["resource_type"] == "space"
+                    and g["resource_id"] == parent_space
+                )
+                if direct_match or space_match:
                     out.append(g)
             return sorted(out, key=lambda x: x["id"])
         raise AssertionError(f"unexpected fetch: {query}")

@@ -284,6 +284,7 @@ def build_gateway_trace(
     stopped_at_gateway = False
     gateway_stop_reason: str | None = None
 
+    inferred_enforce_deny = inferred and mode == "enforce" and backend_authz
     if http_status == 401 and effective_code == "end_user_token_required":
         stopped_at_gateway = True
         gateway_stop_reason = "enforce 模式缺少用户令牌，网关拦截（401）"
@@ -296,7 +297,7 @@ def build_gateway_trace(
     elif http_status == 503 and effective_code == "authz_unavailable":
         stopped_at_gateway = True
         gateway_stop_reason = "权限服务不可用，网关拦截（503）"
-    elif http_status == 404 and (has_denied_log or (inferred and mode == "enforce" and backend_authz)):
+    elif http_status == 404 and (has_denied_log or inferred_enforce_deny):
         stopped_at_gateway = True
         gateway_stop_reason = "权限拒绝，网关在 enforce 模式下返回 404"
     elif http_status == 403 and effective_code == "create_in_backend_ui":

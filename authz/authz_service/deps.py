@@ -22,7 +22,9 @@ class KeyRing:
             name, _, source = caller_part.partition("@")
             env_name, _, raw_caps = spec.partition(":")
             caps = frozenset(part.strip() for part in raw_caps.split(",") if part.strip())
-            if not NAME.fullmatch(name) or name in names or not caps or caps - CAPABILITIES:
+            invalid_name = not NAME.fullmatch(name) or name in names
+            invalid_caps = not caps or bool(caps - CAPABILITIES)
+            if invalid_name or invalid_caps:
                 raise ValueError("invalid or duplicate caller configuration")
             if source and source != "platform" and source not in sources:
                 raise ValueError("unknown caller source")

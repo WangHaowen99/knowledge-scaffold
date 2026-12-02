@@ -1,4 +1,5 @@
 from collections import defaultdict
+from typing import NamedTuple
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -7,6 +8,16 @@ from .config import Caller
 from .schemas import Delta, GrantInput
 
 EXPIRY_ERROR = "只有 agent 主体支持 expires_at"
+
+
+class GrantValues(NamedTuple):
+    subject_type: str
+    subject_id: str
+    role: str
+    resource_type: str
+    resource_id: str
+    expires_at: object
+    note: object
 
 
 def keyed(items, key):
@@ -123,7 +134,9 @@ class Sync:
                 if mode == "register":
                     desired = previous | desired
             for (kind, _), parent in desired.items():
-                if kind == "space" and parent is not None or kind == "kb" and ("space", parent) not in desired:
+                invalid_space = kind == "space" and parent is not None
+                invalid_kb = kind == "kb" and ("space", parent) not in desired
+                if invalid_space or invalid_kb:
                     raise HTTPException(
                         422, "kb requires a registered parent space in the same source; spaces have no parent"
                     )
@@ -276,12 +289,10 @@ class Sync:
                     "SELECT id,source,email FROM principals WHERE type='user' AND email IS NOT NULL"
                 )
                 desired_links = automatic_pairs(all_users)
-                previous_links = {
-                    (row["platform_user"], row["external_user"])
-                    for row in await connection.fetch(
-                        "SELECT platform_user,external_user FROM user_links WHERE method='email_auto'"
-                    )
-                }
+                link_rows = await connection.fetch(
+                    "SELECT platform_user,external_user FROM user_links WHERE method='email_auto'"
+                )
+                previous_links = {(row["platform_user"], row["external_user"]) for row in link_rows}
                 if desired_links == previous_links:
                     return
         async with self.store.mutation(caller.name, "identity.platform_users", "platform") as connection:
@@ -322,13 +333,11 @@ class Sync:
 
     async def list_roles(self, caller):
         async with self.store.read() as (connection, _):
-            return [
-                dict(row)
-                for row in await connection.fetch(
-                    "SELECT * FROM roles WHERE $1::text IS NULL OR source IS NULL OR source=$1 ORDER BY id",
-                    caller.source,
-                )
-            ]
+            rows = await connection.fetch(
+                "SELECT * FROM roles WHERE $1::text IS NULL OR source IS NULL OR source=$1 ORDER BY id",
+                caller.source,
+            )
+            return [dict(row) for row in rows]
 
     async def put_role(self, caller, identifier, role):
         permissions = self.roles.validate_custom(role.resource_type, role.permissions)
@@ -336,7 +345,8 @@ class Sync:
             self.source(caller, caller.source)
         async with self.store.mutation(caller.name, "role.put", identifier) as connection:
             existing = await connection.fetchrow("SELECT * FROM roles WHERE id=$1", identifier)
-            if existing and (existing["preset"] or caller.source is not None and caller.source != existing["source"]):
+            outside_source = caller.source is not None and caller.source != existing["source"] if existing else False
+            if existing and (existing["preset"] or outside_source):
                 raise HTTPException(403, "role is read-only or outside caller source")
             if existing and existing["resource_type"] != role.resource_type:
                 used = await connection.fetchval("SELECT EXISTS(SELECT 1 FROM grants WHERE role=$1)", identifier)
@@ -384,8 +394,8 @@ class Sync:
         return role
 
     @staticmethod
-    def grant_values(grant):
-        return (
+    def grant_values(grant) -> GrantValues:
+        return GrantValues(
             grant.subject.type,
             grant.subject.id,
             grant.role,

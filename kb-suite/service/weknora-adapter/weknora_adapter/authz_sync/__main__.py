@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import sys
 
 from .client import Client, ClientError
 from .compare import Comparison, compare_authz, compare_observed, read_private
@@ -8,6 +9,17 @@ from .config import Config, ConfigurationError, fixture_paths
 from .reader import Reader
 from .reference import Reference
 from .runner import configured_runner
+
+
+def _emit(text: str) -> None:
+    out = logging.getLogger(f"{__name__}.stdout")
+    if not out.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        out.addHandler(handler)
+        out.propagate = False
+        out.setLevel(logging.INFO)
+    out.info("%s", text)
 
 
 async def execute(command):
@@ -25,7 +37,7 @@ async def execute(command):
         result = Comparison()
         await compare_authz(reference, client, result)
         compare_observed(reference, fixture, observed, result)
-        print(f"阶段：{fixture['phase']}\n\n{result.markdown()}")
+        _emit(f"阶段：{fixture['phase']}\n\n{result.markdown()}")
         return int(any(result.mismatches.values()))
     finally:
         await client.aclose()
@@ -35,7 +47,7 @@ def main():
     parser = argparse.ArgumentParser(description="Synchronize or compare WeKnora authorization")
     parser.add_argument("command", choices=("once", "run", "compare"))
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")  # NOSONAR(S4792) service log format, no secrets
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         return asyncio.run(execute(args.command))

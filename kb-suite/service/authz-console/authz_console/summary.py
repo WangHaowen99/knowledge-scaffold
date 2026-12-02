@@ -194,13 +194,13 @@ def summarize_account_from_explains(
 
             steps = path.get("steps") if isinstance(path.get("steps"), list) else []
             via = path.get("via")
-            parsed_groups = [
-                parsed
-                for step in steps
-                if isinstance(step, dict) and step.get("kind") == "group"
-                for parsed in [parse_weknora_group(step.get("display_name"), step.get("id"))]
-                if parsed is not None
-            ]
+            parsed_groups: list[dict[str, Any]] = []
+            for step in steps:
+                if not isinstance(step, dict) or step.get("kind") != "group":
+                    continue
+                parsed = parse_weknora_group(step.get("display_name"), step.get("id"))
+                if parsed is not None:
+                    parsed_groups.append(parsed)
 
             matched_group = False
             for grp in parsed_groups:
@@ -244,7 +244,8 @@ def summarize_account_from_explains(
 
     total_count = len(kb_catalog)
 
-    if not linked and accessible_count == 0 and not workspace_roles and not shared_spaces and not direct_roles:
+    no_roles = not workspace_roles and not shared_spaces and not direct_roles
+    if not linked and accessible_count == 0 and no_roles:
         summary_text = "未关联 WeKnora 账号，没有任何库的权限"
     else:
         segments: list[str] = []

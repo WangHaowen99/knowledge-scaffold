@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import secrets
 from time import monotonic, time
 from typing import Any
 
@@ -113,12 +114,12 @@ def _sample_sync() -> dict[str, Any]:
 
 def _settings(**overrides: Any) -> Settings:
     base = dict(
-        auth_server_url="http://auth.example.test",
+        auth_server_url="https://auth.example.test",
         auth_server_admin_token=SECRET_AUTH_TOKEN,
-        authz_url="http://authz.example.test",
+        authz_url="https://authz.example.test",
         authz_admin_key=SECRET_AUTHZ_ADMIN,
         authz_access_key=SECRET_AUTHZ_ACCESS,
-        weknora_adapter_url="http://adapter.example.test",
+        weknora_adapter_url="https://adapter.example.test",
         weknora_adapter_admin_key=SECRET_ADAPTER,
         allowed_hosts="testserver,localhost,127.0.0.1",
     )
@@ -274,7 +275,11 @@ class MockBackend:
 def _login_client(mock: MockBackend, settings: Settings | None = None) -> tuple[TestClient, Any]:
     app = create_app(settings=settings or _settings(), transport=httpx.MockTransport(mock.handler))
     client = TestClient(app)
-    resp = client.post("/api/auth/login", json={"username": mock.userinfo_username, "password": "pw"}, headers=CSRF)
+    resp = client.post(
+        "/api/auth/login",
+        json={"username": mock.userinfo_username, "password": secrets.token_hex(8)},
+        headers=CSRF,
+    )
     return client, resp
 
 
@@ -587,7 +592,11 @@ def test_session_auto_refreshes_expired_access_token_within_ttl() -> None:
 
     app = create_app(settings=_settings(), transport=httpx.MockTransport(handler))
     client = TestClient(app)
-    resp = client.post("/api/auth/login", json={"username": "admin", "password": "pw"}, headers=CSRF)
+    resp = client.post(
+        "/api/auth/login",
+        json={"username": "admin", "password": secrets.token_hex(8)},
+        headers=CSRF,
+    )
     assert resp.status_code == 200
     assert "Max-Age=18000" in resp.headers.get("set-cookie", "")
 

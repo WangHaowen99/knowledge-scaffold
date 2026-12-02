@@ -1,15 +1,28 @@
 import fcntl
 import ipaddress
 import json
+import logging
 import os
 import re
 import stat
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+def emit(text):
+    out = logging.getLogger("authz_fixture.stdout")
+    if not out.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        out.addHandler(handler)
+        out.propagate = False
+        out.setLevel(logging.INFO)
+    out.info("%s", text)
 
 
 DIRECTORY = Path.home() / ".config" / "ks-authz"
@@ -48,7 +61,13 @@ class FixtureError(Exception):
 
 
 def private_read(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as stream:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        stream = os.fdopen(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    with stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
             raise FixtureError("本地状态文件必须由当前用户持有且权限为 600")
@@ -72,7 +91,7 @@ def private_write(path, data):
 @contextmanager
 def exclusive():
     DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
-    descriptor = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    descriptor = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, 0o700)
     try:
         info = os.fstat(descriptor)
         if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
@@ -139,14 +158,9 @@ class API:
             loopback = ipaddress.ip_address(url.hostname or "").is_loopback
         except ValueError:
             loopback = url.hostname == "localhost"
-        if (
-            not loopback
-            or url.scheme not in ("http", "https")
-            or url.username is not None
-            or url.path not in ("", "/api/v1")
-            or url.query
-            or url.fragment
-        ):
+        invalid_origin = not loopback or url.scheme not in ("http", "https") or url.username is not None
+        invalid_path = url.path not in ("", "/api/v1") or bool(url.query or url.fragment)
+        if invalid_origin or invalid_path:
             raise FixtureError("WEKNORA_BASE_URL 必须指向本机回环实例，可带 /api/v1")
         self.origin = f"{url.scheme}://{url.netloc}"
         self.client = build_opener(ProxyHandler({}), NoRedirect())
@@ -165,15 +179,19 @@ class API:
         request = Request(url, headers=headers, method=method, data=None if data is None else json.dumps(data).encode())
         try:
             try:
-                response = self.client.open(request, timeout=15)
+                with self.client.open(request, timeout=15) as response:
+                    status = response.code
+                    try:
+                        payload = json.load(response)
+                    except ValueError:
+                        payload = {}
             except HTTPError as error:
-                response = error
-            with response:
-                status = response.code
-                try:
-                    payload = json.load(response)
-                except (ValueError, UnicodeError):
-                    payload = {}
+                with error:
+                    status = error.code
+                    try:
+                        payload = json.load(error)
+                    except ValueError:
+                        payload = {}
         except (OSError, URLError):
             raise FixtureError(f"{method} {self.safe_path(path)}：连接失败或超时") from None
         return status, payload if isinstance(payload, dict) else {}

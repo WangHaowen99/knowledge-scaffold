@@ -196,7 +196,7 @@ async def test_decision_expansion_intersection_and_disabled(roles):
                 "user:ext%3Awk/user_demo": ["kb:wk_demo"],
                 "agent:ext%3Awk/agent_demo": ["kb:wk_demo"],
             }
-            return httpx.Response(200, json={"objects": objects[body["user"]]})
+            return httpx.Response(200, json={"objects": objects.get(body["user"], [])})
         assert body["consistency"] == "HIGHER_CONSISTENCY"
         if operation == "check":
             return httpx.Response(200, json={"allowed": body["tuple_key"]["user"] != "user:demo"})
@@ -267,14 +267,18 @@ async def test_connector(paginated):
 
 
 def test_model_matches_cli():
+    docker = shutil.which("docker")
     if shutil.which("fga"):
         command = ["fga"]
     elif (
-        shutil.which("docker")
-        and subprocess.run(["docker", "image", "inspect", "openfga/cli"], capture_output=True).returncode == 0
+        docker
+        and subprocess.run(
+            [docker, "image", "inspect", "openfga/cli"], capture_output=True
+        ).returncode  # NOSONAR(S4721)
+        == 0
     ):
         command = [
-            "docker",
+            docker,
             "run",
             "--rm",
             "--pull=never",
@@ -289,7 +293,7 @@ def test_model_matches_cli():
     else:
         pytest.skip("use a locally installed OpenFGA CLI or pre-pulled openfga/cli image")
     path = str(ROOT / "model/model.fga") if len(command) == 1 else "model.fga"
-    cli = subprocess.check_output(
+    cli = subprocess.check_output(  # NOSONAR(S4721)
         [*command, "model", "transform", "--file", path, "--output-format", "json"], timeout=30
     )
     assert json.loads(cli) == json.loads((ROOT / "model/model.json").read_text())

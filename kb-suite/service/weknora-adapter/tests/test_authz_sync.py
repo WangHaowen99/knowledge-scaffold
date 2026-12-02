@@ -220,8 +220,11 @@ async def test_runner_reports_compare_failure_and_recovers_without_rewriting(syn
     assert runner.latest["comparison"] is None
     assert runner.latest["finished_at"] >= runner.latest["started_at"]
 
+    def alternating(rows, *, context):
+        return [True, False] * (len(rows) // 2)
+
     client.replace.reset_mock()
-    evaluator.evaluate.side_effect = lambda rows, *, context: [True, False] * (len(rows) // 2)
+    evaluator.evaluate.side_effect = alternating
     assert await runner.once()
     client.replace.assert_not_awaited()
     result = runner.latest["comparison"]

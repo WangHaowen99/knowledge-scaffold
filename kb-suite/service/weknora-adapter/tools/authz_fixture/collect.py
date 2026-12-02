@@ -10,6 +10,7 @@ from common import (
     USERS,
     API,
     FixtureError,
+    emit,
     exclusive,
     fixture_for,
     one,
@@ -183,7 +184,7 @@ class Collector:
         if delay > 0:
             if delay > 61:
                 raise FixtureError("短期密钥的到期时间超过预期")
-            print("等待短期密钥过期", flush=True)
+            emit("等待短期密钥过期")
             while time.time() <= expired["expires"]:
                 time.sleep(min(5, max(0.1, expired["expires"] - time.time() + 0.1)))
         tenant = self.fixture["spaces"]["S"]
@@ -240,7 +241,7 @@ def main():
             document["phases"][phase] = collector.run()
             private_write(OBSERVED, document)
             counts = sum(len(collector.contexts[user]) for user in USERS)
-            print(
+            emit(
                 f"阶段 {phase}，用户上下文 {counts}，记录 {len(collector.records)}，"
                 f"检索 HTTP {dict(sorted(collector.search_status.items()))}"
             )

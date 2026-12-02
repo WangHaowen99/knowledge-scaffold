@@ -42,8 +42,8 @@ class Config:
     database: dict = field(repr=False)
     url: str = field(repr=False)
     token: str = field(repr=False)
-    seconds: float = 30
-    compare_seconds: float = 600
+    seconds: float = 30.0
+    compare_seconds: float = 600.0
 
     @classmethod
     def load(cls, *, compare: bool = False):
@@ -72,14 +72,9 @@ class Config:
             _ = parsed.port
         except ValueError:
             raise ConfigurationError("invalid WEKNORA_AUTHZ_URL") from None
-        if (
-            parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
+        invalid_origin = parsed.scheme not in {"http", "https"} or not parsed.hostname
+        has_extra_parts = bool(parsed.username or parsed.password or parsed.query or parsed.fragment)
+        if invalid_origin or has_extra_parts:
             raise ConfigurationError("invalid WEKNORA_AUTHZ_URL")
         token = (
             access_key()
@@ -94,10 +89,8 @@ class Config:
 
 def fixture_paths():
     directory = Path.home() / ".config" / "ks-authz"
-    return tuple(
-        Path(os.getenv(name, directory / filename))
-        for name, filename in (
-            ("WEKNORA_AUTHZ_FIXTURE_PATH", "weknora-fixture.json"),
-            ("WEKNORA_AUTHZ_OBSERVED_PATH", "weknora-observed.json"),
-        )
+    pairs = (
+        ("WEKNORA_AUTHZ_FIXTURE_PATH", "weknora-fixture.json"),
+        ("WEKNORA_AUTHZ_OBSERVED_PATH", "weknora-observed.json"),
     )
+    return tuple(Path(os.getenv(name, directory / filename)) for name, filename in pairs)

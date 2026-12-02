@@ -13,6 +13,7 @@ from common import (
     USERS,
     API,
     FixtureError,
+    emit,
     exclusive,
     fixture_for,
     one,
@@ -299,12 +300,14 @@ class Seed:
             self.state["keys"][logical] = saved
             self.changes["密钥"] += 1
             self.save()
-        if logical == "retrieve" and (
-            row.get("full_access") is not False
-            or row.get("capabilities") != ["retrieve"]
-            or row.get("knowledge_base_ids") != [self.state["libraries"][scope]]
-        ):
-            raise FixtureError("retrieve 密钥的能力或库范围与场景不符")
+        if logical == "retrieve":
+            bad_retrieve = (
+                row.get("full_access") is not False
+                or row.get("capabilities") != ["retrieve"]
+                or row.get("knowledge_base_ids") != [self.state["libraries"][scope]]
+            )
+            if bad_retrieve:
+                raise FixtureError("retrieve 密钥的能力或库范围与场景不符")
         if logical == "revoked" and not saved.get("revoked"):
             if row is not None:
                 if row["id"] != saved["id"]:
@@ -405,7 +408,7 @@ def main():
                 seed.run(args.share_all, args.baseline)
             finally:
                 changes = "，".join(f"{key} {value}" for key, value in seed.changes.items()) or "无"
-                print(f"阶段 {state['phase']}，API 变更 {sum(seed.changes.values())}（{changes}）")
+                emit(f"阶段 {state['phase']}，API 变更 {sum(seed.changes.values())}（{changes}）")
     except FixtureError as error:
         raise SystemExit(str(error)) from None
     except (OSError, KeyError, TypeError, ValueError):

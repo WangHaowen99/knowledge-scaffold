@@ -143,7 +143,8 @@ class Store:
             async with connection.transaction():
                 await connection.execute("SELECT pg_advisory_xact_lock_shared($1)", LOCK)
                 state = await self.state(connection)
-                if decision and (not state or state["pending_delete"] or state["pending_write"]):
+                pending = not state or state["pending_delete"] or state["pending_write"]
+                if decision and pending:
                     raise EngineError("authorization changes are pending OpenFGA synchronization")
                 yield connection, state
 

@@ -73,6 +73,10 @@ class Session:
     until: float  # monotonic deadline
 
 
+def _endpoint(base_url: str, path: str) -> str:
+    return f"{base_url.rstrip('/')}{path}"
+
+
 def _extract_jwt_exp(token: str) -> int | None:
     parts = token.split(".")
     if len(parts) != 3:
@@ -81,7 +85,7 @@ def _extract_jwt_exp(token: str) -> int | None:
     padding = "=" * (-len(payload) % 4)
     try:
         decoded = json.loads(base64.urlsafe_b64decode(payload + padding).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except ValueError:
         return None
     exp = decoded.get("exp")
     return int(exp) if isinstance(exp, (int, float)) else None
@@ -133,7 +137,7 @@ def _build_curl(
     user_token_header: str,
     json_body: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    base = (gateway_url or "http://kb-gateway:8080").rstrip("/")
+    base = (gateway_url or "http://kb-gateway:8080").rstrip("/")  # NOSONAR(S5332) deployment-internal address
     url = f"{base}{path}"
     parts = [f"curl -X {method} '{url}'"]
     parts.append("  -H 'Authorization: Bearer ****'")
@@ -279,7 +283,7 @@ class ConsoleRuntime:
             return None
         try:
             async with self.http() as client:
-                resp = await client.get(self.settings.gateway_url.rstrip("/") + "/healthz")
+                resp = await client.get(_endpoint(self.settings.gateway_url, "/healthz"))
             if resp.status_code == 200:
                 mode = resp.json().get("authz_mode")
                 if isinstance(mode, str) and mode:
@@ -308,7 +312,8 @@ class ConsoleRuntime:
         manifest = self.backends_manifest.get(backend_id)
         label = manifest.label if manifest else backend_id
         btype = self.backend_types.get(backend_id)
-        if btype is None and (backend_id == "weknora" or (manifest and manifest.id_prefix == "wk_")):
+        is_weknora = backend_id == "weknora" or (manifest is not None and manifest.id_prefix == "wk_")
+        if btype is None and is_weknora:
             btype = "weknora"
         is_authz = manifest.authz if manifest is not None else (btype == "weknora")
         return label, btype, is_authz
@@ -319,7 +324,7 @@ class ConsoleRuntime:
         try:
             async with self.http() as client:
                 resp = await client.get(
-                    self.settings.authz_url.rstrip("/") + "/admin/v1/access-log",
+                    _endpoint(self.settings.authz_url, "/admin/v1/access-log"),
                     headers=self.authz_admin_headers(),
                     params={"request_id": request_id, "limit": 50},
                 )
@@ -347,7 +352,7 @@ class ConsoleRuntime:
             try:
                 async with self.http() as client:
                     resp = await client.get(
-                        self.settings.weknora_adapter_url.rstrip("/") + "/v1/kbs",
+                        _endpoint(self.settings.weknora_adapter_url, "/v1/kbs"),
                         headers=headers,
                     )
                 if resp.status_code == 200:
@@ -364,7 +369,7 @@ class ConsoleRuntime:
             try:
                 async with self.http() as client:
                     resp = await client.get(
-                        self.settings.authz_url.rstrip("/") + "/admin/v1/grants",
+                        _endpoint(self.settings.authz_url, "/admin/v1/grants"),
                         headers=self.authz_admin_headers(),
                     )
                 if resp.status_code == 200 and isinstance(resp.json(), list):
@@ -413,7 +418,7 @@ class ConsoleRuntime:
         try:
             async with self.http() as client:
                 links_resp = await client.get(
-                    self.settings.authz_url.rstrip("/") + "/admin/v1/links",
+                    _endpoint(self.settings.authz_url, "/admin/v1/links"),
                     headers=self.authz_admin_headers(),
                 )
                 if links_resp.status_code == 200 and isinstance(links_resp.json(), list):
@@ -427,7 +432,7 @@ class ConsoleRuntime:
                     async with semaphore:
                         try:
                             resp = await client.get(
-                                self.settings.authz_url.rstrip("/") + "/admin/v1/explain",
+                                _endpoint(self.settings.authz_url, "/admin/v1/explain"),
                                 headers=self.authz_admin_headers(),
                                 params={
                                     "subject": f"user:{username}",
@@ -678,7 +683,7 @@ def create_app(
         try:
             async with rt.http() as client:
                 token_resp = await client.post(
-                    rt.settings.auth_server_url.rstrip("/") + "/token",
+                    _endpoint(rt.settings.auth_server_url, "/token"),
                     data={"grant_type": "password", "username": username, "password": password},
                 )
         except httpx.HTTPError:
@@ -727,7 +732,7 @@ def create_app(
         if rt.settings.gateway_url:
             try:
                 async with rt.http() as client:
-                    resp = await client.get(rt.settings.gateway_url.rstrip("/") + "/healthz")
+                    resp = await client.get(_endpoint(rt.settings.gateway_url, "/healthz"))
                 if resp.status_code == 200:
                     data = resp.json()
                     mode = data.get("authz_mode")
@@ -757,7 +762,7 @@ def create_app(
         if rt.settings.authz_url:
             try:
                 async with rt.http() as client:
-                    resp = await client.get(rt.settings.authz_url.rstrip("/") + "/healthz")
+                    resp = await client.get(_endpoint(rt.settings.authz_url, "/healthz"))
                 authz_info["healthy"] = resp.status_code == 200 and resp.json().get("status") == "ok"
             except UPSTREAM_ERRORS:
                 authz_info["healthy"] = False
@@ -780,7 +785,7 @@ def create_app(
             try:
                 async with rt.http() as client:
                     resp = await client.get(
-                        rt.settings.weknora_adapter_url.rstrip("/") + "/v1/authz-sync/status",
+                        _endpoint(rt.settings.weknora_adapter_url, "/v1/authz-sync/status"),
                         headers=headers,
                     )
                 if resp.status_code == 200:
@@ -937,7 +942,7 @@ def create_app(
                 try:
                     async with rt.http() as client:
                         authz_resp = await client.post(
-                            rt.settings.authz_url.rstrip("/") + "/access/v1/evaluations",
+                            _endpoint(rt.settings.authz_url, "/access/v1/evaluations"),
                             headers={
                                 "Authorization": f"Bearer {rt.settings.authz_access_key.get_secret_value()}"
                             },
@@ -1178,8 +1183,9 @@ def create_app(
                 request_id=upload.get("request_id"),
             )
         ]
-        if delete_result and delete_result.get("request_id"):
-            delete_logs = await rt.fetch_access_logs_by_request_id(delete_result["request_id"])
+        delete_req_id = delete_result.get("request_id") if delete_result else None
+        if delete_result and delete_req_id:
+            delete_logs = await rt.fetch_access_logs_by_request_id(delete_req_id)
             traces.append(
                 build_gateway_trace(
                     action_title="请求 2：删除测试文档",
@@ -1235,7 +1241,7 @@ def create_app(
         try:
             async with rt.http() as client:
                 resp = await client.get(
-                    rt.settings.authz_url.rstrip("/") + "/admin/v1/access-log",
+                    _endpoint(rt.settings.authz_url, "/admin/v1/access-log"),
                     headers={"Authorization": f"Bearer {rt.settings.authz_admin_key.get_secret_value()}"},
                     params=params,
                 )

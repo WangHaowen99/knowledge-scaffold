@@ -241,7 +241,8 @@ class FakeTenantWeKnora:
             created = {**backend.kb, "id": "kb_new", "name": body["name"]}
             self.kbs["kb_new"] = created
             return ok(created)
-        if match := re.match(r"^/(?:knowledge-bases|knowledgebase)/([^/]+)", path):
+        match = re.match(r"^/(?:knowledge-bases|knowledgebase)/([^/]+)", path)
+        if match:
             row = self.kbs.get(match[1])
             if row is None or row["tenant_id"] != tenant:
                 return httpx.Response(404, json={"error": "not found"})
@@ -252,7 +253,8 @@ class FakeTenantWeKnora:
                 return ok(row)
             if path == f"/knowledgebase/{match[1]}/wiki/pages":
                 return httpx.Response(200, json={"pages": [], "total": 0})
-        if match := re.fullmatch(r"/knowledge/([^/]+)", path):
+        match = re.fullmatch(r"/knowledge/([^/]+)", path)
+        if match:
             if match[1] == backend.doc["id"]:
                 return ok(backend.doc)
             if tenant == "tenant_a" and match[1] == "k2":

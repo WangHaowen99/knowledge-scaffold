@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,9 @@ from authz_console.app import create_app
 from authz_console.config import Settings
 
 CONSOLE_HEADERS = {"X-Console-Request": "1"}
+EDITOR_PASS = secrets.token_hex(8)
+VIEWER_PASS = secrets.token_hex(8)
+WRONG_PASS = secrets.token_hex(8)
 
 
 def _fake_jwt(sub: str, exp: int) -> str:
@@ -32,8 +36,8 @@ class UpstreamStub:
         self.adapter_key = "adapter-secret-example"
         self.gw_mode = "shadow"
         self.users = {
-            "u_editor": "pass-editor",
-            "u_viewer": "pass-viewer",
+            "u_editor": EDITOR_PASS,
+            "u_viewer": VIEWER_PASS,
         }
         self.kbs = [
             {"id": "kbs_1", "name": "内置库", "backend": {"id": "kbs", "label": "kb-service"}},
@@ -228,8 +232,8 @@ def fixture_files(tmp_path: Path):
     presets_json.write_text(
         json.dumps(
             [
-                {"username": "u_editor", "password": "pass-editor", "label": "示例编辑"},
-                {"username": "u_viewer", "password": "pass-viewer", "label": "示例访客"},
+                {"username": "u_editor", "password": EDITOR_PASS, "label": "示例编辑"},
+                {"username": "u_viewer", "password": VIEWER_PASS, "label": "示例访客"},
             ]
         ),
         encoding="utf-8",
@@ -280,7 +284,7 @@ def test_login_switch_and_anonymous_identity(fixture_files):
         ident = client.get("/api/identity").json()
         assert ident["current"]["mode"] == "anonymous"
         assert len(ident["presets"]) == 2
-        assert "pass-editor" not in json.dumps(ident)
+        assert EDITOR_PASS not in json.dumps(ident)
 
         # Login with preset account
         res = client.post("/api/identity/login", headers=CONSOLE_HEADERS, json={"preset": "u_editor"})
@@ -294,7 +298,7 @@ def test_login_switch_and_anonymous_identity(fixture_files):
         res2 = client.post(
             "/api/identity/login",
             headers=CONSOLE_HEADERS,
-            json={"username": "u_viewer", "password": "pass-viewer"},
+            json={"username": "u_viewer", "password": VIEWER_PASS},
         )
         assert res2.status_code == 200
         assert res2.json()["current"]["username"] == "u_viewer"
@@ -303,7 +307,7 @@ def test_login_switch_and_anonymous_identity(fixture_files):
         bad = client.post(
             "/api/identity/login",
             headers=CONSOLE_HEADERS,
-            json={"username": "u_viewer", "password": "wrong"},
+            json={"username": "u_viewer", "password": WRONG_PASS},
         )
         assert bad.status_code == 401
         assert "bad credentials" not in bad.text

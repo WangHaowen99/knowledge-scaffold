@@ -71,7 +71,7 @@ def _extract_jwt_exp(token: str) -> int | None:
     padding = "=" * (-len(payload) % 4)
     try:
         decoded = json.loads(base64.urlsafe_b64decode(payload + padding).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except ValueError:
         return None
     exp = decoded.get("exp")
     return int(exp) if isinstance(exp, (int, float)) else None
@@ -255,13 +255,16 @@ class AdminRuntime:
             self.sessions.pop(sid, None)
         response.delete_cookie(SESSION_COOKIE, path="/")
 
+    def _auth_server_endpoint(self, path: str) -> str:
+        return f"{self.settings.auth_server_url.rstrip('/')}{path}"
+
     async def verify_userinfo(self, token: str) -> dict[str, Any]:
         if not self.settings.auth_server_url:
             raise HTTPException(503, "未配置 auth-server 地址，无法校验管理员身份。")
         try:
             async with self.http() as client:
                 resp = await client.get(
-                    self.settings.auth_server_url.rstrip("/") + "/userinfo",
+                    self._auth_server_endpoint("/userinfo"),
                     headers={"Authorization": f"Bearer {token}"},
                 )
         except httpx.HTTPError:
@@ -285,7 +288,7 @@ class AdminRuntime:
         try:
             async with self.http() as client:
                 resp = await client.post(
-                    self.settings.auth_server_url.rstrip("/") + "/token",
+                    self._auth_server_endpoint("/token"),
                     data={"grant_type": "refresh_token", "refresh_token": refresh_token},
                 )
         except httpx.HTTPError:
@@ -463,7 +466,7 @@ class AdminRuntime:
         try:
             async with self.http() as client:
                 resp = await client.get(
-                    self.settings.auth_server_url.rstrip("/") + "/admin/users",
+                    self._auth_server_endpoint("/admin/users"),
                     headers={"X-Admin-Token": self.settings.auth_server_admin_token.get_secret_value()},
                 )
         except httpx.HTTPError:
@@ -752,7 +755,7 @@ def create_app(
         try:
             async with rt.http() as client:
                 token_resp = await client.post(
-                    rt.settings.auth_server_url.rstrip("/") + "/token",
+                    rt._auth_server_endpoint("/token"),
                     data={"grant_type": "password", "username": username, "password": password},
                 )
         except httpx.HTTPError:

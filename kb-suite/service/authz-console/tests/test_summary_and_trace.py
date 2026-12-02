@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 from pathlib import Path
 
 import httpx
@@ -65,10 +66,10 @@ def test_parse_weknora_group_display_names() -> None:
 
 
 def test_resolve_backend_service_name() -> None:
-    assert resolve_backend_service_name("weknora", "http://weknora-adapter:8080") == "weknora-adapter"
+    assert resolve_backend_service_name("weknora", "https://weknora-adapter:8080") == "weknora-adapter"
     assert resolve_backend_service_name("weknora", "http://127.0.0.1:8080") == "weknora-adapter"
     assert resolve_backend_service_name("da", None) == "da-kb-adapter"
-    assert resolve_backend_service_name("custom-kb", "http://custom-adapter:9000") == "custom-adapter"
+    assert resolve_backend_service_name("custom-kb", "https://custom-adapter:9000") == "custom-adapter"
     assert resolve_backend_service_name("custom-kb", None) == "custom-kb"
 
 
@@ -426,14 +427,14 @@ def test_login_and_merge_traces() -> None:
 def test_presets_summary_endpoint_caching_and_unconfigured(tmp_path: Path) -> None:
     accounts_file = tmp_path / "accounts.json"
     accounts_file.write_text(
-        json.dumps([{"username": "u_li", "password": "pw", "label": "u_li"}]),
+        json.dumps([{"username": "u_li", "password": secrets.token_hex(8), "label": "u_li"}]),
         encoding="utf-8",
     )
     os.chmod(accounts_file, 0o600)
 
     # 1. Without admin key
     settings_no_admin = Settings(
-        gateway_url="http://gateway.example.com",
+        gateway_url="https://gateway.example.com",
         gateway_key=SecretStr("gw-key"),
         preset_accounts_file=str(accounts_file),
     )
@@ -475,11 +476,11 @@ def test_presets_summary_endpoint_caching_and_unconfigured(tmp_path: Path) -> No
         return httpx.Response(404)
 
     settings_with_admin = Settings(
-        gateway_url="http://gateway.example.com",
+        gateway_url="https://gateway.example.com",
         gateway_key=SecretStr("gw-key"),
-        authz_url="http://authz.example.com",
+        authz_url="https://authz.example.com",
         authz_admin_key=SecretStr("admin-key"),
-        weknora_adapter_url="http://adapter.example.com",
+        weknora_adapter_url="https://adapter.example.com",
         weknora_adapter_key=SecretStr("adapter-key"),
         preset_accounts_file=str(accounts_file),
     )

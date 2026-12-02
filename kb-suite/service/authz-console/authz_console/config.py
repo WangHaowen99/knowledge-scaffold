@@ -115,11 +115,16 @@ def load_preset_accounts(path: str) -> tuple[list[PresetAccount], str | None]:
     if not path:
         return [], None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     except OSError:
         return [], "预设账号文件无法读取"
     try:
-        with os.fdopen(fd, encoding="utf-8") as stream:
+        stream = os.fdopen(fd, encoding="utf-8")
+    except OSError:
+        os.close(fd)
+        return [], "预设账号文件无法读取"
+    try:
+        with stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
                 return [], "预设账号文件必须是权限为 600 的普通文件"

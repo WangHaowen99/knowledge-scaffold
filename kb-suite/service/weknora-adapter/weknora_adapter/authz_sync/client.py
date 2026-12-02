@@ -52,7 +52,7 @@ class Client:
         if (
             not isinstance(decisions, list)
             or len(decisions) != len(entries)
-            or any(not isinstance(row, dict) or type(row.get("decision")) is not bool for row in decisions)
+            or any(not isinstance(row, dict) or not isinstance(row.get("decision"), bool) for row in decisions)
         ):
             raise ClientError("invalid evaluation result")
         return [row["decision"] for row in decisions]

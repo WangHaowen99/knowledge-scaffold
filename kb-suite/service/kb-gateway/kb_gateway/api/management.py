@@ -404,7 +404,8 @@ async def init_upload(request: Request, principal: Principal = Depends(need(CAP_
         upload_id = upload.get("upload_id") if isinstance(upload, dict) else None
         if isinstance(upload_id, str) and upload_id:
             remember("upload", upload_id, kb_id_str)
-            if backend.config.authz and isinstance(kb_id, str) and backend.owns(kb_id) and _kb(upload_id) is backend:
+            owned_kb = isinstance(kb_id, str) and backend.owns(kb_id)
+            if backend.config.authz and owned_kb and _kb(upload_id) is backend:
                 state().upload_scopes.remember(upload_id, kb_id)
     return response
 
@@ -610,7 +611,8 @@ async def cancel_job(job_id: str, request: Request, principal: Principal = Depen
 async def _require_write_target(backend: Backend, principal: Principal, target: dict) -> None:
     doc_id = target.get("doc_id")
     kb_id = target.get("kb_id")
-    if not kb_id and isinstance(doc_id, str) and doc_id and _kb(doc_id) is backend:
+    owned_doc = isinstance(doc_id, str) and bool(doc_id) and _kb(doc_id) is backend
+    if not kb_id and owned_doc:
         await ops.require_document(registry(), principal, doc_id, WRITE)
     else:
         await ops.require_kb(registry(), principal, kb_id, WRITE, owner=backend)

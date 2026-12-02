@@ -33,12 +33,9 @@ async def fetch_users(client, token):
         response.raise_for_status()
         try:
             page = Page.model_validate(response.json())
-            if (
-                page.page is not None
-                and page.page != page_number
-                or page.has_next
-                and (page.page is None or not page.users)
-            ):
+            wrong_page = page.page is not None and page.page != page_number
+            invalid_next = page.has_next and (page.page is None or not page.users)
+            if wrong_page or invalid_next:
                 raise ConnectorError("invalid account pagination")
             for user in page.users:
                 if user.username in users:

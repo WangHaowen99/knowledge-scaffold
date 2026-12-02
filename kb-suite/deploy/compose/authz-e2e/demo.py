@@ -3,8 +3,10 @@
 import argparse
 import ipaddress
 import json
+import logging
 import os
 import stat
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,12 +18,28 @@ ACCOUNTS = tuple(BASELINE)
 QUERY = "差旅住宿标准"
 
 
+def _emit(text):
+    out = logging.getLogger(f"{__name__}.stdout")
+    if not out.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        out.addHandler(handler)
+        out.propagate = False
+        out.setLevel(logging.INFO)
+    out.info("%s", text)
+
+
 class DemoError(Exception):
     pass
 
 
 def open_private(path):
-    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        stream = os.fdopen(fd)
+    except OSError:
+        os.close(fd)
+        raise
     info = os.fstat(stream.fileno())
     if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
         stream.close()
@@ -30,13 +48,14 @@ def open_private(path):
 
 
 def load_env(path):
+    values = {}
     with open_private(path) as stream:
-        return {
-            key: value.strip().strip("'\"")
-            for line in stream
-            if line.strip() and not line.lstrip().startswith("#")
-            for key, value in [line.rstrip().split("=", 1)]
-        }
+        for line in stream:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            key, value = line.rstrip().split("=", 1)
+            values[key] = value.strip().strip("'\"")
+    return values
 
 
 def local_port(env, name, default):
@@ -61,24 +80,20 @@ def sync_status(http, adapter, env):
     response = http.get(
         f"{adapter}/v1/authz-sync/status", headers={"Authorization": f"Bearer {env['WEKNORA_ADAPTER_KEY']}"}
     )
-    print(f"sync status HTTP {response.status_code}")
+    _emit(f"sync status HTTP {response.status_code}")
     if not response.is_success:
         raise DemoError("无法读取同步状态。")
     body = response.json()
     latest = body.get("latest") or {}
     comparison = latest.get("comparison") or {}
-    print(json.dumps(body, ensure_ascii=False, sort_keys=True))
+    _emit(json.dumps(body, ensure_ascii=False, sort_keys=True))
     finished = latest.get("finished_at")
     max_age = max(90, 2 * float(env.get("WEKNORA_AUTHZ_SYNC_SECONDS", 30)))
     age = (datetime.now(timezone.utc) - datetime.fromisoformat(finished)).total_seconds() if finished else None
-    if (
-        not body.get("enabled")
-        or latest.get("error")
-        or comparison.get("differences") != 0
-        or not comparison.get("total")
-        or age is None
-        or not 0 <= age <= max_age
-    ):
+    sync_ok = bool(body.get("enabled")) and not latest.get("error")
+    healthy_comparison = comparison.get("differences") == 0 and bool(comparison.get("total"))
+    fresh_enough = age is not None and 0 <= age <= max_age
+    if not sync_ok or not healthy_comparison or not fresh_enough:
         raise DemoError("最近一轮必须足够新、成功完成，且有效比对数大于零、差异为零。")
 
 
@@ -87,7 +102,7 @@ def user_token(http, auth, env, account):
         f"{auth}/token",
         data={"grant_type": "password", "username": account, "password": env[f"E2E_PASSWORD_{account.upper()}"]},
     )
-    print(f"{account} token HTTP {response.status_code}")
+    _emit(f"{account} token HTTP {response.status_code}")
     if not response.is_success:
         raise DemoError("获取测试账号令牌失败。")
     return response.json()["access_token"]
@@ -162,7 +177,7 @@ def probe(http, gateway, headers, account, libraries, expected, outage):
         if result is not None
         else None
     )
-    print(
+    _emit(
         f"{account} list={response.status_code} {listed} details={detail_statuses} "
         f"search={search.status_code} hits={len(hits)} failed_backends={len(search_body.get('failed_backends', []))} "
         f"MCP={mcp_status} {mcp_names} expected={sorted(expected) if not outage else 'HTTP 503'}"
@@ -188,7 +203,7 @@ def main():
     auth = local_port(env, "E2E_AUTH_PORT", 18100)
     adapter = local_port(env, "E2E_ADAPTER_PORT", 18101)
     gateway = local_port(env, "E2E_GATEWAY_PORT", 18102)
-    print(f"step={args.step} fixture_phase={phase}")
+    _emit(f"step={args.step} fixture_phase={phase}")
     with httpx.Client(trust_env=False, timeout=45) as http:
         if args.step != "outage":
             sync_status(http, adapter, env)
@@ -199,7 +214,7 @@ def main():
         legacy_ok = True
         if args.step in {"legacy", "enforce", "outage"}:
             legacy_ok = probe(http, gateway, service_headers, "no-user-token", libraries, set(LIBRARIES), False)
-            print(f"no-user-token: {'matched' if legacy_ok else 'mismatch'}")
+            _emit(f"no-user-token: {'matched' if legacy_ok else 'mismatch'}")
         if args.step == "legacy":
             results.append(legacy_ok)
         if args.step != "legacy":
@@ -207,7 +222,7 @@ def main():
                 headers = service_headers | {"X-End-User-Token": f"Bearer {user_token(http, auth, env, account)}"}
                 expected = expected_libraries(account, phase) if args.step == "enforce" else set(LIBRARIES)
                 results.append(probe(http, gateway, headers, account, libraries, expected, args.step == "outage"))
-        print(f"result: {sum(results)}/{len(results)} matched")
+        _emit(f"result: {sum(results)}/{len(results)} matched")
         return int(not legacy_ok or not all(results))
 
 

@@ -14,7 +14,13 @@ AUTHZ_SIDE = "参考实现 vs 权限服务"
 
 
 def read_private(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        stream = os.fdopen(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    with stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid():
             raise ValueError("fixture and observation files must be private regular files")

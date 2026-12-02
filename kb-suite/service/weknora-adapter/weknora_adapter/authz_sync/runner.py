@@ -97,8 +97,11 @@ class Runner:
                     logger.info("sync %s delta=%s", stage, deltas[stage])
                 self.last_hash = digest
                 logger.info("sync complete elapsed=%.3fs counts=%s", monotonic() - started, counts)
-            if (force or self.comparison_pending or self.last_comparison_finished is None
-                    or monotonic() - self.last_comparison_finished >= self.compare_seconds):
+            compare_due = (
+                self.last_comparison_finished is None
+                or monotonic() - self.last_comparison_finished >= self.compare_seconds
+            )
+            if force or self.comparison_pending or compare_due:
                 stage = "compare"
                 result = Comparison(redact_identifiers=True)
                 await compare_authz(Reference(snapshot), self.evaluator, result,

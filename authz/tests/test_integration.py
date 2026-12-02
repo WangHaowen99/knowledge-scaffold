@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -128,6 +129,20 @@ async def clients():
         yield call
 
 
+class MappingFixture(NamedTuple):
+    first: dict
+    second: dict
+    third: dict
+    inactive: dict
+    shared_agent: dict
+    temporary_reader: dict
+    editor: dict
+    remote: dict
+    identity: dict
+    resources: dict
+    grants: list
+
+
 @pytest.fixture
 def mapping():
     first = subject("user", "demo_user_a")
@@ -191,7 +206,9 @@ def mapping():
         grant("demo_temporary_read_valid", temporary_reader, "test_reader", kb("shared"), expiry),
         grant("demo_temporary_read_expired", temporary_reader, "test_reader", kb("hidden"), expired),
     ]
-    return first, second, third, inactive, shared_agent, temporary_reader, editor, remote, identity, resources, grants
+    return MappingFixture(
+        first, second, third, inactive, shared_agent, temporary_reader, editor, remote, identity, resources, grants
+    )
 
 
 async def test_source_mapping(clients, mapping):

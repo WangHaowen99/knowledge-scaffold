@@ -35,14 +35,12 @@ def parse_admin_tenant_keys(setting: str) -> dict[str, str]:
     keys: dict[str, str] = {}
     for entry in setting.split(","):
         tenant, _, env = (part.strip() for part in entry.partition("="))
-        if (
-            not tenant
-            or tenant == "default"
-            or tenant in keys
-            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env)
-        ):
+        invalid_tenant = not tenant or tenant == "default" or tenant in keys
+        invalid_env = not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env)
+        if invalid_tenant or invalid_env:
             raise ValueError("WEKNORA_ADMIN_TENANT_KEYS 格式错误或工作空间重复")
-        if not (key := os.environ.get(env, "").strip()):
+        key = os.environ.get(env, "").strip()
+        if not key:
             raise ValueError(f"缺少 WeKnora 管理通道密钥环境变量：{env}")
         if key in keys.values():
             raise ValueError("不同 WeKnora 工作空间不能使用同一管理通道密钥")

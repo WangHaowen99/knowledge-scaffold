@@ -353,8 +353,9 @@ async def kb_search(request: Request) -> Response:
     policy = ops.authorization(principal)
     if policy is not None and policy.enforcing:
         scope = [kb_id for _, ids in groups for kb_id in ids]
-    if len(groups) == 1 and _native_ok(groups[0][0]) and not warning and not (
-            policy is not None and policy.enforcing and groups[0][0].config.authz):
+    enforcing_authz = policy is not None and policy.enforcing and groups[0][0].config.authz
+    single_native = len(groups) == 1 and _native_ok(groups[0][0])
+    if single_native and not warning and not enforcing_authz:
         backend, ids = groups[0]
 
         async def down_note(data: Any) -> Any:

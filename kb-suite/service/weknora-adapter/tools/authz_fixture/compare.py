@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 import yaml
 
 from collect import DENIED, DETAIL, HYBRID, SCOPED_HYBRID, SCOPED_LIST, SEARCH, UNKNOWN, VISIBLE
-from common import KEYS, LIBRARIES, MODEL_TESTS, OBSERVED, PHASES, USERS, FixtureError, private_read
+from common import KEYS, LIBRARIES, MODEL_TESTS, OBSERVED, PHASES, USERS, FixtureError, emit, private_read
 
 
 LEVELS = {"无": 0, "查看": 1, "读": 2}
@@ -37,12 +37,12 @@ def yaml_cases():
     cases = yaml.safe_load(path.read_text(encoding="utf-8"))["tests"]
 
     def find(subject_prefix, kind, *, name_suffix=""):
-        matches = [
-            case
-            for case in cases
-            if any(item["user"].startswith(subject_prefix) for item in case.get(kind, []))
-            and case["name"].endswith(name_suffix)
-        ]
+        matches = []
+        for case in cases:
+            if not case["name"].endswith(name_suffix):
+                continue
+            if any(item["user"].startswith(subject_prefix) for item in case.get(kind, [])):
+                matches.append(case)
         if not matches:
             return {}
         if len(matches) != 1:
@@ -152,14 +152,11 @@ class Comparison:
             subject = item["user"].removeprefix(USER_PREFIX)
             if item["object"] != agent_id or "invoke" not in item["assertions"] or subject not in USERS:
                 continue
-            entries = [
-                row
-                for row in records
-                if row["subject"] == subject
-                and row["agent"] == agent
-                and row["endpoint"] == SCOPED_LIST
-                and row["workspace"] in receivers
-            ]
+            entries = []
+            for row in records:
+                same_target = row["subject"] == subject and row["agent"] == agent
+                if same_target and row["endpoint"] == SCOPED_LIST and row["workspace"] in receivers:
+                    entries.append(row)
             actual = (
                 True
                 if any(row["status"] == 200 for row in entries)
@@ -202,21 +199,21 @@ class Comparison:
             self.record(phase, "智能体库范围", agent, book, level, actual, listed + search)
 
     def print(self):
-        print("| 比对类别 | 一致 | 有实测 | 共期待 | 一致率（实测） |")
-        print("|---|---:|---:|---:|---:|")
+        emit("| 比对类别 | 一致 | 有实测 | 共期待 | 一致率（实测） |")
+        emit("|---|---:|---:|---:|---:|")
         for category, counts in self.totals.items():
             if not counts["expected"]:
-                print(f"| {category} | — | — | 0 | 未比对（无对应断言） |")
+                emit(f"| {category} | — | — | 0 | 未比对（无对应断言） |")
                 continue
             observed = counts["observed"]
             fraction = f"{counts['match'] / observed:.1%}" if observed else "—"
-            print(f"| {category} | {counts['match']} | {observed} | {counts['expected']} | {fraction} |")
-        print("\n| 阶段 | 类别 | 主体 | 对象 | 期望 | 实测 | 观测依据 |")
-        print("|---|---|---|---|---|---|---|")
+            emit(f"| {category} | {counts['match']} | {observed} | {counts['expected']} | {fraction} |")
+        emit("\n| 阶段 | 类别 | 主体 | 对象 | 期望 | 实测 | 观测依据 |")
+        emit("|---|---|---|---|---|---|---|")
         if not self.differences:
-            print("| — | — | — | — | — | — | 无差异 |")
+            emit("| — | — | — | — | — | — | 无差异 |")
         for row in self.differences:
-            print("| " + " | ".join(row) + " |")
+            emit("| " + " | ".join(row) + " |")
 
 
 def main():

@@ -96,9 +96,8 @@ async def require_end_user(
     if not backend.config.authz:
         return
     policy = missing_user(principal)
-    if policy is None:
+    if policy is None or principal is None:
         return
-    assert principal is not None
     await policy.record_unauthenticated(principal, action, resource_id=resource_id)
     if policy.enforcing:
         raise EndUserTokenRequired()
@@ -114,8 +113,9 @@ async def require_kb(registry: Registry, principal: Principal | None, kb_id: str
     policy = state().authz
     ids = {target_id} if target_id else set()
     allowed = await policy.decisions(principal, action, ids)
-    if allowed is not None and (not ids or allowed != ids or (
-            principal.kb_allowlist and kb_id not in principal.kb_allowlist)):
+    not_allowlisted = bool(principal.kb_allowlist and kb_id not in principal.kb_allowlist)
+    denied = not ids or allowed != ids or not_allowlisted
+    if allowed is not None and denied:
         policy.removed(principal.end_user, action, ids, "write" if action in WRITE_ACTIONS else "read", dropped=1)
         if policy.enforcing:
             raise AuthzNotFound()
@@ -167,8 +167,7 @@ async def list_kbs(registry: Registry, principal: Principal | None = None) -> tu
     unavailable: list[dict] = []
     backends = registry.backends
     unauth = missing_user(principal)
-    if unauth is not None and any(b.config.authz for b in backends):
-        assert principal is not None
+    if unauth is not None and principal is not None and any(b.config.authz for b in backends):
         await unauth.record_unauthenticated(principal, META)
     skip_authz = unauth is not None and unauth.enforcing
     active_backends = [b for b in backends if b.healthy and not (skip_authz and b.config.authz)]
@@ -194,16 +193,20 @@ async def list_kbs(registry: Registry, principal: Principal | None = None) -> tu
     policy = authorization(principal)
     if policy is not None:
         ids = {kb["id"] for kb in items if registry.by_id[kb["backend"]["id"]].config.authz}
-        ids.update(kb["id"] for entry in unavailable if registry.by_id[entry["id"]].config.authz
-                   for kb in entry["knowledge_bases"])
+        for entry in unavailable:
+            if registry.by_id[entry["id"]].config.authz:
+                ids.update(kb["id"] for kb in entry["knowledge_bases"])
         if principal.kb_allowlist:
             ids.intersection_update(principal.kb_allowlist)
         allowed = await policy.decisions(principal, META, ids)
         if allowed is not None:
             policy.removed(principal.end_user, META, ids - allowed, "list")
             if policy.enforcing:
-                items = [kb for kb in items if not registry.by_id[kb["backend"]["id"]].config.authz
-                         or kb["id"] in allowed]
+                kept = []
+                for kb in items:
+                    if not registry.by_id[kb["backend"]["id"]].config.authz or kb["id"] in allowed:
+                        kept.append(kb)
+                items = kept
                 for entry in unavailable:
                     if registry.by_id[entry["id"]].config.authz:
                         entry["knowledge_bases"] = [kb for kb in entry["knowledge_bases"] if kb["id"] in allowed]
@@ -242,8 +245,7 @@ async def retrieval_groups(
     if not authz_groups:
         return groups
     unauth = missing_user(principal)
-    if unauth is not None:
-        assert principal is not None
+    if unauth is not None and principal is not None:
         explicit_authz_ids = [kb_id for _, ids in authz_groups for kb_id in ids]
         resource_id = explicit_authz_ids[0] if len(explicit_authz_ids) == 1 else None
         await unauth.record_unauthenticated(principal, RETRIEVE, resource_id=resource_id)
@@ -303,11 +305,9 @@ async def require_wiki_sources(
     source_kbs = await _source_kbs(registry, sources) if isinstance(sources, list) and sources else None
     ids = registry.authz_ids(source_kbs or ())
     allowed = await policy.decisions(principal, action, ids)
-    if allowed is not None and (
-        source_kbs is None
-        or ids != allowed
-        or (principal.kb_allowlist and source_kbs.difference(principal.kb_allowlist))
-    ):
+    outside_allowlist = bool(principal.kb_allowlist and source_kbs and source_kbs.difference(principal.kb_allowlist))
+    denied = source_kbs is None or ids != allowed or outside_allowlist
+    if allowed is not None and denied:
         policy.removed(principal.end_user, action, (ids - allowed) or {kb_id}, "wiki_sources", dropped=1)
         if policy.enforcing:
             raise AuthzNotFound()
@@ -463,12 +463,9 @@ async def search(
         )
     hits = rrf_merge(lists, top_k) if len(groups) > 1 else lists[0]
     if selected is None:
-        hits = [
-            hit
-            for _, hit in await filter_hits(
-                registry, principal, groups, [(registry.by_id[hit["backend"]], hit) for hit in hits]
-            )
-        ]
+        tagged_hits = [(registry.by_id[hit["backend"]], hit) for hit in hits]
+        filtered_hits = await filter_hits(registry, principal, groups, tagged_hits)
+        hits = [hit for _, hit in filtered_hits]
     return SearchOutcome(hits, [*failed, *omitted], trace, warnings)
 
 

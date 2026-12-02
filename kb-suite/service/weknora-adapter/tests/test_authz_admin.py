@@ -61,7 +61,7 @@ def _snapshot() -> Snapshot:
 
 def _dummy_weknora() -> WeKnora:
     transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"success": True, "data": []}))
-    return WeKnora(httpx.AsyncClient(base_url="http://weknora.example/api/v1", transport=transport))
+    return WeKnora(httpx.AsyncClient(base_url="https://weknora.example/api/v1", transport=transport))
 
 
 def _make_runner(snapshot: Snapshot | None = None) -> tuple[Runner, SimpleNamespace, SimpleNamespace, SimpleNamespace]:
@@ -75,7 +75,7 @@ def _make_runner(snapshot: Snapshot | None = None) -> tuple[Runner, SimpleNamesp
 @pytest.fixture
 def env_reset(monkeypatch):
     client_mod.get_settings.cache_clear()
-    monkeypatch.setenv("WEKNORA_API_BASE", "http://weknora.example/api/v1")
+    monkeypatch.setenv("WEKNORA_API_BASE", "https://weknora.example/api/v1")
     monkeypatch.setenv("WEKNORA_API_KEY", "test-base-key")
     monkeypatch.setenv("WEKNORA_ADAPTER_KEY", "test-adapter-key")
     monkeypatch.delenv("WEKNORA_AUTHZ_ADMIN_KEY", raising=False)
@@ -220,7 +220,7 @@ def test_member_crud_and_immediate_sync(env_reset, monkeypatch, caplog):
     admin_client = AdminWeKnora(
         {
             "100": httpx.AsyncClient(
-                base_url="http://weknora.example/api/v1",
+                base_url="https://weknora.example/api/v1",
                 headers={"X-API-Key": "admin-key-100"},
                 transport=httpx.MockTransport(handler),
             )
@@ -304,7 +304,7 @@ def test_kb_share_crud_and_error_passthrough(env_reset, monkeypatch):
     admin_client = AdminWeKnora(
         {
             "100": httpx.AsyncClient(
-                base_url="http://weknora.example/api/v1",
+                base_url="https://weknora.example/api/v1",
                 headers={"X-API-Key": "admin-key-100"},
                 transport=httpx.MockTransport(handler),
             )

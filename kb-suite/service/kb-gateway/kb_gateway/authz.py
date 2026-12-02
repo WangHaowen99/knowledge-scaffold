@@ -70,12 +70,8 @@ class Authorization:
                         raise ValueError("invalid JWKS")
                     parsed = {}
                     for key in keys:
-                        if (
-                            key.get("kty") == "RSA"
-                            and key.get("alg", "RS256") == "RS256"
-                            and key.get("use", "sig") == "sig"
-                            and isinstance(key.get("kid"), str)
-                        ):
+                        is_rsa_sig = key.get("kty") == "RSA" and key.get("alg", "RS256") == "RS256"
+                        if is_rsa_sig and key.get("use", "sig") == "sig" and isinstance(key.get("kid"), str):
                             if key["kid"] in parsed:
                                 raise ValueError("duplicate JWKS kid")
                             parsed[key["kid"]] = jwt.PyJWK.from_dict(key, algorithm="RS256")
@@ -258,14 +254,11 @@ class Authorization:
                 entries = [{"resource": {"type": "kb", "id": kb_id}} for kb_id in batch]
                 payload = await self._post("evaluations", principal, action, evaluations=entries)
                 decisions = payload.get("evaluations")
-                if (
-                    not isinstance(decisions, list)
-                    or len(decisions) != len(batch)
-                    or any(
-                        not isinstance(entry, dict) or type(entry.get("decision")) is not bool for entry in decisions
-                    )
-                ):
+                if not isinstance(decisions, list) or len(decisions) != len(batch):
                     raise ValueError("invalid batch decisions")
+                for entry in decisions:
+                    if not isinstance(entry, dict) or not isinstance(entry.get("decision"), bool):
+                        raise ValueError("invalid batch decisions")
                 allowed.update(kb_id for kb_id, entry in zip(batch, decisions) if entry["decision"])
         except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
             self._failed(user, action, "evaluations")

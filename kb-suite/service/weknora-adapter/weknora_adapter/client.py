@@ -156,10 +156,12 @@ def _tenant_keys(setting: str) -> dict[str, str]:
     keys = {}
     for entry in setting.split(","):
         tenant, _, env = (part.strip() for part in entry.partition("="))
-        if (not tenant or tenant == "default" or tenant in keys
-                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env)):
+        invalid_tenant = not tenant or tenant == "default" or tenant in keys
+        invalid_env = not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env)
+        if invalid_tenant or invalid_env:
             raise ValueError("WEKNORA_TENANT_KEYS 格式错误或工作空间重复")
-        if not (key := os.environ.get(env, "").strip()):
+        key = os.environ.get(env, "").strip()
+        if not key:
             raise ValueError(f"缺少 WeKnora 通道密钥环境变量：{env}")
         if key in keys.values():
             raise ValueError("不同 WeKnora 工作空间不能使用同一通道密钥")
@@ -178,7 +180,9 @@ class TenantWeKnora(WeKnora):
             keys[self.default_name] = settings.api_key
         self.create_name = settings.default_tenant or self.default_name
         self.channels = {tenant: WeKnora._channel(settings, key, transport) for tenant, key in keys.items()}
-        self.default = self.channels.get(self.default_name or self.create_name)
+        default_channel = self.channels.get(self.default_name or self.create_name)
+        super().__init__(default_channel.client if default_channel is not None else None)
+        self.default = default_channel
         self.ttl = max(0.0, settings.catalog_ttl_s)
         self.expires = 0.0
         self.lock = asyncio.Lock()
@@ -283,7 +287,8 @@ class TenantWeKnora(WeKnora):
                     continue
                 raise
             row = response.json().get("data") or {}
-            if not (kb := row.get("knowledge_base_id")):
+            kb = row.get("knowledge_base_id")
+            if not kb:
                 continue
             owner = await self._kb_channel(kb)
             if owner != tenant:
@@ -302,7 +307,8 @@ class TenantWeKnora(WeKnora):
         if kb:
             tenant = await self._kb_channel(kb)
         elif doc:
-            if known := self.documents.get(doc):
+            known = self.documents.get(doc)
+            if known:
                 try:
                     tenant = await self._kb_channel(known)
                     self.documents.move_to_end(doc)
@@ -313,7 +319,8 @@ class TenantWeKnora(WeKnora):
                     tenant, _ = await self._document(doc)
             else:
                 tenant, response = await self._document(doc)
-                if method == "GET" and doc_path[0] == path and doc_path[1] == "knowledge" and not kwargs and not stream:
+                is_plain_doc_get = method == "GET" and doc_path[0] == path and doc_path[1] == "knowledge"
+                if is_plain_doc_get and not kwargs and not stream:
                     return response
         else:
             tenant = self.create_name if path == KB_COLLECTION and method == "POST" else self.default_name
@@ -370,8 +377,10 @@ class TenantWeKnora(WeKnora):
         if data and method == "POST" and path == KB_COLLECTION:
             self.catalog[data["id"]] = (self.create_name, data)
             self.expires = 0
-        if data and (path == "/knowledge-search" or DOC_PATH.match(path) and path.startswith("/knowledge/")
-                     or kb_path and path.startswith(f"{KB_COLLECTION}/{kb_path[1]}/knowledge")):
+        is_doc_endpoint = bool(DOC_PATH.match(path) and path.startswith("/knowledge/"))
+        is_kb_docs = bool(kb_path and path.startswith(f"{KB_COLLECTION}/{kb_path[1]}/knowledge"))
+        tracks_docs = path == "/knowledge-search" or is_doc_endpoint or is_kb_docs
+        if data and tracks_docs:
             for row in data if isinstance(data, list) else [data]:
                 if not isinstance(row, dict):
                     continue

@@ -17,11 +17,24 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import sys
 
 import asyncpg
 import httpx
+
+_OUT = logging.getLogger("explain_check.stdout")
+
+
+def _emit(message: str) -> None:
+    if not _OUT.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        _OUT.addHandler(handler)
+        _OUT.setLevel(logging.INFO)
+        _OUT.propagate = False
+    _OUT.info("%s", message)
 
 
 async def load_from_db(db_url: str, need_subjects: bool, need_kbs: bool) -> tuple[list[str], list[str]]:
@@ -61,7 +74,7 @@ async def run_check(
 
     async with httpx.AsyncClient(base_url=base_url, timeout=30, trust_env=False) as client:
         for action in actions:
-            print(f"Checking action={action} across {len(subjects)} subjects and {len(kbs)} kbs...")
+            _emit(f"Checking action={action} across {len(subjects)} subjects and {len(kbs)} kbs...")
 
             for kb_id in kbs:
                 resource_param = f"kb:{kb_id}"
@@ -131,12 +144,12 @@ async def run_check(
                     )
 
     if mismatches:
-        print(f"\nFound {len(mismatches)} mismatch(es):")
+        _emit(f"\nFound {len(mismatches)} mismatch(es):")
         for line in mismatches:
-            print("  -", line)
+            _emit(f"  - {line}")
         return 1
 
-    print(f"\nOK: all {len(actions)} action(s) x {len(subjects)} subject(s) x {len(kbs)} kb(s) matched.")
+    _emit(f"\nOK: all {len(actions)} action(s) x {len(subjects)} subject(s) x {len(kbs)} kb(s) matched.")
     return 0
 
 
