@@ -109,22 +109,56 @@ export function MaterialAnalysisView({ card, clock, now: fixed }: ViewProps<Mate
   );
 }
 
+/** How long an open question has waited for the user: the run stands still meanwhile, and Swarm's timer does not
+ * say so. "" for a card replayed from history. */
+export function waitingWords(asked: string | undefined, now: number, live: boolean): string {
+  const since = Date.parse(asked || '');
+  if (!live || Number.isNaN(since)) return '';
+  const minutes = Math.floor((now - since) / 60_000);
+  return minutes >= 1 ? `等你确认 · 已等 ${minutes} 分钟` : '等你确认';
+}
+
+function useMinuteTick(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
 export function QuestionView({ card, clock, now: fixed, act, enabled }: ViewProps<QuestionState>) {
   const s = card.state;
   const appear = appearAt(clock, s);
-  const now = useClock(appear + 400, fixed);
+  const closed = Boolean(s.answered || s.withdrawn);
+  // once answered (or dropped) the card folds into one line; a click opens it again
+  const closedAt = useFirstSeen(closed, clock);
+  const now = useClock(Math.max(appear + 400, closedAt == null ? 0 : closedAt + 700), fixed);
   const recommended = (s.options || []).find((option) => option.recommended)?.id;
   const [picked, setPicked] = useState<string | undefined>(s.selected ?? recommended);
+  const [unfolded, setUnfolded] = useState(false);
+  const waiting = waitingWords(s.t, useMinuteTick(clock.live && !closed), clock.live && !closed);
   useEffect(() => {
     if (s.selected) setPicked(s.selected);
   }, [s.selected]);
   const [run, error] = useAction(act);
-  const closed = Boolean(s.answered || s.withdrawn);
   const choose = (id: string) => {
     if (closed) return;
     setPicked(id);
     if (enabled('select')) run('select', { option_id: id });
   };
+  if (closedAt != null && shown(closedAt, now, 0.6) && !unfolded) {
+    const chosen = s.withdrawn ? '' : (s.options || []).find((option) => option.id === (s.selected ?? picked))?.label;
+    return (
+      <div className="kbo-sumline kbo-qsum" role="button" style={enter(closedAt, now, 0.6)} onClick={() => setUnfolded(true)}>
+        {s.withdrawn ? <span className="kbo-mu">已失效</span> : <Ok />}
+        <span className="kbo-qsum-t">{s.title}</span>
+        {chosen ? <span className="kbo-qsum-a">{chosen}</span> : null}
+        <span className="kbo-mu" style={{ display: 'flex' }}><Icon name="down" /></span>
+      </div>
+    );
+  }
   return (
     <div className="kbo-mcard" style={enter(appear, now)}>
       <div className="kbo-dq">
@@ -146,10 +180,13 @@ export function QuestionView({ card, clock, now: fixed, act, enabled }: ViewProp
           ) : s.withdrawn ? (
             <span className="kbo-done-line kbo-gone" style={{ margin: 0 }}>已失效</span>
           ) : (
+            <>
+            {waiting ? <span className="kbo-wait">{waiting}</span> : null}
             <span
               className={`kbo-btn kbo-sm kbo-pri${picked && enabled('answer') ? '' : ' kbo-dis'}`}
               onClick={() => picked && enabled('answer') && run('answer', { option_id: picked })}
             >确认</span>
+            </>
           )}
         </div>
         <ErrorLine error={error} />

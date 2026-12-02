@@ -90,11 +90,11 @@ class TurnIdentity:
             return {"X-Swarm-Principal": self._principal}
         return {"X-Swarm-Ticket": self._ticket}
 
-    async def token(self, session_id: str) -> str:
+    async def token(self, session_id: str, *, audience: str = "kb-gateway", scope: str = "kb:read") -> str:
         """A delegation token for this turn; "" when Swarm has no token endpoint (trust off)."""
         if not self.enabled:
             return ""
-        body = {"audience": "kb-gateway", "actor": self.actor, "scope": "kb:read", "session": session_id}
+        body = {"audience": audience, "actor": self.actor, "scope": scope, "session": session_id}
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
                 resp = await client.post(urljoin(self._trust_url, ISSUE_PATH), json=body,

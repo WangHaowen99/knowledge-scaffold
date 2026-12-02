@@ -5,7 +5,7 @@
 | 部分 | 文件 | 做什么 |
 |---|---|---|
 | 插件后端 | `extension.py`、`forward.py`、`rsi.py`、`swarm_trust.py` | 只转发。页面经它调 onto-hub、onto-data、kb-gateway（带服务密钥和 `plugin:kb-onto` 的委托令牌），订阅事件流，创建、查询、采纳 RSI 任务 |
-| 任务页（bundled 前端） | `frontend/index.tsx` 及同目录 | 智能体切换条、欢迎页文案、知识库/本体包/数据源选择、对话卡片、证据抽屉、连接器广场的「数据源」页签、替插件 iframe 切页 |
+| 任务页（bundled 前端） | `frontend/index.tsx` 及同目录 | 智能体切换条、欢迎页文案、知识库/本体包选择（知识库四个智能体都有，本体包只给建模、消费）、对话卡片、证据抽屉、连接器广场的「数据源」页签、替插件 iframe 切页 |
 | 左侧「本体包」页 | `frontend/dist/manager/`（manager 应用的构建产物，另一个目录产出） | iframe 页 |
 
 `swarm_trust.py` 与 `swarm-kb-plugin` 里的两份逐字相同（`tests/test_kb_onto.py` 检查）。

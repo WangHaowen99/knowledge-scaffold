@@ -63,6 +63,11 @@ export function isOntologyAgent(agent: AgentInfo | null): boolean {
   return agent?.key === 'model' || agent?.key === 'consume';
 }
 
+/** The package picker is for the agents that work on a package; Jiuwen and DeepAnalyze get the knowledge bases only. */
+export function picksPackage(agent: AgentInfo | null): boolean {
+  return isOntologyAgent(agent);
+}
+
 /** Agents an administrator switched off in the settings (ontology-agent/v1 §7 `enabled: false`). Jiuwen is
  * Swarm's own and always shown; when onto-hub cannot be asked nothing is hidden. */
 export function disabledTemplates(listed: unknown): Set<string> {

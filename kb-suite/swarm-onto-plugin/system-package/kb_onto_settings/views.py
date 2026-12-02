@@ -122,9 +122,6 @@ def context_text(context: Mapping[str, Any]) -> str:
         mode = "锁定此版本" if package.get("mode") == "locked" else "基于此版本"
         lines.append(f"- 本体包：{_text(package.get('name'))} v{_text(package.get('version'))}"
                      f"（{mode}，package_id={_text(package.get('id'))}）")
-    for connector in context.get("connectors") or []:
-        if isinstance(connector, dict) and _text(connector.get("name")):
-            lines.append(f"- 数据源：{_text(connector.get('name'))}")
     if not lines:
         return ""
     return "用户为本会话选了以下资料，回答时优先使用，并注明出处：\n" + "\n".join(lines)
