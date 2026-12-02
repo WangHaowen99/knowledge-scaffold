@@ -504,6 +504,21 @@ def test_l1_is_stitched_without_overlap(client):
     assert client.get("/v1/documents/wk_k1/content?level=L0").text == "泵的巡检要求"
 
 
+def test_document_counts_are_read_only_when_asked(client, fake):
+    fake.doc = {**fake.doc, "parse_status": "completed"}
+    plain = client.get("/v1/documents/wk_k1").json()
+    counted = client.get("/v1/documents/wk_k1", params={"counts": "true"}).json()
+    assert plain["l1_chars"] is None
+    # the word count is that of the text the content route gives
+    assert counted["l1_chars"] == len(TEXT) and counted["chunk_count"] == 3
+
+
+def test_document_counts_wait_for_parsing(client, fake):
+    fake.doc = {**fake.doc, "parse_status": "processing"}
+    counted = client.get("/v1/documents/wk_k1", params={"counts": "true"}).json()
+    assert counted["l1_chars"] is None and counted["chunk_count"] is None
+
+
 def test_stitch_falls_back_to_blank_lines():
     chunks = [{"chunk_index": 0, "content": "甲"}, {"chunk_index": 1, "content": "乙", "start_at": 5, "end_at": 9}]
     assert stitch(chunks) == "甲\n\n乙"

@@ -1,7 +1,19 @@
 // Synthetic file names and text only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bboxStyle, blobType, canLocate, focusOf, focusView, linesOf, previewKind, rangeCalls, textWindow } from '../src/preview.ts';
+import {
+  bboxStyle, blobType, canLocate, findPassage, focusOf, focusView, linesOf, pagesAround, passageBoxes, previewKind, rangeCalls, textWindow,
+  withoutInlineImages,
+} from '../src/preview.ts';
+
+test('pictures held as base64 show as a placeholder on the same line', () => {
+  const picture = `![](data:image/jpeg;base64,${'QUJD'.repeat(20000)})`;
+  const text = `合成标题\n\n${picture}\n\n![流程图](${picture.slice(4)}\n图片里的文字 SYN-IMG-3300`;
+  const shown = withoutInlineImages(text);
+  assert.equal(shown, '合成标题\n\n[图片]\n\n[图片：流程图]\n图片里的文字 SYN-IMG-3300');
+  assert.equal(shown.split('\n').length, text.split('\n').length);
+  assert.equal(withoutInlineImages('![](images/a.jpg)'), '![](images/a.jpg)');
+});
 
 test('the kind of preview comes from the extension, then the content type', () => {
   assert.equal(previewKind('PDF'), 'pdf');
@@ -72,6 +84,53 @@ test('a passage is found across line breaks and extra spaces', () => {
   assert.deepEqual(linesOf(text, '第一段文字。'), { from: 3, to: 3 });
   assert.equal(linesOf(text, '不存在的句子'), null);
   assert.equal(linesOf(text, '   '), null);
+});
+
+test('a quote that is a note around the words is found by its clauses', () => {
+  const text = '# 第三章\n\n第 3 条　超标率超过 1% 的，值守人员应立即报告中心并记录用量。\n第 4 条　其他。\n';
+  // the note in front («第 3 条，») and the brackets are not in the text; the clauses are
+  assert.deepEqual(linesOf(text, '（第 3 条，超标率超过 1% 的，值守人员应立即报告中心并记录用量）'), { from: 3, to: 3 });
+  // abridged with an ellipsis, full-width digits
+  assert.deepEqual(linesOf(text, '超标率超过 １% 的……记录用量'), { from: 3, to: 3 });
+  // one short clause that happens to occur is not enough
+  assert.equal(linesOf(text, '（第 9 章，中心值班表另行规定，报告中心）'), null);
+});
+
+test('a passage across pieces comes back as a stretch of each piece', () => {
+  const pieces = ['4.2 甲项控制', '甲网', '小', '时超标率超过循环量的 1% 时，值守员应在 15 分钟内报告', '中心，说明情况。'];
+  const spans = findPassage(pieces, '（第四章 4.2 条，甲网小时超标率超过循环量的 1% 时，值守员应在 15 分钟内报告中心）');
+  assert.deepEqual(spans, [
+    { piece: 1, from: 0, to: 2 },
+    { piece: 2, from: 0, to: 1 },
+    { piece: 3, from: 0, to: pieces[3].length },
+    { piece: 4, from: 0, to: 2 },
+  ]);
+  assert.equal(findPassage(pieces, '完全无关的一句话'), null);
+});
+
+test('a passage on a PDF page becomes one box per line, in points from the top-left', () => {
+  // page 800 points high, 10-point text; viewport at scale 1 flips y
+  const viewport = [1, 0, 0, -1, 0, 800];
+  const run = (str: string, x: number, y: number) => ({ str, transform: [10, 0, 0, 10, x, y], width: str.length * 10 });
+  const runs = [run('标题行', 50, 700), run('前文甲乙丙', 50, 680), run('丁戊己庚', 100, 680), run('辛壬癸。', 50, 665)];
+  const boxes = passageBoxes(runs, viewport, '丙丁戊己庚辛壬');
+  assert.ok(boxes);
+  assert.equal(boxes.length, 2);
+  const round = (b: number[]) => b.map((v) => Math.round(v * 10) / 10);
+  // line 1: from 丙 (x 90) to the end of 庚 (x 140); baseline 120 from the top
+  assert.deepEqual(round(boxes[0]), [90, 111.2, 140, 121.8]);
+  // line 2: 辛壬 (x 50–70)
+  assert.deepEqual(round(boxes[1]), [50, 126.2, 70, 136.8]);
+  assert.equal(passageBoxes(runs, viewport, '不在这一页的话'), null);
+  // rotated text is left out
+  assert.equal(passageBoxes([{ str: '丙丁戊己', transform: [0, 10, -10, 0, 50, 50], width: 40 }], viewport, '丙丁戊己'), null);
+});
+
+test('a passage is looked for on its page, then the pages next to it', () => {
+  assert.deepEqual(pagesAround(12, 20), [12, 13, 11]);
+  assert.deepEqual(pagesAround(1, 1), [1]);
+  assert.deepEqual(pagesAround(undefined, 5), []);
+  assert.deepEqual(pagesAround(9, 5), []);
 });
 
 test('a long text is windowed around the line to show, at line boundaries', () => {

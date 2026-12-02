@@ -11,7 +11,7 @@ import hashlib
 import hmac
 import os
 from dataclasses import dataclass, field, replace
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 CAP_MANAGE = "manage"
 CAP_INGEST = "ingest"
@@ -31,12 +31,23 @@ class AuthError(Exception):
 class Principal:
     name: str
     capabilities: frozenset[str]
-    # empty = every knowledge base; set by X-KB-Scope on MCP connections
+    # the knowledge bases this call may touch: set by X-KB-Scope on MCP connections and, for a call made
+    # for a user, to the ones that user may read; empty means every knowledge base unless ``restricted``
     kb_allowlist: tuple[str, ...] = field(default=())
     end_user: str | None = None
+    restricted: bool = False
+    # the user the call is made for (a verified delegation token, see trust.py), None for a bare service key
+    user: Any = None
+
+    @property
+    def scoped(self) -> bool:
+        """True when ``kb_allowlist`` is the exact set of reachable knowledge bases (possibly none)."""
+        return self.restricted or bool(self.kb_allowlist)
 
     def require(self, capability: str) -> None:
         if capability not in self.capabilities:
+            if self.user is not None:
+                raise AuthError(403, f"this call for {self.user.user!r} is not allowed to {capability!r}")
             raise AuthError(403, f"key {self.name!r} lacks capability {capability!r}")
 
 
@@ -102,18 +113,32 @@ def narrow(principal: Principal, requested: Iterable[str]) -> Principal:
     wanted = tuple(dict.fromkeys(kb for kb in requested if kb))
     if not wanted:
         return principal
-    if principal.kb_allowlist:
+    if principal.scoped:
         wanted = tuple(kb for kb in wanted if kb in principal.kb_allowlist)
         if not wanted:
             raise AuthError(403, "X-KB-Scope is outside the key's knowledge bases")
-    return replace(principal, kb_allowlist=wanted)
+    return replace(principal, kb_allowlist=wanted, restricted=True)
+
+
+def default_scope(principal: Principal, requested: Iterable[str] | None) -> list[str]:
+    """The knowledge bases a search covers: the requested ones (all must be reachable) or every reachable one.
+
+    An empty result means "every knowledge base" only for an unscoped caller; a scoped caller that can
+    reach none gets a 403 instead of a search over everything.
+    """
+    requested = [kb for kb in (requested or []) if kb]
+    if requested:
+        return check_scope(principal, requested)
+    if principal.scoped and not principal.kb_allowlist:
+        raise AuthError(403, "no knowledge base is available to this user")
+    return list(principal.kb_allowlist)
 
 
 def check_scope(principal: Principal, kb_ids: Iterable[str]) -> list[str]:
     """Drop nothing silently: every requested kb must be allowed."""
 
     kb_ids = list(dict.fromkeys(kb_ids))
-    if principal.kb_allowlist:
+    if principal.scoped:
         outside = [kb for kb in kb_ids if kb not in principal.kb_allowlist]
         if outside:
             raise AuthError(403, f"knowledge bases outside this connection's scope: {', '.join(outside)}")

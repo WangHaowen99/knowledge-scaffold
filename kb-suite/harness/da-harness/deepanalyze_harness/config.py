@@ -10,6 +10,11 @@ Two kinds of hosts create this harness:
   (``DA_*`` for DeepAnalyze) read from that ``env`` mapping, then from the
   process environment. ``cwd`` is kept: files DA pushes are fetched into it
   when the start context names no working directory.
+
+Swarm trust (contract swarm-trust/v1, see ``trust.py``): a plugin host passes
+the user's principal token as ``trust_principal``; a team passes the member's
+ticket in ``env`` as ``SWARM_TRUST_TICKET``. The ticket is read from that
+mapping only, never from the process environment: it names one user.
 """
 
 from __future__ import annotations
@@ -74,6 +79,13 @@ class DeepAnalyzeConfig:
     cwd: str = ""
     # Largest pushed file fetched into the working directory (DA's own default cap).
     max_file_bytes: int = 104_857_600
+    # Swarm trust: the user's principal token (plugin host) or ticket (team member); neither = no delegation
+    trust_principal: str = field(default="", repr=False, compare=False)
+    trust_ticket: str = field(default="", repr=False, compare=False)
+    # Swarm's web port inside its container (``SWARM_TRUST_URL``); default http://127.0.0.1:$FRONTEND_PORT
+    trust_url: str = ""
+    # kb-gateway for the session binding; default: ``kb_catalog_url`` without ``/v1/kbs``
+    kb_gateway_url: str = ""
     # Environment handed over by the host; consulted for secrets.
     env: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -97,6 +109,12 @@ class DeepAnalyzeConfig:
                 if value:
                     data[key] = value
         data.setdefault("secret_env", f"{env_prefix}ENGINE_SECRET")
+        if not data.get("trust_ticket"):
+            data["trust_ticket"] = env.get("SWARM_TRUST_TICKET", "")
+        if not data.get("trust_url"):
+            data["trust_url"] = env.get("SWARM_TRUST_URL") or os.environ.get("SWARM_TRUST_URL", "")
+        for key in ("trust_principal", "trust_ticket", "trust_url", "kb_gateway_url"):
+            data[key] = str(data.get(key) or "").strip()
         base_url = str(data.get("base_url") or "").strip()
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.netloc:

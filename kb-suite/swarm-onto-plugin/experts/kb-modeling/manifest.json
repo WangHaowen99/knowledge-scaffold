@@ -1,0 +1,28 @@
+{
+  "package_type": "agent_template",
+  "name": "kb-modeling",
+  "version": "0.1.0",
+  "display_name": {
+    "zh": "建模",
+    "en": "Modeling"
+  },
+  "description": "本体包构建",
+  "display_description": {
+    "zh": "本体包构建",
+    "en": "Builds ontology packages"
+  },
+  "avatar": "avatar.png",
+  "persona": {
+    "dir": "./persona"
+  },
+  "tags": [
+    {
+      "zh": "三方Harness",
+      "en": "External Harness"
+    }
+  ],
+  "runtime": {
+    "provider_name": "kb-modeling",
+    "config": {}
+  }
+}

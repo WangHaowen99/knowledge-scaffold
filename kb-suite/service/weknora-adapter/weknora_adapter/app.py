@@ -396,9 +396,16 @@ def _router():
         return raw
 
     @router.get("/documents/{doc_id}")
-    async def get_doc(doc_id: str) -> dict:
+    async def get_doc(doc_id: str, counts: bool = False) -> dict:
         raw = await _doc(doc_id)
-        return mapping.doc_view(raw, ids(), chunk_stats().doc_count(raw))
+        view = mapping.doc_view(raw, ids(), chunk_stats().doc_count(raw))
+        if counts and view["parse_status"] == "completed":
+            # both come from reading every chunk, so only a caller that shows them asks
+            chunks, total = await _all_chunks(str(raw["id"]))
+            view["chunk_count"] = total
+            if len(chunks) == total:
+                view["l1_chars"] = len(await asyncio.to_thread(mapping.stitch, chunks))
+        return view
 
     async def _chunk_page(raw_id: str, page: int) -> dict:
         params = {"page": page, "page_size": CHUNK_PAGE}
@@ -415,14 +422,17 @@ def _router():
             items.extend((body.get("data") or [])[start:stop])
         return {"items": [mapping.chunk_view(c, ids()) for c in items], "total": total, "offset": offset}
 
-    async def _all_chunks(raw_id: str) -> list[dict]:
+    async def _all_chunks(raw_id: str) -> tuple[list[dict], int]:
+        """The document's chunks (at most ``MAX_L1_CHUNKS``) and how many it has."""
+
         first = await _chunk_page(raw_id, 1)
         chunks = list(first.get("data") or [])
-        pages = min(-(-int(first.get("total") or 0) // CHUNK_PAGE), MAX_L1_CHUNKS // CHUNK_PAGE)
+        total = int(first.get("total") or 0)
+        pages = min(-(-total // CHUNK_PAGE), MAX_L1_CHUNKS // CHUNK_PAGE)
         rest = await asyncio.gather(*(_chunk_page(raw_id, p) for p in range(2, pages + 1)))
         for body in rest:
             chunks.extend(body.get("data") or [])
-        return chunks
+        return chunks, total
 
     @router.get("/documents/{doc_id}/content")
     async def get_content(doc_id: str, level: str = Query("L1", pattern="^L[012]$")) -> PlainTextResponse:
@@ -435,7 +445,7 @@ def _router():
         return PlainTextResponse(await _l1(doc_id), media_type="text/markdown; charset=utf-8")
 
     async def _l1(doc_id: str) -> str:
-        chunks = await _all_chunks(ids().inp(doc_id, "文档"))
+        chunks, _ = await _all_chunks(ids().inp(doc_id, "文档"))
         return await asyncio.to_thread(mapping.stitch, chunks)
 
     @router.get("/documents/{doc_id}/structure")

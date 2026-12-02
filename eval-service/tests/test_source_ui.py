@@ -1,6 +1,10 @@
 """All connection metadata, identities, credentials and rows here are synthetic."""
 
-from test_evaluation import consumer_data_source, environment, preparation, run, wait
+from io import BytesIO
+from zipfile import ZipFile
+
+from evaluation.core import digest
+from test_evaluation import consumer_data_source, environment, preparation, run, synthetic_package, wait
 
 
 def test_neo4j_no_import_needs_no_handwritten_schema_and_binds_ontology(environment):
@@ -9,7 +13,7 @@ def test_neo4j_no_import_needs_no_handwritten_schema_and_binds_ontology(environm
                 'workspace_property':'evaluation_scope','workspace_value':'workspace_demo','ontology_property':'knowledge_package_id'}
     saved=client.post('/evaluation/api/data-sources',json={'name':'graph_source_demo','mode':'connection','provider':'neo4j','connection':connection,'import_data':False})
     assert saved.status_code==200,saved.text
-    response=client.post('/evaluation/api/package-preparations',json={'request_id':'prepare_graph','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'},'data_source_id':saved.json()['id']})
+    response=client.post('/evaluation/api/package-preparations',json={'request_id':'prepare_graph','workspace_id':'workspace_demo','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'},'data_source_id':saved.json()['id']})
     assert response.status_code==200,response.text
     assert response.json()['mapping'] is False
     captured=[]
@@ -67,8 +71,76 @@ def test_graph_preview_uses_uploaded_rows_and_rejects_missing_primary_keys(envir
     empty=client.post('/evaluation/api/inputs',files={'file':('items.csv',b'id,value\n,2\n','text/csv')}).json()
     changed=client.put(f"/evaluation/api/data-sources/{source['id']}",json={**payload,'input_ids':[empty['id']],'revision':source['revision']})
     assert changed.status_code==200
-    assert client.post('/evaluation/api/data-source-previews',json=query).status_code==422
+    bad_preview = client.post('/evaluation/api/data-source-previews', json=query)
+    bad_prepare = client.post('/evaluation/api/package-preparations', json={
+        **query, 'workspace_id': 'workspace_demo', 'request_id': 'prepare_graph_bad_key',
+    })
+    assert bad_preview.status_code == bad_prepare.status_code == 422
+    assert bad_preview.json() == bad_prepare.json()
+    assert bad_preview.json()['code'] == 'graph_key_missing'
     assert not deps.requests
+
+
+def test_empty_mapping_names_unbound_objects_and_available_tables(environment):
+    client, _, deps, _ = environment
+    output = BytesIO()
+    with ZipFile(BytesIO(synthetic_package())) as original, ZipFile(output, 'w') as package:
+        for name in original.namelist():
+            data = original.read(name)
+            if name.endswith('/item.md'):
+                data = data.replace(b'\nitems\n', '\n无\n'.encode())
+            package.writestr(name, data)
+    raw = output.getvalue()
+    deps.releases['release_demo'] = (raw, {**deps.receipt, 'package_digest': digest(raw)})
+    upload = client.post('/evaluation/api/inputs', files={'file': ('other.csv', b'id,value\nitem_0001,2\n')})
+    source = client.post('/evaluation/api/data-sources', json={
+        'name': 'Synthetic dataset', 'mode': 'dataset', 'input_ids': [upload.json()['id']],
+    })
+    query = {'data_source_id': source.json()['id'],
+             'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}
+    preview = client.post('/evaluation/api/data-source-previews', json=query)
+    prepare = client.post('/evaluation/api/package-preparations', json={**query, 'request_id': 'prepare_empty_mapping'})
+    assert preview.status_code == prepare.status_code == 422
+    assert preview.json() == prepare.json()
+    assert preview.json()['code'] == 'mapping_empty'
+    details = preview.json()['details']
+    assert details['available_tables'] == ['other']
+    issue, = details['issues']
+    assert issue['object'] == 'item' and issue['kind'] == 'not_stored'
+    assert not deps.requests
+
+
+def test_graph_missing_columns_match_preview_and_prepare_and_recover(environment):
+    client, _, deps, _ = environment
+    connection = {'uri': 'bolt://service.example.net:7687', 'database': 'neo4j',
+                  'username': 'operator_a', 'password': 'synthetic-invalid-password',
+                  'workspace_property': 'evaluation_scope', 'workspace_value': 'workspace_demo',
+                  'ontology_property': 'knowledge_package_id'}
+    upload = client.post('/evaluation/api/inputs', files={'file': ('items.csv', b'id\nitem_0001\n')})
+    payload = {'name': 'Synthetic graph import', 'mode': 'connection', 'provider': 'neo4j',
+               'connection': connection, 'input_ids': [upload.json()['id']], 'import_data': True}
+    created = client.post('/evaluation/api/data-sources', json=payload)
+    assert created.status_code == 200, created.text
+    source = created.json()
+    query = {'data_source_id': source['id'],
+             'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}}
+    preparation_body = {**query, 'workspace_id': 'workspace_demo', 'request_id': 'prepare_missing_columns'}
+    preview = client.post('/evaluation/api/data-source-previews', json=query)
+    prepare = client.post('/evaluation/api/package-preparations', json=preparation_body)
+    assert preview.status_code == prepare.status_code == 422
+    assert preview.json() == prepare.json()
+    assert preview.json()['code'] == 'mapping_columns'
+    issue, = preview.json()['details']['issues']
+    assert (issue['object'], issue['table'], issue['missing_columns']) == ('item', 'items', ['value'])
+    assert not deps.requests
+
+    upload = client.post('/evaluation/api/inputs', files={'file': ('items.csv', b'id,value\nitem_0001,2\n')})
+    repaired = client.put(f"/evaluation/api/data-sources/{source['id']}", json={
+        **payload, 'revision': source['revision'], 'input_ids': [upload.json()['id']],
+    })
+    assert repaired.status_code == 200, repaired.text
+    assert client.post('/evaluation/api/data-source-previews', json=query).status_code == 200
+    assert client.post('/evaluation/api/package-preparations', json=preparation_body).status_code == 200
 
 
 def test_start_rejects_changed_case_revision_before_creating_task(environment):

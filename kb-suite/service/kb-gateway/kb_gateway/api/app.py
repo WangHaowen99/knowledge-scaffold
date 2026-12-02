@@ -11,9 +11,10 @@ from ..auth import AuthError, KeyRing, parse_keys
 from ..authz import END_USER_TOKEN_REQUIRED_CODE, AuthzNotFound, AuthzUnavailable, EndUserTokenRequired
 from ..config import get_settings, load_backends
 from ..deps import State, set_state, state
+from ..trust import Trust, Verifier
 from ..registry import Registry, UpstreamError
 from ..request_context import REQUEST_ID, RequestIdMiddleware
-from . import da_tools, management
+from . import da_tools, management, trust_api
 from .mcp_server import AuthenticatedMcpApp, mcp
 
 logger = logging.getLogger(__name__)
@@ -28,7 +29,7 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     if app.state.gateway is None:
         registry = Registry.from_configs(load_backends())
-        set_state(State(registry=registry, keys=KeyRing(parse_keys(settings.keys))))
+        set_state(State(registry=registry, keys=KeyRing(parse_keys(settings.keys)), trust=trust_from(settings)))
     else:
         set_state(app.state.gateway)
     registry = state().registry
@@ -50,6 +51,14 @@ async def lifespan(app: FastAPI):
         await state().authz.close()
         await registry.close()
         set_state(None)
+
+
+def trust_from(settings) -> Trust:
+    verifier = None
+    if settings.trust_mode != "off":
+        verifier = Verifier(settings.trust_jwks_url, settings.trust_issuer, settings.trust_audience)
+    required = frozenset(k.strip() for k in settings.trust_required_keys.split(",") if k.strip())
+    return Trust(mode=settings.trust_mode, verifier=verifier, required_keys=required)
 
 
 def create_app(gateway: State | None = None) -> FastAPI:
@@ -97,6 +106,7 @@ def create_app(gateway: State | None = None) -> FastAPI:
             "backends": {b.id: "ok" if b.healthy else "unavailable" for b in registry.backends if b.visible},
         }
 
+    app.include_router(trust_api.router)
     app.include_router(management.router)
     app.include_router(da_tools.router)
     # a session manager runs once; each app (tests build several) needs its own

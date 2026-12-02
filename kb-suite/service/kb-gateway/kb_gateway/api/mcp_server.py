@@ -20,9 +20,9 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .. import notes, ops
-from ..auth import CAP_RETRIEVE, AuthError, Principal, check_scope, narrow, parse_scope_header
+from ..auth import CAP_RETRIEVE, AuthError, Principal, default_scope, narrow, parse_scope_header
 from ..authz import RETRIEVE, VIEW, AuthzNotFound, AuthzUnavailable, EndUserTokenRequired
-from ..deps import authenticate, registry
+from ..deps import registry, resolve
 from ..registry import UpstreamError
 from ..request_context import operation
 
@@ -110,8 +110,7 @@ def _caller() -> Principal:
 def _scope(kb_ids: list[str] | None) -> list[str]:
     """Requested ids (checked against the connection scope) or the connection scope ([] = all)."""
 
-    principal = _caller()
-    return check_scope(principal, kb_ids) if kb_ids else list(principal.kb_allowlist)
+    return default_scope(_caller(), kb_ids)
 
 
 def _location(locators: list) -> str:
@@ -199,7 +198,7 @@ async def list_knowledge_bases() -> str:
 
     principal = _caller()
     items, unavailable = await ops.list_kbs(registry(), principal)
-    if principal.kb_allowlist:
+    if principal.scoped:
         items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
     groups: dict[str, list[dict]] = {}
     for kb in items:
@@ -221,7 +220,7 @@ async def list_knowledge_bases() -> str:
     for u in unavailable:
         backend = registry().by_id.get(u["id"])
         known = {kb["id"]: kb["name"] for kb in u["knowledge_bases"]}
-        if principal.kb_allowlist:
+        if principal.scoped:
             if backend is None or not any(registry().route(kb) is backend for kb in principal.kb_allowlist):
                 continue  # this connection cannot see that backend's knowledge bases anyway
             known = {k: v for k, v in known.items() if k in principal.kb_allowlist}
@@ -383,7 +382,7 @@ async def read_document(doc_id: str, offset: int = 0, limit: int = 10) -> str:
         doc = await ops.get_document(registry(), doc_id)
     except UpstreamError as exc:
         return _error(exc)
-    if doc is None or (principal.kb_allowlist and doc.get("kb_id") not in principal.kb_allowlist):
+    if doc is None or (principal.scoped and doc.get("kb_id") not in principal.kb_allowlist):
         return f"文档不存在或无权访问：{doc_id}"
     await ops.require_document(registry(), principal, doc_id, document=doc)
     offset = max(0, int(offset))
@@ -482,7 +481,7 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
     principal = _caller()
     await ops.require_end_user(principal, registry().route(doc_id), VIEW)
     doc = await ops.get_document(registry(), doc_id)
-    if doc is None or (principal.kb_allowlist and doc.get("kb_id") not in principal.kb_allowlist):
+    if doc is None or (principal.scoped and doc.get("kb_id") not in principal.kb_allowlist):
         return _plain(f"文档不存在或无权访问：{doc_id}")
     await ops.require_document(registry(), principal, doc_id, document=doc)
     try:
@@ -545,7 +544,8 @@ class AuthenticatedMcpApp:
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         try:
-            principal = await authenticate(headers, CAP_RETRIEVE)
+            principal = await resolve(headers)
+            principal.require(CAP_RETRIEVE)
             principal = narrow(principal, parse_scope_header(headers.get("x-kb-scope")))
         except AuthError as exc:
             body = json.dumps({"error": exc.message}).encode()

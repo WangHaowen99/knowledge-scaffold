@@ -13,7 +13,7 @@ export function GraphScopeStatus({ check }) {
       tone={blocked ? 'red' : check.node_count && !reused ? 'amber' : 'green'}
       title={reused ? '图数据与数据源一致' : blocked ? '发现跨范围关系，暂不能替换' : check.node_count ? '检测到旧图数据' : '当前范围没有旧图数据'}
     >
-      {check.scope.workspace_property} = {check.scope.workspace_value}，
+      工作空间范围按 {check.scope.workspace_property} 匹配，
       {check.scope.ontology_property} = {check.scope.ontology_value}（同时匹配）。
       共 {check.node_count} 个节点、{check.relationship_count} 条范围内关系。
       {reused
@@ -27,8 +27,7 @@ export function GraphScopeStatus({ check }) {
   );
 }
 
-// Objects of the package whose table binding does not match the data tables, returned with a mapping conflict.
-const CONFLICT_KINDS = {
+const MAPPING_ISSUE_LABELS = {
   declared_missing: '声明的来源表不在数据中',
   no_columns: '绑定的表没有一列能对上属性',
 };
@@ -44,8 +43,8 @@ export function MappingConflicts({ details }) {
   return (
     <div className="mapping-preview mapping-conflicts">
       <div className="section-title">
-        <h3>对象与数据表不一致</h3>
-        <Badge tone="red">{issues.length} 个对象</Badge>
+        <h3>映射问题</h3>
+        <Badge tone="red">{details.total ?? issues.length} 项</Badge>
       </div>
       <div className="table-scroll">
         <table>
@@ -54,40 +53,50 @@ export function MappingConflicts({ details }) {
               <th>对象</th>
               <th>声明或匹配的表</th>
               <th>问题</th>
+              <th>缺失字段</th>
             </tr>
           </thead>
           <tbody>
             {issues.map((issue) => (
               <tr key={issue.object + issue.kind}>
-                <td>{issue.object}</td>
+                <td>{issue.object || '—'}</td>
                 <td>
                   {issue.table || '—'}
                   {issue.candidates?.length > 0 && <small>可选：{issue.candidates.join('、')}</small>}
                 </td>
-                <td>{CONFLICT_KINDS[issue.kind] || issue.message}</td>
+                <td>{MAPPING_ISSUE_LABELS[issue.kind] || issue.message}</td>
+                <td>
+                  {issue.missing_columns?.length ? issue.missing_columns.join('、') : '—'}
+                  {issue.missing_column_count > issue.missing_columns?.length && ` 等 ${issue.missing_column_count} 个`}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="notice">在建模中修改这些对象的“数据来源”后重新发布，或改用“不使用数据源”评测。</p>
+      {details.total > issues.length && <p>当前显示前 {issues.length} 项。</p>}
+      {!!details.available_tables?.length && (
+        <p>当前数据表：{details.available_tables.join('、')}{details.table_count > details.available_tables.length && ` 等 ${details.table_count} 张`}</p>
+      )}
+      <p className="notice">请更换数据源、修正上传文件的表名或表头，或在建模中修正对象定义后重新发布。仅验证结构和语义时，可选择“不使用数据源”。</p>
     </div>
   );
 }
 
-// 新建评测中的数据源预览：还没拿到结果时说明正在预览，或可以重新预览
-export function SourcePreview({ preview, busy, graph, onRetry }) {
+export function SourcePreview({ preview, error, graph, onRetry }) {
   return (
     <div className="preview-action">
-      {!preview && (
-        <p className="muted">
-          {busy ? `正在预览${graph ? '图导入' : '数据映射'}…` : '没有拿到预览结果。'}
-          {!busy && (
+      {error ? (
+        <>
+          <Alert tone="red" title="数据源预览失败" action={
             <Button variant="text" onClick={onRetry}>
               重新预览
             </Button>
-          )}
-        </p>
+          }>{error.message}</Alert>
+          <MappingConflicts details={error.details} />
+        </>
+      ) : !preview && (
+        <p className="muted" role="status">正在预览{graph ? '图导入' : '数据映射'}…</p>
       )}
       <MappingPreview preview={preview} />
     </div>
@@ -181,22 +190,23 @@ export function MappingPreview({ preview }) {
   );
 }
 
-// 隔离范围不在这里编辑：在新建评测中选中数据源后填写，随数据源保存。这里只说明并显示已保存的值
+// 隔离范围在新建评测时配置，随数据源保存。
 function ScopeNote({ connection, graph = false }) {
-  const saved = graph
-    ? connection.workspace_value &&
-      `${connection.workspace_property || GRAPH_SCOPE_DEFAULTS.workspace_property} = ${connection.workspace_value}`
-    : connection.evaluation_workspace_id && `评测工作空间 ${connection.evaluation_workspace_id}`;
+  const saved = graph ? connection.workspace_value : connection.evaluation_workspace_id;
   return (
     <div className="scope-note">
       <Icon name="info" />
       <div>
-        <strong>评测隔离范围在新建评测中填写</strong>
+        <strong>评测隔离范围</strong>
+        {graph && saved && (
+          <span>已保存 <code>{connection.workspace_property || GRAPH_SCOPE_DEFAULTS.workspace_property} = {saved}</code></span>
+        )}
         <span>
           {graph
-            ? '选中本数据源后填写 Workspace 与 Ontology 隔离字段及对应值，随数据源保存。'
-            : '选中本数据源后填写评测工作空间 ID，随数据源保存。'}
-          {saved ? ` 当前：${saved}` : ' 当前尚未填写。'}
+            ? '在「新建评测 → 选择数据源」中选中此数据源，再确认工作空间和图隔离字段。工作空间 ID 用作图查询的隔离值。'
+            : '选中本数据源后选择或创建工作空间，绑定随数据源保存。'}
+          {!saved && ' 尚未绑定工作空间。'}
+          {!graph && saved && ' 已绑定工作空间。'}
         </span>
       </div>
     </div>

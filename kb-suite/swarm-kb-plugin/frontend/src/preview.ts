@@ -122,31 +122,179 @@ export function focusView(focus: Focus, kind: PreviewKind, canShowFile: boolean)
   return 'content';
 }
 
-/** 1-based line range of the first occurrence of `passage` in `text` (whitespace-insensitive), or null. */
-export function linesOf(text: string, passage: string): { from: number; to: number } | null {
-  const probe = passage.replace(/\s+/g, ' ').trim().slice(0, 80);
-  if (!probe) return null;
-  // match on a whitespace-collapsed copy, keeping where each collapsed character came from
-  const map: number[] = [];
+/** Characters of a passage that are compared: one form per character (full-width folded, lower case), no whitespace. */
+function comparable(text: string): { flat: string; at: number[] } {
   let flat = '';
+  const at: number[] = [];
   for (let i = 0; i < text.length; i += 1) {
-    const ws = /\s/.test(text[i]);
-    if (ws && flat.endsWith(' ')) continue;
-    flat += ws ? ' ' : text[i];
-    map.push(i);
+    for (const ch of text[i].normalize('NFKC').toLowerCase()) {
+      if (/\s/.test(ch)) continue;
+      flat += ch;
+      at.push(i);
+    }
   }
-  const at = flat.indexOf(probe);
-  if (at < 0) return null;
-  const start = map[at];
-  const end = map[Math.min(at + passage.replace(/\s+/g, ' ').trim().length, flat.length) - 1];
-  const lineAt = (i: number) => text.slice(0, i).split('\n').length;
-  return { from: lineAt(start), to: lineAt(end) };
+  return { flat, at };
+}
+
+// a quoted passage is split into clauses at punctuation and ellipses (a single "." stays: 4.2, 1.5%)
+const CLAUSE_BREAK = /(?:\.{2,}|[\s,;:()!?[\]"'。、【】「」『』《》“”‘’—–])+/u;
+const MIN_CLAUSE = 4;
+const MAX_GAP = 30;
+
+function occurrences(flat: string, probe: string, cap = 50): number[] {
+  const out: number[] = [];
+  for (let i = flat.indexOf(probe); i >= 0 && out.length < cap; i = flat.indexOf(probe, i + 1)) out.push(i);
+  return out;
+}
+
+/** Clauses of the passage found in `flat`; a long clause not found as a whole is tried by halves. */
+function clauseHits(flat: string, clause: string, id: number, depth = 0): { start: number; end: number; id: number }[] {
+  const found = occurrences(flat, clause).map((start) => ({ start, end: start + clause.length, id }));
+  if (found.length || depth >= 2 || clause.length < 3 * MIN_CLAUSE) return found;
+  const half = Math.ceil(clause.length / 2);
+  return [...clauseHits(flat, clause.slice(0, half), id, depth + 1), ...clauseHits(flat, clause.slice(half), id, depth + 1)];
+}
+
+/** [start, end) in `flat` where the passage is: as a whole, else the closest group of its clauses. */
+function locatePassage(flat: string, passage: string): { start: number; end: number } | null {
+  const whole = comparable(passage).flat;
+  if (!whole) return null;
+  const exact = flat.indexOf(whole);
+  if (exact >= 0) return { start: exact, end: exact + whole.length };
+  // provenance quotes are often notes around the words («（第 3 条，…）»): match clause by clause
+  const clauses = [...new Set(whole.split(CLAUSE_BREAK).filter((c) => c.length >= MIN_CLAUSE))];
+  const total = clauses.reduce((sum, c) => sum + c.length, 0);
+  if (!total) return null;
+  const hits = clauses.flatMap((c, id) => clauseHits(flat, c, id)).sort((a, b) => a.start - b.start);
+  let best: { start: number; end: number; score: number } | null = null;
+  let group: { start: number; end: number; score: number; seen: Map<number, number> } | null = null;
+  for (const hit of hits) {
+    if (!group || hit.start - group.end > MAX_GAP) group = { start: hit.start, end: hit.end, score: 0, seen: new Map() };
+    group.end = Math.max(group.end, hit.end);
+    // a clause counts once, by its longest part found here
+    const length = hit.end - hit.start;
+    const before = group.seen.get(hit.id) ?? 0;
+    if (length > before) {
+      group.score += length - before;
+      group.seen.set(hit.id, length);
+    }
+    if (!best || group.score > best.score) best = { start: group.start, end: group.end, score: group.score };
+  }
+  return best && best.score >= Math.min(total, 10) ? { start: best.start, end: best.end } : null;
+}
+
+/** One stretch of a piece of text: characters [from, to) of piece `piece`. */
+export interface PassageSpan {
+  piece: number;
+  from: number;
+  to: number;
+}
+
+/**
+ * Where a quoted passage lies in a text given as pieces (lines, PDF text items, DOM text nodes): the stretch of
+ * each piece it covers, in order. Whitespace and full-width forms do not matter; a quote that is a note around
+ * the words, or abridged with an ellipsis, is found by its clauses. Null when nothing convincing is there.
+ */
+export function findPassage(pieces: readonly string[], passage: string): PassageSpan[] | null {
+  let flat = '';
+  const pieceAt: number[] = [];
+  const charAt: number[] = [];
+  pieces.forEach((piece, p) => {
+    const part = comparable(piece);
+    flat += part.flat;
+    for (const i of part.at) {
+      pieceAt.push(p);
+      charAt.push(i);
+    }
+  });
+  const hit = locatePassage(flat, passage);
+  if (!hit) return null;
+  const [firstPiece, firstChar] = [pieceAt[hit.start], charAt[hit.start]];
+  const [lastPiece, lastChar] = [pieceAt[hit.end - 1], charAt[hit.end - 1]];
+  const spans: PassageSpan[] = [];
+  for (let p = firstPiece; p <= lastPiece; p += 1) {
+    const from = p === firstPiece ? firstChar : 0;
+    const to = p === lastPiece ? lastChar + 1 : pieces[p].length;
+    if (to > from) spans.push({ piece: p, from, to });
+  }
+  return spans;
+}
+
+/** 1-based line range of `passage` in `text` (see findPassage), or null. */
+export function linesOf(text: string, passage: string): { from: number; to: number } | null {
+  const spans = findPassage(text.split('\n'), passage);
+  if (!spans) return null;
+  return { from: spans[0].piece + 1, to: spans[spans.length - 1].piece + 1 };
+}
+
+/** A text item of pdf.js: its string, its transform in PDF space, its width in PDF units. */
+export interface PdfTextRun {
+  str: string;
+  transform: number[];
+  width: number;
+}
+
+function multiply(m: number[], n: number[]): number[] {
+  return [
+    m[0] * n[0] + m[2] * n[1],
+    m[1] * n[0] + m[3] * n[1],
+    m[0] * n[2] + m[2] * n[3],
+    m[1] * n[2] + m[3] * n[3],
+    m[0] * n[4] + m[2] * n[5] + m[4],
+    m[1] * n[4] + m[3] * n[5] + m[5],
+  ];
+}
+
+/**
+ * The boxes `[x0, y0, x1, y1]` (PDF points, origin top-left, as bboxStyle takes) covering `passage` on a page, one
+ * per line, from the page's text items and its scale-1 viewport transform. Null when the passage is not on the
+ * page; rotated text is left out.
+ */
+export function passageBoxes(runs: readonly PdfTextRun[], viewport: number[], passage: string): number[][] | null {
+  const spans = findPassage(runs.map((r) => r.str), passage);
+  if (!spans) return null;
+  const boxes: number[][] = [];
+  for (const { piece, from, to } of spans) {
+    const run = runs[piece];
+    const [, b, c, d, e, f] = multiply(viewport, run.transform);
+    if (Math.abs(b) > 1e-6 || Math.abs(c) > 1e-6 || !run.str.length) continue;
+    const size = Math.abs(d);
+    const width = run.width * Math.hypot(viewport[0], viewport[1]);
+    const x0 = e + (width * from) / run.str.length;
+    const x1 = e + (width * to) / run.str.length;
+    // a glyph reaches about 0.88 of the font size above the baseline and 0.18 below it
+    const box = [Math.min(x0, x1), f - size * 0.88, Math.max(x0, x1), f + size * 0.18];
+    const line = boxes.find((o) => Math.abs(o[1] - box[1]) < size * 0.5 && box[0] - o[2] < size * 2 && o[0] - box[2] < size * 2);
+    if (line) {
+      line[0] = Math.min(line[0], box[0]);
+      line[1] = Math.min(line[1], box[1]);
+      line[2] = Math.max(line[2], box[2]);
+      line[3] = Math.max(line[3], box[3]);
+    } else {
+      boxes.push(box);
+    }
+  }
+  return boxes.length ? boxes : null;
+}
+
+/** Pages to look on for a passage: the given one first, then the ones next to it. */
+export function pagesAround(page: number | undefined, count: number): number[] {
+  if (!page || page < 1 || page > count) return [];
+  return [page, page + 1, page - 1].filter((n) => n >= 1 && n <= count);
 }
 
 /**
  * The part of a long text to render so that `line` is inside: at most `limit` characters, cut at line
  * boundaries; `firstLine` is the 1-based number of its first line in the whole text.
  */
+/**
+ * Pictures held in the text as base64 (`![说明](data:image/…;base64,…)`) as「[图片]」or「[图片：说明]」, on the same
+ * line so line numbers stay. One picture is tens of thousands of characters: cut by the text window it shows as code.
+ */
+export function withoutInlineImages(text: string): string {
+  return text.replace(/!\[([^\]]*)\]\(data:[^)]*\)/g, (_m, alt: string) => (alt.trim() ? `[图片：${alt.trim()}]` : '[图片]'));
+}
+
 export function textWindow(text: string, limit: number, line?: number): { text: string; firstLine: number; truncated: boolean } {
   if (text.length <= limit) return { text, firstLine: 1, truncated: false };
   let start = 0;

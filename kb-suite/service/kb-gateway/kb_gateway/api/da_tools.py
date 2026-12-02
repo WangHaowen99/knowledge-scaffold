@@ -52,6 +52,7 @@ def _tokens(text: str) -> int:
 
 
 async def _context(request: Request, capability: str) -> tuple[Principal, list[str]]:
+    """The session's knowledge bases (X-Kb-Scope), cut to what the key and, for a bound session, the user may read."""
     missing = [h for h in REQUIRED_HEADERS if not request.headers.get(h)]
     if missing:
         raise AuthError(400, f"missing required headers: {', '.join(missing)}")
@@ -59,7 +60,7 @@ async def _context(request: Request, capability: str) -> tuple[Principal, list[s
     scope = parse_scope_header(request.headers.get("x-kb-scope"))
     if not scope:
         raise AuthError(403, "knowledge base scope is empty")
-    if principal.kb_allowlist:
+    if principal.scoped:
         scope = [kb for kb in scope if kb in principal.kb_allowlist]
         if not scope:
             raise AuthError(403, "knowledge base scope is outside the key's allowlist")

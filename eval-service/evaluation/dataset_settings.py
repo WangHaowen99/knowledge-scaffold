@@ -63,7 +63,7 @@ class DatasetSettings:
         except ValueError:
             valid = False
         if not valid:
-            raise unavailable('dataset_query_unconfigured', '上传数据的查询入口尚未配置或格式无效。请管理员填写 Consumer 后端可访问的 HTTP(S) NL2SQL 基础地址；内置查询入口路径为 /evaluation/api/nl2sql。')
+            raise unavailable('dataset_query_unconfigured', '上传数据的查询入口尚未配置或格式无效。请管理员填写 问答服务可访问的 HTTP(S) NL2SQL 基础地址；内置查询入口路径为 /evaluation/api/nl2sql。')
         return value
 
     def view(self, admin=False):
@@ -191,4 +191,4 @@ class DatasetSettings:
             raise
         except Exception:
             raise unavailable('dataset_connection_failed', 'MySQL 连接或权限测试失败。请检查地址、账号，以及创建评测库、建表、写入、查询和删除权限；测试详情未包含连接凭据。') from None
-        return {'success': True, 'message': 'MySQL 创建、写入、查询和清理测试通过。查询入口格式有效；Consumer 到该入口的网络连通性将在评测时检查。'}
+        return {'success': True, 'message': 'MySQL 创建、写入、查询和清理测试通过。查询入口格式有效；问答服务到该入口的网络连通性将在评测时检查。'}

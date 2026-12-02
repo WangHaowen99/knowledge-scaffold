@@ -1,0 +1,28 @@
+{
+  "package_type": "agent_template",
+  "name": "deepanalyze",
+  "version": "0.1.0",
+  "display_name": {
+    "zh": "DeepAnalyze",
+    "en": "DeepAnalyze"
+  },
+  "description": "长程分析",
+  "display_description": {
+    "zh": "长程分析",
+    "en": "Long-horizon analysis"
+  },
+  "avatar": "avatar.png",
+  "persona": {
+    "dir": "./persona"
+  },
+  "tags": [
+    {
+      "zh": "三方Harness",
+      "en": "External Harness"
+    }
+  ],
+  "runtime": {
+    "provider_name": "deepanalyze",
+    "config": {}
+  }
+}

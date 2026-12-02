@@ -6,16 +6,17 @@ import Markdown from './Markdown';
 import ActionButtons from './actions';
 import { locate } from './evidence';
 import { releaseFile } from './fileStore';
-import { canLocate, focusView, linesOf, previewKind, textWindow, type Focus } from './preview';
+import { canLocate, focusView, linesOf, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy, typeTag } from './format';
 import { declaredActions, declaredViews, has, nativeConfig, offers, useKbScope } from './backend';
+import { docTabs, type DocView } from './docTabs';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
 import type { ChunkItem, DocumentItem } from './types';
 import { Badge, Button, Empty, Menu, Spinner, Tabs, useConfirm } from './ui';
 import { ViewPane } from './views';
 
-type View = 'summary' | 'content' | 'file' | 'chunks' | 'info' | `view:${string}`;
+type View = DocView;
 
 const L1_PREVIEW_CHARS = 60000;
 // chunks read for the boxes over a PDF original
@@ -67,6 +68,7 @@ function ChunkCard({
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const where = locatorText(chunk.source_locators);
+  const body = withoutInlineImages(chunk.content);
   const place = where || (chunk.line_start != null ? `第 ${chunk.line_start} 行` : '');
   const heading = headingParts(chunk.context_header ?? '');
   const startEdit = () => {
@@ -134,7 +136,7 @@ function ChunkCard({
             ))}
           </div>
         ) : null}
-        <div className="chunk-detail-content">{chunk.content}</div>
+        <div className="chunk-detail-content">{withoutInlineImages(chunk.content)}</div>
         {questions.length || editable ? (
           <section className="chunk-section">
             <div className="chunk-section-head">
@@ -186,8 +188,8 @@ function ChunkCard({
           </button>
         ) : null}
       </div>
-      <div className={`chunk-content ${open ? '' : 'clamp'}`}>{chunk.content}</div>
-      {chunk.content.length > 240 ? (
+      <div className={`chunk-content ${open ? '' : 'clamp'}`}>{body}</div>
+      {body.length > 240 ? (
         <button className="link-btn" onClick={() => setOpen(!open)}>
           {open ? '收起' : '展开'}
         </button>
@@ -419,13 +421,14 @@ export default function DocDrawer({
   // the text around the place to show (its lines, or the evidence passage found in it) is what gets rendered
   const shown = useMemo(() => {
     if (content === null) return { text: '', firstLine: 1, truncated: false, highlight: null };
+    const text = withoutInlineImages(content);
     const range =
       focus?.lineStart !== undefined
         ? { from: focus.lineStart, to: focus.lineEnd ?? focus.lineStart }
         : focus?.text
-          ? linesOf(content, focus.text)
+          ? linesOf(text, focus.text)
           : null;
-    const part = textWindow(content, L1_PREVIEW_CHARS, range?.from);
+    const part = textWindow(text, L1_PREVIEW_CHARS, range?.from);
     const shift = part.firstLine - 1;
     return { ...part, highlight: range ? { from: range.from - shift, to: range.to - shift } : null };
   }, [content, focus]);
@@ -438,23 +441,13 @@ export default function DocDrawer({
 
   const st = doc ? statusOf(doc) : null;
 
-  const tabItems: { key: View; label: string }[] = card
-    ? [
-        ...(showsFile ? [{ key: 'file' as const, label: '原文' }] : []),
-        { key: 'chunks', label: doc?.chunk_count ? `分块 ${doc.chunk_count}` : '分块' },
-        { key: 'summary', label: '摘要' },
-        { key: 'content', label: '正文' },
-        { key: 'info', label: '解析信息' },
-        ...docViews.map((v) => ({ key: `view:${v.id}` as View, label: v.label })),
-      ]
-    : [
-        { key: 'summary', label: '摘要' },
-        { key: 'content', label: '正文' },
-        ...(showsFile ? [{ key: 'file' as const, label: '原文' }] : []),
-        { key: 'chunks', label: '分块' },
-        { key: 'info', label: '解析信息' },
-        ...docViews.map((v) => ({ key: `view:${v.id}` as View, label: v.label })),
-      ];
+  const tabItems = docTabs({
+    card,
+    showsFile,
+    chunkCount: doc?.chunk_count,
+    labels: scope?.backend?.tab_labels,
+    views: docViews,
+  });
   const exportMenu =
     exportFormats.length === 1 ? (
       <Button size="sm" icon={<Download size={13} />} onClick={() => void exportAs(exportFormats[0])}>
@@ -734,7 +727,7 @@ export default function DocDrawer({
             <dt>正文字数</dt>
             <dd>{doc.l1_chars != null ? doc.l1_chars.toLocaleString() : '—'}</dd>
             <dt>分块数</dt>
-            <dd>{doc.chunk_count.toLocaleString()}</dd>
+            <dd>{doc.chunk_count?.toLocaleString() ?? '—'}</dd>
             <dt>摘要</dt>
             <dd>{ENRICH_LABEL[doc.summary_status] ?? doc.summary_status}</dd>
             <dt>生成问题</dt>

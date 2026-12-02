@@ -60,15 +60,15 @@ GUIDANCE = {
     'solver_tool_not_called': 'Agent 链路问题：检查求解 Operation 的描述与触发说明，确认问题能让 Agent 选中该求解能力。',
     'solver_arguments_mismatch': 'Agent 链路问题：检查求解 Operation 对入参的说明；自填提问时确认问题包含全部入参。',
     'solver_arguments_unverifiable': '入参在运行事件中被截断或脱敏，无法比对：缩短过长的字符串入参，或调整与凭据同名的字段名后重试。',
-    'solver_result_not_authoritative': '结果不是 consumer 的权威求解结果：检查求解服务与 Verifier。',
-    'solver_authoritative_event_missing': '没有收到该求解调用的权威结果事件：检查 consumer 求解事件。',
-    'solver_authoritative_event_mismatch': '求解工具结果与权威结果事件的证据不一致：检查 consumer 求解事件。',
+    'solver_result_not_authoritative': '求解结果未经权威事件确认：检查求解服务与 Verifier。',
+    'solver_authoritative_event_missing': '没有收到该求解调用的权威结果事件：检查求解运行事件。',
+    'solver_authoritative_event_mismatch': '求解工具结果与权威结果事件的证据不一致：检查求解运行事件。',
     'solver_evidence_incomplete': '权威结果缺少证据字段：检查求解服务版本。',
     'solver_candidate_count_mismatch': '候选数与期望不符：检查 Decision Model、评估器与数据。',
     'solver_timeout': '求解未在时限内结束：检查求解服务负载与数据规模后重试。',
-    'solver_contract_invalid': '求解契约未通过 consumer 准入：在建模侧修复契约后发布新版本。',
-    'capability_not_registered': 'consumer 未启用求解插件：联系 consumer 运维启用后重试。',
-    'capability_admission_rejected': 'consumer 准入拒绝了该求解操作：在建模侧修复契约后发布新版本。',
+    'solver_contract_invalid': '求解契约未通过准入校验：在建模侧修复契约后发布新版本。',
+    'capability_not_registered': '求解插件尚未启用，请联系管理员启用后重试。',
+    'capability_admission_rejected': '该求解操作未通过准入校验：在建模侧修复契约后发布新版本。',
 }
 DEFAULT_GUIDANCE = '未得到求解结果：按失败码与阶段定位数据、模型编译、事实快照或评估器问题。'
 
@@ -237,7 +237,7 @@ def unavailable(imported):
     for entry in status.get('extensions') or []:
         if isinstance(entry, dict) and entry.get('execution_mode') == SOLVER_MODE and entry.get('registered') is False:
             found['*'] = {'code': str(entry.get('reason_code') or 'capability_not_registered'),
-                          'message': _text(entry.get('reason')) or 'consumer 未启用求解插件'}
+                          'message': _text(entry.get('reason')) or '尚未启用求解插件'}
     return found
 
 
@@ -461,7 +461,7 @@ def _assess_result(result, expected, suffix):
     authoritative = result.get('authoritative') is True
     assertions = [{'name': 'authoritative', 'passed': authoritative}]
     if not authoritative:
-        return assertions, 'solver_result_not_authoritative', '结果不是 consumer 的权威求解结果' + suffix
+        return assertions, 'solver_result_not_authoritative', '求解结果未经权威事件确认' + suffix
     infeasible = result.get('feasibility') == 'infeasible'
     required = list(REQUIRED_EVIDENCE)
     if (expected and not infeasible) or any(str(result.get(key) or '').strip() for key in CANDIDATE_EVIDENCE):
@@ -526,7 +526,7 @@ def render_report(run, stem, now):
     base, ran = run.get('base_ref') or {}, run.get('package_ref') or {}
     totals = summary(run)
     lines = [f"# 求解验证报告 — {datetime.fromtimestamp(now, CHINA).strftime('%Y-%m-%d %H:%M')}", '',
-             '> 验证方式：独立评测服务从 Hub 固定版本取包，由 consumer 智能体逐用例调用求解能力，按确定性断言判定（不经 Judge）',
+             '> 验证方式：独立评测服务从 Hub 固定版本取包，由智能体逐用例调用求解能力，按确定性断言判定（不经 Judge）',
              f"> 轮次：{run['id']}",
              f"> 知识包版本：{base.get('version') or ran.get('version') or ''}",
              f"> 数据源：{run.get('data_source_name') or ''}", f"> 求解验证集：{run.get('solver_set_name') or ''}", '',

@@ -62,7 +62,7 @@ class Intake:
 
     def receive(self, body, token, service_token):
         if not self.config.flag('feedback_enabled'):
-            raise Failure('feedback_disabled', '评测服务未开启消费反馈接收', 503, 'feedback')
+            raise Failure('feedback_disabled', '评测服务未开启用户反馈接收', 503, 'feedback')
         if not self.authorized(service_token):
             raise Failure('service_forbidden', '服务凭据无效', 403, 'authorization')
         profile = self.caller(token)

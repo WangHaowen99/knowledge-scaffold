@@ -44,6 +44,12 @@ import { useViewState } from './viewState.js';
 import { RowMenu } from './TaskCenter.jsx';
 
 const RUNNING_CASE = ['executing', 'unknown', 'answer_ready'];
+const ANSWER_STATUS = {
+  incomplete: '回答未完成',
+  missing_input: '缺少必要输入',
+  unnecessary_clarification: '无必要追问',
+  unverifiable: '回答待核实',
+};
 // Result parts and the case filter each one opens.
 const PART_FILTER = { pass: 'pass', partial: 'partial', fail: 'fail', error: 'errors', manual: 'manual', todo: 'pending' };
 
@@ -178,7 +184,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
       run.status === 'waiting_auth' ? '授权并继续' : '恢复并继续',
       () => onAction('resume', run, refresh),
     ]);
-  if (counts.manual) next.push([`${counts.manual} 条待人工核实（无参考答案或执行依据不足）`, '去判定', () => showCases('manual')]);
+  if (counts.manual) next.push([`${counts.manual} 条待人工核实`, '查看', () => showCases('manual')]);
   if (counts.error) next.push([`${counts.error} 条执行或判分异常`, '查看', () => showCases('errors')]);
   if (counts.fail + counts.partial)
     next.push(
@@ -470,7 +476,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                     {visible.slice(0, limit).map((c) => {
                       const state = caseState(c),
                         view = VERDICTS[state] || VERDICTS.pending,
-                        reason = (c.override || c.judgement)?.reason || c.execution_verification?.reason || c.error?.message || '';
+                        reason = (c.override || c.judgement)?.reason || c.answer_admission?.reason || c.execution_verification?.reason || c.error?.message || '';
                       return (
                         <tr
                           key={c.id}
@@ -571,7 +577,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
             <dt>工作空间</dt>
             <dd>
               {run.workspace
-                ? (run.managed_workspace ? `Evaluation ${id.slice(0, 8)}` : run.workspace)
+                ? (run.workspace_binding?.name || (run.managed_workspace ? '系统托管的评测工作空间' : '已绑定工作空间'))
                 : '尚未分配工作空间'}
             </dd>
             <dt>{solver ? '求解验证集' : '评测集'}</dt>
@@ -579,7 +585,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
             <dt>用例修订</dt>
             <dd>{run.case_revision}</dd>
             <dt>问答模型</dt>
-            <dd>{run.model?.id || summary.model?.id || 'consumer 默认模型'}</dd>
+            <dd>{run.model?.id || summary.model?.id || '默认问答模型'}</dd>
             <dt>并发数</dt>
             <dd>{run.concurrency || '—'}</dd>
             <dt>判分模型</dt>
@@ -620,9 +626,7 @@ const EVIDENCE_LABELS = [
   ['candidate_count', '候选数'],
   ['solver_tool', '求解工具'],
 ];
-function QueryEvidence({ run, caseId, answer }) {
-  const [evidence, setEvidence] = useState(null);
-  const { busy, error, act } = useAction();
+function QueryEvidence({ answer }) {
   const labels = { not_required: '无需查数', verified: '依据已核实', missing_query: '未执行必要查询',
     query_failed: '查询执行失败', unsupported: '依据不支持结论', unverifiable: '无法核实' };
   const verification = answer.execution_verification;
@@ -631,11 +635,7 @@ function QueryEvidence({ run, caseId, answer }) {
     <p>{verification.reason}</p>
     {answer.answer_judgement && <p className="muted">答案内容原判：{VERDICTS[answer.answer_judgement.verdict]?.[0]} · {answer.answer_judgement.reason}</p>}
     <p className="muted">执行要求：{answer.execution_requirement?.mode} · {answer.execution_requirement?.source === 'explicit' ? '用例明确指定' : '自动识别'}。人工改判保留原始核验结果。</p>
-    {verification.status !== 'not_required' && <Button busy={busy} onClick={() => act(async () => {
-      setEvidence(await api(`/runs/${run.id}/results/${caseId}/evidence`));
-    })}>查看判分时的查询回执</Button>}
-    {error && <Alert tone="red">{error}</Alert>}
-    {evidence && <div className="answer-content"><pre>{JSON.stringify(evidence.execution || evidence, null, 2)}</pre></div>}
+
   </div>;
 }
 
@@ -705,6 +705,19 @@ function SolverEvidence({ answer }) {
       </div>
     </>
   );
+}
+
+function CaseTrace({ run, caseId, answer }) {
+  const [trace, setTrace] = useState(null);
+  const { busy, error, act } = useAction();
+  if (!answer.evidence?.remote_run_id) return null;
+  return <div className="answer-block">
+    <Button busy={busy} onClick={() => act(async () => {
+      setTrace(await api(`/runs/${run.id}/results/${caseId}/evidence`));
+    })}>查看执行轨迹</Button>
+    {error && <Alert tone="red">{error}</Alert>}
+    {trace && <div className="answer-content"><pre>{JSON.stringify(trace, null, 2)}</pre></div>}
+  </div>;
 }
 
 function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
@@ -789,7 +802,7 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
       {loading && !error ? (
         <Skeleton />
       ) : answer && solver ? (
-        <SolverEvidence answer={answer} />
+        <><SolverEvidence answer={answer} /><CaseTrace key={caseId} run={run} caseId={caseId} answer={answer} /></>
       ) : (
         answer && (
           <>
@@ -818,15 +831,16 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
               </div>
             </div>
             <div className="answer-block">
-              <label>{answer.override ? '人工判定' : '判分理由'}</label>
-              {shown ? <p>{shown.reason}</p> : <p>{VERDICTS[answer.status]?.[0] || '暂无判定'}</p>}
+              <label>{answer.override ? '人工判定' : ANSWER_STATUS[answer.answer_admission?.status] || '判分理由'}</label>
+              {shown ? <p>{shown.reason}</p> : <p>{answer.answer_admission?.reason || VERDICTS[answer.status]?.[0] || '暂无判定'}</p>}
               {answer.override && answer.judgement && (
                 <p className="muted">
                   模型原判：{VERDICTS[answer.judgement.verdict]?.[0]} · {answer.judgement.reason}
                 </p>
               )}
             </div>
-            {answer.execution_verification && <QueryEvidence key={caseId} run={run} caseId={caseId} answer={answer} />}
+            {answer.execution_verification && <QueryEvidence answer={answer} />}
+            <CaseTrace key={caseId} run={run} caseId={caseId} answer={answer} />
             {failures.length > 0 && (
               <div className="answer-block">
                 <label>工具失败</label>

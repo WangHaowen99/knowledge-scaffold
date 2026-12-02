@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { api, allPages, TOKEN, SESSION, clearLogin, loginSession, saveLogin, tokenSubject } from './api.js';
 import { receiveHandoff } from './handoff.js';
-import { ACTIVE, parseRoute, shortId, sourceSummary, taskRows } from './domain.js';
+import { ACTIVE, parseRoute, runDeletionMessage, sourceSummary, taskRows } from './domain.js';
 import { Alert, Badge, Breadcrumb, Button, Confirm, Empty, Heading, Icon, Segmented, Skeleton, useAction } from './ui.jsx';
 import { TaskCenter } from './TaskCenter.jsx';
 import { Wizard } from './Wizard.jsx';
@@ -36,7 +36,7 @@ export default function App() {
     [sets, setSets] = useState([]),
     [solverSets, setSolverSets] = useState([]),
     [sources, setSources] = useState([]),
-    [loading, setLoading] = useState(false),
+    [initialRunsLoading, setInitialRunsLoading] = useState(true),
     [syncError, setSyncError] = useState(''),
     [lastSync, setLastSync] = useState(null);
   const [searchState, setSearchState] = useState({ tab: 'all', search: '' }),
@@ -60,7 +60,7 @@ export default function App() {
     setSyncError('');
     setLastSync(null);
     setConfirmation(null);
-    setLoading(false);
+    setInitialRunsLoading(true);
     dirty.current = false;
     sessionStorage.removeItem('evaluation-subject');
   }
@@ -100,7 +100,6 @@ export default function App() {
     if (listLock.current) return;
     const epoch = authEpoch.current;
     listLock.current = true;
-    setLoading(true);
     try {
       const items = await allPages('/package-tasks');
       if (epoch === authEpoch.current) {
@@ -113,7 +112,7 @@ export default function App() {
     } finally {
       if (epoch === authEpoch.current) {
         listLock.current = false;
-        setLoading(false);
+        setInitialRunsLoading(false);
       }
     }
   }
@@ -369,7 +368,7 @@ export default function App() {
         {route.page === 'tasks' && (
           <TaskCenter
             runs={runs}
-            loading={loading}
+            loading={initialRunsLoading}
             lastSync={lastSync}
             navigate={navigate}
             searchState={searchState}
@@ -479,7 +478,7 @@ export default function App() {
             {confirmation.type === 'logout'
               ? '尚未保存的编辑将丢失。已创建的任务仍可在重新登录后查看。'
               : confirmation.type === 'delete'
-                ? `任务 ${shortId(confirmation.run.id)} 的运行记录、自有消费空间及隔离评测数据会被清理，不删除外部图库或 SQL 数据。未结束的任务须确认 consumer 侧没有仍在执行的问题。`
+                ? runDeletionMessage(confirmation.run)
                 : confirmation.type === 'resume'
                   ? '使用当前有效登录继续原任务，先核对远端状态；已完成的回答不会重复执行。'
                   : '保留已经完成的回答与判分。停止提交后等待远端确认与对账，再显示已停止。'}

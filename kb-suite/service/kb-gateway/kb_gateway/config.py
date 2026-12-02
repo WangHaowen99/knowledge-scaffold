@@ -30,7 +30,8 @@ class Settings(BaseSettings):
     refresh_interval_s: float = 60.0
     backend_timeout_s: float = 120.0
     search_timeout_s: float = 30.0
-    # settings the knowledge-base page saves for the whole deployment (the MinerU setting)
+    # settings the knowledge-base page saves for the whole deployment (the MinerU setting), the
+    # knowledge-base sharing records and the decision log
     state_dir: str = "/data"
     user_token_header: str = "X-End-User-Token"
     user_jwks_url: str = ""
@@ -41,6 +42,15 @@ class Settings(BaseSettings):
     authz_key: SecretStr = SecretStr("")
     authz_timeout: float = Field(default=3, gt=0, allow_inf_nan=False)
     authz_list_cache_seconds: float = Field(default=5, ge=0, allow_inf_nan=False)
+    # delegation tokens from Swarm (contract swarm-trust/v1): off | optional | required
+    trust_mode: str = "off"
+    trust_jwks_url: str = ""
+    trust_issuer: str = "swarm"
+    trust_audience: str = "kb-gateway"
+    # with trust_mode=required these keys are refused without a user (comma separated key names)
+    trust_required_keys: str = "plugin,mcp,da"
+    # the tenant knowledge bases created before sharing existed belong to (default: ``tenant``)
+    legacy_tenant: str = ""
 
 
 @lru_cache

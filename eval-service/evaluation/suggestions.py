@@ -69,7 +69,7 @@ unknown：证据不足，无法判断。
 4. 每条建议写清依据（引用判分理由、工具失败、工具调用或文档缺口），具体简洁；不要编造文档中不存在的内容。可把同一根因的多个用例合并为一条。
 5. tool_calls 是智能体按顺序的工具调用（n 为调用序号；input、output、error 为截断预览），空列表表示没有调用工具；tool_calls_omitted 为未附上的调用数。区分 B 与 C 时先看调用：检索到了哪些对象、查询了哪张表和哪些列、脚本参数取自哪里；依据中注明用例号与调用序号，如“用例 3 调用 #2”。没有 tool_calls 字段表示未采集，不代表没有调用。
 6. 文档节选和文件清单只覆盖与本批用例相关的部分，清单中没有的文件不一定不存在。'''
-SYSTEM_FEEDBACK = SYSTEM.replace('输入是一轮知识包评测中未通过的用例', '输入是终端用户在消费服务中实际问答后提交的反馈：错误问答（问题、期望答案或用户纠正、智能体回答、用户给出的原因、工具失败、工具调用记录）').replace(
+SYSTEM_FEEDBACK = SYSTEM.replace('输入是一轮知识包评测中未通过的用例', '输入是终端用户在实际问答后提交的反馈：错误问答（问题、期望答案或用户纠正、智能体回答、用户给出的原因、工具失败、工具调用记录）').replace(
     'D 用例问题：参考答案本身错误、过严或表述歧义', 'D 用户误判：用户的期望答案有误，或问题本身超出知识包范围').replace(
     '6. 文档节选', '6. overview.user_suggestions 是用户直接提出的修改建议（按 number 编号），可单独成条，在 suggestions 中写建议编号；与错误问答同一根因时合并。\n7. 文档节选')
 MERGE_SYSTEM = '''你是知识包评测优化分析员。输入是同一轮评测分批归因得到的条目和各批总体判断。
@@ -94,6 +94,10 @@ def failed_cases(run):
     """Numbered (1-based, as in the report) failed, partial and error cases, most severe first."""
     found = []
     for index, case in enumerate(run['cases'], 1):
+        if case.get('answer_admission') or (case.get('error') or {}).get('code') in (
+            'consumer_ontology_mismatch', 'consumer_ontology_unverified'
+        ):
+            continue
         verdict, reason = outcome(case)
         verification = case.get('execution_verification') or {}
         if verification.get('status') in ('missing_query','query_failed','unverifiable','unsupported'):

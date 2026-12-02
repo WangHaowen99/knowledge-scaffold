@@ -143,6 +143,8 @@ def outcome(case):
     if judgement and case.get('answer'):
         reason = judgement.get('reason') or ''
         return judgement['verdict'], reason + ('（人工改判）' if case.get('override') else '')
+    if case.get('answer_admission'):
+        return 'manual', case['answer_admission']['reason']
     if case.get('status') == 'manual' and case.get('answer'):
         verification = case.get('execution_verification') or {}
         return 'manual', verification.get('reason') or '无参考答案，待人工判定'
@@ -175,14 +177,15 @@ def user_suggestions(run):
 def has_results(run):
     if run.get('origin') == 'consumer_feedback':
         return run['status'] == 'completed' and bool(run['cases'] or user_suggestions(run))
-    return any(case.get('answer') or case.get('status') in ('execution_error', 'judge_error') for case in run['cases'])
+    return any(case.get('answer') or case.get('answer_admission') or case.get('status') in ('execution_error', 'judge_error')
+               for case in run['cases'])
 
 
 def fingerprint(run):
     """Changes whenever the report would change: run status, answers, judgements and overrides."""
     return digest([run['status'], [[c.get('status'), bool(c.get('answer')), c.get('judgement'), c.get('override'),
                                     (c.get('error') or {}).get('message') if isinstance(c.get('error'), dict) else None,
-                                    c.get('execution_verification'), c.get('answer_judgement')]
+                                    c.get('execution_verification'), c.get('answer_judgement'), c.get('answer_admission')]
                                    for c in run['cases']]])
 
 
@@ -200,7 +203,7 @@ def render_report(run, stem, now):
     ran = run.get('package_ref') or {}
     version = base.get('version') or ran.get('version') or ''
     lines = [f"# 数据评测报告 — {datetime.fromtimestamp(now, CHINA).strftime('%Y-%m-%d %H:%M')}", '',
-             '> 评测方式：独立评测服务从 Hub 固定版本取包，由 consumer 智能体逐用例问答，LLM Judge 判分',
+             '> 评测方式：独立评测服务从 Hub 固定版本取包，由智能体逐用例问答，LLM Judge 判分',
              f"> 轮次：{run['id']}（评测服务的评测轮次，可在评测页「评测任务」中追溯）"]
     if version:
         lines.append(f'> 知识包版本：{version}' + (f"；实际运行评测快照 {ran['version']}（mapping 由评测数据源生成）"
@@ -249,6 +252,9 @@ def render_report(run, stem, now):
         if case.get('answer_judgement'):
             answer_judgement = case['answer_judgement']
             lines += ['- **答案内容原判**：' + answer_judgement['verdict'] + ' · ' + clip(answer_judgement.get('reason'), REASON_CHARS), '']
+        if case.get('answer_admission'):
+            admission = case['answer_admission']
+            lines += ['- **回答状态**：' + admission['status'] + ' · ' + clip(admission['reason'], REASON_CHARS), '']
         failures = [] if verdict == 'pass' else tool_failure_lines(case.get('trace'))
         if failures:
             lines += ['- **工具失败**：', '', *failures, '']
@@ -266,7 +272,7 @@ def render_answers(run):
         answers.append({'resultId': f'case-{index}', 'question': str(case.get('question') or ''), 'finalAnswer': kept,
                         'originalLength': len(answer), 'truncated': len(kept) < len(answer),
                         'sha256': hashlib.sha256(answer.encode('utf-8')).hexdigest(), 'verdict': verdict, 'reason': reason})
-        for key in ('execution_requirement', 'execution_verification', 'answer_judgement'):
+        for key in ('execution_requirement', 'execution_verification', 'answer_judgement', 'answer_admission', 'evidence'):
             if key in case:
                 answers[-1][key] = case[key]
     return json.dumps({'roundId': run['id'], 'answers': answers}, ensure_ascii=False, indent=2)
