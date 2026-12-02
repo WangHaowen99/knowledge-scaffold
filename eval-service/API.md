@@ -41,7 +41,7 @@
 | `GET /consumer-models` | consumer 全局模型池和当前用户个人模型池中已启用的模型（合计最多 100 个），字段 id、name、model、provider、is_default、scope（`global` 或 `user`）；consumer 不可用时返回 `available: false`，新轮次使用 consumer 默认模型 |
 | `GET /runs`、`/runs/{id}` | 摘要、进度和统计；`summary.score` 为报告口径的得分（通过 1、部分通过 0.5，只算有效判分的用例，没有有效用例或反馈轮次为 null），`summary.strict_pass_rate` 为通过 ÷ 全部用例（页面称“通过率”），`judged_pass_rate` 保留兼容、页面不再显示；列表按 offset 分页，可选 limit（1 到 20，默认 20），可选 ontology_id 只列该知识包的执行记录；`origin=consumer_feedback` 加 ontology_id 列出该包的消费反馈轮次（须在 Hub 上能看到该包）。每项带 `origin`（evaluation / consumer_feedback）和 `optimization`（建模处理进展，见下文）；反馈轮次另带 `feedback`（统计、问题簇、用户建议）。新任务保留 eval_set_id、eval_set_name、data_source_name、created_at、started_at、updated_at、finished_at。`base_ref` 为用户选择的发布版本，`package_ref` 为实际运行的包（mapping 变化时为评测快照）；本字段之前创建的任务由其准备记录补出 `base_ref`，仅用于返回，不改写已存记录 |
 | `GET /modeling-projects` | 重复的 ontology_id，每次 1 到 20 个；以当前用户登录向建模服务查询关联项目名称，仅供展示、不落盘。返回 `available` 与 `items[{ontology_id,projects,total}]`，每包最多 5 个名称；建模不可用或拒绝时返回 `available: false`，不报错 |
-| `GET /runs/{id}/results` | 有界分页用例摘要；执行异常、判分异常的用例带 `error`（code、message，message 截断到 256 字符）。执行异常的原因取自 consumer 运行状态与错误码，如 `consumer 执行失败（错误码）：说明`、等待用户补充信息、完成但未返回回答；`SESSION_PREPARE_FAILED` 会换新会话重试，最终仍失败时说明末尾注明“已换新会话重试 N 次” |
+| `GET /runs/{id}/results` | 有界分页用例摘要。执行异常和判分异常用 `error` 返回原因（message 最多 256 字符）。回答待核实的用例可带 `answer_admission`，其中 `status` 区分 `missing_input`、`unnecessary_clarification`、`incomplete` 和 `unverifiable`，`reason` 提供原因。评测收到 Consumer 的人工等待终态时进入待核实。`SESSION_PREPARE_FAILED` 会换新会话重试 |
 | `GET /runs/{id}/results/{case_id}/answer` | 单用例完整答案、判分、改判历史及未获得答案时的完整原因（不超过 1000 字符） |
 | `GET /runs/{id}/results/{case_id}/evidence` | 从 consumer 按需读取有界执行事件索引，不复制完整工具报文；反馈轮次没有 consumer 运行，返回 unavailable |
 | `GET /runs/{id}/report` | 可重建的统计投影、包与模型引用 |
@@ -129,4 +129,4 @@ Neo4j 导入使用配置的 Workspace 值与知识包 Ontology 值同时匹配�
 - `answer_judgement` 是答案内容原判；`execution_verification.status` 为 `not_required` / `verified` / `missing_query` / `query_failed` / `unsupported` / `unverifiable`。最终 `judgement` 受执行校验约束：未查询或依据不支持结论判 fail，查询失败为 execution_error，无法核实为 manual，不能判完全通过。必要查询完成后还需 Judge 核对对象、过滤条件、关键事实与排除判断，并引用真实成功回执 ID。
 - `/results/{case_id}/answer` 返回两种判定和执行要求；`/evidence` 对新轮次返回判分时保存的 `execution` 查询回执，不重新取数。旧轮次沿用事件索引。`summary.execution_unverified`、`execution_failed` 给出计数；manual 与技术异常不进入得分分母，必须同时看有效判分数和全部用例通过率。人工改判仍有审计且保留原执行核验。
 - 执行依据问题仅生成诊断说明，不进入自动知识包归因或历史失败项拼接。工具是否注入未由当前事件协议证明，字段 `tool_availability=not_recorded`，不得仅凭工具未调用归责于模型。
-- Judge `rule_version=2`；旧轮次原结果保持原样。未完成轮次若固定的 Judge 规则版本不同，要求新建轮次，避免同轮混用判分规则。求解验证与反馈采集规则不变。
+- 新建数据评测使用 Judge `rule_version=3`。逐用例传递 `package_ref` 的包 ID、版本和非交互能力，收取结果时核对 Consumer 的 `ontology_selection`。带未完成标记的回答直接进入待核实，无参考答案的用例也直接进入待人工。有参考答案时，Judge 先评估是否已作答。题目要求具体结果而回答仅指出确实缺少输入时，即使参考答案同样说明无法给出结果，也进入待核实。恢复版本 2 的在途数据评测时沿用其请求格式和判分流程。

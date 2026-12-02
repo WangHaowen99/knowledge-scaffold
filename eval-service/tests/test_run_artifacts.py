@@ -72,7 +72,8 @@ def service(tmp_path):
             question = json.loads(kwargs['json']['messages'][1]['content'])['question']
             verdict = verdicts.get(question, 'pass')
             return {'choices': [{'message': {'tool_calls': [{'function': {'name': 'submit_verdict', 'arguments': json.dumps(
-                {'verdict': verdict, 'reason': 'Synthetic ' + verdict})}}]}}]}
+                {'verdict': verdict, 'reason': 'Synthetic ' + verdict,
+                 'answer_admission': {'status': 'answer', 'reason': 'Synthetic answer'}})}}]}}]}
         return original(method, base, path, **kwargs)
 
     deps.json = transport
