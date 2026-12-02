@@ -46,6 +46,22 @@ def bounded(value):
     return text[:PREVIEW_CHARS], len(text) > PREVIEW_CHARS
 
 
+def terminal_metadata(payload):
+    result = {}
+    reason = payload.get('incomplete_reason')
+    if isinstance(reason, str) and re.fullmatch(r'[a-zA-Z0-9_:-]{1,100}', reason):
+        result['incomplete_reason'] = reason
+    elif reason:
+        result['incomplete_reason'] = 'unspecified'
+    selection = object_value(payload.get('ontology_selection'))
+    if all(isinstance(selection.get(key), str) and selection[key] for key in ('ontology_id', 'version')):
+        result['ontology_selection'] = {key: redact(selection[key])[:256] for key in ('ontology_id', 'version')}
+    recovery = object_value(payload.get('recovery'))
+    if recovery.get('action') == 'continue':
+        result['recovery_available'] = True
+    return result
+
+
 def collect(events):
     """All events contribute to counts; only 20 bounded receipts enter Judge context.
 
@@ -54,6 +70,7 @@ def collect(events):
     """
     started, receipts = {}, []
     sequences, terminal = [], False
+    terminal_info = {}
     uncertain, failed, successful, omitted = False, 0, 0, 0
     for event in events:
         seq = event.get('seq')
@@ -66,6 +83,7 @@ def collect(events):
         key = str(payload.get('tool_call_id') or '')
         if kind in ('run.completed', 'run.failed', 'run.cancelled', 'turn.finished'):
             terminal = True
+            terminal_info = terminal_metadata(payload)
         if kind == 'tool.started':
             if not key or key in started:
                 uncertain = True
@@ -122,7 +140,7 @@ def collect(events):
     complete = continuous and terminal and not started and not uncertain
     return {'trace_complete': complete, 'query_successes': successful, 'query_failures': failed,
             'receipts': receipts, 'omitted_receipts': omitted, 'tool_availability': 'not_recorded',
-            'rule_version': RULE_VERSION}
+            'rule_version': RULE_VERSION, **({'terminal': terminal_info} if terminal_info else {})}
 
 
 def check(requirement, evidence):

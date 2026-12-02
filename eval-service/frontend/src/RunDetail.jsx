@@ -44,6 +44,12 @@ import { useViewState } from './viewState.js';
 import { RowMenu } from './TaskCenter.jsx';
 
 const RUNNING_CASE = ['executing', 'unknown', 'answer_ready'];
+const ANSWER_STATUS = {
+  incomplete: '回答未完成',
+  missing_input: '缺少必要输入',
+  unnecessary_clarification: '无必要追问',
+  unverifiable: '回答待核实',
+};
 // Result parts and the case filter each one opens.
 const PART_FILTER = { pass: 'pass', partial: 'partial', fail: 'fail', error: 'errors', manual: 'manual', todo: 'pending' };
 
@@ -178,7 +184,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
       run.status === 'waiting_auth' ? '授权并继续' : '恢复并继续',
       () => onAction('resume', run, refresh),
     ]);
-  if (counts.manual) next.push([`${counts.manual} 条待人工核实（无参考答案或执行依据不足）`, '去判定', () => showCases('manual')]);
+  if (counts.manual) next.push([`${counts.manual} 条待人工核实`, '查看', () => showCases('manual')]);
   if (counts.error) next.push([`${counts.error} 条执行或判分异常`, '查看', () => showCases('errors')]);
   if (counts.fail + counts.partial)
     next.push(
@@ -470,7 +476,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                     {visible.slice(0, limit).map((c) => {
                       const state = caseState(c),
                         view = VERDICTS[state] || VERDICTS.pending,
-                        reason = (c.override || c.judgement)?.reason || c.execution_verification?.reason || c.error?.message || '';
+                        reason = (c.override || c.judgement)?.reason || c.answer_admission?.reason || c.execution_verification?.reason || c.error?.message || '';
                       return (
                         <tr
                           key={c.id}
@@ -825,8 +831,8 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
               </div>
             </div>
             <div className="answer-block">
-              <label>{answer.override ? '人工判定' : '判分理由'}</label>
-              {shown ? <p>{shown.reason}</p> : <p>{VERDICTS[answer.status]?.[0] || '暂无判定'}</p>}
+              <label>{answer.override ? '人工判定' : ANSWER_STATUS[answer.answer_admission?.status] || '判分理由'}</label>
+              {shown ? <p>{shown.reason}</p> : <p>{answer.answer_admission?.reason || VERDICTS[answer.status]?.[0] || '暂无判定'}</p>}
               {answer.override && answer.judgement && (
                 <p className="muted">
                   模型原判：{VERDICTS[answer.judgement.verdict]?.[0]} · {answer.judgement.reason}

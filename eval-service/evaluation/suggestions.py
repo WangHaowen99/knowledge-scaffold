@@ -94,6 +94,10 @@ def failed_cases(run):
     """Numbered (1-based, as in the report) failed, partial and error cases, most severe first."""
     found = []
     for index, case in enumerate(run['cases'], 1):
+        if case.get('answer_admission') or (case.get('error') or {}).get('code') in (
+            'consumer_ontology_mismatch', 'consumer_ontology_unverified'
+        ):
+            continue
         verdict, reason = outcome(case)
         verification = case.get('execution_verification') or {}
         if verification.get('status') in ('missing_query','query_failed','unverifiable','unsupported'):

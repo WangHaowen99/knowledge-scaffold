@@ -106,7 +106,8 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
             payload = json.loads(kwargs['json']['messages'][1]['content'])
             if 'execution_evidence' in payload:
                 received.append(payload)
-                value = {'verdict': 'pass', 'reason': 'Synthetic matching answer', 'execution': {
+                value = {'verdict': 'pass', 'reason': 'Synthetic matching answer',
+                         'answer_admission': {'status': 'answer', 'reason': 'Synthetic answer'}, 'execution': {
                     'status': 'unsupported' if scenario == 'unrelated' else 'supported',
                     'reason': 'Synthetic relevance check', 'receipt_ids': ['synthetic-call-0']}}
                 return {'choices': [{'message': {'tool_calls': [{'function': {'name': 'submit_verdict', 'arguments': json.dumps(value)}}]}}]}

@@ -52,6 +52,7 @@ class Dependencies:
         self.releases={'release_demo':(self.raw,self.receipt)}
         self.requests={}
         self.submissions={}
+        self.run_requests={}
         self.judge_fail=False
         self.auth_available=True
         self.running=False
@@ -141,6 +142,7 @@ class Dependencies:
             with self.lock:
                 self.submitted_models.append(kwargs['json']['model_profile_id'])
                 self.submissions.setdefault(key,{'run_id':'remote_'+str(len(self.submissions)+1)})
+                self.run_requests[self.submissions[key]['run_id']] = kwargs['json']
                 if self.fail_submit_response:
                     self.fail_submit_response=False
                     raise Failure('network','Unknown result',503)
@@ -149,12 +151,17 @@ class Dependencies:
             if path.endswith('/cancel'):
                 self.cancelled=True
                 return {'status':'cancelling'}
-            return {'status':'cancelled' if self.cancelled else 'running' if self.running else 'completed','result':{'content':'2'}}
+            arguments = self.run_requests.get(path.rsplit('/', 1)[-1], {}).get('arguments', {})
+            selection = {'ontology_id': arguments.get('selected_ontology_id'), 'version': arguments.get('selected_ontology_version')}
+            return {'status':'cancelled' if self.cancelled else 'running' if self.running else 'completed',
+                    'result':{'content':'2', 'ontology_selection':selection}}
         if path=='/chat/completions':
             self.judge_calls.append((base,token,kwargs['json']['model']))
             if self.judge_fail and '合成协议检查' not in kwargs['json']['messages'][1]['content']:
                 raise Failure('judge_unavailable','Unavailable',503)
-            return {'choices':[{'message':{'tool_calls':[{'function':{'name':'submit_verdict','arguments':json.dumps({'verdict':'pass','reason':'Synthetic judgement'})}}]}}]}
+            return {'choices':[{'message':{'tool_calls':[{'function':{'name':'submit_verdict','arguments':json.dumps(
+                {'verdict':'pass','reason':'Synthetic judgement',
+                 'answer_admission':{'status':'answer','reason':'Synthetic answer'}})}}]}}]}
         if path.startswith('/agentic/workspaces/') and method=='DELETE': return {'deleted':True}
         raise AssertionError((method,path))
 
