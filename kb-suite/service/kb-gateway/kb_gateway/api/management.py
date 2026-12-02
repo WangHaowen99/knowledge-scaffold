@@ -214,8 +214,9 @@ async def url_doc(kb_id: str, request: Request, _: Principal = Depends(on_kb(CAP
 
 
 @router.get("/documents/{doc_id}")
-async def get_doc(doc_id: str, _: Principal = Depends(on_doc(CAP_RETRIEVE))) -> Response:
-    return _guarded(await _forward(_kb(doc_id), "GET", f"/v1/documents/{doc_id}"))
+async def get_doc(doc_id: str, counts: bool = False, _: Principal = Depends(on_doc(CAP_RETRIEVE))) -> Response:
+    params = {"counts": "true"} if counts else None
+    return _guarded(await _forward(_kb(doc_id), "GET", f"/v1/documents/{doc_id}", params=params))
 
 
 @router.get("/documents/{doc_id}/chunks")

@@ -287,6 +287,14 @@ export function pagesAround(page: number | undefined, count: number): number[] {
  * The part of a long text to render so that `line` is inside: at most `limit` characters, cut at line
  * boundaries; `firstLine` is the 1-based number of its first line in the whole text.
  */
+/**
+ * Pictures held in the text as base64 (`![说明](data:image/…;base64,…)`) as「[图片]」or「[图片：说明]」, on the same
+ * line so line numbers stay. One picture is tens of thousands of characters: cut by the text window it shows as code.
+ */
+export function withoutInlineImages(text: string): string {
+  return text.replace(/!\[([^\]]*)\]\(data:[^)]*\)/g, (_m, alt: string) => (alt.trim() ? `[图片：${alt.trim()}]` : '[图片]'));
+}
+
 export function textWindow(text: string, limit: number, line?: number): { text: string; firstLine: number; truncated: boolean } {
   if (text.length <= limit) return { text, firstLine: 1, truncated: false };
   let start = 0;

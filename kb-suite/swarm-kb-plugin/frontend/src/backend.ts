@@ -52,6 +52,8 @@ export interface BackendInfo {
   // contract section 9 declarations; absent from a gateway that predates them
   actions?: ActionDecl[];
   views?: ViewDecl[];
+  /** the backend's own names for the summary and text tabs, e.g. DA's levels */
+  tab_labels?: { summary?: string; content?: string } | null;
   settings_schema?: JsonSchema | null;
   search_options_schema?: JsonSchema | null;
   export_formats?: string[];
