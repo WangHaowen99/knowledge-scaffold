@@ -33,8 +33,9 @@ class PackagePut(BaseModel):
 
 
 class SessionCreate(BaseModel):
-    package_id: str = Field(min_length=1, max_length=200)
-    version: str = Field(min_length=1, max_length=100)
+    # both empty: a session without a package
+    package_id: str = Field(default="", max_length=200)
+    version: str = Field(default="", max_length=100)
     title: str = Field(default="", max_length=500)
 
 

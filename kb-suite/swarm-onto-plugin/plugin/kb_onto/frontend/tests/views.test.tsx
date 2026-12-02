@@ -258,6 +258,14 @@ describe('consumer cards', () => {
     expect(count(html, 'kbo-click')).toBe(2);
   });
 
+  it('names in the chain head only what the answer had: a package, a data time', () => {
+    const rows = [{ conclusion: { title: '要上报' }, leaves: [{ kind: 'source', title: '规程' }] }];
+    const kbOnly = render('evidence_chain', { t: iso(0), package_version: null, data_as_of: null, rows }, 5);
+    expect(kbOnly).not.toContain('本体包');
+    expect(kbOnly).not.toContain('数据截至');
+    expect(render('evidence_chain', { t: iso(0), package_version: '1.3.0', rows }, 5)).toContain('<em>本体包 v1.3.0</em>');
+  });
+
   it('leaves the consumer markers out of the chain labels', () => {
     const state = { t: iso(0), package_version: '1.3.0', rows: [{ conclusion: { title: '要上报', sub: '15 分钟内报告调度中心 [ctx:ev_9' } }] };
     const html = render('evidence_chain', state, 5);

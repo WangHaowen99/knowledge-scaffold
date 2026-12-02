@@ -598,7 +598,8 @@ export function EvidenceChainView({ card, clock, now: fixed, openEvidence, openE
     <div className="kbo-mcard kbo-evcard" style={enter(appear, now)}>
       <CardHead>
         <Icon name="lineage" size={15} />证据链<span className="kbo-sp" />
-        <em>本体包 v{s.package_version} · 数据截至 {asOfLabel(s.data_as_of)}</em>
+        <em>{[s.package_version && `本体包 v${s.package_version}`, s.data_as_of && `数据截至 ${asOfLabel(s.data_as_of)}`]
+          .filter(Boolean).join(' · ')}</em>
       </CardHead>
       {rows.map((row, r) => {
         const base = at(appear, 0.3 + r * 1.0);

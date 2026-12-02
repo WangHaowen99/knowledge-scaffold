@@ -340,6 +340,7 @@ class FakeServices:
         self.workspaces: list[dict] = []
         self.mapped = False
         self.consumer_runs: list[dict] = []
+        self.consumer_sessions: list[dict] = []
         # consumer-adapter's GET /v1/runtime sandbox (an older adapter: no ``effective``)
         self.sandbox: dict = {"mode": "jiuwenbox", "network": "off", "files": "read_only_package", "timeout_s": 10}
         self.consumer_puts: list[dict] = []
@@ -441,7 +442,8 @@ class FakeServices:
             self.consumer_puts.append(self._body(request))
             return _json({"ready": True})
         if path == "/v1/sessions" and method == "POST":
-            return _json({"session_id": "cs_1"}, 201)
+            self.consumer_sessions.append(self._body(request))
+            return _json({"session_id": f"cs_{len(self.consumer_sessions)}"}, 201)
         if path.endswith("/runs") and method == "POST":
             self.consumer_runs.append(self._body(request))
             return _json({"run_id": f"cr_{len(self.consumer_runs)}"}, 201)

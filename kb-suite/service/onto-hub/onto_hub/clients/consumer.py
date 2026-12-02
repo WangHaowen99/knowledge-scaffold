@@ -38,8 +38,10 @@ class ConsumerClient(ServiceClient):
                                json_body=body, idempotency_key=f"{package_id}@{version}:{digest}",
                                timeout=IMPORT_TIMEOUT) or {}
 
-    async def create_session(self, who: Who, *, package_id: str, version: str, title: str | None = None) -> str:
-        body: dict[str, Any] = {"package_id": package_id, "version": version}
+    async def create_session(self, who: Who, *, package_id: str = "", version: str = "",
+                             title: str | None = None) -> str:
+        """A session on the package version; without a package (both empty) one that selects no ontology."""
+        body: dict[str, Any] = {"package_id": package_id, "version": version} if package_id else {}
         if title:
             body["title"] = title
         out = await self.json("POST", "/v1/sessions", who, json_body=body)
