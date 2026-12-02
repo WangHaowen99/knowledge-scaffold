@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from console.scenario import BASELINE, LIBRARIES, expected_libraries
+from scenario import BASELINE, LIBRARIES, expected_libraries
 
 ACCOUNTS = tuple(BASELINE)
 QUERY = "差旅住宿标准"

@@ -45,6 +45,12 @@ services:
       WEKNORA_AUTHZ_URL: ${E2E_AUTHZ_URL:?set E2E_AUTHZ_URL}
       WEKNORA_AUTHZ_SOURCE_KEY: ${AUTHZ_SOURCE_KEY:?set AUTHZ_SOURCE_KEY}
       WEKNORA_AUTHZ_ACCESS_KEY: ${AUTHZ_ACCESS_KEY:?set AUTHZ_ACCESS_KEY}
+      # control-plane endpoints (/v1/authz-admin); empty keeps them disabled
+      WEKNORA_AUTHZ_ADMIN_KEY: ${WEKNORA_AUTHZ_ADMIN_KEY:-}
+      WEKNORA_ADMIN_TENANT_KEYS: ${WEKNORA_ADMIN_TENANT_KEYS:-}
+      WEKNORA_ADMIN_L: ${WEKNORA_ADMIN_L:-}
+      WEKNORA_ADMIN_S: ${WEKNORA_ADMIN_S:-}
+      WEKNORA_ADMIN_F: ${WEKNORA_ADMIN_F:-}
     ports:
       - "127.0.0.1:${E2E_ADAPTER_PORT:-18101}:8080"
     volumes:
@@ -57,15 +63,16 @@ services:
     command: [uvicorn, kb_gateway.main:app, --host, 0.0.0.0, --port, "8080", --http, h11, --no-access-log, --log-config, /etc/kb-gateway/logging.yaml]
     environment:
       KBGW_BACKENDS_FILE: /etc/kb-gateway/backends.yaml
-      KBGW_KEYS: e2e=E2E_GATEWAY_KEY:retrieve
+      KBGW_KEYS: e2e=E2E_GATEWAY_KEY:retrieve;console=E2E_CONSOLE_GATEWAY_KEY:manage,ingest,retrieve
       E2E_GATEWAY_KEY: ${E2E_GATEWAY_KEY:?set E2E_GATEWAY_KEY}
+      E2E_CONSOLE_GATEWAY_KEY: ${E2E_CONSOLE_GATEWAY_KEY:?set E2E_CONSOLE_GATEWAY_KEY}
       WEKNORA_ADAPTER_KEY: ${WEKNORA_ADAPTER_KEY:?set WEKNORA_ADAPTER_KEY}
       KBGW_USER_JWKS_URL: http://e2e-auth-server:5056/jwks.json
       KBGW_USER_ISSUER: ${E2E_USER_ISSUER:-https://issuer.example.com}
       KBGW_USER_AUDIENCE: ${E2E_USER_AUDIENCE:-knowledge-scaffold}
       KBGW_AUTHZ_URL: ${E2E_AUTHZ_URL:?set E2E_AUTHZ_URL}
       KBGW_AUTHZ_KEY: ${AUTHZ_ACCESS_KEY:?set AUTHZ_ACCESS_KEY}
-      KBGW_AUTHZ_MODE: ${KBGW_AUTHZ_MODE:-shadow}
+      KBGW_AUTHZ_MODE: ${KBGW_AUTHZ_MODE:-enforce}
       KBGW_AUTHZ_LIST_CACHE_SECONDS: "0"
     ports:
       - "127.0.0.1:${E2E_GATEWAY_PORT:-18102}:8080"
@@ -77,32 +84,52 @@ services:
 
   acceptance:
     profiles: [acceptance]
-    build: ./console
+    build: ../../../service/authz-console
     user: "1000:1000"
-    mem_limit: 64m
+    mem_limit: 96m
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
-      KBGW_AUTHZ_MODE: ${KBGW_AUTHZ_MODE:-shadow}
-      E2E_GATEWAY_KEY: ${E2E_GATEWAY_KEY:?set E2E_GATEWAY_KEY}
-      WEKNORA_ADAPTER_KEY: ${WEKNORA_ADAPTER_KEY:?set WEKNORA_ADAPTER_KEY}
-      WEKNORA_API_BASE: ${WEKNORA_API_BASE:?set WEKNORA_API_BASE}
-      AUTHZ_CONNECTOR_TOKEN: ${AUTHZ_CONNECTOR_TOKEN:?set AUTHZ_CONNECTOR_TOKEN}
-      E2E_PASSWORD_U_CHEN: ${E2E_PASSWORD_U_CHEN:-}
-      E2E_PASSWORD_U_LI: ${E2E_PASSWORD_U_LI:-}
-      E2E_PASSWORD_U_WANG: ${E2E_PASSWORD_U_WANG:-}
-      E2E_PASSWORD_U_QIAN: ${E2E_PASSWORD_U_QIAN:-}
-      E2E_PASSWORD_UNLINKED: ${E2E_PASSWORD_UNLINKED:-}
+      CONSOLE_AUTH_SERVER_URL: http://e2e-auth-server:5056
+      CONSOLE_GATEWAY_URL: http://kb-gateway:8080
+      CONSOLE_GATEWAY_KEY: ${E2E_CONSOLE_GATEWAY_KEY:?set E2E_CONSOLE_GATEWAY_KEY}
+      CONSOLE_AUTHZ_URL: ${E2E_AUTHZ_URL:?set E2E_AUTHZ_URL}
+      CONSOLE_AUTHZ_ACCESS_KEY: ${AUTHZ_ACCESS_KEY:?set AUTHZ_ACCESS_KEY}
+      CONSOLE_AUTHZ_ADMIN_KEY: ${AUTHZ_ADMIN_KEY:-}
+      CONSOLE_WEKNORA_ADAPTER_URL: http://weknora-adapter:8080
+      CONSOLE_WEKNORA_ADAPTER_KEY: ${WEKNORA_ADAPTER_KEY:?set WEKNORA_ADAPTER_KEY}
+      CONSOLE_BACKENDS_FILE: /etc/kb-gateway/backends.yaml
+      CONSOLE_PRESET_ACCOUNTS_FILE: /run/acceptance/preset-accounts.json
     ports:
       - "127.0.0.1:${E2E_ACCEPTANCE_PORT:-18103}:8080"
     volumes:
+      - ./backends.yaml:/etc/kb-gateway/backends.yaml:ro
       - type: bind
-        source: ${E2E_ACCEPTANCE_FIXTURE:-${HOME}/.config/ks-authz/weknora-fixture.json}
-        target: /run/acceptance/fixture.json
+        source: ${E2E_PRESET_ACCOUNTS_FILE:-${HOME}/.config/ks-authz/preset-accounts.json}
+        target: /run/acceptance/preset-accounts.json
         read_only: true
         bind:
           create_host_path: false
-    networks: [default, weknora, permissions]
+    networks: [default, permissions]
+
+  admin-console:
+    profiles: [admin]
+    build: ../../../service/authz-admin
+    user: "1000:1000"
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      AUTHZ_ADMIN_AUTH_SERVER_URL: http://e2e-auth-server:5056
+      AUTHZ_ADMIN_AUTH_SERVER_ADMIN_TOKEN: ${AUTHZ_CONNECTOR_TOKEN:-}
+      AUTHZ_ADMIN_AUTHZ_URL: ${E2E_AUTHZ_URL:?set E2E_AUTHZ_URL}
+      AUTHZ_ADMIN_AUTHZ_ADMIN_KEY: ${AUTHZ_ADMIN_KEY:-}
+      AUTHZ_ADMIN_AUTHZ_ACCESS_KEY: ${AUTHZ_ACCESS_KEY:-}
+      AUTHZ_ADMIN_WEKNORA_ADAPTER_URL: http://weknora-adapter:8080
+      AUTHZ_ADMIN_WEKNORA_ADAPTER_ADMIN_KEY: ${WEKNORA_AUTHZ_ADMIN_KEY:-}
+    ports:
+      - "127.0.0.1:${E2E_ADMIN_PORT:-18104}:8080"
+    networks: [default, permissions]
 
 volumes:
   auth-data:

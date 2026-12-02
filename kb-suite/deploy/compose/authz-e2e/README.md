@@ -1,6 +1,6 @@
 # 本机 WeKnora 权限联调
 
-仅用于本机合成场景。此 Compose 启动独立的 auth-server、weknora-adapter 和 kb-gateway；复用已有 WeKnora 及权限服务。三个新服务分别限制为 96、192、192 MiB，只向回环地址发布端口。开始前用 `free -m` 和 `ss -ltn` 检查可用内存和端口；可用内存不足 600 MiB 不启动。默认网关模式为 `shadow`。
+仅用于本机合成场景。此 Compose 启动独立的 auth-server、weknora-adapter 和 kb-gateway；复用已有 WeKnora 及权限服务。三个新服务分别限制为 96、192、192 MiB，只向回环地址发布端口。开始前用 `free -m` 和 `ss -ltn` 检查可用内存和端口；可用内存不足 600 MiB 不启动。默认网关模式为 `enforce`，和验收页要验证的行为一致；要观察 `shadow` 时在私有 `e2e.env` 里改 `KBGW_AUTHZ_MODE` 后重建 kb-gateway。
 
 ## 准备和启动
 
@@ -37,17 +37,23 @@ demo shadow
 e2e logs kb-gateway
 ```
 
-脚本经 REST 检查列表、八库详情和搜索，并调用 MCP `list_knowledge_bases`。输出仅保留逻辑库名、HTTP 状态、命中数量和同步状态。`shadow` 日志记录用户、动作、阶段和拟移除数量；`phase=scope` 表示搜索候选范围收窄。没有可索引文档时，使用该日志观察范围变化。
+脚本经 REST 检查列表、八库详情和搜索，并调用 MCP `list_knowledge_bases`。输出仅保留逻辑库名、HTTP 状态、命中数量和同步状态。`shadow` 日志记录用户、动作、阶段和拟移除数量；`phase=scope` 表示搜索候选范围缩小。没有可索引文档时，使用该日志观察范围变化。
 
 1. `legacy` 不带用户令牌；`shadow` 带令牌但仍返回三个空间的八库。两步都检查同步最近一轮已完成、有效比对数大于零、差异为零。
 2. 切换前运行 `demo status`，并检查权限服务的自动关联和平台用户库权限。同步比对只覆盖外部主体，差异为零不能证明邮箱已关联。编辑私有 `e2e.env` 的 `KBGW_AUTHZ_MODE` 为 `enforce`，再运行 `e2e up -d --no-deps kb-gateway`、`demo enforce`。预期依据 `authz/model/tests/cases.md` 的基线表及 `all` 扩展规则；非预期结果返回非零。不能通过身份检查时不要长期切换到 `enforce`。
 3. `demo status` 通过后，在本机合成环境运行 `permissions stop openfga`，接着 `demo outage`；无论结果如何，立即用 `permissions up -d --no-deps --no-recreate --no-build openfga` 恢复。故障中的比对可能报错；等待新一轮成功后再继续。`outage` 验证带令牌返回 503、无用户令牌正常，须在停机前单独检查同步状态。
 4. 按 `kb-suite/service/weknora-adapter/tools/authz_fixture/README.md` 配置本机回环 `WEKNORA_BASE_URL`。运行 `demo status`，然后用 `seed.py --baseline` 切换，等待 `demo status` 显示切换后开始且成功完成的一轮，再运行 `demo enforce`。重复状态检查，用 `seed.py --share-all` 恢复，再等待新一轮并重试。只查看切换前遗留的状态不足以验证阶段变化。
-5. 最后将 `KBGW_AUTHZ_MODE` 改回 `shadow`，执行 `e2e up -d --no-deps kb-gateway`，再运行 `demo shadow`。保留两套服务和数据卷；用 `docker stats --no-stream`、`free -m` 记录内存。
+5. 最后将 `KBGW_AUTHZ_MODE` 改回 `enforce`，执行 `e2e up -d --no-deps kb-gateway`，再运行 `demo enforce`。保留两套服务和数据卷；用 `docker stats --no-stream`、`free -m` 记录内存。
 
 ## 浏览器验收页
 
-联调服务已运行后，可单独启动验收页。默认仅监听 `127.0.0.1:18103`；端口被占用时在私有 `e2e.env` 设置 `E2E_ACCEPTANCE_PORT`。验收页以内存上限 64 MiB、UID 1000 运行，只读挂载合成场景的 `weknora-fixture.json`。文件须由 UID 1000 持有且保持 `0600`；默认从私有配置目录读取，也可在私有 `e2e.env` 中设置 `E2E_ACCEPTANCE_FIXTURE`。测试账号密码、auth-server 连接器令牌、网关和适配器密钥只在服务端使用。该入口只用于本机合成验收；拥有端口访问权的人可选择任意预设测试账号。
+联调服务已运行后，可单独启动通用权限验收页（`kb-suite/service/authz-console`）。默认仅监听 `127.0.0.1:18103`；端口被占用时在私有 `e2e.env` 设置 `E2E_ACCEPTANCE_PORT`。
+
+启动前在私有 `e2e.env` 中补充以下字段（字段名见 `.env.example`）：
+
+- `E2E_CONSOLE_GATEWAY_KEY`：给验收页用的 `kb-gateway` 服务密钥，具备 `manage,ingest,retrieve` 能力，用于读、检索和上传/删除测试。
+- `AUTHZ_ADMIN_KEY`（可选）：未绑定来源的权限服务管理员密钥，填上后页面可查看最近 20 条访问记录。
+- `E2E_PRESET_ACCOUNTS_FILE`（可选）：预设测试账号 JSON 文件路径（默认 `$HOME/.config/ks-authz/preset-accounts.json`，权限必须为 `0600`），格式为 `[{"username":"...","password":"...","label":"..."}]`。
 
 ```sh
 e2e up -d --build --no-deps acceptance
@@ -59,11 +65,30 @@ e2e up -d --build --no-deps acceptance
 ssh -L <本地端口>:127.0.0.1:<端口> <用户>@<服务器>
 ```
 
-页面将 WeKnora 各所属空间下的普通库、共享库和共享智能体可见库合并，对照 F、L、S 三个空间的八库。`shadow` 下平台应显示全部八库；`enforce` 下带用户令牌的列表应符合 `cases.md`，不带用户令牌仍显示全部八库。同步最近一轮失败或有差异时，先处理再验收。场景文件被替换后，从宿主机用 `e2e up -d --no-deps --force-recreate acceptance` 刷新挂载和阶段。
+验收页会自动从 `kb-gateway` 的 `/healthz` 读取当前模式，显示权限服务状态与同步自检摘要，并支持切换预设账号、手工登录或切换为“不带用户令牌”。按后端查看知识库和 6 项权限判定矩阵，或对单个库做读、检索和“上传测试文档再删除”测试。
 
-切换前按上文检查 `demo status` 和用户关联。修改私有配置的 `KBGW_AUTHZ_MODE` 后运行下列命令，使验收页和网关使用同一模式。结束后改回 `shadow` 并再次运行：
+切换模式时，修改私有 `e2e.env` 的 `KBGW_AUTHZ_MODE` 后只需重建 `kb-gateway`，然后刷新页面即可看到新模式：
 
 ```sh
 e2e up -d --no-deps kb-gateway
-e2e up -d --no-deps acceptance
 ```
+
+## 权限控制面
+
+需要通过界面管理 WeKnora 工作空间成员、知识库共享、账号关联或排查权限来源时，可按需启动权限控制面（`kb-suite/service/authz-admin`，服务名 `admin-console`，profile 为 `admin`）。默认仅监听 `127.0.0.1:18104`，端口冲突时在私有 `e2e.env` 中设置 `E2E_ADMIN_PORT`。
+
+启动前在私有 `e2e.env` 中补充以下字段（字段名见 `.env.example`）：
+
+- `WEKNORA_AUTHZ_ADMIN_KEY`：控制面调用 `weknora-adapter` 管理接口用的独立密钥，不能与 `WEKNORA_ADAPTER_KEY` 相同。
+- `WEKNORA_ADMIN_TENANT_KEYS` 与各空间对应的 `WEKNORA_ADMIN_*`：`weknora-adapter` 向 WeKnora 发起成员和库共享写操作所用的各空间管理密钥。
+- `AUTHZ_ADMIN_KEY`：未绑定来源的权限服务管理员密钥，用于推导路径、访问者查询、账号关联、日志查询和写入操作审计。
+
+先确保 `weknora-adapter` 已加载上述变量，再启动控制面：
+
+```sh
+e2e up -d --no-deps weknora-adapter
+e2e --profile admin up -d --build --no-deps admin-console
+```
+
+打开 `http://127.0.0.1:18104/`（远程使用 `ssh -L 18104:127.0.0.1:18104 <用户>@<服务器>` 转发），使用 `auth-server` 的引导管理员账号（用户名 `admin`，密码为 `E2E_AUTH_BOOTSTRAP_PASSWORD`）登录。普通用户（`role != admin`）会被拒绝。
+

@@ -465,6 +465,49 @@ services:
         condition: service_started
     restart: unless-stopped
 
+  # ---- Authorization verification console (profile authz-console): local operator use only ----
+  authz-console:
+    profiles: [authz-console]
+    image: kb-suite/authz-console:${KBGW_TAG:-dev}
+    build: ../../service/authz-console
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/authz-console.env
+        required: false
+    environment:
+      CONSOLE_GATEWAY_URL: ${CONSOLE_GATEWAY_URL:-http://kb-gateway:8080}
+      CONSOLE_GATEWAY_KEY: ${CONSOLE_GATEWAY_KEY:-${KBS_PLUGIN_KEY:-}}
+      CONSOLE_BACKENDS_FILE: /etc/kb-gateway/backends.yaml
+      CONSOLE_WEKNORA_ADAPTER_URL: ${CONSOLE_WEKNORA_ADAPTER_URL:-http://weknora-adapter:8080}
+      CONSOLE_WEKNORA_ADAPTER_KEY: ${CONSOLE_WEKNORA_ADAPTER_KEY:-${KBGW_WEKNORA_ADAPTER_KEY:-}}
+    volumes:
+      - ${KBS_GATEWAY_BACKENDS:-./gateway/backends.yaml}:/etc/kb-gateway/backends.yaml:ro
+    ports:
+      - "127.0.0.1:${KBS_AUTHZ_CONSOLE_PORT:-5199}:8080"
+    depends_on:
+      kb-gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---- Authorization control plane (profile authz-admin): platform administrators only ----
+  authz-admin:
+    profiles: [authz-admin]
+    image: kb-suite/authz-admin:${KBGW_TAG:-dev}
+    build: ../../service/authz-admin
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/authz-admin.env
+        required: false
+    environment:
+      AUTHZ_ADMIN_WEKNORA_ADAPTER_URL: ${AUTHZ_ADMIN_WEKNORA_ADAPTER_URL:-http://weknora-adapter:8080}
+    ports:
+      - "127.0.0.1:${KBS_AUTHZ_ADMIN_PORT:-5200}:8080"
+    restart: unless-stopped
+
 networks:
   dap: {}
 
