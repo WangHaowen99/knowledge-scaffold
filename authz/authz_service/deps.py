@@ -65,3 +65,7 @@ def pdp(request: Request):
 
 def journal(request: Request):
     return request.app.state.logs
+
+
+def inspector(request: Request):
+    return request.app.state.inspector

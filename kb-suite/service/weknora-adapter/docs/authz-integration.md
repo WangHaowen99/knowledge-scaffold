@@ -126,20 +126,20 @@ bash kb-suite/service/weknora-adapter/tools/authz_sync/create_reader.sh
 - 只授予以下 9 张表的指定列 `SELECT` 权限：
   - `public.tenants`（`id, name, deleted_at`）
   - `public.organizations`（`id, name, deleted_at`）
-  - `public.users`（`id, is_active, email, deleted_at`）
+  - `public.users`（`id, is_active, email, username, deleted_at`）
   - `public.tenant_members`（`user_id, tenant_id, role, deleted_at, status`）
-  - `public.knowledge_bases`（`id, tenant_id, creator_id, is_temporary, deleted_at`）
+  - `public.knowledge_bases`（`id, name, tenant_id, creator_id, is_temporary, deleted_at`）
   - `public.organization_tenant_members`（`organization_id, tenant_id, role`）
   - `public.kb_shares`（`id, knowledge_base_id, organization_id, source_tenant_id, permission, deleted_at`）
   - `public.agent_shares`（`id, agent_id, organization_id, source_tenant_id, permission, deleted_at`）
-  - `public.custom_agents`（`id, tenant_id, config, deleted_at, is_builtin`）
+  - `public.custom_agents`（`id, name, tenant_id, config, deleted_at, is_builtin`）
 - 显式收回 `public.tenant_api_keys` 的 `SELECT` 权限，保证只读账号读不到任何 API 密钥。
 
 脚本把生成的连接变量写入 `~/.config/ks-authz/weknora-reader.env`（权限 `600`），包括 `WEKNORA_AUTHZ_DB_HOST`、`WEKNORA_AUTHZ_DB_PORT`、`WEKNORA_AUTHZ_DB_NAME`、`WEKNORA_AUTHZ_DB_USER`、`WEKNORA_AUTHZ_DB_PASSWORD`。不要把这个文件提交到仓库或打进镜像。
 
 如果 WeKnora 的 PostgreSQL 不在 Docker 容器里（例如托管云数据库），对照 `create_reader.sh` 里的 SQL 手工执行同样的建角色和列级 `GRANT SELECT` 语句即可。
 
-如果是从旧版同步任务升级，可以重跑一次脚本补齐 `users.email`、`tenants.name` 和 `organizations.name` 列权限；也可以单独执行 `--revoke-api-keys-only` 收回旧的 `tenant_api_keys` 读权限：
+如果是从旧版同步任务升级，可以重跑一次脚本补齐 `users.email`、`users.username`、`tenants.name`、`organizations.name`、`knowledge_bases.name` 和 `custom_agents.name` 列权限；也可以单独执行 `--revoke-api-keys-only` 收回旧的 `tenant_api_keys` 读权限：
 
 ```sh
 WEKNORA_AUTHZ_POSTGRES_CONTAINER=<weknora-postgres容器名> \
@@ -231,6 +231,10 @@ WEKNORA_AUTHZ_DB_PASSWORD=your-reader-password
 | `WEKNORA_AUTHZ_DB_NAME` | 未设置 | WeKnora 数据库名 |
 | `WEKNORA_AUTHZ_DB_USER` | 未设置 | 只读账号，步骤 2 创建的是 `authz_reader` |
 | `WEKNORA_AUTHZ_DB_PASSWORD` | 未设置 | 只读账号密码 |
+| `WEKNORA_AUTHZ_ADMIN_KEY` | 未设置 | 可选，权限控制面接口 `/v1/authz-admin/*` 的独立 Bearer 密钥；未设置时这些接口返回 `404` |
+| `WEKNORA_ADMIN_TENANT_KEYS` | 未设置 | 可选，逗号分隔的 `工作空间ID=环境变量名`；用于从平台管理端向 WeKnora 增改删成员和库共享，每个工作空间对应一把 `full_access` 密钥 |
+
+> 如果需要在平台管理端直接查看 WeKnora 权限状态、修改工作空间成员或知识库共享并触发立即同步，再配置 `WEKNORA_AUTHZ_ADMIN_KEY` 和 `WEKNORA_ADMIN_TENANT_KEYS`。未配置 `WEKNORA_AUTHZ_ADMIN_KEY` 时，适配器不暴露控制面接口；未配置某个工作空间的管理密钥时，针对该工作空间的写操作返回 `501`。控制面接口每次调用都必须带 `X-Operator` 请求头记录操作人，且不允许通过接口授予 `owner` 角色。
 
 2. 准备 Compose override 文件（例如 `$KBS_SECRETS_DIR/compose.external-weknora.yaml`），把 `WEKNORA_API_BASE` 指向外部 WeKnora，把 `weknora-adapter` 和 `kb-gateway` 加入权限服务所在的 Docker 网络，并用 `depends_on: !reset []` 解除对内置 `weknora-app` 的启动依赖（这样不需要启动内置的 `weknora-app`、`weknora-postgres`、`weknora-redis`、`weknora-docreader`）：
 
@@ -454,7 +458,91 @@ curl --fail http://127.0.0.1:5195/healthz
 4. **回退方式**：
    - 想保留观测日志但立刻停止拦截：把 `KBGW_AUTHZ_MODE` 改回 `shadow`，重建 `kb-gateway`。
    - 想完全停用权限判定：把 `KBGW_AUTHZ_MODE` 改回 `off`，重建 `kb-gateway`。
-   - 注意：回退到 `off` 后，只要请求显式携带了 `X-End-User-Token`，网关仍会验证令牌有效性，无效令牌依旧返回 `401`。
+   - 说明：`off` 模式下网关会忽略 `X-End-User-Token`（不验签、不访问 JWKS、不调用权限服务，带无效令牌也不返回 `401`）。调用方可以在 `off` 阶段先完成改造并上线，再按 `shadow` 到 `enforce` 的顺序打开开关。
+
+### 用验收页验收
+
+在调用方尚未全部改造前，可以按需启动通用权限验收页 `authz-console`，在本机浏览器里模拟调用方带着不同用户的令牌访问 `kb-gateway`，对照 WeKnora 原界面逐项核对结果。
+
+1. 准备环境文件 `$KBS_SECRETS_DIR/authz-console.env`（默认 `~/.config/kb-suite/authz-console.env`，权限 `600`），按需填入以下变量：
+
+| 变量名 | 是否必填 | 说明 |
+| --- | --- | --- |
+| `CONSOLE_GATEWAY_URL` | 必填 | `kb-gateway` 地址，Compose 内默认为 `http://kb-gateway:8080` |
+| `CONSOLE_GATEWAY_KEY` | 必填 | 具备 `manage`、`ingest`、`retrieve` 能力的网关服务密钥（Compose 默认复用 `KBS_PLUGIN_KEY`） |
+| `CONSOLE_AUTH_SERVER_URL` | 建议填写 | 平台 `auth-server` 根地址，用于切换用户身份换取 `access` JWT |
+| `CONSOLE_AUTHZ_URL` | 建议填写 | 权限服务 `authz` 根地址，例如 `http://authz:8080` |
+| `CONSOLE_AUTHZ_ACCESS_KEY` | 建议填写 | 权限服务 `access` 密钥，用于展示 6 项权限判定矩阵 |
+| `CONSOLE_AUTHZ_ADMIN_KEY` | 可选 | 未绑定来源的权限服务 `admin` 密钥，用于查看最近 20 条访问记录 |
+| `CONSOLE_WEKNORA_ADAPTER_URL` | 可选 | `weknora-adapter` 地址（Compose 内默认为 `http://weknora-adapter:8080`），用于显示同步状态 |
+| `CONSOLE_WEKNORA_ADAPTER_KEY` | 可选 | `weknora-adapter` 密钥（Compose 默认复用 `KBGW_WEKNORA_ADAPTER_KEY`） |
+| `CONSOLE_PRESET_ACCOUNTS_FILE` | 可选 | 仅限测试环境的预设账号 JSON 文件（权限 `600`），生产验收直接手工输入账号密码 |
+
+2. 先构建镜像，再通过 `authz-console` profile 按需启动（默认只监听 `127.0.0.1:5199`，不会随常规部署自动启动；如权限服务在外部网络，复用步骤 4 的 override 文件加入同一网络）：
+
+```sh
+docker build -t kb-suite/authz-console:dev kb-suite/service/authz-console
+cd kb-suite/deploy/compose
+docker compose -p kb-suite \
+  --env-file "$HOME/.config/kb-suite/secrets.env" \
+  --env-file "$HOME/.config/kb-suite/keys.env" \
+  --env-file "$HOME/.config/kb-suite/gateway.env" \
+  -f compose.yaml \
+  --profile authz-console up -d authz-console
+```
+
+3. 远程运维请通过 SSH 转发后在本机浏览器打开 `http://127.0.0.1:5199/`：
+
+```sh
+ssh -L 5199:127.0.0.1:5199 <用户>@<服务器>
+```
+
+4. 在页面上按顺序检查：
+   - **运行状态**：确认 `kb-gateway` 健康、`authz_mode` 与预期一致、权限服务正常、WeKnora 同步最近一轮无错误且自检差异为 `0`。
+   - **切换身份**：分别登录不同权限的平台用户，再切一次“不带用户令牌”，观察网关返回的差异。
+   - **知识后端与判定矩阵**：点选 `weknora` 后端，对照 WeKnora 原界面核对“经 kb-gateway 看到的库”和权限服务的 6 项判定矩阵（`shadow` 模式下网关不按用户过滤，看权限差异应以判定矩阵为准）。
+   - **按库测试**：选中目标库，测试读详情、列文档、单库或全部库检索，以及带二次确认的“上传测试文档再删除”，核对 HTTP 状态和错误码。
+   - **请求示例与访问记录**：参考页面生成的脱敏 `curl` 命令指导调用方改造；配置了 `CONSOLE_AUTHZ_ADMIN_KEY` 时，在页面底部筛选当前用户或 `endpoint=unauthenticated` 的最近 20 条访问记录。
+
+### 权限控制面
+
+验收页 `authz-console` 只用来模拟调用方验证效果；需要在浏览器里统一查看同步状态、排查某用户为何有权或无权、管理 WeKnora 工作空间成员与知识库共享、维护邮箱关联和查审计记录时，按需启动权限控制面 `authz-admin`。
+
+1. 在 `weknora-adapter` 的环境文件（`$KBS_SECRETS_DIR/weknora-authz.env`）中开启控制面接口：
+   - 设置 `WEKNORA_AUTHZ_ADMIN_KEY`（独立密钥，不能与 `WEKNORA_ADAPTER_KEY` 共用）。
+   - 如需在控制面修改工作空间成员或知识库共享，配置 `WEKNORA_ADMIN_TENANT_KEYS` 和各空间的 `full_access` 密钥环境变量；未配置某空间密钥时，只读页面正常使用，写该空间会提示缺少管理密钥。
+2. 准备 `$KBS_SECRETS_DIR/authz-admin.env`（权限 `600`），填入以下变量：
+
+| 变量名 | 是否必填 | 说明 |
+| --- | --- | --- |
+| `AUTHZ_ADMIN_AUTH_SERVER_URL` | 必填 | 平台 `auth-server` 根地址，登录与校验管理员身份使用 |
+| `AUTHZ_ADMIN_AUTH_SERVER_ADMIN_TOKEN` | 可选 | `auth-server` 管理令牌（`X-Admin-Token`），用于拉取平台用户列表 |
+| `AUTHZ_ADMIN_AUTHZ_URL` | 必填 | 权限服务 `authz` 根地址 |
+| `AUTHZ_ADMIN_AUTHZ_ADMIN_KEY` | 必填 | 未绑定来源的权限服务 `admin` 密钥，用于查询和写操作审计 |
+| `AUTHZ_ADMIN_AUTHZ_ACCESS_KEY` | 建议填写 | 权限服务 `access` 密钥，用于展示用户的 6 项知识库权限矩阵 |
+| `AUTHZ_ADMIN_WEKNORA_ADAPTER_URL` | 必填 | `weknora-adapter` 地址（Compose 内默认为 `http://weknora-adapter:8080`） |
+| `AUTHZ_ADMIN_WEKNORA_ADAPTER_ADMIN_KEY` | 必填 | 与 `weknora-adapter` 的 `WEKNORA_AUTHZ_ADMIN_KEY` 保持一致 |
+
+3. 构建镜像并按需通过 `authz-admin` profile 启动（默认只监听 `127.0.0.1:5200`，不会随常规部署启动；如权限服务或 `auth-server` 在外部网络，复用步骤 4 的 override 文件加入同一网络）：
+
+```sh
+docker build -t kb-suite/authz-admin:dev kb-suite/service/authz-admin
+cd kb-suite/deploy/compose
+docker compose -p kb-suite \
+  --env-file "$HOME/.config/kb-suite/secrets.env" \
+  --env-file "$HOME/.config/kb-suite/keys.env" \
+  --env-file "$HOME/.config/kb-suite/gateway.env" \
+  -f compose.yaml \
+  --profile authz-admin up -d authz-admin
+```
+
+4. 远程运维通过 SSH 转发后在本机浏览器打开 `http://127.0.0.1:5200/`，使用 `auth-server` 中 `role=admin` 的平台管理员账号登录：
+
+```sh
+ssh -L 5200:127.0.0.1:5200 <用户>@<服务器>
+```
+
+5. 每次写操作都会弹窗确认变更前后内容，先改 WeKnora 再立刻同步到权限服务，成功后写入操作审计，可在“操作审计”页按操作人、操作类型和时间筛选追踪。
 
 ---
 
@@ -468,6 +556,8 @@ X-End-User-Token: Bearer <平台用户 access JWT>
 
 令牌必须由配置好的 `auth-server` 用 `RS256` 签发，且满足：包含有效 `kid`、`iss` 匹配 `KBGW_USER_ISSUER`、`aud` 匹配 `KBGW_USER_AUDIENCE`、未过期、`typ` 为 `access`、`sub` 非空（网关把 `sub` 当作权限服务中的平台用户 ID）。服务密钥只能留在服务端，不要暴露给终端用户。
 
+`KBGW_AUTHZ_MODE=off` 时，网关会忽略 `X-End-User-Token`（不验签、不访问 JWKS、不调用权限服务）。因此调用方可以在 `off` 阶段先完成改造并发布，待所有调用方就绪后再依次切到 `shadow` 和 `enforce`。
+
 调用方如果**没有带 `X-End-User-Token`**，访问标了 `authz: true` 的 WeKnora 后端时，三种模式的行为如下：
 
 | 模式 | 访问单个 WeKnora 库或文档 | 列库（`GET /v1/kbs`）或全范围检索 | 权限服务访问记录 |
@@ -476,7 +566,7 @@ X-End-User-Token: Bearer <平台用户 access JWT>
 | `shadow` | 仅按服务密钥正常处理 | 正常包含 WeKnora | 记一条 `endpoint=unauthenticated` 记录，可用 `GET /admin/v1/access-log?endpoint=unauthenticated` 查询 |
 | `enforce` | 返回 `401`，错误码 `end_user_token_required` | 去掉 WeKnora 的结果，并在不可用后端列表中注明原因（`end_user_token_required`） | 记一条 `endpoint=unauthenticated` 记录 |
 
-无论哪种模式，只要请求带了 `X-End-User-Token` 但令牌格式不对、签名无效或已过期，都会直接返回 `401`。
+在 `shadow` 和 `enforce` 模式下，只要请求带了 `X-End-User-Token` 但令牌格式不对、签名无效或已过期，都会直接返回 `401`；`off` 模式下则忽略该请求头。
 
 此外，在 `enforce` 模式下，经 `kb-gateway` 调用 `POST /v1/kbs` 在 WeKnora 后端建库会被拒绝，返回 `403`（错误码 `create_in_backend_ui`），因为适配器用的是工作空间通道密钥，无法把请求用户记为 WeKnora 的创建者。新建 WeKnora 知识库请在 WeKnora 界面操作。
 

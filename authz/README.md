@@ -13,7 +13,7 @@
 | `access` | `POST /access/v1/evaluation`、`/evaluations`、`/search/resource`、`/unauthenticated` | 检查单条、按请求顺序检查多条、列出可访问的库，以及记录缺少用户令牌的访问请求。批量条目可覆盖顶层 `subject`、`action`、`resource` 和 `actor`。 |
 | `resources` | `POST /resources/v1/register`、`/unregister`，`PUT /resources/v1/sources/{source}/snapshot` | 登记、移除、整批替换来源资源。知识库必须有同源空间作为 `parent`。移除空间时需同时移除或迁移其库。移除资源也移除其授予。 |
 | `identity` | `PUT /identity/v1/sources/{source}/snapshot`，`GET /identity/v1/Users/{id}`、`/Groups/{id}`，`PUT /identity/v1/platform-users/{id}` | 整批更新来源身份，查询用户与组，逐条写入平台用户。SCIM 风格字段包括 `userName`、`emails`、`active`、`displayName`、`members`。组成员使用 `{type,value}`。平台身份写入需要绑定 `platform` 的调用方。 |
-| `admin` | `/admin/v1/roles`、`/grants`、`/sources/{source}/grants`、`/agents/{id}`、`/links`、`/model` | 查看和修改自定义角色及授予、替换授予快照、停用 Agent、管理身份关联、查看模型信息。内置角色定义只读。手工关联要求未绑定来源的管理员。 |
+| `admin` | `/admin/v1/roles`、`/grants`、`/sources/{source}/grants`、`/agents/{id}`、`/links`、`/model`、`/explain`、`/access`、`/audit-events` | 查看和修改自定义角色及授予、替换授予快照、停用 Agent、管理身份关联、查看模型信息、查询权限来源与资源可访问主体、记录控制面审计事件。内置角色定义只读。手工关联、权限来源查询、资源访问主体查询、日志查询和审计事件写入要求未绑定来源的管理员。 |
 
 - 快照返回 `added`、`updated` 和 `deleted`。授予快照要求每条记录提供 `external_key`，同一来源下按该键保留授予 ID。整批替换会删除该来源未提交的授予，包括没有外部键的单条授予。资源和身份首次全量同步后再提交授权快照。
 - 只有 `agent` 主体支持 `expires_at`，时间必须带时区。用户或组带到期时间时返回 422。快照一次列出全部不合格条目的 `detail.external_keys`，拒绝整批请求且不写入。未到期和恰好到期时均可匹配，以服务端 UTC 时钟为准。
@@ -34,7 +34,46 @@
 | 接口 | 可选精确筛选条件 |
 | --- | --- |
 | `GET /admin/v1/access-log` | `subject`（主体 ID）、`resource`（资源 ID，也匹配搜索结果中的库 ID）、`action`、`decision`（`true` 或 `false`）、`endpoint`（`evaluation`、`evaluations`、`search`、`unauthenticated`）、`request_id`、`operation`、`exclude_operation`。筛选 `decision` 时不返回 `search` 记录。用 `operation=sync:compare` 查询同步自检，用 `exclude_operation=sync:compare` 排除它，仍保留未标记操作名的记录。 |
-| `GET /admin/v1/audit-log` | `caller`、`operation`、`object`（管理操作对象）。 |
+| `GET /admin/v1/audit-log` | `caller`、`actor`（控制面操作人）、`actor_only`（为 `true` 时只返回包含 `actor` 的控制面操作记录）、`operation`、`object`（管理操作对象）。结果里包含 `actor` 和 `detail`。 |
+| `POST /admin/v1/audit-events` | 记录控制面操作审计事件，必填 `actor`、`operation`、`object`（长度 1–128 且不含控制字符），可选 `detail`（JSON 对象，序列化后不超过 8192 字节）。返回 `201` 和写入的记录，`caller` 取当前调用方名称。 |
+
+## 权限解释与访问主体查询
+
+两个接口都需要未绑定来源且拥有 `admin` 能力的调用方：
+
+- `GET /admin/v1/explain?subject=<type>:<id>&resource=<type>:<id>[&action=<权限点>]`：说明某个主体对某个资源为什么有权限或为什么没有权限。提供了 `action` 时，`allowed` 字段直接调用与 `POST /access/v1/evaluation` 相同的 OpenFGA 判定路径得出；未提供 `action` 时 `allowed` 为 `null`。`paths` 按 PostgreSQL 数据推导，每条路径按顺序列出主体、关联的外部用户（如有）、逐层所属组、命中的授权记录以及覆盖到目标资源的方式（直接授在目标资源上为 `direct`，授在知识库所属空间上继承为 `space_inherited`），并附带角色适用权限点和主体/组的显示名。提供了 `action` 时只返回包含该权限点的路径；没有命中路径时 `paths` 为空数组。
+- `GET /admin/v1/access?resource=<type>:<id>[&action=<权限点>]`：列出能访问指定资源的主体，将组展开到启用的具体用户和 Agent，并把外部用户的授权同步列出到关联的启用平台用户；每个主体附带显示名、来源以及命中的角色和授权 ID 列表。提供了 `action` 时只返回拥有该权限点的主体与对应授权。
+
+### 推导规则与和 OpenFGA 可能不一致的情况
+
+`explain` 与 `access` 基于 PostgreSQL 中的 `principals`、`user_links`、`groups`、`group_members`、`resources`、`grants`、`roles` 推导：
+
+1. 已停用或未登记的主体不展开路径。平台用户会同时检查自身及 `user_links` 中关联的启用外部用户。
+2. 沿 `group_members` 向上（`explain`）或向下（`access`）展开嵌套组，遍历时跳过环路。
+3. 资源为 `kb` 时同时检查直接授在该库上的授权和授在父空间 `parent` 上的授权，只保留在 `roles.yaml` 中同时适用于授权资源类型和目标资源类型的权限点。
+4. 存在依赖的权限点（目前为 `kb.export` 依赖 `kb.view`）按单个 OpenFGA 主体（平台用户自身或单个外部用户）聚合其全部有效授权后校验，与 OpenFGA 的 `export: export_grant and view` 一致。
+5. 带 `expires_at` 的授权以当前服务端 UTC 时间判断，满足 `now <= expires_at` 视为有效，已过期的会被过滤并在返回 `notes` 中标出。
+
+可能与 OpenFGA 判定不一致的情况（不一致时 `explain` 会在 `notes` 中标出）：
+
+- **同步延迟窗口**：写入 PostgreSQL 后、尚未完成向 OpenFGA 同步期间，`explain`/`access` 读取 PostgreSQL 数据，而 OpenFGA 判定会返回 `503` 或旧元组结果。
+- **过期时间临界点**：`explain` 先调用 OpenFGA 判定再查 PostgreSQL，两者各自取一次当前时间；如果授权恰好在两次取时间之间到期，判定结果与推导路径可能不一致。
+- **组嵌套深度**：PostgreSQL 推导只按无环遍历，不限制深度；OpenFGA 对图解析深度有上限（默认 25 层），超过上限时 OpenFGA 可能判定失败而推导仍给出路径。
+- **未来新增的自定义 OpenFGA 条件**：目前模型仅有 `not_expired` 条件，若后续增加其他条件，纯 SQL 推导无法评估。
+
+### 一致性核对脚本
+
+`tools/explain_check.py` 用于对指定主体和知识库批量比对 `/admin/v1/explain`、`/admin/v1/access` 与 `/access/v1/evaluations` 的结果：
+
+```sh
+AUTHZ_URL=http://127.0.0.1:18091 \
+AUTHZ_ADMIN_KEY=<未绑定来源的 admin 密钥> \
+AUTHZ_ACCESS_KEY=<access 密钥> \
+AUTHZ_DATABASE_URL=postgres://<user>:<password>@127.0.0.1:15434/authz \
+python tools/explain_check.py --actions kb.retrieve,kb.view,kb.export,kb.write
+```
+
+可用 `--subjects user:alice,user:ext:wk/u1` 和 `--kbs wk_k1,wk_k2` 手动指定范围（两者都指定时不需要 `AUTHZ_DATABASE_URL`）。全部一致退出码为 `0`，发现不一致会打印明细并以退出码 `1` 退出。
 
 两个接口都支持带时区的 `start`（含）和 `end`（不含），按时间和记录 ID 倒序返回 `{items, next_cursor}`。`limit` 默认为 100，范围为 1–500。下一页沿用原筛选条件，将返回的 `next_cursor` 作为 URL 编码后的 `cursor` 参数。`next_cursor` 为 `null` 表示已到末页。访问记录在服务启动时和此后每 24 小时清理一次，管理审计沿用现有保留行为。
 
@@ -87,7 +126,7 @@ docker compose --env-file deploy/.env -f deploy/compose.yaml down
 
 ## 已知限制
 
-- OpenFGA 默认每次非流式 ListObjects 最多返回 1000 条，查询时限为 3 秒。调用方不应依赖超过上限或超时场景中的列表完整性。阶段 A 库数量在此范围内，仍应按需要逐项复核。
+- OpenFGA 默认每次非流式 ListObjects 最多返回 1000 条，查询时限为 3 秒。调用方不应依赖超过上限或超时场景中的列表完整性。阶段 A 库数量在此范围内，仍应按需要逐项检查。
 - email 去首尾空白、转小写后，平台侧恰有一名用户且外部来源侧也恰有一名用户时建立 `email_auto`。不再唯一或地址变化会撤销自动关联，手工关联不受邮箱变化影响。平台开放注册且不验证邮箱时，使用他人的邮箱注册可能取得其权限。待上线可信邮箱验证前，只应将该能力用于受控环境。
 - R-30 组嵌套决策待定。阶段 A 支持同源无环嵌套，实际深度受 OpenFGA 的解析限制约束。连接器按上游返回的账号做更新，需由上游停用同步或调用平台用户接口显式停用已删除的账号。
 - 资源和授权变更使用 PostgreSQL 锁串行化。阶段 A 在写入时计算全量元组差集，只有差异元组会提交 OpenFGA。

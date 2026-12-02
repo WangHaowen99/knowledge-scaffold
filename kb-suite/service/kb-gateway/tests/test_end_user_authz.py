@@ -162,6 +162,7 @@ def test_user_token_and_configurable_header(gateway, policy):
     assert policy.evaluated() == [("kb.meta", {"wk_kb1"})] * 2
 
 
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
 @pytest.mark.parametrize(
     "claims",
     [
@@ -175,11 +176,40 @@ def test_user_token_and_configurable_header(gateway, policy):
     ],
     ids=["expired", "signature", "audience", "issuer", "refresh", "empty-sub", "unknown-kid"],
 )
-def test_invalid_user_token_fails_closed_even_off(gateway, policy, claims):
+def test_invalid_user_token_fails_closed_when_enabled(gateway, policy, mode, claims):
     create, headers = gateway
-    with create("off") as client:
+    with create(mode) as client:
         assert client.get("/v1/kbs", headers=headers(**claims)).status_code == 401
     assert not policy.calls
+
+
+def test_off_mode_ignores_user_token(gateway, policy):
+    create, headers = gateway
+    policy.allowed.clear()
+    policy.listed.clear()
+    service_only = {"Authorization": headers()["Authorization"]}
+    with create("off") as client:
+        for req_headers in [
+            {**service_only, "X-End-User-Token": "Bearer not-a-jwt"},
+            headers(exp=1),
+            headers(),
+        ]:
+            response = client.get("/v1/kbs", headers=req_headers)
+            assert response.status_code == 200
+            assert {entry["id"] for entry in response.json()["items"]} == {"kb1", "wk_kb1"}
+            assert client.get("/v1/documents/wk_d1", headers=req_headers).status_code == 200
+    assert policy.jwks_requests == 0
+    assert not policy.calls
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
+def test_healthz_reports_authz_mode(gateway, mode):
+    create, _ = gateway
+    with create(mode) as client:
+        body = client.get("/healthz").json()
+    assert body["status"] == "ok"
+    assert body["authz_mode"] == mode
+    assert body["backends"] == {"kbs": "ok", "wk": "ok"}
 
 
 def test_unknown_kid_refreshes_jwks(gateway, policy):

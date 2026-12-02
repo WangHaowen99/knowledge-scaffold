@@ -303,6 +303,35 @@ async def test_source_mapping(clients, mapping):
         status=201,
     )
     assert await evaluate(platform_user, "kb.write", kb("home_kb"))
+    explain_resp = await call(
+        "GET",
+        f"/admin/v1/explain?subject=user:{platform_user['id']}&resource=kb:{kb('home_kb')['id']}&action=kb.write",
+        key="ADMIN",
+    )
+    assert explain_resp["allowed"] is True
+    assert len(explain_resp["paths"]) >= 1
+    access_resp = await call(
+        "GET",
+        f"/admin/v1/access?resource=kb:{kb('home_kb')['id']}&action=kb.write",
+        key="ADMIN",
+    )
+    access_ids = {p["id"] for p in access_resp["principals"]}
+    assert platform_user["id"] in access_ids and first["id"] in access_ids
+    audit_ev = await call(
+        "POST",
+        "/admin/v1/audit-events",
+        {
+            "actor": "admin_demo",
+            "operation": "weknora.member.add",
+            "object": f"kb:{kb('home_kb')['id']}",
+            "detail": {"note": "integration-check"},
+        },
+        key="ADMIN",
+        status=201,
+    )
+    assert audit_ev["actor"] == "admin_demo"
+    audit_page = await call("GET", "/admin/v1/audit-log?actor=admin_demo&limit=5", key="ADMIN")
+    assert any(item["id"] == audit_ev["id"] for item in audit_page["items"])
     await call("DELETE", f"/admin/v1/links/{manual['id']}", key="ADMIN", status=204)
     assert not await evaluate(platform_user, "kb.write", kb("home_kb"))
     await call(

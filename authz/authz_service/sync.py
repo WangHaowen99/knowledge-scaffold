@@ -261,6 +261,29 @@ class Sync:
     async def platform_users(self, caller, users):
         if caller.source != "platform":
             raise HTTPException(403, "platform identity requires a platform-bound caller")
+        async with self.store.read() as (connection, _):
+            previous = {
+                ("user", row["id"]): (row["email"], row["enabled"], row["display_name"], row["username"])
+                for row in await connection.fetch("SELECT * FROM principals WHERE source='platform'")
+            }
+            desired = previous | {
+                ("user", identifier): (normalize_email(user.email), user.active, None, identifier)
+                for identifier, user in users.items()
+            }
+            added, updated, deleted = difference(previous, desired)
+            if not (added or updated or deleted):
+                all_users = await connection.fetch(
+                    "SELECT id,source,email FROM principals WHERE type='user' AND email IS NOT NULL"
+                )
+                desired_links = automatic_pairs(all_users)
+                previous_links = {
+                    (row["platform_user"], row["external_user"])
+                    for row in await connection.fetch(
+                        "SELECT platform_user,external_user FROM user_links WHERE method='email_auto'"
+                    )
+                }
+                if desired_links == previous_links:
+                    return
         async with self.store.mutation(caller.name, "identity.platform_users", "platform") as connection:
             previous = {
                 ("user", row["id"]): (row["email"], row["enabled"], row["display_name"], row["username"])

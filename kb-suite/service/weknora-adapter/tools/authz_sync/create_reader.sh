@@ -69,15 +69,15 @@ ALTER ROLE authz_reader SET default_transaction_read_only = on;
 GRANT CONNECT ON DATABASE :"DBNAME" TO authz_reader;
 GRANT USAGE ON SCHEMA public TO authz_reader;
 GRANT SELECT (id, name, deleted_at) ON public.tenants, public.organizations TO authz_reader;
-GRANT SELECT (id, is_active, email, deleted_at) ON public.users TO authz_reader;
+GRANT SELECT (id, is_active, email, username, deleted_at) ON public.users TO authz_reader;
 GRANT SELECT (user_id, tenant_id, role, deleted_at, status) ON public.tenant_members TO authz_reader;
-GRANT SELECT (id, tenant_id, creator_id, is_temporary, deleted_at) ON public.knowledge_bases TO authz_reader;
+GRANT SELECT (id, name, tenant_id, creator_id, is_temporary, deleted_at) ON public.knowledge_bases TO authz_reader;
 GRANT SELECT (organization_id, tenant_id, role) ON public.organization_tenant_members TO authz_reader;
 GRANT SELECT (id, knowledge_base_id, organization_id, source_tenant_id, permission, deleted_at)
   ON public.kb_shares TO authz_reader;
 GRANT SELECT (id, agent_id, organization_id, source_tenant_id, permission, deleted_at)
   ON public.agent_shares TO authz_reader;
-GRANT SELECT (id, tenant_id, config, deleted_at, is_builtin) ON public.custom_agents TO authz_reader;
+GRANT SELECT (id, name, tenant_id, config, deleted_at, is_builtin) ON public.custom_agents TO authz_reader;
 SQL
     printf '%s\n' "$revoke_api_keys" 'COMMIT;'
 } | pg_exec -f - >/dev/null

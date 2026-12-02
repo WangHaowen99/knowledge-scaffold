@@ -15,6 +15,7 @@ from .config import ROOT, Settings, load_sources, read_secret
 from .connector import ConnectorError, connector_caller, fetch_users
 from .deps import KeyRing
 from .engine import Engine, EngineError
+from .explain import Inspector
 from .pdp import PDP
 from .roles import Roles
 from .store import DB_ERRORS, Store
@@ -62,6 +63,7 @@ async def lifespan(app):
         app.state.sync = sync
         app.state.store = store
         app.state.pdp = PDP(store, engine, roles)
+        app.state.inspector = Inspector(store, app.state.pdp, roles)
         logs = Logs(store.pool, required=settings.access_log_required, days=settings.access_log_days)
         app.state.logs = logs
         retention = asyncio.create_task(

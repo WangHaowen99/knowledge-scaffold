@@ -20,6 +20,7 @@ from kb_provider_kit.uploads import UploadStore
 from kb_service import postprocess
 
 from . import __version__, mapping
+from .authz_admin import AdminWeKnora, authz_admin_router
 from .authz_sync.runner import background_sync
 from .chunk_stats import ChunkStats
 from .client import TenantWeKnora, UpstreamError, WeKnora, get_settings
@@ -182,7 +183,11 @@ def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
 
-def create_app(client: WeKnora | None = None) -> FastAPI:
+def create_app(
+    client: WeKnora | None = None,
+    *,
+    admin_client: AdminWeKnora | None = None,
+) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         global _client, _chunks, _mineru, _retrieval
@@ -191,6 +196,9 @@ def create_app(client: WeKnora | None = None) -> FastAPI:
         _chunks = ChunkStats(_list_knowledge, _count_chunks, ttl_s=CHUNK_TTL_S)
         mineru_client = (_client.default or _client) if isinstance(_client, TenantWeKnora) else _client
         _mineru = Mineru(mineru_client, Store(get_settings().state_dir))
+        owns_admin = admin_client is None
+        admin = admin_client if admin_client is not None else AdminWeKnora.from_settings()
+        app.state.authz_admin = admin
         # WeKnora may still be starting: put the MinerU setting into it in the background
         ensure = asyncio.create_task(_mineru.ensure(), name="weknora-mineru-ensure")
         try:
@@ -199,6 +207,8 @@ def create_app(client: WeKnora | None = None) -> FastAPI:
                 yield
         finally:
             ensure.cancel()
+            if owns_admin:
+                await admin.aclose()
             await _chunks.aclose()
             await _client.aclose()
             _client = _chunks = _mineru = _retrieval = None
@@ -216,6 +226,7 @@ def create_app(client: WeKnora | None = None) -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(_router())
+    app.include_router(authz_admin_router())
     return app
 
 

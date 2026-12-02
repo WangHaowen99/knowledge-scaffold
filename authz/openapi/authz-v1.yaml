@@ -979,6 +979,24 @@ paths:
             pattern: ^[^\x00-\x1f\x7f-\x9f]+$
           - type: 'null'
           title: Caller
+      - name: actor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Actor
+      - name: actor_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Actor Only
       - name: operation
         in: query
         required: false
@@ -1019,6 +1037,147 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/audit-events:
+    post:
+      tags:
+      - admin
+      summary: Record Audit Event
+      operationId: record_audit_event_admin_v1_audit_events_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditEventInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditItem'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /admin/v1/explain:
+    get:
+      tags:
+      - admin
+      summary: Explain Access
+      operationId: explain_access_admin_v1_explain_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: subject
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 240
+          description: 主体，格式 <type>:<id>，如 user:alice 或 user:ext:wk/u1
+          title: Subject
+        description: 主体，格式 <type>:<id>，如 user:alice 或 user:ext:wk/u1
+      - name: resource
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 240
+          description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+          title: Resource
+        description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+      - name: action
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Action
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExplainResponse'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/access:
+    get:
+      tags:
+      - admin
+      summary: List Resource Access
+      operationId: list_resource_access_admin_v1_access_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: resource
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 240
+          description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+          title: Resource
+        description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+      - name: action
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Action
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessResponse'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /healthz:
     get:
       tags:
@@ -1039,6 +1198,70 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
 components:
   schemas:
+    AccessGrantInfo:
+      properties:
+        grant_id:
+          type: string
+          title: Grant Id
+        subject_type:
+          type: string
+          enum:
+          - user
+          - agent
+          - group
+          title: Subject Type
+        subject_id:
+          type: string
+          title: Subject Id
+        role:
+          type: string
+          title: Role
+        role_name:
+          type: string
+          title: Role Name
+        resource_type:
+          type: string
+          enum:
+          - space
+          - kb
+          - agent
+          title: Resource Type
+        resource_id:
+          type: string
+          title: Resource Id
+        via:
+          type: string
+          enum:
+          - direct
+          - space_inherited
+          title: Via
+        source:
+          type: string
+          title: Source
+        permissions:
+          items:
+            type: string
+          type: array
+          title: Permissions
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+      type: object
+      required:
+      - grant_id
+      - subject_type
+      - subject_id
+      - role
+      - role_name
+      - resource_type
+      - resource_id
+      - via
+      - source
+      - permissions
+      title: AccessGrantInfo
     AccessItem:
       properties:
         id:
@@ -1158,6 +1381,61 @@ components:
       - items
       - next_cursor
       title: AccessPage
+    AccessPrincipal:
+      properties:
+        type:
+          type: string
+          enum:
+          - user
+          - agent
+          title: Type
+        id:
+          type: string
+          title: Id
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+        source:
+          type: string
+          title: Source
+        grants:
+          items:
+            $ref: '#/components/schemas/AccessGrantInfo'
+          type: array
+          title: Grants
+      type: object
+      required:
+      - type
+      - id
+      - source
+      - grants
+      title: AccessPrincipal
+    AccessResponse:
+      properties:
+        resource:
+          $ref: '#/components/schemas/ExplainResourceInfo'
+        action:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Action
+        principals:
+          items:
+            $ref: '#/components/schemas/AccessPrincipal'
+          type: array
+          title: Principals
+        notes:
+          items:
+            type: string
+          type: array
+          title: Notes
+      type: object
+      required:
+      - resource
+      - principals
+      title: AccessResponse
     Action:
       properties:
         name:
@@ -1213,6 +1491,39 @@ components:
       required:
       - enabled
       title: AgentPatch
+    AuditEventInput:
+      properties:
+        actor:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          title: Actor
+        operation:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          title: Operation
+        object:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          title: Object
+        detail:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Detail
+      additionalProperties: false
+      type: object
+      required:
+      - actor
+      - operation
+      - object
+      title: AuditEventInput
     AuditItem:
       properties:
         id:
@@ -1225,12 +1536,23 @@ components:
         caller:
           type: string
           title: Caller
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
         operation:
           type: string
           title: Operation
         object:
           type: string
           title: Object
+        detail:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Detail
       additionalProperties: false
       type: object
       required:
@@ -1440,6 +1762,198 @@ components:
       additionalProperties: false
       type: object
       title: EvaluationDefaults
+    ExplainPath:
+      properties:
+        steps:
+          items:
+            $ref: '#/components/schemas/ExplainStep'
+          type: array
+          title: Steps
+        permissions:
+          items:
+            type: string
+          type: array
+          title: Permissions
+        grant_id:
+          type: string
+          title: Grant Id
+        role:
+          type: string
+          title: Role
+        role_name:
+          type: string
+          title: Role Name
+        via:
+          type: string
+          enum:
+          - direct
+          - space_inherited
+          title: Via
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+      type: object
+      required:
+      - steps
+      - permissions
+      - grant_id
+      - role
+      - role_name
+      - via
+      title: ExplainPath
+    ExplainResourceInfo:
+      properties:
+        type:
+          type: string
+          enum:
+          - space
+          - kb
+          - agent
+          title: Type
+        id:
+          type: string
+          title: Id
+      type: object
+      required:
+      - type
+      - id
+      title: ExplainResourceInfo
+    ExplainResponse:
+      properties:
+        subject:
+          $ref: '#/components/schemas/ExplainSubjectInfo'
+        resource:
+          $ref: '#/components/schemas/ExplainResourceInfo'
+        action:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Action
+        allowed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Allowed
+        paths:
+          items:
+            $ref: '#/components/schemas/ExplainPath'
+          type: array
+          title: Paths
+        notes:
+          items:
+            type: string
+          type: array
+          title: Notes
+      type: object
+      required:
+      - subject
+      - resource
+      - paths
+      title: ExplainResponse
+    ExplainStep:
+      properties:
+        kind:
+          type: string
+          enum:
+          - subject
+          - link
+          - group
+          - grant
+          - target
+          title: Kind
+        type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Type
+        id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Id
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+        method:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Method
+        grant_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Grant Id
+        role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role
+        role_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role Name
+        resource_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Type
+        resource_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Id
+        source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+        via:
+          anyOf:
+          - type: string
+            enum:
+            - direct
+            - space_inherited
+          - type: 'null'
+          title: Via
+      type: object
+      required:
+      - kind
+      title: ExplainStep
+    ExplainSubjectInfo:
+      properties:
+        type:
+          type: string
+          enum:
+          - user
+          - agent
+          - group
+          title: Type
+        id:
+          type: string
+          title: Id
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+      type: object
+      required:
+      - type
+      - id
+      title: ExplainSubjectInfo
     GrantOutput:
       properties:
         subject:

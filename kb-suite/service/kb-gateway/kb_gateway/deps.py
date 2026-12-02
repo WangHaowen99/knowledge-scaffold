@@ -65,9 +65,10 @@ def registry() -> Registry:
 async def authenticate(headers: Mapping[str, str], capability: str) -> Principal:
     gateway = state()
     principal = gateway.keys.authenticate(extract_token(headers))
-    user_header = headers.get(gateway.authz.settings.user_token_header.lower())
-    if user_header is not None:
-        principal = replace(principal, end_user=await gateway.authz.user(user_header))
+    if gateway.authz.settings.authz_mode != "off":
+        user_header = headers.get(gateway.authz.settings.user_token_header.lower())
+        if user_header is not None:
+            principal = replace(principal, end_user=await gateway.authz.user(user_header))
     principal.require(capability)
     return principal
 

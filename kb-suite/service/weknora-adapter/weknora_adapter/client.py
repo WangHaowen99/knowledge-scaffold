@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     json_as_text: bool = True
     # adapter side
     adapter_key: str = ""
+    authz_admin_key: str = ""
+    admin_tenant_keys: str = ""
     id_prefix: str = "wk_"
     label: str = "WeKnora"
     # the deployment's MinerU (KBS_MINERU_*), used until kb-gateway hands over the setting saved on the page

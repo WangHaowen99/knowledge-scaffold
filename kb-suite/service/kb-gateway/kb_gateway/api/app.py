@@ -88,10 +88,12 @@ def create_app(gateway: State | None = None) -> FastAPI:
 
     @app.get("/healthz")
     async def healthz() -> dict:
-        registry = state().registry
+        gateway = state()
+        registry = gateway.registry
         return {
             "status": "ok",
             "version": __version__,
+            "authz_mode": gateway.authz.settings.authz_mode,
             "backends": {b.id: "ok" if b.healthy else "unavailable" for b in registry.backends if b.visible},
         }
 

@@ -1,6 +1,6 @@
 # kb-gateway：终端用户授权（阶段 A）
 
-调用方继续用 `Authorization: Bearer ${SERVICE_KEY}` 提交有对应能力的服务密钥。代表用户调用时，另加 `X-End-User-Token: Bearer ${USER_ACCESS_TOKEN}`。网关通过配置的 JWKS 验证 RS256 签名，检查签发方、受众、过期时间、`typ=access` 和非空 `sub`，并将 `sub` 作为权限服务的用户 ID。即使模式是 `off`，显式发送无效用户令牌也会返回 `401`。用户入口应始终带上令牌，且不应向终端用户暴露服务密钥。
+调用方继续用 `Authorization: Bearer ${SERVICE_KEY}` 提交有对应能力的服务密钥。代表用户调用时，另加 `X-End-User-Token: Bearer ${USER_ACCESS_TOKEN}`。当 `KBGW_AUTHZ_MODE` 为 `shadow` 或 `enforce` 时，网关通过配置的 JWKS 验证 RS256 签名，检查签发方、受众、过期时间、`typ=access` 和非空 `sub`，并将 `sub` 作为权限服务的用户 ID，无效用户令牌返回 `401`。当 `KBGW_AUTHZ_MODE=off` 时，网关忽略 `X-End-User-Token`（不验签、不访问 JWKS、不调用权限服务，带无效令牌也不返回 `401`），调用方可以先完成改造并上线，再打开权限开关。用户入口应始终带上令牌，且不应向终端用户暴露服务密钥。
 
 只有在网关的 `backends.yaml` 中设置 `authz: true` 的后端才做用户权限判定。阶段 A 对 WeKnora 后端启用此标记，使用现有 `wk_` 库 ID；未标记的后端保持原行为。本次改动不直接修改部署配置。
 
@@ -37,7 +37,7 @@
 
 ## 判定模式
 
-先配置 JWKS、权限服务和后端标记，再重启网关进入 `shadow`。核对 `user`、`action`、`removed_kb_count`、`removed_kb_ids`、`removed_item_count`，确认误差和服务故障已排查后切换为 `enforce`。回退到 `shadow` 保留观测，回退到 `off` 停止判定；两种回退均需重启网关，且不关闭已发送用户令牌的验签。运行日志应按授权审计日志的要求管控。
+先配置 JWKS、权限服务和后端标记，再重启网关进入 `shadow`。核对 `user`、`action`、`removed_kb_count`、`removed_kb_ids`、`removed_item_count`，确认误差和服务故障已排查后切换为 `enforce`。回退到 `shadow` 保留观测，回退到 `off` 停止判定并忽略用户令牌；两种回退均需重启网关。运行日志应按授权审计日志的要求管控。
 
 | 动作 | 读取范围 |
 | --- | --- |

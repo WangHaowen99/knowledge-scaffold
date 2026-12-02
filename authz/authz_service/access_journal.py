@@ -101,10 +101,29 @@ class Logs:
             ("operation IS DISTINCT FROM {}", exclude_operation),
         ), **page)
 
-    async def audit_page(self, *, caller, operation, object, **page):
-        return await self._page("audit_log", (
-            ("caller = {}", caller), ("operation = {}", operation), ("object = {}", object),
-        ), **page)
+    async def audit_page(self, *, caller, actor, actor_only=False, operation, object, **page):
+        filters = [
+            ("caller = {}", caller),
+            ("actor = {}", actor),
+            ("operation = {}", operation),
+            ("object = {}", object),
+        ]
+        if actor_only:
+            filters.append(("actor IS NOT NULL", True))
+        return await self._page("audit_log", filters, **page)
+
+    async def record_audit_event(self, caller, *, actor: str, operation: str, object: str, detail: dict | None = None):
+        row = await self.pool.fetchrow(
+            """INSERT INTO audit_log(caller, actor, operation, object, detail)
+               VALUES($1, $2, $3, $4, $5)
+               RETURNING id, created_at, caller, actor, operation, object, detail""",
+            caller.name,
+            actor,
+            operation,
+            object,
+            detail,
+        )
+        return dict(row)
 
     async def _page(self, table, filters, *, start, end, cursor, limit):
         if start is not None and end is not None and start >= end:
@@ -112,9 +131,12 @@ class Logs:
         conditions, values = [], []
         for condition, value in (*filters, ("created_at >= {}", start), ("created_at < {}", end)):
             if value is not None:
-                values.append(value)
-                parameter = f"${len(values)}"
-                conditions.append(condition.replace("{}", parameter))
+                if "{}" in condition:
+                    values.append(value)
+                    parameter = f"${len(values)}"
+                    conditions.append(condition.replace("{}", parameter))
+                elif value:
+                    conditions.append(condition)
         if cursor is not None:
             cursor_date, row_id = decode_cursor(cursor)
             conditions.append(f"(created_at, id) < (${len(values) + 1}, ${len(values) + 2})")

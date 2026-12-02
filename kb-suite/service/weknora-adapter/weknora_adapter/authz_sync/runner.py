@@ -29,8 +29,51 @@ class Runner:
         self.last_comparison = None
         self.comparison_pending = False
         self.latest = None
+        self._lock = asyncio.Lock()
+        self._queued: asyncio.Future | None = None
 
-    async def once(self) -> bool:
+    async def once(self, *, force: bool = False) -> bool:
+        async with self._lock:
+            return await self._run_once(force=force)
+
+    async def sync_now(self, timeout: float = 60.0) -> dict:
+        if not self._lock.locked():
+            async def _direct() -> dict:
+                async with self._lock:
+                    await self._run_once(force=True)
+                    return dict(self.latest)
+
+            task = asyncio.create_task(_direct(), name="weknora-authz-sync-now")
+            return await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+
+        # A sync round is already running; coalesce concurrent immediate sync callers
+        # into one follow-up forced round that starts as soon as the current round finishes.
+        if self._queued is None or self._queued.done():
+            loop = asyncio.get_running_loop()
+            future: asyncio.Future = loop.create_future()
+            self._queued = future
+
+            async def _followup() -> None:
+                try:
+                    async with self._lock:
+                        if self._queued is future:
+                            self._queued = None
+                        await self._run_once(force=True)
+                        result = dict(self.latest)
+                except BaseException as exc:
+                    if not future.done():
+                        future.set_exception(exc)
+                else:
+                    if not future.done():
+                        future.set_result(result)
+
+            asyncio.create_task(_followup(), name="weknora-authz-sync-now")
+        else:
+            future = self._queued
+
+        return await asyncio.wait_for(asyncio.shield(future), timeout=timeout)
+
+    async def _run_once(self, *, force: bool = False) -> bool:
         started = monotonic()
         started_at = datetime.now(timezone.utc).isoformat()
         stage = "read"
@@ -42,7 +85,7 @@ class Runner:
             payload = asdict(map_snapshot(snapshot))
             digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).digest()
             counts = {name: len(rows) for section in payload.values() for name, rows in section.items()}
-            unchanged = digest == self.last_hash
+            unchanged = not force and digest == self.last_hash
             if unchanged:
                 logger.info("sync unchanged elapsed=%.3fs counts=%s", monotonic() - started, counts)
                 deltas = {name: {"added": 0, "updated": 0, "deleted": 0} for name in SNAPSHOT_PATHS}
@@ -54,7 +97,7 @@ class Runner:
                     logger.info("sync %s delta=%s", stage, deltas[stage])
                 self.last_hash = digest
                 logger.info("sync complete elapsed=%.3fs counts=%s", monotonic() - started, counts)
-            if (self.comparison_pending or self.last_comparison_finished is None
+            if (force or self.comparison_pending or self.last_comparison_finished is None
                     or monotonic() - self.last_comparison_finished >= self.compare_seconds):
                 stage = "compare"
                 result = Comparison(redact_identifiers=True)

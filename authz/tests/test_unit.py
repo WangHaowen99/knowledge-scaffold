@@ -405,3 +405,65 @@ async def test_unauthenticated_log_endpoint(app, monkeypatch):
         "mode": "enforce",
         "client": "gateway",
     }
+
+
+async def test_platform_users_skips_mutation_when_unchanged(roles):
+    from authz_service.deps import Caller
+    from authz_service.schemas import PlatformUser
+
+    class FakeConn:
+        def __init__(self, principals, links):
+            self.principals = principals
+            self.links = links
+
+        async def fetch(self, sql, *args):
+            if "WHERE source='platform'" in sql:
+                return self.principals
+            if "WHERE type='user' AND email IS NOT NULL" in sql:
+                return self.principals
+            if "FROM user_links" in sql:
+                return self.links
+            return []
+
+        async def executemany(self, sql, rows):
+            pass
+
+    class FakeStore:
+        def __init__(self, conn):
+            self.conn = conn
+            self.mutations = 0
+
+        @asynccontextmanager
+        async def read(self):
+            yield self.conn, None
+
+        @asynccontextmanager
+        async def mutation(self, caller, operation, target):
+            self.mutations += 1
+            yield self.conn
+
+    conn = FakeConn(
+        principals=[
+            {
+                "id": "alice",
+                "source": "platform",
+                "email": "alice@example.com",
+                "enabled": True,
+                "display_name": None,
+                "username": "alice",
+            }
+        ],
+        links=[],
+    )
+    store = FakeStore(conn)
+    sync = Sync(store, roles, load_sources(ROOT / "deploy/sources.yaml"))
+    caller = Caller(name="connector", capabilities={"identity"}, source="platform")
+
+    # No change -> skip mutation & audit
+    await sync.platform_users(caller, {"alice": PlatformUser(email="ALICE@example.com", active=True)})
+    assert store.mutations == 0
+
+    # Email changed -> triggers mutation
+    await sync.platform_users(caller, {"alice": PlatformUser(email="alice-new@example.com", active=True)})
+    assert store.mutations == 1
+
