@@ -381,6 +381,8 @@ def consumer_failure(remote):
     status=remote.get('status')
     if status=='cancelled':
         return {'code':'consumer_cancelled','message':'consumer 运行已取消','phase':'cases'}
+    if status=='awaiting_input':
+        return {'code':'consumer_awaiting_input','message':'consumer 运行在等待用户补充信息，评测无法交互作答','phase':'cases'}
     if status=='completed':
         return {'code':'consumer_empty_answer','message':'consumer 运行已完成，但未返回可判分的回答','phase':'cases'}
     error=remote.get('error') if isinstance(remote.get('error'),dict) else {}

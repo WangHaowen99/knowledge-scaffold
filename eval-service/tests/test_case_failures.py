@@ -1,6 +1,7 @@
 """Cases without an answer explain consumer's reason; all identities, runs and errors are synthetic."""
 import json
 import time
+from functools import partial
 
 import pytest
 
@@ -26,9 +27,13 @@ def remote_result(deps, payload):
      'consumer_run_failed', 'consumer 执行失败（SERVICE_RESTARTED）'),
     ({'status': 'failed'}, 'consumer_run_failed', 'consumer 执行失败（UNKNOWN）'),
     ({'status': 'completed', 'result': {'content': ''}}, 'consumer_empty_answer', 'consumer 运行已完成，但未返回可判分的回答'),
+    ({'status': 'awaiting_input'}, 'consumer_awaiting_input', 'consumer 运行在等待用户补充信息，评测无法交互作答'),
 ])
-def test_execution_errors_carry_consumer_reason(environment, payload, code, expected):
+def test_execution_errors_carry_consumer_reason(environment, monkeypatch, payload, code, expected):
     client, app, deps, cfg = environment
+    if payload['status'] == 'awaiting_input':
+        judge = app.state.engine.judge
+        monkeypatch.setattr(judge, 'profile', partial(judge.profile, rule_version='2'))
     remote_result(deps, payload)
     record = run(client, preparation(client))
     wait(client, record['id'])
