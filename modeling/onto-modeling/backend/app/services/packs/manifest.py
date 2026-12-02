@@ -49,8 +49,14 @@ ENGINES = ("claude", "jiuwen")
 HOT_LEVELS = {"knowledge": "H0", "capability": "H1", "node": "H1", "provider": "H2", "exporter": "H2"}
 EFFECTIVE = {"H0": "immediate", "H1": "next_message", "H2": "restart"}
 
-# 平台内置的插件页面（详设 5.9.8；前端页面 ID）：包只能从这里选。代码生成与求解页的 ID 是 scripts
+# 平台仍内置的插件页面；其他包可声明静态 HTML 页面入口。
 BUILTIN_PAGES = ("scenarios", "scripts")
+PAGE_CAPABILITIES = ("entries.read", "data", "commands", "download")
+
+
+def page_route(pack: str, page: dict) -> str:
+    """包自带页面使用独立命名空间，内置页面保持原地址。"""
+    return f"pack-{pack}--{page['id']}" if page.get("entry") else page["id"]
 # 平台内置的子页（详设 5.9.1「给内核页面加子页」）：原有的数据源、采集与快照、证据浏览器随证据采集删除（ADR-0101），
 # 现在没有；包声明的子页静态检查不通过
 BUILTIN_SUBPAGES: tuple[str, ...] = ()
@@ -374,6 +380,25 @@ def parse(data: dict) -> Manifest:
     for key in LIST_FIELDS + ("pages", "subpages", "editors", "uploads"):
         normalized[key] = _as_list(contributes.get(key), problems, key)
     editor_ids = set()
+    page_ids = set()
+    for item in normalized["pages"]:
+        if not isinstance(item, dict) or not item.get("entry"):
+            continue
+        page_id = item.get("id")
+        if not isinstance(page_id, str) or not EDITOR_ID_RE.fullmatch(page_id) or page_id in page_ids:
+            problems.append("包自带页面的 id 不合法或重复")
+            continue
+        page_ids.add(page_id)
+        if item["entry"] != f"ui/{page_id}/index.html":
+            problems.append(f"页面 {page_id} 入口必须是 ui/{page_id}/index.html")
+        if not valid_range(str(item.get("ui_api") or "*")):
+            problems.append(f"页面 {page_id} 的 ui_api 不合法")
+        caps = item.get("capabilities", [])
+        if not isinstance(caps, list) or any(cap not in PAGE_CAPABILITIES for cap in caps):
+            problems.append(f"页面 {page_id} 的 capabilities 不合法")
+        kinds = item.get("read_kinds", [])
+        if not isinstance(kinds, list) or any(kind not in CORE_ENTITY_TYPES for kind in kinds):
+            problems.append(f"页面 {page_id} 的 read_kinds 不合法")
     for item in normalized["editors"]:
         editor_id = item.get("id") if isinstance(item, dict) else None
         if not isinstance(editor_id, str) or not EDITOR_ID_RE.match(editor_id):

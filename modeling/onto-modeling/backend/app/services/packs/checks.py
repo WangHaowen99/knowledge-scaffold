@@ -141,6 +141,12 @@ def _ui_problems(directory: Path, files: list[str], manifest: Manifest, *, offic
     iframe = manifest.uses_iframe_ui(official=official)
     entry_name = mf.EDITOR_ENTRY_IFRAME if iframe else mf.EDITOR_ENTRY_BUNDLED
     editors = manifest.editors()
+    pages = [page for page in manifest.pages() if page.get("entry")]
+    for page in pages:
+        if page["entry"] not in files:
+            hard.append(f"页面 {page['id']} 缺少入口 {page['entry']}")
+        if not mf.satisfies(mf.UI_API, str(page.get("ui_api") or "*")):
+            hard.append(f"页面 {page['id']} 的界面接口不兼容")
     declared = {editor["id"] for editor in editors}
     for editor in editors:
         entry = f"{mf.UI_DIR}/{editor['id']}/{entry_name}"
@@ -159,7 +165,7 @@ def _ui_problems(directory: Path, files: list[str], manifest: Manifest, *, offic
                 hard.append(f"{rel} 不能出现在 ui/ 里")
             elif name in FRONTEND_NAMES or not name.lower().endswith(UI_STATIC_SUFFIXES):
                 hard.append(f"{rel} 不是构建好的静态资源（只能是 html、js、css、图片、字体）")
-    if ui_files and not editors:
+    if ui_files and not editors and not pages:
         soft.append("ui/ 没有被任何编辑器引用")
     return hard, soft
 
@@ -197,7 +203,7 @@ def _page_problems(manifest: Manifest, *, official: bool) -> list[str]:
         if page_id in seen:
             problems.append(f"页面 {page_id} 声明了两次")
         seen.add(page_id)
-        if page_id in mf.BUILTIN_PAGES:
+        if page.get("entry") or page_id in mf.BUILTIN_PAGES:
             continue
         ui = page.get("ui")
         if not ui:

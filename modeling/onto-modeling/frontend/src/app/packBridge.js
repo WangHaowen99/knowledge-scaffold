@@ -14,10 +14,12 @@
 import { UI_API } from './packUi.js';
 
 export { UI_API };
+export const PAGE_METHODS = ['entries.list', 'entries.get', 'data.get', 'data.save', 'data.apply', 'data.discard',
+  'commands.list', 'commands.run', 'files.download'];
 export const METHODS = ['context.get', 'artifact.read', 'artifact.save', 'chat.command', 'theme.get',
   'artifact.list', 'upload.list', 'upload.put', 'upload.delete', 'file.download', 'studio.open', 'command.tasks',
   'deps.get', 'deps.versions', 'deps.begin', 'deps.preview', 'deps.switch', 'write.pause', 'write.resume',
-  'settings.get', 'settings.set', 'notices.list', 'graph.query', 'deps.summary', 'project.open'];
+  'settings.get', 'settings.set', 'notices.list', 'graph.query', 'deps.summary', 'project.open', ...PAGE_METHODS];
 // 主题变量：只给设计系统里的颜色、圆角、字体这几样
 export const THEME_VARS = ['--ink', '--sub', '--muted', '--faint', '--line', '--panel', '--panel2', '--bg', '--blue', '--blue3',
   '--teal', '--amber', '--red', '--green', '--radius', '--font'];
@@ -270,6 +272,9 @@ export async function handle(call, ctx, deps) {
       case 'theme.get':
         return deps.theme();
       default:
+        if (PAGE_METHODS.includes(call.method) && ctx.page && deps.pageCall) {
+          return await deps.pageCall(call.method, call.params);
+        }
         return fail('method_unknown', '不认识的方法');
     }
   } catch (e) {

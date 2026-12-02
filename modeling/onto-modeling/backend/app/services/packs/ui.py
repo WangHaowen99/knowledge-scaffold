@@ -105,20 +105,25 @@ def _enabled_view(manager, project_id: str, pack: str) -> registry.PackView | No
     return view
 
 
-def open_session(manager, project_id: str, pack: str, editor_id: str, *, user: str) -> dict:
-    """为本项目已启用插件的隔离编辑器签发票据。"""
+def open_session(manager, project_id: str, pack: str, editor_id: str, *, user: str, page: bool = False) -> dict:
+    """给本项目启用包的静态页面或上传包编辑器发票据，返回 iframe 地址。"""
     view = _enabled_view(manager, project_id, pack)
     if view is None:
         raise PackUiError("pack_not_enabled", "本项目没启用这个插件", 409, {"pack": pack})
-    editor = next((item for item in view.manifest.editors() if item["id"] == editor_id), None)
+    candidates = view.manifest.pages() if page else view.manifest.editors()
+    editor = next((item for item in candidates if item["id"] == editor_id), None)
     if editor is None:
         raise PackUiError("not_found", "插件没有这个编辑器", 404, {"pack": pack, "editor": editor_id})
-    if not view.manifest.uses_iframe_ui(official=view.official):
+    if not page and not view.manifest.uses_iframe_ui(official=view.official):
         raise PackUiError("invalid_argument", "官方插件的编辑器随平台加载，不用单独申请", 400, {"mode": "bundled"})
-    if editor["ui_api"] and not mf.satisfies(mf.UI_API, editor["ui_api"]):
+    if editor.get("ui_api") and not mf.satisfies(mf.UI_API, editor["ui_api"]):
         raise PackUiError("page_api_unsupported", "平台的界面接口版本不够，这个编辑器打不开", 409,
                           {"required": editor["ui_api"], "platform": mf.UI_API})
-    entry = f"{editor['id']}/{mf.EDITOR_ENTRY_IFRAME}"
+    if page and not editor.get("entry"):
+        raise PackUiError("not_found", "这不是包自带页面", 404)
+    title = str(editor.get("title") or (editor.get("nav") or {}).get("title") or editor_id)
+    entry = editor["entry"][len("ui/"):] if page else f"{editor['id']}/{mf.EDITOR_ENTRY_IFRAME}"
+    identity = f"page:{editor_id}" if page else editor_id
     if not (view.directory / mf.UI_DIR / entry).is_file():
         raise PackUiError("not_found", "插件的编辑器缺少入口文件", 404, {"pack": pack, "editor": editor_id})
     expires = time.time() + TICKET_TTL_S
@@ -127,7 +132,7 @@ def open_session(manager, project_id: str, pack: str, editor_id: str, *, user: s
         for key in [key for key, item in _tickets.items() if item.expires_at <= now]:
             _tickets.pop(key, None)
         # 同一个人重开同一个编辑器：沿用原来的票据、顺延有效期
-        wanted = (user, project_id, pack, view.version, editor["id"])
+        wanted = (user, project_id, pack, view.version, identity)
         token = next((key for key, item in _tickets.items() if _ticket_owner(item) == wanted), None)
         if token is None:
             if sum(1 for item in _tickets.values() if item.user == user) >= TICKETS_PER_USER:
@@ -137,11 +142,13 @@ def open_session(manager, project_id: str, pack: str, editor_id: str, *, user: s
                 raise PackUiError("rate_limited", "平台上打开的插件编辑器太多了，请稍后再试", 429,
                                   {"limit": TICKETS_MAX})
             token = secrets.token_urlsafe(24)
-        _tickets[token] = Ticket(project_id, pack, view.version, editor["id"], user, expires)
+        _tickets[token] = Ticket(project_id, pack, view.version, identity, user, expires)
     return {
         "url": f"{URL_PREFIX}/{token}/{entry}", "expires_at": expires, "ui_api": mf.UI_API,
         "pack": {"name": pack, "version": view.version, "label": view.manifest.label},
-        "editor": {"id": editor["id"], "title": editor["title"]},
+        "editor": {"id": editor["id"], "title": title},
+        "page": mf.page_route(pack, editor) if page else None,
+        "session": token,
         # 窄接口 chat.command 只能发这几条（本包清单声明的命令）
         "commands": [f"/{name}" for name in view.manifest.items("commands")],
         # 窄接口 1.1（ADR-0105）：本包登记的产物类型（artifact.* 只认这些）与上传位（upload.* 只认这些）
@@ -221,7 +228,8 @@ def resolve(manager, token: str, rel: str) -> tuple[Path, str]:
     except Exception:  # noqa: BLE001 - 项目已删除
         view = None
     if (view is None or view.version != ticket.version
-            or not view.manifest.uses_iframe_ui(official=view.official)):
+            or (not ticket.editor.startswith("page:")
+                and not view.manifest.uses_iframe_ui(official=view.official))):
         with _lock:
             _tickets.pop(token, None)
         raise PackUiError("pack_not_enabled", "插件已停用或换了版本，请重新打开", 404, {"pack": ticket.pack})
@@ -234,6 +242,22 @@ def resolve(manager, token: str, rel: str) -> tuple[Path, str]:
     if suffix not in UI_STATIC_SUFFIXES:
         raise PackUiError("not_found", "文件不存在", 404)
     return path, media
+
+
+def page_session(manager, project_id: str, pack: str, token: str, user: str) -> tuple:
+    """校验宿主转发调用的页面身份；不信任 iframe 提供的项目或能力。"""
+    with _lock:
+        ticket = _tickets.get(token)
+    if (ticket is None or ticket.expires_at <= time.time() or ticket.project_id != project_id
+            or ticket.pack != pack or ticket.user != user or not ticket.editor.startswith("page:")):
+        raise PackUiError("forbidden", "插件页面会话已失效，请重新打开", 403)
+    view = _enabled_view(manager, project_id, pack)
+    if view is None or view.version != ticket.version:
+        raise PackUiError("pack_not_enabled", "插件已停用或切换版本，请重新打开", 409)
+    page = next((item for item in view.manifest.pages() if item["id"] == ticket.editor[5:] and item.get("entry")), None)
+    if page is None:
+        raise PackUiError("not_found", "插件页面不存在", 404)
+    return view, page
 
 
 def revoke_all() -> None:

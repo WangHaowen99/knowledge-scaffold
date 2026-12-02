@@ -317,4 +317,3 @@ def _media(name: str) -> str:
     return {".md": "text/markdown; charset=utf-8", ".json": "application/json", ".yaml": "text/yaml; charset=utf-8",
             ".yml": "text/yaml; charset=utf-8", ".csv": "text/csv; charset=utf-8", ".txt": "text/plain; charset=utf-8",
             ".zip": "application/zip"}.get(suffix, "application/octet-stream")
-

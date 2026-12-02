@@ -20,6 +20,7 @@ import {
 } from './detailModel.js';
 import { Changelog, ContentsGrid, FlowMap } from './detailParts.jsx';
 import { usePluginProject } from './parts.jsx';
+import PackStorageSettings from './PackStorageSettings.jsx';
 import '../../styles/plugins.css';
 
 function NoPack({ title, children }) {
@@ -222,6 +223,9 @@ export default function PluginDetailPage({ route }) {
             </div>
           </div>
         </div>
+
+        <PackStorageSettings projectId={projectId} pack={d.name}
+          enabled={['required', 'enabled', 'update', 'pending'].includes(d.project_status)} />
 
         <div className="card mt16">
           <div style={{ padding: '0 16px' }}>
