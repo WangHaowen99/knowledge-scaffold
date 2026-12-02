@@ -230,7 +230,8 @@ ASSEMBLY_CHANGED_NOTE = (
 class Injector:
     """一个引擎实例的注入状态（宿主建、交给引擎）：第一条必带，之后内容不变不重复。"""
 
-    def __init__(self, project_root: Path, conversation_id: str | None = None, *, assembly_changed: bool = False):
+    def __init__(self, project_root: Path, conversation_id: str | None = None, *, assembly_changed: bool = False,
+                 recovery_hint: str = ""):
         self.project_root = Path(project_root)
         self.conversation_id = conversation_id
         self.started = False
@@ -238,16 +239,18 @@ class Injector:
         # 装配（插件、流程）换了版本后续接的实例：模型上下文里还留着旧版命令说明，第一条消息提醒它作废
         self.assembly_changed = assembly_changed
         self._noted = False
+        self.recovery_hint = recovery_hint
 
     def context_for(self, user_text: str) -> str:
         """消息送到模型前调一次（同步，会起子进程）；返回要放在消息前面的注入文本。"""
         result = build_context(self.project_root, user_text=user_text, session_start=not self.started,
                                last_injected=self.digest, conversation_id=self.conversation_id)
+        recovery = self.recovery_hint if not self.started else ""
         self.started = True
         self.digest = result.digest
         self._noted = self.assembly_changed
         self.assembly_changed = False
-        return "\n\n".join(part for part in (ASSEMBLY_CHANGED_NOTE if self._noted else "", result.text) if part)
+        return "\n\n".join(part for part in (ASSEMBLY_CHANGED_NOTE if self._noted else "", recovery, result.text) if part)
 
     def forget(self) -> None:
         """这一轮被打断，模型不一定看到了这次的注入：下一条重新带上。"""

@@ -106,10 +106,10 @@ def _suggestions_after_close(project_id: str, conversation_id: str | None = None
 
 
 async def merge_and_announce(project_id: str, changeset_id: str, *, actor: str, expected_head: str | None = None,
-                             choices: dict | None = None) -> dict:
+                             choices: dict | None = None, expected_tree: str | None = None) -> dict:
     """CS-04 / CS-07 共用：合入并更新对话里的卡片。"""
     result = await asyncio.to_thread(service.merge, deps.workspaces, project_id, changeset_id, actor=actor,
-                                     expected_head=expected_head, choices=choices)
+                                     expected_head=expected_head, choices=choices, expected_tree=expected_tree)
     record = result.pop("record")
     await after_close(project_id, record, "merged", f"这一轮的修改已生效 · 版本 {result['version_label']}")
     return result
@@ -141,7 +141,11 @@ async def merge_changeset(project_id: str, changeset_id: str, request: Request):
     _not_in_run(project_id, changeset_id)
     if expected is not None and not isinstance(expected, str):
         raise ApiError("invalid_argument", "expected_head 要是提交号", 400, {"fields": {"expected_head": "type"}})
-    return await merge_and_announce(project_id, changeset_id, actor=deps.actor(request), expected_head=expected or None)
+    tree = body.get("expected_tree")
+    if tree is not None and not isinstance(tree, str):
+        raise ApiError("invalid_argument", "expected_tree 要是候选版本标识", 400)
+    return await merge_and_announce(project_id, changeset_id, actor=deps.actor(request),
+                                    expected_head=expected or None, expected_tree=tree)
 
 
 @router.post("/changesets/{changeset_id}/discard")

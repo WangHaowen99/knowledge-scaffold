@@ -288,9 +288,9 @@ export default function ReportsPage({ route }) {
   };
   const fixOne = async (item) => {
     try {
-      await api.fixReport(pid, current.id, { item_ids: [item.id] });
+      const r = await api.fixReport(pid, current.id, { item_ids: [item.id] });
       toast(FIX_TOAST, 'sparkle');
-      reload();
+      navigate(pagePath('wb-l2', pid), r.conversation_id ? { c: r.conversation_id } : undefined);
     } catch (e) { fail(e); }
   };
   const fixAll = async () => {

@@ -150,7 +150,7 @@ async def _run_action(project_id: str, item: dict, action: str, request: Request
         return {"question": {**extra["question"], "state": "answered",
                              "answer": {key: body.get(key) for key in ("option_id", "custom_text") if body.get(key)}}}
     if action == "answer" and item["kind"] == "decision":
-        answer = {key: body.get(key) for key in ("option_id", "custom_text") if body.get(key)}
+        answer = {key: body.get(key) for key in ("option_id", "option_ids", "custom_text") if body.get(key)}
         if extra.get("human_node"):
             # 人工节点的决策卡：和 S-11 同一个退路（结论写进节点声明的记录文件）
             question = await flow_routes.answer_human_node(project_id, source_id, answer, actor)
@@ -201,10 +201,11 @@ async def _run_action(project_id: str, item: dict, action: str, request: Request
         inbox.dismiss(root, item["id"], by=actor, fingerprint=item.get("_fp"))
         return {"command_task": _json(response).get("task")}
     if action == "send_to_assistant":
-        payload = {"command": "/ontology-validate", "origin": {"page": "inbox", "label": "发给助手修复"},
-                   "text": f"处理报告 {extra.get('path')} 里还没处理的 [ ] 条目", "conversation_id": "-",
-                   "display_text": f"处理{workspace_labels.path_label(str(extra.get('path') or '')) or '检查报告'}里还没处理的条目"}
-        response = await session_routes.dispatch_command(project_id, root, request, payload)
+        from .files import dispatch_report_fix
+        from ..services import reports
+
+        response = await dispatch_report_fix(project_id, reports.id_of(extra["path"]), request, {},
+                                             root, origin_page="inbox")
         return {"command_task": _json(response).get("task")}
     if action == "migrate":
         raise ApiError("pack_not_enabled", "登记这个产物的包没有提供迁移命令", 409,

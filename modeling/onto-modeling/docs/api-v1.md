@@ -2443,9 +2443,12 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 `POST /api/v1/projects/{id}/reports/{report_id}/fix` · 所有者 · 旧：— · 审计：是 · 依据：第 9 章建议 3（修复最多 2 轮） · 页面：reports（「逐条修复（发给助手）」、单条「发给助手」）
 
 - 请求：`{item_ids?: string[]}`，不传表示全部未修复条目。
-- 等价于 `S-20`，发报告修复命令，参数里带条目。
+- 经 `S-20` 发报告修复命令。服务端按所选报告条目解析资源范围并绑定主线版本；客户端不能指定修复范围。
+  没有可核对目标时返回 `409 repair_target_missing`。候选只在完整检查通过且用户审阅后应用，失败、中断、下一轮与启动恢复均不自动合入。
+  应用走 `POST .../changesets/{cs}/merge`，携带查看候选时的 `expected_head` 与 `expected_tree`；版本或候选变化时必须重新审阅。
+  放弃走 `POST .../changesets/{cs}/discard`。修复重试须从原报告重新发起，通用重试或续跑返回 `409 repair_replan_required`。
 - 响应 `202`：同 `S-20`。
-- 错误：`invalid_argument`（条目已修复）、`autobuild_running`。
+- 错误：`invalid_argument`（条目已修复）、`autobuild_running`、`repair_target_missing`、`repair_review_pending`。
 
 #### RP-06 重新检查
 

@@ -57,7 +57,7 @@ def project_meta_view(meta: dict, root: Path | None = None, *, disk_bytes: int |
 def project_meta(meta: dict, root: Path) -> dict:
     """ProjectMeta：所有者看到的完整元数据（契约 7.3）。"""
     state = mainline.state(root)
-    last = meta.get("last_package_publish") or None
+    last = last_release(meta)
     engine = meta.get("engine") or "claude"
     return {
         "id": meta.get("id"),
@@ -74,10 +74,21 @@ def project_meta(meta: dict, root: Path) -> dict:
         "schema_mode": schema_mode.of_meta(meta)["mode"],
         "version_label": state["version_label"],
         "head": state["head"],
-        "last_release": {"version": last["version"], "at": iso(last.get("at"))} if last else None,
+        "last_release": last,
         "last_activity_at": last_activity(meta, root),
         "created_from": meta.get("created_from") or "wizard",
     }
+
+
+def last_release(meta: dict) -> dict | None:
+    """旧发布记录可能只保存审计信息；没有版本号时不构造正式发布摘要。"""
+    record = meta.get("last_package_publish")
+    if not isinstance(record, dict):
+        return None
+    version = record.get("version")
+    if not isinstance(version, str) or not version.strip():
+        return None
+    return {"version": version, "at": iso(record.get("at"))}
 
 
 # 门禁 finding 的旧码 → 契约码（2.9：求解契约回执三种状态改名）

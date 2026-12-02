@@ -1,6 +1,7 @@
 """Synthetic regressions for extraction refreshes that produce no file changes."""
 
 from contextlib import nullcontext
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,9 @@ from app.services.packs import contracts
 from app.services.session_host import completion, exec_records, turns
 from tests import proc
 from tests.test_artifact_verification import object_doc, operation_doc
+from tests.test_changesets import main_write
+from tests.test_flow_states import env  # noqa: F401 - real session/changeset fixture
+from tests.test_session_host import FakeEngine, lock, result, settle
 
 
 @pytest.fixture
@@ -181,3 +185,55 @@ def test_status_read_does_not_stamp_an_old_receipt_for_the_current_execution(ext
     assert review["extraction_run"]["id"] == previous["id"]
     current = _finish(root, flow, current)
     assert not completion.confirm_unchanged(manager, root, flow, current)
+
+
+def test_cached_receipt_is_bound_to_the_second_explicit_execution(extraction):
+    root, flow, manager, verifier, _commit = extraction
+    first = _run(root, flow, "extract-object", "objects")
+    initial = verifier.verify(root, "objects")
+    first = _finish(root, flow, first)
+    second = _run(root, flow, "extract-object", "objects")
+    current = verifier.verify(root, "objects")
+    assert current["cached"] and current["checked_at"] == initial["checked_at"]
+    assert current["extraction_run"]["id"] == second["id"]
+    second = _finish(root, flow, second)
+    assert not completion.confirm_unchanged(manager, root, flow, first)
+    assert completion.confirm_unchanged(manager, root, flow, second)
+
+
+def test_repeated_unchanged_refresh_updates_actual_suggestion_without_manual_confirmation(env):  # noqa: F811
+    from app.services.flow import model
+
+    client, _workspaces, manager, pid, root = env
+    main_write(root, "ontology/object/Entity0.md", object_doc(0))
+    main_write(root, "ontology/operation/operation_a.md", operation_doc())
+    main_write(root, "research/report_a.md", "# 合成资料分析\n原始合成要求。\n")
+    flow = model.load_for(root)
+    state.confirm(root, flow, ["core.object", "core.operation"])
+    main_write(root, "research/report_a.md", "# 合成资料分析\n更新后的合成要求。\n")
+    path = f"/api/v1/projects/{pid}/flow/suggestions"
+    assert client.get(path).json()["primary"]["label"] == "提取对象"
+    receipts = []
+
+    def verify_and_release(ctx):
+        cwd = Path(ctx.cwd)
+        lockfile = cwd / ".ontology-state/lock-extract-object.json"
+        lockfile.write_text(json.dumps({"command": "extract-object", "phase": "objects"}), encoding="utf-8")
+        review = contracts.module_for(cwd, "verify_artifacts").verify(cwd, "objects")
+        assert review["status"] == "passed"
+        receipts.append(review)
+        lockfile.unlink()
+
+    FakeEngine.scripts = [[lock("extract-object", "source"), verify_and_release, result()] for _ in range(2)]
+
+    async def run():
+        for _ in range(2):
+            await manager.send(pid, root, "/ontology-extract-object", username="employee_0001")
+            await settle(manager, pid, until=lambda s: s.state == "idle" and not s.exec_id and not s.finishing)
+            latest = exec_records.query(pid)[0]
+            assert latest["no_change_confirmation"]["node"] == "core.object"
+            assert client.get(path).json()["primary"]["label"] == "提取操作"
+        await manager.shutdown()
+
+    asyncio.run(run())
+    assert receipts[1]["cached"] and receipts[1]["checked_at"] == receipts[0]["checked_at"]

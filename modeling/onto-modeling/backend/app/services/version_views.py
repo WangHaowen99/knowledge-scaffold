@@ -211,10 +211,12 @@ def revert_preview(root: Path, target: str, head: str) -> dict:
                 files_out.append({"path": rel, "change": change})
     files_out.sort(key=lambda item: item["path"])
     target_n, head_n = mainline.count(root, target), mainline.count(root, head)
-    before, now = _lock_versions(root, target), _lock_versions(root, head)
-    packs = [{"pack": name, "label": _pack_label(name, now.get(name) or before.get(name)),
-              "from": now.get(name), "to": before.get(name)}
-             for name in sorted(set(before) | set(now)) if before.get(name) != now.get(name)]
+    packs = []
+    if ".onto/packs.lock" in changed["restore"] or ".onto/packs.lock" in changed["delete"]:
+        before, now = _lock_versions(root, target), _lock_versions(root, head)
+        packs = [{"pack": name, "label": _pack_label(name, now.get(name) or before.get(name)),
+                  "from": now.get(name), "to": before.get(name)}
+                 for name in sorted(set(before) | set(now)) if before.get(name) != now.get(name)]
     return {
         "target": {"commit": target, "version_label": mainline.label(target_n)},
         "next_version_label": mainline.label(head_n + 1),

@@ -38,7 +38,7 @@ export function contentHits(res) {
     if (!((b.entries || 0) + (b.materials || 0) + (b.reports || 0))) return;
     hits.push({ label: `「${t.term}」· 知识包 ${b.entries || 0} 处、资料 ${b.materials || 0} 处、报告 ${b.reports || 0} 处`, icon: 'search', page: 'studio' });
   });
-  (res?.groups || []).forEach((g) => g.items.forEach((h) => hits.push({ label: `${h.title} · ${h.snippet}`, icon: 'link', page: h.page })));
+  (res?.groups || []).forEach((g) => g.items.forEach((h) => hits.push({ label: `${h.title} · ${h.snippet}`, icon: 'link', page: h.page, ...(h.params ? { params: h.params } : {}) })));
   return hits.slice(0, 6);
 }
 
@@ -52,7 +52,7 @@ export function paletteList({ q, hits, commands, statics }) {
   statics
     .filter(([g, t, , , , alias]) => !q || t.includes(q) || g.includes(q) || (alias || '').includes(q))
     .forEach(([g, t, i, page, params]) => items.push({ group: g, label: t, icon: i, page, params }));
-  hits.forEach((h) => items.push({ group: '内容', label: h.label, icon: h.icon, page: h.page }));
+  hits.forEach((h) => items.push({ group: '内容', label: h.label, icon: h.icon, page: h.page, ...(h.params ? { params: h.params } : {}) }));
   (commands || []).flatMap((g) => g.items.map((c) => ({ group: g.label, label: c.label, icon: 'cmd', command: c })))
     .slice(0, COMMAND_MAX)
     .forEach((c) => items.push(c));

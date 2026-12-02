@@ -205,7 +205,7 @@ class WorkspaceCore:
             "owner": owner or "",
             "background": (background or "").strip(),
             "engine": _default_engine(),
-            **{key: value for key, value in extra.items() if value is not None},
+            **{key: value for key, value in extra.items() if value is not None and key != "id"},
         }
         self._atomic_write_text(
             root / META_FILE, json.dumps(meta, ensure_ascii=False, indent=2)
@@ -277,15 +277,10 @@ class WorkspaceCore:
 
     def list_projects(self) -> list[dict]:
         projects = []
-        for entry in sorted(self.workspaces_dir.iterdir()):
-            meta_path = entry / META_FILE
-            if meta_path.is_file():
-                try:
-                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                except json.JSONDecodeError:
-                    continue
-                meta.update(self._project_progress(entry))
-                projects.append(meta)
+        for meta in self._project_metas():
+            entry = self.workspaces_dir / meta["id"]
+            meta.update(self._project_progress(entry))
+            projects.append(meta)
         projects.sort(key=lambda p: p.get("created_at", 0), reverse=True)
         return projects
 
@@ -294,15 +289,14 @@ class WorkspaceCore:
     def _project_metas(self, exclude_id: str = "") -> list[dict]:
         """全部任务的元数据，不算阶段进度（查重只看名称与归属）。"""
         metas = []
-        for entry in self.workspaces_dir.iterdir():
-            if entry.name == exclude_id:
+        for entry in sorted(self.workspaces_dir.iterdir()):
+            if entry.name == exclude_id or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", entry.name):
                 continue
             try:
-                meta = json.loads((entry / META_FILE).read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                meta = self._read_meta(entry)
+            except WorkspaceError:
                 continue
-            if isinstance(meta, dict):
-                metas.append(meta)
+            metas.append(meta)
         return metas
 
     def check_name_available(
@@ -370,13 +364,19 @@ class WorkspaceCore:
     def _read_meta(root: Path) -> dict:
         """不加锁读元数据：元数据只经原子替换写入，读不到半截文件；已持项目锁的调用方用它。"""
         try:
-            return json.loads((root / META_FILE).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            meta = json.loads((root / META_FILE).read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError("Project metadata must be an object")
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise WorkspaceError(
                 "项目元数据暂时不可用，请稍后重试",
                 503,
                 "project_metadata_unavailable",
             ) from exc
+        # 工作区目录是路由与权限检查的身份；复制或恢复的元数据不能把读取引向另一个项目。
+        # 这里只归一化返回值，不因读取请求重写现有元数据。
+        meta["id"] = root.name
+        return meta
 
     @classmethod
     def _write_meta(cls, root: Path, meta: dict) -> None:
@@ -434,6 +434,8 @@ class WorkspaceCore:
         source_meta = self.get_project(project_id)
         # goal_status 是 develop 上的目标确认状态（develop !612），随目标一起带；插件化版本的确认在 research/blueprint.json 里
         extra = {key: source_meta.get(key) for key in ("goal", "goal_status", "build_mode", "schema_mode", "engine")}
+        if include_history:
+            extra["imported_history_head"] = source_meta.get("imported_history_head")
         meta = self.create_project(
             name or self.clone_name(project_id), owner=owner, background=source_meta.get("background", ""),
             created_from="clone", **extra,

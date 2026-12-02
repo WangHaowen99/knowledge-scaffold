@@ -6,8 +6,23 @@ import { register as registerInbox } from '../src/api/mock/routes-inbox.js';
 import { createRunStore } from '../src/api/mock/run3.js';
 import {
   FILTERS, adoptedIndex, afterResolve, ageText, anchorLabel, changePointText, confirmLabel, confirmPlan, impactName, keyAction, keyHints,
-  kindStyle, pickHint, sortItems, stepId, summarySub, todayRows,
+  kindStyle, pickHint, sortItems, stepId, summarySub, todayRows, toggleOption,
 } from '../src/pages/inbox/inboxModel.js';
+
+test('多选保留多个答案，取消一项不清空其余项', () => {
+  const detail = { multi: true, options: [{ id: 'one' }, { id: 'two' }, { id: 'custom', custom: true }] };
+  let selected = toggleOption(null, 0, detail.options, true);
+  selected = toggleOption(selected, 1, detail.options, true);
+  assert.deepEqual(confirmPlan({ kind: 'decision' }, detail, selected, null), { action: 'answer', body: { option_ids: ['one', 'two'] } });
+  selected = toggleOption(selected, 0, detail.options, true);
+  assert.deepEqual(confirmPlan({ kind: 'decision' }, detail, selected, null).body, { option_ids: ['two'] });
+  selected = toggleOption(selected, 2, detail.options, true);
+  assert.ok(confirmPlan({ kind: 'decision' }, detail, selected, null).error);
+  assert.deepEqual(confirmPlan({ kind: 'decision' }, detail, selected, 'Synthetic addition').body,
+    { option_ids: ['two'], custom_text: 'Synthetic addition' });
+  selected = toggleOption(selected, 2, detail.options, true);
+  assert.deepEqual(confirmPlan({ kind: 'decision' }, detail, selected, 'Synthetic addition').body, { option_ids: ['two'] });
+});
 
 const NOW = new Date(2026, 10, 1, 17, 30).getTime();
 const at = (d, h, m) => new Date(2026, 10, d, h, m).toISOString();

@@ -243,7 +243,13 @@ def _awaiting_reply(project_id: str, conversation_id: str | None, roots: list[Pa
             continue
         phase = exec_records.lock_phase(root, command)
         if phase is not None and exec_records.waiting_for_reply(phase, flow, command):
-            return {"id": record["id"], "label": record.get("command_label") or ""}
+            waiting = {"id": record["id"], "label": record.get("command_label") or ""}
+            if command == "update":
+                waiting["question"] = {
+                    "reference": "这次增量更新依据什么？请输入更新要求或参考资料路径。",
+                    "reference_path": "要把刚才提供的文件作为更新依据吗？请回复“继续”或提供其他依据。",
+                }.get(phase, "你希望如何继续本次增量更新？可以补充更新依据，或要求助手重新展示待确认的内容。")
+            return waiting
     return None
 
 

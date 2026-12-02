@@ -585,6 +585,8 @@ async def retry(project_id: str, cid: str, request: Request):
     session = manager.get(project_id)
     if not _retryable(session, conversation_id):
         raise ApiError("nothing_to_retry", "没有可重试的出错轮次", 409)
+    if session.last_report_repair:
+        raise ApiError("repair_replan_required", "报告修复需先放弃旧候选，再从原报告重新发起，以核对最新范围", 409)
     session.retries += 1
     prompt = session.last_prompt
     result = await _send(project_id, root, conversation_id, request, prompt,
@@ -626,6 +628,8 @@ async def resume_exec(project_id: str, exec_id: str, request: Request):
     root = deps.require_writable(project_id, request)
     body = await deps.json_body(request)
     record = _exec_or_404(project_id, exec_id)
+    if record.get("report_repair"):
+        raise ApiError("repair_replan_required", "请从原报告重新发起修复，以核对最新范围", 409)
     conversation_id = _resolve(project_id, str(body.get("conversation_id") or record.get("conversation_id") or "-"))
     if body.get("from_suggestion"):
         await asyncio.to_thread(next_step.guard, project_id, conversation_id,
@@ -846,6 +850,7 @@ async def send_command(project_id: str, request: Request):
     """S-20：页面只发命令、不跑助手；返回可追踪的任务对象，进度经项目流 command.progress 推送。"""
     root = deps.require_writable(project_id, request)
     body = await deps.json_body(request)
+    body.pop("_repair_scope", None)
     return await dispatch_command(project_id, root, request, body)
 
 
@@ -906,6 +911,8 @@ async def dispatch_command(project_id: str, root: Path, request: Request, body: 
     meta = {"display_text": display, "origin": {"kind": "page", "page": str(origin.get("page")),
                                              "label": str(origin.get("label") or ""), "task_id": task["task_id"]},
             "task_id": task["task_id"], "command": name, "command_label": head, "replace": bool(body.get("replace"))}
+    if body.get("_repair_scope"):
+        meta["repair_scope"] = body["_repair_scope"]
     try:
         result = await _send(project_id, root, conversation_id, request, text, meta)
     except ApiError as exc:

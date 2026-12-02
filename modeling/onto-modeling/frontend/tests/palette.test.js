@@ -40,6 +40,13 @@ test('全文搜索一处都没命中的词不列（原来「「安装」· 知�
   assert.deepEqual(hits, [{ label: '门店 · 对象', icon: 'link', page: 'studio-table' }]);
 });
 
+test('资料搜索行号锚点保留到最终导航项', () => {
+  const params = { anchor: 'file:resource/others/synthetic.md#L21' };
+  const hits = contentHits({ groups: [{ items: [{ title: 'synthetic.md', snippet: '合成命中', page: 'resources', params }] }] });
+  const list = paletteList({ q: '合成命中', hits, commands: [], statics: [] });
+  assert.deepEqual(list[0].params, params);
+});
+
 test('⌘K 的命令和输入框「/」菜单同一份 S-18：组名是节点名、条目名一样、筛法一样，没有灰字说明；选中发条目的 target', () => {
   const catalog = F.commandCatalog();
   const groups = filterCatalog(catalog, '模拟');

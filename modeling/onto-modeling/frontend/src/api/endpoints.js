@@ -151,7 +151,9 @@ export function createApi(client) {
     changesets: (id, query) => client.get(`${P(id)}/changesets`, { query }), // CS-01
     changeset: (id, cs) => client.get(`${P(id)}/changesets/${enc(cs)}`), // CS-02
     changesetDiff: (id, cs, target) => client.get(`${P(id)}/changesets/${enc(cs)}/diff`, { query: { target } }), // CS-03
-    mergeChangeset: (id, cs, expected_head) => client.post(`${P(id)}/changesets/${enc(cs)}/merge`, expected_head ? { expected_head } : {}), // CS-04
+    mergeChangeset: (id, cs, expected_head, expected_tree) => client.post(`${P(id)}/changesets/${enc(cs)}/merge`, {
+      ...(expected_head ? { expected_head } : {}), ...(expected_tree ? { expected_tree } : {}),
+    }), // CS-04
     discardChangeset: (id, cs) => client.post(`${P(id)}/changesets/${enc(cs)}/discard`, {}), // CS-05
     scope: (id, target) => client.get(`${P(id)}/scope`, { query: { target } }), // CS-06
 

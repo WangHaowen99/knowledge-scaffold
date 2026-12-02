@@ -10,7 +10,7 @@ Update an already-built ontology based on a reference (free-form prompt text or 
    - `lock` 为 `resume:{phase}` 跳到对应阶段接着做，`restart` 已清理、重新开始；工作过程里说一句业务话（phase 可能是 `analyze` / `apply` / `validate`；停在 `confirm` 时平台按重来处理）。
    - `prereq` 为 `missing:逻辑已提取,...` → 按 **跳步守卫** 说一句："还缺{阶段列表}，没有可更新的内容。"然后 stop。
 
-进入新阶段时同步切换锁：`acquire update {analyze|confirm|apply|validate}`。
+进入新阶段时同步切换锁：`acquire update {analyze|reference|reference_path|confirm|apply|validate}`。
 
 命令结束前 `release update`。
 
@@ -37,7 +37,7 @@ update-impact-agent / update-apply-agent 的 prompt 都需 transclude 该文件�
 
 `$ARGUMENTS` 的几种情况：
 
-- **空** → `python3 .claude/scripts/state_helper.py acquire update confirm` 后提示用户（Step 2 的 `acquire update analyze` 会切回）：
+- **空** → `python3 .claude/scripts/state_helper.py acquire update reference` 后直接在用户可见正文中提出下面的问题（Step 2 的 `acquire update analyze` 会切回）。不能只输出“准备提问”的过程说明就结束：
   ```
   请输入参考内容（更新依据），任选一种：
   - 直接粘贴提示词文本（如"客户对象增加手机号字段，必填"）
@@ -49,7 +49,7 @@ update-impact-agent / update-apply-agent 的 prompt 都需 transclude 该文件�
   1. 若把 `$ARGUMENTS` 当作路径调用 `test -f`，文件存在 → `REFERENCE_KIND = file`，`REFERENCE_PATH = $ARGUMENTS`，读取整份文件作为 `REFERENCE_CONTENT`。
   2. 否则 → `REFERENCE_KIND = inline`，`REFERENCE_CONTENT = $ARGUMENTS` 原文。
 
-如果 `REFERENCE_KIND = file` 但路径在 `ontology/`、`reports/`、`.claude/`、`.ontology-state/` 之下，`acquire update confirm` 后弹一个警告（Step 2 会切回 `analyze`）：
+如果 `REFERENCE_KIND = file` 但路径在 `ontology/`、`reports/`、`.claude/`、`.ontology-state/` 之下，`acquire update reference_path` 后弹一个警告（Step 2 会切回 `analyze`）：
 ```
 ⚠️ 参考路径位于工具目录内部 ({REFERENCE_PATH})，确认这是更新依据而不是要改的文档？
 - 回复 **继续** → 继续把它当参考
@@ -137,6 +137,8 @@ python3 .claude/scripts/impact_analysis.py "{ontology-relative-path}" --json
 将补全后的最终 plan 重新写入 `.ontology-state/update-plan.json`，再进入确认阶段；用户编辑清单后也要保存，使续执看到相同提醒。
 
 ---
+
+影响分析完整完成、最终计划为 `[]` 且没有待复核事项时，运行 `python3 .claude/scripts/state_helper.py release update --no-changes`，成功后说明本次无需改动并结束。取消、分析失败或未完成时不得使用此参数。必须在本次执行中重新写入空计划，不得复用历史计划。
 
 ## Step 3: 展示变更清单并确认
 

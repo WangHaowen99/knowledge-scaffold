@@ -41,19 +41,20 @@ function BgText({ text, anchors }) {
   });
 }
 
-function Opts({ options, sel, onPick, tagOf, text, setText, placeholder }) {
+function Opts({ options, sel, onPick, tagOf, text, setText, placeholder, multi = false }) {
   return (
     <div className="col" style={{ gap: 8, marginTop: 14 }}>
       {options.map((o, i) => (
         <Fragment key={o.id}>
-          <div className={cx('opt', sel === i && 'on')} onClick={() => onPick(i)}>
+          <label className={cx('opt', M.isPicked(sel, i) && 'on')}>
+            <input type={multi ? 'checkbox' : 'radio'} name="inbox-answer" checked={M.isPicked(sel, i)} onChange={() => onPick(i)} />
             <span className="k">{i + 1}</span>
             <div className="grow">
               <div className="t row g4"><span>{o.custom ? `${o.label}（E）` : o.label}</span>{tagOf?.(o, i)}</div>
               {o.consequence ? <div className="c">{o.consequence}</div> : null}
             </div>
-          </div>
-          {o.custom && sel === i && text != null ? (
+          </label>
+          {o.custom && M.isPicked(sel, i) && text != null ? (
             <div className="inp focus ib-custom">
               <Icon name="edit" size={14} />
               <input data-ib-edit="1" autoFocus value={text} placeholder={placeholder || '说说你的方向…'} onChange={(e) => setText(e.target.value)} />
@@ -70,7 +71,7 @@ function DecisionBody({ q, ...p }) {
   return (
     <>
       {q.background_md ? <div className="sm muted mt12"><BgText text={q.background_md} anchors={q.anchors} /></div> : null}
-      <Opts options={q.options || []} {...p} placeholder={q.custom_placeholder} tagOf={(o) => (o.recommended ? <Chip tone="blue" sm>推荐</Chip> : null)} />
+      <Opts options={q.options || []} {...p} multi={!!q.multi} placeholder={q.custom_placeholder} tagOf={(o) => (o.recommended ? <Chip tone="blue" sm>推荐</Chip> : null)} />
     </>
   );
 }
@@ -538,9 +539,9 @@ export default function InboxPage({ route }) {
   const pick = (i) => {
     const o = opts[i];
     if (!o) return;
-    setSel(i);
+    setSel((previous) => M.toggleOption(previous, i, opts, !sub && view?.item.kind === 'decision' && !!view?.detail.multi));
     if (o.custom) setText((t) => t ?? '');
-    else setText(null);
+    else if (!view?.detail.multi) setText(null);
   };
   const confirm = () => {
     if (!view) return;
