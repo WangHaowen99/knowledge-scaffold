@@ -1,8 +1,13 @@
 # kb-suite: kb-service + docreader + ParadeDB, kb-gateway in front of the
-# knowledge backends, and JiuwenSwarm (unmodified) with the plugins and MCP.
+# knowledge backends, and JiuwenSwarm with the plugins and MCP (the release image is
+# unmodified; the development image carries the trust patches of swarm/patches/).
 # Knowledge backends behind the gateway besides kb-service: profile "weknora" (a
 # WeKnora instance of its own, started by `up`) and profile "da-platform" (the DA
 # knowledge pipeline on the platform knowledge service, started by `up-dap`).
+#
+# Login and the trust layer (contract swarm-trust/v1) are off unless KBS_TRUST_MODE=on:
+# kbsuite.sh then adds profile "trust" (kb-auth), the login edge (edge/nginx.trust.conf)
+# and KBGW_TRUST_MODE=required; Swarm must be the patched development image.
 #
 # Use ./kbsuite.sh rather than calling docker compose directly; it passes the
 # env files that live outside the repository. KBS_PROJECT and the *_PORT
@@ -133,6 +138,16 @@ services:
       # 写进 config.yaml 的 models.defaults（configure_swarm.py），同样的资料每次给出同样的结论；置空则用模型自身缺省
       SWARM_TEMPERATURE: ${SWARM_TEMPERATURE-0.1}
       SWARM_ENDPOINT_PROFILE: dashscope
+      # 可信层（swarm-trust/v1，Swarm 补丁实现）：on 时入口只认 edge 转来的身份断言、给插件和三方 agent 签委托令牌；
+      # off（默认）时补丁不改变 Swarm 的任何行为。未打补丁的 Swarm 忽略这些变量
+      JIUWENSWARM_TRUST_MODE: ${KBS_TRUST_MODE:-off}
+      JIUWENSWARM_TRUST_IDENTITY_JWKS_URL: http://kb-auth:8080/.well-known/jwks.json
+      JIUWENSWARM_TRUST_IDENTITY_ISSUER: kb-auth
+      JIUWENSWARM_TRUST_ISSUER: swarm
+      # 部署网络里的其他容器（kb-gateway 取公钥、DA 调代理入口）访问 Swarm 用的地址
+      JIUWENSWARM_TRUST_PUBLIC_URL: http://swarm:5173
+      # 经 Swarm 代理入口转发、并附上用户委托令牌的连接器：连接器名=接收方（令牌的 aud）
+      JIUWENSWARM_TRUST_DELEGATED_CONNECTORS: kb-service=kb-gateway
     volumes:
       - swarm-home:/root/.jiuwenswarm
       # the plugins go into the user plugin directory, read-only; Swarm builds differ on where that is
@@ -157,11 +172,33 @@ services:
       KBS_EDGE_HOSTS: ${KBS_EDGE_HOSTS:-}
       NGINX_ENVSUBST_FILTER: ^KBS_EDGE_
     volumes:
-      - ./edge/nginx.conf:/etc/nginx/templates/default.conf.template:ro
+      # KBS_TRUST_MODE=on: kbsuite.sh picks ./edge/nginx.trust.conf (login in front of everything)
+      - ${KBS_EDGE_CONF:-./edge/nginx.conf}:/etc/nginx/templates/default.conf.template:ro
     ports:
       - "${KBS_EDGE_BIND:-127.0.0.1}:${KBS_EDGE_PORT:-5199}:8080"
     depends_on:
       - swarm
+    restart: unless-stopped
+
+  # 登录（profile trust）：用户表放在密钥目录（不进仓库），断言签名密钥和会话密钥在卷里，首次启动生成
+  kb-auth:
+    profiles: [trust]
+    image: kb-suite/kb-auth:${KBAUTH_TAG:-dev}
+    environment:
+      KBAUTH_USERS_FILE: /etc/kb-auth/users.yaml
+      # Secure 的 cookie 只在 https 下发送；默认 edge 是本机 http，所以默认关。edge 前面有 TLS 时设 KBS_SECURE_COOKIE=true
+      KBAUTH_SECURE_COOKIE: ${KBS_SECURE_COOKIE:-false}
+    volumes:
+      - ${KBS_SECRETS_DIR}/users.yaml:/etc/kb-auth/users.yaml:ro
+      - kb-auth-state:/data
+    # users.yaml 是 640：容器里的非 root 用户靠部署用户的组读它（kbsuite.sh 设 KBS_GID）
+    group_add:
+      - "${KBS_GID:-0}"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   kbs-redis:
@@ -250,6 +287,9 @@ services:
       KBGW_BACKENDS_FILE: /etc/kb-gateway/backends.yaml
       KBGW_KEYS: plugin=KBS_PLUGIN_KEY:manage,ingest,retrieve;mcp=KBS_MCP_KEY:retrieve;da=KBS_DA_KEY:retrieve,reprocess
       KBGW_TENANT: ${DA_TENANT_ID:-default}
+      # 委托令牌：off（默认）忽略；kbsuite.sh 在 KBS_TRUST_MODE=on 时设为 required，插件、MCP、DA 的密钥调用都要带用户
+      KBGW_TRUST_MODE: ${KBS_GATEWAY_TRUST_MODE:-off}
+      KBGW_TRUST_JWKS_URL: http://swarm:5173/.well-known/jwks.json
     volumes:
       # a deployment can mount its own list (KBS_GATEWAY_BACKENDS in gateway.env), e.g. to pick another default
       - ${KBS_GATEWAY_BACKENDS:-./gateway/backends.yaml}:/etc/kb-gateway/backends.yaml:ro
@@ -465,6 +505,7 @@ networks:
   dap: {}
 
 volumes:
+  kb-auth-state:
   kb-gateway-state:
   weknora-adapter-state:
   weknora-pg:

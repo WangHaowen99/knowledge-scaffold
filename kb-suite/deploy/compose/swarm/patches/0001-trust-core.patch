@@ -1,0 +1,1912 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 00:00:00 +0800
+Subject: [PATCH 1/2] =?UTF-8?q?feat(trust):=20=E5=A2=9E=E5=8A=A0=E5=8F=AF?=
+ =?UTF-8?q?=E4=BF=A1=E5=B1=82=E6=A8=A1=E5=9D=97=EF=BC=9A=E8=BA=AB=E4=BB=BD?=
+ =?UTF-8?q?=E6=96=AD=E8=A8=80=E3=80=81=E5=A7=94=E6=89=98=E4=BB=A4=E7=89=8C?=
+ =?UTF-8?q?=E3=80=81=E7=A5=A8=E6=8D=AE=E5=92=8C=E4=BB=A3=E7=90=86=E5=85=A5?=
+ =?UTF-8?q?=E5=8F=A3?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+默认关闭（JIUWENSWARM_TRUST_MODE=off）。打开后：
+- 入口只认登录服务签发的身份断言，删掉客户端自己写的用户身份
+- Swarm 用 Ed25519 签发委托令牌，公钥在 /.well-known/jwks.json
+- 模型和连接器经 /trust/v1/llm、/trust/v1/mcp 代理，密钥不离开 Swarm，
+  每次调用按人记用量和审计
+- 参与者可以停用；管理员查看用量和审计
+
+接口格式见 kb-suite 的 swarm-trust/v1 契约。
+---
+ jiuwenswarm/trust/__init__.py        |  27 ++
+ jiuwenswarm/trust/config.py          |  95 +++++++
+ jiuwenswarm/trust/entry.py           |  90 ++++++
+ jiuwenswarm/trust/http_routes.py     | 399 +++++++++++++++++++++++++++
+ jiuwenswarm/trust/jws.py             | 146 ++++++++++
+ jiuwenswarm/trust/runtime.py         | 125 +++++++++
+ jiuwenswarm/trust/service.py         | 237 ++++++++++++++++
+ jiuwenswarm/trust/store.py           | 217 +++++++++++++++
+ jiuwenswarm/trust/upstream.py        | 126 +++++++++
+ tests/unit_tests/trust/test_trust.py | 347 +++++++++++++++++++++++
+ 10 files changed, 1809 insertions(+)
+ create mode 100644 jiuwenswarm/trust/__init__.py
+ create mode 100644 jiuwenswarm/trust/config.py
+ create mode 100644 jiuwenswarm/trust/entry.py
+ create mode 100644 jiuwenswarm/trust/http_routes.py
+ create mode 100644 jiuwenswarm/trust/jws.py
+ create mode 100644 jiuwenswarm/trust/runtime.py
+ create mode 100644 jiuwenswarm/trust/service.py
+ create mode 100644 jiuwenswarm/trust/store.py
+ create mode 100644 jiuwenswarm/trust/upstream.py
+ create mode 100644 tests/unit_tests/trust/test_trust.py
+
+diff --git a/jiuwenswarm/trust/__init__.py b/jiuwenswarm/trust/__init__.py
+new file mode 100644
+index 000000000..a627805c2
+--- /dev/null
++++ b/jiuwenswarm/trust/__init__.py
+@@ -0,0 +1,27 @@
++# coding: utf-8
++"""Trust layer: who a request is made for, what the participants acting for them may do, and who governs it.
++
++Off by default (``JIUWENSWARM_TRUST_MODE=off``): nothing in Swarm changes. With it on:
++
++* **Entry** (``entry.py``): the web front accepts a browser request only with an identity assertion
++  signed by the configured login service, removes every identity the client wrote itself, and hands
++  the verified user to the gateway as ``X-User-Id`` plus a signed principal token
++  (``X-Swarm-Principal``) that plugin backends can present.
++* **Delegation** (``service.py``): Swarm signs short-lived delegation tokens (Ed25519 JWT) saying for
++  whom, by which participant, for which audience and with which scopes. Its public keys are at
++  ``/.well-known/jwks.json``; knowledge services verify without calling back.
++* **Proxy entries** (``http_routes.py``): models and connectors are reached through Swarm, so model
++  keys and connector credentials never leave it; every call is metered per user and audited.
++* **Governance**: participants can be listed and switched off; usage and audit are queryable by admins.
++
++The wire format is the ``swarm-trust/v1`` contract.
++"""
++
++from jiuwenswarm.trust.config import TrustConfig, load_config
++
++
++def enabled() -> bool:
++    return load_config().enabled
++
++
++__all__ = ["TrustConfig", "enabled", "load_config"]
+diff --git a/jiuwenswarm/trust/config.py b/jiuwenswarm/trust/config.py
+new file mode 100644
+index 000000000..3434612de
+--- /dev/null
++++ b/jiuwenswarm/trust/config.py
+@@ -0,0 +1,95 @@
++# coding: utf-8
++"""Trust settings, read from the environment once per process (``reset_config`` for tests)."""
++
++from __future__ import annotations
++
++import os
++import threading
++from dataclasses import dataclass, field
++from pathlib import Path
++
++_LOCK = threading.Lock()
++_CONFIG: "TrustConfig | None" = None
++
++
++def _home() -> Path:
++    return Path(os.environ.get("JIUWENSWARM_DATA_DIR") or Path.home() / ".jiuwenswarm")
++
++
++def _connectors(raw: str) -> dict[str, str]:
++    """``name=audience,name2=audience2``: the connectors whose calls go through the proxy entry."""
++    out: dict[str, str] = {}
++    for part in raw.split(","):
++        name, _, audience = part.strip().partition("=")
++        if name.strip():
++            out[name.strip()] = audience.strip() or name.strip()
++    return out
++
++
++@dataclass(frozen=True)
++class TrustConfig:
++    mode: str = "off"
++    # the login service whose identity assertions the entry accepts
++    identity_jwks_url: str = ""
++    identity_issuer: str = "kb-auth"
++    identity_audience: str = "swarm"
++    identity_header: str = "X-Identity-Assertion"
++    # this Swarm as an issuer
++    issuer: str = "swarm"
++    token_ttl_s: int = 600
++    principal_ttl_s: int = 12 * 3600
++    grant_s: int = 8 * 3600
++    # how others reach this Swarm (proxy URLs handed to participants); in-process callers use local_url
++    public_url: str = ""
++    local_url: str = "http://127.0.0.1:5173"
++    delegated_connectors: dict[str, str] = field(default_factory=dict)
++    state_dir: Path = field(default_factory=lambda: _home() / "trust")
++
++    @property
++    def enabled(self) -> bool:
++        return self.mode == "on"
++
++    @classmethod
++    def from_env(cls, env: dict[str, str] | None = None) -> "TrustConfig":
++        env = dict(os.environ if env is None else env)
++
++        def get(name: str, default: str = "") -> str:
++            return str(env.get(f"JIUWENSWARM_TRUST_{name}", default)).strip()
++
++        mode = get("MODE", "off").lower()
++        if mode not in ("on", "off"):
++            raise ValueError("JIUWENSWARM_TRUST_MODE must be on or off")
++        local_url = f"http://127.0.0.1:{env.get('FRONTEND_PORT', '5173')}"
++        config = cls(
++            mode=mode,
++            identity_jwks_url=get("IDENTITY_JWKS_URL"),
++            identity_issuer=get("IDENTITY_ISSUER", "kb-auth"),
++            identity_audience=get("IDENTITY_AUDIENCE", "swarm"),
++            identity_header=get("IDENTITY_HEADER", "X-Identity-Assertion"),
++            issuer=get("ISSUER", "swarm"),
++            token_ttl_s=int(get("TOKEN_TTL_S", "600")),
++            principal_ttl_s=int(get("PRINCIPAL_TTL_S", str(12 * 3600))),
++            grant_s=int(get("GRANT_S", str(8 * 3600))),
++            public_url=(get("PUBLIC_URL") or local_url).rstrip("/"),
++            local_url=local_url,
++            delegated_connectors=_connectors(get("DELEGATED_CONNECTORS")),
++            state_dir=Path(get("STATE_DIR")) if get("STATE_DIR") else _home() / "trust",
++        )
++        if config.enabled and not config.identity_jwks_url:
++            raise ValueError("JIUWENSWARM_TRUST_MODE=on needs JIUWENSWARM_TRUST_IDENTITY_JWKS_URL")
++        return config
++
++
++def load_config() -> TrustConfig:
++    global _CONFIG
++    with _LOCK:
++        if _CONFIG is None:
++            _CONFIG = TrustConfig.from_env()
++        return _CONFIG
++
++
++def reset_config(config: TrustConfig | None = None) -> None:
++    """Tests: replace (or forget) the process-wide settings."""
++    global _CONFIG
++    with _LOCK:
++        _CONFIG = config
+diff --git a/jiuwenswarm/trust/entry.py b/jiuwenswarm/trust/entry.py
+new file mode 100644
+index 000000000..1405738cd
+--- /dev/null
++++ b/jiuwenswarm/trust/entry.py
+@@ -0,0 +1,90 @@
++# coding: utf-8
++"""The web front's gate: every request passes here before it is served or proxied.
++
++With trust on, a request from another host must carry an identity assertion from the login
++service (the edge adds it); the gate removes every identity the client wrote itself
++(``X-User-Id``, ``user_id`` in the query, principal and ticket headers) and puts back only the
++verified one. Requests from this host (the provisioning script, the processes of this Swarm)
++may come without an identity; they then act for nobody.
++
++The ``/.well-known/jwks.json`` and ``/trust/v1/...`` routes are answered here (``http_routes``).
++"""
++
++from __future__ import annotations
++
++import ipaddress
++import json
++import logging
++from typing import Any
++from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
++
++from jiuwenswarm.trust.config import load_config
++
++logger = logging.getLogger(__name__)
++
++# identity a client must never be able to write itself
++CLIENT_IDENTITY_HEADERS = ("X-User-Id", "X-Group-Id", "X-Bot-Id", "X-Swarm-Principal", "X-Swarm-Ticket")
++IDENTITY_QUERY_KEYS = frozenset({"user_id", "userId"})
++TRUST_PREFIX = "/trust/v1/"
++JWKS_PATH = "/.well-known/jwks.json"
++
++
++def is_loopback(address: str) -> bool:
++    try:
++        return ipaddress.ip_address(address).is_loopback
++    except ValueError:
++        return False
++
++
++def _strip_identity_query(path: str) -> str:
++    parts = urlsplit(path)
++    if not parts.query:
++        return path
++    kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in IDENTITY_QUERY_KEYS]
++    return urlunsplit(("", "", parts.path, urlencode(kept), parts.fragment))
++
++
++def _deny(handler: Any, status: int, message: str) -> None:
++    data = json.dumps({"error": message}, ensure_ascii=False).encode("utf-8")
++    handler.send_response(status)
++    handler.send_header("Content-Type", "application/json; charset=utf-8")
++    handler.send_header("Content-Length", str(len(data)))
++    handler.send_header("Cache-Control", "no-store")
++    handler.end_headers()
++    if handler.command != "HEAD":
++        handler.wfile.write(data)
++
++
++def gate(handler: Any) -> bool:
++    """Run before the handler dispatches; True means the request has been answered here."""
++    config = load_config()
++    if not config.enabled:
++        return False
++    path = urlsplit(handler.path).path
++    if path == JWKS_PATH or path.startswith(TRUST_PREFIX):
++        from jiuwenswarm.trust import http_routes
++
++        http_routes.handle(handler, path)
++        return True
++
++    from jiuwenswarm.trust.service import TrustError, get_service
++
++    assertion = handler.headers.get(config.identity_header, "")
++    for name in (*CLIENT_IDENTITY_HEADERS, config.identity_header):
++        del handler.headers[name]
++    handler.path = _strip_identity_query(handler.path)
++    if not assertion:
++        if is_loopback(handler.client_address[0]):
++            return False
++        _deny(handler, 401, "sign in first")
++        return True
++    service = get_service()
++    try:
++        principal = service.verify_assertion(assertion)
++    except TrustError as exc:
++        logger.info("[trust] request refused at the entry: %s", exc.message)
++        _deny(handler, exc.status, "sign in again")
++        return True
++    handler.headers["X-User-Id"] = principal.sub
++    handler.headers["X-Swarm-Principal"] = service.principal_token(principal)
++    return False
+diff --git a/jiuwenswarm/trust/http_routes.py b/jiuwenswarm/trust/http_routes.py
+new file mode 100644
+index 000000000..f58cdbdf3
+--- /dev/null
++++ b/jiuwenswarm/trust/http_routes.py
+@@ -0,0 +1,399 @@
++# coding: utf-8
++"""HTTP routes of the trust layer, served by the web front (swarm-trust/v1, section 5).
++
++    GET  /.well-known/jwks.json             Swarm's public keys
++    POST /trust/v1/token                    delegation tokens for a principal, a ticket or a token
++    *    /trust/v1/llm/{chat/completions,models}   model proxy entry (OpenAI-compatible, streaming)
++    *    /trust/v1/mcp/{connector}/...      connector proxy entry
++    POST /trust/v1/audit                    participants append audit events
++    GET  /trust/v1/me                       the signed-in user and their usage
++    *    /trust/v1/admin/...                participants, usage, audit (swarm-admin)
++
++The handler is the web front's ``BaseHTTPRequestHandler``; it runs in its own thread, so the
++proxies are plain blocking ``httpx`` streams.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++import re
++import time
++from typing import Any, Iterator
++from urllib.parse import parse_qs, urlsplit
++
++import httpx
++
++from jiuwenswarm.trust import jws
++from jiuwenswarm.trust.config import load_config
++from jiuwenswarm.trust.entry import JWKS_PATH, is_loopback
++from jiuwenswarm.trust.service import AUD_LLM, AUD_MCP, TICKET_PREFIX, TrustError, get_service, new_trace
++from jiuwenswarm.trust.store import Principal
++from jiuwenswarm.trust import upstream
++
++logger = logging.getLogger(__name__)
++
++MAX_BODY = 16 * 1024 * 1024
++UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=60.0, pool=10.0)
++_MCP_REQUEST_HEADERS = ("content-type", "accept", "mcp-session-id", "mcp-protocol-version", "last-event-id")
++_MCP_RESPONSE_HEADERS = ("content-type", "mcp-session-id", "mcp-protocol-version", "cache-control")
++_PARTICIPANT_RE = re.compile(r"^/trust/v1/admin/participants/([a-z]+:[A-Za-z0-9._-]{1,100})$")
++_KB_SCOPES = ("kb:read", "kb:write", "kb:manage")
++
++
++# ---- small helpers ----------------------------------------------------------------------------------
++
++
++def _json(handler: Any, status: int, payload: Any) -> None:
++    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
++    handler.send_response(status)
++    handler.send_header("Content-Type", "application/json; charset=utf-8")
++    handler.send_header("Content-Length", str(len(data)))
++    handler.send_header("Cache-Control", "no-store")
++    handler.end_headers()
++    if handler.command != "HEAD":
++        handler.wfile.write(data)
++
++
++def _body(handler: Any) -> bytes:
++    length = int(handler.headers.get("Content-Length", "0") or "0")
++    if length > MAX_BODY:
++        raise TrustError(413, "request body too large")
++    return handler.rfile.read(length) if length > 0 else b""
++
++
++def _json_body(handler: Any) -> dict[str, Any]:
++    raw = _body(handler)
++    try:
++        data = json.loads(raw or b"{}")
++    except ValueError as exc:
++        raise TrustError(400, "body must be JSON") from exc
++    if not isinstance(data, dict):
++        raise TrustError(400, "body must be a JSON object")
++    return data
++
++
++def _bearer(handler: Any) -> str:
++    value = handler.headers.get("Authorization", "")
++    return value[7:].strip() if value.lower().startswith("bearer ") else ""
++
++
++def _scopes(value: Any) -> frozenset[str]:
++    if isinstance(value, list):
++        return frozenset(str(v) for v in value if v)
++    return frozenset(str(value or "").split())
++
++
++def _query(handler: Any) -> dict[str, str]:
++    return {k: v[-1] for k, v in parse_qs(urlsplit(handler.path).query).items()}
++
++
++class _Caller:
++    """Who calls a proxy entry: a user, the participant acting for them, the trace, the scopes."""
++
++    def __init__(self, principal: Principal, actor: str, trace: str, scopes: frozenset[str]) -> None:
++        self.principal, self.actor, self.trace, self.scopes = principal, actor, trace, scopes
++
++
++def _caller(handler: Any, audience: str, needed: str) -> _Caller:
++    service = get_service()
++    credential = handler.headers.get("X-Swarm-Ticket", "") or _bearer(handler)
++    if not credential:
++        raise TrustError(401, "a ticket or a delegation token is required")
++    trace = handler.headers.get("X-Trace-Id", "")[:64]
++    if credential.startswith(TICKET_PREFIX):
++        principal, actor = service.read_ticket(credential)
++        participant = service.store.participant(actor)
++        if not participant.enabled:
++            raise TrustError(403, f"participant {actor} is disabled")
++        caller = _Caller(principal, actor, trace or new_trace(), frozenset(participant.scopes))
++    else:
++        grant = service.verify_delegation(credential, audience)
++        caller = _Caller(grant.principal, grant.actor, grant.trace or trace or new_trace(), grant.scopes)
++    if needed not in caller.scopes:
++        raise TrustError(403, f"{caller.actor} may not {needed}")
++    return caller
++
++
++def _signed_in(handler: Any) -> Principal:
++    """The user of an admin or self-service request: the identity assertion the edge added."""
++    service = get_service()
++    assertion = handler.headers.get(load_config().identity_header, "")
++    if not assertion:
++        raise TrustError(401, "sign in first")
++    return service.verify_assertion(assertion)
++
++
++# ---- routes ----------------------------------------------------------------------------------------
++
++
++def handle(handler: Any, path: str) -> None:
++    method = handler.command
++    try:
++        if path == JWKS_PATH and method in ("GET", "HEAD"):
++            _json(handler, 200, get_service().signing.jwks())
++        elif path == "/trust/v1/token" and method == "POST":
++            _token(handler)
++        elif path == "/trust/v1/llm/models" and method == "GET":
++            _caller(handler, AUD_LLM, "llm:invoke")
++            _json(handler, 200, {"object": "list", "data": [{"id": m.name, "object": "model", "owned_by": "swarm"}
++                                                            for m in upstream.models()]})
++        elif path == "/trust/v1/llm/chat/completions" and method == "POST":
++            _chat(handler)
++        elif path.startswith("/trust/v1/mcp/"):
++            _mcp(handler, path[len("/trust/v1/mcp/"):])
++        elif path == "/trust/v1/audit" and method == "POST":
++            _audit_write(handler)
++        elif path == "/trust/v1/me" and method == "GET":
++            _me(handler)
++        elif path.startswith("/trust/v1/admin/"):
++            _admin(handler, path, method)
++        else:
++            _json(handler, 404, {"error": "not found"})
++    except TrustError as exc:
++        _json(handler, exc.status, {"error": exc.message})
++    except (BrokenPipeError, ConnectionResetError):
++        handler.close_connection = True
++
++
++def _token(handler: Any) -> None:
++    """Sign a delegation token for the user behind a principal token, a ticket or a delegation token."""
++    service = get_service()
++    body = _json_body(handler)
++    audience = str(body.get("audience") or "")
++    scopes = _scopes(body.get("scope"))
++    if not audience or not scopes:
++        raise TrustError(400, "audience and scope are required")
++    session, trace = str(body.get("session") or "")[:200], str(body.get("trace") or "")[:64]
++    principal_token = handler.headers.get("X-Swarm-Principal", "")
++    ticket = handler.headers.get("X-Swarm-Ticket", "")
++    if principal_token:
++        # principal tokens never leave this host: the web front hands them to the gateway on the loopback
++        if not is_loopback(handler.client_address[0]):
++            raise TrustError(403, "principal tokens are accepted from this host only")
++        principal = service.verify_principal_token(principal_token)
++        actor = str(body.get("actor") or "")
++        result = service.issue(principal, actor=actor, audience=audience, scopes=scopes, session=session, trace=trace)
++    elif ticket:
++        principal, actor = service.read_ticket(ticket)
++        if body.get("actor") and body["actor"] != actor:
++            raise TrustError(403, "a ticket acts for its own participant only")
++        result = service.issue(principal, actor=actor, audience=audience, scopes=scopes, session=session, trace=trace)
++    else:
++        token = _bearer(handler)
++        try:
++            claims = json.loads(jws.b64url_decode(token.split(".")[1])) if token.count(".") == 2 else {}
++        except (ValueError, jws.JwsError):
++            claims = {}
++        grant = service.verify_delegation(token, str(claims.get("aud") or ""))
++        result = service.exchange(grant, audience=audience, scopes=scopes)
++        principal, actor = grant.principal, grant.actor
++    service.store.audit(action="issue", outcome="allowed", trace=result["trace"], sub=principal.sub,
++                        tenant=principal.tenant, actor=actor, target=audience, detail={"scope": sorted(scopes)})
++    _json(handler, 200, result)
++
++
++def _usage_of(payload: dict[str, Any]) -> tuple[int, int]:
++    usage = payload.get("usage") if isinstance(payload, dict) else None
++    if not isinstance(usage, dict):
++        return 0, 0
++    return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
++
++
++def _relay(handler: Any, resp: httpx.Response, header_names: tuple[str, ...]) -> Iterator[bytes]:
++    handler.send_response(resp.status_code)
++    for name in header_names:
++        if name in resp.headers:
++            handler.send_header(name, resp.headers[name])
++    handler.send_header("Connection", "close")
++    handler.end_headers()
++    handler.close_connection = True
++    # decoded bytes: the upstream content-encoding is not relayed
++    for chunk in resp.iter_bytes():
++        handler.wfile.write(chunk)
++        handler.wfile.flush()
++        yield chunk
++
++
++def _chat(handler: Any) -> None:
++    """Forward an OpenAI chat completion with this Swarm's key; meter the tokens for the caller's user."""
++    caller = _caller(handler, AUD_LLM, "llm:invoke")
++    body = _json_body(handler)
++    route = upstream.model_route(str(body.get("model") or ""))
++    if route is None:
++        raise TrustError(503, "no model is configured in this Swarm")
++    body["model"] = route.name
++    stream = bool(body.get("stream"))
++    if stream:
++        body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
++    started = time.monotonic()
++    prompt = completion = 0
++    status = 502
++    service = get_service()
++    try:
++        with httpx.Client(timeout=UPSTREAM_TIMEOUT, trust_env=False) as client, client.stream(
++                "POST", f"{route.api_base}/chat/completions", json=body,
++                headers={"Authorization": f"Bearer {route.api_key}", "Accept": "text/event-stream" if stream
++                         else "application/json"}) as resp:
++            status = resp.status_code
++            buffer = b""
++            for chunk in _relay(handler, resp, ("content-type",)):
++                buffer += chunk
++                if not stream:
++                    continue
++                *lines, buffer = buffer.split(b"\n")
++                for line in lines:
++                    if line.startswith(b"data:") and b'"usage"' in line:
++                        try:
++                            found = _usage_of(json.loads(line[5:].strip()))
++                        except ValueError:
++                            continue
++                        if any(found):  # some services send "usage": null in every chunk
++                            prompt, completion = found
++            if not stream:
++                try:
++                    prompt, completion = _usage_of(json.loads(buffer))
++                except ValueError:
++                    pass
++    except httpx.HTTPError as exc:
++        logger.warning("[trust] model proxy upstream failed: %s", type(exc).__name__)
++        if status == 502:
++            raise TrustError(502, "the model service did not answer") from exc
++    finally:
++        latency = int((time.monotonic() - started) * 1000)
++        service.store.record_usage(trace=caller.trace, sub=caller.principal.sub, tenant=caller.principal.tenant,
++                                   actor=caller.actor, model=route.name, prompt_tokens=prompt,
++                                   completion_tokens=completion, status=status, latency_ms=latency)
++        service.store.audit(action="llm.call", outcome="allowed" if status < 400 else "failed", trace=caller.trace,
++                            sub=caller.principal.sub, tenant=caller.principal.tenant, actor=caller.actor,
++                            target=route.name, detail={"status": status, "tokens": prompt + completion})
++
++
++_UPSTREAM_TOKENS: dict[tuple[str, str, str], tuple[str, float, str]] = {}
++
++
++def _upstream_token(caller: _Caller, audience: str) -> tuple[str, str]:
++    """A delegation token for the connector's own audience; reused for most of its lifetime."""
++    key = (caller.principal.sub, caller.actor, audience)
++    cached = _UPSTREAM_TOKENS.get(key)
++    if cached and cached[1] - 60 > time.time():
++        return cached[0], cached[2]
++    scopes = frozenset(s for s in caller.scopes if s in _KB_SCOPES)
++    if not scopes:
++        raise TrustError(403, f"{caller.actor} has no knowledge scope to pass on")
++    issued = get_service().issue(caller.principal, actor=caller.actor, audience=audience, scopes=scopes,
++                                 trace=caller.trace)
++    _UPSTREAM_TOKENS[key] = (issued["token"], float(issued["expires_at"]), issued["trace"])
++    return issued["token"], issued["trace"]
++
++
++def _mcp(handler: Any, rest: str) -> None:
++    """Forward an MCP (streamable HTTP) request with the connector's credentials and a delegation token."""
++    name, _, tail = rest.partition("/")
++    caller = _caller(handler, AUD_MCP, "mcp:invoke")
++    route = upstream.connector_route(name)
++    if route is None:
++        raise TrustError(404, f"connector {name} is not delegated through this Swarm")
++    token, trace = _upstream_token(caller, route.audience)
++    url = route.url if not tail else route.url.rstrip("/") + "/" + tail
++    query = urlsplit(handler.path).query
++    url = f"{url}?{query}" if query else url
++    body = _body(handler) if handler.command not in ("GET", "HEAD", "DELETE") else b""
++    headers = {k: handler.headers[k] for k in _MCP_REQUEST_HEADERS if handler.headers.get(k)}
++    headers.update(route.headers)
++    headers["X-Delegation-Token"] = token
++    headers["X-Trace-Id"] = trace
++    tool = ""
++    if body:
++        try:
++            message = json.loads(body)
++            if isinstance(message, dict) and message.get("method") == "tools/call":
++                tool = str((message.get("params") or {}).get("name") or "")
++        except ValueError:
++            pass
++    service = get_service()
++    status = 502
++    try:
++        with httpx.Client(timeout=UPSTREAM_TIMEOUT, trust_env=False) as client, client.stream(
++                handler.command, url, content=body or None, headers=headers) as resp:
++            status = resp.status_code
++            for _ in _relay(handler, resp, _MCP_RESPONSE_HEADERS):
++                pass
++    except httpx.HTTPError as exc:
++        logger.warning("[trust] connector proxy upstream failed: %s", type(exc).__name__)
++        if status == 502:
++            raise TrustError(502, f"connector {name} did not answer") from exc
++    finally:
++        if tool:
++            service.store.audit(action="mcp.call", outcome="allowed" if status < 400 else "failed", trace=trace,
++                                sub=caller.principal.sub, tenant=caller.principal.tenant, actor=caller.actor,
++                                target=f"{name}/{tool}", detail={"status": status})
++
++
++def _audit_write(handler: Any) -> None:
++    service = get_service()
++    token = _bearer(handler)
++    try:
++        claims = json.loads(jws.b64url_decode(token.split(".")[1])) if token.count(".") == 2 else {}
++    except (ValueError, jws.JwsError):
++        claims = {}
++    grant = service.verify_delegation(token, str(claims.get("aud") or ""))
++    body = _json_body(handler)
++    action, outcome = str(body.get("action") or "")[:100], str(body.get("outcome") or "")[:40]
++    if not action or not outcome:
++        raise TrustError(400, "action and outcome are required")
++    detail = body.get("detail") if isinstance(body.get("detail"), dict) else None
++    service.store.audit(action=action, outcome=outcome, trace=grant.trace, sub=grant.principal.sub,
++                        tenant=grant.principal.tenant, actor=grant.actor, target=str(body.get("target") or "")[:300],
++                        detail=detail)
++    _json(handler, 201, {"ok": True})
++
++
++def _me(handler: Any) -> None:
++    principal = _signed_in(handler)
++    since = float(_query(handler).get("since") or 0)
++    usage = get_service().store.usage(group="model", since=since, sub=principal.sub)
++    _json(handler, 200, {"user": principal.claims(), "usage": usage})
++
++
++def _admin(handler: Any, path: str, method: str) -> None:
++    principal = _signed_in(handler)
++    if not principal.is_admin():
++        raise TrustError(403, "swarm-admin only")
++    store = get_service().store
++    query = _query(handler)
++    if path == "/trust/v1/admin/participants" and method == "GET":
++        _json(handler, 200, {"items": [p.as_dict() for p in store.participants()]})
++        return
++    match = _PARTICIPANT_RE.match(path)
++    if match and method == "PUT":
++        body = _json_body(handler)
++        enabled = body.get("enabled")
++        scopes = body.get("scopes")
++        if enabled is not None and not isinstance(enabled, bool):
++            raise TrustError(400, "enabled must be true or false")
++        if scopes is not None and not isinstance(scopes, list):
++            raise TrustError(400, "scopes must be a list")
++        try:
++            updated = store.set_participant(match.group(1), enabled=enabled, scopes=scopes, by=principal.sub)
++        except ValueError as exc:
++            raise TrustError(400, str(exc)) from exc
++        store.audit(action="participant.update", outcome="allowed", sub=principal.sub, tenant=principal.tenant,
++                    actor="admin", target=updated.id, detail={"enabled": updated.enabled,
++                                                              "scopes": list(updated.scopes)})
++        _json(handler, 200, updated.as_dict())
++        return
++    if path == "/trust/v1/admin/usage" and method == "GET":
++        try:
++            items = store.usage(group=query.get("group", "user"), since=float(query.get("since") or 0),
++                                tenant=principal.tenant)
++        except ValueError as exc:
++            raise TrustError(400, str(exc)) from exc
++        _json(handler, 200, {"items": items})
++        return
++    if path == "/trust/v1/admin/audit" and method == "GET":
++        _json(handler, 200, {"items": store.audit_entries(tenant=principal.tenant, trace=query.get("trace", ""),
++                                                          sub=query.get("user", ""),
++                                                          limit=int(query.get("limit") or 200))})
++        return
++    raise TrustError(404, "not found")
+diff --git a/jiuwenswarm/trust/jws.py b/jiuwenswarm/trust/jws.py
+new file mode 100644
+index 000000000..d48c6a2c5
+--- /dev/null
++++ b/jiuwenswarm/trust/jws.py
+@@ -0,0 +1,146 @@
++# coding: utf-8
++"""Compact JWS with Ed25519 ("EdDSA"), the only algorithm swarm-trust/v1 allows.
++
++Refusing every other ``alg`` and checking ``typ`` keeps one kind of token from being
++accepted as another (an identity assertion as a delegation token, ``alg: none`` ...).
++"""
++
++from __future__ import annotations
++
++import base64
++import hashlib
++import json
++import os
++import time
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any, Mapping
++
++from cryptography.exceptions import InvalidSignature
++from cryptography.hazmat.primitives import serialization
++from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
++
++ALG = "EdDSA"
++LEEWAY_S = 30
++TYP_ASSERTION = "JWT"
++TYP_PRINCIPAL = "principal+jwt"
++TYP_DELEGATION = "deleg+jwt"
++
++
++class JwsError(ValueError):
++    pass
++
++
++def b64url(data: bytes) -> str:
++    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
++
++
++def b64url_decode(text: str) -> bytes:
++    try:
++        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
++    except (ValueError, TypeError) as exc:
++        raise JwsError("bad base64url") from exc
++
++
++def _raw(key: Ed25519PublicKey) -> bytes:
++    return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
++
++
++def key_id(key: Ed25519PublicKey) -> str:
++    """RFC 7638 thumbprint: the kid follows from the key and is never configured."""
++    canonical = json.dumps({"crv": "Ed25519", "kty": "OKP", "x": b64url(_raw(key))},
++                           separators=(",", ":"), sort_keys=True)
++    return b64url(hashlib.sha256(canonical.encode("ascii")).digest())
++
++
++@dataclass(frozen=True)
++class SigningKey:
++    private: Ed25519PrivateKey
++
++    @property
++    def kid(self) -> str:
++        return key_id(self.private.public_key())
++
++    def jwks(self) -> dict[str, list[dict[str, str]]]:
++        public = self.private.public_key()
++        return {"keys": [{"kty": "OKP", "crv": "Ed25519", "x": b64url(_raw(public)), "kid": self.kid,
++                          "alg": ALG, "use": "sig"}]}
++
++    def sign(self, claims: Mapping[str, Any], typ: str) -> str:
++        header = {"alg": ALG, "typ": typ, "kid": self.kid}
++        signing_input = ".".join(
++            b64url(json.dumps(part, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
++            for part in (header, dict(claims))
++        )
++        return signing_input + "." + b64url(self.private.sign(signing_input.encode("ascii")))
++
++    @classmethod
++    def load_or_create(cls, path: Path) -> "SigningKey":
++        """Created once with mode 0600; several Swarm processes may race to create it."""
++        try:
++            private = serialization.load_pem_private_key(path.read_bytes(), password=None)
++        except FileNotFoundError:
++            path.parent.mkdir(parents=True, exist_ok=True)
++            private = Ed25519PrivateKey.generate()
++            pem = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
++                                        serialization.NoEncryption())
++            try:
++                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
++            except FileExistsError:
++                return cls.load_or_create(path)
++            with os.fdopen(fd, "wb") as handle:
++                handle.write(pem)
++        if not isinstance(private, Ed25519PrivateKey):
++            raise JwsError(f"{path.name} is not an Ed25519 private key")
++        return cls(private)
++
++
++def parse_jwks(data: Mapping[str, Any]) -> dict[str, Ed25519PublicKey]:
++    keys: dict[str, Ed25519PublicKey] = {}
++    for jwk in data.get("keys") or []:
++        if isinstance(jwk, Mapping) and jwk.get("kty") == "OKP" and jwk.get("crv") == "Ed25519":
++            public = Ed25519PublicKey.from_public_bytes(b64url_decode(str(jwk.get("x") or "")))
++            keys[str(jwk.get("kid") or key_id(public))] = public
++    return keys
++
++
++class UnknownKey(JwsError):
++    pass
++
++
++def verify(token: str, keys: Mapping[str, Ed25519PublicKey], *, issuer: str, audience: str, typ: str,
++           now: float | None = None) -> dict[str, Any]:
++    parts = (token or "").split(".")
++    if len(parts) != 3:
++        raise JwsError("not a compact JWS")
++    try:
++        header = json.loads(b64url_decode(parts[0]))
++        claims = json.loads(b64url_decode(parts[1]))
++    except (ValueError, UnicodeDecodeError) as exc:
++        raise JwsError("bad token encoding") from exc
++    if not isinstance(header, dict) or not isinstance(claims, dict):
++        raise JwsError("bad token encoding")
++    if header.get("alg") != ALG:
++        raise JwsError("unsupported alg")
++    if header.get("typ", "JWT") != typ:
++        raise JwsError("wrong type")
++    key = keys.get(str(header.get("kid") or ""))
++    if key is None:
++        raise UnknownKey("unknown signing key")
++    try:
++        key.verify(b64url_decode(parts[2]), f"{parts[0]}.{parts[1]}".encode("ascii"))
++    except InvalidSignature as exc:
++        raise JwsError("bad signature") from exc
++    now = time.time() if now is None else now
++    if claims.get("iss") != issuer:
++        raise JwsError("wrong issuer")
++    aud = claims.get("aud")
++    if audience not in (aud if isinstance(aud, list) else [aud]):
++        raise JwsError("wrong audience")
++    exp = claims.get("exp")
++    if not isinstance(exp, (int, float)) or now > exp + LEEWAY_S:
++        raise JwsError("expired")
++    nbf = claims.get("nbf", claims.get("iat"))
++    if isinstance(nbf, (int, float)) and now + LEEWAY_S < nbf:
++        raise JwsError("not yet valid")
++    return claims
+diff --git a/jiuwenswarm/trust/runtime.py b/jiuwenswarm/trust/runtime.py
+new file mode 100644
+index 000000000..c1d5df86e
+--- /dev/null
++++ b/jiuwenswarm/trust/runtime.py
+@@ -0,0 +1,125 @@
++# coding: utf-8
++"""In-process hooks: what Swarm's own connections and team members get instead of secrets.
++
++Each helper returns its input unchanged when trust is off, when the current request names
++no signed-in user, or when the thing is not covered, so every hook is safe to call.
++"""
++
++from __future__ import annotations
++
++import copy
++import hashlib
++import logging
++import re
++from typing import Any
++
++from jiuwenswarm.trust.config import load_config
++
++logger = logging.getLogger(__name__)
++
++_OPENAI_PROVIDERS = frozenset({"openai", "openai_compatible", "openai-compatible", ""})
++_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
++
++
++def current_user() -> str:
++    """The signed-in user the current request runs for ('' when none)."""
++    try:
++        from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++        user = TenantContext.current_user_id()
++    except Exception:  # noqa: BLE001 - no tenant context in this process
++        return ""
++    return "" if user in ("", "default") else user
++
++
++def _ticket(actor: str) -> str:
++    config = load_config()
++    user = current_user()
++    if not config.enabled or not user:
++        return ""
++    from jiuwenswarm.trust.service import get_service
++
++    service = get_service()
++    if service.store.principal(user) is None:
++        return ""
++    return service.ticket(user, actor)
++
++
++def delegate_mcp_entry(entry: dict[str, Any]) -> dict[str, Any]:
++    """Point a delegated connector at the local proxy entry, with a ticket for the current user.
++
++    The proxy adds the connector's stored credentials and a fresh delegation token to every
++    request, so the connector learns which user each tool call is for.
++    """
++    config = load_config()
++    name = str(entry.get("name") or "").strip()
++    if not config.enabled or name not in config.delegated_connectors or not entry.get("url"):
++        return entry
++    ticket = _ticket(f"mcp:{name}")
++    out = copy.deepcopy(entry)
++    out["url"] = f"{config.local_url}/trust/v1/mcp/{name}/"
++    # without a signed-in user the proxy refuses: better a failed tool call than one made for nobody
++    out["headers"] = {"X-Swarm-Ticket": ticket}
++    return out
++
++
++def team_actor(spec: dict[str, Any]) -> str:
++    """``team:<name>``; a name without ASCII letters (a Chinese team name) becomes a short stable hash."""
++    name = str(spec.get("team_name") or spec.get("name") or "team")
++    slug = _NAME_RE.sub("-", name).strip("-")[:60]
++    if not slug or slug.strip("-._") == "":
++        slug = "t" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
++    return f"team:{slug}"
++
++
++def proxied_model_pool(pool: list[dict[str, Any]], actor: str) -> list[dict[str, Any]]:
++    """Replace each OpenAI-format pool entry's key and base URL with the model proxy entry and a ticket.
++
++    Team members (third-party CLIs included) then never see the deployment's model key, and their
++    calls are metered for the user who started the team.
++    """
++    ticket = _ticket(actor)
++    if not ticket:
++        return pool
++    base = f"{load_config().local_url}/trust/v1/llm"
++    out = []
++    for entry in pool:
++        provider = str(entry.get("api_provider") or "").lower()
++        if provider in _OPENAI_PROVIDERS:
++            entry = {**entry, "api_key": ticket, "api_base_url": base}
++        else:
++            logger.info("[trust] model %s (%s) is not OpenAI-format; its key is handed over unchanged",
++                        entry.get("model_name"), provider)
++        out.append(entry)
++    return out
++
++
++def member_env(actor: str) -> dict[str, str]:
++    """Environment for an external team member: where and how to ask Swarm for delegation tokens."""
++    ticket = _ticket(actor)
++    if not ticket:
++        return {}
++    return {"SWARM_TRUST_TICKET": ticket, "SWARM_TRUST_URL": load_config().local_url}
++
++
++def session_owner_denial(session_id: str, user_id: str) -> str | None:
++    """A reason to refuse a request into another signed-in user's session, or None.
++
++    A session keeps the user of its first request (session metadata ``user_id``) and its
++    connections act for that user, so nobody else may continue it.
++    """
++    if not load_config().enabled or not session_id:
++        return None
++    user = "" if user_id in ("", "default") else user_id
++    if not user:
++        return None
++    try:
++        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
++
++        owner = str((get_session_metadata(session_id, enable_writeback=False) or {}).get("user_id") or "")
++    except Exception:  # noqa: BLE001 - no metadata yet: a new session
++        return None
++    if owner and owner not in ("default", user):
++        logger.info("[trust] refused a request into a session of another user")
++        return "this session belongs to another user"
++    return None
+diff --git a/jiuwenswarm/trust/service.py b/jiuwenswarm/trust/service.py
+new file mode 100644
+index 000000000..b72147273
+--- /dev/null
++++ b/jiuwenswarm/trust/service.py
+@@ -0,0 +1,237 @@
++# coding: utf-8
++"""Issuing and checking the tokens of swarm-trust/v1.
++
++* identity assertions come from the login service and are verified against its JWKS;
++* principal tokens carry a verified user from the web front to the gateway process (12 h);
++* delegation tokens are what participants show to others (10 min, renewable within a grant);
++* tickets are opaque strings bound to one user and one participant, for Swarm's own long-lived
++  connections (an MCP connection, a team member): they never leave this deployment and are
++  exchanged for delegation tokens at the proxy entries.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import hmac
++import json
++import logging
++import os
++import secrets
++import threading
++import time
++import uuid
++from dataclasses import dataclass
++from typing import Any
++
++import httpx
++
++from jiuwenswarm.trust import jws
++from jiuwenswarm.trust.config import TrustConfig, load_config
++from jiuwenswarm.trust.store import Principal, TrustStore
++
++logger = logging.getLogger(__name__)
++
++AUD_SWARM = "swarm"
++AUD_LLM = "swarm-llm"
++AUD_MCP = "swarm-mcp"
++TICKET_PREFIX = "swt1."
++JWKS_MIN_REFRESH_S = 30.0
++
++
++class TrustError(Exception):
++    """A refused request; ``status`` is the HTTP status the proxy answers with."""
++
++    def __init__(self, status: int, message: str) -> None:
++        super().__init__(message)
++        self.status = status
++        self.message = message
++
++
++@dataclass(frozen=True)
++class Grant:
++    """A verified delegation: who, by whom, what for."""
++
++    principal: Principal
++    actor: str
++    audience: str
++    scopes: frozenset[str]
++    session: str
++    trace: str
++    expires_at: float
++    grant_until: float
++
++    def brief(self) -> dict[str, str]:
++        return {"trace": self.trace, "sub": self.principal.sub, "tenant": self.principal.tenant,
++                "actor": self.actor}
++
++
++def new_trace() -> str:
++    return uuid.uuid4().hex
++
++
++def _secret(path) -> bytes:
++    try:
++        return path.read_bytes()
++    except FileNotFoundError:
++        path.parent.mkdir(parents=True, exist_ok=True)
++        try:
++            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
++        except FileExistsError:
++            return path.read_bytes()
++        value = secrets.token_bytes(32)
++        with os.fdopen(fd, "wb") as handle:
++            handle.write(value)
++        return value
++
++
++class TrustService:
++    def __init__(self, config: TrustConfig, *, clock=time.time) -> None:
++        self.config = config
++        self.clock = clock
++        self.store = TrustStore(config.state_dir / "trust.db")
++        self.signing = jws.SigningKey.load_or_create(config.state_dir / "signing.pem")
++        self._ticket_key = _secret(config.state_dir / "ticket.key")
++        self._identity_keys: dict[str, Any] = {}
++        self._identity_fetched = 0.0
++        self._jwks_lock = threading.Lock()
++
++    # ---- identity assertions (the login service) ------------------------------------------------
++
++    def _refresh_identity_keys(self) -> None:
++        with self._jwks_lock:
++            if self._identity_keys and time.monotonic() - self._identity_fetched < JWKS_MIN_REFRESH_S:
++                return
++            try:
++                with httpx.Client(timeout=10, trust_env=False) as client:
++                    resp = client.get(self.config.identity_jwks_url)
++                    resp.raise_for_status()
++                    self._identity_keys = jws.parse_jwks(resp.json())
++            except (httpx.HTTPError, ValueError) as exc:
++                logger.warning("[trust] cannot fetch the login service's JWKS: %s", type(exc).__name__)
++            self._identity_fetched = time.monotonic()
++
++    def verify_assertion(self, token: str) -> Principal:
++        """The user an identity assertion names; remembered so later tokens carry their groups and roles."""
++        if not self._identity_keys:
++            self._refresh_identity_keys()
++        args = {"issuer": self.config.identity_issuer, "audience": self.config.identity_audience,
++                "typ": jws.TYP_ASSERTION, "now": self.clock()}
++        try:
++            try:
++                claims = jws.verify(token, self._identity_keys, **args)
++            except jws.UnknownKey:
++                self._refresh_identity_keys()
++                claims = jws.verify(token, self._identity_keys, **args)
++            principal = Principal.from_claims(claims)
++        except (jws.JwsError, ValueError) as exc:
++            raise TrustError(401, f"identity assertion refused: {exc}") from exc
++        self.store.remember(principal)
++        return principal
++
++    # ---- principal tokens (web front -> gateway process) ---------------------------------------
++
++    def principal_token(self, principal: Principal) -> str:
++        now = int(self.clock())
++        claims = {"iss": self.config.issuer, "aud": AUD_SWARM, **principal.claims(), "iat": now,
++                  "exp": now + self.config.principal_ttl_s, "jti": uuid.uuid4().hex}
++        return self.signing.sign(claims, jws.TYP_PRINCIPAL)
++
++    def verify_principal_token(self, token: str) -> Principal:
++        try:
++            claims = jws.verify(token, {self.signing.kid: self.signing.private.public_key()},
++                                issuer=self.config.issuer, audience=AUD_SWARM, typ=jws.TYP_PRINCIPAL,
++                                now=self.clock())
++            return Principal.from_claims(claims)
++        except (jws.JwsError, ValueError) as exc:
++            raise TrustError(401, f"principal token refused: {exc}") from exc
++
++    # ---- tickets (Swarm's own long-lived connections) ------------------------------------------
++
++    def ticket(self, sub: str, actor: str) -> str:
++        """Deterministic, so rebuilding a connection's settings for the same user changes nothing."""
++        body = jws.b64url(json.dumps({"u": sub, "a": actor}, separators=(",", ":")).encode())
++        mac = jws.b64url(hmac.new(self._ticket_key, body.encode(), hashlib.sha256).digest())
++        return f"{TICKET_PREFIX}{body}.{mac}"
++
++    def read_ticket(self, ticket: str) -> tuple[Principal, str]:
++        body, _, mac = (ticket or "").removeprefix(TICKET_PREFIX).partition(".")
++        expected = jws.b64url(hmac.new(self._ticket_key, body.encode(), hashlib.sha256).digest())
++        if not ticket.startswith(TICKET_PREFIX) or not mac or not hmac.compare_digest(expected, mac):
++            raise TrustError(401, "ticket refused")
++        data = json.loads(jws.b64url_decode(body))
++        principal = self.store.principal(str(data.get("u") or ""))
++        if principal is None:
++            raise TrustError(401, "ticket names a user this Swarm has not seen sign in")
++        return principal, str(data.get("a") or "")
++
++    # ---- delegation tokens ---------------------------------------------------------------------
++
++    def issue(self, principal: Principal, *, actor: str, audience: str, scopes: frozenset[str] | set[str],
++              session: str = "", trace: str = "", grant_until: float | None = None) -> dict[str, Any]:
++        """Sign a delegation token; the participant must be enabled and allowed every scope."""
++        try:
++            participant = self.store.participant(actor)
++        except ValueError as exc:
++            raise TrustError(400, str(exc)) from exc
++        trace = trace or new_trace()
++        if not participant.enabled:
++            self.store.audit(action="issue", outcome="denied", trace=trace, sub=principal.sub,
++                             tenant=principal.tenant, actor=actor, target=audience, detail={"why": "disabled"})
++            raise TrustError(403, f"participant {actor} is disabled")
++        extra = set(scopes) - set(participant.scopes)
++        if extra or not scopes:
++            raise TrustError(403, f"participant {actor} may not ask for {', '.join(sorted(extra)) or 'nothing'}")
++        now = self.clock()
++        limit = now + self.config.grant_s
++        until = min(grant_until, limit) if grant_until else limit
++        if until <= now:
++            raise TrustError(401, "the grant has ended")
++        exp = min(now + self.config.token_ttl_s, until)
++        claims = {"iss": self.config.issuer, "aud": audience, **principal.claims(), "act": {"sub": actor},
++                  "scope": " ".join(sorted(scopes)), "sid": session, "trace": trace, "iat": int(now),
++                  "exp": int(exp), "gnt": int(until), "jti": uuid.uuid4().hex}
++        return {"token": self.signing.sign(claims, jws.TYP_DELEGATION), "expires_at": int(exp),
++                "grant_until": int(until), "trace": trace}
++
++    def verify_delegation(self, token: str, audience: str) -> Grant:
++        try:
++            claims = jws.verify(token, {self.signing.kid: self.signing.private.public_key()},
++                                issuer=self.config.issuer, audience=audience, typ=jws.TYP_DELEGATION,
++                                now=self.clock())
++            principal = Principal.from_claims(claims)
++        except (jws.JwsError, ValueError) as exc:
++            raise TrustError(401, f"delegation token refused: {exc}") from exc
++        act = claims.get("act") if isinstance(claims.get("act"), dict) else {}
++        actor = str(act.get("sub") or "")
++        if not self.store.participant(actor, touch=False).enabled:
++            raise TrustError(403, f"participant {actor} is disabled")
++        return Grant(principal=principal, actor=actor, audience=audience,
++                     scopes=frozenset(str(claims.get("scope") or "").split()), session=str(claims.get("sid") or ""),
++                     trace=str(claims.get("trace") or ""), expires_at=float(claims["exp"]),
++                     grant_until=float(claims.get("gnt") or claims["exp"]))
++
++    def exchange(self, grant: Grant, *, audience: str, scopes: frozenset[str]) -> dict[str, Any]:
++        """Renew or narrow a delegation: same user, actor, session and trace; never more scopes or time."""
++        if not scopes <= grant.scopes:
++            raise TrustError(403, "an exchange cannot add scopes")
++        return self.issue(grant.principal, actor=grant.actor, audience=audience, scopes=scopes,
++                          session=grant.session, trace=grant.trace, grant_until=grant.grant_until)
++
++
++_SERVICE: TrustService | None = None
++_SERVICE_LOCK = threading.Lock()
++
++
++def get_service() -> TrustService:
++    global _SERVICE
++    with _SERVICE_LOCK:
++        if _SERVICE is None:
++            _SERVICE = TrustService(load_config())
++        return _SERVICE
++
++
++def reset_service(service: TrustService | None = None) -> None:
++    """Tests: replace (or forget) the process-wide service."""
++    global _SERVICE
++    with _SERVICE_LOCK:
++        _SERVICE = service
+diff --git a/jiuwenswarm/trust/store.py b/jiuwenswarm/trust/store.py
+new file mode 100644
+index 000000000..dfccebfdb
+--- /dev/null
++++ b/jiuwenswarm/trust/store.py
+@@ -0,0 +1,217 @@
++# coding: utf-8
++"""SQLite state of the trust layer: known users, participants, usage and audit.
++
++One file (``trust.db`` in the trust state directory) shared by the Swarm processes on this
++host; SQLite serialises their writes. Queries and document text are never stored: usage keeps
++token counts, audit keeps who/what/outcome plus a small detail object.
++"""
++
++from __future__ import annotations
++
++import json
++import sqlite3
++import threading
++import time
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any, Iterable
++
++# What a participant may ask for when it first shows up; an admin can switch it off.
++DEFAULT_SCOPES = {
++    "plugin": ("kb:read", "kb:write", "kb:manage"),
++    "agent": ("kb:read", "llm:invoke", "mcp:invoke"),
++    "mcp": ("kb:read", "mcp:invoke"),
++    "team": ("llm:invoke", "mcp:invoke", "kb:read"),
++}
++MAX_DETAIL_CHARS = 2000
++
++_SCHEMA = """
++CREATE TABLE IF NOT EXISTS principals (
++  sub TEXT PRIMARY KEY, name TEXT, tenant TEXT NOT NULL, groups TEXT NOT NULL DEFAULT '[]',
++  roles TEXT NOT NULL DEFAULT '[]', seen_at REAL NOT NULL);
++CREATE TABLE IF NOT EXISTS participants (
++  id TEXT PRIMARY KEY, kind TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, scopes TEXT NOT NULL,
++  first_seen REAL NOT NULL, last_seen REAL NOT NULL, updated_by TEXT);
++CREATE TABLE IF NOT EXISTS usage (
++  ts REAL NOT NULL, trace TEXT, sub TEXT, tenant TEXT, actor TEXT, model TEXT,
++  prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, status INTEGER, latency_ms INTEGER);
++CREATE INDEX IF NOT EXISTS usage_ts ON usage(ts);
++CREATE TABLE IF NOT EXISTS audit (
++  ts REAL NOT NULL, trace TEXT, sub TEXT, tenant TEXT, actor TEXT, action TEXT NOT NULL,
++  target TEXT, outcome TEXT NOT NULL, detail TEXT);
++CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts);
++CREATE INDEX IF NOT EXISTS audit_trace ON audit(trace);
++"""
++
++
++@dataclass(frozen=True)
++class Principal:
++    """A user as the login service last described them."""
++
++    sub: str
++    tenant: str
++    name: str = ""
++    groups: tuple[str, ...] = ()
++    roles: tuple[str, ...] = ()
++
++    def claims(self) -> dict[str, Any]:
++        return {"sub": self.sub, "name": self.name, "tenant": self.tenant, "groups": list(self.groups),
++                "roles": list(self.roles)}
++
++    def is_admin(self) -> bool:
++        return "swarm-admin" in self.roles
++
++    @classmethod
++    def from_claims(cls, claims: dict[str, Any]) -> "Principal":
++        def names(key: str) -> tuple[str, ...]:
++            value = claims.get(key) or []
++            return tuple(str(v) for v in value) if isinstance(value, list) else ()
++
++        sub, tenant = str(claims.get("sub") or ""), str(claims.get("tenant") or "")
++        if not sub or not tenant:
++            raise ValueError("claims name no user or tenant")
++        return cls(sub=sub, tenant=tenant, name=str(claims.get("name") or ""), groups=names("groups"),
++                   roles=names("roles"))
++
++
++@dataclass(frozen=True)
++class Participant:
++    id: str
++    kind: str
++    enabled: bool
++    scopes: tuple[str, ...]
++    first_seen: float = 0.0
++    last_seen: float = 0.0
++
++    def as_dict(self) -> dict[str, Any]:
++        return {"id": self.id, "kind": self.kind, "enabled": self.enabled, "scopes": list(self.scopes),
++                "first_seen": self.first_seen, "last_seen": self.last_seen}
++
++
++def participant_kind(participant_id: str) -> str:
++    kind, sep, name = participant_id.partition(":")
++    if not sep or not name or kind not in DEFAULT_SCOPES:
++        raise ValueError(f"participant id must be one of {', '.join(k + ':<name>' for k in DEFAULT_SCOPES)}")
++    return kind
++
++
++class TrustStore:
++    def __init__(self, path: Path) -> None:
++        self.path = path
++        path.parent.mkdir(parents=True, exist_ok=True)
++        self._lock = threading.Lock()
++        with self._connect() as db:
++            db.executescript(_SCHEMA)
++
++    def _connect(self) -> sqlite3.Connection:
++        db = sqlite3.connect(self.path, timeout=10)
++        db.execute("PRAGMA journal_mode=WAL")
++        return db
++
++    # ---- principals ---------------------------------------------------------------------------
++
++    def remember(self, principal: Principal) -> None:
++        with self._lock, self._connect() as db:
++            db.execute(
++                "INSERT INTO principals (sub, name, tenant, groups, roles, seen_at) VALUES (?, ?, ?, ?, ?, ?) "
++                "ON CONFLICT(sub) DO UPDATE SET name=excluded.name, tenant=excluded.tenant, groups=excluded.groups, "
++                "roles=excluded.roles, seen_at=excluded.seen_at",
++                (principal.sub, principal.name, principal.tenant, json.dumps(list(principal.groups)),
++                 json.dumps(list(principal.roles)), time.time()),
++            )
++
++    def principal(self, sub: str) -> Principal | None:
++        with self._lock, self._connect() as db:
++            row = db.execute("SELECT sub, name, tenant, groups, roles FROM principals WHERE sub = ?",
++                             (sub,)).fetchone()
++        if row is None:
++            return None
++        return Principal(sub=row[0], name=row[1] or "", tenant=row[2], groups=tuple(json.loads(row[3])),
++                         roles=tuple(json.loads(row[4])))
++
++    # ---- participants -------------------------------------------------------------------------
++
++    def participant(self, participant_id: str, *, touch: bool = True) -> Participant:
++        """The participant's record; created with its kind's defaults the first time it acts."""
++        kind = participant_kind(participant_id)
++        now = time.time()
++        with self._lock, self._connect() as db:
++            row = db.execute("SELECT kind, enabled, scopes, first_seen, last_seen FROM participants WHERE id = ?",
++                             (participant_id,)).fetchone()
++            if row is None:
++                scopes = DEFAULT_SCOPES[kind]
++                db.execute("INSERT INTO participants (id, kind, enabled, scopes, first_seen, last_seen) "
++                           "VALUES (?, ?, 1, ?, ?, ?)", (participant_id, kind, json.dumps(list(scopes)), now, now))
++                return Participant(participant_id, kind, True, scopes, now, now)
++            if touch:
++                db.execute("UPDATE participants SET last_seen = ? WHERE id = ?", (now, participant_id))
++        return Participant(participant_id, row[0], bool(row[1]), tuple(json.loads(row[2])), row[3],
++                           now if touch else row[4])
++
++    def participants(self) -> list[Participant]:
++        with self._lock, self._connect() as db:
++            rows = db.execute("SELECT id, kind, enabled, scopes, first_seen, last_seen FROM participants "
++                              "ORDER BY id").fetchall()
++        return [Participant(r[0], r[1], bool(r[2]), tuple(json.loads(r[3])), r[4], r[5]) for r in rows]
++
++    def set_participant(self, participant_id: str, *, enabled: bool | None = None,
++                        scopes: Iterable[str] | None = None, by: str = "") -> Participant:
++        current = self.participant(participant_id, touch=False)
++        new_scopes = tuple(scopes) if scopes is not None else current.scopes
++        new_enabled = current.enabled if enabled is None else enabled
++        with self._lock, self._connect() as db:
++            db.execute("UPDATE participants SET enabled = ?, scopes = ?, updated_by = ? WHERE id = ?",
++                       (int(new_enabled), json.dumps(list(new_scopes)), by, participant_id))
++        return self.participant(participant_id, touch=False)
++
++    # ---- usage and audit ----------------------------------------------------------------------
++
++    def record_usage(self, *, trace: str, sub: str, tenant: str, actor: str, model: str, prompt_tokens: int,
++                     completion_tokens: int, status: int, latency_ms: int) -> None:
++        with self._lock, self._connect() as db:
++            db.execute("INSERT INTO usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++                       (time.time(), trace, sub, tenant, actor, model, prompt_tokens, completion_tokens,
++                        prompt_tokens + completion_tokens, status, latency_ms))
++
++    def usage(self, *, group: str, since: float = 0.0, tenant: str = "", sub: str = "") -> list[dict[str, Any]]:
++        column = {"user": "sub", "actor": "actor", "model": "model"}.get(group)
++        if column is None:
++            raise ValueError("group must be user, actor or model")
++        where, args = ["ts >= ?"], [since]
++        if tenant:
++            where.append("tenant = ?")
++            args.append(tenant)
++        if sub:
++            where.append("sub = ?")
++            args.append(sub)
++        sql = (f"SELECT {column}, COUNT(*), SUM(prompt_tokens), SUM(completion_tokens), SUM(total_tokens) "  # nosec B608
++               f"FROM usage WHERE {' AND '.join(where)} GROUP BY {column} ORDER BY SUM(total_tokens) DESC")
++        with self._lock, self._connect() as db:
++            rows = db.execute(sql, args).fetchall()
++        return [{group: r[0], "calls": r[1], "prompt_tokens": r[2] or 0, "completion_tokens": r[3] or 0,
++                 "total_tokens": r[4] or 0} for r in rows]
++
++    def audit(self, *, action: str, outcome: str, trace: str = "", sub: str = "", tenant: str = "",
++              actor: str = "", target: str = "", detail: dict[str, Any] | None = None) -> None:
++        text = json.dumps(detail, ensure_ascii=False)[:MAX_DETAIL_CHARS] if detail else None
++        with self._lock, self._connect() as db:
++            db.execute("INSERT INTO audit VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
++                       (time.time(), trace, sub, tenant, actor, action, target, outcome, text))
++
++    def audit_entries(self, *, tenant: str = "", trace: str = "", sub: str = "", limit: int = 200) -> list[dict]:
++        where, args = ["1 = 1"], []
++        for column, value in (("tenant", tenant), ("trace", trace), ("sub", sub)):
++            if value:
++                where.append(f"{column} = ?")
++                args.append(value)
++        sql = ("SELECT ts, trace, sub, tenant, actor, action, target, outcome, detail FROM audit "  # nosec B608
++               f"WHERE {' AND '.join(where)} ORDER BY ts DESC LIMIT ?")
++        with self._lock, self._connect() as db:
++            rows = db.execute(sql, [*args, max(1, min(limit, 1000))]).fetchall()
++        keys = ("ts", "trace", "user", "tenant", "actor", "action", "target", "outcome", "detail")
++        out = []
++        for row in rows:
++            entry = dict(zip(keys, row))
++            entry["detail"] = json.loads(entry["detail"]) if entry["detail"] else None
++            out.append(entry)
++        return out
+diff --git a/jiuwenswarm/trust/upstream.py b/jiuwenswarm/trust/upstream.py
+new file mode 100644
+index 000000000..c6c4e7a88
+--- /dev/null
++++ b/jiuwenswarm/trust/upstream.py
+@@ -0,0 +1,126 @@
++# coding: utf-8
++"""Where the proxy entries forward to: this Swarm's model settings and registered connectors.
++
++Both are read when a call arrives, so a model or connector changed in the settings page applies
++to the next call. The secrets are resolved here and never handed to a participant.
++"""
++
++from __future__ import annotations
++
++import os
++import re
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any
++
++import yaml
++
++from jiuwenswarm.trust.config import load_config
++
++_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
++
++
++@dataclass(frozen=True)
++class ModelRoute:
++    name: str
++    api_base: str
++    api_key: str
++
++
++def _home() -> Path:
++    return load_config().state_dir.parent
++
++
++def _dotenv() -> dict[str, str]:
++    """``config/.env``: Swarm loads it over the process environment, so it wins here too."""
++    values: dict[str, str] = {}
++    try:
++        lines = (_home() / "config" / ".env").read_text(encoding="utf-8").splitlines()
++    except OSError:
++        return values
++    for line in lines:
++        key, sep, value = line.partition("=")
++        if sep and not key.lstrip().startswith("#"):
++            values[key.strip()] = value.strip().strip('"').strip("'")
++    return values
++
++
++def _resolve(value: Any, env: dict[str, str]) -> str:
++    return _VAR_RE.sub(lambda m: env.get(m.group(1), ""), str(value or ""))
++
++
++def models() -> list[ModelRoute]:
++    """The model entries of ``config.yaml`` (``models.defaults``) with their variables resolved."""
++    env = {**os.environ, **_dotenv()}
++    try:
++        data = yaml.safe_load((_home() / "config" / "config.yaml").read_text(encoding="utf-8")) or {}
++    except (OSError, yaml.YAMLError):
++        data = {}
++    routes: list[ModelRoute] = []
++    for entry in ((data.get("models") or {}).get("defaults") or []) if isinstance(data, dict) else []:
++        client = entry.get("model_client_config") if isinstance(entry, dict) else None
++        if not isinstance(client, dict):
++            continue
++        route = ModelRoute(_resolve(client.get("model_name"), env), _resolve(client.get("api_base"), env).rstrip("/"),
++                           _resolve(client.get("api_key"), env))
++        if route.name and route.api_base:
++            routes.append(route)
++    if not routes and env.get("API_BASE") and env.get("MODEL_NAME"):
++        routes.append(ModelRoute(env["MODEL_NAME"], env["API_BASE"].rstrip("/"), env.get("API_KEY", "")))
++    return routes
++
++
++def model_route(requested: str) -> ModelRoute | None:
++    """The entry named ``requested``, or the first entry for an empty or unknown name."""
++    routes = models()
++    for route in routes:
++        if route.name == requested:
++            return route
++    return routes[0] if routes else None
++
++
++@dataclass(frozen=True)
++class ConnectorRoute:
++    name: str
++    url: str
++    headers: dict[str, str]
++    audience: str
++
++
++def connector_route(name: str) -> ConnectorRoute | None:
++    """A registered HTTP connector that is configured for delegation, with its credentials resolved."""
++    audience = load_config().delegated_connectors.get(name)
++    if audience is None:
++        return None
++    _load_mcp_providers()
++    from jiuwenswarm.common.config import get_mcp_server_config
++
++    entry = get_mcp_server_config(name)
++    if not isinstance(entry, dict) or not entry.get("url"):
++        return None
++    stored = _stored_credentials(name)
++    env = {**os.environ, **stored}
++    headers = {str(key): _resolve(value, env) for key, value in (entry.get("headers") or {}).items()}
++    return ConnectorRoute(name, str(entry["url"]), headers, audience)
++
++
++def _stored_credentials(name: str) -> dict[str, str]:
++    """The connector's secrets from Swarm's credential store (what ``mcp.save_credentials`` wrote)."""
++    try:
++        from jiuwenswarm.server.runtime.mcp.credential import CredentialStore
++
++        return {str(k): str(v) for k, v in (CredentialStore().get_all(name) or {}).items()}
++    except Exception:  # noqa: BLE001 - no store in this process: the environment is the fallback
++        return {}
++
++
++def _load_mcp_providers() -> None:
++    """The connector registry is served by AgentServer modules that register themselves on import;
++    the web front process has not imported them otherwise."""
++    import importlib
++
++    for module in ("state_store", "registry", "credential"):
++        try:
++            importlib.import_module(f"jiuwenswarm.server.runtime.mcp.{module}")
++        except Exception:  # noqa: BLE001 - a missing module leaves that provider unregistered
++            continue
+diff --git a/tests/unit_tests/trust/test_trust.py b/tests/unit_tests/trust/test_trust.py
+new file mode 100644
+index 000000000..61543c41d
+--- /dev/null
++++ b/tests/unit_tests/trust/test_trust.py
+@@ -0,0 +1,347 @@
++# coding: utf-8
++"""Trust layer: tokens, tickets, the entry gate and the proxy entries (swarm-trust/v1)."""
++
++from __future__ import annotations
++
++import io
++import json
++import time
++import uuid
++from email.message import Message
++
++import httpx
++import pytest
++from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
++
++from jiuwenswarm.trust import entry, http_routes, jws, runtime, upstream
++from jiuwenswarm.trust.config import TrustConfig, reset_config
++from jiuwenswarm.trust.service import TrustError, TrustService, reset_service
++from jiuwenswarm.trust.store import Principal
++
++LOGIN_KEY = jws.SigningKey(Ed25519PrivateKey.generate())
++_REAL_CLIENT = httpx.Client
++
++
++def assertion(sub="alice", tenant="tenant-a", roles=(), groups=("finance",), *, aud="swarm", iss="kb-auth",
++              key=LOGIN_KEY, ttl=300) -> str:
++    now = int(time.time())
++    return key.sign({"iss": iss, "aud": aud, "sub": sub, "name": sub.title(), "tenant": tenant,
++                     "groups": list(groups), "roles": list(roles), "iat": now, "exp": now + ttl,
++                     "jti": uuid.uuid4().hex}, jws.TYP_ASSERTION)
++
++
++@pytest.fixture
++def svc(tmp_path, monkeypatch):
++    config = TrustConfig(mode="on", identity_jwks_url="http://login.example.com/jwks", state_dir=tmp_path / "trust",
++                         delegated_connectors={"kb-service": "kb-gateway"})
++    reset_config(config)
++    service = TrustService(config)
++    service._identity_keys = jws.parse_jwks(LOGIN_KEY.jwks())  # pylint: disable=protected-access
++    service._identity_fetched = time.monotonic()  # pylint: disable=protected-access
++    reset_service(service)
++    yield service
++    reset_service(None)
++    reset_config(None)
++
++
++class FakeHandler:
++    """Just enough of BaseHTTPRequestHandler for the gate and the routes."""
++
++    def __init__(self, method="GET", path="/", headers=None, body=b"", client="192.0.2.10"):
++        self.command, self.path, self.client_address = method, path, (client, 40000)
++        self.headers = Message()
++        for key, value in (headers or {}).items():
++            self.headers[key] = value
++        if body:
++            self.headers["Content-Length"] = str(len(body))
++        self.rfile = io.BytesIO(body)
++        self.wfile = io.BytesIO()
++        self.status = None
++        self.sent: dict[str, str] = {}
++        self.close_connection = False
++
++    def send_response(self, status):
++        self.status = status
++
++    def send_header(self, key, value):
++        self.sent[key.lower()] = value
++
++    def end_headers(self):
++        pass
++
++    def json(self):
++        return json.loads(self.wfile.getvalue())
++
++
++def call(method, path, *, headers=None, body=None, client="192.0.2.10") -> FakeHandler:
++    raw = json.dumps(body).encode() if isinstance(body, (dict, list)) else (body or b"")
++    handler = FakeHandler(method, path, headers, raw, client)
++    assert entry.gate(handler) is True
++    return handler
++
++
++# ---- config -----------------------------------------------------------------------------------------
++
++
++def test_config_defaults_off_and_requires_a_login_service():
++    assert not TrustConfig.from_env({}).enabled
++    with pytest.raises(ValueError):
++        TrustConfig.from_env({"JIUWENSWARM_TRUST_MODE": "on"})
++    config = TrustConfig.from_env({"JIUWENSWARM_TRUST_MODE": "on", "JIUWENSWARM_TRUST_IDENTITY_JWKS_URL": "http://x",
++                                   "JIUWENSWARM_TRUST_DELEGATED_CONNECTORS": "kb-service=kb-gateway, other",
++                                   "FRONTEND_PORT": "6000"})
++    assert config.delegated_connectors == {"kb-service": "kb-gateway", "other": "other"}
++    assert config.local_url == "http://127.0.0.1:6000" and config.public_url == config.local_url
++
++
++def test_gate_is_a_no_op_when_off(tmp_path):
++    reset_config(TrustConfig(state_dir=tmp_path))
++    try:
++        handler = FakeHandler(headers={"X-User-Id": "mallory"}, path="/ws?user_id=mallory")
++        assert entry.gate(handler) is False
++        assert handler.headers["X-User-Id"] == "mallory" and "user_id" in handler.path
++    finally:
++        reset_config(None)
++
++
++# ---- entry gate ---------------------------------------------------------------------------------------
++
++
++def test_gate_replaces_client_identity_with_the_verified_one(svc):
++    handler = FakeHandler(path="/ws?user_id=mallory&x=1",
++                          headers={"X-User-Id": "mallory", "X-Swarm-Principal": "forged",
++                                   "X-Identity-Assertion": assertion()})
++    assert entry.gate(handler) is False
++    assert handler.headers.get_all("X-User-Id") == ["alice"]
++    assert "user_id" not in handler.path and "x=1" in handler.path
++    assert "X-Identity-Assertion" not in handler.headers
++    assert svc.verify_principal_token(handler.headers["X-Swarm-Principal"]).sub == "alice"
++    assert svc.store.principal("alice").groups == ("finance",)
++
++
++def test_gate_refuses_remote_requests_without_a_valid_assertion(svc):
++    for headers in ({}, {"X-Identity-Assertion": assertion(aud="other")},
++                    {"X-Identity-Assertion": assertion(key=jws.SigningKey(Ed25519PrivateKey.generate()))},
++                    {"X-Identity-Assertion": assertion(ttl=-120)}):
++        handler = FakeHandler(headers=headers)
++        assert entry.gate(handler) is True and handler.status == 401
++
++
++def test_gate_lets_this_host_through_as_nobody(svc):
++    handler = FakeHandler(headers={"X-User-Id": "mallory"}, client="127.0.0.1")
++    assert entry.gate(handler) is False
++    assert "X-User-Id" not in handler.headers
++
++
++# ---- tokens and tickets ----------------------------------------------------------------------------------
++
++
++def test_issue_and_verify_a_delegation(svc):
++    alice = Principal("alice", "tenant-a", groups=("finance",))
++    issued = svc.issue(alice, actor="agent:deepanalyze", audience="kb-gateway", scopes={"kb:read"}, session="s1")
++    grant = svc.verify_delegation(issued["token"], "kb-gateway")
++    assert (grant.principal.sub, grant.actor, grant.scopes, grant.session) == (
++        "alice", "agent:deepanalyze", frozenset({"kb:read"}), "s1")
++    assert issued["expires_at"] - time.time() <= 600
++    with pytest.raises(TrustError):
++        svc.verify_delegation(issued["token"], "swarm-llm")
++
++
++def test_participants_bound_what_can_be_issued(svc):
++    alice = Principal("alice", "tenant-a")
++    with pytest.raises(TrustError) as exc:
++        svc.issue(alice, actor="agent:deepanalyze", audience="kb-gateway", scopes={"kb:manage"})
++    assert exc.value.status == 403
++    issued = svc.issue(alice, actor="agent:deepanalyze", audience="kb-gateway", scopes={"kb:read"})
++    svc.store.set_participant("agent:deepanalyze", enabled=False)
++    with pytest.raises(TrustError):
++        svc.verify_delegation(issued["token"], "kb-gateway")
++    with pytest.raises(TrustError):
++        svc.issue(alice, actor="agent:deepanalyze", audience="kb-gateway", scopes={"kb:read"})
++    with pytest.raises(TrustError):
++        svc.issue(alice, actor="nobody", audience="kb-gateway", scopes={"kb:read"})
++
++
++def test_exchange_never_widens(svc):
++    alice = Principal("alice", "tenant-a")
++    issued = svc.issue(alice, actor="plugin:kb-manager", audience="kb-gateway", scopes={"kb:read", "kb:write"})
++    grant = svc.verify_delegation(issued["token"], "kb-gateway")
++    narrowed = svc.exchange(grant, audience="kb-gateway", scopes=frozenset({"kb:read"}))
++    assert svc.verify_delegation(narrowed["token"], "kb-gateway").trace == grant.trace
++    with pytest.raises(TrustError):
++        svc.exchange(grant, audience="kb-gateway", scopes=frozenset({"kb:manage"}))
++
++
++def test_tickets_are_stable_and_bound_to_a_known_user(svc):
++    with pytest.raises(TrustError):
++        svc.read_ticket(svc.ticket("ghost", "mcp:kb-service"))
++    svc.store.remember(Principal("alice", "tenant-a"))
++    ticket = svc.ticket("alice", "mcp:kb-service")
++    assert ticket == svc.ticket("alice", "mcp:kb-service")
++    assert svc.read_ticket(ticket)[0].sub == "alice"
++    with pytest.raises(TrustError):
++        svc.read_ticket(ticket[:-2] + "xx")
++
++
++# ---- routes ------------------------------------------------------------------------------------------------
++
++
++def test_jwks_and_token_endpoint(svc):
++    keys = jws.parse_jwks(call("GET", "/.well-known/jwks.json").json())
++    principal_token = svc.principal_token(Principal("alice", "tenant-a"))
++    body = {"audience": "kb-gateway", "scope": "kb:read kb:write", "actor": "plugin:kb-manager"}
++    remote = call("POST", "/trust/v1/token", headers={"X-Swarm-Principal": principal_token}, body=body)
++    assert remote.status == 403
++    local = call("POST", "/trust/v1/token", headers={"X-Swarm-Principal": principal_token}, body=body,
++                 client="127.0.0.1")
++    assert local.status == 200
++    claims = jws.verify(local.json()["token"], keys, issuer="swarm", audience="kb-gateway", typ=jws.TYP_DELEGATION)
++    assert claims["act"] == {"sub": "plugin:kb-manager"} and claims["scope"] == "kb:read kb:write"
++    # a delegation token can be renewed or narrowed from anywhere, never widened
++    token = local.json()["token"]
++    renewed = call("POST", "/trust/v1/token", headers={"Authorization": f"Bearer {token}"},
++                   body={"audience": "kb-gateway", "scope": "kb:read"})
++    assert renewed.status == 200 and renewed.json()["trace"] == local.json()["trace"]
++    wider = call("POST", "/trust/v1/token", headers={"Authorization": f"Bearer {token}"},
++                 body={"audience": "kb-gateway", "scope": "kb:manage"})
++    assert wider.status == 403
++
++
++class _Upstream:
++    def __init__(self, handler):
++        self.handler = handler
++        self.requests: list[httpx.Request] = []
++
++    def client(self, *args, **kwargs):
++        def record(request):
++            self.requests.append(request)
++            return self.handler(request)
++
++        kwargs.pop("trust_env", None)
++        return _REAL_CLIENT(transport=httpx.MockTransport(record), **kwargs)
++
++
++def test_model_proxy_keeps_the_key_and_meters_usage(svc, monkeypatch):
++    monkeypatch.setattr(upstream, "models", lambda: [upstream.ModelRoute("qwen-plus", "https://llm.example.com/v1",
++                                                                          "sk-deployment")])
++    up = _Upstream(lambda r: httpx.Response(200, json={"choices": [], "usage": {"prompt_tokens": 7,
++                                                                                 "completion_tokens": 5}}))
++    monkeypatch.setattr(http_routes.httpx, "Client", up.client)
++    svc.store.remember(Principal("alice", "tenant-a"))
++    ticket = svc.ticket("alice", "team:demo")
++    resp = call("POST", "/trust/v1/llm/chat/completions", headers={"Authorization": f"Bearer {ticket}"},
++                body={"model": "", "messages": [{"role": "user", "content": "hi"}]})
++    assert resp.status == 200
++    sent = up.requests[0]
++    assert sent.headers["authorization"] == "Bearer sk-deployment"
++    assert json.loads(sent.content)["model"] == "qwen-plus"
++    assert svc.store.usage(group="user") == [{"user": "alice", "calls": 1, "prompt_tokens": 7,
++                                              "completion_tokens": 5, "total_tokens": 12}]
++    svc.store.set_participant("team:demo", enabled=False)
++    assert call("POST", "/trust/v1/llm/chat/completions", headers={"Authorization": f"Bearer {ticket}"},
++                body={"messages": []}).status == 403
++    assert call("POST", "/trust/v1/llm/chat/completions", body={"messages": []}).status == 401
++
++
++def test_streaming_usage_is_read_from_the_last_chunk(svc, monkeypatch):
++    monkeypatch.setattr(upstream, "models", lambda: [upstream.ModelRoute("m", "https://llm.example.com/v1", "k")])
++    sse = (b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'
++           b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\ndata: [DONE]\n\n')
++    up = _Upstream(lambda r: httpx.Response(200, content=sse, headers={"content-type": "text/event-stream"}))
++    monkeypatch.setattr(http_routes.httpx, "Client", up.client)
++    svc.store.remember(Principal("alice", "tenant-a"))
++    resp = call("POST", "/trust/v1/llm/chat/completions",
++                headers={"Authorization": f"Bearer {svc.ticket('alice', 'team:demo')}"},
++                body={"stream": True, "messages": []})
++    assert resp.wfile.getvalue() == sse
++    assert json.loads(up.requests[0].content)["stream_options"] == {"include_usage": True}
++    assert svc.store.usage(group="model")[0]["total_tokens"] == 5
++
++
++def test_connector_proxy_adds_credentials_and_a_delegation(svc, monkeypatch):
++    monkeypatch.setattr(upstream, "connector_route", lambda name: upstream.ConnectorRoute(
++        name, "http://kb-gateway.example.com/mcp/", {"Authorization": "Bearer svc-key"}, "kb-gateway")
++        if name == "kb-service" else None)
++    up = _Upstream(lambda r: httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}},
++                                            headers={"mcp-session-id": "m1"}))
++    monkeypatch.setattr(http_routes.httpx, "Client", up.client)
++    svc.store.remember(Principal("alice", "tenant-a"))
++    ticket = svc.ticket("alice", "mcp:kb-service")
++    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_knowledge"}}
++    resp = call("POST", "/trust/v1/mcp/kb-service/", headers={"X-Swarm-Ticket": ticket,
++                                                              "Content-Type": "application/json"}, body=message)
++    assert resp.status == 200 and resp.sent["mcp-session-id"] == "m1"
++    sent = up.requests[0]
++    assert str(sent.url) == "http://kb-gateway.example.com/mcp/"
++    assert sent.headers["authorization"] == "Bearer svc-key"
++    grant = svc.verify_delegation(sent.headers["x-delegation-token"], "kb-gateway")
++    assert (grant.principal.sub, grant.actor, grant.scopes) == ("alice", "mcp:kb-service", frozenset({"kb:read"}))
++    audit = svc.store.audit_entries(tenant="tenant-a")
++    assert any(e["action"] == "mcp.call" and e["target"] == "kb-service/search_knowledge" for e in audit)
++    assert call("POST", "/trust/v1/mcp/other/", headers={"X-Swarm-Ticket": ticket}, body=message).status == 404
++
++
++def test_admin_routes_need_swarm_admin(svc):
++    user = {"X-Identity-Assertion": assertion()}
++    admin = {"X-Identity-Assertion": assertion("root", roles=["swarm-admin"])}
++    svc.store.participant("agent:deepanalyze")
++    assert call("GET", "/trust/v1/admin/participants", headers=user).status == 403
++    assert [p["id"] for p in call("GET", "/trust/v1/admin/participants", headers=admin).json()["items"]] == [
++        "agent:deepanalyze"]
++    off = call("PUT", "/trust/v1/admin/participants/agent:deepanalyze", headers=admin, body={"enabled": False})
++    assert off.json()["enabled"] is False
++    entries = call("GET", "/trust/v1/admin/audit", headers=admin).json()["items"]
++    assert entries[0]["action"] == "participant.update"
++    assert call("GET", "/trust/v1/me", headers=user).json()["user"]["sub"] == "alice"
++
++
++def test_participants_write_their_own_audit_events(svc):
++    issued = svc.issue(Principal("alice", "tenant-a"), actor="agent:deepanalyze", audience="kb-gateway",
++                       scopes={"kb:read"})
++    resp = call("POST", "/trust/v1/audit", headers={"Authorization": f"Bearer {issued['token']}"},
++                body={"action": "analysis.done", "target": "report.md", "outcome": "allowed", "sub": "mallory"})
++    assert resp.status == 201
++    entry_ = svc.store.audit_entries(trace=issued["trace"])[0]
++    assert (entry_["user"], entry_["actor"]) == ("alice", "agent:deepanalyze")
++
++
++# ---- in-process hooks ------------------------------------------------------------------------------------------
++
++
++def test_hooks_are_unchanged_without_a_signed_in_user(svc, monkeypatch):
++    monkeypatch.setattr(runtime, "current_user", lambda: "")
++    mcp = {"name": "kb-service", "url": "http://kb-gateway.example.com/mcp/", "headers": {"Authorization": "x"}}
++    assert runtime.delegate_mcp_entry(mcp)["headers"] == {"X-Swarm-Ticket": ""}
++    pool = [{"model_name": "m", "api_key": "sk", "api_base_url": "https://llm.example.com", "api_provider": "OpenAI"}]
++    assert runtime.proxied_model_pool(pool, "team:demo") == pool
++    assert runtime.member_env("agent:deepanalyze") == {}
++
++
++def test_hooks_for_a_signed_in_user(svc, monkeypatch):
++    monkeypatch.setattr(runtime, "current_user", lambda: "alice")
++    svc.store.remember(Principal("alice", "tenant-a"))
++    mcp = {"name": "kb-service", "url": "http://kb-gateway.example.com/mcp/", "headers": {"Authorization": "x"}}
++    delegated = runtime.delegate_mcp_entry(mcp)
++    assert delegated["url"].endswith("/trust/v1/mcp/kb-service/")
++    assert svc.read_ticket(delegated["headers"]["X-Swarm-Ticket"])[1] == "mcp:kb-service"
++    assert runtime.delegate_mcp_entry({"name": "other", "url": "http://x"})["url"] == "http://x"
++    pool = [{"model_name": "m", "api_key": "sk", "api_base_url": "https://llm.example.com", "api_provider": "OpenAI"},
++            {"model_name": "c", "api_key": "ak", "api_base_url": "https://other.example.com", "api_provider": "anthropic"}]
++    proxied = runtime.proxied_model_pool(pool, "team:demo")
++    assert proxied[0]["api_key"].startswith("swt1.") and proxied[0]["api_base_url"].endswith("/trust/v1/llm")
++    assert proxied[1] == pool[1]
++    assert set(runtime.member_env("agent:deepanalyze")) == {"SWARM_TRUST_TICKET", "SWARM_TRUST_URL"}
++    assert runtime.team_actor({"team_name": "rnd helper"}) == "team:rnd-helper"
++    chinese = runtime.team_actor({"team_name": "研发助手"})
++    assert chinese.startswith("team:t") and chinese == runtime.team_actor({"team_name": "研发助手"})
++    assert chinese != runtime.team_actor({"team_name": "财务助手"})
++
++
++def test_session_owner_check(svc, monkeypatch):
++    metadata = pytest.importorskip("jiuwenswarm.server.runtime.session.session_metadata")
++
++    monkeypatch.setattr(metadata, "get_session_metadata", lambda sid, **_: {"user_id": "alice"})
++    assert runtime.session_owner_denial("s1", "alice") is None
++    assert runtime.session_owner_denial("s1", "bob") is not None
++    assert runtime.session_owner_denial("s1", "default") is None
++    assert runtime.session_owner_denial("", "bob") is None

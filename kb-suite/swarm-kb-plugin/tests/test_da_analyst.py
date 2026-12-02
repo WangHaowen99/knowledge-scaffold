@@ -354,7 +354,8 @@ async def test_deleted_conversation_stays_deleted(ext: Any, monkeypatch: pytest.
 
 
 async def test_page_leaving_does_not_cancel_its_question(ext: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    async def slow_kbs() -> list[dict[str, Any]]:
+    async def slow_kbs(token: str = "") -> list[dict[str, Any]]:
+        del token
         await asyncio.sleep(0.05)
         return [{"id": "kb1", "name": "k", "documents": 1, "backend": ""}]
 
@@ -803,7 +804,8 @@ async def test_empty_selection_means_every_knowledge_base(ext: Any, monkeypatch:
         {"id": "kb2", "name": "b", "documents": 1, "backend": ""},
     ]
 
-    async def list_kbs() -> list[dict[str, Any]]:
+    async def list_kbs(token: str = "") -> list[dict[str, Any]]:
+        del token
         return list(kbs)
 
     monkeypatch.setattr(ext, "_list_kbs", list_kbs)

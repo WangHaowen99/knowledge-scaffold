@@ -60,6 +60,7 @@ from openjiuwen.harness_providers.base import (
 from .bridge import McpBridge, passthrough
 from .config import DeepAnalyzeConfig
 from .mapping import DaItemTracker, DaTurnState, FileFetch, json_safe
+from .trust import DELEGATION_HEADER, TrustFailed, TurnIdentity, gateway_base
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +189,15 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._kb_catalog: tuple[float, tuple[str, ...]] | None = None
         self._items = DaItemTracker()  # workflow members, across turns
         self._files_dir: Path | None = None  # where pushed files land (host working directory)
+        self._identity = TurnIdentity(
+            actor=f"agent:{self.card.name}",
+            principal=config.trust_principal,
+            ticket=config.trust_ticket,
+            trust_url=config.trust_url,
+            gateway_url=gateway_base(config.kb_gateway_url, config.kb_catalog_url),
+            service_key=config.getenv(config.kb_catalog_key_env) if config.kb_catalog_key_env else "",
+            transport=transport,
+        )
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -308,16 +318,22 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
 
     # -- turn ----------------------------------------------------------------
 
-    async def _turn_kbs(self, turn: PendingTurn) -> list[str]:
+    async def _turn_kbs(self, turn: PendingTurn, delegation: str = "") -> list[str]:
         override = turn.content.metadata.get("kb_ids") if turn.content.metadata else None
         if isinstance(override, (list, tuple)):
             return [str(k) for k in override]
         if self._kb_ids:
             return list(self._kb_ids)
-        return await self._catalog_kbs()
+        return await self._catalog_kbs(delegation)
 
-    async def _catalog_kbs(self) -> list[str]:
-        """Every knowledge base of the tenant, from the configured catalog (cached briefly)."""
+    async def _turn_delegation(self) -> str:
+        """The user this turn runs for, bound to DA's session at kb-gateway ("" without Swarm trust)."""
+        token = await self._identity.token(self._session_id)
+        await self._identity.bind(self._session_id, token)
+        return token
+
+    async def _catalog_kbs(self, delegation: str = "") -> list[str]:
+        """Every knowledge base of the tenant (of the user, with a delegation), from the catalog (cached briefly)."""
         url = self._config.kb_catalog_url
         if not url:
             return []
@@ -326,6 +342,8 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             return list(cached[1])
         key_env = self._config.kb_catalog_key_env
         headers = {"Authorization": f"Bearer {self._config.getenv(key_env)}"} if key_env else {}
+        if delegation:
+            headers[DELEGATION_HEADER] = delegation
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
                 response = await client.get(url, headers=headers)
@@ -380,10 +398,11 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
 
     async def _open_run(self, turn: PendingTurn, text: str) -> httpx.Response:
         http = self._client()
+        delegation = await self._turn_delegation()
         body: dict[str, Any] = {
             "sessionId": self._session_id,
             "input": text,
-            "scope": {"kbIds": await self._turn_kbs(turn)},
+            "scope": {"kbIds": await self._turn_kbs(turn, delegation)},
         }
         if self._runtime_mcp:
             body["runtimeConfig"] = {
@@ -461,6 +480,8 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
 
         try:
             response = await self._open_run(turn, text)
+        except TrustFailed as exc:
+            return finish(failure=_error(str(exc), code="TRUST_REFUSED", category="auth_required"))
         except httpx.HTTPStatusError as exc:
             return finish(failure=_http_error(exc, self.engine_name))
         except httpx.HTTPError as exc:

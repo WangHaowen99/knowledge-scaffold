@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 00:00:00 +0800
+Subject: [PATCH 2/2] =?UTF-8?q?feat(trust):=20=E5=9C=A8=E5=85=A5=E5=8F=A3?=
+ =?UTF-8?q?=E3=80=81=E8=BF=9E=E6=8E=A5=E5=99=A8=E3=80=81=E5=9B=A2=E9=98=9F?=
+ =?UTF-8?q?=E5=92=8C=E4=BC=9A=E8=AF=9D=E5=88=86=E5=8F=91=E5=A4=84=E6=8E=A5?=
+ =?UTF-8?q?=E5=85=A5=E5=8F=AF=E4=BF=A1=E5=B1=82?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Web 入口在分发前调用可信层的入口检查
+- 主 agent 连接委托连接器时改走本机代理入口，带当前用户的票据
+- 团队模型池换成代理入口和票据，三方成员拿不到部署的模型密钥
+- 外部成员的环境变量里给出向 Swarm 换委托令牌的票据
+- 已登录用户不能往别人的会话里发请求
+---
+ jiuwenswarm/agents/harness/team/config_loader.py         | 7 +++++++
+ jiuwenswarm/agents/harness/team/team_manager.py          | 9 ++++++++-
+ jiuwenswarm/channels/web/app_web.py                      | 8 ++++++++
+ .../server/runtime/agent_adapter/interface_deep.py       | 4 ++++
+ jiuwenswarm/server/worker/execution_requests.py          | 5 +++++
+ 5 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/jiuwenswarm/agents/harness/team/config_loader.py b/jiuwenswarm/agents/harness/team/config_loader.py
+index ab66b5f69..8b4e34bf9 100644
+--- a/jiuwenswarm/agents/harness/team/config_loader.py
++++ b/jiuwenswarm/agents/harness/team/config_loader.py
+@@ -53,6 +53,13 @@ def _prepare_external_cli_agents(spec_dict: dict[str, Any]) -> None:
+     if not isinstance(entries, list):
+         return
+     apply_reported_models(entries)
++    from jiuwenswarm.trust.runtime import member_env
++
++    for entry in entries:
++        # trust on: how the member asks Swarm for delegation tokens for the user who runs the team
++        trust_env = member_env(f"agent:{entry.get('cli_agent')}") if isinstance(entry, dict) else {}
++        if trust_env:
++            entry["env"] = {**(entry.get("env") or {}), **trust_env}
+     custom_names = set(custom_agent_names())
+     if not custom_names:
+         return
+diff --git a/jiuwenswarm/agents/harness/team/team_manager.py b/jiuwenswarm/agents/harness/team/team_manager.py
+index 45873f08a..ae2ecaabe 100644
+--- a/jiuwenswarm/agents/harness/team/team_manager.py
++++ b/jiuwenswarm/agents/harness/team/team_manager.py
+@@ -2000,6 +2000,10 @@ class TeamManager:
+             }
+         ]
+         spec_dict["model_pool_strategy"] = "by_model_name"
++        from jiuwenswarm.trust.runtime import proxied_model_pool, team_actor
++
++        # trust on: members get the model proxy entry and a ticket, never the deployment's model key
++        spec_dict["model_pool"] = proxied_model_pool(spec_dict["model_pool"], team_actor(spec_dict))
+         # The stable selection is authoritative over stale template hints.
+         if isinstance(leader, dict):
+             leader["model_name"] = name
+@@ -2205,7 +2209,10 @@ class TeamManager:
+                 pool_entries.append(pool_entry.model_dump())
+ 
+             if pool_entries:
+-                spec_dict["model_pool"] = pool_entries
++                from jiuwenswarm.trust.runtime import proxied_model_pool, team_actor
++
++                # trust on: members get the model proxy entry and a ticket, never the deployment's model key
++                spec_dict["model_pool"] = proxied_model_pool(pool_entries, team_actor(spec_dict))
+                 spec_dict["model_pool_strategy"] = "by_model_name"
+ 
+         return TeamAgentSpec.model_validate(spec_dict)
+diff --git a/jiuwenswarm/channels/web/app_web.py b/jiuwenswarm/channels/web/app_web.py
+index 9604f9ce5..7c6d73504 100644
+--- a/jiuwenswarm/channels/web/app_web.py
++++ b/jiuwenswarm/channels/web/app_web.py
+@@ -557,6 +557,14 @@ class _SpaStaticHandler(SimpleHTTPRequestHandler):
+     api_target = ""
+     ws_target = ""
+     ws_disable_compress = False
++
++    def parse_request(self) -> bool:
++        """Parse, then let the trust layer's gate verify the caller before any dispatch (no-op when off)."""
++        if not super().parse_request():
++            return False
++        from jiuwenswarm.trust.entry import gate
++
++        return not gate(self)
+     # (projects.json mtime, resolved project_dir list)
+     _registered_project_dir_cache: tuple[float, list[Path]] | None = None
+ 
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+index 84e4bf646..0e220586b 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -6186,6 +6186,10 @@ class JiuWenSwarmDeepAdapter:
+         server_id_scope="jiuwenswarm" produces a stable server_id so reload
+         doesn't re-register a duplicate MCP server (process leak).
+         """
++        from jiuwenswarm.trust.runtime import delegate_mcp_entry
++
++        # trust on: a delegated connector is reached through the local proxy entry, for the current user
++        entry = delegate_mcp_entry(entry)
+         name = str(entry.get("name", "")).strip()
+         resolver = build_mcp_credential_resolver(name)
+         return build_mcp_server_config(
+diff --git a/jiuwenswarm/server/worker/execution_requests.py b/jiuwenswarm/server/worker/execution_requests.py
+index 625a29953..8d5f8e5d4 100644
+--- a/jiuwenswarm/server/worker/execution_requests.py
++++ b/jiuwenswarm/server/worker/execution_requests.py
+@@ -332,6 +332,11 @@ class ExecutionRequests:
+     ) -> None:
+         """Dispatch an already-parsed request. Used by Front after CONTROL_READY."""
+         denial = enterprise_only_denial(request.req_method)
++        if denial is None:
++            from jiuwenswarm.trust.runtime import session_owner_denial
++
++            denial = session_owner_denial(str(getattr(request, "session_id", "") or ""),
++                                          str(getattr(request, "user_id", "") or ""))
+         if denial is not None:
+             response = AgentResponse(
+                 request_id=request.request_id, channel_id=request.channel_id,

@@ -1,0 +1,82 @@
+{
+  "note": "Delegation-token verification vectors for swarm-trust/v1. Only the public key is kept; the signing key was thrown away.",
+  "now": 1893456000,
+  "issuer": "swarm",
+  "audience": "kb-gateway",
+  "type": "deleg+jwt",
+  "jwks": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "ZjwU8vO3PpP8Ho8GXe7AO-tb-jnceb_vzvmwRCAlJ-U",
+        "kid": "CiT_PWtrC0em1S7NZkmSh98cEdK8MvNvOO9YAEo33vo",
+        "alg": "EdDSA",
+        "use": "sig"
+      }
+    ]
+  },
+  "valid_claims": {
+    "iss": "swarm",
+    "aud": "kb-gateway",
+    "sub": "alice",
+    "name": "张三",
+    "tenant": "tenant-a",
+    "groups": [
+      "finance"
+    ],
+    "roles": [],
+    "act": {
+      "sub": "agent:deepanalyze"
+    },
+    "scope": "kb:read",
+    "sid": "sess-1",
+    "trace": "0123456789abcdef0123456789abcdef",
+    "iat": 1893455940,
+    "exp": 1893456540,
+    "gnt": 1893459600,
+    "jti": "vector-1"
+  },
+  "cases": [
+    {
+      "name": "valid",
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRlbGVnK2p3dCIsImtpZCI6IkNpVF9QV3RyQzBlbTFTN05aa21TaDk4Y0VkSzhNdk52T085WUFFbzMzdm8ifQ.eyJpc3MiOiJzd2FybSIsImF1ZCI6ImtiLWdhdGV3YXkiLCJzdWIiOiJhbGljZSIsIm5hbWUiOiLlvKDkuIkiLCJ0ZW5hbnQiOiJ0ZW5hbnQtYSIsImdyb3VwcyI6WyJmaW5hbmNlIl0sInJvbGVzIjpbXSwiYWN0Ijp7InN1YiI6ImFnZW50OmRlZXBhbmFseXplIn0sInNjb3BlIjoia2I6cmVhZCIsInNpZCI6InNlc3MtMSIsInRyYWNlIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJpYXQiOjE4OTM0NTU5NDAsImV4cCI6MTg5MzQ1NjU0MCwiZ250IjoxODkzNDU5NjAwLCJqdGkiOiJ2ZWN0b3ItMSJ9.RpdlpDMMOMhDW27glF8lEdu3Ethf0Bk19-n4QXOnpLIABqj84DEkVWg9_FmybHoYjFCaJCV2ge5vSlTJBDbiCA",
+      "expect": "valid"
+    },
+    {
+      "name": "wrong audience",
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRlbGVnK2p3dCIsImtpZCI6IkNpVF9QV3RyQzBlbTFTN05aa21TaDk4Y0VkSzhNdk52T085WUFFbzMzdm8ifQ.eyJpc3MiOiJzd2FybSIsImF1ZCI6InN3YXJtLWxsbSIsInN1YiI6ImFsaWNlIiwibmFtZSI6IuW8oOS4iSIsInRlbmFudCI6InRlbmFudC1hIiwiZ3JvdXBzIjpbImZpbmFuY2UiXSwicm9sZXMiOltdLCJhY3QiOnsic3ViIjoiYWdlbnQ6ZGVlcGFuYWx5emUifSwic2NvcGUiOiJrYjpyZWFkIiwic2lkIjoic2Vzcy0xIiwidHJhY2UiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImlhdCI6MTg5MzQ1NTk0MCwiZXhwIjoxODkzNDU2NTQwLCJnbnQiOjE4OTM0NTk2MDAsImp0aSI6InZlY3Rvci0xIn0.v8SF4_UOktSGb3rjeQNVo1hXxId7EBdm82m2Q5PyWSsXIO8CExKrbkEDkXypXFhd85E-Pve2xgDeLSdjxs2fBQ",
+      "expect": "wrong audience"
+    },
+    {
+      "name": "wrong issuer",
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRlbGVnK2p3dCIsImtpZCI6IkNpVF9QV3RyQzBlbTFTN05aa21TaDk4Y0VkSzhNdk52T085WUFFbzMzdm8ifQ.eyJpc3MiOiJvdGhlciIsImF1ZCI6ImtiLWdhdGV3YXkiLCJzdWIiOiJhbGljZSIsIm5hbWUiOiLlvKDkuIkiLCJ0ZW5hbnQiOiJ0ZW5hbnQtYSIsImdyb3VwcyI6WyJmaW5hbmNlIl0sInJvbGVzIjpbXSwiYWN0Ijp7InN1YiI6ImFnZW50OmRlZXBhbmFseXplIn0sInNjb3BlIjoia2I6cmVhZCIsInNpZCI6InNlc3MtMSIsInRyYWNlIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJpYXQiOjE4OTM0NTU5NDAsImV4cCI6MTg5MzQ1NjU0MCwiZ250IjoxODkzNDU5NjAwLCJqdGkiOiJ2ZWN0b3ItMSJ9.zyNj4Mqq8YNZf7EeGPm1t72qU2uzU6LK6gSNc73HAGbM0PI8Lf2vg6WEH42vOZWL4l6VsvWQVPvsYogfhJgoCQ",
+      "expect": "wrong issuer"
+    },
+    {
+      "name": "expired",
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRlbGVnK2p3dCIsImtpZCI6IkNpVF9QV3RyQzBlbTFTN05aa21TaDk4Y0VkSzhNdk52T085WUFFbzMzdm8ifQ.eyJpc3MiOiJzd2FybSIsImF1ZCI6ImtiLWdhdGV3YXkiLCJzdWIiOiJhbGljZSIsIm5hbWUiOiLlvKDkuIkiLCJ0ZW5hbnQiOiJ0ZW5hbnQtYSIsImdyb3VwcyI6WyJmaW5hbmNlIl0sInJvbGVzIjpbXSwiYWN0Ijp7InN1YiI6ImFnZW50OmRlZXBhbmFseXplIn0sInNjb3BlIjoia2I6cmVhZCIsInNpZCI6InNlc3MtMSIsInRyYWNlIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJpYXQiOjE4OTM0NTU5NDAsImV4cCI6MTg5MzQ1NTk2OSwiZ250IjoxODkzNDU5NjAwLCJqdGkiOiJ2ZWN0b3ItMSJ9.pc3qhsnhl66QxXZW5_bTNOafjiwC2RsKMIdD-CFja3UD8njxVQAseaz3gOyxSoGynPoQl9lbcMAwUGyjVlPAAA",
+      "expect": "expired"
+    },
+    {
+      "name": "signed by another key",
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRlbGVnK2p3dCIsImtpZCI6IkNpVF9QV3RyQzBlbTFTN05aa21TaDk4Y0VkSzhNdk52T085WUFFbzMzdm8ifQ.eyJpc3MiOiJzd2FybSIsImF1ZCI6ImtiLWdhdGV3YXkiLCJzdWIiOiJhbGljZSIsIm5hbWUiOiLlvKDkuIkiLCJ0ZW5hbnQiOiJ0ZW5hbnQtYSIsImdyb3VwcyI6WyJmaW5hbmNlIl0sInJvbGVzIjpbXSwiYWN0Ijp7InN1YiI6ImFnZW50OmRlZXBhbmFseXplIn0sInNjb3BlIjoia2I6cmVhZCIsInNpZCI6InNlc3MtMSIsInRyYWNlIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJpYXQiOjE4OTM0NTU5NDAsImV4cCI6MTg5MzQ1NjU0MCwiZ250IjoxODkzNDU5NjAwLCJqdGkiOiJ2ZWN0b3ItMSJ9.3AgG5s2ZU6pv_xA3ul6bZeGqf0IYRmVh-6AaIgwb5U98Uu9B9jHbp_AdNt4VY9E-qPciz-HSPfKw-vh8IRxfBw",
+      "expect": "bad signature"
+    },
+    {
+      "name": "alg none",
+      "token": "eyJhbGciOiJub25lIiwidHlwIjoiZGVsZWcrand0In0.eyJpc3MiOiAic3dhcm0iLCAiYXVkIjogImtiLWdhdGV3YXkiLCAic3ViIjogImFsaWNlIiwgIm5hbWUiOiAiXHU1ZjIwXHU0ZTA5IiwgInRlbmFudCI6ICJ0ZW5hbnQtYSIsICJncm91cHMiOiBbImZpbmFuY2UiXSwgInJvbGVzIjogW10sICJhY3QiOiB7InN1YiI6ICJhZ2VudDpkZWVwYW5hbHl6ZSJ9LCAic2NvcGUiOiAia2I6cmVhZCIsICJzaWQiOiAic2Vzcy0xIiwgInRyYWNlIjogIjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwgImlhdCI6IDE4OTM0NTU5NDAsICJleHAiOiAxODkzNDU2NTQwLCAiZ250IjogMTg5MzQ1OTYwMCwgImp0aSI6ICJ2ZWN0b3ItMSJ9.",
+      "expect": "unsupported alg"
+    },
+    {
+      "name": "wrong type",
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6IkNpVF9QV3RyQzBlbTFTN05aa21TaDk4Y0VkSzhNdk52T085WUFFbzMzdm8ifQ.eyJpc3MiOiJzd2FybSIsImF1ZCI6ImtiLWdhdGV3YXkiLCJzdWIiOiJhbGljZSIsIm5hbWUiOiLlvKDkuIkiLCJ0ZW5hbnQiOiJ0ZW5hbnQtYSIsImdyb3VwcyI6WyJmaW5hbmNlIl0sInJvbGVzIjpbXSwiYWN0Ijp7InN1YiI6ImFnZW50OmRlZXBhbmFseXplIn0sInNjb3BlIjoia2I6cmVhZCIsInNpZCI6InNlc3MtMSIsInRyYWNlIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJpYXQiOjE4OTM0NTU5NDAsImV4cCI6MTg5MzQ1NjU0MCwiZ250IjoxODkzNDU5NjAwLCJqdGkiOiJ2ZWN0b3ItMSJ9.iSaPwHqt2-0bcqWcM5vBa956S_pyxz7k7bN35o7jP3KGqRZdlkuVHc9dq8fsHwnuay4vYPKVfsY3omG_pMmqCQ",
+      "expect": "wrong type"
+    },
+    {
+      "name": "tampered claims",
+      "token": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRlbGVnK2p3dCIsImtpZCI6IkNpVF9QV3RyQzBlbTFTN05aa21TaDk4Y0VkSzhNdk52T085WUFFbzMzdm8ifQ.eyJpc3MiOiJzd2FybSIsImF1ZCI6ImtiLWdhdGV3YXkiLCJzdWIiOiJib2IiLCJuYW1lIjoi5byg5LiJIiwidGVuYW50IjoidGVuYW50LWEiLCJncm91cHMiOlsiZmluYW5jZSJdLCJyb2xlcyI6W10sImFjdCI6eyJzdWIiOiJhZ2VudDpkZWVwYW5hbHl6ZSJ9LCJzY29wZSI6ImtiOnJlYWQiLCJzaWQiOiJzZXNzLTEiLCJ0cmFjZSI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwiaWF0IjoxODkzNDU1OTQwLCJleHAiOjE4OTM0NTY1NDAsImdudCI6MTg5MzQ1OTYwMCwianRpIjoidmVjdG9yLTEifQ.RpdlpDMMOMhDW27glF8lEdu3Ethf0Bk19-n4QXOnpLIABqj84DEkVWg9_FmybHoYjFCaJCV2ge5vSlTJBDbiCA",
+      "expect": "bad signature"
+    }
+  ]
+}
