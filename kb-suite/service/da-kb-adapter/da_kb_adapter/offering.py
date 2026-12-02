@@ -35,7 +35,6 @@ PROBES: dict[str, tuple[str, str, str]] = {
     "quality_report": ("GET", KNOWLEDGE, f"/kbs/{_KB}/quality-report"),
     "preprocess": ("POST", KNOWLEDGE, f"/kbs/{_KB}/preprocess"),
     "preprocess.status": ("GET", KNOWLEDGE, f"/kbs/{_KB}/preprocess/status"),
-    "media": ("GET", KNOWLEDGE, f"/kbs/{_KB}/documents/{_DOC}/media-metadata"),
     "original": ("GET", KNOWLEDGE, f"/kbs/{_KB}/documents/{_DOC}/original"),
     "export": ("GET", KNOWLEDGE, f"/kbs/{_KB}/documents/{_DOC}/export/markdown"),
     "folder_delete": ("DELETE", KNOWLEDGE, f"/kbs/{_KB}/folder?path=probe"),
@@ -70,15 +69,16 @@ ACTION_NEEDS = {
     "regenerate_summary": ("regenerate_abstract",), "quality_audit": ("quality_audit",),
 }
 VIEWS = [
-    {"id": "overview", "scope": "document", "label": "概览", "media_type": "text/markdown"},
-    {"id": "structure_map", "scope": "document", "label": "结构", "media_type": "application/json", "renderer": "table"},
-    {"id": "media", "scope": "document", "label": "媒体信息", "media_type": "application/json", "renderer": "kv"},
+    {"id": "l1", "scope": "document", "label": "L1 概览与结构", "media_type": "text/markdown"},
     {"id": "quality_report", "scope": "kb", "label": "质量报告", "media_type": "application/json", "renderer": "table"},
     {"id": "timeline", "scope": "kb", "label": "时间线", "media_type": "application/json", "renderer": "timeline"},
 ]
-# the overview is read through /api/knowledge pages, which every backend serves
-VIEW_NEEDS = {"overview": (), "structure_map": ("structure_map",), "media": ("media",),
-              "quality_report": ("quality_report",), "timeline": ("timeline",)}
+# L1 is read through /api/knowledge pages, which every backend serves
+VIEW_NEEDS = {"l1": (), "quality_report": ("quality_report",), "timeline": ("timeline",)}
+# The page's summary and text tabs under DA's level names. The text tab holds the contract's L1, which
+# search hits point into: DA's full text (L2), or for a parsed document its structure page, which is
+# that same full text in Markdown. DA's own L1 is the view above.
+TAB_LABELS = {"summary": "L0 摘要", "content": "L2 全文"}
 # contract format -> (DA export format, file name suffix); "md" falls back to the L1 text, so it is always there
 EXPORTS = {
     "md": ("markdown", ".md"), "json": ("raw-json", ".json"), "doctags": ("doctags", ".doctags.txt"),

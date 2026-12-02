@@ -136,7 +136,6 @@ class FakeDaExtras:
         self.pre_status: dict = {"running": False, "lastReport": None}
         self.report_md: str | None = None
         self.audited = False
-        self.media: dict = {"type": None}
         self.anchors: dict[str, dict] = {}
         self.structure_map: list = []
         self.events: list = []
@@ -300,8 +299,6 @@ class FakeDaExtras:
             return _json(200, {"kbId": "k1", "documents": [
                 {"docId": "d1", "filename": "泵房规程.md", "qualityAudit": audit},
                 {"docId": "d2", "filename": "坏.pdf", "qualityAudit": None}]})
-        if path == "/kbs/k1/documents/d1/media-metadata":
-            return _json(200, self.media)
         if path == "/kbs/k1/documents/d1/download":
             return httpx.Response(
                 200,
@@ -761,7 +758,8 @@ def test_capabilities_declare_what_da_serves(client):
         "quality_audit",
     ]
     assert all(a["confirm"] for a in caps["actions"] if a["id"] in {"reindex", "rebuild_embeddings", "preprocess"})
-    assert [v["id"] for v in caps["views"]] == ["overview", "structure_map", "media", "quality_report", "timeline"]
+    assert [v["id"] for v in caps["views"]] == ["l1", "quality_report", "timeline"]
+    assert caps["tab_labels"] == {"summary": "L0 摘要", "content": "L2 全文"}
     assert caps["export_formats"] == ["md", "json", "doctags", "manifest"]
     props = caps["settings_schema"]["properties"]
     assert set(props) == {"models", "providers", "processing", "pipelines", "docling", "mineru", "vlm"}
@@ -788,7 +786,7 @@ def test_platform_without_da_ts_routes_drops_those_features(monkeypatch):
         caps = c.get("/v1/capabilities").json()
         assert "settings" not in caps["features"] and caps["settings_schema"] is None
         assert [a["id"] for a in caps["actions"]] == ["process_pending", "reindex", "rebuild_embeddings"]
-        assert [v["id"] for v in caps["views"]] == ["overview", "structure_map", "media", "timeline"]
+        assert [v["id"] for v in caps["views"]] == ["l1", "timeline"]
         # the platform cannot export; markdown still comes from the L1 text
         assert caps["export_formats"] == ["md"]
         assert {"wiki.read", "jobs", "evidence", "folders.delete", "documents.file.range"} <= set(caps["features"])
@@ -1054,35 +1052,34 @@ def test_job_ids_never_reach_da_unchecked(client, fake):
 # ---- views ---------------------------------------------------------------------------------------
 
 
-def test_document_views(client, fake):
-    r = client.get("/v1/documents/da_d1/views/overview")
+def test_the_l1_view_of_a_plain_document_is_its_overview(client):
+    r = client.get("/v1/documents/da_d1/views/l1")
     assert r.status_code == 200 and r.text == OVERVIEW and r.headers["content-type"].startswith("text/markdown")
-    assert client.get("/v1/documents/da_d1/views/structure_map").status_code == 404
-    fake.extras.structure_map = [
-        {
-            "id": "s1",
-            "title": "泵房规程",
-            "anchors": [{"id": "d1:heading:0", "type": "heading", "preview": "泵房规程", "lineStart": 0}],
-        }
-    ]
-    rows = client.get("/v1/documents/da_d1/views/structure_map").json()["items"]
-    assert rows == [{"章节": "泵房规程", "类型": "标题", "内容": "泵房规程", "锚点": "da_d1:heading:0"}]
-    assert client.get("/v1/documents/da_d1/views/media").status_code == 404
-    fake.extras.media = {
-        "type": "audio",
-        "audio": {
-            "duration": 30,
-            "speakers": ["甲"],
-            "turns": [{"speaker": "甲", "text": "压力正常", "start": 1, "end": 3}],
-        },
-    }
-    media = client.get("/v1/documents/da_d1/views/media").json()
-    assert media["类型"] == "音频" and media["对话"] == [{"开始": 1, "结束": 3, "说话人": "甲", "内容": "压力正常"}]
+    # the views DA used to show beside it are gone
+    for gone in ("overview", "structure_map", "media"):
+        assert client.get(f"/v1/documents/da_d1/views/{gone}").status_code == 501, gone
 
 
-def test_overview_view_is_empty_for_structured_documents(monkeypatch):
-    with _client(FakeDa(structured=True), monkeypatch) as c:
-        assert c.get("/v1/documents/da_d1/views/overview").status_code == 404
+def test_pictures_held_as_base64_stay_out_of_the_text(monkeypatch):
+    fake, client = _structured(monkeypatch)
+    picture = "![](data:image/jpeg;base64," + "QUJD" * 20000 + ")"
+    fake.extras.l1_text = STRUCTURED.replace("本规程适用于一号机组。", f"本规程适用于一号机组。{picture}")
+    fake.extras.pages["p-md"]["content"] = fake.extras.l1_text
+    with client as c:
+        text = c.get("/v1/documents/da_d1/content", params={"level": "L1"}).text
+        chunks = c.get("/v1/documents/da_d1/chunks").json()
+        view = c.get("/v1/documents/da_d1/views/l1").text
+    assert "base64" not in text and "本规程适用于一号机组。[图片]" in text
+    # same lines as DA's text, so DA's anchors and line numbers still fit
+    assert text.count("\n") == fake.extras.l1_text.count("\n")
+    assert chunks["total"] == 1 and "base64" not in chunks["items"][0]["content"]
+    assert view == text
+
+
+def test_the_l1_view_of_a_parsed_document_is_its_structure_page(monkeypatch):
+    fake, client = _structured(monkeypatch)
+    with client as c:
+        assert c.get("/v1/documents/da_d1/views/l1").text == STRUCTURED
 
 
 def test_kb_views(client, fake):
@@ -1503,7 +1500,7 @@ def test_pages_das_model_fenced_whole_show_as_markdown_with_links(client, fake):
     assert client.get("/v1/kbs/da_k1/wiki/pages").json()["items"][0]["summary"] == "泵房规程摘要"
     assert client.get("/v1/documents/da_d1").json()["summary"] == "泵房规程摘要"
     assert client.get("/v1/documents/da_d1/content", params={"level": "L0"}).text == "泵房规程摘要"
-    assert client.get("/v1/documents/da_d1/views/overview").text == "# 结构化概览\n\n循环泵出口压力偏低。"
+    assert client.get("/v1/documents/da_d1/views/l1").text == "# 结构化概览\n\n循环泵出口压力偏低。"
 
 
 def test_wiki_search_hits_are_not_merged_with_each_other():
@@ -1743,6 +1740,16 @@ def test_parser_items_from_mineru_and_docling():
         ]
     }
     assert match_item(raw_items(mineru), "补水量异常增大时排查") == {"page": 2, "bbox": [50.0, 60.0, 300.0, 80.0]}
+    # a table's cells and footnote count as its text; a table continued from the last page has none of its own
+    cells = "<table><tr><td>泵号</td><td>扬程&amp;流量</td></tr></table>"
+    table = {"type": "table", "bbox": [40, 100, 500, 300], "blocks": [
+        {"type": "table_body", "lines": [{"spans": [{"type": "table", "html": cells}]}]},
+        {"type": "table_footnote", "lines": [{"spans": [{"content": "注：示例数据"}]}]},
+    ]}
+    continued = {"type": "table", "bbox": [40, 50, 500, 90],
+                 "blocks": [{"type": "table_body", "lines": [], "lines_deleted": True}]}
+    tables = raw_items({"pdf_info": [{"para_blocks": [table]}, {"para_blocks": [continued]}]})
+    assert tables == [{"text": "泵号扬程流量注示例数据", "page": 1, "bbox": [40.0, 100.0, 500.0, 300.0]}]
     items = raw_items(DOCLING)
     # a passage holding several items gets the box around them
     merged = match_item(items, "示例换热站运行规程\n循环水泵轴承温度超过 75 摄氏度时应立即停泵检查。")
@@ -1931,3 +1938,54 @@ def test_wiki_page_text_links_its_linked_pages(monkeypatch):
     # the heading and the page's own name stay plain; the summary has no link syntax
     assert page["content"] == "# 循环泵\n\n类型: 设备\n\n出现上下文:\n- 循环泵向[[entity/e2|冷却塔]]供水\n- 冷却塔回水"
     assert page["summary"] == "类型: 设备"
+
+
+def test_pdf_chunks_name_the_page_and_the_box_around_their_text(monkeypatch):
+    fake, client = _structured(monkeypatch)
+    fake.docs[0] = {**fake.docs[0], "filename": "泵房规程.pdf", "file_type": "pdf"}
+    fake.extras.raw = DOCLING
+    with client as c:
+        c.get("/v1/kbs/da_k1/documents")
+        chunk = c.get("/v1/documents/da_d1/chunks").json()["items"][0]
+        c.get("/v1/documents/da_d1/chunks")
+    # both items of the page lie in the one chunk: the box holds them both (top-left origin)
+    assert chunk["source_locators"] == [{"page": 1, "bbox": [72.0, 67.62, 378.0, 231.35]}]
+    assert fake.extras.raw_reads == 1
+
+
+def test_chunks_of_documents_without_pages_read_no_parser_json(monkeypatch):
+    fake, client = _structured(monkeypatch)
+    fake.extras.raw = DOCLING
+    with client as c:
+        chunk = c.get("/v1/documents/da_d1/chunks").json()["items"][0]
+    assert chunk["source_locators"] == [] and fake.extras.raw_reads == 0
+
+
+def test_chunk_locators_skip_repeated_items_and_follow_long_paragraphs():
+    from da_kb_adapter.mapping import chunk_locators
+
+    items = [
+        {"text": "第一节总则", "page": 1, "bbox": [10.0, 10.0, 100.0, 20.0]},
+        {"text": "页眉文字", "page": 1, "bbox": [0.0, 0.0, 50.0, 5.0]},
+        {"text": "第二节运行要求", "page": 2, "bbox": [10.0, 30.0, 120.0, 40.0]},
+        {"text": "页眉文字", "page": 2, "bbox": [0.0, 0.0, 50.0, 5.0]},
+        {"text": "很长的一段说明文字跨过了分块的边界还在继续写下去", "page": 3, "bbox": [5.0, 50.0, 200.0, 90.0]},
+    ]
+    texts = ["第一节 总则\n页眉文字", "第二节 运行要求\n页眉文字", "很长的一段说明文字跨过了", "分块的边界还在继续写下去"]
+    first, second, head, tail = chunk_locators("pdf", texts, items)
+    assert first == [{"page": 1, "bbox": [10.0, 10.0, 100.0, 20.0]}]
+    assert second == [{"page": 2, "bbox": [10.0, 30.0, 120.0, 40.0]}]
+    # both pieces of a paragraph cut in two take the paragraph: their first words lie in it
+    paragraph = [{"page": 3, "bbox": [5.0, 50.0, 200.0, 90.0]}]
+    assert head == paragraph and tail == paragraph
+    assert chunk_locators("pptx", texts[:1], items) == [[{"slide": 1}]]
+    assert chunk_locators("docx", texts[:1], items) == [[]] and chunk_locators("pdf", texts[:1], []) == [[]]
+
+
+def test_document_counts_are_read_only_when_asked(monkeypatch):
+    fake, client = _structured(monkeypatch)
+    with client as c:
+        plain = c.get("/v1/documents/da_d1").json()
+        counted = c.get("/v1/documents/da_d1", params={"counts": "true"}).json()
+    assert plain["chunk_count"] is None and plain["l1_chars"] is None
+    assert counted["l1_chars"] == len(STRUCTURED) and counted["chunk_count"] == len(split_chunks(STRUCTURED))

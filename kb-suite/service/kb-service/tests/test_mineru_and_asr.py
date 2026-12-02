@@ -309,12 +309,14 @@ async def _text_docreader(file_name, file_type, data, *, engine="builtin") -> Pa
 
 SCANNED_MD = "# 第一章\n\n第一页的合成正文 Alpha\n\n第二页的合成正文 Beta\n\n<table><tr><td>合成表格 Delta</td></tr></table>\n"
 SCANNED_CONTENT = [
-    {"type": "text", "text": "第一章", "text_level": 1, "page_idx": 0},
-    {"type": "text", "text": "第一页的合成正文 Alpha", "page_idx": 0},
+    {"type": "text", "text": "第一章", "text_level": 1, "page_idx": 0, "bbox": [100, 50, 400, 80]},
+    {"type": "text", "text": "第一页的合成正文 Alpha", "page_idx": 0, "bbox": [100, 120, 900, 200]},
     # Not in md_content; matching its text further down would skip page 2.
-    {"type": "footer", "text": "Delta", "page_idx": 0},
-    {"type": "text", "text": "第二页的合成正文 Beta", "page_idx": 1},
-    {"type": "table", "table_body": "<table><tr><td>合成表格 Delta</td></tr></table>", "page_idx": 2},
+    {"type": "footer", "text": "Delta", "page_idx": 0, "bbox": [100, 950, 300, 980]},
+    {"type": "text", "text": "第二页的合成正文 Beta", "page_idx": 1, "bbox": [120, 100, 880, 160]},
+    # a box outside the page is dropped, the page is kept
+    {"type": "table", "table_body": "<table><tr><td>合成表格 Delta</td></tr></table>", "page_idx": 2,
+     "bbox": [0, 0, 1200, 90]},
 ]
 
 
@@ -326,11 +328,17 @@ def test_scanned_pdf_is_read_again_by_mineru(mineru, monkeypatch):
     assert result.title == "合成扫描件"
     assert result.metadata["ocr_reason"] == "scanned_pdf" and result.metadata["page_count"] == "3"
     assert form_field(fake.forms[0], "parse_method") == "ocr"
-    pages = {b.locator["page"]: result.markdown[b.start: b.end] for b in result.source_blocks}
+    pages: dict[int, str] = {}
+    for b in result.source_blocks:
+        pages[b.locator["page"]] = pages.get(b.locator["page"], "") + result.markdown[b.start: b.end]
     assert sorted(pages) == [1, 2, 3]
     assert pages[1].startswith("# 第一章") and "Alpha" in pages[1]
     assert "Beta" in pages[2] and "Delta" in pages[3]
     assert all(b.locator["type"] == "pdf" for b in result.source_blocks)
+    # each item keeps its box, as fractions of the page
+    assert [b.locator.get("bbox") for b in result.source_blocks] == [
+        [0.1, 0.05, 0.4, 0.08], [0.1, 0.12, 0.9, 0.2], [0.12, 0.1, 0.88, 0.16], None
+    ]
 
 
 def test_text_pdf_stays_with_docreader(mineru, monkeypatch):

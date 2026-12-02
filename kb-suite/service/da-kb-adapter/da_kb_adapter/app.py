@@ -109,6 +109,8 @@ class DaKb:
         self.client = client
         # doc id -> kb id; DA has no "get document" route, documents are listed per knowledge base
         self.doc_kb: dict[str, str] = {}
+        # doc id -> file type, noted whenever documents are listed
+        self.doc_types: dict[str, str] = {}
         # (doc id, updated_at) -> L0; DA lists documents without their summaries
         self._summaries: dict[tuple[str, str], str | None] = {}
         self._gate = asyncio.Semaphore(SUMMARY_CONCURRENCY)
@@ -170,6 +172,7 @@ class DaKb:
         docs = (await self.json("GET", f"/kbs/{segment(kb_id, '知识库')}/documents") or {}).get("documents") or []
         for doc in docs:
             self.doc_kb[doc["id"]] = kb_id
+            self.doc_types[doc["id"]] = (doc.get("file_type") or "").lower()
         return docs
 
     async def _scan(self, doc_id: str) -> tuple[str, dict]:
@@ -254,6 +257,19 @@ class DaKb:
         if page.get("pageType") != "overview":
             return None
         return {**page, "content": mapping.unfence(page.get("content") or "")}
+
+    async def level1(self, kb_id: str, doc_id: str) -> str:
+        """DA's L1 page of a document: the LLM overview of a plain document, the structure page of a parsed one."""
+
+        overview = await self.overview(kb_id, doc_id)
+        if overview:
+            return overview.get("content") or ""
+        found = await self.expand(kb_id, doc_id, "L1")
+        if found:
+            page = await self.page(kb_id, found["pageId"])
+            if page.get("pageType") in mapping.L1_STRUCTURE:
+                return mapping.without_inline_images(found.get("content") or "")
+        return ""
 
     async def _probe(self, method: str, api: str, path: str) -> bool | None:
         try:
@@ -454,8 +470,10 @@ class DaKb:
         if found:
             page = await self.page(kb_id, found["pageId"])
             if page.get("pageType") in mapping.L1_STRUCTURE:
-                return found.get("content") or ""
-        return await self.fulltext(kb_id, doc_id) or (found or {}).get("content") or ""
+                return mapping.without_inline_images(found.get("content") or "")
+        text = await self.fulltext(kb_id, doc_id) or (found or {}).get("content") or ""
+        # pictures stay out of the text everything reads (chunks, structure, grep, evidence, the agent's reading)
+        return mapping.without_inline_images(text)
 
     async def health(self) -> bool:
         try:
@@ -554,6 +572,7 @@ def _router() -> APIRouter:
             "config_schema": None,
             "actions": offer["actions"],
             "views": offer["views"],
+            "tab_labels": offering.TAB_LABELS,
             "export_formats": offer["export_formats"],
             "settings_schema": await da().settings_schema(offer["settings"]),
             "search_options_schema": mapping.SEARCH_OPTIONS_SCHEMA,
@@ -633,13 +652,18 @@ def _router() -> APIRouter:
         return {"items": items, "total": len(docs)}
 
     @router.get("/documents/{doc_id}")
-    async def get_doc(doc_id: str) -> dict:
+    async def get_doc(doc_id: str, counts: bool = False) -> dict:
         raw = ids().inp(doc_id, "文档")
         kb_id, doc = await da().locate(raw)
-        summary = (
-            await da().summary(kb_id, raw, str(doc.get("updated_at") or "")) if doc.get("status") == "ready" else None
-        )
-        return mapping.doc_view(doc, kb_id, ids(), summary=summary)
+        ready = doc.get("status") == "ready"
+        summary = await da().summary(kb_id, raw, str(doc.get("updated_at") or "")) if ready else None
+        view = mapping.doc_view(doc, kb_id, ids(), summary=summary)
+        if counts and ready:
+            # both come from reading the whole text, so only a caller that shows them asks
+            l1 = await da().l1(kb_id, raw)
+            view["l1_chars"] = len(l1)
+            view["chunk_count"] = len(await asyncio.to_thread(mapping.split_chunks, l1))
+        return view
 
     @router.get("/documents/{doc_id}/content")
     async def get_content(doc_id: str, level: str = Query("L1", pattern="^L[012]$")) -> PlainTextResponse:
@@ -702,9 +726,18 @@ def _router() -> APIRouter:
         if not located:
             # no anchors of DA's own: those of content.structure, which evidence resolves as well
             located = await asyncio.to_thread(mapping.block_anchors, l1, doc_id)
+        file_type = da().doc_types.get(raw)
+        if file_type is None:
+            file_type = ((await da().locate(raw))[1].get("file_type") or "").lower()
+        # the parser JSON is read once per text: a document parsed again has a new one
+        parsed = await da().raw_items(kb_id, raw, f"l1:{hash(l1)}") if file_type in mapping.PAGED_TYPES else []
+        places = await asyncio.to_thread(mapping.chunk_locators, file_type, [text for _, _, text in pieces], parsed)
         window = list(enumerate(pieces))[offset:offset + limit]
-        items = [mapping.chunk_view(raw, seq, line, text, ids(), mapping.anchor_for(located, start, start + len(text)))
-                 for seq, (line, start, text) in window]
+        items = [
+            mapping.chunk_view(raw, seq, line, text, ids(), mapping.anchor_for(located, start, start + len(text)),
+                               places[seq])
+            for seq, (line, start, text) in window
+        ]
         return {"items": items, "total": len(pieces), "offset": offset}
 
     @router.get("/documents/{doc_id}/file")
@@ -1444,23 +1477,11 @@ async def _view_kb(view: str, raw_kb: str) -> Response:
 
 
 async def _view_doc(view: str, raw_doc: str) -> Response:
-    kb_id = await da().kb_of(raw_doc)
-    if view == "overview":
-        page = await da().overview(kb_id, raw_doc)
-        if not page or not page.get("content"):
-            raise ProviderError(404, "not_found", "这篇文档没有概览")
-        return PlainTextResponse(page["content"], media_type="text/markdown; charset=utf-8")
-    base = f"/kbs/{segment(kb_id)}/documents/{segment(raw_doc)}"
-    if view == "structure_map":
-        data = await da().json("GET", f"{base}/structure-map", api=PREVIEW) or {}
-        rows = mapping.structure_rows(data.get("structureMap") or [], ids())
-        if not rows:
-            raise ProviderError(404, "not_found", "这篇文档没有结构信息")
-        return JSONResponse({"items": rows})
-    found = mapping.media_view(await da().json("GET", f"{base}/media-metadata") or {})
-    if found is None:
-        raise ProviderError(404, "not_found", "这篇文档不是音视频或图片")
-    return JSONResponse(found)
+    # the one document view, DA's L1 (``offering.VIEWS``)
+    text = await da().level1(await da().kb_of(raw_doc), raw_doc)
+    if not text:
+        raise ProviderError(404, "not_found", "这篇文档还没有 L1 内容")
+    return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
 
 
 async def _settings_raw() -> dict:

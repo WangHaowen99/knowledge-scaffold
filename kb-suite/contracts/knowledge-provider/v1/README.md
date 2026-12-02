@@ -135,8 +135,10 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 | `parse_status` | string | `pending` / `processing` / `completed` / `failed` / `cancelled` |
 | `error_message` | string \| null | |
 | `summary` | string \| null | L0 |
-| `chunk_count` | int | 分块数。适配服务在后端不直接给出时自己统计填写，知识库页据此显示 |
+| `chunk_count` | int \| null | 分块数。适配服务在后端不直接给出时自己统计填写，知识库页据此显示；要读全文才能算出时为 null，见下 |
 | `l1_chars` | int \| null | L1 正文长度，未知时为 null |
+
+`GET /v1/documents/{doc_id}?counts=true`：要读全文或全部分块才能算出 `chunk_count`、`l1_chars` 的后端，只在带这个参数时计算并填写（文档已解析完成时）；列表和不带参数的读取不计算，免得拖慢检索工具对文档的查询。已经直接有这两个数的后端忽略这个参数。
 | `created_at`、`processed_at` | string \| null | |
 
 入库：
@@ -300,6 +302,14 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 ```
 
 `GET /v1/{kbs|documents}/{id}/views/{view}` 返回声明的 `media_type`。这篇文档或这个知识库还没有该视图时返回 404 `not_found`（不是错误，页面显示为空）。`application/json` 视图的形状由后端决定，页面只做通用展示（表格或键值）；需要专门展示的，在 `label` 之外加 `"renderer": "timeline" | "table" | "kv"` 提示。
+
+文档视图在文档详情里排在「摘要」和「正文」两个页签之间。后端对这两个页签有自己的叫法时，在 capabilities 里声明 `tab_labels`，页面换上这个名字，内容不变：
+
+```json
+"tab_labels": {"summary": "L0 摘要", "content": "L2 全文"}
+```
+
+只认 `summary`（L0 摘要）和 `content`（L1 正文，检索结果的行号指向它）。DA 知识管线用它把三层显示成 L0、L1、L2：契约的 L1 正文就是 DA 的全文（L2），DA 自己的 L1（概览或结构页）是文档视图 `l1`。
 
 ### 9.4 后端设置（`settings`）
 
