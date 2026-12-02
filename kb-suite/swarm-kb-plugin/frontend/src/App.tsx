@@ -2,6 +2,7 @@ import { Check, Database, MoreHorizontal, Plus, Search, Upload, X } from 'lucide
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import FilesTab from './FilesTab';
 import KbTree, { useFolders } from './KbTree';
+import { parseKbRoute, resolveKbRoute, type KbRoute } from './route';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
 import MineruSettings from './MineruSettings';
@@ -304,6 +305,18 @@ function Shell() {
   const [treeUpload, setTreeUpload] = useState<string | null>(null);
   const treeInput = useRef<HTMLInputElement>(null);
   const backends = useBackends();
+  // `#/kbs/…` from another plugin's page (route.ts); cleared once followed so the same link works again
+  const [route, setRoute] = useState<KbRoute | null>(() => parseKbRoute(window.location.hash));
+  const followed = useCallback(() => {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    setRoute(null);
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseKbRoute(window.location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   useEffect(() => {
     const off = rpc.onStatus(setConnected);
@@ -329,6 +342,53 @@ function Shell() {
   useEffect(() => {
     void loadKbs();
   }, [loadKbs]);
+
+  useEffect(() => {
+    if (!route || !kbs) return undefined;
+    let live = true;
+    const list = async (kbId: string, q?: string) =>
+      (await rpc.call<{ items: DocumentItem[] }>('docs.list', { kb_id: kbId, q, limit: 200 })).items;
+    resolveKbRoute(route, kbs, list)
+      .then((found) => {
+        if (!live) return;
+        if (!found.kb) {
+          notify(route.kbName ? `找不到知识库「${route.kbName}」` : '找不到这个知识库', true);
+          followed();
+          return;
+        }
+        // as choosing the knowledge base in the tree, then the document where it sits (openInTree)
+        setCreating(false);
+        setSelected(found.kb);
+        setFolder('');
+        setOpenDoc(null);
+        setOpenPlace(null);
+        setTab('files');
+        setSearchText('');
+        setSearchQuery('');
+        if (!found.doc) {
+          if (route.title) notify(`知识库里找不到「${route.title}」`, true);
+          followed();
+          return;
+        }
+        const target = kbs.find((k) => k.id === found.kb) ?? null;
+        const docId = found.doc;
+        return rpc.call<DocumentItem>('docs.get', { doc_id: docId }).then((doc) => {
+          if (!live) return;
+          setFolder(offers(target, 'folders') ? normFolder(doc.folder_path) : '');
+          setOpenPlace(found.focus ? { docId: doc.id, focus: found.focus } : null);
+          setOpenDoc(doc.id);
+          followed();
+        });
+      })
+      .catch((err) => {
+        if (!live) return;
+        notify(errorText(err), true);
+        followed();
+      });
+    return () => {
+      live = false;
+    };
+  }, [route, kbs, notify, followed]);
 
   const kb = useMemo(() => kbs?.find((k) => k.id === selected) ?? null, [kbs, selected]);
   const manyBackends = (backends?.length ?? 0) > 1;

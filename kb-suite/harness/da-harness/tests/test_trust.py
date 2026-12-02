@@ -139,3 +139,14 @@ async def test_no_identity_no_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     await run_turn(harness)
     assert not world.token_requests and not world.bindings
     await harness.stop()
+
+
+async def test_main_conversation_ticket_comes_from_the_context_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The main conversation's external harness gets its ticket in ``HarnessContext.env``, not in the config."""
+    world = World()
+    world.run_stream = sse(TEXT_TURN)
+    harness = build(world, monkeypatch)
+    await harness.start(context(env={"SWARM_TRUST_TICKET": "main-chat-ticket"}))
+    await run_turn(harness)
+    assert world.token_requests[0].headers["x-swarm-ticket"] == "main-chat-ticket"
+    await harness.stop()

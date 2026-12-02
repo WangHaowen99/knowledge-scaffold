@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 20:44:45 +0800
+Subject: [PATCH 3/3] feat(harness): project reference items in the IO adapter
+
+A third-party harness that consults knowledge bases, packages, data
+sources or scripts during a turn reports them as a reference item (the
+whole list each time). HarnessIOAdapter now turns it into a
+references.updated chunk {"items": [{kind, title, meta, locked, id?}]}.
+
+The data comes from another process, so the list is rebuilt from known
+fields: entries without a title are skipped, labels are cut to 256
+characters, a kind that is not a short lowercase word reads as other, and
+at most 100 entries are kept. No in-process DeepAgent emits this chunk; a
+host that does not know it drops it.
+---
+ openjiuwen/harness_providers/io_adapter.py    | 12 +++--
+ .../harness_providers/item_projection.py      | 44 ++++++++++++++++++-
+ .../harness_providers/test_io_adapter.py      | 18 ++++++++
+ .../harness_providers/test_item_projection.py | 38 ++++++++++++++++
+ 4 files changed, 108 insertions(+), 4 deletions(-)
+
+diff --git a/openjiuwen/harness_providers/io_adapter.py b/openjiuwen/harness_providers/io_adapter.py
+index 7963c4df..f9892b96 100644
+--- a/openjiuwen/harness_providers/io_adapter.py
++++ b/openjiuwen/harness_providers/io_adapter.py
+@@ -7,7 +7,7 @@ DeepAgent hosts speak a narrow dialect: inputs are user text or an
+ ``InteractiveInput`` answering a pending interrupt; outputs are
+ ``OutputSchema`` chunks (``llm_output`` / ``llm_reasoning`` / ``tool_call`` /
+ ``tool_result`` / ``__interaction__``, and ``todo.updated`` / ``subagent_updated`` /
+-``subagent_activity`` / ``file.delivered`` for the provider items checked in
++``subagent_activity`` / ``file.delivered`` / ``references.updated`` for the provider items checked in
+ :mod:`openjiuwen.harness_providers.item_projection`).  :class:`HarnessIOAdapter` translates
+ that dialect to and from the provider-neutral protocol so any third-party
+ harness can be driven exactly like an in-process DeepAgent.
+@@ -74,10 +74,13 @@ from openjiuwen.harness_protocol import (
+ from openjiuwen.harness_providers.item_projection import (
+     FILE_DELIVERED,
+     FILE_ITEM,
++    REFERENCE_ITEM,
++    REFERENCES_UPDATED,
+     SUBAGENT_ITEM,
+     TODO_ITEM,
+     TODO_UPDATED,
+     file_payload,
++    reference_payload,
+     subagent_chunk,
+     todo_payload,
+ )
+@@ -566,7 +569,7 @@ class HarnessIOAdapter:
+         )
+ 
+     def _project_item(self, item_id: str | None, item: ItemLifecycleEvent) -> OutputSchema | None:
+-        if item.item_type in (TODO_ITEM, SUBAGENT_ITEM):
++        if item.item_type in (TODO_ITEM, SUBAGENT_ITEM, REFERENCE_ITEM):
+             return self._project_panel_item(item)
+         if item.item_type != "tool":
+             return None
+@@ -605,12 +608,15 @@ class HarnessIOAdapter:
+         return None
+ 
+     def _project_panel_item(self, item: ItemLifecycleEvent) -> OutputSchema | None:
+-        """Project a ``todo`` list or a ``subagent`` status or progress step."""
++        """Project a ``todo`` list, a ``reference`` list, or a ``subagent`` status or progress step."""
+         data = json_value_to_builtin(item.data)
+         projected: tuple[str, dict[str, Any]] | None = None
+         if isinstance(data, dict) and item.item_type == TODO_ITEM:
+             todos = todo_payload(data)
+             projected = None if todos is None else (TODO_UPDATED, todos)
++        elif isinstance(data, dict) and item.item_type == REFERENCE_ITEM:
++            references = reference_payload(data)
++            projected = None if references is None else (REFERENCES_UPDATED, references)
+         elif isinstance(data, dict):
+             projected = subagent_chunk(data, parent_session_id=self._host_session_id)
+         if projected is None:
+diff --git a/openjiuwen/harness_providers/item_projection.py b/openjiuwen/harness_providers/item_projection.py
+index b5171ead..161d72b9 100644
+--- a/openjiuwen/harness_providers/item_projection.py
++++ b/openjiuwen/harness_providers/item_projection.py
+@@ -4,7 +4,7 @@
+ """Check the provider items a host shows as a todo list, sub-agents or files.
+ 
+ A third-party harness reports these as ``ItemLifecycleEvent`` items of type
+-``todo``, ``subagent`` and ``file``. Their data comes from another process, so
++``todo``, ``subagent``, ``file`` and ``reference`` (what the turn consulted). Their data comes from another process, so
+ every field is validated, bounded and rebuilt here before
+ :class:`~openjiuwen.harness_providers.io_adapter.HarnessIOAdapter` emits it as
+ an ``OutputSchema`` chunk. Fields only the host can know (the parent session,
+@@ -23,6 +23,7 @@ from typing import Any
+ TODO_ITEM = "todo"
+ SUBAGENT_ITEM = "subagent"
+ FILE_ITEM = "file"
++REFERENCE_ITEM = "reference"
+ 
+ # Chunk types. The two sub-agent ones equal SUBAGENT_UPDATED_EVENT_TYPE and
+ # SUBAGENT_ACTIVITY_EVENT_TYPE of openjiuwen.harness.subagent_runtime, which an
+@@ -32,12 +33,15 @@ TODO_UPDATED = "todo.updated"
+ SUBAGENT_UPDATED = "subagent_updated"
+ SUBAGENT_ACTIVITY = "subagent_activity"
+ FILE_DELIVERED = "file.delivered"
++# No in-process DeepAgent reports references; a host shows them next to the skills it used.
++REFERENCES_UPDATED = "references.updated"
+ 
+ MAX_TODOS = 200
+ MAX_TEXT_CHARS = 2000
+ MAX_LABEL_CHARS = 256
+ MAX_ID_CHARS = 256
+ MAX_PATH_CHARS = 4096
++MAX_REFERENCES = 100
+ 
+ _TODO_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
+ _SUBAGENT_STATUSES = frozenset({"running", "idle", "closed"})
+@@ -45,6 +49,7 @@ _TURN_OUTCOMES = frozenset({"completed", "failed", "cancelled"})
+ _CLOSED_REASONS = _TURN_OUTCOMES | {"manual", "evicted", "parent_ended"}
+ _ACTIVITY_KINDS = frozenset({"tool_call", "tool_result", "thinking", "error", "truncated"})
+ _MIME_TYPE = re.compile(r"^[\w.+-]+/[\w.+-]+$")
++_REFERENCE_KIND = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+ 
+ 
+ def _text(value: Any, limit: int) -> str:
+@@ -113,6 +118,40 @@ def todo_payload(data: dict[str, Any]) -> dict[str, Any] | None:
+     return {"todos": todos}
+ 
+ 
++def reference_payload(data: dict[str, Any]) -> dict[str, Any] | None:
++    """``{"items": [...]}`` for a ``reference`` item, or None when ``items`` is not a list.
++
++    Every item carries the whole list of what the turn consulted (a knowledge
++    base, a package, a data source, a script ...). Entries without a title are
++    skipped and at most MAX_REFERENCES are kept; a kind that is not a short
++    lowercase word reads as ``other``.
++    """
++    raw = data.get("items")
++    if not isinstance(raw, list):
++        return None
++    items: list[dict[str, Any]] = []
++    for entry in raw:
++        if len(items) == MAX_REFERENCES:
++            break
++        if not isinstance(entry, dict):
++            continue
++        title = _label(entry.get("title"))
++        if not title:
++            continue
++        kind = entry.get("kind")
++        reference: dict[str, Any] = {
++            "kind": kind if isinstance(kind, str) and _REFERENCE_KIND.match(kind) else "other",
++            "title": title,
++            "meta": _label(entry.get("meta")),
++            "locked": entry.get("locked") is True,
++        }
++        reference_id = _identifier(entry.get("id"))
++        if reference_id is not None:
++            reference["id"] = reference_id
++        items.append(reference)
++    return {"items": items}
++
++
+ def subagent_chunk(data: dict[str, Any], *, parent_session_id: str) -> tuple[str, dict[str, Any]] | None:
+     """The ``(chunk type, payload)`` of a ``subagent`` item, or None when it is malformed.
+ 
+@@ -240,12 +279,15 @@ def file_payload(data: dict[str, Any], *, cwd: str | None) -> dict[str, Any] | N
+ __all__ = [
+     "FILE_DELIVERED",
+     "FILE_ITEM",
++    "REFERENCES_UPDATED",
++    "REFERENCE_ITEM",
+     "SUBAGENT_ACTIVITY",
+     "SUBAGENT_ITEM",
+     "SUBAGENT_UPDATED",
+     "TODO_ITEM",
+     "TODO_UPDATED",
+     "file_payload",
++    "reference_payload",
+     "subagent_chunk",
+     "todo_payload",
+ ]
+diff --git a/tests/unit_tests/harness_providers/test_io_adapter.py b/tests/unit_tests/harness_providers/test_io_adapter.py
+index fb6c881e..4f1e5d54 100644
+--- a/tests/unit_tests/harness_providers/test_io_adapter.py
++++ b/tests/unit_tests/harness_providers/test_io_adapter.py
+@@ -738,3 +738,21 @@ async def test_unknown_and_malformed_items_are_dropped() -> None:
+     chunks = await _drain(adapter)
+ 
+     assert [(chunk.type, chunk.index) for chunk in chunks] == [("tool_call", 0)]
++
++
++@pytest.mark.asyncio
++async def test_reference_items_project_to_a_reference_list() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(HarnessContext(agent_name="worker", agent_id="agent", host_session_id="host", system_prompt=""))
++    references = {"items": [{"kind": "kb", "title": "Operations knowledge base", "meta": "3 citations"}]}
++    await harness.emit(_item("reference", references), item_id="run-1:reference")
++    await harness.emit(_item("reference", {"items": "malformed"}), item_id="run-1:reference")
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.payload) for chunk in chunks] == [
++        ("references.updated",
++         {"items": [{"kind": "kb", "title": "Operations knowledge base", "meta": "3 citations", "locked": False}]}),
++    ]
+diff --git a/tests/unit_tests/harness_providers/test_item_projection.py b/tests/unit_tests/harness_providers/test_item_projection.py
+index eb10a31b..fdd472e7 100644
+--- a/tests/unit_tests/harness_providers/test_item_projection.py
++++ b/tests/unit_tests/harness_providers/test_item_projection.py
+@@ -18,11 +18,14 @@ from openjiuwen.harness.subagent_runtime.status_events import (
+ )
+ from openjiuwen.harness_providers.item_projection import (
+     MAX_ID_CHARS,
++    MAX_LABEL_CHARS,
++    MAX_REFERENCES,
+     MAX_TEXT_CHARS,
+     MAX_TODOS,
+     SUBAGENT_ACTIVITY,
+     SUBAGENT_UPDATED,
+     file_payload,
++    reference_payload,
+     subagent_chunk,
+     todo_payload,
+ )
+@@ -320,3 +323,38 @@ def test_symlink_out_of_the_working_directory_is_dropped(tmp_path: Path) -> None
+         pytest.skip("symlinks are not permitted here")
+ 
+     assert file_payload({"path": str(link)}, cwd=str(workspace)) is None
++
++
++def test_reference_list_is_rebuilt_from_known_fields() -> None:
++    data = {
++        "items": [
++            {"id": "pkg_1@1.3.0", "kind": "package", "title": " Heat station ontology v1.3.0 ", "meta": "locked",
++             "locked": True, "extra": "dropped"},
++            {"kind": "KB!", "title": "Operations knowledge base", "meta": 3, "locked": "yes"},
++            {"kind": "script", "meta": "no title"},
++            "not an object",
++        ]
++    }
++
++    assert reference_payload(data) == {
++        "items": [
++            {"id": "pkg_1@1.3.0", "kind": "package", "title": "Heat station ontology v1.3.0", "meta": "locked",
++             "locked": True},
++            {"kind": "other", "title": "Operations knowledge base", "meta": "", "locked": False},
++        ]
++    }
++
++
++@pytest.mark.parametrize("items", [None, "a list as text", {"title": "x"}])
++def test_reference_item_without_a_list_is_dropped(items: object) -> None:
++    assert reference_payload({"items": items}) is None
++
++
++def test_reference_list_is_bounded() -> None:
++    long_title = "t" * (MAX_LABEL_CHARS + 10)
++    data = {"items": [{"kind": "kb", "title": long_title}] * (MAX_REFERENCES + 5)}
++
++    items = reference_payload(data)["items"]
++
++    assert len(items) == MAX_REFERENCES
++    assert len(items[0]["title"]) == MAX_LABEL_CHARS

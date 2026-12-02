@@ -1,0 +1,21 @@
+{
+  "packages": [
+    {
+      "name": "换热站运维本体",
+      "description": "换热站运维的对象、操作、规则、指标和脚本（完全合成的示例）",
+      "owner": "local",
+      "owner_name": "我",
+      "root": "heat-station-ops",
+      "versions": ["1.2.0", "1.3.0"],
+      "materials": "materials.json",
+      "access": {
+        "tenant_read": false,
+        "members": [
+          {"type": "group", "id": "dispatch", "name": "调度中心", "role": "asker", "size": 6},
+          {"type": "group", "id": "operation-team", "name": "运行班组", "role": "asker", "size": 24},
+          {"type": "group", "id": "modeling-team", "name": "建模组", "role": "builder", "size": 3}
+        ]
+      }
+    }
+  ]
+}

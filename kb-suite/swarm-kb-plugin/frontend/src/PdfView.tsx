@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { hold, readRange, readWhole, tooLarge, type Progress } from './fileStore';
-import { MAX_PREVIEW_BYTES, bboxStyle, type Focus } from './preview';
+import { MAX_PREVIEW_BYTES, bboxStyle, pagesAround, passageBoxes, type Focus, type PdfTextRun } from './preview';
 
 type PdfJs = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 
@@ -79,6 +79,8 @@ interface BoxLayer {
   onPick?: (id: string) => void;
 }
 
+const NO_MARKS: number[][] = [];
+
 function Page({
   pdf,
   n,
@@ -87,6 +89,7 @@ function Page({
   active,
   box,
   layer,
+  marks = NO_MARKS,
 }: {
   pdf: PDFDocumentProxy;
   n: number;
@@ -95,6 +98,8 @@ function Page({
   active: boolean;
   box: number[] | null;
   layer?: BoxLayer;
+  /** a passage found by its text (usePassageMarks), line by line */
+  marks?: number[][];
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [own, setOwn] = useState<Size | null>(null);
@@ -146,8 +151,46 @@ function Page({
           );
         })}
       {hit ? <div className="pdf-hit" style={hit} /> : null}
+      {marks.map((m, i) => {
+        const style = bboxStyle(m, scale, shown);
+        return style ? <div key={i} className="pdf-mark" style={style} /> : null;
+      })}
     </div>
   );
+}
+
+type Marks = { page: number; boxes: number[][] };
+
+/**
+ * A passage given as text (no box from the backend): looked up in the text of its page, then the pages next to
+ * it, and marked line by line.
+ */
+function usePassageMarks(pdf: PDFDocumentProxy, focus?: Focus): Marks | null {
+  const [marks, setMarks] = useState<Marks | null>(null);
+  const text = focus?.bbox ? undefined : focus?.text;
+  useEffect(() => {
+    setMarks(null);
+    if (!text) return undefined;
+    let alive = true;
+    void (async () => {
+      for (const n of pagesAround(focus?.page, pdf.numPages)) {
+        const page = await pdf.getPage(n);
+        const viewport = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        const runs = content.items.filter((item): item is PdfTextRun & typeof item => 'str' in item);
+        const boxes = passageBoxes(runs, viewport.transform, text);
+        if (!alive) return;
+        if (boxes) {
+          setMarks({ page: n, boxes });
+          return;
+        }
+      }
+    })().catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [pdf, focus?.page, text]);
+  return marks;
 }
 
 // the pager under the page, and the stage's padding around it
@@ -175,6 +218,7 @@ export function PdfPages({ pdf, focus, layer }: { pdf: PDFDocumentProxy; focus?:
   const [room, setRoom] = useState<Size>({ width: 0, height: 0 });
   const [current, setCurrent] = useState(() => focus?.page ?? 1);
   const [typed, setTyped] = useState<string | null>(null);
+  const marks = usePassageMarks(pdf, focus);
   const count = pdf.numPages;
 
   useEffect(() => {
@@ -201,10 +245,11 @@ export function PdfPages({ pdf, focus, layer }: { pdf: PDFDocumentProxy; focus?:
 
   const go = (n: number) => setCurrent(Math.min(count, Math.max(1, n)));
 
-  // evidence: its page
+  // evidence: its page, or the page its passage was found on
   useEffect(() => {
-    if (focus?.page) go(focus.page);
-  }, [focus?.page, count]);
+    const page = marks?.page ?? focus?.page;
+    if (page) go(page);
+  }, [focus?.page, marks?.page, count]);
 
   // a chunk picked elsewhere (the chunk list, a search hit): the page it starts on
   const activeBox = layer?.boxes.find((b) => b.id === layer.active);
@@ -229,6 +274,7 @@ export function PdfPages({ pdf, focus, layer }: { pdf: PDFDocumentProxy; focus?:
             active
             box={focus?.page === current ? focus.bbox ?? null : null}
             layer={layer}
+            marks={marks?.page === current ? marks.boxes : NO_MARKS}
           />
         ) : null}
       </div>

@@ -1,43 +1,101 @@
 # JiuwenSwarm 开发版运行镜像：从 develop 源码构建（参照仓库自带的 docker/Dockerfile.claw）。
-# 构建时打上 patches/ 里的可信层补丁（swarm-trust/v1）。补丁基于 patches/BASE 记的提交，
-# 打不上就构建失败；补丁默认关闭（JIUWENSWARM_TRUST_MODE=off），关闭时 Swarm 行为不变。
+# 构建时在源码上打 patches/*.patch（可信层 swarm-trust/v1、三方专家 provider 白名单、前端插件出口、
+# 右侧面板、RSI 优化三方智能体），在 agent-core 源码上打 patches/agent-core/*.patch（三方 harness 的
+# todo、file、reference 条目投影，RSI 的 harness provider 执行后端），装好 Swarm 后用它覆盖 Swarm 依赖装的
+# openjiuwen。补丁基于 patches/BASE、patches/agent-core/BASE 记的提交（后者等于 Swarm 基线钉住的
+# openjiuwen），打不上就构建失败；各补丁默认不改变 Swarm 行为（可信层 JIUWENSWARM_TRUST_MODE=off，
+# 白名单只加配置里列的 provider，前端出口没有插件时什么都不渲染）。
 # 构建上下文：
-#   swarm-src   git archive 导出的 jiuwenswarm 源码
-#   da-harness  本仓库的 DeepAnalyze harness provider，打成 wheel，启动后经 Swarm 的自定义 agent 上传接口安装
-#   lf-harness  Loop Forest 的 provider（复用 da-harness 的实现），同样打成 wheel
+#   swarm-src          git archive 导出的 jiuwenswarm 源码
+#   agent-core-src     git archive 导出的 agent-core 源码，提交为 patches/agent-core/BASE
+#   da-harness         本仓库的 DeepAnalyze harness provider，打成 wheel：启动后经自定义 agent 上传接口装给团队，
+#                      同时 pip 装进镜像，主对话里的专家「DeepAnalyze」用它
+#   lf-harness         Loop Forest 的 provider（复用 da-harness 的实现），同样打成 wheel
+#   onto-harness       建模、消费两个 provider（一份代码，两个 wheel：kb-modeling、kb-consumer），pip 装进镜像
+#   swarm-onto-plugin  本体包插件：plugin/kb_onto（bundled 前端 + 插件后端，构建前放进源码树 extensions/kb_onto）、
+#                      manager（本体包页，构建产物作为插件的 iframe 页面）、experts（三个专家包）、
+#                      system-package（系统插件包 kb-onto-settings）；provision_swarm.py 启动后安装专家和系统插件包
 ARG NODE_IMAGE=docker.1ms.run/library/node:22-slim
 ARG PYTHON_IMAGE=docker.1ms.run/library/python:3.11-slim
 
-FROM ${NODE_IMAGE} AS web
-ARG NPM_REGISTRY=https://registry.npmmirror.com
-COPY --from=swarm-src . /src
-WORKDIR /src/jiuwenswarm/channels/web/frontend
-RUN npm ci --registry=${NPM_REGISTRY} --no-audit --no-fund --loglevel=error && npm run build
-
-FROM ${PYTHON_IMAGE}
+FROM ${PYTHON_IMAGE} AS base
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONUNBUFFERED=1
-
-# openjiuwen 等依赖是 gitcode 上的 git 地址，安装时需要 git。
+# openjiuwen 等依赖是 gitcode 上的 git 地址，安装时需要 git；打补丁也用它。
 RUN sed -i 's#deb.debian.org#mirrors.tuna.tsinghua.edu.cn#g' /etc/apt/sources.list.d/debian.sources \
  && apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
+# 打好补丁的源码：前端构建和 Python 安装都用它，前端补丁才会进前端产物。
+FROM base AS src
 COPY --from=swarm-src . /opt/src/jiuwenswarm
-COPY --from=web /src/jiuwenswarm/channels/web/frontend/dist /opt/src/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
-COPY patches /opt/src/swarm-patches
+COPY patches/BASE patches/*.patch /opt/src/swarm-patches/
 RUN cd /opt/src/jiuwenswarm \
  && for patch in /opt/src/swarm-patches/*.patch; do \
       git apply --check "$patch" || { echo "patch $(basename "$patch") does not apply: build against $(cat /opt/src/swarm-patches/BASE)" >&2; exit 1; }; \
       git apply "$patch"; \
-    done \
- && pip install --no-cache-dir /opt/src/jiuwenswarm && rm -rf /opt/src/jiuwenswarm /opt/src/swarm-patches
+    done
+# bundled 插件 kb_onto 放进源码树，前端构建时被编进主包（目录还没有时跳过）
+COPY --from=swarm-onto-plugin . /opt/src/swarm-onto-plugin
+RUN if [ -d /opt/src/swarm-onto-plugin/plugin/kb_onto ]; then \
+      cp -R /opt/src/swarm-onto-plugin/plugin/kb_onto /opt/src/jiuwenswarm/jiuwenswarm/extensions/kb_onto; \
+    else echo "swarm-onto-plugin/plugin/kb_onto not found: building without the kb-onto plugin"; fi
+
+# 打好补丁的 agent-core 源码（单独一个阶段：只改 agent-core 补丁时，Swarm 的安装层不用重来）
+FROM base AS agent-core
+COPY --from=agent-core-src . /opt/src/agent-core
+COPY patches/agent-core /opt/src/agent-core-patches
+RUN cd /opt/src/agent-core \
+ && for patch in /opt/src/agent-core-patches/*.patch; do \
+      git apply --check "$patch" || { echo "agent-core patch $(basename "$patch") does not apply: build against $(cat /opt/src/agent-core-patches/BASE)" >&2; exit 1; }; \
+      git apply "$patch"; \
+    done
+
+FROM ${NODE_IMAGE} AS web
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+COPY --from=src /opt/src/jiuwenswarm /src
+WORKDIR /src/jiuwenswarm/channels/web/frontend
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --registry=${NPM_REGISTRY} --no-audit --no-fund --loglevel=error && npm run build
+# 本体包页（manager）：Vite 构建，产物作为插件 kb_onto 的 iframe 页面（frontend/dist/manager，入口 manager/index.html）
+COPY --from=swarm-onto-plugin . /opt/plugin
+RUN --mount=type=cache,target=/root/.npm \
+    mkdir -p /opt/manager-dist \
+ && if [ -f /opt/plugin/manager/package.json ]; then \
+      cd /opt/plugin/manager && npm ci --registry=${NPM_REGISTRY} --no-audit --no-fund --loglevel=error \
+      && npm run build && cp -R dist/. /opt/manager-dist/; \
+    else echo "swarm-onto-plugin/manager not found: no manager pages"; fi
+
+FROM base
+COPY --from=src /opt/src/jiuwenswarm /opt/src/jiuwenswarm
+COPY --from=web /src/jiuwenswarm/channels/web/frontend/dist /opt/src/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
+# kb_onto 整个目录覆盖到装好的包里，pyproject 的 package-data 不收的文件（页面产物等）也在。
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install /opt/src/jiuwenswarm \
+ && if [ -d /opt/src/jiuwenswarm/jiuwenswarm/extensions/kb_onto ]; then \
+      pkg="$(python -c 'import jiuwenswarm, pathlib; print(pathlib.Path(jiuwenswarm.__file__).resolve().parent)')" \
+      && cp -R /opt/src/jiuwenswarm/jiuwenswarm/extensions/kb_onto/. "$pkg/extensions/kb_onto/"; \
+    fi \
+ && rm -rf /opt/src/jiuwenswarm
+# 打过补丁的 agent-core 覆盖 Swarm 依赖装的 openjiuwen（同一提交，不带依赖）
+COPY --from=agent-core /opt/src/agent-core /opt/src/agent-core
+RUN pip install --no-cache-dir --no-deps --force-reinstall /opt/src/agent-core \
+ && python -c "from openjiuwen.harness_providers.item_projection import REFERENCES_UPDATED; from openjiuwen.rsi.harness_rsi.evaluator import HarnessProviderExecutionBackend" \
+ && rm -rf /opt/src/agent-core
+COPY --from=web /opt/manager-dist /opt/src/manager-dist
+RUN pkg="$(python -c 'import jiuwenswarm, pathlib; print(pathlib.Path(jiuwenswarm.__file__).resolve().parent)')" \
+ && if [ -d "$pkg/extensions/kb_onto" ] && [ -n "$(ls -A /opt/src/manager-dist)" ]; then \
+      mkdir -p "$pkg/extensions/kb_onto/frontend/dist/manager" \
+      && cp -R /opt/src/manager-dist/. "$pkg/extensions/kb_onto/frontend/dist/manager/"; \
+    fi \
+ && rm -rf /opt/src/manager-dist
 
 COPY --from=da-harness pyproject.toml /opt/src/da-harness/pyproject.toml
 COPY --from=da-harness deepanalyze_harness /opt/src/da-harness/deepanalyze_harness
 RUN pip wheel --no-cache-dir --no-deps -w /opt/kb-suite/wheels /opt/src/da-harness \
+ && pip install --no-cache-dir --no-deps /opt/kb-suite/wheels/deepanalyze_harness-*.whl \
  && rm -rf /opt/src/da-harness
 
 # 第二个引擎的 provider（loopforest）：自带一份同版本的 deepanalyze_harness 共用实现
@@ -46,6 +104,32 @@ COPY --from=lf-harness loopforest_harness /opt/src/lf-harness/loopforest_harness
 COPY --from=da-harness deepanalyze_harness /opt/src/lf-harness/deepanalyze_harness
 RUN pip wheel --no-cache-dir --no-deps -w /opt/kb-suite/wheels /opt/src/lf-harness \
  && rm -rf /opt/src/lf-harness
+
+# 建模、消费两个 provider：一份代码，各打一个只有一个入口点的包，pip 装进镜像（主对话的三方专家用）
+COPY --from=onto-harness onto_harness /opt/src/kb-modeling/onto_harness
+COPY --from=onto-harness packaging/kb-modeling/pyproject.toml /opt/src/kb-modeling/pyproject.toml
+COPY --from=onto-harness onto_harness /opt/src/kb-consumer/onto_harness
+COPY --from=onto-harness packaging/kb-consumer/pyproject.toml /opt/src/kb-consumer/pyproject.toml
+RUN pip install --no-cache-dir --no-deps /opt/src/kb-modeling /opt/src/kb-consumer \
+ && rm -rf /opt/src/kb-modeling /opt/src/kb-consumer
+
+# 专家包和系统插件包：provision_swarm.py 启动后经 Swarm 的公开接口安装
+COPY --from=swarm-onto-plugin experts /opt/kb-suite/experts
+COPY --from=swarm-onto-plugin system-package /opt/src/system-package
+RUN python - <<'PY'
+import json, pathlib, zipfile
+root = pathlib.Path("/opt/src/system-package")
+version = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["package"]["version"]
+out = pathlib.Path("/opt/kb-suite/extension-pkgs")
+out.mkdir(parents=True, exist_ok=True)
+shipped = {"manifest.json", "README.md", "README_EN.md", "assets", "kb_onto_settings"}
+with zipfile.ZipFile(out / f"kb-onto-settings-{version}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if path.is_file() and relative.parts[0] in shipped and "__pycache__" not in relative.parts:
+            archive.write(path, relative.as_posix())
+PY
+RUN rm -rf /opt/src/system-package
 
 COPY entrypoint.sh /usr/local/bin/swarm-entrypoint.sh
 COPY configure_swarm.py provision_swarm.py /usr/local/bin/

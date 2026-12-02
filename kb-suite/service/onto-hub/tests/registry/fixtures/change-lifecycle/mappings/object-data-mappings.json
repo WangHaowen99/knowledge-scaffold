@@ -1,0 +1,256 @@
+{
+  "schema_version": "0.1",
+  "default_provider_alias": "data",
+  "objects": {
+    "工程变更": {
+      "provider_alias": "data",
+      "resource": "change_order",
+      "primary_key": [
+        "change_id"
+      ],
+      "fields": {
+        "change_id": {
+          "source": "change_id",
+          "type": "string",
+          "required": true
+        },
+        "family": {
+          "source": "family",
+          "type": "string",
+          "required": true
+        },
+        "batch": {
+          "source": "batch",
+          "type": "string",
+          "required": true
+        },
+        "configuration": {
+          "source": "configuration",
+          "type": "string",
+          "required": true
+        },
+        "sequence_min": {
+          "source": "sequence_min",
+          "type": "number",
+          "required": true
+        },
+        "sequence_max": {
+          "source": "sequence_max",
+          "type": "number",
+          "required": true
+        },
+        "approved_at": {
+          "source": "approved_at",
+          "type": "datetime",
+          "required": true
+        },
+        "notice_hours": {
+          "source": "notice_hours",
+          "type": "number",
+          "required": true
+        },
+        "technical_effective_at": {
+          "source": "technical_effective_at",
+          "type": "datetime",
+          "required": true
+        },
+        "execution_approved_at": {
+          "source": "execution_approved_at",
+          "type": "datetime",
+          "required": true
+        },
+        "execution_recorded_at": {
+          "source": "execution_recorded_at",
+          "type": "datetime",
+          "required": true
+        },
+        "execution_valid_from": {
+          "source": "execution_valid_from",
+          "type": "datetime",
+          "required": true
+        },
+        "execution_valid_to": {
+          "source": "execution_valid_to",
+          "type": "datetime",
+          "required": true
+        },
+        "recorded_at": {
+          "source": "recorded_at",
+          "type": "datetime",
+          "required": true
+        }
+      },
+      "policy": {
+        "read_only": true,
+        "max_rows": 200
+      }
+    },
+    "变更条目": {
+      "provider_alias": "data",
+      "resource": "design_line",
+      "primary_key": [
+        "design_line_id"
+      ],
+      "fields": {
+        "design_line_id": {
+          "source": "design_line_id",
+          "type": "string",
+          "required": true
+        },
+        "change_id": {
+          "source": "change_id",
+          "type": "string",
+          "required": true
+        },
+        "action": {
+          "source": "action",
+          "type": "string",
+          "required": true
+        },
+        "old_material_id": {
+          "source": "old_material_id",
+          "type": "string",
+          "required": false,
+          "value_binding_ref": "old-material-code"
+        },
+        "old_material_name": {
+          "source": "old_material_name",
+          "type": "string",
+          "required": false
+        },
+        "old_qty": {
+          "source": "old_qty",
+          "type": "number",
+          "required": true
+        },
+        "new_material_id": {
+          "source": "new_material_id",
+          "type": "string",
+          "required": false,
+          "value_binding_ref": "new-material-code"
+        },
+        "new_material_name": {
+          "source": "new_material_name",
+          "type": "string",
+          "required": false
+        },
+        "new_qty": {
+          "source": "new_qty",
+          "type": "number",
+          "required": true
+        },
+        "instruction": {
+          "source": "instruction",
+          "type": "string",
+          "required": true
+        }
+      },
+      "policy": {
+        "read_only": true,
+        "max_rows": 200
+      }
+    },
+    "产品": {
+      "provider_alias": "data",
+      "resource": "product",
+      "primary_key": [
+        "product_id"
+      ],
+      "fields": {
+        "product_id": {
+          "source": "product_id",
+          "type": "string",
+          "required": true
+        },
+        "change_id": {
+          "source": "change_id",
+          "type": "string",
+          "required": true
+        },
+        "family": {
+          "source": "family",
+          "type": "string",
+          "required": true
+        },
+        "batch": {
+          "source": "batch",
+          "type": "string",
+          "required": true
+        },
+        "configuration": {
+          "source": "configuration",
+          "type": "string",
+          "required": true
+        },
+        "sequence": {
+          "source": "sequence",
+          "type": "number",
+          "required": true
+        },
+        "promise_at": {
+          "source": "promise_at",
+          "type": "datetime",
+          "required": true
+        },
+        "baseline_state": {
+          "source": "baseline_state",
+          "type": "string",
+          "required": true
+        },
+        "preparation": {
+          "source": "preparation",
+          "type": "string",
+          "required": true
+        },
+        "recorded_at": {
+          "source": "recorded_at",
+          "type": "datetime",
+          "required": true
+        },
+        "delivered_at": {
+          "source": "delivered_at",
+          "type": "datetime",
+          "required": false
+        },
+        "delivery_quality_id": {
+          "source": "delivery_quality_id",
+          "type": "string",
+          "required": false
+        },
+        "delivery_recorded_at": {
+          "source": "delivery_recorded_at",
+          "type": "datetime",
+          "required": false
+        },
+        "delivery_note": {
+          "source": "delivery_note",
+          "type": "string",
+          "required": false
+        },
+        "delivery_preparation": {
+          "source": "delivery_preparation",
+          "type": "string",
+          "required": false
+        }
+      },
+      "policy": {
+        "read_only": true,
+        "max_rows": 200
+      }
+    }
+  },
+  "value_bindings": {
+    "old-material-code": {
+      "provider_alias": "data",
+      "resource": "design_line",
+      "value_field": "old_material_id",
+      "semantic_field": "old_material_name"
+    },
+    "new-material-code": {
+      "provider_alias": "data",
+      "resource": "design_line",
+      "value_field": "new_material_id",
+      "semantic_field": "new_material_name"
+    }
+  }
+}

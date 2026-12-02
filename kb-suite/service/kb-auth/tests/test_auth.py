@@ -134,8 +134,8 @@ def test_disabling_a_user_ends_the_session(env):
     client, clock, users = env
     login(client)
     assert client.get("/auth/verify").status_code == 204
-    users.write_text(users.read_text(encoding="utf-8").replace("finance], password", "finance], disabled: true, password"),
-                     encoding="utf-8")
+    disabled = users.read_text(encoding="utf-8").replace("finance], password", "finance], disabled: true, password")
+    users.write_text(disabled, encoding="utf-8")
     import os
 
     os.utime(users, (clock.now + 10, clock.now + 10))
