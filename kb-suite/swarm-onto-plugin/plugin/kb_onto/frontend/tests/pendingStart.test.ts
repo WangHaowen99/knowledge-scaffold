@@ -1,5 +1,5 @@
-// A start chosen on the 本体包 page: the package goes into the session context first (that makes the session),
-// then the text into that session's composer; nothing is sent.
+// A start chosen on the 本体包 page: the package goes into the session context first, then the text into the
+// composer; nothing is sent.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const host = { fillComposer: vi.fn(), activeSessionId: vi.fn(() => null), openPackagePage: vi.fn() };

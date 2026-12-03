@@ -1,18 +1,18 @@
-// Under the composer of the modeling and consumer agents: 「知识库」「本体包」 (and 「数据源」 for the consumer) with
-// their pickers, and the chosen items as chips above the input. As in the design prototype (task.js barHtml,
-// popHtml, chipsHtml).
+// Under the composer of every agent of the task page: 「知识库」, and 「本体包」 for the modeling and consumer
+// agents, with their pickers, and the chosen items as chips above the input. As in the design prototype (task.js
+// barHtml, popHtml, chipsHtml).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ask, seg } from '../api';
-import { agentOf, isOntologyAgent } from '../agents';
+import { agentOf, isOntologyAgent, picksPackage } from '../agents';
 import type { AgentInfo } from '../agents';
 import { openPackagePage } from '../hostAdapter';
 import { Chevron, Icon, Tile } from '../ui/icons';
 import { applyPendingStart, PENDING_EVENT, useSessionContext } from './context';
-import type { ConnectorRef, ContextHandle, KbRef, PackageRef, SessionContext } from './context';
+import type { ContextHandle, KbRef, PackageRef, SessionContext } from './context';
 
-type Pop = 'kb' | 'pkg' | 'ds';
+type Pop = 'kb' | 'pkg';
 
 export interface ToolbarProps {
   sessionId?: string;
@@ -20,14 +20,12 @@ export interface ToolbarProps {
   ensureSession(): Promise<string | null>;
 }
 
-/** The chips outlet gets no ensureSession: chips exist only once a choice has made the session. */
+/** The chips outlet; picks before the conversation exists are a draft shown here too. */
 export interface ChipsProps {
   sessionId?: string;
   agentTemplateName?: string;
   ensureSession?(): Promise<string | null>;
 }
-
-const noSession = async (): Promise<string | null> => null;
 
 // ---- chips: in their own outlet above the input when Swarm has one, else after the buttons ----------------
 
@@ -49,17 +47,14 @@ function useChipOutletMounted(): boolean {
   );
 }
 
-function DbTile() {
-  return <span className="kbo-kt kbo-kt-ds"><Icon name="db" size={12} /></span>;
-}
-
 export function Chips({ handle }: { handle: ContextHandle }) {
   const { ctx } = handle;
-  const chips: Array<{ key: string; body: ReactNode; remove?: () => void }> = [];
+  const chips: Array<{ key: string; kind: 'kb' | 'pkg'; body: ReactNode; remove?: () => void }> = [];
   for (const kb of ctx.kbs) {
     chips.push({
       key: `kb:${kb.kb_id}:${kb.folder?.path || ''}`,
-      body: <><Tile id={kb.kb_id} name={kb.name} />{kb.name}{kb.folder ? <span className="kbo-k">/ {kb.folder.name}</span> : null}</>,
+      kind: 'kb',
+      body: <><Icon name="book" />{kb.name}{kb.folder ? <><Icon name="right" className="kbo-sep" />{kb.folder.name}</> : null}</>,
       remove: () => void handle.update({ kbs: ctx.kbs.filter((item) => item !== kb) }),
     });
   }
@@ -67,23 +62,18 @@ export function Chips({ handle }: { handle: ContextHandle }) {
     const pkg = ctx.package;
     chips.push({
       key: `pkg:${pkg.id}`,
-      body: <><Tile id={pkg.id} name={pkg.name} />{pkg.mode === 'base' ? <span className="kbo-k">基于 </span> : null}{pkg.name}
-        {pkg.version ? <span className="kbo-v">v{pkg.version}</span> : null}</>,
+      kind: 'pkg',
+      body: <><Icon name="cube" />{pkg.mode === 'base' ? <span className="kbo-k">基于</span> : null}{pkg.name}
+        {pkg.version ? <span className="kbo-v">v{pkg.version}</span> : null}
+        {ctx.locked ? <span className="kbo-lk" title="本会话已锁定此版本"><Icon name="lock" /></span> : null}</>,
       remove: ctx.locked ? undefined : () => void handle.update({ package: null }),
-    });
-  }
-  for (const connector of ctx.connectors) {
-    chips.push({
-      key: `ds:${connector.id}`,
-      body: <><DbTile />{connector.name}</>,
-      remove: () => void handle.update({ connectors: ctx.connectors.filter((item) => item !== connector) }),
     });
   }
   if (chips.length === 0 && !handle.error) return null;
   return (
     <div className="kbo-chips">
       {chips.map((chip) => (
-        <span className="kbo-cchip" key={chip.key}>
+        <span className={`kbo-cchip kbo-cchip-${chip.kind}`} key={chip.key}>
           {chip.body}
           {chip.remove ? <span className="kbo-x" role="button" aria-label="移除" onClick={chip.remove}><Icon name="x" /></span> : null}
         </span>
@@ -100,13 +90,13 @@ export function TaskInputChips(props: ChipsProps) {
     return () => chipOutletChanged(-1);
   }, []);
   const agent = agentOf(props.agentTemplateName);
-  if (!agent || !isOntologyAgent(agent)) return null;
+  if (!agent) return null;
   return <ChipsFor agent={agent} {...props} />;
 }
 
-function ChipsFor({ agent, sessionId, ensureSession }: ChipsProps & { agent: AgentInfo }) {
-  const handle = useSessionContext(sessionId, agent, ensureSession ?? noSession);
-  return <div className="kbo-root"><Chips handle={handle} /></div>;
+function ChipsFor({ agent, sessionId }: ChipsProps & { agent: AgentInfo }) {
+  const handle = useSessionContext(sessionId, agent);
+  return <div className="kbo-root kbo-chips-outlet"><Chips handle={handle} /></div>;
 }
 
 // ---- data for the pickers -----------------------------------------------------------------------------------
@@ -132,11 +122,6 @@ interface VersionItem {
   is_current?: boolean;
 }
 
-interface ConnectorItem {
-  id: string;
-  name: string;
-  type?: string;
-}
 
 function itemsOf<T>(body: unknown): T[] {
   if (Array.isArray(body)) return body as T[];
@@ -179,7 +164,7 @@ const COMPOSER = '[data-testid="chat-panel-compose"], .chat-input-frame, .chat-c
 // never over the composer itself, and a little left of its button
 const POP_FROM_TOP = 144;
 const POP_CLEAR = 2;
-const POP_SHIFT: Record<Pop, number> = { kb: -9, pkg: -31.5, ds: -9 };
+const POP_SHIFT: Record<Pop, number> = { kb: -9, pkg: -31.5 };
 
 /** Fixed position under the composer, or over it when the page has no room below. */
 function usePlacement(anchor: RefObject<HTMLElement>, pop: RefObject<HTMLElement>, kind: Pop): CSSProperties {
@@ -318,32 +303,7 @@ function VersionPop({ pkg, top, selected, onPick }: { pkg: PackageItem; top: num
   );
 }
 
-const CONNECTOR_TYPES: Record<string, string> = { postgresql: 'PostgreSQL', mysql: 'MySQL', sqlserver: 'SQL Server', neo4j: 'Neo4j' };
-
-function DsPop({ handle, close }: { handle: ContextHandle; close(): void }) {
-  const [query, setQuery] = useState('');
-  const { data, error } = useLoad(async () => itemsOf<ConnectorItem>(await ask('data', 'GET', '/v1/connectors')), []);
-  const pick = (item: ConnectorItem) => {
-    const ref: ConnectorRef = { id: item.id, name: item.name };
-    void handle.update({ connectors: [ref] });
-    close();
-  };
-  const list = (data || []).filter((item) => !query.trim() || item.name.toLowerCase().includes(query.trim().toLowerCase()));
-  return (
-    <>
-      <Search value={query} onChange={setQuery} placeholder="搜索数据源" />
-      {list.map((item) => (
-        <div key={item.id} className="kbo-kr" onClick={() => pick(item)}>
-          <DbTile />{item.name}<span className="kbo-cnt2">{CONNECTOR_TYPES[item.type || ''] || item.type}</span>
-        </div>
-      ))}
-      {error ? <div className="kbo-pnote">{error}</div> : null}
-      {data && list.length === 0 ? <div className="kbo-pnote">还没有数据源</div> : null}
-    </>
-  );
-}
-
-const POP_WIDTH: Record<Pop, number> = { kb: 340, pkg: 372, ds: 340 };
+const POP_WIDTH: Record<Pop, number> = { kb: 340, pkg: 372 };
 
 function Popover({ kind, anchor, handle, agent, close }: { kind: Pop; anchor: RefObject<HTMLElement>; handle: ContextHandle;
   agent: AgentInfo; close(): void }) {
@@ -370,7 +330,6 @@ function Popover({ kind, anchor, handle, agent, close }: { kind: Pop; anchor: Re
       <div className="kbo-pop" ref={ref} style={{ ...style, width: POP_WIDTH[kind] }}>
         {kind === 'kb' ? <KbPop handle={handle} close={close} /> : null}
         {kind === 'pkg' ? <PkgPop handle={handle} agent={agent} close={close} /> : null}
-        {kind === 'ds' ? <DsPop handle={handle} close={close} /> : null}
       </div>
     </div>,
     document.body,
@@ -379,7 +338,7 @@ function Popover({ kind, anchor, handle, agent, close }: { kind: Pop; anchor: Re
 
 // ---- the toolbar -------------------------------------------------------------------------------------------
 
-function ToolButton({ open, icon, label, onClick, anchor }: { open: boolean; icon: 'book' | 'cube' | 'db'; label: string;
+function ToolButton({ open, icon, label, onClick, anchor }: { open: boolean; icon: 'book' | 'cube'; label: string;
   onClick(): void; anchor: RefObject<HTMLSpanElement> }) {
   return (
     <span ref={anchor} className={`kbo-tb${open ? ' kbo-open' : ''}`} role="button" onClick={onClick}>
@@ -388,8 +347,8 @@ function ToolButton({ open, icon, label, onClick, anchor }: { open: boolean; ico
   );
 }
 
-function OntologyToolbar({ agent, sessionId, ensureSession }: ToolbarProps & { agent: AgentInfo }) {
-  const handle = useSessionContext(sessionId, agent, ensureSession);
+function OntologyToolbar({ agent, sessionId }: ToolbarProps & { agent: AgentInfo }) {
+  const handle = useSessionContext(sessionId, agent);
   useEffect(() => {
     // a start chosen on the 本体包 page («提问», «构建», «请建模补出处»): its package as if picked from the list,
     // its text in the composer
@@ -402,15 +361,14 @@ function OntologyToolbar({ agent, sessionId, ensureSession }: ToolbarProps & { a
   }, [agent.key, sessionId]);
   const chipsOutlet = useChipOutletMounted();
   const [pop, setPop] = useState<Pop | null>(null);
-  const anchors = { kb: useRef<HTMLSpanElement>(null), pkg: useRef<HTMLSpanElement>(null), ds: useRef<HTMLSpanElement>(null) };
+  const anchors = { kb: useRef<HTMLSpanElement>(null), pkg: useRef<HTMLSpanElement>(null) };
   const close = useMemo(() => () => setPop(null), []);
   const toggle = (kind: Pop) => setPop((current) => (current === kind ? null : kind));
   return (
     <span className="kbo-root kbo-toolbar">
       <ToolButton open={pop === 'kb'} icon="book" label="知识库" onClick={() => toggle('kb')} anchor={anchors.kb} />
-      <ToolButton open={pop === 'pkg'} icon="cube" label="本体包" onClick={() => toggle('pkg')} anchor={anchors.pkg} />
-      {agent.key === 'consume' ? (
-        <ToolButton open={pop === 'ds'} icon="db" label="数据源" onClick={() => toggle('ds')} anchor={anchors.ds} />
+      {picksPackage(agent) ? (
+        <ToolButton open={pop === 'pkg'} icon="cube" label="本体包" onClick={() => toggle('pkg')} anchor={anchors.pkg} />
       ) : null}
       {chipsOutlet ? null : <Chips handle={handle} />}
       {pop ? <Popover kind={pop} anchor={anchors[pop]} handle={handle} agent={agent} close={close} /> : null}
@@ -420,13 +378,16 @@ function OntologyToolbar({ agent, sessionId, ensureSession }: ToolbarProps & { a
 
 export function TaskInputToolbar(props: ToolbarProps) {
   const agent = agentOf(props.agentTemplateName);
-  if (!agent || !isOntologyAgent(agent)) return null;
+  if (!agent) return null;
   return <OntologyToolbar agent={agent} {...props} />;
 }
 
-/** Swarm's mode, permission and project-folder controls make no sense for the two ontology agents. */
+/** Swarm's mode, permission and project-folder controls make no sense for the two ontology agents; DeepAnalyze
+ * works in its own remote workspace, so a project folder would only say where its files are downloaded to. */
 export function hideFor(ctx: { agentTemplateName?: string }): { mode?: boolean; permission?: boolean; projectDir?: boolean } {
-  return isOntologyAgent(agentOf(ctx.agentTemplateName)) ? { mode: true, permission: true, projectDir: true } : {};
+  const agent = agentOf(ctx.agentTemplateName);
+  if (isOntologyAgent(agent)) return { mode: true, permission: true, projectDir: true };
+  return agent?.key === 'da' ? { projectDir: true } : {};
 }
 
 export type { SessionContext };

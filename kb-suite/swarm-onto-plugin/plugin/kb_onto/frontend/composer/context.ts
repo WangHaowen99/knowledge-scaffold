@@ -1,10 +1,11 @@
-// The session context (ontology-agent/v1 §3): the knowledge base, package and data source chosen under the
-// composer, kept by onto-hub per Swarm session. Before a conversation exists the choice is a draft per agent;
-// the first choice creates the session (ensureSession) and stores it.
+// The session context (ontology-agent/v1 §3): the knowledge bases and package chosen under the composer, kept by
+// onto-hub per Swarm session. Before a conversation exists the choice is a draft per agent in the page; it is stored
+// when the host creates the conversation for its first message (applicationPluginBeforeFirstMessage).
 import { useEffect, useSyncExternalStore } from 'react';
 import { ApiError, call, seg } from '../api';
 import { activeSessionId, fillComposer, openPackagePage } from '../hostAdapter';
 import type { PackageTarget } from '../hostAdapter';
+import { agentOf } from '../agents';
 import type { AgentInfo } from '../agents';
 
 export interface KbRef {
@@ -96,31 +97,12 @@ function body(ctx: SessionContext): Record<string, unknown> {
   return { agent: ctx.agent, kbs: ctx.kbs, package: ctx.package, connectors: ctx.connectors };
 }
 
-/**
- * Store a change; resolves when onto-hub has it, with the session it went to (null when none could be made). A
- * refused change rolls back and leaves its error.
- */
-async function update(sessionId: string | undefined, agent: AgentInfo, patch: Partial<SessionContext>,
-  ensureSession: () => Promise<string | null>): Promise<string | null> {
-  const draftKey = keyOf(sessionId, agent);
-  const before = slot(draftKey).ctx;
-  const next: SessionContext = { ...before, ...patch, agent: agent.contextAgent };
-  set(draftKey, { ctx: next, error: null });
-  let sid = sessionId;
-  try {
-    sid = sessionId || (await ensureSession()) || undefined;
-  } catch {
-    sid = undefined;
-  }
-  if (!sid) {
-    set(draftKey, { error: '会话还没建好，稍后再选一次' });
-    return null;
-  }
-  const key = `s:${sid}`;
-  if (key !== draftKey) slots.delete(draftKey);
+/** Store a session's context in onto-hub; a refused change rolls back to `before` and leaves its error. */
+async function store(sessionId: string, next: SessionContext, before: SessionContext): Promise<void> {
+  const key = `s:${sessionId}`;
   set(key, { ctx: next, loaded: true, error: null });
   try {
-    const reply = await call<SessionContext>('hub', 'PUT', `/v1/sessions/${seg(sid)}/context`, { body: body(next) });
+    const reply = await call<SessionContext>('hub', 'PUT', `/v1/sessions/${seg(sessionId)}/context`, { body: body(next) });
     if (reply.status >= 400) {
       const message = (reply.body as { error?: { message?: string } })?.error?.message;
       throw new ApiError('conflict', reply.status === 409 ? '会话已经开始，本体包不能再换' : message || '保存失败', reply.status);
@@ -129,7 +111,38 @@ async function update(sessionId: string | undefined, agent: AgentInfo, patch: Pa
   } catch (err) {
     set(key, { ctx: before, error: err instanceof Error ? err.message : String(err) });
   }
-  return sid;
+}
+
+/**
+ * Apply a change. Before the conversation exists it stays a draft in the page (choosing does not open a
+ * conversation); the draft goes to onto-hub when the conversation is created for its first message
+ * (`beforeFirstMessage`). Resolves with the session it went to, or null for a draft.
+ */
+export async function update(sessionId: string | undefined, agent: AgentInfo,
+  patch: Partial<SessionContext>): Promise<string | null> {
+  const key = keyOf(sessionId, agent);
+  const before = slot(key).ctx;
+  const next: SessionContext = { ...before, ...patch, agent: agent.contextAgent };
+  if (!sessionId) {
+    set(key, { ctx: next, error: null });
+    return null;
+  }
+  await store(sessionId, next, before);
+  return sessionId;
+}
+
+/**
+ * The host created a conversation from the composer and is about to send its first message: the draft picked for
+ * that agent goes to onto-hub under the new session first, so the agent reads it from its first turn.
+ */
+export async function beforeFirstMessage(ctx: { sessionId: string; agentTemplateName?: string }): Promise<void> {
+  const agent = agentOf(ctx.agentTemplateName);
+  if (!agent || !ctx.sessionId) return;
+  const draftKey = keyOf(undefined, agent);
+  const draft = slots.get(draftKey);
+  if (!draft || (draft.ctx.kbs.length === 0 && !draft.ctx.package)) return;
+  slots.delete(draftKey);
+  await store(ctx.sessionId, { ...draft.ctx, agent: agent.contextAgent }, EMPTY);
 }
 
 export interface ContextHandle {
@@ -138,8 +151,7 @@ export interface ContextHandle {
   update(patch: Partial<SessionContext>): Promise<string | null>;
 }
 
-export function useSessionContext(sessionId: string | undefined, agent: AgentInfo,
-  ensureSession: () => Promise<string | null>): ContextHandle {
+export function useSessionContext(sessionId: string | undefined, agent: AgentInfo): ContextHandle {
   const key = keyOf(sessionId, agent);
   const current = useSyncExternalStore(
     (listener) => {
@@ -155,7 +167,7 @@ export function useSessionContext(sessionId: string | undefined, agent: AgentInf
     window.addEventListener('kb-onto:context-changed', reload);
     return () => window.removeEventListener('kb-onto:context-changed', reload);
   }, [sessionId]);
-  return { ctx: current.ctx, error: current.error, update: (patch) => update(sessionId, agent, patch, ensureSession) };
+  return { ctx: current.ctx, error: current.error, update: (patch) => update(sessionId, agent, patch) };
 }
 
 /** The package page at the package the open conversation uses; `target` fills in or overrides the rest. */
@@ -212,9 +224,8 @@ export async function resolvePending(pkg: PendingPackage, agent: AgentInfo): Pro
 
 /**
  * Carry out a pending start for the new conversation: the package and knowledge bases are chosen as if picked from
- * the lists, in one change (which makes the session), then the text goes into that session's composer for the user
- * to read and send. It is not sent from here: the context has to be stored before the first message, and a build is
- * long enough to deserve a look first. A package that cannot be looked up is left out; the rest still goes.
+ * the lists, in one change, then the text goes into the composer for the user to read and send (a build is long
+ * enough to deserve a look first). A package that cannot be looked up is left out; the rest still goes.
  */
 export async function applyPendingStart(agent: AgentInfo, update: ContextHandle['update']): Promise<boolean> {
   const start = takePendingStart(agent.key);
@@ -238,6 +249,11 @@ export async function applyPendingStart(agent: AgentInfo, update: ContextHandle[
   }
   if (start.prompt) fillComposer(sessionId, start.prompt);
   return true;
+}
+
+/** Test seam: what a session (or, without one, an agent's draft) holds. */
+export function peekContext(sessionId: string | undefined, agent: AgentInfo): SessionContext {
+  return slot(keyOf(sessionId, agent)).ctx;
 }
 
 /** Test seam. */

@@ -201,6 +201,11 @@ async def test_prompt_context_adds_the_session_picks(hub: FakeHub) -> None:
     assert await plugin.on_prompt_context(event, FakeOps(""), core) is base
 
 
+def test_context_text_leaves_out_data_sources() -> None:
+    # data sources are no longer picked under the composer; one left in an older session is not mentioned
+    assert "数据源" not in context_text(CONTEXT)
+
+
 def test_context_text_is_empty_without_picks() -> None:
     assert context_text({"kbs": [], "package": None, "connectors": []}) == ""
     assert context_text({"package": {"id": "p", "name": "包", "version": "1.0.0", "mode": "base"}}).endswith(

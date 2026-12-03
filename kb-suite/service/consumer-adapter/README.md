@@ -7,7 +7,7 @@
 | 契约 | 消费端上的做法 |
 |---|---|
 | `PUT /v1/packages/{pid}/versions/{ver}` | 从 onto-hub 下载 zip（核对 digest，按 digest 缓存在 `/data/packages`），导入调用者在这个版本上的工作空间（`POST /agentic/ontologies/import-zip`），把数据源配成 `api_gateway`（`PUT …/data-source` + `POST …/data-source/test`）。同一 digest 重复调用不再下载、不再导入；同一版本来了新 digest（映射补空）就覆盖导入 |
-| `POST /v1/sessions` | 建消费端会话并带 `selected_ontology_id`；工作空间里只有这一个版本，锁定的就是它，返回前核对 `metadata.selected_ontology_version` |
+| `POST /v1/sessions` | 建消费端会话并带 `selected_ontology_id`；工作空间里只有这一个版本，锁定的就是它，返回前核对 `metadata.selected_ontology_version`。不带包的会话建在这个用户的无本体包工作空间里，不带 `selected_ontology_id` |
 | `POST /v1/evaluation-workspaces` | 以调用者身份建一个评测专用工作空间（`kbs-eval-…`，名字带 `eval`），一人一包一个，不共享、不建会话、本服务不往里导包也不配数据源（评测服务自己做）。重复调用返回同一个；消费端里没了就按原编号重建 |
 | `POST /v1/sessions/{sid}/runs` | `POST /agentic/runs`（带 `Idempotency-Key` 和 `arguments.selected_ontology_id/_version`），订阅 SSE 并归一成契约事件 |
 | `POST /v1/runs/{rid}/interactions/{iid}` | 消费端要求新开 run：带 `interaction_response` 再 `POST /agentic/runs`，事件续在同一个 `rid` 上 |
