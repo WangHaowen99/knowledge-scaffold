@@ -59,6 +59,10 @@ async def save_blueprint(project_id: str, request: Request):
     body = await deps.json_body(request)
     result = await asyncio.to_thread(service.save, deps.workspaces, project_id, body, actor=deps.actor(request))
     await announce(project_id)
+    if body.get("answers"):
+        from ..services.autobuild.runner import runner
+
+        await runner.resume_after_blueprint_answers(project_id)
     return result
 
 

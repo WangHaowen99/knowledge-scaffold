@@ -145,8 +145,10 @@ async def _run_action(project_id: str, item: dict, action: str, request: Request
                 raise ApiError("answer_invalid", str(exc), 400) from exc
             raise
         from .blueprint import announce
+        from ..services.autobuild.runner import runner
 
         await announce(project_id)
+        await runner.resume_after_blueprint_answers(project_id)
         return {"question": {**extra["question"], "state": "answered",
                              "answer": {key: body.get(key) for key in ("option_id", "custom_text") if body.get(key)}}}
     if action == "answer" and item["kind"] == "decision":

@@ -200,7 +200,9 @@ class AutobuildRunner:
             if not record or not record.get("autobuild_handoff_pending"):
                 return
             try:
-                await self._start_research_handoff(project_id, record)
+                consumed = await self._start_research_handoff(project_id, record)
+                if not consumed:
+                    return
             except ApiError as exc:
                 _log.info("资料分析之后未启动自主构建：%s", exc.code)
             except Exception:
@@ -208,7 +210,17 @@ class AutobuildRunner:
                 return
             await asyncio.to_thread(exec_records.update, project_id, exec_id, autobuild_handoff_pending=False)
 
-    async def _start_research_handoff(self, project_id: str, record: dict) -> None:
+    async def resume_after_blueprint_answers(self, project_id: str) -> None:
+        """蓝图回答已保存：只重试仍在等接续的资料分析，不重放已取消或历史执行。"""
+        from ..session_host import exec_records
+
+        records = await asyncio.to_thread(exec_records.all_records, project_id)
+        for record in records:
+            if record.get("autobuild_handoff_pending"):
+                await self.start_after_research(project_id, record["id"])
+
+    async def _start_research_handoff(self, project_id: str, record: dict) -> bool:
+        """返回是否已处理；蓝图问题待答时保留接续标记，回答后再检查。"""
         from ...kernel.changesets import store as changeset_store
         from ..session_host import exec_records
 
@@ -229,17 +241,22 @@ class AutobuildRunner:
             flow = plan.flow(root)
             if plan.node_states(root, flow).get(plan.START_AFTER) != "confirmed":
                 return None
-            if _blueprint_unanswered(ws, project_id) or changeset_store.current(root):
+            if changeset_store.current(root):
                 return None
             aliases = dict(flow.get("aliases") or {})
             settings = policy.normalize(policy.load(project_id, aliases), node_ids=plan.node_ids(flow), aliases=aliases)
-            return str(meta.get("owner") or ""), settings
+            return str(meta.get("owner") or ""), settings, _blueprint_unanswered(ws, project_id)
 
         prepared = await asyncio.to_thread(prepare)
-        if prepared is None or _manager().workspace_busy(project_id):
-            return
-        owner, settings = prepared
+        if prepared is None:
+            return True
+        owner, settings, unanswered = prepared
+        if unanswered:
+            return False
+        if _manager().workspace_busy(project_id):
+            return True
         await self._start(project_id, "", actor=owner, owner=owner, handoff_policy=settings)
+        return True
 
     async def _start(self, project_id: str, token: str, *, actor: str, owner: str, take_over: bool = False,
                      handoff_policy: dict | None = None) -> dict:

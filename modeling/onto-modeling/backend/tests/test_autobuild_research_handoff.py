@@ -7,7 +7,7 @@ import pytest
 from app.services.autobuild import plan, store
 from app.services.autobuild.runner import runner
 from app.services.session_host import exec_records
-from tests.autobuild_helpers import AutoEngine, ab, history, wait_state, wait_until  # noqa: F401
+from tests.autobuild_helpers import DRAFT, AutoEngine, ab, history, wait_state, wait_until  # noqa: F401
 from tests.test_research_review import workspace  # noqa: F401
 
 
@@ -95,6 +95,73 @@ def pending_research(pid):
                                node={"id": "core.research"}, autobuild_handoff_pending=True)
 
 
+def questioned_research(ab_env, monkeypatch):
+    from pathlib import Path
+    from app.services.packs import contracts
+
+    client, workspaces, pid, _root = ab_env
+    research_states(monkeypatch)
+    workspaces._update_meta(pid, build_mode="L4")
+    assert client.put(f"/api/v1/projects/{pid}/autobuild/policy",
+                      json={"scope": {"until_node": "core.operation"}}).status_code == 200
+
+    def write_questions(ctx):
+        module = contracts.for_project(Path(ctx.cwd)).load("blueprint")
+        module.save(Path(ctx.cwd), module.from_draft({**DRAFT, "questions": [
+            {"kind": "goal", "title": "合成资料与目标不同，以哪个为准？", "suggested_goal": "合成建模目标"},
+            {"title": "合成业务口径选哪个？", "options": ["合成方案甲", "合成方案乙"]},
+        ]}))
+
+    AutoEngine.hooks["/ontology-research"] = [write_questions]
+    cid = send_research(client, pid)
+    record = wait_until(lambda: next((row for row in exec_records.all_records(pid)
+                                     if row.get("state") == "done"), None))
+    wait_until(lambda: any(event["type"] == "session.state" and event["data"].get("state") == "idle"
+                           for event in history(client, pid, cid)))
+    client.portal.call(runner.start_after_research, pid, record["id"])
+    return record
+
+
+@pytest.mark.parametrize(("answer_from", "goal_answer"), [
+    ("blueprint", "keep"), ("blueprint", "adopt"), ("inbox", "keep"), ("inbox", "custom"),
+])
+def test_answering_all_research_questions_resumes_autobuild_once(ab, monkeypatch, answer_from, goal_answer):
+    client, workspaces, pid, root = ab
+    record = questioned_research(ab, monkeypatch)
+    assert store.runs(pid) == []
+    base = f"/api/v1/projects/{pid}"
+    questions = client.get(f"{base}/blueprint").json()["questions"]
+    for index, question in enumerate(questions):
+        answer = {"question_id": question["id"], "option_id": question["options"][-1]["id"]}
+        if question.get("kind") == "goal":
+            if goal_answer == "adopt":
+                answer["option_id"] = question["options"][0]["id"]
+            elif goal_answer == "custom":
+                answer = {"question_id": question["id"], "custom_text": "用户填写的合成目标"}
+        if answer_from == "blueprint":
+            current = client.get(f"{base}/blueprint").json()
+            response = client.put(f"{base}/blueprint", json={"mode": "draft", "base_revision": current["revision"],
+                                                           "answers": [answer]})
+        else:
+            item = next(item for item in client.get(f"{base}/inbox", params={"filter": "decision"}).json()["items"]
+                        if item["id"] == f"decision:bq-{question['id']}")
+            response = client.post(f"{base}/inbox/{item['id']}/actions", json={"action": "answer", **answer})
+        assert response.status_code == 200, response.text
+        if index == 0:
+            assert store.runs(pid) == []
+            assert exec_records.get(pid, record["id"])["autobuild_handoff_pending"] is True
+
+    if goal_answer in ("adopt", "custom"):
+        expected_goal = "合成建模目标" if goal_answer == "adopt" else "用户填写的合成目标"
+        assert workspaces.get_project(pid)["goal"] == expected_goal
+    run = wait_until(lambda: next(iter(store.runs(pid)), None), timeout=15)
+    wait_state(client, pid, run["run_id"], "completed")
+    assert list((root / "ontology/object").glob("*.md"))
+    assert list((root / "ontology/operation").glob("*.md"))
+    client.portal.call(runner.start_after_research, pid, record["id"])
+    assert len(store.runs(pid)) == 1
+
+
 @pytest.mark.parametrize("block", ["companion", "archived", "newer_execution", "existing_run", "unanswered", "candidate"])
 def test_handoff_rechecks_current_state_before_starting(ab, monkeypatch, block):
     client, workspaces, pid, root = ab
@@ -125,7 +192,7 @@ def test_handoff_rechecks_current_state_before_starting(ab, monkeypatch, block):
     monkeypatch.setattr(runner, "_start", start)
     asyncio.run(runner.start_after_research(pid, record["id"]))
     start.assert_not_awaited()
-    assert exec_records.get(pid, record["id"])["autobuild_handoff_pending"] is False
+    assert exec_records.get(pid, record["id"])["autobuild_handoff_pending"] is (block == "unanswered")
 
 
 def test_restart_recovers_pending_handoff_without_replaying_old_research(ab, monkeypatch):
