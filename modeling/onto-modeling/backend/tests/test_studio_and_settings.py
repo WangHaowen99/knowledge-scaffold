@@ -11,6 +11,7 @@ from artifact_process_policy import child_environment
 from app.services import studio
 from app.services.agent_sessions import _looks_like_raw_error
 from app.services.mcp_settings import McpConfigError, validate
+from app.services.workspace import WorkspaceError
 
 
 @pytest.fixture()
@@ -919,4 +920,10 @@ def test_studio_updates_empty_without_git(ontology_root: Path, monkeypatch):
         raise OSError("git unavailable")
 
     monkeypatch.setattr(studio.subprocess, "run", broken_git)
+    assert studio.updates(ontology_root) == {}
+
+    monkeypatch.setattr(
+        studio.gitops, "_run_git",
+        lambda *args, **kwargs: (_ for _ in ()).throw(WorkspaceError("Git unavailable", 503)),
+    )
     assert studio.updates(ontology_root) == {}

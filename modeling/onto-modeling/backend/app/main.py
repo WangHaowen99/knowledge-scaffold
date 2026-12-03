@@ -58,9 +58,10 @@ async def _lifespan(app: FastAPI):
 
     # 知识包数据飞轮（ADR-0108）：用户不在时按其登记的后台授权推进飞轮，收尾已结束的助手修订
     flywheel_task = asyncio.create_task(flywheel_background.scheduler_loop(deps.workspaces))
-    from .services.onto_mcp import package_publish
+    from .services.onto_mcp import change_jobs, package_publish
 
     package_publish.recover(deps.workspaces)  # 停机时排队、在跑的 MCP 发布任务接着跑
+    change_jobs.recover(deps.workspaces)  # 规则修改先对账 Git，再恢复排队或中断的任务
     # 耗时、不挡就绪的恢复步骤（清扫删到一半的目录、探测外部依赖）放后台，做完补进报告
     recovery_task = asyncio.create_task(startup_recovery.run_background(deps.workspaces))
     # 启动恢复做完才就绪（C-04）；运维管理面在同一事件循环起第二个监听（E8）
@@ -84,6 +85,7 @@ async def _lifespan(app: FastAPI):
             compare_task.cancel()
             await asyncio.gather(compare_task, return_exceptions=True)
         package_compare.shutdown()
+        change_jobs.shutdown()
         governance_startup.stopped()
 
 

@@ -22,7 +22,7 @@ from ..kernel.artifacts import index as artifact_index
 from ..kernel.metamodel import mm
 from . import package_mapping
 from .document_metadata import name_frontmatter, report_name, validate_frontmatter
-from .workspace import gitops
+from .workspace import WorkspaceError, gitops
 
 SECTION = re.compile(r"^(#{1,2})\s+(.+)$", re.MULTILINE)
 NUMBERED_STEP = re.compile(r"^\s*\d+[.)、．]\s*(.+)$")
@@ -270,7 +270,7 @@ def updates(root: Path) -> dict[str, int]:
         head = _git_text(root, "rev-parse", "-q", "--verify", "HEAD").strip()
         result = dict(_committed_times(root, head, tuple(sorted(docs)))) if head else {}
         status = _git_text(root, "status", "--porcelain", "-z", "--untracked-files=all", "--", "ontology/")
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, ValueError, WorkspaceError):
         return {}
     entries = status.split("\0")
     index = 0

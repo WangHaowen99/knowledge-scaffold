@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -358,3 +360,183 @@ def test_interrupted_write_is_committed_on_startup(manager, project):
     assert _trailers(root) == _packs(root) | {"Onto-Source": "web", "Onto-Author": "operator_a"}
     assert not list((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
     assert writepath.recover_intents(manager)["result"] == "ok"
+
+
+def test_generic_partial_multifile_intent_keeps_existing_recovery_semantics(manager, project):
+    project_id, root = project
+    first = "ontology/rule/synthetic_a.md"
+    second = "ontology/rule/synthetic_b.md"
+    for rel in (first, second):
+        (root / rel).write_text("# 规则描述\n\noriginal\n", encoding="utf-8")
+    _git(root, "add", first, second)
+    _git(root, "commit", "-m", "test: synthetic multi-file baseline")
+    tx = writepath.ChangeTx(manager, project_id, writepath.Origin("web", "operator_a"))
+    tx.__enter__()
+    tx.write(first, "# 规则描述\n\nnew first\n")
+    target, rel = tx.resolve(second)
+    tx._remember(rel, target, {"kind": "file", "sha256": hashlib.sha256(b"new second").hexdigest()})
+    tx._lock.__exit__(None, None, None)
+
+    result = writepath.recover_intents(manager)
+
+    assert result["result"] == "committed"
+    assert not list((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
+
+
+def test_generic_recovery_leaves_mcp_rule_job_for_authorized_job_recovery(manager, project):
+    project_id, root = project
+    job_id = "a" * 32
+    tx = writepath.ChangeTx(
+        manager, project_id, writepath.Origin("mcp", "operator_a", rule_change_job=job_id),
+        summary="更新 rule:synthetic_rule",
+    )
+    tx.__enter__()
+    tx.write("ontology/rule/synthetic_rule.md", "# 规则描述\n\nsynthetic rule\n")
+    intent = next((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
+    assert json.loads(intent.read_text())["rule_change_job"] == job_id
+    tx._lock.__exit__(None, None, None)
+
+    before = _git(root, "rev-parse", "HEAD").strip()
+    result = writepath.recover_intents(manager)
+    assert result["result"] == "ok"
+    assert _git(root, "rev-parse", "HEAD").strip() == before
+    assert intent.exists()
+
+
+def test_interrupted_recovery_still_commits_an_already_refreshed_index(manager, project):
+    project_id, root = project
+    tx = writepath.ChangeTx(manager, project_id, writepath.Origin("mcp", "operator_a"))
+    tx.__enter__()
+    tx.write("ontology/rule/synthetic_rule.md", "# 规则描述\n\nsynthetic rule\n")
+    intent = next((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
+    tx._lock.__exit__(None, None, None)
+    # Simulate recovery crashing after deriving the index but before extending the durable intent.
+    assert manager.refresh_indexes_for(root, ["ontology/rule/synthetic_rule.md"]) == ["ontology/rule/index.md"]
+    assert json.loads(intent.read_text())["paths"] == ["ontology/rule/synthetic_rule.md"]
+
+    result = writepath.recover_intents(manager)
+    assert result["result"] == "committed"
+    assert _files(root) == ["ontology/rule/index.md", "ontology/rule/synthetic_rule.md"]
+
+
+def test_post_commit_index_sync_exception_does_not_roll_back_worktree(manager, project, monkeypatch):
+    project_id, root = project
+    before = _git(root, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr(writepath_tx, "_sync_real_index", lambda *args: (_ for _ in ()).throw(OSError("synthetic")))
+
+    with writepath.ChangeTx(manager, project_id, writepath.Origin("mcp", "operator_a")) as tx:
+        tx.write("ontology/rule/synthetic_rule.md", "# 规则描述\n\nsynthetic rule\n")
+        result = tx.commit("test: synthetic committed boundary")
+
+    assert result.commit and result.commit != before
+    assert (root / "ontology/rule/synthetic_rule.md").exists()
+    assert _git(root, "status", "--porcelain", "--", "ontology/rule/synthetic_rule.md") == ""
+
+
+def test_completed_update_ref_with_lost_result_keeps_committed_worktree(manager, project, monkeypatch):
+    project_id, root = project
+    original = writepath_tx._run_git
+
+    def lose_success(cwd, args, **kwargs):
+        result = original(cwd, args, **kwargs)
+        if args[0] == "update-ref" and result.returncode == 0:
+            raise WorkspaceError("synthetic lost update-ref result", 503, "git_timeout")
+        return result
+
+    monkeypatch.setattr(writepath_tx, "_run_git", lose_success)
+    path = "ontology/rule/synthetic_rule.md"
+    with writepath.ChangeTx(manager, project_id, writepath.Origin("mcp", "operator_a")) as tx:
+        tx.write(path, "# 规则描述\n\nsynthetic rule\n")
+        result = tx.commit("test: uncertain update-ref result")
+
+    assert result.commit == _git(root, "rev-parse", "HEAD").strip()
+    assert (root / path).read_bytes() == writepath_tx._git(root, "show", f"HEAD:{path}").encode()
+    assert not list((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
+
+
+def test_unverifiable_update_ref_keeps_intent_and_worktree_for_recovery(manager, project, monkeypatch):
+    project_id, root = project
+    original = writepath_tx._run_git
+    update_attempted = False
+
+    def uncertain(cwd, args, **kwargs):
+        nonlocal update_attempted
+        if args[0] == "update-ref":
+            update_attempted = True
+            raise WorkspaceError("synthetic Git outage", 503, "git_timeout")
+        if update_attempted and args[0] == "rev-parse":
+            raise WorkspaceError("synthetic Git outage", 503, "git_timeout")
+        return original(cwd, args, **kwargs)
+
+    monkeypatch.setattr(writepath_tx, "_run_git", uncertain)
+    path = "ontology/rule/synthetic_rule.md"
+    with pytest.raises(WorkspaceError) as caught:
+        with writepath.ChangeTx(manager, project_id, writepath.Origin("mcp", "operator_a")) as tx:
+            tx.write(path, "# 规则描述\n\nsynthetic rule\n")
+            tx.commit("test: unverifiable update-ref result")
+
+    assert caught.value.code == "git_commit_uncertain"
+    assert (root / path).exists()
+    assert list((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
+
+
+@pytest.mark.parametrize("verification", ["head", "ancestry"])
+def test_nonzero_git_verification_keeps_intent_and_worktree_for_recovery(
+    manager, project, monkeypatch, verification,
+):
+    project_id, root = project
+    original = writepath_tx._run_git
+    update_attempted = False
+
+    def uncertain(cwd, args, **kwargs):
+        nonlocal update_attempted
+        if args[0] == "update-ref":
+            result = original(cwd, args, **kwargs)
+            if result.returncode == 0:
+                if verification == "ancestry":
+                    parent = _git(root, "rev-parse", "HEAD").strip()
+                    tree = _git(root, "rev-parse", "HEAD^{tree}").strip()
+                    descendant = _git(
+                        root, "commit-tree", tree, "-p", parent, "-m", "test: subsequent commit",
+                    ).strip()
+                    _git(root, "update-ref", "HEAD", descendant, parent)
+                update_attempted = True
+                raise WorkspaceError("synthetic lost update-ref result", 503, "git_timeout")
+            return result
+        if update_attempted and verification == "head" and args[0] == "rev-parse":
+            return subprocess.CompletedProcess(args, 128, "", "synthetic cannot read HEAD")
+        if update_attempted and verification == "ancestry" and args[0] == "merge-base":
+            return subprocess.CompletedProcess(args, 128, "", "synthetic cannot read ancestry")
+        return original(cwd, args, **kwargs)
+
+    monkeypatch.setattr(writepath_tx, "_run_git", uncertain)
+    path = "ontology/rule/synthetic_rule.md"
+    with pytest.raises(WorkspaceError) as caught:
+        with writepath.ChangeTx(manager, project_id, writepath.Origin("mcp", "operator_a")) as tx:
+            tx.write(path, "# 规则描述\n\nsynthetic rule\n")
+            tx.commit("test: nonzero Git verification")
+
+    assert caught.value.code == "git_commit_uncertain"
+    assert (root / path).exists()
+    assert list((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
+
+
+def test_confirmed_missing_commit_rolls_back_worktree(manager, project, monkeypatch):
+    project_id, root = project
+    original = writepath_tx._run_git
+
+    def fail_before_update(cwd, args, **kwargs):
+        if args[0] == "update-ref":
+            raise WorkspaceError("synthetic update-ref failure", 503, "git_timeout")
+        return original(cwd, args, **kwargs)
+
+    monkeypatch.setattr(writepath_tx, "_run_git", fail_before_update)
+    path = "ontology/rule/synthetic_rule.md"
+    with pytest.raises(WorkspaceError) as caught:
+        with writepath.ChangeTx(manager, project_id, writepath.Origin("mcp", "operator_a")) as tx:
+            tx.write(path, "# 规则描述\n\nsynthetic rule\n")
+            tx.commit("test: confirmed missing commit")
+
+    assert caught.value.code == "git_timeout"
+    assert not (root / path).exists()
+    assert not list((Path(config.DATA_DIR) / "writepath" / "intents").glob("*.json"))
