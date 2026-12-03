@@ -34,6 +34,13 @@ export const PHASES = [
 export function caseState(item) {
   return (item.override || item.judgement)?.verdict || item.status || 'pending';
 }
+export function queueMessage(queue, now = Date.now()) {
+  const reasons = {capacity: '等待执行名额', workspace: '等待共享工作空间释放', graph: '等待共享图数据范围释放'};
+  const seconds = Math.max(0, Math.floor((now - queue.since * 1000) / 1000));
+  const waited = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+  return `排队第 ${queue.position} 位 · 已等待 ${waited} · ${reasons[queue.reason] || '等待调度'}`;
+}
+
 export function phaseName(run) {
   return run.phase === 'finished'
     ? '执行已结束'

@@ -1,7 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { allPages, api, requestId } from './api.js';
 import {
-  ACTIVE,
   RUN_TYPES,
   concurrencyLimits,
   judgeMissingReason,
@@ -67,7 +66,6 @@ export function Wizard({
   sets,
   solverSets = [],
   sources,
-  runs,
   session,
   refreshDefinitions,
   navigate,
@@ -123,7 +121,6 @@ export function Wizard({
     footerRef = useRef(null);
   const release = versions.find((r) => r.release_id === releaseId),
     source = sources.find((s) => s.id === sourceId);
-  const currentRun = runs.find((r) => ACTIVE.has(r.status));
   const withoutSource = !sourceId || source?.mode === 'none';
   const scopeBlock = needsScope(source) ? SCOPE_BLOCKS[scopeStatus] : withoutSource ? SCOPE_BLOCKS[workspaceStatus] : '';
   const boundWorkspace = needsScope(source)
@@ -155,7 +152,7 @@ export function Wizard({
       window.removeEventListener('resize', fit);
       main.style.removeProperty('--fill-height');
     };
-  }, [step, !!sourceEditor, loading, !!error, !!details, !!currentRun]);
+  }, [step, !!sourceEditor, loading, !!error, !!details]);
   useEffect(() => {
     let live = true;
     (async () => {
@@ -493,14 +490,6 @@ export function Wizard({
       </div>
       {error && <Alert tone="red">{error}</Alert>}
       <MappingConflicts details={details} />
-      {currentRun && (
-        <Alert tone="amber" title="当前有一个活动评测">
-          可先配置本轮输入，已有任务结束或停止后再启动。
-          <button className="text-link" onClick={() => navigate(`/runs/${currentRun.id}`)}>
-            查看当前任务
-          </button>
-        </Alert>
-      )}
       {loading ? (
         <Skeleton />
       ) : (
@@ -920,7 +909,7 @@ export function Wizard({
                   <h2>执行设置</h2>
                 </div>
                 <div className="form-grid">
-                  <Field label="并发数" hint={`可同时执行的问题数，默认 ${limits.default}`}>
+                  <Field label="单轮用例并发" hint={`可同时执行的问题数，默认 ${limits.default}`}>
                     <select value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))}>
                       {Array.from({ length: limits.max }, (_, i) => i + 1).map((n) => (
                         <option key={n} value={n}>
@@ -1042,7 +1031,7 @@ export function Wizard({
             <Button
               variant="primary"
               busy={busy}
-              disabled={!prep || !!stepBlock || !chosenSet?.id || !!currentRun}
+              disabled={!prep || !!stepBlock || !chosenSet?.id}
               onClick={() => (solver || session.judge?.configured ? act(start) : setJudgeMissing(true))}
             >
               开始{RUN_TYPES[runType]} · {chosenSet?.cases.length || 0} 条

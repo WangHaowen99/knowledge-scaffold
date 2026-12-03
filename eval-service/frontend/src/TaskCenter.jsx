@@ -10,13 +10,12 @@ import {
   packageName,
   packageVersions,
   passRate,
-  phaseName,
   resultCounts,
   runStartTime,
   scoreText,
   shortId,
 } from './domain.js';
-import { Badge, Button, Empty, Heading, Icon, Progress, ResultBar, Segmented, Skeleton } from './ui.jsx';
+import { Badge, Button, Empty, Heading, Icon, ResultBar, Segmented, Skeleton } from './ui.jsx';
 
 // The table scrolls inside a clipped panel, so an open row menu is placed against the window instead, opening
 // upwards when there is no room below; scrolling or resizing closes it rather than leaving it behind.
@@ -100,8 +99,7 @@ function ResultCell({ run }) {
 export function TaskCenter({ runs, loading, navigate, lastSync, searchState, setSearchState, onAction }) {
   const [tab, setTab] = useViewState('task_tab', 'all'),
     [search, setSearch] = useViewState('task_search', '');
-  const active = runs.filter((r) => ACTIVE.has(r.status)),
-    [more, setMore] = useViewState('task_limit', 20);
+  const [more, setMore] = useViewState('task_limit', 20);
   const visible = runs.filter(
     (r) =>
       (FILTERS[tab] || FILTERS.all)(r) &&
@@ -114,7 +112,6 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
     if (value.search !== undefined) setSearch(value.search);
     setMore(20);
   };
-  const first = active[0];
   return (
     <>
       <Heading
@@ -126,22 +123,6 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
       >
         你发起的知识包评测，同一知识包的多次评测合并为一行。用户提交的问题在「用户反馈」中查看。
       </Heading>
-      {first && (
-        <section className="panel running-banner">
-          <Badge tone="blue">{active.length > 1 ? `${active.length} 个进行中` : '进行中'}</Badge>
-          <div className="running-name">
-            <b>
-              {packageName(first)} <span className="version-tag">{packageVersions(first).base || '—'}</span>
-            </b>
-            <small>{phaseName(first)}</small>
-          </div>
-          <Progress value={first.summary.judged / (first.summary.planned || 1)} />
-          <span className="tabular">
-            <b>{first.summary.judged}</b> / {first.summary.planned} 已判分
-          </span>
-          <Button onClick={() => navigate(`/runs/${first.id}`)}>查看进度</Button>
-        </section>
-      )}
       <div className="list-toolbar">
         <Segmented
           label="按状态筛选"
@@ -198,7 +179,7 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
                 {visible.slice(0, more).map((run) => {
                   const start = runStartTime(run),
                     handled = optimizationState(run),
-                    status = STATUS[run.status];
+                    status = run.case_wait ? ['等待用例名额', 'amber'] : STATUS[run.status];
                   return (
                     <tr key={run.id} className="clickable" onClick={() => navigate(`/runs/${run.id}`)}>
                       <td data-label="知识包">

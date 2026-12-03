@@ -7,14 +7,17 @@ import re
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import quote
 
 from . import solver_validation, execution_evidence
 from .artifacts import clip, failed_first, redact, summarize
 from .core import Failure, digest, transient
 from .dataset_settings import dataset
+from .data_sources import consumer_config
 from .judge_settings import connection_test_failure
+from .case_scheduler import CaseScheduler
+from .run_resources import configured_workspace, connection_config, run_resources
 
 TERMINAL={'completed','failed','cancelled','awaiting_input'}
 SETTLED={'settled','execution_error','cancelled','manual'}
@@ -280,7 +283,7 @@ class Consumer:
                 raise Failure('workspace_data_source_configured','所选工作空间中的目标知识包已配置数据源；请选择其他空间，或修改该知识包已有的数据源配置后重试',409,'workspace_prepare')
         return {'id':workspace_id,'name':item['name']}
 
-    def scope_workspace(self,token,workspace_id):
+    def scope_workspace(self,token,workspace_id,*,create=True):
         """Use the consumer workspace whose ID the data source names, with a name equal to that ID.
 
         Only the user's own workspace permissions are used: create it when missing, otherwise reuse it only
@@ -295,6 +298,8 @@ class Consumer:
             if status==403: raise taken from exc
             if status!=404:
                 raise Failure('consumer_workspace_rejected','查询工作空间失败，请管理员检查工作空间服务后恢复评测',exc.status,'workspace_prepare',upstream_status=status) from exc
+            if not create:
+                raise Failure('workspace_missing','原评测工作空间已不存在，请重新创建评测',409,'workspace_prepare') from exc
             try:
                 self.call('POST','/workspaces',token,json={'id':workspace_id,'name':workspace_id,
                                                            'description':'根据数据源的隔离范围创建，用于知识包评测'})
@@ -617,35 +622,131 @@ def login_failure(exc):
     return Failure('login_expired',LOGIN_EXPIRED,401,'authorization') if exc.status==401 else exc
 
 
+def remote_pending(case):
+    return case['status'] in ('executing','unknown') and not case.get('remote_settled')
+
+
+def has_remote_work(run):
+    return any(map(remote_pending, run['cases']))
+
+
 class Engine:
-    def __init__(self,store,identity,packages,data_sources,consumer,judge):
+    def __init__(self,store,identity,packages,data_sources,consumer,judge,*,task_limit=16,queue_limit=64,case_limit=128,prepare_limit=2):
         self.store,self.identity,self.packages,self.data,self.consumer,self.judge=store,identity,packages,data_sources,consumer,judge
-        self.pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='evaluation')
+        self.task_limit = task_limit
+        self.queue_limit = queue_limit
+        self.pool=ThreadPoolExecutor(max_workers=task_limit,thread_name_prefix='evaluation')
         self.guard=threading.RLock()
+        self.case_scheduler=CaseScheduler(self.guard,case_limit)
+        self.prepare_slots=threading.BoundedSemaphore(prepare_limit)
         self.tokens={}
         self.active=set()
+        self.queued={}
+        # Remote work can survive a worker failure or service restart. Keep its slot and resource reservation
+        # until the same run has reconciled or cancelled its outstanding submissions.
+        self.unsettled=set()
+        self.resources={}
         self.stopping=False
         self.on_stop=None  # Called with (owner, run id, user token) whenever execution of a run ends.
 
-    def start(self,owner,rid,token,refresh=''):
+    def restore(self):
+        for owner, run in self.store.unsettled_runs():
+            key = (owner, run['id'])
+            self.unsettled.add(key)
+            self.resources[key] = run_resources(self.store, owner, run)
+            self.case_scheduler.restore(key, (i for i, case in enumerate(run['cases']) if remote_pending(case)))
+
+    def conflict(self, key):
+        resources = self.resources[key]
+        for other in self.active | self.unsettled:
+            if other != key and (reason := resources.conflict(self.resources[other])):
+                return reason
+        return ''
+
+    def has_slot(self, key):
+        return len(self.active) < self.task_limit and (
+            key in self.unsettled or len(self.active | self.unsettled) < self.task_limit)
+
+    def check_admission(self, resources, key=None):
+        """Called under the same lock as run creation and dispatch."""
+        if self.stopping:
+            raise Failure('draining','服务正在停止',503)
+        if key in self.active or key in self.queued or key in self.unsettled:
+            return
+        if any(resources.package == other.package for other in self.resources.values()):
+            raise Failure('package_run_active','该知识包已有活动评测，请等待结束或先停止该任务',409)
+        if len(self.queued) < self.queue_limit:
+            return
+        can_start = self.has_slot(key) and not any(
+            resources.conflict(self.resources[other]) for other in self.active | self.unsettled)
+        if not can_start:
+            raise Failure('evaluation_queue_full','评测任务队列已满，请在有任务开始或取消后重试',409)
+
+    def start(self,owner,rid,token,refresh='',*,cancel=False):
         with self.guard:
-            if self.stopping:
-                raise Failure('draining','服务正在停止',503)
-            previous=self.tokens.get((owner,rid))
-            # A client that sends no refresh token keeps the one handed over earlier for this run.
-            credential=Credential(token,refresh or (previous.refresh if previous else ''))
-            if (owner,rid) not in self.active:
-                if len(self.active)>=16 or any(key[0]==owner for key in self.active):
-                    raise Failure('evaluation_busy','已有活动评测或服务队列已满，请稍后恢复',409)
-                run=self.store.get(owner,rid,'runs')
-                # Show the resumed run as working at once, not only after preflight and data checks finish.
-                if run['status'] in ('interrupted','waiting_auth') and not run.get('cancel_requested'):
-                    self.update(owner,rid,status='preparing',error=None)
-                self.tokens[(owner,rid)]=credential
-                self.active.add((owner,rid))
-                self.pool.submit(self.execute,owner,rid)
-            else:
-                self.tokens[(owner,rid)]=credential
+            key = (owner, rid)
+            run = self.store.get(owner,rid,'runs')
+            if run['status'] in ('completed','cancelled','failed'):
+                return run
+            if cancel and key not in self.active and key not in self.unsettled and not has_remote_work(run):
+                return self.cancel_without_worker(key, run)
+            resources = self.resources.get(key) or run_resources(self.store, owner, run)
+            self.check_admission(resources, key)
+            previous=self.tokens.get(key)
+            # Requests with no refresh token keep the one handed over earlier for this run.
+            self.tokens[key]=Credential(token,refresh or (previous.refresh if previous else ''))
+            if cancel:
+                run = self.update(owner,rid,status='cancelling',cancel_requested=True)
+                self.case_scheduler.cancel_pending(key)
+            if key not in self.active and key not in self.queued:
+                self.resources[key] = resources
+                self.queued[key] = time.time()
+                run = self.update(owner,rid,status='queued',error=None)
+            self.dispatch()
+            return run if cancel else self.store.get(owner,rid,'runs')
+
+    def cancel_without_worker(self, key, run):
+        run = self.update(*key, status='cancelled', phase='finished', cancel_requested=True, error=None,
+                          cases=[dict(case, status='cancelled') if case['status']=='pending' or case.get('remote_settled') and case['status']=='executing' else case
+                                 for case in run['cases']])
+        self.queued.pop(key, None)
+        self.resources.pop(key, None)
+        credential = self.tokens.pop(key, None)
+        self.dispatch()
+        if self.on_stop and credential:
+            self.on_stop(*key, self.token_source(credential))
+        return run
+
+    def dispatch(self):
+        if self.stopping:
+            return
+        for key in list(self.queued):
+            # Work waiting for a shared resource must not delay independent work behind it.
+            # A retained slot can only reconcile its own submissions, even if a restart lowered the limit.
+            if not self.has_slot(key) or (key not in self.unsettled and self.conflict(key)):
+                continue
+            run = self.store.get(*key, 'runs')
+            self.update(*key, status='cancelling' if run.get('cancel_requested') else 'preparing', error=None)
+            del self.queued[key]
+            self.active.add(key)
+            self.pool.submit(self.execute, *key)
+
+    def capacity(self, owner):
+        with self.guard:
+            occupied = self.active | self.unsettled
+            pending = self.queued.keys() - occupied
+            return dict(running=len(occupied), limit=self.task_limit, queued=len(pending),
+                        queue_limit=self.queue_limit, reconciling=len(self.unsettled - self.active),
+                        cases=self.case_scheduler.capacity(),
+                        mine=dict(running=sum(key[0]==owner for key in occupied), queued=sum(key[0]==owner for key in pending)))
+
+    def queue_info(self, owner, rid):
+        with self.guard:
+            key = (owner, rid)
+            if key not in self.queued:
+                return None
+            return dict(position=list(self.queued).index(key)+1, since=self.queued[key],
+                        reason=(self.conflict(key) if key not in self.unsettled else '') or 'capacity')
 
     def token(self,owner,rid):
         """The run's access token, renewed shortly before it expires and checked at most once a minute."""
@@ -701,6 +802,8 @@ class Engine:
     def update(self,owner,rid,**fields):
         with self.guard:
             run=self.store.get(owner,rid,'runs')
+            if run.get('cancel_requested') and fields.get('status') in ('preparing','running'):
+                fields['status'] = 'cancelling'
             run.update(fields)
             run['updated_at']=time.time()
             if fields.get('status') in ('completed','cancelled','failed'): run['finished_at']=time.time()
@@ -714,34 +817,19 @@ class Engine:
             run['updated_at']=time.time()
             self.store.save(owner,rid,run)
 
-    def configured_workspace(self,run):
-        """Consumer workspace named by a connection source: the graph Workspace value or the NL2SQL evaluation workspace ID.
-
-        Graph queries fall back to the workspace ID and the NL2SQL scene is bound to that workspace, so both
-        must run there. Legacy connections without the field keep the per-run workspace.
-        """
-        source=run.get('source') or {}
-        if source.get('mode')!='connection' or not source.get('connection'): return ''
-        config=self.store.decrypt(source['connection'])
-        if not isinstance(config,dict): return ''
-        return str(config.get('workspace_value' if source.get('provider')=='neo4j' else 'evaluation_workspace_id') or '')
-
     def validate_run_workspace(self,token,binding,source,ontology_id):
         if source['mode']=='connection':
-            configured=self.configured_workspace({'source':source})
+            configured=configured_workspace(source, connection_config(self.store, source))
             if configured!=binding['id']:
                 raise Failure('workspace_scope_mismatch','数据源隔离范围与所选工作空间不一致，请重新选择并保存',409,'workspace_prepare')
         return self.consumer.validate_workspace(token,binding['id'],ontology_id if source['mode']=='none' else '')
 
-    def stop(self,owner,rid):
-        with self.guard:
-            run=self.store.get(owner,rid,'runs')
-            if run['status'] in ('completed','cancelled','failed'): return run
-            return self.update(owner,rid,status='cancelling',cancel_requested=True)
-
     def close(self):
-        self.stopping=True
+        with self.guard:
+            self.stopping=True
+            self.case_scheduler.close()
         self.pool.shutdown(wait=True,cancel_futures=True)
+        self.case_scheduler.pool.shutdown(wait=True)
         self.tokens.clear()
 
     def execute(self,owner,rid):
@@ -749,15 +837,22 @@ class Engine:
             self._execute(owner,rid)
         except Failure as exc:
             exc=login_failure(exc)
-            pending_cancel=self.store.get(owner,rid,'runs').get('cancel_requested',False)
-            self.update(owner,rid,status='waiting_auth' if exc.status in (401,403) else 'cancelling' if pending_cancel else 'interrupted',error=exc.payload())
+            self.update(owner,rid,status='waiting_auth' if exc.status in (401,403) else 'interrupted',error=exc.payload())
         except Exception:
             # No raw dependency exception or connection configuration in reports/logs.
             self.update(owner,rid,status='interrupted',error={'code':'execution_interrupted','message':'执行中断，请检查依赖后恢复'})
         finally:
             with self.guard:
-                self.active.discard((owner,rid))
-                credential=self.tokens.pop((owner,rid),None)
+                key = (owner, rid)
+                run = self.store.get(owner, rid, 'runs')
+                if has_remote_work(run):
+                    self.unsettled.add(key)
+                else:
+                    self.unsettled.discard(key)
+                    self.resources.pop(key, None)
+                self.active.discard(key)
+                credential=self.tokens.pop(key,None)
+                self.dispatch()
             # Report and suggestion generation outlive the run; they keep its login and renew it when due.
             if self.on_stop and credential: self.on_stop(owner,rid,self.token_source(credential))
 
@@ -769,6 +864,63 @@ class Engine:
             self._cancel(owner,rid,run)
             return
         if not run.get('started_at'): run=self.update(owner,rid,started_at=time.time(),error=None)
+        with self.prepare_slots:
+            if self.stopping or self.cancel_preparation(owner,rid): return
+            run=self.prepare_execution(owner,rid,run,token)
+        if run is None: return
+        ws=run['workspace']
+        solver=run.get('run_type')=='solver'
+        self.update(owner,rid,status='running',phase='cases',error=None)
+        key=(owner,rid)
+        halt=threading.Event()
+        breaker=Breaker(BREAKER_CASES)
+
+        def stop_pending():
+            halt.set()
+            self.case_scheduler.cancel_pending(key)
+
+        def work(index):
+            if halt.is_set() or self.stopping: return
+            try:
+                self._case(owner,rid,ws,index,halt)
+            except Paused:
+                return
+            except Failure as exc:
+                if exc.status in (401,403) or exc.code in RUN_FAILURES:
+                    stop_pending()
+                    raise
+                self.case_failed(owner,rid,index,exc)
+                if breaker.failed(exc):
+                    stop_pending()
+                    raise Failure('dependency_circuit_open',f'连续 {BREAKER_CASES} 条用例因依赖服务暂不可用而失败，已暂停提交其余用例；'
+                                  '依赖服务恢复后点击“恢复”继续，已完成的用例会保留',503,'cases') from exc
+                return
+            except BaseException:
+                stop_pending()
+                raise
+            breaker.passed()
+
+        def unsettled(index):
+            return remote_pending(self.store.get(owner,rid,'runs')['cases'][index])
+
+        limit=solver_validation.MAX_CONCURRENCY if solver else MAX_CONCURRENCY
+        width=max(1,min(limit,int(run.get('concurrency') or DEFAULT_CONCURRENCY)))
+        with self.guard:
+            current=self.store.get(owner,rid,'runs')
+            indexes=(i for i, case in enumerate(current['cases']) if case['status'] not in SETTLED)
+            futures=[] if current.get('cancel_requested') else self.case_scheduler.submit(key,indexes,width,work,unsettled)
+        wait(futures)
+        for future in futures:
+            future.result()
+        if self.stopping: return
+        with self.guard:
+            run=self.store.get(owner,rid,'runs')
+            if not run.get('cancel_requested'):
+                self.finish_cases(owner,rid,run)
+                return
+        self._cancel(owner,rid,run)
+
+    def prepare_execution(self,owner,rid,run,token):
         if run.get('workspace_binding'):
             self.validate_run_workspace(token,run['workspace_binding'],run['source'],run['package_ref']['ontology_id'])
         solver=run.get('run_type')=='solver'
@@ -782,10 +934,20 @@ class Engine:
                 # A model gateway rejecting its API Key must not read as an expired user login.
                 if exc.code=='dependency_rejected': raise connection_test_failure(exc) from exc
                 raise
+        # A stopped or interrupted run may have yielded a reusable workspace to another round.
+        # Restore its version and provider before issuing new questions there.
+        reuse = bool(run.get('installed') and run.get('workspace') and not run.get('managed_workspace') and not has_remote_work(run))
+        graph_import = run['source'].get('provider')=='neo4j' and run['source'].get('import_data')
+        if reuse:
+            if not run.get('workspace_binding'):
+                self.consumer.scope_workspace(token,run['workspace'],create=False)
+            if graph_import and run.get('data_ready'):
+                self.data.graph.ensure_current(rid,run['source'],run['package_ref']['ontology_id'])
         # Validate fetched package bytes before creating a workspace or importing data.
-        package = self.packages.fetch(run['package_ref'], token) if not run.get('installed') else None
+        package = self.packages.fetch(run['package_ref'], token) if reuse or not run.get('installed') else None
+        if self.cancel_preparation(owner,rid): return None
         if not run.get('workspace'):
-            scope=self.configured_workspace(run)
+            scope=configured_workspace(run['source'], connection_config(self.store, run['source']))
             if scope:
                 # The configured workspace outlives this run and is never deleted with it.
                 run=self.update(owner,rid,workspace=self.consumer.scope_workspace(token,scope),managed_workspace=False,status='preparing')
@@ -796,20 +958,26 @@ class Engine:
         if run.get('model') and run['model']!=profile:
             raise Failure('configuration_changed','问答模型配置已变化，请创建新轮次',409)
         run=self.update(owner,rid,model=profile)
-        if not run.get('installed'):
+        if self.cancel_preparation(owner,rid): return None
+        if package is not None:
             self.update(owner,rid,phase='package_fetch')
             raw,receipt=package
             imported=self.consumer.install(token,ws,raw,receipt)
             unusable=solver_validation.unavailable(imported) if solver else {}
             run=self.update(owner,rid,installed=True,package_ref=receipt,unavailable_operations=unusable)
-        if not run.get('data_ready'):
+        if self.cancel_preparation(owner,rid): return None
+        if not run.get('data_ready') or reuse:
             self.update(owner,rid,phase='data_import')
             source_definition=dict(run['source'])
             if source_definition.get('provider')=='neo4j' and source_definition.get('connection'):
                 graph_config=self.store.decrypt(source_definition['connection'])
                 if graph_config.get('ontology_property'): graph_config['ontology_value']=run['package_ref']['ontology_id']
                 source_definition['connection']=self.store.encrypt(graph_config)
-            source=self.data.prepare(rid,source_definition,run.get('mapping'),run.get('relations'))
+            if reuse and run.get('data_ready') and source_definition.get('mode')=='connection':
+                source=dict(mode='direct_provider',provider=source_definition['provider'],
+                            config=consumer_config(connection_config(self.store,source_definition)))
+            else:
+                source=self.data.prepare(rid,source_definition,run.get('mapping'),run.get('relations'))
             if source:
                 self.consumer.call('PUT',f"/ontologies/{quote(run['package_ref']['ontology_id'],safe='')}/data-source",token,ws,json=source)
                 probe=self.consumer.call('POST',f"/ontologies/{quote(run['package_ref']['ontology_id'],safe='')}/data-source/test",token,ws,json={})
@@ -818,50 +986,25 @@ class Engine:
                         raise Failure('dataset_query_unavailable', '请管理员确认问答服务能访问查询入口；使用同一 MySQL 连接时，可修正入口后恢复本任务。',503,'data_import')
                     raise Failure('data_source_unavailable','数据源连接检查失败',503,'data_import')
             run=self.update(owner,rid,data_ready=True)
-        if run['source'].get('provider')=='neo4j' and run['source'].get('import_data'):
+        if graph_import:
             self.data.graph.ensure_current(rid,run['source'],run['package_ref']['ontology_id'])
-        self.update(owner,rid,status='running',phase='cases',error=None)
-        halt=threading.Event()
-        breaker=Breaker(BREAKER_CASES)
-        def work(index):
-            if halt.is_set() or self.stopping: return
-            try:
-                self._case(owner,rid,ws,index,halt)
-            except Paused:
-                return
-            except Failure as exc:
-                if exc.status in (401,403) or exc.code in RUN_FAILURES:
-                    halt.set()  # The whole run waits for the user; cases already in flight still settle.
-                    raise
-                self.case_failed(owner,rid,index,exc)
-                if breaker.failed(exc):
-                    halt.set()
-                    raise Failure('dependency_circuit_open',f'连续 {BREAKER_CASES} 条用例因依赖服务暂不可用而失败，已暂停提交其余用例；'
-                                  '依赖服务恢复后点击“恢复”继续，已完成的用例会保留',503,'cases') from exc
-                return
-            except BaseException:
-                halt.set()  # Queued cases are skipped; cases already in flight still settle.
-                raise
-            breaker.passed()
-        limit=solver_validation.MAX_CONCURRENCY if solver else MAX_CONCURRENCY
-        width=max(1,min(limit,int(run.get('concurrency') or DEFAULT_CONCURRENCY)))
-        with ThreadPoolExecutor(max_workers=width,thread_name_prefix='evaluation-case') as pool:
-            futures=[pool.submit(work,index) for index in range(len(run['cases']))]
-        for future in futures:
-            future.result()
-        if self.stopping: return
-        run=self.store.get(owner,rid,'runs')
-        if run.get('cancel_requested'):
-            self._cancel(owner,rid,run)
-            return
-        unsettled=sum(1 for c in run['cases'] if c['status'] not in SETTLED and c['status']!='judge_error')
+        return run
+
+    def finish_cases(self,owner,rid,run):
+        unsettled=sum(c['status'] not in SETTLED and c['status']!='judge_error' for c in run['cases'])
         if unsettled:
-            # Their questions may still be running on consumer's side, or consumer was unavailable: resume reconciles them.
             self.update(owner,rid,status='interrupted',phase='finished',error={'code':'cases_unsettled','phase':'cases','retryable':True,
                         'message':f'有 {unsettled} 条用例未完成（依赖服务暂不可用或问答仍在执行），请稍后点击“恢复”，只会处理这些用例'})
             return
         self.update(owner,rid,status='interrupted' if any(c['status']=='judge_error' for c in run['cases']) else 'completed',
                     phase='finished')
+
+    def cancel_preparation(self,owner,rid):
+        run=self.store.get(owner,rid,'runs')
+        if run.get('cancel_requested'):
+            self._cancel(owner,rid,run)
+            return True
+        return False
 
     def case_failed(self,owner,rid,index,exc):
         """Record why one case did not settle and go on with the others.
@@ -874,7 +1017,8 @@ class Engine:
             case=run['cases'][index]
             if case['status'] in SETTLED: return
             case['error']=exc.payload()
-            if not transient(exc) and exc.code!='remote_timeout':
+            if (not remote_pending(case) or
+                    not case.get('remote_id') and exc.upstream_status in (400,404,409,410,413,422)) and not transient(exc) and exc.code!='remote_timeout':
                 case['status']='execution_error'
             self.save_case(owner,rid,index,case)
 
@@ -903,6 +1047,7 @@ class Engine:
                     self.save_case(owner,rid,index,case)
                     case['remote_id']=self.remote(owner,rid,lambda t: self.submit(t,rid,run,index,case))
                     case['status']='executing'
+                    case.pop('remote_settled', None)
                     case.pop('error',None)
                     self.save_case(owner,rid,index,case)
                 deadline=time.monotonic()+REMOTE_SECONDS
@@ -921,10 +1066,13 @@ class Engine:
                 if not prepare_failed(response) or attempt>=SESSION_ATTEMPTS: break
                 # Nothing is in flight while waiting, so a stop or cancellation here simply leaves the case pending.
                 case.update(attempt=attempt,status='pending')
+                case.pop('remote_settled',None)
                 del case['remote_id']
                 self.save_case(owner,rid,index,case)
                 if not self.backoff(owner,rid,retry_delay(attempt)): return
                 token=self.token(owner,rid)
+            case['remote_settled']=True
+            self.save_case(owner,rid,index,case)
             token=self.token(owner,rid)
             if solver:
                 self.settle_solver(owner,rid,ws,index,case,response,token)
@@ -1013,7 +1161,7 @@ class Engine:
         suffix=str(index)+(f'-{case["attempt"]}' if case.get('attempt') else '')
         body={'request':case['question'],'session_id':'eval-'+rid+'-'+suffix,
               'model_profile_id':run['model']['id'],'include_trace':True}
-        if run.get('run_type')=='solver' or uses_run_contract(run.get('judge')):
+        if run.get('pin_package') or run.get('run_type')=='solver' or uses_run_contract(run.get('judge')):
             # Pin the exact activated version so the agent cannot pick another package in the workspace.
             body['arguments']={'selected_ontology_id':run['package_ref']['ontology_id'],
                                'selected_ontology_version':run['package_ref']['version']}
@@ -1050,8 +1198,13 @@ class Engine:
 
     def _cancel(self,owner,rid,run):
         """Cancellation does not require Judge, mapping, database or model readiness."""
+        changed = False
         for index,case in enumerate(run['cases']):
             if case['status'] in SETTLED or case.get('answer'):
+                continue
+            if not remote_pending(case):
+                case['status']='cancelled'
+                changed = True
                 continue
             token=self.token(owner,rid)
             if not case.get('remote_id') and case['status']=='unknown':
@@ -1072,6 +1225,7 @@ class Engine:
                 if remote['status']=='completed' and run.get('run_type')=='solver':
                     # Settles this same case object, so the cases saved below include it.
                     self.settle_solver(owner,rid,run['workspace'],index,case,remote,token)
+                    self.case_scheduler.settle((owner,rid),index)
                     continue
                 metadata = execution_evidence.terminal_metadata(execution_evidence.object_value(remote.get('result')))
                 blocker = answer_blocker(remote, metadata) if uses_run_contract(run.get('judge')) else None
@@ -1091,4 +1245,5 @@ class Engine:
             else:
                 case['status']='cancelled'
             self.update(owner,rid,cases=run['cases'])
-        self.update(owner,rid,status='cancelled',phase='finished')
+            self.case_scheduler.settle((owner,rid),index)
+        self.update(owner,rid,status='cancelled',phase='finished',**({'cases':run['cases']} if changed else {}))

@@ -222,7 +222,7 @@ export default function App() {
     reset();
     setAuthLoading(false);
   }
-  const active = runs.filter((r) => ACTIVE.has(r.status)).length,
+  const active = runs.filter((run) => ACTIVE.has(run.status)).length,
     nav = [
       ['评测', [
         ['tasks', '/', 'task', '评测任务', active, ''],
@@ -382,7 +382,6 @@ export default function App() {
             sets={sets}
             solverSets={solverSets}
             sources={sources}
-            runs={runs}
             session={session}
             refreshDefinitions={() => refreshDefinitions().catch((e) => setSyncError(e.message))}
             navigate={navigate}
