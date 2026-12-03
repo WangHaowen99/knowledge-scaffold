@@ -28,6 +28,7 @@ _log = logging.getLogger(__name__)
 
 SCRIPT = "schema_reconcile"
 RESULT_REL = "reports/schema-reconcile.json"
+REPORT_REL = "reports/schema-reconcile.md"
 DECISIONS_REL = "reports/schema-decisions.json"
 REPORT_GLOB = "schema-reconcile.*"
 DECISION_VALUES = ("technical", "ignored")
@@ -171,6 +172,19 @@ def check_items(items) -> list[dict]:
             raise ValueError(f"第 {index + 1} 项的 value 只能是 technical、ignored 或 null")
         out.append({"id": item["id"].strip(), "value": item["value"]})
     return out
+
+
+def refresh(manager, project_id: str, author: str = "") -> dict:
+    """按当前主线重新生成对照报告，供用户继续逐项处理。"""
+    from ..kernel.writepath import ChangeTx, Origin
+
+    with ChangeTx(manager, project_id, Origin("web", author), summary="更新数据表对照结果") as tx:
+        root = tx.root
+        tx.touch(RESULT_REL, REPORT_REL)
+        engine = module(root)
+        engine.write_report(root, _call(engine, "scan", root))
+        tx.commit("web: 更新数据表对照结果")
+        return view(root)
 
 
 def decide(manager, project_id: str, items: list[dict], author: str = "") -> dict:

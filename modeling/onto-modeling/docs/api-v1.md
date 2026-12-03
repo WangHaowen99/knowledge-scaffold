@@ -1113,6 +1113,13 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
   - 没有结果文件、读不出时 `available=false`、`result=null`、`stale=false`；
   - `stale`：结果里的 `fingerprint` 和按主线现算的「表与对象的指纹」不一样；指纹算不出来时为 `false`。
 
+结果过期时，弹窗说明逐项操作被禁用的原因，并提供「更新对照结果」：
+
+- `POST /api/v1/projects/{id}/schema-reconcile/refresh`：所有者、未归档项目；按主线当前的表与对象确定性重算，
+  经写入事务更新并提交 `reports/schema-reconcile.json` 和 `.md`，响应同 P-18。保留已有用户决定，不调用模型或修改本体。
+- 更新后在原弹窗恢复逐项操作；引擎不可用返回 `service_unavailable`（503），写入范围被占用返回
+  `write_scope_locked`（423），项目归档返回 `project_archived`（409）。
+
 #### P-19 对照决定
 
 `POST /api/v1/projects/{id}/schema-reconcile/decisions` · 所有者 · 旧：— · 审计：否 · 依据：schema-modes 设计附录 · 页面：工作台（对照卡）

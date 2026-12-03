@@ -1026,9 +1026,6 @@ class AutobuildRunner:
                 self._post(final, {"type": "notice", "payload": {
                     "kind": "info", "text": f"运行 #{final['run_no']} {END_NOTICE.get(state, '已结束')}",
                     "version_label": None, "changeset_id": None, "align": "center"}})
-                suggestions = await step("建议条", self._end_suggestions, final)
-                if suggestions:
-                    self._post(final, {"type": "suggestions", "payload": suggestions})
             except Exception:  # noqa: BLE001
                 _log.exception("自主构建收尾时对话更新出错（%s %s）", project_id, run_id)
             store.update(project_id, run_id, lambda record: record.setdefault("finishing", {}).update(posted=True))
@@ -1042,6 +1039,9 @@ class AutobuildRunner:
             _manager().set_run(project_id, None)
             hint.clear(project_id)
             self._updated(run)
+            suggestions = await step("建议条", self._end_suggestions, run)
+            if suggestions:
+                self._post(run, {"type": "suggestions", "payload": suggestions})
             _publish(project_id, "autobuild.finished", {"run_id": run_id, "run_no": run["run_no"], "state": state,
                                                         "report_available": True})
             self._notify(run, NOTIFY_KIND.get(state, "autobuild_stopped"))
@@ -1121,10 +1121,9 @@ class AutobuildRunner:
         """运行结束后的建议条（详设 6.10）：主推「去复核」，其余按流程的下一步。"""
         from ..flow import view
 
-        base = view.build(_ws().project_root(run["project_id"]),
-                          context={"autobuild": False, "autobuild_paused": False})["suggestions"]
-        review = views.report(run)["metrics"]["decisions"]["total"] or views.summary(run)["suspended"]
-        if not review:
+        base = view.build(_ws().project_root(run["project_id"]), conversation_id=run["conversation_id"])["suggestions"]
+        summary = views.summary(run)
+        if not (summary["needs_review"] or summary["suspended"]):
             return base
         primary = {"id": "autobuild_review", "label": "去复核", "icon": "inbox", "primary": True, "disabled": False,
                    "reason": "", "priority": 1,

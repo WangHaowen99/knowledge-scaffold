@@ -1,11 +1,11 @@
 // 数据表对照与缺数据的两个弹窗（schema free 模式第二批）：工作台的流程提示打开，发布页的缺数据小结复用缺数据弹窗。
-// 数据来自 GET schema-reconcile；「不需要」「撤销」调 POST schema-reconcile/decisions；交给助手、补数据、重新对照、去发布由宿主页面给。
-import { useEffect, useState } from 'react';
+// 已有结果可以在弹窗内更新；初次对照、交给助手等动作由宿主页面处理。
+import { useEffect, useId, useState } from 'react';
 import { useApp, useProject } from '../../../app/context.js';
 import { toast } from '../../../app/toast.jsx';
 import { errorText } from '../../../api/errors.js';
 import {
-  Button, Chip, Icon, Modal, Tabs,
+  Button, Chip, Icon, Modal, Note, Tabs,
 } from '../../../ui/index.jsx';
 import {
   defaultTab, downloadMissingCsv, itemActions, itemSides, missingAsk, missingGroups, missingItems, missingName,
@@ -63,9 +63,27 @@ export function ReconcileDialog({
   const { data, setData, error } = useReconcile(false);
   const [tab, setTab] = useState(null);
   const [busy, setBusy] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState(null);
+  const staleHintId = useId();
   const [sent, ask] = useSent(onAssistant);
   const result = data?.result || null;
   const cur = tab || defaultTab(result);
+
+  const refresh = async () => {
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      const current = await api.refreshSchemaReconcile(pid);
+      setData(current);
+      setTab(null);
+      if (!current.stale) toast('对照结果已更新，可以继续处理', 'check');
+    } catch (e) {
+      setRefreshError(e);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const decide = async (item, value) => {
     setBusy(item.id);
@@ -95,7 +113,16 @@ export function ReconcileDialog({
       ) : null}
       {result ? (
         <>
-          {data.stale ? <div className="rc-top"><Button kind="primary" size="sm" icon="refresh" onClick={onRerun}>重新对照</Button></div> : null}
+          {data.stale ? (
+            <div className="mb12">
+              <Note tone="amber">
+                <span id={staleHintId}>当前数据表或本体与上次对照时不同。请更新对照结果，再逐项处理。</span>
+              </Note>
+              <Button kind="primary" size="sm" icon="refresh" className="mt8" aria-describedby={staleHintId}
+                disabled={refreshing} onClick={refresh}>{refreshing ? '更新中…' : '更新对照结果'}</Button>
+              {refreshError ? <Note tone="red" className="mt8"><span role="alert">{errorText(refreshError)}</span></Note> : null}
+            </div>
+          ) : null}
           <Tabs items={reconcileTabs(result).map((t) => [t.id, t.title, t.count])} value={cur} onChange={setTab} />
           <div className="rc-list">
             {tabItems(result, cur).map((item) => {

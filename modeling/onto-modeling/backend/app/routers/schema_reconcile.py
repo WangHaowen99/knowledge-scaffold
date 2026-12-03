@@ -23,6 +23,15 @@ def get_schema_reconcile(project_id: str, request: Request):
     return schema_reconcile.view(root)
 
 
+@router.post("/schema-reconcile/refresh")
+async def refresh_schema_reconcile(project_id: str, request: Request):
+    deps.require_writable(project_id, request)
+    try:
+        return await asyncio.to_thread(schema_reconcile.refresh, deps.workspaces, project_id, deps.username(request))
+    except schema_reconcile.Unavailable:
+        raise _unavailable() from None
+
+
 @router.post("/schema-reconcile/decisions")
 async def post_schema_decisions(project_id: str, request: Request):
     """用户把表里多出的项定为技术字段、不需要，或撤销（null）；写决定、重写对照结果，在主线提交一次。"""

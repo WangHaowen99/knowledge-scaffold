@@ -173,6 +173,29 @@ def test_get_reports_availability_and_staleness(env, engine):  # noqa: F811
     assert client.get(f"{P}/{project_id}/schema-reconcile").json()["stale"] is True
 
 
+def test_refresh_replaces_stale_report_and_allows_decisions(env, engine):  # noqa: F811
+    client, _workspaces, _manager, project_id, root = env
+    endpoint = f"{P}/{project_id}/schema-reconcile"
+    _items_file(root)
+    engine.write_report(root, engine.scan(root))
+    _items_file(root, ITEMS[:1])
+    assert client.get(endpoint).json()["stale"] is True
+
+    refreshed = client.post(f"{endpoint}/refresh")
+    assert refreshed.status_code == 200
+    body = refreshed.json()
+    assert body["available"] and not body["stale"]
+    assert body["result"]["items"] == [ITEMS[0]]
+    assert client.get(endpoint).json() == body
+    assert not (root / schema_reconcile.DECISIONS_REL).exists()
+
+    head = git(root, "rev-parse", "HEAD").strip()
+    assert client.post(f"{endpoint}/refresh").json() == body
+    assert git(root, "rev-parse", "HEAD").strip() == head
+    decided = client.post(f"{endpoint}/decisions", json={"items": [{"id": ITEMS[0]["id"], "value": "ignored"}]})
+    assert decided.status_code == 200 and decided.json()["result"]["counts"]["pending"] == 0
+
+
 def test_post_decisions_writes_rewrites_and_commits_once(env, engine):  # noqa: F811
     client, workspaces, _manager, project_id, root = env
     workspaces._update_meta(project_id, schema_mode="free")
@@ -236,6 +259,8 @@ def test_post_is_refused_on_archived_projects(env, engine):  # noqa: F811
     response = client.post(f"{P}/{project_id}/schema-reconcile/decisions",
                            json={"items": [{"id": "column:orders.created_at", "value": "technical"}]})
     assert response.status_code == 409 and response.json()["code"] == "project_archived"
+    refresh = client.post(f"{P}/{project_id}/schema-reconcile/refresh")
+    assert refresh.status_code == 409 and refresh.json()["code"] == "project_archived"
     assert client.get(f"{P}/{project_id}/schema-reconcile").status_code == 200  # 读照常
 
 

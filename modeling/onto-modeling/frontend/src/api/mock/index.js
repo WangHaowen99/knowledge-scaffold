@@ -184,10 +184,13 @@ export function createMockServer() {
   }
   function reconcileOf(pid) {
     db.reconcile = db.reconcile || new Map();
-    if (!db.reconcile.has(pid)) db.reconcile.set(pid, { result: R.reconcileResult(), original: R.reconcileResult() });
+    if (!db.reconcile.has(pid)) db.reconcile.set(pid, { result: R.reconcileResult(), original: R.reconcileResult(), stale: sc.reconcile === 'stale' });
     return db.reconcile.get(pid);
   }
-  const reconcileView = (pid) => ({ available: true, stale: sc.reconcile === 'stale', result: reconcileOf(pid).result });
+  const reconcileView = (pid) => {
+    const { stale, result } = reconcileOf(pid);
+    return { available: true, stale, result };
+  };
   function flowOf(pid) {
     if (!db.flows.has(pid) && sc.flow === 'p1') db.flows.set(pid, F.flowP1());
     if (!db.flows.has(pid)) {
@@ -484,6 +487,10 @@ export function createMockServer() {
   });
   // 数据表对照（schema free 模式第二批）：?mock=reconcile:stale 时结果已过期
   on('GET', '/projects/([^/]+)/schema-reconcile', ({ m }) => json(200, reconcileView(m[1])));
+  on('POST', '/projects/([^/]+)/schema-reconcile/refresh', ({ m }) => {
+    reconcileOf(m[1]).stale = false;
+    return json(200, reconcileView(m[1]));
+  });
   on('POST', '/projects/([^/]+)/schema-reconcile/decisions', ({ m, body }) => {
     const rec = reconcileOf(m[1]);
     rec.result = R.applyDecisions(rec.result, body.items || [], rec.original);

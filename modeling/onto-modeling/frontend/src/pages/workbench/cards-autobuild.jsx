@@ -132,7 +132,7 @@ function RunReportCard({ card }) {
   const ab = useAutobuildCtx();
   const [busy, setBusy] = useState(false);
   const [chipText, chipTone] = REPORT_CHIP[card.state] || ['已结束', 'gray'];
-  const review = ab?.run?.run_id === card.run_id ? (ab.run.needs_review ?? card.review_count) : card.review_count;
+  const review = ab?.run?.run_id === card.run_id ? ab.run.needs_review : null;
   const multi = multiSlice((card.slices || []).map((row) => row.slice_id));
   const scenarios = (card.slices || []).some((row) => row.scenarios?.total);
   const revert = async (row) => {

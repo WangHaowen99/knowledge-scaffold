@@ -25,6 +25,18 @@ export function stripShown(run, inConversation) {
   return !!inConversation && !run.acknowledged;
 }
 
+export function autobuildView(run, inConversation) {
+  const flags = runFlags(run);
+  return {
+    run,
+    ...flags,
+    active: stripShown(run, inConversation),
+    // 只有运行对话的输入框才能给自主构建补充说明。
+    running: flags.running && inConversation,
+    inConversation,
+  };
+}
+
 // 这一轮能不能打断：运行对话里自主构建在跑时由运行条暂停、停在安全点控制（S-08 回 409 autobuild_running）
 export const canInterrupt = (sessionRunning, ab) => !!sessionRunning && !ab?.running;
 

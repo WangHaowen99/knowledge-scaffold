@@ -1,5 +1,5 @@
 // 自主构建（设计稿 l4-run）：工作台里的运行条与运行详情；运行状态来自 AB-05 与项目流（EP-14～EP-17）
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useApp, useProject } from '../../app/context.js';
 import { navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
@@ -7,8 +7,9 @@ import { errorText } from '../../api/errors.js';
 import { Button, Chip, Drawer, Ev, Icon, St, cx } from '../../ui/index.jsx';
 import { multiSlice, unitTitle } from '../../state/flow.js';
 import {
-  CELL, confidenceColor, hhmm, matrixTone, miniMetrics, runFlags, stripMetrics, stripShown, stripTitle,
+  CELL, autobuildView, confidenceColor, hhmm, matrixTone, miniMetrics, stripMetrics, stripTitle,
 } from './autobuildModel.js';
+import { createAutobuildSync } from './autobuildSync.js';
 import '../../styles/autobuild.css';
 
 // 卡片里要用到运行状态与控制（运行详情、转为陪伴），由工作台页提供
@@ -45,34 +46,32 @@ export function useAutobuild({ pid, cid, list }) {
   }, [api, pid, convRun, listReady, runsTick]);
   // 别的对话、别的页面开始了运行：重新找一次在跑的运行
   useEffect(() => subscribe((env) => {
-    if (!convRun && !projectRun && env.type === 'autobuild.run.updated') setRunsTick((n) => n + 1);
+    if (!convRun && (env.type === 'stream.reset' || (!projectRun && env.type === 'autobuild.run.updated'))) {
+      setRunsTick((n) => n + 1);
+    }
   }), [subscribe, convRun, projectRun]);
 
-  const load = useCallback(async () => {
-    if (!runId) { setRun(null); return; }
-    setRun(await api.autobuildRun(pid, runId));
+  const syncRef = useRef(null);
+  useEffect(() => {
+    setRun(null);
+    if (!runId) return undefined;
+    const sync = createAutobuildSync({ runId, fetchRun: () => api.autobuildRun(pid, runId), onRun: setRun });
+    syncRef.current = sync;
+    sync.refresh().catch(() => {});
+    return () => { syncRef.current = null; sync.dispose(); };
   }, [api, pid, runId]);
-  useEffect(() => { setRun(null); load().catch(() => setRun(null)); }, [load]);
-
-  useEffect(() => subscribe((env) => {
-    const d = env.data || {};
-    if (!runId || (d.run_id && d.run_id !== runId)) return;
-    switch (env.type) {
-      case 'autobuild.run.updated': setRun((r) => (r ? { ...r, ...d } : r)); break;
-      case 'autobuild.safe_point': if (d.next !== 'continue') load().catch(() => {}); break;
-      case 'autobuild.finished': load().catch(() => {}); break;
-      default: break;
-    }
-  }), [subscribe, runId, load]);
+  const load = useCallback(() => syncRef.current?.refresh() ?? Promise.resolve(), []);
+  useEffect(() => subscribe((env) => syncRef.current?.receive(env, drawer)?.catch(() => {})), [subscribe, drawer]);
 
   const act = useCallback(async (op) => {
     if (op === 'details') { setDrawer(true); return; }
     const spec = OP[op];
     if (!spec || !run) return;
+    const sync = syncRef.current;
     setBusy(op);
     try {
       const r = await api[spec[0]](pid, run.run_id);
-      setRun((x) => ({ ...x, ...r }));
+      sync?.update(r);
       // 确认结束的运行：项目回到陪伴建模（服务端随后发 project.updated，以那份为准）
       if (op === 'acknowledge') setMeta((m) => (m ? { ...m, build_mode: 'L2' } : m));
       toast(spec[1], spec[2]);
@@ -85,15 +84,8 @@ export function useAutobuild({ pid, cid, list }) {
     }
   }, [api, pid, run, setMeta]);
 
-  const flags = runFlags(run);
-  const shown = stripShown(run, !!convRun);
   return {
-    run: shown ? run : null,
-    ...flags,
-    active: shown,
-    // 输入框按「补充说明，不打断运行」处理：只在运行对话里
-    running: flags.running && !!convRun,
-    inConversation: !!convRun,
+    ...autobuildView(run?.run_id === runId ? run : null, !!convRun),
     drawer,
     openDetails: () => setDrawer(true),
     closeDetails: () => setDrawer(false),
@@ -115,7 +107,7 @@ export function Conf({ v, threshold = 0.8 }) {
 
 export function AutobuildBar({ ab }) {
   const { pid } = useProject();
-  if (!ab?.run) return null;
+  if (!ab?.active || !ab.run) return null;
   const { run } = ab;
   const { title, sub } = stripTitle(run);
   const live = ab.running || (ab.state === 'running' && !ab.inConversation);
@@ -196,11 +188,15 @@ export function RunDrawer({ ab }) {
   const runId = run?.run_id;
   const { drawer, reload } = ab;
   useEffect(() => {
-    if (!drawer || !runId) return;
-    reload().catch(() => {});
-    api.autobuildLedger(pid, runId, {}).then((r) => setLedger(r.items || [])).catch(() => setLedger([]));
-    api.autobuildSuspensions(pid, runId).then((r) => setSus((r.items || []).filter((x) => x.state === 'open'))).catch(() => setSus([]));
-  }, [api, pid, runId, drawer]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (drawer && runId) reload().catch(() => {});
+  }, [drawer, runId, reload]);
+  useEffect(() => {
+    if (!drawer || !runId) return undefined;
+    let alive = true;
+    api.autobuildLedger(pid, runId, {}).then((r) => { if (alive) setLedger(r.items || []); }).catch(() => { if (alive) setLedger([]); });
+    api.autobuildSuspensions(pid, runId).then((r) => { if (alive) setSus((r.items || []).filter((x) => x.state === 'open')); }).catch(() => { if (alive) setSus([]); });
+    return () => { alive = false; };
+  }, [api, pid, runId, drawer, run?.decisions, run?.suspended, run?.needs_review, run?.state]);
   if (!run) return null;
   // 一个单元一行：现在是一个节点一行（名字 + 结果）；老运行按段跑，才有步骤的列（AB-05 stages），按好几段跑的才叫「分段流水线」
   const keys = (run.stages || []).map((s) => [s.id, s.label]);

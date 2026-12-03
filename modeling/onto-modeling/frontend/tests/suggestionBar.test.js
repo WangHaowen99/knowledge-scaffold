@@ -1,10 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  barItems, needsRefetch, pickSuggestions, staleSuggestions, suggestionBarHidden,
+  barItems, needsRefetch, pickSuggestions, staleSuggestions, suggestionBarHidden, suggestionsChanged,
 } from '../src/pages/workbench/suggestionModel.js';
 
 const sug = (mode, rev, primary = null) => ({ mode, primary, secondary: [], all_commands: true, note: null, rev });
+
+test('自主构建结束、确认、清空复核后即使流程节点未变也会重新获取建议', () => {
+  assert.equal(suggestionsChanged({ type: 'autobuild.finished' }), true);
+  assert.equal(suggestionsChanged({ type: 'project.updated', data: { fields: ['build_mode'] } }), true);
+  assert.equal(suggestionsChanged({ type: 'inbox.updated', data: { removed: ['review:run-example:high'] } }), true);
+  assert.equal(suggestionsChanged({ type: 'inbox.updated', data: { removed: ['decision:item-example'] } }), false);
+  assert.equal(suggestionsChanged({ type: 'flow.updated', data: { suggestions_changed: false } }), false);
+});
 
 test('建议条：推来的和刷新取到的取版本号大的那份，旧历史没有版本号按 0 算', () => {
   const pushed = sug('normal', 10);

@@ -203,15 +203,10 @@ async def acknowledge_run(project_id: str, run_id: str, request: Request):
 
 
 def _refresh(project_id: str) -> None:
-    """复核之后：运行条的数字、待处理、流程（「需复核」标记）跟着变。"""
+    """复核之后更新待处理和流程；运行摘要由复核服务发布。"""
     from ..services import project_events
     from ..services.flow import inbox
 
-    run = store.runs(project_id)
-    if run:
-        from ..services import streams
-
-        streams.publish_project(project_id, "autobuild.run.updated", views.summary(run[0]))
     inbox.refresh(deps.workspaces, project_id)
     project_events.schedule_flow_refresh(project_id)
 
