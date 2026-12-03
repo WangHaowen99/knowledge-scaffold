@@ -2,7 +2,7 @@
 
 Swarm 和它之外的参与者（插件后端、三方 agent、MCP 连接器、知识网关）之间，关于「替谁办事、能做什么、谁来管」的约定。
 
-kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（`deploy/compose/swarm/patches/`），用 kb-auth 实现登录，用 kb-gateway 实现知识侧的验证和授权。补丁是上游实现前的过渡；上游实现时只要守住本契约，参与者不用改。
+kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（`deploy/compose/swarm/patches/`），用 kb-auth 实现登录（密码交给平台账号服务 auth-server 校验，`sub` 是 auth-server 用户名），用 kb-gateway 实现知识侧的验证和授权。补丁是上游实现前的过渡；上游实现时只要守住本契约，参与者不用改。
 
 ## 1. 名词
 
@@ -63,6 +63,8 @@ kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（`deploy/comp
 | `ks:act` | 以用户身份在 knowledge-scaffold 上游（建模、消费、评测）办事；只用来换 `aud=ks-auth` 的令牌，auth-server 交换时要求带它 |
 
 实际能力 = 服务密钥的能力 ∩ 令牌的 scope ∩ 用户在这个知识库上的角色（见 kb-gateway `access.py`）。
+接入权限服务 authz 的后端（后端清单 `authz: true`，网关 `KBGW_AUTHZ_MODE=enforce`）用 authz 对 `sub` 的判定代替 `access.py` 的角色；
+网关把 `trace` 和 `act.sub` 写进 authz 的访问记录（见 kb-gateway README「经 Swarm 调用：委托令牌」）。
 本体包、数据源上的角色由 onto-hub、onto-data 自己判定（见 `ontology-package/v1` §2、`ontology-data/v1`）。
 
 参与者第一次出现时的默认 scope：

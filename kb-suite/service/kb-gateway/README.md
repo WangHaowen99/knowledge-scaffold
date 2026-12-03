@@ -2,6 +2,16 @@
 
 调用方继续用 `Authorization: Bearer ${SERVICE_KEY}` 提交有对应能力的服务密钥。代表用户调用时，另加 `X-End-User-Token: Bearer ${USER_ACCESS_TOKEN}`。当 `KBGW_AUTHZ_MODE` 为 `shadow` 或 `enforce` 时，网关通过配置的 JWKS 验证 RS256 签名，检查签发方、受众、过期时间、`typ=access` 和非空 `sub`，并将 `sub` 作为权限服务的用户 ID，无效用户令牌返回 `401`。当 `KBGW_AUTHZ_MODE=off` 时，网关忽略 `X-End-User-Token`（不验签、不访问 JWKS、不调用权限服务，带无效令牌也不返回 `401`），调用方可以先完成改造并上线，再打开权限开关。用户入口应始终带上令牌，且不应向终端用户暴露服务密钥。
 
+## 经 Swarm 调用：委托令牌
+
+Swarm 的插件、MCP 连接器和 DA 经可信层（契约 `contracts/swarm-trust/v1`）调用时，不带 `X-End-User-Token`，而是带 Swarm 签发的委托令牌 `X-Delegation-Token`（DA 靠会话绑定）。`KBGW_TRUST_MODE` 打开且 `KBGW_AUTHZ_MODE` 不是 `off` 时，网关验完委托令牌，把其中的 `sub` 当作权限服务的用户 ID，和 `X-End-User-Token` 的 `sub` 走同一条判定路径。登录由 kb-auth 交给 auth-server 校验，`sub` 就是 auth-server 的用户名，和权限服务里的平台用户一致。
+
+- `enforce` 下，`authz: true` 后端的库只由权限服务判定，网关自己的共享记录（`access.py`）不参与；其他后端的库仍按共享记录判定。`shadow` 和 `off` 下仍按共享记录判定，`shadow` 另外请权限服务判定并记录。
+- 委托令牌的 `scope` 仍然限制能力：实际能力是服务密钥能力、令牌 `scope` 和权限服务判定三者都允许的部分。
+- 判定请求的 `context` 另带 `trace`（委托令牌的追踪编号）和 `participant`（替用户办事的参与者，即 `act.sub`，如 `plugin:kb-manager`、`agent:deepanalyze`）。
+- 同时带了 `X-End-User-Token` 和委托令牌、两者的用户不同时返回 `401`。
+- `enforce` 下 `authz: true` 后端的库：`GET /v1/kbs` 每项的 `access` 为 `{"role": null, "shared": null, "owner": null, "managed_by": "authz"}`；`GET /v1/kbs/{kb_id}/access` 返回 `{"kb_id", "managed_by": "authz", "role": null}`；`PUT /v1/kbs/{kb_id}/access` 返回 `409`，共享在后端界面或权限控制面里改。
+
 只有在网关的 `backends.yaml` 中设置 `authz: true` 的后端才做用户权限判定。阶段 A 对 WeKnora 后端启用此标记，使用现有 `wk_` 库 ID；未标记的后端保持原行为。本次改动不直接修改部署配置。
 
 请求没有带 `X-End-User-Token` 且触及 `authz: true` 后端时，行为随 `KBGW_AUTHZ_MODE` 变化：
@@ -31,7 +41,7 @@
 
 每个 HTTP 请求都有 `X-Request-Id`，响应头也带回该值。网关接受单个 1–128 字符的编号，首字符为 ASCII 字母或数字，其余字符还可使用 `_`、`.`、`:` 和 `-`。缺失、重复或格式无效时，由网关生成编号。DA 转发也使用此编号。
 
-带有效用户令牌且进入用户权限判定的请求，在 `shadow` 和 `enforce` 下都向权限服务发送 `context`，包括请求编号、入口操作名（如 `rest:search`、`rest:get_doc`、`mcp:search_knowledge`、`da:kb_search`）、模式及服务调用方名称。查询权限服务的访问记录时可用 `request_id` 串起该请求的判定。上下文只传审计元数据，排除令牌、密钥、检索词和文档内容。
+带有效用户令牌（或委托令牌）且进入用户权限判定的请求，在 `shadow` 和 `enforce` 下都向权限服务发送 `context`，包括请求编号、入口操作名（如 `rest:search`、`rest:get_doc`、`mcp:search_knowledge`、`da:kb_search`）、模式及服务调用方名称；经委托令牌的请求另带 `trace` 和 `participant`。查询权限服务的访问记录时可用 `request_id` 串起该请求的判定。上下文只传审计元数据，排除令牌、密钥、检索词和文档内容。
 
 `search/resource` 的预检结果默认按用户和动作缓存 5 秒。命中缓存时网关复用库列表，从而跳过权限服务调用和这一次的预检记录。返回前的批量判定每次调用权限服务并写记录。
 

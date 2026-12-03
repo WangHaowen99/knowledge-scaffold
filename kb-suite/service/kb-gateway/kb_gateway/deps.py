@@ -4,6 +4,10 @@ Every call is authenticated twice when trust is on: the service key says which
 program calls, the delegation token (or a bound DA session) says for whom.
 ``caller`` resolves both; ``on_kb``/``on_doc`` additionally check the user's
 role on the knowledge base the path names (``access.py``).
+
+With ``KBGW_AUTHZ_MODE=enforce`` the knowledge bases of ``authz: true`` backends
+are governed by the permission service instead (``authz.py`` via ``ops``): the
+delegation's user is the subject it judges and ``access.py`` stays out of them.
 """
 
 from __future__ import annotations
@@ -124,8 +128,15 @@ async def resolve(headers: Mapping[str, str]) -> Principal:
             return replace(principal, capabilities=principal.capabilities & {CAP_RETRIEVE}, kb_allowlist=(),
                            restricted=True)
         return principal
-    readable = [kb for kb, access in current.access.get_many(await current.all_kb_ids()).items()
-                if access.allows(user, READ)]
+    if current.authz.settings.authz_mode != "off":
+        # the permission service judges the user the delegation names (its sub is the platform user name)
+        if principal.end_user is not None and principal.end_user != user.user:
+            raise AuthError(401, "X-End-User-Token and X-Delegation-Token name different users")
+        principal = replace(principal, end_user=user.user)
+    kb_ids = await current.all_kb_ids()
+    governed_ids = [kb for kb in kb_ids if governed(kb)]
+    readable = governed_ids + [kb for kb, access in current.access.get_many(
+        [kb for kb in kb_ids if kb not in governed_ids]).items() if access.allows(user, READ)]
     return replace(principal, capabilities=principal.capabilities & user.capabilities,
                    kb_allowlist=tuple(readable), restricted=True, user=user)
 
@@ -156,12 +167,20 @@ def need(capability: str):
     return dependency
 
 
+def governed(item_id: str) -> bool:
+    """True when the permission service, not ``access.py``, decides on this knowledge base, document or job."""
+    return state().authz.enforcing and registry().route(item_id).config.authz
+
+
 def authorize(principal: Principal, kb_id: str, action: str, path: str = "") -> None:
     """The user's role on ``kb_id`` must cover ``action``; a bare service key keeps its old reach."""
     user = principal.user
     if user is None:
         if principal.scoped and kb_id not in principal.kb_allowlist:
             raise AuthError(403, "这个调用没有代表任何用户，不能访问知识库")
+        return
+    if governed(kb_id):
+        # every route that calls this also asks the permission service (ops.require_kb and friends)
         return
     current = state()
     allowed = current.access.get(kb_id).allows(user, action)
@@ -200,6 +219,8 @@ def on_doc(capability: str):
 
     async def dependency(doc_id: str, request: Request) -> Principal:
         principal = await caller(request, capability)
+        if principal.user is not None and governed(doc_id):
+            return principal
         if principal.user is not None or principal.scoped:
             authorize(principal, await kb_of_document(doc_id), ACTION_OF[capability], request.url.path)
         return principal

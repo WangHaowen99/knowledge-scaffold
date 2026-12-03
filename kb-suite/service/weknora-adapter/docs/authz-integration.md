@@ -558,6 +558,8 @@ X-End-User-Token: Bearer <平台用户 access JWT>
 
 `KBGW_AUTHZ_MODE=off` 时，网关会忽略 `X-End-User-Token`（不验签、不访问 JWKS、不调用权限服务）。因此调用方可以在 `off` 阶段先完成改造并发布，待所有调用方就绪后再依次切到 `shadow` 和 `enforce`。
 
+**经 Swarm 工作台调用时调用方不用改**：kb-suite 打开登录与可信层（`KBS_TRUST_MODE=on`）后，Swarm 的知识库插件、MCP 连接器和 DA 调 `kb-gateway` 时带的是 Swarm 签发的委托令牌 `X-Delegation-Token`（DA 靠会话绑定）。网关验完令牌，把其中的用户名交给权限服务判定，效果和带 `X-End-User-Token` 相同。Swarm 的登录页（kb-auth）用 `auth-server` 的账号密码登录，所以委托令牌里的用户名就是权限服务里的平台用户。配置见 `kb-suite/deploy/compose/README.md`「登录与可信层」，网关行为见 `kb-gateway/README.md`「经 Swarm 调用：委托令牌」。在权限控制面的访问记录里，这类请求多两个字段：`trace`（同一次提问的追踪编号）和 `participant`（替用户办事的插件或智能体）。
+
 调用方如果**没有带 `X-End-User-Token`**，访问标了 `authz: true` 的 WeKnora 后端时，三种模式的行为如下：
 
 | 模式 | 访问单个 WeKnora 库或文档 | 列库（`GET /v1/kbs`）或全范围检索 | 权限服务访问记录 |

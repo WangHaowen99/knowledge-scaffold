@@ -143,15 +143,7 @@ class Authorization:
                 extra={"client": principal.name, "action": action, "reason": "missing authorization configuration"},
             )
             return
-        payload: dict = {
-            "action": {"name": action},
-            "context": {
-                "request_id": request_id.get(),
-                "operation": operation.get(),
-                "mode": self.settings.authz_mode,
-                "client": principal.name,
-            },
-        }
+        payload: dict = {"action": {"name": action}, "context": self._context(principal)}
         if resource_id:
             payload["resource"] = {"type": "kb", "id": resource_id}
         try:
@@ -168,6 +160,19 @@ class Authorization:
                 extra={"client": principal.name, "action": action, "error": str(exc)},
             )
 
+    def _context(self, principal: Principal) -> dict:
+        context = {
+            "request_id": request_id.get(),
+            "operation": operation.get(),
+            "mode": self.settings.authz_mode,
+            "client": principal.name,
+        }
+        delegation = principal.user
+        if delegation is not None:
+            # swarm-trust/v1: follow one question from Swarm to here, and name the program acting for the user
+            context.update({"trace": delegation.trace[:128] or None, "participant": delegation.actor[:128] or None})
+        return context
+
     async def _post(self, path: str, principal: Principal, action: str, **body) -> dict:
         key = self.settings.authz_key.get_secret_value()
         if not self.settings.authz_url or not key:
@@ -179,12 +184,7 @@ class Authorization:
                 json={
                     "subject": {"type": "user", "id": principal.end_user},
                     "action": {"name": action},
-                    "context": {
-                        "request_id": request_id.get(),
-                        "operation": operation.get(),
-                        "mode": self.settings.authz_mode,
-                        "client": principal.name,
-                    },
+                    "context": self._context(principal),
                     **body,
                 },
             )

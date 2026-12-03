@@ -14,7 +14,8 @@ from .. import mineru, mineru_trial, notes, ops
 from ..access import MANAGE, READ, WRITE as ACCESS_WRITE
 from ..auth import CAP_INGEST, CAP_MANAGE, CAP_RETRIEVE, AuthError, Principal, default_scope
 from ..authz import CONFIGURE, CREATE, DELETE, EXPORT, META, RETRIEVE, VIEW, WRITE
-from ..deps import authorize, caller, kb_of_document, known_kb, need, on_doc, on_kb, registry, remember, state
+from ..deps import (authorize, caller, governed, kb_of_document, known_kb, need, on_doc, on_kb, registry, remember,
+                    state)
 from ..registry import Backend, UpstreamError, require
 from ..request_context import RestRoute
 
@@ -101,12 +102,21 @@ async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
     if principal.user is None and principal.restricted:
         items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
     if principal.user is not None:
-        # a user sees the knowledge bases they may read, each with their role on it
-        access = state().access.get_many([kb["id"] for kb in items if kb["id"] in principal.kb_allowlist])
-        items = [{**kb, "access": {"role": access[kb["id"]].role_of(principal.user),
-                                   "shared": bool(access[kb["id"]].members) or access[kb["id"]].tenant_read,
-                                   "owner": access[kb["id"]].owner or None}}
-                 for kb in items if kb["id"] in access]
+        # a user sees the knowledge bases they may read, each with their role on it; the permission service
+        # already filtered the ones it governs, and their roles live in the backend
+        local = [kb["id"] for kb in items if kb["id"] in principal.kb_allowlist and not governed(kb["id"])]
+        access = state().access.get_many(local)
+        annotated = []
+        for kb in items:
+            if governed(kb["id"]):
+                annotated.append({**kb, "access": {"role": None, "shared": None, "owner": None,
+                                                   "managed_by": "authz"}})
+            elif kb["id"] in access:
+                found = access[kb["id"]]
+                annotated.append({**kb, "access": {"role": found.role_of(principal.user),
+                                                   "shared": bool(found.members) or found.tenant_read,
+                                                   "owner": found.owner or None}})
+        items = annotated
     return {"items": items, "unavailable_backends": unavailable}
 
 
