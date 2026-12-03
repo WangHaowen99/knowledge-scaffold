@@ -66,6 +66,25 @@ def _main(root: Path) -> Path:
     return Path(worktree.main_root(Path(root)) or root)
 
 
+def object_save_errors(root: Path, rel_path: str, content: str) -> list[str]:
+    """数据表模式保存已有对象时，用共享对照规则检查待保存正文。"""
+    from . import schema_mode
+    from .packs import contracts
+
+    path = Path(rel_path)
+    if path.parent.as_posix() != "ontology/object" or path.suffix != ".md" or not schema_mode.is_schema(root):
+        return []
+    try:
+        engine = contracts.module_for(root, SCRIPT)
+        check = getattr(engine, "check_object_draft", None)
+        # 旧项目锁定的 core 没有草稿检查入口时，沿用镜像里的同一份规则。
+        if not callable(check):
+            check = contracts.default().load(SCRIPT).check_object_draft
+        return check(root, path.stem, content)
+    except (ImportError, OSError, ValueError):
+        return ["数据表对应检查未完成，请确认数据表及其 Sheet 范围后重试"]
+
+
 def _call(engine: ModuleType, name: str, root: Path):
     """调脚本的 scan、fingerprint：收 `mode` 时带上主线元数据里的对象来源。"""
     from . import schema_mode

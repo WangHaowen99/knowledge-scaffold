@@ -1552,9 +1552,10 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   | `result` | 其他字段 | 含义 |
   |---|---|---|
   | `committed` | `entry: Entry, revision, commit, version_label, warnings: Finding[]` | 检查通过，直接保存为新版本（`Onto-Source: studio`），草稿删除；链接指向不存在的文档、没有主键这类质量问题只在 `warnings` 里提示（F3，`code=check_hint`），不再转助手复核 |
-  | `rejected` | `errors: Finding[], warnings: Finding[]` | 解析不了的结构（缺必需章节、表头缺列），草稿保留 |
+  | `rejected` | `errors: Finding[], warnings: Finding[]` | 解析不了的结构（缺必需章节、表头缺列），或数据表模式的对象草稿不满足表列对应，草稿保留 |
   | `needs_review` | `review_points: string[], conversation_id, command_task: CommandTask` | 超出确定性检查范围。草稿移进助手变更集副本，往工作台对话发一条复核命令，结果在对话里 |
 
+- 数据表模式的对象保存按待保存正文核对表列对应；表单、草稿原文和高级原文使用共享规则。失败时保留当前文件、版本和草稿，修正后可重试；其他对象的存量问题不阻止当前对象保存。高级原文保存失败返回 `check_rejected`（422），其他模式仍允许只建部分属性。
 - 错误：`not_found`（没有草稿）、`revision_conflict`（含草稿已 stale：`details.draft_state = "stale"`，检查与复核前就拒，不转助手）、`write_scope_locked`、`project_archived`。
 
 #### ST-09 新建条目
@@ -3712,6 +3713,7 @@ AuditEntry = {at, actor, action, description}
 `POST /api/v1/projects/{id}/autobuild/runs` · 所有者 · 旧：— · 审计：专项 `autobuild.start` · 依据：④、8.5 · 页面：l4-run、wb-blueprint、proj-settings、chat-states（对话里说「剩下的你自己做完」时由助手发起确认，用户确认后前端调本接口）
 
 - 请求：`{preview_token, take_over?: boolean}`。`take_over` 为 true 且别的对话正占着助手时，先把没回答的问题撤回（EC-34，`reason`「已交给自主构建，按「拿不准时」的策略处理」）、打断那一轮（EC-05，`by: "autobuild"`），等它停下再开始；不带时照旧回 `session_busy`。
+- 自动接续：项目已选自主构建时，新一轮资料分析成功结束、核验通过且合入后，由服务端按已保存策略创建独立运行，不依赖页面保持打开。存在未回答的蓝图问题、未合入改动、新执行或已有运行时不自动启动；停止会话会取消待接续标记。重启仅恢复有待接续标记的执行，不追溯启动旧分析。此路径不经过手动开始接口及其预览令牌。
 - 运行建好之后接手别的对话里没做完的：
   - 撤回的问题按策略定下来，记进这次运行的台账（`reason_text` 以「开始自主构建时没回答的问题：」开头、待复核）或挂起，答案经每一步的注入带给助手；
   - 别的对话里没做完的执行（被接管打断的、等你回复的、之前中断留着续跑的），这一步运行要做、或开始时已经做完的，记为放弃并清掉命令锁，不再进待处理的续跑、建议条不再推「继续」，那条对话里留一行「「对象提取」交给自主构建 · 运行 #n，这里不用再继续」；运行范围外又没做完的照旧能续跑。
@@ -6202,7 +6204,7 @@ type ErrorRecord = {
 
 **自主构建**
 
-41. **自主构建先 `AB-03` 预览、拿 `preview_token`，再用 `AB-04` 启动。** 详设 8.5 要求开始前展示范围和预算，用户确认后才跑。
+41. **手动开始自主构建先 `AB-03` 预览、拿 `preview_token`，再用 `AB-04` 启动。** 已选择自主构建的新一轮资料分析可由服务端自动接续，条件与恢复边界见 `AB-04`。
 42. **预算加 token 上限。** 设计稿有 token 上限；与配额口径（4.10.1）一致。
 43. **自主构建的生产库授权放在策略里（`AB-02`），和项目授权（`EV-11`）分开。** 详设 8.5 说「只能用项目设置里事先授权过的数据源」，设计稿也分两处。（`EV-11` 已删除，ADR-0101。）
 

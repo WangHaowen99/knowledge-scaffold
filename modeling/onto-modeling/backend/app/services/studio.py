@@ -844,7 +844,7 @@ def discard_draft(project_id: str, rel_path: str, user: str) -> None:
 
 
 def deterministic_check(root: Path, rel_path: str, content: str) -> dict:
-    """结构性检查（不经 LLM）：errors = 解析不了的结构，拒绝；review = 超范围转 agent 复核；
+    """结构性检查（不经 LLM）：errors = 结构硬伤或数据表模式不满足表列对应，拒绝；review = 超范围转 agent 复核；
     hints = 链接、主键这类质量问题，只提示、照常保存（F3：建模过程中检查只提示不拦，发布时才拦）。"""
     errors: list[str] = []
     review: list[str] = []
@@ -917,6 +917,10 @@ def deterministic_check(root: Path, rel_path: str, content: str) -> dict:
             continue
         hints.append(f"[[{link.full_name}]] 指向不存在的文档")
 
+    if not errors:
+        from .schema_reconcile import object_save_errors
+
+        errors.extend(object_save_errors(root, rel_path, content))
     return {"errors": errors, "review": review, "hints": hints}
 
 

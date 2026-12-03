@@ -1,5 +1,6 @@
 """Studio 写路径（草稿/确定性分流）、报告条目解析与回收站的测试。"""
 
+import json
 import shutil
 import time
 from pathlib import Path
@@ -116,6 +117,32 @@ def test_deterministic_check_pass(env):
     checks = studio.deterministic_check(env, "ontology/object/订单.md", OBJECT_OK)
     assert checks["errors"] == []
     assert checks["review"] == []
+
+
+@pytest.mark.parametrize("mode", ["schema", "free", None])
+def test_deterministic_check_missing_table_attribute(env, mode):
+    """合成数据表模式必须核对草稿；业务资料和未选过模式的旧项目可只建部分属性。"""
+    (env / ".onto-web.json").write_text(json.dumps({"schema_mode": mode}), encoding="utf-8")
+    (env / "resource" / "excel").mkdir(parents=True)
+    (env / "resource" / "excel" / "demo_item.csv").write_text(
+        "id,review_note\nD001,synthetic\n", encoding="utf-8"
+    )
+    (env / "resource" / "materials.json").write_text(
+        json.dumps({"resource/excel/demo_item.csv": {"purpose": "schema"}}), encoding="utf-8"
+    )
+    baseline = OBJECT_OK + "\n# 数据来源\ndemo_item\n"
+    row = "| 审核备注 | review_note | 合成备注 | 否 | 字符串 | 无 | 无 |\n"
+    baseline = baseline.replace("\n\n# 关联对象", "\n" + row + "\n# 关联对象")
+    path = env / "ontology" / "object" / "demo_item.md"
+    path.write_text(baseline, encoding="utf-8")
+
+    checks = studio.deterministic_check(env, "ontology/object/demo_item.md", baseline.replace(row, ""))
+
+    if mode == "schema":
+        assert any("review_note" in error and "没有对应的属性" in error for error in checks["errors"])
+    else:
+        assert checks["errors"] == []
+    assert path.read_text(encoding="utf-8") == baseline
 
 
 def test_deterministic_check_rejects_missing_section(env):
