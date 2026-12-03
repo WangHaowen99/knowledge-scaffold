@@ -1,0 +1,127 @@
+# Swarm as the entry of the permission e2e stack: login (kb-auth, checked at the e2e auth-server), the edge,
+# the patched development Swarm with the knowledge plugins, and optionally DA (profile da). kb-gateway takes
+# Swarm's delegation tokens (KBGW_TRUST_MODE=required) and hands their user to authz.
+#
+#   docker compose --env-file ~/.config/ks-authz/e2e.env --env-file ~/.config/ks-authz/llm.env \
+#     -f compose.yaml -f compose.swarm.yaml up -d kb-gateway kb-auth swarm edge
+#
+# Needs kb-suite/swarm:dev (kbsuite.sh build-swarm-dev) and the plugin pages it stages in E2E_PLUGINS_DIR;
+# profile da also needs kb-suite/deepanalyze-java and da/build/knowledge-service.json (kbsuite.sh build-da).
+# The model gateway (KBS_LLM_BASE_URL, KBS_LLM_API_KEY) comes from an env file outside the repository.
+
+services:
+  kb-gateway:
+    environment:
+      KBGW_KEYS: >-
+        e2e=E2E_GATEWAY_KEY:retrieve;console=E2E_CONSOLE_GATEWAY_KEY:manage,ingest,retrieve;plugin=KBS_PLUGIN_KEY:manage,ingest,retrieve;mcp=KBS_MCP_KEY:retrieve;da=KBS_DA_KEY:retrieve,reprocess
+      KBS_PLUGIN_KEY: ${KBS_PLUGIN_KEY:?set KBS_PLUGIN_KEY}
+      KBS_MCP_KEY: ${KBS_MCP_KEY:?set KBS_MCP_KEY}
+      KBS_DA_KEY: ${KBS_DA_KEY:?set KBS_DA_KEY}
+      KBGW_TRUST_MODE: ${E2E_GATEWAY_TRUST_MODE:-required}
+      KBGW_TRUST_JWKS_URL: http://swarm:5173/.well-known/jwks.json
+      KBGW_TRUST_REQUIRED_KEYS: plugin,mcp,da
+      KBGW_TENANT: ${E2E_TENANT:-default}
+
+  kb-auth:
+    build: ../../../service/kb-auth
+    mem_limit: 96m
+    environment:
+      KBAUTH_AUTH_SERVER_URL: http://e2e-auth-server:5056
+      KBAUTH_TENANT: ${E2E_TENANT:-default}
+      KBAUTH_SECURE_COOKIE: "false"
+    volumes:
+      - kb-auth-state:/data
+    networks: [default, permissions]
+
+  swarm:
+    image: kb-suite/swarm:${SWARM_TAG:-dev}
+    mem_limit: ${E2E_SWARM_MEM:-1200m}
+    environment:
+      FRONTEND_HOST: 0.0.0.0
+      SWARM_API_BASE: ${KBS_LLM_BASE_URL:?set KBS_LLM_BASE_URL}
+      SWARM_API_KEY: ${KBS_LLM_API_KEY:?set KBS_LLM_API_KEY}
+      SWARM_MODEL_NAME: ${E2E_SWARM_MODEL:-qwen3.8-flash}
+      SWARM_ENDPOINT_PROFILE: ${E2E_SWARM_ENDPOINT_PROFILE:-dashscope}
+      KBS_PLUGIN_KEY: ${KBS_PLUGIN_KEY:?set KBS_PLUGIN_KEY}
+      KBS_MCP_KEY: ${KBS_MCP_KEY:?set KBS_MCP_KEY}
+      KBS_DA_KEY: ${KBS_DA_KEY:?set KBS_DA_KEY}
+      DA_ENGINE_SECRET: ${DA_ENGINE_SECRET:-}
+      KB_SERVICE_URL: http://kb-gateway:8080
+      KBS_MCP_URL: http://kb-gateway:8080/mcp/
+      DA_BASE_URL: http://da-engine:8192
+      DA_TENANT_ID: ${E2E_TENANT:-default}
+      DA_KB_CATALOG_URL: http://kb-gateway:8080/v1/kbs
+      DA_KB_CATALOG_KEY_ENV: KBS_MCP_KEY
+      DA_MCP_BRIDGE_HOST: swarm
+      JIUWENSWARM_TRUST_MODE: "on"
+      JIUWENSWARM_TRUST_IDENTITY_JWKS_URL: http://kb-auth:8080/.well-known/jwks.json
+      JIUWENSWARM_TRUST_IDENTITY_ISSUER: kb-auth
+      JIUWENSWARM_TRUST_ISSUER: swarm
+      JIUWENSWARM_TRUST_PUBLIC_URL: http://swarm:5173
+      JIUWENSWARM_TRUST_DELEGATED_CONNECTORS: kb-service=kb-gateway
+      SWARM_HOME_SUFFIX: -dev
+    volumes:
+      - swarm-home:/root/.jiuwenswarm
+      - ${E2E_PLUGINS_DIR:?set E2E_PLUGINS_DIR}/kb-manager:/root/.jiuwenswarm/application_plugins/kb-manager:ro
+      - ${E2E_PLUGINS_DIR}/da-analyst:/root/.jiuwenswarm/application_plugins/da-analyst:ro
+      - ${E2E_PLUGINS_DIR}/kb-manager:/root/.jiuwenswarm/domain/application_plugins/kb-manager:ro
+      - ${E2E_PLUGINS_DIR}/da-analyst:/root/.jiuwenswarm/domain/application_plugins/da-analyst:ro
+    depends_on:
+      - kb-gateway
+      - kb-auth
+
+  edge:
+    image: nginx:alpine
+    mem_limit: 64m
+    environment:
+      KBS_EDGE_HOSTS: ${E2E_EDGE_HOSTS:-}
+      NGINX_ENVSUBST_FILTER: ^KBS_EDGE_
+    volumes:
+      - ../edge/nginx.trust.conf:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "127.0.0.1:${E2E_EDGE_PORT:-18105}:8080"
+    depends_on:
+      - swarm
+      - kb-auth
+
+  kbs-redis:
+    profiles: [da]
+    image: redis:7
+    mem_limit: 64m
+
+  da-engine:
+    profiles: [da]
+    image: kb-suite/deepanalyze-java:${DA_TAG:-current}
+    mem_limit: ${E2E_DA_MEM:-900m}
+    entrypoint: ["sh", "-c", "mkdir -p \"$$DA_SKILLS_LOCAL_DIR\" && exec java $$E2E_DA_JAVA_OPTS -Dlogback.configurationFile=classpath:logback-da.xml -Dloader.path=/app/config/prompt-overlay -cp /app/app.jar org.springframework.boot.loader.launch.PropertiesLauncher"]
+    environment:
+      E2E_DA_JAVA_OPTS: ${E2E_DA_JAVA_OPTS:--Xmx512m -XX:MaxMetaspaceSize=192m}
+      DA_ENGINE_SECRET: ${DA_ENGINE_SECRET:-}
+      KBS_MCP_KEY: ${KBS_MCP_KEY:?set KBS_MCP_KEY}
+      KBS_DA_KEY: ${KBS_DA_KEY:?set KBS_DA_KEY}
+      LLM_API_KEY: ${KBS_LLM_API_KEY:?set KBS_LLM_API_KEY}
+      DA_MODEL_PROVIDER: openai
+      DA_MODEL_BASE_URL: ${KBS_LLM_BASE_URL:?set KBS_LLM_BASE_URL}
+      DA_MODEL_NAME: ${E2E_DA_MODEL:-qwen3.8-flash}
+      REDIS_HOST: kbs-redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ""
+      DEEPANALYZE_AUTH_ENABLED: "true"
+      DA_SKILLS_LOCAL_DIR: /app/data/skills/local
+      DA_WORKSPACE_ROOT: /app/data/sessions
+      SKILLHUB_RUNTIME_ACCESS_ENABLED: "false"
+      OPENJIUWEN_SERVICE_EXTERNAL_SANDBOX_ENABLED: "false"
+      SPRING_CONFIG_ADDITIONAL_LOCATION: file:/app/config/kbs-tools.yml
+    volumes:
+      - da-data:/app/data
+      - ../da/kbs-tools.yml:/app/config/kbs-tools.yml:ro
+      - ../da/build/knowledge-service.json:/app/config/knowledge-service.json:ro
+      - ../da/prompt-overlay:/app/config/prompt-overlay:ro
+    depends_on:
+      - kbs-redis
+      - kb-gateway
+
+volumes:
+  kb-auth-state:
+  swarm-home:
+  da-data:

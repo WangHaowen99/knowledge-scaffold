@@ -5,6 +5,8 @@
 #   build_onto                    onto-hub, onto-data, modeling-adapter, consumer-adapter from this checkout
 #   build_onto_upstream [NAME...] ks-auth, knowledge-hub, onto-modeling, connector-gateway, ks-consumer,
 #                                 jiuwenbox, eval-service from their repositories (sources.sh), committed files only
+#   bootstrap_ksauth              ks-auth's part of onto.env and onto-federation.json (also used by the login,
+#                                 KBS_TRUST_MODE=on, without profile onto)
 #   bootstrap_onto                onto.env (keys, passwords) and onto-federation.json (ks-auth token exchange)
 #   up_onto                       start the profile next to the running stack
 #   seed_onto                     demo databases, the demo package in onto-hub, the demo connectors in onto-data,
@@ -220,18 +222,26 @@ EOF
   mv "$tmp" "$ONTO_FEDERATION"
 }
 
-bootstrap_onto() {
+bootstrap_ksauth() {
   touch "$ONTO_ENV" && chmod 600 "$ONTO_ENV"
+  # client secrets of the token exchange (ks-auth keeps only their SHA-256), its admin token and admin password
+  onto_gen long KSAUTH_MODELING_KEY KSAUTH_CONSUMER_KEY KSAUTH_ONTOHUB_KEY KSAUTH_ADMIN_TOKEN
+  onto_gen password KSAUTH_ADMIN_PASSWORD
+  [ -f "$ONTO_FEDERATION" ] || onto_federation
+}
+
+bootstrap_onto() {
+  bootstrap_ksauth
   # service keys, <callee>_<caller>_KEY: the key the caller presents to the callee
   onto_gen key ONTOHUB_PLUGIN_KEY ONTOHUB_AGENT_KEY ONTOHUB_DATA_KEY ONTOHUB_MODELING_KEY ONTOHUB_CONSUMER_KEY \
     ONTOHUB_EVAL_KEY ONTODATA_PLUGIN_KEY ONTODATA_HUB_KEY ONTODATA_GATEWAY_KEY MODELING_ADAPTER_HUB_KEY \
     CONSUMER_ADAPTER_HUB_KEY KBS_ONTOHUB_KEY KBS_ONTOPLUGIN_KEY KSHUB_MODELING_KEY
-  # ks-auth client secrets (it keeps only their SHA-256), its admin token, encryption keys, demo databases
-  onto_gen long KSAUTH_MODELING_KEY KSAUTH_CONSUMER_KEY KSAUTH_ONTOHUB_KEY KSAUTH_ADMIN_TOKEN ONTODATA_SECRET_KEY \
-    KSMODELING_SECRET_KEY ONTO_DEMO_PG_PASSWORD ONTO_DEMO_PG_READER_PASSWORD ONTO_DEMO_NEO4J_PASSWORD
+  # encryption keys, demo databases, the service account
+  onto_gen long ONTODATA_SECRET_KEY KSMODELING_SECRET_KEY ONTO_DEMO_PG_PASSWORD ONTO_DEMO_PG_READER_PASSWORD \
+    ONTO_DEMO_NEO4J_PASSWORD
   onto_gen b64 KSCONSUMER_SECRET_KEY
   onto_gen fernet KSEVAL_SECRET_KEY
-  onto_gen password KSAUTH_ADMIN_PASSWORD KSAUTH_SVC_PASSWORD
+  onto_gen password KSAUTH_SVC_PASSWORD
   # the third-party experts Swarm may run (patch 0003); only a deployment with profile onto turns them on
   onto_set KBS_EXTERNAL_HARNESS_PROVIDERS "${KBS_EXTERNAL_HARNESS_PROVIDERS:-kb-modeling,kb-consumer,deepanalyze}"
   onto_federation
