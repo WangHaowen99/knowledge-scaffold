@@ -1,0 +1,49 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -28,6 +28,7 @@
+   applicationPluginBeforeChatSend?: (sessionId: string) => Promise<void>;
+   applicationPluginId?: string;
+   applicationPluginSettings?: ComponentType<ApplicationPluginSettingsProps>;
++  applicationPluginAgentSettings?: ComponentType;
+   applicationPluginTaskInputAction?: ComponentType<ApplicationPluginTaskInputActionProps>;
+   applicationPluginTaskRuntime?: ComponentType<ApplicationPluginTaskRuntimeProps>;
+   default?: ComponentType;
+@@ -124,6 +125,14 @@
+   return bundledSettingsComponents.get(pluginId);
+ }
+ 
++/** Deployment settings supplied by a bundled application plugin. */
++export function ApplicationPluginAgentSettings() {
++  return Object.values(bundledModules).map((module, index) => {
++    const Component = module.applicationPluginAgentSettings;
++    return Component ? <Component key={module.applicationPluginId || index} /> : null;
++  });
++}
++
+ export function ApplicationPluginTaskInputActions(props: ApplicationPluginTaskInputActionProps) {
+   return bundledTaskInputActions.reduceRight(
+     (fallback, Action) => <Action {...props} fallback={fallback} />,
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts b/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts
+--- a/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts
+@@ -3,6 +3,7 @@
+ import { AgentSearchSettings } from './AgentSettings';
+ import { multimodalToolItems, MultimodalSettingsFeedback } from './MultimodalToolSettings';
+ import { ExternalCliSettingsItem } from './ExternalCliAgentsSettings';
++import { ApplicationPluginAgentSettings } from '../../../../applicationPlugins/ApplicationPluginOutlet';
+ 
+ export const agentModule: SettingsModuleDefinition = {
+   id: 'agent',
+@@ -10,6 +11,11 @@
+   icon: settingsNavigationIcons.agent,
+   source: 'config',
+   sections: [
++    {
++      id: 'application-agent-settings',
++      separatedRows: true,
++      items: [{ id: 'application-agent-settings', component: 'custom', render: ApplicationPluginAgentSettings }],
++    },
+     {
+       id: 'skills',
+       titleKey: 'settingsPanel.agent.skills',

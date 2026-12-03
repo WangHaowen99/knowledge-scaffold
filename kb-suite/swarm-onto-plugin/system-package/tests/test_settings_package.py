@@ -215,11 +215,7 @@ def test_create_extension_registers_three_handlers() -> None:
     assert registered == [("ui.ready", "user"), ("ui.change", "user"), ("prompt.context", "user")]
 
 
-def test_manifest_places_two_sections_under_agents() -> None:
+def test_manifest_leaves_settings_to_the_bundled_application() -> None:
     manifest = json.loads((PACKAGE / "manifest.json").read_text(encoding="utf-8"))
-    sections = [item for item in manifest["ui"]["items"] if item.get("kind") == "section"]
-    assert [s["location"] for s in sections] == [
-        {"menu": "agent", "after": "external-cli-agents"},
-        {"menu": "agent", "after": "kb-onto-settings::third-party-agents"},
-    ]
+    assert manifest["ui"]["items"] == []
     assert all((PACKAGE / "assets" / f"{name}.png").is_file() for name in ("kb-modeling", "kb-consumer", "deepanalyze"))

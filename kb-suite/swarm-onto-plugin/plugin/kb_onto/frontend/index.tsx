@@ -8,6 +8,7 @@ import { hideFor, TaskInputChips, TaskInputToolbar } from './composer/Toolbar';
 import { CONNECTOR_TAB_KEY } from './navigate';
 import { PluginRuntime } from './runtime';
 import { sessionIcon, Switcher, welcomeFor } from './switcher/Switcher';
+export { AgentSettings as applicationPluginAgentSettings } from './AgentSettings';
 
 export const applicationPluginId = 'kb-onto';
 

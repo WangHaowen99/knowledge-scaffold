@@ -245,6 +245,16 @@ def test_each_service_gets_its_own_key_and_audience(rig: Any) -> None:
         ("onto-data", "data:read data:manage"), ("kb-gateway", "kb:read")]
 
 
+def test_partial_deployment_uses_existing_read_only_key_with_user_delegation(rig: Any, monkeypatch) -> None:
+    monkeypatch.delenv("KBONTO_KBGW_KEY")
+    monkeypatch.setenv("KBS_MCP_KEY", KEYS["KBGW"])
+    rig.upstream.routes[("GET", "kbgw.example.org", "/v1/kbs")] = answer(200, json={"items": []})
+    assert call(rig, {"service": "kb", "path": "/v1/kbs"})["status"] == 200
+    sent = rig.upstream.requests[-1]
+    assert sent.headers["authorization"] == f"Bearer {KEYS['KBGW']}"
+    assert sent.headers["x-delegation-token"] == fake_token("kb-gateway")
+
+
 def test_tokens_are_cached_per_service(rig: Any) -> None:
     rig.upstream.routes[("GET", "hub.example.org", "/v1/packages")] = answer(200, json=[])
     for _ in range(3):
@@ -349,7 +359,7 @@ def test_rpc_methods_and_answers(rig: Any) -> None:
     channel = Channel()
     plugin = rig.ext.KbOntoPlugin(rig.forwarder)
     plugin.bind_web_channel(channel, None)
-    names = ("request", "whoami", "rsi_start", "rsi_status", "rsi_adopt")
+    names = ("request", "whoami", "rsi_start", "rsi_status", "rsi_adopt", "settings", "agent_toggle")
     assert set(channel.methods) == {f"plugin.kb_onto.{name}" for name in names}
     assert all(local for _, local in channel.methods.values())
     rig.upstream.routes[("GET", "hub.example.org", "/v1/agents")] = answer(200, json=[])

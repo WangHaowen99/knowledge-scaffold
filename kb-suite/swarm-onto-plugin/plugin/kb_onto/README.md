@@ -4,7 +4,7 @@
 
 | 部分 | 文件 | 做什么 |
 |---|---|---|
-| 插件后端 | `extension.py`、`forward.py`、`rsi.py`、`swarm_trust.py` | 只转发。页面经它调 onto-hub、onto-data、kb-gateway（带服务密钥和 `plugin:kb-onto` 的委托令牌），订阅事件流，创建、查询、采纳 RSI 任务 |
+| 插件后端 | `extension.py`、`forward.py`、`rsi.py`、`settings.py`、`swarm_trust.py` | 页面经它调 onto-hub、onto-data、kb-gateway（带服务密钥和委托令牌），订阅事件流，管理 RSI 任务与实例智能体开关 |
 | 任务页（bundled 前端） | `frontend/index.tsx` 及同目录 | 智能体切换条、欢迎页文案、知识库/本体包/数据源选择、对话卡片、证据抽屉、连接器广场的「数据源」页签、替插件 iframe 切页 |
 | 左侧「本体包」页 | `frontend/dist/manager/`（manager 应用的构建产物，另一个目录产出） | iframe 页 |
 
@@ -15,6 +15,8 @@
 - 宿主 `/ws` 上的方法：
   - `plugin.kb_onto.request {service: hub|data|kb, method, path, query?, body?, if_match?}` → `{status, body, headers}`。`path` 只放行各服务契约里的前缀（`kb` 只读，前缀 `/v1/kbs`），其余回 403；上游的错误按原样放在 `status`、`body` 里；`text/*` 的 `body` 是字符串，二进制是 `{base64, content_type}`（8 MB 以内）；`headers` 只带 `etag`、`x-package-digest`、`x-entry-id`（百分号编码解开后的原文）、`content-type`。
   - `plugin.kb_onto.whoami` → `{user, name, roles}`（没有可信层时是 `local`）。
+  - `plugin.kb_onto.settings`：本地部署状态、智能体版本和共用设置。独立 DeepAnalyze 不依赖 onto-hub，知识库数量按当前账号权限查询。
+  - `plugin.kb_onto.agent_toggle {id, enabled}`：通过宿主专家包接口启停镜像内固定的三个智能体，持久化实例选择；建模、消费服务未启用时拒绝开启。
   - `plugin.kb_onto.rsi_start {name, target_agent, package: {id, version}, optimization_id, dataset: {cases}}` → `{task_id, name}`：题集写到 RSI 题集根目录的 `kb-onto/` 下；经 AgentServer 调 `rsi.task.create`（HARNESS、`llm_as_judge`、3 轮、优化模型用 Swarm 默认模型、`target_agent_template`、`target_agent_metadata.session_context.package` 锁定这个版本）；记到 onto-hub `POST /v1/packages/{pid}/optimizations/{oid}/rsi-task`；再 `rsi.training.start`。
   - `plugin.kb_onto.rsi_status {task_id}` → `{task_id, state, name?, iteration?, max_iterations?, best_score?, baseline?, failure_reason?}`（`rsi.task.get` + `rsi.report.get`）。
   - `plugin.kb_onto.rsi_adopt {task_id, package_id}` → `{task_id, instructions, answer_guide}`：`rsi.harness.install` 取最优提示词（三方专家任务不装插件），再 `POST /v1/packages/{pid}/answer-guide {instructions, mode: prepend, rsi_task_id}`。
@@ -38,8 +40,10 @@
 | `RSI_DATASET_ROOT` | 可选，RSI 题集根目录；不设时用 Swarm 的 RSI 工作区 |
 | `SWARM_TRUST_URL` | 可选，可信层发令牌的地址，默认 `http://127.0.0.1:${FRONTEND_PORT:-5173}` |
 
+未启用本体服务、未配置 `KBONTO_KBGW_KEY` 时，知识库只读调用可使用部署已有的 `KBS_MCP_KEY`。用户委托校验照常执行；明确配置的密钥或委托被拒绝时不更换身份重试。
+
 - 可信层：插件以 `plugin:kb-onto` 换令牌，`aud`/`scope` 分别是 `onto-hub`/`onto:read onto:write onto:manage`、`onto-data`/`data:read data:manage`、`kb-gateway`/`kb:read`。Swarm 补丁里插件类参与者的默认 scope 要含 `onto:*`、`data:*`。可信层没开时只带服务密钥。
-- 插件后端跑在 Swarm 的 Gateway 进程里，只做转发、不存状态；`rsi_start` 写的题集文件在 RSI 题集目录里，由 RSI 任务复制走。
+- 插件后端跑在 Swarm 的 Gateway 进程里；智能体开关存于持久工作目录的 `kb-suite/agent-settings/deployment.json`，启动安装保留停用选择。`rsi_start` 的题集写入 RSI 题集目录，由 RSI 任务复制走。
 
 ## 开发与测试
 

@@ -4,16 +4,18 @@ Manages kb-suite's third-party agents under Settings › Agents, and hands the k
 
 ## Features
 
-- "Third-party agents": the agents onto-hub registers (modeling, consumer ...), with description, version and an on/off switch.
-- "Shared settings": the model, knowledge, data sources and sandbox those agents share, read from onto-hub.
+- The bundled application plugin renders three agent rows and four shared settings rows. Standalone DeepAnalyze remains configurable without onto-hub.
+- Model names and versions come from local configuration and packages; knowledge counts come from kb-gateway. Ontology and data services are queried only when enabled. Unavailable sources do not replace the entire interface with an error.
+- Agent switches use the host expert lifecycle and persist at instance scope. Provisioning respects disabled switches; enabling restores the image's package if necessary.
+- The model row manages Swarm's default model. Standalone engine models remain deployment settings, and the sandbox row reports its deployment state.
 - Native Jiuwen sessions can use the knowledge bases and package picked in the composer.
 
 ## How it works
 
-- Mounting the two settings items raises `ui.ready`; the plugin reads `GET /v1/agents` and `GET /v1/shared-settings` from onto-hub and draws them with `ops.ui.render`. A switch raises `ui.change`; the plugin calls `PUT /v1/agents/{id}` and redraws.
+- Since 0.1.1 this system package no longer registers settings UI. The bundled plugin uses `plugin.kb_onto.settings` and `plugin.kb_onto.agent_toggle` instead.
 - Before every user message `prompt.context` is raised; the plugin reads `GET /v1/sessions/{id}/context` and, when knowledge bases or a package are picked, adds a context block named `kbOntoContext`. When it cannot read them it adds nothing and the message goes out as usual.
 - Calls to onto-hub carry `ONTOHUB_PLUGIN_KEY`; with Swarm's trust layer on, also a delegation token for `plugin:kb-onto`.
 
 ## Benefits
 
-Swarm's settings page and message sending stay unchanged: the settings use the system plugin settings slot and the context uses `prompt.context`, so both kinds of agents read the same session choice.
+Settings use the host application plugin outlet; this system package retains `prompt.context`. Without onto-hub configuration, context expansion is skipped and ordinary messages continue.
