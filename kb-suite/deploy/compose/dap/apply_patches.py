@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 from pathlib import Path
 
 
 def apply_patches(source: Path, patches: Path) -> None:
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("Git executable not found")
+    executable = str(Path(git).resolve(strict=True))
     baseline = (patches / "BASE").read_text(encoding="utf-8").strip()
     for patch in sorted(patches.glob("*.patch")):
         for options in (("--check",), ()):
-            result = subprocess.run(
-                ["git", "apply", *options, str(patch.resolve())],
+            result = subprocess.run(  # NOSONAR(S4721): resolved Git, fixed argv, literal patch path; no shell.
+                [executable, "apply", *options, "--", str(patch.resolve(strict=True))],
                 cwd=source, capture_output=True, text=True, encoding="utf-8",
+                shell=False, timeout=60,
             )
             if result.returncode:
                 raise RuntimeError(

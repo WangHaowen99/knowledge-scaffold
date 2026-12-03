@@ -46,6 +46,27 @@ def test_incompatible_source_is_refused_with_baseline(tmp_path):
     assert (source / "synthetic.txt").read_text() == "first\n"
 
 
+def test_patch_paths_with_spaces_and_shell_characters_remain_literal(tmp_path):
+    directory = tmp_path / "synthetic & literal"
+    directory.mkdir()
+    source, patches = fixture(directory)
+    (patches / "--index.patch").write_text(patch("first", "second"))
+    module.apply_patches(source, patches)
+    assert (source / "synthetic.txt").read_text() == "second\n"
+
+
+def test_missing_git_is_reported_before_applying_patches(tmp_path, monkeypatch):
+    source, patches = fixture(tmp_path)
+
+    def missing_git(_command):
+        return None
+
+    monkeypatch.setattr(module.shutil, "which", missing_git)
+    with pytest.raises(RuntimeError, match="Git executable not found"):
+        module.apply_patches(source, patches)
+    assert (source / "synthetic.txt").read_text() == "first\n"
+
+
 def test_build_applies_patches_before_building_platform():
     script = (Path(__file__).parents[2] / "kbsuite.sh").read_text(encoding="utf-8")
     build = script.split("build_dap() {", 1)[1].split("\nup_dap()", 1)[0]

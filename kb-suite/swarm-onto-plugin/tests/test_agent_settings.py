@@ -29,7 +29,11 @@ class Host:
 
 def fixture(tmp_path):
     forwarder, host = Forwarder(), Host()
-    environment = lambda: {"ontology": False, "deepanalyze": True, "model": "synthetic-model", "versions": {"deepanalyze": "1.2.3"}}
+
+    def environment():
+        return {"ontology": False, "deepanalyze": True, "model": "synthetic-model",
+                "versions": {"deepanalyze": "1.2.3"}}
+
     return module.Settings(forwarder, host, lambda: object(), environment=environment, state_root=tmp_path), forwarder, host
 
 
