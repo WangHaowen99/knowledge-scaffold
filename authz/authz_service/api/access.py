@@ -20,6 +20,9 @@ class Context(Input):
     operation: ContextText | None = None
     mode: ContextText | None = None
     client: ContextText | None = None
+    # swarm-trust/v1: the trace id and the participant acting for the user (delegation token ``act.sub``)
+    trace: ContextText | None = None
+    participant: ContextText | None = None
 
 
 class EvaluationDefaults(Input):

@@ -37,6 +37,7 @@ class AccessQuery(PageQuery):
     request_id: ContextText | None = None
     operation: ContextText | None = None
     exclude_operation: ContextText | None = None
+    trace: ContextText | None = None
 
 
 class AuditQuery(PageQuery):
@@ -92,6 +93,8 @@ class AccessItem(Input):
     operation: str | None
     mode: str | None
     client: str | None
+    trace: str | None = None
+    participant: str | None = None
 
 
 class AuditPage(Input):

@@ -27,13 +27,13 @@
 
 `POST /access/v1/evaluation` 和 `/access/v1/evaluations` 为每条允许或拒绝的判定写一行。批量判定最多 1000 条，同一请求的记录通过一条 SQL 写入。`POST /access/v1/search/resource` 写一行，包含返回的库 ID 列表和数量，`decision` 和 `resource_id` 为 `null`。`POST /access/v1/unauthenticated` 为缺少用户令牌的请求写一行，返回 `{"recorded": true}`，记录中 `endpoint` 为 `unauthenticated`、`subject_type` 为 `client`、`subject_id` 为 `context.client`（缺失时使用调用方名称）、`decision` 为 `false`，`resource` 省略时 `resource_type` 为 `kb`、`resource_id` 为 `null`。记录还包含时间、调用方名称、主体、可选 actor、动作、判定接口和资源类型。默认在写入成功后返回结果。写入失败时返回 `503`，调用方须视为拒绝。
 
-四个接口接受可选的顶层 `context`。`request_id`、`operation`、`mode` 和 `client` 各允许 1–128 个字符，控制字符或超长字段返回 `422`。批量判定共享顶层上下文。省略上下文时，`client` 使用已认证的调用方名称，其余上下文字段留空。记录仅用于审计元数据，禁止在上下文字段中传递令牌、密钥、检索词、文档内容或个人信息。
+四个接口接受可选的顶层 `context`。`request_id`、`operation`、`mode`、`client`、`trace` 和 `participant` 各允许 1–128 个字符（`trace` 是 Swarm 委托令牌的追踪编号，`participant` 是替用户办事的参与者，如 `plugin:kb-manager`；kb-gateway 处理委托令牌时填写），控制字符或超长字段返回 `422`。批量判定共享顶层上下文。省略上下文时，`client` 使用已认证的调用方名称，其余上下文字段留空。记录仅用于审计元数据，禁止在上下文字段中传递令牌、密钥、检索词、文档内容或个人信息。
 
 查询需要未绑定来源且拥有 `admin` 能力的调用方。
 
 | 接口 | 可选精确筛选条件 |
 | --- | --- |
-| `GET /admin/v1/access-log` | `subject`（主体 ID）、`resource`（资源 ID，也匹配搜索结果中的库 ID）、`action`、`decision`（`true` 或 `false`）、`endpoint`（`evaluation`、`evaluations`、`search`、`unauthenticated`）、`request_id`、`operation`、`exclude_operation`。筛选 `decision` 时不返回 `search` 记录。用 `operation=sync:compare` 查询同步自检，用 `exclude_operation=sync:compare` 排除它，仍保留未标记操作名的记录。 |
+| `GET /admin/v1/access-log` | `trace`（Swarm 追踪编号）、`subject`（主体 ID）、`resource`（资源 ID，也匹配搜索结果中的库 ID）、`action`、`decision`（`true` 或 `false`）、`endpoint`（`evaluation`、`evaluations`、`search`、`unauthenticated`）、`request_id`、`operation`、`exclude_operation`。筛选 `decision` 时不返回 `search` 记录。用 `operation=sync:compare` 查询同步自检，用 `exclude_operation=sync:compare` 排除它，仍保留未标记操作名的记录。 |
 | `GET /admin/v1/audit-log` | `caller`、`actor`（控制面操作人）、`actor_only`（为 `true` 时只返回包含 `actor` 的控制面操作记录）、`operation`、`object`（管理操作对象）。结果里包含 `actor` 和 `detail`。 |
 | `POST /admin/v1/audit-events` | 记录控制面操作审计事件，必填 `actor`、`operation`、`object`（长度 1–128 且不含控制字符），可选 `detail`（JSON 对象，序列化后不超过 8192 字节）。返回 `201` 和写入的记录，`caller` 取当前调用方名称。 |
 

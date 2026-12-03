@@ -37,6 +37,8 @@ class Logs:
                 "operation": context.operation if context else None,
                 "mode": context.mode if context else None,
                 "client": context.client if context else caller.name,
+                "trace": context.trace if context else None,
+                "participant": context.participant if context else None,
             })
         if not rows:
             return
@@ -62,6 +64,8 @@ class Logs:
             "operation": context.operation if context else None,
             "mode": context.mode if context else None,
             "client": client,
+            "trace": context.trace if context else None,
+            "participant": context.participant if context else None,
         }
         await self._insert([row])
 
@@ -71,11 +75,12 @@ class Logs:
                 """INSERT INTO access_log (
                        caller, subject_type, subject_id, actor_type, actor_id, action, endpoint,
                        resource_type, resource_id, decision, result_count, result_ids,
-                       request_id, operation, mode, client
+                       request_id, operation, mode, client, trace, participant
                    ) SELECT * FROM jsonb_to_recordset($1::jsonb) AS row (
                        caller text, subject_type text, subject_id text, actor_type text, actor_id text,
                        action text, endpoint text, resource_type text, resource_id text, decision boolean,
-                       result_count integer, result_ids text[], request_id text, operation text, mode text, client text
+                       result_count integer, result_ids text[], request_id text, operation text, mode text, client text,
+                       trace text, participant text
                    )""",
                 rows,
             )
@@ -88,7 +93,8 @@ class Logs:
         await self.pool.execute("DELETE FROM access_log WHERE created_at < now() - $1::interval", timedelta(days=self.days))
 
     async def access_page(
-        self, *, subject, resource, action, decision, endpoint, request_id, operation, exclude_operation, **page
+        self, *, subject, resource, action, decision, endpoint, request_id, operation, exclude_operation, trace=None,
+        **page
     ):
         return await self._page("access_log", (
             ("subject_id = {}", subject),
@@ -99,6 +105,7 @@ class Logs:
             ("request_id = {}", request_id),
             ("operation = {}", operation),
             ("operation IS DISTINCT FROM {}", exclude_operation),
+            ("trace = {}", trace),
         ), **page)
 
     async def audit_page(self, *, caller, actor, actor_only=False, operation, object, **page):

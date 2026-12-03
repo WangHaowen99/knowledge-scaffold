@@ -904,6 +904,17 @@ paths:
             pattern: ^[^\x00-\x1f\x7f-\x9f]+$
           - type: 'null'
           title: Exclude Operation
+      - name: trace
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Trace
       responses:
         '200':
           description: Successful Response
@@ -1341,6 +1352,16 @@ components:
           - type: string
           - type: 'null'
           title: Client
+        trace:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trace
+        participant:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Participant
       additionalProperties: false
       type: object
       required:
@@ -1647,6 +1668,22 @@ components:
             pattern: ^[^\x00-\x1f\x7f-\x9f]+$
           - type: 'null'
           title: Client
+        trace:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Trace
+        participant:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Participant
       additionalProperties: false
       type: object
       title: Context

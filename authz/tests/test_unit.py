@@ -390,6 +390,8 @@ async def test_unauthenticated_log_endpoint(app, monkeypatch):
         "operation": "rest:search",
         "mode": "shadow",
         "client": "swarm",
+        "trace": None,
+        "participant": None,
     }
     assert pool.rows[1] == {
         "caller": "gateway",
@@ -408,6 +410,8 @@ async def test_unauthenticated_log_endpoint(app, monkeypatch):
         "operation": "rest:list_kbs",
         "mode": "enforce",
         "client": "gateway",
+        "trace": None,
+        "participant": None,
     }
 
 
