@@ -1626,6 +1626,7 @@ def create_app(
         resource: str | None = Query(default=None, max_length=240),
         action: str | None = Query(default=None, max_length=128),
         decision: bool | None = Query(default=None),
+        trace: str | None = Query(default=None, max_length=128),
         start: str | None = Query(default=None, max_length=64),
         end: str | None = Query(default=None, max_length=64),
         cursor: str | None = Query(default=None, max_length=80),
@@ -1645,6 +1646,8 @@ def create_app(
             params["action"] = action.strip()
         if decision is not None:
             params["decision"] = str(decision).lower()
+        if trace:
+            params["trace"] = trace.strip()
         if start:
             params["start"] = start.strip()
         if end:

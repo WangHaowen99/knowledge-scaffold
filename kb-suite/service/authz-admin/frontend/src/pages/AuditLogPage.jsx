@@ -13,14 +13,14 @@ const { RangePicker } = DatePicker;
 
 export default function AuditLogPage({ state, refreshKey }) {
   const [items, setItems] = useState([]);
-  const [nextCvrs0r, setNextCvrs0r] = useState(null);
+  const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [showSystemSync, setShowSystemSync] = useState(false);
   const [form] = Form.useForm();
   const stateNames = useMemo(() => buildStateNameMaps(state), [state]);
 
-  const fetchLogs = async ({ cvrs0r = null, append = false, includeSystem = showSystemSync } = {}) => {
+  const fetchLogs = async ({ cursor = null, append = false, includeSystem = showSystemSync } = {}) => {
     setLoading(true);
     setError(null);
     const filters = form.getFieldsValue();
@@ -36,13 +36,13 @@ export default function AuditLogPage({ state, refreshKey }) {
           start,
           end,
           actor_only: includeSystem ? 'false' : 'true',
-          cvrs0r,
+          cursor,
           limit: 50,
         },
       });
       if (res.error) setError(res.error);
       setItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
-      setNextCvrs0r(res.next_cvrs0r || null);
+      setNextCursor(res.next_cursor || null);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -156,9 +156,9 @@ export default function AuditLogPage({ state, refreshKey }) {
         }}
       />
 
-      {nextCvrs0r && (
+      {nextCursor && (
         <div style={{ marginTop: 12, textAlign: 'center' }}>
-          <Button onClick={() => fetchLogs({ cvrs0r: nextCvrs0r, append: true })} loading={loading}>
+          <Button onClick={() => fetchLogs({ cursor: nextCursor, append: true })} loading={loading}>
             加载更多
           </Button>
         </div>

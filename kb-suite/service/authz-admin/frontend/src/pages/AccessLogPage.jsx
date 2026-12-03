@@ -18,7 +18,7 @@ const ACTION_OPTIONS = PERMISSION_ORDER.map((key) => ({
 
 export default function AccessLogPage({ state, refreshKey }) {
   const [items, setItems] = useState([]);
-  const [nextCvrs0r, setNextCvrs0r] = useState(null);
+  const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [form] = Form.useForm();
@@ -42,7 +42,7 @@ export default function AccessLogPage({ state, refreshKey }) {
     return m;
   }, [state]);
 
-  const fetchLogs = async ({ cvrs0r = null, append = false } = {}) => {
+  const fetchLogs = async ({ cursor = null, append = false } = {}) => {
     setLoading(true);
     setError(null);
     const filters = form.getFieldsValue();
@@ -56,15 +56,16 @@ export default function AccessLogPage({ state, refreshKey }) {
           resource: filters.resource,
           action: filters.action,
           decision: filters.decision,
+          trace: filters.trace,
           start,
           end,
-          cvrs0r,
+          cursor,
           limit: 50,
         },
       });
       if (res.error) setError(res.error);
       setItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
-      setNextCvrs0r(res.next_cvrs0r || null);
+      setNextCursor(res.next_cursor || null);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -152,6 +153,31 @@ export default function AccessLogPage({ state, refreshKey }) {
         ),
     },
     { title: '调用方', dataIndex: 'caller', key: 'caller' },
+    {
+      title: '经 Swarm',
+      key: 'swarm',
+      render: (_, r) =>
+        r.participant || r.trace ? (
+          <div>
+            {r.participant && <div>{r.participant}</div>}
+            {r.trace && (
+              <Tooltip title="点击按这个追踪编号筛选">
+                <a
+                  className="mono-id"
+                  onClick={() => {
+                    form.setFieldsValue({ trace: r.trace });
+                    fetchLogs();
+                  }}
+                >
+                  {r.trace.slice(0, 12)}
+                </a>
+              </Tooltip>
+            )}
+          </div>
+        ) : (
+          '-'
+        ),
+    },
   ];
 
   return (
@@ -167,6 +193,9 @@ export default function AccessLogPage({ state, refreshKey }) {
         </Form.Item>
         <Form.Item name="resource">
           <Input placeholder="知识库 ID，如 wk_xxx" allowClear style={{ width: 160 }} />
+        </Form.Item>
+        <Form.Item name="trace">
+          <Input placeholder="Swarm 追踪编号" allowClear style={{ width: 160 }} />
         </Form.Item>
         <Form.Item name="action">
           <Select
@@ -211,9 +240,9 @@ export default function AccessLogPage({ state, refreshKey }) {
 
       <Table rowKey="id" loading={loading} columns={columns} dataSource={items} size="small" pagination={false} />
 
-      {nextCvrs0r && (
+      {nextCursor && (
         <div style={{ marginTop: 12, textAlign: 'center' }}>
-          <Button onClick={() => fetchLogs({ cvrs0r: nextCvrs0r, append: true })} loading={loading}>
+          <Button onClick={() => fetchLogs({ cursor: nextCursor, append: true })} loading={loading}>
             加载更多
           </Button>
         </div>
