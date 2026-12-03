@@ -946,6 +946,8 @@ export default function WorkbenchPage({ route }) {
             <Suspense fallback={null}>
               <ReconcileDialogs
                 kind={rDialog} onClose={() => setRDialog(null)}
+                conversation={state}
+                conversationId={cid} historyBefore={conv.older.hasMore ? conv.older.firstSeq : null}
                 onAssistant={(text) => send({ text })}
                 onRerun={() => { setRDialog(null); startNodeAndTell('core.reconcile', { page: 'wb-l2', label: '数据表对照' }); }}
                 onSupply={() => navigate(pagePath('resources', pid), { open: 'upload', purpose: 'schema' })}

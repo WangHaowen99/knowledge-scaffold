@@ -102,15 +102,56 @@ const ASK_TAIL = {
   suggest_add: '把它补进本体并绑定',
   elsewhere: '在候选里找到对应的列并绑定',
 };
+const RECONCILE_PROMPT_PREFIX = '数据表对照 · ';
 export function reconcileAsk(item) {
   const tag = reasonTag(item);
   const cands = (item.candidates || []).map(candidateText).filter(Boolean);
   return [
-    `数据表对照 · ${tag ? tag.text : '已绑定'}：${sideText(item)}。`,
+    `${RECONCILE_PROMPT_PREFIX}${tag ? tag.text : '已绑定'}：${sideText(item)}。`,
     item.evidence ? `证据：${item.evidence}。` : '',
     cands.length ? `候选：${cands.join('、')}。` : '',
     `请${ASK_TAIL[item.reason] || '核对两边并修正'}。`,
   ].join('');
+}
+
+// 和当前对照项的完整消息匹配，兼容之前发出的消息；证据或候选变了可以重新提交。
+export function reconcileSubmissions(conversation, earlier = []) {
+  const messages = new Map();
+  const deliveries = new Map();
+  for (const event of earlier) {
+    if (event.type === 'message.user') messages.set(event.data.message_id, { ...event.data, kind: 'user' });
+    if (event.type === 'message.delivery') deliveries.set(event.data.message_id, event.data.state);
+  }
+  for (const key of conversation.order) {
+    const message = conversation.items[key];
+    if (message?.kind !== 'user') continue;
+    messages.set(message.message_id || key, message);
+    if (message.delivery_state) deliveries.set(message.message_id, message.delivery_state.state);
+  }
+  const submissions = new Map();
+  for (const message of messages.values()) {
+    if (!message.text?.startsWith(RECONCILE_PROMPT_PREFIX)) continue;
+    const delivery = conversation.unseenDeliveries?.[message.message_id]?.state || deliveries.get(message.message_id);
+    if (delivery === 'returned') continue;
+    if (!message.local || message.message_id) submissions.set(message.text, 'submitted');
+    else if (!submissions.has(message.text)) submissions.set(message.text, 'submitting');
+  }
+  return submissions;
+}
+
+// 只在最近一页不足时读取更早的消息；保留提交和撤回事件，不把整段助手输出复制到弹窗。
+export async function earlierReconcileMessages(api, pid, cid, before, active = () => true) {
+  const pages = [];
+  while (before != null && active()) {
+    const page = await api.messages(pid, cid, { limit: 500, before_seq: before });
+    if (!active()) return [];
+    pages.push((page.items || []).filter((event) => event.type === 'message.delivery'
+      || (event.type === 'message.user' && event.data?.text?.startsWith(RECONCILE_PROMPT_PREFIX))));
+    if (!page.has_more) break;
+    if (page.first_seq == null || page.first_seq >= before) throw new Error('无法读取更早的提交记录，请重试');
+    before = page.first_seq;
+  }
+  return pages.reverse().flat();
 }
 
 // ---------- 缺数据 ----------

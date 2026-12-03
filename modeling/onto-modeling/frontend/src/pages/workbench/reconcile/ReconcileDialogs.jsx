@@ -1,6 +1,6 @@
 // 数据表对照与缺数据的两个弹窗（schema free 模式第二批）：工作台的流程提示打开，发布页的缺数据小结复用缺数据弹窗。
 // 已有结果可以在弹窗内更新；初次对照、交给助手等动作由宿主页面处理。
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useApp, useProject } from '../../../app/context.js';
 import { toast } from '../../../app/toast.jsx';
 import { errorText } from '../../../api/errors.js';
@@ -8,8 +8,8 @@ import {
   Button, Chip, Icon, Modal, Note, Tabs,
 } from '../../../ui/index.jsx';
 import {
-  defaultTab, downloadMissingCsv, itemActions, itemSides, missingAsk, missingGroups, missingItems, missingName,
-  reasonTag, reconcileAsk, reconcileTabs, tabItems,
+  defaultTab, downloadMissingCsv, earlierReconcileMessages, itemActions, itemSides, missingAsk, missingGroups, missingItems, missingName,
+  reasonTag, reconcileAsk, reconcileSubmissions, reconcileTabs, tabItems,
 } from './reconcileModel.js';
 import '../../../styles/reconcile.css';
 
@@ -56,7 +56,7 @@ function Status({ data, error }) {
 }
 
 export function ReconcileDialog({
-  onClose, onAssistant, onRerun, onSupply,
+  conversation, conversationId, historyBefore, onClose, onAssistant, onRerun, onSupply,
 }) {
   const { api } = useApp();
   const { pid } = useProject();
@@ -65,8 +65,23 @@ export function ReconcileDialog({
   const [busy, setBusy] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(null);
+  const [history, setHistory] = useState(null);
+  const [historyError, setHistoryError] = useState(null);
+  const [historyRetry, setHistoryRetry] = useState(0);
+  useEffect(() => {
+    if (historyBefore == null) return undefined;
+    let alive = true;
+    setHistoryError(null);
+    earlierReconcileMessages(api, pid, conversationId, historyBefore, () => alive)
+      .then((events) => { if (alive) setHistory({ cid: conversationId, before: historyBefore, events }); })
+      .catch((e) => { if (alive) setHistoryError(e); });
+    return () => { alive = false; };
+  }, [api, pid, conversationId, historyBefore, historyRetry]);
   const staleHintId = useId();
-  const [sent, ask] = useSent(onAssistant);
+  const historyReady = historyBefore == null || (history?.cid === conversationId && history.before === historyBefore);
+  const earlier = historyReady && historyBefore != null ? history.events : undefined;
+  const submissions = useMemo(() => reconcileSubmissions(conversation, earlier),
+    [conversation.order, conversation.items, conversation.unseenDeliveries, earlier]);
   const result = data?.result || null;
   const cur = tab || defaultTab(result);
 
@@ -96,9 +111,10 @@ export function ReconcileDialog({
       setBusy('');
     }
   };
-  const run = (item, a) => {
-    if (a.key === 'ask') ask(item.id, reconcileAsk(item));
-    else if (a.key === 'supply') onSupply();
+  const run = async (item, a, prompt) => {
+    if (a.key === 'ask') {
+      if (await onAssistant(prompt)) toast('已提交给助手', 'sparkle');
+    } else if (a.key === 'supply') onSupply();
     else decide(item, a.value);
   };
 
@@ -113,6 +129,7 @@ export function ReconcileDialog({
       ) : null}
       {result ? (
         <>
+          {historyError ? <Note tone="red"><span role="alert">{errorText(historyError)}</span><Button size="xs" onClick={() => setHistoryRetry((n) => n + 1)}>重试</Button></Note> : null}
           {data.stale ? (
             <div className="mb12">
               <Note tone="amber">
@@ -127,13 +144,18 @@ export function ReconcileDialog({
           <div className="rc-list">
             {tabItems(result, cur).map((item) => {
               const tag = reasonTag(item);
+              const actions = itemActions(item, { stale: data.stale });
+              const prompt = actions.some((a) => a.key === 'ask') ? reconcileAsk(item) : null;
+              const submission = submissions.get(prompt);
               return (
                 <div key={item.id} className="rc-row">
                   <Sides item={item} />
                   <span className="rc-tag">{tag ? <Chip sm tone={tag.tone}>{tag.text}</Chip> : null}</span>
                   <span className="rc-acts">
-                    {sent.has(item.id) ? <span className="rc-sent">已交给助手</span> : itemActions(item, { stale: data.stale }).map((a, i) => (
-                      <Button key={a.key} size="xs" kind={i === 0 ? 'soft' : 'ghost'} disabled={a.disabled || busy === item.id} onClick={() => run(item, a)}>{a.label}</Button>
+                    {submission === 'submitted' ? <span className="rc-sent">已提交给助手</span> : actions.map((a, i) => (
+                      <Button key={a.key} size="xs" kind={i === 0 ? 'soft' : 'ghost'}
+                        disabled={a.disabled || busy === item.id || submission === 'submitting' || (prompt && (!conversation.loaded || !historyReady))}
+                        onClick={() => run(item, a, prompt)}>{a.key === 'ask' && submission === 'submitting' ? '提交中…' : a.label}</Button>
                     ))}
                   </span>
                 </div>
@@ -191,8 +213,8 @@ export function MissingDataDialog({
   );
 }
 
-export default function ReconcileDialogs({ kind, ...props }) {
-  if (kind === 'schema_reconcile') return <ReconcileDialog {...props} />;
+export default function ReconcileDialogs({ kind, conversation, conversationId, historyBefore, ...props }) {
+  if (kind === 'schema_reconcile') return <ReconcileDialog conversation={conversation} conversationId={conversationId} historyBefore={historyBefore} {...props} />;
   if (kind === 'missing_data') return <MissingDataDialog {...props} />;
   return null;
 }

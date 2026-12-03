@@ -7,6 +7,7 @@ export function initialConversation() {
     lastSeq: 0,
     order: [],
     items: {},
+    unseenDeliveries: {}, // 插话气泡不在最近一页时，仍记录其去向，等历史回来再对上
     session: { state: 'idle', since: null, turn_started_at: null, reason: null },
     queue: null,
     next: null, // 平台代存的下一条命令（运行中发的命令，这一轮结束后开始）
@@ -106,8 +107,9 @@ export function applyEvent(state, env) {
       // 运行中发的插话送到哪了：等助手看到 → 已看到 / 作为下一轮开始 / 打断时撤回。本地气泡还没换成服务端那条时按 message_id 找
       const key = state.items[`msg:${d.message_id}`] ? `msg:${d.message_id}`
         : state.order.find((k) => state.items[k]?.local && state.items[k].message_id === d.message_id);
-      if (!key) return state;
-      return patch(state, key, (m) => ({ ...m, delivery_state: { state: d.state, at: d.at || ts, waiting_on: d.waiting_on || null } }));
+      const delivery_state = { state: d.state, at: d.at || ts, waiting_on: d.waiting_on || null };
+      if (!key) return { ...state, unseenDeliveries: { ...state.unseenDeliveries, [d.message_id]: delivery_state } };
+      return patch(state, key, (m) => ({ ...m, delivery_state }));
     }
     case 'session.started':
       return { ...state, engineLabel: d.engine_label || state.engineLabel };
@@ -238,12 +240,19 @@ export function prependHistory(state, olderEvents) {
   const older = applyEvents(initialConversation(), olderEvents);
   const fresh = older.order.filter((k) => !Object.prototype.hasOwnProperty.call(state.items, k));
   const items = { ...state.items };
-  fresh.forEach((k) => { items[k] = older.items[k]; });
+  const unseenDeliveries = { ...older.unseenDeliveries, ...state.unseenDeliveries };
+  fresh.forEach((k) => {
+    const item = older.items[k];
+    const delivery = item.kind === 'user' && unseenDeliveries[item.message_id];
+    items[k] = delivery ? { ...item, delivery_state: delivery } : item;
+    if (delivery) delete unseenDeliveries[item.message_id];
+  });
   const moved = new Set(older.order);
   return {
     ...state,
     order: [...older.order, ...state.order.filter((k) => !moved.has(k))],
     items,
+    unseenDeliveries,
     prependedKeys: fresh,
     historyGen: (state.historyGen || 0) + 1,
   };

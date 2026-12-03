@@ -70,6 +70,11 @@ export default function PublishedVersions({
     return () => { active = false; };
   }, [api, projectId, page, revision, refreshKey]);
 
+  const updateRecommendation = (releaseId, result) => {
+    setData((previous) => ({ ...previous, releases: previous.releases.map((row) => row.release_id === releaseId
+      ? { ...row, recommendation: result.status, reason: result.reason || '' } : row) }));
+  };
+
   const downloadHub = async (row) => {
     setDownloading(row.release_id);
     try {
@@ -147,7 +152,9 @@ export default function PublishedVersions({
                           {ev && !offline ? <StartEvaluation ev={ev} release={row} /> : null}
                           {!offline ? <span className="pb-link xs" role="button" onClick={() => onCompare({ releaseId: row.release_id, version: row.version })}>对比</span> : null}
                           <DownloadMenu row={row} busy={downloading === row.release_id} onHub={downloadHub} onLocal={onDownloadLocal} onManifest={onManifest} />
-                          {!offline && row.release_id ? <ReleaseRecommendation projectId={projectId} releaseId={row.release_id} /> : null}
+                          {!offline && row.release_id ? <ReleaseRecommendation projectId={projectId} releaseId={row.release_id}
+                            recommendation={row.recommendation} reason={row.reason}
+                            onChange={(result) => updateRecommendation(row.release_id, result)} /> : null}
                         </span>
                       </td>
                     </tr>

@@ -3282,7 +3282,7 @@ ADR-0098。都要统一账号登录（`401 unauthenticated`），Hub 的错误�
 | HB-02 | `GET /api/v1/hub/packages/{package_id}/releases?offset&limit` | 包的版本列表 |
 | HB-03 | `GET /api/v1/hub/packages/{package_id}/releases/{release_id}/download` | 下载，核对 Hub 给的摘要 |
 | HB-04 | `POST /api/v1/hub/imports` | 从 Hub 导入成新项目，请求 `{request_id, ontology_id, release_id, package_digest, name}`，同一 `request_id` 重试得到同一个项目；响应 `201` 项目元数据 |
-| HB-05 | `GET /api/v1/projects/{id}/hub/releases?offset&limit` | 项目关联的 Hub 包的全部版本（含别人发布的）；响应 `{items, releases, total, …}` |
+| HB-05 | `GET /api/v1/projects/{id}/hub/releases?offset&limit` | 项目关联的 Hub 包的全部版本（含别人发布的）；响应 `{items, releases, total, …}`；每项含 `recommendation`（`unnotified`、`notified` 或 `stopped`）及 `reason`。推荐状态不可读时省略这些字段，保留列表与下载，界面禁用推荐操作 |
 | HB-06 | `GET /api/v1/projects/{id}/hub/releases/{release_id}/download` | 下载项目关联包的某个版本 |
 | HB-07 | `GET /api/v1/projects/{id}/hub/resources/status`、`GET …/hub/resources?offset&limit` | 共享资料同步状态与 Hub 上的当前集合 |
 | HB-08 | `PUT /api/v1/projects/{id}/hub/resources` | 请求 `{paths: string[], confirm_shared: true}`：把选中的资料同步成 Hub 包的共享资料（整个集合替换），要先发布过 |
