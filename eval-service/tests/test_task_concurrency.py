@@ -1,4 +1,5 @@
 """Concurrency tests use only synthetic packages and dependency responses."""
+import posixpath
 import threading
 
 from fastapi.testclient import TestClient
@@ -57,7 +58,7 @@ def test_same_account_three_running_fourth_queued_and_auto_dispatch(environment)
     for _ in range(200):
         submission = deps.submissions.get(runs[0]['id']+'-0')
         if submission:
-            first_remote['path'] = '/agentic/runs/'+submission['run_id']
+            first_remote['path'] = posixpath.join('/agentic/runs', submission['run_id'])
             break
         threading.Event().wait(.01)
     assert first_remote

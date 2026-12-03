@@ -659,7 +659,10 @@ class Engine:
     def conflict(self, key):
         resources = self.resources[key]
         for other in self.active | self.unsettled:
-            if other != key and (reason := resources.conflict(self.resources[other])):
+            if other == key:
+                continue
+            reason = resources.conflict(self.resources[other])
+            if reason:
                 return reason
         return ''
 
@@ -688,7 +691,8 @@ class Engine:
             run = self.store.get(owner,rid,'runs')
             if run['status'] in ('completed','cancelled','failed'):
                 return run
-            if cancel and key not in self.active and key not in self.unsettled and not has_remote_work(run):
+            slot_reserved = key in self.active or key in self.unsettled
+            if cancel and not slot_reserved and not has_remote_work(run):
                 return self.cancel_without_worker(key, run)
             resources = self.resources.get(key) or run_resources(self.store, owner, run)
             self.check_admission(resources, key)
@@ -1017,8 +1021,9 @@ class Engine:
             case=run['cases'][index]
             if case['status'] in SETTLED: return
             case['error']=exc.payload()
-            if (not remote_pending(case) or
-                    not case.get('remote_id') and exc.upstream_status in (400,404,409,410,413,422)) and not transient(exc) and exc.code!='remote_timeout':
+            submission_rejected = not case.get('remote_id') and exc.upstream_status in (400, 404, 409, 410, 413, 422)
+            retryable_failure = transient(exc) or exc.code == 'remote_timeout'
+            if (not remote_pending(case) or submission_rejected) and not retryable_failure:
                 case['status']='execution_error'
             self.save_case(owner,rid,index,case)
 
