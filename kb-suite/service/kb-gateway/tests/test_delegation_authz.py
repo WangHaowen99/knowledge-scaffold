@@ -54,8 +54,8 @@ class Policy:
         allowed = self.allowed.get(body["subject"]["id"], set())
         if path == "search/resource":
             return httpx.Response(200, json={"results": [{"type": "kb", "id": kb} for kb in sorted(allowed)]})
-        return httpx.Response(200, json={"evaluations": [{"decision": entry["resource"]["id"] in allowed}
-                                                         for entry in body["evaluations"]]})
+        decisions = [{"decision": entry["resource"]["id"] in allowed} for entry in body["evaluations"]]
+        return httpx.Response(200, json={"evaluations": decisions})
 
     def subjects(self) -> set[str]:
         return {body["subject"]["id"] for path, body in self.calls if "subject" in body}
@@ -169,8 +169,11 @@ def test_token_scope_still_caps_what_the_user_may_do(gateway, policy):
         written = client.post("/v1/kbs/wk_kb1/documents/text", headers=writer, json={"title": "t", "content": "c"})
     # past both checks: the synthetic backend itself has no text ingest
     assert written.status_code == 501
-    assert ("kb.write", "alice") in {(body["action"]["name"], body["subject"]["id"])
-                                     for path, body in policy.calls if path == "evaluations"}
+    eval_pairs = []
+    for path, body in policy.calls:
+        if path == "evaluations":
+            eval_pairs.append((body["action"]["name"], body["subject"]["id"]))
+    assert ("kb.write", "alice") in eval_pairs
 
 
 def test_a_bound_da_session_is_judged_as_its_user(gateway, policy):

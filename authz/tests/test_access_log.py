@@ -12,8 +12,9 @@ from authz_service.main import create_app
 SUBJECT = {"type": "user", "id": "employee_0001"}
 ACTOR = {"type": "agent", "id": "agent_demo"}
 RESOURCE = {"type": "kb", "id": "wk_demo"}
+TRACE_DEMO = "trace-demo-0001"
 CONTEXT = {"request_id": "request-demo", "operation": "rest:search", "mode": "enforce", "client": "service_demo",
-           "trace": "0123456789abcdef0123456789abcdef", "participant": "plugin:kb-manager"}
+           "trace": TRACE_DEMO, "participant": "plugin:kb-manager"}
 REQUEST = {"subject": SUBJECT, "action": {"name": "kb.retrieve"}}
 ACCESS = {"Authorization": "Bearer synthetic-access"}
 ADMIN = {"Authorization": "Bearer synthetic-admin"}
@@ -114,11 +115,11 @@ async def test_retention(api, monkeypatch):
 @pytest.mark.parametrize("endpoint,filters,conditions,values,row", [
     ("access-log", {"subject": "employee_0001", "resource": "wk_demo", "action": "kb.retrieve", "decision": "false",
                     "request_id": "request-demo", "operation": "rest:search", "exclude_operation": "sync:compare",
-                    "trace": "0123456789abcdef0123456789abcdef"},
-     ["subject_id = $1", "resource_id = $2 OR result_ids @> ARRAY[$2]", "action = $3", "decision = $4", "request_id = $5",
-      "operation = $6", "operation IS DISTINCT FROM $7", "trace = $8"],
+                    "trace": TRACE_DEMO},
+     ["subject_id = $1", "resource_id = $2 OR result_ids @> ARRAY[$2]", "action = $3", "decision = $4",
+      "request_id = $5", "operation = $6", "operation IS DISTINCT FROM $7", "trace = $8"],
      ["employee_0001", "wk_demo", "kb.retrieve", False, "request-demo", "rest:search", "sync:compare",
-      "0123456789abcdef0123456789abcdef"],
+      TRACE_DEMO],
      {"caller": "service", "subject_type": "user", "subject_id": "employee_0001", "actor_type": None,
       "actor_id": None, "action": "kb.retrieve", "endpoint": "evaluation", "resource_type": "kb",
       "resource_id": "wk_demo", "decision": False, "result_count": None, "result_ids": None, **CONTEXT}),

@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="KBAUTH_")
 
     # the platform's auth-server (ks-auth): who may log in, with which password and role
-    auth_server_url: str = "http://ks-auth:5056"
+    auth_server_url: str = "http://ks-auth:5056"  # NOSONAR(S5332) deployment-internal address
     auth_server_timeout_s: float = 5.0
     # auth-server has no tenants: every user belongs to this one
     tenant: str = "default"

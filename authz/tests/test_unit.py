@@ -272,9 +272,9 @@ def test_model_matches_cli():
         command = ["fga"]
     elif (
         docker
-        and subprocess.run(
+        and subprocess.run(  # NOSONAR(S4721)
             [docker, "image", "inspect", "openfga/cli"], capture_output=True
-        ).returncode  # NOSONAR(S4721)
+        ).returncode
         == 0
     ):
         command = [

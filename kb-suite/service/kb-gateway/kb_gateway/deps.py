@@ -135,8 +135,11 @@ async def resolve(headers: Mapping[str, str]) -> Principal:
         principal = replace(principal, end_user=user.user)
     kb_ids = await current.all_kb_ids()
     governed_ids = [kb for kb in kb_ids if governed(kb)]
-    readable = governed_ids + [kb for kb, access in current.access.get_many(
-        [kb for kb in kb_ids if kb not in governed_ids]).items() if access.allows(user, READ)]
+    local_ids = [kb for kb in kb_ids if kb not in governed_ids]
+    readable = list(governed_ids)
+    for kb, access in current.access.get_many(local_ids).items():
+        if access.allows(user, READ):
+            readable.append(kb)
     return replace(principal, capabilities=principal.capabilities & user.capabilities,
                    kb_allowlist=tuple(readable), restricted=True, user=user)
 
