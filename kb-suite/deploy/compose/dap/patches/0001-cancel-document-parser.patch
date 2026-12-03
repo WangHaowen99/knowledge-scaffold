@@ -1,0 +1,294 @@
+diff --git a/packages/service-knowledge/src/da/services/processing-queue.ts b/packages/service-knowledge/src/da/services/processing-queue.ts
+--- a/packages/service-knowledge/src/da/services/processing-queue.ts
++++ b/packages/service-knowledge/src/da/services/processing-queue.ts
+@@ -25,3 +25,4 @@
+ import { randomUUID } from "node:crypto";
++import { abortable } from "./document-processors/abort.ts";
+ import { mkdir, readFile, rm } from "node:fs/promises";
+ import { dirname, join } from "node:path";
+@@ -255,7 +256,7 @@
+  * 「管线未启用」是 DA 原文案，MinerU 已不再报它，留着不影响判断。
+  */
+ export function isNonRetryableError(msg: string): boolean {
+-  return /管线未启用|不支持文件类型/.test(msg ?? "") || isMinerUConfigReason(msg ?? "");
++  return /管线未启用|不支持文件类型|Unsupported file type|Data format error|Invalid PDF|corrupt(?:ed)?|not a valid zip/i.test(msg ?? "") || isMinerUConfigReason(msg ?? "");
+ }
+ 
+ /**
+@@ -294,6 +295,7 @@
+ export class ProcessingQueue {
+   private queue: ProcessingJob[] = [];
+   private active: Map<string, ActiveJobEntry> = new Map();
++  private parserControllers = new Map<string, AbortController>();
+   /**
+    * 知识服务：失败后等着重试的作业（退避 5s / 10s / 20s 期间既不在队列里也不在处理中）。
+    * 记下来才能在取消、删除时一并撤掉，否则定时器一到又把已取消、已删除的文档放回队列。
+@@ -471,6 +473,7 @@
+     }
+     for (const [docId, entry] of this.active) {
+       if (!match(docId, entry.kbId)) continue;
++      this.parserControllers.get(docId)?.abort();
+       this.abortActive(docId);
+       console.log(`[ProcessingQueue] Discarded active job for ${docId}`);
+     }
+@@ -1010,11 +1013,14 @@
+       flushProgress();
+     };
+ 
+-    const parsedContent = await this.parseDocument(job, reportProgress).catch(async (err: unknown) => {
++    const parserController = new AbortController();
++    this.parserControllers.set(docId, parserController);
++    const parsedContent = await abortable(this.parseDocument(job, reportProgress, parserController.signal), parserController.signal).catch(async (err: unknown) => {
+       await pageImagesPending;
+       throw err;
+     }).finally(async () => {
+       while (progressWrite) await progressWrite;
++      if (this.parserControllers.get(docId) === parserController) this.parserControllers.delete(docId);
+     });
+     // 知识服务（2026-11-23）：PostgreSQL 存不了 NUL 字符，解析结果（正文、raw、元数据）里的 NUL 在这里统一去掉，
+     // 之后生成的页面、锚点、向量都不再带（见 utils/strip-nul.ts）
+@@ -1061,11 +1067,11 @@
+    * Supports fallback when primary processor fails.
+    * Returns full ParsedContent including raw/doctags when available.
+    */
+-  private async parseDocument(job: ProcessingJob, onProgress: ParseProgressReporter): Promise<ParsedContent> {
++  private async parseDocument(job: ProcessingJob, onProgress: ParseProgressReporter, signal: AbortSignal): Promise<ParsedContent> {
+     const { filePath, fileType, filename, processor, kbId, docId } = job;
+     // 知识服务：数据目录取注入值（DA 为 DEEPANALYZE_CONFIG.dataDir）。
+     const wikiDir = `${this.deps.dataDir}/wiki`;
+-    const parseOptions = { kbId, docId, wikiDir, onProgress };
++    const parseOptions = { kbId, docId, wikiDir, onProgress, signal };
+ 
+     const factory = this.factory; // 知识服务：DA 为 ProcessorFactory.getInstance()
+ 
+diff --git a/packages/service-knowledge/src/da/services/document-processors/mineru-client.ts b/packages/service-knowledge/src/da/services/document-processors/mineru-client.ts
+--- a/packages/service-knowledge/src/da/services/document-processors/mineru-client.ts
++++ b/packages/service-knowledge/src/da/services/document-processors/mineru-client.ts
+@@ -25,3 +25,4 @@
+ import { tmpdir } from "node:os";
+ import { basename, join } from "node:path";
++import { setTimeout as waitForPoll } from "node:timers/promises";
+ 
+@@ -92,6 +93,7 @@
+ }
+ 
+ export interface MinerUParseOptions {
++  signal?: AbortSignal;
+   backend?: string;
+   parseMethod?: string;
+   lang?: string;
+@@ -116,7 +118,7 @@
+   onProgress?: ParseProgressReporter;
+ }
+ 
+-type MinerURequestOptions = Required<Omit<MinerUParseOptions, "onProgress">>;
++type MinerURequestOptions = Required<Omit<MinerUParseOptions, "onProgress" | "signal">>;
+ 
+ export interface MinerUParseResult {
+   mdContent: string;
+@@ -320,6 +322,7 @@
+     options?: MinerUParseOptions,
+     readyProbe?: MinerUProbe,
+   ): Promise<MinerUParseResult> {
++    options?.signal?.throwIfAborted();
+     const probe = readyProbe ?? await this.probe();
+     const health = probe.protocol === "legacy" ? probe.health : null;
+     const slots = minerUSlotsFor(this.apiUrl, health);
+@@ -414,6 +417,7 @@
+     readyProbe?: MinerUProbe,
+   ): Promise<MinerUParseResult[]> {
+     if (runs.length === 0) return [];
++    options?.signal?.throwIfAborted();
+     const probe = readyProbe ?? await this.probe();
+     if (probe.protocol !== "legacy") throw new Error("这个 MinerU 不支持按页范围提交");
+     const slots = minerUSlotsFor(this.apiUrl, probe.health);
+@@ -657,6 +661,7 @@
+     filePath: string,
+     options?: MinerUParseOptions,
+   ): Promise<string> {
++    options?.signal?.throwIfAborted();
+     const fileName = basename(filePath);
+     const fileBuffer = await readFile(filePath);
+     const opts = this.mergeOptions(options);
+@@ -676,7 +681,7 @@
+       const resp = await fetch(`${this.apiUrl}/tasks`, {
+         method: "POST",
+         body: formData,
+-        signal: controller.signal,
++        signal: options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
+         ...this.localFetchOpts(),
+       });
+ 
+@@ -716,6 +721,7 @@
+     let statusErrors = 0;
+ 
+     for (;;) {
++      options?.signal?.throwIfAborted();
+       const now = Date.now();
+       if (processingSince === null && now - submittedAt >= this.timeoutMs) {
+         throw new Error(
+@@ -732,14 +738,15 @@
+         let resp: Response;
+         try {
+           resp = await fetch(`${this.apiUrl}/tasks/${taskId}`, {
+-            signal: controller.signal,
++            signal: options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
+             ...this.localFetchOpts(),
+           });
+           if (resp.status >= 500) throw new Error(`MinerU status error: ${resp.status}`);
+           statusErrors = 0;
+         } catch (err) {
++          options?.signal?.throwIfAborted();
+           if (++statusErrors >= STATUS_ERROR_LIMIT) throw err;
+-          await new Promise((r) => setTimeout(r, this.params.pollIntervalMs));
++          await waitForPoll(this.params.pollIntervalMs, undefined, { signal: options?.signal });
+           continue;
+         }
+ 
+@@ -767,7 +774,7 @@
+           try {
+             const resultResp = await fetch(
+               `${this.apiUrl}/tasks/${taskId}/result`,
+-              { signal: resultController.signal, ...this.localFetchOpts() },
++              { signal: options?.signal ? AbortSignal.any([resultController.signal, options.signal]) : resultController.signal, ...this.localFetchOpts() },
+             );
+             if (!resultResp.ok) {
+               const text = await resultResp.text().catch(() => "");
+@@ -789,7 +796,7 @@
+         }
+ 
+         // Still processing — wait before next poll
+-        await new Promise((r) => setTimeout(r, this.params.pollIntervalMs));
++        await waitForPoll(this.params.pollIntervalMs, undefined, { signal: options?.signal });
+       } finally {
+         clearTimeout(tid);
+       }
+diff --git a/packages/service-knowledge/src/da/services/document-processors/processor-factory.ts b/packages/service-knowledge/src/da/services/document-processors/processor-factory.ts
+--- a/packages/service-knowledge/src/da/services/document-processors/processor-factory.ts
++++ b/packages/service-knowledge/src/da/services/document-processors/processor-factory.ts
+@@ -133,6 +133,7 @@
+         `[ProcessorFactory] PipelineOrchestrator failed for ${fileType}: ${result.error}, trying legacy fallback...`,
+       );
+     } catch (err) {
++        (options?.signal as AbortSignal | undefined)?.throwIfAborted();
+       console.warn(
+         `[ProcessorFactory] PipelineOrchestrator threw for ${fileType}: ${err}, trying legacy fallback...`,
+       );
+@@ -145,7 +146,8 @@
+     let lastError: string | undefined = orchestratorError;
+     for (const processor of candidates) {
+       try {
+-        const result = await processor.parse(filePath);
++        (options?.signal as AbortSignal | undefined)?.throwIfAborted();
++        const result = await processor.parse(filePath, options);
+         // Issue #340: silenceDetected indicates ASR succeeded but the audio
+         // has no speech content (silent / music-only). This is a valid success
+         // result — don't fall through to the next processor.
+@@ -156,6 +158,7 @@
+         }
+         lastError = result.error ?? `${processor.getStepLabel()} returned empty content`;
+       } catch (err) {
++        (options?.signal as AbortSignal | undefined)?.throwIfAborted();
+         lastError = err instanceof Error ? err.message : String(err);
+       }
+     }
+diff --git a/packages/service-knowledge/src/da/services/document-processors/pipeline-orchestrator.ts b/packages/service-knowledge/src/da/services/document-processors/pipeline-orchestrator.ts
+--- a/packages/service-knowledge/src/da/services/document-processors/pipeline-orchestrator.ts
++++ b/packages/service-knowledge/src/da/services/document-processors/pipeline-orchestrator.ts
+@@ -335,6 +335,7 @@
+       try {
+         const parseOptions = this.buildParseOptions(entry, options);
+ 
++        (options?.signal as AbortSignal | undefined)?.throwIfAborted();
+         const result = await processor.parse(filePath, parseOptions);
+ 
+         // Issue #340: silenceDetected metadata indicates ASR succeeded but
+@@ -589,6 +590,7 @@
+         parseOptions.generatePictureImages = false;
+         parseOptions.returnImages = false;
+ 
++        (options?.signal as AbortSignal | undefined)?.throwIfAborted();
+         const result = await processor.parse(filePath, parseOptions);
+ 
+         if (result.success && result.text.trim().length > 0) {
+@@ -784,6 +786,7 @@
+             : {}),
+         };
+ 
++        (options?.signal as AbortSignal | undefined)?.throwIfAborted();
+         const result = await processor.parse(filePath, parseOptions);
+ 
+         // Distinguish two empty cases:
+diff --git a/packages/service-knowledge/src/da/services/document-processors/mineru-processor.ts b/packages/service-knowledge/src/da/services/document-processors/mineru-processor.ts
+--- a/packages/service-knowledge/src/da/services/document-processors/mineru-processor.ts
++++ b/packages/service-knowledge/src/da/services/document-processors/mineru-processor.ts
+@@ -194,9 +194,11 @@
+     let lastError: string | undefined = hybridDown ?? undefined;
+     for (const backend of backendsToTry) {
+       let hasProgress = false;
++      (options?.signal as AbortSignal | undefined)?.throwIfAborted();
+       try {
+         const readyProbe = backend === backendsToTry[0] ? probe : undefined;
+         const parseOptions: MinerUParseOptions = {
++          signal: options?.signal as AbortSignal | undefined,
+           backend,
+           lang: config.defaultLang,
+           formulaEnable: pick("formulaEnable", config.formulaEnable),
+@@ -291,6 +293,7 @@
+           tables,
+         };
+       } catch (err) {
++        (options?.signal as AbortSignal | undefined)?.throwIfAborted();
+         lastError = err instanceof Error ? err.message : String(err);
+         // 知识服务（2026-11-21）：hybrid / VLM 本身失败（不是 MinerU 连不上）就记下，之后半小时这个 MinerU 直接用 pipeline。
+         // 没部署视觉大模型的 MinerU 几秒内就报错；CPU 上真跑视觉大模型一页要十分钟以上，单独部署脚本在没有加速卡时
+diff --git a/packages/service-knowledge/src/da/services/document-processors/abort.ts b/packages/service-knowledge/src/da/services/document-processors/abort.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/service-knowledge/src/da/services/document-processors/abort.ts
+@@ -0,0 +1,11 @@
++/** Stop waiting for a parser that does not implement cancellation itself. */
++export function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
++  return new Promise((resolve, reject) => {
++    const abort = () => reject(signal.reason ?? new DOMException("Cancelled", "AbortError"));
++    if (signal.aborted) { work.catch(() => {}); abort(); return; }
++    signal.addEventListener("abort", abort, { once: true });
++    const cleanup = () => signal.removeEventListener("abort", abort);
++    work.then(value => { cleanup(); resolve(value); },
++      error => { cleanup(); reject(error); });
++  });
++}
+diff --git a/packages/service-knowledge/tests/abort.test.ts b/packages/service-knowledge/tests/abort.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/service-knowledge/tests/abort.test.ts
+@@ -0,0 +1,29 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { abortable } from "../src/da/services/document-processors/abort.ts";
++
++test("parser results and parser failures are preserved", async () => {
++  const signal = new AbortController().signal;
++  assert.equal(await abortable(Promise.resolve("synthetic-result"), signal), "synthetic-result");
++  const failure = new Error("synthetic-parser-failure");
++  await assert.rejects(abortable(Promise.reject(failure), signal), error => error === failure);
++});
++
++test("cancellation releases the wait while a late parser rejection remains handled", async () => {
++  const controller = new AbortController();
++  let rejectWork: (reason: Error) => void = () => {};
++  const work = new Promise<string>((_, reject) => { rejectWork = reject; });
++  const reason = new Error("synthetic-cancellation");
++  const result = assert.rejects(abortable(work, controller.signal), error => error === reason);
++  controller.abort(reason);
++  await result;
++  rejectWork(new Error("synthetic-late-failure"));
++  await new Promise(resolve => setTimeout(resolve, 0));
++});
++
++test("already cancelled work never resumes parsing", async () => {
++  const controller = new AbortController();
++  controller.abort(new Error("synthetic-cancellation"));
++  await assert.rejects(abortable(Promise.reject(new Error("synthetic-late-failure")), controller.signal),
++    /synthetic-cancellation/);
++});

@@ -1,7 +1,8 @@
 import { Check, Database, MoreHorizontal, Plus, Search, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import FilesTab from './FilesTab';
-import KbTree, { useFolders } from './KbTree';
+import KbTree from './KbTree';
+import { useKbSnapshot } from './useKbSnapshot';
 import { parseKbRoute, resolveKbRoute, type KbRoute } from './route';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
@@ -18,6 +19,7 @@ import { KbScopeContext, declaredActions, declaredViews, has, nativeConfig, offe
 import { useConfigMeta } from './meta';
 import type { Focus } from './preview';
 import { rpc } from './rpc';
+import { usePolling } from './usePolling';
 import { ToastProvider, errorText, useToast } from './toast';
 import type { ConfigMeta, DocumentItem, KnowledgeBase, SearchHit } from './types';
 import { Badge, Button, ConfirmProvider, Empty, Field, Modal, Spinner, Switch, Tabs, useConfirm } from './ui';
@@ -303,6 +305,8 @@ function Shell() {
   const [connected, setConnected] = useState(rpc.connected);
   const [unavailable, setUnavailable] = useState<{ id: string; label: string; error: string | null }[]>([]);
   const [treeUpload, setTreeUpload] = useState<string | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState<string | null>(null);
+  const listLoading = useRef(false);
   const treeInput = useRef<HTMLInputElement>(null);
   const backends = useBackends();
   // `#/kbs/…` from another plugin's page (route.ts); cleared once followed so the same link works again
@@ -326,6 +330,8 @@ function Shell() {
   }, []);
 
   const loadKbs = useCallback(async () => {
+    if (listLoading.current) return;
+    listLoading.current = true;
     try {
       const res = await rpc.call<{ items: KnowledgeBase[]; unavailable_backends?: { id: string; label: string; error: string | null }[] }>(
         'kbs.list',
@@ -336,12 +342,12 @@ function Shell() {
     } catch (err) {
       setKbs((cur) => cur ?? []);
       notify(errorText(err), true);
+    } finally {
+      listLoading.current = false;
     }
   }, [notify]);
 
-  useEffect(() => {
-    void loadKbs();
-  }, [loadKbs]);
+  usePolling(loadKbs, 15000);
 
   useEffect(() => {
     if (!route || !kbs) return undefined;
@@ -390,7 +396,9 @@ function Shell() {
     };
   }, [route, kbs, notify, followed]);
 
-  const kb = useMemo(() => kbs?.find((k) => k.id === selected) ?? null, [kbs, selected]);
+  const listedKb = useMemo(() => kbs?.find((k) => k.id === selected) ?? null, [kbs, selected]);
+  const folders = useKbSnapshot(listedKb);
+  const kb = folders.kb;
   const manyBackends = (backends?.length ?? 0) > 1;
   const native = nativeConfig(kb);
   // what the knowledge base's backend declares (contract section 9) decides the extra tabs and buttons
@@ -398,7 +406,6 @@ function Shell() {
   const kbActions = declaredActions(backend, kb, 'kb');
   const kbViews = declaredViews(backend, kb, 'kb');
   const jobs = useJobs(kb, loadKbs);
-  const folders = useFolders(kb);
   const node = folder ? findFolder(folders.tree, folder) : null;
   const available = (t: Tab) =>
     t === 'wiki' ? has(kb, 'wiki.read') : t === 'jobs' ? offers(kb, 'jobs') : t.startsWith('view:') ? kbViews.some((v) => `view:${v.id}` === t) : true;
@@ -407,13 +414,14 @@ function Shell() {
 
   // a folder that went away (deleted, emptied) leaves the page on the knowledge base's top level
   useEffect(() => {
-    if (folder && folders.items.length && !node) setFolder('');
-  }, [folder, folders.items.length, node]);
+    if (folder && folders.loaded && !node) setFolder('');
+  }, [folder, folders.loaded, node]);
 
   const refreshAll = useCallback(() => {
     setReloadKey((k) => k + 1);
     void loadKbs();
-  }, [loadKbs]);
+    void folders.reload();
+  }, [loadKbs, folders.reload]);
   const uploader = useUploader(kb, refreshAll);
 
   const leaveSearch = () => {
@@ -458,17 +466,23 @@ function Shell() {
   };
 
   const removeFolder = async (target: FolderNode) => {
-    if (!kb) return;
+    if (!kb || deletingFolder) return;
     const ok = await confirm({ title: '删除文件夹', message: `删除文件夹「${target.path}」及其中 ${target.documents} 个文档？删除后不可恢复。` });
     if (!ok) return;
+    setDeletingFolder(target.path);
+    notify('正在停止该文件夹的上传并删除文档…');
+    let resume: (() => void) | undefined;
     try {
+      resume = await uploader.pauseFolder(kb.id, target.path);
       await rpc.call('folders.delete', { kb_id: kb.id, path: target.path });
       notify('已删除');
       if (folder === target.path || folder.startsWith(`${target.path}/`)) setFolder('');
       refreshAll();
-      void folders.reload();
     } catch (err) {
       notify(errorText(err), true);
+    } finally {
+      resume?.();
+      setDeletingFolder(null);
     }
   };
   const folderMenu = (target: FolderNode) => [
@@ -483,7 +497,7 @@ function Shell() {
           },
         ]
       : []),
-    ...(kb && offers(kb, 'folders.delete') ? [{ label: '删除文件夹', danger: true, onSelect: () => void removeFolder(target) }] : []),
+    ...(kb && offers(kb, 'folders.delete') ? [{ label: deletingFolder === target.path ? '正在删除…' : '删除文件夹', danger: true, disabled: Boolean(deletingFolder), onSelect: () => void removeFolder(target) }] : []),
   ];
 
   const canDrop = Boolean(kb && has(kb, 'ingest.file') && shownTab === 'files' && !searchQuery);
@@ -494,7 +508,7 @@ function Shell() {
   return (
     <div className="app">
       <KbTree
-        kbs={kbs}
+        kbs={kbs?.map((item) => item.id === kb?.id ? kb : item) ?? null}
         selectedKb={selected}
         folder={folder || null}
         tree={folders.tree}
@@ -608,9 +622,10 @@ function Shell() {
                         openDoc={openDoc}
                         onOpenDoc={setOpenDoc}
                         onSelectFolder={goFolder}
-                        onChanged={loadKbs}
+                        onChanged={refreshAll}
                         reloadKey={reloadKey}
                         openPlace={openPlace && openPlace.docId === openDoc ? openPlace : null}
+                        emptyAction={<UploadMenu variant="empty" kb={kb} folder={folder} folderLabel={folderLabel} uploader={uploader} onImported={refreshAll} />}
                       />
                     ) : null}
                     {shownTab === 'wiki' ? (
@@ -636,7 +651,7 @@ function Shell() {
                         backend={backends?.find((b) => b.id === kb.backend?.id)}
                         onSaved={() => {
                           forgetWiki(kb.id);
-                          void loadKbs();
+                          refreshAll();
                         }}
                         onDeleted={async () => {
                           // land on the next knowledge base's files, never on its settings (delete button)
@@ -652,7 +667,7 @@ function Shell() {
                         kb={kb}
                         onSaved={() => {
                           forgetWiki(kb.id);
-                          void loadKbs();
+                          refreshAll();
                         }}
                         onDeleted={async () => {
                           // land on the next knowledge base's files, never on its settings (delete button)

@@ -137,6 +137,10 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
 ./kbsuite.sh up-dap
 ```
 
+`build-dap` 导出平台源码后，按文件名顺序应用 `dap/patches/*.patch`，再构建知识服务。解析取消补丁的验证基线记录在 `dap/patches/BASE`；换用其他 `DA_SOLUTION_REF` 时仍会检查补丁，无法应用即终止构建，不会悄悄遗漏取消处理。补丁包含解析取消信号传递和确定性格式错误不重试，不修改原有图片、音频解析路线。
+
+补丁工具的合成回归测试：`python -m pytest -q kb-suite/deploy/compose/dap/tests`（从仓库根运行，需要 Python、pytest 和 Git）。Swarm 补丁按 `swarm/patches/BASE` 导出并顺序应用后，在其 `jiuwenswarm/channels/web/frontend` 运行 `npm ci && npm run test:application-plugin-pages`，可验证 iframe 首次访问前预加载和切换菜单后保留同一文档；命令会自行生成测试用模块，生产插件发现只在测试构建中替换为空清单。
+
 - **镜像**：`kb-suite/da-platform-knowledge` 用平台代码自带的 `deploy/knowledge-service.Dockerfile` 构建；`kb-suite/dap-postgres`（`dap/Dockerfile.postgres`）以 `pgvector/pgvector:0.8.7-pg17` 为底，加中文分词（scws + zhparser）和 agent-solution 的建表包（`common/agents/deepanalyze-java/deploy/postgres`）。拉不到 Docker Hub 时，用 `DAP_PG_BASE_IMAGE` 换成镜像站的同一镜像。两个镜像的标签里记着用的是 agent-solution 的哪个提交。
 - **建表**：平台知识服务不建表。`up-dap` 在新库上执行数据库镜像里的建表包（`bootstrap-deepanalyze.sh`，42 张表，要求 pgvector 0.8.7）；库里已经有表时不动它。然后写入模型配置（`dap/providers.py`，对话 `qwen-plus`、向量 `text-embedding-v4`，可用 `DA_KB_CHAT_MODEL`、`DA_KB_EMBED_MODEL` 改），打开上传后自动解析（建表包初始写的是 `auto_process=false`，上传的文档会一直停在待处理），把中文分词切到 zhparser（`dap/zhparser.sql`），再起知识服务和适配服务、重建 gateway。
 - **旧数据卷**：以前用 paradedb 数据库镜像（pgvector 0.8.4）、经 DA 原版镜像迁移建出来的 `dap-pg` 卷，和新的数据库镜像不配套；换用新镜像前先备份并删掉这个卷（`docker volume rm <项目>_dap-pg <项目>_dap-data`），知识库要重新导入。

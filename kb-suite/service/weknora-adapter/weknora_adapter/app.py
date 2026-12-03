@@ -19,11 +19,12 @@ from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
 from kb_service import postprocess
 
-from . import __version__, mapping
+from . import __version__, legacy_images, mapping
 from .chunk_stats import ChunkStats
 from .client import WeKnora, get_settings
 from .mineru import IMAGE_TYPES as MINERU_IMAGE_TYPES
 from .mineru import Mineru, Store, allowed_hosts
+from .deletions import Deletions
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ EXACT_CONCURRENCY = 8
 EXACT_BUDGET_S = 8.0
 # documents deleted at a time for a folder, and looked up at a time for the folders of search hits
 FOLDER_DELETE_CONCURRENCY = 4
+DELETE_BATCH_SIZE = 200
 FOLDER_LOOKUP_CONCURRENCY = 8
 # a knowledge base's chunk total is recomputed in the background once it is this old,
 # or as soon as its document or processing count changes
@@ -71,6 +73,7 @@ WIKI_GRAPH_POOL = 2000
 _client: WeKnora | None = None
 _chunks: ChunkStats | None = None
 _mineru: Mineru | None = None
+_deletions: Deletions | None = None
 # (expires at, retrieval defaults)
 _retrieval: tuple[float, dict] | None = None
 
@@ -143,7 +146,55 @@ async def _list_knowledge(raw_kb: str) -> list[dict]:
                                   for p in range(2, pages + 1)))
     for body in rest:
         docs.extend((body or {}).get("data") or [])
-    return docs
+    return await asyncio.to_thread(_deletions.visible, raw_kb, docs) if _deletions else docs
+
+
+async def _cancel_for_delete(raw_doc: str, status: str) -> None:
+    """Stop queued and active parsing through WeKnora's own cancellation endpoint."""
+    if status not in {"pending", "draft", "processing", "finalizing"}:
+        return
+    try:
+        await wk().call("POST", f"/knowledge/{segment(raw_doc)}/cancel-parse")
+    except ProviderError as exc:
+        # Parsing can finish, or a concurrent deletion can win, between list and cancel.
+        if exc.status not in {400, 404, 409}:
+            raise
+
+
+async def _cancel_many_for_delete(docs: list[dict]) -> None:
+    gate = asyncio.Semaphore(FOLDER_DELETE_CONCURRENCY)
+
+    async def stop(doc: dict) -> None:
+        async with gate:
+            await _cancel_for_delete(str(doc["id"]), str(doc.get("parse_status") or ""))
+
+    await asyncio.gather(*(stop(doc) for doc in docs))
+
+
+def _delete_originals(raw_docs: list[str]) -> None:
+    originals = legacy_images.Originals(get_settings().state_dir)
+    for raw_doc in raw_docs:
+        originals.delete(raw_doc)
+
+
+async def _originals_for_kb(raw_kb: str) -> list[str]:
+    entries = await asyncio.to_thread(legacy_images.Originals(get_settings().state_dir).entries)
+    gate = asyncio.Semaphore(FOLDER_LOOKUP_CONCURRENCY)
+
+    async def matches(entry: tuple[str, str]) -> str | None:
+        doc_id, kb_id = entry
+        if kb_id:
+            return doc_id if kb_id == raw_kb else None
+        async with gate:
+            try:
+                doc = await wk().data("GET", f"/knowledge/{segment(doc_id)}")
+                return doc_id if (doc or {}).get("knowledge_base_id") == raw_kb else None
+            except ProviderError as exc:
+                if exc.status != 404:
+                    raise
+                return None
+
+    return [doc_id for doc_id in await asyncio.gather(*(matches(entry) for entry in entries)) if doc_id]
 
 
 async def _count_chunks(raw_doc: str) -> int:
@@ -177,6 +228,10 @@ def ids() -> Ids:
     return Ids(get_settings().id_prefix)
 
 
+def file_types() -> list[str]:
+    return FILE_TYPES + (MINERU_IMAGE_TYPES if mineru().file_types() else [])
+
+
 def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
@@ -184,9 +239,10 @@ def authorized(request: Request) -> None:
 def create_app(client: WeKnora | None = None) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        global _client, _chunks, _mineru, _retrieval
+        global _client, _chunks, _mineru, _retrieval, _deletions
         _client = client or WeKnora.from_settings()
         _retrieval = None
+        _deletions = Deletions(get_settings().state_dir)
         _chunks = ChunkStats(_list_knowledge, _count_chunks, ttl_s=CHUNK_TTL_S)
         _mineru = Mineru(_client, Store(get_settings().state_dir))
         # WeKnora may still be starting: put the MinerU setting into it in the background
@@ -195,7 +251,7 @@ def create_app(client: WeKnora | None = None) -> FastAPI:
         ensure.cancel()
         await _chunks.aclose()
         await _client.aclose()
-        _client = _chunks = _mineru = _retrieval = None
+        _client = _chunks = _mineru = _retrieval = _deletions = None
 
     app = FastAPI(title="weknora-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -222,7 +278,7 @@ def _router():
             "contract": CONTRACT, "role": "base",
             "provider": {"type": "weknora", "version": __version__, "label": s.label},
             # images reach no parser but MinerU
-            "features": FEATURES, "file_types": FILE_TYPES + (MINERU_IMAGE_TYPES if mineru().file_types() else []),
+            "features": FEATURES, "file_types": file_types(),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": mapping.CONFIG_SCHEMA,
             "search_options_schema": mapping.search_options_schema(await _retrieval_defaults()),
@@ -248,13 +304,6 @@ def _router():
 
     # ---- knowledge bases ------------------------------------------------
 
-    async def _count(kb_id: str, status: str | None) -> int:
-        params: dict[str, Any] = {"page": 1, "page_size": 1}
-        if status:
-            params["parse_status"] = status
-        body = await wk().call("GET", f"/knowledge-bases/{segment(kb_id, '知识库')}/knowledge", params=params)
-        return int((body or {}).get("total") or 0)
-
     async def _kb(kb_id: str) -> dict:
         raw = await wk().data("GET", f"/knowledge-bases/{segment(kb_id, '知识库')}")
         if not raw:
@@ -266,11 +315,12 @@ def _router():
         chunk_stats().peek(raw)
         # the document total comes from the document list: WeKnora's knowledge_count lags behind a
         # background delete by minutes
-        documents, failed, cancelled, queued, _ = await asyncio.gather(
-            _count(raw["id"], None), _count(raw["id"], "failed"), _count(raw["id"], "cancelled"),
-            _count(raw["id"], "pending"), chunk_stats().settle([raw["id"]], CHUNK_WAIT_S))
-        return mapping.kb_view(raw, ids(), failed=failed, cancelled=cancelled, chunks=chunk_stats().peek(raw),
-                               documents=documents, queued=queued)
+        docs, _ = await asyncio.gather(_list_knowledge(raw["id"]),
+                                      chunk_stats().settle([raw["id"]], CHUNK_WAIT_S))
+        stats = mapping.document_stats([mapping.doc_view(doc, ids(), chunk_stats().doc_count(doc)) for doc in docs])
+        view = mapping.kb_view(raw, ids(), chunks=chunk_stats().peek(raw))
+        view["stats"].update(stats)
+        return view
 
     @router.get("/kbs")
     async def list_kbs() -> dict:
@@ -305,7 +355,13 @@ def _router():
 
     @router.delete("/kbs/{kb_id}", status_code=204)
     async def delete_kb(kb_id: str) -> Response:
-        await wk().call("DELETE", f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}")
+        raw_kb = ids().inp(kb_id, '知识库')
+        originals = await _originals_for_kb(raw_kb)
+        # Native KB deletion fences the whole base and cancels its queue in one pass.
+        # Per-document cancellation would scan that same queue once for every file.
+        await wk().call("DELETE", f"/knowledge-bases/{segment(raw_kb)}")
+        await asyncio.to_thread(_delete_originals, originals)
+        await asyncio.to_thread(_deletions.drop_kb, raw_kb)
         return Response(status_code=204)
 
     # ---- documents --------------------------------------------------------
@@ -321,9 +377,11 @@ def _router():
         recursive: bool = True,
     ) -> dict:
         folder = mapping.norm_folder(folder)
-        if folder or not recursive:
+        if folder or not recursive or _deletions.has_kb(ids().inp(kb_id, "知识库")):
             # WeKnora lists by knowledge base only: the folder is filtered here, over the whole list
-            docs = [d for d in await _views(ids().inp(kb_id, "知识库")) if mapping.in_folder(d, folder, recursive)]
+            docs = await _views(ids().inp(kb_id, "知识库"))
+            if folder or not recursive:
+                docs = [d for d in docs if mapping.in_folder(d, folder, recursive)]
             if status:
                 docs = [d for d in docs if d["parse_status"] == status]
             if q:
@@ -355,7 +413,7 @@ def _router():
 
     async def _doc(doc_id: str) -> dict:
         raw = await wk().data("GET", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}")
-        if not raw:
+        if not raw or _deletions.contains(str(raw["id"])):
             raise not_found("文档")
         return raw
 
@@ -363,6 +421,9 @@ def _router():
     async def get_doc(doc_id: str, counts: bool = False) -> dict:
         raw = await _doc(doc_id)
         view = mapping.doc_view(raw, ids(), chunk_stats().doc_count(raw))
+        original = await asyncio.to_thread(legacy_images.Originals(get_settings().state_dir).metadata, str(raw["id"]))
+        if original:
+            view["file_size"] = original["size"]
         if counts and view["parse_status"] == "completed":
             # both come from reading every chunk, so only a caller that shows them asks
             chunks, total = await _all_chunks(str(raw["id"]))
@@ -372,6 +433,8 @@ def _router():
         return view
 
     async def _chunk_page(raw_id: str, page: int) -> dict:
+        if _deletions.contains(raw_id):
+            raise not_found("文档")
         params = {"page": page, "page_size": CHUNK_PAGE}
         return await wk().call("GET", f"/chunks/{segment(raw_id)}", params=params) or {}
 
@@ -450,7 +513,20 @@ def _router():
         )
 
     @router.get("/documents/{doc_id}/file")
-    async def get_file(doc_id: str) -> StreamingResponse:
+    async def get_file(doc_id: str) -> Response:
+        raw_id = ids().inp(doc_id, '文档')
+        if _deletions.contains(raw_id):
+            raise not_found("文档")
+        originals = legacy_images.Originals(get_settings().state_dir)
+        meta = await asyncio.to_thread(originals.metadata, raw_id)
+        if meta:
+            await _doc(doc_id)
+            from urllib.parse import quote
+            data = await asyncio.to_thread(originals.read, raw_id)
+            return Response(data, media_type=meta["content_type"], headers={
+                "content-disposition": f"attachment; filename*=UTF-8''{quote(meta['name'])}",
+                "content-length": str(len(data)),
+            })
         upstream = await wk().send("GET", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/download", stream=True)
         # the body is relayed decoded, so a compressed upstream's content-length would be wrong
         passed = (
@@ -487,6 +563,10 @@ def _router():
         )
 
     async def _ingest_file(raw_kb: str, name: str, data: bytes, folder_path: str, content_type: str) -> dict:
+        file_type = textfiles.file_type(name)
+        supported = file_types()
+        if file_type not in supported:
+            raise ProviderError(400, "unsupported_file_type", f"当前知识后端不支持 .{file_type or '无扩展名'} 文件")
         # WeKnora reads UTF-16 without a byte order mark byte by byte and marks the result parsed
         data = await asyncio.to_thread(textfiles.to_utf8, name, data)
         as_text = get_settings().json_as_text and textfiles.file_type(name) == "json"
@@ -565,37 +645,48 @@ def _router():
 
     @router.get("/kbs/{kb_id}/folders")
     async def list_folders(kb_id: str) -> dict:
-        return {"items": mapping.folders(await _views(ids().inp(kb_id, "知识库")))}
+        docs = await _views(ids().inp(kb_id, "知识库"))
+        return {"items": mapping.folders(docs), "stats": mapping.document_stats(docs)}
 
     @router.delete("/kbs/{kb_id}/folders", status_code=204)
     async def delete_folder(kb_id: str, path: str = "") -> Response:
         folder = mapping.norm_folder(path)
         if not folder or any(part in (".", "..") for part in folder.split("/")):
             raise ProviderError(400, "bad_request", "需要文件夹路径")
-        inside = [d for d in await _views(ids().inp(kb_id, "知识库")) if mapping.in_folder(d, folder)]
+        raw_kb = ids().inp(kb_id, "知识库")
+        inside = [d for d in await _list_knowledge(raw_kb)
+                  if mapping.in_folder(mapping.doc_view(d, ids()), folder)]
         if not inside:
             raise not_found("文件夹")
-        gate = asyncio.Semaphore(FOLDER_DELETE_CONCURRENCY)
-
-        async def remove(doc: dict) -> None:
-            async with gate:
-                await wk().call("DELETE", f"/knowledge/{segment(ids().inp(doc['id'], '文档'))}")
-
-        await asyncio.gather(*(remove(d) for d in inside))
+        await _cancel_many_for_delete(inside)
+        # One maintenance task per batch rather than one queue task and queue scan per file.
+        for start in range(0, len(inside), DELETE_BATCH_SIZE):
+            batch = [str(doc["id"]) for doc in inside[start:start + DELETE_BATCH_SIZE]]
+            await wk().call("POST", "/knowledge/batch-delete", json={
+                "kb_id": raw_kb, "ids": batch})
+            await asyncio.to_thread(_deletions.accept, raw_kb, batch)
+        await asyncio.to_thread(_delete_originals, [str(doc["id"]) for doc in inside])
         return Response(status_code=204)
 
     @router.delete("/documents/{doc_id}", status_code=204)
     async def delete_doc(doc_id: str) -> Response:
-        await wk().call("DELETE", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}")
+        raw_doc = ids().inp(doc_id, '文档')
+        doc = await _doc(doc_id)
+        await _cancel_for_delete(raw_doc, str(doc.get("parse_status") or ""))
+        await wk().call("DELETE", f"/knowledge/{segment(raw_doc)}")
+        await asyncio.to_thread(_deletions.accept, str(doc["knowledge_base_id"]), [raw_doc])
+        await asyncio.to_thread(_delete_originals, [raw_doc])
         return Response(status_code=204)
 
     @router.post("/documents/{doc_id}/reprocess")
     async def reprocess(doc_id: str) -> dict:
+        await _doc(doc_id)
         await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/reparse", json={})
         return mapping.doc_view(await _doc(doc_id), ids())
 
     @router.post("/documents/{doc_id}/cancel")
     async def cancel(doc_id: str) -> dict:
+        await _doc(doc_id)
         await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/cancel-parse")
         return mapping.doc_view(await _doc(doc_id), ids())
 
@@ -624,6 +715,7 @@ def _router():
         results = (answer or {}).get("data") or []
         # WeKnora's score mixes vector, keyword and rerank scales: it is not a 0-1 relevance,
         # so relevance stays null and min_score (defined on relevance) is not applied
+        results = [r for r in results if not _deletions.contains(str(r.get("knowledge_id") or ""))]
         hits = sorted((mapping.hit_view(r, ids()) for r in results), key=lambda h: -h["score"])
         spans = {ids().out(r.get("id")): (r.get("start_at"), r.get("end_at")) for r in results}
         terms = postprocess.identifier_terms(query)
@@ -788,13 +880,20 @@ def _router():
         for page_type, n in (stats.get("pages_by_type") or {}).items():
             key = mapping.WIKI_TYPE.get(page_type, "concept")
             pages[key] = pages.get(key, 0) + int(n)
+        docs = await _list_knowledge(raw_kb)
+        pending = [d for d in docs if d.get("parse_status") == "finalizing" and int(d.get("pending_subtasks_count") or 0) > 0]
+        errors = [{"id": ids().out(d["id"]), "title": d.get("title") or d.get("file_name") or "文档",
+                   "wiki_error": d.get("error_message") or "文档解析失败，未生成 Wiki"}
+                  for d in docs if d.get("parse_status") == "failed"]
         return {
             "enabled": True,
             "pages": pages,
             "updated_at": None,
-            "documents": {},
+            "documents": {"processing": len(pending), "failed": len(errors)},
             "pending_jobs": int(stats.get("pending_tasks") or 0),
-            "errors": [],
+            "errors": errors,
+            "tasks": [{"id": ids().out(d["id"]), "title": d.get("title") or d.get("file_name") or "文档",
+                       "message": "文档已可检索，Wiki 或其他增强任务尚未完成"} for d in pending],
         }
 
     @router.get("/kbs/{kb_id}/wiki/pages")

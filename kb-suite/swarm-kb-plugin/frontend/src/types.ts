@@ -296,6 +296,7 @@ export interface WikiStatus {
   updated_at: string | null;
   documents: Record<string, number>;
   pending_jobs: number;
+  tasks?: { id: string; title: string; message: string }[];
   errors: { id: string; title: string; wiki_error: string | null }[];
 }
 
