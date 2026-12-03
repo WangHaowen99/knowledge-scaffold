@@ -35,9 +35,8 @@ test('运行中切回陪伴建模走「转为陪伴」；正在停下的等它�
 
 test('模式胶囊：运行没结束时说运行状态，结束后说项目的构建方式', () => {
   assert.equal(modeChipLabel({ mode: 'L4', runState: 'running' }), '自主构建中');
-  assert.equal(modeChipLabel({ mode: 'L4', runState: 'queued' }), '自主构建 · 已排队');
   assert.equal(modeChipLabel({ mode: 'L4', runState: 'paused' }), '自主构建 · 已暂停');
   assert.equal(modeChipLabel({ mode: 'L2', runState: 'converting' }), '转为陪伴中');
   assert.equal(modeChipLabel({ mode: 'L2', runState: 'converted' }), '陪伴建模');
-  assert.equal(modeChipLabel({ mode: 'L4', runState: null }), '自主构建 · 未启动');
+  assert.equal(modeChipLabel({ mode: 'L4', runState: null }), '自主构建');
 });

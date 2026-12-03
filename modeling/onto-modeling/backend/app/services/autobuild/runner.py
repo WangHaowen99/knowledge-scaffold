@@ -33,7 +33,7 @@ import uuid
 from ...api.errors import ApiError
 from .. import workspace_labels
 from ..flow.need import OPTIONAL, need_kind
-from . import budget, decide, hint, limits, plan, policy, store, views
+from . import budget, decide, hint, limits, plan, store, views
 
 _log = logging.getLogger(__name__)
 
@@ -191,70 +191,15 @@ class AutobuildRunner:
         async with self._project_lock(project_id):
             return await self._start(project_id, token, actor=actor, owner=owner, take_over=take_over)
 
-    async def start_after_research(self, project_id: str, exec_id: str) -> None:
-        """接续一次新完成的资料分析。执行记录里的待接续标记可在重启后读回。"""
-        from ..session_host import exec_records
-
-        async with self._project_lock(project_id):
-            record = await asyncio.to_thread(exec_records.get, project_id, exec_id)
-            if not record or not record.get("autobuild_handoff_pending"):
-                return
-            try:
-                await self._start_research_handoff(project_id, record)
-            except ApiError as exc:
-                _log.info("资料分析之后未启动自主构建：%s", exc.code)
-            except Exception:
-                _log.exception("资料分析后启动自主构建失败")
-                return
-            await asyncio.to_thread(exec_records.update, project_id, exec_id, autobuild_handoff_pending=False)
-
-    async def _start_research_handoff(self, project_id: str, record: dict) -> None:
-        from ...kernel.changesets import store as changeset_store
-        from ..session_host import exec_records
-
-        def prepare():
-            ws = _ws()
-            if record.get("state") != "done" or (record.get("node") or {}).get("id") != plan.START_AFTER or record.get("run_id"):
-                return None
-            meta = ws.get_project(project_id)
-            if not meta or meta.get("archived") or meta.get("build_mode") != "L4":
-                return None
-            if store.active(project_id) or any(
-                (run.get("created_at") or 0) >= record["ended_at"] for run in store.runs(project_id)
-            ):
-                return None
-            if any((item.get("started_at") or 0) > record["started_at"] for item in exec_records.all_records(project_id)):
-                return None
-            root = ws.project_root(project_id)
-            flow = plan.flow(root)
-            if plan.node_states(root, flow).get(plan.START_AFTER) != "confirmed":
-                return None
-            if _blueprint_unanswered(ws, project_id) or changeset_store.current(root):
-                return None
-            aliases = dict(flow.get("aliases") or {})
-            settings = policy.normalize(policy.load(project_id, aliases), node_ids=plan.node_ids(flow), aliases=aliases)
-            return str(meta.get("owner") or ""), settings
-
-        prepared = await asyncio.to_thread(prepare)
-        if prepared is None or _manager().workspace_busy(project_id):
-            return
-        owner, settings = prepared
-        await self._start(project_id, "", actor=owner, owner=owner, handoff_policy=settings)
-
-    async def _start(self, project_id: str, token: str, *, actor: str, owner: str, take_over: bool = False,
-                     handoff_policy: dict | None = None) -> dict:
+    async def _start(self, project_id: str, token: str, *, actor: str, owner: str, take_over: bool = False) -> dict:
         from ...governance import quota
         from ...governance.http import reject_new_session
         from ...kernel.changesets import store as changeset_store
         from .. import conversation_store, mainline, project_events
 
         item = self._previews.get(token or "")
-        if handoff_policy is None:
-            if item is None or item["project_id"] != project_id or item["expires"] < time.time():
-                raise ApiError("preview_expired", "开始前预览已过期，请重新预览", 410)
-            policy_doc = item["policy"]
-        else:
-            policy_doc = handoff_policy
+        if item is None or item["project_id"] != project_id or item["expires"] < time.time():
+            raise ApiError("preview_expired", "开始前预览已过期，请重新预览", 410)
         running = store.active(project_id)
         if running is not None:
             raise ApiError("autobuild_running", "这个项目有一次自主构建还没结束", 409, {"run_id": running["run_id"]})
@@ -274,14 +219,14 @@ class AutobuildRunner:
         # 上一轮遗留的修改先合入成版本（F3）；只有合入冲突要你先处理
         from ...kernel.changesets import service as changesets
 
-        if handoff_policy is None:
-            await asyncio.to_thread(changesets.settle, ws, project_id, actor=owner, turn_over=True)
+        await asyncio.to_thread(changesets.settle, ws, project_id, actor=owner, turn_over=True)
         pending = changeset_store.current(root)
         if pending is not None and pending.get("state") in ("open", "pending_confirm", "conflict"):
             raise ApiError("changeset_in_progress", "有一轮的修改和你的修改冲突，先在待处理里选好保留哪边", 409,
                            {"changeset_id": pending["id"], "conversation_id": pending.get("conversation_id")})
         await asyncio.to_thread(quota.check_before_turn, project_id, owner, "tokens")
         self._previews.pop(token, None)
+        policy_doc = item["policy"]
         redo = await asyncio.to_thread(self._unfinished_step, project_id, handover.get("exec_id"))
         units, rows = await asyncio.to_thread(plan.build, ws, project_id, policy_doc, redo)
         if not units:
@@ -1438,14 +1383,6 @@ class AutobuildRunner:
 
             store.update(run["project_id"], run["run_id"], change)
         await self.admit()
-        from ..session_host import exec_records
-
-        def pending_handoffs():
-            return [(project_id, record["id"]) for project_id in exec_records.projects_with_records()
-                    for record in exec_records.all_records(project_id) if record.get("autobuild_handoff_pending")]
-
-        for project_id, exec_id in await asyncio.to_thread(pending_handoffs):
-            await self.start_after_research(project_id, exec_id)
 
     async def shutdown(self) -> None:
         """停机：运行任务取消，运行记录停在检查点（不改状态，启动恢复接着跑）。"""

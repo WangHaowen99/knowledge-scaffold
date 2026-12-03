@@ -11,7 +11,7 @@ const CONVERTIBLE = ['running', 'queued', 'pausing', 'paused', 'interrupted'];
  *   runState 是这个项目没结束的自主构建运行的状态（没有为 null）；researchDone 资料分析做完了（已确认、已过期或跳过）
  * @returns {'noop'|'busy'|'convert'|'set'|'set_wait_research'|'set_then_build'}
  *   noop 不用做；busy 运行正在停下；convert 运行中转为陪伴（AB-08）并把默认改成陪伴；set 只改默认（P-13）；
- *   set_wait_research 改默认，平台在资料分析完成后接续；set_then_build 对已完成资料分析的项目走手动预览和开始
+ *   set_wait_research 改默认，资料分析还没做完（做完后再点一次开始）；set_then_build 改默认后走开始前预览、开始（AB-03、AB-04）
  */
 export function planModeSwitch({ target, mode, runState, researchDone }) {
   if (runState && !ENDED_STATES.includes(runState)) {
@@ -32,9 +32,7 @@ export function researchDone(flow) {
 export function modeChipLabel({ mode, runState }) {
   if (runState && !ENDED_STATES.includes(runState)) {
     if (runState === 'converting') return '转为陪伴中';
-    if (runState === 'queued') return '自主构建 · 已排队';
     return ['paused', 'interrupted'].includes(runState) ? '自主构建 · 已暂停' : '自主构建中';
   }
-  if (mode === 'L4') return '自主构建 · 未启动';
   return MODE_LABEL[mode] || MODE_LABEL.L2;
 }

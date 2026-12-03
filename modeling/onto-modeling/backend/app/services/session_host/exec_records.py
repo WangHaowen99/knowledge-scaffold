@@ -392,7 +392,7 @@ def _set_phase(record: dict, raw: str) -> None:
 
 
 def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool = False, flow: dict | None = None,
-                wrap_up: bool = False, handoff_after_research: bool = False) -> dict | None:
+                wrap_up: bool = False) -> dict | None:
     """一轮结束：命令锁还在（或在等你回答）记为等待，否则记为完成。
 
     wrap_up：这一轮正常结束（没出错、没被打断）。这时命令做完了却没放锁（`_wrapped_up`），平台代为释放，记为完成。
@@ -418,11 +418,6 @@ def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool
             record["state"] = "waiting"
         else:
             record.update(state="done", ended_at=now)
-            if handoff_after_research and wrap_up and (record.get("node") or {}).get("id") == "core.research":
-                from ..autobuild import prerun
-
-                if prerun.applies(root, record):
-                    record["autobuild_handoff_pending"] = True
             if wrap_up and command == "update" and record["saved"]["files"] == 0:
                 try:
                     receipt = json.loads((Path(root) / ".ontology-state/update-no-changes.json").read_text(encoding="utf-8"))

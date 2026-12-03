@@ -386,7 +386,6 @@ class Session:
     open_subagents: dict = field(default_factory=dict)
     # 上一轮结束、代存的下一条命令正在开始（另起的任务里）：这期间收到的插话先记下，命令交给引擎后再送
     chaining: bool = False
-    autobuild_handoff_exec: str | None = None
     # 出错卡（EC-04）：最近一次留档的错误编号、连续重试次数、出错那一轮的消息（S-14 重试用）
     last_error_id: str | None = None
     retries: int = 0
@@ -2084,10 +2083,6 @@ class SessionManager:
             return False
         self.returned_steers[key] = self._return_steers(session, withdrawn)
         await self._mark_user_interrupt(session, by=by)
-        # 主轮已返回、只在等 CLI 空闲时，打断应答可能没有后续 result 或 idle 事件。
-        if (session.engine is engine and session.interrupt_requested and not session.turns_in_flight
-                and (session.awaiting_cli_idle or session.state == "idle")):
-            session.on_turn_result()
         return False
 
     async def _mark_user_interrupt(self, session: Session, *, by: str = "user") -> None:
@@ -2095,14 +2090,6 @@ class SessionManager:
 
         by="autobuild"（开始自主构建时接管）：这一轮没做完的随后合入、交给运行，对话里写「交给自主构建」，
         不带已保存的版本（合入在这之后）、不推建议条（续跑项由运行器收尾）。"""
-        if session.autobuild_handoff_exec:
-            from .session_host import exec_records
-
-            exec_id, session.autobuild_handoff_exec = session.autobuild_handoff_exec, None
-            try:
-                await asyncio.to_thread(exec_records.update, session.project_id, exec_id, autobuild_handoff_pending=False)
-            except OSError:
-                _log.exception("取消待接续的自主构建失败")
         session.interrupting = False
         if session.turn is not None and session.turn.steps:
             session.turn.finish("interrupted")
@@ -2599,7 +2586,6 @@ class SessionManager:
                     # CLI 停下了却没拿插话开下一轮（出错后 CLI 不再接着跑）：撤回，会话照常收尾成空闲
                     self._return_steers(session, None)
                     session.set_state("idle")
-                self._maybe_start_autobuild(session)
                 continue
             if kind == "_delivery":
                 await self._on_delivery(session, event)
@@ -2613,7 +2599,6 @@ class SessionManager:
                 finally:
                     session.finishing = False
                     self._wake(session.project_id)
-                    self._maybe_start_autobuild(session)
                 continue
             # 宿主拆开引擎事件：助手正文、每个工具调用、「工作过程」组各一条记录（session_host/timeline）
             for record, transient in timeline.ingest(session.current_turn(), event):
@@ -2729,10 +2714,7 @@ class SessionManager:
         reload = session.reload_pending and session.turns_in_flight == 0 and not engine_continues
         if reload:
             await self._reload_after_turn(session)
-        for record in await asyncio.to_thread(
-            self._after_turn, session, failed,
-            handoff_after_research=not (engine_continues or chain or failed or stopping or session.run_id),
-        ):
+        for record in await asyncio.to_thread(self._after_turn, session, failed):
             held = session.keep_suggestions or engine_continues or chain
             if record.get("type") == "suggestions" and held:
                 continue
@@ -2786,20 +2768,10 @@ class SessionManager:
         session.readiness_round = 0
         await asyncio.to_thread(readiness.record_leftover, deps.workspaces, project_id, found, owner)
 
-    def _maybe_start_autobuild(self, session: Session) -> None:
-        if (not session.autobuild_handoff_exec or session.finishing or session.interrupting
-                or session.interrupt_requested or _submission_open(session)):
-            return
-        from .autobuild.runner import runner
-
-        exec_id, session.autobuild_handoff_exec = session.autobuild_handoff_exec, None
-        self._spawn(runner.start_after_research(session.project_id, exec_id))
-
     @staticmethod
-    def _after_turn(session: Session, failed: bool, *, handoff_after_research: bool = False) -> list[dict]:
+    def _after_turn(session: Session, failed: bool) -> list[dict]:
         """线程里做的收尾：执行记录、任务、下一步建议。"""
-        return turns.end_turn(session, failed=failed, waiting_user=bool(session.pending_permissions),
-                              handoff_after_research=handoff_after_research)
+        return turns.end_turn(session, failed=failed, waiting_user=bool(session.pending_permissions))
 
     def _turn_failed(self, session: Session, error_id: str, message: str, reason: str | None = None) -> None:
         """这一轮出错（引擎异常结束、连不上）：工作过程收成出错，执行记为中断并放续跑卡，出错卡带错误编号。"""

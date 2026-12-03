@@ -178,15 +178,13 @@ def observe(session) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
-def end_turn(session, *, failed: bool, waiting_user: bool = False,
-             handoff_after_research: bool = False) -> list[dict]:
+def end_turn(session, *, failed: bool, waiting_user: bool = False) -> list[dict]:
     """一轮出 result 之后：执行记录记为等待或完成，任务收尾，项目流重算流程；返回要广播的下一步建议。"""
     bound: set[str] = set()
     if session.exec_id and not session.interrupting:  # 打断中先出的 result：执行记录由打断记为中断
         flow = _flow(session.cwd)
         record = _safe("执行记录收尾", exec_records.finish_turn, session.project_id, session.exec_id, session.cwd,
-                       waiting_user=waiting_user, flow=flow, wrap_up=not failed,
-                       handoff_after_research=handoff_after_research)
+                       waiting_user=waiting_user, flow=flow, wrap_up=not failed)
         if record is not None:
             if record.get("state") == "done" and not failed and not waiting_user:
                 from ...api import deps
@@ -198,8 +196,6 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
                 bound.add(record["task_id"])
             _safe("发执行记录", publish_exec, session.project_id, record, session.cwd)
             if record.get("state") == "done":
-                if record.get("autobuild_handoff_pending"):
-                    session.autobuild_handoff_exec = record["id"]
                 session.exec_id = None
                 _write_marker(session.cwd, None)
     _safe("任务收尾", command_tasks.on_turn_end, session.project_id, session.conversation_id, failed=failed,

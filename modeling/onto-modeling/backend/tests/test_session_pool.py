@@ -923,71 +923,14 @@ def test_stop_turns_idle_even_if_cli_still_running(scripted_env):
     async def scenario():
         session = await _running_session(manager, tmp_path)
         await _feed(created[0], _cli_state("running"))
-        await _until(lambda: session.cli_state == "running")
-        assert session.cli_state == "running"
         await manager.interrupt("p1")
         await _feed(created[0], _turn_result())
-        await _until(lambda: session.state == "idle" and not session.finishing)
         assert created[0].interrupted
-        assert session.state == "idle" and not session.finishing
-        assert session.cli_state == "running"
+        assert session.state == "idle"
 
         await _feed(created[0], _cli_state("idle"), _cli_state("running"))
-        await _until(lambda: session.state == "running")
         assert session.state == "running"
         await manager.shutdown()
-
-    asyncio.run(scenario())
-
-
-def test_stop_after_result_does_not_wait_for_another_cli_event(scripted_env, tmp_path):
-    """主轮已有结果时，停止后台工作收到应答后不再等第二个 result 或 idle。"""
-    manager, created, _ = scripted_env
-
-    async def scenario():
-        session = await _running_session(manager, tmp_path)
-        try:
-            await _feed(created[0], _cli_state("running"), _turn_result())
-            await _until(lambda: session.awaiting_cli_idle and not session.finishing)
-            assert session.state == "running" and session.awaiting_cli_idle and not session.finishing
-            assert session.turns_in_flight == 0
-
-            await manager.interrupt("p1")
-
-            assert created[0].interrupted
-            assert session.state == "idle" and not session.awaiting_cli_idle
-            assert not session.interrupt_requested
-            assert _states(session) == ["running", "idle"]
-        finally:
-            await manager.shutdown()
-
-    asyncio.run(scenario())
-
-
-def test_stop_after_result_cancels_pending_autobuild_handoff(scripted_env, tmp_path, monkeypatch):
-    from app.services.session_host import exec_records
-
-    manager, created, _ = scripted_env
-    cancelled = []
-    monkeypatch.setattr(exec_records, "update",
-                        lambda pid, exec_id, **fields: cancelled.append((pid, exec_id, fields)))
-
-    async def scenario():
-        session = await _running_session(manager, tmp_path)
-        try:
-            await _feed(created[0], _cli_state("running"), _turn_result())
-            await _until(lambda: session.awaiting_cli_idle and not session.finishing)
-            assert session.awaiting_cli_idle and not session.finishing
-            session.autobuild_handoff_exec = "ex-demo"
-
-            await manager.interrupt("p1")
-            await _feed(created[0], _cli_state("idle"))
-            await _until(lambda: session.cli_state == "idle")
-
-            assert session.cli_state == "idle" and session.autobuild_handoff_exec is None
-            assert cancelled == [("p1", "ex-demo", {"autobuild_handoff_pending": False})]
-        finally:
-            await manager.shutdown()
 
     asyncio.run(scenario())
 
