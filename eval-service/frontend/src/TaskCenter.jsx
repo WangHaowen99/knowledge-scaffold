@@ -1,5 +1,5 @@
 import { useViewState } from './viewState.js';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   ACTIVE,
   RUN_TYPES,
@@ -66,6 +66,60 @@ const FILTERS = {
   ended: (r) => ['completed', 'failed', 'cancelled'].includes(r.status),
 };
 
+function CreateTaskButton({ navigate }) {
+  const [open, setOpen] = useState(false);
+  const container = useRef(null);
+  const trigger = useRef(null);
+  const optionsId = useId();
+
+  useEffect(() => {
+    if (!open) return undefined;
+    function closeOutside(event) {
+      if (!container.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [open]);
+
+  return (
+    <div
+      className="task-create"
+      ref={container}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (open && event.key === 'Escape') {
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <Button
+        ref={trigger}
+        variant="primary"
+        icon="plus"
+        aria-expanded={open}
+        aria-controls={optionsId}
+        onClick={() => setOpen(!open)}
+      >
+        新建评测任务
+        <span aria-hidden="true">▾</span>
+      </Button>
+      <div id={optionsId} className="task-create-options" hidden={!open}>
+        <button type="button" onClick={() => navigate('/new')}>
+          {RUN_TYPES.data}
+          <small>根据参考答案评估问答结果</small>
+        </button>
+        <button type="button" onClick={() => navigate('/new?run_type=solver')}>
+          {RUN_TYPES.solver}
+          <small>验证求解工具调用与结果</small>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // The newest run's result: score and pass rate once it stopped, judging progress while it runs.
 function ResultCell({ run }) {
   const counts = resultCounts(run.summary),
@@ -116,10 +170,7 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
     <>
       <Heading
         title="评测任务"
-        actions={
-          <><Button icon="plus" variant="primary" onClick={() => navigate('/new')}>新建数据评测</Button>
-          <Button onClick={() => navigate('/new?run_type=solver')}>新建求解验证</Button></>
-        }
+        actions={runs.length > 0 && <CreateTaskButton navigate={navigate} />}
       >
         你发起的知识包评测，同一知识包的多次评测合并为一行。用户提交的问题在「用户反馈」中查看。
       </Heading>
@@ -145,7 +196,7 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
           />
         </label>
       </div>
-      <section className="panel table-panel">
+      <section className={runs.length ? 'panel table-panel' : 'panel table-panel empty-task-panel'}>
         {loading && !runs.length ? (
           <Skeleton />
         ) : !visible.length ? (
@@ -155,13 +206,11 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
               runs.length ? (
                 <Button onClick={() => update({ tab: 'all', search: '' })}>清除筛选</Button>
               ) : (
-                <Button variant="primary" icon="plus" onClick={() => navigate('/new')}>
-                  新建评测
-                </Button>
+                <CreateTaskButton navigate={navigate} />
               )
             }
           >
-            {runs.length ? '调整筛选条件后再看看。' : '选择知识包、数据源和评测集，开始第一次评测。'}
+            {runs.length ? '调整筛选条件后再看看。' : '选择评测类型，开始创建第一条任务。'}
           </Empty>
         ) : (
           <div className="table-scroll">
