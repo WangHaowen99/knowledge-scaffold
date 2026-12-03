@@ -52,6 +52,8 @@ class FakeDA:
         self.run_stream: Any = b""
         self.reconnect_stream: bytes = b""
         self.status = "running"
+        # onto-hub's session context: None = not there (404)
+        self.session_context: dict[str, Any] | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
@@ -68,6 +70,10 @@ class FakeDA:
             return httpx.Response(200, json={"taskId": TASK, "status": self.status})
         if path.startswith(("/api/agents/answer/", "/api/agents/cancel/", "/api/agents/inject/")):
             return httpx.Response(200, json={"taskId": TASK, "status": "ok"})
+        if path.startswith("/v1/sessions/") and path.endswith("/context"):
+            if self.session_context is None:
+                return httpx.Response(404)
+            return httpx.Response(200, json=self.session_context)
         if path == "/v1/kbs":
             return httpx.Response(200, json={"items": [{"id": "kb-a", "name": "A"}, {"id": "kb-b", "name": "B"}]})
         return httpx.Response(404)
@@ -94,6 +100,7 @@ class Handler:
 
 def make(fake: FakeDA, monkeypatch: pytest.MonkeyPatch, **config: Any) -> DeepAnalyzeHarness:
     monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    monkeypatch.delenv("ONTOHUB_URL", raising=False)
     cfg = DeepAnalyzeConfig.from_mapping({"base_url": "https://da.example.com", "tenant_id": "t1", "kb_ids": ["kb1"],
                                           "reconnect_backoff_s": 0.01, "abort_wait_s": 0.5, **config})
     return DeepAnalyzeHarness(cfg, transport=httpx.MockTransport(fake.handler))
@@ -126,6 +133,31 @@ TEXT_TURN = [
     ("complete", {"output": "你好", "toolCalls": []}),
     ("done", {"status": "completed", "output": "你好"}),
 ]
+
+
+async def test_the_knowledge_bases_picked_for_the_session_scope_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ONTOHUB_AGENT_KEY", "hub-key")
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.session_context = {"kbs": [{"kb_id": "kb-x", "name": "X", "folder": {"path": "a", "name": "a"}},
+                                    {"kb_id": "kb-x", "name": "X"}, {"kb_id": "kb-y", "name": "Y"}]}
+    harness = make(fake, monkeypatch, hub_url="https://hub.example.com/")
+    await harness.start(context(host_session_id="host 1"))
+    await run_turn(harness, "分析一下")
+    asked = [headers for method, path, _, headers in fake.calls if path == "/v1/sessions/host 1/context"]
+    assert len(asked) == 1 and asked[0]["authorization"] == "Bearer hub-key"
+    run_body = next(body for method, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run_body["scope"] == {"kbIds": ["kb-x", "kb-y"]}
+
+
+async def test_without_picks_the_turn_keeps_its_configured_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    harness = make(fake, monkeypatch, hub_url="https://hub.example.com")  # onto-hub answers 404
+    await harness.start(context())
+    await run_turn(harness)
+    run_body = next(body for method, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run_body["scope"] == {"kbIds": ["kb1"]}
 
 
 async def test_text_turn_maps_outputs_usage_and_result(monkeypatch: pytest.MonkeyPatch) -> None:

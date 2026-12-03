@@ -172,8 +172,8 @@ export interface EvidenceNode {
 
 export interface EvidenceChain {
   t?: string;
-  package_version?: string;
-  data_as_of?: string;
+  package_version?: string | null;
+  data_as_of?: string | null;
   rows?: Array<{ conclusion: { title: string; sub?: string }; middle?: EvidenceNode[]; leaves?: EvidenceNode[] }>;
 }
 

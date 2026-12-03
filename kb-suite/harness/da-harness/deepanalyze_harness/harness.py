@@ -27,7 +27,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from openjiuwen.harness_protocol import (
@@ -178,6 +178,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._http: httpx.AsyncClient | None = None
         self._tenant_id = ""
         self._kb_ids: tuple[str, ...] = ()
+        self._host_session_id = ""
         self._task_id: str | None = None
         self._last_event_id: str | None = None
         self._stream: httpx.Response | None = None
@@ -223,6 +224,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
     async def _open_session(self, context: HarnessContext) -> str | None:
         self._identity.adopt_ticket(str((context.env or {}).get("SWARM_TRUST_TICKET") or ""))
         self._tenant_id = self._config.tenant_id or str(context.metadata.get("tenant_id") or "")
+        self._host_session_id = str(context.host_session_id or "")
         meta_kbs = context.metadata.get("kb_ids")
         self._kb_ids = tuple(str(k) for k in meta_kbs) if isinstance(meta_kbs, (list, tuple)) else self._config.kb_ids
         restored = None
@@ -323,6 +325,9 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         override = turn.content.metadata.get("kb_ids") if turn.content.metadata else None
         if isinstance(override, (list, tuple)):
             return [str(k) for k in override]
+        picked = await self._picked_kbs()
+        if picked:
+            return picked
         if self._kb_ids:
             return list(self._kb_ids)
         return await self._catalog_kbs(delegation)
@@ -332,6 +337,31 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         token = await self._identity.token(self._session_id)
         await self._identity.bind(self._session_id, token)
         return token
+
+    async def _picked_kbs(self) -> list[str]:
+        """The knowledge bases picked under the composer for this Swarm session; [] when none or unknown.
+
+        onto-hub keeps the picks (ontology-agent/v1 §3); without an answer the turn searches as before. A folder
+        pick narrows to its knowledge base: DA scopes by knowledge base only.
+        """
+        hub = self._config.hub_url
+        if not hub or not self._host_session_id:
+            return []
+        key = self._config.getenv(self._config.hub_key_env)
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        try:
+            token = await self._identity.token(self._host_session_id, audience="onto-hub", scope="onto:read")
+            if token:
+                headers[DELEGATION_HEADER] = token
+            async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
+                response = await client.get(f"{hub}/v1/sessions/{quote(self._host_session_id, safe='')}/context",
+                                            headers=headers)
+                response.raise_for_status()
+                kbs = response.json().get("kbs") or []
+        except (TrustFailed, httpx.HTTPError, ValueError, AttributeError) as exc:
+            logger.info("deepanalyze: no knowledge-base picks from onto-hub: %s", type(exc).__name__)
+            return []
+        return list(dict.fromkeys(str(kb["kb_id"]) for kb in kbs if isinstance(kb, dict) and kb.get("kb_id")))
 
     async def _catalog_kbs(self, delegation: str = "") -> list[str]:
         """Every knowledge base of the tenant (of the user, with a delegation), from the catalog (cached briefly)."""

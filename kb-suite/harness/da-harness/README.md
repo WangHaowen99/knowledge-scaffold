@@ -78,6 +78,10 @@ When a delegated run continues into the next turn, DA replays `workflow_start` a
 - `mime_type` comes from DA's `mimeType`, else from the response, else from the extension.
 - Fail soft: with no working directory, a 404 (a DA image without patch `0004`), another origin, a network error or an oversize file, the provider logs a warning and emits no `file` item. The `tool` item and the turn are unaffected.
 
+## Which knowledge bases a turn searches
+
+In order: `kb_ids` in the turn's metadata; the knowledge bases picked under the composer for this Swarm session, which onto-hub keeps (`GET <hub_url>/v1/sessions/<host session id>/context`, contract `ontology-agent/v1` §3; a folder pick narrows to its knowledge base only); `kb_ids` from the start context or config; every knowledge base in the catalog. The picks are read before each turn with the `hub_key_env` key (default `ONTOHUB_AGENT_KEY`) and, with Swarm trust on, a delegation token for `audience=onto-hub`, `scope=onto:read`. Without `hub_url` (default `ONTOHUB_URL`), or when onto-hub cannot answer, the turn goes on with the next source.
+
 ## Who a turn runs for (Swarm trust)
 
 DA-java sends its own service key and its session id on knowledge-tool calls; it cannot forward a user's token. With Swarm's trust mode on (contract `contracts/swarm-trust/v1`), the provider ties each turn to a user before DA runs (`trust.py`):

@@ -62,6 +62,41 @@ def next_version(package: dict) -> str:
 _PACKAGE_NAMED = re.compile(r"「([^「」\n]{1,40})」\s*的?\s*(?:本体包|本体|包)|(?:本体包|包名|名为|叫做|叫|命名为)\s*[:：]?\s*「([^「」\n]{1,40})」")
 
 
+# a whole message that is only a greeting, thanks or small talk: no build, no model call
+_SMALL_TALK = re.compile(
+    r"^\s*(?:你好|您好|哈喽|嗨|hi|hello|hey|在吗|在不在|早上好|上午好|中午好|下午好|晚上好|谢谢|多谢|感谢|谢了|"
+    r"你是谁|你能做什么|你会什么|你可以做什么)[\s!！。.?？~～,，]*(?:你好|谢谢)?[\s!！。.?？~～]*$",
+    re.IGNORECASE)
+# longer messages are taken for an instruction without asking the model
+INTENT_MAX_CHARS = 40
+INTENT_TIMEOUT_S = 8.0
+INTENT_SYSTEM = (
+    "你在判断用户发给「建模」助手的一条消息是不是要开始一次本体包构建或修改。建模助手只做一件事：用选中的资料构建或修改本体包，"
+    "一次要几十分钟。寒暄、道谢、问你是谁或能做什么、和构建无关的闲聊，都不是；要求构建、补充、修改、检查、继续、重来，"
+    "或说了要处理的资料、对象、规则，都是；拿不准时算是。输出 {\"build\": true|false}。"
+)
+NOT_A_BUILD_REPLY = (
+    "我是建模助手：把知识库里的资料整理成本体包（业务对象、操作、规则、指标）。"
+    "在下方选好知识库（可以具体到目录）后，告诉我要构建或修改什么，"
+    "比如「用新上传的检修记录补充设备对象」。一次构建要几十分钟，中途有拿不准的地方我会问你。"
+)
+
+
+async def wants_build(model: Any, message: str) -> bool:
+    """Whether a chat message asks for a build.
+
+    Small talk never does; a long message always does; a short one is up to the model, and a build when the model
+    gives no clear answer (a build is never refused by mistake).
+    """
+    text = (message or "").strip()
+    if not text or _SMALL_TALK.match(text):
+        return False
+    if len(text) > INTENT_MAX_CHARS or model is None or not model.available:
+        return True
+    answer = await model.ask(INTENT_SYSTEM, {"message": text}, timeout_s=INTENT_TIMEOUT_S)
+    return not (isinstance(answer, dict) and answer.get("build") is False)
+
+
 def package_name_for(kbs: list[dict], message: str) -> str:
     """A new package takes the name the user gave it in 「」 (「构建「补水系统」本体包」→「补水系统」); otherwise it is
     named after the knowledge base it is built from (「换热站运维知识库」→「换热站运维本体」)."""
@@ -174,9 +209,12 @@ def _relative_group(name: str, prefixes: list[str]) -> str:
     return str(clean) if str(clean) != "." else "未分组"
 
 
-async def ensure_workspace(services: Services, who: Who, *, package: dict, base_version: str | None, goal: str,
+async def ensure_workspace(services: Services, who: Who, *, package: dict, base_version: str | None,
                            idempotency_key: str) -> str:
     """The package's modeling workspace (one per package, reused across versions), created when missing.
+
+    The workspace gets no goal: a chat message or a build request says what to do this time, not what the package
+    is for (a first 「你好」 would become the goal), so the modeling adapter's default goal names the package.
 
     Also the entry for modeling work that does not come from a chat: requests such as「请建模补出处」and
     the modeling share of an RSI optimization call this, then ``start_build``.
@@ -199,7 +237,7 @@ async def ensure_workspace(services: Services, who: Who, *, package: dict, base_
             base = {"version": base_version,
                     "zip_url": package_zip_url(services.settings.public_url, pid, base_version)}
         workspace_id = await services.modeling.create_workspace(
-            who, package_id=pid, name=str(package.get("name") or pid), goal=goal, base=base,
+            who, package_id=pid, name=str(package.get("name") or pid), base=base,
             idempotency_key=idempotency_key)
     services.db.set_workspace(pid, workspace_id)
     return workspace_id
@@ -209,7 +247,7 @@ async def start_build(services: Services, who: Who, *, package: dict, base_versi
                       mode: str = "auto", key: str) -> tuple[str, str]:
     """Start a build in the package's workspace without a chat; returns (workspace ID, engine run ID)."""
     workspace_id = await ensure_workspace(services, who, package=package, base_version=base_version,
-                                          goal=instruction, idempotency_key=f"{key}:workspace")
+                                          idempotency_key=f"{key}:workspace")
     engine_run = await services.modeling.start_run(who, workspace_id, instruction=instruction, mode=mode,
                                                    idempotency_key=f"{key}:start")
     return workspace_id, engine_run
@@ -245,6 +283,9 @@ class ModelingFlow:
     # ---- the run ----------------------------------------------------------------
 
     async def run(self) -> None:
+        if not await wants_build(self.s.model, self.handle.message):
+            await self.ctx.paragraph(NOT_A_BUILD_REPLY)
+            return
         try:
             await self._prepare()
             await self._follow()
@@ -296,7 +337,7 @@ class ModelingFlow:
 
     async def _workspace(self, who) -> None:
         self.workspace_id = await ensure_workspace(
-            self.s, who, package=self.package, base_version=self.base_version, goal=self.handle.message,
+            self.s, who, package=self.package, base_version=self.base_version,
             idempotency_key=f"{self.handle.run_id}:workspace")
 
     # ---- materials ----------------------------------------------------------------

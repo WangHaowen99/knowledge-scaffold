@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from conftest import PACKAGE_ID, open_session
+from conftest import PACKAGE_ID, ends_run, open_session, read_events
 
 
 async def test_put_package_imports_into_the_users_workspace_and_points_the_data_source_at_the_relay(stack):
@@ -124,6 +124,37 @@ async def test_session_needs_a_pushed_version(stack):
     async with stack.client() as client:
         resp = await client.post("/v1/sessions", json={"package_id": PACKAGE_ID, "version": "9.9.9"})
     assert resp.status_code == 409
+
+
+async def test_session_without_a_package_runs_without_an_ontology(stack):
+    async with stack.client() as client:
+        first = await client.post("/v1/sessions", json={"title": "你好"})
+        second = await client.post("/v1/sessions", json={})
+        assert first.status_code == 201, first.text
+        assert second.status_code == 201, second.text
+        session_id = first.json()["session_id"]
+        run = await client.post(f"/v1/sessions/{session_id}/runs", json={"question": "你好"})
+        assert run.status_code == 201, run.text
+        events = await read_events(client, run.json()["run_id"], stop=ends_run)
+    assert events[-1]["data"]["state"] == "completed"
+    # one package-less workspace for both sessions, made once; nothing imported, no data source
+    (workspace_id, workspace), = stack.consumer.workspaces.items()
+    assert workspace["name"] == "kb-suite 无本体包"
+    assert [p for m, p, _ in stack.consumer.requests if (m, p) == ("POST", "/agentic/workspaces")] == \
+        ["/agentic/workspaces"]
+    assert stack.consumer.imports == []
+    assert stack.consumer.data_sources == {}
+    record = stack.state.store.session(session_id)
+    assert record.workspace_id == stack.state.store.session(second.json()["session_id"]).workspace_id == workspace_id
+    assert "selected_ontology_id" not in stack.consumer.sessions[record.engine_session_id]["metadata"]
+    assert list(stack.consumer.runs.values())[-1].arguments == {}
+
+
+async def test_package_and_version_go_together(stack):
+    async with stack.client() as client:
+        resp = await client.post("/v1/sessions", json={"package_id": PACKAGE_ID})
+    assert resp.status_code == 400
+    assert stack.consumer.sessions == {}
 
 
 async def test_delete_session(stack):

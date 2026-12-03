@@ -122,7 +122,8 @@ function App() {
   const send = () => {
     const question = draft.trim();
     if (!question || sent || (agent.key !== 'model' && agent.key !== 'consume')) return;
-    void ensureSession();
+    // as the host does: the conversation is made, the composer's picks stored, then the message goes
+    void ensureSession().then((id) => plugin.applicationPluginBeforeFirstMessage({ sessionId: id, agentTemplateName: chosen }));
     startRun(agent.key);
     setSent({ question, agent: agent.key });
     setDraft('');

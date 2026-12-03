@@ -168,11 +168,34 @@ async def test_consumer_manual_datasource_and_second_turn(hub):
     assert "datasource_setup" not in cards
 
 
-async def test_consumer_without_package_fails_with_a_hint(hub):
-    response = await start(hub, agent="consumer", text=QUESTION, context={"kbs": []})
-    run_id = response.json()["run_id"]
-    run = await wait_state(hub, run_id, {"failed"})
-    assert run["error"]["code"] == "bad_request" and "本体包" in run["error"]["message"]
+async def test_consumer_without_package_answers_from_the_knowledge_base(hub):
+    hub.services.search_hits = [SEARCH_HIT_Q]
+    hub.services.consumer_events = _cites_the_passage
+    context = {"kbs": CONSUMER_CONTEXT["kbs"]}
+    run_id, order, cards = await _run_mapped(hub, context)
+    # no package: nothing pushed, a package-less consumer session, no package steps, the session stays open
+    assert hub.services.consumer_puts == []
+    assert "package_id" not in hub.services.consumer_sessions[0]
+    assert order == ["steps", "answer", "evidence_chain"]
+    assert cards["steps"][0]["state"]["items"][0]["kind"] == "search_kb"
+    assert cards["evidence_chain"][0]["state"]["package_version"] is None
+    assert hub.registry.called("note_session") == [] and hub.registry.called("note_question") == []
+    assert hub.services.consumer_runs[0]["context"][0]["source"] == "设备巡检规程 · 第 11 页"
+    frames = await events(hub, run_id)
+    references = [f["data"] for f in frames if f["type"] == "reference"][-1]["items"]
+    assert [r["kind"] for r in references] == ["kb"]
+    session = (await hub.client.get("/v1/sessions/s1/context", headers=hub.headers())).json()
+    assert session["locked"] is False and session["package"] is None
+
+    # a package chosen afterwards: the next question gets the package's own consumer session
+    response = await hub.client.put("/v1/sessions/s1/context", json={"agent": "consumer", **CONSUMER_CONTEXT},
+                                    headers=hub.headers())
+    assert response.status_code == 200, response.text
+    hub.services.consumer_events = CONSUMER_EVENTS
+    response = await start(hub, agent="consumer", text=QUESTION, message_id="m2")
+    await wait_state(hub, response.json()["run_id"], {"completed"})
+    assert hub.services.consumer_sessions[1]["package_id"] == PID
+    assert len(hub.services.consumer_puts) == 1
 
 
 async def test_evidence_details(hub):

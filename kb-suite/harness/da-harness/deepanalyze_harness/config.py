@@ -86,6 +86,10 @@ class DeepAnalyzeConfig:
     trust_url: str = ""
     # kb-gateway for the session binding; default: ``kb_catalog_url`` without ``/v1/kbs``
     kb_gateway_url: str = ""
+    # onto-hub, where the composer keeps the knowledge bases picked for a Swarm session (ontology-agent/v1 §3):
+    # a turn searches those when the user picked any. Default ``ONTOHUB_URL``; empty: no picks are read.
+    hub_url: str = ""
+    hub_key_env: str = "ONTOHUB_AGENT_KEY"
     # Environment handed over by the host; consulted for secrets.
     env: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -113,8 +117,14 @@ class DeepAnalyzeConfig:
             data["trust_ticket"] = env.get("SWARM_TRUST_TICKET", "")
         if not data.get("trust_url"):
             data["trust_url"] = env.get("SWARM_TRUST_URL") or os.environ.get("SWARM_TRUST_URL", "")
+        if not data.get("hub_url"):
+            data["hub_url"] = env.get("ONTOHUB_URL") or os.environ.get("ONTOHUB_URL", "")
         for key in ("trust_principal", "trust_ticket", "trust_url", "kb_gateway_url"):
             data[key] = str(data.get(key) or "").strip()
+        hub_url = str(data.get("hub_url") or "").strip()
+        if hub_url and urlsplit(hub_url).scheme not in ("http", "https"):
+            raise ValueError("hub_url (or ONTOHUB_URL) must be an http(s) URL")
+        data["hub_url"] = hub_url.rstrip("/")
         base_url = str(data.get("base_url") or "").strip()
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.netloc:

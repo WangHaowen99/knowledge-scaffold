@@ -99,6 +99,8 @@ class Run:
 
 
 def _ontology_arguments(session_workspace: Any) -> dict[str, str]:
+    if not session_workspace.engine_ontology_id:
+        return {}
     return {"selected_ontology_id": session_workspace.engine_ontology_id,
             "selected_ontology_version": session_workspace.engine_version}
 

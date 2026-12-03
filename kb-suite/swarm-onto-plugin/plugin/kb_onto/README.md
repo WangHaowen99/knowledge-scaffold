@@ -5,7 +5,7 @@
 | 部分 | 文件 | 做什么 |
 |---|---|---|
 | 插件后端 | `extension.py`、`forward.py`、`rsi.py`、`settings.py`、`swarm_trust.py` | 页面经它调 onto-hub、onto-data、kb-gateway（带服务密钥和委托令牌），订阅事件流，管理 RSI 任务与实例智能体开关 |
-| 任务页（bundled 前端） | `frontend/index.tsx` 及同目录 | 智能体切换条、欢迎页文案、知识库/本体包/数据源选择、对话卡片、证据抽屉、连接器广场的「数据源」页签、替插件 iframe 切页 |
+| 任务页（bundled 前端） | `frontend/index.tsx` 及同目录 | 智能体切换条、欢迎页文案、知识库/本体包选择（知识库四个智能体都有，本体包只给建模、消费）、对话卡片、证据抽屉、连接器广场的「数据源」页签、替插件 iframe 切页 |
 | 左侧「本体包」页 | `frontend/dist/manager/`（manager 应用的构建产物，另一个目录产出） | iframe 页 |
 
 `swarm_trust.py` 与 `swarm-kb-plugin` 里的两份逐字相同（`tests/test_kb_onto.py` 检查）。
@@ -39,6 +39,8 @@
 | `KBONTO_KBGW_URL`、`KBONTO_KBGW_KEY` | kb-gateway 地址和服务密钥（retrieve），只用于底栏的知识库列表 |
 | `RSI_DATASET_ROOT` | 可选，RSI 题集根目录；不设时用 Swarm 的 RSI 工作区 |
 | `SWARM_TRUST_URL` | 可选，可信层发令牌的地址，默认 `http://127.0.0.1:${FRONTEND_PORT:-5173}` |
+
+输入框的知识库、本体包选择器及会话上下文仅在实例设置 `ontology_enabled` 为真时启用；未部署 onto-hub 时不读取或保存会话选择，普通 Jiuwen、DeepAnalyze 任务保持可用。
 
 未启用本体服务、未配置 `KBONTO_KBGW_KEY` 时，知识库只读调用可使用部署已有的 `KBS_MCP_KEY`。用户委托校验照常执行；明确配置的密钥或委托被拒绝时不更换身份重试。
 
