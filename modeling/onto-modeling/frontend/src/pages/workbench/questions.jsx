@@ -271,7 +271,7 @@ export function DecidedRow({ item }) {
 }
 
 // 权限确认卡（第 6 项）：600 秒倒计时，超时按拒绝
-export function PermissionCard({ item }) {
+export function PermissionCard({ item, onReply }) {
   const actions = useActions();
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
@@ -289,7 +289,7 @@ export function PermissionCard({ item }) {
   const mm = `${Math.floor(left / 60000)}:${String(Math.floor((left % 60000) / 1000)).padStart(2, '0')}`;
   const reply = async (behavior) => {
     setBusy(true);
-    try { await actions.permission(item.request_id, behavior); } finally { setBusy(false); }
+    try { await (onReply || actions.permission)(item.request_id, behavior); } finally { setBusy(false); }
   };
   return (
     <div className="wb-dc" style={{ marginTop: 0 }}>

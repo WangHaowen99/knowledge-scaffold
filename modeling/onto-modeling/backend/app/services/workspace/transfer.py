@@ -80,6 +80,8 @@ class TransferMixin:
         """
         import zipfile
 
+        from ..pack_data import versioned_data_key
+
         with zipfile.ZipFile(archive_path) as zf:
             old_meta = self._read_transfer_meta(zf)
             name = (name or "").strip() or self._transfer_meta_name(old_meta)
@@ -87,8 +89,13 @@ class TransferMixin:
             root = self.workspaces_dir / project_id
             root.mkdir(parents=True)
             for info in zf.infolist():
+                # Versioned plugin data is project content; source locks and runtime state stay local.
+                versioned_data = versioned_data_key(Path(info.filename).parts)
+                skip_top = (".claude", "CLAUDE.md", "README.md", ".ontology-state")
+                if not versioned_data:
+                    skip_top += (".onto",)
                 if self._zip_member_skipped(
-                    info, (".claude", "CLAUDE.md", "README.md", ".onto", ".ontology-state"), skip_git_hooks=True
+                    info, skip_top, skip_git_hooks=True
                 ):
                     continue
                 if (info.external_attr >> 28) == 0xA:

@@ -157,6 +157,9 @@ def _copy_sqlite(source: Path, staging: Path) -> Path:
 
 def _add_path(tar: tarfile.TarFile, path: Path, arcname: str, staging: Path) -> None:
     """逐个条目打包：打包途中被删掉的文件跳过，SQLite 库换成快照，伴生的 -wal 等不打。"""
+    # Plugin state is independent of project backups; assistant views/proposals are disposable.
+    if path.name in ("packs", "packs-proposal", "pack-storage") and path.parent.name == ".ontology-state":
+        return
     try:
         if path.is_symlink():
             tar.add(path, arcname=arcname, recursive=False)

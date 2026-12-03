@@ -9,7 +9,7 @@
 - 页面上的按钮要等新的装配目录生效（下一条消息）才能用，在那之前 `pages[].pending=true`；
 - 停用过的包（锁文件里 enabled=false）的页面列在 `disabled_pages`，旧链接显示「插件已停用」。
 
-左栏 = 内核 4 项 + 已启用包声明的页面 ∩ 平台内置页面（且页面接口版本满足），按声明顺序排，
+左栏 = 内核 4 项 + 已启用包声明的兼容页面（内置或包内静态入口），按声明顺序排，
 插件页面超过 5 个的进「更多」。
 """
 
@@ -116,7 +116,10 @@ def _custom_page_ok(view: PackView, page: dict) -> bool:
 
 
 def _page_ok(page: dict, view: PackView) -> bool:
-    if page.get("id") not in mf.BUILTIN_PAGES and not _custom_page_ok(view, page):
+    if page.get("entry"):
+        if not mf.satisfies(mf.UI_API, str(page.get("ui_api") or "*")):
+            return False
+    elif page.get("id") not in mf.BUILTIN_PAGES and not _custom_page_ok(view, page):
         return False
     spec = str(page.get("page_api") or view.manifest.page_api or "")
     return not spec or mf.satisfies(mf.PAGE_API, spec)
@@ -124,6 +127,8 @@ def _page_ok(page: dict, view: PackView) -> bool:
 
 def page_key(view: PackView, page: dict) -> str:
     """左栏与路由里的页面 id：内置页就是页面 id，包自己的页面是「包名:页面 id」。"""
+    if page.get("entry"):
+        return mf.page_route(view.name, page)
     return page["id"] if page.get("id") in mf.BUILTIN_PAGES else f"{view.name}:{page['id']}"
 
 
@@ -146,7 +151,9 @@ def page_view(view: PackView, page: dict, *, pending: bool) -> dict:
     custom = page.get("id") not in mf.BUILTIN_PAGES
     return {
         "id": page_key(view, page), "pack": view.name,
-        **({"page": page["id"], "ui": str(page["ui"])} if custom else {}),
+        **({"ui": {"id": page["id"], "pack": view.name, "version": view.version,
+                    "title": (page.get("nav") or {}).get("title") or page["id"], "entry": page["entry"]}}
+           if page.get("entry") else ({"page": page["id"], "ui": str(page["ui"])} if custom else {})),
         "page_api": str(page.get("page_api") or view.manifest.page_api or ""),
         "data": {key: [str(item) for item in data.get(key) or []] for key in ("artifacts", "reports", "nodes")},
         "actions": actions,
@@ -232,7 +239,7 @@ def extensions(manager, project_id: str) -> dict:
     disabled = []
     for view in disabled_packs(manager, root):
         for page in view.manifest.pages():
-            if (page.get("id") in mf.BUILTIN_PAGES or _custom_page_ok(view, page)) and page_key(view, page) not in seen_pages:
+            if _page_ok(page, view) and page_key(view, page) not in seen_pages:
                 title = (page.get("nav") or {}).get("title") or PAGE_DEFAULTS.get(page["id"], (page["id"],))[0]
                 disabled.append({"id": page_key(view, page), "pack": view.name, "pack_label": view.manifest.label,
                                  "title": title})

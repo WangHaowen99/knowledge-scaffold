@@ -46,11 +46,13 @@ const InboxPage = routePage(() => import('../pages/inbox/InboxPage.jsx'));
 const ScenariosPage = routePage(() => import('../pages/scenarios/ScenariosPage.jsx'));
 // 插件自己的页面（ADR-0105）：页面 id 是「包名:页面 id」，不在内置页表里
 const PluginFramePage = routePage(() => import('../pages/plugin/PluginFramePage.jsx'));
-const projectPage = (page) => PROJECT_PAGES[page] || (String(page || '').includes(':') ? PluginFramePage : null);
+const projectPage = (page) => PROJECT_PAGES[page] || (String(page || '').includes(':') ? PluginFramePage
+  : String(page || '').startsWith('pack-') ? PackPage : null);
 const ScriptsPage = routePage(() => import('../pages/scripts/ScriptsPage.jsx'));
 const VersionsPage = routePage(() => import('../pages/versions/VersionsPage.jsx'));
 const PublishPage = routePage(() => import('../pages/publish/PublishPage.jsx'));
 const ResourcesPage = routePage(() => import('../pages/resources/ResourcesPage.jsx'));
+const PackPage = routePage(() => import('../pages/plugin/PackPage.jsx'));
 const ProjectSettingsPage = routePage(() => import('../pages/settings/ProjectSettingsPage.jsx'));
 // F4：运维中心、插件中心、个人与系统设置（全局页，都按路由拆包）
 const GLOBAL_PAGE_COMPONENTS = {

@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import json
 import subprocess
+import tempfile
+import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from ..api import deps
 from ..api.errors import ApiError
@@ -162,6 +165,87 @@ def raw_file(project_id: str, request: Request, path: str = "", download: bool =
     if download:
         headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(target.name)}"
     return FileResponse(target, headers=headers)
+
+
+# ---- 多文件打包下载 ----
+
+_ZIP_SEGMENT_MAX = 100
+_ZIP_BAD_CHARS = set('\\:*?"<>|')
+
+
+def _zip_segment_ok(segment: str) -> bool:
+    return (0 < len(segment) <= _ZIP_SEGMENT_MAX and segment not in (".", "..") and not segment.endswith((".", " "))
+            and not any(ch in _ZIP_BAD_CHARS or ord(ch) < 32 for ch in segment))
+
+
+def _zip_path(value, field: str) -> str:
+    """zip 里的相对路径，每段合法，不限制目录层数。"""
+    parts = value.split("/") if isinstance(value, str) else []
+    if not parts or not all(_zip_segment_ok(part) for part in parts):
+        raise ApiError("invalid_argument", f"{field} 不是合法的 zip 内路径", 400, {"fields": {field: "pattern"}})
+    return "/".join(parts)
+
+
+@router.post("/files/download")
+async def download_files(project_id: str, request: Request):
+    """多文件打包下载：把指定的几份 ontology/ 下的文件打成一个 zip（读当前项目工作区）。全有或全无：缺文件时回 404 并列出缺的路径。"""
+    root = deps.require_owner(project_id, request)
+    body = await deps.json_body(request, limit=None)
+    body["name"] = body.get("name") or f"{deps.workspaces._read_meta(root).get('name') or project_id}-文档"
+    return await download_bundle(root, body)
+
+
+async def download_bundle(root: Path, body: dict):
+    """宿主与文件接口共用的完整 ZIP 下载；目录安全校验与业务数量无关。"""
+    from ..kernel.artifacts.index import inside_no_links
+    from ..services.version_views import ZIP_SPOOL_BYTES
+
+    items = body.get("items")
+    if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
+        raise ApiError("invalid_argument", "要给 items", 400, {"fields": {"items": "required"}})
+    name = body.get("name") or "文档"
+    name = _zip_path(str(name), "name")
+    if "/" in name:
+        raise ApiError("invalid_argument", "name 不是合法的文件名", 400, {"fields": {"name": "pattern"}})
+    name = name if name.lower().endswith(".zip") else f"{name}.zip"
+    entries, missing, seen = [], [], set()
+    for item in items:
+        rel = _guard_path(str(item.get("path") or ""))
+        if not rel.startswith("ontology/"):
+            raise ApiError("invalid_argument", "只能下载 ontology/ 下的文件", 400, {"fields": {"items": "scope"}})
+        arcname = _zip_path(item.get("as") or Path(rel).name, "as")
+        if arcname in seen:
+            raise ApiError("invalid_argument", f"zip 里的路径重复：{arcname}", 400, {"fields": {"as": "duplicate"}})
+        seen.add(arcname)
+        target = inside_no_links(root, rel)
+        if target is None or not target.is_file():
+            missing.append(rel)
+            continue
+        entries.append((target, arcname))
+    if missing:
+        raise ApiError("file_not_found", "有文件不存在", 404, {"paths": missing[:50], "total": len(missing)})
+
+    def build():
+        out = tempfile.SpooledTemporaryFile(max_size=ZIP_SPOOL_BYTES)
+        try:
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+                for target, arcname in entries:
+                    archive.write(target, arcname)
+        except BaseException:
+            out.close()
+            raise
+        out.seek(0)
+        return out
+
+    archive = await asyncio.to_thread(build)
+
+    def chunks():
+        with archive:
+            while chunk := archive.read(1024 * 1024):
+                yield chunk
+
+    return StreamingResponse(chunks(), media_type="application/zip",
+                             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
 
 
 def _csv_preview(target: Path) -> dict:

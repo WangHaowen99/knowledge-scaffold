@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 
 from ..api import deps
 from ..api.errors import ApiError
-from ..services import audit
+from ..services import audit, pack_data
 from ..services.packs import catalog, dev_skill, registry, service
 from ..services.packs import files as pack_files
 from ..services.packs import ui as pack_ui
@@ -231,9 +231,10 @@ async def open_pack_ui(project_id: str, name: str, request: Request):
     deps.require_owner(project_id, request)
     body = await deps.json_body(request)
     editor = body.get("editor") if isinstance(body.get("editor"), str) else ""
+    page = body.get("page") if isinstance(body.get("page"), str) else ""
     try:
-        result = await asyncio.to_thread(pack_ui.open_session, deps.workspaces, project_id, name, editor,
-                                         user=deps.actor(request))
+        result = await asyncio.to_thread(pack_ui.open_session, deps.workspaces, project_id, name, page or editor,
+                                         user=deps.actor(request), page=bool(page))
     except pack_ui.PackUiError as exc:
         raise ApiError(exc.code, str(exc), exc.status, exc.details) from exc
     return JSONResponse(status_code=201, content={**result, "expires_at": deps.iso(result["expires_at"])})
@@ -247,6 +248,103 @@ async def pack_ui_file(ticket: str, path: str):
     except pack_ui.PackUiError as exc:
         raise ApiError(exc.code, str(exc), exc.status, None) from exc
     return FileResponse(found, media_type=media, headers=pack_ui.ISOLATION_HEADERS)
+
+
+@router.post("/api/v1/projects/{project_id}/packs/{name}/ui-call")
+async def call_pack_page(project_id: str, name: str, request: Request):
+    """仅由已验证的包页面会话调用声明过的能力。"""
+    from ..services.packs import page_bridge
+    from ..services.session_host import command_tasks
+    from . import files, sessions
+
+    root = deps.require_owner(project_id, request)
+    body = await deps.json_body(request, limit=None)
+    try:
+        view, page = pack_ui.page_session(deps.workspaces, project_id, name, str(body.get("session") or ""), deps.actor(request))
+        method = str(body.get("method") or "")
+        params = body.get("params") or {}
+        if not isinstance(params, dict):
+            raise pack_ui.PackUiError("invalid_argument", "params 必须是对象", 400)
+        page_bridge.authorize(page, method)
+        if method in ("data.save", "data.apply", "data.discard", "commands.run"):
+            deps.require_writable(project_id, request)
+        if method.startswith("data."):
+            return _iso_data(await asyncio.to_thread(page_bridge.data_call, deps.workspaces, project_id, view,
+                                                     method, params, deps.actor(request)))
+        if method.startswith("entries."):
+            return await asyncio.to_thread(page_bridge.read_entries, root, page, method, params)
+        if method == "files.download":
+            return await files.download_bundle(root, page_bridge.download_body(root, page, params))
+        origin = {"page": pack_ui.mf.page_route(name, page), "label": (page.get("nav") or {}).get("title") or page["id"], "pack": name}
+        if method == "commands.list":
+            return {"items": command_tasks.query(project_id, origin_page=origin["page"], states=list(command_tasks.STATES))}
+        if method == "commands.run":
+            from ..kernel.changesets import service as changesets
+            await asyncio.to_thread(changesets.copy_for_turn, deps.workspaces, project_id, root)
+            # Refresh the assistant's read-only view immediately before starting a new task.
+            for item in view.manifest.declared("data"):
+                key = item["key"]
+                await asyncio.to_thread(pack_data.read, deps.workspaces, project_id, name, key)
+            return await sessions.dispatch_command(project_id, root, request,
+                                                   {"command": params.get("command"), "args": params.get("args") or {},
+                                                    "text": params.get("text") or "", "origin": origin})
+    except pack_ui.PackUiError as exc:
+        raise ApiError(exc.code, str(exc), exc.status, exc.details) from exc
+
+
+# ---- 已导入插件的数据设置 ----
+
+
+@router.get("/api/v1/projects/{project_id}/packs/{name}/data-storage")
+async def get_pack_storage(project_id: str, name: str, request: Request):
+    deps.require_owner(project_id, request)
+    return await asyncio.to_thread(pack_data.storage_settings, deps.workspaces, project_id, name)
+
+
+@router.put("/api/v1/projects/{project_id}/packs/{name}/data-storage/{key}")
+async def set_pack_storage(project_id: str, name: str, key: str, request: Request):
+    deps.require_writable(project_id, request)
+    body = await deps.json_body(request)
+    return await asyncio.to_thread(pack_data.change_storage, deps.workspaces, project_id, name, key,
+                                   storage=body.get("storage"), expected_storage=body.get("expected_storage"),
+                                   revision=body.get("revision"), actor=deps.actor(request))
+
+
+# ---- 插件数据：按项目、按包配置存放方式 ----
+
+
+@router.get("/api/v1/projects/{project_id}/packs/{name}/data/{key}")
+async def read_pack_data(project_id: str, name: str, key: str, request: Request):
+    """读插件数据：正式数据和待确认方案。还没有数据时 revision 为 0、value 为 null。"""
+    deps.require_owner(project_id, request)
+    data = await asyncio.to_thread(pack_data.read, deps.workspaces, project_id, name, key)
+    return _iso_data(data)
+
+
+@router.put("/api/v1/projects/{project_id}/packs/{name}/data/{key}")
+async def write_pack_data(project_id: str, name: str, key: str, request: Request):
+    """保存插件数据：带版本号保存（不一致回 409 pack_data_conflict）；「应用」待确认方案时带 clear_proposal。"""
+    deps.require_writable(project_id, request)
+    body = await deps.json_body(request, limit=None)
+    if "value" not in body:
+        raise ApiError("invalid_argument", "要给 value", 400, {"fields": {"value": "required"}})
+    data = await asyncio.to_thread(
+        pack_data.write, deps.workspaces, project_id, name, key, revision=body.get("revision"), value=body["value"],
+        actor=deps.actor(request), clear_proposal=body.get("clear_proposal") is True)
+    return _iso_data(data)
+
+
+@router.delete("/api/v1/projects/{project_id}/packs/{name}/data/{key}/proposal")
+async def discard_pack_data_proposal(project_id: str, name: str, key: str, request: Request):
+    """放弃待确认方案，正式数据不变。"""
+    deps.require_writable(project_id, request)
+    data = await asyncio.to_thread(pack_data.discard_proposal, deps.workspaces, project_id, name, key,
+                                   actor=deps.actor(request))
+    return _iso_data(data)
+
+
+def _iso_data(data: dict) -> dict:
+    return {**data, "updated_at": deps.iso(data.get("updated_at"))}
 
 
 # ---- 插件目录：上传位与下载（ADR-0105） ----

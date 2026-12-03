@@ -26,7 +26,7 @@ function taskView(task) {
   return { task_id: task.task_id, state: task.state, title: task.title || '', percent: task.percent ?? null };
 }
 
-export default function PackFrame({ editor, artifact = null, page = null, types, readonly }) {
+export default function PackFrame({ editor, artifact = null, page = null, types, readonly, onCommandChange }) {
   const { api, services } = useApp();
   const { pid, subscribe } = useProject();
   const frame = useRef(null);
@@ -36,14 +36,17 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
   const [attempt, setAttempt] = useState(0);
   const ctx = useRef(null);
   const limits = useRef({});
+  const commandChange = useRef(onCommandChange);
+  commandChange.current = onCommandChange;
+  const staticPage = page === true;
   ctx.current = {
     pack: editor.pack, version: session?.pack?.version || editor.version, label: session?.pack?.label || editor.pack,
-    editor: { id: editor.id, title: editor.title }, artifact, page, types: types || session?.types || [],
+    editor: { id: editor.id, title: editor.title }, artifact, page: staticPage ? session?.page : page, types: types || session?.types || [],
     readonly: !!readonly, commands: session?.commands || [], uploads: session?.uploads || [], state: limits.current,
     dependencyProtection: !!session?.dependency_protection,
   };
   // 本页发出的命令记在这个来源下（S-19 按它查还在跑的任务，项目流 command.progress 按它转给页面）
-  const originPage = page ? page.key : 'artifact';
+  const originPage = staticPage ? session?.page || 'artifact' : page?.key || 'artifact';
   const pageTitle = page?.title || '';
 
   useEffect(() => {
@@ -51,9 +54,10 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
     setSession(null);
     setError(null);
     setLeft(false);
-    api.openPackUi(pid, editor.pack, editor.id).then((s) => { if (live) setSession(s); }).catch((e) => { if (live) setError(e); });
+    const open = staticPage ? api.openPackPage : api.openPackUi;
+    open(pid, editor.pack, editor.id).then((s) => { if (live) setSession(s); }).catch((e) => { if (live) setError(e); });
     return () => { live = false; };
-  }, [api, pid, editor.pack, editor.id, attempt]);
+  }, [api, pid, editor.pack, editor.id, staticPage, attempt]);
 
   // 每次装上 iframe 建一个新的桥接宿主（重新打开时也是新的）
   const host = useMemo(() => {
@@ -63,6 +67,31 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
       saveArtifact: (type, key, body) => api.saveArtifact(pid, type, key, body),
       // origin.pack：服务端据此按包再校验一次（只认本包的命令、参数短、限频）
       sendCommand: ({ command, args, text }) => api.sendCommand(pid, { command, args, text, origin: { page: originPage, label: pageTitle || editor.title, pack: editor.pack } }),
+      pageCall: async (method, params) => {
+        const body = { session: session.session, method, params };
+        if (method === 'commands.run') {
+          commandChange.current?.({ state: 'submitting' });
+          try {
+            const result = await api.callPackPage(pid, editor.pack, body);
+            commandChange.current?.({ state: 'submitted', task: result.task });
+            return result;
+          } catch (failure) {
+            commandChange.current?.({ state: 'failed', error: errorText(failure) });
+            throw failure;
+          }
+        }
+        if (method !== 'files.download') return api.callPackPage(pid, editor.pack, body);
+        const response = await api.callPackPage(pid, editor.pack, body, true);
+        const blob = await response.blob();
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = String(params.name || '条目.zip').replace(/[\\/]/g, '_');
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        return { downloaded: true };
+      },
       listArtifacts: (type, query) => api.artifacts(pid, type, query),
       listUploads: (slot) => api.packSlotUploads(pid, editor.pack, slot),
       putUpload: async (slot, name, data) => {
@@ -116,6 +145,9 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
   // 助手或别处改了产物：告诉编辑器（页面模式是本包的任一产物），由它自己决定要不要重读；
   // 页面模式另转本页发出的命令的进度
   useEffect(() => subscribe?.((env) => {
+    if (staticPage && ['workspace.changed', 'pack_data.updated', 'command.progress', 'extensions.updated'].includes(env.type)) {
+      host?.send('project.event', { type: env.type });
+    }
     if (env.type === 'command.progress') {
       if (page && env.data?.origin?.page === originPage) host?.send('command.progress', taskView(env.data));
       return;
@@ -125,7 +157,7 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
       ? a.type === artifact.type && a.key === artifact.key
       : ctx.current.types.includes(a.type)));
     changed.slice(0, 50).forEach((a) => host?.send('artifact.changed', { type: a.type, key: a.key }));
-  }), [subscribe, host, artifact?.type, artifact?.key, page?.key, originPage]);
+  }), [subscribe, host, artifact?.type, artifact?.key, page?.key, originPage, staticPage]);
 
   useEffect(() => { host?.send('readonly.changed', { readonly: !!readonly }); }, [host, readonly]);
 
@@ -142,7 +174,7 @@ export default function PackFrame({ editor, artifact = null, page = null, types,
   if (!session) return <div className="pk-load" role="status"><span className="spin" /></div>;
   return (
     <iframe
-      ref={frame} className={page ? 'pk-frame pk-page' : 'pk-frame'} src={session.url} title={page?.title || editor.title}
+      ref={frame} className={staticPage ? 'pk-frame pk-page-frame' : page ? 'pk-frame pk-page' : 'pk-frame'} src={session.url} title={page?.title || editor.title}
       sandbox="allow-scripts" referrerPolicy="no-referrer" data-pack={editor.pack}
       csp={requiredCsp(window.location.origin)} onLoad={() => host?.onLoad()}
     />

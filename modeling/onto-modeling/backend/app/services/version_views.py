@@ -31,6 +31,11 @@ SYSTEM_PREFIXES = (".onto/",)
 _HEX = re.compile(r"[0-9a-fA-F]{6,40}")
 
 
+def _system_file(rel: str) -> bool:
+    # 插件版本数据是用户可回退的内容，不能和能力锁、运行文件一起隐藏。
+    return rel.startswith(SYSTEM_PREFIXES) and not rel.startswith(".onto/data/")
+
+
 def _git(root: Path, *args: str) -> str:
     proc = _run_git(root, args)
     if proc.returncode != 0:
@@ -80,7 +85,7 @@ def changes(manager, root: Path, commit: str) -> list[dict]:
 
     parent = _parent(root, commit)
     paths = [(status, rel) for status, rel in name_status(root, parent, commit)
-             if not rel.startswith(SYSTEM_PREFIXES)][:CHANGES_MAX]
+             if not _system_file(rel)][:CHANGES_MAX]
     described = changesets.describe(manager, root, paths)
     rels = [item["path"] for item in described["items"]]
     before, after = cat_files(root, parent, rels), cat_files(root, commit, rels)
@@ -207,7 +212,7 @@ def revert_preview(root: Path, target: str, head: str) -> dict:
     files_out = []
     for change in ("restore", "delete"):
         for rel in changed[change]:
-            if not rel.startswith(SYSTEM_PREFIXES):
+            if not _system_file(rel):
                 files_out.append({"path": rel, "change": change})
     files_out.sort(key=lambda item: item["path"])
     target_n, head_n = mainline.count(root, target), mainline.count(root, head)
