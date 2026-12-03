@@ -141,7 +141,7 @@ async def test_the_knowledge_bases_picked_for_the_session_scope_the_turn(monkeyp
     fake.run_stream = sse(TEXT_TURN)
     fake.session_context = {"kbs": [{"kb_id": "kb-x", "name": "X", "folder": {"path": "a", "name": "a"}},
                                     {"kb_id": "kb-x", "name": "X"}, {"kb_id": "kb-y", "name": "Y"}]}
-    harness = make(fake, monkeypatch, hub_url="http://hub.example.com/")
+    harness = make(fake, monkeypatch, hub_url="https://hub.example.com/")
     await harness.start(context(host_session_id="host 1"))
     await run_turn(harness, "分析一下")
     asked = [headers for method, path, _, headers in fake.calls if path == "/v1/sessions/host 1/context"]
@@ -153,7 +153,7 @@ async def test_the_knowledge_bases_picked_for_the_session_scope_the_turn(monkeyp
 async def test_without_picks_the_turn_keeps_its_configured_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeDA()
     fake.run_stream = sse(TEXT_TURN)
-    harness = make(fake, monkeypatch, hub_url="http://hub.example.com")  # onto-hub answers 404
+    harness = make(fake, monkeypatch, hub_url="https://hub.example.com")  # onto-hub answers 404
     await harness.start(context())
     await run_turn(harness)
     run_body = next(body for method, path, body, _ in fake.calls if path.endswith("/run-stream"))
