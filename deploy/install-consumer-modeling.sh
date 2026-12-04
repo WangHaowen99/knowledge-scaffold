@@ -251,7 +251,7 @@ EVALUATION_DIR="${INSTALL_ROOT}/eval-service"
     || { [ "${BASH_VERSINFO[0]}" -eq 3 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; } \
     || die "需要 Bash 3.2 或更高版本"
 
-for command_name in docker curl sha256sum flock tar gzip od awk sed tr mktemp; do
+for command_name in docker curl sha256sum flock tar gzip od awk sed tr mktemp cmp; do
     command -v "${command_name}" >/dev/null 2>&1 \
         || die "缺少命令：${command_name}"
 done
@@ -1213,9 +1213,20 @@ upgrade_core_services() {
     upgrade_independent_auth
     ensure_evaluation_service_token
     initialize_consumer_integration "${stage_dir}/onto-agent/deploy"
-    if ! run_consumer_upgrade "${stage_dir}/onto-agent" "${CONSUMER_DIR}"; then
+    local owner_record="${CONSUMER_DIR}/deploy/state/auth-owner.json"
+    local owner_backup="${stage_dir}/verified-auth-owner.json" consumer_upgrade_status=0
+    [ -f "${owner_record}" ] && [ ! -L "${owner_record}" ] \
+        || die 'Consumer 独立 Auth 接入记录缺失或无效'
+    (umask 077; cp "${owner_record}" "${owner_backup}") \
+        || die '无法保存已验证的 Consumer Auth 接入记录'
+    run_consumer_upgrade "${stage_dir}/onto-agent" "${CONSUMER_DIR}" \
+        || consumer_upgrade_status=$?
+    [ ! -L "${owner_record}" ] && cmp -s "${owner_backup}" "${owner_record}" \
+        || die 'Consumer 升级更改了独立 Auth 接入记录；请核对安装状态'
+    [ "${consumer_upgrade_status}" -eq 0 ] || {
         die "Consumer 升级失败"
-    fi
+    }
+    verify_independent_auth
     CONSUMER_AUTH_TOOL=""
     verify_consumer_auth_connection
     cleanup_core_stage

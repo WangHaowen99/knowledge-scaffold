@@ -611,6 +611,29 @@ def test_upgrade_uses_auth_package_before_consumer(tmp_path):
     assert (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').read_text() == owner_record
 
 
+def test_upgrade_rejects_owner_record_overlaid_from_consumer_stage(tmp_path):
+    setup, owner_record = independent_setup(tmp_path, 'upgrade')
+    package = setup['packages'][0]
+    release = package.parent / (package.name + '.stage') / 'onto-agent'
+    upgrade = release / 'deploy/upgrade.sh'
+    original = upgrade.read_text()
+    upgrade.write_text(original.replace('exit "${STUB_CONSUMER_UPGRADE_RC:-0}"', '''
+if [ "${STUB_OVERLAY_PENDING_OWNER:-0}" = 1 ]; then
+    mkdir -p "$(dirname "$0")/state"
+    printf '%s\\n' '{"step":"completed","source":"independent-client","dataIdentity":[null,null],"authVolumeKeys":[],"consumerNetworks":{"default":"onto-agent_default"}}' > "$(dirname "$0")/state/auth-owner.json"
+    cp "$(dirname "$0")/state/auth-owner.json" "$1/deploy/state/auth-owner.json"
+fi
+exit "${STUB_CONSUMER_UPGRADE_RC:-0}"
+'''))
+    _repack(package)
+    status, output = _run(setup, STUB_OVERLAY_PENDING_OWNER='1')
+    assert status != 0
+    assert 'Consumer 升级更改了独立 Auth 接入记录' in output
+    assert (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').read_text() != owner_record
+    assert 'consumer-upgrade' in _calls(setup)
+    assert 'onto-deploy' not in _calls(setup)
+
+
 def test_upgrade_preserves_previous_independent_auth_owner(tmp_path):
     setup, _ = independent_setup(tmp_path, 'upgrade')
     owner = setup['target'] / 'independent-auth'
