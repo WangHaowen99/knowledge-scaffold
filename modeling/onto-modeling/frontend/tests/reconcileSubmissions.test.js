@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   ackLocalUser, addLocalUser, applyEvent, applyEvents, dropLocalUser, initialConversation, prependHistory,
 } from '../src/state/conversation.js';
-import { earlierReconcileMessages, reconcileAsk, reconcileSubmissions } from '../src/pages/workbench/reconcile/reconcileModel.js';
+import { earlierReconcileMessages, itemActions, reconcileAsk, reconcileSubmissions } from '../src/pages/workbench/reconcile/reconcileModel.js';
 
 const row = {
   id: 'column:demo_table.demo_field', kind: 'column', category: 'table_extra', reason: 'pending',
@@ -80,4 +80,23 @@ test('其他条目不受影响；证据、候选或原因变化后可以重新�
     { column: 'other_field' }, { evidence: '合成新证据' },
     { candidates: [{ object: 'demo_object', attribute: 'demo_attribute' }] }, { reason: 'suggest_add' },
   ]) assert.equal(submissions.has(reconcileAsk({ ...row, ...changed })), false);
+});
+
+test('已提交的条目在助手结束后仍未解决时可以继续处理，并保留用户决定入口', () => {
+  // 合成数据：提交记录只能证明已发送，不能证明对照项已经解决。
+  const item = { ...row, kind: 'column', category: 'table_extra', reason: 'pending' };
+  const running = itemActions(item, { submission: 'submitted', sessionState: 'running' });
+  assert.equal(running.find((a) => a.key === 'ask').disabled, true);
+  assert.equal(running.find((a) => a.key === 'decide').disabled, false);
+  for (const sessionState of ['idle', 'error', 'closed']) {
+    const actions = itemActions(item, { submission: 'submitted', sessionState });
+    assert.equal(actions.find((a) => a.key === 'ask').label, '继续处理');
+    assert.equal(actions.find((a) => a.key === 'ask').disabled, false);
+    assert.equal(actions.find((a) => a.key === 'decide').label, '不需要');
+  }
+  assert.ok(itemActions(item, { stale: true, submission: 'submitted' }).every((a) => a.disabled));
+  assert.ok(itemActions(item, { submission: 'submitting' }).every((a) => a.disabled));
+  const retrying = addLocalUser(applyEvents(initialConversation(), [message(1)]), 'local-retry', prompt);
+  assert.equal(reconcileSubmissions(retrying).get(prompt), 'submitting');
+  assert.equal(reconcileSubmissions(dropLocalUser(retrying, 'local-retry')).get(prompt), 'submitted');
 });

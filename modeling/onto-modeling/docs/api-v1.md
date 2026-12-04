@@ -2110,7 +2110,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
     schema 模式下项目里一张表都没有（没有用途为 `schema` 的资料、也没有数据源资料）且 `core.object` 还没完成时，给
     `schema_tables_missing`（`text`「还没有数据表」，`action` 去资料区，`actions` 两个按钮：「上传数据表」`open: "upload"`、
     「接入数据源」`open: "datasource"`）；
-    按主线上的对照结果 `reports/schema-reconcile.json`（读不到就都不出）：计入进度的必需节点都完成、`counts.missing_data > 0` 时给
+    按主线上的对照结果 `reports/schema-reconcile.json`（读不到就都不出）：不要求所有必需节点都完成，`counts.missing_data > 0` 时给
     `missing_data`（`text`「缺 N 项数据」，`actions`：「查看」`{type: "dialog", dialog: "missing_data"}`、「导出清单」
     `{type: "export", export: "missing_data"}`、「去发布」`{type: "navigate", page: "publish"}`），schema 模式下结果里助手记的缺数据也算；
     `counts.pending > 0` 时给 `reconcile_pending`（`text`「N 项待判断」，`actions`：「处理」`{type: "dialog", dialog: "schema_reconcile"}`）；

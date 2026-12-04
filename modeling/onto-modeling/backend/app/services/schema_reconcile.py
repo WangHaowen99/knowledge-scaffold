@@ -160,14 +160,14 @@ def missing_data(root: Path) -> dict | None:
 
 
 def notices(root: Path, *, required_done: bool) -> list[dict]:
-    """FL-01 的两条提示，按主线上的对照结果出：所有必需节点都完成、有缺数据时 `missing_data`；有待判断的项时
+    """FL-01 的两条提示，按主线上的对照结果出：有缺数据时 `missing_data`；有待判断的项时
     `reconcile_pending`。结果文件读不到就都不出。schema 模式没有对照这一步，结果里的缺数据（助手记下的）照样提示。"""
     result = read_result(root)
     if result is None:
         return []
     out = []
     missing = _count(result, MISSING_DATA)
-    if required_done and missing > 0:
+    if missing > 0:
         out.append({"kind": "missing_data", "count": missing, "text": f"缺 {missing} 项数据",
                     "actions": [{"label": "查看", "type": "dialog", "dialog": "missing_data"},
                                 {"label": "导出清单", "type": "export", "export": "missing_data"},

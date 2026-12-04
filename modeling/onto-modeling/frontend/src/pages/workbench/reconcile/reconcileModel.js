@@ -73,7 +73,7 @@ export function itemSides(item) {
 // 结果过期（stale）时按钮都置灰，只留弹窗顶部的「重新对照」
 const ASK = new Set(['pending', 'suggest_add', 'elsewhere']);
 const DECIDE = new Set(['technical', 'pending', 'suggest_add']);
-export function itemActions(item, { stale = false } = {}) {
+export function itemActions(item, { stale = false, submission, sessionState = 'idle' } = {}) {
   const out = [];
   if (item.decision?.value || item.reason === 'ignored') out.push({ key: 'undo', label: '撤销', value: null });
   else {
@@ -84,7 +84,12 @@ export function itemActions(item, { stale = false } = {}) {
       out.push({ key: 'decide', label: '不需要', value: item.reason === 'technical' ? 'technical' : 'ignored' });
     }
   }
-  return out.map((a) => ({ ...a, disabled: !!stale }));
+  const waiting = submission === 'submitted' && !['idle', 'error', 'closed'].includes(sessionState);
+  return out.map((a) => ({
+    ...a,
+    label: a.key === 'ask' && submission === 'submitted' ? (waiting ? '已提交给助手' : '继续处理') : a.label,
+    disabled: !!stale || submission === 'submitting' || (a.key === 'ask' && waiting),
+  }));
 }
 
 // 交给助手的消息：哪一项、什么原因、证据和候选、要它做什么；中文名后面带上英文名称，助手好定位
@@ -134,7 +139,7 @@ export function reconcileSubmissions(conversation, earlier = []) {
     const delivery = conversation.unseenDeliveries?.[message.message_id]?.state || deliveries.get(message.message_id);
     if (delivery === 'returned') continue;
     if (!message.local || message.message_id) submissions.set(message.text, 'submitted');
-    else if (!submissions.has(message.text)) submissions.set(message.text, 'submitting');
+    else submissions.set(message.text, 'submitting');
   }
   return submissions;
 }

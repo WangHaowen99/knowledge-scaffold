@@ -15,15 +15,24 @@ import '../../../styles/reconcile.css';
 
 function useReconcile(skip) {
   const { api } = useApp();
-  const { pid } = useProject();
+  const { pid, subscribe } = useProject();
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    if (skip) return undefined;
+    return subscribe((event) => {
+      if (event.type === 'workspace.changed' || event.type === 'flow.updated') setRevision((n) => n + 1);
+    });
+  }, [subscribe, skip]);
   useEffect(() => {
     if (skip) return undefined;
     let alive = true;
-    api.schemaReconcile(pid).then((x) => alive && setData(x)).catch((e) => alive && setError(e));
+    api.schemaReconcile(pid).then((x) => {
+      if (alive) { setData(x); setError(null); }
+    }).catch((e) => alive && setError(e));
     return () => { alive = false; };
-  }, [api, pid, skip]);
+  }, [api, pid, skip, revision]);
   return { data, setData, error };
 }
 
@@ -144,17 +153,17 @@ export function ReconcileDialog({
           <div className="rc-list">
             {tabItems(result, cur).map((item) => {
               const tag = reasonTag(item);
-              const actions = itemActions(item, { stale: data.stale });
-              const prompt = actions.some((a) => a.key === 'ask') ? reconcileAsk(item) : null;
+              const prompt = itemActions(item).some((a) => a.key === 'ask') ? reconcileAsk(item) : null;
               const submission = submissions.get(prompt);
+              const actions = itemActions(item, { stale: data.stale, submission, sessionState: conversation.session?.state });
               return (
                 <div key={item.id} className="rc-row">
                   <Sides item={item} />
                   <span className="rc-tag">{tag ? <Chip sm tone={tag.tone}>{tag.text}</Chip> : null}</span>
                   <span className="rc-acts">
-                    {submission === 'submitted' ? <span className="rc-sent">已提交给助手</span> : actions.map((a, i) => (
+                    {actions.map((a, i) => (
                       <Button key={a.key} size="xs" kind={i === 0 ? 'soft' : 'ghost'}
-                        disabled={a.disabled || busy === item.id || submission === 'submitting' || (prompt && (!conversation.loaded || !historyReady))}
+                        disabled={a.disabled || busy === item.id || (a.key === 'ask' && (!conversation.loaded || !historyReady))}
                         onClick={() => run(item, a, prompt)}>{a.key === 'ask' && submission === 'submitting' ? '提交中…' : a.label}</Button>
                     ))}
                   </span>
