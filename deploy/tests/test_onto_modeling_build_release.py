@@ -123,6 +123,7 @@ def _assert_packaged_release(archive: Path, max_bytes: int = 8 * 1024 * 1024) ->
         names = {member.name for member in members}
         assert "onto-modeling/deploy.sh" in names
         assert "onto-modeling/dependency_probe.py" in names
+        assert "onto-modeling/auth_network_owner.py" in names
         assert "onto-modeling/docker-compose.release.yml" in names
         assert "onto-modeling/configure-modeling-association.sh" not in names
         assert not any(name.startswith("onto-modeling/images/onto-modeling-auth-server-") for name in names)
