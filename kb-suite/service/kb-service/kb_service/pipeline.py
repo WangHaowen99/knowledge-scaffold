@@ -394,7 +394,7 @@ async def handle_summary(job: jobs.Job) -> None:
 async def handle_delete(job: jobs.Job) -> None:
     doc_id = job.document_id or ""
     row = await db.pool().fetchrow(
-        "SELECT d.tenant_id, d.kb_id, d.title, k.config AS kb_config"
+        "SELECT d.tenant_id, d.kb_id, d.title, k.config AS kb_config, k.deleted_at AS kb_deleted"
         " FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id WHERE d.id = $1",
         doc_id,
     )
@@ -408,7 +408,7 @@ async def handle_delete(job: jobs.Job) -> None:
     )
     async with db.pool().acquire() as conn:
         async with conn.transaction():
-            if has_pages:
+            if has_pages and not row["kb_deleted"]:
                 await jobs.enqueue(
                     conn,
                     jobs.KIND_WIKI_RETRACT,
@@ -416,7 +416,7 @@ async def handle_delete(job: jobs.Job) -> None:
                     kb_id=row["kb_id"],
                     payload={"title": row["title"]},
                 )
-            if cfg.profile.enabled:
+            if cfg.profile.enabled and not row["kb_deleted"]:
                 await jobs.enqueue_kb_once(conn, jobs.KIND_PROFILE, row["kb_id"], delay_s=30)
     await db.pool().execute("DELETE FROM chunks WHERE document_id = $1", doc_id)
     await db.pool().execute("DELETE FROM document_assets WHERE document_id = $1", doc_id)

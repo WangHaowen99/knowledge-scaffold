@@ -176,7 +176,7 @@ build_plugin() {
     done
   fi
   docker run --rm -v "$ROOT/swarm-kb-plugin:/src:ro" -v "$out:/out" docker.1ms.run/library/node:22-slim sh -c "
-    cp -r /src/frontend /work && cd /work &&
+    mkdir -p /work && tar -C /src/frontend --exclude=node_modules --exclude=dist -cf - . | tar -C /work -xf - && cd /work &&
     npm ci --registry=https://registry.npmmirror.com --no-audit --no-fund --loglevel=error &&
     npx tsc --noEmit &&
     KB_APP=kb npx vite build --outDir /out/kb-manager/frontend/dist --emptyOutDir &&
@@ -313,6 +313,7 @@ build_dap() {
   short="${commit:0:9}"
   ctx="$(mktemp -d)"
   export_source solution "$commit" "$ctx/src" "$SOLUTION_PLATFORM_DIR" "$SOLUTION_SCHEMA_DIR"
+  python3 "$HERE/dap/apply_patches.py" "$ctx/src/$SOLUTION_PLATFORM_DIR"
   docker build -f "$ctx/src/$SOLUTION_PLATFORM_DIR/deploy/knowledge-service.Dockerfile" \
     --label kb-suite.platform-source="agent-solution:$short" \
     -t kb-suite/da-platform-knowledge:"$short" -t kb-suite/da-platform-knowledge:current "$ctx/src/$SOLUTION_PLATFORM_DIR"

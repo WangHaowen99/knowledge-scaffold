@@ -39,6 +39,8 @@
 | `search_unavailable` | 503 | `POST /v1/search` | 检索整体不可用（如向量模型和全文检索都失败）。部分降级时不报错，见第 5.4 节的 `warnings` |
 | `questions_disabled` | 409 | `POST /v1/documents/{doc_id}/questions/regenerate` | 这篇文档适用的设置（知识库配置加上传时的处理设置）没有开启生成问题；kb-service 关闭 RAG 索引时也算 |
 | `checksum_mismatch` | 400 | 分块上传 | 大小或 sha256 不符 |
+| `upload_cancelled` | 409 | Gateway 分块上传 | 旧会话或批次已因目录删除而失效，需要重新选择文件上传 |
+| `ingest_in_progress` | 409 | Gateway 上传、删除 | 等待同一知识库已提交的入库请求超过 30 秒，稍后重试 |
 
 文档解析失败不是 HTTP 错误：文档的 `parse_status` 为 `failed`，`error_message` 写给人看的原因；kb-service 另在 `error_code` 里给出机器可读的原因，如 `mineru_error`（调用 MinerU 识别图片或扫描件失败）、`asr_error`（调用语音转写失败）、`bad_encoding`、`parse_failed`。
 
@@ -194,6 +196,12 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 - `PUT /v1/uploads/{upload_id}/parts/{index}`：请求体是该分块的原始字节。
 - `POST /v1/uploads/{upload_id}/complete` → 201 `Document`；大小或 sha256 不符时 400 `checksum_mismatch`。
 
+kb-gateway 的分块上传入口另接受可选 `upload_batch_id`（不转发给知识后端，同一次文件/文件夹选择共用一个批次 ID）。删除文件夹或知识库时，Gateway 使对应目录及子目录的旧会话失效，并禁止旧批次继续向被删目录创建会话；后续分块、完成或旧批次初始化请求返回 409 `upload_cancelled`。删除等待已经进入入库的请求完成后再调用后端删除，新批次可在删除结束后重新上传。
+
+该屏障属于当前单进程 Gateway 的内存状态；重启后旧上传会话失效，客户端需重新选择文件。多个 Gateway 实例需要共享会话状态和删除屏障，不能直接依赖实例内状态。取消会话不再提交剩余分块或完成请求，后端暂存分块按其原有过期机制清理。
+
+已经提交后端的入库请求需要确认结果后才能放行删除；同一知识库内等待屏障超过 30 秒时，后续上传或删除返回 409 `ingest_in_progress`，客户端可稍后重试，其他知识库不受影响。后端仍未确认时不会绕过屏障执行删除。
+
 ### 5.6 Wiki（`wiki.read` / `wiki.write`）
 
 路径和形状同 kb-service 的 `api/wiki_api.py`：
@@ -343,6 +351,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 ### 9.8 文件夹（`folders` / `folders.delete`）
 
 - `GET /v1/kbs/{kb_id}/folders` → `{"items": [{"path": "a/b", "documents": 12}]}`，`path` 不带首尾 `/`，根目录不列出。只有子文件夹里有文档的文件夹也列出；`documents` 含子目录。
+  - 可在响应顶层带 `stats`（含义同 5.1）：从与全部文件夹相同的文档快照计算，包含根目录文件。客户端将这组状态数与所有文件夹一起更新，避免处理进度变化时读取不同时间点的计数。
   - 每项可另带含子目录的统计：`completed`、`processing`、`queued`、`failed`、`cancelled`（含义同 5.1 的 `stats`），`chunks`（分块数），`file_types`（按文件类型的文档数，如 `{"pdf": 3}`）。没有的字段不出现。
 - 声明 `folders` 的后端，`GET /v1/kbs/{kb_id}/documents` 还接受 `folder=a/b`：只列该目录（含子目录）下的文档，`total` 也按筛选后计数。
   - 另可接受 `recursive=false`：只列该目录本身的文档，不含子目录；不带 `folder` 时只列根目录的文档。不认识这个参数的后端照常返回含子目录的结果。

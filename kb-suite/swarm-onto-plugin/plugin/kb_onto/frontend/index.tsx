@@ -4,11 +4,12 @@
 import './styles.css';
 import { KbCardBlock } from './cards/KbCard';
 import { ConnectorTab } from './connector/ConnectorTab';
-import { beforeFirstMessage } from './composer/context';
-import { hideFor, TaskInputChips, TaskInputToolbar } from './composer/Toolbar';
+import { deploymentBeforeFirstMessage, DeploymentChips, DeploymentToolbar } from './composer/deployment';
+import { hideFor } from './composer/Toolbar';
 import { CONNECTOR_TAB_KEY } from './navigate';
 import { PluginRuntime } from './runtime';
 import { sessionIcon, Switcher, welcomeFor } from './switcher/Switcher';
+export { AgentSettings as applicationPluginAgentSettings } from './AgentSettings';
 
 export const applicationPluginId = 'kb-onto';
 
@@ -16,15 +17,15 @@ export const applicationPluginId = 'kb-onto';
 export const applicationPluginTaskInputAbove = Switcher;
 
 /** left of the composer toolbar: 知识库 (every agent), 本体包 (modeling, consumer) and their pickers */
-export const applicationPluginTaskInputToolbar = TaskInputToolbar;
+export const applicationPluginTaskInputToolbar = DeploymentToolbar;
 
 /** above the input inside the composer: the chosen items (rendered in the toolbar when Swarm has no such outlet) */
-export const applicationPluginTaskInputChips = TaskInputChips;
+export const applicationPluginTaskInputChips = DeploymentChips;
 
 export const applicationPluginTaskInputHide = hideFor;
 
 /** picks made before the conversation existed are stored as it is created, before its first message */
-export const applicationPluginBeforeFirstMessage = beforeFirstMessage;
+export const applicationPluginBeforeFirstMessage = deploymentBeforeFirstMessage;
 
 export const applicationPluginTaskWelcome = welcomeFor;
 

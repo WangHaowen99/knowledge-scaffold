@@ -63,8 +63,8 @@ def test_folder_list_and_delete(api_client, fake_pool, monkeypatch):
 
     deleted: list[str] = []
 
-    async def delete(tenant_id, doc_id):
-        deleted.append(doc_id)
+    async def delete(tenant_id, doc_ids):
+        deleted.extend(doc_ids)
 
     def handler(kind, sql, args):
         if "GROUP BY" in sql:
@@ -73,7 +73,7 @@ def test_folder_list_and_delete(api_client, fake_pool, monkeypatch):
             return [{"id": "doc_a"}, {"id": "doc_b"}] if args[1] == "规程" else []
         return None
 
-    monkeypatch.setattr(documents, "delete", delete)
+    monkeypatch.setattr(documents, "delete_many", delete)
     fake_pool(handler)
     items = api_client.get("/v1/kbs/kb_demo/folders").json()["items"]
     assert [(i["path"], i["documents"], i["chunks"]) for i in items] == [("规程", 2, 8), ("规程/一次网", 2, 8)]
@@ -155,3 +155,16 @@ def test_chunks_name_the_wiki_pages_that_cite_them(api_client, fake_pool, monkey
     by_id = {c["id"]: [p["slug"] for p in c["wiki_pages"]] for c in items}
     # sorted by title; a page's references to another document do not count
     assert by_id == {"c1": ["concept/loss-rate", "entity/pump"], "c2": ["entity/pump"]}
+
+
+def test_snapshot_stats_include_root_and_do_not_double_count_nested_folders():
+    from kb_service import folders
+    rows = [
+        {"folder": "alpha/child", "parse_status": "completed", "kind": "md", "n": 2, "chunks": 6},
+        {"folder": "beta", "parse_status": "pending", "kind": "md", "n": 3, "chunks": 0},
+        {"folder": "", "parse_status": "failed", "kind": "pdf", "n": 1, "chunks": 0},
+    ]
+    assert folders.document_stats(rows) == {"documents": 6, "completed": 2, "processing": 3, "queued": 3,
+                                           "failed": 1, "cancelled": 0, "chunks": 6}
+    roots = [folder for folder in folders.summarize(rows) if "/" not in folder["path"]]
+    assert sum(folder["documents"] for folder in roots) + 1 == 6

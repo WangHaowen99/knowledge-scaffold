@@ -31,7 +31,7 @@ from .client import WeKnora, get_settings
 logger = logging.getLogger(__name__)
 
 # the file types WeKnora's mineru engine takes (infrastructure/docparser/engines.go)
-FILE_TYPES = ["pdf", "docx", "pptx", "doc", "ppt", "jpg", "jpeg", "png", "bmp", "tiff"]
+FILE_TYPES = ["pdf", "docx", "pptx", "jpg", "jpeg", "png", "bmp", "tiff"]
 IMAGE_TYPES = ["jpg", "jpeg", "png", "bmp", "tiff"]
 STATUS_TTL_S = 30.0
 TENANT_CONFIG = "/tenants/kv/parser-engine-config"

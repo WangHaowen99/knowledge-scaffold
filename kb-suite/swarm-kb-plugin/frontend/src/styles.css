@@ -242,6 +242,17 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .empty-title { color: var(--color-text-primary); font-weight: 500; }
 .empty-hint { margin-top: 6px; font-size: var(--font-size-sm); }
 .empty-action { margin-top: 14px; }
+.files-empty { display: flex; justify-content: center; padding: clamp(72px, 12vh, 128px) 16px 56px; }
+.files-empty .empty { padding: 0; }
+.files-empty .empty-icon {
+  display: flex; align-items: center; justify-content: center; width: 64px; height: 64px;
+  margin: 0 auto 16px; border-radius: 20px; background: var(--color-surface-muted); opacity: 1;
+}
+.files-empty .empty-title { font-size: 16px; font-weight: 600; }
+.files-empty .empty-action { margin-top: 20px; }
+.empty-upload-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
+.empty-upload-button { height: 36px; padding: 0 16px; border-radius: var(--radius-full, 9999px); gap: 8px; font-weight: 500; }
+.empty-upload-button.btn-secondary { color: var(--color-text-primary); }
 
 /* modal + drawer */
 .overlay { position: fixed; inset: 0; background: var(--color-overlay-cron-dialog, rgba(0, 0, 0, 0.4)); display: flex; align-items: center; justify-content: center; z-index: 20; }

@@ -26,6 +26,24 @@ KIND_WIKI_INGEST = "wiki_ingest"
 KIND_WIKI_RETRACT = "wiki_retract"
 KIND_WIKI_FINALIZE = "wiki_finalize"
 KIND_PROFILE = "kb_profile"
+CANCEL_POLL_S = 0.5
+
+
+async def cancel_for_documents(conn, doc_ids: list[str]) -> None:
+    """Remove queued work and fence running workers without cancelling durable cleanup."""
+    await conn.execute(
+        "UPDATE jobs SET status = 'done', locked_by = NULL, last_error = 'document cancelled or deleted',"
+        " updated_at = now() WHERE document_id = ANY($1::text[]) AND status IN ('queued', 'running')"
+        " AND kind NOT IN ('delete', 'wiki_retract')", doc_ids,
+    )
+
+
+async def cancel_for_kb(conn, kb_id: str) -> None:
+    await conn.execute(
+        "UPDATE jobs SET status = 'done', locked_by = NULL, last_error = 'knowledge base deleted',"
+        " updated_at = now() WHERE kb_id = $1 AND status IN ('queued', 'running')"
+        " AND kind NOT IN ('delete', 'wiki_retract')", kb_id,
+    )
 
 
 class RetryLater(Exception):
@@ -124,7 +142,7 @@ class Worker:
     async def _finish(self, job: Job, *, error: str | None, retry: bool) -> None:
         if error is None:
             await db.pool().execute(
-                "UPDATE jobs SET status = 'done', locked_by = NULL, updated_at = now() WHERE id = $1",
+                "UPDATE jobs SET status = 'done', locked_by = NULL, updated_at = now() WHERE id = $1 AND status = 'running'",
                 job.id,
             )
             return
@@ -132,7 +150,7 @@ class Worker:
             backoff = min(300, 10 * (2 ** (job.attempts - 1)))
             await db.pool().execute(
                 "UPDATE jobs SET status = 'queued', locked_by = NULL, last_error = $2,"
-                " run_after = now() + make_interval(secs => $3), updated_at = now() WHERE id = $1",
+                " run_after = now() + make_interval(secs => $3), updated_at = now() WHERE id = $1 AND status = 'running'",
                 job.id,
                 error[:2000],
                 float(backoff),
@@ -140,7 +158,7 @@ class Worker:
         else:
             await db.pool().execute(
                 "UPDATE jobs SET status = 'failed', locked_by = NULL, last_error = $2,"
-                " updated_at = now() WHERE id = $1",
+                " updated_at = now() WHERE id = $1 AND status = 'running'",
                 job.id,
                 error[:2000],
             )
@@ -148,14 +166,14 @@ class Worker:
     async def _run_one(self, job: Job) -> None:
         handler = self.handlers[job.kind]
         try:
-            await handler(job)
+            await self._run_cancellable(job, handler)
         except Abandon as exc:
             logger.info("job %s abandoned: %s", job.id, exc)
             await self._finish(job, error=None, retry=False)
         except Defer as exc:
             await db.pool().execute(
                 "UPDATE jobs SET status = 'queued', locked_by = NULL, attempts = greatest(attempts - 1, 0),"
-                " run_after = now() + make_interval(secs => $2), updated_at = now() WHERE id = $1",
+                " run_after = now() + make_interval(secs => $2), updated_at = now() WHERE id = $1 AND status = 'running'",
                 job.id,
                 float(exc.delay_s),
             )
@@ -166,6 +184,24 @@ class Worker:
             await self._finish(job, error=f"{type(exc).__name__}: {exc}", retry=False)
         else:
             await self._finish(job, error=None, retry=False)
+
+    async def _run_cancellable(self, job: Job, handler: Handler) -> None:
+        task = asyncio.create_task(handler(job))
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=CANCEL_POLL_S)
+                if done:
+                    await task
+                    return
+                status = await db.pool().fetchval("SELECT status FROM jobs WHERE id = $1", job.id)
+                if status != 'running':
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise Abandon("job cancelled while running")
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def _loop(self) -> None:
         poll = get_settings().job_poll_s

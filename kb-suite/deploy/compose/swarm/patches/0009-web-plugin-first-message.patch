@@ -38,8 +38,8 @@ index 21d1f6422..723b8e0c0 100644
  import { executeDesktopSave } from './utils/desktopSave';
  import { restoreSessionEquipment } from './utils/enabledExtensions';
  import { generateUuidV4 } from './utils/uuid';
--import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
-+import { ApplicationPluginOutlet, applicationPluginBeforeFirstMessage } from './applicationPlugins/ApplicationPluginOutlet';
+-import { ApplicationPluginPages } from './applicationPlugins/ApplicationPluginOutlet';
++import { ApplicationPluginPages, applicationPluginBeforeFirstMessage } from './applicationPlugins/ApplicationPluginOutlet';
 +import { sessionAgentTemplateName } from './applicationPlugins/sessionAgent';
  import { enabledApplicationPlugins } from './applicationPlugins/manifest';
  import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';

@@ -432,6 +432,8 @@ class KbManagerPlugin(ApplicationPluginExtension):
             }
             if params.get("sha256"):
                 body["sha256"] = params["sha256"]
+            if params.get("upload_batch_id"):
+                body["upload_batch_id"] = str(params["upload_batch_id"])
             return await self._call("POST", "/v1/uploads", json=body)
         if method == "upload.part":
             upload_id = _segment(params, "upload_id")

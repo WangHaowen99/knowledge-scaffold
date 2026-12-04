@@ -48,6 +48,7 @@ def _load_sibling(name: str) -> Any:
 
 forward = _load_sibling("forward")
 rsi = _load_sibling("rsi")
+settings = _load_sibling("settings")
 trust = forward.trust
 RpcError = forward.RpcError
 
@@ -175,6 +176,7 @@ class KbOntoPlugin(ApplicationPluginExtension):
         self._forwarder = forwarder or forward.Forwarder()
         self._rsi_runner = rsi_starter or rsi.RsiStarter()
         self._services: Any = None
+        self._settings = settings.Settings(self._forwarder, rsi.SwarmHost(), self._agent_client)
 
     async def initialize(self, config: Any) -> None:
         del config
@@ -200,6 +202,17 @@ class KbOntoPlugin(ApplicationPluginExtension):
         channel.register_method(f"{RPC_PREFIX}rsi_start", self._handler(channel, self._rsi_start), local_only=True)
         channel.register_method(f"{RPC_PREFIX}rsi_status", self._handler(channel, self._rsi_status), local_only=True)
         channel.register_method(f"{RPC_PREFIX}rsi_adopt", self._handler(channel, self._rsi_adopt), local_only=True)
+        channel.register_method(f"{RPC_PREFIX}settings", self._handler(channel, self._settings_view), local_only=True)
+        channel.register_method(f"{RPC_PREFIX}agent_toggle", self._handler(channel, self._agent_toggle), local_only=True)
+
+    async def _settings_view(self, principal: str, params: dict, session_id: Any = None) -> dict:
+        return await self._settings.view(principal)
+
+    async def _agent_toggle(self, principal: str, params: dict, session_id: Any = None) -> dict:
+        try:
+            return await self._settings.toggle(principal, params)
+        except ValueError as exc:
+            raise RpcError("bad_request", str(exc)) from exc
 
     async def _request(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
         del session_id

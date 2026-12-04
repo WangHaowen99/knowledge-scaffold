@@ -128,6 +128,10 @@ class FakeWeKnora:
             return ok({**self.doc, "id": "k8", "type": "manual", "title": body["title"], "file_type": ""})
         if path == "/knowledge/k1":
             return ok(self.doc)
+        if path == "/knowledge/batch-delete" and request.method == "POST":
+            return ok({"deleted_count": len(body["ids"])})
+        if path.endswith("/cancel-parse") and request.method == "POST":
+            return ok({"parse_status": "cancelled"})
         if path == "/knowledge/missing":
             return httpx.Response(404, json={"success": False, "error": {"code": 1003, "message": "not found"}})
         m = re.match(r"^/knowledge/([^/]+)$", path)
@@ -224,14 +228,32 @@ def test_kbs_are_prefixed_and_faq_bases_hidden(client):
     # documents is the document list's total (1 here), not WeKnora's knowledge_count (2)
     assert items[0]["stats"] == {
         "documents": 1,
-        "completed": 0,
-        "processing": 1,
-        "failed": 1,
+        "completed": 1,
+        "processing": 0,
+        "failed": 0,
         "cancelled": 0,
         "chunks": 3,
         "queued": 0,
     }
     assert items[0]["config"] == {"chunk_size": 500, "chunk_overlap": 50, "wiki_enabled": True}
+
+
+def test_overview_and_nested_folders_use_one_status_snapshot_including_root_files(client, fake):
+    fake.docs = [
+        {**fake.doc, "id": "a", "folder_path": "alpha", "parse_status": "finalizing"},
+        {**fake.doc, "id": "b", "folder_path": "alpha/child", "parse_status": "pending"},
+        {**fake.doc, "id": "c", "folder_path": "beta", "parse_status": "processing"},
+        {**fake.doc, "id": "d", "folder_path": "beta/child", "parse_status": "failed"},
+        {**fake.doc, "id": "e", "folder_path": "", "parse_status": "completed"},
+    ]
+    value = client.get("/v1/kbs/wk_kb1/folders").json()
+    assert value["stats"] == {"documents": 5, "completed": 2, "processing": 2,
+                              "queued": 1, "failed": 1, "cancelled": 0}
+    roots = [folder for folder in value["items"] if "/" not in folder["path"]]
+    assert sum(folder["completed"] for folder in roots) + 1 == value["stats"]["completed"]
+    assert sum(folder["processing"] for folder in roots) == value["stats"]["processing"]
+    reads = [call for call in fake.calls if call[1] == "/knowledge-bases/kb1/knowledge"]
+    assert len(reads) == 1 and "parse_status" not in reads[0][2]["params"]
 
 
 def test_unprefixed_ids_are_not_found(client):
@@ -253,6 +275,46 @@ def test_documents_map_status_and_summary(client):
     assert doc["id"] == "wk_k1" and doc["kb_id"] == "wk_kb1" and doc["file_type"] == "pdf"
     # finalizing is already searchable
     assert doc["parse_status"] == "completed" and doc["summary"] == "泵的巡检要求"
+
+
+def _retain_synthetic_image(tmp_path, doc_id="k1"):
+    # Synthetic bytes exercise original preservation without an image decoder.
+    folder = tmp_path / "state" / "image-originals" / doc_id
+    folder.mkdir(parents=True)
+    data = b"synthetic-image-original"
+    (folder / "original").write_bytes(data)
+    (folder / "metadata.json").write_text(json.dumps({
+        "name": "synthetic.png", "size": len(data), "content_type": "image/png", "kb_id": "kb1",
+    }), encoding="utf-8")
+    return folder, data
+
+
+def test_legacy_image_original_remains_downloadable_without_conversion(client, fake, tmp_path):
+    _, data = _retain_synthetic_image(tmp_path)
+    fake.doc.update(file_name="synthetic.png.image-ocr.pdf", title="synthetic.png.image-ocr.pdf", file_type="pdf")
+    view = client.get("/v1/documents/wk_k1").json()
+    assert (view["file_name"], view["file_type"], view["file_size"]) == ("synthetic.png", "png", len(data))
+    response = client.get("/v1/documents/wk_k1/file")
+    assert response.content == data and response.headers["content-type"] == "image/png"
+    assert "synthetic.png" in response.headers["content-disposition"]
+    assert not any(path.endswith("/download") for _, path, _ in fake.calls)
+
+
+def test_legacy_original_still_requires_an_existing_upstream_document(client, tmp_path):
+    _retain_synthetic_image(tmp_path, "missing")
+    assert client.get("/v1/documents/wk_missing/file").status_code == 404
+
+
+def test_deleting_a_legacy_image_cleans_its_original(client, tmp_path):
+    folder, _ = _retain_synthetic_image(tmp_path)
+    assert client.delete("/v1/documents/wk_k1").status_code == 204
+    assert not folder.exists()
+
+
+def test_deleting_a_knowledge_base_cleans_its_legacy_originals(client, tmp_path):
+    folder, _ = _retain_synthetic_image(tmp_path)
+    assert client.delete("/v1/kbs/wk_kb1").status_code == 204
+    assert not folder.exists()
 
 
 def test_text_documents_are_published(client, fake):
@@ -417,6 +479,17 @@ def test_document_total_follows_the_list_not_the_lagging_count(client, fake):
     fake.failed = 0
     stats = client.get("/v1/kbs/wk_kb1").json()["stats"]
     assert stats["documents"] == 3 and stats["completed"] == 3
+
+
+def test_processing_total_matches_the_filter_despite_stale_upstream_counter(client, fake):
+    fake.kb = {**fake.kb, "processing_count": 9}
+    fake.docs = [{**fake.doc, "parse_status": "completed"},
+                 {**fake.doc, "id": "k2", "parse_status": "processing"}]
+    fake.failed = 0
+    stats = client.get("/v1/kbs/wk_kb1").json()["stats"]
+    filtered = client.get("/v1/kbs/wk_kb1/documents", params={"status": "processing"}).json()
+    assert stats["processing"] == filtered["total"] == 1
+    assert stats["completed"] == 1
 
 
 def test_wiki_pages_concept_filter_and_window(client, fake):
@@ -935,9 +1008,49 @@ def test_document_list_filters_by_folder_and_level(client, fake):
 def test_folder_delete_removes_every_document_below_it(client, fake):
     _folder_docs(fake)
     assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "规程"}).status_code == 204
-    assert sorted(c[1] for c in fake.calls if c[0] == "DELETE") == ["/knowledge/k1", "/knowledge/k2"]
+    sent = [c for c in fake.calls if c[:2] == ("POST", "/knowledge/batch-delete")]
+    assert [c[2]["body"] for c in sent] == [{"kb_id": "kb1", "ids": ["k1", "k2"]}]
+    assert any(c[:2] == ("POST", "/knowledge/k2/cancel-parse") for c in fake.calls)
     assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "别处"}).status_code == 404
     assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "a/../b"}).status_code == 400
+
+
+def test_accepted_deletes_disappear_from_all_counters_before_native_cleanup_finishes(client, fake):
+    _folder_docs(fake)
+    assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "规程"}).status_code == 204
+    # Upstream fixture deliberately keeps the rows, like WeKnora's asynchronous maintenance queue.
+    assert len(fake.docs) == 3
+    value = client.get("/v1/kbs/wk_kb1/folders").json()
+    assert value["items"] == []
+    assert value["stats"]["documents"] == 1 and value["stats"]["failed"] == 1
+    assert client.get("/v1/kbs/wk_kb1/documents").json()["total"] == 1
+    assert client.get("/v1/kbs/wk_kb1").json()["stats"]["documents"] == 1
+    assert client.get("/v1/documents/wk_k1").status_code == 404
+    assert client.get("/v1/documents/wk_k1/chunks").status_code == 404
+    assert client.post("/v1/documents/wk_k1/reprocess").status_code == 404
+
+
+def test_kb_delete_does_not_scan_or_cancel_every_document(client, fake):
+    fake.calls.clear()
+    assert client.delete("/v1/kbs/wk_kb1").status_code == 204
+    assert any(call[:2] == ("DELETE", "/knowledge-bases/kb1") for call in fake.calls)
+    assert not any(call[1].endswith("/knowledge") or call[1].endswith("/cancel-parse") for call in fake.calls)
+
+
+def test_large_folder_delete_submits_bounded_batches_and_keeps_other_folders(client, fake):
+    fake.docs = [{**fake.doc, "id": f"synthetic_{i}", "folder_path": "synthetic/folder", "parse_status": "completed"}
+                 for i in range(405)] + [{**fake.doc, "id": "outside", "folder_path": "other"}]
+    assert client.delete("/v1/kbs/wk_kb1/folders", params={"path": "synthetic"}).status_code == 204
+    batches = [call[2]["body"]["ids"] for call in fake.calls if call[:2] == ("POST", "/knowledge/batch-delete")]
+    assert [len(batch) for batch in batches] == [200, 200, 5]
+    assert "outside" not in {doc for batch in batches for doc in batch}
+
+
+def test_deleting_in_progress_document_cancels_before_submitting_cleanup(client, fake):
+    fake.doc = {**fake.doc, "parse_status": "processing"}
+    assert client.delete("/v1/documents/wk_k1").status_code == 204
+    mutations = [(method, path) for method, path, _ in fake.calls if method != "GET"]
+    assert mutations == [("POST", "/knowledge/k1/cancel-parse"), ("DELETE", "/knowledge/k1")]
 
 
 def test_queued_documents_are_counted_on_their_own(client, fake):

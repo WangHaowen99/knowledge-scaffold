@@ -55,7 +55,7 @@ class OntoHub:
 
     @property
     def configured(self) -> bool:
-        return bool(self._url)
+        return bool(self._url and self._key)
 
     async def _call(self, method: str, path: str, *, user: str, scopes: str, session: str = "",
                     body: Any = None) -> Any:

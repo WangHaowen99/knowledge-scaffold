@@ -7,6 +7,7 @@ import re
 import time
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
@@ -15,6 +16,7 @@ from ..access import MANAGE, READ, WRITE
 from ..auth import CAP_INGEST, CAP_MANAGE, CAP_RETRIEVE, AuthError, Principal, default_scope
 from ..deps import authorize, caller, kb_of_document, known_kb, need, on_doc, on_kb, registry, remember, state
 from ..registry import Backend, UpstreamError, require
+from ..upload_sessions import finish_ingest, normalize_folder
 
 router = APIRouter(prefix="/v1")
 
@@ -139,7 +141,8 @@ async def patch_kb(kb_id: str, request: Request, _: Principal = Depends(on_kb(CA
 
 @router.delete("/kbs/{kb_id}", status_code=204)
 async def delete_kb(kb_id: str, _: Principal = Depends(on_kb(CAP_MANAGE))) -> Response:
-    response = await _forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}", "kbs.write")
+    async with state().uploads.delete(kb_id, ""):
+        response = await finish_ingest(_forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}", "kbs.write"))
     if response.status_code < 300:
         state().access.deleted(kb_id)
         state().forget_kb_list()
@@ -192,25 +195,38 @@ async def upload_doc(
     process_overrides: str = Form(""),
     _: Principal = Depends(on_kb(CAP_INGEST)),
 ) -> Response:
-    data = await file.read()
-    return await _forward(
-        _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents", "ingest.file",
-        files={"file": (file.filename or "upload", data, file.content_type or "application/octet-stream")},
-        data={"folder_path": folder_path, "process_overrides": process_overrides},
-        timeout=600,
-    )
+    admission = state().uploads.admit(kb_id, folder_path)
+    async with state().uploads.ingest(admission):
+        data = await file.read()
+        state().uploads.check(admission)
+        return await finish_ingest(_forward(
+            _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents", "ingest.file",
+            files={"file": (file.filename or "upload", data, file.content_type or "application/octet-stream")},
+            data={"folder_path": folder_path, "process_overrides": process_overrides},
+            timeout=httpx.Timeout(None, connect=10),
+        ))
 
 
 @router.post("/kbs/{kb_id}/documents/text", status_code=201)
 async def text_doc(kb_id: str, request: Request, _: Principal = Depends(on_kb(CAP_INGEST))) -> Response:
-    return await _forward(
-        _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/text", "ingest.text", json=await request.json()
-    )
+    body = await request.json()
+    admission = state().uploads.admit(kb_id, str(body.get("folder_path") or ""))
+    async with state().uploads.ingest(admission):
+        return await finish_ingest(_forward(
+            _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/text", "ingest.text", json=body,
+            timeout=httpx.Timeout(None, connect=10),
+        ))
 
 
 @router.post("/kbs/{kb_id}/documents/url", status_code=201)
 async def url_doc(kb_id: str, request: Request, _: Principal = Depends(on_kb(CAP_INGEST))) -> Response:
-    return await _forward(_kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/url", "ingest.url", json=await request.json())
+    body = await request.json()
+    admission = state().uploads.admit(kb_id, str(body.get("folder_path") or ""))
+    async with state().uploads.ingest(admission):
+        return await finish_ingest(_forward(
+            _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/url", "ingest.url", json=body,
+            timeout=httpx.Timeout(None, connect=10),
+        ))
 
 
 @router.get("/documents/{doc_id}")
@@ -347,12 +363,14 @@ async def init_upload(request: Request, principal: Principal = Depends(need(CAP_
     body = await request.json()
     kb_id = str(body.get("kb_id") or "")
     authorize(principal, kb_id, WRITE, request.url.path)
-    response = await _forward(_kb(kb_id), "POST", "/v1/uploads", "uploads", json=body)
-    if response.status_code < 300:
-        try:
-            remember("upload", str(json.loads(response.body).get("upload_id") or ""), kb_id)
-        except (ValueError, AttributeError):
-            pass
+    admission = state().uploads.admit(kb_id, str(body.get("folder_path") or ""), str(body.pop("upload_batch_id", "") or ""))
+    async with state().uploads.ingest(admission):
+        response = await finish_ingest(_forward(_kb(kb_id), "POST", "/v1/uploads", "uploads", json=body))
+        if response.status_code < 300:
+            upload_id = str(json.loads(response.body).get("upload_id") or "")
+            remember("upload", upload_id, kb_id)
+            state().uploads.register(upload_id, admission)
+        state().uploads.check(admission)
     return response
 
 
@@ -369,12 +387,15 @@ def _upload_kb(principal: Principal, upload_id: str, path: str) -> None:
 async def put_part(upload_id: str, index: int, request: Request,
                    principal: Principal = Depends(need(CAP_INGEST))) -> Response:
     _upload_kb(principal, upload_id, request.url.path)
+    state().uploads.get(upload_id)
+    data = await request.body()
+    state().uploads.get(upload_id)
     return await _forward(
         _kb(upload_id),
         "PUT",
         f"/v1/uploads/{upload_id}/parts/{index}",
         "uploads",
-        content=await request.body(),
+        content=data,
         headers={"Content-Type": "application/octet-stream"},
         timeout=300,
     )
@@ -385,7 +406,14 @@ async def complete_upload(upload_id: str, request: Request,
                           principal: Principal = Depends(need(CAP_INGEST))) -> Response:
     _upload_kb(principal, upload_id, request.url.path)
     state().forget_kb_list()
-    return await _forward(_kb(upload_id), "POST", f"/v1/uploads/{upload_id}/complete", "uploads", timeout=600)
+    admission = state().uploads.get(upload_id)
+    async with state().uploads.ingest(admission):
+        response = await finish_ingest(_forward(
+            _kb(upload_id), "POST", f"/v1/uploads/{upload_id}/complete", "uploads",
+            timeout=httpx.Timeout(None, connect=10),
+        ))
+        state().uploads.check(admission)
+        return response
 
 
 # ---- search -------------------------------------------------------------------
@@ -639,4 +667,9 @@ async def list_folders(kb_id: str, _: Principal = Depends(on_kb(CAP_RETRIEVE))) 
 @router.delete("/kbs/{kb_id}/folders", status_code=204)
 async def delete_folder(kb_id: str, path: str = Query(..., min_length=1),
                         _: Principal = Depends(on_kb(CAP_INGEST))) -> Response:
-    return await _forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}/folders", "folders.delete", params={"path": path})
+    path = normalize_folder(path)
+    if not path:
+        raise UpstreamError(400, "bad_request", "文件夹路径不能为空")
+    require(_kb(kb_id), "folders.delete")
+    async with state().uploads.delete(kb_id, path):
+        return await finish_ingest(_forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}/folders", "folders.delete", params={"path": path}))

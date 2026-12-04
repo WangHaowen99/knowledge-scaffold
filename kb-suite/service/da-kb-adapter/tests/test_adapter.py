@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from da_kb_adapter import mapping
 from fastapi.testclient import TestClient
 
 from da_kb_adapter import app as app_mod
@@ -1823,7 +1824,8 @@ def test_file_types_follow_das_parsers(fake, monkeypatch):
     monkeypatch.setenv("DA_KB_EXTRA_FILE_TYPES", "doc, .PPT")
     with _client(fake, monkeypatch) as c:
         types = c.get("/v1/capabilities").json()["file_types"]
-    assert {"pdf", "docx", "pptx", "png", "jpg", "mp3", "mp4", "doc", "ppt"} <= set(types)
+    assert {"pdf", "docx", "pptx", "png", "jpg", "mp3", "wav", "doc", "ppt"} <= set(types)
+    assert not {"mp4", "mov", "avi", "mkv"} & set(types)
     assert len(types) == len(set(types))
 
 
@@ -1989,3 +1991,11 @@ def test_document_counts_are_read_only_when_asked(monkeypatch):
         counted = c.get("/v1/documents/da_d1", params={"counts": "true"}).json()
     assert plain["chunk_count"] is None and plain["l1_chars"] is None
     assert counted["l1_chars"] == len(STRUCTURED) and counted["chunk_count"] == len(split_chunks(STRUCTURED))
+
+
+def test_folder_response_counts_share_snapshot_and_include_root_documents(client, fake):
+    response = client.get("/v1/kbs/da_k1/folders")
+    assert response.status_code == 200
+    value = response.json()
+    assert value["stats"] == mapping.document_stats(fake.docs)
+    assert value["items"] == mapping.folders(fake.docs)

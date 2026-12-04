@@ -1,14 +1,10 @@
 // The left column: knowledge bases as roots; the selected one opens into its folder tree.
 import { ChevronDown, ChevronRight, Folder, FolderOpen, MoreHorizontal, Plus, SlidersHorizontal } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { offers } from './backend';
-import { buildTree, type FolderNode } from './folders';
-import { rpc } from './rpc';
-import { errorText, useToast } from './toast';
-import type { FolderItem, KnowledgeBase } from './types';
+import { useEffect, useRef, useState } from 'react';
+import type { FolderNode } from './folders';
+import type { KnowledgeBase } from './types';
 import { Spinner } from './ui';
 
-/** The folder list of a knowledge base, reloaded when its documents change; empty when the backend has no folders. */
 const AVATAR_TONES = 5;
 
 /** One of five avatar colours, the same for a knowledge base every time. */
@@ -16,29 +12,6 @@ export function avatarTone(id: string): number {
   let sum = 0;
   for (const ch of id) sum = (sum * 31 + ch.charCodeAt(0)) % 9973;
   return sum % AVATAR_TONES;
-}
-
-export function useFolders(kb: KnowledgeBase | null) {
-  const notify = useToast();
-  const [items, setItems] = useState<FolderItem[]>([]);
-  const withFolders = offers(kb, 'folders');
-  const kbId = kb?.id;
-  const load = useCallback(async () => {
-    if (!kbId || !withFolders) {
-      setItems([]);
-      return;
-    }
-    try {
-      setItems((await rpc.call<{ items: FolderItem[] }>('folders.list', { kb_id: kbId })).items);
-    } catch (err) {
-      notify(errorText(err), true);
-    }
-  }, [kbId, withFolders, notify]);
-  const s = kb?.stats;
-  useEffect(() => {
-    void load();
-  }, [load, s?.documents, s?.completed, s?.processing, s?.failed]);
-  return { items, tree: buildTree(items), reload: load, available: withFolders };
 }
 
 function FolderRow({
@@ -57,7 +30,7 @@ function FolderRow({
   open: Set<string>;
   onToggle: (path: string) => void;
   onSelect: (path: string) => void;
-  menu: (node: FolderNode) => { label: string; danger?: boolean; onSelect: () => void }[];
+  menu: (node: FolderNode) => { label: string; danger?: boolean; disabled?: boolean; onSelect: () => void }[];
   /** while searching: hits per folder; folders without any are dimmed */
   hits: Map<string, number> | null;
 }) {
@@ -116,7 +89,7 @@ function FolderRow({
   );
 }
 
-function RowMenu({ items }: { items: { label: string; danger?: boolean; onSelect: () => void }[] }) {
+function RowMenu({ items }: { items: { label: string; danger?: boolean; disabled?: boolean; onSelect: () => void }[] }) {
   const [shown, setShown] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -137,6 +110,7 @@ function RowMenu({ items }: { items: { label: string; danger?: boolean; onSelect
               key={item.label}
               type="button"
               role="menuitem"
+              disabled={item.disabled}
               className={`menu-item ${item.danger ? 'menu-item-danger' : ''}`}
               onClick={() => {
                 setShown(false);
@@ -164,7 +138,7 @@ export interface TreeProps {
   onSelectFolder: (path: string) => void;
   onCreate: () => void;
   onMineru: () => void;
-  folderMenu: (node: FolderNode) => { label: string; danger?: boolean; onSelect: () => void }[];
+  folderMenu: (node: FolderNode) => { label: string; danger?: boolean; disabled?: boolean; onSelect: () => void }[];
   /** folders to open, e.g. the parents of the selected one */
   reveal: string[];
   /** while searching the selected knowledge base: its hits by folder and in all */

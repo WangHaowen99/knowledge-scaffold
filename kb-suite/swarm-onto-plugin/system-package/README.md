@@ -4,16 +4,18 @@
 
 ## 功能
 
-- 「三方智能体」：列出 onto-hub 登记的智能体（建模、消费等），显示简介和版本，开关启用或停用。
-- 「共用设置」：三方智能体共用的模型、知识、数据源、沙箱，数据来自 onto-hub。
+- 设置界面由应用插件 `kb_onto/frontend/AgentSettings.tsx` 渲染：三行智能体和模型、知识、数据源、沙箱四行共用设置。独立部署的 DeepAnalyze 不依赖 onto-hub。
+- 模型和版本来自本地配置与专家包，知识库数量来自 kb-gateway；本体包与数据源在对应服务启用后查询。未部署服务显示「暂未启用」，部分读取失败不影响其余设置。
+- DeepAnalyze 开关通过宿主专家包接口启停，实例状态写入持久工作目录，启动配置过程保留停用选择。重新启用时先从镜像恢复专家包。
+- 模型行管理 Swarm 的默认模型；独立引擎的模型配置仍由引擎部署管理。沙箱行展示部署状态。
 - 原生 Jiuwen 的会话也能用输入框底栏选中的知识库（本体包选择器只给建模、消费两个智能体）。
 
 ## 生效机制
 
-- 设置页挂载两项时触发 `ui.ready`，插件向 onto-hub 读 `GET /v1/agents`、`GET /v1/shared-settings`，用 `ops.ui.render` 画出列表；开关触发 `ui.change`，插件调 `PUT /v1/agents/{id}` 后重画。
+- 0.1.1 起系统包不再注册旧设置界面，避免 onto-hub 停用时整块显示连接错误；应用插件通过 `plugin.kb_onto.settings` 和 `plugin.kb_onto.agent_toggle` 提供部署状态和开关。
 - 每条用户消息发出前触发 `prompt.context`，插件按会话 ID 读 `GET /v1/sessions/{id}/context`，有选中的知识库或本体包时加一段名为 `kbOntoContext` 的上下文；读不到时不加，消息照常发送。
 - 调 onto-hub 时带 `ONTOHUB_PLUGIN_KEY`；Swarm 可信层打开时另带 `plugin:kb-onto` 身份的委托令牌。
 
 ## 优势
 
-不改 Swarm 的设置页和消息发送：设置项走系统插件的设置槽位，上下文走 `prompt.context`，两类智能体用的是同一份会话选择。
+设置页通过宿主应用插件槽位挂载；系统包保留 `prompt.context`。未配置 onto-hub 时上下文扩展跳过，不影响普通消息。

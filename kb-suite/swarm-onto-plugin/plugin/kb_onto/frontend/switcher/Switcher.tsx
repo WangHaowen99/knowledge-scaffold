@@ -4,18 +4,23 @@
 import { useEffect, useState } from 'react';
 import { AGENT_ORDER, AGENTS, agentOf, disabledTemplates } from '../agents';
 import { hubGet } from '../api';
-import { chooseAgent, useChosenTemplate } from '../hostAdapter';
+import { chooseAgent, useChosenTemplate, pluginRequest } from '../hostAdapter';
+import { AGENT_SETTINGS_CHANGED, type AgentSettingsData } from '../AgentSettings';
 
 /** The expert templates switched off in the settings, read once per mount. */
 function useDisabledTemplates(): Set<string> {
   const [disabled, setDisabled] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     let live = true;
-    hubGet<unknown>('/v1/agents').then((listed) => {
-      if (live) setDisabled(disabledTemplates(listed));
-    }).catch(() => undefined);
+    const update = (data: AgentSettingsData) => { if (live) setDisabled(disabledTemplates(data.agents)); };
+    pluginRequest<AgentSettingsData>('plugin.kb_onto.settings', {}).then(update).catch(() => {
+      hubGet<unknown>('/v1/agents').then(listed => { if (live) setDisabled(disabledTemplates(listed)); }).catch(() => undefined);
+    });
+    const changed = (event: Event) => update((event as CustomEvent<AgentSettingsData>).detail);
+    window.addEventListener(AGENT_SETTINGS_CHANGED, changed);
     return () => {
       live = false;
+      window.removeEventListener(AGENT_SETTINGS_CHANGED, changed);
     };
   }, []);
   return disabled;
