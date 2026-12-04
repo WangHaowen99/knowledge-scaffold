@@ -16,8 +16,9 @@ calls the web UI makes:
   4. the ontology agents' expert packages (建模, 消费, DeepAnalyze; their providers are
      pip-installed in the image): ``agent_templates.delete`` (the copy of an earlier
      image), ``agent_templates.import_local``, ``agent_templates.install``
-  5. the system plugin package kb-onto-settings (settings sections, session context for
-     Jiuwen): ``extensions.v2.install``; the same version already installed is kept
+  5. the system plugin package kb-onto-settings (session context for
+     Jiuwen): ``extensions.v2.install``; the copy an earlier image installed (active, or the same
+     version with other content) is uninstalled first, so the image's content is the one that runs
   6. offers a kb-suite deployment does not want (``config.set``): the free models and
      model-generated next-input suggestions
 
@@ -34,6 +35,7 @@ import os
 import posixpath
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -168,15 +170,27 @@ async def install_custom_agents(client: httpx.AsyncClient, swarm: SwarmClient) -
 
 async def install_experts(swarm: SwarmClient) -> None:
     """Every expert package baked into the image, replacing the copy an earlier image installed."""
+    from jiuwenswarm.common.paths import get_user_workspace_dir
+    try:
+        switches = json.loads((get_user_workspace_dir() / "kb-suite/agent-settings/deployment.json").read_text())
+    except (OSError, ValueError):
+        switches = {}
+    if not isinstance(switches, dict):
+        switches = {}
     for package in sorted(path for path in EXPERTS.iterdir() if (path / "manifest.json").is_file()):
         expert_id = json.loads((package / "manifest.json").read_text(encoding="utf-8"))["name"]
+        if expert_id in {"kb-modeling", "kb-consumer"} and not os.environ.get("ONTOHUB_AGENT_KEY"):
+            logger.info("expert %s skipped: ontology services are disabled", expert_id)
+            continue
         try:
             await swarm.call("agent_templates.delete", {"id": expert_id})
         except RpcFailed:
             pass  # not installed yet
         await swarm.call("agent_templates.import_local", {"path": str(package)})
-        await swarm.call("agent_templates.install", {"id": expert_id})
-        logger.info("expert %s imported and installed", expert_id)
+        if switches.get(expert_id) is not False:
+            await swarm.call("agent_templates.install", {"id": expert_id})
+        logger.info("expert %s imported (%s)", expert_id,
+                    "disabled" if switches.get(expert_id) is False else "installed")
 
 
 def _report_failures(payload: dict) -> list[str]:
@@ -202,11 +216,33 @@ def _already_active(payload: dict) -> list[str]:
     return found
 
 
+def _archive_package_id(archive: Path) -> str:
+    with zipfile.ZipFile(archive) as bundle:
+        manifest = json.loads(bundle.read("manifest.json"))
+    return str((manifest.get("package") or {}).get("id") or "")
+
+
+async def _install_archive(swarm: SwarmClient, archive: Path) -> dict:
+    """Install one package, replacing an installed copy of the same version with other content.
+
+    That copy comes from an image rebuilt without a version bump; the content in the image is the one that runs.
+    """
+    try:
+        return await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)
+    except RpcFailed as exc:
+        package_id = _archive_package_id(archive)
+        if "EXTENSION_PACKAGE_EXISTS" not in str(exc) or not package_id:
+            raise
+        logger.info("system plugin package %s: replacing the installed copy of the same version", package_id)
+        await swarm.call("extensions.v2.uninstall", {"package_id": package_id}, timeout_s=180)
+        return await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)
+
+
 async def install_system_packages(swarm: SwarmClient) -> None:
     """Install the image's system plugin packages; one already active from an earlier start is uninstalled
     and installed again, so the version in the image is the one that runs (as with the expert packages)."""
     for archive in sorted(EXTENSION_PKGS.glob("*.zip")):
-        payload = await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)
+        payload = await _install_archive(swarm, archive)
         for package_id in _already_active(payload):
             await swarm.call("extensions.v2.uninstall", {"package_id": package_id}, timeout_s=180)
             payload = await swarm.call("extensions.v2.install", {"paths": [str(archive)]}, timeout_s=180)

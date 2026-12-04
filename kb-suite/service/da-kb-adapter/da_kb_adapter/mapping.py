@@ -313,6 +313,15 @@ _FOLDER_COUNTERS = {"completed": ("completed",), "processing": ("processing",), 
                     "failed": ("failed",), "cancelled": ("cancelled",)}
 
 
+def document_stats(docs: list[dict]) -> dict:
+    """Overview counters from the complete document snapshot used by folders, including root files."""
+    stats = {"documents": len(docs), "completed": 0, "processing": 0, "queued": 0, "failed": 0, "cancelled": 0}
+    for doc in docs:
+        for field in _FOLDER_COUNTERS.get(doc_status(doc), ()):
+            stats[field] += 1
+    return stats
+
+
 def folders(docs: list[dict]) -> list[dict]:
     """Every folder holding documents, with the documents in it and below it, by status and file type."""
 

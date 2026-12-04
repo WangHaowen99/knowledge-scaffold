@@ -11,6 +11,7 @@ import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locator
 import { declaredActions, declaredViews, has, nativeConfig, offers, useKbScope } from './backend';
 import { docTabs, type DocView } from './docTabs';
 import { rpc } from './rpc';
+import { usePolling } from './usePolling';
 import { errorText, useToast } from './toast';
 import type { ChunkItem, DocumentItem } from './types';
 import { Badge, Button, Empty, Menu, Spinner, Tabs, useConfirm } from './ui';
@@ -224,6 +225,7 @@ export default function DocDrawer({
   docId,
   onClose,
   onChanged,
+  onDeleted,
   features,
   focus: initialFocus,
   mode = 'drawer',
@@ -234,6 +236,7 @@ export default function DocDrawer({
   docId: string;
   onClose: () => void;
   onChanged: () => void;
+  onDeleted?: (id: string) => void;
   features?: string[];
   /** open at this place (evidence of a search hit): the original file where it can show it, else the text */
   focus?: Focus;
@@ -263,18 +266,20 @@ export default function DocDrawer({
   const [chunks, setChunks] = useState<ChunkItem[]>([]);
   const [chunkTotal, setChunkTotal] = useState(0);
   const [loadingChunks, setLoadingChunks] = useState(false);
+  const [acting, setActing] = useState(false);
+  const operation = useRef(false);
+  const currentDoc = useRef(docId);
+  currentDoc.current = docId;
 
   const loadDoc = useCallback(async () => {
     try {
-      setDoc(await rpc.call<DocumentItem>('docs.get', { doc_id: docId }));
+      const fresh = await rpc.call<DocumentItem>('docs.get', { doc_id: docId });
+      if (currentDoc.current === docId && !operation.current) setDoc(fresh);
     } catch (err) {
       notify(errorText(err), true);
     }
   }, [docId, notify]);
 
-  useEffect(() => {
-    void loadDoc();
-  }, [loadDoc]);
 
   // another document opened in the same drawer: drop what was loaded for the previous one
   useEffect(() => {
@@ -305,11 +310,7 @@ export default function DocDrawer({
   }, [doc?.id, focus, showsFile]);
 
   const busy = doc ? statusOf(doc).busy || enrichBusy(doc) : false;
-  useEffect(() => {
-    if (!busy) return;
-    const timer = window.setInterval(() => void loadDoc(), 3000);
-    return () => window.clearInterval(timer);
-  }, [busy, loadDoc]);
+  usePolling(loadDoc, busy ? 3000 : 15000);
 
   const completed = doc?.parse_status === 'completed';
   // question generation is a knowledge base setting (kb-service); with it off a regeneration would do nothing
@@ -364,7 +365,7 @@ export default function DocDrawer({
         setChunks((cur) => (offset === 0 ? res.items : [...cur, ...res.items]));
         setChunkTotal(res.total);
       } catch (err) {
-        notify(errorText(err), true);
+        if (currentDoc.current === docId && !operation.current) notify(errorText(err), true);
       } finally {
         setLoadingChunks(false);
       }
@@ -377,8 +378,12 @@ export default function DocDrawer({
   }, [view, completed, chunks.length, loadChunks]);
 
   const act = async (method: string, done: string, close = false) => {
+    if (operation.current) return;
+    operation.current = true;
+    setActing(true);
     try {
       await rpc.call(method, { doc_id: docId });
+      if (method === 'docs.delete') onDeleted?.(docId);
       notify(done);
       onChanged();
       if (close) onClose();
@@ -386,10 +391,14 @@ export default function DocDrawer({
         setContent(null);
         setChunks([]);
         setBoxChunks(null);
+        operation.current = false;
         void loadDoc();
       }
     } catch (err) {
       notify(errorText(err), true);
+    } finally {
+      operation.current = false;
+      setActing(false);
     }
   };
 
@@ -499,8 +508,8 @@ export default function DocDrawer({
             </button>
           ) : null}
           {can('documents.delete') ? (
-            <button className="icon-btn icon-btn-danger" title="删除" onClick={confirmDelete}>
-              <Trash2 size={15} />
+            <button className="icon-btn icon-btn-danger" title="删除" disabled={acting} onClick={confirmDelete}>
+              {acting ? <Spinner size={15} /> : <Trash2 size={15} />}
             </button>
           ) : null}
           <button className="icon-btn" title="关闭" aria-label="关闭" onClick={onClose}>
@@ -608,7 +617,7 @@ export default function DocDrawer({
         ) : null}
         <ActionButtons actions={docActions} target={{ doc_id: docId }} onDone={actionDone} />
         {can('documents.delete') ? (
-          <Button size="sm" variant="danger" icon={<Trash2 size={13} />} onClick={confirmDelete}>
+          <Button size="sm" variant="danger" disabled={acting} icon={acting ? <Spinner size={13} /> : <Trash2 size={13} />} onClick={confirmDelete}>
             删除
           </Button>
         ) : null}

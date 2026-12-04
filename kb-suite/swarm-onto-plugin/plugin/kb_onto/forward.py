@@ -336,9 +336,15 @@ class Forwarder:
             base = os.getenv(service.url_env, "").strip().rstrip("/")
             if not base:
                 raise RpcError("unavailable", f"{service.url_env} 未配置", 503)
+            key = os.getenv(service.key_env, "").strip()
+            if service.name == "kb" and not key:
+                # Partial deployments omit onto keys; the existing retrieval-only key serves the same API.
+                key = os.getenv("KBS_MCP_KEY", "").strip()
+            if not key:
+                raise RpcError("unavailable", f"{service.key_env} 未配置", 503)
             client = httpx.AsyncClient(
                 base_url=base,
-                headers={"Authorization": f"Bearer {os.getenv(service.key_env, '')}"},
+                headers={"Authorization": f"Bearer {key}"},
                 timeout=httpx.Timeout(60.0, connect=10.0),
                 trust_env=False,
                 transport=self._transport,

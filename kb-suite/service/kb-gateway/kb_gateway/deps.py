@@ -29,6 +29,7 @@ from .config import get_settings
 from .mineru import Checks, Store
 from .registry import Registry
 from .trust import Trust
+from .upload_sessions import UploadSessions
 
 ACTION_OF = {CAP_RETRIEVE: READ, CAP_INGEST: WRITE, CAP_REPROCESS: WRITE, CAP_MANAGE: MANAGE}
 ACTION_WORDS = {READ: "查看", WRITE: "修改", MANAGE: "管理"}
@@ -77,6 +78,7 @@ class State:
     audit: AuditLog = field(default_factory=lambda: AuditLog(Path(get_settings().state_dir) / "audit.jsonl"))
     # document, chunk and upload id -> knowledge base, learnt from the backends' own answers
     owners: _Lru = field(default_factory=_Lru)
+    uploads: UploadSessions = field(default_factory=UploadSessions)
     _kb_ids: tuple[float, list[str]] = (0.0, [])
 
     async def all_kb_ids(self) -> list[str]:

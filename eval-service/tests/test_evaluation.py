@@ -15,6 +15,7 @@ from evaluation.core import Config, Failure, digest
 from evaluation.packages import derive, generate_mapping, unpack
 from evaluation import execution
 from evaluation.execution import report
+from evaluation.run_resources import run_resources
 from evaluation.store import Store
 
 # Provider fields consumer accepts for PUT /agentic/ontologies/{id}/data-source; it rejects any other key.
@@ -34,14 +35,14 @@ def consumer_data_source(body):
     return {'success':True}
 
 
-def synthetic_package(version='0.1.1'):
-    files={'manifest.yaml':yaml.safe_dump(dict(id='knowledge_package_demo',name='Synthetic package',description='Synthetic data',kind='ontology-package',schema_version='0.1',version=version)),
+def synthetic_package(version='0.1.1', package='knowledge_package_demo'):
+    files={'manifest.yaml':yaml.safe_dump(dict(id=package,name='Synthetic package',description='Synthetic data',kind='ontology-package',schema_version='0.1',version=version)),
            'objects/index.md':'# Synthetic objects', 'operations/index.md':'# Synthetic operations',
            'objects/item.md':'# item\n\n# 数据来源\nitems\n\n# 字段\n\n| 英文名称 | 中文名称 | 类型 | 主键 |\n| --- | --- | --- | --- |\n| id | 标识 | string | 是 |\n| value | 值 | string | 否 |\n',
            'index.md':'# Synthetic package'}
     output=io.BytesIO()
     with zipfile.ZipFile(output,'w') as z:
-        for key,value in files.items(): z.writestr('knowledge_package_demo/'+key,value)
+        for key,value in files.items(): z.writestr(package+'/'+key,value)
     return output.getvalue()
 
 
@@ -510,14 +511,21 @@ def test_queue_rejection_does_not_retain_authorization(environment):
     _,app,_,_=environment
     engine=app.state.engine
     with engine.guard:
-        engine.active.add(('owner_demo','active_demo'))
-        try:
-            with pytest.raises(Failure) as error:
-                engine.start('owner_demo','rejected_demo','synthetic-invalid-token')
-            assert error.value.status==409
-            assert ('owner_demo','rejected_demo') not in engine.tokens
-        finally:
-            engine.active.remove(('owner_demo','active_demo'))
+        engine.task_limit=1
+        engine.queue_limit=1
+        occupied=app.state.store.create('owner_demo','runs',{'status':'running','package_ref':{'ontology_id':'package_a'}})
+        waiting=app.state.store.create('owner_demo','runs',{'status':'queued','package_ref':{'ontology_id':'package_b'}})
+        rejected=app.state.store.create('owner_demo','runs',{'status':'interrupted','package_ref':{'ontology_id':'package_c'}})
+        active_key=('owner_demo',occupied['id'])
+        waiting_key=('owner_demo',waiting['id'])
+        engine.active.add(active_key)
+        engine.queued[waiting_key]=time.time()
+        engine.resources[active_key]=run_resources(app.state.store,'owner_demo',occupied)
+        engine.resources[waiting_key]=run_resources(app.state.store,'owner_demo',waiting)
+        with pytest.raises(Failure) as error:
+            engine.start('owner_demo',rejected['id'],'synthetic-invalid-token')
+        assert error.value.status==409 and error.value.code=='evaluation_queue_full'
+        assert ('owner_demo',rejected['id']) not in engine.tokens
 
 
 def test_health_allows_cross_origin_checks_and_client_config_lists_trusted_origins(environment):

@@ -215,6 +215,10 @@ Scenario = Callable[[FakeRun], Awaitable[None]]
 async def demo_scenario(run: FakeRun) -> None:
     """Root → object → evidence search → business query → script (long output) → answer."""
     consumer = run.consumer
+    if not run.ontology_id:
+        await run.say("你好，")
+        run.end("你好，有什么可以帮你？")
+        return
     if run.interaction_response:
         await run.tool("ontology_context", {"ontology_id": run.ontology_id, "resource": "object", "key": "补水泵"},
                        "# 补水泵")

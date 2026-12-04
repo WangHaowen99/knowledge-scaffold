@@ -179,7 +179,7 @@ def kb_config(kb: dict) -> dict:
 
 
 def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int | None = None,
-            documents: int | None = None, queued: int | None = None) -> dict:
+            documents: int | None = None, queued: int | None = None, processing: int | None = None) -> dict:
     """``chunks`` is the chunk total; None (not computed yet) leaves it out of the stats.
 
     ``documents`` is the document total counted from the document list; None falls back to
@@ -188,7 +188,7 @@ def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int
 
     documents = int(kb.get("knowledge_count") or 0) if documents is None else documents
     # WeKnora counts pending + processing here, the same as the contract's "processing"
-    processing = int(kb.get("processing_count") or 0)
+    processing = int(kb.get("processing_count") or 0) if processing is None else processing
     stats = {
         "documents": documents,
         "completed": max(0, documents - processing - failed - cancelled),
@@ -284,7 +284,7 @@ def upload_name(name: str, *, as_text: bool) -> str:
 def display_name(name: str) -> str:
     """A JSON file this adapter handed over as text shows under its own name again."""
 
-    return _JSON_TEXT.sub(r"\1", name)
+    return _JSON_TEXT.sub(r"\1", name).removesuffix(".image-ocr.pdf")
 
 
 def scrub_network(message: str) -> str:
@@ -326,7 +326,10 @@ def doc_view(k: dict, ids: Ids, chunk_count: int | None = None) -> dict:
     kind = k.get("type") or "file"
     file_type = (k.get("file_type") or ("md" if kind == "manual" else "")).lower().lstrip(".")
     title, file_name = k.get("title") or "", k.get("file_name") or ""
-    if kind == "file" and display_name(file_name) != file_name:
+    if kind == "file" and file_name.endswith(".image-ocr.pdf"):
+        title, file_name = display_name(title), display_name(file_name)
+        file_type = file_name.rsplit(".", 1)[-1].lower()
+    elif kind == "file" and display_name(file_name) != file_name:
         title, file_name, file_type = display_name(title), display_name(file_name), "json"
     error = k.get("error_message") or None
     return {
@@ -370,6 +373,17 @@ def in_folder(doc: dict, folder: str, recursive: bool = True) -> bool:
 # document status -> the status counters of a folder; processing also counts queued ones
 _FOLDER_COUNTERS = {"completed": ("completed",), "processing": ("processing",), "pending": ("processing", "queued"),
                     "failed": ("failed",), "cancelled": ("cancelled",)}
+
+
+def document_stats(docs: list[dict]) -> dict:
+    """Overview counts from the same document views used for all folder counters, including root files."""
+    stats = {"documents": len(docs), "completed": 0, "processing": 0, "queued": 0, "failed": 0, "cancelled": 0}
+    for doc in docs:
+        for field in _FOLDER_COUNTERS.get(doc.get("parse_status") or "", ()):
+            stats[field] += 1
+    if all(doc.get("chunk_count") is not None for doc in docs):
+        stats["chunks"] = sum(int(doc["chunk_count"]) for doc in docs)
+    return stats
 
 
 def folders(docs: list[dict]) -> list[dict]:

@@ -1,5 +1,5 @@
 // Uploading into a knowledge base folder: the 上传 menu, the tray of running uploads, the import dialogs.
-import { ChevronDown, FileText, FolderUp, Globe, Minus, Plus, Settings2, Type, Upload } from 'lucide-react';
+import { ChevronDown, File, FileText, Folder, FolderUp, Globe, Minus, Plus, Settings2, Type, Upload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FILE_GROUPS } from './KbConfigForm';
 import { has, nativeConfig, useBackends } from './backend';
@@ -7,11 +7,12 @@ import { unsupportedType } from './fileTypes';
 import { parentUploadFolder } from './folderUpload';
 import { joinFolder } from './folders';
 import { useConfigMeta } from './meta';
-import { rpc } from './rpc';
+import { rpc, RpcError } from './rpc';
 import { errorText, useToast } from './toast';
 import type { KnowledgeBase } from './types';
 import { ACCEPT, MAX_FILE_MB, uploadFile, UploadResultUnknown, type ProcessOverrides } from './upload';
 import { fileTypeSummary, stepNumber, uploadTargetLabel, uploadTypeTag } from './uploadHelpers';
+import { UploadCancelled, UploadQueue } from './uploadQueue';
 import { Badge, Button, Field, Modal, Spinner, Switch } from './ui';
 
 type Tri = 'inherit' | 'on' | 'off';
@@ -278,13 +279,14 @@ function TextModal({ kbId, folder, overrides, onClose, onDone }: { kbId: string;
   );
 }
 
-export type UploadState = { id: number; name: string; progress: number; error?: string; unconfirmed?: boolean; done?: boolean };
+export type UploadState = { id: number; name: string; progress: number; error?: string; unconfirmed?: boolean; cancelled?: boolean; done?: boolean };
 
 export interface Uploader {
   uploads: UploadState[];
   dismiss: (id: number) => void;
   /** files go into ``folder``; a folder selection keeps its subfolders below it */
   start: (files: FileList | File[], folder: string, fromFolder?: boolean) => Promise<void>;
+  pauseFolder: (kbId: string, folder: string) => Promise<() => void>;
   folderBusy: boolean;
   overrides: ProcessOverrides | null;
   setOverrides: (v: ProcessOverrides | null) => void;
@@ -299,6 +301,10 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
   const [folderBusy, setFolderBusy] = useState(false);
   const [overrides, setOverrides] = useState<ProcessOverrides | null>(null);
   const seq = useRef(0);
+  const queue = useRef(new UploadQueue());
+  const folderBatch = useRef(false);
+  const currentKb = useRef(kb?.id);
+  currentKb.current = kb?.id;
   const uploaded = useRef(onUploaded);
   uploaded.current = onUploaded;
   // a backend behind kb-gateway declares its own file types and size limit
@@ -315,48 +321,86 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
   const start = useCallback(
     async (files: FileList | File[], folder: string, fromFolder = false) => {
       const list = Array.from(files);
-      if (!kb || !list.length || (fromFolder && folderBusy)) return;
-      if (fromFolder) setFolderBusy(true);
-      let ok = 0;
-      let unknown = 0;
-      for (const file of list) {
-        const id = ++seq.current;
-        const name = (fromFolder && file.webkitRelativePath) || file.name;
-        setUploads((cur) => [...cur, { id, name, progress: 0 }]);
-        try {
-          const target = fromFolder ? joinFolder(folder, parentUploadFolder(file)) : folder;
-          const refused = unsupportedType(file.name, backend?.file_types);
-          if (refused) throw new Error(refused);
-          await uploadFile(
-            kb.id,
-            file,
-            (ratio) => setUploads((cur) => cur.map((u) => (u.id === id ? { ...u, progress: ratio } : u))),
-            overrides,
-            maxMb,
-            target || undefined,
-          );
-          ok++;
-          setUploads((cur) => cur.map((u) => (u.id === id ? { ...u, progress: 1, done: true } : u)));
-          window.setTimeout(() => setUploads((cur) => cur.filter((u) => u.id !== id)), 4000);
-        } catch (err) {
-          const pending = err instanceof UploadResultUnknown;
-          if (pending) unknown++;
-          setUploads((cur) => cur.map((u) => (u.id === id ? { ...u, error: errorText(err), unconfirmed: pending } : u)));
-        }
-        if (!fromFolder) uploaded.current();
+      if (!kb || !list.length || (fromFolder && folderBatch.current)) return;
+      const batchId = `${Date.now().toString(36)}-${++seq.current}-${Math.random().toString(36).slice(2)}`;
+      let entries;
+      try {
+        entries = list.map((file) => ({ file, target: fromFolder ? joinFolder(folder, parentUploadFolder(file)) : folder }))
+          .map((entry) => ({ ...entry, task: queue.current.add(kb.id, entry.target) }));
+      } catch (err) {
+        notify(errorText(err), true);
+        return;
       }
       if (fromFolder) {
+        folderBatch.current = true;
+        setFolderBusy(true);
+      }
+      const update = (change: (cur: UploadState[]) => UploadState[]) => {
+        if (currentKb.current === kb.id) setUploads(change);
+      };
+      let ok = 0;
+      let unknown = 0;
+      let cancelled = 0;
+      const cancelledFolders = new Set<string>();
+      for (const { file, target, task } of entries) {
+        if (task.signal.aborted || cancelledFolders.has(target)) {
+          cancelled++;
+          // Release entries skipped after another page cancelled this upload batch.
+          await task.run(async () => undefined).catch(() => {});
+          continue;
+        }
+        const id = ++seq.current;
+        const name = (fromFolder && file.webkitRelativePath) || file.name;
+        update((cur) => [...cur, { id, name, progress: 0 }]);
+        const showCancelled = () => update((cur) => cur.map((u) => u.id === id
+          ? { ...u, error: '已取消上传', cancelled: true, unconfirmed: false } : u));
+        task.signal.addEventListener('abort', showCancelled, { once: true });
+        try {
+          await task.run(async (signal) => {
+            const refused = unsupportedType(file.name, backend?.file_types);
+            if (refused) throw new Error(refused);
+            return uploadFile(
+              kb.id,
+              file,
+              (ratio) => update((cur) => cur.map((u) => (u.id === id ? { ...u, progress: ratio } : u))),
+              overrides,
+              maxMb,
+              target || undefined,
+              signal,
+              batchId,
+            );
+          });
+          ok++;
+          update((cur) => cur.map((u) => (u.id === id ? { ...u, progress: 1, done: true } : u)));
+          window.setTimeout(() => update((cur) => cur.filter((u) => u.id !== id)), 4000);
+        } catch (err) {
+          const pending = err instanceof UploadResultUnknown;
+          const stopped = err instanceof UploadCancelled || (err instanceof RpcError && err.code === 'upload_cancelled');
+          if (pending) unknown++;
+          if (stopped) {
+            cancelled++;
+            cancelledFolders.add(target);
+          }
+          update((cur) => cur.map((u) => (u.id === id ? { ...u, error: errorText(err), unconfirmed: pending, cancelled: stopped } : u)));
+        } finally {
+          task.signal.removeEventListener('abort', showCancelled);
+        }
+        if (!fromFolder && currentKb.current === kb.id) uploaded.current();
+      }
+      if (fromFolder) {
+        folderBatch.current = false;
         setFolderBusy(false);
-        const failed = list.length - ok - unknown;
-        notify(`文件夹上传结束：已上传 ${ok} 个，失败 ${failed} 个${unknown ? `，待核对 ${unknown} 个` : ''}`, failed + unknown > 0);
-        if (ok || unknown) uploaded.current();
+        const failed = list.length - ok - unknown - cancelled;
+        notify(`文件夹上传结束：已上传 ${ok} 个，失败 ${failed} 个${cancelled ? `，已取消 ${cancelled} 个` : ''}${unknown ? `，待核对 ${unknown} 个` : ''}`, failed + unknown > 0);
+        if ((ok || unknown) && currentKb.current === kb.id) uploaded.current();
       }
     },
-    [kb, folderBusy, backend?.file_types, overrides, maxMb, notify],
+    [kb, backend?.file_types, overrides, maxMb, notify],
   );
 
   const dismiss = useCallback((id: number) => setUploads((cur) => cur.filter((u) => u.id !== id)), []);
-  return { uploads, dismiss, start, folderBusy, overrides, setOverrides, accept, hint };
+  const pauseFolder = useCallback((kbId: string, folder: string) => queue.current.pause(kbId, folder), []);
+  return { uploads, dismiss, start, pauseFolder, folderBusy, overrides, setOverrides, accept, hint };
 }
 
 /** The 上传 button: choose files or a folder, import a page, paste text, upload options. */
@@ -366,12 +410,14 @@ export function UploadMenu({
   folderLabel,
   uploader,
   onImported,
+  variant = 'menu',
 }: {
   kb: KnowledgeBase;
   folder: string;
   folderLabel: string;
   uploader: Uploader;
   onImported: () => void;
+  variant?: 'menu' | 'empty';
 }) {
   const [open, setOpen] = useState(false);
   const [modal, setModal] = useState<'url' | 'text' | 'options' | null>(null);
@@ -391,16 +437,38 @@ export function UploadMenu({
     };
   }, [open]);
   if (!has(kb, 'ingest.file') && !has(kb, 'ingest.url') && !has(kb, 'ingest.text')) return null;
+  if (variant === 'empty' && !has(kb, 'ingest.file')) return null;
   const pick = (action: () => void) => {
     setOpen(false);
     action();
   };
   return (
-    <div className="upload-menu" ref={ref}>
-      <Button variant="primary" icon={<Upload size={14} />} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>
-        上传
-        <ChevronDown size={13} className="menu-caret" />
-      </Button>
+    <div className={variant === 'empty' ? 'empty-upload-actions' : 'upload-menu'} ref={ref}>
+      {variant === 'empty' ? (
+        <>
+          <Button type="button" className="empty-upload-button" icon={<File size={16} />} onClick={() => fileInput.current?.click()}>
+            选择文件
+          </Button>
+          {canPickFolder ? (
+            <Button
+              type="button"
+              variant="primary"
+              className="empty-upload-button"
+              icon={<Folder size={16} />}
+              disabled={uploader.folderBusy}
+              title={uploader.folderBusy ? '文件夹正在上传' : undefined}
+              onClick={() => folderInput.current?.click()}
+            >
+              选择文件夹
+            </Button>
+          ) : null}
+        </>
+      ) : (
+        <Button variant="primary" icon={<Upload size={14} />} aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>
+          上传
+          <ChevronDown size={13} className="menu-caret" />
+        </Button>
+      )}
       {open ? (
         <div className="upload-pop" role="menu">
           <div className="upload-pop-head" title={folderLabel}>
@@ -541,8 +609,8 @@ export function UploadTray({ uploader }: { uploader: Uploader }) {
                 </span>
                 {u.error ? (
                   <>
-                    <span className={u.unconfirmed ? 'upload-tray-warn' : 'upload-tray-bad'} title={u.error}>
-                      {u.unconfirmed ? '待核对' : u.error}
+                    <span className={u.unconfirmed || u.cancelled ? 'upload-tray-warn' : 'upload-tray-bad'} title={u.error}>
+                      {u.cancelled ? '已取消' : u.unconfirmed ? '待核对' : u.error}
                     </span>
                     <button className="link-btn upload-tray-remove" onClick={() => dismiss(u.id)}>
                       移除

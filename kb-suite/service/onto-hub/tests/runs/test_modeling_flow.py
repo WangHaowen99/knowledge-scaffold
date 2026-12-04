@@ -2,11 +2,12 @@ import json
 
 import pytest
 
-from onto_hub.runs.modeling import NO_DATA_LABEL
+from onto_hub.runs.llm import StructuredModel
+from onto_hub.runs.modeling import NO_DATA_LABEL, wants_build
 
 from .conftest import (KB_CONTEXT, MODELING_CONTEXT, act, card_ids, cards_by_type, events, output_text, start,
                        wait_card, wait_for, wait_state)
-from .fakes import MODELING_PHASE_1, PID
+from .fakes import MODELING_PHASE_1, PID, url
 
 pytestmark = pytest.mark.asyncio
 
@@ -154,6 +155,42 @@ async def test_modeling_answer_check_publish(hub):
     assert (await act(hub, publish["card_id"], "publish")).status_code == 409
 
 
+async def test_small_talk_gets_a_hint_and_starts_no_build(hub):
+    response = await start(hub, agent="modeling", text="你好", context=KB_CONTEXT)
+    run_id = response.json()["run_id"]
+    await wait_state(hub, run_id, {"completed"})
+    assert "我是建模助手" in output_text(await events(hub, run_id))
+    assert hub.registry.called("create_package") == []
+    assert hub.services.workspaces == []
+
+
+async def test_the_model_decides_on_a_short_message_and_a_build_wins_when_it_cannot(hub):
+    hub.runs.s.model = StructuredModel(url("llm"), "test-model", transport=hub.services.transport())
+    hub.services.llm_replies = [{"build": False}]
+    response = await start(hub, agent="modeling", text="今天天气怎么样", context=KB_CONTEXT)
+    await wait_state(hub, response.json()["run_id"], {"completed"})
+    assert hub.services.workspaces == []
+    assert json.loads(hub.services.llm_calls[0]["messages"][1]["content"]) == {"message": "今天天气怎么样"}
+    # no reply from the model (an error): the message is taken for an instruction
+    response = await start(hub, agent="modeling", text="继续", context=KB_CONTEXT, session="s2")
+    await wait_state(hub, response.json()["run_id"], {"waiting_user"})
+    assert len(hub.services.workspaces) == 1
+
+
+async def test_a_long_message_is_a_build_without_asking_the_model():
+    class Model:
+        available = True
+
+        async def ask(self, *args, **kwargs):
+            raise AssertionError("not asked")
+
+    instruction = "把 2025 年检修记录里出现过的设备都整理成对象，补上它们之间的关联关系、巡检规则和故障指标"
+    assert await wants_build(Model(), instruction)
+    assert not await wants_build(Model(), "您好！")
+    assert not await wants_build(None, "谢谢")
+    assert await wants_build(None, "好的")
+
+
 async def test_modeling_without_package_creates_one(hub):
     response = await start(hub, agent="modeling", text="构建运维本体", context=KB_CONTEXT)
     run_id = response.json()["run_id"]
@@ -163,6 +200,8 @@ async def test_modeling_without_package_creates_one(hub):
     context = (await hub.client.get("/v1/sessions/s1/context", headers=hub.headers())).json()
     assert context["package"]["id"].startswith("pkg_new") and context["package"]["mode"] == "base"
     assert "base" not in hub.services.workspaces[0]
+    # the chat message is this run's instruction, not the package's goal: the adapter's default goal is used
+    assert "goal" not in hub.services.workspaces[0]
 
 
 async def test_modeling_needs_write_and_builder(hub):

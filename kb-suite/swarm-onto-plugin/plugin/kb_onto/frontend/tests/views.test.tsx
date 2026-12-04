@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { clockFor } from '../cards/timeline';
 import type { CardClock } from '../cards/timeline';
-import { VIEWS } from '../cards/views';
+import { VIEWS, waitingWords } from '../cards/views';
 import type { ViewProps } from '../cards/views';
 import type { Card } from '../cards/types';
 
@@ -168,6 +168,24 @@ describe('modeling cards', () => {
     expect(render('question', { ...state, answered: true }, 1)).toContain('已确认');
   });
 
+  it('says how long an open question has waited, live only', () => {
+    expect(waitingWords(iso(0), T0 + 20_000, true)).toBe('等你确认');
+    expect(waitingWords(iso(0), T0 + 38 * 60_000 + 5_000, true)).toBe('等你确认 · 已等 38 分钟');
+    expect(waitingWords(iso(0), T0 + 38 * 60_000, false)).toBe('');
+  });
+
+  it('folds an answered question into one line with the choice, and opens it again on click', () => {
+    const state = { t: iso(0), title: '是同一个吗？', options: [{ id: 'a', label: '不同' }, { id: 'b', label: '同一个', recommended: true }],
+      selected: 'a', answered: true };
+    const html = render('question', state, 1, HISTORY);
+    expect(html).toContain('kbo-qsum');
+    expect(html).toContain('<span class="kbo-qsum-t">是同一个吗？</span><span class="kbo-qsum-a">不同</span>');
+    expect(html).not.toContain('kbo-opt');
+    const dropped = render('question', { ...state, selected: undefined, answered: false, withdrawn: true }, 1, HISTORY);
+    expect(dropped).toContain('已失效');
+    expect(dropped).not.toContain('kbo-qsum-a');
+  });
+
   it('shows a question nobody answered as no longer open, with nothing chosen', () => {
     const state = { t: iso(0), title: '是同一个吗？', options: [{ id: 'a', label: '不同' }, { id: 'b', label: '同一个', recommended: true }],
       selected: 'b', answered: false, withdrawn: true };
@@ -256,6 +274,14 @@ describe('consumer cards', () => {
     expect(html).toContain('kbo-evn kbo-q kbo-hot kbo-click');
     expect(html).toContain('<span class="kbo-etg">计算</span>');
     expect(count(html, 'kbo-click')).toBe(2);
+  });
+
+  it('names in the chain head only what the answer had: a package, a data time', () => {
+    const rows = [{ conclusion: { title: '要上报' }, leaves: [{ kind: 'source', title: '规程' }] }];
+    const kbOnly = render('evidence_chain', { t: iso(0), package_version: null, data_as_of: null, rows }, 5);
+    expect(kbOnly).not.toContain('本体包');
+    expect(kbOnly).not.toContain('数据截至');
+    expect(render('evidence_chain', { t: iso(0), package_version: '1.3.0', rows }, 5)).toContain('<em>本体包 v1.3.0</em>');
   });
 
   it('leaves the consumer markers out of the chain labels', () => {

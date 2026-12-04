@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Wed, 2 Dec 2026 17:48:29 +0800
+Subject: [PATCH 9/9] =?UTF-8?q?feat(web):=20=E6=8F=92=E4=BB=B6=E5=9C=A8?=
+ =?UTF-8?q?=E6=96=B0=E4=BC=9A=E8=AF=9D=E7=9A=84=E7=AC=AC=E4=B8=80=E6=9D=A1?=
+ =?UTF-8?q?=E6=B6=88=E6=81=AF=E5=8F=91=E5=87=BA=E5=89=8D=E5=AD=98=E4=B8=8B?=
+ =?UTF-8?q?=E8=BE=93=E5=85=A5=E6=A1=86=E7=9A=84=E9=80=89=E6=8B=A9?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ docs/zh/application-plugins.md                |  1 +
+ jiuwenswarm/channels/web/frontend/src/App.tsx |  8 +++-
+ .../ApplicationPluginOutlet.tsx               |  7 ++++
+ .../src/applicationPlugins/taskOutlets.tsx    | 41 +++++++++++++++++++
+ .../frontend/src/applicationPlugins/types.ts  |  6 +++
+ .../applicationPluginTaskOutlets.test.mjs     | 29 +++++++++++++
+ 6 files changed, 91 insertions(+), 1 deletion(-)
+
+diff --git a/docs/zh/application-plugins.md b/docs/zh/application-plugins.md
+index 86de11dcf..502254e4a 100644
+--- a/docs/zh/application-plugins.md
++++ b/docs/zh/application-plugins.md
+@@ -134,6 +134,7 @@ export const applicationPluginSettings = MyPluginSettings;
+ | `applicationPluginCodeBlocks` | 按语言名渲染 Markdown 代码块（不覆盖 mermaid、svg） |
+ | `applicationPluginConnectorTabs` | **扩展 → 连接器广场** 的页签 |
+ | `applicationPluginSessionIcon(ctx)` | 任务列表每行左侧的图标 |
++| `applicationPluginBeforeFirstMessage(ctx)` | 输入框里新建的会话已经建好、第一条消息发出前调用（`ctx` 为 `{ sessionId, agentTemplateName }`），插件在这里存下输入框里为这个会话选的东西；最多等 5 秒，抛错或超时都照常发送 |
+ 
+ `ctx` 为 `{ agentTemplateName }`：当前会话选中的专家，原生智能体为空。
+ 
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+index 21d1f6422..723b8e0c0 100644
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -238,7 +238,8 @@ import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
+ import { executeDesktopSave } from './utils/desktopSave';
+ import { restoreSessionEquipment } from './utils/enabledExtensions';
+ import { generateUuidV4 } from './utils/uuid';
+-import { ApplicationPluginPages } from './applicationPlugins/ApplicationPluginOutlet';
++import { ApplicationPluginPages, applicationPluginBeforeFirstMessage } from './applicationPlugins/ApplicationPluginOutlet';
++import { sessionAgentTemplateName } from './applicationPlugins/sessionAgent';
+ import { enabledApplicationPlugins } from './applicationPlugins/manifest';
+ import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
+ import type { ApplicationPluginNavKey } from './applicationPlugins/types';
+@@ -4262,6 +4263,11 @@ function AppContent({
+           queueOrAddGoalObjectiveMessage(newSid, messageContent);
+           setGoalObjective(newSid, messageContent);
+         } else {
++          // what a plugin's composer picked for this conversation is stored before the agent reads it
++          await applicationPluginBeforeFirstMessage({
++            sessionId: newSid,
++            agentTemplateName: sessionAgentTemplateName(useSessionStore.getState(), newSid),
++          });
+           chatSent = await sendMessage(messageContent, newSid, mediaItems, undefined, provenance);
+           if (chatSent !== true) {
+             restoreUnsentInput(newSid, messageContent);
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+index 04b1dc64c..c388242cb 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -4,6 +4,7 @@ import type {
+   ApplicationPluginAgentContext,
+   ApplicationPluginConnectorTab,
+   ApplicationPluginContribution,
++  ApplicationPluginFirstMessageContext,
+   ApplicationPluginSettingsProps,
+   ApplicationPluginTaskInputAboveProps,
+   ApplicationPluginTaskInputActionProps,
+@@ -19,6 +20,7 @@ import {
+   mergeTaskInputHidden,
+   pluginCodeBlockRenderer,
+   renderPluginComponents,
++  runBeforeFirstMessage,
+   type TaskOutletModule,
+   type TaskOutlets,
+ } from './taskOutlets';
+@@ -113,6 +115,11 @@ export function applicationPluginConnectorTabs(): readonly ApplicationPluginConn
+   return outlets().connectorTabs;
+ }
+ 
++/** Waits (bounded) for the plugins that store something for a new conversation before its first message. */
++export function applicationPluginBeforeFirstMessage(ctx: ApplicationPluginFirstMessageContext): Promise<void> {
++  return runBeforeFirstMessage(outlets().beforeFirstMessage, ctx);
++}
++
+ /** The icon a plugin shows before a task in the task list; undefined keeps the row as it is. */
+ export function applicationPluginSessionIcon(ctx: ApplicationPluginAgentContext): ReactNode | undefined {
+   return firstAnswer(outlets().sessionIcon, ctx);
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+index 0e2f57e8c..afdea6837 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+@@ -12,6 +12,7 @@ import type {
+   ApplicationPluginAgentContext,
+   ApplicationPluginCodeBlockProps,
+   ApplicationPluginConnectorTab,
++  ApplicationPluginFirstMessageContext,
+   ApplicationPluginTaskInputAboveProps,
+   ApplicationPluginTaskInputChipsProps,
+   ApplicationPluginTaskInputHidden,
+@@ -28,8 +29,12 @@ export interface TaskOutletModule {
+   applicationPluginCodeBlocks?: Record<string, ComponentType<ApplicationPluginCodeBlockProps>>;
+   applicationPluginConnectorTabs?: ApplicationPluginConnectorTab[];
+   applicationPluginSessionIcon?: (ctx: ApplicationPluginAgentContext) => ReactNode | undefined;
++  applicationPluginBeforeFirstMessage?: FirstMessageHook;
+ }
+ 
++/** Runs once a conversation exists and before its first message goes out (store what the composer picked). */
++export type FirstMessageHook = (ctx: ApplicationPluginFirstMessageContext) => Promise<void> | void;
++
+ type AgentQuery<T> = (ctx: ApplicationPluginAgentContext) => T | undefined;
+ 
+ export interface TaskOutlets {
+@@ -41,6 +46,7 @@ export interface TaskOutlets {
+   codeBlocks: Map<string, ComponentType<ApplicationPluginCodeBlockProps>>;
+   connectorTabs: ApplicationPluginConnectorTab[];
+   sessionIcon: AgentQuery<ReactNode>[];
++  beforeFirstMessage: FirstMessageHook[];
+ }
+ 
+ function isComponent(value: unknown): value is ComponentType<never> {
+@@ -64,6 +70,7 @@ export function collectTaskOutlets(modules: readonly TaskOutletModule[]): TaskOu
+     codeBlocks: new Map(),
+     connectorTabs: [],
+     sessionIcon: [],
++    beforeFirstMessage: [],
+   };
+   for (const module of modules) {
+     if (isComponent(module.applicationPluginTaskInputAbove)) outlets.inputAbove.push(module.applicationPluginTaskInputAbove);
+@@ -72,6 +79,9 @@ export function collectTaskOutlets(modules: readonly TaskOutletModule[]): TaskOu
+     if (typeof module.applicationPluginTaskInputHide === 'function') outlets.inputHide.push(module.applicationPluginTaskInputHide);
+     if (typeof module.applicationPluginTaskWelcome === 'function') outlets.welcome.push(module.applicationPluginTaskWelcome);
+     if (typeof module.applicationPluginSessionIcon === 'function') outlets.sessionIcon.push(module.applicationPluginSessionIcon);
++    if (typeof module.applicationPluginBeforeFirstMessage === 'function') {
++      outlets.beforeFirstMessage.push(module.applicationPluginBeforeFirstMessage);
++    }
+     for (const [language, renderer] of Object.entries(module.applicationPluginCodeBlocks ?? {})) {
+       const name = language.trim().toLowerCase();
+       if (name && isComponent(renderer) && !outlets.codeBlocks.has(name)) outlets.codeBlocks.set(name, renderer);
+@@ -158,6 +168,37 @@ export function firstAnswer<T>(queries: readonly AgentQuery<T>[], ctx: Applicati
+   return undefined;
+ }
+ 
++/** How long the first message waits for the plugins' hooks; then it goes out regardless. */
++export const FIRST_MESSAGE_WAIT_MS = 5000;
++
++/** Every plugin's hook, together; one that throws or is slow does not hold the message back. */
++export async function runBeforeFirstMessage(
++  hooks: readonly FirstMessageHook[],
++  ctx: ApplicationPluginFirstMessageContext,
++  waitMs: number = FIRST_MESSAGE_WAIT_MS,
++): Promise<void> {
++  if (hooks.length === 0) return;
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  const all = Promise.all(hooks.map(async (hook) => {
++    try {
++      await hook(ctx);
++    } catch (error) {
++      console.error('[application-plugin] before-first-message hook failed', error);
++    }
++  }));
++  const late = new Promise<void>((resolve) => {
++    timer = setTimeout(() => {
++      console.warn('[application-plugin] before-first-message hooks still running; sending anyway');
++      resolve();
++    }, waitMs);
++  });
++  try {
++    await Promise.race([all.then(() => undefined), late]);
++  } finally {
++    if (timer !== undefined) clearTimeout(timer);
++  }
++}
++
+ /** A code block renderer adapted to the host's fenced-code contract, stable per language. */
+ export function pluginCodeBlockRenderer(
+   language: string,
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
+index 428e99e50..24c0a50af 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
+@@ -59,6 +59,12 @@ export interface ApplicationPluginTaskRuntimeProps {
+ }
+ 
+ /** Which expert a task session runs on; undefined for the native agent (Jiuwen). */
++/** A conversation just created from the composer, before its first message is sent. */
++export interface ApplicationPluginFirstMessageContext {
++  sessionId: string;
++  agentTemplateName?: string;
++}
++
+ export interface ApplicationPluginAgentContext {
+   agentTemplateName?: string;
+ }
+diff --git a/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+index 579f68434..252a66c26 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+@@ -127,3 +127,32 @@ test('plugins see no session while the conversation is not created yet', () => {
+   const props = { hasHistory: true };
+   assert.equal(outlets.pluginProps(props), props);
+ });
++
++test('before the first message every hook runs; a failing or slow one does not hold the message', async () => {
++  const seen = [];
++  const collected = outlets.collectTaskOutlets([
++    { applicationPluginBeforeFirstMessage: async (ctx) => { seen.push(['a', ctx.sessionId, ctx.agentTemplateName]); } },
++    { applicationPluginBeforeFirstMessage: () => { throw new Error('boom'); } },
++    { applicationPluginBeforeFirstMessage: 'not a function' },
++  ]);
++  assert.equal(collected.beforeFirstMessage.length, 2);
++  const quiet = console.error;
++  console.error = () => {};
++  try {
++    await outlets.runBeforeFirstMessage(collected.beforeFirstMessage, { sessionId: 's1', agentTemplateName: 'kb-consumer' });
++  } finally {
++    console.error = quiet;
++  }
++  assert.deepEqual(seen, [['a', 's1', 'kb-consumer']]);
++
++  const warn = console.warn;
++  console.warn = () => {};
++  const started = Date.now();
++  try {
++    await outlets.runBeforeFirstMessage([() => new Promise(() => {})], { sessionId: 's2' }, 30);
++  } finally {
++    console.warn = warn;
++  }
++  assert.ok(Date.now() - started < 1000);
++  await outlets.runBeforeFirstMessage([], { sessionId: 's3' });
++});
+-- 
+2.53.0
+

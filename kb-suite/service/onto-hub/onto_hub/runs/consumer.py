@@ -5,6 +5,9 @@ did into the prototype's cards (``task.js`` ``consumeStream`` / ``consumePanel``
 ``open_package`` → ``datasource_setup`` (when objects lack a mapping) → ``steps`` → ``reasoning_path`` →
 ``answer`` → ``evidence_chain``, with the right panel's reference items.
 
+The package is optional, like the knowledge bases: without one the consumer answers from the question and the
+knowledge base passages, and the package's steps (``open_package``, data sources, the reasoning path) are left out.
+
 The consumer adapter (contract consumer-agent/v1) runs the question; onto-data (ontology-data/v1) holds the
 mappings and the query log; kb-gateway the knowledge base.
 """
@@ -176,7 +179,8 @@ class ConsumerFlow:
         self.package: dict = {}
         self.version_obj: dict = {}
         self.index = EntryIndex([])
-        self.path: ReasoningPath | None = None
+        # without a package the path stays empty and no path card is made
+        self.path = ReasoningPath(self.index, [])
         self.calls: dict[str, dict] = {}
         self.records: list[dict] = []
         self.rules_read: set[str] = set()
@@ -201,16 +205,12 @@ class ConsumerFlow:
 
     async def run(self) -> None:
         try:
-            await self._lock_version()
-            await self._load_package()
-            await self._references()
-            objects = (self.version_obj.get("counts") or {}).get("objects") or len(self.index.of_type("object"))
-            card = await self.ctx.card(ct.OPEN_PACKAGE, {
-                "package": self.package.get("name") or self.pid, "version": self.version, "objects": int(objects),
-                "done": False})
-            engine_session = await self._engine_session()
-            await self.ctx.update_card(card["card_id"], lambda s: s.update(done=True, t_done=iso_now()))
-            await self._check_datasources()
+            if await self._lock_version():
+                engine_session = await self._open_package()
+                await self._check_datasources()
+            else:
+                await self._references()
+                engine_session = await self._engine_session()
             context = await self._search_knowledge()
             await self._run_consumer(engine_session, context)
             await self._finish()
@@ -218,10 +218,22 @@ class ConsumerFlow:
             for task in self.tasks:
                 task.cancel()
 
-    async def _lock_version(self) -> None:
+    async def _open_package(self) -> str:
+        await self._load_package()
+        await self._references()
+        objects = (self.version_obj.get("counts") or {}).get("objects") or len(self.index.of_type("object"))
+        card = await self.ctx.card(ct.OPEN_PACKAGE, {
+            "package": self.package.get("name") or self.pid, "version": self.version, "objects": int(objects),
+            "done": False})
+        engine_session = await self._engine_session()
+        await self.ctx.update_card(card["card_id"], lambda s: s.update(done=True, t_done=iso_now()))
+        return engine_session
+
+    async def _lock_version(self) -> bool:
+        """Lock the chosen package's version into the session; False when no package is chosen."""
         chosen = self.context.get("package") or {}
         if not chosen.get("id"):
-            raise ApiError("bad_request", "请先在输入框下方选择本体包")
+            return False
         self.pid = str(chosen["id"])
         registry = self.s.registry
         self.version = str(chosen.get("version") or await registry.current_version(self.pid) or "")
@@ -239,6 +251,7 @@ class ConsumerFlow:
         await registry.note_question(self.pid, self.version, session_id=self.handle.session_id)
         self.handle.package = {"id": self.pid, "version": self.version}
         self.s.db.set_run_package(self.handle.run_id, self.handle.package)
+        return True
 
     async def _load_package(self) -> None:
         self.package = await self.s.registry.get_package(self.pid) or {"id": self.pid}
@@ -248,17 +261,22 @@ class ConsumerFlow:
         self.path = ReasoningPath(self.index, relations)
 
     async def _engine_session(self) -> str:
+        """The consumer session for the package version, or a package-less one without a package.
+
+        Choosing a package after questions without one starts a new consumer session.
+        """
         engine = self.session.get("engine") or {}
-        profile = f"{self.pid}@{self.version}"
-        if engine.get("consumer_session") and engine.get("profile") == profile:
+        profile = f"{self.pid}@{self.version}" if self.pid else ""
+        if engine.get("consumer_session") and engine.get("profile", "") == profile:
             return str(engine["consumer_session"])
         who = await self.handle.identity.hub()
         settings = self.s.settings
-        await self.s.consumer.put_version(
-            who, self.pid, self.version, zip_url=package_zip_url(settings.public_url, self.pid, self.version),
-            digest=str(self.version_obj.get("digest") or ""),
-            data_gateway={"url": settings.data_gateway_url, "profile": profile,
-                          "token_env": settings.data_gateway_token_env})
+        if self.pid:
+            await self.s.consumer.put_version(
+                who, self.pid, self.version, zip_url=package_zip_url(settings.public_url, self.pid, self.version),
+                digest=str(self.version_obj.get("digest") or ""),
+                data_gateway={"url": settings.data_gateway_url, "profile": profile,
+                              "token_env": settings.data_gateway_token_env})
         session_id = await self.s.consumer.create_session(who, package_id=self.pid, version=self.version,
                                                           title=self.handle.message[:40])
         self.session["engine"] = {**engine, "consumer_session": session_id, "profile": profile}
@@ -438,7 +456,7 @@ class ConsumerFlow:
         """The host's system prompt, then the package's answer guide (ontology-agent/v1 §4), at most 8000 chars."""
         guide_of = getattr(self.s.registry, "answer_guide", None)
         guide = ""
-        if guide_of is not None:
+        if guide_of is not None and self.pid:
             try:
                 guide = str((guide_of(self.pid) or {}).get("text") or "")
             except ApiError:
@@ -857,8 +875,8 @@ class ConsumerFlow:
         await self._mark_rule_hits(hits)
         rows = ans.chain_rows(linking, by_id)
         if rows:
-            await self.ctx.card(ct.EVIDENCE_CHAIN, {"package_version": self.version, "data_as_of": self.data_as_of,
-                                                    "rows": rows})
+            await self.ctx.card(ct.EVIDENCE_CHAIN, {"package_version": self.version or None,
+                                                    "data_as_of": self.data_as_of, "rows": rows})
         await self._references()
 
     def _pin_sources(self, blocks: list[ans.Block], linking: ans.Linking, by_id: dict[str, dict]) -> None:
@@ -914,9 +932,11 @@ class ConsumerFlow:
     # ---- right panel --------------------------------------------------------------------------------
 
     async def _references(self) -> None:
-        name = self.package.get("name") or (self.context.get("package") or {}).get("name") or self.pid
-        items = [{"kind": "package", "id": self.pid, "title": f"{name} v{self.version}", "meta": "本会话锁定此版本",
-                  "locked": True}]
+        items = []
+        if self.pid:
+            name = self.package.get("name") or (self.context.get("package") or {}).get("name") or self.pid
+            items.append({"kind": "package", "id": self.pid, "title": f"{name} v{self.version}",
+                          "meta": "本会话锁定此版本", "locked": True})
         for kb in self.context.get("kbs") or []:
             hits = self.hits_by_kb.get(str(kb.get("kb_id")), 0)
             items.append({"kind": "kb", "id": kb.get("kb_id"), "title": kb.get("name"),

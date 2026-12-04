@@ -219,6 +219,15 @@ def test_folders(call: Any, ext: Any) -> None:
             call("folders.delete", {"kb_id": "k", "path": path})
 
 
+def test_upload_batch_reaches_gateway(call: Any) -> None:
+    call.gateway.routes[("POST", "/v1/uploads")] = reply(201, json={"upload_id": "synthetic-upload"})
+    call("upload.begin", {"kb_id": "k", "file_name": "synthetic.md", "file_size": 8,
+                          "folder_path": "folder-a/child", "upload_batch_id": "synthetic-batch"})
+    body = json.loads(call.gateway.requests[-1].content)
+    assert body["upload_batch_id"] == "synthetic-batch"
+    assert body["folder_path"] == "folder-a/child"
+
+
 def test_evidence_keeps_colons(call: Any) -> None:
     call.gateway.routes[("GET", "/v1/evidence/d1:table:3")] = reply(200, json={"anchor_id": "d1:table:3"})
     assert call("evidence.get", {"anchor_id": "d1:table:3"}) == {"anchor_id": "d1:table:3"}

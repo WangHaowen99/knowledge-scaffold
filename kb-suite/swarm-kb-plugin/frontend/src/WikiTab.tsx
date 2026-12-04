@@ -5,11 +5,13 @@ import remarkGfm from 'remark-gfm';
 import DocDrawer from './DocDrawer';
 import { formatTime } from './format';
 import { rpc } from './rpc';
+import { usePolling } from './usePolling';
+import { wikiRequests } from './wikiRefresh';
 import WikiGraphView from './WikiGraph';
 import { errorText, useToast } from './toast';
 import type { KnowledgeBase, WikiPage, WikiPageItem, WikiPageType, WikiRef, WikiStatus } from './types';
 import { has } from './backend';
-import { Badge, Button, Empty, Field, Spinner, useConfirm } from './ui';
+import { Badge, Button, Empty, Field, Modal, Spinner, useConfirm } from './ui';
 import {
   appendPages,
   contentStartsWith,
@@ -396,19 +398,29 @@ export default function WikiTab({
   const [filter, setFilter] = useState<Filter>('all');
   const [hidden, setHidden] = useState<Set<WikiPageType>>(() => new Set());
   const [q, setQ] = useState('');
+  const [query, setQuery] = useState('');
   const [current, setCurrent] = useState<string | null>(() => initialSlug || cached?.items[0]?.slug || null);
   const [view, setView] = useState<'page' | 'graph'>('page');
   const [doc, setDoc] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
+  const [showProgress, setShowProgress] = useState(false);
   // what the list holds and for which filter, so a refresh keeps the pages 加载更多 added
   const listed = useRef<{ key: string; items: WikiPageItem[] }>({ key: cached ? `${kb.id}|all|` : '', items: cached?.items ?? [] });
-  const requested = useRef('');
-  const searched = useRef(q);
+  const requests = useRef(wikiRequests());
+  const loadingPage = useRef<string | null>(null);
+  requests.current.select(`${kb.id}|${filter}|${q.trim()}`);
+
+  // Wait for typing to settle before starting the one polling loop for this view.
+  useEffect(() => {
+    if (query === q) return;
+    const timer = window.setTimeout(() => setQuery(q), 250);
+    return () => window.clearTimeout(timer);
+  }, [q, query]);
 
   const listPages = useCallback(
     (offset: number, limit: number) =>
-      rpc.call<PageList>('wiki.pages', { kb_id: kb.id, type: filter === 'all' ? undefined : filter, q: q.trim() || undefined, limit, offset }),
-    [kb.id, filter, q],
+      rpc.call<PageList>('wiki.pages', { kb_id: kb.id, type: filter === 'all' ? undefined : filter, q: query.trim() || undefined, limit, offset }),
+    [kb.id, filter, query],
   );
 
   const showList = (key: string, items: WikiPageItem[], next: boolean) => {
@@ -418,18 +430,19 @@ export default function WikiTab({
   };
 
   const load = useCallback(async () => {
-    const key = `${kb.id}|${filter}|${q.trim()}`;
-    requested.current = key;
+    const key = `${kb.id}|${filter}|${query.trim()}`;
+    if (!requests.current.selected(key) || loadingPage.current === key) return;
+    const isCurrent = requests.current.begin(key);
     const kept = listed.current.key === key ? listed.current.items : [];
     const limit = Math.min(MAX_PAGE_LIMIT, Math.max(PAGE_SIZE, kept.length));
     const [st, list] = await Promise.allSettled([rpc.call<WikiStatus>('wiki.status', { kb_id: kb.id }), listPages(0, limit)]);
+    if (!isCurrent()) return;
     if (st.status === 'fulfilled') {
       statusCache.set(kb.id, st.value);
       setStatus(st.value);
     }
     setStatusFailed(st.status === 'rejected');
-    if (requested.current !== key) return;
-    const keep = q.trim() ? null : listKey(kb.id, filter);
+    const keep = query.trim() ? null : listKey(kb.id, filter);
     if (list.status === 'fulfilled') {
       const items = appendPages(list.value.items, kept.length > limit ? kept.slice(limit) : []);
       const next = hasMore(items.length, list.value.total, list.value.items.length, limit);
@@ -443,33 +456,28 @@ export default function WikiTab({
     // with Wiki off a backend may refuse to list pages; the "not enabled" state below says enough
     const failed = st.status === 'rejected' ? st.reason : list.status === 'rejected' && st.value.enabled ? list.reason : null;
     if (failed) notify(errorText(failed), true);
-  }, [kb.id, filter, q, listPages, notify]);
+  }, [kb.id, filter, query, listPages, notify]);
+
+  useEffect(() => () => requests.current.invalidate(), []);
 
   const loadMore = async () => {
     const { key, items } = listed.current;
+    if (loadingMore || !requests.current.selected(key)) return;
+    loadingPage.current = key;
+    const isCurrent = requests.current.begin(key);
     setLoadingMore(true);
     try {
       const res = await listPages(items.length, PAGE_SIZE);
-      if (listed.current.key !== key) return;
+      if (!isCurrent()) return;
       const next = appendPages(listed.current.items, res.items);
       showList(key, next, hasMore(next.length, res.total, res.items.length, PAGE_SIZE));
     } catch (err) {
-      notify(errorText(err), true);
+      if (isCurrent()) notify(errorText(err), true);
     } finally {
+      loadingPage.current = null;
       setLoadingMore(false);
     }
   };
-
-  // only typing waits; a visit or a type filter asks at once
-  useEffect(() => {
-    if (searched.current === q) {
-      void load();
-      return;
-    }
-    searched.current = q;
-    const timer = window.setTimeout(() => void load(), 250);
-    return () => window.clearTimeout(timer);
-  }, [load, q]);
 
   useEffect(() => {
     if (!initialSlug) return;
@@ -484,11 +492,7 @@ export default function WikiTab({
   };
 
   const active = !!status && (status.pending_jobs > 0 || (status.documents.processing ?? 0) > 0 || (status.documents.pending ?? 0) > 0);
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => void load(), 4000);
-    return () => window.clearInterval(timer);
-  }, [active, load]);
+  usePolling(load, active ? 4000 : 15000, query === q);
 
   const rebuild = async (reset: boolean) => {
     if (reset && !(await confirm({ title: '清空重建 Wiki', message: '清空现有 Wiki 页面（包括人工编辑）后，按全部文档重新生成？', confirmLabel: '清空重建' }))) return;
@@ -556,10 +560,9 @@ export default function WikiTab({
             })}
           </div>
           {progress ? (
-            <Badge tone="info">
-              <Spinner size={10} />
-              {progress}
-            </Badge>
+            <button className="link-btn" onClick={() => setShowProgress(true)} aria-label="查看 Wiki 任务">
+              <Badge tone="info"><Spinner size={10} />{progress}</Badge>
+            </button>
           ) : null}
           {failed && status ? <WikiFailures count={failed} errors={status.errors} onOpenDoc={onOpenDoc} /> : null}
           {otherDocs.map(([k, n]) => (
@@ -647,6 +650,19 @@ export default function WikiTab({
         </div>
       )}
       {doc ? <DocDrawer docId={doc} features={kb.features} onClose={() => setDoc(null)} onChanged={() => undefined} /> : null}
+      {showProgress && status ? (
+        <Modal title="Wiki 生成进度" onClose={() => setShowProgress(false)}>
+          <p>文档解析与 Wiki 生成分别执行。解析完成后，Wiki 仍可能在生成或等待重试。</p>
+          <p>待完成任务：{status.pending_jobs}；生成中：{status.documents.processing ?? 0}；排队中：{status.documents.pending ?? 0}；失败：{failed}。</p>
+          {(status.tasks ?? []).map((task) => (
+            <div key={task.id} className="wiki-failed-item">
+              <button className="link-btn" onClick={() => { setShowProgress(false); (onOpenDoc ?? setDoc)(task.id); }}>{task.title}</button>
+              <div className="muted">{task.message}</div>
+            </div>
+          ))}
+          {!(status.tasks?.length) ? <p className="muted">后端尚未提供逐项任务信息，进度会自动刷新。</p> : null}
+        </Modal>
+      ) : null}
     </div>
   );
 }

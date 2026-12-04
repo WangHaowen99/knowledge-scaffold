@@ -55,3 +55,15 @@ def summarize(rows: Iterable[Mapping]) -> list[dict]:
             kind = row["kind"] or "other"
             item["file_types"][kind] = item["file_types"].get(kind, 0) + n
     return [items[path] for path in sorted(items)]
+
+
+def document_stats(rows: Iterable[Mapping]) -> dict:
+    """Overview counters from the same grouped rows as folders, including the root group."""
+    stats = {"documents": 0, **dict.fromkeys(STATUS_FIELDS, 0), "chunks": 0}
+    for row in rows:
+        n = int(row["n"])
+        stats["documents"] += n
+        stats["chunks"] += int(row["chunks"] or 0)
+        for field in _COUNTERS.get(row["parse_status"], ()):
+            stats[field] += n
+    return stats

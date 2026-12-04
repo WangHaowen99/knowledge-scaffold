@@ -192,13 +192,19 @@ async def test_prompt_context_adds_the_session_picks(hub: FakeHub) -> None:
     result = await plugin.on_prompt_context(event, FakeOps("sess-1"), core)
     assert [block.name for block in result.blocks] == ["currentDate", "kbOntoContext"]
     note = result.blocks[1].text
-    for expected in ("示例知识库 / 运行规程（16 份文档）", "示例本体 v1.3.0（锁定此版本", "运行数据库"):
+    for expected in ("示例知识库 / 运行规程（16 份文档）", "示例本体 v1.3.0（锁定此版本"):
         assert expected in note
+    assert "运行数据库" not in note
     assert hub.calls[-1][1] == "/v1/sessions/sess-1/context"
 
     hub.context = None  # no context stored for this session
     assert await plugin.on_prompt_context(event, FakeOps("sess-2"), core) is base
     assert await plugin.on_prompt_context(event, FakeOps(""), core) is base
+
+
+def test_context_text_leaves_out_data_sources() -> None:
+    # data sources are no longer picked under the composer; one left in an older session is not mentioned
+    assert "数据源" not in context_text(CONTEXT)
 
 
 def test_context_text_is_empty_without_picks() -> None:
@@ -215,11 +221,7 @@ def test_create_extension_registers_three_handlers() -> None:
     assert registered == [("ui.ready", "user"), ("ui.change", "user"), ("prompt.context", "user")]
 
 
-def test_manifest_places_two_sections_under_agents() -> None:
+def test_manifest_leaves_settings_to_the_bundled_application() -> None:
     manifest = json.loads((PACKAGE / "manifest.json").read_text(encoding="utf-8"))
-    sections = [item for item in manifest["ui"]["items"] if item.get("kind") == "section"]
-    assert [s["location"] for s in sections] == [
-        {"menu": "agent", "after": "external-cli-agents"},
-        {"menu": "agent", "after": "kb-onto-settings::third-party-agents"},
-    ]
+    assert manifest["ui"]["items"] == []
     assert all((PACKAGE / "assets" / f"{name}.png").is_file() for name in ("kb-modeling", "kb-consumer", "deepanalyze"))

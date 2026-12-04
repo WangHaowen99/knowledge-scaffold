@@ -148,13 +148,13 @@ BASE_FILE_TYPES = ["txt", "md", "markdown", "html", "htm", "xlsx", "xls", "xlsm"
 PARSER_FILE_TYPES = {
     "mineru": ["pdf", "docx", "pptx"],
     "vlm": ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "webp"],
-    "asr": ["mp3", "wav", "m4a", "flac", "aac", "ogg", "mp4", "mov", "avi", "mkv", "webm"],
+    "asr": ["mp3", "wav", "m4a", "flac", "aac", "ogg"],
 }
 ROLE_PARSERS = {"vlm": "vlm", "audio_transcribe": "asr"}
 
 
 def role_parsers(provider_settings: object) -> set[str]:
-    """Parsers a configured model role provides: images need a vision model, audio and video a transcriber."""
+    """Parsers a configured model role provides: images need vision, audio needs a transcriber."""
 
     if not isinstance(provider_settings, dict):
         return set()

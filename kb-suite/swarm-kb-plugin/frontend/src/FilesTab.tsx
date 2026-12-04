@@ -1,6 +1,6 @@
 // The 文件 tab: the knowledge base home (pipeline numbers, status bar, folder cards) or a folder, and its files.
-import { ArrowRight, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ArrowRight, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import DocDrawer from './DocDrawer';
 import type { Focus } from './preview';
 import { WikiPageDrawer } from './WikiTab';
@@ -21,6 +21,7 @@ import {
   type StatusSegment,
 } from './overview';
 import { rpc } from './rpc';
+import { usePolling } from './usePolling';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase, WikiStatus } from './types';
 import { Badge, Empty, Spinner, useConfirm } from './ui';
@@ -48,19 +49,13 @@ function switchesOf(kb: KnowledgeBase): PipelineSwitches {
 /** Wiki pages of a backend whose statistics leave them out, from its Wiki status (the selected knowledge base only). */
 function useWikiPages(kb: KnowledgeBase, wanted: boolean): { enabled: boolean; pages: number; partial: boolean } | null {
   const [found, setFound] = useState<{ kb: string; enabled: boolean; pages: number; partial: boolean } | null>(null);
-  useEffect(() => {
-    if (!wanted) return;
-    let live = true;
-    rpc
-      .call<WikiStatus>('wiki.status', { kb_id: kb.id })
-      .then((st) =>
-        live && setFound({ kb: kb.id, enabled: st.enabled, partial: Boolean(st.partial), pages: Object.values(st.pages ?? {}).reduce((n, v) => n + (v ?? 0), 0) }),
-      )
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [kb.id, wanted]);
+  const load = useCallback(async () => {
+    try {
+      const st = await rpc.call<WikiStatus>('wiki.status', { kb_id: kb.id });
+      setFound({ kb: kb.id, enabled: st.enabled, partial: Boolean(st.partial), pages: Object.values(st.pages ?? {}).reduce((n, v) => n + (v ?? 0), 0) });
+    } catch { /* Optional statistics. */ }
+  }, [kb.id]);
+  usePolling(load, 4000, wanted);
   return found && found.kb === kb.id ? found : null;
 }
 
@@ -304,9 +299,10 @@ export interface FilesTabProps {
   reloadKey: number;
   /** where to open ``openDoc`` (from a search hit's 在目录中打开): its place on the original and its chunk */
   openPlace?: { focus?: Focus; chunkId?: string } | null;
+  emptyAction?: ReactNode;
 }
 
-export default function FilesTab({ kb, folder, tree, node, foldersAvailable, openDoc, onOpenDoc, onSelectFolder, onChanged, reloadKey, openPlace }: FilesTabProps) {
+export default function FilesTab({ kb, folder, tree, node, foldersAvailable, openDoc, onOpenDoc, onSelectFolder, onChanged, reloadKey, openPlace, emptyAction }: FilesTabProps) {
   const notify = useToast();
   const confirm = useConfirm();
   const [docs, setDocs] = useState<DocumentItem[] | null>(null);
@@ -316,6 +312,9 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
   const [listHidden, setListHidden] = useState(() => window.innerWidth < 1360);
   const [wikiPage, setWikiPage] = useState<string | null>(null);
   const [allFolders, setAllFolders] = useState(false);
+  const [acting, setActing] = useState<Set<string>>(() => new Set());
+  const deleted = useRef(new Set<string>());
+  const requestVersion = useRef(0);
   useEffect(() => setAllFolders(false), [kb.id]);
   const filtering = Boolean(query.trim() || status);
   // a folder shows its own files; a filter looks through the folder and everything below it
@@ -326,6 +325,7 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
   const lastTotal = useRef<number | null>(null);
 
   const load = useCallback(async () => {
+    const version = ++requestVersion.current;
     try {
       const res = await rpc.call<{ items: DocumentItem[]; total: number }>('docs.list', {
         kb_id: kb.id,
@@ -335,8 +335,10 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
         recursive: levelOnly ? false : undefined,
         limit: LIST_LIMIT,
       });
-      setDocs(res.items);
-      setTotal(res.total);
+      if (version !== requestVersion.current) return;
+      const items = res.items.filter((d) => !deleted.current.has(d.id));
+      setDocs(items);
+      setTotal(Math.max(0, res.total - (res.items.length - items.length)));
       if (!filtering) {
         if (lastTotal.current !== null && lastTotal.current !== res.total) changed.current();
         lastTotal.current = res.total;
@@ -352,22 +354,23 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
   }, [folder, levelOnly]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), query ? 250 : 0);
-    return () => window.clearTimeout(timer);
-  }, [load, reloadKey, query]);
+    if (reloadKey) void load();
+  }, [reloadKey]);
 
   const busy = (docs ?? []).some((d) => statusOf(d).busy || enrichBusy(d));
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void load();
-      if (busy) changed.current();
-    }, busy ? 3000 : 15000);
-    return () => window.clearInterval(timer);
-  }, [busy, load]);
+  usePolling(load, busy || kb.stats.processing ? 3000 : 10000);
 
   const act = async (method: string, doc: DocumentItem, done: string) => {
+    if (acting.has(doc.id)) return;
+    setActing((ids) => new Set(ids).add(doc.id));
     try {
       await rpc.call(method, { doc_id: doc.id });
+      if (method === 'docs.delete') {
+        deleted.current.add(doc.id);
+        requestVersion.current++;
+        setDocs((items) => items?.filter((item) => item.id !== doc.id) ?? null);
+        setTotal((n) => Math.max(0, n - 1));
+      }
       notify(done);
       void load();
       onChanged();
@@ -378,6 +381,8 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
       }
     } catch (err) {
       notify(errorText(err), true);
+    } finally {
+      setActing((ids) => { const next = new Set(ids); next.delete(doc.id); return next; });
     }
   };
 
@@ -463,7 +468,7 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
           <td onClick={(e) => e.stopPropagation()}>
             <div className="row-actions">
               {has(kb, 'documents.reprocess') ? (
-                <button className="icon-btn" title="重新解析" onClick={() => void act('docs.reprocess', doc, '已重新排队')}>
+                <button className="icon-btn" disabled={acting.has(doc.id)} title="重新解析" onClick={() => void act('docs.reprocess', doc, '已重新排队')}>
                   <RotateCcw size={14} />
                 </button>
               ) : null}
@@ -471,11 +476,12 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
                 <button
                   className="icon-btn"
                   title="删除"
+                  disabled={acting.has(doc.id)}
                   onClick={async () => {
                     if (await confirm({ title: '删除文件', message: `删除「${doc.title}」？删除后不可恢复。` })) void act('docs.delete', doc, '已删除');
                   }}
                 >
-                  <Trash2 size={14} />
+                  {acting.has(doc.id) ? <Spinner size={14} /> : <Trash2 size={14} />}
                 </button>
               ) : null}
             </div>
@@ -576,6 +582,12 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
           focus={openPlace?.focus}
           pickChunk={openPlace?.chunkId}
           onClose={() => onOpenDoc(null)}
+          onDeleted={(id) => {
+            deleted.current.add(id);
+            requestVersion.current++;
+            setDocs((items) => items?.filter((item) => item.id !== id) ?? null);
+            setTotal((n) => Math.max(0, n - 1));
+          }}
           onChanged={() => {
             void load();
             onChanged();
@@ -593,7 +605,9 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
   return (
     <div className="files">
       {empty ? (
-        <Empty icon={<FileText size={36} />} title="这个知识库还没有文件" hint="用右上角的「上传」添加文件、文件夹或网页，也可以把文件直接拖到页面上。" />
+        <div className="files-empty">
+          <Empty icon={<Upload size={28} />} title="还没有文档" action={emptyAction} />
+        </div>
       ) : (
         <>
           {atRoot ? (

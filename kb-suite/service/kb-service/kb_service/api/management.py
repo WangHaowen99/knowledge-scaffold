@@ -251,13 +251,18 @@ async def patch_kb(kb_id: str, body: KbPatch, caller: Caller = Depends(need(auth
 @router.delete("/kbs/{kb_id}", status_code=204)
 async def delete_kb(kb_id: str, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> None:
     await caller.check_kb(kb_id)
-    rows = await db.pool().fetch("SELECT id FROM documents WHERE kb_id = $1 AND deleted_at IS NULL", kb_id)
-    doc_ids = [r["id"] for r in rows]
-    for doc_id in doc_ids:
-        await documents.delete(caller.tenant_id, doc_id)
-    await db.pool().execute(
-        "UPDATE knowledge_bases SET deleted_at = now(), updated_at = now() WHERE id = $1", kb_id
-    )
+    async with db.pool().acquire() as conn:
+        async with conn.transaction():
+            rows = await conn.fetch("SELECT id FROM documents WHERE kb_id = $1 AND deleted_at IS NULL", kb_id)
+            doc_ids = [r["id"] for r in rows]
+            await conn.execute(
+                "UPDATE knowledge_bases SET deleted_at = now(), updated_at = now() WHERE id = $1", kb_id
+            )
+            await documents.delete_many(caller.tenant_id, doc_ids, connection=conn)
+            await jobs.cancel_for_kb(conn, kb_id)
+            await conn.execute(
+                "UPDATE wiki_pages SET deleted_at = now(), updated_at = now() WHERE kb_id = $1 AND deleted_at IS NULL", kb_id
+            )
 
 
 class KbReprocess(BaseModel):
@@ -373,7 +378,7 @@ async def list_folders(kb_id: str, caller: Caller = Depends(need(auth.CAP_RETRIE
         " FROM documents WHERE kb_id = $1 AND deleted_at IS NULL GROUP BY 1, 2, 3",
         kb_id,
     )
-    return {"items": folders.summarize(rows)}
+    return {"items": folders.summarize(rows), "stats": folders.document_stats(rows)}
 
 
 @router.delete("/kbs/{kb_id}/folders", status_code=204)
@@ -392,12 +397,7 @@ async def delete_folder(
     )
     if not rows:
         raise documents.DocumentError(404, "not_found", "文件夹不存在")
-    for row in rows:
-        try:
-            await documents.delete(caller.tenant_id, row["id"])
-        except documents.DocumentError as exc:
-            if exc.status != 404:  # deleted meanwhile
-                raise
+    await documents.delete_many(caller.tenant_id, [row["id"] for row in rows])
 
 
 def _check_size(size: int) -> None:

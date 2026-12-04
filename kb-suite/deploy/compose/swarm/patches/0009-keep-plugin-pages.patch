@@ -1,0 +1,145 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -238,7 +238,7 @@
+ import { executeDesktopSave } from './utils/desktopSave';
+ import { restoreSessionEquipment } from './utils/enabledExtensions';
+ import { generateUuidV4 } from './utils/uuid';
+-import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
++import { ApplicationPluginPages } from './applicationPlugins/ApplicationPluginOutlet';
+ import { enabledApplicationPlugins } from './applicationPlugins/manifest';
+ import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
+ import type { ApplicationPluginNavKey } from './applicationPlugins/types';
+@@ -5295,9 +5295,6 @@
+ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFound && !shouldFullscreen;
+   const isNewSessionPromotion = Boolean(sessionId && sessionIdsCreatedInThisPageRef.current.has(sessionId));
+   const composerFocusKey = showConversationNotFound ? null : `${sessionId}:${composerFocusNonce}`;
+-  const activeApplicationPlugin = visibleApplicationPlugins.find(
+-    (plugin) => plugin.nav_key === activeNav,
+-  );
+   const isExportingShare = exportingShareSessionIds.has(sessionId);
+ 
+   useEffect(() => {
+@@ -5973,11 +5970,7 @@
+             />
+           </div>
+         )}
+-        {activeApplicationPlugin && (
+-          <div className="app-section">
+-            <ApplicationPluginOutlet contribution={activeApplicationPlugin} />
+-          </div>
+-        )}
++        <ApplicationPluginPages plugins={visibleApplicationPlugins} activeNav={activeNav} />
+         {/* 任务功能区的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
+         {webUIPageSection && webUIPage?.slotId === 'task.function.main' ? (
+           <div
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -1,4 +1,4 @@
+-import type { ComponentType, FunctionComponent, ReactNode } from 'react';
++import { useEffect, useState, type ComponentType, type FunctionComponent, type ReactNode } from 'react';
+ 
+ import type {
+   ApplicationPluginAgentContext,
+@@ -161,3 +161,17 @@
+   const Component = bundledComponents.get(contribution.plugin_id);
+   return Component ? <Component /> : null;
+ }
++
++/** Prepare iframe pages at discovery, and retain visited bundled pages across navigation. */
++export function ApplicationPluginPages({ plugins, activeNav }: { plugins: ApplicationPluginContribution[]; activeNav: string }) {
++  const [visited, setVisited] = useState<Set<string>>(() => new Set());
++  useEffect(() => {
++    if (!plugins.some((plugin) => plugin.nav_key === activeNav)) return;
++    setVisited((current) => current.has(activeNav) ? current : new Set(current).add(activeNav));
++  }, [plugins, activeNav]);
++  return plugins.filter((plugin) => plugin.render_mode === 'iframe' || visited.has(plugin.nav_key) || plugin.nav_key === activeNav).map((plugin) => (
++    <div key={plugin.nav_key} className="app-section" style={{ display: plugin.nav_key === activeNav ? undefined : 'none' }}>
++      <ApplicationPluginOutlet contribution={plugin} />
++    </div>
++  ));
++}
+diff --git a/jiuwenswarm/channels/web/frontend/tests/applicationPluginPages.test.mjs b/jiuwenswarm/channels/web/frontend/tests/applicationPluginPages.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/applicationPluginPages.test.mjs
+@@ -0,0 +1,40 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import React, { act } from 'react';
++import { createRoot } from 'react-dom/client';
++import { JSDOM } from 'jsdom';
++import { ApplicationPluginPages } from '../node_modules/.cache/application-pages/Outlet.mjs';
++
++test('iframe pages load before the first visit and retain the same document across menus and manifest refreshes', async () => {
++  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
++  globalThis.window = dom.window;
++  globalThis.document = dom.window.document;
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++  const root = createRoot(document.getElementById('root'));
++  const plugins = [{ plugin_id: 'synthetic', nav_key: 'app:synthetic', title: 'Synthetic', render_mode: 'iframe', entry_url: 'about:blank' }];
++  const render = async (activeNav, items = plugins) => act(async () => {
++    root.render(React.createElement(ApplicationPluginPages, { plugins: items, activeNav }));
++  });
++  try {
++    await render('tasks');
++    const frame = document.querySelector('iframe');
++    assert.ok(frame, 'preloaded before opening the menu');
++    assert.equal(frame.parentElement.style.display, 'none');
++    const originalDocument = frame.contentDocument;
++    await render('app:synthetic');
++    assert.equal(frame.parentElement.style.display, '');
++    await render('experts');
++    assert.equal(frame.parentElement.style.display, 'none');
++    await render('app:synthetic', plugins.map(item => ({ ...item })));
++    assert.equal(document.querySelector('iframe'), frame);
++    assert.equal(frame.contentDocument, originalDocument);
++    await render('tasks', []);
++    assert.equal(document.querySelector('iframe'), null, 'disabled or removed plugins are unmounted');
++  } finally {
++    await act(async () => root.unmount());
++    dom.window.close();
++    delete globalThis.window;
++    delete globalThis.document;
++    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
++  }
++});
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -15,2 +15,3 @@
+     "test:application-plugin-outlets": "esbuild src/applicationPlugins/taskOutlets.tsx src/applicationPlugins/connectorTabRequest.ts --bundle --packages=external --platform=node --format=esm --jsx=automatic --outdir=node_modules/.cache/application-plugin-outlets --out-extension:.js=.mjs && node --test tests/applicationPluginTaskOutlets.test.mjs",
++    "test:application-plugin-pages": "node scripts/build-application-pages.mjs && node --test tests/applicationPluginPages.test.mjs",
+     "test:multimodal-model-dialog": "node --test tests/multimodalModelDialog.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/scripts/build-application-pages.mjs b/jiuwenswarm/channels/web/frontend/scripts/build-application-pages.mjs
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/scripts/build-application-pages.mjs
+@@ -0,0 +1,26 @@
++import { readFile } from 'node:fs/promises';
++import { build } from 'esbuild';
++
++// Vite discovers real bundled plugins in production. This lifecycle test needs
++// only the host outlet, with discovery replaced by an empty synthetic manifest.
++await build({
++  entryPoints: ['src/applicationPlugins/ApplicationPluginOutlet.tsx'],
++  outfile: 'node_modules/.cache/application-pages/Outlet.mjs',
++  bundle: true,
++  packages: 'external',
++  platform: 'node',
++  format: 'esm',
++  jsx: 'automatic',
++  loader: { '.css': 'empty' },
++  plugins: [{
++    name: 'synthetic-plugin-discovery',
++    setup(builder) {
++      builder.onLoad({ filter: /ApplicationPluginOutlet\.tsx$/ }, async ({ path }) => {
++        const source = await readFile(path, 'utf8');
++        const discovery = /const bundledModules = import\.meta\.glob<BundledPluginModule>\([^;]+;/;
++        if (!discovery.test(source)) throw new Error('Bundled plugin discovery changed; update the test loader');
++        return { contents: source.replace(discovery, 'const bundledModules = {};'), loader: 'tsx' };
++      });
++    },
++  }],
++});

@@ -1702,7 +1702,8 @@ def _extended_router() -> APIRouter:
 
     @router.get("/kbs/{kb_id}/folders")
     async def list_folders(kb_id: str) -> dict:
-        return {"items": mapping.folders(await da().documents(ids().inp(kb_id, "知识库")))}
+        docs = await da().documents(ids().inp(kb_id, "知识库"))
+        return {"items": mapping.folders(docs), "stats": mapping.document_stats(docs)}
 
     @router.delete("/kbs/{kb_id}/folders", status_code=204)
     async def delete_folder(kb_id: str, path: str = "") -> Response:

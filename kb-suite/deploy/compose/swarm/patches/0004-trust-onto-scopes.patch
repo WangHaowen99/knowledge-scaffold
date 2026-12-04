@@ -205,7 +205,7 @@ index 61543c41d..d320a8e74 100644
 +
 +
 +def test_audiences_come_from_the_environment_plus_delegated_connectors():
-+    base = {"JIUWENSWARM_TRUST_MODE": "on", "JIUWENSWARM_TRUST_IDENTITY_JWKS_URL": "http://x"}
++    base = {"JIUWENSWARM_TRUST_MODE": "on", "JIUWENSWARM_TRUST_IDENTITY_JWKS_URL": "http://identity.example.com"}
 +    config = TrustConfig.from_env(base)
 +    assert {"kb-gateway", "onto-hub", "onto-data", "ks-auth"} <= set(config.audiences)
 +    config = TrustConfig.from_env({**base, "JIUWENSWARM_TRUST_AUDIENCES": "kb-gateway, extra",

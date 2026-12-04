@@ -12,6 +12,10 @@ version per workspace:
 The cost is one import per user and version, and the consumer's limit of workspaces per owner
 (``WORKSPACE_MAX_COUNT``, default 50) has to be raised for many versions; hitting it is reported as a
 conflict with that hint.
+
+A session without a package (package_id and version both empty) goes to the user's package-less workspace:
+nothing imported, no data source, and its runs select no ontology, so the consumer answers from the question
+and the context onto-hub sends along.
 """
 
 from __future__ import annotations
@@ -45,6 +49,8 @@ logger = logging.getLogger(__name__)
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _LIMIT_HINT = "上限"
 CATALOG_TIMEOUT_S = 10
+# the digest of a package-less workspace once it exists in the consumer: nothing imported, nothing to refresh
+NO_PACKAGE_DIGEST = "none"
 
 
 def user_key(caller: Caller) -> tuple[str, str]:
@@ -162,8 +168,8 @@ class Workspaces:
         Returns the workspace and a notice ("" when nothing worth telling happened).
         """
         tenant, user = user_key(caller)
-        package = self.store.package(package_id, version)
-        if package is None:
+        package = self.store.package(package_id, version) if package_id else None
+        if package_id and package is None:
             raise ApiError("conflict", f"{package_id}@{version} 还没推送到消费适配服务（PUT /v1/packages/…）")
         notice = ""
         async with self._lock(("workspace", tenant, user, package_id, version)):
@@ -196,7 +202,14 @@ class Workspaces:
             current = self.store.workspace(workspace_id)
             return await with_engine_token(self.auth, caller, lambda token: self._prepare(token, current, package))
 
-    async def _prepare(self, token: str, workspace: WorkspaceRow, package: PackageRow) -> WorkspaceRow:
+    async def _prepare(self, token: str, workspace: WorkspaceRow, package: PackageRow | None) -> WorkspaceRow:
+        if package is None:
+            if not workspace.digest:
+                await self._create_engine_workspace(token, workspace)
+                self.store.set_imported(workspace.workspace_id, digest=NO_PACKAGE_DIGEST, engine_ontology_id="",
+                                        engine_version="")
+                workspace = self.store.workspace(workspace.workspace_id)
+            return workspace
         changed = workspace.digest != package.digest
         if not workspace.digest:
             await self._create_engine_workspace(token, workspace)
@@ -210,8 +223,8 @@ class Workspaces:
 
     async def _create_engine_workspace(self, token: str, workspace: WorkspaceRow) -> None:
         suffix = f" #{workspace.shard + 1}" if workspace.shard else ""
-        await self._create_named_workspace(token, workspace.workspace_id,
-                                           f"kb-suite {workspace.package_id}@{workspace.version}{suffix}",
+        label = f"{workspace.package_id}@{workspace.version}" if workspace.package_id else "无本体包"
+        await self._create_named_workspace(token, workspace.workspace_id, f"kb-suite {label}{suffix}",
                                            "kb-suite 消费会话的工作空间（由消费适配服务管理）")
 
     async def _create_named_workspace(self, token: str, workspace_id: str, name: str, description: str) -> None:
@@ -328,9 +341,13 @@ class Workspaces:
     # ---- sessions -------------------------------------------------------------------------------
 
     async def create_session(self, caller: Caller, package_id: str, version: str, title: str) -> dict[str, Any]:
+        if bool(package_id) != bool(version):
+            raise ApiError("bad_request", "package_id 和 version 要么都给，要么都不给")
         tenant, user = user_key(caller)
         workspace, notice = await self.ensure(caller, package_id, version, new_session=True)
-        body: dict[str, Any] = {"selected_ontology_id": workspace.engine_ontology_id}
+        body: dict[str, Any] = {}
+        if workspace.engine_ontology_id:
+            body["selected_ontology_id"] = workspace.engine_ontology_id
         if title:
             body["title"] = title[:200]
 
@@ -344,7 +361,7 @@ class Workspaces:
         locked = str(metadata.get("selected_ontology_version") or "")
         if not engine_session_id:
             raise ApiError("unavailable", "消费端没有返回会话编号")
-        if locked != workspace.engine_version:
+        if package_id and locked != workspace.engine_version:
             raise ApiError("conflict", f"消费端会话锁定的版本是 {locked or '（空）'}，不是 {workspace.engine_version}")
         session_id = "cs_" + uuid.uuid4().hex
         self.store.add_session(SessionRow(session_id, tenant, user, package_id, version, workspace.workspace_id,
