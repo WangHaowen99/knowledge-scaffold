@@ -80,7 +80,9 @@ When a delegated run continues into the next turn, DA replays `workflow_start` a
 
 ## Which knowledge bases a turn searches
 
-In order: `kb_ids` in the turn's metadata; the knowledge bases picked under the composer for this Swarm session, which onto-hub keeps (`GET <hub_url>/v1/sessions/<host session id>/context`, contract `ontology-agent/v1` §3; a folder pick narrows to its knowledge base only); `kb_ids` from the start context or config; every knowledge base in the catalog. The picks are read before each turn with the `hub_key_env` key (default `ONTOHUB_AGENT_KEY`) and, with Swarm trust on, a delegation token for `audience=onto-hub`, `scope=onto:read`. Without `hub_url` (default `ONTOHUB_URL`), or when onto-hub cannot answer, the turn goes on with the next source.
+In order: `kb_ids` in the turn's metadata; knowledge bases picked under the composer for this Swarm session; `kb_ids` from the start context or config; every knowledge base in the catalog. A folder pick narrows to its knowledge base only. Picks are read before each turn from kb-gateway at `GET /v1/sessions/<host session id>/knowledge-context`, using `kb_catalog_key_env` (default `KBS_MCP_KEY`) and a delegation token for `audience=kb-gateway`, `scope=kb:read`, scoped to the host session. `kb_gateway_url` comes from explicit config or `DA_KB_GATEWAY_URL` (the compatible Loop Forest provider uses `LF_KB_GATEWAY_URL`), otherwise from the catalog URL without `/v1/kbs`.
+
+If no gateway URL is available or the context returns 404, older sessions can read the legacy onto-hub context with `hub_url` / `hub_key_env`. A saved empty selection returns 200 and never revives the legacy choice. A context read failure keeps the remaining source precedence; ontology agent execution and package state are unchanged.
 
 ## Who a turn runs for (Swarm trust)
 
@@ -95,7 +97,7 @@ DA-java sends its own service key and its session id on knowledge-tool calls; it
 | `trust_principal` | — | principal token from a plugin host; not shown in `repr` |
 | `trust_ticket` | `env["SWARM_TRUST_TICKET"]` | a team member's ticket; not shown in `repr` |
 | `trust_url` | `env["SWARM_TRUST_URL"]`, `$SWARM_TRUST_URL`, `http://127.0.0.1:$FRONTEND_PORT` | Swarm's web port inside its container |
-| `kb_gateway_url` | `kb_catalog_url` without `/v1/kbs` | where the session is bound |
+| `kb_gateway_url` | engine `KB_GATEWAY_URL` variable, then `kb_catalog_url` without `/v1/kbs` | session binding and independent composer picks |
 
 Without a principal or ticket nothing of this happens. A Swarm without the token endpoint (404) also leaves the turn as before. Any other refusal by Swarm or the gateway fails the turn with `TRUST_REFUSED` before DA runs.
 

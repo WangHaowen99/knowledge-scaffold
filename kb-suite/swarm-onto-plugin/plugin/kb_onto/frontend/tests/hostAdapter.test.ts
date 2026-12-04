@@ -131,3 +131,18 @@ describe('leaving the task page', () => {
     stop();
   });
 });
+
+
+describe('execution engine identity', () => {
+  it('keeps the DeepAnalyze switch selected when a native expert is attached', async () => {
+    const host = await import('../hostAdapter');
+    const { useSessionStore } = await import('@/stores/sessionStore');
+    useSessionStore.getState().setMode('session_demo', 'agent');
+    useSessionStore.getState().setAgentSelectionIntent('session_demo', {
+      kind: 'select', id: 'expert_demo', runtimeTemplateId: 'deepanalyze',
+    });
+    expect(host.executionTemplateName(useSessionStore.getState().runtimes.session_demo)).toBe('deepanalyze');
+    useSessionStore.getState().setAgentSelectionIntent('session_demo', { kind: 'clear' });
+    expect(host.executionTemplateName(useSessionStore.getState().runtimes.session_demo)).toBeNull();
+  });
+});

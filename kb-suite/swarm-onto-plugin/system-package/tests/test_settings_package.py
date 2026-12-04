@@ -225,3 +225,67 @@ def test_manifest_leaves_settings_to_the_bundled_application() -> None:
     manifest = json.loads((PACKAGE / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["ui"]["items"] == []
     assert all((PACKAGE / "assets" / f"{name}.png").is_file() for name in ("kb-modeling", "kb-consumer", "deepanalyze"))
+
+
+@pytest.mark.asyncio
+async def test_native_prompt_context_uses_gateway_without_ontology(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ONTOHUB_URL", raising=False)
+    monkeypatch.delenv("ONTOHUB_PLUGIN_KEY", raising=False)
+    monkeypatch.setenv("KBONTO_KBGW_URL", "https://gateway.example.org")
+    monkeypatch.setenv("KBS_MCP_KEY", secrets.token_hex(16))
+    calls = []
+    delegations = []
+    from kb_onto_settings import hub as hub_module
+    def issue(user, scopes, session, audience):
+        delegations.append((user, scopes, session, audience))
+        return {"X-Delegation-Token": "synthetic-delegation"}
+    monkeypatch.setattr(hub_module, "_issue", issue)
+
+    def answer(request):
+        calls.append(request)
+        return httpx.Response(200, json={"kbs": [{"kb_id": "synthetic-kb", "name": "Synthetic knowledge"}]})
+
+    plugin = ext.KbOntoSettings(OntoHub(transport=httpx.MockTransport(answer)))
+    base = PromptContextResult(blocks=[PromptContextBlock(name="existing", text="keep")], instructionFiles=None)
+    async def core(_event): return base
+    result = await plugin.on_prompt_context(SimpleNamespace(), FakeOps("synthetic-session"), core)
+    assert "synthetic-kb" in result.blocks[-1].text
+    assert result.blocks[0] == base.blocks[0]
+    assert calls[0].url.path == "/v1/sessions/synthetic-session/knowledge-context"
+    assert calls[0].headers["x-delegation-token"] == "synthetic-delegation"
+    assert delegations == [("", frozenset({"kb:read"}), "synthetic-session", "kb-gateway")]
+
+
+@pytest.mark.asyncio
+async def test_gateway_empty_context_overrides_legacy_native_selection(hub: FakeHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KBONTO_KBGW_URL", "https://gateway.example.org")
+    monkeypatch.setenv("KBS_MCP_KEY", secrets.token_hex(16))
+    def answer(request):
+        if request.url.host == "gateway.example.org":
+            return httpx.Response(200, json={"kbs": []})
+        return hub.handle(request)
+    client = OntoHub(transport=httpx.MockTransport(answer))
+    assert await client.prompt_context("", "synthetic-session") == {"kbs": []}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", ["modeling", "consumer"])
+async def test_ontology_context_keeps_package_and_lock(hub: FakeHub, monkeypatch: pytest.MonkeyPatch, agent: str) -> None:
+    monkeypatch.setenv("KBONTO_KBGW_URL", "https://gateway.example.org")
+    monkeypatch.setenv("KBS_MCP_KEY", secrets.token_hex(16))
+    hub.context = {**CONTEXT, "agent": agent}
+    client = OntoHub(transport=httpx.MockTransport(hub.handle))
+    assert await client.prompt_context("", "synthetic-session") == hub.context
+    assert len(hub.calls) == 1 and hub.calls[0][1].endswith("/context")
+
+
+@pytest.mark.asyncio
+async def test_missing_gateway_context_preserves_legacy_native_session(hub: FakeHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KBONTO_KBGW_URL", "https://gateway.example.org")
+    monkeypatch.setenv("KBS_MCP_KEY", secrets.token_hex(16))
+    def answer(request):
+        if request.url.host == "gateway.example.org":
+            return httpx.Response(404)
+        return hub.handle(request)
+    client = OntoHub(transport=httpx.MockTransport(answer))
+    assert await client.prompt_context("", "synthetic-session") == CONTEXT

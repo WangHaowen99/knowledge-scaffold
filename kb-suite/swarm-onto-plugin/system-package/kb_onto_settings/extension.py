@@ -118,10 +118,10 @@ class KbOntoSettings:
         session = getattr(ops, "session_context", None)
         session_id = str(getattr(session, "session_id", "") or "")
         hub = self.hub()
-        if not session_id or not hub.configured:
+        if not session_id:
             return result
         try:
-            context = await hub.session_context(_request_user(), session_id)
+            context = await hub.prompt_context(_request_user(), session_id)
         except HubError as exc:
             logger.info("[kb-onto-settings] no session context for the message: %s", exc)
             return result

@@ -21,7 +21,7 @@ const SIDES = {
   proto: {
     url: (q) => `${PROTO}/#/task?${q}`,
     kb: '[data-k="cb:kb"]', pkg: '[data-k="cb:pkg"]', pkver: '[data-k="pkver"]',
-    folder: '.pop .kr.sub', pkgRow: '.pop .pr', input: '#cin',
+    kbRow: '.pop .kr:not(.sub)', pkgRow: '.pop .pr', input: '#cin',
     dsAi: '[data-k="ds-ai"]', dsOk: '[data-k="ds-ok"]', opt0: '[data-k="dq-opt:0"]', dqOk: '[data-k="dq-ok"]', pub: '[data-k="pub"]',
     cite: '[data-k="cite:p12"]', evQ: '.evn[data-k="ev:q"]', evCalc: '.evn[data-k="ev:calc"]', drClose: '[data-k="dr-x"]',
     drawer: '.drawer', steps: '.steps', path: '.mcard:has(.pcv)', answer: '.am > .bd', chain: '.evcard',
@@ -31,7 +31,7 @@ const SIDES = {
   preview: {
     url: (q) => `${PREVIEW}/?${q}`,
     kb: '.kbo-toolbar .kbo-tb:nth-child(1)', pkg: '.kbo-toolbar .kbo-tb:nth-child(2)', pkver: '.kbo-vs',
-    folder: '.kbo-kr.kbo-sub', pkgRow: '.kbo-pop .kbo-pr', input: '#cin',
+    kbRow: '.kbo-kr', kbConfirm: '.kbo-pickconfirm', pkgRow: '.kbo-pop .kbo-pr', input: '#cin',
     dsAi: '.kbo-dopt .kbo-o:first-child', dsOk: '.kbo-cact .kbo-pri', opt0: '.kbo-opt', dqOk: '.kbo-dq .kbo-pri',
     pub: '.kbo-pubact .kbo-pri', cite: '.kbo-ct[data-evidence="ev-p12"]', evQ: '.kbo-evn[data-evidence="ev-q"]',
     evCalc: '.kbo-evn[data-evidence="ev-calc"]', drClose: '.kbo-drawer .kbo-ib',
@@ -56,7 +56,8 @@ const SCENARIOS = {
     await open(page, s, 'agent=consume&cur=1.3.0');
     await click(page, s.kb, 400);
     await shot('popover-kb', COMPOSER);
-    await click(page, s.folder, 300);
+    await click(page, s.kbRow, 300);
+    if (s.kbConfirm) await click(page, s.kbConfirm, 300);
     await click(page, s.pkg, 400);
     await click(page, s.pkver, 400);
     await shot('popover-package-versions', { ...COMPOSER, width: 860 });

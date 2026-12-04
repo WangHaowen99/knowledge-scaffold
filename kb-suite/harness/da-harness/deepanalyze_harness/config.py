@@ -36,6 +36,7 @@ ENV_FALLBACKS = {
     "kb_ids": "KB_IDS",
     "kb_catalog_url": "KB_CATALOG_URL",
     "kb_catalog_key_env": "KB_CATALOG_KEY_ENV",
+    "kb_gateway_url": "KB_GATEWAY_URL",
     "mcp_bridge_host": "MCP_BRIDGE_HOST",
 }
 
@@ -86,8 +87,7 @@ class DeepAnalyzeConfig:
     trust_url: str = ""
     # kb-gateway for the session binding; default: ``kb_catalog_url`` without ``/v1/kbs``
     kb_gateway_url: str = ""
-    # onto-hub, where the composer keeps the knowledge bases picked for a Swarm session (ontology-agent/v1 §3):
-    # a turn searches those when the user picked any. Default ``ONTOHUB_URL``; empty: no picks are read.
+    # Legacy composer context, read only when the independent gateway context does not exist.
     hub_url: str = ""
     hub_key_env: str = "ONTOHUB_AGENT_KEY"
     # Environment handed over by the host; consulted for secrets.

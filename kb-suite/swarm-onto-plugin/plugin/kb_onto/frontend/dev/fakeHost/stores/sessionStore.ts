@@ -1,7 +1,7 @@
 // Preview stand-in for Swarm's session store: the agent mode and expert choice per session.
 import { createStore } from '../store';
 
-export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string };
+export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string; runtimeTemplateId?: string };
 interface Runtime { mode: string; agentSelectionIntent: AgentSelectionIntent }
 interface State {
   runtimes: Record<string, Runtime | undefined>;

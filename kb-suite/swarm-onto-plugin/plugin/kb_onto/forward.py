@@ -67,6 +67,7 @@ KEPT_HEADERS = ("etag", "x-package-digest", "x-entry-id", "content-type")
 _BAD_PATH_CHARS = re.compile(r"[?#%\\\x00-\x1f\x7f]")
 _QUERY_KEY = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _IF_MATCH = re.compile(r"^[\x21-\x7e]{1,200}$")
+_SESSION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
 _STATUS_CODES = {400: "bad_request", 401: "auth_required", 403: "forbidden", 404: "not_found", 409: "conflict",
                  413: "payload_too_large", 501: "unsupported"}
 
@@ -115,6 +116,20 @@ class RpcError(Exception):
         self.code = code
         self.message = message
         self.status = status
+
+
+def _assert_session_owner(session_id: str, token: str) -> None:
+    """A signed-in page may persist choices only for its own Swarm conversation."""
+    if not token:
+        return
+    try:
+        from jiuwenswarm.trust.runtime import session_owner_denial
+    except ImportError:
+        return  # An unpatched host delegates session ownership to the upstream store.
+    user = str(trust.claims_of(token).get("sub") or "")
+    reason = session_owner_denial(session_id, user)
+    if reason:
+        raise RpcError("forbidden", "不能修改其他用户的会话知识选择", 403)
 
 
 def service_of(name: Any) -> Service:
@@ -390,6 +405,64 @@ class Forwarder:
         except httpx.HTTPError as exc:
             logger.info("[kb-onto] %s unreachable: %s", service.name, type(exc).__name__)
             raise RpcError("unavailable", f"{service.name} 暂时连不上", 503) from exc
+
+    async def knowledge_context(self, principal: str, params: dict[str, Any]) -> dict[str, Any]:
+        """The caller's session knowledge selection; no ontology service is needed.
+
+        The endpoint and methods are fixed here. General kb forwarding remains
+        read-only and cannot write arbitrary gateway routes.
+        """
+        session_id = params.get("session_id")
+        if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
+            raise RpcError("bad_request", "session_id 不合法")
+        method = params.get("method", "GET")
+        if method not in ("GET", "PUT"):
+            raise RpcError("bad_request", "会话知识选择只允许 GET 或 PUT")
+        body = params.get("body")
+        if method == "PUT" and (not isinstance(body, dict) or set(body) != {"kbs"}):
+            raise RpcError("bad_request", "会话知识选择只接受 kbs")
+        service = SERVICES["kb"]
+        try:
+            token = await self._delegations["kb"].token(principal, session=session_id)
+        except trust.TrustRefused as exc:
+            raise RpcError("trust_refused", str(exc), 403) from exc
+        _assert_session_owner(session_id, token)
+        headers = {trust.DELEGATION_HEADER: token} if token else {}
+        content = check_body(body) if method == "PUT" else None
+        if content is not None:
+            headers["Content-Type"] = "application/json"
+        path = f"/v1/sessions/{session_id}/knowledge-context"
+        try:
+            async with self.client(service).stream(method, path, content=content, headers=headers) as response:
+                data = await read_capped(response, MAX_RESPONSE)
+                reply = {"status": response.status_code,
+                         "body": decode_body(response.headers.get("content-type", "").split(";")[0].strip().lower(), data),
+                         "headers": kept_headers(response.headers)}
+        except httpx.HTTPError as exc:
+            raise RpcError("unavailable", "知识库会话设置暂时连不上", 503) from exc
+        if method == "GET" and reply["status"] == 404:
+            return await self._legacy_knowledge_context(principal, session_id, reply)
+        return reply
+
+    async def _legacy_knowledge_context(self, principal: str, session_id: str, missing: dict) -> dict:
+        """Read an older native-agent choice without moving ontology agents' state."""
+        if not os.getenv("KBONTO_HUB_URL") or not os.getenv("KBONTO_HUB_KEY"):
+            return missing
+        legacy = await self.request(principal, {"service": "hub", "method": "GET",
+                                                "path": f"/v1/sessions/{session_id}/context"})
+        if legacy["status"] != 200 or not isinstance(legacy["body"], dict):
+            return missing if legacy["status"] == 404 else legacy
+        context = legacy["body"]
+        if context.get("agent") not in (None, ""):
+            return missing
+        catalog = await self.request(principal, {"service": "kb", "method": "GET", "path": "/v1/kbs"})
+        if catalog["status"] != 200 or not isinstance(catalog["body"], dict):
+            return catalog
+        allowed = {item.get("id") for item in (catalog["body"].get("items") or []) if isinstance(item, dict)}
+        kbs = [item for item in (context.get("kbs") or [])
+               if isinstance(item, dict) and item.get("kb_id") in allowed]
+        return {"status": 200, "body": {"agent": None, "kbs": kbs, "package": None,
+                                         "connectors": [], "locked": False}, "headers": {}}
 
     async def whoami(self, principal: str) -> dict[str, Any]:
         """``plugin.kb_onto.whoami``: who onto-hub will see; ``local`` without Swarm trust."""

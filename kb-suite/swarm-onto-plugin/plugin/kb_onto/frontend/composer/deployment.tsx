@@ -1,7 +1,8 @@
-// Composer picks are stored by onto-hub; partial deployments keep the host composer unchanged.
+// Only modeling/consumer package contexts depend on the optional ontology services.
 import { useEffect, useSyncExternalStore } from 'react';
 import { AGENT_SETTINGS_CHANGED, type AgentSettingsData } from '../AgentSettings';
 import { pluginRequest } from '../hostAdapter';
+import { agentOf, isOntologyAgent } from '../agents';
 import { beforeFirstMessage } from './context';
 import { TaskInputChips, TaskInputToolbar, type ChipsProps, type ToolbarProps } from './Toolbar';
 
@@ -15,7 +16,10 @@ function update(available: boolean): void {
 }
 
 /** One deployment lookup shared by the toolbar, chips and first-message hook. */
-export function composerAvailable(): Promise<boolean> {
+export function composerAvailable(agentTemplateName?: string): Promise<boolean> {
+  const agent = agentOf(agentTemplateName);
+  if (!agent) return Promise.resolve(false);
+  if (!isOntologyAgent(agent)) return Promise.resolve(true);
   if (!pending) {
     pending = pluginRequest<AgentSettingsData>('plugin.kb_onto.settings', {})
       .then((data) => { update(data.ontology_enabled === true); return enabled; })
@@ -37,19 +41,21 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-function useComposerAvailable(): boolean {
-  useEffect(() => { void composerAvailable(); }, []);
-  return useSyncExternalStore(subscribe, () => enabled, () => enabled);
+function useComposerAvailable(agentTemplateName?: string): boolean {
+  useEffect(() => { void composerAvailable(agentTemplateName); }, [agentTemplateName]);
+  const ontologyEnabled = useSyncExternalStore(subscribe, () => enabled, () => enabled);
+  const agent = agentOf(agentTemplateName);
+  return Boolean(agent && (!isOntologyAgent(agent) || ontologyEnabled));
 }
 
 export function DeploymentToolbar(props: ToolbarProps) {
-  return useComposerAvailable() ? <TaskInputToolbar {...props} /> : null;
+  return useComposerAvailable(props.agentTemplateName) ? <TaskInputToolbar {...props} /> : null;
 }
 
 export function DeploymentChips(props: ChipsProps) {
-  return useComposerAvailable() ? <TaskInputChips {...props} /> : null;
+  return useComposerAvailable(props.agentTemplateName) ? <TaskInputChips {...props} /> : null;
 }
 
 export async function deploymentBeforeFirstMessage(ctx: { sessionId: string; agentTemplateName?: string }): Promise<void> {
-  if (await composerAvailable()) await beforeFirstMessage(ctx);
+  if (await composerAvailable(ctx.agentTemplateName)) await beforeFirstMessage(ctx);
 }
