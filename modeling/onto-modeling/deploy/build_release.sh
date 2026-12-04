@@ -129,7 +129,7 @@ fi
 # 知识包 Hub 是独立交付包（knowledge-hub/build.sh），不随本包打入镜像
 
 cp "${SCRIPT_DIR}/docker-compose.release.yml" "${BUNDLE_DIR}/"
-cp "${SCRIPT_DIR}/deploy.sh" "${SCRIPT_DIR}/dependency_probe.py" "${SCRIPT_DIR}/preflight.sh" \
+cp "${SCRIPT_DIR}/deploy.sh" "${SCRIPT_DIR}/dependency_probe.py" "${SCRIPT_DIR}/auth_network_owner.py" "${SCRIPT_DIR}/preflight.sh" \
    "${SCRIPT_DIR}/migrate-from-modeling.sh" "${BUNDLE_DIR}/"
 cp "${SCRIPT_DIR}/README.md" "${BUNDLE_DIR}/README.md"
 cp "${PROJECT_ROOT}/.env.example" "${BUNDLE_DIR}/.env.example"

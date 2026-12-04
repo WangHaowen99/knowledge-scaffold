@@ -17,63 +17,62 @@ AUTH_ADMIN_TOKEN = 'synthetic-auth-admin-token-00000000000000000000'
 
 
 def _auth_package(tmp_path):
-    root = tmp_path / 'auth-stage' / 'onto-auth-test-amd64'
-    (root / 'deploy').mkdir(parents=True)
+    root = tmp_path / 'auth-stage' / 'onto-auth'
+    (root / 'deploy/auth-shell').mkdir(parents=True)
     (root / 'images').mkdir()
     (root / 'images/auth-server.tar').write_text('synthetic image')
-    (root / 'deploy/auth-install.py').write_text('''import os
-import sys
-from pathlib import Path
-
-with Path(os.environ['CALLS_FILE']).open('a') as stream:
-    stream.write('auth-install\\n')
-owner_env = Path(sys.argv[sys.argv.index('--env-file') + 1])
-assert owner_env == Path(os.environ['STUB_AUTH_OWNER']) / '.env'
-assert owner_env.is_file()
-assert '--config' not in sys.argv
-record = Path(os.environ['STUB_AUTH_RECORD']).read_text()
-consumer = Path(os.environ['STUB_CONSUMER_DIR'])
-owner = Path(os.environ['STUB_AUTH_OWNER'])
-(consumer / 'deploy/state').mkdir(parents=True, exist_ok=True)
-(consumer / 'deploy/state/auth-owner.json').write_text(record)
-(owner / 'deploy/state').mkdir(parents=True, exist_ok=True)
-(owner / 'deploy/state/ownership.json').write_text(record)
-''')
-    _write_executable(root / 'deploy/auth-upgrade.sh', '''
-printf 'auth-upgrade\\n' >> "$CALLS_FILE"
-exit "${STUB_AUTH_UPGRADE_RC:-0}"
-''')
-    for name in ('auth_upgrade.py', 'auth_external.py'):
-        (root / 'deploy' / name).write_text('# synthetic\n')
-    (root / 'deploy/auth-offline.py').write_text('''import json
+    (root / 'images/auth-runtime.tar').write_text('synthetic tool image')
+    (root / 'images/auth-runtime.sha256').write_text('synthetic checksum')
+    (root / 'deploy/auth-runtime.image').write_text(AUTH_IMAGE)
+    (root / 'deploy/auth-shell/main.sh').write_text('# synthetic shell entry\n')
+    (root / 'deploy/auth-upgrade.sh').write_text('# synthetic upgrade entry\n')
+    _write_executable(root / 'deploy/auth-runtime.sh', """
+operation="$1"; shift
+python3 - "$operation" "$@" <<'PY_AUTH'
+import json
 import os
 import sys
 from pathlib import Path
 
-with Path(os.environ['CALLS_FILE']).open('a') as stream:
-    stream.write('auth-migrate\\n')
-    if '--resume' in sys.argv:
-        stream.write('auth-migrate-resume\\n')
-if os.environ.get('STUB_AUTH_MIGRATE_RC'):
-    raise SystemExit(int(os.environ['STUB_AUTH_MIGRATE_RC']))
-root = Path(sys.argv[sys.argv.index('--install-dir') + 1])
+operation = sys.argv[1]
+consumer = Path(os.environ['STUB_CONSUMER_DIR'])
 owner = Path(sys.argv[sys.argv.index('--owner-dir') + 1])
-project = sys.argv[sys.argv.index('--project') + 1]
+with Path(os.environ['CALLS_FILE']).open('a') as stream:
+    stream.write('auth-' + operation + '\\n')
+    if operation == 'migrate' and (consumer / 'deploy/state/auth-owner.json').exists():
+        stream.write('auth-migrate-resume\\n')
+if operation == 'upgrade':
+    raise SystemExit(int(os.environ.get('STUB_AUTH_UPGRADE_RC', '0')))
+if operation == 'migrate' and os.environ.get('STUB_AUTH_MIGRATE_RC'):
+    raise SystemExit(int(os.environ['STUB_AUTH_MIGRATE_RC']))
+if operation == 'install':
+    owner_env = Path(sys.argv[sys.argv.index('--env-file') + 1])
+    assert owner_env == owner / '.env' and owner_env.is_file()
+    assert (consumer / 'backend/.env').is_file()
+    client_record = consumer / 'deploy/state/auth-owner.json'
+    if client_record.is_file() and json.loads(client_record.read_text()).get('source') == 'independent-client':
+        def token(path):
+            return next(line.split('=', 1)[1].strip().strip('\\"\\'') for line in path.read_text().splitlines()
+                        if line.startswith('AUTH_SERVER_ADMIN_TOKEN='))
+        assert token(owner_env) == token(consumer / 'backend/.env')
+    if (owner / 'deploy/state/ownership.json').exists():
+        assert '--attach-only' in sys.argv
 state = json.loads(Path(os.environ['STUB_AUTH_RECORD']).read_text())
 state['ownerDir'] = str(owner)
-state['targetProject'] = project
+state['targetProject'] = sys.argv[sys.argv.index('--project') + 1]
 state['step'] = 'completed'
-(root / 'deploy/state').mkdir(parents=True, exist_ok=True)
-(root / 'deploy/state/auth-owner.json').write_text(json.dumps(state))
+(consumer / 'deploy/state').mkdir(parents=True, exist_ok=True)
+(consumer / 'deploy/state/auth-owner.json').write_text(json.dumps(state))
 (owner / 'deploy/state').mkdir(parents=True, exist_ok=True)
 (owner / 'deploy/state/ownership.json').write_text(json.dumps(state))
-''')
+PY_AUTH
+""")
     files = {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
              for path in root.rglob('*') if path.is_file()}
     (root / 'auth-release.json').write_text(json.dumps({
         'schema_version': 1, 'contract': 'auth-v1', 'version': 'test',
         'architecture': 'amd64', 'image_id': AUTH_IMAGE, 'files': files}))
-    package = tmp_path / 'onto-auth-test-amd64.tar.gz'
+    package = tmp_path / 'onto-auth-test-linux-amd64.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:  # NOSONAR(S5042): synthetic test archive
         archive.add(root, arcname=root.name)
     return package
@@ -106,6 +105,8 @@ def independent_setup(tmp_path, mode):
     (consumer / 'backend').mkdir(parents=True, exist_ok=True)
     (owner / 'deploy/state').mkdir(parents=True)
     state = {'step': 'completed', 'ownerDir': str(owner), 'container': 'auth-owner',
+             'targetProject': 'independent-auth', 'oldImage': AUTH_IMAGE,
+             'dataIdentity': ['volume', 'synthetic-auth-data'],
              'consumerNetworks': {'default': 'onto-agent_default'}}
     owner_record = json.dumps(state)
     (consumer / 'deploy/state/auth-owner.json').write_text(owner_record)
@@ -119,7 +120,8 @@ def independent_setup(tmp_path, mode):
                      f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}\n'
                      'AUTH_SERVER_ISSUER=https://auth.example.com\n'
                      'AUTH_SERVER_AUDIENCE=synthetic\n')
-    verifier = '''#!/usr/bin/env python3
+    verifier = '''#!/bin/bash
+python3 - "$@" <<'PY_AUTH'
 import os
 import sys
 from pathlib import Path
@@ -132,17 +134,21 @@ if sys.argv[1] in ('health', 'consumer-health'):
         raise SystemExit(1)
     if sys.argv[1] == 'consumer-health':
         Path(str(calls_file) + '.auth-health').write_text(calls)
+PY_AUTH
 '''
-    (consumer / 'deploy/auth_external.py').write_text(verifier)
+    (consumer / 'deploy/auth_external.sh').write_text(verifier)
     package = setup['packages'][0]
     stage = package.parent / (package.name + '.stage') / 'onto-agent'
     (stage / 'deploy/manifest.json').write_text(json.dumps({'auth_deployment_mode': 'external'}))
     (stage / 'deploy/docker-compose.release.yml').write_text(json.dumps({'services': {'backend': {}}, 'volumes': {}}))
-    (stage / 'deploy/auth_external.py').write_text(verifier)
-    (stage / 'deploy/auth_external.sh').write_text('# synthetic\n')
-    (stage / 'deploy/auth_upgrade.py').write_text('# synthetic\n')
-    (stage / 'deploy/auth_hooks.py').write_text('# synthetic\n')
-    (stage / 'deploy/auth_contract.py').write_text('# synthetic\n')
+    (stage / 'deploy/auth_external.sh').write_text(verifier)
+    (stage / 'deploy/auth-runtime.sh').write_text('# synthetic\n')
+    (stage / 'deploy/auth-runtime.image').write_text(AUTH_IMAGE)
+    (stage / 'deploy/auth-shell').mkdir(exist_ok=True)
+    (stage / 'deploy/auth-shell/main.sh').write_text('# synthetic\n')
+    (stage / 'images').mkdir(exist_ok=True)
+    (stage / 'images/auth-runtime.tar').write_text('synthetic tool image')
+    (stage / 'images/auth-runtime.sha256').write_text('synthetic checksum')
     (stage / 'deploy/deploy_support.py').write_text('# synthetic\n')
     (stage / 'deploy/common.sh').write_text('external_auth_enabled() { :; }\n')
     _repack(package)
@@ -151,8 +157,13 @@ if sys.argv[1] in ('health', 'consumer-health'):
     _write_executable(docker, '''
 if [ "$1" = container ] && [ "$2" = inspect ] && [ "${3:-}" = auth-owner ]; then
     [ "${STUB_AUTH_MISSING:-0}" != 1 ] || exit 1
+    if [ "${4:-}" != --format ]; then
+        project="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["targetProject"])' "${STUB_CONSUMER_DIR}/deploy/state/auth-owner.json")"
+        printf '[{"Config":{"Labels":{"com.docker.compose.project":"%s"}},"Mounts":[{"Destination":"/data","Type":"volume","Name":"%s"}]}]\\n' "$project" "${STUB_AUTH_VOLUME:-synthetic-auth-data}"
+        exit 0
+    fi
     case "$*" in *'.Image'*) printf '%s\\n' "${STUB_AUTH_CURRENT_IMAGE:-sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;; esac
-    case "$*" in *NetworkSettings.Networks*) printf 'onto-agent_default\\n' ;; esac
+    case "$*" in *NetworkSettings.Networks*) printf '%s\\n' "${STUB_AUTH_NETWORK:-onto-agent_default}" ;; esac
     case "$*" in *Aliases*) printf 'auth-server\\n' ;; esac
     case "$*" in *State.Running*)
         if [ "${STUB_AUTH_STOPPED:-0}" = 1 ] && [ ! -f "${CALLS_FILE}.auth-started" ]; then
@@ -183,7 +194,8 @@ if [ "$1" = exec ] && [ "${2:-}" = auth-owner ]; then
     exit 0
 fi
 if [ "$1" = container ] && [ "$2" = inspect ] && [ "${3:-}" = onto-agent-backend ] && [ "${5:-}" = '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' ]; then
-    printf 'unrelated-network\\nonto-agent_default\\n'
+    [ "${STUB_CONSUMER_NETWORK_MISSING:-0}" != 1 ] || exit 1
+    printf 'unrelated-network\\n%s\\n' "${STUB_AUTH_NETWORK:-onto-agent_default}"
     exit 0
 fi
 ''' + original)
@@ -225,7 +237,7 @@ def test_fresh_install_creates_auth_from_package_before_consumer(tmp_path):
     assert status == 0, output
     assert _calls(setup).index('auth-install') < _calls(setup).index('consumer-install')
     assert 'consumer-install' in (tmp_path / 'calls.txt.auth-health').read_text()
-    assert consumer_state.read_text() == owner_record
+    assert json.loads(consumer_state.read_text())['targetProject'] == 'onto-auth'
     owner_env = tmp_path / 'independent-auth/.env'
     values = dict(line.split('=', 1) for line in owner_env.read_text().splitlines())
     assert owner_env.stat().st_mode & 0o777 == 0o600
@@ -234,6 +246,222 @@ def test_fresh_install_creates_auth_from_package_before_consumer(tmp_path):
     assert len(values['AUTH_BOOTSTRAP_ADMIN_PASSWORD']) >= 8
     assert values['AUTH_SERVER_ADMIN_TOKEN'] not in output
     assert values['AUTH_BOOTSTRAP_ADMIN_PASSWORD'] not in output
+
+
+def _consumer_first_setup(tmp_path, mode):
+    setup, _ = independent_setup(tmp_path, mode)
+    consumer = setup['target'] / 'onto-agent'
+    state = consumer / 'deploy/state/auth-owner.json'
+    state.write_text(json.dumps({
+        'step': 'completed', 'source': 'independent-client',
+        'dataIdentity': [None, None], 'authVolumeKeys': [],
+        'consumerNetworks': {'default': 'onto-auth-network'},
+        'statusDir': str(tmp_path / 'synthetic-status'),
+    }))
+    (consumer / 'deploy/manifest.json').write_text(json.dumps({'auth_deployment_mode': 'external'}))
+    (tmp_path / 'independent-auth/deploy/state/ownership.json').unlink()
+    record_path = tmp_path / 'auth-record.json'
+    record = json.loads(record_path.read_text())
+    record['consumerNetworks']['default'] = 'onto-auth-network'
+    record_path.write_text(json.dumps(record))
+    setup['env']['STUB_AUTH_NETWORK'] = 'onto-auth-network'
+    return setup, state
+
+
+def test_consumer_first_fresh_install_reuses_client_token(tmp_path):
+    setup, state = _consumer_first_setup(tmp_path, 'install')
+    original = (setup['target'] / 'onto-agent/backend/.env').read_bytes()
+    status, output = _run(setup)
+    assert status == 0, output
+    calls = _calls(setup)
+    assert calls.index('auth-install') < calls.index('consumer-install') < calls.index('onto-deploy')
+    assert 'ownerDir' in json.loads(state.read_text())
+    assert original in (setup['target'] / 'onto-agent/backend/.env').read_bytes()
+    assert AUTH_ADMIN_TOKEN not in output
+
+
+def test_consumer_first_existing_install_runs_upgrade_without_reextracting(tmp_path):
+    setup, state = _consumer_first_setup(tmp_path, 'upgrade')
+    setup['mode'] = 'install'
+    original_version = (setup['target'] / 'onto-agent/VERSION').read_text()
+    status, output = _run(setup)
+    assert status == 0, output
+    calls = _calls(setup)
+    assert calls.index('auth-install') < calls.index('auth-upgrade') < calls.index('consumer-upgrade')
+    assert 'consumer-install' not in calls
+    assert (setup['target'] / 'onto-agent/VERSION').read_text() == original_version
+    assert 'ownerDir' in json.loads(state.read_text())
+
+
+def test_consumer_first_upgrade_command_attaches_before_upgrade(tmp_path):
+    setup, _ = _consumer_first_setup(tmp_path, 'upgrade')
+    status, output = _run(setup)
+    assert status == 0, output
+    calls = _calls(setup)
+    assert calls.index('auth-install') < calls.index('auth-upgrade') < calls.index('consumer-upgrade')
+
+
+def test_consumer_first_token_conflict_stops_before_service_change(tmp_path):
+    setup, state = _consumer_first_setup(tmp_path, 'upgrade')
+    owner_env = setup['target'] / 'onto-auth/.env'
+    owner_env.parent.mkdir()
+    owner_env.write_text('AUTH_SERVER_ADMIN_TOKEN=synthetic-other-token-00000000000000000000\n')
+    owner_env.chmod(0o600)
+    before = state.read_bytes()
+    status, output = _run(setup)
+    assert status != 0
+    assert 'credentials differ' in output
+    assert _calls(setup) == []
+    assert state.read_bytes() == before
+    assert AUTH_ADMIN_TOKEN not in output
+
+
+def test_invalid_consumer_first_record_cannot_be_treated_as_owner(tmp_path):
+    setup, state = _consumer_first_setup(tmp_path, 'upgrade')
+    record = json.loads(state.read_text())
+    record['consumerNetworks']['default'] = 'other-network'
+    state.write_text(json.dumps(record))
+    status, output = _run(setup)
+    assert status != 0
+    assert '接入记录无效' in output
+    assert _calls(setup) == []
+
+
+def test_modeling_installed_first_then_joint_install_reuses_its_network(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    consumer_state = setup['target'] / 'onto-agent/deploy/state/auth-owner.json'
+    consumer_state.unlink()
+    (tmp_path / 'independent-auth/deploy/state/ownership.json').unlink()
+    record_path = tmp_path / 'auth-record.json'
+    record = json.loads(record_path.read_text())
+    record['consumerNetworks']['default'] = 'onto-auth-network'
+    record_path.write_text(json.dumps(record))
+    onto = setup['target'] / 'onto-modeling'
+    onto.mkdir(exist_ok=True)
+    (onto / '.env').write_text('ONTO_MODELING_EXTERNAL_AUTH_NETWORK=onto-auth-network\n')
+    (onto / '.dependencies.json').write_text(json.dumps({
+        'network': 'onto-auth-network', 'phase': 'waiting-dependencies',
+    }))
+    setup['calls'].write_text('modeling-installed\n')
+    status, output = _run(setup, STUB_ONTO_MODELING_DIR=str(onto),
+                          STUB_AUTH_NETWORK='onto-auth-network')
+    assert status == 0, output
+    calls = _calls(setup)
+    assert calls.index('modeling-installed') < calls.index('auth-install') < calls.index('consumer-install')
+    assert calls.index('consumer-install') < calls.index('onto-deploy')
+    assert 'ONTO_MODELING_EXTERNAL_AUTH_NETWORK=onto-auth-network' in (onto / '.env').read_text()
+
+
+def test_upgrade_fails_when_consumer_network_cannot_be_inspected(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'upgrade')
+    status, output = _run(setup, STUB_CONSUMER_NETWORK_MISSING='1')
+    assert status != 0
+    assert 'Consumer 已启动但无法读取其容器网络' in output
+    assert 'auth-upgrade' not in _calls(setup)
+    assert 'consumer-upgrade' not in _calls(setup)
+
+
+def test_first_install_fails_if_consumer_network_remains_unreadable_after_start(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    status, output = _run(setup, STUB_CONSUMER_NETWORK_MISSING='1')
+    assert status != 0
+    assert 'Consumer 已启动但无法读取其容器网络' in output
+    assert 'consumer-install' in _calls(setup)
+    assert 'hub-deploy' not in _calls(setup)
+
+
+def test_fresh_install_attaches_an_existing_independent_auth_owner(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner = tmp_path / 'independent-auth'
+    (owner / '.env').write_text(
+        'AUTH_SERVER_ISSUER=https://auth.example.com\n'
+        'AUTH_SERVER_AUDIENCE=synthetic\n'
+        f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}\n'
+        'AUTH_BOOTSTRAP_ADMIN_PASSWORD=SyntheticPassword123!\n'
+    )
+    (owner / '.env').chmod(0o600)
+    status, output = _run(setup, interactive=False)
+    assert status == 0, output
+    assert _calls(setup).index('auth-install') < _calls(setup).index('consumer-install')
+
+
+def test_fresh_install_requires_explicit_previous_owner_for_attachment(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    old_owner = setup['target'] / 'independent-auth/deploy/state'
+    old_owner.mkdir(parents=True)
+    (old_owner / 'ownership.json').write_text('{"step":"completed"}')
+    status, output = _run(setup, interactive=False, AUTH_OWNER_DIR='')
+    assert status != 0
+    assert 'Consumer 接入记录缺失' in output
+    assert _calls(setup) == []
+
+
+def test_fresh_install_attaches_explicit_previous_owner(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner = setup['target'] / 'independent-auth'
+    (owner / 'deploy/state').mkdir(parents=True)
+    record = json.loads((tmp_path / 'auth-record.json').read_text())
+    record['ownerDir'] = str(owner)
+    (owner / 'deploy/state/ownership.json').write_text(json.dumps(record))
+    (owner / '.env').write_text(
+        'AUTH_SERVER_ISSUER=https://auth.example.com\n'
+        'AUTH_SERVER_AUDIENCE=synthetic\n'
+        f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}\n'
+        'AUTH_BOOTSTRAP_ADMIN_PASSWORD=SyntheticPassword123!\n'
+    )
+    (owner / '.env').chmod(0o600)
+    status, output = _run(setup, interactive=False,
+                          AUTH_OWNER_DIR=str(owner), STUB_AUTH_OWNER=str(owner))
+    assert status == 0, output
+    assert json.loads((setup['target'] / 'onto-agent/deploy/state/auth-owner.json').read_text())['ownerDir'] == str(owner)
+    assert _calls(setup).index('auth-install') < _calls(setup).index('consumer-install')
+
+
+def test_existing_independent_auth_needs_matching_attach_package(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner = tmp_path / 'independent-auth'
+    state = owner / 'deploy/state/ownership.json'
+    record = json.loads(state.read_text())
+    record['oldImage'] = 'sha256:' + 'b' * 64
+    state.write_text(json.dumps(record))
+    (owner / '.env').write_text(
+        'AUTH_SERVER_ISSUER=https://auth.example.com\n'
+        'AUTH_SERVER_AUDIENCE=synthetic\n'
+        f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}\n'
+        'AUTH_BOOTSTRAP_ADMIN_PASSWORD=SyntheticPassword123!\n'
+    )
+    (owner / '.env').chmod(0o600)
+    status, output = _run(setup, interactive=False)
+    assert status != 0
+    assert '请先用原首装包接入 Consumer' in output
+    assert 'auth-install' not in _calls(setup)
+    assert 'consumer-install' not in _calls(setup)
+
+
+def test_existing_auth_owner_uses_its_original_package_before_upgrade(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner = tmp_path / 'independent-auth'
+    original = tmp_path / 'auth-stage/onto-auth'
+    for relative in ('auth-release.json', 'deploy/auth-runtime.sh'):
+        destination = owner / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(original / relative, destination)
+    (owner / '.env').write_text(
+        'AUTH_SERVER_ISSUER=https://auth.example.com\n'
+        'AUTH_SERVER_AUDIENCE=synthetic\n'
+        f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}\n'
+        'AUTH_BOOTSTRAP_ADMIN_PASSWORD=SyntheticPassword123!\n'
+    )
+    (owner / '.env').chmod(0o600)
+    status, output = _run(setup, interactive=False)
+    assert status == 0, output
+    calls = _calls(setup)
+    assert calls.index('auth-install') < calls.index('auth-upgrade') < calls.index('consumer-install')
 
 
 def test_fresh_install_preserves_existing_auth_identity_and_credentials(tmp_path):
@@ -315,6 +543,15 @@ def test_upgrade_rejects_consumer_admin_token_mismatch_before_auth_change(tmp_pa
     assert 'consumer-upgrade' not in _calls(setup)
 
 
+def test_upgrade_rejects_auth_account_volume_mismatch(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'upgrade')
+    status, output = _run(setup, interactive=False, STUB_AUTH_VOLUME='unrelated-volume')
+    assert status != 0
+    assert '账号卷身份校验失败' in output
+    assert 'auth-upgrade' not in _calls(setup)
+    assert 'consumer-upgrade' not in _calls(setup)
+
+
 def test_upgrade_rejects_mismatched_onto_identity_before_consumer_change(tmp_path):
     setup, owner_record = independent_setup(tmp_path, 'upgrade')
     onto = setup['target'] / 'onto-modeling'
@@ -326,6 +563,17 @@ def test_upgrade_rejects_mismatched_onto_identity_before_consumer_change(tmp_pat
     assert 'consumer-upgrade' not in _calls(setup)
     assert 'auth-stop' not in _calls(setup)
     assert (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').read_text() == owner_record
+
+
+def test_install_rejects_preinstalled_modeling_on_another_auth_network(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    onto = setup['target'] / 'onto-modeling'
+    onto.mkdir(exist_ok=True)
+    (onto / '.env').write_text('ONTO_MODELING_EXTERNAL_AUTH_NETWORK=onto-auth-network\n')
+    status, output = _run(setup, interactive=False, AUTH_PROJECT='independent-auth')
+    assert status != 0
+    assert '网络与独立 Auth 项目不一致' in output
+    assert _calls(setup) == []
 
 
 def test_upgrade_rejects_mismatched_onto_admin_token_before_auth_change(tmp_path):
@@ -363,6 +611,37 @@ def test_upgrade_uses_auth_package_before_consumer(tmp_path):
     assert (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').read_text() == owner_record
 
 
+def test_upgrade_preserves_previous_independent_auth_owner(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'upgrade')
+    owner = setup['target'] / 'independent-auth'
+    (owner / 'deploy/state').mkdir(parents=True)
+    state = setup['target'] / 'onto-agent/deploy/state/auth-owner.json'
+    record = json.loads(state.read_text())
+    record.update(ownerDir=str(owner), targetProject='independent-auth')
+    state.write_text(json.dumps(record))
+    (owner / 'deploy/state/ownership.json').write_text(json.dumps(record))
+    status, output = _run(setup, interactive=False)
+    assert status == 0, output
+    assert json.loads(state.read_text()) == record
+    assert (owner / 'deploy/state/ownership.json').is_file()
+    assert not (setup['target'] / 'onto-auth').exists()
+    assert _calls(setup).index('auth-upgrade') < _calls(setup).index('consumer-upgrade')
+
+
+def test_upgrade_rejects_missing_client_record_when_previous_owner_exists(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'upgrade')
+    state = setup['target'] / 'onto-agent/deploy/state/auth-owner.json'
+    state.unlink()
+    old_owner = setup['target'] / 'independent-auth/deploy/state'
+    old_owner.mkdir(parents=True)
+    (old_owner / 'ownership.json').write_text('{"step":"completed"}')
+    status, output = _run(setup, interactive=False)
+    assert status != 0
+    assert 'Consumer 接入记录缺失' in output
+    assert _calls(setup) == []
+    assert not (setup['target'] / 'onto-auth').exists()
+
+
 def test_legacy_upgrade_uses_auth_package_before_consumer(tmp_path):
     setup, _ = independent_setup(tmp_path, 'legacy')
     status, output = _run(setup, interactive=False)
@@ -381,7 +660,7 @@ def test_legacy_upgrade_migrates_merged_auth_before_package_upgrade(tmp_path):
     assert calls.index('auth-migrate') < calls.index('auth-upgrade') < calls.index('consumer-upgrade')
     assert json.loads(state.read_text())['step'] == 'completed'
     backup = setup['target'] / 'onto-agent/deploy/backups/auth-migration-tools'
-    assert backup.is_dir()
+    assert (setup['target'] / 'onto-agent/deploy/auth_external.sh').is_file()
 
 
 def test_legacy_auth_migration_failure_blocks_all_package_upgrades(tmp_path):
@@ -407,7 +686,7 @@ def test_legacy_auth_migration_resumes_recorded_owner(tmp_path):
     calls = _calls(setup)
     assert calls.index('auth-migrate-resume') < calls.index('auth-upgrade')
     assert json.loads(state_path.read_text())['targetProject'] == 'recorded-auth'
-    assert (setup['target'] / 'onto-agent/deploy/deploy_support.py').is_file()
+    assert (setup['target'] / 'onto-agent/deploy/auth_external.sh').is_file()
 
 
 def test_install_starts_stopped_independent_auth_before_consumer(tmp_path):
@@ -466,7 +745,7 @@ def test_auth_same_image_skips_upgrade(tmp_path):
 def test_tampered_auth_package_blocks_all_service_changes(tmp_path):
     setup, _ = independent_setup(tmp_path, 'upgrade')
     package = setup['auth_package']
-    stage = tmp_path / 'auth-stage/onto-auth-test-amd64'
+    stage = tmp_path / 'auth-stage/onto-auth'
     (stage / 'images/auth-server.tar').write_text('changed after manifest')
     with tarfile.open(package, 'w:gz') as archive:  # NOSONAR(S5042): synthetic test archive
         archive.add(stage, arcname=stage.name)
