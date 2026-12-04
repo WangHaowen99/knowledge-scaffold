@@ -12,7 +12,7 @@ from ..config import get_settings, load_backends
 from ..deps import State, set_state, state
 from ..trust import Trust, Verifier
 from ..registry import Registry, UpstreamError
-from . import da_tools, management, trust_api
+from . import da_tools, knowledge_context, management, trust_api
 from .mcp_server import AuthenticatedMcpApp, mcp
 
 logger = logging.getLogger(__name__)
@@ -81,6 +81,7 @@ def create_app(gateway: State | None = None) -> FastAPI:
         }
 
     app.include_router(trust_api.router)
+    app.include_router(knowledge_context.router)
     app.include_router(management.router)
     app.include_router(da_tools.router)
     # a session manager runs once; each app (tests build several) needs its own

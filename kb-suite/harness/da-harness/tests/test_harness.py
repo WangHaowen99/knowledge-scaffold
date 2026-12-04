@@ -54,6 +54,7 @@ class FakeDA:
         self.status = "running"
         # onto-hub's session context: None = not there (404)
         self.session_context: dict[str, Any] | None = None
+        self.knowledge_context: dict[str, Any] | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
@@ -70,6 +71,8 @@ class FakeDA:
             return httpx.Response(200, json={"taskId": TASK, "status": self.status})
         if path.startswith(("/api/agents/answer/", "/api/agents/cancel/", "/api/agents/inject/")):
             return httpx.Response(200, json={"taskId": TASK, "status": "ok"})
+        if path.startswith("/v1/sessions/") and path.endswith("/knowledge-context"):
+            return httpx.Response(404) if self.knowledge_context is None else httpx.Response(200, json=self.knowledge_context)
         if path.startswith("/v1/sessions/") and path.endswith("/context"):
             if self.session_context is None:
                 return httpx.Response(404)
@@ -158,6 +161,50 @@ async def test_without_picks_the_turn_keeps_its_configured_scope(monkeypatch: py
     await run_turn(harness)
     run_body = next(body for method, path, body, _ in fake.calls if path.endswith("/run-stream"))
     assert run_body["scope"] == {"kbIds": ["kb1"]}
+
+
+async def test_independent_gateway_selection_scopes_turn_without_ontology(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KBS_MCP_KEY", "synthetic-key")
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.knowledge_context = {"kbs": [{"kb_id": "kb-picked"}, {"kb_id": "kb-picked"}]}
+    harness = make(fake, monkeypatch, kb_gateway_url="https://gateway.example.org", kb_catalog_key_env="KBS_MCP_KEY")
+    await harness.start(context())
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": ["kb-picked"]}
+    asked = [headers for _, path, _, headers in fake.calls if path.endswith("/knowledge-context")]
+    assert len(asked) == 1 and asked[0]["authorization"] == "Bearer synthetic-key"
+    assert not any(path.endswith("/context") for _, path, _, _ in fake.calls)
+    await harness.stop()
+
+
+async def test_explicit_empty_gateway_context_does_not_revive_legacy_picks(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.knowledge_context = {"kbs": []}
+    fake.session_context = {"kbs": [{"kb_id": "old-kb"}]}
+    harness = make(fake, monkeypatch, kb_gateway_url="https://gateway.example.org", hub_url="https://hub.example.org")
+    await harness.start(context())
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": ["kb1"]}
+    assert not any(path.endswith("/context") for _, path, _, _ in fake.calls)
+    await harness.stop()
+
+
+async def test_missing_gateway_context_can_read_legacy_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.session_context = {"kbs": [{"kb_id": "old-kb"}]}
+    harness = make(fake, monkeypatch, kb_gateway_url="https://gateway.example.org", hub_url="https://hub.example.org")
+    await harness.start(context())
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": ["old-kb"]}
+    assert any(path.endswith("/knowledge-context") for _, path, _, _ in fake.calls)
+    assert any(path.endswith("/context") for _, path, _, _ in fake.calls)
+    await harness.stop()
 
 
 async def test_text_turn_maps_outputs_usage_and_result(monkeypatch: pytest.MonkeyPatch) -> None:

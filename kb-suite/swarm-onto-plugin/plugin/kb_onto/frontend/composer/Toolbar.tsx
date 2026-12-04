@@ -11,6 +11,7 @@ import { openPackagePage } from '../hostAdapter';
 import { Chevron, Icon, Tile } from '../ui/icons';
 import { applyPendingStart, PENDING_EVENT, useSessionContext } from './context';
 import type { ContextHandle, KbRef, PackageRef, SessionContext } from './context';
+import { knowledgeBaseRefs, toggleKnowledgeRef } from './knowledgeSelection';
 
 type Pop = 'kb' | 'pkg';
 
@@ -50,12 +51,12 @@ function useChipOutletMounted(): boolean {
 export function Chips({ handle }: { handle: ContextHandle }) {
   const { ctx } = handle;
   const chips: Array<{ key: string; kind: 'kb' | 'pkg'; body: ReactNode; remove?: () => void }> = [];
-  for (const kb of ctx.kbs) {
+  for (const kb of knowledgeBaseRefs(ctx.kbs)) {
     chips.push({
-      key: `kb:${kb.kb_id}:${kb.folder?.path || ''}`,
+      key: `kb:${kb.kb_id}`,
       kind: 'kb',
-      body: <><Icon name="book" />{kb.name}{kb.folder ? <><Icon name="right" className="kbo-sep" />{kb.folder.name}</> : null}</>,
-      remove: () => void handle.update({ kbs: ctx.kbs.filter((item) => item !== kb) }),
+      body: <><Icon name="book" />{kb.name}</>,
+      remove: () => void handle.update({ kbs: ctx.kbs.filter((item) => item.kb_id !== kb.kb_id) }),
     });
   }
   if (ctx.package) {
@@ -105,7 +106,6 @@ interface KbItem {
   id: string;
   name: string;
   stats?: { documents?: number };
-  folders?: Array<{ path: string; documents?: number }>;
 }
 
 interface PackageItem {
@@ -145,16 +145,7 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { data: T | null; 
 }
 
 async function loadKbs(): Promise<KbItem[]> {
-  const kbs = itemsOf<KbItem>(await ask('kb', 'GET', '/v1/kbs'));
-  const withFolders = await Promise.all(kbs.slice(0, 20).map(async (kb) => {
-    try {
-      const folders = itemsOf<{ path: string; documents?: number }>(await ask('kb', 'GET', `/v1/kbs/${seg(kb.id)}/folders`));
-      return { ...kb, folders: folders.filter((folder) => !folder.path.includes('/')).slice(0, 12) };
-    } catch {
-      return kb; // a backend without folders
-    }
-  }));
-  return [...withFolders, ...kbs.slice(20)];
+  return itemsOf<KbItem>(await ask('kb', 'GET', '/v1/kbs'));
 }
 
 // ---- popovers ---------------------------------------------------------------------------------------------
@@ -171,12 +162,23 @@ function usePlacement(anchor: RefObject<HTMLElement>, pop: RefObject<HTMLElement
   const [style, setStyle] = useState<CSSProperties>({ visibility: 'hidden' });
   useLayoutEffect(() => {
     if (!anchor.current || !pop.current) return;
-    const button = anchor.current.getBoundingClientRect();
-    const frame = anchor.current.closest(COMPOSER)?.getBoundingClientRect() ?? button;
-    const height = pop.current.offsetHeight;
-    const below = Math.max(frame.top + POP_FROM_TOP, frame.bottom + POP_CLEAR);
-    const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, frame.top - 8 - height);
-    setStyle({ left: Math.max(8, button.left + POP_SHIFT[kind]), top });
+    const place = () => {
+      if (!anchor.current || !pop.current) return;
+      const button = anchor.current.getBoundingClientRect();
+      const frame = anchor.current.closest(COMPOSER)?.getBoundingClientRect() ?? button;
+      const height = pop.current.offsetHeight;
+      const below = Math.max(frame.top + POP_FROM_TOP, frame.bottom + POP_CLEAR);
+      const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, frame.top - 8 - height);
+      setStyle({ left: Math.max(8, button.left + POP_SHIFT[kind]), top });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(pop.current);
+    window.addEventListener('resize', place);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', place);
+    };
   }, [anchor, pop, kind]);
   return style;
 }
@@ -192,37 +194,43 @@ function Search({ value, onChange, placeholder }: { value: string; onChange(v: s
 
 function KbPop({ handle, close }: { handle: ContextHandle; close(): void }) {
   const [query, setQuery] = useState('');
+  const [selection, setSelection] = useState<KbRef[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const selected = selection ?? knowledgeBaseRefs(handle.ctx.kbs);
   const { data, error } = useLoad(loadKbs, []);
-  const pick = (kb: KbItem, folder?: { path: string; documents?: number }) => {
-    const ref: KbRef = { kb_id: kb.id, name: kb.name };
-    if (folder) ref.folder = { path: folder.path, name: folder.path.split('/').pop() || folder.path, documents: folder.documents };
-    void handle.update({ kbs: [ref] });
+  const choice = (ref: KbRef) => {
+    const checked = selected.some((item) => item.kb_id === ref.kb_id);
+    return <input type="checkbox" checked={checked} disabled={saving || (!checked && selected.length >= 50)}
+      aria-label={ref.name}
+      onChange={() => setSelection((current) => toggleKnowledgeRef(current ?? handle.ctx.kbs, ref))} />;
+  };
+  const save = async () => {
+    setSaving(true);
+    await handle.update({ kbs: selected });
     close();
   };
   const q = query.trim().toLowerCase();
   const rows: ReactNode[] = [];
   for (const kb of data || []) {
-    const folders = (kb.folders || []).filter((folder) => !q || folder.path.toLowerCase().includes(q));
-    if (q && !kb.name.toLowerCase().includes(q) && folders.length === 0) continue;
+    if (q && !kb.name.toLowerCase().includes(q)) continue;
     rows.push(
-      <div className="kbo-kr" key={kb.id} onClick={() => pick(kb)}>
-        <Tile id={kb.id} name={kb.name} />{kb.name}<span className="kbo-cnt2">{kb.stats?.documents ?? 0} 文档</span>
-      </div>,
+      <label className="kbo-kr" key={kb.id}>
+        <Tile id={kb.id} name={kb.name} /><span className="kbo-kname" title={kb.name}>{kb.name}</span>
+        <span className="kbo-cnt2">{kb.stats?.documents ?? 0} 文档</span>{choice({ kb_id: kb.id, name: kb.name })}
+      </label>,
     );
-    for (const folder of folders) {
-      rows.push(
-        <div className="kbo-kr kbo-sub" key={`${kb.id}/${folder.path}`} onClick={() => pick(kb, folder)}>
-          <span className="kbo-fo"><Icon name="folder" /></span>{folder.path}<span className="kbo-cnt2">{folder.documents ?? ''}</span>
-        </div>,
-      );
-    }
   }
   return (
     <>
-      <Search value={query} onChange={setQuery} placeholder="搜索知识库或文件夹" />
-      {rows}
+      <Search value={query} onChange={setQuery} placeholder="搜索知识库" />
+      <div className="kbo-klist">{rows}</div>
       {error ? <div className="kbo-pnote">{error}</div> : null}
       {data && rows.length === 0 ? <div className="kbo-pnote">没有可选的知识库</div> : null}
+      <div className="kbo-pickfoot">
+        <span>{selected.length >= 50 ? '最多选择 50 项' : `已选 ${selected.length} 项`}</span>
+        <button type="button" disabled={saving} onClick={close}>取消</button>
+        <button type="button" className="kbo-pickconfirm" disabled={saving} onClick={() => void save()}>{saving ? '保存中…' : '确定'}</button>
+      </div>
     </>
   );
 }

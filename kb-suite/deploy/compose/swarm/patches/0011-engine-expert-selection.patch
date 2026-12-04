@@ -1,0 +1,984 @@
+diff --git a/jiuwenswarm/agents/harness/common/session_ops_service.py b/jiuwenswarm/agents/harness/common/session_ops_service.py
+--- a/jiuwenswarm/agents/harness/common/session_ops_service.py
++++ b/jiuwenswarm/agents/harness/common/session_ops_service.py
+@@ -698,7 +698,7 @@
+     if isinstance(source_equipment, dict) or session_equipment_override:
+         equipment = copy.deepcopy(source_equipment) if isinstance(source_equipment, dict) else {}
+         for key, value in (session_equipment_override or {}).items():
+-            if key == "agent_template_name" and isinstance(value, str):
++            if key in ("agent_template_name", "runtime_agent_template_name") and isinstance(value, str):
+                 equipment[key] = value.strip()
+             elif key in ("plugin_names", "mcp"):
+                 equipment[key] = _normalize_session_equipment_names(value)
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -275,6 +275,7 @@
+     "test:enabled-extensions": "esbuild src/utils/enabledExtensions.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/enabled-extensions/enabledExtensions.mjs --define:import.meta.env.DEV=false && node --test tests/enabledExtensions.test.mjs",
+     "test:market-visual-contract": "esbuild src/components/marketplace/MarketplaceSurface.tsx src/components/marketplace/CatalogCacheNotice.tsx src/components/ConnectorMarket/MarketCard.tsx src/components/ui/Toast/Toast.tsx --bundle --splitting --packages=external --platform=node --format=esm --outdir=node_modules/.cache/market-visual-contract --define:import.meta.env.DEV=false --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl && node --test tests/marketVisualContract.test.mjs",
+     "test:model-reasoning": "esbuild src/features/settings/modules/models/modelReasoning.ts src/features/settings/modules/models/modelAdapters.ts src/features/settings/modules/models/modelValidation.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/model-reasoning && node --test tests/modelReasoning.test.mjs",
++    "test:engine-persona": "esbuild tests/fixtures/enginePersonaSelection.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/engine-persona/selection.mjs --define:import.meta.env={} && node --test tests/enginePersonaSelection.test.mjs",
+     "test:agent-avatar": "esbuild src/features/agentIdentity.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/agent-identity/agentIdentity.mjs && esbuild src/stores/agentCatalogStore.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/agent-catalog-store/agentCatalogStore.mjs && esbuild src/stores/sessionStore.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/agent-selection/sessionStore.mjs --define:import.meta.env={} && esbuild src/components/AgentAvatar/index.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/agent-avatar/AgentAvatar.mjs --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} && node --test tests/agentIdentity.test.mjs tests/agentCatalogStore.test.mjs tests/agentSelectionIntent.test.mjs tests/agentAvatar.test.mjs tests/turnElapsedAvatar.test.mjs tests/toolGroupAvatar.test.mjs",
+     "test:trajectory-projector": "esbuild src/features/trajectory/projector/otel-trajectory-projector.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/trajectory-projector/projector.mjs && esbuild src/features/trajectory/semconv/gen-ai-semconv.generated.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/trajectory-projector/gen-ai-semconv.mjs && node --test tests/trajectoryProjector.test.mjs tests/trajectoryV2Vectors.test.mjs",
+     "test:trajectory-timeline": "esbuild src/features/trajectory/trajectory/timeline.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/trajectory-timeline/timeline.mjs && node --test tests/trajectoryTimeline.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -4694,9 +4694,12 @@
+       const sourceSession = sourceSessionStore.sessions.find((session) => session.session_id === sourceSessionId);
+       const sourceRuntime = sourceSessionStore.getRuntime(sourceSessionId);
+       const sourceMode = sourceSession?.mode ?? sourceRuntime?.mode ?? mode;
+-      const equipmentOverride: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] } = {};
++      const equipmentOverride: { agent_template_name?: string; runtime_agent_template_name?: string; plugin_names?: string[]; mcp?: string[] } = {};
+       if (sourceRuntime?.agentSelectionIntent.kind === 'select') {
+         equipmentOverride.agent_template_name = sourceRuntime.agentSelectionIntent.id;
++        if (sourceRuntime.agentSelectionIntent.runtimeTemplateId) {
++          equipmentOverride.runtime_agent_template_name = sourceRuntime.agentSelectionIntent.runtimeTemplateId;
++        }
+       } else if (sourceRuntime?.agentSelectionIntent.kind === 'clear') {
+         equipmentOverride.agent_template_name = '';
+       }
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
+@@ -11,12 +11,13 @@
+   const runtime = state.runtimes[sessionId];
+   if (runtime && runtime.mode !== 'agent') return undefined;
+   const intent = runtime?.agentSelectionIntent;
+-  if (intent?.kind === 'select') return intent.id.trim() || undefined;
++  if (intent?.kind === 'select') return (intent.runtimeTemplateId || intent.id).trim() || undefined;
+   if (intent?.kind === 'clear') return undefined;
+   const session = state.currentSession?.session_id === sessionId
+     ? state.currentSession
+     : state.sessions.find((item) => item.session_id === sessionId);
+-  return session?.session_equipment?.agent_template_name?.trim() || undefined;
++  return (session?.session_equipment?.runtime_agent_template_name
++    || session?.session_equipment?.agent_template_name)?.trim() || undefined;
+ }
+ 
+ export function useSessionAgentTemplateName(sessionId?: string | null): string | undefined {
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+@@ -1036,11 +1036,17 @@
+     const intent = runtime.agentSelectionIntent;
+     return intent?.kind === 'select' ? intent.id : null;
+   });
++  const selectedRuntimeTemplateId = useSessionStore((s) => {
++    const runtime = s.runtimes[activeSessionId ?? ''];
++    const intent = runtime?.agentSelectionIntent;
++    return runtime?.mode === 'agent' && intent?.kind === 'select' ? intent.runtimeTemplateId : undefined;
++  });
+   const setAgentSelectionIntent = useSessionStore((s) => s.setAgentSelectionIntent);
+   const setAgentGroupSelectionIntent = useSessionStore((s) => s.setAgentGroupSelectionIntent);
+   const clearAgentGroupSelectionIntent = useSessionStore((s) => s.clearAgentGroupSelectionIntent);
+   const clearSelectedSkills = useSessionStore((s) => s.clearSelectedSkills);
+   const selectedAgent = agentOptions.find((item) => isSameAgentOption(item, selectedAgentId)) ?? null;
++  const selectedRuntimeAgent = agentOptions.find((item) => isSameAgentOption(item, selectedRuntimeTemplateId ?? null)) ?? null;
+   const installedAgentOptions = useMemo(
+     () =>
+       agentOptions.filter((item) => item.installed && item.connectionState === 'connected' && item.enabled !== false),
+@@ -1136,7 +1142,9 @@
+           (selectedItem.enabled === false ||
+             (selectedItem.connectionState !== 'connected' && selectedItem.connectionState !== 'connecting'))
+         ) {
+-          setAgentSelectionIntent(activeSessionId, { kind: 'clear' });
++          setAgentSelectionIntent(activeSessionId, selectedRuntimeTemplateId
++            ? { kind: 'select', id: selectedRuntimeTemplateId }
++            : { kind: 'clear' });
+         }
+         setAgentOptions(items);
+         seedAgentCatalog(items);
+@@ -1152,7 +1160,7 @@
+     return () => {
+       cancelled = true;
+     };
+-  }, [activeSessionId, agentManagementClient, agentPickerOpen, pickerTab, selectedAgentId]);
++  }, [activeSessionId, agentManagementClient, agentPickerOpen, pickerTab, selectedAgentId, selectedRuntimeTemplateId]);
+ 
+   useEffect(() => {
+     if (
+@@ -1209,6 +1217,12 @@
+   const externalAgentSwitchBlocked = Boolean(
+     activeSessionId && activeSessionId !== NEW_CONVERSATION_ID && hasHistory,
+   );
++  const externalSelectionLocked = externalAgentSwitchBlocked
++    && Boolean(selectedRuntimeTemplateId || (selectedAgent && isExternalHarnessCatalogItem(selectedAgent)));
++  const selectedAgentTags = [
++    ...(selectedRuntimeTemplateId ? [{ id: selectedRuntimeTemplateId, agent: selectedRuntimeAgent, engine: true }] : []),
++    ...(selectedAgentId ? [{ id: selectedAgentId, agent: selectedAgent, engine: false }] : []),
++  ];
+ 
+   useEffect(() => {
+     if (!externalAgentSwitchNotice) return;
+@@ -4817,7 +4831,7 @@
+                                   const avatarUrl = getAgentAvatarUrl(item);
+                                   const isSelected = isSameAgentOption(item, selectedAgentId);
+                                   const externalSwitchBlocked =
+-                                    externalAgentSwitchBlocked && isExternalHarnessCatalogItem(item);
++                                    (externalAgentSwitchBlocked && isExternalHarnessCatalogItem(item)) || externalSelectionLocked;
+                                   return (
+                                     <button
+                                       key={item.id}
+@@ -5534,28 +5548,33 @@
+                 </>
+                 )}
+ 
+-                {selectedAgentId && (
+-                  <div className="chat-agent-tag">
++                {selectedAgentTags.map((tag) => (
++                  <div className="chat-agent-tag" key={tag.id} data-runtime-engine={tag.engine || undefined}>
+                     <span className="chat-agent-tag__avatar" aria-hidden="true">
+-                      {selectedAgent && getAgentAvatarUrl(selectedAgent) ? (
+-                        <img src={getAgentAvatarUrl(selectedAgent) || ''} alt="" />
++                      {tag.agent && getAgentAvatarUrl(tag.agent) ? (
++                        <img src={getAgentAvatarUrl(tag.agent) || ''} alt="" />
+                       ) : (
+-                        (selectedAgent?.displayName || selectedAgentId).trim().slice(0, 1).toUpperCase() || '?'
++                        (tag.agent?.displayName || tag.id).trim().slice(0, 1).toUpperCase() || '?'
+                       )}
+                     </span>
+-                    <span className="chat-agent-tag__label">{selectedAgent?.displayName || selectedAgentId}</span>
++                    <span className="chat-agent-tag__label">{tag.agent?.displayName || tag.id}</span>
+                     <button
+                       type="button"
+                       className="chat-agent-tag__close"
+                       aria-label={t('chat.agentRemove')}
++                      disabled={externalSelectionLocked}
++                      title={externalSelectionLocked ? t('chat.externalAgentRequiresNewSession') : undefined}
+                       onClick={() => {
+-                        if (activeSessionId) setAgentSelectionIntent(activeSessionId, { kind: 'clear' });
++                        if (!activeSessionId || externalSelectionLocked) return;
++                        setAgentSelectionIntent(activeSessionId, !tag.engine && selectedRuntimeTemplateId
++                          ? { kind: 'select', id: selectedRuntimeTemplateId }
++                          : { kind: 'clear' });
+                       }}
+                     >
+                       <WorkIcon name="close" />
+                     </button>
+                   </div>
+-                )}
++                ))}
+                 {displayedGroupId && isTeamMode && (
+                   <div
+                     className={clsx(
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+@@ -213,7 +213,10 @@
+ 
+ export function buildDefinitionSelectionPayload(intent: AgentSelectionIntent): Record<string, string> {
+   if (intent.kind === 'select') {
+-    return { agent_template_name: intent.id };
++    return {
++      agent_template_name: intent.id,
++      ...(intent.runtimeTemplateId ? { runtime_agent_template_name: intent.runtimeTemplateId } : {}),
++    };
+   }
+   if (intent.kind === 'clear') {
+     return { agent_template_name: '' };
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts
+@@ -1,4 +1,4 @@
+-import type { AgentCatalogItem, McpOption, RequestStatus, SkillOption } from './types';
++import type { AgentCatalogItem, AgentSelectionIntent, McpOption, RequestStatus, SkillOption } from './types';
+ 
+ export type SelectionSourceTab = 'local' | 'market';
+ 
+@@ -110,3 +110,19 @@
+     return compareSelectionLabels(left, right);
+   });
+ }
++
++/** A native expert supplies persona and tools without replacing an explicitly selected external engine. */
++export function resolveAgentSelection(
++  current: AgentSelectionIntent,
++  next: AgentSelectionIntent,
++  catalog: readonly AgentCatalogItem[] | null,
++): AgentSelectionIntent {
++  if (next.kind !== 'select' || next.runtimeTemplateId) return next;
++  const selected = catalog?.find((item) => item.id === next.id || item.runtimePackageName === next.id);
++  if (!selected || selected.runtime?.provider_name?.trim()) return next;
++  if (current.kind !== 'select') return next;
++  const previous = catalog?.find((item) => item.id === current.id || item.runtimePackageName === current.id);
++  const runtimeTemplateId = current.runtimeTemplateId
++    || (previous?.runtime?.provider_name?.trim() ? current.id : undefined);
++  return runtimeTemplateId ? { ...next, runtimeTemplateId } : next;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+@@ -189,7 +189,10 @@
+   externalHarnessProvider: ExternalHarnessProvider;
+ };
+ 
+-export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string };
++export type AgentSelectionIntent =
++  | { kind: 'keep' }
++  | { kind: 'clear' }
++  | { kind: 'select'; id: string; runtimeTemplateId?: string };
+ 
+ export type AgentManagementErrorShape = {
+   code: string;
+diff --git a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+--- a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
++++ b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+@@ -2311,12 +2311,18 @@
+             ? ''
+             : sessionMetadata?.session_equipment?.agent_template_name
+       )?.trim();
++      const runtimeTemplateName = agentSelectionIntent.kind === 'select'
++        ? agentSelectionIntent.runtimeTemplateId
++        : agentSelectionIntent.kind === 'keep'
++          ? sessionMetadata?.session_equipment?.runtime_agent_template_name
++          : undefined;
+       const selectedAgent = useAgentCatalogStore.getState().catalog?.find(
+-        (item) => item.id === agentTemplateName || item.runtimePackageName === agentTemplateName,
++        (item) => item.id === (runtimeTemplateName || agentTemplateName)
++          || item.runtimePackageName === (runtimeTemplateName || agentTemplateName),
+       );
+       // Only known native Agent paths publish the input timestamp confirmation.
+       const waitForInputTimestamp = !isTeamAgentMode(currentMode) && currentMode !== 'auto_harness' && (
+-        !agentTemplateName || (selectedAgent !== undefined && !isExternalHarnessCatalogItem(selectedAgent))
++        !agentTemplateName || (!runtimeTemplateName && selectedAgent !== undefined && !isExternalHarnessCatalogItem(selectedAgent))
+       );
+       const agentSelectionPayload = buildDefinitionSelectionPayloadForMode(currentMode, agentSelectionIntent);
+       const agentGroupSelectionIntent = sessionRuntime?.agentGroupSelectionIntent ?? { kind: 'keep' as const };
+diff --git a/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts b/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts
+--- a/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts
++++ b/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts
+@@ -49,7 +49,7 @@
+   project_dir?: string;
+   work_mode?: WorkMode;
+   persist_session: boolean;
+-  session_equipment?: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] };
++  session_equipment?: { agent_template_name?: string; runtime_agent_template_name?: string; plugin_names?: string[]; mcp?: string[] };
+ }
+ 
+ export interface CreateConversationSessionOptions {
+diff --git a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
+--- a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
++++ b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
+@@ -5,6 +5,8 @@
+  */
+ 
+ import { create } from 'zustand';
++import { useAgentCatalogStore } from './agentCatalogStore';
++import { resolveAgentSelection } from '../features/agentManagement/selection';
+ import i18n from '../i18n';
+ import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
+ import {
+@@ -254,9 +256,15 @@
+     const parsed: unknown = JSON.parse(stored);
+     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
+     const selectedId = (parsed as Record<string, unknown>)[sessionId];
+-    return typeof selectedId === 'string' && selectedId.trim()
+-      ? { kind: 'select', id: selectedId }
+-      : { kind: 'keep' };
++    if (typeof selectedId === 'string' && selectedId.trim()) return { kind: 'select', id: selectedId };
++    if (selectedId && typeof selectedId === 'object' && !Array.isArray(selectedId)) {
++      const storedSelection = selectedId as { id?: unknown; runtimeTemplateId?: unknown };
++      if (typeof storedSelection.id === 'string' && storedSelection.id.trim()
++        && typeof storedSelection.runtimeTemplateId === 'string' && storedSelection.runtimeTemplateId.trim()) {
++        return { kind: 'select', id: storedSelection.id, runtimeTemplateId: storedSelection.runtimeTemplateId };
++      }
++    }
++    return { kind: 'keep' };
+   } catch {
+     return { kind: 'keep' };
+   }
+@@ -282,7 +290,9 @@
+       ? { ...(parsed as Record<string, unknown>) }
+       : {};
+     if (intent.kind === 'select' && intent.id.trim()) {
+-      selections[sessionId] = intent.id;
++      selections[sessionId] = intent.runtimeTemplateId
++        ? { id: intent.id, runtimeTemplateId: intent.runtimeTemplateId }
++        : intent.id;
+     } else {
+       delete selections[sessionId];
+     }
+@@ -301,7 +311,8 @@
+   right: AgentSelectionIntent,
+ ): boolean {
+   if (left.kind !== right.kind) return false;
+-  return left.kind !== 'select' || right.kind === 'select' && left.id === right.id;
++  return left.kind !== 'select' || right.kind === 'select'
++    && left.id === right.id && left.runtimeTemplateId === right.runtimeTemplateId;
+ }
+ 
+ function clearStoredAgentGroupSelection(sessionId: string): void {
+@@ -1775,13 +1786,15 @@
+   },
+ 
+   setAgentSelectionIntent: (sessionId, intent) => {
+-    saveAgentSelectionIntent(sessionId, intent);
++    const runtimeSelection = get().runtimes[sessionId]?.agentSelectionIntent ?? { kind: 'keep' as const };
++    const selection = resolveAgentSelection(runtimeSelection, intent, useAgentCatalogStore.getState().catalog);
++    saveAgentSelectionIntent(sessionId, selection);
+     set((state) => {
+       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+       return {
+         runtimes: {
+           ...state.runtimes,
+-          [sessionId]: { ...runtime, agentSelectionIntent: intent },
++          [sessionId]: { ...runtime, agentSelectionIntent: selection },
+         },
+       };
+     });
+diff --git a/jiuwenswarm/channels/web/frontend/src/types/index.ts b/jiuwenswarm/channels/web/frontend/src/types/index.ts
+--- a/jiuwenswarm/channels/web/frontend/src/types/index.ts
++++ b/jiuwenswarm/channels/web/frontend/src/types/index.ts
+@@ -81,6 +81,7 @@
+   /** 后端保存的会话级装备快照，用于刷新页面后恢复插件/MCP选择。 */
+   session_equipment?: {
+     agent_template_name?: string;
++    runtime_agent_template_name?: string;
+     plugin_names?: string[];
+     mcp?: string[];
+   };
+diff --git a/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts b/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
+--- a/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
++++ b/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
+@@ -77,14 +77,19 @@
+  */
+ export function restoreSessionEquipment(
+   sessionId: string,
+-  equipment: { agent_template_name?: string; plugin_names?: string[]; mcp?: string[] },
++  equipment: { agent_template_name?: string; runtime_agent_template_name?: string; plugin_names?: string[]; mcp?: string[] },
+ ): void {
+   const sessionStore = useSessionStore.getState();
+   sessionStore.restoreSessionEquipment(sessionId, equipment);
+   pruneEnabledExtensions(sessionId);
+   const agentName = equipment.agent_template_name?.trim();
+-  if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
+-    sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
++  const current = sessionStore.getRuntime(sessionId)?.agentSelectionIntent;
++  const runtimeTemplateId = equipment.runtime_agent_template_name?.trim();
++  if (agentName && (current?.kind === 'keep'
++    || (runtimeTemplateId && current?.kind === 'select' && current.id === agentName && !current.runtimeTemplateId))) {
++    sessionStore.setAgentSelectionIntent(sessionId, {
++      kind: 'select', id: agentName, ...(runtimeTemplateId ? { runtimeTemplateId } : {}),
++    });
+   }
+ }
+ 
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
+--- a/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
+@@ -840,3 +840,9 @@
+   assert.equal(agentAccessDeniedCopyKey('Agent routing identity is required'), null);
+   assert.equal(agentAccessDeniedCopyKey('agent_template package not found: demo'), null);
+ });
++
++test('combined engine and persona are sent as separate fields', () => {
++  assert.deepEqual(buildDefinitionSelectionPayload({ kind: 'select', id: 'synthetic-expert', runtimeTemplateId: 'synthetic-engine' }), {
++    agent_template_name: 'synthetic-expert', runtime_agent_template_name: 'synthetic-engine',
++  });
++});
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+@@ -202,14 +202,18 @@
+     return (en_text if use_en else zh_text).format(**values)
+ 
+ 
+-def _requested_template_name(params: dict[str, Any] | None) -> str | None:
++def _requested_template_name(
++    params: dict[str, Any] | None, key: str = "agent_template_name",
++) -> str | None:
+     if not isinstance(params, dict):
+         return None
+-    value = params.get("agent_template_name")
++    value = params.get(key)
+     if value is None:
+         return None
+     if not isinstance(value, str):
+-        raise ValueError(_error_text("template_name_type"))
++        raise ValueError(
++            _error_text("template_name_type") if key == "agent_template_name" else f"{key} must be a string"
++        )
+     return value.strip() or None
+ 
+ 
+@@ -243,57 +247,57 @@
+     )
+ 
+ 
++def _binding_runtime_template(binding: Mapping[str, Any]) -> str:
++    """Read the execution template, including bindings saved before composition."""
++    return str(binding.get("runtime_agent_template_name") or binding.get("agent_template_name") or "")
++
++
+ async def resolve_external_harness_binding(
+     session_id: str,
+     params: dict[str, Any] | None,
+ ) -> dict[str, Any]:
+-    """Resolve and enforce one session's immutable External Harness binding."""
++    """Bind an expert manifest and its execution template independently.
++
++    Old clients select one template containing both. A composite request takes
++    the manifest from the expert and only runtime/provider/config from the
++    execution template. Both identities become immutable after the first turn.
++    """
+     requested_name = _requested_template_name(params)
+-    # Read the card before taking the (thread) lock: the lock guards only the
+-    # session metadata check below and must not be held across an await.
+-    requested = await _load_requested_runtime(requested_name) if requested_name else None
+-
+-    with _BINDING_LOCK:
+-        metadata = get_session_metadata(session_id, cache_bust=True)
+-        stored = metadata.get("session_runtime_binding")
+-        if isinstance(stored, dict) and stored.get("kind") == _EXTERNAL_HARNESS_KIND:
+-            bound_name = str(stored.get("agent_template_name") or "")
+-            bound_provider = str(stored.get("provider_name") or "")
+-            if requested is None:
+-                raise _binding_conflict_error(bound_name, bound_provider)
+-
+-            runtime_name, package_path, runtime = requested
+-            if (
+-                runtime is None
+-                or runtime_name != bound_name
+-                or runtime.provider_name != bound_provider
+-            ):
+-                raise _binding_conflict_error(bound_name, bound_provider)
+-            return {
++    execution_name = _requested_template_name(params, "runtime_agent_template_name")
++    runtime_request = execution_name or requested_name
++    requested = await _load_requested_runtime(runtime_request) if runtime_request else None
++    candidate: dict[str, Any] = {"kind": "deep_agent"}
++    if requested is not None:
++        runtime_name, package_path, runtime = requested
++        if execution_name and runtime is None:
++            raise ValueError("runtime_agent_template_name must select a template with an external runtime")
++        if runtime is not None:
++            persona_name = runtime_name
++            if requested_name and requested_name != runtime_request:
++                persona_name, package_path, _ = await _load_requested_runtime(requested_name)
++            candidate = {
+                 "kind": _EXTERNAL_HARNESS_KIND,
+-                "agent_template_name": runtime_name,
++                "agent_template_name": persona_name,
+                 "provider_name": runtime.provider_name,
+                 "runtime": runtime,
+                 "package_path": package_path,
+             }
+-
+-        if requested is None:
+-            return {"kind": "deep_agent"}
+-
+-        runtime_name, package_path, runtime = requested
+-        if runtime is None:
+-            return {"kind": "deep_agent"}
+-
+-        binding = {
+-            "kind": _EXTERNAL_HARNESS_KIND,
+-            "agent_template_name": runtime_name,
+-            "provider_name": runtime.provider_name,
+-        }
+-        return {
+-            **binding,
+-            "runtime": runtime,
+-            "package_path": package_path,
+-        }
++            if execution_name:
++                candidate["runtime_agent_template_name"] = runtime_name
++
++    with _BINDING_LOCK:
++        stored = get_session_metadata(session_id, cache_bust=True).get("session_runtime_binding")
++        if isinstance(stored, dict) and stored.get("kind") == _EXTERNAL_HARNESS_KIND:
++            bound_name = str(stored.get("agent_template_name") or "")
++            bound_provider = str(stored.get("provider_name") or "")
++            if (
++                candidate.get("kind") != _EXTERNAL_HARNESS_KIND
++                or candidate.get("agent_template_name") != bound_name
++                or candidate.get("provider_name") != bound_provider
++                or _binding_runtime_template(candidate) != _binding_runtime_template(stored)
++            ):
++                raise _binding_conflict_error(bound_name, bound_provider)
++    return candidate
+ 
+ 
+ def persist_external_harness_binding(
+@@ -312,13 +316,19 @@
+         "agent_template_name": agent_template_name,
+         "provider_name": provider_name,
+     }
++    if binding.get("runtime_agent_template_name"):
++        stored_binding["runtime_agent_template_name"] = _binding_runtime_template(binding)
+     with _BINDING_LOCK:
+         metadata = get_session_metadata(session_id, cache_bust=True)
+         stored = metadata.get("session_runtime_binding")
+         if isinstance(stored, dict) and stored.get("kind") == _EXTERNAL_HARNESS_KIND:
+             bound_name = str(stored.get("agent_template_name") or "")
+             bound_provider = str(stored.get("provider_name") or "")
+-            if bound_name == agent_template_name and bound_provider == provider_name:
++            if (
++                bound_name == agent_template_name
++                and bound_provider == provider_name
++                and _binding_runtime_template(stored) == _binding_runtime_template(stored_binding)
++            ):
+                 return
+             raise _binding_conflict_error(bound_name, bound_provider)
+         update_session_metadata(
+@@ -341,10 +351,10 @@
+     template_name = str(stored.get("agent_template_name") or "").strip()
+     if not template_name:
+         return None
+-    return await resolve_external_harness_binding(
+-        session_id,
+-        {"agent_template_name": template_name},
+-    )
++    params = {"agent_template_name": template_name}
++    if stored.get("runtime_agent_template_name"):
++        params["runtime_agent_template_name"] = _binding_runtime_template(stored)
++    return await resolve_external_harness_binding(session_id, params)
+ 
+ 
+ def _session_workspace(session_id: str) -> Path:
+@@ -578,11 +588,15 @@
+     if at_message:
+         raise ValueError(_error_text("fork_at_message_unsupported"))
+     _check_fork_keeps_expert(str(stored.get("agent_template_name") or ""), session_equipment_override)
++    _check_fork_keeps_expert(
++        _binding_runtime_template(stored), session_equipment_override, "runtime_agent_template_name",
++    )
+ 
+ 
+ def _check_fork_keeps_expert(
+     bound_template_name: str,
+     session_equipment_override: Mapping[str, object] | None,
++    field: str = "agent_template_name",
+ ) -> None:
+     """Refuse a copy whose equipment override names an expert other than the bound one.
+ 
+@@ -593,9 +607,9 @@
+     Raises:
+         ValueError: The override selects a different expert or clears it.
+     """
+-    if not session_equipment_override or "agent_template_name" not in session_equipment_override:
++    if not session_equipment_override or field not in session_equipment_override:
+         return
+-    requested = session_equipment_override.get("agent_template_name")
++    requested = session_equipment_override.get(field)
+     requested_name = requested.strip() if isinstance(requested, str) else ""
+     keeps_expert = False
+     if requested_name:
+@@ -647,11 +661,16 @@
+     agent_template_name = str(stored.get("agent_template_name") or "")
+     provider_name = str(stored.get("provider_name") or "")
+     _check_fork_keeps_expert(agent_template_name, session_equipment_override)
++    _check_fork_keeps_expert(
++        _binding_runtime_template(stored), session_equipment_override, "runtime_agent_template_name",
++    )
+     binding: dict[str, Any] = {
+         "kind": _EXTERNAL_HARNESS_KIND,
+         "agent_template_name": agent_template_name,
+         "provider_name": provider_name,
+     }
++    if stored.get("runtime_agent_template_name"):
++        binding["runtime_agent_template_name"] = _binding_runtime_template(stored)
+     source_checkpoint = _load_external_harness_checkpoint(
+         session_id=source_session_id,
+         agent_template_name=agent_template_name,
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface.py b/jiuwenswarm/server/runtime/agent_adapter/interface.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface.py
+@@ -416,7 +416,7 @@
+     )
+ 
+     saved = get_session_equipment(session_id)
+-    for key in ("agent_template_name", "plugin_names", "mcp"):
++    for key in ("agent_template_name", "runtime_agent_template_name", "plugin_names", "mcp"):
+         if key not in params and key in saved:
+             value = saved[key]
+             params[key] = list(value) if isinstance(value, list) else value
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -3613,6 +3613,20 @@
+                     request,
+                     "当前会话已绑定其他三方专家；请新建会话后切换专家",
+                 )
++            bound_runtime_name = external_binding.get("runtime_agent_template_name") or bound_name
++            requested_runtime_name = params.get("runtime_agent_template_name", bound_runtime_name)
++            try:
++                if not isinstance(requested_runtime_name, str) or not requested_runtime_name.strip():
++                    raise ExternalHarnessBindingError("当前会话已绑定执行引擎，请新建会话后切换引擎")
++                requested_runtime_name = equipment.resolve_equipment_runtime_id(
++                    "agent_templates", requested_runtime_name,
++                )
++            except (TypeError, ValueError) as exc:
++                return self._equipment_error_response(request, str(exc))
++            if requested_runtime_name != bound_runtime_name:
++                return self._equipment_error_response(
++                    request, "当前会话已绑定其他执行引擎；请新建会话后切换引擎",
++                )
+             external_params = {
+                 "agent_template_name": bound_name,
+                 "plugin_names": [],
+@@ -3621,6 +3635,12 @@
+             marketplace_error = self._marketplace_equipment_gate(external_params)
+             if marketplace_error is not None:
+                 return self._equipment_error_response(request, marketplace_error)
++            if bound_runtime_name != bound_name:
++                runtime_error = self._marketplace_equipment_gate({
++                    "agent_template_name": bound_runtime_name, "plugin_names": [],
++                })
++                if runtime_error is not None:
++                    return self._equipment_error_response(request, runtime_error)
+             connector_error = self._connector_equipment_gate(external_params)
+             if connector_error is not None:
+                 return self._equipment_error_response(request, connector_error)
+@@ -3631,6 +3651,7 @@
+             save_session_equipment(
+                 request.session_id or "",
+                 agent_template_name=bound_name,
++                runtime_agent_template_name=external_binding.get("runtime_agent_template_name"),
+                 plugin_names=[],
+                 mcp=params.get("mcp"),
+             )
+@@ -3761,6 +3782,7 @@
+         await asyncio.to_thread(save_session_equipment,
+             request.session_id or "",
+             agent_template_name=params.get("agent_template_name"),
++            runtime_agent_template_name=params.get("runtime_agent_template_name"),
+             plugin_names=selected_plugins,
+             mcp=params.get("mcp"),
+         )
+@@ -3929,7 +3951,10 @@
+             if (
+                 kind == "agent_templates"
+                 and isinstance(external_binding, dict)
+-                and external_binding.get("agent_template_name") == pid
++                and pid in (
++                    external_binding.get("agent_template_name"),
++                    external_binding.get("runtime_agent_template_name"),
++                )
+             ):
+                 from jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers import (
+                     stop_external_harness,
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/session_assembler.py b/jiuwenswarm/server/runtime/agent_adapter/session_assembler.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/session_assembler.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/session_assembler.py
+@@ -192,6 +192,8 @@
+                     == external_harness_binding.get("agent_template_name")
+                     and current_binding.get("provider_name")
+                     == external_harness_binding.get("provider_name")
++                    and (current_binding.get("runtime_agent_template_name") or current_binding.get("agent_template_name"))
++                    == (external_harness_binding.get("runtime_agent_template_name") or external_harness_binding.get("agent_template_name"))
+                 )
+                 can_rebind_idle_child = (
+                     current_binding is None
+diff --git a/jiuwenswarm/server/runtime/session/session_metadata.py b/jiuwenswarm/server/runtime/session/session_metadata.py
+--- a/jiuwenswarm/server/runtime/session/session_metadata.py
++++ b/jiuwenswarm/server/runtime/session/session_metadata.py
+@@ -2005,6 +2005,7 @@
+     session_id: str,
+     *,
+     agent_template_name: Any = "",
++    runtime_agent_template_name: Any = None,
+     plugin_names: Any = None,
+     mcp: Any = None,
+ ) -> None:
+@@ -2020,6 +2021,12 @@
+         "plugin_names": _normalize_session_equipment_names(plugin_names),
+         "mcp": _normalize_session_equipment_names(mcp),
+     }
++    if runtime_agent_template_name is not None:
++        snapshot["runtime_agent_template_name"] = (
++            runtime_agent_template_name.strip()
++            if isinstance(runtime_agent_template_name, str)
++            else ""
++        )
+     if get_session_equipment(session_id, cache_bust=True) == snapshot:
+         return
+     # The first user record may still be queued. A synchronous equipment
+@@ -2048,7 +2055,7 @@
+     if not isinstance(raw, dict):
+         return {}
+     agent_template_name = raw.get("agent_template_name")
+-    return {
++    snapshot = {
+         "agent_template_name": (
+             agent_template_name.strip()
+             if isinstance(agent_template_name, str)
+@@ -2057,6 +2064,11 @@
+         "plugin_names": _normalize_session_equipment_names(raw.get("plugin_names")),
+         "mcp": _normalize_session_equipment_names(raw.get("mcp")),
+     }
++
++    if "runtime_agent_template_name" in raw:
++        runtime_name = raw["runtime_agent_template_name"]
++        snapshot["runtime_agent_template_name"] = runtime_name.strip() if isinstance(runtime_name, str) else ""
++    return snapshot
+ 
+ 
+ class SessionPinRejection(RuntimeError):
+diff --git a/tests/unit_tests/agentserver/test_external_harness_fork.py b/tests/unit_tests/agentserver/test_external_harness_fork.py
+--- a/tests/unit_tests/agentserver/test_external_harness_fork.py
++++ b/tests/unit_tests/agentserver/test_external_harness_fork.py
+@@ -687,3 +687,20 @@
+         assert outside.read_text() == "outside\n"
+     finally:
+         os.umask(previous)
++
++
++@pytest.mark.asyncio
++async def test_composite_copy_keeps_execution_binding(metadata, monkeypatch) -> None:
++    _bind(metadata, "deepanalyze", "knowledge-expert")
++    metadata["source"]["session_runtime_binding"]["runtime_agent_template_name"] = "analysis-engine"
++    monkeypatch.setattr(external_harness_helpers.equipment, "resolve_equipment_runtime_id", lambda _kind, name: name)
++    with pytest.raises(ValueError):
++        external_harness_helpers.check_external_harness_fork(
++            "source", session_equipment_override={"runtime_agent_template_name": "other-engine"},
++        )
++    with pytest.raises(ValueError):
++        await external_harness_helpers.fork_external_harness_session(
++            "source", "target", session_equipment_override={"runtime_agent_template_name": ""},
++        )
++    assert await external_harness_helpers.fork_external_harness_session("source", "target")
++    assert metadata["target"]["session_runtime_binding"] == metadata["source"]["session_runtime_binding"]
+diff --git a/tests/unit_tests/agentserver/test_external_harness_helpers.py b/tests/unit_tests/agentserver/test_external_harness_helpers.py
+--- a/tests/unit_tests/agentserver/test_external_harness_helpers.py
++++ b/tests/unit_tests/agentserver/test_external_harness_helpers.py
+@@ -1499,3 +1499,122 @@
+         },
+         {"event_type": "chat.final", "content": "done"},
+     ]
++
++
++def test_composite_binding_uses_expert_manifest_and_execution_runtime(
++    install_template, monkeypatch, tmp_path,
++) -> None:
++    monkeypatch.setattr("jiuwenswarm.common.paths._workspace_base_dir", tmp_path / ".jiuwenswarm")
++    expert_dir = install_template("knowledge-expert", None)
++    monkeypatch.setattr(equipment, "external_harness_providers", lambda: {"claudecode", "codex", "deepanalyze"})
++    install_template("analysis-engine", "deepanalyze")
++    init_session_metadata(session_id="composite-session")
++    params = {
++        "agent_template_name": "knowledge-expert",
++        "runtime_agent_template_name": "analysis-engine",
++    }
++    binding = asyncio.run(external_harness_helpers.resolve_external_harness_binding("composite-session", params))
++    assert binding["package_path"] == expert_dir
++    assert binding["provider_name"] == "deepanalyze"
++    assert binding["runtime"].config == {"model": "test-model"}
++    assert binding["runtime_agent_template_name"] == "analysis-engine"
++    external_harness_helpers.persist_external_harness_binding("composite-session", binding)
++    restored = asyncio.run(external_harness_helpers.load_persisted_external_harness_binding("composite-session"))
++    assert restored == binding
++    for changed in (
++        {"agent_template_name": "knowledge-expert"},
++        {"agent_template_name": "analysis-engine"},
++        {**params, "runtime_agent_template_name": "knowledge-expert"},
++    ):
++        with pytest.raises(ValueError):
++            asyncio.run(external_harness_helpers.resolve_external_harness_binding("composite-session", changed))
++    with pytest.raises(external_harness_helpers.ExternalHarnessBindingError):
++        external_harness_helpers.persist_external_harness_binding(
++            "composite-session", {**binding, "runtime_agent_template_name": "other-engine"},
++        )
++
++
++def test_explicit_execution_template_requires_external_runtime(install_template, monkeypatch) -> None:
++    install_template("native-expert", None)
++    monkeypatch.setattr(external_harness_helpers, "get_session_metadata", lambda *_args, **_kwargs: {})
++    with pytest.raises(ValueError, match="external runtime"):
++        asyncio.run(external_harness_helpers.resolve_external_harness_binding(
++            "synthetic-session", {"runtime_agent_template_name": "native-expert"},
++        ))
++    with pytest.raises(ValueError, match="runtime_agent_template_name must be a string"):
++        asyncio.run(external_harness_helpers.resolve_external_harness_binding(
++            "synthetic-session", {"runtime_agent_template_name": 1},
++        ))
++
++
++def test_composite_equipment_restores_execution_template(monkeypatch) -> None:
++    from jiuwenswarm.server.runtime.agent_adapter.interface import restore_chat_send_equipment_params
++    saved = {
++        "agent_template_name": "knowledge-expert", "runtime_agent_template_name": "analysis-engine",
++        "plugin_names": [], "mcp": [],
++    }
++    monkeypatch.setattr(session_metadata, "get_session_equipment", lambda *_args, **_kwargs: saved)
++    assert restore_chat_send_equipment_params("synthetic-session", {}) == saved
++    explicit = {"runtime_agent_template_name": ""}
++    restore_chat_send_equipment_params("synthetic-session", explicit)
++    assert explicit["runtime_agent_template_name"] == ""
++
++
++def test_composite_equipment_snapshot_roundtrips_and_legacy_shape_is_preserved(monkeypatch) -> None:
++    metadata = {}
++    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *_args, **_kwargs: metadata)
++    monkeypatch.setattr(session_metadata, "flush_pending_writes", lambda: True)
++    monkeypatch.setattr(session_metadata, "update_session_metadata", lambda **fields: metadata.update(
++        session_equipment=fields["session_equipment"],
++    ))
++    session_metadata.save_session_equipment(
++        "synthetic-session", agent_template_name=" knowledge-expert ", runtime_agent_template_name=" analysis-engine ",
++    )
++    assert session_metadata.get_session_equipment("synthetic-session") == {
++        "agent_template_name": "knowledge-expert", "runtime_agent_template_name": "analysis-engine",
++        "plugin_names": [], "mcp": [],
++    }
++    session_metadata.save_session_equipment("synthetic-session", agent_template_name="legacy-expert")
++    assert "runtime_agent_template_name" not in session_metadata.get_session_equipment("synthetic-session")
++
++
++@pytest.mark.asyncio
++async def test_composite_admission_checks_both_templates_and_persists_engine(monkeypatch) -> None:
++    child = interface_deep.JiuWenSwarmDeepAdapter()
++    child._external_harness_binding = {
++        "kind": "external_harness", "agent_template_name": "knowledge-expert",
++        "runtime_agent_template_name": "analysis-engine", "provider_name": "deepanalyze",
++    }
++    checked = []
++    saved = []
++    monkeypatch.setattr(equipment, "resolve_equipment_runtime_id", lambda _kind, name: name)
++    monkeypatch.setattr(child, "_marketplace_equipment_gate", lambda params: checked.append(params["agent_template_name"]))
++    monkeypatch.setattr(child, "_connector_equipment_gate", lambda params: None)
++    monkeypatch.setattr(session_metadata, "save_session_equipment", lambda _session_id, **params: saved.append(params))
++    request = AgentRequest(
++        request_id="synthetic-request", session_id="synthetic-session", req_method=ReqMethod.CHAT_SEND,
++        params={"agent_template_name": "knowledge-expert", "runtime_agent_template_name": "analysis-engine"},
++    )
++    assert await child._ensure_chat_extensions(request) is None
++    assert checked == ["knowledge-expert", "analysis-engine"]
++    assert saved[0]["runtime_agent_template_name"] == "analysis-engine"
++    monkeypatch.setattr(child, "_marketplace_equipment_gate", lambda params: (
++        "engine is not allowed" if params["agent_template_name"] == "analysis-engine" else None
++    ))
++    assert (await child._ensure_chat_extensions(request)).payload["error"] == "engine is not allowed"
++    request.params["runtime_agent_template_name"] = "other-engine"
++    assert (await child._ensure_chat_extensions(request)).payload["event_type"] == "chat.error"
++
++
++@pytest.mark.asyncio
++async def test_uninstalling_execution_template_stops_composite_child(monkeypatch) -> None:
++    child = interface_deep.JiuWenSwarmDeepAdapter()
++    child._external_harness_binding = {
++        "kind": "external_harness", "agent_template_name": "knowledge-expert",
++        "runtime_agent_template_name": "analysis-engine", "provider_name": "deepanalyze",
++    }
++    stop = AsyncMock()
++    monkeypatch.setattr(external_harness_helpers, "stop_external_harness", stop)
++    await child.unload_equipment_if_loaded("agent_templates", "analysis-engine")
++    stop.assert_awaited_once_with(child)
++    assert child._external_harness_binding is None
+diff --git a/tests/unit_tests/test_session_ops_fork.py b/tests/unit_tests/test_session_ops_fork.py
+--- a/tests/unit_tests/test_session_ops_fork.py
++++ b/tests/unit_tests/test_session_ops_fork.py
+@@ -201,6 +201,7 @@
+             channel_id="web",
+             session_equipment_override={
+                 "agent_template_name": "expert-b",
++                "runtime_agent_template_name": " execution-engine ",
+                 "mcp": ["connector-b", "connector-b"],
+             },
+         )
+@@ -209,6 +210,7 @@
+         assert target_meta["model"] == "selected-model"
+         assert target_meta["session_equipment"] == {
+             "agent_template_name": "expert-b",
++            "runtime_agent_template_name": "execution-engine",
+             "plugin_names": ["plugin-a"],
+             "mcp": ["connector-b"],
+         }
+diff --git a/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+@@ -0,0 +1,80 @@
++import './fixtures/browserEnvironment.mjs';
++import assert from 'node:assert/strict';
++import test from 'node:test';
++const { useSessionStore, seedSelectionCatalog, resolveAgentSelection, sessionAgentTemplateName, restoreSessionEquipment } = await import('../node_modules/.cache/engine-persona/selection.mjs');
++
++// Synthetic catalog: the engine and expert remain separate across creation and refresh.
++test('a native expert keeps the selected external execution engine', () => {
++  const previousStorage = globalThis.localStorage;
++  globalThis.localStorage = window.localStorage;
++  const store = useSessionStore.getState();
++  const sessionId = 'synthetic-engine-persona';
++  const catalog = [
++    { id: 'engine-a', runtimePackageName: 'engine-a', runtime: { provider_name: 'synthetic-provider' } },
++    { id: 'expert-a', runtimePackageName: 'expert-a' },
++    { id: 'expert-b', runtimePackageName: 'expert-b' },
++  ];
++  store.ensureRuntime(sessionId);
++  seedSelectionCatalog(catalog);
++  try {
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'expert-a' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent,
++      { kind: 'select', id: 'expert-a', runtimeTemplateId: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'expert-b' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent,
++      { kind: 'select', id: 'expert-b', runtimeTemplateId: 'engine-a' });
++    store.removeRuntime(sessionId);
++    assert.deepEqual(store.ensureRuntime(sessionId).agentSelectionIntent,
++      { kind: 'select', id: 'expert-b', runtimeTemplateId: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'engine-a' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent, { kind: 'select', id: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'clear' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent, { kind: 'clear' });
++  } finally {
++    store.setAgentSelectionIntent(sessionId, { kind: 'clear' });
++    store.removeRuntime(sessionId);
++    seedSelectionCatalog([]);
++    globalThis.localStorage = previousStorage;
++  }
++});
++
++test('unknown catalog entries do not inherit an engine implicitly', () => {
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'engine-a'}, {kind:'select',id:'unknown'}, null),
++    {kind:'select',id:'unknown'});
++});
++
++test('plugin session identity follows the engine while retaining persona', () => {
++  const state = {runtimes:{synthetic:{mode:'agent',agentSelectionIntent:{kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'}}},sessions:[]};
++  assert.equal(sessionAgentTemplateName(state,'synthetic'),'engine-a');
++  state.runtimes = {};
++  state.sessions = [{session_id:'synthetic',session_equipment:{agent_template_name:'expert-a',runtime_agent_template_name:'engine-a'}}];
++  assert.equal(sessionAgentTemplateName(state,'synthetic'),'engine-a');
++});
++
++test('native expert selection and explicit external engine changes remain independent', () => {
++  const catalog = [
++    {id:'expert-a',runtimePackageName:'expert-a'},
++    {id:'expert-b',runtimePackageName:'expert-b'},
++    {id:'engine-a',runtimePackageName:'engine-a',runtime:{provider_name:'synthetic-a'}},
++    {id:'engine-b',runtimePackageName:'engine-b',runtime:{provider_name:'synthetic-b'}},
++  ];
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'expert-a'}, {kind:'select',id:'expert-b'}, catalog),
++    {kind:'select',id:'expert-b'});
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'}, {kind:'select',id:'engine-b'}, catalog),
++    {kind:'select',id:'engine-b'});
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'}, {kind:'clear'}, catalog),
++    {kind:'clear'});
++});
++
++test('server equipment upgrades a legacy persona selection with its engine', () => {
++  const store = useSessionStore.getState();
++  const sessionId = 'synthetic-equipment';
++  store.ensureRuntime(sessionId);
++  store.setAgentSelectionIntent(sessionId, {kind:'select',id:'expert-a'});
++  try {
++    restoreSessionEquipment(sessionId, {agent_template_name:'expert-a', runtime_agent_template_name:'engine-a'});
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent,
++      {kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'});
++  } finally { store.removeRuntime(sessionId); }
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+@@ -0,0 +1,7 @@
++export { useSessionStore } from '../../src/stores/sessionStore';
++export { resolveAgentSelection } from '../../src/features/agentManagement/selection';
++export { sessionAgentTemplateName } from '../../src/applicationPlugins/sessionAgent';
++import { useAgentCatalogStore } from '../../src/stores/agentCatalogStore';
++import type { AgentCatalogItem } from '../../src/features/agentManagement/types';
++export const seedSelectionCatalog = (catalog: AgentCatalogItem[]) => useAgentCatalogStore.setState({ catalog });
++export { restoreSessionEquipment } from '../../src/utils/enabledExtensions';

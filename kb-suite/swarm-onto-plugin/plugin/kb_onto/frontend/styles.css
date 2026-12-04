@@ -88,11 +88,17 @@
 .kbo-pr.kbo-ver { height: 36px; }
 .kbo-cur { margin-left: 6px; font-size: 11px; padding: 0 6px; border-radius: 5px; background: #e3f5ec; color: #1b8a5a; }
 .kbo-kr { height: 38px; display: flex; align-items: center; gap: 9px; padding: 0 8px; border-radius: 9px; font-size: 13.5px; cursor: pointer; }
-.kbo-kr.kbo-sub { padding-left: 42px; height: 32px; font-size: 13px; }
 .kbo-kr .kbo-kt { width: 26px; height: 26px; border-radius: 8px; font-size: 11px; }
 .kbo-kr .kbo-cnt2 { margin-left: auto; font-size: 12px; color: #71717a; }
-.kbo-kr .kbo-fo { color: #71717a; display: flex; }
-.kbo-kr .kbo-fo .kbo-i { width: 15px; height: 15px; }
+.kbo-klist { max-height: min(360px, 45vh); overflow-y: auto; }
+.kbo-kr .kbo-kname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kbo-kr .kbo-cnt2 { flex-shrink: 0; }
+.kbo-kr input { width: 15px; height: 15px; margin: 0; flex-shrink: 0; accent-color: #2f6fe4; cursor: pointer; }
+.kbo-pickfoot { display: flex; align-items: center; gap: 6px; border-top: 1px solid #f0f0f2; padding: 8px 4px 0; margin-top: 6px; }
+.kbo-pickfoot > span { margin-right: auto; font-size: 12px; color: #71717a; }
+.kbo-pickfoot button { border: 1px solid #e4e4e7; border-radius: 7px; padding: 5px 10px; font: inherit; font-size: 12px; background: #fff; color: #52525b; cursor: pointer; }
+.kbo-pickfoot button.kbo-pickconfirm { background: #2f6fe4; border-color: #2f6fe4; color: #fff; }
+.kbo-pickfoot button:disabled { opacity: .5; cursor: default; }
 .kbo-pnote { padding: 8px; font-size: 12.5px; color: #71717a; }
 
 /* cards */

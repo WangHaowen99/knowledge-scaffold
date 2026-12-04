@@ -13,9 +13,9 @@ Manages kb-suite's third-party agents under Settings › Agents, and hands the k
 ## How it works
 
 - Since 0.1.1 this system package no longer registers settings UI. The bundled plugin uses `plugin.kb_onto.settings` and `plugin.kb_onto.agent_toggle` instead.
-- Before every user message `prompt.context` is raised; the plugin reads `GET /v1/sessions/{id}/context` and, when knowledge bases or a package are picked, adds a context block named `kbOntoContext`. When it cannot read them it adds nothing and the message goes out as usual.
+- Before every user message `prompt.context` is raised. Native knowledge selections come from kb-gateway at `GET /v1/sessions/{id}/knowledge-context`; modeling and consumer contexts retain onto-hub's original context, packages and version locks. Native legacy sessions fall back to onto-hub only when the independent context does not exist. A saved empty selection stays empty. The resulting context block remains `kbOntoContext`.
 - Calls to onto-hub carry `ONTOHUB_PLUGIN_KEY`; with Swarm's trust layer on, also a delegation token for `plugin:kb-onto`.
 
 ## Benefits
 
-Settings use the host application plugin outlet; this system package retains `prompt.context`. Without onto-hub configuration, context expansion is skipped and ordinary messages continue.
+Settings use the host application plugin outlet; this system package retains `prompt.context`. Native knowledge selections work without onto-hub, using `KBONTO_KBGW_URL` (fallback `KB_SERVICE_URL`) and `KBONTO_KBGW_KEY` (fallback `KBS_MCP_KEY`). Delegation uses the host session, `kb-gateway` audience and `kb:read` scope. Read failures leave ordinary messages usable.

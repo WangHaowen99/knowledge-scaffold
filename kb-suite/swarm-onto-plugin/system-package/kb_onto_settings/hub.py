@@ -24,7 +24,7 @@ class HubError(Exception):
     """onto-hub could not be asked or refused; ``message`` is safe to show."""
 
 
-def _issue(user: str, scopes: frozenset[str], session: str) -> dict[str, str]:
+def _issue(user: str, scopes: frozenset[str], session: str, audience: str = AUDIENCE) -> dict[str, str]:
     """Identity headers for ``user`` (blocking: the trust store is SQLite)."""
     try:
         from jiuwenswarm.trust.config import load_config
@@ -38,7 +38,7 @@ def _issue(user: str, scopes: frozenset[str], session: str) -> dict[str, str]:
     if principal is None:
         raise HubError("没有登录用户，无法访问 onto-hub")
     try:
-        issued = service.issue(principal, actor=ACTOR, audience=AUDIENCE, scopes=scopes, session=session)
+        issued = service.issue(principal, actor=ACTOR, audience=audience, scopes=scopes, session=session)
     except TrustError as exc:
         raise HubError(f"Swarm 没有给 {ACTOR} 签发委托令牌：{exc.message}") from exc
     return {DELEGATION_HEADER: issued["token"]}
@@ -50,6 +50,8 @@ class OntoHub:
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None, timeout_s: float = 10.0) -> None:
         self._url = os.environ.get("ONTOHUB_URL", "").rstrip("/")
         self._key = os.environ.get("ONTOHUB_PLUGIN_KEY", "")
+        self._gateway_url = (os.environ.get("KBONTO_KBGW_URL") or os.environ.get("KB_SERVICE_URL") or "").rstrip("/")
+        self._gateway_key = os.environ.get("KBONTO_KBGW_KEY") or os.environ.get("KBS_MCP_KEY") or ""
         self._transport = transport
         self._timeout_s = timeout_s
 
@@ -93,6 +95,35 @@ class OntoHub:
         value = await self._call("GET", f"v1/sessions/{quote(session_id, safe='')}/context", user=user,
                                  scopes="onto:read", session=session_id)
         return value if isinstance(value, dict) else {}
+
+    async def prompt_context(self, user: str, session_id: str) -> dict[str, Any]:
+        """Native knowledge picks are independent; ontology agents retain their complete hub context."""
+        legacy, hub_error = {}, None
+        if self.configured:
+            try:
+                legacy = await self.session_context(user, session_id)
+            except HubError as exc:
+                hub_error = exc
+            if legacy.get("agent") in ("modeling", "consumer"):
+                return legacy
+        if self._gateway_url and self._gateway_key:
+            headers = await asyncio.to_thread(_issue, user, frozenset({"kb:read"}), session_id, "kb-gateway")
+            headers["Authorization"] = f"Bearer {self._gateway_key}"
+            try:
+                async with httpx.AsyncClient(timeout=self._timeout_s, trust_env=False, transport=self._transport) as client:
+                    reply = await client.get(
+                        f"{self._gateway_url}/v1/sessions/{quote(session_id, safe='')}/knowledge-context", headers=headers)
+                if reply.status_code != 404:
+                    if reply.status_code >= 400:
+                        raise HubError(f"知识库会话设置 HTTP {reply.status_code}")
+                    value = reply.json()
+                    # A saved empty selection is authoritative; never revive the legacy choice.
+                    return {"kbs": value.get("kbs") or []} if isinstance(value, dict) else {}
+            except (httpx.HTTPError, ValueError) as exc:
+                raise HubError(f"知识库会话设置不可用：{type(exc).__name__}") from exc
+        if hub_error is not None:
+            raise hub_error
+        return legacy
 
 
 def _error_message(resp: httpx.Response) -> str:

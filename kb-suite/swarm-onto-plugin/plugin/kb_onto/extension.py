@@ -198,6 +198,7 @@ class KbOntoPlugin(ApplicationPluginExtension):
     def bind_web_channel(self, channel: Any, services: Any) -> None:
         self._services = services
         channel.register_method(f"{RPC_PREFIX}request", self._handler(channel, self._request), local_only=True)
+        channel.register_method(f"{RPC_PREFIX}knowledge_context", self._handler(channel, self._knowledge_context), local_only=True)
         channel.register_method(f"{RPC_PREFIX}whoami", self._handler(channel, self._whoami), local_only=True)
         channel.register_method(f"{RPC_PREFIX}rsi_start", self._handler(channel, self._rsi_start), local_only=True)
         channel.register_method(f"{RPC_PREFIX}rsi_status", self._handler(channel, self._rsi_status), local_only=True)
@@ -217,6 +218,9 @@ class KbOntoPlugin(ApplicationPluginExtension):
     async def _request(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
         del session_id
         return await self._forwarder.request(principal, params)
+
+    async def _knowledge_context(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
+        return await self._forwarder.knowledge_context(principal, params)
 
     async def _whoami(self, principal: str, params: dict[str, Any], session_id: Any = None) -> dict[str, Any]:
         del params, session_id

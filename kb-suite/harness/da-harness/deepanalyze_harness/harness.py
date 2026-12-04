@@ -341,11 +341,32 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
     async def _picked_kbs(self) -> list[str]:
         """The knowledge bases picked under the composer for this Swarm session; [] when none or unknown.
 
-        onto-hub keeps the picks (ontology-agent/v1 §3); without an answer the turn searches as before. A folder
+        kb-gateway keeps native picks; older sessions can fall back to onto-hub. A folder
         pick narrows to its knowledge base: DA scopes by knowledge base only.
         """
+        if not self._host_session_id:
+            return []
+        gateway = gateway_base(self._config.kb_gateway_url, self._config.kb_catalog_url)
+        if gateway:
+            key_env = self._config.kb_catalog_key_env or "KBS_MCP_KEY"
+            key = self._config.getenv(key_env)
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            try:
+                token = await self._identity.token(self._host_session_id, audience="kb-gateway", scope="kb:read")
+                if token:
+                    headers[DELEGATION_HEADER] = token
+                async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
+                    response = await client.get(
+                        f"{gateway}/v1/sessions/{quote(self._host_session_id, safe='')}/knowledge-context", headers=headers)
+                if response.status_code != 404:
+                    response.raise_for_status()
+                    kbs = response.json().get("kbs") or []
+                    return list(dict.fromkeys(str(kb["kb_id"]) for kb in kbs if isinstance(kb, dict) and kb.get("kb_id")))
+            except (TrustFailed, httpx.HTTPError, ValueError, AttributeError) as exc:
+                logger.info("deepanalyze: no knowledge-base picks from gateway: %s", type(exc).__name__)
+                return []
         hub = self._config.hub_url
-        if not hub or not self._host_session_id:
+        if not hub:
             return []
         key = self._config.getenv(self._config.hub_key_env)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
