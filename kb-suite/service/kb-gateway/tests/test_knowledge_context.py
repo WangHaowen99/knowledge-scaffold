@@ -118,6 +118,7 @@ def test_unknown_kbs_json_and_body_limits(context_client):
         headers = as_user(token("operator_a"))
         assert client.put(PATH, headers=headers, json={"kbs": [{"kb_id": "missing"}]}).status_code == 404
         assert client.put(PATH, headers=headers, content=b"not json").status_code == 400
+        assert client.put(PATH, headers=headers, content=b"\xff").status_code == 400
         assert client.put(PATH, headers=headers, content=b"x" * 65537).status_code == 413
 
 

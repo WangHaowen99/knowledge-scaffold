@@ -122,7 +122,7 @@ async def put_context(session_id: str, request: Request) -> dict:
             raise AuthError(413, "knowledge context is too large")
     try:
         body = json.loads(data)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except ValueError as exc:
         raise AuthError(400, "body must be JSON") from exc
     kbs = await _canonical(principal, _refs(body), request.url.path, skip_missing=False)
     state().knowledge_contexts.put(session_id, tenant, user, kbs)
