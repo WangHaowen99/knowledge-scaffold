@@ -43,7 +43,7 @@ from typing import Any
 from ... import config
 from ...governance.telemetry import redact_endpoints
 from ..session_host import injection
-from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, safe_json
+from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, result_fingerprint, safe_json
 from .jiuwen_progress import JiuwenProgressTracker, build_progress_rail, progress_scope
 
 JIUWEN_AVAILABLE = importlib.util.find_spec("openjiuwen") is not None
@@ -342,7 +342,9 @@ class _ChunkBridge:
                 call_id = self._open_calls.popleft() if self._open_calls else ""
             excerpt = ""
             is_error = False
+            fingerprint = None
             if isinstance(payload, dict):
+                fingerprint = result_fingerprint(payload.get("tool_result"))
                 excerpt = str(payload.get("tool_result") or "")
                 is_error = bool(payload.get("is_error"))
             excerpt = excerpt.strip()
@@ -357,6 +359,7 @@ class _ChunkBridge:
                             "tool_use_id": call_id,
                             "is_error": is_error,
                             "excerpt": excerpt,
+                            "result_fingerprint": fingerprint,
                         }
                     ],
                 }

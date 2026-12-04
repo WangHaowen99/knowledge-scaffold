@@ -91,6 +91,7 @@ async def apply(manager, project_id: str, commit: str, *, expected_head: str = "
     """回退到 commit：持会话锁（这期间不会开新的一轮）查一遍、在项目锁里回退时再查一遍，之后回收会话。"""
     from . import conversation_store
     from .agent_sessions import manager as sessions
+    from .session_host import exec_records
 
     def busy_check(_root) -> None:
         _raise_first(blockers(manager, project_id))
@@ -98,6 +99,7 @@ async def apply(manager, project_id: str, commit: str, *, expected_head: str = "
     async with sessions._lock:
         _raise_first(await asyncio.to_thread(blockers, manager, project_id))
         result = await asyncio.to_thread(manager.revert_to, project_id, commit, author, expected_head, busy_check)
+        await asyncio.to_thread(exec_records.cancel_handoffs, project_id)
         session = sessions.get(project_id)
         if session is not None:
             session.pending_prompts.clear()

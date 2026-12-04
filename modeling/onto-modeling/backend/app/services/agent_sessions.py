@@ -802,6 +802,14 @@ class SessionManager:
         session = self._sessions.get(project_id)
         return bool(session and (_busy(session) or session.pending_prompts or session.chaining))
 
+    def handoff_busy(self, project_id: str) -> bool:
+        """自动接续还要等当前结果收尾、已接收的插话和排在前面的命令。"""
+        session = self.get(project_id)
+        return bool(session and (
+            _submission_open(session) or session.turns_in_flight or session.finishing
+            or session.interrupting or session.state == "error" or self._startable_next(session)
+        ))
+
     def resolve_conversation(
         self, project_id: str, conversation_id: str | None = None
     ) -> str:
@@ -993,6 +1001,7 @@ class SessionManager:
         await asyncio.to_thread(quota.check_before_turn, project_id, username, "tokens")
         is_codegen_scan = _is_codegen_scan(text, meta)
         async with self._lock:
+            _ensure_no_autobuild(project_id, autobuild_run)
             if not autobuild_run:
                 # 自主构建的会话不算用户的并发会话（审查 F）：同时运行数由平台限制（SY-17）管
                 await asyncio.to_thread(quota.check_before_turn, project_id, username, "concurrency", self._sessions)
@@ -1520,6 +1529,7 @@ class SessionManager:
                     session.broadcast(record)
         finally:
             session.chaining = False
+            self._maybe_start_autobuild(session)
 
     @staticmethod
     def _user_message(session: Session, text: str, meta: dict, *, delivery: str) -> dict:
@@ -1978,6 +1988,8 @@ class SessionManager:
         self, project_id: str, conversation_id: str
     ) -> list[dict]:
         """删除会话的历史与续接点，返回剩余会话；引擎正绑定它时先回收，忙则拒绝。"""
+        from .session_host import exec_records
+
         async with self._lock:
             conversation_id = self.resolve_conversation(project_id, conversation_id)
             session = self._sessions.get(project_id)
@@ -1987,6 +1999,7 @@ class SessionManager:
                 await self._recycle(session, keep_waiting=False)
             self._next.pop((project_id, conversation_id), None)
             remaining = conversation_store.delete(project_id, conversation_id)
+            await asyncio.to_thread(exec_records.cancel_handoffs, project_id, conversation_id)
         await self._drain_waiters()
         return remaining
 
@@ -2031,7 +2044,11 @@ class SessionManager:
         """打断当前轮。返回是否做了幽灵态和解（调用方据此让前端重放刷新）。
 
         by="autobuild"：开始自主构建时接管（对话里不说「你打断了」，不推「从打断处继续」）。"""
+        from .session_host import exec_records
+
         conversation_id = self.resolve_conversation(project_id, conversation_id)
+        async with self._lock:
+            await asyncio.to_thread(exec_records.cancel_handoffs, project_id, conversation_id)
         session = self._sessions.get(project_id)
         if not session or session.conversation_id != conversation_id:
             # 引擎没绑定这条会话（未启动，或正绑着另一条——那条不该被这里打断）：
@@ -2540,7 +2557,9 @@ class SessionManager:
 
     async def _read_loop(self, session: Session) -> None:
         engine = session.engine
-        output = repetition.Repetition()
+        output = repetition.OutputRepetition()
+        tools = repetition.ToolRepetition()
+        watched_turn = None
         # 公共标签（详设 4.10.2）：读循环是独立任务，这里设的标签只作用于这一个会话的日志与指标
         context.set_label("project", session.project_id)
         context.set_label("session", session.conversation_id)
@@ -2550,21 +2569,19 @@ class SessionManager:
             # 子代理「思考中」是引擎按时补的节拍，只说明还在等模型、不算有动静：网关不响应时照样判执行超时
             if not (kind == "subagent_activity" and event.get("kind") == "thinking"):
                 session.last_activity = time.time()
-            if (session.recover_repetition and not session.interrupt_requested and not session.interrupting
-                    and not session.pending_permissions and not session.open_subagents):
-                if kind == "stream_delta" and event.get("kind") == "text":
-                    repeated = output.feed(event.get("text") or "")
-                elif kind == "assistant_message" and not event.get("subagent") and not event.get("parent_tool_use_id"):
-                    output = repetition.Repetition()
-                    repeated = output.message(event)
-                    output = repetition.Repetition()
-                else:
-                    repeated = False
-                if repeated and session.turns_in_flight == 1:
+            if watched_turn is not session.turn:
+                watched_turn = session.turn
+                output = repetition.OutputRepetition()
+                tools = repetition.ToolRepetition()
+            check_tool_progress = False
+            if self._can_check_repetition(session):
+                if output.event(event):
                     await self._recover_repeated_output(session, engine)
                     return
-            if kind in ("tool_results", "result"):
-                output = repetition.Repetition()
+                check_tool_progress = tools.event(event)
+            elif session.pending_permissions or session.open_subagents or session.turns_in_flight > 1:
+                output = repetition.OutputRepetition()
+                tools.pause()
             if kind == "_engine_end":
                 # 引擎终止：closed（重启/终止）静默收尾，error 给用户出错卡；exited（运行时自行退出）在这一轮
                 # 还在跑时算出错，空闲时同空闲回收（ADR-0089）：停着等下一句的执行不动，下一条消息重新连接
@@ -2628,8 +2645,20 @@ class SessionManager:
                     if worktree.is_copy(session.cwd):
                         # 跑的过程中节流地看副本：副本里已改的实体随时进写入范围（方案 C10）
                         await self._observe_changeset(session, running=True)
+            if check_tool_progress and self._can_check_repetition(session):
+                progress = await asyncio.to_thread(_repetition_progress, session)
+                if (self._sessions.get(session.project_id) is session and watched_turn is session.turn
+                        and engine is session.engine and self._can_check_repetition(session) and tools.stalled(progress)):
+                    await self._recover_repeated_output(session, engine, allow_retry=tools.can_replay, tool_cycle=True)
+                    return
 
-    async def _recover_repeated_output(self, session: Session, engine: Any) -> None:
+    @staticmethod
+    def _can_check_repetition(session: Session) -> bool:
+        return (session.recover_repetition and session.turns_in_flight == 1 and not session.interrupt_requested
+                and not session.interrupting and not session.pending_permissions and not session.open_subagents)
+
+    async def _recover_repeated_output(self, session: Session, engine: Any, *, allow_retry: bool = True,
+                                       tool_cycle: bool = False) -> None:
         """Retry once with fresh model context when the current step can be recovered."""
         session.recovering_output = True
         try:
@@ -2643,7 +2672,7 @@ class SessionManager:
             session.engine = None
             session.turns_in_flight = 0
             retry = False
-            if (not session.interrupt_requested and not session.repetition_retried
+            if (allow_retry and not session.interrupt_requested and not session.repetition_retried
                     and session.exec_id and session.cwd):
                 from .session_host import exec_records
 
@@ -2681,8 +2710,9 @@ class SessionManager:
                 await self._request_slot(session)
                 return
             session.broadcast({"type": CONTEXT_RESET})
-            message = "检测到模型重复输出，本轮未完成。可以重试或从已保存的进度继续。"
-            error_id = self._log_error(session, "repeated_output", "模型输出重复，未继续自动恢复")
+            problem = "工具调用反复返回相同结果，执行没有进展" if tool_cycle else "模型输出重复"
+            message = f"检测到{problem}，本轮未完成。可以检查已保存的进度后继续。"
+            error_id = self._log_error(session, "repeated_output", problem)
             self._turn_failed(session, error_id, message, reason="repeated_output")
             await self._drain_waiters()
         finally:
@@ -2731,7 +2761,7 @@ class SessionManager:
             await self._reload_after_turn(session)
         for record in await asyncio.to_thread(
             self._after_turn, session, failed,
-            handoff_after_research=not (engine_continues or chain or failed or stopping or session.run_id),
+            handoff_after_research=not (failed or stopping or session.run_id),
         ):
             held = session.keep_suggestions or engine_continues or chain
             if record.get("type") == "suggestions" and held:
@@ -2787,10 +2817,15 @@ class SessionManager:
         await asyncio.to_thread(readiness.record_leftover, deps.workspaces, project_id, found, owner)
 
     def _maybe_start_autobuild(self, session: Session) -> None:
-        if (not session.autobuild_handoff_exec or session.finishing or session.interrupting
-                or session.interrupt_requested or _submission_open(session)):
+        if not session.autobuild_handoff_exec:
             return
         from .autobuild.runner import runner
+
+        runner.track_handoff(session.project_id, session.autobuild_handoff_exec)
+        if (session.finishing or session.interrupting
+                or session.interrupt_requested or session.turns_in_flight or self._startable_next(session)
+                or _submission_open(session)):
+            return
 
         exec_id, session.autobuild_handoff_exec = session.autobuild_handoff_exec, None
         self._spawn(runner.start_after_research(session.project_id, exec_id))
@@ -3069,6 +3104,25 @@ def project_owner(project_id: str) -> str:
         return str(json.loads(meta_path.read_text(encoding="utf-8")).get("owner") or "")
     except (OSError, ValueError, AttributeError):
         return ""
+
+
+def _repetition_progress(session: Session) -> tuple | None:
+    """Check workspace and phase only after repeated tool results; never infer progress from prose."""
+    from ..kernel.changesets import worktree
+    from .session_host import exec_records
+
+    if session.cwd is None or not worktree.is_copy(Path(session.cwd)):
+        return None
+    try:
+        record = exec_records.get(session.project_id, session.exec_id)
+        if not record:
+            return None
+        phase = exec_records.lock_phase(session.cwd, record["command_name"])
+        head, tree = _round_start(session.cwd)
+        return (head, tree, phase) if head and tree and phase != "unknown" else None
+    except Exception:  # noqa: BLE001 - cannot prove stalled progress; leave the run intact
+        _log.warning("重复工具调用的进度无法核对，未中断会话", exc_info=True)
+        return None
 
 
 def _round_start(cwd: Path) -> tuple[str, str]:

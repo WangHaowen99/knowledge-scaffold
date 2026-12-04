@@ -128,6 +128,10 @@ async def discard_and_announce(project_id: str, changeset_id: str, *, actor: str
     result = await asyncio.to_thread(service.revert_round, deps.workspaces, project_id, changeset_id, actor=actor)
     record = result.pop("record")
     text = f"已撤回这一轮 · 版本 {result['version_label']}" if result["state"] == "reverted" else "已撤回这一轮"
+    if record.get("conversation_id"):
+        from ..services.session_host import exec_records
+
+        await asyncio.to_thread(exec_records.cancel_handoffs, project_id, record["conversation_id"])
     await after_close(project_id, record, "discarded", text)
     return result
 

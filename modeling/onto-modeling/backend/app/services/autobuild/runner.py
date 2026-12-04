@@ -43,6 +43,7 @@ TAKE_OVER_REASON = "已交给自主构建，按「拿不准时」的策略处理
 CONTINUE_LIMIT = 3
 ERROR_LIMIT = 2
 WAIT_TICK_S = 5.0
+HANDOFF_RETRY_S = 30.0
 REPORT_DIR = "reports/autobuild"
 END_NOTICE = {"completed": "已完成", "stopped": "已在安全点停下", "converted": "已转为陪伴", "failed": "出错停下"}
 NOTIFY_KIND = {"completed": "autobuild_finished", "converted": "autobuild_finished"}
@@ -135,6 +136,7 @@ class AutobuildRunner:
     def __init__(self):
         self._tasks: dict[str, asyncio.Task] = {}
         self._previews: dict[str, dict] = {}
+        self._pending_handoffs: set[tuple[str, str]] = set()
         self._admit_lock: asyncio.Lock | None = None
         # 按项目串行开始、控制（审查 H 与推断：两次「开始」、停止与续跑并发）；锁跟着事件循环换
         self._project_locks: dict[str, tuple[object, asyncio.Lock]] = {}
@@ -191,24 +193,38 @@ class AutobuildRunner:
         async with self._project_lock(project_id):
             return await self._start(project_id, token, actor=actor, owner=owner, take_over=take_over)
 
+    def track_handoff(self, project_id: str, exec_id: str) -> None:
+        self._pending_handoffs.add((project_id, exec_id))
+
     async def start_after_research(self, project_id: str, exec_id: str) -> None:
         """接续一次新完成的资料分析。执行记录里的待接续标记可在重启后读回。"""
         from ..session_host import exec_records
 
         async with self._project_lock(project_id):
+            key = (project_id, exec_id)
             record = await asyncio.to_thread(exec_records.get, project_id, exec_id)
             if not record or not record.get("autobuild_handoff_pending"):
+                self._pending_handoffs.discard(key)
                 return
+            self._pending_handoffs.add(key)
             try:
                 consumed = await self._start_research_handoff(project_id, record)
                 if not consumed:
                     return
             except ApiError as exc:
-                _log.info("资料分析之后未启动自主构建：%s", exc.code)
+                # 配额、维护、会话占用等可恢复条件不能撤销用户的自主构建意图。
+                if record.get("autobuild_handoff_blocked") != exc.code:
+                    await asyncio.to_thread(exec_records.update, project_id, exec_id,
+                                            autobuild_handoff_blocked=exc.code)
+                    _log.info("资料分析之后未启动自主构建：%s", exc.code)
+                if not (exc.code == "invalid_argument" and (exc.details or {}).get("fields") == {"scope": "empty"}):
+                    return
             except Exception:
                 _log.exception("资料分析后启动自主构建失败")
                 return
-            await asyncio.to_thread(exec_records.update, project_id, exec_id, autobuild_handoff_pending=False)
+            await asyncio.to_thread(exec_records.update, project_id, exec_id, autobuild_handoff_pending=False,
+                                    autobuild_handoff_blocked=None)
+            self._pending_handoffs.discard(key)
 
     async def resume_after_blueprint_answers(self, project_id: str) -> None:
         """蓝图回答已保存：只重试仍在等接续的资料分析，不重放已取消或历史执行。"""
@@ -220,7 +236,7 @@ class AutobuildRunner:
                 await self.start_after_research(project_id, record["id"])
 
     async def _start_research_handoff(self, project_id: str, record: dict) -> bool:
-        """返回是否已处理；蓝图问题待答时保留接续标记，回答后再检查。"""
+        """返回是否已处理；核验未通过或蓝图问题待答时保留接续标记。"""
         from ...kernel.changesets import store as changeset_store
         from ..session_host import exec_records
 
@@ -239,27 +255,36 @@ class AutobuildRunner:
                 return None
             root = ws.project_root(project_id)
             flow = plan.flow(root)
-            if plan.node_states(root, flow).get(plan.START_AFTER) != "confirmed":
-                return None
-            if changeset_store.current(root):
-                return None
+            if (changeset_store.current(root)
+                    or plan.node_states(root, flow).get(plan.START_AFTER) != "confirmed"
+                    or _blueprint_unanswered(ws, project_id)):
+                return False
             aliases = dict(flow.get("aliases") or {})
             settings = policy.normalize(policy.load(project_id, aliases), node_ids=plan.node_ids(flow), aliases=aliases)
-            return str(meta.get("owner") or ""), settings, _blueprint_unanswered(ws, project_id)
+            return str(meta.get("owner") or ""), settings
 
         prepared = await asyncio.to_thread(prepare)
         if prepared is None:
             return True
-        owner, settings, unanswered = prepared
-        if unanswered:
+        if prepared is False:
             return False
-        if _manager().workspace_busy(project_id):
-            return True
-        await self._start(project_id, "", actor=owner, owner=owner, handoff_policy=settings)
+        manager = _manager()
+        if manager.handoff_busy(project_id):
+            return False
+        owner, settings = prepared
+        # 和发送消息共用会话锁：检查空闲到创建运行之间不能插入另一轮发送。
+        async with manager._lock:
+            current = await asyncio.to_thread(exec_records.get, project_id, record["id"])
+            if not current or not current.get("autobuild_handoff_pending"):
+                return True
+            if manager.handoff_busy(project_id):
+                return False
+            await self._start(project_id, "", actor=owner, owner=owner, handoff_policy=settings,
+                              handoff_exec_id=record["id"])
         return True
 
     async def _start(self, project_id: str, token: str, *, actor: str, owner: str, take_over: bool = False,
-                     handoff_policy: dict | None = None) -> dict:
+                     handoff_policy: dict | None = None, handoff_exec_id: str | None = None) -> dict:
         from ...governance import quota
         from ...governance.http import reject_new_session
         from ...kernel.changesets import store as changeset_store
@@ -305,23 +330,34 @@ class AutobuildRunner:
             raise ApiError("invalid_argument", "范围里没有要做的步骤", 400, {"fields": {"scope": "empty"}})
         run_no = store.next_run_no(project_id)
         run_id = f"run-{run_no}"
-        conversation = conversation_store.create(project_id, kind="autobuild", run_id=run_id,
-                                                 title=f"自主构建 · 运行 #{run_no}")
         state = await asyncio.to_thread(mainline.state, root)
         now = time.time()
         record = {
             "project_id": project_id, "run_id": run_id, "run_no": run_no, "state": "queued",
-            "conversation_id": conversation["id"], "owner": owner, "actor": actor,
+            "owner": owner, "actor": actor,
             "created_at": now, "started_at": None, "ended_at": None, "policy": policy_doc,
             "units": units, store.UNITS_KEY: {}, "cursor": {}, "flags": {}, "budget": budget.empty(), "ledger": [],
             "suspensions": [], "notes": [], "cards": [], "recovered": 0, "resume_pending": False,
             "base_commit": state.get("head"), "base_version_label": state.get("version_label"),
             "failure": None, "report": None, "pending_rejudges": [],
         }
-        await asyncio.to_thread(store.save, record)
+
+        def create_run() -> None:
+            conversation = conversation_store.create(project_id, kind="autobuild", run_id=run_id,
+                                                     title=f"自主构建 · 运行 #{run_no}")
+            record["conversation_id"] = conversation["id"]
+            store.save(record)
+
+        if handoff_exec_id:
+            from ..session_host import exec_records
+
+            if not await asyncio.to_thread(exec_records.if_handoff_pending, project_id, handoff_exec_id, create_run):
+                return {}
+        else:
+            await asyncio.to_thread(create_run)
         self._post_card(record, views.start_card(record))
         await self._hand_over(record, handover)
-        project_events.conversation_changed(project_id, conversation["id"])
+        project_events.conversation_changed(project_id, record["conversation_id"])
         _publish(project_id, "autobuild.run.updated", views.summary(record))
         await self.admit()
         return run_view(store.get(project_id, run_id) or record)
@@ -1460,8 +1496,21 @@ class AutobuildRunner:
             return [(project_id, record["id"]) for project_id in exec_records.projects_with_records()
                     for record in exec_records.all_records(project_id) if record.get("autobuild_handoff_pending")]
 
-        for project_id, exec_id in await asyncio.to_thread(pending_handoffs):
+        self._pending_handoffs = set(await asyncio.to_thread(pending_handoffs))
+        await self.retry_pending_handoffs()
+
+    async def retry_pending_handoffs(self) -> None:
+        for project_id, exec_id in tuple(self._pending_handoffs):
             await self.start_after_research(project_id, exec_id)
+
+    async def handoff_loop(self) -> None:
+        """等待核验、冲突、维护或配额恢复；无须打开页面或再发一条消息。"""
+        while True:
+            await asyncio.sleep(HANDOFF_RETRY_S)
+            try:
+                await self.retry_pending_handoffs()
+            except Exception:  # noqa: BLE001 - 一个项目异常不终止后续接续检查
+                _log.exception("自动接续检查失败")
 
     async def shutdown(self) -> None:
         """停机：运行任务取消，运行记录停在检查点（不改状态，启动恢复接着跑）。"""
@@ -1470,12 +1519,14 @@ class AutobuildRunner:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
+        self._pending_handoffs.clear()
 
     def forget(self, project_id: str) -> None:
         """删除项目：取消运行任务、清掉运行记录。"""
         task = self._tasks.pop(project_id, None)
         if task is not None and not task.done():
             task.cancel()
+        self._pending_handoffs = {key for key in self._pending_handoffs if key[0] != project_id}
         store.purge(project_id)
 
 

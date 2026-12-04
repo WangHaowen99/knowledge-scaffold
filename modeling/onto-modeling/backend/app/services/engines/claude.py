@@ -21,7 +21,7 @@ from typing import Any
 
 from ... import config
 from .. import subagent_result
-from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, safe_json
+from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, result_fingerprint, safe_json
 from .jiuwen_progress import THINKING_EVERY
 
 _log = logging.getLogger(__name__)
@@ -281,6 +281,7 @@ def normalize_message(message: Any) -> dict | None:
                             "tool_use_id": block.tool_use_id,
                             "is_error": bool(block.is_error),
                             "excerpt": _tool_result_excerpt(block.content),
+                            "result_fingerprint": result_fingerprint(block.content),
                         }
                     )
         if not blocks:

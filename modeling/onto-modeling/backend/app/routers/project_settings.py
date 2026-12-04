@@ -106,6 +106,10 @@ def put_build_mode(project_id: str, request: Request, body: dict = Body(...)):
     if mode not in ("L2", "L4"):
         raise ApiError("invalid_argument", "build_mode 取值不合法", 400, {"fields": {"build_mode": "enum"}})
     deps.workspaces._update_meta(project_id, build_mode=mode)
+    if mode == "L2":
+        from ..services.session_host import exec_records
+
+        exec_records.cancel_handoffs(project_id)
     return _build_mode(project_id)
 
 
