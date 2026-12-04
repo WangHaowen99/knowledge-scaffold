@@ -359,7 +359,7 @@ def test_rpc_methods_and_answers(rig: Any) -> None:
     channel = Channel()
     plugin = rig.ext.KbOntoPlugin(rig.forwarder)
     plugin.bind_web_channel(channel, None)
-    names = ("request", "whoami", "rsi_start", "rsi_status", "rsi_adopt", "settings", "agent_toggle")
+    names = ("request", "knowledge_context", "whoami", "rsi_start", "rsi_status", "rsi_adopt", "settings", "agent_toggle")
     assert set(channel.methods) == {f"plugin.kb_onto.{name}" for name in names}
     assert all(local for _, local in channel.methods.values())
     rig.upstream.routes[("GET", "hub.example.org", "/v1/agents")] = answer(200, json=[])
@@ -633,3 +633,73 @@ def test_socket_follows_swarm_login(rig: Any, answer: Any, allowed: bool) -> Non
     socket.inbox.put_nowait(None)
     asyncio.run(rig.ext.KbOntoPlugin(rig.forwarder).serve(socket))
     assert socket.accepted is allowed and socket.closed == (None if allowed else 1008)
+
+
+# Session knowledge choices are independent of the ontology services.
+def test_knowledge_context_uses_gateway_without_ontology(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KBONTO_HUB_KEY")
+    monkeypatch.delenv("KBONTO_HUB_URL")
+    path = "/v1/sessions/session_demo/knowledge-context"
+    context = {"agent": None, "kbs": [{"kb_id": "kb_demo", "name": "Synthetic knowledge"}],
+               "package": None, "connectors": [], "locked": False}
+    rig.upstream.routes[("PUT", "kbgw.example.org", path)] = answer(200, json=context)
+    reply = asyncio.run(rig.forwarder.knowledge_context(PRINCIPAL, {
+        "session_id": "session_demo", "method": "PUT", "body": {"kbs": context["kbs"]}}))
+    assert reply["status"] == 200 and reply["body"] == context
+    request = rig.upstream.requests[-1]
+    assert request.url.path == path
+    assert request.headers["authorization"] == f"Bearer {KEYS['KBGW']}"
+    assert rig.swarm.asked[-1]["audience"] == "kb-gateway"
+    assert rig.swarm.asked[-1]["scope"] == "kb:read"
+    assert rig.swarm.asked[-1]["session"] == "session_demo"
+    assert all(request.url.host != "hub.example.org" for request in rig.upstream.requests)
+
+
+def test_context_trust_refusal_does_not_fall_back_to_a_bare_key(rig: Any) -> None:
+    rig.swarm.status = 403
+    with pytest.raises(rig.ext.RpcError) as error:
+        asyncio.run(rig.forwarder.knowledge_context(PRINCIPAL, {"session_id": "session_demo"}))
+    assert error.value.status == 403
+    assert not rig.upstream.requests
+
+
+@pytest.mark.parametrize("params", [
+    {"session_id": "../demo"}, {"session_id": "session_demo", "method": "DELETE"},
+    {"session_id": "session_demo", "method": "PUT", "body": {"kbs": [], "package": {"id": "p"}}},
+])
+def test_context_rpc_only_writes_knowledge_selection(rig: Any, params: dict) -> None:
+    with pytest.raises(rig.ext.RpcError):
+        asyncio.run(rig.forwarder.knowledge_context(PRINCIPAL, params))
+    assert not rig.upstream.requests
+
+
+def test_missing_gateway_context_keeps_authorized_legacy_knowledge_only(rig: Any) -> None:
+    path = "/v1/sessions/session_demo/context"
+    rig.upstream.routes[("GET", "hub.example.org", path)] = answer(200, json={
+        "agent": None, "kbs": [{"kb_id": "kb_demo", "name": "Synthetic knowledge"},
+                                {"kb_id": "unreadable", "name": "Synthetic other"}],
+        "package": {"id": "pkg_demo"}, "connectors": [{"id": "connector_demo"}]})
+    rig.upstream.routes[("GET", "kbgw.example.org", "/v1/kbs")] = answer(200, json={"items": [{"id": "kb_demo"}]})
+    reply = asyncio.run(rig.forwarder.knowledge_context(PRINCIPAL, {"session_id": "session_demo"}))
+    assert reply["status"] == 200
+    assert reply["body"]["kbs"] == [{"kb_id": "kb_demo", "name": "Synthetic knowledge"}]
+    assert reply["body"]["package"] is None and reply["body"]["connectors"] == []
+
+
+def test_explicit_empty_context_never_resurrects_legacy_selections(rig: Any) -> None:
+    context = {"agent": None, "kbs": [], "package": None, "connectors": [], "locked": False}
+    rig.upstream.routes[("GET", "kbgw.example.org", "/v1/sessions/session_demo/knowledge-context")] = answer(200, json=context)
+    reply = asyncio.run(rig.forwarder.knowledge_context(PRINCIPAL, {"session_id": "session_demo"}))
+    assert reply["body"] == context
+    assert len(rig.upstream.requests) == 1
+
+
+def test_context_cannot_change_another_swarm_conversation(rig: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def foreign_session(_session, _token):
+        raise rig.ext.RpcError("forbidden", "Synthetic other owner", 403)
+    monkeypatch.setattr(rig.ext.forward, "_assert_session_owner", foreign_session)
+    with pytest.raises(rig.ext.RpcError) as error:
+        asyncio.run(rig.forwarder.knowledge_context(PRINCIPAL, {
+            "session_id": "session_demo", "method": "PUT", "body": {"kbs": []}}))
+    assert error.value.status == 403
+    assert not rig.upstream.requests

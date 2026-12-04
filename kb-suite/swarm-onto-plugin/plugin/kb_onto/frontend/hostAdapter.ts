@@ -32,14 +32,18 @@ export function pluginRequest<T>(method: string, params: Record<string, unknown>
   return webRequest<T>(method, params, { timeoutMs: 70_000 });
 }
 
-/** The expert template chosen for a session that has not sent anything yet; null is Jiuwen. */
+/** Execution engine of the current expert selection; attaching a persona keeps its engine. */
+export function executionTemplateName(runtime: {
+  mode: string; agentSelectionIntent: { kind: string; id?: string; runtimeTemplateId?: string };
+} | undefined): string | null {
+  if (!runtime || runtime.mode !== 'agent') return null;
+  const intent = runtime.agentSelectionIntent;
+  return intent.kind === 'select' ? intent.runtimeTemplateId || intent.id || null : null;
+}
+
+/** The execution engine chosen for the task; null is Jiuwen. */
 export function useChosenTemplate(sessionId: string | undefined): string | null {
-  return useSessionStore((state) => {
-    const runtime = state.runtimes[sessionId || NEW_CONVERSATION_ID];
-    if (!runtime || runtime.mode !== 'agent') return null;
-    const intent = runtime.agentSelectionIntent;
-    return intent?.kind === 'select' ? intent.id : null;
-  });
+  return useSessionStore((state) => executionTemplateName(state.runtimes[sessionId || NEW_CONVERSATION_ID]));
 }
 
 export function activeSessionId(): string | null {

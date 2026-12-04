@@ -85,6 +85,22 @@ async def test_turn_runs_for_the_principals_user(monkeypatch: pytest.MonkeyPatch
     await harness.stop()
 
 
+async def test_picker_context_uses_a_gateway_token_for_the_host_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World()
+    world.run_stream = sse(TEXT_TURN)
+    world.knowledge_context = {"kbs": [{"kb_id": "synthetic-picked-kb"}]}
+    harness = build(world, monkeypatch, trust_principal="synthetic-principal")
+    await harness.start(context())
+    await run_turn(harness)
+    requests = [json.loads(request.content) for request in world.token_requests]
+    assert {"audience": "kb-gateway", "actor": "agent:deepanalyze", "scope": "kb:read",
+            "session": "host-1"} in requests
+    asked = [headers for _, path, _, headers in world.calls if path.endswith("/knowledge-context")]
+    assert len(asked) == 1 and asked[0]["x-delegation-token"] == "deleg-token"
+    assert run_body(world)["scope"] == {"kbIds": ["synthetic-picked-kb"]}
+    await harness.stop()
+
+
 async def test_team_member_ticket_comes_from_the_hosts_env_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SWARM_TRUST_TICKET", "process-wide-ticket")
     plain = DeepAnalyzeConfig.from_mapping({"base_url": "https://da.example.com"})

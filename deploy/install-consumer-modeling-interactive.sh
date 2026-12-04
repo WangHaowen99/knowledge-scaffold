@@ -131,7 +131,7 @@ fi
 CONSUMER_PACKAGE="$(resolve_package "$(ask '请输入 Consumer 发布包路径：')" Consumer发布包)"
 AUTH_PACKAGE="$(resolve_package "$(ask '请输入独立 Auth 发布包路径：')" '独立 Auth 发布包')"
 if [ "${MODE}" = install ] && [ ! -f "${INSTALL_ROOT}/onto-agent/deploy/state/auth-owner.json" ]; then
-    log "首次安装将自动创建 ${AUTH_OWNER_DIR:-${INSTALL_ROOT}/independent-auth}/.env 并生成 Auth 私有凭据"
+    log "首次安装将自动创建 ${AUTH_OWNER_DIR:-${INSTALL_ROOT}/onto-auth}/.env 并生成 Auth 私有凭据"
 fi
 ONTO_MODELING_PACKAGE="$(resolve_package "$(ask '请输入 Onto Modeling 发布包路径：')" 'Onto Modeling发布包')"
 KNOWLEDGE_HUB_PACKAGE="$(resolve_package "$(ask '请输入知识包 Hub 发布包路径：')" '知识包 Hub发布包')"

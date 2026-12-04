@@ -208,3 +208,20 @@ def test_end_user_token_must_name_the_delegation_user(gateway, policy, rsa_key):
         assert client.get("/v1/kbs/wk_kb1", headers=same).status_code == 200
         other = {**as_user(token("alice")), "X-End-User-Token": end_user(rsa_key, "mallory")}
         assert client.get("/v1/kbs/wk_kb1", headers=other).status_code == 401
+
+
+def test_knowledge_context_enforces_authz_for_governed_knowledge_bases(gateway, policy):
+    client, _ = gateway("enforce")
+    path = "/v1/sessions/sess-1/knowledge-context"
+    alice = as_user(token("alice"))
+    policy.grant("alice", "wk_kb1")
+    with client:
+        assert client.put(path, headers=alice, json={"kbs": [{"kb_id": "wk_kb2"}]}).status_code == 404
+        saved = client.put(path, headers=alice, json={"kbs": [{"kb_id": "kb1"}, {"kb_id": "wk_kb1"}]})
+        assert saved.status_code == 200
+        assert [ref["kb_id"] for ref in saved.json()["kbs"]] == ["kb1", "wk_kb1"]
+        policy.allowed["alice"].discard("wk_kb1")
+        reloaded = client.get(path, headers=alice)
+        assert reloaded.status_code == 200
+        assert [ref["kb_id"] for ref in reloaded.json()["kbs"]] == ["kb1"]
+

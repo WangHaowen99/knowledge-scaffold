@@ -384,3 +384,13 @@ gateway 给知识库页的接口（`manage` 权限）：
 测试结果一直保存，直到对同一个地址再测一次：MinerU 的部署后来变了，由用户自己重新测试，gateway 不会自己重测。
 
 `POST /v1/mineru/check`，请求体 `{"api_url", "mode", "fresh"?}`：校验这台 MinerU 能不能按这个模式解析。mineru-api 3.x 的 `/health` 不报告模型和加速卡，gateway 就用这个模式实际解析一页合成 PDF，最多等 90 秒，结果按地址和模式存进 `checks`，之后直接返回保存的结果（`fresh: true` 重新校验）。返回 `{"api_url", "mode", "supported", "slow", "seconds", "message", "checked_at"}`：`supported` 为 false 时 `message` 说明缺什么（例如 hybrid、vlm 需要的视觉大模型权重）；为 null 表示 90 秒内没解析完，这个模式在这台 MinerU 上很慢；`slow` 为 true 表示能用但一页就很久（多半没有 GPU / NPU）。`PUT /v1/mineru` 拒绝保存校验结果为 `supported: false` 的模式（400，`mode_unsupported`），重新校验通过后才能保存。mineru-api 不能取消任务，没等完的试解析会在 MinerU 上自己跑完。
+
+
+## Gateway 会话知识库选择
+
+此接口由 kb-gateway 提供，不要求三个知识后端实现，也不依赖本体服务。
+
+- `GET /v1/sessions/{session_id}/knowledge-context`：返回 `{agent: null, kbs: [{kb_id, name, folder?}], package: null, connectors: [], locked: false}`；没有保存过时返回 404，已清空时返回 200 和空 `kbs`。
+- `PUT /v1/sessions/{session_id}/knowledge-context`：仅接受 `{kbs: [...]}`，最多 50 个引用；校验知识库读取权限，名称取后端当前元数据。读取时重新校验权限，失去权限或已删除的知识库不再返回。
+- 启用信任层时必须提供用户委托令牌，`sid` 与路径会话一致；会话选择按首次保存的租户、用户隔离并持久化。普通服务密钥或仅绑定的引擎会话不能替代该委托。保存选择只需 `retrieve` / `kb:read`，不授予知识库内容写权限。
+- Jiuwen、DeepAnalyze 使用此接口；建模、消费继续使用 `ontology-agent/v1` 的原有会话上下文接口。

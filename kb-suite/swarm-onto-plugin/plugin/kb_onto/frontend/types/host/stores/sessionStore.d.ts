@@ -1,5 +1,5 @@
 // The part of Swarm's session store (src/stores/sessionStore.ts) that hostAdapter.ts uses.
-export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string };
+export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string; runtimeTemplateId?: string };
 export type AgentMode = 'agent' | 'team' | 'code' | string;
 
 export interface SessionRuntime {

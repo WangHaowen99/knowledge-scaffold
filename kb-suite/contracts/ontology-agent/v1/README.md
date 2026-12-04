@@ -32,7 +32,7 @@ provider 只做协议翻译：把 Swarm 的 harness 输入转成这里的 run，
 规则：
 - 建模会话：`package.mode = "base"`，表示「基于这个版本继续构建」；不选包表示新建包。工作空间的建模目标不取聊天消息（消息只是这一轮的指令）。一条消息只是寒暄、道谢或问能做什么时不开工：回一段怎么下指令的说明，run 直接 `completed`，不建包、不起引擎；拿不准时照常开工。
 - 消费会话：本体包和知识库一样可选。选了包：`package.mode = "locked"`，只能选已发布的版本，没给版本时用包的当前版本，包还没有发布的版本就报错；第一条消息之后版本锁定，不再变。不选包：只按问题和知识库检索到的段落作答，没有 `open_package`、`datasource_setup`、`reasoning_path` 卡，会话也不锁定；之后再选包，从下一条消息起换成这个包的消费会话并锁定版本。
-- 原生 Jiuwen 和 DeepAnalyze 会话（`agent: null`）只选知识库，不选本体包。Jiuwen：Swarm 的系统插件包在 `prompt.context` 事件里按会话 ID 读出来，作为一段上下文交给模型。DeepAnalyze：provider 每轮读一次，把检索范围限定到选中的知识库（目录粒度退回到知识库），没选时照旧。
+- 原生 Jiuwen 和 DeepAnalyze 会话（`agent: null`）只选知识库，不选本体包。新选择独立保存在 kb-gateway 的 `GET/PUT /v1/sessions/{session_id}/knowledge-context`，不依赖 onto-hub；旧原生会话的本接口上下文仍兼容读取。Jiuwen：Swarm 的系统插件包在 `prompt.context` 事件里按会话 ID 读取，作为上下文交给模型。DeepAnalyze：provider 每轮读取，把检索范围限定到选中的知识库（目录粒度退回到知识库），没选时照旧。建模、消费继续使用本节的 onto-hub 接口。
 - 输入框底栏不再选数据源：消费按本体包里的映射查数据。`connectors` 字段保留，旧会话里有值也不再使用。
 
 ## 4. run

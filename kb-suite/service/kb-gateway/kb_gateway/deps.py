@@ -26,6 +26,7 @@ from .audit import AuditLog
 from .auth import CAP_INGEST, CAP_MANAGE, CAP_REPROCESS, CAP_RETRIEVE, AuthError, KeyRing, Principal, extract_token
 from .authz import Authorization
 from .config import get_settings
+from .knowledge_context import KnowledgeContexts
 from .mineru import Checks, Store
 from .registry import Registry
 from .trust import Trust
@@ -76,6 +77,8 @@ class State:
         default_factory=lambda: AccessStore(Path(get_settings().state_dir) / "access.db",
                                             get_settings().legacy_tenant or get_settings().tenant))
     audit: AuditLog = field(default_factory=lambda: AuditLog(Path(get_settings().state_dir) / "audit.jsonl"))
+    knowledge_contexts: KnowledgeContexts = field(
+        default_factory=lambda: KnowledgeContexts(Path(get_settings().state_dir) / "knowledge-contexts.db"))
     # document, chunk and upload id -> knowledge base, learnt from the backends' own answers
     owners: _Lru = field(default_factory=_Lru)
     uploads: UploadSessions = field(default_factory=UploadSessions)

@@ -13,9 +13,9 @@
 ## 生效机制
 
 - 0.1.1 起系统包不再注册旧设置界面，避免 onto-hub 停用时整块显示连接错误；应用插件通过 `plugin.kb_onto.settings` 和 `plugin.kb_onto.agent_toggle` 提供部署状态和开关。
-- 每条用户消息发出前触发 `prompt.context`，插件按会话 ID 读 `GET /v1/sessions/{id}/context`，有选中的知识库或本体包时加一段名为 `kbOntoContext` 的上下文；读不到时不加，消息照常发送。
+- 每条用户消息发出前触发 `prompt.context`。Jiuwen 的知识库选择读 kb-gateway 的 `GET /v1/sessions/{id}/knowledge-context`，不依赖本体服务；建模、消费继续读取 onto-hub 的完整会话上下文，保留本体包及版本锁定。旧的原生会话在独立上下文不存在时兼容读取 onto-hub；保存空选择不会恢复旧值。
 - 调 onto-hub 时带 `ONTOHUB_PLUGIN_KEY`；Swarm 可信层打开时另带 `plugin:kb-onto` 身份的委托令牌。
 
 ## 优势
 
-设置页通过宿主应用插件槽位挂载；系统包保留 `prompt.context`。未配置 onto-hub 时上下文扩展跳过，不影响普通消息。
+设置页通过宿主应用插件槽位挂载；系统包保留 `prompt.context`。未配置 onto-hub 时仍可使用独立知识库上下文。网关使用 `KBONTO_KBGW_URL`（回退 `KB_SERVICE_URL`）和 `KBONTO_KBGW_KEY`（回退 `KBS_MCP_KEY`），委托令牌限定到当前会话、`kb-gateway` audience 和 `kb:read` scope。读取失败不阻断普通消息。

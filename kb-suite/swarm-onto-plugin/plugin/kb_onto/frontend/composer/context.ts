@@ -1,11 +1,12 @@
-// The session context (ontology-agent/v1 §3): the knowledge bases and package chosen under the composer, kept by
-// onto-hub per Swarm session. Before a conversation exists the choice is a draft per agent in the page; it is stored
+// Knowledge-only picks live in kb-gateway; modeling/consumer package contexts stay in onto-hub.
+// Before a conversation exists the choice is a draft per agent in the page; it is stored
 // when the host creates the conversation for its first message (applicationPluginBeforeFirstMessage).
 import { useEffect, useSyncExternalStore } from 'react';
 import { ApiError, call, seg } from '../api';
-import { activeSessionId, fillComposer, openPackagePage } from '../hostAdapter';
+import type { Reply } from '../api';
+import { activeSessionId, fillComposer, openPackagePage, pluginRequest } from '../hostAdapter';
 import type { PackageTarget } from '../hostAdapter';
-import { agentOf } from '../agents';
+import { AGENTS, agentOf } from '../agents';
 import type { AgentInfo } from '../agents';
 
 export interface KbRef {
@@ -50,7 +51,7 @@ function changed(): void {
 }
 
 function keyOf(sessionId: string | undefined, agent: AgentInfo): string {
-  return sessionId ? `s:${sessionId}` : `new:${agent.key}`;
+  return sessionId ? `s:${agent.contextAgent ? 'hub' : 'knowledge'}:${sessionId}` : `new:${agent.key}`;
 }
 
 function slot(key: string): Slot {
@@ -75,13 +76,23 @@ function normalise(body: unknown): SessionContext {
   };
 }
 
-async function load(sessionId: string, force = false): Promise<void> {
-  const key = `s:${sessionId}`;
+function request(sessionId: string, agent: AgentInfo, method: 'GET' | 'PUT', ctx?: SessionContext): Promise<Reply<SessionContext>> {
+  if (agent.contextAgent) {
+    return call<SessionContext>('hub', method, `/v1/sessions/${seg(sessionId)}/context`, ctx ? { body: body(ctx) } : {});
+  }
+  return pluginRequest<Reply<SessionContext>>('plugin.kb_onto.knowledge_context', {
+    session_id: sessionId, method, ...(ctx ? { body: { kbs: ctx.kbs } } : {}),
+  });
+}
+
+/** Read the context owned by this agent's service; caches are separate across the two services. */
+export async function loadContext(sessionId: string, agent: AgentInfo, force = false): Promise<void> {
+  const key = keyOf(sessionId, agent);
   const found = slot(key);
   if ((found.loaded && !force) || found.loading) return found.loading;
-  const loading = call<SessionContext>('hub', 'GET', `/v1/sessions/${seg(sessionId)}/context`)
+  const loading = request(sessionId, agent, 'GET')
     .then((reply) => {
-      if (reply.status === 404) set(key, { loaded: true });
+      if (reply.status === 404) set(key, { ctx: EMPTY, loaded: true, error: null });
       else if (reply.status < 400) set(key, { ctx: normalise(reply.body), loaded: true, error: null });
       else set(key, { loaded: true, error: (reply.body as { error?: { message?: string } })?.error?.message || '读取会话设置失败' });
     })
@@ -97,12 +108,12 @@ function body(ctx: SessionContext): Record<string, unknown> {
   return { agent: ctx.agent, kbs: ctx.kbs, package: ctx.package, connectors: ctx.connectors };
 }
 
-/** Store a session's context in onto-hub; a refused change rolls back to `before` and leaves its error. */
-async function store(sessionId: string, next: SessionContext, before: SessionContext): Promise<void> {
-  const key = `s:${sessionId}`;
+/** A refused change rolls back to `before` and leaves its error. */
+async function store(sessionId: string, agent: AgentInfo, next: SessionContext, before: SessionContext): Promise<void> {
+  const key = keyOf(sessionId, agent);
   set(key, { ctx: next, loaded: true, error: null });
   try {
-    const reply = await call<SessionContext>('hub', 'PUT', `/v1/sessions/${seg(sessionId)}/context`, { body: body(next) });
+    const reply = await request(sessionId, agent, 'PUT', next);
     if (reply.status >= 400) {
       const message = (reply.body as { error?: { message?: string } })?.error?.message;
       throw new ApiError('conflict', reply.status === 409 ? '会话已经开始，本体包不能再换' : message || '保存失败', reply.status);
@@ -115,7 +126,7 @@ async function store(sessionId: string, next: SessionContext, before: SessionCon
 
 /**
  * Apply a change. Before the conversation exists it stays a draft in the page (choosing does not open a
- * conversation); the draft goes to onto-hub when the conversation is created for its first message
+ * conversation); the draft is saved when the conversation is created for its first message
  * (`beforeFirstMessage`). Resolves with the session it went to, or null for a draft.
  */
 export async function update(sessionId: string | undefined, agent: AgentInfo,
@@ -127,13 +138,13 @@ export async function update(sessionId: string | undefined, agent: AgentInfo,
     set(key, { ctx: next, error: null });
     return null;
   }
-  await store(sessionId, next, before);
+  await store(sessionId, agent, next, before);
   return sessionId;
 }
 
 /**
  * The host created a conversation from the composer and is about to send its first message: the draft picked for
- * that agent goes to onto-hub under the new session first, so the agent reads it from its first turn.
+ * that agent is saved under the new session first, so the agent reads it from its first turn.
  */
 export async function beforeFirstMessage(ctx: { sessionId: string; agentTemplateName?: string }): Promise<void> {
   const agent = agentOf(ctx.agentTemplateName);
@@ -142,7 +153,7 @@ export async function beforeFirstMessage(ctx: { sessionId: string; agentTemplate
   const draft = slots.get(draftKey);
   if (!draft || (draft.ctx.kbs.length === 0 && !draft.ctx.package)) return;
   slots.delete(draftKey);
-  await store(ctx.sessionId, { ...draft.ctx, agent: agent.contextAgent }, EMPTY);
+  await store(ctx.sessionId, agent, { ...draft.ctx, agent: agent.contextAgent }, EMPTY);
 }
 
 export interface ContextHandle {
@@ -162,19 +173,19 @@ export function useSessionContext(sessionId: string | undefined, agent: AgentInf
   );
   useEffect(() => {
     if (!sessionId) return undefined;
-    void load(sessionId);
-    const reload = () => void load(sessionId, true);
+    void loadContext(sessionId, agent);
+    const reload = () => void loadContext(sessionId, agent, true);
     window.addEventListener('kb-onto:context-changed', reload);
     return () => window.removeEventListener('kb-onto:context-changed', reload);
-  }, [sessionId]);
+  }, [sessionId, agent]);
   return { ctx: current.ctx, error: current.error, update: (patch) => update(sessionId, agent, patch) };
 }
 
 /** The package page at the package the open conversation uses; `target` fills in or overrides the rest. */
 export async function openPackageOfActiveSession(target: PackageTarget = { tab: 'ds' }): Promise<void> {
   const sid = activeSessionId();
-  if (sid) await load(sid);
-  const pkg = sid ? slot(`s:${sid}`).ctx.package : null;
+  if (sid) await loadContext(sid, AGENTS.consume);
+  const pkg = sid ? slot(keyOf(sid, AGENTS.consume)).ctx.package : null;
   const given = Object.fromEntries(Object.entries(target).filter(([, value]) => value !== undefined)) as PackageTarget;
   openPackagePage(pkg ? { package_id: pkg.id, version: pkg.version, ...given } : given);
 }

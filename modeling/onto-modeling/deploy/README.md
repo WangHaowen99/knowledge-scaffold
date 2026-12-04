@@ -117,7 +117,7 @@ SIGILL 崩溃。`preflight.sh` 会检查；未通过时按优先级整改：
 
 ## 接入既有账号中心（单点账号）
 
-Onto 包不包含 Auth。先装 Onto 时可沿用默认契约；Auth 装好后实际签发身份必须与预期值一致。自定义网络或签发身份须在首次安装前修改 `.env`；升级时沿用原身份值：
+Onto 包不包含 Auth。先装 Onto 时可沿用默认契约；Auth 装好后实际签发身份必须与预期值一致。先装独立 Auth、Consumer 尚未启动时，Onto 会核对同级 `onto-auth/deploy/state/ownership.json`、网络归属标签、Auth 容器及账号卷；自定义 owner 目录可设置 `ONTO_MODELING_AUTH_OWNER_DIR`。自定义网络或签发身份须在首次安装前修改 `.env`；升级时沿用原身份值：
 
 ```
 ONTO_MODELING_AUTH_URL=http://auth-server:5056
