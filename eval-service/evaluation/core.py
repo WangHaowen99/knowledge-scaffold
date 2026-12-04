@@ -84,7 +84,8 @@ ENVIRONMENT = ('EVAL_AUTH_URL', 'EVAL_AUTH_ISSUER', 'EVAL_HUB_URL', 'EVAL_HUB_SE
                'EVAL_JUDGE_ALLOWED_HOSTS', 'EVAL_FEEDBACK_ENABLED', 'EVAL_FLYWHEEL_SERVICE_TOKEN',
                'EVAL_NOTIFY_FEEDBACK_RUNS', 'EVAL_FEEDBACK_RETENTION_DAYS', 'EVAL_FEEDBACK_WINDOW_DAYS',
                'EVAL_FEEDBACK_L1_MIN_USERS', 'EVAL_FEEDBACK_L1_MIN_DOWNVOTES', 'EVAL_FEEDBACK_SEAL_CLUSTERS',
-               'EVAL_FEEDBACK_SEAL_IDLE_MINUTES')
+               'EVAL_FEEDBACK_SEAL_IDLE_MINUTES', 'EVAL_MAX_CONCURRENT_TASKS', 'EVAL_MAX_QUEUED_TASKS',
+               'EVAL_MAX_CONCURRENT_CASES', 'EVAL_MAX_PREPARING_TASKS')
 
 
 @dataclass
@@ -121,6 +122,10 @@ class Config:
     feedback_min_downvotes: str = ''
     feedback_seal_clusters: str = ''
     feedback_seal_idle_minutes: str = ''
+    max_concurrent_tasks: str = ''
+    max_queued_tasks: str = ''
+    max_concurrent_cases: str = ''
+    max_preparing_tasks: str = ''
 
     def number(self, field, default):
         """A positive integer setting; empty or invalid values fall back to the default."""

@@ -17,6 +17,7 @@ import {
   packageName,
   packageVersions,
   passRate,
+  queueMessage,
   resultCounts,
   runStartTime,
   scoreText,
@@ -260,7 +261,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
         {[
           `评测集「${run.eval_set_name || '评测集快照'}」`,
           `数据源「${run.data_source_name || '不使用数据源'}」`,
-          start && `${start.date.slice(5)} ${start.time.slice(0, 5)} 开始`,
+          start && `${start.date.slice(5)} ${start.time.slice(0, 5)} ${run.queue && !run.started_at ? '提交' : '开始'}`,
           took && `用时 ${took}`,
           `任务 ${shortId(run.id)}`,
           active && lastSync && `自动更新中 · 最近同步 ${lastSync.toLocaleTimeString('zh-CN', { hour12: false })}`,
@@ -309,12 +310,18 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           {datasetIssue(run) && <Button variant="text" onClick={() => navigate('/data-sources')}>查看上传数据存储设置</Button>}
         </Alert>
       )}
+      {run.case_wait && <Alert title="等待用例名额">其他任务的用例正在执行，名额释放后本轮自动推进。</Alert>}
+      {run.queue && (
+        <Alert title="任务已进入队列">
+          {queueMessage(run.queue)}。满足条件后自动开始。
+        </Alert>
+      )}
       {run.status === 'cancelling' && (
         <Alert tone="amber" title="正在停止并核对远端状态">
           已经完成的回答与判分会保留。完成对账后才允许删除评测记录。
         </Alert>
       )}
-      {active ? (
+      {run.queue ? null : active ? (
         <section className="panel progress-card">
           <Steps
             items={PHASES.map(([key, label, hint], i) => ({
@@ -326,7 +333,7 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           <div className="progress-line">
             <Progress value={summary.judged / (summary.planned || 1)} />
             <span className="tabular">
-              <b>{summary.judged}</b> / {summary.planned} 已判分 · 已获得回答 {summary.executed} · 并发 {run.concurrency || '—'}
+              <b>{summary.judged}</b> / {summary.planned} 已判分 · 已获得回答 {summary.executed} · 用例并发 {run.concurrency || '—'}
             </span>
             <Button variant="text" onClick={locate} disabled={!current}>
               定位执行中
