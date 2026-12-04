@@ -47,3 +47,28 @@ def test_rejects_an_unrelated_network_before_inspecting_container(tmp_path):
     with mock.patch.object(network_owner, "inspect", return_value={"Name": "onto-auth-network", "Labels": {}}) as inspect:
         assert not network_owner.verify("onto-auth-network", owner)
     assert inspect.call_count == 1
+
+
+def test_inspect_uses_absolute_docker_path_without_shell():
+    completed = mock.Mock(stdout='[{"Name": "onto-auth-network"}]')
+    with mock.patch.object(network_owner.shutil, "which", return_value="/usr/bin/docker"), \
+            mock.patch.object(network_owner.subprocess, "run", return_value=completed) as run:
+        assert network_owner.inspect("network", "onto-auth-network") == {"Name": "onto-auth-network"}
+    run.assert_called_once_with(
+        ["/usr/bin/docker", "network", "inspect", "--", "onto-auth-network"],
+        shell=False, capture_output=True, text=True, check=True,
+    )
+
+
+def test_inspect_rejects_invalid_target_before_running_docker():
+    with mock.patch.object(network_owner.shutil, "which") as which, \
+            mock.patch.object(network_owner.subprocess, "run") as run:
+        for kind, name in (("image", "example"), ("network", "--format"), ("container", "bad/name")):
+            try:
+                network_owner.inspect(kind, name)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Invalid Docker inspect target was accepted")
+    which.assert_not_called()
+    run.assert_not_called()

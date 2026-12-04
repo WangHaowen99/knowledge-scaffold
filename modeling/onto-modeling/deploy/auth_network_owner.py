@@ -2,13 +2,21 @@
 
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
 
 def inspect(kind: str, name: str):
+    if kind not in ("network", "container") or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        raise ValueError("Invalid Docker inspect target")
+    docker = shutil.which("docker")
+    if not docker or not Path(docker).is_absolute():
+        raise FileNotFoundError("Docker executable is unavailable")
     result = subprocess.run(
-        ["docker", kind, "inspect", name], capture_output=True, text=True, check=True,
+        [docker, kind, "inspect", "--", name],
+        shell=False, capture_output=True, text=True, check=True,  # NOSONAR(S4721): fixed argv; no shell parsing
     )
     return json.loads(result.stdout)[0]
 
