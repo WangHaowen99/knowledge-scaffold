@@ -14,9 +14,9 @@ def inspect(kind: str, name: str):
     docker = shutil.which("docker")
     if not docker or not Path(docker).is_absolute():
         raise FileNotFoundError("Docker executable is unavailable")
-    result = subprocess.run(
+    result = subprocess.run(  # NOSONAR(S4721): validated Docker argv; shell is disabled
         [docker, kind, "inspect", "--", name],
-        shell=False, capture_output=True, text=True, check=True,  # NOSONAR(S4721): fixed argv; no shell parsing
+        shell=False, capture_output=True, text=True, check=True, timeout=15,
     )
     return json.loads(result.stdout)[0]
 
@@ -62,5 +62,5 @@ def verify(network: str, owner: Path) -> bool:
 if __name__ == "__main__":
     try:
         raise SystemExit(0 if verify(sys.argv[1], Path(sys.argv[2])) else 1)
-    except (IndexError, OSError, ValueError, KeyError, subprocess.CalledProcessError):
+    except (IndexError, OSError, ValueError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         raise SystemExit(1)

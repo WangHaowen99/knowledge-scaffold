@@ -56,7 +56,7 @@ def test_inspect_uses_absolute_docker_path_without_shell():
         assert network_owner.inspect("network", "onto-auth-network") == {"Name": "onto-auth-network"}
     run.assert_called_once_with(
         ["/usr/bin/docker", "network", "inspect", "--", "onto-auth-network"],
-        shell=False, capture_output=True, text=True, check=True,
+        shell=False, capture_output=True, text=True, check=True, timeout=15,
     )
 
 
