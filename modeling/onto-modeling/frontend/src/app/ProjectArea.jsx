@@ -59,7 +59,10 @@ export function ProjectArea({ pid, children }) {
     return services.openStream({
       kind: 'project',
       url: (q) => api.projectEventsUrl(pid, q),
-      onReset: (d) => (d.resync || Object.keys(resync)).forEach((k) => resync[k]?.()),
+      onReset: (d) => {
+        (d.resync || Object.keys(resync)).forEach((k) => resync[k]?.());
+        subs.current.forEach((fn) => fn({ type: 'stream.reset', data: d }));
+      },
       onEvent: (env) => {
         const d = env.data || {};
         switch (env.type) {

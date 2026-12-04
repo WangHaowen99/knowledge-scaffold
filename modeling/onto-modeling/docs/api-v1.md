@@ -1113,6 +1113,13 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
   - 没有结果文件、读不出时 `available=false`、`result=null`、`stale=false`；
   - `stale`：结果里的 `fingerprint` 和按主线现算的「表与对象的指纹」不一样；指纹算不出来时为 `false`。
 
+结果过期时，弹窗说明逐项操作被禁用的原因，并提供「更新对照结果」：
+
+- `POST /api/v1/projects/{id}/schema-reconcile/refresh`：所有者、未归档项目；按主线当前的表与对象确定性重算，
+  经写入事务更新并提交 `reports/schema-reconcile.json` 和 `.md`，响应同 P-18。保留已有用户决定，不调用模型或修改本体。
+- 更新后在原弹窗恢复逐项操作；引擎不可用返回 `service_unavailable`（503），写入范围被占用返回
+  `write_scope_locked`（423），项目归档返回 `project_archived`（409）。
+
 #### P-19 对照决定
 
 `POST /api/v1/projects/{id}/schema-reconcile/decisions` · 所有者 · 旧：— · 审计：否 · 依据：schema-modes 设计附录 · 页面：工作台（对照卡）
@@ -1545,9 +1552,10 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   | `result` | 其他字段 | 含义 |
   |---|---|---|
   | `committed` | `entry: Entry, revision, commit, version_label, warnings: Finding[]` | 检查通过，直接保存为新版本（`Onto-Source: studio`），草稿删除；链接指向不存在的文档、没有主键这类质量问题只在 `warnings` 里提示（F3，`code=check_hint`），不再转助手复核 |
-  | `rejected` | `errors: Finding[], warnings: Finding[]` | 解析不了的结构（缺必需章节、表头缺列），草稿保留 |
+  | `rejected` | `errors: Finding[], warnings: Finding[]` | 解析不了的结构（缺必需章节、表头缺列），或数据表模式的对象草稿不满足表列对应，草稿保留 |
   | `needs_review` | `review_points: string[], conversation_id, command_task: CommandTask` | 超出确定性检查范围。草稿移进助手变更集副本，往工作台对话发一条复核命令，结果在对话里 |
 
+- 数据表模式的对象保存按待保存正文核对表列对应；表单、草稿原文和高级原文使用共享规则。失败时保留当前文件、版本和草稿，修正后可重试；其他对象的存量问题不阻止当前对象保存。高级原文保存失败返回 `check_rejected`（422），其他模式仍允许只建部分属性。
 - 错误：`not_found`（没有草稿）、`revision_conflict`（含草稿已 stale：`details.draft_state = "stale"`，检查与复核前就拒，不转助手）、`write_scope_locked`、`project_archived`。
 
 #### ST-09 新建条目
@@ -2102,7 +2110,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
     schema 模式下项目里一张表都没有（没有用途为 `schema` 的资料、也没有数据源资料）且 `core.object` 还没完成时，给
     `schema_tables_missing`（`text`「还没有数据表」，`action` 去资料区，`actions` 两个按钮：「上传数据表」`open: "upload"`、
     「接入数据源」`open: "datasource"`）；
-    按主线上的对照结果 `reports/schema-reconcile.json`（读不到就都不出）：计入进度的必需节点都完成、`counts.missing_data > 0` 时给
+    按主线上的对照结果 `reports/schema-reconcile.json`（读不到就都不出）：不要求所有必需节点都完成，`counts.missing_data > 0` 时给
     `missing_data`（`text`「缺 N 项数据」，`actions`：「查看」`{type: "dialog", dialog: "missing_data"}`、「导出清单」
     `{type: "export", export: "missing_data"}`、「去发布」`{type: "navigate", page: "publish"}`），schema 模式下结果里助手记的缺数据也算；
     `counts.pending > 0` 时给 `reconcile_pending`（`text`「N 项待判断」，`actions`：「处理」`{type: "dialog", dialog: "schema_reconcile"}`）；
@@ -2221,6 +2229,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 - 「按章节拆分」需要读资料，不在这里做，前端用 `S-20` 发命令「把分段 X 按章节拆分」。
 - 保存后助手按新蓝图继续（下一条消息读取）。
+- 如果已完成的资料分析正在等待自主构建接续，保存蓝图或在待处理里回答最后一个蓝图问题后，由服务端按 AB-04 的条件自动接续。
 - F4b：`out_of_scope` 已取消，旧前端带着也忽略。回答目标问题（`kind: "goal"`）时选了「改成：…」或写了 `custom_text`，同时改项目信息里的建模目标（推 `project.updated`）；选「保持原目标」不改。
 - 响应：`Blueprint`。
 - 错误：`revision_conflict`、`slice_invalid`、`write_scope_locked`、`blueprint_not_found`。
@@ -3275,7 +3284,7 @@ ADR-0098。都要统一账号登录（`401 unauthenticated`），Hub 的错误�
 | HB-02 | `GET /api/v1/hub/packages/{package_id}/releases?offset&limit` | 包的版本列表 |
 | HB-03 | `GET /api/v1/hub/packages/{package_id}/releases/{release_id}/download` | 下载，核对 Hub 给的摘要 |
 | HB-04 | `POST /api/v1/hub/imports` | 从 Hub 导入成新项目，请求 `{request_id, ontology_id, release_id, package_digest, name}`，同一 `request_id` 重试得到同一个项目；响应 `201` 项目元数据 |
-| HB-05 | `GET /api/v1/projects/{id}/hub/releases?offset&limit` | 项目关联的 Hub 包的全部版本（含别人发布的）；响应 `{items, releases, total, …}` |
+| HB-05 | `GET /api/v1/projects/{id}/hub/releases?offset&limit` | 项目关联的 Hub 包的全部版本（含别人发布的）；响应 `{items, releases, total, …}`；每项含 `recommendation`（`unnotified`、`notified` 或 `stopped`）及 `reason`。推荐状态不可读时省略这些字段，保留列表与下载，界面禁用推荐操作 |
 | HB-06 | `GET /api/v1/projects/{id}/hub/releases/{release_id}/download` | 下载项目关联包的某个版本 |
 | HB-07 | `GET /api/v1/projects/{id}/hub/resources/status`、`GET …/hub/resources?offset&limit` | 共享资料同步状态与 Hub 上的当前集合 |
 | HB-08 | `PUT /api/v1/projects/{id}/hub/resources` | 请求 `{paths: string[], confirm_shared: true}`：把选中的资料同步成 Hub 包的共享资料（整个集合替换），要先发布过 |
@@ -3705,6 +3714,7 @@ AuditEntry = {at, actor, action, description}
 `POST /api/v1/projects/{id}/autobuild/runs` · 所有者 · 旧：— · 审计：专项 `autobuild.start` · 依据：④、8.5 · 页面：l4-run、wb-blueprint、proj-settings、chat-states（对话里说「剩下的你自己做完」时由助手发起确认，用户确认后前端调本接口）
 
 - 请求：`{preview_token, take_over?: boolean}`。`take_over` 为 true 且别的对话正占着助手时，先把没回答的问题撤回（EC-34，`reason`「已交给自主构建，按「拿不准时」的策略处理」）、打断那一轮（EC-05，`by: "autobuild"`），等它停下再开始；不带时照旧回 `session_busy`。
+- 项目已选自主构建时，新一轮资料分析成功结束、核验通过且合入后，由服务端按已保存策略创建独立运行。核验、合入、蓝图回答、会话空闲、配额或维护状态暂时阻塞时保留待接续标记，后台定期重新检查启动条件。停止会话、切回陪伴建模、归档、撤回该轮或回退版本时取消待接续。新命令或已有运行也会阻止旧执行再接续。重启只会重新检查有标记的执行。自动接续无需手动预览令牌，也无需保持页面打开。
 - 运行建好之后接手别的对话里没做完的：
   - 撤回的问题按策略定下来，记进这次运行的台账（`reason_text` 以「开始自主构建时没回答的问题：」开头、待复核）或挂起，答案经每一步的注入带给助手；
   - 别的对话里没做完的执行（被接管打断的、等你回复的、之前中断留着续跑的），这一步运行要做、或开始时已经做完的，记为放弃并清掉命令锁，不再进待处理的续跑、建议条不再推「继续」，那条对话里留一行「「对象提取」交给自主构建 · 运行 #n，这里不用再继续」；运行范围外又没做完的照旧能续跑。
@@ -6195,7 +6205,7 @@ type ErrorRecord = {
 
 **自主构建**
 
-41. **自主构建先 `AB-03` 预览、拿 `preview_token`，再用 `AB-04` 启动。** 详设 8.5 要求开始前展示范围和预算，用户确认后才跑。
+41. **手动开始自主构建先 `AB-03` 预览、拿 `preview_token`，再用 `AB-04` 启动。** 已选择自主构建的新一轮资料分析可由服务端自动接续，条件与恢复边界见 `AB-04`。
 42. **预算加 token 上限。** 设计稿有 token 上限；与配额口径（4.10.1）一致。
 43. **自主构建的生产库授权放在策略里（`AB-02`），和项目授权（`EV-11`）分开。** 详设 8.5 说「只能用项目设置里事先授权过的数据源」，设计稿也分两处。（`EV-11` 已删除，ADR-0101。）
 

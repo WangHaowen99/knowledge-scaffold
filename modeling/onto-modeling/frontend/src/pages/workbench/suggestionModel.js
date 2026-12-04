@@ -23,6 +23,16 @@ export function needsRefetch(sug, sessionState) {
   return sug?.mode === 'running' && !BUSY.includes(sessionState);
 }
 
+export function suggestionsChanged({ type, data }) {
+  if (type === 'autobuild.finished' || type === 'stream.reset') return true;
+  if (type === 'flow.updated') return !!data?.suggestions_changed;
+  if (type === 'project.updated') return !!data?.fields?.includes('build_mode');
+  if (type !== 'inbox.updated') return false;
+  return [data?.added, data?.removed, data?.changed].some(
+    (ids) => ids?.some((id) => id.startsWith('review:') || id.startsWith('suspension:')),
+  );
+}
+
 export function staleSuggestions(error) {
   return error?.code === 'suggestion_stale' ? error.details?.suggestions || null : null;
 }

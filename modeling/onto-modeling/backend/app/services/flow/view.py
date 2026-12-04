@@ -595,7 +595,7 @@ def _schema_notice(root: Path, hits: dict) -> list[dict]:
 
 
 def _reconcile_notices(root: Path, required_done: bool) -> list[dict]:
-    """对照结果里的缺数据（必需节点都完成后）、待判断的项（schema-modes 第 5 节）。"""
+    """对照结果里的缺数据、待判断的项。"""
     from .. import schema_reconcile
 
     try:

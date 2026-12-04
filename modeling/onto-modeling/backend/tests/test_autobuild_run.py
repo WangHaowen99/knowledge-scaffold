@@ -102,12 +102,13 @@ def test_full_project_runs_to_the_end_with_policy_answers(ab):
     report_card = cards[-1]
     assert report_card["review_count"] == 2
     assert report_card["metrics"]["slices"] == {"done": 2, "total": 2, "partial": []}
-    suggestions = [item["data"] for item in events if item["type"] == "suggestions.updated"][-1]
-    assert suggestions["primary"]["label"] == "去复核"
     # 项目流：运行条、安全点、结束
     assert {event["data"]["next"] for event in project_events(project_id, "autobuild.safe_point")} == {"continue"}
     finished = wait_until(lambda: project_events(project_id, "autobuild.finished"))
     assert finished[-1]["data"]["state"] == "completed"
+    suggestions = [item["data"] for item in history(client, project_id, conversation_id)
+                   if item["type"] == "suggestions.updated"][-1]
+    assert suggestions["primary"]["label"] == "去复核"
     state = client.get(f"/api/v1/projects/{project_id}/conversations/{conversation_id}").json()
     assert state["autobuild_run_id"] == run["run_id"]
     report = client.get(f"/api/v1/projects/{project_id}/autobuild/runs/{run['run_id']}/report").json()

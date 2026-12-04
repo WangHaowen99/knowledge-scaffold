@@ -43,6 +43,7 @@ async def _lifespan(app: FastAPI):
     from .services.autobuild.runner import runner as autobuild_runner
 
     await autobuild_runner.resume_after_restart()  # 停机时在跑的自主构建从检查点接着跑（AB-09）
+    handoff_task = asyncio.create_task(autobuild_runner.handoff_loop())
     write_example()  # 内置推荐表副本，供管理员复制成自定义表
     from .services import package_compare
 
@@ -73,10 +74,11 @@ async def _lifespan(app: FastAPI):
     finally:
         await governance_startup.shutdown(ops_listener)
         backup_task.cancel()
+        handoff_task.cancel()
         recovery_task.cancel()
         hub_task.cancel()
         flywheel_task.cancel()
-        await asyncio.gather(backup_task, recovery_task, hub_task, flywheel_task, return_exceptions=True)
+        await asyncio.gather(backup_task, handoff_task, recovery_task, hub_task, flywheel_task, return_exceptions=True)
         await autobuild_runner.shutdown()  # 运行停在检查点，下次启动接着跑
         await asyncio.to_thread(material_conversion.stop)
         await manager.shutdown()

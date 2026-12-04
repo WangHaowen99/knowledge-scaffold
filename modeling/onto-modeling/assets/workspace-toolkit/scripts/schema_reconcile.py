@@ -467,19 +467,21 @@ def _attributes(text: str) -> list[dict]:
     return found
 
 
-def bound_objects(root: Path, table_names=None) -> dict[str, dict]:
+def bound_objects(root: Path, table_names=None, *, object_texts: dict[str, str] | None = None) -> dict[str, dict]:
     """ontology/object/*.md → {文件名: {file, declared, none, table, attributes}}。
 
     table 是绑定到的表名（大小写不敏感对上 table_names；首行写成说明句时取句中反引号标出的第一个现有表名）；
-    没写、写了「无」或对不上时为空。不传 table_names 时 table 就是声明的原文。"""
+    没写、写了「无」或对不上时为空。不传 table_names 时 table 就是声明的原文。
+    object_texts 按对象文件名（不含扩展名）覆盖待检查的正文，用于不写工作区的草稿校验。"""
     folder = Path(root) / OBJECT_DIR
     by_lower = None if table_names is None else {str(name).lower(): str(name) for name in table_names}
+    object_texts = object_texts or {}
     found = {}
     for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
         if path.name.lower() == "index.md" or path.is_symlink() or not path.is_file():
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            text = object_texts[path.stem] if path.stem in object_texts else path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
         declared, mentions, none = declared_source(text)
@@ -503,12 +505,14 @@ def _listed(items: list[str], limit: int = 10) -> str:
     return "、".join(items[:limit]) + ("…" if len(items) > limit else "")
 
 
-def schema_correspondence(root: Path, tables: dict | None = None, missing_text: list | None = None) -> list[dict]:
+def schema_correspondence(root: Path, tables: dict | None = None, missing_text: list | None = None, *,
+                          object_texts: dict[str, str] | None = None) -> list[dict]:
     """schema 模式的硬检查：表 ↔ 对象、列 ↔ 属性一一对应。返回问题 [{kind, file, table, object, items, message}]。
 
     kind：table_unbound 表没有对象 / object_unbound 对象没有表 / column_missing 列没有属性 /
     attribute_untagged 属性没有列也没带标签 / table_shared 一张表被多个对象绑定 / unread 表没读全。
-    tables 是 {表名: [列]}（检查器已读好的那份）；不传时按 scan_tables 读。带标签的属性不算列的属性。"""
+    tables 是 {表名: [列]}（检查器已读好的那份）；不传时按 scan_tables 读。带标签的属性不算列的属性。
+    object_texts 同 bound_objects：在内存里覆盖草稿，使用与全量检查相同的一一对应规则。"""
     problems = []
     if tables is None:
         scan = scan_tables(root)
@@ -523,7 +527,7 @@ def schema_correspondence(root: Path, tables: dict | None = None, missing_text: 
         return [{"kind": "unread", "file": "object", "table": "", "object": "", "items": names,
                  "message": f"数据表没读全（{_listed(names, 5)}：还没转成文本或 Sheet 范围要在资料区重新确认），"
                             "这次核对不了表和对象是否一一对应"}]
-    objects = bound_objects(root, list(tables))
+    objects = bound_objects(root, list(tables), object_texts=object_texts)
     by_table: dict[str, list[str]] = {}
     for stem, info in objects.items():
         if info["table"]:
@@ -560,6 +564,17 @@ def schema_correspondence(root: Path, tables: dict | None = None, missing_text: 
                              "message": f"{len(extra)} 个属性在表「{table}」里没有同名列：{_listed(extra)}；"
                                         "算出来的写「派生：由 [[操作名]] 写入」，取自文档的写「非库字段」"})
     return problems
+
+
+def check_object_draft(root: Path, stem: str, content: str) -> list[str]:
+    """和规则检查器用同一口径读表，只报告待保存对象及其绑定的问题。"""
+    problems = schema_correspondence(
+        root, table_profile.table_headers(root), table_profile.missing_text_versions(root),
+        object_texts={stem: content},
+    )
+    return [problem["message"] for problem in problems
+            if problem["object"] == stem or problem["kind"] == "unread"
+            or (problem["kind"] == "table_shared" and stem in problem["items"])]
 
 
 # ---------------------------------------------------------------------------

@@ -637,6 +637,16 @@ class FilesMixin:
                     finding = {"code": "document_syntax", "level": "error", "message": str(exc), "path": rel_posix}
                     raise WorkspaceError(str(exc), 422, "check_rejected",
                                          {"errors": [finding], "warnings": []}) from exc
+            if rel_posix.startswith("ontology/object/") and target.is_file():
+                from ..schema_reconcile import object_save_errors
+
+                schema_errors = object_save_errors(root, rel_posix, content)
+                if schema_errors:
+                    raise WorkspaceError(schema_errors[0], 422, "check_rejected", {
+                        "errors": [{"code": "schema_correspondence", "level": "error", "message": message,
+                                    "path": rel_posix} for message in schema_errors],
+                        "warnings": [],
+                    })
             warnings = _script_save_check(root, rel_posix, content) if _is_workspace_script(rel) else []
             # 保存脚本时同名描述符由事务的派生步骤刷新，并进同一个提交
             tx.write(rel_posix, content)

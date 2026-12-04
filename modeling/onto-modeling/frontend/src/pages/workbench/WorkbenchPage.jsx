@@ -22,7 +22,7 @@ import { AutobuildBar, AutobuildCtx, useAutobuild } from './autobuild.jsx';
 import { useModeSwitch } from './buildMode.jsx';
 import { canInterrupt } from './autobuildModel.js';
 import {
-  barItems, needsRefetch, pickSuggestions, staleSuggestions, suggestionBarHidden,
+  barItems, needsRefetch, pickSuggestions, staleSuggestions, suggestionBarHidden, suggestionsChanged,
 } from './suggestionModel.js';
 import { ActionsCtx, ContextPanel, QueueCard } from './cards.jsx';
 import { WbCtx } from './parts.jsx';
@@ -483,13 +483,19 @@ export default function WorkbenchPage({ route }) {
   const rounds = useRef(new Map());
   useOutside(headRef, () => setMenu(null), !!menu && menu !== 'ctx-hover');
 
-  // FL-02：进对话时取一份；项目流说建议变了（别处改了主线、装配变了）时再取，推来的和取到的按版本号取新的
+  // FL-02：进对话时取一份；项目状态变了再取，推来的和取到的按版本号取新的。
+  const suggestionScope = useRef(null);
+  const scopeKey = `${pid}/${cid}`;
+  suggestionScope.current = scopeKey;
   const refetchSuggestions = useCallback(() => {
-    if (cid) api.suggestions(pid, cid).then(setSuggestions).catch(() => {});
-  }, [api, pid, cid]);
+    if (!cid) return;
+    api.suggestions(pid, cid).then((fresh) => {
+      if (suggestionScope.current === scopeKey) setSuggestions((previous) => pickSuggestions(previous, fresh));
+    }).catch(() => {});
+  }, [api, pid, cid, scopeKey]);
   useEffect(() => { setSuggestions(null); refetchSuggestions(); }, [refetchSuggestions]);
   useEffect(() => project.subscribe((env) => {
-    if (env.type === 'flow.updated' && env.data?.suggestions_changed) refetchSuggestions();
+    if (suggestionsChanged(env)) refetchSuggestions();
   }), [project.subscribe, refetchSuggestions]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (menu === 'ctx') api.projectUsage(pid).then(setUsage).catch(() => {}); }, [api, pid, menu]);
   // flowchart 页（设计稿）= 工作台 + 图示包的流程图编辑器；地址带 key 时打开那一张，
@@ -940,6 +946,8 @@ export default function WorkbenchPage({ route }) {
             <Suspense fallback={null}>
               <ReconcileDialogs
                 kind={rDialog} onClose={() => setRDialog(null)}
+                conversation={state}
+                conversationId={cid} historyBefore={conv.older.hasMore ? conv.older.firstSeq : null}
                 onAssistant={(text) => send({ text })}
                 onRerun={() => { setRDialog(null); startNodeAndTell('core.reconcile', { page: 'wb-l2', label: '数据表对照' }); }}
                 onSupply={() => navigate(pagePath('resources', pid), { open: 'upload', purpose: 'schema' })}

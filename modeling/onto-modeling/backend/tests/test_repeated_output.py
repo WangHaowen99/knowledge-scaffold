@@ -6,12 +6,24 @@ from pathlib import Path
 import pytest
 
 from app.services import agent_sessions
+from app.services.engines.base import result_fingerprint
 from app.services.session_host import exec_records, repetition
 from tests.test_changesets import main_write, obj
 from tests.test_session_host import FakeEngine, host, lock, release, result, settle  # noqa: F401
 
 
 LOOP = "Let me run the precheck. Let me run begin. Let me run. " * 20
+VARIED_LOOP = (
+    "Let me run report_reconcile.py check.\n"
+    "The lock is own:operation. Continuing the interrupted extract-operation run. "
+    "Let me run the reconciliation check.\n"
+    "Let me run report_reconcile.py check.\n"
+    "The lock is own:operation. Continuing the interrupted run. "
+    "Let me run the reconciliation check.\n"
+    "Let me run report_reconcile.py check.\n"
+    "The lock is own:operation. Continuing the interrupted extract-operation run "
+    "- running the reconciliation check.\n"
+) * 6
 
 
 def message(text):
@@ -22,6 +34,153 @@ def message(text):
 def test_detects_loop_independently_of_delta_boundaries(size):
     check = repetition.Repetition()
     assert any(check.feed(LOOP[i:i + size]) for i in range(0, len(LOOP), size))
+
+
+@pytest.mark.parametrize("size", [1, 7, 80, 65536])
+def test_repeated_command_intentions_with_variations_are_detected(size):
+    check = repetition.Repetition()
+    assert any(check.feed(VARIED_LOOP[i:i + size]) for i in range(0, len(VARIED_LOOP), size))
+
+
+@pytest.mark.parametrize("channel", ["text", "thinking"])
+def test_completed_short_messages_accumulate_without_counting_deltas_twice(channel):
+    check = repetition.OutputRepetition()
+    sentence = "Check again."
+    for _ in range(17):
+        assert not check.event({"type": "stream_delta", "kind": channel, "text": sentence})
+        assert not check.event({"type": "assistant_message", "blocks": [{"kind": channel, "text": sentence}]})
+    assert check.event({"type": "assistant_message", "blocks": [{"kind": channel, "text": sentence}]})
+
+
+def test_real_tool_progress_and_new_turns_reset_repetition_but_subagents_do_not_count():
+    for progress in (
+        {"type": "assistant_message", "blocks": [{"kind": "tool_use", "tool": "Bash"}]},
+        {"type": "tool_results"},
+        result(),
+    ):
+        check = repetition.OutputRepetition()
+        for _ in range(10):
+            assert not check.event(message("Let me run the reconciliation check."))
+        assert not check.event(progress)
+        for _ in range(10):
+            assert not check.event(message("Let me run the reconciliation check."))
+        for key in ("subagent", "parent_tool_use_id"):
+            assert not check.event({**message(LOOP), key: "synthetic-task"})
+
+
+def test_repeated_table_rows_and_distinct_numbered_results_remain_allowed():
+    for sample in (
+        "\n".join("| column | synthetic |" for _ in range(60)),
+        "\n".join(f"Synthetic item {i} has a distinct result {i}." for i in range(60)),
+    ):
+        assert not repetition.OutputRepetition().event(message(sample))
+
+
+@pytest.mark.parametrize("unit", [
+    "准备核对资料然后继续执行下一步",
+    "abc",
+    "Progress: inspect the synthetic documents and reconcile the pending operations; ",
+    "".join(f"Synthetic element {i} is under review; " for i in range(15)) + "\n\n",
+])
+@pytest.mark.parametrize("size", [1, 13, 65536])
+def test_fragment_cycles_do_not_depend_on_punctuation_or_delta_size(unit, size):
+    text = unit * max(6, 2048 // len(unit))
+    check = repetition.OutputRepetition()
+    assert any(check.event({"type": "stream_delta", "kind": "thinking", "text": text[i:i + size]})
+               for i in range(0, len(text), size))
+    assert repetition.OutputRepetition().event(message(text))
+
+
+@pytest.mark.parametrize("size", [1, 13, 65536])
+def test_fenced_code_tables_and_changing_values_do_not_trigger(size):
+    samples = [
+        "```python\n" + "print('synthetic')\n" * 80 + "```\n",
+        "~~~text\n" + "synthetic repeated line\n" * 80 + "~~~\n",
+        "\n".join("| synthetic | unchanged |" for _ in range(80)),
+        "\n".join(f"Synthetic item {i}: " + "repeatable schema description; " * 2 for i in range(80)),
+        " \n" * 500,
+    ]
+    for sample in samples:
+        check = repetition.OutputRepetition()
+        assert not any(check.event({"type": "stream_delta", "kind": "text", "text": sample[i:i + size]})
+                       for i in range(0, len(sample), size))
+        assert not check.event(message(sample))
+
+
+def tool_events(index, tool="Read", args=None, value="synthetic-result", error=False, fingerprint=True):
+    call_id = f"synthetic-call-{index}"
+    call = {"type": "assistant_message", "blocks": [{
+        "kind": "tool_use", "tool": tool, "tool_use_id": call_id,
+        "input": {"file_path": "ontology/object/object_a.md"} if args is None else args,
+    }]}
+    block = {"kind": "tool_result", "tool_use_id": call_id,
+             "is_error": error, "excerpt": value[:400]}
+    if fingerprint:
+        block["result_fingerprint"] = result_fingerprint(value)
+    return call, {"type": "tool_results", "blocks": [block]}
+
+
+@pytest.mark.parametrize("period", [1, 2, 4])
+def test_tool_cycles_require_identical_completed_calls_and_no_progress(period):
+    check = repetition.ToolRepetition()
+    stalled = []
+    for index in range(7 * period):
+        args = {"file_path": f"ontology/object/object_{index % period}.md"}
+        for event in tool_events(index, args=args):
+            if check.event(event):
+                stalled.append(check.stalled(("synthetic-tree", "operation")))
+    assert stalled[0] is False and stalled[1] is True
+    assert check.can_replay
+
+
+@pytest.mark.parametrize("progress", ["result", "input", "workspace", "phase", "unavailable", "missing_digest"])
+def test_tool_changes_and_incomplete_evidence_do_not_trigger(progress):
+    check = repetition.ToolRepetition()
+    for index in range(20):
+        args = {"file_path": f"object_{index if progress == 'input' else 0}.md"}
+        # Same displayed prefix, different complete results must remain distinct.
+        value = "S" * 500 + (str(index) if progress == "result" else "constant")
+        for event in tool_events(index, args=args, value=value, fingerprint=progress != "missing_digest"):
+            if check.event(event):
+                evidence = None if progress == "unavailable" else (
+                    str(index) if progress == "workspace" else "tree",
+                    str(index) if progress == "phase" else "phase",
+                )
+                assert not check.stalled(evidence)
+
+
+def test_tool_results_are_matched_to_calls_and_wait_for_parallel_completion():
+    check = repetition.ToolRepetition()
+    for index in range(3):
+        call, result_event = tool_events(index)
+        pending, finished = tool_events(f"pending-{index}", args={"file_path": "object_b.md"})
+        assert not check.event(call)
+        assert not check.event(pending)
+        assert not check.event(result_event)
+        candidate = check.event(finished)
+    assert candidate and not check.stalled(("tree", "phase"))
+    assert not check.event(tool_events("unknown")[1])
+    for key in ("parent_tool_use_id", "subagent"):
+        assert not check.event({**tool_events("sub")[1], key: "synthetic-task"})
+
+
+def test_unknown_or_side_effecting_calls_disable_automatic_replay():
+    check = repetition.ToolRepetition()
+    for event in tool_events(0, tool="Bash", args={"command": "printf synthetic"}):
+        check.event(event)
+    for index in range(1, 7):
+        for event in tool_events(index):
+            if check.event(event):
+                check.stalled(("tree", "phase"))
+    assert not check.can_replay
+
+
+def test_result_digest_uses_complete_payload_with_a_bounded_size():
+    prefix = "x" * 400
+    assert result_fingerprint(prefix + "a") != result_fingerprint(prefix + "b")
+    assert result_fingerprint({"a": 1, "b": 2}) == result_fingerprint({"b": 2, "a": 1})
+    assert result_fingerprint("x" * (4 * 1024 * 1024 + 1)) is None
+    assert result_fingerprint(object()) is None
 
 
 @pytest.mark.parametrize("text", [
@@ -65,6 +224,90 @@ class RecoveryEngine(FakeEngine):
     async def disconnect(self):
         self.stopped = True
         await super().disconnect()
+
+
+@pytest.mark.parametrize("tool,advancing,expected", [
+    ("Read", False, "recovered"),
+    ("Bash", False, "stopped"),
+    ("Read", True, "finished"),
+])
+def test_tool_loop_recovery_respects_progress_and_tool_side_effects(host, monkeypatch, tool, advancing, expected):
+    manager, project_id, root = host
+    monkeypatch.setattr(manager, "_engine_class_for", lambda _: RecoveryEngine)
+    RecoveryEngine.instances, RecoveryEngine.starts = [], []
+
+    def save_progress(ctx, *, index):
+        artifact = Path(ctx.cwd) / "research/report_demo.md"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text(f"# Synthetic progress {index}\n", encoding="utf-8")
+
+    events = [lock("extract-operation", "operation")]
+    for index in range(10):
+        call, reply = tool_events(index, tool)
+        events.append(call)
+        if advancing:
+            events.append(lambda ctx, index=index: save_progress(ctx, index=index))
+        events.append(reply)
+    complete = [release("extract-operation"), message("Synthetic extraction completed."), result()]
+    FakeEngine.scripts = [events + complete, complete]
+
+    async def scenario():
+        await manager.send(project_id, root, "/ontology-extract-operation")
+        session = await settle(manager, project_id,
+                               until=lambda s: s.state in ("idle", "error") and not s.finishing, rounds=1200)
+        state = session.state
+        records = exec_records.all_records(project_id)
+        await manager.shutdown()
+        return session, state, records
+
+    session, state, records = asyncio.run(scenario())
+    assert len(RecoveryEngine.instances) == (2 if expected == "recovered" else 1)
+    assert len(records) == 1
+    resets = [e for e in session.events if e["type"] == agent_sessions.CONTEXT_RESET]
+    if expected == "stopped":
+        assert state == "error" and records[0]["state"] == "interrupted" and len(resets) == 1
+        errors = [e for e in session.events if e.get("reason") == "repeated_output"]
+        assert len(errors) == 1 and "工具调用" in errors[0]["error"]
+    else:
+        assert state == "idle" and records[0]["state"] == "done"
+        assert len(resets) == (1 if expected == "recovered" else 0)
+        if expected == "recovered":
+            assert RecoveryEngine.starts[1] == (None, [])
+
+
+@pytest.mark.parametrize("shape", ["text_stream", "thinking_stream", "thinking_message", "short_messages"])
+def test_varied_loop_clears_context_and_resumes_same_execution(host, monkeypatch, shape):
+    manager, project_id, root = host
+    monkeypatch.setattr(manager, "_engine_class_for", lambda _: RecoveryEngine)
+    RecoveryEngine.instances, RecoveryEngine.starts = [], []
+    if shape.endswith("_stream"):
+        channel = shape.removesuffix("_stream")
+        events = [{"type": "stream_delta", "kind": channel, "text": VARIED_LOOP[i:i + 13]}
+                  for i in range(0, len(VARIED_LOOP), 13)]
+    elif shape == "thinking_message":
+        events = [{"type": "assistant_message", "blocks": [{"kind": "thinking", "text": VARIED_LOOP}]}]
+    else:
+        events = [message(line) for line in VARIED_LOOP.splitlines()]
+    FakeEngine.scripts = [
+        [lock("extract-operation", "operation"), *events, result()],
+        [release("extract-operation"), message("Synthetic extraction completed."), result()],
+    ]
+
+    async def scenario():
+        await manager.send(project_id, root, "/ontology-extract-operation")
+        session = await settle(manager, project_id,
+                               until=lambda s: s.state in ("idle", "error") and not s.finishing, rounds=1200)
+        records = exec_records.all_records(project_id)
+        state = session.state
+        await manager.shutdown()
+        return session, state, records
+
+    session, state, records = asyncio.run(scenario())
+    assert state == "idle"
+    assert len(RecoveryEngine.instances) == 2 and RecoveryEngine.instances[0].stopped
+    assert RecoveryEngine.starts[1] == (None, [])
+    assert len(records) == 1 and records[0]["state"] == "done"
+    assert len([e for e in session.events if e["type"] == agent_sessions.CONTEXT_RESET]) == 1
 
 
 @pytest.mark.parametrize("command,phase,stream", [

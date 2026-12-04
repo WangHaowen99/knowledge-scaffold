@@ -1,13 +1,23 @@
-"""Recognize a tail of short repeated sentences in model output."""
+"""Detect bounded text cycles and completed tool cycles without progress."""
 
+import hashlib
 import json
 import re
-from collections import deque
+from collections import Counter, deque
 
 _SENTENCE_END = re.compile(r"[.!?。！？\n]")
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 _WINDOW = 18
 _MAX_SENTENCE = 160
+_FRAGMENT_STEP = 64
+_FRAGMENT_LIMIT = 4096
+_FRAGMENT_MIN = 384
+_FENCE = re.compile(r"^\s*(?:`{3,}|~{3,})")
+_SPACE = re.compile(r"\s")
+_READ_TOOLS = frozenset({"Read", "Grep", "Glob", "LS"})
+_INTERACTION_TOOLS = frozenset({"AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "Task", "Agent"})
+_TOOL_WINDOW = 24
+_TOOL_PERIOD = 4
 # Built-in commands with an explicit resume-from-files convention.
 _CHECKPOINT_PHASES = {
     "/ontology-extract-object": {"objects"},
@@ -37,14 +47,23 @@ class Repetition:
                 self._recent.clear()
                 continue
             self._recent.append(" ".join(_WORDS.findall(sentence.casefold())))
-            if len(self._recent) == _WINDOW and len(set(self._recent)) <= 4:
-                return True
+            if len(self._recent) == _WINDOW:
+                counts = Counter(self._recent)
+                repeated = sum(count for count in counts.values() if count > 1)
+                if len(counts) <= 4 or (repeated >= _WINDOW - 4 and max(counts.values()) >= 4):
+                    return True
         self._append(text, start, len(text))
         return False
 
     def _append(self, text: str, start: int, end: int) -> None:
         limit = _MAX_SENTENCE + 1 - len(self._tail)
         self._tail += text[start:min(end, start + limit)]
+
+    def copy(self):
+        other = Repetition()
+        other._tail = self._tail
+        other._recent = self._recent.copy()
+        return other
 
     def message(self, event: dict) -> bool:
         blocks = event.get("blocks") or []
@@ -54,6 +73,212 @@ class Repetition:
         for block in blocks:
             if block.get("kind") == "text" and self.feed((block.get("text") or "") + "\n"):
                 return True
+        return False
+
+
+class ContentRepetition:
+    """Track short sentences and periodic fragments in prose across chunks."""
+
+    def __init__(self):
+        self._tail = ""
+        self._line = ""
+        self._line_kind = None
+        self._fenced = False
+        self._since_check = 0
+        self._sentences = Repetition()
+
+    def copy(self):
+        other = ContentRepetition()
+        other._tail = self._tail
+        other._line = self._line
+        other._line_kind = self._line_kind
+        other._fenced = self._fenced
+        other._since_check = self._since_check
+        other._sentences = self._sentences.copy()
+        return other
+
+    def feed(self, text: str) -> bool:
+        for index, line in enumerate(text.split("\n")):
+            if index:
+                if self._line_kind == "fence":
+                    self._fenced = not self._fenced
+                if self._line_kind == "prose" and self._append("\n"):
+                    return True
+                self._line = ""
+                self._line_kind = None
+            if self._line_kind is None:
+                line = self._line + line
+                prefix = line.lstrip()
+                if len(line) < 32 and prefix in ("", "`", "``", "~", "~~"):
+                    self._line = line
+                    continue
+                self._line_kind = ("fence" if _FENCE.match(line) else
+                                   "excluded" if self._fenced or prefix.startswith("|") else "prose")
+                if self._line_kind != "prose":
+                    self._tail = ""
+                    self._since_check = 0
+                    self._sentences = Repetition()
+            if self._line_kind == "prose" and self._append(line):
+                return True
+        return False
+
+    def _append(self, text: str) -> bool:
+        if self._sentences.feed(text):
+            return True
+        text = _SPACE.sub(" ", text.casefold())
+        start = 0
+        while start < len(text):
+            end = min(len(text), start + _FRAGMENT_STEP - self._since_check)
+            self._tail = (self._tail + text[start:end])[-_FRAGMENT_LIMIT:]
+            self._since_check += end - start
+            start = end
+            if self._since_check == _FRAGMENT_STEP:
+                self._since_check = 0
+                if _fragment_cycle(self._tail):
+                    return True
+        return False
+
+
+def _fragment_cycle(text: str) -> bool:
+    if len(text) < _FRAGMENT_MIN:
+        return False
+    anchor = text[-16:]
+    start = len(text) - len(anchor)
+    search = start
+    for _ in range(16):
+        previous = text.rfind(anchor, max(0, start - 1024), search)
+        if previous < 0:
+            break
+        search = previous + len(anchor) - 1
+        period = start - previous
+        repeats = max(4, (_FRAGMENT_MIN + period - 1) // period)
+        unit = text[-period:]
+        if text.endswith(unit * repeats) and any(char.isalnum() for char in unit):
+            return True
+    return False
+
+
+class OutputRepetition:
+    """Track text and thinking across messages, accounting for streamed replays."""
+
+    def __init__(self):
+        self._messages = {kind: ContentRepetition() for kind in ("text", "thinking")}
+        self._deltas = {}
+
+    def event(self, event: dict) -> bool:
+        if event.get("subagent") or event.get("parent_tool_use_id"):
+            return False
+        kind = event.get("type")
+        if kind == "stream_delta" and event.get("kind") in self._messages:
+            channel = event["kind"]
+            if channel not in self._deltas:
+                self._deltas[channel] = self._messages[channel].copy()
+            return self._deltas[channel].feed(event.get("text") or "")
+        if kind == "assistant_message":
+            blocks = event.get("blocks") or []
+            if any(block.get("kind") == "tool_use" for block in blocks):
+                self.__init__()
+                return False
+            # Full messages replay their deltas. Commit each message once, keeping
+            # the preceding completed messages for short-message repetition.
+            self._deltas.clear()
+            for block in blocks:
+                channel = block.get("kind")
+                text = block.get("text") or ""
+                if channel in self._messages and self._messages[channel].feed(text + "\n"):
+                    return True
+        elif kind in ("tool_results", "result", "_delivery", "subagent_started", "subagent_finished"):
+            self.__init__()
+        return False
+
+
+class ToolRepetition:
+    """Propose a progress check after a cycle of identical completed calls."""
+
+    def __init__(self):
+        self._calls = {}
+        self._recent = deque(maxlen=_TOOL_WINDOW)
+        self._completed = 0
+        self._cycle = None
+        self._baseline = None
+        self.can_replay = True
+
+    def event(self, event: dict) -> bool:
+        if event.get("subagent") or event.get("parent_tool_use_id"):
+            self.pause()
+            return False
+        kind = event.get("type")
+        if kind == "assistant_message":
+            for block in event.get("blocks") or []:
+                if block.get("kind") != "tool_use":
+                    continue
+                tool, call_id = block.get("tool"), block.get("tool_use_id")
+                if not isinstance(tool, str) or tool not in _READ_TOOLS:
+                    self.can_replay = False
+                if (not isinstance(tool, str) or not tool or not isinstance(call_id, str) or not call_id
+                        or tool in _INTERACTION_TOOLS or len(self._calls) >= _TOOL_WINDOW):
+                    self.pause()
+                    continue
+                try:
+                    args = block.get("input")
+                    if tool == "Bash" and isinstance(args, dict):
+                        # The UI label can change while the shell invocation stays identical.
+                        args = {key: value for key, value in args.items() if key != "description"}
+                    args = json.dumps(args, sort_keys=True, ensure_ascii=True)
+                except (TypeError, ValueError, RecursionError):
+                    self.pause()
+                    continue
+                self._calls[call_id] = (tool, hashlib.sha256(args.encode()).digest())
+        elif kind == "tool_results":
+            for block in event.get("blocks") or []:
+                call_id = block.get("tool_use_id")
+                call = self._calls.pop(call_id, None) if isinstance(call_id, str) else None
+                digest = block.get("result_fingerprint")
+                if not call or not isinstance(digest, str) or not digest:
+                    self._break_cycle()
+                    continue
+                self._completed += 1
+                self._recent.append((*call, bool(block.get("is_error")), digest))
+            return not self._calls and self._probe()
+        elif kind == "result":
+            self.__init__()
+        elif kind in ("_delivery", "subagent_started", "subagent_finished"):
+            self.pause()
+        return False
+
+    def pause(self):
+        self._calls.clear()
+        self._break_cycle()
+        self.can_replay = False
+
+    def _break_cycle(self):
+        self._recent.clear()
+        self._cycle = self._baseline = None
+
+    def _probe(self) -> bool:
+        history = list(self._recent)
+        for period in range(1, _TOOL_PERIOD + 1):
+            if len(history) < 3 * period:
+                break
+            cycle = tuple(history[-period:])
+            if tuple(history[-3 * period:]) != cycle * 3:
+                continue
+            key = min(cycle[i:] + cycle[:i] for i in range(period))
+            if key != self._cycle:
+                self._cycle = key
+                self._baseline = None
+                return True
+            return self._baseline is None or self._completed - self._baseline[0] >= 2 * period
+        self._cycle = self._baseline = None
+        return False
+
+    def stalled(self, progress: tuple | None) -> bool:
+        if progress is None:
+            self._break_cycle()
+            return False
+        if self._baseline is not None and progress == self._baseline[1]:
+            return True
+        self._baseline = (self._completed, progress)
         return False
 
 

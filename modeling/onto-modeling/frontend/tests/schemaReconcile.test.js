@@ -193,3 +193,24 @@ test('mock：?mock=reconcile,missing 出两条提示；不需要、撤销改对�
   const check = await call('GET', `${P}/publish/check`);
   assert.equal(publishMissing(check).text, '缺 4 项数据');
 });
+
+test('更新对照结果后，原来置灰的待判断项可以继续处理', async () => {
+  const { createMockServer } = await import('../src/api/mock/index.js');
+  const { MAIN_PID } = await import('../src/api/mock/fixtures.js');
+  const previous = globalThis.window;
+  globalThis.window = { location: { search: '?mock=reconcile:stale' }, localStorage: { getItem: () => null } };
+  let mock;
+  try { mock = createMockServer(); } finally { globalThis.window = previous; }
+  const url = `/api/v1/projects/${MAIN_PID}/schema-reconcile`;
+  const call = (path, method, body) => mock.fetch(`${url}${path}`, {
+    method, headers: { Authorization: 'Bearer mock.local.1' }, body: body && JSON.stringify(body),
+  }).then((res) => res.json());
+  const actions = (view) => itemActions(view.result.items.find((row) => row.reason === 'pending'), view);
+  const stale = await call('', 'GET');
+  assert.ok(actions(stale).every((a) => a.disabled));
+  const fresh = await call('/refresh', 'POST');
+  assert.deepEqual(actions(fresh).map((a) => [a.label, a.disabled]), [['交给助手', false], ['不需要', false]]);
+  const id = fresh.result.items.find((row) => row.reason === 'pending').id;
+  const updated = await call('/decisions', 'POST', { items: [{ id, value: 'ignored' }] });
+  assert.equal(updated.result.counts.pending, fresh.result.counts.pending - 1);
+});

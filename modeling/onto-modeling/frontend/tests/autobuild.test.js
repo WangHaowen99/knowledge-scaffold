@@ -4,13 +4,24 @@ import {
   ENDED, createRunStore, history, reportOf, runOf,
 } from '../src/api/mock/run3.js';
 import {
-  canInterrupt, fmtDur, fmtEst, fmtTok, matrixTone, miniMetrics, reportMetrics, reportSub, runFlags, sliceSegments, stripMetrics, stripShown,
+  autobuildView, canInterrupt, fmtDur, fmtEst, fmtTok, matrixTone, miniMetrics, reportMetrics, reportSub, runFlags, sliceSegments, stripMetrics, stripShown,
   stripTitle,
 } from '../src/pages/workbench/autobuildModel.js';
 import { previewScope } from '../src/pages/workbench/autobuildModel.js';
 import { composerState, readonlyInfo } from '../src/state/readonly.js';
 
 const at = (h, m) => new Date(2026, 10, 1, h, m).toISOString();
+
+test('确认收起运行条后，报告卡仍能读取该运行已清零的实时复核数', () => {
+  const run = { ...runOf('completed'), acknowledged: true, needs_review: 0 };
+  const view = autobuildView(run, true);
+  assert.equal(view.active, false);
+  assert.equal(view.run, run);
+  assert.equal(view.run.needs_review, 0);
+  assert.equal(view.running, false);
+  assert.equal(autobuildView(runOf('running'), true).running, true);
+  assert.equal(autobuildView(runOf('running'), false).running, false);
+});
 
 test('运行状态分类：运行中、去往安全点、暂停、已结束', () => {
   assert.deepEqual(runFlags({ state: 'running' }), { state: 'running', running: true, settling: false, paused: false, ended: false });

@@ -84,6 +84,12 @@ def _count(outcome: str, project_id: str, count: int = 1) -> None:
         telemetry.count("onto_autobuild_reviews_total", count, outcome=outcome, project=project_id)
 
 
+def _publish_update(run: dict) -> None:
+    from .. import streams
+
+    streams.publish_project(run["project_id"], "autobuild.run.updated", views.summary(run))
+
+
 def accept(project_id: str, entry_id: str) -> dict:
     """AB-11：接受这个决定；受影响产物的「需复核」随之去掉（这个单元都复核过时）。"""
     run, found = _entry(project_id, entry_id)
@@ -98,6 +104,7 @@ def accept(project_id: str, entry_id: str) -> dict:
     run = store.update(project_id, run["run_id"], change)
     _count("accepted", project_id)
     clear_reviews(project_id, run)
+    _publish_update(run)
     return views.ledger_entry(next(entry for entry in run["ledger"] if entry["id"] == entry_id))
 
 
@@ -119,6 +126,8 @@ def accept_high(project_id: str, run_id: str) -> dict:
     run = store.update(project_id, run_id, change)
     _count("accepted", project_id, len(accepted))
     clear_reviews(project_id, run)
+    if accepted:
+        _publish_update(run)
     return {"accepted": len(accepted), "threshold": threshold}
 
 
@@ -201,6 +210,7 @@ async def rejudge(project_id: str, entry_id: str, body: dict) -> dict:
 
     run = store.update(project_id, run["run_id"], change)
     _count("rejudged", project_id)
+    _publish_update(run)
     entry = next(item for item in run["ledger"] if item["id"] == entry_id)
     _to_ledger(project_id, entry.get("ticket"), label)
     title = f"改判：{entry.get('summary') or entry.get('question')}"
@@ -264,6 +274,7 @@ async def answer(project_id: str, suspension_id: str, body: dict) -> dict:
                 entry.update(state=state, answer=label or action, answered_at=time.time())
 
     run = store.update(project_id, run["run_id"], change)
+    _publish_update(run)
     item = next(entry for entry in run["suspensions"] if entry["id"] == suspension_id)
     if label:
         _to_ledger(project_id, item.get("ticket"), label)
@@ -422,6 +433,7 @@ def _after_revert(project_id: str, run_id: str, unit: dict, result: dict, actor:
 
     run = store.update(project_id, run_id, change)
     clear_reviews(project_id, run)
+    _publish_update(run)
     return run
 
 

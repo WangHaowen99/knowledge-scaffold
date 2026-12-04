@@ -6,6 +6,7 @@
 - ``assistant_message``   助手消息（blocks: text / thinking / tool_use）；
   ``parent_tool_use_id`` 非空表示这是子代理消息，归到对应子任务卡
 - ``tool_results``        工具结果摘录（blocks: tool_result）
+  内部可带 result_fingerprint（完整结果的摘要；过大或无法序列化时不提供），不投影到页面。
 - ``subagent_started``    子代理开始执行（task_id / tool_use_id / description / brief：派给它的任务说明，≤2000 字）
 - ``subagent_activity``   子代理单步过程（step_id / kind: tool | text | thinking），同
   step_id 的后续事件只更新 status；参数只留摘要键，步骤数有上限；thinking 是一次模型调用久了的
@@ -66,6 +67,31 @@ def safe_json(value: Any) -> Any:
         return value
     except (TypeError, ValueError):
         return str(value)
+
+
+def result_fingerprint(value: Any) -> str | None:
+    """Compare complete results without mistaking equal 400-character excerpts for progress."""
+    import hashlib
+    import json
+
+    if value is None:
+        return None
+    is_text = isinstance(value, str)
+    digest = hashlib.sha256(b"text\0" if is_text else b"json\0")
+    total = 0
+    try:
+        pieces = (value,) if is_text else json.JSONEncoder(
+            sort_keys=True, ensure_ascii=True).iterencode(value)
+        for piece in pieces:
+            for start in range(0, len(piece), 8192):
+                chunk = piece[start:start + 8192].encode("utf-8")
+                total += len(chunk)
+                if total > 4 * 1024 * 1024:
+                    return None
+                digest.update(chunk)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return digest.hexdigest()
 
 
 # request_permission 返回的中立决策 dict（不依赖任何 SDK 类型）：

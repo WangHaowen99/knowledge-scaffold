@@ -505,12 +505,26 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
         return {**receipt, 'hub_members': sharing}
 
 
-def releases(pid, subject, token, offset=0, limit=20):
+def releases(pid, subject, token, offset=0, limit=20, *, recommendation_catalog=None):
     base = association(pid, subject)
     if not base:
         return {'items': [], 'releases': [], 'total': 0}
     value = call('GET', reference_path(base['ontology_id']) + f'?offset={offset}&limit={limit}', token)
-    return {**value, 'releases': value['items']}
+    items = value['items']
+    if recommendation_catalog is not None and items:
+        try:
+            states = recommendation_catalog.release_states(base['ontology_id'], [row['release_id'] for row in items])
+        except WorkspaceError as exc:
+            if exc.code != 'dependency_state_invalid':
+                raise
+            # Keep version history and downloads available with recommendation controls disabled.
+            return {**value, 'releases': items}
+        enriched = []
+        for row in items:
+            state = states[row['release_id']]
+            enriched.append({**row, 'recommendation': state['status'], 'reason': state.get('reason', '')})
+        items = enriched
+    return {**value, 'items': items, 'releases': items}
 
 
 def import_package(manager, body, token, subject, username):

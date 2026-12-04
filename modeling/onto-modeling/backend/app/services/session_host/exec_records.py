@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Callable
 
 from ... import config
 
@@ -116,6 +117,31 @@ def open_record(project_id: str, conversation_id: str) -> dict | None:
     return found[0] if found else None
 
 
+def cancel_handoffs(project_id: str, conversation_id: str | None = None) -> None:
+    """用户停止、切换工作方式或开始新命令时，撤销持久化的自动接续意图。"""
+    with _lock:
+        for record in all_records(project_id):
+            eligible = record.get("autobuild_handoff_pending") or (
+                record.get("state") in OPEN_STATES and (record.get("node") or {}).get("id") == "core.research"
+            )
+            if eligible and (
+                conversation_id is None or record.get("conversation_id") == conversation_id
+            ):
+                record.update(autobuild_handoff_pending=False, autobuild_handoff_cancelled=True,
+                              autobuild_handoff_blocked=None)
+                _write(record)
+
+
+def if_handoff_pending(project_id: str, exec_id: str, create_run: Callable[[], None]) -> bool:
+    """注册运行与取消接续使用同一把锁，防止等待期间已停止的任务启动。"""
+    with _lock:
+        record = get(project_id, exec_id)
+        if not record or not record.get("autobuild_handoff_pending"):
+            return False
+        create_run()
+        return True
+
+
 def projects_with_records() -> list[str]:
     root = Path(config.DATA_DIR) / "exec"
     try:
@@ -133,7 +159,7 @@ def purge(project_id: str) -> None:
 def _trim(project_id: str) -> None:
     records = all_records(project_id)
     for record in records[KEEP_PER_PROJECT:]:
-        if record.get("state") in OPEN_STATES:
+        if record.get("state") in OPEN_STATES or record.get("autobuild_handoff_pending"):
             continue
         try:
             _path(project_id, record["id"]).unlink()
@@ -340,6 +366,7 @@ def start(project_id: str, conversation_id: str, *, root: Path, flow: dict, comm
         "task_id": task_id,
     }
     with _lock:
+        cancel_handoffs(project_id)
         _write(record)
         _trim(project_id)
     return record
@@ -392,7 +419,7 @@ def _set_phase(record: dict, raw: str) -> None:
 
 
 def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool = False, flow: dict | None = None,
-                wrap_up: bool = False) -> dict | None:
+                wrap_up: bool = False, handoff_after_research: bool = False) -> dict | None:
     """一轮结束：命令锁还在（或在等你回答）记为等待，否则记为完成。
 
     wrap_up：这一轮正常结束（没出错、没被打断）。这时命令做完了却没放锁（`_wrapped_up`），平台代为释放，记为完成。
@@ -418,6 +445,12 @@ def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool
             record["state"] = "waiting"
         else:
             record.update(state="done", ended_at=now)
+            if (handoff_after_research and wrap_up and not record.get("autobuild_handoff_cancelled")
+                    and (record.get("node") or {}).get("id") == "core.research"):
+                from ..autobuild import prerun
+
+                if prerun.applies(root, record):
+                    record["autobuild_handoff_pending"] = True
             if wrap_up and command == "update" and record["saved"]["files"] == 0:
                 try:
                     receipt = json.loads((Path(root) / ".ontology-state/update-no-changes.json").read_text(encoding="utf-8"))
@@ -482,7 +515,8 @@ def not_resumable_reason(record: dict, root: Path | None, flow: dict | None) -> 
 
 def resume(project_id: str, exec_id: str, *, conversation_id: str, engine_instance: str = "") -> dict | None:
     return update(project_id, exec_id, state="running", conversation_id=conversation_id, ended_at=None,
-                  interrupted=None, engine_instance=engine_instance or "", heartbeat_at=time.time())
+                  interrupted=None, engine_instance=engine_instance or "", heartbeat_at=time.time(),
+                  autobuild_handoff_pending=False, autobuild_handoff_cancelled=False)
 
 
 def abandon(project_id: str, exec_id: str) -> dict | None:

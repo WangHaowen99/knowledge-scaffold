@@ -28,6 +28,7 @@ _log = logging.getLogger(__name__)
 
 SCRIPT = "schema_reconcile"
 RESULT_REL = "reports/schema-reconcile.json"
+REPORT_REL = "reports/schema-reconcile.md"
 DECISIONS_REL = "reports/schema-decisions.json"
 REPORT_GLOB = "schema-reconcile.*"
 DECISION_VALUES = ("technical", "ignored")
@@ -63,6 +64,25 @@ def _main(root: Path) -> Path:
     from ..kernel.changesets import worktree
 
     return Path(worktree.main_root(Path(root)) or root)
+
+
+def object_save_errors(root: Path, rel_path: str, content: str) -> list[str]:
+    """数据表模式保存已有对象时，用共享对照规则检查待保存正文。"""
+    from . import schema_mode
+    from .packs import contracts
+
+    path = Path(rel_path)
+    if path.parent.as_posix() != "ontology/object" or path.suffix != ".md" or not schema_mode.is_schema(root):
+        return []
+    try:
+        engine = contracts.module_for(root, SCRIPT)
+        check = getattr(engine, "check_object_draft", None)
+        # 旧项目锁定的 core 没有草稿检查入口时，沿用镜像里的同一份规则。
+        if not callable(check):
+            check = contracts.default().load(SCRIPT).check_object_draft
+        return check(root, path.stem, content)
+    except (ImportError, OSError, ValueError):
+        return ["数据表对应检查未完成，请确认数据表及其 Sheet 范围后重试"]
 
 
 def _call(engine: ModuleType, name: str, root: Path):
@@ -140,14 +160,14 @@ def missing_data(root: Path) -> dict | None:
 
 
 def notices(root: Path, *, required_done: bool) -> list[dict]:
-    """FL-01 的两条提示，按主线上的对照结果出：所有必需节点都完成、有缺数据时 `missing_data`；有待判断的项时
+    """FL-01 的两条提示，按主线上的对照结果出：有缺数据时 `missing_data`；有待判断的项时
     `reconcile_pending`。结果文件读不到就都不出。schema 模式没有对照这一步，结果里的缺数据（助手记下的）照样提示。"""
     result = read_result(root)
     if result is None:
         return []
     out = []
     missing = _count(result, MISSING_DATA)
-    if required_done and missing > 0:
+    if missing > 0:
         out.append({"kind": "missing_data", "count": missing, "text": f"缺 {missing} 项数据",
                     "actions": [{"label": "查看", "type": "dialog", "dialog": "missing_data"},
                                 {"label": "导出清单", "type": "export", "export": "missing_data"},
@@ -171,6 +191,19 @@ def check_items(items) -> list[dict]:
             raise ValueError(f"第 {index + 1} 项的 value 只能是 technical、ignored 或 null")
         out.append({"id": item["id"].strip(), "value": item["value"]})
     return out
+
+
+def refresh(manager, project_id: str, author: str = "") -> dict:
+    """按当前主线重新生成对照报告，供用户继续逐项处理。"""
+    from ..kernel.writepath import ChangeTx, Origin
+
+    with ChangeTx(manager, project_id, Origin("web", author), summary="更新数据表对照结果") as tx:
+        root = tx.root
+        tx.touch(RESULT_REL, REPORT_REL)
+        engine = module(root)
+        engine.write_report(root, _call(engine, "scan", root))
+        tx.commit("web: 更新数据表对照结果")
+        return view(root)
 
 
 def decide(manager, project_id: str, items: list[dict], author: str = "") -> dict:

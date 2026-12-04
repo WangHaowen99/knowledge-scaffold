@@ -18,6 +18,7 @@ from starlette.background import BackgroundTask
 from ..api import deps
 from ..api.errors import ApiError
 from ..services import auth, hub_members, hub_packages, knowledge_hub, ownership
+from ..services.dependencies import DependencyCatalog
 from ..services.workspace import WorkspaceError
 
 router = APIRouter(prefix="/api/v1/hub", tags=["hub"])
@@ -118,10 +119,11 @@ def _linked(project_id: str) -> dict:
 @project_router.get("/releases")
 def project_releases(project_id: str, request: Request, offset: int = Query(0, ge=0),
                      limit: int = Query(20, ge=1, le=100)):
-    """项目关联的 Hub 包的全部版本（含别人发布的），按 Hub 提交时间从新到旧。"""
+    """项目关联的 Hub 包版本及其推荐状态，按 Hub 提交时间从新到旧。"""
     token, subject, _ = identity(request)
     deps.require_owner(project_id, request)
-    return hub_packages.releases(project_id, subject, token, offset, limit)
+    return hub_packages.releases(project_id, subject, token, offset, limit,
+                                 recommendation_catalog=DependencyCatalog(deps.workspaces))
 
 
 @project_router.get("/releases/{release_id}/download")

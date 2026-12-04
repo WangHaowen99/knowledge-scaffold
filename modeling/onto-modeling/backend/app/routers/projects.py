@@ -530,6 +530,9 @@ async def archive_project(project_id: str, request: Request, body: dict = Body(.
         autobuild_store.ensure_no_run(project_id)
     deps.workspaces._update_meta(project_id, archived=archived, archived_at=time.time() if archived else None)
     if archived:
+        from ..services.session_host import exec_records
+
+        await asyncio.to_thread(exec_records.cancel_handoffs, project_id)
         await manager.close(project_id, all_conversations=True)
     project_events.project_changed(project_id, ["archived"])
     return _meta(project_id)

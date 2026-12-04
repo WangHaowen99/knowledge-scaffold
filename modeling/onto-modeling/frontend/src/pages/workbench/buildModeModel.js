@@ -28,11 +28,8 @@ export function researchDone(flow) {
   return !node || ['confirmed', 'stale', 'skipped'].includes(node.state);
 }
 
-// 输入框旁的模式胶囊：运行没结束时说运行的状态，否则说项目的构建方式
+// 输入框旁只展示构建方式，执行进度由工作台的运行条和工作过程展示。
 export function modeChipLabel({ mode, runState }) {
-  if (runState && !ENDED_STATES.includes(runState)) {
-    if (runState === 'converting') return '转为陪伴中';
-    return ['paused', 'interrupted'].includes(runState) ? '自主构建 · 已暂停' : '自主构建中';
-  }
+  if (runState && !ENDED_STATES.includes(runState)) return MODE_LABEL.L4;
   return MODE_LABEL[mode] || MODE_LABEL.L2;
 }

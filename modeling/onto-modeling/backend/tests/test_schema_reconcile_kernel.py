@@ -2,7 +2,7 @@
 
 - P-18 GET（有没有结果、过期没有）、P-19 POST（写决定、重写结果、主线提交一次；不合法 400；归档 409；没有引擎 503）；
 - 加载器按项目锁定的版本取对照引擎，旧版本没有时用镜像版本；
-- FL-01 notices `missing_data`（必需节点都完成后）、`reconcile_pending`；PB-01 数据绑定一项的 `missing_data`（现算）。
+- FL-01 notices `missing_data`、`reconcile_pending`；PB-01 数据绑定一项的 `missing_data`（现算）。
 
 对照引擎用一个满足签名的假脚本（真脚本由工作区脚本子任务提供，合并后另跑）。项目、表、对象都是合成的。
 """
@@ -173,6 +173,29 @@ def test_get_reports_availability_and_staleness(env, engine):  # noqa: F811
     assert client.get(f"{P}/{project_id}/schema-reconcile").json()["stale"] is True
 
 
+def test_refresh_replaces_stale_report_and_allows_decisions(env, engine):  # noqa: F811
+    client, _workspaces, _manager, project_id, root = env
+    endpoint = f"{P}/{project_id}/schema-reconcile"
+    _items_file(root)
+    engine.write_report(root, engine.scan(root))
+    _items_file(root, ITEMS[:1])
+    assert client.get(endpoint).json()["stale"] is True
+
+    refreshed = client.post(f"{endpoint}/refresh")
+    assert refreshed.status_code == 200
+    body = refreshed.json()
+    assert body["available"] and not body["stale"]
+    assert body["result"]["items"] == [ITEMS[0]]
+    assert client.get(endpoint).json() == body
+    assert not (root / schema_reconcile.DECISIONS_REL).exists()
+
+    head = git(root, "rev-parse", "HEAD").strip()
+    assert client.post(f"{endpoint}/refresh").json() == body
+    assert git(root, "rev-parse", "HEAD").strip() == head
+    decided = client.post(f"{endpoint}/decisions", json={"items": [{"id": ITEMS[0]["id"], "value": "ignored"}]})
+    assert decided.status_code == 200 and decided.json()["result"]["counts"]["pending"] == 0
+
+
 def test_post_decisions_writes_rewrites_and_commits_once(env, engine):  # noqa: F811
     client, workspaces, _manager, project_id, root = env
     workspaces._update_meta(project_id, schema_mode="free")
@@ -236,6 +259,8 @@ def test_post_is_refused_on_archived_projects(env, engine):  # noqa: F811
     response = client.post(f"{P}/{project_id}/schema-reconcile/decisions",
                            json={"items": [{"id": "column:orders.created_at", "value": "technical"}]})
     assert response.status_code == 409 and response.json()["code"] == "project_archived"
+    refresh = client.post(f"{P}/{project_id}/schema-reconcile/refresh")
+    assert refresh.status_code == 409 and refresh.json()["code"] == "project_archived"
     assert client.get(f"{P}/{project_id}/schema-reconcile").status_code == 200  # 读照常
 
 
@@ -302,7 +327,7 @@ def test_notices_follow_the_result_file(env, engine, monkeypatch):  # noqa: F811
     _items_file(root)
     engine.write_report(root, engine.scan(root))
     notices = _notices(root)
-    assert "missing_data" not in notices  # 必需节点还没做完
+    assert notices["missing_data"]["count"] == 1  # 必需节点还没做完也提示已有缺口
     assert notices["reconcile_pending"] == {"kind": "reconcile_pending", "count": 1, "text": "1 项待判断",
                                             "actions": [{"label": "处理", "type": "dialog", "dialog": "schema_reconcile"}]}
     _all_done(monkeypatch)
@@ -346,7 +371,7 @@ def test_notice_changes_alone_push_flow_updated(env, engine):  # noqa: F811
     assert envelope is not None and envelope["type"] == "flow.updated"
     data = envelope["data"]
     assert data["notices_changed"] is True and data["nodes"] == [] and data["suggestions_changed"] is False
-    assert [item["kind"] for item in data["notices"]] == ["reconcile_pending"]
+    assert [item["kind"] for item in data["notices"]] == ["missing_data", "reconcile_pending"]
     assert project_events.refresh_flow(project_id) is None  # 没再变不发
     (root / schema_reconcile.RESULT_REL).unlink()
     assert project_events.refresh_flow(project_id)["data"]["notices"] == []
