@@ -10,6 +10,7 @@
 #   core      DA_CORE_URL / DA_CORE_BRANCH (develop) / DA_CORE_REF             build-da
 #   runtime   DA_RUNTIME_URL / DA_RUNTIME_BRANCH (develop) / DA_RUNTIME_REF    build-da
 #   swarm     SWARM_URL / SWARM_BRANCH (develop) / SWARM_REF                   build-swarm-dev only
+#   ojw       OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) / OJW_KNORA_REF           build-ojw
 #   agent-core  AGENT_CORE_URL / AGENT_CORE_BRANCH (develop) / AGENT_CORE_REF    build-swarm-dev only (default ref:
 #             swarm/patches/agent-core/BASE, the openjiuwen commit Swarm pins)
 #   modeling  KS_URL / KS_MODELING_BRANCH (PR 555) / KS_MODELING_REF           build-onto-upstream (onto-modeling, connector-gateway, knowledge-hub)
@@ -31,6 +32,7 @@
 
 SOURCE_SETTINGS=(DA_SOLUTION_URL DA_SOLUTION_BRANCH DA_SOLUTION_REF DA_CORE_URL DA_CORE_BRANCH DA_CORE_REF
   DA_RUNTIME_URL DA_RUNTIME_BRANCH DA_RUNTIME_REF SWARM_URL SWARM_BRANCH SWARM_REF
+  OJW_KNORA_URL OJW_KNORA_BRANCH OJW_KNORA_REF
   AGENT_CORE_URL AGENT_CORE_BRANCH AGENT_CORE_REF
   KS_URL KS_MODELING_BRANCH KS_MODELING_REF KS_AUTH_BRANCH KS_AUTH_REF KS_EVAL_BRANCH KS_EVAL_REF
   KS_CONSUMER_BRANCH KS_CONSUMER_REF
@@ -44,6 +46,7 @@ source_defaults() {
   : "${DA_CORE_URL:=https://gitcode.com/openJiuwen/agent-core-java.git}" "${DA_CORE_BRANCH:=develop}"
   : "${DA_RUNTIME_URL:=https://gitcode.com/openJiuwen/agent-runtime-java.git}" "${DA_RUNTIME_BRANCH:=develop}"
   : "${SWARM_URL:=https://gitcode.com/openJiuwen/jiuwenswarm.git}" "${SWARM_BRANCH:=develop}"
+  : "${OJW_KNORA_URL:=https://gitcode.com/gcw_zLI99QHm/ojw-knora.git}" "${OJW_KNORA_BRANCH:=dev}" "${OJW_KNORA_REF:=}"
   : "${AGENT_CORE_URL:=https://gitcode.com/openJiuwen/agent-core.git}" "${AGENT_CORE_BRANCH:=develop}"
   : "${DA_SOLUTION_REF:=}" "${DA_CORE_REF:=}" "${DA_RUNTIME_REF:=}" "${SWARM_REF:=}" "${AGENT_CORE_REF:=}"
   : "${KS_URL:=$(git -C "$(dirname "${BASH_SOURCE[0]}")" remote get-url origin 2>/dev/null || true)}"

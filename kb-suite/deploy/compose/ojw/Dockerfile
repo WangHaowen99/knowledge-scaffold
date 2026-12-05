@@ -1,6 +1,5 @@
-# OJW-Knora (profile ojw) built from a local source tree for kb-suite.
-# Build with: docker build --build-context ojw-src=$OJW_KNORA_REPO kb-suite/deploy/compose/ojw
-# OJW_KNORA_REPO is the ojw-knora directory (the one holding pyproject.toml and src/ojw_knora).
+# OJW-Knora (profile ojw) built from the remote commit exported by kbsuite.sh build-ojw.
+# The ojw-src build context contains that commit's pyproject.toml and src/ojw_knora.
 ARG PYTHON_IMAGE=docker.1ms.run/library/python:3.12-slim
 FROM ${PYTHON_IMAGE}
 
