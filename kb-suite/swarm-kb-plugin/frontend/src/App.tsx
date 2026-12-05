@@ -33,6 +33,7 @@ const BACKEND_NOTES: Record<string, string> = {
   'kb-service': '解析、问题生成、Wiki',
   weknora: '解析、混合检索、Wiki',
   deepanalyze: '深度预处理、质量审计',
+  'ojw-knora': '混合检索、版本引用、原页定位',
 };
 const backendNote = (b: BackendInfo) => (!b.healthy ? '暂时连不上' : BACKEND_NOTES[b.type] ?? '');
 

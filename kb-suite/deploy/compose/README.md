@@ -105,7 +105,7 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 设计和取舍见 `docs/decisions/knowledge-gateway.md`，后端要实现的接口见 `contracts/knowledge-provider/v1/README.md`。
 
 - **谁连 gateway**：Swarm 的两个插件（`KB_SERVICE_URL`）、主 agent 的 MCP 连接器（`KBS_MCP_URL`）、DA-java 的知识服务插槽（`da/kbs-tools.yml`）、Loop Forest（`LF_KB_MCP_URL`），以及 DA、Loop Forest 作为团队成员时取知识库清单的地址，都指向 `kb-gateway:8080`。
-- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。kb-service 的 ID 不带前缀，换默认后端不影响它已有的知识库；WeKnora 的 ID 以 `wk_` 开头，DA 知识管线（平台）以 `dap_` 开头。DA 知识管线（平台）标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
+- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。kb-service 的 ID 不带前缀，换默认后端不影响它已有的知识库；WeKnora 的 ID 以 `wk_` 开头，DA 知识管线（平台）以 `dap_` 开头，OJW-Knora 以 `ojw_` 开头。DA 知识管线（平台）和 OJW-Knora 标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
 - **跨后端**：知识库页新建知识库时可以选后端；「知识求索」页和 MCP 可以同时选不同后端的知识库，检索时 gateway 并行查询、按排名融合，某个后端失败时其余结果照常返回。
 - **gateway 不读正文**：逐行查找、按标题取章节和锚点、分块上传都由各后端实现（统一接口集的 `grep`、`content.structure`、`uploads`），gateway 只转发、换算数据格式、合并多个后端的结果。
 - **前端按能力显示**：每个知识库带 `backend` 和 `features`。不支持的页签（如 Wiki）、按钮（如取消、问题生成、导入网页）不显示；上传提示和可选文件类型取自后端声明；非 kb-service 后端的设置页按它的 `config_schema` 生成。
@@ -165,6 +165,29 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
 - DA 没有分块和单文档接口：分块由适配服务按段落切分 L1；查单个文档时按知识库列出文档后查找，并缓存文档所属的知识库；列表里的摘要按文档版本缓存。
 - 粘贴文本转成 `.md` 文件上传；不支持导入网页和取消处理，这两项不声明。
 - 检索用 `/api/knowledge/search`，DA 的锚点（`{docId}:{type}:{index}`）会加上 `dap_` 前缀。
+
+### OJW-Knora 后端（profile `ojw`）
+
+OJW-Knora 经 `ojw-knora-adapter` 接成后端「OJW-Knora」，ID 前缀 `ojw_`，标了 `optional: true`。镜像从本地的 OJW-Knora 源码构建（`OJW_KNORA_REPO` 指向含 `pyproject.toml` 的目录），数据（SQLite 和文件）放在 `ojw-data` 卷里。
+
+```bash
+OJW_KNORA_REPO=<OJW-Knora 源码目录> ./kbsuite.sh build-ojw   # OJW-Knora 镜像和适配服务
+./kbsuite.sh up-ojw                                          # 起 OJW-Knora、适配服务，重建 gateway
+docker restart kb-suite-swarm-1                              # gateway 重启后 Swarm 的 MCP 连接不会自动重连
+```
+
+- **令牌**：OJW 的访问令牌 24 小时内过期。`ojw/entrypoint.sh` 第一次启动时执行 OJW 自己的 `init`（建组织、管理员和工作空间），之后每次启动和每隔 `OJW_TOKEN_ROTATE_S` 秒（缺省 6 小时）把新的管理员令牌写到 `ojw-token` 卷；适配服务只读挂载这个卷，令牌文件变了或被 OJW 拒绝（401）时重新读取。令牌不进环境变量、密钥文件和日志。
+- **检索引擎**：缺省 `OJW_ENGINE=local`、`OJW_MODEL=off`（OJW 自带的本地哈希向量，不调用模型），可在 `deploy.env` 里换成 OJW 支持的其他取值。
+- **身份**：本期整个后端用一个管理员身份访问 OJW；谁能看哪个知识库由 gateway 的可信层和知识库授权决定，不映射到 OJW 自己的用户和 ACL。
+
+适配方式（`service/ojw-knora-adapter`）：
+- 只列 `kind=document`、`state=active` 的知识库；新建知识库放进 `OJW_WORKSPACE_ID`，没设时放进管理员能管理的第一个工作空间。删除知识库走 OJW 的确认删除（确认名称 + `If-Match`），在 OJW 里后台完成。
+- 文档状态取 OJW 处理任务的状态（`queued`、`received` 算待处理，`running` 算处理中）；没有任务但已有生效版本时算已完成。
+- L1 是 OJW 当前生效版本的正文。OJW 不提供分块列表，分块由适配服务按该版本的分块配置（`chunk_size`、`chunk_overlap`）用 OJW 本地引擎的固定窗口规则还原，PDF 的页码取自 OJW 的版面数据。换用不按固定窗口切分的 OJW 引擎时，分块序号和 OJW 实际分块可能不一致，检索和出处不受影响。
+- 检索用 OJW 的 `/v1/search`（每次最多 30 个知识库，超过时分批）。锚点是 `{docId}:ev:{OJW 证据 ID}`，证据定位（`evidence`）取 OJW 的 `/v1/evidence/{id}/source`，带出处所在的页码、文档版本（`version_id`）和是否已是历史版本（`historical`）。
+- 上传走 OJW 的上传会话（建会话、传内容、完成，都带 `Idempotency-Key`），单个文件最大 20MB；原件按上传时 OJW 返回的 artifact 读取，没有记录时从该文档一个分块的证据里找。粘贴文本以 `.md` 入库。
+- 文件夹用 OJW 自己的文件夹：上传时按 `folder_path` 逐级找同名文件夹，缺的新建（同一知识库的新建串行，并发上传不会建出重名文件夹）。OJW 的上传会话不收文件夹，文件先落在根目录，完成后用 OJW 的批量移动（`document-batches`，`operation=move`）放进去；移动失败时删掉这篇文档并报错，不会留在根目录。OJW 在处理开始时绑定文档的访问策略，移动会改变它，所以这次处理会以 `SOURCE_POLICY_CHANGED` 失败：适配服务把这类文档记在 `/data/requeue.json`，每 `OJW_REQUEUE_INTERVAL_S` 秒（缺省 2）看一次，失败后用 OJW 的任务重试（`/v1/jobs/{id}/retry`）再处理一遍，等待期间文档显示为待处理。「重新处理」对还没处理成功过的文档同样走任务重试（OJW 的重建只接受已发布的版本）。粘贴文本直接带 `folder_id` 入库。文件夹列表和计数按文档算，删除文件夹删的是其中的文档，OJW 里的空文件夹留着、不再显示。
+- 不支持：导入网页、取消处理、Wiki、AI 问题生成、L2。OJW 的 Wiki 是按主题选资料、由模型起草、人工审核发布的团队 Wiki，不是入库时自动生成，本期没有接；本部署的 `OJW_MODEL=off` 也不能起草。
 
 ### 在旁边起一套测试环境
 

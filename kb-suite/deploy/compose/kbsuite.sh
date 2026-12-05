@@ -12,9 +12,11 @@
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
 #   ./kbsuite.sh add-user          hash a password for a new entry of users.yaml (the password is not stored)
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
+#   ./kbsuite.sh build-ojw         OJW-Knora from a local source tree (OJW_KNORA_REPO=<path>) and its adapter
 #   ./kbsuite.sh up         start everything, WeKnora (the default knowledge backend) included; bootstraps keys on first run
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
 #   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
+#   ./kbsuite.sh up-ojw            start OJW-Knora as a further knowledge backend (needs build-ojw)
 #   ./kbsuite.sh build-onto        the ontology-package agents' services: onto-hub, onto-data, modeling-adapter, consumer-adapter
 #   ./kbsuite.sh build-onto-upstream [name...]  what they drive: ks-auth knowledge-hub onto-modeling connector-gateway
 #                                  ks-consumer jiuwenbox eval-service (default all; sources in sources.sh)
@@ -43,7 +45,7 @@
 #                KBS_ANTHROPIC_AUTH_TOKEN, KBS_ANTHROPIC_MODEL (onto-modeling's stable engine) and optionally
 #                KBS_ONTO_LLM_MODEL, KBS_CONSUMER_LLM_MODEL, KBS_EVAL_JUDGE_MODEL (all default qwen-plus)
 #   keys.env     written by `bootstrap`: KBS_PLUGIN_KEY, KBS_MCP_KEY, KBS_DA_KEY
-#   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY (gateway -> adapters)
+#   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY, KBGW_OJW_ADAPTER_KEY (gateway -> adapters)
 #   weknora.env  generated passwords; `up-weknora` adds WEKNORA_API_KEY and the model ids
 #   da-platform.env  generated: DAP_DB_PASSWORD; set DAP_MINERU_ENABLED=true, DAP_MINERU_API_URL and
 #                DAP_EXTRA_FILE_TYPES yourself when a MinerU of your own is available
@@ -77,7 +79,7 @@ compose() {
   fi
   docker compose -p "$PROJECT" "${args[@]}" -f "$HERE/compose.yaml" "$@"
 }
-compose_all() { compose --profile weknora --profile da-platform --profile onto "$@"; }
+compose_all() { compose --profile weknora --profile da-platform --profile ojw --profile onto "$@"; }
 
 # gen_env FILE VAR... : add a random value for each VAR not yet in FILE (mode 600)
 gen_env() {
@@ -277,7 +279,7 @@ build_swarm_dev() {
 build_gateway() {
   docker build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
   local adapter
-  for adapter in weknora-adapter da-kb-adapter; do
+  for adapter in weknora-adapter da-kb-adapter ojw-knora-adapter; do
     docker build -t kb-suite/"$adapter":"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
       --build-context kb-service="$ROOT/service/kb-service" "$ROOT/service/$adapter"
   done
@@ -367,6 +369,30 @@ up_dap() {
   compose up -d --force-recreate kb-gateway
 }
 
+# OJW-Knora is built from a local source tree: OJW_KNORA_REPO is the directory holding its pyproject.toml
+build_ojw() {
+  [ -n "${OJW_KNORA_REPO:-}" ] && [ -f "$OJW_KNORA_REPO/pyproject.toml" ] ||
+    { echo "set OJW_KNORA_REPO to the OJW-Knora source tree (the directory holding pyproject.toml)" >&2; exit 1; }
+  docker build -t kb-suite/ojw-knora:"${OJW_TAG:-dev}" --build-context ojw-src="$OJW_KNORA_REPO" "$HERE/ojw"
+  docker build -t kb-suite/ojw-knora-adapter:"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
+    --build-context kb-service="$ROOT/service/kb-service" "$ROOT/service/ojw-knora-adapter"
+}
+
+# OJW-Knora's first start creates its organization, administrator and workspace (OJW's own init)
+up_ojw() {
+  require_secrets
+  local image
+  for image in "kb-suite/ojw-knora:${OJW_TAG:-dev}" "kb-suite/ojw-knora-adapter:${KBGW_TAG:-dev}"; do
+    docker image inspect "$image" >/dev/null 2>&1 ||
+      { echo "$image missing (run OJW_KNORA_REPO=<path> ./kbsuite.sh build-ojw)" >&2; exit 1; }
+  done
+  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY KBGW_OJW_ADAPTER_KEY
+  compose --profile ojw up -d ojw-knora
+  wait_healthy ojw-knora
+  compose --profile ojw up -d ojw-adapter
+  compose up -d --force-recreate kb-gateway
+}
+
 case "$cmd" in
   build)
     docker build -t kb-suite/kb-service:"${KBS_TAG:-dev}" "$ROOT/service/kb-service"
@@ -419,8 +445,10 @@ case "$cmd" in
   build-auth) build_auth ;;
   add-user) add_user ;;
   build-dap) build_dap ;;
+  build-ojw) build_ojw ;;
   up-weknora) up_weknora ;;
   up-dap) up_dap ;;
+  up-ojw) up_ojw ;;
   build-onto) build_onto ;;
   build-onto-upstream) build_onto_upstream "$@" ;;
   bootstrap-onto) require_secrets; bootstrap_onto ;;
@@ -430,5 +458,5 @@ case "$cmd" in
   logs) compose_all logs -f --tail=200 "$@" ;;
   restart) compose_all restart "$@" ;;
   down) compose_all down ;;
-  *) sed -n '2,55p' "$0"; exit 1 ;;
+  *) sed -n '2,56p' "$0"; exit 1 ;;
 esac

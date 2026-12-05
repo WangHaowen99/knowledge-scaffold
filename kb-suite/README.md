@@ -11,6 +11,7 @@
   - `kb-service/`：默认的知识后端，负责入库、检索、Wiki、问题生成等
   - `weknora-adapter/`：把 WeKnora 接成知识后端（ID 前缀 `wk_`）
   - `da-kb-adapter/`：把 DA 知识管线（平台知识服务，提供 DeepAnalyze 的 `/api/knowledge/*`）接成知识后端（部署时 ID 前缀 `dap_`）
+  - `ojw-knora-adapter/`：把 OJW-Knora 接成知识后端（部署时 ID 前缀 `ojw_`）
   - `provider-kit/`：适配服务共用的鉴权、ID 前缀和错误格式
   - `lf-service/`：把 agent-solution 的 Loop Forest 包成 DA 兼容的 HTTP 服务
   - `onto-hub/`：本体包服务——本体包登记表，建模、消费两个智能体的运行编排、卡片和证据
@@ -37,7 +38,9 @@ cd kb-suite/service/kb-gateway && pip install -e '.[dev]' && python -m pytest -q
 cd kb-suite/service/kb-auth && pip install -e '.[dev]' && python -m pytest -q
 # 适配服务只用到 kb-service 的 kb_service.text_structure（正文窗口、锚点、逐行查找），装 kb-service 时不装依赖
 cd kb-suite/service && pip install --no-deps ./kb-service && pip install -e ./provider-kit -e './weknora-adapter[dev]' -e './da-kb-adapter[dev]' \
-  && (cd weknora-adapter && python -m pytest -q) && (cd da-kb-adapter && python -m pytest -q)
+  -e './ojw-knora-adapter[dev]' \
+  && (cd weknora-adapter && python -m pytest -q) && (cd da-kb-adapter && python -m pytest -q) \
+  && (cd ojw-knora-adapter && python -m pytest -q)
 cd kb-suite/harness/da-harness && pip install '.[dev]' && python -m pytest -q tests
 cd kb-suite/harness/lf-harness && pip install ../da-harness '.[dev]' && python -m pytest -q tests
 cd kb-suite/swarm-kb-plugin/frontend && npm ci && npm test && npx tsc --noEmit && KB_APP=kb npx vite build --outDir /tmp/kb-manager
