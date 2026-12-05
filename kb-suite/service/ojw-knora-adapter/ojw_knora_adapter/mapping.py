@@ -257,16 +257,26 @@ def locate(layout: dict, start: int, end: int) -> dict:
     return result
 
 
+def placeable(region: dict) -> bool:
+    """A region's box can be drawn on its page: a page number and four coordinates in points.
+
+    Boxes in pixels of an unknown scale cannot be placed on the page.
+    """
+
+    if not isinstance(region.get("page"), int) or region.get("unit", "pt") != "pt":
+        return False
+    bbox = region.get("bbox")
+    return isinstance(bbox, list) and len(bbox) == 4
+
+
 def locators(source: dict | None) -> list[dict]:
     """Contract locators from an OJW ``source_locator``: pages (with their boxes), slides, sheets."""
 
     source = source or {}
     boxes: dict[int, list[dict]] = {}
     for region in (source.get("regions") or [])[:MAX_REGIONS]:
-        page, bbox = region.get("page"), region.get("bbox")
-        # boxes in pixels of an unknown scale cannot be placed on the page
-        if isinstance(page, int) and isinstance(bbox, list) and len(bbox) == 4 and region.get("unit", "pt") == "pt":
-            boxes.setdefault(page, []).append({"page": page, "bbox": bbox})
+        if placeable(region):
+            boxes.setdefault(region["page"], []).append({"page": region["page"], "bbox": region["bbox"]})
     out: list[dict] = []
     for page in source.get("pages") or sorted(boxes):
         out.extend(boxes.get(page) or [{"page": page}])
@@ -328,6 +338,14 @@ def hit_view(item: dict, ids: Ids, content: dict | None, spans: list[tuple[int, 
     return hit
 
 
+def span_in(text: str | None, start: object, end: object) -> bool:
+    """``start``..``end`` is a span of ``text`` (offsets into OJW's content of the same build)."""
+
+    if text is None or not isinstance(start, int) or not isinstance(end, int):
+        return False
+    return 0 <= start <= end <= len(text)
+
+
 def evidence_view(source: dict, anchor_id: str, ids: Ids, text: str | None) -> dict:
     """Contract 9.6 from OJW's ``/evidence/{id}/source``; ``text`` is the content of the evidence's build."""
 
@@ -335,7 +353,7 @@ def evidence_view(source: dict, anchor_id: str, ids: Ids, text: str | None) -> d
     start, end = loc.get("start"), loc.get("end")
     found = locators(loc)
     before = after = ""
-    if text is not None and isinstance(start, int) and isinstance(end, int) and 0 <= start <= end <= len(text):
+    if span_in(text, start, end):
         before = text[max(0, start - CONTEXT_CHARS):start]
         after = text[end:end + CONTEXT_CHARS]
         found.append({"line_start": line_of(text, start), "line_end": line_of(text, max(start, end - 1))})

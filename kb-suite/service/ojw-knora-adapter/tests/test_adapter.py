@@ -494,3 +494,20 @@ def test_reprocess_of_a_never_published_document_retries_its_build(client, fake)
     assert fake.sent("POST", "/v1/jobs/j3/retry") and not fake.sent("POST", "/v1/documents/d3/rebuild")
     fake.docs["d3"]["processing"] |= {"state": "failed", "error_code": "OCR_REQUIRED", "recovery": {"can_retry": False}}
     assert client.post("/v1/documents/ojw_d3/reprocess").status_code == 409
+
+
+def test_only_point_boxes_on_a_page_are_placed():
+    assert mapping.placeable({"page": 1, "bbox": [0, 0, 10, 10]})
+    assert not mapping.placeable({"page": 1, "bbox": [0, 0, 10, 10], "unit": "px"})
+    assert not mapping.placeable({"page": "1", "bbox": [0, 0, 10, 10]})
+    assert not mapping.placeable({"page": 1, "bbox": [0, 0, 10]})
+    found = mapping.locators({"pages": [1], "regions": [{"page": 1, "bbox": [1, 2, 3, 4], "unit": "px"}]})
+    assert found == [{"page": 1}]
+
+
+def test_evidence_context_needs_a_span_inside_the_text():
+    assert mapping.span_in("abcdef", 1, 3) and mapping.span_in("abcdef", 6, 6)
+    assert not mapping.span_in(None, 1, 3)
+    assert not mapping.span_in("abcdef", 4, 2)
+    assert not mapping.span_in("abcdef", 1, 7)
+    assert not mapping.span_in("abcdef", "1", 3)
