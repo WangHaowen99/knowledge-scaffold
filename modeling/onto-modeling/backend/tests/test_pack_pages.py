@@ -137,6 +137,8 @@ def test_import_static_page_data_and_zip(page_env):
     assert static.status_code == 200 and 'sandbox allow-scripts' in static.headers['content-security-policy']
     entries = call(page_env, 'entries.list').json()
     assert len(entries['items']) == 4 and 'next_cursor' not in entries
+    studio_rows = {row['key']: row for row in client.get(f'/api/v1/projects/{pid}/studio/entries').json()['items']}
+    assert all(item['updated_at'] == studio_rows[item['key']]['updated_at'] for item in entries['items'])
     before = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root)
     value = {'items': ['synthetic']}
     saved = call(page_env, 'data.save', key='state', revision=0, value=value)
