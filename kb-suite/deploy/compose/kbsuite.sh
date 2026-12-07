@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 # Manage the kb-suite stack with Docker Compose.
 #
-#   ./kbsuite.sh build      build kb-service, kb-gateway + adapters, plugin frontend and Swarm (default release 0.2.8)
+#   ./kbsuite.sh            start WorkSwarm with WeKnora and OJW-Knora; build missing OJW images automatically
+#   ./kbsuite.sh build      build kb-service, kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-kbs         kb-service image only
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
 #   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
 #   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
 #   ./kbsuite.sh build-swarm-dev   plugin pages + Swarm image from the jiuwenswarm branch SWARM_BRANCH (develop)
-#   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA knowledge-pipeline adapters
+#   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA / OJW knowledge adapters
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
 #   ./kbsuite.sh add-user NAME [admin]  add a ks-auth account (or reset its password) for the login; asks for the
 #                                  password without echo; admin also makes the user kb-admin and swarm-admin
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
-#   ./kbsuite.sh up         start everything, WeKnora (the default knowledge backend) included; bootstraps keys on first run
+#   ./kbsuite.sh build-ojw         OJW-Knora from OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) and its adapter
+#   ./kbsuite.sh up         same as no arguments; bootstraps keys on first run
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
 #   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
+#   ./kbsuite.sh up-ojw            start only the OJW backend; build its missing images automatically
 #   ./kbsuite.sh build-onto        the ontology-package agents' services: onto-hub, onto-data, modeling-adapter, consumer-adapter
 #   ./kbsuite.sh build-onto-upstream [name...]  what they drive: ks-auth knowledge-hub onto-modeling connector-gateway
 #                                  ks-consumer jiuwenbox eval-service (default all; sources in sources.sh)
@@ -30,8 +33,8 @@
 # image (SWARM_TAG=dev) and the ks-auth image (./kbsuite.sh build-onto-upstream ks-auth).
 #
 # Source code comes from this repository and from agent-solution (DA-java, Loop Forest, the platform
-# knowledge service and its schema), fetched from the remote repositories sources.sh lists; no local
-# clone is needed. DA-java also fetches agent-core-java and agent-runtime-java, which are not on a
+# knowledge service and its schema) and OJW-Knora, fetched from the remote repositories sources.sh lists;
+# no local clone is needed. DA-java also fetches agent-core-java and agent-runtime-java, which are not on a
 # Maven repository yet; build-swarm-dev fetches jiuwenswarm. Used as released: the WeKnora images
 # (wechatopenai/weknora-app, weknora-docreader; WEKNORA_VERSION, default latest; the docreader image
 # also parses for kb-service) and Swarm from PyPI (workswarm==SWARM_TAG).
@@ -45,7 +48,7 @@
 #                KBS_ANTHROPIC_AUTH_TOKEN, KBS_ANTHROPIC_MODEL (onto-modeling's stable engine) and optionally
 #                KBS_ONTO_LLM_MODEL, KBS_CONSUMER_LLM_MODEL, KBS_EVAL_JUDGE_MODEL (all default qwen-plus)
 #   keys.env     written by `bootstrap`: KBS_PLUGIN_KEY, KBS_MCP_KEY, KBS_DA_KEY
-#   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY (gateway -> adapters)
+#   gateway.env  generated: KBGW_WEKNORA_ADAPTER_KEY, KBGW_DAP_ADAPTER_KEY, KBGW_OJW_ADAPTER_KEY (gateway -> adapters)
 #   weknora.env  generated passwords; `up-weknora` adds WEKNORA_API_KEY and the model ids
 #   da-platform.env  generated: DAP_DB_PASSWORD; set DAP_MINERU_ENABLED=true, DAP_MINERU_API_URL and
 #                DAP_EXTRA_FILE_TYPES yourself when a MinerU of your own is available
@@ -79,7 +82,7 @@ compose() {
   fi
   docker compose -p "$PROJECT" "${args[@]}" -f "$HERE/compose.yaml" "$@"
 }
-compose_all() { compose --profile weknora --profile da-platform --profile onto "$@"; }
+compose_all() { compose --profile weknora --profile da-platform --profile ojw --profile onto "$@"; }
 
 # gen_env FILE VAR... : add a random value for each VAR not yet in FILE (mode 600)
 gen_env() {
@@ -189,8 +192,8 @@ bootstrap() {
     python -m kb_service.cli bootstrap --tenant "${DA_TENANT_ID:-default}" --out /secrets/keys.env
 }
 
-cmd="${1:-}"
-shift || true
+cmd="${1:-up}"
+if [ "$#" -gt 0 ]; then shift; fi
 if [ -z "${SWARM_TAG+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   env_export "$KBS_SECRETS_DIR/deploy.env" SWARM_TAG
 fi
@@ -274,7 +277,7 @@ build_swarm_dev() {
 build_gateway() {
   docker build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
   local adapter
-  for adapter in weknora-adapter da-kb-adapter; do
+  for adapter in weknora-adapter da-kb-adapter ojw-knora-adapter; do
     docker build -t kb-suite/"$adapter":"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
       --build-context kb-service="$ROOT/service/kb-service" "$ROOT/service/$adapter"
   done
@@ -364,10 +367,64 @@ up_dap() {
   compose up -d --force-recreate kb-gateway
 }
 
+# OJW-Knora uses the same remote source cache as the other upstream images.
+build_ojw() {
+  local commit src stage
+  commit="$(fetch_source ojw-knora "$OJW_KNORA_URL" "$OJW_KNORA_BRANCH" "$OJW_KNORA_REF")"
+  src="$HERE/build/ojw-knora-$commit"
+  if [ ! -d "$src" ]; then
+    mkdir -p "$HERE/build"
+    stage="$(mktemp -d "$HERE/build/ojw-knora-$commit.XXXXXX")"
+    export_source ojw-knora "$commit" "$stage"
+    mv "$stage" "$src"
+  fi
+  echo "OJW-Knora branch=$OJW_KNORA_BRANCH commit=$commit"
+  docker build -t kb-suite/ojw-knora:"${OJW_TAG:-dev}" --build-context ojw-src="$src" \
+    --label "org.opencontainers.image.source=$OJW_KNORA_URL" \
+    --label "org.opencontainers.image.revision=$commit" \
+    --label "kb-suite.ojw-commit=$commit" "$HERE/ojw"
+  docker build -t kb-suite/ojw-knora-adapter:"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
+    --build-context kb-service="$ROOT/service/kb-service" "$ROOT/service/ojw-knora-adapter"
+}
+
+# Start the backend before recreating the gateway, so its first refresh discovers OJW.
+start_ojw() {
+  local image
+  for image in "kb-suite/ojw-knora:${OJW_TAG:-dev}" "kb-suite/ojw-knora-adapter:${KBGW_TAG:-dev}"; do
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+      echo "$image missing; building OJW-Knora from the configured remote source"
+      build_ojw
+      break
+    fi
+  done
+  gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY KBGW_OJW_ADAPTER_KEY
+  compose --profile ojw up -d ojw-knora
+  wait_healthy ojw-knora
+  compose --profile ojw up -d ojw-adapter
+  wait_healthy ojw-adapter
+  # Confirm both the adapter credential and the OJW token before exposing the backend.
+  compose --profile ojw exec -T ojw-adapter python -c '
+import os, urllib.request
+request = urllib.request.Request("http://127.0.0.1:8080/v1/kbs", headers={
+    "Authorization": "Bearer " + os.environ["OJW_ADAPTER_KEY"]})
+with urllib.request.urlopen(request, timeout=120) as response:
+    response.read()
+'
+}
+
+# OJW-Knora's first start creates its organization, administrator and workspace (OJW's own init).
+up_ojw() {
+  require_secrets
+  start_ojw
+  compose up -d --force-recreate kb-gateway
+  wait_healthy kb-gateway
+}
+
 case "$cmd" in
   build)
     docker build -t kb-suite/kb-service:"${KBS_TAG:-dev}" "$ROOT/service/kb-service"
     build_gateway
+    build_ojw
     build_auth
     build_plugin
     case "${SWARM_TAG:-$swarm_release}" in
@@ -385,7 +442,7 @@ case "$cmd" in
     compose up -d kbs-postgres kbs-docreader kbs-api kbs-worker
     wait_healthy kbs-api
     if ! grep -q '^KBS_MCP_KEY=' "$KEYS" 2>/dev/null; then bootstrap; fi
-    gen_env gateway.env KBGW_WEKNORA_ADAPTER_KEY
+    start_ojw
     # WeKnora is the default knowledge backend (gateway/backends.yaml); this also (re)starts kb-gateway
     up_weknora
     wait_healthy kb-gateway
@@ -397,7 +454,9 @@ case "$cmd" in
       compose up -d kb-auth
       wait_healthy kb-auth
     fi
-    compose up -d swarm edge
+    # kb-gateway was recreated: restart Swarm's process so its MCP connection uses the new gateway.
+    compose up -d --force-recreate swarm
+    compose up -d edge
     if ! docker image inspect kb-suite/deepanalyze-java:"${DA_TAG:-current}" >/dev/null 2>&1; then
       echo "DA image missing, skipped da-engine (run ./kbsuite.sh build-da)"
     elif [ ! -f "$HERE/da/build/knowledge-service.json" ]; then
@@ -420,8 +479,10 @@ case "$cmd" in
   build-auth) build_auth ;;
   add-user) add_user "$@" ;;
   build-dap) build_dap ;;
+  build-ojw) build_ojw ;;
   up-weknora) up_weknora ;;
   up-dap) up_dap ;;
+  up-ojw) up_ojw ;;
   build-onto) build_onto ;;
   build-onto-upstream) build_onto_upstream "$@" ;;
   bootstrap-onto) require_secrets; bootstrap_onto ;;
