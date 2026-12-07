@@ -48,18 +48,21 @@ def data_call(manager, project_id: str, view, method: str, params: dict, actor: 
 
 
 def read_entries(root: Path, page: dict, method: str, params: dict) -> dict:
+    from ...api.deps import iso
+
     docs = entry_files(root, page.get("read_kinds", []))
     if method == "entries.get":
         doc = next((doc for doc in docs if doc["name"] == params.get("key") and doc["kind"] == params.get("kind")), None)
         if doc is None:
             raise PackUiError("not_found", "条目不存在或未授权", 404)
         return {"key": doc["name"], "content": doc["file"].read_text(encoding="utf-8")}
+    updated = studio.updates(root)
     items = []
     for doc in docs:
         text = doc["file"].read_text(encoding="utf-8")
         summary = studio._node_summary(doc, text)
         items.append({"key": doc["name"], "kind": doc["kind"], "name": summary["title"],
-                      "description": summary["description"]})
+                      "description": summary["description"], "updated_at": iso(updated.get(doc["path"]))})
     return {"items": items, "snapshot": entry_snapshot(root, page.get("read_kinds", []))}
 
 

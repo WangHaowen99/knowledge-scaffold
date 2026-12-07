@@ -2647,6 +2647,15 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
   - `disabled_pages`：已停用插件的页面，打开旧链接显示「插件已停用」和重新启用按钮。
 - 左栏列「声明的页面 ∩ 前端内置页面」，加上上传包用 `ui` 指向本包编辑器的页面（id `<包名>:<页面 id>`，在隔离 iframe 里画，ADR-0105），且通过 `page_api` 校验。
 
+##### 包自带页面的受控条目读取
+
+`POST /api/v1/projects/{id}/packs/{name}/ui-call` · 所有者 · 页面须声明 `entries.read` 能力及 `read_kinds`。
+
+- 请求：`{session, method: "entries.list", params: {}}`。响应为 `{items: [{key, kind, name, description, updated_at}], snapshot}`；只返回本页面获准读取的条目种类。
+- `updated_at` 为 `time | null`，与 Studio 条目表（ST-03）返回完全相同的值及格式（RFC 3339 UTC 毫秒，例如 `2025-01-01T00:00:00.000Z`）。平台复用 Studio 的现有取值与序列化逻辑，插件只负责格式化展示和排序，不推导更新时间；缺失时为 `null`。
+- `snapshot` 仅随条目路径和内容变化，不因补充或读取更新时间而变化。新增响应字段保持旧插件兼容，调用方解析平台返回的时间用于排序与显示。
+- `entries.get` 请求带 `{kind, key}`，仍返回 `{key, content}`；不扩大条目读取权限。
+
 #### PL-13 上传插件包
 
 `POST /api/v1/admin/packs/uploads`（multipart） · admin · 旧：`POST /api/settings/assets/upload`（改写为上传 core 新版本） · 审计：专项 `pack.upload` · 依据：6.9#1、8.1#1、方案 D1 · 页面：plugin-upload
