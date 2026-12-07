@@ -1,5 +1,7 @@
-from fastapi import APIRouter, Depends, Response
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
+from ..connector import ConnectorError
 from ..deps import require, service
 from ..schemas import (
     AgentOutput,
@@ -99,3 +101,14 @@ async def delete_link(id: Unqualified, caller=Depends(caller_required), sync=Dep
 async def model(sync=Depends(service)):
     async with sync.store.read() as (_, state):
         return {key: state[key] for key in ("store_id", "model_id", "model_hash")}
+
+
+@router.post("/sync/platform-users", response_model=Delta, dependencies=[Depends(caller_required)])
+async def sync_platform_users(request: Request):
+    trigger = getattr(request.app.state, "platform_sync", None)
+    if trigger is None:
+        raise HTTPException(503, "platform account connector is not configured")
+    try:
+        return await trigger()
+    except (httpx.HTTPError, ConnectorError) as exc:
+        raise HTTPException(502, f"platform account synchronization failed: {exc}") from None

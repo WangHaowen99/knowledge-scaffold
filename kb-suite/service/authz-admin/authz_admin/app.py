@@ -14,6 +14,8 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
@@ -25,6 +27,7 @@ from .config import Settings
 
 SESSION_COOKIE = "authz_admin_session"
 CSRF_HEADER = "X-Admin-Request"
+ASSERTION_HEADER = "X-Identity-Assertion"
 NON_ADMIN_MESSAGE = "只有平台管理员可以使用权限控制面。"
 VALID_MEMBER_ROLES = {"admin", "contributor", "viewer"}
 VALID_SHARE_PERMISSIONS = {"viewer", "editor", "admin"}
@@ -61,16 +64,20 @@ class AdminSession:
     expires_at: int | None
     until: float
     verified_at: float
+    auth_mode: str = "cookie"
+
+
+def _b64url_decode(segment: str) -> bytes:
+    padding = "=" * (-len(segment) % 4)
+    return base64.urlsafe_b64decode(segment + padding)
 
 
 def _extract_jwt_exp(token: str) -> int | None:
     parts = token.split(".")
     if len(parts) != 3:
         return None
-    payload = parts[1]
-    padding = "=" * (-len(payload) % 4)
     try:
-        decoded = json.loads(base64.urlsafe_b64decode(payload + padding).decode("utf-8"))
+        decoded = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
     except ValueError:
         return None
     exp = decoded.get("exp")
@@ -104,6 +111,7 @@ def _session_view(session: AdminSession | None) -> dict[str, Any]:
             "email": None,
             "role": None,
             "expires_at": None,
+            "auth_mode": None,
         }
     return {
         "authenticated": True,
@@ -111,6 +119,7 @@ def _session_view(session: AdminSession | None) -> dict[str, Any]:
         "email": session.email,
         "role": session.role,
         "expires_at": _iso_utc(session.expires_at),
+        "auth_mode": session.auth_mode,
     }
 
 
@@ -205,6 +214,116 @@ class AdminRuntime:
         self.settings = settings
         self.transport = transport
         self.sessions: dict[str, AdminSession] = {}
+        self._jwks_keys: dict[str, Ed25519PublicKey] = {}
+        self._jwks_fetched_at: float = 0.0
+
+    def sso_configured(self) -> bool:
+        return bool(self.settings.kb_auth_jwks_url)
+
+    async def _load_jwks(self, *, force: bool = False) -> dict[str, Ed25519PublicKey]:
+        now = monotonic()
+        if (
+            not force
+            and self._jwks_keys
+            and (now - self._jwks_fetched_at) < self.settings.jwks_cache_seconds
+        ):
+            return self._jwks_keys
+        try:
+            async with self.http() as client:
+                resp = await client.get(self.settings.kb_auth_jwks_url)
+        except httpx.HTTPError:
+            if self._jwks_keys:
+                return self._jwks_keys
+            raise HTTPException(502, "无法连接认证网关获取身份验签公钥。") from None
+        if resp.status_code != 200:
+            raise HTTPException(502, f"获取身份验签公钥失败（HTTP {resp.status_code}）。")
+        try:
+            payload = resp.json()
+        except ValueError:
+            raise HTTPException(502, "身份验签公钥格式无效。") from None
+        keys: dict[str, Ed25519PublicKey] = {}
+        for item in payload.get("keys") or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("kty") != "OKP" or item.get("crv") != "Ed25519":
+                continue
+            kid = str(item.get("kid") or "")
+            raw_x = item.get("x")
+            if not kid or not isinstance(raw_x, str):
+                continue
+            try:
+                keys[kid] = Ed25519PublicKey.from_public_bytes(_b64url_decode(raw_x))
+            except (ValueError, TypeError):
+                continue
+        if not keys:
+            raise HTTPException(502, "未找到可用的身份验签公钥。")
+        self._jwks_keys = keys
+        self._jwks_fetched_at = now
+        return keys
+
+    async def verify_assertion(self, token: str) -> AdminSession:
+        parts = token.split(".")
+        if len(parts) != 3:
+            raise HTTPException(401, "身份断言格式无效。")
+        header_b64, payload_b64, sig_b64 = parts
+        try:
+            header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+            claims = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+            signature = _b64url_decode(sig_b64)
+        except (ValueError, UnicodeDecodeError):
+            raise HTTPException(401, "身份断言解码失败。") from None
+        if not isinstance(header, dict) or not isinstance(claims, dict):
+            raise HTTPException(401, "身份断言内容无效。")
+        if header.get("alg") != "EdDSA":
+            raise HTTPException(401, "不支持的身份断言签名算法。")
+        kid = str(header.get("kid") or "")
+        keys = await self._load_jwks()
+        pub = keys.get(kid)
+        if pub is None:
+            keys = await self._load_jwks(force=True)
+            pub = keys.get(kid)
+        if pub is None:
+            raise HTTPException(401, "无法识别的身份断言签名密钥。")
+        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+        try:
+            pub.verify(signature, signing_input)
+        except InvalidSignature:
+            raise HTTPException(401, "身份断言验签失败。") from None
+
+        now_epoch = int(time())
+        exp = claims.get("exp")
+        if not isinstance(exp, (int, float)) or int(exp) <= now_epoch:
+            raise HTTPException(401, "身份断言已过期，请刷新页面。")
+        if self.settings.kb_auth_issuer and claims.get("iss") != self.settings.kb_auth_issuer:
+            raise HTTPException(401, "身份断言签发方不匹配。")
+        aud = claims.get("aud")
+        expected_aud = self.settings.kb_auth_audience
+        if expected_aud:
+            aud_ok = aud == expected_aud or (isinstance(aud, list) and expected_aud in aud)
+            if not aud_ok:
+                raise HTTPException(401, "身份断言受众不匹配。")
+
+        raw_roles = claims.get("roles")
+        roles = {str(r) for r in raw_roles} if isinstance(raw_roles, list) else set()
+        if not (roles & self.settings.normalized_admin_roles()):
+            raise HTTPException(403, NON_ADMIN_MESSAGE)
+
+        username = str(claims.get("sub") or claims.get("name") or "").strip()
+        if not username:
+            raise HTTPException(401, "身份断言缺少用户标识。")
+        email = claims.get("email") if isinstance(claims.get("email"), str) else None
+        now = monotonic()
+        return AdminSession(
+            username=username,
+            email=email,
+            role="admin",
+            token="",
+            refresh_token=None,
+            expires_at=int(exp),
+            until=now + max(1, int(exp) - now_epoch),
+            verified_at=now,
+            auth_mode="sso",
+        )
 
     def http(self, *, timeout: float | None = None) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -311,6 +430,10 @@ class AdminRuntime:
             raise HTTPException(502, "认证服务返回的续期令牌格式无效。") from None
 
     async def require_admin(self, request: Request, *, force_recheck: bool = False) -> AdminSession:
+        assertion = request.headers.get(ASSERTION_HEADER, "").strip()
+        if assertion and self.sso_configured():
+            return await self.verify_assertion(assertion)
+
         sid, session = self.get_session(request)
         if session is None:
             raise HTTPException(401, "请先使用平台管理员账号登录。")
@@ -455,6 +578,50 @@ class AdminRuntime:
             return True, None
         return False, f"操作已生效，但写入审计日志失败：{err_msg or f'HTTP {status_code}'}"
 
+    async def call_auth_server_admin(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+    ) -> tuple[int, Any, str | None, str | None]:
+        if not self.auth_server_admin_configured():
+            return 503, None, "auth_server_admin_not_configured", "未配置认证服务管理令牌，无法管理平台用户。"
+        url = self._auth_server_endpoint(path)
+        headers = {"X-Admin-Token": self.settings.auth_server_admin_token.get_secret_value()}
+        try:
+            async with self.http() as client:
+                resp = await client.request(method, url, headers=headers, json=json_body)
+        except httpx.TimeoutException:
+            return 504, None, "auth_server_timeout", "调用认证服务超时。"
+        except httpx.HTTPError:
+            return 502, None, "auth_server_unavailable", "无法连接认证服务。"
+
+        if resp.status_code >= 400:
+            code, msg = _parse_upstream_error(resp)
+            if msg is None:
+                try:
+                    raw_body = resp.json()
+                    if isinstance(raw_body, dict) and isinstance(raw_body.get("error"), str):
+                        msg = raw_body["error"]
+                except ValueError:
+                    pass
+            return resp.status_code, None, code or f"http_{resp.status_code}", msg or f"认证服务返回 HTTP {resp.status_code}。"
+        if resp.status_code == 204 or not resp.content:
+            return resp.status_code, None, None, None
+        try:
+            return resp.status_code, resp.json(), None, None
+        except ValueError:
+            return 502, None, "invalid_response", "认证服务返回了无法解析的响应。"
+
+    async def trigger_platform_sync(self) -> tuple[bool, dict[str, Any] | None, str | None]:
+        if not self.authz_admin_configured():
+            return False, None, "未配置权限服务 admin 密钥，无法触发平台账号同步。"
+        status_code, data, _, err_msg = await self.call_authz("POST", "/admin/v1/sync/platform-users")
+        if status_code == 200 and isinstance(data, dict):
+            return True, data, None
+        return False, None, err_msg or f"同步平台账号失败（HTTP {status_code}）。"
+
     async def fetch_platform_users(self) -> dict[str, Any]:
         if not self.auth_server_admin_configured():
             return {
@@ -530,6 +697,19 @@ class UpdateKBShareBody(BaseModel):
 class CreateLinkBody(BaseModel):
     platform_user: str = Field(min_length=1, max_length=128)
     external_user: str = Field(min_length=1, max_length=220)
+
+
+class CreatePlatformUserBody(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+    role: str = Field(default="user", min_length=1, max_length=32)
+    email: str | None = Field(default=None, max_length=254)
+
+
+class UpdatePlatformUserBody(BaseModel):
+    password: str | None = Field(default=None, max_length=256)
+    role: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=254)
 
 
 def _normalize_external_user_id(raw: str) -> str:
@@ -722,22 +902,34 @@ def create_app(
     @app.get("/api/session")
     async def get_session(request: Request) -> dict[str, Any]:
         rt: AdminRuntime = request.app.state.runtime
-        sid, session = rt.get_session(request)
-        if session is not None and (monotonic() - session.verified_at) >= rt.settings.admin_recheck_seconds:
+        assertion = request.headers.get(ASSERTION_HEADER, "").strip()
+        sso_error: str | None = None
+        session: AdminSession | None = None
+        if assertion and rt.sso_configured():
             try:
-                await rt.require_admin(request, force_recheck=True)
-            except HTTPException:
-                if sid:
-                    rt.sessions.pop(sid, None)
+                session = await rt.verify_assertion(assertion)
+            except HTTPException as exc:
+                sso_error = str(exc.detail) if exc.detail else NON_ADMIN_MESSAGE
                 session = None
+        else:
+            sid, session = rt.get_session(request)
+            if session is not None and (monotonic() - session.verified_at) >= rt.settings.admin_recheck_seconds:
+                try:
+                    await rt.require_admin(request, force_recheck=True)
+                except HTTPException:
+                    if sid:
+                        rt.sessions.pop(sid, None)
+                    session = None
         return {
             "current": _session_view(session),
+            "sso_error": sso_error,
             "config": {
                 "auth_server": bool(rt.settings.auth_server_url),
                 "auth_server_admin": rt.auth_server_admin_configured(),
                 "authz_admin": rt.authz_admin_configured(),
                 "authz_access": rt.authz_access_configured(),
                 "weknora_adapter": rt.adapter_configured(),
+                "sso": rt.sso_configured(),
             },
         }
 
@@ -918,6 +1110,139 @@ def create_app(
                 "ok": True,
                 "sync": data,
                 "sync_summary": sync_summary,
+                "audit_recorded": audit_ok,
+                "audit_warning": audit_warning,
+            }
+        )
+
+    @app.post("/api/sync/platform-users")
+    async def sync_platform_users(request: Request) -> Response:
+        rt: AdminRuntime = request.app.state.runtime
+        session = await rt.require_admin(request)
+        ok, delta, err_msg = await rt.trigger_platform_sync()
+        if not ok:
+            return _error_response(502, "platform_sync_failed", err_msg or "同步平台账号失败。")
+        audit_ok, audit_warning = await rt.record_audit(
+            actor=session.username,
+            operation="platform_users.sync",
+            obj="platform:users",
+            detail={"delta": delta},
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "delta": delta,
+                "audit_recorded": audit_ok,
+                "audit_warning": audit_warning,
+            }
+        )
+
+    @app.post("/api/users")
+    async def create_platform_user(body: CreatePlatformUserBody, request: Request) -> Response:
+        rt: AdminRuntime = request.app.state.runtime
+        session = await rt.require_admin(request, force_recheck=True)
+        username = body.username.strip()
+        role = body.role.strip()
+        if role not in {"admin", "user"}:
+            return _error_response(400, "invalid_role", "角色必须是 admin 或 user。")
+        payload: dict[str, Any] = {"username": username, "password": body.password, "role": role}
+        if body.email is not None and body.email.strip():
+            payload["email"] = body.email.strip()
+        status_code, data, err_code, err_msg = await rt.call_auth_server_admin(
+            "POST", "/admin/users", json_body=payload
+        )
+        if status_code >= 400:
+            return _error_response(status_code, err_code or "create_user_failed", err_msg or "创建平台用户失败。")
+        sync_ok, sync_delta, sync_warning = await rt.trigger_platform_sync()
+        audit_ok, audit_warning = await rt.record_audit(
+            actor=session.username,
+            operation="platform_user.create",
+            obj=f"user:{username}",
+            detail={"username": username, "role": role, "has_email": bool(payload.get("email"))},
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "user": data.get("user") if isinstance(data, dict) else data,
+                "sync_ok": sync_ok,
+                "sync_delta": sync_delta,
+                "sync_warning": sync_warning,
+                "audit_recorded": audit_ok,
+                "audit_warning": audit_warning,
+            },
+            status_code=201,
+        )
+
+    @app.put("/api/users/{username}")
+    async def update_platform_user(username: str, body: UpdatePlatformUserBody, request: Request) -> Response:
+        rt: AdminRuntime = request.app.state.runtime
+        session = await rt.require_admin(request, force_recheck=True)
+        target = username.strip()
+        payload: dict[str, Any] = {}
+        if body.role is not None:
+            role = body.role.strip()
+            if role not in {"admin", "user"}:
+                return _error_response(400, "invalid_role", "角色必须是 admin 或 user。")
+            payload["role"] = role
+        if body.email is not None:
+            payload["email"] = body.email.strip()
+        if body.password is not None:
+            if not body.password:
+                return _error_response(400, "invalid_password", "新密码不能为空。")
+            payload["password"] = body.password
+        if not payload:
+            return _error_response(400, "empty_update", "请至少提供一项要修改的内容。")
+        status_code, data, err_code, err_msg = await rt.call_auth_server_admin(
+            "PUT", f"/admin/users/{quote(target, safe='')}", json_body=payload
+        )
+        if status_code >= 400:
+            return _error_response(status_code, err_code or "update_user_failed", err_msg or "修改平台用户失败。")
+        sync_ok, sync_delta, sync_warning = await rt.trigger_platform_sync()
+        changed_fields = [k for k in payload if k != "password"] + (["password"] if "password" in payload else [])
+        audit_ok, audit_warning = await rt.record_audit(
+            actor=session.username,
+            operation="platform_user.update",
+            obj=f"user:{target}",
+            detail={"username": target, "fields": changed_fields},
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "user": data.get("user") if isinstance(data, dict) else data,
+                "sync_ok": sync_ok,
+                "sync_delta": sync_delta,
+                "sync_warning": sync_warning,
+                "audit_recorded": audit_ok,
+                "audit_warning": audit_warning,
+            }
+        )
+
+    @app.delete("/api/users/{username}")
+    async def delete_platform_user(username: str, request: Request) -> Response:
+        rt: AdminRuntime = request.app.state.runtime
+        session = await rt.require_admin(request, force_recheck=True)
+        target = username.strip()
+        if target == session.username:
+            return _error_response(400, "cannot_delete_self", "不能删除当前正在登录的管理员账号。")
+        status_code, _, err_code, err_msg = await rt.call_auth_server_admin(
+            "DELETE", f"/admin/users/{quote(target, safe='')}"
+        )
+        if status_code >= 400:
+            return _error_response(status_code, err_code or "delete_user_failed", err_msg or "删除平台用户失败。")
+        sync_ok, sync_delta, sync_warning = await rt.trigger_platform_sync()
+        audit_ok, audit_warning = await rt.record_audit(
+            actor=session.username,
+            operation="platform_user.delete",
+            obj=f"user:{target}",
+            detail={"username": target},
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "deleted": target,
+                "sync_ok": sync_ok,
+                "sync_delta": sync_delta,
+                "sync_warning": sync_warning,
                 "audit_recorded": audit_ok,
                 "audit_warning": audit_warning,
             }

@@ -194,6 +194,36 @@ class MockBackend:
                         ]
                     },
                 )
+            if method == "POST" and path == "/admin/users":
+                assert request.headers.get("x-admin-token") == SECRET_AUTH_TOKEN
+                data = body_json or {}
+                return httpx.Response(
+                    201,
+                    json={
+                        "user": {
+                            "username": data.get("username"),
+                            "role": data.get("role", "user"),
+                            "email": data.get("email"),
+                        }
+                    },
+                )
+            if method == "PUT" and path.startswith("/admin/users/"):
+                assert request.headers.get("x-admin-token") == SECRET_AUTH_TOKEN
+                uname = path.rsplit("/", 1)[-1]
+                data = body_json or {}
+                return httpx.Response(
+                    200,
+                    json={
+                        "user": {
+                            "username": uname,
+                            "role": data.get("role", "user"),
+                            "email": data.get("email"),
+                        }
+                    },
+                )
+            if method == "DELETE" and path.startswith("/admin/users/"):
+                assert request.headers.get("x-admin-token") == SECRET_AUTH_TOKEN
+                return httpx.Response(200, json={"ok": True})
 
         if host == "adapter.example.test":
             assert request.headers.get("authorization") == f"Bearer {SECRET_ADAPTER}"
@@ -233,6 +263,8 @@ class MockBackend:
                         "detail": (body_json or {}).get("detail"),
                     },
                 )
+            if method == "POST" and path == "/admin/v1/sync/platform-users":
+                return httpx.Response(200, json={"added": 1, "updated": 0, "deleted": 0})
             if method == "GET" and path == "/admin/v1/links":
                 return httpx.Response(200, json=self.links)
             if method == "POST" and path == "/admin/v1/links":
@@ -610,4 +642,111 @@ def test_session_auto_refreshes_expired_access_token_within_ttl() -> None:
     sess = next(iter(client.app.state.runtime.sessions.values()))
     assert sess.token == fresh_token
     assert sess.refresh_token == "rt-2"
+
+
+def test_sso_assertion_auth_and_non_admin_rejection() -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    priv = Ed25519PrivateKey.generate()
+    pub_raw = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    x_b64 = base64.urlsafe_b64encode(pub_raw).rstrip(b"=").decode("ascii")
+    kid = "k1"
+
+    def sign_assertion(claims: dict[str, Any]) -> str:
+        hdr = base64.urlsafe_b64encode(json.dumps({"alg": "EdDSA", "typ": "JWT", "kid": kid}).encode()).rstrip(b"=")
+        pld = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=")
+        sig = base64.urlsafe_b64encode(priv.sign(hdr + b"." + pld)).rstrip(b"=")
+        return f"{hdr.decode()}.{pld.decode()}.{sig.decode()}"
+
+    mock = MockBackend()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "kbauth.example.test" and request.url.path == "/.well-known/jwks.json":
+            return httpx.Response(
+                200,
+                json={"keys": [{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": kid, "x": x_b64}]},
+            )
+        return mock.handler(request)
+
+    app = create_app(
+        settings=_settings(kb_auth_jwks_url="https://kbauth.example.test/.well-known/jwks.json"),
+        transport=httpx.MockTransport(handler),
+    )
+    client = TestClient(app)
+
+    admin_token = sign_assertion(
+        {
+            "iss": "kb-auth",
+            "aud": "swarm",
+            "sub": "admin",
+            "roles": ["kb-admin", "swarm-admin"],
+            "exp": int(time()) + 300,
+        }
+    )
+    sess_res = client.get("/api/session", headers={"X-Identity-Assertion": admin_token})
+    assert sess_res.status_code == 200
+    assert sess_res.json()["current"]["authenticated"] is True
+    assert sess_res.json()["current"]["username"] == "admin"
+    assert sess_res.json()["current"]["auth_mode"] == "sso"
+
+    ov = client.get("/api/overview", headers={"X-Identity-Assertion": admin_token})
+    assert ov.status_code == 200
+
+    user_token = sign_assertion(
+        {
+            "iss": "kb-auth",
+            "aud": "swarm",
+            "sub": "alice",
+            "roles": ["user"],
+            "exp": int(time()) + 300,
+        }
+    )
+    denied = client.get("/api/overview", headers={"X-Identity-Assertion": user_token})
+    assert denied.status_code == 403
+    assert NON_ADMIN_MESSAGE in denied.json()["detail"]
+
+    sess_denied = client.get("/api/session", headers={"X-Identity-Assertion": user_token})
+    assert sess_denied.status_code == 200
+    assert sess_denied.json()["current"]["authenticated"] is False
+    assert NON_ADMIN_MESSAGE in (sess_denied.json()["sso_error"] or "")
+
+
+def test_platform_user_management_and_sync() -> None:
+    mock = MockBackend()
+    client, resp = _login_client(mock)
+    assert resp.status_code == 200
+
+    created = client.post(
+        "/api/users",
+        json={"username": "bob", "password": "BobPassword123!", "role": "user", "email": "bob@example.com"},
+        headers=CSRF,
+    )
+    assert created.status_code == 201
+    assert created.json()["sync_ok"] is True
+    assert created.json()["audit_recorded"] is True
+
+    updated = client.put(
+        "/api/users/bob",
+        json={"role": "admin", "email": "bob2@example.com"},
+        headers=CSRF,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["sync_ok"] is True
+
+    self_del = client.delete("/api/users/admin", headers=CSRF)
+    assert self_del.status_code == 400
+    assert self_del.json()["error"]["code"] == "cannot_delete_self"
+
+    deleted = client.delete("/api/users/bob", headers=CSRF)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == "bob"
+
+    synced = client.post("/api/sync/platform-users", headers=CSRF)
+    assert synced.status_code == 200
+    assert synced.json()["delta"] == {"added": 1, "updated": 0, "deleted": 0}
+
+    sync_calls = [c for c in mock.calls if c["path"] == "/admin/v1/sync/platform-users"]
+    assert len(sync_calls) == 4
+
 

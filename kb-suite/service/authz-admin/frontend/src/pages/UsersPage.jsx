@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Collapse, Drawer, Input, Space, Spin, Steps, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Card, Collapse, Drawer, Form, Input, Modal, Select, Space, Spin, Steps, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../lib/api.js';
 import {
@@ -11,14 +11,24 @@ import {
   sortPermissions,
 } from '../lib/format.js';
 
-export default function UsersPage({ state, refreshKey }) {
+export default function UsersPage({ state, refreshKey, currentUsername }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const [syncingPlatform, setSyncingPlatform] = useState(false);
   const [manualUsername, setManualUsername] = useState('');
   const [selectedUser, setSelectedUser] = useState(null);
   const [matrix, setMatrix] = useState(null);
   const [matrixLoading, setMatrixLoading] = useState(false);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createSubmitting, setCreateSubmitting] = useState(false);
+  const [createForm] = Form.useForm();
+
+  const [editUser, setEditUser] = useState(null);
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editForm] = Form.useForm();
 
   const [explainOpen, setExplainOpen] = useState(false);
   const [explainLoading, setExplainLoading] = useState(false);
@@ -42,6 +52,123 @@ export default function UsersPage({ state, refreshKey }) {
   useEffect(() => {
     loadUsers();
   }, [refreshKey]);
+
+  const handleSyncPlatformUsers = async () => {
+    setSyncingPlatform(true);
+    try {
+      const res = await apiFetch('/api/sync/platform-users', { method: 'POST' });
+      const d = res.delta || {};
+      setFeedback({
+        type: 'success',
+        message: '已触发平台账号同步',
+        description: `新增 ${d.added ?? 0}，更新 ${d.updated ?? 0}，删除 ${d.deleted ?? 0}`,
+      });
+      await loadUsers();
+    } catch (err) {
+      setFeedback({ type: 'error', message: '同步平台账号失败', description: err.message });
+    } finally {
+      setSyncingPlatform(false);
+    }
+  };
+
+  const handleCreateUser = async () => {
+    try {
+      const values = await createForm.validateFields();
+      setCreateSubmitting(true);
+      const res = await apiFetch('/api/users', {
+        method: 'POST',
+        body: {
+          username: values.username.trim(),
+          password: values.password,
+          role: values.role || 'user',
+          email: (values.email || '').trim(),
+        },
+      });
+      setCreateOpen(false);
+      createForm.resetFields();
+      const syncHint = res.platform_sync?.ok === false ? '（权限服务同步稍后由后台补齐）' : '，并已同步到权限服务';
+      setFeedback({
+        type: 'success',
+        message: `已创建平台用户「${res.user?.username || values.username.trim()}」`,
+        description: `角色：${values.role === 'admin' ? '管理员' : '普通用户'}${syncHint}`,
+      });
+      await loadUsers();
+    } catch (err) {
+      if (err?.errorFields) return;
+      setFeedback({ type: 'error', message: '创建用户失败', description: err.message });
+    } finally {
+      setCreateSubmitting(false);
+    }
+  };
+
+  const openEditModal = (record) => {
+    setEditUser(record);
+    editForm.setFieldsValue({
+      role: record.role || 'user',
+      email: record.email || '',
+      password: '',
+    });
+  };
+
+  const handleEditUser = async () => {
+    if (!editUser) return;
+    try {
+      const values = await editForm.validateFields();
+      const body = {
+        role: values.role,
+        email: (values.email || '').trim(),
+      };
+      if (values.password) {
+        body.password = values.password;
+      }
+      setEditSubmitting(true);
+      const res = await apiFetch(`/api/users/${encodeURIComponent(editUser.username)}`, {
+        method: 'PUT',
+        body,
+      });
+      setEditUser(null);
+      editForm.resetFields();
+      const syncHint = res.platform_sync?.ok === false ? '（权限服务同步稍后由后台补齐）' : '，并已同步到权限服务';
+      setFeedback({
+        type: 'success',
+        message: `已更新平台用户「${editUser.username}」`,
+        description: `${values.password ? '已重设密码并更新资料' : '已更新角色与邮箱'}${syncHint}`,
+      });
+      await loadUsers();
+    } catch (err) {
+      if (err?.errorFields) return;
+      setFeedback({ type: 'error', message: '更新用户失败', description: err.message });
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
+
+  const handleDeleteUser = (record) => {
+    Modal.confirm({
+      title: `确认删除用户「${record.username}」`,
+      content: '删除后该账号将无法登录平台，已关联的权限也会在同步后失效。确认继续？',
+      okText: '确认删除',
+      okButtonProps: { danger: true },
+      cancelText: '取消',
+      onOk: async () => {
+        try {
+          await apiFetch(`/api/users/${encodeURIComponent(record.username)}`, { method: 'DELETE' });
+          setFeedback({
+            type: 'success',
+            message: `已删除平台用户「${record.username}」`,
+            description: '账号已从平台移除并触发权限服务同步',
+          });
+          if (selectedUser === record.username) {
+            setSelectedUser(null);
+            setMatrix(null);
+          }
+          await loadUsers();
+        } catch (err) {
+          setFeedback({ type: 'error', message: '删除用户失败', description: err.message });
+        }
+      },
+    });
+  };
 
   const loadMatrix = async (username) => {
     if (!username) return;
@@ -113,11 +240,32 @@ export default function UsersPage({ state, refreshKey }) {
     {
       title: '操作',
       key: 'action',
-      render: (_, record) => (
-        <Button size="small" type={selectedUser === record.username ? 'primary' : 'default'} onClick={() => loadMatrix(record.username)}>
-          查看权限矩阵
-        </Button>
-      ),
+      render: (_, record) => {
+        const isSelf = currentUsername && record.username === currentUsername;
+        return (
+          <Space size={6} wrap>
+            <Button
+              size="small"
+              type={selectedUser === record.username ? 'primary' : 'default'}
+              onClick={() => loadMatrix(record.username)}
+            >
+              查看权限矩阵
+            </Button>
+            {!record.from_links_only && (
+              <>
+                <Button size="small" onClick={() => openEditModal(record)}>
+                  编辑
+                </Button>
+                <Tooltip title={isSelf ? '不能删除当前登录的管理员账号' : ''}>
+                  <Button size="small" danger disabled={isSelf} onClick={() => handleDeleteUser(record)}>
+                    删除
+                  </Button>
+                </Tooltip>
+              </>
+            )}
+          </Space>
+        );
+      },
     },
   ];
 
@@ -211,10 +359,21 @@ export default function UsersPage({ state, refreshKey }) {
 
   return (
     <div className="section-stack">
+      {feedback && (
+        <Alert
+          type={feedback.type}
+          showIcon
+          closable
+          message={feedback.message}
+          description={feedback.description}
+          onClose={() => setFeedback(null)}
+        />
+      )}
+
       <Card
         title="用户列表与关联状态"
         extra={
-          <Space>
+          <Space wrap>
             <Input.Search
               placeholder="手动输入平台用户名查矩阵"
               value={manualUsername}
@@ -224,10 +383,16 @@ export default function UsersPage({ state, refreshKey }) {
                 if (trimmed) loadMatrix(trimmed);
               }}
               enterButton="查询矩阵"
-              style={{ width: 280 }}
+              style={{ width: 260 }}
             />
+            <Button onClick={handleSyncPlatformUsers} loading={syncingPlatform}>
+              同步平台账号
+            </Button>
             <Button onClick={loadUsers} loading={loading}>
               刷新
+            </Button>
+            <Button type="primary" onClick={() => setCreateOpen(true)}>
+              新建用户
             </Button>
           </Space>
         }
@@ -316,6 +481,97 @@ export default function UsersPage({ state, refreshKey }) {
           )}
         </Card>
       )}
+
+      <Modal
+        title="新建平台用户"
+        open={createOpen}
+        onOk={handleCreateUser}
+        onCancel={() => {
+          setCreateOpen(false);
+          createForm.resetFields();
+        }}
+        confirmLoading={createSubmitting}
+        okText="创建"
+        cancelText="取消"
+      >
+        <Form form={createForm} layout="vertical" initialValues={{ role: 'user' }}>
+          <Form.Item
+            name="username"
+            label="用户名"
+            rules={[
+              { required: true, message: '请输入用户名' },
+              { pattern: /^[a-zA-Z0-9_-]{3,32}$/, message: '3-32 位字母、数字、下划线或短横线' },
+            ]}
+          >
+            <Input placeholder="例如 alice" autoComplete="off" />
+          </Form.Item>
+          <Form.Item
+            name="password"
+            label="初始密码"
+            rules={[
+              { required: true, message: '请输入初始密码' },
+              { min: 8, message: '密码至少 8 位' },
+            ]}
+          >
+            <Input.Password placeholder="至少 8 位" autoComplete="new-password" />
+          </Form.Item>
+          <Form.Item name="role" label="角色" rules={[{ required: true }]}>
+            <Select
+              options={[
+                { value: 'user', label: '普通用户（user）' },
+                { value: 'admin', label: '管理员（admin）' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name="email"
+            label="邮箱（选填）"
+            extra="填写与 WeKnora 相同的邮箱可自动关联知识库权限"
+          >
+            <Input placeholder="name@example.com" autoComplete="off" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title={editUser ? `编辑用户「${editUser.username}」` : '编辑用户'}
+        open={Boolean(editUser)}
+        onOk={handleEditUser}
+        onCancel={() => {
+          setEditUser(null);
+          editForm.resetFields();
+        }}
+        confirmLoading={editSubmitting}
+        okText="保存"
+        cancelText="取消"
+      >
+        <Form form={editForm} layout="vertical">
+          <Form.Item name="role" label="角色" rules={[{ required: true }]}>
+            <Select
+              disabled={Boolean(editUser && currentUsername && editUser.username === currentUsername)}
+              options={[
+                { value: 'user', label: '普通用户（user）' },
+                { value: 'admin', label: '管理员（admin）' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item name="email" label="邮箱（选填）">
+            <Input placeholder="留空表示清空邮箱" autoComplete="off" />
+          </Form.Item>
+          <Form.Item
+            name="password"
+            label="重设密码（留空则不修改）"
+            rules={[
+              {
+                validator: (_, value) =>
+                  !value || value.length >= 8 ? Promise.resolve() : Promise.reject(new Error('新密码至少 8 位')),
+              },
+            ]}
+          >
+            <Input.Password placeholder="输入新密码以重设（至少 8 位）" autoComplete="new-password" />
+          </Form.Item>
+        </Form>
+      </Modal>
 
       <Drawer title={explainTitle} open={explainOpen} onClose={() => setExplainOpen(false)} width={560}>
         {explainLoading && <Spin />}
