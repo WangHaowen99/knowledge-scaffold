@@ -231,6 +231,8 @@ def create_app(
     sync_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
+    authz_url = (settings.authz_url or os.environ.get("AUTHZ_ADMIN_AUTHZ_URL", "")).strip()
+    authz_sync_key = (settings.authz_sync_key or os.environ.get("AUTHZ_ADMIN_AUTHZ_ADMIN_KEY", "")).strip()
     state = Path(settings.state_dir)
     signing = SigningKey.load_or_create(state / "assertion-signing.pem")
     sessions = Sessions(_secret(state / "cookie.key"), settings.session_ttl_s)
@@ -244,12 +246,12 @@ def create_app(
     )
     authz_sync_client = (
         httpx.AsyncClient(
-            base_url=settings.authz_url.rstrip("/"),
+            base_url=authz_url.rstrip("/"),
             timeout=3.0,
             transport=sync_transport,
             trust_env=False,
         )
-        if settings.authz_url and settings.authz_sync_key
+        if authz_url and authz_sync_key
         else None
     )
     checked = Checked()
@@ -272,7 +274,7 @@ def create_app(
         try:
             await authz_sync_client.post(
                 "/admin/v1/sync/platform-users",
-                headers={"Authorization": f"Bearer {settings.authz_sync_key}"},
+                headers={"Authorization": f"Bearer {authz_sync_key}"},
             )
         except httpx.HTTPError as exc:
             logger.debug("authz platform-user sync trigger failed: %s", exc)
