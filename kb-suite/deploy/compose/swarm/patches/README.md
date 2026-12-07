@@ -14,6 +14,7 @@
 | `0008-external-harness-interrupt.patch` | 停止三方专家的一轮时调到它的取消（执行驱动原来在自己身上找三方专家绑定，绑定其实在适配器上，取消一直走 DeepAgent 分支）；单测 `tests/unit_tests/agentserver/test_external_harness_steer.py` |
 | `0009-web-plugin-first-message.patch` | 前端出口 `applicationPluginBeforeFirstMessage`：从输入框新建的会话建好以后、第一条消息发出之前调用（带新会话 id 和专家），插件在这里把输入框里的选择存下，选择时就不用先建会话；最多等 5 秒，抛错或超时照常发送。单测 `npm run test:application-plugin-outlets` |
 | `0011-engine-expert-selection.patch` | 执行引擎与专家配置独立选择：普通专家可搭配已选外部引擎，首轮后同时锁定并持久恢复，原有单模板请求保持兼容；前端 `npm run test:engine-persona`，后端 `python -m pytest -q --noconftest tests/unit_tests/agentserver/test_external_harness_helpers.py tests/unit_tests/agentserver/test_external_harness_fork.py` |
+| `0012-workbench-user-bar.patch` | 侧栏左下角登录态账号菜单（`TrustUserMenu`）：读取 `GET /auth/me`，显示当前账号与角色徽章，提供修改密码（`/auth/password`）、管理员可见的权限控制面入口（`/admin/authz/`）和退出登录（`POST /auth/logout`）；未开启登录层时静默不渲染。前端单测 `tests/trustUserMenu.test.mjs` |
 
 `agent-core/` 下是 agent-core（openjiuwen）的补丁，基线是 Swarm 的 pyproject 锁定的提交，记在 `agent-core/BASE`：
 
