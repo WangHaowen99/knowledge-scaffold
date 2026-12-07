@@ -61,10 +61,10 @@ final class LfRunner implements Engine {
         try (McpMounts mounts = McpMounts.register(cfg, task.taskId(), request.kbIds(), request.mcpServers())) {
             int iterations = request.maxTurns() != null && request.maxTurns() > 0
                     ? request.maxTurns() : cfg.maxIterations();
-            ReActAgent host = agent("loop-forest", cfg.systemPrompt(), iterations);
+            ReActAgent host = agent("loop-forest", cfg.systemPrompt(), iterations, request.modelConfig());
             host.registerRail(new ControlRail(task, true)).toCompletableFuture().join();
             mounts.attach(host);
-            SubAgentExecutor branches = (userInput, subGoal) -> runBranch(task, mounts, subGoal);
+            SubAgentExecutor branches = (userInput, subGoal) -> runBranch(task, mounts, subGoal, request.modelConfig());
             try (LoopForestSuite.Installation ignored = LoopForestSuite.builder()
                     .forkEnabled(cfg.forkEnabled())
                     .executor(branches)
@@ -95,13 +95,13 @@ final class LfRunner implements Engine {
         task.finish(status);
     }
 
-    private String runBranch(LfTask task, McpMounts mounts, String subGoal) {
+    private String runBranch(LfTask task, McpMounts mounts, String subGoal, Engine.ModelOverride modelOverride) {
         if (task.cancelRequested()) {
             return "（任务已取消，分支未执行）";
         }
         task.emit("branch", map("phase", "started", "goal", truncate(subGoal, 300)));
         try {
-            ReActAgent branch = agent("loop-forest-branch", BRANCH_PROMPT, cfg.forkMaxIterations());
+            ReActAgent branch = agent("loop-forest-branch", BRANCH_PROMPT, cfg.forkMaxIterations(), modelOverride);
             branch.registerRail(new ControlRail(task, false)).toCompletableFuture().join();
             mounts.attach(branch);
             Object result = branch.invoke("子任务：" + subGoal, null);
@@ -116,7 +116,7 @@ final class LfRunner implements Engine {
         }
     }
 
-    private ReActAgent agent(String name, String prompt, int maxIterations) {
+    private ReActAgent agent(String name, String prompt, int maxIterations, Engine.ModelOverride override) {
         ReActAgent agent = new ReActAgent(AgentCard.builder().name(name).build());
         ReActAgentConfig config = ReActAgentConfig.builder().build();
         config.configureMaxIterations(maxIterations);
@@ -124,19 +124,28 @@ final class LfRunner implements Engine {
         config.configureContextEngine(200, 60, false);
         config.configurePromptTemplate(List.of(Map.of("role", "system", "content", prompt)));
         agent.configure(config);
+        String clientProvider = override != null ? override.resolvedProvider() : "OpenAI";
+        String apiKey = override != null ? override.apiKey() : cfg.modelApiKey();
+        String apiBase = override != null ? override.baseUrl() : cfg.modelBaseUrl();
+        String modelName = override != null ? override.model() : cfg.modelName();
+        double temperature = override != null && override.temperature() != null
+                ? override.temperature() : cfg.temperature();
+        double topP = override != null && override.topP() != null ? override.topP() : 0.95;
+        int maxTokens = override != null && override.maxTokens() != null
+                ? override.maxTokens() : cfg.maxTokens();
         ModelClientConfig client = ModelClientConfig.builder()
                 .clientId(name + "-" + System.nanoTime())
-                .clientProvider("OpenAI")
-                .apiKey(cfg.modelApiKey())
-                .apiBase(cfg.modelBaseUrl())
+                .clientProvider(clientProvider)
+                .apiKey(apiKey)
+                .apiBase(apiBase)
                 .verifySsl(true)
                 .timeout(cfg.modelTimeoutSeconds())
                 .build();
         ModelRequestConfig request = ModelRequestConfig.builder()
-                .modelName(cfg.modelName())
-                .temperature(cfg.temperature())
-                .topP(0.95)
-                .maxTokens(cfg.maxTokens())
+                .modelName(modelName)
+                .temperature(temperature)
+                .topP(topP)
+                .maxTokens(maxTokens)
                 .build();
         agent.setLlm(new Model(client, request));
         return agent;

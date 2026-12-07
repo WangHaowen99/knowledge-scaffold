@@ -371,6 +371,8 @@ class KbManagerPlugin(ApplicationPluginExtension):
             # only the folder itself (the top level without a folder), not its subfolders
             if params.get("recursive") is False:
                 query["recursive"] = "false"
+            if params.get("include_summary") is False:
+                query["include_summary"] = "false"
             return await self._call("GET", f"/v1/kbs/{kb()}/documents", params=query)
         if method == "docs.get":
             # the detail card shows the chunk and word counts some backends only work out on request

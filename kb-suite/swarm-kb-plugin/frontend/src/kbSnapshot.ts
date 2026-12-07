@@ -11,6 +11,12 @@ export interface KbSnapshot {
   folders: FolderItem[];
 }
 
+/** Finished knowledge bases need fewer full overview/folder reads; active work stays responsive. */
+export function snapshotPollDelay(stats: Partial<KbStats> | undefined): number {
+  return stats && ((stats.processing ?? 0) > 0 || (stats.queued ?? 0) > 0 || (stats.enriching ?? 0) > 0)
+    ? 3000 : 15000;
+}
+
 /** Apply a complete refresh together; a folder response may supply the authoritative document counts. */
 export async function readKbSnapshot(
   readKb: () => Promise<KnowledgeBase>,

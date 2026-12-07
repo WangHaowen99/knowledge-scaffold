@@ -90,6 +90,17 @@ def test_document_detail_asks_for_counts(call: Any) -> None:
     assert call.gateway.requests[-1].url.params["counts"] == "true"
 
 
+def test_document_list_can_skip_summaries_without_changing_the_default(call: Any) -> None:
+    """Synthetic list requests keep optional summaries off the first document paint."""
+    call.gateway.routes[("GET", "/v1/kbs/synthetic-kb/documents")] = reply(200, json={"items": [], "total": 0})
+    call("docs.list", {"kb_id": "synthetic-kb", "include_summary": False})
+    assert call.gateway.requests[-1].url.params["include_summary"] == "false"
+    call("docs.list", {"kb_id": "synthetic-kb"})
+    assert "include_summary" not in call.gateway.requests[-1].url.params
+    call("docs.list", {"kb_id": "synthetic-kb", "include_summary": True})
+    assert "include_summary" not in call.gateway.requests[-1].url.params
+
+
 def test_action_forwards_params(call: Any) -> None:
     call.gateway.routes[("POST", "/v1/kbs/da-1/actions/rebuild_index")] = reply(
         200, json={"job": {"id": "da-job-1", "status": "queued"}})

@@ -29,3 +29,30 @@ test('polls an empty view repeatedly and resumes without overlapping requests', 
   await Promise.resolve();
   assert.equal(scheduled.size, 0);
 });
+
+test('a slow poll schedules from completion and uses the latest activity delay', async () => {
+  let scheduled: (() => void) | undefined;
+  let scheduledDelay: number | undefined;
+  let delay = 15000;
+  let release: () => void = () => {};
+  let calls = 0;
+  const polling = startPolling(() => {
+    calls++;
+    return new Promise<void>((resolve) => { release = resolve; });
+  }, () => delay, {
+    set: (fn, ms) => { scheduled = fn; scheduledDelay = ms; return 1; },
+    clear: () => { scheduled = undefined; },
+  });
+  assert.equal(calls, 1);
+  assert.equal(scheduled, undefined, 'do not start another timer while a slow request is in flight');
+  delay = 3000;
+  release();
+  await Promise.resolve();
+  assert.equal(scheduledDelay, 3000);
+  scheduled?.();
+  assert.equal(calls, 2);
+  polling.stop();
+  release();
+  await Promise.resolve();
+  assert.equal(scheduled, undefined);
+});

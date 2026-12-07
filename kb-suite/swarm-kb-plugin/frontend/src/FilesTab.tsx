@@ -354,6 +354,7 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
         folder: folder || undefined,
         recursive: levelOnly ? false : undefined,
         limit: LIST_LIMIT,
+        include_summary: false,
       });
       if (version !== requestVersion.current) return;
       const items = res.items.filter((d) => !deleted.current.has(d.id));
