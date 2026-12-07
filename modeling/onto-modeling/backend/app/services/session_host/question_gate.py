@@ -10,9 +10,9 @@
 答完（用户回答、自主构建代答）后把答案写回清单。清单在助手所在的工作区里（这一轮的副本），这时助手正等着回答，
 不会同时写它；写入另有文件锁。
 
-只管主线上照提问规程写的那几步（资料分析、提取对象、提取操作、提取规则与指标、校验），而且工作区里有登记脚本
-（老 core 的命令不会登记，照旧出卡）。其余命令（场景模拟这类问「要模拟哪个」的、插件包的命令）、插件对话、
-不在命令里的自由对话不经这里。
+只对主线上照提问规程写的那几步（资料分析、提取对象、提取操作、提取规则与指标、校验）强制登记，而且工作区里
+要有登记脚本（老 core 的命令照旧出卡）。其他命令和自由对话不强制登记；只关联题目、选项匹配且尚未回答的决定，
+把本次答案写回清单。已回答的决定不能自动代答这些步骤的新提问。插件开发对话不经这里。
 """
 
 from __future__ import annotations
@@ -77,6 +77,46 @@ def _short(text: str) -> str:
 
 def check(root: Path, tool_input: dict) -> Gate | None:
     """核对一张决策卡；不设门槛（老 core、读不出）时 None。"""
+    return _check(root, tool_input, required=True)
+
+
+def registered(root: Path, tool_input: dict) -> Gate | None:
+    """其他步骤只关联未答且匹配的已登记问题，不要求普通问题先登记。"""
+    return _check(root, tool_input, required=False)
+
+
+def history_decision(root: Path, question: dict, events: list[dict]) -> dict | None:
+    """同一决定编号、题目和选项完全匹配时，只返回最新状态供 Inbox 去重。"""
+    module = ledger(root)
+    if module is None:
+        return None
+    title = str(question.get("title") or "")
+    labels = sorted(module.plain_label(option.get("label")) for option in question.get("options") or [])
+    by_id = {}
+    latest = None
+    for event in events or []:
+        payload = event.get("payload") or {}
+        kind = event.get("type")
+        if kind == "question_asked":
+            options = [option for option in payload.get("options") or [] if not option.get("custom")]
+            asked_labels = sorted(module.plain_label(option.get("label")) for option in options)
+            ticket = module.ticket_of(payload.get("background_md"))
+            same_decision = ticket == question.get("id") if ticket else (
+                payload.get("title") == title and asked_labels == labels)
+            if same_decision and payload.get("question_id"):
+                question_id = payload["question_id"]
+                by_id[question_id] = {"state": "open"}
+                latest = by_id[question_id]
+        elif kind in ("question_answered", "question_withdrawn"):
+            previous = by_id.get(payload.get("question_id"))
+            if previous is not None:
+                previous["state"] = "answered" if kind == "question_answered" else "withdrawn"
+    if latest is None:
+        return None
+    return {"state": latest["state"]}
+
+
+def _check(root: Path, tool_input: dict, *, required: bool) -> Gate | None:
     module = ledger(root)
     if module is None:
         return None
@@ -90,12 +130,31 @@ def check(root: Path, tool_input: dict) -> Gate | None:
         raw = raw if isinstance(raw, dict) else {"question": str(raw)}
         text = str(raw.get("question") or "")
         question_id = module.ticket_of(raw.get("header"))
+        explicit_ticket = question_id is not None
         question = by_id.get(question_id) if question_id else None
+        labels = sorted(module.plain_label(option.get("label") if isinstance(option, dict) else option)
+                        for option in raw.get("options") or [])
+        if not required and question_id is None:
+            # Ordinary steps need not register questions, but an exact, unique match can link an existing decision.
+            matches = [candidate for candidate in by_id.values()
+                       if not candidate.get("answer") and text == candidate.get("title") and labels == sorted(
+                           option["label"] for option in candidate.get("options") or [])]
+            if len(matches) == 1:
+                question = matches[0]
+                question_id = str(question.get("id") or "")
+        if not required and (question is None or text != question.get("title") or
+                             labels != sorted(option["label"] for option in question.get("options") or [])):
+            kept.append(copy.deepcopy(raw))
+            continue
         if question_id is None:
             problems.append(f"「{_short(text)}」没有登记号")
             continue
         if question is None:
             problems.append(f"{module.ticket(question_id)}不在决定清单里")
+            continue
+        if not required and question.get("answer"):
+            # A new question in an ordinary step requires a fresh answer, even if an older decision was answered.
+            kept.append(copy.deepcopy(raw))
             continue
         if question.get("answer"):
             gate.preset[text] = module.answer_text(question)
@@ -103,14 +162,14 @@ def check(root: Path, tool_input: dict) -> Gate | None:
         if text != question.get("title"):
             problems.append(f"{module.ticket(question_id)}的问题文字要和登记时一样")
             continue
-        labels = sorted(module.plain_label(option.get("label") if isinstance(option, dict) else option)
-                        for option in raw.get("options") or [])
         if labels != sorted(option["label"] for option in question.get("options") or []):
             problems.append(f"{module.ticket(question_id)}的选项要和登记时一样")
             continue
         recommended = next((option["label"] for option in question.get("options") or []
                             if option["id"] == question.get("recommended")), "")
-        shown = {**copy.deepcopy(raw), "header": question.get("background") or ""}
+        shown = copy.deepcopy(raw)
+        if required or explicit_ticket:
+            shown["header"] = question.get("background") or ""
         shown[META_KEY] = {"question_id": question_id, "confidence": question.get("confidence"),
                            "recommended": recommended, "sources": list(question.get("sources") or []),
                            "target": module.target_label(question.get("target"))}
@@ -119,6 +178,8 @@ def check(root: Path, tool_input: dict) -> Gate | None:
     if problems:
         gate.deny = f"这张卡没过提问门槛：{'；'.join(problems)}。{ASK_HINT}"
         return gate
+    if not required and not (gate.tickets or gate.preset):
+        return None
     gate.display = {**tool_input, "questions": kept} if kept else None
     return gate
 

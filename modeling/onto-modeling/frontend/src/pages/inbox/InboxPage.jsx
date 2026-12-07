@@ -229,6 +229,7 @@ function SuspensionBody({ d, item, act, busy, ...p }) {
 function StaleBody({ d, item, act, batch, staleCount, busy }) {
   const what = item.impact?.[0]?.label || '这一项';
   const lines = d.upstream_diff?.lines || [];
+  const pageAction = M.stalePageAction(item, d);
   return (
     <>
       <div className="card pad mt16">
@@ -241,7 +242,7 @@ function StaleBody({ d, item, act, batch, staleCount, busy }) {
         <KV w="64px" pairs={[['原预期', d.impact?.expected_before], ['现在', d.impact?.now], [what === '场景' ? '推演' : '处理', d.impact?.action]]} />
       </div>
       <div className="row mt16">
-        <Button kind="primary" size="sm" icon="refresh" disabled={busy} onClick={() => act('refresh')}>刷新这个{what}</Button>
+        <Button kind="primary" size="sm" icon="refresh" disabled={busy} onClick={() => act('refresh')}>{pageAction?.label || `刷新这个${what}`}</Button>
         {staleCount > 1 ? <Button size="sm" disabled={busy} onClick={() => batch({ action: 'refresh_stale' })}>全部刷新 {staleCount} 项</Button> : null}
         <Button size="sm" kind="ghost" disabled={busy} onClick={() => act('keep_stale')}>先不管，保持过期</Button>
       </div>
@@ -488,6 +489,11 @@ export default function InboxPage({ route }) {
   const goNext = (next) => setCur(M.afterResolve(items, cur, next));
   const act = async (action, body = {}, { silent } = {}) => {
     if (!view || busy) return false;
+    const pageAction = action === 'refresh' ? M.stalePageAction(view.item, view.detail) : null;
+    if (pageAction) {
+      navigate(pagePath(pageAction.page, pid));
+      return true;
+    }
     setBusy(true);
     try {
       if (sub) {
@@ -502,6 +508,10 @@ export default function InboxPage({ route }) {
         return true;
       }
       const r = await api.inboxAction(pid, cur, { action, ...body });
+      if (r.result?.page) {
+        navigate(pagePath(r.result.page, pid));
+        return true;
+      }
       if (!silent) {
         if (action === 'revert_slice') toast(`已回退到运行前（${r.result?.reverted_to_version_label || ''}），并保存为新版本 ${r.result?.version_label || ''}`, 'undo');
         else if (DONE_TOAST[action]) toast(...DONE_TOAST[action]);
@@ -525,7 +535,10 @@ export default function InboxPage({ route }) {
       const r = await api.inboxBatch(pid, body);
       const skipped = r.skipped?.length ? `，${r.skipped.length} 项把握不够高要单独确认` : '';
       if (body.action === 'accept_high_confidence') toast(`已接受 ${r.accepted} 项`, 'check');
-      else if (body.action === 'refresh_stale') toast(`已开始刷新 ${r.accepted} 项`, 'refresh');
+      else if (body.action === 'refresh_stale') {
+        const reasons = [...new Set((r.skipped || []).map((item) => item.reason).filter(Boolean))];
+        toast([r.accepted ? `已开始刷新 ${r.accepted} 项` : '没有可自动刷新的事项', ...reasons].join('；'), 'refresh');
+      }
       else toast(`已接受 ${r.accepted} 项${skipped}`, 'check');
       setRev((x) => x + 1);
       await load();

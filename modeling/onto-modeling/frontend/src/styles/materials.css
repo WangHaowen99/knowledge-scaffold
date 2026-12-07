@@ -33,6 +33,8 @@
 .menu.en-rmenu{position:absolute;top:44px;left:52px;z-index:10;min-width:210px}
 .en-stream{display:flex;flex-direction:column;gap:6px}
 .en-si{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:11px;background:#fff;font-size:12.5px;animation:enIn .35s ease}
+.en-si .ev{max-width:100%;min-width:0;box-sizing:border-box}
+.en-si .ev-label{display:block;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @keyframes enIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
 .en-iss{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff;margin-top:8px}
 .en-iss .tp{font-size:11px;font-weight:700}

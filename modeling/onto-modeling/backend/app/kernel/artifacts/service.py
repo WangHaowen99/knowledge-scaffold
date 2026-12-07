@@ -881,7 +881,8 @@ def _cat_files(root: Path, commit: str, rels: list[str]) -> dict[str, bytes]:
             break
         header = data[position:newline].split()
         position = newline + 1
-        if len(header) < 3 or header[1] == b"missing":
+        # 缺失对象会回显完整请求，路径含空格时 missing 不在固定的第二列。
+        if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
             continue
         size = int(header[2])
         out[rel] = data[position:position + size]

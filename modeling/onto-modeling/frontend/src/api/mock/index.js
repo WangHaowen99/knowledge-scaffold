@@ -213,6 +213,7 @@ export function createMockServer() {
       }
       fl.notices = [...(fl.notices || []),
         ...(sc.reconcile && rc.pending ? [R.reconcilePendingNotice(rc.pending)] : []),
+        ...(sc.reconcile && rc.mismatch ? [R.reconcileMismatchNotice(rc.mismatch)] : []),
         ...(sc.missing && rc.missing_data ? [R.missingDataNotice(rc.missing_data)] : [])];
     }
     return db.flows.get(pid);
@@ -497,8 +498,12 @@ export function createMockServer() {
     rec.result = R.applyDecisions(rec.result, body.items || [], rec.original);
     const flow = flowOf(m[1]);
     const n = rec.result.counts.pending;
-    const rest = flow.notices.filter((x) => x.kind !== 'reconcile_pending');
-    flow.notices = sc.reconcile && n ? [R.reconcilePendingNotice(n), ...rest] : rest;
+    const rest = flow.notices.filter((x) => !['reconcile_pending', 'reconcile_mismatch'].includes(x.kind));
+    flow.notices = [
+      ...(sc.reconcile && n ? [R.reconcilePendingNotice(n)] : []),
+      ...(sc.reconcile && rec.result.counts.mismatch ? [R.reconcileMismatchNotice(rec.result.counts.mismatch)] : []),
+      ...rest,
+    ];
     // 内核在主线提交一次，项目流 flow.updated 带整份提示
     emitProj(m[1], 'flow.updated', { flow_hash: flow.flow_hash, nodes: [], notices_changed: true, notices: flow.notices });
     return json(200, reconcileView(m[1]));

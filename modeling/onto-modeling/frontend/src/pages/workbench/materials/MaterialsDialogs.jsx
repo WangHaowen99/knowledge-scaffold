@@ -11,7 +11,7 @@ export default function MaterialsDialogs({ dialog, onClose }) {
     case 'material_map': return <MaterialMapDialog onClose={onClose} />;
     case 'verification': return <VerificationDrawer onClose={onClose} />;
     case 'blueprint': return <BlueprintDialog onClose={onClose} />;
-    case 'build': return <BuildFlow next={d.next === 'L4' ? 'L4' : 'L2'} onClose={onClose} />;
+    case 'build': return <BuildFlow next={d.next === 'L4' ? 'L4' : 'L2'} conversationId={d.conversationId} onClose={onClose} />;
     default: return null;
   }
 }

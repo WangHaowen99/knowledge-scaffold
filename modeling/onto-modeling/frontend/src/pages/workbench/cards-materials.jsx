@@ -15,10 +15,7 @@ import {
 } from './materials/model.js';
 import '../../styles/materials.css';
 
-// 拖到上传区：直接作为资料上传（R-02），不进输入框附件；顺手收起工作台的整页拖放遮罩
-function hideDropMask(el) {
-  el.closest('.wbc')?.dispatchEvent(new DragEvent('dragleave', { bubbles: true }));
-}
+// 拖到上传区直接作为资料上传（R-02），不进输入框附件。
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
 
 // ---------- 欢迎与上传卡（还没传资料） ----------
@@ -35,9 +32,10 @@ function UploadPromptCard({ card }) {
   return (
     <CC icon="upload" title={card.title || '先把资料给我'}>
       <div
+        data-material-drop
         className="en-up" style={over ? { borderColor: 'var(--blue3)', background: '#F0F6FF' } : undefined}
         onClick={up.pick}
-        onDragOver={(e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); if (!over) { setOver(true); hideDropMask(e.currentTarget); } }}
+        onDragOver={(e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); setOver(true); }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }}
         onDrop={(e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); setOver(false); up.upload(e.dataTransfer.files); }}
       >

@@ -104,7 +104,7 @@ function HistoryRow({ v, on, onSelect, onMenu, onDelTag, reverting, downloading,
 }
 
 // 选中版本的详情：是谁、什么时候、做了什么；这一版的操作；改了什么（点一行在下面对比这个条目）
-function VersionDetail({ v, detail, current, note, reverting, onPick, onFiles, onTag, onRevert }) {
+function VersionDetail({ v, detail, error, current, note, reverting, onPick, onFiles, onTag, onRevert, onRetry }) {
   if (!v) return <div className="card pad sm muted">在左边选一个版本</div>;
   const changes = detail?.commit === v.commit ? detail.changes || [] : null;
   const known = changes ? knownChanges(changes) : [];
@@ -135,7 +135,8 @@ function VersionDetail({ v, detail, current, note, reverting, onPick, onFiles, o
       {note ? <Note tone="gray" icon="info" className="mt12">{note}</Note> : null}
       <div className="vr-changes">
         <div className="sec-t" style={{ margin: 0 }}>改了什么</div>
-        {!changes ? <div className="sm muted mt8">正在读取…</div> : null}
+        {error ? <Note tone="red" className="mt8"><div role="alert">版本改动读取失败：{error}</div><Button size="sm" onClick={onRetry}>重试</Button></Note> : null}
+        {!changes && !error ? <div className="sm muted mt8">正在读取…</div> : null}
         {changes && known.length ? (
           <div className="tbl-wrap mt8">
             <table className="tbl compact">
@@ -185,6 +186,8 @@ export default function VersionsPage({ route }) {
   const [filtered, setFiltered] = useState(null);
   const [selected, setSelected] = useState(null);
   const [detail, setDetail] = useState(null);
+  const [detailError, setDetailError] = useState(null);
+  const [detailRevision, setDetailRevision] = useState(0);
   const [cmp, setCmp] = useState({ path: null, from: null, to: 'WORKTREE' });
   const [diff, setDiff] = useState(null);
   const [diffErr, setDiffErr] = useState('');
@@ -291,9 +294,13 @@ export default function VersionsPage({ route }) {
   useEffect(() => {
     if (!selected) return undefined;
     let alive = true;
-    api.version(pid, selected).then((d) => alive && setDetail(d)).catch((e) => alive && toast(errorText(e), 'alert'));
+    setDetail(null);
+    setDetailError(null);
+    api.version(pid, selected)
+      .then((d) => { if (alive) setDetail(d); })
+      .catch((e) => { if (alive) setDetailError({ commit: selected, message: errorText(e) }); });
     return () => { alive = false; };
-  }, [api, pid, selected, items]);
+  }, [api, pid, selected, items, detailRevision]);
 
   // 没指定对比对象时取这个版本改过的第一个对象
   const options = useMemo(() => compareOptions(detail?.changes, cmp.path), [detail, cmp.path]);
@@ -491,6 +498,7 @@ export default function VersionsPage({ route }) {
           <VersionDetail
             v={sel ? { ...sel, can_revert: true } : null}
             detail={detail}
+            error={detailError?.commit === selected ? detailError.message : ''}
             current={cmp.path}
             note={note}
             reverting={reverting}
@@ -498,6 +506,7 @@ export default function VersionsPage({ route }) {
             onFiles={setFilesFor}
             onTag={(v) => setTagFor(v.commit)}
             onRevert={revertTo}
+            onRetry={() => setDetailRevision((revision) => revision + 1)}
           />
           {cmp.path ? (
             <div className="card" ref={cmpRef}>

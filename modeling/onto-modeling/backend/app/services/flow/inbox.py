@@ -191,16 +191,30 @@ def _human_nodes(root: Path, flow: dict) -> list[dict]:
 def _blueprint_questions(manager, project_id: str) -> list[dict]:
     """建模蓝图里还没回答的问题（契约 BP-03「没答的问题留在待处理」）：编号 `decision:bq-<问题>`。"""
     from . import blueprint
+    from ..agent_sessions import manager as session_manager
+    from ..session_host.question_gate import history_decision, ledger
 
     doc = blueprint.effective_doc(manager, project_id)
     try:
         updated = datetime.fromisoformat(str((doc or {}).get("updated_at"))).timestamp()
     except ValueError:
         updated = None
+    try:
+        root = manager.project_root(project_id)
+        session = session_manager.get(project_id)
+        events = list(session.events) if session is not None else []
+        decisions = ledger(root)
+    except Exception:  # noqa: BLE001 - 历史关联只用于去重，读不到就保留蓝图待处理
+        root, events, decisions = None, [], None
     items = []
     for question in (doc or {}).get("questions") or []:
         if question.get("answer"):
             continue
+        if root is not None and decisions is not None:
+            history = history_decision(root, question, events)
+            if history and history["state"] in ("open", "answered"):
+                # 同一业务问题已在会话中展示或回答时不再列蓝图副本。
+                continue
         source_id = f"bq-{question['id']}"
         options = [{"id": option["id"], "key": option["id"], "label": option["label"],
                     "consequence": option.get("effect") or "", "recommended": option["id"] == question.get("recommended"),

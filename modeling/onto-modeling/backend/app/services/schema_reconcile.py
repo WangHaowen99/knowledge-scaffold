@@ -126,12 +126,12 @@ def is_current(root: Path) -> bool:
     return str(result["fingerprint"]) == _call(module(Path(root)), "fingerprint", Path(root))
 
 
-def _count(result: dict, reason: str) -> int:
+def _count(result: dict, key: str, *, field: str = "reason") -> int:
     counts = result.get("counts") if isinstance(result.get("counts"), dict) else {}
-    value = counts.get(reason)
+    value = counts.get(key)
     if isinstance(value, int) and not isinstance(value, bool):
         return value
-    return sum(1 for item in result["items"] if isinstance(item, dict) and item.get("reason") == reason)
+    return sum(1 for item in result["items"] if isinstance(item, dict) and item.get(field) == key)
 
 
 def view(root: Path) -> dict:
@@ -160,8 +160,7 @@ def missing_data(root: Path) -> dict | None:
 
 
 def notices(root: Path, *, required_done: bool) -> list[dict]:
-    """FL-01 的两条提示，按主线上的对照结果出：有缺数据时 `missing_data`；有待判断的项时
-    `reconcile_pending`。结果文件读不到就都不出。schema 模式没有对照这一步，结果里的缺数据（助手记下的）照样提示。"""
+    """FL-01 的对照提示按主线结果生成；没有结果文件时不提示。schema 模式没有对照这一步，结果里的缺数据（助手记下的）照样提示。"""
     result = read_result(root)
     if result is None:
         return []
@@ -176,6 +175,10 @@ def notices(root: Path, *, required_done: bool) -> list[dict]:
     if pending > 0:
         out.append({"kind": "reconcile_pending", "count": pending, "text": f"{pending} 项待判断",
                     "actions": [{"label": "处理", "type": "dialog", "dialog": "schema_reconcile"}]})
+    mismatch = _count(result, "mismatch", field="category")
+    if mismatch > 0:
+        out.append({"kind": "reconcile_mismatch", "count": mismatch, "text": f"{mismatch} 项对不上",
+                    "actions": [{"label": "查看", "type": "dialog", "dialog": "schema_reconcile", "tab": "mismatch"}]})
     return out
 
 

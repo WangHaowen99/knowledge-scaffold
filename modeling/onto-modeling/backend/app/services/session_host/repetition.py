@@ -12,6 +12,12 @@ _MAX_SENTENCE = 160
 _FRAGMENT_STEP = 64
 _FRAGMENT_LIMIT = 4096
 _FRAGMENT_MIN = 384
+_LINE_LIMIT = 2048
+_LINE_WINDOW = 12
+_LINE_MIN_LENGTH = 160
+_LINE_SHINGLE_SIZE = 8
+_LINE_SHINGLE_OVERLAP = 8
+_LINE_INTERNAL_REPEATS = 4
 _FENCE = re.compile(r"^\s*(?:`{3,}|~{3,})")
 _SPACE = re.compile(r"\s")
 _READ_TOOLS = frozenset({"Read", "Grep", "Glob", "LS"})
@@ -77,11 +83,14 @@ class Repetition:
 
 
 class ContentRepetition:
-    """Track short sentences and periodic fragments in prose across chunks."""
+    """Track repeated sentences, fragments, and long prose across chunks."""
 
     def __init__(self):
         self._tail = ""
         self._line = ""
+        self._line_text = ""
+        self._line_since_check = 0
+        self._recent_lines = deque(maxlen=_LINE_WINDOW)
         self._line_kind = None
         self._fenced = False
         self._since_check = 0
@@ -91,6 +100,9 @@ class ContentRepetition:
         other = ContentRepetition()
         other._tail = self._tail
         other._line = self._line
+        other._line_text = self._line_text
+        other._line_since_check = self._line_since_check
+        other._recent_lines = self._recent_lines.copy()
         other._line_kind = self._line_kind
         other._fenced = self._fenced
         other._since_check = self._since_check
@@ -104,7 +116,11 @@ class ContentRepetition:
                     self._fenced = not self._fenced
                 if self._line_kind == "prose" and self._append("\n"):
                     return True
+                if self._line_kind == "prose" and self._repeated_line(record=True):
+                    return True
                 self._line = ""
+                self._line_text = ""
+                self._line_since_check = 0
                 self._line_kind = None
             if self._line_kind is None:
                 line = self._line + line
@@ -116,10 +132,57 @@ class ContentRepetition:
                                    "excluded" if self._fenced or prefix.startswith("|") else "prose")
                 if self._line_kind != "prose":
                     self._tail = ""
+                    self._line_text = ""
+                    self._recent_lines.clear()
                     self._since_check = 0
                     self._sentences = Repetition()
             if self._line_kind == "prose" and self._append(line):
                 return True
+            if self._line_kind == "prose":
+                self._line_text = (self._line_text + line)[-_LINE_LIMIT:]
+                self._line_since_check += len(line)
+                if self._line_since_check >= _FRAGMENT_STEP:
+                    self._line_since_check %= _FRAGMENT_STEP
+                    if self._repeated_line():
+                        return True
+        return False
+
+    def _repeated_line(self, *, record: bool = False) -> bool:
+        if len(self._line_text) < _LINE_MIN_LENGTH:
+            if record:
+                self._recent_lines.append(None)
+            return False
+        words = _WORDS.findall(self._line_text.casefold())
+        units = words if len(words) >= _LINE_SHINGLE_SIZE + 4 else [
+            char for char in self._line_text.casefold() if char.isalnum()
+        ]
+        if len(units) < _LINE_SHINGLE_SIZE + 4:
+            if record:
+                self._recent_lines.append(None)
+            return False
+        shingles = Counter(
+            tuple(units[index:index + _LINE_SHINGLE_SIZE])
+            for index in range(len(units) - _LINE_SHINGLE_SIZE + 1)
+        )
+        numbers = tuple(word for word in words if any(char.isdecimal() for char in word))
+        repeated = [count for count in shingles.values() if count >= _LINE_INTERNAL_REPEATS]
+        if len(set(numbers)) <= 1 and len(repeated) >= _LINE_SHINGLE_OVERLAP:
+            return True
+        if record:
+            similar = 0
+            for entry in self._recent_lines:
+                if not entry:
+                    continue
+                previous, previous_numbers = entry
+                if numbers != previous_numbers:
+                    continue
+                overlap = sum(min(count, previous.get(shingle, 0)) for shingle, count in shingles.items())
+                if (overlap >= _LINE_SHINGLE_OVERLAP
+                        and overlap >= 0.65 * max(sum(shingles.values()), sum(previous.values()))):
+                    similar += 1
+                    if similar >= 3:
+                        return True
+            self._recent_lines.append((shingles, numbers))
         return False
 
     def _append(self, text: str) -> bool:
@@ -176,9 +239,6 @@ class OutputRepetition:
             return self._deltas[channel].feed(event.get("text") or "")
         if kind == "assistant_message":
             blocks = event.get("blocks") or []
-            if any(block.get("kind") == "tool_use" for block in blocks):
-                self.__init__()
-                return False
             # Full messages replay their deltas. Commit each message once, keeping
             # the preceding completed messages for short-message repetition.
             self._deltas.clear()
@@ -187,6 +247,8 @@ class OutputRepetition:
                 text = block.get("text") or ""
                 if channel in self._messages and self._messages[channel].feed(text + "\n"):
                     return True
+            if any(block.get("kind") == "tool_use" for block in blocks):
+                self.__init__()
         elif kind in ("tool_results", "result", "_delivery", "subagent_started", "subagent_finished"):
             self.__init__()
         return False

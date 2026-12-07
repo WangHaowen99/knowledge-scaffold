@@ -197,10 +197,22 @@ export const REPORT_CHIP = { completed: ['全部完成', 'blue'], stopped: ['在
 
 // AB-04 开始自主构建失败的说法：有没确认的助手修改（changeset_in_progress）时说清是哪件事，其余按通用错误文案
 export function startErrorText(e, fallback) {
+  if (emptyBuildScope(e)) return '当前构建范围内没有待执行的步骤，无需再次启动；构建方式仍可切换';
   if (e?.code === 'changeset_in_progress') return '助手这一轮还没结束';
   if (e?.code === 'session_busy') return e.details?.waiting ? '助手在等你回答一个问题，回答或打断后再开始' : '助手正在另一条对话里干活，等它结束或先打断';
   return fallback(e);
 }
+
+export const emptyBuildScope = (e) => e?.code === 'invalid_argument' && e.details?.fields?.scope === 'empty';
+
+// 从模式菜单开始时留在原对话，运行进度由运行条承接；独立的开始入口仍进入运行对话。
+export function autobuildDestination(run, conversationId) {
+  return conversationId
+    ? { page: 'wb-l2', query: { c: conversationId } }
+    : { page: 'l4-run', query: run?.conversation_id ? { c: run.conversation_id } : undefined };
+}
+
+export const displayedRunId = (conversationRunId, activeRunId) => activeRunId || conversationRunId || null;
 
 // 预览时别的对话正占着助手（AB-03 busy）：开始前说清会发生什么，按钮写明要先打断
 export function takeOverText(busy) {
