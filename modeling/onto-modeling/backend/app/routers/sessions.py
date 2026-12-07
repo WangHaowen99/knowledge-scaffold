@@ -20,7 +20,7 @@ from ..api import deps
 from ..api.compat import CURRENT_CONVERSATION
 from ..api.errors import ApiError
 from ..governance.http import reject_new_session
-from ..services import conversation_store, project_events, streams, uploads, workspace_labels
+from ..services import conversation_store, plugin_mode, project_events, streams, uploads, workspace_labels
 from ..services.agent_sessions import SessionError, manager
 from ..services.autobuild import store as autobuild_store
 from ..services.flow import names, next_step
@@ -104,6 +104,7 @@ async def create_conversation(project_id: str, request: Request):
     if kind not in ("chat", "plugin"):  # 自主构建的对话由运行器建
         raise ApiError("invalid_argument", "kind 只能是 chat 或 plugin", 400, {"fields": {"kind": "enum"}})
     if kind == "plugin":
+        plugin_mode.require_enabled()
         autobuild_store.ensure_no_run(project_id)
     view = conversation_store.create(project_id, kind=kind)
     if body.get("title"):
@@ -312,6 +313,7 @@ async def _send(project_id: str, root: Path, conversation_id: str, request: Requ
 
     在跑的时候：文字插进这一轮（delivery=steer）；命令由平台代存（delivery=next，还没有用户气泡，message_id 为 null，
     另给 next），已有一条时 409 next_occupied，meta 带 replace 时替换。"""
+    plugin_mode.require_conversation_enabled(project_id, conversation_id)
     autobuild_store.ensure_no_run(project_id)
     reject_new_session(project_id)
     await _free_engine(project_id, conversation_id)
@@ -363,6 +365,7 @@ async def send_message(project_id: str, cid: str, request: Request):
     if not text.strip() and not attachments:
         raise ApiError("message_empty", "消息正文和附件都为空", 400)
     conversation_id = _resolve(project_id, cid)
+    plugin_mode.require_conversation_enabled(project_id, conversation_id)
     if body.get("from_suggestion"):
         await asyncio.to_thread(next_step.guard, project_id, conversation_id, {"type": "send", "text": text}, root)
     key = str(body.get("client_message_id") or "")
@@ -431,6 +434,7 @@ async def start_next(project_id: str, cid: str, request: Request):
     """S-23：现在开始代存的命令（打断后暂停的那条）；在跑时 409 session_busy（这一轮结束会自动开始）。"""
     deps.require_writable(project_id, request)
     conversation_id = _resolve(project_id, cid)
+    plugin_mode.require_conversation_enabled(project_id, conversation_id)
     autobuild_store.ensure_no_run(project_id)
     reject_new_session(project_id)
     _ensure_not_busy(project_id, conversation_id)
@@ -456,6 +460,7 @@ async def restart(project_id: str, cid: str, request: Request):
 @router.post("/conversations/{cid}/permissions/{request_id}")
 async def respond_permission(project_id: str, cid: str, request_id: str, request: Request):
     deps.require_owner(project_id, request)
+    plugin_mode.require_conversation_enabled(project_id, _resolve(project_id, cid))
     body = await deps.json_body(request)
     behavior = body.get("behavior")
     if behavior not in ("allow", "deny"):
@@ -472,7 +477,7 @@ async def respond_permission(project_id: str, cid: str, request_id: str, request
 async def answer_question(project_id: str, cid: str, question_id: str, request: Request):
     """回答决策卡（AskUserQuestion 拆成的问题）：选项 ID 为「问题序号.选项序号」，其他选项是「序号.custom」。"""
     deps.require_owner(project_id, request)
-    _resolve(project_id, cid)
+    plugin_mode.require_conversation_enabled(project_id, _resolve(project_id, cid))
     body = await deps.json_body(request)
     answer = {key: body.get(key) for key in ("option_id", "option_ids", "custom_text") if body.get(key)}
     try:
@@ -579,6 +584,7 @@ async def retry(project_id: str, cid: str, request: Request):
     """重新发起最近一轮出错的请求（出错卡的「重试」）。"""
     root = deps.require_writable(project_id, request)
     conversation_id = _resolve(project_id, cid)
+    plugin_mode.require_conversation_enabled(project_id, conversation_id)
     body = await deps.json_body(request)
     if body.get("from_suggestion"):
         await asyncio.to_thread(next_step.guard, project_id, conversation_id, {"type": "retry"}, root)
@@ -631,6 +637,7 @@ async def resume_exec(project_id: str, exec_id: str, request: Request):
     if record.get("report_repair"):
         raise ApiError("repair_replan_required", "请从原报告重新发起修复，以核对最新范围", 409)
     conversation_id = _resolve(project_id, str(body.get("conversation_id") or record.get("conversation_id") or "-"))
+    plugin_mode.require_conversation_enabled(project_id, conversation_id)
     if body.get("from_suggestion"):
         await asyncio.to_thread(next_step.guard, project_id, conversation_id,
                                 {"type": "resume_exec", "exec_id": exec_id}, root)
@@ -875,6 +882,8 @@ async def dispatch_command(project_id: str, root: Path, request: Request, body: 
                            {"pack": action.get("pack"), "effective": None})
     if not command.startswith("/"):
         raise ApiError("invalid_argument", "命令须以 / 开头", 400, {"fields": {"command": "format"}})
+    conversation_id = _resolve(project_id, str(body.get("conversation_id") or "-"))
+    plugin_mode.require_conversation_enabled(project_id, conversation_id)
     if origin.get("pack"):
         # 包自带界面经窄接口发来的：按包再校验一次（ADR-0055，审查第 1 条）
         from ..services.packs import ui as pack_ui
@@ -891,7 +900,6 @@ async def dispatch_command(project_id: str, root: Path, request: Request, body: 
         pending = packs_service.assembly_view(deps.workspaces, project_id).get("state") == "pending"
         raise ApiError("pack_not_enabled", "这条命令所属的能力没有启用", 409,
                        {"command": name, "effective": "next_message" if pending else None})
-    conversation_id = _resolve(project_id, str(body.get("conversation_id") or "-"))
     if body.get("from_suggestion"):
         await asyncio.to_thread(next_step.guard, project_id, conversation_id, {"type": "send", "command": name}, root)
     await _free_engine(project_id, conversation_id)

@@ -6,6 +6,7 @@ import { useApp, useProject } from '../../app/context.js';
 import { navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText, relativeTime } from '../../api/errors.js';
+import { pluginDevEnabled } from '../../lib/features.js';
 import { catalogCommand, commandNode, noticeView, scriptRunText, suggestionCommand, overlayRunning } from '../../state/flow.js';
 import {
   filterCatalog, flatItems, menuKey, menuQuery,
@@ -119,7 +120,7 @@ export function ConversationMenu({
 
 // plugin：在插件对话里，新建的是插件对话；删掉当前这条时回同类的下一条（ADR-0087）
 function useConversationOps(conv, plugin, go) {
-  const { api } = useApp();
+  const { api, config } = useApp();
   const { pid } = useProject();
   const { cid, reloadList } = conv;
   return {
@@ -128,7 +129,7 @@ function useConversationOps(conv, plugin, go) {
     remove: async (id) => {
       const r = await api.deleteConversation(pid, id);
       await reloadList();
-      if (id === cid) go((menuConversations(r.items, plugin)[0] || pickConversation(r.items))?.id);
+      if (id === cid) go((menuConversations(r.items, plugin)[0] || pickConversation(r.items, { pluginDevEnabled: pluginDevEnabled(config) }))?.id);
     },
     switch: (id) => go(id),
   };
@@ -346,10 +347,12 @@ function Composer({ pid, cid, apiRef, st, buildMode, modeLabel, modeBlocked, onM
               <Icon name={icon} size={14} /><span>{label}</span>{!plugin && buildMode === k ? <Icon name="check" size={14} className="k" /> : null}
             </div>
           ))}
-          <hr />
-          <div className={cx('mi', modeBlocked?.plugin && 'off')} title={modeBlocked?.plugin || undefined} onClick={() => { setPop(null); onMode('plugin'); }}>
-            <Icon name="puzzle" size={14} /><span>插件开发</span>{plugin ? <Icon name="check" size={14} className="k" /> : null}
-          </div>
+          {pluginDevEnabled(config) ? <>
+            <hr />
+            <div className={cx('mi', modeBlocked?.plugin && 'off')} title={modeBlocked?.plugin || undefined} onClick={() => { setPop(null); onMode('plugin'); }}>
+              <Icon name="puzzle" size={14} /><span>插件开发</span>{plugin ? <Icon name="check" size={14} className="k" /> : null}
+            </div>
+          </> : null}
         </div>
       ) : null}
       {pop === 'ref' ? (
@@ -408,7 +411,8 @@ function NoticeBar({ notices, onGo }) {
 }
 
 export default function WorkbenchPage({ route }) {
-  const { api, maintenance } = useApp();
+  const { api, maintenance, config } = useApp();
+  const allowPluginDev = pluginDevEnabled(config);
   const project = useProject();
   const { pid, meta, flow, scope, inboxCount, extensions } = project;
   // 增量更新（incremental）落到进行中的变更清单所在的对话
@@ -418,12 +422,17 @@ export default function WorkbenchPage({ route }) {
   // 插件开发（ADR-0087）：插件对话是另一类对话，切模式就是换对话；进插件对话、或地址里已经指定了对话时，换对话也写进地址（?c=）
   const convItem = list?.items?.find((c) => c.id === cid) || null;
   const plugin = isPluginConv(convItem);
+  useEffect(() => {
+    if (allowPluginDev || !cid || !isPluginConv(list?.items?.find((c) => c.id === route.query?.c))) return;
+    navigate(pagePath(route.page, pid), { ...route.query, c: cid });
+  }, [allowPluginDev, cid, list, route.page, route.query, pid]);
   const goConversation = useCallback((id, kind) => {
     if (!id) return;
-    conv.setCid(id);
     const toPlugin = kind ? kind === 'plugin' : isPluginConv(list?.items?.find((c) => c.id === id));
+    if (toPlugin && !allowPluginDev) return;
+    conv.setCid(id);
     if (toPlugin || route.query?.c) navigate(pagePath(toPlugin ? 'wb-l2' : route.page, pid), { c: id });
-  }, [conv.setCid, list, route.page, route.query?.c, pid]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [conv.setCid, list, route.page, route.query?.c, pid, allowPluginDev]); // eslint-disable-line react-hooks/exhaustive-deps
   const convOps = useConversationOps(conv, plugin, goConversation);
   const drafts = usePluginDrafts();
   const draftName = plugin ? convItem.plugin : null;
@@ -447,6 +456,7 @@ export default function WorkbenchPage({ route }) {
   const modeSw = useModeSwitch({ ab, openDialog: (d) => setMDialog(typeof d === 'string' ? { kind: d } : d) });
   // 模式菜单（ADR-0087）：选「插件开发」进最近的插件对话（没有就新建）；在插件对话里选陪伴建模、自主构建，先回最近的建模对话再按原来的逻辑切
   const enterPlugin = async (id) => {
+    if (!allowPluginDev) return;
     const plan = planEnterPlugin({ items: list?.items, sessionState: state.session.state, autobuildRunning: !!state.session.autobuild || ab.running });
     if (plan.action === 'busy') { toast(BUSY_TEXT[plan.reason], 'clock'); return; }
     try {
@@ -475,7 +485,7 @@ export default function WorkbenchPage({ route }) {
     const from = cid;
     if (await leavePlugin(null)) pluginReturn.set(window.sessionStorage, pid, from);
   };
-  const returnId = plugin ? null : returnTarget(list?.items, pluginReturn.get(window.sessionStorage, pid));
+  const returnId = !allowPluginDev || plugin ? null : returnTarget(list?.items, pluginReturn.get(window.sessionStorage, pid));
   const mainRef = useRef(null);
   const inc = useIncremental({ route, target: incTarget, conv, state, mainRef });
   const headRef = useRef(null);

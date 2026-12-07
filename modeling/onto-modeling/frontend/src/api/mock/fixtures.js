@@ -30,7 +30,7 @@ export const USERS = {
   local: { username: 'local', display_name: '本机用户', role: 'admin', role_label: '管理员', auth_source: 'local' },
 };
 
-export function clientConfig({ authEnabled = true, registration = true, maintenance = null } = {}) {
+export function clientConfig({ authEnabled = true, registration = true, maintenance = null, pluginDev = false } = {}) {
   return {
     api_version: '1',
     server_version: '2.0.0',
@@ -44,7 +44,7 @@ export function clientConfig({ authEnabled = true, registration = true, maintena
       attachments_per_message: 10, project_import_bytes: 209715200, pack_upload_bytes: 209715200, pack_private_upload_bytes: 20971520, page_size_max: 200,
     },
     material_types: ['.md', '.markdown', '.txt', '.doc', '.docx', '.xls', '.xlsx', '.xlsm', '.csv', '.pdf', '.drawio', '.html', '.htm', '.png', '.jpg', '.jpeg'],
-    features: { drawio: true },
+    features: { drawio: true, plugin_dev: pluginDev },
     billing: { currency: 'CNY' },
   };
 }

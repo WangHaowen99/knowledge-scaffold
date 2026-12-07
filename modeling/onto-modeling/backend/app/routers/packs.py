@@ -75,6 +75,9 @@ def _audit(request: Request, action: str, detail: dict) -> None:
 @router.get("/api/v1/packs/dev-skills/{category}")
 async def download_dev_skill(category: str):
     """PL-27：按分类下载插件开发 skill（ADR-0081）。现打包，zip 最坏约 6 MiB；exporter 和不认识的分类回 404。"""
+    from ..services import plugin_mode
+
+    plugin_mode.require_enabled()
     with _errors():
         filename, data = await asyncio.to_thread(dev_skill.build, deps.workspaces, category)
     return Response(content=data, media_type="application/zip",
