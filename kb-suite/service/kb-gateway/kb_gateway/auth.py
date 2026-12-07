@@ -34,6 +34,7 @@ class Principal:
     # the knowledge bases this call may touch: set by X-KB-Scope on MCP connections and, for a call made
     # for a user, to the ones that user may read; empty means every knowledge base unless ``restricted``
     kb_allowlist: tuple[str, ...] = field(default=())
+    end_user: str | None = None
     restricted: bool = False
     # the user the call is made for (a verified delegation token, see trust.py), None for a bare service key
     user: Any = None

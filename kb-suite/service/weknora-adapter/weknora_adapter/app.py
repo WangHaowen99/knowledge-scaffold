@@ -9,7 +9,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, File, Form, Query, Request, UploadFile
-from fastapi.responses import PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from kb_provider_kit import (
     CONTRACT, Ids, ProviderError, check_bearer, install_error_handler, not_found, page_span, segment, segments,
@@ -20,8 +20,10 @@ from kb_provider_kit.uploads import UploadStore
 from kb_service import postprocess
 
 from . import __version__, legacy_images, mapping
+from .authz_admin import AdminWeKnora, authz_admin_router
+from .authz_sync.runner import background_sync
 from .chunk_stats import ChunkStats
-from .client import WeKnora, get_settings
+from .client import TenantWeKnora, UpstreamError, WeKnora, get_settings
 from .mineru import IMAGE_TYPES as MINERU_IMAGE_TYPES
 from .mineru import Mineru, Store, allowed_hosts
 from .deletions import Deletions
@@ -236,33 +238,51 @@ def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
 
-def create_app(client: WeKnora | None = None) -> FastAPI:
+def create_app(
+    client: WeKnora | None = None,
+    *,
+    admin_client: AdminWeKnora | None = None,
+) -> FastAPI:
     @contextlib.asynccontextmanager
-    async def lifespan(_: FastAPI):
+    async def lifespan(app: FastAPI):
         global _client, _chunks, _mineru, _retrieval, _deletions
         _client = client or WeKnora.from_settings()
         _retrieval = None
         _deletions = Deletions(get_settings().state_dir)
         _chunks = ChunkStats(_list_knowledge, _count_chunks, ttl_s=CHUNK_TTL_S)
-        _mineru = Mineru(_client, Store(get_settings().state_dir))
+        mineru_client = (_client.default or _client) if isinstance(_client, TenantWeKnora) else _client
+        _mineru = Mineru(mineru_client, Store(get_settings().state_dir))
+        owns_admin = admin_client is None
+        admin = admin_client if admin_client is not None else AdminWeKnora.from_settings()
+        app.state.authz_admin = admin
         # WeKnora may still be starting: put the MinerU setting into it in the background
         ensure = asyncio.create_task(_mineru.ensure(), name="weknora-mineru-ensure")
-        yield
-        ensure.cancel()
-        await _chunks.aclose()
-        await _client.aclose()
-        _client = _chunks = _mineru = _retrieval = _deletions = None
+        try:
+            async with background_sync() as runner:
+                app.state.authz_sync = runner
+                yield
+        finally:
+            ensure.cancel()
+            if owns_admin:
+                await admin.aclose()
+            await _chunks.aclose()
+            await _client.aclose()
+            _client = _chunks = _mineru = _retrieval = _deletions = None
 
     app = FastAPI(title="weknora-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
 
     @app.get("/healthz")
-    async def healthz() -> dict:
+    async def healthz():
+        if isinstance(wk(), TenantWeKnora):
+            status, report = await wk().health_report()
+            return JSONResponse(report, status_code=status)
         if not await wk().health():
             raise ProviderError(503, "backend_unavailable", "WeKnora 不可用")
         return {"status": "ok"}
 
     app.include_router(_router())
+    app.include_router(authz_admin_router())
     return app
 
 
@@ -270,6 +290,11 @@ def _router():
     from fastapi import APIRouter
 
     router = APIRouter(prefix="/v1", dependencies=[Depends(authorized)])
+
+    @router.get("/authz-sync/status")
+    async def authz_sync_status(request: Request) -> dict:
+        runner = request.app.state.authz_sync
+        return {"enabled": runner is not None, "latest": runner.latest if runner else None}
 
     @router.get("/capabilities")
     async def capabilities() -> dict:
@@ -325,6 +350,17 @@ def _router():
     @router.get("/kbs")
     async def list_kbs() -> dict:
         listed = await wk().data("GET", "/knowledge-bases") or []
+        if isinstance(wk(), TenantWeKnora):
+            async def view(kb: dict) -> dict | None:
+                try:
+                    return await _kb_view(await _kb(kb["id"]))
+                except UpstreamError as error:
+                    if error.upstream_status not in (401, 404):
+                        raise
+                    return None
+
+            items = await asyncio.gather(*(view(kb) for kb in listed if kb.get("type", "document") == "document"))
+            return {"items": [item for item in items if item is not None]}
         details = await asyncio.gather(*(_kb(k["id"]) for k in listed if k.get("type", "document") == "document"))
         return {"items": list(await asyncio.gather(*(_kb_view(k) for k in details)))}
 
@@ -485,12 +521,13 @@ def _router():
         return await reading.structure(await _l1(doc_id), doc_id, offset=offset, limit=limit, heading=heading)
 
     async def _kb_docs(raw_kb: str) -> list[dict]:
-        body = (
-            await wk().call(
-                "GET", f"/knowledge-bases/{segment(raw_kb)}/knowledge", params={"page": 1, "page_size": DOC_PAGE}
-            )
-            or {}
-        )
+        try:
+            body = await wk().call("GET", f"/knowledge-bases/{segment(raw_kb)}/knowledge",
+                                   params={"page": 1, "page_size": DOC_PAGE}) or {}
+        except UpstreamError as error:
+            if not isinstance(wk(), TenantWeKnora) or error.upstream_status != 401:
+                raise
+            return []
         return [mapping.doc_view(k, ids()) for k in body.get("data") or []]
 
     @router.post("/grep")
@@ -503,14 +540,21 @@ def _router():
                 for k in await wk().data("GET", "/knowledge-bases") or []
                 if k.get("type", "document") == "document"
             ]
+        elif isinstance(wk(), TenantWeKnora):
+            wanted = [kb["id"] for kb in await wk().list_catalog(wanted)]
         docs = [d for kb in wanted for d in await _kb_docs(kb)]
-        return await reading.grep(
-            docs,
-            lambda d: _l1(d["id"]),
-            str(body.get("pattern") or ""),
-            max_results=int(body.get("max_results") or 50),
-            max_lines_per_doc=int(body.get("max_lines_per_doc") or 10),
-        )
+
+        async def read(doc: dict) -> str:
+            try:
+                return await _l1(doc["id"])
+            except UpstreamError as error:
+                if not isinstance(wk(), TenantWeKnora) or error.upstream_status != 401:
+                    raise
+                return ""
+
+        return await reading.grep(docs, read, str(body.get("pattern") or ""),
+                                  max_results=int(body.get("max_results") or 50),
+                                  max_lines_per_doc=int(body.get("max_lines_per_doc") or 10))
 
     @router.get("/documents/{doc_id}/file")
     async def get_file(doc_id: str) -> Response:
@@ -701,9 +745,13 @@ def _router():
             raise ProviderError(400, "bad_request", "query 不能为空")
         top_k = max(1, min(int(body.get("top_k") or 8), 50))
         overrides = mapping.search_overrides(body.get("options"), body.get("rerank"))
-        kbs = await wk().data("GET", "/knowledge-bases") or []
+        requested = [ids().inp(k, "知识库") for k in body.get("kb_ids") or []]
+        if isinstance(wk(), TenantWeKnora):
+            kbs = await wk().list_catalog(requested)
+        else:
+            kbs = await wk().data("GET", "/knowledge-bases") or []
         by_id = {k["id"]: k for k in kbs if k.get("type", "document") == "document"}
-        wanted = [ids().inp(k, "知识库") for k in body.get("kb_ids") or []] or list(by_id)
+        wanted = requested or list(by_id)
         wanted = [k for k in wanted if k in by_id]
         if not wanted:
             return {"query": query, "items": []}

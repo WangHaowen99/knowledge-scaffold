@@ -25,13 +25,15 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import __version__, notes, ops
-from ..auth import CAP_REPROCESS, CAP_RETRIEVE, AuthError, parse_scope_header
+from ..auth import CAP_REPROCESS, CAP_RETRIEVE, AuthError, Principal, narrow, parse_scope_header
+from ..authz import RETRIEVE, VIEW, WRITE, AuthzNotFound
 from ..config import get_settings
 from ..deps import caller, registry
 from ..registry import Backend, UpstreamError
+from ..request_context import DaRoute
 
 logger = logging.getLogger(__name__)
-router = APIRouter(prefix="/v1/tools")
+router = APIRouter(prefix="/v1/tools", route_class=DaRoute)
 
 REQUIRED_HEADERS = ("x-session-id", "x-tenant-id", "x-request-id")
 L1_PAGE_CHARS = 30000
@@ -49,7 +51,7 @@ def _tokens(text: str) -> int:
     return max(1, int(len(text) / 1.5)) if text else 0
 
 
-async def _context(request: Request, capability: str) -> list[str]:
+async def _context(request: Request, capability: str) -> tuple[Principal, list[str]]:
     """The session's knowledge bases (X-Kb-Scope), cut to what the key and, for a bound session, the user may read."""
     missing = [h for h in REQUIRED_HEADERS if not request.headers.get(h)]
     if missing:
@@ -62,7 +64,7 @@ async def _context(request: Request, capability: str) -> list[str]:
         scope = [kb for kb in scope if kb in principal.kb_allowlist]
         if not scope:
             raise AuthError(403, "knowledge base scope is outside the key's allowlist")
-    return scope
+    return narrow(principal, scope), scope
 
 
 def _narrow(scope: list[str], requested: list[str] | None) -> tuple[list[str], str | None]:
@@ -207,10 +209,12 @@ async def _mark_no_text(items: list[dict]) -> bool:
     return any(done)
 
 
-async def _doc_in_scope(scope: list[str], doc_id: str) -> dict | None:
+async def _doc_in_scope(scope: list[str], doc_id: str, principal: Principal | None = None) -> dict | None:
+    await ops.require_end_user(principal, registry().route(doc_id), VIEW)
     doc = await ops.get_document(registry(), doc_id)
     if doc is None or doc.get("kb_id") not in scope:
         return None
+    await ops.require_document(registry(), principal, doc_id, document=doc)
     return doc
 
 
@@ -241,7 +245,7 @@ def _result(hit: dict) -> dict:
     }
 
 
-async def _linked_generic(scope: list[str], page_id: str, seen: set[str]) -> list[dict]:
+async def _linked_generic(scope: list[str], page_id: str, seen: set[str], principal: Principal) -> list[dict]:
     if not page_id.startswith(WIKI_PREFIX):
         return []
     parsed = _split_wiki_id(page_id)
@@ -252,8 +256,12 @@ async def _linked_generic(scope: list[str], page_id: str, seen: set[str]) -> lis
     if not (backend.healthy and backend.has("wiki.read")):
         return []
     try:
+        await ops.require_kb(registry(), principal, kb_id, RETRIEVE)
         page = await backend.json("GET", f"/v1/kbs/{kb_id}/wiki/page", params={"slug": slug},
                                   timeout=get_settings().search_timeout_s)
+        await ops.require_wiki_sources(registry(), principal, backend, kb_id, page, RETRIEVE)
+    except AuthzNotFound:
+        return []
     except UpstreamError as exc:
         # extra pages only: a dead link or a backend hiccup must not cost the search results
         logger.warning("linkedFrom %s failed: %s", page_id, exc.message)
@@ -263,6 +271,14 @@ async def _linked_generic(scope: list[str], page_id: str, seen: set[str]) -> lis
         pid = _wiki_page_id(kb_id, link["slug"])
         if pid in seen:
             continue
+        if ops.protected(principal, backend):
+            try:
+                linked = await backend.json("GET", f"/v1/kbs/{kb_id}/wiki/page", params={"slug": link["slug"]},
+                                            timeout=get_settings().search_timeout_s)
+                await ops.require_wiki_sources(registry(), principal, backend, kb_id, linked, RETRIEVE)
+            except (AuthzNotFound, UpstreamError):
+                if ops.authorization(principal).enforcing:
+                    continue
         seen.add(pid)
         out.append({
             "pageId": pid, "kbId": kb_id, "docId": None, "title": link.get("title"), "score": 0.0, "relevance": 0.0,
@@ -273,26 +289,28 @@ async def _linked_generic(scope: list[str], page_id: str, seen: set[str]) -> lis
 
 
 async def _search_group(backend: Backend, request: Request, scope: list[str], ids: list[str],
-                        body: dict) -> tuple[list[dict], list[str]]:
+                        body: dict, principal: Principal) -> tuple[list[dict], list[str], bool]:
     """One backend's part of a cross-backend kb_search, with what the backend says about it (e.g. a degraded leg).
 
     On the short timeout, so one slow backend cannot sink the call.
     """
 
     timeout = get_settings().search_timeout_s
-    if _native_ok(backend):
+    protected = ops.protected(principal, backend)
+    native = _native_ok(backend) and not (protected and ops.authorization(principal).enforcing)
+    if native:
         headers = {h: request.headers[h] for h in ("x-session-id", "x-request-id") if h in request.headers}
         headers["X-Kb-Scope"] = ",".join(_subset(scope, backend))
         data = await backend.json(
             "POST", "/v1/tools/kb_search", tools=True, headers=headers, json={**body, "kbIds": ids}, timeout=timeout
         )
         if isinstance(data, list):
-            return data, []
+            return data, [], True
         data = data or {}
         if data.get("error"):
             # kb-service answers a search it cannot run (e.g. no embedding model) with 200 {error, code}
             raise UpstreamError(503, str(data.get("code") or "backend_error"), str(data["error"]), backend.id)
-        return data.get("results", []), [str(data["message"])] if data.get("message") else []
+        return data.get("results", []), [str(data["message"])] if data.get("message") else [], True
     page_types = set(body.get("pageTypes") or [])
     want_chunks = not page_types or bool(page_types & STRUCTURE_TYPES)
     want_wiki = (not page_types or bool(page_types & WIKI_DA_TYPES)) and backend.has("wiki.read")
@@ -300,7 +318,7 @@ async def _search_group(backend: Backend, request: Request, scope: list[str], id
     outcome = await ops.search(
         registry(), ids,
         {"query": str(body.get("query") or ""), "min_score": body.get("minScore"), "include_wiki": want_wiki},
-        max(1, min(top_k, ops.SEARCH_MAX_TOP_K)), fan_out=True,
+        max(1, min(top_k, ops.SEARCH_MAX_TOP_K)), fan_out=True, principal=principal, selected=[(backend, ids)],
     )
     results = []
     for hit in outcome.hits:
@@ -310,23 +328,39 @@ async def _search_group(backend: Backend, request: Request, scope: list[str], id
         result = _result(hit)
         if is_wiki and page_types and result["pageType"] not in page_types:
             continue
-        results.append(result)
-    return results, outcome.warnings
+        results.append(hit)
+    return results, outcome.warnings, False
+
+
+def _native_hits(data: Any, *, grep: bool = False) -> list[dict]:
+    entries = (data.get("matches" if grep else "results") or []) if isinstance(data, dict) else data
+    return [{"kb_id": entry.get("kbId"), "chunk_type": "wiki_page" if entry.get("level") == "wiki"
+             or entry.get("pageType") in WIKI_DA_TYPES else "text", "wiki_sources": entry.get("sourceDocIds"),
+             "wiki_slug": entry.get("wikiSlug")} for entry in entries or [] if isinstance(entry, dict)]
 
 
 @router.post("/kb_search")
 @_flags_instructions
 async def kb_search(request: Request) -> Response:
-    scope = await _context(request, CAP_RETRIEVE)
+    principal, scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     kb_ids, warning = _narrow(scope, body.get("kbIds"))
     if not kb_ids:
         return JSONResponse({"results": [], "total": 0, "message": warning or "所选知识库都不在会话范围内"})
-    groups = [(registry().by_id[bid], ids) for bid, ids in registry().group(kb_ids).items()]
-    if len(groups) == 1 and _native_ok(groups[0][0]) and not warning:
+    groups = await ops.retrieval_groups(registry(), kb_ids, principal)
+    if not groups:
+        return JSONResponse({"results": [], "total": 0, **({"message": warning} if warning else {})})
+    policy = ops.authorization(principal)
+    if policy is not None and policy.enforcing:
+        scope = [kb_id for _, ids in groups for kb_id in ids]
+    enforcing_authz = policy is not None and policy.enforcing and groups[0][0].config.authz
+    single_native = len(groups) == 1 and _native_ok(groups[0][0])
+    if single_native and not warning and not enforcing_authz:
         backend, ids = groups[0]
 
         async def down_note(data: Any) -> Any:
+            if ops.protected(principal, backend):
+                await ops.filter_hits(registry(), principal, groups, [(backend, hit) for hit in _native_hits(data)])
             return _with_down_kbs(data, scope)
 
         try:
@@ -337,20 +371,27 @@ async def kb_search(request: Request) -> Response:
             return JSONResponse(_with_down_kbs([], scope, [notes.exc_ref(registry(), kb, exc) for kb in ids]))
     top_k = int(body.get("topK") or 20)
     outcomes = await asyncio.gather(
-        *(_search_group(b, request, scope, ids, body) for b, ids in groups), return_exceptions=True
+        *(_search_group(b, request, scope, ids, body, principal) for b, ids in groups), return_exceptions=True
     )
     lists, missed, said = [], [], [warning] if warning else []
+    review = []
     for (backend, ids), outcome in zip(groups, outcomes):
         if isinstance(outcome, Exception):
             logger.warning("kb_search on %s failed: %s", backend.id, getattr(outcome, "message", outcome))
             missed.extend(notes.exc_ref(registry(), kb, outcome) for kb in ids)
         else:
-            lists.append(outcome[0])
+            hits, _, native = outcome
+            if backend.config.authz and policy is not None:
+                review.extend((backend, hit) for hit in (_native_hits(hits) if native else hits))
+            lists.append((hits, native))
             said.extend(f"{backend.config.label}：{w}" if len(groups) > 1 else w for w in outcome[1])
-    results = ops.rrf_merge(lists, top_k) if lists else []
+    kept = {id(hit) for _, hit in await ops.filter_hits(registry(), principal, groups, review)}
+    removed = {id(hit) for _, hit in review} - kept
+    results = ops.rrf_merge([hits if native else [_result(hit) for hit in hits
+                             if id(hit) not in removed] for hits, native in lists], top_k) if lists else []
     if body.get("linkedFrom"):
         seen = {r["pageId"] for r in results}
-        results.extend(await _linked_generic(scope, str(body["linkedFrom"]), seen))
+        results.extend(await _linked_generic(scope, str(body["linkedFrom"]), seen, principal))
     payload: Any = {"results": results, "total": len(results), "message": "；".join(said)} if said else results
     annotated = _with_down_kbs(payload, scope, missed)
     return JSONResponse(payload if annotated is None else annotated)
@@ -364,10 +405,10 @@ def _da_anchors(win: dict) -> list[dict]:
              "sectionTitle": a["section_title"]} for a in win.get("anchors") or []]
 
 
-async def _expand_batch(scope: list[str], doc_ids: list[str]) -> dict:
+async def _expand_batch(scope: list[str], doc_ids: list[str], principal: Principal) -> dict:
     async def one(doc_id: str) -> dict:
         try:
-            return await _expand_outline(scope, doc_id)
+            return await _expand_outline(scope, doc_id, principal)
         except UpstreamError as exc:
             if notes.reportable(exc):
                 return {"docId": doc_id, **_tool_error(exc, f"文档 {doc_id} ")}
@@ -377,8 +418,8 @@ async def _expand_batch(scope: list[str], doc_ids: list[str]) -> dict:
     return {"mode": "batch", "totalDocs": len(doc_ids), "results": list(results)}
 
 
-async def _expand_outline(scope: list[str], doc_id: str) -> dict:
-    doc = await _doc_in_scope(scope, doc_id)
+async def _expand_outline(scope: list[str], doc_id: str, principal: Principal) -> dict:
+    doc = await _doc_in_scope(scope, doc_id, principal)
     if doc is None:
         return {"docId": doc_id, "error": "文档不存在或不在会话范围内"}
     win = await ops.structure(registry(), doc_id, limit=0)
@@ -392,7 +433,7 @@ async def _expand_outline(scope: list[str], doc_id: str) -> dict:
     return out
 
 
-async def _expand_one(scope: list[str], body: dict) -> dict:
+async def _expand_one(scope: list[str], body: dict, principal: Principal) -> dict:
     level = body.get("targetLevel")
     doc_id = body.get("docId")
     if body.get("pageId"):
@@ -401,7 +442,7 @@ async def _expand_one(scope: list[str], body: dict) -> dict:
     if not doc_id:
         return {"error": "需要 pageId、docId 或 docIds"}
     level = level if level in LEVEL_TYPES else "L1"
-    doc = await _doc_in_scope(scope, doc_id)
+    doc = await _doc_in_scope(scope, doc_id, principal)
     if doc is None:
         return {"error": f"文档不存在或不在会话范围内: {doc_id}"}
     if doc.get("parse_status") != "completed":
@@ -465,7 +506,7 @@ async def _expand_one(scope: list[str], body: dict) -> dict:
 @router.post("/expand")
 @_flags_instructions
 async def expand(request: Request) -> Response:
-    scope = await _context(request, CAP_RETRIEVE)
+    principal, scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     doc_ids = [str(d) for d in body.get("docIds") or []]
     targets = doc_ids or [_split_page_id(str(body.get("pageId") or body.get("docId") or ""))[0]]
@@ -478,9 +519,14 @@ async def expand(request: Request) -> Response:
     try:
         if len(owners) == 1:
             backend = registry().by_id[owners.pop()]
-            if _native_ok(backend):
+            await ops.require_end_user(principal, backend, VIEW)
+            if _native_ok(backend) and not ops.protected(principal, backend):
                 return await _native(backend, request, scope, body, annotate=no_text)
-        result = await (_expand_batch(scope, doc_ids) if doc_ids else _expand_one(scope, body))
+            if _native_ok(backend) and not ops.authorization(principal).enforcing:
+                for doc_id in targets[:20]:
+                    await _doc_in_scope(scope, doc_id, principal)
+                return await _native(backend, request, scope, body, annotate=no_text)
+        result = await (_expand_batch(scope, doc_ids, principal) if doc_ids else _expand_one(scope, body, principal))
     except UpstreamError as exc:
         if not notes.reportable(exc):
             raise
@@ -517,7 +563,7 @@ def _grep_failed(pattern: str, scope: list[str], kb_ids: list[str], exc: Upstrea
 @router.post("/doc_grep")
 @_flags_instructions
 async def doc_grep(request: Request) -> Response:
-    scope = await _context(request, CAP_RETRIEVE)
+    principal, scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     pattern = str(body.get("pattern") or "")
     if not pattern:
@@ -527,23 +573,32 @@ async def doc_grep(request: Request) -> Response:
         return JSONResponse({"pattern": pattern, "total": 0, "matches": [], "message": warning})
     max_lines = max(1, min(int(body.get("maxLinesPerPage") or DEFAULT_GREP_LINES), ops.GREP_MAX_LINES_PER_DOC))
     max_results = max(1, min(int(body.get("maxResults") or DEFAULT_GREP_RESULTS), ops.GREP_MAX_RESULTS))
-    owners = {registry().route(kb).id for kb in kb_ids}
-    if len(owners) == 1 and not warning:
-        backend = registry().by_id[next(iter(owners))]
-        if _native_ok(backend):
+    groups = await ops.retrieval_groups(registry(), kb_ids, principal)
+    policy = ops.authorization(principal)
+    if policy is not None and policy.enforcing:
+        scope = kb_ids = [kb_id for _, ids in groups for kb_id in ids]
+    if len(groups) == 1 and not warning:
+        backend, _ = groups[0]
+        if _native_ok(backend) and not (policy is not None and policy.enforcing and backend.config.authz):
+            async def annotate(data: Any) -> Any:
+                if ops.protected(principal, backend):
+                    await ops.filter_hits(registry(), principal, groups,
+                                          [(backend, hit) for hit in _native_hits(data, grep=True)])
+                return await _grep_notes(data, scope, max_lines, max_results)
+
             try:
                 return await _native(
                     backend,
                     request,
                     scope,
                     {**body, "maxResults": max_results, "maxLinesPerPage": max_lines},
-                    annotate=lambda data: _grep_notes(data, scope, max_lines, max_results),
+                    annotate=annotate,
                 )
             except UpstreamError as exc:
                 return JSONResponse(_grep_failed(pattern, scope, kb_ids, exc))
     try:
         result = ops.grep_view(await ops.grep(registry(), kb_ids, pattern, max_results=max_results,
-                                              max_lines_per_doc=max_lines))
+                                              max_lines_per_doc=max_lines, principal=principal, selected=groups))
     except UpstreamError as exc:
         return JSONResponse(_grep_failed(pattern, scope, kb_ids, exc))
     result.update(
@@ -576,12 +631,13 @@ def _file_type_label(ext: str) -> str:
     return ext.upper() or "Unknown"
 
 
-async def _wiki_page(scope: list[str], page_id: str) -> dict:
+async def _wiki_page(scope: list[str], page_id: str, principal: Principal) -> dict:
     parsed = _split_wiki_id(page_id)
     if parsed is None or parsed[0] not in scope:
         return {"error": f"Page not found: {page_id}"}
     kb_id, slug = parsed
     backend = registry().route(kb_id)
+    await ops.require_kb(registry(), principal, kb_id, VIEW)
     if not backend.has("wiki.read"):
         return {"error": f"{backend.config.label} 没有 Wiki 页面"}
     try:
@@ -590,6 +646,7 @@ async def _wiki_page(scope: list[str], page_id: str) -> dict:
         if exc.status == 404:
             return {"error": f"Page not found: {page_id}"}
         raise
+    await ops.require_wiki_sources(registry(), principal, backend, kb_id, page)
     content = page.get("content") or ""
     return {
         "id": page_id,
@@ -612,9 +669,9 @@ async def _wiki_page(scope: list[str], page_id: str) -> dict:
     }
 
 
-async def _doc_page(scope: list[str], page_id: str) -> dict:
+async def _doc_page(scope: list[str], page_id: str, principal: Principal) -> dict:
     doc_id, level = _split_page_id(page_id)
-    doc = await _doc_in_scope(scope, doc_id)
+    doc = await _doc_in_scope(scope, doc_id, principal)
     if doc is None:
         return {"error": f"Page not found: {page_id}"}
     level = level or "L1"
@@ -691,27 +748,37 @@ def _documents_view(kb_id: str, docs: list[dict]) -> dict:
     return out
 
 
-async def _browse(request: Request, scope: list[str], body: dict) -> Response:
+async def _browse(request: Request, scope: list[str], body: dict, principal: Principal) -> Response:
     page_id = str(body.get("pageId") or "")
     if page_id:
         target = page_id.removeprefix(WIKI_PREFIX)
         parsed = _split_wiki_id(page_id) if page_id.startswith(WIKI_PREFIX) else None
-        owner = registry().route(parsed[0] if parsed else _split_page_id(target)[0])
+        doc_id = _split_page_id(target)[0]
+        owner = registry().route(parsed[0] if parsed else doc_id)
+        await ops.require_end_user(principal, owner, VIEW, resource_id=parsed[0] if parsed else None)
         if _native_ok(owner) and parsed is None:
 
             async def no_text(data: Any) -> Any:
                 page = notes.page_candidate(data)
                 return data if page is not None and await _mark_no_text([page]) else None
 
-            return await _native(owner, request, scope, body, annotate=no_text)
-        return JSONResponse(await (_wiki_page(scope, page_id) if parsed else _doc_page(scope, page_id)))
+            if not ops.protected(principal, owner):
+                return await _native(owner, request, scope, body, annotate=no_text)
+            if not ops.authorization(principal).enforcing:
+                await _doc_in_scope(scope, doc_id, principal)
+                return await _native(owner, request, scope, body, annotate=no_text)
+            if page_id.startswith(WIKI_PREFIX):
+                raise AuthzNotFound()
+        page = _wiki_page(scope, page_id, principal) if parsed else _doc_page(scope, page_id, principal)
+        return JSONResponse(await page)
     kb_id = body.get("kbId")
     if not kb_id:
         return JSONResponse({"error": "需要 kbId 或 pageId"})
     if kb_id not in scope:
         return JSONResponse({"error": f"知识库不在会话范围内: {kb_id}"})
     owner = registry().route(kb_id)
-    if _native_ok(owner):
+    await ops.require_kb(registry(), principal, kb_id, VIEW)
+    if _native_ok(owner) and not (ops.protected(principal, owner) and ops.authorization(principal).enforcing):
 
         async def down_note(data: Any) -> Any:
             return _with_down_kbs(data, scope)
@@ -728,10 +795,10 @@ async def _browse(request: Request, scope: list[str], body: dict) -> Response:
 @router.post("/wiki_browse")
 @_flags_instructions
 async def wiki_browse(request: Request) -> Response:
-    scope = await _context(request, CAP_RETRIEVE)
+    principal, scope = await _context(request, CAP_RETRIEVE)
     body = await request.json()
     try:
-        return await _browse(request, scope, body)
+        return await _browse(request, scope, body, principal)
     except UpstreamError as exc:
         if not notes.reportable(exc):
             raise
@@ -747,13 +814,18 @@ async def wiki_browse(request: Request) -> Response:
 
 @router.post("/reprocess_document")
 async def reprocess_document(request: Request) -> Response:
-    scope = await _context(request, CAP_REPROCESS)
+    principal, scope = await _context(request, CAP_REPROCESS)
     body = await request.json()
     doc_id = str(body.get("docId") or "")
     backend = registry().route(doc_id)
+    await ops.require_end_user(principal, backend, WRITE)
     # checked before forwarding: a readonly backend keeps tools.da but loses documents.reprocess
     if not backend.has("documents.reprocess"):
         return JSONResponse({"error": f"{backend.config.label} 不支持重新处理文档"})
+    document = None
+    if ops.protected(principal, backend):
+        document = await ops.write_target(backend, f"/v1/documents/{doc_id}")
+        await ops.require_document(registry(), principal, doc_id, WRITE, document=document)
     note = _processor_note(backend, body)
     if _native_ok(backend):
 
@@ -764,8 +836,8 @@ async def reprocess_document(request: Request) -> Response:
             return None
 
         return await _native(backend, request, scope, body, annotate=say_processor)
-    doc = await _doc_in_scope(scope, doc_id)
-    if doc is None:
+    doc = document or await _doc_in_scope(scope, doc_id)
+    if doc is None or doc.get("kb_id") not in scope:
         return JSONResponse({"error": f"文档不存在或不在会话范围内: {doc_id}"})
     try:
         await backend.json("POST", f"/v1/documents/{doc_id}/reprocess")
@@ -781,8 +853,10 @@ def _processor_note(backend: Backend, body: dict) -> str | None:
     processor = str(body.get("processor") or "").strip()
     if not processor:
         return None
-    return (f"{backend.config.label} 不能按请求指定处理器（{processor}），本次按该知识库配置的默认方式重新处理；"
-            f"回答里不要说用了 {processor}")
+    return (
+        f"{backend.config.label} 不能按请求指定处理器（{processor}），本次按该知识库配置的默认方式重新处理；"
+        f"回答里不要说用了 {processor}"
+    )
 
 
 # ---- tool spec ------------------------------------------------------------
@@ -793,13 +867,22 @@ def _op(name: str, summary: str, properties: dict, required: list[str]) -> dict:
         {"name": h, "in": "header", "required": h != "X-Kb-Scope", "schema": {"type": "string"}}
         for h in ("X-Session-Id", "X-Tenant-Id", "X-Kb-Scope", "X-Request-Id")
     ]
-    return {"post": {
-        "operationId": name, "summary": summary, "description": summary, "parameters": headers,
-        "requestBody": {"required": True, "content": {"application/json": {
-            "schema": {"type": "object", "properties": properties, "required": required}}}},
-        "responses": {"200": {"description": "tool result", "content": {"application/json": {"schema": {}}}}},
-        "x-max-duration": {"defaultMs": 120000, "maxMs": 120000},
-    }}
+    return {
+        "post": {
+            "operationId": name,
+            "summary": summary,
+            "description": summary,
+            "parameters": headers,
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": {"type": "object", "properties": properties, "required": required}}
+                },
+            },
+            "responses": {"200": {"description": "tool result", "content": {"application/json": {"schema": {}}}}},
+            "x-max-duration": {"defaultMs": 120000, "maxMs": 120000},
+        }
+    }
 
 
 def tool_spec(base_url: str = "") -> dict:
@@ -815,24 +898,46 @@ def tool_spec(base_url: str = "") -> dict:
             "语义搜索知识库（可跨多个知识后端，按排名融合）。返回 L1 结构化正文命中（含 pageId/docId/anchorId 与原文定位）"
             "和 Wiki 页面（pageType 为 entity/concept/overview）；linkedFrom 追加某 Wiki 页面链接到的页面。"
             "有知识库因所在后端不可用没有检索时，返回 {results, total, message, unavailableKbs}，回答要告诉用户这些库没有查到。",
-            {"query": s, "kbIds": a, "topK": n, "linkedFrom": s, "pageTypes": a, "minScore": n}, ["query"]),
+            {"query": s, "kbIds": a, "topK": n, "linkedFrom": s, "pageTypes": a, "minScore": n},
+            ["query"],
+        ),
         "/v1/tools/expand": _op(
-            "expand", "逐层展开文档内容（L0 摘要 / L1 结构化 Markdown / L2 解析定位数据）。L1 返回 anchors，锚点 ID 须逐字复制。"
+            "expand",
+            "逐层展开文档内容（L0 摘要 / L1 结构化 Markdown / L2 解析定位数据）。L1 返回 anchors，锚点 ID 须逐字复制。"
             "noText=true 表示文件没有可识别的文字（扫描件或图片），内容查不到，如实说明。",
-            {"pageId": s, "docId": s, "docIds": a, "kbId": s, "targetLevel": s, "format": s, "heading": s,
-             "tokenBudget": n, "offset": n}, []),
+            {
+                "pageId": s,
+                "docId": s,
+                "docIds": a,
+                "kbId": s,
+                "targetLevel": s,
+                "format": s,
+                "heading": s,
+                "tokenBudget": n,
+                "offset": n,
+            },
+            [],
+        ),
         "/v1/tools/doc_grep": _op(
-            "doc_grep", "在知识库文档的 L1 正文中按正则或字面量逐行查找，穷尽扫描。每篇最多返回 maxLinesPerPage 行（默认 10，"
+            "doc_grep",
+            "在知识库文档的 L1 正文中按正则或字面量逐行查找，穷尽扫描。每篇最多返回 maxLinesPerPage 行（默认 10，"
             "最大 100）；某篇被截断时该篇 truncated=true，message 写明还有多少处没有返回，按提示调大参数或缩小范围再查。",
-            {"pattern": s, "kbIds": a, "pageTypes": a, "maxResults": n, "maxLinesPerPage": n}, ["pattern"]),
+            {"pattern": s, "kbIds": a, "pageTypes": a, "maxResults": n, "maxLinesPerPage": n},
+            ["pattern"],
+        ),
         "/v1/tools/wiki_browse": _op(
             "wiki_browse",
             "浏览知识库：listDocuments=true 返回全部文档与 L0 摘要；pageId 返回页面内容（wiki: 开头的是 Wiki 页面，带链接关系）；"
             "仅 kbId 列出页面，可按 pageType（abstract/structure_md/entity/concept/overview）过滤。",
-            {"pageId": s, "kbId": s, "pageType": s, "listDocuments": b}, []),
+            {"pageId": s, "kbId": s, "pageType": s, "listDocuments": b},
+            [],
+        ),
         "/v1/tools/reprocess_document": _op(
-            "reprocess_document", "重新解析并索引一个文档（异步排队）。",
-            {"kbId": s, "docId": s, "processor": s, "force": b}, ["docId"]),
+            "reprocess_document",
+            "重新解析并索引一个文档（异步排队）。",
+            {"kbId": s, "docId": s, "processor": s, "force": b},
+            ["docId"],
+        ),
     }
     spec = {"openapi": "3.0.3", "info": {"title": "kb-gateway DA tools", "version": __version__}, "paths": paths}
     if base_url:

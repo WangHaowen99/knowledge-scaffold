@@ -14,9 +14,11 @@ import re
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 
+from .. import ops
 from ..access import MANAGE
 from ..auth import CAP_RETRIEVE, AuthError, Principal
-from ..deps import authorize, caller, need, on_kb, state
+from ..authz import META
+from ..deps import authorize, caller, governed, need, on_kb, registry, state
 
 router = APIRouter(prefix="/v1")
 _SESSION_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
@@ -30,6 +32,9 @@ def _user(principal: Principal):
 
 @router.get("/kbs/{kb_id}/access")
 async def get_access(kb_id: str, principal: Principal = Depends(on_kb(CAP_RETRIEVE))) -> dict:
+    if governed(kb_id):
+        await ops.require_kb(registry(), principal, kb_id, META)
+        return {"kb_id": kb_id, "managed_by": "authz", "role": None}
     access = state().access.get(kb_id)
     out = access.as_dict()
     if principal.user is not None:
@@ -41,6 +46,8 @@ async def get_access(kb_id: str, principal: Principal = Depends(on_kb(CAP_RETRIE
 async def put_access(kb_id: str, request: Request) -> dict:
     principal = await caller(request, CAP_RETRIEVE)
     user = _user(principal)
+    if governed(kb_id):
+        raise AuthError(409, "这个知识库的权限在知识后端（如 WeKnora）里维护，请到后端界面或权限控制面修改")
     authorize(principal, kb_id, MANAGE, request.url.path)
     access = state().access.update(kb_id, user, await request.json())
     state().audit.write(user, principal.name, "share", kb_id, "allowed",

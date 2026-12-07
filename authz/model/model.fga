@@ -1,0 +1,75 @@
+model
+  schema 1.1
+
+type user
+
+type agent
+  relations
+    define p_invoke: [role_assignment#assignee]
+    define invoke: p_invoke
+
+type group
+  relations
+    # R-30 尚未定案；阶段 A 先支持 WeKnora 分级组所需的组嵌套。
+    define member: [user, agent, group#member]
+
+type role_assignment
+  relations
+    define assignee: [user, agent, agent with not_expired, group#member]
+
+type space
+  relations
+    define p_meta: [role_assignment#assignee]
+    define p_asset_create: [role_assignment#assignee]
+    define p_configure: [role_assignment#assignee]
+    define p_grant: [role_assignment#assignee]
+    define p_delete: [role_assignment#assignee]
+    define meta: p_meta
+    define asset_create: p_asset_create
+    define configure: p_configure
+    define grant: p_grant
+    define delete: p_delete
+
+    # 库权限可以授在空间上。同名动作单独命名，避免将空间权限继承为库权限。
+    define p_kb_meta: [role_assignment#assignee]
+    define p_retrieve: [role_assignment#assignee]
+    define p_view: [role_assignment#assignee]
+    define p_export: [role_assignment#assignee]
+    define p_write: [role_assignment#assignee]
+    define p_kb_configure: [role_assignment#assignee]
+    define p_kb_grant: [role_assignment#assignee]
+    define p_kb_delete: [role_assignment#assignee]
+    define kb_meta: p_kb_meta
+    define retrieve: p_retrieve
+    define view: p_view
+    define export: p_export and view
+    define write: p_write
+    define kb_configure: p_kb_configure
+    define kb_grant: p_kb_grant
+    define kb_delete: p_kb_delete
+
+type kb
+  relations
+    define space: [space]
+    define p_meta: [role_assignment#assignee]
+    define p_retrieve: [role_assignment#assignee]
+    define p_view: [role_assignment#assignee]
+    define p_export: [role_assignment#assignee]
+    define p_write: [role_assignment#assignee]
+    define p_configure: [role_assignment#assignee]
+    define p_grant: [role_assignment#assignee]
+    define p_delete: [role_assignment#assignee]
+    define meta: p_meta or kb_meta from space
+    define retrieve: p_retrieve or retrieve from space
+    define view: p_view or view from space
+    # 查看和导出授权可来自不同层级，最后在被判定的库上取交集。
+    define export_grant: p_export or p_export from space
+    define export: export_grant and view
+    define write: p_write or write from space
+    define configure: p_configure or kb_configure from space
+    define grant: p_grant or kb_grant from space
+    define delete: p_delete or kb_delete from space
+
+condition not_expired(current_time: timestamp, expires_at: timestamp) {
+  current_time <= expires_at
+}

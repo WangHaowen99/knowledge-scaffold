@@ -4,14 +4,16 @@ import contextlib
 import logging
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .. import __version__, mineru
 from ..auth import AuthError, KeyRing, parse_keys
+from ..authz import END_USER_TOKEN_REQUIRED_CODE, AuthzNotFound, AuthzUnavailable, EndUserTokenRequired
 from ..config import get_settings, load_backends
 from ..deps import State, set_state, state
 from ..trust import Trust, Verifier
 from ..registry import Registry, UpstreamError
+from ..request_context import REQUEST_ID, RequestIdMiddleware
 from . import da_tools, knowledge_context, management, trust_api
 from .mcp_server import AuthenticatedMcpApp, mcp
 
@@ -41,11 +43,14 @@ async def lifespan(app: FastAPI):
     for backend in registry.backends:
         logger.info("backend %s (%s): %s", backend.id, backend.type, "ok" if backend.healthy else backend.last_error)
     registry.start(settings.refresh_interval_s)
-    async with mcp.session_manager.run():
-        yield
-    registry.on_ready.remove(hand_over)
-    await registry.close()
-    set_state(None)
+    try:
+        async with mcp.session_manager.run():
+            yield
+    finally:
+        registry.on_ready.remove(hand_over)
+        await state().authz.close()
+        await registry.close()
+        set_state(None)
 
 
 def trust_from(settings) -> Trust:
@@ -61,6 +66,13 @@ def create_app(gateway: State | None = None) -> FastAPI:
 
     app = FastAPI(title="kb-gateway", version=__version__, lifespan=lifespan)
     app.state.gateway = gateway
+    app.add_middleware(RequestIdMiddleware)
+
+    @app.exception_handler(Exception)
+    async def _internal_error(request: Request, exc: Exception) -> PlainTextResponse:
+        identifier = getattr(request.state, "request_id", None)
+        headers = {REQUEST_ID: identifier} if identifier else None
+        return PlainTextResponse("Internal Server Error", status_code=500, headers=headers)
 
     @app.exception_handler(AuthError)
     async def _auth_error(_: Request, exc: AuthError) -> JSONResponse:
@@ -71,12 +83,26 @@ def create_app(gateway: State | None = None) -> FastAPI:
         extra = {**exc.details, **({"backend": exc.backend} if exc.backend else {})}
         return JSONResponse(_error(exc.code, exc.message, **extra), status_code=exc.status)
 
+    @app.exception_handler(AuthzUnavailable)
+    async def _authz_error(_: Request, exc: AuthzUnavailable) -> JSONResponse:
+        return JSONResponse(_error("authz_unavailable", str(exc)), status_code=503)
+
+    @app.exception_handler(AuthzNotFound)
+    async def _authz_not_found(_: Request, exc: AuthzNotFound) -> JSONResponse:
+        return JSONResponse(_error("not_found", str(exc)), status_code=404)
+
+    @app.exception_handler(EndUserTokenRequired)
+    async def _end_user_token_required(_: Request, exc: EndUserTokenRequired) -> JSONResponse:
+        return JSONResponse(_error(END_USER_TOKEN_REQUIRED_CODE, str(exc)), status_code=401)
+
     @app.get("/healthz")
     async def healthz() -> dict:
-        registry = state().registry
+        gateway = state()
+        registry = gateway.registry
         return {
             "status": "ok",
             "version": __version__,
+            "authz_mode": gateway.authz.settings.authz_mode,
             "backends": {b.id: "ok" if b.healthy else "unavailable" for b in registry.backends if b.visible},
         }
 

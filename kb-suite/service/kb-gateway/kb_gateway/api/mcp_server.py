@@ -21,10 +21,15 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from .. import notes, ops
 from ..auth import CAP_RETRIEVE, AuthError, Principal, default_scope, narrow, parse_scope_header
+from ..authz import RETRIEVE, VIEW, AuthzNotFound, AuthzUnavailable, EndUserTokenRequired
 from ..deps import registry, resolve
 from ..registry import UpstreamError
+from ..request_context import operation
 
 _principal: contextvars.ContextVar[Principal | None] = contextvars.ContextVar("kbgw_mcp_principal", default=None)
+_authz_failure: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "kbgw_mcp_authz_failure", default=None
+)
 
 INSTRUCTIONS = (
     "知识库工具。先用 list_knowledge_bases 看有哪些知识库，用 search_knowledge 检索相关片段，"
@@ -55,11 +60,26 @@ TOOL_BUDGET_S = 25.0
 def _within_budget(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
     @functools.wraps(tool)
     async def wrapper(*args, **kwargs) -> str:
+        token = operation.set(f"mcp:{tool.__name__}")
         try:
             return await asyncio.wait_for(tool(*args, **kwargs), TOOL_BUDGET_S)
+        except (AuthzNotFound, AuthzUnavailable, EndUserTokenRequired) as exc:
+            failure = _authz_failure.get()
+            if failure is not None:
+                if isinstance(exc, AuthzUnavailable):
+                    failure.append(503)
+                elif isinstance(exc, EndUserTokenRequired):
+                    failure.append(401)
+                else:
+                    failure.append(404)
+            raise
         except asyncio.TimeoutError:
-            return (f"这次查询超过 {int(TOOL_BUDGET_S)} 秒没有完成，已停止，结果不完整。"
-                    "可以缩小知识库范围或换更具体的查询再试；回答时要告诉用户这次没有查到。")
+            return (
+                f"这次查询超过 {int(TOOL_BUDGET_S)} 秒没有完成，已停止，结果不完整。"
+                "可以缩小知识库范围或换更具体的查询再试；回答时要告诉用户这次没有查到。"
+            )
+        finally:
+            operation.reset(token)
 
     return wrapper
 
@@ -111,8 +131,9 @@ def _error(exc: UpstreamError, scope: list[str] | None = None) -> str:
 
     if exc.code in notes.PATTERN_CODES:
         return f"查找条件无效：{exc.message}"
-    if scope and notes.reportable(exc):
-        return notes.unavailable_message([notes.exc_ref(registry(), kb, exc) for kb in scope])
+    named = _diagnostic_scope(scope or [])
+    if named and notes.reportable(exc):
+        return notes.unavailable_message([notes.exc_ref(registry(), kb, exc) for kb in named])
     backend = registry().by_id.get(exc.backend)
     label = backend.config.label if backend else "知识服务"
     if notes.is_down(exc):
@@ -134,12 +155,19 @@ def _missed(scope: list[str], failed: list[dict]) -> str:
 
     if not failed:
         return ""
-    refs = notes.on_failed(registry(), scope, failed) if scope else []
+    refs = notes.on_failed(registry(), _diagnostic_scope(scope), failed) if scope else []
     return notes.unavailable_message(refs) if refs else notes.backends_message(registry(), failed)
 
 
+def _diagnostic_scope(scope: list[str]) -> list[str]:
+    policy = ops.authorization(_principal.get())
+    if policy is None or not policy.enforcing:
+        return scope
+    return [kb_id for kb_id in scope if not registry().route(kb_id).config.authz]
+
+
 def _kb_label(kb_id: str) -> str:
-    """"知识库名（kb_id，后端）": which knowledge base and backend a hit came from, so answers name it right."""
+    """ "知识库名（kb_id，后端）": which knowledge base and backend a hit came from, so answers name it right."""
 
     backend = registry().route(kb_id)
     name = backend.kb_names.get(kb_id)
@@ -150,8 +178,12 @@ def _kb_entry(kb: dict) -> dict:
     description = kb.get("description") or ""
     if len(description) > LIST_DESCRIPTION_CHARS:
         description = description[:LIST_DESCRIPTION_CHARS] + "…"
-    return {"id": kb["id"], "name": kb.get("name"), "description": description,
-            "documents": int((kb.get("stats") or {}).get("completed") or 0)}
+    return {
+        "id": kb["id"],
+        "name": kb.get("name"),
+        "description": description,
+        "documents": int((kb.get("stats") or {}).get("completed") or 0),
+    }
 
 
 @mcp.tool()
@@ -165,7 +197,7 @@ async def list_knowledge_bases() -> str:
     """
 
     principal = _caller()
-    items, unavailable = await ops.list_kbs(registry())
+    items, unavailable = await ops.list_kbs(registry(), principal)
     if principal.scoped:
         items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
     groups: dict[str, list[dict]] = {}
@@ -187,15 +219,20 @@ async def list_knowledge_bases() -> str:
     down = []
     for u in unavailable:
         backend = registry().by_id.get(u["id"])
-        known = dict(backend.kb_names) if backend else {}
+        known = {kb["id"]: kb["name"] for kb in u["knowledge_bases"]}
         if principal.scoped:
             if backend is None or not any(registry().route(kb) is backend for kb in principal.kb_allowlist):
                 continue  # this connection cannot see that backend's knowledge bases anyway
             known = {k: v for k, v in known.items() if k in principal.kb_allowlist}
-        down.append({"backend": u["label"], "last_seen_knowledge_bases": list(known.values())[:LIST_MAX_KBS]})
+        down.append({
+            "backend": u["label"],
+            "last_seen_knowledge_bases": list(known.values())[:LIST_MAX_KBS],
+            **({"code": u["code"], "error": u["error"]} if u.get("code") else {}),
+        })
     if down:
-        summary += ("另有知识后端当前不可用，其上的知识库没有计入、也检索不到："
-                    + "、".join(d["backend"] for d in down) + "。")
+        summary += (
+            "另有知识后端当前不可用，其上的知识库没有计入、也检索不到：" + "、".join(d["backend"] for d in down) + "。"
+        )
     if items:
         summary += "用户要求列出知识库时，按后端逐个写出全部库名。"
     out: dict = {"summary": summary, "total": len(items), "backends": backends}
@@ -211,7 +248,9 @@ async def search_knowledge(query: str, kb_ids: list[str] | None = None, top_k: i
 
     scope = _scope(kb_ids)
     try:
-        hits, failed, _, warnings = await ops.search(registry(), scope, {"query": query}, max(1, min(int(top_k), 20)))
+        hits, failed, _, warnings = await ops.search(
+            registry(), scope, {"query": query}, max(1, min(int(top_k), 20)), principal=_caller()
+        )
     except UpstreamError as exc:
         return _error(exc, scope)
     lead = _lead(failed, warnings, scope)
@@ -248,14 +287,26 @@ async def search_wiki(query: str, kb_ids: list[str] | None = None, limit: int = 
     scope = _scope(kb_ids)
     try:
         # over-fetch so enough wiki pages survive the filter; the contract caps top_k at 50
-        hits, failed, _, warnings = await ops.search(registry(), scope, {"query": query, "include_wiki": True},
-                                                     min(n * 3, ops.SEARCH_MAX_TOP_K))
+        hits, failed, _, warnings = await ops.search(
+            registry(),
+            scope,
+            {"query": query, "include_wiki": True},
+            min(n * 3, ops.SEARCH_MAX_TOP_K),
+            principal=_caller(),
+        )
     except UpstreamError as exc:
         return _error(exc, scope)
     items = [
-        {"kb_id": h["kb_id"], "slug": h.get("wiki_slug"), "title": h.get("title"), "type": h.get("wiki_type"),
-         "summary": (h.get("content") or "").split("\n\n", 1)[0][:300], "score": round(float(h.get("score") or 0), 3)}
-        for h in hits if h.get("chunk_type") == "wiki_page"
+        {
+            "kb_id": h["kb_id"],
+            "slug": h.get("wiki_slug"),
+            "title": h.get("title"),
+            "type": h.get("wiki_type"),
+            "summary": (h.get("content") or "").split("\n\n", 1)[0][:300],
+            "score": round(float(h.get("score") or 0), 3),
+        }
+        for h in hits
+        if h.get("chunk_type") == "wiki_page"
     ][:n]
     lead = _lead(failed, warnings, scope)
     if not items:
@@ -270,6 +321,7 @@ async def read_wiki_page(kb_id: str, slug: str) -> str:
 
     _scope([kb_id])
     backend = registry().route(kb_id)
+    await ops.require_kb(registry(), _caller(), kb_id, VIEW)
     if not backend.has("wiki.read"):
         return f"{backend.config.label} 上的知识库没有 Wiki 页面。"
     try:
@@ -278,6 +330,7 @@ async def read_wiki_page(kb_id: str, slug: str) -> str:
         if exc.status == 404:
             return f"Wiki 页面不存在：{slug}（可以先用 search_wiki 或读 slug=index 的索引页）"
         return _error(exc, [kb_id])
+    await ops.require_wiki_sources(registry(), _caller(), backend, kb_id, page)
     content = page.get("content") or ""
     more = ""
     if len(content) > WIKI_PAGE_CHARS:
@@ -299,14 +352,20 @@ async def list_documents(kb_id: str, limit: int = 50) -> str:
     """列出某个知识库的文档（标题、类型、状态、摘要）。no_text=true 的文件没有可识别的文字（扫描件或图片），内容查不到。"""
 
     _scope([kb_id])
+    await ops.require_kb(registry(), _caller(), kb_id, VIEW)
     try:
         docs = await ops.list_documents(registry(), kb_id, limit=max(1, min(int(limit), 200)))
     except UpstreamError as exc:
         return _error(exc, [kb_id])
     items = [
-        {"doc_id": d["id"], "title": d.get("title"), "file_name": d.get("file_name"),
-         "status": d.get("parse_status"), "summary": d.get("summary"),
-         **({"no_text": True} if notes.doc_has_no_text(d) else {})}
+        {
+            "doc_id": d["id"],
+            "title": d.get("title"),
+            "file_name": d.get("file_name"),
+            "status": d.get("parse_status"),
+            "summary": d.get("summary"),
+            **({"no_text": True} if notes.doc_has_no_text(d) else {}),
+        }
         for d in docs
     ]
     return json.dumps(items, ensure_ascii=False, default=str)
@@ -318,12 +377,14 @@ async def read_document(doc_id: str, offset: int = 0, limit: int = 10) -> str:
     """按阅读顺序读取文档的分块（offset 从 0 开始，limit 最多 30），用于查看检索命中处的上下文。"""
 
     principal = _caller()
+    await ops.require_end_user(principal, registry().route(doc_id), VIEW)
     try:
         doc = await ops.get_document(registry(), doc_id)
     except UpstreamError as exc:
         return _error(exc)
     if doc is None or (principal.scoped and doc.get("kb_id") not in principal.kb_allowlist):
         return f"文档不存在或无权访问：{doc_id}"
+    await ops.require_document(registry(), principal, doc_id, document=doc)
     offset = max(0, int(offset))
     try:
         page = await ops.read_chunks(registry(), doc_id, offset, max(1, min(int(limit), 30)))
@@ -336,7 +397,8 @@ async def read_document(doc_id: str, offset: int = 0, limit: int = 10) -> str:
     if doc.get("summary") and offset == 0:
         head += f"\n摘要：{doc['summary']}"
     body = "\n\n".join(
-        f"[seq {c.get('seq')}] {c['context_header']}\n{c.get('content')}" if c.get("context_header")
+        f"[seq {c.get('seq')}] {c['context_header']}\n{c.get('content')}"
+        if c.get("context_header")
         else f"[seq {c.get('seq')}]\n{c.get('content')}"
         for c in chunks
     )
@@ -345,8 +407,13 @@ async def read_document(doc_id: str, offset: int = 0, limit: int = 10) -> str:
     return f"{warning}{head}\n\n{body}{more}"
 
 
-@mcp.resource(SOURCE_CARD_URI, name="kb-source-card", title="出处", mime_type=MCP_APP_MIME_TYPE,
-              meta={"ui": {"prefersBorder": False}})
+@mcp.resource(
+    SOURCE_CARD_URI,
+    name="kb-source-card",
+    title="出处",
+    mime_type=MCP_APP_MIME_TYPE,
+    meta={"ui": {"prefersBorder": False}},
+)
 def source_card() -> str:
     return resources.files(__package__).joinpath("source_card.html").read_text(encoding="utf-8")
 
@@ -368,7 +435,10 @@ async def _evidence_source(anchor_id: str) -> dict | None:
         if exc.status == 404:
             return None
         raise
-    return evidence if isinstance(evidence, dict) else None
+    if isinstance(evidence, dict):
+        await ops.require_kb(registry(), _caller(), evidence.get("kb_id"), RETRIEVE, owner=backend)
+        return evidence
+    return None
 
 
 async def _chunk_source(doc: dict, seq: int) -> dict | None:
@@ -381,9 +451,13 @@ async def _chunk_source(doc: dict, seq: int) -> dict | None:
         return None
     line = [{"line_start": current["line_start"]}] if current.get("line_start") else []
     return {
-        "anchor_id": current.get("anchor_id"), "doc_id": doc["id"], "kb_id": doc.get("kb_id"),
-        "title": doc.get("title"), "file_name": doc.get("file_name"),
-        "section_title": current.get("context_header") or None, "text": current.get("content") or "",
+        "anchor_id": current.get("anchor_id"),
+        "doc_id": doc["id"],
+        "kb_id": doc.get("kb_id"),
+        "title": doc.get("title"),
+        "file_name": doc.get("file_name"),
+        "section_title": current.get("context_header") or None,
+        "text": current.get("content") or "",
         "context_before": str((by_seq.get(seq - 1) or {}).get("content") or "")[-CONTEXT_CHARS:],
         "context_after": str((by_seq.get(seq + 1) or {}).get("content") or "")[:CONTEXT_CHARS],
         "locators": current.get("source_locators") or line,
@@ -394,20 +468,28 @@ def _plain(text: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=text)])
 
 
-@mcp.tool(title="查看出处", annotations=ToolAnnotations(readOnlyHint=True),
-          meta={"ui": {"resourceUri": SOURCE_CARD_URI}}, structured_output=False)
+@mcp.tool(
+    title="查看出处",
+    annotations=ToolAnnotations(readOnlyHint=True),
+    meta={"ui": {"resourceUri": SOURCE_CARD_URI}},
+    structured_output=False,
+)
 @_within_budget  # on timeout the result is the budget's plain-text note, which FastMCP passes on as text
 async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str | None = None) -> CallToolResult:
     """给用户展示一条出处的原文（文档、章节、页码和前后文）。参数取自 search_knowledge 结果里的 doc_id、chunk_seq，有 anchor_id 时一并传入。"""
 
-    doc = await ops.get_document(registry(), doc_id)
     principal = _caller()
+    await ops.require_end_user(principal, registry().route(doc_id), VIEW)
+    doc = await ops.get_document(registry(), doc_id)
     if doc is None or (principal.scoped and doc.get("kb_id") not in principal.kb_allowlist):
         return _plain(f"文档不存在或无权访问：{doc_id}")
+    await ops.require_document(registry(), principal, doc_id, document=doc)
     try:
         source = None
         # an anchor is "{docId}:{type}:{index}"; only one of this document is followed
         if anchor_id and anchor_id.split(":", 1)[0] == doc_id:
+            if registry().route(doc_id).has("evidence"):
+                await ops.require_document(registry(), principal, doc_id, RETRIEVE, document=doc)
             source = await _evidence_source(anchor_id)
         if source is None and chunk_seq is not None:
             source = await _chunk_source(doc, int(chunk_seq))
@@ -417,14 +499,16 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
         return _plain("没有找到这条出处：先用 search_knowledge 检索，再传入结果里的 doc_id 和 chunk_seq。")
     source.setdefault("title", doc.get("title"))
     source.setdefault("file_name", doc.get("file_name"))
-    return CallToolResult(content=[TextContent(type="text", text=_source_text(source))],
-                          structuredContent={"source": source})
+    return CallToolResult(
+        content=[TextContent(type="text", text=_source_text(source))], structuredContent={"source": source}
+    )
 
 
 @mcp.tool()
 @_within_budget
-async def grep_documents(pattern: str, kb_ids: list[str] | None = None, max_results: int = 20,
-                         max_lines_per_doc: int = 10) -> str:
+async def grep_documents(
+    pattern: str, kb_ids: list[str] | None = None, max_results: int = 20, max_lines_per_doc: int = 10
+) -> str:
     """按行检索知识库正文中的正则或字面量（穷尽扫描），返回匹配内容和行号。
 
     每篇最多返回 max_lines_per_doc 行（最大 100）；某篇被截断时该篇 truncated=true，message 写明还有多少处没有返回。
@@ -434,8 +518,11 @@ async def grep_documents(pattern: str, kb_ids: list[str] | None = None, max_resu
     max_results = max(1, min(int(max_results), 50))
     max_lines = max(1, min(int(max_lines_per_doc), GREP_MAX_LINES))
     try:
-        result = ops.grep_view(await ops.grep(registry(), scope, pattern, max_results=max_results,
-                                              max_lines_per_doc=max_lines))
+        result = ops.grep_view(
+            await ops.grep(
+                registry(), scope, pattern, max_results=max_results, max_lines_per_doc=max_lines, principal=_caller()
+            )
+        )
     except UpstreamError as exc:
         return _error(exc, scope)
     notes.annotate_grep(result, max_lines=max_lines, max_results=max_results, lines_cap=GREP_MAX_LINES, results_cap=50)
@@ -462,12 +549,26 @@ class AuthenticatedMcpApp:
             principal = narrow(principal, parse_scope_header(headers.get("x-kb-scope")))
         except AuthError as exc:
             body = json.dumps({"error": exc.message}).encode()
-            await send({"type": "http.response.start", "status": exc.status,
-                        "headers": [(b"content-type", b"application/json")]})
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": exc.status,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
             await send({"type": "http.response.body", "body": body})
             return
         token = _principal.set(principal)
+        failure: list[int] = []
+        failure_token = _authz_failure.set(failure)
+
+        async def send_response(message):
+            if message["type"] == "http.response.start" and failure:
+                message = {**message, "status": failure[0]}
+            await send(message)
+
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, send_response)
         finally:
+            _authz_failure.reset(failure_token)
             _principal.reset(token)

@@ -11,7 +11,8 @@
 #   ./kbsuite.sh build-swarm-dev   plugin pages + Swarm image from the jiuwenswarm branch SWARM_BRANCH (develop)
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA / OJW knowledge adapters
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
-#   ./kbsuite.sh add-user          hash a password for a new entry of users.yaml (the password is not stored)
+#   ./kbsuite.sh add-user NAME [admin]  add a ks-auth account (or reset its password) for the login; asks for the
+#                                  password without echo; admin also makes the user kb-admin and swarm-admin
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh build-ojw         OJW-Knora from OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) and its adapter
 #   ./kbsuite.sh up         same as no arguments; bootstraps keys on first run
@@ -27,8 +28,9 @@
 #   ./kbsuite.sh status | logs [service] | restart [service] | down
 #
 # KBS_TRUST_MODE=on (environment or deploy.env) turns on login and the trust layer (contract
-# swarm-trust/v1): kb-auth with $KBS_SECRETS_DIR/users.yaml, the login edge (edge/nginx.trust.conf),
-# KBGW_TRUST_MODE=required, and Swarm's trust patch; it needs the development Swarm image (SWARM_TAG=dev).
+# swarm-trust/v1): kb-auth checking passwords at ks-auth (the platform's auth-server), the login edge
+# (edge/nginx.trust.conf), KBGW_TRUST_MODE=required, and Swarm's trust patch; it needs the development Swarm
+# image (SWARM_TAG=dev) and the ks-auth image (./kbsuite.sh build-onto-upstream ks-auth).
 #
 # Source code comes from this repository and from agent-solution (DA-java, Loop Forest, the platform
 # knowledge service and its schema) and OJW-Knora, fetched from the remote repositories sources.sh lists;
@@ -51,10 +53,10 @@
 #   da-platform.env  generated: DAP_DB_PASSWORD; set DAP_MINERU_ENABLED=true, DAP_MINERU_API_URL and
 #                DAP_EXTRA_FILE_TYPES yourself when a MinerU of your own is available
 #   onto.env     written by up-onto (bootstrap-onto): the keys and passwords of profile onto, mode 600;
-#                onto-federation.json next to it is ks-auth's token exchange (client secrets as SHA-256 only)
+#                onto-federation.json next to it is ks-auth's token exchange (client secrets as SHA-256 only);
+#                with KBS_TRUST_MODE=on `up` writes ks-auth's part of both (KSAUTH_*) already
 #   deploy.env   optional, not secret: SWARM_TAG, KB_PLUGINS_SRC (where build-plugin stages the plugins),
 #                KBS_TRUST_MODE, KBS_ONTO_DEMO, and the source URLs, branches and pinned commits of sources.sh
-#   users.yaml   with KBS_TRUST_MODE=on: who may log in (scrypt hashes from `add-user`), mode 640
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -62,7 +64,6 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 export KBS_SECRETS_DIR="${KBS_SECRETS_DIR:-$HOME/.config/kb-suite}"
 SECRETS="$KBS_SECRETS_DIR/secrets.env"
 KEYS="$KBS_SECRETS_DIR/keys.env"
-USERS="$KBS_SECRETS_DIR/users.yaml"
 
 PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
@@ -75,7 +76,8 @@ compose() {
   done
   if trust_on; then args+=(--profile trust); fi
   # once profile onto is bootstrapped kb-gateway also takes onto-hub's and the kb-onto plugin's keys
-  if [ -f "$KBS_SECRETS_DIR/onto.env" ]; then
+  # (onto.env alone may hold only ks-auth's secrets, written for the login)
+  if grep -q '^KBS_ONTOHUB_KEY=' "$KBS_SECRETS_DIR/onto.env" 2>/dev/null; then
     export KBS_GATEWAY_ONTO_KEYS=";ontohub=KBS_ONTOHUB_KEY:retrieve;ontoplugin=KBS_ONTOPLUGIN_KEY:retrieve"
   fi
   docker compose -p "$PROJECT" "${args[@]}" -f "$HERE/compose.yaml" "$@"
@@ -112,7 +114,7 @@ env_export() {
 
 trust_on() { [ "${KBS_TRUST_MODE:-off}" = on ]; }
 
-# login and the trust layer need a Swarm with the trust patch and somebody who may log in
+# login and the trust layer need a Swarm with the trust patch, kb-auth and ks-auth (who may log in)
 require_trust() {
   trust_on || return 0
   case "${SWARM_TAG:-$swarm_release}" in
@@ -120,31 +122,28 @@ require_trust() {
     *) echo "KBS_TRUST_MODE=on needs the patched development Swarm: SWARM_TAG=dev (./kbsuite.sh build-swarm-dev)" >&2
        exit 1 ;;
   esac
-  [ -f "$USERS" ] || { echo "missing $USERS: run ./kbsuite.sh add-user (see deploy/compose/README.md)" >&2; exit 1; }
-  # read inside kb-auth through the deploying user's group (KBS_GID), never by everyone
-  chmod 640 "$USERS"
   docker image inspect kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" >/dev/null 2>&1 ||
     { echo "kb-suite/kb-auth:${KBAUTH_TAG:-dev} missing (run ./kbsuite.sh build-auth)" >&2; exit 1; }
+  docker image inspect "$(onto_image ks-auth)" >/dev/null 2>&1 ||
+    { echo "$(onto_image ks-auth) missing (run ./kbsuite.sh build-onto-upstream ks-auth)" >&2; exit 1; }
 }
 
 build_auth() { docker build -t kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" "$ROOT/service/kb-auth"; }
 
-# A new user: the password is typed into kb-auth's own hashing command (no echo) and only the hash is printed.
+# A login account in ks-auth (onto/account.py: created, or its password and role reset). The password is read
+# without echo and handed over in the environment, never on a command line.
 add_user() {
-  docker image inspect kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" >/dev/null 2>&1 || build_auth
-  echo "Type the new user's password (not echoed). Put the printed hash into $USERS:"
-  docker run --rm -it kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" python -m kb_auth.cli hash-password
-  cat <<EOF
-
-An entry of $USERS (it is re-read on change, no restart):
-users:
-  - id: <user id: a-z 0-9 . _ ->
-    name: <display name>
-    tenant: ${DA_TENANT_ID:-default}      # knowledge bases made before login belong to this tenant
-    groups: []                 # knowledge bases can be shared with a group
-    roles: []                  # kb-admin: every knowledge base of the tenant; swarm-admin: participants, usage, audit
-    password: "<the scrypt line printed above>"
-EOF
+  local name="${1:-}" role="${2:-user}" password
+  [ -n "$name" ] && { [ "$role" = user ] || [ "$role" = admin ]; } ||
+    { echo "usage: ./kbsuite.sh add-user NAME [admin]" >&2; exit 1; }
+  [ -f "$ONTO_ENV" ] && grep -q '^KSAUTH_ADMIN_TOKEN=' "$ONTO_ENV" ||
+    { echo "ks-auth is not set up yet: KBS_TRUST_MODE=on ./kbsuite.sh up" >&2; exit 1; }
+  read -r -s -p "Password for $name (not echoed): " password && echo
+  (env_export "$ONTO_ENV" KSAUTH_ADMIN_TOKEN &&
+    ONTO_ACCOUNT_PASSWORD="$password" && export ONTO_ACCOUNT_PASSWORD &&
+    docker run --rm --network "${PROJECT}_default" -v "$HERE/onto/account.py:/account.py:ro" \
+      -e KSAUTH_URL=http://ks-auth:5056 -e KSAUTH_ADMIN_TOKEN -e ONTO_ACCOUNT_PASSWORD -e ONTO_ACCOUNT="$name" \
+      -e ONTO_ACCOUNT_ROLE="$role" "$(onto_image ks-auth)" python /account.py)
 }
 
 require_secrets() {
@@ -210,8 +209,6 @@ if trust_on; then
   # compose.yaml reads these: the gateway refuses plugin/MCP/DA key calls without a user, the edge asks kb-auth
   export KBS_GATEWAY_TRUST_MODE="${KBS_GATEWAY_TRUST_MODE:-required}"
   export KBS_EDGE_CONF="${KBS_EDGE_CONF:-./edge/nginx.trust.conf}"
-  KBS_GID="$(id -g)"
-  export KBS_GID
   # profile onto: every call carries a delegation token, the adapters act as that user (ks-auth token exchange)
   export KBS_ONTO_TRUST_MODE=required KBS_ONTO_IDENTITY=exchange
 else
@@ -450,6 +447,10 @@ case "$cmd" in
     up_weknora
     wait_healthy kb-gateway
     if trust_on; then
+      # who may log in: ks-auth's accounts (add them with ./kbsuite.sh add-user)
+      bootstrap_ksauth
+      compose up -d ks-auth
+      wait_healthy ks-auth
       compose up -d kb-auth
       wait_healthy kb-auth
     fi
@@ -476,7 +477,7 @@ case "$cmd" in
   build-lf) "$HERE/lf/build.sh" ;;
   build-gateway) build_gateway ;;
   build-auth) build_auth ;;
-  add-user) add_user ;;
+  add-user) add_user "$@" ;;
   build-dap) build_dap ;;
   build-ojw) build_ojw ;;
   up-weknora) up_weknora ;;

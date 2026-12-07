@@ -202,20 +202,22 @@ services:
       - swarm
     restart: unless-stopped
 
-  # 登录（profile trust）：用户表放在密钥目录（不进仓库），断言签名密钥和会话密钥在卷里，首次启动生成
+  # 登录（profile trust）：用户名和密码交给平台账号服务 ks-auth 校验，kb-auth 不存用户表；
+  # 断言签名密钥和会话密钥在卷里，首次启动生成
   kb-auth:
     profiles: [trust]
     image: kb-suite/kb-auth:${KBAUTH_TAG:-dev}
     environment:
-      KBAUTH_USERS_FILE: /etc/kb-auth/users.yaml
+      KBAUTH_AUTH_SERVER_URL: http://ks-auth:5056
+      # ks-auth 没有租户：所有用户都归这个租户（和 kb-service、DA 的租户一致）
+      KBAUTH_TENANT: ${DA_TENANT_ID:-default}
       # Secure 的 cookie 只在 https 下发送；默认 edge 是本机 http，所以默认关。edge 前面有 TLS 时设 KBS_SECURE_COOKIE=true
       KBAUTH_SECURE_COOKIE: ${KBS_SECURE_COOKIE:-false}
     volumes:
-      - ${KBS_SECRETS_DIR}/users.yaml:/etc/kb-auth/users.yaml:ro
       - kb-auth-state:/data
-    # users.yaml 是 640：容器里的非 root 用户靠部署用户的组读它（kbsuite.sh 设 KBS_GID）
-    group_add:
-      - "${KBS_GID:-0}"
+    depends_on:
+      ks-auth:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
       interval: 10s
@@ -425,12 +427,16 @@ services:
   weknora-adapter:
     profiles: [weknora]
     image: kb-suite/weknora-adapter:${KBGW_TAG:-dev}
-    # only what the adapter needs from weknora.env, not the instance's DB/Redis/JWT secrets
+    # only what the adapter needs from weknora.env, not the instance's DB/Redis/JWT secrets;
+    # optional weknora-authz.env carries per-workspace channel keys and authz-sync settings
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/weknora-authz.env
+        required: false
     environment:
       WEKNORA_API_KEY: ${WEKNORA_API_KEY:-}
       WEKNORA_EMBEDDING_MODEL_ID: ${WEKNORA_EMBEDDING_MODEL_ID:-}
       WEKNORA_CHAT_MODEL_ID: ${WEKNORA_CHAT_MODEL_ID:-}
-      WEKNORA_API_BASE: http://weknora-app:8080/api/v1
+      WEKNORA_API_BASE: ${WEKNORA_API_BASE:-http://weknora-app:8080/api/v1}
       WEKNORA_ADAPTER_KEY: ${KBGW_WEKNORA_ADAPTER_KEY:-}
       WEKNORA_ID_PREFIX: wk_
       # hosts WeKnora may reach only for MinerU: the adapter refuses URL imports that point there
@@ -526,6 +532,49 @@ services:
     depends_on:
       dap-knowledge:
         condition: service_started
+    restart: unless-stopped
+
+  # ---- Authorization verification console (profile authz-console): local operator use only ----
+  authz-console:
+    profiles: [authz-console]
+    image: kb-suite/authz-console:${KBGW_TAG:-dev}
+    build: ../../service/authz-console
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/authz-console.env
+        required: false
+    environment:
+      CONSOLE_GATEWAY_URL: ${CONSOLE_GATEWAY_URL:-http://kb-gateway:8080}
+      CONSOLE_GATEWAY_KEY: ${CONSOLE_GATEWAY_KEY:-${KBS_PLUGIN_KEY:-}}
+      CONSOLE_BACKENDS_FILE: /etc/kb-gateway/backends.yaml
+      CONSOLE_WEKNORA_ADAPTER_URL: ${CONSOLE_WEKNORA_ADAPTER_URL:-http://weknora-adapter:8080}
+      CONSOLE_WEKNORA_ADAPTER_KEY: ${CONSOLE_WEKNORA_ADAPTER_KEY:-${KBGW_WEKNORA_ADAPTER_KEY:-}}
+    volumes:
+      - ${KBS_GATEWAY_BACKENDS:-./gateway/backends.yaml}:/etc/kb-gateway/backends.yaml:ro
+    ports:
+      - "127.0.0.1:${KBS_AUTHZ_CONSOLE_PORT:-5199}:8080"
+    depends_on:
+      kb-gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---- Authorization control plane (profile authz-admin): platform administrators only ----
+  authz-admin:
+    profiles: [authz-admin]
+    image: kb-suite/authz-admin:${KBGW_TAG:-dev}
+    build: ../../service/authz-admin
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/authz-admin.env
+        required: false
+    environment:
+      AUTHZ_ADMIN_WEKNORA_ADAPTER_URL: ${AUTHZ_ADMIN_WEKNORA_ADAPTER_URL:-http://weknora-adapter:8080}
+    ports:
+      - "127.0.0.1:${KBS_AUTHZ_ADMIN_PORT:-5200}:8080"
     restart: unless-stopped
 
   # ---- OJW-Knora backend (profile ojw, started by `./kbsuite.sh` or `up`) ----
@@ -747,8 +796,9 @@ services:
   # knowledge-hub, the consumer and eval-service trust (same issuer everywhere). The exchange
   # (onto-federation.json, written by kbsuite.sh) takes Swarm delegation tokens with aud=ks-auth and scope ks:act
   # from three clients and signs tokens for federated users kbs.<tenant>.<user>.
+  # 平台账号服务：profile trust 用它登录（kb-auth），profile onto 的建模、Hub、消费、评测也用它
   ks-auth:
-    profiles: [onto]
+    profiles: [onto, trust]
     image: kb-suite/ks-auth:${ONTO_UPSTREAM_TAG:-current}
     environment:
       AUTH_SERVER_HOST: 0.0.0.0

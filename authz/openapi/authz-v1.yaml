@@ -1,0 +1,2642 @@
+openapi: 3.1.0
+info:
+  title: Authorization Service
+  version: '1.0'
+paths:
+  /access/v1/evaluation:
+    post:
+      tags:
+      - access
+      summary: Evaluate
+      operationId: evaluate_access_v1_evaluation_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Evaluation'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Decision'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /access/v1/evaluations:
+    post:
+      tags:
+      - access
+      summary: Evaluate Many
+      operationId: evaluate_many_access_v1_evaluations_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchEvaluation'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Decisions'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /access/v1/search/resource:
+    post:
+      tags:
+      - access
+      summary: Search
+      operationId: search_access_v1_search_resource_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Search'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Results'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /access/v1/unauthenticated:
+    post:
+      tags:
+      - access
+      summary: Unauthenticated
+      operationId: unauthenticated_access_v1_unauthenticated_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Unauthenticated'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Recorded'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /resources/v1/register:
+    post:
+      tags:
+      - resources
+      summary: Register
+      operationId: register_resources_v1_register_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Resources'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delta'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /resources/v1/unregister:
+    post:
+      tags:
+      - resources
+      summary: Unregister
+      operationId: unregister_resources_v1_unregister_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Unregister'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delta'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /resources/v1/sources/{source}/snapshot:
+    put:
+      tags:
+      - resources
+      summary: Snapshot
+      operationId: snapshot_resources_v1_sources__source__snapshot_put
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: source
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Resources'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delta'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /identity/v1/sources/{source}/snapshot:
+    put:
+      tags:
+      - identity
+      summary: Snapshot
+      operationId: snapshot_identity_v1_sources__source__snapshot_put
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: source
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IdentitySnapshot'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delta'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /identity/v1/Users/{id}:
+    get:
+      tags:
+      - identity
+      summary: User
+      operationId: user_identity_v1_Users__id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 220
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PrincipalInput'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /identity/v1/Groups/{id}:
+    get:
+      tags:
+      - identity
+      summary: Group
+      operationId: group_identity_v1_Groups__id__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 220
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupInput'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /identity/v1/platform-users/{id}:
+    put:
+      tags:
+      - identity
+      summary: Platform User
+      operationId: platform_user_identity_v1_platform_users__id__put
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 220
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlatformUser'
+      responses:
+        '204':
+          description: Successful Response
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/roles:
+    get:
+      tags:
+      - admin
+      summary: Roles
+      operationId: roles_admin_v1_roles_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/RoleOutput'
+                type: array
+                title: Response Roles Admin V1 Roles Get
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - HTTPBearer: []
+  /admin/v1/roles/{id}:
+    put:
+      tags:
+      - admin
+      summary: Put Role
+      operationId: put_role_admin_v1_roles__id__put
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 220
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleInput'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleOutput'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/grants:
+    post:
+      tags:
+      - admin
+      summary: Add Grant
+      operationId: add_grant_admin_v1_grants_post
+      security:
+      - HTTPBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SingleGrant'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrantOutput'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 只有 agent 主体支持 expires_at
+    get:
+      tags:
+      - admin
+      summary: Grants
+      operationId: grants_admin_v1_grants_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: source
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+      - name: subject
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subject
+      - name: resource
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GrantOutput'
+                title: Response Grants Admin V1 Grants Get
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/grants/{id}:
+    delete:
+      tags:
+      - admin
+      summary: Delete Grant
+      operationId: delete_grant_admin_v1_grants__id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 220
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/sources/{source}/grants:
+    put:
+      tags:
+      - admin
+      summary: Grant Snapshot
+      operationId: grant_snapshot_admin_v1_sources__source__grants_put
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: source
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantSnapshot'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delta'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: 只有 agent 主体支持 expires_at。任一条不合格时整批拒绝，不写入任何内容。
+          content:
+            application/json:
+              example:
+                detail:
+                  message: 只有 agent 主体支持 expires_at
+                  external_keys:
+                  - grant_demo
+  /admin/v1/agents/{id}:
+    patch:
+      tags:
+      - admin
+      summary: Patch Agent
+      operationId: patch_agent_admin_v1_agents__id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 220
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentOutput'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/links:
+    get:
+      tags:
+      - admin
+      summary: Links
+      operationId: links_admin_v1_links_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/LinkOutput'
+                type: array
+                title: Response Links Admin V1 Links Get
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - HTTPBearer: []
+    post:
+      tags:
+      - admin
+      summary: Add Link
+      operationId: add_link_admin_v1_links_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LinkInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkOutput'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /admin/v1/links/{id}:
+    delete:
+      tags:
+      - admin
+      summary: Delete Link
+      operationId: delete_link_admin_v1_links__id__delete
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 220
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+      responses:
+        '204':
+          description: Successful Response
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/model:
+    get:
+      tags:
+      - admin
+      summary: Model
+      operationId: model_admin_v1_model_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelOutput'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - HTTPBearer: []
+  /admin/v1/access-log:
+    get:
+      tags:
+      - admin
+      summary: Access Log
+      operationId: access_log_admin_v1_access_log_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 80
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 500
+          minimum: 1
+          default: 100
+          title: Limit
+      - name: subject
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 220
+            pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          - type: 'null'
+          title: Subject
+      - name: resource
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 220
+            pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          - type: 'null'
+          title: Resource
+      - name: action
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 256
+            pattern: ^[^\x00]*$
+          - type: 'null'
+          title: Action
+      - name: decision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Decision
+      - name: endpoint
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - evaluation
+            - evaluations
+            - search
+            - unauthenticated
+            type: string
+          - type: 'null'
+          title: Endpoint
+      - name: request_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Request Id
+      - name: operation
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Operation
+      - name: exclude_operation
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Exclude Operation
+      - name: trace
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Trace
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessPage'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/audit-log:
+    get:
+      tags:
+      - admin
+      summary: Audit Log
+      operationId: audit_log_admin_v1_audit_log_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 80
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 500
+          minimum: 1
+          default: 100
+          title: Limit
+      - name: caller
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Caller
+      - name: actor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Actor
+      - name: actor_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Actor Only
+      - name: operation
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Operation
+      - name: object
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 512
+            pattern: ^[^\x00]*$
+          - type: 'null'
+          title: Object
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/audit-events:
+    post:
+      tags:
+      - admin
+      summary: Record Audit Event
+      operationId: record_audit_event_admin_v1_audit_events_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditEventInput'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditItem'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /admin/v1/explain:
+    get:
+      tags:
+      - admin
+      summary: Explain Access
+      operationId: explain_access_admin_v1_explain_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: subject
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 240
+          description: 主体，格式 <type>:<id>，如 user:alice 或 user:ext:wk/u1
+          title: Subject
+        description: 主体，格式 <type>:<id>，如 user:alice 或 user:ext:wk/u1
+      - name: resource
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 240
+          description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+          title: Resource
+        description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+      - name: action
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Action
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExplainResponse'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /admin/v1/access:
+    get:
+      tags:
+      - admin
+      summary: List Resource Access
+      operationId: list_resource_access_admin_v1_access_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: resource
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 240
+          description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+          title: Resource
+        description: 资源，格式 <type>:<id>，如 kb:wk_1 或 space:wk_t1
+      - name: action
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            minLength: 1
+            maxLength: 128
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Action
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessResponse'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /healthz:
+    get:
+      tags:
+      - health
+      summary: Health
+      operationId: health_healthz_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  schemas:
+    AccessGrantInfo:
+      properties:
+        grant_id:
+          type: string
+          title: Grant Id
+        subject_type:
+          type: string
+          enum:
+          - user
+          - agent
+          - group
+          title: Subject Type
+        subject_id:
+          type: string
+          title: Subject Id
+        role:
+          type: string
+          title: Role
+        role_name:
+          type: string
+          title: Role Name
+        resource_type:
+          type: string
+          enum:
+          - space
+          - kb
+          - agent
+          title: Resource Type
+        resource_id:
+          type: string
+          title: Resource Id
+        via:
+          type: string
+          enum:
+          - direct
+          - space_inherited
+          title: Via
+        source:
+          type: string
+          title: Source
+        permissions:
+          items:
+            type: string
+          type: array
+          title: Permissions
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+      type: object
+      required:
+      - grant_id
+      - subject_type
+      - subject_id
+      - role
+      - role_name
+      - resource_type
+      - resource_id
+      - via
+      - source
+      - permissions
+      title: AccessGrantInfo
+    AccessItem:
+      properties:
+        id:
+          type: integer
+          title: Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        caller:
+          type: string
+          title: Caller
+        subject_type:
+          type: string
+          title: Subject Type
+        subject_id:
+          type: string
+          title: Subject Id
+        actor_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor Type
+        actor_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor Id
+        action:
+          type: string
+          title: Action
+        endpoint:
+          type: string
+          title: Endpoint
+        resource_type:
+          type: string
+          title: Resource Type
+        resource_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Id
+        decision:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Decision
+        result_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Result Count
+        result_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Result Ids
+        request_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Request Id
+        operation:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Operation
+        mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mode
+        client:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Client
+        trace:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Trace
+        participant:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Participant
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - created_at
+      - caller
+      - subject_type
+      - subject_id
+      - actor_type
+      - actor_id
+      - action
+      - endpoint
+      - resource_type
+      - resource_id
+      - decision
+      - result_count
+      - result_ids
+      - request_id
+      - operation
+      - mode
+      - client
+      title: AccessItem
+    AccessPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/AccessItem'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - next_cursor
+      title: AccessPage
+    AccessPrincipal:
+      properties:
+        type:
+          type: string
+          enum:
+          - user
+          - agent
+          title: Type
+        id:
+          type: string
+          title: Id
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+        source:
+          type: string
+          title: Source
+        grants:
+          items:
+            $ref: '#/components/schemas/AccessGrantInfo'
+          type: array
+          title: Grants
+      type: object
+      required:
+      - type
+      - id
+      - source
+      - grants
+      title: AccessPrincipal
+    AccessResponse:
+      properties:
+        resource:
+          $ref: '#/components/schemas/ExplainResourceInfo'
+        action:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Action
+        principals:
+          items:
+            $ref: '#/components/schemas/AccessPrincipal'
+          type: array
+          title: Principals
+        notes:
+          items:
+            type: string
+          type: array
+          title: Notes
+      type: object
+      required:
+      - resource
+      - principals
+      title: AccessResponse
+    Action:
+      properties:
+        name:
+          type: string
+          title: Name
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: Action
+    Actor:
+      properties:
+        type:
+          type: string
+          const: agent
+          title: Type
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - id
+      title: Actor
+    AgentOutput:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      - id
+      title: AgentOutput
+    AgentPatch:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      title: AgentPatch
+    AuditEventInput:
+      properties:
+        actor:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          title: Actor
+        operation:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          title: Operation
+        object:
+          type: string
+          maxLength: 128
+          minLength: 1
+          pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          title: Object
+        detail:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Detail
+      additionalProperties: false
+      type: object
+      required:
+      - actor
+      - operation
+      - object
+      title: AuditEventInput
+    AuditItem:
+      properties:
+        id:
+          type: integer
+          title: Id
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        caller:
+          type: string
+          title: Caller
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        operation:
+          type: string
+          title: Operation
+        object:
+          type: string
+          title: Object
+        detail:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Detail
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - created_at
+      - caller
+      - operation
+      - object
+      title: AuditItem
+    AuditPage:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/AuditItem'
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      additionalProperties: false
+      type: object
+      required:
+      - items
+      - next_cursor
+      title: AuditPage
+    BatchEvaluation:
+      properties:
+        subject:
+          anyOf:
+          - $ref: '#/components/schemas/Subject'
+          - type: 'null'
+        action:
+          anyOf:
+          - $ref: '#/components/schemas/Action'
+          - type: 'null'
+        resource:
+          anyOf:
+          - $ref: '#/components/schemas/ResourceRef'
+          - type: 'null'
+        actor:
+          anyOf:
+          - $ref: '#/components/schemas/Actor'
+          - type: 'null'
+        evaluations:
+          items:
+            $ref: '#/components/schemas/EvaluationDefaults'
+          type: array
+          maxItems: 1000
+          title: Evaluations
+        context:
+          anyOf:
+          - $ref: '#/components/schemas/Context'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - evaluations
+      title: BatchEvaluation
+    Context:
+      properties:
+        request_id:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Request Id
+        operation:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Operation
+        mode:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Mode
+        client:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Client
+        trace:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Trace
+        participant:
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+            pattern: ^[^\x00-\x1f\x7f-\x9f]+$
+          - type: 'null'
+          title: Participant
+      additionalProperties: false
+      type: object
+      title: Context
+    Decision:
+      properties:
+        decision:
+          type: boolean
+          title: Decision
+      additionalProperties: false
+      type: object
+      required:
+      - decision
+      title: Decision
+    Decisions:
+      properties:
+        evaluations:
+          items:
+            $ref: '#/components/schemas/Decision'
+          type: array
+          title: Evaluations
+      additionalProperties: false
+      type: object
+      required:
+      - evaluations
+      title: Decisions
+    Delta:
+      properties:
+        added:
+          type: integer
+          title: Added
+          default: 0
+        updated:
+          type: integer
+          title: Updated
+          default: 0
+        deleted:
+          type: integer
+          title: Deleted
+          default: 0
+      type: object
+      title: Delta
+    Email:
+      properties:
+        value:
+          type: string
+          maxLength: 512
+          title: Value
+        primary:
+          type: boolean
+          title: Primary
+          default: false
+        type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Type
+      additionalProperties: false
+      type: object
+      required:
+      - value
+      title: Email
+    ErrorResponse:
+      properties:
+        detail:
+          type: string
+          title: Detail
+      additionalProperties: false
+      type: object
+      required:
+      - detail
+      title: ErrorResponse
+    Evaluation:
+      properties:
+        subject:
+          $ref: '#/components/schemas/Subject'
+        action:
+          $ref: '#/components/schemas/Action'
+        resource:
+          $ref: '#/components/schemas/ResourceRef'
+        actor:
+          anyOf:
+          - $ref: '#/components/schemas/Actor'
+          - type: 'null'
+        context:
+          anyOf:
+          - $ref: '#/components/schemas/Context'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - subject
+      - action
+      - resource
+      title: Evaluation
+    EvaluationDefaults:
+      properties:
+        subject:
+          anyOf:
+          - $ref: '#/components/schemas/Subject'
+          - type: 'null'
+        action:
+          anyOf:
+          - $ref: '#/components/schemas/Action'
+          - type: 'null'
+        resource:
+          anyOf:
+          - $ref: '#/components/schemas/ResourceRef'
+          - type: 'null'
+        actor:
+          anyOf:
+          - $ref: '#/components/schemas/Actor'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: EvaluationDefaults
+    ExplainPath:
+      properties:
+        steps:
+          items:
+            $ref: '#/components/schemas/ExplainStep'
+          type: array
+          title: Steps
+        permissions:
+          items:
+            type: string
+          type: array
+          title: Permissions
+        grant_id:
+          type: string
+          title: Grant Id
+        role:
+          type: string
+          title: Role
+        role_name:
+          type: string
+          title: Role Name
+        via:
+          type: string
+          enum:
+          - direct
+          - space_inherited
+          title: Via
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+      type: object
+      required:
+      - steps
+      - permissions
+      - grant_id
+      - role
+      - role_name
+      - via
+      title: ExplainPath
+    ExplainResourceInfo:
+      properties:
+        type:
+          type: string
+          enum:
+          - space
+          - kb
+          - agent
+          title: Type
+        id:
+          type: string
+          title: Id
+      type: object
+      required:
+      - type
+      - id
+      title: ExplainResourceInfo
+    ExplainResponse:
+      properties:
+        subject:
+          $ref: '#/components/schemas/ExplainSubjectInfo'
+        resource:
+          $ref: '#/components/schemas/ExplainResourceInfo'
+        action:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Action
+        allowed:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Allowed
+        paths:
+          items:
+            $ref: '#/components/schemas/ExplainPath'
+          type: array
+          title: Paths
+        notes:
+          items:
+            type: string
+          type: array
+          title: Notes
+      type: object
+      required:
+      - subject
+      - resource
+      - paths
+      title: ExplainResponse
+    ExplainStep:
+      properties:
+        kind:
+          type: string
+          enum:
+          - subject
+          - link
+          - group
+          - grant
+          - target
+          title: Kind
+        type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Type
+        id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Id
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+        method:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Method
+        grant_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Grant Id
+        role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role
+        role_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role Name
+        resource_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Type
+        resource_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Resource Id
+        source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+        via:
+          anyOf:
+          - type: string
+            enum:
+            - direct
+            - space_inherited
+          - type: 'null'
+          title: Via
+      type: object
+      required:
+      - kind
+      title: ExplainStep
+    ExplainSubjectInfo:
+      properties:
+        type:
+          type: string
+          enum:
+          - user
+          - agent
+          - group
+          title: Type
+        id:
+          type: string
+          title: Id
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+      type: object
+      required:
+      - type
+      - id
+      title: ExplainSubjectInfo
+    GrantOutput:
+      properties:
+        subject:
+          $ref: '#/components/schemas/Subject'
+        role:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Role
+        resource:
+          $ref: '#/components/schemas/ResourceRef'
+        external_key:
+          anyOf:
+          - type: string
+            maxLength: 250
+            minLength: 1
+          - type: 'null'
+          title: External Key
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+          description: 只有 agent 主体支持 expires_at
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+        source:
+          type: string
+          title: Source
+        role_name:
+          type: string
+          title: Role Name
+      additionalProperties: false
+      type: object
+      required:
+      - subject
+      - role
+      - resource
+      - id
+      - source
+      - role_name
+      title: GrantOutput
+    GrantSnapshot:
+      properties:
+        grants:
+          items:
+            $ref: '#/components/schemas/SnapshotGrant'
+          type: array
+          title: Grants
+      additionalProperties: false
+      type: object
+      required:
+      - grants
+      title: GrantSnapshot
+    GroupInput:
+      properties:
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+        displayName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Displayname
+        members:
+          items:
+            $ref: '#/components/schemas/Member'
+          type: array
+          title: Members
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      title: GroupInput
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    IdentitySnapshot:
+      properties:
+        users:
+          items:
+            $ref: '#/components/schemas/PrincipalInput'
+          type: array
+          title: Users
+        agents:
+          items:
+            $ref: '#/components/schemas/PrincipalInput'
+          type: array
+          title: Agents
+        groups:
+          items:
+            $ref: '#/components/schemas/GroupInput'
+          type: array
+          title: Groups
+      additionalProperties: false
+      type: object
+      required:
+      - users
+      - agents
+      - groups
+      title: IdentitySnapshot
+    LinkInput:
+      properties:
+        platform_user:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Platform User
+        external_user:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: External User
+      additionalProperties: false
+      type: object
+      required:
+      - platform_user
+      - external_user
+      title: LinkInput
+    LinkOutput:
+      properties:
+        platform_user:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Platform User
+        external_user:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: External User
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+        method:
+          type: string
+          enum:
+          - email_auto
+          - manual
+          title: Method
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      additionalProperties: false
+      type: object
+      required:
+      - platform_user
+      - external_user
+      - id
+      - method
+      - created_at
+      title: LinkOutput
+    Member:
+      properties:
+        type:
+          type: string
+          enum:
+          - user
+          - agent
+          - group
+          - User
+          - Agent
+          - Group
+          title: Type
+        value:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Value
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - value
+      title: Member
+    ModelOutput:
+      properties:
+        store_id:
+          type: string
+          title: Store Id
+        model_id:
+          type: string
+          title: Model Id
+        model_hash:
+          type: string
+          title: Model Hash
+      type: object
+      required:
+      - store_id
+      - model_id
+      - model_hash
+      title: ModelOutput
+    PlatformUser:
+      properties:
+        email:
+          anyOf:
+          - type: string
+            maxLength: 512
+          - type: 'null'
+          title: Email
+        active:
+          type: boolean
+          title: Active
+          default: true
+      additionalProperties: false
+      type: object
+      title: PlatformUser
+    PrincipalInput:
+      properties:
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+        userName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Username
+        emails:
+          items:
+            $ref: '#/components/schemas/Email'
+          type: array
+          title: Emails
+        active:
+          type: boolean
+          title: Active
+          default: true
+        displayName:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Displayname
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      title: PrincipalInput
+    Recorded:
+      properties:
+        recorded:
+          type: boolean
+          title: Recorded
+          default: true
+      additionalProperties: false
+      type: object
+      title: Recorded
+    Resource:
+      properties:
+        type:
+          type: string
+          enum:
+          - space
+          - kb
+          title: Type
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+        parent:
+          anyOf:
+          - type: string
+            maxLength: 220
+            minLength: 1
+            pattern: ^[A-Za-z0-9_./@%~+-]+$
+          - type: 'null'
+          title: Parent
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - id
+      title: Resource
+    ResourceDelete:
+      properties:
+        type:
+          type: string
+          enum:
+          - space
+          - kb
+          title: Type
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - id
+      title: ResourceDelete
+    ResourceRef:
+      properties:
+        type:
+          type: string
+          enum:
+          - space
+          - kb
+          - agent
+          title: Type
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - id
+      title: ResourceRef
+    Resources:
+      properties:
+        resources:
+          items:
+            $ref: '#/components/schemas/Resource'
+          type: array
+          title: Resources
+      additionalProperties: false
+      type: object
+      required:
+      - resources
+      title: Resources
+    Results:
+      properties:
+        results:
+          items:
+            $ref: '#/components/schemas/ResourceRef'
+          type: array
+          title: Results
+      additionalProperties: false
+      type: object
+      required:
+      - results
+      title: Results
+    RoleInput:
+      properties:
+        resource_type:
+          type: string
+          enum:
+          - space
+          - kb
+          - agent
+          title: Resource Type
+        permissions:
+          items:
+            type: string
+          type: array
+          minItems: 1
+          title: Permissions
+      additionalProperties: false
+      type: object
+      required:
+      - resource_type
+      - permissions
+      title: RoleInput
+    RoleOutput:
+      properties:
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Id
+        name:
+          type: string
+          title: Name
+        resource_type:
+          anyOf:
+          - type: string
+            enum:
+            - space
+            - kb
+            - agent
+          - type: 'null'
+          title: Resource Type
+        permissions:
+          items:
+            type: string
+          type: array
+          title: Permissions
+        source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+        preset:
+          type: boolean
+          title: Preset
+      type: object
+      required:
+      - id
+      - name
+      - resource_type
+      - permissions
+      - source
+      - preset
+      title: RoleOutput
+    Search:
+      properties:
+        subject:
+          $ref: '#/components/schemas/Subject'
+        action:
+          $ref: '#/components/schemas/Action'
+        resource:
+          $ref: '#/components/schemas/SearchResource'
+        actor:
+          anyOf:
+          - $ref: '#/components/schemas/Actor'
+          - type: 'null'
+        context:
+          anyOf:
+          - $ref: '#/components/schemas/Context'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - subject
+      - action
+      - resource
+      title: Search
+    SearchResource:
+      properties:
+        type:
+          type: string
+          const: kb
+          title: Type
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      title: SearchResource
+    SingleGrant:
+      properties:
+        subject:
+          $ref: '#/components/schemas/Subject'
+        role:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Role
+        resource:
+          $ref: '#/components/schemas/ResourceRef'
+        external_key:
+          anyOf:
+          - type: string
+            maxLength: 250
+            minLength: 1
+          - type: 'null'
+          title: External Key
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+          description: 只有 agent 主体支持 expires_at
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+      additionalProperties: false
+      type: object
+      required:
+      - subject
+      - role
+      - resource
+      title: SingleGrant
+    SnapshotGrant:
+      properties:
+        subject:
+          $ref: '#/components/schemas/Subject'
+        role:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./@%~+-]+$
+          title: Role
+        resource:
+          $ref: '#/components/schemas/ResourceRef'
+        external_key:
+          type: string
+          maxLength: 250
+          minLength: 1
+          title: External Key
+        expires_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Expires At
+          description: 只有 agent 主体支持 expires_at
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+      additionalProperties: false
+      type: object
+      required:
+      - subject
+      - role
+      - resource
+      - external_key
+      title: SnapshotGrant
+    Subject:
+      properties:
+        type:
+          type: string
+          enum:
+          - user
+          - agent
+          - group
+          title: Type
+        id:
+          type: string
+          maxLength: 220
+          minLength: 1
+          pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          title: Id
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      - id
+      title: Subject
+    Unauthenticated:
+      properties:
+        action:
+          $ref: '#/components/schemas/Action'
+        resource:
+          anyOf:
+          - $ref: '#/components/schemas/UnauthenticatedResource'
+          - type: 'null'
+        context:
+          anyOf:
+          - $ref: '#/components/schemas/Context'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      title: Unauthenticated
+    UnauthenticatedResource:
+      properties:
+        type:
+          type: string
+          enum:
+          - space
+          - kb
+          - agent
+          title: Type
+        id:
+          anyOf:
+          - type: string
+            maxLength: 220
+            minLength: 1
+            pattern: ^[A-Za-z0-9_./:@%~+-]+$
+          - type: 'null'
+          title: Id
+      additionalProperties: false
+      type: object
+      required:
+      - type
+      title: UnauthenticatedResource
+    Unregister:
+      properties:
+        resources:
+          items:
+            $ref: '#/components/schemas/ResourceDelete'
+          type: array
+          title: Resources
+      additionalProperties: false
+      type: object
+      required:
+      - resources
+      title: Unregister
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+  securitySchemes:
+    HTTPBearer:
+      type: http
+      scheme: bearer

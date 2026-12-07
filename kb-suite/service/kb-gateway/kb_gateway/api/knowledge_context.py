@@ -7,8 +7,10 @@ import re
 
 from fastapi import APIRouter, Request
 
+from .. import ops
 from ..access import READ
 from ..auth import CAP_RETRIEVE, AuthError, Principal
+from ..authz import META, AuthzNotFound
 from ..config import get_settings
 from ..deps import authorize, caller, state
 from ..registry import UpstreamError, require
@@ -81,13 +83,19 @@ def _refs(body) -> list[dict]:
 
 async def _canonical(principal: Principal, refs: list[dict], path: str, *, skip_missing: bool) -> list[dict]:
     result = []
+    registry = state().registry
     for ref in refs:
         kb_id = ref["kb_id"]
         try:
             authorize(principal, kb_id, READ, path)
-            backend = state().registry.route(kb_id)
+            await ops.require_kb(registry, principal, kb_id, META)
+            backend = registry.route(kb_id)
             require(backend)
             kb = await backend.json("GET", f"/v1/kbs/{kb_id}")
+        except AuthzNotFound:
+            if skip_missing:
+                continue
+            raise
         except (AuthError, UpstreamError) as exc:
             if skip_missing and exc.status in (403, 404):
                 continue
