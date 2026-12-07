@@ -64,23 +64,32 @@ def _password_works(base: str, username: str, password: str) -> bool:
     return status == 200
 
 
-def ensure(base: str, admin_token: str, username: str, password: str, role: str) -> str:
+def ensure(base: str, admin_token: str, username: str, password: str, role: str, email: str = "") -> str:
     admin = {"X-Admin-Token": admin_token}
     existing = next((u for u in _users(base, admin) if u.get("username") == username), None)
+    clean_email = email.strip()
     if existing is None:
-        status, payload = _call(base, "POST", "/admin/users", headers=admin,
-                                body={"username": username, "password": password, "role": role})
+        body: dict[str, Any] = {"username": username, "password": password, "role": role}
+        if clean_email:
+            body["email"] = clean_email
+        status, payload = _call(base, "POST", "/admin/users", headers=admin, body=body)
         if status not in (200, 201):
             detail = payload.get("error") if isinstance(payload, dict) else ""
             raise Failure(f"creating {username} failed (HTTP {status}) {detail}".strip())
         return "created"
     path = f"/admin/users/{urllib.parse.quote(username, safe='')}"
+    updates: dict[str, Any] = {}
     if existing.get("role") != role:
-        status, _ = _call(base, "PUT", path, headers=admin, body={"role": role})
+        updates["role"] = role
+    if clean_email and existing.get("email") != clean_email.lower():
+        updates["email"] = clean_email
+    if updates:
+        status, payload = _call(base, "PUT", path, headers=admin, body=updates)
         if status != 200:
-            raise Failure(f"setting the role of {username} failed (HTTP {status})")
+            detail = payload.get("error") if isinstance(payload, dict) else ""
+            raise Failure(f"updating {username} failed (HTTP {status}) {detail}".strip())
     if _password_works(base, username, password):
-        return "exists"
+        return "updated" if updates else "exists"
     status, _ = _call(base, "PUT", path, headers=admin, body={"password": password})
     if status != 200:
         raise Failure(f"resetting the password of {username} failed (HTTP {status})")
@@ -108,11 +117,12 @@ def main() -> int:
     username = os.environ.get("ONTO_ACCOUNT", "onto-svc")
     password = os.environ.get("ONTO_ACCOUNT_PASSWORD", "")
     role = os.environ.get("ONTO_ACCOUNT_ROLE", "admin")
+    email = os.environ.get("ONTO_ACCOUNT_EMAIL", "")
     if not (admin_token and password):
         _emit(sys.stderr, "KSAUTH_ADMIN_TOKEN and ONTO_ACCOUNT_PASSWORD are required")
         return 2
     try:
-        outcome = ensure(base, admin_token, username, password, role)
+        outcome = ensure(base, admin_token, username, password, role, email=email)
     except (Failure, OSError) as exc:
         _emit(sys.stderr, f"ks-auth account {username}: {exc}")
         return 1

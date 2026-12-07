@@ -76,12 +76,12 @@ class RegistrationService:
         username = str(username or "").strip()
         if not _USERNAME_RE.match(username):
             raise ValueError("用户名格式不合法：3-32 位字母、数字、下划线、点或连字符")
-        if not email or len(email) > _EMAIL_MAX_LENGTH or not _EMAIL_RE.match(email):
+        if email and (len(email) > _EMAIL_MAX_LENGTH or not _EMAIL_RE.match(email)):
             raise ValueError("邮箱格式不合法")
-        # 提前查一次给出更明确的中文错误；create_registered_user 内还会再兜底一次唯一性/上限。
+        # 提前查一次给出更明确的中文错误；create_registered_user 内还会再兜底一次唯一性。
         if self._store.get_user(username):
             raise ValueError(f"用户 {username} 已存在")
-        if self._store.get_user_by_email(email):
+        if email and self._store.get_user_by_email(email):
             raise ValueError("邮箱已被注册")
         validate_password_policy(username, password)
 
