@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from .. import config
 from ..services import auth
 from ..api import deps
-from ..services.onto_mcp import package_publish, tokens
+from ..services.onto_mcp import change_jobs, package_publish, tokens
 from ..services.onto_mcp import workspace as tools
 from ..services.onto_mcp.definitions import SCOPES, TOOLS
 from ..services.onto_mcp.errors import McpError
@@ -253,7 +253,10 @@ async def dispatch(rpc, group, principal, protocol):
                       "annotations": {"readOnlyHint": tool.get("readOnly", tool["scope"] != "ontology.change.apply"
                                                                and tool["name"] != "revert_project_version"),
                                       **({"destructiveHint": True, "idempotentHint": True}
-                                         if tool["name"] in ("publish_package_version", "revert_project_version") else {})}}
+                                         if tool["name"] in (
+                                             "publish_package_version", "revert_project_version",
+                                             "submit_ontology_rule_change",
+                                         ) else {})}}
                      for tool in listed if tool["toolset"] == group and tool["scope"] in principal["scopes"]]
         return {"tools": available, **({"resultType": "complete", "ttlMs": 300000, "cacheScope": "private"}
                                       if protocol == "2026-07-28" else {})}
@@ -268,7 +271,13 @@ async def dispatch(rpc, group, principal, protocol):
     if tool["scope"] not in principal["scopes"]:
         raise McpError("MCP_SCOPE_FORBIDDEN", "Token 缺少工具所需 scope", 403)
     try:
-        if tool["scope"] == "package.publish":
+        if tool["name"] in ("submit_ontology_rule_change", "get_ontology_rule_change_status"):
+            from ..services.onto_mcp.definitions import validate_input
+
+            arguments = params.get("arguments", {})
+            validate_input(arguments, tool["inputSchema"])
+            result = await asyncio.to_thread(change_jobs.execute, manager(), principal, tool["name"], arguments)
+        elif tool["scope"] == "package.publish":
             from ..services.onto_mcp.definitions import validate_input
 
             arguments = params.get("arguments", {})

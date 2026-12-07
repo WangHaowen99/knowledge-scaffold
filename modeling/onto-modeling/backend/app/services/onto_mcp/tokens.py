@@ -168,7 +168,9 @@ def verify_id(manager, project_id, token_id, scope):
 
 
 def _principal(manager, row, toolset):
-    meta = manager.get_project(row["project_id"])
+    # 元数据只经原子替换写入；鉴权无锁读取完整快照，避免状态查询被长时间的项目写锁阻塞。
+    # 后台写任务在拿到项目锁后和提交前还会重新复核 token。
+    meta = manager._read_meta(manager.project_root(row["project_id"]))
     # 主体必须仍是项目所有者：换所有者后旧所有者签发的 token 一律失效
     if not ownership.token_subject_allowed(meta, row["subject"]):
         raise McpError("MCP_PROJECT_FORBIDDEN", "Token 所属用户已不是项目所有者", 403)
