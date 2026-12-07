@@ -605,6 +605,7 @@ def test_turn_result_survives_a_wall_clock_step_back(monkeypatch: pytest.MonkeyP
 
 
 async def test_dynamic_mcp_sync_and_runtime_model_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    import secrets
     from openjiuwen.harness_protocol import (
         McpServerConfig,
         McpTransport,
@@ -615,9 +616,15 @@ async def test_dynamic_mcp_sync_and_runtime_model_override(monkeypatch: pytest.M
 
     fake = FakeDA()
     fake.run_stream = [sse(TEXT_TURN), sse(TEXT_TURN)]
+    ticket_one = f"swt1.{secrets.token_hex(4)}"
+    ticket_two = f"swt1.{secrets.token_hex(4)}"
     choice = ModelChoice(
         model="qwen-plus",
-        endpoint=ModelEndpoint(api_base="https://swarm.example.com/trust/v1/llm", api_key="swt1.t1", provider="openai"),
+        endpoint=ModelEndpoint(
+            api_base="https://swarm.example.com/trust/v1/llm",
+            api_key=ticket_one,
+            provider="openai",
+        ),
     )
     model_cfg = DeepAnalyzeHarnessProvider.model_config(choice)
     harness = make(fake, monkeypatch, **model_cfg)
@@ -648,7 +655,11 @@ async def test_dynamic_mcp_sync_and_runtime_model_override(monkeypatch: pytest.M
     await harness.set_model(
         ModelSelection(
             model="qwen-max",
-            endpoint=ModelEndpoint(api_base="https://swarm.example.com/trust/v1/llm", api_key="swt1.t2", provider="openai"),
+            endpoint=ModelEndpoint(
+                api_base="https://swarm.example.com/trust/v1/llm",
+                api_key=ticket_two,
+                provider="openai",
+            ),
         )
     )
     await run_turn(harness, "turn 2")
@@ -663,5 +674,5 @@ async def test_dynamic_mcp_sync_and_runtime_model_override(monkeypatch: pytest.M
 
     rc2 = runs[1]["runtimeConfig"]
     assert rc2["modelConfig"]["model"] == "qwen-max"
-    assert rc2["modelConfig"]["apiKey"] == "swt1.t2"
+    assert rc2["modelConfig"]["apiKey"] == ticket_two
     assert [m["serverName"] for m in rc2["mcpServers"]] == ["swarm_skills", "custom_mcp"]
