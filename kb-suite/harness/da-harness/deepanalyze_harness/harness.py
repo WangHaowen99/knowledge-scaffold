@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import filecmp
+import hashlib
 import json
 import logging
 import mimetypes
@@ -26,7 +27,7 @@ import shutil
 import time
 import uuid
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Sequence
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -41,7 +42,10 @@ from openjiuwen.harness_protocol import (
     InteractionResponseStatus,
     ItemEventKind,
     ItemLifecycleEvent,
+    McpServerConfig,
     McpTransport,
+    ModelOption,
+    ModelSelection,
     ResumePolicy,
     ToolApprovalDecision,
     ToolApprovalRequest,
@@ -85,6 +89,9 @@ DEEPANALYZE_CARD = HarnessCard(
         HarnessCapability.CHECKPOINT,
         # stdio servers are bridged to DA over streamable HTTP (see bridge.py)
         HarnessCapability.MCP_TOOLS,
+        HarnessCapability.DYNAMIC_MCP,
+        HarnessCapability.ENDPOINT_MODELS,
+        HarnessCapability.MODEL_SELECTION,
     }),
     optional_host_capabilities=frozenset({
         HostCapability.USER_INPUT,
@@ -178,6 +185,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._http: httpx.AsyncClient | None = None
         self._tenant_id = ""
         self._kb_ids: tuple[str, ...] = ()
+        self._explicit_session_kb_picks = False
         self._host_session_id = ""
         self._task_id: str | None = None
         self._last_event_id: str | None = None
@@ -186,6 +194,8 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._task_started = asyncio.Event()
         self._bridge: McpBridge | None = None
         self._runtime_mcp: list[dict[str, Any]] = []
+        self._mcp_fingerprint: str = ""
+        self._model_config: dict[str, Any] = dict(config.model_config) if config.model_config else {}
         self._system_prompt = ""  # sent once, ahead of the first turn of a new DA session
         self._kb_catalog: tuple[float, tuple[str, ...]] | None = None
         self._items = DaItemTracker()  # workflow members, across turns
@@ -225,6 +235,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._identity.adopt_ticket(str((context.env or {}).get("SWARM_TRUST_TICKET") or ""))
         self._tenant_id = self._config.tenant_id or str(context.metadata.get("tenant_id") or "")
         self._host_session_id = str(context.host_session_id or "")
+        self._explicit_session_kb_picks = str(context.agent_id or "").startswith("external_harness:")
         meta_kbs = context.metadata.get("kb_ids")
         self._kb_ids = tuple(str(k) for k in meta_kbs) if isinstance(meta_kbs, (list, tuple)) else self._config.kb_ids
         restored = None
@@ -278,10 +289,35 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
 
     async def _mount_mcp_servers(self, context: HarnessContext) -> None:
         """Make the host's MCP servers reachable from DA for every task of this session."""
-        servers = tuple(context.mcp_servers)
-        mounted = [passthrough(s) for s in servers if s.transport is McpTransport.HTTP]
-        stdio = [s for s in servers if s.transport is McpTransport.STDIO]
-        for server in servers:
+        await self.sync_mcp_servers(tuple(context.mcp_servers))
+
+    @staticmethod
+    def _servers_fingerprint(servers: Sequence[McpServerConfig]) -> str:
+        digest = hashlib.sha256()
+        for server in sorted(servers, key=lambda s: s.name):
+            item = {
+                "name": server.name,
+                "transport": server.transport.value,
+                "url": server.url,
+                "command": list(server.command),
+                "headers": sorted(server.headers.items()),
+                "env": sorted(server.env.items()),
+            }
+            digest.update(json.dumps(item, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+        return digest.hexdigest()
+
+    async def sync_mcp_servers(self, servers: Sequence[McpServerConfig]) -> None:
+        """Replace the active session's MCP server set without restarting the engine."""
+        servers_tuple = tuple(servers)
+        fp = self._servers_fingerprint(servers_tuple)
+        if fp == self._mcp_fingerprint and (self._runtime_mcp or not servers_tuple):
+            return
+        old_bridge, self._bridge = self._bridge, None
+        if old_bridge is not None:
+            await old_bridge.stop()
+        mounted = [passthrough(s) for s in servers_tuple if s.transport is McpTransport.HTTP]
+        stdio = [s for s in servers_tuple if s.transport is McpTransport.STDIO]
+        for server in servers_tuple:
             if server.transport is McpTransport.IN_PROCESS:
                 logger.warning("deepanalyze cannot reach in-process MCP server %s; skipped", server.name)
         if stdio and not self._config.mcp_bridge_host:
@@ -298,6 +334,28 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
                     error=_error("MCP bridge failed to start", code="MCP_BRIDGE", category="config"),
                 ) from exc
         self._runtime_mcp = [m.runtime_entry() for m in mounted]
+        self._mcp_fingerprint = fp
+
+    async def list_models(self) -> tuple[ModelOption, ...]:
+        """Model discovery is owned by the host catalog."""
+        return ()
+
+    async def set_model(self, selection: ModelSelection) -> None:
+        """Switch the runtime model/endpoint for subsequent turns without reconnecting."""
+        updated = dict(self._model_config)
+        if selection.model:
+            updated["model"] = selection.model.strip()
+        endpoint = getattr(selection, "endpoint", None)
+        if endpoint is not None:
+            if endpoint.api_base:
+                updated["baseUrl"] = endpoint.api_base.strip().rstrip("/")
+            if endpoint.api_key:
+                updated["apiKey"] = endpoint.api_key.strip()
+            if endpoint.provider:
+                updated["provider"] = endpoint.provider.strip()
+        if updated.get("model") and updated.get("baseUrl") and updated.get("apiKey"):
+            updated.setdefault("provider", "openai")
+            self._model_config = updated
 
     async def _close_session(self) -> None:
         stream, self._stream = self._stream, None
@@ -307,6 +365,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         if bridge is not None:
             await bridge.stop()
         self._runtime_mcp = []
+        self._mcp_fingerprint = ""
         http, self._http = self._http, None
         if http is not None:
             await http.aclose()
@@ -330,6 +389,12 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             return picked
         if self._kb_ids:
             return list(self._kb_ids)
+        # In Swarm's main task conversation (agent_id="external_harness:..."), the composer
+        # exposes an explicit knowledge-base picker. When the user has not picked any knowledge
+        # base for the session, do NOT fall back to the full tenant catalog — leave kbIds empty
+        # so DA/LF hides its knowledge tools instead of querying unpicked knowledge bases.
+        if self._explicit_session_kb_picks:
+            return []
         return await self._catalog_kbs(delegation)
 
     async def _turn_delegation(self) -> str:
@@ -456,13 +521,17 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             "input": text,
             "scope": {"kbIds": await self._turn_kbs(turn, delegation)},
         }
-        if self._runtime_mcp:
-            body["runtimeConfig"] = {
+        if self._runtime_mcp or self._model_config:
+            runtime_cfg: dict[str, Any] = {
                 "version": 1,
                 "tenantId": self._tenant_id,
                 "sessionId": self._session_id,
-                "mcpServers": self._runtime_mcp,
             }
+            if self._runtime_mcp:
+                runtime_cfg["mcpServers"] = self._runtime_mcp
+            if self._model_config:
+                runtime_cfg["modelConfig"] = dict(self._model_config)
+            body["runtimeConfig"] = runtime_cfg
         if self._config.agent_type:
             body["agentType"] = self._config.agent_type
         if self._config.max_turns:

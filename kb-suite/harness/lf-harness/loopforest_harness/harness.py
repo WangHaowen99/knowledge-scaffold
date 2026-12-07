@@ -21,6 +21,9 @@ LOOPFOREST_CARD = HarnessCard(
         HarnessCapability.STEER,
         HarnessCapability.CHECKPOINT,
         HarnessCapability.MCP_TOOLS,
+        HarnessCapability.DYNAMIC_MCP,
+        HarnessCapability.ENDPOINT_MODELS,
+        HarnessCapability.MODEL_SELECTION,
     }),
     optional_host_capabilities=frozenset({
         HostCapability.CHECKPOINT_SINK,

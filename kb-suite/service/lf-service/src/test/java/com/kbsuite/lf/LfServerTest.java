@@ -167,4 +167,28 @@ class LfServerTest {
                 HttpResponse.BodyHandlers.ofString());
         assertTrue(status.body().contains("\"status\":\"cancelled\""), status.body());
     }
+
+    @Test
+    void runtimeModelConfigParsedAndInvalidRejected() throws Exception {
+        HttpResponse<String> bad = client.send(req("/api/agents/run-stream", "s1")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"sessionId\":\"s1\",\"input\":\"问\","
+                        + "\"runtimeConfig\":{\"version\":1,\"modelConfig\":{\"baseUrl\":\"ftp://bad\",\"apiKey\":\"k\",\"model\":\"m\"}}}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, bad.statusCode());
+
+        var pending = runStream("s1", "{\"sessionId\":\"s1\",\"input\":\"问\","
+                + "\"runtimeConfig\":{\"version\":1,\"modelConfig\":{"
+                + "\"provider\":\"openai\",\"baseUrl\":\"http://swarm:5173/trust/v1/llm\","
+                + "\"apiKey\":\"swt1.ticket\",\"model\":\"qwen-plus\",\"temperature\":0.3,\"maxTokens\":2048}}}");
+        awaitTaskId();
+        engine.release.countDown();
+        pending.get(10, TimeUnit.SECONDS);
+        Engine.RunRequest request = engine.requests.get(0);
+        assertEquals("qwen-plus", request.modelConfig().model());
+        assertEquals("http://swarm:5173/trust/v1/llm", request.modelConfig().baseUrl());
+        assertEquals("swt1.ticket", request.modelConfig().apiKey());
+        assertEquals(0.3, request.modelConfig().temperature());
+        assertEquals(2048, request.modelConfig().maxTokens());
+        assertTrue(!request.modelConfig().toString().contains("swt1.ticket"));
+    }
 }

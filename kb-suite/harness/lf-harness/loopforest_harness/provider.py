@@ -7,6 +7,7 @@ from typing import Any
 from openjiuwen.harness_protocol import HarnessCard, JsonObject
 
 from deepanalyze_harness.config import DeepAnalyzeConfig
+from deepanalyze_harness.provider import DeepAnalyzeHarnessProvider
 
 from .harness import LoopForestHarness
 
@@ -26,9 +27,8 @@ class LoopForestHarnessProvider:
 
     @staticmethod
     def model_config(choice: Any, *, fallback: Any = None) -> JsonObject:
-        """``ModelConfigProvider`` hook: the service runs the model it is configured with."""
-        del choice, fallback
-        return {}
+        """``ModelConfigProvider`` hook delegated to ``DeepAnalyzeHarnessProvider``."""
+        return DeepAnalyzeHarnessProvider.model_config(choice, fallback=fallback)
 
 
 __all__ = ["LoopForestHarnessProvider"]

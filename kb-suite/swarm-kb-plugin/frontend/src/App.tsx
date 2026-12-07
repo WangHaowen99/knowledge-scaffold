@@ -354,7 +354,7 @@ function Shell() {
     if (!route || !kbs) return undefined;
     let live = true;
     const list = async (kbId: string, q?: string) =>
-      (await rpc.call<{ items: DocumentItem[] }>('docs.list', { kb_id: kbId, q, limit: 200 })).items;
+      (await rpc.call<{ items: DocumentItem[] }>('docs.list', { kb_id: kbId, q, limit: 200, include_summary: false })).items;
     resolveKbRoute(route, kbs, list)
       .then((found) => {
         if (!live) return;
