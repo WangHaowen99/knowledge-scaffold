@@ -2,7 +2,7 @@
 
 本机入口为 `http://localhost:5199`。JiuwenSwarm 默认使用 PyPI 发布版 0.2.8。左侧导航里有两个插件页面，「知识库」是 kb-manager，「知识求索」是 da-analyst。DA 还以「三方 Agent」的身份接进了集群模式，可以当团队成员用。
 
-运行 `./kbsuite.sh build-swarm` 构建发布镜像，运行 `./kbsuite.sh up` 启动。开发版先运行 `./kbsuite.sh build-swarm-dev`，再以 `SWARM_TAG=dev SWARM_HOME_SUFFIX=-dev ./kbsuite.sh up` 启动。发布版与开发版分别使用 `kb-suite_swarm-home` 和 `kb-suite_swarm-home-dev` 工作区卷。
+准备 Docker、模型与密钥配置和基础镜像后，直接运行 `./kbsuite.sh` 启动 WorkSwarm、WeKnora 和 OJW-Knora，等同于 `./kbsuite.sh up`。OJW 服务或适配器镜像缺失时自动从配置的远程仓库构建；已有镜像时复用。首次构建基础镜像用 `./kbsuite.sh build`，其中也会构建 OJW。开发版先运行 `./kbsuite.sh build-swarm-dev`，再以 `SWARM_TAG=dev SWARM_HOME_SUFFIX=-dev ./kbsuite.sh` 启动。发布版与开发版分别使用 `kb-suite_swarm-home` 和 `kb-suite_swarm-home-dev` 工作区卷。
 
 ## 组成
 
@@ -19,6 +19,7 @@
 | kbs-redis | `redis:7` | — | DA 的任务状态和 Todolist |
 | lf-engine | `kb-suite/loop-forest:current` | 127.0.0.1:5196 → 8193 | Loop Forest 服务（第二个分析引擎），见下文 |
 | weknora-app 等 | `wechatopenai/weknora-*` | — | 默认知识后端：独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
+| ojw-knora、ojw-adapter | `kb-suite/ojw-knora:dev`、`kb-suite/ojw-knora-adapter:dev` | — | 默认随平台启动的 OJW 知识后端，缺少镜像时自动从远程 `dev` 构建，见下文 |
 | dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | profile `da-platform`：平台知识服务（取自 agent-solution）、它的数据库和 `dap-adapter`，`up-dap` 启动，见下文 |
 | kb-auth | `kb-suite/kb-auth:dev` | 只在 compose 网络内（8080） | profile `trust`：登录页和身份断言，`KBS_TRUST_MODE=on` 时启动，见下文「登录与可信层」 |
 | onto-hub 等 | `kb-suite/onto-hub:dev` 等 | 127.0.0.1:5191、5193 | profile `onto`：本体包智能体（建模、消费）和它们驱动的上游栈，`up-onto` 启动，见下文「本体包智能体」 |
@@ -53,13 +54,14 @@
 
 ### 源码
 
-打包只用到本仓库和 agent-solution 两个仓的源码；`SWARM_TAG=dev` 构建开发版 Swarm 时再加 jiuwenswarm。不需要事先克隆：脚本（`sources.sh`）按配置的远端地址取分支的最新提交来构建，只下载需要的那部分历史，缓存在 `build/sources/`（`KBS_SOURCE_CACHE` 可改），下次复用。
+构建按组件使用本仓库、agent-solution 和 OJW-Knora 的源码；`SWARM_TAG=dev` 构建开发版 Swarm 时再加 jiuwenswarm。不需要事先克隆：脚本（`sources.sh`）按配置的远端地址取分支的最新提交来构建，只下载需要的那部分历史，缓存在 `build/sources/`（`KBS_SOURCE_CACHE` 可改），下次复用。
 
 | 源码 | 地址（默认） | 分支（默认） | 锁定提交 | 用到的命令 |
 |---|---|---|---|---|
 | agent-solution | `DA_SOLUTION_URL`（`https://gitcode.com/openJiuwen/agent-solution.git`） | `DA_SOLUTION_BRANCH`（`common`） | `DA_SOLUTION_REF` | `build-da`、`build-lf`、`build-dap` |
 | agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
 | agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
+| OJW-Knora | `OJW_KNORA_URL`（`https://gitcode.com/gcw_zLI99QHm/ojw-knora.git`） | `OJW_KNORA_BRANCH`（`dev`） | `OJW_KNORA_REF` | `build`、`build-ojw`、首次缺镜像的启动 |
 | jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF`（不设时用 `swarm/patches/BASE` 记的补丁基线：开发版镜像要打 `swarm/patches/` 的补丁，只对这个基线保证能打上） | `build-swarm-dev` |
 | agent-core（openjiuwen） | `AGENT_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core.git`） | `AGENT_CORE_BRANCH`（`develop`） | `AGENT_CORE_REF`（不设时用 `swarm/patches/agent-core/BASE`：Swarm 基线锁定的提交，`swarm/patches/agent-core/` 的补丁打在它上面） | `build-swarm-dev` |
 | knowledge-scaffold（建模 PR 555：onto-modeling、连接器网关、knowledge-hub） | `KS_URL`（不设时取本仓库检出的 `origin` 地址） | `KS_MODELING_BRANCH`（`feat/develop-onto-modeling-plugin-architecture`） | `KS_MODELING_REF` | `build-onto-upstream` |
@@ -88,7 +90,8 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 ./kbsuite.sh build-da         # 只构建 DA-java（见下）
 ./kbsuite.sh build-lf         # 只构建 Loop Forest 服务（要先 build-da，见下）
 ./kbsuite.sh build-dap        # 平台知识服务和它的数据库镜像（见下）
-./kbsuite.sh up               # 启动；第一次会生成 keys.env；有 DA 镜像时一并启动 da-engine
+./kbsuite.sh                  # 启动 WorkSwarm、WeKnora 和 OJW；缺少 OJW 镜像时自动构建
+./kbsuite.sh up               # 与无参数启动相同；第一次生成 keys.env；有 DA 镜像时一并启动 da-engine
 ./kbsuite.sh status | logs <服务> | restart <服务> | down
 ```
 
@@ -105,7 +108,7 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 设计和取舍见 `docs/decisions/knowledge-gateway.md`，后端要实现的接口见 `contracts/knowledge-provider/v1/README.md`。
 
 - **谁连 gateway**：Swarm 的两个插件（`KB_SERVICE_URL`）、主 agent 的 MCP 连接器（`KBS_MCP_URL`）、DA-java 的知识服务插槽（`da/kbs-tools.yml`）、Loop Forest（`LF_KB_MCP_URL`），以及 DA、Loop Forest 作为团队成员时取知识库清单的地址，都指向 `kb-gateway:8080`。
-- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。kb-service 的 ID 不带前缀，换默认后端不影响它已有的知识库；WeKnora 的 ID 以 `wk_` 开头，DA 知识管线（平台）以 `dap_` 开头。DA 知识管线（平台）标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
+- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。kb-service 的 ID 不带前缀，换默认后端不影响它已有的知识库；WeKnora 的 ID 以 `wk_` 开头，DA 知识管线（平台）以 `dap_` 开头，OJW-Knora 以 `ojw_` 开头。OJW 随平台启动，不可用时在知识库页提示。DA 知识管线（平台）标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
 - **跨后端**：知识库页新建知识库时可以选后端；「知识求索」页和 MCP 可以同时选不同后端的知识库，检索时 gateway 并行查询、按排名融合，某个后端失败时其余结果照常返回。
 - **gateway 不读正文**：逐行查找、按标题取章节和锚点、分块上传都由各后端实现（统一接口集的 `grep`、`content.structure`、`uploads`），gateway 只转发、换算数据格式、合并多个后端的结果。
 - **前端按能力显示**：每个知识库带 `backend` 和 `features`。不支持的页签（如 Wiki）、按钮（如取消、问题生成、导入网页）不显示；上传提示和可选文件类型取自后端声明；非 kb-service 后端的设置页按它的 `config_schema` 生成。
@@ -165,6 +168,32 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
 - DA 没有分块和单文档接口：分块由适配服务按段落切分 L1；查单个文档时按知识库列出文档后查找，并缓存文档所属的知识库；列表里的摘要按文档版本缓存。
 - 粘贴文本转成 `.md` 文件上传；不支持导入网页和取消处理，这两项不声明。
 - 检索用 `/api/knowledge/search`，DA 的锚点（`{docId}:{type}:{index}`）会加上 `dap_` 前缀。
+
+### OJW-Knora 后端（profile `ojw`）
+
+OJW-Knora 经 `ojw-knora-adapter` 接成后端「OJW-Knora」，ID 前缀 `ojw_`，随无参数启动或 `up` 自动启动。镜像从远程仓库 `https://gitcode.com/gcw_zLI99QHm/ojw-knora.git` 的 `dev` 分支构建，数据（SQLite 和文件）放在 `ojw-data` 卷里。
+
+```bash
+./kbsuite.sh                                                # 随平台启动 OJW，镜像缺失时自动拉取远程 dev 构建
+./kbsuite.sh build-ojw                                       # 主动拉取远程 dev 并重建 OJW 和适配服务
+./kbsuite.sh up-ojw                                          # 单独启动 OJW、适配服务并重建 gateway
+```
+
+启动会等待 OJW 服务和适配器健康后再重建知识网关，并在平台启动流程中重建 Swarm 容器以重新连接 MCP。单独执行 `up-ojw` 后，已运行的 Swarm 仍需执行 `docker restart kb-suite-swarm-1` 重新连接。已有镜像的普通启动复用本机版本，更新远程代码时先运行 `build-ojw`。
+
+- **令牌**：OJW 的访问令牌 24 小时内过期。`ojw/entrypoint.sh` 第一次启动时执行 OJW 自己的 `init`（建组织、管理员和工作空间），之后每次启动和每隔 `OJW_TOKEN_ROTATE_S` 秒（缺省 6 小时）把新的管理员令牌写到 `ojw-token` 卷；适配服务只读挂载这个卷，令牌文件变了或被 OJW 拒绝（401）时重新读取。令牌不进环境变量、密钥文件和日志。
+- **源码版本**：`sources.sh` 统一维护 `OJW_KNORA_URL`、`OJW_KNORA_BRANCH` 和可选的 `OJW_KNORA_REF`，环境变量优先于 `deploy.env`。缺省每次构建拉取远程 `dev` 最新提交，也可设置 `OJW_KNORA_REF` 固定提交。源码以提交快照导出到构建缓存，镜像的 `kb-suite.ojw-commit` 和 `org.opencontainers.image.revision` 标签记录完整提交号。
+- **检索引擎**：缺省 `OJW_ENGINE=local`、`OJW_MODEL=off`（OJW 自带的本地哈希向量，不调用模型），可在 `deploy.env` 里换成 OJW 支持的其他取值。
+- **身份**：本期整个后端用一个管理员身份访问 OJW；谁能看哪个知识库由 gateway 的可信层和知识库授权决定，不映射到 OJW 自己的用户和 ACL。
+
+适配方式（`service/ojw-knora-adapter`）：
+- 只列 `kind=document`、`state=active` 的知识库；新建知识库放进 `OJW_WORKSPACE_ID`，没设时放进管理员能管理的第一个工作空间。删除知识库走 OJW 的确认删除（确认名称 + `If-Match`），在 OJW 里后台完成。
+- 文档状态取 OJW 处理任务的状态（`queued`、`received` 算待处理，`running` 算处理中）；没有任务但已有生效版本时算已完成。
+- L1 是 OJW 当前生效版本的正文。OJW 不提供分块列表，分块由适配服务按该版本的分块配置（`chunk_size`、`chunk_overlap`）用 OJW 本地引擎的固定窗口规则还原，PDF 的页码取自 OJW 的版面数据。换用不按固定窗口切分的 OJW 引擎时，分块序号和 OJW 实际分块可能不一致，检索和出处不受影响。
+- 检索用 OJW 的 `/v1/search`（每次最多 30 个知识库，超过时分批）。锚点是 `{docId}:ev:{OJW 证据 ID}`，证据定位（`evidence`）取 OJW 的 `/v1/evidence/{id}/source`，带出处所在的页码、文档版本（`version_id`）和是否已是历史版本（`historical`）。
+- 上传走 OJW 的上传会话（建会话、传内容、完成，都带 `Idempotency-Key`），单个文件最大 20MB；原件按上传时 OJW 返回的 artifact 读取，没有记录时从该文档一个分块的证据里找。粘贴文本以 `.md` 入库。
+- 文件夹用 OJW 自己的文件夹：上传时按 `folder_path` 逐级找同名文件夹，缺的新建（同一知识库的新建串行，并发上传不会建出重名文件夹）。OJW 的上传会话不收文件夹，文件先落在根目录，完成后用 OJW 的批量移动（`document-batches`，`operation=move`）放进去；移动失败时删掉这篇文档并报错，不会留在根目录。OJW 在处理开始时绑定文档的访问策略，移动会改变它，所以这次处理会以 `SOURCE_POLICY_CHANGED` 失败：适配服务把这类文档记在 `/data/requeue.json`，每 `OJW_REQUEUE_INTERVAL_S` 秒（缺省 2）看一次，失败后用 OJW 的任务重试（`/v1/jobs/{id}/retry`）再处理一遍，等待期间文档显示为待处理。「重新处理」对还没处理成功过的文档同样走任务重试（OJW 的重建只接受已发布的版本）。粘贴文本直接带 `folder_id` 入库。文件夹列表和计数按文档算，删除文件夹删的是其中的文档，OJW 里的空文件夹留着、不再显示。
+- 不支持：导入网页、取消处理、Wiki、AI 问题生成、L2。OJW 的 Wiki 是按主题选资料、由模型起草、人工审核发布的团队 Wiki，不是入库时自动生成，本期没有接；本部署的 `OJW_MODEL=off` 也不能起草。
 
 ### 在旁边起一套测试环境
 

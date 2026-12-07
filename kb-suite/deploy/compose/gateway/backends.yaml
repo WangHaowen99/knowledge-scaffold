@@ -29,3 +29,9 @@ backends:
     credential_env: KBGW_DAP_ADAPTER_KEY
     id_prefix: dap_
     optional: true
+  # OJW-Knora behind ojw-knora-adapter (started by default)
+  - id: ojw
+    label: OJW-Knora
+    base_url: http://ojw-adapter:8080
+    credential_env: KBGW_OJW_ADAPTER_KEY
+    id_prefix: ojw_
