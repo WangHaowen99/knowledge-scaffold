@@ -1,6 +1,6 @@
 // The 文件 tab: the knowledge base home (pipeline numbers, status bar, folder cards) or a folder, and its files.
 import { ArrowRight, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import DocDrawer from './DocDrawer';
 import type { Focus } from './preview';
 import { WikiPageDrawer } from './WikiTab';
@@ -62,31 +62,35 @@ function useWikiPages(kb: KnowledgeBase, wanted: boolean): { enabled: boolean; p
 function StatusRing({ segments }: { segments: StatusSegment[] }) {
   const arcs = ringArcs(segments);
   const percent = completedPercent(segments);
-  const radius = 31;
+  const radius = 32;
   const circle = 2 * Math.PI * radius;
   const gap = arcs.length > 1 ? 1.5 : 0;
   return (
-    <div className="status-ring" role="img" aria-label={percent === null ? '还没有文件' : `已完成 ${percent}%`}>
-      <svg viewBox="0 0 80 80" width="80" height="80" aria-hidden>
-        <circle cx="40" cy="40" r={radius} className="status-ring-track" />
-        {arcs.map((arc) => (
-          <circle
-            key={arc.key}
-            cx="40"
-            cy="40"
-            r={radius}
-            className={`status-ring-arc status-ring-${arc.tone}`}
-            strokeDasharray={`${Math.max(arc.length * circle - gap, 1)} ${circle}`}
-            strokeDashoffset={-arc.start * circle}
-            transform="rotate(-90 40 40)"
-          />
-        ))}
-      </svg>
-      <span className="status-ring-center">
-        <b className="num">{percent === null ? '—' : `${percent}%`}</b>
-        <small>已完成</small>
-      </span>
-    </div>
+    <svg
+      className="status-ring"
+      viewBox="0 0 80 80"
+      width="80"
+      height="80"
+      textAnchor="middle"
+      role="img"
+      aria-label={percent === null ? '还没有文件' : `已完成 ${percent}%`}
+    >
+      <circle cx="40" cy="40" r={radius} className="status-ring-track" />
+      {arcs.map((arc) => (
+        <circle
+          key={arc.key}
+          cx="40"
+          cy="40"
+          r={radius}
+          className={`status-ring-arc status-ring-${arc.tone}`}
+          strokeDasharray={`${Math.max(arc.length * circle - gap, 1)} ${circle}`}
+          strokeDashoffset={-arc.start * circle}
+          transform="rotate(-90 40 40)"
+        />
+      ))}
+      <text x="40" y="40" className="status-ring-percent num">{percent === null ? '—' : `${percent}%`}</text>
+      <text x="40" y="54" className="status-ring-label">已完成</text>
+    </svg>
   );
 }
 
@@ -100,6 +104,22 @@ function Overview({ kb, onStatus }: { kb: KnowledgeBase; onStatus: (s: StatusKey
     wikiPartial: wiki?.partial,
   });
   const segments = statusSegments(kb.stats);
+  const itemsRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const items = itemsRef.current;
+    const panel = items?.parentElement;
+    if (!items || !panel) return;
+    const fit = ([{ contentRect }]: ResizeObserverEntry[]) => {
+      items.removeAttribute('data-layout');
+      for (const layout of ['paired', 'stacked', 'single']) {
+        if (items.offsetWidth <= Math.round(contentRect.width)) break;
+        items.dataset.layout = layout;
+      }
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [kb.stats]);
   return (
     <section className="overview">
       <div className="pipeline">
@@ -121,8 +141,8 @@ function Overview({ kb, onStatus }: { kb: KnowledgeBase; onStatus: (s: StatusKey
         ))}
       </div>
       <div className="status-summary">
-        <StatusRing segments={segments} />
-        <div className="status-keys">
+        <div className="status-items" ref={itemsRef} style={{ '--status-rows': Math.ceil(segments.length / 2) } as CSSProperties}>
+          <StatusRing segments={segments} />
           {segments.map((s) => (
             <button key={s.key} className={`status-key status-key-${s.tone}`} disabled={!s.value} title={s.value ? `只看${s.label}的文件` : undefined} onClick={() => onStatus(s.key)}>
               <i />
@@ -492,22 +512,22 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
 
   const table = (list: DocumentItem[]) => (
     <table className="table files-table">
+      <colgroup>
+        <col />
+        <col className="files-col-status" />
+        <col className="files-col-count" />
+        {showQuestions ? <col className="files-col-count" /> : null}
+        <col className="files-col-updated" />
+        <col className="files-col-actions" />
+      </colgroup>
       <thead>
         <tr>
           <th>名称</th>
-          <th style={{ width: 150 }}>状态</th>
-          <th className="cell-r" style={{ width: 64 }}>
-            分块
-          </th>
-          {showQuestions ? (
-            <th className="cell-r" style={{ width: 64 }}>
-              问题
-            </th>
-          ) : null}
-          <th className="cell-r" style={{ width: 110 }}>
-            更新
-          </th>
-          <th style={{ width: 72 }} />
+          <th>状态</th>
+          <th className="cell-r">分块</th>
+          {showQuestions ? <th className="cell-r">问题</th> : null}
+          <th className="cell-r">更新</th>
+          <th aria-label="操作" />
         </tr>
       </thead>
       <tbody>{rowsOf(list)}</tbody>
@@ -529,7 +549,7 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
       )
     ) : (
       <>
-        {table(docs)}
+        <div className="files-table-scroll">{table(docs)}</div>
         {total > docs.length ? <div className="muted list-more">仅显示最近 {docs.length} 个，共 {total} 个</div> : null}
       </>
     );
