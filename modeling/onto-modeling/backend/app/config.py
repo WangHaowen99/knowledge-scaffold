@@ -19,6 +19,9 @@ ASSETS_DIR = Path(_env("ONTO_WEB_ASSETS_DIR"))
 HOST = _env("ONTO_WEB_HOST")
 PORT = _env("ONTO_WEB_PORT")
 
+# 插件开发暂不开放；部署时显式启用，重启后生效。
+PLUGIN_DEV_ENABLED = _env("ONTO_WEB_PLUGIN_DEV_ENABLED")
+
 # canUseTool 确认卡等待前端答复的超时；超时按拒绝处理，避免会话永久挂起
 PERMISSION_TIMEOUT_SECONDS = _env("ONTO_WEB_PERMISSION_TIMEOUT")
 

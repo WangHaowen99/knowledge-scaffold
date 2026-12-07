@@ -145,7 +145,7 @@ def client_config(request: Request):
         "maintenance": _maintenance_state(),
         "limits": dict(LIMITS),
         "material_types": list(MATERIAL_TYPES),
-        "features": {"drawio": drawio_available()},
+        "features": {"drawio": drawio_available(), "plugin_dev": config.PLUGIN_DEV_ENABLED},
         "billing": {"currency": BILLING_CURRENCY},
     }
 

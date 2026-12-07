@@ -79,6 +79,7 @@ async def read_file(project_id: str, name: str, request: Request, path: str = ""
 async def write_file(project_id: str, name: str, request: Request):
     """PD-04：网页改草稿里的一个文本文件，作为一次提交合入主线（可以撤回）。"""
     deps.require_writable(project_id, request)
+    plugin_mode.require_enabled()
     body = await deps.json_body(request)
     _ensure_plugin_idle(project_id)
     with _errors():
@@ -90,6 +91,7 @@ async def write_file(project_id: str, name: str, request: Request):
 async def install_draft(project_id: str, name: str, request: Request):
     """PD-05：从主线取草稿，私有上传、静态检查、安装，启用到本项目（启用了别的版本就升级）。"""
     deps.require_writable(project_id, request)
+    plugin_mode.require_enabled()
     _ensure_plugin_idle(project_id)
     actor = deps.actor(request)
     with _errors():

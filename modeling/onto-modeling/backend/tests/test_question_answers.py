@@ -327,9 +327,10 @@ def test_release_waiting_leaves_a_turn_that_is_really_running(api):
     assert manager.live_status(project_id)["busy"] is True
 
 
-def test_new_conversation_while_another_only_waits_for_an_answer(api):
+def test_new_conversation_while_another_only_waits_for_an_answer(api, monkeypatch):
     """新建对话用不到引擎：另一条只是在等回答时不挡（发消息时再让出）；在真跑时照旧 409。"""
     client, manager, project_id = api
+    monkeypatch.setattr(config, "PLUGIN_DEV_ENABLED", True)
     base = f"/api/v1/projects/{project_id}/conversations"
     session, pending, _calls = _waiting(client, manager, project_id)
     assert manager.waiting_only(project_id) is True

@@ -8,6 +8,7 @@ import {
   ackLocalUser, addLocalUser, applyEvent, applyEvents, applySnapshot, dropLocalUser, initialConversation, prependHistory,
 } from '../../state/conversation.js';
 import { pickConversation } from './pluginModeModel.js';
+import { pluginDevEnabled } from '../../lib/features.js';
 
 function reducer(state, action) {
   switch (action.type) {
@@ -30,7 +31,8 @@ const HISTORY_FIRST = 200;
 const HISTORY_PAGE = 200;
 
 export function useConversation(preferredId, { preferAutobuild = false } = {}) {
-  const { api, services } = useApp();
+  const { api, services, config } = useApp();
+  const allowPluginDev = pluginDevEnabled(config);
   const { pid, subscribe } = useProject();
   const [list, setList] = useState(null);
   const [cid, setCid] = useState(null);
@@ -55,13 +57,19 @@ export function useConversation(preferredId, { preferAutobuild = false } = {}) {
   // 选对话：地址里指定的 > （l4-run 页）运行对话 > 引擎在线的 > 最近更新的；不指定时不进插件对话（ADR-0087）
   useEffect(() => {
     let alive = true;
-    loadList().then((r) => {
+    loadList().then(async (r) => {
       if (!alive) return;
-      const pick = pickConversation(r.items, { preferredId, liveId: r.live?.conversation_id, preferAutobuild });
-      setCid(pick?.id || null);
+      let pick = pickConversation(r.items, { preferredId, liveId: r.live?.conversation_id, preferAutobuild, pluginDevEnabled: allowPluginDev });
+      // 旧项目可能只剩插件对话；关闭开发后给它一条正常建模对话。
+      if (!pick && !allowPluginDev && r.items?.length) {
+        pick = await api.createConversation(pid);
+        if (!alive) return;
+        await loadList();
+      }
+      if (alive) setCid(pick?.id || null);
     }).catch((e) => alive && setLoadError(e));
     return () => { alive = false; };
-  }, [loadList, preferredId, preferAutobuild]);
+  }, [api, pid, loadList, preferredId, preferAutobuild, allowPluginDev]);
 
   useEffect(() => {
     if (!cid) return undefined;

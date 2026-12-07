@@ -25,7 +25,7 @@ from typing import Any
 
 from .. import config
 from ..governance import context, telemetry
-from . import audit, conversation_store, error_log, notifications, personal_model_settings, project_events
+from . import audit, conversation_store, error_log, notifications, personal_model_settings, plugin_mode, project_events
 from .conversation_store import DEFAULT_ID as DEFAULT_CONVERSATION
 from .engines import EngineContext, get_engine_class
 from .engines.base import CONFIG_ERROR, FRIENDLY_ERROR, safe_json as _safe_json
@@ -968,6 +968,8 @@ class SessionManager:
         text = (text or "").strip()
         if not text:
             raise SessionError("消息不能为空")
+        conversation_id = self.resolve_conversation(project_id, conversation_id)
+        plugin_mode.require_conversation_enabled(project_id, conversation_id)
         from ..api import deps
         from .dependencies.integration import require_unpaused, turn_needs_check
 
@@ -1473,6 +1475,7 @@ class SessionManager:
 
     async def start_next(self, project_id: str, conversation_id: str, username: str = "") -> tuple[Session, dict]:
         """现在开始代存的命令（打断后暂停的那条）。在跑时 409 session_busy。"""
+        plugin_mode.require_conversation_enabled(project_id, conversation_id)
         session = self._sessions.get(project_id)
         if session is not None and session.conversation_id == conversation_id and _occupied(session):
             error = SessionError("对话正在运行，等这一轮结束会自动开始", 409)

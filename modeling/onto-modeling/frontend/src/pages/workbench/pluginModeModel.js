@@ -19,8 +19,8 @@ export function latestConversation(items, pred) {
  * 打开工作台选哪条对话：地址指定的 > l4-run 页的运行对话 > 引擎在线的非插件对话 > 最近的非插件对话。
  * 插件开发只从模式菜单或链接（?c=）进。
  */
-export function pickConversation(items, { preferredId, liveId, preferAutobuild } = {}) {
-  const list = items || [];
+export function pickConversation(items, { preferredId, liveId, preferAutobuild, pluginDevEnabled = true } = {}) {
+  const list = (items || []).filter((c) => pluginDevEnabled || !isPluginConv(c));
   const byId = (id) => (id ? list.find((c) => c.id === id) : null);
   const live = byId(liveId);
   return byId(preferredId)

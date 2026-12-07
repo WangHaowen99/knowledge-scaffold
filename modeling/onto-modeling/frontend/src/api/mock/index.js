@@ -325,7 +325,8 @@ export function createMockServer() {
   const on = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^/api/v1${pattern}$`), handler });
 
   // ---------- 3.1 / 3.2 ----------
-  on('GET', '/client-config', () => json(200, F.clientConfig({ authEnabled, registration: sc.login !== 'closed', maintenance })));
+  on('GET', '/client-config', () => json(200, F.clientConfig({ authEnabled, registration: sc.login !== 'closed', maintenance,
+    pluginDev: sc.pluginDev === 'on' || (!!sc.pm && sc.pluginDev !== 'off') })));
   on('GET', '/engines', () => json(200, F.engines({ betaInstalled: sc.engine !== 'missing' })));
   on('POST', '/auth/login', async ({ body }) => {
     await wait(250);

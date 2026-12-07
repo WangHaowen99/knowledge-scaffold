@@ -1,6 +1,7 @@
 // ADR-0087 / 契约 F17：工作台插件开发模式的纯逻辑
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { pluginDevEnabled } from '../src/lib/features.js';
 import {
   canEditFile, cardDiffRows, defaultFile, diffRows, draftCardHead, draftCardMode, draftVersion, fixMessage, groupFiles, isDraftCard, knowledgeTags,
   busyElsewhereText, latestDraftCards, menuConversations, modeMenuBlocked, nodePlacementText, pickConversation, planEnterPlugin, planLeavePlugin,
@@ -23,6 +24,18 @@ const draft = (over = {}) => ({
   precheck: { state: 'passed', summary: { pass: 14, warn: 0, fail: 0 }, items: [] },
   install: { state: 'not_installed', enabled_version: null, installed_versions: [], next_version: '0.1.0', changes: [], diff: null },
   ...over,
+});
+
+test('插件开发只在服务明确开放时启用；关闭时旧链接、在线与仅剩插件对话均不能选中', () => {
+  for (const config of [undefined, {}, { features: {} }, { features: { plugin_dev: false } }, { features: { plugin_dev: 'true' } }]) {
+    assert.equal(pluginDevEnabled(config), false);
+  }
+  assert.equal(pluginDevEnabled({ features: { plugin_dev: true } }), true);
+  const closed = { pluginDevEnabled: false, preferredId: 'p1', liveId: 'p2' };
+  assert.equal(pickConversation(ITEMS, closed).id, 'c1');
+  assert.equal(pickConversation(ITEMS, { ...closed, preferAutobuild: true }).id, 'a1');
+  assert.equal(pickConversation(ITEMS.filter((c) => c.kind === 'plugin'), closed), null);
+  assert.equal(pickConversation(ITEMS, { ...closed, pluginDevEnabled: true }).id, 'p1');
 });
 
 test('不带 ?c= 进工作台：缺省选最近的非插件对话；在线的是插件对话时也跳过', () => {

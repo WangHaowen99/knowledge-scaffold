@@ -61,6 +61,7 @@ def env(tmp_path: Path, monkeypatch):
     assembly.clear_cache()
     drafts.clear_cache()
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(config, "PLUGIN_DEV_ENABLED", True)
     monkeypatch.setattr(config, "BACKUP_INTERVAL_HOURS", 0)
     manager = WorkspaceManager(tmp_path / "data", Path(config.ASSETS_DIR))
     monkeypatch.setattr(deps, "workspaces", manager)

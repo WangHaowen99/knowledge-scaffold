@@ -11,6 +11,19 @@ DRAFTS_DIR = "plugins"
 KIND = "plugin"
 
 
+def require_enabled() -> None:
+    from ... import config
+    from ...api.errors import ApiError
+
+    if not config.PLUGIN_DEV_ENABLED:
+        raise ApiError("feature_disabled", "插件开发暂未开放", 403)
+
+
+def require_conversation_enabled(project_id: str, conversation_id: str | None) -> None:
+    if is_plugin(project_id, conversation_id):
+        require_enabled()
+
+
 def is_plugin(project_id: str, conversation_id: str | None) -> bool:
     from .. import conversation_store
 

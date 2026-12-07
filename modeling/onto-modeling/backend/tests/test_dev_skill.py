@@ -36,6 +36,11 @@ CATEGORIES = ("capability", "industry", "system", "provider")
 URL = "/api/v1/packs/dev-skills/{}"
 
 
+@pytest.fixture(autouse=True)
+def enable_plugin_dev(monkeypatch):
+    monkeypatch.setattr(config, "PLUGIN_DEV_ENABLED", True)
+
+
 def skill_zip(client, category: str, headers=None) -> bytes:
     res = client.get(URL.format(category), headers=AS_OWNER if headers is None else headers)
     assert res.status_code == 200, res.text
