@@ -129,9 +129,9 @@ Neo4j 导入使用配置的 Workspace 值与知识包 Ontology 值同时匹配�
 ### 查询题执行依据校验（Issue #382）
 
 - 评测集用例可选 `execution_mode`：`auto`（默认，识别明确查数表述）、`business_query`（必须查业务数据）、`reasoning_only`（独立假设或纯规则）。复杂、歧义表述应显式配置；自动识别不是完整自然语言意图分类。创建轮次时冻结 `execution_requirement`，不改问题、参考答案或历史结果。
-- 普通数据评测保存独立查询回执；从连续且闭合的消费运行事件读取工具输入、结果和查询摘要。仅本体读取、工具成功状态或回答自述均不能证明查询发生。最多 20 条回执，每条输入/输出各 2000 字符；缺失、截断、序号断裂或超限显示无法核实。
-- Consumer 拦截的字典查询在工具记录中显示为 `skipped`。评测只用实际执行的查询核验取数，跳过的字典查询不计入成功或失败。补查有独立回执，判分预览保留查询结果及证据锚点。
-- `answer_judgement` 是答案内容原判；`execution_verification.status` 为 `not_required` / `verified` / `missing_query` / `query_failed` / `unsupported` / `unverifiable`。最终 `judgement` 受执行校验约束：未查询或依据不支持结论判 fail，查询失败为 execution_error，无法核实为 manual，不能判完全通过。必要查询完成后还需 Judge 核对对象、过滤条件、关键事实与排除判断，并引用真实成功回执 ID。
+- 普通数据评测从连续且闭合的消费运行事件保存最多 20 条查询回执。工具输入预览上限为 2000 字符，新轮次的结构化查询结果剔除诊断字段后上限为 4096 字符。Judge 核对查询对象、条件及关键事实时须引用实际成功且完整的回执。Consumer 标明仅诊断字段被脱敏时，业务回执仍可用于核验。旧事件缺少脱敏位置时沿用保守判断。个别回执不完整时，其他完整回执仍可支撑结论。
+- Consumer 跳过的字典查询不计入查询成功或失败。对被相关性审查跳过的业务查询，Judge 确认该查询必要、其他成功回执无法补足依据并引用该拦截回执时，本用例记为 `execution_error`，错误码为 `consumer_required_query_blocked`。
+- `answer_judgement` 是答案内容原判。`execution_verification.status` 为 `not_required` / `verified` / `missing_query` / `query_failed` / `unsupported` / `unverifiable`。明确答错或漏答保留未通过。缺少必要查询或现有依据不支持结论时判未通过。必要证据不足，无法核实一个可能正确的答案时才进入待人工。脚本推导须核对关键入参来源，数值与参考答案一致也需要查询依据。
 - `/results/{case_id}/answer` 返回两种判定和执行要求；`/evidence` 对新轮次返回判分时保存的 `execution` 查询回执，不重新取数。旧轮次沿用事件索引。`summary.execution_unverified`、`execution_failed` 给出计数；manual 与技术异常不进入得分分母，必须同时看有效判分数和全部用例通过率。人工改判仍有审计且保留原执行核验。
 - 执行依据问题仅生成诊断说明，不进入自动知识包归因或历史失败项拼接。工具是否注入未由当前事件协议证明，字段 `tool_availability=not_recorded`，不得仅凭工具未调用归责于模型。
-- 新建数据评测使用 Judge `rule_version=3`。逐用例传递 `package_ref` 的包 ID、版本和非交互能力，收取结果时核对 Consumer 的 `ontology_selection`。带未完成标记的回答直接进入待核实，无参考答案的用例也直接进入待人工。有参考答案时，Judge 先评估是否已作答。题目要求具体结果而回答仅指出确实缺少输入时，即使参考答案同样说明无法给出结果，也进入待核实。恢复版本 2 的在途数据评测时沿用其请求格式和判分流程。
+- 新建数据评测使用 Judge `rule_version=4`。逐用例传递指定包和版本以及非交互能力，收取结果时核对 Consumer 的 `ontology_selection`。收到回答正文时按实际内容判分。模型明确报告输出截断且缺少判分所需的正文时，可进入待人工。无参考答案或存在明确的输入、交互阻塞时也保留待人工。恢复版本 2 或 3 的在途任务时沿用原判分流程。

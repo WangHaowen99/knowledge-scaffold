@@ -105,6 +105,96 @@ def test_judge_preview_keeps_query_records_when_diagnostics_exceed_its_budget():
     assert gate(events)['status'] == 'unverifiable'
 
 
+@pytest.mark.parametrize('field,truncated', [
+    ('business_query_audit', False), ('output_projection', False), ('output_preview', True),
+])
+def test_only_redaction_of_judge_evidence_invalidates_new_receipts(field, truncated):
+    events = replay()
+    events[2]['payload']['omitted'] = {'sensitive_fields_redacted': 1, 'affected_fields': [field]}
+    assert evidence.collect(events, precise=True)['receipts'][0]['truncated'] is truncated
+    assert evidence.collect(events)['receipts'][0]['truncated']
+
+
+def test_unrelated_routing_denial_does_not_turn_a_wrong_answer_into_manual_review():
+    events = replay(status='failed')
+    events[2]['payload']['presentation'] = {'kind': 'query_skipped', 'code': 'ACTION_TASK_MISMATCH'}
+    collected = evidence.collect(events, precise=True)
+    requirement = evidence.requirement('合成查询', 'business_query')
+    verification = evidence.check(requirement, collected, distinguish_routing=True)
+    blocked = {'status': 'routing_blocked', 'reason': 'Synthetic required read', 'receipt_ids': ['synthetic-call-0']}
+    assert evidence.blocked_query(collected, blocked)['status'] == 'query_failed'
+    assert evidence.blocked_query(collected, {**blocked, 'receipt_ids': ['missing']}) is None
+    wrong = {'verdict': 'fail', 'reason': 'Synthetic wrong answer', 'source': 'judge'}
+    result, _, status = evidence.finalize(wrong, verification, collected, revised=True)
+    assert status == 'settled'
+    assert result == wrong
+
+
+def test_routing_denial_does_not_make_a_truncated_success_scorable():
+    events = replay(count=2)
+    events[2]['payload'].update(status='failed', presentation={
+        'kind': 'query_skipped', 'code': 'ACTION_TASK_MISMATCH',
+    })
+    events[4]['payload']['output_truncated'] = True
+    collected = evidence.collect(events, precise=True)
+    requirement = evidence.requirement('合成查询', 'business_query')
+    assert evidence.check(requirement, collected, distinguish_routing=True)['status'] == 'unverifiable'
+
+
+def test_script_derivation_cannot_replace_query_receipts():
+    events = replay(name='execute_script')
+    events[1]['payload']['input_preview'] = {'operation_key': 'calculate', 'arguments': {'amount': 2}}
+    events[2]['payload']['output_preview'] = {'total': 4}
+    collected = evidence.collect(events, precise=True)
+    assert json.loads(collected['derivations'][0]['output']) == {'total': 4}
+    assert collected['query_successes'] == 0
+    requirement = evidence.requirement('合成查询', 'business_query')
+    assert evidence.check(requirement, collected, distinguish_routing=True)['status'] == 'missing_query'
+    events[2]['payload']['output_truncated'] = True
+    assert 'derivations' not in evidence.collect(events, precise=True)
+
+
+def test_script_evidence_is_rechecked_independently_before_pass(environment):
+    client, _, deps, _ = environment
+    events = replay()
+    events[3:3] = replay(name='execute_script')[1:3]
+    events[3]['payload']['tool_call_id'] = 'synthetic-script'
+    events[3]['payload']['input_preview'] = {'operation_key': 'calculate', 'arguments': {'factor': 2}}
+    events[4]['payload']['tool_call_id'] = 'synthetic-script'
+    events[4]['payload']['output_preview'] = {'total': 2}
+    for seq, event in enumerate(events, 1):
+        event['seq'] = seq
+    deps.events = stream(events)
+    original = deps.json
+    reviews = []
+
+    def score(method, base, path, **kwargs):
+        if path != '/chat/completions':
+            return original(method, base, path, **kwargs)
+        user = json.loads(kwargs['json']['messages'][1]['content'])
+        if 'execution_evidence' not in user:
+            return original(method, base, path, **kwargs)
+        reviews.append(user)
+        assessment = {'status': 'supported', 'reason': 'Matching value', 'receipt_ids': ['synthetic-call-0']}
+        if 'ground_truth' in user:
+            result = {'verdict': 'pass', 'reason': 'Matching value', 'execution': assessment}
+        else:
+            assert user['execution_evidence']['derivations']
+            result = {'execution': {**assessment, 'status': 'unsupported', 'reason': 'Factor missing from the receipt'}}
+        return {'choices': [{'message': {'tool_calls': [{'function': {
+            'name': 'submit_verdict', 'arguments': json.dumps(result),
+        }}]}}]}
+
+    deps.json = score
+    run = start(client, preparation(client), [('请查询业务数据并按倍率计算结果。', '2')], 'synthetic_script_gate')
+    settled(client, run['id'])
+    case = client.get(f"/evaluation/api/runs/{run['id']}/results/0/answer").json()
+    assert len(reviews) == 2
+    assert case['answer_judgement']['verdict'] == 'pass'
+    assert case['judgement']['verdict'] == 'fail'
+    assert case['execution_verification']['status'] == 'unsupported'
+
+
 @pytest.mark.parametrize('assessment,expected', [
     ({'status': 'supported', 'reason': 'Synthetic record count matches', 'receipt_ids': ['synthetic-call-0']}, 'verified'),
     ({'status': 'supported', 'reason': 'Synthetic claim', 'receipt_ids': ['forged']}, 'unverifiable'),
@@ -122,13 +212,32 @@ def test_judge_must_cite_actual_receipts(assessment, expected):
 
 @pytest.mark.parametrize('scenario,expected', [('missing', 'missing_query'), ('success', 'verified'),
     ('unrelated', 'unsupported'), ('failure', 'query_failed'), ('absent', 'unverifiable'), ('rule', 'not_required'),
-    ('output_redacted', 'unverifiable'), ('multiline_missing', 'missing_query')])
+    ('output_redacted', 'unverifiable'), ('multiline_missing', 'missing_query'),
+    ('long_complete_receipt', 'verified'), ('long_truncated_receipt', 'unverifiable'),
+    ('other_receipt_suffices', 'verified'), ('needed_receipt_truncated', 'unverifiable'),
+    ('cited_truncated_receipt', 'judge_error'), ('recheck', 'verified'),
+    ('recheck_missing_input', 'unverifiable')])
 def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, expected):
     client, app, deps, _ = environment
-    events = replay(count=0 if scenario in ('missing', 'multiline_missing') else 1,
+    mixed_receipts = scenario in ('other_receipt_suffices', 'needed_receipt_truncated', 'cited_truncated_receipt')
+    count = 0 if scenario in ('missing', 'multiline_missing') else 2 if mixed_receipts else 1
+    events = replay(count=count,
                     status='failed' if scenario == 'failure' else 'completed')
     if scenario == 'output_redacted':
         events[2]['payload']['omitted'] = {'sensitive_fields_redacted': 1}
+    if scenario in ('long_complete_receipt', 'long_truncated_receipt'):
+        payload = events[2]['payload']
+        output = json.loads(payload['output_preview'])
+        output['records'] = [{'description': 'x' * 2100}, {'count': 2}]
+        payload['output_preview'] = json.dumps(output)
+        payload['output_truncated'] = scenario == 'long_truncated_receipt'
+    if mixed_receipts:
+        payload = events[4]['payload']
+        output = json.loads(payload['output_preview'])
+        output['records'] = [{'description': 'x' * 4200}]
+        payload['output_preview'] = json.dumps(output)[:4096]
+        payload['output_truncated'] = True
+        payload['business_query_audit'] = {'status': 'completed', 'plan_digest': 'synthetic-plan'}
     deps.events = '' if scenario == 'absent' else stream(events)
     original = deps.json
     received = []
@@ -137,10 +246,21 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
             payload = json.loads(kwargs['json']['messages'][1]['content'])
             if 'execution_evidence' in payload:
                 received.append(payload)
+                execution_status = {'unrelated': 'unsupported',
+                                    'needed_receipt_truncated': 'unverifiable',
+                                    'recheck_missing_input': 'unverifiable'}.get(scenario, 'supported')
+                receipt = 'synthetic-call-1' if scenario == 'cited_truncated_receipt' else 'synthetic-call-0'
                 value = {'verdict': 'pass', 'reason': 'Synthetic matching answer',
                          'answer_admission': {'status': 'answer', 'reason': 'Synthetic answer'}, 'execution': {
-                    'status': 'unsupported' if scenario == 'unrelated' else 'supported',
-                    'reason': 'Synthetic relevance check', 'receipt_ids': ['synthetic-call-0']}}
+                    'status': execution_status, 'reason': 'Synthetic relevance check', 'receipt_ids': [receipt]}}
+                if scenario == 'recheck' and len(received) == 1:
+                    value.pop('execution')
+                if len(received) == 2:
+                    assert 'ground_truth' not in payload
+                    assert payload['execution_evidence'] == received[0]['execution_evidence']
+                    schema = kwargs['json']['tools'][0]['function']['parameters']
+                    assert schema['required'] == ['execution']
+                    value = {'execution': value['execution']}
                 return {'choices': [{'message': {'tool_calls': [{'function': {'name': 'submit_verdict', 'arguments': json.dumps(value)}}]}}]}
         return original(method, base, path, **kwargs)
     deps.json = score
@@ -151,6 +271,13 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
     rid = run['id']
     done = settled(client, rid)
     case = client.get(f'/evaluation/api/runs/{rid}/results/0/answer').json()
+    if scenario in ('cited_truncated_receipt', 'recheck', 'recheck_missing_input'):
+        assert len(received) == 2
+    if expected == 'judge_error':
+        assert case['status'] == 'judge_error' and case['error']['code'] == 'judge_protocol'
+        assert case['answer_judgement']['verdict'] == 'pass'
+        assert not case.get('judgement')
+        return
     assert case['execution_verification']['status'] == expected
     assert case['answer_judgement']['verdict'] == 'pass'
     assert case['question'] == question and case['reference'] == '2'
@@ -164,7 +291,16 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
         assert suggestions.failed_cases({'cases': [case]}) == []
     stored = client.get(f'/evaluation/api/runs/{rid}/results/0/evidence').json()
     assert stored['execution']['trace_complete'] == (scenario != 'absent')
-    assert bool(received) == (scenario in ('success', 'unrelated'))
+    assert bool(received) == (mixed_receipts or scenario in ('success', 'unrelated', 'long_complete_receipt',
+                                                           'recheck', 'recheck_missing_input'))
+    if mixed_receipts:
+        scoring_evidence = received[0]['execution_evidence']
+        assert scoring_evidence['truncated_receipt_count'] == 1
+        assert [receipt['id'] for receipt in scoring_evidence['receipts']] == ['synthetic-call-0']
+        assert stored['execution']['receipts'][1]['truncated'] is True
+    if scenario == 'long_complete_receipt':
+        receipt = received[0]['execution_evidence']['receipts'][0]
+        assert json.loads(receipt['output'])['records'][-1] == {'count': 2}
     if expected == 'unverifiable':
         assert done['summary']['execution_unverified'] == 1
         report = client.get(f'/evaluation/api/runs/{rid}/artifacts/report.md').text

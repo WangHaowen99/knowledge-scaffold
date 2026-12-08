@@ -67,8 +67,10 @@ def test_long_consumer_messages_are_bounded(environment):
     ({'status': 'completed', 'result': {'content': 'Truncated answer', 'recovery': {'action': 'continue'}}},
      {}, 'incomplete', 'continuation_required'),
 ])
-def test_structured_blockers_skip_judge(environment, payload, event_metadata, expected, code):
-    client, _, deps, _ = environment
+def test_legacy_structured_blockers_skip_judge(environment, monkeypatch, payload, event_metadata, expected, code):
+    client, app, deps, _ = environment
+    judge = app.state.engine.judge
+    monkeypatch.setattr(judge, 'profile', partial(judge.profile, rule_version='3'))
     remote_result(deps, payload)
     if event_metadata:
         event = {'seq': 1, 'event_type': 'turn.finished', 'payload': event_metadata}
@@ -106,8 +108,11 @@ def test_case_without_reference_skips_the_case_judge(environment):
     ('missing_input', '缺少必须输入的合成字段 A，因此无法计算。', 'manual', 0),
     ('answer', '结果为 2。需要了解计算过程吗？', 'settled', 1),
 ])
-def test_prose_followup_is_classified_separately_from_verdict(environment, admission, answer, case_status, judged):
-    client, _, deps, _ = environment
+def test_legacy_prose_followup_is_classified_separately_from_verdict(
+        environment, monkeypatch, admission, answer, case_status, judged):
+    client, app, deps, _ = environment
+    judge = app.state.engine.judge
+    monkeypatch.setattr(judge, 'profile', partial(judge.profile, rule_version='3'))
     original = deps.json
 
     def dependency(method, base, path, **kwargs):
@@ -131,6 +136,40 @@ def test_prose_followup_is_classified_separately_from_verdict(environment, admis
     assert bool(case.get('judgement')) == bool(judged)
     if not judged:
         assert case['answer_admission']['status'] == admission
+
+
+@pytest.mark.parametrize('reason,answer,verdict,status', [
+    ('answer_validation_failed', 'Should I continue looking up the value?', 'fail', 'settled'),
+    ('answer_validation_failed', 'The value is 3.', 'fail', 'settled'),
+    ('answer_validation_failed', 'The value is 2.', 'pass', 'settled'),
+    ('model_output_truncated', 'The value is 2. The explanation is', 'pass', 'settled'),
+    ('model_output_truncated', 'The value is', None, 'manual'),
+])
+def test_revised_scoring_uses_saved_answer(environment, reason, answer, verdict, status):
+    client, _, deps, _ = environment
+    original = deps.json
+    scored = []
+
+    def dependency(method, base, path, **kwargs):
+        response = original(method, base, path, **kwargs)
+        if path.startswith('/agentic/runs/') and method == 'GET':
+            response['result'].update(content=answer, incomplete_reason=reason)
+        if path == '/chat/completions':
+            item = json.loads(kwargs['json']['messages'][1]['content'])
+            if item['answer'] == answer:
+                scored.append(answer)
+                assert item.get('answer_truncated', False) == (reason == 'model_output_truncated')
+                call = response['choices'][0]['message']['tool_calls'][0]['function']
+                call['arguments'] = json.dumps({'verdict': verdict or 'incomplete', 'reason': 'Synthetic judgement'})
+        return response
+
+    deps.json = dependency
+    record = run(client, preparation(client))
+    wait(client, record['id'])
+    case = client.get(f"/evaluation/api/runs/{record['id']}/results/0/answer").json()
+    assert case['status'] == status and case['answer'] == answer
+    assert (case.get('judgement') or {}).get('verdict') == verdict
+    assert scored == [answer]
 
 
 @pytest.mark.parametrize('selection,code', [
