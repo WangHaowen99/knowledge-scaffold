@@ -107,7 +107,11 @@ def test_search_endpoint_reports_degraded_and_unavailable_search(api_client, mon
 
 def test_identifier_terms():
     assert postprocess.identifier_terms("v3.2.1-rc4") == ["v3.2.1-rc4"]
-    assert postprocess.identifier_terms("LFP-2048X 与 E-0x1F3A、KX_77_alpha 的关系") == ["LFP-2048X", "E-0x1F3A", "KX_77_alpha"]
+    assert postprocess.identifier_terms("LFP-2048X 与 E-0x1F3A、KX_77_alpha 的关系") == [
+        "LFP-2048X",
+        "E-0x1F3A",
+        "KX_77_alpha",
+    ]
     assert postprocess.identifier_terms("2026 年电压 3.2 V 是多少") == []
 
 

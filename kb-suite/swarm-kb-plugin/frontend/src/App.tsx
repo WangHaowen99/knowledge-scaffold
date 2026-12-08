@@ -1,38 +1,67 @@
-import { Database, Library, Plus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import DocumentsTab from './DocumentsTab';
+import { Check, Database, MoreHorizontal, Plus, Search, Upload, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import FilesTab from './FilesTab';
+import KbTree from './KbTree';
+import { useKbSnapshot } from './useKbSnapshot';
+import { parseKbRoute, resolveKbRoute, type KbRoute } from './route';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
 import { EnrichSection, ParsingSection, WikiSection } from './KbConfigForm';
 import SchemaForm, { schemaDefaults, schemaProblems } from './SchemaForm';
 import SearchTab from './SearchTab';
+import ParserSettings from './ParserSettings';
 import SettingsTab, { useConfigDraft } from './SettingsTab';
-import WikiTab from './WikiTab';
+import WikiTab, { forgetWiki } from './WikiTab';
 import { JobsTab, useJobs } from './jobs';
-import { KbScopeContext, declaredActions, declaredViews, has, nativeConfig, offers, useBackends, type BackendInfo } from './backend';
+import { ancestors, findFolder, hitFolders, normFolder, type FolderNode } from './folders';
+import { UploadMenu, UploadTray, useUploader } from './uploader';
+import { KbScopeContext, declaredActions, declaredViews, has, nativeConfig, offers, useBackends, type ActionDecl, type BackendInfo } from './backend';
 import { useConfigMeta } from './meta';
+import type { Focus } from './preview';
 import { rpc } from './rpc';
+import { usePolling } from './usePolling';
 import { ToastProvider, errorText, useToast } from './toast';
-import type { ConfigMeta, KnowledgeBase } from './types';
-import { Badge, Button, Empty, Field, Modal, Spinner, Switch, Tabs } from './ui';
+import type { ConfigMeta, DocumentItem, KnowledgeBase, SearchHit } from './types';
+import { Badge, Button, ConfirmProvider, Empty, Field, Modal, Spinner, Switch, Tabs, useConfirm } from './ui';
 import { ViewPane } from './views';
 
-type Tab = 'docs' | 'wiki' | 'jobs' | 'search' | 'settings' | `view:${string}`;
+type Tab = 'files' | 'wiki' | 'jobs' | 'settings' | `view:${string}`;
 type CreateSection = 'parsing' | 'enrich' | 'wiki';
+
+// what each kind of knowledge backend is good at, in a few words for the new knowledge base dialog
+const BACKEND_NOTES: Record<string, string> = {
+  'kb-service': '解析、问题生成、Wiki',
+  weknora: '解析、混合检索、Wiki',
+  deepanalyze: '深度预处理、质量审计',
+  'ojw-knora': '混合检索、版本引用、原页定位',
+};
+const backendNote = (b: BackendInfo) => (!b.healthy ? '暂时连不上' : BACKEND_NOTES[b.type] ?? '');
 
 function BackendPicker({ backends, value, onChange }: { backends: BackendInfo[]; value: string; onChange: (id: string) => void }) {
   if (backends.length < 2) return null;
   return (
-    <Field label="知识后端" hint="知识库建在哪个后端上，之后不能更换。">
-      <select className="select" value={value} onChange={(e) => onChange(e.target.value)}>
-        {backends.map((b) => (
-          <option key={b.id} value={b.id} disabled={!b.healthy}>
-            {b.label}
-            {b.healthy ? '' : '（不可用）'}
-          </option>
-        ))}
-      </select>
-    </Field>
+    <div className="backend-cards" role="radiogroup" aria-label="知识后端">
+      {backends.map((b) => (
+        <button
+          key={b.id}
+          type="button"
+          role="radio"
+          aria-checked={b.id === value}
+          disabled={!b.healthy}
+          className={`backend-card ${b.id === value ? 'backend-card-on' : ''}`}
+          title={b.label}
+          onClick={() => onChange(b.id)}
+        >
+          <b>{b.label}</b>
+          <span className="backend-card-note">{backendNote(b)}</span>
+          {b.id === value ? (
+            <span className="backend-card-check" aria-hidden>
+              <Check size={11} strokeWidth={3} />
+            </span>
+          ) : null}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -105,7 +134,8 @@ function CreateGenericForm({
   return (
     <Modal
       title="新建知识库"
-      width={560}
+      width={680}
+      className="create-modal"
       onClose={onClose}
       footer={
         <>
@@ -163,7 +193,8 @@ function CreateKbForm({
   return (
     <Modal
       title="新建知识库"
-      width={more ? 760 : 520}
+      width={more ? 760 : 680}
+      className="create-modal"
       onClose={onClose}
       footer={
         <>
@@ -186,38 +217,111 @@ function CreateKbForm({
         <Switch checked={config.questions.enabled} disabled={!config.indexing.rag_enabled} onChange={(v) => patch('questions', { enabled: v })} label="AI 问题生成" hint="为分块生成问题，提高召回" />
         <Switch checked={config.wiki.enabled} onChange={(v) => patch('wiki', { enabled: v })} label="Wiki 知识库" hint="把文档整理成相互链接的页面" />
       </div>
-      <Tabs<CreateSection | 'none'>
-        value={more ?? 'none'}
-        onChange={(k) => setMore(k === 'none' || k === more ? null : k)}
-        items={[
-          { key: 'none', label: '常用设置' },
-          { key: 'parsing', label: '解析与分块' },
-          { key: 'enrich', label: '文档增强' },
-          { key: 'wiki', label: 'Wiki' },
-        ]}
-      />
+      <div className="create-sections">
+        <Tabs<CreateSection | 'none'>
+          variant="pill"
+          value={more ?? 'none'}
+          onChange={(k) => setMore(k === 'none' || k === more ? null : k)}
+          items={[
+            { key: 'parsing', label: '解析与分块' },
+            { key: 'enrich', label: '文档增强' },
+            { key: 'wiki', label: 'Wiki' },
+          ]}
+        />
+      </div>
       {more ? (
         <div className="create-more">
           {more === 'parsing' ? <ParsingSection config={config} meta={meta} patch={patch} setLanguage={setLanguage} /> : null}
           {more === 'enrich' ? <EnrichSection config={config} meta={meta} patch={patch} /> : null}
           {more === 'wiki' ? <WikiSection config={config} meta={meta} patch={patch} /> : null}
         </div>
-      ) : (
-        <div className="field-hint" style={{ marginTop: 8 }}>检索参数等更多设置建好后在「设置」里调整。</div>
-      )}
+      ) : null}
     </Modal>
+  );
+}
+
+/**
+ * The knowledge base's declared actions behind a 「⋯」 button. The action buttons stay mounted while the list
+ * is closed, because the confirmation, parameter and result dialogs they open live inside them.
+ */
+function KbMoreMenu({ actions, kbId, onDone }: { actions: ActionDecl[]; kbId: string; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', esc);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', esc);
+    };
+  }, [open]);
+  return (
+    <div className="kb-more" ref={ref}>
+      <button
+        type="button"
+        className="kb-more-btn"
+        aria-label="更多操作"
+        title="更多操作"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <MoreHorizontal size={16} />
+      </button>
+      <div
+        className={`kb-more-list ${open ? 'kb-more-list-open' : ''}`}
+        role={open ? 'menu' : undefined}
+        onClick={(e) => {
+          if (open && (e.target as HTMLElement).closest('.btn')) setOpen(false);
+        }}
+      >
+        <ActionButtons actions={actions} target={{ kb_id: kbId }} onDone={onDone} />
+      </div>
+    </div>
   );
 }
 
 function Shell() {
   const notify = useToast();
+  const confirm = useConfirm();
   const [kbs, setKbs] = useState<KnowledgeBase[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>('docs');
+  const [folder, setFolder] = useState('');
+  const [tab, setTab] = useState<Tab>('files');
+  const [openDoc, setOpenDoc] = useState<string | null>(null);
+  // a Wiki page to open in the Wiki tab (from a search hit)
+  const [wikiPage, setWikiPage] = useState<{ kbId: string; slug: string } | null>(null);
+  // a search hit opened in the tree: where on the file and which chunk
+  const [openPlace, setOpenPlace] = useState<{ docId: string; focus?: Focus; chunkId?: string } | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [dragging, setDragging] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [parsersOpen, setParsersOpen] = useState(false);
   const [connected, setConnected] = useState(rpc.connected);
   const [unavailable, setUnavailable] = useState<{ id: string; label: string; error: string | null }[]>([]);
+  const [treeUpload, setTreeUpload] = useState<string | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState<string | null>(null);
+  const listLoading = useRef(false);
+  const treeInput = useRef<HTMLInputElement>(null);
   const backends = useBackends();
+  // `#/kbs/…` from another plugin's page (route.ts); cleared once followed so the same link works again
+  const [route, setRoute] = useState<KbRoute | null>(() => parseKbRoute(window.location.hash));
+  const followed = useCallback(() => {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    setRoute(null);
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setRoute(parseKbRoute(window.location.hash));
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   useEffect(() => {
     const off = rpc.onStatus(setConnected);
@@ -227,6 +331,8 @@ function Shell() {
   }, []);
 
   const loadKbs = useCallback(async () => {
+    if (listLoading.current) return;
+    listLoading.current = true;
     try {
       const res = await rpc.call<{ items: KnowledgeBase[]; unavailable_backends?: { id: string; label: string; error: string | null }[] }>(
         'kbs.list',
@@ -237,14 +343,63 @@ function Shell() {
     } catch (err) {
       setKbs((cur) => cur ?? []);
       notify(errorText(err), true);
+    } finally {
+      listLoading.current = false;
     }
   }, [notify]);
 
-  useEffect(() => {
-    void loadKbs();
-  }, [loadKbs]);
+  usePolling(loadKbs, 15000);
 
-  const kb = useMemo(() => kbs?.find((k) => k.id === selected) ?? null, [kbs, selected]);
+  useEffect(() => {
+    if (!route || !kbs) return undefined;
+    let live = true;
+    const list = async (kbId: string, q?: string) =>
+      (await rpc.call<{ items: DocumentItem[] }>('docs.list', { kb_id: kbId, q, limit: 200, include_summary: false })).items;
+    resolveKbRoute(route, kbs, list)
+      .then((found) => {
+        if (!live) return;
+        if (!found.kb) {
+          notify(route.kbName ? `找不到知识库「${route.kbName}」` : '找不到这个知识库', true);
+          followed();
+          return;
+        }
+        // as choosing the knowledge base in the tree, then the document where it sits (openInTree)
+        setCreating(false);
+        setSelected(found.kb);
+        setFolder('');
+        setOpenDoc(null);
+        setOpenPlace(null);
+        setTab('files');
+        setSearchText('');
+        setSearchQuery('');
+        if (!found.doc) {
+          if (route.title) notify(`知识库里找不到「${route.title}」`, true);
+          followed();
+          return;
+        }
+        const target = kbs.find((k) => k.id === found.kb) ?? null;
+        const docId = found.doc;
+        return rpc.call<DocumentItem>('docs.get', { doc_id: docId }).then((doc) => {
+          if (!live) return;
+          setFolder(offers(target, 'folders') ? normFolder(doc.folder_path) : '');
+          setOpenPlace(found.focus ? { docId: doc.id, focus: found.focus } : null);
+          setOpenDoc(doc.id);
+          followed();
+        });
+      })
+      .catch((err) => {
+        if (!live) return;
+        notify(errorText(err), true);
+        followed();
+      });
+    return () => {
+      live = false;
+    };
+  }, [route, kbs, notify, followed]);
+
+  const listedKb = useMemo(() => kbs?.find((k) => k.id === selected) ?? null, [kbs, selected]);
+  const folders = useKbSnapshot(listedKb);
+  const kb = folders.kb;
   const manyBackends = (backends?.length ?? 0) > 1;
   const native = nativeConfig(kb);
   // what the knowledge base's backend declares (contract section 9) decides the extra tabs and buttons
@@ -252,66 +407,142 @@ function Shell() {
   const kbActions = declaredActions(backend, kb, 'kb');
   const kbViews = declaredViews(backend, kb, 'kb');
   const jobs = useJobs(kb, loadKbs);
+  const node = folder ? findFolder(folders.tree, folder) : null;
   const available = (t: Tab) =>
     t === 'wiki' ? has(kb, 'wiki.read') : t === 'jobs' ? offers(kb, 'jobs') : t.startsWith('view:') ? kbViews.some((v) => `view:${v.id}` === t) : true;
-  const shownTab: Tab = available(tab) ? tab : 'docs';
+  const shownTab: Tab = available(tab) ? tab : 'files';
   const scope = useMemo(() => (kb ? { kb, backend, refreshJobs: jobs.refresh } : null), [kb, backend, jobs.refresh]);
+
+  // a folder that went away (deleted, emptied) leaves the page on the knowledge base's top level
+  useEffect(() => {
+    if (folder && folders.loaded && !node) setFolder('');
+  }, [folder, folders.loaded, node]);
+
+  const refreshAll = useCallback(() => {
+    setReloadKey((k) => k + 1);
+    void loadKbs();
+    void folders.reload();
+  }, [loadKbs, folders.reload]);
+  const uploader = useUploader(kb, refreshAll);
+
+  const leaveSearch = () => {
+    setSearchText('');
+    setSearchQuery('');
+  };
+  const goKb = (id: string) => {
+    setSelected(id);
+    setFolder('');
+    setOpenDoc(null);
+    setTab('files');
+    leaveSearch();
+  };
+  const goFolder = (path: string) => {
+    setFolder(path);
+    setOpenDoc(null);
+    setTab('files');
+    leaveSearch();
+  };
+  const openInTree = (doc: DocumentItem, place?: { focus?: Focus; chunkId?: string }) => {
+    leaveSearch();
+    setTab('files');
+    setFolder(folders.available ? normFolder(doc.folder_path) : '');
+    setOpenPlace(place ? { docId: doc.id, ...place } : null);
+    setOpenDoc(doc.id);
+  };
+
+  const openInWiki = (slug: string) => {
+    if (!kb) return;
+    leaveSearch();
+    setWikiPage({ kbId: kb.id, slug });
+    setTab('wiki');
+  };
+
+  // a Wiki page's source document, opened where it sits in the tree
+  const openDocById = async (docId: string) => {
+    try {
+      openInTree(await rpc.call<DocumentItem>('docs.get', { doc_id: docId }));
+    } catch (err) {
+      notify(errorText(err), true);
+    }
+  };
+
+  const removeFolder = async (target: FolderNode) => {
+    if (!kb || deletingFolder) return;
+    const ok = await confirm({ title: '删除文件夹', message: `删除文件夹「${target.path}」及其中 ${target.documents} 个文档？删除后不可恢复。` });
+    if (!ok) return;
+    setDeletingFolder(target.path);
+    notify('正在停止该文件夹的上传并删除文档…');
+    let resume: (() => void) | undefined;
+    try {
+      resume = await uploader.pauseFolder(kb.id, target.path);
+      await rpc.call('folders.delete', { kb_id: kb.id, path: target.path });
+      notify('已删除');
+      if (folder === target.path || folder.startsWith(`${target.path}/`)) setFolder('');
+      refreshAll();
+    } catch (err) {
+      notify(errorText(err), true);
+    } finally {
+      resume?.();
+      setDeletingFolder(null);
+    }
+  };
+  const folderMenu = (target: FolderNode) => [
+    ...(kb && has(kb, 'ingest.file')
+      ? [
+          {
+            label: '上传到这里',
+            onSelect: () => {
+              setTreeUpload(target.path);
+              treeInput.current?.click();
+            },
+          },
+        ]
+      : []),
+    ...(kb && offers(kb, 'folders.delete') ? [{ label: deletingFolder === target.path ? '正在删除…' : '删除文件夹', danger: true, disabled: Boolean(deletingFolder), onSelect: () => void removeFolder(target) }] : []),
+  ];
+
+  const canDrop = Boolean(kb && has(kb, 'ingest.file') && shownTab === 'files' && !searchQuery);
+  // while searching, the tree marks the folders the hits are in and opens them
+  const hitMap = useMemo(() => (searchQuery && searchHits ? hitFolders(searchHits) : null), [searchQuery, searchHits]);
+  const folderLabel = kb ? [kb.name, ...(folder ? folder.split('/') : [])].join(' / ') : '';
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <div className="sidebar-head">
-          <span className="sidebar-title">知识库</span>
-          <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setCreating(true)}>
-            新建
-          </Button>
-        </div>
-        <div className="kb-list">
-          {kbs === null ? (
-            <div className="empty">
-              <Spinner />
-            </div>
-          ) : kbs.length === 0 ? (
-            <div className="empty-hint muted" style={{ padding: 12 }}>
-              还没有知识库
-            </div>
-          ) : (
-            kbs.map((item) => (
-              <button
-                key={item.id}
-                className={`kb-item ${item.id === selected ? 'kb-item-active' : ''}`}
-                onClick={() => {
-                  setSelected(item.id);
-                  setTab('docs');
-                }}
-              >
-                <Library size={16} className="kb-item-icon" />
-                <span style={{ minWidth: 0 }}>
-                  <div className="kb-item-name">
-                    {item.name}
-                    {manyBackends && item.backend ? <span className="kb-backend-tag">{item.backend.label}</span> : null}
-                  </div>
-                  <div className="kb-item-meta">
-                    {item.stats.documents} 个文档{item.stats.chunks !== undefined ? ` · ${item.stats.chunks} 个分块` : ''}
-                  </div>
-                </span>
-              </button>
-            ))
-          )}
-        </div>
-        {unavailable.length ? (
-          <div className="sidebar-warn" title={unavailable.map((u) => `${u.label}：${u.error ?? ''}`).join('\n')}>
-            {unavailable.map((u) => u.label).join('、')} 暂不可用，其上的知识库未列出
-          </div>
-        ) : null}
-        <div className="sidebar-foot" title="插件后端连接状态">
-          <span className={`dot ${connected ? '' : 'dot-off'}`} />
-          {connected ? '知识服务已连接' : '正在连接…'}
-        </div>
-      </aside>
+      <KbTree
+        kbs={kbs?.map((item) => item.id === kb?.id ? kb : item) ?? null}
+        selectedKb={selected}
+        folder={folder || null}
+        tree={folders.tree}
+        manyBackends={manyBackends}
+        connected={connected}
+        unavailable={unavailable}
+        onSelectKb={goKb}
+        onSelectFolder={goFolder}
+        onCreate={() => setCreating(true)}
+        onParsers={() => setParsersOpen(true)}
+        folderMenu={folderMenu}
+        reveal={hitMap ? [...hitMap.counts.keys()] : ancestors(folder)}
+        hits={hitMap}
+      />
 
       <KbScopeContext.Provider value={scope}>
-        <main className="main">
+        <main
+          className="main"
+          onDragOver={(e) => {
+            if (!canDrop || !e.dataTransfer.types.includes('Files')) return;
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+          }}
+          onDrop={(e) => {
+            if (!canDrop) return;
+            e.preventDefault();
+            setDragging(false);
+            if (e.dataTransfer.files.length) void uploader.start(e.dataTransfer.files, folder);
+          }}
+        >
           {!kb ? (
             <Empty
               icon={<Database size={40} />}
@@ -334,95 +565,157 @@ function Shell() {
                     </h1>
                     {kb.description ? <div className="main-desc">{kb.description}</div> : null}
                   </div>
-                  {kbActions.length ? (
-                    <div className="row-inline main-actions">
-                      <ActionButtons actions={kbActions} target={{ kb_id: kb.id }} onDone={loadKbs} inline={2} />
-                    </div>
-                  ) : null}
+                  {kbActions.length ? <KbMoreMenu actions={kbActions} kbId={kb.id} onDone={loadKbs} /> : null}
                 </div>
-                <div className="stats">
-                  {[
-                    ['文档', kb.stats.documents],
-                    ['已完成', kb.stats.completed],
-                    ['处理中', kb.stats.processing],
-                    ['失败', kb.stats.failed],
-                    ...(kb.stats.chunks !== undefined ? [['分块', kb.stats.chunks]] : []),
-                    ...((native && kb.config.questions.enabled) || kb.stats.questions ? [['生成问题', kb.stats.questions ?? 0]] : []),
-                    ...((native && kb.config.wiki.enabled) || kb.stats.wiki_pages ? [['Wiki 页', kb.stats.wiki_pages ?? 0]] : []),
-                    ...(kb.stats.enriching ? [['增强处理中', kb.stats.enriching]] : []),
-                  ].map(([label, value]) => (
-                    <div key={label as string}>
-                      <div className="stat-value num">{value}</div>
-                      <div className="stat-label">{label}</div>
-                    </div>
-                  ))}
+                <div className="main-nav">
+                  <Tabs<Tab>
+                    value={searchQuery ? ('' as Tab) : shownTab}
+                    onChange={(t) => {
+                      setTab(t);
+                      leaveSearch();
+                    }}
+                    items={[
+                      { key: 'files', label: '文件' },
+                      ...(has(kb, 'wiki.read') ? [{ key: 'wiki' as const, label: 'Wiki' }] : []),
+                      ...kbViews.map((v) => ({ key: `view:${v.id}` as Tab, label: v.label })),
+                      ...(offers(kb, 'jobs')
+                        ? [{ key: 'jobs' as const, label: '任务', extra: jobs.running ? <Badge tone="info">{jobs.running}</Badge> : undefined }]
+                        : []),
+                      { key: 'settings', label: '设置' },
+                    ]}
+                  />
+                  <div className="main-nav-tools">
+                    <label className={`search-input ${searchQuery ? 'search-input-active' : ''}`}>
+                      <Search size={15} />
+                      <input
+                        placeholder="检索测试"
+                        value={searchText}
+                        onChange={(e) => setSearchText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') setSearchQuery(searchText.trim());
+                          if (e.key === 'Escape') leaveSearch();
+                        }}
+                        aria-label="检索测试：输入问题后回车"
+                      />
+                      {searchText || searchQuery ? (
+                        <button className="icon-btn" title="退出检索" onClick={leaveSearch}>
+                          <X size={14} />
+                        </button>
+                      ) : null}
+                    </label>
+                    <UploadMenu kb={kb} folder={folder} folderLabel={folderLabel} uploader={uploader} onImported={refreshAll} />
+                  </div>
                 </div>
-                <Tabs<Tab>
-                  value={shownTab}
-                  onChange={setTab}
-                  items={[
-                    { key: 'docs', label: '文档' },
-                    ...(has(kb, 'wiki.read') ? [{ key: 'wiki' as const, label: 'Wiki' }] : []),
-                    ...kbViews.map((v) => ({ key: `view:${v.id}` as Tab, label: v.label })),
-                    ...(offers(kb, 'jobs')
-                      ? [{ key: 'jobs' as const, label: '任务', extra: jobs.running ? <Badge tone="info">{jobs.running}</Badge> : undefined }]
-                      : []),
-                    { key: 'search', label: '检索测试' },
-                    { key: 'settings', label: '设置' },
-                  ]}
-                />
               </div>
               <div className="main-body">
-                {shownTab === 'docs' ? <DocumentsTab key={kb.id} kb={kb} onChanged={loadKbs} /> : null}
-                {shownTab === 'wiki' ? <WikiTab key={kb.id} kb={kb} onOpenSettings={() => setTab('settings')} /> : null}
-                {kbViews
-                  .filter((v) => shownTab === `view:${v.id}`)
-                  .map((v) => (
-                    <ViewPane key={`${kb.id}:${v.id}`} view={v} target={{ kb_id: kb.id }} />
-                  ))}
-                {shownTab === 'jobs' ? <JobsTab key={kb.id} kb={kb} backend={backend} jobs={jobs} /> : null}
-                {shownTab === 'search' ? <SearchTab key={kb.id} kb={kb} /> : null}
-                {shownTab === 'settings' && !native ? (
-                  <GenericSettings
-                    // remounted once the backend's schema arrives, so its defaults fill the form
-                    key={`${kb.id}:${Boolean(backends?.find((b) => b.id === kb.backend?.id)?.config_schema)}`}
-                    kb={kb}
-                    backend={backends?.find((b) => b.id === kb.backend?.id)}
-                    onSaved={loadKbs}
-                    onDeleted={async () => {
-                      // land on the next knowledge base's documents, never on its settings (delete button)
-                      setTab('docs');
-                      setSelected(null);
-                      await loadKbs();
-                    }}
-                  />
-                ) : null}
-                {shownTab === 'settings' && native ? (
-                  <SettingsTab
-                    key={kb.id}
-                    kb={kb}
-                    onSaved={loadKbs}
-                    onDeleted={async () => {
-                      // land on the next knowledge base's documents, never on its settings (delete button)
-                      setTab('docs');
-                      setSelected(null);
-                      await loadKbs();
-                    }}
-                  />
-                ) : null}
+                {searchQuery ? (
+                  <SearchTab key={kb.id} kb={kb} query={searchQuery} onOpenInTree={openInTree} onOpenWiki={openInWiki} onHits={setSearchHits} />
+                ) : (
+                  <>
+                    {shownTab === 'files' ? (
+                      <FilesTab
+                        key={kb.id}
+                        kb={kb}
+                        folder={folder}
+                        tree={folders.tree}
+                        node={node}
+                        foldersAvailable={folders.available}
+                        openDoc={openDoc}
+                        onOpenDoc={setOpenDoc}
+                        onSelectFolder={goFolder}
+                        onChanged={refreshAll}
+                        reloadKey={reloadKey}
+                        openPlace={openPlace && openPlace.docId === openDoc ? openPlace : null}
+                        emptyAction={<UploadMenu variant="empty" kb={kb} folder={folder} folderLabel={folderLabel} uploader={uploader} onImported={refreshAll} />}
+                      />
+                    ) : null}
+                    {shownTab === 'wiki' ? (
+                      <WikiTab
+                        key={kb.id}
+                        kb={kb}
+                        initialSlug={wikiPage?.kbId === kb.id ? wikiPage.slug : undefined}
+                        onOpenSettings={() => setTab('settings')}
+                        onOpenDoc={(id) => void openDocById(id)}
+                      />
+                    ) : null}
+                    {kbViews
+                      .filter((v) => shownTab === `view:${v.id}`)
+                      .map((v) => (
+                        <ViewPane key={`${kb.id}:${v.id}`} view={v} target={{ kb_id: kb.id }} />
+                      ))}
+                    {shownTab === 'jobs' ? <JobsTab key={kb.id} kb={kb} backend={backend} jobs={jobs} /> : null}
+                    {shownTab === 'settings' && !native ? (
+                      <GenericSettings
+                        // remounted once the backend's schema arrives, so its defaults fill the form
+                        key={`${kb.id}:${Boolean(backends?.find((b) => b.id === kb.backend?.id)?.config_schema)}`}
+                        kb={kb}
+                        backend={backends?.find((b) => b.id === kb.backend?.id)}
+                        onSaved={() => {
+                          forgetWiki(kb.id);
+                          refreshAll();
+                        }}
+                        onDeleted={async () => {
+                          // land on the next knowledge base's files, never on its settings (delete button)
+                          setTab('files');
+                          setSelected(null);
+                          await loadKbs();
+                        }}
+                      />
+                    ) : null}
+                    {shownTab === 'settings' && native ? (
+                      <SettingsTab
+                        key={kb.id}
+                        kb={kb}
+                        onSaved={() => {
+                          forgetWiki(kb.id);
+                          refreshAll();
+                        }}
+                        onDeleted={async () => {
+                          // land on the next knowledge base's files, never on its settings (delete button)
+                          setTab('files');
+                          setSelected(null);
+                          await loadKbs();
+                        }}
+                      />
+                    ) : null}
+                  </>
+                )}
               </div>
+              {dragging ? (
+                <div className="drop-layer">
+                  <div className="drop-card">
+                    <Upload size={22} />
+                    <div className="drop-card-title">松开上传到「{folderLabel}」</div>
+                    <div className="drop-layer-hint">{uploader.hint}</div>
+                  </div>
+                </div>
+              ) : null}
             </>
           )}
         </main>
       </KbScopeContext.Provider>
 
+      <UploadTray uploader={uploader} />
+      <input
+        ref={treeInput}
+        type="file"
+        multiple
+        accept={uploader.accept}
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length && treeUpload !== null) void uploader.start(e.target.files, treeUpload);
+          e.target.value = '';
+          setTreeUpload(null);
+        }}
+      />
+      {parsersOpen ? <ParserSettings onClose={() => setParsersOpen(false)} /> : null}
       {creating ? (
         <CreateKbModal
           onClose={() => setCreating(false)}
           onCreated={async (created) => {
             setCreating(false);
             await loadKbs();
-            setSelected(created.id);
+            goKb(created.id);
           }}
         />
       ) : null}
@@ -433,7 +726,9 @@ function Shell() {
 export default function App() {
   return (
     <ToastProvider>
-      <Shell />
+      <ConfirmProvider>
+        <Shell />
+      </ConfirmProvider>
     </ToastProvider>
   );
 }

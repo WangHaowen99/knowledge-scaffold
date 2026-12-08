@@ -29,13 +29,13 @@ def render(run, stem, now):
     detail = ' · '.join(f'{label} {by_type[key]}' for key, label in (('vote_down', '用户投票'), *TYPES[1:]) if by_type.get(key))
     reasons = ' · '.join(f"{REASONS.get(key, key)} {count}" for key, count in (stats.get('reasons') or {}).items() if count)
     suggestions = feedback.get('suggestions') or []
-    lines = [f"# 消费反馈评测报告 — {datetime.fromtimestamp(now, CHINA).strftime('%Y-%m-%d %H:%M')}", '',
-             '> 评测方式：本次没有执行评测用例。以下是用户在消费服务中实际问答时提交的反馈，作为本次优化的依据。',
-             f"> 轮次：{run['id']}（消费反馈轮次，可在评测「用户反馈」页追溯）",
+    lines = [f"# 用户反馈评测报告 — {datetime.fromtimestamp(now, CHINA).strftime('%Y-%m-%d %H:%M')}", '',
+             '> 评测方式：本次没有执行评测用例。以下是用户在实际问答时提交的反馈，作为本次优化的依据。',
+             f"> 轮次：{run['id']}（用户反馈轮次，可在评测「用户反馈」页追溯）",
              f"> 知识包版本：{ref.get('version') or '（未注明）'}"]
     if window:
         lines.append(f"> 反馈时间：{day(window['from'])} 至 {day(window['to'])}")
-    lines += [f"> 数据源：{run.get('data_source_name') or '消费服务真实问答'}", '', '## 总览', '',
+    lines += [f"> 数据源：{run.get('data_source_name') or '用户实际问答'}", '', '## 总览', '',
               f"- 反馈：{stats.get('signals', 0)} 条，来自 {stats.get('users', 0)} 位用户；问题簇 {len(feedback.get('clusters') or [])} 个",
               f"- 错误问答 {errors}" + (f"（{detail}）" if detail else '') + f"；用户建议 {len(suggestions)}；"
               f"👍 {by_type.get('upvote', 0)}（不生成建议）"]

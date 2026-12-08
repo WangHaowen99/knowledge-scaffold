@@ -125,6 +125,7 @@ def _assert_packaged_release(archive: Path, max_bytes: int = 8 * 1024 * 1024) ->
         assert deploy.isfile()
         assert deploy.mode & 0o111
         assert "onto-modeling/dependency_probe.py" in names
+        assert "onto-modeling/auth_network_owner.py" in names
         assert "onto-modeling/docker-compose.release.yml" in names
         # Modeling 关联随评测一起移出 onto-modeling（ADR-0020），关联脚本不再打包
         assert "onto-modeling/configure-modeling-association.sh" not in names

@@ -1,0 +1,118 @@
+{
+  "resource/others/一次网运行调度规程（2025 修订）.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/一次网",
+    "title": "一次网运行调度规程（2025 修订）.pdf"
+  },
+  "resource/others/失水补水管理规定.docx": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/一次网",
+    "title": "失水补水管理规定.docx"
+  },
+  "resource/others/定压补水系统运行规程.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/一次网",
+    "title": "定压补水系统运行规程.pdf"
+  },
+  "resource/others/二次网运行调节规程.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/二次网",
+    "title": "二次网运行调节规程.pdf"
+  },
+  "resource/others/用户室温保障办法.docx": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/二次网",
+    "title": "用户室温保障办法.docx"
+  },
+  "resource/others/换热站运维总则.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/二次网",
+    "title": "换热站运维总则.pdf"
+  },
+  "resource/others/换热站巡检规范.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/二次网",
+    "title": "换热站巡检规范.pdf"
+  },
+  "resource/others/调度指令管理办法.docx": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/一次网",
+    "title": "调度指令管理办法.docx"
+  },
+  "resource/others/热负荷计算方法.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/二次网",
+    "title": "热负荷计算方法.pdf"
+  },
+  "resource/others/补水泵运行维护手册.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "设备手册",
+    "title": "补水泵运行维护手册.pdf"
+  },
+  "resource/others/板式换热器维护手册.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "设备手册",
+    "title": "板式换热器维护手册.pdf"
+  },
+  "resource/others/循环泵变频控制说明.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "设备手册",
+    "title": "循环泵变频控制说明.pdf"
+  },
+  "resource/others/软化水设备操作手册.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "设备手册",
+    "title": "软化水设备操作手册.pdf"
+  },
+  "resource/others/热工仪表校验规程.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "设备手册",
+    "title": "热工仪表校验规程.pdf"
+  },
+  "resource/others/分段阀操作说明.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "设备手册",
+    "title": "分段阀操作说明.pdf"
+  },
+  "resource/others/管网泄漏处置流程.pdf": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/应急处置",
+    "title": "管网泄漏处置流程.pdf"
+  },
+  "resource/others/分段关阀操作票管理规定.docx": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "运行规程/应急处置",
+    "title": "分段关阀操作票管理规定.docx"
+  },
+  "resource/others/补水泵检修记录汇总.xlsx": {
+    "kind": "kb",
+    "kb_name": "换热站运维知识库",
+    "folder": "检修记录 2025",
+    "title": "补水泵检修记录汇总.xlsx"
+  },
+  "resource/excel/补水泵铭牌参数.xlsx": {
+    "kind": "upload",
+    "title": "补水泵铭牌参数.xlsx"
+  },
+  "resource/excel/换热站台账.xlsx": {
+    "kind": "upload",
+    "title": "换热站台账.xlsx"
+  }
+}

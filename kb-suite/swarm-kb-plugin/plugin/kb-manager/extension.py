@@ -12,6 +12,10 @@ export formats; knowledge-provider contract section 9) reaches the page through
 ``backends.list``; the methods below only forward calls about those
 declarations, the gateway refuses anything a backend did not declare.
 
+When Swarm's trust mode is on, each call also carries a delegation token for
+the signed-in user (``swarm_trust.py``), so the gateway answers with that
+user's knowledge bases and roles; the service key alone says "kb-manager".
+
 Environment:
     KB_SERVICE_URL   e.g. http://kbs-api:8080
     KBS_PLUGIN_KEY   kb-service key with manage/ingest/retrieve
@@ -20,9 +24,12 @@ Environment:
 from __future__ import annotations
 
 import base64
+import contextvars
+import importlib.util
 import logging
 import os
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
@@ -32,7 +39,22 @@ from jiuwenswarm.extensions.sdk import ApplicationPluginExtension, FrontendContr
 
 logger = logging.getLogger(__name__)
 
+
+def _load_sibling(name: str) -> Any:
+    """A module next to this file; loaded by path because the host imports extension.py on its own."""
+    spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+trust = _load_sibling("swarm_trust")
+
 PLUGIN_ID = "kb-manager"
+ACTOR = f"plugin:{PLUGIN_ID}"
+SCOPE = "kb:read kb:write kb:manage"
+# the delegation token of the RPC being handled, stamped on every gateway request it makes
+_CALL_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar("kb_manager_delegation", default="")
 RPC_PREFIX = "plugin.kb_manager."
 # the page's whole API; anything else is not reachable from the browser
 METHODS = (
@@ -44,11 +66,16 @@ METHODS = (
     "upload.begin", "upload.part", "upload.complete", "search",
     "wiki.status", "wiki.pages", "wiki.page", "wiki.edit", "wiki.delete", "wiki.graph", "wiki.rebuild",
     "wiki.finalize",
+    # the deployment's MinerU setting, kept by kb-gateway for every knowledge backend
+    "mineru.get", "mineru.status", "mineru.put", "mineru.test", "mineru.check",
+    # the speech-to-text and video-understanding settings, kept by kb-gateway the same way (kind: asr | video)
+    "media.get", "media.status", "media.put", "media.test",
     # contract section 9: declared actions, jobs, views, backend settings, evidence, ranges, export, folders
     "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put",
     "evidence.get", "docs.file_range", "docs.export", "folders.list", "folders.delete",
 )
 DECLARED_METHODS = frozenset(METHODS[METHODS.index("actions.run"):])
+MEDIA_KINDS = ("asr", "video")
 MAX_FILE_DOWNLOAD = 30 * 1024 * 1024
 MAX_RANGE = 8 * 1024 * 1024
 # ids travel in URL paths: anything that could leave the segment is refused (":" stays, anchors use it)
@@ -147,11 +174,18 @@ async def _read_capped(resp: httpx.Response, cap: int, message: str) -> bytes:
     return bytes(buf)
 
 
+async def _stamp_delegation(request: httpx.Request) -> None:
+    token = _CALL_TOKEN.get()
+    if token:
+        request.headers[trust.DELEGATION_HEADER] = token
+
+
 class KbManagerPlugin(ApplicationPluginExtension):
     plugin_id = PLUGIN_ID
 
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
+        self._delegation = trust.DelegationSource(ACTOR, SCOPE)
 
     async def initialize(self, config: Any) -> None:
         del config
@@ -181,7 +215,9 @@ class KbManagerPlugin(ApplicationPluginExtension):
     def _rpc_handler(self, channel: Any, name: str) -> Any:
         async def handler(ws: Any, req_id: str, params: Any, session_id: Any) -> None:
             del session_id
+            stamp = None
             try:
+                stamp = _CALL_TOKEN.set(await self._delegation_for(ws))
                 result = await self._dispatch(name, params if isinstance(params, dict) else {})
             except RpcError as exc:
                 await channel.send_response(ws, req_id, ok=False, payload={"status": exc.status},
@@ -192,10 +228,20 @@ class KbManagerPlugin(ApplicationPluginExtension):
                 await channel.send_response(ws, req_id, ok=False, payload={"status": 500}, error=str(exc),
                                             code="internal")
                 return
+            finally:
+                if stamp is not None:
+                    _CALL_TOKEN.reset(stamp)
             # payload must be an object; lists and markdown text travel under "result"
             await channel.send_response(ws, req_id, ok=True, payload={"result": result})
 
         return handler
+
+    async def _delegation_for(self, ws: Any) -> str:
+        """The caller's delegation token, "" without Swarm trust; a refusal ends the call (no service-key fallback)."""
+        try:
+            return await self._delegation.token(trust.principal_of(ws))
+        except trust.TrustRefused as exc:
+            raise RpcError("trust_refused", str(exc), 403) from exc
 
     # ---- kb-service HTTP --------------------------------------------------
 
@@ -210,6 +256,7 @@ class KbManagerPlugin(ApplicationPluginExtension):
                 headers={"Authorization": f"Bearer {key}"},
                 timeout=httpx.Timeout(120.0, connect=10.0),
                 trust_env=False,
+                event_hooks={"request": [_stamp_delegation]},
             )
         return self._client
 
@@ -286,7 +333,11 @@ class KbManagerPlugin(ApplicationPluginExtension):
             }
             return await self._call("POST", "/v1/kbs", json=body)
         if method == "kbs.update":
-            body = {k: params.get(k) for k in ("name", "description", "chunk_size", "chunk_overlap", "config") if k in params}
+            body = {
+                k: params.get(k)
+                for k in ("name", "description", "chunk_size", "chunk_overlap", "config")
+                if k in params
+            }
             return await self._call("PATCH", f"/v1/kbs/{kb()}", json=body)
         if method == "kbs.reprocess":
             body = {"target": _p(params, "target", required=True), "reset_wiki": bool(params.get("reset_wiki"))}
@@ -295,6 +346,39 @@ class KbManagerPlugin(ApplicationPluginExtension):
             return await self._call("POST", f"/v1/kbs/{kb()}/profile/generate")
         if method == "kbs.profile_apply":
             return await self._call("POST", f"/v1/kbs/{kb()}/profile/apply")
+        if method == "mineru.get":
+            return await self._call("GET", "/v1/mineru")
+        if method == "mineru.status":
+            return await self._call("GET", "/v1/mineru/status")
+        if method == "mineru.put":
+            body = {"enabled": params.get("enabled"), "api_url": str(params.get("api_url") or ""),
+                    "mode": str(params.get("mode") or "pipeline")}
+            if not isinstance(body["enabled"], bool):
+                raise RpcError("bad_request", "enabled 必须是 true 或 false")
+            return await self._call("PUT", "/v1/mineru", json=body)
+        if method == "mineru.test":
+            return await self._call("POST", "/v1/mineru/test", json={"api_url": str(params.get("api_url") or "")})
+        if method == "mineru.check":
+            body = {"api_url": str(params.get("api_url") or ""), "mode": str(params.get("mode") or ""),
+                    "fresh": bool(params.get("fresh"))}
+            return await self._call("POST", "/v1/mineru/check", json=body)
+        if method.startswith("media."):
+            kind = str(params.get("kind") or "")
+            if kind not in MEDIA_KINDS:
+                raise RpcError("bad_request", "kind 只能是 asr 或 video")
+            if method == "media.get":
+                return await self._call("GET", f"/v1/media/{kind}")
+            if method == "media.status":
+                return await self._call("GET", f"/v1/media/{kind}/status")
+            if method == "media.put":
+                body = {"enabled": params.get("enabled"), "api_url": str(params.get("api_url") or ""),
+                        "model": str(params.get("model") or ""), "api_key": str(params.get("api_key") or "")}
+                if not isinstance(body["enabled"], bool):
+                    raise RpcError("bad_request", "enabled 必须是 true 或 false")
+                return await self._call("PUT", f"/v1/media/{kind}", json=body)
+            body = {"api_url": str(params.get("api_url") or ""), "api_key": str(params.get("api_key") or ""),
+                    "model": str(params.get("model") or "")}
+            return await self._call("POST", f"/v1/media/{kind}/test", json=body, timeout=150)
         if method == "config.meta":
             query = {"backend": params["backend"]} if params.get("backend") else None
             return await self._call("GET", "/v1/config/meta", params=query)
@@ -304,14 +388,22 @@ class KbManagerPlugin(ApplicationPluginExtension):
             query = {k: params[k] for k in ("status", "q", "limit", "offset") if params.get(k) not in (None, "")}
             if _folder(params, "folder"):
                 query["folder"] = _folder(params, "folder")
+            # only the folder itself (the top level without a folder), not its subfolders
+            if params.get("recursive") is False:
+                query["recursive"] = "false"
+            if params.get("include_summary") is False:
+                query["include_summary"] = "false"
             return await self._call("GET", f"/v1/kbs/{kb()}/documents", params=query)
         if method == "docs.get":
-            return await self._call("GET", f"/v1/documents/{doc()}")
+            # the detail card shows the chunk and word counts some backends only work out on request
+            return await self._call("GET", f"/v1/documents/{doc()}", params={"counts": "true"})
         if method == "docs.chunks":
             query = {"offset": int(params.get("offset") or 0), "limit": int(params.get("limit") or 20)}
             return await self._call("GET", f"/v1/documents/{doc()}/chunks", params=query)
         if method == "docs.content":
-            return await self._call("GET", f"/v1/documents/{doc()}/content", params={"level": params.get("level") or "L1"})
+            return await self._call(
+                "GET", f"/v1/documents/{doc()}/content", params={"level": params.get("level") or "L1"}
+            )
         if method == "docs.file":
             resp, data = await self._download(
                 f"/v1/documents/{doc()}/file", MAX_FILE_DOWNLOAD, "文件过大，无法在页面内下载",
@@ -362,6 +454,8 @@ class KbManagerPlugin(ApplicationPluginExtension):
             }
             if params.get("sha256"):
                 body["sha256"] = params["sha256"]
+            if params.get("upload_batch_id"):
+                body["upload_batch_id"] = str(params["upload_batch_id"])
             return await self._call("POST", "/v1/uploads", json=body)
         if method == "upload.part":
             upload_id = _segment(params, "upload_id")
@@ -372,7 +466,9 @@ class KbManagerPlugin(ApplicationPluginExtension):
                 headers={"Content-Type": "application/octet-stream"},
             )
         if method == "upload.complete":
-            return await self._call("POST", f"/v1/uploads/{_segment(params, 'upload_id')}/complete")
+            # The gateway allows an hour for a provider to finish parsing a media upload.
+            return await self._call("POST", f"/v1/uploads/{_segment(params, 'upload_id')}/complete",
+                                    timeout=httpx.Timeout(3660, connect=10))
         if method == "search":
             body = {
                 "query": _p(params, "query", required=True),
@@ -470,7 +566,11 @@ class KbManagerPlugin(ApplicationPluginExtension):
                     raise self._error(resp)
                 partial = resp.status_code == 206
                 start, total = _content_range(resp.headers.get("content-range", "")) if partial else (None, None)
-                if not partial and "content-encoding" not in resp.headers and resp.headers.get("content-length", "").isdigit():
+                if (
+                    not partial
+                    and "content-encoding" not in resp.headers
+                    and resp.headers.get("content-length", "").isdigit()
+                ):
                     total = int(resp.headers["content-length"])
                 skip = 0 if partial else offset
                 buf, seen, ended = bytearray(), 0, True

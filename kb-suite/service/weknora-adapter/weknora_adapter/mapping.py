@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
+import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 from kb_provider_kit import Ids, ProviderError
 from kb_provider_kit.textfiles import fit_file_name
@@ -33,6 +36,86 @@ MAX_TITLE_CHARS = MAX_NAME_CHARS - len(".md")
 JSON_TEXT_SUFFIX = ".as-text.txt"
 _JSON_TEXT = re.compile(r"(\.json)\.as-text\.txt(?=[\";]|$)", re.IGNORECASE)
 URL_REFUSED = "不允许导入内部或私有地址"
+MINERU_ENGINE = "mineru"
+
+
+def host_of(url: str) -> str:
+    return (urlsplit(url if "://" in url else f"https://{url}").hostname or "").lower().rstrip(".")
+
+
+def addresses_of(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """The IP literal itself, or the addresses a name resolves to (none when it does not resolve)."""
+
+    try:
+        return [ipaddress.ip_address(host)]
+    except ValueError:
+        pass
+    try:
+        return [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host, None)]
+    except (OSError, ValueError):
+        return []
+
+
+def listed_host(host: str, entries: list[str]) -> bool:
+    """Whether ``host`` is in an SSRF allow-list as WeKnora reads it: exact and ``*.`` names, CIDR entries."""
+
+    if not host:
+        return False
+    names = [e.lower().rstrip(".") for e in entries if e and "/" not in e]
+    if any(host == n or n.startswith("*.") and host.endswith(n[1:]) for n in names):
+        return True
+    nets = []
+    for entry in entries:
+        if "/" in entry:
+            try:
+                nets.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                continue
+    return bool(nets) and any(_in_networks(address, nets) for address in addresses_of(host))
+
+
+def _in_networks(address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+                 nets: list[ipaddress.IPv4Network | ipaddress.IPv6Network]) -> bool:
+    """Whether ``address`` lies in one of ``nets`` of its own IP version."""
+
+    return any(address.version == net.version and address in net for net in nets)
+
+
+def parse_only_host(url: str, entries: list[str]) -> bool:
+    """Whether a URL import points at a host WeKnora lets through only so that it can reach MinerU.
+
+    WeKnora's SSRF allow-list holds for every outbound request, URL imports included, so the adapter
+    refuses those hosts itself.
+    """
+
+    return listed_host(host_of(url), entries)
+
+
+def internal_host(host: str) -> bool:
+    """A host WeKnora's SSRF check refuses unless it is allowed: loopback, private, link-local or reserved."""
+
+    if host in ("localhost", "host.docker.internal") or host.endswith(".localhost"):
+        return True
+    return any(a.is_private or a.is_loopback or a.is_link_local or a.is_reserved for a in addresses_of(host))
+
+
+def mineru_rules(rules: list | None, file_types: list[str] | None) -> list[dict]:
+    """A knowledge base's parser engine rules with the MinerU rule set to these file types, or dropped (None)."""
+
+    kept = [r for r in rules or [] if not (isinstance(r, dict) and r.get("engine") == MINERU_ENGINE)]
+    return kept + ([{"file_types": list(file_types), "engine": MINERU_ENGINE}] if file_types else [])
+
+
+def mineru_update_body(current: dict, file_types: list[str] | None, *, chat_model_id: str) -> dict | None:
+    """The PUT that sets a knowledge base's MinerU rule; None when it already is as wanted."""
+
+    rules = (current.get("chunking_config") or {}).get("parser_engine_rules")
+    wanted = mineru_rules(rules, file_types)
+    if wanted == (rules or []):
+        return None
+    body = update_body(current, {}, chat_model_id=chat_model_id)
+    body["config"]["chunking_config"]["parser_engine_rules"] = wanted
+    return body
 # WeKnora's SSRF refusals name the resolved address and its allow-list settings
 _SSRF_MARKERS = ("ssrf", "安全校验", "restricted", "whitelist", "白名单")
 # ASCII neighbours only: Chinese text runs straight up to an address
@@ -96,7 +179,7 @@ def kb_config(kb: dict) -> dict:
 
 
 def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int | None = None,
-            documents: int | None = None) -> dict:
+            documents: int | None = None, queued: int | None = None, processing: int | None = None) -> dict:
     """``chunks`` is the chunk total; None (not computed yet) leaves it out of the stats.
 
     ``documents`` is the document total counted from the document list; None falls back to
@@ -105,7 +188,7 @@ def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int
 
     documents = int(kb.get("knowledge_count") or 0) if documents is None else documents
     # WeKnora counts pending + processing here, the same as the contract's "processing"
-    processing = int(kb.get("processing_count") or 0)
+    processing = int(kb.get("processing_count") or 0) if processing is None else processing
     stats = {
         "documents": documents,
         "completed": max(0, documents - processing - failed - cancelled),
@@ -115,6 +198,8 @@ def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int
     }
     if chunks is not None:
         stats["chunks"] = chunks
+    if queued is not None:
+        stats["queued"] = queued
     return {
         "id": ids.out(kb["id"]),
         "name": kb.get("name") or "",
@@ -126,7 +211,9 @@ def kb_view(kb: dict, ids: Ids, failed: int = 0, cancelled: int = 0, chunks: int
     }
 
 
-def create_body(body: dict, *, embedding_model_id: str, chat_model_id: str) -> dict:
+def create_body(
+    body: dict, *, embedding_model_id: str, chat_model_id: str, mineru_types: list[str] | None = None,
+) -> dict:
     config = body.get("config") or {}
     wiki = bool(config.get("wiki_enabled"))
     size = _config_int(config, "chunk_size")
@@ -139,8 +226,15 @@ def create_body(body: dict, *, embedding_model_id: str, chat_model_id: str) -> d
         "description": body.get("description") or "",
         "embedding_model_id": embedding_model_id,
         "chunking_config": {"chunk_size": size, "chunk_overlap": overlap, "separators": DEFAULT_SEPARATORS},
-        "indexing_strategy": {"vector_enabled": True, "keyword_enabled": True, "wiki_enabled": wiki, "graph_enabled": False},
+        "indexing_strategy": {
+            "vector_enabled": True,
+            "keyword_enabled": True,
+            "wiki_enabled": wiki,
+            "graph_enabled": False,
+        },
     }
+    if mineru_types:
+        out["chunking_config"]["parser_engine_rules"] = mineru_rules([], mineru_types)
     if chat_model_id:
         out["summary_model_id"] = chat_model_id
         out["wiki_config"] = {"synthesis_model_id": chat_model_id}
@@ -161,7 +255,11 @@ def update_body(current: dict, patch: dict, *, chat_model_id: str) -> dict:
     if config.get("wiki_enabled") is not None:
         strategy["wiki_enabled"] = bool(config["wiki_enabled"])
     out_config: dict[str, Any] = {"chunking_config": chunking, "indexing_strategy": strategy}
-    if strategy.get("wiki_enabled") and chat_model_id and not (current.get("wiki_config") or {}).get("synthesis_model_id"):
+    if (
+        strategy.get("wiki_enabled")
+        and chat_model_id
+        and not (current.get("wiki_config") or {}).get("synthesis_model_id")
+    ):
         out_config["wiki_config"] = {**(current.get("wiki_config") or {}), "synthesis_model_id": chat_model_id}
     return {
         "name": patch.get("name") or current.get("name"),
@@ -186,7 +284,7 @@ def upload_name(name: str, *, as_text: bool) -> str:
 def display_name(name: str) -> str:
     """A JSON file this adapter handed over as text shows under its own name again."""
 
-    return _JSON_TEXT.sub(r"\1", name)
+    return _JSON_TEXT.sub(r"\1", name).removesuffix(".image-ocr.pdf")
 
 
 def scrub_network(message: str) -> str:
@@ -228,7 +326,10 @@ def doc_view(k: dict, ids: Ids, chunk_count: int | None = None) -> dict:
     kind = k.get("type") or "file"
     file_type = (k.get("file_type") or ("md" if kind == "manual" else "")).lower().lstrip(".")
     title, file_name = k.get("title") or "", k.get("file_name") or ""
-    if kind == "file" and display_name(file_name) != file_name:
+    if kind == "file" and file_name.endswith(".image-ocr.pdf"):
+        title, file_name = display_name(title), display_name(file_name)
+        file_type = file_name.rsplit(".", 1)[-1].lower()
+    elif kind == "file" and display_name(file_name) != file_name:
         title, file_name, file_type = display_name(title), display_name(file_name), "json"
     error = k.get("error_message") or None
     return {
@@ -255,6 +356,66 @@ def doc_view(k: dict, ids: Ids, chunk_count: int | None = None) -> dict:
     }
 
 
+# ---- folders (contract 9.8) ---------------------------------------------------------------
+
+
+def norm_folder(path: object) -> str:
+    return "/".join(p for p in str(path or "").replace("\\", "/").split("/") if p)
+
+
+def in_folder(doc: dict, folder: str, recursive: bool = True) -> bool:
+    """``doc`` is a document view; ``folder`` '' with ``recursive`` False means the top level."""
+
+    path = norm_folder(doc.get("folder_path"))
+    return path == folder or (recursive and bool(folder) and path.startswith(folder + "/"))
+
+
+# document status -> the status counters of a folder; processing also counts queued ones
+_FOLDER_COUNTERS = {"completed": ("completed",), "processing": ("processing",), "pending": ("processing", "queued"),
+                    "failed": ("failed",), "cancelled": ("cancelled",)}
+
+
+def document_stats(docs: list[dict]) -> dict:
+    """Overview counts from the same document views used for all folder counters, including root files."""
+    stats = {"documents": len(docs), "completed": 0, "processing": 0, "queued": 0, "failed": 0, "cancelled": 0}
+    for doc in docs:
+        for field in _FOLDER_COUNTERS.get(doc.get("parse_status") or "", ()):
+            stats[field] += 1
+    if all(doc.get("chunk_count") is not None for doc in docs):
+        stats["chunks"] = sum(int(doc["chunk_count"]) for doc in docs)
+    return stats
+
+
+def folders(docs: list[dict]) -> list[dict]:
+    """Every folder holding documents (views), with the documents in it and below it, by status and file type.
+
+    ``chunks`` is left out while a document's chunk count is not known yet.
+    """
+
+    items: dict[str, dict] = {}
+    unknown: set[str] = set()
+    for doc in docs:
+        parts = norm_folder(doc.get("folder_path")).split("/")
+        if parts == [""]:
+            continue
+        kind = (doc.get("file_type") or "").lower() or doc.get("source_type") or "other"
+        for depth in range(1, len(parts) + 1):
+            path = "/".join(parts[:depth])
+            item = items.setdefault(path, {"path": path, "documents": 0, "completed": 0, "processing": 0, "queued": 0,
+                                           "failed": 0, "cancelled": 0, "chunks": 0, "file_types": {}})
+            item["documents"] += 1
+            for field in _FOLDER_COUNTERS.get(doc.get("parse_status") or "", ()):
+                item[field] += 1
+            if doc.get("chunk_count") is None:
+                unknown.add(path)
+            else:
+                item["chunks"] += int(doc["chunk_count"])
+            item["file_types"][kind] = item["file_types"].get(kind, 0) + 1
+    for path in unknown:
+        items[path].pop("chunks")
+    return [items[path] for path in sorted(items)]
+
+
 def locators(raw: list | None) -> list[dict]:
     out = []
     for loc in raw or []:
@@ -274,7 +435,9 @@ def chunk_view(c: dict, ids: Ids) -> dict:
         "line_start": None,
         "anchor_id": None,
         "source_locators": locators(c.get("source_locators")),
-        "questions": [q.get("question") for q in ((c.get("metadata") or {}).get("generated_questions") or []) if q.get("question")],
+        "questions": [
+            q.get("question") for q in ((c.get("metadata") or {}).get("generated_questions") or []) if q.get("question")
+        ],
     }
 
 
@@ -317,7 +480,42 @@ def stitch(chunks: list[dict]) -> str:
     return "".join(parts)
 
 
+# WeKnora's match types (types.MatchType) that name a retrieval leg. A hit found by both legs
+# keeps the vector type after fusion; context chunks (nearby, parent, relation) and graph
+# hits name no leg of their own.
+MATCH_ROUTES = {0: "vector", 1: "keyword"}
+
+
+def _generated_questions(metadata: object) -> list[str]:
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return []
+    questions = (metadata or {}).get("generated_questions") if isinstance(metadata, dict) else None
+    texts = (str(q.get("question") or "").strip() for q in questions or [] if isinstance(q, dict))
+    return [t for t in texts if t]
+
+
+def matched_by(r: dict) -> list[str] | None:
+    """The contract's hit routes for a WeKnora result; None when its match type names no leg.
+
+    ``matched_content`` is the indexed text that matched: "<document title>\\n<text>", where the
+    text is the chunk or one of its generated questions (indexed under the chunk's id).
+    """
+
+    kind = r.get("match_type")
+    route = MATCH_ROUTES.get(kind) if isinstance(kind, int) and not isinstance(kind, bool) else None
+    if route is None:
+        return None
+    matched = str(r.get("matched_content") or "").strip()
+    questions = _generated_questions(r.get("chunk_metadata"))
+    asked = matched and any(matched == q or matched.endswith("\n" + q) for q in questions)
+    return sorted({route, "question"} if asked else {route})
+
+
 def hit_view(r: dict, ids: Ids) -> dict:
+    routes = matched_by(r)
     return {
         "chunk_id": ids.out(r.get("id")),
         "doc_id": ids.out(r.get("knowledge_id")),
@@ -333,8 +531,141 @@ def hit_view(r: dict, ids: Ids) -> dict:
         "line_start": None,
         "anchor_id": None,
         "locators": locators(r.get("source_locators")),
-        # WeKnora's matched_content is the matched chunk text for documents, not a question
+        **({"matched_by": routes} if routes else {}),
     }
+
+
+def line_of(text: str, content: str, start: object, end: object) -> int | None:
+    """The L1 line a hit starts on, when its ``start_at``/``end_at`` point at its own text in ``text``.
+
+    The offsets are in WeKnora's parsed text, which ``stitch`` rebuilds as L1 when the
+    chunks' offsets fit together; otherwise (or for a body WeKnora rewrote) the slice
+    does not match and the line stays unknown.
+    """
+
+    if not isinstance(start, int) or not isinstance(end, int) or not 0 <= start < end <= len(text):
+        return None
+    span = text[start:end]
+    if span != content[_repeated_table_head(content, end - start):]:
+        return None
+    return text.count("\n", 0, start) + 1
+
+
+# ---- search options and trace (contract 9.5, 5.4) -----------------------------------------
+
+# WeKnora's own values for a tenant retrieval setting left at 0 (types.RetrievalConfig)
+DEFAULT_VECTOR_THRESHOLD = 0.15
+DEFAULT_KEYWORD_THRESHOLD = 0.3
+THRESHOLDS = {"vector_threshold": "向量相似度阈值", "keyword_threshold": "关键词匹配阈值"}
+# a rerank stage that did not run reports the result count as its candidate count
+_RERANK_COUNT_IS_RESULT = ("disabled", "model_unavailable")
+
+
+def retrieval_defaults(config: object, models: object) -> dict:
+    """What WeKnora applies to a search that overrides nothing.
+
+    ``config`` is the tenant's retrieval-config; ``models`` its model list, None when not
+    known (WeKnora reranks whenever it finds a rerank model, so rerank then counts as on).
+    """
+
+    rc = config if isinstance(config, dict) else {}
+
+    def threshold(key: str, fallback: float) -> float:
+        value = rc.get(key)
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+        return min(float(value), 1.0) if valid else fallback
+
+    if isinstance(models, list):
+        rerank = bool(rc.get("rerank_model_id")) or any(
+            isinstance(m, dict) and m.get("type") == "Rerank" and m.get("status") == "active" for m in models)
+    else:
+        rerank = True
+    return {
+        "rerank_enabled": rerank,
+        "vector_threshold": threshold("vector_threshold", DEFAULT_VECTOR_THRESHOLD),
+        "keyword_threshold": threshold("keyword_threshold", DEFAULT_KEYWORD_THRESHOLD),
+    }
+
+
+def search_options_schema(defaults: dict) -> dict:
+    """``defaults`` from ``retrieval_defaults``: the page's "restore" goes back to WeKnora's settings."""
+
+    note = "默认值取自 WeKnora 的检索设置（整个空间共用）。"
+    return {
+        "type": "object",
+        "properties": {
+            "rerank_enabled": {
+                "type": "boolean",
+                "title": "重排",
+                "description": "用重排模型给召回结果重新排序，WeKnora 没有可用的重排模型时不起作用。" + note,
+                "default": defaults["rerank_enabled"],
+            },
+            **{
+                key: {
+                    "type": "number",
+                    "title": title,
+                    "minimum": 0,
+                    "maximum": 1,
+                    "description": "分数低于它的召回结果不参与排序。" + note,
+                    "default": defaults[key],
+                }
+                for key, title in THRESHOLDS.items()
+            },
+        },
+    }
+
+
+def search_overrides(options: object, rerank: object = None) -> dict:
+    """The knowledge-search fields for a request's ``options``: only what the caller set.
+
+    The request's own ``rerank`` (true / false) wins over ``options.rerank_enabled``.
+    """
+
+    options = options if isinstance(options, dict) else {}
+    out: dict[str, Any] = {}
+    for key, title in THRESHOLDS.items():
+        value = options.get(key)
+        if value is None:
+            continue
+        try:
+            number = float(value) if isinstance(value, str) else value
+            valid = isinstance(number, (int, float)) and not isinstance(number, bool) and 0 <= number <= 1
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ProviderError(400, "bad_request", f"{title}需要是 0–1 之间的数")
+        out[key] = float(number)
+    enabled = rerank if isinstance(rerank, bool) else options.get("rerank_enabled")
+    if enabled is not None:
+        if not isinstance(enabled, bool):
+            raise ProviderError(400, "bad_request", "重排需要是 true 或 false")
+        out["rerank"] = {"enabled": enabled}
+    return out
+
+
+def search_trace(
+    meta: object, *, selected: int, returned: int, elapsed_ms: float, wiki: int | None = None, exact: int | None = None
+) -> dict:
+    """A search's trace from what WeKnora reports.
+
+    WeKnora gives no per-leg recall counts, and no count between the rerank stage and its
+    own merge and cut. Its rerank diagnostics carry the fused candidate count the rerank
+    stage was handed. ``selected`` is the number of results WeKnora returned, ``wiki`` the
+    pages its wiki text search found, ``exact`` the passages holding an identifier of the query.
+    """
+
+    diag = (meta.get("rerank") if isinstance(meta, dict) else None) or {}
+    counts: dict[str, int] = {}
+    fused = diag.get("candidate_count")
+    if isinstance(fused, int) and diag.get("outcome") not in _RERANK_COUNT_IS_RESULT:
+        counts["fused"] = fused
+    counts["selected"] = selected
+    if wiki is not None:
+        counts["wiki_keyword"] = wiki
+    if exact is not None:
+        counts["exact"] = exact
+    counts["returned"] = returned
+    return {"counts": counts, "reranked": bool(diag.get("applied")), "elapsed_ms": elapsed_ms}
 
 
 EXACT_BEFORE = 300
@@ -349,10 +680,22 @@ def exact_hit(doc: dict, text: str, pos: int) -> dict:
     end = len(text) if end < 0 else end
     line = text.count("\n", 0, start) + 1
     return {
-        "chunk_id": f"{doc['id']}#line-{line}", "doc_id": doc["id"], "kb_id": doc["kb_id"],
-        "seq": 0, "chunk_type": "text", "title": doc.get("title"), "file_name": doc.get("file_name"),
-        "context_header": "", "content": text[start:end], "score": 0.0, "relevance": None,
-        "line_start": line, "anchor_id": None, "locators": [], "matched_by": ["exact"],
+        "chunk_id": f"{doc['id']}#line-{line}",
+        "doc_id": doc["id"],
+        "kb_id": doc["kb_id"],
+        "seq": 0,
+        "chunk_type": "text",
+        "title": doc.get("title"),
+        "file_name": doc.get("file_name"),
+        "folder_path": norm_folder(doc.get("folder_path")),
+        "context_header": "",
+        "content": text[start:end],
+        "score": 0.0,
+        "relevance": None,
+        "line_start": line,
+        "anchor_id": None,
+        "locators": [],
+        "matched_by": ["exact"],
     }
 
 
@@ -373,6 +716,8 @@ def wiki_hit_view(p: dict, ids: Ids) -> dict:
         "wiki_type": WIKI_TYPE.get(p.get("page_type") or "", "concept"),
         "wiki_sources": [],
         "locators": [],
+        # WeKnora's wiki search is a text search over the pages
+        "matched_by": ["keyword", "wiki"],
     }
 
 
@@ -395,35 +740,135 @@ def fuse(chunks: list[dict], wiki: list[dict], top_k: int) -> list[dict]:
     return out
 
 
-def source_refs(refs: list | None, ids: Ids) -> list[dict]:
+def source_refs(refs: list | None) -> list[tuple[str, str]]:
+    """(knowledge id, title) of a page's sources, stored as "<knowledge id>" or "<knowledge id>|<title>"."""
+
     out = []
     for ref in refs or []:
-        doc_id, _, title = str(ref).partition("|")
-        if doc_id:
-            out.append({"id": ids.out(doc_id), "title": title or doc_id})
+        doc_id, _, title = str(ref).strip().partition("|")
+        if doc_id.strip():
+            out.append((doc_id.strip(), title.strip()))
     return out
 
 
 def wiki_item(p: dict, ids: Ids) -> dict:
     return {
-        "id": ids.out(p.get("id")), "slug": p.get("slug"), "title": p.get("title"),
-        "page_type": WIKI_TYPE.get(p.get("page_type") or "", "concept"), "summary": p.get("summary") or "",
-        "aliases": p.get("aliases") or [], "updated_at": p.get("updated_at"),
+        "id": ids.out(p.get("id")),
+        "slug": p.get("slug"),
+        "title": p.get("title"),
+        "page_type": WIKI_TYPE.get(p.get("page_type") or "", "concept"),
+        "summary": p.get("summary") or "",
+        "aliases": p.get("aliases") or [],
+        "updated_at": p.get("updated_at"),
     }
 
 
-def wiki_page(p: dict, ids: Ids) -> dict:
+def _wiki_link(slug: str, nodes: dict[str, dict], titles: dict) -> dict:
+    node = nodes.get(slug) or {}
+    page_type = node.get("page_type")
+    return {
+        "slug": slug,
+        "title": node.get("title") or titles.get(slug) or slug,
+        "page_type": WIKI_TYPE.get(page_type, "concept") if page_type else None,
+    }
+
+
+def _wiki_source(raw_id: str, title: str, ids: Ids, docs: dict[str, dict | None]) -> dict:
+    source = {"id": ids.out(raw_id), "title": title or raw_id, "file_name": None}
+    if raw_id in docs:
+        doc = docs[raw_id] or {}
+        source["title"] = title or display_name(doc.get("title") or "") or raw_id
+        source["file_name"] = display_name(doc.get("file_name") or "") or None
+        source["folder_path"] = norm_folder(doc.get("folder_path")) if docs[raw_id] is not None else None
+    return source
+
+
+def wiki_page(
+    p: dict, ids: Ids, nodes: dict[str, dict] | None = None, docs: dict[str, dict | None] | None = None
+) -> dict:
+    """``nodes``: slug -> graph node ({title, page_type}) of the pages around this one; a link to a
+    page missing from it keeps its slug as title and no type. ``docs``: knowledge id -> WeKnora
+    document of the sources looked up, None for one not found."""
+
+    nodes, docs = nodes or {}, docs or {}
     titles = p.get("in_link_titles") or {}
-    sources = source_refs(p.get("source_refs"), ids)
+    sources = [_wiki_source(raw_id, title, ids, docs) for raw_id, title in source_refs(p.get("source_refs"))]
     return {
         **wiki_item(p, ids),
         "content": p.get("content") or "",
-        "links_to": [{"slug": s, "title": s, "page_type": None} for s in p.get("out_links") or []],
-        "linked_from": [{"slug": s, "title": titles.get(s, s), "page_type": None} for s in p.get("in_links") or []],
+        "links_to": [_wiki_link(s, nodes, {}) for s in p.get("out_links") or []],
+        "linked_from": [_wiki_link(s, nodes, titles) for s in p.get("in_links") or []],
         "sources": sources,
         "source_doc_ids": [s["id"] for s in sources],
         "out_links": p.get("out_links") or [],
         "in_links": p.get("in_links") or [],
         "last_edit_source": p.get("last_edit_source"),
         "revisions": [],
+    }
+
+
+def _graph_page_shown(node: dict, slug: str, center: str | None) -> bool:
+    """Index pages only as the centre of the graph."""
+
+    return node.get("page_type") != "index" or slug == center
+
+
+def _graph_link(edge: object, nodes: dict[str, dict]) -> tuple[str, str] | None:
+    """(source, target) of an edge between two different pages of the graph; None for any other."""
+
+    if not isinstance(edge, dict):
+        return None
+    source, target = edge.get("source"), edge.get("target")
+    if source not in nodes or target not in nodes or source == target:
+        return None
+    return source, target
+
+
+def graph_view(overview: dict, ego: dict | None, center: str | None, limit: int) -> dict:
+    """Contract wiki graph from WeKnora's overview graph and, with ``center``, its ego graph around the centre.
+
+    Ordered as kb-service orders it: ``center``, then its neighbours, then the other pages, each part
+    by link count and slug; the first ``limit`` of them, index pages only as the centre. The link count
+    is WeKnora's: the distinct pages a page links with either way, over the whole wiki.
+    """
+
+    bodies = [b for b in (overview, ego) if isinstance(b, dict)]
+    nodes: dict[str, dict] = {}
+    for body in bodies:
+        for n in body.get("nodes") or []:
+            slug = n.get("slug") if isinstance(n, dict) else None
+            if slug and slug not in nodes and _graph_page_shown(n, slug, center):
+                nodes[slug] = n
+    found: set[tuple[str, str]] = set()
+    for body in bodies:
+        for e in body.get("edges") or []:
+            pair = _graph_link(e, nodes)
+            if pair:
+                found.add(pair)
+    pairs = sorted(found)
+
+    def links(slug: str) -> int:
+        return int(nodes[slug].get("link_count") or 0)
+
+    def rank(slug: str) -> tuple[int, str]:
+        return -links(slug), slug
+
+    if center and center in nodes:
+        near = ({t for s, t in pairs if s == center} | {s for s, t in pairs if t == center}) - {center}
+        rest = set(nodes) - near - {center}
+        ranked = [center, *sorted(near, key=rank), *sorted(rest, key=rank)][:limit]
+    else:
+        ranked = sorted(nodes, key=rank)[:limit]
+    chosen = set(ranked)
+    return {
+        "nodes": [
+            {
+                "slug": s,
+                "title": nodes[s].get("title"),
+                "page_type": WIKI_TYPE.get(nodes[s].get("page_type") or "", "concept"),
+                "degree": links(s),
+            }
+            for s in ranked
+        ],
+        "edges": [{"source": s, "target": t} for s, t in pairs if s in chosen and t in chosen],
     }

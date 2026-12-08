@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """URL imports refuse internal addresses at the entry and never echo them back.
 
 Every address is synthetic: RFC 5737 / RFC 3849 documentation addresses, loopback, and the special-purpose IPv6
@@ -159,7 +161,9 @@ def test_the_users_own_host_and_ordinary_words_stay():
 
 def test_parse_url_checks_again_and_cleans_docreader_errors(monkeypatch):
     async def fetch_refused(url):
-        raise ParseError("parse_failed", "service.example.net resolves to restricted IP 198.51.100.3: private IP address")
+        raise ParseError(
+            "parse_failed", "service.example.net resolves to restricted IP 198.51.100.3: private IP address"
+        )
 
     async def fetch_failed(url):
         raise ParseError("parse_failed", "HTTPConnectionPool(host='db-internal', port=80): Max retries exceeded")

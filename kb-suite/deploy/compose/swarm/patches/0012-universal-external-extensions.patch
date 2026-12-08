@@ -1,0 +1,1840 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
+index f4f28b878..1a9ff4a75 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
+@@ -6,6 +6,8 @@ import { useChatStore, useSessionStore } from '../../stores';
+ import { useConnectorStore } from '../../stores/connectorStore';
+ import { usePluginPackageStore } from '../../stores/pluginPackageStore';
+ import { useWorkspaceStore } from '../../stores/workspaceStore';
++import { useAgentCatalogStore } from '../../stores/agentCatalogStore';
++import { isExternalHarnessCatalogItem } from '../../features/agentManagement/port';
+ import { localizedText } from '../../types/pluginPackage';
+ import type { ConnectorConnectResponse } from '../../types/connector';
+ import { getSkillAvatar } from '../../utils/skillAvatar';
+@@ -53,6 +55,26 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+   const enterprise = isEnterprise();
+   const activeSessionId = useChatStore((s) => s.activeSessionId);
+   const workMode = useWorkspaceStore((s) => s.workMode);
++  const activeSession = useSessionStore((s) =>
++    s.currentSession?.session_id === activeSessionId
++      ? s.currentSession
++      : s.sessions.find((item) => item.session_id === activeSessionId) ?? null,
++  );
++  const agentSelectionIntent = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.agentSelectionIntent);
++  const agentCatalog = useAgentCatalogStore((s) => s.catalog ?? []);
++  const activeEngineTemplateId = agentSelectionIntent?.kind === 'select'
++    ? (agentSelectionIntent.runtimeTemplateId || agentSelectionIntent.id)
++    : agentSelectionIntent?.kind === 'clear'
++      ? ''
++      : (activeSession?.session_equipment?.runtime_agent_template_name
++        || activeSession?.session_equipment?.agent_template_name || '');
++  const isExternalEngineActive = useMemo(() => {
++    if (!activeEngineTemplateId) return false;
++    const matched = agentCatalog.find(
++      (item) => item.id === activeEngineTemplateId || item.runtimePackageName === activeEngineTemplateId,
++    );
++    return Boolean(matched && isExternalHarnessCatalogItem(matched));
++  }, [activeEngineTemplateId, agentCatalog]);
+   const enabledPlugins = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enabledPlugins ?? []);
+   const draftMode = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.mode);
+   const draftDisabledPlugins = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.draftDisabledPlugins);
+@@ -345,10 +367,16 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+             const avatar = getSkillAvatar(label);
+             const installed = installedMap[marketplaceId];
+             const linked = (pluginConnectionStateMap[marketplaceId] ?? 'disconnected') === 'connected';
+-            const selectedByDefault = showDefaultSelection && pkg.defaultEnabled === true && pkg.installed
++            const nativeOnlyForExternal = isExternalEngineActive && pkg.externalCompatibility === 'native_only';
++            const selectedByDefault = !nativeOnlyForExternal && showDefaultSelection && pkg.defaultEnabled === true && pkg.installed
+               && pkg.connectionState === 'connected' && !draftDisabledPlugins?.includes(sessionPluginName);
+-            const isEnabled = !isPluginBlockedInWorkMode(sessionPluginName, workMode)
++            const isEnabled = !nativeOnlyForExternal && !isPluginBlockedInWorkMode(sessionPluginName, workMode)
+               && (enabledPlugins.includes(sessionPluginName) || selectedByDefault);
++            const nativeOnlyTip = nativeOnlyForExternal
++              ? (i18n.language?.startsWith('en')
++                ? 'Contains native-only tools/rails and is unavailable on third-party engines'
++                : '该插件包含原生专属工具/钩子，暂不支持当前三方执行引擎')
++              : undefined;
+             const isConnectingThis =
+               connectingPluginIdRef.current === marketplaceId &&
+               (pluginInstallFlow.active || pluginReconnectFlow.active);
+@@ -371,7 +399,12 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+                 {busy ? (
+                   <Loader2 className="chat-extension-picker__spinner" size={16} />
+                 ) : installed && linked ? (
+-                  <Switch checked={isEnabled} onChange={() => handleTogglePlugin(sessionPluginName, isEnabled)} />
++                  <Switch
++                    checked={isEnabled}
++                    disabled={nativeOnlyForExternal}
++                    title={nativeOnlyTip}
++                    onChange={() => handleTogglePlugin(sessionPluginName, isEnabled)}
++                  />
+                 ) : installed ? (
+                   <ConnectButton
+                     label={t('chat.extensionConnect')}
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
+index 9e53e9bf5..ee54d4884 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
+@@ -89,6 +89,8 @@ interface RawPluginPackageSummary {
+   // 原文就是这么给的，如实照抄，不擅自"统一"成驼峰再要求后端改）。
+   connection_state?: PluginConnectionState;
+   version?: string;
++  external_compatibility?: 'portable' | 'native_only';
++  external_unsupported_fields?: string[];
+ }
+ 
+ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
+@@ -107,6 +109,8 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
+     // 数据缺失时宁可让 UI 走"需要连接"分支，也不要在没有真实信号时假装已就绪。
+     connectionState: raw.connection_state ?? 'disconnected',
+     version: raw.version,
++    ...(raw.external_compatibility ? { externalCompatibility: raw.external_compatibility } : {}),
++    ...(raw.external_unsupported_fields ? { externalUnsupportedFields: raw.external_unsupported_fields } : {}),
+   };
+ }
+ 
+diff --git a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
+index b2aa80263..1fdac673a 100644
+--- a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
++++ b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
+@@ -50,6 +50,9 @@ export interface PluginPackageSummary {
+    */
+   connectionState: PluginConnectionState;
+   version?: string;
++  /** External harness compatibility: 'portable' (MCP/Skills only) or 'native_only' (Python tools/rails/subagents). */
++  externalCompatibility?: 'portable' | 'native_only';
++  externalUnsupportedFields?: string[];
+ }
+ 
+ export interface PluginCapabilityRef {
+diff --git a/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts b/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
+index c60da4dab..7705802b0 100644
+--- a/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
++++ b/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
+@@ -2,6 +2,8 @@ import { useSessionStore } from '../stores/sessionStore';
+ import { usePluginPackageStore } from '../stores/pluginPackageStore';
+ import { useConnectorStore } from '../stores/connectorStore';
+ import { useWorkspaceStore } from '../stores/workspaceStore';
++import { useAgentCatalogStore } from '../stores/agentCatalogStore';
++import { isExternalHarnessCatalogItem } from '../features/agentManagement/port';
+ import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
+ 
+ /**
+@@ -29,6 +31,33 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[];
+   if (!runtime) return { plugins: [], mcps: [] };
+ 
+   const { installed, connectionStateMap: pluginConnectionStateMap } = usePluginPackageStore.getState();
++  const allPluginPackages = [
++    ...usePluginPackageStore.getState().localPackages,
++    ...usePluginPackageStore.getState().packages,
++  ];
++  const pluginCompatById = new Map<string, string>();
++  for (const pkg of allPluginPackages) {
++    if (pkg.externalCompatibility) {
++      pluginCompatById.set(pkg.id, pkg.externalCompatibility);
++      if (pkg.runtimePackageName) pluginCompatById.set(pkg.runtimePackageName, pkg.externalCompatibility);
++    }
++  }
++  const activeSession = sessionStore.currentSession?.session_id === sessionId
++    ? sessionStore.currentSession
++    : sessionStore.sessions.find((item) => item.session_id === sessionId);
++  const intent = runtime.agentSelectionIntent;
++  const engineTemplateId = intent?.kind === 'select'
++    ? (intent.runtimeTemplateId || intent.id)
++    : intent?.kind === 'clear'
++      ? ''
++      : (activeSession?.session_equipment?.runtime_agent_template_name
++        || activeSession?.session_equipment?.agent_template_name || '');
++  const isExternalEngine = Boolean(
++    engineTemplateId && (useAgentCatalogStore.getState().catalog ?? []).some(
++      (item) => (item.id === engineTemplateId || item.runtimePackageName === engineTemplateId)
++        && isExternalHarnessCatalogItem(item),
++    ),
++  );
+   const mcpConnectionByName = new Map(
+     useConnectorStore.getState().connectors.map((c) => [c.name, c.connectionState]),
+   );
+@@ -39,6 +68,10 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[];
+       sessionStore.removeEnabledPlugin(sessionId, id);
+       continue;
+     }
++    if (isExternalEngine && pluginCompatById.get(id) === 'native_only') {
++      sessionStore.removeEnabledPlugin(sessionId, id);
++      continue;
++    }
+     const installedState = installed[id];
+     const connectionState = pluginConnectionStateMap[id];
+     // Metadata can arrive before the marketplace list after a page refresh.
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+index aa49e3fcb..5c2a317ba 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+@@ -26,6 +26,11 @@ from openjiuwen.harness_protocol import (
+     HarnessInput,
+     HarnessState,
+     HarnessStateError,
++    McpServerConfig as ProtocolMcpServerConfig,
++    McpTransport,
++    ModelChoice,
++    ModelEndpoint,
++    ModelSelection,
+     ResumePolicy,
+     UnsupportedHarnessCapabilityError,
+     json_value_to_builtin,
+@@ -35,6 +40,7 @@ from openjiuwen.harness_providers import (
+     build_harness_context,
+     create_harness,
+ )
++from openjiuwen.harness_providers.factory import provider_model_config
+ from openjiuwen.harness_providers.io_adapter import TURN_LIFECYCLE, to_harness_input
+ 
+ from jiuwenswarm.common.schema.agent import (
+@@ -66,6 +72,9 @@ _REFERENCES_UPDATED = "references.updated"
+ # outside its allowlists would reach the browser as {session_id, content} only.
+ _REFERENCES_EVENT = "harness.references"
+ _MAX_REFERENCES = 100
++_REMOTE_CONTAINER_PROVIDERS = frozenset({"deepanalyze", "loopforest"})
++# Avoid colliding with DeepAnalyze's built-in static MCP/tool server names.
++_DA_RESERVED_MCP_NAMES = frozenset({"kb-search-openapi", "da_sysop", "kb_search"})
+ _PROVIDER_TO_CLI_AGENT = {
+     "claudecode": "claude",
+     "codex": "codex",
+@@ -944,6 +953,321 @@ async def _persist_external_harness_checkpoint(
+         )
+ 
+ 
++def _is_remote_provider(provider_name: str) -> bool:
++    return provider_name in _REMOTE_CONTAINER_PROVIDERS
++
++
++def _external_mcp_server_name(provider_name: str, raw_name: str) -> str:
++    name = str(raw_name or "").strip()
++    if not name:
++        return ""
++    if provider_name == "deepanalyze" and name in _DA_RESERVED_MCP_NAMES:
++        return f"swarm_{name}"
++    return name
++
++
++def _entry_to_protocol_mcp(
++    entry: Mapping[str, Any],
++    *,
++    provider_name: str,
++    actor: str,
++    remote: bool,
++) -> ProtocolMcpServerConfig | None:
++    raw_name = str(entry.get("name") or entry.get("server_name") or entry.get("server_id") or "").strip()
++    if not raw_name:
++        return None
++    name = _external_mcp_server_name(provider_name, raw_name)
++    url = str(entry.get("url") or "").strip()
++    command = entry.get("command")
++    if url:
++        proxied_entry = dict(entry)
++        if raw_name != "swarm_skills":
++            from jiuwenswarm.trust.runtime import delegate_mcp_entry
++
++            proxied_entry = delegate_mcp_entry(
++                {**proxied_entry, "name": raw_name},
++                remote=remote,
++                actor=actor,
++                proxy_all_http=remote,
++            )
++        headers = {
++            str(k): str(v)
++            for k, v in (proxied_entry.get("headers") or {}).items()
++            if v is not None
++        }
++        return ProtocolMcpServerConfig(
++            name=name,
++            transport=McpTransport.HTTP,
++            url=str(proxied_entry.get("url") or url),
++            headers=headers,
++        )
++    if command:
++        if isinstance(command, str):
++            args = [str(a) for a in (entry.get("args") or [])]
++            cmd_tuple = (command, *args)
++        elif isinstance(command, (list, tuple)):
++            cmd_tuple = tuple(str(c) for c in command if str(c))
++        else:
++            return None
++        if not cmd_tuple:
++            return None
++        env = {str(k): str(v) for k, v in (entry.get("env") or {}).items() if v is not None}
++        return ProtocolMcpServerConfig(
++            name=name,
++            transport=McpTransport.STDIO,
++            command=cmd_tuple,
++            env=env,
++        )
++    return None
++
++
++def _resolve_external_equipment_lists(
++    session_id: str,
++    params: Mapping[str, Any] | None,
++) -> tuple[list[str], list[str]]:
++    """Resolve effective (mcp_names, plugin_names) from request params with session metadata fallback."""
++    from jiuwenswarm.agents.harness.common.memory.plugin import MEMORY_PLUGIN_ID
++    from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
++
++    req = params if isinstance(params, Mapping) else {}
++    saved = get_session_equipment(session_id, cache_bust=True) if session_id else {}
++    raw_mcps = req.get("mcp") if "mcp" in req else saved.get("mcp")
++    raw_plugins = req.get("plugin_names") if "plugin_names" in req else saved.get("plugin_names")
++    mcps = [str(m).strip() for m in (raw_mcps or []) if isinstance(m, str) and m.strip()]
++    plugins = [
++        str(p).strip()
++        for p in (raw_plugins or [])
++        if isinstance(p, str) and p.strip() and p.strip() != MEMORY_PLUGIN_ID
++    ]
++    return list(dict.fromkeys(mcps)), list(dict.fromkeys(plugins))
++
++
++def _build_external_mcp_servers(
++    *,
++    session_id: str,
++    provider_name: str,
++    params: Mapping[str, Any] | None,
++) -> tuple[ProtocolMcpServerConfig, ...]:
++    """Collect session MCPs, portable plugin MCPs, and the host Session Skill MCP."""
++    from jiuwenswarm.common.config import get_mcp_server_config
++    from jiuwenswarm.trust import skills_mcp
++    from jiuwenswarm.trust.runtime import session_skills_mcp_entry
++
++    remote = _is_remote_provider(provider_name)
++    actor = f"agent:{provider_name}"
++    mcp_names, plugin_names = _resolve_external_equipment_lists(session_id, params)
++    plugin_connectors, plugin_inline = equipment.collect_plugin_portable_mcp_entries(plugin_names)
++    all_connector_names = list(dict.fromkeys([*mcp_names, *plugin_connectors]))
++
++    servers: dict[str, ProtocolMcpServerConfig] = {}
++    for cname in all_connector_names:
++        entry = get_mcp_server_config(cname)
++        if not isinstance(entry, dict):
++            continue
++        spec = _entry_to_protocol_mcp(entry, provider_name=provider_name, actor=actor, remote=remote)
++        if spec is not None:
++            servers[spec.name] = spec
++    for inline in plugin_inline:
++        spec = _entry_to_protocol_mcp(inline, provider_name=provider_name, actor=actor, remote=remote)
++        if spec is not None and spec.name not in servers:
++            servers[spec.name] = spec
++
++    # Mount host Session Skill MCP whenever host/project/plugin/MCP skills are available.
++    host_skills = skills_mcp.collect_session_skills(
++        session_id,
++        extra_plugin_names=plugin_names,
++        extra_mcp_names=all_connector_names,
++    )
++    if host_skills:
++        skill_entry = session_skills_mcp_entry(session_id, actor, remote=remote)
++        if skill_entry is not None:
++            spec = _entry_to_protocol_mcp(skill_entry, provider_name=provider_name, actor=actor, remote=remote)
++            if spec is not None:
++                servers[spec.name] = spec
++
++    return tuple(servers.values())
++
++
++def _resolve_requested_model_name(
++    adapter: Any,
++    request: AgentRequest | None,
++    session_id: str,
++) -> tuple[str, str]:
++    """Resolve ``(model_name, api_provider)`` from the request, adapter, or Swarm config."""
++    from jiuwenswarm.trust import upstream
++
++    params = request.params if request is not None and isinstance(request.params, Mapping) else {}
++    requested = str(params.get("model_name") or "").strip()
++    selection = params.get("model_selection")
++    meta = get_session_metadata(session_id, cache_bust=True) if session_id else {}
++    if not isinstance(meta, Mapping):
++        meta = {}
++    if selection is None:
++        saved_sel = meta.get("model_selection")
++        if isinstance(saved_sel, Mapping):
++            selection = saved_sel
++
++    # Resolve stable ModelSelection ({type: "model", id: "mdl_..."} or model_group) via ModelCatalog first.
++    if isinstance(selection, Mapping):
++        sel_type = str(selection.get("type") or "").strip()
++        sel_id = str(selection.get("id") or "").strip()
++        if sel_type and sel_id:
++            try:
++                from jiuwenswarm.common.model_catalog import ModelCatalog
++
++                catalog = ModelCatalog()
++                def _extract_catalog_model(raw_item: Any) -> tuple[str, str]:
++                    if not isinstance(raw_item, Mapping):
++                        return "", ""
++                    inner = raw_item.get("entry") if isinstance(raw_item.get("entry"), Mapping) else raw_item
++                    client_cfg = inner.get("model_client_config") or {}
++                    name = str(client_cfg.get("model_name") or inner.get("alias") or "").strip()
++                    prov = str(client_cfg.get("client_provider") or "").strip()
++                    return name, prov
++
++                if sel_type == "model":
++                    resolved_name, resolved_provider = _extract_catalog_model(catalog.get_model(sel_id))
++                    if resolved_name:
++                        route = upstream.model_route(resolved_name)
++                        return (route.name if route is not None else resolved_name), resolved_provider or "OpenAI"
++                elif sel_type == "model_group":
++                    group = catalog.get_group(sel_id)
++                    routes = group.get("routes") or []
++                    route_id = str(selection.get("route_id") or "").strip()
++                    picked_route = next(
++                        (r for r in routes if isinstance(r, Mapping) and route_id and r.get("route_id") == route_id),
++                        next((r for r in routes if isinstance(r, Mapping) and r.get("enabled", True)), None),
++                    )
++                    target_id = str((picked_route or {}).get("model_id") or "").strip()
++                    if target_id:
++                        resolved_name, resolved_provider = _extract_catalog_model(catalog.get_model(target_id))
++                        if resolved_name:
++                            route = upstream.model_route(resolved_name)
++                            return (route.name if route is not None else resolved_name), resolved_provider or "OpenAI"
++            except Exception:  # noqa: BLE001 - fall back to legacy/adapter resolution
++                logger.debug("External Harness ModelCatalog selection lookup fell back", exc_info=True)
++        if not requested:
++            requested = str(selection.get("model_name") or selection.get("name") or "").strip()
++
++    if not requested and isinstance(meta.get("model"), str):
++        requested = meta["model"].strip()
++
++    # Normalize channel-supplied global index suffix like "qwen-plus#0".
++    bare = requested.rpartition("#")[0] if "#" in requested else requested
++    api_provider = ""
++
++    # Try resolving through adapter's model catalog first so aliases/IDs match native DeepAgent.
++    resolver = getattr(adapter, "_resolve_model_by_name", None)
++    if callable(resolver):
++        try:
++            resolved_model = resolver(requested) if requested else resolver("")
++            cfg = getattr(resolved_model, "model_client_config", None) or getattr(resolved_model, "model_config", None)
++            if cfg is not None:
++                cand_name = str(getattr(cfg, "model_name", "") or "").strip()
++                cand_provider = str(getattr(cfg, "client_provider", "") or "").strip()
++                if cand_name:
++                    bare = cand_name
++                if cand_provider:
++                    api_provider = cand_provider
++        except Exception:  # noqa: BLE001
++            logger.debug("External Harness model catalog lookup fell back to upstream routes", exc_info=True)
++
++    route = upstream.model_route(bare)
++    if route is not None:
++        return route.name, api_provider or "openai"
++    return bare, api_provider or "openai"
++
++
++def _build_external_model_choice(
++    adapter: Any,
++    request: AgentRequest | None,
++    *,
++    session_id: str,
++    provider_name: str,
++) -> ModelChoice | None:
++    """Build a ``ModelChoice`` backed by Swarm's ``/trust/v1/llm`` proxy for this turn."""
++    from jiuwenswarm.trust.runtime import proxied_model_endpoint
++
++    model_name, api_provider = _resolve_requested_model_name(adapter, request, session_id)
++    if not model_name:
++        return None
++    proxied = proxied_model_endpoint(
++        model_name=model_name,
++        api_provider=api_provider,
++        actor=f"agent:{provider_name}",
++        remote=_is_remote_provider(provider_name),
++    )
++    if proxied is None:
++        return None
++    return ModelChoice(
++        model=proxied["model"],
++        endpoint=ModelEndpoint(
++            api_base=proxied["api_base"],
++            api_key=proxied["api_key"],
++            provider=proxied["provider"],
++        ),
++    )
++
++
++def _augment_external_query_with_skills(
++    query: Any,
++    *,
++    session_id: str,
++    params: Mapping[str, Any] | None,
++) -> Any:
++    """Prepend compact host-skill instructions so remote engines know to call ``swarm_skills`` MCP."""
++    if not isinstance(query, str) or not query.strip():
++        return query
++    from jiuwenswarm.trust import skills_mcp
++
++    req = params if isinstance(params, Mapping) else {}
++    mcp_names, plugin_names = _resolve_external_equipment_lists(session_id, req)
++    host_skills = skills_mcp.collect_session_skills(
++        session_id,
++        extra_plugin_names=plugin_names,
++        extra_mcp_names=mcp_names,
++    )
++    if not host_skills:
++        return query
++    raw_selected = req.get("skills")
++    selected = [
++        str(s).strip()
++        for s in (raw_selected if isinstance(raw_selected, list) else [])
++        if isinstance(s, str) and s.strip() and s.strip() in host_skills
++    ]
++    if selected:
++        names = ", ".join(selected)
++        note = (
++            f"【WorkSwarm 宿主技能指令】本轮用户显式指定了 WorkSwarm 宿主技能：{names}。"
++            "请先调用 MCP 服务 `swarm_skills` 的 `read_host_skill` 工具读取上述技能的 `SKILL.md` 并严格遵循其步骤执行"
++            "（注意：这是 WorkSwarm 宿主技能，请使用 `swarm_skills` MCP 工具而非引擎本地 skill 工具）。"
++        )
++        return f"{note}\n\n{query}"
++    return query
++
++
++def _skills_system_hint(session_id: str, params: Mapping[str, Any] | None) -> str:
++    """Build a compact catalog note for session startup when host skills are mounted."""
++    from jiuwenswarm.trust import skills_mcp
++
++    mcp_names, plugin_names = _resolve_external_equipment_lists(session_id, params)
++    host_skills = skills_mcp.collect_session_skills(
++        session_id,
++        extra_plugin_names=plugin_names,
++        extra_mcp_names=mcp_names,
++    )
++    if not host_skills:
++        return ""
++    lines = [
++        "【WorkSwarm 宿主技能目录】宿主已通过 MCP 服务 `swarm_skills` 暴露以下可用技能（工具：`list_host_skills`、`read_host_skill`）。"
++        "当任务匹配某项技能时，调用 `read_host_skill(name=...)` 读取完整指引："
++    ]
++    for entry in list(host_skills.values())[:25]:
++        desc = f"：{entry.description[:100]}" if entry.description else ""
++        lines.append(f"- {entry.name}{desc}")
++    return "\n".join(lines)
++
++
+ async def start_external_harness(
+     *,
+     session_id: str,
+@@ -954,9 +1278,17 @@ async def start_external_harness(
+     language: str,
+     cwd: str | Path,
+     env: Mapping[str, str],
++    extra_mcp_servers: tuple[ProtocolMcpServerConfig, ...] = (),
++    model_choice: ModelChoice | None = None,
++    extra_system_prompt: str | None = None,
+ ) -> HarnessIOAdapter:
+     """Create and start one session-owned External Harness adapter."""
+     config = _merge_host_external_cli_config(provider_name, _runtime_config(runtime))
++    if model_choice is not None:
++        try:
++            config = {**config, **provider_model_config(provider_name, model_choice)}
++        except Exception:  # noqa: BLE001 - provider may not declare ENDPOINT_MODELS (e.g. onto-hub)
++            logger.debug("External Harness provider %s skipped host model_config", provider_name)
+     try:
+         harness = create_harness(
+             manifest=package_path,
+@@ -988,6 +1320,8 @@ async def start_external_harness(
+         language=language,
+         cwd=str(cwd),
+         env=dict(env),
++        extra_system_prompt=extra_system_prompt,
++        extra_mcp_servers=extra_mcp_servers,
+         resume_policy=(
+             ResumePolicy.RESUME_IF_AVAILABLE
+             if checkpoint is not None
+@@ -1438,17 +1772,40 @@ async def _ensure_external_harness(
+         from jiuwenswarm.common.i18n import to_runtime_language
+ 
+         language = to_runtime_language(resolve_preferred_language()) or "cn"
++    provider_name = str(binding["provider_name"])
++    req_params = request.params if isinstance(request.params, Mapping) else {}
++    extra_mcp_servers = _build_external_mcp_servers(
++        session_id=session_id,
++        provider_name=provider_name,
++        params=req_params,
++    )
++    model_choice = _build_external_model_choice(
++        adapter,
++        request,
++        session_id=session_id,
++        provider_name=provider_name,
++    )
++    skills_hint = _skills_system_hint(session_id, req_params) or None
+     io = await start_external_harness(
+         session_id=session_id,
+         agent_template_name=str(binding["agent_template_name"]),
+-        provider_name=str(binding["provider_name"]),
++        provider_name=provider_name,
+         runtime=binding["runtime"],
+         package_path=binding["package_path"],
+         language=str(language),
+         cwd=_external_workspace(adapter, session_id),
+         env=dict(os.environ),
++        extra_mcp_servers=extra_mcp_servers,
++        model_choice=model_choice,
++        extra_system_prompt=skills_hint,
+     )
+     adapter._external_harness = io  # pylint: disable=protected-access
++    adapter._external_harness_mcp_names = tuple(  # pylint: disable=protected-access
++        sorted(s.name for s in extra_mcp_servers)
++    )
++    adapter._external_harness_model_key = (  # pylint: disable=protected-access
++        model_choice.model if model_choice is not None else ""
++    )
+     return io
+ 
+ 
+@@ -1673,6 +2030,54 @@ async def process_external_harness_stream(
+ 
+     query = inputs.get("query")
+     resume = isinstance(query, InteractiveInput)
++    if not resume:
++        binding = getattr(adapter, "_external_harness_binding", None) or {}
++        provider_name = str(binding.get("provider_name") or "")
++        session_id = _external_session_id(adapter, request)
++        req_params = request.params if isinstance(request.params, Mapping) else {}
++        harness_obj = getattr(io, "harness", None)
++        harness_card = getattr(harness_obj, "card", None)
++        supports_fn = getattr(harness_card, "supports", None)
++        if provider_name and callable(supports_fn) and supports_fn(HarnessCapability.DYNAMIC_MCP):
++            try:
++                servers = _build_external_mcp_servers(
++                    session_id=session_id,
++                    provider_name=provider_name,
++                    params=req_params,
++                )
++                await io.sync_mcp_servers(servers)
++                next_mcp_names = tuple(sorted(s.name for s in servers))
++                prev_mcp_names = tuple(getattr(adapter, "_external_harness_mcp_names", ()))
++                adapter._external_harness_mcp_names = next_mcp_names  # pylint: disable=protected-access
++                removed_mcps = sorted(set(prev_mcp_names) - set(next_mcp_names))
++                if removed_mcps and isinstance(query, str) and query.strip():
++                    active_list = ", ".join(next_mcp_names) if next_mcp_names else "（无）"
++                    removed_list = ", ".join(removed_mcps)
++                    query = (
++                        f"【系统环境变更】本轮用户已关闭并卸载 MCP 服务：{removed_list}。"
++                        f"这些服务的工具（mcp_<服务名>_*）现已不可用；历史消息中曾出现的相关工具均已失效，请勿将其列为当前可用工具。"
++                        f"当前仍挂载的 MCP 服务为：{active_list}（以本轮实际工具定义为准）。\n\n"
++                        f"{query}"
++                    )
++            except Exception as exc:  # noqa: BLE001 - do not crash the turn on optional MCP refresh
++                logger.warning("External Harness dynamic MCP sync failed for session %s: %s", session_id, exc)
++        if provider_name and callable(supports_fn) and supports_fn(HarnessCapability.MODEL_SELECTION):
++            try:
++                next_choice = _build_external_model_choice(
++                    adapter,
++                    request,
++                    session_id=session_id,
++                    provider_name=provider_name,
++                )
++                prev_model = getattr(adapter, "_external_harness_model_key", "")
++                if next_choice is not None and next_choice.model and next_choice.model != prev_model:
++                    await io.set_model(
++                        ModelSelection(model=next_choice.model, endpoint=next_choice.endpoint)
++                    )
++                    adapter._external_harness_model_key = next_choice.model  # pylint: disable=protected-access
++            except Exception as exc:  # noqa: BLE001
++                logger.warning("External Harness dynamic model switch failed for session %s: %s", session_id, exc)
++        query = _augment_external_query_with_skills(query, session_id=session_id, params=req_params)
+     if resume and not io.is_pending_interrupt_resume_valid(query):
+         yield _response_chunk(
+             request,
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+index 5f72b3a26..cb45a8d39 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -3590,11 +3590,35 @@ class JiuWenSwarmDeepAdapter:
+         external_binding = getattr(self, "_external_harness_binding", None)
+         if external_binding is not None:
+             plugin_names = params.get("plugin_names")
+-            if plugin_names not in (None, [], [MEMORY_PLUGIN_ID]):
+-                return self._equipment_error_response(
+-                    request,
+-                    "External Harness agent_template does not support plugins",
+-                )
++            effective_plugins: list[str] = []
++            if plugin_names is not None:
++                if not isinstance(plugin_names, list):
++                    return self._equipment_error_response(
++                        request,
++                        "External Harness plugin_names must be a list",
++                    )
++                for raw_item in plugin_names:
++                    if not isinstance(raw_item, str) or not raw_item.strip():
++                        continue
++                    if raw_item.strip() == MEMORY_PLUGIN_ID:
++                        continue
++                    try:
++                        resolved_pid = equipment.resolve_equipment_runtime_id(
++                            "plugin_packages",
++                            raw_item,
++                        )
++                        pkg_dir = equipment.resolve_plugin_dir(resolved_pid)
++                    except (TypeError, ValueError, FileNotFoundError) as exc:
++                        return self._equipment_error_response(request, str(exc))
++                    compat = equipment.inspect_plugin_external_compatibility(pkg_dir)
++                    if compat["external_compatibility"] != "portable":
++                        unsupported = ", ".join(compat["unsupported_fields"])
++                        return self._equipment_error_response(
++                            request,
++                            f"插件 '{resolved_pid}' 包含原生专属能力 ({unsupported})，当前三方执行引擎不支持",
++                        )
++                    if resolved_pid not in effective_plugins:
++                        effective_plugins.append(resolved_pid)
+             requested_name = params.get("agent_template_name")
+             try:
+                 if not isinstance(requested_name, str) or not requested_name.strip():
+@@ -3629,7 +3653,7 @@ class JiuWenSwarmDeepAdapter:
+                 )
+             external_params = {
+                 "agent_template_name": bound_name,
+-                "plugin_names": [],
++                "plugin_names": effective_plugins,
+                 "mcp": params.get("mcp"),
+             }
+             marketplace_error = self._marketplace_equipment_gate(external_params)
+@@ -3652,7 +3676,7 @@ class JiuWenSwarmDeepAdapter:
+                 request.session_id or "",
+                 agent_template_name=bound_name,
+                 runtime_agent_template_name=external_binding.get("runtime_agent_template_name"),
+-                plugin_names=[],
++                plugin_names=effective_plugins,
+                 mcp=params.get("mcp"),
+             )
+             return None
+diff --git a/jiuwenswarm/server/runtime/extension_package_manager.py b/jiuwenswarm/server/runtime/extension_package_manager.py
+index 3bdc9dc82..e6cceb379 100644
+--- a/jiuwenswarm/server/runtime/extension_package_manager.py
++++ b/jiuwenswarm/server/runtime/extension_package_manager.py
+@@ -110,6 +110,95 @@ _EXTERNAL_HARNESS_UNSUPPORTED_FIELDS = ("tools", "rails", "subagents")
+ _EXTERNAL_HARNESS_TAG = {"zh": "三方Harness", "en": "External Harness"}
+ 
+ 
++def inspect_plugin_external_compatibility(pkg_dir: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
++    """Classify whether a plugin package can run on external harnesses.
++
++    Plugins containing only MCP/connector declarations and/or skills are ``portable``.
++    Plugins declaring Python tools, rails, or subagents are ``native_only``.
++    """
++    data = manifest if isinstance(manifest, dict) else (read_package_manifest(pkg_dir) or {})
++    unsupported = [field for field in _EXTERNAL_HARNESS_UNSUPPORTED_FIELDS if data.get(field)]
++    has_mcps = bool(data.get("mcps"))
++    has_skills = bool(data.get("skills")) or (pkg_dir / "skills").is_dir()
++    compatibility = "native_only" if unsupported else "portable"
++    return {
++        "external_compatibility": compatibility,
++        "unsupported_fields": unsupported,
++        "has_mcps": has_mcps,
++        "has_skills": has_skills,
++    }
++
++
++def collect_plugin_portable_mcp_entries(plugin_names: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
++    """Return ``(connector_names, inline_mcp_entries)`` declared by portable plugin packages."""
++    connector_names: list[str] = []
++    inline_entries: list[dict[str, Any]] = []
++    seen_connectors: set[str] = set()
++    seen_inline: set[str] = set()
++    for name in plugin_names or []:
++        try:
++            pkg_dir = resolve_plugin_dir(name)
++        except (TypeError, ValueError, FileNotFoundError):
++            continue
++        manifest = read_package_manifest(pkg_dir) or {}
++        specs = manifest.get("mcps")
++        if not isinstance(specs, list):
++            continue
++        for spec in specs:
++            if not isinstance(spec, dict):
++                continue
++            connector = spec.get("connector")
++            if isinstance(connector, str) and connector.strip():
++                cname = connector.strip()
++                if cname not in seen_connectors:
++                    seen_connectors.add(cname)
++                    connector_names.append(cname)
++                continue
++            if spec.get("url") or spec.get("command"):
++                entry_name = str(spec.get("name") or spec.get("server_id") or spec.get("id") or "").strip()
++                if entry_name and entry_name not in seen_inline:
++                    seen_inline.add(entry_name)
++                    inline_entries.append({**spec, "name": entry_name})
++                continue
++            file_ref = spec.get("file")
++            dir_ref = spec.get("dir")
++            rel_candidates: list[str] = []
++            if isinstance(file_ref, str) and file_ref.strip():
++                rel_candidates.append(file_ref.strip().replace("\\", "/"))
++            elif isinstance(dir_ref, str) and dir_ref.strip():
++                prefix = dir_ref.strip().replace("\\", "/").rstrip("/")
++                rel_candidates.extend([f"{prefix}/mcp.json", f"{prefix}/mcps.json"])
++            for rel in rel_candidates:
++                text = _read_package_text(pkg_dir, rel)
++                if not text:
++                    continue
++                try:
++                    parsed = json.loads(text)
++                except ValueError:
++                    continue
++                if not isinstance(parsed, dict):
++                    continue
++                mcp_servers = parsed.get("mcpServers")
++                if isinstance(mcp_servers, dict):
++                    for srv_name, cfg in mcp_servers.items():
++                        if isinstance(srv_name, str) and srv_name.strip() and isinstance(cfg, dict):
++                            key = srv_name.strip()
++                            if key not in seen_inline:
++                                seen_inline.add(key)
++                                inline_entries.append({**cfg, "name": key, "_pkg_dir": str(pkg_dir)})
++                servers = parsed.get("servers")
++                if isinstance(servers, list):
++                    for cfg in servers:
++                        if not isinstance(cfg, dict):
++                            continue
++                        key = str(cfg.get("name") or cfg.get("server_id") or "").strip()
++                        if key and key not in seen_inline:
++                            seen_inline.add(key)
++                            inline_entries.append({**cfg, "name": key, "_pkg_dir": str(pkg_dir)})
++                break
++    return connector_names, inline_entries
++
++
+ def external_harness_providers() -> frozenset[str]:
+     """The providers an expert's ``runtime.provider_name`` may name on this host.
+ 
+@@ -854,6 +943,11 @@ def _build_list_card(
+     card["connection_state"] = _package_connection_state(
+         manifest, installed=bool(card["installed"])
+     )
++    if package_type == "plugin":
++        compat = inspect_plugin_external_compatibility(pkg_dir, manifest)
++        card["external_compatibility"] = compat["external_compatibility"]
++        if compat["unsupported_fields"]:
++            card["external_unsupported_fields"] = compat["unsupported_fields"]
+     return card
+ 
+ 
+diff --git a/jiuwenswarm/trust/http_routes.py b/jiuwenswarm/trust/http_routes.py
+index f58cdbdf3..cf0945219 100644
+--- a/jiuwenswarm/trust/http_routes.py
++++ b/jiuwenswarm/trust/http_routes.py
+@@ -142,6 +142,8 @@ def handle(handler: Any, path: str) -> None:
+             _chat(handler)
+         elif path.startswith("/trust/v1/mcp/"):
+             _mcp(handler, path[len("/trust/v1/mcp/"):])
++        elif path in ("/trust/v1/skills/mcp", "/trust/v1/skills/mcp/"):
++            _skills_mcp(handler)
+         elif path == "/trust/v1/audit" and method == "POST":
+             _audit_write(handler)
+         elif path == "/trust/v1/me" and method == "GET":
+@@ -294,14 +296,18 @@ def _mcp(handler: Any, rest: str) -> None:
+     route = upstream.connector_route(name)
+     if route is None:
+         raise TrustError(404, f"connector {name} is not delegated through this Swarm")
+-    token, trace = _upstream_token(caller, route.audience)
++    token = ""
++    trace = caller.trace
++    if route.audience:
++        token, trace = _upstream_token(caller, route.audience)
+     url = route.url if not tail else route.url.rstrip("/") + "/" + tail
+     query = urlsplit(handler.path).query
+     url = f"{url}?{query}" if query else url
+     body = _body(handler) if handler.command not in ("GET", "HEAD", "DELETE") else b""
+     headers = {k: handler.headers[k] for k in _MCP_REQUEST_HEADERS if handler.headers.get(k)}
+     headers.update(route.headers)
+-    headers["X-Delegation-Token"] = token
++    if token:
++        headers["X-Delegation-Token"] = token
+     headers["X-Trace-Id"] = trace
+     tool = ""
+     if body:
+@@ -330,6 +336,14 @@ def _mcp(handler: Any, rest: str) -> None:
+                                 target=f"{name}/{tool}", detail={"status": status})
+ 
+ 
++def _skills_mcp(handler: Any) -> None:
++    """Serve the host's Session Skill MCP endpoint for authenticated participants."""
++    from jiuwenswarm.trust import skills_mcp
++
++    caller = _caller(handler, AUD_MCP, "mcp:invoke")
++    skills_mcp.handle_http(handler, caller_sub=caller.principal.sub)
++
++
+ def _audit_write(handler: Any) -> None:
+     service = get_service()
+     token = _bearer(handler)
+diff --git a/jiuwenswarm/trust/runtime.py b/jiuwenswarm/trust/runtime.py
+index c1d5df86e..e29096188 100644
+--- a/jiuwenswarm/trust/runtime.py
++++ b/jiuwenswarm/trust/runtime.py
+@@ -21,6 +21,18 @@ _OPENAI_PROVIDERS = frozenset({"openai", "openai_compatible", "openai-compatible
+ _NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+ 
+ 
++def proxy_base_url(*, remote: bool = False) -> str:
++    """Return the Swarm trust base URL reachable by the target engine.
++
++    Local in-process/CLI callers use ``local_url``; remote container engines
++    (DeepAnalyze, LoopForest, etc.) use ``public_url`` when configured.
++    """
++    config = load_config()
++    if remote and config.public_url:
++        return config.public_url.rstrip("/")
++    return config.local_url.rstrip("/")
++
++
+ def current_user() -> str:
+     """The signed-in user the current request runs for ('' when none)."""
+     try:
+@@ -45,7 +57,13 @@ def _ticket(actor: str) -> str:
+     return service.ticket(user, actor)
+ 
+ 
+-def delegate_mcp_entry(entry: dict[str, Any]) -> dict[str, Any]:
++def delegate_mcp_entry(
++    entry: dict[str, Any],
++    *,
++    remote: bool = False,
++    actor: str | None = None,
++    proxy_all_http: bool = False,
++) -> dict[str, Any]:
+     """Point a delegated connector at the local proxy entry, with a ticket for the current user.
+ 
+     The proxy adds the connector's stored credentials and a fresh delegation token to every
+@@ -53,16 +71,67 @@ def delegate_mcp_entry(entry: dict[str, Any]) -> dict[str, Any]:
+     """
+     config = load_config()
+     name = str(entry.get("name") or "").strip()
+-    if not config.enabled or name not in config.delegated_connectors or not entry.get("url"):
++    if not config.enabled or not entry.get("url"):
++        return entry
++    if not proxy_all_http and name not in config.delegated_connectors:
+         return entry
+-    ticket = _ticket(f"mcp:{name}")
++    ticket = _ticket(actor or f"mcp:{name}")
+     out = copy.deepcopy(entry)
+-    out["url"] = f"{config.local_url}/trust/v1/mcp/{name}/"
++    base = proxy_base_url(remote=remote)
++    out["url"] = f"{base}/trust/v1/mcp/{name}/"
+     # without a signed-in user the proxy refuses: better a failed tool call than one made for nobody
+     out["headers"] = {"X-Swarm-Ticket": ticket}
+     return out
+ 
+ 
++def session_skills_mcp_entry(session_id: str, actor: str, *, remote: bool = False) -> dict[str, Any] | None:
++    """Return a Streamable HTTP MCP config entry for the host Session Skill MCP, or None if trust is off."""
++    config = load_config()
++    if not config.enabled:
++        return None
++    ticket = _ticket(actor)
++    if not ticket:
++        return None
++    from urllib.parse import quote
++
++    base = proxy_base_url(remote=remote)
++    sid = quote(str(session_id or ""), safe="")
++    return {
++        "name": "swarm_skills",
++        "transport": "streamable-http",
++        "url": f"{base}/trust/v1/skills/mcp?session_id={sid}",
++        "headers": {
++            "X-Swarm-Ticket": ticket,
++            "X-Swarm-Session-Id": str(session_id or ""),
++        },
++    }
++
++
++def proxied_model_endpoint(
++    *,
++    model_name: str,
++    api_provider: str = "",
++    actor: str,
++    remote: bool = False,
++) -> dict[str, str] | None:
++    """Build a Swarm LLM proxy endpoint for one model selection, without exposing real keys."""
++    ticket = _ticket(actor)
++    if not ticket or not model_name.strip():
++        return None
++    provider = str(api_provider or "").strip().lower()
++    if provider and provider not in _OPENAI_PROVIDERS and provider not in {"openai", "openai_compatible", "openai-compatible", "dashscope"}:
++        logger.info("[trust] model %s (%s) is not OpenAI-compatible; skipping LLM proxy endpoint",
++                    model_name, provider)
++        return None
++    base = f"{proxy_base_url(remote=remote)}/trust/v1/llm"
++    return {
++        "provider": "openai",
++        "api_base": base,
++        "api_key": ticket,
++        "model": model_name.strip(),
++    }
++
++
+ def team_actor(spec: dict[str, Any]) -> str:
+     """``team:<name>``; a name without ASCII letters (a Chinese team name) becomes a short stable hash."""
+     name = str(spec.get("team_name") or spec.get("name") or "team")
+diff --git a/jiuwenswarm/trust/skills_mcp.py b/jiuwenswarm/trust/skills_mcp.py
+new file mode 100644
+index 000000000..0d69e7d4c
+--- /dev/null
++++ b/jiuwenswarm/trust/skills_mcp.py
+@@ -0,0 +1,451 @@
++# coding: utf-8
++"""Host-side Session Skill MCP endpoint for third-party harnesses.
++
++Serves Swarm's enabled workspace/project/plugin/MCP skills over Streamable HTTP
++(JSON-RPC 2.0) at ``/trust/v1/skills/mcp`` so remote engines (DeepAnalyze,
++LoopForest, etc.) can list and read Swarm skills without sharing the host
++filesystem or modifying their own local skill stores.
++
++Tools are intentionally named ``list_host_skills`` / ``read_host_skill`` so they
++never collide with DeepAnalyze's native ``list_skills`` / ``skill_invoke`` tools.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any
++from urllib.parse import parse_qs, urlsplit
++
++from jiuwenswarm.trust.service import TrustError
++
++logger = logging.getLogger(__name__)
++
++MCP_PROTOCOL_VERSION = "2025-03-26"
++MAX_READ_CHARS = 32_000
++DEFAULT_READ_CHARS = 16_000
++SKILLS_MCP_SERVER_NAME = "swarm_skills"
++
++_TOOLS = (
++    {
++        "name": "list_host_skills",
++        "description": (
++            "List skills enabled on the WorkSwarm host for this session (including "
++            "skills configured in the WorkSwarm Skills menu and portable plugins). "
++            "Use this to discover host-managed skills instead of engine-local skills."
++        ),
++        "inputSchema": {
++            "type": "object",
++            "properties": {
++                "query": {
++                    "type": "string",
++                    "description": "Optional substring filter over skill name or description.",
++                }
++            },
++            "additionalProperties": False,
++        },
++    },
++    {
++        "name": "read_host_skill",
++        "description": (
++            "Read SKILL.md or a supporting file inside a WorkSwarm host skill. "
++            "Always pass a skill name returned by list_host_skills or specified in "
++            "the user turn's WorkSwarm skill instructions."
++        ),
++        "inputSchema": {
++            "type": "object",
++            "properties": {
++                "name": {
++                    "type": "string",
++                    "description": "Exact skill name from list_host_skills.",
++                },
++                "path": {
++                    "type": "string",
++                    "description": "Relative file path inside the skill directory (default: SKILL.md).",
++                    "default": "SKILL.md",
++                },
++                "offset": {
++                    "type": "integer",
++                    "description": "Character offset to start reading from (default: 0).",
++                    "default": 0,
++                    "minimum": 0,
++                },
++                "limit": {
++                    "type": "integer",
++                    "description": "Maximum characters to return (default: 16000, max: 32000).",
++                    "default": DEFAULT_READ_CHARS,
++                    "minimum": 1,
++                    "maximum": MAX_READ_CHARS,
++                },
++            },
++            "required": ["name"],
++            "additionalProperties": False,
++        },
++    },
++)
++
++
++@dataclass(frozen=True)
++class HostSkillEntry:
++    name: str
++    description: str
++    root: Path
++    skill_file: Path
++    source: str
++
++
++def _parse_frontmatter_desc(path: Path) -> tuple[str, str]:
++    """Extract (frontmatter_name, description) from SKILL.md without failing on malformed YAML."""
++    try:
++        text = path.read_text(encoding="utf-8", errors="replace")
++    except OSError:
++        return "", ""
++    name = ""
++    desc = ""
++    if text.startswith("---"):
++        parts = text.split("---", 2)
++        if len(parts) >= 3:
++            for raw_line in parts[1].splitlines():
++                line = raw_line.strip()
++                if line.startswith("name:") and not name:
++                    name = line.split(":", 1)[1].strip().strip('"').strip("'")
++                elif line.startswith("description:") and not desc:
++                    desc = line.split(":", 1)[1].strip().strip('"').strip("'")
++    if not desc:
++        for raw_line in text.splitlines():
++            stripped = raw_line.strip()
++            if stripped and not stripped.startswith("#") and stripped != "---":
++                desc = stripped[:200]
++                break
++    return name, desc
++
++
++def _find_skill_md(directory: Path) -> Path | None:
++    for candidate in ("SKILL.md", "skill.md"):
++        path = directory / candidate
++        if path.is_file():
++            return path
++    return None
++
++
++def _disabled_skill_names() -> set[str]:
++    try:
++        from jiuwenswarm.common.utils import get_agent_skills_dir
++        from jiuwenswarm.server.runtime.skill import (
++            load_execution_disabled_skills,
++        )
++
++        skills_dir = Path(get_agent_skills_dir())
++        return set(load_execution_disabled_skills(skills_dir=skills_dir))
++    except Exception:  # noqa: BLE001
++        logger.warning(
++            "[skills_mcp] failed to load disabled skill names; returning empty set",
++            exc_info=True,
++        )
++        return set()
++
++
++def _session_equipment(session_id: str) -> dict[str, Any]:
++    if not session_id:
++        return {}
++    try:
++        from jiuwenswarm.server.runtime.session.session_metadata import get_session_equipment
++
++        return get_session_equipment(session_id, cache_bust=True) or {}
++    except Exception:  # noqa: BLE001
++        return {}
++
++
++def _session_project_dir(session_id: str) -> str:
++    if not session_id:
++        return ""
++    try:
++        from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
++
++        meta = get_session_metadata(session_id, cache_bust=True) or {}
++        return str(meta.get("project_dir") or "").strip()
++    except Exception:  # noqa: BLE001
++        return ""
++
++
++def _scan_root(root: Path, *, source: str, disabled: set[str], out: dict[str, HostSkillEntry]) -> None:
++    if not root.is_dir():
++        return
++    try:
++        children = sorted(root.iterdir(), key=lambda p: p.name)
++    except OSError:
++        return
++    for child in children:
++        if not child.is_dir() or child.name.startswith("."):
++            continue
++        md = _find_skill_md(child)
++        if md is not None:
++            skill_name = child.name
++            if skill_name in disabled or skill_name in out:
++                continue
++            _, desc = _parse_frontmatter_desc(md)
++            out[skill_name] = HostSkillEntry(
++                name=skill_name,
++                description=desc,
++                root=child.resolve(),
++                skill_file=md.resolve(),
++                source=source,
++            )
++            continue
++        nested = child / "skills"
++        if nested.is_dir():
++            _scan_root(nested, source=source, disabled=disabled, out=out)
++
++
++def _collect_plugin_skill_dirs(plugin_names: list[str]) -> list[tuple[str, Path]]:
++    if not plugin_names:
++        return []
++    dirs: list[tuple[str, Path]] = []
++    try:
++        from jiuwenswarm.server.runtime import extension_package_manager as equipment
++    except Exception:  # noqa: BLE001
++        return dirs
++    for name in plugin_names:
++        try:
++            pkg_dir = equipment.resolve_plugin_dir(name)
++        except Exception:  # noqa: BLE001
++            continue
++        manifest = equipment.read_package_manifest(pkg_dir) or {}
++        for spec in manifest.get("skills") or []:
++            rel = ""
++            if isinstance(spec, str):
++                rel = spec.strip()
++            elif isinstance(spec, dict):
++                rel = str(spec.get("dir") or spec.get("path") or spec.get("file") or "").strip()
++            if not rel:
++                continue
++            candidate = (pkg_dir / rel).resolve()
++            if not candidate.is_relative_to(pkg_dir.resolve()):
++                continue
++            if candidate.is_file():
++                candidate = candidate.parent
++            if candidate.is_dir():
++                dirs.append((f"plugin:{name}", candidate))
++        default_skills_dir = (pkg_dir / "skills").resolve()
++        if default_skills_dir.is_dir():
++            dirs.append((f"plugin:{name}", default_skills_dir))
++    return dirs
++
++
++def collect_session_skills(
++    session_id: str,
++    *,
++    extra_plugin_names: list[str] | None = None,
++    extra_mcp_names: list[str] | None = None,
++) -> dict[str, HostSkillEntry]:
++    """Collect all host skills visible to a session, matching Swarm's native DeepAgent rules.
++
++    Precedence (first wins):
++    1. Agent global skills dir (``get_agent_skills_dir()``), excluding execution-disabled skills
++    2. Project-level skills dirs (``.agents/skills``, ``.claude/skills``)
++    3. Skills bundled in this session's enabled portable plugins
++    4. Skills bundled in this session's selected MCP connectors
++    """
++    disabled = _disabled_skill_names()
++    out: dict[str, HostSkillEntry] = {}
++    try:
++        from jiuwenswarm.common.utils import get_agent_skills_dir, get_project_skills_dirs
++
++        _scan_root(Path(get_agent_skills_dir()), source="host", disabled=disabled, out=out)
++        project_dir = _session_project_dir(session_id)
++        if project_dir:
++            for proj_root in get_project_skills_dirs(project_dir):
++                _scan_root(Path(proj_root), source="project", disabled=disabled, out=out)
++    except Exception:  # noqa: BLE001
++        logger.debug("[skills_mcp] failed scanning agent/project skill dirs", exc_info=True)
++
++    equip = _session_equipment(session_id)
++    plugins = list(dict.fromkeys([*(equip.get("plugin_names") or []), *(extra_plugin_names or [])]))
++    for src, path in _collect_plugin_skill_dirs(plugins):
++        md = _find_skill_md(path)
++        if md is not None:
++            if path.name not in disabled and path.name not in out:
++                _, desc = _parse_frontmatter_desc(md)
++                out[path.name] = HostSkillEntry(
++                    name=path.name,
++                    description=desc,
++                    root=path.resolve(),
++                    skill_file=md.resolve(),
++                    source=src,
++                )
++        else:
++            _scan_root(path, source=src, disabled=disabled, out=out)
++
++    selected_mcps = set(equip.get("mcp") or []) | set(extra_mcp_names or [])
++    if selected_mcps:
++        try:
++            from jiuwenswarm.server.runtime.mcp.state_store import connected_mcp_skill_dirs
++
++            for entry in connected_mcp_skill_dirs():
++                mcp_name = str(entry.get("name") or "").strip()
++                mcp_dir = str(entry.get("dir") or "").strip()
++                if mcp_name in selected_mcps and mcp_dir:
++                    _scan_root(Path(mcp_dir), source=f"mcp:{mcp_name}", disabled=disabled, out=out)
++        except Exception:  # noqa: BLE001
++            logger.debug("[skills_mcp] failed scanning MCP skill dirs", exc_info=True)
++
++    return out
++
++
++def _skill_files(root: Path, limit: int = 30) -> list[str]:
++    files: list[str] = []
++    try:
++        for path in sorted(root.rglob("*")):
++            if not path.is_file():
++                continue
++            rel = path.relative_to(root).as_posix()
++            if any(part.startswith(".") or part == "__pycache__" for part in path.relative_to(root).parts):
++                continue
++            files.append(rel)
++            if len(files) >= limit:
++                break
++    except OSError:
++        pass
++    return files
++
++
++def _call_list_skills(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
++    query = str(args.get("query") or "").strip().lower()
++    skills = collect_session_skills(session_id)
++    items = []
++    for entry in skills.values():
++        if query and query not in entry.name.lower() and query not in entry.description.lower():
++            continue
++        items.append({
++            "name": entry.name,
++            "description": entry.description,
++            "source": entry.source,
++            "files": _skill_files(entry.root, limit=15),
++        })
++    payload = {"count": len(items), "skills": items}
++    return {
++        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
++        "isError": False,
++    }
++
++
++def _call_read_skill(session_id: str, args: dict[str, Any]) -> dict[str, Any]:
++    name = str(args.get("name") or "").strip()
++    rel_path = str(args.get("path") or "SKILL.md").strip() or "SKILL.md"
++    offset = max(0, int(args.get("offset") or 0))
++    limit = min(MAX_READ_CHARS, max(1, int(args.get("limit") or DEFAULT_READ_CHARS)))
++    skills = collect_session_skills(session_id)
++    entry = skills.get(name)
++    if entry is None:
++        return {
++            "content": [{"type": "text", "text": f"Host skill not found or disabled: {name}"}],
++            "isError": True,
++        }
++    if rel_path.lower() == "skill.md":
++        target = entry.skill_file
++    else:
++        target = (entry.root / rel_path).resolve()
++    if not target.is_relative_to(entry.root) or not target.is_file():
++        return {
++            "content": [{"type": "text", "text": f"File not found inside skill {name}: {rel_path}"}],
++            "isError": True,
++        }
++    try:
++        text = target.read_text(encoding="utf-8", errors="replace")
++    except OSError as exc:
++        return {
++            "content": [{"type": "text", "text": f"Failed reading skill file: {type(exc).__name__}"}],
++            "isError": True,
++        }
++    slice_text = text[offset:offset + limit]
++    remaining = max(0, len(text) - (offset + len(slice_text)))
++    header = f"# Host Skill: {entry.name} ({target.relative_to(entry.root).as_posix()})\n"
++    if remaining > 0:
++        header += f"[offset={offset}, returned={len(slice_text)}, remaining={remaining}]\n"
++    return {
++        "content": [{"type": "text", "text": f"{header}\n{slice_text}"}],
++        "isError": False,
++    }
++
++
++def dispatch_jsonrpc(message: dict[str, Any], *, session_id: str) -> dict[str, Any] | None:
++    """Handle a single MCP JSON-RPC 2.0 request or notification."""
++    method = str(message.get("method") or "")
++    msg_id = message.get("id")
++    params = message.get("params") if isinstance(message.get("params"), dict) else {}
++
++    if msg_id is None and method.startswith("notifications/"):
++        return None
++
++    if method == "initialize":
++        return {
++            "jsonrpc": "2.0",
++            "id": msg_id,
++            "result": {
++                "protocolVersion": str(params.get("protocolVersion") or MCP_PROTOCOL_VERSION),
++                "capabilities": {"tools": {"listChanged": False}},
++                "serverInfo": {"name": SKILLS_MCP_SERVER_NAME, "version": "1.0.0"},
++            },
++        }
++    if method == "ping":
++        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
++    if method == "tools/list":
++        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": list(_TOOLS)}}
++    if method == "tools/call":
++        tool_name = str(params.get("name") or "")
++        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
++        if tool_name == "list_host_skills":
++            result = _call_list_skills(session_id, arguments)
++        elif tool_name == "read_host_skill":
++            result = _call_read_skill(session_id, arguments)
++        else:
++            return {
++                "jsonrpc": "2.0",
++                "id": msg_id,
++                "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
++            }
++        return {"jsonrpc": "2.0", "id": msg_id, "result": result}
++
++    return {
++        "jsonrpc": "2.0",
++        "id": msg_id,
++        "error": {"code": -32601, "message": f"Method not found: {method}"},
++    }
++
++
++def handle_http(handler: Any, *, caller_sub: str = "") -> None:
++    """Serve Streamable HTTP MCP requests at ``/trust/v1/skills/mcp``."""
++    del caller_sub
++    method = handler.command
++    if method in ("GET", "DELETE"):
++        handler.send_response(405 if method == "GET" else 204)
++        handler.send_header("Content-Length", "0")
++        handler.end_headers()
++        return
++    if method != "POST":
++        raise TrustError(405, "method not allowed")
++    length = int(handler.headers.get("Content-Length") or 0)
++    raw = handler.rfile.read(length) if length > 0 else b""
++    try:
++        payload = json.loads(raw.decode("utf-8"))
++    except (UnicodeDecodeError, ValueError) as exc:
++        raise TrustError(400, "invalid JSON-RPC body") from exc
++    if not isinstance(payload, dict):
++        raise TrustError(400, "JSON-RPC payload must be an object")
++    query = parse_qs(urlsplit(handler.path).query)
++    session_id = str((query.get("session_id") or [""])[0] or handler.headers.get("X-Swarm-Session-Id") or "").strip()
++    reply = dispatch_jsonrpc(payload, session_id=session_id)
++    if reply is None:
++        handler.send_response(202)
++        handler.send_header("Content-Length", "0")
++        handler.end_headers()
++        return
++    data = json.dumps(reply, ensure_ascii=False).encode("utf-8")
++    handler.send_response(200)
++    handler.send_header("Content-Type", "application/json; charset=utf-8")
++    handler.send_header("Content-Length", str(len(data)))
++    handler.send_header("Cache-Control", "no-store")
++    handler.end_headers()
++    handler.wfile.write(data)
+diff --git a/jiuwenswarm/trust/upstream.py b/jiuwenswarm/trust/upstream.py
+index c6c4e7a88..511e35730 100644
+--- a/jiuwenswarm/trust/upstream.py
++++ b/jiuwenswarm/trust/upstream.py
+@@ -84,14 +84,17 @@ class ConnectorRoute:
+     name: str
+     url: str
+     headers: dict[str, str]
+-    audience: str
++    audience: str | None
+ 
+ 
+ def connector_route(name: str) -> ConnectorRoute | None:
+-    """A registered HTTP connector that is configured for delegation, with its credentials resolved."""
++    """A registered HTTP connector with its credentials resolved.
++
++    Delegated connectors carry an ``audience`` (for issuing a downstream delegation token).
++    Non-delegated HTTP connectors remain proxied with stored credentials so remote
++    third-party harnesses never receive raw secrets.
++    """
+     audience = load_config().delegated_connectors.get(name)
+-    if audience is None:
+-        return None
+     _load_mcp_providers()
+     from jiuwenswarm.common.config import get_mcp_server_config
+ 
+diff --git a/tests/unit_tests/trust/test_skills_mcp_and_external_ext.py b/tests/unit_tests/trust/test_skills_mcp_and_external_ext.py
+new file mode 100644
+index 000000000..588d46a2f
+--- /dev/null
++++ b/tests/unit_tests/trust/test_skills_mcp_and_external_ext.py
+@@ -0,0 +1,371 @@
++# coding: utf-8
++"""Unit tests for Session Skill MCP, generic HTTP MCP proxying, and portable plugin checks."""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++from jiuwenswarm.trust import config as trust_config
++from jiuwenswarm.trust import runtime as trust_runtime
++from jiuwenswarm.trust import skills_mcp
++
++
++@pytest.fixture()
++def temp_skill_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
++    skills_dir = tmp_path / "skills"
++    (skills_dir / "alpha-skill").mkdir(parents=True)
++    (skills_dir / "alpha-skill" / "SKILL.md").write_text(
++        "---\nname: alpha-skill\ndescription: Alpha helper\n---\n\nFollow step 1 and step 2.\n",
++        encoding="utf-8",
++    )
++    (skills_dir / "alpha-skill" / "refs").mkdir()
++    (skills_dir / "alpha-skill" / "refs" / "guide.md").write_text("Secret-free guide body", encoding="utf-8")
++
++    (skills_dir / "disabled-skill").mkdir(parents=True)
++    (skills_dir / "disabled-skill" / "SKILL.md").write_text(
++        "---\nname: disabled-skill\ndescription: Should not show\n---\n\nHidden\n",
++        encoding="utf-8",
++    )
++
++    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_skills_dir", lambda: skills_dir)
++    monkeypatch.setattr(skills_mcp, "_disabled_skill_names", lambda: {"disabled-skill"})
++    monkeypatch.setattr(skills_mcp, "_session_equipment", lambda sid: {})
++    monkeypatch.setattr(skills_mcp, "_session_project_dir", lambda sid: "")
++    return skills_dir
++
++
++def test_skills_mcp_list_read_and_path_traversal_guard(temp_skill_env: Path) -> None:
++    init = skills_mcp.dispatch_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, session_id="s1")
++    assert init is not None
++    assert init["result"]["serverInfo"]["name"] == "swarm_skills"
++
++    tools = skills_mcp.dispatch_jsonrpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, session_id="s1")
++    names = [t["name"] for t in tools["result"]["tools"]]
++    assert names == ["list_host_skills", "read_host_skill"]
++
++    listed = skills_mcp.dispatch_jsonrpc(
++        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_host_skills", "arguments": {}}},
++        session_id="s1",
++    )
++    payload = json.loads(listed["result"]["content"][0]["text"])
++    assert [s["name"] for s in payload["skills"]] == ["alpha-skill"]
++
++    read_ok = skills_mcp.dispatch_jsonrpc(
++        {
++            "jsonrpc": "2.0",
++            "id": 4,
++            "method": "tools/call",
++            "params": {"name": "read_host_skill", "arguments": {"name": "alpha-skill"}},
++        },
++        session_id="s1",
++    )
++    assert read_ok["result"]["isError"] is False
++    assert "Follow step 1 and step 2." in read_ok["result"]["content"][0]["text"]
++
++    read_ref = skills_mcp.dispatch_jsonrpc(
++        {
++            "jsonrpc": "2.0",
++            "id": 5,
++            "method": "tools/call",
++            "params": {"name": "read_host_skill", "arguments": {"name": "alpha-skill", "path": "refs/guide.md"}},
++        },
++        session_id="s1",
++    )
++    assert read_ref["result"]["isError"] is False
++    assert "Secret-free guide body" in read_ref["result"]["content"][0]["text"]
++
++    # Disabled skill is rejected
++    read_disabled = skills_mcp.dispatch_jsonrpc(
++        {
++            "jsonrpc": "2.0",
++            "id": 6,
++            "method": "tools/call",
++            "params": {"name": "read_host_skill", "arguments": {"name": "disabled-skill"}},
++        },
++        session_id="s1",
++    )
++    assert read_disabled["result"]["isError"] is True
++
++    # Path traversal is rejected
++    traversal = skills_mcp.dispatch_jsonrpc(
++        {
++            "jsonrpc": "2.0",
++            "id": 7,
++            "method": "tools/call",
++            "params": {"name": "read_host_skill", "arguments": {"name": "alpha-skill", "path": "../disabled-skill/SKILL.md"}},
++        },
++        session_id="s1",
++    )
++    assert traversal["result"]["isError"] is True
++
++
++def test_disabled_skill_names_reads_real_skills_state_json(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    skills_dir = tmp_path / "skills"
++    (skills_dir / "enabled-skill").mkdir(parents=True)
++    (skills_dir / "enabled-skill" / "SKILL.md").write_text(
++        "---\nname: enabled-skill\ndescription: Visible\n---\n\nBody\n",
++        encoding="utf-8",
++    )
++    (skills_dir / "plugin-creator").mkdir(parents=True)
++    (skills_dir / "plugin-creator" / "SKILL.md").write_text(
++        "---\nname: plugin-creator\ndescription: Disabled\n---\n\nHidden\n",
++        encoding="utf-8",
++    )
++    (skills_dir / "skills_state.json").write_text(
++        json.dumps(
++            {
++                "installed_plugins": [
++                    {"name": "enabled-skill", "source": "local"},
++                    {"name": "plugin-creator", "source": "local"},
++                ],
++                "skill_configs": {"plugin-creator": {"enabled": False}},
++            }
++        ),
++        encoding="utf-8",
++    )
++
++    monkeypatch.setattr("jiuwenswarm.common.utils.get_agent_skills_dir", lambda: skills_dir)
++    monkeypatch.setattr(skills_mcp, "_session_equipment", lambda sid: {})
++    monkeypatch.setattr(skills_mcp, "_session_project_dir", lambda sid: "")
++
++    assert "plugin-creator" in skills_mcp._disabled_skill_names()
++    collected = skills_mcp.collect_session_skills("s-toggle")
++    assert list(collected.keys()) == ["enabled-skill"]
++
++    read_disabled = skills_mcp.dispatch_jsonrpc(
++        {
++            "jsonrpc": "2.0",
++            "id": 99,
++            "method": "tools/call",
++            "params": {"name": "read_host_skill", "arguments": {"name": "plugin-creator"}},
++        },
++        session_id="s-toggle",
++    )
++    assert read_disabled is not None and read_disabled["result"]["isError"] is True
++
++
++def test_remote_proxy_urls_use_public_url(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
++    cfg = trust_config.TrustConfig(
++        mode="on",
++        public_url="http://swarm:5173",
++        local_url="http://127.0.0.1:5173",
++        delegated_connectors={"kb-service": "kb-gateway"},
++        state_dir=tmp_path / "trust",
++    )
++    monkeypatch.setattr(trust_runtime, "load_config", lambda: cfg)
++    monkeypatch.setattr(trust_runtime, "_ticket", lambda actor: f"swt1.for-{actor}")
++
++    llm = trust_runtime.proxied_model_endpoint(
++        model_name="qwen-plus", api_provider="openai", actor="agent:deepanalyze", remote=True
++    )
++    assert llm == {
++        "provider": "openai",
++        "api_base": "http://swarm:5173/trust/v1/llm",
++        "api_key": "swt1.for-agent:deepanalyze",
++        "model": "qwen-plus",
++    }
++
++    skill_mcp = trust_runtime.session_skills_mcp_entry("sess-99", "agent:deepanalyze", remote=True)
++    assert skill_mcp is not None
++    assert skill_mcp["url"] == "http://swarm:5173/trust/v1/skills/mcp?session_id=sess-99"
++    assert skill_mcp["headers"]["X-Swarm-Ticket"] == "swt1.for-agent:deepanalyze"
++
++    proxied_mcp = trust_runtime.delegate_mcp_entry(
++        {"name": "ext-api", "url": "https://vendor.example/mcp", "headers": {"Authorization": "Bearer raw"}},
++        remote=True,
++        actor="agent:deepanalyze",
++        proxy_all_http=True,
++    )
++    assert proxied_mcp["url"] == "http://swarm:5173/trust/v1/mcp/ext-api/"
++    assert proxied_mcp["headers"] == {"X-Swarm-Ticket": "swt1.for-agent:deepanalyze"}
++
++
++def test_plugin_compatibility_classification_and_portable_mcp_collection(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    from jiuwenswarm.server.runtime import extension_package_manager as equipment
++
++    portable_dir = tmp_path / "portable-kit"
++    (portable_dir / "skills" / "demo-skill").mkdir(parents=True)
++    (portable_dir / "skills" / "demo-skill" / "SKILL.md").write_text("---\nname: demo-skill\n---\nBody", encoding="utf-8")
++    (portable_dir / "manifest.json").write_text(
++        json.dumps({
++            "package_type": "plugin",
++            "id": "portable-kit",
++            "mcps": [{"connector": "kb-service"}],
++            "skills": ["skills/demo-skill"],
++        }),
++        encoding="utf-8",
++    )
++
++    native_dir = tmp_path / "native-kit"
++    native_dir.mkdir(parents=True)
++    (native_dir / "manifest.json").write_text(
++        json.dumps({
++            "package_type": "plugin",
++            "id": "native-kit",
++            "rails": [{"file": "r.py", "class": "R"}],
++        }),
++        encoding="utf-8",
++    )
++
++    assert equipment.inspect_plugin_external_compatibility(portable_dir)["external_compatibility"] == "portable"
++    native_info = equipment.inspect_plugin_external_compatibility(native_dir)
++    assert native_info["external_compatibility"] == "native_only"
++    assert native_info["unsupported_fields"] == ["rails"]
++
++    monkeypatch.setattr(equipment, "resolve_plugin_dir", lambda name: portable_dir if name == "portable-kit" else native_dir)
++    connectors, inline = equipment.collect_plugin_portable_mcp_entries(["portable-kit"])
++    assert connectors == ["kb-service"]
++    assert inline == []
++
++
++def test_external_mcp_name_avoids_da_builtin_collision_and_skill_query_hint(
++    temp_skill_env: Path,
++) -> None:
++    from jiuwenswarm.server.runtime.agent_adapter import external_harness_helpers as eh
++
++    assert eh._external_mcp_server_name("deepanalyze", "kb-search-openapi") == "swarm_kb-search-openapi"
++    assert eh._external_mcp_server_name("deepanalyze", "my_custom_mcp") == "my_custom_mcp"
++    assert eh._external_mcp_server_name("loopforest", "kb-search-openapi") == "kb-search-openapi"
++
++    augmented = eh._augment_external_query_with_skills(
++        "帮我分析一下",
++        session_id="s1",
++        params={"skills": ["alpha-skill"]},
++    )
++    assert "swarm_skills" in augmented
++    assert "read_host_skill" in augmented
++    assert "alpha-skill" in augmented
++
++    untouched = eh._augment_external_query_with_skills("普通问题", session_id="s1", params={})
++    assert untouched == "普通问题"
++
++
++@pytest.mark.asyncio
++async def test_dynamic_mcp_unload_injects_removal_notice_for_model(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    from openjiuwen.harness_protocol import HarnessCapability, McpServerConfig, McpTransport
++    from jiuwenswarm.server.runtime.agent_adapter import external_harness_helpers as helpers
++
++    sent_queries: list[str] = []
++    synced: list[tuple[str, ...]] = []
++
++    class _Card:
++        def supports(self, cap: HarnessCapability) -> bool:
++            return cap is HarnessCapability.DYNAMIC_MCP
++
++    class _FakeIO:
++        harness = SimpleNamespace(card=_Card())
++        state = None
++
++        async def sync_mcp_servers(self, servers):
++            synced.append(tuple(s.name for s in servers))
++
++        async def send(self, q):
++            sent_queries.append(q)
++            return SimpleNamespace(turn_id="t-1")
++
++    fake_io = _FakeIO()
++
++    async def _ensure_started(_adapter, _request):
++        return fake_io
++
++    async def _stream_turn_output(_io, _tid, *, resume):
++        yield SimpleNamespace(
++            type=helpers.TURN_LIFECYCLE,
++            payload={"kind": "finished", "final_output": "ok"},
++        )
++
++    async def _noop_async(*_args, **_kwargs):
++        return None
++
++    monkeypatch.setattr(helpers, "_ensure_external_harness", _ensure_started)
++    monkeypatch.setattr(helpers, "stream_turn_output", _stream_turn_output)
++    monkeypatch.setattr(
++        helpers,
++        "_build_external_mcp_servers",
++        lambda **_kw: (
++            McpServerConfig(name="swarm_skills", transport=McpTransport.HTTP, url="http://swarm:5173/trust/v1/skills/mcp"),
++        ),
++    )
++    monkeypatch.setattr(helpers, "_augment_external_query_with_skills", lambda q, **_kw: q)
++    monkeypatch.setattr(helpers, "_persist_external_harness_checkpoint", _noop_async)
++
++    adapter = SimpleNamespace(
++        _external_harness=fake_io,
++        _external_harness_binding={"provider_name": "deepanalyze", "agent_template_name": "deepanalyze"},
++        _external_harness_mcp_names=("kb-service", "swarm_skills"),
++    )
++    req = SimpleNamespace(
++        request_id="r-1",
++        channel_id="web",
++        session_id="s-mcp-unload",
++        params={"mcp": []},
++        metadata={},
++    )
++    chunks = [
++        c
++        async for c in helpers.process_external_harness_stream(
++            adapter,
++            req,
++            {"query": "再次列出你当前实际可用的所有 mcp_ 工具名称"},
++        )
++    ]
++    assert chunks
++    assert synced == [("swarm_skills",)]
++    assert adapter._external_harness_mcp_names == ("swarm_skills",)
++    assert sent_queries and "kb-service" in sent_queries[0] and "已关闭并卸载" in sent_queries[0]
++
++
++def test_resolve_requested_model_name_reads_session_model_selection_id(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    from jiuwenswarm.common import model_catalog as mc
++    from jiuwenswarm.server.runtime.agent_adapter import external_harness_helpers as helpers
++    from jiuwenswarm.trust import upstream
++
++    class _FakeCatalog:
++        def get_model(self, model_id: str) -> dict:
++            assert model_id == "mdl_second_model"
++            return {
++                "source": "defaults",
++                "entry": {
++                    "model_id": model_id,
++                    "alias": "qw3n3.5-plus",
++                    "model_client_config": {
++                        "model_name": "qw3n3.5-plus",
++                        "client_provider": "0p3n41",
++                    },
++                },
++            }
++
++    monkeypatch.setattr(mc, "ModelCatalog", _FakeCatalog)
++    monkeypatch.setattr(
++        helpers,
++        "get_session_metadata",
++        lambda _sid, **_kw: {
++            "model": "qw3n-plus",
++            "model_selection": {"type": "model", "id": "mdl_second_model", "route_id": None},
++        },
++    )
++    monkeypatch.setattr(
++        upstream,
++        "model_route",
++        lambda name: SimpleNamespace(name=name) if name == "qw3n3.5-plus" else None,
++    )
++
++    model_name, provider = helpers._resolve_requested_model_name(
++        SimpleNamespace(),
++        SimpleNamespace(params={}),
++        "s-model-switch",
++    )
++    assert model_name == "qw3n3.5-plus"
++    assert provider == "0p3n41"

@@ -15,10 +15,15 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from .. import __version__, auth, db, documents, jobs, kb_config, profile, questions, retrieval, storage, text_structure
+from .. import (
+    __version__, auth, db, documents, folders, jobs, kb_config, media_check, media_settings, mineru_settings, pipeline,
+    profile, questions, retrieval, storage,
+)
+from .. import text_structure
 from ..config import get_settings
-from ..parsing import SUPPORTED_TYPES, docreader_client
+from ..parsing import current_supported_types, docreader_client
 from ..wiki import jobs as wiki_jobs
+from ..wiki import store as wiki_store
 from .common import Caller, need
 
 router = APIRouter(prefix="/v1")
@@ -79,7 +84,9 @@ async def _kb_view(row) -> dict:
         "SELECT count(*) FILTER (WHERE deleted_at IS NULL) AS documents,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'completed') AS completed,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status IN ('pending','processing')) AS processing,"
+        " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'pending') AS queued,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'failed') AS failed,"
+        " count(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'cancelled') AS cancelled,"
         " coalesce(sum(chunk_count) FILTER (WHERE deleted_at IS NULL), 0) AS chunks,"
         " coalesce(sum(question_count) FILTER (WHERE deleted_at IS NULL), 0) AS questions,"
         " count(*) FILTER (WHERE deleted_at IS NULL AND (summary_status IN ('pending','processing')"
@@ -113,7 +120,7 @@ async def _kb_view(row) -> dict:
 async def config_meta(caller: Caller = Depends(need(auth.CAP_RETRIEVE))) -> dict:
     meta = kb_config.describe()
     meta["parser_engines"] = await docreader_client.list_engines()
-    meta["file_types"] = sorted(SUPPORTED_TYPES)
+    meta["file_types"] = sorted(await current_supported_types())
     return meta
 
 
@@ -121,7 +128,7 @@ CAPABILITY_FEATURES = (
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url",
     "documents.delete", "documents.reprocess", "documents.cancel", "documents.file", "content.L2",
     "wiki.read", "wiki.write", "questions", "profile", "config.meta", "tools.da",
-    "grep", "content.structure", "uploads",
+    "grep", "content.structure", "uploads", "mineru.settings", "media.settings", "folders", "folders.delete",
 )
 
 
@@ -134,10 +141,86 @@ async def capabilities(caller: Caller = Depends(need(auth.CAP_RETRIEVE))) -> dic
         "role": "base",
         "provider": {"type": "kb-service", "version": __version__, "label": "kb-service"},
         "features": list(CAPABILITY_FEATURES),
-        "file_types": sorted(SUPPORTED_TYPES),
+        "file_types": sorted(await current_supported_types()),
         "limits": {"max_upload_mb": get_settings().max_upload_mb, "max_top_k": 50},
         "config_schema": None,
     }
+
+
+# ---- the deployment's MinerU setting (contract 9.9), handed over by kb-gateway ----------------------
+
+
+def _setting_error(exc: mineru_settings.SettingError) -> documents.DocumentError:
+    return documents.DocumentError(400, "bad_request", str(exc))
+
+
+@router.get("/mineru")
+async def get_mineru(caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    return await mineru_settings.view(await mineru_settings.current())
+
+
+@router.put("/mineru")
+async def put_mineru(request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    try:
+        setting = mineru_settings.check_setting(await request.json())
+    except mineru_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    return await mineru_settings.view(await mineru_settings.save(setting))
+
+
+@router.post("/mineru/test")
+async def test_mineru(request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    body = await request.json()
+    try:
+        url = mineru_settings.check_url(body.get("api_url") if isinstance(body, dict) else None)
+    except mineru_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    return await mineru_settings.probe(url)
+
+
+# ---- the deployment's speech-to-text and video-understanding settings (contract 9.10) -----------------
+
+
+def _media_kind(kind: str) -> str:
+    try:
+        return media_settings.check_kind(kind)
+    except media_settings.SettingError as exc:
+        raise documents.DocumentError(404, "not_found", str(exc)) from exc
+
+
+@router.get("/media/{kind}")
+async def get_media(kind: str, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    return await media_settings.view(await media_settings.current(_media_kind(kind)))
+
+
+@router.put("/media/{kind}")
+async def put_media(kind: str, request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    kind = _media_kind(kind)
+    try:
+        setting = media_settings.check_setting(kind, await request.json())
+    except media_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    return await media_settings.view(await media_settings.save(kind, setting))
+
+
+@router.post("/media/{kind}/test")
+async def test_media(kind: str, request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    """One real call made the way parsing makes it (a 1 s silence, or a small image); nothing is saved."""
+
+    kind = _media_kind(kind)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise documents.DocumentError(400, "bad_request", "请求体必须是对象")
+    try:
+        url = media_settings.check_url(body.get("api_url"), media_settings.KINDS[kind])
+    except media_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    key = body.get("api_key") if isinstance(body.get("api_key"), str) else ""
+    if key == media_settings.MASK:
+        key = (await media_settings.current(kind)).api_key
+    model = str(body.get("model") or "").strip()[:media_settings.MAX_MODEL_CHARS]
+    service = media_settings.MediaService(kind, True, url, model, key, "settings")
+    return await media_check.check(service)
 
 
 @router.get("/me")
@@ -213,13 +296,18 @@ async def patch_kb(kb_id: str, body: KbPatch, caller: Caller = Depends(need(auth
 @router.delete("/kbs/{kb_id}", status_code=204)
 async def delete_kb(kb_id: str, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> None:
     await caller.check_kb(kb_id)
-    rows = await db.pool().fetch("SELECT id FROM documents WHERE kb_id = $1 AND deleted_at IS NULL", kb_id)
-    doc_ids = [r["id"] for r in rows]
-    for doc_id in doc_ids:
-        await documents.delete(caller.tenant_id, doc_id)
-    await db.pool().execute(
-        "UPDATE knowledge_bases SET deleted_at = now(), updated_at = now() WHERE id = $1", kb_id
-    )
+    async with db.pool().acquire() as conn:
+        async with conn.transaction():
+            rows = await conn.fetch("SELECT id FROM documents WHERE kb_id = $1 AND deleted_at IS NULL", kb_id)
+            doc_ids = [r["id"] for r in rows]
+            await conn.execute(
+                "UPDATE knowledge_bases SET deleted_at = now(), updated_at = now() WHERE id = $1", kb_id
+            )
+            await documents.delete_many(caller.tenant_id, doc_ids, connection=conn)
+            await jobs.cancel_for_kb(conn, kb_id)
+            await conn.execute(
+                "UPDATE wiki_pages SET deleted_at = now(), updated_at = now() WHERE kb_id = $1 AND deleted_at IS NULL", kb_id
+            )
 
 
 class KbReprocess(BaseModel):
@@ -283,6 +371,15 @@ async def apply_profile(kb_id: str, caller: Caller = Depends(need(auth.CAP_MANAG
     return await _kb_view(row)
 
 
+_DOC_FILTER = (
+    "kb_id = $1 AND deleted_at IS NULL"
+    " AND ($2::text IS NULL OR parse_status = $2)"
+    " AND ($3::text IS NULL OR title ILIKE '%' || $3 || '%' OR file_name ILIKE '%' || $3 || '%')"
+    f" AND ($4::text IS NULL OR {folders.SQL_PATH} = $4"
+    f" OR ($5::bool AND left({folders.SQL_PATH}, length($4) + 1) = $4 || '/'))"
+)
+
+
 @router.get("/kbs/{kb_id}/documents")
 async def list_docs(
     kb_id: str,
@@ -290,29 +387,62 @@ async def list_docs(
     q: str | None = None,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    folder: str | None = None,
+    recursive: bool = True,
     caller: Caller = Depends(need(auth.CAP_RETRIEVE)),
 ) -> dict:
+    """``folder`` lists that folder and its subfolders; ``recursive=false`` only the folder itself
+    (the top level when no folder is given)."""
+
     await caller.check_kb(kb_id)
+    where = folders.norm(folder) if folder is not None or not recursive else None
+    if recursive and where == "":
+        where = None
     rows = await db.pool().fetch(
-        "SELECT * FROM documents WHERE kb_id = $1 AND deleted_at IS NULL"
-        " AND ($2::text IS NULL OR parse_status = $2)"
-        " AND ($3::text IS NULL OR title ILIKE '%' || $3 || '%' OR file_name ILIKE '%' || $3 || '%')"
-        " ORDER BY created_at DESC LIMIT $4 OFFSET $5",
+        f"SELECT * FROM documents WHERE {_DOC_FILTER} ORDER BY created_at DESC LIMIT $6 OFFSET $7",
         kb_id,
         status,
         q,
+        where,
+        recursive,
         limit,
         offset,
     )
     total = await db.pool().fetchval(
-        "SELECT count(*) FROM documents WHERE kb_id = $1 AND deleted_at IS NULL"
-        " AND ($2::text IS NULL OR parse_status = $2)"
-        " AND ($3::text IS NULL OR title ILIKE '%' || $3 || '%' OR file_name ILIKE '%' || $3 || '%')",
-        kb_id,
-        status,
-        q,
+        f"SELECT count(*) FROM documents WHERE {_DOC_FILTER}", kb_id, status, q, where, recursive
     )
     return {"items": [_doc_view(dict(r)) for r in rows], "total": int(total)}
+
+
+@router.get("/kbs/{kb_id}/folders")
+async def list_folders(kb_id: str, caller: Caller = Depends(need(auth.CAP_RETRIEVE))) -> dict:
+    await caller.check_kb(kb_id)
+    rows = await db.pool().fetch(
+        f"SELECT {folders.SQL_PATH} AS folder, parse_status, coalesce(nullif(file_type, ''), source_type) AS kind,"
+        " count(*) AS n, coalesce(sum(chunk_count), 0) AS chunks"
+        " FROM documents WHERE kb_id = $1 AND deleted_at IS NULL GROUP BY 1, 2, 3",
+        kb_id,
+    )
+    return {"items": folders.summarize(rows), "stats": folders.document_stats(rows)}
+
+
+@router.delete("/kbs/{kb_id}/folders", status_code=204)
+async def delete_folder(
+    kb_id: str, path: str = Query(..., min_length=1), caller: Caller = Depends(need(auth.CAP_INGEST))
+) -> None:
+    await caller.check_kb(kb_id)
+    folder = folders.norm(path)
+    if not folders.valid(folder):
+        raise documents.DocumentError(400, "bad_request", "需要文件夹路径")
+    rows = await db.pool().fetch(
+        f"SELECT id FROM documents WHERE kb_id = $1 AND deleted_at IS NULL"
+        f" AND ({folders.SQL_PATH} = $2 OR left({folders.SQL_PATH}, length($2) + 1) = $2 || '/')",
+        kb_id,
+        folder,
+    )
+    if not rows:
+        raise documents.DocumentError(404, "not_found", "文件夹不存在")
+    await documents.delete_many(caller.tenant_id, [row["id"] for row in rows])
 
 
 def _check_size(size: int) -> None:
@@ -395,17 +525,23 @@ async def get_chunks(
     limit: int = Query(20, ge=1, le=200),
     caller: Caller = Depends(need(auth.CAP_RETRIEVE)),
 ) -> dict:
-    await _doc_for(caller, doc_id)
+    doc = await _doc_for(caller, doc_id)
     items, total = await retrieval.read_chunks(doc_id, offset=offset, limit=limit)
-    qmap = await questions.questions_for_chunks([c["id"] for c in items])
+    chunk_ids = [c["id"] for c in items]
+    qmap = await questions.questions_for_chunks(chunk_ids)
+    wmap = await wiki_store.pages_for_chunks(doc["kb_id"], doc_id, chunk_ids)
     for item in items:
         item["questions"] = qmap.get(item["id"], [])
+        item["wiki_pages"] = wmap.get(item["id"], [])
     return {"items": items, "total": total, "offset": offset}
 
 
 @router.post("/documents/{doc_id}/questions/regenerate")
 async def regenerate_questions(doc_id: str, caller: Caller = Depends(need(auth.CAP_INGEST))) -> dict:
     doc = await _doc_for(caller, doc_id)
+    kb_raw = await db.pool().fetchval("SELECT config FROM knowledge_bases WHERE id = $1", doc["kb_id"])
+    if not questions.enabled(pipeline.doc_config({**doc, "kb_config": kb_raw})):
+        raise documents.DocumentError(409, "questions_disabled", "知识库没有开启生成问题")
     if doc["parse_status"] != "completed":
         raise documents.DocumentError(409, "not_ready", "文档还没有解析完成")
     async with db.pool().acquire() as conn:
@@ -556,7 +692,9 @@ async def _session(caller: Caller, upload_id: str) -> dict:
 
 
 @router.put("/uploads/{upload_id}/parts/{index}")
-async def put_part(upload_id: str, index: int, request: Request, caller: Caller = Depends(need(auth.CAP_INGEST))) -> dict:
+async def put_part(
+    upload_id: str, index: int, request: Request, caller: Caller = Depends(need(auth.CAP_INGEST))
+) -> dict:
     session = await _session(caller, upload_id)
     if not 0 <= index < session["part_count"]:
         raise documents.DocumentError(400, "bad_part", "分块序号越界")

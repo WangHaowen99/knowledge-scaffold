@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """Document text that speaks to the AI reading it (prompt injection) is pointed out in tool results.
 
 Synthetic data only.

@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +29,10 @@ def _backend(**kw):
         # a bare hex character would capture the default backend's UUIDs
         ([_backend(default=True), _backend(id="b", id_prefix="a")], "ending in '_'"),
         ([_backend(default=True, optional=True)], "cannot be optional"),
-        ([_backend(default=True), _backend(id="b", id_prefix="x_"), _backend(id="c", id_prefix="x_")], "duplicate id prefixes"),
+        (
+            [_backend(default=True), _backend(id="b", id_prefix="x_"), _backend(id="c", id_prefix="x_")],
+            "duplicate id prefixes",
+        ),
         ([], "no backends"),
     ],
 )
@@ -59,6 +64,13 @@ def test_kb_list_merges_backends(client):
     assert data["unavailable_backends"] == []
     backends = {b["id"]: b for b in client.get("/v1/backends", headers=auth()).json()["items"]}
     assert backends["wk"]["type"] == "weknora" and backends["wk"]["healthy"]
+
+
+def test_document_counts_are_asked_for_only_by_name(client, providers):
+    client.get("/v1/documents/wk_d1", headers=auth())
+    assert "counts" not in providers["wk"].calls[-1][2]["params"]
+    client.get("/v1/documents/wk_d1", params={"counts": "true"}, headers=auth())
+    assert providers["wk"].calls[-1][2]["params"]["counts"] == "true"
 
 
 def test_requests_route_by_id_prefix_with_backend_credentials(client, providers):

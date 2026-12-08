@@ -1,0 +1,66 @@
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parent.parent
+CAPABILITIES = {"access", "resources", "identity", "admin"}
+NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="AUTHZ_", hide_input_in_errors=True)
+
+    database_url: SecretStr
+    openfga_url: str = "http://localhost:8080"
+    keys: str = ""
+    sources_file: Path = ROOT / "deploy/sources.yaml"
+    authserver_url: str | None = None
+    authserver_token_env: str | None = None
+    authserver_sync_seconds: float = Field(60, gt=0)
+    access_log_required: bool = True
+    access_log_days: int = Field(90, gt=0, le=36500)
+
+    @field_validator("authserver_url", "authserver_token_env", mode="before")
+    @classmethod
+    def empty_optional(cls, value):
+        return value or None
+
+
+class Source(BaseModel):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_-]*$")
+    token_env: str = Field(pattern=r"^[A-Z_][A-Z0-9_]*$")
+    principal_prefix: str = Field(pattern=r"^ext:[a-z][a-z0-9_-]*/$")
+    resource_prefix: str = Field(pattern=r"^[a-z][a-z0-9_-]*_$")
+
+
+@dataclass(frozen=True)
+class Caller:
+    name: str
+    capabilities: frozenset[str]
+    source: str | None = None
+
+
+def load_sources(path: Path) -> dict[str, Source]:
+    entries = [Source.model_validate(item) for item in yaml.safe_load(path.read_text())["sources"]]
+    sources = {item.id: item for item in entries}
+    if len(sources) != len(entries) or "platform" in sources:
+        raise ValueError("duplicate or reserved source ID")
+    for item in entries:
+        if item.principal_prefix != f"ext:{item.id}/":
+            raise ValueError("principal_prefix must use the source ID")
+        if any(other.id != item.id and item.resource_prefix.startswith(other.resource_prefix) for other in entries):
+            raise ValueError("resource prefixes overlap")
+    return sources
+
+
+def read_secret(env_name: str) -> str:
+    value = os.environ.get(env_name, "") if ENV_NAME.fullmatch(env_name) else ""
+    if not value:
+        raise ValueError("required credential environment variable is invalid or empty")
+    return value

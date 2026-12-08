@@ -72,7 +72,9 @@ async def _read(request, *, engine: str) -> ParseResult:
             grpc.StatusCode.DEADLINE_EXCEEDED,
             grpc.StatusCode.RESOURCE_EXHAUSTED,
         }
-        raise ParseError("docreader_error", f"docreader: {exc.code().name} {exc.details()}", retriable=retriable) from exc
+        raise ParseError(
+            "docreader_error", f"docreader: {exc.code().name} {exc.details()}", retriable=retriable
+        ) from exc
     if meta is None:
         raise ParseError("docreader_error", "docreader 没有返回解析结果", retriable=True)
     if meta.error:

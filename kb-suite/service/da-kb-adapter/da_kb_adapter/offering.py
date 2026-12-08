@@ -35,7 +35,6 @@ PROBES: dict[str, tuple[str, str, str]] = {
     "quality_report": ("GET", KNOWLEDGE, f"/kbs/{_KB}/quality-report"),
     "preprocess": ("POST", KNOWLEDGE, f"/kbs/{_KB}/preprocess"),
     "preprocess.status": ("GET", KNOWLEDGE, f"/kbs/{_KB}/preprocess/status"),
-    "media": ("GET", KNOWLEDGE, f"/kbs/{_KB}/documents/{_DOC}/media-metadata"),
     "original": ("GET", KNOWLEDGE, f"/kbs/{_KB}/documents/{_DOC}/original"),
     "export": ("GET", KNOWLEDGE, f"/kbs/{_KB}/documents/{_DOC}/export/markdown"),
     "folder_delete": ("DELETE", KNOWLEDGE, f"/kbs/{_KB}/folder?path=probe"),
@@ -70,15 +69,25 @@ ACTION_NEEDS = {
     "regenerate_summary": ("regenerate_abstract",), "quality_audit": ("quality_audit",),
 }
 VIEWS = [
-    {"id": "overview", "scope": "document", "label": "概览", "media_type": "text/markdown"},
-    {"id": "structure_map", "scope": "document", "label": "结构", "media_type": "application/json", "renderer": "table"},
-    {"id": "media", "scope": "document", "label": "媒体信息", "media_type": "application/json", "renderer": "kv"},
+    # DA's three levels as DA names them: the content tab is 结构 L1 in Markdown, DT its DocTags, 原始 L2 the parser JSON
+    {"id": "doctags", "scope": "document", "label": "DT", "base_label": "MD", "slot": "content",
+     "media_type": "application/json", "renderer": "text"},
+    {"id": "raw", "scope": "document", "label": "原始 L2", "after": "content", "media_type": "application/json",
+     "renderer": "text"},
+    {"id": "media_info", "scope": "document", "label": "图片识别", "slot": "file", "media_type": "application/json",
+     "renderer": "image_info"},
     {"id": "quality_report", "scope": "kb", "label": "质量报告", "media_type": "application/json", "renderer": "table"},
     {"id": "timeline", "scope": "kb", "label": "时间线", "media_type": "application/json", "renderer": "timeline"},
 ]
-# the overview is read through /api/knowledge pages, which every backend serves
-VIEW_NEEDS = {"overview": (), "structure_map": ("structure_map",), "media": ("media",),
-              "quality_report": ("quality_report",), "timeline": ("timeline",)}
+# L1 and L2 are read through /api/knowledge expand, which every backend serves; an image's results through its raw JSON
+VIEW_NEEDS = {"doctags": (), "raw": (), "media_info": ("preview_raw",), "quality_report": ("quality_report",),
+              "timeline": ("timeline",)}
+# The page's tabs under DA's level names. The text tab holds the contract's L1, which search hits point into:
+# for a parsed document DA's structure page in Markdown (摘要 L0 / 结构 L1 / 原始 L2 as DA's own page shows them),
+# without one its full text.
+TAB_LABELS = {"summary": "摘要 L0", "content": "结构 L1", "file": "预览"}
+# DA's own page shows a file as its three levels and its preview: no chunk list, no parse details
+HIDE_TABS = ["chunks", "info"]
 # contract format -> (DA export format, file name suffix); "md" falls back to the L1 text, so it is always there
 EXPORTS = {
     "md": ("markdown", ".md"), "json": ("raw-json", ".json"), "doctags": ("doctags", ".doctags.txt"),
@@ -148,17 +157,19 @@ BASE_FILE_TYPES = ["txt", "md", "markdown", "html", "htm", "xlsx", "xls", "xlsm"
 PARSER_FILE_TYPES = {
     "mineru": ["pdf", "docx", "pptx"],
     "vlm": ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "webp"],
-    "asr": ["mp3", "wav", "m4a", "flac", "aac", "ogg", "mp4", "mov", "avi", "mkv", "webm"],
+    "asr": ["mp3", "wav", "m4a", "flac", "aac", "ogg"],
 }
 ROLE_PARSERS = {"vlm": "vlm", "audio_transcribe": "asr"}
 
 
 def role_parsers(provider_settings: object) -> set[str]:
-    """Parsers a configured model role provides: images need a vision model, audio and video a transcriber."""
+    """Parsers a configured model role provides: images need vision, audio needs a transcriber."""
 
     if not isinstance(provider_settings, dict):
         return set()
-    enabled = {p.get("id") for p in provider_settings.get("providers") or [] if isinstance(p, dict) and p.get("enabled")}
+    enabled = {
+        p.get("id") for p in provider_settings.get("providers") or [] if isinstance(p, dict) and p.get("enabled")
+    }
     defaults = provider_settings.get("defaults") or {}
     return {parser for role, parser in ROLE_PARSERS.items() if defaults.get(role) and defaults.get(role) in enabled}
 

@@ -24,28 +24,32 @@
 | `GET /packages`、`/packages/{id}/releases` | 当前用户 Hub 包及正式版本列表 |
 | `GET /packages/{id}/releases/{rid}` | 精确版本回执，用于跳转到历史版本 |
 | `GET /packages/{id}/releases/{rid}/solver-operations` | 该版本启用的求解操作：solver_key、title、decision_model、profile_id、input_schema（不超过 16 KiB，超出时只给 input_schema_truncated）；最多 64 项，供编辑求解验证集 |
-| `GET/POST /eval-sets`、`/data-sources`、`/solver-sets` | 用户定义列表和创建 |
+| `GET/POST /eval-sets`、`/data-sources`、`/solver-sets` | 用户定义列表和创建。数据源列表返回已绑定的 workspace_id |
 | `GET/PUT/DELETE /eval-sets/{id}`、`/data-sources/{id}`、`/solver-sets/{id}` | 读取、带 revision 更新、删除定义；不改历史快照。数据源读取额外返回 connection_view、secret_configured 和 inputs 文件元数据，不返回凭据值 |
 | `POST /data-source-tests` | provider 为 nl2sql_http 或 nl2sql_template，connection、可选 data_source_id；使用固定 SELECT 1 测试连接，返回 success、message、tested_at，不保存配置 |
+| `GET /workspaces` | 列出当前用户独占且可用于评测的 Consumer 工作空间，返回 ID、名称和创建时间 |
+| `POST /workspaces` | 显式创建用户管理空间，传 name、request_id 和可选 id。未填 id 时按名称分配可用 ID。相同创建请求可安全重试，返回 ID、名称和创建时间 |
+| `GET /workspaces/{id}` | 校验指定空间。无数据源评测传 ontology_id，同时校验所选包在该空间没有已配置的连接 |
 | `PUT /data-sources/{id}/scope` | revision 及该 Provider 的隔离范围：Neo4j 为 workspace_property、workspace_value、ontology_property，NL2SQL 为 evaluation_workspace_id。只改这几项，其余配置与凭据不变，修订号加一；对应值须小写字母开头、最多 64 个字符；导入图数据时 Ontology 隔离字段必填；非外部连接返回 scope_unsupported（422）。保存数据源时这几项可暂空，准备评测时缺少返回 scope_required（422） |
 | `POST /data-source-previews` | data_source_id、package_ref；只读预览对象绑定、实体实例与关系数量、缺失列、警告和截断标志；不发布或写入外部数据 |
 | `POST /graph-import-checks` | data_source_id、package_ref、可选 preparation_id；只读检查 Workspace 与 Ontology 同时匹配的节点、范围内关系和跨范围关系，返回 id、scope、计数、expires_at、import_state；启动用检查必须绑定 preparation_id |
 | `POST /inputs` | multipart file，CSV/XLSX，返回受控句柄和摘要 |
 | `GET /inputs/{id}` | 当前主体上传文件的元数据，不返回内容 |
-| `POST /package-preparations` | request_id、package_ref、可选 data_source_id；冻结输入、生成 mapping、必要时发布快照。同一基础版本加相同 mapping 复用已提交的评测快照，不再占用新版本号 |
+| `POST /package-preparations` | request_id、package_ref、可选 data_source_id；冻结输入、生成 mapping、必要时发布快照。同一基础版本加相同 mapping 复用已提交的评测快照，不再占用新版本号。无数据源和外部连接任务显式传入 workspace_id，外部连接必须与已保存的隔离值一致。返回 workspace_binding，启动和恢复复用该绑定并重新校验空间可用性。 |
 | `GET /package-preparations/{id}` | 状态、固定包引用及有界映射预览 |
 | `POST /package-publications` | request_id、preparation_id；创建正式 mapping 派生版本，返回 Hub 回执 |
 | `GET /package-publications` | 分页查询本地发布任务及 Hub 回执 |
 | `GET /package-publications/{id}` | 本地持久发布任务状态；任务 ID 可由发布查询列表获得 |
-| `POST /runs` | request_id、preparation_id、可选 run_type（`data` 默认，或 `solver` 求解验证）。数据评测需 eval_set_id、可选 eval_set_revision；求解验证需 solver_set_id、可选 solver_set_revision，见下文“求解验证”。Neo4j 导入还需 graph_check_id，存在旧数据时必须显式传 replace_existing_graph=true。可选 concurrency（同时发送给 consumer 的问题数；数据评测 1 到 16、默认 4，求解验证 1 到 4、默认 1）与 model_profile_id（`global:<id>` 或 `user:<id>`，consumer 全局模型池或当前用户个人模型池中已启用的模型，留空用 consumer 默认模型）。活动任务冲突、版本冲突和缺少确认在创建前拒绝，持久化后返回 202；所选模型在执行时已停用则轮次中断并提示 model_unavailable |
+| `POST /runs` | request_id、preparation_id、可选 run_type（`data` 默认，或 `solver` 求解验证）。数据评测需 eval_set_id、可选 eval_set_revision；求解验证需 solver_set_id、可选 solver_set_revision，见下文“求解验证”。Neo4j 导入还需 graph_check_id，存在旧数据时必须显式传 replace_existing_graph=true。可选 concurrency（同时发送给 consumer 的问题数；数据评测 1 到 16、默认 4，求解验证 1 到 4、默认 1）与 model_profile_id（`global:<id>` 或 `user:<id>`，consumer 全局模型池或当前用户个人模型池中已启用的模型，留空用 consumer 默认模型）。同账号同知识包的重复活动任务、版本冲突和缺少确认在创建前拒绝。执行名额不足或共享资源暂不可用时返回 202 并排队，等待队列也满时返回 evaluation_queue_full（409）；新任务向 Consumer 传固定的知识包 ID 和版本。所选模型在执行时已停用则轮次中断并提示 model_unavailable |
+| `GET /task-capacity` | 返回全服务 `running`（已占名额）、`limit`、`queued`、`queue_limit`、`reconciling`（待对账占用名额），以及本人的 `mine.running`、`mine.queued`。共享用例额度由 `cases.in_flight`、`cases.limit`、`cases.waiting_tasks` 表示。已进入执行流程但等待第一个可用用例名额的任务含 `case_wait.reason=case_capacity`。排队任务的列表和详情返回 `queue.position`、`queue.since`（Unix 秒）、`queue.reason`（capacity / workspace / graph）。 |
 | `GET /consumer-models` | consumer 全局模型池和当前用户个人模型池中已启用的模型（合计最多 100 个），字段 id、name、model、provider、is_default、scope（`global` 或 `user`）；consumer 不可用时返回 `available: false`，新轮次使用 consumer 默认模型 |
 | `GET /runs`、`/runs/{id}` | 摘要、进度和统计；`summary.score` 为报告口径的得分（通过 1、部分通过 0.5，只算有效判分的用例，没有有效用例或反馈轮次为 null），`summary.strict_pass_rate` 为通过 ÷ 全部用例（页面称“通过率”），`judged_pass_rate` 保留兼容、页面不再显示；列表按 offset 分页，可选 limit（1 到 20，默认 20），可选 ontology_id 只列该知识包的执行记录；`origin=consumer_feedback` 加 ontology_id 列出该包的消费反馈轮次（须在 Hub 上能看到该包）。每项带 `origin`（evaluation / consumer_feedback）和 `optimization`（建模处理进展，见下文）；反馈轮次另带 `feedback`（统计、问题簇、用户建议）。新任务保留 eval_set_id、eval_set_name、data_source_name、created_at、started_at、updated_at、finished_at。`base_ref` 为用户选择的发布版本，`package_ref` 为实际运行的包（mapping 变化时为评测快照）；本字段之前创建的任务由其准备记录补出 `base_ref`，仅用于返回，不改写已存记录 |
 | `GET /modeling-projects` | 重复的 ontology_id，每次 1 到 20 个；以当前用户登录向建模服务查询关联项目名称，仅供展示、不落盘。返回 `available` 与 `items[{ontology_id,projects,total}]`，每包最多 5 个名称；建模不可用或拒绝时返回 `available: false`，不报错 |
-| `GET /runs/{id}/results` | 有界分页用例摘要；执行异常、判分异常的用例带 `error`（code、message，message 截断到 256 字符）。执行异常的原因取自 consumer 运行状态与错误码，如 `consumer 执行失败（错误码）：说明`、等待用户补充信息、完成但未返回回答；`SESSION_PREPARE_FAILED` 会换新会话重试，最终仍失败时说明末尾注明“已换新会话重试 N 次” |
+| `GET /runs/{id}/results` | 有界分页用例摘要。执行异常和判分异常用 `error` 返回原因（message 最多 256 字符）。回答待核实的用例可带 `answer_admission`，其中 `status` 区分 `missing_input`、`unnecessary_clarification`、`incomplete` 和 `unverifiable`，`reason` 提供原因。评测收到 Consumer 的人工等待终态时进入待核实。`SESSION_PREPARE_FAILED` 会换新会话重试 |
 | `GET /runs/{id}/results/{case_id}/answer` | 单用例完整答案、判分、改判历史及未获得答案时的完整原因（不超过 1000 字符） |
 | `GET /runs/{id}/results/{case_id}/evidence` | 从 consumer 按需读取有界执行事件索引，不复制完整工具报文；反馈轮次没有 consumer 运行，返回 unavailable |
 | `GET /runs/{id}/report` | 可重建的统计投影、包与模型引用 |
-| `POST /runs/{id}/cancel`、`/resume`、`/credentials` | 取消意图、对账恢复或更新内存授权；反馈轮次返回 not_applicable（409）。恢复后立即返回准备中的轮次。与 `POST /runs` 一样可带请求头 `X-Refresh-Token`（不超过 8 KiB），执行引擎只在内存中保存，用于 access token 到期前自动续期；登录失效时轮次以 `login_expired`（401）进入待授权 |
+| `POST /runs/{id}/cancel`、`/resume`、`/credentials` | 取消意图、对账恢复或更新内存授权；反馈轮次返回 not_applicable（409）。恢复后返回加入原调度的轮次，可能先排队。未发往 Consumer 的排队任务可立即取消。与 `POST /runs` 一样可带请求头 `X-Refresh-Token`（不超过 8 KiB），执行引擎只在内存中保存，用于 access token 到期前自动续期；登录失效时轮次以 `login_expired`（401）进入待授权 |
 | `POST /runs/{id}/results/{case_id}/override` | verdict、reason、revision；保留审计，不允许无答案或活动任务改判；求解验证返回 override_unsupported（409）。改判只重建报告，优化建议标 `suggestions_stale`，用户点“重新生成”时才重跑。反馈轮次在待负责人确认时可改判，可带 reference（≤4000 字）补标准答案，判为 pass 即“用户误判”，不进入优化建议；改判后该轮优化建议立即重新生成；已提交交付且建议正在生成时返回 invalid_state（409） |
 | `DELETE /runs/{id}` | 删除评测记录并清理自有资源，清理任务可重试。反馈轮次封板后可删除，其问题簇回到就绪并进入下一个反馈轮次。已结束（completed / cancelled / failed）可删除；interrupted / waiting_auth 在没有 executing / unknown 用例时可删除；执行中或仍有未对账提交返回 run_active（409），须先停止评测 |
 | `GET /package-tasks` | 按知识包合并的任务列表：每个知识包的最新一次执行、执行次数及是否有执行中的评测，按 offset 分页；`origin=consumer_feedback` 列出调用者在 Hub 上能看到、且有反馈轮次的知识包，每项带 `awaiting_review`（待负责人确认的轮次数）、`awaiting_cases` / `awaiting_suggestions`（这些轮次中的问题数和用户建议数）、`awaiting_since`（其中最早的创建时间）、`collecting_clusters`（正在收集的问题簇数）、`handed` / `handed_since`（已交付、建模还没处理且没有被后续交付带上的交付次数及最早时间）、`status`（pending / delivering / notified / failed / collecting / done / idle）、`suggestions`（待确认部分的优化建议：generating / ready / failed）、`latest_result`（最近一次建模回写，不含随其他交付一起记录的）、`total_cases` / `total_suggestions`、`last_received`。请求带 `X-Refresh-Token` 时，对待负责人确认、还没有优化建议的反馈轮次，用调用者的登录在后台生成（判分模型为默认配置） |
@@ -126,7 +130,8 @@ Neo4j 导入使用配置的 Workspace 值与知识包 Ontology 值同时匹配�
 
 - 评测集用例可选 `execution_mode`：`auto`（默认，识别明确查数表述）、`business_query`（必须查业务数据）、`reasoning_only`（独立假设或纯规则）。复杂、歧义表述应显式配置；自动识别不是完整自然语言意图分类。创建轮次时冻结 `execution_requirement`，不改问题、参考答案或历史结果。
 - 普通数据评测保存独立查询回执；从连续且闭合的消费运行事件读取工具输入、结果和查询摘要。仅本体读取、工具成功状态或回答自述均不能证明查询发生。最多 20 条回执，每条输入/输出各 2000 字符；缺失、截断、序号断裂或超限显示无法核实。
+- Consumer 拦截的字典查询在工具记录中显示为 `skipped`。评测只用实际执行的查询核验取数，跳过的字典查询不计入成功或失败。补查有独立回执，判分预览保留查询结果及证据锚点。
 - `answer_judgement` 是答案内容原判；`execution_verification.status` 为 `not_required` / `verified` / `missing_query` / `query_failed` / `unsupported` / `unverifiable`。最终 `judgement` 受执行校验约束：未查询或依据不支持结论判 fail，查询失败为 execution_error，无法核实为 manual，不能判完全通过。必要查询完成后还需 Judge 核对对象、过滤条件、关键事实与排除判断，并引用真实成功回执 ID。
 - `/results/{case_id}/answer` 返回两种判定和执行要求；`/evidence` 对新轮次返回判分时保存的 `execution` 查询回执，不重新取数。旧轮次沿用事件索引。`summary.execution_unverified`、`execution_failed` 给出计数；manual 与技术异常不进入得分分母，必须同时看有效判分数和全部用例通过率。人工改判仍有审计且保留原执行核验。
 - 执行依据问题仅生成诊断说明，不进入自动知识包归因或历史失败项拼接。工具是否注入未由当前事件协议证明，字段 `tool_availability=not_recorded`，不得仅凭工具未调用归责于模型。
-- Judge `rule_version=2`；旧轮次原结果保持原样。未完成轮次若固定的 Judge 规则版本不同，要求新建轮次，避免同轮混用判分规则。求解验证与反馈采集规则不变。
+- 新建数据评测使用 Judge `rule_version=3`。逐用例传递 `package_ref` 的包 ID、版本和非交互能力，收取结果时核对 Consumer 的 `ontology_selection`。带未完成标记的回答直接进入待核实，无参考答案的用例也直接进入待人工。有参考答案时，Judge 先评估是否已作答。题目要求具体结果而回答仅指出确实缺少输入时，即使参考答案同样说明无法给出结果，也进入待核实。恢复版本 2 的在途数据评测时沿用其请求格式和判分流程。

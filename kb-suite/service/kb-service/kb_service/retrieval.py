@@ -28,7 +28,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import db, kb_config, models_client, postprocess, storage, text_structure
+from . import db, folders, kb_config, models_client, postprocess, storage, text_structure
 from .chunking import parse_blocks
 from .config import get_settings
 from .pipeline import vector_literal
@@ -63,6 +63,7 @@ class Hit:
     title: str = ""
     file_name: str | None = None
     file_type: str | None = None
+    folder_path: str = ""
     l1_key: str | None = None
     vector_score: float | None = None
     keyword_score: float | None = None
@@ -114,6 +115,7 @@ class Hit:
             "chunkType": self.chunk_type,
             "title": self.title,
             "fileName": self.file_name,
+            "folderPath": None if self.is_wiki else self.folder_path,
             "contextHeader": self.context_header,
             "content": self.content,
             "score": round(self.score, 6),
@@ -142,6 +144,7 @@ class Hit:
             "chunk_type": self.chunk_type,
             "title": self.title,
             "file_name": self.file_name,
+            "folder_path": None if self.is_wiki else self.folder_path,
             "context_header": self.context_header,
             "content": self.content,
             "score": round(self.score, 6),
@@ -380,7 +383,7 @@ async def _attach_documents(hits: list[Hit]) -> list[Hit]:
     docs = {}
     if doc_ids:
         rows = await db.pool().fetch(
-            "SELECT id, title, file_name, file_type, l1_key FROM documents"
+            "SELECT id, title, file_name, file_type, folder_path, l1_key FROM documents"
             " WHERE id = ANY($1::text[]) AND deleted_at IS NULL",
             doc_ids,
         )
@@ -399,6 +402,7 @@ async def _attach_documents(hits: list[Hit]) -> list[Hit]:
             doc["file_type"],
             doc["l1_key"],
         )
+        hit.folder_path = folders.norm(doc["folder_path"])
         kept.append(hit)
     return kept
 
@@ -537,12 +541,15 @@ async def search(
     trace: dict | None = None,
     warnings: list[str] | None = None,
 ) -> list[Hit]:
-    """Hybrid search. ``min_score`` filters on ``relevance`` (0-1); ``options``
+    """Search chunks and wiki pages with hybrid retrieval.
+
+    ``min_score`` filters on ``relevance`` (0-1); ``options``
     overrides the knowledge bases' retrieval settings for this call.
     ``include_chunks=False`` searches wiki pages only (every wiki-enabled
     knowledge base, ``wiki_limit`` pages). When the embedding model fails the
     search falls back to keywords and appends a note to ``warnings``; it raises
-    SearchUnavailable when keywords are off too."""
+    SearchUnavailable when keywords are off too.
+    """
 
     started = time.perf_counter()
     if not kb_ids or not query.strip():
@@ -560,6 +567,7 @@ async def search(
         return overrides.get(name, getattr(cfg_of(hit.kb_id).retrieval, name))
 
     chunk_kbs = [k for k in kb_ids if include_chunks and cfg_of(k).indexing.rag_enabled]
+
     def wiki_searchable(kb_id: str) -> bool:
         wiki = cfg_of(kb_id).wiki
         if not (include_wiki and wiki.enabled):
@@ -849,7 +857,9 @@ async def grep(
     )
 
 
-def _grep_rows(rows: list, regex: re.Pattern[str], mode: str, pattern: str, max_results: int, max_lines_per_doc: int) -> dict:
+def _grep_rows(
+    rows: list, regex: re.Pattern[str], mode: str, pattern: str, max_results: int, max_lines_per_doc: int
+) -> dict:
     matches = []
     total = 0
     docs_hit = 0

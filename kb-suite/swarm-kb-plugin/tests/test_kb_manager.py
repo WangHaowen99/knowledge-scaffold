@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """kb-manager plugin: the page's calls about declared backend mechanisms (contract section 9) reach the right
 gateway routes, and browser input that could leave its URL segment is refused.
 
@@ -81,6 +83,24 @@ def echo_json(request: httpx.Request) -> httpx.Response:
     """A gateway route that answers with the JSON body it was sent."""
     return httpx.Response(200, json=json.loads(request.content))
 
+
+def test_document_detail_asks_for_counts(call: Any) -> None:
+    call.gateway.routes[("GET", "/v1/documents/d1")] = reply(200, json={"id": "d1", "chunk_count": 3})
+    assert call("docs.get", {"doc_id": "d1"}) == {"id": "d1", "chunk_count": 3}
+    assert call.gateway.requests[-1].url.params["counts"] == "true"
+
+
+def test_document_list_can_skip_summaries_without_changing_the_default(call: Any) -> None:
+    """Synthetic list requests keep optional summaries off the first document paint."""
+    call.gateway.routes[("GET", "/v1/kbs/synthetic-kb/documents")] = reply(200, json={"items": [], "total": 0})
+    call("docs.list", {"kb_id": "synthetic-kb", "include_summary": False})
+    assert call.gateway.requests[-1].url.params["include_summary"] == "false"
+    call("docs.list", {"kb_id": "synthetic-kb"})
+    assert "include_summary" not in call.gateway.requests[-1].url.params
+    call("docs.list", {"kb_id": "synthetic-kb", "include_summary": True})
+    assert "include_summary" not in call.gateway.requests[-1].url.params
+
+
 def test_action_forwards_params(call: Any) -> None:
     call.gateway.routes[("POST", "/v1/kbs/da-1/actions/rebuild_index")] = reply(
         200, json={"job": {"id": "da-job-1", "status": "queued"}})
@@ -92,8 +112,12 @@ def test_action_forwards_params(call: Any) -> None:
 def test_document_scope_wins_and_ids_are_checked(call: Any, ext: Any) -> None:
     call.gateway.routes[("POST", "/v1/documents/d1/actions/summarize")] = reply(200, json={"result": 1})
     assert call("actions.run", {"kb_id": "k", "doc_id": "d1", "action": "summarize"}) == {"result": 1}
-    for bad in ({"kb_id": "k", "action": "Rebuild"}, {"kb_id": "../kbs", "action": "a"}, {"kb_id": "a/b", "action": "a"},
-                {"kb_id": "k", "action": "a", "params": [1]}):
+    for bad in (
+        {"kb_id": "k", "action": "Rebuild"},
+        {"kb_id": "../kbs", "action": "a"},
+        {"kb_id": "a/b", "action": "a"},
+        {"kb_id": "k", "action": "a", "params": [1]},
+    ):
         with pytest.raises(ext.RpcError) as err:
             call("actions.run", bad)
         assert err.value.code == "bad_request"
@@ -112,7 +136,10 @@ def test_views_missing_markdown_and_json(call: Any) -> None:
     call.gateway.routes[("GET", "/v1/kbs/k/views/quality")] = reply(
         404, json={"error": {"code": "not_found", "message": "还没有"}})
     assert call("views.get", {"doc_id": "d1", "view": "overview"}) == {"media_type": "text/markdown", "content": "# 概览"}
-    assert call("views.get", {"kb_id": "k", "view": "timeline"}) == {"media_type": "application/json", "content": {"items": []}}
+    assert call("views.get", {"kb_id": "k", "view": "timeline"}) == {
+        "media_type": "application/json",
+        "content": {"items": []},
+    }
     assert call("views.get", {"kb_id": "k", "view": "quality"}) == {"media_type": None, "content": None}
 
 
@@ -192,6 +219,10 @@ def test_folders(call: Any, ext: Any) -> None:
     assert call.gateway.requests[-1].url.params["folder"] == "a/b"
     call("docs.list", {"kb_id": "k"})
     assert "folder" not in call.gateway.requests[-1].url.params
+    call("docs.list", {"kb_id": "k", "folder": "a", "recursive": False})
+    assert call.gateway.requests[-1].url.params["recursive"] == "false"
+    call("docs.list", {"kb_id": "k", "recursive": True})
+    assert "recursive" not in call.gateway.requests[-1].url.params
     assert call("folders.delete", {"kb_id": "k", "path": "a/b"}) is None
     assert call.gateway.requests[-1].url.params["path"] == "a/b"
     for path in ("", "/", "a/../b", "a//b"):
@@ -199,6 +230,52 @@ def test_folders(call: Any, ext: Any) -> None:
             call("folders.delete", {"kb_id": "k", "path": path})
 
 
+def test_upload_batch_reaches_gateway(call: Any) -> None:
+    call.gateway.routes[("POST", "/v1/uploads")] = reply(201, json={"upload_id": "synthetic-upload"})
+    call("upload.begin", {"kb_id": "k", "file_name": "synthetic.md", "file_size": 8,
+                          "folder_path": "folder-a/child", "upload_batch_id": "synthetic-batch"})
+    body = json.loads(call.gateway.requests[-1].content)
+    assert body["upload_batch_id"] == "synthetic-batch"
+    assert body["folder_path"] == "folder-a/child"
+
+
 def test_evidence_keeps_colons(call: Any) -> None:
     call.gateway.routes[("GET", "/v1/evidence/d1:table:3")] = reply(200, json={"anchor_id": "d1:table:3"})
     assert call("evidence.get", {"anchor_id": "d1:table:3"}) == {"anchor_id": "d1:table:3"}
+
+
+def test_mineru_setting_goes_to_the_gateway(call: Any, ext: Any) -> None:
+    call.gateway.routes[("GET", "/v1/mineru")] = reply(200, json={"saved": None, "backends": []})
+    call.gateway.routes[("PUT", "/v1/mineru")] = echo_json
+    call.gateway.routes[("POST", "/v1/mineru/test")] = echo_json
+    assert call("mineru.get", {}) == {"saved": None, "backends": []}
+    call.gateway.routes[("GET", "/v1/mineru/status")] = reply(200, json={"backends": []})
+    assert call("mineru.status", {}) == {"backends": []}
+    setting = {"enabled": True, "api_url": "https://mineru.example.com:8000", "mode": "hybrid"}
+    assert call("mineru.put", {**setting, "extra": "dropped"}) == setting
+    assert call("mineru.test", {"api_url": "https://mineru.example.com:8000"}) == {
+        "api_url": "https://mineru.example.com:8000",
+    }
+    with pytest.raises(ext.RpcError):
+        call("mineru.put", {"enabled": "yes", "api_url": "https://mineru.example.com"})
+    call.gateway.routes[("POST", "/v1/mineru/check")] = echo_json
+    assert call("mineru.check", {"api_url": "https://mineru.example.com:8000", "mode": "vlm"}) == {
+        "api_url": "https://mineru.example.com:8000", "mode": "vlm", "fresh": False}
+
+
+def test_media_settings_go_to_the_gateway_per_kind(call: Any, ext: Any) -> None:
+    call.gateway.routes[("GET", "/v1/media/asr")] = reply(200, json={"kind": "asr", "saved": None, "backends": []})
+    call.gateway.routes[("GET", "/v1/media/video/status")] = reply(200, json={"backends": []})
+    call.gateway.routes[("PUT", "/v1/media/video")] = echo_json
+    call.gateway.routes[("POST", "/v1/media/asr/test")] = echo_json
+    assert call("media.get", {"kind": "asr"}) == {"kind": "asr", "saved": None, "backends": []}
+    assert call("media.status", {"kind": "video"}) == {"backends": []}
+    setting = {"enabled": True, "api_url": "", "model": "vision-model", "api_key": "******"}
+    assert call("media.put", {"kind": "video", **setting, "extra": "dropped"}) == setting
+    assert call("media.test", {"kind": "asr", "api_url": "https://asr.example.com", "model": "whisper-1"}) == {
+        "api_url": "https://asr.example.com", "api_key": "", "model": "whisper-1"}
+    for bad in ({"kind": "music"}, {"kind": "../mineru"}, {}):
+        with pytest.raises(ext.RpcError):
+            call("media.get", bad)
+    with pytest.raises(ext.RpcError):
+        call("media.put", {"kind": "asr", "enabled": "yes"})

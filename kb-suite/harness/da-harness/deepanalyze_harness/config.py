@@ -10,6 +10,11 @@ Two kinds of hosts create this harness:
   (``DA_*`` for DeepAnalyze) read from that ``env`` mapping, then from the
   process environment. ``cwd`` is kept: files DA pushes are fetched into it
   when the start context names no working directory.
+
+Swarm trust (contract swarm-trust/v1, see ``trust.py``): a plugin host passes
+the user's principal token as ``trust_principal``; a team passes the member's
+ticket in ``env`` as ``SWARM_TRUST_TICKET``. The ticket is read from that
+mapping only, never from the process environment: it names one user.
 """
 
 from __future__ import annotations
@@ -31,6 +36,7 @@ ENV_FALLBACKS = {
     "kb_ids": "KB_IDS",
     "kb_catalog_url": "KB_CATALOG_URL",
     "kb_catalog_key_env": "KB_CATALOG_KEY_ENV",
+    "kb_gateway_url": "KB_GATEWAY_URL",
     "mcp_bridge_host": "MCP_BRIDGE_HOST",
 }
 
@@ -74,6 +80,19 @@ class DeepAnalyzeConfig:
     cwd: str = ""
     # Largest pushed file fetched into the working directory (DA's own default cap).
     max_file_bytes: int = 104_857_600
+    # Swarm trust: the user's principal token (plugin host) or ticket (team member); neither = no delegation
+    trust_principal: str = field(default="", repr=False, compare=False)
+    trust_ticket: str = field(default="", repr=False, compare=False)
+    # Swarm's web port inside its container (``SWARM_TRUST_URL``); default http://127.0.0.1:$FRONTEND_PORT
+    trust_url: str = ""
+    # kb-gateway for the session binding; default: ``kb_catalog_url`` without ``/v1/kbs``
+    kb_gateway_url: str = ""
+    # Legacy composer context, read only when the independent gateway context does not exist.
+    hub_url: str = ""
+    hub_key_env: str = "ONTOHUB_AGENT_KEY"
+    # Optional per-session/per-turn model override passed in DA/LF runtimeConfig.modelConfig.
+    # Secrets stay in memory only (repr=False, never logged).
+    model_config: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
     # Environment handed over by the host; consulted for secrets.
     env: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -97,6 +116,18 @@ class DeepAnalyzeConfig:
                 if value:
                     data[key] = value
         data.setdefault("secret_env", f"{env_prefix}ENGINE_SECRET")
+        if not data.get("trust_ticket"):
+            data["trust_ticket"] = env.get("SWARM_TRUST_TICKET", "")
+        if not data.get("trust_url"):
+            data["trust_url"] = env.get("SWARM_TRUST_URL") or os.environ.get("SWARM_TRUST_URL", "")
+        if not data.get("hub_url"):
+            data["hub_url"] = env.get("ONTOHUB_URL") or os.environ.get("ONTOHUB_URL", "")
+        for key in ("trust_principal", "trust_ticket", "trust_url", "kb_gateway_url"):
+            data[key] = str(data.get(key) or "").strip()
+        hub_url = str(data.get("hub_url") or "").strip()
+        if hub_url and urlsplit(hub_url).scheme not in ("http", "https"):
+            raise ValueError("hub_url (or ONTOHUB_URL) must be an http(s) URL")
+        data["hub_url"] = hub_url.rstrip("/")
         base_url = str(data.get("base_url") or "").strip()
         parts = urlsplit(base_url)
         if parts.scheme not in ("http", "https") or not parts.netloc:
@@ -118,5 +149,40 @@ class DeepAnalyzeConfig:
             data["max_turns"] = int(data["max_turns"])
         if "max_file_bytes" in data:
             data["max_file_bytes"] = max(0, int(data["max_file_bytes"]))
+        raw_model_cfg = data.get("model_config")
+        if raw_model_cfg:
+            if not isinstance(raw_model_cfg, Mapping):
+                raise ValueError("deepanalyze config model_config must be a mapping")
+            data["model_config"] = _normalize_model_config(raw_model_cfg)
+        else:
+            data["model_config"] = {}
         data["cwd"] = str(data.get("cwd") or "")
         return cls(**data)
+
+
+def _normalize_model_config(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and normalize a runtimeConfig.modelConfig dict."""
+    model = str(raw.get("model") or "").strip()
+    base_url = str(raw.get("baseUrl") or raw.get("base_url") or raw.get("api_base") or "").strip().rstrip("/")
+    api_key = str(raw.get("apiKey") or raw.get("api_key") or "").strip()
+    provider = str(raw.get("provider") or "openai").strip() or "openai"
+    if not model:
+        raise ValueError("model_config.model must be non-empty")
+    parts = urlsplit(base_url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("model_config.baseUrl must be an http(s) URL")
+    if not api_key:
+        raise ValueError("model_config.apiKey must be non-empty")
+    normalized: dict[str, Any] = {
+        "provider": provider,
+        "baseUrl": base_url,
+        "apiKey": api_key,
+        "model": model,
+    }
+    if raw.get("temperature") is not None:
+        normalized["temperature"] = float(raw["temperature"])
+    if raw.get("topP") is not None or raw.get("top_p") is not None:
+        normalized["topP"] = float(raw.get("topP") if raw.get("topP") is not None else raw["top_p"])
+    if raw.get("maxTokens") is not None or raw.get("max_tokens") is not None:
+        normalized["maxTokens"] = int(raw.get("maxTokens") if raw.get("maxTokens") is not None else raw["max_tokens"])
+    return normalized

@@ -12,7 +12,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile
@@ -20,10 +20,14 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response, Streami
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from kb_provider_kit import CONTRACT, Ids, ProviderError, check_bearer, install_error_handler, not_found, segment
+from kb_provider_kit import media as media_kit
+from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
 
 from . import __version__, backend_settings, jobs, mapping, offering
+from .media import Media, MediaRows
+from .mineru import Mineru, Rows
 from .offering import EXPORTS, PREVIEW, REPORTS, SETTINGS
 
 SUMMARY_CONCURRENCY = 8
@@ -56,6 +60,9 @@ MAX_GRAPH_NODES = 20000
 MAX_JOBS = 500
 MAX_LISTED_JOBS = 50
 MAX_LINKED_PAGES = 50
+# pages read one at a time to name them: graph nodes without their document (older platform builds),
+# links of a graph centre that DA's capped graph leaves out
+MAX_PAGE_LOOKUPS = 200
 # per-document caches (anchors placed in the L1 text, items of the parser's JSON)
 MAX_CACHED_DOCS = 128
 # keyword hits come without text (DA's full-text search keeps none): the page is read for these many
@@ -70,13 +77,25 @@ class Settings(BaseSettings):
     # address of the DA backend (the da-kb compose service, port 21000)
     base_url: str = ""
     timeout_s: float = 120.0
-    max_file_mb: int = 100
+    # DA itself takes media up to 500 MB (DA_UPLOAD_MAX_MEDIA_MB); the file streams through, it is not held in memory
+    max_file_mb: int = 500
     # with docling or a MinerU service behind DA, pdf/docx/pptx parse too
     extra_file_types: str = ""
     adapter_key: str = ""
     id_prefix: str = "da_"
     label: str = "DA 知识管线"
     upload_dir: str = "/tmp/da-kb-adapter-uploads"
+    # the platform database, where the MinerU setting kb-gateway hands over goes (settings.mineru_config);
+    # without a host the adapter does not take the setting
+    pg_host: str = ""
+    pg_port: int = 5432
+    pg_database: str = "deepanalyze"
+    pg_user: str = "deepanalyze"
+    pg_password: str = ""
+    # the platform's own MinerU configuration (DAP_MINERU_*), shown until a setting is handed over
+    mineru_enabled: bool = False
+    mineru_url: str = ""
+    mineru_mode: str = "pipeline"
 
 
 @lru_cache
@@ -93,6 +112,8 @@ class DaKb:
         self.client = client
         # doc id -> kb id; DA has no "get document" route, documents are listed per knowledge base
         self.doc_kb: dict[str, str] = {}
+        # doc id -> file type, noted whenever documents are listed
+        self.doc_types: dict[str, str] = {}
         # (doc id, updated_at) -> L0; DA lists documents without their summaries
         self._summaries: dict[tuple[str, str], str | None] = {}
         self._gate = asyncio.Semaphore(SUMMARY_CONCURRENCY)
@@ -111,6 +132,10 @@ class DaKb:
         self._located: dict[tuple[str, int], list[tuple[int, str, dict]]] = {}
         # (doc id, version) -> text items with page and box from DA's raw parser JSON
         self._items: dict[tuple[str, str], list[dict]] = {}
+
+    def clear_settings_schema(self) -> None:
+        """Refresh the settings schema after a successful settings update."""
+        self._schema = None
 
     @classmethod
     def from_settings(cls) -> "DaKb":
@@ -150,6 +175,7 @@ class DaKb:
         docs = (await self.json("GET", f"/kbs/{segment(kb_id, '知识库')}/documents") or {}).get("documents") or []
         for doc in docs:
             self.doc_kb[doc["id"]] = kb_id
+            self.doc_types[doc["id"]] = (doc.get("file_type") or "").lower()
         return docs
 
     async def _scan(self, doc_id: str) -> tuple[str, dict]:
@@ -191,10 +217,10 @@ class DaKb:
             raise
         return kb_id
 
-    async def expand(self, kb_id: str, doc_id: str, level: str) -> dict | None:
+    async def expand(self, kb_id: str, doc_id: str, level: str, fmt: str = "md") -> dict | None:
         try:
             return await self.json("POST", f"/{segment(kb_id, '知识库')}/expand",
-                                   json={"docId": doc_id, "level": level, "format": "md"})
+                                   json={"docId": doc_id, "level": level, "format": fmt})
         except ProviderError as exc:
             if exc.status == 404:
                 return None
@@ -231,7 +257,9 @@ class DaKb:
             return None
         # without an overview DA hands back a structure page or the page itself
         page = await self.page(kb_id, page_id, page_type="overview")
-        return page if page.get("pageType") == "overview" else None
+        if page.get("pageType") != "overview":
+            return None
+        return {**page, "content": mapping.unfence(page.get("content") or "")}
 
     async def _probe(self, method: str, api: str, path: str) -> bool | None:
         try:
@@ -274,7 +302,9 @@ class DaKb:
         known = True
         if found_routes.get("settings.providers"):
             try:
-                found |= offering.role_parsers(await self.json("GET", "/providers", api=SETTINGS, timeout=PROBE_TIMEOUT_S))
+                found |= offering.role_parsers(
+                    await self.json("GET", "/providers", api=SETTINGS, timeout=PROBE_TIMEOUT_S)
+                )
             except ProviderError:
                 known = False
         if found_routes.get("settings.mineru"):
@@ -291,13 +321,16 @@ class DaKb:
             self._parsers = (now, found)
         return found
 
-    def _remember(self, cache: dict, key: tuple, value: Any) -> Any:
+    @staticmethod
+    def _remember(cache: dict, key: tuple, value: Any) -> Any:
         cache[key] = value
         while len(cache) > MAX_CACHED_DOCS:
             cache.pop(next(iter(cache)))
         return value
 
-    async def anchors_in(self, kb_id: str, doc_id: str, text: str, page_id: str | None = None) -> list[tuple[int, str, dict]]:
+    async def anchors_in(
+        self, kb_id: str, doc_id: str, text: str, page_id: str | None = None
+    ) -> list[tuple[int, str, dict]]:
         """DA's anchors of a document placed in ``text`` (its structure page): [(offset, raw id, anchor)].
 
         Empty when DA keeps no anchors for the document (plain documents) or
@@ -315,8 +348,34 @@ class DaKb:
                 if page_id is None or page.get("id") == page_id:
                     anchors += [a for a in page.get("anchors") or [] if str(a.get("id") or "").startswith(f"{doc_id}:")]
         by_id = {a["id"]: a for a in anchors}
-        located = [(at, raw_id, by_id[raw_id]) for at, raw_id in await asyncio.to_thread(mapping.locate_anchors, text, anchors)]
+        located = [
+            (at, raw_id, by_id[raw_id]) for at, raw_id in await asyncio.to_thread(mapping.locate_anchors, text, anchors)
+        ]
         return self._remember(self._located, key, located)
+
+    async def raw_json(self, kb_id: str, doc_id: str) -> Any:
+        """The parser JSON DA keeps for a document (docling, MinerU, or a media processor's); None without one."""
+
+        base = f"/kbs/{segment(kb_id)}/documents/{segment(doc_id)}"
+        try:
+            if await self.serves("preview_raw"):
+                return ((await self.json("GET", f"{base}/preview/raw", api=PREVIEW)) or {}).get("content")
+            if await self.serves("export"):
+                return await self.json("GET", f"{base}/export/raw-json")
+        except ProviderError as exc:
+            # a document without a parser JSON (plain text, legacy flow)
+            if exc.status != 404:
+                raise
+        return None
+
+    async def doctags(self, kb_id: str, doc_id: str) -> str:
+        """DA's L1 as DocTags; "" without a DocTags page (DA then hands back its Markdown page instead)."""
+
+        found = await self.expand(kb_id, doc_id, "L1", "dt")
+        if not found or not found.get("pageId"):
+            return ""
+        page = await self.page(kb_id, found["pageId"])
+        return (found.get("content") or "") if page.get("pageType") == "structure_dt" else ""
 
     async def raw_items(self, kb_id: str, doc_id: str, version: str) -> list[dict]:
         """Text items with page and box from the parser JSON DA keeps for a document (docling or MinerU)."""
@@ -324,17 +383,7 @@ class DaKb:
         key = (doc_id, version)
         if key in self._items:
             return self._items[key]
-        raw = None
-        base = f"/kbs/{segment(kb_id)}/documents/{segment(doc_id)}"
-        try:
-            if await self.serves("preview_raw"):
-                raw = ((await self.json("GET", f"{base}/preview/raw", api=PREVIEW)) or {}).get("content")
-            elif await self.serves("export"):
-                raw = await self.json("GET", f"{base}/export/raw-json")
-        except ProviderError as exc:
-            # a document without a parser JSON (plain text, legacy flow)
-            if exc.status != 404:
-                raise
+        raw = await self.raw_json(kb_id, doc_id)
         items = await asyncio.to_thread(mapping.raw_items, raw)
         return self._remember(self._items, key, items)
 
@@ -394,7 +443,7 @@ class DaKb:
             return self._summaries[key]
         async with self._gate:
             found = await self.expand(kb_id, doc_id, "L0")
-        text = (found or {}).get("content") or None
+        text = mapping.unfence((found or {}).get("content") or "") or None
         if version:
             self._summaries[key] = text
         return text
@@ -425,8 +474,10 @@ class DaKb:
         if found:
             page = await self.page(kb_id, found["pageId"])
             if page.get("pageType") in mapping.L1_STRUCTURE:
-                return found.get("content") or ""
-        return await self.fulltext(kb_id, doc_id) or (found or {}).get("content") or ""
+                return mapping.without_inline_images(found.get("content") or "")
+        text = await self.fulltext(kb_id, doc_id) or (found or {}).get("content") or ""
+        # pictures stay out of the text everything reads (chunks, structure, grep, evidence, the agent's reading)
+        return mapping.without_inline_images(text)
 
     async def health(self) -> bool:
         try:
@@ -440,6 +491,8 @@ class DaKb:
 
 
 _da: DaKb | None = None
+_mineru: Mineru | None = None
+_media: Media | None = None
 
 
 def da() -> DaKb:
@@ -448,18 +501,55 @@ def da() -> DaKb:
     return _da
 
 
+def mineru() -> Mineru:
+    if _mineru is None:
+        raise ProviderError(501, "unsupported", "这个后端不使用 MinerU 设置")
+    return _mineru
+
+
+def media() -> Media:
+    if _media is None:
+        raise ProviderError(501, "unsupported", "这个后端不使用语音转写和视频理解设置")
+    return _media
+
+
+def _services_from_settings() -> tuple[Mineru | None, Media | None]:
+    """The MinerU and media settings, both kept in the platform database (none without ``DA_KB_PG_HOST``)."""
+
+    s = get_settings()
+    if not s.pg_host:
+        return None, None
+    try:
+        url = kit.check_url(s.mineru_url)
+    except ProviderError:
+        url = ""
+    mode = s.mineru_mode if s.mineru_mode in kit.MODES else kit.mode_of(s.mineru_mode)
+    rows = Rows({"host": s.pg_host, "port": s.pg_port, "database": s.pg_database, "user": s.pg_user,
+                 "password": s.pg_password})
+    return Mineru(rows, {"enabled": bool(s.mineru_enabled and url), "api_url": url, "mode": mode}), Media(MediaRows(rows))
+
+
 def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
 
-def create_app(backend: DaKb | None = None) -> FastAPI:
+def create_app(backend: DaKb | None = None, mineru_service: Mineru | None = None,
+               media_service: Media | None = None) -> FastAPI:
+    """``backend`` and the settings services are injected by tests; production builds them from settings."""
+
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        global _da
+        global _da, _mineru, _media
         _da = backend or DaKb.from_settings()
+        built = _services_from_settings() if backend is None else (None, None)
+        _mineru, _media = mineru_service or built[0], media_service or built[1]
         yield
         await _da.aclose()
-        _da = None
+        if _media is not None:
+            await _media.aclose()
+        if _mineru is not None:
+            await _mineru.aclose()
+        _da = _mineru = _media = None
 
     app = FastAPI(title="da-kb-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -485,16 +575,69 @@ def _router() -> APIRouter:
         extra = [t.strip() for t in s.extra_file_types.split(",") if t.strip()]
         found = await da().routes()
         offer = offering.offer(found)
+        features = FEATURES + offer["features"]
+        if _mineru is not None:
+            features = [*features, "mineru.settings"]
+            extra = await _mineru.file_types(extra)
+        if _media is not None:
+            features = [*features, "media.settings"]
+            extra = [*extra, *await _media.file_types()]
         return {
-            "contract": CONTRACT, "role": "base",
+            "contract": CONTRACT,
+            "role": "base",
             "provider": {"type": "deepanalyze", "version": __version__, "label": s.label},
-            "features": FEATURES + offer["features"], "file_types": offering.file_types(await da().parsers(found), extra),
+            "features": features,
+            "file_types": offering.file_types(await da().parsers(found), extra),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": None,
-            "actions": offer["actions"], "views": offer["views"], "export_formats": offer["export_formats"],
+            "actions": offer["actions"],
+            "views": offer["views"],
+            "tab_labels": offering.TAB_LABELS,
+            "hide_tabs": offering.HIDE_TABS,
+            "export_formats": offer["export_formats"],
             "settings_schema": await da().settings_schema(offer["settings"]),
             "search_options_schema": mapping.SEARCH_OPTIONS_SCHEMA,
         }
+
+    # ---- the deployment's MinerU setting (contract 9.9), handed over by kb-gateway ----
+
+    @router.get("/mineru")
+    async def get_mineru() -> dict:
+        return await mineru().view()
+
+    @router.put("/mineru")
+    async def put_mineru(request: Request) -> dict:
+        return await mineru().take(kit.check_setting(await request.json()))
+
+    @router.post("/mineru/test")
+    async def test_mineru(request: Request) -> dict:
+        body = await request.json()
+        url = kit.check_url(body.get("api_url") if isinstance(body, dict) else None)
+        if not url:
+            raise ProviderError(400, "bad_request", "请填写 MinerU 访问地址")
+        return await mineru().test(url)
+
+    # ---- the deployment's speech-to-text and video-understanding settings (contract 9.10) ----
+
+    @router.get("/media/{kind}")
+    async def get_media(kind: str) -> dict:
+        return await media().view(media_kit.check_kind(kind))
+
+    @router.put("/media/{kind}")
+    async def put_media(kind: str, request: Request) -> dict:
+        kind = media_kit.check_kind(kind)
+        return await media().take(kind, media_kit.check_setting(kind, await request.json()))
+
+    @router.post("/media/{kind}/test")
+    async def test_media(kind: str, request: Request) -> dict:
+        kind = media_kit.check_kind(kind)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ProviderError(400, "bad_request", "请求体必须是对象")
+        url = media_kit.check_url(body.get("api_url"), media_kit.KINDS[kind])
+        key = body.get("api_key") if isinstance(body.get("api_key"), str) else ""
+        model = str(body.get("model") or "").strip()[:media_kit.MAX_MODEL_CHARS]
+        return await media().test(kind, url, key, model)
 
     # ---- knowledge bases ------------------------------------------------
 
@@ -535,12 +678,12 @@ def _router() -> APIRouter:
     @router.get("/kbs/{kb_id}/documents")
     async def list_docs(
         kb_id: str, status: str | None = None, q: str | None = None, folder: str | None = None,
-        limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+        limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0), recursive: bool = True,
     ) -> dict:
         raw_kb = ids().inp(kb_id, "知识库")
         docs = await da().documents(raw_kb)
-        if mapping.norm_folder(folder):
-            docs = [d for d in docs if mapping.in_folder(d, mapping.norm_folder(folder))]
+        if mapping.norm_folder(folder) or not recursive:
+            docs = [d for d in docs if mapping.in_folder(d, mapping.norm_folder(folder), recursive)]
         if status:
             docs = [d for d in docs if mapping.doc_status(d) == status]
         if q:
@@ -552,11 +695,18 @@ def _router() -> APIRouter:
         return {"items": items, "total": len(docs)}
 
     @router.get("/documents/{doc_id}")
-    async def get_doc(doc_id: str) -> dict:
+    async def get_doc(doc_id: str, counts: bool = False) -> dict:
         raw = ids().inp(doc_id, "文档")
         kb_id, doc = await da().locate(raw)
-        summary = await da().summary(kb_id, raw, str(doc.get("updated_at") or "")) if doc.get("status") == "ready" else None
-        return mapping.doc_view(doc, kb_id, ids(), summary=summary)
+        ready = doc.get("status") == "ready"
+        summary = await da().summary(kb_id, raw, str(doc.get("updated_at") or "")) if ready else None
+        view = mapping.doc_view(doc, kb_id, ids(), summary=summary)
+        if counts and ready:
+            # both come from reading the whole text, so only a caller that shows them asks
+            l1 = await da().l1(kb_id, raw)
+            view["l1_chars"] = len(l1)
+            view["chunk_count"] = len(await asyncio.to_thread(mapping.split_chunks, l1))
+        return view
 
     @router.get("/documents/{doc_id}/content")
     async def get_content(doc_id: str, level: str = Query("L1", pattern="^L[012]$")) -> PlainTextResponse:
@@ -576,7 +726,10 @@ def _router() -> APIRouter:
 
     @router.get("/documents/{doc_id}/structure")
     async def get_structure(
-        doc_id: str, offset: int = Query(0, ge=0), limit: int = Query(30000, ge=0, le=200000), heading: str | None = None,
+        doc_id: str,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(30000, ge=0, le=200000),
+        heading: str | None = None,
     ) -> dict:
         raw = ids().inp(doc_id, "文档")
         kb_id = await da().kb_of(raw)
@@ -586,7 +739,9 @@ def _router() -> APIRouter:
         if located:
             # the anchors handed out are DA's own, so evidence and DA's search name the same passages
             end = win["offset"] + len(win.get("content") or "")
-            win["anchors"] = await asyncio.to_thread(mapping.window_anchors, l1, doc_id, located, win["offset"], end, ids())
+            win["anchors"] = await asyncio.to_thread(
+                mapping.window_anchors, l1, doc_id, located, win["offset"], end, ids()
+            )
         return win
 
     @router.post("/grep")
@@ -614,9 +769,18 @@ def _router() -> APIRouter:
         if not located:
             # no anchors of DA's own: those of content.structure, which evidence resolves as well
             located = await asyncio.to_thread(mapping.block_anchors, l1, doc_id)
+        file_type = da().doc_types.get(raw)
+        if file_type is None:
+            file_type = ((await da().locate(raw))[1].get("file_type") or "").lower()
+        # the parser JSON is read once per text: a document parsed again has a new one
+        parsed = await da().raw_items(kb_id, raw, f"l1:{hash(l1)}") if file_type in mapping.PAGED_TYPES else []
+        places = await asyncio.to_thread(mapping.chunk_locators, file_type, [text for _, _, text in pieces], parsed)
         window = list(enumerate(pieces))[offset:offset + limit]
-        items = [mapping.chunk_view(raw, seq, line, text, ids(), mapping.anchor_for(located, start, start + len(text)))
-                 for seq, (line, start, text) in window]
+        items = [
+            mapping.chunk_view(raw, seq, line, text, ids(), mapping.anchor_for(located, start, start + len(text)),
+                               places[seq])
+            for seq, (line, start, text) in window
+        ]
         return {"items": items, "total": len(pieces), "offset": offset}
 
     @router.get("/documents/{doc_id}/file")
@@ -641,7 +805,7 @@ def _router() -> APIRouter:
         kb_id = da().doc_kb.get(raw)
         if size is None or kb_id is None:
             kb_id, doc = await da().locate(raw)
-            size = mapping._int(doc.get("file_size"))
+            size = mapping.int_or_none(doc.get("file_size"))
             if size is not None:
                 da().sizes[raw] = size
         if size is None:
@@ -666,12 +830,15 @@ def _router() -> APIRouter:
             return _relay(upstream, set(), extra={"accept-ranges": "bytes"})
         return _relay(upstream, {"content-range", "accept-ranges"}, status=206)
 
-    async def _upload(raw_kb: str, name: str, data: bytes, folder_path: str, content_type: str) -> dict:
+    async def _upload(raw_kb: str, name: str, data: bytes | BinaryIO, folder_path: str, content_type: str) -> dict:
+        """Hand a file to DA: bytes, or an open binary file that is streamed (only for types that are not text)."""
+
         if any(len(part.encode()) > MAX_FOLDER_BYTES for part in folder_path.split("/")):
             raise ProviderError(400, "bad_request", f"文件夹名称过长：每一级最多 {MAX_FOLDER_BYTES} 字节")
         name = textfiles.fit_file_name(name, max_chars=MAX_NAME_CHARS)
-        # DA reads GB18030 with four-byte characters as Latin-1 and marks the garbled text ready
-        data = await asyncio.to_thread(textfiles.to_utf8, name, data)
+        if isinstance(data, bytes):
+            # DA reads GB18030 with four-byte characters as Latin-1 and marks the garbled text ready
+            data = await asyncio.to_thread(textfiles.to_utf8, name, data)
         form = {"folderPath": folder_path} if folder_path.strip("/") else {}
         created = await da().json("POST", f"/kbs/{segment(raw_kb, '知识库')}/upload",
                                   files={"file": (name, data, content_type)}, data=form, timeout=600)
@@ -705,9 +872,16 @@ def _router() -> APIRouter:
     @router.post("/uploads/{upload_id}/complete", status_code=201)
     async def upload_complete(upload_id: str) -> dict:
         store = _uploads()
-        meta, data = await asyncio.to_thread(store.assemble, upload_id)
-        doc = await _upload(ids().inp(meta["kb_id"], "知识库"), meta["file_name"], data, meta["folder_path"],
-                            "application/octet-stream")
+        meta, whole = await asyncio.to_thread(store.assemble_file, upload_id)
+        raw_kb = ids().inp(meta["kb_id"], "知识库")
+        if textfiles.file_type(meta["file_name"]) in textfiles.TEXT_TYPES:
+            # text is re-encoded to UTF-8 first, which needs it whole (text files are small)
+            data = await asyncio.to_thread(whole.read_bytes)
+            doc = await _upload(raw_kb, meta["file_name"], data, meta["folder_path"], "application/octet-stream")
+        else:
+            # anything else (a video of hundreds of MB) streams from disk to DA
+            with whole.open("rb") as stream:
+                doc = await _upload(raw_kb, meta["file_name"], stream, meta["folder_path"], "application/octet-stream")
         await asyncio.to_thread(store.drop, upload_id)
         return doc
 
@@ -741,6 +915,7 @@ def _router() -> APIRouter:
 
     @router.post("/search")
     async def search(request: Request) -> dict:
+        started = time.perf_counter()
         body = await request.json()
         query = str(body.get("query") or "").strip()
         if not query:
@@ -754,7 +929,7 @@ def _router() -> APIRouter:
             params.update(topK=top_k * 2, levels=",".join(levels or mapping.LEVELS), **({"mode": mode} if mode else {}))
         if kb_ids:
             params["kbIds"] = ",".join(kb_ids)
-        results = mapping.leveled_results((await da().json("GET", "/search", params=params) or {}).get("results") or [])
+        raw = (await da().json("GET", "/search", params=params) or {}).get("results") or []
         wiki = body.get("include_wiki") is not False
 
         def wanted(r: dict) -> bool:
@@ -763,16 +938,25 @@ def _router() -> APIRouter:
                 return False
             return bool(r.get("docId")) or (wiki and r.get("pageType") in mapping.WIKI_TYPE and bool(r.get("kbId")))
 
-        results = [r for r in results if wanted(r)]
+        results = [r for r in mapping.leveled_results(raw) if wanted(r)]
         await _fill_hits(results[:MAX_FILLED_HITS], query)
         filenames: dict[str, str] = {}
+        folders: dict[str, str] = {}
         for kb_id in {r["kbId"] for r in results if r.get("docId")}:
             for doc in await da().documents(kb_id):
                 filenames[doc["id"]] = doc.get("filename") or ""
+                folders[doc["id"]] = mapping.norm_folder(doc.get("folder_path"))
         # DA's score is a rank-fusion score, not a 0-1 relevance: relevance stays null and
         # min_score (defined on relevance) is not applied
-        items = mapping.distinct_hits([mapping.hit_view(r, ids(), filenames) for r in results])[:top_k]
-        return {"query": query, "items": items}
+        hits = mapping.distinct_hits([mapping.hit_view(r, ids(), filenames, folders) for r in results])
+        items = hits[:top_k]
+        out: dict[str, Any] = {"query": query, "items": items}
+        if body.get("trace"):
+            counts = {**mapping.recall_counts(raw, wanted), "fused": len(results), "selected": len(hits),
+                      "returned": len(items)}
+            out["trace"] = {"counts": counts, "reranked": False, "variants": [],
+                            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1)}
+        return out
 
     return router
 
@@ -893,15 +1077,27 @@ async def _page_ref(raw_kb: str, page_id: str, titles: dict[str, str]) -> dict |
         return {"slug": mapping.summary_slug(doc_id), "title": titles.get(doc_id) or doc_id, "page_type": "summary"}
     kind = page.get("pageType")
     if kind in mapping.WIKI_TYPE:
-        return {"slug": mapping.page_slug(kind, page_id), "title": mapping._page_title(page.get("title") or ""),
+        return {"slug": mapping.page_slug(kind, page_id), "title": mapping.page_title(page.get("title") or ""),
                 "page_type": mapping.WIKI_TYPE[kind]}
     return None
 
 
-async def _links(raw_kb: str, page_ids: list[str], own_slug: str, titles: dict[str, str]) -> tuple[list, list]:
-    """(links_to, linked_from) of DA pages from DA's wiki links (entity extraction makes them)."""
+async def _page_refs(raw_kb: str, page_ids: list[str], titles: dict[str, str]) -> dict[str, dict | None]:
+    """page id -> ``_page_ref``, a few pages at a time."""
 
-    outgoing, incoming = [], []
+    gate = asyncio.Semaphore(SUMMARY_CONCURRENCY)
+
+    async def one(page_id: str) -> dict | None:
+        async with gate:
+            return await _page_ref(raw_kb, page_id, titles)
+
+    return dict(zip(page_ids, await asyncio.gather(*(one(p) for p in page_ids)), strict=True))
+
+
+async def _wiki_raw(raw_kb: str, page_ids: list[str]) -> list[dict]:
+    """DA's wiki pages (with their links) of ``page_ids``; ids DA has no page for are left out."""
+
+    pages = []
     for page_id in page_ids:
         try:
             page = await da().json("GET", f"/{segment(raw_kb, '知识库')}/wiki/{segment(page_id, '页面')}")
@@ -909,21 +1105,97 @@ async def _links(raw_kb: str, page_ids: list[str], own_slug: str, titles: dict[s
             if exc.status == 404:
                 continue
             raise
-        for link in (page or {}).get("links") or []:
-            if link.get("sourcePageId") == page_id and link.get("targetPageId") not in page_ids:
-                outgoing.append(link["targetPageId"])
-            elif link.get("targetPageId") == page_id and link.get("sourcePageId") not in page_ids:
-                incoming.append(link["sourcePageId"])
+        # DA falls back to a page whose title contains the path; only the page itself counts
+        if page and page.get("id") == page_id:
+            pages.append(page)
+    return pages
 
-    async def refs(pids: list[str]) -> list[dict]:
+
+async def _links(raw_kb: str, pages: list[dict], own_slug: str, titles: dict[str, str]) -> tuple[list, list]:
+    """(links_to, linked_from) of DA pages (``_wiki_raw``) from DA's wiki links (entity extraction makes them)."""
+
+    outgoing, incoming = mapping.link_ends(pages)
+
+    async def refs(page_ids: list[str]) -> list[dict]:
         out: dict[str, dict] = {}
-        for pid in list(dict.fromkeys(pids))[:MAX_LINKED_PAGES]:
-            ref = await _page_ref(raw_kb, pid, titles)
+        for ref in (await _page_refs(raw_kb, page_ids[:MAX_LINKED_PAGES], titles)).values():
             if ref and ref["slug"] != own_slug:
                 out.setdefault(ref["slug"], ref)
         return list(out.values())
 
     return await refs(outgoing), await refs(incoming)
+
+
+async def _doc_pages(raw_kb: str, doc_id: str) -> tuple[dict | None, dict | None, list[str]]:
+    """A document's abstract (expand L0), its overview page, and the ids of its pages that carry wiki links.
+
+    Entity extraction links a document's L1 page (overview or structure) to its entities.
+    """
+
+    abstract = await da().expand(raw_kb, doc_id, "L0")
+    overview = await da().overview(raw_kb, doc_id, (abstract or {}).get("pageId"))
+    l1 = await da().expand(raw_kb, doc_id, "L1")
+    candidates = ((abstract or {}).get("pageId"), (overview or {}).get("id"), (l1 or {}).get("pageId"))
+    return abstract, overview, list(dict.fromkeys(p for p in candidates if p))
+
+
+async def _graph_slugs(raw_kb: str, graph: dict, titles: dict[str, str]) -> dict[str, str]:
+    """DA page id -> contract slug of the nodes of DA's page graph.
+
+    A document's node names its document. Older platform builds draw one node per page
+    without it: those document pages are looked up, at most ``MAX_PAGE_LOOKUPS`` of them.
+    """
+
+    slugs: dict[str, str] = {}
+    unnamed: list[str] = []
+    for n in graph.get("nodes") or []:
+        page_id, kind = n.get("id"), n.get("type")
+        if not page_id:
+            continue
+        if kind in mapping.WIKI_TYPE:
+            slugs[page_id] = mapping.page_slug(kind, page_id)
+        elif n.get("docId"):
+            slugs[page_id] = mapping.summary_slug(n["docId"])
+        else:
+            unnamed.append(page_id)
+    refs = await _page_refs(raw_kb, unnamed[:MAX_PAGE_LOOKUPS], titles)
+    slugs.update({page_id: ref["slug"] for page_id, ref in refs.items() if ref})
+    return slugs
+
+
+async def _center_links(raw_kb: str, center: str, nodes: dict[str, dict], slugs: dict[str, str],
+                        titles: dict[str, str]) -> tuple[dict[str, dict], list[tuple[str, str]]]:
+    """(pages to add, links) of a graph centre, read from the centre's own pages.
+
+    DA's graph keeps only its most linked pages, so it may lack the centre or some of its neighbours.
+    """
+
+    parsed = mapping.parse_slug(center)
+    if parsed is None:
+        return {}, []
+    kind, item_id = parsed
+    added: dict[str, dict] = {}
+    if kind == "summary":
+        if center not in nodes:
+            return {}, []
+        pages = await _wiki_raw(raw_kb, (await _doc_pages(raw_kb, item_id))[2])
+    else:
+        pages = [p for p in await _wiki_raw(raw_kb, [item_id]) if p.get("pageType") == kind]
+        if not pages:
+            return {}, []
+        added[center] = {"title": mapping.page_title(pages[0].get("title") or ""),
+                         "page_type": mapping.WIKI_TYPE[kind]}
+    outgoing, incoming = mapping.link_ends(pages)
+    unnamed = [p for p in dict.fromkeys(outgoing + incoming) if p not in slugs][:MAX_PAGE_LOOKUPS]
+    named = dict(slugs)
+    for page_id, ref in (await _page_refs(raw_kb, unnamed, titles)).items():
+        if ref:
+            named[page_id] = ref["slug"]
+            # a document's summary page exists only for a ready document, which ``nodes`` already holds
+            if ref["page_type"] != "summary":
+                added.setdefault(ref["slug"], {"title": ref["title"], "page_type": ref["page_type"]})
+    edges = [(center, named[p]) for p in outgoing if p in named] + [(named[p], center) for p in incoming if p in named]
+    return added, edges
 
 
 async def _wiki_kb(kb_id: str) -> str:
@@ -938,7 +1210,9 @@ def _wiki_router() -> APIRouter:
     @router.get("/status")
     async def wiki_status(kb_id: str) -> dict:
         raw_kb = await _wiki_kb(kb_id)
-        docs, reports, graph_pages = await asyncio.gather(da().documents(raw_kb), _reports(raw_kb), _graph_pages(raw_kb))
+        docs, reports, graph_pages = await asyncio.gather(
+            da().documents(raw_kb), _reports(raw_kb), _graph_pages(raw_kb)
+        )
         statuses = [mapping.doc_status(d) for d in docs]
         ready = [d for d in docs if d.get("status") == "ready"]
         pages = {"summary": len(ready)}
@@ -949,33 +1223,48 @@ def _wiki_router() -> APIRouter:
         stamps = [str(d.get("updated_at")) for d in ready if d.get("updated_at")]
         stamps += [str(r.get("updatedAt")) for r in reports if r.get("updatedAt")]
         failed = [d for d in docs if mapping.doc_status(d) == "failed"]
+        # DA caps its page graph (500 nodes): the entity and concept counts are then only those it returned
+        partial = bool((await da().graph(raw_kb)).get("truncated"))
         return {
-            "enabled": True, "pages": pages, "updated_at": max(stamps, default=None),
-            "documents": {s: statuses.count(s) for s in ("completed", "processing", "pending", "failed") if s in statuses},
+            "enabled": True,
+            "pages": pages,
+            **({"partial": True} if partial else {}),
+            "updated_at": max(stamps, default=None),
+            "documents": {
+                s: statuses.count(s) for s in ("completed", "processing", "pending", "failed") if s in statuses
+            },
             "pending_jobs": 0,
-            "errors": [{"id": ids().out(d["id"]), "title": mapping.doc_title(d), "wiki_error": d.get("processing_error")}
-                       for d in failed[:10]],
+            "errors": [
+                {"id": ids().out(d["id"]), "title": mapping.doc_title(d), "wiki_error": d.get("processing_error")}
+                for d in failed[:10]
+            ],
         }
 
     @router.get("/pages")
     async def wiki_pages(
-        kb_id: str, type: str | None = Query(None, pattern="^(summary|entity|concept|index)$"), q: str | None = None,
+        kb_id: str, page_type: str | None = Query(None, alias="type", pattern="^(summary|entity|concept|index)$"),
+        q: str | None = None,
         limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0),
     ) -> dict:
         raw_kb = await _wiki_kb(kb_id)
-        ready = [d for d in await da().documents(raw_kb) if d.get("status") == "ready"] if type in (None, "summary") else []
-        reports = await _reports(raw_kb) if type in (None, "concept") else []
-        graph_pages = [p for p in await _graph_pages(raw_kb) if type in (None, mapping.WIKI_TYPE[p["type"]])] \
-            if type in (None, "entity", "concept") else []
+        ready = (
+            [d for d in await da().documents(raw_kb) if d.get("status") == "ready"]
+            if page_type in (None, "summary") else []
+        )
+        reports = await _reports(raw_kb) if page_type in (None, "concept") else []
+        graph_pages = [p for p in await _graph_pages(raw_kb) if page_type in (None, mapping.WIKI_TYPE[p["type"]])] \
+            if page_type in (None, "entity", "concept") else []
         ready.sort(key=mapping.doc_title)
-        others = [("report", r, r.get("title") or "") for r in reports] + [(p["type"], p, p["title"]) for p in graph_pages]
-        others.sort(key=lambda o: (o[0] != "entity", mapping._page_title(o[2])))
+        others = [("report", r, r.get("title") or "") for r in reports] + [
+            (p["type"], p, p["title"]) for p in graph_pages
+        ]
+        others.sort(key=lambda item: (item[0] != "entity", mapping.page_title(item[2])))
         summaries: dict[str, str | None] = {}
         if q:
             needle = q.lower()
             summaries = await da().summaries(raw_kb, ready)
             ready = [d for d in ready if _mentions(needle, mapping.doc_title(d), summaries.get(d["id"]))]
-            others = [o for o in others if needle in o[2].lower()]
+            others = [item for item in others if needle in item[2].lower()]
         rows: list[tuple[str, dict]] = [("summary", d) for d in ready] + [(kind, page) for kind, page, _ in others]
         window = rows[offset:offset + limit]
         if not q:
@@ -993,20 +1282,16 @@ def _wiki_router() -> APIRouter:
         kind, item_id = parsed
         docs = await da().documents(raw_kb)
         titles = {d["id"]: mapping.doc_title(d) for d in docs}
+        by_id = {d["id"]: d for d in docs}
         if kind == "summary":
             doc = next((d for d in docs if d["id"] == item_id and d.get("status") == "ready"), None)
             if doc is None:
                 raise not_found("Wiki 页面")
-            abstract = await da().expand(raw_kb, item_id, "L0")
-            overview = await da().overview(raw_kb, item_id, (abstract or {}).get("pageId"))
-            summary = (abstract or {}).get("content") or ""
-            # entity extraction links a document's L1 page (overview or structure) to its entities
-            l1 = await da().expand(raw_kb, item_id, "L1")
-            candidates = ((abstract or {}).get("pageId"), (overview or {}).get("id"), (l1 or {}).get("pageId"))
-            page_ids = list(dict.fromkeys(p for p in candidates if p))
+            abstract, overview, page_ids = await _doc_pages(raw_kb, item_id)
+            summary = mapping.unfence((abstract or {}).get("content") or "")
             own = mapping.summary_slug(item_id)
-            links_to, linked_from = await _links(raw_kb, page_ids, own, titles)
-            sources = [{"id": ids().out(item_id), "title": titles[item_id], "file_name": doc.get("filename")}]
+            links_to, linked_from = await _links(raw_kb, await _wiki_raw(raw_kb, page_ids), own, titles)
+            sources = [mapping.wiki_source(item_id, titles[item_id], doc.get("filename"), doc, ids())]
             item = mapping.summary_item(doc, ids(), summary)
             content = (overview or {}).get("content") or summary
             return mapping.wiki_page(item, raw_kb, content, ids(), links_to=links_to, linked_from=linked_from,
@@ -1020,19 +1305,27 @@ def _wiki_router() -> APIRouter:
         # DA falls back to a page whose title contains the path; only the page itself counts
         if not page or page.get("id") != item_id or page.get("pageType") != kind:
             raise not_found("Wiki 页面")
-        links_to, linked_from = await _links(raw_kb, [item_id], slug, titles)
+        links_to, linked_from = await _links(raw_kb, [page], slug, titles)
         sources = []
         if kind == "report" and await da().serves("reports"):
             found = await da().json("GET", f"/reports/{segment(item_id)}/sources", api=REPORTS) or {}
-            sources = [{"id": ids().out(s["docId"]), "title": titles.get(s["docId"]) or s.get("originalName") or s["docId"],
-                        "file_name": s.get("originalName")} for s in found.get("sources") or [] if s.get("docId")]
+            sources = [
+                mapping.wiki_source(
+                    s["docId"],
+                    titles.get(s["docId"]) or s.get("originalName") or s["docId"],
+                    s.get("originalName"),
+                    by_id.get(s["docId"]),
+                    ids(),
+                )
+                for s in found.get("sources") or []
+                if s.get("docId")
+            ]
         elif kind != "report":
             # an entity's sources are the documents that mention it
-            by_id = {d["id"]: d for d in docs}
             mentioned = [r["slug"].split("/", 1)[1] for r in linked_from + links_to if r["page_type"] == "summary"]
-            sources = [{"id": ids().out(doc_id), "title": titles[doc_id], "file_name": by_id[doc_id].get("filename")}
+            sources = [mapping.wiki_source(doc_id, titles[doc_id], by_id[doc_id].get("filename"), by_id[doc_id], ids())
                        for doc_id in mentioned if doc_id in by_id]
-        content = page.get("content") or ""
+        content = mapping.unfence(page.get("content") or "")
         item = mapping.page_item(kind, page, ids(), summary=mapping.plain_snippet(content), sources=len(sources))
         return mapping.wiki_page(item, raw_kb, content, ids(), links_to=links_to, linked_from=linked_from,
                                  sources=sources)
@@ -1043,32 +1336,22 @@ def _wiki_router() -> APIRouter:
         docs, reports, graph = await asyncio.gather(da().documents(raw_kb), _reports(raw_kb), da().graph(raw_kb))
         nodes = {mapping.summary_slug(d["id"]): {"title": mapping.doc_title(d), "page_type": "summary"}
                  for d in docs if d.get("status") == "ready"}
-        nodes.update({mapping.page_slug("report", r["id"]): {"title": mapping._page_title(r.get("title") or ""),
+        nodes.update({mapping.page_slug("report", r["id"]): {"title": mapping.page_title(r.get("title") or ""),
                                                              "page_type": "concept"} for r in reports})
-        kinds = {n.get("id"): n.get("type") for n in graph.get("nodes") or []}
         for n in graph.get("nodes") or []:
             if n.get("type") in ("entity", "concept"):
-                nodes[mapping.page_slug(n["type"], n["id"])] = {"title": mapping._page_title(n.get("label") or ""),
+                nodes[mapping.page_slug(n["type"], n["id"])] = {"title": mapping.page_title(n.get("label") or ""),
                                                                "page_type": mapping.WIKI_TYPE[n["type"]]}
         titles = {d["id"]: mapping.doc_title(d) for d in docs}
-        slugs: dict[str, str | None] = {}
-
-        async def slug_of(page_id: str) -> str | None:
-            if page_id not in slugs:
-                kind = kinds.get(page_id)
-                if kind in mapping.WIKI_TYPE:
-                    slugs[page_id] = mapping.page_slug(kind, page_id)
-                else:
-                    # a document's page (abstract, overview, ...): its document is the node
-                    ref = await _page_ref(raw_kb, page_id, titles) if len(slugs) < MAX_LINKED_PAGES * 4 else None
-                    slugs[page_id] = ref["slug"] if ref else None
-            return slugs[page_id]
-
-        edges = []
-        for e in graph.get("edges") or []:
-            source, target = await slug_of(e.get("source")), await slug_of(e.get("target"))
-            if source and target:
-                edges.append((source, target))
+        slugs = await _graph_slugs(raw_kb, graph, titles)
+        edges = [(slugs[e["source"]], slugs[e["target"]]) for e in graph.get("edges") or []
+                 if e.get("source") in slugs and e.get("target") in slugs]
+        if center and graph.get("truncated"):
+            added, center_edges = await _center_links(raw_kb, center, nodes, slugs, titles)
+            for slug, node in added.items():
+                nodes.setdefault(slug, node)
+            edges += center_edges
+        # link counts are taken within DA's graph; a truncated one holds only DA's most linked pages
         return mapping.graph_view(nodes, edges, center, limit)
 
     return router
@@ -1129,9 +1412,17 @@ def _request_outcome(action: str, record: dict | None) -> dict:
         done = sum(r.get("status") == "regenerated" for r in rows)
         failed = sum(str(r.get("status") or "").startswith("failed") for r in rows)
         message = f"重新生成 {done} 篇" + (f"，{failed} 篇失败" if failed else "")
-        report = {"items": [{"文档": r.get("filename"),
-                             "结果": SUMMARY_RESULT.get(r.get("status"), str(r.get("status") or "").replace("failed:", "失败："))}
-                            for r in rows]}
+        report = {
+            "items": [
+                {
+                    "文档": r.get("filename"),
+                    "结果": SUMMARY_RESULT.get(
+                        r.get("status"), str(r.get("status") or "").replace("failed:", "失败：")
+                    ),
+                }
+                for r in rows
+            ]
+        }
         return {"status": "completed", "message": message, "finished": record.get("finished"), "report": report}
     message = f"已用 {result.get('provider')}（{result.get('dimension')} 维）重建" if result.get("provider") else None
     return {"status": "completed", "message": message, "finished": record.get("finished")}
@@ -1178,7 +1469,9 @@ async def _preprocess_status(raw_kb: str) -> tuple[dict, datetime]:
     """DA's preprocess status and DA's time (the start of a run is on DA's clock too)."""
 
     response = await da().send("GET", f"/kbs/{segment(raw_kb, '知识库')}/preprocess/status")
-    return (response.json() if response.content else {}) or {}, jobs.started_at(response.headers.get("date")) + timedelta(seconds=1)
+    return (response.json() if response.content else {}) or {}, jobs.started_at(
+        response.headers.get("date")
+    ) + timedelta(seconds=1)
 
 
 async def _start_kb_action(action: str, raw_kb: str) -> str:
@@ -1237,23 +1530,26 @@ async def _view_kb(view: str, raw_kb: str) -> Response:
 
 
 async def _view_doc(view: str, raw_doc: str) -> Response:
+    """The document views of ``offering.VIEWS``: DA's L1 as DocTags, its L2, and an image's description and OCR text."""
+
     kb_id = await da().kb_of(raw_doc)
-    if view == "overview":
-        page = await da().overview(kb_id, raw_doc)
-        if not page or not page.get("content"):
-            raise ProviderError(404, "not_found", "这篇文档没有概览")
-        return PlainTextResponse(page["content"], media_type="text/markdown; charset=utf-8")
-    base = f"/kbs/{segment(kb_id)}/documents/{segment(raw_doc)}"
-    if view == "structure_map":
-        data = await da().json("GET", f"{base}/structure-map", api=PREVIEW) or {}
-        rows = mapping.structure_rows(data.get("structureMap") or [], ids())
-        if not rows:
-            raise ProviderError(404, "not_found", "这篇文档没有结构信息")
-        return JSONResponse({"items": rows})
-    found = mapping.media_view(await da().json("GET", f"{base}/media-metadata") or {})
-    if found is None:
-        raise ProviderError(404, "not_found", "这篇文档不是音视频或图片")
-    return JSONResponse(found)
+    if view == "doctags":
+        text = await da().doctags(kb_id, raw_doc)
+        if not text:
+            raise ProviderError(404, "not_found", "这篇文档没有 DocTags")
+        return JSONResponse({"text": text})
+    if view == "raw":
+        found = await da().expand(kb_id, raw_doc, "L2")
+        if not found or not found.get("content"):
+            raise ProviderError(404, "not_found", "这篇文档还没有 L2 内容")
+        return JSONResponse(await asyncio.to_thread(mapping.raw_view, found["content"], found.get("source")))
+    file_type = da().doc_types.get(raw_doc)
+    if file_type is None:
+        file_type = ((await da().locate(raw_doc))[1].get("file_type") or "").lower()
+    info = mapping.image_info(await da().raw_json(kb_id, raw_doc)) if file_type in mapping.IMAGE_TYPES else None
+    if not info:
+        raise ProviderError(404, "not_found", "这张图片还没有识别结果")
+    return JSONResponse(info)
 
 
 async def _settings_raw() -> dict:
@@ -1351,12 +1647,16 @@ def _extended_router() -> APIRouter:
         result = await da().json("POST", f"/kbs/{segment(raw_kb, '知识库')}/preprocess/cancel") or {}
         if not result.get("cancelled"):
             raise ProviderError(409, "not_cancellable", "没有正在运行的预处理")
-        record = da().jobs.get(raw_job) or da().remember(raw_job, {"action": "preprocess", "kb": raw_kb, "started": started})
+        record = da().jobs.get(raw_job) or da().remember(
+            raw_job, {"action": "preprocess", "kb": raw_kb, "started": started}
+        )
         record["cancelled"] = True
         return await _job(raw_job)
 
     @router.get("/kbs/{kb_id}/jobs")
-    async def list_jobs(kb_id: str, status: str | None = Query(None, pattern="^(queued|running|completed|failed|cancelled)$")) -> dict:
+    async def list_jobs(
+        kb_id: str, status: str | None = Query(None, pattern="^(queued|running|completed|failed|cancelled)$")
+    ) -> dict:
         raw_kb = ids().inp(kb_id, "知识库")
         if "jobs" not in (await da().offer())["features"]:
             raise ProviderError(501, "unsupported", f"{get_settings().label}没有任务")
@@ -1399,7 +1699,7 @@ def _extended_router() -> APIRouter:
         changes = backend_settings.changes(schema, backend_settings.values(raw), patch)
         if changes:
             await _apply_settings(changes, raw)
-            da()._schema = None
+            da().clear_settings_schema()
             raw = await _settings_raw()
         return backend_settings.values(raw)
 
@@ -1461,14 +1761,17 @@ def _extended_router() -> APIRouter:
             text = await da().l1(kb_id, raw) if fmt == "md" else ""
             if not text:
                 raise ProviderError(404, "not_found", f"这篇文档没有可导出的 {fmt}") from exc
-            return Response(text, media_type="text/markdown; charset=utf-8", headers={"content-disposition": disposition})
+            return Response(
+                text, media_type="text/markdown; charset=utf-8", headers={"content-disposition": disposition}
+            )
         return _relay(upstream, set(), extra={"content-disposition": disposition})
 
     # ---- folders ----
 
     @router.get("/kbs/{kb_id}/folders")
     async def list_folders(kb_id: str) -> dict:
-        return {"items": mapping.folders(await da().documents(ids().inp(kb_id, "知识库")))}
+        docs = await da().documents(ids().inp(kb_id, "知识库"))
+        return {"items": mapping.folders(docs), "stats": mapping.document_stats(docs)}
 
     @router.delete("/kbs/{kb_id}/folders", status_code=204)
     async def delete_folder(kb_id: str, path: str = "") -> Response:

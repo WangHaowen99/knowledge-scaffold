@@ -9,11 +9,12 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
 WORKDIR /app
 RUN pip install --no-cache-dir \
       "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30,<1.0" "httpx>=0.27,<1.0" \
-      "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9"
+      "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9" "asyncpg>=0.29,<0.31"
 
 # Build with: docker build --build-context provider-kit=<kb-suite>/service/provider-kit \
 #   --build-context kb-service=<kb-suite>/service/kb-service <kb-suite>/service/da-kb-adapter
-# From kb-service only kb_service.text_structure (and chunking) is used, so it goes in without dependencies.
+# From kb-service only modules that need nothing beyond the standard library are used
+# (text_structure, chunking, wiki.links), so it goes in without dependencies.
 COPY --from=provider-kit . /opt/src/provider-kit
 COPY --from=kb-service pyproject.toml /opt/src/kb-service/pyproject.toml
 COPY --from=kb-service kb_service /opt/src/kb-service/kb_service

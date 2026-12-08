@@ -49,11 +49,13 @@ if ! docker network inspect "${EXTERNAL_AUTH_NETWORK}" >/dev/null 2>&1; then
 fi
 NETWORK_LABEL="$(docker network inspect "${EXTERNAL_AUTH_NETWORK}" \
     --format '{{index .Labels "auth.shared"}}' 2>/dev/null || true)"
+AUTH_OWNER_DIR="${ONTO_MODELING_AUTH_OWNER_DIR:-${SCRIPT_DIR}/../onto-auth}"
 if [ "${NETWORK_LABEL}" != true ] && \
         ! docker container inspect onto-agent-backend \
             --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' \
-            2>/dev/null | grep -Fx "${EXTERNAL_AUTH_NETWORK}" >/dev/null; then
-    echo '共享 Docker 网络不是独立 Auth 网络，也未连接已安装的 Consumer' >&2
+            2>/dev/null | grep -Fx "${EXTERNAL_AUTH_NETWORK}" >/dev/null && \
+        ! python3 ./auth_network_owner.py "${EXTERNAL_AUTH_NETWORK}" "${AUTH_OWNER_DIR}"; then
+    echo '共享 Docker 网络未通过独立 Auth 归属校验，也未连接已安装的 Consumer' >&2
     exit 1
 fi
 if [ "${VERIFY_ONLY}" -eq 0 ]; then

@@ -77,7 +77,10 @@ class ChunkStats:
         return known.value if known else None
 
     def doc_count(self, doc: dict) -> int | None:
-        """The chunk count of a WeKnora document as counted by the last refresh; None if not counted or changed since."""
+        """Return the chunk count from the last refresh.
+
+        Return None if the document was not counted or has changed since.
+        """
 
         kb_id = str(doc.get("knowledge_base_id") or "")
         cached = self._settled.get(kb_id, {}).get(str(doc.get("id")))

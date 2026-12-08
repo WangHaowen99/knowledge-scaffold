@@ -49,6 +49,12 @@ def doc_config(doc: dict) -> kb_config.KbConfig:
     return kb_config.load(doc.get("kb_config"), doc.get("process_overrides"))
 
 
+# columns of a chunk row as the pipeline builds it, in order
+CHUNK_COLUMNS = (
+    "id", "tenant_id", "kb_id", "document_id", "attempt", "seq", "chunk_type", "content",
+    "context_header", "start_offset", "end_offset", "line_start", "anchor_id", "source_locators",
+)
+
 async def _load_current(doc_id: str, attempt: int) -> dict:
     row = await db.pool().fetchrow(
         "SELECT d.*, k.config AS kb_config FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id"
@@ -208,11 +214,16 @@ async def _ingest(job: jobs.Job, doc_id: str, attempt: int) -> None:
         )
         for c in chunks
     ]
-    await db.pool().executemany(
+    # one statement per batch: without a mutable segment each statement writes its own BM25 segment
+    await db.pool().execute(
         "INSERT INTO chunks (id, tenant_id, kb_id, document_id, attempt, seq, chunk_type, content,"
         " context_header, start_offset, end_offset, line_start, anchor_id, source_locators)"
-        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
-        rows,
+        " SELECT id, tenant_id, kb_id, document_id, attempt, seq, chunk_type, content,"
+        " context_header, start_offset, end_offset, line_start, anchor_id, source_locators"
+        " FROM jsonb_to_recordset($1::jsonb) AS r(id text, tenant_id text, kb_id text, document_id text,"
+        " attempt integer, seq integer, chunk_type text, content text, context_header text,"
+        " start_offset integer, end_offset integer, line_start integer, anchor_id text, source_locators jsonb)",
+        [dict(zip(CHUNK_COLUMNS, row)) for row in rows],
     )
 
     # 3. embed + index (skipped for wiki-only knowledge bases)
@@ -227,9 +238,13 @@ async def _ingest(job: jobs.Job, doc_id: str, attempt: int) -> None:
                 raise jobs.RetryLater(str(exc)) from exc
             await _fail(doc_id, attempt, "embedding_failed", str(exc))
             return
-        await db.pool().executemany(
-            "UPDATE chunks SET embedding = $2::halfvec, dimension = $3 WHERE id = $1",
-            [(row[0], vector_literal(vec), len(vec)) for row, vec in zip(rows, vectors)],
+        await db.pool().execute(
+            "UPDATE chunks c SET embedding = r.embedding::halfvec, dimension = r.dimension"
+            " FROM jsonb_to_recordset($1::jsonb) AS r(id text, embedding text, dimension integer) WHERE c.id = r.id",
+            [
+                {"id": row[0], "embedding": vector_literal(vec), "dimension": len(vec)}
+                for row, vec in zip(rows, vectors)
+            ],
         )
     questions_on = rag and cfg.questions.enabled
 
@@ -379,7 +394,7 @@ async def handle_summary(job: jobs.Job) -> None:
 async def handle_delete(job: jobs.Job) -> None:
     doc_id = job.document_id or ""
     row = await db.pool().fetchrow(
-        "SELECT d.tenant_id, d.kb_id, d.title, k.config AS kb_config"
+        "SELECT d.tenant_id, d.kb_id, d.title, k.config AS kb_config, k.deleted_at AS kb_deleted"
         " FROM documents d JOIN knowledge_bases k ON k.id = d.kb_id WHERE d.id = $1",
         doc_id,
     )
@@ -387,14 +402,13 @@ async def handle_delete(job: jobs.Job) -> None:
         return
     cfg = kb_config.load(row["kb_config"])
     has_pages = await db.pool().fetchval(
-        "SELECT EXISTS (SELECT 1 FROM wiki_pages WHERE kb_id = $1 AND $2 = ANY(source_doc_ids)"
-        " AND deleted_at IS NULL)",
+        "SELECT EXISTS (SELECT 1 FROM wiki_pages WHERE kb_id = $1 AND $2 = ANY(source_doc_ids) AND deleted_at IS NULL)",
         row["kb_id"],
         doc_id,
     )
     async with db.pool().acquire() as conn:
         async with conn.transaction():
-            if has_pages:
+            if has_pages and not row["kb_deleted"]:
                 await jobs.enqueue(
                     conn,
                     jobs.KIND_WIKI_RETRACT,
@@ -402,7 +416,7 @@ async def handle_delete(job: jobs.Job) -> None:
                     kb_id=row["kb_id"],
                     payload={"title": row["title"]},
                 )
-            if cfg.profile.enabled:
+            if cfg.profile.enabled and not row["kb_deleted"]:
                 await jobs.enqueue_kb_once(conn, jobs.KIND_PROFILE, row["kb_id"], delay_s=30)
     await db.pool().execute("DELETE FROM chunks WHERE document_id = $1", doc_id)
     await db.pool().execute("DELETE FROM document_assets WHERE document_id = $1", doc_id)

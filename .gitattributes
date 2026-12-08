@@ -1,8 +1,8 @@
 *.sh text eol=lf
+*.patch text eol=lf whitespace=-blank-at-eol
 modeling/onto-modeling/backend/app/governance/bin/onto-agent-cli text eol=lf
 modeling/onto-modeling/backend/app/governance/bin/onto-agent-shell text eol=lf
 modeling/onto-modeling/backend/app/kernel_guards/githooks/pre-commit text eol=lf
 modeling/onto-modeling/backend/app/kernel_guards/githooks/commit-msg text eol=lf
 Dockerfile text eol=lf
 **/Dockerfile text eol=lf
-kb-suite/deploy/compose/da/patches/*.patch text eol=lf

@@ -15,7 +15,7 @@ CONTEXT_OVERFLOW = re.compile(
     r'context[_ ]length|maximum context|context window|too many tokens|prompt is too long|input is too long'
     r'|reduce the length|exceeds? the (?:model|maximum)|上下文长度|超出.{0,8}(?:上下文|长度)|输入过长', re.IGNORECASE)
 # A dependency's machine-readable error code, e.g. consumer's ontology_name_conflict; only a bare identifier is kept.
-UPSTREAM_CODE = re.compile(r'"error_code"\s*:\s*"([a-z][a-z0-9_]{2,63})"')
+UPSTREAM_CODE = re.compile(r'"error_code"\s*:\s*"([a-zA-Z][a-zA-Z0-9_]{2,63})"')
 
 
 class Failure(Exception):
@@ -84,7 +84,8 @@ ENVIRONMENT = ('EVAL_AUTH_URL', 'EVAL_AUTH_ISSUER', 'EVAL_HUB_URL', 'EVAL_HUB_SE
                'EVAL_JUDGE_ALLOWED_HOSTS', 'EVAL_FEEDBACK_ENABLED', 'EVAL_FLYWHEEL_SERVICE_TOKEN',
                'EVAL_NOTIFY_FEEDBACK_RUNS', 'EVAL_FEEDBACK_RETENTION_DAYS', 'EVAL_FEEDBACK_WINDOW_DAYS',
                'EVAL_FEEDBACK_L1_MIN_USERS', 'EVAL_FEEDBACK_L1_MIN_DOWNVOTES', 'EVAL_FEEDBACK_SEAL_CLUSTERS',
-               'EVAL_FEEDBACK_SEAL_IDLE_MINUTES')
+               'EVAL_FEEDBACK_SEAL_IDLE_MINUTES', 'EVAL_MAX_CONCURRENT_TASKS', 'EVAL_MAX_QUEUED_TASKS',
+               'EVAL_MAX_CONCURRENT_CASES', 'EVAL_MAX_PREPARING_TASKS')
 
 
 @dataclass
@@ -121,6 +122,10 @@ class Config:
     feedback_min_downvotes: str = ''
     feedback_seal_clusters: str = ''
     feedback_seal_idle_minutes: str = ''
+    max_concurrent_tasks: str = ''
+    max_queued_tasks: str = ''
+    max_concurrent_cases: str = ''
+    max_preparing_tasks: str = ''
 
     def number(self, field, default):
         """A positive integer setting; empty or invalid values fall back to the default."""
@@ -206,7 +211,7 @@ class Identity:
         if not isinstance(value, dict) or not isinstance(value.get('sub'), str) or not 0 < len(value['sub']) <= 256:
             raise Failure('invalid_identity', '身份验证失败', 401, 'authorization')
         if value.get('password_change_required'):
-            raise Failure('account_action_required', '请返回建模或消费页面修改初始密码，重新登录后再打开评测', 403, 'authorization')
+            raise Failure('account_action_required', '请先在账号设置中修改初始密码，重新登录后再打开评测', 403, 'authorization')
         return {'subject': digest([self.config.issuer or self.config.auth_url.rstrip('/'), value['sub']]),
                 'username': value['sub'], 'role': value.get('role', '')}
 

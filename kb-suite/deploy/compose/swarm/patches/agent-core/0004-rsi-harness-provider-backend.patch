@@ -1,0 +1,1484 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 21:15:57 +0800
+Subject: [PATCH] =?UTF-8?q?feat(rsi):=20=E6=96=B0=E5=A2=9E=20harness=5Fpro?=
+ =?UTF-8?q?vider=20=E6=89=A7=E8=A1=8C=E5=90=8E=E7=AB=AF=EF=BC=8C=E8=AE=A9?=
+ =?UTF-8?q?=20RSI=20=E7=94=A8=E4=B8=89=E6=96=B9=20provider=20=E7=AD=94?=
+ =?UTF-8?q?=E9=A2=98?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- evaluator.backend 新增 harness_provider：每题按名字现拉起一个 harness
+  provider，start → send(题目) → 读到终态 → stop，回答按原生形状交给原有判分
+- 候选插件只交提示词段，渲染后接在专家模板人设提示之后（extra_system_prompt）；
+  空插件时系统提示与对话一致。插件带工具、MCP、护栏、技能时整轮失败
+- 编排器在该后端下只开放 prompt 动作组；采纳阈值与判分方式不变
+- provider 限流、不可用、网络超时按可重试的基础设施错误处理；鉴权、配额、
+  进程启动失败直接停止评测；智能体自身失败与超过单题时限只记本题失败
+- 宿主经 HarnessProviderExecutionBackend(environment=…) 注入每题的
+  HarnessContext.env，不落盘；TeamEvaluator 可传入宿主装配的后端
+- 观察到的工具调用写成原生同形的角色轨迹，供诊断使用
+- 非 harness_provider 后端的评测指纹不变，已有任务可续跑
+---
+ .agents/agent-docs/INDEX.md                   |   9 +
+ ...61130_2114_rsi-harness-provider-backend.md |  85 ++++
+ .agents/agent-docs/features/INDEX.md          |   9 +
+ openjiuwen/rsi/harness_rsi/config/__init__.py |   2 +
+ openjiuwen/rsi/harness_rsi/config/config.py   |  72 ++-
+ .../rsi/harness_rsi/evaluator/__init__.py     |   8 +
+ .../rsi/harness_rsi/evaluator/case_backend.py |  12 +-
+ .../harness_rsi/evaluator/provider_backend.py | 458 ++++++++++++++++++
+ .../harness_rsi/evaluator/team_evaluator.py   |  20 +-
+ .../resource/orchestrating.default.yaml       |   8 +
+ .../harness_rsi/single_harness/iterative.py   |  32 +-
+ .../rsi/test_harness_provider_backend.py      | 442 +++++++++++++++++
+ 12 files changed, 1143 insertions(+), 14 deletions(-)
+ create mode 100644 .agents/agent-docs/features/F_20261130_2114_rsi-harness-provider-backend.md
+ create mode 100644 openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py
+ create mode 100644 tests/unit_tests/rsi/test_harness_provider_backend.py
+
+diff --git a/.agents/agent-docs/INDEX.md b/.agents/agent-docs/INDEX.md
+index 76281ca4..02d99255 100644
+--- a/.agents/agent-docs/INDEX.md
++++ b/.agents/agent-docs/INDEX.md
+@@ -52,6 +52,7 @@ generated: true
+ | [harness/tools/browser_move/decision](#module-harness-tools-browser_move-decision) |
+ | [harness/tools/subagent](#module-harness-tools-subagent) |
+ | [harness_providers](#module-harness_providers) |
++| [rsi/harness_rsi](#module-rsi-harness_rsi) |
+ | [symphony/shared/fingerprint](#module-symphony-shared-fingerprint) |
+ | [tests/unit_tests/agent/react_agent](#module-tests-unit_tests-agent-react_agent) |
+ | [未分类](#module-unclassified) |
+@@ -710,6 +711,14 @@ generated: true
+ | [D-20261110-1839-leader-external-harness](designs/active/D-20261110-1839-leader-external-harness/design.md) | D | Leader 三方 Harness 插拔设计方案 | alan_cheng | — |
+ | [F_20261104_1638_drop-llm-span-cost-attrs](features/F_20261104_1638_drop-llm-span-cost-attrs.md) | F | LLM span 去掉 usage cost 属性（openjiuwen.gen_ai.usage.*_cost） | weixin_39960157 | 无独立 D：纯删减类变更（去掉一处已定属性的发射），无方案级取舍需要独立设计；键的引入背景与命名迁移见 |
+ 
++<a id="module-rsi-harness_rsi"></a>
++
++## rsi/harness_rsi
++
++| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
++|---|---|---|---|---|
++| [F_20261130_2114_rsi-harness-provider-backend](features/F_20261130_2114_rsi-harness-provider-backend.md) | F | RSI 用三方 harness provider 答题：harness_provider 执行后端 | kb-suite | 无独立 D：宿主（JiuwenSwarm 的 RSI 页）要优化三方专家的提示词；方案由宿主侧评审，本仓无独立 D 文档。 |
++
+ <a id="module-symphony-shared-fingerprint"></a>
+ 
+ ## symphony/shared/fingerprint
+diff --git a/.agents/agent-docs/features/F_20261130_2114_rsi-harness-provider-backend.md b/.agents/agent-docs/features/F_20261130_2114_rsi-harness-provider-backend.md
+new file mode 100644
+index 00000000..eb828e4f
+--- /dev/null
++++ b/.agents/agent-docs/features/F_20261130_2114_rsi-harness-provider-backend.md
+@@ -0,0 +1,85 @@
++---
++id: F_20261130_2114_rsi-harness-provider-backend
++title: RSI 用三方 harness provider 答题：harness_provider 执行后端
++type: F
++author: kb-suite
++author_email: kb-suite@example.com
++date: 2026-11-30
++designs: []
++design_note: 宿主（JiuwenSwarm 的 RSI 页）要优化三方专家的提示词；方案由宿主侧评审，本仓无独立 D 文档。
++modules:
++  - openjiuwen/rsi/harness_rsi
++files:
++  - openjiuwen/rsi/harness_rsi/config/config.py
++  - openjiuwen/rsi/harness_rsi/config/__init__.py
++  - openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py
++  - openjiuwen/rsi/harness_rsi/evaluator/case_backend.py
++  - openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py
++  - openjiuwen/rsi/harness_rsi/evaluator/__init__.py
++  - openjiuwen/rsi/harness_rsi/single_harness/iterative.py
++  - openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml
++  - tests/unit_tests/rsi/test_harness_provider_backend.py
++---
++
++# RSI 用三方 harness provider 答题：harness_provider 执行后端
++
++## 关联依据
++
++- 设计：无独立 D 文档（见 frontmatter `design_note`）。
++- spec：RSI 没有既有 spec；`harness_providers` 的契约（`S_19_harness-providers`）未改。
++- 日期：2026-11-30。
++- 实际实施范围：`evaluator.backend` 新增取值 `harness_provider`。RSI 的判分、诊断、改插件、采纳规则都不变，只换「答一道题」这一层。
++
++## 决策归属与关系
++
++新决定。`case_backend.build_backend` 原注释「RSI deliberately exposes only the standalone Harness backend」的限制由本记录放宽：`single_harness` 保持原样，新增后端只在配置显式选择时生效。
++
++## 实际实现与开发决策
++
++- **每题现拉起一个 provider**：`create_harness(模板, provider=…)` → `start` → `send(题目)` → 读 `turn_events` 到终态 → `stop`。和原生后端每题现建 DeepAgent 一样，题与题互不影响。
++- **候选插件只交提示词段**：渲染后经 `build_harness_context(extra_system_prompt=…)` 接在专家模板的人设提示后面，就是宿主在对话里追加系统提示的位置。空插件（基线）时 provider 拿到的系统提示和对话里一字不差；采纳的插件是纯增量。插件带工具、MCP、护栏、技能时整轮失败，不静默忽略。
++- **动作组**：编排器在这个后端下把优化动作限制为 `prompt`（提示面仍是 `prompt_section`）。
++- **回答形状**：`{"result_type": "answer", "output": 文本}`，判分器不改。文本取 `TurnResult.final_output`，没有时拼 ANSWER 通道输出。
++- **失败分类**：
++  - 智能体自己失败（`sdk_error`、无类别等）、超过单题时限：本题失败，0 分。超时先 `abort` 再 `stop`，不重试。
++  - `rate_limited`、`server_unavailable`、`network_timeout`：抛 `EvaluationInfrastructureError`，文本带可重试字样，由 `TeamEvaluator` 按 `transient_case_retry_limit` 重试，仍失败则整轮停。连续分数模式下题目失败不会触发重试，所以服务抖动只能走基础设施错误这条路，否则基线和候选的分数会被噪声决定。
++  - `auth_required`、`quota_exceeded`、`process_start_failed`：基础设施错误，不重试。
++- **宿主环境**：`HarnessProviderExecutionBackend(config, environment=…)`，回调每题调用一次，结果放进 `HarnessContext.env`，不进任何文件；回调失败整轮停。`TeamEvaluator(config, backend=…)` 让宿主传入装配好的后端；不传时行为不变。
++- **上下文元数据**：`harness_provider.metadata` 原样进每题的 `HarnessContext.metadata`，另加保留键 `rsi = {case_id, evaluation: true}`。
++- **诊断证据**：工具调用（`ItemLifecycleEvent`，`item_type=tool`）写成原生同形的角色轨迹 `<题目录>/tr/<角色>.jsonl`，最后一步是「题目 → 回答」。执行证据如实报 `incomplete`（`external_provider_trajectory`），不冒充完整轨迹。
++- **指纹兼容**：`evaluator_protocol_config` 在非 `harness_provider` 后端下去掉新字段，已有任务续跑时指纹不变。
++
++## 与设计的偏差
++
++无。
++
++## 实际执行与证据
++
++| 执行日期 / 验证范围 | 实现版本与环境 | 命令 / 复现步骤 / 记录链接 | 实际结果 | 未覆盖项 / 失败原因 |
++| --- | --- | --- | --- | --- |
++| 2026-11-30 新后端单测 | 基线 `4f6a92b4` + 本改动；Python 3.11.18，`uv sync --extra observability` | `uv run pytest tests/unit_tests/rsi/test_harness_provider_backend.py` | 16 通过 | 用的是进程内注册的假 provider（`SerializedTurnHarness` 子类），不是真实三方服务 |
++| 2026-11-30 回归 | 同上 | `uv run pytest tests/unit_tests/rsi tests/unit_tests/harness_providers` | 2628 通过、4 跳过、1 失败 | 失败项 `test_codex.py::test_thread_start_injects_raw_events_and_dynamic_tools_into_low_level_request` 在未改动的基线上同样失败（环境未装可选依赖 `openai_codex`） |
++
++### 可见行为、副作用与证据有效范围
++
++- 假 provider 记录了每题的 `HarnessContext`：系统提示 = 人设提示 + 空行 + 候选指引；空插件时 = 人设提示；`env` 来自宿主回调；`metadata` 带调用方元数据和 `rsi.case_id`。
++- 两题各建一个 harness，各 `stop` 一次。
++- 经 `TeamEvaluator` + `exact_match` 判分，答对 1 分、答错 0 分，证明回答原样进入判分。
++- 编排器在 `harness_provider` 下只开 `prompt` 动作组；`single_harness` 仍是五组。
++
++## 验证结论
++
++- 已证明：后端装配、逐题拉起、系统提示组成、环境注入、失败分类、判分衔接、动作组限制、原有指纹不变。
++- 未覆盖：真实三方 provider、真实判分模型、完整的多轮优化（诊断与改插件依赖真实模型）。
++- 可支持的判断：可以交给宿主联调；上线前需要用真实 provider 跑一个小题集的完整任务。
++
++### 覆盖与资料同步
++
++已盘点 `rsi/harness_rsi` 的执行后端、评测门面、编排器构造和配置；动作执行与规划代码未改，依赖其既有的 `allowed_action_groups` 约束。未新增 spec。
++
++## 已知遗留
++
++| 遗留项 | 未处理原因 / 性质 | 影响与现有处置 | 后续入口 / 条件及所需验证 |
++| --- | --- | --- | --- |
++| 技能对 CLI 类 provider 也有意义 | 有意取舍：首个使用方是只吃提示词的瘦 provider | 技能动作组在这个后端下关闭 | provider 卡片能声明「能装技能」后再按卡片开放 |
++| provider 不报模型调用时，执行证据是 `incomplete` | 三方协议的现实 | 只影响工具、技能「是否被调用」的判定，提示词候选不受影响 | provider 报 `ModelRequestEvent` 后可补成完整轨迹 |
+diff --git a/.agents/agent-docs/features/INDEX.md b/.agents/agent-docs/features/INDEX.md
+index 6f04c535..d87d94c5 100644
+--- a/.agents/agent-docs/features/INDEX.md
++++ b/.agents/agent-docs/features/INDEX.md
+@@ -34,6 +34,7 @@ generated: true
+ | [harness/subagents](#module-harness-subagents) |
+ | [harness/tools/browser_move](#module-harness-tools-browser_move) |
+ | [harness_providers](#module-harness_providers) |
++| [rsi/harness_rsi](#module-rsi-harness_rsi) |
+ 
+ <a id="module-agent_evolving-trajectory"></a>
+ 
+@@ -411,3 +412,11 @@ generated: true
+ | ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
+ |---|---|---|---|---|
+ | [F_20261104_1638_drop-llm-span-cost-attrs](F_20261104_1638_drop-llm-span-cost-attrs.md) | F | LLM span 去掉 usage cost 属性（openjiuwen.gen_ai.usage.*_cost） | weixin_39960157 | 无独立 D：纯删减类变更（去掉一处已定属性的发射），无方案级取舍需要独立设计；键的引入背景与命名迁移见 |
++
++<a id="module-rsi-harness_rsi"></a>
++
++## rsi/harness_rsi
++
++| ID / 文档 | 类型 | 标题 | 作者 | 关联 D |
++|---|---|---|---|---|
++| [F_20261130_2114_rsi-harness-provider-backend](F_20261130_2114_rsi-harness-provider-backend.md) | F | RSI 用三方 harness provider 答题：harness_provider 执行后端 | kb-suite | 无独立 D：宿主（JiuwenSwarm 的 RSI 页）要优化三方专家的提示词；方案由宿主侧评审，本仓无独立 D 文档。 |
+diff --git a/openjiuwen/rsi/harness_rsi/config/__init__.py b/openjiuwen/rsi/harness_rsi/config/__init__.py
+index fc432bf6..fb9ae040 100644
+--- a/openjiuwen/rsi/harness_rsi/config/__init__.py
++++ b/openjiuwen/rsi/harness_rsi/config/__init__.py
+@@ -7,6 +7,7 @@ from openjiuwen.rsi.harness_rsi.config.config import (
+     DataLoaderConfig,
+     EvaluationResultAnalyzerConfig,
+     EvaluatorConfig,
++    HarnessProviderTargetConfig,
+     MemberOptimizerConfig,
+     ModelConfigs,
+     OrchestratorSchedulingConfig,
+@@ -20,6 +21,7 @@ __all__ = [
+     "DataLoaderConfig",
+     "EvaluationResultAnalyzerConfig",
+     "EvaluatorConfig",
++    "HarnessProviderTargetConfig",
+     "MemberOptimizerConfig",
+     "ModelConfigs",
+     "OrchestratorSchedulingConfig",
+diff --git a/openjiuwen/rsi/harness_rsi/config/config.py b/openjiuwen/rsi/harness_rsi/config/config.py
+index 0c871320..633491b6 100644
+--- a/openjiuwen/rsi/harness_rsi/config/config.py
++++ b/openjiuwen/rsi/harness_rsi/config/config.py
+@@ -49,12 +49,54 @@ class ModelConfigs:
+         )
+ 
+ 
++SINGLE_HARNESS_BACKEND = "single_harness"
++HARNESS_PROVIDER_BACKEND = "harness_provider"
++
++
++@dataclass(frozen=True, slots=True)
++class HarnessProviderTargetConfig:
++    """Third-party harness provider answering cases for the ``harness_provider`` backend.
++
++    The agent template supplies the persona prompt the provider already receives
++    in a chat; the candidate Plugin's prompt sections are appended after it.
++    ``metadata`` is copied verbatim into every case's ``HarnessContext.metadata``.
++    """
++
++    provider_name: str = ""
++    agent_template_path: str = ""
++    provider_config: dict[str, Any] = field(default_factory=dict)
++    language: str = "cn"
++    metadata: dict[str, Any] = field(default_factory=dict)
++    turn_timeout_sec: int = 900
++
++    def __post_init__(self) -> None:
++        if not isinstance(self.provider_config, dict):
++            raise ValueError("evaluator.harness_provider.provider_config must be a mapping")
++        if not isinstance(self.metadata, dict):
++            raise ValueError("evaluator.harness_provider.metadata must be a mapping")
++        if "rsi" in self.metadata:
++            raise ValueError("evaluator.harness_provider.metadata key 'rsi' is reserved")
++        if type(self.turn_timeout_sec) is not int or self.turn_timeout_sec < 1:
++            raise ValueError("evaluator.harness_provider.turn_timeout_sec must be a positive integer")
++
++    @classmethod
++    def from_dict(cls, data: dict[str, Any]) -> "HarnessProviderTargetConfig":
++        return cls(
++            provider_name=str(data.get("provider_name", "") or "").strip(),
++            agent_template_path=str(data.get("agent_template_path", "") or "").strip(),
++            provider_config=_mapping_value(data.get("provider_config"), "provider_config"),
++            language=str(data.get("language", "cn") or "cn"),
++            metadata=_mapping_value(data.get("metadata"), "metadata"),
++            turn_timeout_sec=_int_value(data.get("turn_timeout_sec"), default=900),
++        )
++
++
+ @dataclass(frozen=True, slots=True)
+ class EvaluatorConfig:
+     """Standalone Harness execution and explicitly selected scoring."""
+ 
+     model_config_ref: str = ""
+-    backend: str = "single_harness"
++    backend: str = SINGLE_HARNESS_BACKEND
+     evaluation_method: str = "script-based"
+     judge_model_config_ref: str = ""
+     judge_agent_max_iterations: int = 300
+@@ -75,8 +117,16 @@ class EvaluatorConfig:
+     jiuwenswarm_runtime_profile: str = "task86"
+     solver_on_max_iterations: str = "error"
+     solver_max_iterations_hard_limit: int = 300
++    harness_provider: HarnessProviderTargetConfig = field(default_factory=HarnessProviderTargetConfig)
+ 
+     def __post_init__(self) -> None:
++        if self.backend == HARNESS_PROVIDER_BACKEND:
++            target = self.harness_provider
++            if not target.provider_name or not target.agent_template_path:
++                raise ValueError(
++                    "evaluator.harness_provider requires provider_name and agent_template_path"
++                    " when evaluator.backend is harness_provider"
++                )
+         if self.score_mode not in {"binary", "continuous"}:
+             raise ValueError("evaluator.score_mode must be binary or continuous")
+         if not isinstance(self.judge_baseline_comparison, bool):
+@@ -93,7 +143,7 @@ class EvaluatorConfig:
+     def from_dict(cls, data: dict[str, Any]) -> "EvaluatorConfig":
+         return cls(
+             model_config_ref=str(data.get("model_config_ref", "")),
+-            backend=str(data.get("backend", "single_harness")),
++            backend=str(data.get("backend", SINGLE_HARNESS_BACKEND)),
+             evaluation_method=str(data.get("evaluation_method", "script-based")),
+             judge_model_config_ref=str(data.get("judge_model_config_ref", "")),
+             judge_agent_max_iterations=_int_value(
+@@ -130,12 +180,18 @@ class EvaluatorConfig:
+                 default=3600,
+             ),
+             jiuwenswarm_runtime_profile=str(data.get("jiuwenswarm_runtime_profile", "task86")),
++            harness_provider=HarnessProviderTargetConfig.from_dict(
++                _mapping_value(data.get("harness_provider"), "harness_provider")
++            ),
+         )
+ 
+ 
+ def evaluator_protocol_config(config: EvaluatorConfig) -> dict[str, Any]:
+     """Keep historical evaluator fingerprints stable for legacy binary runs."""
+     payload = asdict(config)
++    if config.backend != HARNESS_PROVIDER_BACKEND:
++        # Fingerprints written before the provider backend existed have no such key.
++        payload.pop("harness_provider")
+     if config.score_mode == "binary":
+         payload.pop("score_mode")
+     if config.score_mode == "binary" or not config.judge_baseline_comparison:
+@@ -460,6 +516,15 @@ def _mapping(value: Any) -> dict[str, Any]:
+     return value if isinstance(value, dict) else {}
+ 
+ 
++def _mapping_value(value: Any, name: str) -> dict[str, Any]:
++    """Return a copy of an optional mapping, rejecting any other type."""
++    if value is None:
++        return {}
++    if not isinstance(value, dict):
++        raise ValueError(f"evaluator.{name} must be a mapping")
++    return dict(value)
++
++
+ def _string_list(value: Any, *, default: list[str] | None = None) -> list[str]:
+     if value is None:
+         return list(default or [])
+@@ -520,8 +585,11 @@ __all__ = [
+     "DataLoaderConfig",
+     "EvaluationResultAnalyzerConfig",
+     "EvaluatorConfig",
++    "HARNESS_PROVIDER_BACKEND",
++    "HarnessProviderTargetConfig",
+     "MemberOptimizerConfig",
+     "ModelConfigs",
+     "OrchestratorSchedulingConfig",
+     "PromotionConfig",
++    "SINGLE_HARNESS_BACKEND",
+ ]
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/__init__.py b/openjiuwen/rsi/harness_rsi/evaluator/__init__.py
+index 045ddcfc..e101a721 100644
+--- a/openjiuwen/rsi/harness_rsi/evaluator/__init__.py
++++ b/openjiuwen/rsi/harness_rsi/evaluator/__init__.py
+@@ -28,6 +28,11 @@ from openjiuwen.rsi.harness_rsi.evaluator.requirement_results import (
+     requirement_results_contract,
+     requirement_results_from_judge_criteria,
+ )
++from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import (
++    HarnessProviderExecutionBackend,
++    ensure_prompt_only_plugin,
++    render_plugin_prompt,
++)
+ from openjiuwen.rsi.harness_rsi.evaluator.team_evaluator import TeamEvaluator
+ 
+ __all__ = [
+@@ -37,6 +42,7 @@ __all__ = [
+     "CaseExecutionResult",
+     "EvaluationJudger",
+     "ExactMatchJudger",
++    "HarnessProviderExecutionBackend",
+     "JudgeResult",
+     "LlmAsJudgeJudger",
+     "MetricsCollector",
+@@ -50,4 +56,6 @@ __all__ = [
+     "SingleHarnessExecutionBackend",
+     "TeamEvaluator",
+     "build_judger",
++    "ensure_prompt_only_plugin",
++    "render_plugin_prompt",
+ ]
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py b/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py
+index 648dc0d3..26e7336b 100644
+--- a/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py
++++ b/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py
+@@ -797,16 +797,24 @@ def _is_runtime_workspace_metadata(path: str) -> bool:
+ _BACKEND_REGISTRY: dict[str, type] = {
+     "single_harness": SingleHarnessExecutionBackend,
+ }
++_SUPPORTED_BACKENDS = ("single_harness", "harness_provider")
+ 
+ 
+ def build_backend(config: EvaluatorConfig) -> CaseExecutionBackend:
+     """Instantiate the execution backend named by ``config.backend``.
+ 
+-    RSI deliberately exposes only the standalone Harness backend.
++    ``single_harness`` runs the standalone Harness on an in-process DeepAgent;
++    ``harness_provider`` answers with the third-party provider named in
++    ``config.harness_provider``.
+     """
+     factory_cls = _BACKEND_REGISTRY.get(config.backend)
++    if factory_cls is None and config.backend == "harness_provider":
++        # Imported lazily: the provider backend reuses helpers of this module.
++        from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import HarnessProviderExecutionBackend
++
++        factory_cls = HarnessProviderExecutionBackend
+     if factory_cls is None:
+-        raise ValueError(f"unknown backend type: {config.backend!r}; supported values: {list(_BACKEND_REGISTRY)}")
++        raise ValueError(f"unknown backend type: {config.backend!r}; supported values: {list(_SUPPORTED_BACKENDS)}")
+     return factory_cls(config=config)
+ 
+ 
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py b/openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py
+new file mode 100644
+index 00000000..20baa2df
+--- /dev/null
++++ b/openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py
+@@ -0,0 +1,458 @@
++# coding: utf-8
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++"""Answer evaluation cases with a third-party harness provider.
++
++The ``harness_provider`` backend lets RSI optimize an agent that does not run
++in-process: each case starts a fresh harness by provider name, sends the case
++input as one turn, and hands the final answer to the unchanged judger.
++
++Only prompt sections of the candidate Plugin reach a third-party provider.
++They are rendered after the agent template's persona prompt, in the place a
++host puts ``extra_system_prompt`` in a chat, so an empty baseline Plugin
++reproduces the chat system prompt exactly and an adopted Plugin is a pure
++addition to it.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from collections.abc import Callable, Mapping
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any
++
++from openjiuwen.core.common.logging import logger
++from openjiuwen.core.runner import Runner
++from openjiuwen.harness.resources.extension_loader import find_plugin_manifest, load_plugin_package
++from openjiuwen.harness.resources.extension_resolver import render_prompt_content
++from openjiuwen.harness.schema.extension_spec import AgentTemplateSpec, PluginSpec
++from openjiuwen.harness_protocol import (
++    AbortMode,
++    HarnessEvent,
++    HarnessInput,
++    HarnessProtocol,
++    ItemEventKind,
++    ItemLifecycleEvent,
++    OutputChannel,
++    OutputEvent,
++    OutputOperation,
++    TurnLifecycleEvent,
++    TurnResult,
++    TurnStatus,
++    json_value_to_builtin,
++)
++from openjiuwen.harness_providers.factory import build_harness_context, create_harness, load_manifest
++from openjiuwen.rsi.harness_rsi.config import EvaluatorConfig
++from openjiuwen.rsi.harness_rsi.data_loader.case_files import task_input
++from openjiuwen.rsi.harness_rsi.evaluator.case_backend import (
++    CaseExecutionResult,
++    _resolve_single_harness_ref,
++    _stage_case_assets,
++)
++from openjiuwen.rsi.harness_rsi.evaluator.errors import EvaluationInfrastructureError
++from openjiuwen.rsi.harness_rsi.evaluator.trajectory_paths import ROLE_TRAJECTORY_DIR_NAME, _safe_role_file_stem
++
++ContextEnvironment = Callable[[], Mapping[str, str]]
++"""Returns the ``HarnessContext.env`` of one case; called once per case."""
++
++_UNSUPPORTED_PLUGIN_SECTIONS = ("tools", "mcps", "rails", "skills")
++# Failure categories shared by providers (harness_providers/AGENTS.md) whose
++# retry is worth it; the words match evaluator.transport markers.
++_TRANSIENT_CATEGORY_TEXT = {
++    "rate_limited": "rate limit",
++    "server_unavailable": "service unavailable",
++    "network_timeout": "timed out",
++}
++# Failures that say nothing about the answer: they stop the evaluation instead
++# of scoring the case 0 (transient ones are retried first).
++_INFRASTRUCTURE_CATEGORIES = frozenset(
++    {*_TRANSIENT_CATEGORY_TEXT, "auth_required", "quota_exceeded", "process_start_failed"}
++)
++_MAX_TRACE_TEXT_CHARS = 4000
++_MAX_TRACE_TOOL_STEPS = 200
++
++
++def ensure_prompt_only_plugin(plugin_path: str | Path) -> PluginSpec:
++    """Load a Plugin package and reject capabilities a third-party provider cannot apply.
++
++    Raises:
++        ValueError: When the package carries tools, MCP servers, rails or skills.
++    """
++    spec = load_plugin_package(find_plugin_manifest(plugin_path))
++    unsupported = [name for name in _UNSUPPORTED_PLUGIN_SECTIONS if getattr(spec, name)]
++    if unsupported:
++        raise ValueError(
++            f"Plugin {spec.id!r} declares {', '.join(unsupported)}; "
++            "a harness provider only receives prompt sections"
++        )
++    return spec
++
++
++def render_plugin_prompt(plugin: PluginSpec | str | Path, *, language: str = "cn") -> str:
++    """Render a prompt-only Plugin's sections, by priority, into the text a provider receives.
++
++    This is the exact text the ``harness_provider`` backend appends after the
++    agent template's persona prompt; an empty Plugin renders to ``""``.
++    """
++    spec = plugin if isinstance(plugin, PluginSpec) else ensure_prompt_only_plugin(plugin)
++    ordered = sorted(spec.prompt_sections, key=lambda section: section.priority)
++    rendered = [
++        render_prompt_content(section.content, language=language, params=dict(section.render_params))
++        for section in ordered
++    ]
++    return "\n\n".join(text for text in rendered if text)
++
++
++@dataclass(slots=True)
++class HarnessProviderExecutionBackend:
++    """Run each evaluation case as one turn of a freshly started provider harness.
++
++    Args:
++        config: Evaluator configuration; ``config.harness_provider`` names the
++            provider and the agent template.
++        environment: Host hook returning ``HarnessContext.env`` for one case.
++            It runs at execution time so credentials never enter task files.
++            A failure aborts the evaluation instead of running unauthenticated.
++    """
++
++    config: EvaluatorConfig
++    environment: ContextEnvironment | None = field(default=None)
++
++    async def execute(
++        self,
++        *,
++        case: dict[str, Any],
++        output_dir: str,
++        session_id: str,
++        team_skill_ref_path: str | Path | None = None,
++        harness_refs: dict[str, str] | None = None,
++    ) -> CaseExecutionResult:
++        """Answer one case on the provider and leave scoring to CaseRunner."""
++        _ = team_skill_ref_path
++        target = self.config.harness_provider
++        case_id = str(case.get("case_id", ""))
++        case_root = Path(output_dir).expanduser().resolve()
++        workspace_dir = case_root / "workspace"
++        question = task_input(case)
++        role_name, template, instructions = self._prepare(harness_refs or {})
++        case_root.mkdir(parents=True, exist_ok=True)
++        workspace_dir.mkdir(parents=True, exist_ok=True)
++        _stage_case_assets(case, workspace_dir)
++        runtime_config = {
++            "provider_name": target.provider_name,
++            "agent_template": template.agent_card.name,
++            "turn_timeout_sec": target.turn_timeout_sec,
++            "language": target.language,
++        }
++        _write_json(case_root / "runtime_config.json", runtime_config)
++        harness, context = self._build(case_id, session_id, template, instructions, workspace_dir)
++
++        logger.info("[HarnessProviderExecutionBackend] begin to execute case: %s", case_id)
++        collector = _TurnCollector()
++        status = "passed"
++        error = ""
++        category: str | None = None
++        termination_reason = "completed"
++        await Runner.start()
++        try:
++            await harness.start(context)
++            await _run_turn(harness, question, collector, timeout_sec=target.turn_timeout_sec)
++            error, category = _turn_failure(collector.result)
++        except _TurnLimitExceeded as exc:
++            error = str(exc)
++            termination_reason = "turn_time_limit"
++        except Exception as exc:  # noqa: BLE001 - classified below; an agent failure fails only this case
++            error, category = _exception_failure(exc)
++        finally:
++            await _stop_quietly(harness)
++        if category in _INFRASTRUCTURE_CATEGORIES:
++            # Not the agent's answer: a down, throttled or unauthorized provider would score
++            # baseline and candidate on noise. Transient ones are retried by TeamEvaluator.
++            raise EvaluationInfrastructureError(_with_category(error, category))
++        if error:
++            error = _with_category(error, category)
++            status = "failed"
++            termination_reason = "exception" if termination_reason == "completed" else termination_reason
++        logger.info("[HarnessProviderExecutionBackend] end to execute case: %s", case_id)
++
++        answer = collector.answer_text()
++        response: dict[str, Any] = {
++            "result_type": "error" if error else "answer",
++            "output": answer,
++            "termination_reason": termination_reason,
++        }
++        termination = {"termination_reason": termination_reason, "result_type": response["result_type"]}
++        _write_json(case_root / "termination.json", termination)
++        trace_path = _write_role_trace(
++            case_root / ROLE_TRAJECTORY_DIR_NAME,
++            role_name,
++            session_id=session_id,
++            task=question,
++            collector=collector,
++        )
++        return CaseExecutionResult(
++            response=response,
++            execution_status=status,
++            error=error,
++            judge_result=None,
++            workspace_dir=str(workspace_dir),
++            metadata={
++                "member_id": role_name,
++                "member_role": role_name,
++                "runtime_config": runtime_config,
++                "execution_termination": termination,
++                "provider_usage": collector.usage(),
++                "execution_evidence": {
++                    "status": "incomplete",
++                    "reasons": ["external_provider_trajectory"],
++                    "role_trace_path": str(trace_path),
++                    "llm_call_count": None,
++                    "tool_call_count": len(collector.tool_order),
++                    "timing_complete": False,
++                },
++            },
++        )
++
++    async def cleanup(self, team_name: str, session_id: str) -> None:
++        """No-op; each case stops its own harness."""
++
++    def _prepare(self, harness_refs: dict[str, str]) -> tuple[str, AgentTemplateSpec, str]:
++        target = self.config.harness_provider
++        try:
++            role_name, plugin_path = _resolve_single_harness_ref(harness_refs)
++            instructions = render_plugin_prompt(plugin_path, language=target.language)
++            template = load_manifest(target.agent_template_path)
++        except (OSError, ValueError) as exc:
++            raise EvaluationInfrastructureError(f"harness_provider backend cannot prepare the case: {exc}") from exc
++        return role_name, template, instructions
++
++    def _build(
++        self,
++        case_id: str,
++        session_id: str,
++        template: AgentTemplateSpec,
++        instructions: str,
++        workspace_dir: Path,
++    ) -> tuple[HarnessProtocol, Any]:
++        target = self.config.harness_provider
++        try:
++            env = dict(self.environment()) if self.environment is not None else {}
++        except Exception as exc:
++            raise EvaluationInfrastructureError(f"harness_provider host environment is unavailable: {exc}") from exc
++        name = template.agent_card.name
++        try:
++            harness = create_harness(
++                template,
++                provider=target.provider_name,
++                config=target.provider_config,
++                language=target.language,
++            )
++            context = build_harness_context(
++                template,
++                provider=target.provider_name,
++                host_session_id=session_id,
++                agent_id=f"rsi:{target.provider_name}:{name}",
++                agent_name=name,
++                language=target.language,
++                cwd=str(workspace_dir),
++                env=env,
++                extra_system_prompt=instructions or None,
++                metadata={**target.metadata, "rsi": {"case_id": case_id, "evaluation": True}},
++            )
++        except (TypeError, ValueError) as exc:
++            raise EvaluationInfrastructureError(f"harness provider {target.provider_name!r} cannot start: {exc}") from exc
++        return harness, context
++
++
++class _TurnLimitExceeded(Exception):
++    """The provider did not finish the turn within ``turn_timeout_sec``."""
++
++
++class _TurnCollector:
++    """Accumulate one turn's answer text, tool calls and terminal result."""
++
++    def __init__(self) -> None:
++        self._outputs: dict[str, str] = {}
++        self._output_order: list[str] = []
++        self.tools: dict[str, dict[str, Any]] = {}
++        self.tool_order: list[str] = []
++        self.result: TurnResult | None = None
++
++    def observe(self, envelope: HarnessEvent) -> None:
++        payload = envelope.event
++        if isinstance(payload, OutputEvent):
++            self._observe_output(payload)
++        elif isinstance(payload, ItemLifecycleEvent) and payload.item_type == "tool":
++            self._observe_tool(envelope.item_id, payload)
++        elif isinstance(payload, TurnLifecycleEvent) and payload.result is not None:
++            self.result = payload.result
++
++    def answer_text(self) -> str:
++        """The final answer, else the streamed answer blocks in order."""
++        result = self.result
++        if result is not None:
++            final = json_value_to_builtin(result.final_output)
++            if isinstance(final, str) and final.strip():
++                return final
++        return "\n\n".join(self._outputs[key] for key in self._output_order if self._outputs[key])
++
++    def usage(self) -> dict[str, Any] | None:
++        usage = self.result.usage if self.result is not None else None
++        if usage is None:
++            return None
++        return {
++            "input_tokens": usage.input_tokens,
++            "output_tokens": usage.output_tokens,
++            "total_tokens": usage.total_tokens,
++        }
++
++    def _observe_output(self, output: OutputEvent) -> None:
++        if output.channel is not OutputChannel.ANSWER:
++            return
++        value = json_value_to_builtin(output.content)
++        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
++        if output.output_id not in self._outputs:
++            self._outputs[output.output_id] = ""
++            self._output_order.append(output.output_id)
++        if output.operation is OutputOperation.DELTA:
++            self._outputs[output.output_id] += text
++        else:
++            self._outputs[output.output_id] = text
++
++    def _observe_tool(self, item_id: str | None, item: ItemLifecycleEvent) -> None:
++        data = json_value_to_builtin(item.data)
++        if not isinstance(data, dict):
++            return
++        key = item_id or f"tool-{len(self.tool_order) + 1}"
++        if key not in self.tools:
++            if len(self.tool_order) >= _MAX_TRACE_TOOL_STEPS:
++                return
++            self.tools[key] = {"tool_name": "unknown"}
++            self.tool_order.append(key)
++        detail = self.tools[key]
++        name = data.get("name") or data.get("tool_name")
++        if name:
++            detail["tool_name"] = str(name)
++        if item.kind is ItemEventKind.STARTED and "arguments" in data:
++            detail["call_args"] = _bounded(data.get("arguments"))
++        if item.kind is ItemEventKind.COMPLETED:
++            rendered = data.get("rendered_result")
++            detail["call_result"] = _bounded(rendered if isinstance(rendered, str) else data.get("result"))
++
++
++async def _run_turn(
++    harness: HarnessProtocol,
++    value: Any,
++    collector: _TurnCollector,
++    *,
++    timeout_sec: int,
++) -> None:
++    receipt = await harness.send(HarnessInput(content=value))
++    cursor = harness.turn_events(receipt.turn_id)
++
++    async def consume() -> None:
++        async for envelope in cursor:
++            collector.observe(envelope)
++
++    try:
++        await asyncio.wait_for(consume(), timeout=timeout_sec)
++    except asyncio.TimeoutError as exc:
++        await _abort_quietly(harness)
++        raise _TurnLimitExceeded(f"provider turn exceeded the {timeout_sec} s limit") from exc
++    finally:
++        await cursor.aclose()
++
++
++def _turn_failure(result: TurnResult | None) -> tuple[str, str | None]:
++    """Return the failure message and provider category of a finished turn ("" when it completed)."""
++    if result is None:
++        return "provider turn ended without a result", None
++    if result.status is TurnStatus.COMPLETED:
++        return "", None
++    if result.status is TurnStatus.INTERRUPTED:
++        return "provider turn was interrupted", None
++    error = result.error
++    if error is None:
++        return "provider turn failed", None
++    return error.message, error.category
++
++
++def _exception_failure(exc: BaseException) -> tuple[str, str | None]:
++    """Startup failures carry a ``TurnError`` (``ProviderStartupError.error``)."""
++    error = getattr(exc, "error", None)
++    return str(exc) or type(exc).__name__, getattr(error, "category", None)
++
++
++def _with_category(message: str, category: str | None) -> str:
++    """Prefix the provider failure category; transient ones carry a retryable marker."""
++    if not category:
++        return message
++    hint = _TRANSIENT_CATEGORY_TEXT.get(category)
++    return f"[{category}] {hint}: {message}" if hint else f"[{category}] {message}"
++
++
++async def _abort_quietly(harness: HarnessProtocol) -> None:
++    for mode in (AbortMode.GRACEFUL, AbortMode.FORCE):
++        try:
++            await harness.abort(mode=mode)
++            return
++        except Exception:  # noqa: BLE001 - stop() still ends the cycle
++            continue
++
++
++async def _stop_quietly(harness: HarnessProtocol) -> None:
++    try:
++        await harness.stop()
++    except Exception:  # noqa: BLE001 - the case outcome is already decided
++        logger.warning("[HarnessProviderExecutionBackend] harness stop failed", exc_info=True)
++
++
++def _bounded(value: Any) -> Any:
++    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
++    if len(text) <= _MAX_TRACE_TEXT_CHARS:
++        return value
++    return text[:_MAX_TRACE_TEXT_CHARS] + f"... [truncated {len(text) - _MAX_TRACE_TEXT_CHARS} chars]"
++
++
++def _write_role_trace(
++    trace_dir: Path,
++    role_name: str,
++    *,
++    session_id: str,
++    task: Any,
++    collector: _TurnCollector,
++) -> Path:
++    """Write the observed tool calls in the native compact role-trace shape."""
++    steps: list[dict[str, Any]] = [
++        {"kind": "tool", "detail": dict(collector.tools[key])} for key in collector.tool_order
++    ]
++    task_text = task if isinstance(task, str) else json.dumps(task, ensure_ascii=False)
++    steps.append(
++        {
++            "kind": "llm",
++            "detail": {
++                "model": "",
++                "messages": [{"role": "user", "content": _bounded(task_text)}],
++                "response": {"role": "assistant", "content": _bounded(collector.answer_text())},
++                "tools": [],
++            },
++        }
++    )
++    path = trace_dir / f"{_safe_role_file_stem(role_name)}.jsonl"
++    trace_dir.mkdir(parents=True, exist_ok=True)
++    payload = {"execution_id": session_id, "session_id": session_id, "steps": steps}
++    path.write_text(json.dumps(payload, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
++    return path
++
++
++def _write_json(path: Path, payload: dict[str, Any]) -> None:
++    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
++
++
++__all__ = [
++    "ContextEnvironment",
++    "HarnessProviderExecutionBackend",
++    "ensure_prompt_only_plugin",
++    "render_plugin_prompt",
++]
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py b/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py
+index fbef5383..4e0e32a7 100644
+--- a/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py
++++ b/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py
+@@ -22,6 +22,7 @@ from openjiuwen.rsi.harness_rsi.config.config import evaluator_protocol_config
+ from openjiuwen.rsi.harness_rsi.data_loader import load_json_cases
+ from openjiuwen.rsi.harness_rsi.data_loader.case_files import file_fingerprint, validate_case_fields
+ from openjiuwen.rsi.harness_rsi.evaluator.case_backend import (
++    CaseExecutionBackend,
+     SingleHarnessExecutionBackend,
+     build_backend,
+ )
+@@ -31,6 +32,7 @@ from openjiuwen.rsi.harness_rsi.evaluator.errors import EvaluationInfrastructure
+ from openjiuwen.rsi.harness_rsi.evaluator.judger import build_judger
+ from openjiuwen.rsi.harness_rsi.evaluator.judger.base import _is_execution_only_evaluation
+ from openjiuwen.rsi.harness_rsi.evaluator.metrics_collector import MetricsCollector
++from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import HarnessProviderExecutionBackend
+ from openjiuwen.rsi.harness_rsi.evaluator.transport import transient_transport_error
+ from openjiuwen.rsi.harness_rsi.schema import (
+     DatasetArtifact,
+@@ -38,19 +40,31 @@ from openjiuwen.rsi.harness_rsi.schema import (
+ )
+ 
+ CASE_RESULTS_DIR_NAME = "cases"
++# Backends whose cases are validated against the judger before any execution.
++_CASE_VALIDATING_BACKENDS = (SingleHarnessExecutionBackend, HarnessProviderExecutionBackend)
+ _EVALUATION_INPUT_FILE = "evaluation_input.json"
+ 
+ 
+ class TeamEvaluator:
+     """Evaluate a Team Skill plus member harness set against a dataset."""
+ 
+-    def __init__(self, config: EvaluatorConfig) -> None:
++    def __init__(self, config: EvaluatorConfig, *, backend: CaseExecutionBackend | None = None) -> None:
++        """Create the evaluator.
++
++        Args:
++            config: Evaluator configuration.
++            backend: Optional host-assembled execution backend shared by every
++                case runner, e.g. a ``HarnessProviderExecutionBackend`` carrying
++                the host environment hook. Defaults to ``build_backend(config)``.
++        """
+         self.config = config
+         self.metrics_collector = MetricsCollector()
++        self._backend = backend
+         self.case_runner = self._make_case_runner()
+ 
+     def _make_case_runner(self) -> CaseRunner:
+-        backend = build_backend(config=self.config)
++        injected = getattr(self, "_backend", None)
++        backend = injected if injected is not None else build_backend(config=self.config)
+         existing = getattr(self, "case_runner", None)
+         if (isinstance(backend, SingleHarnessExecutionBackend)
+                 and isinstance(existing, CaseRunner)
+@@ -100,7 +114,7 @@ class TeamEvaluator:
+                     raise EvaluationInfrastructureError("Candidate evaluation is missing its same-case baseline")
+                 context.validate(case)
+         if (isinstance(self.case_runner, CaseRunner)
+-                and isinstance(self.case_runner.backend, SingleHarnessExecutionBackend)
++                and isinstance(self.case_runner.backend, _CASE_VALIDATING_BACKENDS)
+                 and self.case_runner.judger is not None):
+             for case in cases:
+                 validate_case_fields(case)
+diff --git a/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml b/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml
+index 092af1d7..4e44121c 100644
+--- a/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml
++++ b/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml
+@@ -32,6 +32,14 @@ evaluator:
+   solver_max_iterations_hard_limit: 300
+   judge_agent_max_iterations: 300
+   backend: single_harness
++  # backend: harness_provider answers each case with a third-party harness
++  # provider; only the Plugin's prompt sections are optimized. It needs:
++  # harness_provider:
++  #   provider_name: <provider entry-point name>
++  #   agent_template_path: <agent template package directory>
++  #   provider_config: {}
++  #   metadata: {}
++  #   turn_timeout_sec: 900
+   evaluation_method: script-based
+   transient_case_retry_limit: 2
+ 
+diff --git a/openjiuwen/rsi/harness_rsi/single_harness/iterative.py b/openjiuwen/rsi/harness_rsi/single_harness/iterative.py
+index 149de3b2..76cab4c0 100644
+--- a/openjiuwen/rsi/harness_rsi/single_harness/iterative.py
++++ b/openjiuwen/rsi/harness_rsi/single_harness/iterative.py
+@@ -20,7 +20,12 @@ import yaml
+ from openjiuwen.harness.resources import load_plugin_package
+ from openjiuwen.rsi.events import EventStatus, NodeStageEvent, OnEvent, emit
+ from openjiuwen.rsi.harness_rsi.config import AutoCoordinatingHarnessConfig
+-from openjiuwen.rsi.harness_rsi.config.config import EvaluatorConfig, evaluator_protocol_config
++from openjiuwen.rsi.harness_rsi.config.config import (
++    HARNESS_PROVIDER_BACKEND,
++    SINGLE_HARNESS_BACKEND,
++    EvaluatorConfig,
++    evaluator_protocol_config,
++)
+ from openjiuwen.rsi.harness_rsi.data_loader import DataLoader, load_json_cases
+ from openjiuwen.rsi.harness_rsi.evaluation_result_analyzer import (
+     EvaluationResultAnalyzer,
+@@ -86,6 +91,11 @@ from openjiuwen.rsi.usage import ModelUsageObserver, bind_model_usage, model_usa
+ 
+ _ALLOWED_ACTION_GROUPS = ["prompt", "skill", "tool", "rail", "config"]
+ _ALLOWED_PROMPT_SURFACES = ["prompt_section"]
++# A third-party harness provider receives only rendered prompt sections.
++_ACTION_GROUPS_BY_BACKEND = {
++    SINGLE_HARNESS_BACKEND: _ALLOWED_ACTION_GROUPS,
++    HARNESS_PROVIDER_BACKEND: ["prompt"],
++}
+ 
+ 
+ def _raise_if_cancelled() -> None:
+@@ -156,7 +166,9 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+     The member optimizer is machine-restricted to member-local Skill, Prompt
+     Section, Tool, and Rail surfaces even when the caller omits those
+     restrictions from YAML. Identity, soul, subagent, and Team Skill surfaces
+-    stay closed.
++    stay closed. With the ``harness_provider`` backend the cases are answered
++    by a third-party provider, which only receives rendered prompt sections,
++    so the optimizer is restricted to the Prompt Section surface.
+     """
+ 
+     def __init__(
+@@ -168,9 +180,11 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+         member_optimizer: Any | None = None,
+         data_loader: Any | None = None,
+     ) -> None:
+-        if config.evaluator.backend != "single_harness":
++        action_groups = _ACTION_GROUPS_BY_BACKEND.get(config.evaluator.backend)
++        if action_groups is None:
+             raise ValueError(
+-                "SingleHarnessIterativeOptimizationOrchestrator requires config.evaluator.backend='single_harness'"
++                "SingleHarnessIterativeOptimizationOrchestrator requires config.evaluator.backend "
++                "'single_harness' or 'harness_provider'"
+             )
+         if not config.scheduling.full_evaluation_enabled:
+             raise ValueError("iterative single-harness optimization requires the epoch full checkpoint")
+@@ -179,8 +193,8 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+             raise ValueError("single-harness optimization requires one candidate and no improver evolution policy")
+         restricted_member_config = replace(
+             config.member_optimizer,
+-            action_group_configs=list(_ALLOWED_ACTION_GROUPS),
+-            allowed_action_groups=list(_ALLOWED_ACTION_GROUPS),
++            action_group_configs=list(action_groups),
++            allowed_action_groups=list(action_groups),
+             allowed_prompt_surfaces=list(_ALLOWED_PROMPT_SURFACES),
+             runtime_iteration_hard_limit=config.evaluator.solver_max_iterations_hard_limit,
+             candidate_holdout_cases=0,
+@@ -284,6 +298,7 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+             fingerprint=fingerprint,
+             source_harness_refs_path=source_refs,
+             dataset=dataset,
++            allowed_action_groups=self.config.member_optimizer.allowed_action_groups,
+         )
+         policy = asdict(self.config.promotion)
+         stored_policy = dict(state.get("promotion_policy", {"policy_version": "legacy_epoch_v1"}))
+@@ -2018,6 +2033,7 @@ def _load_or_create_state(
+     fingerprint: dict[str, Any],
+     source_harness_refs_path: str,
+     dataset: DatasetArtifact,
++    allowed_action_groups: list[str] | None = None,
+ ) -> dict[str, Any]:
+     if resume and state_path.is_file():
+         state = _read_yaml(state_path)
+@@ -2046,7 +2062,9 @@ def _load_or_create_state(
+         "mode": "single_harness_benchmark",
+         "fingerprint": fingerprint,
+         "dataset": asdict(dataset),
+-        "allowed_action_groups": list(_ALLOWED_ACTION_GROUPS),
++        "allowed_action_groups": list(
++            _ALLOWED_ACTION_GROUPS if allowed_action_groups is None else allowed_action_groups
++        ),
+         "allowed_prompt_surfaces": list(_ALLOWED_PROMPT_SURFACES),
+         "source_harness_refs_path": source_harness_refs_path,
+         "current_harness_refs_path": source_harness_refs_path,
+diff --git a/tests/unit_tests/rsi/test_harness_provider_backend.py b/tests/unit_tests/rsi/test_harness_provider_backend.py
+new file mode 100644
+index 00000000..2b0d8434
+--- /dev/null
++++ b/tests/unit_tests/rsi/test_harness_provider_backend.py
+@@ -0,0 +1,442 @@
++# coding: utf-8
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++"""RSI ``harness_provider`` backend: cases answered by a third-party harness provider."""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from pathlib import Path
++from typing import Any
++from unittest.mock import AsyncMock
++
++import pytest
++import yaml
++
++from openjiuwen.harness_protocol import (
++    PROTOCOL_VERSION,
++    AbortMode,
++    HarnessCapability,
++    HarnessCard,
++    HarnessContext,
++    ItemEventKind,
++    ItemLifecycleEvent,
++    OutputEvent,
++    OutputKind,
++    OutputOperation,
++    TurnError,
++    TurnEventKind,
++    TurnResult,
++    TurnStatus,
++    json_value_to_builtin,
++)
++from openjiuwen.harness_providers import register_harness_provider, unregister_harness_provider
++from openjiuwen.harness_providers.base import PendingTurn, SerializedTurnHarness, TurnTiming, interrupted_result
++from openjiuwen.rsi.harness_rsi.config import AutoCoordinatingHarnessConfig, EvaluatorConfig
++from openjiuwen.rsi.harness_rsi.config.config import HarnessProviderTargetConfig, evaluator_protocol_config
++from openjiuwen.rsi.harness_rsi.evaluator import TeamEvaluator
++from openjiuwen.rsi.harness_rsi.evaluator import provider_backend
++from openjiuwen.rsi.harness_rsi.evaluator.case_backend import build_backend
++from openjiuwen.rsi.harness_rsi.evaluator.errors import EvaluationInfrastructureError
++from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import (
++    HarnessProviderExecutionBackend,
++    ensure_prompt_only_plugin,
++    render_plugin_prompt,
++)
++from openjiuwen.rsi.harness_rsi.evaluator.transport import transient_transport_error
++from openjiuwen.rsi.harness_rsi.single_harness.iterative import SingleHarnessIterativeOptimizationOrchestrator
++
++_PROVIDER = "rsi-fake-provider"
++_PERSONA = "You answer questions about the warehouse inventory."
++
++
++class _FakeHarness(SerializedTurnHarness):
++    """Scripted provider harness; every instance is recorded for assertions."""
++
++    card = HarnessCard(
++        name=_PROVIDER,
++        implementation_version="0.1.0",
++        protocol_version=PROTOCOL_VERSION,
++        capabilities=frozenset({HarnessCapability.GRACEFUL_ABORT}),
++    )
++    created: list["_FakeHarness"] = []
++
++    def __init__(self, config: dict[str, Any]) -> None:
++        super().__init__(event_buffer_capacity=64)
++        self.config = dict(config)
++        self.contexts: list[HarnessContext] = []
++        self.inputs: list[Any] = []
++        self.closed = 0
++        self.interrupted: list[AbortMode] = []
++        self._release = asyncio.Event()
++        _FakeHarness.created.append(self)
++
++    async def _open_session(self, context: HarnessContext) -> str | None:
++        self.contexts.append(context)
++        if self.config.get("mode") == "start_auth":
++            from openjiuwen.harness_providers.base import ProviderStartupError
++
++            raise ProviderStartupError("ticket refused", error=TurnError(message="ticket refused",
++                                                                        category="auth_required"))
++        return "fake-session"
++
++    async def _close_session(self) -> None:
++        self.closed += 1
++        self._release.set()
++
++    async def _execute_turn(self, turn: PendingTurn) -> tuple[TurnEventKind, TurnResult]:
++        timing = TurnTiming()
++        self.inputs.append(json_value_to_builtin(turn.content.content))
++        mode = self.config.get("mode", "answer")
++        await self._emit(
++            ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="tool",
++                               data={"name": "query_data", "arguments": {"sql": "select 1"}}),
++            turn=turn, item_id="tool-1",
++        )
++        await self._emit(
++            ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="tool",
++                               data={"tool_name": "query_data", "result": {"rows": 1}}),
++            turn=turn, item_id="tool-1",
++        )
++        answer = str(self.config.get("answer", "Paris"))
++        await self._emit(
++            OutputEvent(output_id="answer", kind=OutputKind.TEXT, content=answer, operation=OutputOperation.DELTA),
++            turn=turn,
++        )
++        if mode == "hang":
++            await self._release.wait()
++            return TurnEventKind.ABORTED, interrupted_result(turn, provider_name=_PROVIDER, timing=timing)
++        if mode in {"fail_agent", "fail_outage"}:
++            category = "sdk_error" if mode == "fail_agent" else "server_unavailable"
++            return TurnEventKind.FAILED, TurnResult(
++                status=TurnStatus.FAILED, error=TurnError(message="upstream said no", category=category),
++            )
++        final = None if mode == "stream_only" else answer
++        return TurnEventKind.FINISHED, TurnResult(status=TurnStatus.COMPLETED, final_output=final)
++
++    async def _interrupt_turn(self, turn: PendingTurn, mode: AbortMode) -> None:
++        _ = turn
++        self.interrupted.append(mode)
++        self._release.set()
++
++
++class _FakeProvider:
++    @property
++    def card(self) -> HarnessCard:
++        return _FakeHarness.card
++
++    @staticmethod
++    def create(config: dict[str, Any]) -> _FakeHarness:
++        return _FakeHarness(config)
++
++
++@pytest.fixture(autouse=True)
++def _fake_provider(monkeypatch: pytest.MonkeyPatch):
++    _FakeHarness.created = []
++    register_harness_provider(_PROVIDER, _FakeProvider)
++    monkeypatch.setattr(provider_backend.Runner, "start", AsyncMock(return_value=True))
++    yield
++    unregister_harness_provider(_PROVIDER)
++
++
++def _template(root: Path) -> Path:
++    package = root / "expert"
++    (package / "persona").mkdir(parents=True)
++    (package / "persona" / "persona.md").write_text(_PERSONA, encoding="utf-8")
++    (package / "manifest.json").write_text(
++        json.dumps({
++            "package_type": "agent_template",
++            "name": "consumer-expert",
++            "description": "Answers with package knowledge.",
++            "persona": {"dir": "persona"},
++            "runtime": {"provider_name": _PROVIDER},
++        }),
++        encoding="utf-8",
++    )
++    return package
++
++
++def _plugin(root: Path, sections: list[tuple[str, int, str]], *, extra: dict[str, Any] | None = None) -> Path:
++    package = root / "plugin"
++    files = package / "prompt_sections" / "files"
++    files.mkdir(parents=True)
++    entries = []
++    for name, priority, text in sections:
++        (files / f"{name}.md").write_text(text, encoding="utf-8")
++        entries.append({"name": name, "priority": priority, "file": f"{name}.md"})
++    (package / "prompt_sections" / "sections.yaml").write_text(yaml.safe_dump({"sections": entries}),
++                                                                encoding="utf-8")
++    manifest = {"schema_version": "1.0", "id": "rsi-candidate", "name": "Candidate"}
++    manifest.update(extra or {})
++    (package / "harness_config.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
++    return package
++
++
++def _config(template: Path, **target: Any) -> EvaluatorConfig:
++    return EvaluatorConfig(
++        backend="harness_provider",
++        evaluation_method="exact_match",
++        harness_provider=HarnessProviderTargetConfig(
++            provider_name=_PROVIDER,
++            agent_template_path=str(template),
++            provider_config=target.pop("provider_config", {}),
++            metadata=target.pop("metadata", {}),
++            turn_timeout_sec=target.pop("turn_timeout_sec", 30),
++        ),
++    )
++
++
++# ---- configuration --------------------------------------------------------------------------------
++
++
++def test_target_config_round_trips_and_validates() -> None:
++    config = EvaluatorConfig.from_dict({
++        "backend": "harness_provider",
++        "harness_provider": {
++            "provider_name": "answer-service", "agent_template_path": "/tmp/expert",
++            "provider_config": {"mode": "x"}, "metadata": {"session_context": {"dataset": "inventory"}},
++            "turn_timeout_sec": 60,
++        },
++    })
++    assert config.harness_provider.provider_name == "answer-service"
++    assert config.harness_provider.metadata == {"session_context": {"dataset": "inventory"}}
++    assert config.harness_provider.turn_timeout_sec == 60
++    with pytest.raises(ValueError, match="provider_name and agent_template_path"):
++        EvaluatorConfig.from_dict({"backend": "harness_provider"})
++    with pytest.raises(ValueError, match="reserved"):
++        HarnessProviderTargetConfig(provider_name="p", agent_template_path="t", metadata={"rsi": {}})
++    with pytest.raises(ValueError, match="mapping"):
++        EvaluatorConfig.from_dict({"harness_provider": {"metadata": ["x"]}})
++
++
++def test_native_evaluator_fingerprint_is_unchanged() -> None:
++    native = evaluator_protocol_config(EvaluatorConfig())
++    assert "harness_provider" not in native
++    target = evaluator_protocol_config(EvaluatorConfig(
++        backend="harness_provider",
++        harness_provider=HarnessProviderTargetConfig(provider_name="p", agent_template_path="t"),
++    ))
++    assert target["harness_provider"]["provider_name"] == "p"
++
++
++def test_build_backend_selects_the_provider_backend(tmp_path: Path) -> None:
++    backend = build_backend(_config(_template(tmp_path)))
++    assert isinstance(backend, HarnessProviderExecutionBackend)
++    with pytest.raises(ValueError, match="harness_provider"):
++        build_backend(EvaluatorConfig(backend="nope"))
++
++
++def test_orchestrator_opens_only_prompt_actions_for_the_provider_backend(tmp_path: Path) -> None:
++    template = _template(tmp_path)
++    provider_config = AutoCoordinatingHarnessConfig.from_dict({
++        "evaluator": {"backend": "harness_provider",
++                      "harness_provider": {"provider_name": _PROVIDER, "agent_template_path": str(template)}},
++    })
++    orchestrator = SingleHarnessIterativeOptimizationOrchestrator(provider_config)
++    assert orchestrator.config.member_optimizer.allowed_action_groups == ["prompt"]
++    assert orchestrator.config.member_optimizer.action_group_configs == ["prompt"]
++    assert orchestrator.config.member_optimizer.allowed_prompt_surfaces == ["prompt_section"]
++    native = SingleHarnessIterativeOptimizationOrchestrator(AutoCoordinatingHarnessConfig.from_dict({}))
++    assert native.config.member_optimizer.allowed_action_groups == ["prompt", "skill", "tool", "rail", "config"]
++    with pytest.raises(ValueError, match="harness_provider"):
++        SingleHarnessIterativeOptimizationOrchestrator(
++            AutoCoordinatingHarnessConfig.from_dict({"evaluator": {"backend": "team"}})
++        )
++
++
++# ---- prompt rendering -----------------------------------------------------------------------------
++
++
++def test_render_plugin_prompt_orders_sections_by_priority(tmp_path: Path) -> None:
++    plugin = _plugin(tmp_path, [("late", 200, "Cite the table."), ("early", 50, "Query before answering.")])
++    assert render_plugin_prompt(plugin) == "Query before answering.\n\nCite the table."
++    empty = _plugin(tmp_path / "empty", [])
++    assert render_plugin_prompt(empty) == ""
++
++
++def test_plugins_with_non_prompt_capabilities_are_rejected(tmp_path: Path) -> None:
++    plugin = _plugin(tmp_path, [], extra={"mcps": [{"type": "stdio", "server_name": "x", "command": "echo"}]})
++    with pytest.raises(ValueError, match="mcps"):
++        ensure_prompt_only_plugin(plugin)
++
++
++# ---- execution ------------------------------------------------------------------------------------
++
++
++@pytest.mark.asyncio
++async def test_each_case_starts_a_fresh_provider_with_the_candidate_prompt(tmp_path: Path) -> None:
++    template = _template(tmp_path)
++    plugin = _plugin(tmp_path, [("guide", 100, "Always query the data before answering.")])
++    seen_env: list[dict[str, str]] = []
++
++    def environment() -> dict[str, str]:
++        env = {"PROVIDER_ENDPOINT": "https://provider.example.com", "HOST_TICKET": "ticket-for-case"}
++        seen_env.append(env)
++        return env
++
++    backend = HarnessProviderExecutionBackend(
++        _config(template, provider_config={"base": "x"}, metadata={"session_context": {"dataset": "inventory"}}),
++        environment=environment,
++    )
++    results = []
++    for case_id, question in (("q1", "Capital of France?"), ("q2", "Pump count?")):
++        results.append(await backend.execute(
++            case={"case_id": case_id, "input": question},
++            output_dir=str(tmp_path / case_id),
++            session_id=f"eval_{case_id}",
++            harness_refs={"validation_harness": str(plugin)},
++        ))
++
++    assert len(_FakeHarness.created) == 2
++    first, second = _FakeHarness.created
++    assert first is not second
++    assert [first.inputs, second.inputs] == [["Capital of France?"], ["Pump count?"]]
++    assert first.closed == 1 and second.closed == 1
++    assert first.config == {"base": "x"}
++    context = first.contexts[0]
++    assert context.system_prompt == _PERSONA + "\n\nAlways query the data before answering."
++    assert context.host_session_id == "eval_q1"
++    assert context.env["HOST_TICKET"] == "ticket-for-case"
++    assert len(seen_env) == 2
++    metadata = json_value_to_builtin(context.metadata)
++    assert metadata["session_context"] == {"dataset": "inventory"}
++    assert metadata["rsi"] == {"case_id": "q1", "evaluation": True}
++
++    result = results[0]
++    assert result.execution_status == "passed"
++    assert result.response == {"result_type": "answer", "output": "Paris", "termination_reason": "completed"}
++    trace = json.loads((tmp_path / "q1" / "tr" / "validation_harness.jsonl").read_text(encoding="utf-8"))
++    assert trace["steps"][0] == {
++        "kind": "tool",
++        "detail": {"tool_name": "query_data", "call_args": {"sql": "select 1"}, "call_result": {"rows": 1}},
++    }
++    assert trace["steps"][-1]["detail"]["response"]["content"] == "Paris"
++    assert result.metadata["execution_evidence"]["tool_call_count"] == 1
++
++
++@pytest.mark.asyncio
++async def test_baseline_without_prompt_sections_reproduces_the_chat_prompt(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path)))
++    await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    assert _FakeHarness.created[0].contexts[0].system_prompt == _PERSONA
++
++
++@pytest.mark.asyncio
++async def test_streamed_answer_is_used_without_a_final_output(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(
++        _config(_template(tmp_path), provider_config={"mode": "stream_only", "answer": "Lyon"}),
++    )
++    result = await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    assert result.response["output"] == "Lyon"
++
++
++@pytest.mark.asyncio
++async def test_agent_failure_fails_only_the_case(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path), provider_config={"mode": "fail_agent"}))
++    result = await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    assert result.execution_status == "failed"
++    assert result.response["result_type"] == "error"
++    assert "upstream said no" in result.error
++    assert transient_transport_error(result.error) == ""
++
++
++@pytest.mark.asyncio
++async def test_provider_outage_is_a_retryable_infrastructure_error(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path), provider_config={"mode": "fail_outage"}))
++    with pytest.raises(EvaluationInfrastructureError) as raised:
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(_plugin(tmp_path, []))},
++        )
++    assert transient_transport_error(str(raised.value))
++    assert _FakeHarness.created[0].closed == 1
++
++
++@pytest.mark.asyncio
++async def test_refused_identity_stops_the_evaluation(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path), provider_config={"mode": "start_auth"}))
++    with pytest.raises(EvaluationInfrastructureError, match="auth_required") as raised:
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(_plugin(tmp_path, []))},
++        )
++    assert transient_transport_error(str(raised.value)) == ""
++
++
++@pytest.mark.asyncio
++async def test_slow_turn_is_aborted_and_fails_the_case(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(
++        _config(_template(tmp_path), provider_config={"mode": "hang"}, turn_timeout_sec=1),
++    )
++    result = await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    harness = _FakeHarness.created[0]
++    assert result.execution_status == "failed"
++    assert result.response["termination_reason"] == "turn_time_limit"
++    assert harness.interrupted == [AbortMode.GRACEFUL]
++    assert harness.closed == 1
++    assert transient_transport_error(result.error) == ""
++
++
++@pytest.mark.asyncio
++async def test_unavailable_host_environment_stops_the_evaluation(tmp_path: Path) -> None:
++    def environment() -> dict[str, str]:
++        raise RuntimeError("no ticket for this user")
++
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path)), environment=environment)
++    with pytest.raises(EvaluationInfrastructureError, match="no ticket"):
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(_plugin(tmp_path, []))},
++        )
++    assert _FakeHarness.created == []
++
++
++@pytest.mark.asyncio
++async def test_non_prompt_plugin_stops_the_evaluation(tmp_path: Path) -> None:
++    plugin = _plugin(tmp_path, [], extra={"mcps": [{"type": "stdio", "server_name": "x", "command": "echo"}]})
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path)))
++    with pytest.raises(EvaluationInfrastructureError, match="prompt sections"):
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(plugin)},
++        )
++
++
++@pytest.mark.asyncio
++async def test_answers_reach_the_unchanged_judger(tmp_path: Path) -> None:
++    template = _template(tmp_path)
++    refs = tmp_path / "harness_refs.yaml"
++    refs.write_text(yaml.safe_dump({"harness_refs": {"validation_harness": str(_plugin(tmp_path, []))}}),
++                    encoding="utf-8")
++    config = _config(template)
++    evaluator = TeamEvaluator(config, backend=HarnessProviderExecutionBackend(config))
++    eval_ref = await evaluator.evaluate_batch(
++        cases=[
++            {"case_id": "right", "input": "Capital of France?", "reference": {"answer": "Paris"}},
++            {"case_id": "wrong", "input": "Capital of Spain?", "reference": {"answer": "Madrid"}},
++        ],
++        team_skill_ref_path="",
++        harness_refs_path=str(refs),
++        output_dir=str(tmp_path / "evaluation"),
++    )
++    payload = yaml.safe_load(Path(eval_ref).read_text(encoding="utf-8"))
++    scores = {}
++    for case in payload["cases"]:
++        result_path = Path(case["result_path"])
++        if not result_path.is_absolute():
++            result_path = Path(eval_ref).parent / result_path
++        scores[case["case_id"]] = json.loads(result_path.read_text(encoding="utf-8"))["score"]
++    assert scores == {"right": 1.0, "wrong": 0.0}
++    assert len(_FakeHarness.created) == 2

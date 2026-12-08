@@ -62,7 +62,7 @@ def test_separator_strategy_ignores_headings():
     chunks, _ = chunk_markdown(md, chunk_size=100, overlap=0, strategy="separator", separators=["。"])
     assert all(len(c.content) <= 100 for c in chunks)
     assert any("A" in c.context_header for c in chunks) and any("B" in c.context_header for c in chunks)
-    assert all(c.content == md[c.start : c.end] for c in chunks)
+    assert all(c.content == md[c.start: c.end] for c in chunks)
 
 
 def test_plain_turns_links_into_text():

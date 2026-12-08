@@ -1,5 +1,7 @@
 """Cases without an answer explain consumer's reason; all identities, runs and errors are synthetic."""
+import json
 import time
+from functools import partial
 
 import pytest
 
@@ -20,15 +22,18 @@ def remote_result(deps, payload):
 
 @pytest.mark.parametrize('payload,code,expected', [
     ({'status': 'failed', 'error': {'error_code': 'TOOL_LOOP_STOPPED', 'message': 'Synthetic repeated tool failure'}},
-     'consumer_run_failed', 'consumer 执行失败（TOOL_LOOP_STOPPED）：Synthetic repeated tool failure'),
+     'consumer_run_failed', '问答执行失败（TOOL_LOOP_STOPPED）：Synthetic repeated tool failure'),
     ({'status': 'failed', 'error': {'error_code': 'SERVICE_RESTARTED', 'message': 'Execution failed'}},
-     'consumer_run_failed', 'consumer 执行失败（SERVICE_RESTARTED）'),
-    ({'status': 'failed'}, 'consumer_run_failed', 'consumer 执行失败（UNKNOWN）'),
-    ({'status': 'completed', 'result': {'content': ''}}, 'consumer_empty_answer', 'consumer 运行已完成，但未返回可判分的回答'),
-    ({'status': 'awaiting_input'}, 'consumer_awaiting_input', 'consumer 运行在等待用户补充信息，评测无法交互作答'),
+     'consumer_run_failed', '问答执行失败（SERVICE_RESTARTED）'),
+    ({'status': 'failed'}, 'consumer_run_failed', '问答执行失败（UNKNOWN）'),
+    ({'status': 'completed', 'result': {'content': ''}}, 'consumer_empty_answer', '问答已完成，未收到可判分的回答'),
+    ({'status': 'awaiting_input'}, 'consumer_awaiting_input', '问答正在等待用户补充信息，评测无法继续此用例'),
 ])
-def test_execution_errors_carry_consumer_reason(environment, payload, code, expected):
+def test_execution_errors_carry_consumer_reason(environment, monkeypatch, payload, code, expected):
     client, app, deps, cfg = environment
+    if payload['status'] == 'awaiting_input':
+        judge = app.state.engine.judge
+        monkeypatch.setattr(judge, 'profile', partial(judge.profile, rule_version='2'))
     remote_result(deps, payload)
     record = run(client, preparation(client))
     wait(client, record['id'])
@@ -48,6 +53,99 @@ def test_long_consumer_messages_are_bounded(environment):
     assert len(answer['error']['message']) <= 1100
     listed = client.get(f"/evaluation/api/runs/{record['id']}/results").json()['items'][0]
     assert len(listed['error']['message']) == 256
+
+
+@pytest.mark.parametrize('payload,event_metadata,expected,code', [
+    ({'status': 'awaiting_input', 'pending_interaction': {'prompt': 'Provide synthetic field A'}},
+     {}, 'unverifiable', 'consumer_awaiting_input'),
+    ({'status': 'failed', 'error': {'error_code': 'missing_arguments', 'message': 'Missing synthetic field A'}},
+     {}, 'missing_input', 'consumer_missing_input'),
+    ({'status': 'completed', 'result': {'content': 'Verified partial answer', 'incomplete_reason': 'tool_failure_loop'}},
+     {}, 'incomplete', 'tool_failure_loop'),
+    ({'status': 'completed', 'result': {'content': 'Blocked explanation'}},
+     {'incomplete_reason': 'answer_incomplete'}, 'incomplete', 'answer_incomplete'),
+    ({'status': 'completed', 'result': {'content': 'Truncated answer', 'recovery': {'action': 'continue'}}},
+     {}, 'incomplete', 'continuation_required'),
+])
+def test_structured_blockers_skip_judge(environment, payload, event_metadata, expected, code):
+    client, _, deps, _ = environment
+    remote_result(deps, payload)
+    if event_metadata:
+        event = {'seq': 1, 'event_type': 'turn.finished', 'payload': event_metadata}
+        deps.events = f'data: {json.dumps(event)}\n\n'
+    record = run(client, preparation(client))
+    wait(client, record['id'])
+    case = client.get(f"/evaluation/api/runs/{record['id']}/results/0/answer").json()
+    report = client.get(f"/evaluation/api/runs/{record['id']}/report").json()
+    assert case['status'] == 'manual'
+    assert case['answer_admission']['status'] == expected and case['answer_admission']['code'] == code
+    assert report['counts']['manual'] == 1 and report['judged'] == 0
+    assert len(deps.judge_calls) == 1  # Only preflight.
+
+
+def test_case_without_reference_skips_the_case_judge(environment):
+    client, _, deps, _ = environment
+    prep = preparation(client)
+    cases = client.post('/evaluation/api/eval-sets', json={
+        'name': 'Synthetic set', 'cases': [{'question': 'Synthetic question'}],
+    }).json()
+    response = client.post('/evaluation/api/runs', json={
+        'request_id': 'run_demo', 'preparation_id': prep['id'], 'eval_set_id': cases['id'],
+    })
+    assert response.status_code == 202
+    rid = response.json()['id']
+    assert wait(client, rid)['status'] == 'completed'
+    case = client.get(f'/evaluation/api/runs/{rid}/results/0/answer').json()
+    assert case['status'] == 'manual' and case['answer'] == '2'
+    assert 'answer_admission' not in case
+    assert len(deps.judge_calls) == 1  # Only preflight.
+
+
+@pytest.mark.parametrize('admission,answer,case_status,judged', [
+    ('unnecessary_clarification', '请先确认是否按题干给出的规则计算？', 'manual', 0),
+    ('missing_input', '缺少必须输入的合成字段 A，因此无法计算。', 'manual', 0),
+    ('answer', '结果为 2。需要了解计算过程吗？', 'settled', 1),
+])
+def test_prose_followup_is_classified_separately_from_verdict(environment, admission, answer, case_status, judged):
+    client, _, deps, _ = environment
+    original = deps.json
+
+    def dependency(method, base, path, **kwargs):
+        response = original(method, base, path, **kwargs)
+        if path.startswith('/agentic/runs/') and method == 'GET':
+            response['result']['content'] = answer
+        if path == '/chat/completions' and '合成协议检查' not in kwargs['json']['messages'][1]['content']:
+            assert 'answer_admission' in kwargs['json']['tools'][0]['function']['parameters']['required']
+            call = response['choices'][0]['message']['tool_calls'][0]['function']
+            value = json.loads(call['arguments'])
+            value['answer_admission']['status'] = admission
+            # A verdict returned alongside a blocker cannot enter the report.
+            call['arguments'] = json.dumps(value)
+        return response
+
+    deps.json = dependency
+    record = run(client, preparation(client))
+    wait(client, record['id'])
+    case = client.get(f"/evaluation/api/runs/{record['id']}/results/0/answer").json()
+    assert case['status'] == case_status
+    assert bool(case.get('judgement')) == bool(judged)
+    if not judged:
+        assert case['answer_admission']['status'] == admission
+
+
+@pytest.mark.parametrize('selection,code', [
+    ({'ontology_id': 'another_package', 'version': '0.1.1'}, 'consumer_ontology_mismatch'),
+    ({'ontology_id': 'knowledge_package_demo', 'version': '0.1.2'}, 'consumer_ontology_mismatch'),
+    (None, 'consumer_ontology_unverified'),
+])
+def test_declines_to_score_unverified_package(environment, selection, code):
+    client, _, deps, _ = environment
+    remote_result(deps, {'status': 'completed', 'result': {'content': '2', 'ontology_selection': selection}})
+    record = run(client, preparation(client))
+    wait(client, record['id'])
+    case = client.get(f"/evaluation/api/runs/{record['id']}/results/0/answer").json()
+    assert case['status'] == 'execution_error' and case['error']['code'] == code
+    assert len(deps.judge_calls) == 1
 
 
 PREPARE_FAILED = {'status': 'failed', 'error': {'error_code': 'SESSION_PREPARE_FAILED', 'message': '会话运行状态准备失败'}}
@@ -78,6 +176,9 @@ def test_failed_session_preparation_is_retried_in_a_new_session(environment, mon
     rid = record['id']
     assert submitted == [(f'{rid}-0', f'eval-{rid}-0'), (f'{rid}-0-1', f'eval-{rid}-0-1'), (f'{rid}-0-2', f'eval-{rid}-0-2')]
     assert delays == [1, 2]
+    assert all(body['supports_user_interaction'] is False and body['arguments'] == {
+        'selected_ontology_id': 'knowledge_package_demo', 'selected_ontology_version': '0.1.1'
+    } for body in deps.run_requests.values())
     case = client.get(f'/evaluation/api/runs/{rid}/results/0/answer').json()
     assert case['status'] == 'settled' and case['attempt'] == 2 and case['remote_id'] == 'remote_3'
     assert case['evidence']['remote_run_id'] == 'remote_3'
@@ -94,7 +195,7 @@ def test_failed_session_preparation_gives_up_after_six_submissions(environment, 
     assert len({session for _, session in submitted}) == 6 and delays == [1, 2, 3, 4, 5]
     case = client.get(f"/evaluation/api/runs/{record['id']}/results/0/answer").json()
     assert case['status'] == 'execution_error'
-    assert case['error']['message'] == 'consumer 执行失败（UNKNOWN）：会话运行状态准备失败（已换新会话重试 5 次）'
+    assert case['error']['message'] == '问答执行失败（UNKNOWN）：会话运行状态准备失败（已换新会话重试 5 次）'
 
 
 def test_other_consumer_failures_are_not_retried(environment, monkeypatch):

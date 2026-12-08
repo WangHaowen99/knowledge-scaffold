@@ -9,6 +9,7 @@ RULE_VERSION = 'query-evidence-v1'
 REQUIREMENTS = ('auto', 'business_query', 'reasoning_only')
 MAX_RECEIPTS = 20
 PREVIEW_CHARS = 2000
+QUERY_DIAGNOSTICS = frozenset(('action_contract', 'evidence_capability', 'runtime_evidence'))
 QUERY = re.compile(r'(?:查询|查阅|检索|读取|获取|查找|查数|查库).{0,16}(?:业务数据|配套.{0,6}数据|数据库|数据表|记录)|'
                    r'(?:query|search|retrieve|fetch|read|look up).{0,32}(?:business data|database|records|dataset)', re.I | re.S)
 EXEMPT = re.compile(r'无需(?:查询|查库)|不(?:需要|要)(?:查询|查库)|独立假设|纯规则|仅(?:依据|根据)题干|'
@@ -46,6 +47,22 @@ def bounded(value):
     return text[:PREVIEW_CHARS], len(text) > PREVIEW_CHARS
 
 
+def terminal_metadata(payload):
+    result = {}
+    reason = payload.get('incomplete_reason')
+    if isinstance(reason, str) and re.fullmatch(r'[a-zA-Z0-9_:-]{1,100}', reason):
+        result['incomplete_reason'] = reason
+    elif reason:
+        result['incomplete_reason'] = 'unspecified'
+    selection = object_value(payload.get('ontology_selection'))
+    if all(isinstance(selection.get(key), str) and selection[key] for key in ('ontology_id', 'version')):
+        result['ontology_selection'] = {key: redact(selection[key])[:256] for key in ('ontology_id', 'version')}
+    recovery = object_value(payload.get('recovery'))
+    if recovery.get('action') == 'continue':
+        result['recovery_available'] = True
+    return result
+
+
 def collect(events):
     """All events contribute to counts; only 20 bounded receipts enter Judge context.
 
@@ -54,6 +71,7 @@ def collect(events):
     """
     started, receipts = {}, []
     sequences, terminal = [], False
+    terminal_info = {}
     uncertain, failed, successful, omitted = False, 0, 0, 0
     for event in events:
         seq = event.get('seq')
@@ -66,6 +84,7 @@ def collect(events):
         key = str(payload.get('tool_call_id') or '')
         if kind in ('run.completed', 'run.failed', 'run.cancelled', 'turn.finished'):
             terminal = True
+            terminal_info = terminal_metadata(payload)
         if kind == 'tool.started':
             if not key or key in started:
                 uncertain = True
@@ -88,6 +107,9 @@ def collect(events):
             continue
         output = object_value(payload.get('output_preview'))
         status = str(payload.get('status') or '').lower()
+        if name == 'business_data_search' and action == 'lookup_values' and status == 'skipped':
+            # An intercepted action closes the call without provider evidence.
+            continue
         error = payload.get('error_code') or payload.get('error') or output.get('error_code') or audit.get('error_code')
         is_failed = status in ('error', 'failed') or bool(error) or audit.get('status') == 'error'
         is_success = status in ('completed', 'success') and not is_failed
@@ -98,11 +120,16 @@ def collect(events):
         else:
             uncertain = True
         input_text, input_cut = bounded(args)
-        output_text, output_cut = bounded(payload.get('output_preview', ''))
+        output_value = payload.get('output_preview', '')
+        if action == 'query' and output and not payload.get('output_truncated'):
+            # Judge uses the query result and its anchors; diagnostic envelopes
+            # are available in the original trace.
+            output_value = {key: value for key, value in output.items() if key not in QUERY_DIAGNOSTICS}
+        output_text, output_cut = bounded(output_value)
         sanitization = object_value(event.get('sanitization'))
         truncated = any((input_cut, output_cut, payload.get('truncated'), payload.get('output_truncated'),
                          start.get('truncated'), start.get('omitted'), payload.get('omitted'), not args,
-                         sanitization.get('sensitive_fields_redacted')))
+                         output.get('truncated'), sanitization.get('sensitive_fields_redacted')))
         receipt = {'id': key[:128] or f'event-{seq}', 'tool': name[:64], 'action': action,
                    'status': 'failed' if is_failed else 'completed' if is_success else 'unknown',
                    'input': input_text, 'output': output_text, 'truncated': truncated}
@@ -122,7 +149,7 @@ def collect(events):
     complete = continuous and terminal and not started and not uncertain
     return {'trace_complete': complete, 'query_successes': successful, 'query_failures': failed,
             'receipts': receipts, 'omitted_receipts': omitted, 'tool_availability': 'not_recorded',
-            'rule_version': RULE_VERSION}
+            'rule_version': RULE_VERSION, **({'terminal': terminal_info} if terminal_info else {})}
 
 
 def check(requirement, evidence):

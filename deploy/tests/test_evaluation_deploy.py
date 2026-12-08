@@ -71,7 +71,7 @@ def deployment():
         (root / 'modeling/onto-modeling').mkdir(parents=True)
         script(root / 'bin/docker', '''
 if [ "$1" = ps ]; then printf 'onto-agent-auth-server-dev\\n'; exit 0; fi
-if [ "$1" = exec ] && [ "${3:-}" = -i ]; then
+if [ "$1" = exec ] && [ "${2:-}" = -i ]; then
     read -r token || :
     [ "$token" = 'synthetic-admin-token-00000000000000000000' ]
     exit $?

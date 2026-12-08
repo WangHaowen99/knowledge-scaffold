@@ -1,12 +1,29 @@
 export interface KbStats {
   documents: number;
   completed: number;
+  /** includes the queued ones */
   processing: number;
   failed: number;
+  /** of ``processing``, the documents still waiting their turn (when the backend tells) */
+  queued?: number;
+  cancelled?: number;
   chunks?: number;
   questions?: number;
   enriching?: number;
   wiki_pages?: number;
+}
+
+/** A folder with the documents in it and below it (contract 9.8); counts other than ``documents`` are optional. */
+export interface FolderItem {
+  path: string;
+  documents: number;
+  completed?: number;
+  processing?: number;
+  queued?: number;
+  failed?: number;
+  cancelled?: number;
+  chunks?: number;
+  file_types?: Record<string, number>;
 }
 
 export interface ChunkingConfig {
@@ -149,7 +166,7 @@ export interface DocumentItem {
   error_message: string | null;
   summary: string | null;
   summary_status: string;
-  chunk_count: number;
+  chunk_count: number | null;
   l1_chars: number | null;
   created_at: string;
   processed_at: string | null;
@@ -181,6 +198,8 @@ export interface ChunkItem {
   anchor_id: string | null;
   source_locators: Locator[];
   questions: string[];
+  /** the Wiki pages citing this chunk (backends that know it) */
+  wiki_pages?: { slug: string; title: string; page_type: WikiPageType }[];
 }
 
 export interface SearchHit {
@@ -191,6 +210,8 @@ export interface SearchHit {
   chunk_type: string;
   title: string;
   file_name: string | null;
+  /** the document's folder ('' at the top level); absent for Wiki hits and backends that do not tell */
+  folder_path?: string | null;
   context_header: string;
   content: string;
   score: number;
@@ -211,14 +232,17 @@ export interface SearchHit {
   wiki_slug?: string;
   wiki_type?: string;
   wiki_sources?: string[];
+  /** short labels the backend wants shown with the hit */
+  tags?: string[];
 }
 
+/** kb-service fills every field; another backend may give only some of ``counts`` and leave out the rest. */
 export interface SearchTrace {
   counts: Record<string, number>;
   reranked: boolean;
-  variants: string[];
-  settings: RetrievalConfig;
-  elapsed_ms: number;
+  variants?: string[];
+  settings?: RetrievalConfig;
+  elapsed_ms?: number;
 }
 
 export type WikiPageType = 'summary' | 'entity' | 'concept' | 'index';
@@ -259,16 +283,20 @@ export interface WikiPage {
   updated_at: string;
   links_to: WikiRef[];
   linked_from: WikiRef[];
-  sources: { id: string; title: string; file_name: string | null }[];
+  /** `folder_path`: the document's folder ('' at the top level); absent when the backend does not tell */
+  sources: { id: string; title: string; file_name: string | null; folder_path?: string | null }[];
   revisions: { version: number; title: string; summary: string; edit_source: string; created_at: string; chars: number }[];
 }
 
 export interface WikiStatus {
   enabled: boolean;
   pages: Partial<Record<WikiPageType, number>>;
+  /** the backend counted only some of the pages: ``pages`` is a lower bound */
+  partial?: boolean;
   updated_at: string | null;
   documents: Record<string, number>;
   pending_jobs: number;
+  tasks?: { id: string; title: string; message: string }[];
   errors: { id: string; title: string; wiki_error: string | null }[];
 }
 

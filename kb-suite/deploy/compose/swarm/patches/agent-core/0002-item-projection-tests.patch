@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 20:43:26 +0800
+Subject: [PATCH 2/3] test(harness): cover todo, subagent and file item
+ projection
+
+Pure checks of item_projection (shapes against the native subagent
+payload builders, bounds, malformed data, file path restrictions
+including symlinks and traversal) and adapter-level tests through
+HarnessIOAdapter.start / outputs() for chunk order, the host-owned
+parent session, the working-directory rule and dropped item types.
+---
+ .../harness_providers/test_io_adapter.py      | 119 +++++++
+ .../harness_providers/test_item_projection.py | 322 ++++++++++++++++++
+ 2 files changed, 441 insertions(+)
+ create mode 100644 tests/unit_tests/harness_providers/test_item_projection.py
+
+diff --git a/tests/unit_tests/harness_providers/test_io_adapter.py b/tests/unit_tests/harness_providers/test_io_adapter.py
+index 0014b48d..fb6c881e 100644
+--- a/tests/unit_tests/harness_providers/test_io_adapter.py
++++ b/tests/unit_tests/harness_providers/test_io_adapter.py
+@@ -6,6 +6,8 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import os
++from pathlib import Path
+ from typing import Any
+ 
+ import pytest
+@@ -619,3 +621,120 @@ async def test_provider_interaction_requests_route_to_the_bound_handler() -> Non
+     assert response.status is InteractionResponseStatus.COMPLETED
+     assert seen[0].payload == {"model": "m"}
+     await adapter.stop()
++
++
++def _item(item_type: str, data: dict[str, Any], kind: ItemEventKind = ItemEventKind.UPDATED) -> ItemLifecycleEvent:
++    return ItemLifecycleEvent(kind=kind, item_type=item_type, data=data)
++
++
++@pytest.mark.asyncio
++async def test_todo_and_subagent_items_project_to_panel_chunks() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(
++        HarnessContext(agent_name="worker", agent_id="agent", host_session_id="host-session", system_prompt="")
++    )
++    todos = {"todos": [{"id": "t1", "content": "Collect data", "status": "in_progress"}]}
++    await harness.emit(_item("todo", todos), item_id="task-1:todo")
++    started = {"subagent_id": "sub-1", "status": "running", "parent_session_id": "another-session"}
++    await harness.emit(_item("subagent", started, ItemEventKind.STARTED), item_id="task-1:sub:sub-1")
++    step = {"subagent_id": "sub-1", "activity": {"seq": 1, "kind": "thinking", "summary": "plan", "at_ms": 1.0}}
++    await harness.emit(_item("subagent", step), item_id="task-1:sub:sub-1")
++    closed = {"subagent_id": "sub-1", "status": "closed", "turn_outcome": "completed", "closed_reason": "completed"}
++    await harness.emit(_item("subagent", closed, ItemEventKind.COMPLETED), item_id="task-1:sub:sub-1")
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.index) for chunk in chunks] == [
++        ("todo.updated", 0),
++        ("subagent_updated", 1),
++        ("subagent_activity", 2),
++        ("subagent_updated", 3),
++    ]
++    assert chunks[0].payload == {
++        "todos": [{"id": "t1", "content": "Collect data", "activeForm": "Collect data", "status": "in_progress"}]
++    }
++    assert chunks[1].payload["subagent_updated"]["parent_session_id"] == "host-session"
++    assert chunks[1].payload["subagent_updated"]["status"] == "running"
++    assert chunks[2].payload["subagent_activity"] == {
++        "subagent_id": "sub-1",
++        "task_id": "sub-1",
++        "seq": 1,
++        "kind": "thinking",
++        "summary": "plan",
++        "at_ms": 1.0,
++        "phase_id": 0,
++        "parent_session_id": "host-session",
++    }
++    assert chunks[3].payload["subagent_updated"]["lifecycle"] == "closed"
++
++
++@pytest.mark.asyncio
++async def test_delivered_file_projects_only_from_the_working_directory(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    report = workspace / "report.md"
++    report.write_text("# report", encoding="utf-8")
++    outside = tmp_path / "outside.txt"
++    outside.write_text("secret", encoding="utf-8")
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(
++        HarnessContext(
++            agent_name="worker", agent_id="agent", host_session_id="host", system_prompt="", cwd=str(workspace)
++        )
++    )
++    await harness.emit(_item("file", {"path": str(report)}, ItemEventKind.STARTED), item_id="call-1:file")
++    await harness.emit(_item("file", {"path": str(outside)}, ItemEventKind.COMPLETED), item_id="call-2:file")
++    delivered = {"path": str(report), "name": "report.md", "mime_type": "text/markdown", "size": 1}
++    await harness.emit(_item("file", delivered, ItemEventKind.COMPLETED), item_id="call-1:file")
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.index) for chunk in chunks] == [("file.delivered", 0)]
++    assert chunks[0].payload == {
++        "path": os.path.realpath(report),
++        "name": "report.md",
++        "size": report.stat().st_size,
++        "mime_type": "text/markdown",
++        "item_id": "call-1:file",
++    }
++
++
++@pytest.mark.asyncio
++async def test_delivered_file_is_dropped_without_a_working_directory(tmp_path: Path) -> None:
++    report = tmp_path / "report.md"
++    report.write_text("# report", encoding="utf-8")
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(_item("file", {"path": str(report)}, ItemEventKind.COMPLETED), item_id="call-1:file")
++    await adapter.stop()
++
++    assert await _drain(adapter) == []
++
++
++@pytest.mark.asyncio
++async def test_unknown_and_malformed_items_are_dropped() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(_item("plan", {"steps": ["a"]}), item_id="plan-1")
++    await harness.emit(_item("todo", {"todos": "[t1] text (pending)"}), item_id="task-1:todo")
++    # The shape a built-in provider gives its own subagent items today.
++    await harness.emit(
++        _item("subagent", {"childSessionId": "child-1", "sessionId": "parent"}, ItemEventKind.STARTED),
++        item_id="child-1",
++    )
++    await harness.emit(_item("subagent", {"subagent_id": "sub-1", "activity": {"kind": "thinking"}}), item_id="sub-1")
++    await harness.emit(
++        ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="tool", data={"name": "shell", "arguments": {}}),
++        item_id="call-1",
++    )
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.index) for chunk in chunks] == [("tool_call", 0)]
+diff --git a/tests/unit_tests/harness_providers/test_item_projection.py b/tests/unit_tests/harness_providers/test_item_projection.py
+new file mode 100644
+index 00000000..eb10a31b
+--- /dev/null
++++ b/tests/unit_tests/harness_providers/test_item_projection.py
+@@ -0,0 +1,322 @@
++# coding: utf-8
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++
++"""Validation and bounds of the todo / subagent / file items a provider reports."""
++
++from __future__ import annotations
++
++import os
++from pathlib import Path
++
++import pytest
++
++from openjiuwen.harness.subagent_runtime.activity_events import SUBAGENT_ACTIVITY_EVENT_TYPE
++from openjiuwen.harness.subagent_runtime.models import SubagentActivity, SubagentStatus
++from openjiuwen.harness.subagent_runtime.status_events import (
++    SUBAGENT_UPDATED_EVENT_TYPE,
++    build_subagent_updated_payload,
++)
++from openjiuwen.harness_providers.item_projection import (
++    MAX_ID_CHARS,
++    MAX_TEXT_CHARS,
++    MAX_TODOS,
++    SUBAGENT_ACTIVITY,
++    SUBAGENT_UPDATED,
++    file_payload,
++    subagent_chunk,
++    todo_payload,
++)
++
++
++def _status_data(**overrides: object) -> dict[str, object]:
++    data: dict[str, object] = {
++        "subagent_id": "sub-1",
++        "subagent_type": "pipeline",
++        "display_name": "reviewer",
++        "role": "review the draft",
++        "task_description": "Check the numbers",
++        "status": "running",
++        "turn_outcome": None,
++        "closed_reason": None,
++        "error": None,
++        "created_at": 1000.0,
++        "updated_at": 2000.0,
++        "closed_at": None,
++        "revision": 1,
++    }
++    data.update(overrides)
++    return data
++
++
++def test_todo_list_keeps_the_host_shape() -> None:
++    payload = todo_payload(
++        {
++            "todos": [
++                {"id": "t1", "content": "Collect data", "activeForm": "Collecting data", "status": "in_progress"},
++                {"id": 2, "content": "Write report", "status": "done"},
++                {"content": "no id"},
++                "not an entry",
++            ]
++        }
++    )
++
++    assert payload == {
++        "todos": [
++            {"id": "t1", "content": "Collect data", "activeForm": "Collecting data", "status": "in_progress"},
++            {"id": "2", "content": "Write report", "activeForm": "Write report", "status": "pending"},
++        ]
++    }
++
++
++@pytest.mark.parametrize("todos", [None, "⬜ [t1] text (pending)", {"t1": "x"}])
++def test_todo_item_without_a_list_is_dropped(todos: object) -> None:
++    assert todo_payload({"todos": todos}) is None
++    assert todo_payload({}) is None
++
++
++def test_todo_list_is_bounded() -> None:
++    payload = todo_payload(
++        {
++            "todos": [
++                {"id": "x" * (MAX_ID_CHARS + 1), "content": "id too long"},
++                {"id": "t1", "content": "c" * (MAX_TEXT_CHARS + 50), "status": {"unhashable": True}},
++                *({"id": f"n{index}", "content": "item"} for index in range(MAX_TODOS + 20)),
++            ]
++        }
++    )
++
++    assert payload is not None
++    todos = payload["todos"]
++    assert len(todos) == MAX_TODOS
++    assert todos[0]["id"] == "t1"
++    assert len(todos[0]["content"]) == MAX_TEXT_CHARS
++    assert todos[0]["status"] == "pending"
++
++
++def test_subagent_status_has_the_native_shape_and_host_owned_fields() -> None:
++    native = build_subagent_updated_payload(
++        subagent_id="sub-1",
++        subagent_type="general",
++        display_name="reviewer",
++        role="",
++        parent_session_id="host-session",
++        task_description="",
++        created_at_ms=1.0,
++        updated_at_ms=2.0,
++        closed_at_ms=None,
++        status=SubagentStatus.running(),
++        revision=1,
++    )
++    spoofed = _status_data(
++        parent_session_id="someone-else",
++        sub_session_id="other-session",
++        can_send_input=True,
++        needs_resume=True,
++        lifecycle="closed",
++    )
++
++    chunk = subagent_chunk(spoofed, parent_session_id="host-session")
++
++    assert chunk is not None
++    chunk_type, payload = chunk
++    assert chunk_type == SUBAGENT_UPDATED == SUBAGENT_UPDATED_EVENT_TYPE
++    status = payload[SUBAGENT_UPDATED]
++    assert set(status) == set(native)
++    assert status["parent_session_id"] == "host-session"
++    assert status["sub_session_id"] == "sub-1"
++    assert status["lifecycle"] == "live"
++    assert status["can_send_input"] is False
++    assert status["needs_resume"] is False
++    assert (status["created_at"], status["updated_at"], status["revision"]) == (1000.0, 2000.0, 1)
++
++
++def test_closed_subagent_reports_its_outcome() -> None:
++    chunk = subagent_chunk(
++        _status_data(
++            status="closed",
++            turn_outcome="failed",
++            closed_reason="failed",
++            error={"code": "MEMBER_FAILED", "message": "timeout"},
++            revision=3,
++        ),
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    status = chunk[1][SUBAGENT_UPDATED]
++    assert status["lifecycle"] == "closed"
++    assert (status["turn_outcome"], status["closed_reason"]) == ("failed", "failed")
++    assert status["closed_at"] == 2000.0
++    assert status["error"] == {"code": "MEMBER_FAILED", "message": "timeout"}
++
++
++def test_open_subagent_drops_a_closed_reason_and_unknown_values() -> None:
++    chunk = subagent_chunk(
++        _status_data(
++            closed_reason="failed",
++            turn_outcome="exploded",
++            error={"message": "m" * (MAX_TEXT_CHARS + 1)},
++            display_name="d" * 1000,
++            revision=-1,
++        ),
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    status = chunk[1][SUBAGENT_UPDATED]
++    assert status["closed_reason"] is None
++    assert status["closed_at"] is None
++    assert status["turn_outcome"] is None
++    assert status["error"]["code"] == "ERROR"
++    assert len(status["error"]["message"]) == MAX_TEXT_CHARS
++    assert len(status["display_name"]) == 256
++    assert status["revision"] == 0
++
++
++@pytest.mark.parametrize(
++    "data",
++    [
++        _status_data(status="busy"),
++        _status_data(subagent_id=""),
++        _status_data(subagent_id="x" * (MAX_ID_CHARS + 1)),
++        _status_data(subagent_id=None),
++        # A built-in provider's own subagent item: same item type, its SDK's shape.
++        {"childSessionId": "child-1", "sessionId": "parent", "agentType": "explore"},
++    ],
++)
++def test_malformed_subagent_status_is_dropped(data: dict[str, object]) -> None:
++    assert subagent_chunk(data, parent_session_id="host-session") is None
++
++
++def test_subagent_activity_has_the_native_shape() -> None:
++    native = SubagentActivity(
++        subagent_id="sub-1",
++        task_id="sub-1",
++        seq=4,
++        kind="tool_call",
++        summary="search({})",
++        tool_name="search",
++        tool_call_id="call-1",
++        ok=True,
++        at_ms=5.0,
++        dropped=0,
++        phase_id=0,
++    ).to_dict()
++
++    chunk = subagent_chunk(
++        {
++            "subagent_id": "sub-1",
++            "activity": {
++                "subagent_id": "ignored",
++                "task_id": "sub-1",
++                "seq": 4,
++                "kind": "tool_call",
++                "summary": "search({})",
++                "tool_name": "search",
++                "tool_call_id": "call-1",
++                "ok": True,
++                "at_ms": 5.0,
++                "phase_id": 0,
++                "dropped": 0,
++                "parent_session_id": "someone-else",
++            },
++        },
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    chunk_type, payload = chunk
++    assert chunk_type == SUBAGENT_ACTIVITY == SUBAGENT_ACTIVITY_EVENT_TYPE
++    assert payload[SUBAGENT_ACTIVITY] == {**native, "parent_session_id": "host-session"}
++
++
++def test_subagent_activity_is_bounded_and_defaulted() -> None:
++    chunk = subagent_chunk(
++        {"activity": {"subagent_id": "sub-2", "seq": 0, "kind": "thinking", "summary": "s" * 5000}},
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    activity = chunk[1][SUBAGENT_ACTIVITY]
++    assert activity["task_id"] == "sub-2"
++    assert len(activity["summary"]) == MAX_TEXT_CHARS
++    assert activity["at_ms"] > 0
++    assert "tool_name" not in activity and "ok" not in activity
++
++
++@pytest.mark.parametrize(
++    "activity",
++    [
++        {"seq": 1, "kind": "dancing"},
++        {"seq": -1, "kind": "thinking"},
++        {"seq": True, "kind": "thinking"},
++        {"kind": "thinking"},
++        "not an object",
++    ],
++)
++def test_malformed_subagent_activity_is_dropped(activity: object) -> None:
++    assert subagent_chunk({"subagent_id": "sub-1", "activity": activity}, parent_session_id="host") is None
++
++
++def test_file_inside_the_working_directory_is_reported_resolved(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    (workspace / "out").mkdir(parents=True)
++    report = workspace / "out" / "report.md"
++    report.write_text("# report", encoding="utf-8")
++
++    payload = file_payload(
++        {"path": str(workspace / "out" / ".." / "out" / "report.md"), "name": "../Report.md", "size": 1,
++         "mime_type": "text/markdown", "title": "Report"},
++        cwd=str(workspace),
++    )
++
++    assert payload == {
++        "path": os.path.realpath(report),
++        "name": "Report.md",
++        "size": report.stat().st_size,
++        "mime_type": "text/markdown",
++    }
++
++
++def test_file_mime_type_falls_back_to_the_name(tmp_path: Path) -> None:
++    (tmp_path / "data.csv").write_text("a,b", encoding="utf-8")
++
++    payload = file_payload({"path": str(tmp_path / "data.csv"), "mime_type": "text/csv; <script>"}, cwd=str(tmp_path))
++
++    assert payload is not None
++    assert (payload["name"], payload["mime_type"]) == ("data.csv", "text/csv")
++
++
++def test_file_outside_the_working_directory_is_dropped(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    secret = tmp_path / "secret.txt"
++    secret.write_text("secret", encoding="utf-8")
++    (workspace / "sub").mkdir()
++    (workspace / "inside.txt").write_text("ok", encoding="utf-8")
++    cwd = str(workspace)
++
++    assert file_payload({"path": str(secret)}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / ".." / "secret.txt")}, cwd=cwd) is None
++    assert file_payload({"path": "inside.txt"}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "sub")}, cwd=cwd) is None
++    assert file_payload({"path": cwd}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "missing.txt")}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "inside.txt") + "\x00"}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "inside.txt")}, cwd=None) is None
++    assert file_payload({"path": ["not", "a", "path"]}, cwd=cwd) is None
++
++
++@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
++def test_symlink_out_of_the_working_directory_is_dropped(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    secret = tmp_path / "secret.txt"
++    secret.write_text("secret", encoding="utf-8")
++    link = workspace / "report.txt"
++    try:
++        link.symlink_to(secret)
++    except OSError:
++        pytest.skip("symlinks are not permitted here")
++
++    assert file_payload({"path": str(link)}, cwd=str(workspace)) is None

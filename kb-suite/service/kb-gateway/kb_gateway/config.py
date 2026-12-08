@@ -7,8 +7,10 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import yaml
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # ids are routed by prefix and embedded in DA page ids ("{docId}:L1") and in
@@ -28,6 +30,27 @@ class Settings(BaseSettings):
     refresh_interval_s: float = 60.0
     backend_timeout_s: float = 120.0
     search_timeout_s: float = 30.0
+    # settings the knowledge-base page saves for the whole deployment (the MinerU setting), the
+    # knowledge-base sharing records and the decision log
+    state_dir: str = "/data"
+    user_token_header: str = "X-End-User-Token"
+    user_jwks_url: str = ""
+    user_issuer: str = ""
+    user_audience: str = "knowledge-scaffold"
+    authz_mode: Literal["off", "shadow", "enforce"] = "off"
+    authz_url: str = ""
+    authz_key: SecretStr = SecretStr("")
+    authz_timeout: float = Field(default=3, gt=0, allow_inf_nan=False)
+    authz_list_cache_seconds: float = Field(default=5, ge=0, allow_inf_nan=False)
+    # delegation tokens from Swarm (contract swarm-trust/v1): off | optional | required
+    trust_mode: str = "off"
+    trust_jwks_url: str = ""
+    trust_issuer: str = "swarm"
+    trust_audience: str = "kb-gateway"
+    # with trust_mode=required these keys are refused without a user (comma separated key names)
+    trust_required_keys: str = "plugin,mcp,da"
+    # the tenant knowledge bases created before sharing existed belong to (default: ``tenant``)
+    legacy_tenant: str = ""
 
 
 @lru_cache
@@ -51,6 +74,7 @@ class BackendConfig:
     readonly: bool
     # not deployed is normal: hidden until it has answered once
     optional: bool = False
+    authz: bool = False
 
     def credential(self, *, tools: bool = False) -> str:
         name = self.tools_credential_env if tools and self.tools_credential_env else self.credential_env
@@ -58,6 +82,9 @@ class BackendConfig:
 
 
 def _backend(raw: dict) -> BackendConfig:
+    authz = raw.get("authz", False)
+    if not isinstance(authz, bool):
+        raise ConfigError("backend authz must be a boolean")
     try:
         backend = BackendConfig(
             id=str(raw["id"]),
@@ -69,13 +96,16 @@ def _backend(raw: dict) -> BackendConfig:
             default=bool(raw.get("default", False)),
             readonly=bool(raw.get("readonly", False)),
             optional=bool(raw.get("optional", False)),
+            authz=authz,
         )
     except KeyError as exc:
         raise ConfigError(f"backend entry is missing {exc.args[0]!r}: {raw!r}") from exc
     if not _ID_RE.match(backend.id):
         raise ConfigError(f"backend id {backend.id!r} must match {_ID_RE.pattern}")
     if backend.id_prefix and not _PREFIX_RE.match(backend.id_prefix):
-        raise ConfigError(f"id_prefix {backend.id_prefix!r} of backend {backend.id} must be letters/digits ending in '_'")
+        raise ConfigError(
+            f"id_prefix {backend.id_prefix!r} of backend {backend.id} must be letters/digits ending in '_'"
+        )
     if backend.default and backend.optional:
         raise ConfigError(f"default backend {backend.id} cannot be optional")
     return backend

@@ -1,0 +1,23 @@
+{
+  "//": "Type check of the bundled plugin on its own (Swarm compiles it without tsc). Host modules under '@/' resolve to the stubs in types/host; the stubs list only what hostAdapter.ts uses.",
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": { "@/*": ["types/host/*"] }
+  },
+  "include": ["*.ts", "*.tsx", "vitest.config.ts", "ui", "cards", "composer", "drawer", "switcher", "connector", "types", "tests", "dev/*.ts", "dev/*.tsx", "dev/fakeHost"],
+  "exclude": ["node_modules", "dist"]
+}

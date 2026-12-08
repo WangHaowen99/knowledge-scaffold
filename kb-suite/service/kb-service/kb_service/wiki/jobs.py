@@ -44,9 +44,12 @@ class WikiError(Exception):
 
 @contextlib.asynccontextmanager
 async def kb_lock(kb_id: str):
-    """One wiki writer per knowledge base, so each document sees the pages the
-    previous one created (dedup cannot see pages being created concurrently).
-    A busy lock defers the job instead of blocking a worker slot."""
+    """Allow one wiki writer per knowledge base.
+
+    Each document sees pages created by the previous writer, since dedup cannot
+    see pages being created concurrently. A busy lock defers the job instead
+    of blocking a worker slot.
+    """
 
     key = f"wiki-kb:{kb_id}"
     async with db.pool().acquire() as conn:
@@ -180,7 +183,9 @@ def _handle(i: int) -> str:
     return f"c{i:03d}"
 
 
-async def _cite(chunks: list[dict], items: list[dict], cfg: kb_config.KbConfig) -> tuple[dict[str, set[str]], list[dict]]:
+async def _cite(
+    chunks: list[dict], items: list[dict], cfg: kb_config.KbConfig
+) -> tuple[dict[str, set[str]], list[dict]]:
     """Returns ({slug: chunk ids}, new items found while citing)."""
 
     handle_to_id = {_handle(i): c["id"] for i, c in enumerate(chunks)}
@@ -256,26 +261,32 @@ def _modify_prompt(
     additions = prompts.ADDITIONS_EXTRACTED if extracted else prompts.ADDITIONS
     user = prompts.render(
         prompts.MODIFY_USER,
-        SharedContext=f"<shared_source_contexts>\n{shared_context}\n</shared_source_contexts>\n\n" if shared_context else "",
+        SharedContext=(
+            f"<shared_source_contexts>\n{shared_context}\n</shared_source_contexts>\n\n" if shared_context else ""
+        ),
         Slug=page_meta["slug"],
         Title=title,
         Type=page_meta["page_type"],
         Aliases=", ".join(page_meta.get("aliases") or []),
         Existing=existing or "(new page, no existing content)",
         Additions=prompts.render(additions, NewContent=new_content) if new_content else "",
-        Retractions=prompts.render(prompts.RETRACTIONS, Deleted=deleted, Remaining=remaining or "(none)")
-        if deleted
-        else "",
+        Retractions=(
+            prompts.render(prompts.RETRACTIONS, Deleted=deleted, Remaining=remaining or "(none)") if deleted else ""
+        ),
         ValidLinks=valid_links or "(none)",
         RetractRule=prompts.render(prompts.RETRACT_RULE, Title=title) if deleted else "",
         AddRule=prompts.render(prompts.ADD_RULE, Title=title) if new_content else "",
         Language=cfg.language,
-        ExtraInstructions=_extra(cfg.wiki.content_instructions, "Business Instructions (lower priority than the rules above)"),
+        ExtraInstructions=_extra(
+            cfg.wiki.content_instructions, "Business Instructions (lower priority than the rules above)"
+        ),
     )
     return [{"role": "system", "content": prompts.MODIFY_SYSTEM}, {"role": "user", "content": user}]
 
 
-async def _rewrite(messages: list[dict], cfg: kb_config.KbConfig, names: dict[str, list[str]]) -> tuple[str, str] | None:
+async def _rewrite(
+    messages: list[dict], cfg: kb_config.KbConfig, names: dict[str, list[str]]
+) -> tuple[str, str] | None:
     text, complete = await models_client.chat_long(messages, model=cfg.wiki.model, max_tokens=4096)
     if not complete:
         logger.warning("wiki page rewrite still truncated, not written")
@@ -317,7 +328,12 @@ async def _merge_item(
         new_content = "\n".join(x for x in (item["description"], item["details"]) if x)
     for _ in range(WRITE_RETRIES + 1):
         page = await store.get(doc["kb_id"], item["slug"])
-        meta = page or {"slug": item["slug"], "title": item["name"], "page_type": item["type"], "aliases": item["aliases"]}
+        meta = page or {
+            "slug": item["slug"],
+            "title": item["name"],
+            "page_type": item["type"],
+            "aliases": item["aliases"],
+        }
         result = await _rewrite(
             _modify_prompt(
                 meta, page["content"] if page else "", cfg, valid_links,
@@ -374,7 +390,9 @@ async def _doc_titles(doc_ids: list[str]) -> dict[str, dict]:
     return {r["id"]: dict(r) for r in rows}
 
 
-async def retract_doc(page: dict, doc_id: str, doc_title: str, doc_summary: str, cfg: kb_config.KbConfig) -> dict | None:
+async def retract_doc(
+    page: dict, doc_id: str, doc_title: str, doc_summary: str, cfg: kb_config.KbConfig
+) -> dict | None:
     """Remove one document's contribution from a page; delete the page when nothing is left."""
 
     remaining_ids = [d for d in page["source_doc_ids"] if d != doc_id]
@@ -478,7 +496,10 @@ async def ingest_document(doc: dict, cfg: kb_config.KbConfig) -> dict:
     valid_slugs = {p["slug"] for p in titles if p["page_type"] in links.PAGE_TYPES} | {it["slug"] for it in items}
     names = links.link_names([*titles, *items])
     chunk_text = {c["id"]: c["content"] for c in chunks}
-    shared = f"<source><title>{doc['title']}</title><summary>{(doc.get('summary') or '')[:SOURCE_CONTEXT_CHARS]}</summary></source>"
+    shared = (
+        f"<source><title>{doc['title']}</title>"
+        f"<summary>{(doc.get('summary') or '')[:SOURCE_CONTEXT_CHARS]}</summary></source>"
+    )
 
     # summary page (one per document, wholesale overwrite)
     touched: list[dict] = []

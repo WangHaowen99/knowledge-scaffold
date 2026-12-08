@@ -1,0 +1,229 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
+index 5c0be299c..4119c6ea0 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
+@@ -5463,3 +5463,47 @@
+   white-space: pre-wrap;
+   overflow-wrap: anywhere;
+ }
++
++/* Floating scroll-to-bottom button anchored just above the composer */
++.chat-scroll-to-bottom-wrap {
++  position: absolute;
++  left: 0;
++  right: 0;
++  top: -46px;
++  display: flex;
++  justify-content: center;
++  pointer-events: none;
++  z-index: 12;
++}
++
++.chat-scroll-to-bottom-btn {
++  pointer-events: auto;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  width: 34px;
++  height: 34px;
++  border-radius: 999px;
++  border: 1px solid var(--color-chat-composer-border, var(--color-border-default));
++  background: var(--color-chat-composer-surface, var(--color-surface-elevated, #ffffff));
++  color: var(--color-text-secondary);
++  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
++  cursor: pointer;
++  transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
++}
++
++.chat-scroll-to-bottom-btn:hover {
++  background: var(--color-surface-hover, var(--color-action-secondary));
++  color: var(--color-text-primary);
++  transform: translateY(-1px);
++  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
++}
++
++.chat-scroll-to-bottom-btn:active {
++  transform: translateY(0);
++}
++
++.chat-scroll-to-bottom-btn:focus-visible {
++  outline: 2px solid var(--color-action-primary);
++  outline-offset: 2px;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+index 945e67536..10bb5dbbb 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+@@ -9,6 +9,7 @@ import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useSta
+ import { createPortal } from 'react-dom';
+ import {
+   Activity,
++  ArrowDown,
+   CheckCircle2,
+   ClipboardList,
+   Copy,
+@@ -1579,6 +1580,9 @@ export const ChatPanel = React.memo(function ChatPanel({
+ 
+   // 跟踪用户是否正在查看历史消息（不在底部）
+   const userScrolledUpRef = useRef(false);
++  // 控制“一键到达会话底部”悬浮按钮显示
++  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
++  const showScrollToBottomRef = useRef(false);
+   // 跟踪上一个 sessionId，切换 session 时需要恢复或重置滚动状态
+   const lastSessionIdRef = useRef<string>(activeSessionId ?? '');
+   // 记忆每个访问过的 session 的滚动位置
+@@ -1603,6 +1607,31 @@ export const ChatPanel = React.memo(function ChatPanel({
+     [],
+   );
+ 
++  const syncScrollToBottomButton = useCallback((el: HTMLDivElement | null) => {
++    const next = Boolean(
++      el
++      && el.scrollHeight - el.clientHeight > SCROLL_BOTTOM_THRESHOLD_PX
++      && !isScrollAtBottom(el),
++    );
++    if (showScrollToBottomRef.current === next) return;
++    showScrollToBottomRef.current = next;
++    setShowScrollToBottom(next);
++  }, []);
++
++  const handleJumpToBottom = useCallback(() => {
++    const el = scrollContainerRef.current;
++    if (!el) return;
++    userScrolledUpRef.current = false;
++    stickToBottomUntilStableRef.current = true;
++    el.scrollTo({ top: Math.max(0, el.scrollHeight - el.clientHeight), behavior: 'smooth' });
++    if (showScrollToBottomRef.current) {
++      showScrollToBottomRef.current = false;
++      setShowScrollToBottom(false);
++    }
++    rememberSessionScrollTop(activeSessionId ?? '', el);
++    updateHistoryLayoutSnapshot(activeSessionId ?? '', el);
++  }, [activeSessionId, rememberSessionScrollTop, updateHistoryLayoutSnapshot]);
++
+   const restoreSessionScrollTop = useCallback(
+     (sessionId: string, el: HTMLDivElement): boolean => {
+       const savedScrollTop = sessionScrollTopMapRef.current.get(sessionId);
+@@ -1630,6 +1659,7 @@ export const ChatPanel = React.memo(function ChatPanel({
+     if (!atBottom) {
+       stickToBottomUntilStableRef.current = false;
+     }
++    syncScrollToBottomButton(el);
+ 
+     const currentSessionId = activeSessionId ?? '';
+     rememberSessionScrollTop(currentSessionId, el);
+@@ -1648,6 +1678,7 @@ export const ChatPanel = React.memo(function ChatPanel({
+     canRequestOlderHistory,
+     historyOnLoadMore,
+     rememberSessionScrollTop,
++    syncScrollToBottomButton,
+     updateHistoryLayoutSnapshot,
+   ]);
+ 
+@@ -1659,16 +1690,19 @@ export const ChatPanel = React.memo(function ChatPanel({
+     if (stickToBottomUntilStableRef.current && !userScrolledUpRef.current) {
+       scrollToBottom(el);
+     }
++    syncScrollToBottomButton(el);
+ 
+     const observer = new ResizeObserver(() => {
+       if (historyLoadingMore || historyPrepending) return;
+-      if (!stickToBottomUntilStableRef.current || userScrolledUpRef.current) return;
+-      scrollToBottom(el);
++      if (stickToBottomUntilStableRef.current && !userScrolledUpRef.current) {
++        scrollToBottom(el);
++      }
++      syncScrollToBottomButton(el);
+       updateHistoryLayoutSnapshot(activeSessionId ?? '', el);
+     });
+     observer.observe(content);
+     return () => observer.disconnect();
+-  }, [activeSessionId, historyLoadingMore, historyPrepending, updateHistoryLayoutSnapshot]);
++  }, [activeSessionId, historyLoadingMore, historyPrepending, syncScrollToBottomButton, updateHistoryLayoutSnapshot]);
+ 
+   // 根据 chat-panel 宽度动态调整 welcome bubble 的 right 值
+   useWelcomeBubblePosition({
+@@ -1816,6 +1850,27 @@ export const ChatPanel = React.memo(function ChatPanel({
+     updateHistoryLayoutSnapshot,
+   ]);
+ 
++  // 在浏览器绘制后异步同步“回到底部”按钮显隐，避免在 useLayoutEffect 中触发同步重渲染循环（React #185）
++  useEffect(() => {
++    if (!hasConversation || !hasTimelineContent) {
++      if (showScrollToBottomRef.current) {
++        showScrollToBottomRef.current = false;
++        setShowScrollToBottom(false);
++      }
++      return;
++    }
++    syncScrollToBottomButton(scrollContainerRef.current);
++  }, [
++    activeSessionId,
++    hasConversation,
++    hasTimelineContent,
++    messages.length,
++    toolExecutionOrder.length,
++    isThinking,
++    historyPublishedBatchSeq,
++    syncScrollToBottomButton,
++  ]);
++
+   // 包装发送消息函数，添加滚动逻辑
+   const sendTopicStarterEvent = useCallback(async (event: TopicStarterEvent) => {
+     const response = await webRequest<{ recorded?: boolean }>('topic_starters.event', { ...event });
+@@ -2095,6 +2150,10 @@ export const ChatPanel = React.memo(function ChatPanel({
+       const el = scrollContainerRef.current;
+       if (el) {
+         scrollToBottom(el);
++        if (showScrollToBottomRef.current) {
++          showScrollToBottomRef.current = false;
++          setShowScrollToBottom(false);
++        }
+         updateHistoryLayoutSnapshot(activeSessionId ?? '', el);
+       }
+       userScrolledUpRef.current = false;
+@@ -2736,6 +2795,20 @@ export const ChatPanel = React.memo(function ChatPanel({
+       )}
+       {hasConversation && !npcSession && (
+         <div ref={composeRef} className="chat-compose" data-testid="chat-panel-compose">
++          {hasTimelineContent && showScrollToBottom && (
++            <div className="chat-scroll-to-bottom-wrap">
++              <button
++                type="button"
++                className="chat-scroll-to-bottom-btn"
++                data-testid="chat-panel-scroll-to-bottom"
++                title={t('chat.scrollToBottom')}
++                aria-label={t('chat.scrollToBottom')}
++                onClick={handleJumpToBottom}
++              >
++                <ArrowDown size={16} strokeWidth={2} aria-hidden="true" />
++              </button>
++            </div>
++          )}
+           <ApplicationPluginTaskInputAbove
+             sessionId={activeSessionId ?? undefined}
+             hasHistory={hasTimelineContent}
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index 10ba789a6..c7a5fe584 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -2801,6 +2801,7 @@
+     },
+     "historyLoading": "Loading conversation history…",
+     "historyLoadMore": "Load more history",
++    "scrollToBottom": "Scroll to bottom",
+     "continuedFromChat": "Continued from chat",
+     "openSourceChat": "Open source chat",
+     "config": {
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index c055631ea..23cf9baea 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -2801,6 +2801,7 @@
+     },
+     "historyLoading": "历史数据加载中…",
+     "historyLoadMore": "加载更多历史消息",
++    "scrollToBottom": "回到底部",
+     "continuedFromChat": "从原会话继续",
+     "openSourceChat": "打开原会话",
+     "config": {

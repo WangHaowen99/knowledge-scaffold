@@ -1,4 +1,4 @@
-"""MinerU client: OCR for images and scanned PDFs (KBS_MINERU_*).
+"""MinerU client: OCR for images and scanned PDFs (the MinerU setting in effect, ``mineru_settings``).
 
 Same protocol and defaults as the DA knowledge pipeline platform's client for
 mineru-api 3.x: ``POST /tasks`` (multipart form), poll ``GET /tasks/{id}``,
@@ -18,6 +18,7 @@ import time
 import httpx
 
 from ..config import Settings, get_settings
+from ..mineru_settings import Mineru
 from . import ParseError, ParseResult, SourceBlock, service_slot
 
 logger = logging.getLogger(__name__)
@@ -39,14 +40,14 @@ _ANY_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>", re.IGNORECASE)
 _SPACE = re.compile(r"\s+")
 
 
-async def read_image(file_name: str, data: bytes) -> ParseResult:
-    result = await _parse(file_name, data, with_pages=False)
+async def read_image(file_name: str, data: bytes, mineru: Mineru) -> ParseResult:
+    result = await _parse(file_name, data, mineru, with_pages=False)
     if not text_chars(result.markdown):
         raise ParseError("empty_content", "MinerU 没有在图片中识别出文字")
     return result
 
 
-async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult) -> ParseResult:
+async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult, mineru: Mineru) -> ParseResult:
     """Re-read a PDF with MinerU when docreader found (almost) no text in it, i.e. a scan."""
 
     pages = page_count(parsed)
@@ -54,7 +55,7 @@ async def rescue_scanned(file_name: str, data: bytes, parsed: ParseResult) -> Pa
     if chars >= get_settings().mineru_scanned_chars_per_page * pages:
         return parsed
     logger.info("PDF has %d characters on %d pages, reading it with MinerU", chars, pages)
-    result = await _parse(file_name, data, with_pages=True)
+    result = await _parse(file_name, data, mineru, with_pages=True)
     if not text_chars(result.markdown):
         logger.info("MinerU found no text either, keeping the docreader result")
         return parsed
@@ -80,12 +81,12 @@ def page_count(parsed: ParseResult) -> int:
         return 1
 
 
-async def _parse(file_name: str, data: bytes, *, with_pages: bool) -> ParseResult:
+async def _parse(file_name: str, data: bytes, mineru: Mineru, *, with_pages: bool) -> ParseResult:
     settings = get_settings()
-    base = settings.mineru_api_url.strip().rstrip("/")
+    base = mineru.api_url
     if not base:
         raise ParseError("mineru_error", "已开启 MinerU（KBS_MINERU_ENABLED），但没有配置地址 KBS_MINERU_API_URL")
-    backend = settings.mineru_backend.strip() or "pipeline"
+    backend = mineru.backend
     async with service_slot("mineru", settings.mineru_concurrency, settings.mineru_timeout_s):
         try:
             payload, task_id = await _run(settings, base, file_name, data, backend)
@@ -143,18 +144,22 @@ class _Session:
 async def _run(settings: Settings, base: str, file_name: str, data: bytes, backend: str) -> tuple[dict, str]:
     # parse_method=ocr: a scan with a thin text layer (page numbers, a watermark)
     # would otherwise be read as a text PDF and come back just as empty.
+    # image_analysis=true (with effort=high for hybrid, since medium disables it) lets
+    # VLM/hybrid backends extract text and values from charts/figures inside images or scans.
     form = {
         "backend": backend,
         "parse_method": "ocr",
         "lang_list": "ch",
         "formula_enable": "true",
         "table_enable": "true",
-        "image_analysis": "false",
+        "image_analysis": "true",
         "return_md": "true",
         "return_content_list": "true",
         "return_middle_json": "false",
         "return_images": "false",
     }
+    if backend.startswith("hybrid"):
+        form["effort"] = "high"
     async with httpx.AsyncClient(transport=_transport, trust_env=False) as client:
         session = _Session(client, base, settings.mineru_timeout_s)
         resp = await session.call("POST", "/tasks", _SUBMIT_TIMEOUT_S, data=form, files={"files": (file_name, data)})
@@ -165,7 +170,9 @@ async def _run(settings: Settings, base: str, file_name: str, data: bytes, backe
             )
         _check(resp, "提交任务")
         body = _json(resp)
-        task_id = next((v for v in (body.get("task_id"), body.get("id"), body.get("taskId")) if isinstance(v, str) and v), "")
+        task_id = next(
+            (v for v in (body.get("task_id"), body.get("id"), body.get("taskId")) if isinstance(v, str) and v), ""
+        )
         if not task_id:
             raise ParseError("mineru_error", "MinerU 提交任务的响应里没有任务 ID（task_id）")
         while True:
@@ -190,7 +197,9 @@ def _check(resp: httpx.Response, stage: str) -> None:
     if resp.is_success:
         return
     body = _json(resp)
-    detail = next((v for v in (body.get("detail"), body.get("error"), body.get("message")) if isinstance(v, str) and v), "")
+    detail = next(
+        (v for v in (body.get("detail"), body.get("error"), body.get("message")) if isinstance(v, str) and v), ""
+    )
     detail = (detail or resp.text or "").strip()[:300]
     server_side = resp.status_code >= 500
     raise ParseError(
@@ -221,7 +230,11 @@ def _file_result(body: dict) -> dict:
 
 
 def _page_blocks(markdown: str, content_list) -> list[SourceBlock]:
-    """Page ranges of the Markdown, found by locating each content_list item in it in order."""
+    """Where each content_list item sits in the Markdown, with its page and box.
+
+    Items are located in order; each runs up to the next one found. The box is kept as
+    fractions of the page (MinerU gives thousandths of the page width and height).
+    """
 
     if isinstance(content_list, str):
         try:
@@ -230,23 +243,39 @@ def _page_blocks(markdown: str, content_list) -> list[SourceBlock]:
             return []
     if not isinstance(content_list, list):
         return []
-    starts: list[tuple[int, int]] = []
+    starts: list[tuple[int, dict]] = []
     cursor = 0
     for item in content_list:
-        if not isinstance(item, dict) or item.get("type") not in _IN_MARKDOWN or not isinstance(item.get("page_idx"), int):
+        if (
+            not isinstance(item, dict)
+            or item.get("type") not in _IN_MARKDOWN
+            or not isinstance(item.get("page_idx"), int)
+        ):
             continue
         needle = str(item.get("text") or item.get("table_body") or "").strip()[:30]
         found = markdown.find(needle, cursor) if needle else -1
         if found < 0:
             continue
         cursor = found + len(needle)
-        if starts and starts[-1][1] == item["page_idx"]:
-            continue
         line_start = markdown.rfind("\n", 0, found) + 1
-        starts.append((0 if not starts else max(line_start, starts[-1][0]), item["page_idx"]))
+        locator = {"type": "pdf", "page": item["page_idx"] + 1}
+        box = _page_fractions(item.get("bbox"))
+        if box:
+            locator["bbox"] = box
+        starts.append((0 if not starts else max(line_start, starts[-1][0]), locator))
     blocks = []
-    for index, (start, page) in enumerate(starts):
+    for index, (start, locator) in enumerate(starts):
         end = starts[index + 1][0] if index + 1 < len(starts) else len(markdown)
         if end > start:
-            blocks.append(SourceBlock(start, end, {"type": "pdf", "page": page + 1}))
+            blocks.append(SourceBlock(start, end, locator))
     return blocks
+
+
+def _page_fractions(box) -> list[float] | None:
+    """A content_list box ``[x0, y0, x1, y1]`` in thousandths of the page, as fractions; None when malformed."""
+
+    if not isinstance(box, list) or len(box) != 4 or not all(isinstance(v, (int, float)) for v in box):
+        return None
+    if not all(0 <= v <= 1000 for v in box) or box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    return [round(v / 1000, 4) for v in box]

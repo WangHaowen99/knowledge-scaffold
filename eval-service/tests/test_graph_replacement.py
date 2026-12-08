@@ -135,7 +135,7 @@ def preparation(client, name='prepare_graph', content=b'id,value\nitem_0001,2\n'
     }).json()
     ref = {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'}
     response = client.post('/evaluation/api/package-preparations', json={
-        'request_id': name, 'package_ref': ref, 'data_source_id': source['id'],
+        'request_id': name, 'workspace_id': 'workspace_demo', 'package_ref': ref, 'data_source_id': source['id'],
     })
     assert response.status_code == 200, response.text
     prep = response.json()
@@ -342,7 +342,7 @@ def test_scope_validation_and_invalid_imports_never_open_a_write_transaction(env
     assert not graph.calls
 
 
-def test_same_scope_is_blocked_while_another_account_is_evaluating(environment, graph):
+def test_same_scope_waits_while_another_account_is_evaluating(environment, graph):
     client, app, deps, cfg = environment
     query, intent = preparation(client)
     inspected = check(client, query)
@@ -350,13 +350,20 @@ def test_same_scope_is_blocked_while_another_account_is_evaluating(environment, 
     other_owner = Identity(cfg, deps).verify('synthetic-user-b')
     prep = app.state.store.get(owner, query['preparation_id'], 'preparations')
     active = app.state.store.create(other_owner, 'runs', {'status': 'running', 'source': prep['source'], 'package_ref': prep['package_ref']})
-    app.state.engine.active.add((other_owner, active['id']))
-    try:
-        response = client.post('/evaluation/api/runs', json={**intent, 'graph_check_id': inspected['id'], 'replace_existing_graph': True})
-        assert response.status_code == 409 and response.json()['code'] == 'graph_scope_busy'
-        assert graph.commits == 0
-    finally:
-        app.state.engine.active.remove((other_owner, active['id']))
+    from evaluation.run_resources import run_resources
+    engine = app.state.engine
+    key = (other_owner, active['id'])
+    with engine.guard:
+        engine.active.add(key)
+        engine.resources[key] = run_resources(app.state.store, other_owner, active)
+    response = client.post('/evaluation/api/runs', json={**intent, 'graph_check_id': inspected['id'], 'replace_existing_graph': True})
+    assert response.status_code == 202
+    assert response.json()['status'] == 'queued' and response.json()['queue']['reason'] == 'workspace'
+    assert graph.commits == 0
+    assert client.post(f"/evaluation/api/runs/{response.json()['id']}/cancel").json()['status'] == 'cancelled'
+    with engine.guard:
+        engine.active.remove(key)
+        del engine.resources[key]
 
 
 def test_resuming_after_a_later_import_refuses_to_query_replaced_graph_data(environment, graph):

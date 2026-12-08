@@ -125,7 +125,9 @@ class McpBridge:
                         security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=False),
                     )
                     managers.append(manager)
-                    routes.append(Mount(f"/{self._token}/{server.name}/mcp", app=_no_sse_stream(manager.handle_request)))
+                    routes.append(
+                        Mount(f"/{self._token}/{server.name}/mcp", app=_no_sse_stream(manager.handle_request))
+                    )
                 for manager in managers:
                     await stack.enter_async_context(manager.run())
 

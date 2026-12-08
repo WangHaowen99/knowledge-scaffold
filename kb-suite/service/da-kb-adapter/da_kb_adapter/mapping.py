@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import bisect
+import html
+import json
 import re
+from collections import Counter
+from collections.abc import Callable
 from urllib.parse import quote
 
 from kb_service.chunking import parse_blocks
+from kb_service.wiki.links import linkify
 
 from kb_provider_kit import Ids
 
@@ -37,6 +43,7 @@ def kb_view(kb: dict, docs: list[dict], ids: Ids) -> dict:
             "documents": len(docs),
             "completed": statuses.count("completed"),
             "processing": statuses.count("processing") + statuses.count("pending"),
+            "queued": statuses.count("pending"),
             "failed": statuses.count("failed"),
             "cancelled": statuses.count("cancelled"),
         },
@@ -50,7 +57,7 @@ def doc_status(doc: dict) -> str:
     return status
 
 
-def _int(value) -> int | None:
+def int_or_none(value) -> int | None:
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -65,7 +72,7 @@ def doc_view(doc: dict, kb_id: str, ids: Ids, summary: str | None = None) -> dic
         "title": name.rsplit(".", 1)[0] if "." in name else name,
         "file_name": name or None,
         # node-pg returns BIGINT as a string
-        "file_size": _int(doc.get("file_size")),
+        "file_size": int_or_none(doc.get("file_size")),
         "file_type": (doc.get("file_type") or "").lower(),
         "folder_path": doc.get("folder_path") or "",
         "source_type": "file",
@@ -109,7 +116,8 @@ def split_chunks(text: str, size: int = CHUNK_CHARS) -> list[tuple[int, int, str
     return pieces
 
 
-def chunk_view(doc_id: str, seq: int, line_start: int, content: str, ids: Ids, anchor_id: str | None = None) -> dict:
+def chunk_view(doc_id: str, seq: int, line_start: int, content: str, ids: Ids, anchor_id: str | None = None,
+               locators: list[dict] | None = None) -> dict:
     return {
         "id": ids.out(f"{doc_id}.{seq}"),
         "seq": seq,
@@ -118,12 +126,12 @@ def chunk_view(doc_id: str, seq: int, line_start: int, content: str, ids: Ids, a
         "context_header": "",
         "line_start": line_start,
         "anchor_id": anchor_id,
-        "source_locators": [],
+        "source_locators": locators or [],
         "questions": [],
     }
 
 
-def _page_title(title: str) -> str:
+def page_title(title: str) -> str:
     # legacy pages are titled "Abstract: {docId}" and so on
     for prefix in ("Abstract: ", "Overview: ", "Document: "):
         title = title.removeprefix(prefix)
@@ -173,19 +181,21 @@ def hit_text(snippet: object) -> str:
     return _CUT_TAG_TAIL.sub("", _CUT_TAG_HEAD.sub(r"\1", text))
 
 
-def hit_view(r: dict, ids: Ids, filenames: dict[str, str]) -> dict:
+def hit_view(r: dict, ids: Ids, filenames: dict[str, str], folders: dict[str, str] | None = None) -> dict:
     doc_id = r.get("docId") or ""
     if not doc_id and r.get("pageType") in WIKI_TYPE:
         return wiki_hit(r, ids)
     anchor = r.get("anchorId")
+    level = level_of(r)
     return {
         "chunk_id": ids.out(r.get("pageId")),
         "doc_id": ids.out(doc_id),
         "kb_id": ids.out(r.get("kbId")),
         "seq": 0,
         "chunk_type": "summary" if r.get("pageType") == "abstract" else "text",
-        "title": filenames.get(doc_id) or _page_title(r.get("title") or ""),
+        "title": filenames.get(doc_id) or page_title(r.get("title") or ""),
         "file_name": filenames.get(doc_id),
+        "folder_path": (folders or {}).get(doc_id),
         "context_header": "",
         "content": hit_text(r.get("snippet")),
         "score": float(r.get("score") or 0.0),
@@ -195,13 +205,18 @@ def hit_view(r: dict, ids: Ids, filenames: dict[str, str]) -> dict:
         "anchor_id": ids.out(anchor) if anchor else None,
         "locators": [],
         "page_type": r.get("pageType"),
-        "level": r.get("level"),
+        "level": level,
+        "tags": [LEVEL_LABELS[level]] if level else [],
     }
 
 
 # ---- search options (contract search.options) ---------------------------------------
 
 LEVELS = ("L0", "L1", "L2")
+LEVEL_LABELS = {"L0": "摘要", "L1": "概览与结构", "L2": "全文"}
+# DA's page types per level (retrieval LEVEL_PAGE_TYPES); the fusion search names only the page type
+_LEVEL_OF_PAGE = {"abstract": "L0", "overview": "L1", "structure": "L1", "structure_md": "L1", "structure_dt": "L1",
+                  "fulltext": "L2"}
 MODES = ("hybrid", "vector", "keyword")
 SEARCH_OPTIONS_SCHEMA = {
     "type": "object",
@@ -209,12 +224,14 @@ SEARCH_OPTIONS_SCHEMA = {
         "mode": {"type": "string", "title": "检索方式", "enum": list(MODES), "default": "hybrid",
                  "x-enum-labels": {"hybrid": "混合", "vector": "语义", "keyword": "关键词"}},
         "levels": {"type": "object", "title": "检索层级", "properties": {
-            "L0": {"type": "boolean", "title": "摘要", "default": True},
-            "L1": {"type": "boolean", "title": "概览与结构", "default": True},
-            "L2": {"type": "boolean", "title": "全文", "default": True},
+            level: {"type": "boolean", "title": label, "default": True} for level, label in LEVEL_LABELS.items()
         }},
     },
 }
+
+
+def level_of(r: dict) -> str | None:
+    return r.get("level") or _LEVEL_OF_PAGE.get(r.get("pageType"))
 
 
 def search_options(options: object) -> tuple[str | None, list[str] | None]:
@@ -252,10 +269,32 @@ def leveled_results(results: object) -> list[dict]:
         for r in (results or {}).get(level) or [] if isinstance(results, dict) else []:
             page = r.get("pageId")
             # L1 may be an overview or a structure page; L0 and L2 have one page type each
-            row = {**r, "level": level, "pageType": r.get("pageType") or {"L0": "abstract", "L2": "fulltext"}.get(level)}
+            row = {
+                **r,
+                "level": level,
+                "pageType": r.get("pageType") or {"L0": "abstract", "L2": "fulltext"}.get(level),
+            }
             if page not in merged or float(row.get("score") or 0) > float(merged[page].get("score") or 0):
                 merged[page] = row
     return sorted(merged.values(), key=lambda r: -float(r.get("score") or 0))
+
+
+def recall_counts(results: object, keep: Callable[[dict], bool]) -> dict[str, int]:
+    """Hits DA found per level (``L0`` / ``L1`` / ``L2``, Wiki pages as ``wiki``), before repeats of a page are merged.
+
+    The fusion search names no level: its hits are counted by their page type.
+    """
+
+    if isinstance(results, dict):
+        rows = [{**r, "level": level} for level in LEVELS for r in results.get(level) or []]
+    else:
+        rows = results if isinstance(results, list) else []
+    counts: dict[str, int] = {}
+    for r in rows:
+        key = level_of(r) or ("wiki" if r.get("pageType") in WIKI_TYPE else None)
+        if key and keep(r):
+            counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 # ---- folders -------------------------------------------------------------------------
@@ -265,23 +304,44 @@ def norm_folder(path: object) -> str:
     return "/".join(p for p in str(path or "").replace("\\", "/").split("/") if p)
 
 
-def in_folder(doc: dict, folder: str) -> bool:
+def in_folder(doc: dict, folder: str, recursive: bool = True) -> bool:
     path = norm_folder(doc.get("folder_path"))
-    return path == folder or path.startswith(folder + "/")
+    return path == folder or (recursive and bool(folder) and path.startswith(folder + "/"))
+
+
+# document status -> the status counters of a folder; processing also counts queued ones
+_FOLDER_COUNTERS = {"completed": ("completed",), "processing": ("processing",), "pending": ("processing", "queued"),
+                    "failed": ("failed",), "cancelled": ("cancelled",)}
+
+
+def document_stats(docs: list[dict]) -> dict:
+    """Overview counters from the complete document snapshot used by folders, including root files."""
+    stats = {"documents": len(docs), "completed": 0, "processing": 0, "queued": 0, "failed": 0, "cancelled": 0}
+    for doc in docs:
+        for field in _FOLDER_COUNTERS.get(doc_status(doc), ()):
+            stats[field] += 1
+    return stats
 
 
 def folders(docs: list[dict]) -> list[dict]:
-    """Every folder holding documents, with the number of documents in it and below it."""
+    """Every folder holding documents, with the documents in it and below it, by status and file type."""
 
-    counts: dict[str, int] = {}
+    items: dict[str, dict] = {}
     for doc in docs:
         parts = norm_folder(doc.get("folder_path")).split("/")
         if parts == [""]:
             continue
+        name = str(doc.get("filename") or "")
+        kind = name.rsplit(".", 1)[-1].lower() if "." in name else "other"
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
-            counts[path] = counts.get(path, 0) + 1
-    return [{"path": path, "documents": n} for path, n in sorted(counts.items())]
+            item = items.setdefault(path, {"path": path, "documents": 0, "completed": 0, "processing": 0, "queued": 0,
+                                           "failed": 0, "cancelled": 0, "file_types": {}})
+            item["documents"] += 1
+            for field in _FOLDER_COUNTERS.get(doc_status(doc), ()):
+                item[field] += 1
+            item["file_types"][kind] = item["file_types"].get(kind, 0) + 1
+    return [items[path] for path in sorted(items)]
 
 
 # ---- wiki (contract wiki.read) ------------------------------------------------------------
@@ -327,7 +387,7 @@ def summary_item(doc: dict, ids: Ids, summary: str | None) -> dict:
 
 
 def page_item(page_type: str, page: dict, ids: Ids, summary: str = "", sources: int = 0) -> dict:
-    return _item(ids.out(page["id"]), page_slug(page_type, page["id"]), _page_title(page.get("title") or ""),
+    return _item(ids.out(page["id"]), page_slug(page_type, page["id"]), page_title(page.get("title") or ""),
                  WIKI_TYPE[page_type], summary, sources, page.get("updatedAt") or page.get("updated_at"))
 
 
@@ -335,7 +395,7 @@ def wiki_hit(r: dict, ids: Ids) -> dict:
     page_type = r.get("pageType") or "report"
     return {
         "chunk_id": ids.out(r.get("pageId")), "doc_id": None, "kb_id": ids.out(r.get("kbId")), "seq": 0,
-        "chunk_type": "wiki_page", "title": _page_title(r.get("title") or ""), "file_name": None,
+        "chunk_type": "wiki_page", "title": page_title(r.get("title") or ""), "file_name": None,
         "context_header": "", "content": hit_text(r.get("snippet")), "score": float(r.get("score") or 0.0),
         "relevance": None, "line_start": None, "anchor_id": None, "locators": [],
         "wiki_slug": page_slug(page_type, r.get("pageId")), "wiki_type": WIKI_TYPE[page_type], "wiki_sources": [],
@@ -343,8 +403,34 @@ def wiki_hit(r: dict, ids: Ids) -> dict:
     }
 
 
+def wiki_source(doc_id: str, title: str, file_name: str | None, doc: dict | None, ids: Ids) -> dict:
+    """A page's source document; ``folder_path`` is null for a document the knowledge base no longer lists."""
+
+    return {"id": ids.out(doc_id), "title": title, "file_name": file_name,
+            "folder_path": norm_folder(doc.get("folder_path")) if doc else None}
+
+
+# titles that would break the [[slug|title]] syntax
+_UNLINKABLE_TITLE = re.compile(r"[\[\]\n]")
+
+
+def link_titles(content: str, refs: list[dict], own_slug: str) -> str:
+    """The first mention of each linked page's title in ``content`` as ``[[slug|title]]``.
+
+    DA keeps a page's links apart from its text; this puts them where the text names the page.
+    """
+
+    targets: dict[str, str] = {}
+    for ref in refs:
+        title = (ref.get("title") or "").strip()
+        if title and not _UNLINKABLE_TITLE.search(title):
+            targets.setdefault(title, ref["slug"])
+    return linkify(content, [(title, slug) for title, slug in targets.items()], self_slug=own_slug)
+
+
 def wiki_page(item: dict, kb_id: str, content: str, ids: Ids, *, links_to: list[dict], linked_from: list[dict],
               sources: list[dict]) -> dict:
+    content = link_titles(content, links_to + linked_from, item["slug"])
     return {**item, "kb_id": ids.out(kb_id), "content": content, "links_to": links_to, "linked_from": linked_from,
             "sources": sources, "source_doc_ids": [s["id"] for s in sources], "revisions": []}
 
@@ -361,18 +447,78 @@ def plain_snippet(markdown: str, limit: int = 160) -> str:
     return ""
 
 
+_WHOLE_FENCE = re.compile(r"(`{3,})[ \t]*(?:markdown|md)?[ \t]*", re.IGNORECASE)
+
+
+# a Markdown image held in the text as a data URI: DA with image inlining on (and documents parsed before
+# it was switched off) keeps each picture as tens of thousands of base64 characters
+_INLINE_IMAGE = re.compile(r"!\[([^\]]*)\]\(data:[^)]*\)")
+
+
+def without_inline_images(text: str) -> str:
+    """Images held as base64 become ``[图片]`` (``[图片：说明]`` with a caption), on the same line, so line numbers stay."""
+
+    return _INLINE_IMAGE.sub(lambda m: f"[图片：{m.group(1).strip()}]" if m.group(1).strip() else "[图片]", text)
+
+
+def unfence(text: str) -> str:
+    """``text`` without a code fence that encloses all of it; fences around only a part stay.
+
+    DA's model often answers a whole page as a ```markdown block, which would show as source text.
+    """
+
+    lines = text.strip().split("\n")
+    opening = _WHOLE_FENCE.fullmatch(lines[0].strip()) if len(lines) > 1 else None
+    if not opening or lines[-1].strip() != opening.group(1):
+        return text
+    inner_open = False
+    for line in lines[1:-1]:
+        mark = line.strip()
+        if mark.startswith("```"):
+            # inner blocks open at any fence and close at a bare one; one left open means the
+            # first fence was closed early, so the outer fences each wrap only a part
+            inner_open = mark != "```" if inner_open else True
+    return text if inner_open else "\n".join(lines[1:-1])
+
+
+def link_ends(pages: list[dict]) -> tuple[list[str], list[str]]:
+    """(outgoing, incoming) page ids of the DA wiki links of ``pages``, without the links among them."""
+
+    own = {p.get("id") for p in pages}
+    outgoing: list[str] = []
+    incoming: list[str] = []
+    for page in pages:
+        for link in page.get("links") or []:
+            source, target = link.get("sourcePageId"), link.get("targetPageId")
+            if source == page.get("id") and target and target not in own:
+                outgoing.append(target)
+            elif target == page.get("id") and source and source not in own:
+                incoming.append(source)
+    return list(dict.fromkeys(outgoing)), list(dict.fromkeys(incoming))
+
+
 def graph_view(nodes: dict[str, dict], edges: list[tuple[str, str]], center: str | None, limit: int) -> dict:
-    """Contract wiki graph: ``nodes`` by slug ({title, page_type}), links between them as edges."""
+    """Contract wiki graph: ``nodes`` by slug ({title, page_type}), links between them as edges.
+
+    Ordered as kb-service orders it: ``center``, then its neighbours, then the other pages,
+    each part by link count (in + out) and slug; the first ``limit`` of them.
+    """
 
     pairs = sorted({(s, t) for s, t in edges if s != t and s in nodes and t in nodes})
     degree = {slug: 0 for slug in nodes}
     for s, t in pairs:
         degree[s] += 1
         degree[t] += 1
-    keep = set(nodes)
+
+    def rank(slug: str) -> tuple[int, str]:
+        return -degree[slug], slug
+
     if center and center in nodes:
-        keep = {center} | {t for s, t in pairs if s == center} | {s for s, t in pairs if t == center}
-    ranked = sorted(keep, key=lambda slug: (-degree[slug], nodes[slug]["title"]))[:limit]
+        near = ({t for s, t in pairs if s == center} | {s for s, t in pairs if t == center}) - {center}
+        rest = set(nodes) - near - {center}
+        ranked = [center, *sorted(near, key=rank), *sorted(rest, key=rank)][:limit]
+    else:
+        ranked = sorted(nodes, key=rank)[:limit]
     chosen = set(ranked)
     return {
         "nodes": [{"slug": slug, "title": nodes[slug]["title"], "page_type": nodes[slug]["page_type"],
@@ -382,9 +528,6 @@ def graph_view(nodes: dict[str, dict], edges: list[tuple[str, str]], center: str
 
 
 # ---- views (contract views) -----------------------------------------------------------------
-
-ANCHOR_TYPE = {"heading": "标题", "paragraph": "段落", "table": "表格", "image": "图片", "code": "代码",
-               "list": "列表", "formula": "公式", "turn": "对话", "scene": "场景"}
 
 
 def quality_rows(report: dict) -> list[dict]:
@@ -402,47 +545,10 @@ def quality_rows(report: dict) -> list[dict]:
             "已重新提取": bool(audit.get("reExtracted")), "模型": audit.get("modelUsed"),
             "审计时间": audit.get("auditedAt"),
         })
-    rows.sort(key=lambda r: (not isinstance(r["评分"], (int, float)), r["评分"] if isinstance(r["评分"], (int, float)) else 0))
+    rows.sort(
+        key=lambda r: (not isinstance(r["评分"], (int, float)), r["评分"] if isinstance(r["评分"], (int, float)) else 0)
+    )
     return rows
-
-
-def structure_rows(structure_map: list, ids: Ids) -> list[dict]:
-    """DA's structure map (structure pages and their anchors) as one row per anchor."""
-
-    rows = []
-    for page in structure_map or []:
-        anchors = page.get("anchors") or []
-        if not anchors:
-            rows.append({"章节": page.get("title"), "类型": None, "内容": None, "锚点": None})
-        for a in anchors:
-            rows.append({"章节": a.get("sectionTitle") or page.get("title"),
-                         "类型": ANCHOR_TYPE.get(a.get("type") or "", a.get("type")),
-                         "内容": a.get("preview"), "锚点": ids.out(a.get("id"))})
-    return rows
-
-
-def _turns(turns: list) -> list[dict]:
-    return [{"开始": t.get("start"), "结束": t.get("end"), "说话人": t.get("speaker"), "内容": t.get("text")}
-            for t in turns or [] if isinstance(t, dict)]
-
-
-def media_view(meta: dict) -> dict | None:
-    kind = meta.get("type")
-    if kind == "image":
-        image = meta.get("image") or {}
-        return {"类型": "图片", "宽": image.get("width"), "高": image.get("height"), "描述": image.get("description") or None}
-    if kind == "audio":
-        audio = meta.get("audio") or {}
-        return {"类型": "音频", "时长（秒）": audio.get("duration"), "说话人": audio.get("speakers") or [],
-                "对话": _turns(audio.get("turns"))}
-    if kind == "video":
-        video = meta.get("video") or {}
-        transcript = video.get("transcript") or {}
-        scenes = [{"开始": s.get("start"), "结束": s.get("end"), "描述": s.get("description")}
-                  for s in video.get("scenes") or [] if isinstance(s, dict)]
-        return {"类型": "视频", "时长（秒）": video.get("duration"), "关键帧": video.get("frameCount"), "场景": scenes,
-                "说话人": transcript.get("speakers") or [], "对话": _turns(transcript.get("turns"))}
-    return None
 
 
 def timeline_events(data: dict, titles: dict[str, str]) -> list[dict]:
@@ -450,7 +556,7 @@ def timeline_events(data: dict, titles: dict[str, str]) -> list[dict]:
 
     events = []
     for e in data.get("events") or []:
-        source = _page_title(e.get("sourceTitle") or "")
+        source = page_title(e.get("sourceTitle") or "")
         events.append({"date": e.get("date"), "title": strip_doctags(e.get("title") or ""),
                        "description": strip_doctags(e.get("description") or ""), "source": titles.get(source, source)})
     return events
@@ -519,9 +625,9 @@ def _anchor_locator(anchor: dict, raw_context: object) -> dict:
         out["time_start"], out["time_end"] = meta.get("startTime"), meta.get("endTime")
     elif kind == "scene":
         out["time_start"] = meta.get("time")
-    elif meta.get("source") == "mineru" and isinstance(anchor.get("page_number"), int):
-        # MinerU pages are counted from 0
-        out["page"] = anchor["page_number"] + 1
+    elif meta.get("source") == "mineru" and isinstance(anchor.get("page_number"), int) and anchor["page_number"] >= 1:
+        # the platform's knowledge service numbers MinerU pages from 1
+        out["page"] = anchor["page_number"]
     page, box = _bbox(raw_context)
     if page is not None and "page" not in out and kind not in ("turn", "scene"):
         out["page"] = page
@@ -639,7 +745,9 @@ def snippet_around(text: str, query: str, before: int = 100, after: int = 300) -
 
 
 def passage_at(text: str, snippet: str, query: str) -> int | None:
-    """Offset in ``text`` of the passage a hit shows: the query inside the snippet's span, else where the snippet starts.
+    """Return the offset of the passage shown by a hit in ``text``.
+
+    Prefer the query inside the snippet's span; otherwise use the snippet start.
 
     ``None`` when the snippet is not found in the text and neither is the query.
     """
@@ -708,6 +816,14 @@ def _norm(text: object) -> str:
     return re.sub(r"[\W_]+", "", str(text or "")).lower()
 
 
+def _span_text(span: dict) -> str:
+    """A MinerU span's words: its text, or a table's cells without the HTML around them."""
+
+    if span.get("html"):
+        return html.unescape(re.sub(r"<[^>]+>", "", str(span["html"])))
+    return str(span.get("content") or "")
+
+
 def raw_items(raw: object) -> list[dict]:
     """Text items of DA's raw parser JSON with their page (from 1) and box ([x0, y0, x1, y1], points, top-left)."""
 
@@ -717,12 +833,18 @@ def raw_items(raw: object) -> list[dict]:
     if isinstance(raw.get("pdf_info"), list):  # MinerU: boxes are top-left already
         for page_idx, page in enumerate(raw["pdf_info"]):
             for block in (page or {}).get("para_blocks") or []:
-                spans = [s.get("content") or "" for line in block.get("lines") or [] for s in line.get("spans") or []]
+                # a table or figure holds its body, caption and footnote as blocks of its own
+                parts = [block, *(b for b in block.get("blocks") or [] if isinstance(b, dict))]
+                lines = [line for part in parts for line in part.get("lines") or []]
+                spans = [_span_text(s) for line in lines for s in line.get("spans") or []]
+                text = _norm("".join(spans))
                 box = block.get("bbox")
-                if spans and isinstance(box, list) and len(box) == 4:
-                    items.append({"text": _norm("".join(spans)), "page": page_idx + 1, "bbox": [float(v) for v in box]})
+                if text and isinstance(box, list) and len(box) == 4:
+                    items.append({"text": text, "page": page_idx + 1, "bbox": [float(v) for v in box]})
         return items
-    heights = {str(k): (v.get("size") or {}).get("height") for k, v in (raw.get("pages") or {}).items() if isinstance(v, dict)}
+    heights = {
+        str(k): (v.get("size") or {}).get("height") for k, v in (raw.get("pages") or {}).items() if isinstance(v, dict)
+    }
     for kind in ("texts", "tables"):
         for item in raw.get(kind) or []:
             text = item.get("text")
@@ -744,8 +866,66 @@ def raw_items(raw: object) -> list[dict]:
                 if not isinstance(height, (int, float)):
                     continue
                 top, bottom = height - top, height - bottom
-            items.append({"text": _norm(text), "page": page, "bbox": [round(left, 2), round(top, 2), round(right, 2), round(bottom, 2)]})
+            items.append(
+                {
+                    "text": _norm(text),
+                    "page": page,
+                    "bbox": [round(left, 2), round(top, 2), round(right, 2), round(bottom, 2)],
+                }
+            )
     return items
+
+
+# file types whose parser pages are worth naming on a chunk: a PDF's pages (with boxes to draw on the
+# original) and a deck's slides
+_PAGED = {"pdf": "page", "ppt": "slide", "pptx": "slide"}
+PAGED_TYPES = frozenset(_PAGED)
+
+
+def chunk_locators(file_type: str | None, texts: list[str], items: list[dict]) -> list[list[dict]]:
+    """Where each chunk of a document sits in the original, from the parser items its text holds.
+
+    One locator per page: a PDF gets the page and the box around the chunk's items on it, a deck
+    the slide. A text the parser found more than once, or that occurs more than once in the
+    document (a running header, a repeated heading), does not tell where a chunk is and is left
+    out. A chunk holding no whole item, being part of a longer paragraph, takes the item its first
+    words lie in.
+    """
+
+    key = _PAGED.get((file_type or "").lower())
+    if key is None or not items:
+        return [[] for _ in texts]
+    needles = [_norm(t) for t in texts]
+    starts, at = [], 0
+    for needle in needles:
+        starts.append(at)
+        at += len(needle) + 1
+    # the separator is not a word character, so no item text runs across two chunks
+    joined = "\x00".join(needles)
+    owned: list[list[dict]] = [[] for _ in texts]
+    seen = Counter(item["text"] for item in items)
+    for item in items:
+        text = item["text"]
+        if len(text) < 4 or seen[text] > 1:
+            continue
+        found = joined.find(text)
+        if found == -1 or joined.find(text, found + 1) != -1:
+            continue
+        owned[bisect.bisect_right(starts, found) - 1].append(item)
+    out: list[list[dict]] = []
+    for needle, mine in zip(needles, owned):
+        if not mine:
+            head = needle[:40]
+            first = next((i for i in items if len(head) >= 8 and head in i["text"]), None)
+            mine = [first] if first else []
+        pages: dict[int, list[float]] = {}
+        for item in mine:
+            box, have = item["bbox"], pages.get(item["page"])
+            pages[item["page"]] = list(box) if have is None else [
+                min(have[0], box[0]), min(have[1], box[1]), max(have[2], box[2]), max(have[3], box[3])
+            ]
+        out.append([{"page": p, "bbox": b} if key == "page" else {"slide": p} for p, b in sorted(pages.items())])
+    return out
 
 
 def match_item(items: list[dict], text: str) -> dict | None:
@@ -793,3 +973,58 @@ def window_anchors(text: str, doc_id: str, located: list[tuple[int, str, dict]],
             "section_title": (block.header_path[-1] if block and block.header_path else None),
         })
     return out
+
+
+# ---- document views (offering.VIEWS): DA's L2 and an image's recognition results ------------------------
+
+# DA's own cap on what an expand hands back (DA_EXPAND_MAX_CHARS)
+RAW_VIEW_MAX_CHARS = 2_000_000
+IMAGE_TYPES = {"png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp", "svg"}
+
+
+def capped(text: str, limit: int = RAW_VIEW_MAX_CHARS) -> str:
+    """``text`` cut at ``limit`` characters, saying so the way DA does."""
+
+    if len(text) <= limit:
+        return text
+    note = f"[内容过大，已截断：仅返回前 {limit} / 共 {len(text)} 字符。]"
+    return f"{text[:limit]}\n\n{note}"
+
+
+def raw_view(content: object, source: str | None) -> dict:
+    """「原始 L2」: DA's L2 as it comes, the parser JSON indented; the label says when it fell back to the full text."""
+
+    if not isinstance(content, str):
+        # a backend that hands the parser JSON back parsed
+        text = json.dumps(content, ensure_ascii=False, indent=2)
+    elif source == "raw_json":
+        try:
+            text = json.dumps(json.loads(content), ensure_ascii=False, indent=2)
+        except ValueError:
+            text = content
+    else:
+        text = content
+    view: dict = {"text": capped(text)}
+    if source != "raw_json":
+        view["label"] = "原始 L2 (Fulltext)"
+    return view
+
+
+def image_info(raw: object) -> dict | None:
+    """An image's description, OCR text and size from DA's raw JSON (ImageRawData); None when it has none of them."""
+
+    if not isinstance(raw, dict):
+        return None
+    exif = raw.get("exif") if isinstance(raw.get("exif"), dict) else None
+    info = {
+        "description": str(raw.get("description") or "").strip(),
+        "ocr_text": str(raw.get("ocrText") or "").strip(),
+        "ocr_status": raw.get("ocrStatus") if isinstance(raw.get("ocrStatus"), str) else None,
+        "width": raw.get("width") if isinstance(raw.get("width"), int) and raw.get("width") > 0 else None,
+        "height": raw.get("height") if isinstance(raw.get("height"), int) and raw.get("height") > 0 else None,
+        "exif": exif or None,
+    }
+    if not (info["description"] or info["ocr_text"] or info["width"]):
+        return None
+    return {k: v for k, v in info.items() if v not in (None, "")}
+

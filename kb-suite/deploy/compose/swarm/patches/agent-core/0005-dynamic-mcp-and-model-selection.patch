@@ -1,0 +1,169 @@
+diff --git a/openjiuwen/harness_protocol/__init__.py b/openjiuwen/harness_protocol/__init__.py
+index 2615b64..8d009ff 100644
+--- a/openjiuwen/harness_protocol/__init__.py
++++ b/openjiuwen/harness_protocol/__init__.py
+@@ -100,6 +100,7 @@ from openjiuwen.harness_protocol.models import (
+     json_value_to_builtin,
+ )
+ from openjiuwen.harness_protocol.protocol import (
++    HarnessMcpControl,
+     HarnessModelControl,
+     ModelConfigProvider,
+     HarnessProtocol,
+@@ -156,6 +157,7 @@ __all__ = [
+     "HarnessContext",
+     "HarnessError",
+     "HarnessInput",
++    "HarnessMcpControl",
+     "HarnessModelControl",
+     "ModelConfigProvider",
+     "HarnessProtocol",
+diff --git a/openjiuwen/harness_protocol/models.py b/openjiuwen/harness_protocol/models.py
+index 215c8df..878f83b 100644
+--- a/openjiuwen/harness_protocol/models.py
++++ b/openjiuwen/harness_protocol/models.py
+@@ -88,6 +88,8 @@ class HarnessCapability(str, Enum):
+     NATIVE_TOOLS = "native_tools"
+     MCP_TOOLS = "mcp_tools"
+     HOOKS = "hooks"
++    # ``HarnessMcpControl.sync_mcp_servers`` refreshes MCP servers mid-session.
++    DYNAMIC_MCP = "dynamic_mcp"
+     # ``HarnessModelControl.set_model`` switches model / effort mid-session.
+     MODEL_SELECTION = "model_selection"
+     # ``HarnessModelControl.list_models`` probes the provider's model catalog.
+@@ -224,7 +226,7 @@ class SendReceipt:
+ 
+ @dataclass(frozen=True, slots=True)
+ class ModelSelection:
+-    """Model and reasoning effort a harness should run its next turns on.
++    """Model, reasoning effort, and optional endpoint a harness should run its next turns on.
+ 
+     ``None`` keeps the current value of that field, so a selection may switch
+     only the model, only the effort, or both. Effort values are provider
+@@ -234,10 +236,11 @@ class ModelSelection:
+ 
+     model: str | None = None
+     effort: str | None = None
++    endpoint: "ModelEndpoint | None" = None
+ 
+     def __post_init__(self) -> None:
+-        if self.model is None and self.effort is None:
+-            raise ValueError("model selection must set a model, an effort, or both")
++        if self.model is None and self.effort is None and self.endpoint is None:
++            raise ValueError("model selection must set a model, an effort, an endpoint, or a combination")
+         for name in ("model", "effort"):
+             value = getattr(self, name)
+             if value is not None and (not isinstance(value, str) or not value.strip()):
+diff --git a/openjiuwen/harness_protocol/protocol.py b/openjiuwen/harness_protocol/protocol.py
+index a7a316f..8664f01 100644
+--- a/openjiuwen/harness_protocol/protocol.py
++++ b/openjiuwen/harness_protocol/protocol.py
+@@ -22,6 +22,7 @@ from openjiuwen.harness_protocol.models import (
+     SendReceipt,
+ )
+ from openjiuwen.harness_protocol.state import HarnessState
++from openjiuwen.harness_protocol.tools import McpServerConfig
+ from openjiuwen.harness_protocol.stream import HarnessEventCursor
+ 
+ 
+@@ -156,6 +157,19 @@ class HarnessModelControl(Protocol):
+         ...
+ 
+ 
++@runtime_checkable
++class HarnessMcpControl(Protocol):
++    """Optional MCP refresh control a harness may implement next to ``HarnessProtocol``.
++
++    Hosts check ``card.supports(DYNAMIC_MCP)`` before calling so sessions can add,
++    update, or remove MCP servers between turns without restarting the provider.
++    """
++
++    async def sync_mcp_servers(self, servers: tuple[McpServerConfig, ...] | list[McpServerConfig]) -> None:
++        """Replace the active session's MCP server set for subsequent turns."""
++        ...
++
++
+ @runtime_checkable
+ class HarnessProvider(Protocol):
+     """Factory SPI used to discover and construct third-party harnesses."""
+@@ -197,4 +211,4 @@ class ModelConfigProvider(Protocol):
+         ...
+ 
+ 
+-__all__ = ["HarnessModelControl", "HarnessProtocol", "HarnessProvider", "ModelConfigProvider"]
++__all__ = ["HarnessMcpControl", "HarnessModelControl", "HarnessProtocol", "HarnessProvider", "ModelConfigProvider"]
+diff --git a/openjiuwen/harness_providers/factory.py b/openjiuwen/harness_providers/factory.py
+index 0d99f5a..874fd58 100644
+--- a/openjiuwen/harness_providers/factory.py
++++ b/openjiuwen/harness_providers/factory.py
+@@ -407,6 +407,7 @@ def build_harness_context(
+     cwd: str | None = None,
+     env: Mapping[str, str] | None = None,
+     extra_system_prompt: str | None = None,
++    extra_mcp_servers: tuple[McpServerConfig, ...] | list[McpServerConfig] = (),
+     host_capabilities: frozenset[HostCapability] = frozenset(),
+     resume_policy: ResumePolicy = ResumePolicy.NEW,
+     checkpoint: HarnessCheckpoint | None = None,
+@@ -431,6 +432,11 @@ def build_harness_context(
+         if rendered:
+             prompt_parts.append(rendered)
+         mcp_servers = manifest_mcp_servers(template)
++    if extra_mcp_servers:
++        merged: dict[str, McpServerConfig] = {srv.name: srv for srv in mcp_servers}
++        for srv in extra_mcp_servers:
++            merged[srv.name] = srv
++        mcp_servers = tuple(merged.values())
+     if extra_system_prompt:
+         prompt_parts.append(extra_system_prompt)
+     capabilities = set(host_capabilities)
+diff --git a/openjiuwen/harness_providers/io_adapter.py b/openjiuwen/harness_providers/io_adapter.py
+index f9892b9..ec66132 100644
+--- a/openjiuwen/harness_providers/io_adapter.py
++++ b/openjiuwen/harness_providers/io_adapter.py
+@@ -43,6 +43,8 @@ from openjiuwen.harness_protocol import (
+     HarnessInput,
+     HarnessInteractionRequest,
+     HarnessInteractionResponse,
++    HarnessMcpControl,
++    HarnessModelControl,
+     HarnessProtocol,
+     HarnessState,
+     HarnessStateError,
+@@ -53,6 +55,8 @@ from openjiuwen.harness_protocol import (
+     ItemLifecycleEvent,
+     McpElicitationRequest,
+     McpElicitationResponse,
++    McpServerConfig,
++    ModelSelection,
+     OutputChannel,
+     OutputEvent,
+     OutputOperation,
+@@ -376,6 +380,28 @@ class HarnessIOAdapter:
+         external_query = None if query is None else to_harness_input(query)
+         await self._harness.resume(query=external_query)
+ 
++    async def set_model(self, selection: ModelSelection) -> None:
++        """Switch the underlying harness model/endpoint when supported."""
++        if (
++            not self._harness.card.supports(HarnessCapability.MODEL_SELECTION)
++            or not isinstance(self._harness, HarnessModelControl)
++        ):
++            raise UnsupportedHarnessCapabilityError(
++                f"harness {self._harness.card.name!r} does not support model selection"
++            )
++        await self._harness.set_model(selection)
++
++    async def sync_mcp_servers(self, servers: tuple[McpServerConfig, ...] | list[McpServerConfig]) -> None:
++        """Refresh the underlying harness MCP server set when supported."""
++        if (
++            not self._harness.card.supports(HarnessCapability.DYNAMIC_MCP)
++            or not isinstance(self._harness, HarnessMcpControl)
++        ):
++            raise UnsupportedHarnessCapabilityError(
++                f"harness {self._harness.card.name!r} does not support dynamic MCP sync"
++            )
++        await self._harness.sync_mcp_servers(tuple(servers))
++
+     # ------------------------------------------------------------------
+     # HarnessInteractionHandler
+     # ------------------------------------------------------------------

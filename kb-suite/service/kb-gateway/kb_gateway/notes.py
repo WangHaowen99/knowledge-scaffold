@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .authz import END_USER_TOKEN_REQUIRED_CODE
 from .registry import Backend, Registry, UpstreamError
 
 NO_TEXT = ("此文件没有可识别的文字内容（可能是扫描件或纯图片，没有做文字识别），从中查不到任何信息。"
@@ -62,6 +63,8 @@ def explain(code: str | None, message: str | None) -> str:
         return f"查找条件被拒绝：{detail}"
     if code == "search_unavailable":
         return f"检索暂不可用：{detail}"
+    if code == END_USER_TOKEN_REQUIRED_CODE:
+        return detail or "需要用户令牌"
     return f"出错：{detail}" if detail else "出错"
 
 
@@ -83,7 +86,10 @@ def add_message(result: dict, text: str) -> None:
 
 
 def kb_ref(registry: Registry, kb_id: str, reason: str | None = None, code: str = DOWN) -> dict:
-    """A knowledge base that was not searched; ``code`` says why (``backend_unavailable`` or the backend's error code)."""
+    """A knowledge base that was not searched.
+
+    ``code`` gives the reason: ``backend_unavailable`` or the backend's error code.
+    """
 
     backend = registry.route(kb_id)
     ref = {"kbId": kb_id, "name": backend.kb_names.get(kb_id), "backend": backend.config.label, "code": code}
@@ -152,14 +158,18 @@ def unavailable_message(refs: list[dict]) -> str:
 
 
 def backends_message(registry: Registry, failed: list[dict]) -> str:
-    """For a call over every knowledge base: the backends that failed, why, and the knowledge bases last listed there."""
+    """Track failed backends for a call over every knowledge base.
+
+    Record the reason and the knowledge bases last listed on each backend.
+    """
 
     parts = []
     for f in failed:
         backend: Backend | None = registry.by_id.get(f["id"])
-        known = list(backend.kb_names.values()) if backend else []
+        code = f.get("code") or "backend_error"
+        known = [] if code == END_USER_TOKEN_REQUIRED_CODE else (list(backend.kb_names.values()) if backend else [])
         where = f"其上的知识库：{_names(known)}" if known else "其上的全部知识库"
-        parts.append(f"{f['label']} {explain(f.get('code') or 'backend_error', f.get('error'))}（{where}）")
+        parts.append(f"{f['label']} {explain(code, f.get('error'))}（{where}）")
     return f"以下知识后端的知识库本次没有检索到：{'；'.join(parts)}。" + TELL_USER
 
 

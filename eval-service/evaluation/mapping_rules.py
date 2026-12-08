@@ -367,6 +367,7 @@ def resolve_object_tables(
                 "kind": "no_columns",
                 "message": f"对象「{key}」绑定的表「{table}」没有一列能对上属性英文名",
                 "candidates": _candidates(field_keys, declared or key, tables, exclude=table),
+                "missing_columns": missing,
             }, declared, table)
             reported = True
             table, matched_by = "", ""
@@ -380,6 +381,7 @@ def resolve_object_tables(
             "missing_columns": missing,
             "primary_key": [f["key"] for f in matched if f["primary"]],
             "declared_table": declared,
+            "declared_none": parsed["declared_none"],
         }
         if not table and not reported:
             warnings.append(f"对象「{key}」没有绑定真实数据表，数据问答无法命中该对象")

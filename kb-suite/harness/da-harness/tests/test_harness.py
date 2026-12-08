@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """DeepAnalyzeHarness against a fake DA engine (httpx.MockTransport)."""
 
 from __future__ import annotations
@@ -50,6 +52,9 @@ class FakeDA:
         self.run_stream: Any = b""
         self.reconnect_stream: bytes = b""
         self.status = "running"
+        # onto-hub's session context: None = not there (404)
+        self.session_context: dict[str, Any] | None = None
+        self.knowledge_context: dict[str, Any] | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
@@ -66,6 +71,12 @@ class FakeDA:
             return httpx.Response(200, json={"taskId": TASK, "status": self.status})
         if path.startswith(("/api/agents/answer/", "/api/agents/cancel/", "/api/agents/inject/")):
             return httpx.Response(200, json={"taskId": TASK, "status": "ok"})
+        if path.startswith("/v1/sessions/") and path.endswith("/knowledge-context"):
+            return httpx.Response(404) if self.knowledge_context is None else httpx.Response(200, json=self.knowledge_context)
+        if path.startswith("/v1/sessions/") and path.endswith("/context"):
+            if self.session_context is None:
+                return httpx.Response(404)
+            return httpx.Response(200, json=self.session_context)
         if path == "/v1/kbs":
             return httpx.Response(200, json={"items": [{"id": "kb-a", "name": "A"}, {"id": "kb-b", "name": "B"}]})
         return httpx.Response(404)
@@ -92,6 +103,7 @@ class Handler:
 
 def make(fake: FakeDA, monkeypatch: pytest.MonkeyPatch, **config: Any) -> DeepAnalyzeHarness:
     monkeypatch.setenv("DA_ENGINE_SECRET", "s3cret")
+    monkeypatch.delenv("ONTOHUB_URL", raising=False)
     cfg = DeepAnalyzeConfig.from_mapping({"base_url": "https://da.example.com", "tenant_id": "t1", "kb_ids": ["kb1"],
                                           "reconnect_backoff_s": 0.01, "abort_wait_s": 0.5, **config})
     return DeepAnalyzeHarness(cfg, transport=httpx.MockTransport(fake.handler))
@@ -99,7 +111,8 @@ def make(fake: FakeDA, monkeypatch: pytest.MonkeyPatch, **config: Any) -> DeepAn
 
 def context(handler: Any = None, **kw: Any) -> HarnessContext:
     caps = frozenset({HostCapability.USER_INPUT, HostCapability.TOOL_APPROVAL}) if handler else frozenset()
-    return HarnessContext(agent_name="t", agent_id="agent-t", host_session_id=kw.pop("host_session_id", "host-1"),
+    return HarnessContext(agent_name="t", agent_id=kw.pop("agent_id", "agent-t"),
+                          host_session_id=kw.pop("host_session_id", "host-1"),
                           system_prompt=kw.pop("system_prompt", ""), host_capabilities=caps, interactions=handler,
                           **kw)
 
@@ -124,6 +137,115 @@ TEXT_TURN = [
     ("complete", {"output": "你好", "toolCalls": []}),
     ("done", {"status": "completed", "output": "你好"}),
 ]
+
+
+async def test_the_knowledge_bases_picked_for_the_session_scope_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ONTOHUB_AGENT_KEY", "hub-key")
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.session_context = {"kbs": [{"kb_id": "kb-x", "name": "X", "folder": {"path": "a", "name": "a"}},
+                                    {"kb_id": "kb-x", "name": "X"}, {"kb_id": "kb-y", "name": "Y"}]}
+    harness = make(fake, monkeypatch, hub_url="https://hub.example.com/")
+    await harness.start(context(host_session_id="host 1"))
+    await run_turn(harness, "分析一下")
+    asked = [headers for method, path, _, headers in fake.calls if path == "/v1/sessions/host 1/context"]
+    assert len(asked) == 1 and asked[0]["authorization"] == "Bearer hub-key"
+    run_body = next(body for method, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run_body["scope"] == {"kbIds": ["kb-x", "kb-y"]}
+
+
+async def test_without_picks_the_turn_keeps_its_configured_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    harness = make(fake, monkeypatch, hub_url="https://hub.example.com")  # onto-hub answers 404
+    await harness.start(context())
+    await run_turn(harness)
+    run_body = next(body for method, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run_body["scope"] == {"kbIds": ["kb1"]}
+
+
+async def test_independent_gateway_selection_scopes_turn_without_ontology(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KBS_MCP_KEY", "synthetic-key")
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.knowledge_context = {"kbs": [{"kb_id": "kb-picked"}, {"kb_id": "kb-picked"}]}
+    harness = make(fake, monkeypatch, kb_gateway_url="https://gateway.example.org", kb_catalog_key_env="KBS_MCP_KEY")
+    await harness.start(context())
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": ["kb-picked"]}
+    asked = [headers for _, path, _, headers in fake.calls if path.endswith("/knowledge-context")]
+    assert len(asked) == 1 and asked[0]["authorization"] == "Bearer synthetic-key"
+    assert not any(path.endswith("/context") for _, path, _, _ in fake.calls)
+    await harness.stop()
+
+
+async def test_explicit_empty_gateway_context_does_not_revive_legacy_picks(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.knowledge_context = {"kbs": []}
+    fake.session_context = {"kbs": [{"kb_id": "old-kb"}]}
+    harness = make(fake, monkeypatch, kb_gateway_url="https://gateway.example.org", hub_url="https://hub.example.org")
+    await harness.start(context())
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": ["kb1"]}
+    assert not any(path.endswith("/context") for _, path, _, _ in fake.calls)
+    await harness.stop()
+
+
+async def test_missing_gateway_context_can_read_legacy_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.session_context = {"kbs": [{"kb_id": "old-kb"}]}
+    harness = make(fake, monkeypatch, kb_gateway_url="https://gateway.example.org", hub_url="https://hub.example.org")
+    await harness.start(context())
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": ["old-kb"]}
+    assert any(path.endswith("/knowledge-context") for _, path, _, _ in fake.calls)
+    assert any(path.endswith("/context") for _, path, _, _ in fake.calls)
+    await harness.stop()
+
+
+async def test_main_task_session_without_picked_kbs_does_not_fall_back_to_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    harness = make(
+        fake,
+        monkeypatch,
+        kb_ids=(),
+        kb_catalog_url="https://gateway.example.org/v1/kbs",
+        kb_gateway_url="https://gateway.example.org",
+    )
+    await harness.start(context(agent_id="external_harness:deepanalyze:deepanalyze"))
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": []}
+    assert not any(path == "/v1/kbs" for _, path, _, _ in fake.calls)
+    await harness.stop()
+
+
+async def test_main_task_session_with_picked_kbs_uses_picked_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    fake.knowledge_context = {"kbs": [{"kb_id": "kb-picked"}]}
+    harness = make(
+        fake,
+        monkeypatch,
+        kb_ids=(),
+        kb_catalog_url="https://gateway.example.org/v1/kbs",
+        kb_gateway_url="https://gateway.example.org",
+    )
+    await harness.start(context(agent_id="external_harness:deepanalyze:deepanalyze"))
+    await run_turn(harness)
+    run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
+    assert run["scope"] == {"kbIds": ["kb-picked"]}
+    await harness.stop()
 
 
 async def test_text_turn_maps_outputs_usage_and_result(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -480,3 +602,77 @@ def test_turn_result_survives_a_wall_clock_step_back(monkeypatch: pytest.MonkeyP
     kind, result = mapping.DaTurnState(user_text="q").result(
         started_at=started_at, started_monotonic=started_monotonic)
     assert kind is TurnEventKind.FINISHED and result.completed_at >= result.started_at
+
+
+async def test_dynamic_mcp_sync_and_runtime_model_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    import secrets
+    from openjiuwen.harness_protocol import (
+        McpServerConfig,
+        McpTransport,
+        ModelChoice,
+        ModelEndpoint,
+        ModelSelection,
+    )
+
+    fake = FakeDA()
+    fake.run_stream = [sse(TEXT_TURN), sse(TEXT_TURN)]
+    ticket_one = f"swt1.{secrets.token_hex(4)}"
+    ticket_two = f"swt1.{secrets.token_hex(4)}"
+    choice = ModelChoice(
+        model="qwen-plus",
+        endpoint=ModelEndpoint(
+            api_base="https://swarm.example.com/trust/v1/llm",
+            api_key=ticket_one,
+            provider="openai",
+        ),
+    )
+    model_cfg = DeepAnalyzeHarnessProvider.model_config(choice)
+    harness = make(fake, monkeypatch, **model_cfg)
+    ctx = context(
+        mcp_servers=(
+            McpServerConfig(
+                name="swarm_skills",
+                transport=McpTransport.HTTP,
+                url="https://swarm.example.com/trust/v1/skills/mcp",
+            ),
+        ),
+    )
+    await harness.start(ctx)
+    await run_turn(harness, "turn 1")
+
+    await harness.sync_mcp_servers((
+        McpServerConfig(
+            name="swarm_skills",
+            transport=McpTransport.HTTP,
+            url="https://swarm.example.com/trust/v1/skills/mcp",
+        ),
+        McpServerConfig(
+            name="custom_mcp",
+            transport=McpTransport.HTTP,
+            url="https://swarm.example.com/trust/v1/mcp/custom_mcp/",
+        ),
+    ))
+    await harness.set_model(
+        ModelSelection(
+            model="qwen-max",
+            endpoint=ModelEndpoint(
+                api_base="https://swarm.example.com/trust/v1/llm",
+                api_key=ticket_two,
+                provider="openai",
+            ),
+        )
+    )
+    await run_turn(harness, "turn 2")
+    await harness.stop()
+
+    runs = [call[2] for call in fake.calls if call[1].endswith("/run-stream")]
+    assert len(runs) == 2
+    rc1 = runs[0]["runtimeConfig"]
+    assert rc1["modelConfig"]["model"] == "qwen-plus"
+    assert rc1["modelConfig"]["baseUrl"] == "https://swarm.example.com/trust/v1/llm"
+    assert [m["serverName"] for m in rc1["mcpServers"]] == ["swarm_skills"]
+
+    rc2 = runs[1]["runtimeConfig"]
+    assert rc2["modelConfig"]["model"] == "qwen-max"
+    assert rc2["modelConfig"]["apiKey"] == ticket_two
+    assert [m["serverName"] for m in rc2["mcpServers"]] == ["swarm_skills", "custom_mcp"]

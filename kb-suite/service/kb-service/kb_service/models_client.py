@@ -107,7 +107,7 @@ async def embed(texts: Sequence[str]) -> list[list[float]]:
     settings = get_settings()
     out: list[list[float]] = []
     for start in range(0, len(texts), settings.embed_batch):
-        batch = [t if t.strip() else " " for t in texts[start : start + settings.embed_batch]]
+        batch = [t if t.strip() else " " for t in texts[start: start + settings.embed_batch]]
         async with _sem():
             out.extend(await _embed_batch(batch))
     return out

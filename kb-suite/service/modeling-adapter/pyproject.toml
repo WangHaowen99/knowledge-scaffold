@@ -1,0 +1,27 @@
+[project]
+name = "modeling-adapter"
+version = "0.1.0"
+description = "modeling-agent/v1 on top of onto-modeling's /api/v1 (PR 555): workspaces, materials, build runs, publish"
+requires-python = ">=3.11"
+dependencies = [
+  "onto-kit",
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.30,<1.0",
+  "httpx>=0.27,<1.0",
+  "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["modeling_adapter*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

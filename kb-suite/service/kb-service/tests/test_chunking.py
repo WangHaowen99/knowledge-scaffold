@@ -29,7 +29,7 @@ def test_content_matches_ranges():
     chunks, _ = chunk_markdown(DOC, doc_id="d1", chunk_size=60, overlap=10)
     assert chunks
     for c in chunks:
-        assert DOC[c.start : c.end] == c.content
+        assert DOC[c.start: c.end] == c.content
         assert c.content == c.content.strip()
 
 
@@ -72,7 +72,7 @@ def test_normalize_newlines_shifts_blocks():
     blocks = [SourceBlock(6, 9, {"type": "pdf", "page": 2})]
     out, shifted = normalize_newlines(md, blocks)
     assert out == "a\nb\nccc"
-    assert out[shifted[0].start : shifted[0].end] == "ccc"
+    assert out[shifted[0].start: shifted[0].end] == "ccc"
 
 
 def test_locator_merge_by_page():
@@ -82,7 +82,7 @@ def test_locator_merge_by_page():
         SourceBlock(20, 30, {"type": "pdf", "page": 2, "bbox": [0.1, 0.1, 0.5, 0.2]}),
     ]
     locs = LocatorIndex(blocks).for_range(5, 25)
-    assert [l["page"] for l in locs] == [1, 2]
+    assert [locator["page"] for locator in locs] == [1, 2]
     assert locs[0]["bbox"] == [0.1, 0.1, 0.6, 0.4]
 
 
@@ -93,4 +93,4 @@ def test_csv_table_full_with_row_locators():
     assert result.source_blocks[0].locator["row_start"] == 2
     assert result.source_blocks[-1].locator["row_end"] == 46
     for b in result.source_blocks:
-        assert result.markdown[b.start : b.end].startswith("| r")
+        assert result.markdown[b.start: b.end].startswith("| r")

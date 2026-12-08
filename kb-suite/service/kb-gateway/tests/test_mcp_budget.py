@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """MCP tools answer within a time budget, so a slow backend cannot break the client's session (synthetic data)."""
 
 from __future__ import annotations

@@ -92,21 +92,41 @@ def derive(raw, mapping, version):
     return output.getvalue()
 
 
-CONFLICTS = 20
+MAPPING_ISSUE_LIMIT = 20
 
 
-def conflicts(resolution):
-    """Blocking binding issues of a package: object, kind, the table it names or matched, candidates and the reason.
+def mapping_details(issues):
+    """Bound the diagnostics to schema names and descriptions, without exposing input rows."""
+    found = []
+    for issue in issues[:MAPPING_ISSUE_LIMIT]:
+        columns = issue.get('missing_columns', [])
+        found.append({
+            'object': issue.get('object', '')[:128],
+            'kind': issue['kind'],
+            'table': (issue.get('table') or issue.get('declared') or '')[:128],
+            'candidates': [c['table'][:128] for c in issue.get('candidates', [])[:3]],
+            'message': issue['message'][:300],
+            'missing_columns': [name[:128] for name in columns[:MAPPING_ISSUE_LIMIT]],
+            'missing_column_count': len(columns),
+        })
+    return {'issues': found, 'total': len(issues)}
 
-    Only names from the user's own package and data tables; at most CONFLICTS issues."""
-    found=[]
-    for issue in resolution.get('issues') or []:
-        if not issue.get('blocking'): continue
-        found.append({'object':issue.get('object',''),'kind':issue.get('kind',''),
-                      'table':issue.get('table') or issue.get('declared') or '',
-                      'candidates':[c.get('table') for c in issue.get('candidates') or [] if isinstance(c,dict) and c.get('table')][:3],
-                      'message':str(issue.get('message') or '')[:300]})
-    return found[:CONFLICTS]
+
+def unbound_objects(resolution):
+    reported = {issue['object']: issue for issue in resolution['issues']}
+    issues = []
+    for name, item in resolution['objects'].items():
+        if name in reported:
+            issues.append(reported[name])
+            continue
+        if item['declared_none']:
+            kind, message = 'not_stored', '数据来源声明为“无”，此对象不绑定数据表'
+        elif not item['fields']:
+            kind, message = 'no_fields', '对象未定义可匹配表头的字段'
+        else:
+            kind, message = 'unbound', '未声明来源表，且无法根据字段匹配到唯一的表'
+        issues.append({'object': name, 'kind': kind, 'message': message})
+    return issues or [{'kind': 'no_objects', 'message': '当前知识包没有对象定义'}]
 
 
 def _valid_primary_key(item):
@@ -143,8 +163,9 @@ def generate_mapping(raw, tables, graph=False):
                 path.write_bytes(data)
         resolution=mapping_rules.resolve_object_tables(root, tables=tables)
         if resolution['problems']:
-            raise Failure('mapping_conflict', f"有 {len(resolution['problems'])} 个对象与数据表不一致，请按下方清单在建模中修改对象的表绑定后重新发布，"
-                          '或改用“不使用数据源”评测', 422, 'mapping', details={'issues':conflicts(resolution)})
+            issues = [issue for issue in resolution['issues'] if issue['blocking']]
+            raise Failure('mapping_conflict', f'有 {len(issues)} 个对象与数据表不一致',
+                          422, 'mapping', details=mapping_details(issues))
         mapping=mapping_rules.object_data_mappings(resolution,graph=graph)
         # 主键以发布包 mapping 为准（否则复合主键退化为首个字段，导入时多行合并成一个节点）；
         # 只在主键列都对上本次数据的真实列时采用，其余对象保持原推断
@@ -153,9 +174,19 @@ def generate_mapping(raw, tables, graph=False):
             if item and set(primary_key)<=set(item['sources'][0]['fields']):
                 item['primary_key']=primary_key
         if not mapping['objects']:
-            raise Failure('mapping_empty','没有可绑定的数据对象',422,'mapping')
-        if graph and any(item['missing_columns'] for item in resolution['objects'].values() if item['table']):
-            raise Failure('mapping_columns','图映射缺少字段',422,'mapping')
+            available_tables = sorted(tables)
+            raise Failure('mapping_empty', '当前数据源没有可绑定的数据对象', 422, 'mapping',
+                          details={**mapping_details(unbound_objects(resolution)),
+                                   'available_tables': [name[:128] for name in available_tables[:MAPPING_ISSUE_LIMIT]],
+                                   'table_count': len(available_tables)})
+        if graph:
+            issues = [
+                {'object': name, 'table': item['table'], 'kind': 'missing_columns',
+                 'message': '数据表缺少对象字段', 'missing_columns': item['missing_columns']}
+                for name, item in resolution['objects'].items() if item['table'] and item['missing_columns']
+            ]
+            if issues:
+                raise Failure('mapping_columns', '图映射缺少字段', 422, 'mapping', details=mapping_details(issues))
         relations, skipped = mapping_rules.graph_relations(mapping_rules.read_object_texts(root), set(mapping['objects'])) if graph else ({}, [])
         return mapping, dict(objects=resolution['objects'], warnings=resolution['warnings'], relations=relations, skipped=skipped)
 

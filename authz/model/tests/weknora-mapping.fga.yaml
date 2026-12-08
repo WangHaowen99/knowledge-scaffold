@@ -1,0 +1,388 @@
+# 全部人员、工作空间、库、智能体标识均为合成数据。
+# OpenFGA 对象 ID 中的逻辑前缀 ext:wk/ 编码为 ext%3Awk/。
+model_file: ../model.fga
+tuples:
+
+  # L 法务：小陈 contributor、小李 viewer、老周 owner、阿杜 admin；受邀者无元组。
+  - {user: space:wk_t1, relation: space, object: kb:wk_l_chen}
+  - {user: space:wk_t1, relation: space, object: kb:wk_l_du}
+  - {user: space:wk_t1, relation: space, object: kb:wk_l_lapsed}
+  - {user: user:ext%3Awk/u_li, relation: member, object: group:ext%3Awk/t1/visitor}
+  - {user: group:ext%3Awk/t1/visitor#member, relation: member, object: group:ext%3Awk/t1/all}
+  - {user: group:ext%3Awk/t1/visitor#member, relation: assignee, object: role_assignment:t1_wk_visitor}
+  - {user: role_assignment:t1_wk_visitor#assignee, relation: p_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_visitor#assignee, relation: p_kb_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_visitor#assignee, relation: p_retrieve, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_visitor#assignee, relation: p_view, object: space:wk_t1}
+  - {user: user:ext%3Awk/u_chen, relation: member, object: group:ext%3Awk/t1/editor}
+  - {user: group:ext%3Awk/t1/editor#member, relation: member, object: group:ext%3Awk/t1/all}
+  - {user: group:ext%3Awk/t1/editor#member, relation: member, object: group:ext%3Awk/t1/contrib}
+  - {user: group:ext%3Awk/t1/editor#member, relation: assignee, object: role_assignment:t1_wk_editor}
+  - {user: role_assignment:t1_wk_editor#assignee, relation: p_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_editor#assignee, relation: p_asset_create, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_editor#assignee, relation: p_kb_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_editor#assignee, relation: p_retrieve, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_editor#assignee, relation: p_view, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_editor#assignee, relation: p_export, object: space:wk_t1}
+  - {user: user:ext%3Awk/u_du, relation: member, object: group:ext%3Awk/t1/admin}
+  - {user: group:ext%3Awk/t1/admin#member, relation: member, object: group:ext%3Awk/t1/all}
+  - {user: group:ext%3Awk/t1/admin#member, relation: member, object: group:ext%3Awk/t1/contrib}
+  - {user: group:ext%3Awk/t1/admin#member, relation: assignee, object: role_assignment:t1_wk_admin}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_asset_create, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_kb_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_retrieve, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_view, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_export, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_write, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_kb_configure, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_kb_delete, object: space:wk_t1}
+  - {user: role_assignment:t1_wk_admin#assignee, relation: p_kb_grant, object: space:wk_t1}
+  - {user: user:ext%3Awk/u_zhou, relation: member, object: group:ext%3Awk/t1/owner}
+  - {user: group:ext%3Awk/t1/owner#member, relation: member, object: group:ext%3Awk/t1/all}
+  - {user: group:ext%3Awk/t1/owner#member, relation: member, object: group:ext%3Awk/t1/contrib}
+  - {user: group:ext%3Awk/t1/owner#member, relation: assignee, object: role_assignment:t1_owner}
+  - {user: role_assignment:t1_owner#assignee, relation: p_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_asset_create, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_configure, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_grant, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_delete, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_kb_meta, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_retrieve, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_view, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_export, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_write, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_kb_configure, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_kb_grant, object: space:wk_t1}
+  - {user: role_assignment:t1_owner#assignee, relation: p_kb_delete, object: space:wk_t1}
+
+  # S 销售：小王 admin、小孙 viewer。
+  - {user: space:wk_t2, relation: space, object: kb:wk_s_demo}
+  - {user: user:ext%3Awk/u_sun, relation: member, object: group:ext%3Awk/t2/visitor}
+  - {user: group:ext%3Awk/t2/visitor#member, relation: member, object: group:ext%3Awk/t2/all}
+  - {user: group:ext%3Awk/t2/visitor#member, relation: assignee, object: role_assignment:t2_wk_visitor}
+  - {user: role_assignment:t2_wk_visitor#assignee, relation: p_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_visitor#assignee, relation: p_kb_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_visitor#assignee, relation: p_retrieve, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_visitor#assignee, relation: p_view, object: space:wk_t2}
+  - {user: group:ext%3Awk/t2/editor#member, relation: member, object: group:ext%3Awk/t2/all}
+  - {user: group:ext%3Awk/t2/editor#member, relation: member, object: group:ext%3Awk/t2/contrib}
+  - {user: group:ext%3Awk/t2/editor#member, relation: assignee, object: role_assignment:t2_wk_editor}
+  - {user: role_assignment:t2_wk_editor#assignee, relation: p_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_editor#assignee, relation: p_asset_create, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_editor#assignee, relation: p_kb_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_editor#assignee, relation: p_retrieve, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_editor#assignee, relation: p_view, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_editor#assignee, relation: p_export, object: space:wk_t2}
+  - {user: user:ext%3Awk/u_wang, relation: member, object: group:ext%3Awk/t2/admin}
+  - {user: group:ext%3Awk/t2/admin#member, relation: member, object: group:ext%3Awk/t2/all}
+  - {user: group:ext%3Awk/t2/admin#member, relation: member, object: group:ext%3Awk/t2/contrib}
+  - {user: group:ext%3Awk/t2/admin#member, relation: assignee, object: role_assignment:t2_wk_admin}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_asset_create, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_kb_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_retrieve, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_view, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_export, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_write, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_kb_configure, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_kb_delete, object: space:wk_t2}
+  - {user: role_assignment:t2_wk_admin#assignee, relation: p_kb_grant, object: space:wk_t2}
+  - {user: group:ext%3Awk/t2/owner#member, relation: member, object: group:ext%3Awk/t2/all}
+  - {user: group:ext%3Awk/t2/owner#member, relation: member, object: group:ext%3Awk/t2/contrib}
+  - {user: group:ext%3Awk/t2/owner#member, relation: assignee, object: role_assignment:t2_owner}
+  - {user: role_assignment:t2_owner#assignee, relation: p_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_asset_create, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_configure, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_grant, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_delete, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_kb_meta, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_retrieve, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_view, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_export, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_write, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_kb_configure, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_kb_grant, object: space:wk_t2}
+  - {user: role_assignment:t2_owner#assignee, relation: p_kb_delete, object: space:wk_t2}
+
+  # F 财务：小赵 owner、小钱 contributor。
+  - {user: space:wk_t3, relation: space, object: kb:wk_f_shared}
+  - {user: space:wk_t3, relation: space, object: kb:wk_f_admin}
+  - {user: space:wk_t3, relation: space, object: kb:wk_f_selected}
+  - {user: space:wk_t3, relation: space, object: kb:wk_f_all}
+  - {user: group:ext%3Awk/t3/visitor#member, relation: member, object: group:ext%3Awk/t3/all}
+  - {user: group:ext%3Awk/t3/visitor#member, relation: assignee, object: role_assignment:t3_wk_visitor}
+  - {user: role_assignment:t3_wk_visitor#assignee, relation: p_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_visitor#assignee, relation: p_kb_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_visitor#assignee, relation: p_retrieve, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_visitor#assignee, relation: p_view, object: space:wk_t3}
+  - {user: user:ext%3Awk/u_qian, relation: member, object: group:ext%3Awk/t3/editor}
+  - {user: group:ext%3Awk/t3/editor#member, relation: member, object: group:ext%3Awk/t3/all}
+  - {user: group:ext%3Awk/t3/editor#member, relation: member, object: group:ext%3Awk/t3/contrib}
+  - {user: group:ext%3Awk/t3/editor#member, relation: assignee, object: role_assignment:t3_wk_editor}
+  - {user: role_assignment:t3_wk_editor#assignee, relation: p_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_editor#assignee, relation: p_asset_create, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_editor#assignee, relation: p_kb_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_editor#assignee, relation: p_retrieve, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_editor#assignee, relation: p_view, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_editor#assignee, relation: p_export, object: space:wk_t3}
+  - {user: group:ext%3Awk/t3/admin#member, relation: member, object: group:ext%3Awk/t3/all}
+  - {user: group:ext%3Awk/t3/admin#member, relation: member, object: group:ext%3Awk/t3/contrib}
+  - {user: group:ext%3Awk/t3/admin#member, relation: assignee, object: role_assignment:t3_wk_admin}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_asset_create, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_kb_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_retrieve, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_view, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_export, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_write, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_kb_configure, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_kb_delete, object: space:wk_t3}
+  - {user: role_assignment:t3_wk_admin#assignee, relation: p_kb_grant, object: space:wk_t3}
+  - {user: user:ext%3Awk/u_zhao, relation: member, object: group:ext%3Awk/t3/owner}
+  - {user: group:ext%3Awk/t3/owner#member, relation: member, object: group:ext%3Awk/t3/all}
+  - {user: group:ext%3Awk/t3/owner#member, relation: member, object: group:ext%3Awk/t3/contrib}
+  - {user: group:ext%3Awk/t3/owner#member, relation: assignee, object: role_assignment:t3_owner}
+  - {user: role_assignment:t3_owner#assignee, relation: p_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_asset_create, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_configure, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_grant, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_delete, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_kb_meta, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_retrieve, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_view, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_export, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_write, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_kb_configure, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_kb_grant, object: space:wk_t3}
+  - {user: role_assignment:t3_owner#assignee, relation: p_kb_delete, object: space:wk_t3}
+
+  # 仍为 contributor 及以上的库创建者授 wk_creator；l_lapsed 的创建者小李已降为 viewer。
+  - {user: user:ext%3Awk/u_chen, relation: assignee, object: role_assignment:creator_l_chen}
+  - {user: role_assignment:creator_l_chen#assignee, relation: p_meta, object: kb:wk_l_chen}
+  - {user: role_assignment:creator_l_chen#assignee, relation: p_write, object: kb:wk_l_chen}
+  - {user: role_assignment:creator_l_chen#assignee, relation: p_configure, object: kb:wk_l_chen}
+  - {user: role_assignment:creator_l_chen#assignee, relation: p_grant, object: kb:wk_l_chen}
+  - {user: role_assignment:creator_l_chen#assignee, relation: p_delete, object: kb:wk_l_chen}
+  - {user: user:ext%3Awk/u_du, relation: assignee, object: role_assignment:creator_l_du}
+  - {user: role_assignment:creator_l_du#assignee, relation: p_meta, object: kb:wk_l_du}
+  - {user: role_assignment:creator_l_du#assignee, relation: p_write, object: kb:wk_l_du}
+  - {user: role_assignment:creator_l_du#assignee, relation: p_configure, object: kb:wk_l_du}
+  - {user: role_assignment:creator_l_du#assignee, relation: p_grant, object: kb:wk_l_du}
+  - {user: role_assignment:creator_l_du#assignee, relation: p_delete, object: kb:wk_l_du}
+  - {user: user:ext%3Awk/u_wang, relation: assignee, object: role_assignment:creator_s_demo}
+  - {user: role_assignment:creator_s_demo#assignee, relation: p_meta, object: kb:wk_s_demo}
+  - {user: role_assignment:creator_s_demo#assignee, relation: p_write, object: kb:wk_s_demo}
+  - {user: role_assignment:creator_s_demo#assignee, relation: p_configure, object: kb:wk_s_demo}
+  - {user: role_assignment:creator_s_demo#assignee, relation: p_grant, object: kb:wk_s_demo}
+  - {user: role_assignment:creator_s_demo#assignee, relation: p_delete, object: kb:wk_s_demo}
+
+  # 不带来源的 viewer 组仅用于共享智能体。
+  - {user: group:ext%3Awk/t3/all#member, relation: member, object: group:ext%3Awk/o1/viewer}
+  - {user: group:ext%3Awk/t1/all#member, relation: member, object: group:ext%3Awk/o1/viewer}
+  - {user: group:ext%3Awk/t2/all#member, relation: member, object: group:ext%3Awk/o1/viewer}
+  - {user: group:ext%3Awk/t2/all#member, relation: member, object: group:ext%3Awk/o2/viewer}
+  - {user: group:ext%3Awk/t3/all#member, relation: member, object: group:ext%3Awk/o2/viewer}
+
+  # 库共享分级组按共享空间和来源空间划分，各组排除来源空间。
+  # G：F admin、L editor、S viewer。
+  - {user: group:ext%3Awk/t2/all#member, relation: member, object: group:ext%3Awk/o1/s1/viewer}
+  - {user: group:ext%3Awk/t3/all#member, relation: member, object: group:ext%3Awk/o1/s1/viewer}
+  - {user: group:ext%3Awk/t3/contrib#member, relation: member, object: group:ext%3Awk/o1/s1/editor}
+  - {user: group:ext%3Awk/t3/contrib#member, relation: member, object: group:ext%3Awk/o1/s1/admin}
+  - {user: group:ext%3Awk/t1/all#member, relation: member, object: group:ext%3Awk/o1/s2/viewer}
+  - {user: group:ext%3Awk/t1/contrib#member, relation: member, object: group:ext%3Awk/o1/s2/editor}
+  - {user: group:ext%3Awk/t3/all#member, relation: member, object: group:ext%3Awk/o1/s2/viewer}
+  - {user: group:ext%3Awk/t3/contrib#member, relation: member, object: group:ext%3Awk/o1/s2/editor}
+  - {user: group:ext%3Awk/t3/contrib#member, relation: member, object: group:ext%3Awk/o1/s2/admin}
+  - {user: group:ext%3Awk/t1/all#member, relation: member, object: group:ext%3Awk/o1/s3/viewer}
+  - {user: group:ext%3Awk/t1/contrib#member, relation: member, object: group:ext%3Awk/o1/s3/editor}
+  - {user: group:ext%3Awk/t2/all#member, relation: member, object: group:ext%3Awk/o1/s3/viewer}
+  # H：S editor、F admin。
+  - {user: group:ext%3Awk/t3/all#member, relation: member, object: group:ext%3Awk/o2/s2/viewer}
+  - {user: group:ext%3Awk/t3/contrib#member, relation: member, object: group:ext%3Awk/o2/s2/editor}
+  - {user: group:ext%3Awk/t3/contrib#member, relation: member, object: group:ext%3Awk/o2/s2/admin}
+  - {user: group:ext%3Awk/t2/all#member, relation: member, object: group:ext%3Awk/o2/s3/viewer}
+  - {user: group:ext%3Awk/t2/contrib#member, relation: member, object: group:ext%3Awk/o2/s3/editor}
+
+  # f_shared：G editor、H viewer；f_admin：H admin（管理员可配置，不能删库或转授）。
+  - {user: group:ext%3Awk/o1/s3/viewer#member, relation: assignee, object: role_assignment:o1_f_shared_viewer}
+  - {user: role_assignment:o1_f_shared_viewer#assignee, relation: p_meta, object: kb:wk_f_shared}
+  - {user: role_assignment:o1_f_shared_viewer#assignee, relation: p_retrieve, object: kb:wk_f_shared}
+  - {user: role_assignment:o1_f_shared_viewer#assignee, relation: p_view, object: kb:wk_f_shared}
+  - {user: group:ext%3Awk/o1/s3/editor#member, relation: assignee, object: role_assignment:o1_f_shared_editor}
+  - {user: role_assignment:o1_f_shared_editor#assignee, relation: p_meta, object: kb:wk_f_shared}
+  - {user: role_assignment:o1_f_shared_editor#assignee, relation: p_retrieve, object: kb:wk_f_shared}
+  - {user: role_assignment:o1_f_shared_editor#assignee, relation: p_view, object: kb:wk_f_shared}
+  - {user: role_assignment:o1_f_shared_editor#assignee, relation: p_export, object: kb:wk_f_shared}
+  - {user: role_assignment:o1_f_shared_editor#assignee, relation: p_write, object: kb:wk_f_shared}
+  - {user: group:ext%3Awk/o2/s3/viewer#member, relation: assignee, object: role_assignment:o2_f_shared_viewer}
+  - {user: role_assignment:o2_f_shared_viewer#assignee, relation: p_meta, object: kb:wk_f_shared}
+  - {user: role_assignment:o2_f_shared_viewer#assignee, relation: p_retrieve, object: kb:wk_f_shared}
+  - {user: role_assignment:o2_f_shared_viewer#assignee, relation: p_view, object: kb:wk_f_shared}
+  - {user: group:ext%3Awk/o2/s3/viewer#member, relation: assignee, object: role_assignment:o2_f_admin_viewer}
+  - {user: role_assignment:o2_f_admin_viewer#assignee, relation: p_meta, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_viewer#assignee, relation: p_retrieve, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_viewer#assignee, relation: p_view, object: kb:wk_f_admin}
+  - {user: group:ext%3Awk/o2/s3/editor#member, relation: assignee, object: role_assignment:o2_f_admin_editor}
+  - {user: role_assignment:o2_f_admin_editor#assignee, relation: p_meta, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_editor#assignee, relation: p_retrieve, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_editor#assignee, relation: p_view, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_editor#assignee, relation: p_export, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_editor#assignee, relation: p_write, object: kb:wk_f_admin}
+  - {user: group:ext%3Awk/o2/s3/admin#member, relation: assignee, object: role_assignment:o2_f_admin_admin}
+  - {user: role_assignment:o2_f_admin_admin#assignee, relation: p_meta, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_admin#assignee, relation: p_retrieve, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_admin#assignee, relation: p_view, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_admin#assignee, relation: p_export, object: kb:wk_f_admin}
+  - {user: role_assignment:o2_f_admin_admin#assignee, relation: p_write, object: kb:wk_f_admin}
+
+  - {user: role_assignment:o2_f_admin_admin#assignee, relation: p_configure, object: kb:wk_f_admin}
+
+  # l_lapsed 与 alapsed 曾共享给 H；来源 L 已退出，故均不展开授权。
+
+  # selected 智能体以 viewer 共享给 G，只选 f_selected；S 已将其隐藏。
+  - {user: group:ext%3Awk/o1/viewer#member, relation: assignee, object: role_assignment:selected_view}
+  - {user: role_assignment:selected_view#assignee, relation: p_meta, object: kb:wk_f_selected}
+  - {user: role_assignment:selected_view#assignee, relation: p_retrieve, object: kb:wk_f_selected}
+  - {user: role_assignment:selected_view#assignee, relation: p_view, object: kb:wk_f_selected}
+
+tests:
+  - name: 工作空间、分级共享与 selected 智能体
+    check:
+
+      # 同租户全库可读、贡献者可下载与建库；写入仍取决于创建者或 admin。
+      - {user: user:ext%3Awk/u_chen, object: kb:wk_l_chen, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_chen, object: kb:wk_l_du, assertions: {meta: true, retrieve: true, view: true, export: true, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_li, object: kb:wk_l_chen, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_li, object: kb:wk_l_du, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_li, object: kb:wk_l_lapsed, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_zhou, object: kb:wk_l_chen, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_du, object: kb:wk_l_chen, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_du, object: kb:wk_l_du, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_s_demo, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_sun, object: kb:wk_s_demo, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_zhao, object: kb:wk_f_all, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_qian, object: kb:wk_f_all, assertions: {meta: true, retrieve: true, view: true, export: true, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_invited, object: kb:wk_l_chen, assertions: {meta: false, retrieve: false, view: false, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_chen, object: space:wk_t1, assertions: {meta: true, asset_create: true, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_li, object: space:wk_t1, assertions: {meta: true, asset_create: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_du, object: space:wk_t1, assertions: {meta: true, asset_create: true, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_zhou, object: space:wk_t1, assertions: {meta: true, asset_create: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_qian, object: space:wk_t3, assertions: {meta: true, asset_create: true, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_invited, object: space:wk_t1, assertions: {meta: false, asset_create: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_wang, object: space:wk_t3, assertions: {meta: false, asset_create: false, configure: false, grant: false, delete: false}}
+
+      # 同时检查 min 的两侧、租户 viewer 上限、跨空间 admin 不等于所有者。
+      - {user: user:ext%3Awk/u_chen, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_li, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_sun, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_admin, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_sun, object: kb:wk_f_admin, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_chen, object: kb:wk_f_admin, assertions: {meta: false, retrieve: false, view: false, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_qian, object: kb:wk_f_shared, assertions: {retrieve: true, view: true, export: true, write: false}}
+      - {user: user:ext%3Awk/u_qian, object: kb:wk_f_admin, assertions: {retrieve: true, view: true, export: true, write: false}}
+      - {user: user:ext%3Awk/u_qian, object: kb:wk_f_selected, assertions: {retrieve: true, view: true, export: true, write: false}}
+      - {user: user:ext%3Awk/u_zhao, object: kb:wk_l_lapsed, assertions: {meta: false, retrieve: false, view: false, export: false, write: false, configure: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_l_lapsed, assertions: {meta: false, retrieve: false, view: false, export: false, write: false, configure: false, grant: false, delete: false}}
+
+      # 隐藏不切断 selected 的查看和检索路径；用户和 Agent 本身分别授权。
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_selected, assertions: {meta: true, view: true, retrieve: true, export: false, write: false}}
+      - {user: user:ext%3Awk/u_sun, object: kb:wk_f_selected, assertions: {meta: true, view: true, retrieve: true, export: false, write: false}}
+      - {user: user:ext%3Awk/u_li, object: kb:wk_f_selected, assertions: {meta: true, view: true, retrieve: true, export: false, write: false}}
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_all, assertions: {meta: false, view: false, retrieve: false, export: false, write: false}}
+      - {user: user:ext%3Awk/u_invited, object: kb:wk_f_selected, assertions: {meta: false, view: false, retrieve: false, export: false, write: false}}
+    list_objects:
+      - {user: user:ext%3Awk/u_chen, type: kb, assertions: {retrieve: [kb:wk_l_chen, kb:wk_l_du, kb:wk_l_lapsed, kb:wk_f_shared, kb:wk_f_selected]}}
+      - {user: user:ext%3Awk/u_li, type: kb, assertions: {retrieve: [kb:wk_l_chen, kb:wk_l_du, kb:wk_l_lapsed, kb:wk_f_shared, kb:wk_f_selected]}}
+      - {user: user:ext%3Awk/u_zhou, type: kb, assertions: {retrieve: [kb:wk_l_chen, kb:wk_l_du, kb:wk_l_lapsed, kb:wk_f_shared, kb:wk_f_selected]}}
+      - {user: user:ext%3Awk/u_du, type: kb, assertions: {retrieve: [kb:wk_l_chen, kb:wk_l_du, kb:wk_l_lapsed, kb:wk_f_shared, kb:wk_f_selected]}}
+      - {user: user:ext%3Awk/u_wang, type: kb, assertions: {retrieve: [kb:wk_s_demo, kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected]}}
+      - {user: user:ext%3Awk/u_sun, type: kb, assertions: {retrieve: [kb:wk_s_demo, kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected]}}
+      - {user: user:ext%3Awk/u_zhao, type: kb, assertions: {retrieve: [kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected, kb:wk_f_all]}}
+      - {user: user:ext%3Awk/u_qian, type: kb, assertions: {retrieve: [kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected, kb:wk_f_all]}}
+      - {user: user:ext%3Awk/u_invited, type: kb, assertions: {retrieve: []}}
+
+  - name: S 在 G 升为 editor，只增加组成员关系
+    tuples:
+      - {user: group:ext%3Awk/t2/contrib#member, relation: member, object: group:ext%3Awk/o1/s1/editor}
+      - {user: group:ext%3Awk/t2/contrib#member, relation: member, object: group:ext%3Awk/o1/s3/editor}
+    check:
+
+      # G 的 editor 胜过 H 的 viewer；S 的 viewer 成员不受晋升影响。
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, delete: false}}
+      - {user: user:ext%3Awk/u_sun, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, delete: false}}
+      - {user: user:ext%3Awk/u_chen, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, delete: false}}
+      - {user: user:ext%3Awk/u_li, object: kb:wk_f_shared, assertions: {meta: true, retrieve: true, view: true, export: false, write: false, delete: false}}
+    list_objects:
+      - {user: user:ext%3Awk/u_wang, type: kb, assertions: {retrieve: [kb:wk_s_demo, kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected]}}
+      - {user: user:ext%3Awk/u_sun, type: kb, assertions: {retrieve: [kb:wk_s_demo, kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected]}}
+
+  - name: all 智能体以 admin 共享给 G，权限标签不扩大用户权限
+    tuples:
+      - {user: group:ext%3Awk/o1/viewer#member, relation: assignee, object: role_assignment:all_view}
+      - {user: role_assignment:all_view#assignee, relation: p_meta, object: space:wk_t3}
+      - {user: role_assignment:all_view#assignee, relation: p_kb_meta, object: space:wk_t3}
+      - {user: role_assignment:all_view#assignee, relation: p_retrieve, object: space:wk_t3}
+      - {user: role_assignment:all_view#assignee, relation: p_view, object: space:wk_t3}
+    check:
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_all, assertions: {view: true, retrieve: true, export: false, write: false}}
+      - {user: user:ext%3Awk/u_sun, object: kb:wk_f_all, assertions: {view: true, retrieve: true, export: false, write: false}}
+      - {user: user:ext%3Awk/u_li, object: kb:wk_f_admin, assertions: {view: true, retrieve: true, export: false, write: false}}
+      - {user: user:ext%3Awk/u_invited, object: kb:wk_f_all, assertions: {view: false, retrieve: false, export: false, write: false}}
+    list_objects:
+      - {user: user:ext%3Awk/u_wang, type: kb, assertions: {retrieve: [kb:wk_s_demo, kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected, kb:wk_f_all]}}
+      - {user: user:ext%3Awk/u_li, type: kb, assertions: {retrieve: [kb:wk_l_chen, kb:wk_l_du, kb:wk_l_lapsed, kb:wk_f_shared, kb:wk_f_admin, kb:wk_f_selected, kb:wk_f_all]}}
+
+  - name: S 在 H 升为 admin，管理员可配置、不能删除或转授
+    tuples:
+      - {user: group:ext%3Awk/t2/contrib#member, relation: member, object: group:ext%3Awk/o2/s3/admin}
+    check:
+      - {user: user:ext%3Awk/u_wang, object: group:ext%3Awk/o2/s3/admin, assertions: {member: true}}
+      - {user: user:ext%3Awk/u_sun, object: group:ext%3Awk/o2/s3/admin, assertions: {member: false}}
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_admin, assertions: {meta: true, retrieve: true, view: true, export: true, write: true, configure: true, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_wang, object: kb:wk_f_shared, assertions: {retrieve: true, view: true, export: false, write: false}}
+      - {user: user:ext%3Awk/u_sun, object: kb:wk_f_admin, assertions: {retrieve: true, view: true, export: false, write: false}}
+
+  - name: 模型边界：配置和内容独立，库导出依赖库查看
+    tuples:
+      - {user: user:ext%3Awk/u_manager_demo, relation: assignee, object: role_assignment:test_manager}
+      - {user: role_assignment:test_manager#assignee, relation: p_meta, object: space:wk_t1}
+      - {user: role_assignment:test_manager#assignee, relation: p_asset_create, object: space:wk_t1}
+      - {user: role_assignment:test_manager#assignee, relation: p_configure, object: space:wk_t1}
+      - {user: role_assignment:test_manager#assignee, relation: p_kb_meta, object: space:wk_t1}
+      - {user: role_assignment:test_manager#assignee, relation: p_kb_configure, object: space:wk_t1}
+      - {user: user:ext%3Awk/u_asker_demo, relation: assignee, object: role_assignment:test_asker}
+      - {user: role_assignment:test_asker#assignee, relation: p_meta, object: kb:wk_l_chen}
+      - {user: role_assignment:test_asker#assignee, relation: p_retrieve, object: kb:wk_l_chen}
+      - {user: user:ext%3Awk/u_export_demo, relation: assignee, object: role_assignment:test_export}
+      - {user: role_assignment:test_export#assignee, relation: p_export, object: space:wk_t1}
+      - {user: role_assignment:test_export#assignee, relation: p_view, object: kb:wk_l_chen}
+      - {user: user:ext%3Awk/u_space_demo, relation: assignee, object: role_assignment:test_space_only}
+      - {user: role_assignment:test_space_only#assignee, relation: p_meta, object: space:wk_t1}
+      - {user: role_assignment:test_space_only#assignee, relation: p_configure, object: space:wk_t1}
+      - {user: role_assignment:test_space_only#assignee, relation: p_grant, object: space:wk_t1}
+      - {user: role_assignment:test_space_only#assignee, relation: p_delete, object: space:wk_t1}
+    check:
+      - {user: user:ext%3Awk/u_manager_demo, object: kb:wk_l_chen, assertions: {meta: true, configure: true, retrieve: false, view: false, export: false, write: false, grant: false, delete: false}}
+      - {user: user:ext%3Awk/u_asker_demo, object: kb:wk_l_chen, assertions: {meta: true, retrieve: true, view: false, export: false, write: false}}
+      - {user: user:ext%3Awk/u_export_demo, object: kb:wk_l_chen, assertions: {view: true, export: true}}
+      - {user: user:ext%3Awk/u_export_demo, object: kb:wk_l_du, assertions: {view: false, export: false}}
+      - {user: user:ext%3Awk/u_export_demo, object: space:wk_t1, assertions: {view: false, export: false}}
+      - {user: user:ext%3Awk/u_space_demo, object: space:wk_t1, assertions: {meta: true, configure: true, grant: true, delete: true}}
+      - {user: user:ext%3Awk/u_space_demo, object: kb:wk_l_chen, assertions: {meta: false, configure: false, grant: false, delete: false}}
+    list_objects:
+      - {user: user:ext%3Awk/u_manager_demo, type: kb, assertions: {retrieve: []}}
+      - {user: user:ext%3Awk/u_asker_demo, type: kb, assertions: {retrieve: [kb:wk_l_chen]}}
+      - {user: user:ext%3Awk/u_export_demo, type: kb, assertions: {retrieve: []}}
+      - {user: user:ext%3Awk/u_space_demo, type: kb, assertions: {retrieve: []}}
+
+  - name: 带过期条件的 Agent 临时授权
+    tuples:
+      - {user: agent:temporary_reader, relation: assignee, object: role_assignment:temporary_read, condition: {name: not_expired, context: {expires_at: "2000-01-03T00:00:00Z"}}}
+      - {user: role_assignment:temporary_read#assignee, relation: p_retrieve, object: kb:temporary_demo}
+    check:
+      - {user: agent:temporary_reader, object: kb:temporary_demo, context: {current_time: "2000-01-02T00:00:00Z"}, assertions: {retrieve: true}}
+      - {user: agent:temporary_reader, object: kb:temporary_demo, context: {current_time: "2000-01-03T00:00:00Z"}, assertions: {retrieve: true}}
+      - {user: agent:temporary_reader, object: kb:temporary_demo, context: {current_time: "2000-01-04T00:00:00Z"}, assertions: {retrieve: false}}

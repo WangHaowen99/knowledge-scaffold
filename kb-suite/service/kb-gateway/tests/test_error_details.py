@@ -25,7 +25,22 @@ def test_duplicate_upload_keeps_the_existing_document_fields(client, providers):
 
 
 def test_only_scalar_details_pass_and_backend_is_the_gateways(client, providers):
-    _answer(providers["kbs"], "/v1/kbs/kb1", httpx.Response(400, json={"error": {
-        "code": "bad_request", "message": "不行", "backend": "spoofed", "nested": {"a": 1}, "items": [1], "hint": "改一下"}}))
+    _answer(
+        providers["kbs"],
+        "/v1/kbs/kb1",
+        httpx.Response(
+            400,
+            json={
+                "error": {
+                    "code": "bad_request",
+                    "message": "不行",
+                    "backend": "spoofed",
+                    "nested": {"a": 1},
+                    "items": [1],
+                    "hint": "改一下",
+                }
+            },
+        ),
+    )
     error = client.get("/v1/kbs/kb1", headers=auth()).json()["error"]
     assert error == {"code": "bad_request", "message": "不行", "hint": "改一下", "backend": "kbs"}

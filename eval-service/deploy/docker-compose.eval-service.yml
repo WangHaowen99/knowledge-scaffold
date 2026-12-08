@@ -16,6 +16,10 @@ services:
       EVAL_DATA_DIR: /var/lib/evaluation
       # 容器监听端口固定；运行配置中的 EVAL_PORT 仅覆盖宿主机发布端口。
       EVAL_PORT: '5180'
+      EVAL_MAX_CONCURRENT_TASKS: ${EVAL_MAX_CONCURRENT_TASKS:-16}
+      EVAL_MAX_PREPARING_TASKS: ${EVAL_MAX_PREPARING_TASKS:-2}
+      EVAL_MAX_CONCURRENT_CASES: ${EVAL_MAX_CONCURRENT_CASES:-128}
+      EVAL_MAX_QUEUED_TASKS: ${EVAL_MAX_QUEUED_TASKS:-64}
       # 整栈默认地址。deploy.sh 以 --env-file 传入运行配置，配置中的同名值优先；凭据只在运行配置中
       EVAL_AUTH_URL: ${EVAL_AUTH_URL:-http://auth-server:5056}
       EVAL_AUTH_ISSUER: ${EVAL_AUTH_ISSUER:-http://auth-server:5056}
