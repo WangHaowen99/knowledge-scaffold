@@ -9,6 +9,8 @@ Only writes what Swarm documents as user configuration, in the user workspace
   3. a managed answer-rules block in the default agent's ``AGENT.md``
   4. removes what earlier versions of this script put into ``config.yaml``
      (a knowledge MCP entry the web channel ignores, a plugin search dir)
+  5. the hosts Swarm's own WebSocket Origin check accepts, into ``config/.env``: the local names
+     plus KBS_EDGE_HOSTS, the names the edge lets through
 
 The plugins are mounted into the user plugin directory by compose. Connectors,
 experts and custom agents need the running service and are set up afterwards
@@ -31,6 +33,8 @@ CONFIG = HOME / "config" / "config.yaml"
 DOTENV = HOME / "config" / ".env"
 LEGACY_MCP_NAME = "kb-service"
 LEGACY_PLUGIN_DIR = "/opt/kb-plugins"
+# what jiuwenswarm-init writes; "none" lets handshakes without an Origin through (scripts on the host)
+LOCAL_ORIGIN_HOSTS = ("127.0.0.1", "localhost", "none")
 
 
 def ensure_init() -> None:
@@ -55,6 +59,16 @@ def set_dotenv(values: dict[str, str]) -> None:
     out.extend(f'{k}="{v}"' for k, v in values.items() if k not in seen)
     DOTENV.write_text("\n".join(out) + "\n", encoding="utf-8")
     DOTENV.chmod(0o600)
+
+
+def ws_origin_hosts(edge_hosts: str) -> str:
+    """Swarm's Origin allowlist (comma separated) for the space separated KBS_EDGE_HOSTS."""
+    hosts = list(LOCAL_ORIGIN_HOSTS)
+    for host in edge_hosts.split():
+        name = host.strip("[]").lower()
+        if name not in hosts:
+            hosts.append(name)
+    return ",".join(hosts)
 
 
 # The models.defaults entry fed by config/.env (set_dotenv) is the one this script owns.
@@ -173,6 +187,7 @@ def main() -> None:
         "MODEL_NAME": os.environ.get("SWARM_MODEL_NAME", "qwen-plus"),
         "MODEL_PROVIDER": "OpenAI",
         "ENDPOINT_PROFILE": os.environ.get("SWARM_ENDPOINT_PROFILE", "dashscope"),
+        "JIUWENSWARM_WS_ALLOWED_ORIGIN_HOSTS": ws_origin_hosts(os.environ.get("KBS_EDGE_HOSTS", "")),
     })
     set_model_temperature()
     ensure_general_rules()

@@ -8,7 +8,7 @@ import uuid
 import asyncpg
 
 from . import db, jobs, storage, url_guard
-from .parsing import SUPPORTED_TYPES, file_type_of
+from .parsing import current_supported_types, file_type_of
 
 MAX_FILE_NAME_CHARS = 255
 # Storage file names stay well under the common 255-byte limit (CJK takes 3 bytes, ".tmp" is appended).
@@ -137,7 +137,7 @@ async def create_file_document(
 ) -> dict:
     file_name = clean_file_name(file_name)
     file_type = file_type_of(file_name)
-    if file_type not in SUPPORTED_TYPES:
+    if file_type not in await current_supported_types():
         raise DocumentError(415, "unsupported_type", f"不支持的文件类型: .{file_type or '?'}")
     if not data:
         raise DocumentError(400, "empty_file", "文件为空")
@@ -243,19 +243,40 @@ async def cancel(tenant_id: str, doc_id: str) -> dict:
     )
     if row is None:
         raise DocumentError(409, "not_cancellable", "文档不在处理中")
+    await jobs.cancel_for_documents(db.pool(), [doc_id])
     return dict(row)
 
 
 async def delete(tenant_id: str, doc_id: str) -> None:
-    async with db.pool().acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow(
-                "UPDATE documents SET parse_status = 'deleting', deleted_at = now(), updated_at = now()"
-                " WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL RETURNING id",
-                doc_id,
-                tenant_id,
-            )
-            if row is None:
-                raise DocumentError(404, "not_found", "文档不存在")
-            await conn.execute("UPDATE chunks SET is_active = false WHERE document_id = $1", doc_id)
-            await jobs.enqueue(conn, jobs.KIND_DELETE, document_id=doc_id)
+    if not await delete_many(tenant_id, [doc_id]):
+        raise DocumentError(404, "not_found", "文档不存在")
+
+
+async def delete_many(
+    tenant_id: str, doc_ids: list[str], *, connection: asyncpg.Connection | None = None,
+) -> list[str]:
+    """Fence documents and queue cleanup; a supplied connection belongs to the caller's transaction."""
+    if not doc_ids:
+        return []
+    if connection is None:
+        async with db.pool().acquire() as conn:
+            async with conn.transaction():
+                return await delete_many(tenant_id, doc_ids, connection=conn)
+    rows = await connection.fetch(
+        "UPDATE documents SET parse_status = 'deleting', deleted_at = now(), updated_at = now()"
+        " WHERE id = ANY($1::text[]) AND tenant_id = $2 AND deleted_at IS NULL RETURNING id",
+        doc_ids,
+        tenant_id,
+    )
+    found = [row["id"] for row in rows]
+    if not found:
+        return []
+    await jobs.cancel_for_documents(connection, found)
+    await connection.execute("UPDATE chunks SET is_active = false WHERE document_id = ANY($1::text[])", found)
+    await connection.execute(
+        "INSERT INTO jobs (kind, document_id, payload, max_attempts, run_after)"
+        " SELECT $1, id, '{}'::jsonb, 3, now() FROM unnest($2::text[]) AS id",
+        jobs.KIND_DELETE, found,
+    )
+    await connection.execute(f"NOTIFY {jobs.NOTIFY_CHANNEL}")
+    return found

@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """Contract v1.1 mechanisms (section 9): the gateway forwards only what a backend declared."""
 
 from __future__ import annotations
@@ -45,7 +47,9 @@ class V11Provider(FakeProvider):
             self.calls.append((request.method, path, {}))
             return self._json({"contract": "knowledge-provider/v1", "role": "base",
                                "provider": {"type": "v11", "version": "1"}, "features": self.features,
-                               "actions": ACTIONS, "views": VIEWS, "settings_schema": SETTINGS_SCHEMA,
+                               "actions": ACTIONS, "views": VIEWS, "tab_labels": {"summary": "L0 摘要"},
+                               "hide_tabs": ["chunks", "info"],
+                               "settings_schema": SETTINGS_SCHEMA,
                                "search_options_schema": SEARCH_OPTIONS, "export_formats": ["md", "json"]})
         record = (request.method, path, {"params": dict(request.url.params), "headers": dict(request.headers),
                                          "content": request.content})
@@ -112,12 +116,14 @@ def test_backend_summary_carries_declarations(v11):
     client, _ = v11
     items = {b["id"]: b for b in client.get("/v1/backends", headers=auth()).json()["items"]}
     assert items["v"]["actions"] == ACTIONS
-    assert items["v"]["views"] == VIEWS
+    assert items["v"]["views"] == VIEWS and items["v"]["tab_labels"] == {"summary": "L0 摘要"}
+    assert items["v"]["hide_tabs"] == ["chunks", "info"]
     assert items["v"]["settings_schema"] == SETTINGS_SCHEMA
     assert items["v"]["search_options_schema"] == SEARCH_OPTIONS
     assert items["v"]["export_formats"] == ["md", "json"]
     # a backend without these features declares nothing
     assert items["kbs"]["actions"] == [] and items["kbs"]["settings_schema"] is None
+    assert items["kbs"]["tab_labels"] is None and items["kbs"]["hide_tabs"] == []
 
 
 def test_declared_actions_are_forwarded_with_params(v11):
@@ -217,6 +223,9 @@ def test_folders(v11):
     assert client.delete("/v1/kbs/v_kb1/folders", headers=auth()).status_code == 422
     client.get("/v1/kbs/v_kb1/documents?folder=规程", headers=auth())
     assert provider.calls[-1][2]["params"]["folder"] == "规程"
+    assert "recursive" not in provider.calls[-1][2]["params"]
+    client.get("/v1/kbs/v_kb1/documents?folder=规程&recursive=false", headers=auth())
+    assert provider.calls[-1][2]["params"]["recursive"] == "false"
 
 
 def test_readonly_backend_loses_write_mechanisms(env, providers, tmp_path, monkeypatch):
@@ -263,11 +272,15 @@ def test_show_source_prefers_evidence_when_declared(v11):
     from kb_gateway.auth import Principal
 
     client, provider = v11
-    result = _mcp(mcp_server.show_source("v_d1", anchor_id="v_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"})))
+    result = _mcp(
+        mcp_server.show_source("v_d1", anchor_id="v_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"}))
+    )
     assert result.structuredContent["source"]["locators"][0]["bbox"] == [1.0, 2.0, 3.0, 4.0]
     assert provider.calls[-1][1] == "/v1/evidence/v_d1:paragraph:3"
     # an anchor of another document is not followed
-    result = _mcp(mcp_server.show_source("v_d1", anchor_id="wk_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"})))
+    result = _mcp(
+        mcp_server.show_source("v_d1", anchor_id="wk_d1:paragraph:3"), Principal("mcp", frozenset({"retrieve"}))
+    )
     assert result.structuredContent is None and "没有找到" in result.content[0].text
 
 

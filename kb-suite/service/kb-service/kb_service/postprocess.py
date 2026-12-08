@@ -220,7 +220,9 @@ def merge_adjacent(
                     headers = list(dict.fromkeys(h.context_header for h in run if h.context_header))
                     head.context_header = " / ".join(headers) if len(headers) > 1 else (headers or [""])[0]
                 head.source_locators = _union_locators(h.source_locators for h in run)
-                head.merged_chunk_ids = list(dict.fromkeys(c for h in run for c in (h.merged_chunk_ids or [h.chunk_id])))
+                head.merged_chunk_ids = list(
+                    dict.fromkeys(c for h in run for c in (h.merged_chunk_ids or [h.chunk_id]))
+                )
                 head.sources = set().union(*(h.sources for h in run))
                 head.sources.add("merged")
             for h in run:
@@ -240,7 +242,7 @@ def _snap_start(l1: str, start: int, limit: int) -> int:
 
     if start <= 0:
         return 0
-    window = l1[start : start + limit]
+    window = l1[start: start + limit]
     for i, ch in enumerate(window):
         if ch in _BOUNDARY:
             return start + i + 1
@@ -250,7 +252,7 @@ def _snap_start(l1: str, start: int, limit: int) -> int:
 def _snap_end(l1: str, end: int, limit: int) -> int:
     if end >= len(l1):
         return len(l1)
-    window = l1[max(0, end - limit) : end]
+    window = l1[max(0, end - limit): end]
     for i in range(len(window) - 1, -1, -1):
         if window[i] in _BOUNDARY:
             return end - (len(window) - 1 - i)

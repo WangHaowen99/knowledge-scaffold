@@ -208,7 +208,11 @@ async def read_document(ctx: Context, doc_id: str, offset: int = 0, limit: int =
     if doc.get("summary") and offset == 0:
         head += f"\n摘要：{doc['summary']}"
     body = "\n\n".join(
-        f"[seq {c['seq']}] {c['context_header']}\n{c['content']}" if c["context_header"] else f"[seq {c['seq']}]\n{c['content']}"
+        (
+            f"[seq {c['seq']}] {c['context_header']}\n{c['content']}"
+            if c["context_header"]
+            else f"[seq {c['seq']}]\n{c['content']}"
+        )
         for c in chunks
     )
     more = f"\n\n（还有更多，继续用 offset={offset + len(chunks)}）" if offset + len(chunks) < total else ""
@@ -217,7 +221,7 @@ async def read_document(ctx: Context, doc_id: str, offset: int = 0, limit: int =
 
 @mcp.tool()
 async def grep_documents(ctx: Context, pattern: str, kb_ids: list[str] | None = None, max_results: int = 20) -> str:
-    """在知识库正文中逐行查找正则或字面量（穷尽扫描），返回命中行和行号。"""
+    """按行检索知识库正文中的正则或字面量（穷尽扫描），返回匹配内容和行号。"""
 
     principal, tenant = await _caller(ctx)
     scope = await auth.resolve_kb_scope(principal, tenant, kb_ids, allow_all_when_empty=True)
@@ -247,7 +251,13 @@ class AuthenticatedMcpApp:
             principal = auth.narrow_to_scope(principal, auth.parse_scope_header(headers.get("x-kb-scope")))
         except AuthError as exc:
             body = json.dumps({"error": exc.message}).encode()
-            await send({"type": "http.response.start", "status": exc.status, "headers": [(b"content-type", b"application/json")]})
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": exc.status,
+                    "headers": [(b"content-type", b"application/json")],
+                }
+            )
             await send({"type": "http.response.body", "body": body})
             return
         token = _principal.set(principal)

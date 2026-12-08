@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import BackendSettings from './BackendSettings';
+import { DeleteKbSection } from './DeleteKbModal';
 import { offers, useKbScope } from './backend';
 import { EnrichSection, Group, ParsingSection, RetrievalSection, WikiSection, type ConfigPatch } from './KbConfigForm';
 import { formatTime } from './format';
@@ -7,7 +8,7 @@ import { useConfigMeta } from './meta';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
 import type { KbConfig, KnowledgeBase } from './types';
-import { Button, Field, Spinner } from './ui';
+import { Button, Field, Spinner, useConfirm } from './ui';
 
 type Section = 'basic' | 'parsing' | 'enrich' | 'wiki' | 'retrieval' | 'backend' | 'apply' | 'danger';
 
@@ -46,6 +47,35 @@ export function useConfigDraft(initial: KbConfig) {
   return { config, setConfig, patch, setLanguage };
 }
 
+/** The settings page's left column: sections under their group headings. */
+export function SettingsNav<K extends string>({
+  items,
+  value,
+  onChange,
+}: {
+  items: { key: K; label: string; group: string }[];
+  value: K;
+  onChange: (key: K) => void;
+}) {
+  const groups = Array.from(new Set(items.map((n) => n.group)));
+  return (
+    <nav className="settings-nav">
+      {groups.map((g) => (
+        <div key={g}>
+          <div className="settings-nav-group">{g}</div>
+          {items
+            .filter((n) => n.group === g)
+            .map((n) => (
+              <button key={n.key} className={`settings-nav-item ${value === n.key ? 'settings-nav-active' : ''}`} onClick={() => onChange(n.key)}>
+                {n.label}
+              </button>
+            ))}
+        </div>
+      ))}
+    </nav>
+  );
+}
+
 export default function SettingsTab({
   kb,
   onSaved,
@@ -56,6 +86,7 @@ export default function SettingsTab({
   onDeleted: () => void;
 }) {
   const notify = useToast();
+  const confirm = useConfirm();
   const meta = useConfigMeta(kb.backend?.id ?? '');
   const [section, setSection] = useState<Section>('basic');
   const [name, setName] = useState(kb.name);
@@ -114,39 +145,11 @@ export default function SettingsTab({
     }
   };
 
-  const remove = async () => {
-    const typed = window.prompt(`删除知识库会同时删除其中全部文档、索引和 Wiki，且不可恢复。\n请输入知识库名称「${kb.name}」确认：`);
-    if (typed === null) return;
-    if (typed !== kb.name) {
-      notify('输入的名称与知识库名称不一致，没有删除', true);
-      return;
-    }
-    try {
-      await rpc.call('kbs.delete', { kb_id: kb.id });
-      notify('知识库已删除');
-      onDeleted();
-    } catch (err) {
-      notify(errorText(err), true);
-    }
-  };
-
   const queued = (res: unknown) => `已排队 ${(res as { queued?: number } | null)?.queued ?? 0} 项`;
-  const groups = Array.from(new Set(nav.map((n) => n.group)));
 
   return (
     <div className="settings">
-      <nav className="settings-nav">
-        {groups.map((g) => (
-          <div key={g}>
-            <div className="settings-nav-group">{g}</div>
-            {nav.filter((n) => n.group === g).map((n) => (
-              <button key={n.key} className={`settings-nav-item ${section === n.key ? 'settings-nav-active' : ''}`} onClick={() => setSection(n.key)}>
-                {n.label}
-              </button>
-            ))}
-          </div>
-        ))}
-      </nav>
+      <SettingsNav items={nav} value={section} onChange={setSection} />
       <div className="settings-body">
         {section === 'basic' ? (
           <>
@@ -207,7 +210,7 @@ export default function SettingsTab({
         {section === 'retrieval' ? (
           <>
             <div className="field-hint" style={{ marginBottom: 12 }}>
-              Swarm 的 agent（MCP）和 DA 检索这个知识库时都用这里的设置；「检索测试」页签可以临时改参数对比效果。
+              Swarm 的 agent（MCP）和 DA 检索这个知识库时都用这里的设置；顶部检索框的「参数」可以临时改参数对比效果。
             </div>
             <RetrievalSection value={config.retrieval} onChange={(v) => patch('retrieval', v)} rerankModel={meta?.models.rerank} />
           </>
@@ -234,8 +237,9 @@ export default function SettingsTab({
                     size="sm"
                     disabled={working !== null || dirty}
                     title={dirty ? '先保存设置' : undefined}
-                    onClick={() => {
-                      if (target === 'all' && !window.confirm('全部文档都会重新解析，期间旧索引仍可检索。继续？')) return;
+                    onClick={async () => {
+                      if (target === 'all' && !(await confirm({ title: '重新解析全部文档', message: '全部文档都会重新解析，期间旧索引仍可检索。', confirmLabel: '重新解析', danger: false })))
+                        return;
                       void run(target, 'kbs.reprocess', { target }, queued);
                     }}
                   >
@@ -247,17 +251,7 @@ export default function SettingsTab({
             {dirty ? <div className="field-hint" style={{ marginTop: 8 }}>有未保存的设置，先保存再执行。</div> : null}
           </Group>
         ) : null}
-        {section === 'danger' ? (
-          <div className="danger-zone" style={{ marginTop: 0 }}>
-            <h3 className="section-title">删除知识库</h3>
-            <div className="field-hint" style={{ marginBottom: 12 }}>
-              删除后，其中的文档、分块、索引和 Wiki 都会被清除，agent 也无法再检索到。
-            </div>
-            <Button variant="danger" onClick={remove}>
-              删除这个知识库
-            </Button>
-          </div>
-        ) : null}
+        {section === 'danger' ? <DeleteKbSection kb={kb} onDeleted={onDeleted} /> : null}
         {section !== 'apply' && section !== 'danger' && section !== 'backend' ? (
           <div className="settings-foot">
             <Button

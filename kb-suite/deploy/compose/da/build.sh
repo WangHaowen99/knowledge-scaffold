@@ -1,45 +1,28 @@
 #!/usr/bin/env bash
 # Build DA-java from the three development branches (see DA deploy-dev/README):
-# agent-core-java@develop, agent-runtime-java@develop, agent-solution@common.
-# Sources are exported with git archive after a fetch; working copies are not
-# touched. Output: image kb-suite/deepanalyze-java:<solution commit> (+ :current)
-# and deploy/compose/da/build/knowledge-service.json. DA_IMAGE_TAG names the second tag
-# instead of :current (the tag compose deploys by default), for a build a test stack tries first.
+# agent-core-java@develop, agent-runtime-java@develop, agent-solution@common, each fetched from its
+# remote repository (../sources.sh: URL, branch and pinned commit per source; no local clone).
+# Output: image kb-suite/deepanalyze-java:<solution commit> (+ :current) and
+# deploy/compose/da/build/knowledge-service.json. DA_IMAGE_TAG names the second tag instead of
+# :current (the tag compose deploys by default), for a build a test stack tries first.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-CORE_REPO="${DA_CORE_REPO:?set DA_CORE_REPO to an agent-core-java clone}"
-RUNTIME_REPO="${DA_RUNTIME_REPO:?set DA_RUNTIME_REPO to an agent-runtime-java clone}"
-SOLUTION_REPO="${DA_SOLUTION_REPO:?set DA_SOLUTION_REPO to an agent-solution clone}"
+# shellcheck source=../sources.sh
+. "$HERE/../sources.sh"
+source_defaults
 WORK="${DA_BUILD_DIR:-/tmp/da-build}"
 
-fetch_export() {  # repo branch dest [ref]
-  # a pinned commit the clone already has needs no fetch (rebuilding a baseline offline)
-  if [ -z "${4:-}" ] || ! git -C "$1" cat-file -e "$4^{commit}" 2>/dev/null; then
-    git -C "$1" fetch -q origin "$2:refs/remotes/origin/$2"
-  fi
-  local ref="${4:-origin/$2}"
-  rm -rf "$WORK/$3" && mkdir -p "$WORK/$3"
-  git -C "$1" archive "$ref" | tar -x -C "$WORK/$3"
-  git -C "$1" rev-parse --short "$ref"
-}
-
 mkdir -p "$WORK"
-# DA_*_REF pin a commit (e.g. to rebuild the deployed baseline with a new patch).
-core=$(fetch_export "$CORE_REPO" develop agent-core-java "${DA_CORE_REF:-}")
-runtime=$(fetch_export "$RUNTIME_REPO" develop agent-runtime-java "${DA_RUNTIME_REF:-}")
-solution=$(fetch_export "$SOLUTION_REPO" common agent-solution "${DA_SOLUTION_REF:-}")
-# Local fixes waiting to land upstream (see each patch header). DA_PATCHES picks some of them by
-# number ("0001 0002 0004") for a baseline the others do not apply to (deploy/compose/README.md).
-patches=""
-for patch in "$HERE"/patches/*.patch; do
-  [ -e "$patch" ] || continue
-  if [ -n "${DA_PATCHES:-}" ] && [[ " $DA_PATCHES " != *" $(basename "$patch" | cut -c1-4) "* ]]; then
-    continue
-  fi
-  (cd "$WORK/agent-solution" && git apply -p1 "$patch")
-  patches="$patches $(basename "$patch" .patch)"
+core=$(fetch_source core "$DA_CORE_URL" "$DA_CORE_BRANCH" "${DA_CORE_REF:-}")
+runtime=$(fetch_source runtime "$DA_RUNTIME_URL" "$DA_RUNTIME_BRANCH" "${DA_RUNTIME_REF:-}")
+solution=$(solution_commit)
+for part in agent-core-java:core:$core agent-runtime-java:runtime:$runtime agent-solution:solution:$solution; do
+  IFS=: read -r dir name commit <<<"$part"
+  rm -rf "${WORK:?}/$dir"
+  export_source "$name" "$commit" "$WORK/$dir"
 done
-echo "core=$core runtime=$runtime solution=$solution patches=${patches# }" | tee "$WORK/BASELINE"
+core=${core:0:9} runtime=${runtime:0:9} solution=${solution:0:9}
+echo "core=$core runtime=$runtime solution=$solution" | tee "$WORK/BASELINE"
 
 cat > "$WORK/settings.xml" <<'XML'
 <settings><mirrors><mirror><id>huaweicloud</id><mirrorOf>central</mirrorOf>
@@ -70,7 +53,7 @@ DA_DIR="$WORK/agent-solution/common/agents/deepanalyze-java"
 docker build --build-arg PIP_INDEX_URL=https://repo.huaweicloud.com/repository/pypi/simple \
   --build-arg JRE_IMAGE="${DA_JRE_IMAGE:-eclipse-temurin:21-jre-jammy}" \
   --label "kb-suite.da-baseline=core:$core runtime:$runtime solution:$solution" \
-  --label "kb-suite.da-patches=${patches# }" \
   -t "kb-suite/deepanalyze-java:$solution" -t "kb-suite/deepanalyze-java:${DA_IMAGE_TAG:-current}" \
   -f "$HERE/Dockerfile" "$DA_DIR"
-python3 "$HERE/make_kb_spec.py" "$DA_DIR/engine/src/main/resources/tools/openapi" "$HERE/build/knowledge-service.json"
+# the engine keeps no copy of the tool specs: its build takes them from the platform code next to it
+python3 "$HERE/make_kb_spec.py" "$DA_DIR/DeepAnalyze/openapi" "$HERE/build/knowledge-service.json"

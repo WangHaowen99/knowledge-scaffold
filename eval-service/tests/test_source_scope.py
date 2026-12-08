@@ -18,7 +18,7 @@ def graph_source(client, **changes):
 
 
 def prepare(client, source, request_id='prepare_scope_demo'):
-    return client.post(f'{API}/package-preparations', json={'request_id': request_id, 'package_ref': PACKAGE,
+    return client.post(f'{API}/package-preparations', json={'request_id': request_id, 'workspace_id': 'workspace_demo', 'package_ref': PACKAGE,
                                                            'data_source_id': source['id']})
 
 
@@ -31,13 +31,18 @@ def test_a_connection_saves_without_its_scope_but_cannot_be_evaluated_until_it_h
     source = graph_source(client)
     response = prepare(client, source)
     assert response.status_code == 422 and response.json()['code'] == 'scope_required'
-    assert 'Workspace 对应值' in response.json()['message']
+    assert '绑定工作空间' in response.json()['message']
     updated = scope(client, source, workspace_value='workspace_demo')
     assert updated.status_code == 200, updated.text
     view = updated.json()
     # 只改隔离范围：密码仍保存着，修订号加一，读取结果不含密码
     assert view['connection_view']['workspace_value'] == 'workspace_demo' and view['secret_configured'] is True
     assert view['revision'] == source['revision'] + 1 and 'synthetic-invalid-password' not in updated.text
+    listing = client.get(f'{API}/data-sources')
+    listed = next(item for item in listing.json()['items'] if item['id'] == source['id'])
+    assert listed['workspace_id'] == 'workspace_demo'
+    assert 'connection' not in listed and 'connection_view' not in listed
+    assert 'synthetic-invalid-password' not in listing.text
     assert prepare(client, source, 'prepare_scope_demo_2').status_code == 200
 
 

@@ -34,7 +34,13 @@ export interface ViewDecl {
   scope: Scope;
   label: string;
   media_type: 'text/markdown' | 'application/json';
-  renderer?: 'timeline' | 'table' | 'kv';
+  renderer?: 'timeline' | 'table' | 'kv' | 'text' | 'image_info';
+  /** not a tab of its own: another format of the text tab, or more about the original under its preview */
+  slot?: 'content' | 'file';
+  /** with slot content: the name of the text itself in the format switch (e.g. MD) */
+  base_label?: string;
+  /** its tab follows the text tab instead of preceding it */
+  after?: 'content';
 }
 
 export interface BackendInfo {
@@ -52,6 +58,10 @@ export interface BackendInfo {
   // contract section 9 declarations; absent from a gateway that predates them
   actions?: ActionDecl[];
   views?: ViewDecl[];
+  /** the backend's own names for the summary, text and original tabs, e.g. DA's levels */
+  tab_labels?: { summary?: string; content?: string; file?: string } | null;
+  /** detail tabs the backend does not show (contract 9.3): chunks, info */
+  hide_tabs?: string[];
   settings_schema?: JsonSchema | null;
   search_options_schema?: JsonSchema | null;
   export_formats?: string[];
@@ -104,21 +114,25 @@ let fetchedAt = 0;
 let pending: Promise<BackendInfo[]> | null = null;
 const listeners = new Set<(items: BackendInfo[]) => void>();
 
-export function loadBackends(): Promise<BackendInfo[]> {
+/** `fresh`: ask again now (a saved setting changed what a backend takes), not the copy kept for a while. */
+export function loadBackends(fresh = false): Promise<BackendInfo[]> {
   const complete = current !== null && current.length > 0 && current.every((b) => b.healthy);
-  if (complete && Date.now() - fetchedAt < FRESH_MS) return Promise.resolve(current as BackendInfo[]);
-  if (!pending) {
-    pending = rpc
+  if (!fresh && complete && Date.now() - fetchedAt < FRESH_MS) return Promise.resolve(current as BackendInfo[]);
+  if (!pending || fresh) {
+    const request = rpc
       .call<{ items: BackendInfo[] }>('backends.list')
       .then((res) => {
-        current = res.items;
-        fetchedAt = Date.now();
-        listeners.forEach((fn) => fn(res.items));
+        if (pending === request) {
+          current = res.items;
+          fetchedAt = Date.now();
+          listeners.forEach((fn) => fn(res.items));
+        }
         return res.items;
       })
       .finally(() => {
-        pending = null;
+        if (pending === request) pending = null;
       });
+    pending = request;
   }
   return pending;
 }

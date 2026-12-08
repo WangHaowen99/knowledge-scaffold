@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 20:37:23 +0800
+Subject: [PATCH 4/8] =?UTF-8?q?feat(trust):=20=E6=9C=AC=E4=BD=93=E5=8C=85?=
+ =?UTF-8?q?=E6=99=BA=E8=83=BD=E4=BD=93=E7=9A=84=E6=9D=83=E9=99=90=E8=AF=8D?=
+ =?UTF-8?q?=E3=80=81=E6=8E=A5=E6=94=B6=E6=96=B9=E7=99=BD=E5=90=8D=E5=8D=95?=
+ =?UTF-8?q?=E5=92=8C=E4=B8=BB=E5=AF=B9=E8=AF=9D=E4=B8=89=E6=96=B9=E4=B8=93?=
+ =?UTF-8?q?=E5=AE=B6=E7=9A=84=E7=A5=A8=E6=8D=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 新权限词 onto:read/write/manage、data:read/manage、ks:act：agent:kb-modeling、
+  agent:kb-consumer 首次出现时默认 onto:read onto:write data:read kb:read ks:act
+  （onto-hub 把令牌缩成 kb:read 换给 kb-gateway、缩成 ks:act 换给 ks-auth），
+  plugin:kb-onto 默认 onto:* 三个、data:* 两个加 kb:read ks:act；其他参与者仍按种类取默认
+- 委托令牌只发给列出的接收方：默认 kb-gateway、swarm-llm、swarm-mcp、
+  onto-hub、onto-data、ks-auth，加上委托连接器的接收方；
+  JIUWENSWARM_TRUST_AUDIENCES 可改。换发同样受限，拒绝记审计
+- 主对话里的三方专家（单 agent 的外部 harness）启动时，和团队外部成员一样
+  在 HarnessContext.env 里拿到 SWARM_TRUST_TICKET（参与者 agent:<provider>）；
+  可信层关闭或没有登录用户时不放
+---
+ .../agent_adapter/external_harness_helpers.py |   4 +
+ jiuwenswarm/trust/config.py                   |  16 +++
+ jiuwenswarm/trust/service.py                  |   6 +-
+ jiuwenswarm/trust/store.py                    |  16 ++-
+ tests/unit_tests/trust/test_trust.py          | 108 ++++++++++++++++++
+ 5 files changed, 147 insertions(+), 3 deletions(-)
+
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+index 80d112ec3..582bbc7a1 100644
+--- a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+@@ -947,6 +947,10 @@ async def start_external_harness(
+         if _supports_checkpoint(harness)
+         else None
+     )
++    from jiuwenswarm.trust.runtime import member_env
++
++    # trust on: how the provider asks Swarm for delegation tokens for this session's user
++    env = {**env, **member_env(f"agent:{provider_name}")}
+     context = build_harness_context(
+         manifest=package_path,
+         provider=provider_name,
+diff --git a/jiuwenswarm/trust/config.py b/jiuwenswarm/trust/config.py
+index 3434612de..1619fef6c 100644
+--- a/jiuwenswarm/trust/config.py
++++ b/jiuwenswarm/trust/config.py
+@@ -26,6 +26,16 @@ def _connectors(raw: str) -> dict[str, str]:
+     return out
+ 
+ 
++# Who delegation tokens may be addressed to when JIUWENSWARM_TRUST_AUDIENCES is not set: the
++# knowledge gateway, the proxy entries, kb-suite's package hub and data service, and the
++# knowledge-scaffold login service (token exchange). Delegated connectors' audiences always count.
++DEFAULT_AUDIENCES = ("kb-gateway", "swarm-llm", "swarm-mcp", "onto-hub", "onto-data", "ks-auth")
++
++
++def _names(raw: str) -> tuple[str, ...]:
++    return tuple(dict.fromkeys(part.strip() for part in raw.split(",") if part.strip()))
++
++
+ @dataclass(frozen=True)
+ class TrustConfig:
+     mode: str = "off"
+@@ -43,12 +53,17 @@ class TrustConfig:
+     public_url: str = ""
+     local_url: str = "http://127.0.0.1:5173"
+     delegated_connectors: dict[str, str] = field(default_factory=dict)
++    audiences: tuple[str, ...] = DEFAULT_AUDIENCES
+     state_dir: Path = field(default_factory=lambda: _home() / "trust")
+ 
+     @property
+     def enabled(self) -> bool:
+         return self.mode == "on"
+ 
++    def allows_audience(self, audience: str) -> bool:
++        """A delegation token may be addressed to a listed receiver or a delegated connector's."""
++        return audience in self.audiences or audience in self.delegated_connectors.values()
++
+     @classmethod
+     def from_env(cls, env: dict[str, str] | None = None) -> "TrustConfig":
+         env = dict(os.environ if env is None else env)
+@@ -73,6 +88,7 @@ class TrustConfig:
+             public_url=(get("PUBLIC_URL") or local_url).rstrip("/"),
+             local_url=local_url,
+             delegated_connectors=_connectors(get("DELEGATED_CONNECTORS")),
++            audiences=_names(get("AUDIENCES")) or DEFAULT_AUDIENCES,
+             state_dir=Path(get("STATE_DIR")) if get("STATE_DIR") else _home() / "trust",
+         )
+         if config.enabled and not config.identity_jwks_url:
+diff --git a/jiuwenswarm/trust/service.py b/jiuwenswarm/trust/service.py
+index b72147273..b6e0c83f7 100644
+--- a/jiuwenswarm/trust/service.py
++++ b/jiuwenswarm/trust/service.py
+@@ -168,12 +168,16 @@ class TrustService:
+ 
+     def issue(self, principal: Principal, *, actor: str, audience: str, scopes: frozenset[str] | set[str],
+               session: str = "", trace: str = "", grant_until: float | None = None) -> dict[str, Any]:
+-        """Sign a delegation token; the participant must be enabled and allowed every scope."""
++        """Sign a delegation token; the participant must be enabled and allowed every scope, the audience listed."""
+         try:
+             participant = self.store.participant(actor)
+         except ValueError as exc:
+             raise TrustError(400, str(exc)) from exc
+         trace = trace or new_trace()
++        if not self.config.allows_audience(audience):
++            self.store.audit(action="issue", outcome="denied", trace=trace, sub=principal.sub,
++                             tenant=principal.tenant, actor=actor, target=audience, detail={"why": "audience"})
++            raise TrustError(403, f"no delegation tokens are issued for audience {audience!r}")
+         if not participant.enabled:
+             self.store.audit(action="issue", outcome="denied", trace=trace, sub=principal.sub,
+                              tenant=principal.tenant, actor=actor, target=audience, detail={"why": "disabled"})
+diff --git a/jiuwenswarm/trust/store.py b/jiuwenswarm/trust/store.py
+index dfccebfdb..52b15a0b4 100644
+--- a/jiuwenswarm/trust/store.py
++++ b/jiuwenswarm/trust/store.py
+@@ -23,6 +23,15 @@ DEFAULT_SCOPES = {
+     "mcp": ("kb:read", "mcp:invoke"),
+     "team": ("llm:invoke", "mcp:invoke", "kb:read"),
+ }
++# Participants whose first-seen scopes are not their kind's: kb-suite's ontology agents and their
++# plugin call the package hub (onto:*) and the data service (data:*). The hub narrows their tokens
++# for the services behind it: kb:read for the knowledge gateway (materials, retrieval) and ks:act
++# for the knowledge-scaffold login service (modeling, consumer, evaluation act for the user).
++PARTICIPANT_SCOPES = {
++    "agent:kb-modeling": ("onto:read", "onto:write", "data:read", "kb:read", "ks:act"),
++    "agent:kb-consumer": ("onto:read", "onto:write", "data:read", "kb:read", "ks:act"),
++    "plugin:kb-onto": ("kb:read", "onto:read", "onto:write", "onto:manage", "data:read", "data:manage", "ks:act"),
++}
+ MAX_DETAIL_CHARS = 2000
+ 
+ _SCHEMA = """
+@@ -132,14 +141,17 @@ class TrustStore:
+     # ---- participants -------------------------------------------------------------------------
+ 
+     def participant(self, participant_id: str, *, touch: bool = True) -> Participant:
+-        """The participant's record; created with its kind's defaults the first time it acts."""
++        """The participant's record; created the first time it acts.
++
++        Its scopes start as ``PARTICIPANT_SCOPES`` names them, else as its kind's defaults.
++        """
+         kind = participant_kind(participant_id)
+         now = time.time()
+         with self._lock, self._connect() as db:
+             row = db.execute("SELECT kind, enabled, scopes, first_seen, last_seen FROM participants WHERE id = ?",
+                              (participant_id,)).fetchone()
+             if row is None:
+-                scopes = DEFAULT_SCOPES[kind]
++                scopes = PARTICIPANT_SCOPES.get(participant_id, DEFAULT_SCOPES[kind])
+                 db.execute("INSERT INTO participants (id, kind, enabled, scopes, first_seen, last_seen) "
+                            "VALUES (?, ?, 1, ?, ?, ?)", (participant_id, kind, json.dumps(list(scopes)), now, now))
+                 return Participant(participant_id, kind, True, scopes, now, now)
+diff --git a/tests/unit_tests/trust/test_trust.py b/tests/unit_tests/trust/test_trust.py
+index 61543c41d..d320a8e74 100644
+--- a/tests/unit_tests/trust/test_trust.py
++++ b/tests/unit_tests/trust/test_trust.py
+@@ -345,3 +345,111 @@ def test_session_owner_check(svc, monkeypatch):
+     assert runtime.session_owner_denial("s1", "bob") is not None
+     assert runtime.session_owner_denial("s1", "default") is None
+     assert runtime.session_owner_denial("", "bob") is None
++
++
++# ---- ontology agents (kb-suite onto-hub / onto-data) ----------------------------------------------------
++
++
++def test_ontology_participants_start_with_their_own_scopes(svc):
++    alice = Principal("alice", "tenant-a")
++    for actor in ("agent:kb-modeling", "agent:kb-consumer"):
++        issued = svc.issue(alice, actor=actor, audience="onto-hub",
++                           scopes={"onto:read", "onto:write", "data:read"}, session="s1")
++        assert svc.verify_delegation(issued["token"], "onto-hub").scopes == frozenset(
++            {"onto:read", "onto:write", "data:read"})
++        for scope in ("onto:manage", "data:manage", "kb:write", "llm:invoke"):
++            with pytest.raises(TrustError):
++                svc.issue(alice, actor=actor, audience="onto-hub", scopes={scope})
++        assert set(svc.store.participant(actor).scopes) == {"onto:read", "onto:write", "data:read", "kb:read",
++                                                             "ks:act"}
++    plugin = svc.store.participant("plugin:kb-onto")
++    assert set(plugin.scopes) == {"kb:read", "onto:read", "onto:write", "onto:manage", "data:read", "data:manage",
++                                  "ks:act"}
++    issued = svc.issue(alice, actor="plugin:kb-onto", audience="onto-data", scopes={"data:manage"})
++    assert svc.verify_delegation(issued["token"], "onto-data").actor == "plugin:kb-onto"
++    # other participants keep their kind's defaults
++    assert set(svc.store.participant("plugin:kb-manager").scopes) == {"kb:read", "kb:write", "kb:manage"}
++    assert set(svc.store.participant("agent:deepanalyze").scopes) == {"kb:read", "llm:invoke", "mcp:invoke"}
++
++
++def test_delegations_are_issued_for_listed_audiences_only(svc):
++    alice = Principal("alice", "tenant-a")
++    for audience in ("kb-gateway", "onto-hub", "onto-data", "ks-auth", "swarm-llm", "swarm-mcp"):
++        svc.issue(alice, actor="plugin:kb-onto", audience=audience, scopes={"kb:read"})
++    with pytest.raises(TrustError) as exc:
++        svc.issue(alice, actor="plugin:kb-onto", audience="somewhere-else", scopes={"kb:read"})
++    assert exc.value.status == 403
++    denied = [e for e in svc.store.audit_entries(tenant="tenant-a") if e["outcome"] == "denied"]
++    assert denied and denied[0]["target"] == "somewhere-else"
++    # an exchange cannot re-address a token to an unlisted receiver either
++    grant = svc.verify_delegation(
++        svc.issue(alice, actor="plugin:kb-onto", audience="onto-hub", scopes={"onto:read"})["token"], "onto-hub")
++    assert svc.exchange(grant, audience="ks-auth", scopes=frozenset({"onto:read"}))["token"]
++    with pytest.raises(TrustError):
++        svc.exchange(grant, audience="somewhere-else", scopes=frozenset({"onto:read"}))
++
++
++def test_audiences_come_from_the_environment_plus_delegated_connectors():
++    base = {"JIUWENSWARM_TRUST_MODE": "on", "JIUWENSWARM_TRUST_IDENTITY_JWKS_URL": "http://identity.example.com"}
++    config = TrustConfig.from_env(base)
++    assert {"kb-gateway", "onto-hub", "onto-data", "ks-auth"} <= set(config.audiences)
++    config = TrustConfig.from_env({**base, "JIUWENSWARM_TRUST_AUDIENCES": "kb-gateway, extra",
++                                   "JIUWENSWARM_TRUST_DELEGATED_CONNECTORS": "graph=graph-service"})
++    assert config.audiences == ("kb-gateway", "extra")
++    assert config.allows_audience("extra") and config.allows_audience("graph-service")
++    assert not config.allows_audience("onto-hub")
++
++
++@pytest.mark.asyncio
++async def test_single_agent_external_harness_gets_a_ticket(svc, monkeypatch):
++    helpers = pytest.importorskip("jiuwenswarm.server.runtime.agent_adapter.external_harness_helpers")
++    seen: dict[str, dict[str, str]] = {}
++
++    class FakeIO:
++        def __init__(self, harness, **_):
++            self.harness = harness
++
++        async def start(self, context):
++            seen["env"] = dict(context.env)
++
++    def fake_context(**kwargs):
++        return type("Ctx", (), {"env": kwargs["env"]})()
++
++    monkeypatch.setattr(helpers, "create_harness", lambda **_: object())
++    monkeypatch.setattr(helpers, "build_harness_context", fake_context)
++    monkeypatch.setattr(helpers, "HarnessIOAdapter", FakeIO)
++    monkeypatch.setattr(helpers, "_supports_checkpoint", lambda _harness: False)
++
++    async def start():
++        await helpers.start_external_harness(
++            session_id="s1", agent_template_name="kb-modeling", provider_name="kb-modeling",
++            runtime={"provider_name": "kb-modeling", "config": {}}, package_path="/tmp/pkg",
++            language="cn", cwd="/tmp", env={"PATH": "/bin"})
++        return seen.pop("env")
++
++    monkeypatch.setattr(runtime, "current_user", lambda: "")
++    assert "SWARM_TRUST_TICKET" not in await start()
++    monkeypatch.setattr(runtime, "current_user", lambda: "alice")
++    svc.store.remember(Principal("alice", "tenant-a"))
++    env = await start()
++    assert env["PATH"] == "/bin"
++    assert svc.read_ticket(env["SWARM_TRUST_TICKET"])[1] == "agent:kb-modeling"
++    assert env["SWARM_TRUST_URL"] == svc.config.local_url
++
++
++def test_the_hub_narrows_an_agent_token_for_the_gateway_and_the_data_service(svc):
++    """onto-hub holds the provider's aud=onto-hub token and asks Swarm for one per downstream service."""
++    svc.store.remember(Principal("alice", "tenant-a"))
++    ticket = svc.ticket("alice", "agent:kb-modeling")
++    body = {"audience": "onto-hub", "scope": "onto:read onto:write data:read kb:read ks:act", "session": "s1"}
++    first = call("POST", "/trust/v1/token", headers={"X-Swarm-Ticket": ticket}, body=body).json()
++    grant = svc.verify_delegation(first["token"], "onto-hub")
++    bearer = {"Authorization": f"Bearer {first['token']}"}
++    for audience, scope in (("kb-gateway", "kb:read"), ("onto-data", "data:read"), ("ks-auth", "ks:act")):
++        resp = call("POST", "/trust/v1/token", headers=bearer, body={"audience": audience, "scope": scope})
++        assert resp.status == 200
++        narrowed = svc.verify_delegation(resp.json()["token"], audience)
++        assert (narrowed.actor, narrowed.session, narrowed.trace) == ("agent:kb-modeling", "s1", grant.trace)
++        assert narrowed.scopes == frozenset({scope}) and narrowed.grant_until == grant.grant_until
++    widened = call("POST", "/trust/v1/token", headers=bearer, body={"audience": "kb-gateway", "scope": "kb:write"})
++    assert widened.status == 403

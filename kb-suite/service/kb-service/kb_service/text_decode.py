@@ -153,7 +153,7 @@ def decode(data: bytes) -> str | None:
 
     for bom, codec in _BOMS:
         if data.startswith(bom):
-            text = _strict(data[len(bom) :], codec)
+            text = _strict(data[len(bom):], codec)
             return text if text is not None and plausible(text) else None
     data = data.removeprefix(codecs.BOM_UTF8)
     nuls = data.count(0)

@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """deploy/compose/weknora/bootstrap.py against a fake WeKnora (synthetic data)."""
 
 from __future__ import annotations

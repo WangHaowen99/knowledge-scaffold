@@ -1,7 +1,19 @@
 # kb-suite: kb-service + docreader + ParadeDB, kb-gateway in front of the
-# knowledge backends, and JiuwenSwarm (unmodified) with the plugins and MCP.
-# Optional knowledge backends behind the gateway: profile "weknora" (a WeKnora
-# instance of its own) and profile "da-kb" (the DeepAnalyze knowledge pipeline).
+# knowledge backends, and JiuwenSwarm with the plugins and MCP (the release image is
+# unmodified; the development image carries the trust patches of swarm/patches/).
+# Knowledge backends behind the gateway besides kb-service: profile "weknora" (a
+# WeKnora instance of its own, started by `up`), profile "da-platform" (the DA
+# knowledge pipeline on the platform knowledge service, started by `up-dap`) and
+# profile "ojw" (OJW-Knora built from its remote dev branch, started by default).
+#
+# Login and the trust layer (contract swarm-trust/v1) are off unless KBS_TRUST_MODE=on:
+# kbsuite.sh then adds profile "trust" (kb-auth), the login edge (edge/nginx.trust.conf)
+# and KBGW_TRUST_MODE=required; Swarm must be the patched development image.
+#
+# The ontology-package agents (profile "onto", started by `up-onto`): onto-hub and onto-data,
+# the modeling and consumer adapters, and the upstream stacks they drive (knowledge-scaffold's
+# auth-server as ks-auth, knowledge-hub, onto-modeling with its connector gateway, eval-service;
+# agent-solution's consumer and jiuwenbox), plus two demo databases (`seed-onto`).
 #
 # Use ./kbsuite.sh rather than calling docker compose directly; it passes the
 # env files that live outside the repository. KBS_PROJECT and the *_PORT
@@ -25,6 +37,8 @@ x-kbs-env: &kbs-env
   KBS_UPLOAD_PART_MB: "2"
   # MinerU OCR for images and scanned PDFs (off by default). A MinerU on the host
   # is reached as http://host.docker.internal:<port>; one OCR task can take a few GB.
+  # These are the deployment's default: the MinerU setting saved on the knowledge-base page
+  # (kept by kb-gateway, contract 9.9) replaces enabled, address and mode for every backend.
   KBS_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
   KBS_MINERU_API_URL: ${KBS_MINERU_API_URL:-}
   KBS_MINERU_TIMEOUT_S: ${KBS_MINERU_TIMEOUT_S:-600}
@@ -56,8 +70,10 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # WeKnora's released docreader, the same image as weknora-docreader: since WeKnora v0.8.3 it returns
+  # the source locators kb-service keeps (PDF page and box, Excel sheet and rows)
   kbs-docreader:
-    image: kb-suite/docreader:${DOCREADER_TAG:-current}
+    image: wechatopenai/weknora-docreader:${WEKNORA_VERSION:-latest}
     environment:
       DOCREADER_GRPC_MAX_WORKERS: "2"
       DOCREADER_PDF_RENDER_MAX_WORKERS: "1"
@@ -70,6 +86,9 @@ services:
     environment: *kbs-env
     volumes:
       - kbs-files:/data/files
+    # the MinerU connection test is asked from here
+    extra_hosts:
+      - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${KBS_API_PORT:-5198}:8080"
     depends_on:
@@ -125,6 +144,32 @@ services:
       # 写进 config.yaml 的 models.defaults（configure_swarm.py），同样的资料每次给出同样的结论；置空则用模型自身缺省
       SWARM_TEMPERATURE: ${SWARM_TEMPERATURE-0.1}
       SWARM_ENDPOINT_PROFILE: dashscope
+      # 可信层（swarm-trust/v1，Swarm 补丁实现）：on 时入口只认 edge 转来的身份断言、给插件和三方 agent 签委托令牌；
+      # off（默认）时补丁不改变 Swarm 的任何行为。未打补丁的 Swarm 忽略这些变量
+      JIUWENSWARM_TRUST_MODE: ${KBS_TRUST_MODE:-off}
+      # Swarm 自己的 WebSocket Origin 检查跟入口放行的主机名一致（configure_swarm.py 写进 config/.env）
+      KBS_EDGE_HOSTS: ${KBS_EDGE_HOSTS:-}
+      JIUWENSWARM_TRUST_IDENTITY_JWKS_URL: http://kb-auth:8080/.well-known/jwks.json
+      JIUWENSWARM_TRUST_IDENTITY_ISSUER: kb-auth
+      JIUWENSWARM_TRUST_ISSUER: swarm
+      # 部署网络里的其他容器（kb-gateway 取公钥、DA 调代理入口）访问 Swarm 用的地址
+      JIUWENSWARM_TRUST_PUBLIC_URL: http://swarm:5173
+      # 经 Swarm 代理入口转发、并附上用户委托令牌的连接器：连接器名=接收方（令牌的 aud）
+      JIUWENSWARM_TRUST_DELEGATED_CONNECTORS: kb-service=kb-gateway
+      # 主对话可选的三方 provider；DeepAnalyze 不依赖 onto-hub；建模、消费由 up-onto 追加。
+      # 插件 kb-onto 转发 onto-hub、onto-data、kb-gateway。密钥来自 onto.env，没跑过 up-onto 时为空
+      JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS: ${KBS_EXTERNAL_HARNESS_PROVIDERS:-deepanalyze,loopforest}
+      # provider kb-modeling / kb-consumer
+      ONTOHUB_URL: http://onto-hub:8080
+      ONTOHUB_AGENT_KEY: ${ONTOHUB_AGENT_KEY:-}
+      # system plugin package kb-onto-settings (ONTOHUB_PLUGIN_KEY) and plugin kb_onto (KBONTO_*): the same plugin key
+      ONTOHUB_PLUGIN_KEY: ${ONTOHUB_PLUGIN_KEY:-}
+      KBONTO_HUB_URL: http://onto-hub:8080
+      KBONTO_HUB_KEY: ${ONTOHUB_PLUGIN_KEY:-}
+      KBONTO_DATA_URL: http://onto-data:8080
+      KBONTO_DATA_KEY: ${ONTODATA_PLUGIN_KEY:-}
+      KBONTO_KBGW_URL: http://kb-gateway:8080
+      KBONTO_KBGW_KEY: ${KBS_ONTOPLUGIN_KEY:-}
     volumes:
       - swarm-home:/root/.jiuwenswarm
       # the plugins go into the user plugin directory, read-only; Swarm builds differ on where that is
@@ -149,11 +194,35 @@ services:
       KBS_EDGE_HOSTS: ${KBS_EDGE_HOSTS:-}
       NGINX_ENVSUBST_FILTER: ^KBS_EDGE_
     volumes:
-      - ./edge/nginx.conf:/etc/nginx/templates/default.conf.template:ro
+      # KBS_TRUST_MODE=on: kbsuite.sh picks ./edge/nginx.trust.conf (login in front of everything)
+      - ${KBS_EDGE_CONF:-./edge/nginx.conf}:/etc/nginx/templates/default.conf.template:ro
     ports:
       - "${KBS_EDGE_BIND:-127.0.0.1}:${KBS_EDGE_PORT:-5199}:8080"
     depends_on:
       - swarm
+    restart: unless-stopped
+
+  # 登录（profile trust）：用户名和密码交给平台账号服务 ks-auth 校验，kb-auth 不存用户表；
+  # 断言签名密钥和会话密钥在卷里，首次启动生成
+  kb-auth:
+    profiles: [trust]
+    image: kb-suite/kb-auth:${KBAUTH_TAG:-dev}
+    environment:
+      KBAUTH_AUTH_SERVER_URL: http://ks-auth:5056
+      # ks-auth 没有租户：所有用户都归这个租户（和 kb-service、DA 的租户一致）
+      KBAUTH_TENANT: ${DA_TENANT_ID:-default}
+      # Secure 的 cookie 只在 https 下发送；默认 edge 是本机 http，所以默认关。edge 前面有 TLS 时设 KBS_SECURE_COOKIE=true
+      KBAUTH_SECURE_COOKIE: ${KBS_SECURE_COOKIE:-false}
+    volumes:
+      - kb-auth-state:/data
+    depends_on:
+      ks-auth:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   kbs-redis:
@@ -240,11 +309,24 @@ services:
         required: false
     environment:
       KBGW_BACKENDS_FILE: /etc/kb-gateway/backends.yaml
-      KBGW_KEYS: plugin=KBS_PLUGIN_KEY:manage,ingest,retrieve;mcp=KBS_MCP_KEY:retrieve;da=KBS_DA_KEY:retrieve,reprocess
+      # kbsuite.sh appends onto-hub's and the kb-onto plugin's keys (KBS_GATEWAY_ONTO_KEYS) once onto.env exists
+      KBGW_KEYS: plugin=KBS_PLUGIN_KEY:manage,ingest,retrieve;mcp=KBS_MCP_KEY:retrieve;da=KBS_DA_KEY:retrieve,reprocess${KBS_GATEWAY_ONTO_KEYS:-}
+      KBS_ONTOHUB_KEY: ${KBS_ONTOHUB_KEY:-}
+      KBS_ONTOPLUGIN_KEY: ${KBS_ONTOPLUGIN_KEY:-}
+      # the kb-onto plugin always forwards a user's delegation when the trust layer is on
+      KBGW_TRUST_REQUIRED_KEYS: plugin,mcp,da,ontoplugin
       KBGW_TENANT: ${DA_TENANT_ID:-default}
+      # 委托令牌：off（默认）忽略；kbsuite.sh 在 KBS_TRUST_MODE=on 时设为 required，插件、MCP、DA 的密钥调用都要带用户
+      KBGW_TRUST_MODE: ${KBS_GATEWAY_TRUST_MODE:-off}
+      KBGW_TRUST_JWKS_URL: http://swarm:5173/.well-known/jwks.json
     volumes:
       # a deployment can mount its own list (KBS_GATEWAY_BACKENDS in gateway.env), e.g. to pick another default
       - ${KBS_GATEWAY_BACKENDS:-./gateway/backends.yaml}:/etc/kb-gateway/backends.yaml:ro
+      # the MinerU setting saved on the knowledge-base page, handed to every backend
+      - kb-gateway-state:/data
+    # the page's MinerU mode check parses a synthetic page on MinerU from here
+    extra_hosts:
+      - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${KBGW_PORT:-5195}:8080"
     depends_on:
@@ -318,10 +400,15 @@ services:
       LANGFUSE_PUBLIC_KEY: ""
       LANGFUSE_SECRET_KEY: ""
       NEO4J_ENABLE: ""
+      # WeKnora refuses internal addresses (SSRF check) unless listed: the MinerU hosts it may reach.
+      # host.docker.internal covers a MinerU on this machine; another internal MinerU goes into
+      # KBS_MINERU_SSRF_ALLOW (names, "*.name" or CIDR, comma separated) and needs ./kbsuite.sh up
+      SSRF_WHITELIST_EXTRA: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
     volumes:
       - weknora-files:/data/files
       - weknora-docreader-tmp:/tmp/docreader:ro
-      - ./weknora/build/config.yaml:/app/config/config.yaml:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       weknora-postgres:
         condition: service_healthy
@@ -340,83 +427,49 @@ services:
   weknora-adapter:
     profiles: [weknora]
     image: kb-suite/weknora-adapter:${KBGW_TAG:-dev}
-    # only what the adapter needs from weknora.env, not the instance's DB/Redis/JWT secrets
+    # only what the adapter needs from weknora.env, not the instance's DB/Redis/JWT secrets;
+    # optional weknora-authz.env carries per-workspace channel keys and authz-sync settings
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/weknora-authz.env
+        required: false
     environment:
       WEKNORA_API_KEY: ${WEKNORA_API_KEY:-}
       WEKNORA_EMBEDDING_MODEL_ID: ${WEKNORA_EMBEDDING_MODEL_ID:-}
       WEKNORA_CHAT_MODEL_ID: ${WEKNORA_CHAT_MODEL_ID:-}
-      WEKNORA_API_BASE: http://weknora-app:8080/api/v1
+      WEKNORA_API_BASE: ${WEKNORA_API_BASE:-http://weknora-app:8080/api/v1}
       WEKNORA_ADAPTER_KEY: ${KBGW_WEKNORA_ADAPTER_KEY:-}
       WEKNORA_ID_PREFIX: wk_
+      WEKNORA_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
+      WEKNORA_MINERU_URL: ${KBS_MINERU_API_URL:-}
+      WEKNORA_MINERU_MODE: ${KBS_MINERU_BACKEND:-pipeline}
+      KBS_LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      KBS_LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      KBS_ASR_ENABLED: ${KBS_ASR_ENABLED:-false}
+      KBS_ASR_API_URL: ${KBS_ASR_API_URL:-}
+      KBS_ASR_API_KEY: ${KBS_ASR_API_KEY:-}
+      KBS_ASR_MODEL: ${KBS_ASR_MODEL:-whisper-1}
+      KBS_ASR_TIMEOUT_S: ${KBS_ASR_TIMEOUT_S:-900}
+      KBS_ASR_CONCURRENCY: ${KBS_ASR_CONCURRENCY:-1}
+      # hosts WeKnora may reach only for MinerU: the adapter refuses URL imports that point there
+      WEKNORA_PARSE_ONLY_HOSTS: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
+    volumes:
+      # parser settings and original media for previews
+      - weknora-adapter-state:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       weknora-app:
         condition: service_healthy
     restart: unless-stopped
 
-  # ---- DA knowledge pipeline backend (profile da-kb) ----
-  # The DA backend runs without authentication (DA_AUTH_MODE=none), so it sits on
-  # its own network that only its database and the adapter join.
-  da-kb-postgres:
-    profiles: [da-kb]
-    # DA_KB_PG_IMAGE=kb-suite/da-kb-postgres:zhparser (./kbsuite.sh build-da-kb-pg) adds the Chinese word
-    # segmentation DA's keyword search relies on; the same data directory works with either image
-    image: ${DA_KB_PG_IMAGE:-paradedb/paradedb:v0.25.11-pg17}
-    environment:
-      POSTGRES_USER: deepanalyze
-      POSTGRES_PASSWORD: ${DA_KB_DB_PASSWORD:-}
-      POSTGRES_DB: deepanalyze
-    volumes:
-      - da-kb-pg:/var/lib/postgresql/data
-    networks: [da-kb]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U deepanalyze -d deepanalyze"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  da-kb:
-    profiles: [da-kb]
-    image: kb-suite/da-kb:${DA_KB_TAG:-current}
-    environment:
-      PG_HOST: da-kb-postgres
-      PG_PORT: "5432"
-      PG_DATABASE: deepanalyze
-      PG_USER: deepanalyze
-      PG_PASSWORD: ${DA_KB_DB_PASSWORD:-}
-      DATA_DIR: /app/data
-      DA_AUTH_MODE: none
-      DA_SKIP_WIZARD: "true"
-    volumes:
-      - da-kb-data:/app/data
-    networks: [da-kb]
-    depends_on:
-      da-kb-postgres:
-        condition: service_healthy
-    restart: unless-stopped
-
-  da-kb-adapter:
-    profiles: [da-kb]
-    image: kb-suite/da-kb-adapter:${KBGW_TAG:-dev}
-    environment:
-      DA_KB_BASE_URL: http://da-kb:21000
-      DA_KB_ADAPTER_KEY: ${KBGW_DA_ADAPTER_KEY:-}
-      DA_KB_ID_PREFIX: da_
-      DA_KB_EXTRA_FILE_TYPES: ${DA_KB_EXTRA_FILE_TYPES:-}
-    networks: [default, da-kb]
-    depends_on:
-      da-kb:
-        condition: service_started
-    restart: unless-stopped
-
   # ---- DA knowledge pipeline on the platform knowledge service (profile da-platform) ----
-  # The platform's knowledge service (DeepAnalyze platform repo, packages/service-knowledge)
-  # serves DA's /api/knowledge/* unchanged, so it sits behind a second da-kb-adapter.
-  # It creates no tables: dap-migrate (the DA TypeScript backend) runs once to migrate
-  # the schema and is stopped again, otherwise both would process the same documents.
+  # The platform's knowledge service (DeepAnalyze platform code as agent-solution carries it,
+  # packages/service-knowledge) serves DA's /api/knowledge/* and sits behind da-kb-adapter.
+  # It creates no tables: `up-dap` runs agent-solution's schema package, which the database
+  # image carries (dap/Dockerfile.postgres), once on a new database.
   dap-postgres:
     profiles: [da-platform]
-    image: ${DA_KB_PG_IMAGE:-paradedb/paradedb:v0.25.11-pg17}
+    image: ${DAP_PG_IMAGE:-kb-suite/dap-postgres:current}
     environment:
       POSTGRES_USER: deepanalyze
       POSTGRES_PASSWORD: ${DAP_DB_PASSWORD:-}
@@ -430,24 +483,6 @@ services:
       timeout: 5s
       retries: 30
     restart: unless-stopped
-
-  dap-migrate:
-    profiles: [da-platform]
-    image: kb-suite/da-kb:${DA_KB_TAG:-current}
-    environment:
-      PG_HOST: dap-postgres
-      PG_PORT: "5432"
-      PG_DATABASE: deepanalyze
-      PG_USER: deepanalyze
-      PG_PASSWORD: ${DAP_DB_PASSWORD:-}
-      DATA_DIR: /app/data
-      DA_AUTH_MODE: none
-      DA_SKIP_WIZARD: "true"
-    networks: [dap]
-    depends_on:
-      dap-postgres:
-        condition: service_healthy
-    restart: "no"
 
   dap-knowledge:
     profiles: [da-platform]
@@ -495,25 +530,615 @@ services:
       DA_KB_LABEL: DA 知识管线（平台）
       # pdf, docx, pptx (and doc, ppt through LibreOffice) need MinerU
       DA_KB_EXTRA_FILE_TYPES: ${DAP_EXTRA_FILE_TYPES:-}
+      # single upload cap; DA itself takes media up to 500 MB, the file streams through the adapter
+      DA_KB_MAX_FILE_MB: ${DAP_MAX_FILE_MB:-500}
       DA_KB_UPLOAD_DIR: /tmp/dap-adapter-uploads
+      # the MinerU setting kb-gateway hands over goes into settings.mineru_config, which the platform
+      # reads before every parse; until then the platform's own DAP_MINERU_* apply
+      DA_KB_PG_HOST: dap-postgres
+      DA_KB_PG_PASSWORD: ${DAP_DB_PASSWORD:-}
+      DA_KB_MINERU_ENABLED: ${DAP_MINERU_ENABLED:-false}
+      DA_KB_MINERU_URL: ${DAP_MINERU_API_URL:-}
     networks: [default, dap]
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       dap-knowledge:
         condition: service_started
     restart: unless-stopped
 
+  # ---- Authorization verification console (profile authz-console): local operator use only ----
+  authz-console:
+    profiles: [authz-console]
+    image: kb-suite/authz-console:${KBGW_TAG:-dev}
+    build: ../../service/authz-console
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/authz-console.env
+        required: false
+    environment:
+      CONSOLE_GATEWAY_URL: ${CONSOLE_GATEWAY_URL:-http://kb-gateway:8080}
+      CONSOLE_GATEWAY_KEY: ${CONSOLE_GATEWAY_KEY:-${KBS_PLUGIN_KEY:-}}
+      CONSOLE_BACKENDS_FILE: /etc/kb-gateway/backends.yaml
+      CONSOLE_WEKNORA_ADAPTER_URL: ${CONSOLE_WEKNORA_ADAPTER_URL:-http://weknora-adapter:8080}
+      CONSOLE_WEKNORA_ADAPTER_KEY: ${CONSOLE_WEKNORA_ADAPTER_KEY:-${KBGW_WEKNORA_ADAPTER_KEY:-}}
+    volumes:
+      - ${KBS_GATEWAY_BACKENDS:-./gateway/backends.yaml}:/etc/kb-gateway/backends.yaml:ro
+    ports:
+      - "127.0.0.1:${KBS_AUTHZ_CONSOLE_PORT:-5199}:8080"
+    depends_on:
+      kb-gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---- Authorization control plane (profile authz-admin): platform administrators only ----
+  authz-admin:
+    profiles: [authz-admin]
+    image: kb-suite/authz-admin:${KBGW_TAG:-dev}
+    build: ../../service/authz-admin
+    mem_limit: 96m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/authz-admin.env
+        required: false
+    environment:
+      AUTHZ_ADMIN_WEKNORA_ADAPTER_URL: ${AUTHZ_ADMIN_WEKNORA_ADAPTER_URL:-http://weknora-adapter:8080}
+    ports:
+      - "127.0.0.1:${KBS_AUTHZ_ADMIN_PORT:-5200}:8080"
+    restart: unless-stopped
+
+  # ---- OJW-Knora backend (profile ojw, started by `./kbsuite.sh` or `up`) ----
+  # Built from OJW_KNORA_URL / OJW_KNORA_BRANCH (`./kbsuite.sh build-ojw`). Its
+  # SQLite database and files stay in ojw-data. OJW's bearer tokens expire within a day: the container
+  # writes a fresh administrator token to ojw-token on every start and then every OJW_TOKEN_ROTATE_S
+  # seconds, and ojw-adapter reads it from there (read-only); no token is in an env file or a log.
+  ojw-knora:
+    profiles: [ojw]
+    image: kb-suite/ojw-knora:${OJW_TAG:-dev}
+    environment:
+      OJW_ENGINE: ${OJW_ENGINE:-local}
+      OJW_MODEL: ${OJW_MODEL:-off}
+      OJW_TOKEN_ROTATE_S: ${OJW_TOKEN_ROTATE_S:-21600}
+    volumes:
+      - ojw-data:/data
+      - ojw-token:/token
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  ojw-adapter:
+    profiles: [ojw]
+    image: kb-suite/ojw-knora-adapter:${KBGW_TAG:-dev}
+    environment:
+      OJW_API_BASE: http://ojw-knora:8000
+      OJW_TOKEN_FILE: /token/adapter-token
+      OJW_ADAPTER_KEY: ${KBGW_OJW_ADAPTER_KEY:-}
+      OJW_ID_PREFIX: ojw_
+      OJW_UPLOAD_DIR: /tmp/ojw-adapter-uploads
+      OJW_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
+      OJW_MINERU_URL: ${KBS_MINERU_API_URL:-}
+      OJW_MINERU_MODE: ${KBS_MINERU_BACKEND:-pipeline}
+      KBS_LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      KBS_LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      KBS_ASR_ENABLED: ${KBS_ASR_ENABLED:-false}
+      KBS_ASR_API_URL: ${KBS_ASR_API_URL:-}
+      KBS_ASR_API_KEY: ${KBS_ASR_API_KEY:-}
+      KBS_ASR_MODEL: ${KBS_ASR_MODEL:-whisper-1}
+      KBS_ASR_TIMEOUT_S: ${KBS_ASR_TIMEOUT_S:-900}
+      KBS_ASR_CONCURRENCY: ${KBS_ASR_CONCURRENCY:-1}
+    volumes:
+      - ojw-token:/token:ro
+      # which original-file artifact each uploaded document has in OJW, plus parser settings and media originals
+      - ojw-adapter-state:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    depends_on:
+      ojw-knora:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    restart: unless-stopped
+
+  # ---- Ontology-package agents (profile onto, `./kbsuite.sh up-onto`) ----
+  # Keys and passwords come from $KBS_SECRETS_DIR/onto.env (generated by kbsuite.sh, named
+  # <callee>_<caller>_KEY: the key the caller shows the callee); each service gets only its own.
+  # KBS_TRUST_MODE=on makes kbsuite.sh set KBS_ONTO_TRUST_MODE=required and KBS_ONTO_IDENTITY=exchange:
+  # every call carries a Swarm delegation token and the adapters act as that user through ks-auth's
+  # token exchange. Off, the services trust X-User-Id and the adapters use one fixed account (demo only).
+
+  # The ontology-package registry and the runs of the two agents (contracts ontology-package/v1, ontology-agent/v1)
+  onto-hub:
+    profiles: [onto]
+    image: kb-suite/onto-hub:${ONTO_TAG:-dev}
+    environment:
+      ONTOHUB_KEYS: plugin=ONTOHUB_PLUGIN_KEY:read,write,manage;agent=ONTOHUB_AGENT_KEY:read,write;data=ONTOHUB_DATA_KEY:read,manage;modeling=ONTOHUB_MODELING_KEY:read;consumer=ONTOHUB_CONSUMER_KEY:read
+      ONTOHUB_PLUGIN_KEY: ${ONTOHUB_PLUGIN_KEY:-}
+      ONTOHUB_AGENT_KEY: ${ONTOHUB_AGENT_KEY:-}
+      ONTOHUB_DATA_KEY: ${ONTOHUB_DATA_KEY:-}
+      ONTOHUB_MODELING_KEY: ${ONTOHUB_MODELING_KEY:-}
+      ONTOHUB_CONSUMER_KEY: ${ONTOHUB_CONSUMER_KEY:-}
+      ONTOHUB_TENANT: ${DA_TENANT_ID:-default}
+      ONTOHUB_TRUST_MODE: ${KBS_ONTO_TRUST_MODE:-off}
+      ONTOHUB_TRUST_JWKS_URL: http://swarm:5173/.well-known/jwks.json
+      ONTOHUB_SWARM_TOKEN_URL: http://swarm:5173/trust/v1/token
+      # the adapters download version zips from here
+      ONTOHUB_PUBLIC_URL: http://onto-hub:8080
+      ONTOHUB_DATA_URL: http://onto-data:8080
+      ONTODATA_HUB_KEY: ${ONTODATA_HUB_KEY:-}
+      # onto-data's data gateway as the consumer reaches it (through consumer-adapter's relay), and its key
+      ONTOHUB_DATA_GATEWAY_URL: http://onto-data:8080
+      ONTODATA_GATEWAY_KEY: ${ONTODATA_GATEWAY_KEY:-}
+      ONTOHUB_KBGW_URL: http://kb-gateway:8080
+      KBS_ONTOHUB_KEY: ${KBS_ONTOHUB_KEY:-}
+      ONTOHUB_MODELING_URL: http://modeling-adapter:8080
+      MODELING_ADAPTER_HUB_KEY: ${MODELING_ADAPTER_HUB_KEY:-}
+      ONTOHUB_CONSUMER_URL: http://consumer-adapter:8080
+      CONSUMER_ADAPTER_HUB_KEY: ${CONSUMER_ADAPTER_HUB_KEY:-}
+      ONTOHUB_LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      ONTOHUB_LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      ONTOHUB_LLM_MODEL: ${KBS_ONTO_LLM_MODEL:-qwen-plus}
+      # the consumer's model the shared settings show until an admin changes it
+      ONTOHUB_MODEL_NAME: ${KBS_CONSUMER_LLM_MODEL:-qwen-plus}
+      # evaluations run on eval-service as the user (ks-auth token exchange, client onto-hub)
+      ONTOHUB_EVAL_URL: http://eval-service:5180
+      ONTOHUB_EVAL_AUTH_TOKEN_URL: http://ks-auth:5056/token
+      ONTOHUB_EVAL_AUTH_CLIENT_SECRET: ${KSAUTH_ONTOHUB_KEY:-}
+      # eval-service takes packages from /hub-compat (contract ontology-package/v1 §9.1) with this token and the
+      # user's ks-auth token, checked against ks-auth's keys
+      ONTOHUB_HUBCOMPAT_SERVICE_TOKEN: ${ONTOHUB_EVAL_KEY:-}
+      ONTOHUB_KS_AUTH_JWKS_URL: http://ks-auth:5056/jwks.json
+      ONTOHUB_KS_AUTH_ISSUER: http://ks-auth:5056
+      # `seed-onto` (KBS_ONTO_DEMO=on): an empty registry gets the demo package of ./onto/demo/package
+      ONTOHUB_SEED_DIR: ${KBS_ONTO_SEED_DIR:-}
+    volumes:
+      - onto-hub-data:/data
+      - ./onto/demo/package:/seed:ro
+    ports:
+      - "127.0.0.1:${ONTOHUB_PORT:-5191}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # Connectors, mappings, trial queries and the data gateway the consumer queries (contract ontology-data/v1).
+  # The only service holding business database passwords; it may not connect into the deployment network
+  # (ONTODATA_EGRESS_DENY, filled in by up-onto) and reaches the demo databases on onto-biz.
+  onto-data:
+    profiles: [onto]
+    image: kb-suite/onto-data:${ONTO_TAG:-dev}
+    environment:
+      # 「今天」「昨天」按用户所在时区算（查询里的相对日期）
+      TZ: ${TZ:-Asia/Shanghai}
+      ONTODATA_KEYS: plugin=ONTODATA_PLUGIN_KEY:read,manage;hub=ONTODATA_HUB_KEY:read,manage;gateway=ONTODATA_GATEWAY_KEY:query
+      ONTODATA_PLUGIN_KEY: ${ONTODATA_PLUGIN_KEY:-}
+      ONTODATA_HUB_KEY: ${ONTODATA_HUB_KEY:-}
+      ONTODATA_GATEWAY_KEY: ${ONTODATA_GATEWAY_KEY:-}
+      # AES-256-GCM master key of the connector passwords
+      ONTODATA_SECRET_KEY: ${ONTODATA_SECRET_KEY:-}
+      ONTODATA_TENANT: ${DA_TENANT_ID:-default}
+      ONTODATA_TRUST_MODE: ${KBS_ONTO_TRUST_MODE:-off}
+      ONTODATA_TRUST_JWKS_URL: http://swarm:5173/.well-known/jwks.json
+      ONTODATA_SWARM_TOKEN_URL: http://swarm:5173/trust/v1/token
+      ONTODATA_HUB_URL: http://onto-hub:8080
+      ONTOHUB_DATA_KEY: ${ONTOHUB_DATA_KEY:-}
+      ONTODATA_LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      ONTODATA_LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      ONTODATA_LLM_MODEL: ${KBS_ONTO_LLM_MODEL:-qwen-plus}
+      ONTODATA_EGRESS_DENY: ${ONTODATA_EGRESS_DENY:-}
+      ONTODATA_EGRESS_ALLOW: ${KBS_ONTO_EGRESS_ALLOW:-}
+    volumes:
+      - onto-data-state:/data
+    networks: [default, onto-biz]
+    ports:
+      - "127.0.0.1:${ONTODATA_PORT:-5193}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/v1/health',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # onto-hub ⇄ onto-modeling (contract modeling-agent/v1)
+  modeling-adapter:
+    profiles: [onto]
+    image: kb-suite/modeling-adapter:${ONTO_TAG:-dev}
+    environment:
+      MODELING_ADAPTER_ENGINE_URL: http://onto-modeling:8100
+      MODELING_ADAPTER_KEYS: hub=MODELING_ADAPTER_HUB_KEY:read,write
+      MODELING_ADAPTER_HUB_KEY: ${MODELING_ADAPTER_HUB_KEY:-}
+      MODELING_ADAPTER_TENANT: ${DA_TENANT_ID:-default}
+      MODELING_ADAPTER_TRUST_MODE: ${KBS_ONTO_TRUST_MODE:-off}
+      MODELING_ADAPTER_JWKS_URL: http://swarm:5173/.well-known/jwks.json
+      MODELING_ADAPTER_IDENTITY: ${KBS_ONTO_IDENTITY:-static}
+      MODELING_ADAPTER_SWARM_TOKEN_URL: http://swarm:5173/trust/v1/token
+      MODELING_ADAPTER_AUTH_TOKEN_URL: http://ks-auth:5056/token
+      MODELING_ADAPTER_AUTH_CLIENT_SECRET: ${KSAUTH_MODELING_KEY:-}
+      # identity=static only (KBS_TRUST_MODE off; kbsuite.sh sets KBS_ONTO_STATIC_USER): one account for everybody
+      MODELING_ADAPTER_STATIC_USERNAME: ${KBS_ONTO_STATIC_USER:-}
+      MODELING_ADAPTER_STATIC_PASSWORD: ${KBS_ONTO_STATIC_USER:+${KSAUTH_SVC_PASSWORD:-}}
+      MODELING_ADAPTER_ONTOHUB_URL: http://onto-hub:8080
+      ONTOHUB_MODELING_KEY: ${ONTOHUB_MODELING_KEY:-}
+    volumes:
+      - modeling-adapter-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/v1/health',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # onto-hub ⇄ agent-solution's consumer (contract consumer-agent/v1). The consumer queries onto-data through
+  # this service's relay (/relay/…), which records the request ids the evidence drawer needs.
+  consumer-adapter:
+    profiles: [onto]
+    image: kb-suite/consumer-adapter:${ONTO_TAG:-dev}
+    environment:
+      CONSUMER_ADAPTER_ENGINE_URL: http://ks-consumer:5055
+      CONSUMER_ADAPTER_KEYS: hub=CONSUMER_ADAPTER_HUB_KEY:read,write,manage
+      CONSUMER_ADAPTER_HUB_KEY: ${CONSUMER_ADAPTER_HUB_KEY:-}
+      CONSUMER_ADAPTER_TENANT: ${DA_TENANT_ID:-default}
+      CONSUMER_ADAPTER_TRUST_MODE: ${KBS_ONTO_TRUST_MODE:-off}
+      CONSUMER_ADAPTER_JWKS_URL: http://swarm:5173/.well-known/jwks.json
+      CONSUMER_ADAPTER_IDENTITY: ${KBS_ONTO_IDENTITY:-static}
+      CONSUMER_ADAPTER_SWARM_TOKEN_URL: http://swarm:5173/trust/v1/token
+      CONSUMER_ADAPTER_AUTH_TOKEN_URL: http://ks-auth:5056/token
+      CONSUMER_ADAPTER_AUTH_CLIENT_SECRET: ${KSAUTH_CONSUMER_KEY:-}
+      # a consumer admin: every call when static, the model setting in both modes
+      CONSUMER_ADAPTER_SERVICE_USERNAME: onto-svc
+      CONSUMER_ADAPTER_SERVICE_PASSWORD: ${KSAUTH_SVC_PASSWORD:-}
+      CONSUMER_ADAPTER_GATEWAY_MODE: relay
+      CONSUMER_ADAPTER_RELAY_URL: http://consumer-adapter:8080/
+      # onto-hub names the variable holding the gateway key (ONTOHUB_DATA_GATEWAY_TOKEN_ENV, default ONTODATA_GATEWAY_KEY)
+      CONSUMER_ADAPTER_GATEWAY_TOKEN_ENVS: ONTODATA_GATEWAY_KEY
+      ONTODATA_GATEWAY_KEY: ${ONTODATA_GATEWAY_KEY:-}
+      CONSUMER_ADAPTER_HUB_URL: http://onto-hub:8080
+      ONTOHUB_CONSUMER_KEY: ${ONTOHUB_CONSUMER_KEY:-}
+      # must match ks-consumer's SANDBOX_EXECUTION_MODE=prefer
+      CONSUMER_ADAPTER_SANDBOX_MODE: jiuwenbox
+      CONSUMER_ADAPTER_MODEL_BASE_URL: ${KBS_LLM_BASE_URL:-}
+    volumes:
+      - consumer-adapter-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/v1/health',timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # ---- upstream stacks (profile onto): only on the deployment network, no published ports ----
+
+  # knowledge-scaffold's auth-server with RFC 8693 token exchange: the one account service onto-modeling,
+  # knowledge-hub, the consumer and eval-service trust (same issuer everywhere). The exchange
+  # (onto-federation.json, written by kbsuite.sh) takes Swarm delegation tokens with aud=ks-auth and scope ks:act
+  # from three clients and signs tokens for federated users kbs.<tenant>.<user>.
+  # 平台账号服务：profile trust 用它登录（kb-auth），profile onto 的建模、Hub、消费、评测也用它
+  ks-auth:
+    profiles: [onto, trust]
+    image: kb-suite/ks-auth:${ONTO_UPSTREAM_TAG:-current}
+    environment:
+      AUTH_SERVER_HOST: 0.0.0.0
+      AUTH_SERVER_PORT: "5056"
+      AUTH_SERVER_DATA_DIR: /data
+      AUTH_SERVER_ISSUER: http://ks-auth:5056
+      AUTH_SERVER_AUDIENCE: knowledge-scaffold
+      AUTH_SERVER_ADMIN_TOKEN: ${KSAUTH_ADMIN_TOKEN:-}
+      AUTH_BOOTSTRAP_ADMIN_PASSWORD: ${KSAUTH_ADMIN_PASSWORD:-}
+      AUTH_ENABLE_REGISTRATION: "false"
+      AUTH_FEDERATION_CONFIG: /config/federation.json
+    volumes:
+      - ks-auth-data:/data
+      # written by kbsuite.sh (bootstrap-onto); never let Docker create a directory in its place
+      - type: bind
+        source: ${KBS_SECRETS_DIR}/onto-federation.json
+        target: /config/federation.json
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5056/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # Knowledge package Hub (PR 555 branch): onto-modeling publishes into it; evaluation reads from onto-hub instead
+  knowledge-hub:
+    profiles: [onto]
+    image: kb-suite/knowledge-hub:${ONTO_UPSTREAM_TAG:-current}
+    environment:
+      HUB_DATA_DIR: /data/knowledge-hub
+      HUB_SERVICE_TOKEN: ${KSHUB_MODELING_KEY:-}
+      HUB_AUTH_URL: http://ks-auth:5056
+      HUB_AUTH_ISSUER: http://ks-auth:5056
+    volumes:
+      - ks-hub-data:/data
+    depends_on:
+      ks-auth:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+    restart: unless-stopped
+
+  # The modeling agent: onto-modeling of PR 555 (/api/v1). Stable engine = Claude Code CLI on an Anthropic
+  # compatible gateway (KBS_ANTHROPIC_*); beta engine (Jiuwen) = the OpenAI compatible KBS_LLM_*.
+  onto-modeling:
+    profiles: [onto]
+    image: kb-suite/onto-modeling:${ONTO_UPSTREAM_TAG:-current}
+    init: true
+    environment:
+      ONTO_WEB_PORT: "8100"
+      ONTO_WEB_AUTH_URL: http://ks-auth:5056
+      ONTO_WEB_AUTH_ISSUER: http://ks-auth:5056
+      ONTO_WEB_AUTH_ADMIN_TOKEN: ${KSAUTH_ADMIN_TOKEN:-}
+      ONTO_HUB_URL: http://knowledge-hub:8200
+      ONTO_HUB_SERVICE_TOKEN: ${KSHUB_MODELING_KEY:-}
+      # kb-suite routes evaluation results itself (onto-hub): no evaluation link from modeling
+      ONTO_WEB_EVAL_URL: ""
+      ONTO_WEB_OPS_ON_MAIN: "true"
+      # PDF, Word and Excel become text in the connector gateway; without it they wait forever
+      ONTO_WEB_CONNECTOR_GATEWAY_URL: http://connector-gateway:8120
+      ONTO_WEB_MODEL_SECRET_KEY: ${KSMODELING_SECRET_KEY:-}
+      ANTHROPIC_BASE_URL: ${KBS_ANTHROPIC_BASE_URL:-}
+      ANTHROPIC_AUTH_TOKEN: ${KBS_ANTHROPIC_AUTH_TOKEN:-}
+      ANTHROPIC_MODEL: ${KBS_ANTHROPIC_MODEL:-}
+      ONTO_WEB_JIUWEN_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      ONTO_WEB_JIUWEN_API_KEY: ${KBS_LLM_API_KEY:-}
+      ONTO_WEB_JIUWEN_MODEL: ${KBS_ONTO_LLM_MODEL:-qwen-plus}
+      # live engine sessions (about 400 MB each with the stable engine)
+      ONTO_WEB_MAX_SESSIONS: ${KBS_MODELING_MAX_SESSIONS:-4}
+    volumes:
+      - onto-modeling-data:/data
+    networks: [default, onto-connector]
+    depends_on:
+      ks-auth:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8100/api/health/live', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped
+
+  # onto-modeling's connector gateway (same Dockerfile, target connector-gateway): document conversion, on an
+  # internal network only onto-modeling shares
+  connector-gateway:
+    profiles: [onto]
+    image: kb-suite/connector-gateway:${ONTO_UPSTREAM_TAG:-current}
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    pids_limit: 64
+    environment:
+      ONTO_CONNECTOR_GATEWAY_PORT: "8120"
+      ONTO_CONNECTOR_ISSUER_KEY_URL: http://onto-modeling:8100/api/v1/connector/issuer-key
+      ONTO_CONNECTOR_PLUGINS_DIR: /var/lib/connector/plugins
+      ONTO_CONNECTOR_SECRETS_DIR: /var/lib/connector/secrets
+    volumes:
+      - onto-connector-plugins:/var/lib/connector/plugins
+      - onto-connector-secrets:/var/lib/connector/secrets
+    networks: [onto-connector]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8120/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # The consumer agent: agent-solution's consumer backend (common/knowledge-scaffold/consumer, single worker,
+  # single replica). Scripts run in jiuwenbox (SANDBOX_EXECUTION_MODE=prefer).
+  ks-consumer:
+    profiles: [onto]
+    image: kb-suite/ks-consumer:${ONTO_UPSTREAM_TAG:-current}
+    stop_grace_period: 45s
+    environment:
+      # the date the agent calls today, same zone as onto-data
+      TZ: ${TZ:-Asia/Shanghai}
+      PYTHONUNBUFFERED: "1"
+      PROJECT_ROOT: /app/.onto-runtime
+      DETERMINISTIC_ARTIFACT_STAGING_ROOT: /run/onto-deterministic-artifacts
+      AUTH_SERVER_URL: http://ks-auth:5056
+      AUTH_SERVER_ISSUER: http://ks-auth:5056
+      AUTH_SERVER_ADMIN_TOKEN: ${KSAUTH_ADMIN_TOKEN:-}
+      AUTH_BOOTSTRAP_ADMIN_PASSWORD: ${KSAUTH_ADMIN_PASSWORD:-}
+      AUTH_ENABLE_REGISTRATION: "false"
+      SECRET_ENCRYPTION_KEY: ${KSCONSUMER_SECRET_KEY:-}
+      LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      LLM_MODEL: ${KBS_CONSUMER_LLM_MODEL:-qwen-plus}
+      SANDBOX_EXECUTION_MODE: prefer
+      # consumer-adapter keeps one workspace per user and package version
+      WORKSPACE_MAX_COUNT: ${KBS_CONSUMER_WORKSPACE_MAX:-500}
+      # the data source (consumer-adapter's relay) and the other deployment services never go through a proxy
+      NO_PROXY: consumer-adapter,onto-data,ks-auth,jiuwenbox,localhost,127.0.0.1
+      no_proxy: consumer-adapter,onto-data,ks-auth,jiuwenbox,localhost,127.0.0.1
+    volumes:
+      - ks-consumer-runtime:/app/.onto-runtime
+      - jiuwenbox-sock:/run/jiuwenbox:ro
+      - jiuwenbox-attestation:/run/onto-runtime-attestation:ro
+      - ks-consumer-artifacts:/run/onto-deterministic-artifacts
+    depends_on:
+      ks-auth:
+        condition: service_healthy
+      jiuwenbox:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5055/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped
+
+  # The consumer's script sandbox, reached over a UNIX socket. It needs a privileged-ish container (SYS_ADMIN,
+  # NET_ADMIN, the host cgroup, no seccomp/AppArmor) to build per-run namespaces; the policy is baked into the
+  # image by build-onto-upstream.
+  jiuwenbox:
+    profiles: [onto]
+    image: kb-suite/jiuwenbox:${ONTO_UPSTREAM_TAG:-current}
+    environment:
+      JIUWENBOX_LISTEN: unix:///run/jiuwenbox/jiuwenbox.sock
+      JIUWENBOX_UDS_MODE: "0666"
+      JIUWENBOX_POLICY_PATH: /app/jiuwenbox-policy.yaml
+    volumes:
+      - ks-consumer-runtime:/app/.onto-runtime:ro
+      - jiuwenbox-sock:/run/jiuwenbox
+      - jiuwenbox-attestation:/run/onto-runtime-attestation
+      - ks-consumer-artifacts:/run/onto-deterministic-artifacts
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+    cgroup: host
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket,http.client;s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.connect('/run/jiuwenbox/jiuwenbox.sock');c=http.client.HTTPConnection('localhost');c.sock=s;c.request('GET','/health');r=c.getresponse();exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # knowledge-scaffold's evaluation service: packages from onto-hub's Hub-compatible API, answers from the
+  # consumer, judged by an OpenAI compatible model; onto-hub starts runs as the user. Single instance (SQLite).
+  eval-service:
+    profiles: [onto]
+    image: kb-suite/eval-service:${ONTO_UPSTREAM_TAG:-current}
+    environment:
+      EVAL_DATA_DIR: /var/lib/evaluation
+      EVAL_PORT: "5180"
+      EVAL_AUTH_URL: http://ks-auth:5056
+      EVAL_AUTH_ISSUER: http://ks-auth:5056
+      EVAL_HUB_URL: http://onto-hub:8080/hub-compat
+      EVAL_HUB_SERVICE_TOKEN: ${ONTOHUB_EVAL_KEY:-}
+      EVAL_CONSUMER_API_URL: http://ks-consumer:5055
+      EVAL_ENCRYPTION_KEY: ${KSEVAL_SECRET_KEY:-}
+      EVAL_JUDGE_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      EVAL_JUDGE_API_KEY: ${KBS_LLM_API_KEY:-}
+      EVAL_JUDGE_MODEL: ${KBS_EVAL_JUDGE_MODEL:-qwen-plus}
+      EVAL_JUDGE_CONFIG_REVISION: "1"
+      # judge gateways that resolve to a private address are refused unless listed (comma separated host names)
+      EVAL_JUDGE_ALLOWED_HOSTS: ${KBS_EVAL_JUDGE_ALLOWED_HOSTS:-}
+      # no completion notices to onto-modeling: kb-suite routes failed questions itself
+      EVAL_MODELING_URL: ""
+      # nothing pushes consumer feedback here
+      EVAL_FEEDBACK_ENABLED: "false"
+    volumes:
+      - eval-data:/var/lib/evaluation
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      ks-auth:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5180/evaluation/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # ---- demo business data (profile onto, started by `seed-onto`): synthetic, on onto-biz only ----
+  # The schema and rows are ./onto/demo/db/postgres.sql (run once on a new volume, it creates the read-only
+  # role "reader"); the graph is ./onto/demo/db/neo4j.cypher, loaded by seed-onto.
+  onto-demo-pg:
+    profiles: [onto]
+    image: ${ONTO_DEMO_PG_IMAGE:-postgres:16}
+    environment:
+      POSTGRES_USER: ops_admin
+      POSTGRES_PASSWORD: ${ONTO_DEMO_PG_PASSWORD:-}
+      POSTGRES_DB: ops
+      DEMO_DB_READER_PASSWORD: ${ONTO_DEMO_PG_READER_PASSWORD:-}
+    volumes:
+      - onto-demo-pg:/var/lib/postgresql/data
+      - ./onto/demo/db:/seed:ro
+      - ./onto/demo/pg-init.sh:/docker-entrypoint-initdb.d/10-demo.sh:ro
+    networks: [onto-biz]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ops_admin -d ops"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  onto-demo-neo4j:
+    profiles: [onto]
+    image: ${ONTO_DEMO_NEO4J_IMAGE:-neo4j:5-community}
+    environment:
+      NEO4J_AUTH: neo4j/${ONTO_DEMO_NEO4J_PASSWORD:-}
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 128m
+    volumes:
+      - onto-demo-neo4j:/data
+      - ./onto/demo/db:/seed:ro
+    networks: [onto-biz]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
 networks:
-  da-kb: {}
   dap: {}
+  # onto-modeling ⇄ its connector gateway, nothing else (no way out)
+  onto-connector:
+    internal: true
+  # onto-data ⇄ the demo databases; real business databases are reached through the default route
+  onto-biz: {}
 
 volumes:
+  onto-hub-data:
+  onto-data-state:
+  modeling-adapter-data:
+  consumer-adapter-data:
+  ks-auth-data:
+  ks-hub-data:
+  onto-modeling-data:
+  onto-connector-plugins:
+  onto-connector-secrets:
+  ks-consumer-runtime:
+  ks-consumer-artifacts:
+  jiuwenbox-sock:
+  jiuwenbox-attestation:
+  eval-data:
+  onto-demo-pg:
+  onto-demo-neo4j:
+  kb-auth-state:
+  kb-gateway-state:
+  weknora-adapter-state:
   weknora-pg:
   weknora-files:
   weknora-docreader-tmp:
-  da-kb-pg:
-  da-kb-data:
   dap-pg:
   dap-data:
+  ojw-data:
+  ojw-token:
+  ojw-adapter-state:
   kbs-redis:
   da-data:
   kbs-pg:

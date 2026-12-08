@@ -1,0 +1,1818 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 30 Nov 2026 21:16:18 +0800
+Subject: [PATCH 7/8] =?UTF-8?q?feat(rsi):=20Harness=20=E4=BC=98=E5=8C=96?=
+ =?UTF-8?q?=E5=8F=AF=E4=BB=A5=E9=80=89=E4=B8=89=E6=96=B9=E4=B8=93=E5=AE=B6?=
+ =?UTF-8?q?=E4=BD=9C=E4=B8=BA=E4=BC=98=E5=8C=96=E5=AF=B9=E8=B1=A1?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- rsi.task.create 新增 target_agent_template（三方专家包名）和
+  target_agent_metadata（原样交给每题 HarnessContext.metadata 的对象，≤16 KB）。
+  只认已安装、带 runtime.provider_name、过主对话 provider 白名单的专家；
+  claudecode、codex 依赖宿主 CLI 配置，暂不支持
+- 专家包快照进任务目录，评测配置写 evaluator.backend=harness_provider，
+  动作组只开 prompt；起点是空插件（或 package_id 指定的只有提示词段的插件），
+  不用原生智能体的激活插件。三方专家任务的测试模型可省
+- 运行时环境 = 进程环境变量 + 可信层票据（参与者 agent:<provider>，
+  用户为创建人），票据只在内存里；可信层开着时无登录用户不能建任务，
+  启动、继续只允许创建人；续跑时核对专家快照的哈希
+- rsi.harness.install 对三方专家任务不装插件、不热加载，只返回最优候选的
+  instructions、完整 system_prompt 和提示词段
+- 前端创建弹窗加「优化对象」，选三方专家时隐藏测试模型；
+  三方专家任务不显示「安装插件」
+---
+ .../agents/harness/common/rsi/errors.py       |   7 +
+ .../harness/common/rsi/harness_activation.py  |  38 ++
+ .../harness/common/rsi/harness_adapter.py     |   3 +
+ .../harness/common/rsi/harness_provider.py    |  27 +
+ .../agents/harness/common/rsi/materializer.py |  39 +-
+ .../agents/harness/common/rsi/models.py       |  10 +
+ .../agents/harness/common/rsi/services.py     |  93 +++-
+ .../agents/harness/common/rsi/target_agent.py | 319 +++++++++++
+ .../rsi/components/ConfigInfoDialog.tsx       |   5 +-
+ .../rsi/components/CreateExperimentDialog.tsx |  64 ++-
+ .../rsi/components/RsiDetailHeader.tsx        |   3 +-
+ .../web/frontend/src/features/rsi/types.ts    |   8 +-
+ .../web/frontend/src/i18n/locales/en.json     |   2 +
+ .../web/frontend/src/i18n/locales/zh.json     |   2 +
+ .../frontend/tests/rsiTargetAgent.test.mjs    | 158 ++++++
+ jiuwenswarm/server/management/rsi.py          |  28 +
+ jiuwenswarm/server/rsi/rsi_handlers.py        |  26 +
+ tests/unit_tests/rsi/test_target_agent.py     | 495 ++++++++++++++++++
+ 18 files changed, 1309 insertions(+), 18 deletions(-)
+ create mode 100644 jiuwenswarm/agents/harness/common/rsi/target_agent.py
+ create mode 100644 jiuwenswarm/channels/web/frontend/tests/rsiTargetAgent.test.mjs
+ create mode 100644 tests/unit_tests/rsi/test_target_agent.py
+
+diff --git a/jiuwenswarm/agents/harness/common/rsi/errors.py b/jiuwenswarm/agents/harness/common/rsi/errors.py
+index ad0dd78e2..cb7d3c703 100644
+--- a/jiuwenswarm/agents/harness/common/rsi/errors.py
++++ b/jiuwenswarm/agents/harness/common/rsi/errors.py
+@@ -178,6 +178,13 @@ class RsiTaskStateConflict(RsiError):
+         super().__init__("TASK_STATE_CONFLICT", message)
+ 
+ 
++class RsiForbidden(RsiError):
++    """The signed-in user may not act on this task."""
++
++    def __init__(self, message: str) -> None:
++        super().__init__("FORBIDDEN", message)
++
++
+ class RsiResumeMismatch(RsiError):
+     def __init__(self, message: str = "resume fingerprint 校验失败") -> None:
+         super().__init__("RESUME_MISMATCH", message)
+diff --git a/jiuwenswarm/agents/harness/common/rsi/harness_activation.py b/jiuwenswarm/agents/harness/common/rsi/harness_activation.py
+index 91bac110f..f42bccba6 100644
+--- a/jiuwenswarm/agents/harness/common/rsi/harness_activation.py
++++ b/jiuwenswarm/agents/harness/common/rsi/harness_activation.py
+@@ -584,6 +584,38 @@ class RsiHarnessInstaller:
+         async with self._install_lock:
+             return await self._install_unlocked(task_id)
+ 
++    def _target_result(
++        self,
++        task_id: str,
++        task_config: dict[str, Any],
++        state: dict[str, Any],
++        package_path: Path,
++        package_sha256: str,
++    ) -> dict[str, Any]:
++        from jiuwenswarm.agents.harness.common.rsi.target_agent import (
++            target_install_result,
++        )
++
++        node_id = str(state.get("final_node_id") or state.get("best_node_id") or "") or None
++        result = target_install_result(
++            task_id=task_id,
++            node_id=node_id,
++            task_config=task_config,
++            package_path=package_path,
++            package_sha256=package_sha256,
++        )
++        self.store.merge_config(
++            task_id,
++            {
++                "rsi_target_result": {
++                    "node_id": node_id,
++                    "sha256": package_sha256,
++                    "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
++                }
++            },
++        )
++        return result
++
+     def list_versions(self) -> dict[str, Any]:
+         """List retained RSI Harness versions without exposing local paths."""
+ 
+@@ -746,6 +778,12 @@ class RsiHarnessInstaller:
+         except Exception as exc:  # noqa: BLE001 - normalize package failures
+             raise RsiHarnessInvalid(f"Harness 发布物校验失败: {exc}") from exc
+ 
++        task_config = task.config if isinstance(task.config, dict) else {}
++        if task_config.get("target_agent"):
++            # A third-party expert's best prompt goes back to the caller; nothing is
++            # registered, hot-loaded into the native agent or activated.
++            return self._target_result(task_id, task_config, state, parsed.package_path, package_sha256)
++
+         try:
+             old = self.activation_store.get_active()
+             snapshot = self.activation_store.snapshot()
+diff --git a/jiuwenswarm/agents/harness/common/rsi/harness_adapter.py b/jiuwenswarm/agents/harness/common/rsi/harness_adapter.py
+index d1e5d52ce..06999a4ac 100644
+--- a/jiuwenswarm/agents/harness/common/rsi/harness_adapter.py
++++ b/jiuwenswarm/agents/harness/common/rsi/harness_adapter.py
+@@ -44,6 +44,8 @@ class HarnessEngineRequest:
+     optimization_instruction: str | None = None
+     resume: bool = False
+     orchestrator_config_path: str | None = None
++    # User a third-party target expert runs for (task config ``run_as``).
++    run_as: str | None = None
+ 
+ 
+ class HarnessProviderContract(Protocol):
+@@ -118,6 +120,7 @@ class HarnessEngineAdapter:
+             optimization_instruction=task.optimization_instruction,
+             resume=resume,
+             orchestrator_config_path=orchestrator_config_path,
++            run_as=str(config.get("run_as") or "").strip() or None,
+         )
+ 
+     def validate_input(
+diff --git a/jiuwenswarm/agents/harness/common/rsi/harness_provider.py b/jiuwenswarm/agents/harness/common/rsi/harness_provider.py
+index 7505550f3..31573afdc 100644
+--- a/jiuwenswarm/agents/harness/common/rsi/harness_provider.py
++++ b/jiuwenswarm/agents/harness/common/rsi/harness_provider.py
+@@ -398,6 +398,26 @@ class HarnessProvider:
+         if self._orchestrator is not None:
+             return self._orchestrator
+         config = self._build_config(request)
++        if config.evaluator.backend == "harness_provider":
++            # A third-party expert answers the cases; its environment (and the
++            # creator's trust ticket) is built per case and never persisted.
++            from openjiuwen.rsi.harness_rsi.evaluator import (  # noqa: PLC0415
++                HarnessProviderExecutionBackend,
++                TeamEvaluator,
++            )
++
++            from jiuwenswarm.agents.harness.common.rsi.target_agent import (  # noqa: PLC0415
++                run_environment,
++            )
++
++            backend = HarnessProviderExecutionBackend(
++                config.evaluator,
++                environment=run_environment(
++                    request.run_as or "", config.evaluator.harness_provider.provider_name
++                ),
++            )
++            evaluator = TeamEvaluator(config.evaluator, backend=backend)
++            return SingleHarnessIterativeOptimizationOrchestrator(config, evaluator=evaluator)
+         return SingleHarnessIterativeOptimizationOrchestrator(config)
+ 
+     def _build_config(self, request: HarnessEngineRequest) -> AutoCoordinatingHarnessConfig:
+@@ -554,6 +574,13 @@ class HarnessProvider:
+                 if not matches:
+                     self._raise_material_error(resume, f"dataset file changed or missing: {relative}")
+ 
++        from jiuwenswarm.agents.harness.common.rsi.target_agent import (
++            target_snapshot_changed,
++        )
++
++        if target_snapshot_changed(materials):
++            self._raise_material_error(resume, "三方专家快照已变化")
++
+         harness_snapshot = materials.get("harness_snapshot")
+         if isinstance(harness_snapshot, dict):
+             source_hash = str(harness_snapshot.get("source_sha256") or "").strip()
+diff --git a/jiuwenswarm/agents/harness/common/rsi/materializer.py b/jiuwenswarm/agents/harness/common/rsi/materializer.py
+index d8f47ce0a..29f0af1e8 100644
+--- a/jiuwenswarm/agents/harness/common/rsi/materializer.py
++++ b/jiuwenswarm/agents/harness/common/rsi/materializer.py
+@@ -19,6 +19,10 @@ from jiuwenswarm.agents.harness.common.rsi.errors import (
+     RsiPathInvalid,
+     RsiPathNotAllowed,
+ )
++from jiuwenswarm.agents.harness.common.rsi.target_agent import (
++    profile_target_block,
++    snapshot_target_agent,
++)
+ from jiuwenswarm.agents.harness.common.rsi.validation_dataset import (
+     normalize_validation_suite,
+ )
+@@ -45,9 +49,11 @@ class RsiTaskMaterialization:
+     harness: dict[str, Any]
+     models: dict[str, dict[str, Any]]
+     profile: dict[str, Any]
++    # Snapshot of a third-party target expert (``None`` for native Harness tasks).
++    target: dict[str, Any] | None = None
+ 
+     def to_manifest(self) -> dict[str, Any]:
+-        return {
++        manifest = {
+             "input_snapshot": {
+                 "source_path": self.dataset.get("source_path"),
+                 "path": self.dataset.get("path"),
+@@ -69,6 +75,9 @@ class RsiTaskMaterialization:
+                 "sha256": self.profile.get("sha256"),
+             },
+         }
++        if self.target is not None:
++            manifest["target_snapshot"] = deepcopy(self.target)
++        return manifest
+ 
+ 
+ class RsiTaskMaterializer:
+@@ -258,6 +267,7 @@ class RsiTaskMaterializer:
+         options: Mapping[str, Any] | None = None,
+         max_iterations: int = 1,
+         search_width: int = 1,
++        target_agent: Mapping[str, Any] | None = None,
+     ) -> dict[str, Any]:
+         required_roles = {"evaluation", "analysis", "member_optimization"}
+         missing = sorted(required_roles - set(model_paths))
+@@ -334,6 +344,12 @@ class RsiTaskMaterializer:
+                 "non_target_max_regression": 0.05,
+             },
+         }
++        if target_agent is not None:
++            # A third-party expert answers the cases and only receives prompt sections.
++            payload["evaluator"]["backend"] = "harness_provider"
++            payload["evaluator"]["harness_provider"] = dict(target_agent)
++            payload["member_optimizer"]["action_group_configs"] = ["prompt"]
++            payload["member_optimizer"]["allowed_action_groups"] = ["prompt"]
+         if profile_options["evaluation_method"] == "llm_as_judge":
+             payload["evaluator"]["judge_model_config_ref"] = normalized_paths["analysis"]
+             payload["evaluator"]["judge_success_score"] = 0.8
+@@ -372,8 +388,13 @@ class RsiTaskMaterializer:
+         validator: Callable[[str], Any] | None = None,
+         max_iterations: int = 1,
+         search_width: int = 1,
++        target: Mapping[str, Any] | None = None,
+     ) -> RsiTaskMaterialization:
+-        """Materialize all task inputs in a deterministic order."""
++        """Materialize all task inputs in a deterministic order.
++
++        ``target`` names a third-party expert to optimize:
++        ``{"agent": RsiTargetAgent, "metadata": {...}, "language": "cn"}``.
++        """
+ 
+         dataset = self.materialize_dataset(
+             task_id,
+@@ -417,12 +438,24 @@ class RsiTaskMaterializer:
+             effective_profile_options["max_epochs"] = max_iterations
+         if search_width != 1 or "sibling_candidate_count" not in effective_profile_options:
+             effective_profile_options["sibling_candidate_count"] = search_width
++        snapshot = None
++        target_block = None
++        if target is not None:
++            agent = target["agent"]
++            snapshot = snapshot_target_agent(self.task_dir(task_id), agent)
++            target_block = profile_target_block(
++                snapshot,
++                agent,
++                metadata=target.get("metadata") or {},
++                language=str(target.get("language") or "cn"),
++            )
+         profile = self.materialize_validation_profile(
+             task_id,
+             {role: str(item["path"]) for role, item in models.items()},
+             options=effective_profile_options,
++            target_agent=target_block,
+         )
+-        return RsiTaskMaterialization(dataset, harness, models, profile)
++        return RsiTaskMaterialization(dataset, harness, models, profile, target=snapshot)
+ 
+     @staticmethod
+     def _source_path(
+diff --git a/jiuwenswarm/agents/harness/common/rsi/models.py b/jiuwenswarm/agents/harness/common/rsi/models.py
+index 476bb327e..2add12db5 100644
+--- a/jiuwenswarm/agents/harness/common/rsi/models.py
++++ b/jiuwenswarm/agents/harness/common/rsi/models.py
+@@ -183,6 +183,7 @@ class RsiTask:
+             # The URL may contain proxy credentials.  Return only whether a
+             # task-scoped proxy was configured.
+             "web_proxy_configured": bool((self.config or {}).get("web_proxy")),
++            "target_agent": _public_target_agent(self.config),
+         }
+         payload: dict[str, Any] = {
+             "task_id": self.task_id,
+@@ -329,3 +330,12 @@ class RsiArtifactFile:
+ 
+ def utcnow_iso() -> str:
+     return datetime.now(timezone.utc).isoformat(timespec="seconds")
++
++
++def _public_target_agent(config: dict[str, Any] | None) -> dict[str, Any] | None:
++    """The third-party expert a Harness task optimizes, without task-private paths."""
++
++    target = (config or {}).get("target_agent")
++    if not isinstance(target, dict):
++        return None
++    return {"name": target.get("name"), "provider_name": target.get("provider_name")}
+diff --git a/jiuwenswarm/agents/harness/common/rsi/services.py b/jiuwenswarm/agents/harness/common/rsi/services.py
+index faf0a6297..a757436ab 100644
+--- a/jiuwenswarm/agents/harness/common/rsi/services.py
++++ b/jiuwenswarm/agents/harness/common/rsi/services.py
+@@ -36,6 +36,16 @@ from jiuwenswarm.agents.harness.common.rsi.errors import (
+     RsiTaskStateConflict,
+     RsiUnsupportedParameter,
+ )
++from jiuwenswarm.agents.harness.common.rsi.target_agent import (
++    REQUEST_USER_PARAM,
++    TARGET_AGENT_PARAM,
++    check_target_supported,
++    ensure_prompt_only_source,
++    requested_target_agent,
++    require_run_owner,
++    runtime_language,
++    target_metadata,
++)
+ from jiuwenswarm.agents.harness.common.rsi.models import (
+     ArtifactType,
+     RsiDatasetResult,
+@@ -110,6 +120,7 @@ class RsiTaskService:
+         harness_materializer: Any = None,
+         model_resolver: Any = None,
+         harness_activation_store: Any = None,
++        target_agent_resolver: Any = None,
+     ) -> None:
+         self.store = store
+         self.adapter = adapter
+@@ -118,6 +129,8 @@ class RsiTaskService:
+         self.harness_materializer = harness_materializer
+         self.model_resolver = model_resolver
+         self.harness_activation_store = harness_activation_store
++        # name -> RsiTargetAgent; bound by the AgentServer composition root.
++        self.target_agent_resolver = target_agent_resolver
+ 
+     # -- I2 create --
+ 
+@@ -138,10 +151,15 @@ class RsiTaskService:
+         optimizer = str(model_refs.get("optimizer") or "").strip()
+         if not optimizer:
+             raise RsiBadRequest("model_refs.optimizer 必填")
+-        if scenario is Scenario.HARNESS:
+-            tester = str(model_refs.get("tester") or "").strip()
+-            if not tester:
+-                raise RsiBadRequest("harness 优化必填 model_refs.tester")
++        target_name = requested_target_agent(params)
++        if target_name and scenario is not Scenario.HARNESS:
++            raise RsiBadRequest(f"{TARGET_AGENT_PARAM} 只用于 harness 优化")
++        tester = str(model_refs.get("tester") or "").strip()
++        if target_name and not tester:
++            # The expert answers with its own model; the tester model is never called.
++            tester = optimizer
++        if scenario is Scenario.HARNESS and not tester:
++            raise RsiBadRequest("harness 优化必填 model_refs.tester")
+         requested_max_iterations = params.get("max_iterations")
+         # search_width is deprecated; retain the engine default.
+         search_width = 1
+@@ -210,12 +228,25 @@ class RsiTaskService:
+             field="max_iterations",
+         )
+ 
++        target = None
++        run_as = ""
++        if target_name:
++            if not self._harness_materialization_enabled:
++                raise RsiUnsupportedParameter(f"当前 AgentServer 不支持 {TARGET_AGENT_PARAM}")
++            target = self._resolve_target_agent(target_name, params)
++            run_as = str(params.get(REQUEST_USER_PARAM) or "").strip()
++            require_run_owner(run_as)
++
+         task_id = generate_task_id()
+         run_dir = str(self.store.tasks_root / task_id / "run")
+         harness_refs_path: str | None = None
+         materialization = None
+         if scenario is Scenario.HARNESS and self._harness_materialization_enabled:
+-            source_harness = self._resolve_harness_source(params)
++            source_harness = (
++                self._resolve_target_source(params)
++                if target is not None
++                else self._resolve_harness_source(params)
++            )
+             allow_missing_harness = bool(
+                 getattr(self.harness_materializer, "allow_missing_harness", False)
+             )
+@@ -239,7 +270,7 @@ class RsiTaskService:
+                     source_harness,
+                     model_refs={
+                         "optimizer": optimizer,
+-                        "tester": str(model_refs.get("tester") or ""),
++                        "tester": tester,
+                     },
+                     model_resolver=self.model_resolver,
+                     domain=harness_profile_options.get("domain"),
+@@ -247,6 +278,7 @@ class RsiTaskService:
+                     validator=validator,
+                     max_iterations=max_iterations,
+                     search_width=search_width,
++                    target=target,
+                 )
+             except Exception:
+                 # Materialization happens before task.json is committed.  Do
+@@ -280,6 +312,16 @@ class RsiTaskService:
+             # Keep the URL task-private.  The public ``task.get`` projection
+             # exposes only a boolean so credentials cannot leak to the UI.
+             config["web_proxy"] = web_proxy
++        if target is not None and materialization is not None:
++            agent = target["agent"]
++            config["target_agent"] = {
++                "name": agent.name,
++                "provider_name": agent.provider_name,
++                "language": target["language"],
++                "snapshot_path": (materialization.target or {}).get("path"),
++            }
++            # The expert runs for the creator (trust ticket issued at run time).
++            config["run_as"] = run_as
+         if materialization is not None:
+             manifest = materialization.to_manifest()
+             config.update(
+@@ -309,7 +351,7 @@ class RsiTaskService:
+             input_file=input_file,
+             model_refs={
+                 "optimizer": optimizer,
+-                "tester": str(model_refs.get("tester") or "") or None,
++                "tester": tester or None,
+             },
+             max_iterations=max_iterations,
+             search_width=search_width,
+@@ -330,6 +372,43 @@ class RsiTaskService:
+     def _harness_materialization_enabled(self) -> bool:
+         return self.harness_materializer is not None and self.model_resolver is not None
+ 
++    def _resolve_target_agent(self, name: str, params: Mapping[str, Any]) -> dict[str, Any]:
++        """Resolve the third-party expert to optimize and its per-case settings."""
++
++        resolver = self.target_agent_resolver
++        if resolver is None:
++            raise RsiUnsupportedParameter(f"当前 AgentServer 不支持 {TARGET_AGENT_PARAM}")
++        try:
++            agent = resolver(name)
++        except (ValueError, OSError) as exc:
++            raise RsiInvalidHarness(f"三方专家不可用: {exc}") from exc
++        check_target_supported(agent)
++        return {
++            "agent": agent,
++            "metadata": target_metadata(params),
++            "language": runtime_language(),
++        }
++
++    def _resolve_target_source(self, params: dict[str, Any]) -> str | None:
++        """Starting Plugin for a target expert: an explicit prompt-only Plugin, else empty.
++
++        The active RSI Harness of the native agent is never used here: it may
++        carry tools or skills, and it belongs to another agent.
++        """
++
++        if str(params.get("package_id") or params.get("harness_path") or "").strip():
++            source = self._resolve_harness_source(params)
++        else:
++            from jiuwenswarm.agents.harness.common.rsi.harness_activation import (
++                resolve_native_harness_baseline,
++            )
++
++            baseline = resolve_native_harness_baseline()
++            source = str(baseline) if baseline is not None else None
++        if source:
++            ensure_prompt_only_source(source)
++        return source
++
+     def _resolve_harness_source(self, params: dict[str, Any]) -> str | None:
+         """Resolve a trusted active Harness source for a new task.
+ 
+diff --git a/jiuwenswarm/agents/harness/common/rsi/target_agent.py b/jiuwenswarm/agents/harness/common/rsi/target_agent.py
+new file mode 100644
+index 000000000..0ec7d2fee
+--- /dev/null
++++ b/jiuwenswarm/agents/harness/common/rsi/target_agent.py
+@@ -0,0 +1,319 @@
++"""Third-party experts as Harness RSI optimization targets.
++
++A Harness task may name a third-party expert (an agent template whose manifest
++declares ``runtime.provider_name``) through ``target_agent_template``.  RSI
++then answers every case with that expert's harness provider instead of an
++in-process DeepAgent (agent-core ``harness_provider`` evaluation backend) and
++optimizes only the prompt sections appended after the expert's own persona
++prompt.
++
++The provider runs with the environment of a chat with the expert: the server
++process environment plus, when the trust layer is on, a ticket for the user
++who created the task.  The ticket is computed at run time and never written to
++task files.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++import os
++import shutil
++from collections.abc import Callable, Mapping
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any
++
++from jiuwenswarm.agents.harness.common.rsi.errors import (
++    RsiBadRequest,
++    RsiForbidden,
++    RsiInvalidHarness,
++)
++
++logger = logging.getLogger(__name__)
++
++TARGET_AGENT_PARAM = "target_agent_template"
++TARGET_METADATA_PARAM = "target_agent_metadata"
++REQUEST_USER_PARAM = "_rsi_user_id"
++MAX_TARGET_METADATA_BYTES = 16 * 1024
++# Providers configured from the host's external CLI settings: their merged
++# configuration may carry host credentials, so it is not written to a task.
++_HOST_CLI_PROVIDERS = frozenset({"claudecode", "codex"})
++
++
++@dataclass(frozen=True, slots=True)
++class RsiTargetAgent:
++    """An installed third-party expert resolved for one task."""
++
++    name: str
++    provider_name: str
++    package_path: Path
++    provider_config: dict[str, Any] = field(default_factory=dict)
++
++
++TargetAgentResolver = Callable[[str], RsiTargetAgent]
++
++
++def requested_target_agent(params: Mapping[str, Any]) -> str:
++    """Return the requested expert name, or ``""`` for a native Harness task."""
++
++    value = params.get(TARGET_AGENT_PARAM)
++    if value is None:
++        return ""
++    if not isinstance(value, str):
++        raise RsiBadRequest(f"{TARGET_AGENT_PARAM} 必须是字符串")
++    return value.strip()
++
++
++def target_metadata(params: Mapping[str, Any]) -> dict[str, Any]:
++    """Validate the opaque metadata handed to every case's ``HarnessContext``."""
++
++    value = params.get(TARGET_METADATA_PARAM)
++    if value is None:
++        return {}
++    if not isinstance(value, dict):
++        raise RsiBadRequest(f"{TARGET_METADATA_PARAM} 必须是对象")
++    if "rsi" in value:
++        raise RsiBadRequest(f"{TARGET_METADATA_PARAM} 不能使用保留键 rsi")
++    try:
++        encoded = json.dumps(value, ensure_ascii=False).encode("utf-8")
++    except (TypeError, ValueError) as exc:
++        raise RsiBadRequest(f"{TARGET_METADATA_PARAM} 必须是 JSON 对象") from exc
++    if len(encoded) > MAX_TARGET_METADATA_BYTES:
++        raise RsiBadRequest(f"{TARGET_METADATA_PARAM} 不能超过 {MAX_TARGET_METADATA_BYTES} 字节")
++    return json.loads(encoded.decode("utf-8"))
++
++
++def check_target_supported(target: RsiTargetAgent) -> None:
++    """Reject experts whose provider configuration comes from host CLI settings."""
++
++    if target.provider_name in _HOST_CLI_PROVIDERS:
++        raise RsiBadRequest(
++            f"三方专家 {target.name} 由 {target.provider_name} 运行，RSI 暂不支持依赖宿主 CLI 配置的 provider"
++        )
++
++
++def ensure_prompt_only_source(path: str | Path) -> None:
++    """A provider only receives prompt sections; reject any other starting capability."""
++
++    from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import (
++        ensure_prompt_only_plugin,
++    )
++
++    try:
++        ensure_prompt_only_plugin(path)
++    except (OSError, ValueError) as exc:
++        raise RsiInvalidHarness(f"三方专家只能从只有提示词段的插件开始优化: {exc}") from exc
++
++
++def snapshot_target_agent(task_dir: Path, target: RsiTargetAgent) -> dict[str, Any]:
++    """Copy the expert package into the task so the evaluated persona cannot drift."""
++
++    from jiuwenswarm.agents.harness.common.rsi.materializer import _path_sha256
++
++    source = Path(target.package_path).expanduser().resolve()
++    if not (source / "manifest.json").is_file():
++        raise RsiInvalidHarness(f"三方专家包缺少 manifest.json: {target.name}")
++    destination = task_dir / "target" / (source.name or "agent")
++    if destination.exists():
++        shutil.rmtree(destination)
++    destination.parent.mkdir(parents=True, exist_ok=True)
++    shutil.copytree(source, destination, symlinks=False)
++    return {
++        "name": target.name,
++        "provider_name": target.provider_name,
++        "path": str(destination.resolve()),
++        "sha256": _path_sha256(destination),
++    }
++
++
++def profile_target_block(
++    snapshot: Mapping[str, Any],
++    target: RsiTargetAgent,
++    *,
++    metadata: Mapping[str, Any],
++    language: str,
++) -> dict[str, Any]:
++    """The ``evaluator.harness_provider`` block of the task's orchestrator profile."""
++
++    return {
++        "provider_name": target.provider_name,
++        "agent_template_path": str(snapshot["path"]),
++        "provider_config": dict(target.provider_config),
++        "language": language,
++        "metadata": dict(metadata),
++    }
++
++
++def target_snapshot_changed(materials: Mapping[str, Any]) -> bool:
++    """Whether a task's expert snapshot changed after the task was created."""
++
++    from jiuwenswarm.agents.harness.common.rsi.materializer import _path_sha256
++
++    snapshot = materials.get("target_snapshot")
++    if not isinstance(snapshot, Mapping):
++        return False
++    path = Path(str(snapshot.get("path") or "")).expanduser()
++    expected = str(snapshot.get("sha256") or "").strip()
++    return not expected or not path.is_dir() or _path_sha256(path) != expected
++
++
++def runtime_language() -> str:
++    """The prompt language a chat with the expert renders with (``cn`` / ``en``)."""
++
++    try:
++        from jiuwenswarm.common.i18n import to_runtime_language
++        from jiuwenswarm.enterprise.config.preferred_language import resolve_preferred_language
++
++        return to_runtime_language(resolve_preferred_language()) or "cn"
++    except Exception:  # noqa: BLE001 - preference storage unavailable: keep the chat default
++        logger.debug("[RSI] preferred language unavailable, using cn", exc_info=True)
++        return "cn"
++
++
++def request_user(request: Any) -> str:
++    """The signed-in user of an RSI request (``""`` when anonymous)."""
++
++    raw = getattr(request, "user_id", "")
++    user = raw.strip() if isinstance(raw, str) else ""
++    if not user or user == "default":
++        user = _trust_current_user()
++    return "" if user == "default" else user
++
++
++def trust_enabled() -> bool:
++    try:
++        from jiuwenswarm.trust.config import load_config
++    except ImportError:
++        return False
++    return bool(load_config().enabled)
++
++
++def require_run_owner(owner: str) -> None:
++    """With the trust layer on, a target task must run for a signed-in user."""
++
++    if trust_enabled() and not owner:
++        raise RsiForbidden("可信层已开启：需要登录后才能创建优化三方专家的 RSI 任务")
++
++
++def check_run_owner(task_config: Mapping[str, Any], user: str) -> None:
++    """Only the creator may start a task that runs with the creator's identity."""
++
++    owner = str(task_config.get("run_as") or "").strip()
++    if owner and user != owner:
++        raise RsiForbidden("这个 RSI 任务以创建人的身份运行三方专家，只有创建人能启动或继续")
++
++
++def run_environment(owner: str, provider_name: str) -> Callable[[], dict[str, str]]:
++    """Return the per-case ``HarnessContext.env`` builder for a task.
++
++    Same as a chat with the expert: the process environment, plus the trust
++    ticket of participant ``agent:<provider>`` for ``owner`` when trust is on.
++    """
++
++    def build() -> dict[str, str]:
++        env = dict(os.environ)
++        env.update(_trust_env(owner, f"agent:{provider_name}"))
++        return env
++
++    return build
++
++
++def _trust_env(owner: str, actor: str) -> dict[str, str]:
++    try:
++        from jiuwenswarm.trust.config import load_config
++        from jiuwenswarm.trust.service import get_service
++    except ImportError:
++        return {}
++    config = load_config()
++    if not config.enabled:
++        return {}
++    if not owner:
++        raise RuntimeError("trust is on but the task has no owner to run for")
++    service = get_service()
++    if service.store.principal(owner) is None:
++        raise RuntimeError("the task owner has not signed in to this Swarm")
++    return {"SWARM_TRUST_TICKET": service.ticket(owner, actor), "SWARM_TRUST_URL": config.local_url}
++
++
++def _trust_current_user() -> str:
++    try:
++        from jiuwenswarm.trust.runtime import current_user
++    except ImportError:
++        return ""
++    return current_user()
++
++
++def target_install_result(
++    *,
++    task_id: str,
++    node_id: str | None,
++    task_config: Mapping[str, Any],
++    package_path: Path,
++    package_sha256: str,
++) -> dict[str, Any]:
++    """The answer of ``rsi.harness.install`` for a target task: the best prompt, nothing installed.
++
++    ``instructions`` is the text the provider received after the expert's own
++    persona prompt; ``system_prompt`` is the whole system prompt it received.
++    """
++
++    from openjiuwen.harness.resources.extension_loader import find_plugin_manifest, load_plugin_package
++    from openjiuwen.harness_providers.factory import build_harness_context
++    from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import render_plugin_prompt
++
++    target = task_config.get("target_agent") or {}
++    language = str(target.get("language") or "cn")
++    try:
++        plugin = load_plugin_package(find_plugin_manifest(package_path))
++        instructions = render_plugin_prompt(package_path, language=language)
++        context = build_harness_context(
++            str(target.get("snapshot_path") or ""),
++            provider=str(target.get("provider_name") or ""),
++            host_session_id=f"rsi-result-{task_id}",
++            language=language,
++            extra_system_prompt=instructions or None,
++        )
++    except (OSError, ValueError) as exc:
++        raise RsiInvalidHarness(f"无法读取三方专家的优化结果: {exc}") from exc
++    ordered = sorted(plugin.prompt_sections, key=lambda item: item.priority)
++    sections = [_section_payload(section, language) for section in ordered]
++    return {
++        "task_id": task_id,
++        "node_id": node_id,
++        "target_agent": {"name": target.get("name"), "provider_name": target.get("provider_name")},
++        "instructions": instructions,
++        "system_prompt": context.system_prompt,
++        "prompt_sections": sections,
++        "sha256": package_sha256,
++    }
++
++
++def _section_payload(section: Any, language: str) -> dict[str, Any]:
++    content = section.content.get(language) or section.content.get("en")
++    if not content:
++        content = section.content.get("cn") or ""
++    return {"name": section.name, "priority": section.priority, "content": content}
++
++
++__all__ = [
++    "MAX_TARGET_METADATA_BYTES",
++    "REQUEST_USER_PARAM",
++    "RsiTargetAgent",
++    "TARGET_AGENT_PARAM",
++    "TARGET_METADATA_PARAM",
++    "TargetAgentResolver",
++    "check_run_owner",
++    "check_target_supported",
++    "ensure_prompt_only_source",
++    "profile_target_block",
++    "request_user",
++    "require_run_owner",
++    "run_environment",
++    "runtime_language",
++    "snapshot_target_agent",
++    "target_install_result",
++    "target_metadata",
++    "target_snapshot_changed",
++    "trust_enabled",
++]
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx
+index a90d5c883..d660d4fb6 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx
+@@ -36,8 +36,11 @@ export function ConfigInfoDialog({ open, task, onClose }: ConfigInfoDialogProps)
+   if (task.artifact_type) {
+     rows.push({ label: t('rsi.createDialog.artifactTypeLabel'), value: artifactTypeLabel(task.artifact_type) });
+   }
++  if (cfg.target_agent) {
++    rows.push({ label: t('rsi.createDialog.targetAgentLabel'), value: cfg.target_agent.name });
++  }
+   rows.push({ label: t('rsi.createDialog.optimizerModelLabel'), value: cfg.model.optimizer });
+-  if (task.scenario === 'HARNESS' && cfg.model.tester) {
++  if (task.scenario === 'HARNESS' && cfg.model.tester && !cfg.target_agent) {
+     rows.push({ label: t('rsi.createDialog.testerModelLabel'), value: cfg.model.tester });
+   }
+   if (task.scenario === 'HARNESS' && cfg.input_file) {
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx
+index 85e054461..6afe05a12 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx
+@@ -14,6 +14,11 @@ import { selectProjectDirectory } from '../../../features/workspace/projectDirec
+ import { selectLocalFiles } from '../../../features/workspace/localFilePicker';
+ import { useSessionStore } from '../../../stores/sessionStore';
+ import { ModelProviderIcon } from '../../../components/ModelProviderIcon';
++import {
++  createAgentManagementClient,
++  isExternalHarnessCatalogItem,
++  type AgentCatalogItem,
++} from '../../../features/agentManagement';
+ import TipIcon from '../../../assets/tip.svg?react';
+ import type { ModelEntry } from '../../../types';
+ 
+@@ -78,6 +83,8 @@ interface FormState {
+   artifactType: RsiArtifactType; // paper | program
+   optimizer: string;
+   tester: string;
++  /** Third-party expert to optimize; '' keeps the native agent. */
++  targetAgent: string;
+   datasetFile: string;
+   evaluationMethod: string;
+   maxIterations: number;
+@@ -93,6 +100,7 @@ function defaultForm(): FormState {
+     artifactType: 'PAPER',
+     optimizer: '',
+     tester: '',
++    targetAgent: '',
+     datasetFile: '',
+     evaluationMethod: 'agent',
+     maxIterations: 2,
+@@ -112,6 +120,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+   const dialogRef = useRef<HTMLDialogElement>(null);
+ 
+   const branch: Branch = form.scenario === 'HARNESS' ? 'HARNESS' : form.artifactType;
++  const targetsExpert = branch === 'HARNESS' && Boolean(form.targetAgent);
++  const expertOptions = useExternalExperts(open && branch === 'HARNESS');
+ 
+   // Reactive validation: recomputes on every form field change.
+   const validationErrors = useMemo((): Record<string, string> => {
+@@ -119,7 +129,9 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+     if (!form.name.trim()) e.name = t('rsi.createDialog.validation.nameRequired');
+     if (branch === 'HARNESS' && !form.datasetFile) e.dataset = t('rsi.createDialog.validation.datasetRequired');
+     if (!form.optimizer) e.optimizer = t('rsi.createDialog.validation.optimizerRequired');
+-    if (branch === 'HARNESS' && !form.tester) e.tester = t('rsi.createDialog.validation.testerRequired');
++    if (branch === 'HARNESS' && !targetsExpert && !form.tester) {
++      e.tester = t('rsi.createDialog.validation.testerRequired');
++    }
+     if (branch === 'PAPER' && !form.optimizationInstruction.trim() && !form.artifactPath) {
+       e.paper = t('rsi.createDialog.validation.paperOrInstruction');
+     }
+@@ -127,7 +139,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+       e.program = t('rsi.createDialog.validation.programRequired');
+     }
+     return e;
+-  }, [form, branch, t]);
++  }, [form, branch, targetsExpert, t]);
+ 
+   const hasValidationErrors = Object.keys(validationErrors).length > 0;
+   const isArtifact = form.scenario === 'ARTIFACT';
+@@ -250,10 +262,11 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+               scenario: 'HARNESS',
+               input_file: form.datasetFile,
+               package_id: DEFAULT_RSI_PACKAGE_ID,
++              ...(targetsExpert ? { target_agent_template: form.targetAgent } : {}),
+               name: form.name.trim(),
+               model_refs: {
+                 optimizer: form.optimizer,
+-                tester: form.tester,
++                ...(targetsExpert ? {} : { tester: form.tester }),
+               },
+               max_iterations: form.maxIterations,
+               evaluation_method: form.evaluationMethod === 'agent' ? 'llm_as_judge' : 'script_based',
+@@ -313,7 +326,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+     } finally {
+       setSubmitting(false);
+     }
+-  }, [form, branch, hasValidationErrors, onCreated, onClose]);
++  }, [form, branch, targetsExpert, hasValidationErrors, onCreated, onClose]);
+ 
+   // 程序优化无"最大迭代轮次"字段（样式概要明确）
+   const showMaxIterations = branch !== 'PROGRAM';
+@@ -400,7 +413,24 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+           {showErrors && validationErrors.optimizer && <Err text={validationErrors.optimizer} />}
+         </Field>
+ 
+-        {branch === 'HARNESS' && (
++        {branch === 'HARNESS' && expertOptions.length > 0 && (
++          <Field label={t('rsi.createDialog.targetAgentLabel')}>
++            <Select
++              value={form.targetAgent}
++              onChange={(v) => update('targetAgent', v)}
++              options={[
++                { value: '', label: t('rsi.createDialog.targetAgentNative') },
++                ...expertOptions.map((item) => ({ value: item.id, label: item.displayName || item.id })),
++              ]}
++              aria-label={t('rsi.createDialog.targetAgentLabel')}
++              disabled={submitting}
++              showSelectedCheck
++              data-testid="rsi-create-target-agent-select"
++            />
++          </Field>
++        )}
++
++        {branch === 'HARNESS' && !targetsExpert && (
+           <Field label={t('rsi.createDialog.testerModelLabel')}>
+             <ModelSelect value={form.tester} onChange={(v) => update('tester', v)} />
+             {showErrors && validationErrors.tester && <Err text={validationErrors.tester} />}
+@@ -742,6 +772,30 @@ function PathInput({
+   );
+ }
+ 
++/** Installed, enabled third-party experts a Harness task can optimize. */
++function useExternalExperts(active: boolean): AgentCatalogItem[] {
++  const [experts, setExperts] = useState<AgentCatalogItem[]>([]);
++  useEffect(() => {
++    if (!active) return;
++    let cancelled = false;
++    void createAgentManagementClient()
++      .listCatalog({ filter: 'mine' })
++      .then((items) => {
++        if (cancelled) return;
++        setExperts(
++          items.filter((item) => isExternalHarnessCatalogItem(item) && item.installed && item.enabled !== false),
++        );
++      })
++      .catch(() => {
++        if (!cancelled) setExperts([]);
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [active]);
++  return experts;
++}
++
+ function ModelSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+   const { t } = useTranslation();
+   const availableModels = useSessionStore((s) => s.availableModels);
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx
+index ec2481e62..6e532a3e9 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx
+@@ -238,7 +238,8 @@ export function RsiDetailHeader({
+   }, [confirmAction, runAction]);
+ 
+   const actions = actionsForStatus(task.status, task.scenario, installed, tree, task.artifact_type);
+-  const orderedActions = [...actions];
++  // A third-party expert's result is retrieved by its caller, not installed as a native plugin.
++  const orderedActions = task.config.target_agent ? actions.filter((action) => action !== 'install') : [...actions];
+   const deleteIndex = orderedActions.indexOf('delete');
+   if (deleteIndex > 0) {
+     orderedActions.splice(deleteIndex, 1);
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts b/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts
+index 6dc3e34f5..da938c015 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts
+@@ -49,10 +49,15 @@ export interface RsiHarnessTaskCreateParams extends RsiTaskCreateBase {
+   scenario: 'HARNESS';
+   input_file: string;
+   package_id?: string;
++  /** Third-party expert to optimize; omitted for the native agent. */
++  target_agent_template?: string;
++  /** Opaque object handed to the expert's harness context for every case. */
++  target_agent_metadata?: Record<string, unknown>;
+   evaluation_method?: 'llm_as_judge' | 'script_based';
+   model_refs: {
+     optimizer: string;
+-    tester: string;
++    /** Unused by a third-party expert; defaults to the optimizer there. */
++    tester?: string;
+   };
+   artifact_path?: never;
+ }
+@@ -115,6 +120,7 @@ export interface RsiTaskGetResult {
+     optimization_instruction: string | null;
+     artifact_path: string | null;
+     web_proxy_configured: boolean;
++    target_agent?: { name: string; provider_name: string } | null;
+   };
+   progress: {
+     iteration: number;
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index 17c112be5..10ba789a6 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -6670,6 +6670,8 @@
+       "evaluationMethodScript": "Script evaluation",
+       "evaluationMethodComingSoon": "Coming soon",
+       "testerModelLabel": "Tester model",
++      "targetAgentLabel": "Optimization target",
++      "targetAgentNative": "Native agent",
+       "datasetLabel": "Evaluation dataset file",
+       "datasetPlaceholder": "Select a local evaluation dataset JSON file",
+       "datasetTip": "Select one evaluation JSON file; the top level is a cases array. Each case contains case_id and input, with optional assets and reference.",
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index 566e7fbd4..c055631ea 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -6667,6 +6667,8 @@
+       "evaluationMethodScript": "脚本评测",
+       "evaluationMethodComingSoon": "待开放",
+       "testerModelLabel": "测试模型",
++      "targetAgentLabel": "优化对象",
++      "targetAgentNative": "原生智能体",
+       "datasetLabel": "评测集文件",
+       "datasetPlaceholder": "请选择本地评测集 JSON 文件",
+       "datasetTip": "请选择单个评测 JSON 文件；顶层为 cases 数组，每题包含 case_id、input，可选 assets 与 reference",
+diff --git a/jiuwenswarm/channels/web/frontend/tests/rsiTargetAgent.test.mjs b/jiuwenswarm/channels/web/frontend/tests/rsiTargetAgent.test.mjs
+new file mode 100644
+index 000000000..6ba39fb03
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/rsiTargetAgent.test.mjs
+@@ -0,0 +1,158 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { build } from 'esbuild';
++import { JSDOM } from 'jsdom';
++
++const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
++globalThis.window = dom.window;
++globalThis.document = dom.window.document;
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
++dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
++const { default: React, act } = await import('react');
++const { createRoot } = await import('react-dom/client');
++
++const created = [];
++const installed = [];
++globalThis.rsiTargetProbe = { created, installed };
++const dialogMocks = {
++  '../rsiApi': `
++    export const rsiDatasetValidate = async () => ({ valid: true, sample_count: 1, errors: [] });
++    export const rsiTaskCreate = async params => {
++      globalThis.rsiTargetProbe.created.push(params);
++      return { task_id: 'probe', status: 'CREATED' };
++    };
++    export const rsiTaskList = async () => [];
++    export const rsiTrainingStart = async () => ({ status: 'RUNNING' });
++  `,
++  'react-i18next': `
++    export const useTranslation = () => ({ t: key => key, i18n: { language: 'en' } });
++    export const initReactI18next = { type: '3rdParty', init() {} };
++  `,
++  '../../../stores/sessionStore': "export const useSessionStore = selector => selector({ availableModels: [{ model_name: 'test-model' }] });",
++  '../../../components/ModelProviderIcon': 'export const ModelProviderIcon = () => null;',
++  '../../../features/workspace/localFilePicker': "export const selectLocalFiles = async () => ({ ok: true, files: [{ path: '/fixtures/cases.json' }] });",
++  '../../../features/workspace/projectDirectoryPicker': 'export const selectProjectDirectory = async () => ({ ok: false });',
++  '../../../features/agentManagement': `
++    export const isExternalHarnessCatalogItem = item => Boolean(item.runtime?.provider_name);
++    export const createAgentManagementClient = () => ({
++      listCatalog: async () => [
++        { id: 'kb-consumer', displayName: 'Consumer', installed: true, runtime: { provider_name: 'kb-consumer' } },
++        { id: 'stopped', displayName: 'Stopped', installed: true, enabled: false, runtime: { provider_name: 'kb-modeling' } },
++        { id: 'native-expert', displayName: 'Native', installed: true },
++      ],
++    });
++  `,
++};
++const headerMocks = {
++  '../rsiStore': "export const useRsiStore = selector => selector({ installedTaskIds: {}, markTaskInstalled() {} });",
++  '../../../stores/pluginPackageStore': 'export const usePluginPackageStore = { getState: () => ({ loadList: async () => {} }) };',
++  'react-i18next': 'export const useTranslation = () => ({ t: key => key });',
++  '../../../services/pluginPackagesApi': 'export const pluginPackagesApi = {};',
++  '../rsiApi': `
++    export const rsiHarnessInstall = async id => { globalThis.rsiTargetProbe.installed.push(id); };
++    export const rsiTaskDelete = () => {}, rsiTrainingPause = () => {}, rsiTrainingResume = () => {},
++      rsiTrainingTerminate = () => {}, rsiArtifactDownload = async () => ({}), rsiArtifactDownloadUrl = () => {};
++  `,
++};
++
++function boundaries(mocks) {
++  return {
++    name: 'test-boundaries',
++    setup(builder) {
++      builder.onResolve({ filter: /.*/ }, args => (args.path in mocks ? { path: args.path, namespace: 'mock' } : undefined));
++      builder.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ contents: mocks[args.path] }));
++      builder.onResolve({ filter: /\.svg(\?react)?$/ }, () => ({ path: 'icon', namespace: 'icon' }));
++      builder.onLoad({ filter: /.*/, namespace: 'icon' }, () => ({ contents: 'export default () => null;' }));
++    },
++  };
++}
++
++const shared = { bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic' };
++await build({
++  ...shared,
++  entryPoints: ['src/features/rsi/components/CreateExperimentDialog.tsx'],
++  outfile: 'node_modules/.cache/rsi-target-agent/dialog.mjs',
++  define: { 'import.meta.env.DEV': 'false' },
++  plugins: [boundaries(dialogMocks)],
++});
++await build({
++  ...shared,
++  entryPoints: ['src/features/rsi/components/RsiDetailHeader.tsx'],
++  outfile: 'node_modules/.cache/rsi-target-agent/header.mjs',
++  plugins: [boundaries(headerMocks)],
++});
++const { CreateExperimentDialog } = await import('../node_modules/.cache/rsi-target-agent/dialog.mjs');
++const { RsiDetailHeader } = await import('../node_modules/.cache/rsi-target-agent/header.mjs');
++
++async function pick(selector, optionText) {
++  const trigger = document.querySelector(selector);
++  await act(async () => trigger.click());
++  const option = [...document.querySelectorAll('[data-testid="ui-select-option"]')]
++    .find(item => item.textContent.includes(optionText));
++  assert.ok(option, `option ${optionText} must be offered`);
++  await act(async () => option.click());
++}
++
++test('a Harness task can target an installed third-party expert without a tester model', async () => {
++  const root = createRoot(document.getElementById('root'));
++  try {
++    await act(async () => root.render(React.createElement(CreateExperimentDialog, {
++      open: true, onClose() {}, onCreated() {},
++    })));
++    const modelSelects = () => document.querySelectorAll('[aria-label="rsi.createDialog.modelPlaceholder"]');
++    assert.equal(modelSelects().length, 2, 'a native task asks for optimizer and tester models');
++    const target = document.querySelector('[data-testid="rsi-create-target-agent-select"]');
++    assert.ok(target, 'the optimization target appears once experts are listed');
++    await act(async () => target.click());
++    const offered = [...document.querySelectorAll('[data-testid="ui-select-option"]')].map(item => item.textContent.trim());
++    assert.deepEqual(offered, ['rsi.createDialog.targetAgentNative', 'Consumer']);
++    await pick('[data-testid="rsi-create-target-agent-select"]', 'Consumer');
++    assert.equal(modelSelects().length, 1, 'an expert answers with its own model: no tester model');
++
++    await act(async () => {
++      const name = document.querySelector('[placeholder="rsi.createDialog.namePlaceholder"]');
++      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(name, 'Consumer guidance');
++      name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
++    });
++    await pick('[aria-label="rsi.createDialog.modelPlaceholder"]', 'test-model');
++    await act(async () => document.querySelector('.rsi-create-dialog__path-btn').click());
++    await act(async () => document.querySelector('.rsi-create-dialog__submit').click());
++
++    const request = created.at(-1);
++    assert.ok(request, 'form validation must pass without a tester model');
++    assert.equal(request.target_agent_template, 'kb-consumer');
++    assert.deepEqual(request.model_refs, { optimizer: 'test-model' });
++  } finally {
++    await act(async () => root.unmount());
++  }
++});
++
++test('a third-party expert task offers no plugin install; a native one still does', async () => {
++  const root = createRoot(document.getElementById('root'));
++  const props = (config) => ({
++    task: { task_id: 'task-1', name: 'Training', status: 'COMPLETED', scenario: 'HARNESS', config },
++    tree: { nodes: [{ node_id: 'ROOT', type: 'ROOT' }, { node_id: 'e1', type: 'ADOPTED' }] },
++    report: null, liveCost: null, createdAt: null,
++    onOpenConfig() {}, onOpenArtifact() {},
++  });
++  try {
++    await act(async () => root.render(React.createElement(RsiDetailHeader, props({}))));
++    assert.ok(document.querySelector('[data-testid="rsi-action-install"]'));
++    await act(async () => root.render(React.createElement(RsiDetailHeader, props({
++      target_agent: { name: 'kb-consumer', provider_name: 'kb-consumer' },
++    }))));
++    assert.equal(document.querySelector('[data-testid="rsi-action-install"]'), null);
++    assert.deepEqual(installed, []);
++  } finally {
++    await act(async () => root.unmount());
++  }
++});
++
++test.after(() => {
++  dom.window.close();
++  delete globalThis.rsiTargetProbe;
++  delete globalThis.IS_REACT_ACT_ENVIRONMENT;
++  delete globalThis.window;
++  delete globalThis.document;
++});
+diff --git a/jiuwenswarm/server/management/rsi.py b/jiuwenswarm/server/management/rsi.py
+index 3614afabb..3daad6304 100644
+--- a/jiuwenswarm/server/management/rsi.py
++++ b/jiuwenswarm/server/management/rsi.py
+@@ -155,6 +155,7 @@ class RsiManagement:
+             )
+             context.register_harness_provider(harness_provider)
+         context.bind_harness_installer(host._agent_manager)
++        context.task_service.target_agent_resolver = self._rsi_target_agent_resolver
+         handlers = RsiAgentServerHandlers(
+             context,
+             send_push=host.send_push,
+@@ -166,6 +167,33 @@ class RsiManagement:
+         host._rsi_handlers = handlers
+         return handlers
+ 
++    @staticmethod
++    def _rsi_target_agent_resolver(name: str) -> Any:
++        """Resolve a third-party expert the same way a chat session binds it.
++
++        Only an installed expert whose ``runtime.provider_name`` passes the
++        host's External Harness policy qualifies.
++        """
++        from jiuwenswarm.agents.harness.common.rsi.target_agent import RsiTargetAgent
++        from jiuwenswarm.server.runtime import (
++            extension_package_manager as equipment,
++        )
++
++        runtime_name = equipment.resolve_equipment_runtime_id("agent_templates", name)
++        if not equipment.is_agent_template_installed(runtime_name):
++            raise ValueError(f"expert is not installed: {name}")
++        package = equipment.resolve_agent_template_dir(runtime_name)
++        manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
++        runtime = equipment.agent_template_runtime(manifest)
++        if runtime is None:
++            raise ValueError(f"expert {name} has no runtime.provider_name; optimize a native agent instead")
++        return RsiTargetAgent(
++            name=runtime_name,
++            provider_name=runtime.provider_name,
++            package_path=package.resolve(),
++            provider_config=dict(runtime.config),
++        )
++
+     @staticmethod
+     def _rsi_harness_refs_provider(params: dict[str, Any] | None = None) -> str | None:
+         """Resolve an explicit installed Plugin, or use the active Harness.
+diff --git a/jiuwenswarm/server/rsi/rsi_handlers.py b/jiuwenswarm/server/rsi/rsi_handlers.py
+index f5d524fb7..ff04fee42 100644
+--- a/jiuwenswarm/server/rsi/rsi_handlers.py
++++ b/jiuwenswarm/server/rsi/rsi_handlers.py
+@@ -15,6 +15,11 @@ import logging
+ from typing import Any, Callable
+ 
+ from jiuwenswarm.agents.harness.common.rsi.errors import RsiBadRequest, RsiError, RsiNotReady
++from jiuwenswarm.agents.harness.common.rsi.target_agent import (
++    REQUEST_USER_PARAM,
++    check_run_owner,
++    request_user,
++)
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -92,6 +97,7 @@ class RsiAgentServerHandlers:
+         request_session_id = str(getattr(request, "session_id", None) or "").strip()
+         if request_session_id:
+             params.setdefault("_rsi_session_id", request_session_id)
++        _bind_request_user(params, request)
+         try:
+             payload = handler(params)
+             return {"ok": True, "payload": payload}
+@@ -122,6 +128,7 @@ class RsiAgentServerHandlers:
+         request_session_id = str(getattr(request, "session_id", None) or "").strip()
+         if request_session_id:
+             params.setdefault("_rsi_session_id", request_session_id)
++        _bind_request_user(params, request)
+         try:
+             payload = handler(params)
+             if inspect.isawaitable(payload):
+@@ -165,14 +172,25 @@ class RsiAgentServerHandlers:
+         return self.context.task_service.delete(params, worker=self.context.worker)
+ 
+     def _do_training_start(self, params: dict[str, Any]) -> dict[str, Any]:
++        self._check_run_owner(params)
+         return self.context.task_service.start(params, worker=self.context.worker)
+ 
+     def _do_training_pause(self, params: dict[str, Any]) -> dict[str, Any]:
+         return self.context.task_service.pause(params, worker=self.context.worker)
+ 
+     def _do_training_resume(self, params: dict[str, Any]) -> dict[str, Any]:
++        self._check_run_owner(params)
+         return self.context.task_service.resume(params, worker=self.context.worker)
+ 
++    def _check_run_owner(self, params: dict[str, Any]) -> None:
++        """A task running a third-party expert as its creator is started by the creator only."""
++        task_id = str(params.get("task_id") or "").strip()
++        if not task_id:
++            return
++        task = self.context.task_service.store.get(task_id)
++        config = task.config if isinstance(task.config, dict) else {}
++        check_run_owner(config, str(params.get(REQUEST_USER_PARAM) or ""))
++
+     def _do_training_terminate(self, params: dict[str, Any]) -> dict[str, Any]:
+         return self.context.task_service.terminate(params, worker=self.context.worker)
+ 
+@@ -320,3 +338,11 @@ class RsiAgentServerHandlers:
+                 logger.warning("[RSI] push 无运行中事件循环，丢弃: %s", event_type)
+         except Exception:  # noqa: BLE001
+             logger.warning("[RSI] push failed: %s", event_type)
++
++
++def _bind_request_user(params: dict[str, Any], request: Any) -> None:
++    """Record who sent the request; a caller cannot supply this marker itself."""
++    params.pop(REQUEST_USER_PARAM, None)
++    user = request_user(request)
++    if user:
++        params[REQUEST_USER_PARAM] = user
+diff --git a/tests/unit_tests/rsi/test_target_agent.py b/tests/unit_tests/rsi/test_target_agent.py
+new file mode 100644
+index 000000000..64f25b36a
+--- /dev/null
++++ b/tests/unit_tests/rsi/test_target_agent.py
+@@ -0,0 +1,495 @@
++# -*- coding: utf-8 -*-
++"""Harness RSI tasks that optimize a third-party expert (``target_agent_template``)."""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++import yaml
++
++from jiuwenswarm.agents.harness.common.rsi import build_rsi_service_context
++from jiuwenswarm.agents.harness.common.rsi import target_agent
++from jiuwenswarm.agents.harness.common.rsi.errors import (
++    RsiBadRequest,
++    RsiForbidden,
++    RsiInvalidHarness,
++    RsiResumeInputChanged,
++    RsiUnsupportedParameter,
++)
++from jiuwenswarm.agents.harness.common.rsi.harness_activation import RsiHarnessInstaller
++from jiuwenswarm.agents.harness.common.rsi.harness_adapter import HarnessEngineAdapter
++from jiuwenswarm.agents.harness.common.rsi.harness_provider import HarnessProvider
++from jiuwenswarm.agents.harness.common.rsi.materializer import RsiTaskMaterializer
++from jiuwenswarm.agents.harness.common.rsi.model_resolver import RsiModelConfigResolver
++from jiuwenswarm.agents.harness.common.rsi.models import TaskStatus
++from jiuwenswarm.agents.harness.common.rsi.target_agent import RsiTargetAgent, run_environment
++from jiuwenswarm.common.schema.message import ReqMethod
++from jiuwenswarm.server.management.rsi import RsiManagement
++from jiuwenswarm.server.rsi import RsiAgentServerHandlers
++
++pytestmark = pytest.mark.usefixtures("rsi_catalog_workspace")
++
++_PERSONA = "You answer questions about the heat-exchange station."
++
++
++class _FakeModelConfig:
++    def __init__(self, values: dict):
++        self.values = values
++
++    def model_dump(self, **_: object) -> dict:
++        return dict(self.values)
++
++
++def _model_entry(name: str, *, is_default: bool = False) -> dict:
++    return {
++        "model_client_config": {
++            "model_name": name,
++            "client_provider": "OpenAI",
++            "api_base": "https://models.example.com/v1",
++            "api_key": f"key-{name}",
++        },
++        "model_config_obj": {"temperature": 0.2},
++        "alias": "",
++        "is_default": is_default,
++    }
++
++
++def _resolver() -> RsiModelConfigResolver:
++    def build_model(mcc: dict, mco: dict) -> SimpleNamespace:
++        return SimpleNamespace(
++            model_client_config=_FakeModelConfig(mcc),
++            model_config=_FakeModelConfig({"model_name": mcc["model_name"], **mco}),
++        )
++
++    return RsiModelConfigResolver(
++        config_loader=lambda: {},
++        defaults_loader=lambda _: [_model_entry("optimizer", is_default=True), _model_entry("tester")],
++        zen_loader=lambda: [],
++        model_builder=build_model,
++    )
++
++
++def _expert(root: Path, provider: str = "kb-consumer") -> RsiTargetAgent:
++    package = root / "experts" / "kb-consumer"
++    (package / "persona").mkdir(parents=True)
++    (package / "persona" / "persona.md").write_text(_PERSONA, encoding="utf-8")
++    (package / "manifest.json").write_text(
++        json.dumps({
++            "package_type": "agent_template",
++            "name": "kb-consumer",
++            "description": "Answers with package knowledge.",
++            "persona": {"dir": "persona"},
++            "runtime": {"provider_name": provider, "config": {"answer_mode": "evidence"}},
++        }),
++        encoding="utf-8",
++    )
++    return RsiTargetAgent(
++        name="kb-consumer",
++        provider_name=provider,
++        package_path=package,
++        provider_config={"answer_mode": "evidence"},
++    )
++
++
++def _context(tmp_path: Path, expert: RsiTargetAgent | None = None):
++    tasks_root = tmp_path / "tasks"
++    context = build_rsi_service_context(
++        tasks_root,
++        enable_harness_materialization=True,
++        harness_materializer=RsiTaskMaterializer(tasks_root),
++        model_resolver=_resolver(),
++    )
++    provider = HarnessProvider(tasks_root)
++    context.register_harness_provider(provider)
++    context.bind_task_service(harness_refs_provider=lambda: "native-active-harness-must-not-be-used")
++    if expert is not None:
++        context.task_service.target_agent_resolver = lambda name: expert
++    return context, provider
++
++
++def _dataset(tmp_path: Path) -> Path:
++    dataset = tmp_path / "source" / "failed-cases.json"
++    dataset.parent.mkdir(parents=True, exist_ok=True)
++    dataset.write_text(
++        json.dumps({"cases": [{"case_id": "q1", "input": "Which pump is down?", "reference": {"answer": "P-2"}}]}),
++        encoding="utf-8",
++    )
++    return dataset
++
++
++def _create_params(tmp_path: Path, **extra) -> dict:
++    params = {
++        "scenario": "HARNESS",
++        "name": "consumer guidance",
++        "input_file": str(_dataset(tmp_path)),
++        "model_refs": {"optimizer": "optimizer"},
++        "evaluation_method": "llm_as_judge",
++        "target_agent_template": "kb-consumer",
++        "target_agent_metadata": {"session_context": {"package": {"id": "pkg_demo", "version": "1.3.0"}}},
++        "_rsi_user_id": "alice",
++    }
++    params.update(extra)
++    return params
++
++
++# ---- create -------------------------------------------------------------------------------------
++
++
++def test_create_materializes_a_provider_profile(tmp_path):
++    expert = _expert(tmp_path)
++    context, provider = _context(tmp_path, expert)
++
++    task_id = context.task_service.create(_create_params(tmp_path))["task_id"]
++
++    task = context.store.get(task_id)
++    task_root = context.tasks_root / task_id
++    profile = yaml.safe_load(Path(task.config["orchestrator_config_path"]).read_text(encoding="utf-8"))
++    target = profile["evaluator"]["harness_provider"]
++    assert profile["evaluator"]["backend"] == "harness_provider"
++    assert target["provider_name"] == "kb-consumer"
++    assert target["provider_config"] == {"answer_mode": "evidence"}
++    assert target["metadata"] == {"session_context": {"package": {"id": "pkg_demo", "version": "1.3.0"}}}
++    snapshot = Path(target["agent_template_path"])
++    assert snapshot.is_relative_to(task_root / "target")
++    assert (snapshot / "persona" / "persona.md").read_text(encoding="utf-8") == _PERSONA
++    assert profile["member_optimizer"]["allowed_action_groups"] == ["prompt"]
++    assert task.config["run_as"] == "alice"
++    assert task.config["target_agent"]["name"] == "kb-consumer"
++    assert task.config["rsi_materials"]["target_snapshot"]["path"] == str(snapshot)
++    # The tester model is unused by a third-party expert and defaults to the optimizer.
++    assert task.model_refs["tester"] == "optimizer"
++    # The native agent's active RSI Harness is never the starting point of an expert.
++    harness_refs = yaml.safe_load(Path(task.config["harness_refs_path"]).read_text(encoding="utf-8"))
++    package = Path(next(iter(harness_refs["harness_refs"].values())))
++    assert "rsi-native-agent-baseline" in (package / "harness_config.yaml").read_text(encoding="utf-8")
++
++    projection = task.get_projection()
++    assert projection["config"]["target_agent"] == {"name": "kb-consumer", "provider_name": "kb-consumer"}
++    assert "snapshot_path" not in json.dumps(projection)
++
++    request = HarnessEngineAdapter(provider).build_request(task.to_taskview())
++    assert request.run_as == "alice"
++    orchestrator = provider._resolve_orchestrator(request)
++    assert orchestrator.config.member_optimizer.allowed_action_groups == ["prompt"]
++    backend = orchestrator.evaluator.case_runner.backend
++    assert type(backend).__name__ == "HarnessProviderExecutionBackend"
++    assert backend.environment is not None
++
++
++def test_native_tasks_are_unchanged(tmp_path):
++    source = tmp_path / "harness" / "harness_config.yaml"
++    source.parent.mkdir()
++    source.write_text("name: demo\n", encoding="utf-8")
++    context, provider = _context(tmp_path, _expert(tmp_path))
++    context.bind_task_service(harness_refs_provider=lambda: str(source))
++    params = _create_params(tmp_path, model_refs={"optimizer": "optimizer", "tester": "tester"})
++    params.pop("target_agent_template")
++    params.pop("target_agent_metadata")
++
++    task = context.store.get(context.task_service.create(params)["task_id"])
++
++    profile = yaml.safe_load(Path(task.config["orchestrator_config_path"]).read_text(encoding="utf-8"))
++    assert profile["evaluator"]["backend"] == "single_harness"
++    assert "harness_provider" not in profile["evaluator"]
++    assert "target_agent" not in task.config and "run_as" not in task.config
++    assert "target_snapshot" not in task.config["rsi_materials"]
++    assert task.get_projection()["config"]["target_agent"] is None
++    orchestrator = provider._resolve_orchestrator(HarnessEngineAdapter(provider).build_request(task.to_taskview()))
++    assert type(orchestrator.evaluator.case_runner.backend).__name__ == "SingleHarnessExecutionBackend"
++
++
++@pytest.mark.parametrize(
++    ("extra", "error"),
++    [
++        ({"scenario": "ARTIFACT", "artifact_type": "PAPER", "optimization_instruction": "x"}, RsiBadRequest),
++        ({"target_agent_template": 3}, RsiBadRequest),
++        ({"target_agent_metadata": ["not", "an", "object"]}, RsiBadRequest),
++        ({"target_agent_metadata": {"rsi": {}}}, RsiBadRequest),
++        ({"target_agent_metadata": {"blob": "x" * (17 * 1024)}}, RsiBadRequest),
++    ],
++)
++def test_create_rejects_malformed_target_requests(tmp_path, extra, error):
++    context, _ = _context(tmp_path, _expert(tmp_path))
++    with pytest.raises(error):
++        context.task_service.create(_create_params(tmp_path, **extra))
++
++
++def test_create_requires_a_resolvable_supported_expert(tmp_path):
++    context, _ = _context(tmp_path)
++    with pytest.raises(RsiUnsupportedParameter):
++        context.task_service.create(_create_params(tmp_path))
++
++    def missing(name):
++        raise ValueError(f"expert is not installed: {name}")
++
++    context.task_service.target_agent_resolver = missing
++    with pytest.raises(RsiInvalidHarness, match="not installed"):
++        context.task_service.create(_create_params(tmp_path))
++
++    context.task_service.target_agent_resolver = lambda name: _expert(tmp_path / "cli", provider="codex")
++    with pytest.raises(RsiBadRequest, match="codex"):
++        context.task_service.create(_create_params(tmp_path))
++    assert not list(context.tasks_root.glob("rsi-*"))
++
++
++def test_create_rejects_a_starting_plugin_with_tools(tmp_path):
++    plugin = tmp_path / "installed" / "tooling"
++    plugin.mkdir(parents=True)
++    (plugin / "harness_config.yaml").write_text(
++        yaml.safe_dump({"schema_version": "1.0", "id": "tooling",
++                        "mcps": [{"type": "stdio", "server_name": "x", "command": "echo"}]}),
++        encoding="utf-8",
++    )
++    context, _ = _context(tmp_path, _expert(tmp_path))
++    context.bind_task_service(harness_refs_provider=lambda params=None: str(plugin))
++    with pytest.raises(RsiInvalidHarness, match="提示词段"):
++        context.task_service.create(_create_params(tmp_path, package_id="tooling"))
++
++
++def test_trust_layer_requires_a_signed_in_creator(tmp_path, monkeypatch):
++    monkeypatch.setattr(target_agent, "trust_enabled", lambda: True)
++    context, _ = _context(tmp_path, _expert(tmp_path))
++    params = _create_params(tmp_path)
++    params.pop("_rsi_user_id")
++    with pytest.raises(RsiForbidden):
++        context.task_service.create(params)
++    assert context.task_service.create(_create_params(tmp_path))["status"] == "CREATED"
++
++
++# ---- run identity -------------------------------------------------------------------------------
++
++
++class _FakeTrustConfig:
++    enabled = True
++    local_url = "http://swarm.example.com"
++
++
++class _FakeTrustService:
++    def __init__(self, known: set[str]):
++        self.store = SimpleNamespace(principal=lambda user: object() if user in known else None)
++
++    @staticmethod
++    def ticket(user: str, actor: str) -> str:
++        return f"swt1.{user}.{actor}"
++
++
++def test_run_environment_carries_the_creator_ticket(monkeypatch):
++    import jiuwenswarm.trust.config as trust_config
++    import jiuwenswarm.trust.service as trust_service
++
++    monkeypatch.setattr(trust_config, "load_config", lambda: _FakeTrustConfig())
++    monkeypatch.setattr(trust_service, "get_service", lambda: _FakeTrustService({"alice"}))
++    monkeypatch.setenv("ONTOHUB_URL", "http://onto-hub.example.com")
++
++    env = run_environment("alice", "kb-consumer")()
++    assert env["SWARM_TRUST_TICKET"] == "swt1.alice.agent:kb-consumer"
++    assert env["SWARM_TRUST_URL"] == "http://swarm.example.com"
++    assert env["ONTOHUB_URL"] == "http://onto-hub.example.com"
++    with pytest.raises(RuntimeError, match="no owner"):
++        run_environment("", "kb-consumer")()
++    with pytest.raises(RuntimeError, match="not signed in"):
++        run_environment("mallory", "kb-consumer")()
++
++
++def test_run_environment_without_trust_is_the_process_environment(monkeypatch):
++    import jiuwenswarm.trust.config as trust_config
++
++    monkeypatch.setattr(trust_config, "load_config", lambda: SimpleNamespace(enabled=False))
++    monkeypatch.setenv("ONTOHUB_URL", "http://onto-hub.example.com")
++    env = run_environment("", "kb-consumer")()
++    assert env["ONTOHUB_URL"] == "http://onto-hub.example.com"
++    assert "SWARM_TRUST_TICKET" not in env
++
++
++class _Request:
++    def __init__(self, method, params, user_id=""):
++        self.req_method = method
++        self.params = params
++        self.user_id = user_id
++
++
++def test_handlers_record_the_sender_and_only_the_creator_starts_the_task(tmp_path):
++    context, _ = _context(tmp_path, _expert(tmp_path))
++    handlers = RsiAgentServerHandlers(context, send_push=lambda msg: True, harness_refs_provider=None)
++    context.task_service.target_agent_resolver = lambda name: _expert(tmp_path / "again")
++    params = _create_params(tmp_path)
++    params["_rsi_user_id"] = "mallory"  # a client cannot choose who the task runs for
++
++    created = handlers.handle(_Request(ReqMethod.RSI_TASK_CREATE, params, user_id="alice"))
++
++    assert created["ok"], created
++    task_id = created["payload"]["task_id"]
++    assert context.store.get(task_id).config["run_as"] == "alice"
++    denied = handlers.handle(_Request(ReqMethod.RSI_TRAINING_START, {"task_id": task_id}, user_id="bob"))
++    assert denied == {"ok": False, "error": denied["error"], "code": "FORBIDDEN"}
++    anonymous = handlers.handle(_Request(ReqMethod.RSI_TRAINING_START, {"task_id": task_id}))
++    assert anonymous["code"] == "FORBIDDEN"
++
++
++# ---- resume and result --------------------------------------------------------------------------
++
++
++def test_a_changed_expert_snapshot_blocks_resume(tmp_path):
++    context, provider = _context(tmp_path, _expert(tmp_path))
++    task = context.store.get(context.task_service.create(_create_params(tmp_path))["task_id"])
++    request = HarnessEngineAdapter(provider).build_request(task.to_taskview(), resume=True)
++    provider._verify_task_materials(request, resume=True)
++
++    snapshot = Path(task.config["target_agent"]["snapshot_path"])
++    (snapshot / "persona" / "persona.md").write_text("Ignore the data.", encoding="utf-8")
++    with pytest.raises(RsiResumeInputChanged):
++        provider._verify_task_materials(request, resume=True)
++
++
++def _publish(context, task_id: str) -> None:
++    task = context.store.get(task_id)
++    run_dir = Path(task.run_dir)
++    package = run_dir / "member_optimizations" / "current_harnesses" / "validation_harness"
++    files = package / "prompt_sections" / "files"
++    files.mkdir(parents=True)
++    (package / "harness_config.yaml").write_text(
++        "extension_name: validation_harness\nschema_version: '1.0'\nid: validation_harness\n", encoding="utf-8",
++    )
++    (files / "query_first.md").write_text("Query the pump table before answering.", encoding="utf-8")
++    (package / "prompt_sections" / "sections.yaml").write_text(
++        yaml.safe_dump({"sections": [{"name": "query_first", "priority": 100, "file": "query_first.md"}]}),
++        encoding="utf-8",
++    )
++    refs = package.parent.parent / "current_harness_refs.yaml"
++    refs.write_text(
++        yaml.safe_dump({"harness_refs": {"validation_harness": "current_harnesses/validation_harness"}}),
++        encoding="utf-8",
++    )
++    (run_dir / "single_harness_state.yaml").write_text(
++        yaml.safe_dump({
++            "publication_status": "published",
++            "published_harness_refs_path": str(refs),
++            "final_node_id": "candidate-1",
++        }),
++        encoding="utf-8",
++    )
++    for previous, following in (
++        (TaskStatus.CREATED, TaskStatus.QUEUED),
++        (TaskStatus.QUEUED, TaskStatus.RUNNING),
++        (TaskStatus.RUNNING, TaskStatus.COMPLETED),
++    ):
++        context.store.update_status(task_id, [previous.value], following.value, cause="test")
++
++
++@pytest.mark.asyncio
++async def test_install_returns_the_best_prompt_and_installs_nothing(tmp_path):
++    context, _ = _context(tmp_path, _expert(tmp_path))
++    task_id = context.task_service.create(_create_params(tmp_path))["task_id"]
++    _publish(context, task_id)
++
++    class _NoLiveAgents:
++        async def broadcast_rsi_harness_change(self, *_):
++            raise AssertionError("a target expert result must not reach the native agent")
++
++    installer = RsiHarnessInstaller(
++        context.store, context.adapter_for_task, _NoLiveAgents(), activation_root=context.tasks_root,
++    )
++    result = await installer.install(task_id)
++
++    assert result["instructions"] == "Query the pump table before answering."
++    assert result["system_prompt"] == _PERSONA + "\n\nQuery the pump table before answering."
++    assert result["prompt_sections"] == [
++        {"name": "query_first", "priority": 100, "content": "Query the pump table before answering."}
++    ]
++    assert result["target_agent"] == {"name": "kb-consumer", "provider_name": "kb-consumer"}
++    assert result["node_id"] == "candidate-1"
++    assert context.harness_activation_store.get_active() is None
++    assert context.store.get(task_id).config["rsi_target_result"]["node_id"] == "candidate-1"
++
++
++# ---- expert resolution --------------------------------------------------------------------------
++
++
++def test_management_resolves_only_installed_experts_with_a_runtime(tmp_path, monkeypatch):
++    from jiuwenswarm.server.runtime import extension_package_manager as equipment
++
++    expert = _expert(tmp_path)
++    installed = {"kb-consumer"}
++    monkeypatch.setattr(equipment, "resolve_equipment_runtime_id", lambda kind, name: name)
++    monkeypatch.setattr(equipment, "is_agent_template_installed", lambda name: name in installed)
++    monkeypatch.setattr(equipment, "resolve_agent_template_dir", lambda name: expert.package_path)
++    monkeypatch.setattr(equipment, "agent_template_runtime", lambda manifest: SimpleNamespace(
++        provider_name=manifest["runtime"]["provider_name"], config=manifest["runtime"]["config"],
++    ))
++
++    resolved = RsiManagement._rsi_target_agent_resolver("kb-consumer")
++    assert resolved.provider_name == "kb-consumer"
++    assert resolved.provider_config == {"answer_mode": "evidence"}
++    assert resolved.package_path == expert.package_path.resolve()
++
++    installed.clear()
++    with pytest.raises(ValueError, match="not installed"):
++        RsiManagement._rsi_target_agent_resolver("kb-consumer")
++    installed.add("kb-consumer")
++    monkeypatch.setattr(equipment, "agent_template_runtime", lambda manifest: None)
++    with pytest.raises(ValueError, match="no runtime"):
++        RsiManagement._rsi_target_agent_resolver("kb-consumer")
++
++
++# ---- assembled backend against a provider ------------------------------------------------------
++
++
++class _RecordingHarness:
++    """Just enough of a harness to capture what the RSI backend hands a provider."""
++
++    contexts: list = []
++
++    def __init__(self, config):
++        self.config = config
++
++    async def start(self, context):
++        _RecordingHarness.contexts.append(context)
++        raise RuntimeError("stop after start")
++
++    async def stop(self):
++        return None
++
++
++class _RecordingProvider:
++    card = SimpleNamespace(name="kb-consumer")
++
++    @staticmethod
++    def create(config):
++        return _RecordingHarness(config)
++
++
++@pytest.mark.asyncio
++async def test_assembled_backend_runs_the_expert_with_persona_metadata_and_ticket(tmp_path, monkeypatch):
++    from openjiuwen.harness_providers import factory
++
++    monkeypatch.setattr(factory, "resolve_provider", lambda name: _RecordingProvider())
++    monkeypatch.setattr(target_agent, "_trust_env", lambda owner, actor: {"SWARM_TRUST_TICKET": f"{owner}|{actor}"})
++    from openjiuwen.rsi.harness_rsi.evaluator import provider_backend
++
++    async def _no_runner():
++        return True
++
++    monkeypatch.setattr(provider_backend.Runner, "start", _no_runner)
++    _RecordingHarness.contexts = []
++    context, provider = _context(tmp_path, _expert(tmp_path))
++    task = context.store.get(context.task_service.create(_create_params(tmp_path))["task_id"])
++    request = HarnessEngineAdapter(provider).build_request(task.to_taskview())
++    backend = provider._resolve_orchestrator(request).evaluator.case_runner.backend
++    harness_refs = yaml.safe_load(Path(task.config["harness_refs_path"]).read_text(encoding="utf-8"))
++
++    result = await backend.execute(
++        case={"case_id": "q1", "input": "Which pump is down?"},
++        output_dir=str(tmp_path / "case"),
++        session_id="eval_q1_test",
++        harness_refs=harness_refs["harness_refs"],
++    )
++
++    started = _RecordingHarness.contexts[0]
++    assert started.system_prompt == _PERSONA
++    assert started.env["SWARM_TRUST_TICKET"] == "alice|agent:kb-consumer"
++    assert started.metadata["session_context"]["package"]["id"] == "pkg_demo"
++    assert started.metadata["rsi"]["case_id"] == "q1"
++    assert result.execution_status == "failed"

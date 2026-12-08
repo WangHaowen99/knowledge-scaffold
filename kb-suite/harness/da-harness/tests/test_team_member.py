@@ -41,7 +41,11 @@ def member(fake: FakeDA, monkeypatch: pytest.MonkeyPatch, **extra: Any) -> DeepA
 
 def test_team_spawn_keys_are_accepted_and_settings_come_from_env() -> None:
     cfg = DeepAnalyzeConfig.from_mapping(team_config(cli_path="/bin/x", system_prompt_mode="append"))
-    assert (cfg.base_url, cfg.tenant_id, cfg.kb_catalog_url) == ("https://da.example.com", "t9", "https://kbs.example.com/v1/kbs")
+    assert (cfg.base_url, cfg.tenant_id, cfg.kb_catalog_url) == (
+        "https://da.example.com",
+        "t9",
+        "https://kbs.example.com/v1/kbs",
+    )
     assert "from-env" not in repr(cfg)
     with pytest.raises(ValueError, match="unknown deepanalyze config keys: base_ur"):
         DeepAnalyzeConfig.from_mapping({"base_ur": "https://da.example.com"})
@@ -84,10 +88,16 @@ async def test_http_mcp_servers_pass_through_to_runtime_config(monkeypatch: pyte
     body = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
     runtime = body["runtimeConfig"]
     assert runtime["version"] == 1 and runtime["tenantId"] == "t9"
-    assert runtime["mcpServers"] == [{
-        "serverId": "team", "serverName": "team", "clientType": "streamable-http", "serverPath": "https://mcp.example.com:9/mcp",
-        "authHeaders": {"Authorization": "Bearer x"}, "callTimeoutSeconds": 300,
-    }]
+    assert runtime["mcpServers"] == [
+        {
+            "serverId": "team",
+            "serverName": "team",
+            "clientType": "streamable-http",
+            "serverPath": "https://mcp.example.com:9/mcp",
+            "authHeaders": {"Authorization": "Bearer x"},
+            "callTimeoutSeconds": 300,
+        }
+    ]
     await harness.stop()
 
 

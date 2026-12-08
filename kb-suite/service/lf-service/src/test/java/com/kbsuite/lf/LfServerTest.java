@@ -1,4 +1,12 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
+
+import static com.kbsuite.lf.ChunkTranslator.map;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,13 +24,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-import static com.kbsuite.lf.ChunkTranslator.map;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
+/** HTTP and SSE behavior of the Loop Forest service. */
 class LfServerTest {
-
     private static final String SECRET = "s3cret";
+
+    private LfServer server;
+    private ScriptedEngine engine;
+    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     /** Emits start + one delta, then waits until released (or cancelled), then completes. */
     static final class ScriptedEngine implements Engine {
@@ -45,7 +53,7 @@ class LfServerTest {
                     }
                 }
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                task.requestCancel();
             }
             if (task.cancelRequested()) {
                 task.emit("done", map("status", "cancelled"));
@@ -57,10 +65,6 @@ class LfServerTest {
             task.finish("completed");
         }
     }
-
-    private LfServer server;
-    private ScriptedEngine engine;
-    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     @BeforeEach
     void start() throws Exception {
@@ -104,8 +108,10 @@ class LfServerTest {
 
     @Test
     void streamsTheRunAndPassesScopeHistoryAndMcpServers() throws Exception {
-        var pending = runStream("s1", "{\"sessionId\":\"s1\",\"input\":\"问\",\"scope\":{\"kbIds\":[\"kb1\"]},"
-                + "\"runtimeConfig\":{\"version\":1,\"mcpServers\":[{\"serverName\":\"team\",\"serverPath\":\"http://b\"}]}}");
+        var pending = runStream("s1", "{\"sessionId\":\"s1\",\"input\":\"问\","
+                + "\"scope\":{\"kbIds\":[\"kb1\"]},"
+                + "\"runtimeConfig\":{\"version\":1,\"mcpServers\":[{"
+                + "\"serverName\":\"team\",\"serverPath\":\"http://b\"}]}}");
         awaitTaskId();
         engine.release.countDown();
         String sse = pending.get(10, TimeUnit.SECONDS).body();
@@ -160,5 +166,29 @@ class LfServerTest {
         HttpResponse<String> status = client.send(req("/api/agents/status/" + taskId, "s1").GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertTrue(status.body().contains("\"status\":\"cancelled\""), status.body());
+    }
+
+    @Test
+    void runtimeModelConfigParsedAndInvalidRejected() throws Exception {
+        HttpResponse<String> bad = client.send(req("/api/agents/run-stream", "s1")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"sessionId\":\"s1\",\"input\":\"问\","
+                        + "\"runtimeConfig\":{\"version\":1,\"modelConfig\":{\"baseUrl\":\"ftp://bad\",\"apiKey\":\"k\",\"model\":\"m\"}}}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, bad.statusCode());
+
+        var pending = runStream("s1", "{\"sessionId\":\"s1\",\"input\":\"问\","
+                + "\"runtimeConfig\":{\"version\":1,\"modelConfig\":{"
+                + "\"provider\":\"openai\",\"baseUrl\":\"http://swarm:5173/trust/v1/llm\","
+                + "\"apiKey\":\"swt1.ticket\",\"model\":\"qwen-plus\",\"temperature\":0.3,\"maxTokens\":2048}}}");
+        awaitTaskId();
+        engine.release.countDown();
+        pending.get(10, TimeUnit.SECONDS);
+        Engine.RunRequest request = engine.requests.get(0);
+        assertEquals("qwen-plus", request.modelConfig().model());
+        assertEquals("http://swarm:5173/trust/v1/llm", request.modelConfig().baseUrl());
+        assertEquals("swt1.ticket", request.modelConfig().apiKey());
+        assertEquals(0.3, request.modelConfig().temperature());
+        assertEquals(2048, request.modelConfig().maxTokens());
+        assertTrue(!request.modelConfig().toString().contains("swt1.ticket"));
     }
 }

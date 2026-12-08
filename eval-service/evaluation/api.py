@@ -4,6 +4,7 @@ import fcntl
 import json
 from pathlib import Path
 import threading
+import re
 import time
 import uuid
 
@@ -25,11 +26,11 @@ from .judge_settings import JudgeSettings, connection_test_failure
 from .modeling_projects import linked_projects
 from .nl2sql import QueryService
 from .source_config import SourceConfig
-from .graph_import import GraphImports, check_names, graph_scope, scope_target
+from .graph_import import GraphImports, graph_scope
+from .run_resources import run_resources
 from .artifact_jobs import ArtifactJobs, PUBLIC as ARTIFACT_FIELDS
 from .notifications import Notifier
 from .suggestions import Suggestions
-from .artifacts import ACTIVE
 from .feedback.access import PackageAccess
 from .feedback.intake import Intake
 from .feedback.pipeline import Assistant, Pipeline
@@ -63,6 +64,13 @@ class Prepare(Body):
     request_id: str = Field(min_length=1,max_length=100,pattern=r'^[a-zA-Z0-9_-]+$')
     package_ref: Ref
     data_source_id: str = ''
+    workspace_id: str = Field(default='',pattern=r'^(?:[a-z][a-z0-9_-]{0,63})?$')
+
+
+class WorkspaceCreate(Body):
+    name: str = Field(min_length=1,max_length=120)
+    id: str = Field(default='',pattern=r'^(?:[a-z][a-z0-9_-]{0,63})?$')
+    request_id: str = Field(min_length=1,max_length=100,pattern=r'^[a-zA-Z0-9_-]+$')
 
 
 class Start(Body):
@@ -145,7 +153,7 @@ def release_ref(receipt):
 
 
 def public(record):
-    value={k:v for k,v in record.items() if k not in ('connection','tables_snapshot','content','source','cases','intent','mapping','preview','model','relations','graph_confirmation')}
+    value={k:v for k,v in record.items() if k not in ('connection','tables_snapshot','content','source','cases','intent','mapping','preview','model','relations','graph_confirmation','pin_package')}
     if 'cases' in record: value['case_count']=len(record['cases'])
     if 'mapping' in record:
         value['mapping']=bool(record['mapping'])
@@ -171,7 +179,10 @@ def create_app(config=None,transport=None):
     consumer=Consumer(config,http)
     judge_settings=JudgeSettings(config,store)
     judge=Judge(judge_settings,http)
-    engine=Engine(store,identity,packages,sources,consumer,judge)
+    engine=Engine(store,identity,packages,sources,consumer,judge,
+                  task_limit=config.number('max_concurrent_tasks',16), queue_limit=config.number('max_queued_tasks',64),
+                  case_limit=config.number('max_concurrent_cases',128),
+                  prepare_limit=config.number('max_preparing_tasks',2))
     notifier=Notifier(config,store,http)
     jobs=ArtifactJobs(store,Suggestions(judge,packages,http),notifier)
     delegations=Delegations(config,store,identity)
@@ -188,6 +199,7 @@ def create_app(config=None,transport=None):
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             store.recover()
+            engine.restore()
             store.prune_inputs()
             store.prune_orphans()
             jobs.recover()
@@ -326,7 +338,7 @@ def create_app(config=None,transport=None):
         """Only evaluation runs execute on consumer; runs built from feedback cannot be stopped or resumed."""
         owner,caller,token,run=load_run(request,rid)
         if run.get('origin')=='consumer_feedback':
-            raise Failure('not_applicable','消费反馈轮次不执行评测用例，不能停止或恢复',409)
+            raise Failure('not_applicable','用户反馈轮次不执行评测用例，不能停止或恢复',409)
         return owner,token,run
 
     def resolve_release(owner,run,token):
@@ -587,6 +599,10 @@ def create_app(config=None,transport=None):
         owner,_=actor(request)
         return public(store.get(owner,rid,'inputs'))
 
+    def graph_import_rows(source, ontology_id, tables, mapping, preview):
+        connection=GraphImports.connection(store,source,ontology_id)
+        return GraphImports.converted_rows(tables,mapping,preview.get('relations',{}),scope=graph_scope(connection))
+
     @app.post(f'{prefix}/data-source-previews')
     def source_preview(body:SourcePreview,request:Request):
         owner,token=actor(request)
@@ -595,11 +611,7 @@ def create_app(config=None,transport=None):
         raw,receipt=packages.fetch(body.package_ref.model_dump(),token)
         graph=source.get('provider')=='neo4j'
         mapping,preview=generate_mapping(raw,{k:v['columns'] for k,v in tables.items()},graph) if tables else (None,{'objects':{},'warnings':[]})
-        converted=None
-        if graph and source.get('import_data') and mapping:
-            if mapping.get('objects'):
-                connection=GraphImports.connection(store,source,receipt['ontology_id'])
-                converted=GraphImports.converted_rows(tables,mapping,preview.get('relations',{}),scope=graph_scope(connection))
+        converted=graph_import_rows(source,receipt['ontology_id'],tables,mapping,preview) if graph and source.get('import_data') else None
         objects=[]
         for name,item in preview['objects'].items():
             table=tables.get(item.get('table'),{})
@@ -650,7 +662,8 @@ def create_app(config=None,transport=None):
         def listing(request:Request,offset:int=Query(0,ge=0)):
             owner,_=actor(request)
             page=store.list(owner,kind,offset)
-            page['items']=[public(item) for item in page['items']]
+            page['items']=[dict(public(item),workspace_id=source_config.workspace_id(item))
+                           if kind=='data-sources' else public(item) for item in page['items']]
             return page
         def get(rid:str,request:Request):
             owner,_=actor(request)
@@ -677,14 +690,32 @@ def create_app(config=None,transport=None):
         app.add_api_route(prefix+'/'+kind+'/{rid}',delete,methods=['DELETE'])
     for kind in ('eval-sets','data-sources','solver-sets'): register_definitions(kind)
 
+    @app.get(f'{prefix}/workspaces')
+    def workspace_options(request:Request):
+        _,token=actor(request)
+        return {'items':consumer.workspace_options(token)}
+
+    @app.post(f'{prefix}/workspaces',status_code=201)
+    def create_workspace(body:WorkspaceCreate,request:Request):
+        _,token=actor(request)
+        return consumer.create_user_workspace(token,body.model_dump())
+
+    @app.get(f'{prefix}/workspaces/{{workspace_id}}')
+    def validate_workspace(workspace_id:str,request:Request,ontology_id:str=Query('',pattern=r'^[A-Za-z0-9_-]{0,128}$')):
+        _,token=actor(request)
+        if not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}',workspace_id):
+            raise Failure('workspace_invalid','工作空间绑定无效，请重新选择',422)
+        return consumer.validate_workspace(token,workspace_id,ontology_id)
+
     @app.put(f'{prefix}/data-sources/{{rid}}/scope')
     def source_scope(rid:str,body:SourceScope,request:Request):
         """Only the isolation scope changes; the connection and its secrets stay as saved."""
-        owner,_=actor(request)
+        owner,token=actor(request)
         record=store.get(owner,rid,'data-sources')
         if record.get('mode')!='connection' or not record.get('connection'):
             raise Failure('scope_unsupported','只有外部连接数据源需要隔离范围',422)
         connection=source_config.scope(owner,record,body.model_dump(exclude={'revision'}))
+        consumer.validate_workspace(token,connection['workspace_value' if record['provider']=='neo4j' else 'evaluation_workspace_id'])
         return source_config.view(owner,store.save(owner,rid,{**record,'connection':store.encrypt(connection)},body.revision))
 
     @app.post(f'{prefix}/inputs')
@@ -702,22 +733,28 @@ def create_app(config=None,transport=None):
         return prepare_package(owner,token,body)
 
     def prepare_package(owner,token,body):
-        intent=body.model_dump()
+        intent=body.model_dump(exclude={'workspace_id'} if not body.workspace_id else set())
         # Idempotency is checked before resolving mutable definitions again.
         prep=store.create(owner,'preparations',dict(status='pending',intent=intent),body.request_id,identity=intent)
         if prep['status']=='ready': return public(checked_preparation(owner,prep,token))
         if not prep.get('source'):
             source=store.get(owner,body.data_source_id,'data-sources') if body.data_source_id else {'mode':'none'}
+            graph_import=source.get('provider')=='neo4j' and source.get('import_data')
             source_config.require_scope(source)
+            workspace_binding=None
+            if source['mode'] in ('connection','none'):
+                if not body.workspace_id:
+                    raise Failure('workspace_required','请先选择或新建工作空间',422,'workspace_prepare')
+                workspace_binding=engine.validate_run_workspace(
+                    token,{'id':body.workspace_id},source,body.package_ref.ontology_id)
             source,tables=sources.freeze(owner,source)
             raw,base=packages.fetch(body.package_ref.model_dump(),token)
             mapping,preview=generate_mapping(raw,{k:v['columns'] for k,v in tables.items()},source.get('provider')=='neo4j') if tables else (None,{})
-            # 导入图数据要用到的对象名、字段名与关系名，准备时就检查：不必等到评测开始导入才失败
-            if source.get('provider')=='neo4j' and source.get('import_data'): check_names(mapping,preview.get('relations',{}))
+            if graph_import: graph_import_rows(source,base['ontology_id'],tables,mapping,preview)
             files,_=unpack(raw)
             changed=mapping is not None and (MAPPING not in files or json.loads(files[MAPPING])!=mapping)
             prep=store.save(owner,prep['id'],dict(status='pending',intent=intent,base=base,source=source,
-                mapping=mapping,preview=preview,changed=changed,relation_validation=validate_relations(raw)))
+                mapping=mapping,preview=preview,changed=changed,workspace_binding=workspace_binding,relation_validation=validate_relations(raw)))
         base_validation={'rule_version':RELATION_RULE_VERSION,'package_digest':prep['base'].get('package_digest')}
         if prep.get('relation_validation') != base_validation:
             raw, _ = packages.fetch(prep['base'],token)
@@ -785,7 +822,9 @@ def create_app(config=None,transport=None):
         previous=store.get(owner,source['preparation_id'],'preparations')
         token,refresh=delegations.login(grant) if grant else (token,refresh_of(request))
         prep=prepare_package(owner,token,Prepare(request_id=body.request_id+'-prep',package_ref=body.package_ref,
-                                                 data_source_id=previous['intent'].get('data_source_id','')))
+                                                 data_source_id=previous['intent'].get('data_source_id',''),
+                                                 workspace_id=(source.get('workspace_binding') or {}).get('id') or
+                                                 (source.get('workspace','') if not source.get('managed_workspace') else '')))
 
         def graph_consent(prep):
             """Check the graph scope as the page would. Unchanged data is reused; other old data is replaced unasked
@@ -823,10 +862,15 @@ def create_app(config=None,transport=None):
             intent.update(graph_check_id=body.graph_check_id,replace_existing_graph=body.replace_existing_graph)
         previous=store.lookup_request(owner,'runs',body.request_id,intent)
         if previous:
-            return public(previous)
+            return public(scheduled_run(owner,previous))
         prep=store.get(owner,body.preparation_id,'preparations')
         if prep['status']!='ready': raise Failure('not_ready','包准备尚未完成',409)
         prep=checked_preparation(owner,prep,token)
+        binding=prep.get('workspace_binding')
+        if binding:
+            engine.validate_run_workspace(token,binding,prep['source'],prep['package_ref']['ontology_id'])
+        elif prep['source']['mode'] in ('connection','none'):
+            raise Failure('workspace_required','请重新准备评测并明确选择工作空间',422,'workspace_prepare')
         if solver:
             definition_set,cases=solver_cases(owner,body,prep,token)
         else:
@@ -841,31 +885,34 @@ def create_app(config=None,transport=None):
         if importing and graph_consent:
             check_id,replace=graph_consent(prep)
         with engine.guard:
-            package_idle(owner,prep['package_ref']['ontology_id'])
-            if any(key[0]==owner for key in engine.active): raise Failure('evaluation_busy','已有活动评测，请先查看或停止当前任务',409)
-            if len(engine.active)>=16: raise Failure('evaluation_busy','服务队列已满，请稍后再试',409)
+            # Check again under the scheduler lock so concurrent retries return the same run at capacity.
+            previous=store.lookup_request(owner,'runs',body.request_id,intent)
+            if previous:
+                return public(scheduled_run(owner,previous))
+            engine.check_admission(run_resources(store,owner,prep))
             source=dict(prep['source'])
             if dataset(source):
                 # Fail before creating a task or touching consumer; preserve the selected connection for this run.
                 storage=sources.settings.ready(sources.settings.effective())
                 source['dataset_storage']=store.encrypt(storage)
             if importing:
-                graph_available(source,prep['package_ref']['ontology_id'])
                 source['graph_confirmation']=sources.graph.authorize(owner,prep,check_id,replace)
             elif body.graph_check_id or body.replace_existing_graph:
                 raise Failure('graph_import_required','当前评测未启用 Neo4j 图导入',422,'data_import')
+            workspace=dict(workspace_binding=binding,workspace=binding['id'],managed_workspace=False) if binding else {}
             names=dict(solver_set_id=definition_set['id'],solver_set_name=definition_set['name']) if solver else \
                 dict(eval_set_id=definition_set['id'],eval_set_name=definition_set['name'])
             run=store.create(owner,'runs',dict(status='queued',phase='preparing',preparation_id=prep['id'],run_type=body.run_type,
                 package_ref=prep['package_ref'],source=source,mapping=prep['mapping'],relations=prep['preview'].get('relations',{}),
+                pin_package=True,
                 judge=None if solver else judge.profile(owner=owner),
                 # The release the user chose; package_ref is what runs, an evaluation snapshot when the mapping changed.
-                base_ref=release_ref(prep['base']),**names,data_source_name=prep['source'].get('name','不使用数据源'),
+                base_ref=release_ref(prep['base']),**names,**workspace,data_source_name=prep['source'].get('name','不使用数据源'),
                 concurrency=concurrency,model_profile_id=body.model_profile_id,
                 created_at=time.time(),case_revision=definition_set['revision'],cases=cases),
                 body.request_id,identity=intent)
             engine.start(owner,run['id'],token,refresh)
-        return public(run)
+            return public(scheduled_run(owner,run))
 
     def solver_cases(owner,body,prep,token):
         """Cases of a solver validation run, checked against the operations the package actually declares."""
@@ -876,27 +923,27 @@ def create_app(config=None,transport=None):
         source=prep['source']
         # consumer's solver evaluator reads facts only from a Neo4j business data source.
         if source.get('provider')!='neo4j':
-            raise Failure('solver_data_source_unsupported','求解验证需要 Neo4j 业务数据源：consumer 的求解评估器只从 Neo4j 取数',422,'data_import')
+            raise Failure('solver_data_source_unsupported','求解验证需要 Neo4j 业务数据源',422,'data_import')
         raw,_=packages.fetch(prep['package_ref'],token)
         cases=solver_validation.plan_cases(definition_set['cases'],solver_validation.operations(raw))
         if not source.get('import_data') and sources.graph.existing_nodes(source,prep['package_ref']['ontology_id'])==0:
             raise Failure('solver_graph_data_empty','所选数据源在图中的范围内还没有数据：请开启图数据导入，或换用已有数据的范围',422,'data_import')
         return definition_set,cases
 
-    def package_idle(owner, package, current_run=''):
-        # Only an executing run blocks its package; completed, stopped, interrupted or waiting runs do not.
-        if store.package_run_in_status(owner,package,ACTIVE,exclude=current_run):
-            raise Failure('package_run_active','该知识包已有正在执行的评测任务，请等待其结束或先停止后再发起',409)
+    def scheduled_run(owner,run):
+        with engine.guard:
+            queue=engine.queue_info(owner,run['id'])
+            if run['status'] in ('queued','preparing','running','cancelling') or queue:
+                run=store.get(owner,run['id'],'runs')
+            case_wait=engine.case_scheduler.status((owner,run['id'])) if run['status']=='running' else None
+            if queue:
+                return dict(run,queue=queue)
+            return dict(run,case_wait=case_wait) if case_wait else run
 
-    def graph_available(source, ontology_id, current_run=''):
-        if source.get('provider')!='neo4j' or not source.get('import_data'): return
-        target=scope_target(sources.graph.connection(store,source,ontology_id))
-        for active_owner,active_id in engine.active:
-            if active_id==current_run: continue
-            active=store.get(active_owner,active_id,'runs')
-            other=active.get('source',{})
-            if other.get('provider')=='neo4j' and other.get('import_data') and target==scope_target(sources.graph.connection(store,other,active['package_ref']['ontology_id'])):
-                raise Failure('graph_scope_busy','此图数据范围已有活动评测，请等待结束或先停止该评测',409,'data_import')
+    @app.get(f'{prefix}/task-capacity')
+    def task_capacity(request:Request):
+        owner,_=actor(request)
+        return engine.capacity(owner)
 
     def with_base(owner,run):
         """Runs created before base_ref was recorded take it from their preparation, which kept the chosen release.
@@ -911,6 +958,7 @@ def create_app(config=None,transport=None):
         return dict(run,base_ref=release_ref(base)) if isinstance(base,dict) else run
 
     def run_view(owner,run):
+        run=scheduled_run(owner,run)
         ref=run.get('package_ref') or {}
         if run.get('origin')=='consumer_feedback' and not ref.get('name') and package_access.names.get(ref.get('ontology_id')):
             # Feedback names its package by ID only; show the name Hub gave the caller who passed the access check.
@@ -934,7 +982,7 @@ def create_app(config=None,transport=None):
         owner,token=actor(request)
         if origin=='consumer_feedback':
             # Feedback runs of one package, for whoever may read that package in Hub.
-            if not ontology_id: raise Failure('ontology_required','查看消费反馈轮次需要指定知识包',422)
+            if not ontology_id: raise Failure('ontology_required','查看用户反馈轮次需要指定知识包',422)
             package_access.require(owner,token,ontology_id)
             page=store.package_runs(run_owner(ontology_id),ontology_id,offset,limit)
             page['items']=[run_view(run_owner(ontology_id),r) for r in page['items']]
@@ -990,13 +1038,15 @@ def create_app(config=None,transport=None):
         if not 0<=cid<len(run['cases']): raise Failure('not_found','用例不存在',404)
         case=run['cases'][cid]
         stored = store.evidence(owner, rid).get(cid) or {}
-        if stored.get('execution') is not None:
-            return {'trace_status': 'collected', 'execution': stored['execution'], 'events': []}
+        if stored.get('execution') is not None or 'calls' in stored:
+            return {'trace_status':'collected','execution':stored.get('execution'),'events':[],
+                    'calls':stored.get('calls',[]),'omitted_calls':stored.get('omitted',0),
+                    'consumer':case.get('evidence',{})}
         if not case.get('remote_id') or not run.get('workspace') or case['status'] in ('executing','unknown','pending'):
-            return {'trace_status':'unavailable','events':[],'message':'消费执行尚未结算'}
+            return {'trace_status':'unavailable','events':[],'message':'问答仍在执行或等待结果同步'}
         try:
-            raw=http.request('GET',config.consumer_url,f"/agentic/runs/{case['remote_id']}/events?after=0",
-                             token=token,workspace=run['workspace'],limit=1024*1024)
+            raw=http.request('GET',config.consumer_url,f"/agentic/runs/{case['remote_id']}/events?after_seq=0",
+                             token=token,workspace=run['workspace'],limit=1024*1024,timeout=15)
             events=[]
             for block in raw.decode('utf-8').split('\n\n'):
                 data='\n'.join(line[5:].strip() for line in block.splitlines() if line.startswith('data:'))
@@ -1004,13 +1054,13 @@ def create_app(config=None,transport=None):
                 value=json.loads(data)
                 # Consumer owns the full trace. Return bounded public lifecycle evidence only.
                 if isinstance(value,dict):
-                    events.append({k:value[k] for k in ('type','event','seq','status','timestamp','run_id') if k in value})
+                    events.append({k:value[k] for k in ('type','event','event_type','seq','status','timestamp','run_id') if k in value})
                 if len(events)>=100: break
             return {'package_ref':run['package_ref'],'consumer':case.get('evidence',{}),
                     'trace_status':'available' if events else 'unavailable','events':events,
-                    'truncated':len(events)>=100,'message':'完整工具内容由消费服务管理，此处展示运行事件索引'}
+                    'truncated':len(events)>=100,'message':'此处展示问答运行的事件索引'}
         except (Failure,ValueError):  # also UnicodeDecodeError
-            return {'trace_status':'unavailable','events':[],'message':'消费证据暂不可用，未伪造工具轨迹'}
+            return {'trace_status':'unavailable','events':[],'message':'问答运行证据暂不可用'}
 
     @app.get(f'{prefix}/runs/{{rid}}/report')
     def get_report(rid:str,request:Request):
@@ -1019,25 +1069,25 @@ def create_app(config=None,transport=None):
     @app.post(f'{prefix}/runs/{{rid}}/cancel')
     def cancel(rid:str,request:Request):
         owner,token,_=evaluation_run(request,rid)
-        value=engine.stop(owner,rid)
-        engine.start(owner,rid,token,refresh_of(request))
-        return public(value)
+        return public(engine.start(owner,rid,token,refresh_of(request),cancel=True))
 
     @app.post(f'{prefix}/runs/{{rid}}/resume')
     @app.post(f'{prefix}/runs/{{rid}}/credentials')
     def resume(rid:str,request:Request):
         owner,token,run=evaluation_run(request,rid)
-        if (run.get('error') or {}).get('code')=='configuration_changed' and not run.get('cancel_requested'): raise Failure('configuration_changed','配置已变化，请创建新评测',409)
-        if (run.get('error') or {}).get('code') in ('graph_scope_changed','graph_check_required','graph_confirmation_required') and not run.get('cancel_requested'):
-            raise Failure('graph_confirmation_required','请重新创建评测并确认当前图数据范围',409,'data_import')
-        if run['status'] in ('completed','cancelled','failed'): raise Failure('run_state','此任务当前无需恢复',409)
+        if run.get('workspace_binding') and not run.get('cancel_requested'):
+            engine.validate_run_workspace(token,run['workspace_binding'],run['source'],run['package_ref']['ontology_id'])
         with engine.guard:
+            run=store.get(owner,rid,'runs')
+            if run['status'] in ('completed','cancelled','failed'):
+                raise Failure('run_state','此任务当前无需恢复',409)
             if not run.get('cancel_requested'):
-                package_idle(owner,run['package_ref']['ontology_id'],rid)
-                graph_available(run['source'],run['package_ref']['ontology_id'],rid)
-            engine.start(owner,rid,token,refresh_of(request))
-            # The engine marks a resumed run as preparing before it works; return that, not the state read above.
-            return public(store.get(owner,rid,'runs'))
+                code=(run.get('error') or {}).get('code')
+                if code=='configuration_changed':
+                    raise Failure('configuration_changed','配置已变化，请创建新评测',409)
+                if code in ('graph_scope_changed','graph_check_required','graph_confirmation_required'):
+                    raise Failure('graph_confirmation_required','请重新创建评测并确认当前图数据范围',409,'data_import')
+            return public(scheduled_run(owner,engine.start(owner,rid,token,refresh_of(request))))
 
     @app.post(f'{prefix}/runs/{{rid}}/results/{{cid}}/override')
     def override(rid:str,cid:int,body:dict,request:Request):
@@ -1048,12 +1098,12 @@ def create_app(config=None,transport=None):
                 raise Failure('override_unsupported','求解验证的结论来自确定性断言，不能人工改判',409)
             feedback=run.get('origin')=='consumer_feedback'
             if feedback and (store.optimization(rid) or {}).get('status')!='awaiting_review':
-                raise Failure('invalid_state','这一轮消费反馈已确认或驳回，不能再修改',409)
+                raise Failure('invalid_state','这一轮用户反馈已确认或驳回，不能再修改',409)
             reference=body.get('reference')
             reference_ok=feedback and isinstance(reference,str) and len(reference)<=4000
             if reference is not None and not reference_ok:
-                raise Failure('override_invalid','只有消费反馈轮次可以补充标准答案，且不超过 4000 字',422)
-            if (owner,rid) in engine.active: raise Failure('run_active','运行中不能改判',409)
+                raise Failure('override_invalid','只有用户反馈轮次可以补充标准答案，且不超过 4000 字',422)
+            if (owner,rid) in engine.resources: raise Failure('run_active','运行中不能改判',409)
             reason=body.get('reason')
             valid_reason=isinstance(reason,str) and 0<len(reason)<=4000
             if not 0<=cid<len(run['cases']) or body.get('verdict') not in ('pass','partial','fail') or not valid_reason:
@@ -1093,12 +1143,12 @@ def create_app(config=None,transport=None):
             return {'deleted':True}
         with engine.guard:
             run=store.get(owner,rid,'runs')
-            if (owner,rid) in engine.active:
+            if (owner,rid) in engine.resources:
                 raise Failure('run_active','评测仍在执行，请先停止评测',409)
             # Interrupted runs are deletable once no question may still be running on consumer's side.
             pending=any(c.get('status') in ('executing','unknown') for c in run['cases'])
             if run['status'] not in ('completed','cancelled','failed') and (run['status'] not in ('interrupted','waiting_auth') or pending):
-                raise Failure('run_active','consumer 侧仍有未对账的提交，请先停止评测，完成对账后再删除',409)
+                raise Failure('run_active','仍有问答等待结果同步，请先停止评测，待同步完成后再删除',409)
             task=store.create(owner,'cleanup_tasks',{'run_id':rid,'workspace_done':False,'data_done':False},rid,identity={'run_id':rid})
             if run.get('managed_workspace') and not task['workspace_done']:
                 try:
@@ -1173,7 +1223,7 @@ def create_app(config=None,transport=None):
         decision=(body or {}).get('decision')
         state=modeling_result.state(store,jobs,owner,run) or {}
         if state.get('status')!='awaiting_review':
-            raise Failure('invalid_state','这一轮消费反馈已确认或驳回',409)
+            raise Failure('invalid_state','这一轮用户反馈已确认或驳回',409)
         now=time.time()
         if decision=='dismiss':
             reason=(body or {}).get('reason')

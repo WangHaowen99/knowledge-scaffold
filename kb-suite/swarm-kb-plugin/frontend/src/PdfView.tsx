@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { hold, readRange, readWhole, tooLarge, type Progress } from './fileStore';
-import { MAX_PREVIEW_BYTES, bboxStyle, type Focus } from './preview';
+import { MAX_PREVIEW_BYTES, bboxStyle, pagesAround, passageBoxes, type Focus, type PdfTextRun } from './preview';
 
 type PdfJs = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 
@@ -33,7 +33,12 @@ export function openPdf(docId: string, ranged: boolean, onProgress?: Progress, o
     `${docId}|pdf`,
     async (stop, progress) => {
       const lib = await pdfjs();
-      const common = { isEvalSupported: false };
+      const common = {
+        isEvalSupported: false,
+        cMapUrl: new URL('pdfjs/cmaps/', document.baseURI).href,
+        cMapPacked: true,
+        standardFontDataUrl: new URL('pdfjs/standard_fonts/', document.baseURI).href,
+      };
       if (!ranged) {
         return lib.getDocument({ ...common, data: await readWhole(docId, stop, progress) }).promise;
       }
@@ -60,7 +65,42 @@ export function openPdf(docId: string, ranged: boolean, onProgress?: Progress, o
 
 type Size = { width: number; height: number };
 
-function Page({ pdf, n, scale, size, active, box }: { pdf: PDFDocumentProxy; n: number; scale: number; size: Size; active: boolean; box: number[] | null }) {
+/** A chunk's place on a page, drawn over the original. */
+export interface ChunkBox {
+  id: string;
+  label: string;
+  page: number;
+  bbox: number[];
+}
+
+interface BoxLayer {
+  boxes: ChunkBox[];
+  active?: string | null;
+  onPick?: (id: string) => void;
+}
+
+const NO_MARKS: number[][] = [];
+
+function Page({
+  pdf,
+  n,
+  scale,
+  size,
+  active,
+  box,
+  layer,
+  marks = NO_MARKS,
+}: {
+  pdf: PDFDocumentProxy;
+  n: number;
+  scale: number;
+  size: Size;
+  active: boolean;
+  box: number[] | null;
+  layer?: BoxLayer;
+  /** a passage found by its text (usePassageMarks), line by line */
+  marks?: number[][];
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [own, setOwn] = useState<Size | null>(null);
   useEffect(() => {
@@ -88,25 +128,98 @@ function Page({ pdf, n, scale, size, active, box }: { pdf: PDFDocumentProxy; n: 
     };
   }, [pdf, n, scale, active]);
   const shown = own ?? size;
-  const hit = box ? bboxStyle(box, scale) : null;
+  const hit = box ? bboxStyle(box, scale, shown) : null;
   return (
     <div className="pdf-page" data-page={n} style={{ width: shown.width, height: shown.height }}>
       <canvas ref={canvas} style={{ width: shown.width, height: shown.height }} />
+      {layer?.boxes
+        .filter((b) => b.page === n)
+        .map((b, i) => {
+          const at = bboxStyle(b.bbox, scale, shown);
+          if (!at) return null;
+          return (
+            <button
+              key={`${b.id}:${i}`}
+              type="button"
+              className={`pdf-chunk ${layer.active === b.id ? 'pdf-chunk-active' : ''}`}
+              style={at}
+              title={`分块 #${b.label}`}
+              onClick={() => layer.onPick?.(b.id)}
+            >
+              <span className="pdf-chunk-label num">{b.label}</span>
+            </button>
+          );
+        })}
       {hit ? <div className="pdf-hit" style={hit} /> : null}
+      {marks.map((m, i) => {
+        const style = bboxStyle(m, scale, shown);
+        return style ? <div key={i} className="pdf-mark" style={style} /> : null;
+      })}
     </div>
   );
 }
 
-/** Pages stacked at the drawer's width; only pages near the view are drawn. */
-export function PdfPages({ pdf, focus }: { pdf: PDFDocumentProxy; focus?: Focus }) {
+type Marks = { page: number; boxes: number[][] };
+
+/**
+ * A passage given as text (no box from the backend): looked up in the text of its page, then the pages next to
+ * it, and marked line by line.
+ */
+function usePassageMarks(pdf: PDFDocumentProxy, focus?: Focus): Marks | null {
+  const [marks, setMarks] = useState<Marks | null>(null);
+  const text = focus?.bbox ? undefined : focus?.text;
+  useEffect(() => {
+    setMarks(null);
+    if (!text) return undefined;
+    let alive = true;
+    void (async () => {
+      for (const n of pagesAround(focus?.page, pdf.numPages)) {
+        const page = await pdf.getPage(n);
+        const viewport = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        const runs = content.items.filter((item): item is PdfTextRun & typeof item => 'str' in item);
+        const boxes = passageBoxes(runs, viewport.transform, text);
+        if (!alive) return;
+        if (boxes) {
+          setMarks({ page: n, boxes });
+          return;
+        }
+      }
+    })().catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [pdf, focus?.page, text]);
+  return marks;
+}
+
+// the pager under the page, and the stage's padding around it
+const BAR_HEIGHT = 48;
+const STAGE_PAD = 20;
+
+/** The pane the original scrolls in: a drawer's or card's body, else the nearest element that scrolls. */
+function scrollerOf(el: HTMLElement | null): HTMLElement | null {
+  const known = el?.closest('.drawer-body') as HTMLElement | null;
+  if (known) return known;
+  for (let cur = el?.parentElement ?? null; cur; cur = cur.parentElement) {
+    const { overflowY } = window.getComputedStyle(cur);
+    if (overflowY === 'auto' || overflowY === 'scroll') return cur;
+  }
+  return null;
+}
+
+/**
+ * One page at a time, as large as fits the pane (width and height), with the pager under it. A place to
+ * show (search evidence) or a picked chunk turns to its page.
+ */
+export function PdfPages({ pdf, focus, layer }: { pdf: PDFDocumentProxy; focus?: Focus; layer?: BoxLayer }) {
   const root = useRef<HTMLDivElement>(null);
   const [base, setBase] = useState<Size | null>(null);
-  const [width, setWidth] = useState(0);
-  const [near, setNear] = useState<Set<number>>(() => new Set([1]));
-  const [current, setCurrent] = useState(1);
+  const [room, setRoom] = useState<Size>({ width: 0, height: 0 });
+  const [current, setCurrent] = useState(() => focus?.page ?? 1);
   const [typed, setTyped] = useState<string | null>(null);
+  const marks = usePassageMarks(pdf, focus);
   const count = pdf.numPages;
-  const scale = base && width ? width / base.width : 1;
 
   useEffect(() => {
     void pdf.getPage(1).then((page) => {
@@ -118,71 +231,53 @@ export function PdfPages({ pdf, focus }: { pdf: PDFDocumentProxy; focus?: Focus 
   useEffect(() => {
     const el = root.current;
     if (!el) return undefined;
-    const measure = () => setWidth(el.clientWidth);
+    const pane = scrollerOf(el);
+    const measure = () => {
+      const height = (pane?.clientHeight ?? window.innerHeight * 0.75) - BAR_HEIGHT - STAGE_PAD * 2;
+      setRoom({ width: Math.max(0, el.clientWidth - STAGE_PAD * 2), height: Math.max(320, height) });
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    if (pane) ro.observe(pane);
     return () => ro.disconnect();
   }, []);
 
-  const scroller = () => root.current?.closest('.drawer-body') as HTMLElement | null;
+  const go = (n: number) => setCurrent(Math.min(count, Math.max(1, n)));
 
-  // pages within a screen of the view are drawn, the rest released
+  // evidence: its page, or the page its passage was found on
   useEffect(() => {
-    const el = root.current;
-    if (!el || !base) return undefined;
-    const io = new IntersectionObserver(
-      (entries) =>
-        setNear((cur) => {
-          const next = new Set(cur);
-          for (const e of entries) {
-            const n = Number((e.target as HTMLElement).dataset.page);
-            if (e.isIntersecting) next.add(n);
-            else next.delete(n);
-          }
-          return next;
-        }),
-      { root: scroller(), rootMargin: '100% 0px' },
-    );
-    el.querySelectorAll('.pdf-page').forEach((p) => io.observe(p));
-    return () => io.disconnect();
-  }, [base, count, scale]);
+    const page = marks?.page ?? focus?.page;
+    if (page) go(page);
+  }, [focus?.page, marks?.page, count]);
 
+  // a chunk picked elsewhere (the chunk list, a search hit): the page it starts on
+  const activeBox = layer?.boxes.find((b) => b.id === layer.active);
   useEffect(() => {
-    const sc = scroller();
-    if (!sc) return undefined;
-    const onScroll = () => {
-      const top = sc.getBoundingClientRect().top + 60;
-      const pages = root.current?.querySelectorAll<HTMLElement>('.pdf-page') ?? [];
-      for (const p of pages) {
-        if (p.getBoundingClientRect().bottom > top) {
-          setCurrent(Number(p.dataset.page));
-          break;
-        }
-      }
-    };
-    sc.addEventListener('scroll', onScroll, { passive: true });
-    return () => sc.removeEventListener('scroll', onScroll);
-  }, [base]);
+    if (activeBox && activeBox.page !== current) go(activeBox.page);
+  }, [activeBox?.id]);
 
-  const go = (n: number, offset = 0) => {
-    const page = root.current?.querySelector<HTMLElement>(`.pdf-page[data-page="${Math.min(count, Math.max(1, n))}"]`);
-    const sc = scroller();
-    if (!page || !sc) return;
-    sc.scrollTop += page.getBoundingClientRect().top - sc.getBoundingClientRect().top - 48 + offset;
-  };
-
-  // evidence: its page, with the box in view
-  useEffect(() => {
-    if (!base || !width || !focus?.page) return;
-    const hit = bboxStyle(focus.bbox, scale);
-    window.requestAnimationFrame(() => go(focus.page as number, hit ? Math.max(0, hit.top - 80) : 0));
-    // scale settles once the width is known
-  }, [base, width, focus?.page, focus?.bbox?.join(',')]);
-
-  const size = base ? { width: base.width * scale, height: base.height * scale } : { width, height: width * 1.3 };
+  const fitWidth = base && room.width ? room.width / base.width : 1;
+  const fitHeight = base && room.height ? room.height / base.height : fitWidth;
+  const scale = Math.min(fitWidth, fitHeight);
+  const size = base ? { width: base.width * scale, height: base.height * scale } : { width: room.width, height: room.width * 1.3 };
   return (
-    <div className="pdf" ref={root}>
+    <div className="pdf pdf-paged" ref={root}>
+      <div className="pdf-stage">
+        {base && room.width ? (
+          <Page
+            key={current}
+            pdf={pdf}
+            n={current}
+            scale={scale}
+            size={size}
+            active
+            box={focus?.page === current ? focus.bbox ?? null : null}
+            layer={layer}
+            marks={marks?.page === current ? marks.boxes : NO_MARKS}
+          />
+        ) : null}
+      </div>
       <div className="pdf-bar">
         <button className="icon-btn" disabled={current <= 1} onClick={() => go(current - 1)} aria-label="上一页">
           <ChevronLeft size={15} />
@@ -205,11 +300,6 @@ export function PdfPages({ pdf, focus }: { pdf: PDFDocumentProxy; focus?: Focus 
           <ChevronRight size={15} />
         </button>
       </div>
-      {base && width
-        ? Array.from({ length: count }, (_, i) => i + 1).map((n) => (
-            <Page key={n} pdf={pdf} n={n} scale={scale} size={size} active={near.has(n)} box={focus?.page === n ? focus.bbox ?? null : null} />
-          ))
-        : null}
     </div>
   );
 }

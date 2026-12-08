@@ -365,10 +365,27 @@ class Store:
         with self.transaction():
             for row in self.db.execute("SELECT * FROM records WHERE kind='runs'").fetchall():
                 body=json.loads(row['body'])
-                if body.get('status') in ('queued','preparing','running','cancelling'):
-                    body['status']='interrupted'
-                    body['message']='服务已重启，请重新授权并对账恢复'
-                    self.db.execute('UPDATE records SET body=?,revision=revision+1 WHERE id=?',(canonical(body),row['id']))
+                if body.get('status') not in ('queued','preparing','running','cancelling'):
+                    continue
+                queued=body['status']=='queued'
+                body['status']='waiting_auth' if queued else 'interrupted'
+                message=('服务已重启，排队任务需要重新授权后再次入队' if queued
+                         else '服务已重启，请重新授权并对账恢复')
+                body['error']={'code':'service_restarted','message':message}
+                self.db.execute('UPDATE records SET body=?,revision=revision+1 WHERE id=?',(canonical(body),row['id']))
+
+    def unsettled_runs(self):
+        """Only local evaluation runs can have Consumer submissions left to reconcile."""
+        with self.lock:
+            rows=self.db.execute("""
+                SELECT owner,id FROM records
+                WHERE kind='runs' AND COALESCE(json_extract(body,'$.origin'),'evaluation')!='consumer_feedback'
+                    AND json_extract(body,'$.status') IN ('interrupted','waiting_auth')
+                    AND EXISTS (SELECT 1 FROM json_each(body,'$.cases') AS entry
+                                WHERE json_extract(entry.value,'$.status') IN ('executing','unknown')
+                                  AND NOT COALESCE(json_extract(entry.value,'$.remote_settled'),0))
+            """).fetchall()
+            return [(row['owner'], self.get(row['owner'],row['id'],'runs')) for row in rows]
 
     def backup(self, target):
         target=Path(target)

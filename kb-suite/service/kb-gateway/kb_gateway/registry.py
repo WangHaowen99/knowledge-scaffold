@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,10 +18,11 @@ CONTRACT = "knowledge-provider/v1"
 WRITE_FEATURES = frozenset({
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url", "documents.delete",
     "documents.reprocess", "documents.cancel", "wiki.write", "questions", "profile", "uploads",
-    "actions", "settings", "folders.delete",
+    "actions", "settings", "folders.delete", "mineru.settings", "media.settings",
 })
 # what a backend declares about its v1.1 mechanisms; handed to the knowledge-base page as is
-DECLARATIONS = ("actions", "views", "settings_schema", "search_options_schema", "export_formats")
+DECLARATIONS = ("actions", "views", "tab_labels", "hide_tabs", "settings_schema", "search_options_schema",
+                "export_formats")
 
 
 class UpstreamError(Exception):
@@ -99,7 +101,7 @@ class Backend:
             return None
         if key == "search_options_schema" and not self.has("search.options"):
             return None
-        if key in {"actions", "views", "export_formats"}:
+        if key in {"actions", "views", "export_formats", "hide_tabs"}:
             return value if isinstance(value, list) else []
         return value if isinstance(value, dict) else None
 
@@ -235,9 +237,13 @@ class Registry:
         # owner of ids without a known prefix; with none configured the default answers (its adapter says 404)
         self._unprefixed = next((b for b in backends if not b.config.id_prefix), self.default)
         self._task: asyncio.Task | None = None
+        # called with each backend that has just become reachable (its first answer, or back after an outage)
+        self.on_ready: list[Callable[[Backend], Awaitable[None]]] = []
 
     @classmethod
-    def from_configs(cls, configs: list[BackendConfig], transport: httpx.AsyncBaseTransport | None = None) -> "Registry":
+    def from_configs(
+        cls, configs: list[BackendConfig], transport: httpx.AsyncBaseTransport | None = None
+    ) -> "Registry":
         backends = [
             Backend(c, httpx.AsyncClient(base_url=c.base_url, transport=transport, trust_env=False))
             for c in configs
@@ -264,11 +270,18 @@ class Registry:
             groups.setdefault(self.route(item_id).id, []).append(item_id)
         return groups
 
+    def authz_ids(self, item_ids: Iterable[str]) -> set[str]:
+        return {item_id for item_id in item_ids if self.route(item_id).config.authz}
+
     def healthy(self) -> list[Backend]:
         return [b for b in self.backends if b.healthy]
 
     async def refresh(self) -> None:
+        was = {b.id: b.healthy for b in self.backends}
         await asyncio.gather(*(b.refresh() for b in self.backends))
+        ready = [b for b in self.backends if b.healthy and not was[b.id]]
+        for listener in self.on_ready:
+            await asyncio.gather(*(listener(b) for b in ready))
 
     async def _loop(self, interval: float) -> None:
         while True:
@@ -291,6 +304,8 @@ def require(backend: Backend, feature: str | None = None) -> None:
     """``feature=None`` checks only health: core operations every backend implements."""
 
     if not backend.healthy:
-        raise UpstreamError(503, "backend_unavailable", f"{backend.config.label} 当前不可用：{backend.last_error}", backend.id)
+        raise UpstreamError(
+            503, "backend_unavailable", f"{backend.config.label} 当前不可用：{backend.last_error}", backend.id
+        )
     if feature and not backend.has(feature):
         raise UpstreamError(501, "unsupported", f"{backend.config.label} 不支持此操作（{feature}）", backend.id)

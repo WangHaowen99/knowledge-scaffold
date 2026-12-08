@@ -17,7 +17,6 @@ from kb_service import jobs
 from kb_service.parsing import (
     AUDIO_TYPES,
     MINERU_IMAGE_TYPES,
-    SUPPORTED_TYPES,
     ParseError,
     ParseResult,
     SourceBlock,
@@ -89,9 +88,14 @@ class FakeMinerU:
             self.in_flight -= 1
             return httpx.Response(
                 200,
-                json={"task_id": task_id, "results": {"scan": {"md_content": self.md, "content_list": json.dumps(self.content_list)}}},
+                json={
+                    "task_id": task_id,
+                    "results": {"scan": {"md_content": self.md, "content_list": json.dumps(self.content_list)}},
+                },
             )
-        return httpx.Response(200, json={"task_id": task_id, "status": self.state_of(task_id), "error": self.error or None})
+        return httpx.Response(
+            200, json={"task_id": task_id, "status": self.state_of(task_id), "error": self.error or None}
+        )
 
 
 @pytest.fixture
@@ -119,8 +123,7 @@ def parse_error(name: str, data: bytes) -> ParseError:
 def test_off_by_default_keeps_images_and_audio_unsupported(configure):
     settings = configure()
     assert not settings.mineru_enabled and not settings.asr_enabled
-    assert supported_types(settings) == SUPPORTED_TYPES
-    assert not SUPPORTED_TYPES & (MINERU_IMAGE_TYPES | AUDIO_TYPES)
+    assert not supported_types(settings) & (MINERU_IMAGE_TYPES | AUDIO_TYPES)
     assert parse_error("photo.png", PNG).code == "unsupported_without_ocr"
     assert parse_error("scan.tif", PNG).code == "unsupported_type"
     assert parse_error("talk.mp3", b"ID3" + b"\x00" * 32).code == "unsupported_type"
@@ -166,7 +169,11 @@ def test_capabilities_declare_image_types_when_mineru_is_on():
 
 
 def test_image_text_comes_from_mineru(mineru):
-    fake = mineru(FakeMinerU(md="# 合成票据\n\n合成编号 KB-0001\n\n![](images/abc.jpg)\n", states=("pending", "processing", "completed")))
+    fake = mineru(
+        FakeMinerU(
+            md="# 合成票据\n\n合成编号 KB-0001\n\n![](images/abc.jpg)\n", states=("pending", "processing", "completed")
+        )
+    )
     result = asyncio.run(parse_file("scan.png", PNG))
     assert "合成编号 KB-0001" in result.markdown and "images/" not in result.markdown
     assert result.engine == "mineru-pipeline" and result.source_blocks == []
@@ -176,6 +183,7 @@ def test_image_text_comes_from_mineru(mineru):
     assert fake.polls == {"task-1": 3}
     form = fake.forms[0]
     assert form_field(form, "backend") == "pipeline" and form_field(form, "parse_method") == "ocr"
+    assert form_field(form, "image_analysis") == "true" and form_field(form, "effort") == ""
     assert form_field(form, "return_images") == "false" and form_field(form, "lang_list") == "ch"
     assert b'name="files"; filename="scan.png"' in form
 
@@ -211,6 +219,7 @@ def test_hybrid_backend_falls_back_to_pipeline(mineru):
     result = asyncio.run(parse_file("scan.png", PNG))
     assert result.engine == "mineru-pipeline" and "Gamma" in result.markdown
     assert [form_field(form, "backend") for form in fake.forms] == ["hybrid-auto-engine", "pipeline"]
+    assert [form_field(form, "effort") for form in fake.forms] == ["high", ""]
 
 
 def test_unreachable_mineru_is_retried_later(mineru):
@@ -293,18 +302,23 @@ async def _scanned_docreader(file_name, file_type, data, *, engine="builtin") ->
 async def _text_docreader(file_name, file_type, data, *, engine="builtin") -> ParseResult:
     page_text = "合成正文段落。" * 20
     markdown = "\n\n".join([page_text] * 3)
-    blocks = [SourceBlock(i * (len(page_text) + 2), i * (len(page_text) + 2) + len(page_text), {"type": "pdf", "page": i + 1}) for i in range(3)]
+    blocks = [
+        SourceBlock(i * (len(page_text) + 2), i * (len(page_text) + 2) + len(page_text), {"type": "pdf", "page": i + 1})
+        for i in range(3)
+    ]
     return ParseResult(markdown=markdown, engine="docreader-builtin", source_blocks=blocks)
 
 
 SCANNED_MD = "# 第一章\n\n第一页的合成正文 Alpha\n\n第二页的合成正文 Beta\n\n<table><tr><td>合成表格 Delta</td></tr></table>\n"
 SCANNED_CONTENT = [
-    {"type": "text", "text": "第一章", "text_level": 1, "page_idx": 0},
-    {"type": "text", "text": "第一页的合成正文 Alpha", "page_idx": 0},
+    {"type": "text", "text": "第一章", "text_level": 1, "page_idx": 0, "bbox": [100, 50, 400, 80]},
+    {"type": "text", "text": "第一页的合成正文 Alpha", "page_idx": 0, "bbox": [100, 120, 900, 200]},
     # Not in md_content; matching its text further down would skip page 2.
-    {"type": "footer", "text": "Delta", "page_idx": 0},
-    {"type": "text", "text": "第二页的合成正文 Beta", "page_idx": 1},
-    {"type": "table", "table_body": "<table><tr><td>合成表格 Delta</td></tr></table>", "page_idx": 2},
+    {"type": "footer", "text": "Delta", "page_idx": 0, "bbox": [100, 950, 300, 980]},
+    {"type": "text", "text": "第二页的合成正文 Beta", "page_idx": 1, "bbox": [120, 100, 880, 160]},
+    # a box outside the page is dropped, the page is kept
+    {"type": "table", "table_body": "<table><tr><td>合成表格 Delta</td></tr></table>", "page_idx": 2,
+     "bbox": [0, 0, 1200, 90]},
 ]
 
 
@@ -316,11 +330,17 @@ def test_scanned_pdf_is_read_again_by_mineru(mineru, monkeypatch):
     assert result.title == "合成扫描件"
     assert result.metadata["ocr_reason"] == "scanned_pdf" and result.metadata["page_count"] == "3"
     assert form_field(fake.forms[0], "parse_method") == "ocr"
-    pages = {b.locator["page"]: result.markdown[b.start : b.end] for b in result.source_blocks}
+    pages: dict[int, str] = {}
+    for b in result.source_blocks:
+        pages[b.locator["page"]] = pages.get(b.locator["page"], "") + result.markdown[b.start: b.end]
     assert sorted(pages) == [1, 2, 3]
     assert pages[1].startswith("# 第一章") and "Alpha" in pages[1]
     assert "Beta" in pages[2] and "Delta" in pages[3]
     assert all(b.locator["type"] == "pdf" for b in result.source_blocks)
+    # each item keeps its box, as fractions of the page
+    assert [b.locator.get("bbox") for b in result.source_blocks] == [
+        [0.1, 0.05, 0.4, 0.08], [0.1, 0.12, 0.9, 0.2], [0.12, 0.1, 0.88, 0.16], None
+    ]
 
 
 def test_text_pdf_stays_with_docreader(mineru, monkeypatch):
@@ -382,8 +402,8 @@ def test_audio_segments_become_timed_lines(asr):
     assert result.markdown == "合成会议录音第一句。\n第二句 Epsilon。"
     assert result.engine == "asr" and result.metadata == {"asr_model": "synthetic-whisper", "language": "zh"}
     assert [(b.start, b.end, b.locator) for b in result.source_blocks] == [
-        (0, 10, {"type": "audio", "start_ms": 0, "end_ms": 2500}),
-        (11, 23, {"type": "audio", "start_ms": 2500, "end_ms": 5250}),
+        (0, 10, {"type": "audio", "time_start": 0.0, "time_end": 2.5}),
+        (11, 23, {"type": "audio", "time_start": 2.5, "time_end": 5.25}),
     ]
     assert seen["url"] == "https://asr.example.com/v1/audio/transcriptions"
     assert seen["auth"] == f"Bearer {key}"

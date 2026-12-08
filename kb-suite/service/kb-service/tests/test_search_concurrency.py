@@ -1,3 +1,5 @@
+# Tests intentionally inspect internal state and error paths.
+# pylint: disable=protected-access
 """Concurrent searches: query embeddings, question legs and the database pool (no database or model needed)."""
 
 from __future__ import annotations

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "package_type": "extension",
+  "package": {
+    "id": "kb-onto-settings",
+    "version": "0.1.1",
+    "domain": "agentserver"
+  },
+  "display": {
+    "name": { "zh": "本体包智能体", "en": "Ontology agents" },
+    "description": {
+      "zh": "设置里管理三方智能体与共用设置；把会话选中的知识库、本体包交给 Jiuwen。",
+      "en": "Manages third-party agents and shared settings; hands the session's knowledge bases and package to Jiuwen."
+    },
+    "tags": [{ "zh": "本体包", "en": "Ontology" }, { "zh": "设置", "en": "Settings" }],
+    "avatar": "assets/avatar.png",
+    "events": [
+      { "name": "prompt.context", "description": { "zh": "把会话选中的知识库、本体包加进用户消息", "en": "Adds the session's knowledge bases and package to the user message" } }
+    ]
+  },
+  "extensions": [
+    { "id": "kb-onto-settings", "runtime": "backend", "module": "kb_onto_settings/extension.py" }
+  ],
+  "ui": { "apiVersion": 1, "items": [] }
+}

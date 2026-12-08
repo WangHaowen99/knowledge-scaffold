@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 # Build the Loop Forest service image: service/lf-service (this repo) on top of
-# agent-solution's loop-forest module.
+# agent-solution's loop-forest module, fetched from its remote repository (../sources.sh).
 #
 # Needs agent-core-java, agent-runtime-java and agent-core-ext-* already in the
-# kbs-m2 Maven volume, i.e. run ./kbsuite.sh build-da first with the same refs.
+# kbs-m2 Maven volume, i.e. run ./kbsuite.sh build-da first with the same commits:
+# LF_SOLUTION_REF, or DA_SOLUTION_REF, pins the agent-solution commit (default: the branch's latest).
 # Output: image kb-suite/loop-forest:<solution commit> (+ :current).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-SOLUTION_REPO="${DA_SOLUTION_REPO:?set DA_SOLUTION_REPO to an agent-solution clone}"
-REF="${LF_SOLUTION_REF:-${DA_SOLUTION_REF:-origin/common}}"
+# shellcheck source=../sources.sh
+. "$HERE/../sources.sh"
+source_defaults
 WORK="${LF_BUILD_DIR:-/tmp/lf-build}"
 
-git -C "$SOLUTION_REPO" fetch -q origin common:refs/remotes/origin/common
-solution="$(git -C "$SOLUTION_REPO" rev-parse --short "$REF")"
+DA_SOLUTION_REF="${LF_SOLUTION_REF:-${DA_SOLUTION_REF:-}}"
+solution=$(solution_commit)
 rm -rf "$WORK" && mkdir -p "$WORK/agent-solution"
-git -C "$SOLUTION_REPO" archive "$solution" pom.xml common/agents/loop-forest | tar -x -C "$WORK/agent-solution"
+export_source solution "$solution" "$WORK/agent-solution" pom.xml common/agents/loop-forest
+solution=${solution:0:9}
 cp -r "$ROOT/service/lf-service" "$WORK/lf-service"
 rm -rf "$WORK/lf-service/target"
 

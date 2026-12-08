@@ -24,8 +24,11 @@ MIN_CHUNK_CHARS = 20
 CONTEXT_CHARS = 600
 QUESTION_TYPES = {"text", "table"}
 
-PROMPT = """You are a question generation assistant optimizing for search retrieval. Your goal is to generate the questions that <main_content> can BEST answer — the questions a user would ask when they truly need this information.
-Note: <surrounding_context> (if present) is only for helping you understand <main_content> better. Generate questions ONLY about <main_content>.
+PROMPT = """You are a question generation assistant optimizing for search retrieval. Your goal is to generate \
+the questions that <main_content> can BEST answer — the questions a user would ask when they truly need this \
+information.
+Note: <surrounding_context> (if present) is only for helping you understand <main_content> better. Generate \
+questions ONLY about <main_content>.
 
 {context}
 <main_content>
@@ -36,7 +39,8 @@ Document name: {doc_name}
 
 ## Question Quality Rules
 - Focus on questions where this content provides a COMPLETE or SUBSTANTIAL answer, not just a passing mention
-- Prioritize questions about the main theme, key concepts, how-tos, and conclusions — NOT trivial details or isolated facts
+- Prioritize questions about the main theme, key concepts, how-tos, and conclusions — NOT trivial details or \
+isolated facts
 - Each question must be self-contained: NO pronouns or references (e.g. "it", "this", "该文档"); use specific names
 - Questions should reflect real user search intent, within 30 words each
 
@@ -87,6 +91,10 @@ def build_prompt(title: str, chunk: dict, prev: dict | None, nxt: dict | None, c
         count=cfg.questions.count,
         language=cfg.language,
     )
+
+
+def enabled(cfg: KbConfig) -> bool:
+    return cfg.questions.enabled and cfg.indexing.rag_enabled
 
 
 async def _load(doc_id: str, attempt: int) -> dict:
@@ -143,15 +151,28 @@ async def store_questions(doc: dict, questions: dict[str, list[str]], *, replace
                 await conn.execute(
                     "DELETE FROM chunk_questions WHERE chunk_id = ANY($1::text[])", list(questions)
                 )
-            await conn.executemany(
+            # one statement: without a mutable segment each statement writes its own BM25 segment
+            await conn.execute(
                 "INSERT INTO chunk_questions (id, tenant_id, kb_id, document_id, chunk_id, seq, question,"
                 " embedding, dimension)"
-                " SELECT $1, $2, $3, $4, $5, $6, $7, $8::halfvec, $9"
-                " WHERE EXISTS (SELECT 1 FROM chunks WHERE id = $5)",
+                " SELECT r.id, $2, $3, $4, r.chunk_id, r.seq, r.question, r.embedding::halfvec, r.dimension"
+                " FROM jsonb_to_recordset($1::jsonb) AS r(id text, chunk_id text, seq integer, question text,"
+                " embedding text, dimension integer)"
+                " WHERE EXISTS (SELECT 1 FROM chunks WHERE id = r.chunk_id)",
                 [
-                    (qid, doc["tenant_id"], doc["kb_id"], doc["id"], chunk_id, seq, q, vector_literal(vec), len(vec))
+                    {
+                        "id": qid,
+                        "chunk_id": chunk_id,
+                        "seq": seq,
+                        "question": q,
+                        "embedding": vector_literal(vec),
+                        "dimension": len(vec),
+                    }
                     for (qid, chunk_id, seq, q), vec in zip(rows, vectors)
                 ],
+                doc["tenant_id"],
+                doc["kb_id"],
+                doc["id"],
             )
             total = await conn.fetchval("SELECT count(*) FROM chunk_questions WHERE document_id = $1", doc["id"])
             await conn.execute(
@@ -165,7 +186,7 @@ async def handle_questions(job: jobs.Job) -> None:
     attempt = int(job.payload["attempt"])
     doc = await _load(doc_id, attempt)
     cfg = doc_config(doc)
-    if not (cfg.questions.enabled and cfg.indexing.rag_enabled):
+    if not enabled(cfg):
         await db.pool().execute(
             "UPDATE documents SET question_status = 'none' WHERE id = $1 AND attempt = $2", doc_id, attempt
         )

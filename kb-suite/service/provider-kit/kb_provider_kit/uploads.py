@@ -1,8 +1,8 @@
 """Chunked upload sessions for adapters (contract feature ``uploads``).
 
-Parts are kept on the adapter's local disk; ``assemble`` checks size and
-sha256 and returns the whole file, which the adapter then ingests the way its
-backend accepts files.
+Parts are kept on the adapter's local disk; ``assemble_file`` joins them into one file on that disk while checking
+size and sha256, so an adapter can hand a large file (a video) to its backend without holding it in memory;
+``assemble`` returns the bytes for backends that take them whole.
 """
 
 from __future__ import annotations
@@ -76,21 +76,33 @@ class UploadStore:
         (self._dir(upload_id) / f"{index:06d}").write_bytes(data)
         return {"upload_id": upload_id, "index": index, "size": len(data)}
 
-    def assemble(self, upload_id: str) -> tuple[dict, bytes]:
-        """(session meta, file bytes); call ``drop`` once the file is ingested."""
+    def assemble_file(self, upload_id: str) -> tuple[dict, Path]:
+        """(session meta, the whole file on disk), one part in memory at a time; call ``drop`` once it is ingested."""
 
         meta = self._meta(upload_id)
         folder = self._dir(upload_id)
-        parts = []
         for index in range(meta["part_count"]):
-            part = folder / f"{index:06d}"
-            if not part.exists():
+            if not (folder / f"{index:06d}").exists():
                 raise ProviderError(400, "missing_part", f"缺少分块 {index}")
-            parts.append(part.read_bytes())
-        data = b"".join(parts)
-        if len(data) != meta["file_size"] or (meta["sha256"] and hashlib.sha256(data).hexdigest() != meta["sha256"]):
+        whole = folder / "assembled"
+        digest = hashlib.sha256()
+        size = 0
+        with whole.open("wb") as out:
+            for index in range(meta["part_count"]):
+                data = (folder / f"{index:06d}").read_bytes()
+                digest.update(data)
+                size += len(data)
+                out.write(data)
+        if size != meta["file_size"] or (meta["sha256"] and digest.hexdigest() != meta["sha256"]):
+            whole.unlink(missing_ok=True)
             raise ProviderError(400, "checksum_mismatch", "文件大小或校验值不匹配")
-        return meta, data
+        return meta, whole
+
+    def assemble(self, upload_id: str) -> tuple[dict, bytes]:
+        """(session meta, file bytes); call ``drop`` once the file is ingested."""
+
+        meta, whole = self.assemble_file(upload_id)
+        return meta, whole.read_bytes()
 
     def drop(self, upload_id: str) -> None:
         shutil.rmtree(self._dir(upload_id), ignore_errors=True)

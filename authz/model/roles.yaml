@@ -1,0 +1,117 @@
+schema_version: 1
+
+# scope → 写入关系 / 判定关系。权限点依赖在被判定的资源上计算。
+permissions:
+  space.meta:
+    category: 管理
+    scopes: {space: {grant: p_meta, check: meta}}
+    requires: []
+  space.asset.create:
+    category: 管理
+    scopes: {space: {grant: p_asset_create, check: asset_create}}
+    requires: []
+  space.configure:
+    category: 管理
+    scopes: {space: {grant: p_configure, check: configure}}
+    requires: []
+  space.grant:
+    category: 授权
+    scopes: {space: {grant: p_grant, check: grant}}
+    requires: []
+  space.delete:
+    category: 管理
+    scopes: {space: {grant: p_delete, check: delete}}
+    requires: []
+  kb.meta:
+    category: 管理
+    scopes: {kb: {grant: p_meta, check: meta}, space: {grant: p_kb_meta, check: kb_meta}}
+    requires: []
+  kb.retrieve:
+    category: 数据
+    scopes: {kb: {grant: p_retrieve, check: retrieve}, space: {grant: p_retrieve, check: retrieve}}
+    requires: []
+  kb.view:
+    category: 数据
+    scopes: {kb: {grant: p_view, check: view}, space: {grant: p_view, check: view}}
+    requires: []
+  kb.export:
+    category: 数据
+    scopes: {kb: {grant: p_export, check: export}, space: {grant: p_export, check: export}}
+    requires: [kb.view]
+  kb.write:
+    category: 数据
+    scopes: {kb: {grant: p_write, check: write}, space: {grant: p_write, check: write}}
+    requires: []
+  kb.configure:
+    category: 管理
+    scopes: {kb: {grant: p_configure, check: configure}, space: {grant: p_kb_configure, check: kb_configure}}
+    requires: []
+  kb.grant:
+    category: 授权
+    scopes: {kb: {grant: p_grant, check: grant}, space: {grant: p_kb_grant, check: kb_grant}}
+    requires: []
+  kb.delete:
+    category: 管理
+    scopes: {kb: {grant: p_delete, check: delete}, space: {grant: p_kb_delete, check: kb_delete}}
+    requires: []
+  agent.invoke:
+    category: 数据
+    scopes: {agent: {grant: p_invoke, check: invoke}}
+    requires: []
+
+preset_roles:
+  owner:
+    name: 所有者
+    permissions: [space.meta, space.asset.create, space.configure, space.grant, space.delete,
+                  kb.meta, kb.retrieve, kb.view, kb.export, kb.write, kb.configure, kb.grant, kb.delete]
+  manager:
+    name: 管理者
+    permissions: [space.meta, space.asset.create, space.configure, kb.meta, kb.configure]
+  editor:
+    name: 编辑者
+    permissions: [space.meta, kb.meta, kb.retrieve, kb.view, kb.export, kb.write]
+  reader:
+    name: 读者
+    permissions: [space.meta, kb.meta, kb.retrieve, kb.view, kb.export]
+  asker:
+    name: 问答者
+    permissions: [space.meta, kb.meta, kb.retrieve]
+
+custom_roles:
+  wk_admin:
+    name: 管理员
+    source: wk
+    resource_type: space
+    # 设计 §3.5 约束 10 的例外：工作空间管理员可以共享本空间的任何库。
+    permissions: [space.meta, space.asset.create, kb.meta, kb.retrieve, kb.view, kb.export,
+                  kb.write, kb.configure, kb.delete, kb.grant]
+  wk_editor:
+    name: 编辑
+    source: wk
+    resource_type: space
+    permissions: [space.meta, space.asset.create, kb.meta, kb.retrieve, kb.view, kb.export]
+  wk_visitor:
+    name: 访客
+    source: wk
+    resource_type: space
+    permissions: [space.meta, kb.meta, kb.retrieve, kb.view]
+  wk_creator:
+    name: 创建者
+    source: wk
+    resource_type: kb
+    # 设计 §3.5 约束 10 的例外：编辑及以上可共享自己创建的库。
+    permissions: [kb.meta, kb.write, kb.configure, kb.delete, kb.grant]
+  wk_share_viewer:
+    name: 只读
+    source: wk
+    permissions: [space.meta, kb.meta, kb.retrieve, kb.view]
+  wk_share_editor:
+    name: 编辑
+    source: wk
+    resource_type: kb
+    permissions: [kb.meta, kb.retrieve, kb.view, kb.export, kb.write]
+  wk_share_admin:
+    name: 管理员
+    source: wk
+    resource_type: kb
+    permissions: [kb.meta, kb.retrieve, kb.view, kb.export, kb.write, kb.configure]

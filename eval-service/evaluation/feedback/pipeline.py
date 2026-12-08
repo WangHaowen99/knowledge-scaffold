@@ -336,7 +336,7 @@ class Pipeline:
         day = datetime.fromtimestamp(now, CHINA).strftime('%m-%d')
         run = self.store.create(owner, 'runs', dict(
             origin='consumer_feedback', status='collecting', phase='collecting', package_ref=ref, base_ref=dict(ref),
-            source={'mode': 'none'}, cases=[], eval_set_name=f'消费反馈 · {day} 起', data_source_name='消费服务真实问答',
+            source={'mode': 'none'}, cases=[], eval_set_name=f'用户反馈 · {day} 起', data_source_name='用户实际问答',
             created_at=now, judge=None, feedback={'clusters': [], 'last_included': now, 'stats': {}}))
         return owner, run
 
@@ -382,7 +382,7 @@ class Pipeline:
                             window={'from': min((m['received'] for m in members), default=now),
                                     'to': max((m['received'] for m in members), default=now)})
             run.update(status='completed', phase='finished', finished_at=now, updated_at=now, cases=cases, feedback=feedback,
-                       eval_set_name='消费反馈 · ' + ' 至 '.join(sorted({datetime.fromtimestamp(feedback['window'][key], CHINA)
+                       eval_set_name='用户反馈 · ' + ' 至 '.join(sorted({datetime.fromtimestamp(feedback['window'][key], CHINA)
                                                                      .strftime('%m-%d') for key in ('from', 'to')})))
             run = self.store.save(owner, run['id'], run)
             for index, value in evidence.items():
@@ -432,7 +432,7 @@ class Pipeline:
                 'answer': qa.get('answer', ''), 'status': 'settled',
                 'judgement': {'verdict': verdict, 'reason': reason[:4000], 'source': 'consumer_feedback'},
                 'trace': {'status': 'complete' if evidence else 'unavailable', 'tool_calls': evidence.get('tool_event_total') or len(events),
-                          'tool_failures': failures, **({} if evidence else {'error': '消费侧未附带工具调用证据'})},
+                          'tool_failures': failures, **({} if evidence else {'error': '反馈未附带工具调用证据'})},
                 'feedback_meta': {'original_question': qa.get('question', '') if derived.get('question') != qa.get('question') else '',
                                   'kind': kind, 'users': cluster['distinct_users'], 'latest': cluster['latest_signal'],
                                   'cluster_id': cluster['cluster_id'], 'mostly_upvoted': bool(cluster['body'].get('mostly_upvoted'))}}

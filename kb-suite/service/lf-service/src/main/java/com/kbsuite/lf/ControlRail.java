@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
 
 import com.openjiuwen.core.singleagent.rail.AgentCallbackContext;
@@ -14,7 +18,6 @@ import java.util.Map;
  * the model call or tool that is already running.
  */
 final class ControlRail extends AgentRail {
-
     private final LfTask task;
     private final boolean bindSteering;
 

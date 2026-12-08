@@ -1,5 +1,5 @@
 import { useViewState } from './viewState.js';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   ACTIVE,
   RUN_TYPES,
@@ -10,13 +10,12 @@ import {
   packageName,
   packageVersions,
   passRate,
-  phaseName,
   resultCounts,
   runStartTime,
   scoreText,
   shortId,
 } from './domain.js';
-import { Badge, Button, Empty, Heading, Icon, Progress, ResultBar, Segmented, Skeleton } from './ui.jsx';
+import { Badge, Button, Empty, Heading, Icon, ResultBar, Segmented, Skeleton } from './ui.jsx';
 
 // The table scrolls inside a clipped panel, so an open row menu is placed against the window instead, opening
 // upwards when there is no room below; scrolling or resizing closes it rather than leaving it behind.
@@ -67,6 +66,60 @@ const FILTERS = {
   ended: (r) => ['completed', 'failed', 'cancelled'].includes(r.status),
 };
 
+function CreateTaskButton({ navigate }) {
+  const [open, setOpen] = useState(false);
+  const container = useRef(null);
+  const trigger = useRef(null);
+  const optionsId = useId();
+
+  useEffect(() => {
+    if (!open) return undefined;
+    function closeOutside(event) {
+      if (!container.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [open]);
+
+  return (
+    <div
+      className="task-create"
+      ref={container}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}
+      onKeyDown={(event) => {
+        if (open && event.key === 'Escape') {
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <Button
+        ref={trigger}
+        variant="primary"
+        icon="plus"
+        aria-expanded={open}
+        aria-controls={optionsId}
+        onClick={() => setOpen(!open)}
+      >
+        新建评测任务
+        <span aria-hidden="true">▾</span>
+      </Button>
+      <div id={optionsId} className="task-create-options" hidden={!open}>
+        <button type="button" onClick={() => navigate('/new')}>
+          {RUN_TYPES.data}
+          <small>根据参考答案评估问答结果</small>
+        </button>
+        <button type="button" onClick={() => navigate('/new?run_type=solver')}>
+          {RUN_TYPES.solver}
+          <small>验证求解工具调用与结果</small>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // The newest run's result: score and pass rate once it stopped, judging progress while it runs.
 function ResultCell({ run }) {
   const counts = resultCounts(run.summary),
@@ -100,8 +153,7 @@ function ResultCell({ run }) {
 export function TaskCenter({ runs, loading, navigate, lastSync, searchState, setSearchState, onAction }) {
   const [tab, setTab] = useViewState('task_tab', 'all'),
     [search, setSearch] = useViewState('task_search', '');
-  const active = runs.filter((r) => ACTIVE.has(r.status)),
-    [more, setMore] = useViewState('task_limit', 20);
+  const [more, setMore] = useViewState('task_limit', 20);
   const visible = runs.filter(
     (r) =>
       (FILTERS[tab] || FILTERS.all)(r) &&
@@ -114,34 +166,14 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
     if (value.search !== undefined) setSearch(value.search);
     setMore(20);
   };
-  const first = active[0];
   return (
     <>
       <Heading
         title="评测任务"
-        actions={
-          <><Button icon="plus" variant="primary" onClick={() => navigate('/new')}>新建数据评测</Button>
-          <Button onClick={() => navigate('/new?run_type=solver')}>新建求解验证</Button></>
-        }
+        actions={runs.length > 0 && <CreateTaskButton navigate={navigate} />}
       >
         你发起的知识包评测，同一知识包的多次评测合并为一行。用户提交的问题在「用户反馈」中查看。
       </Heading>
-      {first && (
-        <section className="panel running-banner">
-          <Badge tone="blue">{active.length > 1 ? `${active.length} 个进行中` : '进行中'}</Badge>
-          <div className="running-name">
-            <b>
-              {packageName(first)} <span className="version-tag">{packageVersions(first).base || '—'}</span>
-            </b>
-            <small>{phaseName(first)}</small>
-          </div>
-          <Progress value={first.summary.judged / (first.summary.planned || 1)} />
-          <span className="tabular">
-            <b>{first.summary.judged}</b> / {first.summary.planned} 已判分
-          </span>
-          <Button onClick={() => navigate(`/runs/${first.id}`)}>查看进度</Button>
-        </section>
-      )}
       <div className="list-toolbar">
         <Segmented
           label="按状态筛选"
@@ -164,7 +196,7 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
           />
         </label>
       </div>
-      <section className="panel table-panel">
+      <section className={runs.length ? 'panel table-panel' : 'panel table-panel empty-task-panel'}>
         {loading && !runs.length ? (
           <Skeleton />
         ) : !visible.length ? (
@@ -174,13 +206,11 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
               runs.length ? (
                 <Button onClick={() => update({ tab: 'all', search: '' })}>清除筛选</Button>
               ) : (
-                <Button variant="primary" icon="plus" onClick={() => navigate('/new')}>
-                  新建评测
-                </Button>
+                <CreateTaskButton navigate={navigate} />
               )
             }
           >
-            {runs.length ? '调整筛选条件后再看看。' : '选择知识包、数据源和评测集，开始第一次评测。'}
+            {runs.length ? '调整筛选条件后再看看。' : '选择评测类型，开始创建第一条任务。'}
           </Empty>
         ) : (
           <div className="table-scroll">
@@ -198,7 +228,7 @@ export function TaskCenter({ runs, loading, navigate, lastSync, searchState, set
                 {visible.slice(0, more).map((run) => {
                   const start = runStartTime(run),
                     handled = optimizationState(run),
-                    status = STATUS[run.status];
+                    status = run.case_wait ? ['等待用例名额', 'amber'] : STATUS[run.status];
                   return (
                     <tr key={run.id} className="clickable" onClick={() => navigate(`/runs/${run.id}`)}>
                       <td data-label="知识包">

@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from .. import auth, db, documents, jobs, kb_config
+from .. import auth, db, documents, folders, jobs, kb_config
 from ..wiki import jobs as wiki_jobs
 from ..wiki import store
 from .common import Caller, need
@@ -64,7 +64,7 @@ async def wiki_status(kb_id: str, caller: Caller = Depends(need(auth.CAP_RETRIEV
 @router.get("/pages")
 async def list_pages(
     kb_id: str,
-    type: str | None = Query(None, pattern="^(summary|entity|concept|index)$"),
+    page_type: str | None = Query(None, alias="type", pattern="^(summary|entity|concept|index)$"),
     q: str | None = None,
     limit: int = Query(200, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -81,12 +81,12 @@ async def list_pages(
         " ORDER BY CASE page_type WHEN 'index' THEN 0 WHEN 'summary' THEN 1 ELSE 2 END, title"
         " LIMIT $4 OFFSET $5",
         kb_id,
-        type,
+        page_type,
         q,
         limit,
         offset,
     )
-    total = await db.pool().fetchval(f"SELECT count(*) FROM wiki_pages{where}", kb_id, type, q)
+    total = await db.pool().fetchval(f"SELECT count(*) FROM wiki_pages{where}", kb_id, page_type, q)
     return {"items": [dict(r) for r in rows], "total": int(total or 0)}
 
 
@@ -96,7 +96,7 @@ async def get_page(kb_id: str, slug: str, caller: Caller = Depends(need(auth.CAP
     page = await _page_or_404(kb_id, slug)
     related = await store.get_many(kb_id, list({*page["out_links"], *page["in_links"]}))
     docs = await db.pool().fetch(
-        "SELECT id, title, file_name FROM documents WHERE id = ANY($1::text[]) AND deleted_at IS NULL",
+        "SELECT id, title, file_name, folder_path FROM documents WHERE id = ANY($1::text[]) AND deleted_at IS NULL",
         page["source_doc_ids"],
     )
 
@@ -107,7 +107,7 @@ async def get_page(kb_id: str, slug: str, caller: Caller = Depends(need(auth.CAP
     page.pop("title_norm", None)
     page["links_to"] = [ref(s) for s in page["out_links"]]
     page["linked_from"] = [ref(s) for s in page["in_links"]]
-    page["sources"] = [dict(d) for d in docs]
+    page["sources"] = [{**d, "folder_path": folders.norm(d["folder_path"])} for d in map(dict, docs)]
     page["revisions"] = await store.revisions(page["id"])
     return page
 
@@ -148,21 +148,34 @@ async def graph(
     limit: int = Query(300, ge=1, le=2000),
     caller: Caller = Depends(need(auth.CAP_RETRIEVE)),
 ) -> dict:
-    """Pages as nodes and ``[[...]]`` links as edges; ``center`` limits to one page and its neighbours."""
+    """Pages as nodes and ``[[...]]`` links as edges, by degree.
+
+    ``center`` comes first, then its neighbours, then the rest fill up to ``limit``,
+    so a page outside the top by degree can still be centred.
+    """
 
     await caller.check_kb(kb_id)
+    near: list[str] = []
+    if center:
+        links = await db.pool().fetchrow(
+            "SELECT out_links, in_links FROM wiki_pages WHERE kb_id = $1 AND slug = $2 AND deleted_at IS NULL",
+            kb_id,
+            center,
+        )
+        if links is None:
+            center = None
+        else:
+            near = [*links["out_links"], *links["in_links"]]
     rows = await db.pool().fetch(
         "SELECT slug, title, page_type, out_links, cardinality(in_links) + cardinality(out_links) AS degree"
-        " FROM wiki_pages WHERE kb_id = $1 AND deleted_at IS NULL AND page_type <> 'index'"
-        " ORDER BY degree DESC LIMIT $2",
+        " FROM wiki_pages WHERE kb_id = $1 AND deleted_at IS NULL AND (page_type <> 'index' OR slug = $3)"
+        " ORDER BY slug = $3 DESC NULLS LAST, slug = ANY($4::text[]) DESC, degree DESC, slug LIMIT $2",
         kb_id,
         limit,
+        center,
+        near,
     )
     pages = {r["slug"]: r for r in rows}
-    if center and center in pages:
-        keep = {center, *pages[center]["out_links"]}
-        keep |= {s for s, r in pages.items() if center in r["out_links"]}
-        pages = {s: r for s, r in pages.items() if s in keep}
     nodes = [
         {"slug": s, "title": r["title"], "page_type": r["page_type"], "degree": int(r["degree"])}
         for s, r in pages.items()
@@ -189,4 +202,3 @@ async def finalize_now(kb_id: str, caller: Caller = Depends(need(auth.CAP_MANAGE
     async with db.pool().acquire() as conn:
         await jobs.enqueue_kb_once(conn, jobs.KIND_WIKI_FINALIZE, kb_id, delay_s=0)
     return {"queued": 1}
-

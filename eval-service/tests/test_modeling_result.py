@@ -94,11 +94,12 @@ def test_a_run_without_a_report_cannot_be_written_back(service):
     client, app, deps, modeling, verdicts = service
     record = start(client, preparation(client), [('Synthetic question', '2')], 'run_no_report')
     settled(client, record['id'])
-    owner = app.state.store.db.execute('SELECT owner FROM records WHERE id=?', (record['id'],)).fetchone()[0]
-    app.state.store.db.execute('DELETE FROM optimizations')
-    app.state.store.db.execute('DELETE FROM artifacts')
-    app.state.store.db.commit()
-    assert app.state.store.optimization(record['id']) is None and owner
+    store = app.state.store
+    with store.transaction():
+        owner = store.db.execute('SELECT owner FROM records WHERE id=?', (record['id'],)).fetchone()[0]
+        store.db.execute('DELETE FROM optimizations')
+        store.db.execute('DELETE FROM artifacts')
+    assert store.optimization(record['id']) is None and owner
     published(deps)
     response = write_back(client, record['id'], release_id='release_demo_next')
     assert response.status_code == 409 and response.json()['code'] == 'invalid_state'

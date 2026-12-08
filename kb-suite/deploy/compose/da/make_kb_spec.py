@@ -6,7 +6,7 @@ reprocess_document in knowledge-service.engine.json. kb-service implements
 all five, so this merges them into one spec (taken verbatim from the DA
 source being deployed, so schemas and header parameters stay DA's own).
 
-usage: make_kb_spec.py <openapi dir from DA resources> <output.json>
+usage: make_kb_spec.py <openapi dir: agent-solution common/agents/deepanalyze-java/DeepAnalyze/openapi> <output.json>
 """
 
 from __future__ import annotations

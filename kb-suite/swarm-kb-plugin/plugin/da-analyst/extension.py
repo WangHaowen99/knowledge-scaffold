@@ -20,6 +20,12 @@ Environment:
     DA_ANALYST_HISTORY_DIR            where conversation transcripts are kept
     DA_ANALYST_FILES_DIR              where files DA pushes are kept, one directory per conversation
                                       (default ``files`` next to the history directory)
+
+With Swarm's trust mode on, the page's connection carries the signed-in user's
+principal token (``swarm_trust.py``): conversations and pushed files are kept
+under that user's own directory (``history/<user>/``, ``files/<user>/``), the
+knowledge-base list is the user's, and the harness is handed the principal so it
+binds DA's session to the user at kb-gateway. Without it nothing changes.
 """
 
 from __future__ import annotations
@@ -27,7 +33,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import importlib
+import importlib.util
 import json
 import logging
 import os
@@ -48,6 +56,17 @@ from jiuwenswarm.extensions.sdk import (
 
 logger = logging.getLogger(__name__)
 
+
+def _load_sibling(name: str) -> Any:
+    """A module next to this file; loaded by path because the host imports extension.py on its own."""
+    spec = importlib.util.spec_from_file_location(f"{__name__}_{name}", Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+trust = _load_sibling("swarm_trust")
+
 # Engines the page can drive. Each speaks DA-java's /api/agents; its settings use the prefix
 # (``<prefix>BASE_URL``, ``<prefix>ENGINE_SECRET``, ``<prefix>TENANT_ID``).
 ENGINES: dict[str, dict[str, str]] = {
@@ -59,6 +78,8 @@ ENGINES: dict[str, dict[str, str]] = {
 DEFAULT_ENGINE = "deepanalyze"
 
 PLUGIN_ID = "da-analyst"
+# this page only lists knowledge bases; the harness asks for its own token as agent:<engine>
+DELEGATION = trust.DelegationSource(f"plugin:{PLUGIN_ID}", "kb:read")
 WS_PATH = "/ws/plugins/da-analyst"
 MAX_TEXT = 20000
 # an output assembled from deltas is kept up to this size in the transcript
@@ -243,9 +264,13 @@ class PageInteractions:
         elif msg.get("decline"):
             future.set_result(UserInputResponse(request_id=request_id, status=InteractionResponseStatus.DECLINED))
         else:
-            future.set_result(UserInputResponse(
-                request_id=request_id, status=InteractionResponseStatus.COMPLETED, content=str(msg.get("content") or ""),
-            ))
+            future.set_result(
+                UserInputResponse(
+                    request_id=request_id,
+                    status=InteractionResponseStatus.COMPLETED,
+                    content=str(msg.get("content") or ""),
+                )
+            )
         return request
 
     async def cancel(self, request_id: str, *, reason: Any = None) -> None:
@@ -268,19 +293,38 @@ class PageInteractions:
                           "reason": getattr(reason, "value", str(reason))})
 
 
-def _history_dir() -> Path:
-    """Under the instance's data root, so several Swarm instances on one host keep separate histories."""
+def _history_dir(owner: str = "") -> Path:
+    """Under the instance's data root, so several Swarm instances on one host keep separate histories.
+
+    A signed-in user's conversations are in a directory of their own; ``owner`` "" is the shared directory
+    of a deployment without sign-in (and of what was kept before it was turned on).
+    """
     explicit = os.getenv("DA_ANALYST_HISTORY_DIR")
     if explicit:
-        return Path(explicit)
-    root = os.getenv("JIUWENSWARM_DATA_DIR") or str(Path.home() / ".jiuwenswarm")
-    return Path(root) / "da-analyst" / "history"
+        base = Path(explicit)
+    else:
+        root = os.getenv("JIUWENSWARM_DATA_DIR") or str(Path.home() / ".jiuwenswarm")
+        base = Path(root) / "da-analyst" / "history"
+    return base / trust.dir_name(owner) if owner else base
 
 
-def _files_dir(host_session_id: str) -> Path:
+def _files_dir(host_session_id: str, owner: str = "") -> Path:
     """Where the harness puts the files DA pushes in one conversation (its working directory)."""
     explicit = os.getenv("DA_ANALYST_FILES_DIR")
-    return (Path(explicit) if explicit else _history_dir().parent / "files") / host_session_id
+    base = Path(explicit) if explicit else _history_dir().parent / "files"
+    return (base / trust.dir_name(owner) if owner else base) / host_session_id
+
+
+def _live_key(owner: str, host_session_id: str) -> str:
+    """Live conversations, locks and checkpoints are per user: the same id from another user is another one."""
+    return f"{trust.dir_name(owner)}/{host_session_id}" if owner else host_session_id
+
+
+def _harness_session(owner: str, host_session_id: str) -> str:
+    """The host session id the harness sees; DA's session id is derived from it, so users never share one."""
+    if not owner:
+        return host_session_id
+    return f"u{hashlib.sha256(owner.encode('utf-8')).hexdigest()[:12]}-{host_session_id}"
 
 
 def _plain_file_name(name: str) -> bool:
@@ -290,7 +334,7 @@ def _plain_file_name(name: str) -> bool:
     return not name.startswith(".") and "\x00" not in name
 
 
-def read_pushed_file(host_session_id: str, name: str, offset: int) -> dict[str, Any]:
+def read_pushed_file(host_session_id: str, name: str, offset: int, owner: str = "") -> dict[str, Any]:
     """One piece of a file DA pushed in a conversation (blocking; run it in a thread).
 
     Only a plain name of a regular file directly in the conversation's file
@@ -301,7 +345,7 @@ def read_pushed_file(host_session_id: str, name: str, offset: int) -> dict[str, 
         raise ValueError("会话不存在")
     if not _plain_file_name(name):
         raise ValueError("文件名不合法")
-    directory = _files_dir(host_session_id)
+    directory = _files_dir(host_session_id, owner)
     path = directory / name
     if path.is_symlink() or not path.is_file() or path.resolve().parent != directory.resolve():
         raise FileNotFoundError(f"文件不存在：{name}")
@@ -342,10 +386,12 @@ class Transcript:
     ``FLUSH_DELAY_S``; once discarded, nothing writes the file again.
     """
 
-    def __init__(self, host_session_id: str, engine: str, data: dict[str, Any] | None = None) -> None:
+    def __init__(self, host_session_id: str, engine: str, data: dict[str, Any] | None = None,
+                 owner: str = "") -> None:
         data = data or {}
         now = time.time()
         self.id = host_session_id
+        self.owner = owner
         self.engine = str(data.get("engine") or engine)
         self.title = str(data.get("title") or "")
         # the page's selection for the latest question; [] means every knowledge base
@@ -359,17 +405,17 @@ class Transcript:
         self._sealed = False  # after the last save or a delete nothing writes the file again
 
     @staticmethod
-    def path_for(host_session_id: str) -> Path:
-        return _history_dir() / f"{host_session_id}.json"
+    def path_for(host_session_id: str, owner: str = "") -> Path:
+        return _history_dir(owner) / f"{host_session_id}.json"
 
     @classmethod
-    def load(cls, host_session_id: str) -> Transcript | None:
+    def load(cls, host_session_id: str, owner: str = "") -> Transcript | None:
         """Blocking read; call it through ``asyncio.to_thread``."""
         try:
-            data = json.loads(cls.path_for(host_session_id).read_text(encoding="utf-8"))
+            data = json.loads(cls.path_for(host_session_id, owner).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        return cls(host_session_id, str(data.get("engine") or DEFAULT_ENGINE), data)
+        return cls(host_session_id, str(data.get("engine") or DEFAULT_ENGINE), data, owner)
 
     @property
     def asked(self) -> bool:
@@ -440,7 +486,7 @@ class Transcript:
             # entries change in place (folded deltas, a question's turn id): copy them before leaving the loop
             data = {**self.summary(), "events": [dict(e) for e in self.events]}
             try:
-                await asyncio.to_thread(_write_json, self.path_for(self.id), data)
+                await asyncio.to_thread(_write_json, self.path_for(self.id, self.owner), data)
             except OSError:
                 logger.warning("[da-analyst] saving transcript %s failed", self.id, exc_info=True)
 
@@ -451,18 +497,21 @@ class Transcript:
             self._flush_handle.cancel()
             self._flush_handle = None
         async with self._io:
-            await asyncio.to_thread(_delete_files, self.id)
+            await asyncio.to_thread(_delete_files, self.id, self.owner)
 
 
-def _tombstone(host_session_id: str) -> Path:
-    return _history_dir() / f"{host_session_id}.deleted"
+def _tombstone(host_session_id: str, owner: str = "") -> Path:
+    return _history_dir(owner) / f"{host_session_id}.deleted"
 
 
-def _delete_files(host_session_id: str) -> None:
-    """Remove the transcript and pushed files, and remember the id, so a page still holding it gets a new conversation."""
-    Transcript.path_for(host_session_id).unlink(missing_ok=True)
-    shutil.rmtree(_files_dir(host_session_id), ignore_errors=True)
-    tombstone = _tombstone(host_session_id)
+def _delete_files(host_session_id: str, owner: str = "") -> None:
+    """Remove the transcript and pushed files and remember the id.
+
+    A page still holding the old id then gets a new conversation.
+    """
+    Transcript.path_for(host_session_id, owner).unlink(missing_ok=True)
+    shutil.rmtree(_files_dir(host_session_id, owner), ignore_errors=True)
+    tombstone = _tombstone(host_session_id, owner)
     tombstone.parent.mkdir(parents=True, exist_ok=True)
     tombstone.touch()
 
@@ -480,10 +529,10 @@ def _read_summary(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _scan_history(limit: int) -> list[dict[str, Any]]:
+def _scan_history(limit: int, owner: str = "") -> list[dict[str, Any]]:
     """Summaries of the newest transcript files (blocking; run it in a thread)."""
     found = []
-    for path in _history_dir().glob("*.json"):
+    for path in _history_dir(owner).glob("*.json"):
         try:
             found.append((path.stat().st_mtime, path))
         except OSError:  # deleted meanwhile
@@ -501,10 +550,10 @@ def _scan_history(limit: int) -> list[dict[str, Any]]:
     return items
 
 
-async def list_history(limit: int = HISTORY_LIMIT) -> list[dict[str, Any]]:
+async def list_history(limit: int = HISTORY_LIMIT, owner: str = "") -> list[dict[str, Any]]:
     items = []
-    for item in await asyncio.to_thread(_scan_history, limit):
-        live = LIVE.get(item["id"])
+    for item in await asyncio.to_thread(_scan_history, limit, owner):
+        live = LIVE.get(_live_key(owner, item["id"]))
         if live is not None:
             item = {**item, **live.transcript.summary()}  # newer than the file
         items.append({**item, "live": live is not None and not live.closed, "running": bool(live and live.running)})
@@ -514,9 +563,14 @@ async def list_history(limit: int = HISTORY_LIMIT) -> list[dict[str, Any]]:
 class Conversation:
     """A harness cycle with its event pump; page connections attach and detach."""
 
-    def __init__(self, transcript: Transcript, approval_owner: ApprovalActor | None = None) -> None:
+    def __init__(self, transcript: Transcript, approval_owner: ApprovalActor | None = None,
+                 principal: str = "") -> None:
         self.transcript = transcript
         self.host_session_id = transcript.id
+        self.owner = transcript.owner
+        self.key = _live_key(self.owner, self.host_session_id)
+        # the opener's principal token: the harness asks Swarm for its own delegation with it
+        self._principal = principal
         self.engine = transcript.engine
         self.harness: Any = None
         self.pump: asyncio.Task | None = None
@@ -608,23 +662,27 @@ class Conversation:
         if engine not in ENGINES:
             raise ValueError(f"unknown engine: {engine}")
         provider = _provider_class(engine)
-        self.harness = provider.create({
+        config = {
             "base_url": _engine_url(engine),
             "tenant_id": _engine_env(engine, "TENANT_ID", "default"),
             "session_prefix": "swarm-",
-        })
+        }
+        if self._principal:
+            config["trust_principal"] = self._principal
+        self.harness = provider.create(config)
         offered = frozenset({
             HostCapability.USER_INPUT, HostCapability.TOOL_APPROVAL, HostCapability.CHECKPOINT_SINK,
         })
         host_capabilities = offered & provider().card.optional_host_capabilities
         self._offers_tool_approval = HostCapability.TOOL_APPROVAL in host_capabilities
-        checkpoint = CHECKPOINTS.latest.get(self.host_session_id)
-        files = _files_dir(self.host_session_id)
+        harness_session = _harness_session(self.owner, self.host_session_id)
+        checkpoint = CHECKPOINTS.latest.get(harness_session)
+        files = _files_dir(self.host_session_id, self.owner)
         await asyncio.to_thread(files.mkdir, parents=True, exist_ok=True)
         context = HarnessContext(
             agent_name=engine,
             agent_id="swarm-da-analyst",
-            host_session_id=self.host_session_id,
+            host_session_id=harness_session,
             system_prompt="",
             # only what the engine can use: Loop Forest never asks, so no question/approval channel
             host_capabilities=host_capabilities,
@@ -668,7 +726,7 @@ class Conversation:
         metadata: dict[str, Any] = {}
         if not steer:
             # an empty selection means every knowledge base; without a list the harness uses its own catalog
-            scope = list(kb_ids) or [kb["id"] for kb in await _list_kbs()]
+            scope = list(kb_ids) or [kb["id"] for kb in await _list_kbs(await DELEGATION.token(self._principal))]
             if scope:
                 metadata["kb_ids"] = scope
         harness = self.harness
@@ -745,8 +803,8 @@ class Conversation:
             try:
                 await self.transcript.save(last=True)
             finally:
-                if LIVE.get(self.host_session_id) is self:
-                    del LIVE[self.host_session_id]
+                if LIVE.get(self.key) is self:
+                    del LIVE[self.key]
                 self._closed.set()
 
 
@@ -804,7 +862,7 @@ class ConversationUnavailable(Exception):
 
 
 async def open_conversation(
-    host_session_id: str, engine: str, *, actor: ApprovalActor | None = None,
+    host_session_id: str, engine: str, *, actor: ApprovalActor | None = None, owner: str = "", principal: str = "",
 ) -> tuple[Conversation, bool]:
     """The live conversation for this id, or a new harness that continues its transcript.
 
@@ -817,33 +875,36 @@ async def open_conversation(
     """
     if not SESSION_ID_RE.fullmatch(host_session_id or ""):
         host_session_id = uuid.uuid4().hex
-    async with _OPENING.hold(host_session_id):
-        live = LIVE.get(host_session_id)
+    key = _live_key(owner, host_session_id)
+    async with _OPENING.hold(key):
+        live = LIVE.get(key)
         if live is not None:
             if not live.closed:
                 return live, True
             await live.close()  # still saving: continue from what it wrote
-        if await asyncio.to_thread(_tombstone(host_session_id).exists):
-            return await open_conversation("", engine, actor=actor)
-        transcript = await asyncio.to_thread(Transcript.load, host_session_id) or Transcript(host_session_id, engine)
-        conversation = Conversation(transcript, approval_owner=actor)
+        if await asyncio.to_thread(_tombstone(host_session_id, owner).exists):
+            return await open_conversation("", engine, actor=actor, owner=owner, principal=principal)
+        transcript = (await asyncio.to_thread(Transcript.load, host_session_id, owner)
+                      or Transcript(host_session_id, engine, owner=owner))
+        conversation = Conversation(transcript, approval_owner=actor, principal=principal)
         try:
             await conversation.start()
         except Exception as exc:
             raise ConversationUnavailable(transcript, exc) from exc
-        LIVE[host_session_id] = conversation
+        LIVE[key] = conversation
         conversation.schedule_idle_stop()  # unless a page attaches
         return conversation, False
 
 
-async def delete_conversation(host_session_id: str) -> None:
+async def delete_conversation(host_session_id: str, owner: str = "") -> None:
     if not SESSION_ID_RE.fullmatch(host_session_id or ""):
         return
-    async with _OPENING.hold(host_session_id):
-        CHECKPOINTS.forget(host_session_id)
-        live = LIVE.get(host_session_id)
+    key = _live_key(owner, host_session_id)
+    async with _OPENING.hold(key):
+        CHECKPOINTS.forget(_harness_session(owner, host_session_id))
+        live = LIVE.get(key)
         if live is None:
-            await asyncio.to_thread(_delete_files, host_session_id)
+            await asyncio.to_thread(_delete_files, host_session_id, owner)
             return
         # other pages showing it move on to a new conversation
         await live.broadcast({"t": "deleted", "host_session_id": host_session_id})
@@ -881,7 +942,7 @@ def _engine_url(engine: str) -> str:
     return _engine_env(engine, "BASE_URL", ENGINES[engine]["default_url"]).rstrip("/")
 
 
-async def _catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+async def _catalog(token: str = "") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Knowledge bases for the scope picker, and the backends whose knowledge bases are missing from it.
 
     Each unavailable backend comes with its id prefix ("" for the one without, None when unknown) and the
@@ -892,9 +953,12 @@ async def _catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         logger.warning("[da-analyst] KB_SERVICE_URL is not set, no knowledge bases to offer")
         return [], []
     key = os.getenv("KBS_PLUGIN_KEY", "")
+    headers = {"Authorization": f"Bearer {key}"}
+    if token:
+        headers[trust.DELEGATION_HEADER] = token  # the signed-in user's knowledge bases only
     try:
         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-            resp = await client.get(f"{base}/v1/kbs", headers={"Authorization": f"Bearer {key}"})
+            resp = await client.get(f"{base}/v1/kbs", headers=headers)
             resp.raise_for_status()
             data = resp.json()
             kbs = [{"id": kb["id"], "name": kb["name"], "documents": kb["stats"]["completed"],
@@ -910,17 +974,20 @@ def _unlisted(backend: dict[str, Any]) -> dict[str, Any]:
     prefix = backend.get("id_prefix")
     seen = [{"id": str(kb["id"]), "name": str(kb.get("name") or kb["id"])}
             for kb in backend.get("knowledge_bases") or [] if isinstance(kb, dict) and kb.get("id")]
-    return {"label": str(backend.get("label") or backend.get("id")), "id_prefix": prefix if isinstance(prefix, str) else None,
-            "knowledge_bases": seen}
+    return {
+        "label": str(backend.get("label") or backend.get("id")),
+        "id_prefix": prefix if isinstance(prefix, str) else None,
+        "knowledge_bases": seen,
+    }
 
 
-async def _list_kbs() -> list[dict[str, Any]]:
+async def _list_kbs(token: str = "") -> list[dict[str, Any]]:
     """What "every knowledge base" covers for a question.
 
     The listed ones, plus those last seen on a backend that is down: kb-gateway's tools then say they were not
     searched, instead of the question silently covering less.
     """
-    kbs, down = await _catalog()
+    kbs, down = await _catalog(token)
     listed = {kb["id"] for kb in kbs}
     covered = list(kbs)
     for backend in down:
@@ -970,8 +1037,9 @@ async def authenticate_page(websocket: Any) -> tuple[bool, str]:
     query = scope.get("query_string", b"").decode("latin-1")
     path = scope.get("path", "") + (f"?{query}" if query else "")
     try:
-        result = await authenticate(path=path, headers=websocket.headers, remote=f"{client[0]}:{client[1]}" if client[0] else "",
-                                    channel="web")
+        result = await authenticate(
+            path=path, headers=websocket.headers, remote=f"{client[0]}:{client[1]}" if client[0] else "", channel="web"
+        )
         allowed = result is None or bool(getattr(result, "success", True))
         if allowed:
             return True, str(getattr(result, "user_id", "") or "").strip()
@@ -979,6 +1047,23 @@ async def authenticate_page(websocket: Any) -> tuple[bool, str]:
         logger.warning("[%s] handshake check failed", PLUGIN_ID, exc_info=True)
     await websocket.close(code=1008)
     return False, ""
+
+
+async def signed_in_user(websocket: Any) -> tuple[str, str]:
+    """The page's principal token and the user Swarm signs it for; ("", "") without Swarm trust.
+
+    A principal Swarm will not sign for (or an endpoint that is gone while a principal is present) gives
+    the principal with no user: the caller refuses the page rather than show the shared history.
+    """
+    principal = trust.principal_of(websocket)
+    if not principal:
+        return "", ""
+    try:
+        token = await DELEGATION.token(principal)
+    except trust.TrustRefused:
+        logger.warning("[%s] Swarm did not sign a delegation for this page", PLUGIN_ID, exc_info=True)
+        return principal, ""
+    return principal, str(trust.claims_of(token).get("sub") or "") if token else ""
 
 
 class DaAnalystPlugin(ApplicationPluginExtension):
@@ -1005,6 +1090,11 @@ class DaAnalystPlugin(ApplicationPluginExtension):
         allowed, user_id = await authenticate_page(websocket)
         if not allowed:
             return
+        principal, owner = await signed_in_user(websocket)
+        if principal and not owner:
+            await websocket.close(code=1008)  # a sign-in Swarm does not vouch for: no shared fallback
+            return
+        user_id = owner or user_id
         await websocket.accept()
         lock = asyncio.Lock()
         gone = False
@@ -1050,7 +1140,7 @@ class DaAnalystPlugin(ApplicationPluginExtension):
             try:
                 if kind == "hello":
                     engines = await _engines()
-                    kbs, unavailable = await _catalog()
+                    kbs, unavailable = await _catalog(await DELEGATION.token(principal))
                     # unavailable: backends whose knowledge bases are not offered (and not searched) right now
                     await send({"t": "hello", "kbs": kbs, "unavailable": unavailable, "engines": engines,
                                 "da_ready": any(e["ready"] for e in engines if e["id"] == DEFAULT_ENGINE)})
@@ -1062,7 +1152,7 @@ class DaAnalystPlugin(ApplicationPluginExtension):
                     try:
                         opened, was_live = await open_conversation(
                             str(msg.get("host_session_id") or ""), str(msg.get("engine") or DEFAULT_ENGINE),
-                            actor=opener)
+                            actor=opener, owner=owner, principal=principal)
                     except ConversationUnavailable as exc:
                         leave()
                         if exc.transcript.events:
@@ -1100,17 +1190,17 @@ class DaAnalystPlugin(ApplicationPluginExtension):
                 elif kind == "answer":
                     await current(msg.get("host_session_id")).answer(str(msg.get("request_id") or ""), msg, actor=actor)
                 elif kind == "history":
-                    await send({"t": "history", "items": await list_history()})
+                    await send({"t": "history", "items": await list_history(owner=owner)})
                 elif kind == "file":
                     piece = await asyncio.to_thread(read_pushed_file, str(msg.get("host_session_id") or ""),
-                                                    str(msg.get("name") or ""), int(msg.get("offset") or 0))
+                                                    str(msg.get("name") or ""), int(msg.get("offset") or 0), owner)
                     await send({"t": "file_chunk", "client_id": msg.get("client_id"), **piece})
                 elif kind == "delete":
                     target = str(msg.get("host_session_id") or "")
                     if convo is not None and convo.host_session_id == target:
                         leave()
-                    await delete_conversation(target)
-                    await send({"t": "history", "items": await list_history()})
+                    await delete_conversation(target, owner)
+                    await send({"t": "history", "items": await list_history(owner=owner)})
                 elif kind == "reset":
                     if convo is not None:
                         await convo.close()

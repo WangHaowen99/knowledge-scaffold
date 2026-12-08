@@ -84,12 +84,12 @@ def test_merge_adjacent_uses_l1_span_and_keeps_best_score():
 def test_expand_short_grows_both_sides_within_budget():
     l1 = "前文第一句。前文第二句。" * 20 + "命中的短句。" + "后文第一句。后文第二句。" * 20
     start = l1.index("命中的短句")
-    h = hit("a", start=start, end=start + 6, content=l1[start : start + 6])
+    h = hit("a", start=start, end=start + 6, content=l1[start: start + 6])
     postprocess.expand_short(h, l1, 350, 120)
     assert h.expanded and "命中的短句" in h.content
     assert h.start_offset < start and h.end_offset > start + 6
     assert len(h.content) <= 120
-    assert h.content[h.core[0] : h.core[1]] == "命中的短句。"
+    assert h.content[h.core[0]: h.core[1]] == "命中的短句。"
 
 
 def test_expand_short_passes_unused_share_at_document_start():
@@ -111,10 +111,10 @@ def test_expand_short_skips_long_hits_and_tables():
 def test_parent_window_returns_enclosing_section():
     md = "# A\n\n第一段。\n\n第二段命中。\n\n# B\n\n别的章节。\n"
     start = md.index("第二段命中")
-    h = hit("a", start=start, end=start + 6, content=md[start : start + 6])
+    h = hit("a", start=start, end=start + 6, content=md[start: start + 6])
     postprocess.parent_window(h, md, parse_blocks(md), 2048)
     assert h.content.startswith("# A") and "第一段" in h.content and "别的章节" not in h.content
-    assert h.content[h.core[0] : h.core[1]] == "第二段命中。"
+    assert h.content[h.core[0]: h.core[1]] == "第二段命中。"
 
 
 def test_remove_overlaps_drops_contained_lower_scored_hit():
@@ -134,11 +134,11 @@ def test_expanded_windows_of_one_document_merge_again():
     l1 = "".join(f"第{i}句内容。" for i in range(200))
     s1 = l1.index("第50句")
     s2 = l1.index("第60句")
-    a = hit("a", seq=10, start=s1, end=s1 + 6, content=l1[s1 : s1 + 6], score=0.9)
-    b = hit("b", seq=12, start=s2, end=s2 + 6, content=l1[s2 : s2 + 6], score=0.5)
+    a = hit("a", seq=10, start=s1, end=s1 + 6, content=l1[s1: s1 + 6], score=0.9)
+    b = hit("b", seq=12, start=s2, end=s2 + 6, content=l1[s2: s2 + 6], score=0.5)
     for h in (a, b):
         postprocess.expand_short(h, l1, 350, 300)
     out = postprocess.merge_adjacent([a, b], lambda d: l1)
     assert len(out) == 1 and out[0] is a
     assert out[0].merged_chunk_ids == ["a", "b"]
-    assert out[0].content[out[0].core[0] : out[0].core[1]] == l1[s1 : s1 + 6]
+    assert out[0].content[out[0].core[0]: out[0].core[1]] == l1[s1: s1 + 6]

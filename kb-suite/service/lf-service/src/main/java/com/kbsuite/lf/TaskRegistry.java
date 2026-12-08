@@ -1,3 +1,7 @@
+/*
+ * Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
+ */
+
 package com.kbsuite.lf;
 
 import java.util.ArrayDeque;
@@ -17,11 +21,6 @@ import java.util.concurrent.ConcurrentHashMap;
  * retries, the same way DA's busy conversation is handled.
  */
 final class TaskRegistry {
-
-    /** One finished exchange of a conversation. */
-    record Turn(String question, String answer) {
-    }
-
     private final Map<String, LfTask> tasks = new ConcurrentHashMap<>();
     private final Map<String, Deque<Turn>> history = new ConcurrentHashMap<>();
     private final long retentionMillis;
@@ -84,5 +83,9 @@ final class TaskRegistry {
     private void prune() {
         long cutoff = System.currentTimeMillis() - retentionMillis;
         tasks.values().removeIf(t -> t.finished() && t.finishedAtMillis() < cutoff);
+    }
+
+    /** One finished exchange of a conversation. */
+    record Turn(String question, String answer) {
     }
 }
