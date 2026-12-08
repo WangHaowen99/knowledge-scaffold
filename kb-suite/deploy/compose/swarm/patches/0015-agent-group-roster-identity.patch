@@ -1,0 +1,197 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+index 8e4f619..efebbbc 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+@@ -187,7 +187,7 @@ function getFriendlyErrorMessage(
+   if (/^agent_group package (?:missing\/corrupt manifest\.json|wrong package_type|conflict):/i.test(normalizedMessage)) {
+     return translate('agentManagement.group.states.definitionUnavailable');
+   }
+-  if (/^(?:agent_group manifest|AgentGroup|AgentTemplate|agent directory not found:|shared skill |failed to extract archive|archive )/i.test(normalizedMessage)) {
++  if (/^(?:agent_group manifest|invalid agent name in agent_group manifest:|duplicate agent name in agent_group manifest:|AgentGroup|AgentTemplate|agent directory not found:|shared skill |failed to extract archive|archive )/i.test(normalizedMessage)) {
+     return translate('agentManagement.group.states.packageValidationError', { reason: normalizedMessage });
+   }
+   if (/^(?:missing or invalid leaderId|missing or invalid memberIds|invalid memberId|leaderId must not appear|duplicate memberId|memberId 'leader')/i.test(normalizedMessage)) {
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+index 122237d..88837d6 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+@@ -105,7 +105,7 @@ export interface AgentGroupManagementClient {
+ function derivePackageId(name: string, fallbackPrefix: 'agent' | 'agent-group'): string {
+   const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+   // Preserve the 50-character ID budget, including the UUID suffix.
+-  const prefix = slug.length >= 3 ? slug.slice(0, 13) : fallbackPrefix;
++  const prefix = /^[a-z]/.test(slug) && slug.length >= 3 ? slug.slice(0, 13) : fallbackPrefix;
+   return `${prefix}-${generateUuidV4()}`;
+ }
+ 
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
+index a8063c5..c6fd3a7 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
+@@ -343,3 +343,17 @@ test('groups keep fixed engine labels and only allow Jiuwen leaders with Jiuwen/
+   assert.equal(agentExecutionEngineLabel(normalized.members[0]), 'DeepAnalyze');
+   assert.equal(agentExecutionEngineLabel(native), 'Jiuwen');
+ });
++
++
++test('group member validation errors retain their actionable reason', () => {
++  const source = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
++  const start = source.indexOf('function getFriendlyErrorMessage(');
++  const end = source.indexOf('export function AgentManagementPanel(', start);
++  const code = transformSync(source.slice(start, end), { loader: 'ts' }).code;
++  const format = new Function('error', 'getErrorMessage', 'agentAccessDeniedCopyKey', code +
++    ';return getFriendlyErrorMessage(error, "generic-failure", (key, options) => ({ key, options }));');
++  const reason = "invalid agent name in agent_group manifest: '1-synthetic'; must start with a lowercase ASCII letter";
++  const result = format(new Error(reason), error => error.message, () => null);
++  assert.equal(result.key, 'agentManagement.group.states.packageValidationError');
++  assert.equal(result.options.reason, reason);
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
+index d38fcd8..897fe6d 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
+@@ -846,3 +846,14 @@ test('combined engine and persona are sent as separate fields', () => {
+     agent_template_name: 'synthetic-expert', runtime_agent_template_name: 'synthetic-engine',
+   });
+ });
++
++
++test('expert and group IDs always start with a letter, including digit-heavy display names', () => {
++  for (const derive of [deriveAgentId, deriveAgentGroupId]) {
++    for (const name of ['专家1-测试DA引擎', '123 analysis', '999', '测试 2', '123---abc']) {
++      const id = derive(name);
++      assert.match(id, /^[a-z][a-z0-9-]*$/);
++      assert.ok(id.length <= 50);
++    }
++  }
++});
+diff --git a/jiuwenswarm/server/runtime/extension_package_manager.py b/jiuwenswarm/server/runtime/extension_package_manager.py
+index 9abfa44..f75bbd7 100644
+--- a/jiuwenswarm/server/runtime/extension_package_manager.py
++++ b/jiuwenswarm/server/runtime/extension_package_manager.py
+@@ -6,6 +6,7 @@ from __future__ import annotations
+ 
+ import asyncio
+ import base64
++import hashlib
+ import io
+ import json
+ import logging
+@@ -4477,6 +4478,28 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
+     return package_dir
+ 
+ 
++def _agent_group_member_names(member_ids: list[str]) -> dict[str, str]:
++    """Map existing package IDs to valid roster names, preserving template identity."""
++    valid = re.compile(r"[a-z][a-z0-9_-]*")
++    used = {"leader", *(name for name in member_ids if valid.fullmatch(name))}
++    names: dict[str, str] = {}
++    for package_id in member_ids:
++        if valid.fullmatch(package_id):
++            names[package_id] = package_id
++            continue
++        slug = re.sub(r"[^a-z0-9]+", "-", package_id.lower()).strip("-")[:12]
++        digest = hashlib.sha256(package_id.encode("utf-8")).hexdigest()[:12]
++        base = f"member-{slug}-{digest}" if slug else f"member-{digest}"
++        name = base
++        suffix = 2
++        while name in used:
++            name = f"{base}-{suffix}"
++            suffix += 1
++        names[package_id] = name
++        used.add(name)
++    return names
++
++
+ def create_agent_group(params: dict) -> dict:
+     """Create an uninstalled AgentGroup definition under .agent_teams."""
+     from openjiuwen.agent_teams.experts import load_agent_group_package
+@@ -4503,8 +4526,9 @@ def create_agent_group(params: dict) -> dict:
+     sources: dict[str, Path] = {
+         "leader": _agent_template_source(leader_id, role="leader")
+     }
++    member_names = _agent_group_member_names(member_ids)
+     for member_id in member_ids:
+-        sources[member_id] = _agent_template_source(member_id, role="member")
++        sources[member_names[member_id]] = _agent_template_source(member_id, role="member")
+ 
+     local_root = get_local_root(_AGENT_GROUP_KIND)
+     built_in_root = _built_in_root(_AGENT_GROUP_KIND)
+@@ -4547,7 +4571,7 @@ def create_agent_group(params: dict) -> dict:
+                 )
+ 
+         member_templates = {"leader": leader_id}
+-        member_templates.update({member_id: member_id for member_id in member_ids})
++        member_templates.update({member_names[member_id]: member_id for member_id in member_ids})
+         manifest: dict[str, Any] = {
+             "name": package_id,
+             "package_type": "agent_group",
+@@ -4555,7 +4579,7 @@ def create_agent_group(params: dict) -> dict:
+             "display_name": {"zh": name, "en": name},
+             "display_description": {"zh": description, "en": description},
+             "instruction": persona,
+-            "agents": ["leader", *member_ids],
++            "agents": list(sources),
+             "member_templates": member_templates,
+             "skills": skill_names,
+         }
+diff --git a/tests/unit_tests/server/extensions/test_extension_package_manager.py b/tests/unit_tests/server/extensions/test_extension_package_manager.py
+index 45d67a5..183a293 100644
+--- a/tests/unit_tests/server/extensions/test_extension_package_manager.py
++++ b/tests/unit_tests/server/extensions/test_extension_package_manager.py
+@@ -2917,3 +2917,55 @@ def test_create_deepanalyze_expert_and_mixed_group_keep_engine_bindings(extensio
+     package = load_agent_group_package_bundle(catalog.resolve_agent_group_dir("synthetic-mixed"))
+     assert package.templates["leader"].runtime is None
+     assert package.templates["synthetic-analysis"].runtime.provider_name == "deepanalyze"
++
++
++def test_group_roster_accepts_existing_digit_and_unicode_expert_ids(extension_workspace, monkeypatch):
++    from openjiuwen.agent_teams.experts import load_agent_group_package_bundle
++    from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
++
++    monkeypatch.setenv(catalog.EXTERNAL_HARNESS_PROVIDERS_ENV, "deepanalyze")
++    common = {"description": "Synthetic role", "persona": "Synthetic responsibilities", "skills": []}
++    leader = "synthetic-leader"
++    members = ["1-synthetic-analysis", "专家样例", "synthetic-native"]
++    for name in [leader, *members]:
++        params = {"id": name, "name": name, **common}
++        if name == members[0]:
++            params["runtime"] = {"provider_name": "deepanalyze", "config": {}}
++        catalog.create_agent_template(params)
++        catalog.install_agent_template({"id": name})
++    skill = catalog.get_agent_skills_dir() / "synthetic-shared"
++    skill.mkdir(parents=True)
++    (skill / "SKILL.md").write_text("---\nname: synthetic-shared\ndescription: Synthetic skill\n---\n# Synthetic instructions\n")
++    catalog.create_agent_group({
++        "id": "synthetic-compatible-group", "name": "Synthetic compatible group", **common,
++        "leaderId": leader, "memberIds": members, "skills": ["synthetic-shared"],
++    })
++    catalog.install_agent_group({"id": "synthetic-compatible-group"})
++    package = load_agent_group_package_bundle(catalog.resolve_agent_group_dir("synthetic-compatible-group"))
++    bindings = package.manifest["member_templates"]
++    assert set(bindings.values()) == {leader, *members}
++    assert set(bindings) == set(package.templates)
++    assert "synthetic-native" in package.templates
++    alias = next(key for key, value in bindings.items() if value == members[0])
++    assert alias.startswith("member-")
++    assert external_cli_agent_spec_from_template(package.templates[alias]).cli_agent == "deepanalyze"
++    assert package.templates[alias].skills[0].dir.endswith("synthetic-shared")
++    assert catalog.show_agent_template(members[0])["id"] == members[0]
++    card = catalog._build_agent_group_card(
++        package.package_dir, source="local", marketplace={"installed": True},
++        load_package=lambda _: package.templates,
++    )
++    member = next(item for item in card["members"] if item["id"] == alias)
++    assert member["agentTemplateId"] == members[0]
++    assert member["runtime"]["provider_name"] == "deepanalyze"
++
++
++def test_group_roster_aliases_are_stable_and_cannot_collide_with_valid_ids():
++    original = "1-synthetic"
++    alias = catalog._agent_group_member_names([original])[original]
++    names = catalog._agent_group_member_names([original, alias, "synthetic-valid"])
++    assert names[alias] == alias
++    assert names[original] != alias
++    assert len(set(names.values())) == len(names)
++    assert names == catalog._agent_group_member_names([original, alias, "synthetic-valid"])
++    assert names == catalog._agent_group_member_names([alias, "synthetic-valid", original])
