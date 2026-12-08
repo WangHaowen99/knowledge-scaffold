@@ -202,28 +202,41 @@ def test_05_concurrent_merges_and_discards_are_serialized(project, monkeypatch):
 
 def test_05_turn_start_waits_for_a_running_merge(project, monkeypatch):
     """合入全程（含重置副本、记 merged）和一轮开始互斥：一轮开始不会夹在合入提交与重置副本之间。"""
+    import threading
+
     workspaces, project_id, root = project
     _copy, record = _pending(workspaces, project_id, root)
     real_collect = worktree.collect_state
+    collecting = threading.Event()
+    turn_started = threading.Event()
+    turn_finished = threading.Event()
 
     def slow_collect(*args, **kwargs):
-        time.sleep(0.6)
+        if not collecting.is_set():
+            collecting.set()
+            assert turn_started.wait(10), "the next turn did not start during merge"
+            assert not turn_finished.wait(0.1), "the next turn bypassed the merge lock"
         return real_collect(*args, **kwargs)
 
     monkeypatch.setattr(worktree, "collect_state", slow_collect)
-    finished = {}
+    observed = {}
 
     def merge():
         service.merge(workspaces, project_id, record["id"], actor="employee_0001")
-        finished["merge"] = time.monotonic()
 
     def turn():
-        time.sleep(0.2)
-        service.copy_for_turn(workspaces, project_id, root)
-        finished["turn"] = time.monotonic()
+        assert collecting.wait(10), "merge did not reach state collection"
+        turn_started.set()
+        try:
+            observed["copy"] = service.copy_for_turn(workspaces, project_id, root)
+            observed["state"] = store.get(root, record["id"])["state"]
+        finally:
+            turn_finished.set()
 
     out, errors = _race(merge, turn)
-    assert not errors and finished["turn"] >= finished["merge"]
+    assert not errors
+    assert observed["state"] == "merged"
+    assert worktree.rev(observed["copy"]) == worktree.rev(root)
 
 
 # ---- 6 合入写到一半崩溃 ----

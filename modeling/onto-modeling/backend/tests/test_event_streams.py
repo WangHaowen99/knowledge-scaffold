@@ -19,7 +19,7 @@ from app import config
 from app.api import deps
 from app.main import app
 from app.services import auth, project_events, streams
-from app.services.workspace import WorkspaceManager
+from app.services.workspace import WorkspaceError, WorkspaceManager
 
 
 @pytest.fixture(autouse=True)
@@ -254,6 +254,23 @@ def test_project_stream_requires_owner(env, monkeypatch):
 
 
 # ---- 接到项目流上的事件 ----
+
+
+def test_deleted_project_refresh_is_discarded_without_error_log(monkeypatch, caplog):
+    def deleted_project(_project_id):
+        raise WorkspaceError("Synthetic project was deleted", 404, "project_not_found")
+
+    monkeypatch.setattr(project_events, "_refresh_inbox", deleted_project)
+    assert project_events._guard("inbox.updated", project_events._refresh_inbox, "project_alpha") is None
+    assert not [item for item in caplog.records if item.name == project_events.__name__]
+
+
+def test_other_workspace_refresh_errors_are_still_logged(caplog):
+    def failed_refresh():
+        raise WorkspaceError("Synthetic refresh failure", 409, "revision_conflict")
+
+    assert project_events._guard("inbox.updated", failed_refresh) is None
+    assert any(item.name == project_events.__name__ and item.exc_info for item in caplog.records)
 
 
 def buffered(project_id: str, event_type: str) -> list[dict]:

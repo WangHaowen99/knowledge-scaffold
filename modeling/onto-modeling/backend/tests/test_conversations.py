@@ -50,7 +50,7 @@ def conv_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(agent_sessions, "manager", manager)
     monkeypatch.setattr(sessions_router, "manager", manager)
     monkeypatch.setattr(
-        deps, "workspaces", SimpleNamespace(project_root=lambda pid: tmp_path / pid)
+        deps, "workspaces", SimpleNamespace(data_dir=tmp_path / "data", project_root=lambda pid: tmp_path / pid)
     )
     return SimpleNamespace(
         manager=manager,
