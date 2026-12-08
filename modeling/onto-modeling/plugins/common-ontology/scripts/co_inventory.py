@@ -883,7 +883,7 @@ def build_groups(inventory: Inventory, existing: dict | None, minimum: int) -> t
         elif group.get("class", "") == "none" and _AUTO_NOTE_RE.match(group.get("note", "")):
             # 脚本自己判的「没抽出」（单个包独有、步骤不一致、不够门槛……）每次放回去重新判：新上传的包可能和它们一样
             continue
-        covered |= {(member.get("pack", ""), group["kind"], member["entry"]) for member in members}
+        covered |= {(member.get("pack", ""), group.get("kind", ""), member.get("entry", "")) for member in members}
         kept.append(group)
     joined: dict[int, list[str]] = {}
     groups = list(kept)

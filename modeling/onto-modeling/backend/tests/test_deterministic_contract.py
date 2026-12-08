@@ -3,6 +3,9 @@
 import ast
 import asyncio
 import hashlib
+from contextlib import contextmanager
+from importlib.abc import MetaPathFinder
+from importlib.machinery import PathFinder
 import json
 import subprocess
 import sys
@@ -19,6 +22,34 @@ from app.services import publish as publish_service
 from app.services.packs import builtin, checks
 from app.services.packs.repository import PackRepository
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
+
+
+@contextmanager
+def consumer_modules():
+    """Resolve Consumer's top-level packages from this checkout without changing sys.path."""
+    backend = Path(__file__).resolve().parents[4] / "consumer" / "backend"
+    roots = {"agent", "api", "config", "integration", "llm", "onto_sandbox_runtime", "ontology",
+             "persistence", "shared_capabilities", "skill_parser", "solver_coordination", "utils", "workspace"}
+    saved = {name: module for name, module in sys.modules.items() if name.split(".", 1)[0] in roots}
+
+    class ConsumerImports(MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if path is None and fullname in roots:
+                return PathFinder.find_spec(fullname, [str(backend)])
+            return None
+
+    for name in saved:
+        del sys.modules[name]
+    finder = ConsumerImports()
+    sys.meta_path.insert(0, finder)
+    try:
+        yield
+    finally:
+        sys.meta_path.remove(finder)
+        for name in list(sys.modules):
+            if name.split(".", 1)[0] in roots:
+                del sys.modules[name]
+        sys.modules.update(saved)
 
 
 HANDLER = '''"""合成汇总脚本
@@ -1134,9 +1165,7 @@ def test_exported_package_passes_consumer_install_validation(
     with zipfile.ZipFile(archive) as package:
         package.extractall(extracted)
 
-    consumer_backend = Path(__file__).parents[4] / "consumer" / "backend"
-    sys.path.insert(0, str(consumer_backend))
-    try:
+    with consumer_modules():
         from ontology.operation_execution import (  # pylint: disable=import-outside-toplevel
             DETERMINISTIC_LOCK_NAME,
             load_deterministic_operation_specs,
@@ -1146,8 +1175,6 @@ def test_exported_package_passes_consumer_install_validation(
         installed = extracted / pid
         validate_and_lock_deterministic_operations(installed)
         specs = load_deterministic_operation_specs(installed, require_lock=True)
-    finally:
-        sys.path.remove(str(consumer_backend))
 
     assert len(specs) == 1
     assert specs[0].operation_key == "计算汇总"
@@ -1173,9 +1200,7 @@ def test_generated_parser_runs_through_consumer_execution_service(
         package.extractall(extracted)
     installed = extracted / pid
 
-    consumer_backend = Path(__file__).parents[4] / "consumer" / "backend"
-    sys.path.insert(0, str(consumer_backend))
-    try:
+    with consumer_modules():
         from agent.direct_execution.contracts import (  # pylint: disable=import-outside-toplevel
             AwaitingInput,
             Completed,
@@ -1251,8 +1276,6 @@ def test_generated_parser_runs_through_consumer_execution_service(
             timeout_seconds=30,
             ontology_manifest=SimpleNamespace(id=pid, version="0.1.0", ontology_dir=str(installed)),
         )
-    finally:
-        sys.path.remove(str(consumer_backend))
 
     assert isinstance(outcome, Completed)
     assert outcome.operation_key == "计算汇总"

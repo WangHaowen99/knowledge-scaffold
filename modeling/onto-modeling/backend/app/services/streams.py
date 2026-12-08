@@ -24,6 +24,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass, field
 
 _log = logging.getLogger(__name__)
@@ -338,8 +339,9 @@ def event_stream(user: str, frames_factory: Callable[[], AsyncIterator[str]]):
         if not _slots.acquire(user):  # 检查之后、开始之前名额被并发的连接占满：直接关流，前端退避重连
             return
         try:
-            async for chunk in frames_factory():
-                yield chunk
+            async with aclosing(frames_factory()) as frames:
+                async for chunk in frames:
+                    yield chunk
         finally:
             release_slot(user)
 
@@ -354,8 +356,10 @@ def channel_stream(request, item: Channel, last_id: str, *, user: str, resync: t
     async def frames():
         subscriber, replay, reset = item.open(last_id, asyncio.get_running_loop())
         try:
-            async for chunk in channel_frames(item, subscriber, replay, reset, resync=resync, expires_at=expires_at):
-                yield chunk
+            async with aclosing(channel_frames(item, subscriber, replay, reset,
+                                               resync=resync, expires_at=expires_at)) as chunks:
+                async for chunk in chunks:
+                    yield chunk
         finally:
             # channel_frames 结束时也会退订；还没开始迭代就被取消时靠这里，重复退订无副作用
             item.unsubscribe(subscriber)

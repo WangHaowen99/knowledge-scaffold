@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import logging
+import importlib.util
 import argparse
 import shutil
 import sys
@@ -21,7 +22,17 @@ from pathlib import Path
 
 PLUGINS = Path(__file__).resolve().parent
 APP_ROOT = PLUGINS.parent
-sys.path.insert(0, str(APP_ROOT / "backend"))
+_app_path = APP_ROOT / "backend" / "app" / "__init__.py"
+_app = sys.modules.get("app")
+if _app is not None and Path(_app.__file__).resolve() != _app_path:
+    raise ImportError("A different application package is already loaded")
+if _app is None:
+    _spec = importlib.util.spec_from_file_location("app", _app_path, submodule_search_locations=[str(_app_path.parent)])
+    if _spec is None or _spec.loader is None:
+        raise ImportError("Cannot load the modeling application")
+    _app = importlib.util.module_from_spec(_spec)
+    sys.modules[_spec.name] = _app
+    _spec.loader.exec_module(_app)
 
 from app.services.packs import checks  # noqa: E402
 from app.services.packs import manifest as mf  # noqa: E402

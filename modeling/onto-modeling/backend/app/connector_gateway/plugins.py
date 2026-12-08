@@ -240,19 +240,21 @@ def _extract(data: bytes, staging: Path) -> None:
             for count, member in enumerate(archive, 1):
                 if count > MAX_MEMBERS:
                     raise SpecError(f"插件包超过 {MAX_MEMBERS} 个文件")
-                parts = Path(member.name).parts
+                parts = Path(member.name.replace("\\", "/")).parts
                 invalid_root = member.name.startswith(("/", "\\")) or not parts
-                if invalid_root or ".." in parts or any(":" in part for part in parts):
+                if invalid_root or ".." in parts or any(":" in part for part in parts) or "\\" in member.name:
+                    raise SpecError(f"不允许的路径：{member.name[:100]}")
+                path = staging / member.name
+                if not path.resolve().is_relative_to(staging.resolve()):
                     raise SpecError(f"不允许的路径：{member.name[:100]}")
                 if member.isdir():
-                    (staging / member.name).mkdir(parents=True, exist_ok=True)
+                    path.mkdir(parents=True, exist_ok=True)
                     continue
-                if not member.isreg():
+                if not member.isreg() or member.sparse is not None:
                     raise SpecError(f"不允许的文件类型：{member.name[:100]}")
                 total += member.size
                 if member.size < 0 or total > MAX_EXPANDED_BYTES:
                     raise SpecError("插件包解压后超过上限")
-                path = staging / member.name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as source, path.open("wb") as handle:
                     shutil.copyfileobj(source, handle)

@@ -147,9 +147,13 @@ def test_coerce_config_and_egress():
     assert sources.egress(info, config) == [{"host": "db.example.invalid", "port": 3307}]
     # 缺省值、必填、非法取值、密钥放错地方、不认识的键
     config, _, errors = sources.coerce_config(info, {"host": "h", "user": "u", "password": INVALID_SECRET, "zzz": 1}, {})
-    assert config["port"] == 5432 and errors == {"password": "invalid", "zzz": "invalid"}
+    assert config["port"] == 5432
+    assert set(errors) == {"password", "zzz"}
+    assert all(value == "invalid" for value in errors.values())
     _, _, errors = sources.coerce_config(info, {"host": "a b", "port": 70000, "user": ""}, {})
-    assert errors == {"host": "invalid", "port": "invalid", "user": "required", "password": "required"}
+    assert set(errors) == {"host", "port", "user", "password"}
+    assert errors.get("host") == errors.get("port") == "invalid"
+    assert errors.get("user") == errors.get("password") == "required"
     # 已存过的密钥字段没给不算缺
     _, _, errors = sources.coerce_config(info, {"host": "h", "user": "u"}, {}, stored_secrets=("password",))
     assert errors == {}

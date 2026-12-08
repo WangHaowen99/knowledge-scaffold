@@ -377,9 +377,9 @@ def search(project_id: str, request: Request, q: str = "", groups: str = "", lim
                     target = {**target, "anchor": anchor, "line": lines[0][0]}
                     params = {"anchor": anchor}
             elif group == "entries":
-                params = {"entry": target["id"]}
+                params = {"entry": target.get("id")}
             elif group == "reports":
-                params = {"report": target["report_id"]}
+                params = {"report": target.get("report_id")}
             found.setdefault(group, []).append({"group": group, "title": title, "snippet": snippet, "target": target,
                                  "page": page, "params": params})
     result_groups = [{"group": group, "total": totals[group], "items": found[group]} for group in wanted]

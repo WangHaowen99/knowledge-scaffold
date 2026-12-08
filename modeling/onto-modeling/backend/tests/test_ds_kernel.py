@@ -161,8 +161,10 @@ def test_connectors_and_test_connection(env):
                       json={"connector": "fake-db", "config": CONFIG, "secrets": {"password": INVALID_SECRET}}).json()
     assert bad["ok"] is False
     missing = client.post(f"/api/v1/projects/{pid}/sources/test", json={"connector": "fake-db", "config": {}})
-    assert missing.status_code == 400 and missing.json()["details"]["fields"] == {
-        "host": "required", "user": "required", "password": "required"}
+    assert missing.status_code == 400
+    fields = missing.json()["details"]["fields"]
+    assert set(fields) == {"host", "user", "password"}
+    assert all(value == "required" for value in fields.values())
     internal = client.post(f"/api/v1/projects/{pid}/sources/test", json={
         "connector": "fake-db", "config": {**CONFIG, "host": "127.0.0.1"}, "secrets": {"password": SYNTHETIC_SECRET}}).json()
     assert internal["ok"] is False and internal["error"]["code"] == "egress_forbidden"
@@ -203,7 +205,10 @@ def test_create_collects_into_text_version(env):
     assert _create(client, pid).status_code == 409
     # 密钥放进 config 一律拒绝
     leaked = _create(client, pid, name="另一个", config={**CONFIG, "password": SYNTHETIC_SECRET})
-    assert leaked.status_code == 400 and leaked.json()["details"]["fields"] == {"password": "invalid"}
+    assert leaked.status_code == 400
+    fields = leaked.json()["details"]["fields"]
+    assert set(fields) == {"password"}
+    assert fields.get("password") == "invalid"
 
 
 def test_update_recollects_and_keeps_secret(env):

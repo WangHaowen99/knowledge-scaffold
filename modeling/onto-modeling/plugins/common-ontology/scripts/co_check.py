@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import importlib.util
 import json
 import re
 import subprocess  # nosec B404 - 只跑工作区里内核的 ontology_checker，参数列表不经 shell
@@ -29,8 +30,11 @@ from pathlib import Path
 import yaml
 
 sys.dont_write_bytecode = True  # 同目录导入 co_inventory，不往装配目录里留 __pycache__
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import co_inventory as co  # noqa: E402
+_inventory_spec = importlib.util.spec_from_file_location("co_inventory", Path(__file__).resolve().with_name("co_inventory.py"))
+if _inventory_spec is None or _inventory_spec.loader is None:
+    raise ImportError("Cannot load the bundled ontology inventory")
+co = importlib.util.module_from_spec(_inventory_spec)
+_inventory_spec.loader.exec_module(co)
 
 
 def _output(message, *, stream=None):
