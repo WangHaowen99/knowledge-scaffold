@@ -60,6 +60,11 @@ class Rows:
             self._pool = await asyncpg.create_pool(min_size=0, max_size=2, timeout=10, **self.dsn)
         return self._pool
 
+    async def pool(self) -> asyncpg.Pool:
+        """The connection pool, shared with the media settings (``media.MediaRows``)."""
+
+        return await self._conn()
+
     async def get(self) -> dict | None:
         pool = await self._conn()
         value = await pool.fetchval("SELECT value::text FROM settings WHERE key = $1", KEY)

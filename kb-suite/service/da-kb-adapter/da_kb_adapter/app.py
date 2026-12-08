@@ -12,7 +12,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile
@@ -20,11 +20,13 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response, Streami
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from kb_provider_kit import CONTRACT, Ids, ProviderError, check_bearer, install_error_handler, not_found, segment
+from kb_provider_kit import media as media_kit
 from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
 
 from . import __version__, backend_settings, jobs, mapping, offering
+from .media import Media, MediaRows
 from .mineru import Mineru, Rows
 from .offering import EXPORTS, PREVIEW, REPORTS, SETTINGS
 
@@ -75,7 +77,8 @@ class Settings(BaseSettings):
     # address of the DA backend (the da-kb compose service, port 21000)
     base_url: str = ""
     timeout_s: float = 120.0
-    max_file_mb: int = 100
+    # DA itself takes media up to 500 MB (DA_UPLOAD_MAX_MEDIA_MB); the file streams through, it is not held in memory
+    max_file_mb: int = 500
     # with docling or a MinerU service behind DA, pdf/docx/pptx parse too
     extra_file_types: str = ""
     adapter_key: str = ""
@@ -214,10 +217,10 @@ class DaKb:
             raise
         return kb_id
 
-    async def expand(self, kb_id: str, doc_id: str, level: str) -> dict | None:
+    async def expand(self, kb_id: str, doc_id: str, level: str, fmt: str = "md") -> dict | None:
         try:
             return await self.json("POST", f"/{segment(kb_id, '知识库')}/expand",
-                                   json={"docId": doc_id, "level": level, "format": "md"})
+                                   json={"docId": doc_id, "level": level, "format": fmt})
         except ProviderError as exc:
             if exc.status == 404:
                 return None
@@ -257,19 +260,6 @@ class DaKb:
         if page.get("pageType") != "overview":
             return None
         return {**page, "content": mapping.unfence(page.get("content") or "")}
-
-    async def level1(self, kb_id: str, doc_id: str) -> str:
-        """DA's L1 page of a document: the LLM overview of a plain document, the structure page of a parsed one."""
-
-        overview = await self.overview(kb_id, doc_id)
-        if overview:
-            return overview.get("content") or ""
-        found = await self.expand(kb_id, doc_id, "L1")
-        if found:
-            page = await self.page(kb_id, found["pageId"])
-            if page.get("pageType") in mapping.L1_STRUCTURE:
-                return mapping.without_inline_images(found.get("content") or "")
-        return ""
 
     async def _probe(self, method: str, api: str, path: str) -> bool | None:
         try:
@@ -363,23 +353,37 @@ class DaKb:
         ]
         return self._remember(self._located, key, located)
 
+    async def raw_json(self, kb_id: str, doc_id: str) -> Any:
+        """The parser JSON DA keeps for a document (docling, MinerU, or a media processor's); None without one."""
+
+        base = f"/kbs/{segment(kb_id)}/documents/{segment(doc_id)}"
+        try:
+            if await self.serves("preview_raw"):
+                return ((await self.json("GET", f"{base}/preview/raw", api=PREVIEW)) or {}).get("content")
+            if await self.serves("export"):
+                return await self.json("GET", f"{base}/export/raw-json")
+        except ProviderError as exc:
+            # a document without a parser JSON (plain text, legacy flow)
+            if exc.status != 404:
+                raise
+        return None
+
+    async def doctags(self, kb_id: str, doc_id: str) -> str:
+        """DA's L1 as DocTags; "" without a DocTags page (DA then hands back its Markdown page instead)."""
+
+        found = await self.expand(kb_id, doc_id, "L1", "dt")
+        if not found or not found.get("pageId"):
+            return ""
+        page = await self.page(kb_id, found["pageId"])
+        return (found.get("content") or "") if page.get("pageType") == "structure_dt" else ""
+
     async def raw_items(self, kb_id: str, doc_id: str, version: str) -> list[dict]:
         """Text items with page and box from the parser JSON DA keeps for a document (docling or MinerU)."""
 
         key = (doc_id, version)
         if key in self._items:
             return self._items[key]
-        raw = None
-        base = f"/kbs/{segment(kb_id)}/documents/{segment(doc_id)}"
-        try:
-            if await self.serves("preview_raw"):
-                raw = ((await self.json("GET", f"{base}/preview/raw", api=PREVIEW)) or {}).get("content")
-            elif await self.serves("export"):
-                raw = await self.json("GET", f"{base}/export/raw-json")
-        except ProviderError as exc:
-            # a document without a parser JSON (plain text, legacy flow)
-            if exc.status != 404:
-                raise
+        raw = await self.raw_json(kb_id, doc_id)
         items = await asyncio.to_thread(mapping.raw_items, raw)
         return self._remember(self._items, key, items)
 
@@ -488,6 +492,7 @@ class DaKb:
 
 _da: DaKb | None = None
 _mineru: Mineru | None = None
+_media: Media | None = None
 
 
 def da() -> DaKb:
@@ -502,10 +507,18 @@ def mineru() -> Mineru:
     return _mineru
 
 
-def _mineru_from_settings() -> Mineru | None:
+def media() -> Media:
+    if _media is None:
+        raise ProviderError(501, "unsupported", "这个后端不使用语音转写和视频理解设置")
+    return _media
+
+
+def _services_from_settings() -> tuple[Mineru | None, Media | None]:
+    """The MinerU and media settings, both kept in the platform database (none without ``DA_KB_PG_HOST``)."""
+
     s = get_settings()
     if not s.pg_host:
-        return None
+        return None, None
     try:
         url = kit.check_url(s.mineru_url)
     except ProviderError:
@@ -513,26 +526,30 @@ def _mineru_from_settings() -> Mineru | None:
     mode = s.mineru_mode if s.mineru_mode in kit.MODES else kit.mode_of(s.mineru_mode)
     rows = Rows({"host": s.pg_host, "port": s.pg_port, "database": s.pg_database, "user": s.pg_user,
                  "password": s.pg_password})
-    return Mineru(rows, {"enabled": bool(s.mineru_enabled and url), "api_url": url, "mode": mode})
+    return Mineru(rows, {"enabled": bool(s.mineru_enabled and url), "api_url": url, "mode": mode}), Media(MediaRows(rows))
 
 
 def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
 
-def create_app(backend: DaKb | None = None, mineru_service: Mineru | None = None) -> FastAPI:
-    """``backend`` and ``mineru_service`` are injected by tests; production builds them from settings."""
+def create_app(backend: DaKb | None = None, mineru_service: Mineru | None = None,
+               media_service: Media | None = None) -> FastAPI:
+    """``backend`` and the settings services are injected by tests; production builds them from settings."""
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
-        global _da, _mineru
+        global _da, _mineru, _media
         _da = backend or DaKb.from_settings()
-        _mineru = mineru_service or (None if backend is not None else _mineru_from_settings())
+        built = _services_from_settings() if backend is None else (None, None)
+        _mineru, _media = mineru_service or built[0], media_service or built[1]
         yield
         await _da.aclose()
+        if _media is not None:
+            await _media.aclose()
         if _mineru is not None:
             await _mineru.aclose()
-        _da = _mineru = None
+        _da = _mineru = _media = None
 
     app = FastAPI(title="da-kb-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -562,6 +579,9 @@ def _router() -> APIRouter:
         if _mineru is not None:
             features = [*features, "mineru.settings"]
             extra = await _mineru.file_types(extra)
+        if _media is not None:
+            features = [*features, "media.settings"]
+            extra = [*extra, *await _media.file_types()]
         return {
             "contract": CONTRACT,
             "role": "base",
@@ -573,6 +593,7 @@ def _router() -> APIRouter:
             "actions": offer["actions"],
             "views": offer["views"],
             "tab_labels": offering.TAB_LABELS,
+            "hide_tabs": offering.HIDE_TABS,
             "export_formats": offer["export_formats"],
             "settings_schema": await da().settings_schema(offer["settings"]),
             "search_options_schema": mapping.SEARCH_OPTIONS_SCHEMA,
@@ -595,6 +616,28 @@ def _router() -> APIRouter:
         if not url:
             raise ProviderError(400, "bad_request", "请填写 MinerU 访问地址")
         return await mineru().test(url)
+
+    # ---- the deployment's speech-to-text and video-understanding settings (contract 9.10) ----
+
+    @router.get("/media/{kind}")
+    async def get_media(kind: str) -> dict:
+        return await media().view(media_kit.check_kind(kind))
+
+    @router.put("/media/{kind}")
+    async def put_media(kind: str, request: Request) -> dict:
+        kind = media_kit.check_kind(kind)
+        return await media().take(kind, media_kit.check_setting(kind, await request.json()))
+
+    @router.post("/media/{kind}/test")
+    async def test_media(kind: str, request: Request) -> dict:
+        kind = media_kit.check_kind(kind)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ProviderError(400, "bad_request", "请求体必须是对象")
+        url = media_kit.check_url(body.get("api_url"), media_kit.KINDS[kind])
+        key = body.get("api_key") if isinstance(body.get("api_key"), str) else ""
+        model = str(body.get("model") or "").strip()[:media_kit.MAX_MODEL_CHARS]
+        return await media().test(kind, url, key, model)
 
     # ---- knowledge bases ------------------------------------------------
 
@@ -787,12 +830,15 @@ def _router() -> APIRouter:
             return _relay(upstream, set(), extra={"accept-ranges": "bytes"})
         return _relay(upstream, {"content-range", "accept-ranges"}, status=206)
 
-    async def _upload(raw_kb: str, name: str, data: bytes, folder_path: str, content_type: str) -> dict:
+    async def _upload(raw_kb: str, name: str, data: bytes | BinaryIO, folder_path: str, content_type: str) -> dict:
+        """Hand a file to DA: bytes, or an open binary file that is streamed (only for types that are not text)."""
+
         if any(len(part.encode()) > MAX_FOLDER_BYTES for part in folder_path.split("/")):
             raise ProviderError(400, "bad_request", f"文件夹名称过长：每一级最多 {MAX_FOLDER_BYTES} 字节")
         name = textfiles.fit_file_name(name, max_chars=MAX_NAME_CHARS)
-        # DA reads GB18030 with four-byte characters as Latin-1 and marks the garbled text ready
-        data = await asyncio.to_thread(textfiles.to_utf8, name, data)
+        if isinstance(data, bytes):
+            # DA reads GB18030 with four-byte characters as Latin-1 and marks the garbled text ready
+            data = await asyncio.to_thread(textfiles.to_utf8, name, data)
         form = {"folderPath": folder_path} if folder_path.strip("/") else {}
         created = await da().json("POST", f"/kbs/{segment(raw_kb, '知识库')}/upload",
                                   files={"file": (name, data, content_type)}, data=form, timeout=600)
@@ -826,9 +872,16 @@ def _router() -> APIRouter:
     @router.post("/uploads/{upload_id}/complete", status_code=201)
     async def upload_complete(upload_id: str) -> dict:
         store = _uploads()
-        meta, data = await asyncio.to_thread(store.assemble, upload_id)
-        doc = await _upload(ids().inp(meta["kb_id"], "知识库"), meta["file_name"], data, meta["folder_path"],
-                            "application/octet-stream")
+        meta, whole = await asyncio.to_thread(store.assemble_file, upload_id)
+        raw_kb = ids().inp(meta["kb_id"], "知识库")
+        if textfiles.file_type(meta["file_name"]) in textfiles.TEXT_TYPES:
+            # text is re-encoded to UTF-8 first, which needs it whole (text files are small)
+            data = await asyncio.to_thread(whole.read_bytes)
+            doc = await _upload(raw_kb, meta["file_name"], data, meta["folder_path"], "application/octet-stream")
+        else:
+            # anything else (a video of hundreds of MB) streams from disk to DA
+            with whole.open("rb") as stream:
+                doc = await _upload(raw_kb, meta["file_name"], stream, meta["folder_path"], "application/octet-stream")
         await asyncio.to_thread(store.drop, upload_id)
         return doc
 
@@ -1477,11 +1530,26 @@ async def _view_kb(view: str, raw_kb: str) -> Response:
 
 
 async def _view_doc(view: str, raw_doc: str) -> Response:
-    # the one document view, DA's L1 (``offering.VIEWS``)
-    text = await da().level1(await da().kb_of(raw_doc), raw_doc)
-    if not text:
-        raise ProviderError(404, "not_found", "这篇文档还没有 L1 内容")
-    return PlainTextResponse(text, media_type="text/markdown; charset=utf-8")
+    """The document views of ``offering.VIEWS``: DA's L1 as DocTags, its L2, and an image's description and OCR text."""
+
+    kb_id = await da().kb_of(raw_doc)
+    if view == "doctags":
+        text = await da().doctags(kb_id, raw_doc)
+        if not text:
+            raise ProviderError(404, "not_found", "这篇文档没有 DocTags")
+        return JSONResponse({"text": text})
+    if view == "raw":
+        found = await da().expand(kb_id, raw_doc, "L2")
+        if not found or not found.get("content"):
+            raise ProviderError(404, "not_found", "这篇文档还没有 L2 内容")
+        return JSONResponse(await asyncio.to_thread(mapping.raw_view, found["content"], found.get("source")))
+    file_type = da().doc_types.get(raw_doc)
+    if file_type is None:
+        file_type = ((await da().locate(raw_doc))[1].get("file_type") or "").lower()
+    info = mapping.image_info(await da().raw_json(kb_id, raw_doc)) if file_type in mapping.IMAGE_TYPES else None
+    if not info:
+        raise ProviderError(404, "not_found", "这张图片还没有识别结果")
+    return JSONResponse(info)
 
 
 async def _settings_raw() -> dict:

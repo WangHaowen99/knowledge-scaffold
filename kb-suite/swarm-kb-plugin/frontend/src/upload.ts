@@ -66,7 +66,8 @@ export async function uploadFile(
   }
   try {
     checkUpload(signal);
-    const doc = await rpc.call<DocumentItem>('upload.complete', { upload_id: begin.upload_id }, 300000);
+    // A provider may still be parsing media after the last part has arrived.
+    const doc = await rpc.call<DocumentItem>('upload.complete', { upload_id: begin.upload_id }, 62 * 60_000);
     checkUpload(signal);
     return doc;
   } catch (err) {

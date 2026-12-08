@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -75,12 +76,19 @@ class FakeDa:
             return httpx.Response(404, json={"error": "Document not found"})
         if path == "/k1/expand":
             level = body["level"]
+            if level == "L1" and body.get("format") == "dt" and self.extras.doctags:
+                return httpx.Response(200, json={"content": self.extras.doctags, "level": "L1", "pageId": "p-dt"})
+            if level == "L2" and self.extras.l2 is not None:
+                content, source = self.extras.l2
+                return httpx.Response(200, json={"content": content, "level": "L2", "pageId": "p-l2", "source": source})
             if level == "L1":
                 return httpx.Response(200, json={"content": self.extras.l1_text, "level": "L1", "pageId": "p-l1"})
             if level == "L0":
                 return httpx.Response(200, json={"content": self.extras.abstract, "level": "L0", "pageId": "p-l0"})
             return httpx.Response(404, json={"error": "No page found"})
         m = re.match(r"^/kbs/k1/pages/([^/]+)$", path)
+        if m and m.group(1) == "p-dt":
+            return httpx.Response(200, json={"id": "p-dt", "level": "L1", "pageType": "structure_dt", "docId": "d1"})
         if m:
             if request.url.params.get("level") == "L2":
                 return httpx.Response(
@@ -132,6 +140,9 @@ class FakeDaExtras:
         self.l1_text = "LLM 概览"
         self.raw: dict | None = None
         self.raw_reads = 0
+        # DA's L1 as DocTags (a structure_dt page), and its L2 as expand hands it back: (content, source)
+        self.doctags: str | None = None
+        self.l2: tuple[str, str] | None = None
         self.mineru_status: dict = {"connected": False, "enabled": False}
         self.leveled: dict | None = None
         self.pre_status: dict = {"running": False, "lastReport": None}
@@ -538,6 +549,28 @@ def test_chunked_upload_ingests_through_da(client, fake, tmp_path, monkeypatch):
     assert client.post("/v1/uploads", json={"kb_id": "k1", "file_name": "x", "file_size": 1}).status_code == 404
 
 
+def test_a_recording_streams_from_the_assembled_file_to_da(client, fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("DA_KB_UPLOAD_DIR", str(tmp_path))
+    app_mod.get_settings.cache_clear()
+    video = bytes(range(256)) * 40  # synthetic bytes standing in for a recording
+    digest = hashlib.sha256(video).hexdigest()
+    body = {"kb_id": "da_k1", "file_name": "培训录像.mp4", "file_size": len(video), "sha256": digest}
+    begin = client.post("/v1/uploads", json=body).json()
+    client.put(f"/v1/uploads/{begin['upload_id']}/parts/0", content=video)
+    assert client.post(f"/v1/uploads/{begin['upload_id']}/complete").status_code == 201
+    name, content = _file_part(_uploads(fake)[-1]["raw"])
+    assert name == "培训录像.mp4" and content == video
+    # the session and its assembled copy are gone once DA took the file
+    assert not any(tmp_path.iterdir())
+    # a file that does not match its checksum never reaches DA
+    sent = len(_uploads(fake))
+    begin = client.post("/v1/uploads", json={**body, "sha256": "0" * 64}).json()
+    client.put(f"/v1/uploads/{begin['upload_id']}/parts/0", content=video)
+    r = client.post(f"/v1/uploads/{begin['upload_id']}/complete")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "checksum_mismatch"
+    assert len(_uploads(fake)) == sent
+
+
 # ---- ids never steer the upstream URL ----------------------------------------------
 
 
@@ -759,8 +792,13 @@ def test_capabilities_declare_what_da_serves(client):
         "quality_audit",
     ]
     assert all(a["confirm"] for a in caps["actions"] if a["id"] in {"reindex", "rebuild_embeddings", "preprocess"})
-    assert [v["id"] for v in caps["views"]] == ["l1", "quality_report", "timeline"]
-    assert caps["tab_labels"] == {"summary": "L0 摘要", "content": "L2 全文"}
+    assert [v["id"] for v in caps["views"]] == ["doctags", "raw", "media_info", "quality_report", "timeline"]
+    assert caps["tab_labels"] == {"summary": "摘要 L0", "content": "结构 L1", "file": "预览"}
+    assert caps["hide_tabs"] == ["chunks", "info"]
+    # media up to DA's own 500 MB; a recording streams through the adapter
+    assert caps["limits"]["max_upload_mb"] == 500
+    slots = {v["id"]: v.get("slot") for v in caps["views"]}
+    assert slots["doctags"] == "content" and slots["media_info"] == "file" and slots["raw"] is None
     assert caps["export_formats"] == ["md", "json", "doctags", "manifest"]
     props = caps["settings_schema"]["properties"]
     assert set(props) == {"models", "providers", "processing", "pipelines", "docling", "mineru", "vlm"}
@@ -787,7 +825,7 @@ def test_platform_without_da_ts_routes_drops_those_features(monkeypatch):
         caps = c.get("/v1/capabilities").json()
         assert "settings" not in caps["features"] and caps["settings_schema"] is None
         assert [a["id"] for a in caps["actions"]] == ["process_pending", "reindex", "rebuild_embeddings"]
-        assert [v["id"] for v in caps["views"]] == ["l1", "timeline"]
+        assert [v["id"] for v in caps["views"]] == ["doctags", "raw", "media_info", "timeline"]
         # the platform cannot export; markdown still comes from the L1 text
         assert caps["export_formats"] == ["md"]
         assert {"wiki.read", "jobs", "evidence", "folders.delete", "documents.file.range"} <= set(caps["features"])
@@ -1053,12 +1091,52 @@ def test_job_ids_never_reach_da_unchecked(client, fake):
 # ---- views ---------------------------------------------------------------------------------------
 
 
-def test_the_l1_view_of_a_plain_document_is_its_overview(client):
-    r = client.get("/v1/documents/da_d1/views/l1")
-    assert r.status_code == 200 and r.text == OVERVIEW and r.headers["content-type"].startswith("text/markdown")
+def test_the_doctags_view_is_offered_only_for_a_document_with_a_doctags_page(client, fake):
+    # without a DocTags page DA hands back its Markdown page: no DT for this document
+    assert client.get("/v1/documents/da_d1/views/doctags").status_code == 404
+    fake.extras.doctags = "[p](speaker=S1;time=00:00-00:05) 出口压力偏低"
+    r = client.get("/v1/documents/da_d1/views/doctags")
+    assert r.status_code == 200 and r.json() == {"text": fake.extras.doctags}
+    asked = [c[2]["body"] for c in fake.calls if c[1] == "/k1/expand" and c[2]["body"].get("format") == "dt"]
+    assert asked and asked[-1]["level"] == "L1"
     # the views DA used to show beside it are gone
-    for gone in ("overview", "structure_map", "media"):
+    for gone in ("l1", "overview", "structure_map", "media"):
         assert client.get(f"/v1/documents/da_d1/views/{gone}").status_code == 501, gone
+
+
+def test_the_raw_view_prefers_the_parser_json_and_says_when_it_falls_back(client, fake):
+    assert client.get("/v1/documents/da_d1/views/raw").status_code == 404
+    fake.extras.l2 = ('{"pages":[{"page":1,"blocks":[{"type":"text","text":"出口压力"}]}]}', "raw_json")
+    raw = client.get("/v1/documents/da_d1/views/raw").json()
+    assert "label" not in raw and raw["text"].startswith('{\n  "pages": [') and "出口压力" in raw["text"]
+    fake.extras.l2 = ("# 泵房规程\n\n出口压力不低于 0.3 MPa。", "fulltext")
+    full = client.get("/v1/documents/da_d1/views/raw").json()
+    assert full == {"text": "# 泵房规程\n\n出口压力不低于 0.3 MPa。", "label": "原始 L2 (Fulltext)"}
+
+
+def test_the_raw_view_is_cut_where_da_cuts_an_expand():
+    from da_kb_adapter.mapping import RAW_VIEW_MAX_CHARS, raw_view
+
+    view = raw_view("x" * (RAW_VIEW_MAX_CHARS + 10), "fulltext")
+    assert view["text"].startswith("x" * RAW_VIEW_MAX_CHARS)
+    assert view["text"].endswith(f"共 {RAW_VIEW_MAX_CHARS + 10} 字符。]")
+    # a backend that hands the parser JSON back parsed, not as text
+    assert raw_view({"pages": [{"page": 1}]}, "raw_json") == {"text": json.dumps({"pages": [{"page": 1}]}, indent=2)}
+
+
+def test_the_media_info_view_shows_an_images_description_and_ocr_text(monkeypatch):
+    fake = FakeDa()
+    fake.extras.raw = {"description": "白板上写着会议纪要", "ocrText": "会议纪要\n一、泵房巡检", "width": 1280,
+                       "height": 720, "format": "png", "exif": {}}
+    with _client(fake, monkeypatch) as c:
+        # only for images
+        assert c.get("/v1/documents/da_d1/views/media_info").status_code == 404
+    fake.docs[0]["file_type"] = "png"
+    with _client(fake, monkeypatch) as c:
+        info = c.get("/v1/documents/da_d1/views/media_info").json()
+        fake.extras.raw = {"description": ""}
+        assert c.get("/v1/documents/da_d1/views/media_info").status_code == 404
+    assert info == {"description": "白板上写着会议纪要", "ocr_text": "会议纪要\n一、泵房巡检", "width": 1280, "height": 720}
 
 
 def test_pictures_held_as_base64_stay_out_of_the_text(monkeypatch):
@@ -1069,18 +1147,18 @@ def test_pictures_held_as_base64_stay_out_of_the_text(monkeypatch):
     with client as c:
         text = c.get("/v1/documents/da_d1/content", params={"level": "L1"}).text
         chunks = c.get("/v1/documents/da_d1/chunks").json()
-        view = c.get("/v1/documents/da_d1/views/l1").text
     assert "base64" not in text and "本规程适用于一号机组。[图片]" in text
     # same lines as DA's text, so DA's anchors and line numbers still fit
     assert text.count("\n") == fake.extras.l1_text.count("\n")
     assert chunks["total"] == 1 and "base64" not in chunks["items"][0]["content"]
-    assert view == text
 
 
-def test_the_l1_view_of_a_parsed_document_is_its_structure_page(monkeypatch):
+def test_the_doctags_of_a_parsed_document_sit_beside_its_structure_page(monkeypatch):
     fake, client = _structured(monkeypatch)
+    fake.extras.doctags = "<doctag><title>泵房规程</title></doctag>"
     with client as c:
-        assert c.get("/v1/documents/da_d1/views/l1").text == STRUCTURED
+        assert c.get("/v1/documents/da_d1/content", params={"level": "L1"}).text == STRUCTURED
+        assert c.get("/v1/documents/da_d1/views/doctags").json()["text"] == fake.extras.doctags
 
 
 def test_kb_views(client, fake):
@@ -1501,7 +1579,6 @@ def test_pages_das_model_fenced_whole_show_as_markdown_with_links(client, fake):
     assert client.get("/v1/kbs/da_k1/wiki/pages").json()["items"][0]["summary"] == "泵房规程摘要"
     assert client.get("/v1/documents/da_d1").json()["summary"] == "泵房规程摘要"
     assert client.get("/v1/documents/da_d1/content", params={"level": "L0"}).text == "泵房规程摘要"
-    assert client.get("/v1/documents/da_d1/views/l1").text == "# 结构化概览\n\n循环泵出口压力偏低。"
 
 
 def test_wiki_search_hits_are_not_merged_with_each_other():

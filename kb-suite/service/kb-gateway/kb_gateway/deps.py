@@ -21,6 +21,7 @@ from typing import Mapping
 
 from fastapi import Request
 
+from . import media
 from .access import MANAGE, READ, WRITE, AccessStore
 from .audit import AuditLog
 from .auth import CAP_INGEST, CAP_MANAGE, CAP_REPROCESS, CAP_RETRIEVE, AuthError, KeyRing, Principal, extract_token
@@ -70,6 +71,7 @@ class State:
     keys: KeyRing
     mineru: Store = field(default_factory=lambda: Store(get_settings().state_dir))
     mineru_checks: Checks = field(default_factory=lambda: Checks(get_settings().state_dir))
+    media: media.Store = field(default_factory=lambda: media.Store(get_settings().state_dir))
     authz: Authorization = field(default_factory=lambda: Authorization(get_settings()))
     upload_scopes: UploadScopes = field(default_factory=UploadScopes)
     trust: Trust = field(default_factory=Trust)

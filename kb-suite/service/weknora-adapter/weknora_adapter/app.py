@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import shutil
 import time
 from typing import Any, Awaitable, Callable
 
 from fastapi import Depends, FastAPI, File, Form, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from kb_provider_kit import (
     CONTRACT, Ids, ProviderError, check_bearer, install_error_handler, not_found, page_span, segment, segments,
@@ -17,14 +18,15 @@ from kb_provider_kit import (
 from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
-from kb_service import postprocess
+from kb_service import mineru_settings, postprocess
+from kb_service.parsing import MINERU_IMAGE_TYPES
 
 from . import __version__, legacy_images, mapping
 from .authz_admin import AdminWeKnora, authz_admin_router
 from .authz_sync.runner import background_sync
 from .chunk_stats import ChunkStats
 from .client import TenantWeKnora, UpstreamError, WeKnora, get_settings
-from .mineru import IMAGE_TYPES as MINERU_IMAGE_TYPES
+from .media import TRANSCRIPT_SUFFIX, Media, is_media
 from .mineru import Mineru, Store, allowed_hosts
 from .deletions import Deletions
 
@@ -36,7 +38,7 @@ FILE_TYPES = ["pdf", "docx", "doc", "txt", "md", "markdown", "xlsx", "xls", "csv
 FEATURES = [
     "kbs.write", "ingest.file", "ingest.text", "ingest.url", "documents.delete", "documents.reprocess",
     "documents.cancel", "documents.file", "wiki.read", "content.structure", "grep", "uploads", "mineru.settings",
-    "folders", "folders.delete", "search.options",
+    "folders", "folders.delete", "search.options", "media.settings",
 ]
 # WeKnora's largest page_size for knowledge lists
 DOC_PAGE = 1000
@@ -75,6 +77,7 @@ WIKI_GRAPH_POOL = 2000
 _client: WeKnora | None = None
 _chunks: ChunkStats | None = None
 _mineru: Mineru | None = None
+_media: Media | None = None
 _deletions: Deletions | None = None
 # (expires at, retrieval defaults)
 _retrieval: tuple[float, dict] | None = None
@@ -129,6 +132,19 @@ def mineru() -> Mineru:
     if _mineru is None:
         raise RuntimeError("adapter not started")
     return _mineru
+
+
+def media() -> Media:
+    if _media is None:
+        raise RuntimeError("adapter not started")
+    return _media
+
+
+def _view(k: dict, chunk_count: int | None = None) -> dict:
+    """A document view; a recording shows under its own name and type, not its transcript's (``media``)."""
+
+    view = mapping.doc_view(k, ids(), chunk_count)
+    return media().overlay(view, str(k.get("id") or "")) if _media is not None else view
 
 
 def chunk_stats() -> ChunkStats:
@@ -231,7 +247,7 @@ def ids() -> Ids:
 
 
 def file_types() -> list[str]:
-    return FILE_TYPES + (MINERU_IMAGE_TYPES if mineru().file_types() else [])
+    return FILE_TYPES + (sorted(MINERU_IMAGE_TYPES) if mineru().file_types() else []) + media().file_types()
 
 
 def authorized(request: Request) -> None:
@@ -245,8 +261,9 @@ def create_app(
 ) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        global _client, _chunks, _mineru, _retrieval, _deletions
+        global _client, _chunks, _mineru, _media, _retrieval, _deletions
         _client = client or WeKnora.from_settings()
+        _media = Media(get_settings().state_dir)
         _retrieval = None
         _deletions = Deletions(get_settings().state_dir)
         _chunks = ChunkStats(_list_knowledge, _count_chunks, ttl_s=CHUNK_TTL_S)
@@ -267,7 +284,7 @@ def create_app(
                 await admin.aclose()
             await _chunks.aclose()
             await _client.aclose()
-            _client = _chunks = _mineru = _retrieval = _deletions = None
+            _client = _chunks = _mineru = _media = _retrieval = _deletions = None
 
     app = FastAPI(title="weknora-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
@@ -302,7 +319,7 @@ def _router():
         return {
             "contract": CONTRACT, "role": "base",
             "provider": {"type": "weknora", "version": __version__, "label": s.label},
-            # images reach no parser but MinerU
+            # images reach no parser but MinerU; audio and video become a transcript here (``media``)
             "features": FEATURES, "file_types": file_types(),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": mapping.CONFIG_SCHEMA,
@@ -326,6 +343,37 @@ def _router():
         if not url:
             raise ProviderError(400, "bad_request", "请填写 MinerU 访问地址")
         return await mineru().test(url)
+
+    # ---- the deployment's speech-to-text and video-understanding settings (contract 9.10) ----
+
+    def _kind(kind: str) -> str:
+        if kind not in ("asr", "video"):
+            raise ProviderError(404, "not_found", f"没有这种媒体解析设置：{kind}")
+        return kind
+
+    @router.get("/media/{kind}")
+    async def get_media(kind: str) -> dict:
+        return await media().view(_kind(kind))
+
+    @router.put("/media/{kind}")
+    async def put_media(kind: str, request: Request) -> dict:
+        return await media().take(_kind(kind), await request.json())
+
+    @router.post("/media/{kind}/test")
+    async def test_media(kind: str, request: Request) -> dict:
+        from kb_service import media_settings
+
+        kind = _kind(kind)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ProviderError(400, "bad_request", "请求体必须是对象")
+        try:
+            url = media_settings.check_url(body.get("api_url"), media_settings.KINDS[kind])
+        except media_settings.SettingError as exc:
+            raise ProviderError(400, "bad_request", str(exc)) from exc
+        key = body.get("api_key") if isinstance(body.get("api_key"), str) else ""
+        model = str(body.get("model") or "").strip()[:media_settings.MAX_MODEL_CHARS]
+        return await media().test(kind, url, key, model)
 
     # ---- knowledge bases ------------------------------------------------
 
@@ -397,6 +445,7 @@ def _router():
         # Per-document cancellation would scan that same queue once for every file.
         await wk().call("DELETE", f"/knowledge-bases/{segment(raw_kb)}")
         await asyncio.to_thread(_delete_originals, originals)
+        await asyncio.to_thread(media().drop_kb, raw_kb)
         await asyncio.to_thread(_deletions.drop_kb, raw_kb)
         return Response(status_code=204)
 
@@ -445,7 +494,7 @@ def _router():
         items, total = await window(
             fetch, statuses, offset, limit, key=lambda k: str(k.get("created_at") or ""), reverse=True
         )
-        return {"items": [mapping.doc_view(k, ids(), chunk_stats().doc_count(k)) for k in items], "total": total}
+        return {"items": [_view(k, chunk_stats().doc_count(k)) for k in items], "total": total}
 
     async def _doc(doc_id: str) -> dict:
         raw = await wk().data("GET", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}")
@@ -456,7 +505,7 @@ def _router():
     @router.get("/documents/{doc_id}")
     async def get_doc(doc_id: str, counts: bool = False) -> dict:
         raw = await _doc(doc_id)
-        view = mapping.doc_view(raw, ids(), chunk_stats().doc_count(raw))
+        view = _view(raw, chunk_stats().doc_count(raw))
         original = await asyncio.to_thread(legacy_images.Originals(get_settings().state_dir).metadata, str(raw["id"]))
         if original:
             view["file_size"] = original["size"]
@@ -528,7 +577,7 @@ def _router():
             if not isinstance(wk(), TenantWeKnora) or error.upstream_status != 401:
                 raise
             return []
-        return [mapping.doc_view(k, ids()) for k in body.get("data") or []]
+        return [_view(k) for k in body.get("data") or []]
 
     @router.post("/grep")
     async def grep(request: Request) -> dict:
@@ -561,6 +610,12 @@ def _router():
         raw_id = ids().inp(doc_id, '文档')
         if _deletions.contains(raw_id):
             raise not_found("文档")
+        kept = await asyncio.to_thread(media().original, raw_id)
+        if kept is not None:
+            await _doc(doc_id)
+            path, meta = kept
+            return FileResponse(path, filename=meta["name"], media_type=meta["content_type"],
+                                content_disposition_type="inline")
         originals = legacy_images.Originals(get_settings().state_dir)
         meta = await asyncio.to_thread(originals.metadata, raw_id)
         if meta:
@@ -607,6 +662,8 @@ def _router():
         )
 
     async def _ingest_file(raw_kb: str, name: str, data: bytes, folder_path: str, content_type: str) -> dict:
+        if is_media(name):
+            return await _ingest_media(raw_kb, name, data, folder_path)
         file_type = textfiles.file_type(name)
         supported = file_types()
         if file_type not in supported:
@@ -625,7 +682,37 @@ def _router():
             data={"fileName": display, "channel": "api"},
             timeout=600,
         )
-        return mapping.doc_view(doc, ids())
+        return _view(doc)
+
+    async def _ingest_media(raw_kb: str, name: str, data: bytes, folder_path: str) -> dict:
+        if not data:
+            raise ProviderError(400, "empty_file", "文件为空")
+        if len(data) > get_settings().max_file_mb * 1024 * 1024:
+            raise ProviderError(413, "file_too_large", f"文件超过 {get_settings().max_file_mb} MB")
+        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+        ocr = None
+        if textfiles.file_type(name) in MINERU_IMAGE_TYPES:
+            setting, _ = mineru().effective()
+            ocr = mineru_settings.from_saved(setting)
+        text = await media().markdown(name, data, ocr)
+        upload = textfiles.fit_file_name(name, max_chars=mapping.MAX_NAME_CHARS - len(TRANSCRIPT_SUFFIX))
+        upload += TRANSCRIPT_SUFFIX
+        display = f"{folder_path.strip('/')}/{upload}" if folder_path.strip("/") else upload
+        staged = await asyncio.to_thread(media().stage, raw_kb, name, data)
+        try:
+            doc = await wk().data(
+                "POST", f"/knowledge-bases/{segment(raw_kb)}/knowledge/file",
+                files={"file": (upload, text.encode("utf-8"), "text/markdown; charset=utf-8")},
+                data={"fileName": display, "channel": "api"}, timeout=600,
+            )
+            try:
+                await asyncio.to_thread(media().keep, staged, str(doc["id"]))
+            except OSError:
+                await wk().call("DELETE", f"/knowledge/{segment(doc['id'])}")
+                raise
+        finally:
+            await asyncio.to_thread(shutil.rmtree, staged, True)
+        return _view(doc)
 
     def _uploads() -> UploadStore:
         return UploadStore(get_settings().upload_dir, ids())
@@ -685,7 +772,7 @@ def _router():
     async def _views(raw_kb: str) -> list[dict]:
         """Every document of a knowledge base as a document view (chunk counts as far as counted)."""
 
-        return [mapping.doc_view(k, ids(), chunk_stats().doc_count(k)) for k in await _list_knowledge(raw_kb)]
+        return [_view(k, chunk_stats().doc_count(k)) for k in await _list_knowledge(raw_kb)]
 
     @router.get("/kbs/{kb_id}/folders")
     async def list_folders(kb_id: str) -> dict:
@@ -710,6 +797,8 @@ def _router():
                 "kb_id": raw_kb, "ids": batch})
             await asyncio.to_thread(_deletions.accept, raw_kb, batch)
         await asyncio.to_thread(_delete_originals, [str(doc["id"]) for doc in inside])
+        for doc in inside:
+            await asyncio.to_thread(media().drop, str(doc["id"]))
         return Response(status_code=204)
 
     @router.delete("/documents/{doc_id}", status_code=204)
@@ -720,19 +809,20 @@ def _router():
         await wk().call("DELETE", f"/knowledge/{segment(raw_doc)}")
         await asyncio.to_thread(_deletions.accept, str(doc["knowledge_base_id"]), [raw_doc])
         await asyncio.to_thread(_delete_originals, [raw_doc])
+        await asyncio.to_thread(media().drop, raw_doc)
         return Response(status_code=204)
 
     @router.post("/documents/{doc_id}/reprocess")
     async def reprocess(doc_id: str) -> dict:
         await _doc(doc_id)
         await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/reparse", json={})
-        return mapping.doc_view(await _doc(doc_id), ids())
+        return _view(await _doc(doc_id))
 
     @router.post("/documents/{doc_id}/cancel")
     async def cancel(doc_id: str) -> dict:
         await _doc(doc_id)
         await wk().call("POST", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}/cancel-parse")
-        return mapping.doc_view(await _doc(doc_id), ids())
+        return _view(await _doc(doc_id))
 
     # ---- search ------------------------------------------------------------
 
@@ -782,6 +872,10 @@ def _router():
             items = mapping.fuse(hits, [mapping.wiki_hit_view(p, ids()) for p in pages], top_k)
         else:
             items = hits[:top_k]
+        for hit in items:
+            if hit.get("doc_id") and (hit.get("file_name") or hit.get("title") or "").endswith(TRANSCRIPT_SUFFIX):
+                original = media().overlay(hit, ids().inp(hit["doc_id"], "文档"))
+                hit.update(title=original["title"], file_name=original["file_name"])
         await asyncio.gather(_with_folders(items), _with_lines(items, spans))
         out: dict[str, Any] = {"query": query, "items": items}
         if body.get("trace") is True:

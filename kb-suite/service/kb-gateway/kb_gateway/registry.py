@@ -18,10 +18,11 @@ CONTRACT = "knowledge-provider/v1"
 WRITE_FEATURES = frozenset({
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url", "documents.delete",
     "documents.reprocess", "documents.cancel", "wiki.write", "questions", "profile", "uploads",
-    "actions", "settings", "folders.delete", "mineru.settings",
+    "actions", "settings", "folders.delete", "mineru.settings", "media.settings",
 })
 # what a backend declares about its v1.1 mechanisms; handed to the knowledge-base page as is
-DECLARATIONS = ("actions", "views", "tab_labels", "settings_schema", "search_options_schema", "export_formats")
+DECLARATIONS = ("actions", "views", "tab_labels", "hide_tabs", "settings_schema", "search_options_schema",
+                "export_formats")
 
 
 class UpstreamError(Exception):
@@ -100,7 +101,7 @@ class Backend:
             return None
         if key == "search_options_schema" and not self.has("search.options"):
             return None
-        if key in {"actions", "views", "export_formats"}:
+        if key in {"actions", "views", "export_formats", "hide_tabs"}:
             return value if isinstance(value, list) else []
         return value if isinstance(value, dict) else None
 

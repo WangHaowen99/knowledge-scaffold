@@ -20,7 +20,8 @@ def _merge(into: dict, loc: dict) -> None:
             max(bbox_a[2], bbox_b[2]),
             max(bbox_a[3], bbox_b[3]),
         ]
-    for low, high in (("row_start", "row_end"), ("start", "end"), ("start_ms", "end_ms"), ("block", "block_end")):
+    for low, high in (("row_start", "row_end"), ("start", "end"), ("start_ms", "end_ms"), ("time_start", "time_end"),
+                      ("block", "block_end")):
         if low in loc:
             into[low] = min(into.get(low, loc[low]), loc[low])
         if high in loc:

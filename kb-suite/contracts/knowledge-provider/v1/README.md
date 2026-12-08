@@ -252,6 +252,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 | `folders` | `GET /v1/kbs/{kb_id}/folders` | |
 | `folders.delete` | `DELETE /v1/kbs/{kb_id}/folders?path=` | |
 | `mineru.settings` | `GET /v1/mineru`、`PUT /v1/mineru`、`POST /v1/mineru/test` | |
+| `media.settings` | `GET /v1/media/{kind}`、`PUT /v1/media/{kind}`、`POST /v1/media/{kind}/test`（`kind`：`asr` / `video`） | |
 
 ### 9.1 动作（`actions`）
 
@@ -309,15 +310,24 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 ]
 ```
 
-`GET /v1/{kbs|documents}/{id}/views/{view}` 返回声明的 `media_type`。这篇文档或这个知识库还没有该视图时返回 404 `not_found`（不是错误，页面显示为空）。`application/json` 视图的形状由后端决定，页面只做通用展示（表格或键值）；需要专门展示的，在 `label` 之外加 `"renderer": "timeline" | "table" | "kv"` 提示。
+`GET /v1/{kbs|documents}/{id}/views/{view}` 返回声明的 `media_type`。这篇文档或这个知识库还没有该视图时返回 404 `not_found`（不是错误，页面显示为空）。`application/json` 视图的形状由后端决定，页面只做通用展示（表格或键值）；需要专门展示的，在 `label` 之外加 `renderer` 提示：
 
-文档视图在文档详情里排在「摘要」和「正文」两个页签之间。后端对这两个页签有自己的叫法时，在 capabilities 里声明 `tab_labels`，页面换上这个名字，内容不变：
+- `timeline` / `table` / `kv`：时间线、表格、键值。
+- `text`：`{"text": "…", "label"?: "…"}`，`text` 按原样（保留换行和缩进、不当 Markdown）显示；给了 `label` 时，这篇文档的页签换成这个名字（例如退回到另一种来源时说明来源）。
+- `image_info`：`{"description"?, "ocr_text"?, "ocr_status"?, "width"?, "height"?, "exif"?}`，图片的视觉描述、识别出的文字和尺寸。
+
+文档视图在文档详情里排在「摘要」和「正文」两个页签之间；声明了 `"after": "content"` 的排在「正文」之后。声明了 `slot` 的文档视图不单独占页签：
+
+- `"slot": "content"`：正文的另一种格式。页面在正文页签上显示格式切换，正文本身那一格叫 `base_label`（缺省「正文」），另一格叫 `label`；这篇文档取不到该视图（404）时不显示切换。
+- `"slot": "file"`：原件的补充信息，显示在原件预览下方；取不到时不显示。
+
+后端对摘要、正文、原件三个页签有自己的叫法时，在 capabilities 里声明 `tab_labels`，页面换上这个名字，内容不变：
 
 ```json
-"tab_labels": {"summary": "L0 摘要", "content": "L2 全文"}
+"tab_labels": {"summary": "摘要 L0", "content": "结构 L1", "file": "预览"}
 ```
 
-只认 `summary`（L0 摘要）和 `content`（L1 正文，检索结果的行号指向它）。DA 知识管线用它把三层显示成 L0、L1、L2：契约的 L1 正文就是 DA 的全文（L2），DA 自己的 L1（概览或结构页）是文档视图 `l1`。
+只认 `summary`（L0 摘要）、`content`（L1 正文，检索结果的行号指向它）和 `file`（原件预览）。后端的文档没有页面意义上的分块、或者不想显示解析信息时，声明 `"hide_tabs": ["chunks", "info"]`，页面就不显示「分块」「解析信息」两个页签（原件预览上也不画分块框）；只认这两个值。DA 知识管线用它按 DA 的叫法显示三层：契约的 L1 正文是 DA 的结构化正文（没有结构页时是全文），即「结构 L1」的 Markdown；DocTags 是 `"slot": "content"` 的视图 `doctags`（「DT」）；「原始 L2」是视图 `raw`，优先解析器的原始 JSON，没有时退回全文并把页签改成「原始 L2 (Fulltext)」；图片的描述和 OCR 文字是 `"slot": "file"` 的视图 `media_info`。
 
 ### 9.4 后端设置（`settings`）
 
@@ -372,7 +382,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 - `PUT /v1/mineru`：采用 gateway 交来的设置，保存在后端自己那里（重启后仍然有效），从下一次解析起生效。不合规时回 400。响应同 GET。
 - `POST /v1/mineru/test`，请求体 `{"api_url": "…"}` → `{"available", "version", "message"}`：只测试，不保存。MinerU 4.x（只有 `/v1` 接口）在 `message` 里说明不支持。
 
-每个后端按自己的处理流程用 MinerU：kb-service 交给 MinerU 的是图片和扫描版 PDF；WeKnora 和 DA 知识管线（平台）交给 MinerU 的是 PDF、Office 文件和图片。
+kb-service 将图片和扫描版 PDF 交给 MinerU。WeKnora 适配器直接用 MinerU 识别上传的图片，PDF 和 Office 文件沿用 WeKnora 的 MinerU 引擎规则。DA 知识管线（平台）按自己的解析流程将 PDF、Office 文件和图片交给 MinerU。
 
 gateway 给知识库页的接口（`manage` 权限）：
 
@@ -385,7 +395,36 @@ gateway 给知识库页的接口（`manage` 权限）：
 
 `POST /v1/mineru/check`，请求体 `{"api_url", "mode", "fresh"?}`：校验这台 MinerU 能不能按这个模式解析。mineru-api 3.x 的 `/health` 不报告模型和加速卡，gateway 就用这个模式实际解析一页合成 PDF，最多等 90 秒，结果按地址和模式存进 `checks`，之后直接返回保存的结果（`fresh: true` 重新校验）。返回 `{"api_url", "mode", "supported", "slow", "seconds", "message", "checked_at"}`：`supported` 为 false 时 `message` 说明缺什么（例如 hybrid、vlm 需要的视觉大模型权重）；为 null 表示 90 秒内没解析完，这个模式在这台 MinerU 上很慢；`slow` 为 true 表示能用但一页就很久（多半没有 GPU / NPU）。`PUT /v1/mineru` 拒绝保存校验结果为 `supported: false` 的模式（400，`mode_unsupported`），重新校验通过后才能保存。mineru-api 不能取消任务，没等完的试解析会在 MinerU 上自己跑完。
 
+### 9.10 语音转写与视频理解设置（`media.settings`）
 
+音频和视频除了 MinerU 之外还要两个模型服务：`asr`（语音转写，转写音频文件和视频音轨）和 `video`（视频理解，描述视频关键帧的视觉模型）。和 MinerU 一样，整套部署每种各一份设置：知识库页保存在 gateway 里，gateway 交给每个声明了 `media.settings` 的后端，保存时交一次，后端每次变得可用时再交一次；还没保存过时 gateway 不交，后端用自己部署时的配置。
+
+设置的形状：`{"enabled": true, "api_url": "https://models.example.com/v1", "model": "whisper-1", "api_key": "…"}`。
+
+- 两种服务都按 OpenAI 兼容接口调用：语音转写用 `POST {api_url}/audio/transcriptions`（模型名含 `qwen-audio` 时按 Qwen-Audio 的对话接口调用），视频理解用对话接口传图片。地址不以 `/v1` 结尾时调用方补上。
+- `api_url` 为空表示沿用这个后端自己的主模型服务（地址和密钥）。地址的校验同 9.9（http/https、不带用户名密码和查询参数、拒绝环回地址）。
+- `model`：开启时必填。`api_key` 可选，**只写不读**：所有响应里有密钥时给 `"******"`，没有时给 `""`；请求里给 `"******"` 表示保留已保存的密钥。gateway 把密钥存在自己状态目录里只有属主可读的文件中，交给后端时给真实值。
+
+后端的接口：
+
+- `GET /v1/media/{kind}` → 现在生效的设置（密钥打码），加上 `source`（`settings` / `deployment`）和 `status`（`{"available", "message"}`，开启时后端从自己的网络访问 `{api_url}/models` 得到；回 401、403 判为密钥错误，其余 5xx 以下的应答都算能访问）。
+- `PUT /v1/media/{kind}`：采用 gateway 交来的设置，从下一次解析起生效。不合规时回 400。响应同 GET。
+- `POST /v1/media/{kind}/test`，请求体 `{"api_url", "api_key", "model"}` → `{"available", "message"}`：按解析时的方式实际调用一次（语音转写发 1 秒静音，视频理解发一张小图），只测试，不保存；`message` 说明用的接口，失败时带上服务给的原因。
+
+gateway 给知识库页的接口（`manage` 权限，修改要管理员）：
+
+- `GET /v1/media/{kind}` → `{"kind", "saved", "backends": [{"id", "label", "healthy", "supported"}]}`：不访问后端。
+- `GET /v1/media/{kind}/status` → `{"backends": [{…, "current" | "error"}]}`。
+- `PUT /v1/media/{kind}` → `{"kind", "saved", "backends"}`：保存并交给各后端。
+- `POST /v1/media/{kind}/test`，请求体 `{"api_url", "api_key", "model"}` → `{"api_url", "tested_at", "backends": [{…, "status" | "error"}]}`。不保存测试结果。
+
+保存或重新下发解析设置后，gateway 重新读取后端支持的文件类型。开启 MinerU 后可以上传图片，开启语音转写后可以上传音频和视频，单独开启视频理解也可以上传视频。
+
+kb-service 将语音转写和视频理解设置存入 `parser_settings`。worker 处理图片、音频或视频时读取对应设置，将识别文字、转写内容或画面描述作为正文入库。语音服务返回时间戳时，分块能定位到原件的对应时间。
+
+WeKnora 适配器复用同一组解析器，把提取的 Markdown 交给 WeKnora 分块和索引。文档 ID 关联适配器数据卷中的原件，列表、搜索结果和原件下载使用原文件名。WeKnora 对这类文档执行重新解析时，会重新索引上次提取的正文。要改用新的解析模型提取正文，需要重新上传原件。
+
+DA 知识管线（平台）的适配服务把设置写进平台数据库：`settings.providers` 里加一个模型服务（`kb-suite-asr` / `kb-suite-video`，带 `"source": "kb-suite"`），把 `audio_transcribe` / `video_understand` 角色指向它；语音转写另把 `module_states` 里 `asr` 一行的 `mode` 设为 `remote`（关闭时为 `disabled`）。语音转写开启时它声明音频和视频文件类型，只开视频理解时只声明视频。
 ## Gateway 会话知识库选择
 
 此接口由 kb-gateway 提供，不要求三个知识后端实现，也不依赖本体服务。

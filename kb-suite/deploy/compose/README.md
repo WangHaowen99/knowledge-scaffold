@@ -157,13 +157,14 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
   | 文档导出（Markdown、JSON 等） | `GET /kbs/{kb}/documents/{doc}/export/{format}` | 501 |
   | 质量审计与报告 | `POST …/documents/{doc}/quality-audit`、`GET /kbs/{kb}/quality-report` | 501 |
   | 深度预处理（全局概览、跨页表格、图片核查） | `/kbs/{kb}/preprocess`、`/status`、`/cancel`、`/report` | 501 |
-  | 后端设置（模型、解析策略、docling / MinerU / VLM、自动处理、解析优先级） | `/api/settings/*` | 没有；模型由 `up-dap` 写库，MinerU 用知识库页的设置或 `DAP_MINERU_*` |
+  | 后端设置（模型、解析策略、docling / MinerU / VLM、自动处理、解析优先级） | `/api/settings/*` | 没有；模型由 `up-dap` 写库，MinerU、语音转写、视频理解用知识库页的设置（MinerU 也可用 `DAP_MINERU_*`） |
 
   其余接口（检索、展开、Wiki、原文、媒体信息、锚点与结构视图、重新处理、重建向量、时间线、图谱、报告）两边都有。
 - **能力**：9 项；导入网页、取消处理、Wiki、L2 不支持。
 
 适配方式（`service/da-kb-adapter`）：
 - L1 取 DA 的结构化正文页（`structure_md`）；没有时取 L2 全文，保证读取和逐行查找看到的是完整正文。L0 是 DA 的摘要页。
+- 文档详情按 DA 的叫法显示：「摘要 L0」「结构 L1」「原始 L2」「预览」。「结构 L1」默认 Markdown，文档有 DocTags 页时可切到 DT；「原始 L2」优先显示解析器的原始 JSON，没有时显示全文并改名为「原始 L2 (Fulltext)」，超过 200 万字符截断；图片在预览下方显示「图像内容描述」和「OCR 提取文字」。预览支持 PDF、Word（docx）、PowerPoint（pptx，逐页）、Excel（xlsx、xls，每次 100 行 × 20 列）、CSV（每页 100 行，最多 5 万行）、HTML（隔离显示）、Markdown 和纯文本（每次 256 KB），CSV 和 HTML 超过 10 MB 时提示下载。
 - DA 没有分块和单文档接口：分块由适配服务按段落切分 L1；查单个文档时按知识库列出文档后查找，并缓存文档所属的知识库；列表里的摘要按文档版本缓存。
 - 粘贴文本转成 `.md` 文件上传；不支持导入网页和取消处理，这两项不声明。
 - 检索用 `/api/knowledge/search`，DA 的锚点（`{docId}:{type}:{index}`）会加上 `dap_` 前缀。
@@ -347,11 +348,13 @@ agent-solution 里的 `loop-forest` 是一个 Java 库：在 agent-core 的 ReAc
 
 ## MinerU 设置（知识库页）
 
+知识库页左栏标题旁的设置按钮（「＋」左边）打开「解析组件」弹框，左上角切换 **MinerU**、**语音转写**、**视频理解** 三项，各自保存。语音转写和视频理解见下一节。
+
 MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建也不启动它。部署好以后，在知识库页左栏标题旁的「MinerU」里填写访问地址、测试连通性、选解析模式（Pipeline / Hybrid / VLM），保存后对所有知识后端生效，不用重新部署：
 
 - 设置保存在 kb-gateway 的数据卷 `kb-gateway-state` 里，gateway 交给每个后端（契约 9.9）。后端重启、或者 `up-dap` 重建平台知识服务以后，gateway 会再交一次。
-- kb-service 存进自己的数据库，worker 最多 10 秒后用上新设置。它交给 MinerU 的是图片和扫描版 PDF。
-- WeKnora：适配服务把地址和模式写进 WeKnora 租户的解析引擎配置，并给每个文档知识库（包括以后新建的）加上「PDF、Office、图片走 MinerU」的规则；关闭时去掉规则。
+- kb-service 将设置存进数据库，worker 解析图片和扫描版 PDF 时读取当前设置。
+- WeKnora 适配器直接把上传的图片交给 MinerU 识字，再把正文交给 WeKnora 索引。PDF 和 Office 文件继续使用 WeKnora 租户的解析引擎配置和文档知识库的 MinerU 规则。
 - DA 知识管线（平台）：适配服务把设置写进平台数据库的 `settings.mineru_config`，平台每次解析前都会读。
 - 连通性测试由每个后端从自己的网络去访问 MinerU 的 `/health`，结果按后端分别列出。
 - 选解析模式时页面会校验这台 MinerU 能不能跑这个模式：mineru-api 不报告自己有哪些模型、有没有 GPU，gateway 就用这个模式实际解析一页合成 PDF（最多等 90 秒）。缺少视觉大模型权重时 Hybrid、VLM 会标「不可用」并说明原因，这样的模式不能保存；能跑但一页就很久（多半没有 GPU / NPU）时标「很慢」，仍可保存。
@@ -362,7 +365,19 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 - MinerU 和 WorkSwarm 在同一台机器上：填 `http://host.docker.internal:<端口>`。不要填 `127.0.0.1` 或 `localhost`，它们在容器里指的是服务自己，页面会直接拒绝。Linux 上 MinerU 的端口要绑定在 docker0 能访问到的地址上（例如所有网卡，再用防火墙挡住外部访问），只绑定 `127.0.0.1` 时容器里访问不到。
 - MinerU 在别的机器上：填那台机器的地址。WeKnora 出于 SSRF 防护会拒绝内网地址，默认只放行 `host.docker.internal`；别的内网 MinerU 要在 `deploy.env` 里写 `KBS_MINERU_SSRF_ALLOW=<主机名、*.域名或网段，逗号分隔>`（写了就不再包含 `host.docker.internal`，需要时一起写上），再执行 `./kbsuite.sh up`。WeKnora 适配服务会拒绝用户导入指向这些地址的网址。
 
-页面上还没保存过设置时，各后端用部署时的配置：kb-service 用 `KBS_MINERU_*`，平台知识管线用 `DAP_MINERU_*`，WeKnora 不用 MinerU。
+首次保存前，kb-service 和 WeKnora 适配器使用部署时的 `KBS_MINERU_*`，平台知识管线使用 `DAP_MINERU_*`。
+
+## 语音转写与视频理解设置（知识库页）
+
+在知识库页的「解析组件」里配置语音转写和视频理解。kb-service、WeKnora 和 DA 知识管线（平台）共用页面保存的设置，上传菜单随开关更新。
+
+- **语音转写**：音频文件（mp3、wav、flac、aac、ogg、m4a、wma）和视频音轨转成文字。填 OpenAI 兼容的转写服务地址（如 Whisper 兼容服务的 `/v1`）和模型名；模型名含 `qwen-audio` 时按 Qwen-Audio 调用。开启后适配服务才声明音频和视频文件类型。
+- **视频理解**：支持图片输入的 OpenAI 兼容视觉模型会描述视频（mp4、avi、mov、mkv、webm、flv、wmv）的关键帧。单独开启它可以解析无声视频。两项都开启时，kb-service 和 WeKnora 把画面描述和音轨转写合进同一篇正文。抽帧所需的 FFmpeg 随镜像安装。
+- 地址留空时沿用各后端部署的主模型地址和密钥。kb-service 与 WeKnora 适配器使用 `KBS_LLM_BASE_URL` 和 `KBS_LLM_API_KEY`。保存后的密钥显示为掩码。
+- kb-gateway 保存设置，并在后端恢复连接时重新下发。kb-service 的 API 和 worker 通过数据库共享设置。WeKnora 适配器在挂载到 `/data` 的数据卷里保存设置和上传原件，WeKnora 索引解析后的 Markdown。DA 适配服务将设置写进平台数据库的 `settings.providers` 和 `module_states`。
+- 「测试」会让每个后端从自己的网络调用所选模型。语音转写发送 1 秒静音，Whisper 使用 `/audio/transcriptions`，Qwen-Audio 使用支持音频输入的对话接口。视频理解向 `/chat/completions` 发送一张小图。打开弹框时的连通状态只检查模型列表接口。
+- 每个后端在上传菜单显示自己的文件大小上限。DA 后端默认单文件 500 MB，可通过 `DAP_MAX_FILE_MB` 调整。转写服务自身的请求大小限制也适用。
+- 首次保存前，kb-service 和 WeKnora 适配器沿用部署的 `KBS_ASR_*`，视频理解默认关闭。
 
 ## 登录与可信层（KBS_TRUST_MODE=on）
 
@@ -546,7 +561,7 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
   - `KBS_MINERU_TIMEOUT_S`（600）、`KBS_MINERU_CONCURRENCY`（1）、`KBS_MINERU_BACKEND`（`pipeline`）；
   - `KBS_MINERU_FILE_TYPES`：默认 `pdf` 和常见图片；
   - `KBS_MINERU_SCANNED_CHARS_PER_PAGE`（50）：PDF 每页文字少于这个数就当作扫描件，交给 MinerU。
-- 开启后要在知识库设置的文件类型里加上图片类型。已有的扫描件、图片要重新解析才会用上。
+- 开启后上传菜单会显示允许的图片类型。kb-service 中已有的扫描件、图片可通过重新解析使用当前设置。
 - 语音转写：`KBS_ASR_ENABLED=true`，加上 `KBS_ASR_API_URL`（OpenAI 兼容的 `/audio/transcriptions`）。可调项有 `KBS_ASR_MODEL`（`whisper-1`）、`KBS_ASR_TIMEOUT_S`（900）、`KBS_ASR_CONCURRENCY`（1）。服务要密钥时写进 `secrets.env` 的 `KBS_ASR_API_KEY`。
 - DA 知识管线（平台）本来支持图片，但默认只收文档类型；要收图片，在 `da-platform.env` 里设 `DAP_EXTRA_FILE_TYPES=png,jpg,jpeg`。
 

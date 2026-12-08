@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  bboxStyle, blobType, canLocate, findPassage, focusOf, focusView, linesOf, pagesAround, passageBoxes, previewKind, rangeCalls, textWindow,
-  withoutInlineImages,
+  bboxStyle, blobType, canLocate, findPassage, focusOf, focusView, linesOf, nextTextOffset, pagesAround, passageBoxes, previewKind, rangeCalls, textWindow,
+  TEXT_STEP_BYTES, withoutInlineImages,
 } from '../src/preview.ts';
 
 test('pictures held as base64 show as a placeholder on the same line', () => {
@@ -22,8 +22,30 @@ test('the kind of preview comes from the extension, then the content type', () =
   assert.equal(previewKind('m4a'), 'audio');
   assert.equal(previewKind('', 'image/png; charset=binary'), 'image');
   assert.equal(previewKind('bin', 'application/pdf'), 'pdf');
-  assert.equal(previewKind('md', 'text/markdown'), 'none');
   assert.equal(previewKind('doc'), 'none');
+  assert.equal(previewKind('ppt'), 'none');
+  assert.equal(previewKind('xlsm'), 'none');
+});
+
+test('Office and text originals have their own previews, as in DA', () => {
+  assert.equal(previewKind('pptx'), 'pptx');
+  assert.equal(previewKind('XLSX'), 'sheet');
+  assert.equal(previewKind('xls'), 'sheet');
+  assert.equal(previewKind('csv'), 'csv');
+  assert.equal(previewKind('htm'), 'html');
+  assert.equal(previewKind('md', 'text/markdown'), 'text');
+  assert.equal(previewKind('markdown'), 'text');
+  assert.equal(previewKind('txt'), 'text');
+  assert.equal(previewKind('', 'text/csv'), 'csv');
+  assert.equal(blobType('pptx', null), 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+});
+
+test('text is read 256 KB at a time until the end of the file', () => {
+  assert.equal(nextTextOffset(0, TEXT_STEP_BYTES, 600_000), TEXT_STEP_BYTES);
+  assert.equal(nextTextOffset(2 * TEXT_STEP_BYTES, 600_000 - 2 * TEXT_STEP_BYTES, 600_000), null);
+  // a backend that does not say the size: a short read is the end
+  assert.equal(nextTextOffset(0, TEXT_STEP_BYTES, null), TEXT_STEP_BYTES);
+  assert.equal(nextTextOffset(TEXT_STEP_BYTES, 10, null), null);
 });
 
 test('a blob gets a real MIME type when the backend only says octet-stream', () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { backendRow, cardVerdict, deploymentUrl, initialSetting, modeVerdict, normalUrl, saveBlock, statusLine, when } from '../src/mineru.ts';
+import { backendRow, cardVerdict, connectivityToast, deploymentUrl, initialSetting, modeVerdict, normalUrl, saveBlock, statusLine, when } from '../src/mineru.ts';
 
 const backend = (extra: object) => ({ id: 'kbs', label: 'kb-service', healthy: true, supported: true, ...extra });
 
@@ -58,4 +58,17 @@ test('a backend row shows the test of the address once there is one, else what t
   assert.deepEqual(backendRow(entry, undefined, 'http://mineru.example.com:8000'), { ok: true, text: '已连通 · MinerU 3.4.5', detail: '现在使用页面设置' });
   const failed = backend({ status: { available: false, message: '连不上' } });
   assert.deepEqual(backendRow(entry, failed, 'http://other.example.com:8000'), { ok: false, text: '连不上', detail: '测试结果：http://mineru.example.com:8000' });
+});
+
+test('the connection test toast names the MinerU version, or the backend that cannot reach it and why', () => {
+  const reach = { available: true, version: '3.4.5' };
+  assert.deepEqual(connectivityToast([backend({ status: reach }), backend({ id: 'wk', label: 'WeKnora', supported: false, error: '不使用' })]), {
+    ok: true,
+    text: '连接成功：kb-service（MinerU 3.4.5）',
+  });
+  assert.deepEqual(connectivityToast([backend({ status: { available: false, message: '连不上 MinerU：ConnectError' } })]), {
+    ok: false,
+    text: '连接失败：kb-service，连不上 MinerU：ConnectError',
+  });
+  assert.equal(connectivityToast([]).text, '没有知识后端使用 MinerU 设置');
 });
