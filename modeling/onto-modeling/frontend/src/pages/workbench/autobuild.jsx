@@ -7,7 +7,7 @@ import { errorText } from '../../api/errors.js';
 import { Button, Chip, Drawer, Ev, Icon, St, cx } from '../../ui/index.jsx';
 import { multiSlice, unitTitle } from '../../state/flow.js';
 import {
-  CELL, autobuildView, confidenceColor, hhmm, matrixTone, miniMetrics, stripMetrics, stripTitle,
+  CELL, ENDED_STATES, autobuildView, confidenceColor, displayedRunId, hhmm, matrixTone, miniMetrics, stripMetrics, stripTitle,
 } from './autobuildModel.js';
 import { createAutobuildSync } from './autobuildSync.js';
 import '../../styles/autobuild.css';
@@ -28,28 +28,31 @@ export function useAutobuild({ pid, cid, list }) {
   const { api } = useApp();
   const { subscribe, setMeta } = useProject();
   const convRun = list?.items?.find((c) => c.id === cid)?.run_id || null;
-  // 当前对话不是运行对话，但项目里有运行在跑：运行条照样显示
+  // 留在旧运行对话时，运行条优先跟踪项目当前活动的运行。
   const [projectRun, setProjectRun] = useState(null);
-  const runId = convRun || projectRun;
+  const runId = displayedRunId(convRun, projectRun);
   const [run, setRun] = useState(null);
   const [drawer, setDrawer] = useState(false);
   const [busy, setBusy] = useState(null);
 
   const listReady = !!list;
   const [runsTick, setRunsTick] = useState(0);
+  useEffect(() => { setProjectRun(null); }, [pid]);
   useEffect(() => {
-    setProjectRun(null);
-    if (convRun || !pid || !listReady) return undefined;
+    if (!pid || !listReady) return undefined;
     let alive = true;
-    api.autobuildRuns(pid, { state: 'running' }).then((r) => { if (alive) setProjectRun(r.items?.[0]?.run_id || null); }).catch(() => {});
+    api.autobuildRuns(pid, {}).then((r) => {
+      if (alive) setProjectRun(r.items?.find((item) => !ENDED_STATES.includes(item.state))?.run_id || null);
+    }).catch(() => {});
     return () => { alive = false; };
   }, [api, pid, convRun, listReady, runsTick]);
   // 别的对话、别的页面开始了运行：重新找一次在跑的运行
   useEffect(() => subscribe((env) => {
-    if (!convRun && (env.type === 'stream.reset' || (!projectRun && env.type === 'autobuild.run.updated'))) {
+    if (env.type === 'stream.reset' || env.type === 'autobuild.finished'
+      || (env.type === 'autobuild.run.updated' && env.data?.run_id !== projectRun)) {
       setRunsTick((n) => n + 1);
     }
-  }), [subscribe, convRun, projectRun]);
+  }), [subscribe, projectRun]);
 
   const syncRef = useRef(null);
   useEffect(() => {
@@ -85,7 +88,7 @@ export function useAutobuild({ pid, cid, list }) {
   }, [api, pid, run, setMeta]);
 
   return {
-    ...autobuildView(run?.run_id === runId ? run : null, !!convRun),
+    ...autobuildView(run?.run_id === runId ? run : null, !!run && run.conversation_id === cid),
     drawer,
     openDetails: () => setDrawer(true),
     closeDetails: () => setDrawer(false),

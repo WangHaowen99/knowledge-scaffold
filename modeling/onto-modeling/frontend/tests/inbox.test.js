@@ -6,7 +6,7 @@ import { register as registerInbox } from '../src/api/mock/routes-inbox.js';
 import { createRunStore } from '../src/api/mock/run3.js';
 import {
   FILTERS, adoptedIndex, afterResolve, ageText, anchorLabel, changePointText, confirmLabel, confirmPlan, impactName, keyAction, keyHints,
-  kindStyle, pickHint, sortItems, stepId, summarySub, todayRows, toggleOption,
+  kindStyle, pickHint, sortItems, stalePageAction, stepId, summarySub, todayRows, toggleOption,
 } from '../src/pages/inbox/inboxModel.js';
 
 test('多选保留多个答案，取消一项不清空其余项', () => {
@@ -22,6 +22,16 @@ test('多选保留多个答案，取消一项不清空其余项', () => {
     { option_ids: ['two'], custom_text: 'Synthetic addition' });
   selected = toggleOption(selected, 2, detail.options, true);
   assert.deepEqual(confirmPlan({ kind: 'decision' }, detail, selected, 'Synthetic addition').body, { option_ids: ['two'] });
+});
+
+test('页面节点的过期事项前往对应页面，普通节点仍然刷新', () => {
+  const item = { kind: 'stale' };
+  const detail = { refresh_action: { page: 'publish', label: '前往发布' } };
+  assert.deepEqual(stalePageAction(item, detail), detail.refresh_action);
+  assert.equal(confirmLabel(item, detail), '前往发布');
+  assert.equal(stalePageAction(item, {}), null);
+  assert.equal(stalePageAction({ kind: 'decision' }, detail), null);
+  assert.equal(confirmLabel(item, {}), '刷新并下一条');
 });
 
 const NOW = new Date(2026, 10, 1, 17, 30).getTime();

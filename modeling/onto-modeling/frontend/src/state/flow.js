@@ -66,19 +66,23 @@ const NOTICE_ICON = { upload: 'upload', datasource: 'db' };
 const noticeKind = (a) => (a.type === 'dialog' || a.type === 'export' || a.type === 'navigate' ? a.type : 'action');
 export function noticeView(notice) {
   if (!Array.isArray(notice?.actions) || !notice.actions.length) return null;
+  const buttons = notice.actions.map((a, i) => ({
+    label: a.label,
+    primary: i === 0,
+    icon: a.type === 'export' ? 'download' : NOTICE_ICON[a.open] || null,
+    kind: noticeKind(a),
+    target: a.type === 'dialog' ? a.dialog : a.type === 'export' ? a.export : null,
+    action: a,
+    tab: a.type === 'dialog' ? a.tab || null : null,
+    query: noticeQuery(notice, a),
+  }));
+  // 发布进入知识包的完整发布流程，单独作为知识包操作展示；不和缺数据操作并排。
+  const standaloneButtons = buttons.filter((b) => b.kind === 'navigate' && b.action.page === 'publish');
   return {
     kind: notice.kind,
     text: notice.text || '',
-    // 第一个按钮是下一步，用主色
-    buttons: notice.actions.map((a, i) => ({
-      label: a.label,
-      primary: i === 0,
-      icon: a.type === 'export' ? 'download' : NOTICE_ICON[a.open] || null,
-      kind: noticeKind(a),
-      target: a.type === 'dialog' ? a.dialog : a.type === 'export' ? a.export : null,
-      action: a,
-      query: noticeQuery(notice, a),
-    })),
+    buttons: buttons.filter((b) => !standaloneButtons.includes(b)),
+    standaloneButtons,
   };
 }
 // 跳页按钮的地址参数：open 交给目标页（资料区据它打开上传或接入数据源）；还没有数据表时上传的用途预设为数据 Schema

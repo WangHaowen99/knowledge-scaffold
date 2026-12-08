@@ -2,7 +2,7 @@
 
 - P-18 GET（有没有结果、过期没有）、P-19 POST（写决定、重写结果、主线提交一次；不合法 400；归档 409；没有引擎 503）；
 - 加载器按项目锁定的版本取对照引擎，旧版本没有时用镜像版本；
-- FL-01 notices `missing_data`、`reconcile_pending`；PB-01 数据绑定一项的 `missing_data`（现算）。
+- FL-01 notices `missing_data`、`reconcile_pending`、`reconcile_mismatch`；PB-01 数据绑定一项的 `missing_data`（现算）。
 
 对照引擎用一个满足签名的假脚本（真脚本由工作区脚本子任务提供，合并后另跑）。项目、表、对象都是合成的。
 """
@@ -323,7 +323,7 @@ def _all_done(monkeypatch) -> None:
 
 def test_notices_follow_the_result_file(env, engine, monkeypatch):  # noqa: F811
     _client, _workspaces, _manager, _project_id, root = env
-    assert not {"missing_data", "reconcile_pending"} & set(_notices(root))  # 没有结果文件
+    assert not {"missing_data", "reconcile_pending", "reconcile_mismatch"} & set(_notices(root))  # 没有结果文件
     _items_file(root)
     engine.write_report(root, engine.scan(root))
     notices = _notices(root)
@@ -336,14 +336,14 @@ def test_notices_follow_the_result_file(env, engine, monkeypatch):  # noqa: F811
         "actions": [{"label": "查看", "type": "dialog", "dialog": "missing_data"},
                     {"label": "导出清单", "type": "export", "export": "missing_data"},
                     {"label": "去发布", "type": "navigate", "page": "publish"}]}
-    # 都处理了：两条都不出
+    # 都处理了：提示都消失
     resolved = [{**item, "reason": "technical" if item["reason"] == "pending" else "extension"} for item in ITEMS]
     _items_file(root, resolved)
     engine.write_report(root, engine.scan(root))
-    assert not {"missing_data", "reconcile_pending"} & set(_notices(root))
+    assert not {"missing_data", "reconcile_pending", "reconcile_mismatch"} & set(_notices(root))
     # 结果文件坏了：不出
     (root / schema_reconcile.RESULT_REL).write_text("{", encoding="utf-8")
-    assert not {"missing_data", "reconcile_pending"} & set(_notices(root))
+    assert not {"missing_data", "reconcile_pending", "reconcile_mismatch"} & set(_notices(root))
 
 
 def test_schema_mode_mentions_still_raise_missing_data(env, engine, monkeypatch):  # noqa: F811
@@ -355,7 +355,7 @@ def test_schema_mode_mentions_still_raise_missing_data(env, engine, monkeypatch)
     engine.write_report(root, engine.scan(root))
     _all_done(monkeypatch)
     notices = _notices(root)
-    assert notices["missing_data"]["count"] == 1 and "reconcile_pending" not in notices
+    assert notices["missing_data"]["count"] == 1 and "reconcile_pending" not in notices and "reconcile_mismatch" not in notices
 
 
 def test_notice_changes_alone_push_flow_updated(env, engine):  # noqa: F811

@@ -15,18 +15,20 @@ const item = (o) => ({
 });
 const acts = (o, opt) => itemActions(item(o), opt).map((a) => [a.key, a.label, a.value]);
 
-test('流程提示：缺数据三个按钮分别是弹窗、导出、跳页；待判断一个弹窗按钮；文字来自接口', () => {
+test('流程提示：缺数据操作与独立的知识包发布入口分开展示；待判断是一个弹窗按钮', () => {
   const md = noticeView(R.missingDataNotice(3));
   assert.equal(md.text, '缺 3 项数据');
   assert.deepEqual(md.buttons.map((b) => [b.label, b.kind, b.target, b.icon, b.query, b.primary]), [
     ['查看', 'dialog', 'missing_data', null, null, true],
     ['导出清单', 'export', 'missing_data', 'download', null, false],
-    ['去发布', 'navigate', null, null, {}, false],
   ]);
-  assert.equal(md.buttons[2].action.page, 'publish');
+  assert.deepEqual(md.standaloneButtons.map((b) => [b.label, b.kind, b.action.page]), [['去发布', 'navigate', 'publish']]);
   const rp = noticeView(R.reconcilePendingNotice(2));
   assert.equal(rp.text, '2 项待判断');
   assert.deepEqual(rp.buttons.map((b) => [b.label, b.kind, b.target]), [['处理', 'dialog', 'schema_reconcile']]);
+  const mismatch = noticeView(R.reconcileMismatchNotice(2));
+  assert.equal(mismatch.text, '2 项对不上');
+  assert.deepEqual(mismatch.buttons.map((b) => [b.label, b.kind, b.target, b.tab]), [['查看', 'dialog', 'schema_reconcile', 'mismatch']]);
   // 不认识的动作类型交给建议条那一套
   assert.equal(noticeView({ kind: 'x', text: 't', actions: [{ label: '重试', type: 'retry' }] }).buttons[0].kind, 'action');
 });
@@ -164,7 +166,7 @@ test('发布页小结：读数据绑定一项的 missing_data（没有时读 bin
   assert.equal(publishMissing(null), null);
 });
 
-test('mock：?mock=reconcile,missing 出两条提示；不需要、撤销改对照结果与待判断数；发布检查带缺数据清单', async () => {
+test('mock：对照提示包含待判断、对不上和缺数据；不需要、撤销改待判断数；发布检查带缺数据清单', async () => {
   globalThis.window = { location: { search: '?mock=reconcile,missing' }, localStorage: { getItem: () => null } };
   const { createMockServer } = await import('../src/api/mock/index.js');
   const F = await import('../src/api/mock/fixtures.js');
@@ -175,7 +177,9 @@ test('mock：?mock=reconcile,missing 出两条提示；不需要、撤销改对�
   })).json();
   const P = `/projects/${F.MAIN_PID}`;
   const flow = await call('GET', `${P}/flow`);
-  assert.deepEqual(flow.notices.map((n) => [n.kind, n.text]), [['reconcile_pending', '2 项待判断'], ['missing_data', '缺 4 项数据']]);
+  assert.deepEqual(flow.notices.map((n) => [n.kind, n.text]), [
+    ['reconcile_pending', '2 项待判断'], ['reconcile_mismatch', '2 项对不上'], ['missing_data', '缺 4 项数据'],
+  ]);
   assert.ok(flow.nodes.some((n) => n.id === 'core.reconcile'));
   const got = await call('GET', `${P}/schema-reconcile`);
   assert.equal(got.available, true);

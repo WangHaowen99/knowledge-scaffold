@@ -485,13 +485,13 @@ export function Drawer(all) {
 }
 
 // ---------- 证据锚点与条目链接 ----------
-export function Ev({ anchor, label, scheme }) {
+export function Ev({ anchor, label, scheme, truncate = false }) {
   const db = scheme === 'db' || /^db:/.test(anchor || '');
   const code = scheme === 'code' || /^code:/.test(anchor || '');
   return (
     <span className={cx('ev', db && 'db')} data-ev={anchor}>
       <Icon name={db ? 'db' : code ? 'code' : 'quote'} />
-      {label}
+      {truncate ? <span className="ev-label" title={label}>{label}</span> : label}
     </span>
   );
 }

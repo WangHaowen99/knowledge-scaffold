@@ -2,6 +2,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { modeChipLabel, planModeSwitch, researchDone } from '../src/pages/workbench/buildModeModel.js';
+import { autobuildDestination, autobuildView, displayedRunId, emptyBuildScope, startErrorText } from '../src/pages/workbench/autobuildModel.js';
+import { errorText } from '../src/api/errors.js';
+
+test('mode-menu startup preserves the current history conversation through repeated runs', () => {
+  for (const run of [{ conversation_id: 'run_demo_a' }, { conversation_id: 'run_demo_b' }]) {
+    assert.deepEqual(autobuildDestination(run, 'conversation_demo'), {
+      page: 'wb-l2', query: { c: 'conversation_demo' },
+    });
+    assert.deepEqual(autobuildDestination(run), {
+      page: 'l4-run', query: { c: run.conversation_id },
+    });
+  }
+});
+
+test('empty scope explains why startup is unnecessary without blocking mode changes', () => {
+  const empty = { code: 'invalid_argument', details: { fields: { scope: 'empty' } } };
+  assert.equal(emptyBuildScope(empty), true);
+  assert.match(startErrorText(empty, errorText), /没有待执行的步骤/);
+  assert.match(startErrorText(empty, errorText), /构建方式仍可切换/);
+  const invalid = { code: 'invalid_argument', details: { fields: { scope: 'enum' } } };
+  assert.equal(emptyBuildScope(invalid), false);
+  assert.equal(startErrorText(invalid, errorText), errorText(invalid));
+});
+
+test('the new active run remains accessible while viewing an earlier run conversation', () => {
+  assert.equal(displayedRunId('run_demo_old', 'run_demo_active'), 'run_demo_active');
+  assert.equal(displayedRunId('run_demo_old', null), 'run_demo_old');
+  const view = autobuildView({ run_id: 'run_demo_active', state: 'running' }, false);
+  assert.equal(view.active, true);
+  assert.equal(view.inConversation, false);
+  assert.equal(view.running, false);
+});
 
 test('不在运行中：切到陪伴建模只改默认；已经是陪伴建模不用做', () => {
   assert.equal(planModeSwitch({ target: 'L2', mode: 'L4', runState: null }), 'set');

@@ -57,6 +57,14 @@ async def _item_or_404(project_id: str, item_id: str) -> dict:
     return item
 
 
+def _refresh_page(node: dict) -> str:
+    """页面节点需要用户在对应页面处理，不能作为后台刷新命令执行。"""
+    from ..services.flow.need import primary_action
+
+    action = primary_action(node) or {}
+    return str(action.get("page") or "") if not node.get("decision") else ""
+
+
 def _detail(project_id: str, item: dict) -> dict | None:
     from ..kernel.changesets import service as changesets
 
@@ -76,10 +84,15 @@ def _detail(project_id: str, item: dict) -> dict | None:
         kinds = [workspace_labels.KIND_LABELS.get(str(kind), "上游内容") for kind in changed if kind != "definition"]
         parts = (["做法有变化"] if "definition" in changed else []) + \
             ([f"上游（{'、'.join(dict.fromkeys(kinds))}）在确认之后改过"] if kinds else [])
-        return {"upstream_diff": {"title": "，".join(parts) or "上游内容在确认之后改过", "lines": []},
-                "impact": {"expected_before": "已确认", "now": "过期", "action": f"重新执行「{node.get('title')}」",
-                           "eta_ms": 0},
-                "siblings": 0}
+        detail = {"upstream_diff": {"title": "，".join(parts) or "上游内容在确认之后改过", "lines": []},
+                  "impact": {"expected_before": "已确认", "now": "过期", "action": f"重新执行「{node.get('title')}」",
+                             "eta_ms": 0},
+                  "siblings": 0}
+        page = _refresh_page(node)
+        if page:
+            detail["refresh_action"] = {"page": page, "label": f"前往{node.get('title') or '对应页面'}"}
+            detail["impact"]["action"] = f"前往「{node.get('title') or '对应页面'}」页面处理"
+        return detail
     if kind == "review" and extra.get("group") is not None:
         from ..services.autobuild import views as autobuild_views
 
@@ -122,6 +135,11 @@ async def get_inbox_item(project_id: str, item_id: str, request: Request):
 
 
 async def _run_action(project_id: str, item: dict, action: str, request: Request, body: dict) -> dict:
+    if action == "refresh" and item["kind"] == "stale":
+        page = _refresh_page((item.get("_extra") or {}).get("node") or {})
+        if page:
+            return {"page": page}
+
     from . import changesets as changeset_routes
     from . import flow as flow_routes
     from . import sessions as session_routes
@@ -272,6 +290,9 @@ async def act_on_item(project_id: str, item_id: str, request: Request):
     if action not in item["actions"]:
         raise ApiError("invalid_argument", f"「{item['kind_label']}」不能做 {action}", 400, {"fields": {"action": "enum"}})
     result = await _run_action(project_id, item, action, request, body)
+    if result.get("page"):
+        # 跳转并未完成发布或刷新：保留待处理事项，也不增加已处理计数。
+        return {"item_id": item_id, "resolved": False, "result": result, "next_item_id": item_id}
     root = deps.workspaces.project_root(project_id)
     inbox.record_handled(root, item_id, action)
     remaining = await asyncio.to_thread(inbox.collect, deps.workspaces, project_id)
@@ -324,11 +345,21 @@ async def batch(project_id: str, request: Request):
     from . import flow as flow_routes
 
     order = {node["id"]: index for index, node in enumerate(flow_model.load_for(root).get("nodes") or [])}
-    stale.sort(key=lambda item: order.get(item["id"].split(":", 1)[1], len(order)))
-    first, rest = stale[0], stale[1:]
+    skipped = []
+    runnable = []
+    for item in stale:
+        node = (item.get("_extra") or {}).get("node") or {}
+        if _refresh_page(node):
+            skipped.append({"id": item["id"], "reason": f"请前往「{node.get('title') or '对应页面'}」页面处理"})
+        else:
+            runnable.append(item)
+    if not runnable:
+        return {"accepted": 0, "skipped": skipped, "command_task": None}
+    runnable.sort(key=lambda item: order.get(item["id"].split(":", 1)[1], len(order)))
+    first, rest = runnable[0], runnable[1:]
     response = await flow_routes.start_node(project_id, first["id"].split(":", 1)[1], request)
-    return {"accepted": 1, "skipped": [{"id": item["id"], "reason": "一次只跑一条命令，等前一个做完再刷新"}
-                                       for item in rest],
+    return {"accepted": 1, "skipped": skipped + [{"id": item["id"], "reason": "一次只跑一条命令，等前一个做完再刷新"}
+                                                 for item in rest],
             "command_task": _json(response).get("task")}
 
 

@@ -264,7 +264,7 @@ export function MaterialMapDialog({ onClose, initialVerify = false }) {
                     return (
                       <div className="en-si" key={c.id}>
                         <Chip tone={tone} sm>{label}</Chip>
-                        <div className="grow"><div style={{ fontWeight: 600 }}>{c.name}</div><div className="mt4"><Ev anchor={c.anchor} label={c.anchor_label} /></div></div>
+                        <div className="grow"><div style={{ fontWeight: 600 }}>{c.name}</div><div className="mt4"><Ev anchor={c.anchor} label={c.anchor_label} truncate /></div></div>
                       </div>
                     );
                   }) : <div className="xs muted">还没有候选</div>}

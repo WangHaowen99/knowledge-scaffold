@@ -2118,7 +2118,8 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
     `missing_data`（`text`「缺 N 项数据」，`actions`：「查看」`{type: "dialog", dialog: "missing_data"}`、「导出清单」
     `{type: "export", export: "missing_data"}`、「去发布」`{type: "navigate", page: "publish"}`），schema 模式下结果里助手记的缺数据也算；
     `counts.pending > 0` 时给 `reconcile_pending`（`text`「N 项待判断」，`actions`：「处理」`{type: "dialog", dialog: "schema_reconcile"}`）；
-    这两条没有 `action`，只有 `actions`；
+    `counts.mismatch > 0` 时给 `reconcile_mismatch`（`text`「N 项对不上」，`actions`：「查看」`{type: "dialog", dialog: "schema_reconcile", tab: "mismatch"}`），按分类计数；没有计数时从条目分类计算；
+    这些提示没有 `action`，只有 `actions`；
   - `autobuild`：运行中时给运行控制。
 
 返回示例：
@@ -2345,6 +2346,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 - 响应 `200`：`{item_id, resolved: bool, result: object, next_item_id: string|null}`。
   - 会触发助手工作的动作，`result` 里带 `command_task`。
+  - 页面节点的过期事项（如发布）在详情中带 `refresh_action: {page, label}`；前端前往该页面处理。兼容客户端调用 `refresh` 时返回 `result.page`，`resolved` 为 `false`，不会执行后台命令或增加已处理数。
   - 「改判」后助手重做受影响的部分并保存新版本。
 - 错误：
   - `invalid_argument`：动作与 kind 不匹配；
@@ -2359,6 +2361,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 - 规则：
   - `accept_high_confidence`：只接受置信度 ≥ 阈值（默认 0.80）的自动决定；
   - `accept_change_points`：只接受「把握高」的变更点，低把握的条目不能批量接受。
+  - `refresh_stale`：按流程顺序启动一个可执行节点，页面节点保留待处理并在 `skipped` 中说明需前往对应页面处理。
 - 响应：`{accepted: int, skipped: [{id, reason}], command_task: CommandTask|null}`。
 - 错误：`invalid_argument`、`run_not_found`。
 

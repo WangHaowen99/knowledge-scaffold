@@ -112,11 +112,15 @@ export function keyHints(opts) {
 export const pickHint = (opts, base = '先选一个选项') => ((opts || []).some((o) => o.custom) ? `${base}，或按 E 写下你的方向` : base);
 
 // 底栏主按钮：按类型写清楚会做什么
+export function stalePageAction(item, detail) {
+  return item?.kind === 'stale' && detail?.refresh_action?.page ? detail.refresh_action : null;
+}
+
 export function confirmLabel(item, detail) {
   switch (item?.kind) {
     case 'change_list': return '执行清单并下一条';
     case 'review': return detail?.group ? '全部接受并下一条' : '确认并下一条';
-    case 'stale': return '刷新并下一条';
+    case 'stale': return stalePageAction(item, detail)?.label || '刷新并下一条';
     case 'resumable': return '续跑并下一条';
     case 'decision': case 'suspension': case undefined: return '确认并下一条';
     default: return item.actions?.includes('dismiss') ? '忽略并下一条' : '确认并下一条';

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.governance.quota import QuotaExceeded
@@ -122,6 +123,49 @@ def test_full_project_runs_to_the_end_with_policy_answers(ab):
     runs = [item["run"] for item in versions if item["run"]]
     assert [item["slice_id"] for item in runs] == ["core.operation", "core.object"]
     assert next(item for item in versions if (item["run"] or {}).get("slice_id") == "core.object")["needs_review"] == 2
+
+
+@pytest.mark.parametrize("loops", [1, 2])
+def test_repeated_output_clears_context_once_and_only_retries_once(ab, monkeypatch, loops):
+    client, _workspaces, project_id, _root = ab
+    original_script = AutoEngine._script
+    reminder = (
+        "<synthetic-reminder> For this fabricated test, inspect synthetic inputs, resume only from the latest saved "
+        "checkpoint, verify completed work, and do not repeat any step already recorded as complete. "
+        "</synthetic-reminder>"
+    )
+    variants = (
+        "Starting the synthetic checker now.",
+        "I will inspect both fabricated files next.",
+        "The synthetic rule check is starting.",
+        "Let me continue with the synthetic inputs.",
+        "The next action is synthetic validation.",
+    )
+    repeated = "\n".join(f"{reminder}\n{line}" for line in variants)
+    attempts = 0
+
+    def repeated_script(engine, text):
+        nonlocal attempts
+        events = original_script(engine, text)
+        if text.startswith("/ontology-extract-object"):
+            attempts += 1
+            if attempts <= loops:
+                event = {"type": "assistant_message", "blocks": [{"kind": "text", "text": repeated}]}
+                return [events[0], event, *events[1:]]
+        return events
+
+    monkeypatch.setattr(AutoEngine, "_script", repeated_script)
+    run = start(client, project_id, scope={"until_node": "core.object"})
+    outcome = wait_state(client, project_id, run["run_id"], "failed" if loops == 2 else "completed")
+
+    if loops == 2:
+        assert store.get(project_id, run["run_id"])["failure"]["reason"] == "repeated_output"
+    assert [text for text in AutoEngine.sent if text.startswith("/ontology-extract-object")] == [
+        "/ontology-extract-object", "/ontology-extract-object",
+    ]
+    assert "继续" not in AutoEngine.sent
+    events = agent_sessions.manager.get_history(project_id, run["conversation_id"])
+    assert sum(item["type"] == agent_sessions.CONTEXT_RESET for item in events) == loops + 1
 
 
 def test_messages_during_a_run_are_409_elsewhere_and_a_note_in_the_run_conversation(ab):

@@ -188,7 +188,7 @@ export function BuildSection({ d, put, reload, archived, active, autoStart, onAu
       if (save && pDirty) await savePolicy();
       setPreview(await api.previewAutobuild(pid, {}));
     } catch (e) {
-      toast(errorText(e), 'alert');
+      toast(startErrorText(e, errorText), 'alert');
     } finally {
       setBusy(null);
     }

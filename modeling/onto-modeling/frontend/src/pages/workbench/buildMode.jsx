@@ -8,9 +8,10 @@ import { MODE_LABEL, modeChipLabel, planModeSwitch, researchDone } from './build
 /**
  * @param {object} o
  * @param {object} o.ab useAutobuild 的返回
+ * @param {string} o.conversationId 切换模式时保留的当前对话
  * @param {(dialog: object|string) => void} o.openDialog 打开工作台的资料 / 蓝图弹窗（{kind: 'build', next: 'L4'} 走开始前预览）
  */
-export function useModeSwitch({ ab, openDialog }) {
+export function useModeSwitch({ ab, openDialog, conversationId }) {
   const { api } = useApp();
   const { pid, meta, setMeta, flow } = useProject();
   const [busy, setBusy] = useState(false);
@@ -32,7 +33,7 @@ export function useModeSwitch({ ab, openDialog }) {
         case 'convert': if (await ab.act('convert_to_l2')) await save('L2'); break;
         case 'set': await save(target); toast(`已切到${MODE_LABEL[target]}`, 'check'); break;
         case 'set_wait_research': await save('L4'); toast('已切到自主构建，资料分析完成后会自动接续', 'rocket'); break;
-        case 'set_then_build': await save('L4'); openDialog({ kind: 'build', next: 'L4' }); break;
+        case 'set_then_build': await save('L4'); openDialog({ kind: 'build', next: 'L4', conversationId }); break;
         default: break;
       }
     } catch (e) {

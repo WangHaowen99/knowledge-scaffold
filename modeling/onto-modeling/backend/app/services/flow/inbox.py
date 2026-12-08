@@ -191,16 +191,39 @@ def _human_nodes(root: Path, flow: dict) -> list[dict]:
 def _blueprint_questions(manager, project_id: str) -> list[dict]:
     """建模蓝图里还没回答的问题（契约 BP-03「没答的问题留在待处理」）：编号 `decision:bq-<问题>`。"""
     from . import blueprint
+    from .. import agent_sessions, conversation_store
+    from ..session_host.question_gate import history_decision
 
     doc = blueprint.effective_doc(manager, project_id)
+    pending = [question for question in (doc or {}).get("questions") or [] if not question.get("answer")]
+    if not pending:
+        return []
     try:
         updated = datetime.fromisoformat(str((doc or {}).get("updated_at"))).timestamp()
     except ValueError:
         updated = None
+    try:
+        root = manager.project_root(project_id)
+        session = agent_sessions.manager.get(project_id)
+        histories = []
+        for conversation in conversation_store.list_conversations(project_id):
+            if conversation.get("kind") == "plugin":
+                continue
+            events = (list(session.events) if session is not None and session.conversation_id == conversation["id"]
+                      else agent_sessions.load_history(project_id, conversation["id"]))
+            histories.append(events)
+        live = {question["question_id"] for request in (session.pending_permissions.values() if session else ())
+                if request.future is not None and not request.future.done() for question in request.questions or []}
+    except Exception:  # noqa: BLE001 - 历史关联只用于去重，读不到就保留蓝图待处理
+        root, histories, live = None, [], set()
     items = []
-    for question in (doc or {}).get("questions") or []:
-        if question.get("answer"):
-            continue
+    for question in pending:
+        if root is not None:
+            states = [history_decision(root, question, events) for events in histories]
+            if any(state and (state["state"] == "answered" or
+                              state["state"] == "open" and state.get("question_id") in live) for state in states):
+                # 同一业务问题已在会话中展示或回答时不再列蓝图副本。
+                continue
         source_id = f"bq-{question['id']}"
         options = [{"id": option["id"], "key": option["id"], "label": option["label"],
                     "consequence": option.get("effect") or "", "recommended": option["id"] == question.get("recommended"),

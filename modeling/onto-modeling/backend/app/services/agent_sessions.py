@@ -62,6 +62,28 @@ def load_history(project_id: str, conversation_id: str = DEFAULT_CONVERSATION) -
     return events
 
 
+def _question_history(session: "Session") -> list[dict]:
+    """当前项目非插件会话的历史，用来复用已回答的同一登记问题。"""
+    events = list(session.events)
+    try:
+        for conversation in conversation_store.list_conversations(session.project_id):
+            conversation_id = conversation.get("id")
+            if not conversation_id or conversation.get("kind") == "plugin" or \
+                    conversation_id == session.conversation_id:
+                continue
+            events.extend(load_history(session.project_id, conversation_id))
+    except Exception:  # noqa: BLE001 - 历史读取失败时仍可使用当前会话里的历史
+        pass
+
+    def event_time(event):
+        try:
+            return float(event.get("ts") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    return sorted(events, key=event_time)
+
+
 VISIBLE_HISTORY_TAIL = 400
 
 
@@ -389,10 +411,11 @@ class Session:
     autobuild_handoff_exec: str | None = None
     # 出错卡（EC-04）：最近一次留档的错误编号、连续重试次数、出错那一轮的消息（S-14 重试用）
     last_error_id: str | None = None
+    last_error_reason: str | None = None
     retries: int = 0
     last_prompt: str = ""
     last_report_repair: bool = False
-    # Automatic recovery is bounded to one attempt per explicit command.
+    # Detection covers every turn; safe automatic recovery is bounded to one attempt.
     recover_repetition: bool = False
     repetition_retried: bool = False
     recovering_output: bool = False
@@ -1171,9 +1194,12 @@ class SessionManager:
             await asyncio.to_thread(exec_records.update, session.project_id, session.exec_id, report_repair=True)
         session.turn = timeline.Turn.new(session.turn_title)
         session.last_prompt = text
-        session.recover_repetition = (
-            session.kind == "chat" and not session.run_id and not session.last_report_repair
-            and bool(session.exec_id and timeline._leading_command(text) and not meta.get("publish_readiness"))
+        session.last_error_reason = None
+        session.recover_repetition = bool(
+            session.run_id or (
+                session.kind == "chat" and not session.last_report_repair
+                and session.exec_id and timeline._leading_command(text) and not meta.get("publish_readiness")
+            )
         )
         session.repetition_retried = False
         session.recovery_answers.clear()
@@ -2193,13 +2219,15 @@ class SessionManager:
                 if not stripped.get("questions"):
                     return {"behavior": "allow", "updated_input": {**full_input, "answers": preset}}
         tickets: dict = {}
-        if tool_name == timeline.ASK_TOOL and session.exec_id and isinstance(tool_input, dict) \
+        if tool_name == timeline.ASK_TOOL and isinstance(tool_input, dict) \
                 and not _is_plugin(session):
             from .session_host import exec_records, question_gate
 
-            record = await asyncio.to_thread(exec_records.get, session.project_id, session.exec_id)
-            gated = question_gate.applies_to(record)
-            gate = await asyncio.to_thread(question_gate.check, session.cwd, tool_input) if gated else None
+            record = await asyncio.to_thread(exec_records.get, session.project_id, session.exec_id) if session.exec_id else None
+            gated = bool(session.exec_id and question_gate.applies_to(record))
+            check = question_gate.check if gated else question_gate.registered
+            events = await asyncio.to_thread(_question_history, session)
+            gate = await asyncio.to_thread(check, session.cwd, tool_input, events=events)
             if gate is not None:
                 # 提问门槛（ADR-0113）：没登记的退回；答过的不出卡，答案直接交回
                 if gate.deny:
@@ -2207,6 +2235,8 @@ class SessionManager:
                 preset = {**preset, **gate.preset}
                 full_input = full_input if full_input is not None else tool_input
                 if gate.display is None:
+                    if gate.tickets or gate.preset:
+                        project_events.schedule_flow_refresh(session.project_id)
                     return {"behavior": "allow", "updated_input": {**full_input, "answers": preset}}
                 tool_input, tickets = gate.display, gate.tickets
         if _policy_responder is not None:
@@ -2227,6 +2257,7 @@ class SessionManager:
                     await asyncio.to_thread(question_gate.record, session.cwd, tickets,
                                             (decision.get("updated_input") or {}).get("answers") or {},
                                             by="auto", skip=(SUSPEND_ANSWER,))
+                    project_events.schedule_flow_refresh(session.project_id)
                 return decision
         request = PendingPermission(
             id=uuid.uuid4().hex[:12],
@@ -2253,7 +2284,11 @@ class SessionManager:
                 conversation_id=session.conversation_id, exec_id=session.exec_id, step_label=phase,
             )
             for question in request.questions:
-                session.broadcast({"type": "question_asked", "payload": question})
+                ticket = tickets.get(question.get("title") or "")
+                event = {"type": "question_asked", "payload": question}
+                if ticket:
+                    event["decision_id"] = ticket
+                session.broadcast(event)
                 project_events.schedule_flow_refresh(session.project_id)  # 待处理里多一项决策
         else:
             session.broadcast(
@@ -2284,6 +2319,8 @@ class SessionManager:
             await asyncio.to_thread(question_gate.record, session.cwd, tickets,
                                     (decision.get("updated_input") or {}).get("answers") or {}, by="user")
         if request.questions:
+            # 答案已写回清单、等待卡已移除后再通知，避免早先的刷新把清单里的未答项重新列出来。
+            project_events.schedule_flow_refresh(session.project_id)
             if session.recover_repetition:
                 answers = (decision.get("updated_input") or {}).get("answers") or {}
                 session.recovery_answers.append({
@@ -2579,9 +2616,14 @@ class SessionManager:
             check_tool_progress = False
             if self._can_check_repetition(session):
                 if output.event(event):
-                    await self._recover_repeated_output(session, engine)
+                    await self._recover_repeated_output(
+                        session, engine, allow_retry=session.recover_repetition and not session.open_subagents,
+                    )
                     return
-                check_tool_progress = tools.event(event)
+                if session.recover_repetition and not session.open_subagents:
+                    check_tool_progress = tools.event(event)
+                else:
+                    tools.pause()
             elif session.pending_permissions or session.open_subagents or session.turns_in_flight > 1:
                 output = repetition.OutputRepetition()
                 tools.pause()
@@ -2657,8 +2699,8 @@ class SessionManager:
 
     @staticmethod
     def _can_check_repetition(session: Session) -> bool:
-        return (session.recover_repetition and session.turns_in_flight == 1 and not session.interrupt_requested
-                and not session.interrupting and not session.pending_permissions and not session.open_subagents)
+        return (session.turns_in_flight == 1 and not session.interrupt_requested
+                and not session.interrupting and not session.pending_permissions)
 
     async def _recover_repeated_output(self, session: Session, engine: Any, *, allow_retry: bool = True,
                                        tool_cycle: bool = False) -> None:
@@ -2841,6 +2883,7 @@ class SessionManager:
 
     def _turn_failed(self, session: Session, error_id: str, message: str, reason: str | None = None) -> None:
         """这一轮出错（引擎异常结束、连不上）：工作过程收成出错，执行记为中断并放续跑卡，出错卡带错误编号。"""
+        session.last_error_reason = reason
         if session.turn is not None and session.turn.steps:
             session.turn.finish("failed")
             session.broadcast(session.turn.progress_record())

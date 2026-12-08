@@ -89,6 +89,29 @@ def test_version_files_and_zip(api):
     assert client.get(f"{base}/{first}/files", params={"prefix": "../x"}).status_code == 403
 
 
+@pytest.mark.parametrize("name", ["alpha beta", "alpha beta gamma", "合成 文件"])
+def test_version_detail_handles_added_and_deleted_paths_with_spaces(api, name):
+    """合成数据：缺失文件含空格时仍返回新增/删除，并继续读取后面的文件。"""
+    client, pid, root = api
+    base = f"/api/v1/projects/{pid}/versions"
+    spaced = f"ontology/object/{name}.md"
+    stable = "ontology/object/zeta.md"
+    path = root / stable
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(obj("zeta", "合成对象"), encoding="utf-8")
+    proc.run(["git", "add", "--", stable], cwd=root, check=True)
+    added = commit(root, spaced, obj(name, "合成对象"), "web: synthetic add")
+    detail = client.get(f"{base}/{added}")
+    assert detail.status_code == 200, detail.text[:200]
+    assert {item["target"]["name"]: item["change"] for item in detail.json()["changes"]} == {
+        name: "add", "zeta": "add"}
+
+    deleted = commit(root, spaced, None, "web: synthetic delete")
+    detail = client.get(f"{base}/{deleted}")
+    assert detail.status_code == 200, detail.text[:200]
+    assert [(item["target"]["name"], item["change"]) for item in detail.json()["changes"]] == [(name, "del")]
+
+
 def test_version_diff_between_versions_and_worktree(api):
     client, pid, root = api
     first = commit(root, "ontology/object/门店.md", obj("门店", "合成门店"), "web: 门店")

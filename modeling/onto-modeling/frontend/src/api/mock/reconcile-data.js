@@ -94,6 +94,10 @@ export const reconcilePendingNotice = (n) => ({
   kind: 'reconcile_pending', count: n, text: `${n} 项待判断`,
   actions: [{ label: '处理', type: 'dialog', dialog: 'schema_reconcile' }],
 });
+export const reconcileMismatchNotice = (n) => ({
+  kind: 'reconcile_mismatch', count: n, text: `${n} 项对不上`,
+  actions: [{ label: '查看', type: 'dialog', dialog: 'schema_reconcile', tab: 'mismatch' }],
+});
 export const missingDataNotice = (n) => ({
   kind: 'missing_data', count: n, text: `缺 ${n} 项数据`,
   actions: [

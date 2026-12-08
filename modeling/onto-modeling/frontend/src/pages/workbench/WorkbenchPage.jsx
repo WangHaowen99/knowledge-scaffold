@@ -34,6 +34,7 @@ import {
   SUBMITTING_TEXT, createSubmitGuard, likelyDuplicate, loadDraft, restoreText, saveDraft, sendButtonMode,
 } from './composerModel.js';
 import { useConversation } from './useConversation.js';
+import { useFileDrop } from './fileDrop.js';
 import { scrollFollow } from './scrollFollow.js';
 import {
   BUSY_TEXT, busyElsewhereText, isPluginConv, latestDraftCards, menuConversations, modeMenuBlocked, pickConversation, planEnterPlugin,
@@ -398,16 +399,30 @@ function SuggestionBar({ sug, quick = [], onAction, onAll, onQuick, lead }) {
   );
 }
 
-// 流程提示（FL-01 notices）里带按钮的那几条，放在建议条上面：一句状态 + 下一步按钮
+// 流程提示放在建议条上面；发布是知识包级入口，单独成行。
 function NoticeBar({ notices, onGo }) {
   const list = (notices || []).map(noticeView).filter(Boolean);
   if (!list.length) return null;
-  return list.map((n) => (
-    <div key={n.kind} className="wb-sug wb-ntc">
-      <span className="t"><Icon name="alert" size={13} />{n.text}</span>
-      {n.buttons.map((b) => <span key={b.label} className={cx('s', b.primary && 'p')} onClick={() => onGo(b)}>{b.icon ? <Icon name={b.icon} size={12} /> : null}{b.label}</span>)}
-    </div>
-  ));
+  const standalone = list.flatMap((n) => n.standaloneButtons);
+  return (
+    <>
+      {list.map((n) => {
+        if (!n.buttons.length) return null;
+        return (
+          <div key={n.kind} className="wb-sug wb-ntc">
+            <span className="t"><Icon name="alert" size={13} />{n.text}</span>
+            {n.buttons.map((b) => <button type="button" key={b.label} className={cx('s', b.primary && 'p')} aria-label={`${b.label}：${n.text}`} onClick={() => onGo(b)}>{b.icon ? <Icon name={b.icon} size={12} /> : null}{b.label}</button>)}
+          </div>
+        );
+      })}
+      {standalone.map((b) => (
+        <div key={b.label} className="wb-sug wb-publish">
+          <span className="t"><Icon name="upload" size={13} />知识包发布</span>
+          <button type="button" className="s" aria-label="去发布知识包" onClick={() => onGo(b)}>{b.label}</button>
+        </div>
+      ))}
+    </>
+  );
 }
 
 export default function WorkbenchPage({ route }) {
@@ -444,16 +459,15 @@ export default function WorkbenchPage({ route }) {
   const [menu, setMenu] = useState(null);
   const [restart, setRestart] = useState(false);
   const [usage, setUsage] = useState(null);
-  const [drag, setDrag] = useState(false);
   const [suggestions, setSuggestions] = useState(null);
   const [opened, setOpened] = useState(null);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const ab = useAutobuild({ pid, cid, list });
   const [mDialog, setMDialog] = useState(null);
-  // 流程提示打开的数据表对照、缺数据弹窗：'schema_reconcile' | 'missing_data'
+  // 流程提示打开的弹窗：kind 为 schema_reconcile / missing_data，tab 指定对照分类。
   const [rDialog, setRDialog] = useState(null);
-  const modeSw = useModeSwitch({ ab, openDialog: (d) => setMDialog(typeof d === 'string' ? { kind: d } : d) });
+  const modeSw = useModeSwitch({ ab, conversationId: cid, openDialog: (d) => setMDialog(typeof d === 'string' ? { kind: d } : d) });
   // 模式菜单（ADR-0087）：选「插件开发」进最近的插件对话（没有就新建）；在插件对话里选陪伴建模、自主构建，先回最近的建模对话再按原来的逻辑切
   const enterPlugin = async (id) => {
     if (!allowPluginDev) return;
@@ -490,6 +504,7 @@ export default function WorkbenchPage({ route }) {
   const inc = useIncremental({ route, target: incTarget, conv, state, mainRef });
   const headRef = useRef(null);
   const comp = useRef({});
+  const fileDrop = useFileDrop(`${pid}/${cid}/${route.page}`, (files) => comp.current.addFiles?.(files));
   const rounds = useRef(new Map());
   useOutside(headRef, () => setMenu(null), !!menu && menu !== 'ctx-hover');
 
@@ -766,7 +781,7 @@ export default function WorkbenchPage({ route }) {
 
   // 流程提示的按钮：弹窗、导出清单、跳页，其余同建议条
   const onNotice = (b) => {
-    if (b.kind === 'dialog') setRDialog(b.target);
+    if (b.kind === 'dialog') setRDialog({ kind: b.target, tab: b.tab });
     else if (b.kind === 'export') api.schemaReconcile(pid).then((r) => downloadMissingCsv(missingItems(r?.result))).catch(fail);
     else if (b.query) navigate(pagePath(b.action.page, pid), b.query);
     else onSuggestion(b.action, b.label);
@@ -897,11 +912,9 @@ export default function WorkbenchPage({ route }) {
         <AutobuildCtx.Provider value={ab}>
         <WbCtx.Provider value={wbCtx}>
           <div
+            ref={fileDrop.rootRef}
             className="wbc"
             style={{ position: 'relative' }}
-            onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) { e.preventDefault(); setDrag(true); } }}
-            onDragLeave={(e) => { if (e.currentTarget === e.target) setDrag(false); }}
-            onDrop={(e) => { e.preventDefault(); setDrag(false); comp.current.addFiles?.(e.dataTransfer.files); }}
           >
             {head}
             <AutobuildBar ab={ab} />
@@ -931,7 +944,7 @@ export default function WorkbenchPage({ route }) {
                 <Composer pid={pid} cid={cid} apiRef={comp} st={st} buildMode={modeSw.mode} modeLabel={plugin ? '插件开发' : modeSw.label} modeBlocked={modeBlocked} onMode={onMode} onSend={send} onCommand={runCatalog} onStop={canInterrupt(running, ab) ? interrupt : null} plugin={plugin} />
               </div>
             </div>
-            {drag ? <div className="wb-dropmask"><Icon name="upload" size={24} /><b>松开以添加附件</b><span className="xs muted">Markdown、Word、Excel、PDF、Drawio、TXT · 单个不超过 20 MB</span></div> : null}
+            {fileDrop.active ? <div className="wb-dropmask" aria-hidden="true"><Icon name="upload" size={24} /><b>松开以添加附件</b><span className="xs muted">Markdown、Word、Excel、PDF、Drawio、TXT · 单个不超过 20 MB</span></div> : null}
           </div>
           <Modal
             open={restart} onClose={() => setRestart(false)} icon="refresh" title="重启会话？" w={460}
@@ -955,7 +968,7 @@ export default function WorkbenchPage({ route }) {
           {rDialog ? (
             <Suspense fallback={null}>
               <ReconcileDialogs
-                kind={rDialog} onClose={() => setRDialog(null)}
+                kind={rDialog.kind} initialTab={rDialog.tab} onClose={() => setRDialog(null)}
                 conversation={state}
                 conversationId={cid} historyBefore={conv.older.hasMore ? conv.older.firstSeq : null}
                 onAssistant={(text) => send({ text })}

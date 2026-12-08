@@ -65,12 +65,12 @@ function Status({ data, error }) {
 }
 
 export function ReconcileDialog({
-  conversation, conversationId, historyBefore, onClose, onAssistant, onRerun, onSupply,
+  conversation, conversationId, historyBefore, initialTab, onClose, onAssistant, onRerun, onSupply,
 }) {
   const { api } = useApp();
   const { pid } = useProject();
   const { data, setData, error } = useReconcile(false);
-  const [tab, setTab] = useState(null);
+  const [tab, setTab] = useState(initialTab || null);
   const [busy, setBusy] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(null);
@@ -100,7 +100,7 @@ export function ReconcileDialog({
     try {
       const current = await api.refreshSchemaReconcile(pid);
       setData(current);
-      setTab(null);
+      setTab(initialTab || null);
       if (!current.stale) toast('对照结果已更新，可以继续处理', 'check');
     } catch (e) {
       setRefreshError(e);
@@ -178,7 +178,7 @@ export function ReconcileDialog({
   );
 }
 
-// 缺数据：给了 items（发布页 PB-01 带的那一份）就直接用，否则自己读对照结果；没有 onPublish（在发布页里）不出「去发布」
+// 缺数据：给了 items（发布页 PB-01 带的那一份）就直接用，否则自己读对照结果；知识包发布单独成行。
 export function MissingDataDialog({
   items: given, onClose, onAssistant, onSupply, onPublish,
 }) {
@@ -196,10 +196,10 @@ export function MissingDataDialog({
     <Modal
       open onClose={onClose} icon="db" title={items ? `缺 ${items.length} 项数据` : '缺数据'} w={720}
       foot={(
-        <>
-          <Button icon="download" disabled={!items?.length} onClick={() => downloadMissingCsv(items)}>导出清单</Button>
-          {onPublish ? <Button kind="primary" icon="upload" onClick={onPublish}>去发布</Button> : null}
-        </>
+        <div className="rc-footer-actions">
+          <div className="rc-footer-export"><Button icon="download" disabled={!items?.length} onClick={() => downloadMissingCsv(items)}>导出清单</Button></div>
+          {onPublish ? <div className="rc-footer-publish"><span>知识包发布</span><Button kind="primary" icon="upload" onClick={onPublish}>去发布</Button></div> : null}
+        </div>
       )}
     >
       {given ? null : <Status data={data} error={error} />}
@@ -222,8 +222,8 @@ export function MissingDataDialog({
   );
 }
 
-export default function ReconcileDialogs({ kind, conversation, conversationId, historyBefore, ...props }) {
-  if (kind === 'schema_reconcile') return <ReconcileDialog conversation={conversation} conversationId={conversationId} historyBefore={historyBefore} {...props} />;
+export default function ReconcileDialogs({ kind, conversation, conversationId, historyBefore, initialTab, ...props }) {
+  if (kind === 'schema_reconcile') return <ReconcileDialog conversation={conversation} conversationId={conversationId} historyBefore={historyBefore} initialTab={initialTab} {...props} />;
   if (kind === 'missing_data') return <MissingDataDialog {...props} />;
   return null;
 }

@@ -24,6 +24,35 @@ VARIED_LOOP = (
     "The lock is own:operation. Continuing the interrupted extract-operation run "
     "- running the reconciliation check.\n"
 ) * 6
+SYNTHETIC_REMINDER_LINE = (
+    "<synthetic-reminder> For this synthetic regression, inspect only fabricated inputs, "
+    "continue the current step from its latest saved checkpoint, verify completed work before acting, "
+    "and never repeat a step that has already been recorded as complete. </synthetic-reminder>"
+)
+SYNTHETIC_LOOP_VARIANTS = (
+    "Starting the synthetic checker now.",
+    "I will inspect the two synthetic files next.",
+    "The synthetic rule check is starting.",
+    "Let me continue with the fabricated inputs.",
+    "The next action is the synthetic validation.",
+    "I will check the saved synthetic progress.",
+)
+SYNTHETIC_REMINDER_LOOP = "\n".join(
+    f"{SYNTHETIC_REMINDER_LINE}\n{variant}" for variant in SYNTHETIC_LOOP_VARIANTS
+)
+SYNTHETIC_INLINE_LOOP = " ".join(
+    f"{SYNTHETIC_REMINDER_LINE} {variant}" for variant in SYNTHETIC_LOOP_VARIANTS
+)
+SYNTHETIC_CHINESE_REMINDER = (
+    "本次合成回归只检查人工构造的资料和文档，不读取或改变其他数据。继续之前，请检查最近一次成功保存的工作区检查点，"
+    "确认已完成的对象、操作和校验步骤，再从首个未完成步骤继续。已有记录的成果只能复核，不能重复生成；如果无法确认"
+    "当前阶段或保存状态，请停止并报告限制，不要反复试跑。这段说明是合成测试内容，用于验证不含空格的中文提示语重复时，"
+    "即便相邻的短句有所变化，循环检测也能根据重合的文字片段发现重复，并保留已经安全保存的工作进度。"
+)
+SYNTHETIC_CHINESE_LOOP = "\n".join(
+    f"{SYNTHETIC_CHINESE_REMINDER}\n{variant}"
+    for variant in ("现在检查合成文件。", "接着核对人工构造的资料。", "即将开始合成校验。", "继续处理未完成的合成步骤。")
+)
 
 
 def message(text):
@@ -105,6 +134,29 @@ def test_fenced_code_tables_and_changing_values_do_not_trigger(size):
         assert not any(check.event({"type": "stream_delta", "kind": "text", "text": sample[i:i + size]})
                        for i in range(0, len(sample), size))
         assert not check.event(message(sample))
+
+
+@pytest.mark.parametrize("text", [SYNTHETIC_REMINDER_LOOP, SYNTHETIC_INLINE_LOOP, SYNTHETIC_CHINESE_LOOP])
+@pytest.mark.parametrize("size", [13, 80, 65536])
+def test_long_repeated_prose_survives_varied_neighbor_text_and_chunking(text, size):
+    check = repetition.OutputRepetition()
+    assert any(check.event({"type": "stream_delta", "kind": "text", "text": text[i:i + size]})
+               for i in range(0, len(text), size))
+    assert repetition.OutputRepetition().event(message(text))
+
+
+def test_repeated_output_is_still_checked_when_assistant_also_calls_a_tool():
+    event = {"type": "assistant_message", "blocks": [
+        {"kind": "text", "text": SYNTHETIC_REMINDER_LOOP},
+        {"kind": "tool_use", "tool": "Agent"},
+    ]}
+    assert repetition.OutputRepetition().event(event)
+
+
+def test_long_report_lines_with_distinct_numbers_are_not_repetition():
+    line = "This synthetic report section describes a distinct record and its separately verified result. " * 3
+    sample = "\n".join(f"Synthetic record {index}: {line}" for index in range(12))
+    assert not repetition.OutputRepetition().event(message(sample))
 
 
 def tool_events(index, tool="Read", args=None, value="synthetic-result", error=False, fingerprint=True):
@@ -224,6 +276,29 @@ class RecoveryEngine(FakeEngine):
     async def disconnect(self):
         self.stopped = True
         await super().disconnect()
+
+
+@pytest.mark.parametrize("subagent_running", [False, True])
+def test_plain_turn_stops_a_main_output_loop_without_replaying_work(host, monkeypatch, subagent_running):
+    manager, project_id, root = host
+    monkeypatch.setattr(manager, "_engine_class_for", lambda _: RecoveryEngine)
+    RecoveryEngine.instances, RecoveryEngine.starts = [], []
+    events = [{"type": "subagent_started", "task_id": "synthetic-helper"}] if subagent_running else []
+    FakeEngine.scripts = [[*events, message(SYNTHETIC_REMINDER_LOOP), result()]]
+
+    async def scenario():
+        await manager.send(project_id, root, "Inspect the fabricated inputs.")
+        session = await settle(manager, project_id, until=lambda s: s.state == "error", rounds=1200)
+        state = session.state
+        await manager.shutdown()
+        return session, state
+
+    session, state = asyncio.run(scenario())
+    assert state == "error"
+    assert len(RecoveryEngine.instances) == 1 and RecoveryEngine.instances[0].stopped
+    assert session.last_error_reason == "repeated_output"
+    assert not any(e.get("type") == "result" for e in session.events)
+    assert not any(SYNTHETIC_REMINDER_LINE in str(e) for e in session.events)
 
 
 @pytest.mark.parametrize("tool,advancing,expected", [
@@ -461,7 +536,7 @@ def test_answered_question_survives_recovery_without_authorizing_new_work(host, 
     from app.services.session_host import question_gate
 
     # Exercise the permission callback; question registration has its own tests.
-    monkeypatch.setattr(question_gate, "check", lambda *args: None)
+    monkeypatch.setattr(question_gate, "check", lambda *args, **kwargs: None)
     monkeypatch.setattr(manager, "_engine_class_for", lambda _: RecoveryEngine)
     RecoveryEngine.instances, RecoveryEngine.starts = [], []
     FakeEngine.scripts = [[lock("research", "source")], [release("research"), message("已按口径完成。"), result()]]
