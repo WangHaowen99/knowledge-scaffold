@@ -20,6 +20,7 @@ import pytest
 
 from app.connector_gateway.source import render, runner
 from app.services.table_sources import rules
+from tests.artifact_process_policy import child_environment, system_search_path
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKS = ROOT / "assets" / "packs"
@@ -41,32 +42,39 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _docker_ready() -> bool:
-    executable = shutil.which("docker")
+def _docker_ready(environment) -> bool:
+    executable = shutil.which("docker", path=system_search_path())
     if executable is None:
         return False
     try:
         images = subprocess.run([executable, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], capture_output=True,
-                                text=True, timeout=20, check=True, shell=False).stdout.split()
+                                text=True, timeout=20, check=True, shell=False, env=environment).stdout.split()
     except (OSError, subprocess.SubprocessError):
         return False
     return "mysql:8.0" in images and "postgres:16" in images
 
 
 @pytest.fixture(scope="module")
-def testbed():
+def testbed(tmp_path_factory):
     if os.environ.get("DS_DB_MYSQL_HOST") and os.environ.get("DS_DB_PG_HOST"):
         yield {"mysql": (os.environ["DS_DB_MYSQL_HOST"], int(os.environ.get("DS_DB_MYSQL_PORT") or 3306)),
                "postgres": (os.environ["DS_DB_PG_HOST"], int(os.environ.get("DS_DB_PG_PORT") or 5432)),
                "ro": os.environ["DS_DB_RO_PASSWORD"], "rw": os.environ["DS_DB_RW_PASSWORD"]}
         return
-    if not _docker_ready():
+    scratch = tmp_path_factory.mktemp("synthetic-db-process")
+    environment = child_environment(scratch)
+    # Explicit Docker connection selection is needed on some test hosts. Do not
+    # forward unrelated host credentials, Python paths or shell startup files.
+    for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+        if key in os.environ:
+            environment[key] = os.environ[key]
+    if not _docker_ready(environment):
         pytest.skip("没给 DS_DB_*_HOST，本机也没有 docker 或 mysql:8.0、postgres:16 镜像")
     project = f"onto-ds-db-{os.getpid()}"
-    env = {**os.environ, "TESTBED_DB_ROOT_PASSWORD": secrets.token_hex(12), "TESTBED_DB_RO_PASSWORD": secrets.token_hex(12),
+    env = {**environment, "TESTBED_DB_ROOT_PASSWORD": secrets.token_hex(12), "TESTBED_DB_RO_PASSWORD": secrets.token_hex(12),
            "TESTBED_DB_RW_PASSWORD": secrets.token_hex(12), "TESTBED_MYSQL_PORT": str(_free_port()),
            "TESTBED_PG_PORT": str(_free_port()), "TESTBED_DB_NETWORK": f"{project}-biz"}
-    executable = shutil.which("docker")
+    executable = shutil.which("docker", path=system_search_path())
     if executable is None:
         pytest.skip("docker executable is unavailable")
     compose = [executable, "compose", "-p", project, "-f", str(TESTBED / "docker-compose.yml")]

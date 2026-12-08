@@ -553,14 +553,30 @@ GATEWAYS = (("sandbox-gateway", 8110), ("connector-gateway", 8120))
 def _wait_gateway_from_onto(args, gateway: str, port: int) -> None:
     # The gateway Service can briefly have no endpoint while its Pod is
     # recreated by Helm, even after its rollout reports ready.
+    if (gateway, port) not in GATEWAYS:
+        raise ConfigError("gateway health target is not a declared internal service")
+    validate_name(args.release, "release")
     deadline = time.monotonic() + min(args.timeout_seconds, 60)
     url = f"http://{args.release}-{gateway}:{port}/health"
+    # This fixed health request contains no credentials or business content.
+    # Do not inherit proxy routing or follow a service redirect to another host.
+    probe = """import sys
+import urllib.error
+import urllib.request
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+with opener.open(sys.argv[1], timeout=5) as response:
+    raise SystemExit(0 if response.status == 200 else 1)
+"""
     while True:
         try:
             run("kubectl", "--context", args.context, "-n", args.namespace, "exec",
                 f"deployment/{args.release}-onto", "-c", "onto", "--", "python", "-c",
-                "import sys, urllib.request; r=urllib.request.urlopen(sys.argv[1], timeout=5); "
-                "raise SystemExit(0 if r.status == 200 else 1)", url)
+                probe, url)
             return
         except RuntimeError:
             if time.monotonic() >= deadline:

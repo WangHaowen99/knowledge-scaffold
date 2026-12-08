@@ -28,6 +28,7 @@ from app.services.flow import assemble, view
 from app.services.packs import builtin, checks, lockfile
 from app.services.packs import service as pack_service
 from app.services.workspace import WorkspaceManager
+from tests.artifact_process_policy import child_environment, validated_script
 from tests.pack_helpers import ROUND_PACK, ROUND_PACK_FLOW, install_round_pack
 from tests.proc import git
 from tests.test_changesets import main_write, obj
@@ -97,7 +98,11 @@ def _script(root: Path, action: str, command: str | None = None) -> str:
         lock = root / ".ontology-state" / f"lock-{command}.json"
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(json.dumps({"phase": "start", "owner_pid": os.getpid()}), encoding="utf-8")
-    done = subprocess.run([sys.executable, str(SCRIPT), action], cwd=root, capture_output=True, text=True, timeout=60, shell=False)
+    if action not in {"bind", "added", "check", "restore"}:
+        raise ValueError("Unsupported synthetic domain action")
+    script = validated_script(SCRIPT, SCRIPT.parent, {"domain_extend.py"})
+    done = subprocess.run([sys.executable, "-s", script, action], cwd=root, capture_output=True, text=True,
+                          timeout=60, shell=False, env=child_environment(root))
     if command:
         lock.unlink()  # 命令收尾释放锁
     assert done.returncode == 0, done.stdout + done.stderr

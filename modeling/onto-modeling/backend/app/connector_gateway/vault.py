@@ -16,6 +16,8 @@ import json
 import logging
 import os
 import re
+import stat
+import tempfile
 import threading
 from pathlib import Path
 
@@ -34,6 +36,9 @@ GENERATED_KEY = ".master.key"
 MAX_FIELDS = 20
 _MAGIC = b"ODS1"
 _NONCE_BYTES = 12
+# UTF-8 JSON may escape a character into six bytes. Bound untrusted ciphertext
+# before decryption using the existing field-count and field-length contract.
+_MAX_BLOB_BYTES = MAX_FIELDS * (MAX_SECRET_VALUE * 6 + 256) + 1024
 _PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 _FIELD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
@@ -92,10 +97,20 @@ class Vault:
     def _decrypt(self, project: str, ref: str) -> dict | None:
         path = self._path(project, ref)
         try:
-            blob = path.read_bytes()
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BLOB_BYTES:
+                raise GatewayError(500, "secret_corrupt", "凭据文件损坏")
+            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(descriptor, "rb") as handle:
+                opened = os.fstat(handle.fileno())
+                same_file = (opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino)
+                if not same_file or not stat.S_ISREG(opened.st_mode) or opened.st_size > _MAX_BLOB_BYTES:
+                    raise GatewayError(500, "secret_corrupt", "凭据文件损坏")
+                blob = handle.read(_MAX_BLOB_BYTES + 1)
         except FileNotFoundError:
             return None
-        if not blob.startswith(_MAGIC) or len(blob) < len(_MAGIC) + _NONCE_BYTES + 16:
+        invalid_size = len(blob) > _MAX_BLOB_BYTES or len(blob) < len(_MAGIC) + _NONCE_BYTES + 16
+        if invalid_size or not blob.startswith(_MAGIC):
             raise GatewayError(500, "secret_corrupt", "凭据文件损坏")
         nonce, data = blob[len(_MAGIC):len(_MAGIC) + _NONCE_BYTES], blob[len(_MAGIC) + _NONCE_BYTES:]
         try:
@@ -103,36 +118,57 @@ class Vault:
         except InvalidTag:
             # 主密钥换了或文件被挪动：只能重新填
             raise GatewayError(409, "secret_undecryptable", "凭据解不开，要重新填写") from None
-        return fields if isinstance(fields, dict) else {}
+        except ValueError:
+            raise GatewayError(500, "secret_corrupt", "凭据文件损坏") from None
+        self._validate_fields(fields, corrupt=True)
+        return fields
+
+    @staticmethod
+    def _validate_fields(fields, *, corrupt=False) -> None:
+        valid = isinstance(fields, dict) and len(fields) <= MAX_FIELDS
+        if valid:
+            for name, value in fields.items():
+                valid_name = isinstance(name, str) and _FIELD_RE.fullmatch(name)
+                valid_value = isinstance(value, str) and len(value) <= MAX_SECRET_VALUE
+                if not valid_name or not valid_value:
+                    valid = False
+                    break
+        if not valid:
+            if corrupt:
+                raise GatewayError(500, "secret_corrupt", "凭据文件损坏")
+            raise GatewayError(400, "bad_request", "凭据字段数量、名称或取值不对")
 
     def put(self, project: str, ref: str, fields) -> list[str]:
         """和已存的合并后写回；返回存着的字段名。"""
-        if not isinstance(fields, dict) or len(fields) > MAX_FIELDS:
-            raise GatewayError(400, "bad_request", f"fields 要是最多 {MAX_FIELDS} 个字段的对象")
-        for name, value in fields.items():
-            if not _FIELD_RE.match(str(name)) or not isinstance(value, str) or len(value) > MAX_SECRET_VALUE:
-                raise GatewayError(400, "bad_request", "字段名或取值不对")
+        self._validate_fields(fields)
         path = self._path(project, ref)
         aead = AESGCM(self._master())
         with self._lock:
             try:
                 merged = self._decrypt(project, ref) or {}
-            except GatewayError:
+            except GatewayError as error:
+                if error.code != "secret_undecryptable":
+                    raise
                 merged = {}
             merged.update(fields)
+            self._validate_fields(merged)
             nonce = os.urandom(_NONCE_BYTES)
             data = aead.encrypt(nonce, json.dumps(merged, ensure_ascii=False).encode("utf-8"), self._aad(project, ref))
+            tmp = None
             try:
                 path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                tmp = path.with_name(f".{path.name}.tmp")
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "wb") as handle:
+                with tempfile.NamedTemporaryFile(prefix=f".{path.name}.", suffix=".tmp",
+                                                 dir=path.parent, delete=False) as handle:
+                    tmp = Path(handle.name)
                     handle.write(_MAGIC + nonce + data)
                     handle.flush()
                     os.fsync(handle.fileno())
                 tmp.replace(path)
             except OSError as exc:
                 raise _unavailable(f"凭据目录写不进去（{type(exc).__name__}）") from None
+            finally:
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
         _log.info("凭据已写入 project=%s ref=%s fields=%s", project, ref, ",".join(sorted(merged)))
         return sorted(merged)
 

@@ -66,3 +66,23 @@ def validate_fixture_git_args(args):
     }
     if tuple(args) not in allowed:
         raise ValueError('Git operation is outside the synthetic fixture allowlist')
+
+
+def validated_script(path, directory, names):
+    """Return an allowed ordinary script, rejecting symlinks at every component."""
+    directory = Path(directory).resolve(strict=True)
+    path = Path(path).absolute()
+    try:
+        relative = path.relative_to(directory)
+    except ValueError:
+        raise ValueError('Script is outside its declared directory') from None
+    if relative.as_posix() not in names:
+        raise ValueError('Script is not in the test entry allowlist')
+    current = directory
+    for part in relative.parts:
+        current /= part
+        if current.is_symlink():
+            raise ValueError('Test script must not be a symbolic link')
+    if not current.is_file():
+        raise ValueError('Test script must be an ordinary file')
+    return str(current)

@@ -23,7 +23,7 @@ from app.services import auth, pack_data
 from app.services.packs import builtin, checks
 from app.services.packs import service as pack_service
 from app.services.workspace import WorkspaceManager
-from tests.artifact_process_policy import git_executable
+from tests.artifact_process_policy import child_environment, git_executable
 from tests.pack_helpers import make_assets, make_pack
 from tests.test_event_streams import buffered
 
@@ -33,7 +33,8 @@ GROUPS = {"format_version": "1", "groups": [{"name": "价格与优惠", "rules":
 def _git_count(root: Path) -> str:
     import subprocess
 
-    return subprocess.run([git_executable(), "rev-list", "--count", "HEAD"], cwd=root, capture_output=True, text=True, shell=False, timeout=60).stdout.strip()
+    return subprocess.run([git_executable(), "rev-list", "--count", "HEAD"], cwd=root, capture_output=True, text=True, shell=False, timeout=60,
+                          check=True, env=child_environment(root)).stdout.strip()
 
 
 @pytest.fixture()

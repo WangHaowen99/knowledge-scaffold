@@ -2,7 +2,7 @@
 
 输入为用户导出的 334 条未解决记录，定位基线为集成分支 `ceff31e68`。下表编号是 Excel 原行号（含标题行），没有复制代码片段或审计账号。
 
-代码处理覆盖 281 条；53 条保留功能并记录平台审查依据。代码处理不代表远端告警已经关闭；所有记录均等待新提交的 CodeCheck 扫描或审核确认。未添加规则排除、全局忽略或新的 NOSONAR。
+第一轮对 281 条做代码处理；本轮继续对其余 53 条补充加固、专项测试或误报核验，逐项结果见下表。代码与本地验证不能修改平台审核状态，也不能证明告警已消除；334 条最终结果均以远端复扫及审核为准。未添加规则排除、全局忽略或新的 NOSONAR。
 
 ## 修复范围
 
@@ -10,14 +10,16 @@
 
 命令执行热点保留真实集成行为，补齐 shell=False 和超时，生产 Git 调用与只读断言使用明确的系统工具路径。参数数组不会让 Python 隐式解析 shell；这不等于被测 CLI 或 Docker 内部不执行命令，也不等于任意输入都可信。
 
-## 保留热点的审查边界
+## 剩余 53 条的补充整改
 
-- tar 写入、测试内自建包读取清单，以及 SSE Channel 订阅被扫描器按通用资源模式提示，保留其行为。
-- 认证字段的 required/invalid 状态和 password_change_required 的非法类型反例继续测试；不能删除校验覆盖。
-- 保留 SSRF 的文档地址和标准元数据地址反例，仅使用替身解析，不连接远程测试系统。
-- 保留网关内部 HTTP 健康探针及对应测试；实际服务没有 TLS 配置，需按集群网络边界审核。
-- 凭据库保留 AES-GCM、随机密钥/nonce 和 AAD 绑定，不能为关闭热点而移除认证加密。
-- Docker 测试床代码已检查，但本轮未启动数据库容器，不能声称真实 MySQL/PostgreSQL 集成通过。
+- 压缩包：发送侧增加成员、展开字节数和 tar 实际写入上限，流式读取普通文件并拒绝最终路径符号链接；测试内的包生成与读取补充大小、数量断言。
+- SSE：用订阅上下文明确申请与释放范围，新增异常和任务取消后订阅数归零的测试。
+- 命令：来源读取仅允许固定形状的 ls-tree/cat-file、校验提交摘要与相对路径；提交守卫隔离 Git 环境，并在锁文件存在但不可读时拒绝通过。CLI 测试增加文件入口白名单、符号链接拒绝与环境隔离，保持真实进程调用可见。
+- 健康探针：仅访问声明的内部服务及端口，校验 release，禁用代理和重定向，使用 with 关闭响应；当前服务没有 TLS listener，因此仍保留无凭据的内部 HTTP 健康检查。此项需要平台按该真实边界审核，不能只把 URL 改为 HTTPS。
+- 加密：保留 AES-256-GCM 格式，增加密文读取上限、文件身份检查、解密后的字段验证、合并后数量限制和随机临时文件失败清理。新增 nonce 随机性、密文篡改、引用绑定及写入失败测试。
+- 测试误报：required/invalid 断言与认证字段分开，仍检查完整字段集合和值；password_change_required 的非法类型反例扩大到五种输入。文档地址和标准元数据地址反例明确为合成 DNS/SSRF 测试，并验证策略检查不调用 DNS 或网络连接，增加 IPv4 映射 IPv6 反例。
+
+这些改动没有删除必要的进程调用、认证加密、HTTP 可达性检查或安全反例。因此静态安全热点可能继续报告原调用，需要在平台标记审核结论；本记录不代替该操作。当前内置浏览器工具仅能请求打开报告，未提供读取和审核操作接口，平台状态未能确认。
 
 ## 已完成验证
 
@@ -32,18 +34,31 @@
 
 上述各组存在重叠，不累计成唯一用例总数。验证使用 Linux Python 3.12 环境；没有执行远端扫描、真实数据库测试床、线上部署或浏览器业务验收。
 
+
+本轮补充验证（Linux Python 3.12）：
+
+- 初始资源、加密、订阅和进程加固回归：165 项通过。
+- 数据源、事件流、继承保护与插件数据回归：186 项通过。
+- CLI、确定性契约、schema 与语义规则回归：351 项通过。
+- 最终来源命令与守卫加固回归：91 项通过。
+- 网关/内核/专项组合重跑：44 项通过。此前另一组运行中，插件信任用例出现一次 installed=false（71 通过、1 失败、7 跳过）；单项重跑和相关模块整组重跑均通过，保留为未定位的时序不稳定记录，未通过等待或删除断言掩盖。
+- 真实数据库测试床：7 项因无测试床条件跳过，不计入通过。
+- CCE 健康探针：固定目标、拒绝任意目标与重试行为 3 项定向测试通过。完整模块基线的 18 重 mock 上下文超过编译限制，改为等价 ExitStack 后保留全部断言；初跑 140 项通过、2 项因缺 Helm 失败，临时使用官方校验过的 Helm v3.16.4 后完整 142 项通过。此为契约与本地模板测试，不代表真实集群部署验收。
+
+本轮分组测试也存在重叠。专项测试位于 `backend/tests/test_codecheck_hotspots.py`。所有测试只使用合成内容；未运行客户环境、真实数据库或线上部署。
+
 ## 逐项对应
 
 | 导出行 | 文件与原行号 | 处理 | 依据 |
 | --- | --- | --- | --- |
 | 2 | `modeling/onto-modeling/backend/app/connector_gateway/plugins.py:234` | 代码处理 | 流式读取未压缩 tar，边读边限制成员数和总大小；拒绝非法路径、链接、设备和截断内容。 |
-| 3 | `modeling/onto-modeling/backend/app/services/datasources.py:316` | 平台审查 | 仅写 tar、追加合成测试成员或读取成员清单；未展开外部文件。保留扫描供审查。 |
-| 4 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:111` | 平台审查 | 仅写 tar、追加合成测试成员或读取成员清单；未展开外部文件。保留扫描供审查。 |
-| 5 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:322` | 平台审查 | 仅写 tar、追加合成测试成员或读取成员清单；未展开外部文件。保留扫描供审查。 |
-| 6 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:322` | 平台审查 | 仅写 tar、追加合成测试成员或读取成员清单；未展开外部文件。保留扫描供审查。 |
-| 7 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:334` | 平台审查 | 仅写 tar、追加合成测试成员或读取成员清单；未展开外部文件。保留扫描供审查。 |
-| 8 | `modeling/onto-modeling/backend/tests/test_pack_data_storage.py:193` | 平台审查 | 仅写 tar、追加合成测试成员或读取成员清单；未展开外部文件。保留扫描供审查。 |
-| 9 | `modeling/onto-modeling/backend/tests/test_pack_data_storage.py:196` | 平台审查 | 仅写 tar、追加合成测试成员或读取成员清单；未展开外部文件。保留扫描供审查。 |
+| 3 | `modeling/onto-modeling/backend/app/services/datasources.py:316` | 补充加固；待复扫 | 发送侧限制成员数、展开大小和实际 tar 写入大小，流式读取并拒绝符号链接；超限和确定性打包回归通过。 |
+| 4 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:111` | 补充核验；待审核 | 测试仅处理自建合成包；生成侧及读取侧补充大小/成员断言，读取用上下文和流式迭代。写 tar 调用仍需平台审核。 |
+| 5 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:322` | 补充核验；待审核 | 测试仅处理自建合成包；生成侧及读取侧补充大小/成员断言，读取用上下文和流式迭代。写 tar 调用仍需平台审核。 |
+| 6 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:322` | 补充核验；待审核 | 测试仅处理自建合成包；生成侧及读取侧补充大小/成员断言，读取用上下文和流式迭代。写 tar 调用仍需平台审核。 |
+| 7 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:334` | 补充核验；待审核 | 测试仅处理自建合成包；生成侧及读取侧补充大小/成员断言，读取用上下文和流式迭代。写 tar 调用仍需平台审核。 |
+| 8 | `modeling/onto-modeling/backend/tests/test_pack_data_storage.py:193` | 补充核验；待审核 | 测试仅处理自建合成包；生成侧及读取侧补充大小/成员断言，读取用上下文和流式迭代。写 tar 调用仍需平台审核。 |
+| 9 | `modeling/onto-modeling/backend/tests/test_pack_data_storage.py:196` | 补充核验；待审核 | 测试仅处理自建合成包；生成侧及读取侧补充大小/成员断言，读取用上下文和流式迭代。写 tar 调用仍需平台审核。 |
 | 10 | `modeling/onto-modeling/backend/tests/test_ds_db_unit.py:20` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 11 | `modeling/onto-modeling/backend/app/services/deterministic_drafts.py:124` | 代码处理 | os.open 显式传入 0600；保留只读和 O_NOFOLLOW 标志。 |
 | 12 | `modeling/onto-modeling/assets/packs/scenario-builder/scripts/upstream_materials.py:52` | 代码处理 | 使用独立 logging.Logger 和临时 StreamHandler；保持 stdout/stderr 原协议且关闭 handler。 |
@@ -87,16 +102,16 @@
 | 50 | `modeling/onto-modeling/backend/tests/autobuild_helpers.py:87` | 代码处理 | 测试引擎辅助检查改为显式 AssertionError，优化运行模式也不移除断言。 |
 | 51 | `modeling/onto-modeling/backend/app/services/dependencies/storage.py:33` | 代码处理 | NamedTemporaryFile 上下文关闭文件，fsync 后原子替换，finally 清理失败残留。 |
 | 52 | `modeling/onto-modeling/backend/app/connector_gateway/plugins.py:234` | 代码处理 | tarfile.open 与成员文件都由 with 管理，正常及异常退出均关闭。 |
-| 53 | `modeling/onto-modeling/backend/app/services/streams.py:355` | 平台审查 | Channel.open 是事件订阅；frames 的 finally 和 channel_frames 均退订。不是文件句柄。 |
+| 53 | `modeling/onto-modeling/backend/app/services/streams.py:355` | 补充修复；待复扫 | Channel.subscription 上下文统一退订；异常与任务取消后订阅计数归零通过。 |
 | 54 | `modeling/onto-modeling/backend/tests/test_ds_db_integration.py:48` | 代码处理 | Docker 由 which 解析绝对路径；找不到时明确跳过测试床，不回退裸命令。 |
-| 55 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:249` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
-| 56 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:249` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
-| 57 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:250` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
-| 58 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:250` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
-| 59 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:253` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
-| 60 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:254` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
-| 61 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:370` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
-| 62 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:115` | 平台审查 | 合成 DNS/SSRF 测试：文档保留地址或标准元数据地址反例。只走替身解析与拒绝分支。 |
+| 55 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:249` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
+| 56 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:249` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
+| 57 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:250` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
+| 58 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:250` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
+| 59 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:253` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
+| 60 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:254` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
+| 61 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:370` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
+| 62 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:115` | 反例核验；待审核 | 保留文档地址和标准元数据地址，策略用替身解析；新增禁止实际 DNS/网络连接及 IPv4 映射 IPv6 拦截验证。 |
 | 63 | `modeling/onto-modeling/backend/tests/test_dependency_bindings.py:24` | 代码处理 | 默认值改为 None，函数体内选取原默认配置。 |
 | 64 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:134` | 代码处理 | 默认值改为 None，函数体内选取原默认配置。 |
 | 65 | `modeling/onto-modeling/backend/tests/test_update_on_new_materials.py:59` | 代码处理 | 默认值改为 None，函数体内选取原默认配置。 |
@@ -314,44 +329,44 @@
 | 277 | `modeling/onto-modeling/plugins/common-ontology/scripts/co_check.py:31` | 代码处理 | 移除 sys.path.insert(0)；驱动后置，固定同目录模块按明确文件路径加载。 |
 | 278 | `modeling/onto-modeling/backend/tests/test_ds_toolkit.py:34` | 代码处理 | 动态 __import__ 改为明确的普通模块导入。 |
 | 279 | `modeling/onto-modeling/backend/tests/test_schema_reconcile.py:236` | 代码处理 | 动态 __import__ 改为明确的普通模块导入。 |
-| 280 | `modeling/deploy/cce/install-cce.py:557` | 平台审查 | 集群内部网关 /health 就绪探针，无凭据或业务请求体；当前服务未声明 TLS，不能只改 URL。需部署网络边界审查。 |
-| 281 | `modeling/deploy/cce/tests/test_contract.py:842` | 平台审查 | 集群内部网关 /health 就绪探针，无凭据或业务请求体；当前服务未声明 TLS，不能只改 URL。需部署网络边界审查。 |
-| 282 | `modeling/deploy/cce/tests/test_contract.py:843` | 平台审查 | 集群内部网关 /health 就绪探针，无凭据或业务请求体；当前服务未声明 TLS，不能只改 URL。需部署网络边界审查。 |
-| 283 | `modeling/onto-modeling/backend/app/kernel_guards/dependency_check.py:12` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 284 | `modeling/onto-modeling/backend/app/kernel_guards/dependency_check.py:28` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 285 | `modeling/onto-modeling/backend/app/kernel_guards/dependency_check.py:36` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 286 | `modeling/onto-modeling/backend/app/services/dependencies/materials.py:53` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 287 | `modeling/onto-modeling/backend/tests/test_artifact_verification.py:190` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 288 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:200` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 289 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:203` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 290 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:223` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 291 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:252` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 292 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:218` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 293 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:549` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 294 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:906` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 295 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:2415` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 296 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:2424` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 297 | `modeling/onto-modeling/backend/tests/test_domain_extend_pack.py:100` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 298 | `modeling/onto-modeling/backend/tests/test_ds_db_integration.py:48` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 299 | `modeling/onto-modeling/backend/tests/test_ds_db_integration.py:70` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 300 | `modeling/onto-modeling/backend/tests/test_ds_db_integration.py:75` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 301 | `modeling/onto-modeling/backend/tests/test_ds_toolkit.py:43` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 302 | `modeling/onto-modeling/backend/tests/test_pack_data.py:35` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 303 | `modeling/onto-modeling/backend/tests/test_pack_data_storage.py:44` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 304 | `modeling/onto-modeling/backend/tests/test_pack_pages.py:142` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 305 | `modeling/onto-modeling/backend/tests/test_pack_pages.py:150` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 306 | `modeling/onto-modeling/backend/tests/test_review_integrity.py:243` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 307 | `modeling/onto-modeling/backend/tests/test_schema_reconcile.py:237` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 308 | `modeling/onto-modeling/backend/tests/test_schema_reconcile_scan.py:446` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 309 | `modeling/onto-modeling/backend/tests/test_semantic_rules.py:329` | 平台审查 | 必要的 Git/CLI/Docker 集成检查；保留可见进程调用，参数数组、shell=False、超时。平台仍须审查调用边界。 |
-| 310 | `modeling/onto-modeling/backend/app/connector_gateway/vault.py:102` | 平台审查 | 现有 AES-GCM 认证加密；随机 32 字节主密钥、12 字节 nonce，AAD 绑定项目和引用。保留加密并审查。 |
-| 311 | `modeling/onto-modeling/backend/app/connector_gateway/vault.py:116` | 平台审查 | 现有 AES-GCM 认证加密；随机 32 字节主密钥、12 字节 nonce，AAD 绑定项目和引用。保留加密并审查。 |
+| 280 | `modeling/deploy/cce/install-cce.py:557` | 补充加固；待审核 | 探针固定服务/端口及合法 release、禁代理/跳转、上下文关闭响应；3 项契约通过。无 TLS listener，保留无凭据内部 HTTP。 |
+| 281 | `modeling/deploy/cce/tests/test_contract.py:842` | 补充加固；待审核 | 探针固定服务/端口及合法 release、禁代理/跳转、上下文关闭响应；3 项契约通过。无 TLS listener，保留无凭据内部 HTTP。 |
+| 282 | `modeling/deploy/cce/tests/test_contract.py:843` | 补充加固；待审核 | 探针固定服务/端口及合法 release、禁代理/跳转、上下文关闭响应；3 项契约通过。无 TLS listener，保留无凭据内部 HTTP。 |
+| 283 | `modeling/onto-modeling/backend/app/kernel_guards/dependency_check.py:12` | 补充加固；待审核 | 守卫固定 Git 命令及 revision/path 范围、清除外部 Git 配置；锁存在但不可读和工具失败均拒绝；保护回归通过。 |
+| 284 | `modeling/onto-modeling/backend/app/kernel_guards/dependency_check.py:28` | 补充加固；待审核 | 守卫固定 Git 命令及 revision/path 范围、清除外部 Git 配置；锁存在但不可读和工具失败均拒绝；保护回归通过。 |
+| 285 | `modeling/onto-modeling/backend/app/kernel_guards/dependency_check.py:36` | 补充加固；待审核 | 守卫固定 Git 命令及 revision/path 范围、清除外部 Git 配置；锁存在但不可读和工具失败均拒绝；保护回归通过。 |
+| 286 | `modeling/onto-modeling/backend/app/services/dependencies/materials.py:53` | 补充加固；待审核 | 仅允许固定只读 ls-tree/cat-file 参数，commit/blob 必须为完整摘要，路径规范化；禁外部 Git 配置并测试拒绝其他命令。 |
+| 287 | `modeling/onto-modeling/backend/tests/test_artifact_verification.py:190` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 288 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:200` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 289 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:203` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 290 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:223` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 291 | `modeling/onto-modeling/backend/tests/test_dependency_materials.py:252` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 292 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:218` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 293 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:549` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 294 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:906` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 295 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:2415` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 296 | `modeling/onto-modeling/backend/tests/test_deterministic_contract.py:2424` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 297 | `modeling/onto-modeling/backend/tests/test_domain_extend_pack.py:100` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 298 | `modeling/onto-modeling/backend/tests/test_ds_db_integration.py:48` | 补充加固；待审核 | Docker 限系统工具路径和固定 compose 文件/子命令，清理隔离环境仅显式保留 Docker 连接选择；7 项真实库用例跳过。 |
+| 299 | `modeling/onto-modeling/backend/tests/test_ds_db_integration.py:70` | 补充加固；待审核 | Docker 限系统工具路径和固定 compose 文件/子命令，清理隔离环境仅显式保留 Docker 连接选择；7 项真实库用例跳过。 |
+| 300 | `modeling/onto-modeling/backend/tests/test_ds_db_integration.py:75` | 补充加固；待审核 | Docker 限系统工具路径和固定 compose 文件/子命令，清理隔离环境仅显式保留 Docker 连接选择；7 项真实库用例跳过。 |
+| 301 | `modeling/onto-modeling/backend/tests/test_ds_toolkit.py:43` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 302 | `modeling/onto-modeling/backend/tests/test_pack_data.py:35` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 303 | `modeling/onto-modeling/backend/tests/test_pack_data_storage.py:44` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 304 | `modeling/onto-modeling/backend/tests/test_pack_pages.py:142` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 305 | `modeling/onto-modeling/backend/tests/test_pack_pages.py:150` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 306 | `modeling/onto-modeling/backend/tests/test_review_integrity.py:243` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 307 | `modeling/onto-modeling/backend/tests/test_schema_reconcile.py:237` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 308 | `modeling/onto-modeling/backend/tests/test_schema_reconcile_scan.py:446` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 309 | `modeling/onto-modeling/backend/tests/test_semantic_rules.py:329` | 补充加固；待审核 | 保留真实 CLI/Git 调用和 shell=False/超时，增加相应脚本白名单、路径/符号链接校验或环境隔离；相关回归通过。 |
+| 310 | `modeling/onto-modeling/backend/app/connector_gateway/vault.py:102` | 补充加固；待审核 | 保留 AES-GCM 与 ODS1 格式，增加密文/字段/合并上限、文件身份校验及临时写入失败清理；篡改、AAD/nonce 和失败回归通过。 |
+| 311 | `modeling/onto-modeling/backend/app/connector_gateway/vault.py:116` | 补充加固；待审核 | 保留 AES-GCM 与 ODS1 格式，增加密文/字段/合并上限、文件身份校验及临时写入失败清理；篡改、AAD/nonce 和失败回归通过。 |
 | 312 | `modeling/onto-modeling/backend/tests/test_ds_db_unit.py:20` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 313 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:139` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 314 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:141` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 315 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:144` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
-| 316 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:145` | 平台审查 | password 是 API 字段名，其值为 required/invalid 校验状态；不是认证凭据。 |
-| 317 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:147` | 平台审查 | password 是 API 字段名，其值为 required/invalid 校验状态；不是认证凭据。 |
+| 316 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:145` | 断言调整；待复扫 | 完整字段集合与 required/invalid 值分开断言，保持原覆盖；该值为错误状态，不是凭据。 |
+| 317 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:147` | 断言调整；待复扫 | 完整字段集合与 required/invalid 值分开断言，保持原覆盖；该值为错误状态，不是凭据。 |
 | 318 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:175` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 319 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:183` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 320 | `modeling/onto-modeling/backend/tests/test_ds_gateway.py:347` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
@@ -362,11 +377,11 @@
 | 325 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:136` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 326 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:151` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 327 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:154` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
-| 328 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:158` | 平台审查 | password 是 API 字段名，其值为 required/invalid 校验状态；不是认证凭据。 |
+| 328 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:158` | 断言调整；待复扫 | 完整字段集合与 required/invalid 值分开断言，保持原覆盖；该值为错误状态，不是凭据。 |
 | 329 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:160` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 330 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:197` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
-| 331 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:198` | 平台审查 | password 是 API 字段名，其值为 required/invalid 校验状态；不是认证凭据。 |
+| 331 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:198` | 断言调整；待复扫 | 完整字段集合与 required/invalid 值分开断言，保持原覆盖；该值为错误状态，不是凭据。 |
 | 332 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:214` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 333 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:219` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
 | 334 | `modeling/onto-modeling/backend/tests/test_ds_kernel.py:315` | 代码处理 | 隔离测试使用运行时随机合成凭据；正确/错误值、子进程和遮蔽断言保持一致。 |
-| 335 | `modeling/onto-modeling/backend/tests/test_first_login_gate.py:64` | 平台审查 | password_change_required 是布尔状态字段；字符串 yes 用于验证非法类型被拒绝。 |
+| 335 | `modeling/onto-modeling/backend/tests/test_first_login_gate.py:64` | 反例增强；待复扫 | 非法布尔类型参数化为字符串、数字、None、列表和字典，均验证拒绝；不是密码内容。 |

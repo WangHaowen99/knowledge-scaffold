@@ -11,7 +11,7 @@ import sys
 
 import openpyxl
 import pytest
-from artifact_process_policy import child_environment, git_executable, validate_fixture_git_args
+from artifact_process_policy import child_environment, git_executable, validate_fixture_git_args, validated_script
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'assets/workspace-toolkit/scripts'
 KERNEL_GUARDS = Path(__file__).resolve().parents[1] / 'app/kernel_guards'
@@ -187,7 +187,8 @@ def test_checker_report_defaults_to_unversioned_tmp(tmp_path, monkeypatch):
     """不带 --json/--output 跑检查器时报告写进 tmp/（工作区忽略），不落在根目录被 git add -A 带进提交。"""
     put(tmp_path, 'ontology/object/EntityA.md', object_doc())
     monkeypatch.chdir(tmp_path)
-    subprocess.run([sys.executable, str(SCRIPTS / 'ontology_checker.py'), 'ontology'], check=True,
+    script = validated_script(SCRIPTS / 'ontology_checker.py', SCRIPTS, {'ontology_checker.py'})
+    subprocess.run([sys.executable, '-s', script, 'ontology'], check=True,
                    capture_output=True, text=True, timeout=60, env=child_environment(tmp_path), shell=False)
     assert not list(tmp_path.glob('report_*.md'))
     assert len(list((tmp_path / 'tmp/ontology-check').glob('report_*.md'))) == 1
