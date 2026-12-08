@@ -230,8 +230,8 @@ def check(requirement, evidence, *, distinguish_routing=False):
     else:
         usable = [r for r in receipts if r['status'] == 'completed' and r['query_confirmed']]
         complete = [r for r in usable if not r['truncated']]
-        incomplete = len(complete) != len(usable)
-        if not complete or evidence.get('omitted_receipts') or (incomplete and not distinguish_routing):
+        legacy_evidence_incomplete = not distinguish_routing and len(complete) != len(usable)
+        if not complete or evidence.get('omitted_receipts') or legacy_evidence_incomplete:
             status, reason = 'unverifiable', '查询回执缺失、截断或超出取证上限，无法确认关键事实依据'
         else:
             status, reason = 'review', '查询已执行，仍需核对取数与题目及关键判断的对应关系'

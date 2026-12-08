@@ -591,9 +591,11 @@ def answer_blocker(remote, terminal, *, revised=False):
     if remote['status'] == 'failed' and error.get('error_code') == 'INTERACTION_NOT_SUPPORTED':
         return {'status': 'unverifiable', 'code': 'consumer_interaction_blocked',
                 'reason': '本次运行的交互请求已被拦截，需核实所需输入或确认。'}
-    if not revised and remote['status'] == 'completed' and (
-            terminal.get('incomplete_reason') or terminal.get('recovery_available')):
-        return {'status': 'incomplete', 'code': terminal.get('incomplete_reason') or 'continuation_required',
+    if revised or remote['status'] != 'completed':
+        return None
+    incomplete_reason = terminal.get('incomplete_reason')
+    if incomplete_reason or terminal.get('recovery_available'):
+        return {'status': 'incomplete', 'code': incomplete_reason or 'continuation_required',
                 'reason': '消费已结束，回答仍未完成。'}
     return None
 
