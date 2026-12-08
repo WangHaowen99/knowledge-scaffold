@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app import config
 from app.services import agent_sessions, project_events
 from app.services.agent_sessions import Session, SessionManager
 from app.services.flow import blueprint, inbox
@@ -15,6 +16,7 @@ from app.services.session_host import exec_records, question_gate
 
 @pytest.fixture()
 def registered(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "runtime")
     module = contracts.default().load("decisions")
     draft = {"title": "合成场景采用哪种口径？", "background": "合成资料存在两种口径，需要确定本次范围。",
              "target": {"kind": "scope", "name": "合成范围"}, "category": "取舍",
@@ -63,16 +65,20 @@ def synthetic_answer_events(card):
 def test_historical_answer_matches_an_unlinked_chat_question(registered):
     root, module, card = registered
     question = module.blueprint.load(root)["questions"][0]
-    assert question_gate.history_decision(root, question, synthetic_answer_events(card)) == {"state": "answered"}
+    assert question_gate.history_decision(root, question, synthetic_answer_events(card))["state"] == "answered"
 
 
-def test_inbox_suppresses_an_answered_blueprint_copy(registered, monkeypatch):
+@pytest.mark.parametrize("active_session", [False, True])
+def test_inbox_suppresses_an_answered_blueprint_copy_after_restart(registered, monkeypatch, active_session):
     root, module, card = registered
     question = module.blueprint.load(root)["questions"][0]
-    session = SimpleNamespace(events=synthetic_answer_events(card))
+    events = synthetic_answer_events(card)
+    session = SimpleNamespace(events=events, conversation_id="default", pending_permissions={}) if active_session else None
     manager = SimpleNamespace(project_root=lambda *_: root)
     monkeypatch.setattr(blueprint, "effective_doc", lambda *_: {"questions": [question]})
     monkeypatch.setattr(agent_sessions, "manager", SimpleNamespace(get=lambda *_: session))
+    for event in events:
+        agent_sessions.append_history("project_alpha", "default", event)
     assert inbox._blueprint_questions(manager, "project_alpha") == []
 
 
@@ -94,7 +100,7 @@ def test_latest_occurrence_keeps_its_own_state_when_an_older_question_closes(reg
     if state != "open":
         events.append({"type": "question_answered" if state == "answered" else "question_withdrawn",
                        "payload": {"question_id": "new_session_question"}})
-    assert question_gate.history_decision(root, question, events) == {"state": state}
+    assert question_gate.history_decision(root, question, events)["state"] == state
 
 
 def test_mandatory_steps_still_reject_unregistered_or_mismatched_questions(registered):
@@ -104,6 +110,33 @@ def test_mandatory_steps_still_reject_unregistered_or_mismatched_questions(regis
     assert "没有登记号" in question_gate.check(root, {"questions": [card]}).deny
     card = {**original, "question": "另一道合成问题？"}
     assert "问题文字要和登记时一样" in question_gate.check(root, {"questions": [card]}).deny
+
+
+@pytest.mark.parametrize("saved_answer", [False, True])
+@pytest.mark.parametrize("changed_field", ["question", "options"])
+def test_mismatched_mandatory_questions_cannot_reuse_saved_or_historical_answers(
+        registered, saved_answer, changed_field):
+    root, module, original = registered
+    if saved_answer:
+        module.record_answer(root, "q1", label="口径乙")
+    card = copy.deepcopy(original)
+    if changed_field == "question":
+        card["question"] = "另一道合成问题？"
+    else:
+        card["options"][0]["label"] = "另一种合成口径"
+    gate = question_gate.check(root, {"questions": [card]}, events=synthetic_answer_events(original))
+    assert gate.deny and not gate.preset
+    if not saved_answer:
+        assert not module.blueprint.load(root)["questions"][0].get("answer")
+
+
+def test_orphaned_open_history_keeps_the_blueprint_question_actionable(registered, monkeypatch):
+    root, module, card = registered
+    agent_sessions.append_history("project_alpha", "default", synthetic_answer_events(card)[0])
+    monkeypatch.setattr(agent_sessions, "manager", SimpleNamespace(get=lambda *_: None))
+    manager = SimpleNamespace(project_root=lambda *_: root)
+    items = inbox._blueprint_questions(manager, "project_alpha")
+    assert [item["id"] for item in items] == ["decision:bq-q1"]
 
 
 @pytest.mark.parametrize("change", ["no_ticket", "unknown_ticket", "changed_title", "changed_options"])
@@ -122,15 +155,19 @@ def test_ordinary_or_mismatched_questions_are_not_linked_or_rejected(registered,
     assert question_gate.registered(root, {"questions": [card]}) is None
 
 
-def test_answered_registered_question_requires_a_new_answer_in_an_ordinary_step(registered):
+@pytest.mark.parametrize("has_ticket", [False, True])
+def test_answered_registered_question_reuses_the_answer_in_an_ordinary_step(registered, has_ticket):
     root, module, card = registered
     module.record_answer(root, "q1", label="口径乙")
-    assert question_gate.registered(root, {"questions": [card]}) is None
+    if not has_ticket:
+        card = {key: value for key, value in copy.deepcopy(card).items() if key != "header"}
+    gate = question_gate.registered(root, {"questions": [card]})
+    assert gate.display is None and gate.preset == {card["question"]: "口径乙"}
 
 
 @pytest.mark.parametrize("ledger_answered", [False, True])
 @pytest.mark.parametrize("has_ticket", [False, True])
-def test_same_question_in_a_later_turn_waits_for_a_fresh_answer(registered, monkeypatch, ledger_answered, has_ticket):
+def test_same_answered_question_in_a_later_turn_does_not_ask_again(registered, monkeypatch, has_ticket, ledger_answered):
     root, module, card = registered
     if ledger_answered:
         module.record_answer(root, "q1", label="口径乙")
@@ -145,24 +182,41 @@ def test_same_question_in_a_later_turn_waits_for_a_fresh_answer(registered, monk
     monkeypatch.setattr(agent_sessions, "_policy_responder", None)
     monkeypatch.setattr(Session, "broadcast", lambda self, event, **_kw: self.events.append(event))
     monkeypatch.setattr(Session, "show_state", lambda *_: None)
+    monkeypatch.setattr(project_events, "schedule_flow_refresh", lambda *_: None)
 
     async def scenario():
-        waiting = asyncio.create_task(manager._request_permission(
-            session, "AskUserQuestion", {"questions": [card]}, None, None))
-        deadline = asyncio.get_running_loop().time() + 3
-        while not session.pending_permissions and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(0.001)
-        assert session.pending_permissions, "The later occurrence must produce a fresh question"
-        pending = next(iter(session.pending_permissions.values()))
-        assert pending.tickets == ({} if ledger_answered else {card["question"]: "q1"})
-        assert not waiting.done()
-        pending.future.set_result({"behavior": "deny", "message": "synthetic stop"})
-        return await asyncio.wait_for(waiting, 3)
+        return await asyncio.wait_for(manager._request_permission(
+            session, "AskUserQuestion", {"questions": [card]}, None, None), 3)
 
     result = asyncio.run(scenario())
-    assert result["behavior"] == "deny"
+    assert result == {"behavior": "allow", "updated_input": {
+        "questions": [card], "answers": {card["question"]: "口径乙"}}}
+    assert not session.pending_permissions
+    assert session.events == events
     saved = module.blueprint.load(root)["questions"][0].get("answer")
-    assert saved["option_id"] == "B" if ledger_answered else not saved
+    assert saved["option_id"] == "B"
+
+
+def test_an_answer_in_another_conversation_is_reused_and_written_to_the_ledger(registered, monkeypatch):
+    root, module, card = registered
+    for event in synthetic_answer_events({**card, "header": ""}):
+        agent_sessions.append_history("project_alpha", "default", event)
+    manager = SessionManager()
+    session = Session(id="synthetic_session", project_id="project_alpha", conversation_id="abcdef123456",
+                      cwd=root, state="running")
+    manager._sessions[session.project_id] = session
+    monkeypatch.setattr(agent_sessions, "manager", manager)
+    monkeypatch.setattr(agent_sessions, "_policy_responder", None)
+    monkeypatch.setattr(project_events, "schedule_flow_refresh", lambda *_: None)
+    question = {key: value for key, value in card.items() if key != "header"}
+
+    result = asyncio.run(manager._request_permission(
+        session, "AskUserQuestion", {"questions": [question]}, None, None))
+
+    assert result == {"behavior": "allow", "updated_input": {
+        "questions": [question], "answers": {card["question"]: "口径乙"}}}
+    assert module.blueprint.load(root)["questions"][0]["answer"]["option_id"] == "B"
+    assert not session.pending_permissions
 
 
 def test_mixed_card_keeps_unregistered_questions_and_only_links_matching_ones(registered):

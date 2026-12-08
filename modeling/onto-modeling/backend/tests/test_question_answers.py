@@ -37,10 +37,11 @@ def _session(manager: SessionManager, project_id: str = "project_alpha", **field
 
 async def _ask(manager: SessionManager, session: Session, tool_input: dict) -> tuple[asyncio.Task, PendingPermission]:
     pending = asyncio.create_task(manager._request_permission(session, "AskUserQuestion", tool_input, None, None))
-    for _ in range(100):
-        if session.pending_permissions or pending.done():
+    deadline = asyncio.get_running_loop().time() + 5
+    while not session.pending_permissions and not pending.done():
+        if asyncio.get_running_loop().time() >= deadline:
             break
-        await asyncio.sleep(0)
+        await asyncio.sleep(0.001)
     return pending, next(iter(session.pending_permissions.values()), None)
 
 

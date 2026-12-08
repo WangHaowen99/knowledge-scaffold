@@ -536,7 +536,7 @@ def test_answered_question_survives_recovery_without_authorizing_new_work(host, 
     from app.services.session_host import question_gate
 
     # Exercise the permission callback; question registration has its own tests.
-    monkeypatch.setattr(question_gate, "check", lambda *args: None)
+    monkeypatch.setattr(question_gate, "check", lambda *args, **kwargs: None)
     monkeypatch.setattr(manager, "_engine_class_for", lambda _: RecoveryEngine)
     RecoveryEngine.instances, RecoveryEngine.starts = [], []
     FakeEngine.scripts = [[lock("research", "source")], [release("research"), message("已按口径完成。"), result()]]

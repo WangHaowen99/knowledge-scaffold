@@ -62,6 +62,28 @@ def load_history(project_id: str, conversation_id: str = DEFAULT_CONVERSATION) -
     return events
 
 
+def _question_history(session: "Session") -> list[dict]:
+    """当前项目非插件会话的历史，用来复用已回答的同一登记问题。"""
+    events = list(session.events)
+    try:
+        for conversation in conversation_store.list_conversations(session.project_id):
+            conversation_id = conversation.get("id")
+            if not conversation_id or conversation.get("kind") == "plugin" or \
+                    conversation_id == session.conversation_id:
+                continue
+            events.extend(load_history(session.project_id, conversation_id))
+    except Exception:  # noqa: BLE001 - 历史读取失败时仍可使用当前会话里的历史
+        pass
+
+    def event_time(event):
+        try:
+            return float(event.get("ts") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    return sorted(events, key=event_time)
+
+
 VISIBLE_HISTORY_TAIL = 400
 
 
@@ -2204,7 +2226,8 @@ class SessionManager:
             record = await asyncio.to_thread(exec_records.get, session.project_id, session.exec_id) if session.exec_id else None
             gated = bool(session.exec_id and question_gate.applies_to(record))
             check = question_gate.check if gated else question_gate.registered
-            gate = await asyncio.to_thread(check, session.cwd, tool_input)
+            events = await asyncio.to_thread(_question_history, session)
+            gate = await asyncio.to_thread(check, session.cwd, tool_input, events=events)
             if gate is not None:
                 # 提问门槛（ADR-0113）：没登记的退回；答过的不出卡，答案直接交回
                 if gate.deny:
@@ -2261,7 +2284,11 @@ class SessionManager:
                 conversation_id=session.conversation_id, exec_id=session.exec_id, step_label=phase,
             )
             for question in request.questions:
-                session.broadcast({"type": "question_asked", "payload": question})
+                ticket = tickets.get(question.get("title") or "")
+                event = {"type": "question_asked", "payload": question}
+                if ticket:
+                    event["decision_id"] = ticket
+                session.broadcast(event)
                 project_events.schedule_flow_refresh(session.project_id)  # 待处理里多一项决策
         else:
             session.broadcast(
