@@ -60,11 +60,12 @@ def validate_lock(value: dict) -> dict:
 def protected_path(root: Path, relative: str) -> Path:
     """Reject symlinks at every component, including ancestors of missing paths."""
     root = Path(root).resolve()
-    if not isinstance(relative, str) or "\\" in relative or ":" in relative or "\x00" in relative:
+    invalid_type = not isinstance(relative, str)
+    if invalid_type or any(character in relative for character in ("\\", ":", "\x00")):
         raise WorkspaceError("依赖路径无效", 422, "invalid_dependency_path")
     parts = PurePosixPath(relative).parts
-    if (not parts or PurePosixPath(relative).is_absolute() or str(PurePosixPath(relative)) != relative
-            or any(part in (".", "..") for part in parts)):
+    invalid_root = not parts or PurePosixPath(relative).is_absolute()
+    if (invalid_root or str(PurePosixPath(relative)) != relative or any(part in ('.', '..') for part in parts)):
         raise WorkspaceError("依赖路径无效", 422, "invalid_dependency_path")
     current = root
     for part in parts:
@@ -82,7 +83,7 @@ def load_lock(root: Path) -> dict:
         return {"format": 1, "deps": {}}
     try:
         return validate_lock(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, UnicodeError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         raise WorkspaceError("无法读取依赖锁", 409, "dependency_state_invalid") from exc
 
 
@@ -93,11 +94,12 @@ def dump_lock(deps: dict) -> str:
 
 
 def ontology_path(value: str) -> str:
-    if not isinstance(value, str) or "\\" in value or ":" in value or "\x00" in value:
+    invalid_type = not isinstance(value, str)
+    if invalid_type or any(character in value for character in ("\\", ":", "\x00")):
         raise WorkspaceError("本体文件路径无效", 422, "invalid_dependency_path")
     path = PurePosixPath(value)
-    if (path.is_absolute() or not path.parts or str(path) != value
-            or any(part in (".", "..") or part.startswith(".") for part in path.parts)):
+    invalid_root = path.is_absolute() or not path.parts
+    if (invalid_root or str(path) != value or any(part in ('.', '..') or part.startswith('.') for part in path.parts)):
         raise WorkspaceError("本体文件路径无效", 422, "invalid_dependency_path")
     return path.as_posix()
 

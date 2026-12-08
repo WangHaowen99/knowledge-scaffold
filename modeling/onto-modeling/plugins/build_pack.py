@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 import argparse
 import shutil
 import sys
@@ -20,12 +21,25 @@ from pathlib import Path
 
 PLUGINS = Path(__file__).resolve().parent
 APP_ROOT = PLUGINS.parent
-sys.path.insert(0, str(APP_ROOT / "backend"))
+if str(APP_ROOT / "backend") not in sys.path:
+    sys.path.append(str(APP_ROOT / "backend"))
 
 from app.services.packs import checks  # noqa: E402
 from app.services.packs import manifest as mf  # noqa: E402
 from app.services.packs.repository import pack_files, write_checksums  # noqa: E402
 from app.services.packs.uploads import PRIVATE_MAX_EXTRACTED_BYTES, PRIVATE_MAX_FILES  # noqa: E402
+
+
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
 
 ZIP_MAX_BYTES = 20 * 1024 * 1024
 MARKS = {"pass": "通过", "warn": "警告", "fail": "失败"}
@@ -88,7 +102,7 @@ def write_zip(directory: Path, target: Path) -> int:
 def build(source: Path, out: Path) -> tuple[Path | None, list[dict]]:
     source, out = source.resolve(), out.resolve()
     if out == source or source in out.parents:
-        raise SystemExit("--out 不能在包目录里")
+        raise ValueError("--out 不能在包目录里")
     with tempfile.TemporaryDirectory(prefix="onto-plugin-build-") as scratch:
         staged = stage(source, Path(scratch) / source.name)
         manifest, items = check(staged)
@@ -110,14 +124,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("directory", help="插件目录，如 plugins/common-ontology")
     parser.add_argument("--out", default=str(PLUGINS / "dist"), help="zip 放哪个目录，缺省 plugins/dist/")
     args = parser.parse_args(argv)
-    target, items = build(Path(args.directory), Path(args.out))
+    try:
+        target, items = build(Path(args.directory), Path(args.out))
+    except ValueError as error:
+        parser.error(str(error))
     for item in items:
         detail = f"：{item['detail']}" if item["detail"] else ""
-        print(f"{MARKS.get(item['result'], item['result'])}  {item['label']}{detail}")
+        _output(f"{MARKS.get(item['result'], item['result'])}  {item['label']}{detail}")
     if target is None:
-        print("检查没通过，没有打包")
+        _output("检查没通过，没有打包")
         return 1
-    print(f"zip：{target}")
+    _output(f"zip：{target}")
     return 0
 
 

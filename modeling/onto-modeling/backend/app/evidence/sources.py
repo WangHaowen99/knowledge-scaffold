@@ -263,7 +263,7 @@ def load_document(data: bytes | str) -> dict | None:
     """数据源资料 → {connector, config, secret, secret_fields}；格式不对时 None。"""
     try:
         document = json.loads(data.decode("utf-8") if isinstance(data, bytes) else data)
-    except (UnicodeDecodeError, ValueError):
+    except (ValueError):
         return None
     if not isinstance(document, dict) or document.get("format") != DATASOURCE_FORMAT:
         return None

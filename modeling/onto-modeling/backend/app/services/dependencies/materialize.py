@@ -42,17 +42,14 @@ def verified_source(manager, reference, *, actor):
         raise _problem(reference, "缺少对应的本地发布记录，请恢复来源版本后重试")
     archive, record = stored
     digest = reference["digest"].removeprefix("sha256:")
-    if (record.get("ontology_id") != reference["ontology_id"]
-            or record.get("release_id") != reference["release_id"]
-            or record.get("package_digest") != digest or record.get("sha256") != digest
-            or release_store.digest(archive) != digest):
+    wrong_reference = (record.get('ontology_id') != reference['ontology_id']
+        or record.get('release_id') != reference['release_id'] or record.get('package_digest') != digest)
+    if (wrong_reference or record.get('sha256') != digest or release_store.digest(archive) != digest):
         raise _problem(reference, "发布记录与固定包摘要不一致")
     manifest = release_store.read_manifest(archive) or {}
     commit = record.get("commit", "")
-    if (not re.fullmatch(r"[a-f0-9]{40,64}", commit)
-            or manifest.get("source_commit") != commit
-            or manifest.get("id") != reference["ontology_id"]
-            or manifest.get("version") != reference["version"]):
+    wrong_commit = not re.fullmatch('[a-f0-9]{40,64}', commit) or manifest.get('source_commit') != commit
+    if (wrong_commit or manifest.get('id') != reference['ontology_id'] or manifest.get('version') != reference['version']):
         raise _problem(reference, "发布包没有可核对的来源提交")
     root = manager.project_root(source_id)
     return root, commit
@@ -132,8 +129,8 @@ def restore_local_objects(before, restored, local, model):
             source = base["attributes"].get(identity[1], {})
             previous = old["attributes"].get(identity[1], {})
             required = values.get("必填", "")
-            if ((previous and required != previous.get("必填", ""))
-                    or not previous and required not in ("", "否", "无", "-")):
+            changed_required = previous and required != previous.get('必填', '')
+            if (changed_required or (not previous and required not in ('', '否', '无', '-'))):
                 raise WorkspaceError("旧继承对象的必填定义无法无损转换，请先人工核对", 409,
                                      "dependency_metadata_unavailable", {"path": rel})
             for column in columns:

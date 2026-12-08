@@ -9,6 +9,7 @@ from pathlib import Path
 
 from app.connector_gateway.source import render
 from app.evidence import convert, sources
+from app.services.workspace.layout import _content_revision
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "assets" / "workspace-toolkit" / "scripts"
 
@@ -31,7 +32,7 @@ def _workspace(tmp_path: Path, *, purpose="schema") -> Path:
                {"kind": "reference", "table": "orders", "columns": ["id"], "ref_table": "customer",
                 "ref_columns": ["id"], "basis": "命名"}])
     markdown, _, _ = render.render(collected, "s")
-    revision = __import__("app.services.workspace.layout", fromlist=["_content_revision"])._content_revision(data)
+    revision = _content_revision(data)
     text = convert.header("订单库.datasource", revision, "db-mysql@0.1.0") + "\n\n" + markdown
     (root / "resource" / "text" / "excel").mkdir(parents=True)
     (root / "resource" / "text" / "excel" / "订单库.datasource.md").write_text(text, encoding="utf-8")
@@ -41,7 +42,7 @@ def _workspace(tmp_path: Path, *, purpose="schema") -> Path:
 
 def _run(root: Path, *args) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(SCRIPTS / args[0]), *args[1:]], cwd=root, capture_output=True,
-                          text=True, timeout=60)
+                          text=True, timeout=60, shell=False)
 
 
 def test_table_profile_headers_with_foreign_keys(tmp_path):

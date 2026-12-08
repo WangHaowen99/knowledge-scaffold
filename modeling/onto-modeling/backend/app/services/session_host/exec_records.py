@@ -445,8 +445,8 @@ def finish_turn(project_id: str, exec_id: str, root: Path, *, waiting_user: bool
             record["state"] = "waiting"
         else:
             record.update(state="done", ended_at=now)
-            if (handoff_after_research and wrap_up and not record.get("autobuild_handoff_cancelled")
-                    and (record.get("node") or {}).get("id") == "core.research"):
+            wraps_research = handoff_after_research and wrap_up
+            if (wraps_research and not record.get("autobuild_handoff_cancelled") and (record.get("node") or {}).get("id") == "core.research"):
                 from ..autobuild import prerun
 
                 if prerun.applies(root, record):

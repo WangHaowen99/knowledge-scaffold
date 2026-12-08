@@ -27,7 +27,8 @@ def _fingerprint(value: dict) -> str:
 
 
 def _bounded(value, name: str, limit: int = 256) -> str:
-    if not isinstance(value, str) or not value or len(value) > limit or any(ord(c) < 32 for c in value):
+    invalid_text = not isinstance(value, str) or not value or len(value) > limit
+    if invalid_text or any(ord(c) < 32 for c in value):
         raise WorkspaceError(f"更新输入无效：{name}", 422, "invalid_dependency")
     return value
 
@@ -43,8 +44,8 @@ class UpdateStore:
 
     def _read(self, project_id):
         state = read_state(self._path(project_id), {"format": 1, "active": None, "batches": {}, "requests": {}})
-        if (not isinstance(state.get("batches"), dict) or not isinstance(state.get("requests"), dict)
-                or state.get("active") is not None and state["active"] not in state["batches"]):
+        invalid_collections = not isinstance(state.get('batches'), dict) or not isinstance(state.get('requests'), dict)
+        if (invalid_collections or (state.get('active') is not None and state['active'] not in state['batches'])):
             raise WorkspaceError("更新批次记录不完整", 503, "dependency_state_invalid")
         unfinished = []
         for update_id, batch in state["batches"].items():

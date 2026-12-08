@@ -227,9 +227,8 @@ def resolve(manager, token: str, rel: str) -> tuple[Path, str]:
         view = _enabled_view(manager, ticket.project_id, ticket.pack)
     except Exception:  # noqa: BLE001 - 项目已删除
         view = None
-    if (view is None or view.version != ticket.version
-            or (not ticket.editor.startswith("page:")
-                and not view.manifest.uses_iframe_ui(official=view.official))):
+    missing_version = view is None or view.version != ticket.version
+    if (missing_version or (not ticket.editor.startswith("page:") and not view.manifest.uses_iframe_ui(official=view.official))):
         with _lock:
             _tickets.pop(token, None)
         raise PackUiError("pack_not_enabled", "插件已停用或换了版本，请重新打开", 404, {"pack": ticket.pack})
@@ -248,8 +247,9 @@ def page_session(manager, project_id: str, pack: str, token: str, user: str) -> 
     """校验宿主转发调用的页面身份；不信任 iframe 提供的项目或能力。"""
     with _lock:
         ticket = _tickets.get(token)
-    if (ticket is None or ticket.expires_at <= time.time() or ticket.project_id != project_id
-            or ticket.pack != pack or ticket.user != user or not ticket.editor.startswith("page:")):
+    expired_ticket = ticket is None or ticket.expires_at <= time.time()
+    wrong_project = expired_ticket or ticket.project_id != project_id or ticket.pack != pack
+    if (wrong_project or ticket.user != user or not ticket.editor.startswith("page:")):
         raise PackUiError("forbidden", "插件页面会话已失效，请重新打开", 403)
     view = _enabled_view(manager, project_id, pack)
     if view is None or view.version != ticket.version:

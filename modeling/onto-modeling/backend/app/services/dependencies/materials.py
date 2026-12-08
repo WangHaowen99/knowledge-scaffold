@@ -8,6 +8,8 @@ receipt again. Text responses are bounded to 50 segments of 1000 characters.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import re
 import subprocess
 import tempfile
@@ -50,8 +52,11 @@ def _material(value):
 
 
 def _git(root, *args):
-    result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=root,
-                            capture_output=True, timeout=60)
+    executable = shutil.which("git", path=os.defpath)
+    if executable is None:
+        raise _error("Git executable is unavailable")
+    result = subprocess.run([executable, "-c", "core.hooksPath=/dev/null", *args], cwd=root,
+                            capture_output=True, timeout=60, shell=False)
     if result.returncode:
         raise _error("对应的来源提交不可读取，请恢复来源版本后重试")
     return result.stdout
@@ -109,7 +114,7 @@ def _origin(manager, reference, entry, rel, actor, visited=(), verified=None):
     if locked is not None:
         try:
             inherited = validate_lock(json.loads(locked))
-        except (ValueError, TypeError, UnicodeError) as exc:
+        except (ValueError, TypeError) as exc:
             raise _error("来源版本的依赖记录无法读取") from exc
         for name, parent in inherited["deps"].items():
             base = _blob(root, commit, f".onto/base/{name}/{entry.removeprefix('ontology/')}",
@@ -157,7 +162,7 @@ def list_materials(manager, project_id, entry, *, actor):
         try:
             _, _, source = _origin(manager, reference, entry, rel, actor, verified=verified)
             item.update(source=source, available=True)
-        except (WorkspaceError, OSError, ValueError, UnicodeError, subprocess.TimeoutExpired) as exc:
+        except (WorkspaceError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
             item.update(reason=str(exc) if isinstance(exc, WorkspaceError) else "来源记录不可读取")
         items.append(item)
     return {"items": items, "truncated": truncated}

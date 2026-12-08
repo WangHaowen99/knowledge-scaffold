@@ -369,9 +369,8 @@ def _reconciled_receipt(root, job, commit):
 
 def _receipt(result):
     """Keep status responses bounded; the Rule body remains available from get_ontology_rule."""
-    return {key: result[key] for key in (
-        "resource", "previous_revision", "revision", "changed_paths", "commit",
-    ) if key in result}
+    keys = ('resource', 'previous_revision', 'revision', 'changed_paths', 'commit')
+    return {key: result[key] for key in keys if key in result}
 
 
 def _mark_reconciled(manager, job):
@@ -478,9 +477,11 @@ def _run(manager, job_id):
             ),
         )
         if recovery["status"] == "failed":
-            permanent = next((error for error in recovery.get("errors", []) if error["code"] in (
-                "RESOURCE_REFERENCED", "RESOURCE_ALREADY_EXISTS", "RECOVERY_CONFLICT", "NO_CHANGES",
-            )), None)
+            permanent = None
+            for error in recovery.get('errors', []):
+                if error['code'] in ('RESOURCE_REFERENCED', 'RESOURCE_ALREADY_EXISTS', 'RECOVERY_CONFLICT', 'NO_CHANGES'):
+                    permanent = error
+                    break
             if permanent:
                 try:
                     discard_rule_change_intent(manager, job["project_id"], job_id, timeout=LOCK_TIMEOUT_SECONDS)

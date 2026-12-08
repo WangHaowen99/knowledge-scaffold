@@ -277,8 +277,9 @@ class ToolRepetition:
                 tool, call_id = block.get("tool"), block.get("tool_use_id")
                 if not isinstance(tool, str) or tool not in _READ_TOOLS:
                     self.can_replay = False
-                if (not isinstance(tool, str) or not tool or not isinstance(call_id, str) or not call_id
-                        or tool in _INTERACTION_TOOLS or len(self._calls) >= _TOOL_WINDOW):
+                invalid_tool = not isinstance(tool, str) or not tool
+                invalid_call = invalid_tool or not isinstance(call_id, str) or not call_id
+                if (invalid_call or tool in _INTERACTION_TOOLS or len(self._calls) >= _TOOL_WINDOW):
                     self.pause()
                     continue
                 try:

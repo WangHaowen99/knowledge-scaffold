@@ -212,8 +212,11 @@ def _blueprint_questions(manager, project_id: str) -> list[dict]:
             events = (list(session.events) if session is not None and session.conversation_id == conversation["id"]
                       else agent_sessions.load_history(project_id, conversation["id"]))
             histories.append(events)
-        live = {question["question_id"] for request in (session.pending_permissions.values() if session else ())
-                if request.future is not None and not request.future.done() for question in request.questions or []}
+        live = set()
+        for request in session.pending_permissions.values() if session else ():
+            if request.future is None or request.future.done():
+                continue
+            live.update(question['question_id'] for question in request.questions or [])
     except Exception:  # noqa: BLE001 - 历史关联只用于去重，读不到就保留蓝图待处理
         root, histories, live = None, [], set()
     items = []

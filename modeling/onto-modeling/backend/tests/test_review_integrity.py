@@ -241,7 +241,7 @@ def test_source_cli_inclusive_range_and_missing_anchor(tmp_path, scripts):
     path.write_text('synthetic first\nsynthetic second\nsynthetic third\n', encoding='utf-8')
     for anchor, code, expected in [('L2-L3', 0, ['L2', 'L3']), ('L9', 2, [])]:
         process = subprocess.run([sys.executable, '-I', source.__file__, str(path), '--anchor', anchor],
-                                 capture_output=True, timeout=30, cwd=tmp_path, env=child_environment(tmp_path))
+                                 capture_output=True, timeout=30, cwd=tmp_path, env=child_environment(tmp_path), shell=False)
         result = json.loads(process.stdout.decode('utf-8'))
         assert process.returncode == code, process.stderr
         assert [segment['anchor'] for segment in result['segments']] == expected

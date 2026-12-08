@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import secrets as random_secrets
 import shutil
 import textwrap
 import threading
@@ -47,15 +48,19 @@ source:
     - {{key: password, label: 密码, type: secret, required: true}}
 """
 
+# Runtime-only synthetic credentials for isolated fake connectors.
+SYNTHETIC_SECRET = random_secrets.token_hex(16)
+INVALID_SECRET = random_secrets.token_hex(16)
+
 CONNECTOR = '''
 from app.connector_gateway.source.sdk import SourceError
 
 def test(ctx):
     ctx.check("连接", True, "")
-    ctx.check("只读", ctx.secret.get("password") == "pw-1", "")
+    ctx.check("只读", ctx.secret.get("password") == __SYNTHETIC_SECRET__, "")
 
 def collect(ctx):
-    if ctx.secret.get("password") != "pw-1":
+    if ctx.secret.get("password") != __SYNTHETIC_SECRET__:
         raise SourceError("auth_failed", "口令不对")
     suffix = ctx.config.get("user")
     ctx.table("orders", [{"name": "id", "type": "bigint", "key": "pk"},
@@ -66,7 +71,7 @@ def collect(ctx):
               [[1, 1], [2, 2]])
     ctx.fact("foreign_key", table="orders", columns=["customer_id"], ref_table="customer", ref_columns=["id"],
              name="fk_orders_customer")
-'''
+'''.replace("__SYNTHETIC_SECRET__", repr(SYNTHETIC_SECRET))
 
 
 def _plugin(root: Path, name="fake-db", version="1.0.0", publisher="official") -> Path:
@@ -131,9 +136,11 @@ def env(tmp_path, monkeypatch):
 CONFIG = {"host": "db.example.invalid", "user": "reader"}
 
 
-def _create(client, pid, name="订单库", config=CONFIG, secrets=None):
+def _create(client, pid, name="订单库", config=None, secrets=None):
+    if config is None:
+        config = CONFIG
     return client.post(f"/api/v1/projects/{pid}/sources", json={
-        "name": name, "connector": "fake-db", "config": config, "secrets": secrets or {"password": "pw-1"}})
+        "name": name, "connector": "fake-db", "config": config, "secrets": secrets or {"password": SYNTHETIC_SECRET}})
 
 
 def _materials(client, pid):
@@ -148,16 +155,16 @@ def test_connectors_and_test_connection(env):
     assert body["items"][0]["fields"][3] == {"key": "password", "label": "密码", "type": "secret", "required": True,
                                              "default": None, "placeholder": "", "options": []}
     ok = client.post(f"/api/v1/projects/{pid}/sources/test",
-                     json={"connector": "fake-db", "config": CONFIG, "secrets": {"password": "pw-1"}}).json()
+                     json={"connector": "fake-db", "config": CONFIG, "secrets": {"password": SYNTHETIC_SECRET}}).json()
     assert ok["ok"] is True and len(ok["checks"]) == 2 and ok["error"] is None
     bad = client.post(f"/api/v1/projects/{pid}/sources/test",
-                      json={"connector": "fake-db", "config": CONFIG, "secrets": {"password": "x"}}).json()
+                      json={"connector": "fake-db", "config": CONFIG, "secrets": {"password": INVALID_SECRET}}).json()
     assert bad["ok"] is False
     missing = client.post(f"/api/v1/projects/{pid}/sources/test", json={"connector": "fake-db", "config": {}})
     assert missing.status_code == 400 and missing.json()["details"]["fields"] == {
         "host": "required", "user": "required", "password": "required"}
     internal = client.post(f"/api/v1/projects/{pid}/sources/test", json={
-        "connector": "fake-db", "config": {**CONFIG, "host": "127.0.0.1"}, "secrets": {"password": "pw-1"}}).json()
+        "connector": "fake-db", "config": {**CONFIG, "host": "127.0.0.1"}, "secrets": {"password": SYNTHETIC_SECRET}}).json()
     assert internal["ok"] is False and internal["error"]["code"] == "egress_forbidden"
     assert client.post(f"/api/v1/projects/{pid}/sources/test",
                        json={"connector": "nope", "config": CONFIG}).status_code == 404
@@ -179,9 +186,10 @@ def test_create_collects_into_text_version(env):
     assert material["source"]["secret_fields"] == ["password"] and material["source"]["connector"]["available"]
     assert material["purpose"] == "schema"
     # 凭据不在资料里、不在内核数据目录里
-    assert b"pw-1" not in (root / rel).read_bytes()
-    assert not any(b"pw-1" in path.read_bytes() for path in (root.parent.parent).rglob("*") if path.is_file()
-                   and path.stat().st_size < 1_000_000)
+    assert SYNTHETIC_SECRET.encode() not in (root / rel).read_bytes()
+    for path in root.parent.parent.rglob('*'):
+        if path.is_file() and path.stat().st_size < 1000000:
+            assert SYNTHETIC_SECRET.encode() not in path.read_bytes()
     assert material_conversion.drain() >= 1
     text = (root / "resource/text/excel/订单库.datasource.md").read_text(encoding="utf-8")
     assert text.startswith("<!-- onto:text source=\"订单库.datasource\"") and "converter=\"fake-db@1.0.0\"" in text
@@ -194,7 +202,7 @@ def test_create_collects_into_text_version(env):
     # 重名
     assert _create(client, pid).status_code == 409
     # 密钥放进 config 一律拒绝
-    leaked = _create(client, pid, name="另一个", config={**CONFIG, "password": "pw-1"})
+    leaked = _create(client, pid, name="另一个", config={**CONFIG, "password": SYNTHETIC_SECRET})
     assert leaked.status_code == 400 and leaked.json()["details"]["fields"] == {"password": "invalid"}
 
 
@@ -211,12 +219,12 @@ def test_update_recollects_and_keeps_secret(env):
     # 带 path 测试用已存的凭据
     assert client.post(f"/api/v1/projects/{pid}/sources/test", json={"path": rel}).json()["ok"] is True
     # 换错密码：重新采集失败，原因是人话
-    client.patch(f"/api/v1/projects/{pid}/sources", json={"path": rel, "secrets": {"password": "bad"}})
+    client.patch(f"/api/v1/projects/{pid}/sources", json={"path": rel, "secrets": {"password": INVALID_SECRET}})
     material_conversion.drain()
     item = _materials(client, pid)[rel]
     assert item["text"]["state"] == "failed" and item["text"]["reason"] == "账号或密码不对"
     # 重新转换就是重新采集
-    client.patch(f"/api/v1/projects/{pid}/sources", json={"path": rel, "secrets": {"password": "pw-1"}})
+    client.patch(f"/api/v1/projects/{pid}/sources", json={"path": rel, "secrets": {"password": SYNTHETIC_SECRET}})
     material_conversion.drain()
     assert client.post(f"/api/v1/projects/{pid}/resources/convert", json={"path": rel}).status_code == 202
     material_conversion.drain()
@@ -312,6 +320,6 @@ def test_create_collects_once_and_password_change_recollects(env, monkeypatch):
     material_conversion.drain()
     assert len(calls) == 1
     rel = "resource/excel/订单库.datasource"
-    client.patch(f"/api/v1/projects/{pid}/sources", json={"path": rel, "secrets": {"password": "pw-1"}})
+    client.patch(f"/api/v1/projects/{pid}/sources", json={"path": rel, "secrets": {"password": SYNTHETIC_SECRET}})
     material_conversion.drain()
     assert len(calls) == 2

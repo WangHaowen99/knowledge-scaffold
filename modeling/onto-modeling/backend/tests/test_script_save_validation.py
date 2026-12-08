@@ -255,8 +255,10 @@ def test_publish_check_reads_workspace_record_for_committed_source(project, tmp_
 
     def findings():
         check = publish_service.package_binding_check(manager, pid)
-        return [item for gate in check["gates"] for item in gate.get("findings") or []
-                if item.get("code") == "script_output_unverified"]
+        findings = []
+        for gate in check['gates']:
+            findings.extend(item for item in gate.get('findings') or [] if item.get('code') == 'script_output_unverified')
+        return findings
 
     unverified, = findings()
     assert unverified["path"] == REL and "script_verify.py run" in unverified["message"]

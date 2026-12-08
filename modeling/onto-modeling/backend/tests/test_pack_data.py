@@ -23,6 +23,7 @@ from app.services import auth, pack_data
 from app.services.packs import builtin, checks
 from app.services.packs import service as pack_service
 from app.services.workspace import WorkspaceManager
+from tests.artifact_process_policy import git_executable
 from tests.pack_helpers import make_assets, make_pack
 from tests.test_event_streams import buffered
 
@@ -32,7 +33,7 @@ GROUPS = {"format_version": "1", "groups": [{"name": "价格与优惠", "rules":
 def _git_count(root: Path) -> str:
     import subprocess
 
-    return subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+    return subprocess.run([git_executable(), "rev-list", "--count", "HEAD"], cwd=root, capture_output=True, text=True, shell=False, timeout=60).stdout.strip()
 
 
 @pytest.fixture()
@@ -146,7 +147,7 @@ def test_archived_project_reads_but_cannot_write(env):
     client.post(f"/api/v1/projects/{project_id}/archive", json={"archived": True})
     assert client.get(url(project_id)).json()["value"] == GROUPS
     assert client.put(url(project_id), json={"revision": 1, "value": {}}).json()["code"] == "project_archived"
-    assert client.delete(url(project_id) + "/proposal").json()["code"] == "project_archived"
+    assert client.delete(f"{url(project_id)}/proposal").json()["code"] == "project_archived"
 
 
 def test_disabled_pack_keeps_its_data(env):
@@ -221,7 +222,7 @@ def test_discard_keeps_the_data(env):
     state["copy"] = copy
     path = write_proposal(copy, {"format_version": "1", "groups": []}, base_revision=1)
     root_path = write_proposal(manager.project_root(project_id), {"format_version": "1", "groups": []})
-    body = client.delete(url(project_id) + "/proposal").json()
+    body = client.delete(f"{url(project_id)}/proposal").json()
     assert body["value"] == GROUPS and body["revision"] == 1 and body["proposal"] is None
     assert not path.exists() and not root_path.exists()
 
@@ -270,7 +271,7 @@ def test_linked_proposal_is_not_followed(env, tmp_path):
     except OSError:
         pytest.skip("这台机器不能建符号链接")
     assert client.get(url(project_id)).json()["proposal"] == {"invalid": True}
-    client.delete(url(project_id) + "/proposal")
+    client.delete(f"{url(project_id)}/proposal")
     assert not path.is_symlink() and secret.is_file()  # 删的是链接本身
 
 

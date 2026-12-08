@@ -90,10 +90,13 @@ def handover(project_root: Path, conversation_id: str | None) -> str:
     created = float(entry.get("created_at") or 0)
     if not created or entry.get("run_id"):
         return ""
-    runs = sorted((run for run in store.runs(project_id)
-                   if run.get("state") in store.ENDED and float(run.get("created_at") or 0) > created
-                   and _run_end_commit(run) and run.get("base_commit")),
-                  key=lambda run: float(run.get("created_at") or 0))
+    candidates = []
+    for run in store.runs(project_id):
+        if run.get('state') not in store.ENDED or float(run.get('created_at') or 0) <= created:
+            continue
+        if _run_end_commit(run) and run.get('base_commit'):
+            candidates.append(run)
+    runs = sorted(candidates, key=lambda run: float(run.get('created_at') or 0))
     if not runs:
         return ""
     first, last = runs[0], runs[-1]

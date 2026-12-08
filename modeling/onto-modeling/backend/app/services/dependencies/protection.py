@@ -83,7 +83,7 @@ def compare_blob(model, rel: str, base: bytes, candidate: bytes | None, level: s
         return [finding("", "继承条目只读")] if level == "readonly" else []
     try:
         before, after = _view(model, base, rel), _view(model, candidate, rel)
-    except (ValueError, UnicodeError, AttributeError):
+    except (ValueError, AttributeError):
         return [finding("", "无法解析继承对象，按整条只读处理")]
     if not before["valid"] or not after["valid"]:
         return [finding("", "无法唯一解析继承对象，按整条只读处理")]
@@ -150,12 +150,8 @@ def read_overrides(root: Path) -> dict:
         return {"format": 1, "overrides": {}}
     except (ValueError, OSError) as exc:
         raise WorkspaceError("成员变更记录不可读取", 409, "base_protection_unavailable") from exc
-    if (not isinstance(state, dict) or state.get("format") != 1
-            or not isinstance(state.get("overrides"), dict)
-            or any(not isinstance(item, dict)
-                   or any(not isinstance(item.get(key), str) or not item[key]
-                          for key in ("dependency", "path", "member"))
-                   for item in state["overrides"].values())):
+    invalid_shape = not isinstance(state, dict) or state.get('format') != 1 or not isinstance(state.get('overrides'), dict)
+    if (invalid_shape or any(not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key] for key in ('dependency', 'path', 'member')) for item in state['overrides'].values())):
         raise WorkspaceError("成员变更记录格式不兼容", 409, "base_protection_unavailable")
     return state
 

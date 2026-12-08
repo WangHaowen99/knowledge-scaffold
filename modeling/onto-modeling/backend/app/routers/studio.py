@@ -387,8 +387,8 @@ def entry_evidence(project_id: str, entry_id: str, request: Request):
     if (root / ".onto/deps.lock").exists():
         from ..services.dependencies.materials import list_materials
 
-        upstream = {item["path"]: item for item in list_materials(
-            deps.workspaces, project_id, rel, actor=deps.actor(request))["items"]}
+        materials = list_materials(deps.workspaces, project_id, rel, actor=deps.actor(request))
+        upstream = {item['path']: item for item in materials['items']}
     resolved_items = []
     for item in items.values():
         parsed = material_text.parse_anchor(item["anchor"])

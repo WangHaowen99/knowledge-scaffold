@@ -220,6 +220,7 @@ def _run_generated_parser(tmp_path: Path, source: str, payload: dict) -> dict:
         check=True,
         capture_output=True,
         text=True,
+        shell=False, timeout=60,
     )
     return json.loads(completed.stdout)
 
@@ -285,11 +286,13 @@ def test_provider_capability_table_matches_consumer_broker():
     """Onto 的版本化白名单必须与当前 Consumer Broker 保持一致。"""
     source = Path(__file__).parents[4] / "consumer" / "backend" / "agent" / "direct_execution" / "provider_broker.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    assignment = next(
-        node for node in tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "_OPERATION_ARGUMENTS" for target in node.targets)
-    )
+    assignments = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            names = [target.id for target in node.targets if isinstance(target, ast.Name)]
+            if '_OPERATION_ARGUMENTS' in names:
+                assignments.append(node)
+    assignment = next(iter(assignments))
     assert isinstance(assignment.value, ast.Dict)
     consumer = {}
     for key, value in zip(assignment.value.keys, assignment.value.values):
@@ -549,6 +552,7 @@ def test_agent_preflight_cli_uses_platform_checker_without_writes(manager: Works
     result = subprocess.run(
         [sys.executable, str(script), "--operation", "计算汇总"],
         cwd=root, capture_output=True, text=True, check=False,
+        shell=False, timeout=60,
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
@@ -906,6 +910,7 @@ except DeterministicProviderCallError as exc:
         completed = subprocess.run(
             [sys.executable, str(runner), operation, json.dumps(arguments)],
             check=True, capture_output=True, text=True,
+            shell=False, timeout=60,
         )
         return json.loads(completed.stdout)
 
@@ -1130,7 +1135,7 @@ def test_exported_package_passes_consumer_install_validation(
         package.extractall(extracted)
 
     consumer_backend = Path(__file__).parents[4] / "consumer" / "backend"
-    sys.path.insert(0, str(consumer_backend))
+    sys.path.append(str(consumer_backend))
     try:
         from ontology.operation_execution import (  # pylint: disable=import-outside-toplevel
             DETERMINISTIC_LOCK_NAME,
@@ -1169,7 +1174,7 @@ def test_generated_parser_runs_through_consumer_execution_service(
     installed = extracted / pid
 
     consumer_backend = Path(__file__).parents[4] / "consumer" / "backend"
-    sys.path.insert(0, str(consumer_backend))
+    sys.path.append(str(consumer_backend))
     try:
         from agent.direct_execution.contracts import (  # pylint: disable=import-outside-toplevel
             AwaitingInput,
@@ -1960,10 +1965,14 @@ def test_provider_stub_distinguishes_boolean_from_number(tmp_path: Path):
     ]))
     namespace = {}
     exec(compile(stub.read_bytes(), str(stub), "exec"), namespace)  # pylint: disable=exec-used
-    client = namespace["DeterministicProviderClient"]()
+    client_type = namespace.get("DeterministicProviderClient")
+    assert client_type is not None
+    client = client_type()
 
     assert client.execute("count_search", {"filter_dict": {"flag": False}}) == {"count": 1}
-    with pytest.raises(namespace["DeterministicProviderCallError"]):
+    call_error = namespace.get("DeterministicProviderCallError")
+    assert call_error is not None
+    with pytest.raises(call_error):
         client.execute("count_search", {"filter_dict": {"flag": 0}})
 
 
@@ -2412,7 +2421,7 @@ def test_documented_deterministic_handler_scans_and_preserves_cli_errors(manager
     for args, expected in [(["--amount", "12.5"], {"value": 12.5}),
                            ([], None), (["--amount", "bad"], None),
                            (["--amount", "2", "--unknown", "3"], None)]:
-        result = subprocess.run([sys.executable, str(handler), *args], capture_output=True, text=True, check=False)
+        result = subprocess.run([sys.executable, str(handler), *args], capture_output=True, text=True, check=False, shell=False, timeout=60)
         assert result.returncode == 0
         assert not result.stderr
         payload = json.loads(result.stdout)
@@ -2421,7 +2430,7 @@ def test_documented_deterministic_handler_scans_and_preserves_cli_errors(manager
         else:
             assert payload["error"]["code"] == "INVALID_INPUT"
     handler.write_text(header + source.replace('return {"value": amount}', 'raise RuntimeError("private diagnostic")'), encoding="utf-8")
-    result = subprocess.run([sys.executable, str(handler), "--amount", "2"], capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, str(handler), "--amount", "2"], capture_output=True, text=True, check=False, shell=False, timeout=60)
     assert result.returncode != 0
     assert not result.stdout
     assert result.stderr.startswith("ONTO_PUBLIC_ERROR:")

@@ -73,8 +73,8 @@ def legacy_need(node: dict) -> tuple:
         return {WHEN: condition.strip()}, False
     if node.get("placement") == "on_demand" or node.get("section") == "on_demand":
         return OPTIONAL, True
-    if (node.get("optional") is True or node.get("section") == "optional" or node.get("placement") == "branch"
-            or node.get("progress") is False):
+    optional_section = node.get("optional") is True or node.get("section") == "optional"
+    if (optional_section or node.get("placement") == "branch" or node.get("progress") is False):
         return OPTIONAL, False
     return REQUIRED, False
 

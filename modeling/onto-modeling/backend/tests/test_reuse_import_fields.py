@@ -134,8 +134,8 @@ def test_unavailable_source_commit_is_reported(published, monkeypatch):
 
     @contextmanager
     def unavailable(*_):
+        yield from ()
         raise WorkspaceError('synthetic unavailable commit')
-        yield
 
     monkeypatch.setattr(materialize, 'release_tree', unavailable)
     with pytest.raises(WorkspaceError, match='对应的来源提交不可读取'):
@@ -209,14 +209,20 @@ def test_creation_and_update_use_restored_objects_with_full_check(published, tmp
     manager.packs.repository.set_channel('synthetic-builder', 'stable', '1.0.0')
     refs = {'release_a':old_ref, 'release_b':new_ref}
     monkeypatch.setattr(hub_packages, 'association', lambda *_:{'ontology_id':'package_demo'})
-    monkeypatch.setattr(hub_packages, 'call', lambda _method,path,*_args,**_kwargs:{
-        'package_digest':refs[path.rsplit('/',1)[-1]]['digest'].removeprefix('sha256:'),
-        'version':refs[path.rsplit('/',1)[-1]]['version']})
+    def release_info(_method, path, *_args, **_kwargs):
+        reference = refs.get(path.rsplit('/', 1)[-1])
+        assert reference is not None
+        return {'package_digest': reference['digest'].removeprefix('sha256:'),
+                'version': reference['version']}
+
+    monkeypatch.setattr(hub_packages, 'call', release_info)
 
     def download(_package, release, _token, dest):
         import shutil
 
-        shutil.copyfile(release_store.get(manager.data_dir, source_id, refs[release]['version'])[0], dest)
+        reference = refs.get(release)
+        assert reference is not None
+        shutil.copyfile(release_store.get(manager.data_dir, source_id, reference['version'])[0], dest)
 
     monkeypatch.setattr(hub_packages, 'download', download)
     catalog = DependencyCatalog(manager)

@@ -97,7 +97,7 @@ def _script(root: Path, action: str, command: str | None = None) -> str:
         lock = root / ".ontology-state" / f"lock-{command}.json"
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text(json.dumps({"phase": "start", "owner_pid": os.getpid()}), encoding="utf-8")
-    done = subprocess.run([sys.executable, str(SCRIPT), action], cwd=root, capture_output=True, text=True, timeout=60)
+    done = subprocess.run([sys.executable, str(SCRIPT), action], cwd=root, capture_output=True, text=True, timeout=60, shell=False)
     if command:
         lock.unlink()  # 命令收尾释放锁
     assert done.returncode == 0, done.stdout + done.stderr

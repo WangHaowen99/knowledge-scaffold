@@ -138,14 +138,19 @@ def _check(root: Path, tool_input: dict, *, required: bool, events: list[dict] |
                         for option in raw.get("options") or [])
         if not required and question_id is None:
             # Ordinary steps need not register questions, but an exact, unique match can link an existing decision.
-            matches = [candidate for candidate in by_id.values()
-                       if text == candidate.get("title") and labels == sorted(
-                           option["label"] for option in candidate.get("options") or [])]
+            matches = []
+            for candidate in by_id.values():
+                if text != candidate.get('title'):
+                    continue
+                candidate_labels = sorted(option['label'] for option in candidate.get('options') or [])
+                if labels == candidate_labels:
+                    matches.append(candidate)
             if len(matches) == 1:
                 question = matches[0]
                 question_id = str(question.get("id") or "")
-        if not required and (question is None or text != question.get("title") or
-                             labels != sorted(option["label"] for option in question.get("options") or [])):
+        optional_gate = not required
+        changed_title = optional_gate and (question is None or text != question.get("title"))
+        if changed_title or (optional_gate and labels != sorted(option["label"] for option in question.get("options") or [])):
             kept.append(copy.deepcopy(raw))
             continue
         if question_id is None:

@@ -150,9 +150,18 @@ def _ls_tree(root: Path, dirs: list[str], rev: str = "HEAD") -> str:
 
 def set_prefixes(kinds) -> tuple[str, ...]:
     """只看条目清单的类别（SET_KINDS）占的目录前缀；同一目录也按内容看时（同时声明了 object）以内容为准。"""
-    content = {directory for kind in kinds if str(kind) not in SET_KINDS for directory in KIND_DIRS.get(str(kind), ())}
-    return tuple(f"{directory}/" for kind in kinds if str(kind) in SET_KINDS
-                 for directory in KIND_DIRS.get(str(kind), ()) if directory not in content)
+    content = set()
+    for kind in kinds:
+        if str(kind) not in SET_KINDS:
+            content.update(KIND_DIRS.get(str(kind), ()))
+    directories = []
+    for kind in kinds:
+        if str(kind) not in SET_KINDS:
+            continue
+        for directory in KIND_DIRS.get(str(kind), ()):
+            if directory not in content:
+                directories.append(f'{directory}/')
+    return tuple(directories)
 
 
 def render_tree(lines, prefixes: tuple[str, ...]) -> str:

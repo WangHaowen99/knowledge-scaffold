@@ -723,8 +723,8 @@ def test_plugin_conversation_title_follows_the_draft_label(env, tmp_path):
     text = (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8").replace("label: naming 包", "label: 命名与主键检查")
     assert text != (root / "plugins/naming/manifest.yaml").read_text(encoding="utf-8")
     assert client.put(f"{url}/files", json={"path": "manifest.yaml", "content": text}, headers=AS_OWNER).status_code == 200
-    titles = {item["id"]: item["title"] for item in
-              client.get(f"/api/v1/projects/{project_id}/conversations", headers=AS_OWNER).json()["items"]}
+    conversations = client.get(f'/api/v1/projects/{project_id}/conversations', headers=AS_OWNER).json()
+    titles = {item['id']: item['title'] for item in conversations['items']}
     assert titles[follows] == "命名与主键检查" and titles[manual] == "我起的名字"
     updated = [event["data"]["conversation"]["id"] for event in buffered(project_id, "conversation.updated")]
     assert follows in updated and manual not in updated

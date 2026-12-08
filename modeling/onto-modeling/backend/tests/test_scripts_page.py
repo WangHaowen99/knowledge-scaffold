@@ -113,12 +113,12 @@ def test_verification_reports_actual_runtime_without_inventing_output(tmp_path, 
     base = f"/api/v1/projects/{project_id}/scripts"
     row = client.get(base).json()["items"][0]
     assert row["sandbox"]["runtime"] == runtime
-    result = client.get(base + "/restock_qty/verification").json()
+    result = client.get(f"{base}/restock_qty/verification").json()
     assert result["status"] == "passed" and result["runtime"] == runtime
     assert result["network_access"] is (False if runtime == "jiuwenbox" else None)
     assert result["cases"] == [{"name": "normal", "expected": "success", "passed": True}]
     script.write_text(SCRIPT + "\n# changed\n", encoding="utf-8")
-    stale = client.get(base + "/restock_qty/verification").json()
+    stale = client.get(f"{base}/restock_qty/verification").json()
     assert stale["status"] == "not_run" and stale["runtime"] is None
     assert stale["network_access"] is None and stale["cases"] == []
     builtin.clear_cache()

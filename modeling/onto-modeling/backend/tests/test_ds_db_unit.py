@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import re
+import secrets
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,8 @@ from app.connector_gateway.source import dbkit, sqlguard
 from app.connector_gateway.source.sdk import SourceContext, SourceError
 
 PACKS = Path(__file__).resolve().parents[2] / "assets" / "packs"
-PASSWORD = "synthetic-Pw-0042"
+# Synthetic credentials are generated for this isolated fake connection.
+PASSWORD = secrets.token_hex(16)
 HOST = "db.example.invalid"
 
 
@@ -125,9 +127,12 @@ class FakeMySQL:
                     for name in sorted(SCHEMA)]
             return rows + [("shop", "v_orders", "VIEW", "VIEW")]
         if "information_schema.COLUMNS" in sql:
-            return [(schema, name, column, index, nullable, base, full, comment)
-                    for schema in self.schemas for name, (_, columns, _) in SCHEMA.items()
-                    for index, (column, base, full, nullable, comment) in enumerate(columns, 1)]
+            result = []
+            for schema in self.schemas:
+                for name, (_, columns, _) in SCHEMA.items():
+                    for index, (column, base, full, nullable, comment) in enumerate(columns, 1):
+                        result.append((schema, name, column, index, nullable, base, full, comment))
+            return result
         if "KEY_COLUMN_USAGE" in sql:
             return [(schema, *row) for schema in self.schemas for row in KEYS]
         if "CHECK_CONSTRAINTS" in sql:

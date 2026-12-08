@@ -21,7 +21,9 @@ REFERENCE = {"ontology_id": "package_demo", "release_id": "release_a", "version"
              "digest": "sha256:" + "a" * 64, "pack": "synthetic-builder"}
 
 
-def inherit_contract(root, reference=REFERENCE, tables=None):
+def inherit_contract(root, reference=None, tables=None):
+    if reference is None:
+        reference = REFERENCE
     module = contracts.default().load("inherited_tables")
     (root / ".onto/bindings").mkdir(parents=True, exist_ok=True)
     (root / ".onto/deps.lock").write_text(dump_lock({"public": reference}), encoding="utf-8")

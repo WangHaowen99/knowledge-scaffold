@@ -483,7 +483,11 @@ def _need_problems(directory: Path, manifest: Manifest, flow_data: dict) -> tupl
     """节点的 need（required、optional、{when: <条件>}、{required_when: <条件>, optional_when: <条件>}）写法；分段遗留的字段装配时不起作用，给警告。返回（失败项, 警告项）。"""
     nodes, _ = _declared_nodes(directory, manifest)
     hard = [problem for _, node in nodes for problem in node_need.need_problems(node)]
-    soft = [f"{rel}: {key} 不再起作用" for rel, node in nodes for key in node_need.LEGACY_DROPPED if key in node]
+    soft = []
+    for rel, node in nodes:
+        for key in node_need.LEGACY_DROPPED:
+            if key in node:
+                soft.append(f'{rel}: {key} 不再起作用')
     soft += [f"flow.yaml: {key} 不再起作用" for key in node_need.LEGACY_DROPPED if key in flow_data]
     return hard, soft
 

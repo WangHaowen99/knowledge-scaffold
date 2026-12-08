@@ -32,10 +32,9 @@ def inherited_analysis(manager, project_id, root):
                     continue
                 path = raw.decode("utf-8")
                 rel = PurePosixPath(path)
-                if (rel.suffix == ".md" and rel.name.lower() != "index.md"
-                        and not any(part.startswith(".") for part in rel.parts)
-                        and _blob(source, commit, path, limit=MAX_ENTRY_BYTES, content=False)):
+                markdown_entry = rel.suffix == '.md' and rel.name.lower() != 'index.md'
+                if (markdown_entry and not any(part.startswith('.') for part in rel.parts) and _blob(source, commit, path, limit=MAX_ENTRY_BYTES, content=False)):
                     return True
-    except (WorkspaceError, OSError, UnicodeError, ValueError, subprocess.TimeoutExpired):
+    except (WorkspaceError, OSError, ValueError, subprocess.TimeoutExpired):
         return False
     return False

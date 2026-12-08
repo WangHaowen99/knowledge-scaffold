@@ -26,8 +26,10 @@ _METADATA = re.compile(r"^(?:平均推演通过率|推演通过率|详细报告|
 def explicit_severity(content: str) -> str | None:
     """标准问题前缀优先于正文关键词；💡 沿用报告 API 的非阻塞 warning 级别。"""
     prefix = content.strip()
-    while match := _ITEM_PREFIX.match(prefix):
+    match = _ITEM_PREFIX.match(prefix)
+    while match is not None:
         prefix = prefix[match.end():]
+        match = _ITEM_PREFIX.match(prefix)
     if prefix.startswith("❌") or re.match(r"E-[A-Z0-9-]+\s", prefix):
         return "error"
     if prefix.startswith(("⚠", "💡")) or re.match(r"W-[A-Z0-9-]+\s", prefix):
@@ -47,8 +49,12 @@ def parse(text: str) -> dict:
     section = ""
     coverage = False
     # 标准模板的元信息/复核摘要在问题分组之前，不应成为待修复问题。
-    marked = any(explicit_severity(match.group(1)) is not None
-                 for line in text.splitlines() if (match := ITEM_RE.match(line)))
+    marked = False
+    for line in text.splitlines():
+        match = ITEM_RE.match(line)
+        if match and explicit_severity(match.group(1)) is not None:
+            marked = True
+            break
     for line in text.splitlines():
         heading = HEADING_RE.match(line)
         if heading:
@@ -82,12 +88,15 @@ def parse(text: str) -> dict:
                 if content.startswith("未覆盖分支") or (coverage and line[:1].isspace()):
                     if not STAT_HINT.search(content):
                         severity = "warning"
-        if (marked and severity is None and not _ISSUE_GROUP.search(group)
-                and not (trace and section in {"场景缺项检查", "各场景详细步骤", "场景正文一致性"})):
+        unmarked_group = marked and severity is None and not _ISSUE_GROUP.search(group)
+        if (unmarked_group and not (trace and section in {"场景缺项检查", "各场景详细步骤", "场景正文一致性"})):
             continue
         if not content or OK_HINT.match(content):
             continue
-        if severity is None and (STAT_HINT.search(content) or PASS_HINT.search(content) or SUCCESS_DETAIL.match(content)):
+        success_detail = False
+        if severity is None:
+            success_detail = STAT_HINT.search(content) or PASS_HINT.search(content) or SUCCESS_DETAIL.match(content)
+        if success_detail:
             continue
         items.append(
             {

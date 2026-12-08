@@ -119,8 +119,13 @@ def list_uploads(manager, project_id: str, pack: str, slot: str) -> list[dict]:
     base = manager.project_root(project_id) / slot_dir(pack, slot)
     if not base.is_dir() or base.is_symlink():
         return []
-    items = [meta for child in base.iterdir() if child.is_dir() and not child.is_symlink()
-             for meta in [_read_meta(child / META_FILE)] if meta]
+    items = []
+    for child in base.iterdir():
+        if not child.is_dir() or child.is_symlink():
+            continue
+        meta = _read_meta(child / META_FILE)
+        if meta:
+            items.append(meta)
     return sorted(items, key=lambda item: item.get("uploaded_at") or 0, reverse=True)
 
 
@@ -146,7 +151,9 @@ def _kept(index: dict) -> list[tuple[str, str]]:
     kept = []
     for rel, item in sorted(index["files"].items()):
         parts = rel.split("/")
-        if rel == "manifest.yaml" or (len(parts) >= 2 and parts[0] in KEEP_DIRS and parts[-1] != "index.md"):
+        manifest_file = rel == 'manifest.yaml'
+        keep_directory = len(parts) >= 2 and parts[0] in KEEP_DIRS
+        if manifest_file or (keep_directory and parts[-1] != 'index.md'):
             kept.append((rel, item["path"]))
     return kept
 

@@ -242,8 +242,8 @@ def sync_plugin_title(project_id: str, name: str, label: str) -> list[str]:
     with _lock:
         conversations = _load(project_id)
         for conversation_id, entry in conversations.items():
-            if (entry.get("kind") == "plugin" and entry.get("plugin") == name and not entry.get("title_manual")
-                    and entry.get("title") != title):
+            matching_plugin = entry.get('kind') == 'plugin' and entry.get('plugin') == name
+            if (matching_plugin and not entry.get('title_manual') and entry.get('title') != title):
                 entry["title"] = title
                 changed.append(conversation_id)
         if changed:

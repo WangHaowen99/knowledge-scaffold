@@ -19,17 +19,17 @@ def confirm_unchanged(manager, root: Path, flow: dict, record: dict) -> bool:
     from ..packs import contracts
 
     spec = _EXTRACTIONS.get(record.get("command_name"))
-    if (spec is None or record.get("state") != "done" or record.get("run_id")
-            or record.get("no_change_confirmation") or (record.get("saved") or {}).get("files") != 0):
+    incomplete = spec is None or record.get('state') != 'done' or record.get('run_id')
+    if (incomplete or record.get('no_change_confirmation') or (record.get('saved') or {}).get('files') != 0):
         return False
     node_id, kind, phase = spec
     root = Path(root)
     main = worktree.main_root(root)
     node = next((item for item in flow.get("nodes") or [] if item["id"] == node_id), None)
     recorded_node = record.get("node") or {}
-    if (main is None or main.name != record.get("project_id") or node is None
-            or recorded_node.get("id") != node_id or recorded_node.get("version") != node.get("version", "")
-            or ((flow.get("commands") or {}).get(record["command_name"]) or {}).get("node") != node_id):
+    missing_node = main is None or main.name != record.get('project_id') or node is None
+    wrong_node = missing_node or recorded_node.get('id') != node_id or recorded_node.get('version') != node.get('version', '')
+    if (wrong_node or ((flow.get('commands') or {}).get(record['command_name']) or {}).get('node') != node_id):
         return False
     started, ended = record.get("started_at"), record.get("ended_at")
     if not isinstance(started, (int, float)) or not isinstance(ended, (int, float)) or ended < started:

@@ -34,7 +34,8 @@ def reference(manager, source_id: str, release_id: str, *, actor: str, token: st
 def versions(manager, source_id: str, *, actor: str, token: str, offset=0, limit=100) -> dict:
     from .. import hub_packages
 
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+    invalid_offset = type(offset) is not int or offset < 0
+    if invalid_offset or type(limit) is not int or not 1 <= limit <= 100:
         raise WorkspaceError("版本分页参数无效", 400, "invalid_argument")
     linked = source(manager, source_id, actor)
     response = hub_packages.call("GET", hub_packages.reference_path(linked["ontology_id"])

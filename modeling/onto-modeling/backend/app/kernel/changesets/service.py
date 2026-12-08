@@ -108,7 +108,8 @@ def copy_for_turn(manager, project_id: str, root: Path, *, claude_override=_KEEP
     except Exception:  # noqa: BLE001 - 合不进去的留在变更集里，不挡这一轮
         _log.warning("项目 %s 上一轮遗留的修改没合入", project_id, exc_info=True)
     pending = store.current(root)
-    if pending and pending.get("repair_scope") and pending.get("tree") and pending.get("state") != "open":
+    repair_pending = pending and pending.get('repair_scope')
+    if repair_pending and pending.get('tree') and pending.get('state') != 'open':
         raise WorkspaceError("请先应用或放弃修复候选", 409, "repair_review_pending")
     try:
         with manager._project_lock(project_id):
@@ -258,8 +259,9 @@ def observe(manager, project_id: str, *, running: bool, conversation_id: str | N
         changes = [(status, rel) for status, rel in (worktree.diff(root, base, snap) if base else [])
                    if not worktree.is_protected(rel)]
         if not changes:
-            if record is not None and record["state"] in ("open", "pending_confirm") and (
-                    record.get("tree") or (not running and record.get("repair_scope"))):
+            active_record = record is not None and record['state'] in ('open', 'pending_confirm')
+            recoverable_record = active_record and (record.get('tree') or not running)
+            if recoverable_record and (record.get('tree') or record.get('repair_scope')):
                 # 助手把改动又改回去了：这个变更集是空的，悄悄关掉。先占着、还没改过的（自主构建的一步）不关
                 closed = store.update(root, record["id"], state="discarded", closed_at=time.time(), empty=True)
                 _notify(project_id, "changeset", closed)
@@ -703,8 +705,9 @@ def merge(manager, project_id: str, changeset_id: str, *, actor: str, expected_h
         # 合入检查照样只提示，问题记进改动卡与待处理（F8）
         collected = bool(worktree.commit_pending(copy, "chore: 收拢这一轮没提交的改动"))
         head = worktree.rev(copy)
-        if record.get("repair_scope") and (not expected_tree or expected_tree != record.get("tree")
-                                             or expected_tree != worktree.tree_of(copy, head)):
+        repair_scope = record.get('repair_scope')
+        tree_changed = repair_scope and (not expected_tree or expected_tree != record.get('tree'))
+        if repair_scope and (tree_changed or expected_tree != worktree.tree_of(copy, head)):
             raise WorkspaceError("候选内容已变化，请重新查看改动后确认", 409, "repair_candidate_changed")
         merged_tree, result = _merged_tree(manager, project_id, root, record, main, head, choices,
                                            forbid_deletes=source == "autobuild")

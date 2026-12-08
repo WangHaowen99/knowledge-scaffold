@@ -151,14 +151,11 @@ def _parser_result(value: Any) -> str:
         return "Parser 的 matched 必须是 boolean，arguments 必须是 object"
     if not isinstance(value.get("issues"), list) or not all(isinstance(issue, Mapping) for issue in value["issues"]):
         return "Parser 的 issues 必须是 object 数组"
-    runtime_fields = sorted(
-        (
-            str(field) for field in value["arguments"]
-            if str(field).replace("-", "_")
-            in deterministic_contract._CONSUMER_RUNTIME_ARGUMENT_FIELDS  # pylint: disable=protected-access
-        ),
-        key=lambda item: item.encode("utf-8"),
-    )
+    runtime_fields = []
+    for field in value['arguments']:
+        if str(field).replace('-', '_') in deterministic_contract._CONSUMER_RUNTIME_ARGUMENT_FIELDS:
+            runtime_fields.append(str(field))
+    runtime_fields.sort(key=lambda item: item.encode('utf-8'))
     for issue in value["issues"]:
         field = issue.get("field")
         if not isinstance(field, str) or not field.strip():
@@ -317,9 +314,8 @@ def _handler_argv(source: str, arguments: Mapping[str, Any]) -> tuple[list[str],
                 return [], f"Handler 必填参数 {name} 缺失"
             continue
         kind = str(parameter.get("type") or "string").strip().lower()
-        if not multiple and isinstance(value, (list, tuple, set, dict)) and kind not in {
-            "string", "array", "list", "object", "dict", "json",
-        } and not kind.endswith("[]"):
+        unexpected_collection = not multiple and isinstance(value, (list, tuple, set, dict))
+        if unexpected_collection and kind not in {'string', 'array', 'list', 'object', 'dict', 'json'} and not kind.endswith('[]'):
             return [], f"Handler 参数 {name} 不接受多个值"
         for part in values:
             converted, reason = _convert_cli_value(part, parameter)
@@ -385,11 +381,10 @@ def verify(root: Path, key: str, expected_revision: str) -> tuple[str, dict]:
         if reason or parsed.get("matched") is not True:
             continue
         known_arguments = dict(vector.get("known_arguments") or {})
-        unresolved_issues = [
-            issue for issue in parsed.get("issues") or []
-            if not isinstance(issue, Mapping)
-            or str(issue.get("field") or "").strip() not in known_arguments
-        ]
+        unresolved_issues = []
+        for issue in parsed.get('issues') or []:
+            if not isinstance(issue, Mapping) or str(issue.get('field') or '').strip() not in known_arguments:
+                unresolved_issues.append(issue)
         if unresolved_issues:
             continue
         arguments = {**dict(parsed["arguments"]), **known_arguments}

@@ -62,9 +62,8 @@ def _routing_findings(contracts) -> list[dict]:
             for candidate in enabled:
                 all_terms = [_normalize_token(term) for term in candidate.routing_all_terms]
                 any_terms = [_normalize_token(term) for term in candidate.routing_any_terms]
-                if (all_terms or any_terms) and all(term in text for term in all_terms) and (
-                    not any_terms or any(term in text for term in any_terms)
-                ):
+                matches_all = (all_terms or any_terms) and all(term in text for term in all_terms)
+                if matches_all and (not any_terms or any(term in text for term in any_terms)):
                     matches.append(candidate.operation)
             if len(matches) > 1:
                 findings.append({
@@ -121,7 +120,7 @@ def _read(root: Path, relative: str, limit: int = MAX_DRAFT_BYTES) -> bytes:
             raise ValueError("草稿和来源不得使用符号链接")
     if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
         raise ValueError("草稿或来源不是普通文件，或超过大小上限")
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):

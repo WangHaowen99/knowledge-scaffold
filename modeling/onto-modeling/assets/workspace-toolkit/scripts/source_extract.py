@@ -350,9 +350,14 @@ def _line_in(anchor: str, low: int, high: int) -> bool:
 def segment_span(segments: list[dict], anchor: str) -> tuple[int, int] | None:
     """Locate an exact anchor or inclusive line range without changing source text."""
     lines = LINE_RANGE.fullmatch(anchor)
-    hits = [i for i, segment in enumerate(segments) if (
-        _line_in(segment['anchor'], int(lines[1]), int(lines[2])) if lines
-        else segment['anchor'] == anchor)]
+    hits = []
+    for index, segment in enumerate(segments):
+        if lines:
+            matches = _line_in(segment['anchor'], int(lines[1]), int(lines[2]))
+        else:
+            matches = segment['anchor'] == anchor
+        if matches:
+            hits.append(index)
     return (hits[0], hits[-1]) if hits else None
 
 

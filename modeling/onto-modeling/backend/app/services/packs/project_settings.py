@@ -51,9 +51,8 @@ def declaration_problems(contributes: dict) -> list[str]:
             errors.append(f"项目设置 {key} 的 type 只能是 str、enum 或 bool")
         choices = setting.get("choices")
         if kind == "enum":
-            if (not isinstance(choices, list) or not choices
-                    or any(not isinstance(choice, str) or not choice for choice in choices)
-                    or len(set(choices)) != len(choices)):
+            invalid_shape = not isinstance(choices, list) or not choices
+            if (invalid_shape or any(not isinstance(choice, str) or not choice for choice in choices) or len(set(choices)) != len(choices)):
                 errors.append(f"项目设置 {key} 的 choices 必须是不重复的非空字符串列表")
                 continue
         elif choices is not None:
@@ -167,9 +166,9 @@ def _values(manifest: Manifest, record: dict) -> dict:
 
 def _record(data: dict, manifest: Manifest) -> dict:
     record = data["packs"].get(manifest.name, {})
-    if (not isinstance(record, dict) or not isinstance(record.get("requests", {}), dict)
-            or not isinstance(record.get("history", []), list)
-            or type(record.get("revision", 0)) is not int or record.get("revision", 0) < 0):
+    invalid_shape = (not isinstance(record, dict) or not isinstance(record.get('requests', {}), dict)
+        or not isinstance(record.get('history', []), list))
+    if (invalid_shape or type(record.get('revision', 0)) is not int or record.get('revision', 0) < 0):
         raise WorkspaceError("项目设置格式不兼容", 409, "project_settings_invalid")
     return record
 
@@ -187,7 +186,8 @@ def update(manager, project_id: str, manifest: Manifest, values: dict, *, actor:
     """内部设置服务；入口先校验权限、插件锁及更新暂停。初始化仅供创建事务使用。"""
     from .repository import _atomic_write_json
 
-    if not isinstance(values, dict) or not isinstance(request_id, str) or not request_id or len(request_id) > 200:
+    invalid_request = not isinstance(values, dict) or not isinstance(request_id, str)
+    if invalid_request or not request_id or len(request_id) > 200:
         raise WorkspaceError("设置值或请求标识不合法", 400, "invalid_argument")
     if not isinstance(actor, str) or not actor:
         raise WorkspaceError("缺少操作者引用", 400, "invalid_argument")

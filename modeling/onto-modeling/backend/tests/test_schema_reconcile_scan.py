@@ -444,7 +444,7 @@ def test_bind_errors_roll_back(reconcile, tmp_path):
 def run_cli(root: Path, *args: str) -> tuple[int, dict]:
     env = {key: value for key, value in os.environ.items() if key != "ONTO_SCHEMA_MODE"}
     result = subprocess.run([sys.executable, str(SCRIPTS / "schema_reconcile.py"), *args], cwd=root,
-                            capture_output=True, text=True, timeout=60, env=env)
+                            capture_output=True, text=True, timeout=60, env=env, shell=False)
     return result.returncode, json.loads(result.stdout) if result.stdout.strip() else {}
 
 

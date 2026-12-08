@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import argparse
 import json
 import os
@@ -10,9 +11,22 @@ import sys
 from pathlib import Path
 
 
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
+
+
 def main() -> int:
     backend = Path(__file__).resolve().parents[1]
-    sys.path.insert(0, str(backend))
+    if str(backend) not in sys.path:
+        sys.path.append(str(backend))
     bundled_assets = Path("/opt/onto-modeling/assets")
     if bundled_assets.is_dir():
         os.environ.setdefault("ONTO_WEB_ASSETS_DIR", str(bundled_assets))
@@ -37,7 +51,7 @@ def main() -> int:
             "ready": False, "code": exc.code,
             "findings": (exc.details or {}).get("findings") or [{"message": str(exc)}],
         }
-    print(json.dumps(output, ensure_ascii=False))
+    _output(json.dumps(output, ensure_ascii=False))
     return 0 if output["ready"] else 1
 
 

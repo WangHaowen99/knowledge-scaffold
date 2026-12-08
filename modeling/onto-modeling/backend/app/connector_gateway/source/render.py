@@ -156,9 +156,13 @@ def render(collected: Collected, salt: str) -> tuple[str, dict, list[str]]:
         facts = facts[:MAX_FACTS]
     masker = masking.Masker(salt=salt)
     # 外键和推断关联两端的列都按关联键加盐哈希：同一个值在两张表里哈希相同，样本之间还能对上
-    join_keys = frozenset((fact.get(table), column) for fact in facts if fact.get("kind") in ("foreign_key", "reference")
-                          for table, columns in (("table", "columns"), ("ref_table", "ref_columns"))
-                          for column in fact.get(columns) or [])
+    join_columns = set()
+    for fact in facts:
+        if fact.get('kind') not in ('foreign_key', 'reference'):
+            continue
+        for table, columns in (('table', 'columns'), ('ref_table', 'ref_columns')):
+            join_columns.update((fact.get(table), column) for column in fact.get(columns) or [])
+    join_keys = frozenset(join_columns)
     given_values = {(f.get("table"), f.get("column")) for f in facts if f.get("kind") == "values"}
     parts, anchors, cols = [], [], {}
     meta: dict[str, dict] = {}

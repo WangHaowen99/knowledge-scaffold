@@ -6,6 +6,7 @@ import hashlib
 import json
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from ...kernel.writepath import ChangeTx, Origin
 from ..packs import contracts, lockfile, project_settings
@@ -49,7 +50,16 @@ def _download(manager, reference, token, *, actor) -> tuple[dict, str]:
                 bindings.capture(folder / "project", reference))
 
 
-def _inputs(manager, pid, dependency):
+class UpdateInputs(NamedTuple):
+    root: Path
+    current: dict
+    entry: object
+    mode: str
+    level: str
+    model: object
+
+
+def _inputs(manager, pid, dependency) -> UpdateInputs:
     root = manager.project_root(pid)
     current = load_lock(root)["deps"].get(dependency)
     if not current:
@@ -74,7 +84,7 @@ def _inputs(manager, pid, dependency):
     except (RepositoryError, KeyError, ValueError, OSError) as exc:
         raise WorkspaceError("当前继承配置无法读取，请恢复后继续更新", 409, "base_protection_unavailable") from exc
     model = contracts.module_for(root, "onto_metamodel")
-    return root, current, entry, mode, level, model
+    return UpdateInputs(root, current, entry, mode, level, model)
 
 
 def begin(manager, pid, dependency, *, release_id, token, actor, request_id):
@@ -109,19 +119,42 @@ def begin(manager, pid, dependency, *, release_id, token, actor, request_id):
     return {"update": batch, "level": level}
 
 
+def _valid_choices(choices) -> bool:
+    if not isinstance(choices, dict) or len(choices) > 500:
+        return False
+    for key, value in choices.items():
+        if not isinstance(key, str) or len(key) > 1000:
+            return False
+        if isinstance(value, str) and value in ("local", "upstream", "manual"):
+            continue
+        if not isinstance(value, dict) or set(value) != {"action", "key"}:
+            return False
+        if value["action"] != "rename":
+            return False
+    return True
+
+
+def _valid_edits(edits) -> bool:
+    if not isinstance(edits, dict) or len(edits) > 100:
+        return False
+    total = 0
+    for value in edits.values():
+        if not isinstance(value, str):
+            return False
+        size = len(value.encode())
+        if size > 512 * 1024:
+            return False
+        total += size
+    return total <= 2 * 1024 * 1024
+
+
 def preview(manager, pid, update_id, *, token, actor, choices=None, edits=None):
-    if choices is not None and (not isinstance(choices, dict) or len(choices) > 500
-            or any(not isinstance(key, str) or len(key) > 1000 or not (
-                       isinstance(value, str) and value in ("local", "upstream", "manual")
-                       or isinstance(value, dict) and set(value) == {"action", "key"} and value["action"] == "rename")
-                   for key, value in choices.items())):
+    if choices is not None and not _valid_choices(choices):
         raise WorkspaceError("冲突选择无效", 400, "invalid_argument")
     if edits is not None:
         from .references import ontology_path
 
-        if (not isinstance(edits, dict) or len(edits) > 100
-                or any(not isinstance(value, str) or len(value.encode()) > 512 * 1024 for value in edits.values())
-                or sum(len(value.encode()) for value in edits.values()) > 2 * 1024 * 1024):
+        if not _valid_edits(edits):
             raise WorkspaceError("人工候选过大或格式无效", 400, "invalid_argument")
         for path in edits:
             ontology_path(path)
@@ -197,9 +230,12 @@ def merged_records(root, dependency, reference, base, files, previous, resolutio
             if value["path"] != "ontology/" + rel or member and value["member"] != member}
     inherited_members = {"ontology/" + path: protection.member_values(model, "ontology/" + path, data)
                          for path, data in base.items()}
-    records["overrides"] = {key: value for key, value in records["overrides"].items()
-        if value.get("dependency") != dependency
-        or value.get("member") in inherited_members.get(value.get("path"), {})}
+    retained = {}
+    for key, value in records['overrides'].items():
+        other_dependency = value.get('dependency') != dependency
+        if other_dependency or value.get('member') in inherited_members.get(value.get('path'), {}):
+            retained[key] = value
+    records['overrides'] = retained
     for path, original in base.items():
         if path not in files:
             continue
@@ -235,11 +271,15 @@ def local_conversions(batch, resolutions, previous):
         path, _, member = item["id"].partition("#")
         if item.get("kind") not in ("deleted_member", "deleted_modified_or_referenced"):
             continue
-        converted.append({"path": "ontology/" + path, "member": member or "file",
-            "source": batch["source"], "target": batch["target"], "choice": "retain_as_local",
-            "overrides": [record for record in previous["overrides"].values()
-                          if record.get("dependency") == batch["dependency"] and record.get("path") == "ontology/" + path
-                          and (not member or record.get("member") == member)]})
+        overrides = []
+        for record in previous['overrides'].values():
+            if record.get('dependency') != batch['dependency'] or record.get('path') != 'ontology/' + path:
+                continue
+            if not member or record.get('member') == member:
+                overrides.append(record)
+        converted.append({'path': 'ontology/' + path, 'member': member or 'file',
+            'source': batch['source'], 'target': batch['target'], 'choice': 'retain_as_local',
+            'overrides': overrides})
     return converted
 
 

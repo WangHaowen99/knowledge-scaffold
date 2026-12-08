@@ -384,7 +384,7 @@ class WorkspaceCore:
             meta = json.loads((root / META_FILE).read_text(encoding="utf-8"))
             if not isinstance(meta, dict):
                 raise ValueError("Project metadata must be an object")
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             raise WorkspaceError(
                 "项目元数据暂时不可用，请稍后重试",
                 503,

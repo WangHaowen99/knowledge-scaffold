@@ -176,9 +176,9 @@ def build_context(
         text = plugin if session_start or digest != last_injected else ""
         return InjectionResult(text=text, digest=digest, stage_hint=text)
     hint = stage_hint(project_root)
-    goal = "\n".join(part for part in (goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
-                                       decisions_hint(project_root), handover_hint(project_root, conversation_id))
-                     if part)
+    hints = (goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
+             decisions_hint(project_root), handover_hint(project_root, conversation_id))
+    goal = '\n'.join(part for part in hints if part)
     digest = last_injected
     stage_part = ""
     if hint is not None or goal:

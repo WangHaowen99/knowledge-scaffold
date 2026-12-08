@@ -218,7 +218,7 @@ def test_migrate_an_f8_project():
     assert stored["nodes"]["core.research"] == {"fp": "", "sig": "r", "at": 1.0}
     assert stored["nodes"]["core.validate"] == {"fp": "c" * 16, "sig": "v", "at": 3.0}
     assert "core.model" not in stored["nodes"] and stored["skipped"] == {}
-    assert not {"slices", "slice_skips", "legacy_migrated"} & set(stored) and stored["split_migrated"] is True
+    assert not {"slices", "slice_skips", "legacy_migrated"} & set(stored) and stored.get("split_migrated") is True
     # 只做一次：迁过之后新记的提取对象不会被当成 0.2 的残留删掉
     stored["nodes"]["core.object"] = {"fp": "e" * 16, "sig": "s", "at": 9.0}
     assert node_state.migrate_split(stored, flow) is False
@@ -243,7 +243,7 @@ def test_migrate_drops_leftover_0_2_records_first():
     # 停在 0.2、从没按分段算过的项目：残留删掉，按主线现状重记基线
     stored = {"nodes": dict(leftover), "skipped": {}}
     node_state.migrate_split(stored, flow)
-    assert stored["nodes"] == {} and stored["split_migrated"] is True
+    assert stored["nodes"] == {} and stored.get("split_migrated") is True
 
 
 def test_migrate_keeps_needs_review_but_not_the_old_signature():
@@ -364,7 +364,7 @@ def test_an_old_project_shows_the_same_progress_after_the_split(env):
     assert _node(built, "core.metric")["state"] == "skipped"
     assert built["progress"]["done"] >= 3  # 资料分析、提取对象、提取操作都还算做过，进度不往回退
     stored = node_state.load(root)
-    assert stored["split_migrated"] is True and "core.model" not in stored["nodes"]
+    assert stored.get("split_migrated") is True and "core.model" not in stored["nodes"]
     assert not {"slices", "slice_skips", "legacy_migrated"} & set(stored)
     assert set(stored["nodes"]["core.operation"]["kinds"]) == {"research", "object_set"}
 
@@ -399,7 +399,7 @@ def test_a_merge_before_the_first_compute_is_not_taken_for_a_leftover(env):
     main_write(root, "ontology/object/门店.md", obj("门店", "合成门店（改了口径）"))
     node_state.confirm(root, flow, ["core.operation"])
     stored = node_state.load(root)
-    assert stored["split_migrated"] is True
+    assert stored.get("split_migrated") is True
     assert stored["nodes"]["core.operation"]["fp"] == node_state.fingerprint(root, ["research", "object_set"])
     built = view.build(root)
     assert _node(built, "core.operation")["state"] == "confirmed" and _node(built, "core.object")["state"] == "confirmed"

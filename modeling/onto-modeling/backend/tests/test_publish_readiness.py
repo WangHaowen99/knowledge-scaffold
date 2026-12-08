@@ -259,7 +259,8 @@ def _run_validate(host, scripts: list, done) -> tuple[list, Path]:
         for _ in range(300):
             await asyncio.sleep(0.1)
             session = manager.get(project_id)
-            if done(root) and session is not None and session.state == "idle" and not session.sending:
+            finished_session = done(root) and session is not None
+            if finished_session and session.state == "idle" and not session.sending:
                 break
         await manager.shutdown()
 
@@ -268,8 +269,9 @@ def _run_validate(host, scripts: list, done) -> tuple[list, Path]:
 
 
 def test_validate_round_hands_publish_problems_to_the_assistant_until_fixed(host):
-    fixed = lambda root: "source_id" in (root / "ontology/object/记录.md").read_text(encoding="utf-8") \
-        if (root / "ontology/object/记录.md").is_file() else False  # noqa: E731
+    def fixed(root):
+        path = root / "ontology/object/记录.md"
+        return path.is_file() and "source_id" in path.read_text(encoding="utf-8")
     sent, root = _run_validate(host, [_validate_turn(),
                                       [_write_in_turn("ontology/object/记录.md", FIXED_OBJECT), result()]], fixed)
     assert sent[0] == "/ontology-validate" and len(sent) == 2

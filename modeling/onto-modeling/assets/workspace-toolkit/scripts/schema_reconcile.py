@@ -457,8 +457,8 @@ def _attributes(text: str) -> list[dict]:
             kind = _header_kind(header)
             if kind and kind not in cells:
                 cells[kind] = (value or "").strip()
-        english = "" if _empty_cell(cells.get("key", "")) else cells["key"]
-        cn = "" if _empty_cell(cells.get("cn", "")) else cells["cn"]
+        english = "" if _empty_cell(cells.get("key", "")) else cells.get("key", "")
+        cn = "" if _empty_cell(cells.get("cn", "")) else cells.get("cn", "")
         rule = cells.get("rule", "")
         found.append({"name": cn or english, "cn": cn, "english": english, "type": cells.get("type", ""),
                       "rule": "" if _empty_cell(rule) else rule,
@@ -572,9 +572,13 @@ def check_object_draft(root: Path, stem: str, content: str) -> list[str]:
         root, table_profile.table_headers(root), table_profile.missing_text_versions(root),
         object_texts={stem: content},
     )
-    return [problem["message"] for problem in problems
-            if problem["object"] == stem or problem["kind"] == "unread"
-            or (problem["kind"] == "table_shared" and stem in problem["items"])]
+    messages = []
+    for problem in problems:
+        direct = problem['object'] == stem or problem['kind'] == 'unread'
+        shared = problem['kind'] == 'table_shared' and stem in problem['items']
+        if direct or shared:
+            messages.append(problem['message'])
+    return messages
 
 
 # ---------------------------------------------------------------------------
@@ -754,18 +758,18 @@ MAX_CANDIDATES = 3
 ISSUE_LIMIT = 50
 
 # 技术字段、技术表的名字规则（小写整名匹配）：只用来先提示 technical，用户和助手可以改判。要认更多写法往这里加
-TECHNICAL_COLUMNS = tuple(re.compile(pattern) for pattern in (
-    r"(?:create[d]?|update[d]?|modif(?:y|ied)|delete[d]?|insert(?:ed)?|last_modified)_(?:at|time|date|by|user|ts)",
-    r"gmt_(?:create|modified)",
-    r"is_deleted|deleted|del_flag|delete_flag",
-    r"(?:row_|record_)?version|revision",
-    r"(?:etl|sync)_\w+",
-))
-TECHNICAL_TABLES = tuple(re.compile(pattern) for pattern in (
-    r"(?:etl|sync|tmp|temp|bak|backup)_\w+",
-    r"\w+_(?:bak|backup|tmp|temp|copy|\d{6,8})",
-    r"flyway_schema_history|schema_migrations|alembic_version|django_migrations|databasechangelog(?:lock)?",
-))
+TECHNICAL_COLUMNS = tuple(map(re.compile, (
+    '(?:create[d]?|update[d]?|modif(?:y|ied)|delete[d]?|insert(?:ed)?|last_modified)_(?:at|time|date|by|user|ts)',
+    'gmt_(?:create|modified)',
+    'is_deleted|deleted|del_flag|delete_flag',
+    '(?:row_|record_)?version|revision',
+    '(?:etl|sync)_\\w+',
+)))
+TECHNICAL_TABLES = tuple(map(re.compile, (
+    '(?:etl|sync|tmp|temp|bak|backup)_\\w+',
+    '\\w+_(?:bak|backup|tmp|temp|copy|\\d{6,8})',
+    'flyway_schema_history|schema_migrations|alembic_version|django_migrations|databasechangelog(?:lock)?',
+)))
 
 # 属性类型 → 能接受的列类型（列的数据源类型或样本推断有一个在里面就算兼容）；字符串、对象引用不核对
 _COMPATIBLE = {
@@ -1031,9 +1035,12 @@ def _bound_object(stem: str, info: dict, table: dict, binding: dict, tables: lis
         found = [{"table": name, "column": column, "score": _pair_score(attr, table, column)}
                  for column in table["columns"] if column.lower() not in own]
         if attr["english"]:
-            found += [{"table": other["name"], "column": column, "score": 0.6}
-                      for other in tables if other["name"] != name
-                      for column in other["columns"] if column.lower() == attr["english"].lower()]
+            for other in tables:
+                if other['name'] == name:
+                    continue
+                for column in other['columns']:
+                    if column.lower() == attr['english'].lower():
+                        found.append({'table': other['name'], 'column': column, 'score': 0.6})
         found = _top(found)
         evidence = f"表「{name}」里没有列 {attr['english']}" if attr["english"] else "属性没写英文名称"
         items.append(_item("attribute", "ontology_extra", "elsewhere" if found else "missing_data",
@@ -1138,8 +1145,8 @@ def _classify(root: Path) -> tuple[dict, list[dict]]:
         if count > 1:
             item["id"] = f"{item['id']}#{count}"
         decision = store["decisions"].get(item["id"])
-        if (item["category"] == "table_extra" and decision and decision.get("fingerprint") == item["_fp"]
-                and decision.get("value") in ASSISTANT_VALUES):
+        extra_decision = item['category'] == 'table_extra' and decision
+        if (extra_decision and decision.get('fingerprint') == item['_fp'] and decision.get('value') in ASSISTANT_VALUES):
             item["reason"] = decision["value"]
             item["decision"] = {"value": decision["value"], "by": decision.get("by") or "user"}
     items.sort(key=lambda item: (CATEGORIES.index(item["category"]), item["id"]))
@@ -1275,8 +1282,10 @@ def render_report(result: dict) -> str:
     if objects:
         lines += ["", "## 已绑定"]
         for item in objects:
-            bound = sum(1 for other in items if other["kind"] == "attribute" and other["category"] == "bound"
-                        and other["object"] == item["object"])
+            bound = 0
+            for other in items:
+                if other['kind'] == 'attribute' and other['category'] == 'bound' and other['object'] == item['object']:
+                    bound += 1
             lines.append(f"- {item['object']} ← {item['table']}（{bound} 个属性）")
     return "\n".join(lines) + "\n"
 
@@ -1300,8 +1309,14 @@ def _read_store(root: Path) -> dict:
         data = {}
     data = data if isinstance(data, dict) else {}
     decisions = data.get("decisions") if isinstance(data.get("decisions"), dict) else {}
-    mentions = [m for m in data.get("mentions") or [] if isinstance(m, dict) and m.get("id")
-                and m.get("kind") in ("object", "attribute") and isinstance(m.get("name"), str) and m["name"].strip()]
+    mentions = []
+    for mention in data.get('mentions') or []:
+        if not isinstance(mention, dict) or not mention.get('id'):
+            continue
+        if mention.get('kind') not in ('object', 'attribute'):
+            continue
+        if isinstance(mention.get('name'), str) and mention['name'].strip():
+            mentions.append(mention)
     return {"version": 1, "decisions": {key: value for key, value in decisions.items() if isinstance(value, dict)},
             "mentions": mentions}
 
@@ -1604,7 +1619,8 @@ def _bind_attribute(root: Path, edits: _Edits, objects: dict, tables: dict, acti
     base = Path(root) / "ontology"
     for path in sorted(base.rglob("*.md")) if base.is_dir() else []:
         rel = path.relative_to(root).as_posix()
-        if rel == info["file"] or path.name.lower() == "index.md" or path.is_symlink() or not path.is_file():
+        is_index = rel == info['file'] or path.name.lower() == 'index.md'
+        if is_index or path.is_symlink() or not path.is_file():
             continue
         try:
             current = path.read_text(encoding="utf-8")
@@ -1717,10 +1733,13 @@ def apply_binding(root: Path, actions: list) -> dict:
 # ---------------------------------------------------------------------------
 
 
+class _ArgumentError(ValueError):
+    """Invalid CLI arguments; converted into JSON by the entry point."""
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):  # 参数错误也按 JSON 报，退出码 2
-        _say(json.dumps({"status": "error", "message": message}, ensure_ascii=False))
-        raise SystemExit(2)
+        raise _ArgumentError(message)
 
 
 def _json_arg(text: str, what: str):
@@ -1742,7 +1761,8 @@ def _bind_actions(args) -> list:
         return [{"action": "create_object", "table": args.table, "name": args.name}]
     if args.create and args.object and args.column:
         return [{"action": "create_attribute", "object": args.object, "column": args.column}]
-    if args.object and args.table and not (args.attribute or args.column):
+    object_binding = args.object and args.table
+    if object_binding and not (args.attribute or args.column):
         return [{"action": "bind_object", "object": args.object, "table": args.table}]
     if args.object and args.attribute and args.column:
         return [{"action": "bind_attribute", "object": args.object, "attribute": args.attribute, "column": args.column}]
@@ -1772,7 +1792,11 @@ def main(argv: list[str]) -> int:
     if not argv or argv[0] not in ("mode", "generate", "scan", "report", "decide", "mention", "bind"):
         _say(__doc__ or "", sys.stderr)
         return 2
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except _ArgumentError as error:
+        _say(json.dumps({"status": "error", "message": str(error)}, ensure_ascii=False))
+        return 2
     root = Path.cwd()
     if args.command == "mode":
         _say(json.dumps(project_mode(root), ensure_ascii=False))
@@ -1784,9 +1808,14 @@ def main(argv: list[str]) -> int:
     try:
         if args.command == "scan":
             result = scan(root)
-            result["items"] = [item for item in result["items"]
-                               if (not args.category or item["category"] == args.category)
-                               and (not args.reason or item["reason"] == args.reason)]
+            selected = []
+            for item in result['items']:
+                if args.category and item['category'] != args.category:
+                    continue
+                if args.reason and item['reason'] != args.reason:
+                    continue
+                selected.append(item)
+            result['items'] = selected
             output = result
         elif args.command == "report":
             output = {"status": "ok", **_report(root)}

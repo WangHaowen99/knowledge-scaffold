@@ -35,5 +35,5 @@ def capture(root: Path, reference: dict) -> str:
                     if not columns:
                         raise ValueError("empty table contract")
         return contracts.default().load("inherited_tables").snapshot(reference, tables)
-    except (OSError, KeyError, TypeError, AttributeError, UnicodeError, ValueError) as exc:
+    except (OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise WorkspaceError("公共版本的数据映射无法读取", 409, "dependency_metadata_unavailable") from exc

@@ -1495,8 +1495,12 @@ class AutobuildRunner:
         from ..session_host import exec_records
 
         def pending_handoffs():
-            return [(project_id, record["id"]) for project_id in exec_records.projects_with_records()
-                    for record in exec_records.all_records(project_id) if record.get("autobuild_handoff_pending")]
+            pending = []
+            for project_id in exec_records.projects_with_records():
+                for record in exec_records.all_records(project_id):
+                    if record.get('autobuild_handoff_pending'):
+                        pending.append((project_id, record['id']))
+            return pending
 
         self._pending_handoffs = set(await asyncio.to_thread(pending_handoffs))
         await self.retry_pending_handoffs()

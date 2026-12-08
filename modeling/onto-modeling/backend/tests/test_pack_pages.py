@@ -13,6 +13,7 @@ from app.api import deps
 from app.main import app
 from app.services import auth, pack_data
 from app.services.packs import builtin, ui
+from tests.artifact_process_policy import git_executable
 from tests.pack_helpers import make_pack
 from app.services.workspace import WorkspaceManager
 
@@ -139,7 +140,7 @@ def test_import_static_page_data_and_zip(page_env):
     assert len(entries['items']) == 4 and 'next_cursor' not in entries
     studio_rows = {row['key']: row for row in client.get(f'/api/v1/projects/{pid}/studio/entries').json()['items']}
     assert all(item['updated_at'] == studio_rows[item['key']]['updated_at'] for item in entries['items'])
-    before = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root)
+    before = subprocess.check_output([git_executable(), 'rev-parse', 'HEAD'], cwd=root, shell=False, timeout=60)
     value = {'items': ['synthetic']}
     saved = call(page_env, 'data.save', key='state', revision=0, value=value)
     assert saved.status_code == 200, saved.text
@@ -147,7 +148,7 @@ def test_import_static_page_data_and_zip(page_env):
     assert call(page_env, 'data.save', key='state', revision=1, value=value).status_code == 200
     assert call(page_env, 'data.get', key='state').json()['value'] == value
     assert (root / pack_data.data_rel('sample-view', 'state')).is_file()
-    assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root) == before
+    assert subprocess.check_output([git_executable(), 'rev-parse', 'HEAD'], cwd=root, shell=False, timeout=60) == before
     downloaded = call(page_env, 'files.download', name='rules.zip', items=[
         {'kind': 'rule', 'key': 'rule_0001', 'as': 'alpha/beta/rule_0001.md'},
         {'kind': 'rule', 'key': 'rule_0002', 'as': 'alpha/beta/rule_0002.md'},

@@ -230,33 +230,35 @@ class Store:
 
 def _extract(data: bytes, staging: Path) -> None:
     """只收普通文件和目录，不许绝对路径、`..`、链接、设备文件；文件数、解压后大小有上限。"""
+    if len(data) > MAX_TAR_BYTES:
+        raise SpecError("插件包超过大小上限")
     try:
-        archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
+        # Only uncompressed tar is accepted. Bound members while reading rather
+        # than allocating the complete member list before checking its size.
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r|") as archive:
+            total = 0
+            for count, member in enumerate(archive, 1):
+                if count > MAX_MEMBERS:
+                    raise SpecError(f"插件包超过 {MAX_MEMBERS} 个文件")
+                parts = Path(member.name).parts
+                invalid_root = member.name.startswith(("/", "\\")) or not parts
+                if invalid_root or ".." in parts or any(":" in part for part in parts):
+                    raise SpecError(f"不允许的路径：{member.name[:100]}")
+                if member.isdir():
+                    (staging / member.name).mkdir(parents=True, exist_ok=True)
+                    continue
+                if not member.isreg():
+                    raise SpecError(f"不允许的文件类型：{member.name[:100]}")
+                total += member.size
+                if member.size < 0 or total > MAX_EXPANDED_BYTES:
+                    raise SpecError("插件包解压后超过上限")
+                path = staging / member.name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as source, path.open("wb") as handle:
+                    shutil.copyfileobj(source, handle)
+                os.chmod(path, 0o644)
     except tarfile.TarError:
-        raise SpecError("插件包不是 tar") from None
-    with archive:
-        members = archive.getmembers()
-        if len(members) > MAX_MEMBERS:
-            raise SpecError(f"插件包超过 {MAX_MEMBERS} 个文件")
-        total = 0
-        for member in members:
-            parts = Path(member.name).parts
-            if member.name.startswith(("/", "\\")) or not parts or ".." in parts or any(":" in part for part in parts):
-                raise SpecError(f"不允许的路径：{member.name[:100]}")
-            if member.isdir():
-                (staging / member.name).mkdir(parents=True, exist_ok=True)
-                continue
-            if not member.isreg():
-                raise SpecError(f"不允许的文件类型：{member.name[:100]}")
-            total += member.size
-            if total > MAX_EXPANDED_BYTES:
-                raise SpecError("插件包解压后超过上限")
-            path = staging / member.name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            source = archive.extractfile(member)
-            with source, open(path, "wb") as handle:
-                shutil.copyfileobj(source, handle)
-            os.chmod(path, 0o644)
+        raise SpecError("插件包不是有效 tar") from None
     if not (staging / "manifest.yaml").is_file():
         raise SpecError("插件包缺少 manifest.yaml")
 
