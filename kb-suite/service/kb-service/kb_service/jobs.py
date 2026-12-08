@@ -13,6 +13,7 @@ import asyncpg
 
 from . import db
 from .config import get_settings
+from .job_control import Defer
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +53,6 @@ class RetryLater(Exception):
 
 class Abandon(Exception):
     """Raise from a handler when the job is obsolete; marks it done."""
-
-
-class Defer(Exception):
-    """Raise when the job cannot run yet (e.g. a lock is busy); requeued without using an attempt."""
-
-    def __init__(self, delay_s: float = 15.0) -> None:
-        super().__init__(f"deferred {delay_s}s")
-        self.delay_s = delay_s
 
 
 @dataclass

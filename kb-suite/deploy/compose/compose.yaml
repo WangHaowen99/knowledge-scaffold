@@ -439,10 +439,21 @@ services:
       WEKNORA_API_BASE: ${WEKNORA_API_BASE:-http://weknora-app:8080/api/v1}
       WEKNORA_ADAPTER_KEY: ${KBGW_WEKNORA_ADAPTER_KEY:-}
       WEKNORA_ID_PREFIX: wk_
+      WEKNORA_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
+      WEKNORA_MINERU_URL: ${KBS_MINERU_API_URL:-}
+      WEKNORA_MINERU_MODE: ${KBS_MINERU_BACKEND:-pipeline}
+      KBS_LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      KBS_LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      KBS_ASR_ENABLED: ${KBS_ASR_ENABLED:-false}
+      KBS_ASR_API_URL: ${KBS_ASR_API_URL:-}
+      KBS_ASR_API_KEY: ${KBS_ASR_API_KEY:-}
+      KBS_ASR_MODEL: ${KBS_ASR_MODEL:-whisper-1}
+      KBS_ASR_TIMEOUT_S: ${KBS_ASR_TIMEOUT_S:-900}
+      KBS_ASR_CONCURRENCY: ${KBS_ASR_CONCURRENCY:-1}
       # hosts WeKnora may reach only for MinerU: the adapter refuses URL imports that point there
       WEKNORA_PARSE_ONLY_HOSTS: ${KBS_MINERU_SSRF_ALLOW:-host.docker.internal}
     volumes:
-      # the MinerU setting kb-gateway hands over
+      # parser settings and original media for previews
       - weknora-adapter-state:/data
     extra_hosts:
       - host.docker.internal:host-gateway
@@ -519,6 +530,8 @@ services:
       DA_KB_LABEL: DA 知识管线（平台）
       # pdf, docx, pptx (and doc, ppt through LibreOffice) need MinerU
       DA_KB_EXTRA_FILE_TYPES: ${DAP_EXTRA_FILE_TYPES:-}
+      # single upload cap; DA itself takes media up to 500 MB, the file streams through the adapter
+      DA_KB_MAX_FILE_MB: ${DAP_MAX_FILE_MB:-500}
       DA_KB_UPLOAD_DIR: /tmp/dap-adapter-uploads
       # the MinerU setting kb-gateway hands over goes into settings.mineru_config, which the platform
       # reads before every parse; until then the platform's own DAP_MINERU_* apply
@@ -608,10 +621,23 @@ services:
       OJW_ADAPTER_KEY: ${KBGW_OJW_ADAPTER_KEY:-}
       OJW_ID_PREFIX: ojw_
       OJW_UPLOAD_DIR: /tmp/ojw-adapter-uploads
+      OJW_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
+      OJW_MINERU_URL: ${KBS_MINERU_API_URL:-}
+      OJW_MINERU_MODE: ${KBS_MINERU_BACKEND:-pipeline}
+      KBS_LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
+      KBS_LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      KBS_ASR_ENABLED: ${KBS_ASR_ENABLED:-false}
+      KBS_ASR_API_URL: ${KBS_ASR_API_URL:-}
+      KBS_ASR_API_KEY: ${KBS_ASR_API_KEY:-}
+      KBS_ASR_MODEL: ${KBS_ASR_MODEL:-whisper-1}
+      KBS_ASR_TIMEOUT_S: ${KBS_ASR_TIMEOUT_S:-900}
+      KBS_ASR_CONCURRENCY: ${KBS_ASR_CONCURRENCY:-1}
     volumes:
       - ojw-token:/token:ro
-      # which original-file artifact each uploaded document has in OJW
+      # which original-file artifact each uploaded document has in OJW, plus parser settings and media originals
       - ojw-adapter-state:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
     depends_on:
       ojw-knora:
         condition: service_healthy

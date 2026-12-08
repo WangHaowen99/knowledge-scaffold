@@ -357,7 +357,8 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
         task.signal.addEventListener('abort', showCancelled, { once: true });
         try {
           await task.run(async (signal) => {
-            const refused = unsupportedType(file.name, backend?.file_types);
+            const refused = unsupportedType(file.name, backend?.file_types, backend?.features.includes('media.settings'),
+              backend?.features.includes('mineru.settings'));
             if (refused) throw new Error(refused);
             return uploadFile(
               kb.id,
@@ -395,7 +396,7 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
         if ((ok || unknown) && currentKb.current === kb.id) uploaded.current();
       }
     },
-    [kb, backend?.file_types, overrides, maxMb, notify],
+    [kb, backend?.file_types, backend?.features, overrides, maxMb, notify],
   );
 
   const dismiss = useCallback((id: number) => setUploads((cur) => cur.filter((u) => u.id !== id)), []);
@@ -609,12 +610,20 @@ export function UploadTray({ uploader }: { uploader: Uploader }) {
                 </span>
                 {u.error ? (
                   <>
-                    <span className={u.unconfirmed || u.cancelled ? 'upload-tray-warn' : 'upload-tray-bad'} title={u.error}>
-                      {u.cancelled ? '已取消' : u.unconfirmed ? '待核对' : u.error}
-                    </span>
+                    {u.cancelled ? (
+                      <span className="upload-tray-warn" title={u.error}>
+                        已取消
+                      </span>
+                    ) : u.unconfirmed ? (
+                      <span className="upload-tray-warn" title={u.error}>
+                        待核对
+                      </span>
+                    ) : null}
                     <button className="link-btn upload-tray-remove" onClick={() => dismiss(u.id)}>
                       移除
                     </button>
+                    {/* the reason on a line of its own, whole: it often says what to do */}
+                    {u.unconfirmed || u.cancelled ? null : <span className="upload-tray-bad">{u.error}</span>}
                   </>
                 ) : u.done ? (
                   <Badge tone="success">已上传</Badge>

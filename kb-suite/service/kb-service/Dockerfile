@@ -7,6 +7,9 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
     PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
+RUN apt-get update -qq \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml ./
 RUN pip install --no-cache-dir \
       "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30,<1.0" "asyncpg>=0.29,<0.31" "httpx>=0.27,<1.0" \

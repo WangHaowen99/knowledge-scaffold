@@ -9,6 +9,9 @@ const CATEGORIES: [string, string[]][] = [
   ['Markdown', ['md', 'markdown']],
   ['TXT', ['txt', 'text']],
   ['HTML', ['html', 'htm', 'mhtml']],
+  ['图片', ['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'gif', 'webp']],
+  ['音频', ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma']],
+  ['视频', ['mp4', 'avi', 'mov', 'mkv', 'webm', 'flv', 'wmv']],
 ];
 
 /** What can be uploaded, by category: only categories the backend declares, 等 when it takes more than those. */

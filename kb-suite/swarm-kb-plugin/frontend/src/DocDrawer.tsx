@@ -15,7 +15,7 @@ import { usePolling } from './usePolling';
 import { errorText, useToast } from './toast';
 import type { ChunkItem, DocumentItem } from './types';
 import { Badge, Button, Empty, Menu, Spinner, Tabs, useConfirm } from './ui';
-import { ViewPane } from './views';
+import { PlainText, SlotView, ViewPane, textOf, useViewContent } from './views';
 
 type View = DocView;
 
@@ -260,6 +260,12 @@ export default function DocDrawer({
   const exportFormats = offers(scope?.kb, 'documents.export') ? scope?.backend?.export_formats ?? [] : [];
   const [doc, setDoc] = useState<DocumentItem | null>(null);
   const [view, setView] = useState<View>(initialFocus ? 'content' : 'summary');
+  // views shown inside another tab (contract 9.3 slot): another format of the text, more about the original
+  const contentVariant = docViews.find((v) => v.slot === 'content');
+  const fileSlots = docViews.filter((v) => v.slot === 'file');
+  const [contentFormat, setContentFormat] = useState<'base' | 'variant'>('base');
+  // names the views gave themselves for this document (DA's 原始 L2 that fell back to the full text)
+  const [viewLabels, setViewLabels] = useState<Record<string, string | null>>({});
   const [focus, setFocus] = useState<Focus | undefined>(initialFocus);
   const ranged = offers(scope?.kb, 'documents.file.range');
   const [content, setContent] = useState<string | null>(null);
@@ -287,32 +293,44 @@ export default function DocDrawer({
     setContent(null);
     setChunks([]);
     setChunkTotal(0);
+    setContentFormat('base');
+    setViewLabels({});
     return () => releaseFile(docId);
   }, [docId]);
 
   // a new place to show (from the caller, or a chunk's 定位)
   useEffect(() => {
     setFocus(initialFocus);
-    if (initialFocus) setView('content');
+    if (initialFocus) {
+      setView('content');
+      // a place to show is marked in the Markdown text, not in another format of it
+      setContentFormat('base');
+    }
   }, [initialFocus]);
 
   const showsFile = Boolean(doc && can('documents.file') && canPreview(doc));
+  // a backend that shows no chunks (DA): no chunk tab, no chunk boxes over the original
+  const hiddenTabs = scope?.backend?.hide_tabs ?? [];
+  const showsChunks = !hiddenTabs.includes('chunks');
   // a card opens on the original file when it can show it, else on the chunks of a parsed document
   const opened = useRef<string | null>(null);
   useEffect(() => {
     if (!card || !doc || opened.current === doc.id) return;
     opened.current = doc.id;
-    if (!focus) setView(showsFile ? 'file' : doc.parse_status === 'completed' ? 'chunks' : 'summary');
-  }, [card, doc, focus, showsFile]);
+    if (!focus) setView(showsFile ? 'file' : doc.parse_status === 'completed' && showsChunks ? 'chunks' : 'summary');
+  }, [card, doc, focus, showsFile, showsChunks]);
   // once the document is known, the place goes to the original file when it can show it there
   useEffect(() => {
-    if (doc && focus) setView(focusView(focus, previewKind(doc.file_type), showsFile));
+    if (!doc || !focus) return;
+    setView(focusView(focus, previewKind(doc.file_type), showsFile));
+    setContentFormat('base');
   }, [doc?.id, focus, showsFile]);
 
   const busy = doc ? statusOf(doc).busy || enrichBusy(doc) : false;
   usePolling(loadDoc, busy ? 3000 : 15000);
 
   const completed = doc?.parse_status === 'completed';
+  const variantText = textOf(useViewContent(contentVariant, docId, view === 'content' && completed))?.text ?? null;
   // question generation is a knowledge base setting (kb-service); with it off a regeneration would do nothing
   const kbConfig = scope?.kb && nativeConfig(scope.kb) ? scope.kb.config : null;
   const questionsOff = Boolean(kbConfig && (!kbConfig.questions?.enabled || kbConfig.indexing?.rag_enabled === false));
@@ -329,7 +347,7 @@ export default function DocDrawer({
   const [boxChunks, setBoxChunks] = useState<ChunkItem[] | null>(null);
   const [picked, setPicked] = useState<string | null>(pickChunk ?? null);
   useEffect(() => setPicked(pickChunk ?? null), [pickChunk]);
-  const wantBoxes = card && view === 'file' && completed && previewKind(doc?.file_type) === 'pdf';
+  const wantBoxes = card && showsChunks && view === 'file' && completed && previewKind(doc?.file_type) === 'pdf';
   useEffect(() => {
     if (!wantBoxes || boxChunks !== null) return undefined;
     let live = true;
@@ -456,6 +474,8 @@ export default function DocDrawer({
     chunkCount: doc?.chunk_count,
     labels: scope?.backend?.tab_labels,
     views: docViews,
+    viewLabels,
+    hidden: hiddenTabs,
   });
   const exportMenu =
     exportFormats.length === 1 ? (
@@ -655,8 +675,22 @@ export default function DocDrawer({
             </div>
           ) : (
             <>
-              <Markdown text={shown.text} highlight={shown.highlight} />
-              {shown.truncated ? (
+              {contentVariant && variantText ? (
+                <div className="format-switch">
+                  <Tabs<'base' | 'variant'>
+                    variant="pill"
+                    value={contentFormat}
+                    onChange={setContentFormat}
+                    items={[
+                      { key: 'base', label: contentVariant.base_label || '正文' },
+                      { key: 'variant', label: contentVariant.label },
+                    ]}
+                  />
+                </div>
+              ) : null}
+              {contentFormat === 'variant' && variantText ? <PlainText text={variantText} /> : null}
+              {contentFormat === 'variant' && variantText ? null : <Markdown text={shown.text} highlight={shown.highlight} />}
+              {shown.truncated && !(contentFormat === 'variant' && variantText) ? (
                 <div className="muted" style={{ marginTop: 12 }}>
                   {shown.firstLine > 1
                     ? `正文共 ${content.length.toLocaleString()} 字，这里显示定位处附近。`
@@ -690,6 +724,7 @@ export default function DocDrawer({
             <FileView doc={doc} ranged={ranged} focus={focus} />
           )
         ) : null}
+        {view === 'file' && showsFile ? fileSlots.map((v) => <SlotView key={v.id} view={v} docId={docId} />) : null}
         {view === 'chunks' ? (
           !completed ? (
             <Empty title="文档还没有处理完成" />
@@ -719,7 +754,12 @@ export default function DocDrawer({
         {docViews
           .filter((v) => view === `view:${v.id}`)
           .map((v) => (
-            <ViewPane key={v.id} view={v} target={{ doc_id: docId }} />
+            <ViewPane
+              key={v.id}
+              view={v}
+              target={{ doc_id: docId }}
+              onLabel={(label) => setViewLabels((cur) => (cur[v.id] === label ? cur : { ...cur, [v.id]: label }))}
+            />
           ))}
         {view === 'info' ? (
           <dl className="info-grid">

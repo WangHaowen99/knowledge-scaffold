@@ -48,6 +48,7 @@ class V11Provider(FakeProvider):
             return self._json({"contract": "knowledge-provider/v1", "role": "base",
                                "provider": {"type": "v11", "version": "1"}, "features": self.features,
                                "actions": ACTIONS, "views": VIEWS, "tab_labels": {"summary": "L0 摘要"},
+                               "hide_tabs": ["chunks", "info"],
                                "settings_schema": SETTINGS_SCHEMA,
                                "search_options_schema": SEARCH_OPTIONS, "export_formats": ["md", "json"]})
         record = (request.method, path, {"params": dict(request.url.params), "headers": dict(request.headers),
@@ -116,12 +117,13 @@ def test_backend_summary_carries_declarations(v11):
     items = {b["id"]: b for b in client.get("/v1/backends", headers=auth()).json()["items"]}
     assert items["v"]["actions"] == ACTIONS
     assert items["v"]["views"] == VIEWS and items["v"]["tab_labels"] == {"summary": "L0 摘要"}
+    assert items["v"]["hide_tabs"] == ["chunks", "info"]
     assert items["v"]["settings_schema"] == SETTINGS_SCHEMA
     assert items["v"]["search_options_schema"] == SEARCH_OPTIONS
     assert items["v"]["export_formats"] == ["md", "json"]
     # a backend without these features declares nothing
     assert items["kbs"]["actions"] == [] and items["kbs"]["settings_schema"] is None
-    assert items["kbs"]["tab_labels"] is None
+    assert items["kbs"]["tab_labels"] is None and items["kbs"]["hide_tabs"] == []
 
 
 def test_declared_actions_are_forwarded_with_params(v11):

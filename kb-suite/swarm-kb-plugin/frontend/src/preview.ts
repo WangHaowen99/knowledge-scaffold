@@ -1,15 +1,24 @@
 // Original-file preview and evidence location: pure decisions, no imports (node tests load this file directly).
 
-export type PreviewKind = 'pdf' | 'image' | 'audio' | 'video' | 'docx' | 'none';
+export type PreviewKind = 'pdf' | 'image' | 'audio' | 'video' | 'docx' | 'pptx' | 'sheet' | 'csv' | 'html' | 'text' | 'none';
 
 /** Files above this are offered for download only; nothing bigger is assembled in the page. */
 export const MAX_PREVIEW_BYTES = 200 * 1024 * 1024;
 /** One `docs.file_range` call. */
 export const RANGE_BYTES = 8 * 1024 * 1024;
+/** CSV and HTML are parsed whole in the page: bigger ones are offered for download (DA's limit). */
+export const WHOLE_TEXT_MAX_BYTES = 10 * 1024 * 1024;
+/** Text and Markdown are read this much at a time, 「加载下一段」 for more (DA's step). */
+export const TEXT_STEP_BYTES = 256 * 1024;
 
 const BY_EXT: Record<string, PreviewKind> = {
   pdf: 'pdf',
   docx: 'docx',
+  pptx: 'pptx',
+  xlsx: 'sheet', xls: 'sheet',
+  csv: 'csv',
+  html: 'html', htm: 'html',
+  md: 'text', markdown: 'text', txt: 'text',
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image', svg: 'image', avif: 'image',
   mp3: 'audio', wav: 'audio', m4a: 'audio', aac: 'audio', ogg: 'audio', oga: 'audio', flac: 'audio', opus: 'audio',
   mp4: 'video', webm: 'video', mov: 'video', m4v: 'video', ogv: 'video',
@@ -22,6 +31,10 @@ export function previewKind(fileType: string | null | undefined, contentType?: s
   const ct = (contentType ?? '').toLowerCase().split(';')[0].trim();
   if (ct === 'application/pdf') return 'pdf';
   if (ct === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (ct === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'pptx';
+  if (ct === 'text/csv') return 'csv';
+  if (ct === 'text/html') return 'html';
+  if (ct === 'text/markdown' || ct === 'text/plain') return 'text';
   for (const kind of ['image', 'audio', 'video'] as const) if (ct.startsWith(`${kind}/`)) return kind;
   return 'none';
 }
@@ -37,6 +50,9 @@ export function blobType(fileType: string | null | undefined, contentType: strin
     aac: 'audio/aac', ogg: 'audio/ogg', oga: 'audio/ogg', flac: 'audio/flac', opus: 'audio/opus', mp4: 'video/mp4',
     webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/mp4', ogv: 'video/ogg',
     docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel',
+    csv: 'text/csv', html: 'text/html', htm: 'text/html', md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain',
   };
   return known[ext] ?? 'application/octet-stream';
 }
@@ -309,4 +325,11 @@ export function textWindow(text: string, limit: number, line?: number): { text: 
   let end = Math.min(text.length, start + limit);
   if (end < text.length) end = text.lastIndexOf('\n', end) > start ? text.lastIndexOf('\n', end) : end;
   return { text: text.slice(start, end), firstLine: text.slice(0, start).split('\n').length, truncated: true };
+}
+
+/** Where the next text step starts after reading `received` bytes from `begin`; null at the end of the file. */
+export function nextTextOffset(begin: number, received: number, total: number | null): number | null {
+  const next = begin + received;
+  if (total !== null) return next < total ? next : null;
+  return received >= TEXT_STEP_BYTES ? next : null;
 }

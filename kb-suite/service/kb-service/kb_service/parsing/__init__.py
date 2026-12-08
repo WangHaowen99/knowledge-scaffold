@@ -15,6 +15,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from ..config import Settings, get_settings
+from ..job_control import Defer
+from ..media_settings import MediaService
 from ..mineru_settings import Mineru, from_deployment
 
 
@@ -62,6 +64,7 @@ IMAGE_TYPES = {"jpg", "jpeg", "png", "gif", "bmp", "tiff", "webp"}
 MINERU_IMAGE_TYPES = IMAGE_TYPES | {"tif"}
 MINERU_DOC_TYPES = {"pdf"}
 AUDIO_TYPES = {"mp3", "wav", "flac", "aac", "ogg", "m4a", "wma"}
+VIDEO_TYPES = {"mp4", "avi", "mov", "mkv", "webm", "flv", "wmv"}
 
 
 def mineru_types(settings: Settings, mineru: Mineru | None = None) -> set[str]:
@@ -77,20 +80,30 @@ def mineru_types(settings: Settings, mineru: Mineru | None = None) -> set[str]:
     return wanted & (MINERU_IMAGE_TYPES | MINERU_DOC_TYPES)
 
 
-def supported_types(settings: Settings, mineru: Mineru | None = None) -> set[str]:
+def supported_types(settings: Settings, mineru: Mineru | None = None, asr: MediaService | None = None,
+                    video: MediaService | None = None) -> set[str]:
+    """``asr`` / ``video``: the speech-to-text and video-understanding services in effect
+    (``media_settings.current``); without them the deployment's KBS_ASR_* decide."""
+
+    from ..media_settings import from_deployment as media_deployment
+
+    asr = asr or media_deployment("asr", settings)
     types = TEXT_TYPES | TABLE_TYPES | NATIVE_SHEET_TYPES | JSON_TYPES | DOCREADER_TYPES
     types |= mineru_types(settings, mineru) & MINERU_IMAGE_TYPES
-    if settings.asr_enabled:
+    if asr.usable:
         types |= AUDIO_TYPES
+    if asr.usable or (video is not None and video.usable):
+        types |= VIDEO_TYPES
     return types
 
 
 async def current_supported_types() -> set[str]:
-    """The file types kb-service takes now: images only while MinerU is on."""
+    """The file types kb-service takes now: images while MinerU is on, audio and video while their services are."""
 
+    from ..media_settings import current as media_current
     from ..mineru_settings import current
 
-    return supported_types(get_settings(), await current())
+    return supported_types(get_settings(), await current(), await media_current("asr"), await media_current("video"))
 
 _slots: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
 
@@ -113,9 +126,7 @@ async def service_slot(name: str, limit: int, wait_s: float):
         async with asyncio.timeout(wait_s):
             await gate.acquire()
     except TimeoutError:
-        from .. import jobs
-
-        raise jobs.Defer(30) from None
+        raise Defer(30) from None
     try:
         yield
     finally:
@@ -199,23 +210,37 @@ async def parse_file(file_name: str, data: bytes, engine_rules: dict[str, str] |
     from . import native
     from .docreader_client import read_file
 
+    from ..media_settings import current as media_current
     from ..mineru_settings import current
 
     settings = get_settings()
     file_type = file_type_of(file_name)
     check_container(file_type, data)
     engine = (engine_rules or {}).get(file_type) or "auto"
-    mineru = await current()
-    ocr_types = mineru_types(settings, mineru)
-    if file_type in ocr_types & MINERU_IMAGE_TYPES:
+    # Workers run separately from the API that just accepted this file. A preceding job may have
+    # cached the old (disabled) setting, so read the settings used by this job from the database.
+    mineru = await current(fresh=True) if file_type in MINERU_IMAGE_TYPES | MINERU_DOC_TYPES else None
+    ocr_types = mineru_types(settings, mineru) if mineru else set()
+    if file_type in MINERU_IMAGE_TYPES:
         from .mineru_client import read_image
 
+        if file_type not in ocr_types:
+            code = "unsupported_without_ocr" if file_type in IMAGE_TYPES else "unsupported_type"
+            raise ParseError(code, f"请在解析组件中开启 MinerU，并确认允许识别 .{file_type} 图片")
         result = await read_image(file_name, data, mineru)
-    elif settings.asr_enabled and file_type in AUDIO_TYPES:
+    elif file_type in AUDIO_TYPES:
         from .asr_client import transcribe
 
-        result = await transcribe(file_name, data)
-    elif engine != "auto" and file_type not in IMAGE_TYPES:
+        asr = await media_current("asr", fresh=True)
+        if not asr.usable:
+            raise ParseError("unsupported_type", "音频要先在「解析组件」里开启语音转写")
+        result = await transcribe(file_name, data, asr)
+    elif file_type in VIDEO_TYPES:
+        from .video_client import read_video
+
+        result = await read_video(file_name, data, await media_current("video", fresh=True),
+                                  await media_current("asr", fresh=True))
+    elif engine != "auto":
         result = await read_file(file_name, file_type, data, engine=engine)
     elif file_type in TEXT_TYPES:
         result = native.read_text(data)
@@ -227,11 +252,6 @@ async def parse_file(file_name: str, data: bytes, engine_rules: dict[str, str] |
         result = native.read_json(data)
     elif file_type in DOCREADER_TYPES:
         result = await read_file(file_name, file_type, data)
-    elif file_type in IMAGE_TYPES:
-        raise ParseError(
-            "unsupported_without_ocr",
-            "图片需要 OCR 或 VLM 才能入库，当前版本未接入",
-        )
     else:
         raise ParseError("unsupported_type", f"不支持的文件类型: .{file_type or '?'}")
     if file_type in ocr_types & MINERU_DOC_TYPES:

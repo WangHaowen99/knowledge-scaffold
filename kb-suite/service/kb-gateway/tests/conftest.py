@@ -42,6 +42,8 @@ class FakeProvider:
         self.parts: dict[int, bytes] = {}
         self.mineru = {"enabled": False, "api_url": "", "mode": "pipeline", "source": "deployment",
                        "status": {"available": False, "version": None, "message": "没有配置 MinerU 地址"}}
+        self.media = {kind: {"enabled": False, "api_url": "", "model": "", "api_key": "", "source": "deployment",
+                             "status": {"available": False, "message": "未开启"}} for kind in ("asr", "video")}
 
     @staticmethod
     def _json(data, status: int = 200) -> httpx.Response:
@@ -62,8 +64,16 @@ class FakeProvider:
                                                    "params": dict(request.url.params)}))
         doc_match = re.match(r"^/v1/documents/([^/]+)(/.*)?$", path)
         if path == "/v1/capabilities":
+            file_types = ["md"]
+            if self.mineru["enabled"]:
+                file_types.append("png")
+            if self.media["asr"]["enabled"]:
+                file_types.append("wav")
+            if self.media["asr"]["enabled"] or self.media["video"]["enabled"]:
+                file_types.append("mp4")
             return self._json({"contract": "knowledge-provider/v1", "role": self.role,
                                "provider": {"type": self.type, "version": "1"}, "features": self.features,
+                               "file_types": file_types,
                                "limits": {"max_upload_mb": 5}, "config_schema": None})
         if path == "/v1/mineru" and "mineru.settings" in self.features:
             if request.method == "PUT":
@@ -72,6 +82,15 @@ class FakeProvider:
             return self._json(self.mineru)
         if path == "/v1/mineru/test" and "mineru.settings" in self.features:
             return self._json({"available": True, "version": "3.4.5", "message": None, "asked": body["api_url"]})
+        if path.startswith("/v1/media/") and "media.settings" in self.features:
+            kind = path.split("/")[3]
+            if path.endswith("/test"):
+                return self._json({"available": True, "message": None, "asked": body["api_url"], "key": body["api_key"],
+                                   "model": body.get("model")})
+            if request.method == "PUT":
+                self.media[kind] = {**body, "api_key": "******" if body["api_key"] else "", "source": "settings",
+                                    "status": {"available": body["enabled"], "message": None}}
+            return self._json(self.media[kind])
         if path == "/v1/kbs" and request.method == "GET":
             return self._json({"items": list(self.kbs.values())})
         if path == "/v1/kbs" and request.method == "POST":

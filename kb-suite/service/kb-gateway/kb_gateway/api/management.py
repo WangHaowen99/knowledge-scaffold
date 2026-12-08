@@ -11,7 +11,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
-from .. import mineru, mineru_trial, notes, ops
+from .. import media, mineru, mineru_trial, notes, ops
 from ..access import MANAGE, READ, WRITE as ACCESS_WRITE
 from ..auth import CAP_INGEST, CAP_MANAGE, CAP_RETRIEVE, AuthError, Principal, default_scope
 from ..authz import CONFIGURE, CREATE, DELETE, EXPORT, META, RETRIEVE, VIEW, WRITE
@@ -22,6 +22,8 @@ from ..request_context import RestRoute
 from ..upload_sessions import finish_ingest, normalize_folder
 
 router = APIRouter(prefix="/v1", route_class=RestRoute)
+# WeKnora extracts and describes frames before it can hand the Markdown to its indexer.
+FILE_INGEST_TIMEOUT_S = 3600.0
 
 
 def _relay(response) -> Response:
@@ -228,7 +230,7 @@ async def upload_doc(
             _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents", "ingest.file",
             files={"file": (file.filename or "upload", data, file.content_type or "application/octet-stream")},
             data={"folder_path": folder_path, "process_overrides": process_overrides},
-            timeout=httpx.Timeout(None, connect=10),
+            timeout=httpx.Timeout(FILE_INGEST_TIMEOUT_S, connect=10),
         ))
 
 
@@ -480,7 +482,7 @@ async def complete_upload(upload_id: str, request: Request,
     async with state().uploads.ingest(admission):
         response = await finish_ingest(_forward(
             _kb(upload_id), "POST", f"/v1/uploads/{upload_id}/complete", "uploads",
-            timeout=httpx.Timeout(None, connect=10),
+            timeout=httpx.Timeout(FILE_INGEST_TIMEOUT_S, connect=10),
         ))
         state().uploads.check(admission)
         state().upload_scopes.forget(upload_id)
@@ -767,6 +769,47 @@ async def check_mineru_mode(request: Request, principal: Principal = Depends(nee
     if mode not in mineru.MODES:
         raise UpstreamError(400, "bad_request", f"解析模式只能是 {' / '.join(mineru.MODES)}")
     return {"api_url": url, **await mineru_trial.trial(url, mode, state().mineru_checks, fresh=bool(body.get("fresh")))}
+
+
+# the deployment's speech-to-text and video-understanding settings (contract 9.10), handed over like MinerU's
+@router.get("/media/{kind}")
+async def get_media(kind: str, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    """What the page opens on, without asking any backend: the saved setting (key masked)."""
+
+    kind = media.check_kind(kind)
+    return {"kind": kind, "saved": media.masked(state().media.load(kind)), "backends": media.brief(registry())}
+
+
+@router.get("/media/{kind}/status")
+async def get_media_status(kind: str, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    """Each backend's setting in effect and whether it reaches the service now (asks every backend)."""
+
+    return {"backends": await media.current(registry(), media.check_kind(kind))}
+
+
+@router.put("/media/{kind}")
+async def put_media(kind: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    _require_admin(principal)
+    kind = media.check_kind(kind)
+    setting = media.check(kind, await request.json(), state().media.load(kind))
+    state().media.save(kind, setting)
+    return {"kind": kind, "saved": media.masked(setting), "backends": await media.apply(registry(), kind, setting)}
+
+
+@router.post("/media/{kind}/test")
+async def test_media(kind: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+    _require_admin(principal)
+    kind = media.check_kind(kind)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise UpstreamError(400, "bad_request", "请求体必须是对象")
+    url = media.check_url(body.get("api_url"), media.KINDS[kind])
+    key = body.get("api_key") if isinstance(body.get("api_key"), str) else ""
+    if key == media.MASK:
+        key = (state().media.load(kind) or {}).get("api_key") or ""
+    model = str(body.get("model") or "").strip()[:media.MAX_MODEL_CHARS]
+    return {"api_url": url, "tested_at": int(time.time()),
+            "backends": await media.test(registry(), kind, url, key, model)}
 
 
 @router.get("/evidence/{anchor_id}")

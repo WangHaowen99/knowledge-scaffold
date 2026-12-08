@@ -144,18 +144,22 @@ class _Session:
 async def _run(settings: Settings, base: str, file_name: str, data: bytes, backend: str) -> tuple[dict, str]:
     # parse_method=ocr: a scan with a thin text layer (page numbers, a watermark)
     # would otherwise be read as a text PDF and come back just as empty.
+    # image_analysis=true (with effort=high for hybrid, since medium disables it) lets
+    # VLM/hybrid backends extract text and values from charts/figures inside images or scans.
     form = {
         "backend": backend,
         "parse_method": "ocr",
         "lang_list": "ch",
         "formula_enable": "true",
         "table_enable": "true",
-        "image_analysis": "false",
+        "image_analysis": "true",
         "return_md": "true",
         "return_content_list": "true",
         "return_middle_json": "false",
         "return_images": "false",
     }
+    if backend.startswith("hybrid"):
+        form["effort"] = "high"
     async with httpx.AsyncClient(transport=_transport, trust_env=False) as client:
         session = _Session(client, base, settings.mineru_timeout_s)
         resp = await session.call("POST", "/tasks", _SUBMIT_TIMEOUT_S, data=form, files={"files": (file_name, data)})

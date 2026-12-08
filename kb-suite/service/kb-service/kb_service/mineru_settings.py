@@ -14,10 +14,8 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-import asyncpg
 import httpx
 
-from . import db
 from .config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -72,10 +70,14 @@ def from_saved(value: dict) -> Mineru:
     return Mineru(bool(value.get("enabled")), str(value.get("api_url") or ""), mode, BACKENDS[mode], "settings")
 
 
-async def _saved() -> dict | None:
+async def _saved(fresh: bool) -> dict | None:
+    import asyncpg
+
+    from . import db
+
     global _cache
     now = time.monotonic()
-    if _cache is not None and now - _cache[0] < TTL_S:
+    if not fresh and _cache is not None and now - _cache[0] < TTL_S:
         return _cache[1]
     try:
         pool = db.pool()
@@ -92,12 +94,14 @@ async def _saved() -> dict | None:
     return value
 
 
-async def current() -> Mineru:
-    saved = await _saved()
+async def current(*, fresh: bool = False) -> Mineru:
+    saved = await _saved(fresh)
     return from_saved(saved) if saved is not None else from_deployment()
 
 
 async def save(setting: dict) -> Mineru:
+    from . import db
+
     global _cache
     async with db.pool().acquire() as conn:
         await conn.execute(

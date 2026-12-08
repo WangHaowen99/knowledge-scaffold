@@ -68,11 +68,14 @@ METHODS = (
     "wiki.finalize",
     # the deployment's MinerU setting, kept by kb-gateway for every knowledge backend
     "mineru.get", "mineru.status", "mineru.put", "mineru.test", "mineru.check",
+    # the speech-to-text and video-understanding settings, kept by kb-gateway the same way (kind: asr | video)
+    "media.get", "media.status", "media.put", "media.test",
     # contract section 9: declared actions, jobs, views, backend settings, evidence, ranges, export, folders
     "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put",
     "evidence.get", "docs.file_range", "docs.export", "folders.list", "folders.delete",
 )
 DECLARED_METHODS = frozenset(METHODS[METHODS.index("actions.run"):])
+MEDIA_KINDS = ("asr", "video")
 MAX_FILE_DOWNLOAD = 30 * 1024 * 1024
 MAX_RANGE = 8 * 1024 * 1024
 # ids travel in URL paths: anything that could leave the segment is refused (":" stays, anchors use it)
@@ -359,6 +362,23 @@ class KbManagerPlugin(ApplicationPluginExtension):
             body = {"api_url": str(params.get("api_url") or ""), "mode": str(params.get("mode") or ""),
                     "fresh": bool(params.get("fresh"))}
             return await self._call("POST", "/v1/mineru/check", json=body)
+        if method.startswith("media."):
+            kind = str(params.get("kind") or "")
+            if kind not in MEDIA_KINDS:
+                raise RpcError("bad_request", "kind 只能是 asr 或 video")
+            if method == "media.get":
+                return await self._call("GET", f"/v1/media/{kind}")
+            if method == "media.status":
+                return await self._call("GET", f"/v1/media/{kind}/status")
+            if method == "media.put":
+                body = {"enabled": params.get("enabled"), "api_url": str(params.get("api_url") or ""),
+                        "model": str(params.get("model") or ""), "api_key": str(params.get("api_key") or "")}
+                if not isinstance(body["enabled"], bool):
+                    raise RpcError("bad_request", "enabled 必须是 true 或 false")
+                return await self._call("PUT", f"/v1/media/{kind}", json=body)
+            body = {"api_url": str(params.get("api_url") or ""), "api_key": str(params.get("api_key") or ""),
+                    "model": str(params.get("model") or "")}
+            return await self._call("POST", f"/v1/media/{kind}/test", json=body, timeout=150)
         if method == "config.meta":
             query = {"backend": params["backend"]} if params.get("backend") else None
             return await self._call("GET", "/v1/config/meta", params=query)
@@ -446,7 +466,9 @@ class KbManagerPlugin(ApplicationPluginExtension):
                 headers={"Content-Type": "application/octet-stream"},
             )
         if method == "upload.complete":
-            return await self._call("POST", f"/v1/uploads/{_segment(params, 'upload_id')}/complete")
+            # The gateway allows an hour for a provider to finish parsing a media upload.
+            return await self._call("POST", f"/v1/uploads/{_segment(params, 'upload_id')}/complete",
+                                    timeout=httpx.Timeout(3660, connect=10))
         if method == "search":
             body = {
                 "query": _p(params, "query", required=True),

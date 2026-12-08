@@ -6,7 +6,7 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from .. import __version__, mineru
+from .. import __version__, media, mineru
 from ..auth import AuthError, KeyRing, parse_keys
 from ..authz import END_USER_TOKEN_REQUIRED_CODE, AuthzNotFound, AuthzUnavailable, EndUserTokenRequired
 from ..config import get_settings, load_backends
@@ -34,9 +34,13 @@ async def lifespan(app: FastAPI):
         set_state(app.state.gateway)
     registry = state().registry
     store = state().mineru
+    media_store = state().media
 
     async def hand_over(backend):
-        await mineru.hand_over(store, backend)
+        ocr_applied = await mineru.hand_over(store, backend)
+        media_applied = await media.hand_over(media_store, backend)
+        if ocr_applied or media_applied:
+            await backend.refresh()
 
     registry.on_ready.append(hand_over)
     await registry.refresh()

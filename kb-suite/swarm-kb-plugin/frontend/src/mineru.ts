@@ -49,6 +49,16 @@ export function statusLine(entry: BackendEntry, status: Status | undefined): { o
   return { ok: false, text: status.message || '连不上' };
 }
 
+/** The toast after 测试: every backend that uses MinerU reached it (with its version), or the first that did not and why. */
+export function connectivityToast(backends: BackendEntry[]): { ok: boolean; text: string } {
+  const used = backends.filter((b) => b.supported);
+  if (!used.length) return { ok: false, text: '没有知识后端使用 MinerU 设置' };
+  const failed = used.find((b) => b.error || !b.status?.available);
+  if (failed) return { ok: false, text: `连接失败：${failed.label}，${failed.error ?? failed.status?.message ?? '没有结果'}` };
+  const version = used.find((b) => b.status?.version)?.status?.version;
+  return { ok: true, text: `连接成功：${used.map((b) => b.label).join('、')}${version ? `（MinerU ${version}）` : ''}` };
+}
+
 /** "11-29 14:30" for a time kb-gateway recorded (seconds since the epoch). */
 export function when(seconds: number | undefined): string {
   if (!seconds) return '';

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import html
+import json
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -972,3 +973,58 @@ def window_anchors(text: str, doc_id: str, located: list[tuple[int, str, dict]],
             "section_title": (block.header_path[-1] if block and block.header_path else None),
         })
     return out
+
+
+# ---- document views (offering.VIEWS): DA's L2 and an image's recognition results ------------------------
+
+# DA's own cap on what an expand hands back (DA_EXPAND_MAX_CHARS)
+RAW_VIEW_MAX_CHARS = 2_000_000
+IMAGE_TYPES = {"png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp", "svg"}
+
+
+def capped(text: str, limit: int = RAW_VIEW_MAX_CHARS) -> str:
+    """``text`` cut at ``limit`` characters, saying so the way DA does."""
+
+    if len(text) <= limit:
+        return text
+    note = f"[内容过大，已截断：仅返回前 {limit} / 共 {len(text)} 字符。]"
+    return f"{text[:limit]}\n\n{note}"
+
+
+def raw_view(content: object, source: str | None) -> dict:
+    """「原始 L2」: DA's L2 as it comes, the parser JSON indented; the label says when it fell back to the full text."""
+
+    if not isinstance(content, str):
+        # a backend that hands the parser JSON back parsed
+        text = json.dumps(content, ensure_ascii=False, indent=2)
+    elif source == "raw_json":
+        try:
+            text = json.dumps(json.loads(content), ensure_ascii=False, indent=2)
+        except ValueError:
+            text = content
+    else:
+        text = content
+    view: dict = {"text": capped(text)}
+    if source != "raw_json":
+        view["label"] = "原始 L2 (Fulltext)"
+    return view
+
+
+def image_info(raw: object) -> dict | None:
+    """An image's description, OCR text and size from DA's raw JSON (ImageRawData); None when it has none of them."""
+
+    if not isinstance(raw, dict):
+        return None
+    exif = raw.get("exif") if isinstance(raw.get("exif"), dict) else None
+    info = {
+        "description": str(raw.get("description") or "").strip(),
+        "ocr_text": str(raw.get("ocrText") or "").strip(),
+        "ocr_status": raw.get("ocrStatus") if isinstance(raw.get("ocrStatus"), str) else None,
+        "width": raw.get("width") if isinstance(raw.get("width"), int) and raw.get("width") > 0 else None,
+        "height": raw.get("height") if isinstance(raw.get("height"), int) and raw.get("height") > 0 else None,
+        "exif": exif or None,
+    }
+    if not (info["description"] or info["ocr_text"] or info["width"]):
+        return None
+    return {k: v for k, v in info.items() if v not in (None, "")}
+

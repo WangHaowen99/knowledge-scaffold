@@ -4,13 +4,14 @@ import { fileTypeSummary, stepNumber, uploadTargetLabel, uploadTypeTag } from '.
 
 test('declared file types are summarised by category, 等 for the rest', () => {
   const declared = ['bmp', 'csv', 'doc', 'docx', 'epub', 'htm', 'html', 'jpg', 'json', 'md', 'pdf', 'png', 'ppt', 'pptx', 'tsv', 'txt', 'xls', 'xlsx'];
-  assert.equal(fileTypeSummary(declared, 200), '支持 PDF、Word、PPT、Excel、CSV、Markdown、TXT、HTML 等，单个不超过 200MB');
+  assert.equal(fileTypeSummary(declared, 200), '支持 PDF、Word、PPT、Excel、CSV、Markdown、TXT、HTML、图片 等，单个不超过 200MB');
   assert.equal(fileTypeSummary(['PDF', '.docx'], 50), '支持 PDF、Word，单个不超过 50MB');
   assert.equal(fileTypeSummary(['tsv', 'markdown'], 10), '支持 CSV、Markdown，单个不超过 10MB');
 });
 
 test('types outside every category are listed, and nothing declared keeps the default wording', () => {
-  assert.equal(fileTypeSummary(['png', 'jpg'], 20), '支持 PNG、JPG，单个不超过 20MB');
+  assert.equal(fileTypeSummary(['png', 'wav', 'mp4'], 20), '支持 图片、音频、视频，单个不超过 20MB');
+  assert.equal(fileTypeSummary(['epub'], 20), '支持 EPUB，单个不超过 20MB');
   assert.equal(fileTypeSummary([], 200), '支持 PDF、Word、PPT、Excel、CSV、Markdown、TXT、HTML，单个不超过 200MB');
   assert.equal(fileTypeSummary(undefined, 100), '支持 PDF、Word、PPT、Excel、CSV、Markdown、TXT、HTML，单个不超过 100MB');
 });

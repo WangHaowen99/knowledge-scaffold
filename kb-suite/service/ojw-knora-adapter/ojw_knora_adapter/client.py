@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     adapter_key: str = ""
     id_prefix: str = "ojw_"
     label: str = "OJW-Knora"
+    # the deployment's MinerU (KBS_MINERU_*), used until kb-gateway hands over the setting saved on the page
+    mineru_enabled: bool = False
+    mineru_url: str = ""
+    mineru_mode: str = "pipeline"
     # original-file artifacts recorded at upload time
     state_dir: str = "/data"
     # how often documents moved into a folder during their first build are checked for a retry
