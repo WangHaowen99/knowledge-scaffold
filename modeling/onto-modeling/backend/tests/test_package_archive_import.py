@@ -374,6 +374,21 @@ def test_import_summary_counts_unchanged_for_workspace_layout(
     assert [d["name"] for d in summary["top_dirs"]] == ["ontology", "research"]
 
 
+def test_transfer_preview_counts_existing_entities(manager, tmp_path):
+    archive = tmp_path / "synthetic-transfer.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(".onto-web.json", json.dumps({"id": "project_alpha", "name": "合成项目"}))
+        zf.writestr("ontology/object/item.md", "# 合成对象")
+        zf.writestr("ontology/object/index.md", "# 对象目录")
+        zf.writestr("ontology/operation/process.md", "# 合成操作")
+        zf.writestr("ontology/rule/check.md", "# 合成规则")
+        zf.writestr("ontology/metric/total.md", "# 合成指标")
+        zf.writestr(".git/ontology/object/ignored.md", "ignored")
+    summary = manager.import_summary(archive)
+    assert summary["kind"] == package_archive.KIND_WORKSPACE_TRANSFER
+    assert tuple(summary[k] for k in ("objects", "operations", "rules", "metrics")) == (1, 1, 1, 1)
+
+
 @pytest.mark.parametrize("business_name", ["synthetic_a/b", 'synthetic_甲/乙\\"丙', "synthetic_a%2Fb"])
 def test_business_name_survives_repeated_package_roundtrip(manager, tmp_path, business_name):
     """Synthetic entities keep safe IDs and original names across publication/import."""

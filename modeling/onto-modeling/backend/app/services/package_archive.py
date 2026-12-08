@@ -254,7 +254,7 @@ def inspect_archive(archive_path: Path) -> dict:
         counts["scripts"] = _count_entries(
             names, (f"{root}{PACKAGE_SCRIPTS_DIR}",), suffix=".py"
         )
-    elif kind == KIND_WORKSPACE_ONTOLOGY:
+    elif kind in (KIND_WORKSPACE_ONTOLOGY, KIND_WORKSPACE_TRANSFER):
         counts = {key: _count_entries(names, dirs) for key, dirs in WORKSPACE_ENTITY_DIRS}
         counts["scripts"] = _count_entries(
             names, (WORKSPACE_SCRIPTS_DIR,), suffix=".py"

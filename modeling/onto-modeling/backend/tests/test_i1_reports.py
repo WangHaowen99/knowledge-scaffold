@@ -104,6 +104,17 @@ def test_list_detail_items_and_raw(env):
     assert client.get(f"{base}/reports/../ontology/x").status_code == 404
 
 
+def test_schema_bound_results_are_not_reported_as_errors(env):
+    client, _manager, _pid, root, base = env
+    text = "# 数据表对照\n\n已绑定 3 · 对不上 0\n\n## 已绑定\n- 合成对象 ← synthetic_items（2 个属性）\n"
+    main_write(root, "reports/schema-reconcile.md", text, "test: synthetic schema report")
+    detail = client.get(f"{base}/reports/schema-reconcile").json()
+    assert detail["items"] == [] and detail["summary"] == "没有问题"
+    main_write(root, "reports/schema-reconcile.md", text + "- ❌ 合成字段类型冲突\n", "test: synthetic schema issue")
+    detail = client.get(f"{base}/reports/schema-reconcile").json()
+    assert len(detail["items"]) == 1 and detail["summary"] == "错误 1"
+
+
 def test_research_report_and_summary_card(env):
     client, _workspaces, _pid, root, base = env
     got = client.get(f"{base}/reports/research%3A20261102-合成补货").json()
@@ -122,6 +133,41 @@ def test_research_report_and_summary_card(env):
     assert card["open"] == {"kind": "page", "target": "reports", "ref": {"report": "research:20261102-合成补货"}}
     hits = client.get(f"{base}/search", params={"q": "合成补货", "groups": "reports"}).json()
     assert [item["target"]["report_id"] for item in hits["groups"][0]["items"]] == ["research:20261102-合成补货"]
+
+
+def test_research_summary_counts_materials_and_verified_rows_without_extraction_segments(env, monkeypatch):
+    from app.services.packs import contracts
+
+    client, workspaces, pid, root, base = env
+    module = contracts.module_for(root, "research_review")
+    monkeypatch.setattr(module, "load_review", lambda _root: {
+        "source_evidence": {
+            "resource/others/01-补货说明.md": {"status": "ok", "anchors": [f"L{i}" for i in range(100)]},
+            "resource/text/others/01-补货说明.md.md": {"status": "ok", "anchors": ["L1"]},
+            "resource/materials.json": {"status": "ok", "anchors": ["L1"]},
+        }
+    })
+    card = blueprint_service.research_card(root, "seed-research")
+    checked = client.get(f"{base}/materials/verification").json()
+    assert card["files"] == 1 and card["coverage_pct"] == 100
+    assert card["verified_anchors"] == checked["passed"] == 2
+    assert card["card_id"] == "seed-research"
+    (root / "resource/others/unread.txt").write_text("合成未读资料。", encoding="utf-8")
+    assert blueprint_service.research_card(root, "seed-research")["coverage_pct"] == 50
+
+
+def test_saved_research_summary_is_reprojected_without_rewriting_timeline(env, monkeypatch):
+    _client, workspaces, pid, root, _base = env
+    monkeypatch.setattr(blueprint_service, "read", lambda *_args: {
+        "root": root, "base": root, "doc": {},
+    })
+    original = [{"id": "event-1", "data": {
+        "card_type": "research_summary", "card_id": "kept-card", "files": 99, "verified_anchors": 999,
+    }}]
+    refreshed = blueprint_service.refresh_cards(workspaces, pid, original)
+    assert refreshed[0]["data"]["card_id"] == "kept-card"
+    assert refreshed[0]["data"]["files"] == 1 and refreshed[0]["data"]["verified_anchors"] == 2
+    assert original[0]["data"]["files"] == 99
 
 
 def test_fix_and_recheck(env):

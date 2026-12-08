@@ -370,9 +370,25 @@ def scan_tables(root: Path) -> dict:
         if not headers:
             continue
         sheets = _sheet_rows(root, path)
+        dictionaries = table_profile.table_sources.read_dictionary_fields(path)
         facts = _source_facts(path) if rel.lower().endswith(table_profile.DATASOURCE_SUFFIX) else {}
         for name, columns in headers.items():
-            table = _table_info(name, columns, rel, sheets.get(name) or [], facts)
+            dictionary = dictionaries.get(name)
+            table = _table_info(name, columns, rel, [] if dictionary is not None else sheets.get(name) or [], facts)
+            if dictionary is not None:
+                table["column_names"] = {item["key"]: item["name"] for item in dictionary}
+                table["primary_key"] = [item["key"] for item in dictionary
+                                        if item.get("primary", "").lower() in {"是", "true", "yes", "y", "1"}]
+                table["keys"] = [table["primary_key"]] if table["primary_key"] else []
+                for item in dictionary:
+                    column = item["key"]
+                    kind, problem = field_semantics.parse_declared_type(item["type"])
+                    table["types"][column] = kind if kind and not problem else "字符串"
+                    table["type_evidence"][column] = [kind] if kind and not problem else []
+                    if item.get("description"):
+                        table["column_comments"][column] = item["description"]
+                    if item.get("required", "").lower() in {"是", "true", "yes", "y", "1"}:
+                        table["rules"][column] = "必填"
             key = name.lower()
             current = tables.get(key)
             if current is None:
@@ -652,7 +668,8 @@ def render_object(table: dict, object_names: dict[str, str]) -> tuple[str, list]
         note = _cell(table["column_comments"].get(column, ""))
         description = f"{{待填写：列注释「{note}」}}" if note else PLACEHOLDER
         rule = table["rules"].get(column) or "无"
-        lines.append(f"| {PLACEHOLDER} | {column} | {description} | {'是' if column.lower() in keys else '否'} "
+        label = _cell((table.get("column_names") or {}).get(column)) or PLACEHOLDER
+        lines.append(f"| {label} | {column} | {description} | {'是' if column.lower() in keys else '否'} "
                      f"| {table['types'].get(column) or '字符串'} | {PLACEHOLDER} | {rule.replace('|', '/')} |")
     relations, skipped = [], []
     for key in table["foreign_keys"]:
@@ -773,7 +790,7 @@ TECHNICAL_TABLES = tuple(map(re.compile, (
 
 # 属性类型 → 能接受的列类型（列的数据源类型或样本推断有一个在里面就算兼容）；字符串、对象引用不核对
 _COMPATIBLE = {
-    "整数": {"整数", "布尔"}, "小数": {"整数", "小数"}, "数字": {"整数", "小数"},
+    "整数": {"整数", "布尔"}, "小数": {"整数", "小数"}, "数字": {"数字", "整数", "小数"},
     "布尔": {"布尔", "整数", "字符串", "枚举"}, "日期": {"日期", "字符串", "整数"},
     "枚举": {"枚举", "字符串", "整数", "布尔"},
 }

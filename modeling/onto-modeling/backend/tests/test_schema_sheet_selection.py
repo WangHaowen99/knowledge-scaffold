@@ -493,3 +493,31 @@ def test_schema_inspection_changed_mid_scan_is_not_cached(tmp_path, monkeypatch)
         material_detect.resolve_selection(path)
     monkeypatch.setattr(rules, 'inspect_sheets', original)
     assert material_detect.resolve_selection(path)['sheets'][0]['headers'] == ['id', 'code']
+
+
+def test_row_dictionary_uses_field_definitions_and_ignores_summary(manager):
+    pid = manager.create_project('project_alpha')['id']
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet.title = '合成对象'
+    sheet.append(['字段key', '中文名', '类型', '必填'])
+    sheet.append(['item_id', '对象编号', '字符串', '是'])
+    sheet.append(['amount', '数量', '小数', '是'])
+    sheet.append(['remark', '说明', '字符串', '否'])
+    wb.create_sheet('对应关系统计').append(['序号', '对象key', '字段数', '说明'])
+    out = io.BytesIO(); wb.save(out); wb.close()
+    rel = manager.save_resource(pid, 'excel', 'dictionary.xlsx', out.getvalue(), purpose='schema')['path']
+    scope = manager.preview_schema(pid, rel)
+    assert scope['included_sheets'] == ['合成对象']
+    fields = package_mapping.read_table_headers(manager.project_root(pid) / rel, manager.resource_directives(pid)[rel])
+    assert fields == {'合成对象': ['item_id', 'amount', 'remark']}
+    inspected = next(s for s in scope['sheets'] if s['name'] == '合成对象')
+    assert inspected['schema_format'] == 'field_dictionary'
+
+
+def test_invalid_dictionary_keys_do_not_fall_back_to_metadata_headers():
+    rules = material_detect._rules
+    rows = [['字段key', '中文名', '类型'], ['item_id', '编号', '字符串'], ['ITEM_ID', '别名', '字符串']]
+    info = rules._sheet_details('合成对象', rows[:2], full_rows=rows)
+    assert not info['schema_selectable'] and info['headers'] == []
+    assert info['issues'][0]['code'] == 'dictionary_invalid'

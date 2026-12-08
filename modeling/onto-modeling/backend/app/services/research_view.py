@@ -216,6 +216,11 @@ def verification(manager, project_id: str, parsed: dict | None = None) -> dict:
     新增编号等人工确认 → pending。和资料分析验收（research_checker）同一套抽取与判定。"""
     where = base(manager, project_id)
     main = manager.project_root(project_id)
+    return verification_at(where, main, parsed)
+
+
+def verification_at(where: Path, main: Path, parsed: dict | None = None) -> dict:
+    """同一轮报告的出处核验；工作台小结和资料地图使用同一统计口径。"""
     parsed = parsed or parse(where)
     checker = _script(where, "research_checker")
     context = checker.CheckContext(main, {})

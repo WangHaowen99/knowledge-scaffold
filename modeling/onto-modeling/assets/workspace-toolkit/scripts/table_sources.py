@@ -31,7 +31,7 @@ IDENTIFIER = re.compile(r"^(?=.*[A-Za-z])[A-Za-z0-9_]+$")
 META_SHEET = re.compile(r"^(__.*__|总览|说明|目录|封面|readme|填写说明|使用说明)$", re.IGNORECASE)
 DICTIONARY_NAME_WORDS = frozenset({
     "字段名", "字段", "字段名称", "列名", "字段英文名", "英文名", "英文名称",
-    "field", "field_name", "column", "column_name",
+    "field", "field_name", "column", "column_name", "字段key", "字段 key", "field key",
 })
 DICTIONARY_ATTR_WORDS = frozenset({
     "类型", "数据类型", "字段类型", "说明", "描述", "字段说明",
@@ -84,6 +84,65 @@ def _is_term_header(header: list[str]) -> bool:
     return bool(lowered & TERM_NAME_WORDS) and bool(lowered & TERM_ATTR_WORDS)
 
 
+def dictionary_fields(rows: list) -> list[dict] | None:
+    """明确的「字段Key、中文名、类型」行式字典；必填列不代表主键。"""
+    if not rows:
+        return None
+    header = [re.sub(r"\s+", "", _clean(cell)).lower() for cell in rows[0]]
+    aliases = {
+        "key": {"字段key", "fieldkey", "字段英文名", "英文名称", "英文名", "column_name", "field_name"},
+        "name": {"中文名", "中文名称", "字段中文名", "字段中文名称"},
+        "type": {"类型", "数据类型", "字段类型", "data_type", "type"},
+        "primary": {"主键", "是否主键", "primary_key"},
+        "required": {"必填", "是否必填", "required"},
+        "description": {"说明", "描述", "字段说明", "字段描述", "description"},
+    }
+    positions = {}
+    for field, names in aliases.items():
+        hits = [i for i, value in enumerate(header) if value in names]
+        if len(hits) == 1:
+            positions[field] = hits[0]
+    if not {"key", "name", "type"} <= positions.keys():
+        return None
+    fields, seen = [], set()
+    for number, row in enumerate(rows[1:], 2):
+        if not any(_clean(cell) for cell in row):
+            continue
+        item = {field: _clean(row[index]) if index < len(row) else "" for field, index in positions.items()}
+        key = item["key"]
+        if not IDENTIFIER.fullmatch(key) or not item["name"] or not item["type"]:
+            raise SheetSelectionError(f"字段字典第 {number} 行缺少有效字段 Key、中文名或类型")
+        if key.casefold() in seen:
+            raise SheetSelectionError(f"字段字典第 {number} 行的字段 Key「{key}」重复")
+        seen.add(key.casefold())
+        fields.append(item)
+    if not fields:
+        raise SheetSelectionError("字段字典没有字段定义行")
+    return fields
+
+
+def read_dictionary_fields(path: Path) -> dict[str, list[dict]]:
+    """只读文本版中的行式字典；不解析 Excel 原件。"""
+    text = text_path(path)
+    if text is None:
+        return {}
+    try:
+        sheets = text_sheets(text.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return {}
+    found = {}
+    for sheet in sheets:
+        if META_SHEET.fullmatch(sheet["name"].strip()):
+            continue
+        try:
+            fields = dictionary_fields(sheet["rows"])
+        except SheetSelectionError:
+            continue  # 无效字典由范围预检报错，不能阻断同文件里其他已选数据表。
+        if fields is not None:
+            found[sheet["name"]] = fields
+    return found
+
+
 def _first_row(rows: list) -> list[str] | None:
     """首个非空行的非空单元格；整表为空时返回 None。"""
     for row in rows:
@@ -113,6 +172,9 @@ def classify_sheet(name: str, rows: list, header_merged: bool = False) -> str:
     header = _first_row(rows)
     if header is None:
         return EMPTY
+    normalized = {re.sub(r"\s+", "", cell).lower() for cell in header}
+    if {"对象key", "字段数"} <= normalized and name.strip().endswith("统计"):
+        return META
     kind = _classify_header(header, header_merged)
     if META_SHEET.match(name.strip()) and kind not in (TABLE, MAYBE):
         return META
@@ -273,13 +335,27 @@ def file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _sheet_details(name: str, rows: list, merged: bool = False, data_width: int = 0) -> dict:
+def _sheet_details(name: str, rows: list, merged: bool = False, data_width: int = 0,
+                   full_rows: list | None = None) -> dict:
     header = [_clean(c) for c in (rows[0] if rows else [])]
     while header and not header[-1]:
         header.pop()
     header.extend([""] * max(0, data_width - len(header)))
     kind = classify_sheet(name, rows, merged)
     issues = []
+
+    dictionary = None
+    if kind == DICTIONARY and not META_SHEET.fullmatch(name.strip()):
+        try:
+            dictionary = dictionary_fields(full_rows if full_rows is not None else rows)
+        except SheetSelectionError as error:
+            return {"name": name, "kind": kind, "headers": [], "selectable": False, "schema_selectable": False,
+                    "issues": [{"code": "dictionary_invalid", "severity": "error", "message": str(error)}]}
+    if dictionary is not None:
+        return {"name": name, "kind": kind, "headers": [field["key"] for field in dictionary],
+                "schema_format": "field_dictionary", "selectable": True, "schema_selectable": True,
+                "issues": [{"code": "field_dictionary", "severity": "info",
+                            "message": "按每行字段定义读取 Key、中文名和类型；必填列不会作为主键。"}]}
 
     def issue(code, severity, message):
         issues.append({"code": code, "severity": severity, "message": message})
@@ -348,7 +424,8 @@ def inspect_sheets(path: Path) -> list[dict]:
     result = []
     for sheet in sheets:
         width = sheet["width"] if sheet["width"] is not None else _width(sheet["rows"])
-        result.append(_sheet_details(sheet["name"], _physical_rows(sheet), bool(sheet["merged_header"]), width))
+        result.append(_sheet_details(sheet["name"], _physical_rows(sheet), bool(sheet["merged_header"]), width,
+                                     full_rows=sheet["rows"]))
     return result
 
 
@@ -419,7 +496,7 @@ def resolve_selection(path: Path, directive: dict | None = None, *, force: bool 
         included = []
         for sheet in sheets:
             selectable = sheet.get("selectable", bool(sheet["headers"]))
-            if sheet["kind"] in allowed and selectable:
+            if (sheet["kind"] in allowed or sheet.get("schema_format") == "field_dictionary") and selectable:
                 included.append(sheet["name"])
     reference = [s["name"] for s in sheets if s["name"] not in included]
     warnings = []

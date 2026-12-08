@@ -87,6 +87,15 @@ const ENTRY = {
   data_source: { kind: 'table', value: 'erp.replenish_std', label: '业务系统 ERP · 补货标准表' },
 };
 
+test('编辑描述使用完整章节，图谱摘要不截断编辑内容，已有草稿优先', () => {
+  const description = `合成首段。\n${'合成长描述。'.repeat(100)}\n\n合成末段。`;
+  const entry = { ...ENTRY, description: '合成首段。', sections: [{ title: '对象描述', content_md: description }] };
+  assert.equal(formFromEntry(entry).description, description);
+  assert.equal(formFromEntry(entry, { description: '未保存的合成草稿。' }).description, '未保存的合成草稿。');
+  assert.equal(formFromEntry({ ...entry, sections: [] }).description, '合成首段。');
+  assert.equal(formFromEntry({ ...entry, sections: [{ title: '对象描述', content_md: '' }] }).description, '');
+});
+
 test('表单：关联只取本条目自己声明的（反向的归对方）；草稿改动摘要', () => {
   const base = formFromEntry(ENTRY);
   assert.deepEqual(base.relations, ['object:goods_category']);
