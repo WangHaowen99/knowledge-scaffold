@@ -55,7 +55,7 @@ def consumer_modules():
     try:
         yield
     finally:
-        logging.setLoggerClass(logger_class)
+        logging.setLoggerClass(logger_class)  # NOSONAR(S4792) 测试清理：恢复进入前 getLoggerClass() 的返回值，不接受外部配置
         for item in [root_logger, *list(root_logger.manager.loggerDict.values())]:
             if not isinstance(item, logging.Logger):
                 continue
