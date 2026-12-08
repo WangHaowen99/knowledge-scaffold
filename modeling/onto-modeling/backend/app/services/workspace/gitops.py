@@ -28,10 +28,15 @@ _NO_HOOKS = ("-c", "core.hooksPath=/dev/null")
 def _run_git(
     cwd: Path, args: tuple, env: dict | None = None, input: str | None = None
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(  # NOSONAR(S4721) 固定的 git 参数列表，不经 shell
-        ["git", *_NO_HOOKS, *args], cwd=cwd, capture_output=True, text=True, timeout=60,
-        env=env, input=input,
-    )
+    try:
+        return subprocess.run(  # NOSONAR(S4721) 固定的 git 参数列表，不经 shell
+            ["git", *_NO_HOOKS, *args], cwd=cwd, capture_output=True, text=True, timeout=60,
+            env=env, input=input,
+        )
+    except subprocess.TimeoutExpired:
+        raise WorkspaceError("Git 操作超时，请稍后重试", 503, "git_timeout") from None
+    except OSError:
+        raise WorkspaceError("Git 进程无法启动，请稍后重试", 503, "git_unavailable") from None
 
 
 def _git(cwd: Path, *args: str, env: dict | None = None, input: str | None = None) -> str:
@@ -42,6 +47,22 @@ def _git(cwd: Path, *args: str, env: dict | None = None, input: str | None = Non
         result = _run_git(cwd, args, env, input)
     if result.returncode != 0:
         raise WorkspaceError(f"git {args[0]} 失败: {result.stderr.strip()}", 500)
+    return result.stdout
+
+
+def _git_bytes(cwd: Path, *args: str) -> bytes:
+    """Run a fixed Git command without text newline conversion (for blob integrity checks)."""
+    try:
+        result = subprocess.run(  # NOSONAR(S4721) fixed argument list; no shell
+            ["git", *_NO_HOOKS, *args], cwd=cwd, capture_output=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        raise WorkspaceError("Git 操作超时，请稍后重试", 503, "git_timeout") from None
+    except OSError:
+        raise WorkspaceError("Git 进程无法启动，请稍后重试", 503, "git_unavailable") from None
+    if result.returncode != 0:
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        raise WorkspaceError(f"git {args[0]} 失败: {message}", 500)
     return result.stdout
 
 

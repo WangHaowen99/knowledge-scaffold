@@ -22,6 +22,7 @@ from .gitops import (  # noqa: F401
     _changed_paths,
     _commit_paths,
     _git,
+    _git_bytes,
     _head_commit,
     _remove_stale_lock,
     _run_git,

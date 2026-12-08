@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import copy
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -144,7 +145,32 @@ def analyze(project_id, records, current, name, args):
     return result, next_records, identity
 
 
-def persist(manager, project_id, root, before, after, identity, expected, username):
+def validate_rule_recovery(manager, project_id, tool, args, intent):
+    """Recheck current guards using the interrupted operation's pre-write view, without rewriting files."""
+    import base64
+
+    root = manager.project_root(project_id)
+    kind, _action, key, _payload = command(tool, args)
+    identity = f"{kind}:{key}"
+    path = f"ontology/{kind}/{key}.md"
+    before = intent.get("before", {}).get(path)
+    if not before:
+        raise McpError("RECOVERY_CONFLICT", "缺少恢复校验所需的前镜像", 409)
+    records = doc.snapshot(root)
+    if before["kind"] == "absent":
+        records.pop(identity, None)
+    else:
+        content = base64.b64decode(before["content"], validate=True)
+        if hashlib.sha256(content).hexdigest() != before.get("sha256"):
+            raise McpError("RECOVERY_CONFLICT", "恢复前镜像摘要不匹配", 409)
+        records[identity] = {"kind": kind, "key": key, "path": path, "text": content.decode("utf-8")}
+    analysis, _proposed, _identity = analyze(project_id, records, doc.revision(records), tool, args)
+    if not analysis["ok"]:
+        problem = analysis["issues"][0]
+        raise McpError(problem["code"], problem["message"], 409)
+
+
+def persist(manager, project_id, root, before, after, identity, expected, username, *, stage=None, job_id=""):
     record = after.get(identity) or before[identity]
     path = manager._resolve_inside(root, record["path"])
     if path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != root.parent):
@@ -159,14 +185,25 @@ def persist(manager, project_id, root, before, after, identity, expected, userna
     # agent 已暂存的其他改动不会被带进这次提交（临时索引），所以不再因为有暂存改动就回「项目忙」（方案 C10）
     from ...kernel.writepath import ChangeTx, Origin
 
-    with ChangeTx(manager, project_id, Origin("mcp", username), summary=f"更新 {identity}") as tx:
+    with ChangeTx(
+        manager, project_id, Origin("mcp", username, rule_change_job=job_id or None), summary=f"更新 {identity}",
+    ) as tx:
+        if stage:
+            expected_target = (
+                {"kind": "file", "sha256": hashlib.sha256(after[identity]["text"].encode()).hexdigest()}
+                if identity in after else {"kind": "absent"}
+            )
+            stage("persisting", pending_revision=doc.revision(after), expected_target=expected_target)
         if identity in after:
             tx.write(record["path"], after[identity]["text"])
         else:
             tx.remove(record["path"])
-        tx.commit(f"mcp: 更新 {identity}")
+        if stage:
+            stage("committing")
+        result = tx.commit(f"mcp: 更新 {identity}")
     from .. import audit
     audit.log(username, "MCP", f"/projects/{project_id}/ontology/{identity}")
+    return result
 
 
 def list_resources(records, kind, args, current):
@@ -278,6 +315,48 @@ def _execute(manager, project_id, name, args, username):
                 "changed_paths": analysis["changed_paths"], "affected_resources": analysis["affected_resources"],
                 "warnings": [], "historical_problem_count": analysis["historical_problem_count"],
                 "display": {"text": "修改已保存到 Onto 工作区"}}
+
+
+def execute_rule_change(manager, project_id, name, args, username, job_id, stage, lock_timeout, authorize=None):
+    """Execute one asynchronous Rule mutation through the same validation and ChangeTx path as synchronous MCP."""
+    if name not in ("create_ontology_rule", "update_ontology_rule", "delete_ontology_rule"):
+        raise McpError("RULE_CHANGE_TOOL_NOT_ALLOWED", "异步规则修改不支持该工具")
+    validate_input(args, TOOLS[name]["inputSchema"])
+    from ...kernel import metamodel
+
+    stage("waiting_project_lock")
+    with manager._project_lock(project_id, timeout=lock_timeout):
+        root = manager.project_root(project_id)
+        with metamodel.using(root):
+            stage("loading_snapshot")
+            records = doc.snapshot(root)
+            current = doc.revision(records)
+            stage("validating", previous_revision=current)
+            if authorize:
+                authorize()
+            requested = args.get("expected_revision")
+            if requested is not None and requested != current:
+                raise McpError(
+                    "REVISION_CONFLICT", "工作区内容已变化，请重新读取当前 revision", 409,
+                    expected_revision=requested, actual_revision=current,
+                )
+            analysis, proposed, identity = analyze(project_id, records, current, name, args)
+            if not analysis["ok"]:
+                raise McpError("SUBMISSION_BLOCKED", "修改未通过确定性检查", 422, **analysis)
+            stage("validating", previous_revision=current, resource=analysis["resource"])
+            result = persist(
+                manager, project_id, root, records, proposed, identity, current, username,
+                stage=stage, job_id=job_id,
+            )
+            kind = identity.split(":", 1)[0]
+            return {
+                "resource": analysis["resource"], kind: analysis.get("next_" + kind),
+                "previous_revision": current, "revision": revision(root),
+                "changed_paths": result.paths, "commit": result.commit,
+                "affected_resources": analysis["affected_resources"], "warnings": [],
+                "historical_problem_count": analysis["historical_problem_count"],
+                "display": {"text": "规则修改已保存到 Onto 工作区"},
+            }
 
 
 async def execute_async(manager, project_id, name, args, username, token_id=""):

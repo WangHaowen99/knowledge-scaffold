@@ -1,12 +1,14 @@
 """工作区管理的单元测试：目录初始化、git 基线、文件树、路径守卫。"""
 
 import json
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from app.services.workspace import WorkspaceError, WorkspaceManager
+from app.services.workspace import gitops
 from tests import proc
 
 
@@ -20,6 +22,19 @@ def manager(tmp_path: Path) -> WorkspaceManager:
         "资料区", encoding="utf-8"
     )
     return WorkspaceManager(tmp_path / "data", assets)
+
+
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired(["git"], 60), OSError("synthetic")])
+@pytest.mark.parametrize("binary", [False, True])
+def test_git_process_failures_are_wrapped_for_retry(tmp_path, monkeypatch, failure, binary):
+    def fail(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(gitops.subprocess, "run", fail)
+    with pytest.raises(WorkspaceError) as caught:
+        (gitops._git_bytes if binary else gitops._git)(tmp_path, "status")
+    assert caught.value.status == 503
+    assert caught.value.code in ("git_timeout", "git_unavailable")
 
 
 def test_create_project_initializes_workspace(manager: WorkspaceManager):

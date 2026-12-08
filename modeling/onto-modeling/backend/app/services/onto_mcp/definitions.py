@@ -82,8 +82,34 @@ def definitions():
         "expected_revision": TEXT, "resource_type": {"enum": ["operation", "rule"]},
         "action": {"enum": ["create", "update", "delete"]}, "resource_id": TEXT, "payload": {"type": "object"}},
         ["expected_revision", "resource_type", "action", "resource_id"], "validate"))
+    result.extend(rule_change_definitions())
     result.extend(package_publish_definitions())
     return result
+
+
+def rule_change_definitions():
+    """Rule 新增、修改、删除的持久化异步入口和状态查询。"""
+    request_id = {"type": "string", "pattern": r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$"}
+    job_id = {"type": "string", "pattern": r"^[a-f0-9]{32}$"}
+    tools = (
+        ("submit_ontology_rule_change", "提交异步规则修改", {
+            "request_id": request_id,
+            "change_tool": {
+                "type": "string",
+                "enum": ["create_ontology_rule", "update_ontology_rule", "delete_ontology_rule"],
+            },
+            "change_arguments": {"type": "object"},
+        }, ("request_id", "change_tool", "change_arguments"), False),
+        ("get_ontology_rule_change_status", "查询异步规则修改状态", {
+            "job_id": job_id,
+        }, ("job_id",), True),
+    )
+    return [{
+        "name": name, "title": title, "description": title + "（当前 MCP 端点绑定的项目）",
+        "scope": "ontology.change.apply", "toolset": "change", "readOnly": read_only,
+        "inputSchema": {"type": "object", "properties": props, "required": list(required),
+                        "additionalProperties": False},
+    } for name, title, props, required, read_only in tools]
 
 
 def package_publish_definitions():

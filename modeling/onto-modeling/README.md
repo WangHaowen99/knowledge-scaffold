@@ -756,6 +756,10 @@ Onto 工作区，新建、导入和克隆项目无需额外关联。
 - Token 通过 `Authorization: Bearer <token>` 传递，按项目隔离；读、校验、保存
   分别要求 `ontology.read`、`ontology.change.validate`、`ontology.change.apply`。
 - 写操作必须提供最新 `expected_revision`；修改保存到本项目的 Git 工作区。
+- 规则异步修改：`submit_ontology_rule_change` 提交规则新增、修改或删除，返回 `job_id`；
+  `get_ontology_rule_change_status` 查询状态与六阶段进度，两者均要求 `ontology.change.apply`。
+  原同步工具保留。调用端需保存任务 ID、轮询并在终态后重新读取规则；详见
+  [异步规则修改协议](docs/decisions/onto-mcp-rule-change-jobs.md)。
 - 版本：`list_project_versions` 列版本，`preview_project_version_revert` 预览回退，
   `revert_project_version` 带预览给出的确认令牌回退（权限 `project.version.revert`）。
 - 发布：`preview_package_publish` 预览，`publish_package_version` 发布到 Hub（求解能力未验证时须带

@@ -367,10 +367,13 @@ def resource_status(pid, manager=None):
 
 
 def retry_tasks(manager):
+    from ..kernel.writepath.tx import recover_index_finalizations
     from . import hub_packages
-    from .onto_mcp import package_publish
+    from .onto_mcp import change_jobs, package_publish
+    recover_index_finalizations(manager)
     hub_packages.maintain(manager)
     package_publish.maintain(manager)
+    change_jobs.maintain(manager)
 
 
 async def scheduler_loop(manager):

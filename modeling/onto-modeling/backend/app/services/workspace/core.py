@@ -88,7 +88,7 @@ class WorkspaceCore:
         return self.workspaces_dir.parent / ".workspace-locks" / f"{key}.lock"
 
     @contextmanager
-    def _project_lock(self, project_id: str):
+    def _project_lock(self, project_id: str, timeout: float | None = None):
         """Serialize project mutations and metadata reads across managers/processes.
 
         同一线程可以嵌套持锁（写入事务 ChangeTx 在已持锁的调用方里开启）：文件锁只在最外层加，
@@ -98,7 +98,12 @@ class WorkspaceCore:
         key = str(lock_path.resolve())
         with _PROJECT_LOCKS_GUARD:
             lock = _PROJECT_LOCKS.setdefault(key, threading.RLock())
-        lock.acquire()
+        if timeout is not None and timeout < 0:
+            raise ValueError("项目锁超时不能为负数")
+        deadline = None if timeout is None else time.monotonic() + timeout
+        acquired = lock.acquire() if deadline is None else lock.acquire(timeout=max(0.0, deadline - time.monotonic()))
+        if not acquired:
+            raise WorkspaceError("等待项目写锁超时，请稍后重试", 409, "project_lock_timeout")
         held = _HELD_LOCKS.__dict__.setdefault("depth", {})
         nested = held.get(key, 0) > 0
         held[key] = held.get(key, 0) + 1
@@ -108,7 +113,19 @@ class WorkspaceCore:
                 lock_path.parent.mkdir(parents=True, exist_ok=True)
                 fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
                 if fcntl is not None:
-                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    if deadline is None:
+                        fcntl.flock(fd, fcntl.LOCK_EX)
+                    else:
+                        while True:
+                            try:
+                                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                if time.monotonic() >= deadline:
+                                    raise WorkspaceError(
+                                        "等待项目写锁超时，请稍后重试", 409, "project_lock_timeout",
+                                    ) from None
+                                time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
             yield
         finally:
             if fd is not None:
