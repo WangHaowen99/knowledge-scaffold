@@ -41,7 +41,7 @@ def url(pid, key):
 
 
 def git(root, *args):
-    return subprocess.check_output(['git', '-c', 'core.hooksPath=/dev/null', *args], cwd=root, text=True).strip()
+    return subprocess.check_output(["git", '-c', 'core.hooksPath=/dev/null', *args], cwd=root, text=True, shell=False, timeout=60).strip()
 
 
 @pytest.mark.parametrize('storage', [None, 'independent', 'versioned'])
@@ -107,7 +107,7 @@ def test_apply_versioned_proposal_creates_version_discard_does_not(env):
     before = git(root, 'rev-parse', 'HEAD')
     shown = client.get(url(pid, 'catalog')).json()
     assert shown['value'] is None and git(root, 'rev-parse', 'HEAD') == before
-    assert client.delete(url(pid, 'catalog') + '/proposal').status_code == 200
+    assert client.delete(f"{url(pid, 'catalog')}/proposal").status_code == 200
     assert git(root, 'rev-parse', 'HEAD') == before
     proposal.write_text(json.dumps({'base_revision': 0, 'value': {'items': ['synthetic']}}), encoding='utf-8')
     shown = client.get(url(pid, 'catalog')).json()
@@ -245,7 +245,7 @@ def test_project_storage_setting_migrates_existing_data_both_directions(env):
     listed = client.get(prefix)
     assert listed.status_code == 200 and {item['key'] for item in listed.json()['items']} == {'groups', 'catalog', 'preferences'}
     head = git(root, 'rev-parse', 'HEAD')
-    migrated = client.put(prefix + '/groups', json={'storage': 'versioned', 'expected_storage': 'independent', 'revision': 1})
+    migrated = client.put(f"{prefix}/groups", json={'storage': 'versioned', 'expected_storage': 'independent', 'revision': 1})
     assert migrated.status_code == 200, migrated.text
     assert git(root, 'rev-parse', 'HEAD') != head
     assert client.get(url(pid, 'groups')).json()['value'] == value
@@ -254,7 +254,7 @@ def test_project_storage_setting_migrates_existing_data_both_directions(env):
     standalone = root / pack_data.data_rel('data-demo', 'groups')
     assert tracked.is_file() and not standalone.exists()
     assert client.put(url(pid, 'groups'), json={'revision': 1, 'value': {'items': ['updated']}}).status_code == 200
-    result = client.put(prefix + '/groups', json={'storage': 'independent', 'expected_storage': 'versioned', 'revision': 2})
+    result = client.put(f"{prefix}/groups", json={'storage': 'independent', 'expected_storage': 'versioned', 'revision': 2})
     assert result.status_code == 200, result.text
     assert standalone.is_file() and not tracked.exists()
     assert client.get(url(pid, 'groups')).json()['value'] == {'items': ['updated']}

@@ -931,8 +931,8 @@ def _guard_dependency(call: Call) -> str | None:
                 for target in call.targets:
                     if target.destructive and target.path is not None and _covers(target, protected):
                         return "继承条目不能删除或改名；请保留底座内容，在允许范围内新增或定制。"
-                    if (levels[name] == "readonly" and entry.relative_to(directory).parts[0] != "object"
-                            and target.path is not None and _covers(target, protected)):
+                    readonly_non_object = levels[name] == 'readonly' and entry.relative_to(directory).parts[0] != 'object'
+                    if (readonly_non_object and target.path is not None and _covers(target, protected)):
                         return "该继承条目只读；请新增本地条目引用或调用它。"
     except (OSError, ValueError, KeyError):
         return "无法读取公共底座保护状态，按拒绝写入处理。"

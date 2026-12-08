@@ -44,6 +44,7 @@ acquire 时写、release 时删；内核守卫只放行这些路径（方案 D11
 本文件不再自带阶段表（方案 D12；命令模板按 detect-stage 的 8 个阶段名分支，名字不变）。
 """
 
+import logging
 import json
 import os
 import shutil
@@ -54,6 +55,18 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
 import flow_state
+
+
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
 
 STATE_DIR = Path('.ontology-state')
 PROGRESS_FILE = STATE_DIR / 'progress.json'
@@ -276,15 +289,15 @@ def _lock_status(command: str) -> str:
 
 
 def check_lock(command: str) -> int:
-    sys.stdout.write(_lock_status(command) + '\n')
+    _output(_lock_status(command))
     return 0
 
 
 def acquire(command: str, phase: str) -> int:
     ok, message, detail = _acquire(command, phase)
-    sys.stdout.write(message + '\n')
+    _output(message)
     if not ok:
-        sys.stderr.write(detail + '\n')
+        _output(detail, stream=sys.stderr)
         return 2
     return 0
 
@@ -415,7 +428,7 @@ RESTART_PHASES = {'start', 'default', 'confirm', 'unknown', ''}
 
 
 def recover(command: str) -> int:
-    sys.stdout.write(_recover(command) + '\n')
+    _output(_recover(command))
     return 0
 
 
@@ -457,7 +470,7 @@ def _drop_lock(command: str) -> None:
 
 def force_release(command: str) -> int:
     _drop_lock(command)
-    print('ok')
+    _output('ok')
     return 0
 
 
@@ -501,7 +514,7 @@ def release(command: str, stamps: list | None = None) -> int:
         for key in stamps:
             data[key] = now
     _save_progress(data)
-    print('ok')
+    _output('ok')
     return 0
 
 
@@ -606,7 +619,7 @@ def begin(command: str, phase: str = 'start', knowledge: str | None = None) -> i
         else:
             lines[0] = f'lock: {message}'
             lines.append('phase: none')
-            sys.stderr.write(detail + '\n')
+            _output(detail, stream=sys.stderr)
             code = 2
     now = _now_shanghai()
     lines.append(f"time: {now.strftime('%Y-%m-%d %H:%M:%S')} 北京时间")
@@ -618,7 +631,7 @@ def begin(command: str, phase: str = 'start', knowledge: str | None = None) -> i
     if knowledge:
         block = _knowledge(knowledge)
         lines.append(f'knowledge:\n{block}' if block else 'knowledge: 无')
-    sys.stdout.write('\n'.join(lines) + '\n')
+    _output('\n'.join(lines))
     return code
 
 
@@ -630,7 +643,7 @@ def update_progress(pairs: list) -> int:
     """
     data = _load_progress()
     if len(pairs) % 2 != 0:
-        print('error:expect key value pairs', file=sys.stderr)
+        _output('error:expect key value pairs', stream=sys.stderr)
         return 1
     for i in range(0, len(pairs), 2):
         key, val = pairs[i], pairs[i + 1]
@@ -639,13 +652,13 @@ def update_progress(pairs: list) -> int:
         data['stage'] = _compute_stage()
     data['updated_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
     _save_progress(data)
-    print('ok')
+    _output('ok')
     return 0
 
 
 def show_progress() -> int:
     data = _load_progress()
-    print(json.dumps(data, ensure_ascii=False, indent=2))
+    _output(json.dumps(data, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -672,21 +685,21 @@ def check_prereq(command: str) -> int:
     """输出 ok 或 missing:{阶段},{阶段}"""
     missing = flow_state.missing_prereqs(_flow(), command, _compute_stage())
     if missing:
-        print(f'missing:{",".join(missing)}')
+        _output(f'missing:{",".join(missing)}')
         return 0
-    print('ok')
+    _output('ok')
     return 0
 
 
 def next_step(stage: str | None = None) -> int:
     """逐行打印某阶段的「下一步建议」条目（/ontology 原样展示）。"""
     for line in flow_state.next_step_lines(_flow(), stage or _compute_stage()):
-        print(line)
+        _output(line)
     return 0
 
 
 def detect_stage() -> int:
-    print(_compute_stage())
+    _output(_compute_stage())
     return 0
 
 
@@ -787,20 +800,20 @@ def suggest_payload() -> dict:
 
 def suggest() -> int:
     """输出 JSON（1 个主推，最多 2 个次选）：和界面建议条同一份，助手只拿来判断接下来该做什么，不在回复里列出。"""
-    print(json.dumps(suggest_payload(), ensure_ascii=False))
+    _output(json.dumps(suggest_payload(), ensure_ascii=False))
     return 0
 
 
 def main():
     if len(sys.argv) < 2:
-        print(__doc__)
+        _output(__doc__)
         return 1
     cmd = sys.argv[1]
     args = sys.argv[2:]
 
     def need(usage):
         if not args:
-            print(f'用法: state_helper.py {usage}', file=sys.stderr)
+            _output(f'用法: state_helper.py {usage}', stream=sys.stderr)
             return None
         return args[0]
 
@@ -818,7 +831,7 @@ def main():
         stamps = [rest[i + 1] for i, item in enumerate(rest[:-1]) if item == '--stamp']
         if '--no-changes' in rest:
             if name != 'update' or not _record_empty_update():
-                print('需要本次分析的空变更清单，且更新仍在分析阶段。', file=sys.stderr)
+                _output('需要本次分析的空变更清单，且更新仍在分析阶段。', stream=sys.stderr)
                 return 1
         return release(name, stamps)
     if cmd == 'begin':
@@ -832,7 +845,7 @@ def main():
             scope = rest[index + 1] if index + 1 < len(rest) else ''
             rest = rest[:index] + rest[index + 2:]
             if scope not in KNOWLEDGE_SCOPES:
-                sys.stderr.write(f'--knowledge 只能是 {"/".join(KNOWLEDGE_SCOPES)}\n')
+                _output(f"--knowledge 只能是 {'/'.join(KNOWLEDGE_SCOPES)}", stream=sys.stderr)
                 return 1
         return begin(name, rest[0] if rest else 'start', scope)
     if cmd == 'force-release':
@@ -854,7 +867,7 @@ def main():
         return next_step(args[0] if args else None)
     if cmd == 'suggest':
         return suggest()
-    print(f'unknown subcommand: {cmd}', file=sys.stderr)
+    _output(f'unknown subcommand: {cmd}', stream=sys.stderr)
     return 1
 
 

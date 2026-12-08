@@ -244,8 +244,8 @@ def verification(manager, project_id: str, parsed: dict | None = None) -> dict:
                 item.update(status="pending", reason="新增编号待确认")
             elif ids:
                 text = _segment_text(main, rel, fragment)
-                missing = [value for _level, _label, value in checker._trace_ids(
-                    row["item_id"], row["rule_id"], rel, context, source_text=text, anchor=fragment)]
+                trace_ids = checker._trace_ids(row['item_id'], row['rule_id'], rel, context, source_text=text, anchor=fragment)
+                missing = [value for _level, _label, value in trace_ids]
                 if missing:
                     item.update(status="unverifiable", reason=f"原文里没有编号 {'、'.join(missing)}")
         items.append(item)

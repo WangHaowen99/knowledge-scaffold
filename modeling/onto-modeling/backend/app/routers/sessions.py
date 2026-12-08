@@ -82,8 +82,8 @@ def _ensure_not_busy(project_id: str, conversation_id: str | None = None, *, all
     """另一条对话在跑（或运行中不能新建、删除）：409 session_busy。conversation_id 给定时只拦别的对话。
     allow_waiting：那条只是在等你回答时不拦（新建对话用不到引擎，发消息时再让出）。"""
     live = manager.live_status(project_id)
-    if live and live["busy"] and live["conversation_id"] != conversation_id \
-            and not (allow_waiting and manager.waiting_only(project_id)):
+    other_busy_conversation = live and live['busy'] and live['conversation_id'] != conversation_id
+    if other_busy_conversation and not (allow_waiting and manager.waiting_only(project_id)):
         raise ApiError("session_busy", "有对话正在运行，请等它结束或先打断", 409,
                        {"running_conversation_id": live["conversation_id"]})
 

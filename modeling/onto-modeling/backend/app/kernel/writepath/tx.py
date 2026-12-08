@@ -188,9 +188,12 @@ def finalize_commit_index(root: Path, commit: str) -> None:
         owns_lock = True
         try:
             head = _head(root)
-            later = {rel.strip("\n") for rel in _git(
-                root, "log", "--format=", "--name-only", "-z", f"{commit}..{head}", "--", *data["paths"],
-            ).split("\0") if rel.strip("\n")}
+            changed = _git(root, 'log', '--format=', '--name-only', '-z', f'{commit}..{head}', '--', *data['paths'])
+            later = set()
+            for rel in changed.split('\x00'):
+                rel = rel.strip('\n')
+                if rel:
+                    later.add(rel)
             current = _index_entries(root, data["paths"])
             repair = [rel for rel in data["paths"]
                       if rel not in later and current[rel] == data["index_before"][rel]]

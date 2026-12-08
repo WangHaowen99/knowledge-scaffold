@@ -637,7 +637,8 @@ def test_check_node_in_the_reference_blocks_until_the_ontology_passes(real_flow_
     (root / "ontology" / "object" / "合成订单.md").write_text("# 合成订单\n\n订单号 主键：是\n", encoding="utf-8")
     (root / "ontology" / "object" / "合成客户.md").write_text("# 合成客户\n\n客户名\n", encoding="utf-8")
     assert run_check().startswith("2 个对象，1 个没标主键")
-    state = lambda: next(n for n in view.build(root)["nodes"] if n["id"] == "my-check.run")["state"]  # noqa: E731
+    def state():
+        return next(n for n in view.build(root)["nodes"] if n["id"] == "my-check.run")["state"]
     assert state() != "confirmed"
     (root / "ontology" / "object" / "合成客户.md").write_text("# 合成客户\n\n客户编号 主键：是\n", encoding="utf-8")
     assert "- [ ]" not in run_check()

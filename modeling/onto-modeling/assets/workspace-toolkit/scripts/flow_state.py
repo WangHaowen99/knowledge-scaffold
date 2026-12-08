@@ -191,16 +191,16 @@ def need_of(node: dict):
         return need
     if isinstance(need, dict) and set(need) == {'when'} and _named(need['when']):
         return {'when': need['when'].strip()}
-    if (isinstance(need, dict) and 'required_when' in need and set(need) <= set(_CONDITIONAL_KEYS)
-            and all(_named(value) for value in need.values())):
+    conditional_need = isinstance(need, dict) and 'required_when' in need
+    if (conditional_need and set(need) <= set(_CONDITIONAL_KEYS) and all(_named(value) for value in need.values())):
         return {key: need[key].strip() for key in _CONDITIONAL_KEYS if key in need}
     condition = node.get('visible_if')
     if isinstance(condition, str) and condition.strip():
         return {'when': condition.strip()}
     if node.get('placement') == 'on_demand' or node.get('section') == 'on_demand':
         return 'optional'
-    if (node.get('optional') is True or node.get('section') == 'optional' or node.get('placement') == 'branch'
-            or node.get('progress') is False):
+    optional_section = node.get("optional") is True or node.get("section") == "optional"
+    if (optional_section or node.get("placement") == "branch" or node.get("progress") is False):
         return 'optional'
     return 'required'
 
@@ -412,8 +412,8 @@ def _checked_downstream(node: dict, stale_on: list, nodes: list, state_of: dict,
         if other is node:
             after = True
             continue
-        if not after or state_of.get(other['id']) not in states or not _required_on_mainline(other) \
-                or not _is_checker(other):
+        outside_states = not after or state_of.get(other['id']) not in states
+        if outside_states or not _required_on_mainline(other) or not _is_checker(other):
             continue
         if set(stale_on) <= _watched(other.get('stale_on')) and _covers(_outputs(other), _outputs(node)):
             return True
@@ -467,9 +467,13 @@ def produced(flow: dict, root: Path) -> list:
     """带核验动作（`verify: true`）的节点里，工作区已经有产出的：给这些节点推荐时没完成就先核验（上下文 produced）。
     只看带核验动作的节点，不扫整个工作区。"""
     root = Path(root)
-    return [node['id'] for node in flow.get('nodes') or []
-            if any(isinstance(action, dict) and action.get('verify') for action in node.get('actions') or [])
-            and _has_output(node, root)]
+    outputs = []
+    for node in flow.get('nodes') or []:
+        actions = node.get('actions') or []
+        verifies = any(isinstance(action, dict) and action.get('verify') for action in actions)
+        if verifies and _has_output(node, root):
+            outputs.append(node['id'])
+    return outputs
 
 
 # ---- 第 1 级：对话状态 ----
@@ -625,13 +629,14 @@ def _flow_levels(flow: dict, states: dict, context: dict):
                 return _node_items(upstream, context, level=3, reason='新增资料需要先完成上游步骤',
                                    state=state_of.get(upstream['id'])), False
             return _node_items(node, context, level=2, reason=_condition_reason(flow, node), state=state), False
-        if kind == 'required' and state == 'stale' and not confined and not handed_down(node, nodes, state_of):
+        stale_required = kind == 'required' and state == 'stale'
+        if stale_required and not confined and not handed_down(node, nodes, state_of):
             return stale_hit(node)
     # 第 3 级
     for node in nodes:
         state = state_of.get(node['id'])
-        if (need_kind(node) != 'required' or not node.get('done') or state in ('confirmed', 'stale', 'skipped')
-                or flags_of.get(node['id'], {}).get('backfill')):
+        unfinished = need_kind(node) != 'required' or not node.get('done')
+        if (unfinished or state in ('confirmed', 'stale', 'skipped') or flags_of.get(node['id'], {}).get('backfill')):
             continue
         return _node_items(node, context, level=3, reason='下一步', state=state), False
     # 第 4 级

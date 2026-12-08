@@ -400,8 +400,8 @@ def _member_empty(value: str) -> bool:
 
 
 def _member_cells(line: str) -> list[str]:
-    return [cell.strip().replace("\\|", "|") for cell in
-            _TABLE_SPLIT_RE.split(line.strip().strip("|"))]
+    cells = _TABLE_SPLIT_RE.split(line.strip().strip('|'))
+    return [cell.strip().replace('\\|', '|') for cell in cells]
 
 
 def _member_header(value: str) -> str:

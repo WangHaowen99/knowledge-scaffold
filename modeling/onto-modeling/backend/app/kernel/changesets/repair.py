@@ -34,7 +34,8 @@ def check_scope(root: Path, record: dict, main: str, tree: str) -> None:
     indexes = {(Path(path).parent / "index.md").as_posix() for path in allowed}
     extra = []
     for status, rel in worktree.diff(root, main, tree):
-        if rel in allowed or rel in indexes or rel == scope["report"] or rel == "reports/index.md":
+        permitted_entry = rel in allowed or rel in indexes
+        if permitted_entry or rel == scope['report'] or rel == 'reports/index.md':
             continue
         if status == "A" and rel.startswith("reports/") and rel.endswith(".md"):
             continue

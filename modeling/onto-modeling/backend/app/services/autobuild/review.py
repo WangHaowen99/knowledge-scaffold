@@ -487,8 +487,9 @@ def clear_reviews(project_id: str, run: dict) -> list[str]:
     done, still = _review_split(run)
     ids = {node["id"] for node in flow_model.load_for(root).get("nodes") or []}
     for item in node_state.reviews(root):
-        if (item.get("source") == "autobuild" and item.get("run_id") == run["run_id"] and item["node_id"] in ids
-                and (not still or item.get("slice_id") in done)):
+        same_run = item.get('source') == 'autobuild' and item.get('run_id') == run['run_id']
+        included_node = same_run and item['node_id'] in ids
+        if (included_node and (not still or item.get('slice_id') in done)):
             node_state.accept_review(root, item["node_id"])
     from .. import project_events
 

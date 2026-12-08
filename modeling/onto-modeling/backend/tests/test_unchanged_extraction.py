@@ -60,7 +60,7 @@ def extraction(tmp_path, monkeypatch):
 
 def _run(root, flow, command, phase):
     record = exec_records.start(root.name, "default", root=root, flow=flow,
-                                command="/ontology-" + command, command_name=command)
+                                command=f"/ontology-{command}", command_name=command)
     exec_records.update(root.name, record["id"], phases_seen=["source", phase])
     marker = root / ".onto/run/exec.json"
     marker.parent.mkdir(parents=True, exist_ok=True)

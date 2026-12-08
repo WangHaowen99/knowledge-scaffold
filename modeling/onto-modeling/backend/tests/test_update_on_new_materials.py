@@ -56,8 +56,10 @@ APPLIED = ["analyze", "confirm", "apply", "validate"]  # 正常做完：确认�
 CANCELLED = ["analyze", "confirm"]  # 在确认卡上选了「取消」：release 后停下，执行记录也是 done
 
 
-def _update_run(project_id, root, *, state: str = "done", phases=APPLIED) -> dict:
+def _update_run(project_id, root, *, state: str = "done", phases=None) -> dict:
     """一次增量更新的执行记录（开始时间就是现在），停在 state，命令锁走过 phases。"""
+    if phases is None:
+        phases = APPLIED
     record = exec_records.start(project_id, "default", root=root, flow=model.load_for(root),
                                 command="/ontology-update", command_name="update")
     if state != "running":

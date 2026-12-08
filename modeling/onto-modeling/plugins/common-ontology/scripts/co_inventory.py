@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import logging
 import argparse
 import json
 import re
@@ -24,6 +25,18 @@ from collections import Counter
 from pathlib import Path
 
 import yaml
+
+
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
 
 PACK = "common-ontology"
 UPLOADS = Path("ext") / PACK / "uploads" / "inputs"
@@ -268,7 +281,11 @@ def object_edges(name: str, sec: dict) -> list[dict]:
 
 
 def step_lines(text: str) -> list[str]:
-    steps = [match.group(1) for line in (text or "").splitlines() if (match := _STEP_RE.match(line))]
+    steps = []
+    for line in (text or "").splitlines():
+        match = _STEP_RE.match(line)
+        if match:
+            steps.append(match.group(1))
     if steps:
         return steps
     return [line.strip() for line in (text or "").splitlines()
@@ -748,8 +765,11 @@ def load_merge(path: Path = MERGE) -> tuple[dict | None, list[str]]:
     if not isinstance(raw_groups, list):
         problems.append("groups 要是列表")
         raw_groups = []
-    groups = [group for position, raw in enumerate(raw_groups, 1)
-              if (group := _normalize_group(raw, position, problems)) is not None]
+    groups = []
+    for position, raw in enumerate(raw_groups, 1):
+        group = _normalize_group(raw, position, problems)
+        if group is not None:
+            groups.append(group)
     return {"min": minimum, "groups": groups}, problems
 
 
@@ -759,7 +779,9 @@ def _evidence(group: dict, inventory: Inventory) -> list[str]:
     entries = [entry for entry in entries if entry]
     if not entries:
         return []
-    label = lambda entry: f"{inventory.pack_name(entry['pack'])}/{entry['name']}"  # noqa: E731
+    def label(entry):
+        return f"{inventory.pack_name(entry['pack'])}/{entry['name']}"
+
     lines = []
     if group["kind"] == "object":
         if len(entries) == 1:
@@ -841,24 +863,27 @@ def build_groups(inventory: Inventory, existing: dict | None, minimum: int) -> t
     kept: list[dict] = []
     covered: set[tuple[str, str, str]] = set()
     for group in (existing or {}).get("groups", []):
-        members = [member for member in group["members"]
-                   if group["kind"] in KINDS and inventory.get(member["pack"], group["kind"], member["entry"])
-                   and (member["pack"], group["kind"], member["entry"]) not in covered]
+        members = []
+        for member in group['members']:
+            if group['kind'] not in KINDS or not inventory.get(member['pack'], group['kind'], member['entry']):
+                continue
+            if (member['pack'], group['kind'], member['entry']) not in covered:
+                members.append(member)
         if not members:
             continue
         packs = len({member["pack"] for member in members})
         group = {**group, "members": members}
         # 门槛变了的机械调整：够不上门槛的实类、虚类改成没抽出（was 记下原来的归类）；因为门槛没抽出、现在够了的，
         # 原来有归类的恢复（定义、模板都还在），没有的放回去重新建议
-        if group["class"] in ("real", "virtual") and packs < minimum:
-            group.update({"class": "none", "note": f"不到 {minimum} 个包", "was": group["class"]})
-        elif group["class"] == "none" and group.get("was") in ("real", "virtual"):
-            if packs >= minimum and _BELOW_RE.match(group["note"]):
-                group.update({"class": group["was"], "note": "", "was": ""})
-        elif group["class"] == "none" and _AUTO_NOTE_RE.match(group["note"]):
+        if group.get("class", "") in ("real", "virtual") and packs < minimum:
+            group.update({"class": "none", "note": f"不到 {minimum} 个包", "was": group.get("class", "")})
+        elif group.get("class", "") == "none" and group.get("was") in ("real", "virtual"):
+            if packs >= minimum and _BELOW_RE.match(group.get("note", "")):
+                group.update({"class": group.get("was", ""), "note": "", "was": ""})
+        elif group.get("class", "") == "none" and _AUTO_NOTE_RE.match(group.get("note", "")):
             # 脚本自己判的「没抽出」（单个包独有、步骤不一致、不够门槛……）每次放回去重新判：新上传的包可能和它们一样
             continue
-        covered |= {(member["pack"], group["kind"], member["entry"]) for member in members}
+        covered |= {(member.get("pack", ""), group.get("kind", ""), member.get("entry", "")) for member in members}
         kept.append(group)
     joined: dict[int, list[str]] = {}
     groups = list(kept)
@@ -870,7 +895,7 @@ def build_groups(inventory: Inventory, existing: dict | None, minimum: int) -> t
         if entry["kind"] == "operation":
             return (signatures.text(entry) == signatures.text(other)
                     and signatures.trigger(entry) == signatures.trigger(other))
-        if group["class"] == "virtual":
+        if group.get("class", "") == "virtual":
             return signatures.params(entry) == signatures.params(other)
         return signatures.text(entry) == signatures.text(other)
 
@@ -973,7 +998,7 @@ def build_groups(inventory: Inventory, existing: dict | None, minimum: int) -> t
                         group["note"] = f"{label}和「{clash}」不一致"
                     groups.append(group)
     for line in resplits[:20]:
-        print(f"拆出实类{line}")
+        _output(f"拆出实类{line}")
     order = sorted(range(len(groups)), key=lambda index: _group_sort_key(groups[index]))
     remap = {old: new for new, old in enumerate(order)}
     return [groups[index] for index in order], {remap[index]: names for index, names in joined.items()}
@@ -1212,17 +1237,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     inventory = load_inventory()
     if len(inventory.packs) < 2:
-        print(f"输入知识包只有 {len(inventory.packs)} 个，至少要 2 个：请在「公共本体」页上传。")
+        _output(f"输入知识包只有 {len(inventory.packs)} 个，至少要 2 个：请在「公共本体」页上传。")
         return 1
     existing, problems = load_merge()
     if problems:
-        print("抽取决定有格式问题，先改好再跑：")
+        _output("抽取决定有格式问题，先改好再跑：")
         for problem in problems[:10]:
-            print(f"- {problem}")
+            _output(f"- {problem}")
         return 1
     minimum = args.min_value or parse_min(args.tokens, (existing or {}).get("min") or DEFAULT_MIN)
     if not 2 <= minimum <= MAX_MIN:
-        print(f"门槛要在 2～{MAX_MIN} 之间，收到 {minimum}")
+        _output(f"门槛要在 2～{MAX_MIN} 之间，收到 {minimum}")
         return 1
     groups, joined = build_groups(inventory, existing, minimum)
     MERGE.parent.mkdir(parents=True, exist_ok=True)
@@ -1233,23 +1258,23 @@ def main(argv: list[str] | None = None) -> int:
     drafted, applied = write_drafts(inventory, groups, apply=args.apply)
 
     counts = inventory.summary()
-    print(f"门槛：至少 {minimum} 个包都有")
-    print(f"输入 {len(inventory.packs)} 个包：对象 {counts['object']}、操作 {counts['operation']}、规则 {counts['rule']}"
+    _output(f"门槛：至少 {minimum} 个包都有")
+    _output(f"输入 {len(inventory.packs)} 个包：对象 {counts['object']}、操作 {counts['operation']}、规则 {counts['rule']}"
           + ("（指标、脚本不在抽取范围）" if any(pack["metrics"] for pack in inventory.packs) else ""))
     for pack in inventory.packs[:10]:
-        print(f"- {pack['id']}：{pack['name']} {pack['version']}".rstrip())
+        _output(f"- {pack['id']}：{pack['name']} {pack['version']}".rstrip())
     changed = _changed_packs(inventory)
     if changed:
-        print("上次核对之后：" + "、".join(changed[:10]))
+        _output("上次核对之后：" + "、".join(changed[:10]))
     by_class = Counter((group["kind"], group["class"]) for group in groups)
     for kind in KINDS:
-        print(f"{KIND_LABELS[kind]}：" + "、".join(f"{CLASS_LABELS[cls]} {by_class.get((kind, cls), 0)}" for cls in CLASSES))
+        _output(f"{KIND_LABELS[kind]}：" + "、".join(f"{CLASS_LABELS[cls]} {by_class.get((kind, cls), 0)}" for cls in CLASSES))
     kept = len((existing or {}).get("groups", []))
-    print(f"决定：{MERGE.as_posix()}（{len(groups)} 组，沿用已有 {kept} 组，新加入已有组 {sum(map(len, joined.values()))} 条）")
+    _output(f"决定：{MERGE.as_posix()}（{len(groups)} 组，沿用已有 {kept} 组，新加入已有组 {sum(map(len, joined.values()))} 条）")
     if applied:
-        print(f"已写进 ontology/ 的实类草稿 {len(applied)} 个：" + "、".join(Path(p).stem for p in applied[:15]))
+        _output(f"已写进 ontology/ 的实类草稿 {len(applied)} 个：" + "、".join(Path(p).stem for p in applied[:15]))
     elif drafted:
-        print(f"缺条目的实类草稿 {len(drafted)} 个在 {(WORK / 'drafts').as_posix()}/（加 --apply 写进 ontology/）")
+        _output(f"缺条目的实类草稿 {len(drafted)} 个在 {(WORK / 'drafts').as_posix()}/（加 --apply 写进 ontology/）")
     return 0
 
 
@@ -1257,5 +1282,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except InputError as exc:
-        print(str(exc))
+        _output(str(exc))
         sys.exit(1)

@@ -512,10 +512,9 @@ class DeterministicExecutionService:
                     response, property_schema=response_schema,
                 ), str)
             )
+            parser_response = spec.parser_path and response_field
             if (
-                spec.parser_path and response_field
-                and (response_field not in self._root_schema_argument_names(input_schema)
-                     or structured_clarification)
+                parser_response and (response_field not in self._root_schema_argument_names(input_schema) or structured_clarification)
             ):
                 # Natural-language clarification of a complex field belongs to
                 # the package parser, not directly in an array/object argument.
@@ -1459,13 +1458,12 @@ class DeterministicExecutionService:
             # Declared keywords only nominate a candidate. A valid, empty
             # negative parser result can decline that implicit candidate;
             # explicit commands and resumed operations remain fail-closed.
+            implicit_operation = (not request.checkpoint
+                and not str(request.context.get('requested_operation_key') or '').strip()
+                and not self._request_matches_spec(request.user_request, spec))
+            missing_arguments = implicit_operation and not known_arguments
             if (
-                not request.checkpoint
-                and not str(request.context.get("requested_operation_key") or "").strip()
-                and not self._request_matches_spec(request.user_request, spec)
-                and not known_arguments
-                and not parsed["arguments"]
-                and not parsed["issues"]
+                missing_arguments and not parsed['arguments'] and not parsed['issues']
             ):
                 return NotApplicable("parser_no_deterministic_match")
             return Failed(

@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -233,10 +234,11 @@ def test_generate_too_many_tables(toolkit, tmp_path, monkeypatch):
 
 def test_cli_mode_and_generate(tmp_path):
     root = workspace(tmp_path)
-    env = {key: value for key, value in __import__("os").environ.items() if key != "ONTO_SCHEMA_MODE"}
-    run = lambda *args, **extra: subprocess.run(  # noqa: E731
-        [sys.executable, str(SCRIPTS / "schema_reconcile.py"), *args], cwd=root, capture_output=True, text=True,
-        timeout=60, env={**env, **extra})
+    env = {key: value for key, value in os.environ.items() if key != "ONTO_SCHEMA_MODE"}
+    def run(*args, **extra):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "schema_reconcile.py"), *args], cwd=root, capture_output=True, text=True,
+            timeout=60, env={**env, **extra}, shell=False)
     result = run("mode")
     assert result.returncode == 0 and json.loads(result.stdout) == {"mode": "schema", "explicit": True}
     result = run("generate", ONTO_SCHEMA_MODE="free")

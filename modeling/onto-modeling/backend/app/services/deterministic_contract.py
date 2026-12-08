@@ -533,11 +533,11 @@ def _handler_schema_findings(script_contract: Any, data: bytes, path: str) -> li
         name = str(parameter.get("name") or "").strip()
         flag = str(parameter.get("flag") or "").strip().lstrip("-")
         values = {name, flag}
-        return {
-            candidate
-            for value in values if value
-            for candidate in (value, value.replace("-", "_"), value.replace("_", "-"))
-        }
+        candidates = set()
+        for value in values:
+            if value:
+                candidates.update((value, value.replace('-', '_'), value.replace('_', '-')))
+        return candidates
 
     business_parameters = []
     for parameter in script_contract.params:
@@ -624,11 +624,11 @@ def _python_findings(
             findings.append(_finding(CODE_INVALID, f"{label}不能导入 {bad}", path=path))
             break
         if isinstance(node, ast.Import):
-            unsupported = next((
-                item.name for item in node.names
-                if item.name not in _ALLOWED_STDLIB_IMPORTS
-                and item.name.split(".", 1)[0] not in local_modules
-            ), "")
+            unsupported = ''
+            for item in node.names:
+                if item.name not in _ALLOWED_STDLIB_IMPORTS and item.name.split('.', 1)[0] not in local_modules:
+                    unsupported = item.name
+                    break
             if unsupported:
                 findings.append(_finding(
                     CODE_INVALID,
@@ -920,11 +920,9 @@ def _field_aliases(item: Mapping[str, Any]) -> list[str]:
     name = str(item.get("name") or "").strip()
     description = str(item.get("desc") or "").strip()
     description = re.sub(r"\s*[，,；;]\s*(?:必填|可选)\s*$", "", description).strip()
+    missing_description = not description or _normalize_token(description) == _normalize_token(name)
     if (
-        not description
-        or _normalize_token(description) == _normalize_token(name)
-        or len(description) > 64
-        or any(character in description for character in "\r\n:=：")
+        missing_description or len(description) > 64 or any(character in description for character in '\r\n:=：')
     ):
         return []
     return [description]
@@ -1318,8 +1316,8 @@ def extract_package_contracts(
             continue
         term_values = {
             "aliases": aliases,
-            "routing.all_terms": routing_values["all_terms"],
-            "routing.any_terms": routing_values["any_terms"],
+            "routing.all_terms": routing_values.get("all_terms", []),
+            "routing.any_terms": routing_values.get("any_terms", []),
         }
         invalid_terms = False
         for field_name, values in term_values.items():
@@ -1347,8 +1345,8 @@ def extract_package_contracts(
             "data_access": data_access,
             "aliases": aliases,
             "routing": {
-                "all_terms": routing_values["all_terms"],
-                "any_terms": routing_values["any_terms"],
+                "all_terms": routing_values.get("all_terms", []),
+                "any_terms": routing_values.get("any_terms", []),
             },
             "enabled": True,
             "parser_source": parser_source,
@@ -1808,7 +1806,7 @@ def _handler_dependencies(root: Path, handler: str) -> list[Path]:
             dependency = modules.get(module)
             if dependency is not None and dependency.name not in found:
                 pending.append(dependency)
-    return [found[name] for name in sorted(found)]
+    return [path for _name, path in sorted(found.items())]
 
 
 def _parser_dependencies(root: Path, parser: bytes) -> list[Path]:
@@ -1827,7 +1825,7 @@ def _parser_dependencies(root: Path, parser: bytes) -> list[Path]:
             continue
         found[path.name] = path
         pending.extend(_local_imports(path.read_bytes(), frozenset(modules)))
-    return [found[name] for name in sorted(found)]
+    return [path for _name, path in sorted(found.items())]
 
 
 def source_revision(root: Path, item: DeterministicContract) -> str:
@@ -1963,7 +1961,7 @@ def check_payload(root: Path, operations: list) -> DeterministicCheck:
             ))
         try:
             contracts.append(_contract_from_payload(item))
-        except (TypeError, UnicodeError, ValueError) as exc:
+        except (TypeError, ValueError) as exc:
             findings.append(_finding(CODE_INVALID, f"operations[{index}] 无法转换为契约：{exc}"))
     values = tuple(contracts)
     findings += validate_contracts(root, values)
@@ -2008,10 +2006,11 @@ def release_status_at(root: Path) -> dict:
     if not check.contracts:
         return {"enabled": False}
     findings = list(check.findings)
-    findings += [
-        finding for item in check.contracts if item.enabled
-        if (finding := verification_finding(root, item)) is not None
-    ]
+    for item in check.contracts:
+        if item.enabled:
+            finding = verification_finding(root, item)
+            if finding is not None:
+                findings.append(finding)
     return {
         "enabled": check.enabled, "revision": check.revision,
         "operations": [{"key": item.key, "operation": item.operation, "data_access": item.data_access}
@@ -2127,10 +2126,10 @@ def ensure_publishable(root: Path, *, solver_enabled: bool = False) -> Determini
     findings = list(check.findings)
     if enabled and solver_enabled:
         findings.append(_finding(CODE_CONFLICT, "第一版不能在同一知识包中混合 deterministic 与 solver_workflow"))
-    findings += [
-        finding for item in enabled
-        if (finding := verification_finding(root, item)) is not None
-    ]
+    for item in enabled:
+        finding = verification_finding(root, item)
+        if finding is not None:
+            findings.append(finding)
     if findings:
         raise WorkspaceError("确定性执行契约未通过发布检查：" + "；".join(item["message"] for item in findings[:3]),
                              code=findings[0]["code"])

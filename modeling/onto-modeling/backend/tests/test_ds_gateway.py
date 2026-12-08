@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import secrets as random_secrets
 import socket
 import tarfile
 import textwrap
@@ -47,13 +48,17 @@ source:
     - {{key: tables, label: 表范围, type: text}}
 """
 
+# Runtime-only synthetic credentials for isolated fake connectors.
+SYNTHETIC_SECRET = random_secrets.token_hex(16)
+INVALID_SECRET = random_secrets.token_hex(16)
+
 CONNECTOR = '''
 import os, socket, subprocess
 from app.connector_gateway.source.sdk import SourceError
 
 def test(ctx):
     ctx.check("连接", True, ctx.config["host"])
-    ctx.check("口令", ctx.secret.get("password") == "pw-1234", "")
+    ctx.check("口令", ctx.secret.get("password") == __SYNTHETIC_SECRET__, "")
 
 def collect(ctx):
     mode = ctx.config.get("user")
@@ -83,7 +88,7 @@ def collect(ctx):
              name="fk_orders_customer")
     ctx.fact("check", table="orders", name="ck_amount", expression="amount >= 0")
     ctx.limitation("测试局限")
-'''
+'''.replace("__SYNTHETIC_SECRET__", repr(SYNTHETIC_SECRET))
 
 
 def _info(**overrides) -> sources.SourceInfo:
@@ -136,15 +141,19 @@ def test_parse_spec_and_field_rules():
 def test_coerce_config_and_egress():
     info = _info()
     config, secrets, errors = sources.coerce_config(info, {"host": "db.example.invalid", "port": "3307", "user": "r"},
-                                                    {"password": "x"})
+                                                    {"password": INVALID_SECRET})
     assert errors == {} and config == {"host": "db.example.invalid", "port": 3307, "user": "r", "tables": ""}
-    assert secrets == {"password": "x"}
+    assert secrets == {"password": INVALID_SECRET}
     assert sources.egress(info, config) == [{"host": "db.example.invalid", "port": 3307}]
     # 缺省值、必填、非法取值、密钥放错地方、不认识的键
-    config, _, errors = sources.coerce_config(info, {"host": "h", "user": "u", "password": "x", "zzz": 1}, {})
-    assert config["port"] == 5432 and errors == {"password": "invalid", "zzz": "invalid"}
+    config, _, errors = sources.coerce_config(info, {"host": "h", "user": "u", "password": INVALID_SECRET, "zzz": 1}, {})
+    assert config["port"] == 5432
+    assert set(errors) == {"password", "zzz"}
+    assert all(value == "invalid" for value in errors.values())
     _, _, errors = sources.coerce_config(info, {"host": "a b", "port": 70000, "user": ""}, {})
-    assert errors == {"host": "invalid", "port": "invalid", "user": "required", "password": "required"}
+    assert set(errors) == {"host", "port", "user", "password"}
+    assert errors.get("host") == errors.get("port") == "invalid"
+    assert errors.get("user") == errors.get("password") == "required"
     # 已存过的密钥字段没给不算缺
     _, _, errors = sources.coerce_config(info, {"host": "h", "user": "u"}, {}, stored_secrets=("password",))
     assert errors == {}
@@ -172,7 +181,7 @@ def _run(tmp_path, operation, config=None, secret=None, egress_list=(), code=CON
 
 
 def test_runner_test_and_collect(tmp_path):
-    outcome = _run(tmp_path, "test", {"host": "h", "user": "ok"}, {"password": "pw-1234"})
+    outcome = _run(tmp_path, "test", {"host": "h", "user": "ok"}, {"password": SYNTHETIC_SECRET})
     assert outcome.ok and [c["ok"] for c in outcome.checks] == [True, True]
     outcome = _run(tmp_path, "collect")
     assert outcome.ok and [t["name"] for t in outcome.collected.tables] == ["orders", "customer"]
@@ -180,9 +189,9 @@ def test_runner_test_and_collect(tmp_path):
 
 
 def test_runner_scrubs_secret_and_reports_errors(tmp_path):
-    outcome = _run(tmp_path, "collect", {"user": "boom"}, {"password": "pw-1234"})
+    outcome = _run(tmp_path, "collect", {"user": "boom"}, {"password": SYNTHETIC_SECRET})
     assert not outcome.ok and outcome.error_code == "auth_failed"
-    assert "pw-1234" not in outcome.error_message and "«已遮蔽»" in outcome.error_message
+    assert SYNTHETIC_SECRET not in outcome.error_message and "«已遮蔽»" in outcome.error_message
     assert _run(tmp_path, "collect", {"user": "crash"}).error_code == "crashed"
 
 
@@ -248,7 +257,8 @@ def test_table_sources_reads_rendered_text(tmp_path):
 def test_egress_forbids_internal_targets(monkeypatch):
     fake = {"db.example.invalid": {"192.0.2.10"}, "meta.example.invalid": {"169.254.169.254"},
             "onto-modeling": {"192.0.2.50"}, "sneaky.example.invalid": {"192.0.2.50"}}
-    resolve = lambda host: fake.get(host, set())  # noqa: E731
+    def resolve(host):
+        return fake.get(host, set())
     egress.ensure_allowed([{"host": "db.example.invalid", "port": 3306}], resolve=resolve)
     egress.ensure_allowed([{"host": "198.51.100.20", "port": 3306}], resolve=resolve)
     for host in ("127.0.0.1", "localhost", "::1", "169.254.169.254", "onto-modeling", "meta.example.invalid",
@@ -321,7 +331,8 @@ def _tar_with_bad_checksum(directory: Path) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=io.BytesIO(good), mode="r:") as src, tarfile.open(fileobj=buffer, mode="w:") as dst:
         for member in src.getmembers():
-            data = src.extractfile(member).read()
+            with src.extractfile(member) as content:
+                data = content.read()
             if member.name == "connector.py":
                 data += b"\n# tampered\n"
                 member.size = len(data)
@@ -344,9 +355,9 @@ def _symlink_tar(directory: Path) -> bytes:
 
 def test_vault_merge_bind_and_generated_key(tmp_path):
     vault = Vault(tmp_path / "secrets")
-    assert vault.put("pj_1", "ds-0123456789ab", {"password": "a"}) == ["password"]
-    assert vault.put("pj_1", "ds-0123456789ab", {"token": "t"}) == ["password", "token"]
-    assert vault.read("pj_1", "ds-0123456789ab") == {"password": "a", "token": "t"}
+    assert vault.put("pj_1", "ds-0123456789ab", {"password": SYNTHETIC_SECRET}) == ["password"]
+    assert vault.put("pj_1", "ds-0123456789ab", {"token": INVALID_SECRET}) == ["password", "token"]
+    assert vault.read("pj_1", "ds-0123456789ab") == {"password": SYNTHETIC_SECRET, "token": INVALID_SECRET}
     assert (tmp_path / "secrets" / ".master.key").stat().st_mode & 0o777 == 0o600
     raw = (tmp_path / "secrets" / "pj_1" / "ds-0123456789ab.bin").read_bytes()
     assert b"password" not in raw
@@ -359,7 +370,7 @@ def test_vault_merge_bind_and_generated_key(tmp_path):
     assert vault.mask_salt("pj_1") == Vault(tmp_path / "secrets").mask_salt("pj_1") != vault.mask_salt("pj_2")
     assert vault.delete("pj_1", "ds-0123456789ab") and vault.read("pj_1", "ds-0123456789ab") is None
     with pytest.raises(GatewayError):
-        vault.put("../x", "ds-0123456789ab", {"password": "a"})
+        vault.put("../x", "ds-0123456789ab", {"password": SYNTHETIC_SECRET})
 
 
 # ---- HTTP ----
@@ -406,7 +417,7 @@ def test_http_hot_load_secret_test_collect(gw):
     providers = _call(url, "GET", "/v1/providers")[1]
     assert providers["sources"][0]["id"] == "fake-db" and providers["plugins"][0]["origin"] == "installed"
 
-    secret_body = json.dumps({"fields": {"password": "pw-1234"}}).encode()
+    secret_body = json.dumps({"fields": {"password": SYNTHETIC_SECRET}}).encode()
     status, body = _call(url, "PUT", "/v1/secrets/pj_1/ds-0123456789ab", secret_body,
                          _token(issuer, "secret", secret_body, project="pj_1"))
     assert status == 200 and body == {"secret_fields": ["password"]}
@@ -423,7 +434,7 @@ def test_http_hot_load_secret_test_collect(gw):
     assert status == 200 and body["ok"] and len(body["checks"]) == 2
     # 这次填的密码覆盖已存的，不保存
     wrong = json.dumps({"project": "pj_1", "connector": "fake-db", "config": config, "secret": "ds-0123456789ab",
-                        "secrets": {"password": "nope"}}).encode()
+                        "secrets": {"password": INVALID_SECRET}}).encode()
     status, body = _call(url, "POST", "/v1/sources/test", wrong, _token(issuer, "source_test", wrong, project="pj_1"))
     assert status == 200 and body["ok"] is False
 
@@ -431,7 +442,7 @@ def test_http_hot_load_secret_test_collect(gw):
     status, body = _call(url, "POST", "/v1/sources/collect", collect_body,
                          _token(issuer, "source_collect", collect_body, project="pj_1"))
     assert status == 200 and body["state"] == "converted" and body["stats"]["tables"] == 2
-    assert "<!-- 工作表：orders -->" in body["markdown"] and "pw-1234" not in body["markdown"]
+    assert "<!-- 工作表：orders -->" in body["markdown"] and SYNTHETIC_SECRET not in body["markdown"]
 
     # 别的项目拿这个引用取不到凭据
     other = json.dumps({"project": "pj_2", "connector": "fake-db", "config": config,

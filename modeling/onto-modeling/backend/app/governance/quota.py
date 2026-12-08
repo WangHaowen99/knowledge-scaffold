@@ -658,9 +658,9 @@ def check_before_turn(project_id: str, username: str, part: str, sessions: dict 
             quotas.check_tokens(project_id, username)
         else:
             quotas.check_concurrency(project_id, username, sessions)
-    except QuotaExceeded:
-        raise
-    except Exception:  # noqa: BLE001 - 配额自身出错一律放行
+    except Exception as error:  # noqa: BLE001 - 配额自身出错一律放行
+        if isinstance(error, QuotaExceeded):
+            raise
         _log.warning("配额检查出错，已放行（项目 %s）", project_id, exc_info=True)
 
 

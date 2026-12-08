@@ -153,8 +153,9 @@ def _extraction_exec(root: Path, kind: str) -> str | None:
         lock = json.loads((root / f'.ontology-state/lock-{command}.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
-    if (isinstance(marker, dict) and marker.get('node') == node and isinstance(lock, dict)
-            and lock.get('command') == command and lock.get('phase') == phase):
+    matching_node = isinstance(marker, dict) and marker.get("node") == node
+    matching_command = matching_node and isinstance(lock, dict) and lock.get("command") == command
+    if (matching_command and lock.get("phase") == phase):
         value = marker.get('exec_id')
         return value if isinstance(value, str) and value else None
     return None

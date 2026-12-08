@@ -2131,8 +2131,8 @@ class SessionManager:
         self.returned_steers[key] = self._return_steers(session, withdrawn)
         await self._mark_user_interrupt(session, by=by)
         # 主轮已返回、只在等 CLI 空闲时，打断应答可能没有后续 result 或 idle 事件。
-        if (session.engine is engine and session.interrupt_requested and not session.turns_in_flight
-                and (session.awaiting_cli_idle or session.state == "idle")):
+        interrupted_engine = session.engine is engine and session.interrupt_requested and not session.turns_in_flight
+        if (interrupted_engine and (session.awaiting_cli_idle or session.state == "idle")):
             session.on_turn_result()
         return False
 
@@ -2384,8 +2384,10 @@ class SessionManager:
             raise SessionError("答案包含重复选项", 400)
         if any(by_id[option].get("custom") for option in chosen) and not custom:
             raise SessionError("选了「其他」要写上你的说法", 400)
-        if not question.get("multi") and (
-                len(chosen) > 1 or (custom and any(not by_id[option].get("custom") for option in chosen))):
+        single_select = not question.get('multi')
+        multiple_choices = single_select and len(chosen) > 1
+        mixed_custom = single_select and not multiple_choices and custom
+        if multiple_choices or (mixed_custom and any(not by_id[option].get('custom') for option in chosen)):
             raise SessionError("单选题只能选一个选项或填写文字", 400)
         labels = [by_id[option]["label"] for option in chosen if not by_id[option].get("custom")]
         if custom:
@@ -2692,8 +2694,9 @@ class SessionManager:
                         await self._observe_changeset(session, running=True)
             if check_tool_progress and self._can_check_repetition(session):
                 progress = await asyncio.to_thread(_repetition_progress, session)
-                if (self._sessions.get(session.project_id) is session and watched_turn is session.turn
-                        and engine is session.engine and self._can_check_repetition(session) and tools.stalled(progress)):
+                current_turn = (self._sessions.get(session.project_id) is session
+                    and watched_turn is session.turn and engine is session.engine)
+                if (current_turn and self._can_check_repetition(session) and tools.stalled(progress)):
                     await self._recover_repeated_output(session, engine, allow_retry=tools.can_replay, tool_cycle=True)
                     return
 
@@ -2717,8 +2720,8 @@ class SessionManager:
             session.engine = None
             session.turns_in_flight = 0
             retry = False
-            if (allow_retry and not session.interrupt_requested and not session.repetition_retried
-                    and session.exec_id and session.cwd):
+            retry_allowed = allow_retry and not session.interrupt_requested and not session.repetition_retried
+            if (retry_allowed and session.exec_id and session.cwd):
                 from .session_host import exec_records
 
                 original = (session.round_base_commit, session.round_base_tree)
@@ -2813,7 +2816,8 @@ class SessionManager:
                 continue
             session.broadcast(record)
         session.keep_suggestions = False
-        if not (engine_continues or chain or failed or stopping) and self._readiness_due(session, exec_id):
+        turn_continues = engine_continues or chain or failed
+        if not (turn_continues or stopping) and self._readiness_due(session, exec_id):
             self._spawn(self._check_publish_readiness(session))
         if legacy_next is not None:
             await self._steer_turn(session, legacy_next)
@@ -2828,7 +2832,8 @@ class SessionManager:
         from .publish import readiness
         from .session_host import exec_records
 
-        if session.run_id or session.cwd is None or _is_plugin(session) or session.last_report_repair:
+        no_report_workspace = session.run_id or session.cwd is None
+        if no_report_workspace or _is_plugin(session) or session.last_report_repair:
             return False
         if session.readiness_round:
             return True
@@ -2867,9 +2872,9 @@ class SessionManager:
         from .autobuild.runner import runner
 
         runner.track_handoff(session.project_id, session.autobuild_handoff_exec)
-        if (session.finishing or session.interrupting
-                or session.interrupt_requested or session.turns_in_flight or self._startable_next(session)
-                or _submission_open(session)):
+        ending_turn = session.finishing or session.interrupting or session.interrupt_requested
+        work_pending = ending_turn or session.turns_in_flight
+        if (work_pending or self._startable_next(session) or _submission_open(session)):
             return
 
         exec_id, session.autobuild_handoff_exec = session.autobuild_handoff_exec, None

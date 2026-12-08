@@ -102,8 +102,8 @@ def path_for(name: str) -> str:
 
 def _check_name(name) -> str:
     name = str(name or "").strip()
-    if not name or len(name) > NAME_MAX or name.startswith(".") or any(ch in name for ch in '/\\:*?"<>|') \
-            or any(ord(ch) < 32 for ch in name):
+    invalid_length = not name or len(name) > NAME_MAX or name.startswith('.')
+    if invalid_length or any(ch in name for ch in '/\\:*?"<>|') or any(ord(ch) < 32 for ch in name):
         raise ApiError("invalid_argument", "名称不合法", 400, {"fields": {"name": "invalid"}})
     return name
 

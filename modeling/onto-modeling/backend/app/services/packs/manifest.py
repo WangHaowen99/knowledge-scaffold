@@ -419,7 +419,8 @@ def parse(data: dict) -> Manifest:
         if item.get("kind") not in UPLOAD_KINDS:
             problems.append(f"上传位 {upload_id} 的 kind 只能是 {' | '.join(UPLOAD_KINDS)}")
         limit = item.get("max")
-        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= UPLOAD_MAX_ITEMS):
+        has_limit = limit is not None
+        if has_limit and (type(limit) is not int or not 1 <= limit <= UPLOAD_MAX_ITEMS):
             problems.append(f"上传位 {upload_id} 的 max 要是 1～{UPLOAD_MAX_ITEMS} 的整数")
     for key in ("commands", "agents", "skills", "scripts", "templates", "reference", "rules"):
         for item in normalized[key]:

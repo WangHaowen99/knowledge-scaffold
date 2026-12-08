@@ -257,8 +257,12 @@ class Gateway:
             raise GatewayError(400, "config_invalid", "、".join(f"{key}:{why}" for key, why in sorted(errors.items())))
         if operation == "source_collect" and given:
             raise GatewayError(400, "config_invalid", "采集不收这次填的凭据，先写进凭据库")
-        missing = [key for key in connector.info.secret_keys if key not in secret and key not in given
-                   and any(item.key == key and item.required for item in connector.info.fields)]
+        missing = []
+        for key in connector.info.secret_keys:
+            if key in secret or key in given:
+                continue
+            if any(item.key == key and item.required for item in connector.info.fields):
+                missing.append(key)
         if missing:
             raise GatewayError(409, "secret_missing", "凭据没有存，要重新填写")
         secret.update(given)

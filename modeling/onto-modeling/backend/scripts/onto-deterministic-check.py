@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import logging
+import importlib.util
 import argparse
 import json
 import os
@@ -10,9 +12,31 @@ import sys
 from pathlib import Path
 
 
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
+
+
 def main() -> int:
     backend = Path(__file__).resolve().parents[1]
-    sys.path.insert(0, str(backend))
+    package = backend / "app" / "__init__.py"
+    current = sys.modules.get("app")
+    if current is not None and Path(current.__file__).resolve() != package:
+        raise ImportError("A different application package is already loaded")
+    if current is None:
+        spec = importlib.util.spec_from_file_location("app", package, submodule_search_locations=[str(package.parent)])
+        if spec is None or spec.loader is None:
+            raise ImportError("Cannot load the modeling application")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
     bundled_assets = Path("/opt/onto-modeling/assets")
     if bundled_assets.is_dir():
         os.environ.setdefault("ONTO_WEB_ASSETS_DIR", str(bundled_assets))
@@ -37,7 +61,7 @@ def main() -> int:
             "ready": False, "code": exc.code,
             "findings": (exc.details or {}).get("findings") or [{"message": str(exc)}],
         }
-    print(json.dumps(output, ensure_ascii=False))
+    _output(json.dumps(output, ensure_ascii=False))
     return 0 if output["ready"] else 1
 
 

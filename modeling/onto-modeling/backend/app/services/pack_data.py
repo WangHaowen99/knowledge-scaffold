@@ -61,7 +61,7 @@ def _read_json(base: Path, rel: str) -> tuple[dict | None, bool]:
         if path is None or not path.is_file():
             return None, True
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError):
         return None, True
     return (data, False) if isinstance(data, dict) else (None, True)
 
@@ -171,8 +171,10 @@ def _settings_rel(pack: str) -> str:
 
 def _storage_settings(root: Path, pack: str) -> dict:
     data, broken = _read_json(root, _settings_rel(pack))
-    if broken or (data is not None and (not isinstance(data.get("keys"), dict)
-                  or any(value not in extensions.DATA_STORAGE_MODES for value in data["keys"].values()))):
+    invalid_keys = not broken and data is not None and not isinstance(data.get('keys'), dict)
+    check_values = not broken and data is not None and not invalid_keys
+    invalid_values = check_values and any(value not in extensions.DATA_STORAGE_MODES for value in data['keys'].values())
+    if broken or invalid_keys or invalid_values:
         raise WorkspaceError("插件数据存放设置无法读取", 409, "pack_data_storage_conflict")
     return data or {"keys": {}}
 
@@ -278,7 +280,7 @@ def change_storage(manager, project_id: str, pack: str, key: str, *, storage, ex
             if path is None or (path.exists() and not path.is_file()):
                 raise WorkspaceError("插件数据路径不可用", 409, "conflict")
             snapshots[rel] = path.read_bytes() if path.is_file() else None
-        data = snapshots[source_rel]
+        data = snapshots.get(source_rel)
         if source.is_file() and _read_json(root, source_rel)[1]:
             raise WorkspaceError("数据文件无法解析，不能迁移", 409, "conflict")
         tx = None
@@ -338,15 +340,14 @@ def write(manager, project_id: str, pack: str, key: str, *, revision, value, act
                                               "proposal": _proposal(root, pack, key, current["revision"])}})
         if proposal_id is not None:
             proposal = _proposal(root, pack, key, current["revision"])
-            if (not proposal or proposal.get("invalid") or proposal.get("stale")
-                    or proposal.get("id") != proposal_id):
+            invalid_proposal = not proposal or proposal.get('invalid')
+            if (invalid_proposal or proposal.get('stale') or proposal.get('id') != proposal_id):
                 raise WorkspaceError("待确认方案已变化，请重新生成或读取", 409, "pack_data_conflict")
             snapshot = proposal.get("snapshot")
             if snapshot:
                 from .packs.page_bridge import entry_snapshot
-                if (not isinstance(snapshot, dict) or not isinstance(snapshot.get("kinds"), list)
-                        or any(kind not in mf.CORE_ENTITY_TYPES for kind in snapshot["kinds"])
-                        or snapshot.get("revision") != entry_snapshot(root, snapshot["kinds"])):
+                invalid_shape = not isinstance(snapshot, dict) or not isinstance(snapshot.get('kinds'), list)
+                if (invalid_shape or any(kind not in mf.CORE_ENTITY_TYPES for kind in snapshot['kinds']) or snapshot.get('revision') != entry_snapshot(root, snapshot['kinds'])):
                     raise WorkspaceError("条目内容已变化，请重新生成方案", 409, "pack_data_conflict")
             value = proposal["value"]
         document = {

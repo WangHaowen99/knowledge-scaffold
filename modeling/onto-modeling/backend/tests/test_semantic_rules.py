@@ -326,7 +326,7 @@ def test_scan_marks_the_script_part_done(cli, project):
 def test_change_mode_records_only_new_issues(cli, project):
     for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com",
                                                  "commit", "-qm", "base"]):
-        subprocess.run([shutil.which("git"), *args], cwd=project, check=True, capture_output=True)
+        subprocess.run([shutil.which("git"), *args], cwd=project, check=True, capture_output=True, shell=False, timeout=60)
     path = project / "ontology" / "operation" / "合成补货.md"
     text = (path.read_text(encoding="utf-8")
             .replace("[[合成补货单]]、[[合成日志]]", "[[合成补货单]]、[[合成日志]]、[[合成区域]]")

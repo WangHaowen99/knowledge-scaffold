@@ -303,8 +303,8 @@ def test_orphan_finalization_retries_uncertain_failure(env, monkeypatch, failure
     @contextmanager
     def busy(project_id, timeout=None):
         assert timeout is not None
+        yield from ()
         raise WorkspaceError("synthetic busy", 409, "project_lock_timeout")
-        yield  # pragma: no cover
 
     def missing(project_id):
         raise WorkspaceError("synthetic metadata unavailable", 404, "project_not_found")

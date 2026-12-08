@@ -41,7 +41,7 @@ def test_notification_and_stop_survive_fresh_page_requests(release_page):
     url = f'/api/v1/projects/{pid}'
 
     def refreshed():
-        response = TestClient(app, headers=headers).get(url + '/hub/releases')
+        response = TestClient(app, headers=headers).get(f"{url}/hub/releases")
         assert response.status_code == 200, response.text
         body = response.json()
         assert body['items'] == body['releases']
@@ -49,23 +49,23 @@ def test_notification_and_stop_survive_fresh_page_requests(release_page):
 
     assert refreshed()['recommendation'] == 'unnotified'
     client = TestClient(app, headers=headers)
-    notified = client.post(url + '/releases/release-0/notify', json={'request_id': 'notify-1'})
+    notified = client.post(f"{url}/releases/release-0/notify", json={'request_id': 'notify-1'})
     assert notified.status_code == 200, notified.text
     assert notified.json()['status'] == 'notified'
     assert DependencyCatalog(manager).release_state('package-demo', 'release-0')['status'] == 'notified'
     assert refreshed()['recommendation'] == 'notified'
 
-    rejected = client.post(url + '/releases/release-0/stop-recommend',
+    rejected = client.post(f"{url}/releases/release-0/stop-recommend",
                            json={'request_id': 'stop-invalid', 'reason': ''})
     assert rejected.status_code == 422, rejected.text
     assert refreshed()['recommendation'] == 'notified'
 
-    stopped = client.post(url + '/releases/release-0/stop-recommend',
+    stopped = client.post(f"{url}/releases/release-0/stop-recommend",
                           json={'request_id': 'stop-1', 'reason': 'Synthetic correction'})
     assert stopped.status_code == 200, stopped.text
     assert (refreshed()['recommendation'], refreshed()['reason']) == ('stopped', 'Synthetic correction')
 
-    notified = client.post(url + '/releases/release-0/notify', json={'request_id': 'notify-2'})
+    notified = client.post(f"{url}/releases/release-0/notify", json={'request_id': 'notify-2'})
     assert notified.status_code == 200, notified.text
     assert (refreshed()['recommendation'], refreshed()['reason']) == ('notified', '')
 

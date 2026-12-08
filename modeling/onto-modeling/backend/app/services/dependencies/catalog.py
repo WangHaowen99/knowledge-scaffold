@@ -76,7 +76,8 @@ class DependencyCatalog:
         request_id = identifier(request_id, "request_id")
         if action not in ("notify", "stop"):
             raise WorkspaceError("版本状态操作无效", 422, "invalid_dependency")
-        if not isinstance(reason, str) or len(reason) > 2000 or action == "stop" and not reason.strip():
+        invalid_reason = not isinstance(reason, str) or len(reason) > 2000
+        if invalid_reason or (action == 'stop' and not reason.strip()):
             raise WorkspaceError("停止推荐需要填写原因（不超过 2000 字符）", 422, "invalid_dependency")
         targets = sorted(set(identifier(target, "project_id") for target in targets))
         request_key = source_project_id + "/" + request_id
@@ -129,7 +130,8 @@ class DependencyCatalog:
             write_state(self._path(), state)
 
     def notices(self, project_id, *, offset=0, limit=100):
-        if not isinstance(offset, int) or offset < 0 or not isinstance(limit, int) or not 1 <= limit <= 100:
+        invalid_offset = not isinstance(offset, int) or offset < 0
+        if invalid_offset or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise WorkspaceError("通知分页参数无效", 422, "invalid_dependency")
         project_id = identifier(project_id)
         with self.manager._project_lock(_CATALOG_LOCK):
@@ -150,7 +152,8 @@ class DependencyCatalog:
 
     def graph(self, visible_project_ids, *, offset=0, limit=100):
         """Return only edges with two authorized endpoints; never hidden counts."""
-        if not isinstance(offset, int) or offset < 0 or not isinstance(limit, int) or not 1 <= limit <= 100:
+        invalid_offset = not isinstance(offset, int) or offset < 0
+        if invalid_offset or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise WorkspaceError("关系图分页参数无效", 422, "invalid_dependency")
         visible = set(identifier(pid) for pid in visible_project_ids)
         with self.manager._project_lock(_CATALOG_LOCK):
@@ -163,9 +166,12 @@ class DependencyCatalog:
                         self._key(ref), {}).get("source_project_id")
                     if source in visible:
                         recommendation = state["releases"].get(self._key(ref), {}).get("status", "unnotified")
-                        available = [release["reference"] for release in state["releases"].values()
-                                     if release.get("source_project_id") == source and release["status"] == "notified"
-                                     and _newer_reference(release["reference"], ref)]
+                        available = []
+                        for release in state['releases'].values():
+                            if release.get('source_project_id') != source or release['status'] != 'notified':
+                                continue
+                            if _newer_reference(release['reference'], ref):
+                                available.append(release['reference'])
                         edges.append({"source": source, "target": target, "dependency": name,
                                       "reference": ref, "commit": entry["commit"], "recommendation": recommendation,
                                       "notified_versions": available[-20:]})

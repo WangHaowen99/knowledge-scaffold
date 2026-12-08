@@ -241,7 +241,7 @@ async def download_bundle(root: Path, body: dict):
 
     def chunks():
         with archive:
-            while chunk := archive.read(1024 * 1024):
+            for chunk in iter(lambda: archive.read(1024 * 1024), b""):
                 yield chunk
 
     return StreamingResponse(chunks(), media_type="application/zip",
@@ -377,10 +377,10 @@ def search(project_id: str, request: Request, q: str = "", groups: str = "", lim
                     target = {**target, "anchor": anchor, "line": lines[0][0]}
                     params = {"anchor": anchor}
             elif group == "entries":
-                params = {"entry": target["id"]}
+                params = {"entry": target.get("id")}
             elif group == "reports":
-                params = {"report": target["report_id"]}
-            found[group].append({"group": group, "title": title, "snippet": snippet, "target": target,
+                params = {"report": target.get("report_id")}
+            found.setdefault(group, []).append({"group": group, "title": title, "snippet": snippet, "target": target,
                                  "page": page, "params": params})
     result_groups = [{"group": group, "total": totals[group], "items": found[group]} for group in wanted]
     referenced = sum(1 for hit in found.get("entries", []) if hit["title"].lower() != needle)

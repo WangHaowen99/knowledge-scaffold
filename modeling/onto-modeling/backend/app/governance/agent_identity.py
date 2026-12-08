@@ -243,8 +243,9 @@ def share_git_dir(git_dir: Path) -> int:
     objects = git_dir / "objects"
     for root, dirs, files in os.walk(git_dir):
         here = Path(root)
-        entries = [(here, True)] + [(here / name, False) for name in files if here != objects
-                                    and objects not in here.parents]
+        entries = [(here, True)]
+        if here != objects and objects not in here.parents:
+            entries.extend((here / name, False) for name in files)
         for item, is_dir in entries:
             try:
                 info = item.lstat()

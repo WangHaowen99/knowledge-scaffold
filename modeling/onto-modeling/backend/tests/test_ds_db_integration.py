@@ -42,11 +42,12 @@ def _free_port() -> int:
 
 
 def _docker_ready() -> bool:
-    if not shutil.which("docker"):
+    executable = shutil.which("docker")
+    if executable is None:
         return False
     try:
-        images = subprocess.run(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], capture_output=True,
-                                text=True, timeout=20, check=True).stdout.split()
+        images = subprocess.run([executable, "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], capture_output=True,
+                                text=True, timeout=20, check=True, shell=False).stdout.split()
     except (OSError, subprocess.SubprocessError):
         return False
     return "mysql:8.0" in images and "postgres:16" in images
@@ -65,14 +66,17 @@ def testbed():
     env = {**os.environ, "TESTBED_DB_ROOT_PASSWORD": secrets.token_hex(12), "TESTBED_DB_RO_PASSWORD": secrets.token_hex(12),
            "TESTBED_DB_RW_PASSWORD": secrets.token_hex(12), "TESTBED_MYSQL_PORT": str(_free_port()),
            "TESTBED_PG_PORT": str(_free_port()), "TESTBED_DB_NETWORK": f"{project}-biz"}
-    compose = ["docker", "compose", "-p", project, "-f", str(TESTBED / "docker-compose.yml")]
+    executable = shutil.which("docker")
+    if executable is None:
+        pytest.skip("docker executable is unavailable")
+    compose = [executable, "compose", "-p", project, "-f", str(TESTBED / "docker-compose.yml")]
     try:
-        subprocess.run([*compose, "up", "-d", "--wait"], env=env, check=True, capture_output=True, timeout=300)
+        subprocess.run([*compose, "up", "-d", "--wait"], env=env, check=True, capture_output=True, timeout=300, shell=False)
         yield {"mysql": ("127.0.0.1", int(env["TESTBED_MYSQL_PORT"])),
                "postgres": ("127.0.0.1", int(env["TESTBED_PG_PORT"])),
                "ro": env["TESTBED_DB_RO_PASSWORD"], "rw": env["TESTBED_DB_RW_PASSWORD"]}
     finally:
-        subprocess.run([*compose, "down", "-v"], env=env, capture_output=True, timeout=120)
+        subprocess.run([*compose, "down", "-v"], env=env, capture_output=True, timeout=120, shell=False)
 
 
 @pytest.fixture(params=list(DATABASES))
@@ -109,7 +113,8 @@ def _originals(db) -> list[str]:
         cursor = conn.cursor()
         for sql in queries:
             cursor.execute(sql)
-            values += [str(value) for row in cursor.fetchall() for value in row if value is not None]
+            for row in cursor.fetchall():
+                values.extend(str(value) for value in row if value is not None)
     finally:
         conn.close()
     return values

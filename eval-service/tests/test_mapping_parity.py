@@ -35,7 +35,10 @@ def modeling():
     modules['modeling_onto_metamodel'] = onto_metamodel  # its dataclasses look the module up while loading
     modules['modeling_app.services.material_detect'] = types.ModuleType('modeling_app.services.material_detect')
     kernel_metamodel = types.ModuleType('modeling_app.kernel.metamodel')
-    kernel_metamodel.current = lambda: onto_metamodel
+    def current_metamodel():
+        return onto_metamodel
+
+    kernel_metamodel.current = current_metamodel
     modules['modeling_app.kernel.metamodel'] = kernel_metamodel
     modules['modeling_app.services'].material_detect = modules['modeling_app.services.material_detect']
     modules['modeling_app.kernel'].metamodel = kernel_metamodel

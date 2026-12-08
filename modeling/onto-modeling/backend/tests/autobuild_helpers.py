@@ -84,7 +84,8 @@ def ask_registered(drafts: list[dict], *, into: list | None = None, origin: str 
     async def action(ctx):
         ledger = contracts.for_project(Path(ctx.cwd)).load("decisions")
         results, failed = ledger.register(Path(ctx.cwd), {"origin": origin, "questions": drafts})
-        assert not failed, results
+        if failed:
+            raise AssertionError(results)
         cards = [content for status, _label, content in results if status in ("ok", "pending")]
         if cards:
             decision = await ctx.request_permission("AskUserQuestion", {"questions": cards}, None, None)

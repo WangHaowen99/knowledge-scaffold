@@ -2,15 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
+
+
 def blob(root, rev, rel):
     result = subprocess.run(["git", "--literal-pathspecs", "cat-file", "blob", f"{rev}:{rel}"],
-                            cwd=root, capture_output=True, timeout=30)
+                            cwd=root, capture_output=True, timeout=30, shell=False)
     return result.stdout if result.returncode == 0 else None
 
 
@@ -26,7 +39,7 @@ def check(root):
         import onto_metamodel as model
 
         staged = subprocess.run(["git", "diff", "--cached", "--name-only", "-z"], cwd=root,
-                                capture_output=True, check=True, timeout=30).stdout.decode().split("\0")
+                                capture_output=True, check=True, timeout=30, shell=False).stdout.decode().split("\0")
         errors = []
         for name in lock["deps"]:
             level = levels[name]
@@ -34,7 +47,7 @@ def check(root):
                 raise ValueError("invalid protection level")
             prefix = ".onto/base/" + name + "/"
             listing = subprocess.run(["git", "ls-tree", "-r", "--name-only", "-z", "HEAD", "--", prefix],
-                                     cwd=root, capture_output=True, check=True, timeout=30).stdout.decode().split("\0")
+                                     cwd=root, capture_output=True, check=True, timeout=30, shell=False).stdout.decode().split("\0")
             for base_rel in listing:
                 if not base_rel:
                     continue
@@ -67,5 +80,5 @@ def check(root):
 if __name__ == "__main__":
     errors = check(Path.cwd())
     if errors:
-        print("\n".join(errors[:50]))
+        _output("\n".join(errors[:50]))
         sys.exit(1)

@@ -628,11 +628,12 @@ def _cells(graph: ET.Element) -> list[_Cell]:
             raise FlowchartError(f"节点或连线 id「{cid}」重复")
         geo = cell.find("mxGeometry")
         get = geo.get if geo is not None else (lambda _k: None)
-        points = [
-            (_float(pt.get("x")) or 0.0, _float(pt.get("y")) or 0.0)
-            for arr in (geo.findall("Array") if geo is not None else []) if arr.get("as") == "points"
-            for pt in arr.findall("mxPoint")
-        ]
+        points = []
+        for array in geo.findall('Array') if geo is not None else []:
+            if array.get('as') != 'points':
+                continue
+            for point in array.findall('mxPoint'):
+                points.append((_float(point.get('x')) or 0.0, _float(point.get('y')) or 0.0))
         cells[cid] = _Cell(
             id=cid, parent=cell.get("parent"), label=label, style=cell.get("style", "") or "",
             vertex=cell.get("vertex") == "1", edge=cell.get("edge") == "1",
@@ -792,13 +793,15 @@ def _attach_annotations(
         for edge in edges:
             if edge["from"] not in centers or edge["to"] not in centers:
                 continue
-            if edge["label"] or edge["condition"] or outdeg.get(edge["from"], 0) <= 1 or edge["id"] in attached.values():
+            has_label = edge['label'] or edge['condition']
+            if has_label or outdeg.get(edge['from'], 0) <= 1 or edge['id'] in attached.values():
                 continue
             ex, ey = _offset(by_id[edge["id"]].parent, by_id)
             line = [centers[edge["from"]], *((ex + x, ey + y) for x, y in by_id[edge["id"]].points), centers[edge["to"]]]
             near.append((min(_segment_distance(center, line[i], line[i + 1]) for i in range(len(line) - 1)), edge))
         near.sort(key=lambda item: item[0])
-        if near and near[0][0] <= _ANNOTATION_NEAR and (len(near) == 1 or near[1][0] - near[0][0] >= _ANNOTATION_MARGIN):
+        nearby = near and near[0][0] <= _ANNOTATION_NEAR
+        if nearby and (len(near) == 1 or near[1][0] - near[0][0] >= _ANNOTATION_MARGIN):
             take(a, near[0][1], _plain(a.label, a.style))
     return attached
 

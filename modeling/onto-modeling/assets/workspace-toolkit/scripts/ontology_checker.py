@@ -593,7 +593,8 @@ def markdown_headings(raw: str) -> list[tuple[int, str, int]]:
     for index, line in enumerate(raw.splitlines()):
         marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
         if fence:
-            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+            same_fence = marker and marker[1][0] == fence[0]
+            if same_fence and len(marker[1]) >= len(fence) and not marker[2].strip():
                 fence = None
             continue
         if marker:

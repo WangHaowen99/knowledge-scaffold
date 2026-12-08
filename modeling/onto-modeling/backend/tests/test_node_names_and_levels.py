@@ -132,14 +132,16 @@ def test_one_button_has_one_name_everywhere(api):  # noqa: F811
     main_write(root, "research/合成主题.md", "# 合成资料分析\n")  # 有了报告，「追加资料分析」才出现
     main_write(root, "ontology/diagrams/补货.drawio", "<mxfile/>\n")  # 有了流程图，全量刷新、校验流程图才出现
     flow_view = client.get(f"{P}/{project_id}/flow").json()
-    node_actions = {(node["id"], action["target"].strip()): action["label"]
-                    for node in flow_view["nodes"] for action in node["actions"]
-                    if action.get("kind") == "start" and str(action.get("target") or "").startswith("/")}
+    node_actions = {}
+    for node in flow_view['nodes']:
+        for action in node['actions']:
+            if action.get('kind') == 'start' and str(action.get('target') or '').startswith('/'):
+                node_actions[(node['id'], action['target'].strip())] = action['label']
     catalog = client.get(f"{P}/{project_id}/commands/catalog").json()
     items = [item for group in catalog["groups"] for item in group["items"]]
     assert {item["label"] for item in items} >= {"资料分析", "追加资料分析", "场景模拟", "生成脚本", "扫描脚本候选"}
     for item in items:
-        assert node_actions[(item["node_id"], item["target"])] == item["label"], item
+        assert node_actions.get((item["node_id"], item["target"])) == item["label"], item
     # 建议条：同一个节点的条目，名字、顺序和 S-18 一样（主推叫节点名）
     flow = model.load_for(root)
     sug = model.flow_state(root).suggest(flow, _states(flow, trace_trace="ready", core_publish="not_ready"), {})

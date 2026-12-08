@@ -199,9 +199,11 @@ def test_assistant_copy_folds_the_same_way_from_flow_state_json(env, reconcile_f
     assert (local["primary"] or {}).get("id") == (built["suggestions"]["primary"] or {}).get("id")
     folded = flow_state.fold_needs(reconcile_flow, data["context"]["needs"])
     kernel = flow_model.load_for(root)
-    assert {node["id"]: flow_state.need_kind(node) for node in folded["nodes"] if node["id"] in states
-            and not states[node["id"]].get("flags", {}).get("hidden")} == {
-        node["id"]: need.need_kind(node) for node in kernel["nodes"]}
+    visible = {}
+    for node in folded['nodes']:
+        if node['id'] in states and not states[node['id']].get('flags', {}).get('hidden'):
+            visible[node['id']] = flow_state.need_kind(node)
+    assert visible == {node['id']: need.need_kind(node) for node in kernel['nodes']}
     # 没记的节点保持没折算：不推、不计进度
     raw = flow_state.fold_needs(reconcile_flow, {})
     assert raw is reconcile_flow and NODE not in [node["id"] for node in flow_state.progress_nodes(raw)]

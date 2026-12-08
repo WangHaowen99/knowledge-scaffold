@@ -188,7 +188,7 @@ def test_checker_report_defaults_to_unversioned_tmp(tmp_path, monkeypatch):
     put(tmp_path, 'ontology/object/EntityA.md', object_doc())
     monkeypatch.chdir(tmp_path)
     subprocess.run([sys.executable, str(SCRIPTS / 'ontology_checker.py'), 'ontology'], check=True,
-                   capture_output=True, text=True, timeout=60, env=child_environment(tmp_path))
+                   capture_output=True, text=True, timeout=60, env=child_environment(tmp_path), shell=False)
     assert not list(tmp_path.glob('report_*.md'))
     assert len(list((tmp_path / 'tmp/ontology-check').glob('report_*.md'))) == 1
 

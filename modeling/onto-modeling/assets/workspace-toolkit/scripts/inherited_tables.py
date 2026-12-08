@@ -38,13 +38,13 @@ def read(root: Path) -> dict[str, list[str]]:
                     or not isinstance(record.get("tables"), dict)):
                 raise ValueError("dependency contract does not match the pinned release")
             for table, columns in record["tables"].items():
-                if (not isinstance(table, str) or not table.strip() or not isinstance(columns, list)
-                        or not columns or any(not isinstance(c, str) or not c.strip() for c in columns)
-                        or len(set(columns)) != len(columns)):
+                invalid_table = not isinstance(table, str) or not table.strip()
+                invalid_columns = invalid_table or not isinstance(columns, list) or not columns
+                if (invalid_columns or any(not isinstance(c, str) or not c.strip() for c in columns) or len(set(columns)) != len(columns)):
                     raise ValueError("invalid inherited table columns")
                 tables[table] = columns
         return tables
-    except (OSError, KeyError, TypeError, UnicodeError, ValueError) as exc:
+    except (OSError, KeyError, TypeError, ValueError) as exc:
         raise ValueError("继承数据映射与固定公共版本不一致，请恢复依赖快照") from exc
 
 

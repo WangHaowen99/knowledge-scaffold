@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import logging
+import importlib.util
 import json
 import re
 import subprocess  # nosec B404 - 只跑工作区里内核的 ontology_checker，参数列表不经 shell
@@ -28,8 +30,23 @@ from pathlib import Path
 import yaml
 
 sys.dont_write_bytecode = True  # 同目录导入 co_inventory，不往装配目录里留 __pycache__
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import co_inventory as co  # noqa: E402
+_inventory_spec = importlib.util.spec_from_file_location("co_inventory", Path(__file__).resolve().with_name("co_inventory.py"))
+if _inventory_spec is None or _inventory_spec.loader is None:
+    raise ImportError("Cannot load the bundled ontology inventory")
+co = importlib.util.module_from_spec(_inventory_spec)
+_inventory_spec.loader.exec_module(co)
+
+
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
 
 OUTPUT_DIRS = {"real": co.RESULT / "real", "term": co.RESULT / "glossary", "template": co.RESULT / "rule-templates",
                "mapping": co.RESULT / "mapping"}
@@ -162,8 +179,10 @@ class RealCheck:
         self.inventory = inventory
         self.membership = membership
         self.report = report
-        self.real = {group["name"]: group for group in groups if group["class"] == "real" and group["name"]
-                     and group["kind"] in co.KINDS}
+        self.real = {}
+        for group in groups:
+            if group['class'] == 'real' and group['name'] and group['kind'] in co.KINDS:
+                self.real[group['name']] = group
         self.parsed: dict[str, dict] = {}
         self.summary: dict[str, dict] = {}
         self.extras: dict[tuple, list[str]] = {}
@@ -504,7 +523,9 @@ def _owned(groups: list[dict], previous: set[tuple[str, str]]) -> list[dict]:
 def _status(merge: dict, inventory: co.Inventory, report: Report, previous: set[tuple[str, str]]) -> dict:
     groups = merge["groups"]
     real = [group for group in groups if group["class"] == "real" and group["name"] and group["kind"] in co.KINDS]
-    named = lambda cls, kind: sum(1 for g in groups if g["class"] == cls and g["kind"] == kind and g["name"])  # noqa: E731
+    def named(cls, kind):
+        return sum(1 for g in groups if g["class"] == cls and g["kind"] == kind and g["name"])
+
     return {
         "title": "核对结果", "state": "failed" if report.errors else "passed", "min": merge["min"],
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -526,7 +547,7 @@ def main() -> int:
     inventory = co.load_inventory()
     merge, problems = co.load_merge()
     if merge is None:
-        print("\n".join(problems) or f"还没有抽取决定 {co.MERGE.as_posix()}：先跑 co_inventory.py")
+        _output("\n".join(problems) or f"还没有抽取决定 {co.MERGE.as_posix()}：先跑 co_inventory.py")
         return 1
     report = Report()
     for problem in problems:
@@ -548,24 +569,24 @@ def main() -> int:
     co.STATUS.write_text(status_text, encoding="utf-8")
 
     verdict = f"没通过（{len(report.errors)} 个问题）" if report.errors else "通过"
-    print(f"公共本体核对：{verdict}")
-    print(f"门槛：至少 {merge['min']} 个包都有；输入 {len(inventory.packs)} 个包、{status['entry_count']} 个条目")
-    print(f"实类 {status['real_count']}（对象 {status['real_object_count']}、操作 {status['real_operation_count']}、"
+    _output(f"公共本体核对：{verdict}")
+    _output(f"门槛：至少 {merge['min']} 个包都有；输入 {len(inventory.packs)} 个包、{status['entry_count']} 个条目")
+    _output(f"实类 {status['real_count']}（对象 {status['real_object_count']}、操作 {status['real_operation_count']}、"
           f"规则 {status['real_rule_count']}） · 术语 {status['term_count']} · 规则模板 {status['template_count']}"
           f" · 没抽出 {status['none_count']}")
     if report.errors:
-        print("问题：")
+        _output("问题：")
         for line in report.errors[:PRINT_PROBLEMS]:
-            print(f"- {line}")
+            _output(f"- {line}")
         if len(report.errors) > PRINT_PROBLEMS:
-            print(f"（还有 {len(report.errors) - PRINT_PROBLEMS} 条，全部在 {co.STATUS.as_posix()}）")
+            _output(f"（还有 {len(report.errors) - PRINT_PROBLEMS} 条，全部在 {co.STATUS.as_posix()}）")
     if report.warnings:
-        print("提醒：")
+        _output("提醒：")
         for line in report.warnings[:PRINT_WARNINGS]:
-            print(f"- {line}")
+            _output(f"- {line}")
         if len(report.warnings) > PRINT_WARNINGS:
-            print(f"（还有 {len(report.warnings) - PRINT_WARNINGS} 条）")
-    print(f"结果：{co.RESULT.as_posix()}/")
+            _output(f"（还有 {len(report.warnings) - PRINT_WARNINGS} 条）")
+    _output(f"结果：{co.RESULT.as_posix()}/")
     return 1 if report.errors else 0
 
 

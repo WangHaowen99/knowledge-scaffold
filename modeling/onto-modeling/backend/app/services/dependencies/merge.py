@@ -113,9 +113,10 @@ def merge_files(old: dict[str, bytes], new: dict[str, bytes], local: dict[str, b
     output, conflicts, resolutions, review = {}, [], [], []
     reference_changes = {}
     for path, choice in choices.items():
-        if (isinstance(choice, dict) and choice.get("action") == "rename" and path not in old
-                and path in new and path in local and isinstance(choice.get("key"), str)
-                and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,119}", choice["key"])):
+        rename_choice = isinstance(choice, dict) and choice.get('action') == 'rename'
+        new_local_entry = rename_choice and path not in old and path in new
+        valid_rename = new_local_entry and path in local and isinstance(choice.get('key'), str)
+        if (valid_rename and re.fullmatch('[A-Za-z][A-Za-z0-9_]{0,119}', choice['key'])):
             target = Path(path).with_name(model.encode_filename(choice["key"]) + Path(path).suffix).as_posix()
             local, reference_changes[path] = _migrate_local_links(local, path, target, model)
 
@@ -140,7 +141,8 @@ def merge_files(old: dict[str, bytes], new: dict[str, bytes], local: dict[str, b
                 raise WorkspaceError("本地新 key 须为英文标识", 400, "invalid_argument")
             if kind == "added_key":
                 target = str(Path(path).with_name(model.encode_filename(key) + Path(path).suffix)).replace("\\", "/")
-                if target in old or target in new or target in local or target in output:
+                existing_base = target in old or target in new
+                if existing_base or target in local or target in output:
                     raise WorkspaceError("本地新 key 已存在", 409, "merge_conflict")
                 output[target] = current
             item["reference_changes"] = reference_changes.get(path, [])[:50]

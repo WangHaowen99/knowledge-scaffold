@@ -6,11 +6,25 @@ upstream_materials.py --id <listed-id> --anchor L2
 Results contain at most 50 segments of 1000 characters and explicit pagination.
 """
 
+import logging
 import argparse
 import json
 from pathlib import Path
 
 import source_extract
+import sys
+
+
+def _output(message, *, stream=None):
+    """Keep the CLI protocol independent of the application's root logger."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
+    output.addHandler(handler)
+    try:
+        output.info('%s', message)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
 
 
 def main():
@@ -35,8 +49,15 @@ def main():
                       "truncated": index.get("truncated", False),
                       "next_offset": offset + limit if offset + limit < len(items) else None}
         else:
-            item = next((item for item in items if (item.get("id") == args.id if args.id else
-                         item["path"] == args.path and item["dependency"] == args.dependency)), None)
+            item = None
+            for candidate in items:
+                if args.id:
+                    matches = candidate.get("id") == args.id
+                else:
+                    matches = candidate["path"] == args.path and candidate["dependency"] == args.dependency
+                if matches:
+                    item = candidate
+                    break
             if item is None or not item["available"]:
                 raise ValueError(item.get("reason", "上游资料不可读") if item else "继承条目没有引用该资料")
             target = (cache / item["snapshot"] / item["path"]).resolve()
@@ -49,7 +70,7 @@ def main():
                           dependency=item["dependency"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         result = {"status": "unavailable", "reason": str(exc), "segments": []}
-    print(json.dumps(result, ensure_ascii=False))
+    _output(json.dumps(result, ensure_ascii=False))
     return 0 if result.get("status", "ok") == "ok" else 2
 
 

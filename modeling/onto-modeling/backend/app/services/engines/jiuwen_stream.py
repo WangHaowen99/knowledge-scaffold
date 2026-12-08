@@ -6,16 +6,15 @@ from functools import wraps
 def _merge_tool_calls(left, right):
     calls = [call.model_copy(deep=True) for call in left or ()]
     for incoming in right or ():
-        matches = [
-            index for index, call in enumerate(calls)
-            # Responses emits complete output items with a stable item ID.
-            # SDK 0.1.19 assigns index=0 to every such item, so that index
-            # cannot identify distinct Responses calls.
-            if (not incoming.response_item_id and not call.response_item_id
-                and incoming.index is not None and call.index == incoming.index)
-            or (incoming.id and call.id == incoming.id)
-            or (incoming.response_item_id and call.response_item_id == incoming.response_item_id)
-        ]
+        matches = []
+        for index, call in enumerate(calls):
+            # Responses item IDs take precedence over the SDK's reused index=0.
+            index_identity = not incoming.response_item_id and not call.response_item_id
+            matches_index = index_identity and incoming.index is not None and call.index == incoming.index
+            matches_id = incoming.id and call.id == incoming.id
+            matches_item = incoming.response_item_id and call.response_item_id == incoming.response_item_id
+            if matches_index or matches_id or matches_item:
+                matches.append(index)
         if len(matches) > 1:
             raise ValueError("Conflicting streamed tool call identities")
         if not matches:

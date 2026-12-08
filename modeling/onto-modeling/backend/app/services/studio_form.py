@@ -61,7 +61,10 @@ def form_from_entry(entry: dict) -> dict:
         # 对象关系已由图谱按方向投影，目标对象的回链不代表这条出向关系应被排除。
         object_relation = entry.get("kind") == "object" and bool(target) and target.startswith("object:")
         operation_object = entry.get("kind") == "operation" and bool(target) and target.startswith("object:")
-        if target and target not in relations and (object_relation or operation_object or target not in back):
+        missing_relation = target and target not in relations
+        if not missing_relation:
+            continue
+        if object_relation or operation_object or target not in back:
             relations.append(target)
     source = entry.get("data_source") or {}
     data_source = ({"kind": source["kind"], "value": source.get("value")}

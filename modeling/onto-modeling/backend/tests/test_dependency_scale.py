@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+from typing import NamedTuple
 
 import pytest
 
@@ -23,6 +24,15 @@ from tests.reuse_corpus import corpus, extended
 
 PACK = 'synthetic-builder'
 ACTOR = 'operator_a'
+
+
+class DependencyMatrix(NamedTuple):
+    manager: WorkspaceManager
+    source: str
+    first: dict
+    write: object
+    publish: object
+    inherit: object
 
 
 @pytest.fixture
@@ -77,7 +87,7 @@ def matrix(tmp_path, monkeypatch):
         return create(manager,{'request_id':'create_' + name,'name':name,'source':ref,'option':'inherit',
             'settings':{'mode':mode}},token='synthetic-token',subject='synthetic-subject',actor=ACTOR)['id']
 
-    return manager,source,first,write,publish,inherit
+    return DependencyMatrix(manager,source,first,write,publish,inherit)
 
 
 def update(manager,pid,release,request):
@@ -131,8 +141,12 @@ def test_large_package_rejects_inherited_deletions_atomically(matrix,mode,kind):
                 tx.remove('ontology/' + path)
                 if kind == 'rename':tx.write('ontology/object/renamed_object.md',original)
             else:
-                lines=[line for line in original.splitlines() if not (
-                    kind == 'attribute' and '| label |' in line or kind == 'relation' and '→ links_to' in line)]
+                lines = []
+                for line in original.splitlines():
+                    removed_attribute = kind == 'attribute' and '| label |' in line
+                    removed_relation = kind == 'relation' and '→ links_to' in line
+                    if not (removed_attribute or removed_relation):
+                        lines.append(line)
                 tx.write('ontology/' + path,'\n'.join(lines) + '\n')
             tx.commit('test: rejected synthetic deletion')
     assert _git(root,'rev-parse','HEAD').strip() == head

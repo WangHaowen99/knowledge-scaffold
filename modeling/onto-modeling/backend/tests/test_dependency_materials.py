@@ -198,10 +198,10 @@ def test_agent_cli_reads_the_authorized_snapshot_by_id(inherited, anchor):
     import os
     env = {**os.environ, "PYTHONPATH": str(scripts)}
     listing = subprocess.run([sys.executable, str(script), "--entry", ENTRY], cwd=root, env=env,
-                             capture_output=True, text=True, check=True)
+                             capture_output=True, text=True, check=True, shell=False, timeout=60)
     item = json.loads(listing.stdout)["items"][0]
     read = subprocess.run([sys.executable, str(script), "--id", item["id"], "--anchor", anchor],
-                          cwd=root, env=env, capture_output=True, text=True, check=True)
+                          cwd=root, env=env, capture_output=True, text=True, check=True, shell=False, timeout=60)
     result = json.loads(read.stdout)
     expected = read_material(manager, pid, ENTRY, SOURCE, dependency="public", actor="operator_a", anchor=anchor)
     for key in ("segments", "anchor_found", "total", "offset", "next_offset"):
@@ -222,7 +222,7 @@ def test_agent_cli_report_heading_and_pagination_match_page(inherited_report):
     env = {**os.environ, "PYTHONPATH": str(Path(config.ASSETS_DIR) / "workspace-toolkit/scripts")}
     read = subprocess.run([sys.executable, str(script), "--id", item["id"], "--anchor", "范围",
                            "--offset", "2", "--limit", "3"], cwd=root, env=env,
-                          capture_output=True, text=True, encoding="utf-8", check=True)
+                          capture_output=True, text=True, encoding="utf-8", check=True, shell=False, timeout=60)
     result = json.loads(read.stdout)
     expected = read_material(manager, pid, ENTRY, item["path"], dependency="public", actor="operator_a",
                              anchor="范围", offset=2, limit=3)
@@ -250,7 +250,7 @@ def test_agent_cli_long_segment_continuation_matches_page(inherited, monkeypatch
     script = Path(__file__).resolve().parents[2] / "assets/packs/scenario-builder/scripts/upstream_materials.py"
     env = {**os.environ, "PYTHONPATH": str(Path(config.ASSETS_DIR) / "workspace-toolkit/scripts")}
     read = subprocess.run([sys.executable, str(script), "--id", item["id"], "--text-offset", "1000"],
-                          cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", check=True)
+                          cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", check=True, shell=False, timeout=60)
     result = json.loads(read.stdout)
     expected = read_material(manager, pid, ENTRY, SOURCE, dependency="public", actor="operator_a", text_offset=1000)
     for key in ("segments", "total", "offset", "next_offset"):
@@ -318,8 +318,8 @@ def test_material_routes_keep_owner_scope_and_download_headers(inherited, monkey
     prefix = f"/api/v1/projects/{pid}/deps/materials"
     assert api.get(prefix, params={"entry": ENTRY}).json()["items"][0]["available"]
     params = {"entry": ENTRY, "path": SOURCE, "dependency": "public"}
-    assert api.get(prefix + "/read", params={**params, "anchor": "L2"}).json()["anchor_found"]
-    raw = api.get(prefix + "/raw", params=params)
+    assert api.get(f"{prefix}/read", params={**params, "anchor": "L2"}).json()["anchor_found"]
+    raw = api.get(f"{prefix}/raw", params=params)
     assert raw.status_code == 200 and raw.headers["cache-control"] == "no-store"
     assert "attachment" in raw.headers["content-disposition"]
     evidence = api.get(f"/api/v1/projects/{pid}/studio/entries/rule:rule_a/evidence").json()
@@ -340,13 +340,13 @@ def test_report_routes_read_heading_and_download_fixed_file(inherited_report, mo
     prefix = f"/api/v1/projects/{pid}/deps/materials"
     item = api.get(prefix, params={"entry": ENTRY}).json()["items"][0]
     params = {"entry": ENTRY, "path": item["path"], "dependency": "public"}
-    read = api.get(prefix + "/read", params={**params, "anchor": "范围"})
+    read = api.get(f"{prefix}/read", params={**params, "anchor": "范围"})
     assert read.status_code == 200 and read.json()["anchor_found"] is True
     assert read.json()["segments"][0]["text"] == "## 范围"
-    raw = api.get(prefix + "/raw", params=params)
+    raw = api.get(f"{prefix}/raw", params=params)
     assert raw.status_code == 200 and raw.text == REPORT_TEXT
     assert raw.headers["cache-control"] == "no-store"
-    assert api.get(prefix + "/read", params={**params, "path": "research/private.md"}).status_code == 404
+    assert api.get(f"{prefix}/read", params={**params, "path": "research/private.md"}).status_code == 404
 
 
 def _assert_multilevel_source(inherited, tmp_path):

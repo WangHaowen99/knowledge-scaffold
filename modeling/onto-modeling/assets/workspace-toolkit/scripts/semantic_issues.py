@@ -191,7 +191,11 @@ def _parse(text: str) -> list:
         if text.startswith('['):
             raise UsageError(f'不是合法的 JSON 数组：第 {whole.lineno} 行第 {whole.colno} 列 {whole.msg}') from whole
         try:
-            return [item for line in text.splitlines() if line.strip() for item in _as_list(json.loads(line))]
+            items = []
+            for line in text.splitlines():
+                if line.strip():
+                    items.extend(_as_list(json.loads(line)))
+            return items
         except ValueError:
             raise UsageError(
                 f'不是合法的 JSON（一条对象、数组或每行一条）：第 {whole.lineno} 行第 {whole.colno} 列 {whole.msg}'

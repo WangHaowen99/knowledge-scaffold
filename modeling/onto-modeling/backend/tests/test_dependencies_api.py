@@ -22,14 +22,14 @@ def client(protected, monkeypatch):
 def test_status_settings_and_restore_require_declared_project_plugin(client):
     api, manager, pid, root, _ = client
     prefix = f"/api/v1/projects/{pid}"
-    response = api.get(prefix + "/deps")
+    response = api.get(f"{prefix}/deps")
     assert response.status_code == 200
     assert response.json()["protection"]["public"] == "readonly"
-    changed = api.put(prefix + "/packs/synthetic-builder/settings",
+    changed = api.put(f"{prefix}/packs/synthetic-builder/settings",
         json={"request_id": "customize_a", "values": {"mode": "custom"}})
     assert changed.status_code == 200
-    assert api.get(prefix + "/deps").json()["protection"]["public"] == "retain"
-    assert api.put(prefix + "/packs/unknown/settings",
+    assert api.get(f"{prefix}/deps").json()["protection"]["public"] == "retain"
+    assert api.put(f"{prefix}/packs/unknown/settings",
         json={"request_id": "bad", "values": {}}).status_code == 404
 
 
@@ -78,7 +78,7 @@ def test_studio_exposes_pause_and_blocks_drafts_until_cancelled(client):
 
     api, manager, pid, root, _ = client
     prefix = f"/api/v1/projects/{pid}"
-    entry_url = prefix + "/studio/entries/object:item_a"
+    entry_url = f"{prefix}/studio/entries/object:item_a"
     before = api.get(entry_url).json()
     assert before["write_pause"] is None
     source = {key: value for key, value in REFERENCE.items() if key != "pack"}
@@ -88,7 +88,7 @@ def test_studio_exposes_pause_and_blocks_drafts_until_cancelled(client):
         mode="extend", plugin_version="1.0.0", parser_version="1")
     expected = {"update_id": batch["update_id"], "target_version": "0.1.1"}
     assert api.get(entry_url).json()["write_pause"] == expected
-    assert api.get(prefix + "/studio/entries").json()["write_pause"] == expected
+    assert api.get(f"{prefix}/studio/entries").json()["write_pause"] == expected
     for method, suffix, payload in (
         ("PUT", "/draft", {"content": "synthetic draft", "base_revision": before["revision"]}),
         ("DELETE", "/draft", {}),
@@ -98,12 +98,12 @@ def test_studio_exposes_pause_and_blocks_drafts_until_cancelled(client):
         assert response.status_code == 423 and response.json()["code"] == "write_paused"
     assert studio.get_draft(pid, before["path"]) is None
     assert api.get(entry_url).json()["revision"] == before["revision"]
-    api.request("DELETE", prefix + "/write-pause",
+    api.request("DELETE", f"{prefix}/write-pause",
         json={"update_id": batch["update_id"], "request_id": "cancel_studio"})
     assert api.get(entry_url).json()["write_pause"] is None
-    saved = api.put(entry_url + "/draft", json={"content": "synthetic draft", "base_revision": before["revision"]})
+    saved = api.put(f"{entry_url}/draft", json={"content": "synthetic draft", "base_revision": before["revision"]})
     assert saved.status_code == 200
-    assert api.delete(entry_url + "/draft").status_code == 204
+    assert api.delete(f"{entry_url}/draft").status_code == 204
 
 
 def test_plugin_summary_is_bounded_and_does_not_reveal_other_owner_names(client, monkeypatch):
