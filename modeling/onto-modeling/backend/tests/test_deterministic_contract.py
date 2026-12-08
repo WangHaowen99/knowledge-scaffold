@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from importlib.abc import MetaPathFinder
 from importlib.machinery import PathFinder
 import json
+import logging
 import subprocess
 import sys
 import time
@@ -31,6 +32,14 @@ def consumer_modules():
     roots = {"agent", "api", "config", "integration", "llm", "onto_sandbox_runtime", "ontology",
              "persistence", "shared_capabilities", "skill_parser", "solver_coordination", "utils", "workspace"}
     saved = {name: module for name, module in sys.modules.items() if name.split(".", 1)[0] in roots}
+    logger_class = logging.getLoggerClass()
+    root_logger = logging.getLogger()
+    logger_dict = dict(root_logger.manager.loggerDict)
+    loggers = [root_logger, *(item for item in logger_dict.values() if isinstance(item, logging.Logger))]
+    logger_state = [(item, item.level, list(item.handlers), list(item.filters), item.propagate, item.disabled)
+                    for item in loggers]
+    handler_state = {handler: (handler.level, handler.formatter, list(handler.filters))
+                     for item in loggers for handler in item.handlers}
 
     class ConsumerImports(MetaPathFinder):
         def find_spec(self, fullname, path=None, target=None):
@@ -46,6 +55,23 @@ def consumer_modules():
     try:
         yield
     finally:
+        logging.setLoggerClass(logger_class)  # NOSONAR(S4792) 测试清理：恢复进入前 getLoggerClass() 的返回值，不接受外部配置
+        for item in [root_logger, *list(root_logger.manager.loggerDict.values())]:
+            if not isinstance(item, logging.Logger):
+                continue
+            for handler in item.handlers:
+                if handler not in handler_state:
+                    handler.close()
+        root_logger.manager.loggerDict.clear()
+        root_logger.manager.loggerDict.update(logger_dict)
+        for item, level, handlers, filters, propagate, disabled in logger_state:
+            item.handlers, item.filters = handlers, filters
+            item.propagate, item.disabled = propagate, disabled
+            item.setLevel(level)
+        for handler, (level, formatter, filters) in handler_state.items():
+            handler.setLevel(level)
+            handler.setFormatter(formatter)
+            handler.filters = filters
         sys.meta_path.remove(finder)
         for name in list(sys.modules):
             if name.split(".", 1)[0] in roots:

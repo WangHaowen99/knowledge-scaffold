@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.api import deps
 from app.main import app
+from app.routers import sessions as sessions_router
 from app.services import auth
 from app.services.packs import builtin, checks, ui as pack_ui
 from app.services.packs.repository import write_checksums
@@ -41,6 +42,13 @@ def env(tmp_path: Path, monkeypatch):
     manager = WorkspaceManager(tmp_path / "data", make_assets(tmp_path))
     monkeypatch.setattr(deps, "workspaces", manager)
     monkeypatch.setattr(auth, "ENABLED", False)
+
+    async def send_stub(*_args, **_kwargs):
+        """Keep command validation and throttling tests independent of a live agent session."""
+        return {"message_id": "synthetic-message", "delivery": "immediate",
+                "conversation_id": "default", "next": None}
+
+    monkeypatch.setattr(sessions_router, "_send", send_stub)
     client = TestClient(app, raise_server_exceptions=False)
     project_id = client.post("/api/v1/projects", json={"name": "便签", "goal": "合成场景：图书借阅建模"}).json()["id"]
     yield client, manager, project_id, tmp_path

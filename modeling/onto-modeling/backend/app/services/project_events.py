@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import streams
+from .workspace.errors import WorkspaceError
 
 _log = logging.getLogger(__name__)
 
@@ -41,6 +42,11 @@ def _manager():
 def _guard(what: str, func: Callable, *args, **kwargs):
     try:
         return func(*args, **kwargs)
+    except WorkspaceError as exc:
+        # A queued refresh can outlive project deletion; there is no remaining subscriber state to update.
+        if exc.code != "project_not_found":
+            _log.exception("项目流事件 %s 发送失败", what)
+        return None
     except Exception:  # noqa: BLE001 - 事件是增强信息
         _log.exception("项目流事件 %s 发送失败", what)
         return None

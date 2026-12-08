@@ -21,6 +21,7 @@ from app.routers import admin, auth_routes, ops
 from app.services import audit, auth, error_log, model_settings, personal_model_settings
 from app.services.auth import AuthError
 from app.services.onto_mcp import tokens as mcp_tokens
+from app.services.packs.manifest import PAGE_API
 from app.services.workspace import WorkspaceManager
 from tests.synthetic import password
 
@@ -173,7 +174,7 @@ def _assert_error(response, status: int, code: str):
 
 def test_client_config_shape_and_legacy_status(client):
     body = client.get("/api/v1/client-config").json()
-    assert body["api_version"] == "1" and body["page_api"] == "1.1"
+    assert body["api_version"] == "1" and body["page_api"] == PAGE_API
     assert body["auth"] == {"enabled": True, "registration_enabled": True, "local_user": None}
     assert body["ops_base_url"] == "" and body["maintenance"] is None
     assert body["limits"]["material_upload_bytes"] == 20 * 1024 * 1024
