@@ -63,7 +63,8 @@ def _vendor_imports(entry: str, vendor: str):
             return None
 
     finder = VendorImports()
-    sys.meta_path.insert(0, finder)
+    # Override filesystem fallbacks after builtin/frozen and other registered finders.
+    sys.meta_path.insert(sys.meta_path.index(PathFinder), finder)
     try:
         yield
     finally:

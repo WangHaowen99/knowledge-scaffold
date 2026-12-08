@@ -3,6 +3,7 @@
 import asyncio
 import io
 import importlib.util
+from importlib.machinery import PathFinder
 import json
 import logging
 import secrets
@@ -183,6 +184,10 @@ def test_vendor_scope_supports_lazy_imports_and_restores_finders(tmp_path):
     previous = list(sys.meta_path)
     try:
         with worker._vendor_imports(str(entry), str(vendor)):
+            position = previous.index(PathFinder)
+            assert sys.meta_path[:position] == previous[:position]
+            assert isinstance(sys.meta_path[position], worker.MetaPathFinder)
+            assert sys.meta_path[position + 1] is PathFinder
             module = worker._load_entry(entry)
             assert module.collect() == "synthetic"
         assert sys.meta_path == previous

@@ -97,7 +97,7 @@ class Channel:
         while self._buffer and (len(self._buffer) > BUFFER_MAX or now - self._buffer[0][1] > BUFFER_SECONDS):
             self._buffer.popleft()
 
-    def open(self, last_event_id: str, loop: asyncio.AbstractEventLoop) -> tuple[Subscriber, list[dict], str | None]:
+    def subscribe(self, last_event_id: str, loop: asyncio.AbstractEventLoop) -> tuple[Subscriber, list[dict], str | None]:
         """登记订阅并取回放：(订阅者, 要补发的事件, 重置原因或 None)。
 
         last_event_id 为空表示首次打开（前端先拉快照），不补发也不重置。
@@ -354,7 +354,7 @@ def channel_stream(request, item: Channel, last_id: str, *, user: str, resync: t
     expires_at = token_expiry(request)
 
     async def frames():
-        subscriber, replay, reset = item.open(last_id, asyncio.get_running_loop())
+        subscriber, replay, reset = item.subscribe(last_id, asyncio.get_running_loop())
         try:
             async with aclosing(channel_frames(item, subscriber, replay, reset,
                                                resync=resync, expires_at=expires_at)) as chunks:

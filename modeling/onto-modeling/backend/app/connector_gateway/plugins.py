@@ -242,7 +242,8 @@ def _extract(data: bytes, staging: Path) -> None:
                     raise SpecError(f"插件包超过 {MAX_MEMBERS} 个文件")
                 parts = Path(member.name.replace("\\", "/")).parts
                 invalid_root = member.name.startswith(("/", "\\")) or not parts
-                if invalid_root or ".." in parts or any(":" in part for part in parts) or "\\" in member.name:
+                invalid_parts = ".." in parts or any(":" in part for part in parts)
+                if invalid_root or invalid_parts or "\\" in member.name:
                     raise SpecError(f"不允许的路径：{member.name[:100]}")
                 path = staging / member.name
                 if not path.resolve().is_relative_to(staging.resolve()):

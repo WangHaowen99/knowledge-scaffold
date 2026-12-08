@@ -41,7 +41,8 @@ def consumer_modules():
     for name in saved:
         del sys.modules[name]
     finder = ConsumerImports()
-    sys.meta_path.insert(0, finder)
+    # Resolve these filesystem packages after builtin/frozen and registered finders.
+    sys.meta_path.insert(sys.meta_path.index(PathFinder), finder)
     try:
         yield
     finally:

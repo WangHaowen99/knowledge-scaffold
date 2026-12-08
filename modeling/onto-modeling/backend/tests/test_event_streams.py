@@ -58,7 +58,7 @@ def frames_of(chunks: list[str]) -> list[dict]:
 
 
 class _Subscribed:
-    """with 块里产出 channel.open 的结果（订阅者, 回放, 重置原因），退出时退订。"""
+    """with 块里产出 channel.subscribe 的结果（订阅者, 回放, 重置原因），退出时退订。"""
 
     def __init__(self, channel, opened):
         self.channel = channel
@@ -73,7 +73,7 @@ class _Subscribed:
 
 def subscription(channel, last_event_id: str = "") -> _Subscribed:
     """订阅一条频道，用 with 保证退订；要在运行中的事件循环里调。"""
-    return _Subscribed(channel, channel.open(last_event_id, asyncio.get_running_loop()))
+    return _Subscribed(channel, channel.subscribe(last_event_id, asyncio.get_running_loop()))
 
 
 async def collect(iterator, count: int, timeout: float = 3.0) -> list[str]:
@@ -122,7 +122,7 @@ def test_other_process_ids_reset(last_id, reason):
     channel.publish("flow.updated", {}, project_id="p1")
 
     async def scenario():
-        return channel.open(last_id, asyncio.get_running_loop())
+        return channel.subscribe(last_id, asyncio.get_running_loop())
 
     _, replay, reset = asyncio.run(scenario())
     assert replay == [] and reset == reason
@@ -149,7 +149,7 @@ def test_old_events_expire_from_buffer(monkeypatch):
     channel.publish("flow.updated", {}, project_id="p1")
 
     async def scenario():
-        return channel.open(first["id"], asyncio.get_running_loop())
+        return channel.subscribe(first["id"], asyncio.get_running_loop())
 
     assert asyncio.run(scenario())[2] == "gap"
 
