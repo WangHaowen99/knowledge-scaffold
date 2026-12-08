@@ -341,7 +341,9 @@ class OntologyPackageAdapter:
             except _script_contract.ScriptContractError as exc:
                 raise WorkspaceError(f"脚本 {key} 契约无效：{exc}") from exc
         script_bindings = _script_descriptor.resolve_script_bindings(
-            script_contracts, relations, set(relations)
+            script_contracts, relations, set(relations),
+            **({"deterministic_operations": set(deterministic_by_operation)}
+               if hasattr(_script_descriptor, "deterministic_operations_at") else {}),
         )
         if script_bindings.errors:
             raise WorkspaceError(
