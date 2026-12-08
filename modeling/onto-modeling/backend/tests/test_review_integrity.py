@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from app import config
-from artifact_process_policy import child_environment, validated_script
+from artifact_process_policy import child_environment
 
 
 @pytest.fixture
@@ -240,9 +240,7 @@ def test_source_cli_inclusive_range_and_missing_anchor(tmp_path, scripts):
     path = tmp_path / 'source.txt'
     path.write_text('synthetic first\nsynthetic second\nsynthetic third\n', encoding='utf-8')
     for anchor, code, expected in [('L2-L3', 0, ['L2', 'L3']), ('L9', 2, [])]:
-        script = validated_script(source.__file__, Path(config.ASSETS_DIR) / 'workspace-toolkit/scripts',
-                                  {'source_extract.py'})
-        process = subprocess.run([sys.executable, '-I', script, str(path), '--anchor', anchor],
+        process = subprocess.run([sys.executable, '-I', source.__file__, str(path), '--anchor', anchor],
                                  capture_output=True, timeout=30, cwd=tmp_path, env=child_environment(tmp_path), shell=False)
         result = json.loads(process.stdout.decode('utf-8'))
         assert process.returncode == code, process.stderr

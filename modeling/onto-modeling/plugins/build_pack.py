@@ -21,8 +21,7 @@ from pathlib import Path
 
 PLUGINS = Path(__file__).resolve().parent
 APP_ROOT = PLUGINS.parent
-if str(APP_ROOT / "backend") not in sys.path:
-    sys.path.append(str(APP_ROOT / "backend"))
+sys.path.insert(0, str(APP_ROOT / "backend"))
 
 from app.services.packs import checks  # noqa: E402
 from app.services.packs import manifest as mf  # noqa: E402
@@ -127,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         target, items = build(Path(args.directory), Path(args.out))
     except ValueError as error:
-        parser.error(str(error))
+        _output(str(error), stream=sys.stderr)
+        return 1
     for item in items:
         detail = f"：{item['detail']}" if item["detail"] else ""
         _output(f"{MARKS.get(item['result'], item['result'])}  {item['label']}{detail}")

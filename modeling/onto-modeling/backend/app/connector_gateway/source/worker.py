@@ -39,12 +39,7 @@ def _limit(limits: dict) -> None:
 
 def _load(entry: str, vendor: str):
     if vendor:
-        directory = Path(vendor).resolve(strict=True)
-        if not directory.is_dir():
-            raise SourceError("crashed", "驱动目录不可读取")
-        # Standard-library and platform modules take precedence over drivers.
-        if str(directory) not in sys.path:
-            sys.path.append(str(directory))
+        sys.path.insert(0, vendor)
     path = Path(entry)
     spec = importlib.util.spec_from_file_location("onto_source_connector", path)
     if spec is None or spec.loader is None:

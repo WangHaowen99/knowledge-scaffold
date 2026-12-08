@@ -76,19 +76,21 @@ def test_state_write_failure_preserves_previous_and_removes_temporary(tmp_path, 
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_vendor_import_keeps_platform_priority_and_loads_unique_driver(tmp_path, monkeypatch):
+def test_vendor_import_preserves_original_driver_priority(tmp_path, monkeypatch):
     vendor = tmp_path / "vendor"
     vendor.mkdir()
-    (vendor / "synthetic_driver.py").write_text("VALUE = 'synthetic'\n", encoding="utf-8")
-    (vendor / "json.py").write_text("raise AssertionError('shadowed stdlib')\n", encoding="utf-8")
+    fallback = tmp_path / "fallback"
+    fallback.mkdir()
+    (vendor / "synthetic_driver.py").write_text("VALUE = 'vendor'\n", encoding="utf-8")
+    (fallback / "synthetic_driver.py").write_text("VALUE = 'fallback'\n", encoding="utf-8")
     entry = tmp_path / "connector.py"
-    entry.write_text("import json\nfrom synthetic_driver import VALUE\n", encoding="utf-8")
-    monkeypatch.setattr(sys, "path", list(sys.path))
+    entry.write_text("from synthetic_driver import VALUE\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", [str(fallback), *sys.path])
     saved = sys.modules.get("onto_source_connector")
     try:
         module = worker._load(str(entry), str(vendor))
-        assert module.json is json and module.VALUE == "synthetic"
-        assert sys.path[-1] == str(vendor.resolve())
+        assert module.VALUE == "vendor"
+        assert sys.path[0] == str(vendor)
     finally:
         sys.modules.pop("synthetic_driver", None)
         if saved is None:

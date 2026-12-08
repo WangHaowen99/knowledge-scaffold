@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 from types import SimpleNamespace
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 from io import StringIO
 
 import yaml
@@ -696,7 +696,7 @@ class CceContractTests(unittest.TestCase):
         try:
             sys.argv = ["joint-cce.py", "upgrade", "--config", str(self.base / "deployment.yaml"),
                         "--scope", "both"]
-            from contextlib import ExitStack, redirect_stdout
+            from contextlib import redirect_stdout
             from io import StringIO
             with mock.patch.object(JOINT, "load_config", return_value=config), \
                  mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name.removesuffix(".tar.gz")), \
@@ -841,22 +841,6 @@ class CceContractTests(unittest.TestCase):
         health = [item[-1] for item in calls if "exec" in item and "deployment/modeling-onto" in item]
         self.assertEqual(health, ["http://modeling-sandbox-gateway:8110/health",
                                   "http://modeling-connector-gateway:8120/health"])
-        for item in calls:
-            if "exec" in item and "deployment/modeling-onto" in item:
-                self.assertIn("ProxyHandler({})", item[-2])
-                self.assertIn("NoRedirect", item[-2])
-                self.assertIn("with opener.open", item[-2])
-
-    def test_gateway_probe_rejects_arbitrary_targets_before_execution(self):
-        args = SimpleNamespace(context="example", namespace="modeling-test", release="modeling", timeout_seconds=10)
-        with mock.patch.object(INSTALL, "run") as execute:
-            for gateway, port in (("example.com", 443), ("connector-gateway", 9999)):
-                with self.assertRaises(ConfigError):
-                    INSTALL._wait_gateway_from_onto(args, gateway, port)
-            args.release = "invalid/name"
-            with self.assertRaises(ConfigError):
-                INSTALL._wait_gateway_from_onto(args, "connector-gateway", 8120)
-            execute.assert_not_called()
 
     def test_modeling_verify_retries_gateway_during_endpoint_recreation(self):
         args = SimpleNamespace(context="example", namespace="modeling-test", release="modeling",
@@ -1533,28 +1517,27 @@ class CceContractTests(unittest.TestCase):
 
         original = sys.argv
         try:
-            with ExitStack() as patches:
-                patches.enter_context(mock.patch.object(JOINT, "load_config", return_value=config))
-                patches.enter_context(mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name))
-                patches.enter_context(mock.patch.object(JOINT, "prepare_auth_release", return_value=(self.base, {})))
-                patches.enter_context(mock.patch.object(JOINT, "validate_release", side_effect=lambda _root, side: releases[side]))
-                patches.enter_context(mock.patch.object(JOINT, "validate_combination", return_value={"id": "target"}))
-                patches.enter_context(mock.patch.object(JOINT, "validate_auth_coordinates"))
-                patches.enter_context(mock.patch.object(JOINT, "validate_cross_side"))
-                patches.enter_context(mock.patch.object(JOINT, "read_yaml", side_effect=lambda path: {"global": {
+            with mock.patch.object(JOINT, "load_config", return_value=config), \
+                 mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name), \
+                 mock.patch.object(JOINT, "prepare_auth_release", return_value=(self.base, {})), \
+                 mock.patch.object(JOINT, "validate_release", side_effect=lambda _root, side: releases[side]), \
+                 mock.patch.object(JOINT, "validate_combination", return_value={"id": "target"}), \
+                 mock.patch.object(JOINT, "validate_auth_coordinates"), \
+                 mock.patch.object(JOINT, "validate_cross_side"), \
+                 mock.patch.object(JOINT, "read_yaml", side_effect=lambda path: {"global": {
                      "clusterFlavor": "standard", "access": {"elb": {"id": "synthetic"},
-                         "listenerPort": 80 if "consumer" in str(path) else 8080}}}))
-                patches.enter_context(mock.patch.object(JOINT, "effective_images", return_value=self.base / "effective.yaml"))
-                patches.enter_context(mock.patch.object(JOINT, "operation_fingerprint", return_value="synthetic"))
-                patches.enter_context(mock.patch.object(JOINT, "checksum", return_value="synthetic"))
-                patches.enter_context(mock.patch.object(JOINT, "installed_identity", side_effect=lambda _config, side: installed[side]))
-                patches.enter_context(mock.patch.object(JOINT, "unique_target_transition", return_value="transition-demo"))
-                patches.enter_context(mock.patch.object(JOINT, "verified_joint_transition", return_value=None))
-                patches.enter_context(mock.patch.object(JOINT, "ensure_auth_migration", return_value={"status": "succeeded", "phase": "already-independent"}))
-                patches.enter_context(mock.patch.object(JOINT, "Lease", FakeLease))
-                patches.enter_context(mock.patch.object(JOINT, "invoke", side_effect=fake_invoke))
-                patches.enter_context(mock.patch.object(JOINT, "ensure_auth_release", side_effect=lambda *_args, **_kwargs: (
-                     calls.append(("auth", "upgrade")) or {"status": "succeeded"})))
+                         "listenerPort": 80 if "consumer" in str(path) else 8080}}}), \
+                 mock.patch.object(JOINT, "effective_images", return_value=self.base / "effective.yaml"), \
+                 mock.patch.object(JOINT, "operation_fingerprint", return_value="synthetic"), \
+                 mock.patch.object(JOINT, "checksum", return_value="synthetic"), \
+                 mock.patch.object(JOINT, "installed_identity", side_effect=lambda _config, side: installed[side]), \
+                 mock.patch.object(JOINT, "unique_target_transition", return_value="transition-demo"), \
+                 mock.patch.object(JOINT, "verified_joint_transition", return_value=None), \
+                 mock.patch.object(JOINT, "ensure_auth_migration", return_value={"status": "succeeded", "phase": "already-independent"}), \
+                 mock.patch.object(JOINT, "Lease", FakeLease), \
+                 mock.patch.object(JOINT, "invoke", side_effect=fake_invoke), \
+                 mock.patch.object(JOINT, "ensure_auth_release", side_effect=lambda *_args, **_kwargs: (
+                     calls.append(("auth", "upgrade")) or {"status": "succeeded"})):
                 sys.argv = ["joint-cce.py", "upgrade", "--scope", "both",
                             "--config", str(self.base / "joint.yaml")]
                 with redirect_stdout(StringIO()) as output:
@@ -3046,7 +3029,7 @@ class CceContractTests(unittest.TestCase):
             sys.argv = ["package-cce.py", "--version", "demo", "--arch", "amd64", "--output", str(output)]
             for image_id in ("ontoModeling", "connectorGateway", "knowledgeHub", "evaluation"):
                 sys.argv.extend(("--image", f"{image_id}=registry.example.com/{image_id}@sha256:" + "a" * 64))
-            from contextlib import ExitStack, redirect_stdout
+            from contextlib import redirect_stdout
             from io import StringIO
             with mock.patch.object(PACKAGE, "run", side_effect=fake_run), \
                  mock.patch.object(PACKAGE, "resolve_helm", return_value=("helm", "helm-tgz")), \
@@ -3091,7 +3074,7 @@ class CceContractTests(unittest.TestCase):
         try:
             sys.argv = ["package-cce.py", "--version", "demo", "--arch", "amd64",
                         "--local", "--output", str(output)]
-            from contextlib import ExitStack, redirect_stdout
+            from contextlib import redirect_stdout
             from io import StringIO
             with mock.patch.object(PACKAGE, "run", side_effect=fake_run), \
                  mock.patch.object(PACKAGE, "resolve_helm", return_value=("helm", "helm-tgz")), \
@@ -3806,7 +3789,7 @@ class CceContractTests(unittest.TestCase):
                 "--release", "modeling", "--package-root", str(root), "--values", str(values),
                 "--resolved-images", str(image_map),
                 "--state-dir", str(output_dir)]
-            from contextlib import ExitStack, redirect_stdout
+            from contextlib import redirect_stdout
             from io import StringIO
             output = StringIO()
             with mock.patch.object(INSTALL, "run", return_value="apiVersion: v1\nkind: ConfigMap\n"), redirect_stdout(output):

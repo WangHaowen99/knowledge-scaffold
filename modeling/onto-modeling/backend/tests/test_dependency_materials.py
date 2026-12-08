@@ -2,8 +2,6 @@
 
 import json
 
-from tests.artifact_process_policy import child_environment, validated_script
-
 import pytest
 
 from app.services.dependencies import base_writes, dump_lock
@@ -195,12 +193,10 @@ def test_agent_cli_reads_the_authorized_snapshot_by_id(inherited, anchor):
 
     manager, pid, root, _, _ = inherited
     prepare(manager, pid, root)
-    script_dir = Path(__file__).resolve().parents[2] / "assets/packs/scenario-builder/scripts"
-    script = validated_script(script_dir / "upstream_materials.py", script_dir, {"upstream_materials.py"})
+    script = Path(__file__).resolve().parents[2] / "assets/packs/scenario-builder/scripts/upstream_materials.py"
     scripts = Path(config.ASSETS_DIR) / "workspace-toolkit/scripts"
     import os
-    env = child_environment(root)
-    env["PYTHONPATH"] = str(scripts)
+    env = {**os.environ, "PYTHONPATH": str(scripts)}
     listing = subprocess.run([sys.executable, str(script), "--entry", ENTRY], cwd=root, env=env,
                              capture_output=True, text=True, check=True, shell=False, timeout=60)
     item = json.loads(listing.stdout)["items"][0]
@@ -222,10 +218,8 @@ def test_agent_cli_report_heading_and_pagination_match_page(inherited_report):
     manager, pid, root, _, _ = inherited_report
     prepare(manager, pid, root)
     item = json.loads((root / ".onto/run/upstream-materials/index.json").read_text())["items"][0]
-    script_dir = Path(__file__).resolve().parents[2] / "assets/packs/scenario-builder/scripts"
-    script = validated_script(script_dir / "upstream_materials.py", script_dir, {"upstream_materials.py"})
-    env = child_environment(root)
-    env["PYTHONPATH"] = str(Path(config.ASSETS_DIR) / "workspace-toolkit/scripts")
+    script = Path(__file__).resolve().parents[2] / "assets/packs/scenario-builder/scripts/upstream_materials.py"
+    env = {**os.environ, "PYTHONPATH": str(Path(config.ASSETS_DIR) / "workspace-toolkit/scripts")}
     read = subprocess.run([sys.executable, str(script), "--id", item["id"], "--anchor", "范围",
                            "--offset", "2", "--limit", "3"], cwd=root, env=env,
                           capture_output=True, text=True, encoding="utf-8", check=True, shell=False, timeout=60)
@@ -253,10 +247,8 @@ def test_agent_cli_long_segment_continuation_matches_page(inherited, monkeypatch
     monkeypatch.setattr(materials.source_extract, "extract", lambda _: {
         "status": "ok", "segments": [{"anchor": "L1", "text": original},
                                        {"anchor": "L2", "text": "second segment"}]})
-    script_dir = Path(__file__).resolve().parents[2] / "assets/packs/scenario-builder/scripts"
-    script = validated_script(script_dir / "upstream_materials.py", script_dir, {"upstream_materials.py"})
-    env = child_environment(root)
-    env["PYTHONPATH"] = str(Path(config.ASSETS_DIR) / "workspace-toolkit/scripts")
+    script = Path(__file__).resolve().parents[2] / "assets/packs/scenario-builder/scripts/upstream_materials.py"
+    env = {**os.environ, "PYTHONPATH": str(Path(config.ASSETS_DIR) / "workspace-toolkit/scripts")}
     read = subprocess.run([sys.executable, str(script), "--id", item["id"], "--text-offset", "1000"],
                           cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", check=True, shell=False, timeout=60)
     result = json.loads(read.stdout)

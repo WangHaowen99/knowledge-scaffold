@@ -25,8 +25,7 @@ def _output(message, *, stream=None):
 
 def main() -> int:
     backend = Path(__file__).resolve().parents[1]
-    if str(backend) not in sys.path:
-        sys.path.append(str(backend))
+    sys.path.insert(0, str(backend))
     bundled_assets = Path("/opt/onto-modeling/assets")
     if bundled_assets.is_dir():
         os.environ.setdefault("ONTO_WEB_ASSETS_DIR", str(bundled_assets))

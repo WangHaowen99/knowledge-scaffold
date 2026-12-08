@@ -8,8 +8,6 @@
 from __future__ import annotations
 
 import json
-
-from tests.artifact_process_policy import child_environment, validated_script
 import os
 import subprocess
 import sys
@@ -444,9 +442,8 @@ def test_bind_errors_roll_back(reconcile, tmp_path):
 
 
 def run_cli(root: Path, *args: str) -> tuple[int, dict]:
-    env = child_environment(root)
-    script = validated_script(SCRIPTS / "schema_reconcile.py", SCRIPTS, {"schema_reconcile.py"})
-    result = subprocess.run([sys.executable, "-s", script, *args], cwd=root,
+    env = {key: value for key, value in os.environ.items() if key != "ONTO_SCHEMA_MODE"}
+    result = subprocess.run([sys.executable, str(SCRIPTS / "schema_reconcile.py"), *args], cwd=root,
                             capture_output=True, text=True, timeout=60, env=env, shell=False)
     return result.returncode, json.loads(result.stdout) if result.stdout.strip() else {}
 

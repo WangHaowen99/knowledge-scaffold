@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import io
 import logging
-import os
-import stat
 import tarfile
 import threading
 import time
@@ -19,7 +17,6 @@ import uuid
 from pathlib import Path
 
 from ..api.errors import ApiError
-from ..connector_gateway.plugins import MAX_EXPANDED_BYTES, MAX_MEMBERS, MAX_TAR_BYTES
 from ..evidence import sources as spec
 from ..evidence.tickets import sha256_hex
 from .material_conversion import gateway
@@ -312,52 +309,23 @@ def failure_text(code: str, message: str = "") -> str:
 # ---------------------------------------------------------------------------
 
 
-class _ConnectorArchive(io.BytesIO):
-    """Apply the transport cap before accepting tar headers, content or padding."""
-
-    def write(self, data):
-        if self.tell() + len(data) > MAX_TAR_BYTES:
-            raise ApiError("plugin_invalid", "连接器包超过传输大小上限", 413)
-        return super().write(data)
-
-
 def pack_tar(directory: Path) -> bytes:
     """版本目录 → 确定性的 tar：只放普通文件，按路径排序，mtime=0、属主 0，不压缩。"""
     directory = Path(directory)
-    buffer = _ConnectorArchive()
-    members = []
-    total = 0
-    # Bound collection before sorting or reading file contents. These are the
-    # same member and payload limits enforced by the receiving gateway.
-    for path in directory.rglob("*"):
-        rel = path.relative_to(directory).as_posix()
-        parts = rel.split("/")
-        if any(part.startswith(".") for part in parts) or "__pycache__" in parts:
-            continue
-        if path.is_symlink() or not path.is_file():
-            continue
-        total += path.stat().st_size
-        members.append(path)
-        if len(members) > MAX_MEMBERS or total > MAX_EXPANDED_BYTES:
-            raise ApiError("plugin_invalid", "连接器包文件数量或大小超过上限", 413)
+    buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:", format=tarfile.PAX_FORMAT) as archive:
-        total = 0
-        for path in sorted(members):
+        for path in sorted(p for p in directory.rglob("*") if p.is_file() and not p.is_symlink()):
             rel = path.relative_to(directory).as_posix()
+            if any(part.startswith(".") for part in rel.split("/")) or "__pycache__" in rel.split("/"):
+                continue
+            data = path.read_bytes()
             member = tarfile.TarInfo(rel)
+            member.size = len(data)
             member.mtime = 0
             member.mode = 0o644
             member.uid = member.gid = 0
             member.uname = member.gname = ""
-            # Stream each bounded file rather than allocate another full copy.
-            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(descriptor, "rb") as source:
-                info = os.fstat(source.fileno())
-                total += info.st_size
-                if not stat.S_ISREG(info.st_mode) or total > MAX_EXPANDED_BYTES:
-                    raise ApiError("plugin_invalid", "连接器包文件大小超过上限", 413)
-                member.size = info.st_size
-                archive.addfile(member, source)
+            archive.addfile(member, io.BytesIO(data))
     return buffer.getvalue()
 
 

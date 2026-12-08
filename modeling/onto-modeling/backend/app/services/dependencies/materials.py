@@ -8,13 +8,11 @@ receipt again. Text responses are bounded to 50 segments of 1000 characters.
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import re
 import subprocess
 import tempfile
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from .. import material_text
 from ..toolkit import source_extract
@@ -52,28 +50,8 @@ def _material(value):
 
 
 def _git(root, *args):
-    # Only read the exact verified release tree or an already resolved blob.
-    if len(args) == 8 and args[:5] == ("--literal-pathspecs", "ls-tree", "-r", "-l", "-z"):
-        commit, separator, relative = args[5:]
-        valid = separator == "--" and re.fullmatch(r"[a-f0-9]{40,64}", commit)
-        path = PurePosixPath(relative)
-        valid_path = not path.is_absolute() and ".." not in path.parts and str(path) == relative
-        valid = valid and valid_path and not any(character in relative for character in ("\\", "\0", ":"))
-    elif len(args) == 3 and args[:2] == ("cat-file", "blob"):
-        valid = re.fullmatch(r"[a-f0-9]{40,64}", args[2])
-    else:
-        valid = False
-    if not valid:
-        raise _error("来源读取命令无效")
-    executable = shutil.which("git", path=os.defpath)
-    if executable is None:
-        raise _error("Git executable is unavailable")
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("GIT_") and key not in ("LD_PRELOAD", "LD_LIBRARY_PATH")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-               GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
-    result = subprocess.run([executable, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-                             *args], cwd=root, env=env, capture_output=True, timeout=60, shell=False)
+    result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=root,
+                            capture_output=True, timeout=60, shell=False)
     if result.returncode:
         raise _error("对应的来源提交不可读取，请恢复来源版本后重试")
     return result.stdout

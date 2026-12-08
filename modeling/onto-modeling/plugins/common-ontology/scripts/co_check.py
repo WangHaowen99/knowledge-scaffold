@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import logging
-import importlib.util
 import json
 import re
 import subprocess  # nosec B404 - 只跑工作区里内核的 ontology_checker，参数列表不经 shell
@@ -30,12 +29,8 @@ from pathlib import Path
 import yaml
 
 sys.dont_write_bytecode = True  # 同目录导入 co_inventory，不往装配目录里留 __pycache__
-# Load the declared sibling by file instead of changing global import priority.
-_inventory_spec = importlib.util.spec_from_file_location(
-    "common_ontology_inventory", Path(__file__).resolve().with_name("co_inventory.py"))
-co = importlib.util.module_from_spec(_inventory_spec)
-sys.modules[_inventory_spec.name] = co
-_inventory_spec.loader.exec_module(co)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import co_inventory as co  # noqa: E402
 
 
 def _output(message, *, stream=None):

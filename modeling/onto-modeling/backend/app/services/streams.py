@@ -24,7 +24,6 @@ import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 _log = logging.getLogger(__name__)
@@ -122,15 +121,6 @@ class Channel:
         if last + 1 < oldest:
             return [], "gap"
         return [envelope for n, _, envelope in self._buffer if n > last], None
-
-    @contextmanager
-    def subscription(self, last_event_id: str, loop: asyncio.AbstractEventLoop):
-        """Keep subscriber lifetime scoped to iteration, including cancellation."""
-        opened = self.open(last_event_id, loop)
-        try:
-            yield opened
-        finally:
-            self.unsubscribe(opened[0])
 
     def unsubscribe(self, subscriber: Subscriber) -> None:
         with self._lock:
@@ -362,8 +352,12 @@ def channel_stream(request, item: Channel, last_id: str, *, user: str, resync: t
     expires_at = token_expiry(request)
 
     async def frames():
-        with item.subscription(last_id, asyncio.get_running_loop()) as (subscriber, replay, reset):
+        subscriber, replay, reset = item.open(last_id, asyncio.get_running_loop())
+        try:
             async for chunk in channel_frames(item, subscriber, replay, reset, resync=resync, expires_at=expires_at):
                 yield chunk
+        finally:
+            # channel_frames 结束时也会退订；还没开始迭代就被取消时靠这里，重复退订无副作用
+            item.unsubscribe(subscriber)
 
     return event_stream(user, frames)

@@ -13,8 +13,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.artifact_process_policy import child_environment, validated_script
-
 from app.services import deterministic_contract
 from app.services import deterministic_verification
 from app.services import publish as publish_service
@@ -217,12 +215,11 @@ def _rewrite_package(source: Path, dest: Path, mutate) -> Path:
 def _run_generated_parser(tmp_path: Path, source: str, payload: dict) -> dict:
     path = tmp_path / "generated_parser.py"
     path.write_text(source, encoding="utf-8")
-    executable_script = validated_script(path, tmp_path, {"generated_parser.py"})
     completed = subprocess.run(
-        [sys.executable, "-I", executable_script, "--request-json", json.dumps(payload, ensure_ascii=False)],
+        [sys.executable, str(path), "--request-json", json.dumps(payload, ensure_ascii=False)],
         check=True,
         capture_output=True,
-        text=True, env=child_environment(tmp_path), cwd=tmp_path,
+        text=True,
         shell=False, timeout=60,
     )
     return json.loads(completed.stdout)
@@ -552,10 +549,9 @@ def test_agent_preflight_cli_uses_platform_checker_without_writes(manager: Works
     path = _agent_proposal(root)
     before = path.read_bytes()
     script = Path(__file__).parents[1] / "scripts/onto-deterministic-check.py"
-    script = validated_script(script, script.parent, {"onto-deterministic-check.py"})
     result = subprocess.run(
-        [sys.executable, "-s", script, "--operation", "计算汇总"],
-        cwd=root, capture_output=True, text=True, check=False, env=child_environment(root),
+        [sys.executable, str(script), "--operation", "计算汇总"],
+        cwd=root, capture_output=True, text=True, check=False,
         shell=False, timeout=60,
     )
     assert result.returncode == 0, result.stderr
@@ -911,12 +907,9 @@ except DeterministicProviderCallError as exc:
     )
 
     def call(operation: str, arguments: dict) -> dict:
-        if operation not in {"count_search", "unsupported_query"}:
-            raise ValueError("Unsupported synthetic provider operation")
-        validated_script(runner, tmp_path, {runner.name})
         completed = subprocess.run(
             [sys.executable, str(runner), operation, json.dumps(arguments)],
-            check=True, capture_output=True, text=True, env=child_environment(tmp_path), cwd=tmp_path,
+            check=True, capture_output=True, text=True,
             shell=False, timeout=60,
         )
         return json.loads(completed.stdout)
@@ -1142,7 +1135,7 @@ def test_exported_package_passes_consumer_install_validation(
         package.extractall(extracted)
 
     consumer_backend = Path(__file__).parents[4] / "consumer" / "backend"
-    sys.path.append(str(consumer_backend))
+    sys.path.insert(0, str(consumer_backend))
     try:
         from ontology.operation_execution import (  # pylint: disable=import-outside-toplevel
             DETERMINISTIC_LOCK_NAME,
@@ -1181,7 +1174,7 @@ def test_generated_parser_runs_through_consumer_execution_service(
     installed = extracted / pid
 
     consumer_backend = Path(__file__).parents[4] / "consumer" / "backend"
-    sys.path.append(str(consumer_backend))
+    sys.path.insert(0, str(consumer_backend))
     try:
         from agent.direct_execution.contracts import (  # pylint: disable=import-outside-toplevel
             AwaitingInput,
@@ -2425,13 +2418,10 @@ def test_documented_deterministic_handler_scans_and_preserves_cli_errors(manager
     handler.write_text(header + source, encoding="utf-8")
     candidate = deterministic_contract.candidate_scan(root)["candidates"][0]
     assert candidate["can_create"], candidate["blockers"]
-    executable_script = validated_script(handler, root / "ontology/scripts", {"calculate_summary.py"})
-    environment = child_environment(root)
     for args, expected in [(["--amount", "12.5"], {"value": 12.5}),
                            ([], None), (["--amount", "bad"], None),
                            (["--amount", "2", "--unknown", "3"], None)]:
-        result = subprocess.run([sys.executable, "-I", executable_script, *args], capture_output=True, text=True, check=False,
-                                shell=False, timeout=60, env=environment, cwd=root)
+        result = subprocess.run([sys.executable, str(handler), *args], capture_output=True, text=True, check=False, shell=False, timeout=60)
         assert result.returncode == 0
         assert not result.stderr
         payload = json.loads(result.stdout)
@@ -2440,8 +2430,7 @@ def test_documented_deterministic_handler_scans_and_preserves_cli_errors(manager
         else:
             assert payload["error"]["code"] == "INVALID_INPUT"
     handler.write_text(header + source.replace('return {"value": amount}', 'raise RuntimeError("private diagnostic")'), encoding="utf-8")
-    result = subprocess.run([sys.executable, "-I", executable_script, "--amount", "2"], capture_output=True, text=True, check=False,
-                            shell=False, timeout=60, env=environment, cwd=root)
+    result = subprocess.run([sys.executable, str(handler), "--amount", "2"], capture_output=True, text=True, check=False, shell=False, timeout=60)
     assert result.returncode != 0
     assert not result.stdout
     assert result.stderr.startswith("ONTO_PUBLIC_ERROR:")

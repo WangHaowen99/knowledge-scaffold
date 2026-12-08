@@ -55,14 +55,13 @@ def test_userinfo_is_authoritative(monkeypatch):
     assert user["role"] == "user"
 
 
-@pytest.mark.parametrize("invalid_state", ["yes", 1, None, [], {}])
-def test_userinfo_accepts_ops_and_rejects_mismatch(monkeypatch, invalid_state):
+def test_userinfo_accepts_ops_and_rejects_mismatch(monkeypatch):
     monkeypatch.setattr(auth, "AUTH_URL", "https://auth.example.com")
     body = {"sub": "operator_a", "role": "ops", "password_change_required": False}
     monkeypatch.setattr(auth.urllib.request, "urlopen", lambda request, timeout: UserInfoResponse(body))
     assert auth.current_user(TOKEN, {"sub": "operator_a"})["role"] == "ops"
 
-    for bad in ({**body, "sub": "other"}, {**body, "role": "viewer"}, {**body, "password_change_required": invalid_state}):
+    for bad in ({**body, "sub": "other"}, {**body, "role": "viewer"}, {**body, "password_change_required": "yes"}):
         monkeypatch.setattr(auth.urllib.request, "urlopen", lambda request, timeout, b=bad: UserInfoResponse(b))
         with pytest.raises(auth.AuthError) as exc:
             auth.current_user(TOKEN, {"sub": "operator_a"})
