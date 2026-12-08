@@ -165,6 +165,8 @@ def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
 
 
 def _summarize_sync(sync_payload: Any) -> dict[str, Any] | None:
+    if isinstance(sync_payload, dict) and isinstance(sync_payload.get("sync"), dict):
+        sync_payload = sync_payload["sync"]
     if not isinstance(sync_payload, dict):
         return None
     summary: dict[str, Any] = {}
@@ -1098,7 +1100,8 @@ def create_app(
         if status_code >= 400:
             return _error_response(status_code, err_code or "sync_failed", err_msg or "立即同步失败。")
 
-        sync_summary = _summarize_sync(data)
+        sync_payload = data.get("sync") if isinstance(data, dict) and isinstance(data.get("sync"), dict) else data
+        sync_summary = _summarize_sync(sync_payload)
         audit_ok, audit_warning = await rt.record_audit(
             actor=session.username,
             operation="sync.run",
@@ -1108,7 +1111,7 @@ def create_app(
         return JSONResponse(
             {
                 "ok": True,
-                "sync": data,
+                "sync": sync_payload,
                 "sync_summary": sync_summary,
                 "audit_recorded": audit_ok,
                 "audit_warning": audit_warning,

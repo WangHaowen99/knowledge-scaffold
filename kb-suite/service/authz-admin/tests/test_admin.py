@@ -236,7 +236,7 @@ class MockBackend:
             if method == "GET" and path == "/v1/authz-admin/sync":
                 return httpx.Response(200, json={"enabled": True, "latest": _sample_sync()})
             if method == "POST" and path == "/v1/authz-admin/sync":
-                return httpx.Response(200, json=_sample_sync())
+                return httpx.Response(200, json={"sync": _sample_sync()})
             if path.startswith("/v1/authz-admin/workspaces/") and "/members" in path:
                 return httpx.Response(200, json={"weknora": {"ok": True}, "sync": _sample_sync()})
             if path.startswith("/v1/authz-admin/kbs/") and "/shares" in path:
@@ -530,6 +530,38 @@ def test_links_and_sync_and_logs_and_no_secret_leak() -> None:
     assert [a["operation"] for a in audit_events] == ["authz.link.add", "authz.link.remove", "sync.run"]
     assert audit_events[0]["detail"]["external_user_name"] == "wk_bob"
     assert audit_events[1]["detail"]["external_user_name"] == "wk_alice"
+
+
+def test_sync_unwraps_adapter_envelope_and_reports_sync_error() -> None:
+    mock = MockBackend()
+    client, _ = _login_client(mock)
+
+    ok_res = client.post("/api/sync", headers=CSRF)
+    assert ok_res.status_code == 200
+    ok_body = ok_res.json()
+    assert ok_body["sync_summary"]["ok"] is True
+    assert ok_body["sync_summary"]["duration_ms"] == 142
+    assert ok_body["sync_summary"]["comparison"]["matched"] == 6
+    assert ok_body["sync"]["duration_ms"] == 142
+
+    mock.adapter_fail_on[("POST", "/v1/authz-admin/sync")] = (
+        200,
+        {
+            "sync": {
+                "started_at": "2026-12-01T08:05:00+00:00",
+                "finished_at": "2026-12-01T08:05:01+00:00",
+                "duration_ms": 15,
+                "error": "[read] InvalidPasswordError: auth failed",
+            }
+        },
+    )
+    err_res = client.post("/api/sync", headers=CSRF)
+    assert err_res.status_code == 200
+    err_body = err_res.json()
+    assert err_body["sync_summary"]["ok"] is False
+    assert err_body["sync_summary"]["error"] == "[read] InvalidPasswordError: auth failed"
+    assert err_body["sync_summary"]["duration_ms"] == 15
+    assert err_body["sync"]["error"] == "[read] InvalidPasswordError: auth failed"
 
 
 def test_missing_optional_config_degrades_gracefully() -> None:
