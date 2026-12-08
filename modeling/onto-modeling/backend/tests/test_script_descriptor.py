@@ -297,6 +297,45 @@ def test_sub_operation_scripts_are_fine_when_parent_has_no_script(tmp_path: Path
     assert _report(ontology).errors == []
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_deterministic_parent_is_not_borrowed_by_ordinary_stages(tmp_path: Path, enabled: bool):
+    ontology = _flow_ontology(tmp_path, discount_standalone="是")
+    (ontology / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
+    (ontology / "scripts" / "stock_check.py").write_text(_script("库存校验"), encoding="utf-8")
+    directory = tmp_path / "ext/deterministic-execution/contracts/order_review"
+    directory.mkdir(parents=True)
+    (directory / "contract.json").write_text(json.dumps({
+        "schema_version": "deterministic-contract.v1", "operation": "订单审核", "enabled": enabled,
+    }), encoding="utf-8")
+    report = _report(ontology)
+    assert report.bindings == {"order_review": "订单审核", "stock_check": "库存校验"}
+    assert bool(report.errors) is not enabled
+    assert bool(report.warnings) is not enabled
+
+
+def test_deterministic_child_is_not_covered_by_ordinary_parent(tmp_path: Path):
+    ontology = _flow_ontology(tmp_path)
+    contracts = {"order_review": script_contract.parse_script(REVIEW_SCRIPT),
+                 "stock_check": script_contract.parse_script(_script("库存校验"))}
+    relations = operation_relations.load_operation_relations(ontology)
+    report = script_descriptor.resolve_script_bindings(
+        contracts, relations, set(relations), deterministic_operations={"库存校验"},
+    )
+    assert report.errors == []
+    assert report.bindings["stock_check"] == "库存校验"
+
+
+def test_deterministic_draft_does_not_suppress_ordinary_routing_warning(tmp_path: Path):
+    ontology = _flow_ontology(tmp_path, discount_standalone="是")
+    (ontology / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
+    directory = tmp_path / "ext/deterministic-execution/drafts"
+    directory.mkdir(parents=True)
+    (directory / "order_review.json").write_text(json.dumps({
+        "schema_version": "deterministic-contract.v1", "operation": "订单审核", "enabled": True,
+    }), encoding="utf-8")
+    assert len(_report(ontology).warnings) == 1
+
+
 def test_one_operation_one_script_and_no_fragments(tmp_path: Path):
     ontology = _flow_ontology(tmp_path)
     (ontology / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
