@@ -119,7 +119,7 @@ def test_object_fields_description_and_data_source(api):
     client, pid, root = api
     current = entry(client, pid, "object:门店")
     form = studio_form.form_from_entry(current)
-    form["description"] = "合成门店，按等级分级。"
+    form["description"] = form["description"].replace("合成场景里的门店，按 [[门店等级]] 分级。", "合成门店，按等级分级。")
     form["fields"] = [
         {"name": "门店编号", "column": "store_id", "type": "字符串"},              # 不变：整行原样
         {"name": "门店简称", "column": "store_name", "type": "字符串"},            # 改中文名：别的列保留
@@ -141,12 +141,28 @@ def test_object_fields_description_and_data_source(api):
     # 草稿带回表单（编辑器重新打开时还原），ST-04 的 draft 也有
     again = client.get(f"/api/v1/projects/{pid}/studio/entries/object:门店/draft").json()["draft"]
     assert again["form"]["fields"][2]["column"] == "opened_on"
-    assert entry(client, pid, "object:门店")["draft"]["form"]["description"] == "合成门店，按等级分级。"
+    assert entry(client, pid, "object:门店")["draft"]["form"]["description"] == form["description"]
     # 渲染结果按 ST-04 同一口径读回来就是表单里的内容
     (root / "ontology/object/门店.md").write_text(text, encoding="utf-8")
     after = entry(client, pid, "object:门店")
     assert [f["column"] for f in after["fields"]] == ["store_id", "store_name", "opened_on"]
     assert after["description"] == "合成门店，按等级分级。" and after["data_source"] == {"kind": "table", "value": "store", "label": "store"}
+
+
+def test_multiline_description_reopens_without_truncation_or_duplicate_tail(api):
+    client, pid, root = api
+    entry_id = "object:门店等级"
+    form = studio_form.form_from_entry(entry(client, pid, entry_id))
+    description = "合成多段描述。\n" + "合成长文本，保留全部内容。" * 50 + "\n\n末段说明。"
+    form["description"] = description
+    draft = put_form(client, pid, entry_id, form).json()["draft"]["content"]
+    (root / "ontology/object/门店等级.md").write_text(draft, encoding="utf-8")
+    reopened = studio_form.form_from_entry(entry(client, pid, entry_id))
+    assert reopened["description"] == description
+    reopened["description"] = "更新首段。\n\n替换末段。"
+    updated = put_form(client, pid, entry_id, reopened).json()["draft"]["content"]
+    assert "末段说明。" not in updated and updated.count("替换末段。") == 1
+    assert "# 门店等级" in updated and "## 对象属性清单" in updated
 
 
 def test_submit_commits_rendered_draft(api):

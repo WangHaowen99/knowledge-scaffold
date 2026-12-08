@@ -276,7 +276,15 @@ def read_profiles(path: Path) -> dict[str, dict]:
         if sheets is None:
             raise ValueError(NO_TEXT_MESSAGE.format(path.name))
         profiles = {}
+        dictionaries = table_sources.read_dictionary_fields(path)
         for name, rows in sheets.items():
+            if name in dictionaries:
+                fields = dictionaries[name]
+                profile = field_semantics.profile_table([[item["key"] for item in fields]])
+                for item in fields:
+                    profile["columns"][item["key"]]["source_type"] = item["type"]
+                profiles[name] = profile
+                continue
             profile = field_semantics.profile_table(rows)
             if profile:
                 profiles[name] = profile

@@ -45,6 +45,7 @@ def parse(text: str) -> dict:
     group = ""
     summary_lines = []
     trace = bool(re.search(r"^#\s+(?:追踪报告|批量追踪汇总|交互模拟报告)", text, re.M))
+    schema = bool(re.search(r"^#\s+数据表对照\s*$", text, re.M))
     decision = bool(re.search(r"^#\s+.*(?:流程选择|流程确认|核心(?:业务)?流程选择|核心流程确认)", text, re.M))
     section = ""
     coverage = False
@@ -70,6 +71,8 @@ def parse(text: str) -> dict:
             continue
         content = match.group(1).strip()
         severity = explicit_severity(content)
+        if schema and section == "已绑定" and severity is None:
+            continue
         if severity is None and _METADATA.match(content):
             continue
         if decision and severity is None and not _ISSUE_GROUP.search(group):

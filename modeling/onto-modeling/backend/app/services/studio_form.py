@@ -2,7 +2,7 @@
 
 以条目当前的原文为底，只改表单里和「当前版本读出来的表单」（ST-04 → 前端 formFromEntry 同一口径）不一样的部分；
 没动的地方逐字节保留——表外的段落、属性表多出来的列（描述、主键、属性别名、属性规则）、表单里没有的章节都不碰。
-解析口径与 ST-04 一致：章节按 `studio.parse_sections` 的层级判定，描述取描述章节第一行正文（`_plain_summary`），
+解析口径与 ST-04 一致：章节按 `studio.parse_sections` 的层级判定，编辑描述取完整描述章节，图谱摘要仍取第一行，
 属性取「对象属性清单」里英文名称不是占位的行，数据来源按「# 数据来源」首行（改写复用发布修复入口的
 `package_mapping.set_declared_source`）。key 就是文件名、也是别处 [[链接]] 的目标，表单里改 key 不支持。
 """
@@ -13,7 +13,7 @@ import re
 
 from . import package_mapping
 from .document_metadata import name_frontmatter
-from .studio import SECTION, SECTION_ALIASES, _plain_summary, _table_cells
+from .studio import SECTION, SECTION_ALIASES, _table_cells
 
 # 条目名：路径分隔、通配与链接语法里的字符都不行（同 ST-09）
 _NAME_BAD = re.compile(r"[\\/:*?\"<>|#\[\]\x00-\x1f]")
@@ -54,6 +54,8 @@ class FormError(Exception):
 
 
 def form_from_entry(entry: dict) -> dict:
+    sections = {s["title"]: s.get("content_md") or "" for s in entry.get("sections") or []}
+    description_title = DESCRIPTION_SECTIONS.get(entry.get("kind"))
     back = {(item.get("source") or {}).get("id") for item in entry.get("backlinks") or []}
     relations: list[str] = []
     for item in (entry.get("relations") or {}).get("declared") or []:
@@ -72,13 +74,13 @@ def form_from_entry(entry: dict) -> dict:
     return {
         "name": entry.get("name") or "",
         "key": entry.get("key") or "",
-        "description": entry.get("description") or "",
+        "description": sections.get(description_title, entry.get("description") or ""),
         "fields": [{"name": f.get("name") or "", "column": f.get("column") or "", "type": f.get("type") or "",
                     "unit": f.get("unit"), "rules": f.get("rules", "")} for f in entry.get("fields") or []],
         "relations": relations,
         "data_source": data_source,
         # parse_sections 已排除历史格式的文档标题，一级标题也是实际章节。
-        "sections": {s["title"]: s.get("content_md") or "" for s in entry.get("sections") or []},
+        "sections": sections,
     }
 
 
@@ -194,7 +196,7 @@ def _apply_name(text: str, key: str, old: str, new: str) -> str:
 
 
 def _apply_description(text: str, kind: str, new: str) -> str:
-    """描述是描述章节的第一行正文（ST-04 取 `_plain_summary`）：换掉这一行，章节里其余内容不动。"""
+    """编辑器读写完整描述章节；图谱的一行摘要不能用作可编辑内容。"""
     title = DESCRIPTION_SECTIONS.get(kind)
     if not title:
         return text
@@ -208,20 +210,7 @@ def _apply_description(text: str, kind: str, new: str) -> str:
             return text.rstrip("\n") + f"\n\n{'#' * level} {title}\n\n{new}\n"
         at = spans[0]["head"]
         return text[:at] + f"{'#' * level} {title}\n\n{new}\n\n" + text[at:]
-    content = text[span["start"]:span["end"]]
-    if _placeholder_only(content):
-        return _replace_content(text, span, new)
-    lines = content.split("\n")
-    for index, raw in enumerate(lines):
-        line = raw.strip()
-        if not line or line.startswith(("|", "```", "{待填写", ">")) or not _plain_summary(raw):
-            continue
-        if new:
-            lines[index] = re.match(r"^\s*(?:[-*+]\s+)?", raw).group(0) + new
-        else:
-            del lines[index]
-        return text[:span["start"]] + "\n".join(lines) + text[span["end"]:]
-    return _replace_content(text, span, f"{new}\n\n{content.strip()}" if new else content)
+    return _replace_content(text, span, new)
 
 
 def _cell(value: str) -> str:

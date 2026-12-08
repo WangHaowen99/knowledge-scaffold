@@ -228,8 +228,15 @@ def merged_records(root, dependency, reference, base, files, previous, resolutio
         rel, _, member = item["id"].partition("#")
         records["overrides"] = {key: value for key, value in records["overrides"].items()
             if value["path"] != "ontology/" + rel or member and value["member"] != member}
+    recorded_paths = {item.get("path") for item in records["overrides"].values()
+                      if item.get("dependency") == dependency}
+    selected_paths = {"ontology/" + item["id"].partition("#")[0] for item in resolutions}
+    # Equal, uncustomized files need no member identities. Legacy definitions
+    # may be retained byte for byte even when their members are ambiguous;
+    # changed files and existing overrides still require strict parsing.
     inherited_members = {"ontology/" + path: protection.member_values(model, "ontology/" + path, data)
-                         for path, data in base.items()}
+                         for path, data in base.items()
+                         if files.get(path) != data or "ontology/" + path in recorded_paths | selected_paths}
     retained = {}
     for key, value in records['overrides'].items():
         other_dependency = value.get('dependency') != dependency
@@ -238,6 +245,8 @@ def merged_records(root, dependency, reference, base, files, previous, resolutio
     records['overrides'] = retained
     for path, original in base.items():
         if path not in files:
+            continue
+        if files[path] == original:
             continue
         rel = "ontology/" + path
         before = protection.member_values(model, rel, original)

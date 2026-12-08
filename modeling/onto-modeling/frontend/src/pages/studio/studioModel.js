@@ -89,10 +89,12 @@ export function lockActionTarget(action, lock) {
 // ---------- 结构化编辑：表单与草稿 ----------
 export function formFromEntry(entry, savedForm = null) {
   if (!entry) return null;
+  const descriptionTitle = { object: '对象描述', operation: '业务描述', rule: '规则描述', metric: '指标描述' }[entry.kind];
+  const descriptionSection = (entry.sections || []).find((s) => s.title === descriptionTitle);
   return {
     name: entry.name || '',
     key: entry.key || '',
-    description: entry.description || '',
+    description: descriptionSection ? descriptionSection.content_md || '' : entry.description || '',
     fields: (entry.fields || []).map((f) => ({
       name: f.name, column: f.column, type: f.type, unit: f.unit,
       ...(f.rules !== undefined ? { rules: f.rules } : {}),

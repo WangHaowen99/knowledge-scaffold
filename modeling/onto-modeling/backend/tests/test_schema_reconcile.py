@@ -439,3 +439,38 @@ def test_aggregate_formula_on_derived_attribute_suggests_metric(toolkit, tmp_pat
     (root / "ontology" / "operation" / "汇总销量.md").write_text("# 业务描述\n合成。\n", encoding="utf-8")
     hints = [i for i in by_category(checker_issues(toolkit, root), "派生标签") if "指标" in i["message"]]
     assert [i["severity"] for i in hints] == ["建议"]
+
+
+def test_dictionary_generation_keeps_labels_types_and_required_without_inventing_primary_key(toolkit, tmp_path):
+    reconcile, _checker = toolkit
+    root = tmp_path / 'dictionary-project'
+    rel = 'resource/excel/dictionary.xlsx'
+    (root / 'resource/excel').mkdir(parents=True)
+    (root / rel).write_bytes(b'synthetic-workbook-placeholder')
+    (root / 'resource/text/excel').mkdir(parents=True)
+    text = ('<!-- 工作表：合成对象 -->\n| 字段key | 中文名 | 类型 | 必填 |\n'
+            '| --- | --- | --- | --- |\n| code | 重复名称 | 字符串 | 是 |\n'
+            '| amount | 重复名称 | 小数 | 是 |\n')
+    (root / 'resource/text/excel/dictionary.xlsx.md').write_text(text, encoding='utf-8')
+    _register(root, rel)
+    set_mode(root, 'schema')
+    table = reconcile.load_tables(root)[0]
+    assert table['columns'] == ['code', 'amount']
+    assert table['primary_key'] == [] and table['keys'] == []
+    assert table['types'] == {'code': '字符串', 'amount': '小数'}
+    assert table['column_names'] == {'code': '重复名称', 'amount': '重复名称'}
+    profile = reconcile.table_profile.read_profiles(root / rel)['合成对象']
+    assert profile['rows'] == 0 and profile['columns']['amount']['source_type'] == '小数'
+    summary, code = reconcile.generate(root)
+    assert code == 0 and summary['no_primary_key'] == ['合成对象']
+    rendered = read(root, '合成对象')
+    assert '| 重复名称 | code |' in rendered and '| 重复名称 | amount |' in rendered
+    assert '| 否 | 小数 |' in rendered and '必填' in rendered
+
+
+def test_numeric_dictionary_type_matches_canonical_number_type(toolkit):
+    reconcile, _checker = toolkit
+    table = {'type_evidence': {'amount': ['数字']}}
+    assert reconcile._type_problem({'type': '数值'}, table, 'amount') == ''
+    assert reconcile._type_problem({'type': '数字'}, table, 'amount') == ''
+    assert reconcile._type_problem({'type': '整数'}, table, 'amount')

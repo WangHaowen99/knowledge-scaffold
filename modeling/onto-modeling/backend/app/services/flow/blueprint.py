@@ -440,8 +440,8 @@ def confirm_options(state: str) -> list[dict]:
 
 
 def refresh_cards(manager, project_id: str, envelopes: list[dict]) -> list[dict]:
-    """Project persisted blueprint cards from the current saved choices."""
-    if not any((item.get("data") or {}).get("card_type") == "blueprint" for item in envelopes):
+    """Refresh saved blueprint and research cards from their current source data."""
+    if not any((item.get("data") or {}).get("card_type") in {"blueprint", "research_summary"} for item in envelopes):
         return envelopes
     try:
         loaded = read(manager, project_id)
@@ -452,17 +452,21 @@ def refresh_cards(manager, project_id: str, envelopes: list[dict]) -> list[dict]
     module = script(loaded["root"])
     verified = _research(loaded["base"])["verified"]
     goal = project_goal(manager, project_id)
+    summary = research_card(loaded["base"], "", main=loaded["root"])
     return [
         {**item, "data": blueprint_card(module, loaded["doc"], item["data"]["card_id"],
                                        research_verified=verified, goal=goal, main=loaded["root"])}
         if (item.get("data") or {}).get("card_type") == "blueprint" and item["data"].get("card_id")
+        else {**item, "data": {**summary, "card_id": item["data"].get("card_id")}}
+        if (item.get("data") or {}).get("card_type") == "research_summary" and summary is not None
         else item
         for item in envelopes
     ]
 
 
-def research_card(root: Path, card_id: str) -> dict | None:
+def research_card(root: Path, card_id: str, *, main: Path | None = None) -> dict | None:
     """资料分析小结卡：数字取资料分析验收回执（读过的资料、核对过的出处）。"""
+    from .. import research_view, workspace_labels
     from ..packs import contracts
 
     try:
@@ -474,16 +478,19 @@ def research_card(root: Path, card_id: str) -> dict | None:
     if status.get("status") == "none":
         return None
     evidence = receipt.get("source_evidence") or {}
-    files = len(evidence) or len([rel for rel in receipt.get("inputs") or {} if rel.startswith("resource/")])
-    readable = sum(1 for item in evidence.values() if isinstance(item, dict) and item.get("status") == "ok")
+    main = Path(main) if main is not None else root
+    materials = {rel for rel in research_view.material_paths(main) if not research_view.is_template(rel)}
+    readable = {workspace_labels.material_source(rel) for rel, item in evidence.items()
+                if isinstance(item, dict) and item.get("status") == "ok"}
+    checked = research_view.verification_at(root, main)
     verified = status.get("status") == "passed"
     report_id = research_report_id(root)
     return {
         "card_id": card_id, "card_type": "research_summary", "eyebrow": "", "title": "资料分析完成", "subtitle": "",
         "status": {"key": "confirmed", "label": "已核验"} if verified else {"key": "pending", "label": "待核验"},
         "plugin": None, "open": {"kind": "page", "target": "reports", "ref": {"report": report_id}} if report_id else None,
-        "files": files, "coverage_pct": round(100 * readable / len(evidence)) if evidence else 0,
-        "verified_anchors": sum(len(item.get("anchors") or []) for item in evidence.values() if isinstance(item, dict)),
+        "files": len(materials), "coverage_pct": round(100 * len(materials & readable) / len(materials)) if materials else 0,
+        "verified_anchors": checked["passed"],
         "problems_carried": len(status.get("manual_pending") or []) + len(status.get("errors") or []),
         "verified": verified, "report_id": report_id,
     }
@@ -511,7 +518,7 @@ def round_cards(manager, project_id: str, changes: dict, seed: str, root: Path |
     seed = str(seed or "")[:24] or "bp"
     cards = []
     if any(rel.startswith("research/") and rel.endswith(".md") for rel in touched):
-        summary = research_card(base, f"{seed}-research")
+        summary = research_card(base, f"{seed}-research", main=main)
         if summary:
             cards.append(summary)
     research = _research(base)

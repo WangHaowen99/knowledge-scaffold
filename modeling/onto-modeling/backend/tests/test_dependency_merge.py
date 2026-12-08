@@ -140,3 +140,24 @@ def test_renaming_local_item_migrates_only_local_explicit_links():
     assert result["files"]["rule/local.md"] == b"[[ontology/object/item_local.md#section|alias]]"
     assert result["files"]["rule/upstream.md"] == b"[[item_a]]"
     assert result["resolutions"][0]["reference_changes"] == ["rule/local.md"]
+
+
+def test_override_records_retain_unchanged_ambiguous_legacy_object(tmp_path):
+    from app.services.dependencies.operations import merged_records
+
+    ambiguous = DOC.replace("item_id", "无").encode()
+    previous = {"format": 1, "overrides": {}}
+    result = merged_records(tmp_path, "public", {"release_id": "release_b"},
+                            {PATH: ambiguous}, {PATH: ambiguous}, previous, [])
+    assert result == previous
+
+
+def test_override_records_still_reject_changed_ambiguous_object(tmp_path):
+    from app.services.dependencies.operations import merged_records
+    from app.services.workspace.errors import WorkspaceError
+
+    ambiguous = DOC.replace("item_id", "无").encode()
+    with pytest.raises(WorkspaceError, match="无法解析本地覆盖成员"):
+        merged_records(tmp_path, "public", {"release_id": "release_b"},
+                       {PATH: ambiguous}, {PATH: ambiguous + b"changed"},
+                       {"format": 1, "overrides": {}}, [])
