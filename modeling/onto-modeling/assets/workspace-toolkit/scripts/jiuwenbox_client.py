@@ -117,6 +117,9 @@ try:
             "stdout_is_json": single_json(stdout),
             "stdout": stdout[:limit],
             "stdout_truncated": len(stdout) > limit,
+            # Keep a bounded raw value for consumers that validate the complete JSON.
+            # The short stdout above remains the preview used by ordinary script checks.
+            "stdout_full": stdout if len(stdout.encode("utf-8")) <= 64 * 1024 else None,
             "stderr": stderr[-limit:],
             "duration_ms": int((time.monotonic() - started) * 1000),
             "output_contract_error": contract_error,
