@@ -14,7 +14,8 @@ from app.services import deterministic_verification as verification
 def run_output(stdout):
     client = verification._sandbox
     archive = io.BytesIO()
-    with zipfile.ZipFile(archive, "w") as bundle:
+    # Match production bundles so large synthetic output fits Linux's per-argument limit.
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("synthetic.py", "print(" + repr(stdout) + ")")
     done = subprocess.run(
         [sys.executable, "-I", "-c", client.RUNNER,
@@ -45,7 +46,7 @@ def test_full_output_retains_strict_json_checks(text):
     assert "不是严格 JSON" in reason
 
 
-@pytest.mark.parametrize("text", ["x" * 66000, "合成" * 12000])
+@pytest.mark.parametrize("text", ["x" * 66000, "合成" * 12000], ids=["ascii-limit", "utf8-limit"])
 def test_full_output_byte_limit_is_explicit(text):
     result = run_output(json.dumps({"value": text}, ensure_ascii=False))
     assert result["stdout_full"] is None

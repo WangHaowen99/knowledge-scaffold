@@ -22,6 +22,7 @@ from app.services import auth
 from app.services import project_events as project_stream
 from app.services.onto_mcp import workspace as mcp_workspace
 from app.services.packs import builtin
+from app.services.packs import manifest as mf
 from app.services.workspace import WorkspaceManager
 from tests.pack_helpers import make_assets, make_pack
 from tests.proc import run as run_cmd
@@ -121,7 +122,7 @@ def test_extensions_nav_lists_kernel_pages_then_enabled_plugin_pages(env, monkey
     client, _, project_id = env
     before = client.get(f"/api/v1/projects/{project_id}/extensions").json()
     assert [item["id"] for item in before["nav"]] == ["wb-l2", "studio", "resources", "publish"]
-    assert all(item["kind"] == "kernel" for item in before["nav"]) and before["page_api"] == "1.1"
+    assert all(item["kind"] == "kernel" for item in before["nav"]) and before["page_api"] == mf.PAGE_API
     assert before["artifact_types"] == [] and before["disabled_pages"] == []
 
     _enable(client, project_id)

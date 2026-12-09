@@ -386,8 +386,9 @@ def test_static_check_has_no_confine_item_without_the_declaration(tmp_path):
     assert "confine" not in {item["id"] for item in items}
 
 
-def test_local_check_reports_a_bad_confine(real_flow_env, tmp_path):  # noqa: F811
+def test_local_check_reports_a_bad_confine(real_flow_env, tmp_path, monkeypatch):  # noqa: F811
     client, _manager, _tmp = real_flow_env
+    monkeypatch.setattr(config, "PLUGIN_DEV_ENABLED", True)
     make_project(client)
     skill = skill_dir(client, tmp_path, "capability")
     source = tmp_path / "bad" / "my-scope-0.1.0"

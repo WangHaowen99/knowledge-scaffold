@@ -16,6 +16,7 @@ import yaml
 
 from app.kernel.changesets import worktree
 from app.services.packs import checks, files as pack_files
+from app.services.packs import manifest as mf
 from tests.test_pack_ui import _result, env, sample_pack, zipped  # noqa: F401 - env 是夹具
 
 PACK = "sticky-notes"
@@ -119,7 +120,7 @@ def test_custom_page_joins_the_nav_and_opens_like_an_editor(env):
     opened = client.post(f"/api/v1/projects/{project_id}/packs/{PACK}/ui-sessions", json={"editor": "note"})
     assert opened.status_code == 201, opened.text
     body = opened.json()
-    assert body["ui_api"] == "1.1"
+    assert body["ui_api"] == mf.UI_API
     assert body["uploads"] == [{"id": "inputs", "title": "输入知识包", "kind": "knowledge-package", "max": 2}]
     assert "sticky-notes.note" in body["types"]
     # 停用后页面离开左栏，旧链接按停用的页面显示
