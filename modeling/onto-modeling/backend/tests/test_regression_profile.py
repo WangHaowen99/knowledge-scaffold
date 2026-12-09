@@ -26,12 +26,13 @@ def test_core_keeps_regressions_guards_and_new_tests(nodeid):
 
 
 def test_profiles_partition_items_and_notify_pytest_about_deselection():
-    items = [SimpleNamespace(nodeid=nodeid) for nodeid in (
+    nodeids = (
         "tests/test_ownership.py::test_content_is_owner_only[synthetic]",
         "tests/test_node_need.py::test_core_and_official_packs_declare_need_only",
         "tests/test_node_need.py::test_every_mapping_row[synthetic]",
         "tests/test_flywheel.py::test_parse_suggestions_counts_rows_and_names_categories",
-    )]
+    )
+    items = [SimpleNamespace(nodeid=nodeid) for nodeid in nodeids]
     partitions = {}
     for profile in ("full", "core", "extended"):
         deselected = []
@@ -41,8 +42,12 @@ def test_profiles_partition_items_and_notify_pytest_about_deselection():
         profiles.pytest_collection_modifyitems(config, selected)
         partitions[profile] = {item.nodeid for item in selected}
         assert len(selected) + len(deselected) == len(items)
-    assert not partitions["core"] & partitions["extended"]
-    assert partitions["core"] | partitions["extended"] == partitions["full"]
+    core = partitions.get("core")
+    extended = partitions.get("extended")
+    full = partitions.get("full")
+    assert core is not None and extended is not None and full is not None
+    assert not core & extended
+    assert core | extended == full
 
 
 def test_profile_manifest_references_existing_tests():
