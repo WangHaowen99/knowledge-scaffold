@@ -207,7 +207,7 @@ class KbOntoPlugin(ApplicationPluginExtension):
         channel.register_method(f"{RPC_PREFIX}agent_toggle", self._handler(channel, self._agent_toggle), local_only=True)
 
     async def _settings_view(self, principal: str, params: dict, session_id: Any = None) -> dict:
-        return await self._settings.view(principal)
+        return await self._settings.view(principal, agents_only=params.get("agents_only") is True)
 
     async def _agent_toggle(self, principal: str, params: dict, session_id: Any = None) -> dict:
         try:
