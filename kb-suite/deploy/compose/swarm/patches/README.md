@@ -16,6 +16,8 @@
 | `0011-engine-expert-selection.patch` | 执行引擎与专家配置独立选择：普通专家可搭配已选外部引擎，首轮后同时锁定并持久恢复，原有单模板请求保持兼容；前端 `npm run test:engine-persona`，后端 `python -m pytest -q --noconftest tests/unit_tests/agentserver/test_external_harness_helpers.py tests/unit_tests/agentserver/test_external_harness_fork.py` |
 | `0012-universal-external-extensions.patch` | 第三方引擎通用模型、MCP、可移植插件与 Skill MCP：新增宿主侧 `/trust/v1/skills/mcp`（`list_host_skills` / `read_host_skill`，避开 DA 原生技能工具名冲突）、HTTP MCP 与 LLM 代理按远端容器可达地址 `JIUWENSWARM_TRUST_PUBLIC_URL` 透传、插件按 `portable` / `native_only` 分级放行与前端提示、`external_harness_helpers.py` 接入首轮及轮次级 MCP/模型热同步与 Skill 引导；单测 `tests/unit_tests/trust/test_skills_mcp_and_external_ext.py` |
 | `0013-chat-scroll-to-bottom.patch` | 任务会话新增“一键到达会话底部”悬浮按钮（向上翻看历史消息时出现在输入框正上方，点击平滑滚到底部并恢复自动追底） |
+| `0014-mixed-expert-engines.patch` | 创建/编辑专家支持 DeepAnalyze；专家团负责人固定 Jiuwen，成员可选 Jiuwen 或 DeepAnalyze 并显示引擎。含 DeepAnalyze 的团使用 Leader 按需调度和固定模板范围，长程分析优先分配给 DeepAnalyze 专家；禁用不支持外部模板的 Swarmflow worker 路径。前端 `test:agent-management`、`test:agent-group-management`、`test:engine-persona`；后端专家团创建与装配测试 |
+| `0015-agent-group-roster-identity.patch` | 修复数字/中文专家包 ID 无法作为专家团成员的问题：生成安全的团内成员名，保留原模板 ID 与引擎绑定；后续新建包 ID 保证字母开头，成员名校验错误显示具体原因。覆盖已有专家、共享技能、别名冲突和前端 ID 回归 |
 
 `agent-core/` 下是 agent-core（openjiuwen）的补丁，基线是 Swarm 的 pyproject 锁定的提交，记在 `agent-core/BASE`：
 
@@ -25,6 +27,7 @@
 | `0003-reference-items.patch` | 同上，`reference` 条目转成 `references.updated` |
 | `0004-rsi-harness-provider-backend.patch` | RSI 的 harness provider 执行后端：用候选插件的提示词段作为系统提示拉起 provider 跑评测题 |
 | `0005-dynamic-mcp-and-model-selection.patch` | `HarnessCapability.DYNAMIC_MCP`、`HarnessMcpControl.sync_mcp_servers`、`ModelSelection.endpoint`、`build_harness_context(extra_mcp_servers=...)` 及 `HarnessIOAdapter` 的 `sync_mcp_servers`/`set_model` 透传 |
+| `0006-deepanalyze-expert-members.patch` | DeepAnalyze 模板转换为第三方 Team 成员，保留宿主启动配置、专家人设与技能。宿主明确限定专家团范围时，`spawn_expert` 和调度任务的 inline expert 只能选择该团内模板；原有团队默认不启用此限制 |
 
 `Dockerfile.dev` 在构建上下文 `agent-core-src`（`git archive` 导出的 `agent-core/BASE`）上按顺序打这些补丁，装好 Swarm 后 `pip install --no-deps --force-reinstall` 覆盖 Swarm 依赖装的 openjiuwen；打不上就构建失败。
 

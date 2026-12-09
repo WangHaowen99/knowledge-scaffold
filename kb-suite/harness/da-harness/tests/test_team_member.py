@@ -77,6 +77,25 @@ async def test_member_uses_env_secret_team_prompt_once_and_catalog_scope(monkeyp
     await harness.stop()
 
 
+async def test_team_experts_have_isolated_stable_engine_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeDA()
+    first = member(fake, monkeypatch)
+    second = member(fake, monkeypatch)
+    metadata = {"team_name": "synthetic-team", "role": "external_cli"}
+    await first.start(context(host_session_id="synthetic-host", agent_id="expert-a", metadata=metadata))
+    await second.start(context(host_session_id="synthetic-host", agent_id="expert-b", metadata=metadata))
+    first_session = first._session_id
+    second_session = second._session_id
+    assert first_session != second_session
+    assert first_session.startswith("t9:synthetic-host:member:")
+    await first.stop()
+    await second.stop()
+    restarted = member(fake, monkeypatch)
+    await restarted.start(context(host_session_id="synthetic-host", agent_id="expert-a", metadata=metadata))
+    assert restarted._session_id == first_session
+    await restarted.stop()
+
+
 async def test_http_mcp_servers_pass_through_to_runtime_config(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeDA()
     fake.run_stream = sse(TEXT_TURN)

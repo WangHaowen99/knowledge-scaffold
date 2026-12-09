@@ -246,8 +246,14 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
                     "resume required but no deepanalyze checkpoint was supplied",
                     error=_error("no checkpoint to resume", code="NO_CHECKPOINT", category="config"),
                 )
+        session_key = str(context.host_session_id or "")
+        if context.metadata.get("team_name") and context.metadata.get("role") == "external_cli":
+            # Team members share the host session, but each expert must keep
+            # its own engine history and in-flight run. Keep main-chat IDs stable.
+            member_key = hashlib.sha256(str(context.agent_id).encode("utf-8")).hexdigest()[:20]
+            session_key = f"{session_key}:member:{member_key}"
         session_id = str((restored or {}).get("da_session_id") or "") or (
-            f"{self._tenant_id}:{self._config.session_prefix}{context.host_session_id}"
+            f"{self._tenant_id}:{self._config.session_prefix}{session_key}"
         )
         self._http = httpx.AsyncClient(
             base_url=self._config.base_url,

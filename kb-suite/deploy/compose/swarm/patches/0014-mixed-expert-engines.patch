@@ -1,0 +1,851 @@
+diff --git a/jiuwenswarm/agents/harness/team/team_manager.py b/jiuwenswarm/agents/harness/team/team_manager.py
+index ae2ecaa..a7b8d44 100644
+--- a/jiuwenswarm/agents/harness/team/team_manager.py
++++ b/jiuwenswarm/agents/harness/team/team_manager.py
+@@ -2476,6 +2476,8 @@ class TeamManager:
+                     spec.worktree = spec.worktree.model_copy(update={"enabled": True})
+             elif worktree_flag is False:
+                 spec.worktree = None
++        if spec.metadata.get("restrict_to_bound_group"):
++            spec.enable_swarmflow = False
+         if bootstrap_mode is not None:
+             spec.bootstrap_mode = bootstrap_mode
+         if spec.bootstrap_mode == "framework" and spec.dispatch_mode != "scheduled":
+diff --git a/jiuwenswarm/agents/swarm/assembly.py b/jiuwenswarm/agents/swarm/assembly.py
+index 4592523..d6084eb 100644
+--- a/jiuwenswarm/agents/swarm/assembly.py
++++ b/jiuwenswarm/agents/swarm/assembly.py
+@@ -202,6 +202,44 @@ def _merge_team_prompt(existing: str | None, expert_prompt: str) -> str:
+     )
+ 
+ 
++def _prepare_mixed_agent_group(spec: Any, package: LoadedAgentGroupPackage) -> str:
++    """Use leader-assigned tasks and fixed engines for a DeepAnalyze expert group."""
++    templates = package.templates
++    if not any(t.runtime and t.runtime.provider_name == "deepanalyze" for t in templates.values()):
++        return ""
++    if templates["leader"].runtime is not None or spec.leader.cli_agent:
++        raise ValueError("A mixed expert group requires a Jiuwen leader")
++    roster: list[str] = []
++    for name, template in templates.items():
++        if name == "leader":
++            continue
++        provider = template.runtime.provider_name if template.runtime else "jiuwen"
++        if provider not in {"jiuwen", "deepanalyze"}:
++            raise ValueError("Mixed expert group members require Jiuwen or DeepAnalyze")
++        if provider == "deepanalyze":
++            external_cli_agent_spec_from_template(template)
++            if not any(entry.cli_agent == provider for entry in spec.external_cli_agents):
++                raise ValueError("DeepAnalyze is disabled for this team")
++        roster.append(f"- expert={name}; engine={provider}; {template.agent_card.description or ''}")
++    spec.dispatch_mode = "scheduled"
++    spec.predefined_members = []
++    spec.team_mode = "default"
++    spec.enable_swarmflow = False
++    spec.metadata = {**(spec.metadata or {}), "restrict_to_bound_group": True}
++    return (
++        "\n\n## Expert execution policy / 专家执行规则\n"
++        "You are the Jiuwen leader. Select only experts from this bound AgentGroup as needed; "
++        "do not start every expert for every request. Decompose the task, assign dependencies and "
++        "acceptance criteria, and consolidate the results. Use spawn_expert or create_task's member.expert "
++        "to select the listed template, preserving its bound engine. Never substitute an ad hoc native "
++        "teammate for a DeepAnalyze expert. Prefer DeepAnalyze experts for long-running analysis, "
++        "multi-step investigation and iterative reasoning; select Jiuwen experts for retrieval and "
++        "short tasks according to their expertise. If DeepAnalyze fails, report the failure instead "
++        "of silently running that expert on Jiuwen. External-runtime experts must run as team members, "
++        "not swarmflow workers.\nAvailable expert templates:\n" + "\n".join(roster)
++    )
++
++
+ def _apply_agent_group(
+     spec: Any,
+     agent_group_name: str,
+@@ -230,6 +268,7 @@ def _apply_agent_group(
+         package = load_agent_group_package_bundle(
+             resolve_agent_group_dir(agent_group_name)
+         )
++    execution_policy = _prepare_mixed_agent_group(spec, package)
+     templates = package.templates
+     package_dir = package.package_dir
+     # The metadata key stays for existing readers; ``agent_group_name`` is the
+@@ -251,7 +290,7 @@ def _apply_agent_group(
+     leader_member = compose_template_member(leader_base, templates["leader"])
+     spec.leader = spec.leader.model_copy(
+         update={
+-            "prompt": _merge_team_prompt(spec.leader.prompt, leader_member.persona),
++            "prompt": _merge_team_prompt(spec.leader.prompt, leader_member.persona + execution_policy),
+         }
+     )
+     spec.agents["leader"] = leader_member.spec
+@@ -574,6 +613,13 @@ def enrich_team_spec_for_swarm(
+     from jiuwenswarm.agents.harness.team.bootstrap import configure_agent_teams_home
+ 
+     configure_agent_teams_home()
++    if agent_group_name and not _is_design_team_mode(mode):
++        if agent_group_package is None:
++            from openjiuwen.agent_teams.experts import load_agent_group_package_bundle
++            from jiuwenswarm.server.runtime.extension_package_manager import resolve_agent_group_dir
++
++            agent_group_package = load_agent_group_package_bundle(resolve_agent_group_dir(agent_group_name))
++        _prepare_mixed_agent_group(spec, agent_group_package)
+     scheduled_inprocess = spec.dispatch_mode == "scheduled" and spec.spawn_mode == "inprocess"
+     if scheduled_inprocess and "enable_fork" not in spec.model_fields_set:
+         spec.enable_fork = True
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+index 399b902..18c9f5c 100644
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -192,7 +192,7 @@
+     "test:heartbeat-status-text": "tsc src/components/HeartbeatPanel/heartbeatStatusText.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/heartbeat-status-text --skipLibCheck --noEmitOnError && node --test tests/heartbeatStatusText.test.mjs",
+     "test:heartbeat-automation": "tsc src/utils/heartbeatAutomation.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/heartbeat-automation --skipLibCheck --noEmitOnError && node --test tests/heartbeatAutomation.test.mjs",
+     "test:cross-session-message": "esbuild src/utils/crossSessionMessage.ts src/features/historyRestore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/cross-session-message --define:import.meta.env.DEV=false && node --test tests/crossSessionMessage.test.mjs",
+-    "test:agent-management": "esbuild src/features/agentManagement/accessDenied.ts src/features/agentManagement/adapter.ts src/features/agentManagement/installOutcome.ts src/features/agentManagement/pendingInstallQueue.ts src/features/agentManagement/port.ts src/features/agentManagement/selection.ts src/features/agentManagement/state.ts src/features/agentManagement/tagOptions.ts src/features/agentManagement/upload.ts src/features/agentManagement/viewModel.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/agent-management && node tests/buildAgentManagementLayout.mjs && node --test tests/agentManagement.test.mjs tests/agentManagementLayout.test.mjs",
++    "test:agent-management": "esbuild src/features/agentManagement/accessDenied.ts src/features/agentManagement/adapter.ts src/features/agentManagement/installOutcome.ts src/features/agentManagement/pendingInstallQueue.ts src/features/agentManagement/port.ts src/features/agentManagement/selection.ts src/features/agentManagement/state.ts src/features/agentManagement/tagOptions.ts src/features/agentManagement/upload.ts src/features/agentManagement/viewModel.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/agent-management && node tests/buildAgentManagementLayout.mjs && node --test tests/agentManagement.test.mjs tests/agentManagementLayout.test.mjs tests/mixedExpertEngines.test.mjs",
+     "test:agent-group-runtime-selection": "node --test tests/agentGroupRuntimeSelection.test.mjs",
+     "test:agent-group-management": "esbuild src/features/agentManagement/adapter.ts src/features/agentManagement/port.ts src/features/agentManagement/tagOptions.ts src/features/agentManagement/upload.ts src/features/agentManagement/viewModel.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/agent-group-management && node --test tests/agentGroupManagement.test.mjs",
+     "test:team-leader-identity": "tsc src/features/teamLeaderIdentity.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/team-leader-identity --skipLibCheck --noEmitOnError && node --test tests/teamLeaderIdentity.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx
+index ba3f38d..ed2c1b5 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx
+@@ -235,9 +235,10 @@ export function AgentEditor({
+                     options={[
+                       { value: 'claudecode', label: 'Claude' },
+                       { value: 'codex', label: 'Codex' },
++                      { value: 'deepanalyze', label: 'DeepAnalyze' },
+                     ]}
+                     onChange={(value) =>
+-                      update({ externalHarnessProvider: value === 'codex' ? 'codex' : 'claudecode' })
++                      update({ externalHarnessProvider: value === 'deepanalyze' ? 'deepanalyze' : value === 'codex' ? 'codex' : 'claudecode' })
+                     }
+                   />
+                 </div>
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx
+index cf299ad..e653579 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx
+@@ -9,6 +9,7 @@ import type {
+   DefinitionFileEntry,
+   RequestStatus,
+ } from '../../features/agentManagement';
++import { agentExecutionEngineLabel } from '../../features/agentManagement/port';
+ import { DefinitionFilePreview } from './DefinitionFilePreview';
+ import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
+ import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
+@@ -274,6 +275,9 @@ export function AgentGroupDetailPage({
+                 </div>
+                 <div className="agent-group-member-card__identity">
+                   <strong title={member.displayName}>{member.displayName}</strong>
++                  <span className="text-[12px] text-text-muted" data-testid="agent-group-detail-member-engine" data-variant={member.id}>
++                    {t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(member) })}
++                  </span>
+                   {member.role === 'leader' ? (
+                     <span
+                       className="agent-group-member-card__badge"
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx
+index 08ea2fd..3809f80 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx
+@@ -10,6 +10,7 @@ import {
+   type RequestStatus,
+   type SkillOption,
+ } from '../../features/agentManagement';
++import { agentExecutionEngineLabel } from '../../features/agentManagement/port';
+ import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '../../features/agentManagement/limits';
+ import { AgentGroupMemberPicker } from './AgentGroupMemberPicker';
+ import { AgentTagPicker } from './AgentTagPicker';
+@@ -244,6 +245,9 @@ export function AgentGroupEditor({
+             defaultOpen={teamConfigOpen}
+             onToggle={() => setTeamConfigOpen((open) => !open)}
+           >
++            <p className="mb-3 text-[12px] text-text-muted" data-testid="agent-group-editor-engine-hint">
++              {t('agentManagement.group.engineHint')}
++            </p>
+             <div className="mb-4 space-y-3">
+               <div>
+                 <div className="mb-1.5 flex items-center justify-between text-[13px] font-medium text-text">
+@@ -266,6 +270,7 @@ export function AgentGroupEditor({
+                       testId="agent-group-editor-leader-card"
+                       avatar={{ name: selectedLeader.displayName, iconUrl: getAgentAvatarUrl(selectedLeader) }}
+                       title={selectedLeader.displayName}
++                      label={[t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(selectedLeader) })]}
+                       description={selectedLeader.description || t('agentManagement.unknownDescription')}
+                       actionsHover
+                       action={{
+@@ -301,6 +306,7 @@ export function AgentGroupEditor({
+                         variant={resolveAgentGroupSelectionId(agent)}
+                         avatar={{ name: agent.displayName, iconUrl: getAgentAvatarUrl(agent) }}
+                         title={agent.displayName}
++                        label={[t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(agent) })]}
+                         description={agent.description || t('agentManagement.unknownDescription')}
+                         actionsHover
+                         action={{
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx
+index 7f16c89..d3d31d7 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx
+@@ -12,6 +12,7 @@ import {
+   type AgentCatalogItem,
+   type RequestStatus,
+ } from '../../features/agentManagement';
++import { agentExecutionEngineLabel } from '../../features/agentManagement/port';
+ import { PickerDrawer, PickerListRegion, PageCard, SelectedCount } from '../ui';
+ import type { PageCardDefaultButton } from '../ui';
+ 
+@@ -184,7 +185,7 @@ export function AgentGroupMemberPicker({
+                 testId: 'agent-group-member-picker-avatar',
+               }}
+               title={agent.displayName}
+-              label={categoryTags}
++              label={[t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(agent) }), ...(categoryTags || [])]}
+               description={description}
+               defaultButton={defaultButton}
+               actionSlot={
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+index b775701..8e4f619 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+@@ -117,7 +117,7 @@ function detailToDraft(detail: AgentDetail): AgentDraft {
+     .filter((tag) => !presetIds.has(tag.id) && !harnessTagLabels.has(tag.label) && !harnessTagLabels.has(tag.id))
+     .map((tag) => tag.label);
+   const provider = detail.runtime?.provider_name;
+-  const useExternalHarness = provider === 'claudecode' || provider === 'codex';
++  const useExternalHarness = provider === 'claudecode' || provider === 'codex' || provider === 'deepanalyze';
+   return {
+     id: detail.id,
+     name: detail.displayName,
+@@ -129,7 +129,7 @@ function detailToDraft(detail: AgentDetail): AgentDraft {
+     mcpRefs: useExternalHarness ? [] : detail.mcps.map((mcp) => mcp.id),
+     suggestedPrompts: detail.suggestedPrompts,
+     useExternalHarness,
+-    externalHarnessProvider: provider === 'codex' ? 'codex' : 'claudecode',
++    externalHarnessProvider: provider === 'deepanalyze' ? 'deepanalyze' : provider === 'codex' ? 'codex' : 'claudecode',
+   };
+ }
+ 
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+index ba4e74e..e108420 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+@@ -1,4 +1,5 @@
+ 
++import { isMixedEngineGroup } from '../../features/agentManagement/port';
+ import { isEnterprise } from '../../edition';
+ import {
+   useState,
+@@ -1364,16 +1365,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+   const swarmflowAllowed = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowAllowed ?? true);
+   // 进入真实会话后开关只读：仅新建对话页可修改，真实会话可查看不可改
+   const swarmflowSessionFrozen = activeSessionId !== NEW_CONVERSATION_ID && hasHistory;
+-  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen || !swarmflowAllowed;
++  const mixedEngineGroup = isMixedEngineGroup(selectedGroup);
++  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen || !swarmflowAllowed || mixedEngineGroup;
+   // 会话级调度模式：实验开关「调度模式」打开才展示；团队按首条消息建好后不可再改，
+   // 与 swarmflow 开关同一把锁（仅新建对话页可拨）。
+   const teamScheduledDispatchEnabled = useTeamScheduledDispatchEnabled();
+   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
+-  const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
++  const teamDispatchScheduled = mixedEngineGroup || resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
+   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
+   // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁（!swarmflowAllowed）
+   // 不外溢到这两个开关，否则禁止 swarmflow 的企业连调度模式也拨不了。
+-  const teamDispatchToggleDisabled = isProcessing || swarmflowSessionFrozen;
++  const teamDispatchToggleDisabled = isProcessing || swarmflowSessionFrozen || mixedEngineGroup;
+   // 置灰原因二分，冻结优先：建队冻结是永久的，会话进行中只是暂时的，两者同时
+   // 成立时报忙态会骗用户白等（团队活着期间常驻忙态，几乎永远轮不到冻结文案）。
+   // 与调度模式的 readonlyHint 同一做法，也与计划开关取 planModeGate 的 reason 对齐。
+@@ -4974,6 +4976,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                                           return;
+                                         }
+                                         useSessionStore.getState().setMode(activeSessionId, 'team');
++                                        if (isMixedEngineGroup(item)) {
++                                          useSessionStore.getState().setTeamDispatchMode(activeSessionId, 'scheduled');
++                                          useSessionStore.getState().setSwarmflowActive(activeSessionId, false);
++                                        }
+                                         setAgentGroupSelectionIntent(activeSessionId, { kind: 'select', id: item.name });
+                                         setAgentSelectionIntent(activeSessionId, { kind: 'clear' });
+                                         clearSelectedSkills(activeSessionId);
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
+index 398e0aa..da476ab 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
+@@ -123,6 +123,7 @@ function normalizeGroupMember(raw: RawAgentGroupMember, locale: SupportedLocale)
+     displayName: resolveLocalizedText(raw.displayName, locale) || id,
+     description: resolveLocalizedText(raw.displayDescription, locale),
+     role: raw.role === 'leader' || id === 'leader' ? 'leader' : 'member',
++    ...(raw.runtime?.provider_name ? { runtime: { provider_name: raw.runtime.provider_name } } : {}),
+     avatarUrl: normalizeAvatarUrl(raw.avatar),
+   };
+ }
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+index 3c17a3a..122237d 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+@@ -157,10 +157,12 @@ export function dedupeAgentGroupOptions(agents: AgentCatalogItem[]): AgentCatalo
+ }
+ 
+ export function isAgentGroupAgentSelectable(
+-  agent: Pick<AgentCatalogItem, 'source' | 'installed' | 'teamCompatible'>,
++  agent: Pick<AgentCatalogItem, 'source' | 'installed' | 'teamCompatible' | 'runtime'>,
+   mode: 'leader' | 'member',
+ ): boolean {
+   if (!agent.installed) return false;
++  const provider = agent.runtime?.provider_name?.trim();
++  if (provider && (mode === 'leader' || provider !== 'deepanalyze')) return false;
+   if (agent.source === 'hub' && !agent.teamCompatible) return false;
+   return mode === 'leader'
+     ? agent.teamCompatible?.leader !== false
+@@ -205,6 +207,16 @@ export function buildAgentGroupSelectionPayloadForMode(
+   return { agent_group_name: intent.id.trim() };
+ }
+ 
++export function isMixedEngineGroup(group: { members?: Array<{ runtime?: { provider_name?: string } }> } | null): boolean {
++  return Boolean(group?.members?.some(member => member.runtime?.provider_name === 'deepanalyze'));
++}
++
++export function agentExecutionEngineLabel(item: { runtime?: { provider_name?: string } }): string {
++  const provider = item.runtime?.provider_name?.trim();
++  const labels: Record<string, string> = { deepanalyze: 'DeepAnalyze', claudecode: 'Claude', codex: 'Codex' };
++  return labels[provider || ''] || provider || 'Jiuwen';
++}
++
+ export function isExternalHarnessCatalogItem(
+   item: Pick<AgentCatalogItem, 'runtime'>,
+ ): boolean {
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
+index c7fddde..1307a7e 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
+@@ -53,6 +53,7 @@ export type RawAgentTemplateDetail = RawAgentTemplateListItem & {
+ };
+ 
+ export type RawAgentGroupMember = {
++  runtime?: { provider_name?: string };
+   id?: string;
+   agentTemplateId?: string;
+   displayName?: RawLocalizedText | string;
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+index c01cd29..c441efb 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+@@ -56,6 +56,7 @@ export type AgentGroupMember = {
+   displayName: string;
+   description: string;
+   role: 'leader' | 'member';
++  runtime?: { provider_name: string };
+   avatarUrl: string | null;
+ };
+ 
+@@ -173,7 +174,7 @@ export type McpOption = {
+   icon?: string | null;
+ };
+ 
+-export type ExternalHarnessProvider = 'claudecode' | 'codex';
++export type ExternalHarnessProvider = 'claudecode' | 'codex' | 'deepanalyze';
+ 
+ export type AgentDraft = {
+   id: string;
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index c7a5fe5..3494b81 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -5073,7 +5073,7 @@
+       "tagLabel": "Domain tags (optional)",
+       "tagPlaceholder": "Choose strength tags",
+       "useExternalHarness": "Use a third-party harness",
+-      "useExternalHarnessHint": "Create a third-party expert with Claude or Codex as the runtime",
++      "useExternalHarnessHint": "Create a third-party expert with DeepAnalyze, Claude or Codex as the runtime",
+       "externalHarnessProvider": "Harness type",
+       "toggleTags": "Expand or collapse domain tags",
+       "tagScrollPrev": "View domain tags to the left",
+@@ -5153,6 +5153,8 @@
+       }
+     },
+     "group": {
++      "engine": "Engine: {{engine}}",
++      "engineHint": "The leader runs on Jiuwen. Members run on Jiuwen or DeepAnalyze. The leader selects experts as needed and prefers DeepAnalyze experts for long-running analysis.",
+       "actions": {
+         "createFirst": "Create manually",
+         "createByChat": "Create via chat",
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index 23cf9ba..2e832e8 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -5070,7 +5070,7 @@
+       "tagLabel": "领域标签（可选）",
+       "tagPlaceholder": "请选择领域标签",
+       "useExternalHarness": "使用三方 Harness",
+-      "useExternalHarnessHint": "支持创建以 Claude、Codex 为内核的第三方专家",
++      "useExternalHarnessHint": "支持创建以 DeepAnalyze、Claude、Codex 为内核的第三方专家",
+       "externalHarnessProvider": "Harness 类型",
+       "toggleTags": "展开或收起领域标签",
+       "tagScrollPrev": "向左查看领域标签",
+@@ -5150,6 +5150,8 @@
+       }
+     },
+     "group": {
++      "engine": "执行引擎：{{engine}}",
++      "engineHint": "负责人使用 Jiuwen；成员支持 Jiuwen 和 DeepAnalyze。Leader 按需选择专家，长程分析优先交给 DeepAnalyze 专家。",
+       "actions": {
+         "createFirst": "手动创建",
+         "createByChat": "通过聊天创建",
+diff --git a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
+index 546e71d..1da09fe 100644
+--- a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
++++ b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
+@@ -41,7 +41,8 @@ import {
+   saveTeamConnectionPresentation,
+   type TeamConnectionPresentation,
+ } from '../features/teamConnectionPresentation';
+-import { isAgentGroupSelected } from '../features/agentManagement/port';
++import { isAgentGroupSelected, isMixedEngineGroup } from '../features/agentManagement/port';
++import { getSelectedAgentGroup } from './agentGroupCatalogSeed';
+ import { isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
+ import {
+   applyWorkflowUpdate as applyWorkflowUpdateImpl,
+@@ -1827,7 +1828,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
+       return {
+         runtimes: {
+           ...state.runtimes,
+-          [sessionId]: { ...runtime, agentGroupSelectionIntent: intent },
++          [sessionId]: {
++            ...runtime,
++            agentGroupSelectionIntent: intent,
++            ...(intent.kind === 'select' && getSelectedAgentGroup()?.name === intent.id
++              && isMixedEngineGroup(getSelectedAgentGroup())
++              ? { teamDispatchMode: 'scheduled' as const, enableSwarmflow: false } : {}),
++          },
+         },
+       };
+     });
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
+index c50bbaa..a8063c5 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
+@@ -7,6 +7,7 @@ import {
+   buildAgentGroupSelectionPayloadForMode,
+   dedupeAgentGroupOptions,
+   isAgentGroupAgentSelectable,
++  isMixedEngineGroup,
+   resolveAgentGroupSelectionId,
+ } from '../node_modules/.cache/agent-group-management/port.js';
+ import {
+@@ -291,11 +292,11 @@ test('chat group picker submits runtime names only after runtime availability ch
+       const requests = [];
+       const select = new Function('item', 'agentGroupSelectionDisabled', 'activeSessionId', 'useSessionStore',
+         'setAgentGroupSelectionIntent', 'setAgentSelectionIntent', 'clearSelectedSkills', 'setAttachMenuOpen',
+-        'webRequest', 'setGroupRuntimeNotice', 't', `${handler}; return select;`)(
++        'webRequest', 'setGroupRuntimeNotice', 't', 'isMixedEngineGroup', `${handler}; return select;`)(
+         item, false, 'new', { getState: () => ({ setMode() {} }) },
+         (_session, value) => { intent = value; }, () => {}, () => {}, () => {},
+         async (method, params) => { requests.push([method, params]); return { group: { disabledRuntimes: disabled } }; },
+-        (value) => { notice = value; }, (key) => key,
++        (value) => { notice = value; }, (key) => key, isMixedEngineGroup,
+       );
+       await select();
+       assert.deepEqual(requests, [['agent_groups.show', { id: item.id }]]);
+@@ -326,3 +327,19 @@ test('agent group uninstall and agent delete use ConfirmDialog instead of window
+     assert.match(messages.agentManagement.confirm.deleteMessage, /\{\{name\}\}/);
+   }
+ });
++
++
++test('groups keep fixed engine labels and only allow Jiuwen leaders with Jiuwen/DA members', async () => {
++  const { agentExecutionEngineLabel } = await import('../node_modules/.cache/agent-group-management/port.js');
++  const native = { installed: true, source: 'local', teamCompatible: { leader: true, member: true } };
++  const da = { ...native, runtime: { provider_name: 'deepanalyze' } };
++  assert.equal(isAgentGroupAgentSelectable(native, 'leader'), true);
++  assert.equal(isAgentGroupAgentSelectable(da, 'leader'), false);
++  assert.equal(isAgentGroupAgentSelectable(da, 'member'), true);
++  assert.equal(isAgentGroupAgentSelectable({ ...da, runtime: { provider_name: 'codex' } }, 'member'), false);
++  const normalized = normalizeAgentGroupListItem({
++    ...rawGroup, members: [{ id: 'analysis', role: 'member', runtime: da.runtime }],
++  }, 'en');
++  assert.equal(agentExecutionEngineLabel(normalized.members[0]), 'DeepAnalyze');
++  assert.equal(agentExecutionEngineLabel(native), 'Jiuwen');
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs
+index 259a7f2..4a24136 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs
+@@ -557,7 +557,7 @@ test('empty manual definitions do not synthesize an Other domain tag', () => {
+   assert.match(catalogPageSource, /const labelTags: string\[\] \| undefined = item\.tags\.length > 0/);
+   assert.match(groupCardSource, /const label = item\.tags\.length > 0[\s\S]*: undefined;/);
+   assert.match(memberPickerSource, /const categoryTags = [\s\S]*agent\.tags\.length > 0[\s\S]*: undefined;/);
+-  assert.match(memberPickerSource, /label=\{categoryTags\}/);
++  assert.match(memberPickerSource, /label=\{\[t\(\x27agentManagement\.group\.engine\x27[\s\S]*categoryTags/);
+   assert.match(groupDetailSource, /const detailTags = detail\.tags;/);
+   assert.match(groupDetailSource, /\.\.\.\(categoryLabel \? \[categoryLabel\] : \[\]\)/);
+   assert.doesNotMatch(agentDetailSource, /categoryOther/);
+@@ -639,7 +639,7 @@ test('primary management tabs retain tab semantics and chat picker enforces mode
+   assert.match(inputAreaSource, /const agentSelectionDisabled = isTeamMode;/);
+   assert.match(
+     inputAreaSource,
+-    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| agentGroupPickerLocked \|\| teamSkillSelectionActive;/,
++    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| \(!organizationUiEnabled && agentGroupPickerLocked\) \|\| teamSkillSelectionActive;/,
+   );
+   assert.match(inputAreaSource, /aria-disabled=\{agentSelectionDisabled\}[\s\S]*disabled=\{agentSelectionDisabled\}/);
+   assert.match(
+diff --git a/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs b/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
+index 39ad234..66473cc 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
+@@ -1,5 +1,11 @@
+ import { build } from 'esbuild';
+ 
++const buildForNode = (options) => build({
++  ...options,
++  define: { ...options.define, 'import.meta.glob': '__testGlob' },
++  banner: { js: 'const __testGlob = () => ({});' },
++});
++
+ const assetStubPlugin = {
+   name: 'agent-management-test-assets',
+   setup(builder) {
+@@ -22,7 +28,7 @@ const assetStubPlugin = {
+   },
+ };
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/index.tsx'],
+   bundle: true,
+   packages: 'external',
+@@ -40,7 +46,7 @@ await build({
+   plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/DefinitionDetailPage.tsx'],
+   bundle: true,
+   packages: 'external',
+@@ -52,7 +58,7 @@ await build({
+   plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/AgentGroupDetailPage.tsx'],
+   bundle: true,
+   packages: 'external',
+@@ -65,7 +71,7 @@ await build({
+ });
+ 
+ for (const name of ['MarketCard', 'MyMarketCard']) {
+-  await build({
++  await buildForNode({
+     entryPoints: [`src/components/ConnectorMarket/${name}.tsx`], bundle: true,
+     packages: 'external', platform: 'node', format: 'esm',
+     outfile: `node_modules/.cache/agent-management-layout/${name}.mjs`,
+@@ -74,7 +80,7 @@ for (const name of ['MarketCard', 'MyMarketCard']) {
+   });
+ }
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/CatalogPage.tsx'],
+   bundle: true, packages: 'external', platform: 'node', format: 'esm',
+   outfile: 'node_modules/.cache/agent-management-layout/CatalogPage.mjs',
+@@ -82,7 +88,7 @@ await build({
+   define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/GroupCard.tsx'],
+   bundle: true, packages: 'external', platform: 'node', format: 'esm',
+   outfile: 'node_modules/.cache/agent-management-layout/GroupCard.mjs',
+@@ -90,10 +96,18 @@ await build({
+   define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/AgentGroupEditor.tsx'],
+   bundle: true, packages: 'external', platform: 'node', format: 'esm',
+   outfile: 'node_modules/.cache/agent-management-layout/AgentGroupEditor.mjs',
+   loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+   define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
+ });
++
++await buildForNode({
++  entryPoints: ['src/components/AgentManagementPanel/AgentEditor.tsx'],
++  bundle: true, packages: 'external', platform: 'node', format: 'esm',
++  outfile: 'node_modules/.cache/agent-management-layout/AgentEditor.mjs',
++  loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
++  define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+index 8749b36..4fc666d 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+@@ -1,7 +1,7 @@
+ import './fixtures/browserEnvironment.mjs';
+ import assert from 'node:assert/strict';
+ import test from 'node:test';
+-const { useSessionStore, seedSelectionCatalog, resolveAgentSelection, sessionAgentTemplateName, restoreSessionEquipment } = await import('../node_modules/.cache/engine-persona/selection.mjs');
++const { useSessionStore, seedSelectionCatalog, resolveAgentSelection, sessionAgentTemplateName, restoreSessionEquipment, seedSelectedAgentGroup } = await import('../node_modules/.cache/engine-persona/selection.mjs');
+ 
+ // Synthetic catalog: the engine and expert remain separate across creation and refresh.
+ test('a native expert keeps the selected external execution engine', () => {
+@@ -78,3 +78,33 @@ test('server equipment upgrades a legacy persona selection with its engine', ()
+       {kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'});
+   } finally { store.removeRuntime(sessionId); }
+ });
++
++
++test('switching DeepAnalyze into cluster mode clears the single-agent engine', () => {
++  const store = useSessionStore.getState();
++  const sid = 'synthetic-cluster-switch';
++  store.ensureRuntime(sid);
++  seedSelectionCatalog([{ id: 'deepanalyze', runtimePackageName: 'deepanalyze', runtime: { provider_name: 'deepanalyze' } }]);
++  try {
++    store.setMode(sid, 'agent');
++    store.setAgentSelectionIntent(sid, { kind: 'select', id: 'deepanalyze' });
++    store.setMode(sid, 'team');
++    assert.equal(store.getRuntime(sid).mode, 'team');
++    assert.deepEqual(store.getRuntime(sid).agentSelectionIntent, { kind: 'clear' });
++    assert.equal(sessionAgentTemplateName(sid), undefined);
++  } finally { store.removeRuntime(sid); seedSelectionCatalog([]); }
++});
++
++
++test('selecting a mixed group enables scheduled dispatch and disables swarmflow', () => {
++  const store = useSessionStore.getState();
++  const sid = 'synthetic-mixed-dispatch';
++  store.ensureRuntime(sid);
++  seedSelectedAgentGroup({ id: 'mixed', name: 'mixed', members: [{ runtime: { provider_name: 'deepanalyze' } }] });
++  try {
++    store.setSwarmflowActive(sid, true);
++    store.setAgentGroupSelectionIntent(sid, { kind: 'select', id: 'mixed' });
++    assert.equal(store.getRuntime(sid).teamDispatchMode, 'scheduled');
++    assert.equal(store.getRuntime(sid).enableSwarmflow, false);
++  } finally { store.removeRuntime(sid); }
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+index 044b974..5ee5122 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
++++ b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+@@ -5,3 +5,5 @@ import { useAgentCatalogStore } from '../../src/stores/agentCatalogStore';
+ import type { AgentCatalogItem } from '../../src/features/agentManagement/types';
+ export const seedSelectionCatalog = (catalog: AgentCatalogItem[]) => useAgentCatalogStore.setState({ catalog });
+ export { restoreSessionEquipment } from '../../src/utils/enabledExtensions';
++
++export { seedSelectedAgentGroup } from '../../src/stores/agentGroupCatalogSeed';
+diff --git a/jiuwenswarm/channels/web/frontend/tests/mixedExpertEngines.test.mjs b/jiuwenswarm/channels/web/frontend/tests/mixedExpertEngines.test.mjs
+new file mode 100644
+index 0000000..218bfad
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/mixedExpertEngines.test.mjs
+@@ -0,0 +1,82 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { readFileSync } from 'node:fs';
++import { transformSync } from 'esbuild';
++import { JSDOM } from 'jsdom';
++import React from 'react';
++import { createRoot } from 'react-dom/client';
++import i18next from 'i18next';
++import { initReactI18next } from 'react-i18next';
++
++const zh = JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8'));
++await i18next.use(initReactI18next).init({
++  lng: 'zh', resources: { zh: { translation: zh } }, interpolation: { escapeValue: false },
++});
++
++function setupDom() {
++  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost' });
++  globalThis.window = dom.window;
++  globalThis.document = dom.window.document;
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++  return dom;
++}
++
++test('manual expert selects DeepAnalyze, saves and restores its engine', async () => {
++  const dom = setupDom();
++  const { AgentEditor } = await import('../node_modules/.cache/agent-management-layout/AgentEditor.mjs');
++  let draft = {
++    id: 'synthetic-expert', name: 'Analysis', description: 'Synthetic analysis', persona: 'Analyze synthetic tasks',
++    tagIds: [], customTags: [], skillRefs: [], mcpRefs: [], suggestedPrompts: [],
++    useExternalHarness: true, externalHarnessProvider: 'claudecode',
++  };
++  const root = createRoot(document.getElementById('root'));
++  const render = () => root.render(React.createElement(AgentEditor, {
++    draft, skillOptions: [], skillsStatus: 'success', mcpOptions: [], mcpStatus: 'success', saving: false, error: null,
++    onChange(next) { draft = next; render(); }, onReloadSkills() {}, onReloadMcps() {}, onCancel() {}, onSave() {},
++  }));
++  try {
++    await React.act(render);
++    const radio = document.querySelector('input[type="radio"][value="deepanalyze"]');
++    assert.ok(radio);
++    await React.act(() => radio.click());
++    assert.equal(draft.externalHarnessProvider, 'deepanalyze');
++    assert.equal(document.querySelector('input[value="deepanalyze"]').checked, true);
++    const clientSource = readFileSync(new URL('../src/features/agentManagement/client.ts', import.meta.url), 'utf8');
++    const payloadFunction = clientSource.slice(clientSource.indexOf('function agentTemplateWritePayload('), clientSource.indexOf('const POD_RETRY_INTERVAL_MS'));
++    const payload = new Function('draft', 'resolveAgentTagPayload',
++      transformSync(payloadFunction, { loader: 'ts' }).code + ';return agentTemplateWritePayload(draft);')(draft, () => []);
++    assert.equal(payload.runtime.provider_name, 'deepanalyze');
++    const panelSource = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
++    const start = panelSource.indexOf('function detailToDraft(');
++    const end = panelSource.indexOf('function getErrorMessage', start);
++    const restored = new Function('detail', 'AGENT_TAG_OPTIONS',
++      transformSync(panelSource.slice(start, end), { loader: 'ts' }).code + ';return detailToDraft(detail);')({
++        ...draft, displayName: draft.name, tags: [], skills: [], mcps: [], runtime: payload.runtime,
++      }, []);
++    assert.equal(restored.useExternalHarness, true);
++    assert.equal(restored.externalHarnessProvider, 'deepanalyze');
++  } finally { await React.act(() => root.unmount()); dom.window.close(); }
++});
++
++test('group editor shows leader and member engines', async () => {
++  const dom = setupDom();
++  const { AgentGroupEditor } = await import('../node_modules/.cache/agent-management-layout/AgentGroupEditor.mjs');
++  const root = createRoot(document.getElementById('root'));
++  const common = { source: 'local', installed: true, connectionState: 'connected', tags: [], avatarUrl: null, description: 'Synthetic role' };
++  try {
++    await React.act(() => root.render(React.createElement(AgentGroupEditor, {
++      draft: {
++        id: 'synthetic-group', name: 'Mixed group', description: 'Synthetic group', persona: 'Synthetic coordination',
++        category: '', tagIds: [], customTags: [], leaderId: 'leader', memberIds: ['analysis'], skillRefs: [], suggestedPrompts: [],
++      },
++      agentOptions: [
++        { ...common, id: 'leader', runtimePackageName: 'leader', displayName: 'Leader' },
++        { ...common, id: 'analysis', runtimePackageName: 'analysis', displayName: 'Analysis', runtime: { provider_name: 'deepanalyze' } },
++      ],
++      agentsStatus: 'success', agentsError: null, skillOptions: [], skillsStatus: 'success', saving: false, error: null,
++      onChange() {}, onReloadAgents() {}, onReloadSkills() {}, onCancel() {}, onSave() {},
++    })));
++    assert.match(document.querySelector('[data-testid="agent-group-editor-leader-card"]').textContent, /Jiuwen/);
++    assert.match(document.querySelector('[data-testid="agent-group-editor-member-card"]').textContent, /DeepAnalyze/);
++  } finally { await React.act(() => root.unmount()); dom.window.close(); }
++});
+diff --git a/jiuwenswarm/server/runtime/extension_package_manager.py b/jiuwenswarm/server/runtime/extension_package_manager.py
+index e6cceb3..9abfa44 100644
+--- a/jiuwenswarm/server/runtime/extension_package_manager.py
++++ b/jiuwenswarm/server/runtime/extension_package_manager.py
+@@ -990,12 +990,17 @@ async def _agent_template_team_compatibility(pkg_dir: Path) -> dict[str, bool]:
+     try:
+         from openjiuwen.harness.resources import aload_agent_template_package
+ 
+-        await aload_agent_template_package(pkg_dir / "manifest.json")
++        template = await aload_agent_template_package(pkg_dir / "manifest.json")
++        if template.runtime:
++            from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
++
++            external_cli_agent_spec_from_template(template)
+     except (OSError, TypeError, ValueError):
+         return {"leader": False, "member": False}
+     return {
+-        "leader": True,
+-        "member": not await aiofiles.os.path.isfile(pkg_dir / "AGENT.md"),
++        "leader": template.runtime is None,
++        "member": (template.runtime is None or template.runtime.provider_name == "deepanalyze")
++        and not await aiofiles.os.path.isfile(pkg_dir / "AGENT.md"),
+     }
+ 
+ 
+@@ -2970,6 +2975,7 @@ def _build_agent_group_card(
+                 "displayName": _i18n(raw_display_name, display_name_fallback),
+                 "displayDescription": _i18n(template.agent_card.description),
+                 "role": "leader" if member_id == "leader" else "member",
++                **({"runtime": {"provider_name": template.runtime.provider_name}} if template.runtime else {}),
+                 "avatar": resolve_package_avatar_url(
+                     member_card.avatar if member_card is not None else None,
+                     package_dir=package_dir / "agents" / member_id,
+@@ -4451,7 +4457,13 @@ def _agent_template_source(package_id: str, *, role: str) -> Path:
+     if manifest is None or manifest.get("package_type") != "agent_template":
+         raise AgentGroupPackageError(f"{role} agent_template is invalid: {package_id}", "AGENT_GROUP_TEMPLATE_INVALID")
+     try:
+-        load_agent_template_package(package_dir / "manifest.json")
++        template = load_agent_template_package(package_dir / "manifest.json")
++        if template.runtime and (role == "leader" or template.runtime.provider_name != "deepanalyze"):
++            raise ValueError("Group leaders require Jiuwen; members require Jiuwen or DeepAnalyze")
++        if role == "member" and template.runtime:
++            from openjiuwen.agent_teams.external import external_cli_agent_spec_from_template
++
++            external_cli_agent_spec_from_template(template)
+     except (OSError, TypeError, ValueError) as exc:
+         raise AgentGroupPackageError(
+             f"{role} agent_template is not Team-compatible: {package_id}",
+diff --git a/tests/agents/swarm/test_agent_group_assembly.py b/tests/agents/swarm/test_agent_group_assembly.py
+index 3386598..50ae991 100644
+--- a/tests/agents/swarm/test_agent_group_assembly.py
++++ b/tests/agents/swarm/test_agent_group_assembly.py
+@@ -121,3 +121,35 @@ def test_external_expert_inherits_team_launch_path(tmp_path, monkeypatch, cli_ag
+     assert declared.system_prompt_mode != "replace"
+     restored = TeamAgentSpec.model_validate_json(spec.model_dump_json(exclude={"build_context"}))
+     assert _external_cli_config_for_member(restored, "reviewer", cli_agent).cli_path == selected.cli_path
++
++
++def test_mixed_group_is_jiuwen_led_and_spawns_only_on_demand(tmp_path):
++    from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
++    from openjiuwen.agent_teams.agent.agent_configurator import _derive_expert_binding
++
++    group = _multilingual_group(tmp_path)
++    path = group / "agents" / "reviewer" / "manifest.json"
++    data = json.loads(path.read_text())
++    data["runtime"] = {"provider_name": "deepanalyze", "config": {}}
++    path.write_text(json.dumps(data))
++    spec = TeamAgentSpec(
++        agents={"leader": _base("en"), "teammate": _base("en")},
++        team_name="synthetic-mixed-team",
++        external_cli_agents=[ExternalCliAgentSpec(cli_agent="deepanalyze")],
++        enable_swarmflow=True,
++    )
++    assembly._apply_agent_group(spec, "mlgroup", load_agent_group_package_bundle(group))
++    assert spec.leader.cli_agent is None
++    assert spec.dispatch_mode == "scheduled"
++    assert spec.predefined_members == []
++    assert not spec.enable_swarmflow
++    assert spec.team_mode == "default"
++    assert "engine=deepanalyze" in spec.leader.prompt
++    assert "expert=writer; engine=jiuwen" in spec.leader.prompt
++    assert _derive_expert_binding(spec).restrict_to_bound_group
++    assert set(spec.agents) == {"leader", "teammate"}
++    restored = TeamAgentSpec.model_validate_json(spec.model_dump_json())
++    assert _derive_expert_binding(restored).restrict_to_bound_group
++    spec.external_cli_agents = []
++    with pytest.raises(ValueError, match="DeepAnalyze is disabled"):
++        assembly._apply_agent_group(spec, "mlgroup", load_agent_group_package_bundle(group))
+diff --git a/tests/unit_tests/server/extensions/test_extension_package_manager.py b/tests/unit_tests/server/extensions/test_extension_package_manager.py
+index 78aadb9..45d67a5 100644
+--- a/tests/unit_tests/server/extensions/test_extension_package_manager.py
++++ b/tests/unit_tests/server/extensions/test_extension_package_manager.py
+@@ -2885,3 +2885,35 @@ async def test_hub_packages_sharing_a_package_name_install_as_siblings(
+         catalog.uninstall_agent_group({"id": "asset-1.3.0"})
+         assert not (local_root / f"{package_name}-2").exists()
+         assert (local_root / package_name).is_dir()
++
++
++def test_create_deepanalyze_expert_and_mixed_group_keep_engine_bindings(extension_workspace, monkeypatch):
++    from openjiuwen.agent_teams.experts import load_agent_group_package_bundle
++
++    monkeypatch.setenv(catalog.EXTERNAL_HARNESS_PROVIDERS_ENV, "deepanalyze")
++    common = {"description": "Synthetic role", "persona": "Analyze synthetic tasks", "skills": []}
++    catalog.create_agent_template({"id": "synthetic-leader", "name": "Leader", **common})
++    catalog.create_agent_template({
++        "id": "synthetic-analysis", "name": "Analysis", **common,
++        "runtime": {"provider_name": "deepanalyze", "config": {}},
++    })
++    catalog.install_agent_template({"id": "synthetic-leader"})
++    catalog.install_agent_template({"id": "synthetic-analysis"})
++    expert = catalog.show_agent_template("synthetic-analysis")
++    assert expert["runtime"]["provider_name"] == "deepanalyze"
++    path = catalog._agent_template_source("synthetic-analysis", role="member")
++    assert _run(catalog._agent_template_team_compatibility(path)) == {"leader": False, "member": True}
++    with pytest.raises(ValueError, match="not Team-compatible"):
++        catalog._agent_template_source("synthetic-analysis", role="leader")
++    catalog.create_agent_group({
++        "id": "synthetic-mixed", "name": "Synthetic mixed team", **common,
++        "leaderId": "synthetic-leader", "memberIds": ["synthetic-analysis"],
++    })
++    catalog.install_agent_group({"id": "synthetic-mixed"})
++    monkeypatch.setattr(catalog, "disabled_agent_group_runtimes", lambda package: [])
++    detail = catalog.show_agent_group("synthetic-mixed")
++    member = next(item for item in detail["members"] if item["id"] == "synthetic-analysis")
++    assert member["runtime"]["provider_name"] == "deepanalyze"
++    package = load_agent_group_package_bundle(catalog.resolve_agent_group_dir("synthetic-mixed"))
++    assert package.templates["leader"].runtime is None
++    assert package.templates["synthetic-analysis"].runtime.provider_name == "deepanalyze"
