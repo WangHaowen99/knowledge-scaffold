@@ -134,11 +134,16 @@ def _json_output(result: Mapping[str, Any], *, role: str) -> tuple[Any | None, s
         return None, f"{role} 执行超时"
     if result.get("exit_code") != 0:
         return None, f"{role} 退出码为 {result.get('exit_code')}：{str(result.get('stderr') or '')[-300:]}"
+    stdout = result.get("stdout_full")
+    if not isinstance(stdout, str):
+        if result.get("stdout_truncated"):
+            return None, f"{role} 完整输出未返回（超过输出上限或沙箱网关需要升级），无法验证 JSON"
+        stdout = str(result.get("stdout") or "")
     if not result.get("stdout_is_json"):
         return None, f"{role} stdout 不是单个 JSON"
     try:
         return deterministic_contract._strict_json(  # pylint: disable=protected-access
-            str(result.get("stdout") or ""), f"{role} stdout",
+            stdout, f"{role} stdout",
         ), ""
     except ValueError:
         return None, f"{role} stdout 不是严格 JSON（不允许重复字段、NaN/Infinity 或超出有限范围的数值）"
