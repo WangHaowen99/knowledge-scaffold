@@ -94,7 +94,11 @@ async def test_switcher_skips_unrelated_slow_services_and_reads_current_switch(t
 async def test_switcher_preserves_live_ontology_health_and_switches(tmp_path):
     settings, forwarder, _ = fixture(tmp_path)
     original = settings.environment
-    settings.environment = lambda: {**original(), "ontology": True}
+
+    def ontology_environment():
+        return {**original(), "ontology": True}
+
+    settings.environment = ontology_environment
 
     async def agents_request(principal, params):
         forwarder.calls.append(params)
