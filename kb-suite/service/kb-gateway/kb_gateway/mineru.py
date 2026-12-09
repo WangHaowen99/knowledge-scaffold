@@ -16,6 +16,7 @@ import ipaddress
 import json
 import logging
 import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -142,9 +143,13 @@ def _write_json(path: Path, value: object) -> None:
     """Replace a state file whole (a reader never sees half of it): written beside it, then moved over it."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".partial")
-    partial.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    os.replace(partial, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as partial:
+        temp_path = Path(partial.name)
+    try:
+        temp_path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _entry(backend: Backend, **extra: Any) -> dict:
@@ -187,7 +192,10 @@ async def current(registry: Registry) -> list[dict]:
 
 async def apply(registry: Registry, setting: dict) -> list[dict]:
     async def put(backend: Backend) -> dict:
-        return {"current": await backend.json("PUT", "/v1/mineru", json=setting, timeout=PUSH_TIMEOUT_S)}
+        current = await backend.json("PUT", "/v1/mineru", json=setting, timeout=PUSH_TIMEOUT_S)
+        # the file types it takes follow the setting (PDF, Office and images once MinerU is on)
+        await backend.refresh()
+        return {"current": current}
 
     return await _each(registry, put)
 
@@ -199,17 +207,19 @@ async def test(registry: Registry, url: str) -> list[dict]:
     return await _each(registry, probe)
 
 
-async def hand_over(store: Store, backend: Backend) -> None:
+async def hand_over(store: Store, backend: Backend) -> bool:
     """Give a backend that just became reachable the saved setting (nothing saved: it keeps its own)."""
 
     setting = store.load()
     if setting is None or not backend.has(FEATURE):
-        return
+        return False
     try:
         await backend.json("PUT", "/v1/mineru", json=setting, timeout=PUSH_TIMEOUT_S)
         logger.info("MinerU setting handed to backend %s", backend.id)
+        return True
     except UpstreamError as exc:
         logger.warning("MinerU setting not taken by backend %s: %s", backend.id, exc.message)
+        return False
 
 
 def _loopback(host: str) -> bool:

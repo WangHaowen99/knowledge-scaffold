@@ -62,20 +62,8 @@ def _puts(fake, path):
     return [c for c in fake.calls if c[0] == "PUT" and c[1] == path]
 
 
-def test_image_upload_keeps_native_payload_and_filename(client, fake):
-    data = b"synthetic image payload"
-    client.put("/v1/mineru", json=SETTING)
-    response = client.post("/v1/kbs/wk_kb1/documents", files={"file": ("synthetic.png", data, "image/png")})
-    assert response.status_code == 201
-    upload = next(call for call in reversed(fake.calls) if call[1].endswith("/knowledge/file"))
-    assert data in upload[2]["raw"]
-    assert b'filename="synthetic.png"' in upload[2]["raw"]
-    assert b"Content-Type: image/png" in upload[2]["raw"]
-    assert b".image-ocr.pdf" not in upload[2]["raw"]
-
-
 def test_unsupported_upload_is_rejected_before_calling_weknora(client, fake):
-    response = client.post("/v1/kbs/wk_kb1/documents", files={"file": ("synthetic.mp4", b"synthetic", "video/mp4")})
+    response = client.post("/v1/kbs/wk_kb1/documents", files={"file": ("synthetic.exe", b"synthetic", "application/octet-stream")})
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "unsupported_file_type"
     assert not any(call[1].endswith("/knowledge/file") for call in fake.calls)

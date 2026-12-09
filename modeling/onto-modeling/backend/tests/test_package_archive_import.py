@@ -4,13 +4,16 @@
 都显示 0 对象 0 操作，文件整体嵌在包根目录里，任务却创建成功。
 """
 
+import asyncio
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from app.services import package_archive
+from app.routers import projects as projects_router
+from app.services import consumer_package_rules, package_archive
 from app.services.workspace import (
     IMPORTED_PACKAGE_DIR,
     WorkspaceError,
@@ -190,6 +193,388 @@ def test_helper_script_name_survives_round_trip(manager: WorkspaceManager, tmp_p
     scripts = manager.project_root(imported["id"]) / "ontology" / "scripts"
     assert (scripts / "公共工具.py").is_file()
     assert (scripts / "计算折扣.py").is_file()
+
+
+def test_sql_resources_round_trip_preserves_paths_names_and_bytes(
+    manager: WorkspaceManager, tmp_path: Path
+):
+    """Synthetic SQL resources keep nested paths, spelling, BOM, CRLF, and empty bytes."""
+    source = _seed_project(manager, "workspace_demo_sql")
+    scripts = manager.project_root(source["id"]) / "ontology" / "scripts"
+    resources = {
+        "query.sql": b"\xef\xbb\xbfSELECT 1;\r\n",
+        "nested/region report.SQL": "-- synthetic\nSELECT 'demo';\n".encode(),
+        "nested/empty.sql": b"",
+    }
+    for rel, data in resources.items():
+        path = scripts / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    archive = _export_package(manager, source["id"], tmp_path / "sql.zip")
+    summary = manager.import_summary(archive)
+    assert summary["scripts"] == 2
+    assert summary["sql_resources"] == len(resources)
+    assert consumer_package_rules.check_package_zip(archive) == []
+
+    with zipfile.ZipFile(archive) as package:
+        for rel, data in resources.items():
+            assert package.read(f"{source['id']}/scripts/{rel}") == data
+
+    imported = manager.import_package_zip("workspace_demo_sql_import", archive)
+    imported_scripts = manager.project_root(imported["id"]) / "ontology" / "scripts"
+    for rel, data in resources.items():
+        assert (imported_scripts / rel).read_bytes() == data
+
+    again = _export_package(manager, imported["id"], tmp_path / "sql-again.zip")
+    with zipfile.ZipFile(again) as package:
+        for rel, data in resources.items():
+            assert package.read(f"{imported['id']}/scripts/{rel}") == data
+
+
+def test_sql_resource_can_share_stem_with_python_without_descriptor(
+    manager: WorkspaceManager, tmp_path: Path
+):
+    source = _seed_project(manager, "workspace_demo_coexist")
+    scripts = manager.project_root(source["id"]) / "ontology" / "scripts"
+    (scripts / "calc_price.sql").write_bytes(b"SELECT 1;\n")
+
+    archive = _export_package(manager, source["id"], tmp_path / "coexist.zip")
+    with zipfile.ZipFile(archive) as package:
+        names = set(package.namelist())
+    prefix = f"{source['id']}/scripts/"
+    assert f"{prefix}calc_price.py" in names
+    assert f"{prefix}calc_price.sql" in names
+    assert f"{prefix}calc_price.md" not in names
+
+
+def test_deleted_sql_resource_is_not_restored_from_preserved_package(
+    manager: WorkspaceManager, tmp_path: Path
+):
+    source = _seed_project(manager, "workspace_demo_delete")
+    scripts = manager.project_root(source["id"]) / "ontology" / "scripts"
+    (scripts / "nested").mkdir()
+    (scripts / "nested" / "obsolete.sql").write_bytes(b"SELECT 1;\n")
+    archive = _export_package(manager, source["id"], tmp_path / "with-sql.zip")
+    imported = manager.import_package_zip("workspace_demo_delete_import", archive)
+    imported_root = manager.project_root(imported["id"])
+    assert (imported_root / IMPORTED_PACKAGE_DIR / "scripts/nested/obsolete.sql").is_file()
+
+    obsolete = "ontology/scripts/nested/obsolete.sql"
+    revision = manager.read_file(imported["id"], obsolete, 1024)["revision"]
+    manager.delete_file(imported["id"], obsolete, expected_revision=revision)
+    republished = _export_package(manager, imported["id"], tmp_path / "without-sql.zip")
+    with zipfile.ZipFile(republished) as package:
+        assert not any(name.endswith("/scripts/nested/obsolete.sql") for name in package.namelist())
+
+
+def test_edited_sql_resource_is_published_from_workspace(
+    manager: WorkspaceManager, tmp_path: Path
+):
+    source = _seed_project(manager, "workspace_demo_edit")
+    scripts = manager.project_root(source["id"]) / "ontology" / "scripts"
+    (scripts / "nested").mkdir()
+    (scripts / "nested" / "query.sql").write_bytes(b"SELECT 1;\r\n")
+    archive = _export_package(manager, source["id"], tmp_path / "before-edit.zip")
+    imported = manager.import_package_zip("workspace_demo_edit_import", archive)
+
+    path = "ontology/scripts/nested/query.sql"
+    current = manager.read_file(imported["id"], path, 1024)
+    manager.write_file(
+        imported["id"],
+        path,
+        "-- edited synthetic resource\nSELECT 2;\n",
+        base_revision=current["revision"],
+    )
+    republished = _export_package(manager, imported["id"], tmp_path / "after-edit.zip")
+    with zipfile.ZipFile(republished) as package:
+        assert package.read(f"{imported['id']}/scripts/nested/query.sql") == (
+            b"-- edited synthetic resource\nSELECT 2;\n"
+        )
+
+
+def test_export_rejects_conflicting_sql_resource_paths(
+    manager: WorkspaceManager, tmp_path: Path
+):
+    source = _seed_project(manager, "workspace_demo_export_conflict")
+    scripts = manager.project_root(source["id"]) / "ontology" / "scripts"
+    (scripts / "query.sql").write_bytes(b"SELECT 1;\n")
+    (scripts / "QUERY.SQL").write_bytes(b"SELECT 2;\n")
+
+    with pytest.raises(WorkspaceError, match="目标路径冲突"):
+        _export_package(manager, source["id"], tmp_path / "conflict.zip")
+
+
+def test_export_rejects_sql_resource_symlink(manager: WorkspaceManager, tmp_path: Path):
+    source = _seed_project(manager, "workspace_demo_export_symlink")
+    scripts = manager.project_root(source["id"]) / "ontology" / "scripts"
+    target = scripts / "target.sql"
+    target.write_bytes(b"SELECT 1;\n")
+    (scripts / "linked.sql").symlink_to(target)
+
+    with pytest.raises(WorkspaceError, match="符号链接"):
+        _export_package(manager, source["id"], tmp_path / "symlink.zip")
+
+
+def test_export_rejects_symlinked_sql_resource_root(
+    manager: WorkspaceManager, tmp_path: Path
+):
+    source = _seed_project(manager, "workspace_demo_export_root_symlink")
+    root = manager.project_root(source["id"])
+    scripts = root / "ontology" / "scripts"
+    external = tmp_path / "external-sql"
+    external.mkdir()
+    (external / "outside.sql").write_bytes(b"SELECT 1;\n")
+    for path in scripts.iterdir():
+        path.unlink()
+    scripts.rmdir()
+    scripts.symlink_to(external, target_is_directory=True)
+
+    with pytest.raises(WorkspaceError, match="SQL 资源目录不允许使用符号链接"):
+        _export_package(manager, source["id"], tmp_path / "root-symlink.zip")
+
+
+def test_export_rejects_symlinked_sql_resource_parent(
+    manager: WorkspaceManager, tmp_path: Path
+):
+    source = _seed_project(manager, "workspace_demo_export_parent_symlink")
+    root = manager.project_root(source["id"])
+    external = tmp_path / "external-ontology"
+    (external / "scripts").mkdir(parents=True)
+    (external / "scripts" / "outside.sql").write_bytes(b"SELECT 1;\n")
+    shutil.rmtree(root / "ontology")
+    (root / "ontology").symlink_to(external, target_is_directory=True)
+
+    with pytest.raises(WorkspaceError, match="SQL 资源目录不允许使用符号链接：ontology"):
+        _export_package(manager, source["id"], tmp_path / "parent-symlink.zip")
+
+
+@pytest.mark.parametrize(
+    "first, nested",
+    [
+        ("a.sql", "A.SQL/query.sql"),
+        ("helper.py", "HELPER.PY/query.sql"),
+    ],
+)
+def test_export_rejects_portable_file_directory_collisions(
+    manager: WorkspaceManager, tmp_path: Path, first: str, nested: str
+):
+    source = _seed_project(manager, "workspace_demo_export_prefix_conflict")
+    scripts = manager.project_root(source["id"]) / "ontology" / "scripts"
+    (scripts / first).write_bytes(b"SELECT 1;\n" if first.endswith(".sql") else b"print(1)\n")
+    nested_path = scripts / nested
+    nested_path.parent.mkdir(parents=True)
+    nested_path.write_bytes(b"SELECT 2;\n")
+
+    with pytest.raises(WorkspaceError, match="知识包内路径冲突"):
+        _export_package(manager, source["id"], tmp_path / "prefix-conflict.zip")
+
+
+@pytest.mark.parametrize(
+    "members, expected",
+    [
+        (
+            {"pkg/scripts/query.sql": b"SELECT 1;", "pkg/scripts/QUERY.SQL": b"SELECT 2;"},
+            "目标路径冲突",
+        ),
+        ({"pkg/scripts/../outside.sql": b"SELECT 1;"}, "路径不安全"),
+        (
+            {"pkg/scripts/a.sql": b"SELECT 1;", "pkg/scripts/a.sql/b.sql": b"SELECT 2;"},
+            "目标路径冲突",
+        ),
+        (
+            {"pkg/scripts/a.py": b"print(1)\n", "pkg/scripts/a.py/b.sql": b"SELECT 2;"},
+            "目标路径冲突",
+        ),
+        (
+            {
+                "pkg/scripts/helper.md": b"---\nentrypoint: helper.py\n---\n",
+                "pkg/scripts/helper.md/query.sql": b"SELECT 1;",
+            },
+            "目标路径冲突",
+        ),
+        (
+            {
+                "pkg/scripts/lib/helper.py": b"print(1)\n",
+                "pkg/scripts/lib/helper.py/query.sql": b"SELECT 1;",
+            },
+            "目标路径冲突",
+        ),
+    ],
+)
+def test_unsafe_or_conflicting_sql_resources_are_rejected_before_import(
+    manager: WorkspaceManager, tmp_path: Path, members: dict[str, bytes], expected: str
+):
+    archive = tmp_path / "invalid-sql.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("pkg/manifest.yaml", "kind: ontology-package\nname: demo\n")
+        package.writestr("pkg/objects/item.md", "---\nresource: object\n---\n\n# item\n")
+        for path, data in members.items():
+            package.writestr(path, data)
+
+    summary = manager.import_summary(archive)
+    assert any(expected in problem for problem in summary["blockers"])
+    with pytest.raises(WorkspaceError, match=expected):
+        manager.import_package_zip("workspace_demo_invalid_sql", archive)
+
+
+def test_non_utf8_sql_is_preserved_but_not_previewed(manager: WorkspaceManager):
+    from app.main import workspace_error_handler
+
+    meta = manager.create_project("workspace_demo_encoding")
+    path = manager.project_root(meta["id"]) / "ontology" / "scripts" / "legacy.sql"
+    raw = b"SELECT '\xff';\r\n"
+    path.write_bytes(raw)
+
+    with pytest.raises(WorkspaceError, match="不是 UTF-8 编码") as exc:
+        manager.read_file(meta["id"], "ontology/scripts/legacy.sql", 1024)
+    assert exc.value.status == 415
+    assert exc.value.revision
+    response = asyncio.run(workspace_error_handler(object(), exc.value))
+    assert json.loads(response.body)["revision"] == exc.value.revision
+    assert path.read_bytes() == raw
+
+
+def test_large_sql_uses_bounded_pages_and_supports_line_jump(manager: WorkspaceManager):
+    meta = manager.create_project("workspace_demo_large_sql")
+    rel_path = "ontology/scripts/large.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    lines = [f"SELECT {index}, '区域-{index}';\r\n" for index in range(1, 6001)]
+    path.write_text("".join(lines), encoding="utf-8")
+
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+    assert first["paged_preview"] is True
+    assert first["start_line"] == 1
+    assert first["end_line"] <= 2000
+    assert len(first["content"].encode("utf-8")) <= 100 * 1024
+    assert first["total_lines"] == 6000
+    assert first["has_more"] is True
+
+    second = manager.read_sql_segment(
+        meta["id"],
+        rel_path,
+        offset=first["next_offset"],
+        expected_revision=first["revision"],
+    )
+    assert second["start_line"] == first["end_line"] + 1
+    assert second["content"].startswith(lines[second["start_line"] - 1])
+
+    jumped = manager.read_sql_segment(
+        meta["id"], rel_path, start_line=5432, expected_revision=first["revision"]
+    )
+    assert jumped["start_line"] == 5432
+    assert jumped["content"].startswith(lines[5431])
+
+
+def test_sql_outside_workspace_resource_directory_keeps_regular_preview(
+    manager: WorkspaceManager,
+):
+    meta = manager.create_project("workspace_demo_docs_sql")
+    rel_path = "docs/reference.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    content = "-- reference only\n" + ("SELECT 1;\n" * 2000) + "-- END MARKER\n"
+    path.parent.mkdir(parents=True)
+    path.write_text(content, encoding="utf-8")
+
+    preview = manager.read_file(meta["id"], rel_path, 512 * 1024)
+
+    assert preview["content"] == content
+    assert preview["truncated"] is False
+    assert "paged_preview" not in preview
+    with pytest.raises(WorkspaceError, match="SQL 辅助资源不存在"):
+        manager.read_sql_segment(meta["id"], rel_path)
+
+
+def test_sql_segment_rejects_invalid_position_and_changed_revision(manager: WorkspaceManager):
+    meta = manager.create_project("workspace_demo_sql_segment_conflict")
+    rel_path = "ontology/scripts/large.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    path.write_text("SELECT 1;\n" * 6000, encoding="utf-8")
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+
+    with pytest.raises(WorkspaceError) as line_error:
+        manager.read_sql_segment(meta["id"], rel_path, start_line=6001)
+    assert line_error.value.code == "sql_line_out_of_range"
+
+    utf8_path = manager.project_root(meta["id"]) / "ontology/scripts/utf8.sql"
+    utf8_path.write_text("区域", encoding="utf-8")
+    with pytest.raises(WorkspaceError) as offset_error:
+        manager.read_sql_segment(meta["id"], "ontology/scripts/utf8.sql", offset=1)
+    assert offset_error.value.code == "sql_offset_invalid"
+
+    path.write_text("SELECT 2;\n" * 6000, encoding="utf-8")
+    with pytest.raises(WorkspaceError) as conflict:
+        manager.read_sql_segment(
+            meta["id"], rel_path, offset=first["next_offset"], expected_revision=first["revision"]
+        )
+    assert conflict.value.status == 409
+    assert conflict.value.code == "file_revision_conflict"
+
+
+def test_sql_pages_preserve_utf8_text_when_one_line_exceeds_byte_limit(
+    manager: WorkspaceManager,
+):
+    meta = manager.create_project("workspace_demo_long_sql_line")
+    rel_path = "ontology/scripts/long-line.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    original = "SELECT '" + ("区域" * 30000) + "';"
+    path.write_text(original, encoding="utf-8")
+
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+    second = manager.read_sql_segment(
+        meta["id"],
+        rel_path,
+        offset=first["next_offset"],
+        expected_revision=first["revision"],
+    )
+
+    assert first["start_line"] == second["start_line"] == 1
+    assert first["content"] + second["content"] == original
+    assert len(first["content"].encode("utf-8")) <= 100 * 1024
+
+
+def test_sql_page_boundary_does_not_split_crlf(manager: WorkspaceManager):
+    meta = manager.create_project("workspace_demo_crlf_boundary")
+    rel_path = "ontology/scripts/crlf.sql"
+    path = manager.project_root(meta["id"]) / rel_path
+    original = (b"A" * (100 * 1024 - 1)) + b"\r\nSELECT 2;\r\n"
+    path.write_bytes(original)
+
+    first = manager.read_file(meta["id"], rel_path, 512 * 1024)
+    second = manager.read_sql_segment(
+        meta["id"],
+        rel_path,
+        offset=first["next_offset"],
+        expected_revision=first["revision"],
+    )
+
+    assert first["content"].encode("utf-8") + second["content"].encode("utf-8") == original
+    assert not second["content"].startswith("\n")
+    assert second["content"].startswith("A\r\nSELECT 2;")
+
+
+def test_project_search_includes_utf8_sql_resources(
+    manager: WorkspaceManager, monkeypatch: pytest.MonkeyPatch
+):
+    meta = manager.create_project("workspace_demo_sql_search")
+    root = manager.project_root(meta["id"])
+    sql = root / "ontology" / "scripts" / "nested" / "query.sql"
+    sql.parent.mkdir(parents=True)
+    sql.write_text("-- synthetic-search-token\nSELECT 1;\n", encoding="utf-8")
+    monkeypatch.setattr(projects_router, "ensure_access", lambda *_args, **_kwargs: root)
+
+    result = projects_router.search(meta["id"], "synthetic-search-token", object())
+
+    assert result == {
+        "hits": [
+            {
+                "path": "ontology/scripts/nested/query.sql",
+                "line": 1,
+                "text": "-- synthetic-search-token",
+            }
+        ],
+        "truncated": False,
+    }
 
 
 def test_original_package_is_preserved_for_fidelity(

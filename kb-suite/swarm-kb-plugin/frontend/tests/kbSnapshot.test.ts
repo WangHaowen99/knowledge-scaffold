@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readKbSnapshot, snapshotRequests } from '../src/kbSnapshot.ts';
+import { readKbSnapshot, snapshotPollDelay, snapshotRequests } from '../src/kbSnapshot.ts';
 import { buildTree } from '../src/folders.ts';
 import { statusSegments } from '../src/overview.ts';
 import type { KnowledgeBase } from '../src/types.ts';
@@ -54,4 +54,12 @@ test('late responses cannot overwrite a newer refresh or a different knowledge b
   requests.invalidate();
   assert.equal(requests.current(fresh), false);
   assert.equal(requests.current(requests.begin()), true);
+});
+
+test('quiet knowledge bases refresh less often while parsing and enrichment stay responsive', () => {
+  assert.equal(snapshotPollDelay(undefined), 15000);
+  assert.equal(snapshotPollDelay({ processing: 0, failed: 3 }), 15000);
+  assert.equal(snapshotPollDelay({ processing: 1 }), 3000);
+  assert.equal(snapshotPollDelay({ queued: 1 }), 3000);
+  assert.equal(snapshotPollDelay({ enriching: 1 }), 3000);
 });

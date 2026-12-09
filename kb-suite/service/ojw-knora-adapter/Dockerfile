@@ -9,7 +9,12 @@ ENV PIP_INDEX_URL=${PIP_INDEX_URL} \
 WORKDIR /app
 RUN pip install --no-cache-dir \
       "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30,<1.0" "httpx>=0.27,<1.0" \
-      "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9"
+      "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9" "pypdf>=5,<8"
+ARG APT_MIRROR=
+RUN if [ -n "$APT_MIRROR" ]; then sed -i "s|http://deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; fi \
+ && apt-get update -qq \
+ && apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
 
 # Build with: docker build --build-context provider-kit=<kb-suite>/service/provider-kit \
 #   --build-context kb-service=<kb-suite>/service/kb-service <kb-suite>/service/ojw-knora-adapter

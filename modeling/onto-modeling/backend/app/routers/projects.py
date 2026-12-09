@@ -24,7 +24,7 @@ from ..services.workspace import (
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 workspaces = WorkspaceManager(config.DATA_DIR, config.ASSETS_DIR)
 
-SEARCHABLE_SUFFIXES = (".md", ".txt", ".py", ".mmd", ".yaml", ".yml", ".csv")
+SEARCHABLE_SUFFIXES = (".md", ".txt", ".py", ".sql", ".mmd", ".yaml", ".yml", ".csv")
 MAX_SEARCH_HITS = 80
 
 
@@ -724,6 +724,25 @@ def read_file(project_id: str, path: str, request: Request):
     return workspaces.read_file(project_id, path, config.MAX_FILE_PREVIEW_BYTES)
 
 
+@router.get("/{project_id}/file-segment")
+def read_file_segment(
+    project_id: str,
+    path: str,
+    request: Request,
+    offset: int = 0,
+    start_line: int = 0,
+    expected_revision: str = "",
+):
+    ensure_access(project_id, request)
+    return workspaces.read_sql_segment(
+        project_id,
+        path,
+        offset=offset,
+        start_line=start_line,
+        expected_revision=expected_revision,
+    )
+
+
 @router.put("/{project_id}/file")
 def write_file(project_id: str, body: WriteFileBody, request: Request):
     ensure_access(project_id, request, write=True)
@@ -733,6 +752,17 @@ def write_file(project_id: str, body: WriteFileBody, request: Request):
         body.content,
         base_revision=body.base_revision,
         author=_request_user(request),
+    )
+
+
+@router.delete("/{project_id}/file")
+def delete_file(project_id: str, path: str, request: Request, expected_revision: str = ""):
+    ensure_access(project_id, request, write=True)
+    return workspaces.delete_file(
+        project_id,
+        path,
+        author=_request_user(request),
+        expected_revision=expected_revision,
     )
 
 

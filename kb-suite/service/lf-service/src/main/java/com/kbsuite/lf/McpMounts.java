@@ -39,14 +39,14 @@ final class McpMounts implements AutoCloseable {
      *
      * @param cfg service settings
      * @param taskId run id (makes the registration ids unique)
-     * @param kbIds knowledge bases the run may read (empty: every one the key sees)
+     * @param kbIds knowledge bases the run may read (empty: do not mount the default knowledge MCP)
      * @param runtimeServers {@code runtimeConfig.mcpServers} of the request
      * @return the registrations, to attach to agents and close at the end
      */
     static McpMounts register(LfConfig cfg, String taskId, List<String> kbIds,
             List<Map<String, Object>> runtimeServers) {
         McpMounts mounts = new McpMounts();
-        if (!cfg.kbMcpUrl().isBlank()) {
+        if (!cfg.kbMcpUrl().isBlank() && kbIds != null && !kbIds.isEmpty()) {
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Authorization", "Bearer " + cfg.kbMcpKey());
             if (!kbIds.isEmpty()) {

@@ -42,6 +42,7 @@ export function Empty({ icon, title, hint, action }: { icon?: ReactNode; title: 
 
 export function Modal({
   title,
+  head,
   onClose,
   children,
   footer,
@@ -49,6 +50,8 @@ export function Modal({
   className = '',
 }: {
   title: string;
+  /** shown in place of the title text (which still names the dialog for screen readers) */
+  head?: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -64,7 +67,7 @@ export function Modal({
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal ${className}`} style={{ width }} role="dialog" aria-label={title}>
         <div className="modal-head">
-          <div className="modal-title">{title}</div>
+          {head ?? <div className="modal-title">{title}</div>}
           <button className="icon-btn" onClick={onClose} aria-label="关闭">
             <X size={16} />
           </button>

@@ -90,6 +90,9 @@ class DeepAnalyzeConfig:
     # Legacy composer context, read only when the independent gateway context does not exist.
     hub_url: str = ""
     hub_key_env: str = "ONTOHUB_AGENT_KEY"
+    # Optional per-session/per-turn model override passed in DA/LF runtimeConfig.modelConfig.
+    # Secrets stay in memory only (repr=False, never logged).
+    model_config: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
     # Environment handed over by the host; consulted for secrets.
     env: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
@@ -146,5 +149,40 @@ class DeepAnalyzeConfig:
             data["max_turns"] = int(data["max_turns"])
         if "max_file_bytes" in data:
             data["max_file_bytes"] = max(0, int(data["max_file_bytes"]))
+        raw_model_cfg = data.get("model_config")
+        if raw_model_cfg:
+            if not isinstance(raw_model_cfg, Mapping):
+                raise ValueError("deepanalyze config model_config must be a mapping")
+            data["model_config"] = _normalize_model_config(raw_model_cfg)
+        else:
+            data["model_config"] = {}
         data["cwd"] = str(data.get("cwd") or "")
         return cls(**data)
+
+
+def _normalize_model_config(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and normalize a runtimeConfig.modelConfig dict."""
+    model = str(raw.get("model") or "").strip()
+    base_url = str(raw.get("baseUrl") or raw.get("base_url") or raw.get("api_base") or "").strip().rstrip("/")
+    api_key = str(raw.get("apiKey") or raw.get("api_key") or "").strip()
+    provider = str(raw.get("provider") or "openai").strip() or "openai"
+    if not model:
+        raise ValueError("model_config.model must be non-empty")
+    parts = urlsplit(base_url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("model_config.baseUrl must be an http(s) URL")
+    if not api_key:
+        raise ValueError("model_config.apiKey must be non-empty")
+    normalized: dict[str, Any] = {
+        "provider": provider,
+        "baseUrl": base_url,
+        "apiKey": api_key,
+        "model": model,
+    }
+    if raw.get("temperature") is not None:
+        normalized["temperature"] = float(raw["temperature"])
+    if raw.get("topP") is not None or raw.get("top_p") is not None:
+        normalized["topP"] = float(raw.get("topP") if raw.get("topP") is not None else raw["top_p"])
+    if raw.get("maxTokens") is not None or raw.get("max_tokens") is not None:
+        normalized["maxTokens"] = int(raw.get("maxTokens") if raw.get("maxTokens") is not None else raw["max_tokens"])
+    return normalized

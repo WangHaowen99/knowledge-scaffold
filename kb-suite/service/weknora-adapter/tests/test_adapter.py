@@ -128,6 +128,8 @@ class FakeWeKnora:
             return ok({**self.doc, "id": "k8", "type": "manual", "title": body["title"], "file_type": ""})
         if path == "/knowledge/k1":
             return ok(self.doc)
+        if path == "/knowledge/k9" and request.method == "GET":
+            return ok({**self.doc, "id": "k9"})
         if path == "/knowledge/batch-delete" and request.method == "POST":
             return ok({"deleted_count": len(body["ids"])})
         if path.endswith("/cancel-parse") and request.method == "POST":

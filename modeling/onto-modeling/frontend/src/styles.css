@@ -1194,6 +1194,15 @@ html, body, #root { height: 100%; margin: 0; background: var(--surface-page); }
   white-space: pre-wrap; word-break: break-word; color: var(--text-primary);
   max-width: 820px;
 }
+.sql-paged-preview { max-width: 100%; }
+.sql-preview-nav { margin: 12px 0 8px; }
+.sql-segment-text {
+  max-width: none;
+  max-height: 65vh;
+  overflow: auto;
+  white-space: pre;
+  word-break: normal;
+}
 
 /* 概览"最近版本"行可点 */
 .version-row { padding: 3px 6px; border-radius: 6px; cursor: pointer; }

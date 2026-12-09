@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { offers } from './backend';
 import { buildTree } from './folders';
-import { readKbSnapshot, snapshotRequests, type FolderSnapshot, type KbSnapshot } from './kbSnapshot';
+import { readKbSnapshot, snapshotPollDelay, snapshotRequests, type FolderSnapshot, type KbSnapshot } from './kbSnapshot';
 import { rpc } from './rpc';
 import { errorText, useToast } from './toast';
 import type { KnowledgeBase } from './types';
@@ -30,14 +30,14 @@ export function useKbSnapshot(kb: KnowledgeBase | null) {
     }
   }, [kbId, available, notify]);
   useEffect(() => () => requests.current.invalidate(), [kbId]);
-  // This stays active when the selected folder has no files and while another tab is open.
-  usePolling(load, 3000, Boolean(kbId));
   const visible = snapshot?.kb.id === kbId ? snapshot : null;
+  // This stays active when the selected folder has no files and while another tab is open.
+  const reload = usePolling(load, snapshotPollDelay((visible?.kb ?? kb)?.stats), Boolean(kbId));
   return {
     kb: visible?.kb ?? kb,
     items: visible?.folders ?? [],
     tree: buildTree(visible?.folders ?? []),
-    reload: load,
+    reload,
     available,
     loaded: Boolean(visible),
   };

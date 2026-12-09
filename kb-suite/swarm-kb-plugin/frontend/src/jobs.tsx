@@ -8,6 +8,7 @@ import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase } from './types';
 import { Badge, Empty, Modal, Spinner } from './ui';
 import { ContentView } from './views';
+import { usePolling } from './usePolling';
 
 export interface Job {
   id: string;
@@ -51,16 +52,22 @@ export function useJobs(kb: KnowledgeBase | null, onSettled: () => void): JobsSt
   const settled = useRef(onSettled);
   settled.current = onSettled;
   const active = useRef<Set<string> | null>(null);
+  const current = useRef(kbId);
+  current.current = enabled ? kbId : null;
+  const requestVersion = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!enabled || !kbId) return;
+    const version = ++requestVersion.current;
     try {
       const res = await rpc.call<{ items: Job[] }>('jobs.list', { kb_id: kbId });
+      if (current.current !== kbId || version !== requestVersion.current) return;
       const now = new Set(res.items.filter(jobActive).map((j) => j.id));
       if (active.current && [...active.current].some((id) => !now.has(id))) settled.current();
       active.current = now;
       setItems(res.items);
     } catch {
+      if (current.current !== kbId || version !== requestVersion.current) return;
       setItems((cur) => cur ?? []);
     }
   }, [enabled, kbId]);
@@ -68,17 +75,11 @@ export function useJobs(kb: KnowledgeBase | null, onSettled: () => void): JobsSt
   useEffect(() => {
     setItems(null);
     active.current = null;
-    void refresh();
+    return () => { requestVersion.current++; };
   }, [refresh]);
 
   const running = items?.filter(jobActive).length ?? 0;
-  useEffect(() => {
-    if (!enabled || !kbId) return undefined;
-    const timer = window.setInterval(() => void refresh(), running ? 3000 : 15000);
-    return () => window.clearInterval(timer);
-  }, [enabled, kbId, running, refresh]);
-
-  const refreshNow = useCallback(() => void refresh(), [refresh]);
+  const refreshNow = usePolling(refresh, running ? 3000 : 15000, enabled && Boolean(kbId));
   return { items, running, refresh: refreshNow };
 }
 

@@ -461,11 +461,28 @@ export const api = {
   fileTree: (pid) => request(`/api/projects/${pid}/files`),
   readFile: (pid, path) =>
     request(`/api/projects/${pid}/file?path=${encodeURIComponent(path)}`),
+  readFileSegment: (pid, path, { offset = 0, startLine = 0, revision = '' } = {}) =>
+    request(
+      `/api/projects/${pid}/file-segment?${new URLSearchParams({
+        path,
+        offset: String(offset),
+        start_line: String(startLine),
+        expected_revision: revision,
+      })}`,
+    ),
   writeFile: (pid, path, content, baseRevision = '') =>
     request(`/api/projects/${pid}/file`, {
       method: 'PUT',
       body: JSON.stringify({ path, content, base_revision: baseRevision }),
     }),
+  deleteFile: (pid, path, expectedRevision) =>
+    request(
+      `/api/projects/${pid}/file?${new URLSearchParams({
+        path,
+        expected_revision: expectedRevision,
+      })}`,
+      { method: 'DELETE' },
+    ),
   fileAt: (pid, rev, path) =>
     request(
       `/api/projects/${pid}/file-at?rev=${encodeURIComponent(rev)}&path=${encodeURIComponent(path)}`,

@@ -22,6 +22,9 @@ def test_hub_archive_is_accepted_by_consumer(tmp_path):
         '# 对象描述\n合成示例。\n\n# 数据来源\n无\n\n# 对象属性清单\n'
         '| 中文名称 | 英文名称 | 描述 | 主键 | 类型 |\n| --- | --- | --- | --- | --- |\n'
         '| 标识 | item_id | 合成字段 | 是 | 字符串 |\n', encoding='utf-8')
+    sql = b"\xef\xbb\xbf-- synthetic auxiliary resource\r\nSELECT 1;\r\n"
+    (root / 'ontology/scripts/nested').mkdir(parents=True)
+    (root / 'ontology/scripts/nested/query.SQL').write_bytes(sql)
     store = PackageStore(Store(tmp_path / 'hub'))
     actor = Identity('synthetic-owner', 'modeling')
     receipt, _ = store.reserve({'request_id': 'request-a', 'input_digest': 'a' * 64,
@@ -39,3 +42,4 @@ def test_hub_archive_is_accepted_by_consumer(tmp_path):
     assert info is not None and info.version == committed['version']
     assert consumer_package_rules.check_package_zip(archived) == []
     assert (extracted / pid / 'objects' / 'Item.md').is_file()
+    assert (extracted / pid / 'scripts' / 'nested' / 'query.SQL').read_bytes() == sql

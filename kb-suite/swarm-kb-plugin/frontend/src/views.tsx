@@ -1,6 +1,7 @@
 // Content a backend produces in a shape only it knows (derived views, job reports, action results):
 // markdown is rendered as such, JSON through a generic renderer that honours the declared hint.
 import { useEffect, useState } from 'react';
+import ImageInfo, { type ImageInfoData } from './ImageInfo';
 import Markdown from './Markdown';
 import type { ViewDecl } from './backend';
 import { rpc } from './rpc';
@@ -131,15 +132,72 @@ export function JsonView({ data, renderer }: { data: unknown; renderer?: Rendere
   return <Generic data={data} depth={0} />;
 }
 
+/** A `text` view's body: `{"text", "label"?}` (contract 9.3). */
+export function textOf(content: unknown): { text: string; label: string | null } | null {
+  if (!isObj(content) || typeof content.text !== 'string' || !content.text) return null;
+  return { text: content.text, label: typeof content.label === 'string' && content.label ? content.label : null };
+}
+
+/** Text shown as it is: line breaks and indentation kept, never read as Markdown. */
+export function PlainText({ text }: { text: string }) {
+  return <pre className="view-text">{text}</pre>;
+}
+
 /** Markdown text or a JSON value; nothing to show is an empty state, not an error. */
 export function ContentView({ content, renderer }: { content: unknown; renderer?: Renderer }) {
   if (content === null || content === undefined || content === '') return <Empty title="暂无内容" />;
   if (typeof content === 'string') return <Markdown text={content} />;
+  if (renderer === 'text') {
+    const body = textOf(content);
+    return body ? <PlainText text={body.text} /> : <Empty title="暂无内容" />;
+  }
+  if (renderer === 'image_info' && isObj(content)) return <ImageInfo data={content as ImageInfoData} />;
   return <JsonView data={content} renderer={renderer} />;
 }
 
-/** A declared view of a knowledge base or a document, fetched when shown. */
-export function ViewPane({ view, target }: { view: ViewDecl; target: { kb_id: string } | { doc_id: string } }) {
+/** A declared view's content for one target, fetched while `enabled`; `undefined` until read, null when there is none. */
+export function useViewContent(view: ViewDecl | undefined, docId: string, enabled: boolean): unknown | null | undefined {
+  const [state, setState] = useState<{ key: string; content: unknown | null } | null>(null);
+  const key = view ? `${docId}|${view.id}` : '';
+  useEffect(() => {
+    if (!view || !enabled || state?.key === key) return undefined;
+    let alive = true;
+    rpc
+      .call<{ media_type: string | null; content: unknown }>('views.get', { doc_id: docId, view: view.id })
+      .then((res) => alive && setState({ key, content: res.content ?? null }))
+      // an extra view is a nicety: a failure shows as no view rather than an error
+      .catch(() => alive && setState({ key, content: null }));
+    return () => {
+      alive = false;
+    };
+  }, [key, enabled]);
+  return state?.key === key ? state.content : undefined;
+}
+
+/** A view shown inside another tab (contract 9.3, slot file): nothing at all until it has content. */
+export function SlotView({ view, docId }: { view: ViewDecl; docId: string }) {
+  const content = useViewContent(view, docId, true);
+  if (content === undefined || content === null || content === '') return null;
+  return (
+    <div className="slot-view">
+      <ContentView content={content} renderer={view.renderer} />
+    </div>
+  );
+}
+
+/**
+ * A declared view of a knowledge base or a document, fetched when shown. `onLabel` hears the name a `text` view
+ * gives itself for this target (null when it gives none).
+ */
+export function ViewPane({
+  view,
+  target,
+  onLabel,
+}: {
+  view: ViewDecl;
+  target: { kb_id: string } | { doc_id: string };
+  onLabel?: (label: string | null) => void;
+}) {
   const [state, setState] = useState<{ content: unknown } | { error: string } | null>(null);
   const key = 'doc_id' in target ? target.doc_id : target.kb_id;
   useEffect(() => {
@@ -147,7 +205,11 @@ export function ViewPane({ view, target }: { view: ViewDecl; target: { kb_id: st
     setState(null);
     rpc
       .call<{ media_type: string | null; content: unknown }>('views.get', { ...target, view: view.id })
-      .then((res) => alive && setState({ content: res.content }))
+      .then((res) => {
+        if (!alive) return;
+        setState({ content: res.content });
+        if (view.renderer === 'text') onLabel?.(textOf(res.content)?.label ?? null);
+      })
       .catch((err) => alive && setState({ error: errorText(err) }));
     return () => {
       alive = false;

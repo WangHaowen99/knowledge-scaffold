@@ -6,10 +6,10 @@ import { useKbSnapshot } from './useKbSnapshot';
 import { parseKbRoute, resolveKbRoute, type KbRoute } from './route';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
-import MineruSettings from './MineruSettings';
 import { EnrichSection, ParsingSection, WikiSection } from './KbConfigForm';
 import SchemaForm, { schemaDefaults, schemaProblems } from './SchemaForm';
 import SearchTab from './SearchTab';
+import ParserSettings from './ParserSettings';
 import SettingsTab, { useConfigDraft } from './SettingsTab';
 import WikiTab, { forgetWiki } from './WikiTab';
 import { JobsTab, useJobs } from './jobs';
@@ -302,7 +302,7 @@ function Shell() {
   const [reloadKey, setReloadKey] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [mineruOpen, setMineruOpen] = useState(false);
+  const [parsersOpen, setParsersOpen] = useState(false);
   const [connected, setConnected] = useState(rpc.connected);
   const [unavailable, setUnavailable] = useState<{ id: string; label: string; error: string | null }[]>([]);
   const [treeUpload, setTreeUpload] = useState<string | null>(null);
@@ -354,7 +354,7 @@ function Shell() {
     if (!route || !kbs) return undefined;
     let live = true;
     const list = async (kbId: string, q?: string) =>
-      (await rpc.call<{ items: DocumentItem[] }>('docs.list', { kb_id: kbId, q, limit: 200 })).items;
+      (await rpc.call<{ items: DocumentItem[] }>('docs.list', { kb_id: kbId, q, limit: 200, include_summary: false })).items;
     resolveKbRoute(route, kbs, list)
       .then((found) => {
         if (!live) return;
@@ -519,7 +519,7 @@ function Shell() {
         onSelectKb={goKb}
         onSelectFolder={goFolder}
         onCreate={() => setCreating(true)}
-        onMineru={() => setMineruOpen(true)}
+        onParsers={() => setParsersOpen(true)}
         folderMenu={folderMenu}
         reveal={hitMap ? [...hitMap.counts.keys()] : ancestors(folder)}
         hits={hitMap}
@@ -708,7 +708,7 @@ function Shell() {
           setTreeUpload(null);
         }}
       />
-      {mineruOpen ? <MineruSettings onClose={() => setMineruOpen(false)} /> : null}
+      {parsersOpen ? <ParserSettings onClose={() => setParsersOpen(false)} /> : null}
       {creating ? (
         <CreateKbModal
           onClose={() => setCreating(false)}

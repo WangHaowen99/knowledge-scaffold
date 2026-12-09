@@ -183,6 +183,7 @@ def test_image_text_comes_from_mineru(mineru):
     assert fake.polls == {"task-1": 3}
     form = fake.forms[0]
     assert form_field(form, "backend") == "pipeline" and form_field(form, "parse_method") == "ocr"
+    assert form_field(form, "image_analysis") == "true" and form_field(form, "effort") == ""
     assert form_field(form, "return_images") == "false" and form_field(form, "lang_list") == "ch"
     assert b'name="files"; filename="scan.png"' in form
 
@@ -218,6 +219,7 @@ def test_hybrid_backend_falls_back_to_pipeline(mineru):
     result = asyncio.run(parse_file("scan.png", PNG))
     assert result.engine == "mineru-pipeline" and "Gamma" in result.markdown
     assert [form_field(form, "backend") for form in fake.forms] == ["hybrid-auto-engine", "pipeline"]
+    assert [form_field(form, "effort") for form in fake.forms] == ["high", ""]
 
 
 def test_unreachable_mineru_is_retried_later(mineru):
@@ -400,8 +402,8 @@ def test_audio_segments_become_timed_lines(asr):
     assert result.markdown == "合成会议录音第一句。\n第二句 Epsilon。"
     assert result.engine == "asr" and result.metadata == {"asr_model": "synthetic-whisper", "language": "zh"}
     assert [(b.start, b.end, b.locator) for b in result.source_blocks] == [
-        (0, 10, {"type": "audio", "start_ms": 0, "end_ms": 2500}),
-        (11, 23, {"type": "audio", "start_ms": 2500, "end_ms": 5250}),
+        (0, 10, {"type": "audio", "time_start": 0.0, "time_end": 2.5}),
+        (11, 23, {"type": "audio", "time_start": 2.5, "time_end": 5.25}),
     ]
     assert seen["url"] == "https://asr.example.com/v1/audio/transcriptions"
     assert seen["auth"] == f"Bearer {key}"

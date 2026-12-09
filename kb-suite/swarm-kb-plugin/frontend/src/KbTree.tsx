@@ -137,7 +137,7 @@ export interface TreeProps {
   onSelectKb: (id: string) => void;
   onSelectFolder: (path: string) => void;
   onCreate: () => void;
-  onMineru: () => void;
+  onParsers: () => void;
   folderMenu: (node: FolderNode) => { label: string; danger?: boolean; disabled?: boolean; onSelect: () => void }[];
   /** folders to open, e.g. the parents of the selected one */
   reveal: string[];
@@ -173,7 +173,7 @@ export default function KbTree(props: TreeProps) {
       <div className="sidebar-head">
         <span className="sidebar-title">知识库</span>
         <span className="sidebar-actions">
-          <button className="icon-btn sidebar-icon" title="MinerU 解析（对所有知识后端生效）" aria-label="MinerU 解析" onClick={props.onMineru}>
+          <button className="icon-btn sidebar-icon" title="解析组件：MinerU、语音转写、视频理解（对所有知识后端生效）" aria-label="解析组件设置" onClick={props.onParsers}>
             <SlidersHorizontal size={16} />
           </button>
           <button className="icon-btn sidebar-icon" title="新建知识库" aria-label="新建知识库" onClick={props.onCreate}>

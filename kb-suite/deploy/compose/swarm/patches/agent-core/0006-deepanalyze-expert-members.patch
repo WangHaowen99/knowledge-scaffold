@@ -1,0 +1,198 @@
+diff --git a/openjiuwen/agent_teams/agent/agent_configurator.py b/openjiuwen/agent_teams/agent/agent_configurator.py
+index bca1f47..3f5c053 100644
+--- a/openjiuwen/agent_teams/agent/agent_configurator.py
++++ b/openjiuwen/agent_teams/agent/agent_configurator.py
+@@ -203,6 +203,7 @@ def _derive_expert_binding(spec: TeamAgentSpec) -> Any:
+     workspace = base.workspace.root_path if base is not None and base.workspace is not None else None
+     return ExpertBinding(
+         bound_group=bound_agent_group(spec),
++        restrict_to_bound_group=bool(spec.metadata.get("restrict_to_bound_group")),
+         persona_workspace=workspace,
+         persona_language=base.language if base is not None else None,
+     )
+diff --git a/openjiuwen/agent_teams/external/manifest.py b/openjiuwen/agent_teams/external/manifest.py
+index 8355d48..198f2fd 100644
+--- a/openjiuwen/agent_teams/external/manifest.py
++++ b/openjiuwen/agent_teams/external/manifest.py
+@@ -9,7 +9,7 @@ from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
+ from openjiuwen.harness.schema.extension_spec import AgentTemplateSpec
+ from openjiuwen.harness_providers.factory import resolve_provider
+ 
+-_PROVIDER_TO_CLI = {"codex": "codex", "claudecode": "claude"}
++_PROVIDER_TO_CLI = {"codex": "codex", "claudecode": "claude", "deepanalyze": "deepanalyze"}
+ _CONFIG_FIELDS = {
+     "skill_conflict",
+     "system_prompt_mode",
+@@ -37,7 +37,7 @@ def external_cli_agent_spec_from_template(
+         return None
+     provider = runtime.provider_name
+     if provider not in _PROVIDER_TO_CLI:
+-        raise ValueError("runtime.provider_name must be 'codex' or 'claudecode'")
++        raise ValueError("runtime.provider_name must be 'codex', 'claudecode' or 'deepanalyze'")
+     expected_version = resolve_provider(provider).card.implementation_version
+     if runtime.provider_version is not None and runtime.provider_version != expected_version:
+         raise ValueError(
+diff --git a/openjiuwen/agent_teams/rails/team_context.py b/openjiuwen/agent_teams/rails/team_context.py
+index cd992f0..24c973d 100644
+--- a/openjiuwen/agent_teams/rails/team_context.py
++++ b/openjiuwen/agent_teams/rails/team_context.py
+@@ -53,6 +53,8 @@ class ExpertBinding:
+     """
+ 
+     bound_group: Optional["BoundAgentGroup"] = None
++    restrict_to_bound_group: bool = False
++    """Only the user-selected group templates may be spawned when enabled by the host."""
+     persona_workspace: Optional[str] = None
+     persona_language: Optional[str] = None
+     """Language personas render in: the base spec's own, as ``compose_template_member`` uses."""
+diff --git a/openjiuwen/agent_teams/tools/tool_expert.py b/openjiuwen/agent_teams/tools/tool_expert.py
+index 6993dbf..a144052 100644
+--- a/openjiuwen/agent_teams/tools/tool_expert.py
++++ b/openjiuwen/agent_teams/tools/tool_expert.py
+@@ -746,17 +746,24 @@ class ExpertTemplateResolver:
+         catalog: ExpertCatalog,
+         language: str,
+         bound_group: BoundAgentGroup | None = None,
++        restrict_to_bound_group: bool = False,
+         persona_workspace: str | None = None,
+         persona_language: str | None = None,
+     ):
+         self._catalog = catalog
+         self._language = language
+         self._bound_group = bound_group
++        self.restrict_to_bound_group = restrict_to_bound_group
+         self._persona_workspace = persona_workspace
+         self._persona_language = persona_language
+ 
+     async def resolve(self, expert: str, group: str | None) -> ExpertTemplate:
+         """Resolve one expert template; ``ExpertUnavailable`` (model-facing message) when it cannot be."""
++        if self.restrict_to_bound_group:
++            bound_name = self._bound_group.name if self._bound_group is not None else None
++            if bound_name is None or (group is not None and group != bound_name):
++                raise ExpertUnavailable("Select an expert from the bound AgentGroup")
++            group = bound_name
+         if group is not None and expert == LEADER_MEMBER:
+             raise ExpertUnavailable(f"The leader of expert group '{group}' cannot be spawned as a teammate")
+         bound = self._bound_group
+diff --git a/openjiuwen/agent_teams/tools/tool_factory.py b/openjiuwen/agent_teams/tools/tool_factory.py
+index 77ff757..1041c82 100644
+--- a/openjiuwen/agent_teams/tools/tool_factory.py
++++ b/openjiuwen/agent_teams/tools/tool_factory.py
+@@ -173,6 +173,7 @@ def _expert_resolver(catalog: "ExpertCatalog | None", binding: "ExpertBinding |
+         catalog=catalog,
+         language=language,
+         bound_group=binding.bound_group if binding is not None else None,
++        restrict_to_bound_group=binding.restrict_to_bound_group if binding is not None else False,
+         persona_workspace=binding.persona_workspace if binding is not None else None,
+         persona_language=binding.persona_language if binding is not None else None,
+     )
+@@ -491,6 +492,8 @@ def create_team_tools(
+         tool = GroupSendMessageTool(agent_team, t)
+         all_tools[tool.card.name] = tool
+         allowed = allowed | {tool.card.name}
++    if expert_binding is not None and expert_binding.restrict_to_bound_group:
++        allowed = allowed - {"spawn_teammate", "spawn_bridge_agent", "swarmflow"}
+     if exclude_tools:
+         allowed = allowed - exclude_tools
+     tools = [tool for name, tool in all_tools.items() if name in allowed]
+diff --git a/openjiuwen/agent_teams/tools/tool_task.py b/openjiuwen/agent_teams/tools/tool_task.py
+index 2094bb2..cca90e9 100644
+--- a/openjiuwen/agent_teams/tools/tool_task.py
++++ b/openjiuwen/agent_teams/tools/tool_task.py
+@@ -419,6 +419,8 @@ async def _resolve_inline_experts(
+     for spec in tasks:
+         member = spec.get("member")
+         expert = (member.get("expert") or "").strip() if member is not None else ""
++        if member is not None and not expert and getattr(resolver, "restrict_to_bound_group", False):
++            return {}, "This team requires member.expert from the bound AgentGroup; ad hoc members are unavailable"
+         if not expert:
+             continue
+         group = (member.get("group") or "").strip() or None
+diff --git a/tests/unit_tests/agent_teams/external/test_manifest.py b/tests/unit_tests/agent_teams/external/test_manifest.py
+index d6c79dc..f5936d9 100644
+--- a/tests/unit_tests/agent_teams/external/test_manifest.py
++++ b/tests/unit_tests/agent_teams/external/test_manifest.py
+@@ -103,3 +103,24 @@ def test_external_manifest_rejects_explicit_mismatched_provider_version(
+ 
+     with pytest.raises(ValueError, match=f"runtime requires {provider_name}"):
+         external_cli_agent_spec_from_template(template)
++
++
++def test_deepanalyze_template_uses_installed_provider_and_preserves_host_config():
++    from openjiuwen.agent_teams.external.manifest import cli_agent_for_provider, merge_external_cli_config
++    from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
++
++    template = AgentTemplateSpec(
++        agent_card=AgentCard(id="analysis", name="Analysis"),
++        runtime=AgentRuntimeSpec(provider_name="deepanalyze", config={"system_prompt_mode": "append"}),
++    )
++    external = external_cli_agent_spec_from_template(template)
++    assert cli_agent_for_provider("deepanalyze") == "deepanalyze"
++    assert external.cli_agent == "deepanalyze"
++    declared = ExternalCliAgentSpec(cli_agent="deepanalyze", env={"HOST_ONLY": "synthetic"}, cwd="/tmp")
++    merged = merge_external_cli_config(declared, external)
++    assert merged.env == declared.env
++    assert merged.cwd == declared.cwd
++    assert merged.system_prompt_mode == "append"
++    template.runtime.config = {"env": {"OVERRIDE": "synthetic"}}
++    with pytest.raises(ValueError, match="runtime.config cannot set: env"):
++        external_cli_agent_spec_from_template(template)
+diff --git a/tests/unit_tests/agent_teams/tools/test_tool_expert.py b/tests/unit_tests/agent_teams/tools/test_tool_expert.py
+index c94046f..05858b2 100644
+--- a/tests/unit_tests/agent_teams/tools/test_tool_expert.py
++++ b/tests/unit_tests/agent_teams/tools/test_tool_expert.py
+@@ -1414,3 +1414,54 @@ async def test_rejected_batch_rolls_back_external_cli_members(db: TeamDatabase,
+     assert not result.success
+     assert await _member_count(db) == 0
+     assert backend.external_cli_agent_names() == frozenset()
++
++
++@pytest.mark.asyncio
++async def test_mixed_group_spawns_deepanalyze_with_fixed_persona_and_engine(db, catalog, tmp_path):
++    from openjiuwen.agent_teams.experts.bound_group import BoundAgentGroup
++    from openjiuwen.agent_teams.tools.tool_expert import ExpertTemplateResolver, ExpertUnavailable
++
++    # Synthetic experts: the user's group is the only allowed source.
++    group = _group_package(tmp_path / "mixed")
++    manifest = group / "agents" / "cli-member" / "manifest.json"
++    data = json.loads(manifest.read_text())
++    data["runtime"] = {"provider_name": "deepanalyze", "config": {}}
++    manifest.write_text(json.dumps(data))
++    catalog.groups["mixed"] = group
++    declared = ExternalCliAgentSpec(cli_agent="deepanalyze", env={"HOST_ONLY": "synthetic"})
++    backend = _backend(db, declared, dispatch_mode="scheduled")
++    binding = ExpertBinding(bound_group=BoundAgentGroup("mixed"), restrict_to_bound_group=True)
++    tools = _tools(backend, catalog, binding=binding, dispatch_mode="scheduled")
++    assert "spawn_teammate" not in tools
++    assert "swarmflow" not in tools
++    result = await tools["spawn_expert"].invoke({"expert": "cli-member", "member_name": "analysis-1"})
++    assert result.success, result.error
++    row = await backend.get_member("analysis-1")
++    assert get_member_options(row).cli_agent == "deepanalyze"
++    assert "You are cli-member" in row.prompt
++    record = get_member_options(row).agent_template
++    assert record.ref == {"name": "cli-member", "group": "mixed"}
++    assert record.external_cli["cli_agent"] == "deepanalyze"
++    assert record.external_cli["env"] == {"HOST_ONLY": "synthetic"}
++    rejected = await tools["spawn_expert"].invoke({"expert": "finance", "group": "*", "member_name": "outside"})
++    assert not rejected.success
++    assert not await backend.member_exists("outside")
++
++
++@pytest.mark.asyncio
++async def test_mixed_group_inline_member_requires_bound_expert(db, catalog, tmp_path):
++    from openjiuwen.agent_teams.experts.bound_group import BoundAgentGroup
++    from openjiuwen.agent_teams.tools.tool_factory import _expert_resolver
++    from openjiuwen.agent_teams.tools.tool_task import _resolve_inline_experts
++
++    catalog.groups["mixed"] = _group_package(tmp_path / "mixed")
++    binding = ExpertBinding(bound_group=BoundAgentGroup("mixed"), restrict_to_bound_group=True)
++    resolver = _expert_resolver(catalog, binding, language="en")
++    tasks = [{"title": "Synthetic task", "member": {"member_name": "ad-hoc", "cli_agent": "deepanalyze"}}]
++    _, error = await _resolve_inline_experts(tasks, resolver)
++    assert "member.expert" in error
++    templates, error = await _resolve_inline_experts([
++        {"title": "Synthetic task", "member": {"member_name": "clip-1", "expert": "clip"}}
++    ], resolver)
++    assert error is None
++    assert templates["clip-1"].ref.group == "mixed"

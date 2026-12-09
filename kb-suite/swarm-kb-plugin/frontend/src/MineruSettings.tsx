@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { loadBackends } from './backend';
 import {
   EMPTY,
   MODES,
   backendRow,
   cardVerdict,
+  connectivityToast,
   deploymentUrl,
   initialSetting,
   modeVerdict,
@@ -31,7 +33,7 @@ const ADDRESS_HINT = '同一台机器上的 MinerU 填 http://host.docker.intern
  * address) without asking MinerU anything; 测试 checks the connection and the chosen mode, picking a mode
  * checks it once, and results are kept until run again. The backends' own states load beside it.
  */
-export default function MineruSettings({ onClose }: { onClose: () => void }) {
+export default function MineruSettings({ onClose, head }: { onClose: () => void; head?: ReactNode }) {
   const notify = useToast();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [form, setForm] = useState<MineruSetting>(EMPTY);
@@ -103,6 +105,8 @@ export default function MineruSettings({ onClose }: { onClose: () => void }) {
     try {
       const found = await rpc.call<Connectivity>('mineru.test', { api_url: address });
       keep(address, (r) => ({ ...r, connectivity: { tested_at: found.tested_at, backends: found.backends } }));
+      const toast = connectivityToast(found.backends);
+      notify(toast.text, !toast.ok);
     } catch (err) {
       notify(errorText(err), true);
     } finally {
@@ -117,6 +121,8 @@ export default function MineruSettings({ onClose }: { onClose: () => void }) {
       setOverview({ ...data, checks: records });
       setForm(data.saved ?? form);
       setStatuses(data.backends);
+      // the file types a backend takes follow this setting (PDF, Office and images once MinerU is on)
+      await loadBackends(true);
       const failed = data.backends.filter((b) => b.supported && b.error);
       notify(failed.length ? `已保存，${failed.map((b) => b.label).join('、')} 没有采用：${failed[0].error}` : '已保存，对所有知识后端生效', failed.length > 0);
     } catch (err) {
@@ -132,6 +138,7 @@ export default function MineruSettings({ onClose }: { onClose: () => void }) {
   return (
     <Modal
       title="MinerU 解析"
+      head={head}
       width={640}
       className="mineru-modal"
       onClose={onClose}

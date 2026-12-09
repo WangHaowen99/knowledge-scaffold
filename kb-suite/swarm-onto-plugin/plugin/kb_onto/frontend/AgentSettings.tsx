@@ -60,6 +60,8 @@ export function AgentSettings() {
     } catch (err) { setError(err instanceof Error ? err.message : '状态未能保存'); }
     finally { setBusy(''); }
   };
+  // before the first answer arrives the rows hold no value of their own
+  const unread = error ? '暂时无法读取' : '读取中…';
   return <div className="kbo-settings" data-testid="kb-suite-agent-settings">
     <section>
       <div className="kbo-setting-heading"><h2>三方智能体</h2>
@@ -74,17 +76,17 @@ export function AgentSettings() {
       <div className="kbo-setting-heading"><h2>共用设置</h2></div>
       <div className="kbo-setting-card">
         <button type="button" className="kbo-setting-link" onClick={() => window.dispatchEvent(new CustomEvent('jiuwen:settings-module', { detail: 'models' }))}>
-          <b>模型</b><span>{data?.model.name || '未设置'}<i>›</i></span>
+          <b>模型</b><span>{data ? data.model.name || '未设置' : unread}<i>›</i></span>
         </button>
         <button type="button" className="kbo-setting-link" onClick={() => setPanel('knowledge')}>
-          <b>知识</b><span>{data ? `${count(data.knowledge.kbs, '个知识库')} · ${count(data.knowledge.packages, '个本体包')}` : '读取中…'}<i>›</i></span>
+          <b>知识</b><span>{data ? `${count(data.knowledge.kbs, '个知识库')} · ${count(data.knowledge.packages, '个本体包')}` : unread}<i>›</i></span>
         </button>
         <button type="button" className="kbo-setting-link" disabled={!data?.datasources.available}
           onClick={() => openConnectorTab(CONNECTOR_TAB_KEY)}>
-          <b>数据源</b><span>{data?.datasources.available ? count(data.datasources.connectors, '个连接器') : '暂未启用'}<i>›</i></span>
+          <b>数据源</b><span>{!data ? unread : data.datasources.available ? count(data.datasources.connectors, '个连接器') : '暂未启用'}<i>›</i></span>
         </button>
-        <button type="button" className="kbo-setting-link" onClick={() => setPanel('sandbox')}>
-          <b>沙箱</b><span>{data?.sandbox.enabled ? '已开启' : '未开启'}<i>›</i></span>
+        <button type="button" className="kbo-setting-link" disabled={!data} onClick={() => setPanel('sandbox')}>
+          <b>沙箱</b><span>{!data ? unread : data.sandbox.enabled ? '已开启' : '未开启'}<i>›</i></span>
         </button>
       </div>
       <p className="kbo-setting-caption">知识资源按当前账号权限提供。DeepAnalyze 使用引擎配置的模型{data?.model.deepanalyze ? `（${data.model.deepanalyze}）` : ''}。</p>

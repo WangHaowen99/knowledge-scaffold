@@ -74,7 +74,8 @@
           "documents.export",
           "folders",
           "folders.delete",
-          "mineru.settings"
+          "mineru.settings",
+          "media.settings"
         ]
       }
     },
@@ -235,20 +236,53 @@
             "enum": [
               "timeline",
               "table",
-              "kv"
+              "kv",
+              "text",
+              "image_info"
+            ]
+          },
+          "slot": {
+            "description": "文档视图不单独占页签：content 是正文页签的另一种格式（页面显示为格式切换），file 显示在原件预览下方",
+            "enum": [
+              "content",
+              "file"
+            ]
+          },
+          "base_label": {
+            "description": "slot 为 content 时，正文本身那一格的名称（如 MD）",
+            "type": "string"
+          },
+          "after": {
+            "description": "文档视图的页签排在正文页签之后（缺省排在摘要和正文之间）",
+            "enum": [
+              "content"
             ]
           }
         }
       }
     },
+    "hide_tabs": {
+      "type": "array",
+      "description": "文档详情里不显示的页签：chunks（分块）、info（解析信息）",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "chunks",
+          "info"
+        ]
+      }
+    },
     "tab_labels": {
       "type": "object",
-      "description": "文档详情里摘要（summary）和正文（content）页签的名称，后端有自己的叫法时声明",
+      "description": "文档详情里摘要（summary）、正文（content）和原件（file）页签的名称，后端有自己的叫法时声明",
       "properties": {
         "summary": {
           "type": "string"
         },
         "content": {
+          "type": "string"
+        },
+        "file": {
           "type": "string"
         }
       },

@@ -16,8 +16,8 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from .. import (
-    __version__, auth, db, documents, folders, jobs, kb_config, mineru_settings, pipeline, profile, questions,
-    retrieval, storage,
+    __version__, auth, db, documents, folders, jobs, kb_config, media_check, media_settings, mineru_settings, pipeline,
+    profile, questions, retrieval, storage,
 )
 from .. import text_structure
 from ..config import get_settings
@@ -128,7 +128,7 @@ CAPABILITY_FEATURES = (
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url",
     "documents.delete", "documents.reprocess", "documents.cancel", "documents.file", "content.L2",
     "wiki.read", "wiki.write", "questions", "profile", "config.meta", "tools.da",
-    "grep", "content.structure", "uploads", "mineru.settings", "folders", "folders.delete",
+    "grep", "content.structure", "uploads", "mineru.settings", "media.settings", "folders", "folders.delete",
 )
 
 
@@ -176,6 +176,51 @@ async def test_mineru(request: Request, caller: Caller = Depends(need(auth.CAP_M
     except mineru_settings.SettingError as exc:
         raise _setting_error(exc) from exc
     return await mineru_settings.probe(url)
+
+
+# ---- the deployment's speech-to-text and video-understanding settings (contract 9.10) -----------------
+
+
+def _media_kind(kind: str) -> str:
+    try:
+        return media_settings.check_kind(kind)
+    except media_settings.SettingError as exc:
+        raise documents.DocumentError(404, "not_found", str(exc)) from exc
+
+
+@router.get("/media/{kind}")
+async def get_media(kind: str, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    return await media_settings.view(await media_settings.current(_media_kind(kind)))
+
+
+@router.put("/media/{kind}")
+async def put_media(kind: str, request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    kind = _media_kind(kind)
+    try:
+        setting = media_settings.check_setting(kind, await request.json())
+    except media_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    return await media_settings.view(await media_settings.save(kind, setting))
+
+
+@router.post("/media/{kind}/test")
+async def test_media(kind: str, request: Request, caller: Caller = Depends(need(auth.CAP_MANAGE))) -> dict:
+    """One real call made the way parsing makes it (a 1 s silence, or a small image); nothing is saved."""
+
+    kind = _media_kind(kind)
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise documents.DocumentError(400, "bad_request", "请求体必须是对象")
+    try:
+        url = media_settings.check_url(body.get("api_url"), media_settings.KINDS[kind])
+    except media_settings.SettingError as exc:
+        raise _setting_error(exc) from exc
+    key = body.get("api_key") if isinstance(body.get("api_key"), str) else ""
+    if key == media_settings.MASK:
+        key = (await media_settings.current(kind)).api_key
+    model = str(body.get("model") or "").strip()[:media_settings.MAX_MODEL_CHARS]
+    service = media_settings.MediaService(kind, True, url, model, key, "settings")
+    return await media_check.check(service)
 
 
 @router.get("/me")

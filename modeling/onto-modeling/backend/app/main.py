@@ -152,6 +152,9 @@ async def workspace_error_handler(request: Request, exc: WorkspaceError):
     conflict = getattr(exc, "conflict", None)  # 同名冲突：候选名随错误带给前端
     if conflict:
         content["conflict"] = conflict
+    revision = getattr(exc, "revision", None)
+    if revision:
+        content["revision"] = revision
     return JSONResponse(status_code=exc.status, content=content)
 
 

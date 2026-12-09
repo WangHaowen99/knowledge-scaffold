@@ -162,6 +162,13 @@ public final class LfServer {
             respond(ex, 400, map("error", "runtimeConfig.version unsupported"));
             return;
         }
+        Engine.ModelOverride modelOverride;
+        try {
+            modelOverride = parseModelOverride(runtime.get("modelConfig"));
+        } catch (IllegalArgumentException failure) {
+            respond(ex, 400, map("error", failure.getMessage()));
+            return;
+        }
         Optional<LfTask> started = registry.tryStart(sessionId);
         if (started.isEmpty()) {
             busy(ex);
@@ -173,7 +180,8 @@ public final class LfServer {
                 strings(asMap(body.get("scope")).get("kbIds")),
                 maps(runtime.get("mcpServers")),
                 body.get("maxTurns") instanceof Number n ? n.intValue() : null,
-                registry.history(sessionId));
+                registry.history(sessionId),
+                modelOverride);
         runs.submit(() -> {
             try {
                 engine.run(task, request);
@@ -322,6 +330,22 @@ public final class LfServer {
         return value == null ? "" : String.valueOf(value).trim();
     }
 
+    private static Engine.ModelOverride parseModelOverride(Object raw) {
+        Map<String, Object> map = asMap(raw);
+        if (map.isEmpty()) {
+            return null;
+        }
+        Engine.ModelOverride override = new Engine.ModelOverride(
+                text(map.get("provider")),
+                text(map.get("baseUrl")),
+                text(map.get("apiKey")),
+                text(map.get("model")),
+                map.get("temperature") instanceof Number n ? n.doubleValue() : null,
+                map.get("topP") instanceof Number n ? n.doubleValue() : null,
+                map.get("maxTokens") instanceof Number n ? n.intValue() : null);
+        override.validate();
+        return override;
+    }
     private static java.util.concurrent.ThreadFactory daemon(String prefix) {
         return runnable -> {
             Thread thread = Executors.defaultThreadFactory().newThread(runnable);

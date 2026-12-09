@@ -90,6 +90,17 @@ def test_document_detail_asks_for_counts(call: Any) -> None:
     assert call.gateway.requests[-1].url.params["counts"] == "true"
 
 
+def test_document_list_can_skip_summaries_without_changing_the_default(call: Any) -> None:
+    """Synthetic list requests keep optional summaries off the first document paint."""
+    call.gateway.routes[("GET", "/v1/kbs/synthetic-kb/documents")] = reply(200, json={"items": [], "total": 0})
+    call("docs.list", {"kb_id": "synthetic-kb", "include_summary": False})
+    assert call.gateway.requests[-1].url.params["include_summary"] == "false"
+    call("docs.list", {"kb_id": "synthetic-kb"})
+    assert "include_summary" not in call.gateway.requests[-1].url.params
+    call("docs.list", {"kb_id": "synthetic-kb", "include_summary": True})
+    assert "include_summary" not in call.gateway.requests[-1].url.params
+
+
 def test_action_forwards_params(call: Any) -> None:
     call.gateway.routes[("POST", "/v1/kbs/da-1/actions/rebuild_index")] = reply(
         200, json={"job": {"id": "da-job-1", "status": "queued"}})
@@ -250,3 +261,21 @@ def test_mineru_setting_goes_to_the_gateway(call: Any, ext: Any) -> None:
     call.gateway.routes[("POST", "/v1/mineru/check")] = echo_json
     assert call("mineru.check", {"api_url": "https://mineru.example.com:8000", "mode": "vlm"}) == {
         "api_url": "https://mineru.example.com:8000", "mode": "vlm", "fresh": False}
+
+
+def test_media_settings_go_to_the_gateway_per_kind(call: Any, ext: Any) -> None:
+    call.gateway.routes[("GET", "/v1/media/asr")] = reply(200, json={"kind": "asr", "saved": None, "backends": []})
+    call.gateway.routes[("GET", "/v1/media/video/status")] = reply(200, json={"backends": []})
+    call.gateway.routes[("PUT", "/v1/media/video")] = echo_json
+    call.gateway.routes[("POST", "/v1/media/asr/test")] = echo_json
+    assert call("media.get", {"kind": "asr"}) == {"kind": "asr", "saved": None, "backends": []}
+    assert call("media.status", {"kind": "video"}) == {"backends": []}
+    setting = {"enabled": True, "api_url": "", "model": "vision-model", "api_key": "******"}
+    assert call("media.put", {"kind": "video", **setting, "extra": "dropped"}) == setting
+    assert call("media.test", {"kind": "asr", "api_url": "https://asr.example.com", "model": "whisper-1"}) == {
+        "api_url": "https://asr.example.com", "api_key": "", "model": "whisper-1"}
+    for bad in ({"kind": "music"}, {"kind": "../mineru"}, {}):
+        with pytest.raises(ext.RpcError):
+            call("media.get", bad)
+    with pytest.raises(ext.RpcError):
+        call("media.put", {"kind": "asr", "enabled": "yes"})
