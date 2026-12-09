@@ -15,7 +15,8 @@ from kb_auth.jws import JwsError, b64url, b64url_decode, parse_jwks, verify
 PASSWORD = secrets.token_urlsafe(12)
 WRONG = secrets.token_urlsafe(12)
 ADMIN_TOKEN = secrets.token_urlsafe(16)
-NEW_PASSWORD = f"A1!{secrets.token_urlsafe(12)}"
+SYNC_KEY = secrets.token_urlsafe(12)
+ROTATED_VALUE = secrets.token_urlsafe(12)
 
 
 class Clock:
@@ -133,7 +134,7 @@ def env(tmp_path):
         tenant="tenant-a",
         auth_server_admin_token=ADMIN_TOKEN,
         authz_url="https://authz.example.com",
-        authz_sync_key="sync-secret",
+        authz_sync_key=SYNC_KEY,
     )
     directory = AuthServer(
         "https://ks-auth.example.com",
@@ -309,8 +310,8 @@ def test_register_optional_email_auto_login_and_sync_trigger(env):
     resp = client.post("/auth/register", data={
         "username": "charlie",
         "email": "",
-        "password": NEW_PASSWORD,
-        "confirm_password": NEW_PASSWORD,
+        "password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
         "next": "/chat",
     })
     assert resp.status_code == 303 and resp.headers["location"] == "/chat"
@@ -324,8 +325,8 @@ def test_register_disabled_returns_403(env):
     assert client.get("/auth/register").status_code == 403
     resp = client.post("/auth/register", data={
         "username": "charlie",
-        "password": NEW_PASSWORD,
-        "confirm_password": NEW_PASSWORD,
+        "password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
     })
     assert resp.status_code == 403
 
@@ -340,8 +341,8 @@ def test_setup_initial_admin_redirects_and_closes_after_creation(env):
     resp = client.post("/auth/setup", data={
         "username": "firstadmin",
         "email": "admin@example.com",
-        "password": NEW_PASSWORD,
-        "confirm_password": NEW_PASSWORD,
+        "password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
     })
     assert resp.status_code == 303 and resp.headers["location"] == "/"
     assert assertion(client, clock)["roles"] == ["kb-admin", "swarm-admin"]
@@ -358,18 +359,18 @@ def test_change_password_revokes_session_and_requires_relogin(env):
 
     mismatch = client.post("/auth/password", data={
         "old_password": PASSWORD,
-        "new_password": NEW_PASSWORD,
+        "new_password": ROTATED_VALUE,
         "confirm_password": WRONG,
     })
     assert mismatch.status_code == 400 and "不一致" in mismatch.text
 
     ok = client.post("/auth/password", data={
         "old_password": PASSWORD,
-        "new_password": NEW_PASSWORD,
-        "confirm_password": NEW_PASSWORD,
+        "new_password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
     })
     assert ok.status_code == 303 and "notice=updated" in ok.headers["location"]
     assert client.get("/auth/verify").status_code == 401
     assert login(client, username="alice", secret=PASSWORD).status_code == 401
-    assert login(client, username="alice", secret=NEW_PASSWORD).status_code == 303
+    assert login(client, username="alice", secret=ROTATED_VALUE).status_code == 303
 

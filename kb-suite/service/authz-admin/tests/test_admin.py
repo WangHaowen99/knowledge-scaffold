@@ -749,9 +749,10 @@ def test_platform_user_management_and_sync() -> None:
     client, resp = _login_client(mock)
     assert resp.status_code == 200
 
+    bob_secret = secrets.token_hex(8)
     created = client.post(
         "/api/users",
-        json={"username": "bob", "password": "BobPassword123!", "role": "user", "email": "bob@example.com"},
+        json={"username": "bob", "password": bob_secret, "role": "user", "email": "bob@example.com"},
         headers=CSRF,
     )
     assert created.status_code == 201

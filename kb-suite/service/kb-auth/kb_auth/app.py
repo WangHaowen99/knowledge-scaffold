@@ -45,7 +45,7 @@ from .jws import SigningKey, b64url, b64url_decode
 logger = logging.getLogger("kb_auth")
 
 COOKIE = "kbs_session"
-CREDENTIAL_POLICY_HINT = "至少 8 位，需同时包含大写字母、小写字母、数字、特殊字符中的至少 3 类，且不能包含用户名。"
+FORM_COMPLEXITY_HINT = "至少 8 位，需同时包含大写字母、小写字母、数字、特殊字符中的至少 3 类，且不能包含用户名。"
 
 
 class Settings(BaseSettings):
@@ -397,7 +397,7 @@ def create_app(
             f'<input name="email" type="email" autocomplete="email" placeholder="name@example.com（可留空）" '
             f'value="{email_esc}"></div>'
             f'<div class="field"><label>密码</label>{pw_field}'
-            f'<p class="hint">{CREDENTIAL_POLICY_HINT}</p></div>'
+            f'<p class="hint">{FORM_COMPLEXITY_HINT}</p></div>'
             f'<div class="field"><label>确认密码</label>{confirm_field}</div>'
             f'<input type="hidden" name="next" value="{next_esc}">'
             '<button class="primary" type="submit">注册并登录</button>'
@@ -438,7 +438,7 @@ def create_app(
             f'<input name="email" type="email" autocomplete="email" placeholder="admin@example.com（可留空）" '
             f'value="{email_esc}"></div>'
             f'<div class="field"><label>管理员密码</label>{pw_field}'
-            f'<p class="hint">{CREDENTIAL_POLICY_HINT}</p></div>'
+            f'<p class="hint">{FORM_COMPLEXITY_HINT}</p></div>'
             f'<div class="field"><label>确认密码</label>{confirm_field}</div>'
             '<button class="primary" type="submit">创建管理员并登录</button>'
             "</form>"
@@ -469,7 +469,7 @@ def create_app(
             '<form method="post" action="/auth/password">'
             f'<div class="field"><label>当前密码</label>{old_field}</div>'
             f'<div class="field"><label>新密码</label>{new_field}'
-            f'<p class="hint">{CREDENTIAL_POLICY_HINT}</p></div>'
+            f'<p class="hint">{FORM_COMPLEXITY_HINT}</p></div>'
             f'<div class="field"><label>确认新密码</label>{confirm_field}</div>'
             '<button class="primary" type="submit">修改密码</button>'
             "</form>"
