@@ -44,9 +44,11 @@ _SUBAGENT_MODEL_ENV = frozenset({
 def _check_cli_model_policy(path: str, mtime_ns: int, size: int) -> None:
     """Cache by executable identity; older CLIs may silently ignore FORCE."""
     try:
-        result = subprocess.run(
+        # The executable is resolved from deployment config or the bundled SDK;
+        # only the fixed --version argument is passed, without shell parsing.
+        result = subprocess.run(  # NOSONAR(S4721): reviewed CLI version probe, no user command input.
             [path, "--version"], capture_output=True, text=True,
-            timeout=10, check=True,
+            timeout=10, check=True, shell=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError("无法核实 Claude CLI 版本，子 Agent 模型约束未启动") from exc

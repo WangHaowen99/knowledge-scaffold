@@ -85,7 +85,15 @@ def test_settings_read_failure_prevents_unconstrained_connection(isolated, monke
 ])
 def test_cli_compatibility_fails_closed(monkeypatch, output, accepted):
     claude._check_cli_model_policy.cache_clear()
-    monkeypatch.setattr(claude.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=output))
+
+    def probe(args, **kwargs):
+        assert args == ["/synthetic/cli", "--version"]
+        assert kwargs["shell"] is False
+        assert kwargs["timeout"] == 10
+        assert kwargs["check"] is True
+        return SimpleNamespace(stdout=output)
+
+    monkeypatch.setattr(claude.subprocess, "run", probe)
     if accepted:
         claude._check_cli_model_policy("/synthetic/cli", 1, 1)
     else:
