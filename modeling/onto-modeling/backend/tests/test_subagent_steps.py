@@ -12,6 +12,16 @@ from test_conversations import _write_history, conv_env  # noqa: F401 - 夹具
 SUB = {"task_id": "call-9", "tool_use_id": "call-9", "description": "", "agent_type": "general-purpose"}
 
 
+def test_details_preserve_long_process_text_while_live_payload_stays_short():
+    full = "合成过程说明" * 600
+    record = {"type": "subagent_activity", **SUB, "step_id": "long", "kind": "text", "ts": 1,
+              "text": full[:1800] + "…", "truncated": True, "full_text": full}
+    _task, steps = subagents.steps_of([record], "call-9")
+    assert steps[0]["text"] == full and not steps[0].get("truncated")
+    live = timeline.payload(record)[1]["step"]
+    assert len(live["text"]) <= 1800 and live["truncated"]
+
+
 def history() -> list[dict]:
     return [
         {"type": "user_message", "text": "检查", "ts": 99.0},

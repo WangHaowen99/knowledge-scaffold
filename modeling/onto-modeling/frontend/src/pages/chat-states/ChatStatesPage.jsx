@@ -1,6 +1,6 @@
 // 对话卡片与状态（设计稿 chat-states）：工作台对话里每种卡片和状态的说明页。
 // 每个小样都用工作台同一套组件渲染：示例事件先过对话状态机，再交给时间线组件，按钮只做演示提示。
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useProject } from '../../app/context.js';
 import { navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
@@ -99,6 +99,7 @@ const TONE = { blue: { background: 'var(--b50)', color: 'var(--blue)' }, indigo:
 
 export default function ChatStatesPage() {
   const { pid } = useProject();
+  const [subagentPanel, setSubagentPanel] = useState(null);
   const items = [
     <Item key={1} n={1} title="会话切换菜单" feat="新建 · 续聊 · 重命名 · 删除" headProps={{ convOn: true }}>
       <ConversationMenu items={S.CONVERSATIONS} cid="c1" running className="" initialRenaming="c3" demoTitle="资料分析答疑" initialDeleting={S.CONVERSATIONS[1]} showOpsFor="c2" ops={{ create: demo(), rename: demo(), remove: demo(), switch: demo() }} />
@@ -223,7 +224,7 @@ export default function ChatStatesPage() {
   return (
     <ShellP active="chat-states">
       <ActionsCtx.Provider value={DEMO_ACTIONS}>
-        <WbCtx.Provider value={{ pid, cid: 'c1', entries: {} }}>
+        <WbCtx.Provider value={{ pid, cid: 'c1', entries: {}, subagentPanel, setSubagentPanel }}>
           <PageHead
             eyebrow="工作台 · 对话"
             title="对话卡片与状态"

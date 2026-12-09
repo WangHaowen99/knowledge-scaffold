@@ -56,6 +56,60 @@ export function backoffDelay(attempt, retryMs = DEFAULT_RETRY_MS) {
 }
 
 /**
+ * 管理当前页面创建的事件流：后台标签暂停连接，回到前台后按各自的 last id 续接。
+ * 释放后台标签的同源连接，避免多个标签的 SSE 挤占普通 API 请求。
+ */
+export function createVisibleStreamManager({ target = globalThis.document, createStream = (options) => new EventStream(options) } = {}) {
+  const streams = new Map();
+  let visible = target?.visibilityState !== 'hidden';
+  let disposed = false;
+
+  const onVisibilityChange = () => {
+    const nextVisible = target?.visibilityState !== 'hidden';
+    if (visible === nextVisible) return;
+    visible = nextVisible;
+    streams.forEach((entry, stream) => {
+      if (visible) stream.start();
+      else { entry.resuming = true; stream.stop(); }
+    });
+  };
+  target?.addEventListener?.('visibilitychange', onVisibilityChange);
+
+  return {
+    open(options) {
+      if (disposed) return () => {};
+      const entry = { resuming: !visible };
+      const stream = createStream({
+        ...options,
+        onStatus(status) {
+          options.onStatus?.(status);
+          if (status === 'open' && entry.resuming) {
+            entry.resuming = false;
+            options.onResume?.();
+          }
+        },
+      });
+      let active = true;
+      streams.set(stream, entry);
+      if (visible) stream.start();
+      return () => {
+        if (!active) return;
+        active = false;
+        streams.delete(stream);
+        stream.stop();
+      };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      target?.removeEventListener?.('visibilitychange', onVisibilityChange);
+      streams.forEach((entry, stream) => stream.stop());
+      streams.clear();
+    },
+  };
+}
+
+/**
  * 一条事件流连接。
  * @param {object} o
  * @param {'conversation'|'project'|'user'|'logs'} o.kind
@@ -77,6 +131,7 @@ export class EventStream {
     this.attempt = 0;
     this.retryMs = DEFAULT_RETRY_MS;
     this.stopped = true;
+    this.failed = false;
     this.timers = o.timers || globalThis;
     this.heartbeatMs = o.heartbeatMs || HEARTBEAT_TIMEOUT_MS;
     this.ctrl = null;
@@ -85,7 +140,7 @@ export class EventStream {
   }
 
   start() {
-    if (!this.stopped) return;
+    if (!this.stopped || this.failed) return;
     this.stopped = false;
     this.connect();
   }
@@ -111,7 +166,9 @@ export class EventStream {
     if (this.watchdog) this.timers.clearTimeout(this.watchdog);
     this.watchdog = this.timers.setTimeout(() => {
       // 45 秒没有任何帧：判定断线
-      this.ctrl?.abort();
+      const ctrl = this.ctrl;
+      this.ctrl = null;
+      ctrl?.abort();
       this.scheduleReconnect();
     }, this.heartbeatMs);
   }
@@ -136,15 +193,22 @@ export class EventStream {
     if (token) headers.Authorization = `Bearer ${token}`;
     if (this.lastId != null && this.kind !== 'conversation') headers['Last-Event-ID'] = String(this.lastId);
     let res;
+    // 连接排队、响应头迟迟未到时也要有超时，不能只监测已经打开的流。
+    this.armWatchdog();
     try {
       res = await this.o.fetchImpl(this.o.url(resumeQuery(this.kind, this.lastId)), { headers, signal: ctrl.signal });
     } catch {
       if (ctrl === this.ctrl) this.scheduleReconnect();
       return;
     }
-    if (ctrl !== this.ctrl || this.stopped) return;
+    if (ctrl !== this.ctrl || this.stopped) {
+      await res.body?.cancel().catch(() => {});
+      return;
+    }
     if (!res.ok) {
-      await this.handleOpenError(res);
+      await res.body?.cancel().catch(() => {});
+      if (ctrl !== this.ctrl || this.stopped) return;
+      await this.handleOpenError(res, ctrl);
       return;
     }
     this.attempt = 0;
@@ -175,19 +239,21 @@ export class EventStream {
     if (ctrl === this.ctrl && !this.stopped) this.scheduleReconnect();
   }
 
-  async handleOpenError(res) {
+  async handleOpenError(res, ctrl) {
     if (res.status === 401) {
       const ok = await this.o.refresh?.();
+      // 令牌刷新期间可能已切换标签并建立新连接；旧请求不能关闭新流。
+      if (ctrl !== this.ctrl || this.stopped) return;
       if (ok) { this.scheduleReconnect(true); return; }
-      this.stopped = true;
-      this.clearTimers();
+      this.stop();
+      this.failed = true;
       this.status('failed');
       this.o.onAuthRequired?.({ status: 401 });
       return;
     }
     if (res.status === 403 || res.status === 404) {
-      this.stopped = true;
-      this.clearTimers();
+      this.stop();
+      this.failed = true;
       this.status('failed');
       return;
     }

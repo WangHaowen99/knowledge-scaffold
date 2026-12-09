@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SUB_STEPS_MAX, applyEvents, initialConversation } from '../src/state/conversation.js';
 import {
-  fmtElapsed, outcome, panelHead, panelSteps, stepTime, summaryParts, thinkingText,
+  fmtElapsed, outcome, panelHead, panelSteps, processSteps, relatedReports, stepDetailHint, stepTime, summaryParts, thinkingText,
 } from '../src/pages/workbench/subagentModel.js';
 
 let n = 0;
@@ -106,7 +106,24 @@ test('结果：第一行是结论（卡片第二行只放它），其后每行�
   });
   assert.deepEqual(outcome('done', summary).details, summaryParts(summary).details);
   assert.deepEqual(summaryParts(null), { head: '', details: [] });
+  assert.equal(stepDetailHint({ text: '合成'.repeat(400), truncated: true }),
+    '此过程记录已达到保存上限，可通过下方报告入口查看检查结果');
   assert.deepEqual(outcome('done', null), { tone: 'green', label: '结果', text: '已完成，结果交回给助手', details: [] });
+});
+
+test('full fetched process survives short live updates; duplicate final text appears once', () => {
+  const text = '合成详细结果'.repeat(160);
+  const steps = panelSteps([{ id: 'say', kind: 'text', text }], [{ id: 'say', kind: 'text', text: text.slice(0, 180), truncated: true }]);
+  assert.equal(steps[0].text, text);
+  assert.deepEqual(processSteps(steps, text), []);
+  assert.equal(processSteps(steps, '不同结论').length, 1);
+});
+
+test('report links include reports created after the task started and matching its type', () => {
+  const reports = [{ id: 'old', type: 'semantic', at: iso(0) }, { id: 'current', type: 'semantic', at: iso(5) },
+    { id: 'other', type: 'rule', at: iso(6) }];
+  assert.deepEqual(relatedReports(reports, iso(2), '语义检查').map((r) => r.id), ['current']);
+  assert.deepEqual(relatedReports(reports, null, '语义检查'), []);
 });
 
 test('思考中：按开始时刻算想了多久，有输出 token 时一起说', () => {

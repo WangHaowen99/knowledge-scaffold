@@ -461,6 +461,8 @@ export default function WorkbenchPage({ route }) {
   const [usage, setUsage] = useState(null);
   const [suggestions, setSuggestions] = useState(null);
   const [opened, setOpened] = useState(null);
+  const [subagentPanel, setSubagentPanel] = useState(null);
+  useEffect(() => setSubagentPanel(null), [pid, cid]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const ab = useAutobuild({ pid, cid, list });
@@ -862,8 +864,8 @@ export default function WorkbenchPage({ route }) {
       (it.entry_links || it.card?.entry_links || []).forEach((r) => { entries[r.name] = r; });
       if (it.card?.entry) entries[it.card.entry.name] = it.card.entry;
     });
-    return { pid, cid, entries, plugin };
-  }, [pid, cid, plugin, state.order, state.items]);
+    return { pid, cid, entries, plugin, subagentPanel, setSubagentPanel };
+  }, [pid, cid, plugin, state.order, state.items, subagentPanel]);
 
   const head = (
     <div className="wx-head" ref={headRef}>
@@ -974,7 +976,6 @@ export default function WorkbenchPage({ route }) {
                 onAssistant={(text) => send({ text })}
                 onRerun={() => { setRDialog(null); startNodeAndTell('core.reconcile', { page: 'wb-l2', label: '数据表对照' }); }}
                 onSupply={() => navigate(pagePath('resources', pid), { open: 'upload', purpose: 'schema' })}
-                onPublish={() => navigate(pagePath('publish', pid))}
               />
             </Suspense>
           ) : null}

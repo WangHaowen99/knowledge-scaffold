@@ -39,3 +39,18 @@ def test_notice_counts_change_and_clear_with_the_report(monkeypatch):
     assert schema_reconcile.notices(Path("."), required_done=True) == []
     monkeypatch.setattr(schema_reconcile, "read_result", lambda root: None)
     assert schema_reconcile.notices(Path("."), required_done=True) == []
+
+
+def test_validation_notice_links_to_an_unresolved_report_and_clears_after_handling(tmp_path):
+    from app.services.flow.view import _validation_notices
+
+    folder = tmp_path / "reports"
+    folder.mkdir()
+    report = folder / "synthetic.md"
+    report.write_text("# Synthetic check\n- [ ] Synthetic unresolved issue\n", encoding="utf-8")
+    nodes = [{"id": "core.validate", "state": "ready"}]
+    notices = _validation_notices(tmp_path, nodes)
+    assert notices[0]["count"] == 1 and "校验尚未完成" in notices[0]["text"]
+    assert notices[0]["actions"][0]["params"] == {"report": "synthetic"}
+    report.write_text("# Synthetic check\n- [x] Synthetic resolved issue\n", encoding="utf-8")
+    assert _validation_notices(tmp_path, nodes) == []

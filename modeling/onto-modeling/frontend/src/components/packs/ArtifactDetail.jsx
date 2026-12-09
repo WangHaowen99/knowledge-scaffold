@@ -19,7 +19,13 @@ export default function ArtifactDetail({ type, artifact, onClose }) {
   const [art, setArt] = useState(null);
   const [error, setError] = useState(null);
   useEffect(() => {
-    api.artifact(pid, type.type, artifact.key, artifactQuery(artifact, type.type, artifact.key)).then(setArt).catch(setError);
+    let alive = true;
+    setArt(null);
+    setError(null);
+    api.artifact(pid, type.type, artifact.key, artifactQuery(artifact, type.type, artifact.key))
+      .then((value) => { if (alive) setArt(value); })
+      .catch((value) => { if (alive) setError(value); });
+    return () => { alive = false; };
   }, [api, pid, type.type, artifact.key, artifact.changeset]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fields = (type.schema?.fields || [])

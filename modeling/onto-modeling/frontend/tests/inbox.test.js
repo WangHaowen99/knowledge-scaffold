@@ -5,9 +5,21 @@ import { humanNodeItem, mainItems, runItems } from '../src/api/mock/inbox-data.j
 import { register as registerInbox } from '../src/api/mock/routes-inbox.js';
 import { createRunStore } from '../src/api/mock/run3.js';
 import {
-  FILTERS, adoptedIndex, afterResolve, ageText, anchorLabel, changePointText, confirmLabel, confirmPlan, impactName, keyAction, keyHints,
+  FILTERS, adoptedIndex, afterResolve, ageText, anchorLabel, changePointText, confirmLabel, confirmPlan, conflictPlan, impactName, keyAction, keyHints,
   kindStyle, pickHint, sortItems, stalePageAction, stepId, summarySub, todayRows, toggleOption,
 } from '../src/pages/inbox/inboxModel.js';
+
+test('conflict resolution requires an explicit side for every entity', () => {
+  const entities = [{ id: 'object:synthetic' }, { id: 'operation:synthetic' }];
+  assert.ok(conflictPlan(entities, {}).error);
+  assert.ok(conflictPlan(entities, { 'object:synthetic': 'mainline' }).error);
+  assert.deepEqual(conflictPlan(entities, {
+    'object:synthetic': 'mainline', 'operation:synthetic': 'changeset',
+  }), { action: 'resolve', body: { choices: [
+    { target: 'object:synthetic', keep: 'mainline' }, { target: 'operation:synthetic', keep: 'changeset' },
+  ] } });
+  assert.ok(confirmPlan({ kind: 'changeset_conflict', actions: ['resolve', 'dismiss'] }, {}).error);
+});
 
 test('多选保留多个答案，取消一项不清空其余项', () => {
   const detail = { multi: true, options: [{ id: 'one' }, { id: 'two' }, { id: 'custom', custom: true }] };

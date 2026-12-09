@@ -2,6 +2,8 @@ Validate the ontology documents in two sequential phases: rule check first, then
 
 ## Step 0: 前置检查
 
+若平台上下文说明本轮是“检查报告修复候选”，优先遵守给定的报告、问题编号和文件范围：直接读取原报告与选定条目，按依据修复并核对结果，更新原报告的已选条目状态；不得进入全量业务问答或调用 blueprint.py 修改蓝图。需要范围外联动或新的业务判断时保留该项待处理并说明。候选需用户查看并应用后才在主线生效。
+
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `validate`。简述：
 
 1. 若 `$ARGUMENTS` 非空，先按 Step 0.5 预解析目标文件与 `SCOPE`。
@@ -399,6 +401,8 @@ ONTOLOGY_ROOT = ontology/
 ```
 
 Wait for it to return a JSON array of apply results。把返回结果按 `issue_id` 索引为 `APPLY_RESULTS`。
+
+若子任务因执行轮数上限失败，没有完整结果：先检查本轮 `git diff` 和原报告，已保存的改动逐项核对，不能直接重放。把尚未完成的编号按同一目标文件分批（每批最多 3 条），带上已完成编号派发接续；每个未完成编号最多追加一次接续。逐批核对回执和实际差异，再进行 B5 回归。仍失败的编号保持待处理，说明原因；未核对前不得说全部修好或将编号记为已修复。
 
 > ⚠️ agent 已经把 Edit 落盘了——主命令不要再重复 Read+Edit 同一文件。后续操作只走 `APPLY_RESULTS` 摘要、`git diff`、`git checkout` 三条路径。
 

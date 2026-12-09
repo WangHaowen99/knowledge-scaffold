@@ -361,7 +361,9 @@ def _mark_stale(conn: sqlite3.Connection, atype: ArtifactType, root: Path, rows:
         if saved is None:
             conn.execute("INSERT OR REPLACE INTO baselines (type, key, revision, refs) VALUES (?, ?, ?, ?)",
                          (atype.type, row["key"], row["revision"], json.dumps(current, sort_keys=True)))
-            baseline = current
+            # Execution metadata belongs to the baseline, never to the reference map.
+            # A legacy result may already have a run timestamp on its first page read.
+            baseline = dict(current)
         else:
             baseline = json.loads(saved["refs"])
         recorded = row.get("reference_fingerprints")

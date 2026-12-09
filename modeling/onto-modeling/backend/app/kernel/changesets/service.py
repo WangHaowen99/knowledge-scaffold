@@ -570,7 +570,9 @@ def check_hints(checks: dict) -> list[dict]:
     counts: dict[str, int] = {}
     for item in findings:
         if item.get("level") == "error" and item.get("code") != gates.LINK_CATEGORY:
-            label = str(item.get("label") or item.get("code") or "检查")
+            known = {"repair_scope_exceeded": "修复超出选定范围，候选未应用",
+                     "repair_failed": "修复执行失败，候选未应用"}
+            label = str(item.get("label") or known.get(item.get("code")) or item.get("code") or "检查")
             counts[label] = counts.get(label, 0) + 1
     hints += [{"tone": "warn", "text": f"{count} 处{label}"} for label, count in counts.items()]
     return hints

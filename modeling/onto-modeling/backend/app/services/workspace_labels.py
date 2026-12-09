@@ -12,7 +12,8 @@ from pathlib import PurePosixPath
 
 from .workspace.layout import RESOURCE_DIRECTIVES, RESOURCE_TEXT_DIR, is_resource_text
 
-FILE_TITLES = {"research/blueprint.json": "建模蓝图", RESOURCE_DIRECTIVES: "资料用途"}
+FILE_TITLES = {"research/blueprint.json": "建模蓝图", RESOURCE_DIRECTIVES: "资料用途",
+               "reports/schema-decisions.json": "数据表对照决定", "reports/schema-reconcile.json": "数据表对照结果"}
 RESEARCH_REPORT = "资料分析报告"
 CHECK_REPORT = "检查报告"
 MATERIAL = "资料"

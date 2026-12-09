@@ -26,6 +26,7 @@ export function register(ctx) {
       let handled = 0;
       if (pid === F.MAIN_PID) ({ head, tail } = D.mainItems());
       if (pid === F.MAIN_PID && sc.inbox === 'human') head = [D.humanNodeItem(), ...head];
+      if (pid === F.MAIN_PID && sc.inbox === 'conflict') head = [D.syntheticConflictItem(), ...head];
       if (pid === F.MAIN_PID) handled = 5;
       else if (pid === D.RIDER_PID) head = D.riderItems();
       else if (pid === D.ESTATE_PID) head = D.estateItems();
@@ -110,6 +111,16 @@ export function register(ctx) {
     const need = () => (!body.option_id && !body.custom_text ? err(400, 'answer_invalid', '先选一个选项，或写下你的方向') : null);
     if (!it.actions.includes(a)) return err(400, 'invalid_argument', '这个动作不适用于这一项', { fields: { action: 'not_allowed' } });
     switch (it.kind) {
+      case 'changeset_conflict': {
+        if (a === 'resolve') {
+          const choices = body.choices || [];
+          if (choices.length !== detail.entities.length || detail.entities.some((entity) =>
+            !choices.some((choice) => choice.target === entity.id && ['mainline', 'changeset'].includes(choice.keep)))) {
+            return err(400, 'invalid_argument', '请为每项冲突选择保留哪一边');
+          }
+        }
+        return { resolved: true, result: { state: a === 'resolve' ? 'merged' : 'discarded' } };
+      }
       case 'decision': {
         if (a !== 'dismiss') { const bad = need(); if (bad) return bad; }
         // 人工节点的决策卡只收选项（B5c 合并：后端回 400 answer_invalid）

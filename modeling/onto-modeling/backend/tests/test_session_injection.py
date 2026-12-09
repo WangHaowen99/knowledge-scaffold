@@ -228,6 +228,96 @@ def test_compose_query_prefixes_context_and_keeps_user_text():
     assert query.endswith("\n\n原话")
 
 
+def test_conflicting_reconciliation_distinguishes_saved_draft_from_visible_result(tmp_path, monkeypatch):
+    from app.kernel.changesets import store, worktree
+    from app.services.session_host import turns
+
+    root = tmp_path / "data/workspaces/project_alpha"
+    copy = worktree.copy_path(root)
+    main_report = root / "reports/schema-reconcile.json"
+    draft_report = copy / "reports/schema-reconcile.json"
+    for path, pending in ((main_report, 1), (draft_report, 0)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"counts": {"pending": pending}, "items": []}), encoding="utf-8")
+    record = store.create(root, state="conflict")
+    monkeypatch.setattr(injection, "stage_hint", lambda _root: "合成阶段")
+    monkeypatch.setattr(injection, "next_step_hint", lambda _root: "")
+    monkeypatch.setattr(injection, "goal_hint", lambda _root: "")
+    monkeypatch.setattr(injection, "schema_mode_hint", lambda _root: "")
+    monkeypatch.setattr(injection, "decisions_hint", lambda _root: "")
+    assert injection.reconciliation_conflict(copy)
+    hint = injection.build_context(copy, user_text="这项已经处理了吗", session_start=True, last_injected=None)
+    assert "尚未对用户生效" in hint.text and "界面提示仍按主线结果显示" in hint.text
+    monkeypatch.setattr(turns.command_tasks, "on_turn_end", lambda *_a, **_k: None)
+    monkeypatch.setattr(turns.project_events, "scope_changed", lambda *_a: None)
+    monkeypatch.setattr(turns.project_events, "schedule_flow_refresh", lambda *_a: None)
+    monkeypatch.setattr(turns, "suggestions_record", lambda _session: None)
+    session = SimpleNamespace(cwd=copy, project_id=root.name, conversation_id="synthetic", exec_id=None,
+                              interrupting=False, kind="chat")
+    notices = turns.end_turn(session, failed=False)
+    assert len(notices) == 1 and notices[0]["type"] == "notice"
+    assert "对照结果尚未生效" in notices[0]["payload"]["text"]
+    assert json.loads(main_report.read_text())["counts"]["pending"] == 1
+    store.update(root, record["id"], state="merged")
+    assert not injection.reconciliation_conflict(copy) and injection.changeset_hint(copy) == ""
+    assert turns.end_turn(session, failed=False) == []
+
+
+def test_conflict_in_unrelated_files_does_not_emit_a_reconciliation_notice(tmp_path):
+    from app.kernel.changesets import store, worktree
+
+    root = tmp_path / "data/workspaces/project_alpha"
+    copy = worktree.copy_path(root)
+    for folder in (root, copy):
+        path = folder / "reports/schema-reconcile.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"counts": {"pending": 0}, "items": []}', encoding="utf-8")
+    store.create(root, state="conflict")
+    assert injection.changeset_hint(copy)
+    assert not injection.reconciliation_conflict(copy)
+
+
+def test_directed_mismatch_keeps_its_context_even_when_the_project_stage_is_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr(injection, "stage_hint", lambda _root: "合成阶段")
+    monkeypatch.setattr(injection, "next_step_hint", lambda _root: "")
+    monkeypatch.setattr(injection, "schema_mode_hint", lambda _root: "")
+    monkeypatch.setattr(injection, "decisions_hint", lambda _root: "")
+    first = injection.build_context(tmp_path, user_text="合成请求", session_start=True, last_injected=None)
+    assert "category=mismatch" not in first.text
+    directed = "数据表对照 · 主键不一致：列 table_demo.id → 属性 合成对象.id。请核对两边并修正。"
+    second = injection.build_context(tmp_path, user_text=directed, session_start=False, last_injected=first.digest)
+    assert second.stage_hint == "" and "category=mismatch" in second.text
+    assert "不能按批量规程跳过" in second.text
+    assert not injection.reconciliation_hint("普通消息里讨论数据表对照")
+
+
+def test_report_repair_context_and_completion_keep_candidate_separate_from_mainline(tmp_path, monkeypatch):
+    from app.kernel.changesets import store, worktree
+    from app.services.session_host import turns
+
+    root = tmp_path / "data/workspaces/project_alpha"
+    copy = worktree.copy_path(root)
+    copy.mkdir(parents=True)
+    scope = {"base": "a" * 40, "paths": ["ontology/object/entity_demo.md"],
+             "report": "reports/synthetic.md", "item_ids": ["1"]}
+    record = store.create(root, state="pending_confirm", repair_scope=scope, checks={"errors": 1})
+    context = injection.report_repair_hint(copy)
+    assert "entity_demo.md" in context and "不调用 blueprint.py" in context
+    assert "主线报告和待处理在应用前保持原样" in context
+    monkeypatch.setattr(turns.command_tasks, "on_turn_end", lambda *_a, **_k: None)
+    monkeypatch.setattr(turns.project_events, "scope_changed", lambda *_a: None)
+    monkeypatch.setattr(turns.project_events, "schedule_flow_refresh", lambda *_a: None)
+    monkeypatch.setattr(turns, "suggestions_record", lambda _s: None)
+    session = SimpleNamespace(cwd=copy, project_id=root.name, conversation_id="synthetic", exec_id=None,
+                              interrupting=False, kind="chat")
+    records = turns.end_turn(session, failed=False)
+    assert records[0]["type"] == "notice" and "未通过检查，尚未应用" in records[0]["payload"]["text"]
+    store.update(root, record["id"], checks={"errors": 0})
+    assert "请查看本轮改动并应用" in turns.end_turn(session, failed=False)[0]["payload"]["text"]
+    store.update(root, record["id"], state="merged")
+    assert turns.end_turn(session, failed=False) == []
+
+
 # ---- Jiuwen 接入 ----
 
 

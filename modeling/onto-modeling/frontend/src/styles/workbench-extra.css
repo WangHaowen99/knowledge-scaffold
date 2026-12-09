@@ -70,9 +70,13 @@
 .sub-panel .sp-step.running .sp-ic{color:var(--indigo)}
 .sub-panel .sp-step.running .sp-tx{color:var(--ink)}
 .sub-panel .sp-tx{flex:1;min-width:0;line-height:18px;word-break:break-word}
+.sub-panel .sp-truncated{display:block;color:var(--muted);font-size:11px;line-height:16px}
 .sub-panel .sp-t{flex:none;font-size:11.5px;color:var(--muted);line-height:18px}
 .sub-panel .sp-say{margin:4px 0 4px 23px;padding:6px 10px;border-radius:8px;background:var(--i50);font-size:12px;line-height:1.6;color:var(--ink2);white-space:pre-wrap;word-break:break-word}
-.sub-panel .sp-end{margin-top:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);display:flex;flex-direction:column;gap:4px;line-height:1.6}
+.sub-panel .sp-end{margin-top:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);display:flex;flex-direction:column;gap:4px;line-height:1.6;overflow-wrap:anywhere}
+.sub-panel .sp-brief{margin-bottom:12px;font-size:12px}
+.sub-panel .sp-brief summary{cursor:pointer}
+.sub-panel .sp-reports{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .sub-panel .sp-end.green{background:var(--t50);border-color:var(--t100)}.sub-panel .sp-end.green .b{color:var(--teal)}
 .sub-panel .sp-end.red{background:var(--r50);border-color:var(--r100)}.sub-panel .sp-end.red .b{color:var(--red)}
 .sub-panel .sp-end.gray{background:var(--panel2)}.sub-panel .sp-end.gray .b{color:var(--ink3)}

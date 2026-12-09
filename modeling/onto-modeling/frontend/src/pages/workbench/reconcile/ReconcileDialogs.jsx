@@ -90,7 +90,7 @@ export function ReconcileDialog({
   const historyReady = historyBefore == null || (history?.cid === conversationId && history.before === historyBefore);
   const earlier = historyReady && historyBefore != null ? history.events : undefined;
   const submissions = useMemo(() => reconcileSubmissions(conversation, earlier),
-    [conversation.order, conversation.items, conversation.unseenDeliveries, earlier]);
+    [conversation.order, conversation.items, conversation.unseenDeliveries, conversation.session, conversation.lastTurnEndSeq, earlier]);
   const result = data?.result || null;
   const cur = tab || defaultTab(result);
 

@@ -118,6 +118,7 @@ export function stalePageAction(item, detail) {
 
 export function confirmLabel(item, detail) {
   switch (item?.kind) {
+    case 'changeset_conflict': return '选择保留内容后合入';
     case 'change_list': return '执行清单并下一条';
     case 'review': return detail?.group ? '全部接受并下一条' : '确认并下一条';
     case 'stale': return stalePageAction(item, detail)?.label || '刷新并下一条';
@@ -164,8 +165,18 @@ export function confirmPlan(item, detail, sel, text) {
       return answer('answer');
     case 'stale': return { action: 'refresh', body: {} };
     case 'resumable': return { action: 'resume', body: {} };
+    case 'changeset_conflict': return { error: '请逐项选择保留哪一边，再点击解决冲突' };
     default: return item.actions?.includes('dismiss') ? { action: 'dismiss', body: {} } : { error: '这一项要在对应的页面里处理' };
   }
+}
+
+export function conflictPlan(entities, choices) {
+  if (!entities?.length) return { error: '没有可处理的冲突，请刷新列表' };
+  const selected = entities.map((entity) => ({ target: entity.id, keep: choices[entity.id] }));
+  if (selected.some((choice) => !['mainline', 'changeset'].includes(choice.keep))) {
+    return { error: '请为每项冲突选择保留哪一边' };
+  }
+  return { action: 'resolve', body: { choices: selected } };
 }
 
 export const isPicked = (selection, index) => Array.isArray(selection) ? selection.includes(index) : selection === index;

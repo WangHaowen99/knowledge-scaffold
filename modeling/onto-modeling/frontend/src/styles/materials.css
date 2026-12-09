@@ -19,7 +19,8 @@
 .en-mt .sl2 .spin{width:10px;height:10px;flex:none;display:inline-block}
 
 /* 资料地图弹窗 */
-.en-mm{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+.en-mm{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,300px);gap:16px}
+.en-mm>*{min-width:0}
 .en-mc-g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-content:start}
 .en-mc{border:1px solid var(--line);border-radius:14px;padding:12px 13px;background:#fff;position:relative}
 .en-mc .fi{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;flex:none}
@@ -32,7 +33,7 @@
 .en-mc.blk{border-color:#F5C26B;background:#FFFCF5}
 .menu.en-rmenu{position:absolute;top:44px;left:52px;z-index:10;min-width:210px}
 .en-stream{display:flex;flex-direction:column;gap:6px}
-.en-si{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:11px;background:#fff;font-size:12.5px;animation:enIn .35s ease}
+.en-si{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:11px;background:#fff;font-size:12.5px;animation:enIn .35s ease;min-width:0;overflow-wrap:anywhere}
 .en-si .ev{max-width:100%;min-width:0;box-sizing:border-box}
 .en-si .ev-label{display:block;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @keyframes enIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
@@ -75,5 +76,6 @@
 .en-term .o.on{background:var(--blue);color:#fff;border-color:var(--blue)}
 .en-q{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fff}
 .en-q .os{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
-.en-q .os span{height:26px;padding:0 10px;border-radius:8px;border:1px solid var(--line2);font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:5px;cursor:pointer;background:#fff;color:var(--ink2)}
+.en-q .os span{min-height:26px;height:auto;box-sizing:border-box;max-width:100%;min-width:0;padding:5px 10px;border-radius:8px;border:1px solid var(--line2);font-size:12px;font-weight:600;display:inline-flex;align-items:flex-start;gap:5px;cursor:pointer;background:#fff;color:var(--ink2);white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.en-q .os span b{flex:none}
 .en-q .os span.on{border-color:var(--blue3);background:var(--b50);color:var(--blue2)}

@@ -144,6 +144,38 @@ def test_new_trace_result_refreshes_baseline_even_when_body_is_unchanged(tmp_pat
     assert index.refresh(atype, tmp_path)[0]["stale"]
 
 
+def test_first_read_of_a_legacy_trace_with_run_time_keeps_metadata_out_of_refs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.kernel.artifacts import service
+
+    atype = registry.parse_registration({
+        "type": "trace.scenario", "path": "ontology/testcase/*.md", "format": "md-sections",
+        "schema": {"fields": [{"name": "title", "type": "text"}, {"name": "operation", "type": "ref"}]},
+        "derive": {"operation": "h1_suffix"}, "refs": [{"field": "operation", "kind": "operation"}],
+        "index": "ext/trace/index/scenarios.jsonl",
+    }, pack="trace", pack_version="1", official=True)
+    operation = tmp_path / "ontology/operation/operation_demo.md"
+    operation.parent.mkdir(parents=True)
+    operation.write_text("Synthetic operation", encoding="utf-8")
+    testcase = tmp_path / "ontology/testcase/operation_demo.md"
+    testcase.parent.mkdir(parents=True)
+    testcase.write_text("# 测试场景：operation_demo\n\n## 场景 1：合成场景\n\n"
+                        "- **输入**：合成输入\n- **预期路径**：完成\n", encoding="utf-8")
+    result = tmp_path / atype.index
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps({"key": "operation_demo--1", "fields": {
+        "result": "pass", "last_run_at": "2026-01-01T00:00:00Z"}}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(service, "_require_type", lambda *_: atype)
+    monkeypatch.setattr(service, "_scope_lock", lambda *_: None)
+    manager = SimpleNamespace(project_root=lambda *_: tmp_path)
+    # Go through detail -> index.refresh, including a cold SQLite baseline.
+    view = service.detail(manager, "project_alpha", atype.type, "operation_demo--1", iso=lambda value: value)
+    assert view["title"] == "合成场景" and view["stale"] is False
+    operation.write_text("Synthetic changed operation", encoding="utf-8")
+    changed = service.detail(manager, "project_alpha", atype.type, "operation_demo--1", iso=lambda value: value)
+    assert changed["stale"] is True and "operation_demo" in changed["stale_reason"]
+
+
 def test_trace_writer_records_the_reference_fingerprint(tmp_path, monkeypatch):
     scripts = Path(__file__).resolve().parents[2] / "assets/packs/trace/scripts"
     monkeypatch.syspath_prepend(str(scripts))

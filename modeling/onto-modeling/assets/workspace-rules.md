@@ -149,6 +149,8 @@ These rules apply to all work in this repository.
    | `schema` | 数据 Schema | Sheet 范围内的 Sheet 是表名、列名的**事实来源**：对象属性清单的英文名称/类型必须来自真实表头列，不得虚构或合并。对象来源是数据表（`schema_reconcile.py mode` 为 `schema`）时一张表一个对象，由 `schema_reconcile.py generate` 生成；是业务资料（`free`）时表只当证据，对不上业务对象的表不建对象，提取对象之后由 `/ontology-reconcile-schema` 把表和本体逐项对照（结果在 `reports/schema-reconcile.*`，绑定、改判用 `schema_reconcile.py bind`/`decide`，改名时它会同步其他文档里的引用）；范围外的 Sheet 只作参考；类型与主键只能标注为推断，不得据样例行编造业务含义 |
    | `term` | 术语表 | 对象/操作/规则/指标的命名与别名必须与术语表对齐；冲突时以术语表为准并在文档标注 |
    | `evidence` | 通用业务依据 | 作为佐证材料按需引用，引用时注明出处文件 |
+   - 用户在普通对话处理“对不上”“表里多出”或“缺数据”时，先读取 `reports/schema-reconcile.json` 定位具体项与依据；明确的决定通过 `schema_reconcile.py decide` / `bind` 或对应文档修改落地，再运行 `schema_reconcile.py report` 并回读结果。仅有文字答复不能视为完成；无法唯一定位或依据不足时先说明缺项，不能猜测，也不能把同一已登记问题再次交给用户回答。
+   - 本轮修改存在合入冲突时，副本里保存了决定也不代表用户看到的主线已经生效。说明“已保存到本轮修改，解决冲突后生效”，不要声称待判断已从界面清除，不覆盖用户修改。平台收尾提示尚未生效时以该状态为准。
    - **数据表**只认 `schema` 资料 Sheet 范围内的 Sheet（一个 Sheet = 一张表，首行 = 列名；范围由用户在资料页确认，`--headers` 已按范围过滤）：对象「# 数据来源」写它的 Sheet 名，从库里读取的属性英文名称逐字取自该 Sheet 的表头（`python3 .claude/scripts/table_profile.py --headers` 把全部表头写到 `.ontology-state/table-headers.json`，stdout 给摘要；资料区的 Excel 只读它的文本版，还没有文本版的列在 `missing_text`，按未读处理，不要去读原件）。样例行**不是业务语义来源**——不得据样例行编造业务含义、枚举或规则。文档形式的数据字典与真实表头冲突时以表头为准，并在资料分析报告或抽取结果里列出差异。旧项目 `materials.json` 里残留的已停用用途标签读取时按 `auto` 处理；原先在数据源里上传、已被对象引用的数据表，平台升级时已迁进 `resource/excel/` 并标为 `schema`。
 
    `reading_mode`：由平台按资料类型决定，用户不再选择。条目显式写了 `full` / `on_demand`（存量项目）时照旧执行；没有写时：文档类资料（docx、doc、pdf、md、txt）全文读取后再使用，篇幅过长（如超过约 3 万字或 50 页）时可按需检索，但要在报告「信息来源」里注明哪些部分未通读；表格、图片、流程图按需检索（数据 Schema 与术语表的表头、术语由脚本读取）。该文件由平台维护，模型同样**不得修改**。

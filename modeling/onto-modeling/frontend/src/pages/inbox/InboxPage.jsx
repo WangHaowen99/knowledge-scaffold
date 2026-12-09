@@ -284,6 +284,31 @@ function GenericBody({ item, act, busy }) {
   );
 }
 
+function ConflictBody({ d, act, busy }) {
+  const [choices, setChoices] = useState({});
+  const plan = M.conflictPlan(d?.entities, choices);
+  return (
+    <div className="col g12 mt16">
+      <Note tone="amber">逐项选择保留当前版本的修改，或这一轮助手的修改。未选择前不会合入。</Note>
+      {(d?.entities || []).map((entity) => (
+        <fieldset key={entity.id} className="card pad">
+          <legend className="sm b">{entity.label || entity.name || entity.key}</legend>
+          <div className="row wrap g12">
+            {[['mainline', '保留当前版本'], ['changeset', '保留这一轮的修改']].map(([keep, label]) => (
+              <label key={keep} className="row g4">
+                <input type="radio" name={`conflict-${entity.id}`} checked={choices[entity.id] === keep}
+                  disabled={busy} onChange={() => setChoices((value) => ({ ...value, [entity.id]: keep }))} />{label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ))}
+      <div className="row"><Button kind="primary" disabled={busy || !!plan.error}
+        onClick={() => act(plan.action, plan.body)}>解决冲突并合入</Button></div>
+    </div>
+  );
+}
+
 function Detail({ view, sub, ...p }) {
   const { item, detail: d } = view;
   const [cls, icon] = M.kindStyle(item.kind);
@@ -300,6 +325,7 @@ function Detail({ view, sub, ...p }) {
   else if (item.kind === 'suspension') body = <SuspensionBody d={d} item={item} {...p} />;
   else if (item.kind === 'stale') body = <StaleBody d={d} item={item} act={p.act} batch={p.batch} staleCount={p.staleCount} busy={p.busy} />;
   else if (item.kind === 'resumable') body = <ResumableBody d={d} act={p.act} busy={p.busy} />;
+  else if (item.kind === 'changeset_conflict') body = <ConflictBody key={`${item.id}:${JSON.stringify(d?.entities)}`} d={d} act={p.act} busy={p.busy} />;
   else body = <GenericBody item={item} act={p.act} busy={p.busy} />;
   return (
     <>

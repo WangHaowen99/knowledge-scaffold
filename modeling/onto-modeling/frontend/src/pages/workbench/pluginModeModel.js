@@ -30,6 +30,14 @@ export function pickConversation(items, { preferredId, liveId, preferAutobuild, 
     || list[0] || null;
 }
 
+/** 资料分析接续到新运行时跟随；历史、手动选择、插件及已有运行的更新都不抢走当前会话。 */
+export function followNewAutobuild(items, currentId, conversation, { preferredId, userSelected } = {}) {
+  if (preferredId || userSelected || conversation?.kind !== 'autobuild'
+      || !conversation.id || (items || []).some((c) => c.id === conversation.id)) return null;
+  const current = (items || []).find((c) => c.id === currentId);
+  return isChatConv(current) ? conversation.id : null;
+}
+
 /**
  * 模式菜单选「插件开发」：这条对话在跑、排队，或自主构建在跑时不切；否则进引擎正绑着、没停下的那条插件对话
  * （在跑或在等你回答，不然切回来找不到它），再是最近一条，没有就新建。

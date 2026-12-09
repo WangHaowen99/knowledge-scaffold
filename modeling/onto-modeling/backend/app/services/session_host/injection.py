@@ -154,6 +154,64 @@ def decisions_hint(project_root: Path) -> str:
         return ""
 
 
+def reconciliation_conflict(project_root: Path) -> bool:
+    """The assistant result differs from the visible mainline and its merge is blocked."""
+    from ...kernel.changesets import store, worktree
+    from .. import schema_reconcile
+
+    root = Path(project_root)
+    main = worktree.main_root(root)
+    if main is None:
+        return False
+    record = store.current(main)
+    if not record or record.get("state") != "conflict":
+        return False
+    copy = worktree.copy_path(main)
+    try:
+        return (copy / schema_reconcile.RESULT_REL).read_bytes() != (main / schema_reconcile.RESULT_REL).read_bytes()
+    except OSError:
+        return False
+
+
+def changeset_hint(project_root: Path) -> str:
+    """Prevent a saved assistant draft from being described as already effective."""
+    from ...kernel.changesets import store, worktree
+
+    main = worktree.main_root(Path(project_root))
+    record = store.current(main) if main is not None else None
+    if not record or record.get("state") != "conflict":
+        return ""
+    return ("本轮修改存在合入冲突，尚未对用户生效。你读取的助手副本可能已经保存决定，界面提示仍按主线结果显示。"
+            "不要把副本中的已保存说成已生效、已清除待处理；说明需要先在待处理中解决冲突，不要覆盖用户修改。")
+
+
+def reconciliation_hint(user_text: str) -> str:
+    """The UI's directed handoff is different from a batch reconciliation command."""
+    if not user_text.lstrip().startswith("数据表对照 · "):
+        return ""
+    return ("用户从数据表对照界面点了具体项的“交给助手”。先读取 reports/schema-reconcile.json，按消息中的两边名称、"
+            "原因与证据定位这一项；对不上在结果中是 category=mismatch，主键不一致和一表多对象也是其中的原因。"
+            "这是定向处理，不能按批量规程跳过，也不能把扫描不到待判断项说成没有差异。按来源依据核对并修正，"
+            "重算报告后回读；依据不足时说明所缺信息。副本已改但存在合入冲突时，明确说明尚未生效。")
+
+
+def report_repair_hint(project_root: Path) -> str:
+    """A report repair is a bounded review candidate, not a full modeling run."""
+    from ...kernel.changesets import store, worktree
+
+    main = worktree.main_root(Path(project_root))
+    record = store.current(main) if main is not None else None
+    scope = (record or {}).get("repair_scope")
+    if not isinstance(scope, dict):
+        return ""
+    paths = [str(path) for path in scope.get("paths") or []]
+    return ("本轮是检查报告修复候选，只处理已选问题及以下文件：\n" + "\n".join(paths) +
+            "\n原报告：" + str(scope.get("report") or "") +
+            "\n不得修改建模蓝图、登记新的业务问题或扩大目标范围；不调用 blueprint.py。"
+            "如需其他文件或新的业务判断，停止该项并保留待处理。核对后更新原报告中已选条目的状态，"
+            "修复候选等待用户查看并应用，主线报告和待处理在应用前保持原样，不声称已经生效。")
+
+
 def build_context(
     project_root: Path,
     *,
@@ -177,7 +235,7 @@ def build_context(
         return InjectionResult(text=text, digest=digest, stage_hint=text)
     hint = stage_hint(project_root)
     hints = (goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
-             decisions_hint(project_root), handover_hint(project_root, conversation_id))
+             decisions_hint(project_root), changeset_hint(project_root), handover_hint(project_root, conversation_id))
     goal = '\n'.join(part for part in hints if part)
     digest = last_injected
     stage_part = ""
@@ -196,7 +254,9 @@ def build_context(
     rules = prompt_hint(project_root, user_text)
     autobuild = autobuild_hint(project_root, conversation_id)
     materials = material_hint(project_root, user_text)
-    text = "\n\n".join(part for part in (stage_part, autobuild, materials, rules) if part)
+    reconcile = reconciliation_hint(user_text)
+    repair = report_repair_hint(project_root)
+    text = "\n\n".join(part for part in (stage_part, autobuild, materials, rules, reconcile, repair) if part)
     return InjectionResult(text=text, digest=digest, stage_hint=stage_part, prompt_hint=rules)
 
 

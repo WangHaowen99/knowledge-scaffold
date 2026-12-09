@@ -28,7 +28,8 @@ _MAX_STEPS = 200
 # 工具参数里只保留卡片摘要需要的键：子代理的 write_file 参数可能携带整段文件内容
 _SUMMARY_KEYS = ("file_path", "path", "pattern", "command", "description", "url", "query")
 _SUMMARY_LIMIT = 200
-_TEXT_LIMIT = 300
+_TEXT_LIMIT = 1800
+_RESULT_SUMMARY_LIMIT = 300
 # 派给子代理的任务说明：面板上能展开看，只留前 2000 字
 _BRIEF_LIMIT = 2000
 # 子代理一次模型调用期间「思考中」的上报间隔（秒）；不到一个间隔就出结果的调用不报
@@ -82,6 +83,7 @@ class JiuwenProgressTracker:
         self._clock = clock
         self._thinking_every = thinking_every
         self._tasks: dict[str, _TaskProgress] = {}
+        self._followup_notes: list[str] = []
 
     def _event(self, task: _TaskProgress, event_type: str, **extra: Any) -> dict:
         return {
@@ -211,16 +213,20 @@ class JiuwenProgressTracker:
                 step_id=f"{task.call_id}-say-{task.emitted}",
                 kind="text",
                 text=body[:_TEXT_LIMIT] + ("…" if len(body) > _TEXT_LIMIT else ""),
+                truncated=len(body) > _TEXT_LIMIT,
+                **({"full_text": body[:32000], "full_text_truncated": len(body) > 32000} if len(body) > _TEXT_LIMIT else {}),
             )
         )
 
-    async def finish(self, task: _TaskProgress, status: str, summary: str = "") -> None:
+    async def finish(self, task: _TaskProgress, status: str, summary: str = "", details: str = "") -> None:
         if task.finished:
             return
         task.finished = True
         self.thinking_stop(task)
         self._tasks.pop(task.call_id, None)
         extra = {"summary": summary} if summary else {}
+        if details:
+            extra["details"] = details
         await self._emit_event(
             self._event(
                 task,
@@ -281,6 +287,8 @@ def _result_summary(ctx: Any, failed: bool) -> str:
         from .jiuwen import TRUNCATION_FAILURE
 
         raw = f"{getattr(ctx, 'exception', '') or ''} {getattr(ctx.inputs, 'tool_result', '') or ''}"
+        if "max iterations reached without completion" in raw.lower():
+            return "子任务达到执行轮数上限，尚未完成；可拆分剩余工作后继续"
         return TRUNCATION_FAILURE if TRUNCATION_FAILURE[:12] in raw else "子任务出错，没有交回结果"
     result = getattr(ctx.inputs, "tool_result", None)
     data = result.get("data") if isinstance(result, dict) else getattr(result, "data", None)
@@ -288,7 +296,7 @@ def _result_summary(ctx: Any, failed: bool) -> str:
     if subagent_result.is_machine(output):
         return subagent_result.summarize(output)
     text = " ".join(str(output or "").split())
-    return text[:_TEXT_LIMIT] + ("…" if len(text) > _TEXT_LIMIT else "")
+    return text[:_RESULT_SUMMARY_LIMIT] + ("…" if len(text) > _RESULT_SUMMARY_LIMIT else "")
 
 
 def _response_text(response: Any) -> str:
@@ -337,6 +345,16 @@ def build_progress_rail(tool_names: dict[str, str]):
             name = str(getattr(ctx.inputs, "tool_name", "") or "")
             result = getattr(ctx.inputs, "tool_result", None)
             failed = _failed(ctx)
+            summary = _result_summary(ctx, failed) if name == "task_tool" else ""
+            result_payload = self._build_tool_result_payload(name, result)
+            if name == "task_tool" and failed and "执行轮数上限" in summary:
+                result_payload = {**result_payload, "tool_result": str(result_payload.get("tool_result") or "") +
+                                  "\n子任务达到执行轮数上限。已有文件修改可能已保存，先检查当前差异和报告，"
+                                  "按未完成的问题编号和目标文件拆成小批继续，不能把无结果当作修复成功。"
+                                  "同一批只允许一次拆分接续，仍失败时保留待处理并明确说明，不要重复已完成的修改。"}
+                tracker = _CURRENT_TRACKER.get()
+                if tracker is not None:
+                    tracker._followup_notes.append(result_payload["tool_result"].split("\n子任务达到执行轮数上限。", 1)[-1])
             if ctx.session is not None:
                 await ctx.session.write_stream(OutputSchema(
                     type="tool_result", index=0,
@@ -345,7 +363,7 @@ def build_progress_rail(tool_names: dict[str, str]):
                         "tool_args": _args(getattr(ctx.inputs, "tool_args", {})),
                         "tool_use_id": _call_id(ctx),
                         "is_error": failed,
-                        **self._build_tool_result_payload(name, result),
+                        **result_payload,
                     },
                 ))
             tracker = _CURRENT_TRACKER.get()
@@ -353,8 +371,11 @@ def build_progress_rail(tool_names: dict[str, str]):
             if owner is not None:
                 try:
                     if tracker is not None:
+                        data = result.get("data") if isinstance(result, dict) else getattr(result, "data", None)
+                        output = data.get("output") if isinstance(data, dict) else None
                         await tracker.finish(owner, "failed" if failed else "completed",
-                                             _result_summary(ctx, failed))
+                                             _result_summary(ctx, failed),
+                                             subagent_result.detail(output) if not failed else "")
                 finally:
                     token = getattr(ctx, "_onto_progress_token", None)
                     if token is not None:
@@ -377,6 +398,11 @@ def build_progress_rail(tool_names: dict[str, str]):
 
         async def before_model_call(self, ctx: Any) -> None:
             tracker, task = _CURRENT_TRACKER.get(), _CURRENT_TASK.get()
+            if tracker is not None and task is None and tracker._followup_notes:
+                notes, tracker._followup_notes = tracker._followup_notes, []
+                from openjiuwen.core.foundation.llm import UserMessage
+                model_context = getattr(ctx.inputs, "model_context", None) or ctx.context
+                await model_context.add_messages(UserMessage(content="子任务未完成：达到执行轮数上限。" + "\n".join(dict.fromkeys(notes))))
             if tracker is not None and task is not None:
                 tracker.thinking_start(task)
 

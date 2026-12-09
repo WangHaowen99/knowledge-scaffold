@@ -448,7 +448,7 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
         "slices": [],
         "suggestions": suggestions,
         "notices": (_notices(suggest_context) + _schema_notice(root, hits)
-                    + _reconcile_notices(root, required_done) + _assembly_notice(root)),
+                    + _reconcile_notices(root, required_done) + _validation_notices(root, nodes) + _assembly_notice(root)),
         "stage": stage,
         # 进度：必需节点里主线上满足完成判定的（已确认与过期都算做过）；助手副本里的改动要这一轮合入才算
         "progress": {
@@ -603,6 +603,24 @@ def _reconcile_notices(root: Path, required_done: bool) -> list[dict]:
     except Exception:  # noqa: BLE001 - 提示出不来不影响流程
         _log.warning("对照结果的提示算不出来", exc_info=True)
         return []
+
+
+def _validation_notices(root: Path, nodes: list[dict]) -> list[dict]:
+    """Explain why running validation has not yet completed the validation node."""
+    from .inbox import _reports
+    from ..reports import id_of
+
+    node = next((item for item in nodes if item["id"] == "core.validate"), None)
+    if node is None or node.get("state") in ("confirmed", "running", "pending_confirm"):
+        return []
+    pending = _reports(root)
+    count = sum(item["_extra"]["pending"] for item in pending)
+    if not count:
+        return []
+    rel = pending[0]["_extra"]["path"]
+    return [{"kind": "validation_pending", "count": count,
+             "text": f"校验报告仍有 {count} 条待处理，校验尚未完成",
+             "actions": [{"label": "查看待处理报告", "type": "navigate", "page": "reports", "params": {"report": id_of(rel)}}]}]
 
 
 def _assembly_notice(root: Path) -> list[dict]:

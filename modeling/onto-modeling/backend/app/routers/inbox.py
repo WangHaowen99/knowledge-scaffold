@@ -76,7 +76,15 @@ def _detail(project_id: str, item: dict) -> dict | None:
         return extra.get("exec")
     if kind == "changeset_conflict":
         record = extra["changeset"]
-        return {"changeset": changesets.view(record), "entities": (record.get("conflict") or {}).get("entities") or []}
+        entities = [dict(entity) for entity in (record.get("conflict") or {}).get("entities") or []]
+        for entity in entities:
+            if entity.get("kind") == "file":
+                entity["label"] = workspace_labels.file_label(entity.get("id") or entity.get("key")) or entity.get("label") or "其他文件"
+        labels = [entity.get("label") or entity.get("name") or "冲突项" for entity in entities]
+        for index, entity in enumerate(entities):
+            if labels.count(labels[index]) > 1:
+                entity["label"] = f"{labels[index]}（{labels[:index + 1].count(labels[index])}）"
+        return {"changeset": changesets.view(record), "entities": entities}
     if kind == "stale":
         node = extra.get("node") or {}
         # 按这次实际变了的类别说（同导航栏的「对象有变化」）；插件节点的做法变了不是上游改了

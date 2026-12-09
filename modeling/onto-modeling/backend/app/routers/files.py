@@ -556,15 +556,26 @@ async def dispatch_report_fix(project_id: str, report_id: str, request: Request,
     lines = "\n".join(f"{n}. {item['code'] + ' ' if item['code'] else ''}{item['text']}" for n, item in enumerate(targets, 1))
     shown = rel if report_id == reports.LINK_ID else workspace_labels.path_label(rel) or "检查报告"
     from ..kernel.artifacts import index as artifact_index
+    from ..kernel.artifacts import registry as artifact_registry
     from ..services import project_events
 
     paths = []
     for item in targets:
-        target = (item.get("location") or {}).get("target") or {}
-        path = artifact_index.entity_path(root, target.get("kind", ""), target.get("key", ""))
-        if path is None or artifact_index.inside_no_links(root, path.relative_to(root).as_posix()) is None:
+        location = item.get("location") or {}
+        entries = location.get("targets", [location["target"]] if location.get("target") else [])
+        if not entries:
             raise ApiError("repair_target_missing", "部分问题没有可核对的目标条目，请先定位并选择具体条目", 409)
-        paths.append(path.relative_to(root).as_posix())
+        for target in entries:
+            path = artifact_index.entity_path(root, target.get("kind", ""), target.get("key", ""))
+            if path is None or artifact_index.inside_no_links(root, path.relative_to(root).as_posix()) is None:
+                raise ApiError("repair_target_missing", "部分问题没有可核对的目标条目，请先定位并选择具体条目", 409)
+            paths.append(path.relative_to(root).as_posix())
+            if target.get("kind") == "operation" and target.get("key") in reports.scenario_names(item["text"]):
+                scenario = artifact_registry.get_type(deps.workspaces, root, "trace.scenario")
+                if scenario is not None:
+                    scenario_path = artifact_index.inside_no_links(root, scenario.path_for(target["key"]))
+                    if scenario_path is not None and scenario_path.is_file():
+                        paths.append(scenario_path.relative_to(root).as_posix())
     scope = {"base": mainline.state(root)["head"], "paths": sorted(set(paths)),
              "report": rel, "item_ids": [item["id"] for item in targets]}
     payload = {"command": "/ontology-validate", "origin": {"page": origin_page, "label": "发给助手"},

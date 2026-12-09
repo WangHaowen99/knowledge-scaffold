@@ -407,6 +407,16 @@ def record_hub_release(manager, project_id: str, receipt: dict, task: dict, arch
         last = manager._read_meta(root).get("last_package_publish") or {}
         if str(last.get("committed_at") or "") <= str(receipt.get("committed_at") or ""):
             manager._update_meta_unlocked(root, last_package_publish=record)
+            from ..flow import model as flow_model
+            from ..flow import state as node_state
+
+            # 按这次发布的提交记基线，不能把发布期间后来发生的编辑一并当成已发布。
+            flow = flow_model.load_for(root)
+            if any(node["id"] == node_state.PUBLISH_NODE for node in flow.get("nodes") or []):
+                node_state.confirm(root, flow, [node_state.PUBLISH_NODE], rev=commit)
+    from .. import project_events
+
+    project_events.schedule_flow_refresh(project_id)
     return record
 
 

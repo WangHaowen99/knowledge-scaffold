@@ -598,7 +598,7 @@ def display(state: str, flags: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None = None) -> None:
+def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None = None, rev: str = "HEAD") -> None:
     """变更集合入后：这几个节点按主线现状重新记基线（输入指纹、判定签名），不再过期。"""
     root = Path(root)
     by_id = {node["id"]: node for node in flow.get("nodes") or []}
@@ -612,9 +612,9 @@ def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None 
             # 人确认过（重做后确认生效）：需复核标记去掉（审查第 21 条）；补做完的可选节点不再算跳过
             kinds = list(node.get("stale_on") or [])
             definition = definition_signature(root, node)
-            stored["nodes"][node_id] = {"fp": fingerprint(root, kinds), "fp_version": FINGERPRINT_VERSION,
-                                        "kinds": kind_fingerprints(root, kinds),
-                                        "sig": done_signature(flow, node), "at": time.time(), "rev": _head(root),
+            stored["nodes"][node_id] = {"fp": fingerprint(root, kinds, rev=rev), "fp_version": FINGERPRINT_VERSION,
+                                        "kinds": kind_fingerprints(root, kinds, rev=rev),
+                                        "sig": done_signature(flow, node), "at": time.time(), "rev": _head(root) if rev == "HEAD" else rev,
                                         **({"def": definition} if definition else {})}
             if review is not None:
                 stored["nodes"][node_id]["needs_review"] = dict(review)

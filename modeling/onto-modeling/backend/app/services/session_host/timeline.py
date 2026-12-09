@@ -55,7 +55,7 @@ _SUBAGENT_STATUS = {"completed": "done", "failed": "failed", "stopped": "failed"
 # 稳定引擎子代理的步骤上限（内测引擎在 jiuwen_progress 封顶，同一个数）；任务说明只留前 2000 字
 SUBAGENT_STEPS_MAX = 200
 SUBAGENT_BRIEF_MAX = 2000
-_SUBAGENT_TEXT_MAX = 300
+_SUBAGENT_TEXT_MAX = 1800
 _SUBAGENT_INPUT_KEYS = ("file_path", "path", "pattern", "command", "description", "url", "query")
 _GENERIC_AGENT_TYPES = frozenset({"", "general-purpose"})
 
@@ -494,7 +494,10 @@ def _claude_sub_steps(turn: Turn, event: dict) -> list[tuple[dict, bool]]:
             text = str(block["text"]).strip()
             records += _subagent_activity(turn, {
                 **base, "step_id": f"{parent}-say-{uuid.uuid4().hex[:6]}", "kind": "text",
-                "text": text[:_SUBAGENT_TEXT_MAX] + ("…" if len(text) > _SUBAGENT_TEXT_MAX else "")})
+                "text": text[:_SUBAGENT_TEXT_MAX] + ("…" if len(text) > _SUBAGENT_TEXT_MAX else ""),
+                "truncated": len(text) > _SUBAGENT_TEXT_MAX,
+                **({"full_text": text[:32000], "full_text_truncated": len(text) > 32000}
+                   if len(text) > _SUBAGENT_TEXT_MAX else {})})
     return records
 
 
@@ -824,6 +827,7 @@ def payload(record: dict) -> tuple[str | None, dict | None]:
                                                                record.get("agent_type"))),
             "status": status, "progress_text": progress_text[:120],
             "summary": subagent_result.display(record.get("summary")),
+            "details": record.get("details") if kind == "subagent_finished" else None,
             "step": step, "step_count": record.get("step_count"),
             # 开始那条带派给它的任务说明（≤2000 字），其余为 null
             "brief": (record.get("brief") or None) if kind == "subagent_started" else None,
@@ -914,14 +918,19 @@ def _plain(text: str) -> str:
     return "\n".join(line for line in lines if line and not re.fullmatch(r"[-*_=|: ]{3,}", line))
 
 
-def _sub_step(record: dict) -> dict | None:
+def _sub_step(record: dict, *, full: bool = False) -> dict | None:
     """子代理的一步（契约 EC-22 `step`，F2 补充）：同一个 id 后到的只改状态；说法为 null 时沿用先到的。
     旧历史里子代理交回的 JSON 原文记成了说的话，不算一步（None）。"""
     step_id = str(record.get("step_id") or "")
     if record.get("kind") == "text" and subagent_result.is_machine(record.get("text")):
         return None
     if record.get("kind") == "text":
-        return {"id": step_id, "kind": "text", "text": _plain(str(record.get("text") or ""))[:300], "state": "done"}
+        if full and record.get("full_text"):
+            return {"id": step_id, "kind": "text", "text": _plain(str(record["full_text"]))[:32000], "state": "done",
+                    **({"truncated": True} if record.get("full_text_truncated") else {})}
+        raw = str(record.get("text") or "")
+        return {"id": step_id, "kind": "text", "text": _plain(raw)[:_SUBAGENT_TEXT_MAX], "state": "done",
+                **({"truncated": True} if record.get("truncated") or len(raw) > _SUBAGENT_TEXT_MAX else {})}
     text = record.get("step_text")
     if text is None and not record.get("status"):  # F2 之前的历史：开始的那条按参数说，收尾的不知道
         text = step_text(str(record.get("tool") or ""), record.get("input"))

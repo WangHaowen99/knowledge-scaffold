@@ -196,7 +196,7 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
                 from ...api import deps
                 from . import completion
 
-                _safe("确认无内容变更的提取", completion.confirm_unchanged, deps.workspaces,
+                _safe("确认无内容变更的检查", completion.confirm_unchanged, deps.workspaces,
                       session.cwd, flow, record)
             if record.get("task_id"):
                 bound.add(record["task_id"])
@@ -217,7 +217,25 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
     project_events.scope_changed(session.project_id)
     _safe("重算流程", project_events.schedule_flow_refresh, session.project_id)
     record = suggestions_record(session)
-    return [record] if record is not None else []
+    records = [record] if record is not None else []
+    from . import injection
+
+    if session.cwd is not None and _safe("检查对照合入状态", injection.reconciliation_conflict, session.cwd):
+        records.insert(0, {"type": "notice", "payload": {
+            "kind": "changeset_conflict", "text": "数据表对照结果尚未生效：本轮修改存在合入冲突，请先处理冲突；缺数据和待判断提示按已生效的结果显示。",
+            "version_label": None, "changeset_id": None, "align": "left",
+        }})
+    if session.cwd is not None:
+        from ...kernel.changesets import store, worktree
+        main = worktree.main_root(Path(session.cwd))
+        candidate = _safe("检查报告修复候选", store.current, main) if main is not None else None
+        if candidate and candidate.get("repair_scope") and candidate.get("state") == "pending_confirm":
+            errors = (candidate.get("checks") or {}).get("errors")
+            text = ("报告修复候选未通过检查，尚未应用；原报告继续保留待处理。请查看本轮改动卡中的原因。" if errors else
+                    "报告修复已生成候选，尚未应用；请查看本轮改动并应用，原报告和待处理会在应用后更新。")
+            records.insert(0, {"type": "notice", "payload": {"kind": "repair_pending", "text": text,
+                              "version_label": None, "changeset_id": candidate["id"], "align": "left"}})
+    return records
 
 
 def exec_waiting(session) -> bool:
