@@ -4,6 +4,8 @@
 
 准备 Docker、模型与密钥配置和基础镜像后，直接运行 `./kbsuite.sh` 启动 WorkSwarm、WeKnora 和 OJW-Knora，等同于 `./kbsuite.sh up`。OJW 服务或适配器镜像缺失时自动从配置的远程仓库构建；已有镜像时复用。首次构建基础镜像用 `./kbsuite.sh build`，其中也会构建 OJW。开发版先运行 `./kbsuite.sh build-swarm-dev`，再以 `SWARM_TAG=dev SWARM_HOME_SUFFIX=-dev ./kbsuite.sh` 启动。发布版与开发版分别使用 `kb-suite_swarm-home` 和 `kb-suite_swarm-home-dev` 工作区卷。
 
+开发版的外部引擎可靠性补丁随 `build-swarm-dev` 自动应用，无需修改 Swarm 或 agent-core 的远程仓库。`KBS_TRUST_MODE=on` 时，DA/LF 默认要求有效用户委托；委托缺失或失效会在引擎执行前拒绝。可在 `deploy.env` 显式设置 `DA_REQUIRE_DELEGATION`／`LF_REQUIRE_DELEGATION` 覆盖。知识库必选策略 `DA_REQUIRE_KB_SCOPE`／`LF_REQUIRE_KB_SCOPE` 默认 `false`，可对依赖知识库的部署开启；普通任务可不选库。文件上限 `DA_MAX_FILE_BYTES`／`LF_MAX_FILE_BYTES` 默认 `104857600`（100 MiB）。这些变量进入 Swarm 容器，修改后需重建包含新 Harness 的镜像并重新创建 Swarm 服务；仅修改文件不会改变已有运行进程。
+
 ## 组成
 
 | 服务 | 镜像 | 端口 | 说明 |

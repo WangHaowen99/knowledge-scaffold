@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field, fields
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 # Keys an openJiuwen host hands every provider package; DA has no use for them.
 HOST_KEYS = frozenset({
@@ -39,6 +39,16 @@ ENV_FALLBACKS = {
     "kb_gateway_url": "KB_GATEWAY_URL",
     "mcp_bridge_host": "MCP_BRIDGE_HOST",
 }
+
+BOOL_ENV_FALLBACKS = {
+    "require_delegation": "REQUIRE_DELEGATION",
+    "require_kb_scope": "REQUIRE_KB_SCOPE",
+}
+
+
+def normalize_kb_ids(values: Iterable[Any]) -> tuple[str, ...]:
+    """Keep only non-empty string IDs, with stable order and no duplicates."""
+    return tuple(dict.fromkeys(value.strip() for value in values if isinstance(value, str) and value.strip()))
 
 
 @dataclass(frozen=True)
@@ -69,9 +79,8 @@ class DeepAnalyzeConfig:
     reconnect_max_attempts: int = 5
     reconnect_backoff_s: float = 1.0
     abort_wait_s: float = 15.0
-    # DA's cancel does not stop the engine run, so the conversation reports
-    # ENGINE_BUSY until it drains; a turn that fails that way before any
-    # output is retried for up to busy_retry_s.
+    # Cancellation/cleanup can leave a conversation temporarily ENGINE_BUSY;
+    # a turn rejected before any output is retried for up to busy_retry_s.
     busy_retry_s: float = 180.0
     busy_poll_s: float = 3.0
     unanswered_reply: str = "（当前无法向用户提问，请基于已有信息继续完成任务）"
@@ -85,6 +94,10 @@ class DeepAnalyzeConfig:
     trust_ticket: str = field(default="", repr=False, compare=False)
     # Swarm's web port inside its container (``SWARM_TRUST_URL``); default http://127.0.0.1:$FRONTEND_PORT
     trust_url: str = ""
+    # Multi-user deployments can forbid execution without a user delegation.
+    require_delegation: bool = False
+    # A knowledge-dependent expert can require a non-empty effective scope.
+    require_kb_scope: bool = False
     # kb-gateway for the session binding; default: ``kb_catalog_url`` without ``/v1/kbs``
     kb_gateway_url: str = ""
     # Legacy composer context, read only when the independent gateway context does not exist.
@@ -115,6 +128,19 @@ class DeepAnalyzeConfig:
                 value = env.get(var) or os.environ.get(var, "")
                 if value:
                     data[key] = value
+        for key, suffix in BOOL_ENV_FALLBACKS.items():
+            if key not in data:
+                var = env_prefix + suffix
+                value = env.get(var, os.environ.get(var))
+                if value is not None:
+                    data[key] = value
+            if key in data:
+                data[key] = _boolean(data[key], key)
+        if "max_file_bytes" not in data:
+            variable = env_prefix + "MAX_FILE_BYTES"
+            value = env.get(variable, os.environ.get(variable))
+            if value is not None:
+                data["max_file_bytes"] = value
         data.setdefault("secret_env", f"{env_prefix}ENGINE_SECRET")
         if not data.get("trust_ticket"):
             data["trust_ticket"] = env.get("SWARM_TRUST_TICKET", "")
@@ -136,7 +162,7 @@ class DeepAnalyzeConfig:
         kb_ids = data.get("kb_ids") or ()
         if isinstance(kb_ids, str):
             kb_ids = [part for part in kb_ids.split(",") if part.strip()]
-        data["kb_ids"] = tuple(str(kb).strip() for kb in kb_ids if str(kb).strip())
+        data["kb_ids"] = normalize_kb_ids(kb_ids)
         for key in ("connect_timeout_s", "read_idle_timeout_s", "reconnect_backoff_s", "abort_wait_s",
                     "busy_retry_s", "busy_poll_s"):
             if key in data:
@@ -158,6 +184,19 @@ class DeepAnalyzeConfig:
             data["model_config"] = {}
         data["cwd"] = str(data.get("cwd") or "")
         return cls(**data)
+
+
+def _boolean(value: Any, key: str) -> bool:
+    """Parse policy flags without treating the string ``false`` as truthy."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "1", "yes", "on"}:
+            return True
+        if normalized in {"false", "0", "no", "off"}:
+            return False
+    raise ValueError(f"deepanalyze config {key} must be a boolean")
 
 
 def _normalize_model_config(raw: Mapping[str, Any]) -> dict[str, Any]:

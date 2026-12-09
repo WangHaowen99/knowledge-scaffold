@@ -1,0 +1,251 @@
+diff --git a/openjiuwen/harness_providers/io_adapter.py b/openjiuwen/harness_providers/io_adapter.py
+--- a/openjiuwen/harness_providers/io_adapter.py
++++ b/openjiuwen/harness_providers/io_adapter.py
+@@ -70,6 +70,8 @@
+     ToolInvocation,
+     TurnEventKind,
+     TurnLifecycleEvent,
++    UsageUpdatedEvent,
++    UsageUpdateMode,
+     UnsupportedHarnessCapabilityError,
+     UserInputRequest,
+     UserInputResponse,
+@@ -183,6 +185,8 @@
+         # directory a delivered file may come from.
+         self._host_session_id = ""
+         self._cwd: str | None = None
++        self._usage_totals: dict[tuple[str, str], dict[str, int]] = {}
++        self._usage_sequences: dict[tuple[str, str], int] = {}
+ 
+     # ------------------------------------------------------------------
+     # Read-only surface
+@@ -257,6 +261,8 @@
+             self._output_queue = asyncio.Queue()
+             self._output_index = 0
+             self._output_text.clear()
++            self._usage_totals.clear()
++            self._usage_sequences.clear()
+             prepared = self.prepare_context(context)
+             self._host_session_id = context.host_session_id
+             self._cwd = context.cwd
+@@ -514,6 +520,8 @@
+                 payload = envelope.event
+                 if isinstance(payload, OutputEvent):
+                     chunk = self._project_output(payload)
++                elif isinstance(payload, UsageUpdatedEvent):
++                    chunk = self._project_usage(envelope, payload)
+                 elif isinstance(payload, ItemLifecycleEvent) and payload.item_type == FILE_ITEM:
+                     chunk = await self._project_file(envelope.item_id, payload)
+                 elif isinstance(payload, ItemLifecycleEvent):
+@@ -526,8 +534,35 @@
+                     chunk = None
+                 if chunk is not None:
+                     await self._output_queue.put(chunk)
++                if isinstance(payload, TurnLifecycleEvent) and payload.kind in TERMINAL_TURN_EVENT_KINDS:
++                    key = (envelope.provider_session_id or self.session_id or "", envelope.turn_id or "")
++                    self._usage_totals.pop(key, None)
++                    self._usage_sequences.pop(key, None)
+         finally:
+             await cursor.aclose()
++
++    def _project_usage(self, envelope: HarnessEvent, event: UsageUpdatedEvent) -> OutputSchema | None:
++        """Keep billing usage separate from context-window occupancy."""
++        key = (envelope.provider_session_id or self.session_id or "", envelope.turn_id or "")
++        if envelope.sequence <= self._usage_sequences.get(key, -1):
++            return None
++        self._usage_sequences[key] = envelope.sequence
++        totals = self._usage_totals.setdefault(key, {})
++        for name in ("input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens", "total_tokens"):
++            value = getattr(event.usage, name)
++            if value is not None:
++                totals[name] = totals.get(name, 0) + value if event.mode is UsageUpdateMode.DELTA else value
++        if event.usage.total_tokens is None and "input_tokens" in totals and "output_tokens" in totals:
++            totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
++        usage = dict(totals)
++        if "cached_input_tokens" in usage:
++            usage["cache_tokens"] = usage["cached_input_tokens"]
++        # Counters are turn totals, so a replayed snapshot never needs summing in the host.
++        return OutputSchema(type="harness.usage", index=self._next_output_index(), payload={
++            "usage": usage, "turn_id": envelope.turn_id or "",
++            "provider_session_id": key[0],
++            "model": str(event.usage.provider_data.get("model_name") or "")[:256],
++        })
+ 
+     def _project_turn_failure(self, turn_id: str | None, event: TurnLifecycleEvent) -> OutputSchema | None:
+         """Project a failed turn as a DeepAgent ``task_failed`` frame; None for any other turn event."""
+@@ -567,6 +602,17 @@
+         value = json_value_to_builtin(output.content)
+         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+         previous = self._output_text.get(output.output_id, "")
++        if output.channel is OutputChannel.SYSTEM:
++            # Notices are replaceable system messages, separate from the model's
++            # final answer. Send the complete snapshot for stable-ID updates.
++            content = previous + text if output.operation is OutputOperation.DELTA else text
++            self._output_text[output.output_id] = content
++            if not content or content == previous:
++                return None
++            return OutputSchema(
++                type="harness.notice", index=self._next_output_index(),
++                payload={"content": content, "notice_id": output.output_id},
++            )
+         if output.operation is OutputOperation.DELTA:
+             emitted = text
+             self._output_text[output.output_id] = previous + text
+@@ -660,7 +706,10 @@
+         payload = await asyncio.to_thread(file_payload, data, cwd=self._cwd) if isinstance(data, dict) else None
+         if payload is None:
+             logger.warning("harness file item %s dropped: not a file inside the working directory", item_id or "")
+-            return None
++            return OutputSchema(type="harness.notice", index=self._next_output_index(), payload={
++                "notice_id": f"file-refused:{item_id or self._output_index}",
++                "content": "【文件未交付：FILE_WORKSPACE_REFUSED】文件不在允许的宿主工作目录内或不可读取，未生成下载入口；请检查产物交付配置。",
++            })
+         payload["item_id"] = item_id or ""
+         return OutputSchema(type=FILE_DELIVERED, index=self._next_output_index(), payload=payload)
+ 
+diff --git a/openjiuwen/harness_providers/item_projection.py b/openjiuwen/harness_providers/item_projection.py
+--- a/openjiuwen/harness_providers/item_projection.py
++++ b/openjiuwen/harness_providers/item_projection.py
+@@ -100,13 +100,15 @@
+     if not isinstance(raw, list):
+         return None
+     todos: list[dict[str, Any]] = []
++    total_count = 0
+     for entry in raw:
+-        if len(todos) == MAX_TODOS:
+-            break
+         if not isinstance(entry, dict):
+             continue
+         todo_id = _identifier(entry.get("id"))
+         if todo_id is None:
++            continue
++        total_count += 1
++        if len(todos) == MAX_TODOS:
+             continue
+         content = _text(entry.get("content"), MAX_TEXT_CHARS)
+         todos.append({
+@@ -115,7 +117,10 @@
+             "activeForm": _text(entry.get("activeForm"), MAX_TEXT_CHARS) or content,
+             "status": _choice(entry.get("status"), _TODO_STATUSES) or "pending",
+         })
+-    return {"todos": todos}
++    payload: dict[str, Any] = {"todos": todos}
++    if total_count > len(todos):
++        payload.update(total_count=total_count, truncated=True)
++    return payload
+ 
+ 
+ def reference_payload(data: dict[str, Any]) -> dict[str, Any] | None:
+diff --git a/tests/unit_tests/harness_providers/test_io_adapter.py b/tests/unit_tests/harness_providers/test_io_adapter.py
+--- a/tests/unit_tests/harness_providers/test_io_adapter.py
++++ b/tests/unit_tests/harness_providers/test_io_adapter.py
+@@ -693,8 +693,10 @@
+ 
+     chunks = await _drain(adapter)
+ 
+-    assert [(chunk.type, chunk.index) for chunk in chunks] == [("file.delivered", 0)]
+-    assert chunks[0].payload == {
++    assert [(chunk.type, chunk.index) for chunk in chunks] == [("harness.notice", 0), ("file.delivered", 1)]
++    assert "FILE_WORKSPACE_REFUSED" in chunks[0].payload["content"]
++    assert str(outside) not in chunks[0].payload["content"]
++    assert chunks[1].payload == {
+         "path": os.path.realpath(report),
+         "name": "report.md",
+         "size": report.stat().st_size,
+@@ -713,7 +715,10 @@
+     await harness.emit(_item("file", {"path": str(report)}, ItemEventKind.COMPLETED), item_id="call-1:file")
+     await adapter.stop()
+ 
+-    assert await _drain(adapter) == []
++    chunks = await _drain(adapter)
++    assert len(chunks) == 1 and chunks[0].type == "harness.notice"
++    assert "FILE_WORKSPACE_REFUSED" in chunks[0].payload["content"]
++    assert str(report) not in chunks[0].payload["content"]
+ 
+ 
+ @pytest.mark.asyncio
+@@ -756,3 +761,67 @@
+         ("references.updated",
+          {"items": [{"kind": "kb", "title": "Operations knowledge base", "meta": "3 citations", "locked": False}]}),
+     ]
++
++
++# Synthetic contract events; no remote service is used.
++@pytest.mark.asyncio
++async def test_usage_delta_and_cumulative_are_turn_snapshots() -> None:
++    from openjiuwen.harness_protocol import TurnUsage, UsageUpdatedEvent, UsageUpdateMode
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=7, output_tokens=3), UsageUpdateMode.DELTA))
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=2, output_tokens=1), UsageUpdateMode.DELTA))
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=9, output_tokens=4), UsageUpdateMode.CUMULATIVE))
++    await adapter.stop()
++    chunks = await _drain(adapter)
++    assert [c.type for c in chunks] == ["harness.usage"] * 3
++    assert [c.payload["usage"]["total_tokens"] for c in chunks] == [10, 13, 13]
++    assert chunks[-1].payload["turn_id"] == "turn-1"
++
++
++@pytest.mark.asyncio
++async def test_usage_replayed_envelope_is_not_added_again() -> None:
++    from dataclasses import replace
++    from openjiuwen.harness_protocol import TurnUsage, UsageUpdatedEvent, UsageUpdateMode
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    event = HarnessEvent(sequence=8, timestamp=8.0, host_session_id="host", agent_id="demo",
++        turn_id="turn-demo", event=UsageUpdatedEvent(TurnUsage(input_tokens=5, output_tokens=2), UsageUpdateMode.DELTA))
++    first = adapter._project_usage(event, event.event)
++    assert first.payload["usage"]["total_tokens"] == 7
++    assert adapter._project_usage(event, event.event) is None
++    other = replace(event, turn_id="another-turn", sequence=9)
++    assert adapter._project_usage(other, other.event).payload["usage"]["total_tokens"] == 7
++
++
++@pytest.mark.asyncio
++async def test_usage_state_released_after_terminal_event() -> None:
++    from openjiuwen.harness_protocol import TurnUsage, UsageUpdatedEvent
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=1)))
++    await harness.emit(TurnLifecycleEvent(kind=TurnEventKind.FINISHED, result=TurnResult(status=TurnStatus.COMPLETED)))
++    await adapter.stop()
++    await _drain(adapter)
++    assert not adapter._usage_totals and not adapter._usage_sequences
++
++
++@pytest.mark.asyncio
++async def test_system_notices_remain_separate_from_answer_and_update_by_output_id() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(OutputEvent(output_id="notice-demo", kind=OutputKind.TEXT,
++        content="Synthetic notice", channel=OutputChannel.SYSTEM))
++    await harness.emit(OutputEvent(output_id="notice-demo", kind=OutputKind.TEXT,
++        content=" updated", channel=OutputChannel.SYSTEM, operation=OutputOperation.DELTA))
++    await harness.emit(OutputEvent(output_id="answer-demo", kind=OutputKind.TEXT,
++        content="Synthetic answer", channel=OutputChannel.ANSWER))
++    await adapter.stop()
++    chunks = await _drain(adapter)
++    assert [chunk.type for chunk in chunks] == ["harness.notice", "harness.notice", "llm_output"]
++    assert chunks[0].payload == {"notice_id": "notice-demo", "content": "Synthetic notice"}
++    assert chunks[1].payload == {"notice_id": "notice-demo", "content": "Synthetic notice updated"}
++    assert chunks[-1].payload["content"] == "Synthetic answer"
+diff --git a/tests/unit_tests/harness_providers/test_item_projection.py b/tests/unit_tests/harness_providers/test_item_projection.py
+--- a/tests/unit_tests/harness_providers/test_item_projection.py
++++ b/tests/unit_tests/harness_providers/test_item_projection.py
+@@ -358,3 +358,13 @@
+ 
+     assert len(items) == MAX_REFERENCES
+     assert len(items[0]["title"]) == MAX_LABEL_CHARS
++
++
++
++def test_truncated_plan_reports_valid_item_count() -> None:
++    raw = [{"id": str(i), "content": "Synthetic step"} for i in range(MAX_TODOS + 1)]
++    raw += [None, {}, {"id": "x" * (MAX_ID_CHARS + 1)}]
++    result = todo_payload({"todos": raw})
++    assert len(result["todos"]) == MAX_TODOS
++    assert result["truncated"] is True
++    assert result["total_count"] == MAX_TODOS + 1
