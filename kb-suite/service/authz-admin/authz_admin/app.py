@@ -272,7 +272,7 @@ class AdminRuntime:
             header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
             claims = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
             signature = _b64url_decode(sig_b64)
-        except (ValueError, UnicodeDecodeError):
+        except ValueError:
             raise HTTPException(401, "身份断言解码失败。") from None
         if not isinstance(header, dict) or not isinstance(claims, dict):
             raise HTTPException(401, "身份断言内容无效。")

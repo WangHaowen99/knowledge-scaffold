@@ -15,7 +15,7 @@ from kb_auth.jws import JwsError, b64url, b64url_decode, parse_jwks, verify
 PASSWORD = secrets.token_urlsafe(12)
 WRONG = secrets.token_urlsafe(12)
 ADMIN_TOKEN = secrets.token_urlsafe(16)
-NEW_PASSWORD = "NewPass!9876"
+NEW_PASSWORD = f"A1!{secrets.token_urlsafe(12)}"
 
 
 class Clock:
@@ -37,6 +37,7 @@ class FakeAuthServer:
         self.registration_enabled = True
         self.down = False
         self.calls: list[str] = []
+        self.sync_calls: list[str] = []
 
     def _has_admin(self) -> bool:
         return any(info.get("role") == "admin" for info in self.users.values())
@@ -367,7 +368,7 @@ def test_change_password_revokes_session_and_requires_relogin(env):
         "new_password": NEW_PASSWORD,
         "confirm_password": NEW_PASSWORD,
     })
-    assert ok.status_code == 303 and "password_changed" in ok.headers["location"]
+    assert ok.status_code == 303 and "notice=updated" in ok.headers["location"]
     assert client.get("/auth/verify").status_code == 401
     assert login(client, username="alice", secret=PASSWORD).status_code == 401
     assert login(client, username="alice", secret=NEW_PASSWORD).status_code == 303
