@@ -27,7 +27,7 @@ FILE_WRITE_BYTES = 4 * 1024 * 1024
 SUMMARY_MAX = 80
 # 受保护目录：不能经通用文件接口读写（契约 2.3 path_forbidden）
 PROTECTED_TOP = {".git", ".claude", ".onto", ".ontology-state", ".onto-web.json", ".imported-package"}
-SEARCH_SUFFIXES = (".md", ".txt", ".py", ".mmd", ".yaml", ".yml", ".csv")
+SEARCH_SUFFIXES = (".md", ".txt", ".py", ".sql", ".mmd", ".yaml", ".yml", ".csv")
 SEARCH_GROUPS = ("entries", "materials", "reports", "knowledge", "artifacts")
 ENTRY_DIRS = tuple(directory for _kind, directory, _glob in mm.kind_dirs())
 HTML_HEADERS = {
@@ -128,6 +128,29 @@ def read_file(project_id: str, request: Request, path: str = ""):
     entry = entry_id_for_path(rel, project_id)
     locked = changesets.locked(scope, entry=entry if ":" in entry else None, path=rel)
     return {**data, "last_change": last_change(root, rel), "lock": scope if locked else None}
+
+
+@router.get("/files/segment")
+def read_file_segment(
+    project_id: str, request: Request, path: str = "", offset: int = 0,
+    start_line: int = 0, expected_revision: str = "",
+):
+    root = deps.require_owner(project_id, request)
+    rel = _guard_path(path)
+    worktree_file(root, rel)
+    return deps.workspaces.read_sql_segment(
+        project_id, rel, offset=offset, start_line=start_line, expected_revision=expected_revision,
+    )
+
+
+@router.delete("/files/content")
+def delete_file(project_id: str, request: Request, path: str = "", expected_revision: str = ""):
+    root = deps.require_writable(project_id, request)
+    rel = _guard_path(path)
+    worktree_file(root, rel)
+    return deps.workspaces.delete_file(
+        project_id, rel, author=deps.username(request), expected_revision=expected_revision,
+    )
 
 
 @router.put("/files/content")
@@ -304,6 +327,8 @@ def file_at(project_id: str, request: Request, commit: str = "", path: str = "")
 
 
 def _group_of(rel: str) -> str | None:
+    if rel.startswith("ontology/scripts/") and rel.lower().endswith(".sql"):
+        return "artifacts"
     if any(rel.startswith(f"{directory}/") for directory in ENTRY_DIRS):
         return "entries"
     if rel.startswith("resource/"):
@@ -378,6 +403,10 @@ def search(project_id: str, request: Request, q: str = "", groups: str = "", lim
                     params = {"anchor": anchor}
             elif group == "entries":
                 params = {"entry": target.get("id")}
+            elif group == "artifacts" and rel.lower().endswith(".sql"):
+                page = "scripts"
+                params = {"tab": "sql", "path": rel}
+                target = {"kind": "file", "path": rel}
             elif group == "reports":
                 params = {"report": target.get("report_id")}
             found.setdefault(group, []).append({"group": group, "title": title, "snippet": snippet, "target": target,

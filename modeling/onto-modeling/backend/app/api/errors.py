@@ -122,6 +122,9 @@ def translate(exc: Exception) -> tuple[int, str, str, dict | None]:
         conflict = getattr(exc, "conflict", None)
         if conflict:
             details["conflict"] = conflict  # 同名冲突：候选名（2.3 project_name_conflict）
+        revision = getattr(exc, "revision", None)
+        if revision:
+            details["revision"] = revision
         code = exc.code
         if code in _RENAMED_CODES:
             code, extra = _RENAMED_CODES[code]

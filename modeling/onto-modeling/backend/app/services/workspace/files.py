@@ -8,6 +8,14 @@ from pathlib import Path
 
 from .. import material_detect, package_mapping, solver_contract
 from ..packs import contracts as _contracts
+from ..sql_resources import (
+    SQL_PREVIEW_PAGE_BYTES,
+    SQL_PREVIEW_PAGE_LINES,
+    _is_workspace_sql_resource,
+    _sql_line_offset,
+    _sql_segment_payload,
+    _sql_total_lines,
+)
 from .errors import WorkspaceError
 from .gitops import _by, _git
 from .layout import (
@@ -200,20 +208,123 @@ class FilesMixin:
         target = self._resolve_inside(root, rel_path)
         if not target.is_file():
             raise WorkspaceError("文件不存在", 404, "file_not_found", {"path": rel_path})
-        data = target.read_bytes()
-        raw = data[: max_bytes + 1]
+        full = target.read_bytes()
+        try:
+            rel = target.relative_to(root.resolve())
+        except ValueError as exc:
+            raise WorkspaceError("路径越界", 403) from exc
+        sql_file = target.suffix.lower() == ".sql"
+        sql_resource = _is_workspace_sql_resource(rel)
+        if sql_file:
+            self._validate_sql_content(full)
+        if sql_resource:
+            total_lines = _sql_total_lines(full)
+            if len(full) > SQL_PREVIEW_PAGE_BYTES or total_lines > SQL_PREVIEW_PAGE_LINES:
+                return {
+                    "path": rel_path,
+                    **_sql_segment_payload(full, 0),
+                    "truncated": True,
+                    "paged_preview": True,
+                    "file_size": len(full),
+                    "size": len(full),
+                    "total_lines": total_lines,
+                    "revision": _content_revision(full),
+                }
+        raw = full[: max_bytes + 1]
         truncated = len(raw) > max_bytes
         raw = raw[:max_bytes]
         if b"\x00" in raw:
             raise WorkspaceError("二进制文件不支持预览", 415, "binary_not_previewable")
+        if sql_file:
+            while raw:
+                try:
+                    content = raw.decode("utf-8")
+                    break
+                except UnicodeDecodeError as exc:
+                    if not truncated or exc.end != len(raw):
+                        raise WorkspaceError(
+                            "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
+                            415,
+                            "sql_encoding_unsupported",
+                        ) from exc
+                    raw = raw[:-1]
+            else:
+                content = ""
+        else:
+            content = raw.decode("utf-8", errors="replace")
         return {
             "path": rel_path,
-            "content": raw.decode("utf-8", errors="replace"),
+            "content": content,
             "truncated": truncated,
-            "size": len(data),
+            "size": len(full),
             # 乐观并发标记：保存时回传，内容被他人（含 agent）改过则拒绝覆盖
-            "revision": _content_revision(data),
+            "revision": _content_revision(full),
         }
+
+    def read_sql_segment(
+        self,
+        project_id: str,
+        rel_path: str,
+        *,
+        offset: int = 0,
+        start_line: int = 0,
+        expected_revision: str = "",
+    ) -> dict:
+        """Read one bounded plain-text page from a SQL auxiliary resource."""
+        root = self.project_root(project_id)
+        target = self._resolve_inside(root, rel_path)
+        try:
+            rel = target.relative_to(root.resolve())
+        except ValueError as exc:
+            raise WorkspaceError("路径越界", 403) from exc
+        if not _is_workspace_sql_resource(rel) or not target.is_file():
+            raise WorkspaceError("SQL 辅助资源不存在", 404)
+
+        full = target.read_bytes()
+        self._validate_sql_content(full)
+        revision = _content_revision(full)
+        if expected_revision and expected_revision != revision:
+            raise WorkspaceError(
+                "SQL 资源已被修改，请刷新后继续预览",
+                409,
+                "file_revision_conflict",
+            )
+        total_lines = _sql_total_lines(full)
+        if start_line:
+            if start_line < 1 or start_line > max(total_lines, 1):
+                raise WorkspaceError("跳转行号超出 SQL 文件范围", 422, "sql_line_out_of_range")
+            offset = _sql_line_offset(full, start_line)
+        if offset < 0 or offset > len(full):
+            raise WorkspaceError("SQL 预览位置无效", 422, "sql_offset_invalid")
+        if offset < len(full) and full[offset] & 0xC0 == 0x80:
+            raise WorkspaceError(
+                "SQL 预览位置不是有效的 UTF-8 边界",
+                422,
+                "sql_offset_invalid",
+            )
+
+        return {
+            "path": rel_path,
+            **_sql_segment_payload(full, offset),
+            "file_size": len(full),
+            "total_lines": total_lines,
+            "revision": revision,
+        }
+
+    @staticmethod
+    def _validate_sql_content(content: bytes) -> None:
+        if b"\x00" in content:
+            raise WorkspaceError("二进制文件不支持预览", 415, "binary_not_previewable")
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            error = WorkspaceError(
+                "SQL 资源不是 UTF-8 编码，已保留原文件但不支持在线预览或编辑",
+                415,
+                "sql_encoding_unsupported",
+            )
+            error.revision = _content_revision(content)
+            raise error from exc
 
     # 资料用途标签（对齐 modeling 的 material purpose 体系）；存量的旧用途标签读取时按 auto 处理
     MATERIAL_PURPOSES = ("auto", "goal", "schema", "term", "evidence")
@@ -685,21 +796,43 @@ class FilesMixin:
             commit = tx.commit(f"web: 删除资料 {rel_posix}{_by(author)}").commit
             return {"deleted": rel_path, "commit": commit}
 
-    def delete_file(self, project_id: str, rel_path: str, author: str = "") -> dict:
-        """删除知识条目（限 knowledge/ 下）并提交，只含该文件，agent 别的未提交改动不带进来。"""
-        root = self.project_root(project_id)
-        target = self._resolve_inside(root, rel_path)
-        rel = target.relative_to(root.resolve())
-        if rel.parts[0] != "knowledge":
-            raise WorkspaceError("只允许删除 knowledge/ 下的条目", 403)
+    def delete_file(
+        self, project_id: str, rel_path: str, author: str = "", expected_revision: str = "",
+    ) -> dict:
+        """删除知识条目或 SQL 辅助资源；沿用事务锁、回滚和独立暂存区。"""
         from ...kernel.writepath import ChangeTx, Origin
 
-        rel_posix = rel.as_posix()
-        with ChangeTx(self, project_id, Origin("web", author), summary=f"删除 {rel_posix}") as tx:
-            if not target.is_file():
+        with ChangeTx(self, project_id, Origin("web", author), summary=f"删除 {rel_path}") as tx:
+            root = tx.root
+            target = self._resolve_inside(root, rel_path)
+            rel = target.relative_to(root.resolve())
+            sql_resource = _is_workspace_sql_resource(rel)
+            if not rel.parts or (rel.parts[0] != "knowledge" and not sql_resource):
+                raise WorkspaceError("只允许删除知识条目或 SQL 辅助资源", 403)
+            if not target.is_file() or target.is_symlink():
                 raise WorkspaceError("文件不存在", 404)
+            if sql_resource:
+                if not expected_revision:
+                    raise WorkspaceError("删除 SQL 资源前必须先读取其最新版本", 409, "file_revision_required")
+                if expected_revision != _content_revision(target.read_bytes()):
+                    raise WorkspaceError("SQL 资源已被他人或助手修改，请刷新后重新确认删除", 409, "file_revision_conflict")
+            rel_posix = rel.as_posix()
+            if _git(root, "--literal-pathspecs", "diff", "--cached", "--name-only", "--", rel_posix).strip():
+                raise WorkspaceError("该文件已被其他编辑暂存，请完成或放弃该编辑后重试", 409, "file_delete_conflict")
+            tracked = bool(_git(root, "--literal-pathspecs", "ls-files", "--", rel_posix).strip())
             tx.remove(rel_posix)
-            commit = tx.commit(f"knowledge: 删除 {rel_posix}{_by(author)}").commit
+            if tracked:
+                prefix = "web: 删除 SQL 资源" if sql_resource else "knowledge: 删除"
+                commit = tx.commit(f"{prefix} {rel_posix}{_by(author)}").commit
+            else:
+                tx.keep()
+                commit = ""
+            if sql_resource:
+                parent = target.parent
+                scripts = root / "ontology" / "scripts"
+                while parent != scripts and parent.is_dir() and not any(parent.iterdir()):
+                    parent.rmdir()
+                    parent = parent.parent
         return {"deleted": rel_path, "commit": commit}
 
 

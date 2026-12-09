@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from pathlib import Path
 
 from ...kernel import metamodel
 from .. import deterministic_contract, package_mapping, package_operations, solver_contract
 from ..document_metadata import report_name
 from ..solver.service import solver_check_at
+from ..sql_resources import _package_sql_resources
 from ..workspace.errors import WorkspaceError
 from ..workspace.layout import _strip_frontmatter
 from .layout import package_script_filename
@@ -88,6 +90,7 @@ class _ReproducibleZip:
     def __init__(self, dest_path: Path):
         self.dest_path = dest_path
         self.entries: dict[str, bytes] = {}
+        self.canonical_entries: dict[str, str] = {}
 
     def __enter__(self) -> "_ReproducibleZip":
         return self
@@ -95,7 +98,22 @@ class _ReproducibleZip:
     def writestr(self, name: str, data: str | bytes) -> None:
         if name in self.entries:
             raise WorkspaceError(f"知识包内路径重复：{name}")
+        parts = name.split("/")
+        canonical = "/".join(
+            unicodedata.normalize("NFC", part).casefold() for part in parts
+        )
+        prefixes = ["/".join(canonical.split("/")[:index]) for index in range(1, len(parts))]
+        prefix = next((value for value in prefixes if value in self.canonical_entries), None)
+        descendant = next(
+            (value for value in self.canonical_entries if value.startswith(f"{canonical}/")),
+            None,
+        )
+        collision = prefix or descendant
+        if collision is not None:
+            previous = self.canonical_entries[collision]
+            raise WorkspaceError(f"知识包内路径冲突：{previous} 与 {name}")
         self.entries[name] = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        self.canonical_entries.setdefault(canonical, name)
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if exc_type is not None:
@@ -304,6 +322,7 @@ class OntologyPackageAdapter:
         rules = entry_items("ontology/rule")
         metrics = entry_items("ontology/metric")
         scripts = entry_items("ontology/scripts", pattern="*.py")
+        sql_resources = _package_sql_resources(root)
         object_keys = {key for key, _ in objects}
         solver_contracts, solver_problems = solver_contract.load_workspace_solver(
             root, [key for key, _ in operations]
@@ -594,6 +613,8 @@ class OntologyPackageAdapter:
                                 data_access=(deterministic_item.data_access if deterministic_item else None),
                             ),
                         )
+            for rel_path, data in sql_resources:
+                zf.writestr(f"{pkg}/scripts/{rel_path}", data)
         return _manifest(dest_path, solver.contracts, binding, allow_unbound)
 
     def materialize(self, archive: Path, dest: Path) -> dict:

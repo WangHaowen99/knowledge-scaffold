@@ -48,6 +48,12 @@ const P = (pid) => `${API_PREFIX}/projects/${encodeURIComponent(pid)}`;
 export const api = {
   // F-02 读文本文件
   readFile: (pid, path) => request(`${P(pid)}/files/content${buildQuery({ path })}`),
+  readFileSegment: (pid, path, { offset = 0, startLine = 0, revision = '' } = {}) => request(
+    `${P(pid)}/files/segment${buildQuery({ path, offset, start_line: startLine, expected_revision: revision })}`,
+  ),
+  deleteFile: (pid, path, revision = '') => request(
+    `${P(pid)}/files/content${buildQuery({ path, expected_revision: revision })}`, { method: 'DELETE' },
+  ),
   // F-03 写文本文件（经写入路径提交）
   writeFile: (pid, path, content, baseRevision = '') => request(`${P(pid)}/files/content`, {
     method: 'PUT',

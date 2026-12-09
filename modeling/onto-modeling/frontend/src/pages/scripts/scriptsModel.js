@@ -15,6 +15,7 @@ export function availableScriptsTab(tab, deterministicEnabled) {
 export const SOLVER_DIR = 'ontology/solver/';
 // 页签：?tab=sv 是求解契约；从导航栏下拉点「求解适配」（面板节点）过来带 ?node=codegen.solver，也开求解契约
 export const pageTab = (query) => {
+  if (query?.tab === 'sql') return 'sql';
   if (query?.tab === 'dt') return 'dt';
   return query?.tab === 'sv' || query?.node === 'codegen.solver' ? 'sv' : 'sc';
 };
