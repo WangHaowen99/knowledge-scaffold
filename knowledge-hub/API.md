@@ -68,6 +68,18 @@ mapping 仅允许修改 mapping 和清单 version。
 GET /api/health 保持原契约：ok、service、free_bytes。
 常见错误为401身份无效、404不存在或无权、410已删除、409冲突、422请求错误、503依赖不可用。
 
+发布内容校验失败返回 `code=invalid_package`、`phase=validation`、`retryable=false`，
+HTTP 状态通常为 400，大小或数量超限为 413。`message` 提供规则位置、限制和修改建议，
+覆盖 ZIP 路径/重复项/加密/完整性/容量、manifest 类型及身份、索引链接、映射结构和运行时绑定。
+例如浮点数形式的 schema_version 会提示改为 `schema_version: "0.1"`；
+映射 source 的 document_id 会提示移除，并说明仅允许 role、resource、fields。
+消息不回显包内值或任意文件名、键名；ZIP 成员按原始目录顺序从 1 编号，
+索引文件按非目录文件顺序从 1 编号，对象/字段按出现顺序从 1 编号，sources 使用从 0 开始的下标。
+YAML/JSON 语法错误在可用时返回从 1 开始的行列号。每次返回首个失败项，修复后重试。
+mapping_update 越界仍返回 409、`mapping_scope_violation`，并区分缺少映射、
+manifest 非版本字段变化和其他知识文件变化。请求体限额在 multipart 解析前检查，
+其 413 `error` 消息包含完整请求体字节上限，需要为 multipart 头预留空间。
+
 ## 列表查询与后台维护
 
 `GET /api/packages` 的每条摘要增加 `latest_release_version`，值与该条 `version` 相同。

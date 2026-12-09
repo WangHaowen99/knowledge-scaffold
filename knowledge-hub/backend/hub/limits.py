@@ -11,13 +11,15 @@ class UploadLimit:
             return await self.app(scope, receive, send)
         upload = scope['path'].endswith(('/content', '/resources/current'))
         limit = self.max_bytes if upload else 65536
+        limit_error = {'error': f'Upload exceeds limit of {limit} bytes for the complete request body; '
+                       'reduce the payload and allow space for multipart headers.'}
         headers = dict(scope['headers'])
         try:
             length = int(headers.get(b'content-length', b'0'))
         except ValueError:
-            return await JSONResponse({'error': 'Invalid content length'}, 400)(scope, receive, send)
+            return await JSONResponse({'error': 'Invalid content length; send Content-Length as a non-negative integer.'}, 400)(scope, receive, send)
         if length < 0 or length > limit:
-            return await JSONResponse({'error': 'Upload exceeds limit'}, 413)(scope, receive, send)
+            return await JSONResponse(limit_error, 413)(scope, receive, send)
         total = 0
         exceeded = False
         async def limited_receive():
@@ -39,4 +41,4 @@ class UploadLimit:
             if not exceeded:
                 raise
         if exceeded:
-            await JSONResponse({'error': 'Upload exceeds limit'}, 413)(scope, receive, send)
+            await JSONResponse(limit_error, 413)(scope, receive, send)
