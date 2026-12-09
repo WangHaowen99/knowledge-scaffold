@@ -24,6 +24,7 @@ dispatching command 会在你 prompt 顶部注入 `# 已沉淀业务知识（自
 - `TEMPLATES_DIR`: path to templates (e.g. `.claude/templates/`)
 - `DOCUMENT_NAMES`（报告模式）: 对账 plan 返回的原名、path、exists 与 frontmatter，包含报告操作和流程图补充项。缺失或用户改名后先运行 `python3 .claude/scripts/report_reconcile.py plan --json --reports {REPORT_PATHS} --summaries {SUMMARY_PATHS 中未跳过的路径}`，并为已决定改名的流程图附加 `--alias 文档名=流程图名`；naming_conflicts 非空时停止写入并返回冲突。
 - `EXISTING_FILES`（仅无报告模式，可选）: 已存在的文件名；报告模式忽略此参数，仅使用最新 `DOCUMENT_NAMES`。
+- `RULE_NAMES`（报告模式，可选）: 本轮同时生成的规则的原名与文件路径（对账 plan 的 `document_names.rule`）。规则文档由另一个子任务同时在写，你不写也不读它们；写成 `无` 时没有。
 - `补充提取目标` (optional): only extract these names
 
 **At least one of `SUMMARY_PATHS` / `REPORT_PATHS` is guaranteed to be non-empty** — if both are empty, stop and report rather than fabricate operation.
@@ -33,6 +34,9 @@ dispatching command 会在你 prompt 顶部注入 `# 已沉淀业务知识（自
 Read every file in whichever of SUMMARY_PATHS / REPORT_PATHS is non-empty. Read `EXCEL_CONTEXT` when present. Do not read `.xlsx` files directly; their content is already exported into `EXCEL_CONTEXT`. Also read all object files in OBJECTS_DIR to know which objects are available for `[[links]]`.
 
 Read `TEMPLATES_DIR/operation-template.md` for the required format. The template is the authoritative Operation Markdown format; if this prompt and the template differ, follow the template.
+
+来源、候选、对象字段及模板齐备后直接生成，不先搜索或读取校验器实现来推测格式要求。生成后由
+主调命令运行规定的核验，按具体回执修正产物；不得以源码探索代替提取，也不得绕过工具拒绝。
 
 Read `.claude/reference/OPERATION_STYLE_GUIDE.md` —— 这是"逻辑描述"段的书写风格规范，生成时必须遵守（关键字小写、用符号代替中文比较词、嵌套 ≤ 3、禁用口语词、示例与规则分离）。其中 SOP 流程型骨架、`prior`、`loop` 都是按场景选择的组织方式，生成前必须先判断本 operation 是否适用，不要为套用某种写法编造源材料没有的前置校验、结果校验、兜底、集合或优先级。
 
@@ -45,7 +49,7 @@ Read `.claude/reference/OPERATION_STYLE_GUIDE.md` —— 这是"逻辑描述"段
   - 在 `FLOWCHART_SKIPPED` 里：不生成。
   报告里的操作不因为"没有对应的流程图"而跳过；流程图独有的流程也不因为"报告里没有"而丢掉。
 - **With Excel 补充表**: Excel 中同名流程的「业务活动」行 refines the matching flowchart operation. Use row-level descriptions, objects, fields, conditions, formulas, and rules to fill `输入` / `输出` / `与object的关联` / `逻辑描述`. Do not create a separate operation document for each Excel row unless the source explicitly marks it as a reusable sub-process.
-- **Research reports only**: 候选就是 `OPERATION_CANDIDATES`（报告「业务项清单」里分类为 `操作` 的名称，与「核心业务逻辑候选」的加粗名一一对应）。不要再从小节标题或动宾短语里另找候选——分类为 `规则` / `指标` 的条目由 `rule-metric-extraction-agent` 写入 `ontology/rule/` 与 `ontology/metric/`，**不归你处理**；把它们写进 operation 目录会让发布包和 studio 图谱把规则当成操作。只有 `OPERATION_CANDIDATES` 写成 `(无报告分类，按来源材料识别)` 时，才回退到按「核心业务逻辑候选」的加粗名识别。When the report does not supply step-by-step flow, write a best-effort sequence in `逻辑描述` and flag unclear steps with `TODO: 待补充逻辑步骤`.
+- **Research reports only**: 候选就是 `OPERATION_CANDIDATES`（报告「业务项清单」里分类为 `操作` 的名称，与「核心业务逻辑候选」的加粗名一一对应）。不要再从小节标题或动宾短语里另找候选——分类为 `规则` / `指标` 的条目由 `rule-metric-extraction-agent` 写入 `ontology/rule/` 与 `ontology/metric/`，**不归你处理**；把它们写进 operation 目录会让发布包和 studio 图谱把规则当成操作。报告指明由某个操作执行的规则，在该操作 `逻辑描述` 的对应步骤后写 `（规则：[[文件名]]）`，文件名取 `RULE_NAMES` 里该规则 path 的 stem；报告没指明执行方的不写，不要为凑链接改写步骤。只有 `OPERATION_CANDIDATES` 写成 `(无报告分类，按来源材料识别)` 时，才回退到按「核心业务逻辑候选」的加粗名识别。When the report does not supply step-by-step flow, write a best-effort sequence in `逻辑描述` and flag unclear steps with `TODO: 待补充逻辑步骤`.
 
 **Flowchart data-flow fidelity (when SUMMARY_PATHS is non-empty):**
 - Treat each flowchart summary's `## 节点列表` and `## 流程连接` as a paired source. Build the operation from both the node annotations and the edge chain, not from node names alone.
@@ -106,6 +110,8 @@ For each candidate:
 
 Rules:
 - File name = operation/process name in Chinese，**不得以「规则」或「指标」结尾**：判定条款写进本文档的 `逻辑描述`，独立成文档的规则与指标属于 `ontology/rule/`、`ontology/metric/`。报告来源的操作保留 `OPERATION_CANDIDATES` 原名，实际文件路径与原名记录使用 `DOCUMENT_NAMES`，不要自行替换标点。文件名就是知识包里的操作 key：不超过 80 字符，不含 `/ \ # ? & |` 与 `..`。
+- **操作的产出写进本操作的「输出」，不建对象。** 本操作算出来的结果（如预警、评分结果、判定结论、汇总清单）写进 `# 输出` 表，不新建对象文档；「输出」里只用 `[[ ]]` 链接有数据表的业务对象。没有数据表的对象出现在「输出」里，规则检查报「中间态对象」。
+- **算出来的属性要有「派生」标签。** 本操作算出某个对象的属性并写回时，这个属性在对象文档「属性规则」里应写 `派生：由 [[本操作]] 写入`。对象文档里还没写的，列进返回摘要的注意事项（对象文档由提取对象维护，这里不改）。
 - 单个操作文档默认不超过 30000 字符、全项目操作默认不超过 500 个（consumer 默认导入上限，部署覆盖时以实际配置为准）；篇幅过长时拆成子操作。
 - 与operation的关联（双向强约束）：
   - `调用operation` 行的 `[[X]]` 集合必须**等于** `逻辑描述` 中所有 `调用[[X]]逻辑文档` 调用点的集合（多一个少一个都会被 rule-check 拦下）。
@@ -131,7 +137,8 @@ Rules:
   2. 单独执行时结论仍然成立：父operation 在调用它之前没有它所依赖的输入检查、评分、前置判断或停止条件。父流程先做「不满足前提时终止流程」这类检查、再调用它的（例如排在前置判断之后的各项判定、推荐、计算），一律填 "否"——单独执行会跳过那些检查，在资料缺失或冲突时给出错误结论。规则检查对这种组合会给出警告。
 
 - Follow `TEMPLATES_DIR/operation-template.md` for sections and table columns. In particular, the `# 输入` table must include `输入源`, and that source must be specific enough for a weaker runtime model to follow the data path.
-- 与object的关联: categorize objects as input/output/support, only link to objects in OBJECTS_DIR. Fill `与object的语义关联` with concise core relations used for object-to-operation and operation-to-object lookup.
+- 与object的关联: categorize objects as input/output/support, only link to objects in OBJECTS_DIR. 按实际读取、写入或查询对象数据填写对应数据关联；同份资料中的背景对象不自动成为支撑数据对象。用户提供的输入写明「用户提供」，不自动当作对象属性。资料已明确对象及字段但对象文档尚未声明该字段时，保留来源和对象关联，标 `TODO: 待补充对象属性`，并在注意事项中列出待补项，不虚构属性定义。
+- 与object的语义关联: 保留资料支持的核心业务关系，用于对象与操作的双向查询；语义关系不以存在数据读写为前提。资料明确没有语义关联时填「无」；资料未说明或关系不明确时，保留该节并标 `TODO: 待补充对象语义关联`，在注意事项中列出，不能把缺少依据写成「无」。
 - 逻辑描述: translate flowchart flow into numbered steps at attribute-level granularity. **遵守 `.claude/reference/OPERATION_STYLE_GUIDE.md`**：先判断组织类型，再选择写法。端到端 SOP 流程型（有明确起点、输入准备、业务决策、结果校验、输出闭环）可参考指南 §九 的推荐骨架；判断密集型业务使用 `if X then Y else Z` + 符号（`==/>=/<=`）+ 嵌套 ≤ 3；"多维条件 → 离散结果"型业务（评级、分类、状态判定、推荐方案等）且改写成嵌套 if-else 会 ≥ 3 层时，优先用 markdown 决策表替代（格式见指南 §八；单元格内可写 `调用[[子流程]]逻辑文档`，rule-check 会正常识别）；规则多、有明确优先级且命中一条即停止时，可用指南 §十 的 `prior` 扁平化首匹配，并提供默认兜底；对同一集合逐项执行相同逻辑时，可用指南 §十一 的 `loop`，但集合来源、循环体产出和聚合方式必须来自源材料；顺序流程或调用脚本/外部服务为主时，可用编号步骤的 prose 描述。无论哪种写法，仍禁用口语化词（先看/够的话/比如/可能等）。不要把子规则、判定器、决策表、脚本/外部服务包装强行改写成 SOP 骨架（判定条款留在本
 operation 的 `逻辑描述` 里；需要独立成文档的规则属于 `ontology/rule/`，不要写进本目录）。
 - Data / Operation 口径：Operation 只写业务规则，不重复 Data 层已定义的层次关系推理、属性继承或纯查询。使用对象名、字段名、枚举值、单位、公式时优先对齐 OBJECTS_DIR 中已有 object 文档；源材料要求新增字段或新口径时，在注意事项中提示需要同步 Data 层定义，不要只在 Operation 中隐式改口径。

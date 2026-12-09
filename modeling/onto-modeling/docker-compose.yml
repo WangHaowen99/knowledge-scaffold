@@ -1,6 +1,6 @@
 # 本地从源码构建并拉起全栈（onto-modeling + auth-server），用于交付前验证。
 # 生产部署用 deploy/ 下的离线交付包流程。
-# 知识包 Hub 独立部署（仓库 knowledge-hub/deploy/docker-compose.knowledge-hub.yml），需加入本项目或整栈共享的网络。
+# 知识包 Hub、评测服务是独立 compose 项目，本项目要和它们同在一个 Docker 网络（整栈部署由 deploy/deploy.sh 接好）。
 services:
   auth-server:
     build: ../../auth-server
@@ -10,6 +10,8 @@ services:
     environment:
       # 首次启动必须提供初始管理员密码（本地验证可在 .env 里设置）
       - AUTH_BOOTSTRAP_ADMIN_PASSWORD=${AUTH_BOOTSTRAP_ADMIN_PASSWORD:-}
+      # 管理 API 令牌：与 onto-modeling 的 ONTO_WEB_AUTH_ADMIN_TOKEN 同一个值（.env 里设），运维中心的用户管理靠它
+      - AUTH_SERVER_ADMIN_TOKEN=${ONTO_WEB_AUTH_ADMIN_TOKEN:-}
     volumes:
       - onto-modeling-auth-data-dev:/data
 
@@ -18,6 +20,9 @@ services:
     # 显式镜像名：脚本验证网关复用同一镜像
     image: onto-modeling-dev:latest
     container_name: onto-modeling-dev
+    # 后端不当 1 号进程：孤儿进程有人回收、信号正常转发。执行锁按引擎实例认持有者
+    # （state_helper），不依赖后端是不是 1 号进程
+    init: true
     ports:
       - "${ONTO_WEB_PORT:-5100}:8100"
     env_file:
@@ -27,6 +32,7 @@ services:
       - ONTO_WEB_AUTH_URL=http://auth-server:5056
       # .env 的 ONTO_WEB_PORT 只控制上面 ports 的宿主发布端口，容器内固定 8100
       - ONTO_WEB_PORT=8100
+      # 知识包 Hub 独立部署（knowledge-hub/deploy），经共享网络按服务名访问
       - ONTO_HUB_URL=http://knowledge-hub:8200
       - ONTO_HUB_SERVICE_TOKEN=${ONTO_HUB_SERVICE_TOKEN:?Set ONTO_HUB_SERVICE_TOKEN}
       # 独立评测服务：后端按容器名访问（须与评测同在 consumer 网络）；入站凭据校验评测完成通知，留空则拒绝通知
@@ -34,8 +40,16 @@ services:
       - ONTO_EVALUATION_SERVICE_TOKEN=${ONTO_EVALUATION_SERVICE_TOKEN:-}
       # 代码生成脚本的运行验证经网关进 jiuwenbox 沙箱；本容器不挂 jiuwenbox socket
       - ONTO_WEB_SANDBOX_GATEWAY_URL=http://sandbox-gateway:8110
+      # 运维中心（/api/v1/ops）默认经业务端口访问：没有反代的单端口部署不打开就用不了，运维接口仍要
+      # 登录令牌与 ops 角色。有反代时在 .env 设 false，由反代把 /api/v1/ops/ 转到容器内 8101（见 deploy/README）
+      - ONTO_WEB_OPS_ON_MAIN=${ONTO_WEB_OPS_ON_MAIN:-true}
+      # 资料转文本经连接器网关（ADR-0073）；网关只在 connector 内部网络上
+      - ONTO_WEB_CONNECTOR_GATEWAY_URL=http://connector-gateway:8120
     volumes:
       - onto-modeling-data-dev:/data
+    networks:
+      - default
+      - connector
     depends_on:
       auth-server:
         condition: service_healthy
@@ -69,6 +83,56 @@ services:
       start_period: 10s
       retries: 3
 
+  # 连接器网关（ADR-0073、ADR-0104）：文档转换与数据源采集。单独的镜像（Dockerfile 的 connector-gateway 目标），不读 .env；
+  # connector 内部网络和主服务互通，biz-egress 连业务库（子进程只放行数据源登记的主机端口）；
+  # 插件卷放管理员信任后交付的连接器，凭据卷放数据源凭据，两个卷只有网关挂
+  connector-gateway:
+    build:
+      context: .
+      target: connector-gateway
+    image: onto-modeling-connector-gateway-dev:latest
+    # 每次 up 都按源码重建（层缓存命中时几秒）：叠加覆盖文件的部署不另管这个镜像也不会用旧的；
+    # 不写 container_name，容器名跟着 compose 项目名走，不和别的栈撞名
+    pull_policy: build
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    pids_limit: 64
+    expose:
+      - "8120"
+    environment:
+      - ONTO_CONNECTOR_GATEWAY_PORT=8120
+      # 内核签票据的公钥从这里取（网关自己不存任何能签票据的东西）
+      - ONTO_CONNECTOR_ISSUER_KEY_URL=http://onto-modeling:8100/api/v1/connector/issuer-key
+      - ONTO_CONNECTOR_PLUGINS_DIR=/var/lib/connector/plugins
+      - ONTO_CONNECTOR_SECRETS_DIR=/var/lib/connector/secrets
+    volumes:
+      - onto-modeling-connector-plugins-dev:/var/lib/connector/plugins
+      - onto-modeling-connector-secrets-dev:/var/lib/connector/secrets
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8120/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    networks:
+      - connector
+      - biz-egress
+
+networks:
+  connector:
+    internal: true
+  # 数据源采集的出口（ADR-0104）：只有连接器网关接
+  biz-egress:
+
 volumes:
   onto-modeling-data-dev:
+  onto-modeling-connector-plugins-dev:
+  onto-modeling-connector-secrets-dev:
   onto-modeling-auth-data-dev:

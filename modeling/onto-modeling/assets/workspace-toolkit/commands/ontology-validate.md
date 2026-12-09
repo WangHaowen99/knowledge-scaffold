@@ -4,30 +4,13 @@ Validate the ontology documents in two sequential phases: rule check first, then
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `validate`。简述：
 
-1. `python3 .claude/scripts/state_helper.py check-lock validate`
-2. 若 `$ARGUMENTS` 非空，先按 Step 0.5 预解析目标文件与 `SCOPE`。
-   - 若 `SCOPE = objects` 且 `TARGET_FILES` 非空：这是**对象增量校验**，跳过 `check-prereq validate`；对象提取完成后允许先检验对象，不要求逻辑已提取。
-   - 其他情况继续执行下一条前置检查。
-3. `python3 .claude/scripts/state_helper.py check-prereq validate`
-   - `missing:...` → **跳步守卫**："继续会导致校验范围不完整"。选项 **继续** / **先做 逻辑提取**（/ontology-extract-operation）。
-   - 若上一步已识别为对象增量校验，本条不执行。
-4. `python3 .claude/scripts/state_helper.py acquire validate start`
-5. 加载已沉淀业务知识（全量，validate 需要看到所有规则）：
-   ```bash
-   SCOPE_ARGS=(--scope global)
-   while IFS= read -r f; do
-       [ -f "$f" ] || continue
-       stem=$(basename "$f" .md)
-       case "$f" in
-           */object/*) SCOPE_ARGS+=(--scope "object:$stem") ;;
-           */operation/*)   SCOPE_ARGS+=(--scope "operation:$stem") ;;
-       esac
-   done < <(find ontology/object ontology/operation -type f -name '*.md' 2>/dev/null)
-   KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-   ```
-   若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+1. 若 `$ARGUMENTS` 非空，先按 Step 0.5 预解析目标文件与 `SCOPE`。
+2. `python3 .claude/scripts/state_helper.py begin validate --knowledge all`（业务知识全量，validate 需要看到所有规则）
+   - `prereq` 为 `missing:...`（这时开场没有取锁）：
+     - 上一步识别为**对象增量校验**（`SCOPE = objects` 且 `TARGET_FILES` 非空）→ 不提示，`acquire validate start` 后继续；对象提取完成后允许先检验对象，不要求逻辑已提取。
+     - 其他情况 → **跳步守卫** 说一句："还没有逻辑，校验范围不完整。"然后 stop；用户在参数或消息里已经明确要求先校验现有内容时，`acquire validate start` 后照常往下做，并在小结里写明缺了什么。
 
-命令结束前 `release validate` 并 `update-progress validate_last_run {timestamp}`。
+命令结束前 `release validate --stamp validate_last_run`。
 
 ## Step 0.5: Determine validation scope
 
@@ -42,7 +25,7 @@ If $ARGUMENTS is not empty, enter **incremental mode**:
    增量校验模式：检查 {TARGET_FILES joined by 、}
    相关文件未包含在本次校验中：{RELATED_FILES joined by 、}
    ```
-6. **只查改动（change-only）**：若取到了 `CHANGE_BASE`（/ontology-update 调用时传入改动前的版本），计算本次改动：
+6. **只查改动（change-only）**：若取到了 `CHANGE_BASE`（/ontology-update 传入改动前的版本；校验过期后点「刷新校验」时，平台传入上次确认校验时的版本和之后改过的条目名），计算本次改动。`git diff` 报错（版本不存在）时不进入只查改动模式，按普通增量模式校验：
 
    ```bash
    git diff {CHANGE_BASE} -- {TARGET_FILES 的路径，空格分隔}
@@ -63,7 +46,7 @@ If $ARGUMENTS is empty, proceed in **full mode** (no message needed).
   - 若全部目标都属于 `ontology/rule/` → `SCOPE = rule`
   - 若全部目标都属于 `ontology/metric/` → `SCOPE = metric`
   - 跨多个分类 → `SCOPE = all`
-- 后续报告文件名统一使用 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md` 与 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`，其中日期时间使用 `Asia/Shanghai`。
+- 后续报告文件名统一使用 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md` 与 `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`，其中 `{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`；报告正文里的 `{YYYY-MM-DD HH:MM}` 取开场的 `time`。
 
 ---
 
@@ -95,7 +78,7 @@ Read `.claude/agents/rule-check-agent.md`. Dispatch it as a subagent.
 在 dispatch prompt 顶部（在任何输入变量之前）插入：
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 ```
 
 If incremental mode: include in the dispatch prompt: "TARGET_FILES: {space-separated stems from TARGET_FILES}"
@@ -113,7 +96,7 @@ Wait for it to return a JSON array of issues.
 
 ### A2: Generate rule check report
 
-Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md`（`SCOPE` 已在 Step 0.5 计算；日期时间使用 `Asia/Shanghai`）
+Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-rule.md`（`SCOPE` 已在 Step 0.5 计算；`{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`）
 
 Parse the JSON array. Group issues by `file`. Within each file, sort by severity: 错误 → 警告 → 建议. Remove exact duplicates (same `file` + same `message`).
 
@@ -164,7 +147,7 @@ If no simple issues, skip to A5.
 Read `.claude/agents/rule-fix-agent.md`. Dispatch it as a subagent with:
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
 RULE_ISSUES = {A3 分类后 simple 列表的 JSON 数组，按列表顺序为每条赋 issue_id = 1..N（仅本 A4 内部使用，不进规则报告）}
 ONTOLOGY_ROOT = ontology/
@@ -182,62 +165,59 @@ Wait for it to return a JSON array `APPLY_RESULTS`，按 `issue_id` 索引。
 
 > 不在这里 normalize `status:"fixed"` → `applied:true`：HARD CONTRACT 已明确禁字段名漂移，悄悄兜底等于把违规当合规，下次会复发。schema 违规 → 当作 missing 补 false 即可。
 
-#### A4b: Show summary table
+#### A4b: 告诉用户修了几处
 
-```
-已批量应用 {APPLIED_COUNT} 条结构性修复，{SKIPPED_COUNT} 条未应用（需人工判断）：
-
-| # | 编号 | 文件 | 问题 | 处理结果 |
-|---|------|------|------|----------|
-| 1 | 1    | operation/X.md | [[Y]] 无对应文件 | ✅ 已应用：{change_summary} |
-| 2 | 5    | operation/Z.md | 字段「A」定义不一致 | ⏸ 未应用（{reason}）：{proposed_change} |
+不展示带文件位置和检查项名称的表格。只用一句业务话说结果，如「规则检查自动修了 {APPLIED_COUNT} 处（链接、表格格式、列名），还有 {SKIPPED_COUNT} 处要再看」。
 
 字段名称冲突的已应用修复直接保留并进入回归检查；修复代理只能改写冲突别名，不能删除别名、修改字段 key 或修改无冲突字段。
 其他已应用的机械修复也直接保留；未应用条目自动并入 A5 的复杂问题列表。
-```
 
-#### A4c: Handle the reply
+#### A4c: 处理结果（不等回复）
 
-- **确认**：`applied: true` 条目保留，报告里保留 🔧 标记；字段名称冲突修复不等待确认，直接进入 A5.5 回归检查。
-- **逐条复审**：仅对非字段名称冲突的已应用条目查看 diff 并选择保留/撤销。
-- **全部撤销**：仅撤销非字段名称冲突的已应用条目；字段名称冲突修复不撤销。
+- `applied: true` 条目直接保留，报告里保留 🔧 标记，进入 A5.5 回归检查。不问「确认 / 逐条复审 / 全部撤销」：每轮结束自动存成版本，
+  用户要撤销可以「撤回这一轮」或在对话里说要撤哪条。
 - `applied: false` 条目：合并到 A5 的复杂问题列表（带 `proposed_change` 作为起点）。
 
-### A5: Handle complex issues via terminal
+### A5: 逐条处理复杂问题
 
 If no complex issues, skip to A5.5.
 
-Show a numbered list in the terminal — no file-based checkbox interaction:
+不给用户列带文件位置和检查项名称的编号清单，也不问「要处理哪些」。逐条判断：
 
+1. **规则能修的直接修**：资料、数据或其他文档里有依据，能确定改法的（如参数在逻辑里确实没用到、资料写明了该用哪个）——照 `proposed_change` 或依据修改，报告里记 `✅`。
+2. **需要业务判断的登记后问**：资料答不了、改法会改变业务结论的，改写成业务问题（不出现检查项名称、文件位置），按 `INTERACTION_CONVENTIONS.md`「提问规程」登记（落点是这个问题所在的对象、操作、规则或指标），登记通过后先 `acquire validate confirm` 再弹卡（同一轮的几题合成一张卡），回复后 `acquire validate start`，照答案改，改完 `blueprint.py applied`，报告里记 `✅`。登记返回 `decided` 的直接照答案改。
+   - 例：❌「[参数未使用] 创建补货单 的输入参数 在途数量 未在逻辑中使用」→ ✅「计算补货量时，要不要扣掉已经在路上的货？资料里没写。」选项「扣掉在途数量」/「不扣」。
+3. **两样都不是的记 `⏭️`**：比如检查本身误报、问题不影响知识包内容。报告里把这一行记成 `⏭️` 并在行尾写原因（一句业务话）。
+
+自主构建时同样处理：登记的问题由平台按登记的把握代答，挂起的留 `[ ]`，在报告行尾写「等你回答」。
+
+用户主动在对话里说「跳过」「只处理 1,3」时照用户说的做：说跳过的记 `⏭️`，没处理的留 `[ ]`。
+
+### A5.4: 落实已经答了的决定
+
+```bash
+python3 .claude/scripts/blueprint.py decisions --unapplied
 ```
-还有 {M} 个需要业务判断的问题：
 
-1. ❌ [逻辑缺陷] operation/X.md → {message}
-2. ⚠️ [参数未使用] operation/Y.md → {message}
-3. 💡 [关联不合理] operation/Z.md → {message}
+没有输出时跳过本步（命令报错、项目还没有这项功能时也跳过）。每行是一个用户已经答了、还没落到文档里的决定（`决定N｜落点｜答案`），逐条：
 
-要处理哪些？[全部 / 输入编号如 1,3 / 跳过]
+- 照答案改落点对应的文档，改完运行 `python3 .claude/scripts/blueprint.py applied 决定N`；
+- 落实不了的（落点已经删了、答案和资料矛盾等），写进规则检查报告末尾，记 `- [ ]`，用业务话写哪个决定、为什么没落实，不写登记号：
+
+```markdown
+### 已经答了、还没落实的决定
+- [ ] 「门店 · 月销售额」已定「建成指标」，还没有这个指标：资料里找不到计算口径
 ```
 
-- **全部**: handle each one sequentially with fix proposals:
-  ```
-  [修改 {N}/{TOTAL}]
-  文件：{file}
-  问题：{message}
-
-  修改方案：
-  {specific proposed change}
-
-  [确认修改] [我来提供方案] [跳过]
-  ```
-- **输入编号**: handle only the selected items, same per-item flow as above.
-- **跳过**: skip all complex issues, proceed to A5.5.
+这些行算待处理，挡住校验完成。
 
 ### A5.5: 回归规则检查
 
 Re-dispatch the rule-check-agent (same as A1, with the same TARGET_FILES if in incremental mode). Wait for it to return results.
 
-Filter the new results: remove any issue whose `file` + `message` combination was already present in **any previous rule-check run this session** (A1 results, plus any issues found by prior A5.5 loops). Only issues not previously seen count as regressions introduced by the fixes.
+Filter the new results: remove any issue whose `file` + `message` combination was already present in the A1 results. Only issues not previously seen count as regressions introduced by the fixes.
+
+回归检查只做这一轮：查出的新问题写进报告留待处理，这一轮不再修、不再复查。
 
 **If regressions found:**
 
@@ -250,11 +230,9 @@ Append them to `reports/{rule-filename}` under a new section:
 ```
 
 Tell the user:
-"修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告。"
+"修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告，留待处理。"
 
-Then handle these regression issues using the same A3→A4→A5 flow (auto-classify, auto-fix simple with summary, handle complex via terminal). After fixes, repeat A5.5.
-
-If user chooses "跳过" at any point during regression handling: proceed to A6.
+不问用户、不进 A3→A5，直接进入 A6（这些行保持 `[ ]`，算待处理）。
 
 **If no regressions:** Tell user "回归检查通过，未发现新问题。" and proceed to A6.
 
@@ -264,60 +242,84 @@ If user chooses "跳过" at any point during regression handling: proceed to A6.
 
 Update `reports/{rule-filename}`:
 - `🔧` items (auto-fixed simple): keep as-is (already marked as auto-fixed)
-- `[x]` items that were fixed → `✅`
-- `[x]` items that were skipped → `⏭️`
-- `[ ]` items that were not selected → keep as `[ ]`
+- items that were fixed → `✅`
+- items A5 判为不用处理的、用户在对话里说跳过的 → `⏭️`，行尾写原因
+- 登记了、还在等用户回答的，用户只让处理部分编号时没处理的 → keep as `[ ]`
+
+写法是把行首的 `[ ]` 换掉，如 `- [ ] ❌ [逻辑缺陷] …` → `- ⏭️ ❌ [逻辑缺陷] … （原因：…）`。只有 `[ ]` 算待处理（挡住校验完成和发布）；`⏭️` 是写明原因不处理的，不挡。
 
 ```bash
 git add ontology/ reports/
 git commit -m "fix: address rule check issues"
 ```
 
-Display:
-"**下一步：进行语义检查。** 是否现在开始？"
-
-Wait for confirmation (好/可以/继续/是 etc.) before proceeding to Phase B.
+不问用户，直接进入 Phase B（工作过程里说一句「规则检查做完了，接着做语义检查」）。
 
 ---
 
 ## Phase B: 语义检查
 
-### B1: Dispatch semantic-check agent
+### B1: Dispatch semantic-check agents
 
-Read `.claude/agents/semantic-check-agent.md`. Dispatch it as a subagent.
+语义检查的子任务边查边记：问题逐项记进问题目录，回复只有一句话小结，不再返回 JSON。
 
-在 dispatch prompt 顶部（在任何输入变量之前）插入：
+1. 建问题目录（`MODE` 取 `full` / `incremental` / `change`，对应全量、增量、只查改动）：
 
-```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
-```
+   ```bash
+   python3 .claude/scripts/semantic_issues.py init --mode {MODE}
+   ```
 
-If incremental mode: include in the dispatch prompt:
-- "TARGET_FILES: {space-separated stems from TARGET_FILES}"
-- "RELATED_FILES: {space-separated stems from RELATED_FILES}"
+   输出的路径记为 `ISSUES_DIR`。接着跑脚本检查：语义检查里按写法就能判定的部分（同名属性口径、对象生命周期、写作风格四条等，见 `.claude/VALIDATION_BOUNDARIES.md`「语义检查里由脚本查的部分」）由它查，问题记进同一个目录；它还给四个检查项筛出候选，子任务只判候选。
 
-If change-only mode (Step 0.5 第 6 条): additionally include
-```
-CHANGE_DIFF: |
-{CHANGE_DIFF 原文，每行前加 2 个空格缩进}
-```
+   ```bash
+   python3 .claude/scripts/semantic_rules.py scan --dir {ISSUES_DIR}
+   ```
 
-在 dispatch prompt 底部（在已有的收尾指令之后）追加：
+   增量模式加 `--files {TARGET_FILES 的名称，空格分隔}`；只查改动模式再加 `--base {CHANGE_BASE}`（改动前就有的问题不记）。退出码不是 0 也不停下，照常派子任务（子任务拿不到候选会自己全量判断）。
 
-```
+2. 定要派的部分 `PARTS`：
+   - 全量模式：`operation`、`object`、`cross` 三个；
+   - 增量模式（有 TARGET_FILES、没有 CHANGE_DIFF）：TARGET_FILES 里有操作（`ontology/operation/`）才派 `operation`，有对象（`ontology/object/`）才派 `object`，`cross` 总是派；
+   - 只查改动模式（有 CHANGE_DIFF）：不拆，只派一个 `all`。
 
----
+3. Read `.claude/agents/semantic-check-agent.md`. 在**同一条消息里**一起派出 `PARTS` 的每个子任务（每部分一个），不要等前一个回来再派下一个。每个派发提示依次是：
+   - 第一行按工作区规则「子任务派发」写阅读 agent 文件那句；
+   - 紧接两行 `PART: {部分}`、`ISSUES_DIR: {ISSUES_DIR}`（写在知识区块前面：子任务卡片按派发提示前段取名）；
+   - {开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
+   - If incremental mode: "TARGET_FILES: {space-separated stems from TARGET_FILES}" 与 "RELATED_FILES: {space-separated stems from RELATED_FILES}"
+   - If change-only mode (Step 0.5 第 6 条): additionally include `CHANGE_DIFF_CMD: git diff {CHANGE_BASE} -- {TARGET_FILES 的路径，空格分隔}`（子任务自己运行它取 CHANGE_DIFF；不要把 diff 原文抄进派发提示）
+   - 底部（在已有的收尾指令之后）追加：
 
-请阅读并遵循 `.claude/BUSINESS_KNOWLEDGE_SNIPPET.md` 的「业务知识识别守则」。
-```
+     ```
 
-Wait for it to return a JSON array of issues.
+     ---
+
+     请阅读并遵循 `.claude/BUSINESS_KNOWLEDGE_SNIPPET.md` 的「业务知识识别守则」。
+     ```
+
+4. 子任务都回来后（出错、超时的也算回来）查进度：
+
+   ```bash
+   python3 .claude/scripts/semantic_issues.py status --dir {ISSUES_DIR} --parts {PARTS，逗号分隔},script
+   ```
+
+   - `script`（脚本检查）未标完成：把第 1 步的脚本检查命令原样再跑一次，不派子任务；还没标完成就把「脚本检查」记进 `UNFINISHED_CHECKS`。
+   - 有缺项的部分（子任务出错、超时或漏标）**补派一次**：派发提示同第 3 步，另在 `ISSUES_DIR` 那行后加一行 `ONLY_CHECKS: {status 列出的缺项，顿号分隔}`；`all` 没标完成的原样补派一次。已记的问题保留，不要清空目录；几个部分都要补派时同样在同一条消息里一起派。
+   - 补派的都回来后再 `status` 一次；还缺的检查项记为 `UNFINISHED_CHECKS`（按部分列，如「对象类：关联合理性、业务合理性」），不再补派。
+
+5. 合并：
+
+   ```bash
+   python3 .claude/scripts/semantic_issues.py merge --dir {ISSUES_DIR}
+   ```
+
+   输出的 JSON 数组就是本轮语义检查的问题列表（已按文件、置信度、严重程度排好并去重），进入 B2。
 
 ### B2: Generate semantic check report
 
-Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`（`SCOPE` 沿用 Step 0.5 的取值；日期时间使用 `Asia/Shanghai`）
+Generate filename: `reports/{YYYYMMDD}-{HHMMSS}-{SCOPE}-semantic.md`（`SCOPE` 沿用 Step 0.5 的取值；`{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`）
 
-Parse the JSON array. Group issues by `file`. Within each file, sort by **`confidence` first (high → medium → low)**, then severity (错误 → 警告 → 建议). Remove exact duplicates.
+Parse the JSON array merged in B1 第 5 步. Group issues by `file`. Within each file, sort by **`confidence` first (high → medium → low)**, then severity (错误 → 警告 → 建议). Remove exact duplicates.
 
 Count totals: E = error count, W = warning count, S = suggestion count.
 Also count by confidence: H = high, M = medium, L = low.
@@ -332,10 +334,6 @@ Write the report:
 ## 语义检查结果 {YYYY-MM-DD HH:MM} Asia/Shanghai
 （共 {N} 个问题：{E} 错误 / {W} 警告 / {S} 建议；置信度 {H} 高 / {M} 中 / {L} 低）
 
----
-处理说明：请直接在终端回复 `全部`、`高置信`、`1,3` 或 `跳过` 选择要处理的问题。
-高置信 = 只处理 🔴 high 档问题（规则性强的明确问题）；低置信 🔵 通常需人工判断，默认折叠。
----
 
 ### {filename1}
 1. 🔴 ❌ [{category}] {message}
@@ -350,6 +348,8 @@ Write the report:
 
 If the agent didn't provide `confidence`, default to `medium` and render 🟡. If no `evidence`, omit the 依据 line.
 
+`UNFINISHED_CHECKS`（B1 第 4 步）非空时，在标题行下面加一行 `未完成的检查项：{UNFINISHED_CHECKS，部分之间用「；」分隔}`。
+
 **只查改动模式**：先写 `origin = change` 的问题（按上面的文件、置信度规则排列），再写一节原有问题，编号接着往下排：
 
 ```markdown
@@ -359,47 +359,24 @@ If the agent didn't provide `confidence`, default to `medium` and render 🟡. I
 
 没有 `origin` 的问题按 `change` 处理。标题行的计数只算 `change` 问题，另起一行写「另有 {K} 个原有问题，见文末」。
 
-If no issues (N=0): write "（无问题，本体文档通过全部语义检查。）" — skip to B5.
+If no issues (N=0): write "（无问题，本体文档通过全部语义检查。）"；`UNFINISHED_CHECKS` 非空时改写「（已做的检查项没有发现问题。）」，并告诉用户哪些检查项没做完 — skip to B5.
 
-### B3: Prompt user for review
+### B3: 定下这一轮要修的问题
 
-Show a numbered summary list in the terminal, **grouped by confidence tier**. The numbering here must exactly match the report.
+不列编号清单、不用确认卡问「全部 / 高置信 / 跳过」。默认 `B4_SELECTED` = 本轮全部语义问题（只查改动模式下只含 `change` 问题，原有问题只记进报告），
+交给 B4 修；终端只说一句业务话，如「语义检查查出 {N} 个问题，先自动修，要你定的再问你」。
+`UNFINISHED_CHECKS` 非空时加一句「{UNFINISHED_CHECKS}这几项这次没查」。
 
-Example (low-confidence group is default-collapsed — show only header + count, expand only on request):
-
-```
-语义检查完成，共 {N} 个问题（🔴{H} 高 / 🟡{M} 中 / 🔵{L} 低）：
-
-🔴 高置信（{H}）
-1. ❌ [逻辑缺陷] operation/X.md → {message}
-
-🟡 中置信（{M}）
-2. ⚠️ [描述歧义] objects/Y.md → {message}
-
-🔵 低置信（{L}）— 默认折叠，回复 **展开低置信** 查看
-（已保存至报告文件）
-
-要处理哪些？[全部 / 高置信 / 展开低置信 / 输入编号如 1,3 / 跳过]
-```
-
-Tell the user:
-"语义检查完成，共 {N} 个问题，已保存至 `reports/{filename}`。
-
-我已按置信度分组列出。建议先处理 🔴 高置信档。请回复 **全部**、**高置信**、**展开低置信** 或具体编号如 **1,3**，或回复 **跳过**。"
-
-**只查改动模式**：终端只列 `change` 问题（仍按置信度分组）；原有问题只写一行「另有 {K} 个原有问题与本次改动无关，已记入报告；需要一并处理请回复编号」。
-
-Parse the user's selection:
-- **全部**: set `B4_SELECTED` = all semantic issue IDs in this round（只查改动模式下只含 `change` 问题；原有问题需回复编号才处理）
-- **高置信**: set `B4_SELECTED` = IDs whose `confidence == "high"`; if none, tell user "本轮无高置信问题，请改用其他选项。"
-- **展开低置信**: expand and re-print the low-confidence block, then ask again for a selection
-- **输入编号如 1,3**: parse comma-separated IDs; ignore spaces; if any ID does not exist, warn the user and only keep valid IDs
-- **跳过**: set `B4_SELECTED` = empty and proceed to B6
+用户主动在对话里说时照用户说的做：
+- **输入编号如 1,3**：`B4_SELECTED` 只取这些编号（编号与报告一致）；不存在的编号提示「编号 X 不存在，已忽略」；
+- **跳过**：`B4_SELECTED` 置空，本轮列出的问题进 `B4_SKIPPED`，进入 B6；
+- **只修高置信**：`B4_SELECTED` 只取 `confidence == "high"` 的；
+- **原有问题也修**：把原有问题的编号并进 `B4_SELECTED`。
 
 Initialize session-local state for Phase B:
 - `B4_MODIFIED`: stems of files actually modified during semantic fixes; start empty when Phase B begins and append on each actual file change
 - `B4_FIXED`: issue IDs successfully fixed in this report; start empty when Phase B begins
-- `B4_SKIPPED`: issue IDs explicitly skipped after review; start empty when Phase B begins
+- `B4_SKIPPED`: issue IDs not handled, each with a one-line reason; start empty when Phase B begins
 
 Per selection round before entering B4:
 - `B4_SELECTED`: the selected issue IDs for this round
@@ -415,9 +392,9 @@ If `B4_SELECTED` is empty, do not enter the fix loop; proceed directly to B6.
 Read `.claude/agents/semantic-fix-agent.md`. Dispatch it as a subagent with:
 
 ```
-{若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+{开场输出的 `knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
-SEMANTIC_ISSUES = {把 B1 原始 issue 列表过滤为 B4_SELECTED 子集后的 JSON 数组，每条带上 B2 分配的 issue_id}
+SEMANTIC_ISSUES = {把 B1 合并出的 issue 列表过滤为 B4_SELECTED 子集后的 JSON 数组，每条带上 B2 分配的 issue_id}
 ONTOLOGY_ROOT = ontology/
 ```
 
@@ -431,31 +408,16 @@ Wait for it to return a JSON array of apply results。把返回结果按 `issue_
 
 > 不在这里 normalize `status:"fixed"` → `applied:true`：HARD CONTRACT 已明确禁字段名漂移，悄悄兜底等于把违规当合规，下次会复发。schema 违规 → 当作 missing 补 false 即可。
 
-#### B4b: Show summary table
+#### B4b: 告诉用户修了几处
 
-```
-已批量应用 {APPLIED_COUNT} 条语义修复，{SKIPPED_COUNT} 条未应用（需人工判断）：
+不展示带文件位置和检查项名称的表格。只用一句业务话说结果，如「语义检查自动修了 {APPLIED_COUNT} 处，还有 {SKIPPED_COUNT} 处要再看」，然后按 B4c 往下走（每轮结束自动存成版本，要撤销可以「撤回这一轮」，或在对话里说要撤哪条）。
 
-| # | 编号 | 文件 | 问题 | 处理结果 |
-|---|------|------|------|----------|
-| 1 | 3    | operation/创建订单.md | {message 摘要} | ✅ 已应用：{change_summary} |
-| 2 | 7    | operation/支付流程.md | {message 摘要} | ⏸ 未应用（{reason}）：{proposed_change} |
-| 3 | ...  | ... | ... | ... |
+#### B4c: 处理结果
 
-**下一步建议：**
-- 回复 **确认** → 保留全部已应用修复，进入回归检查（B5）
-- 回复 **逐条复审** → 对每条已应用修复查看 diff，选择 保留/撤销/改写
-- 回复 **全部撤销** → 撤销全部已应用修复，改为逐条人工处理
-- 未应用条目会进入下一步「逐条人工处理」环节，无需在此选择
-上述选项只是参考，你也可以直接说明想修改、补充、校验或调整的内容，不必局限于这些建议。
-```
-
-#### B4c: Handle the reply
-
-- **确认**:
+- 默认（不等回复）:
   - 对 `APPLY_RESULTS` 中 `applied: true` 的每条，把 `issue_id` 加入 `B4_FIXED`，把 `files_changed` 的 stems 加入 `B4_MODIFIED`。
-  - 对 `applied: false` 的条目（agent 主动放弃的）→ 进入 B4d 逐条人工处理。
-- **逐条复审**:
+  - 对 `applied: false` 的条目（agent 主动放弃的）→ 进入 B4d 逐条处理。
+- 用户之后在对话里主动要求 **逐条复审**:
   - 对每条 `applied: true` 走子流程：
     ```
     [复审 {n}/{APPLIED_COUNT}]
@@ -463,35 +425,24 @@ Wait for it to return a JSON array of apply results。把返回结果按 `issue_
     问题：{message}
     实际改动：{change_summary}
     ```
-    展示 `git diff -- {file}` 的关键片段，让用户回 **保留** / **撤销** / **我来重写**。
+    展示 `git diff -- {file}` 的关键片段，让用户回 **保留** / **撤销** / **我来重写**（等回复前 `acquire validate confirm`，回复后切回 `start`）。
     - 保留: `issue_id` 进 `B4_FIXED`，files 进 `B4_MODIFIED`。
     - 撤销: 用 `git checkout -- {files_changed}` 还原；`issue_id` 进 `B4_SKIPPED`。
     - 我来重写: 撤销 agent 的改动，进入 B4d 让用户为该条提供方案。
   - 复审结束后，未 applied 的条目同样进入 B4d。
-- **全部撤销**:
+- 用户主动要求 **全部撤销**:
   - 收集所有 `applied: true` 条目的 `files_changed`，`git checkout -- {files...}` 还原。
-  - 把 `APPLY_RESULTS` 标记为全部未处理，转入 B4d 让用户对全部 `B4_SELECTED` 逐条人工处理。
+  - 把 `APPLY_RESULTS` 标记为全部未处理，这些编号行保持原样，等用户在对话里说怎么处理（不再逐条问）。
 
-#### B4d: 逐条人工处理（fallback）
+#### B4d: 逐条处理没修的问题
 
-对需要逐条处理的 issue（来自 B4c 的 "我来重写" / `applied:false` / "全部撤销"），按原流程一条条交互：
+对 `applied: false` 的 issue，按 A5 的三种做法逐条处理，不问「确认修改 / 我来提供方案 / 跳过」：
 
-```
-[语义修改 {n}/{TOTAL}]
-编号：{issue_id}
-文件：{file}
-问题：{message}
+1. 资料、数据或其他文档里有依据、能确定改法的：主命令直接 Read+Edit（`proposed_change` 可做起点），`issue_id` 进 `B4_FIXED`，files 进 `B4_MODIFIED`；
+2. 需要业务判断的：改写成业务问题，按 `INTERACTION_CONVENTIONS.md`「提问规程」登记（落点是问题所在的条目）后问（等回复前 `acquire validate confirm`，回复后切回 `start`），照答案改，改完 `blueprint.py applied`；`issue_id` 进 `B4_FIXED`。自主构建挂起、还在等回答的，编号行保持原样；
+3. 两样都不是的（误报、不影响知识包内容）：`issue_id` 进 `B4_SKIPPED`，记一句原因。
 
-修改方案：
-{specific proposed change}  ← 若 APPLY_RESULTS 给了 proposed_change，优先用它做起点
-
-[确认修改] [我来提供方案] [跳过]
-```
-
-Per issue:
-- **确认修改**: 主命令直接 Read+Edit 应用方案，`issue_id` 进 `B4_FIXED`，files 进 `B4_MODIFIED`。
-- **我来提供方案**: 按用户描述 Edit 应用，`issue_id` 进 `B4_FIXED`，files 进 `B4_MODIFIED`。
-- **跳过**: `issue_id` 进 `B4_SKIPPED`。
+用户主动说「我来重写」或给了自己的改法时，按用户说的 Edit，`issue_id` 进 `B4_FIXED`；用户说「全部撤销」后，没修的编号行保持原样，等用户在对话里说怎么处理。
 
 B4d 处理完毕后进入 B5。
 
@@ -499,19 +450,28 @@ B4d 处理完毕后进入 B5。
 
 If B4_MODIFIED is empty (no files were modified), skip this step and proceed to B6.
 
-Re-dispatch the semantic-check-agent in **regression mode**（全量、增量、只查改动三种模式通用）。派发提示按工作区规则「子任务派发」第一行要求完整阅读 agent 文件，之后附：
+Re-dispatch the semantic-check-agent in **regression mode**（全量、增量、只查改动三种模式通用；不拆部分）。先另建一个问题目录：
+
+```bash
+python3 .claude/scripts/semantic_issues.py init --mode regression
+```
+
+输出的路径记为本轮的 `ISSUES_DIR`。派发提示按工作区规则「子任务派发」第一行要求完整阅读 agent 文件，之后附：
 
 ```
+PART: all
+ISSUES_DIR: {本轮 ISSUES_DIR}
 TARGET_FILES: {B4_MODIFIED 的 stem，空格分隔}
 REGRESSION_ISSUES: |
 {本轮修复的问题，每条一行：issue_id、file、message 原文}
-CHANGE_DIFF: |
-{原样粘贴 `git diff -U3 -- {B4_MODIFIED 的路径}` 的输出（未暂存部分，即本轮修复的改动），每行前加 2 个空格缩进}
+CHANGE_DIFF_CMD: git diff -U3 -- {B4_MODIFIED 的路径，空格分隔}
 ```
 
-CHANGE_DIFF 必须是命令输出原文，不要改写、概括或补充说明；不传 RELATED_FILES，也不要在派发提示里另加检查范围。Wait for it to return results. 回归发现的新问题照常列给用户选择，不要直接修。
+`CHANGE_DIFF_CMD` 由子任务自己运行，拿到的是未暂存部分（B4 开始前已暂存，即本轮修复的改动）的原文；不要自己运行后把输出抄进派发提示。不传 RELATED_FILES，也不要在派发提示里另加检查范围。子任务回来后 `python3 .claude/scripts/semantic_issues.py merge --dir {本轮 ISSUES_DIR}`，输出的 JSON 数组就是回归结果。
 
-Filter the new results: remove any issue whose `file` + `message` combination was already present in **any previous semantic-check run this session** (B1 results, plus any issues found by prior B5 loops). Only issues not previously seen count as regressions introduced by the fixes.
+Filter the new results: remove any issue whose `file` + `message` combination was already present in the B1 results. Only issues not previously seen count as regressions introduced by the fixes.
+
+回归检查只做这一轮：查出的新问题写进报告留待处理，这一轮不再修、不再复查，也不问用户。
 
 **If regressions found:**
 
@@ -523,14 +483,7 @@ Append them to `reports/{semantic-filename}` under a new section:
 {next_id+1}. ⚠️ [{category}] {message}
 ```
 
-Tell the user:
-"语义修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告。
-
-我已在终端列出新增问题编号。请直接回复 **全部**、**{id1},{id2}** 这样的编号列表，或回复 **跳过** 直接提交。"
-
-- Show the regression issues in the terminal using the same numbered summary format as B3, and ensure the numbers match the appended report entries exactly.
-- If user selects issues: set `B4_SELECTED` to those regression issue IDs, go back to B4（重新进入 B4a 批量修复路径，未应用的会经 B4d 逐条处理），then repeat B5.
-- If user replies "跳过": proceed to B6.
+Tell the user "语义修复后发现 {N} 个新问题（可能由本次修改引入），已追加至报告，留待处理。"（不列带文件位置的清单），然后进入 B6（这些编号行保持原样，算待处理）。
 
 **If no regressions:** Tell user "回归检查通过，未发现新问题。" and proceed to B6.
 
@@ -540,7 +493,7 @@ Tell the user:
 
 Update `reports/{semantic-filename}`:
 - Issue IDs in `B4_FIXED` → replace the numbered prefix with `✅`
-- Issue IDs in `B4_SKIPPED` → replace the numbered prefix with `⏭️`
+- Issue IDs in `B4_SKIPPED` → replace the numbered prefix with `⏭️`，行尾写原因
 - Issue IDs never selected for processing → keep their original numbered lines unchanged
 
 Example:
@@ -561,43 +514,36 @@ git commit -m "fix: address semantic check issues"
 - 命中 → 在 "**校验全部完成**" 文案前**单独一行**按 §10.3「校验报告触发形式」输出提示。本命令本次执行只触发一次。
 - 未命中 → 不输出。
 
+提交后先 `python3 .claude/scripts/state_helper.py release validate --stamp validate_last_run`，再写收尾小结。
+
 **Operation 范式 / 断言驱动测试参考提醒（可选）**：按 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §七「校验完成或 trace 场景确认前」与 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §十一「校验完成后」输出提示；若用户本会话已表达"不需要 / 知道了 / 已判别 / 已按断言型补充"，本次不再提示。本命令本次执行只触发一次。
 
 Tell user:
 "💡 可选参考：现有校验/追踪默认更适合 SOP 流程型；若本次 Operation 包含规则引擎、红线拦截、连续阈值、多判定器组合或审计链，可先对照 Operation 范式。
 可参阅 `.claude/reference/OPERATION_PARADIGM_GUIDE.md` §三 / §四核对范式；若判定为断言驱动型或混合型，再参阅 `.claude/reference/ASSERTION_DRIVEN_TESTING_GUIDE.md` §六 / §七，人工核对审计链贯通、规则不冲突、写入器前置审计与边界值口径。无需中断当前流程。
 
-**校验全部完成。下一步建议：**
-- 回复 **测试数据**（/ontology-mock）→ 生成 mock 测试数据
-- 回复 **追踪**（/ontology-trace）→ 用场景走查进一步检验逻辑
-- 回复 **交互走查**（/ontology-trace 交互）→ 逐个分支由你选方向，AI 辅助构造 testcase 和正常 mock 数据
-- 回复 **整体视图**（/ontology-overview）→ 查看对象/逻辑全局关系
-- 回复 **扫描候选**（/ontology-codegen-scan）→ 看哪些逻辑适合转脚本
-- 回复 **代码生成**（/ontology-codegen）→ 选定 operation 后生成 Python 脚本（不支持一键全部）
-- 回复 **增量对象**（/ontology-extract-object）→ 补充提取缺失对象
-- 回复 **增量逻辑**（/ontology-extract-operation）→ 补充提取缺失逻辑
-- 回复 **补充资料分析**（/ontology-research）→ 定向补充资料分析后增量提取
-- 回复 **再校验** → 重新执行完整校验流程
-上述选项只是参考，你也可以直接说明想修改、补充、校验或调整的内容，不必局限于这些建议。"
+**校验全部完成。**{两三句话：修了哪些、跳过和没处理的还剩几条、登记了几个问题等用户回答}"
 
-> 锁释放说明：除 **再校验**（在本命令内重启 Step 1，锁可继续持有）外，任一选项都会离开本命令。在 read 下游命令文件或 Stop 之前，先 `python3 .claude/scripts/state_helper.py release validate`。
+不列下一步菜单（界面的建议条会给出）。用户之后在对话里说「生成示例数据」「场景模拟」「交互模拟」「整体视图」「扫描脚本候选」「生成脚本」「提取对象」「提取操作」「追加资料分析」「校验」（和界面按钮同名），按下面的分支做；「校验」从本命令 Step 0 重新开始。
 
-**If user replies 测试数据:** release validate，然后 read `.claude/commands/ontology-mock.md` and follow its instructions.
+> 锁已在小结前释放；下面分支里的 release 再调一次无害。
 
-**If user replies 追踪:** ask "请输入要追踪的逻辑文件路径（如 ontology/operation/创建订单.md），或回复 **全部** 追踪所有逻辑：". Then release validate 并 read `.claude/commands/ontology-trace.md` and follow its instructions with the user's chosen path.
+**If user replies 生成示例数据:** release validate，然后 read `.claude/commands/ontology-mock.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
 
-**If user replies 交互走查:** ask "请输入要交互走查的逻辑文件路径（如 ontology/operation/创建订单.md），或直接回复 **选择** 让我列出逻辑文件：". Then release validate 并 read `.claude/commands/ontology-trace.md` and follow it with `交互 {用户选择}`（如果用户回复 **选择**，传 `交互`）。
+**If user replies 场景模拟:** ask "要追踪哪个逻辑（如「创建订单」）？或回复 **全部** 追踪所有逻辑：". Then release validate 并 read `.claude/commands/ontology-trace.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions with `ontology/operation/{用户说的逻辑}.md`（用户回复 **全部** 时传 `全部`）.
+
+**If user replies 交互模拟:** ask "要交互模拟哪个逻辑（如「创建订单」）？或回复 **选择** 让我列出所有逻辑：". Then release validate 并 read `.claude/commands/ontology-trace.md`（场景模拟能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow it with `交互 ontology/operation/{用户说的逻辑}.md`（如果用户回复 **选择**，传 `交互`）。
 
 **If user replies 整体视图:** release validate，然后 read `.claude/commands/ontology-overview.md` and follow its instructions.
 
-**If user replies 扫描候选:** release validate，然后 read `.claude/commands/ontology-codegen-scan.md` and follow its instructions.
+**If user replies 扫描脚本候选:** release validate，然后 read `.claude/commands/ontology-codegen-scan.md`（代码生成与求解能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
 
-**If user replies 代码生成:** release validate，然后 read `.claude/commands/ontology-codegen.md` and follow its instructions.
+**If user replies 生成脚本:** release validate，然后 read `.claude/commands/ontology-codegen.md`（代码生成与求解能力；文件不在说明本项目没启用，告诉用户去项目设置启用） and follow its instructions.
 
-**If user replies 增量对象:** release validate，然后 Read `.claude/commands/ontology-extract-object.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/object/` contents before dispatching the agent. After the agent returns its summary, ask: "增量对象完成。是否重新校验？回复 **是** 或 **否**。" — if yes, restart from Step 1 of this command.
+**If user replies 提取对象:** release validate，然后 Read `.claude/commands/ontology-extract-object.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/object/` contents before dispatching the agent. After the agent returns its summary, say "对象已增量提取，要重新校验可以说「校验」。" — 用户说校验时 restart from Step 1 of this command.
 
-**If user replies 增量逻辑:** release validate，然后 Read `.claude/commands/ontology-extract-operation.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/operation/` contents before dispatching the agent. After the agent returns its summary, ask: "增量逻辑完成。是否重新校验？回复 **是** 或 **否**。" — if yes, restart from Step 1 of this command.
+**If user replies 提取操作:** release validate，然后 Read `.claude/commands/ontology-extract-operation.md` and follow its instructions with these overrides: MODE = incremental; collect EXISTING_FILES from current `ontology/operation/` contents before dispatching the agent. After the agent returns its summary, say "操作已增量提取，要重新校验可以说「校验」。" — 用户说校验时 restart from Step 1 of this command.
 
-**If user replies 补充资料分析:** Ask: "请描述要补充的分析方向（例如：「XX子流程的逻辑细节」「YY对象的状态转换」「某个引用断裂的缺失实体」）：". Then release validate 并 read `.claude/commands/ontology-research.md` and follow it using **追加资料分析（append）mode** with the user's direction as FOCUS_DIRECTIONS; **skip research's Step 5 next-step prompt** (do not ask about running flowchart). After research completes, ask: "资料分析完成。要增量提取哪一类？回复 **对象**、**逻辑** 或 **否**。" — if object, follow `/ontology-extract-object` incremental; if operation, follow `/ontology-extract-operation` incremental; then ask: "增量提取完成。是否重新校验？回复 **是** 或 **否**。" — if yes, restart from Step 1.
+**If user replies 追加资料分析:** Ask: "请描述要补充的分析方向（例如：「XX子流程的逻辑细节」「YY对象的状态转换」「某个引用断裂的缺失实体」）：". Then release validate 并 read `.claude/commands/ontology-research.md` and follow it using **追加资料分析（append）mode** with the user's direction as FOCUS_DIRECTIONS; **skip research's Step 5 next-step prompt** (do not ask about running flowchart). After research completes, stop，不问「要增量提取哪一类」（资料分析变了，提取对象、提取操作会显示过期，界面的建议条会给出）；用户之后说「提取对象」「提取操作」时按增量模式做，说「校验」时 restart from Step 1.
 
 **If user replies 完成:** `python3 .claude/scripts/state_helper.py release validate`，Stop.

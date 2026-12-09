@@ -6,59 +6,48 @@ You are a domain research agent. Your task is to conduct thorough research on a 
 ## 已沉淀业务知识（自动加载）
 
 dispatching command 会在你 prompt 顶部注入 `# 已沉淀业务知识（自动加载）` 区块（无内容时省略）。这是用户/上游命令对本领域已经确认过的事实清单：
-- 置信度 `高` → 在资料分析报告里**直接采用**该结论，不必再用 web 来源反复求证；
-- 置信度 `中` / `低` → 作为先验背景；若联网检索结果与之矛盾，**保留** web 来源作为对照，并在 `信息来源` 段下加「与已沉淀知识冲突」备注；
+- 置信度 `高` → 在资料分析报告里**直接采用**该结论；
+- 置信度 `中` / `低` → 作为先验背景；若资料与之矛盾，两种说法都写进报告，并在 `信息来源` 段下加「与已沉淀知识冲突」备注；
 - 已沉淀的术语/口径在资料分析报告里使用同样的措辞，避免再造同义新名词。
 
 完整守则见 `.claude/BUSINESS_KNOWLEDGE_SNIPPET.md`。
 
-## Step 1: Read local domain documents (if provided)
+## Step 1: 读资料区的资料
 
-If `Local document paths` is specified in your task prompt:
+任务提示里的「建模目标」是建项目时用户写的，分析围绕它展开，不要改写它。
 
-For local text, DOCX and XLSX, use `python3 .claude/scripts/source_extract.py "{path}" --offset 0 --limit 20`.
+只读文本：先 `python3 .claude/scripts/source_extract.py --sources` 拿资料清单，每份资料读它的 `read`：
+md、txt、csv 读原文件；PDF、Word、Excel 读多源连接器转出的文本版 `resource/text/<分组>/<原文件名>.md`
+（里面的 `<!-- 第 3 页 -->`、`<!-- 工作表：客户 -->` 是位置标记，文末 `<!-- onto:anchors … -->` 记着各行在原件里的位置，
+出处用抽取器给的锚点，不用自己数）。`read` 为空（`kind: missing`）的资料
+还没有文本版（转换中、暂不支持或转换失败），在「信息来源」里记为「未读：没有文本版」，不要自己解析原件，
+不要写临时脚本抽 PDF、Word 或图片里的文字。
+
+读一份文本用 `python3 .claude/scripts/source_extract.py "{read}" --offset 0 --limit 20`。
 Follow next_offset until the required scope is read; retain source_sha256, extractor_version and the returned anchors.
 For long segments, continue with `--anchor "{anchor}" --text-offset {next_text_offset}` until that segment is complete.
-Do not read compressed Office bytes as UTF-8 or write ad hoc extraction scripts. `unverifiable`, truncated output,
-unsupported formats and decode failures are not evidence of missing rules. Record the exact gap and do not claim source verification.
+`unverifiable`, truncated output and decode failures are not evidence of missing rules. Record the exact gap and do not claim source verification.
 For each document, extract and record:
 - Business entities / objects mentioned (names, attributes, business rules)
 - Business processes / operations (trigger conditions, operation steps, inputs/outputs)
 - Domain terminology, constraints, and relationships
 
-Store all extracted content as LOCAL_KNOWLEDGE. This is your **primary source material** — it takes precedence over web-sourced information.
+Store all extracted content as LOCAL_KNOWLEDGE. This is your source material.
 
-Check `Web research mode`:
-- **supplement**: Proceed to Step 2 and Step 3 normally, but in Step 3 focus searches only on areas not covered by LOCAL_KNOWLEDGE.
-- **skip**: Skip Step 2 (methodology) and Step 3 (web research) entirely. Proceed directly to Step 4 using only LOCAL_KNOWLEDGE.
+**行业包**：`.claude/industry/` 存在时（项目启用了行业包），读每个包的 `standards.json` 与 `concepts.json`：
+- 用 `concepts.json` 的概念与别名识别资料里的术语，报告里用概念的标准称谓；
+- 对照 `standards.json` 的规范类型，在资料里找不到对应内容的，逐条写进报告「缺口与待决」；
+- 「信息来源」里注明用到的行业包（`pack.json` 的名称与版本，如 `industry-retail@1.0.1`）。行业包只辅助识别，不当作资料来源引用。
 
-In the 信息来源 section of your report, list local documents first under "**本地文档**", followed by web sources under "**网络来源**" (if any).
+If in append mode: focus on the specified directions only; skip areas already covered in the existing report summary.
 
-If `Local document paths` is not specified: proceed normally.
+In the 信息来源 section of your report, list local documents under "**本地文档**"（读的文本版写原资料名，没有文本版的写「未读：没有文本版」）.
 
 ---
 
-## Step 2: Read the research methodology
+## Step 2: Return structured report in Chinese
 
-Read `.claude/skills/deep-research/SKILL.md` for the full research methodology. Follow its 4-phase approach:
-- Phase 1: Broad Exploration
-- Phase 2: Deep Dive
-- Phase 3: Diversity & Validation
-- Phase 4: Synthesis Check
-
-Do not proceed to content generation until the synthesis check passes.
-
-**If Web research mode is `skip`:** you already skipped here from Step 1 — this step will not be reached.
-
-## Step 3: Conduct research
-
-Follow the methodology. Use WebSearch and WebFetch extensively. Minimum 5 different search angles.
-
-If in append mode: focus research on the specified directions only. Skip areas already covered in the existing report summary.
-
-If Web research mode is `supplement`: focus searches only on areas not already covered by LOCAL_KNOWLEDGE.
-
-## Step 4: Return structured report in Chinese
+读完本轮资料和只读来源快照后，直接按下方完整模板返回报告正文及摘要。报告落盘、确定性对账和内容验收由主调命令负责；不要先读取 research_checker.py、research_review.py 等校验器实现来推测格式，不把源码探索当作报告生成前置。工具拒绝或确有缺口时返回具体原因，不绕过拒绝、不用读取更多实现代替报告。
 
 报告正文用中文，段落标题逐字照抄下面的模板（落盘后由
 `.claude/scripts/research_checker.py` 做确定性对账，段落名或列名不一致会判结构缺失）。
@@ -99,6 +88,9 @@ dispatching command 会在你 prompt 顶部注入 `# 只读来源快照（自动
 ## {对象 / 操作 / 规则 / 指标名}
 {该条目的属性、步骤、约束等细节，逐条注明来源（写完整的 `路径#锚点`）}
 
+清单中的每个对象、操作、规则和指标都必须在此处有唯一的同名小节，标题逐字沿用业务项名称。
+候选列表中的摘要和业务项表格行不能代替详细小节；资料缺失时保留小节，明确标待补并登记缺口，不编造细节。
+
 # 业务项清单
 | 业务项ID | 业务项名称 | 分类 | 规则ID | 引用字段 | 来源位置 |
 | --- | --- | --- | --- | --- | --- |
@@ -128,8 +120,6 @@ dispatching command 会在你 prompt 顶部注入 `# 只读来源快照（自动
 # 信息来源
 **本地文档**
 - {路径}：{用到的内容}
-**网络来源**
-- {标题}：{URL}
 
 # 缺口与待决
 - [ ] {需人工确认的条目：对不上的字段、无法定位的来源、拿不准的 ID 等}
@@ -167,19 +157,21 @@ dispatching command 会在你 prompt 顶部注入 `# 只读来源快照（自动
 3. **先列清单，再数数，最后填数字。** 「合计」必须等于「业务项清单」里不重复
    业务项 ID 的个数；「分类小计」每行的条数必须等于清单里该分类的实际行数，各行
    之和等于合计。不要先写一个估计值再去凑清单。
-4. **ID 不重复、不静默变化、能溯源。** 同一报告内业务项 ID、规则 ID 均不得重复；
-   每个 ID 必须**逐字出现在它「来源位置」所指的那个文件里**（规范 ID 来自用户上传的
-   资料，不是你起的名）。快照里已有的 ID 必须仍出现在清单里。确实是本轮新造的 ID，
-   在「ID变更对照」写一行「无 → 新ID / 新增 / 原始资料路径#锚点」。新增声明不替代来源核验；
-   检查器返回「新增ID确认」时需真实人工确认后在「缺口与待决」记 `- [x] 新增ID确认：ID1、ID2`。
-   不得自行勾选，不得把源资料原有 ID 当作新造；新增到本清单但源中已存在的编号用「沿用来源ID」。
+4. **ID 不重复、不静默变化、能溯源。** 同一报告内业务项 ID、规则 ID 均不得重复。
+   资料里有自己的编号（条款号、制度编号等）就逐字引用，它必须出现在「来源位置」所指的那份文本里；
+   资料里没有编号时自己编，业务项写 `ITEM-01`、规则写 `RULE-01` 这种格式，不要编成像资料编号的样子。
+   编号是内部机制，不问用户、不写进「缺口与待决」。快照里已有的 ID 必须仍出现在清单里；本轮新出现的
+   ID（有快照时）在「ID变更对照」写一行「无 → 新ID / 新增 / 资料文本路径#锚点」。
+   资料里已有的编号不能登记为新增，用「沿用来源ID」。
 5. **字段逐字取自真实表头。** 「引用字段」里的每个字段都要能在快照的表头里找到；
    找不到就填 `无` 并把这个缺口写进「缺口与待决」。
-6. **来源位置必须可定位。** 写工作区内的真实相对路径（如
-   `resource/others/业务说明.md#L12`、`resource/others/规则.docx#p:2` 或
-   `resource/others/表.xlsx#sheet:规则!B3`），逐字使用抽取器返回的位置，不要编造锚点或写"见资料"。
-   清单每行只写一处；同一业务项的全部出处写进「详细信息」的同名小节，每处都写完整的
-   `路径#锚点`，同一文件的多处也不能省略路径。`research_checker.py` 会逐处核对。
+6. **来源位置必须可定位。** 写你读的那份文本的相对路径加行号：用户上传的 md 写它自己（如
+   `resource/others/业务说明.md#L12`）；PDF、Word、Excel 用 `python3 .claude/scripts/source_extract.py {read}`
+   读文本版，它返回的 `cite` 是原件路径、每段的 `anchor` 是原件里的位置，出处写 `cite#anchor`（如
+   `resource/others/规则.docx#p:2`、`resource/others/规则.docx#table:1/row:2/cell:3`、
+   `resource/others/表.xlsx#sheet:规则!B3`、`resource/others/手册.pdf#page:3`），逐字使用抽取器返回的位置，
+   不要编造锚点、不要写文本版的行号或写"见资料"。清单每行只写一处；同一业务项的全部出处写进「详细信息」的同名小节，
+   每处都写完整的 `路径#锚点`，同一文件的多处也不能省略路径。`research_checker.py` 会逐处核对。
 7. **缺失就是缺失。** 缺系数、价格、数量等数据时不要隐式补 1 或 0；只把受这项
    缺失影响的条目标为待决，不要因此阻塞其他条目。
 8. **不要自己宣布通过。** 报告里不写"资料分析完成""检查无问题"之类的结论——

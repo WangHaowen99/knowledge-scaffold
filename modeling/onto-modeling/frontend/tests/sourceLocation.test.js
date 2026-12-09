@@ -8,6 +8,7 @@ import {
   findHeadingIndex,
   groupSegments,
   legacyOfficeHint,
+  locateReportSection,
   locateSheetCell,
   parseCellRef,
   parseHeadingRef,
@@ -124,6 +125,25 @@ test('小节定位优先全文相同，其次包含，找不到返回 -1', () =>
   assert.equal(findHeadingIndex(headings, '退款金额上限（R-01）'), 1);
   assert.equal(findHeadingIndex(headings, '上限'), 1);
   assert.equal(findHeadingIndex(headings, '不存在的小节'), -1);
+});
+
+test('报告来源优先真实标题，旧报告只回退到唯一候选并显示缺详情提示', () => {
+  const raw = '# 核心规则候选\n- **合成规则**：摘要\n# 详细信息\n## 其他条目\n正文。\n';
+  assert.deepEqual(locateReportSection(raw, '合成规则'), {
+    line: 1, kind: 'candidate', message: '未找到小节「合成规则」，已定位到同名候选记录；报告缺少对应详细小节。',
+  });
+  assert.deepEqual(locateReportSection(raw + '###### 合成规则 ###\n说明。\n', '合成规则'), { line: 5, kind: 'heading', message: '' });
+  const code = '# 详细信息\n\x60\x60\x60md\n## 合成规则\n\x60\x60\x60\n';
+  assert.equal(locateReportSection(code, '合成规则').kind, 'missing');
+  assert.equal(locateReportSection(raw.replace('核心规则候选', '附录'), '合成规则').kind, 'missing');
+});
+
+test('重复来源候选或同名标题不自动选择，CRLF 和空锚点保持兼容', () => {
+  const raw = '# 核心规则候选\r\n- **合成规则**：摘要\r\n';
+  assert.equal(locateReportSection(raw, '合成规则').line, 1);
+  assert.equal(locateReportSection(raw + '- **合成规则**：另一条\r\n', '合成规则').kind, 'missing');
+  assert.equal(locateReportSection('## 合成规则\n## 合成规则\n', '合成规则').kind, 'missing');
+  assert.deepEqual(locateReportSection(raw, ''), { line: -1, kind: 'none', message: '' });
 });
 
 test('正文里的报告小节路径：小节名自带的括号保留，外层多出的右括号放回正文', () => {

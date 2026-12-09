@@ -1,0 +1,123 @@
+/* 工作台里设计稿没有单独画、产品需要的几处：消息旁的复制 / 沉淀按钮、流式光标、输入框弹出的菜单 */
+.wb-msg{position:relative}
+.wb-msg>p{margin:0 0 10px}
+.wb-msg>ul,.wb-msg>ol{margin:0 0 10px;padding-left:22px}
+.wb-msg>pre,.wb-msg code{font-family:var(--mono);font-size:12.5px}
+.wb-msg>pre{background:#FAFBFE;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 10px;overflow:auto}
+.wb-msg table{border-collapse:collapse;margin:0 0 10px;font-size:13px}
+.wb-msg th,.wb-msg td{border:1px solid var(--line);padding:5px 9px}
+.wb-msg-acts{position:absolute;right:0;top:-28px;opacity:0;transition:opacity .15s;background:var(--cv,#FBFCFE);border-radius:8px;z-index:2;margin:0}
+.wb-msg:hover .wb-msg-acts{opacity:1}
+.wb-caret{display:inline-block;width:7px;height:15px;background:var(--blue);vertical-align:-2px;margin-left:2px;animation:wbblink 1s steps(2) infinite}
+@keyframes wbblink{50%{opacity:0}}
+.wb-pop{position:absolute;z-index:30}
+.wb-conv-menu{top:48px;left:14px;width:340px}
+.wb-more-menu{top:48px;right:12px}
+.wb-ctx-pop{top:48px;right:46px;width:380px}
+.wb-cmd-pop{bottom:calc(100% + 8px);left:0;width:260px;max-height:360px;overflow:auto}
+.wb-ref-pop{bottom:calc(100% + 8px);left:0;width:380px}
+.wb-mode-pop{bottom:calc(100% + 8px);right:40px;width:180px;min-width:0}
+.wb-mode-pop .mi.off,.wb-mode-pop .mi.off:hover{color:var(--muted);background:none;cursor:default}
+/* 导航栏节点的下拉（节点模型重构 2b）：节点名可点，下拉沿用 .menu */
+.wx-nd{position:relative;display:flex;align-items:center}
+.wx-st.act{cursor:pointer;border-radius:8px;padding:4px 6px;margin:-4px -6px;transition:background .15s}
+.wx-st.act:hover,.wx-st.act.on{background:rgba(15,23,42,.05)}
+.wx-st .cv{color:var(--faint);margin-left:-3px;flex:none}
+.wx-nav-pop{top:calc(100% + 12px);left:-10px;min-width:220px;cursor:default}
+.wx-nav-opt{gap:8px}
+.wx-nav-opt .btn{margin:-4px -6px -4px 0}
+.wx-nav-opt.off{cursor:default}
+.wx-nav-opt.off:hover{background:none}
+.wb-atts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.wbc-main.drag{outline:2px dashed var(--blue3);outline-offset:-10px}
+.wb-dropmask{position:absolute;inset:66px 24px 120px;border:2px dashed var(--blue3);border-radius:14px;background:rgba(240,246,255,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--blue2);z-index:5;text-align:center;pointer-events:none}
+.wb-state-chip{margin-right:4px}
+.g2-conv .ops{visibility:hidden}
+.g2-conv:hover .ops,.g2-conv .ops.show{visibility:visible}
+.wb-conv-menu>.g2-cmd{box-shadow:var(--sh-pop)}
+.wb-conv-menu>.mt8>.note{box-shadow:var(--sh-pop)}
+.wb-conv-menu>.g2-mm{box-shadow:var(--sh-pop)!important}
+/* F2：工作过程里的阶段提示、「思考中」（.wb-live，F7 起是输入框上方的运行状态行）；派出的子任务单独一张卡（沿用旧版对话页样式） */
+.wx-steps .r.say .t{color:var(--body)}
+.wb-live .cv{color:var(--faint);transition:transform .2s;flex:none}
+.wb-live .cv.on{transform:rotate(180deg)}
+.wb-live .hd .t{background:linear-gradient(90deg,#5D6B80 0%,#C9D3E2 45%,#5D6B80 90%);background-size:220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:wxs 1.8s linear infinite}
+.subagent-card{display:flex;align-items:flex-start;gap:10px;margin:6px 0;padding:9px 12px;border:1px solid var(--line);border-left:3px solid var(--indigo);border-radius:10px;background:linear-gradient(90deg,var(--i50),#fff 55%)}
+.subagent-card.done{border-left-color:var(--teal);background:#fff}
+.subagent-card.failed{border-left-color:var(--red);background:#fff}
+.subagent-card.interrupted,.subagent-card.timeout{border-left-color:var(--muted);background:#fff}
+.subagent-card.interrupted .subagent-icon,.subagent-card.timeout .subagent-icon{color:var(--muted)}
+.subagent-icon{margin-top:2px;color:var(--indigo);flex:none;display:grid;place-items:center;width:14px;height:16px}
+.subagent-icon .spin{width:12px;height:12px;border-width:1.6px}
+.subagent-card.done .subagent-icon{color:var(--teal)}
+.subagent-card.failed .subagent-icon{color:var(--red)}
+.subagent-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.subagent-title{font-size:13px;font-weight:550;color:var(--ink)}
+.subagent-hint{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.subagent-card{cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.subagent-card:hover{border-color:var(--b100);box-shadow:0 4px 14px -10px rgba(11,26,51,.4)}
+.subagent-card:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.subagent-main{flex:1}
+.subagent-go{flex:none;align-self:center;color:var(--muted)}
+/* 子任务进度面板：桌面右侧抽屉，窄屏从底部弹出、几乎占满屏 */
+.sub-panel .sp-sec{font-size:11.5px;font-weight:600;color:var(--ink3);margin:2px 0 8px}
+.sub-panel .sp-steps{display:flex;flex-direction:column}
+.sub-panel .sp-step{display:flex;align-items:flex-start;gap:9px;padding:6px 0;font-size:12.5px;color:var(--ink2);border-bottom:1px dashed var(--line)}
+.sub-panel .sp-step:last-child{border-bottom:0}
+.sub-panel .sp-ic{flex:none;width:14px;height:18px;display:grid;place-items:center;color:var(--teal)}
+.sub-panel .sp-ic .spin{width:11px;height:11px;border-width:1.5px}
+.sub-panel .sp-step.failed .sp-ic{color:var(--red)}
+.sub-panel .sp-step.running .sp-ic{color:var(--indigo)}
+.sub-panel .sp-step.running .sp-tx{color:var(--ink)}
+.sub-panel .sp-tx{flex:1;min-width:0;line-height:18px;word-break:break-word}
+.sub-panel .sp-t{flex:none;font-size:11.5px;color:var(--muted);line-height:18px}
+.sub-panel .sp-say{margin:4px 0 4px 23px;padding:6px 10px;border-radius:8px;background:var(--i50);font-size:12px;line-height:1.6;color:var(--ink2);white-space:pre-wrap;word-break:break-word}
+.sub-panel .sp-end{margin-top:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);display:flex;flex-direction:column;gap:4px;line-height:1.6}
+.sub-panel .sp-end.green{background:var(--t50);border-color:var(--t100)}.sub-panel .sp-end.green .b{color:var(--teal)}
+.sub-panel .sp-end.red{background:var(--r50);border-color:var(--r100)}.sub-panel .sp-end.red .b{color:var(--red)}
+.sub-panel .sp-end.gray{background:var(--panel2)}.sub-panel .sp-end.gray .b{color:var(--ink3)}
+.sub-panel .sp-end-list{margin:2px 0 0;padding-left:16px;font-size:12px;line-height:1.7;color:var(--ink2);word-break:break-word}
+@keyframes sp-sheet-in{from{opacity:.4;transform:translateY(56px)}to{opacity:1;transform:none}}
+@keyframes sp-sheet-out{to{opacity:0;transform:translateY(48px)}}
+@media (max-width:640px) and (prefers-reduced-motion:no-preference){
+  .drawer.sub-panel{animation-name:sp-sheet-in}
+  .drawer.sub-panel.mo-leave{animation-name:sp-sheet-out}
+}
+@media (max-width:640px){
+  .drawer.sub-panel{position:fixed;left:0;right:0;top:12px;bottom:0;width:auto!important;border-left:0;border-top:1px solid var(--line);border-radius:16px 16px 0 0;box-shadow:0 -20px 40px -24px rgba(11,26,51,.35)}
+  .sub-panel .drawer-h{padding:14px 16px}
+  .sub-panel .drawer-b{padding:14px 16px}
+}
+.wb-live{margin:2px 0 8px}
+.wb-live .hd{display:inline-flex;align-items:center;gap:9px;height:30px;font-size:13px}
+.wb-live .hd.tg{cursor:pointer}
+.wb-live .hd .spin{width:12px;height:12px;border-width:1.6px;margin:0 3px}
+.wb-live .bd{margin:0 0 6px 8.5px;padding-left:19px;border-left:1px solid var(--hl2);max-height:160px;overflow:auto;font-size:12px;line-height:1.6;color:var(--faint);white-space:pre-wrap;word-break:break-word}
+/* F2 第 5 条：正文排版向旧版靠拢（14px / 1.7、深色正文、Markdown 标题与列表有层次） */
+.m-a .bd .wb-msg{-webkit-font-smoothing:auto}
+.wb-msg h1,.wb-msg h2,.wb-msg h3,.wb-msg h4{color:var(--ink0);font-weight:600;line-height:1.45;margin:16px 0 6px}
+.wb-msg h1{font-size:17px}.wb-msg h2{font-size:16px}.wb-msg h3{font-size:15px}.wb-msg h4{font-size:14px}
+.wb-msg>:first-child{margin-top:0}
+.wb-msg strong{font-weight:600;color:var(--ink0)}
+.wb-msg li{margin:2px 0}
+.wb-msg li>ul,.wb-msg li>ol{margin:2px 0;padding-left:20px}
+.wb-msg li>p{margin:0}
+.wb-msg blockquote{margin:0 0 10px;padding:2px 0 2px 12px;border-left:3px solid var(--line2);color:var(--sub)}
+.wb-msg hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+.wb-msg :not(pre)>code{background:rgba(15,23,42,.05);border-radius:5px;padding:1px 5px}
+.wb-msg th{background:#F6F8FB;font-weight:600;color:var(--ink0);text-align:left}
+.wb-msg td,.wb-msg th{line-height:1.6;vertical-align:top}
+/* F7：输入框上方的运行状态行、平台代存的下一条命令；发送与停止合成一个按钮 */
+.wb-run{margin:0 0 6px;padding:0 4px}
+.wb-run .hd{display:flex;max-width:100%}
+.wb-run .hd .t{min-width:0}
+.wb-run .tm{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums;flex:none}
+.wb-next{display:flex;align-items:center;gap:8px;height:34px;margin:0 0 8px;padding:0 12px;border:1px solid rgba(37,99,235,.18);border-radius:12px;background:#F5F8FF;font-size:12.5px;color:#263246}
+.wb-next>svg{color:#2563EB;flex:none}
+.wb-next .sp{flex:1}
+.wb-next .lk{cursor:pointer;color:var(--muted);font-weight:600;flex:none}
+.wb-next .lk.p,.wb-next .lk:hover{color:#1D4ED8}
+.wx-send.off{background:#E2E8F0;color:#94A3B8;box-shadow:none;cursor:default}
+.wx-send.off:hover{transform:none}
+.wx-send.stop{background:#0E1726;box-shadow:0 6px 14px -8px rgba(14,23,38,.8)}
+.wx-send.stop i{width:10px;height:10px;border-radius:2.5px;background:#fff}

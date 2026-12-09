@@ -9,47 +9,39 @@ from __future__ import annotations
 
 import json
 import hashlib
-import os
 import re
-import shutil
 import subprocess
+import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 from .. import config
+from ..kernel import metamodel
+from ..kernel.artifacts import index as artifact_index
+from ..kernel.metamodel import mm
 from . import package_mapping
-from .document_metadata import name_frontmatter, report_name
+from .document_metadata import name_frontmatter, report_name, validate_frontmatter
+from .workspace import WorkspaceError, gitops
 
-WIKILINK = re.compile(r"\[\[([^\]|#]+)")
 SECTION = re.compile(r"^(#{1,2})\s+(.+)$", re.MULTILINE)
 NUMBERED_STEP = re.compile(r"^\s*\d+[.)、．]\s*(.+)$")
 
-# 五元组元模型（ADR-0004）；ontology/logic 为旧目录兼容
-KIND_DIRS = (
-    ("object", "ontology/object", "*.md"),
-    ("operation", "ontology/operation", "*.md"),
-    ("operation", "ontology/logic", "*.md"),
-    ("rule", "ontology/rule", "*.md"),
-    ("metric", "ontology/metric", "*.md"),
-    ("script", "ontology/scripts", "*.py"),
-)
-
-_UPDATE_GIT_COMMANDS = {
-    ("log", "--format=%x00%ct", "--name-status", "-M100%", "--", "ontology/"),
-    ("status", "--porcelain", "-z", "--untracked-files=all", "--", "ontology/"),
-}
+# 实体类型与目录取元模型（含 ontology/logic 只读别名，ADR-0004）
+KIND_DIRS = mm.kind_dirs()
 
 
 def _docs(root: Path) -> list[dict]:
     docs = []
     for kind, rel_dir, pattern in KIND_DIRS:
         directory = root / rel_dir
-        if not directory.is_dir():
-            continue
+        if not directory.is_dir() or artifact_index.inside_no_links(root, rel_dir) is None:
+            continue  # 目录本身是符号链接：不读
         for path in sorted(directory.glob(pattern)):
-            if path.name == "index.md":  # 工作区占位 index 不是本体元素
+            if path.name == mm.INDEX_FILE:  # 工作区占位 index 不是本体元素
                 continue
+            if not path.is_file() or artifact_index.inside_no_links(root, path.relative_to(root).as_posix()) is None:
+                continue  # 符号链接（可以指到工作区外）、设备文件不读
             docs.append(
                 {
                     "name": path.stem,
@@ -172,6 +164,8 @@ def graph(root: Path) -> dict:
         add_edge(source, target, "object_relation", label, declared=True)
 
     script_names = [d["name"] for d in docs if d["kind"] == "script"]
+    # 链接解析按本项目锁定版本的元模型（和 agent 在工作区里用的同一份）
+    meta = metamodel.for_project(root)
     for doc in docs:
         text = texts[doc["name"]]
         section = ""
@@ -182,9 +176,9 @@ def graph(root: Path) -> dict:
                 raw_section = heading.group(2).strip()
                 section = SECTION_ALIASES.get(raw_section, raw_section)
                 continue
-            for raw_target in WIKILINK.findall(line):
-                target = raw_target.strip()
-                if target not in by_name:
+            for link in meta.parse_links(line):
+                target = meta.resolve(link, by_name)
+                if target is None:
                     continue
                 target_doc = by_name[target]
                 # 操作与对象的关系只认操作条目的「与object的关联」章节；
@@ -255,32 +249,58 @@ def operation_flow(root: Path, element_id: str) -> dict:
     }
 
 
-def updates(root: Path) -> dict[str, int]:
-    """表视图「最后更新时间」：{文档路径: Unix 秒}，取不到的文档不出现在结果里。
+# ---- 最后更新时间（ST-03 `updated_at`） ----
 
-    已提交的文档取最后一次改动它的提交时间（同内容重复保存不产生提交，时间不变）；
-    已写入工作区、未提交的文档取文件修改时间。纯移动或改名（内容不变）不算更新，
-    沿用移动前的时间。要遍历版本历史，所以不并进 graph()，图视图不为它多付一次 git 查询。
-    git 不可用时返回空结果，不报错。
+_UPDATES_CACHE_MAX = 32
+_updates_cache: OrderedDict = OrderedDict()
+_updates_lock = threading.Lock()
+
+
+def updates(root: Path) -> dict[str, int]:
+    """{文档路径: Unix 秒}，取不到的文档不出现在结果里；git 不可用时返回空结果，不报错。
+
+    已提交的文档取最后一次改动它的提交时间（同内容重复保存不产生提交，时间不变）；已写入工作区、未提交的
+    取文件修改时间。纯移动或改名（内容不变）不算更新，沿用移动前的时间。Studio 草稿不在文件里，不算。
+    遍历历史的结果按 HEAD 和文档集合缓存，条目表每次只多跑一条 `git status`。
     """
     docs = {doc["path"]: doc["file"] for doc in _docs(root)}
     if not docs or not (root / ".git").exists():
         return {}
     try:
-        # core.quotepath=false：否则中文文件名被转义成 "\346..."，对不上文档路径。
-        # -M100%：只把内容完全相同的移动认作重命名，移动同时改了内容的算更新
-        log = _git_output(
-            root, "log", "--format=%x00%ct", "--name-status", "-M100%", "--", "ontology/"
-        )
-        status = _git_output(
-            root, "status", "--porcelain", "-z", "--untracked-files=all", "--", "ontology/"
-        )
-    except (OSError, subprocess.SubprocessError):
+        head = _git_text(root, "rev-parse", "-q", "--verify", "HEAD").strip()
+        result = dict(_committed_times(root, head, tuple(sorted(docs)))) if head else {}
+        status = _git_text(root, "status", "--porcelain", "-z", "--untracked-files=all", "--", "ontology/")
+    except (OSError, subprocess.SubprocessError, ValueError, WorkspaceError):
         return {}
+    entries = status.split("\0")
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4:
+            continue
+        if entry[0] in "RC":  # 暂存区里的重命名、复制：后面跟一个原路径
+            index += 1
+        path = entry[3:]
+        if path in docs:
+            try:
+                result[path] = int(docs[path].stat().st_mtime)
+            except OSError:
+                result.pop(path, None)
+    return result
 
+
+def _committed_times(root: Path, head: str, paths: tuple[str, ...]) -> dict[str, int]:
+    key = (str(root.resolve()), head, hashlib.sha256("\0".join(paths).encode("utf-8")).hexdigest())
+    with _updates_lock:
+        if key in _updates_cache:
+            _updates_cache.move_to_end(key)
+            return _updates_cache[key]
+    # -M100%：只把内容完全相同的移动认作重命名，移动同时改了内容的算更新
+    log = _git_text(root, "log", "--format=%x00%ct", "--name-status", "-M100%", "--", "ontology/")
     result: dict[str, int] = {}
     # 从新到旧：历史路径 → 现在的文档路径，遇到纯移动就沿旧路径继续往前找
-    pending = {path: path for path in docs}
+    pending = {path: path for path in paths}
     timestamp = 0
     for line in log.splitlines():
         if line.startswith("\0"):
@@ -292,69 +312,21 @@ def updates(root: Path) -> dict[str, int]:
                 pending[fields[1]] = pending.pop(fields[2])
         elif len(fields) == 2 and fields[1] in pending:
             result[pending.pop(fields[1])] = timestamp
-
-    entries = status.split("\0")
-    index = 0
-    while index < len(entries):
-        entry = entries[index]
-        index += 1
-        if len(entry) < 4:
-            continue
-        if entry[0] in "RC":  # 重命名/复制条目后面跟一个原路径
-            index += 1
-        path = entry[3:]
-        if path in docs:
-            try:
-                result[path] = int(docs[path].stat().st_mtime)
-            except OSError:
-                result.pop(path, None)
+    with _updates_lock:
+        _updates_cache[key] = result
+        while len(_updates_cache) > _UPDATES_CACHE_MAX:
+            _updates_cache.popitem(last=False)
     return result
 
 
-def _git_output(root: Path, *args: str) -> str:
-    if args not in _UPDATE_GIT_COMMANDS:
-        raise ValueError("Only Studio update history and status queries are allowed")
-    executable = shutil.which("git")
-    if executable is None:
-        raise FileNotFoundError("Git executable is unavailable")
-    executable = Path(executable).resolve(strict=True)
-    if executable.is_relative_to(root.resolve()):
-        raise OSError("Git executable must be outside the project workspace")
-    # 不继承宿主 GIT_DIR、GIT_WORK_TREE 或命令配置注入；保留配置目录发现，
-    # 避免丢失 core.autocrlf 等文本转换设置，把已提交文件误判为工作区修改。
-    config_keys = ("SYSTEMROOT", "WINDIR", "HOME", "USERPROFILE", "XDG_CONFIG_HOME")
-    env = {key: os.environ[key] for key in config_keys if key in os.environ}
-    env.update(
-        {
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_NO_REPLACE_OBJECTS": "1",
-            "GIT_OPTIONAL_LOCKS": "0",
-        }
-    )
-    # 安全审查：Git 绝对路径位于工作区外；参数必须完整匹配上述两条只读命令，
-    # 不接收文档/请求内容；argv 不经 shell，关闭 pager、fsmonitor 与签名查询并限制超时。
-    completed = subprocess.run(  # NOSONAR(S4721)
-        [
-            str(executable),
-            "--no-pager",
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "log.showSignature=false",
-            *args,
-        ],
-        cwd=root,
-        env=env,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        shell=False,
-        timeout=30,
-        check=True,
-    )
-    return completed.stdout
+def _git_text(root: Path, *args: str) -> str:
+    # core.quotepath=false：否则中文文件名被转义成 "\346..."，对不上文档路径
+    proc = gitops._run_git(root, ("-c", "core.quotepath=false", "-c", "log.showSignature=false", *args))
+    if proc.returncode != 0:
+        if args[0] == "rev-parse":  # 还没有提交
+            return ""
+        raise subprocess.SubprocessError(proc.stderr.strip()[:200])
+    return proc.stdout
 
 
 def _working_revision(docs: list[dict], texts: dict[str, str]) -> str:
@@ -433,7 +405,7 @@ def _plain_summary(text: str) -> str:
         if not line or line.startswith(("|", "```", "{待填写", ">")):
             continue
         line = re.sub(r"^[-*+]\s+", "", line)
-        line = re.sub(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]", r"\1", line)
+        line = mm.strip_links(line, use_alias=False)
         line = re.sub(r"[`*_]", "", line).strip()
         if line:
             return line[:500]
@@ -459,6 +431,7 @@ def _object_fields(table: str) -> list[dict]:
                 "cnName": name or key,
                 "label": name or key,
                 "description": record.get("描述", "").strip(),
+                "rules": record.get("属性规则", "").strip(),
                 "type": record.get("类型", "").strip(),
                 "primaryKey": record.get("主键", "").strip() == "是",
             }
@@ -632,7 +605,9 @@ def element(root: Path, rel_path: str) -> dict:
     intro = _intro_of(body)
 
     all_docs = _docs(root)
-    links = {t.strip() for t in WIKILINK.findall(text) if t.strip() != name}
+    names = {doc["name"] for doc in all_docs}
+    meta = metamodel.for_project(root)
+    links = {target for target in meta.link_names(text, names) if target != name}
     if target.suffix.lower() == ".md":
         for doc in all_docs:
             if doc["kind"] == "script" and f"{doc['name']}.py" in text:
@@ -647,7 +622,7 @@ def element(root: Path, rel_path: str) -> dict:
             other = doc["file"].read_text(encoding="utf-8")
         except OSError:
             continue
-        hit = f"[[{name}" in other or (is_script and f"{name}.py" in other)
+        hit = meta.references(other, name, names) or (is_script and f"{name}.py" in other)
         if hit:
             backlinks.append({
                 "name": doc["name"],
@@ -714,53 +689,20 @@ def serialize_sections(sections: list[dict]) -> str:
 # ---- schema：对准工具集五元组模板（assets templates，ADR-0004） ----
 
 # 章节名随范式升级迁移；旧文档章节读取时归一为新名
-SECTION_ALIASES = {"与logic的关联": "与operation的关联"}
-
-OBJECT_SCHEMA = [
-    {"title": "对象描述", "kind": "text", "required": True},
-    {"title": "对象别名", "kind": "text", "required": False},
-    {"title": "英文名称", "kind": "text", "required": False},
-    {
-        "title": "对象属性清单",
-        "kind": "table",
-        "required": True,
-        "columns": ["中文名称", "英文名称", "描述", "主键", "类型", "属性别名", "属性规则"],
-    },
-    {"title": "关联对象", "kind": "text", "required": True},
-]
-
-OPERATION_SCHEMA = [
-    {"title": "业务描述", "kind": "text", "required": True},
-    {"title": "与operation的关联", "kind": "text", "required": True},
-    {"title": "与object的关联", "kind": "text", "required": True},
-    {
-        "title": "与object的语义关联",
-        "kind": "table",
-        "required": False,
-        "columns": ["业务对象", "语义关联关系"],
-    },
-    {"title": "触发条件", "kind": "text", "required": False},
-    {"title": "输入", "kind": "table", "required": True, "columns": ["参数名称", "描述", "输入源"]},
-    {"title": "输出", "kind": "table", "required": True, "columns": ["参数名称", "描述"]},
-    {"title": "逻辑描述", "kind": "text", "required": True},
-]
+SECTION_ALIASES = mm.SECTION_ALIASES
 
 
-RULE_SCHEMA = [
-    {"title": "规则描述", "kind": "text", "required": True},
-    {"title": "规则类型", "kind": "text", "required": False},
-    {"title": "适用对象", "kind": "text", "required": True},
-    {"title": "触发条件", "kind": "text", "required": False},
-    {"title": "约束表达", "kind": "text", "required": True},
-    {"title": "违反处置", "kind": "text", "required": False},
-    {"title": "来源", "kind": "text", "required": False},
-    {"title": "原始资料来源", "kind": "text", "required": False},
-    {"title": "例外情况", "kind": "text", "required": False},
-    {"title": "责任部门", "kind": "text", "required": False},
-    {"title": "维护人", "kind": "text", "required": False},
-]
+def _schema(kind: str) -> list[dict]:
+    return [section.as_dict() for section in mm.sections_of(kind)]
 
-# 规则的登记信息：图接口在规则节点上返回解析后的取值，供 Studio 表格筛选
+
+# 各类条目的章节结构取元模型
+OBJECT_SCHEMA = _schema("object")
+OPERATION_SCHEMA = _schema("operation")
+RULE_SCHEMA = _schema("rule")
+METRIC_SCHEMA = _schema("metric")
+
+# 规则的登记信息：图接口在规则节点上返回解析后的取值，供 Studio 表格筛选（ST-03 规则行带出）
 RULE_OWNER_SECTIONS = {"departments": "责任部门", "maintainers": "维护人"}
 # 正文里的登记行，如备注写「维护部门：合成仓储组；维护人：测试员甲」。标签前须是行首、空白或
 # 标点，避免把「设备维护人：」这类业务描述当成登记；取值到分号、句号或行尾为止
@@ -773,31 +715,13 @@ RULE_OWNER_REGISTRATIONS = {
 LISTED_VALUE_SEPARATORS = re.compile(r"[、,，;；]")
 EMPTY_LISTED_VALUES = {"无", "-", "—", "–"}
 
-METRIC_SCHEMA = [
-    {"title": "指标描述", "kind": "text", "required": True},
-    {"title": "计算公式", "kind": "text", "required": True},
-    {"title": "数据来源", "kind": "text", "required": True},
-    {"title": "维度与粒度", "kind": "text", "required": False},
-    {"title": "单位", "kind": "text", "required": False},
-    {"title": "更新频率", "kind": "text", "required": False},
-]
-
 
 def schema_for(rel_path: str) -> list[dict] | None:
-    if rel_path.startswith("ontology/object/"):
-        return OBJECT_SCHEMA
-    if rel_path.startswith(("ontology/operation/", "ontology/logic/")):
-        return OPERATION_SCHEMA
-    if rel_path.startswith("ontology/rule/"):
-        return RULE_SCHEMA
-    if rel_path.startswith("ontology/metric/"):
-        return METRIC_SCHEMA
-    return None
+    kind = mm.kind_of_path(rel_path)
+    return _schema(kind) if kind in ("object", "operation", "rule", "metric") else None
 
 
-# ---- 草稿区与租约 ----
-
-LEASE_SECONDS = 1800  # 30 分钟写锁（方案 7.2）
+# ---- 草稿区（30 分钟租约随写入范围锁取消，方案 C10） ----
 
 
 class StudioError(Exception):
@@ -829,7 +753,7 @@ def _save(project_id: str, name: str, data: dict) -> None:
 
 
 def purge_project(project_id: str) -> None:
-    """删除项目时清除其写锁与草稿。"""
+    """删除项目时清除其草稿（leases 是取消租约之前留下的文件，一并删）。"""
     for name in ("leases", "drafts"):
         try:
             _state_file(project_id, name).unlink(missing_ok=True)
@@ -837,83 +761,20 @@ def purge_project(project_id: str) -> None:
             pass
 
 
-def project_editing_status(project_id: str) -> dict | None:
-    """Return one active lease/draft without exposing draft content."""
-    now = time.time()
-    leases = _load(project_id, "leases")
-    active = {
-        path: lease
-        for path, lease in leases.items()
-        if isinstance(lease, dict) and lease.get("expires", 0) > now
-    }
-    if active != leases:
-        _save(project_id, "leases", active)
-    if active:
-        path, lease = next(iter(active.items()))
-        return {"kind": "lease", "path": path, "owner": lease.get("owner", "")}
-    drafts = {
-        path: draft
-        for path, draft in _load(project_id, "drafts").items()
-        if not isinstance(draft, dict) or draft.get("state") != "stale"
-    }
-    if drafts:
-        path, draft = next(iter(drafts.items()))
-        return {"kind": "draft", "path": path, "owner": draft.get("author", "")}
-    return None
-
-
-def lease_status(project_id: str, rel_path: str) -> dict | None:
-    leases = _load(project_id, "leases")
-    lease = leases.get(rel_path)
-    if lease and lease["expires"] > time.time():
-        return lease
-    if lease:  # 过期租约顺手清理
-        leases.pop(rel_path, None)
-        _save(project_id, "leases", leases)
-    return None
-
-
-def acquire_lease(project_id: str, rel_path: str, user: str) -> dict:
-    current = lease_status(project_id, rel_path)
-    if current and current["owner"] != user:
-        raise StudioError(
-            f"该条目正由 {current['owner']} 编辑（租约剩余 "
-            f"{int((current['expires'] - time.time()) / 60)} 分钟），当前只读",
-            409,
-        )
-    leases = _load(project_id, "leases")
-    lease = {"owner": user, "expires": int(time.time()) + LEASE_SECONDS}
-    leases[rel_path] = lease
-    _save(project_id, "leases", leases)
-    return lease
-
-
-def release_lease(project_id: str, rel_path: str, user: str) -> None:
-    leases = _load(project_id, "leases")
-    lease = leases.get(rel_path)
-    if lease and lease["owner"] == user:
-        leases.pop(rel_path, None)
-        _save(project_id, "leases", leases)
-
-
 def save_draft(
-    project_id: str,
-    rel_path: str,
-    content: str,
-    base_revision: str,
-    user: str,
+    project_id: str, rel_path: str, content: str, base_revision: str, user: str, form: dict | None = None,
     current_revision: str | None = None,
 ) -> dict:
-    if (
-        current_revision is not None
-        and base_revision
-        and base_revision != current_revision
-    ):
+    """自动暂存草稿。不再占租约：助手在改的条目由写入范围锁挡（提交时 ChangeTx 统一检查，423）。
+
+    结构化编辑器存的草稿另带表单原样（form），重新打开时编辑器按它还原；content 是按表单渲染好的原文。
+    current_revision 是正式条目当前的修订：草稿基于的修订已经不是它时拒存（develop !608），免得旧内容盖掉新版本。"""
+    if current_revision is not None and base_revision and base_revision != current_revision:
         raise StudioError("正式条目已更新，请刷新后基于最新内容重新编辑", 409)
-    acquire_lease(project_id, rel_path, user)  # 持有或续期租约
     drafts = _load(project_id, "drafts")
     drafts[rel_path] = {
         "content": content,
+        "form": form,
         "base_revision": base_revision,
         "author": user,
         "updated_at": int(time.time()),
@@ -926,26 +787,30 @@ def get_draft(project_id: str, rel_path: str) -> dict | None:
     return _load(project_id, "drafts").get(rel_path)
 
 
+def draft_paths(project_id: str) -> list[str]:
+    """有暂存草稿的文件（版本回退前要先保存或放弃，ADR-0094）；已失效的旧版本草稿不算（develop !608）。"""
+    return sorted(path for path, draft in _load(project_id, "drafts").items()
+                  if not isinstance(draft, dict) or draft.get("state") != "stale")
+
+
 def get_active_draft(project_id: str, rel_path: str) -> dict | None:
     draft = get_draft(project_id, rel_path)
     return None if draft and draft.get("state") == "stale" else draft
 
 
 def ensure_draft_current(draft: dict, current_revision: str) -> None:
-    """Reject a draft whose optimistic-concurrency baseline is no longer current."""
+    """草稿基于的修订已经不是正式条目当前的修订：拒绝提交。"""
     base_revision = draft.get("base_revision", "")
     if base_revision and base_revision != current_revision:
         raise StudioError("草稿基于旧版本，请刷新后基于最新内容重新编辑", 409)
 
 
 def reconcile_draft(
-    project_id: str,
-    root: Path,
-    rel_path: str,
-    current_content: bytes,
-    current_revision: str,
+    project_id: str, root: Path, rel_path: str, current_content: bytes, current_revision: str,
 ) -> dict | None:
-    """Drop an applied draft, or mark it stale after its base file changed."""
+    """读草稿前对一下正式条目：内容已经一样（复核或别处已合进去）就删掉草稿；基于的修订变了就标 stale，内容留着。
+
+    复核用的暂存稿在助手副本里（方案 C15）时不在 root 下，留在 .ontology-state，不进版本。"""
     drafts = _load(project_id, "drafts")
     draft = drafts.get(rel_path)
     if not draft:
@@ -954,9 +819,8 @@ def reconcile_draft(
     if isinstance(content, str) and content.encode("utf-8") == current_content:
         drafts.pop(rel_path, None)
         _save(project_id, "drafts", drafts)
-        staged = root / REVIEW_DIR / f"{Path(rel_path).stem}.md"
         try:
-            staged.unlink(missing_ok=True)
+            (root / REVIEW_DIR / f"{Path(rel_path).stem}.md").unlink(missing_ok=True)
         except OSError:
             pass
         return None
@@ -974,20 +838,25 @@ def discard_draft(project_id: str, rel_path: str, user: str) -> None:
     if rel_path in drafts:
         drafts.pop(rel_path)
         _save(project_id, "drafts", drafts)
-    release_lease(project_id, rel_path, user)
 
 
 # ---- 确定性检查分流 ----
 
 
 def deterministic_check(root: Path, rel_path: str, content: str) -> dict:
-    """结构性检查（不经 LLM）：errors = 硬伤拒绝；review = 超范围转 agent 复核。"""
+    """结构性检查（不经 LLM）：errors = 结构硬伤或数据表模式不满足表列对应，拒绝；review = 超范围转 agent 复核；
+    hints = 链接、主键这类质量问题，只提示、照常保存（F3：建模过程中检查只提示不拦，发布时才拦）。"""
     errors: list[str] = []
     review: list[str] = []
+    hints: list[str] = []
+    try:
+        validate_frontmatter(content)
+    except ValueError as exc:
+        return {"errors": [str(exc)], "review": [], "hints": []}
     schema = schema_for(rel_path)
     if schema is None:
         review.append("非对象/逻辑文档，Studio 无法做确定性判定")
-        return {"errors": errors, "review": review}
+        return {"errors": errors, "review": review, "hints": hints}
 
     sections = parse_sections(content)
     titles = {s["title"] for s in sections}
@@ -1033,23 +902,35 @@ def deterministic_check(root: Path, rel_path: str, content: str) -> dict:
         body = by_title["对象属性清单"]["content"]
         data_rows = [l for l in body.splitlines() if "|" in l][2:]
         if data_rows and not any("是" in r for r in data_rows):
-            review.append("对象属性清单没有任何主键行（主键列均非「是」）")
+            hints.append("对象属性清单没有任何主键行（主键列均非「是」）")
 
-    # 链接目标存在性：指向不存在的文档 → 可能是要新建对象，转复核
+    # 链接目标存在性：指向不存在的文档只提示（可能是还没建的对象），不转复核
     names = {d["name"] for d in _docs(root)}
     stem = Path(rel_path).stem
-    for target in {t.strip() for t in WIKILINK.findall(content)}:
-        if target and target != stem and target not in names:
-            review.append(f"[[{target}]] 指向不存在的文档")
+    # 模板里的填写指引（引用块）、行内代码里的写法示例、模板占位（`[[{待填写：对象A}]]`）不是链接：
+    # 按模板新建的条目保存时不因它们提示（规则检查在每轮合入、发布时照常查全文）
+    scanned = "\n".join(line for line in content.splitlines() if not line.lstrip().startswith(">"))
+    scanned = re.sub(r"`[^`\n]*`", "", scanned)
+    scanned = re.sub(r"\{待填写[^{}]*\}", "", scanned)
+    for link in metamodel.for_project(root).unresolved(scanned, names | {stem}):
+        if "{" in link.full_name or "待填写" in link.full_name:
+            continue
+        hints.append(f"[[{link.full_name}]] 指向不存在的文档")
 
-    return {"errors": errors, "review": review}
+    if not errors:
+        from .schema_reconcile import object_save_errors
+
+        errors.extend(object_save_errors(root, rel_path, content))
+    return {"errors": errors, "review": review, "hints": hints}
 
 
 REVIEW_DIR = ".ontology-state/studio-review"
 
 
 def stage_for_review(root: Path, rel_path: str, content: str) -> str:
-    """把草稿放到 agent 可读的隐藏位置（不进产物树、不进 git），供复核。"""
+    """把草稿放到 agent 可读的隐藏位置（不进产物树、不进 git），供复核。
+
+    root 是助手的工作目录：变更集副本（方案 C15），建不了副本时是主线工作区。"""
     stem = Path(rel_path).stem
     directory = root / REVIEW_DIR
     directory.mkdir(parents=True, exist_ok=True)

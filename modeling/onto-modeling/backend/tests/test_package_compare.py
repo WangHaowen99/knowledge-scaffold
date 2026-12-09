@@ -1,5 +1,6 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Synthetic tests for read-only knowledge package comparison."""
+"""知识包版本对比（API 契约 3.20 PC 组，ADR-0095）。自 develop 的同名测试原样移植（只改导入与路径），
+末尾是本分支 /api/v1 接口的端到端用例。数据全部合成。
+"""
 
 import io
 import random
@@ -8,16 +9,21 @@ import threading
 import time
 import unicodedata
 import zipfile
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import pytest
+import yaml
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app import config
-from app.routers.projects import PackageCompareBody
-from app.services import package_compare
-from app.services.workspace import WorkspaceError, WorkspaceManager
+from app.api import deps
+from app.main import app
+from app.routers.package_compare import PackageCompareBody
+from app.services import auth, package_compare, publish
+from app.services.workspace import WorkspaceError, WorkspaceManager, _git
+from tests.publish_fixtures import complete_publish_stages
 
 
 def archive(root="", package_id="synthetic", schema_version="0.1", **files):
@@ -43,7 +49,27 @@ def archive(root="", package_id="synthetic", schema_version="0.1", **files):
 def comparison_root(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(package_compare, "_SERVICE_OWNER", True)
-    return "synthetic-subject"
+    isolate_compare_state(monkeypatch)
+    yield "synthetic-subject"
+    drain_tasks()
+
+
+def isolate_compare_state(monkeypatch):
+    """模块级状态每个测试一份：别的测试跑过应用生命周期会停掉服务和线程池，配额预留也不能串到下一个测试。"""
+    monkeypatch.setattr(package_compare, "_SERVICE_AVAILABLE", True)
+    monkeypatch.setattr(package_compare, "_STORAGE_RESERVATIONS", {})
+    monkeypatch.setattr(package_compare, "_RESULT_RESERVATIONS", set())
+    if package_compare._EXECUTOR._shutdown:
+        monkeypatch.setattr(package_compare, "_EXECUTOR", ThreadPoolExecutor(max_workers=2))
+
+
+def drain_tasks():
+    """等本测试提交的后台比较跑完：任务结束才释放预留、写结果，留着会写进下一个测试的数据目录。"""
+    if not isinstance(package_compare._EXECUTOR, ThreadPoolExecutor):
+        return  # 测试换上的假执行器，任务永远不会结束
+    with package_compare._TASK_LOCK:
+        pending = [future for future in package_compare._RUNNING.values() if future is not None]
+    wait(pending, timeout=10)
 
 
 def test_modeling_export_is_accepted_as_comparison_input(
@@ -56,7 +82,8 @@ def test_modeling_export_is_accepted_as_comparison_input(
         "# Order\n\nA synthetic order object.\n",
         encoding="utf-8",
     )
-    exported = manager.export_package_zip(
+    exported = publish.export_package_zip(
+        manager,
         project["id"],
         tmp_path / "exported-package.zip",
         allow_unbound=True,
@@ -76,7 +103,10 @@ def test_modeling_export_is_accepted_as_comparison_input(
         project["id"],
     )
     assert metadata["package_id"] == project["id"]
-    assert metadata["package_version"] == "0.1.1"
+    with zipfile.ZipFile(exported) as package:
+        manifest_name = next(name for name in package.namelist() if name.endswith("/manifest.yaml") or name == "manifest.yaml")
+        exported_version = yaml.safe_load(package.read(manifest_name))["version"]
+    assert metadata["package_version"] == exported_version
     assert metadata["file_count"] == uploaded["file_count"]
     assert {"manifest.yaml", "index.md", "objects/index.md", "objects/order.md"} <= set(
         metadata["files"]
@@ -1620,3 +1650,195 @@ def test_default_worker_memory_budget_accepts_regular_text_package(comparison_ro
     )
 
     assert item["file_count"] == 2
+
+
+def test_restart_after_shutdown_accepts_new_comparisons(comparison_root, monkeypatch):
+    monkeypatch.setattr(package_compare, "_SERVICE_LOCK", None)
+    monkeypatch.setattr(package_compare, "_EXECUTOR", ThreadPoolExecutor(max_workers=1))
+    assert package_compare.start() is True
+    package_compare.shutdown()
+    with pytest.raises(WorkspaceError) as error:
+        package_compare.create_input(comparison_root, archive(**{"objects/a.md": "a"}), project_id="project_alpha")
+    assert error.value.status == 503
+    assert package_compare.start() is True
+    left = package_compare.create_input(comparison_root, archive(**{"objects/a.md": "a"}), project_id="project_alpha")
+    right = package_compare.create_input(comparison_root, archive(**{"objects/a.md": "b"}), project_id="project_alpha")
+    job = package_compare.start_comparison(
+        "project_alpha", comparison_root, "",
+        {"kind": "upload", "input_id": left["input_id"]}, {"kind": "upload", "input_id": right["input_id"]},
+    )
+    assert job["status"] == "queued"
+    drain_tasks()
+    package_compare.shutdown()
+
+
+# ---- 经 /api/v1 的端到端：内存 Hub（conftest）发布、按版本号或 Hub 引用比较、所有者守卫 ----
+
+OWNER, OTHER = {"Authorization": "Bearer owner-token"}, {"Authorization": "Bearer other-token"}
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch, synthetic_hub):
+    data = tmp_path / "data"
+    monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(package_compare, "_SERVICE_OWNER", True)
+    isolate_compare_state(monkeypatch)
+    manager = WorkspaceManager(data, Path(config.ASSETS_DIR))
+    monkeypatch.setattr(deps, "workspaces", manager)
+    tokens = {
+        "owner-token": {"sub": "employee_0001", "role": "user", "iss": "https://example.com"},
+        "other-token": {"sub": "employee_0002", "role": "user", "iss": "https://example.com"},
+    }
+    monkeypatch.setattr(auth, "ENABLED", True)
+    monkeypatch.setattr(auth, "verify_access_token", lambda token: tokens.get(token))
+    monkeypatch.setattr(auth, "check_access_token", lambda token: (tokens.get(token), "" if token in tokens else "invalid"))
+    project_id = manager.create_project("版本对比演示", owner="employee_0001")["id"]
+    yield manager, project_id, TestClient(app), synthetic_hub
+    drain_tasks()
+
+
+def _release(manager, project_id, files: dict[str, str]) -> str:
+    root = manager.project_root(project_id)
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    complete_publish_stages(root, commit=False)  # 发布前必经的建模阶段（ADR-0098）
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "test: synthetic release content")
+    return publish.publish_package(
+        manager, project_id, allow_unbound=True, token="owner-token", subject="scope_a",
+    )["version"]
+
+
+def _ready(client, base, comparison_id):
+    for _ in range(600):
+        response = client.get(f"{base}/{comparison_id}", headers=OWNER)
+        assert response.status_code == 200, response.text
+        if response.json()["status"] in {"ready", "failed"}:
+            return response.json()
+        time.sleep(0.05)
+    raise AssertionError("comparison did not finish")
+
+
+def _edited_copy(source: Path, target: Path, member_suffix: str, text: str) -> Path:
+    """发布包改一个文件另存：manifest 不动，仍是同一个知识包（像别人下载后改过再传回来）。"""
+    with zipfile.ZipFile(source) as src, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
+        for info in src.infolist():
+            data = src.read(info)
+            out.writestr(info, text.encode("utf-8") if info.filename.endswith(member_suffix) else data)
+    return target
+
+
+def _upload(client, base, path: Path, request_id: str) -> dict:
+    with path.open("rb") as handle:
+        uploaded = client.post(f"{base}/inputs", files={"file": (path.name, handle, "application/zip")},
+                               headers={**OWNER, "X-Compare-Upload-Id": request_id})
+    assert uploaded.status_code == 201, uploaded.text
+    return uploaded.json()
+
+
+def test_api_compares_two_hub_releases_and_guards_owner(api):
+    manager, project_id, client, hub = api
+    first = _release(manager, project_id, {"ontology/object/order.md": "# Order\n\nA synthetic order.\n"})
+    second = _release(manager, project_id, {
+        "ontology/object/order.md": "# Order\n\nA synthetic order with status.\n",
+        "ontology/object/item.md": "# Item\n\nA synthetic item.\n",
+    })
+    base = f"/api/v1/projects/{project_id}/package-comparisons"
+    hub_releases = client.get(f"/api/v1/projects/{project_id}/hub/releases", headers=OWNER).json()["items"]
+    newest = next(item for item in hub_releases if item["version"] == second)
+    # 左边用本项目版本号的简写，右边用 develop 的 Hub 引用
+    body = {"left": {"kind": "release", "version": first},
+            "right": {"kind": "release", "ontology_id": newest["ontology_id"], "release_id": newest["release_id"]},
+            "request_id": "api_release_pair"}
+
+    assert client.post(base, json=body, headers=OTHER).status_code == 403
+    started = client.post(base, json=body, headers=OWNER)
+    assert started.status_code == 202, started.text
+    comparison_id = started.json()["comparison_id"]
+    result = _ready(client, base, comparison_id)
+    assert result["status"] == "ready", result
+    assert result["left"]["version"] == first and result["right"]["version"] == second
+    assert result["left"]["source"]["kind"] == "release" and result["left"]["source"]["release_id"]
+    assert result["summary"]["files"]["added"] >= 1 and result["summary"]["files"]["modified"] >= 1
+
+    page = client.get(f"{base}/{comparison_id}/files", params={"status": "changed", "limit": 1}, headers=OWNER).json()
+    assert len(page["items"]) == 1 and page["total"] >= 2 and page["offset"] == 0 and page["limit"] == 1
+    assert page["overall_total"] >= page["filtered_total"] == page["total"]
+    rest = client.get(f"{base}/{comparison_id}/files", params={"status": "changed", "limit": 1, "offset": 1}, headers=OWNER).json()
+    assert rest["items"][0]["path"] != page["items"][0]["path"]
+    bad = client.get(f"{base}/{comparison_id}/files", params={"limit": 0}, headers=OWNER)
+    assert bad.status_code == 400
+    order = next(row for row in client.get(f"{base}/{comparison_id}/files", params={"q": "order.md"}, headers=OWNER).json()["items"]
+                 if row["path"].endswith("objects/order.md"))
+    assert order["status"] == "modified" and order["category"] == "objects"
+    diff = client.get(f"{base}/{comparison_id}/file-diff", params={"file_id": order["path"]}, headers=OWNER)
+    assert diff.status_code == 200
+    assert "status" in diff.json()["right"]["text"] and "status" not in diff.json()["left"]["text"]
+
+    for method, path in (("GET", f"{base}/{comparison_id}"), ("GET", f"{base}/{comparison_id}/files"),
+                         ("GET", f"{base}/{comparison_id}/file-diff?file_id={order['path']}"),
+                         ("DELETE", f"{base}/{comparison_id}")):
+        response = client.request(method, path, headers=OTHER)
+        assert response.status_code == 403 and response.json()["code"] == "project_owner_only"
+
+    # 同一 request_id 重放拿回同一任务；读结果时回 Hub 复核读权限
+    calls_before = len(hub.calls)
+    assert client.post(base, json=body, headers=OWNER).json()["comparison_id"] == comparison_id
+    assert any(path.startswith("/api/packages/") for _method, path in hub.calls[calls_before:])
+    deleted = client.delete(f"{base}/{comparison_id}", headers=OWNER)
+    assert deleted.status_code == 200 and deleted.json() == {"deleted": True}
+    assert client.get(f"{base}/{comparison_id}", headers=OWNER).status_code == 410
+
+
+def test_api_upload_input_against_release(api, tmp_path):
+    manager, project_id, client, _hub = api
+    version = _release(manager, project_id, {"ontology/object/order.md": "# Order\n\nA synthetic order.\n"})
+    released, _record = publish.release_package(manager, project_id, version)
+    edited = _edited_copy(released, tmp_path / "edited.zip", "objects/order.md", "# Order\n\nA synthetic order, edited.\n")
+    base = f"/api/v1/projects/{project_id}/package-comparisons"
+    item = _upload(client, base, edited, "upload_demo")
+    assert item["package_version"] == version and item["expires_at"] > item["created_at"]
+
+    started = client.post(base, json={"left": {"kind": "release", "version": version},
+                                      "right": {"kind": "upload", "input_id": item["input_id"]}}, headers=OWNER)
+    assert started.status_code == 202
+    result = _ready(client, base, started.json()["comparison_id"])
+    assert result["status"] == "ready", result
+    assert result["summary"]["files"] == {"added": 0, "deleted": 0, "modified": 1,
+                                          "unchanged": result["summary"]["left_file_count"] - 1}
+
+    busy = client.delete(f"{base}/inputs/{item['input_id']}", headers=OWNER)
+    assert busy.status_code == 409 and busy.json()["code"] == "compare_input_in_use"
+    assert client.delete(f"{base}/{result['comparison_id']}", headers=OWNER).json() == {"deleted": True}
+    assert client.delete(f"{base}/inputs/{item['input_id']}", headers=OWNER).json() == {"deleted": True}
+    assert client.delete(f"{base}/uploads/upload_demo", headers=OWNER).json() == {"cancelled": True}
+
+
+def test_api_cross_package_upload_needs_confirmation(api, tmp_path):
+    manager, project_id, client, _hub = api
+    version = _release(manager, project_id, {"ontology/object/order.md": "# Order\n\nA synthetic order.\n"})
+    # 没走 Hub 的本地导出，manifest id 是项目 ID，和发布包（Hub 包标识）不是同一个知识包
+    exported = publish.export_package_zip(manager, project_id, tmp_path / "local.zip", allow_unbound=True)
+    base = f"/api/v1/projects/{project_id}/package-comparisons"
+    item = _upload(client, base, exported, "upload_cross")
+    body = {"left": {"kind": "release", "version": version}, "right": {"kind": "upload", "input_id": item["input_id"]}}
+    first = _ready(client, base, client.post(base, json=body, headers=OWNER).json()["comparison_id"])
+    assert first["status"] == "failed" and "不同 Hub 知识包" in first["error"]
+    confirmed = client.post(base, json={**body, "allow_cross_package": True}, headers=OWNER)
+    assert confirmed.status_code == 202
+    assert _ready(client, base, confirmed.json()["comparison_id"])["status"] == "ready"
+
+
+def test_api_rejects_unknown_release_invalid_sources_and_local_mode(api, monkeypatch):
+    _manager, project_id, client, _hub = api
+    base = f"/api/v1/projects/{project_id}/package-comparisons"
+    missing = client.post(base, json={"left": {"kind": "release", "version": "0.9.0"},
+                                      "right": {"kind": "release", "version": "0.8.0"}}, headers=OWNER)
+    assert missing.status_code == 404 and missing.json()["code"] == "release_not_found"
+    both = client.post(base, json={"left": {"kind": "release", "release_id": "rel_demo", "version": "0.1.1"},
+                                   "right": {"kind": "release", "version": "0.8.0"}}, headers=OWNER)
+    assert both.status_code == 400 and both.json()["code"] == "invalid_argument"
+    # develop 的对比要统一账号（Hub 身份），鉴权关闭的本地模式 401
+    monkeypatch.setattr(auth, "ENABLED", False)
+    assert client.post(f"{base}/inputs", files={"file": ("a.zip", b"PK", "application/zip")}).status_code == 401

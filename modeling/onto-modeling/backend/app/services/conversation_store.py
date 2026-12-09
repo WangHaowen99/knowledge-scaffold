@@ -20,6 +20,9 @@ from pathlib import Path
 from .. import config
 
 DEFAULT_ID = "default"
+# 对话类型（契约 7.7 Conversation.kind）：陪伴建模、自主构建的运行、插件开发（ADR-0087）
+KINDS = ("chat", "autobuild", "plugin")
+PLUGIN_TITLE = "新插件"
 TITLE_MAX = 60
 AUTO_TITLE_MAX = 30
 
@@ -152,6 +155,11 @@ def _view(project_id: str, conversation_id: str, entry: dict) -> dict:
         "title_manual": bool(entry.get("title_manual")),
         "created_at": created_at,
         "updated_at": updated_at,
+        # 自主构建的对话（契约 7.7 Conversation.kind、run_id）：标题固定「自主构建 · 运行 #n」
+        "kind": entry.get("kind") or "chat",
+        "run_id": entry.get("run_id"),
+        # 插件对话绑定的草稿（plugins/<包名>/），还没写出草稿时为 None（ADR-0087）
+        "plugin": entry.get("plugin"),
     }
 
 
@@ -180,13 +188,74 @@ def exists(project_id: str, conversation_id: str) -> bool:
         return conversation_id in _load(project_id)
 
 
-def create(project_id: str) -> dict:
+def create(project_id: str, *, kind: str = "chat", run_id: str | None = None, title: str = "") -> dict:
+    if kind not in KINDS:
+        raise ConversationError("对话类型不对")
     with _lock:
         conversations = _load(project_id)
         conversation_id = uuid.uuid4().hex[:12]
         conversations[conversation_id] = _new_entry()
+        if kind == "plugin":
+            conversations[conversation_id].update(kind=kind, plugin=None)
+        elif kind != "chat":
+            conversations[conversation_id].update(kind=kind, run_id=run_id)
+        title = title or (PLUGIN_TITLE if kind == "plugin" else "")
+        if title:
+            conversations[conversation_id]["title"] = title
         _write(project_id, conversations)
         return _view(project_id, conversation_id, conversations[conversation_id])
+
+
+def entry(project_id: str, conversation_id: str | None) -> dict | None:
+    """索引里这条对话的条目（副本）；不存在时 None。"""
+    if not isinstance(conversation_id, str) or not _ID_PATTERN.match(conversation_id):
+        return None
+    with _lock:
+        found = _load(project_id).get(conversation_id)
+        return dict(found) if found is not None else None
+
+
+def kind_of(project_id: str, conversation_id: str | None) -> str:
+    return ((entry(project_id, conversation_id) or {}).get("kind")) or "chat"
+
+
+def bind_plugin(project_id: str, conversation_id: str, name: str, label: str = "") -> dict | None:
+    """插件对话第一次写出草稿时绑定包名；没手工改过标题的改成草稿的 label。已绑定的不换，返回 None。"""
+    with _lock:
+        conversations = _load(project_id)
+        found = conversations.get(conversation_id)
+        if found is None or found.get("kind") != "plugin" or found.get("plugin"):
+            return None
+        found["plugin"] = name
+        if not found.get("title_manual"):
+            found["title"] = (label or name)[:TITLE_MAX]
+        _write(project_id, conversations)
+        return _view(project_id, conversation_id, found)
+
+
+def sync_plugin_title(project_id: str, name: str, label: str) -> list[str]:
+    """草稿改了名字（label）：绑定它、没手工改过标题的插件对话跟着改名。返回改了标题的对话。"""
+    title = (label or "").strip()[:TITLE_MAX]
+    if not title:
+        return []
+    changed = []
+    with _lock:
+        conversations = _load(project_id)
+        for conversation_id, entry in conversations.items():
+            matching_plugin = entry.get('kind') == 'plugin' and entry.get('plugin') == name
+            if (matching_plugin and not entry.get('title_manual') and entry.get('title') != title):
+                entry["title"] = title
+                changed.append(conversation_id)
+        if changed:
+            _write(project_id, conversations)
+    return changed
+
+
+def plugin_conversation(project_id: str, name: str) -> str | None:
+    """绑定这份草稿的插件对话（最近更新的那条）；没有时 None。"""
+    with _lock:
+        views = _sorted_views(project_id, _load(project_id))
+    return next((view["id"] for view in views if view["kind"] == "plugin" and view["plugin"] == name), None)
 
 
 def rename(project_id: str, conversation_id: str, title: str) -> dict:
@@ -205,11 +274,14 @@ def rename(project_id: str, conversation_id: str, title: str) -> dict:
 
 
 def note_message(project_id: str, conversation_id: str, text: str) -> None:
-    """首条用户消息落定自动标题；已有标题（含手动命名）不覆盖。"""
+    """首条用户消息落定自动标题；已有标题（含手动命名）不覆盖。插件对话建时的「新插件」只是占位，
+    没绑草稿前照样换成首条消息（不然几条新对话都叫「新插件」，只能靠时间区分）；绑了草稿后标题是插件名。"""
     with _lock:
         conversations = _load(project_id)
         entry = conversations.get(conversation_id)
-        if entry is None or entry.get("title"):
+        placeholder = (entry is not None and entry.get("kind") == "plugin" and not entry.get("plugin")
+                       and not entry.get("title_manual") and entry.get("title") == PLUGIN_TITLE)
+        if entry is None or (entry.get("title") and not placeholder):
             return
         title = auto_title(text)
         if not title:

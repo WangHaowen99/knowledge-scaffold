@@ -27,6 +27,14 @@ def put(root, relative, text):
     return path
 
 
+def test_mock_scan_includes_same_name_data_and_excludes_index(impact, tmp_path):
+    put(tmp_path, 'object/synthetic_stock.md', '# 对象描述\nSynthetic stock\n')
+    put(tmp_path, 'data-mock/synthetic_stock.md', '# Synthetic rows\n| code | quantity |\n| --- | --- |\n| item_a | 2 |\n')
+    put(tmp_path, 'data-mock/index.md', '| 名称 | 文件 |\n| --- | --- |\n| synthetic_stock | synthetic_stock.md |\n')
+    result = impact.analyze_impact('synthetic_stock', 'object', impact.load_ontology(tmp_path), tmp_path / 'data-mock')
+    assert result['mock_refs'] == ['synthetic_stock']
+
+
 def diagram(label):
     root = ET.Element('mxfile')
     page = ET.SubElement(root, 'diagram', name='synthetic')

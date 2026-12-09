@@ -124,13 +124,8 @@ export function groupSegments(segments) {
   return blocks;
 }
 
-// 旧版二进制 Office 格式：资料分析读不了、平台内也无法预览，上传后提示另存（不拦截上传）
-export function legacyOfficeHint(fileName) {
-  const ext = extensionOf(fileName);
-  if (ext !== 'doc' && ext !== 'xls') return '';
-  const target = ext === 'doc' ? '.docx' : '.xlsx';
-  return `${fileName} 是旧版格式，建议另存为 ${target} 后上传，否则无法分析和预览`;
-}
+// 旧版二进制 Office 格式的另存提示由资料上传那份负责（lib/resourceUpload.js，P5a），这里只转出去
+export { legacyOfficeHint } from './resourceUpload.js';
 
 // 行内代码里带小节的产物路径：research/报告.md#小节（规则「来源」节的写法）
 const HEADING_REF_RE = /^((?:ontology|research|reports)\/[^\s`#]+\.md)#(.+)$/i;
@@ -145,6 +140,42 @@ export function findHeadingIndex(headings, anchor) {
   const texts = headings.map((text) => String(text).trim());
   const exact = texts.indexOf(anchor);
   return exact >= 0 ? exact : texts.findIndex((text) => text.includes(anchor));
+}
+
+// 报告的真实标题优先；旧报告缺少详情时只回退到唯一的同名候选摘要，并明确说明。
+export function locateReportSection(raw, anchor) {
+  if (!anchor) return { line: -1, kind: 'none', message: '' };
+  const lines = String(raw || '').split(/\r?\n/);
+  const headings = [];
+  const candidates = [];
+  let fence = '';
+  let section = '';
+  const candidateSections = new Set(['核心业务对象候选', '核心业务逻辑候选', '核心规则候选', '核心指标候选']);
+  lines.forEach((line, index) => {
+    const marker = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
+      return;
+    }
+    if (marker) { fence = marker[1]; return; }
+    const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
+    if (heading) {
+      const title = heading[2].replace(/[ \t]+#+[ \t]*$/, '').trim();
+      headings.push({ title, line: index });
+      if (heading[1].length === 1) section = title;
+      return;
+    }
+    const candidate = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\*\*([^*\n]+)\*\*/.exec(line);
+    if (candidateSections.has(section) && candidate?.[1]?.trim() === anchor) candidates.push(index);
+  });
+  const exact = headings.filter((heading) => heading.title === anchor);
+  if (exact.length === 1) return { line: exact[0].line, kind: 'heading', message: '' };
+  if (!exact.length && candidates.length === 1) {
+    return { line: candidates[0], kind: 'candidate', message: '未找到小节「' + anchor + '」，已定位到同名候选记录；报告缺少对应详细小节。' };
+  }
+  const partial = headings.filter((heading) => heading.title.includes(anchor));
+  if (!exact.length && !candidates.length && partial.length === 1) return { line: partial[0].line, kind: 'heading', message: '' };
+  return { line: -1, kind: 'missing', message: '未找到可唯一定位的小节「' + anchor + '」，显示文档开头。' };
 }
 
 // 正文里识别到的 `路径#小节`：小节名末尾多出的右括号属于外层括号，例如

@@ -57,8 +57,13 @@ class AuthError(Exception):
 
 def verify_access_token(token: str) -> dict | None:
     """验签通过返回 claims，否则 None。"""
+    return check_access_token(token)[0]
+
+
+def check_access_token(token: str) -> tuple[dict | None, str]:
+    """验签：(claims, "") 或 (None, 原因)；原因 expired 表示过期（契约 token_expired），其余为 invalid。"""
     if not ENABLED:
-        return {}
+        return {}, ""
     try:
         key = _jwks_client.get_signing_key_from_jwt(token).key
         claims = jwt.decode(
@@ -69,11 +74,13 @@ def verify_access_token(token: str) -> dict | None:
             issuer=ISSUER,
             leeway=CLOCK_SKEW_LEEWAY_SECONDS,
         )
+    except jwt.ExpiredSignatureError:
+        return None, "expired"
     except Exception:
-        return None
+        return None, "invalid"
     if claims.get("typ") != "access":
-        return None
-    return claims
+        return None, "invalid"
+    return claims, ""
 
 
 def current_user(token: str, claims: dict) -> dict:
@@ -96,7 +103,7 @@ def current_user(token: str, claims: dict) -> dict:
         raise AuthError("账号状态无效", 401)
     if user.get("sub") != claims.get("sub"):
         raise AuthError("账号状态无效", 401)
-    if user.get("role") not in ("admin", "user"):
+    if user.get("role") not in ("admin", "user", "ops"):
         raise AuthError("账号状态无效", 401)
     if not isinstance(user.get("password_change_required"), bool):
         raise AuthError("账号状态无效", 401)
@@ -143,18 +150,30 @@ def token_request(payload: dict) -> dict:
         raise AuthError("认证服务不可达", 502) from exc
 
 
-def resolve_hub_member(username: str) -> dict:
-    """Resolve the current account contract: JWT subject is the directory username."""
+def _directory_users() -> list:
     from .. import config
-    if not AUTH_URL or not ISSUER or not config.AUTH_ADMIN_TOKEN:
-        raise AuthError("未配置可信账号目录，无法同步 Hub 成员", 503)
-    request = urllib.request.Request(
-        f"{AUTH_URL}/admin/users", headers={"X-Admin-Token": config.AUTH_ADMIN_TOKEN})
+
+    request = urllib.request.Request(f"{AUTH_URL}/admin/users", headers={"X-Admin-Token": config.AUTH_ADMIN_TOKEN})
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
-            users = json.loads(response.read())["users"]
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
+            payload = json.loads(response.read())
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise AuthError("账号目录查询失败", 502) from exc
-    if not any(user.get("username") == username for user in users):
+    users = payload.get("users") if isinstance(payload, dict) else None
+    if not isinstance(users, list):
+        raise AuthError("账号目录查询失败", 502)
+    return users
+
+
+def resolve_hub_member(username: str) -> dict:
+    """在统一账号目录里核实账号，返回 Hub 授权用户 {issuer, sub}（账号服务的契约：JWT sub 就是目录用户名）。
+
+    要账号管理凭据（ONTO_WEB_AUTH_ADMIN_TOKEN）；develop !590 的同名函数。
+    """
+    from .. import config
+
+    if not AUTH_URL or not ISSUER or not config.AUTH_ADMIN_TOKEN:
+        raise AuthError("未配置可信账号目录，无法同步 Hub 共享用户", 503)
+    if not any(user.get("username") == username for user in _directory_users() if isinstance(user, dict)):
         raise AuthError("目标账号不存在，无法同步 Hub 授权", 422)
     return {"issuer": ISSUER, "sub": username}

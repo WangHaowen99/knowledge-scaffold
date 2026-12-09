@@ -1,9 +1,9 @@
 """对象 ↔ 真实数据表绑定：发布包「来源Sheet」与 object-data-mappings.json 的单一来源。
 
 对象文档承载业务语义（「对象属性清单」的英文名称列就是真实列名），真实表名来自打了
-schema 标签的表格资料与旧版评测数据源上传的业务数据表（一个 Sheet = 一张表）。两者在这里
-对齐一次，供发布包导出使用：objects/index.md 的「来源Sheet」列、对象文档的 `# 字段` 段，
-以及 mappings/object-data-mappings.json —— 导入方据此拿到表名和列名，nl2sql 才有表和列可查。
+schema 标签的表格资料（一个 Sheet = 一张表）。两者在这里对齐一次，供发布包导出使用：
+objects/index.md 的「来源Sheet」列、对象文档的 `# 字段` 段，以及
+mappings/object-data-mappings.json —— 导入方据此拿到表名和列名，nl2sql 才有表和列可查。
 
 发布门禁只拦"有数据表可核对、但声明对不上"的对象（issues 里 blocking=True）；当前没有任何
 可核对的数据表时，声明无从验证，只提示不阻断。阻断项可在发布前逐个修复（set_declared_source），
@@ -14,22 +14,23 @@ schema 标签的表格资料与旧版评测数据源上传的业务数据表（�
 够不着就留空（来源Sheet 写 UNBOUND），不猜。
 首行写「无」是显式声明不落库（如只作为输出的单据），不再按重合度推断。
 
-Neo4j 图模式的包按图模式导出（object_data_mappings(graph=True)）。
+Neo4j 图模式的包按图模式导出（object_data_mappings(graph=True)），留作发布适配器的变体。
 """
 
 from __future__ import annotations
 
+import csv
 import difflib
 import json
 import re
 import unicodedata
 from pathlib import Path
 
-from . import material_detect
+from ..kernel import metamodel
 
 # 来源Sheet 为 "—" 表示该对象不绑定物理表
 UNBOUND = "—"
-# 包内部逻辑数据源别名，不是项目评测数据源的 provider
+# 包内部逻辑数据源别名，不是外部数据源的 provider
 PROVIDER_ALIAS = "data"
 # 推断绑定的最低列命中数：低于此宁可不绑，错绑比不绑更难发现
 MIN_INFERRED_COLUMNS = 2
@@ -42,7 +43,8 @@ GRAPH_IDENTIFIER = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]
 _IDENTIFIER_RE = re.compile(GRAPH_IDENTIFIER.pattern.strip("^$"))
 RELATIONS_SECTION = "关联对象"
 SOURCE_PURPOSES = ("schema",)
-TABLE_SUFFIXES = (".xlsx", ".xlsm", ".csv")
+# 数据源资料（ADR-0104）和 Excel 一样读文本版
+TABLE_SUFFIXES = (".xlsx", ".xlsm", ".csv", ".datasource")
 
 SOURCE_SECTION = "数据来源"
 FIELDS_SECTION = "对象属性清单"
@@ -200,25 +202,54 @@ def parse_object_doc(text: str) -> dict:
     }
 
 
+def _resource_rel(path: Path) -> str | None:
+    """资料区里的表格 → 工作区相对路径（resource/…）；文本版本身、资料区之外的文件返回 None。"""
+    for parent in path.parents:
+        if parent.name == "resource":
+            rel = path.relative_to(parent)
+            return None if rel.parts[:1] == ("text",) else f"resource/{rel.as_posix()}"
+    return None
+
+
 def read_table_headers(path: Path, directive: dict | None = None) -> dict[str, list[str]]:
-    """Backend and project tools use the same sheet selection and first-row headers."""
-    return material_detect.read_selected_headers(path, directive or {"purpose": "schema"})
+    """Backend and project tools use the same sheet selection and first-row headers.
 
+    资料区的表格按 Sheet 范围只取数据 Sheet（ADR-0096）；Excel 读文本版，不解析原件（ADR-0076），
+    还没有文本版时为空。人工范围对不上当前文件抛 SheetSelectionError（409）。资料区之外的表格照旧整本读。"""
+    from .table_sources import rules
 
-def _uploaded_eval_tables(root: Path) -> list[Path]:
-    """评测数据源里保存的上传数据表（只算被配置引用的，表单里未保存的上传不算）。"""
-    from . import eval_data_files, eval_data_sources
-
+    if _resource_rel(path) is not None and path.suffix.lower() in TABLE_SUFFIXES:
+        return rules.read_selected_headers(path, directive or {"purpose": "schema"})
+    if path.suffix.lower() == ".csv":
+        try:
+            with open(path, encoding="utf-8-sig", newline="") as handle:
+                row = next(csv.reader(handle), [])
+        except (OSError, UnicodeDecodeError, csv.Error):
+            return {}
+        headers = [str(c).strip() for c in row if str(c).strip()]
+        return {path.stem: headers} if headers else {}
     try:
-        referenced = eval_data_sources.referenced_file_ids(root.name, root)
-    except eval_data_sources.DataSourceError:
-        return []
-    paths = [eval_data_files.path_of(root, file_id) for file_id in sorted(referenced)]
-    return [p for p in paths if p is not None]
+        import openpyxl
+    except ImportError:  # pragma: no cover - 部署环境自带
+        return {}
+    try:
+        workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    except Exception:
+        return {}
+    tables: dict[str, list[str]] = {}
+    try:
+        for sheet in workbook.worksheets:
+            row = next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), ())
+            headers = [str(c).strip() for c in row if c is not None and str(c).strip()]
+            if headers and sheet.title not in tables:
+                tables[sheet.title] = headers
+    finally:
+        workbook.close()
+    return tables
 
 
 def read_source_tables(root: Path) -> dict[str, list[str]]:
-    """schema 标签的表格资料 + 评测数据源上传的数据表 → {表名: 列头}。"""
+    """schema 标签的表格资料 → {表名: 列头}。同名 Sheet 以先读到的为准。"""
     tables: dict[str, list[str]] = {}
     directives_path = root / "resource" / "materials.json"
     try:
@@ -237,9 +268,10 @@ def read_source_tables(root: Path) -> dict[str, list[str]]:
             continue
         for name, headers in read_table_headers(path, directive).items():
             tables.setdefault(name, headers)
-    for path in _uploaded_eval_tables(root):
-        for name, headers in read_table_headers(path).items():
-            tables.setdefault(name, headers)
+    if (root / ".onto/deps.lock").exists():
+        from .packs import contracts
+
+        return contracts.default().load("inherited_tables").merge(root, tables)
     return tables
 
 
@@ -304,7 +336,7 @@ def _declared_binding(
         return "", "", {
             "kind": "declared_unverifiable",
             "message": f"对象「{key}」声明的来源表「{declared}」无法核对：项目里还没有数据表"
-                       "（schema 表格资料或评测数据源的上传表），发布包暂不绑定该对象",
+                       "（schema 表格资料），发布包暂不绑定该对象",
             "candidates": [],
         }
     table = by_lower.get(declared.lower(), "")
@@ -318,7 +350,7 @@ def _declared_binding(
         ), None
     return "", "", {
         "kind": "declared_missing",
-        "message": f"对象「{key}」声明的来源表「{declared}」在评测数据表里不存在"
+        "message": f"对象「{key}」声明的来源表「{declared}」在数据表里不存在"
                    f"（现有表：{'、'.join(sorted(tables))}）；"
                    "「# 数据来源」首行只写表名（Sheet 名，逐字相同）或「无」，说明另起一行",
         "candidates": _candidates(field_keys, declared, tables),
@@ -335,13 +367,11 @@ def _may_infer(tables: dict[str, list[str]], parsed: dict) -> bool:
 def resolve_object_tables(
     root: Path,
     tables: dict[str, list[str]] | None = None,
-    hints: dict[str, str] | None = None,
     strict_declared: bool = True,
 ) -> dict:
     """对象文档 × 数据表 → 绑定结果。problems 为阻断级问题，warnings 只提示。
 
-    tables 缺省取 schema 表格资料与评测数据源上传的数据表；评测导入传入本轮实际导入的表，
-    hints 为已知的对象→表对应（mock 种子按对象生成，一张表就是一个对象）。
+    tables 缺省取 schema 表格资料；发布按提交导出的只读树算好后传入。
     strict_declared=False 时，声明的表不在本轮数据里、或一列都对不上，只提示不阻断——
     该对象不进 mapping，与导入库依然一致。没有任何数据表时声明无从核对，恒为提示。
     「# 数据来源」首行写成说明句时，按句中反引号标出、且真实存在的第一个表名绑定并提示改写。
@@ -351,7 +381,6 @@ def resolve_object_tables(
     declared, table, candidates[{table, matched}]}。
     """
     tables = read_source_tables(root) if tables is None else tables
-    hints = hints or {}
     by_lower = {name.lower(): name for name in tables}
     objects: dict[str, dict] = {}
     problems: list[str] = []
@@ -378,16 +407,16 @@ def resolve_object_tables(
             if issue:
                 report(key, issue, declared)
                 reported = True
-        elif hints.get(key) in tables:
-            table, matched_by = hints[key], "seed"
         elif _may_infer(tables, parsed):
             table = _match_table(field_keys, tables, [f["key"] for f in fields if f["primary"]])
             matched_by = "inferred" if table else ""
 
         columns = tables.get(table, [])
         lowered_columns = {c.lower(): c for c in columns}
-        # fields 保留全部声明属性（发布包的 `# 字段` 段要完整），column 只在对上列时填
-        fields = [{**f, "column": lowered_columns.get(f["key"].lower(), "")} for f in fields]
+        # fields 保留全部声明属性（发布包的 `# 字段` 段要完整），column 只在对上列时填；
+        # 带「派生」「非库字段」标签的属性不从表里读，表里有同名列也不绑（想映射就去掉标签）
+        fields = [{**f, "column": "" if _is_non_stored(f) else lowered_columns.get(f["key"].lower(), "")}
+                  for f in fields]
         matched = [f for f in fields if f["column"]]
         missing = [f["key"] for f in fields if not f["column"] and not _is_non_stored(f)] if table else []
         if table and not matched:
@@ -408,6 +437,7 @@ def resolve_object_tables(
             "missing_columns": missing,
             "primary_key": [f["key"] for f in matched if f["primary"]],
             "declared_table": declared,
+            "declared_none": parsed["declared_none"],
         }
         if not table and not reported:
             warnings.append(f"对象「{key}」没有绑定真实数据表，数据问答无法命中该对象")
@@ -419,7 +449,7 @@ def resolve_object_tables(
 
     bound_tables = {item["table"] for item in objects.values() if item["table"]}
     for name in sorted(set(tables) - bound_tables):
-        warnings.append(f"数据表「{name}」没有任何对象绑定，评测时不会被查询")
+        warnings.append(f"数据表「{name}」没有任何对象绑定，问答时不会被查询")
     return {
         "tables": {name: list(columns) for name, columns in tables.items()},
         "objects": objects,
@@ -512,7 +542,7 @@ def object_data_mappings(resolution: dict, graph: bool = False) -> dict:
                 # source_column 恒写：省略同名列会让 nl2sql 拿不到列绑定
                 "fields": {f["key"]: {"source_column": f["column"]} for f in matched},
             }],
-            # 评测与问答只读，行数上限取保守默认
+            # 问答只读，行数上限取保守默认
             "policy": {"read_only": True, "max_rows": 1000, "require_user_filter": []},
         }
     # schema_version 在契约里是字符串，不能写成数字
@@ -560,10 +590,18 @@ def rewrite_object_body(body: str, fields: list[dict]) -> str:
 
 
 def _relation_node(value: str) -> str:
-    """关系端点：`[[对象]]`（可带别名/锚点）取对象名，「当前对象名」归一为「当前对象」，其余原样。"""
-    link = re.fullmatch(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]", value)
-    name = link.group(1).strip() if link else value
+    """关系端点：`[[对象]]`（可带别名）取对象全名，「当前对象名」归一为「当前对象」，其余原样。
+
+    按元模型解析；端点带 `#` 时保留全名，存量文件名里带 `#` 的对象（如 `1#油泵`）才连得上。
+    """
+    link = metamodel.current().parse_link(value)
+    name = link.full_name if link else value
     return CURRENT_OBJECT if name in _CURRENT_OBJECT_ALIASES else name
+
+
+def _endpoint(name: str, object_texts) -> str:
+    """关系端点全名 → 对象 key：先按全名，再去掉 `#锚点` 按名称（元模型 resolve）；都对不上时原样。"""
+    return metamodel.current().resolve(name, object_texts) or name
 
 
 def _split_relation_arrows(value: str) -> list[str]:
@@ -809,15 +847,23 @@ def _resolved_relation_fields(item: dict, source: str, target: str, fields: dict
 
 def package_relations(
     object_texts: dict[str, str], *, allow_self_relations: bool = True,
-    reject_duplicate_relations: bool = False, strict_fields: bool = False,
+    reject_duplicate_relations: bool = False, strict_fields: bool = False, details: list[dict] | None = None,
 ) -> tuple[dict[str, list], list[str]]:
     """检查包内关系结构，同一关系只输出一条。
 
     源对象和目标对象的文件各声明一次，是同一关系的两端描述，直接归并。同一文件里再次声明
     完整身份相同的关系才算重复：reject_duplicate_relations 时报出两处位置，否则归并。
+
+    details 给了就逐条追加结构化问题 {object, path, line, message}（message 不带位置），供发布检查按对象列出。
     """
     relations: dict[str, list] = {}
     problems: list[str] = []
+
+    def report(key: str, line: int | None, text: str) -> None:
+        path = f"ontology/object/{key}.md"
+        problems.append(f"{path} 第 {line} 行：{text}" if line else f"{path} {text}")
+        if details is not None:
+            details.append({"object": key, "path": path, "line": line, "message": text})
     seen: dict[tuple, dict] = {}
     first_declarations: dict[tuple, str] = {}
     objects_by_identity = {_relation_identity(key): key for key in object_texts}
@@ -825,27 +871,27 @@ def package_relations(
     for key, text in object_texts.items():
         diagnostics: list[str] = []
         items = parse_relation_definitions(text, diagnostics)
-        path = f"ontology/object/{key}.md"
-        problems.extend(f"{path} {problem}" for problem in diagnostics)
+        for problem in diagnostics:
+            report(key, None, problem)
         for item in items:
-            source_id = _relation_identity(key if item["source"] == CURRENT_OBJECT else item["source"])
-            target_id = _relation_identity(key if item["target"] == CURRENT_OBJECT else item["target"])
-            label = f"{path} 第 {item['line']} 行"
+            source_id = _relation_identity(key if item["source"] == CURRENT_OBJECT else _endpoint(item["source"], object_texts))
+            target_id = _relation_identity(key if item["target"] == CURRENT_OBJECT else _endpoint(item["target"], object_texts))
+            line = item["line"]
             missing = sorted({source_id, target_id} - objects_by_identity.keys())
             if missing:
-                problems.append(f"{label}：关系端点「{'、'.join(missing)}」不存在")
+                report(key, line, f"关系端点「{'、'.join(missing)}」不存在")
                 continue
             if _relation_identity(key) not in (source_id, target_id):
-                problems.append(f"{label}：关系两端不包含当前对象")
+                report(key, line, "关系两端不包含当前对象")
                 continue
             if not allow_self_relations and source_id == target_id:
-                problems.append(f"{label}：评测不允许自关联「{item['relation']}」")
+                report(key, line, f"不允许自关联「{item['relation']}」")
                 continue
             source, target = objects_by_identity[source_id], objects_by_identity[target_id]
             relation = {field: value for field, value in item.items() if field not in ("line", "source")}
             relation["target"] = target
             if not valid_relation_type(item["relation"]):
-                problems.append(f"{label}：关系名包含不安全字符或超过长度限制")
+                report(key, line, "关系名包含不安全字符或超过长度限制")
                 continue
             try:
                 source_join, target_join = _resolved_relation_fields(item, source, target, fields, names)
@@ -853,7 +899,7 @@ def package_relations(
                     if source_join not in fields[source] or target_join not in fields[target]:
                         raise ValueError("显式关联字段必须存在于两端对象的属性清单")
             except ValueError as exc:
-                problems.append(f"{label}：{exc}")
+                report(key, line, str(exc))
                 continue
             if source_join and target_join:
                 relation.update(sourceJoinProperty=source_join, targetJoinProperty=target_join)
@@ -862,13 +908,11 @@ def package_relations(
             declaration = triple + (source_id == _relation_identity(key),)
             first_label = first_declarations.get(declaration)
             if reject_duplicate_relations and first_label:
-                problems.append(
-                    f"{label}：重复关系「{source} -{item['relation']}→ {target}」；"
-                    f"关联字段：{_join_text(relation)}；"
-                    f"首次声明于 {first_label}"
-                )
+                report(key, line, f"重复关系「{source} -{item['relation']}→ {target}」；"
+                                  f"关联字段：{_join_text(relation)}；"
+                                  f"首次声明于 {first_label}")
                 continue
-            first_declarations.setdefault(declaration, label)
+            first_declarations.setdefault(declaration, f"ontology/object/{key}.md 第 {line} 行")
             if triple in seen:
                 previous = seen[triple]
                 for field in ("note", "evidence"):
@@ -911,7 +955,7 @@ def graph_relations(
     未声明字段视为空字段对，不与显式字段对混同，也不从其他声明猜字段。
 
     每条关系只影响自己：写错或端点没绑数据表（概念对象数据来源写「无」是正常结论）时只跳过
-    这一条并记原因，评测与发布照常进行，原因进 report["notes"] 给用户看。
+    这一条并记原因，发布照常进行，原因进 report["notes"] 给用户看。
     """
     fields, names = _relation_object_context(object_texts)
     # 概念对象（数据来源写「无」）：端点未绑定时提示里点明原因，免得被当成绑定出错
@@ -937,8 +981,8 @@ def graph_relations(
             source = item["source"] or ""
             name = item["relation"] or ""
             target = item["target"] or ""
-            source = key if source == CURRENT_OBJECT else source
-            target = key if target == CURRENT_OBJECT else target
+            source = key if source == CURRENT_OBJECT else _endpoint(source, object_texts)
+            target = key if target == CURRENT_OBJECT else _endpoint(target, object_texts)
             triple = (source, name, target)
             label = f"对象「{key}」第 {item['line']} 行"
             if key not in (source, target):

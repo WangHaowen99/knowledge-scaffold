@@ -9,11 +9,33 @@ import shutil
 import subprocess
 import sys
 
-import pytest
 import openpyxl
+import pytest
 from artifact_process_policy import child_environment, git_executable, validate_fixture_git_args
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'assets/workspace-toolkit/scripts'
+KERNEL_GUARDS = Path(__file__).resolve().parents[1] / 'app/kernel_guards'
+HOOKS = ('pre_commit_check.sh', 'post_commit_hook.sh')
+
+
+def workbook_bytes() -> bytes:
+    workbook = openpyxl.Workbook()
+    first = workbook.active
+    first.title = 'table_a'
+    first.append(['id_a', 'name_a'])
+    second = workbook.create_sheet('table_b')
+    second.append(['id_b', 'name_b'])
+    output = io.BytesIO()
+    workbook.save(output)
+    workbook.close()
+    return output.getvalue()
+
+
+def write_text_versions(root):
+    """资料区的 Excel 只读文本版（ADR-0076）：用测试的转换器转一份。"""
+    from tests.text_versions import write_text_versions as convert
+
+    convert(root)
 
 
 @pytest.fixture
@@ -71,19 +93,6 @@ def put(root, rel, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding='utf-8')
     return path
-
-
-def workbook_bytes() -> bytes:
-    workbook = openpyxl.Workbook()
-    first = workbook.active
-    first.title = 'table_a'
-    first.append(['id_a', 'name_a'])
-    second = workbook.create_sheet('table_b')
-    second.append(['id_b', 'name_b'])
-    output = io.BytesIO()
-    workbook.save(output)
-    workbook.close()
-    return output.getvalue()
 
 
 def diagram_xml():
@@ -162,6 +171,28 @@ def test_operation_rule_metric_closeout(tmp_path, verifier):
     assert verifier.verify(tmp_path, 'operations')['status'] == 'failed'
 
 
+def test_link_to_not_yet_extracted_doc_is_a_warning(tmp_path, verifier):
+    """对象先于操作提取：对象里指向还没提取的操作的链接只报警告，本批核验照样通过。"""
+    put(tmp_path, 'ontology/object/EntityA.md', object_doc().replace('合成对象。', '合成对象，由 [[TaskLater]] 写入。'))
+    result = verifier.verify(tmp_path, 'objects')
+    assert result['status'] == 'passed', result
+    pending = [i for i in result['issues'] if i['category'] == '链接失效']
+    assert pending and all(i['severity'] == '警告' and '校验时按错误处理' in i['message'] for i in pending), result
+    # 全量检查（校验）照样按错误报
+    full = verifier.ontology_checker.run_checks(tmp_path / 'ontology')
+    assert any(i.category == '链接失效' and i.severity == '错误' for i in full)
+
+
+def test_checker_report_defaults_to_unversioned_tmp(tmp_path, monkeypatch):
+    """不带 --json/--output 跑检查器时报告写进 tmp/（工作区忽略），不落在根目录被 git add -A 带进提交。"""
+    put(tmp_path, 'ontology/object/EntityA.md', object_doc())
+    monkeypatch.chdir(tmp_path)
+    subprocess.run([sys.executable, str(SCRIPTS / 'ontology_checker.py'), 'ontology'], check=True,
+                   capture_output=True, text=True, timeout=60, env=child_environment(tmp_path), shell=False)
+    assert not list(tmp_path.glob('report_*.md'))
+    assert len(list((tmp_path / 'tmp/ontology-check').glob('report_*.md'))) == 1
+
+
 def test_unloaded_nested_rule_is_not_a_passing_empty_check(tmp_path, verifier):
     put(tmp_path, 'ontology/object/Entity0.md', object_doc('Entity0'))
     put(tmp_path, 'ontology/rule/nested/RuleA.md', rule_doc())
@@ -235,6 +266,7 @@ def test_schema_sheet_selection_limits_lightweight_verification(tmp_path, verifi
     table = tmp_path / 'resource/table.xlsx'
     table.parent.mkdir(parents=True)
     table.write_bytes(data)
+    write_text_versions(tmp_path)
     put(tmp_path, 'resource/materials.json', json.dumps({
         'resource/table.xlsx': {
             'purpose': 'schema',
@@ -261,6 +293,7 @@ def test_stale_manual_sheet_selection_cannot_pass_lightweight_verification(tmp_p
     table = tmp_path / 'resource/table.xlsx'
     table.parent.mkdir(parents=True)
     table.write_bytes(workbook_bytes())
+    write_text_versions(tmp_path)
     put(tmp_path, 'resource/materials.json', json.dumps({
         'resource/table.xlsx': {
             'purpose': 'schema',
@@ -284,6 +317,7 @@ def test_explicit_empty_sheet_selection_can_pass_lightweight_verification(tmp_pa
     table = tmp_path / 'resource/table.xlsx'
     table.parent.mkdir(parents=True)
     table.write_bytes(data)
+    write_text_versions(tmp_path)
     put(tmp_path, 'resource/materials.json', json.dumps({
         'resource/table.xlsx': {
             'purpose': 'schema',
@@ -308,6 +342,7 @@ def test_unselected_sheet_is_excluded_from_field_profiles(tmp_path, verifier):
     table = tmp_path / 'resource/table.xlsx'
     table.parent.mkdir(parents=True)
     table.write_bytes(data)
+    write_text_versions(tmp_path)
     put(tmp_path, 'resource/materials.json', json.dumps({
         'resource/table.xlsx': {
             'purpose': 'schema',
@@ -321,7 +356,7 @@ def test_unselected_sheet_is_excluded_from_field_profiles(tmp_path, verifier):
         },
     }))
 
-    tables, profiles = verifier.check_eval_data.load_registered_tables(tmp_path)
+    tables, profiles = verifier.table_profile.load_registered_tables(tmp_path)
 
     assert set(tables) == {'table_b'}
     assert set(profiles) == {'table_b'}
@@ -453,6 +488,9 @@ def test_external_symlink_rejected(tmp_path, verifier):
 @pytest.fixture
 def git_workspace(tmp_path):
     shutil.copytree(SCRIPTS, tmp_path / '.claude/scripts', ignore=shutil.ignore_patterns('__pycache__'))
+    # 提交检查与提交后提示属于内核守卫（方案 D8），装配时注入同一个 scripts/ 目录
+    for name in HOOKS:
+        shutil.copy2(KERNEL_GUARDS / name, tmp_path / '.claude/scripts' / name)
     executable = git_executable()
     env = child_environment(tmp_path)
     def git(*args):
@@ -467,10 +505,10 @@ def git_workspace(tmp_path):
 
 
 def hook(root, name, command='git commit -m "extract: synthetic objects"'):
-    if name not in ('pre_commit_check.sh', 'post_commit_hook.sh'):
+    if name not in HOOKS:
         raise ValueError('Only the checked-in save hooks may run')
     script = (root / '.claude/scripts' / name).resolve()
-    if not script.is_relative_to(root.resolve()) or script.read_bytes() != (SCRIPTS / name).read_bytes():
+    if not script.is_relative_to(root.resolve()) or script.read_bytes() != (KERNEL_GUARDS / name).read_bytes():
         raise ValueError('Hook must be an unchanged copy inside the synthetic workspace')
     script.chmod(script.stat().st_mode | 0o100)
     env = child_environment(root)
@@ -499,6 +537,18 @@ def test_save_hook_blocks_missing_or_inconsistent_result(git_workspace, body):
     put(root, 'ontology/object/EntityA.md', object_doc())
     git('add', 'ontology/object')
     (root / '.claude/scripts/verify_artifacts.py').write_text(body)
+    assert 'block' in hook(root, 'pre_commit_check.sh').stdout
+
+
+def test_save_hook_lets_links_to_not_yet_extracted_docs_through(git_workspace):
+    root, git = git_workspace
+    put(root, 'ontology/object/EntityA.md', object_doc().replace('合成对象。', '合成对象，由 [[TaskLater]] 写入。'))
+    git('add', 'ontology/object')
+    result = hook(root, 'pre_commit_check.sh')
+    assert 'block' not in result.stdout, result.stdout
+    assert '不阻止提交' in result.stderr
+    put(root, 'ontology/object/EntityA.md', object_doc().replace('| 是 |', '| 否 |'))  # 没有主键这类错误照拦
+    git('add', 'ontology/object')
     assert 'block' in hook(root, 'pre_commit_check.sh').stdout
 
 

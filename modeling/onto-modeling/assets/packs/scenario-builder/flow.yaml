@@ -1,0 +1,4 @@
+flow_api: 1
+commands:
+  scenario-builder-init: {node: core.research, requires: [], lock_waits: [confirm]}
+  scenario-builder-build: {node: core.update, requires: [对象已提取, 逻辑已提取], lock_waits: [confirm]}

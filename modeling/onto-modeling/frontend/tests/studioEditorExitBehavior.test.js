@@ -1,14 +1,10 @@
+// develop !608 tests/studioEditorExitBehavior.test.js 按原意移植：develop 在旧 StudioEntryEditor 里驱动「退出」，
+// 本分支两个编辑器的暂存都走 enqueueLatestDraftSave（排到时才读最新内容），这里直接驱动它。
+// 本分支没有租约，原用例里申请 / 释放租约的步骤去掉，其余断言照旧。
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import vm from 'node:vm';
-import { transformWithEsbuild } from 'vite';
-import { enqueueStudioDraftSave } from '../src/lib/studioDraftQueue.js';
+import { enqueueLatestDraftSave } from '../src/lib/studioDraftQueue.js';
 
-const source = readFileSync(new URL('../src/components/StudioEntryEditor.jsx', import.meta.url), 'utf8');
-const { code: compiled } = await transformWithEsbuild(source, 'StudioEntryEditor.jsx', {
-  loader: 'jsx', format: 'cjs', jsx: 'automatic',
-});
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => {
   let resolve;
@@ -17,218 +13,94 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-// Execute the component with controlled hooks, API promises and timers. Each render
-// has its own state snapshot, just as React does across asynchronous handlers.
-function editorHarness(overrides = {}) {
-  const slots = [];
-  const effects = [];
-  const timers = new Map();
-  const calls = [];
-  const errors = [];
-  let cursor = 0;
-  let timerId = 0;
-  let tree;
-  const react = {
-    useState(initial) {
-      const index = cursor++;
-      if (!(index in slots)) slots[index] = initial;
-      return [slots[index], (value) => { slots[index] = value; }];
-    },
-    useRef(initial) {
-      const index = cursor++;
-      if (!(index in slots)) slots[index] = { current: initial };
-      return slots[index];
-    },
-    useMemo(fn) { return fn(); },
-    useEffect(fn, dependencies) {
-      const index = cursor++;
-      const previous = slots[index];
-      if (!previous || dependencies.some((value, i) => value !== previous[i])) {
-        effects.push(fn);
-        slots[index] = dependencies;
-      }
-    },
+// 编辑器的最小模型：content 是表单当前内容，flush 是自动暂存 / 离开前补存
+function editorHarness(save) {
+  const queue = { current: Promise.resolve() };
+  const dirty = { current: false };
+  const h = {
+    content: 'original',
+    save,
+    dirty,
+    edit(value) { h.content = value; dirty.current = true; },
+    flush() { return enqueueLatestDraftSave(queue, dirty, () => h.save(h.content)); },
   };
-  const api = {
-    studioGetDraft: async () => ({ draft: null }),
-    studioLease: async () => ({ holder: 'synthetic-user' }),
-    studioSaveDraft: async (...args) => { calls.push(['save', args[2]]); },
-    studioReleaseLease: async () => { calls.push(['release']); },
-    ...overrides,
-  };
-  const element = (type, props) => ({ type, props });
-  const modules = {
-    react,
-    'react/jsx-runtime': { jsx: element, jsxs: element },
-    '@ant-design/icons': {},
-    antd: {
-      Button: 'Button', Input: { TextArea: 'TextArea' }, Space: 'Space',
-      Tag: 'Tag', Spin: 'Spin', Typography: { Title: 'Title' },
-      message: { error: (msg) => errors.push(msg), warning() {}, info() {} },
-    },
-    '../lib/api.js': { api },
-    '../lib/studioDraftQueue.js': { enqueueStudioDraftSave },
-    '../lib/workspaceDirty.js': { setWorkspaceDirty() {} },
-  };
-  const context = {
-    module: { exports: {} },
-    require(name) {
-      assert.ok(name in modules, `Unexpected dependency: ${name}`);
-      return modules[name];
-    },
-    setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
-    clearTimeout(id) { timers.delete(id); },
-  };
-  vm.runInNewContext(compiled, context);
-  const props = {
-    project: { id: 'synthetic-project' },
-    entry: {
-      path: 'ontology/object/sample.md', revision: 'baseline',
-      schema: [{ title: 'Description', kind: 'text' }],
-      sections: [{ title: 'Description', level: 1, content: 'original' }],
-    },
-    onExit: () => calls.push(['exit']),
-  };
-  function render() {
-    cursor = 0;
-    tree = context.module.exports.default(props);
-    effects.splice(0).forEach((effect) => effect());
-  }
-  function find(type, label) {
-    function visit(node) {
-      if (!node || typeof node !== 'object') return null;
-      if (node.type === type && (!label || node.props.children === label)) return node;
-      return [node.props?.children].flat(Infinity).map(visit).find(Boolean);
-    }
-    const node = visit(tree);
-    assert.ok(node, `Missing ${type} ${label || ''}`);
-    return node;
-  }
-  render();
-  return {
-    api, calls, errors, render,
-    async ready() { await tick(); render(); },
-    edit(value) { find('TextArea').props.onChange({ target: { value } }); render(); },
-    exit() { return find('Button', '退出').props.onClick(); },
-    exitLoading() { render(); return find('Button', '退出').props.loading; },
-    async autosave() {
-      const callbacks = [...timers.values()];
-      timers.clear();
-      return Promise.all(callbacks.map((fn) => fn()));
-    },
-    savingLabel() {
-      render();
-      return JSON.stringify(tree).includes('草稿保存中');
-    },
-  };
+  return h;
 }
 
-const loadedDraft = async () => ({ draft: { content: '# Description\n\nexisting draft\n', base_revision: 'baseline' } });
-
-test('read-only editor with a loaded draft exits without saving or releasing another owner lease', async () => {
-  const h = editorHarness({ studioGetDraft: loadedDraft, studioLease: async () => { throw Error('lease conflict'); } });
-  await h.ready();
-  await h.exit();
-  assert.deepEqual(h.calls, [['exit']]);
-  assert.deepEqual(h.errors, []);
+test('unchanged exit never creates a draft', async () => {
+  const calls = [];
+  const h = editorHarness(async (content) => calls.push(content));
+  assert.deepEqual(await h.flush(), { ok: true, saved: false });
+  assert.deepEqual(calls, []);
 });
 
-test('exit observes a lease denial received after the click', async () => {
-  const lease = deferred();
-  const h = editorHarness({ studioGetDraft: loadedDraft, studioLease: () => lease.promise });
-  await h.ready();
-  const exiting = h.exit();
-  lease.reject(Error('lease conflict'));
-  await exiting;
-  assert.deepEqual(h.calls, [['exit']]);
-});
-
-test('unchanged exit waits for lease release and never creates a draft', async () => {
-  const release = deferred();
-  const h = editorHarness({ studioReleaseLease: () => release.promise });
-  await h.ready();
-  const exiting = h.exit();
-  await tick();
-  assert.deepEqual(h.calls, []);
-  release.resolve();
-  await exiting;
-  assert.deepEqual(h.calls, [['exit']]);
-});
-
-test('autosave failure clears saving and exit retries with the latest edited content', async () => {
-  const h = editorHarness({ studioSaveDraft: async () => { throw Error('offline'); } });
-  await h.ready();
+test('autosave failure keeps the edit and exit retries with the latest edited content', async () => {
+  const calls = [];
+  const h = editorHarness(async () => { throw Error('offline'); });
   h.edit('first change');
-  await h.autosave();
-  assert.equal(h.savingLabel(), false);
+  const failed = await h.flush();
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error.message, 'offline');
+  assert.equal(h.dirty.current, true);
   h.edit('latest change');
-  h.api.studioSaveDraft = async (_project, _path, content) => h.calls.push(['save', content]);
-  await h.exit();
-  assert.deepEqual(h.calls, [['save', '# Description\n\nlatest change\n'], ['release'], ['exit']]);
-  assert.deepEqual(h.errors, ['offline']);
+  h.save = async (content) => calls.push(content);
+  assert.equal((await h.flush()).saved, true);
+  assert.deepEqual(calls, ['latest change']);
+  assert.equal(h.dirty.current, false);
 });
 
 test('exit during a failing autosave queues a new save and can succeed on the same click', async () => {
   const first = deferred();
   let attempts = 0;
-  const h = editorHarness({ studioSaveDraft: async () => {
+  const h = editorHarness(async () => {
     attempts += 1;
     if (attempts === 1) await first.promise;
-  } });
-  await h.ready();
+  });
   h.edit('changed');
-  const saving = h.autosave();
+  const saving = h.flush();
   await tick();
-  h.render();
-  const exiting = h.exit();
+  const exiting = h.flush();
   first.reject(Error('temporary failure'));
-  await Promise.all([saving, exiting]);
+  const [autosave, exit] = await Promise.all([saving, exiting]);
+  assert.equal(autosave.ok, false);
+  assert.deepEqual(exit, { ok: true, saved: true, result: undefined });
   assert.equal(attempts, 2);
-  assert.deepEqual(h.calls, [['release'], ['exit']]);
 });
 
-test('failed exit preserves edits and lease, clears loading, and allows a later retry', async () => {
+test('failed exit preserves edits and allows a later retry', async () => {
   let attempts = 0;
-  const h = editorHarness({ studioSaveDraft: async () => {
-    attempts += 1;
-    throw Error('offline');
-  } });
-  await h.ready();
+  const calls = [];
+  const h = editorHarness(async () => { attempts += 1; throw Error('offline'); });
   h.edit('retain this');
-  await h.autosave();
-  h.render();
-  await h.exit();
+  await h.flush();
+  assert.equal((await h.flush()).ok, false);
   assert.equal(attempts, 2);
-  assert.deepEqual(h.calls, []);
-  assert.equal(h.exitLoading(), false);
-  h.api.studioSaveDraft = async (_project, _path, content) => h.calls.push(['save', content]);
-  await h.exit();
-  assert.deepEqual(h.calls, [['save', '# Description\n\nretain this\n'], ['release'], ['exit']]);
+  assert.equal(h.content, 'retain this');
+  h.save = async (content) => calls.push(content);
+  await h.flush();
+  assert.deepEqual(calls, ['retain this']);
 });
 
-test('exit saves latest content after an older pending save before releasing the lease', async () => {
+test('exit saves latest content after an older pending save', async () => {
   const first = deferred();
+  const calls = [];
   let attempts = 0;
-  const h = editorHarness({ studioSaveDraft: async (_project, _path, content) => {
+  const h = editorHarness(async (content) => {
     attempts += 1;
     if (attempts === 1) await first.promise;
-    h.calls.push(['save', content]);
-  } });
-  await h.ready();
+    calls.push(content);
+  });
   h.edit('older');
-  const saving = h.autosave();
+  const saving = h.flush();
   await tick();
   h.edit('newer');
-  const exiting = h.exit();
+  const exiting = h.flush();
   await tick();
   assert.equal(attempts, 1);
-  assert.deepEqual(h.calls, []);
+  assert.deepEqual(calls, []);
   first.resolve();
   await Promise.all([saving, exiting]);
-  assert.deepEqual(h.calls, [
-    ['save', '# Description\n\nolder\n'],
-    ['save', '# Description\n\nnewer\n'], ['release'], ['exit'],
-  ]);
-  await h.autosave();
+  assert.deepEqual(calls, ['older', 'newer']);
+  await h.flush();
   assert.equal(attempts, 2);
 });

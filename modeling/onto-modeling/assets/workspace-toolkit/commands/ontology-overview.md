@@ -2,6 +2,8 @@ Generate a structured overview of the entire ontology: object relationships, ope
 
 ## Step 1: Check ontology exists
 
+`python3 .claude/scripts/state_helper.py begin overview`（只读命令，不取锁；报告文件名与时间用输出的 `ts`、`time`）。
+
 List files in `ontology/object/` and `ontology/operation/`.
 
 If both are empty: "未找到本体文档，请先运行 `/ontology-extract-object`。" Stop.
@@ -43,7 +45,7 @@ If $ARGUMENTS provided as a keyword: filter all views to only include items whos
 - `BASE_TEMPLATE` = `.claude/templates/html-report-base.html`（页面外框 + CSS 主题）
 - `BODY_TEMPLATE` = `.claude/templates/overview-body.html`（overview 特有的 stats / 7 个 tab / vis-network init JS）
 
-输出路径：`reports/{YYYYMMDD}-{HHMMSS}-overview.html`，日期时间使用 `Asia/Shanghai`。
+输出路径：`reports/{YYYYMMDD}-{HHMMSS}-overview.html`，`{YYYYMMDD}-{HHMMSS}` 是开场的 `ts`。
 
 ### 4.1 Prepare graph datasets
 
@@ -109,14 +111,14 @@ If $ARGUMENTS provided as a keyword: filter all views to only include items whos
    - `<!-- ===SCRIPTS=== -->` 之后到末尾 → `SCRIPTS_HTML`
 3. 在 `BASE_TEMPLATE` 上替换：
    - `{{TITLE}}` → `本体建模整体视图`
-   - `{{TIMESTAMP}}` → `YYYY-MM-DD HH:MM Asia/Shanghai`
+   - `{{TIMESTAMP}}` → `YYYY-MM-DD HH:MM Asia/Shanghai`（取开场的 `time`）
    - `{{SCOPE_HINT}}` → 若有 `$ARGUMENTS` 关键词："　|　范围：包含关键词「{ARGUMENTS}」"；否则空串
    - `{{HEAD_EXTRA}}` → 空字符串（vis-network CDN 已在 `SCRIPTS_HTML` 顶部）
    - `{{HEADER_EXTRA}}` → `STATS_HTML`
    - `{{BODY_CONTENT}}` → `BODY_HTML`
    - `{{BODY_SCRIPTS}}` → `SCRIPTS_HTML`
    - `{{FOOTER_NOTE}}` → `由 /ontology-overview 生成`
-4. 写入 `reports/{YYYYMMDD}-{HHMMSS}-overview.html`（日期时间使用 `Asia/Shanghai`）。
+4. 写入 `reports/{YYYYMMDD}-{HHMMSS}-overview.html`。
 5. **产出后语法校验（必做，先于 Step 5）**：报告里嵌入的 6 个数据集只要有一处字符串没转义好，整段 `<script>` 就会解析失败、两张图全白。写完文件后跑下面这段扫描（纯 Python、无需 node），抓「`key: "值"` 标量行里值内出现未转义 `"`」这个主炸点：
    ```bash
    python3 - "reports/{filename}" <<'PY'
@@ -139,7 +141,7 @@ If $ARGUMENTS provided as a keyword: filter all views to only include items whos
 
 Show in terminal:
 
-"整体视图已生成：`reports/{filename}`（HTML 报告，含交互式对象关系图与逻辑调用图）
+"整体视图已生成，含交互式对象关系图与逻辑调用图。
 
 **规模：** 对象 {M} / 逻辑 {K}
 **问题：** 孤立对象 {x} / 缺失引用 {z}
@@ -149,15 +151,10 @@ Show in terminal:
 
 **BFO 参考提醒（可选）**：按 `.claude/reference/BFO_MODELING_GUIDE.md` §10 评估：
 - 用 §10.2 的对象/逻辑关键词列表对当前所有对象与逻辑文件名做子串匹配，得到 `matched_keywords`（去重，最多取 5 个）。
-- 命中 → 按 §10.3「带匹配项的形式」输出提示，作为"下一步建议"之前的独立一行。本命令本次执行只触发一次。
-- 未命中 → 不输出。
+- 命中 → 按 §10.3「带匹配项的形式」输出提示，作为小结末尾的独立一行。本命令本次执行只触发一次。
+- 未命中 → 不输出。"
 
-**下一步建议：**
-- 回复 **打开** → 在浏览器打开报告
-- 回复 **修复**（/ontology-validate）→ 进入校验处理问题
-- 回复 **问题视图** → 生成业务用户可提问清单 + 能力边界（独立报告，业务用户视角）
-- 回复 **积木视图** → 生成规则积木与可组合性分析（独立报告，实现视角）
-上述选项只是参考，你也可以直接说明想修改、补充、校验或调整的内容，不必局限于这些建议。"
+不列下一步菜单（界面的建议条会给出）。用户之后在对话里说「打开」「修复」「问题视图」「积木视图」，按下面的分支做。
 
 On **打开**: 执行 `open reports/{filename}` （macOS 会用默认浏览器打开 HTML）。
 
@@ -165,23 +162,17 @@ On **修复**: read `.claude/commands/ontology-validate.md` and follow it.
 
 On **问题视图**:
 - 加载已沉淀业务知识（全量已存在的 operation / object scope；问题视图需要看到全部规则）：
-  ```bash
-  SCOPE_ARGS=(--scope global)
-  for stem in $(ls ontology/operation/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "operation:$stem"); done
-  for stem in $(ls ontology/object/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "object:$stem"); done
-  KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-  ```
-  若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+  `python3 .claude/scripts/state_helper.py begin overview --knowledge all`，只用输出的 `knowledge`（报告前缀仍用本次 overview 的 `ts`）。
 - Read `.claude/agents/question-extraction-agent.md` and dispatch it as a subagent.
-- Dispatch prompt（顶部先注入 KNOWLEDGE_BLOCK 若非空，紧跟 `---` 分隔符）：
+- Dispatch prompt（顶部先注入 `knowledge` 若不为「无」，紧跟 `---` 分隔符）：
   ```
-  {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+  {`knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
   OPERATION_DIR=ontology/operation/
   OBJECT_DIR=ontology/object/
   REPORT_PATH=reports/{YYYYMMDD}-{HHMMSS}-questions.html
   ```
-  （`REPORT_PATH` 与本次 overview 同前缀，便于 iframe 引用；日期时间使用 `Asia/Shanghai`。）
+  （`REPORT_PATH` 与本次 overview 同前缀，便于 iframe 引用。）
 - Wait for the agent to complete (it writes the report itself; no return value needed beyond confirmation).
 - **嵌入到 overview**：编辑本次的 overview HTML，在 tab nav 的 `问题清单` 按钮之后追加 `<button class="tab-btn" data-tab="questions">可响应问题</button>`（如已存在则跳过），并在 `</main>` 之前追加：
   ```html
@@ -189,28 +180,21 @@ On **问题视图**:
     <iframe src="{YYYYMMDD}-{HHMMSS}-questions.html" style="width:100%; height:calc(100vh - 240px); min-height:600px; border:1px solid var(--border); border-radius:var(--radius-md); background:var(--surface);" title="可响应业务问题清单"></iframe>
   </section>
   ```
-- Tell user: "业务问题视图已生成：`reports/{filename}`，并嵌入到 overview 的「可响应问题」tab。回复 **打开问题视图** 单独打开，或 **打开** 回到 overview。"
+- Tell user: "业务问题视图已生成，放进了整体视图的「可响应问题」页。"
 - If user replies **打开问题视图**: 执行 `open reports/{filename}`。
 
 On **积木视图**:
-- 加载已沉淀业务知识（与「问题视图」同一加载逻辑；若本次 overview 已加载过 KNOWLEDGE_BLOCK 可直接复用）：
-  ```bash
-  SCOPE_ARGS=(--scope global)
-  for stem in $(ls ontology/operation/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "operation:$stem"); done
-  for stem in $(ls ontology/object/ 2>/dev/null | sed 's/\.md$//'); do SCOPE_ARGS+=(--scope "object:$stem"); done
-  KNOWLEDGE_BLOCK=$(python3 .claude/scripts/knowledge_helper.py load "${SCOPE_ARGS[@]}")
-  ```
-  若 `KNOWLEDGE_BLOCK` 等于 `（暂无相关业务知识）`，置为空字符串以跳过注入。
+- 加载已沉淀业务知识：同「问题视图」（`begin overview --knowledge all`）；本次已加载过可直接复用。
 - Read `.claude/agents/composition-analysis-agent.md` and dispatch it as a subagent.
-- Dispatch prompt（顶部先注入 KNOWLEDGE_BLOCK 若非空，紧跟 `---` 分隔符）：
+- Dispatch prompt（顶部先注入 `knowledge` 若不为「无」，紧跟 `---` 分隔符）：
   ```
-  {若 KNOWLEDGE_BLOCK 非空：原样粘贴 KNOWLEDGE_BLOCK 在此处，紧跟一行分隔符 ---}
+  {`knowledge` 不为「无」时：原样粘贴在此处，紧跟一行分隔符 ---}
 
   OPERATION_DIR=ontology/operation/
   OBJECT_DIR=ontology/object/
   REPORT_PATH=reports/{YYYYMMDD}-{HHMMSS}-composition.html
   ```
-  （`REPORT_PATH` 与本次 overview 同前缀；日期时间使用 `Asia/Shanghai`。）
+  （`REPORT_PATH` 与本次 overview 同前缀。）
 - Wait for the agent to complete.
 - **嵌入到 overview**：编辑本次的 overview HTML，在 tab nav 末尾追加 `<button class="tab-btn" data-tab="composition">积木分析</button>`（如已存在则跳过），并在 `</main>` 之前追加：
   ```html
@@ -218,7 +202,7 @@ On **积木视图**:
     <iframe src="{YYYYMMDD}-{HHMMSS}-composition.html" style="width:100%; height:calc(100vh - 240px); min-height:600px; border:1px solid var(--border); border-radius:var(--radius-md); background:var(--surface);" title="规则积木与可组合性分析"></iframe>
   </section>
   ```
-- Tell user: "积木视图已生成：`reports/{filename}`，并嵌入到 overview 的「积木分析」tab。回复 **打开积木视图** 单独打开，或 **打开** 回到 overview。"
+- Tell user: "积木视图已生成，放进了整体视图的「积木分析」页。"
 - If user replies **打开积木视图**: 执行 `open reports/{filename}`。
 
 ## Note

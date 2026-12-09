@@ -1,16 +1,16 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Read-only comparison of immutable Hub releases and temporary package archives.
+"""知识包版本对比（API 契约 3.20 PC 组，ADR-0095）：只读比较 Hub 上不可变的发布版本与临时上传的知识包。
 
-The comparison store deliberately keeps references to Hub releases instead of copying a
-second version history.  Uploaded archives are private, short-lived inputs and are
-never imported into a project workspace.
+发布版本只记 Hub 引用，不另存一套版本历史；发起对比时冻结一份，读结果时回 Hub 复核读权限。上传的包只属于
+上传人、短期有效，从不导入项目工作区。ZIP 在子进程（package_compare_worker）里解析，限内存、CPU 与各项大小。
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
 import shutil
@@ -29,6 +29,8 @@ from pathlib import Path
 from .. import config
 from . import hub_packages
 from .workspace import WorkspaceError, WorkspaceManager
+
+_log = logging.getLogger(__name__)
 
 MAX_ARCHIVE_BYTES = int(os.environ.get("ONTO_COMPARE_MAX_ARCHIVE_BYTES", 50 * 1024**2))
 MAX_UNCOMPRESSED_BYTES = int(os.environ.get("ONTO_COMPARE_MAX_UNCOMPRESSED_BYTES", 200 * 1024**2))
@@ -105,8 +107,11 @@ def root(subject: str) -> Path:
 
 
 def start() -> bool:
-    """Own the single-process comparison store without disabling the main application."""
-    global _SERVICE_AVAILABLE, _SERVICE_LOCK, _SERVICE_OWNER
+    """抢比较存储的单进程服务锁；抢不到（多 worker 部署的其他进程）只停用对比，不影响主应用。"""
+    global _EXECUTOR, _SERVICE_AVAILABLE, _SERVICE_LOCK, _SERVICE_OWNER
+    if getattr(_EXECUTOR, "_shutdown", False):
+        # 同一进程里再次启动（测试里多次跑应用生命周期）：上次 shutdown 停掉的线程池换新的
+        _EXECUTOR = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="onto-package-compare")
     if _SERVICE_LOCK is not None:
         _SERVICE_AVAILABLE = True
         _SERVICE_OWNER = True
@@ -154,7 +159,7 @@ def _write_json(path: Path, value: dict) -> None:
 
 
 def _write_result_json(subject: str, path: Path, value: dict) -> None:
-    """Persist a result without allowing result growth to bypass storage quotas."""
+    """写结果时把增长量计入存储配额，结果变大也不能绕过配额。"""
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
     base = Path(config.DATA_DIR) / "package-comparisons"
     user_root = base / _scope(subject)
@@ -183,16 +188,15 @@ def _write_result_json(subject: str, path: Path, value: dict) -> None:
 
 
 def _write_input_meta(subject: str, path: Path, value: dict) -> None:
-    """Write input metadata without letting it escape storage accounting."""
+    """写输入元数据，同样计入存储配额。"""
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
     base = Path(config.DATA_DIR) / "package-comparisons"
     user_root = base / _scope(subject)
     with _TASK_LOCK:
         previous_size = path.stat().st_size if path.is_file() else 0
         growth = max(0, len(payload) - previous_size)
-        # This input already owns one MAX_ARCHIVE_BYTES reservation. Its
-        # archive is now present in _tree_size, so remove only that reservation
-        # while retaining reservations belonging to concurrent uploads.
+        # 本输入已占一份 MAX_ARCHIVE_BYTES 预留，ZIP 已经算进 _tree_size，只扣掉这一份，
+        # 并发上传的预留照留
         user_reserved = max(
             0,
             _STORAGE_RESERVATIONS.get(subject, 0) - MAX_ARCHIVE_BYTES,
@@ -220,7 +224,7 @@ def _read_json(path: Path) -> dict:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        raise WorkspaceError("比较结果已损坏或已过期", 410) from exc
+        raise WorkspaceError("比较结果已损坏或已过期", 410, "compare_expired") from exc
 
 
 def _tree_size(path: Path) -> int:
@@ -348,7 +352,7 @@ def _display_name(path: str, preview: bytes) -> str:
 
 
 def _validate_manifest_keys(node):
-    """Reject duplicate/non-string keys before safe YAML construction."""
+    """安全加载前先拒掉重复键和非字符串键。"""
     if isinstance(node, yaml.MappingNode):
         keys = set()
         for key_node, value_node in node.value:
@@ -364,7 +368,7 @@ def _validate_manifest_keys(node):
 
 
 def _manifest_root(files: dict) -> str:
-    """Select the package manifest without treating nested attachment files as roots."""
+    """找包根的 manifest.yaml；附件目录里嵌套的 manifest 不算包根。"""
     wrapped = [name for name in files if name.count("/") == 1 and name.endswith("/manifest.yaml")]
     if "manifest.yaml" in files:
         if wrapped:
@@ -447,7 +451,7 @@ def _validate_members(infos: list[zipfile.ZipInfo], files: dict) -> None:
 
 
 def _validate_original_member_names(infos: list[zipfile.ZipInfo]) -> None:
-    """Reject NUL before ZipInfo.filename's compatibility truncation."""
+    """ZipInfo.filename 会在 NUL 处截断，先按原始文件名拒掉。"""
     if any("\x00" in info.orig_filename for info in infos):
         raise WorkspaceError("知识包文件路径包含 NUL 控制字符", 400)
 
@@ -461,13 +465,11 @@ def _archive_index_core(path: Path) -> dict:
             _validate_original_member_names(all_infos)
             if len(all_infos) > MAX_ENTRIES:
                 raise WorkspaceError("知识包 ZIP 条目数量超过限制", 413)
-            # Validate every member first: directory entries can expose an otherwise hidden
-            # file/directory collision and absolute directory paths are unsafe as well.
+            # 先校验全部条目：目录条目会暴露文件与目录冲突，绝对路径的目录同样不安全
             for info in all_infos:
                 _member_path(info.filename, include_directory=True)
             infos = [info for info in all_infos if _member_path(info.filename)]
-            # Inspect flags and compression methods before opening any member so malformed
-            # archives are mapped to an actionable 4xx error instead of leaking zipfile errors.
+            # 打开任何条目前先查加密标志和压缩方式，畸形 ZIP 报成 4xx，不把 zipfile 的异常漏出去
             preview_files = {_member_path(info.filename): {} for info in infos}
             _validate_members(all_infos, preview_files)
             if len(infos) > MAX_FILES:
@@ -538,7 +540,7 @@ def _archive_index_core(path: Path) -> dict:
 
 
 def _archive_index(path: Path) -> dict:
-    """Parse an archive in a process that can be terminated on timeout or cancel."""
+    """在子进程里解析 ZIP，超时或取消时可以直接终止。"""
     output_fd, output_name = tempfile.mkstemp(
         prefix="onto-package-index-",
         suffix=".json",
@@ -556,8 +558,7 @@ def _archive_index(path: Path) -> dict:
         "worker_memory_bytes": WORKER_MEMORY_BYTES,
         "worker_cpu_seconds": TASK_TIMEOUT_SECONDS + 5,
     }
-    # Run only this interpreter and a fixed worker module; archive paths are argv data.
-    # No shell expansion is allowed, including for spaces/metacharacters in paths.
+    # 只跑本解释器和固定的解析模块，ZIP 路径作为参数传入，不经 shell（路径里的空格、元字符都不展开）
     process = subprocess.Popen(  # NOSONAR(S4721): fixed executable/module, shell=False.  # noqa: S603
         [
             sys.executable,
@@ -607,6 +608,20 @@ def _archive_index(path: Path) -> dict:
                 process.kill()
                 process.wait(timeout=1)
         output_path.unlink(missing_ok=True)
+
+
+def index_archive(path: Path) -> dict:
+    """别的上传入口复用知识包校验（插件上传位，ADR-0105）：子进程解析，限时、限大小、路径安全、manifest 合规。
+
+    返回 `{files: {包内相对路径: {path: ZIP 里的成员名, size, digest, category}}, file_count, uncompressed_size,
+    package_id, manifest}`；不合规抛 WorkspaceError（4xx）。
+    """
+    previous = getattr(_ACTIVE_TASK, "deadline", None)
+    _ACTIVE_TASK.deadline = time.monotonic() + TASK_TIMEOUT_SECONDS
+    try:
+        return _archive_index(path)
+    finally:
+        _ACTIVE_TASK.deadline = previous
 
 
 def _archive_meta(path: Path, index: dict) -> dict:
@@ -729,20 +744,20 @@ def _load_input(subject: str, input_id: str, project_id: str = "") -> tuple[Path
     input_id = _safe_id(input_id)
     folder = root(subject) / input_id
     if not (folder / "meta.json").is_file():
-        raise WorkspaceError("无权访问该比较输入", 403)
+        raise WorkspaceError("无权访问该比较输入", 403, "forbidden")
     meta = _read_json(folder / "meta.json")
     if meta.get("source", {}).get("kind") != "upload" or meta.get("owner") != subject:
-        raise WorkspaceError("无权访问该比较输入", 403)
+        raise WorkspaceError("无权访问该比较输入", 403, "forbidden")
     if meta.get("project_id") and meta.get("project_id") != project_id:
-        raise WorkspaceError("无权访问该比较输入", 403)
+        raise WorkspaceError("无权访问该比较输入", 403, "forbidden")
     if time.time() > float(meta.get("created_at", 0)) + INPUT_TTL:
         with _TASK_LOCK:
             if not _input_is_referenced(subject, input_id):
                 shutil.rmtree(folder, ignore_errors=True)
-                raise WorkspaceError("比较输入已过期，请重新上传", 410)
+                raise WorkspaceError("比较输入已过期，请重新上传", 410, "compare_expired")
     archive = folder / "package.zip"
     if not archive.is_file():
-        raise WorkspaceError("比较输入已失效", 410)
+        raise WorkspaceError("比较输入已失效", 410, "compare_expired")
     return archive, meta
 
 
@@ -885,11 +900,11 @@ def _task_key(subject: str, comparison_id: str) -> tuple[str, str]:
 def _ensure_active(subject: str, comparison_id: str) -> None:
     with _TASK_LOCK:
         if _task_key(subject, comparison_id) in _CANCELLED:
-            raise WorkspaceError("比较任务已取消", 410)
+            raise WorkspaceError("比较任务已取消", 410, "compare_cancelled")
 
 
 def _write_task_json(subject: str, comparison_id: str, path: Path, value: dict) -> None:
-    """Write worker state only while cancellation cannot interleave with the write."""
+    """持锁写任务状态，取消不会和写入交错。"""
     with _TASK_LOCK:
         _ensure_active(subject, comparison_id)
         if path.name == "result.json":
@@ -933,7 +948,7 @@ def create_comparison(
         right_package = right.get("package_id")
         different_packages = left_package and right_package and left_package != right_package
         if not allow_cross_package and different_packages:
-            raise WorkspaceError("两侧属于不同 Hub 知识包，请确认跨包对比", 409)
+            raise WorkspaceError("两侧属于不同 Hub 知识包，请确认跨包对比", 409, "compare_cross_package")
         fingerprint = hashlib.sha256(json.dumps([
             left.get("source"),
             left.get("package_digest"),
@@ -943,9 +958,7 @@ def create_comparison(
         for existing in root(subject).glob("cmp_*/result.json"):
             try:
                 candidate = _read_json(existing)
-                # Frozen releases live below their original comparison folder. Reusing
-                # such a result would bind the new result to ZIP files owned by the old
-                # task, so only cache comparisons backed by stable upload references.
+                # 冻结的发布版本放在原任务目录下，复用会让新结果指向旧任务的 ZIP；只复用两侧都是上传输入的结果
                 stable_refs = candidate.get("input_refs", {})
                 stable_uploads = all(
                     stable_refs.get(side, {}).get("kind") == "upload"
@@ -1023,10 +1036,10 @@ def _load_frozen(subject: str, project_id: str, comparison_id: str, ref: dict) -
     folder = _comparison_folder(subject, comparison_id)
     path, meta_path = folder / f"{side}.zip", folder / f"{side}.json"
     if not path.is_file() or not meta_path.is_file():
-        raise WorkspaceError("冻结比较来源已失效", 410)
+        raise WorkspaceError("冻结比较来源已失效", 410, "compare_expired")
     meta = _read_json(meta_path)
     if meta.get("owner") != subject or meta.get("project_id") != project_id:
-        raise WorkspaceError("无权访问冻结比较来源", 403)
+        raise WorkspaceError("无权访问冻结比较来源", 403, "forbidden")
     return path, meta, None
 
 
@@ -1191,8 +1204,7 @@ def start_comparison(
                 if (folder / "job.json").exists() or (folder / "result.json").exists():
                     replay_comparison_id = comparison_id
                 else:
-                    # A stale record may remain after a process crash. Active creation always
-                    # writes the task state before publishing the request record below.
+                    # 进程崩溃可能留下孤立的请求记录；正常创建总是先写任务状态、再写请求记录
                     request_path.unlink(missing_ok=True)
         if not replay_comparison_id:
             _validate_upload_refs(subject, project_id, left_ref, right_ref)
@@ -1317,7 +1329,7 @@ def _owned_result(subject: str, project_id: str, comparison_id: str) -> dict:
     key = _task_key(subject, comparison_id)
     with _TASK_LOCK:
         if key in _CANCELLED:
-            raise WorkspaceError("比较结果已损坏或已过期", 410)
+            raise WorkspaceError("比较结果已损坏或已过期", 410, "compare_expired")
         folder = _comparison_folder(subject, comparison_id)
         result_path = folder / "result.json"
         job_path = folder / "job.json"
@@ -1326,14 +1338,14 @@ def _owned_result(subject: str, project_id: str, comparison_id: str) -> dict:
         elif job_path.exists():
             state_path = job_path
         else:
-            raise WorkspaceError("比较结果已损坏或已过期", 410)
+            raise WorkspaceError("比较结果已损坏或已过期", 410, "compare_expired")
         result = _read_json(state_path)
         if result.get("owner") != subject or result.get("project_id") != project_id:
-            raise WorkspaceError("无权访问该比较结果", 403)
+            raise WorkspaceError("无权访问该比较结果", 403, "forbidden")
         last_accessed_at = result.get("last_accessed_at", result.get("created_at", 0))
         if time.time() > float(last_accessed_at) + COMPARISON_TTL:
             delete(subject, comparison_id)
-            raise WorkspaceError("比较结果已过期", 410)
+            raise WorkspaceError("比较结果已过期", 410, "compare_expired")
         if result.get("status") in {"ready", "failed"}:
             result["last_accessed_at"] = time.time()
             _write_json(state_path, result)
@@ -1379,7 +1391,7 @@ def list_files(
 ) -> dict:
     result = _owned_result(subject, project_id, comparison_id)
     if result.get("status") != "ready":
-        raise WorkspaceError("比较尚未完成", 409)
+        raise WorkspaceError("比较尚未完成", 409, "compare_not_ready")
     allowed_statuses = {"added", "deleted", "modified", "unchanged", "changed"}
     if status and status not in allowed_statuses:
         raise WorkspaceError("差异状态无效", 400)
@@ -1427,7 +1439,7 @@ def _read_member(path: Path, member: str) -> bytes:
                 raise WorkspaceError("文件超过正文差异展示限制", 413)
             return archive.read(info)
     except (zipfile.BadZipFile, OSError) as exc:
-        raise WorkspaceError("比较结果已被删除或已过期", 410) from exc
+        raise WorkspaceError("比较结果已被删除或已过期", 410, "compare_expired") from exc
 
 
 def file_diff(
@@ -1439,7 +1451,7 @@ def file_diff(
 ) -> dict:
     result = _owned_result(subject, project_id, comparison_id)
     if result.get("status") != "ready":
-        raise WorkspaceError("比较尚未完成", 409)
+        raise WorkspaceError("比较尚未完成", 409, "compare_not_ready")
     row = next((item for item in result["files"] if item["path"] == file_id), None)
     if row is None:
         raise WorkspaceError("比较文件不存在", 404)
@@ -1522,12 +1534,18 @@ def delete(subject: str, comparison_id: str) -> None:
                 request_path.unlink(missing_ok=True)
 
 
+def remove(subject: str, project_id: str, comparison_id: str) -> None:
+    """PC-08：核对归属后删除比较（还在跑的一并取消）。"""
+    _owned_result(subject, project_id, comparison_id)
+    delete(subject, comparison_id)
+
+
 def delete_input(subject: str, project_id: str, input_id: str) -> None:
     input_id = _safe_id(input_id)
     with _TASK_LOCK:
         archive, _meta = _load_input(subject, input_id, project_id)
         if _input_is_referenced(subject, input_id):
-            raise WorkspaceError("比较输入仍被任务使用，请先删除比较任务", 409)
+            raise WorkspaceError("比较输入仍被任务使用，请先删除比较任务", 409, "compare_input_in_use")
         shutil.rmtree(archive.parent, ignore_errors=True)
 
 
@@ -1589,10 +1607,8 @@ def maintain() -> None:
                 if source.get("kind") == "upload" and source.get("input_id"):
                     referenced_inputs.add((job_path.parents[1], source["input_id"]))
         except WorkspaceError:
-            # The worker publishes result.json and then removes job.json. A cleanup
-            # scan may retain the old job path across that transition, so coordinate
-            # the second check with task completion before treating the folder as
-            # corrupt.
+            # 任务先写 result.json 再删 job.json，扫描可能正好拿着旧的 job 路径；持锁再查一次，
+            # 确认不是在这个交接点上才当作损坏清掉
             with _TASK_LOCK:
                 result_path = job_path.parent / "result.json"
                 if result_path.is_file():
@@ -1643,3 +1659,13 @@ def maintain() -> None:
                     request_path.unlink(missing_ok=True)
             except (WorkspaceError, ValueError, KeyError):
                 request_path.unlink(missing_ok=True)
+
+
+async def maintenance_loop(interval_s: float = 300) -> None:
+    """持有服务锁的进程定时清理过期的输入、结果与请求记录。"""
+    while True:
+        await asyncio.sleep(interval_s)
+        try:
+            await asyncio.to_thread(maintain)
+        except Exception:
+            _log.exception("知识包版本对比定时清理失败")

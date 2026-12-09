@@ -1,13 +1,12 @@
-"""History timeline paging, using only synthetic iterations and releases."""
+"""历史时间线分页（移植 develop test_version_history，只改路径与导入；数据全部合成）。"""
 from datetime import datetime, timezone
 
 import pytest
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from app import config
-from app.routers import projects
+from app.api import deps
+from app.main import app
 from app.services import auth, hub_packages, version_history
 from app.services.workspace import WorkspaceError, WorkspaceManager
 
@@ -137,39 +136,21 @@ def test_iteration_entries_expose_revert_permission(hub):
     assert all(item['can_revert'] is False for item in result['items'])
 
 
-@pytest.mark.parametrize('username, can_tag, tag_status', [
-    ('owner_a', True, 200),
-    ('editor_b', True, 200),
-    ('viewer_c', False, 403),
-])
-def test_tag_entry_follows_write_permission(tmp_path, monkeypatch, username, can_tag, tag_status):
-    """只读评审在历史页看不到标记入口，与标记接口的写权限校验一致。"""
+def test_tag_entry_follows_write_permission(tmp_path, monkeypatch):
+    """develop !647：历史条目带 can_tag，与标记接口的写权限一致。本分支项目只有所有者能看历史、能标记，
+    所以历史里恒为 true；非所有者读历史、打标记都被拒（见 test_ownership）。"""
     manager = WorkspaceManager(tmp_path / 'modeling', tmp_path / 'assets')
     monkeypatch.setattr(config, 'DATA_DIR', tmp_path / 'modeling')
-    monkeypatch.setattr(projects, 'workspaces', manager)
+    monkeypatch.setattr(deps, 'workspaces', manager)
     monkeypatch.setattr(auth, 'ENABLED', False)
-    pid = manager.create_project('project_alpha', owner='owner_a')['id']
-    manager._update_meta(pid, members={'editor_b': 'editor', 'viewer_c': 'viewer'})
+    monkeypatch.setattr(config, 'BACKUP_INTERVAL_HOURS', 0)
+    pid = manager.create_project('project_alpha')['id']
     manager.write_file(pid, 'notes.md', 'synthetic content')
-    app = FastAPI()
-
-    @app.middleware('http')
-    async def identity_middleware(request, call_next):
-        request.state.user = {'sub': username}
-        return await call_next(request)
-    app.include_router(projects.router)
-
-    @app.exception_handler(WorkspaceError)
-    async def error(request, exc):
-        return JSONResponse({'error': str(exc)}, status_code=exc.status)
     with TestClient(app) as client:
-        history = client.get(f'/api/projects/{pid}/history').json()['items']
-        versions = client.get(f'/api/projects/{pid}/versions').json()['versions']
-        assert history and versions
-        assert all(item['can_tag'] is can_tag for item in history + versions)
-        tagged = client.post(f'/api/projects/{pid}/versions/tag',
-                             json={'commit': versions[0]['commit'], 'label': 'synthetic label'})
-        assert tagged.status_code == tag_status
+        history = client.get(f'/api/v1/projects/{pid}/history').json()['items']
+        assert history and all(item['can_tag'] is True for item in history)
+        tagged = client.post(f'/api/v1/projects/{pid}/versions/tags', json={'commit': history[0]['commit'], 'label': '合成标记'})
+        assert tagged.status_code == 201
 
 
 @pytest.mark.parametrize('cursor', ['x', '1', '1:', '-1:0', '1:2:3', '1:on'])
@@ -199,22 +180,18 @@ def test_iteration_numbers_are_commit_ordinals_across_pages_and_new_saves(tmp_pa
 def test_history_route_matches_existing_iteration_numbering(tmp_path, monkeypatch):
     manager = WorkspaceManager(tmp_path / 'modeling', tmp_path / 'assets')
     monkeypatch.setattr(config, 'DATA_DIR', tmp_path / 'modeling')
-    monkeypatch.setattr(projects, 'workspaces', manager)
+    monkeypatch.setattr(deps, 'workspaces', manager)
     monkeypatch.setattr(auth, 'ENABLED', False)
+    monkeypatch.setattr(config, 'BACKUP_INTERVAL_HOURS', 0)
     pid = manager.create_project('project_alpha')['id']
     for n in range(3):
         manager.write_file(pid, 'notes.md', f'synthetic content {n}')
-    app = FastAPI()
-    app.include_router(projects.router)
-
-    @app.exception_handler(WorkspaceError)
-    async def error(request, exc):
-        return JSONResponse({'error': str(exc)}, status_code=exc.status)
     with TestClient(app) as client:
-        expected = client.get(f'/api/projects/{pid}/versions').json()['versions']
+        # 版本列表在本分支是 V-01，版本号字段叫 n
+        expected = [{**v, 'version': v['n']} for v in client.get(f'/api/v1/projects/{pid}/versions').json()['items']]
         listed, cursor = [], ''
         while True:
-            result = client.get(f'/api/projects/{pid}/history', params={'limit': 2, 'cursor': cursor}).json()
+            result = client.get(f'/api/v1/projects/{pid}/history', params={'limit': 2, 'cursor': cursor}).json()
             assert len(result['items']) <= 2
             listed += result['items']
             cursor = result['next_cursor']
@@ -223,4 +200,4 @@ def test_history_route_matches_existing_iteration_numbering(tmp_path, monkeypatc
         assert len(expected) >= 4
         assert [(item['commit'], item['version']) for item in listed] == [(v['commit'], v['version']) for v in expected]
         assert {item['kind'] for item in listed} == {'iteration'}
-        assert client.get(f'/api/projects/{pid}/history', params={'limit': 51}).status_code == 400
+        assert client.get(f'/api/v1/projects/{pid}/history', params={'limit': 51}).status_code == 400

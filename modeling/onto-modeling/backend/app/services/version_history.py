@@ -1,8 +1,7 @@
-"""History timeline: workspace iterations merged with Hub releases, paged newest first.
+"""历史时间线（ADR-0094，移植 develop）：工作区的迭代与 Hub 上的发布版本合并，从新到旧分页。
 
-Iterations are read from git page by page, numbered by commit ordinal; releases are read from
-Hub page by page. A page only covers the span both sources have already read, so a later page
-never holds an entry that belongs above an earlier one.
+迭代按页从 git 读、按主线版本号编号，发布版本按页从 Hub 读。一页只覆盖两边都已读到的范围，
+后面的页里不会出现本该排在前一页上面的条目。
 """
 from datetime import datetime
 import re
@@ -10,7 +9,7 @@ import re
 from . import hub_packages
 from .workspace import WorkspaceError
 
-# "<iteration offset>:<release offset>"; "off" once Hub failed during this traversal.
+# 「迭代偏移:发布偏移」；这次翻页中 Hub 失败过就写 off
 _CURSOR = re.compile(r'(\d{1,9}):(\d{1,9}|off)')
 _RELEASE_FIELDS = ('release_id', 'ontology_id', 'version', 'package_digest', 'source_service', 'created_at')
 
@@ -33,7 +32,7 @@ def _release_entry(row):
 
 
 def merge(iterations, iterations_more, releases, releases_more, limit):
-    """Newest first; a release wins a tie. Stop where an unread entry of either source could belong."""
+    """从新到旧，时间相同时发布版本在前；哪边还有没读到的条目可能排进来，就停在那里。"""
     items, i, r = [], 0, 0
     while len(items) < limit:
         iteration_ready, release_ready = i < len(iterations), r < len(releases)
@@ -58,7 +57,7 @@ def page(manager, pid, subject, token, limit=50, cursor='', can_revert=True, can
         {**entry, 'kind': 'iteration', 'can_revert': can_revert, 'can_tag': can_tag}
         for entry in manager.versions(pid, limit, iteration_offset)
     ]
-    # Numbers count commits, so the newest one on a page reveals how many exist in total.
+    # 版本号按提交计数，这一页最新的那条就说明一共有多少条
     iteration_total = iterations[0]['version'] + iteration_offset if iterations else iteration_offset
     iterations_more = iteration_offset + len(iterations) < iteration_total
 
@@ -69,7 +68,7 @@ def page(manager, pid, subject, token, limit=50, cursor='', can_revert=True, can
             releases = [_release_entry(row) for row in listing['releases']]
             release_total = listing['total']
         except WorkspaceError as exc:
-            # Later pages skip Hub: releases resuming mid-traversal would land out of order.
+            # 之后的页不再读 Hub：中途接回来的发布版本会排错位置
             release_offset, release_error = None, str(exc)
     releases_more = release_offset is not None and release_offset + len(releases) < release_total
 

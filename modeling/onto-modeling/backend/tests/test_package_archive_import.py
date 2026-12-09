@@ -12,13 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from app.routers import projects as projects_router
+from app.routers import files as files_router
+from app.services import publish as publish_service
 from app.services import consumer_package_rules, package_archive
+from app.services.flow import model as flow_model
 from app.services.workspace import (
     IMPORTED_PACKAGE_DIR,
     WorkspaceError,
     WorkspaceManager,
 )
+from tests.text_versions import write_text_versions
 
 
 @pytest.fixture()
@@ -60,7 +63,7 @@ def _seed_project(manager: WorkspaceManager, name: str = "外卖订单") -> dict
 
 
 def _export_package(manager: WorkspaceManager, project_id: str, dest: Path) -> Path:
-    manager.export_package_zip(project_id, dest)
+    publish_service.export_package_zip(manager, project_id, dest)
     return dest
 
 
@@ -102,9 +105,11 @@ def test_published_package_import_restores_entities(
     assert overview["objects"] == 2
     assert overview["operations"] == 1
     # 已发布知识包只有交付物、没有过程资产：research/ 等必选阶段不命中，但不截断后续，
-    # 对象、操作、规则与指标、代码生成四个阶段各自计入（与前端 stageStatuses 一致）
-    assert overview["stages_done"] == 4
-    assert overview["stages_total"] == len(WorkspaceManager.STAGES)
+    # 提取对象、提取操作两个必需节点各自计入；指标、代码生成是可选节点，做完也不算进度（节点模型重构 2a）
+    assert overview["stages_done"] == 2
+    # 只算必需节点；包里没有资料分析，提取对象已完成：资料分析算越过、不计入分母（ADR-0084）
+    assert overview["stages_total"] == sum(
+        1 for node in flow_model.image_flow()["nodes"] if node["need"] == "required") - 1
 
     # 工作区文档不带包契约 frontmatter，正文原样
     body = (root / "ontology" / "operation" / "创建订单.md").read_text(encoding="utf-8")
@@ -419,7 +424,7 @@ def test_unsafe_or_conflicting_sql_resources_are_rejected_before_import(
 
 
 def test_non_utf8_sql_is_preserved_but_not_previewed(manager: WorkspaceManager):
-    from app.main import workspace_error_handler
+    from app.api.errors import _known_handler as workspace_error_handler
 
     meta = manager.create_project("workspace_demo_encoding")
     path = manager.project_root(meta["id"]) / "ontology" / "scripts" / "legacy.sql"
@@ -431,7 +436,7 @@ def test_non_utf8_sql_is_preserved_but_not_previewed(manager: WorkspaceManager):
     assert exc.value.status == 415
     assert exc.value.revision
     response = asyncio.run(workspace_error_handler(object(), exc.value))
-    assert json.loads(response.body)["revision"] == exc.value.revision
+    assert json.loads(response.body)["details"]["revision"] == exc.value.revision
     assert path.read_bytes() == raw
 
 
@@ -561,20 +566,44 @@ def test_project_search_includes_utf8_sql_resources(
     sql = root / "ontology" / "scripts" / "nested" / "query.sql"
     sql.parent.mkdir(parents=True)
     sql.write_text("-- synthetic-search-token\nSELECT 1;\n", encoding="utf-8")
-    monkeypatch.setattr(projects_router, "ensure_access", lambda *_args, **_kwargs: root)
+    monkeypatch.setattr(files_router.deps, "require_owner", lambda *_args, **_kwargs: root)
 
-    result = projects_router.search(meta["id"], "synthetic-search-token", object())
+    result = files_router.search(meta["id"], object(), q="synthetic-search-token")
+    group = next(item for item in result["groups"] if item["group"] == "artifacts")
+    assert group["total"] == 1
+    assert group["items"][0]["params"]["path"] == "ontology/scripts/nested/query.sql"
+    assert group["items"][0]["snippet"] == "-- synthetic-search-token"
 
-    assert result == {
-        "hits": [
-            {
-                "path": "ontology/scripts/nested/query.sql",
-                "line": 1,
-                "text": "-- synthetic-search-token",
-            }
-        ],
-        "truncated": False,
-    }
+
+def test_sql_resources_use_v1_file_routes(manager, monkeypatch):
+    """Synthetic resources exercise the registered routes and error envelope."""
+    from fastapi.testclient import TestClient
+    from app.api import deps
+    from app.main import app
+    from app.services import auth
+
+    monkeypatch.setattr(deps, "workspaces", manager)
+    monkeypatch.setattr(auth, "ENABLED", False)
+    project = manager.create_project("workspace_demo_sql_routes")
+    path = "ontology/scripts/nested/query.sql"
+    manager.write_file(project["id"], path, "SELECT 1;\n" * 3000)
+    client = TestClient(app)
+    prefix = f"/api/v1/projects/{project['id']}/files"
+    first = client.get(f"{prefix}/content", params={"path": path})
+    assert first.status_code == 200
+    data = first.json()
+    assert data["paged_preview"] is True
+    second = client.get(f"{prefix}/segment", params={
+        "path": path, "offset": data["next_offset"], "expected_revision": data["revision"],
+    })
+    assert second.status_code == 200
+    assert second.json()["start_line"] == 2001
+    missing = client.delete(f"{prefix}/content", params={"path": path})
+    assert missing.status_code == 409
+    assert missing.json()["code"] == "file_revision_required"
+    removed = client.delete(f"{prefix}/content", params={"path": path, "expected_revision": data["revision"]})
+    assert removed.status_code == 200
+    assert not (manager.project_root(project["id"]) / path).exists()
 
 
 def test_original_package_is_preserved_for_fidelity(
@@ -627,6 +656,7 @@ def test_object_data_mapping_survives_import(manager: WorkspaceManager, tmp_path
     workbook.active.title = "ORDER_TABLE"
     workbook.active.append(["ORDER_ID"])
     workbook.save(excel / "数据表.xlsx")
+    write_text_versions(root)  # 资料区的 Excel 只读文本版（F4c）
     (root / "resource" / "materials.json").write_text(
         json.dumps({"resource/excel/数据表.xlsx": {"purpose": "schema"}}, ensure_ascii=False),
         encoding="utf-8",
@@ -753,6 +783,21 @@ def test_import_summary_counts_unchanged_for_workspace_layout(
     assert [d["name"] for d in summary["top_dirs"]] == ["ontology", "research"]
 
 
+def test_transfer_preview_counts_existing_entities(manager, tmp_path):
+    archive = tmp_path / "synthetic-transfer.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(".onto-web.json", json.dumps({"id": "project_alpha", "name": "合成项目"}))
+        zf.writestr("ontology/object/item.md", "# 合成对象")
+        zf.writestr("ontology/object/index.md", "# 对象目录")
+        zf.writestr("ontology/operation/process.md", "# 合成操作")
+        zf.writestr("ontology/rule/check.md", "# 合成规则")
+        zf.writestr("ontology/metric/total.md", "# 合成指标")
+        zf.writestr(".git/ontology/object/ignored.md", "ignored")
+    summary = manager.import_summary(archive)
+    assert summary["kind"] == package_archive.KIND_WORKSPACE_TRANSFER
+    assert tuple(summary[k] for k in ("objects", "operations", "rules", "metrics")) == (1, 1, 1, 1)
+
+
 @pytest.mark.parametrize("business_name", ["synthetic_a/b", 'synthetic_甲/乙\\"丙', "synthetic_a%2Fb"])
 def test_business_name_survives_repeated_package_roundtrip(manager, tmp_path, business_name):
     """Synthetic entities keep safe IDs and original names across publication/import."""
@@ -777,7 +822,7 @@ def test_business_name_survives_repeated_package_roundtrip(manager, tmp_path, bu
 
     for cycle in range(2):
         archive = tmp_path / f"synthetic_{cycle}.zip"
-        manager.export_package_zip(source["id"], archive, allow_unbound=True)
+        publish_service.export_package_zip(manager, source["id"], archive, allow_unbound=True)
         with zipfile.ZipFile(archive) as zf:
             for kind, (stem, original) in identities.items():
                 text = zf.read(f"{source['id']}/{kind}s/{stem}.md").decode("utf-8")
@@ -813,4 +858,4 @@ def test_invalid_business_name_blocks_export_and_import(manager, tmp_path, metad
     path = manager.project_root(source["id"]) / "ontology/operation/synthetic_plain.md"
     path.write_text(raw, encoding="utf-8")
     with pytest.raises(WorkspaceError):
-        manager.export_package_zip(source["id"], tmp_path / "synthetic_invalid.zip", allow_unbound=True)
+        publish_service.export_package_zip(manager, source["id"], tmp_path / "synthetic_invalid.zip", allow_unbound=True)

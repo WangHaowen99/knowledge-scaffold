@@ -1,20 +1,16 @@
 """Synthetic project-local MCP contract, permission and persistence regressions."""
-import asyncio
 import json
-import sqlite3
-from concurrent.futures import ThreadPoolExecutor
-import time
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from app.services.workspace import WorkspaceError, WorkspaceManager, _git
+from app.services import auth
+from app.services.workspace import WorkspaceManager, _git
 from app.services.onto_mcp import tokens
 from app.services.onto_mcp import workspace as mcp
 from app.services.onto_mcp import documents as doc
 from app.services.onto_mcp.errors import McpError
-from app.services.onto_mcp import package_publish
 from app.routers import onto_mcp as routes
 
 
@@ -141,114 +137,82 @@ def test_invalid_preview_and_write_do_not_mutate(env):
         call(env, "create_ontology_rule", expected_revision=rev, key="../escape", title="synthetic", content="text")
 
 
-def test_version_tools_preview_apply_are_owner_bound_and_idempotent(env):
-    manager, meta, root = env
-    from app.services import version_revert
+def _management_app(manager, monkeypatch):
+    from app.api import errors
 
-    first = call(env, "list_project_versions", limit=1)
-    assert first["current_version"] >= 2
-    assert first["items"][0]["current"] is True
-    assert first["next_cursor"] is not None
-    second = call(env, "list_project_versions", limit=1, cursor=first["next_cursor"])
-    assert second["items"][0]["version"] == first["items"][0]["version"] - 1
-
-    target_version = second["items"][0]["version"]
-    preview = call(env, "preview_project_version_revert", target_version=target_version)
-    assert preview["ready"] and preview["preview_id"]
-    result = asyncio.run(version_revert.apply_preview(
-        manager, meta["id"], preview["preview_id"], "", "operator_a"
-    ))
-    assert result["reverted_to_version"] == target_version
-    replay = asyncio.run(version_revert.apply_preview(
-        manager, meta["id"], preview["preview_id"], "", "operator_a"
-    ))
-    assert replay["commit"] == result["commit"]
-    assert manager.versions(meta["id"], limit=1)[0]["version"] == result["created_version"]
-
-
-def test_applied_version_preview_expires_after_replay_window(env, monkeypatch):
-    manager, meta, _root = env
-    from app.services import version_revert
-
-    current = manager.versions(meta["id"], limit=1)[0]["version"]
-    preview = call(
-        env,
-        "preview_project_version_revert",
-        target_version=current - 1,
-    )
-    asyncio.run(
-        version_revert.apply_preview(
-            manager, meta["id"], preview["preview_id"], "", "operator_a"
-        )
-    )
-    expires = version_revert._previews[preview["preview_id"]]["expires"]
-
-    with version_revert._previews_lock:
-        version_revert._purge_locked(expires + 1)
-
-    assert preview["preview_id"] not in version_revert._previews
-
-
-def test_version_preview_cache_enforces_capacity(env, monkeypatch):
-    _manager, meta, _root = env
-    from app.services import version_revert
-
-    monkeypatch.setattr(version_revert, "MAX_PREVIEW_RECORDS", 2)
-    version_revert._previews.clear()
-    current = call(env, "list_project_versions", limit=1)["current_version"]
-    first = call(env, "preview_project_version_revert", target_version=current - 1)
-    second = call(env, "preview_project_version_revert", target_version=current - 1)
-    call(env, "preview_project_version_revert", target_version=current - 1)
-
-    assert len(version_revert._previews) == 2
-    assert first["preview_id"] not in version_revert._previews
-    assert second["preview_id"] in version_revert._previews
-
-
-def test_version_preview_rejects_wrong_token_and_stale_head(env):
-    manager, meta, root = env
-    from app.services import version_revert
-
-    current = manager.versions(meta["id"], limit=1)[0]["version"]
-    preview = call(env, "preview_project_version_revert", target_version=current - 1)
-    with pytest.raises(WorkspaceError) as exc:
-        asyncio.run(version_revert.apply_preview(
-            manager, meta["id"], preview["preview_id"], "other-token", "operator_a"
-        ))
-    assert exc.value.code == "REVERT_PREVIEW_FORBIDDEN"
-    path = root / "ontology/object/synthetic_c.md"
-    path.write_text("synthetic change", encoding="utf-8")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-m", "test: advance version")
-    with pytest.raises(WorkspaceError) as exc:
-        asyncio.run(version_revert.apply_preview(
-            manager, meta["id"], preview["preview_id"], "", "operator_a"
-        ))
-    assert exc.value.code == "REVISION_CONFLICT"
-
-
-def test_version_tools_require_dedicated_scopes(env):
-    manager, meta, _ = env
-    issued = tokens.issue(manager, meta, {"name": "read-only", "scopes": ["ontology.read"]}, {"sub": "operator_a"})
-    with pytest.raises(McpError) as exc:
-        tokens.verify(manager, meta["id"], issued["token"], "change")
-    assert exc.value.code == "MCP_SCOPE_FORBIDDEN"
-    issued = tokens.issue(manager, meta, {"name": "version-read", "scopes": ["project.version.revert"]}, {"sub": "operator_a"})
-    assert tokens.verify(manager, meta["id"], issued["token"], "read")["scopes"] == ["project.version.revert"]
+    monkeypatch.setattr(routes, "manager", lambda: manager)
+    monkeypatch.setattr(routes, "access", lambda project_id, request: manager.get_project(project_id))
+    app = FastAPI()
+    app.include_router(routes.router)
+    errors.install(app)
+    return TestClient(app, base_url="https://testserver")
 
 
 def test_management_status_is_onto_local_without_modeling(env, monkeypatch):
     manager, meta, _ = env
-    monkeypatch.setattr(routes, "manager", lambda: manager)
-    monkeypatch.setattr(routes, "access", lambda project_id, request, write=False: manager.get_project(project_id))
-    app = FastAPI()
-    app.include_router(routes.router)
-    request = TestClient(app, base_url="https://testserver")
-    response = request.get(f"/api/projects/{meta['id']}/modeling-mcp")
+    request = _management_app(manager, monkeypatch)
+    response = request.get(f"/api/v1/projects/{meta['id']}/mcp")
     assert response.status_code == 200
     body = response.json()
-    assert body["workspace"]["source"] == "onto" and body["runtime"]["project_id"] == meta["id"]
-    assert body["runtime"]["base_url"] == "https://testserver"
+    assert body["status"] == "running" and body["base_url"] == "https://testserver"
+    assert body["local_only"] is False and body["pack_tools"] == []
+    assert {item["url"] for item in body["endpoints"]} >= {
+        f"https://testserver/api/v1/onto-mcp/{meta['id']}/read/mcp",
+        f"https://testserver/api/v1/onto-mcp/{meta['id']}/change/sse",
+    }
+    assert body["token_policy"] == {"min_ttl_s": 300, "default_ttl_s": 86400, "max_ttl_s": 2592000, "supports_non_expiring": True}
+    assert [toolset["name"] for toolset in body["toolsets"]] == ["read", "change"]
+    # 读工具集：6 个本体读工具 + 插件产物的 artifact_list、artifact_get + 版本列表（契约 M-08）
+    assert len(body["toolsets"][0]["tools"]) == 9
+    assert {"artifact_list", "artifact_get", "list_project_versions"} <= set(body["toolsets"][0]["tools"])
+    assert {"preview_project_version_revert", "revert_project_version"} <= set(body["toolsets"][1]["tools"])
+    # 版本回退 scope 两个工具集都认，目录里有它的说明（M-03 新建 Token 时可选）
+    catalog = {item["scope"]: item["description"] for item in body["scope_catalog"]}
+    assert catalog["project.version.revert"] and catalog["ontology.change.apply"] == "保存修改"
+    accepted = {toolset["name"]: toolset["accepted_scopes"] for toolset in body["toolsets"]}
+    assert "project.version.revert" in accepted["read"] and "project.version.revert" in accepted["change"]
+    templates = body["client_config_templates"]
+    assert "<READ_TOKEN>" in templates["read"] and "<CHANGE_TOKEN>" in templates["change"]
+    assert json.loads(templates["full"])["mcpServers"].keys() == {"modeling-read", "modeling-change"}
+    # 连接顺序与协议细节不再下发（UI 文案口径 ⑤，契约补充 UI 文案第 15 条）
+    assert "recommended_order" not in body and "limits" not in body
+
+
+def test_management_token_lifecycle_shapes(env, monkeypatch):
+    manager, meta, _ = env
+    client = _management_app(manager, monkeypatch)
+    base = f"/api/v1/projects/{meta['id']}/mcp/tokens"
+    created = client.post(base, json={"name": "synthetic", "scopes": ["ontology.read"], "expires_in_s": 30 * 86400})
+    assert created.status_code == 201
+    body = created.json()
+    summary = body["summary"]
+    assert body["token"] and summary["subject"] == "operator_a"
+    assert set(summary) == {"id", "name", "scopes", "subject", "issued_by", "created_at", "expires_at", "last_used_at", "remaining_text"}
+    assert summary["created_at"].endswith("Z") and summary["remaining_text"] == "30 天 · 剩 30 天"
+    assert body["token"] in body["client_config"]["read"] and body["client_config"]["change"] == ""
+
+    forever = client.post(base, json={"name": "synthetic_forever", "scopes": ["ontology.change.validate"], "expires_in_s": None}).json()
+    assert forever["summary"]["expires_at"] is None and forever["summary"]["remaining_text"] == "永不过期"
+    assert forever["client_config"]["read"] == "" and forever["token"] in forever["client_config"]["change"]
+
+    invalid = client.post(base, json={"name": "synthetic", "expires_in_s": 10})
+    assert invalid.status_code == 400 and invalid.json()["code"] == "invalid_argument"
+    assert "error" not in invalid.json()
+
+    listed = client.get(base).json()["items"]
+    assert [item["name"] for item in listed] == ["synthetic_forever", "synthetic"]
+    assert body["token"] not in json.dumps(listed)
+    assert client.delete(f"{base}/{summary['id']}").status_code == 204
+    again = client.delete(f"{base}/{summary['id']}")
+    assert again.status_code == 404 and again.json()["code"] == "not_found"
+    assert [item["name"] for item in client.get(base).json()["items"]] == ["synthetic_forever"]
+
+
+def test_remaining_text_formats():
+    assert routes.remaining_text(0, None, now=10) == "永不过期"
+    assert routes.remaining_text(0, 5, now=10) == "已过期"
+    assert routes.remaining_text(0, 30 * 86400, now=9 * 86400) == "30 天 · 剩 21 天"
+    assert routes.remaining_text(0, 3600, now=0) == "1 小时 · 剩 1 小时"
 
 
 @pytest.mark.parametrize("body", [
@@ -272,248 +236,6 @@ def test_token_expiry_boundaries(env, ttl):
                           {"sub": "operator_a"})
     assert (result["token_summary"]["expiresAt"] is None) == (ttl is None)
     assert tokens.verify(manager, meta["id"], result["token"], "read")["username"] == "operator_a"
-
-
-def test_token_issue_uses_native_schema(env):
-    manager, meta, _ = env
-    result = tokens.issue(manager, meta, {"name": "native-schema"}, {"sub": "operator_a"})
-    database_path = manager.workspaces_dir.parent / "onto-mcp.sqlite"
-    with sqlite3.connect(database_path) as conn:
-        columns = conn.execute("PRAGMA table_info(tokens)").fetchall()
-    assert [column[1] for column in columns][-2:] == ["hub_issuer", "hub_sub"]
-    principal = tokens.verify(manager, meta["id"], result["token"], "read")
-    assert principal["token_id"] == result["token_summary"]["id"]
-
-
-def test_token_issue_supports_forward_extended_schema(env):
-    manager, meta, _ = env
-    database_path = manager.workspaces_dir.parent / "onto-mcp.sqlite"
-    with sqlite3.connect(database_path) as conn:
-        conn.execute("""CREATE TABLE tokens (
-            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, digest TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL, subject TEXT NOT NULL, issued_by TEXT NOT NULL,
-            scopes TEXT NOT NULL, created REAL NOT NULL, expires REAL, used REAL, revoked REAL)""")
-
-    created = tokens.issue(manager, meta, {"name": "extended-schema"}, {"sub": "operator_a"})
-
-    with sqlite3.connect(database_path) as conn:
-        row = conn.execute(
-            "SELECT hub_issuer, hub_sub FROM tokens WHERE id = ?",
-            (created["token_summary"]["id"],),
-        ).fetchone()
-    assert row == ("", "")
-    assert len(tokens.listing(manager, meta["id"])["tokens"]) == 1
-    created_principal = tokens.verify(manager, meta["id"], created["token"], "read")
-    assert created_principal["username"] == "operator_a"
-
-
-def test_publish_scope_requires_login_and_registers_revocable_delegation(env, monkeypatch):
-    manager, meta, _ = env
-    calls = []
-    from app.services import hub_packages
-    monkeypatch.setattr(hub_packages, "register_delegation", lambda *args: calls.append(("register", args)))
-    monkeypatch.setattr(hub_packages, "revoke_delegation", lambda *args: calls.append(("revoke", args)))
-    with pytest.raises(McpError) as exc:
-        tokens.issue(manager, meta, {"name": "synthetic", "scopes": ["package.publish"]},
-                     {"sub": "operator_a"})
-    assert exc.value.code == "MCP_HUB_IDENTITY_REQUIRED"
-    issued = tokens.issue(manager, meta, {"name": "synthetic", "scopes": ["package.publish"]},
-                          {"sub": "operator_a"}, "synthetic-access", "https://example.com", "operator_a")
-    principal = tokens.verify(manager, meta["id"], issued["token"], "change")
-    assert principal["hub_issuer"] == "https://example.com" and principal["hub_sub"] == "operator_a"
-    tokens.revoke(manager, meta["id"], issued["token_summary"]["id"], "synthetic-access")
-    assert [call[0] for call in calls] == ["register", "revoke"]
-
-
-def test_publish_token_is_not_exposed_when_hub_delegation_registration_fails(env, monkeypatch):
-    manager, meta, _ = env
-    from app.services import hub_packages
-    def unavailable(*args):
-        raise WorkspaceError("synthetic Hub outage", 503)
-    monkeypatch.setattr(hub_packages, "register_delegation", unavailable)
-    with pytest.raises(WorkspaceError):
-        tokens.issue(manager, meta, {"name": "synthetic", "scopes": ["package.publish"]},
-                     {"sub": "operator_a"}, "synthetic-access", "https://example.com", "operator_a")
-    assert tokens.listing(manager, meta["id"])["tokens"] == []
-
-
-def test_admin_cannot_issue_publish_token_without_project_write_membership(env, monkeypatch):
-    manager, meta, _ = env
-    from app.services import hub_packages
-    calls = []
-    monkeypatch.setattr(hub_packages, "register_delegation", lambda *args: calls.append(args))
-    with pytest.raises(McpError) as exc:
-        tokens.issue(manager, meta, {"name": "synthetic", "scopes": ["package.publish"]},
-                     {"sub": "platform_admin", "role": "admin"},
-                     "synthetic-access", "https://example.com", "platform_admin")
-    assert exc.value.code == "MCP_PROJECT_FORBIDDEN" and exc.value.status == 403
-    assert calls == [] and tokens.listing(manager, meta["id"])["tokens"] == []
-
-
-def test_package_publish_preview_confirm_status_and_stale_guard(env, monkeypatch):
-    manager, meta, _ = env
-    principal = {"project_id": meta["id"], "token_id": "1" * 32, "username": "operator_a",
-                 "scopes": ["package.publish"], "hub_issuer": "https://example.com", "hub_sub": "operator_a"}
-    monkeypatch.setattr(package_publish.knowledge_hub, "configured", lambda: True)
-    monkeypatch.setattr(manager, "package_publish_readiness",
-                        lambda pid: {"ready": True, "missing_stages": []})
-    monkeypatch.setattr(manager, "_ensure_solver_publishable", lambda pid: None)
-    monkeypatch.setattr(package_publish.knowledge_hub, "source_state",
-                        lambda *args: ({}, "a" * 64))
-    monkeypatch.setattr(package_publish.hub_packages, "check_delegation", lambda *args: {"active": True})
-    monkeypatch.setattr(package_publish.hub_packages, "association", lambda *args: None)
-    receipt = {"status": "committed", "version": "0.1.1", "release_id": "release_demo"}
-    monkeypatch.setattr(package_publish.hub_packages, "publish", lambda *args, **kwargs: receipt)
-    monkeypatch.setattr(package_publish.tokens, "verify_id", lambda *args: principal)
-    preview = package_publish.preview(manager, principal, {"request_id": "request_demo"})
-    assert preview["ready"] and preview["first_publish"] and preview["expires_at"] > time.time()
-    started = package_publish.start(manager, principal, {
-        "request_id": "request_demo", "confirmation_token": preview["confirmation_token"]})
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        result = package_publish.status(manager, principal, {"job_id": started["job_id"]})
-        if result["status"] in {"committed", "failed"}:
-            break
-        time.sleep(.01)
-    assert result["status"] == "committed" and result["receipt"] == receipt
-    stale = package_publish._decode(manager, preview["confirmation_token"])
-    stale["input_digest"] = "b" * 64
-    with pytest.raises(McpError) as exc:
-        package_publish.start(manager, principal, {
-            "request_id": "request_demo", "confirmation_token": package_publish._encode(manager, stale)})
-    assert exc.value.code == "PUBLISH_REQUEST_CONFLICT"
-
-
-def solver_publish_env(env, monkeypatch, verified):
-    """A publishable project whose solver contract needs validation; publish records its keyword arguments."""
-    from types import SimpleNamespace
-    manager, meta, _ = env
-    principal = {"project_id": meta["id"], "token_id": "5" * 32, "username": "operator_a",
-                 "scopes": ["package.publish"], "hub_issuer": "https://example.com", "hub_sub": "operator_a"}
-    monkeypatch.setattr(package_publish.knowledge_hub, "configured", lambda: True)
-    monkeypatch.setattr(manager, "package_publish_readiness", lambda pid: {"ready": True, "missing_stages": []})
-    monkeypatch.setattr(manager, "_ensure_solver_publishable", lambda pid: None)
-    monkeypatch.setattr(manager, "solver_check", lambda pid: SimpleNamespace(needs_validation=True, revision="sha256:" + "c" * 64))
-    monkeypatch.setattr(package_publish.knowledge_hub, "source_state", lambda *args: ({}, "a" * 64))
-    monkeypatch.setattr(package_publish.hub_packages, "check_delegation", lambda *args: {"active": True})
-    monkeypatch.setattr(package_publish.hub_packages, "association", lambda *args: None)
-    release = {"release_id": "release_verified", "version": "0.1.1"} if verified else None
-    monkeypatch.setattr(package_publish.package_evaluations, "verified_solver_release", lambda *args: release)
-    published = []
-    receipt = {"status": "committed", "version": "0.1.2", "release_id": "release_demo"}
-    monkeypatch.setattr(package_publish.hub_packages, "publish",
-                        lambda *args, **kwargs: published.append(kwargs) or receipt)
-    monkeypatch.setattr(package_publish.tokens, "verify_id", lambda *args: principal)
-    return manager, principal, published
-
-
-def wait_for_publish(manager, principal, job_id):
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        result = package_publish.status(manager, principal, {"job_id": job_id})
-        if result["status"] in {"committed", "failed"}:
-            return result
-        time.sleep(.01)
-    raise AssertionError(result)
-
-
-def test_mcp_publish_requires_the_unverified_solver_acknowledgement(env, monkeypatch):
-    manager, principal, published = solver_publish_env(env, monkeypatch, verified=False)
-    preview = package_publish.preview(manager, principal, {"request_id": "solver_demo"})
-    assert preview["solver"]["requires_acknowledgement"] is True
-    assert "solver_unverified_acknowledged" in preview["display"]["text"]
-    request = {"request_id": "solver_demo", "confirmation_token": preview["confirmation_token"]}
-    with pytest.raises(McpError) as exc:
-        package_publish.start(manager, principal, request)
-    assert exc.value.code == "SOLVER_VALIDATION_ACKNOWLEDGEMENT_REQUIRED" and exc.value.status == 409
-    assert published == []
-    started = package_publish.start(manager, principal, {**request, "solver_unverified_acknowledged": True})
-    assert wait_for_publish(manager, principal, started["job_id"])["status"] == "committed"
-    assert published[0]["acknowledged_by"] == "operator_a" and published[0]["verified_revision"] == ""
-    # Checking the same request again does not ask for the acknowledgement again.
-    assert package_publish.start(manager, principal, request)["status"] == "committed"
-
-
-def test_mcp_publish_of_a_verified_solver_revision_needs_no_acknowledgement(env, monkeypatch):
-    manager, principal, published = solver_publish_env(env, monkeypatch, verified=True)
-    preview = package_publish.preview(manager, principal, {"request_id": "solver_verified_demo"})
-    assert preview["solver"]["requires_acknowledgement"] is False
-    assert "0.1.1" in preview["display"]["text"]
-    started = package_publish.start(manager, principal, {
-        "request_id": "solver_verified_demo", "confirmation_token": preview["confirmation_token"]})
-    assert wait_for_publish(manager, principal, started["job_id"])["status"] == "committed"
-    assert published[0]["acknowledged_by"] == "" and published[0]["verified_revision"] == "sha256:" + "c" * 64
-
-
-def test_publish_tool_accepts_the_solver_acknowledgement_argument():
-    from app.services.onto_mcp.definitions import definitions
-    tool = next(item for item in definitions() if item["name"] == "publish_package_version")
-    assert tool["inputSchema"]["properties"]["solver_unverified_acknowledged"] == {"type": "boolean"}
-    assert "solver_unverified_acknowledged" not in tool["inputSchema"]["required"]
-
-
-def test_package_publish_preview_reports_page_required_stages(env, monkeypatch):
-    manager, meta, _ = env
-    principal = {"project_id": meta["id"], "token_id": "4" * 32, "username": "operator_a",
-                 "scopes": ["package.publish"], "hub_issuer": "https://example.com", "hub_sub": "operator_a"}
-    monkeypatch.setattr(package_publish.knowledge_hub, "configured", lambda: True)
-    monkeypatch.setattr(manager, "package_publish_readiness", lambda pid: {
-        "ready": False,
-        "missing_stages": [{"key": "operation", "title": "操作提取"},
-                           {"key": "validate", "title": "质量检查"}],
-    })
-    result = package_publish.preview(manager, principal, {"request_id": "stage_preview_demo"})
-    assert not result["ready"]
-    assert result["blockers"][0]["code"] == "modeling_stages_incomplete"
-    assert result["blockers"][0]["missing_stages"] == [
-        {"key": "operation", "title": "操作提取"},
-        {"key": "validate", "title": "质量检查"},
-    ]
-    assert "操作提取、质量检查" in result["display"]["text"]
-
-
-def test_package_publish_confirmation_is_bound_to_token_and_expiry(env):
-    manager, meta, _ = env
-    payload = {"project_id": meta["id"], "token_id": "1" * 32, "request_id": "request_demo",
-               "allow_unbound": False, "input_digest": "a" * 64,
-               "base_release_id": None, "base_digest": None, "exp": time.time() - 1}
-    expired = package_publish._encode(manager, payload)
-    with pytest.raises(McpError) as exc:
-        package_publish._decode(manager, expired)
-    assert exc.value.code == "PUBLISH_CONFIRMATION_EXPIRED"
-    payload["exp"] = time.time() + 300
-    token = package_publish._encode(manager, payload)
-    principal = {"project_id": meta["id"], "token_id": "2" * 32}
-    with pytest.raises(McpError) as exc:
-        package_publish.start(manager, principal, {"request_id": "request_demo", "confirmation_token": token})
-    assert exc.value.code == "PUBLISH_CONFIRMATION_MISMATCH"
-
-
-def test_package_publish_confirmation_secret_is_stable_during_first_use_concurrency(env):
-    manager, _, _ = env
-    path = manager.workspaces_dir.parent / "onto-mcp-confirmation.key"
-    path.unlink(missing_ok=True)
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        values = list(pool.map(lambda _: package_publish._secret(manager), range(64)))
-    assert len(set(values)) == 1 and len(values[0]) == 32
-    token = package_publish._encode(manager, {"exp": time.time() + 300, "marker": "synthetic"})
-    assert package_publish._decode(manager, token)["marker"] == "synthetic"
-
-
-def test_package_publish_queue_limits_are_checked_atomically(env, monkeypatch):
-    manager, meta, _ = env
-    principal = {"project_id": meta["id"], "token_id": "3" * 32}
-    monkeypatch.setattr(package_publish._executor, "submit", lambda *args: None)
-    monkeypatch.setattr(package_publish, "MAX_ACTIVE_JOBS_PER_TOKEN", 1)
-    def token(request_id):
-        return package_publish._encode(manager, {
-            "project_id": meta["id"], "token_id": principal["token_id"], "request_id": request_id,
-            "allow_unbound": False, "input_digest": "a" * 64, "base_release_id": None,
-            "base_digest": None, "exp": time.time() + 300})
-    package_publish.start(manager, principal, {"request_id": "request_one", "confirmation_token": token("request_one")})
-    with pytest.raises(McpError) as exc:
-        package_publish.start(manager, principal, {"request_id": "request_two", "confirmation_token": token("request_two")})
-    assert exc.value.code == "PUBLISH_QUEUE_LIMIT" and exc.value.status == 429
 
 
 @pytest.mark.parametrize("value,schema,valid", [
@@ -580,8 +302,9 @@ def test_cursor_error_codes_are_preserved(cursor, code):
     assert exc.value.code == code
 
 
-def test_tokens_scope_revocation_acl_and_project_isolation(env):
+def test_tokens_scope_revocation_acl_and_project_isolation(env, monkeypatch):
     manager, meta, root = env
+    monkeypatch.setattr(auth, "ENABLED", True)
     issued = tokens.issue(manager, meta, {"name": "synthetic", "scopes": ["ontology.change.validate"], "expires_in_seconds": None}, {"sub": "operator_a"})
     assert tokens.verify(manager, meta["id"], issued["token"], "change")["scopes"] == ["ontology.change.validate"]
     assert issued["token"] not in json.dumps(tokens.listing(manager, meta["id"]))
@@ -591,7 +314,7 @@ def test_tokens_scope_revocation_acl_and_project_isolation(env):
     with pytest.raises(McpError):
         tokens.verify(manager, meta["id"], issued["token"], "change")
     issued = tokens.issue(manager, meta, {"name": "synthetic"}, {"sub": "operator_a"})
-    manager._update_meta(meta["id"], owner="operator_b", members={})
+    manager._update_meta(meta["id"], owner="operator_b")
     with pytest.raises(McpError) as exc:
         tokens.verify(manager, meta["id"], issued["token"], "read")
     assert exc.value.status == 403
@@ -602,19 +325,24 @@ def test_http_protocol_and_scope_enforcement(env, monkeypatch):
     monkeypatch.setattr(routes, "manager", lambda: manager)
     app = FastAPI()
     app.include_router(routes.transport_router)
+    app.include_router(routes.legacy_transport_router)
     client = TestClient(app)
     raw = tokens.issue(manager, meta, {"name": "synthetic", "scopes": ["ontology.read"]}, {"sub": "operator_a"})["token"]
     headers = {"Authorization": "Bearer " + raw}
-    url = f"/api/onto-mcp/{meta['id']}/read/mcp"
-    def rpc(method, params=None, **kwargs):
-        return client.post(url, headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}, **kwargs)
-    assert rpc("initialize").json()["result"]["serverInfo"]["name"] == tokens.SERVER["name"]
-    assert rpc("server/discover").status_code == 200
-    assert len(rpc("tools/list").json()["result"]["tools"]) == 6
-    result = rpc("tools/call", {"name": "list_ontology_objects"}).json()["result"]
-    assert result["structuredContent"]["total"] == 2 and not result["isError"]
-    assert rpc("tools/call", {"name": "delete_ontology_rule"}).status_code == 404
-    assert client.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401
+    # v1 路径与永久保留的旧路径行为完全相同（契约 M-05）
+    for url in (f"/api/v1/onto-mcp/{meta['id']}/read/mcp", f"/api/onto-mcp/{meta['id']}/read/mcp"):
+        def rpc(method, params=None, *, url=url, **kwargs):
+            return client.post(url, headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}, **kwargs)
+        assert rpc("initialize").json()["result"]["serverInfo"]["name"] == tokens.SERVER["name"]
+        assert rpc("server/discover").status_code == 200
+        assert len(rpc("tools/list").json()["result"]["tools"]) == 8
+        result = rpc("tools/call", {"name": "list_ontology_objects"}).json()["result"]
+        assert result["structuredContent"]["total"] == 2 and not result["isError"]
+        missing = rpc("tools/call", {"name": "delete_ontology_rule"})
+        assert missing.status_code == 404 and missing.json()["error"]["data"]["code"] == "MCP_TOOL_NOT_FOUND"
+        unauthenticated = client.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        assert unauthenticated.status_code == 401
+        assert unauthenticated.json()["error"]["data"]["code"] == "MCP_AUTH_REQUIRED"
 
 
 
@@ -622,7 +350,7 @@ def test_validation_only_token_cannot_apply(env, monkeypatch):
     manager, meta, _ = env
     monkeypatch.setattr(routes, "manager", lambda: manager)
     app = FastAPI()
-    app.include_router(routes.transport_router)
+    app.include_router(routes.legacy_transport_router)
     raw = tokens.issue(manager, meta, {"name": "synthetic", "scopes": ["ontology.change.validate"]}, {"sub": "operator_a"})["token"]
     with TestClient(app) as client:
         response = client.post(f"/api/onto-mcp/{meta['id']}/change/mcp", headers={"Authorization": "Bearer " + raw},
@@ -639,12 +367,15 @@ def test_persist_failure_rolls_back_and_keeps_unrelated_changes(env, monkeypatch
     target = root / "ontology/object/synthetic_a.md"
     before = target.read_bytes()
     rev = mcp.revision(root)
-    original = mcp._git
-    def fail_commit(root, *args):
-        if args[0] == "commit":
+    # 提交经写入事务（kernel/writepath）在临时索引上生成：让生成提交那一步失败
+    from app.kernel.writepath import tx as writepath_tx
+
+    original = writepath_tx._git
+    def fail_commit(root, *args, **kwargs):
+        if args[0] == "commit-tree":
             raise RuntimeError("synthetic commit failure")
-        return original(root, *args)
-    monkeypatch.setattr(mcp, "_git", fail_commit)
+        return original(root, *args, **kwargs)
+    monkeypatch.setattr(writepath_tx, "_git", fail_commit)
     with pytest.raises(RuntimeError):
         call(env, "update_ontology_object", object_id="object:synthetic_a", expected_revision=rev,
              metadata={"description": "synthetic changed description"})
@@ -681,6 +412,7 @@ def test_real_sse_transport_delivers_rpc_and_rejects_wrong_principal(env, monkey
     monkeypatch.setattr(routes, "manager", lambda: manager)
     app = FastAPI()
     app.include_router(routes.transport_router)
+    app.include_router(routes.legacy_transport_router)
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -736,3 +468,135 @@ def test_real_sse_transport_delivers_rpc_and_rejects_wrong_principal(env, monkey
         server.should_exit = True
         thread.join(timeout=5)
         sock.close()
+
+
+# ---- 版本回退工具（ADR-0094；移植 develop !570 的版本工具测试） ----
+
+
+@pytest.fixture
+def version_env(env, tmp_path, monkeypatch):
+    from app import config
+    from app.services import version_revert
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "state")
+    version_revert._previews.clear()
+    return env
+
+
+def run(coro):
+    import asyncio
+
+    return asyncio.run(coro)
+
+
+def test_version_tools_preview_apply_are_owner_bound_and_idempotent(version_env):
+    from app.services import version_revert
+
+    manager, meta, _root = version_env
+    first = call(version_env, "list_project_versions", limit=1)
+    assert first["current_version"] >= 2 and first["items"][0]["current"] is True
+    assert first["next_cursor"] is not None
+    second = call(version_env, "list_project_versions", limit=1, cursor=first["next_cursor"])
+    assert second["items"][0]["version"] == first["items"][0]["version"] - 1
+
+    target = second["items"][0]["version"]
+    preview = call(version_env, "preview_project_version_revert", target_version=target)
+    assert preview["ready"] and preview["preview_id"]
+    assert sorted(preview["changes"]["deleted"]) == ["ontology/object/synthetic_a.md", "ontology/object/synthetic_b.md"]
+    result = run(version_revert.apply_preview(manager, meta["id"], preview["preview_id"], "", "operator_a"))
+    assert result["reverted_to_version"] == target
+    replay = run(version_revert.apply_preview(manager, meta["id"], preview["preview_id"], "", "operator_a"))
+    assert replay["commit"] == result["commit"]
+    assert manager.versions(meta["id"])[0]["n"] == result["created_version"]
+
+
+def test_applied_version_preview_expires_after_replay_window(version_env):
+    from app.services import version_revert
+
+    manager, meta, _root = version_env
+    current = manager.versions(meta["id"])[0]["n"]
+    preview = call(version_env, "preview_project_version_revert", target_version=current - 1)
+    run(version_revert.apply_preview(manager, meta["id"], preview["preview_id"], "", "operator_a"))
+    expires = version_revert._previews[preview["preview_id"]]["expires"]
+    assert expires > preview["expires_at"]  # 执行过的留一小时供重放
+    with version_revert._previews_lock:
+        version_revert._purge(expires + 1)
+    assert preview["preview_id"] not in version_revert._previews
+
+
+def test_version_preview_cache_enforces_capacity(version_env, monkeypatch):
+    from app.services import version_revert
+
+    monkeypatch.setattr(version_revert, "MAX_PREVIEWS", 2)
+    current = call(version_env, "list_project_versions", limit=1)["current_version"]
+    first = call(version_env, "preview_project_version_revert", target_version=current - 1)
+    second = call(version_env, "preview_project_version_revert", target_version=current - 1)
+    call(version_env, "preview_project_version_revert", target_version=current - 1)
+    assert len(version_revert._previews) == 2
+    assert first["preview_id"] not in version_revert._previews
+    assert second["preview_id"] in version_revert._previews
+
+
+def test_version_preview_rejects_wrong_token_and_stale_head(version_env):
+    from app.services import version_revert
+
+    manager, meta, root = version_env
+    current = manager.versions(meta["id"])[0]["n"]
+    preview = call(version_env, "preview_project_version_revert", target_version=current - 1)
+    with pytest.raises(McpError) as exc:
+        run(version_revert.apply_preview(manager, meta["id"], preview["preview_id"], "other-token", "operator_a"))
+    assert exc.value.code == "REVERT_PREVIEW_FORBIDDEN"
+    (root / "ontology/object/synthetic_c.md").write_text("synthetic change", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-m", "test: advance version")
+    with pytest.raises(McpError) as exc:
+        run(version_revert.apply_preview(manager, meta["id"], preview["preview_id"], "", "operator_a"))
+    assert exc.value.code == "REVISION_CONFLICT"
+    with pytest.raises(McpError) as exc:
+        call(version_env, "revert_project_version", preview_id=preview["preview_id"], confirm=True)
+    assert exc.value.code == "ASYNC_TOOL_REQUIRED"
+
+
+def test_version_tools_require_dedicated_scopes(version_env):
+    manager, meta, _ = version_env
+    issued = tokens.issue(manager, meta, {"name": "read-only", "scopes": ["ontology.read"]}, {"sub": "operator_a"})
+    with pytest.raises(McpError) as exc:
+        tokens.verify(manager, meta["id"], issued["token"], "change")
+    assert exc.value.code == "MCP_SCOPE_FORBIDDEN"
+    issued = tokens.issue(manager, meta, {"name": "version", "scopes": ["project.version.revert"]}, {"sub": "operator_a"})
+    for toolset in ("read", "change"):
+        assert tokens.verify(manager, meta["id"], issued["token"], toolset)["scopes"] == ["project.version.revert"]
+
+
+def test_version_tools_over_http_need_confirmation_and_report_destructive(version_env, monkeypatch):
+    manager, meta, _root = version_env
+    monkeypatch.setattr(routes, "manager", lambda: manager)
+    app = FastAPI()
+    app.include_router(routes.transport_router)
+    client = TestClient(app)
+    raw = tokens.issue(manager, meta, {"name": "version", "scopes": ["project.version.revert"]},
+                       {"sub": "operator_a"})["token"]
+    headers = {"Authorization": "Bearer " + raw}
+
+    def rpc(group, method, params=None):
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+        return client.post(f"/api/v1/onto-mcp/{meta['id']}/{group}/mcp", headers=headers, json=body).json()["result"]
+
+    assert [tool["name"] for tool in rpc("read", "tools/list")["tools"]] == ["list_project_versions"]
+    change = {tool["name"]: tool for tool in rpc("change", "tools/list")["tools"]}
+    assert set(change) == {"preview_project_version_revert", "revert_project_version"}
+    assert change["revert_project_version"]["annotations"] == {
+        "readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}
+    assert change["preview_project_version_revert"]["annotations"]["readOnlyHint"] is True
+
+    current = rpc("read", "tools/call", {"name": "list_project_versions", "arguments": {"limit": 1}})
+    target = current["structuredContent"]["current_version"] - 1
+    preview = rpc("change", "tools/call", {"name": "preview_project_version_revert",
+                                           "arguments": {"target_version": target}})["structuredContent"]
+    unconfirmed = rpc("change", "tools/call", {"name": "revert_project_version",
+                                               "arguments": {"preview_id": preview["preview_id"], "confirm": False}})
+    assert unconfirmed["isError"] and unconfirmed["structuredContent"]["code"] == "CONFIRMATION_REQUIRED"
+    done = rpc("change", "tools/call", {"name": "revert_project_version",
+                                        "arguments": {"preview_id": preview["preview_id"], "confirm": True}})
+    assert not done["isError"] and done["structuredContent"]["reverted_to_version"] == target
+    assert manager.versions(meta["id"])[0]["source"] == "revert"

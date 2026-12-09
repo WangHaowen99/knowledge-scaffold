@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Hub transport and recoverable Onto publication; never persists user credentials."""
+"""知识包 Hub 客户端（ADR-0098）：服务身份 + 用户令牌调用 Hub，流式上传下载；不落盘用户凭据。"""
 from contextlib import contextmanager
 from pathlib import Path
 import fcntl
@@ -273,33 +273,40 @@ def delegation_header(method, path, delegation_id, ontology_id, issuer, sub):
     return encoded + '.' + signature
 
 
-def package_inputs(root):
-    """Copy only package source; binding is captured separately as derived metadata."""
+def package_inputs(tree):
+    """发布读取的源文件：提交导出的只读树（publish.tree.release_tree）里的全部文件。"""
     paths = []
-    ontology = root / 'ontology'
-    if ontology.is_symlink():
-        raise WorkspaceError('发布输入不允许符号链接', 400)
-    if ontology.exists():
-        for p in sorted(ontology.rglob('*')):
-            if p.is_symlink():
-                raise WorkspaceError('发布输入不允许符号链接', 400)
-            if p.is_file():
-                paths.append(p)
+    for p in sorted(Path(tree).rglob('*')):
+        if p.is_symlink():
+            raise WorkspaceError('发布输入不允许符号链接', 400)
+        if p.is_file():
+            paths.append(p)
     return paths
 
 
-def source_state(manager, pid, allow_unbound, binding=None, graph=False, name=None):
-    """`name` lets callers holding the project lock skip get_project(), which locks again."""
-    root = manager.project_root(pid)
+def tree_state(manager, pid, tree, allow_unbound, binding=None, graph=False):
+    """一棵只读树的发布输入摘要：文件摘要、数据绑定、包名与发布选项；数据绑定有问题且不降级时拒绝。"""
+    tree = Path(tree)
     resolved = binding if binding is not None else package_mapping.resolve_object_tables(
-        root, strict_declared=not allow_unbound)
+        tree, tables=package_mapping.read_source_tables(tree), strict_declared=not allow_unbound)
     if resolved.get('problems'):
         raise WorkspaceError('数据绑定无法发布：' + '；'.join(resolved['problems']), code='binding_problems')
-    files = {p.relative_to(root).as_posix(): file_digest(p) for p in package_inputs(root)}
-    value = {'files': files, 'binding': resolved, 'name': name if name is not None else manager.get_project(pid)['name'],
+    files = {p.relative_to(tree).as_posix(): file_digest(p) for p in package_inputs(tree)}
+    meta = manager.get_project(pid)
+    value = {'files': files, 'binding': resolved, 'name': meta['name'],
              'allow_unbound': allow_unbound, 'graph': graph}
     digest = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     return value, digest
+
+
+def source_state(manager, pid, allow_unbound, binding=None, graph=False, commit=None):
+    """发布输入摘要，按提交（缺省主线最新）导出的只读树算：工作区没提交的改动不进包，也不改变摘要。"""
+    from .publish.service import resolve_commit
+    from .publish.tree import release_tree
+
+    root = manager.project_root(pid)
+    with release_tree(root, resolve_commit(root, commit)) as tree:
+        return tree_state(manager, pid, tree, allow_unbound, binding, graph)
 
 
 def resources_archive(manager, pid, dest, selected):
@@ -360,10 +367,13 @@ def resource_status(pid, manager=None):
 
 
 def retry_tasks(manager):
+    from ..kernel.writepath.tx import recover_index_finalizations
     from . import hub_packages
-    from .onto_mcp import package_publish
+    from .onto_mcp import change_jobs, package_publish
+    recover_index_finalizations(manager)
     hub_packages.maintain(manager)
     package_publish.maintain(manager)
+    change_jobs.maintain(manager)
 
 
 async def scheduler_loop(manager):
