@@ -2,6 +2,7 @@
 import io
 from pathlib import Path
 import sys
+import zipfile
 
 import pytest
 from cryptography.fernet import Fernet
@@ -20,11 +21,23 @@ from hub.user_auth import Identity
 from hub.package_contract import PublishBody
 
 
+def with_sql_resource(raw, content):
+    """Add one synthetic SQL auxiliary resource without changing other package bytes."""
+    source = io.BytesIO(raw)
+    output = io.BytesIO()
+    with zipfile.ZipFile(source) as archive, zipfile.ZipFile(output, 'w') as rewritten:
+        for info in archive.infolist():
+            rewritten.writestr(info, archive.read(info.filename))
+        rewritten.writestr('knowledge_package_demo/scripts/nested/query.SQL', content)
+    return output.getvalue()
+
+
 def test_real_hub_accepts_snapshot_and_release_with_exact_mapping_scope(tmp_path):
     hub=PackageStore(Store(tmp_path/'hub'))
     owner='synthetic-owner'
     actor=Identity(owner,'consumer')
-    raw=synthetic_package()
+    sql=b'\xef\xbb\xbf-- synthetic evaluation resource\r\nSELECT 1;\r\n'
+    raw=with_sql_resource(synthetic_package(),sql)
     payload=dict(request_id='base_demo',ontology_id='knowledge_package_demo',change_type='external_import',input_digest=digest(raw),version='0.1.1',kind='release')
     reserved,_=hub.reserve(PublishBody(**payload).model_dump(),actor)
     hub.upload('base_demo',actor,io.BytesIO(raw),digest(raw))
@@ -58,6 +71,9 @@ def test_real_hub_accepts_snapshot_and_release_with_exact_mapping_scope(tmp_path
     assert hub.listing(base['ontology_id'],owner)['total']==2
     assert hub.listing(base['ontology_id'],owner,'evaluation_snapshot')['total']==1
     assert hub.release(base['ontology_id'],base['release_id'],owner)[1].read_bytes()==raw
+    snapshot_raw=hub.release(base['ontology_id'],snapshot['release_id'],owner)[1].read_bytes()
+    with zipfile.ZipFile(io.BytesIO(snapshot_raw)) as archive:
+        assert archive.read('knowledge_package_demo/scripts/nested/query.SQL')==sql
     assert client.publish(owner,prep,'synthetic-user','publish_demo','release')==release
     assert 'project_id' not in str(release)
     store.db.close()

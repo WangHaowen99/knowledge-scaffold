@@ -20,6 +20,7 @@ import {
   Dropdown,
   Empty,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Segmented,
@@ -58,7 +59,7 @@ import CodeEditor from './cm/CodeEditor.jsx';
 import MergeDiff from './cm/MergeDiff.jsx';
 import ExcelView from './ExcelView.jsx';
 import HtmlPreview from './HtmlPreview.jsx';
-import SourcePreview from './SourcePreview.jsx';
+import SourcePreview, { DownloadButton } from './SourcePreview.jsx';
 
 const StudioView = lazy(() => import('./StudioView.jsx'));
 const SolverModelPanel = lazy(() => import('./SolverModelPanel.jsx'));
@@ -322,13 +323,100 @@ export const Markdown = memo(function Markdown({ content, onWikiLink, onOpenFile
   );
 });
 
-const PREVIEWABLE = /\.(md|markdown|txt|py|json|yaml|yml|csv|mmd)$/i;
+const PREVIEWABLE = /\.(md|markdown|txt|py|sql|json|yaml|yml|csv|mmd)$/i;
 
 // 代码/配置文件只读预览：包成代码卡（语法高亮 + 复制），不再误当 markdown 渲染
 function CodePreview({ content, lang }) {
   const longestFence = Math.max(2, ...[...content.matchAll(/`+/g)].map((m) => m[0].length));
   const fence = '`'.repeat(longestFence + 1);
   return <Markdown content={`${fence}${lang}\n${content}\n${fence}`} />;
+}
+
+function SqlPagedPreview({ project, path, initial }) {
+  const [page, setPage] = useState(initial);
+  const [history, setHistory] = useState([]);
+  const [jumpLine, setJumpLine] = useState(initial.start_line || 1);
+  const [loading, setLoading] = useState(false);
+  const requestRef = useRef(0);
+
+  useEffect(() => {
+    requestRef.current += 1;
+    setPage(initial);
+    setHistory([]);
+    setJumpLine(initial.start_line || 1);
+    setLoading(false);
+    return () => {
+      requestRef.current += 1;
+    };
+  }, [path, initial.revision]);
+
+  const load = async (options, nextHistory) => {
+    const requestId = requestRef.current + 1;
+    requestRef.current = requestId;
+    setLoading(true);
+    try {
+      const next = await api.readFileSegment(project.id, path, {
+        ...options,
+        revision: initial.revision,
+      });
+      if (requestRef.current !== requestId) return;
+      setPage(next);
+      setHistory(nextHistory);
+      setJumpLine(next.start_line || 1);
+    } catch (error) {
+      if (requestRef.current === requestId) message.error(error.message);
+    } finally {
+      if (requestRef.current === requestId) setLoading(false);
+    }
+  };
+
+  const previous = () => {
+    const previousOffset = history.at(-1);
+    if (previousOffset == null) return;
+    load({ offset: previousOffset }, history.slice(0, -1));
+  };
+  const next = () => {
+    if (page.next_offset == null) return;
+    load({ offset: page.next_offset }, [...history, page.offset]);
+  };
+  const jump = () => {
+    if (!Number.isInteger(jumpLine)) return;
+    load({ startLine: jumpLine }, [...history, page.offset]);
+  };
+
+  return (
+    <div className="sql-paged-preview">
+      <Alert
+        type="info"
+        showIcon
+        message="大 SQL 使用分段纯文本预览"
+        description="为避免页面卡顿，不进行全文件语法高亮；可以翻页、跳转行或下载完整文件。"
+        action={<DownloadButton project={project} path={path} size="small" />}
+      />
+      <Space className="sql-preview-nav" align="center" wrap>
+        <Button size="small" disabled={!history.length || loading} onClick={previous}>上一段</Button>
+        <Button size="small" disabled={!page.has_more || loading} onClick={next}>下一段</Button>
+        <Typography.Text type="secondary">
+          第 {page.start_line.toLocaleString()}–{page.end_line.toLocaleString()} 行，
+          共 {page.total_lines.toLocaleString()} 行
+        </Typography.Text>
+        <InputNumber
+          size="small"
+          min={1}
+          max={Math.max(page.total_lines, 1)}
+          precision={0}
+          value={jumpLine}
+          onChange={setJumpLine}
+          onPressEnter={jump}
+          aria-label="跳转到 SQL 行"
+        />
+        <Button size="small" disabled={loading} onClick={jump}>跳转</Button>
+      </Space>
+      <Spin spinning={loading}>
+        <pre className="plain-text sql-segment-text">{page.content}</pre>
+      </Spin>
+    </div>
+  );
 }
 
 // 简易 CSV 解析（支持双引号转义），复用 Excel 表格样式渲染
@@ -511,7 +599,7 @@ function FilePreviewBody({
 
   if (ext === 'mmd') return <MermaidBlock code={content} />;
   if (ext === 'csv') return <CsvTable text={content} />;
-  if (['py', 'json', 'yaml', 'yml'].includes(ext)) {
+  if (['py', 'sql', 'json', 'yaml', 'yml'].includes(ext)) {
     return <CodePreview content={content} lang={ext === 'yml' ? 'yaml' : ext} />;
   }
   if (ext === 'txt') return <pre className="plain-text">{content}</pre>;
@@ -867,7 +955,20 @@ export default function CenterPane({
   const isDrawio = !!file && /\.(drawio|dio)$/i.test(file);
   const isExcel = kind === 'excel';
   const isHtml = !!file && /\.html?$/i.test(file);
+  const isSqlResource = !!file && /^ontology\/scripts\/.+\.sql$/i.test(file);
   const isSource = ['segments', 'pdf', 'image', 'download'].includes(kind);
+  const deleteSqlResource = async () => {
+    try {
+      await api.deleteFile(project.id, file, content?.revision || '');
+      draftsRef.current.delete(file);
+      setEditing(false);
+      setContent({ error: 'SQL 辅助资源已删除', deleted: true });
+      onWorkspaceChanged?.();
+      message.success('SQL 辅助资源已删除');
+    } catch (error) {
+      message.error(error.message);
+    }
+  };
   useEffect(() => {
     setEditing(false);
     setConflict(null);
@@ -896,7 +997,10 @@ export default function CenterPane({
           setDraft(data.content);
         }
       })
-      .catch((error) => setContent({ error: error.message }))
+      .catch((error) => setContent({
+        error: error.message,
+        revision: error.data?.revision || '',
+      }))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, file, kind]);
@@ -1268,7 +1372,22 @@ export default function CenterPane({
             {file && content?.unsupported && !isHtml && !isDrawio && !isExcel && (
               <SourcePreview project={project} path={file} kind="download" />
             )}
-            {file && content?.error && <Empty description={content.error} />}
+            {file && content?.error && (
+              <Empty description={content.error}>
+                {isSqlResource && !content.deleted && (
+                  <Space>
+                    <DownloadButton project={project} path={file} size="middle" />
+                    <Popconfirm
+                      title="删除该 SQL 辅助资源？"
+                      description="删除后重新发布的知识包将不再包含该文件。"
+                      onConfirm={deleteSqlResource}
+                    >
+                      <Button danger>删除</Button>
+                    </Popconfirm>
+                  </Space>
+                )}
+              </Empty>
+            )}
             {file && content?.content != null && (
               <>
                 <Space style={{ marginBottom: 8 }} align="center" wrap>
@@ -1288,7 +1407,12 @@ export default function CenterPane({
                       ),
                     )}
                   </span>
-                  {content.truncated && <Tag color="warning">仅显示前 512KB</Tag>}
+                  {content.paged_preview ? (
+                    <Tag color="warning">大文件分段预览</Tag>
+                  ) : content.truncated ? (
+                    <Tag color="warning">仅显示前 512KB</Tag>
+                  ) : null}
+                  {isSqlResource && <Tag color="blue">SQL 辅助资源（不执行）</Tag>}
                   {dirty && <Tag color="warning">未保存</Tag>}
                   {isManagedSolverPath(file) ? (
                     // 求解契约整目录受管（文件写接口拒绝），只能在面板里整体编辑与校验
@@ -1296,9 +1420,25 @@ export default function CenterPane({
                       在求解模型中编辑
                     </Button>
                   ) : !editing ? (
-                    <Button size="small" onClick={() => setEditing(true)}>
-                      编辑
-                    </Button>
+                    <>
+                      <Button
+                        size="small"
+                        disabled={content.truncated}
+                        title={content.truncated ? '文件只加载了部分内容，不能直接编辑' : ''}
+                        onClick={() => setEditing(true)}
+                      >
+                        编辑
+                      </Button>
+                      {isSqlResource && (
+                        <Popconfirm
+                          title="删除该 SQL 辅助资源？"
+                          description="删除后重新发布的知识包将不再包含该文件。"
+                          onConfirm={deleteSqlResource}
+                        >
+                          <Button size="small" danger>删除</Button>
+                        </Popconfirm>
+                      )}
+                    </>
                   ) : (
                     <>
                       <Button
@@ -1337,6 +1477,13 @@ export default function CenterPane({
                 )}
                 {editing ? (
                   <CodeEditor key={file} value={draft} onChange={changeDraft} />
+                ) : content.paged_preview && isSqlResource ? (
+                  <SqlPagedPreview
+                    key={`${file}:${content.revision}`}
+                    project={project}
+                    path={file}
+                    initial={content}
+                  />
                 ) : (
                   <FilePreviewBody
                     file={file}
