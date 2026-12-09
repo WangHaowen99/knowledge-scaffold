@@ -162,6 +162,18 @@ cd backend && ONTO_WEB_AUTH_URL=http://127.0.0.1:5056 ONTO_WEB_AUTH_ISSUER=http:
 
 模型接入通过环境变量注入（见 `.env.example`），不落盘、不进仓库。
 
+稳定引擎的子 Agent 统一继承当前会话模型，显式 `sonnet`、`opus`、`haiku` 选择不再覆盖
+平台配置。个人配置与管理员配置合并后，同一份模型策略用于新会话和 resume 会话，并通过
+高优先级 CLI settings 保护网关、凭据和模型，防止用户级、项目级设置覆盖。平台模型留空时，
+使用 CLI 的 `inherit` 语义继承部署配置最终选出的主模型，而不是由宿主猜测默认模型。
+策略使用 `CLAUDE_CODE_SUBAGENT_MODEL`、`CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`，同时约束
+`CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL`。这不是多模型路由，也不是对任意 Shell 中另起 CLI 的安全隔离。
+
+此策略以 SDK 0.2.189 / CLI 2.1.332 为已验证基线。后端连接前检查实际 CLI，低于 2.1.332、
+版本无法识别或探测失败时拒绝启动，避免旧版本静默忽略强制开关。使用 `ONTO_WEB_CLI_PATH`
+的部署也须升级并验证替代 CLI；仅升级 Python SDK 不会替换该路径。版本检查是兼容性下限，
+不替代升级后的出站模型验证。校验在线程中执行并按可执行文件路径、修改时间、大小缓存。
+
 模型上下文约束按 配置中心「模型接入 → 上下文与自动压缩」> `.env` 中的 `ONTO_WEB_CONTEXT_*`
 （见 `.env.example`，变量名与会话引擎无关）> 内置默认 逐项生效。配置页只填模型真实窗口和最大输出，
 内置默认分别为 200000 和 32000；压缩窗口与触发百分比只能在 `.env` 配置，两者都没配时服务端按生效的

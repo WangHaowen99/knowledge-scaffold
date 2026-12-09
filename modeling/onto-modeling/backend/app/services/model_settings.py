@@ -504,6 +504,11 @@ def session_env(owner: str = "") -> dict:
         env["ANTHROPIC_AUTH_TOKEN"] = data["api_key"]
     if data.get("model"):
         env["ANTHROPIC_MODEL"] = data["model"]
+    # inherit lets the CLI resolve deployment-only model settings without
+    # duplicating its precedence rules in the host.
+    env["CLAUDE_CODE_SUBAGENT_MODEL"] = data.get("model") or "inherit"
+    env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
+    env["CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"] = env["CLAUDE_CODE_SUBAGENT_MODEL"]
     for name, value in effective_context().items():
         if value is not None:
             env[_CLI_CONTEXT_ENV[name]] = str(value)

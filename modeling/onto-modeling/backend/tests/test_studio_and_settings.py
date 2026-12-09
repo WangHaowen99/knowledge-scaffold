@@ -342,6 +342,9 @@ def test_model_context_settings_inject_cli_env(tmp_path, monkeypatch):
     model_settings.save_context({})
     claude_env = {k: v for k, v in model_settings.session_env().items() if k.startswith("CLAUDE_")}
     assert claude_env == {
+        "CLAUDE_CODE_SUBAGENT_MODEL": "some-model",
+        "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
+        "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL": "some-model",
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "200000",
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32000",
         "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "180000",
