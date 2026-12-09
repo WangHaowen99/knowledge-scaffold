@@ -54,7 +54,7 @@ def validate_mapping(raw, files):
         value = json.loads(raw, object_pairs_hook=unique_pairs)
     except json.JSONDecodeError as exc:
         invalid_package(MAPPING, f'Invalid JSON at line {exc.lineno}, column {exc.colno}; fix JSON syntax.')
-    except (ValueError, UnicodeError, RecursionError):
+    except (ValueError, RecursionError):
         invalid_package(MAPPING, 'Use valid Unicode JSON with unique string keys and reduce excessive nesting.')
     if not isinstance(value, dict) or set(value) - {'schema_version', 'default_provider_alias', 'objects'}:
         invalid_package(MAPPING, 'Expected an object; only schema_version, default_provider_alias and objects are allowed.')

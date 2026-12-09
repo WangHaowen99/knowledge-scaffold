@@ -159,7 +159,7 @@ class Store:
                             while f.read(1024 * 1024):
                                 pass
                 return infos
-        except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError) as exc:
+        except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
             raise ArchiveValidationError('Invalid ZIP archive: unreadable, corrupt or unsupported compression; re-export a complete ZIP using stored or deflate compression.') from exc
 
     def copy_upload(self, stream, path):
