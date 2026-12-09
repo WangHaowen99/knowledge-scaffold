@@ -14,6 +14,7 @@ import {
 } from '../plugin/parts.jsx';
 import '../../styles/scripts.css';
 import ScriptsTab from './ScriptsTab.jsx';
+import SqlResourcesTab from './SqlResourcesTab.jsx';
 import SolverTab from './SolverTab.jsx';
 import DeterministicTab from './DeterministicTab.jsx';
 import {
@@ -155,6 +156,7 @@ export default function ScriptsPage({ route }) {
     tabItems.push(['dt', '确定性执行', deterministicCount, 'cpu']);
   }
   tabItems.push(['sv', '求解契约', enabledCount, 'cpu']);
+  tabItems.push(['sql', 'SQL 辅助资源', null, 'file']);
 
   return (
     <ShellP active="scripts">
@@ -186,6 +188,7 @@ export default function ScriptsPage({ route }) {
       <div className={tab === 'sv' ? 'mt16' : 'mt16 hide'}>
         <SolverTab view={solver} lock={lock} tasks={tasks} onSaved={onSaved} reload={loadSolver} />
       </div>
+      {tab === 'sql' ? <div className="mt16"><SqlResourcesTab initialPath={route.query?.path} /></div> : null}
       {deterministicEnabled ? (
         <div className={tab === 'dt' ? 'mt16' : 'mt16 hide'}>
           <DeterministicTab view={deterministic} lock={lock} tasks={tasks} onSaved={onDeterministicSaved} reload={loadDeterministic} />

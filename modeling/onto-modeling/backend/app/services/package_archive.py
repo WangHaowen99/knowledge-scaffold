@@ -12,6 +12,7 @@ ontology/operation 两个**单数**目录数数，正式导入（import_zip）�
 
 from __future__ import annotations
 
+import unicodedata
 import zipfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -62,7 +63,8 @@ WORKSPACE_ENTITY_DIRS = (
     ("metrics", ("ontology/metric",)),
 )
 
-ENTITY_KEYS = ("objects", "operations", "rules", "metrics", "scripts")
+SQL_RESOURCES_KEY = "sql_resources"
+ENTITY_KEYS = ("objects", "operations", "rules", "metrics", "scripts", SQL_RESOURCES_KEY)
 
 
 def _is_importable(info: zipfile.ZipInfo) -> bool:
@@ -95,6 +97,104 @@ def _count_entries(names: set[str], dirs: tuple[str, ...], suffix: str = ".md") 
         if any(_direct_child(name, directory, suffix) for directory in dirs):
             total += 1
     return total
+
+
+def _sql_resource_rel(path: str, root: str) -> str | None:
+    """Return the package-relative SQL path below scripts/, preserving its spelling."""
+    prefix = f"{root}{PACKAGE_SCRIPTS_DIR}/"
+    if not path.startswith(prefix):
+        return None
+    rel = path[len(prefix) :]
+    if not rel or not rel.lower().endswith(".sql"):
+        return None
+    return rel
+
+
+def _portable_path_key(path: str) -> str:
+    """Normalize a resource path for cross-platform collision checks."""
+    return unicodedata.normalize("NFKC", path).casefold()
+
+
+def _sql_resource_problems(zf: zipfile.ZipFile, root: str) -> list[str]:
+    """Reject unsafe or non-portable SQL targets before any workspace file is written."""
+    problems = []
+    targets: dict[str, tuple[str, bool]] = {}
+    prefix = f"{root}{PACKAGE_SCRIPTS_DIR}/"
+    infos = zf.infolist()
+    paths = [info.filename for info in infos if _is_importable(info)]
+    script_keys = _script_keys(zf, paths, root)
+
+    def add_target(target: str, *, is_sql: bool) -> None:
+        key = _portable_path_key(target)
+        for previous_key, (previous, previous_is_sql) in targets.items():
+            if (
+                key == previous_key
+                or key.startswith(f"{previous_key}/")
+                or previous_key.startswith(f"{key}/")
+            ):
+                if is_sql or previous_is_sql:
+                    problems.append(f"SQL 资源目标路径冲突：{previous} 与 {target}")
+                return
+        targets[key] = (target, is_sql)
+
+    # Every importable member is preserved below .imported-package. Validate these
+    # real destinations as well as the selected workspace mappings so preview cannot
+    # accept an archive that later fails halfway through materialization.
+    for path in paths:
+        inside = path.startswith(root)
+        rel = path[len(root) :] if inside else path
+        add_target(
+            f"{IMPORTED_PACKAGE_DIR}/{rel}",
+            is_sql=_sql_resource_rel(path, root) is not None,
+        )
+
+    # Direct Python scripts are materialized into the same workspace directory. Include
+    # their restored names so a nested SQL path cannot turn an existing file into a directory.
+    for path in paths:
+        name = _direct_child(path, f"{root}{PACKAGE_SCRIPTS_DIR}", ".py")
+        if name is not None:
+            stem = script_keys.get(name)
+            filename = f"{stem}.py" if stem else name
+            add_target(f"{WORKSPACE_SCRIPTS_DIR}/{filename}", is_sql=False)
+
+    for info in infos:
+        path = info.filename
+        normalized_separators = path.replace("\\", "/")
+        sql_like = normalized_separators.lower().endswith(".sql") and (
+            normalized_separators.startswith(prefix)
+            or f"/{PACKAGE_SCRIPTS_DIR}/" in normalized_separators
+        )
+        if not sql_like:
+            continue
+        rel = _sql_resource_rel(path, root)
+        parts = rel.split("/") if rel is not None else []
+        unsafe = (
+            rel is None
+            or not _is_importable(info)
+            or "\\" in path
+            or any(part in ("", ".", "..") for part in parts)
+            or (parts and ":" in parts[0])
+        )
+        if unsafe:
+            problems.append(f"SQL 资源路径不安全：{path}")
+            continue
+        target = f"{WORKSPACE_SCRIPTS_DIR}/{rel}"
+        add_target(target, is_sql=True)
+    return list(dict.fromkeys(problems))
+
+
+def _count_sql_resources(names: set[str], root: str, workspace: bool = False) -> int:
+    prefix = f"{WORKSPACE_SCRIPTS_DIR}/" if workspace else f"{root}{PACKAGE_SCRIPTS_DIR}/"
+    count = 0
+    for name in names:
+        is_sql_resource = (
+            name.startswith(prefix)
+            and len(name) > len(prefix)
+            and name.lower().endswith(".sql")
+        )
+        if is_sql_resource:
+            count += 1
+    return count
 
 
 def _package_root(names: set[str]) -> str | None:
@@ -216,6 +316,7 @@ def inspect_archive(archive_path: Path) -> dict:
     deterministic_findings: list[dict] = []
     files = 0
     total_size = 0
+    sql_problems: list[str] = []
     try:
         with zipfile.ZipFile(archive_path) as zf:
             for info in zf.infolist():
@@ -242,6 +343,7 @@ def inspect_archive(archive_path: Path) -> dict:
                 deterministic_operations, deterministic_findings = (
                     deterministic_contract.extract_package_contracts(package_files)
                 )
+                sql_problems = _sql_resource_problems(zf, root)
     except zipfile.BadZipFile as exc:
         raise WorkspaceError(f"压缩包无法解析：{exc}") from exc
 
@@ -254,17 +356,20 @@ def inspect_archive(archive_path: Path) -> dict:
         counts["scripts"] = _count_entries(
             names, (f"{root}{PACKAGE_SCRIPTS_DIR}",), suffix=".py"
         )
+        counts[SQL_RESOURCES_KEY] = _count_sql_resources(names, root)
     elif kind in (KIND_WORKSPACE_ONTOLOGY, KIND_WORKSPACE_TRANSFER):
         counts = {key: _count_entries(names, dirs) for key, dirs in WORKSPACE_ENTITY_DIRS}
         counts["scripts"] = _count_entries(
             names, (WORKSPACE_SCRIPTS_DIR,), suffix=".py"
         )
+        counts[SQL_RESOURCES_KEY] = _count_sql_resources(names, "", workspace=True)
     else:
         counts = {key: 0 for key in ENTITY_KEYS}
 
     tops = sorted(top_dirs)
     blockers = _blockers(kind, root, counts, tops)
     package_schema_version = _front_field(manifest, "schema_version")
+    blockers += sql_problems
     # 求解契约导入后要能原样再发布；带病导入只会把问题推迟到发布时、且丢了定位
     blockers += [f"求解契约：{problem}（{problem.path}）" for problem in solver.problems]
     blockers += [
@@ -329,6 +434,9 @@ def _workspace_target(rel: str, script_keys: dict[str, str]) -> tuple[str, str] 
         stem = script_keys.get(name)
         filename = f"{stem}.py" if stem else name
         return "scripts", f"{WORKSPACE_SCRIPTS_DIR}/{filename}"
+    sql_rel = _sql_resource_rel(rel, "")
+    if sql_rel is not None:
+        return SQL_RESOURCES_KEY, f"{WORKSPACE_SCRIPTS_DIR}/{sql_rel}"
     return None
 
 
@@ -360,6 +468,9 @@ def materialize(workspace_root: Path, archive_path: Path, package_root: str) -> 
     stats = {key: 0 for key in ENTITY_KEYS}
     stats["preserved"] = 0
     with zipfile.ZipFile(archive_path) as zf:
+        sql_problems = _sql_resource_problems(zf, package_root)
+        if sql_problems:
+            raise WorkspaceError("；".join(sql_problems))
         solver = _package_solver(zf, package_root)
         if solver.problems:
             raise WorkspaceError("；".join(f"求解契约：{problem}" for problem in solver.problems))

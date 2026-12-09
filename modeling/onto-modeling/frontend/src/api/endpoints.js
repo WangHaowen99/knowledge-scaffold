@@ -91,6 +91,12 @@ export function createApi(client) {
     // 3.5 文件与检索
     fileTree: (id, query) => client.get(`${P(id)}/files/tree`, { query }), // F-01
     fileContent: (id, path) => client.get(`${P(id)}/files/content`, { query: { path } }), // F-02
+    fileSegment: (id, path, { offset = 0, startLine = 0, revision = '' } = {}) => client.get(`${P(id)}/files/segment`, {
+      query: { path, offset, start_line: startLine, expected_revision: revision },
+    }),
+    deleteFile: (id, path, revision) => client.del(`${P(id)}/files/content`, undefined, {
+      query: { path, expected_revision: revision },
+    }),
     saveFileContent: (id, body) => client.put(`${P(id)}/files/content`, body), // F-03
     fileRawUrl: (id, path) => client.withToken(client.url(`${P(id)}/files/raw`, { path })), // F-04
     tablePreview: (id, path, sheet) => client.get(`${P(id)}/files/table-preview`, { query: { path, sheet } }), // F-05

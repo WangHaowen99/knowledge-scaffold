@@ -164,6 +164,8 @@ RULES: tuple[Rule, ...] = (
     _r("GET", f"{_PROJ}/files", _same("GET", f"{_V1}/files/tree")),
     _r("GET", f"{_PROJ}/file", _same("GET", f"{_V1}/files/content")),
     _r("PUT", f"{_PROJ}/file", _same("PUT", f"{_V1}/files/content")),
+    _r("DELETE", f"{_PROJ}/file", _same("DELETE", f"{_V1}/files/content")),
+    _r("GET", f"{_PROJ}/file-segment", _same("GET", f"{_V1}/files/segment")),
     _r("GET", f"{_PROJ}/excel", _same("GET", f"{_V1}/files/table-preview")),
     _r("GET", f"{_PROJ}/file-at", _same("GET", f"{_V1}/files/at")),
     _r("GET", f"{_PROJ}/raw", _same("GET", f"{_V1}/files/raw")),

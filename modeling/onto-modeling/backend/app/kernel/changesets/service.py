@@ -627,6 +627,11 @@ def _merge_tree(root: Path, main: str, head: str) -> tuple[str, list[str]]:
     """三方合并出的树与有文本冲突的路径。"""
     result = _run_git(root, ("-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only",
                              "--no-messages", main, head))
+    if result.returncode == 129:
+        # Git 2.34 has merge-recursive but no merge-tree --write-tree.
+        from .merge_compat import merge_tree
+
+        return merge_tree(root, main, head)
     lines = result.stdout.splitlines()
     if result.returncode not in (0, 1) or not lines:
         raise WorkspaceError(f"合成变更集失败：{result.stderr.strip()}", 500)

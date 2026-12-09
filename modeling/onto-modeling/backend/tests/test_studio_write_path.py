@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services import report_items, studio
+from app.services import report_items, studio, workspace as workspace_service
 from app.services.workspace import WorkspaceError, WorkspaceManager
 
 OBJECT_OK = """# 对象描述
@@ -485,12 +485,113 @@ def test_restore_conflicting_id_gets_new_id(manager: WorkspaceManager):
     assert manager.get_project(restored["id"])["name"] == "重名"
 
 
-def test_delete_file_only_knowledge(manager: WorkspaceManager):
+def test_delete_file_allows_knowledge_and_sql_resources_only(manager: WorkspaceManager):
     meta = manager.create_project("知识")
     manager.write_file(meta["id"], "knowledge/规则一.md", "# 规则一\n\n内容")
     manager.delete_file(meta["id"], "knowledge/规则一.md", author="alice")
+    manager.write_file(meta["id"], "ontology/scripts/nested/query.sql", "SELECT 1;\n")
+    sql_path = "ontology/scripts/nested/query.sql"
+    revision = manager.read_file(meta["id"], sql_path, 1024)["revision"]
+    manager.delete_file(meta["id"], sql_path, author="alice", expected_revision=revision)
+    assert not (manager.project_root(meta["id"]) / "ontology/scripts/nested").exists()
     with pytest.raises(WorkspaceError):
         manager.delete_file(meta["id"], "research/x.md")
+
+
+def test_delete_sql_commits_only_target_and_keeps_other_staged_changes(
+    manager: WorkspaceManager,
+):
+    meta = manager.create_project("SQL 删除提交边界")
+    root = manager.project_root(meta["id"])
+    sql = root / "ontology" / "scripts" / "query.sql"
+    sql.write_text("SELECT 1;\n", encoding="utf-8")
+    workspace_service._git(root, "add", "ontology/scripts/query.sql")
+    workspace_service._git(root, "commit", "-m", "seed sql")
+    document = root / "ontology" / "object" / "unfinished.md"
+    document.write_text("unfinished\n", encoding="utf-8")
+    workspace_service._git(root, "add", "ontology/object/unfinished.md")
+
+    revision = manager.read_file(meta["id"], "ontology/scripts/query.sql", 1024)["revision"]
+    result = manager.delete_file(
+        meta["id"], "ontology/scripts/query.sql", expected_revision=revision
+    )
+
+    committed = workspace_service._git(
+        root, "show", "--pretty=", "--name-only", result["commit"]
+    ).splitlines()
+    staged = workspace_service._git(root, "diff", "--cached", "--name-only").splitlines()
+    assert committed == ["ontology/scripts/query.sql"]
+    assert staged == ["ontology/object/unfinished.md"]
+
+
+def test_delete_untracked_sql_succeeds_without_git_commit(manager: WorkspaceManager):
+    meta = manager.create_project("未跟踪 SQL 删除")
+    root = manager.project_root(meta["id"])
+    sql = root / "ontology" / "scripts" / "nested" / "query.sql"
+    sql.parent.mkdir()
+    sql.write_text("SELECT 1;\n", encoding="utf-8")
+    head = workspace_service._git(root, "rev-parse", "HEAD").strip()
+
+    revision = manager.read_file(
+        meta["id"], "ontology/scripts/nested/query.sql", 1024
+    )["revision"]
+    result = manager.delete_file(
+        meta["id"], "ontology/scripts/nested/query.sql", expected_revision=revision
+    )
+
+    assert result["commit"] == ""
+    assert not sql.exists()
+    assert not sql.parent.exists()
+    assert workspace_service._git(root, "rev-parse", "HEAD").strip() == head
+
+
+def test_delete_sql_restores_file_when_git_commit_fails(
+    manager: WorkspaceManager, monkeypatch: pytest.MonkeyPatch
+):
+    meta = manager.create_project("SQL 删除失败恢复")
+    root = manager.project_root(meta["id"])
+    sql = root / "ontology" / "scripts" / "query.sql"
+    original = b"SELECT 1;\n"
+    sql.write_bytes(original)
+    workspace_service._git(root, "add", "ontology/scripts/query.sql")
+    workspace_service._git(root, "commit", "-m", "seed sql")
+    from app.kernel.writepath import tx as tx_service
+    real_git = tx_service._git
+
+    def fail_commit(cwd: Path, *args: str, **kwargs) -> str:
+        if args and args[0] == "commit-tree":
+            raise WorkspaceError("synthetic commit failure", 500)
+        return real_git(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(tx_service, "_git", fail_commit)
+
+    revision = manager.read_file(meta["id"], "ontology/scripts/query.sql", 1024)["revision"]
+    with pytest.raises(WorkspaceError, match="synthetic commit failure"):
+        manager.delete_file(
+            meta["id"], "ontology/scripts/query.sql", expected_revision=revision
+        )
+
+    assert sql.read_bytes() == original
+
+
+def test_delete_sql_rejects_missing_or_stale_revision(manager: WorkspaceManager):
+    meta = manager.create_project("SQL 删除版本冲突")
+    path = "ontology/scripts/query.sql"
+    first = manager.write_file(meta["id"], path, "SELECT 1;\n")
+
+    with pytest.raises(WorkspaceError) as missing:
+        manager.delete_file(meta["id"], path)
+    assert missing.value.status == 409
+    assert missing.value.code == "file_revision_required"
+
+    manager.write_file(
+        meta["id"], path, "SELECT 2;\n", base_revision=first["revision"]
+    )
+    with pytest.raises(WorkspaceError) as stale:
+        manager.delete_file(meta["id"], path, expected_revision=first["revision"])
+    assert stale.value.status == 409
+    assert stale.value.code == "file_revision_conflict"
+    assert (manager.project_root(meta["id"]) / path).read_text(encoding="utf-8") == "SELECT 2;\n"
 
 
 CODEGEN_REPORT = """# 脚本化候选扫描 — 2026-01-01 10:00 Asia/Shanghai

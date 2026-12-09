@@ -568,7 +568,13 @@ def sync(root: Path, copy: Path) -> str:
     if base == main or dirty(copy):
         return "kept"
     probe = _run_git(copy, ("merge-tree", "--write-tree", "--name-only", "--no-messages", main, head))
-    if probe.returncode != 0:
+    if probe.returncode == 129:
+        from .merge_compat import merge_tree
+
+        _tree, conflicts = merge_tree(copy, main, head)
+        if conflicts:
+            return "kept"
+    elif probe.returncode != 0:
         return "kept"
     result = _run_git(copy, ("merge", "-q", "--no-edit", "--no-ff", "-m", "sync: 跟上主线", main))
     if result.returncode != 0:

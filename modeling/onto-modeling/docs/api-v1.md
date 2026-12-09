@@ -1168,6 +1168,21 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 
 - 错误：`path_forbidden`、`file_not_found`、`binary_not_previewable`。
 
+SQL 辅助资源沿用当前文件接口，路径为 `ontology/scripts/**/*.sql`（扩展名不区分大小写）。
+导入和发布保留目录、文件名与原始字节，不生成脚本描述符、不执行 SQL。
+超过 100 KiB 或 2000 行时，F-02 返回首个只读分页：`paged_preview: true`，并带
+`file_size`、`total_lines`、`offset`、`next_offset`、`has_more`、`start_line`、`end_line`。
+非 UTF-8 SQL 回 `415 sql_encoding_unsupported`，`details.revision` 仍可用于确认删除；原文件可下载。
+
+- `GET /api/v1/projects/{id}/files/segment`：所有者读取 SQL 分页。参数为 `path`、`offset?`、
+  `start_line?`（从 1 开始，优先于 offset）、`expected_revision?`；响应带分页内容、行号、文件大小和修订。
+  单页最多 100 KiB / 2000 行，UTF-8 字符与 CRLF 不拆开。修订变化回 `409 file_revision_conflict`。
+- `DELETE /api/v1/projects/{id}/files/content`：所有者删除知识条目或 SQL 辅助资源，检查项目可写与写入范围。
+  SQL 必须给 `expected_revision`，缺失回 `409 file_revision_required`，过期回 `409 file_revision_conflict`。
+  使用现有写入事务，只提交目标及必要派生文件，失败回滚；响应为 `{deleted, commit}`。
+- 兼容旧路径 `GET .../file-segment`、`DELETE .../file`，分别改写到上述 v1 接口。
+- 「代码生成与求解 → SQL 辅助资源」提供预览、编辑小文件、分页、行号跳转、下载和确认删除；全文搜索可定位到该页。
+
 #### F-03 写文本文件
 
 `PUT /api/v1/projects/{id}/files/content` · 所有者 · 旧：`PUT /api/projects/{id}/file` · 审计：是 · 依据：⑤、4.3 · 页面：studio-table（编辑原文）、resources（drawio 编辑保存）、versions（对比右侧保存）
