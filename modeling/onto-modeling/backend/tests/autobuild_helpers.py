@@ -207,8 +207,18 @@ def run_of(client, project_id: str, run_id: str) -> dict:
 
 
 def wait_state(client, project_id: str, run_id: str, *states: str, timeout: float = 120.0) -> dict:
-    return wait_until(lambda: (lambda run: run if run.get("state") in states else None)(run_of(client, project_id, run_id)),
-                      timeout, f"运行没到 {states}")
+    from app.services.autobuild import store
+
+    def reached():
+        run = run_of(client, project_id, run_id)
+        state = run.get("state")
+        if state in states:
+            return run
+        if state in store.ENDED:
+            raise AssertionError(f"运行已提前结束为 {state}，期望 {states}；原因：{run.get('failure')}")
+        return None
+
+    return wait_until(reached, timeout, f"运行没到 {states}")
 
 
 def _expect_status(response, status: int) -> None:
