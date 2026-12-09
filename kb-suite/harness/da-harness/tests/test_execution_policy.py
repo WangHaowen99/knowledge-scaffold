@@ -100,7 +100,10 @@ async def test_malformed_token_never_falls_back_to_service_identity(
         await harness.stop()
 
 
-async def test_strict_delegation_does_not_swallow_picker_identity_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("backend", ["gateway", "hub"])
+async def test_strict_delegation_does_not_swallow_picker_identity_failure(
+    monkeypatch: pytest.MonkeyPatch, backend: str,
+) -> None:
     class PickerRefusalWorld(World):
         def handler(self, request: httpx.Request) -> httpx.Response:
             if request.url.path == "/trust/v1/token" and json.loads(request.content)["session"] == "host-1":
@@ -108,7 +111,10 @@ async def test_strict_delegation_does_not_swallow_picker_identity_failure(monkey
             return super().handler(request)
 
     world = PickerRefusalWorld()
-    harness = build(world, monkeypatch, trust_principal="synthetic-principal", require_delegation=True)
+    picker_config = {} if backend == "gateway" else {
+        "kb_catalog_url": "", "hub_url": "https://hub.example.org",
+    }
+    harness = build(world, monkeypatch, trust_principal="synthetic-principal", require_delegation=True, **picker_config)
     await harness.start(context())
     try:
         events = await run_turn(harness)

@@ -479,7 +479,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             except (TrustFailed, httpx.HTTPError, ValueError, AttributeError) as exc:
                 if self._config.require_delegation:
                     if isinstance(exc, TrustFailed):
-                        raise
+                        raise exc
                     raise TrustFailed("无法确认当前用户的知识库选择，严格委托模式下任务未执行") from exc
                 logger.info("deepanalyze: no knowledge-base picks from gateway: %s", type(exc).__name__)
                 return None
@@ -502,7 +502,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         except (TrustFailed, httpx.HTTPError, ValueError, AttributeError) as exc:
             if self._config.require_delegation:
                 if isinstance(exc, TrustFailed):
-                    raise
+                    raise exc
                 raise TrustFailed("无法确认当前用户的知识库选择，严格委托模式下任务未执行") from exc
             logger.info("deepanalyze: no knowledge-base picks from onto-hub: %s", type(exc).__name__)
             return None

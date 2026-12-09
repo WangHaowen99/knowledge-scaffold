@@ -25,9 +25,11 @@ def assert_visible_failure(events: list, code: str) -> None:
     assert not items(events, "file")
     assert payloads(events, TurnLifecycleEvent)[-1].kind is TurnEventKind.FINISHED
     # Only adapter-controlled descriptions may be shown. Never echo remote input.
-    assert all(value not in notices[0] for value in (
+    forbidden_values = (
         "s3cret", "https://", "access_token=", "sensitive-error-detail", "../../../", "/api/sessions/",
-    ))
+    )
+    for value in forbidden_values:
+        assert value not in notices[0]
 
 
 @pytest.mark.parametrize(("name", "url", "code"), [
