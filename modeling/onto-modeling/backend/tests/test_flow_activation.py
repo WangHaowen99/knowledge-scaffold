@@ -495,10 +495,11 @@ def test_hidden_node_reanchors_followers():
 # ---- 开发 skill 和用户上传 ----
 
 
-def test_pack_tool_builds_it_and_user_upload_passes(real_flow_env):  # noqa: F811
+def test_pack_tool_builds_it_and_user_upload_passes(real_flow_env, monkeypatch):  # noqa: F811
     """带 activation、need.when、confine.lock_on_activation、kernel 探针和提示规则的包，开发 skill 能打包，
     用户上传能过检查。"""
     client, _manager, tmp_path = real_flow_env
+    monkeypatch.setattr(config, "PLUGIN_DEV_ENABLED", True)
     make_project(client)  # core 入库，依赖和 requires_flow 要比对它
     skill = skill_dir(client, tmp_path, "capability")
     assert "confine" in (skill / "references" / "protocol.md").read_text(encoding="utf-8")

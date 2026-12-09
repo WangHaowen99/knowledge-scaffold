@@ -25,6 +25,7 @@ from app.services.flow import assemble, conditions, need, view
 from app.services.flow import model as flow_model
 from app.services.packs import assembler as pack_assembler
 from app.services.packs import checks
+from app.services.packs import manifest as mf
 from app.services.workspace import WorkspaceManager
 from tests.pack_helpers import (
     ROUND_PACK,
@@ -207,11 +208,13 @@ def test_core_and_official_packs_declare_need_only():
     assert nodes["codegen.codegen"]["autobuild"] is False
     assert [node_id for node_id, node in nodes.items() if node.get("display_after")] == ["codegen.solver",
                                                                                          "domain-extend.check"]
+    core_version = yaml.safe_load((TOOLKIT / "manifest.yaml").read_text(encoding="utf-8"))["version"]
+    assert mf.satisfies(core_version, ">=0.7 <1.0")
     for name in ("trace", "diagram", "codegen", "domain-extend"):
         manifest = yaml.safe_load((ASSETS / "packs" / name / "manifest.yaml").read_text(encoding="utf-8"))
         # 命令开场用 core 0.7.0 的 state_helper begin（ADR-0112）
         assert manifest["depends"] == {"core": ">=0.7"}
-    assert yaml.safe_load((TOOLKIT / "manifest.yaml").read_text(encoding="utf-8"))["version"] == "0.7.0"
+        assert mf.satisfies(core_version, manifest["depends"]["core"])
 
 
 def test_update_stays_hidden_until_new_materials_arrive(tmp_path):

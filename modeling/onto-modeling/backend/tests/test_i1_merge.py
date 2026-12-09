@@ -20,7 +20,9 @@ OWNER = "employee_0001"
 
 def test_i1_command_entries_are_blocked_during_a_run(ab):
     client, _workspaces, project_id, root = ab
-    main_write(root, "reports/20261102-120000-all-rule.md", "# 规则检查报告\n\n## 错误\n\n- [ ] E-01 合成问题\n", "web: 报告")
+    main_write(root, "ontology/operation/synthetic_selected.md", "# synthetic_selected\n\n## 业务描述\n\n合成待修复操作\n")
+    main_write(root, "reports/20261102-120000-all-rule.md",
+               "# 规则检查报告\n\n## 错误\n\n- [ ] E-01 [[synthetic_selected]] 合成问题\n", "web: 报告")
     release = gate("/ontology-extract-object")
     run = start(client, project_id, **ONE)
     wait_until(lambda: "/ontology-extract-object" in AutoEngine.sent)
