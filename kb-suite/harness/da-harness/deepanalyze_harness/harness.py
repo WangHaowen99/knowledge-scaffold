@@ -46,6 +46,9 @@ from openjiuwen.harness_protocol import (
     McpTransport,
     ModelOption,
     ModelSelection,
+    OutputChannel,
+    OutputEvent,
+    OutputKind,
     ResumePolicy,
     ToolApprovalDecision,
     ToolApprovalRequest,
@@ -53,6 +56,7 @@ from openjiuwen.harness_protocol import (
     TurnEventKind,
     TurnResult,
     UserInputRequest,
+    json_value_to_builtin,
 )
 from openjiuwen.harness_providers.base import (
     PendingTurn,
@@ -62,7 +66,8 @@ from openjiuwen.harness_providers.base import (
 )
 
 from .bridge import McpBridge, passthrough
-from .config import DeepAnalyzeConfig
+from .config import DeepAnalyzeConfig, normalize_kb_ids
+from .full_content import MAX_TURN_ATTACHMENTS, ContentCancelled, ContentTooLarge, full_content, write_content
 from .mapping import DaItemTracker, DaTurnState, FileFetch, json_safe
 from .trust import DELEGATION_HEADER, TrustFailed, TurnIdentity, gateway_base
 
@@ -108,6 +113,14 @@ class _StreamBroken(Exception):
 
 class _FileRefused(Exception):
     """A pushed file was not fetched (engine refused it, or it is over the size cap)."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class _ScopeMissing(Exception):
+    """A knowledge-dependent task has no effective knowledge-base scope."""
 
 
 def _local_file_name(name: str) -> str | None:
@@ -185,6 +198,8 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._http: httpx.AsyncClient | None = None
         self._tenant_id = ""
         self._kb_ids: tuple[str, ...] = ()
+        self._metadata_kb_picks = False
+        self._kb_scope_source = "未选择"
         self._explicit_session_kb_picks = False
         self._host_session_id = ""
         self._task_id: str | None = None
@@ -200,6 +215,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._kb_catalog: tuple[float, tuple[str, ...]] | None = None
         self._items = DaItemTracker()  # workflow members, across turns
         self._files_dir: Path | None = None  # where pushed files land (host working directory)
+        self._current_event_id: str | None = None
         self._identity = TurnIdentity(
             actor=f"agent:{self.card.name}",
             principal=config.trust_principal,
@@ -207,6 +223,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             trust_url=config.trust_url,
             gateway_url=gateway_base(config.kb_gateway_url, config.kb_catalog_url),
             service_key=config.getenv(config.kb_catalog_key_env) if config.kb_catalog_key_env else "",
+            require_delegation=config.require_delegation,
             transport=transport,
         )
 
@@ -237,7 +254,8 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._host_session_id = str(context.host_session_id or "")
         self._explicit_session_kb_picks = str(context.agent_id or "").startswith("external_harness:")
         meta_kbs = context.metadata.get("kb_ids")
-        self._kb_ids = tuple(str(k) for k in meta_kbs) if isinstance(meta_kbs, (list, tuple)) else self._config.kb_ids
+        self._metadata_kb_picks = isinstance(meta_kbs, (list, tuple))
+        self._kb_ids = normalize_kb_ids(meta_kbs if self._metadata_kb_picks else self._config.kb_ids)
         restored = None
         if context.resume_policy is not ResumePolicy.NEW:
             restored = self._restored_checkpoint_data(context)
@@ -389,18 +407,23 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
     async def _turn_kbs(self, turn: PendingTurn, delegation: str = "") -> list[str]:
         override = turn.content.metadata.get("kb_ids") if turn.content.metadata else None
         if isinstance(override, (list, tuple)):
-            return [str(k) for k in override]
+            self._kb_scope_source = "本轮显式选择"
+            return list(normalize_kb_ids(override))
         picked = await self._picked_kbs()
-        if picked:
+        if picked is not None:
+            self._kb_scope_source = "会话选择" if picked else "会话显式清空"
             return picked
-        if self._kb_ids:
+        if self._metadata_kb_picks or self._kb_ids:
+            self._kb_scope_source = "专家或会话配置"
             return list(self._kb_ids)
         # In Swarm's main task conversation (agent_id="external_harness:..."), the composer
         # exposes an explicit knowledge-base picker. When the user has not picked any knowledge
         # base for the session, do NOT fall back to the full tenant catalog — leave kbIds empty
         # so DA/LF hides its knowledge tools instead of querying unpicked knowledge bases.
         if self._explicit_session_kb_picks:
+            self._kb_scope_source = "会话未选择"
             return []
+        self._kb_scope_source = "知识目录后备"
         return await self._catalog_kbs(delegation)
 
     async def _turn_delegation(self) -> str:
@@ -409,14 +432,32 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         await self._identity.bind(self._session_id, token)
         return token
 
-    async def _picked_kbs(self) -> list[str]:
-        """The knowledge bases picked under the composer for this Swarm session; [] when none or unknown.
+    async def _notice(self, turn: PendingTurn, text: str, *, key: str) -> None:
+        """Visible host text; never include credentials, raw payloads or endpoint URLs."""
+        await self._emit(OutputEvent(
+            output_id=f"{turn.turn_id}:notice:{key}", kind=OutputKind.TEXT,
+            content=f"【执行提示】{text}\n\n", channel=OutputChannel.SYSTEM,
+        ), turn=turn)
+
+    async def _effective_config_notice(self, turn: PendingTurn, kb_ids: list[str], delegation: str) -> None:
+        model = str(self._model_config.get("model") or "").strip()
+        # Model labels are host-owned display values; strip controls and bound event size.
+        model = "".join(ch for ch in model if ch >= " " and ch != "\x7f")[:120]
+        model_text = f"宿主指定模型 {model}" if model else "引擎默认模型（宿主未提供覆盖）"
+        identity = "用户委托已绑定" if delegation else "兼容模式，未建立用户委托"
+        await self._notice(
+            turn, f"{model_text}；知识范围：{len(kb_ids)} 个知识库（{self._kb_scope_source}）；{identity}。",
+            key="effective-config",
+        )
+
+    async def _picked_kbs(self) -> list[str] | None:
+        """Return saved picks, including [], or None when the saved scope is unknown.
 
         kb-gateway keeps native picks; older sessions can fall back to onto-hub. A folder
         pick narrows to its knowledge base: DA scopes by knowledge base only.
         """
         if not self._host_session_id:
-            return []
+            return None
         gateway = gateway_base(self._config.kb_gateway_url, self._config.kb_catalog_url)
         if gateway:
             key_env = self._config.kb_catalog_key_env or "KBS_MCP_KEY"
@@ -431,14 +472,20 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
                         f"{gateway}/v1/sessions/{quote(self._host_session_id, safe='')}/knowledge-context", headers=headers)
                 if response.status_code != 404:
                     response.raise_for_status()
-                    kbs = response.json().get("kbs") or []
-                    return list(dict.fromkeys(str(kb["kb_id"]) for kb in kbs if isinstance(kb, dict) and kb.get("kb_id")))
+                    kbs = response.json().get("kbs")
+                    if not isinstance(kbs, list):
+                        raise ValueError("invalid knowledge selection")
+                    return list(normalize_kb_ids(kb.get("kb_id") for kb in kbs if isinstance(kb, dict)))
             except (TrustFailed, httpx.HTTPError, ValueError, AttributeError) as exc:
+                if self._config.require_delegation:
+                    if isinstance(exc, TrustFailed):
+                        raise exc
+                    raise TrustFailed("无法确认当前用户的知识库选择，严格委托模式下任务未执行") from exc
                 logger.info("deepanalyze: no knowledge-base picks from gateway: %s", type(exc).__name__)
-                return []
+                return None
         hub = self._config.hub_url
         if not hub:
-            return []
+            return None
         key = self._config.getenv(self._config.hub_key_env)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
@@ -449,11 +496,17 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
                 response = await client.get(f"{hub}/v1/sessions/{quote(self._host_session_id, safe='')}/context",
                                             headers=headers)
                 response.raise_for_status()
-                kbs = response.json().get("kbs") or []
+                kbs = response.json().get("kbs")
+                if not isinstance(kbs, list):
+                    raise ValueError("invalid knowledge selection")
         except (TrustFailed, httpx.HTTPError, ValueError, AttributeError) as exc:
+            if self._config.require_delegation:
+                if isinstance(exc, TrustFailed):
+                    raise exc
+                raise TrustFailed("无法确认当前用户的知识库选择，严格委托模式下任务未执行") from exc
             logger.info("deepanalyze: no knowledge-base picks from onto-hub: %s", type(exc).__name__)
-            return []
-        return list(dict.fromkeys(str(kb["kb_id"]) for kb in kbs if isinstance(kb, dict) and kb.get("kb_id")))
+            return None
+        return list(normalize_kb_ids(kb.get("kb_id") for kb in kbs if isinstance(kb, dict)))
 
     async def _catalog_kbs(self, delegation: str = "") -> list[str]:
         """Every knowledge base of the tenant (of the user, with a delegation), from the catalog (cached briefly)."""
@@ -461,7 +514,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         if not url:
             return []
         cached = self._kb_catalog
-        if cached is not None and time.monotonic() - cached[0] < 30:
+        if not self._config.require_delegation and cached is not None and time.monotonic() - cached[0] < 30:
             return list(cached[1])
         key_env = self._config.kb_catalog_key_env
         headers = {"Authorization": f"Bearer {self._config.getenv(key_env)}"} if key_env else {}
@@ -471,8 +524,10 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
                 response = await client.get(url, headers=headers)
                 response.raise_for_status()
-                ids = tuple(str(kb["id"]) for kb in response.json().get("items", []) if kb.get("id"))
+                ids = normalize_kb_ids(kb.get("id") for kb in response.json().get("items", []) if isinstance(kb, dict))
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if self._config.require_delegation:
+                raise TrustFailed("无法读取当前用户可访问的知识库目录，严格委托模式下任务未执行") from exc
             logger.warning("deepanalyze knowledge-base catalog unavailable: %s", type(exc).__name__)
             return list(cached[1]) if cached else []
         self._kb_catalog = (time.monotonic(), ids)
@@ -490,6 +545,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         async for line in response.aiter_lines():
             if line == "":
                 if data_lines:
+                    self._current_event_id = event_id
                     if event_id:
                         self._last_event_id = event_id
                     raw = "\n".join(data_lines)
@@ -522,10 +578,14 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
     async def _open_run(self, turn: PendingTurn, text: str) -> httpx.Response:
         http = self._client()
         delegation = await self._turn_delegation()
+        kb_ids = await self._turn_kbs(turn, delegation)
+        if self._config.require_kb_scope and not kb_ids:
+            raise _ScopeMissing("此任务要求知识库范围，但当前没有选中或可用的知识库，任务未执行")
+        await self._effective_config_notice(turn, kb_ids, delegation)
         body: dict[str, Any] = {
             "sessionId": self._session_id,
             "input": text,
-            "scope": {"kbIds": await self._turn_kbs(turn, delegation)},
+            "scope": {"kbIds": kb_ids},
         }
         if self._runtime_mcp or self._model_config:
             runtime_cfg: dict[str, Any] = {
@@ -598,6 +658,8 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         self._last_event_id = None
         self._task_started.clear()
         attempts = 0
+        full_content_events: set[str] = set()
+        full_content_budget = {"attempts": 0, "bytes": 0}
 
         def finish(**kwargs: Any) -> tuple[TurnEventKind, TurnResult, DaTurnState]:
             kind, result = state.result(
@@ -609,6 +671,8 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             response = await self._open_run(turn, text)
         except TrustFailed as exc:
             return finish(failure=_error(str(exc), code="TRUST_REFUSED", category="auth_required"))
+        except _ScopeMissing as exc:
+            return finish(failure=_error(str(exc), code="KB_SCOPE_REQUIRED", category="config"))
         except httpx.HTTPStatusError as exc:
             return finish(failure=_http_error(exc, self.engine_name))
         except httpx.HTTPError as exc:
@@ -631,6 +695,10 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
                         if not await self._handle_ask(turn, state, data):
                             await self._cancel_task()
                         continue
+                    content_key = self._current_event_id
+                    if content_key is None or content_key not in full_content_events:
+                        if await self._preserve_full_content(turn, name, data, full_content_budget) and content_key:
+                            full_content_events.add(content_key)
                     for mapped in state.consume(name, data):
                         payload = mapped.payload
                         if isinstance(payload, FileFetch):
@@ -695,6 +763,64 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         except (httpx.HTTPError, ValueError):
             return None
 
+    async def _preserve_full_content(
+        self, turn: PendingTurn, event: str, data: dict[str, Any], budget: dict[str, int],
+    ) -> bool:
+        """Keep long display evidence in a bounded attachment, without changing engine input."""
+        content = full_content(event, data)
+        if content is None or turn.abort_requested:
+            return False
+        if budget["attempts"] >= MAX_TURN_ATTACHMENTS:
+            if budget["attempts"] == MAX_TURN_ATTACHMENTS:
+                await self._notice(turn, "本轮长内容附件已达到数量上限，后续完整内容不再保存，面板继续展示受限内容。",
+                                   key="full-content-count-limit")
+                budget["attempts"] += 1
+            return True
+        budget["attempts"] += 1
+        directory = self._files_dir
+        if directory is None:
+            await self._notice(turn, "长内容的面板展示受限，宿主未配置工作目录，完整内容未保存为附件。",
+                               key=f"full-content:{uuid.uuid4().hex}")
+            return True
+        name = f"{content.stem}-{uuid.uuid4().hex}{content.extension}"
+        part = directory / f".{name}.part"
+        try:
+            # Recheck the trusted workspace before writing; never accept an engine path.
+            if directory.resolve() != directory or not directory.is_dir():
+                raise OSError("workspace changed")
+            remaining = max(0, self._config.max_file_bytes - budget["bytes"])
+            size = await write_content(part, content, remaining, lambda: turn.abort_requested)
+            if turn.abort_requested:
+                return True
+            path = _publish(part, directory, name)
+            budget["bytes"] += size
+        except ContentCancelled:
+            return True
+        except ContentTooLarge:
+            await self._notice(turn, f"长内容的面板展示受限，完整附件超过本轮累计上限（{self._config.max_file_bytes} 字节），未保存。",
+                               key=f"full-content:{name}")
+            return True
+        except UnicodeError:
+            await self._notice(turn, "长内容的面板展示受限，完整附件包含无效文本编码，未保存；任务继续执行。",
+                               key=f"full-content:{name}")
+            return True
+        except OSError:
+            await self._notice(turn, "长内容的面板展示受限，完整附件保存失败，请检查宿主工作目录权限和可用空间。",
+                               key=f"full-content:{name}")
+            return True
+        finally:
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("deepanalyze full-content temporary cleanup failed")
+        await self._emit(ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="file", data={
+            "path": str(path), "name": path.name, "size": size,
+            "mime_type": content.mime_type, "title": content.title,
+        }), turn=turn, item_id=f"{turn.turn_id}:full-content:{name}")
+        await self._notice(turn, f"{content.title}超出面板展示范围，已保存为附件“{name}”，可下载核对。",
+                           key=f"full-content:{name}")
+        return True
+
     # -- pushed files --------------------------------------------------------
 
     def _engine_url(self, url: str) -> str | None:
@@ -709,31 +835,55 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         return parts.path + (f"?{parts.query}" if parts.query else "")
 
     async def _deliver_file(self, turn: PendingTurn, fetch: FileFetch) -> ItemLifecycleEvent | None:
-        """Fetch a pushed file into the working directory; the ``file`` item, or None (logged) when it stays on DA."""
+        """Fetch a file safely; report a delivery failure without failing the analysis turn."""
 
         directory = self._files_dir
-        if directory is None or turn.abort_requested:
+        if turn.abort_requested:
+            return None
+        if directory is None:
+            await self._file_feedback(turn, "FILE_WORKSPACE_MISSING", "宿主工作目录不可用，请配置工作目录后重试交付。")
             return None
         url, name = self._engine_url(fetch.download_url), _local_file_name(fetch.file_name)
-        if url is None or name is None:
-            logger.warning("deepanalyze pushed file not fetched: unusable name or download URL")
+        if url is None:
+            await self._file_feedback(turn, "FILE_ORIGIN_REFUSED", "下载地址不属于当前引擎，已拒绝下载，请检查产物交付配置。")
+            return None
+        if name is None:
+            await self._file_feedback(turn, "FILE_NAME_INVALID", "文件名无效，请由引擎重新生成产物。")
             return None
         part = directory / f".{name}.{uuid.uuid4().hex}.part"
         try:
             size, content_type = await self._download(url, part)
             path = await asyncio.to_thread(_publish, part, directory, name)
         except _FileRefused as exc:
-            logger.warning("deepanalyze pushed file %s not fetched: %s", name, exc)
+            await self._file_feedback(turn, exc.code, str(exc))
+            return None
+        except httpx.HTTPError:
+            await self._file_feedback(turn, "FILE_DOWNLOAD_FAILED", "下载请求失败，请检查引擎连接后重试交付。")
             return None
         except Exception as exc:  # noqa: BLE001 - a file DA could not hand over must not fail the turn
-            logger.warning("deepanalyze pushed file %s not fetched: %s", name, type(exc).__name__)
+            logger.warning("deepanalyze pushed file publish failed: %s", type(exc).__name__)
+            await self._file_feedback(turn, "FILE_PUBLISH_FAILED", "文件无法保存到宿主工作目录，请检查目录权限及可用空间后重试交付。")
             return None
         finally:
-            part.unlink(missing_ok=True)
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("deepanalyze pushed file temporary cleanup failed")
         mime = fetch.mime_type or content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         return ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="file", data={
             "path": str(path), "name": path.name, "size": size, "mime_type": mime, "title": fetch.title,
         })
+
+    async def _file_feedback(self, turn: PendingTurn, code: str, message: str) -> None:
+        """Use the host's supported text output; never expose a URL, secret or engine path."""
+        from openjiuwen.harness_protocol import OutputChannel, OutputEvent, OutputKind, OutputOperation
+
+        logger.warning("deepanalyze pushed file not fetched: %s (%s)", code, message)
+        await self._emit(OutputEvent(
+            output_id=f"file-delivery-{uuid.uuid4().hex}", kind=OutputKind.TEXT,
+            operation=OutputOperation.SNAPSHOT, channel=OutputChannel.SYSTEM,
+            content=f"\n【文件未交付：{code}】{message}分析任务将继续；请勿将分析完成视为文件已交付。\n",
+        ), turn=turn)
 
     async def _download(self, url: str, part: Path) -> tuple[int, str]:
         http = self._client()
@@ -741,18 +891,21 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         response = await http.send(http.build_request("GET", url, timeout=self._stream_timeout()), stream=True)
         try:
             if response.status_code == 404:
-                raise _FileRefused("HTTP 404 (engine without the session output download route?)")
+                raise _FileRefused("HTTP 404：引擎没有找到产物，请检查下载接口及文件是否仍然保留。", code="FILE_NOT_FOUND")
             if response.status_code >= 400:
-                raise _FileRefused(f"HTTP {response.status_code}")
+                raise _FileRefused(f"引擎拒绝下载（HTTP {response.status_code}），请检查产物访问权限后重试。",
+                                   code="FILE_HTTP_REFUSED")
             declared = response.headers.get("content-length")
             if declared and declared.isdigit() and int(declared) > limit:
-                raise _FileRefused(f"larger than {limit} bytes")
+                raise _FileRefused(f"文件超过本次交付上限（{limit} 字节），请调整受控上限或采用其他授权下载方式。",
+                                   code="FILE_TOO_LARGE")
             size = 0
             with part.open("xb") as out:
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
                     if size > limit:
-                        raise _FileRefused(f"larger than {limit} bytes")
+                        raise _FileRefused(f"文件超过本次交付上限（{limit} 字节），请调整受控上限或采用其他授权下载方式。",
+                                           code="FILE_TOO_LARGE")
                     out.write(chunk)
             return size, response.headers.get("content-type", "").split(";")[0].strip()
         finally:
@@ -789,17 +942,12 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         question = str(data.get("question") or "")
         options = _option_labels(data.get("options"))
         asked = [q for q in (data.get("questions") or []) if isinstance(q, dict) and str(q.get("question") or "")]
-        if len(asked) > 1:
-            # several questions in one card: list each with its own choices, the user answers them by number
-            question = "\n".join(
-                f"{i}. {q['question']}" + (f"（可选：{'、'.join(_option_labels(q.get('options')))}）"
-                                           if _option_labels(q.get("options")) else "")
-                for i, q in enumerate(asked, start=1)) + "\n请按序号逐个回答。"
-            options = []
         tool_call_id = data.get("toolCallId")
         request_id = f"{state.task_id}:{state.seg}:ask:{state.asks}"
         caps = self._context.host_capabilities if self._context else frozenset()
         if data.get("kind") == PERMISSION_KIND:
+            tool_label = "".join(ch for ch in str(data.get("toolName") or "unknown")
+                                 if ch.isalnum() or ch in "_-.:")[:80] or "unknown"
             if self._is_host_tool(str(data.get("toolName") or "")):
                 # The host mounted this MCP server for DA itself (e.g. a team's
                 # coordination tools); DA's default policy still asks, but there
@@ -820,10 +968,40 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
                 if response is None or response.decision is ToolApprovalDecision.ABORT:
                     return False
                 allow = response.decision in (ToolApprovalDecision.ALLOW, ToolApprovalDecision.ALLOW_FOR_SESSION)
+                if not allow:
+                    await self._notice(turn, f"工具 {tool_label} 的本次调用已被用户拒绝，已向引擎返回拒绝。",
+                                       key=f"approval:{request_id}")
                 return await self._answer(state, ALLOW_ANSWER if allow else DENY_ANSWER, tool_call_id)
             # No approval channel: never grant on the user's behalf.
+            await self._notice(
+                turn, f"宿主没有可用的工具审批通道，工具 {tool_label} 的本次调用未获授权，已向引擎返回拒绝。"
+                "请在支持审批的任务入口重试，或联系管理员检查交互配置。",
+                key=f"approval:{request_id}",
+            )
             return await self._answer(state, DENY_ANSWER, tool_call_id)
         if HostCapability.USER_INPUT in caps and self._has_host_interactions():
+            if len(asked) > 1:
+                answers = []
+                for index, item in enumerate(asked, start=1):
+                    response = await self._request_interaction(UserInputRequest(
+                        request_id=f"{request_id}:q:{index}",
+                        prompt=f"第 {index}/{len(asked)} 题：{item['question']}",
+                        provider_session_id=self._session_id,
+                        turn_id=turn.turn_id,
+                        choices=tuple(_option_labels(item.get("options"))),
+                    ))
+                    if response is None or response.status is not InteractionResponseStatus.COMPLETED:
+                        return False
+                    content = json_value_to_builtin(response.content)
+                    if content is None or (isinstance(content, str) and not content.strip()):
+                        return False
+                    answer = content if isinstance(content, str) else json.dumps(json_safe(content), ensure_ascii=False)
+                    answers.append(f"{index}. {answer}")
+                # DA accepts one answer for the original interrupt. Never submit a partial form.
+                return await self._answer(state, "\n".join(answers), tool_call_id)
+            if not question and asked:
+                question = str(asked[0]["question"])
+                options = _option_labels(asked[0].get("options"))
             response = await self._request_interaction(UserInputRequest(
                 request_id=request_id,
                 prompt=question,
@@ -833,7 +1011,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
             ))
             if response is None or response.status is not InteractionResponseStatus.COMPLETED:
                 return False
-            content = response.content
+            content = json_value_to_builtin(response.content)
             answer = content if isinstance(content, str) else json.dumps(json_safe(content), ensure_ascii=False)
             return await self._answer(state, answer, tool_call_id)
         return await self._answer(state, self._config.unanswered_reply, tool_call_id)

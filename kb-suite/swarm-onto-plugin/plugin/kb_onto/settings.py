@@ -63,14 +63,16 @@ class Settings:
             raise RuntimeError("settings source unavailable")
         return result["body"]
 
-    async def view(self, principal: str) -> dict:
+    async def view(self, principal: str, *, agents_only: bool = False) -> dict:
         user = await self._user(principal)
         env, saved = self.environment(), self._read(user)
         hub_agents, hub_shared, kbs = None, None, None
-        requests = [("kbs", self._get(principal, "kb", "/v1/kbs"))]
+        # The task switcher must not wait for unrelated knowledge and datasource statistics.
+        requests = [] if agents_only else [("kbs", self._get(principal, "kb", "/v1/kbs"))]
         if env["ontology"]:
-            requests += [("agents", self._get(principal, "hub", "/v1/agents")),
-                         ("shared", self._get(principal, "hub", "/v1/shared-settings"))]
+            requests.append(("agents", self._get(principal, "hub", "/v1/agents")))
+            if not agents_only:
+                requests.append(("shared", self._get(principal, "hub", "/v1/shared-settings")))
         answers = await asyncio.gather(*(r[1] for r in requests), return_exceptions=True)
         found = {name: None if isinstance(answer, BaseException) else answer
                  for (name, _), answer in zip(requests, answers)}
@@ -86,6 +88,8 @@ class Settings:
                            "available": available,
                            "enabled": available and saved.get(agent_id, remote.get("enabled", True)) is not False,
                            "status": "" if available else ("暂未启用" if not env["ontology"] else "服务暂不可用")})
+        if agents_only:
+            return {"agents": agents, "ontology_enabled": env["ontology"]}
         shared = hub_shared or {}
         knowledge = shared.get("knowledge") or {}
         return {"agents": agents, "model": {"name": env["model"], "deepanalyze": os.getenv("DA_MODEL_NAME", "")},

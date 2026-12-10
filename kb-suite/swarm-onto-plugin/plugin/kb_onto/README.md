@@ -18,7 +18,7 @@
   - `plugin.kb_onto.request {service: hub|data|kb, method, path, query?, body?, if_match?}` → `{status, body, headers}`。`path` 只放行各服务契约里的前缀（`kb` 只读，前缀 `/v1/kbs`），其余回 403；上游的错误按原样放在 `status`、`body` 里；`text/*` 的 `body` 是字符串，二进制是 `{base64, content_type}`（8 MB 以内）；`headers` 只带 `etag`、`x-package-digest`、`x-entry-id`（百分号编码解开后的原文）、`content-type`。
   - `plugin.kb_onto.knowledge_context {session_id, method: GET|PUT, body?: {kbs}}`：当前用户的独立会话知识选择，只接受知识库引用；不提供本体包写入。
   - `plugin.kb_onto.whoami` → `{user, name, roles}`（没有可信层时是 `local`）。
-  - `plugin.kb_onto.settings`：本地部署状态、智能体版本和共用设置。独立 DeepAnalyze 不依赖 onto-hub，知识库数量按当前账号权限查询。
+  - `plugin.kb_onto.settings {agents_only?: boolean}`：默认返回本地部署状态、智能体版本和共用设置，知识库数量按当前账号权限查询。任务页传 `agents_only: true` 时只返回 `agents`、`ontology_enabled`，跳过知识库数量和共用设置查询；独立 DeepAnalyze 不依赖 onto-hub，身份校验和智能体启停判断照常执行。
   - `plugin.kb_onto.agent_toggle {id, enabled}`：通过宿主专家包接口启停镜像内固定的三个智能体，持久化实例选择；建模、消费服务未启用时拒绝开启。
   - `plugin.kb_onto.rsi_start {name, target_agent, package: {id, version}, optimization_id, dataset: {cases}}` → `{task_id, name}`：题集写到 RSI 题集根目录的 `kb-onto/` 下；经 AgentServer 调 `rsi.task.create`（HARNESS、`llm_as_judge`、3 轮、优化模型用 Swarm 默认模型、`target_agent_template`、`target_agent_metadata.session_context.package` 锁定这个版本）；记到 onto-hub `POST /v1/packages/{pid}/optimizations/{oid}/rsi-task`；再 `rsi.training.start`。
   - `plugin.kb_onto.rsi_status {task_id}` → `{task_id, state, name?, iteration?, max_iterations?, best_score?, baseline?, failure_reason?}`（`rsi.task.get` + `rsi.report.get`）。
@@ -44,6 +44,8 @@
 | `SWARM_TRUST_URL` | 可选，可信层发令牌的地址，默认 `http://127.0.0.1:${FRONTEND_PORT:-5173}` |
 
 任务页的执行引擎与普通专家分别保存。选中 DeepAnalyze 后再选知识库问答等普通专家，会保留 DeepAnalyze 执行引擎，并同时显示引擎和专家标签；移除普通专家只移除其配置。首轮开始后外部引擎与专家组合保持锁定，切换组合需新建会话。
+
+新建任务的引擎切换条在配置返回前只显示 Jiuwen，随后显示已启用的可选引擎，避免建模、消费等停用入口短暂闪现。切换条使用精简配置请求，不等待知识库统计；设置页继续读取完整配置，启停变更会同步更新切换条。
 
 Jiuwen、DeepAnalyze 输入框的知识库选择器独立于本体服务，选择通过 `plugin.kb_onto.knowledge_context` 保存在 kb-gateway 的会话知识库上下文中，首次发送前也会保存草稿。建模、消费继续使用 onto-hub 原有会话上下文和 `ontology_enabled` 开关，本体包、连接器及版本锁定逻辑不变。
 

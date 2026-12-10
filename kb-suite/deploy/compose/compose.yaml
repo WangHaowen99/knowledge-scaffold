@@ -129,10 +129,14 @@ services:
       KBS_MCP_URL: http://kb-gateway:8080/mcp/
       DA_BASE_URL: http://da-engine:8192
       DA_TENANT_ID: ${DA_TENANT_ID:-default}
-      # DA 作为团队成员时：检索范围取租户下全部知识库；团队 MCP 经本容器桥接给 DA
+      # DA 团队成员优先读取任务选库；没有已保存选择时才使用用户可见目录；团队 MCP 经本容器桥接
       DA_KB_CATALOG_URL: http://kb-gateway:8080/v1/kbs
       DA_KB_CATALOG_KEY_ENV: KBS_MCP_KEY
       DA_MCP_BRIDGE_HOST: swarm
+      # 登录隔离开启时默认禁止无用户委托执行；知识库依赖策略可按专家/任务单独开启
+      DA_REQUIRE_DELEGATION: ${DA_REQUIRE_DELEGATION:-${KBS_TRUST_MODE:-off}}
+      DA_REQUIRE_KB_SCOPE: ${DA_REQUIRE_KB_SCOPE:-false}
+      DA_MAX_FILE_BYTES: ${DA_MAX_FILE_BYTES:-104857600}
       # 第二个引擎 Loop Forest（lf-engine），provider 与 DA 共用实现，变量前缀 LF_
       LF_BASE_URL: http://lf-engine:8193
       LF_TENANT_ID: ${DA_TENANT_ID:-default}
@@ -140,6 +144,9 @@ services:
       LF_KB_CATALOG_URL: http://kb-gateway:8080/v1/kbs
       LF_KB_CATALOG_KEY_ENV: KBS_MCP_KEY
       LF_MCP_BRIDGE_HOST: swarm
+      LF_REQUIRE_DELEGATION: ${LF_REQUIRE_DELEGATION:-${KBS_TRUST_MODE:-off}}
+      LF_REQUIRE_KB_SCOPE: ${LF_REQUIRE_KB_SCOPE:-false}
+      LF_MAX_FILE_BYTES: ${LF_MAX_FILE_BYTES:-104857600}
       SWARM_MODEL_NAME: ${SWARM_MODEL_NAME:-qwen-plus}
       # 写进 config.yaml 的 models.defaults（configure_swarm.py），同样的资料每次给出同样的结论；置空则用模型自身缺省
       SWARM_TEMPERATURE: ${SWARM_TEMPERATURE-0.1}

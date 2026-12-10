@@ -1,0 +1,736 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts b/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
+--- a/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
+@@ -491,7 +491,7 @@
+   | { kind: 'message'; message: Message; terminalError?: true }
+   | { kind: 'tool_call'; at: string; payload: Record<string, unknown> }
+   | { kind: 'tool_result'; at: string; payload: Record<string, unknown> }
+-  | { kind: 'usage_summary'; at: string; usage: UsageSummary; tokenUsageSnapshot: SessionTokenUsageSnapshot | null }
++  | { kind: 'usage_summary'; at: string; usage: UsageSummary; tokenUsageSnapshot: SessionTokenUsageSnapshot | null; externalHarnessRequestId?: string }
+   | { kind: 'context_usage'; at: string; payload: Record<string, unknown> }
+   | { kind: 'file_items'; at: string; files: FileDownloadItem[] }
+   | { kind: 'team_member'; at: string; payload: { event: Record<string, unknown> } }
+@@ -1200,14 +1200,18 @@
+       noticeType !== 'requested_team_size'
+       && noticeType !== 'team_quota'
+       && noticeType !== 'team_teammate_quota'
++      && noticeType !== 'external_harness'
+     ) {
+       return null;
+     }
+     const noticeContent = pickFirstString(noticePayload, ['content', 'message', 'text'])
+       ?? (typeof record.content === 'string' ? record.content : '');
+     if (!noticeContent.trim()) return null;
+-    const noticeId = pickFirstString(record, ['id', 'message_id'])
+-      ?? `notice-${noticeType}-${sessionId}-${at}`;
++    const stableNoticeId = pickFirstString(noticePayload, ['notice_id'])
++      ?? pickFirstString(record, ['notice_id']);
++    const noticeId = stableNoticeId
++      ? `notice-${noticeType}-${stableNoticeId}`
++      : (pickFirstString(record, ['id', 'message_id']) ?? `notice-${noticeType}-${sessionId}-${at}`);
+     return {
+       kind: 'message',
+       message: {
+@@ -1358,12 +1362,16 @@
+       ? recordCompletedAtMs
+       : parseTimestampToMs(payload.completed_at);
+     const completedAt = timestampMsToIso(completedAtMs);
++    const externalHarnessRequestId = pickFirstString(payload, ['external_harness_request_id'])
++      ?? pickFirstString(record, ['external_harness_request_id']);
+     return {
+       kind: 'message',
+       message: {
+         id,
+         role: 'assistant',
+-        outputOrder: readOutputOrder(record) ?? readOutputOrder(payload),
++        outputOrder: externalHarnessRequestId
++          ? { requestId: externalHarnessRequestId, sequence: (readOutputOrder(record) ?? readOutputOrder(payload))?.sequence ?? 0 }
++          : readOutputOrder(record) ?? readOutputOrder(payload),
+         outputPhaseId: typeof record.output_phase_id === 'string' ? record.output_phase_id : undefined,
+         content,
+         timestamp: at,
+@@ -1431,6 +1439,8 @@
+         kind: 'usage_summary',
+         at,
+         usage,
++        externalHarnessRequestId: pickFirstString(payload, ['external_harness_request_id'])
++          ?? pickFirstString(record, ['external_harness_request_id']),
+         tokenUsageSnapshot: sessionTokenUsageSnapshotForHistory(payload.session_usage, sessionId, subagentId),
+       };
+     }
+@@ -1912,6 +1922,13 @@
+   for (const e of entries) {
+     if (e.kind === 'ask_user_closed') continue;
+     if (e.kind === 'message') {
++      if (e.message.role === 'system' && e.message.id.startsWith('notice-external_harness-')) {
++        const previous = messages.findIndex((message) => message.id === e.message.id);
++        if (previous >= 0) {
++          messages[previous] = e.message;
++          continue;
++        }
++      }
+       messages.push(e.message);
+       continue;
+     }
+@@ -1950,7 +1967,8 @@
+         tokenUsageSnapshot = e.tokenUsageSnapshot;
+       }
+       for (let i = messages.length - 1; i >= 0; i -= 1) {
+-        if (messages[i].role === 'assistant') {
++        if (messages[i].role === 'assistant'
++          && (!e.externalHarnessRequestId || messages[i].outputOrder?.requestId === e.externalHarnessRequestId)) {
+           messages[i] = { ...messages[i], usageSummary: e.usage };
+           break;
+         }
+diff --git a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+--- a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
++++ b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+@@ -4224,7 +4224,13 @@
+         useChatStore.getState().clearStreamSplit(sessionId);
+ 
+         const agentTemplateName = readAgentTemplateName(payload);
+-        const agentIdentityPatch = agentTemplateName ? { agentTemplateName } : {};
++        const externalHarnessRequestId = pickString(payload.external_harness_request_id);
++        const agentIdentityPatch = {
++          ...(agentTemplateName ? { agentTemplateName } : {}),
++          ...(externalHarnessRequestId ? {
++            outputOrder: { requestId: externalHarnessRequestId, sequence: readOutputOrder(payload)?.sequence ?? 0 },
++          } : {}),
++        };
+ 
+         const streamId = currentStreamId;
+         const preferredSegmentId =
+@@ -5397,7 +5403,8 @@
+         if (!content) return;
+         const noticeType = pickString(payload.notice_type, payload.type) || 'notice';
+         const requestId = getPayloadRequestId(payload) || generateUuidV4();
+-        const messageId = `notice-${noticeType}-${requestId}`;
++        const noticeId = pickString(payload.notice_id) || requestId;
++        const messageId = `notice-${noticeType}-${noticeId}`;
+         const chatState = useChatStore.getState();
+         const existing = chatState.getRuntime(sessionId)?.messages.find((message) => message.id === messageId);
+         if (existing) {
+@@ -6256,8 +6263,17 @@
+         const runtime = useChatStore.getState().getRuntime(sessionId);
+         const currentStreamId = runtime?.currentStreamId;
+         const messages = runtime?.messages ?? [];
+-        let targetId = currentStreamId;
+-        if (!targetId) {
++        const externalHarnessRequestId = pickString(payload.external_harness_request_id);
++        let targetId = externalHarnessRequestId ? undefined : currentStreamId;
++        if (externalHarnessRequestId) {
++          for (let i = messages.length - 1; i >= 0; i--) {
++            if (messages[i].role === 'assistant'
++              && messages[i].outputOrder?.requestId === externalHarnessRequestId) {
++              targetId = messages[i].id;
++              break;
++            }
++          }
++        } else if (!targetId) {
+           for (let i = messages.length - 1; i >= 0; i--) {
+             if (messages[i].role === 'assistant') {
+               targetId = messages[i].id;
+diff --git a/jiuwenswarm/channels/web/frontend/tests/externalHarnessNotice.test.mjs b/jiuwenswarm/channels/web/frontend/tests/externalHarnessNotice.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/externalHarnessNotice.test.mjs
+@@ -0,0 +1,65 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import test from 'node:test';
++
++// Execute the production callback/restore branch with synthetic store records;
++// no browser, network, model or project dependencies are required.
++const hookSource = readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8');
++const callbackSource = hookSource.split("webClient.on('chat.notice', ({ payload }) => {")[1]
++  .split("\n      }),")[0];
++const historySource = readFileSync(new URL('../src/features/historyRestore.ts', import.meta.url), 'utf8');
++const restoreSource = historySource.split("  if (eventType === 'chat.notice') {")[1]
++  .split('\n  if (!ALLOWED_ASSISTANT_EVENT_TYPES')[0].trim().replace(/\}$/, '');
++const pickString = (...values) => values.find((value) => typeof value === 'string' && value.trim());
++const pickFirstString = (record, keys) => pickString(...keys.map((key) => record[key]));
++
++test('same-request external notices remain independent and replay updates only their own record', () => {
++  const messages = [];
++  const state = {
++    getRuntime: () => ({ messages }),
++    addMessage: (_session, message) => messages.push(message),
++    updateMessage: (_session, id, patch) => Object.assign(messages.find((message) => message.id === id), patch),
++  };
++  const callback = new Function('payload', 'resolveEventSessionId', 'shouldDropDuplicatedEvent', 'pickString',
++    'getPayloadRequestId', 'generateUuidV4', 'useChatStore', 'normalizeEventTimestampIso', callbackSource);
++  const emit = (payload) => callback({ session_id: 'synthetic-session', request_id: 'same-request',
++    notice_type: 'external_harness', ...payload }, (value) => value.session_id, () => false, pickString,
++    (value) => value.request_id, () => 'synthetic-random', { getState: () => state }, () => '2026-12-09T00:00:00Z');
++  emit({ notice_id: 'configuration', content: 'Synthetic configuration' });
++  emit({ notice_id: 'file-failure', content: 'Synthetic failure' });
++  emit({ notice_id: 'configuration', content: 'Synthetic configuration updated' });
++  assert.equal(messages.length, 2);
++  assert.deepEqual(messages.map((message) => message.role), ['system', 'system']);
++  assert.equal(messages[0].content, 'Synthetic configuration updated');
++  assert.equal(messages[1].content, 'Synthetic failure');
++});
++
++test('history restores multiple notices beside the answer with stable live message IDs', () => {
++  const restore = new Function('record', 'buildEventPayloadForRecord', 'pickFirstString', 'sessionId', 'at', restoreSource);
++  const messages = ['configuration', 'file-failure'].map((noticeId) => restore({
++    event_type: 'chat.notice', notice_type: 'external_harness', notice_id: noticeId,
++    content: `Synthetic ${noticeId}`, id: `stored-${noticeId}`,
++  }, (record) => record, pickFirstString, 'synthetic-session', '2026-12-09T00:00:00Z').message);
++  messages.push({ role: 'assistant', content: 'Synthetic final answer' });
++  assert.deepEqual(messages.map((message) => message.id).slice(0, 2), [
++    'notice-external_harness-configuration', 'notice-external_harness-file-failure',
++  ]);
++  assert.equal(messages.length, 3);
++  assert.equal(messages[2].content, 'Synthetic final answer');
++  assert.equal(restore({ event_type: 'chat.notice', notice_type: 'transient', content: 'temporary' },
++    (record) => record, pickFirstString, 'synthetic-session', 'synthetic-time'), null);
++});
++
++test('history keeps the latest snapshot of a replayed external notice', () => {
++  const messageBranch = historySource.split("    if (e.kind === 'message') {")[1]
++    .split("    if (e.kind === 'pending_question')")[0].trim().replace(/\}$/, '');
++  const collect = new Function('entries', `const messages = []; for (const e of entries) { ${messageBranch} } return messages;`);
++  const messages = collect([
++    { message: { id: 'notice-external_harness-demo', role: 'system', content: 'Synthetic initial notice' } },
++    { message: { id: 'answer', role: 'assistant', content: 'Synthetic final answer' } },
++    { message: { id: 'notice-external_harness-demo', role: 'system', content: 'Synthetic updated notice' } },
++  ]);
++  assert.equal(messages.length, 2);
++  assert.equal(messages[0].content, 'Synthetic updated notice');
++  assert.equal(messages[1].content, 'Synthetic final answer');
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/externalHarnessUsage.test.mjs b/jiuwenswarm/channels/web/frontend/tests/externalHarnessUsage.test.mjs
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/externalHarnessUsage.test.mjs
+@@ -0,0 +1,95 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import test from 'node:test';
++
++// Run the actual production identity and selection branches with synthetic stores.
++// These cases need no browser, service, project dependencies or model calls.
++const hookSource = readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8');
++const historySource = readFileSync(new URL('../src/features/historyRestore.ts', import.meta.url), 'utf8');
++const usageSource = hookSource.split("webClient.on('chat.usage_summary', ({ payload }) => {")[1]
++  .split('\n      }),')[0].replace('payload.usage as UsageSummary | undefined', 'payload.usage');
++const finalIdentitySource = hookSource.split("webClient.on('chat.final', ({ payload }) => {")[1]
++  .split('        const agentTemplateName = readAgentTemplateName(payload);')[1]
++  .split('        const streamId = currentStreamId;')[0];
++const finalIdentity = new Function('payload', 'pickString', 'readOutputOrder', 'agentTemplateName',
++  `${finalIdentitySource} return agentIdentityPatch;`);
++const pickString = (...values) => values.find((value) => typeof value === 'string' && value.trim());
++const readOutputOrder = (payload) => payload.output_order
++  ? { requestId: payload.output_order.request_id, sequence: payload.output_order.sequence } : undefined;
++const summaryCallback = new Function('payload', 'resolveEventSessionId', 'useSessionStore', 'useChatStore',
++  'pickString', 'console', usageSource);
++
++function emitUsage(messages, payload, currentStreamId) {
++  const assigned = [];
++  const state = {
++    getRuntime: () => ({ messages, currentStreamId }),
++    setUsageSummary: (_session, id, usage) => {
++      assigned.push(id);
++      messages.find((message) => message.id === id).usageSummary = usage;
++    },
++  };
++  summaryCallback({ session_id: 'synthetic-session', usage: { total_tokens: 13 }, ...payload },
++    (value) => value.session_id, { getState: () => ({ receiveSessionTokenUsage() {} }) },
++    { getState: () => state }, pickString, { log() {} });
++  return assigned;
++}
++
++test('a final answer without deltas owns its usage instead of the previous answer', () => {
++  const messages = [{ id: 'old', role: 'assistant', content: 'Synthetic previous answer' }];
++  const identity = finalIdentity({ external_harness_request_id: 'turn-current' }, pickString, readOutputOrder, 'expert-demo');
++  messages.push({ id: 'current', role: 'assistant', content: 'Synthetic final only', ...identity });
++  assert.deepEqual(emitUsage(messages, { external_harness_request_id: 'turn-current' }), ['current']);
++  assert.equal(messages[0].usageSummary, undefined);
++  assert.equal(messages[1].usageSummary.total_tokens, 13);
++});
++
++test('late external usage does not attach to the next active stream', () => {
++  const messages = [
++    { id: 'current', role: 'assistant', outputOrder: { requestId: 'turn-current', sequence: 1 } },
++    { id: 'next', role: 'assistant', outputOrder: { requestId: 'turn-next', sequence: 1 } },
++  ];
++  assert.deepEqual(emitUsage(messages, { external_harness_request_id: 'turn-current' }, 'next'), ['current']);
++  assert.equal(messages[1].usageSummary, undefined);
++});
++
++test('an empty or missing answer does not assign external usage to an unrelated message', () => {
++  const messages = [{ id: 'old', role: 'assistant', outputOrder: { requestId: 'turn-old', sequence: 1 } }];
++  assert.deepEqual(emitUsage(messages, { external_harness_request_id: 'turn-current' }, 'old'), []);
++  assert.equal(messages[0].usageSummary, undefined);
++});
++
++test('native usage retains current-stream and latest-assistant selection', () => {
++  const messages = [{ id: 'first', role: 'assistant' }, { id: 'last', role: 'assistant' }];
++  assert.deepEqual(emitUsage(messages, {}, 'first'), ['first']);
++  assert.deepEqual(emitUsage(messages, {}), ['last']);
++});
++
++test('history restoration matches external usage to its request and ignores absent answers', () => {
++  const historyUsageBranch = historySource.split("    if (e.kind === 'usage_summary') {")[1]
++    .split("    if (e.kind === 'context_usage')")[0].trim().replace(/\}$/, '');
++  const restoreUsage = new Function('entries', 'messages',
++    `let tokenUsageSnapshot = null; for (const e of entries) { ${historyUsageBranch} } return messages;`);
++  const messages = [
++    { id: 'old', role: 'assistant', outputOrder: { requestId: 'turn-old', sequence: 1 } },
++    { id: 'current', role: 'assistant', outputOrder: { requestId: 'turn-current', sequence: 1 } },
++    { id: 'next', role: 'assistant', outputOrder: { requestId: 'turn-next', sequence: 1 } },
++  ];
++  restoreUsage([
++    { externalHarnessRequestId: 'turn-current', usage: { total_tokens: 13 } },
++    { externalHarnessRequestId: 'turn-missing', usage: { total_tokens: 99 } },
++  ], messages);
++  assert.equal(messages[0].usageSummary, undefined);
++  assert.equal(messages[1].usageSummary.total_tokens, 13);
++  assert.equal(messages[2].usageSummary, undefined);
++});
++
++test('history final records retain external request identity without changing native ordering', () => {
++  const finalSource = historySource.split("  if (eventType === 'chat.final') {")[2]
++    .split("  if (eventType === 'chat.tool_call')")[0];
++  const orderExpression = finalSource.split('        outputOrder: ')[1].split(',\n        outputPhaseId:')[0];
++  const restoredOrder = new Function('externalHarnessRequestId', 'readOutputOrder', 'record', 'payload',
++    `return ${orderExpression};`);
++  assert.deepEqual(restoredOrder('turn-current', readOutputOrder, {}, {}), { requestId: 'turn-current', sequence: 0 });
++  const native = { output_order: { request_id: 'native-turn', sequence: 7 } };
++  assert.deepEqual(restoredOrder(undefined, readOutputOrder, native, {}), { requestId: 'native-turn', sequence: 7 });
++});
+diff --git a/jiuwenswarm/common/todo_snapshot.py b/jiuwenswarm/common/todo_snapshot.py
+--- a/jiuwenswarm/common/todo_snapshot.py
++++ b/jiuwenswarm/common/todo_snapshot.py
+@@ -19,6 +19,8 @@
+ from __future__ import annotations
+ 
+ import json
++import os
++import tempfile
+ from pathlib import Path
+ from typing import Any
+ 
+@@ -190,6 +192,23 @@
+     if not sid:
+         return []
+ 
++    # External engines do not write DeepAgent's workspace todo.json.
++    from jiuwenswarm.server.runtime.session.session_metadata import get_session_metadata
++    from jiuwenswarm.server.runtime.session.session_history import resolve_session_dir
++
++    directory, error = resolve_session_dir(sid)
++    if error or directory is None:
++        return []
++    try:
++        metadata = get_session_metadata(sid, enable_writeback=False) or {}
++    except (OSError, ValueError):
++        # An unreadable binding cannot safely select a native/external snapshot.
++        return []
++    binding = metadata.get("session_runtime_binding") if isinstance(metadata, dict) else None
++    if isinstance(binding, dict) and binding.get("kind") == "external_harness":
++        target = directory / "external_harness_todos.json"
++        return [] if target.is_symlink() else (_load_todo_json(target) or [])
++
+     for path in todo_snapshot_candidate_paths(
+         sid,
+         project_dir=project_dir,
+@@ -200,3 +219,28 @@
+         if loaded is not None:
+             return loaded
+     return []
++
++
++def save_external_todo_snapshot(session_id: str, todos: list[dict[str, Any]]) -> None:
++    """Save a validated provider plan under the host-owned Session directory."""
++    from jiuwenswarm.server.runtime.session import lifecycle
++    from jiuwenswarm.server.runtime.session.session_history import resolve_session_dir
++
++    directory, error = resolve_session_dir(session_id)
++    if error or directory is None:
++        raise ValueError("invalid session_id")
++    with lifecycle.resource_lock("session", session_id):
++        lifecycle.write_guard(session_id)
++        directory.mkdir(parents=True, exist_ok=True)
++        target = directory / "external_harness_todos.json"
++        # Refuse an existing symlink rather than loading another Session's state.
++        if target.is_symlink():
++            raise ValueError("invalid snapshot target")
++        fd, temporary = tempfile.mkstemp(prefix=".external-todos-", suffix=".tmp", dir=directory)
++        try:
++            with os.fdopen(fd, "w", encoding="utf-8") as stream:
++                json.dump(format_todos_for_frontend(todos), stream, ensure_ascii=False)
++            os.replace(temporary, target)
++        finally:
++            if os.path.exists(temporary):
++                os.unlink(temporary)
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/external_harness_helpers.py
+@@ -2133,6 +2133,7 @@
+         return
+ 
+     has_streamed_answer = False
++    latest_usage: dict[str, Any] | None = None
+     receipt_turn_id = None if receipt is None else receipt.turn_id
+     # Input steered into this turn (steer_external_harness) and not yet answered.
+     boundaries: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+@@ -2199,10 +2200,17 @@
+                         yield output_phase()
+                     yield _response_chunk(
+                         request,
+-                        {"event_type": "chat.final", "content": content},
+-                        complete=True,
+-                        runtime_completion="completed",
++                        {"event_type": "chat.final", "content": content,
++                         **({"external_harness_request_id": request.request_id} if latest_usage is not None else {})},
++                        complete=latest_usage is None,
++                        runtime_completion="completed" if latest_usage is None else None,
+                     )
++                    if latest_usage is not None:
++                        # The answer must exist before usage can be attached, both
++                        # live and in history. Only the last event completes the run.
++                        yield _response_chunk(
++                            request, latest_usage, complete=True, runtime_completion="completed",
++                        )
+                 elif kind == "failed":
+                     yield _response_chunk(
+                         request,
+@@ -2225,6 +2233,36 @@
+                     )
+                 return
+ 
++            if chunk.type == "harness.usage":
++                usage_payload = chunk.payload if isinstance(chunk.payload, dict) else {}
++                usage = usage_payload.get("usage")
++                if isinstance(usage, dict):
++                    latest_usage = {
++                        "event_type": "chat.usage_summary",
++                        "session_id": request.session_id,
++                        "request_id": request.request_id,
++                        "external_harness_request_id": request.request_id,
++                        "model": usage_payload.get("model", ""),
++                        "usage": usage,
++                    }
++                continue
++            if chunk.type == "todo.updated":
++                todo_payload = chunk.payload if isinstance(chunk.payload, dict) else {}
++                todos = todo_payload.get("todos")
++                if isinstance(todos, list):
++                    try:
++                        from jiuwenswarm.common.todo_snapshot import save_external_todo_snapshot
++                        await asyncio.to_thread(save_external_todo_snapshot, _external_session_id(adapter, request), todos)
++                    except Exception:
++                        logger.warning("External Harness plan snapshot could not be saved", exc_info=True)
++                        yield _response_chunk(request, {"event_type": "chat.notice", "notice_type": "external_harness",
++                            "notice_id": f"{request.request_id}:todo-save", "content":
++                            "\n【任务计划】保存失败，刷新后可能无法恢复；本轮执行继续。\n"}, complete=False)
++                if todo_payload.get("truncated"):
++                    yield _response_chunk(request, {"event_type": "chat.notice", "notice_type": "external_harness",
++                        "notice_id": f"{request.request_id}:todo-truncated", "content":
++                        f"\n【任务计划】共 {todo_payload.get('total_count')} 项，当前面板展示前 {len(todos or [])} 项；其余步骤继续由引擎执行。\n"
++                    }, complete=False)
+             if chunk.type == _FILE_DELIVERED:
+                 event = await asyncio.to_thread(
+                     _delivered_file_event,
+@@ -2238,6 +2276,11 @@
+                         "outside the workspace, not a file, or delivery is off",
+                         request.session_id,
+                     )
++                    yield _response_chunk(request, {
++                        "event_type": "chat.notice", "notice_type": "external_harness",
++                        "notice_id": f"{request.request_id}:file-refused:{chunk.index}",
++                        "content": "【文件未交付：FILE_HOST_REFUSED】宿主未生成下载入口；文件可能不可读取、超出工作目录，或当前渠道不支持交付。请检查交付配置。",
++                    }, complete=False)
+                 else:
+                     yield _response_chunk(request, event, complete=False)
+                 continue
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -21515,7 +21515,7 @@
+                 chunk_type = chunk.type
+                 payload = chunk.payload
+ 
+-                if chunk_type == "chat.moa_status":
++                if chunk_type in {"chat.moa_status", "harness.notice"}:
+                     return parse_common_stream_chunk(chunk)
+ 
+                 if chunk_type == "__interaction__" and contains_permission_interaction(
+diff --git a/jiuwenswarm/server/utils/stream_utils.py b/jiuwenswarm/server/utils/stream_utils.py
+--- a/jiuwenswarm/server/utils/stream_utils.py
++++ b/jiuwenswarm/server/utils/stream_utils.py
+@@ -347,6 +347,17 @@
+         # expert stream issues its download link (as chat.file); other streams
+         # drop it rather than forward a bare host path.
+         return None
++
++    if chunk_type == "harness.notice":
++        if not isinstance(payload, dict) or not isinstance(payload.get("content"), str):
++            return None
++        if not payload["content"].strip():
++            return None
++        return {
++            "event_type": "chat.notice", "notice_type": "external_harness",
++            "notice_id": str(payload.get("notice_id") or ""),
++            "content": payload["content"],
++        }
+ 
+     if isinstance(chunk_type, str) and "." in chunk_type:
+         if chunk_type == "context.usage":
+diff --git a/jiuwenswarm/server/wire_truncate.py b/jiuwenswarm/server/wire_truncate.py
+--- a/jiuwenswarm/server/wire_truncate.py
++++ b/jiuwenswarm/server/wire_truncate.py
+@@ -93,8 +93,9 @@
+     }
+ )
+ 
+-# 人数上限通知要在刷新后读回来。其它 chat.notice（例如图片工具降级）不进历史。
++# 团队限额与外部引擎执行通知要在刷新后读回来；其它临时通知保持原策略。
+ _HISTORY_RESTORABLE_TEAM_NOTICE_TYPES = frozenset({
++    "external_harness",
+     "requested_team_size",
+     "team_predefined_size",
+     "team_quota",
+@@ -119,6 +120,8 @@
+     "session_id",
+     "timestamp",
+     "event_type",
++    "notice_type",
++    "notice_id",
+     "mode",
+     "member_name",
+     "member_id",
+diff --git a/tests/unit_tests/agentserver/test_external_harness_helpers.py b/tests/unit_tests/agentserver/test_external_harness_helpers.py
+--- a/tests/unit_tests/agentserver/test_external_harness_helpers.py
++++ b/tests/unit_tests/agentserver/test_external_harness_helpers.py
+@@ -1378,7 +1378,10 @@
+ 
+     payloads = await _run_external_turn(_external_turn_adapter(workspace, _delivered(paths[case])))
+ 
+-    assert payloads == [{"event_type": "chat.final", "content": "done"}]
++    assert [payload["event_type"] for payload in payloads] == ["chat.notice", "chat.final"]
++    assert "FILE_HOST_REFUSED" in payloads[0]["content"]
++    assert str(secret) not in payloads[0]["content"]
++    assert payloads[-1]["content"] == "done"
+ 
+ 
+ @pytest.mark.asyncio
+@@ -1401,8 +1404,11 @@
+     monkeypatch.setattr(enterprise, "is_enterprise", lambda: True)
+     enterprise_edition = await _run_external_turn(_external_turn_adapter(workspace, _delivered(report)))
+ 
+-    assert no_delivery == [{"event_type": "chat.final", "content": "done"}]
+-    assert enterprise_edition == [{"event_type": "chat.final", "content": "done"}]
++    for payloads in (no_delivery, enterprise_edition):
++        assert [payload["event_type"] for payload in payloads] == ["chat.notice", "chat.final"]
++        assert "FILE_HOST_REFUSED" in payloads[0]["content"]
++        assert str(report) not in payloads[0]["content"]
++        assert payloads[-1]["content"] == "done"
+ 
+ 
+ @pytest.mark.asyncio
+@@ -1618,3 +1624,86 @@
+     await child.unload_equipment_if_loaded("agent_templates", "analysis-engine")
+     stop.assert_awaited_once_with(child)
+     assert child._external_harness_binding is None
++
++
++@pytest.mark.asyncio
++async def test_external_usage_projects_as_billing_summary(tmp_path: Path) -> None:
++    chunk = OutputSchema(type="harness.usage", index=1, payload={
++        "usage": {"input_tokens": 9, "output_tokens": 4, "total_tokens": 13},
++        "turn_id": "turn-1", "model": "model-demo"})
++    payloads = await _run_external_turn(_external_turn_adapter(tmp_path, chunk))
++    assert [payload["event_type"] for payload in payloads] == ["chat.final", "chat.usage_summary"]
++    assert payloads[1]["usage"]["total_tokens"] == 13
++    assert "usage_percent" not in payloads[1]
++    assert payloads[0]["external_harness_request_id"] == payloads[1]["external_harness_request_id"]
++
++
++@pytest.mark.asyncio
++async def test_external_usage_is_latest_snapshot_and_completes_only_after_final(tmp_path: Path) -> None:
++    def usage(total: int) -> OutputSchema:
++        return OutputSchema(type="harness.usage", index=1, payload={
++            "usage": {"input_tokens": total - 1, "output_tokens": 1, "total_tokens": total}})
++
++    adapter = _external_turn_adapter(tmp_path, usage(5), usage(13))
++    request = AgentRequest(
++        request_id="synthetic-usage-request", channel_id="web", session_id="external-session",
++        req_method=ReqMethod.CHAT_SEND, params={"query": "synthetic task"},
++    )
++    chunks = [chunk async for chunk in external_harness_helpers.process_external_harness_stream(
++        adapter, request, {"query": "synthetic task"})]
++    assert [chunk.payload["event_type"] for chunk in chunks] == ["chat.final", "chat.usage_summary"]
++    assert chunks[0].is_complete is False and chunks[0].runtime_completion is None
++    assert chunks[1].is_complete is True and chunks[1].runtime_completion == "completed"
++    assert chunks[1].payload["usage"]["total_tokens"] == 13
++
++
++@pytest.mark.asyncio
++async def test_external_failed_turn_does_not_attach_usage_to_a_previous_answer(tmp_path: Path) -> None:
++    adapter = _external_turn_adapter(tmp_path)
++
++    async def outputs():
++        yield OutputSchema(type=TURN_LIFECYCLE, index=0, payload={"turn_id": "turn-1", "kind": "started"})
++        yield OutputSchema(type="harness.usage", index=1, payload={"usage": {"total_tokens": 7}})
++        yield OutputSchema(type=TURN_LIFECYCLE, index=2, payload={
++            "turn_id": "turn-1", "kind": "failed", "error_message": "synthetic failure"})
++
++    adapter._external_harness.outputs = outputs
++    payloads = await _run_external_turn(adapter)
++    assert [payload["event_type"] for payload in payloads] == ["chat.error"]
++
++
++@pytest.mark.asyncio
++async def test_external_todo_is_saved_before_frontend_event(tmp_path: Path, monkeypatch) -> None:
++    from jiuwenswarm.common import todo_snapshot
++    saved = []
++    monkeypatch.setattr(todo_snapshot, "save_external_todo_snapshot", lambda sid, todos: saved.append((sid, todos)))
++    todos = [{"id": "demo-1", "content": "Synthetic step", "status": "pending"}]
++    chunk = OutputSchema(type="todo.updated", index=1, payload={"todos": todos})
++    payloads = await _run_external_turn(_external_turn_adapter(tmp_path, chunk))
++    assert saved == [("external-session", todos)]
++    assert payloads[0]["event_type"] == "todo.updated"
++
++
++@pytest.mark.asyncio
++async def test_external_todo_persistence_failure_is_visible_and_turn_continues(tmp_path: Path, monkeypatch) -> None:
++    from jiuwenswarm.common import todo_snapshot
++    def fail(*args):
++        raise OSError("synthetic failure")
++    monkeypatch.setattr(todo_snapshot, "save_external_todo_snapshot", fail)
++    chunk = OutputSchema(type="todo.updated", index=1, payload={"todos": []})
++    payloads = await _run_external_turn(_external_turn_adapter(tmp_path, chunk))
++    assert payloads[0]["event_type"] == "chat.notice"
++    assert payloads[0]["notice_type"] == "external_harness"
++    assert "保存失败" in payloads[0]["content"]
++    assert payloads[-1]["event_type"] == "chat.final"
++
++
++@pytest.mark.asyncio
++async def test_external_notices_do_not_merge_with_final_answer(tmp_path: Path) -> None:
++    chunks = [OutputSchema(type="harness.notice", index=index, payload={
++        "notice_id": notice_id, "content": f"Synthetic {notice_id}",
++    }) for index, notice_id in enumerate(("configuration", "file-failure"), start=1)]
++    payloads = await _run_external_turn(_external_turn_adapter(tmp_path, *chunks))
++    assert [payload["event_type"] for payload in payloads] == ["chat.notice", "chat.notice", "chat.final"]
++    assert [payload["notice_id"] for payload in payloads[:2]] == ["configuration", "file-failure"]
++    assert payloads[-1]["content"] == "done"
+diff --git a/tests/unit_tests/agentserver/test_external_notice_history.py b/tests/unit_tests/agentserver/test_external_notice_history.py
+new file mode 100644
+--- /dev/null
++++ b/tests/unit_tests/agentserver/test_external_notice_history.py
+@@ -0,0 +1,58 @@
++"""Synthetic system notices stay independent of the final model answer."""
++
++from types import SimpleNamespace
++
++import pytest
++
++from jiuwenswarm.server.runtime.agent_adapter.history_committer import HistoryCommitter
++from jiuwenswarm.server.utils.stream_utils import _parse_typed_chunk
++from jiuwenswarm.server.wire_truncate import (
++    _collapse_oversized_history_record,
++    history_assistant_event_is_restorable,
++)
++
++
++def test_external_notice_projects_without_becoming_answer_text():
++    assert _parse_typed_chunk(SimpleNamespace(type="harness.notice", payload={
++        "content": "Synthetic notice", "notice_id": "turn-demo:configuration"}), False) == {
++        "event_type": "chat.notice", "notice_type": "external_harness",
++        "notice_id": "turn-demo:configuration", "content": "Synthetic notice",
++    }
++    assert _parse_typed_chunk(SimpleNamespace(type="harness.notice", payload={"content": " "}), False) is None
++
++
++@pytest.mark.asyncio
++async def test_notice_history_survives_nonempty_final_answer():
++    written = []
++
++    async def write_record(**record):
++        written.append({**record, **(record.get("extra") or {})})
++
++    committer = HistoryCommitter(
++        params={}, session_id="synthetic-session", request_id="synthetic-request", channel_id="web",
++        write_record=write_record, decorate_web=lambda extra, *a, **kw: extra,
++        decorate_heartbeat=lambda extra, *a: extra, decorate_cross_session=lambda extra, *a: extra,
++        resolve_final_timestamp=lambda **kw: 1.0,
++    )
++    for notice_id in ("configuration", "file-failure"):
++        await committer.commit_assistant_event({
++            "event_type": "chat.notice", "notice_type": "external_harness",
++            "notice_id": notice_id, "content": f"Synthetic {notice_id}",
++        })
++    await committer.commit_assistant_event({"event_type": "chat.delta", "content": "Partial answer"})
++    await committer.commit_assistant_event({"event_type": "chat.final", "content": "Final answer"})
++    assert [row["event_type"] for row in written] == ["chat.notice", "chat.notice", "chat.final"]
++    assert [row.get("notice_id") for row in written[:2]] == ["configuration", "file-failure"]
++    assert all(history_assistant_event_is_restorable(row) for row in written)
++    assert written[-1]["content"] == "Final answer"
++    assert not committer.pending_final_chunks
++
++
++def test_notice_remains_restorable_after_history_budget_collapse():
++    collapsed = _collapse_oversized_history_record({
++        "role": "assistant", "event_type": "chat.notice", "notice_type": "external_harness",
++        "notice_id": "synthetic-notice", "content": "Synthetic text " * 1000,
++    })
++    assert history_assistant_event_is_restorable(collapsed)
++    assert collapsed["notice_id"] == "synthetic-notice"
++    assert len(collapsed["content"].encode()) <= 512
+diff --git a/tests/unit_tests/server/test_todo_snapshot.py b/tests/unit_tests/server/test_todo_snapshot.py
+--- a/tests/unit_tests/server/test_todo_snapshot.py
++++ b/tests/unit_tests/server/test_todo_snapshot.py
+@@ -299,3 +299,49 @@
+     assert loaded == [
+         {"id": "d1", "content": "legacy default", "activeForm": "doing", "status": "pending"}
+     ]
++
++
++
++def test_external_snapshot_restores_and_clears_without_native_fallback(tmp_path, monkeypatch):
++    from jiuwenswarm.common.todo_snapshot import save_external_todo_snapshot
++    from jiuwenswarm.server.runtime.session import session_history, session_metadata
++    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
++    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *a, **k: {
++        "session_runtime_binding": {"kind": "external_harness"}})
++    todos = [{"id": "demo-1", "content": "Synthetic step", "status": "completed"}]
++    save_external_todo_snapshot("demo-one", todos)
++    assert load_todo_snapshot_for_frontend("demo-one")[0]["status"] == "completed"
++    assert load_todo_snapshot_for_frontend("demo-two") == []
++    save_external_todo_snapshot("demo-one", [])
++    assert load_todo_snapshot_for_frontend("demo-one") == []
++    assert not list((tmp_path / "sessions").rglob("*.tmp"))
++
++
++def test_external_snapshot_rejects_traversal_and_symlink(tmp_path, monkeypatch):
++    import pytest
++    from jiuwenswarm.common.todo_snapshot import save_external_todo_snapshot
++    from jiuwenswarm.server.runtime.session import session_history, session_metadata
++    monkeypatch.setattr(session_history, "get_agent_sessions_dir", lambda: tmp_path / "sessions")
++    monkeypatch.setattr(session_metadata, "get_session_metadata", lambda *a, **k: {
++        "session_runtime_binding": {"kind": "external_harness"}})
++    with pytest.raises(ValueError):
++        save_external_todo_snapshot("../escape", [])
++    directory = tmp_path / "sessions/demo-one"
++    directory.mkdir(parents=True)
++    target = tmp_path / "unrelated.json"
++    target.write_text("[]")
++    (directory / "external_harness_todos.json").symlink_to(target)
++    with pytest.raises(ValueError):
++        save_external_todo_snapshot("demo-one", [])
++    assert load_todo_snapshot_for_frontend("demo-one") == []
++    assert target.read_text() == "[]"
++
++
++def test_unreadable_binding_does_not_break_panel_restore(monkeypatch):
++    from jiuwenswarm.server.runtime.session import session_metadata
++
++    def unreadable(*args, **kwargs):
++        raise OSError("synthetic read failure")
++
++    monkeypatch.setattr(session_metadata, "get_session_metadata", unreadable)
++    assert load_todo_snapshot_for_frontend("demo-unreadable") == []

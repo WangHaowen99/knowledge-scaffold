@@ -1,6 +1,7 @@
 """Synthetic deployment settings, including partial deployments and host switch failures."""
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 from pathlib import Path
 
@@ -69,3 +70,58 @@ async def test_disabled_service_cannot_be_activated_by_ui(tmp_path):
     settings, _, host = fixture(tmp_path)
     with pytest.raises(ValueError): await settings.toggle("synthetic-principal", {"id": "kb-modeling", "enabled": True})
     assert not host.calls
+
+
+@pytest.mark.asyncio
+async def test_switcher_skips_unrelated_slow_services_and_reads_current_switch(tmp_path):
+    settings, forwarder, _ = fixture(tmp_path)
+
+    async def slow_request(principal, params):
+        forwarder.calls.append(params)
+        raise AssertionError("the standalone switcher must not query remote statistics")
+
+    forwarder.request = slow_request
+    value = await asyncio.wait_for(settings.view("synthetic-principal", agents_only=True), 0.5)
+    assert set(value) == {"agents", "ontology_enabled"}
+    assert [a["enabled"] for a in value["agents"]] == [False, False, True]
+    assert not forwarder.calls
+    settings._path("synthetic-user").write_text('{"deepanalyze": false}')
+    value = await settings.view("synthetic-principal", agents_only=True)
+    assert not value["agents"][2]["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_switcher_preserves_live_ontology_health_and_switches(tmp_path):
+    settings, forwarder, _ = fixture(tmp_path)
+    original = settings.environment
+
+    def ontology_environment():
+        return {**original(), "ontology": True}
+
+    settings.environment = ontology_environment
+
+    async def agents_request(principal, params):
+        forwarder.calls.append(params)
+        assert params == {"service": "hub", "method": "GET", "path": "/v1/agents"}
+        return {"status": 200, "body": [
+            {"id": "kb-modeling", "enabled": False, "backend": {"healthy": True}},
+            {"id": "kb-consumer", "enabled": True, "backend": {"healthy": False}},
+        ]}
+
+    forwarder.request = agents_request
+    value = await settings.view("synthetic-principal", agents_only=True)
+    assert [a["enabled"] for a in value["agents"]] == [False, False, True]
+    assert [a["available"] for a in value["agents"]] == [True, False, True]
+    assert forwarder.calls == [{"service": "hub", "method": "GET", "path": "/v1/agents"}]
+
+
+@pytest.mark.asyncio
+async def test_switcher_still_verifies_identity(tmp_path):
+    settings, forwarder, _ = fixture(tmp_path)
+
+    async def refused(principal):
+        raise PermissionError("synthetic refusal")
+
+    forwarder.whoami = refused
+    with pytest.raises(PermissionError):
+        await settings.view("synthetic-principal", agents_only=True)

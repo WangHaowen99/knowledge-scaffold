@@ -7,13 +7,15 @@ import { hubGet } from '../api';
 import { chooseAgent, useChosenTemplate, pluginRequest } from '../hostAdapter';
 import { AGENT_SETTINGS_CHANGED, type AgentSettingsData } from '../AgentSettings';
 
-/** The expert templates switched off in the settings, read once per mount. */
+/** Optional experts stay hidden until the deployment settings confirm they are enabled. */
 function useDisabledTemplates(): Set<string> {
-  const [disabled, setDisabled] = useState<Set<string>>(() => new Set());
+  const [disabled, setDisabled] = useState<Set<string>>(() => new Set(
+    AGENT_ORDER.flatMap(key => AGENTS[key].template ? [AGENTS[key].template as string] : []),
+  ));
   useEffect(() => {
     let live = true;
-    const update = (data: AgentSettingsData) => { if (live) setDisabled(disabledTemplates(data.agents)); };
-    pluginRequest<AgentSettingsData>('plugin.kb_onto.settings', {}).then(update).catch(() => {
+    const update = (data: Pick<AgentSettingsData, 'agents'>) => { if (live) setDisabled(disabledTemplates(data.agents)); };
+    pluginRequest<Pick<AgentSettingsData, 'agents'>>('plugin.kb_onto.settings', { agents_only: true }).then(update).catch(() => {
       hubGet<unknown>('/v1/agents').then(listed => { if (live) setDisabled(disabledTemplates(listed)); }).catch(() => undefined);
     });
     const changed = (event: Event) => update((event as CustomEvent<AgentSettingsData>).detail);
