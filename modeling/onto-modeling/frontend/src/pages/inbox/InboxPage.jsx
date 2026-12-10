@@ -490,7 +490,8 @@ export default function InboxPage({ route }) {
   const data = dataKey === `${pid}:${filter}` ? dataState : null;
   const listRequest = useRef(0);
   const [cur, setCur] = useState(null);
-  const [want, setWant] = useState({ item: q.item || null, entry: q.entry || null });
+  const reportItem = q.report ? `report:${q.report}` : null;
+  const [want, setWant] = useState({ item: q.item || reportItem, entry: q.entry || null });
   const [detail, setDetail] = useState(null);
   const [detailKey, setDetailKey] = useState('');
   const [detailError, setDetailError] = useState(null);
@@ -522,8 +523,9 @@ export default function InboxPage({ route }) {
   // 从别的页面带着 filter / item / entry 跳过来
   useEffect(() => {
     if (q.filter) setFilter(validFilter(q.filter));
-    if (q.item || q.entry) setWant({ item: q.item || null, entry: q.entry || null });
-  }, [q.filter, q.item, q.entry]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (q.report) setFilter('all');
+    if (q.item || q.entry || reportItem) setWant({ item: q.item || reportItem, entry: q.entry || null });
+  }, [q.filter, q.item, q.entry, reportItem]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const items = useMemo(() => M.sortItems(data?.items, sort), [data, sort]);
 

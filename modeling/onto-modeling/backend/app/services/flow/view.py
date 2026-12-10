@@ -621,7 +621,8 @@ def _validation_notices(root: Path, nodes: list[dict]) -> list[dict]:
     rel = pending[0]["_extra"]["path"]
     return [{"kind": "validation_pending", "count": len(pending), "issue_count": count,
              "text": f"有 {len(pending)} 份待处理报告（共 {count} 条问题），校验尚未完成",
-             "actions": [{"label": "查看待处理报告", "type": "navigate", "page": "reports", "params": {"report": id_of(rel)}}]}]
+             "actions": [{"label": "查看待处理报告", "type": "navigate", "page": "inbox",
+                          "params": {"report": id_of(rel)}}]}]
 
 
 def _scenario_notices(root: Path) -> list[dict]:
