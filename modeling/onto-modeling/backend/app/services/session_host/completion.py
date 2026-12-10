@@ -117,9 +117,9 @@ def _confirm_codegen(manager, root: Path, flow: dict, record: dict) -> bool:
             receipt = receipts.get(path) or {}
             run = receipt.get("execution") or {}
             at = run.get("verified_at")
-            if (run.get("id") != record["id"] or not isinstance(at, (int, float))
-                    or not record["started_at"] <= at <= record["ended_at"]
-                    or verifier.verification_problem(root, root / path)):
+            if run.get("id") != record["id"] or not isinstance(at, (int, float)):
+                return False
+            if not record["started_at"] <= at <= record["ended_at"] or verifier.verification_problem(root, root / path):
                 return False
             checked.append(path)
         state.confirm(main, flow, [node["id"]], paths=checked)

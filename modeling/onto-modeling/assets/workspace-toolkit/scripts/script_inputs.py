@@ -92,7 +92,9 @@ def _snapshot(root: str, commit: str) -> str:
     docs = {}
     for path in blobs:
         parts = path.split('/')
-        if len(parts) >= 3 and parts[1] in KINDS and path.endswith('.md') and parts[-1].lower() != 'index.md':
+        if len(parts) < 3 or parts[1] not in KINDS:
+            continue
+        if path.endswith('.md') and parts[-1].lower() != 'index.md':
             docs.setdefault(Path(path).stem, []).append(path)
     scripts = {Path(p).stem: p for p in blobs if p.startswith('ontology/scripts/') and p.endswith('.py')}
     out = {}
@@ -185,8 +187,9 @@ def refresh(root: Path, node: dict, record: dict) -> dict | None:
         return None
     paths = changed(before, now)
     names = sorted({(now.get(path) or {}).get('operation') for path in paths} - {None, ''})
-    if not paths or not names or len(names) > 80 or any(
-            any(c.isspace() for c in name) or name.startswith('-') or '=' in name for name in names):
+    if not paths or not names or len(names) > 80:
+        return None
+    if any(any(c.isspace() for c in name) or name.startswith('-') or '=' in name for name in names):
         return None
     if any(not (now.get(path) or {}).get('operation') for path in paths):
         return None

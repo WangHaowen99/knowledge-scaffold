@@ -54,9 +54,13 @@ def check_command_scope(root: Path, record: dict, main: str, tree: str) -> None:
     if not isinstance(scopes, dict) or not scopes:
         return
     allowed = [str(p).replace("**", "*") for patterns in scopes.values() for p in patterns]
-    outside = [rel for _status, rel in worktree.diff(root, main, tree)
-               if rel.startswith(("ontology/", "ext/")) and not any(
-                   fnmatch.fnmatchcase(rel, pattern) for pattern in allowed)]
+    outside = []
+    for _status, rel in worktree.diff(root, main, tree):
+        if not rel.startswith(("ontology/", "ext/")):
+            continue
+        if any(fnmatch.fnmatchcase(rel, pattern) for pattern in allowed):
+            continue
+        outside.append(rel)
     if outside:
         raise WorkspaceError("本轮修改超出了当前命令范围，未应用到主线", 422, "check_rejected",
                              {"findings": [{"code": "command_scope_exceeded", "level": "error", "path": p,
@@ -101,8 +105,11 @@ def _check_review_outcomes(root: Path, scope: dict, tree: str) -> None:
     remaining = list(reviewed)
     for item in original:
         if str(item["id"]) not in selected:
-            unchanged = next((entry for entry in remaining if entry["group"] == item["group"]
-                              and entry["text"] == item["text"]), None)
+            unchanged = None
+            for entry in remaining:
+                if entry["group"] == item["group"] and entry["text"] == item["text"]:
+                    unchanged = entry
+                    break
             if unchanged is None:
                 changed.append(str(item["id"]))
             else:
