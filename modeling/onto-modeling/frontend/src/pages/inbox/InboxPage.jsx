@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp, useProject } from '../../app/context.js';
 import { isNodeUnit, multiSlice, sliceName, unitTitle } from '../../state/flow.js';
-import { navigate, pagePath } from '../../app/router.js';
+import { hrefFor, navigate, pagePath } from '../../app/router.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText } from '../../api/errors.js';
 import { ShellP } from '../../shell/Shell.jsx';
@@ -284,6 +284,43 @@ function GenericBody({ item, act, busy }) {
   );
 }
 
+function FindingsBody({ item, d, act, busy }) {
+  return (
+    <div className="col g12 mt16">
+      {d?.messages?.length ? <ul>{d.messages.map((message, index) => <li key={index} className="sm mb8"><BgText text={message} /></li>)}</ul>
+        : <Note tone="gray">暂无检查明细，请查看本轮改动中的检查结果。</Note>}
+      <GenericBody item={item} act={act} busy={busy} />
+    </div>
+  );
+}
+
+function ReportBody({ item, d, act, busy }) {
+  const { pid } = useProject();
+  const reportId = d?.report_id || item.id.replace(/^report:/, '');
+  const href = hrefFor(pagePath('reports', pid), { report: reportId });
+  return (
+    <div className="col g12 mt16">
+      <p className="sm muted">以下是原报告中仍待处理的问题。复核结论需更新原报告的状态并应用后，才会清除待处理提示。</p>
+      {d?.items?.length ? (
+        <ol className="ib-report-items">
+          {d.items.map((entry) => (
+            <li key={entry.id} className="card pad">
+              <div className="row g8 mb8"><Chip sm tone={entry.level === 'error' ? 'red' : 'amber'}>{entry.level === 'error' ? '错误' : '警告'}</Chip><span className="xs muted">待处理 · 第 {entry.id} 项</span></div>
+              <div className="sm"><BgText text={entry.text} /></div>
+              {entry.location?.label ? <p className="xs muted mt8">涉及条目：{entry.location.label}</p> : null}
+              {!entry.location?.target ? <p className="xs muted mt8">原引用无法定位到当前条目，需要复核是否已失效。</p> : null}
+            </li>
+          ))}
+        </ol>
+      ) : <Note tone="gray">暂无可展示的问题明细，请打开完整报告查看原文。</Note>}
+      <div className="row g8 wrap">
+        <a className="link sm" href={href}>查看完整报告{d?.has_more ? `（共 ${d.pending} 项）` : ''}</a>
+      </div>
+      <GenericBody item={item} act={act} busy={busy} />
+    </div>
+  );
+}
+
 function ConflictBody({ d, act, busy }) {
   const [choices, setChoices] = useState({});
   const plan = M.conflictPlan(d?.entities, choices);
@@ -332,6 +369,9 @@ function Detail({ view, sub, ...p }) {
   );
   else if (item.kind === 'stale') body = <StaleBody d={d} item={item} act={p.act} batch={p.batch} staleCount={p.staleCount} busy={p.busy} />;
   else if (item.kind === 'resumable') body = <ResumableBody d={d} act={p.act} busy={p.busy} />;
+  else if (item.kind === 'report') body = <ReportBody item={item} d={d} act={p.act} busy={p.busy} />;
+  else if (item.kind === 'check_findings') body = <FindingsBody item={item} d={d} act={p.act} busy={p.busy} />;
+  else if (item.kind === 'format_migration') body = <div className="col g12 mt16"><KV pairs={[["当前格式", d?.from || '未知'], ["目标格式", d?.to || '未知']]} /><GenericBody item={item} act={p.act} busy={p.busy} /></div>;
   else if (item.kind === 'changeset_conflict') body = <ConflictBody key={`${item.id}:${JSON.stringify(d?.entities)}`} d={d} act={p.act} busy={p.busy} />;
   else body = <GenericBody item={item} act={p.act} busy={p.busy} />;
   return (
@@ -445,10 +485,15 @@ export default function InboxPage({ route }) {
   const validFilter = (f) => (M.FILTERS.some(([k]) => k === f) ? f : 'all');
   const [filter, setFilter] = useState(validFilter(q.filter));
   const [sort, setSort] = useState('default');
-  const [data, setData] = useState(null);
+  const [dataState, setDataState] = useState(null);
+  const [dataKey, setDataKey] = useState('');
+  const data = dataKey === `${pid}:${filter}` ? dataState : null;
+  const listRequest = useRef(0);
   const [cur, setCur] = useState(null);
   const [want, setWant] = useState({ item: q.item || null, entry: q.entry || null });
   const [detail, setDetail] = useState(null);
+  const [detailKey, setDetailKey] = useState('');
+  const [detailError, setDetailError] = useState(null);
   const [rev, setRev] = useState(0);
   const [sub, setSub] = useState(null);
   const [sel, setSel] = useState(null);
@@ -458,10 +503,21 @@ export default function InboxPage({ route }) {
   const subWant = useRef(null);
   const shownId = useRef(null);
 
-  const load = useCallback(() => api.inbox(pid, { filter, limit: 200 }).then(setData), [api, pid, filter]);
-  useEffect(() => { load().catch((e) => toast(errorText(e), 'alert')); }, [load]);
+  const load = useCallback(() => {
+    const request = ++listRequest.current;
+    return api.inbox(pid, { filter, limit: 200 }).then((value) => {
+      if (request === listRequest.current) { setDataState(value); setDataKey(`${pid}:${filter}`); }
+    });
+  }, [api, pid, filter]);
+  useEffect(() => {
+    load().catch((e) => toast(errorText(e), 'alert'));
+    return () => { listRequest.current += 1; };
+  }, [load]);
   useEffect(() => subscribe((env) => {
-    if (env.type === 'inbox.updated' || env.type === 'autobuild.finished') load().catch(() => {});
+    if (['inbox.updated', 'autobuild.finished', 'workspace.changed'].includes(env.type)) {
+      load().catch(() => {});
+      setRev((value) => value + 1);
+    }
   }), [subscribe, load]);
   // 从别的页面带着 filter / item / entry 跳过来
   useEffect(() => {
@@ -491,11 +547,12 @@ export default function InboxPage({ route }) {
   useEffect(() => {
     if (!cur) { setDetail(null); return undefined; }
     let alive = true;
+    setDetailError(null);
     api.inboxItem(pid, cur).then((d) => {
       if (!alive) return;
       // 换了一项才重置选择；同一项刷新（接受了一条变更点等）保留
-      if (shownId.current !== d.id) {
-        shownId.current = d.id;
+      if (shownId.current !== `${pid}:${d.id}`) {
+        shownId.current = `${pid}:${d.id}`;
         setText(null);
         const s = subWant.current && d.detail?.group ? d.detail.entries.find((e) => e.id === subWant.current) || null : null;
         subWant.current = null;
@@ -504,8 +561,10 @@ export default function InboxPage({ route }) {
         else setSel(d.kind === 'review' && !d.detail?.group ? M.adoptedIndex(M.optionsOf(d, d.detail), d.detail?.chosen) : null);
       }
       setDetail(d);
+      setDetailKey(`${pid}:${cur}`);
     }).catch((e) => {
       if (!alive) return;
+      setDetailError({ key: `${pid}:${cur}`, text: errorText(e) });
       if (e.status === 404) load().catch(() => {});
       else toast(errorText(e), 'alert');
     });
@@ -514,7 +573,9 @@ export default function InboxPage({ route }) {
 
   useEffect(() => { document.querySelector('.g2-qi.g2-sel')?.scrollIntoView({ block: 'nearest' }); }, [cur]);
 
-  const view = detail && detail.id === cur ? { item: detail, detail: sub || detail.detail } : null;
+  const view = data && items.some((item) => item.id === cur) && detail && detail.id === cur && detailKey === `${pid}:${cur}`
+    ? { item: detail, detail: sub || detail.detail } : null;
+  const currentDetailError = detailError?.key === `${pid}:${cur}` ? detailError.text : '';
   const curItem = items.find((x) => x.id === cur);
   const opts = view ? M.optionsOf(sub ? { kind: 'review' } : view.item, view.detail) : [];
   const keys = M.keyHints(opts);
@@ -673,22 +734,23 @@ export default function InboxPage({ route }) {
           </div>
           <div className="card" style={{ position: 'relative' }}>
             <div className="g2-cf">
+              {currentDetailError ? <div className="col g12 mb12"><div role="alert"><Note tone="amber">{currentDetailError}</Note></div><Button size="sm" onClick={() => setRev((value) => value + 1)}>重新读取详情</Button></div> : null}
               {view ? (
                 <Detail
                   key={`${cur}:${sub?.id || ''}`}
-                  view={view} sub={sub} sel={sel} onPick={pick} text={text} setText={setText} act={act} batch={batch} busy={busy}
+                  view={view} sub={sub} sel={sel} onPick={pick} text={text} setText={setText} act={act} batch={batch} busy={busy || !!currentDetailError}
                   staleCount={counts?.by_filter?.stale || 0}
                   openSub={(l) => { setSub(l); setText(null); setSel(M.adoptedIndex(l.options, l.chosen)); }}
                   closeSub={() => { setSub(null); setSel(null); setText(null); }}
                 />
               ) : data && !items.length ? <Empty icon="check" title="都处理完了" />
-                : curItem ? <div className="sm muted">正在读取…</div> : null}
+                : curItem && !currentDetailError ? <div className="sm muted">正在读取…</div> : null}
             </div>
             <div className="g2-cft">
               {keys ? <span className="xs muted row g4"><Kbd>1</Kbd>–<Kbd>4</Kbd> 选择{keys.rewrite ? <>　<Kbd>E</Kbd> 改写</> : null}</span> : null}
               <span className="sp" />
               <Button size="sm" kind="ghost" disabled={!view} onClick={later} title="J">稍后再说</Button>
-              <Button size="sm" kind="primary" icon="check" disabled={!view || busy} onClick={confirm} title="↵">{M.confirmLabel(sub ? { kind: 'review' } : view?.item, view?.detail)}</Button>
+              <Button size="sm" kind="primary" icon="check" disabled={!view || busy || !!currentDetailError} onClick={confirm} title="↵">{M.confirmLabel(sub ? { kind: 'review' } : view?.item, view?.detail)}</Button>
             </div>
           </div>
           <div className="col" style={{ gap: 14, minHeight: 0, overflow: 'auto' }}>

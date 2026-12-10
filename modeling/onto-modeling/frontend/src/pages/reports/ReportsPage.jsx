@@ -218,8 +218,10 @@ function ResearchBody({ report }) {
 
 export default function ReportsPage({ route }) {
   const { api } = useApp();
-  const { pid } = useProject();
-  const [list, setList] = useState(null);
+  const { pid, subscribe } = useProject();
+  const [listState, setList] = useState(null);
+  const [listProject, setListProject] = useState(null);
+  const list = listProject === pid ? listState : null;
   const [report, setReport] = useState(null);
   const [items, setItems] = useState(null);
   const [raw, setRaw] = useState(null);
@@ -227,21 +229,35 @@ export default function ReportsPage({ route }) {
   const [verification, setVerification] = useState(null);
   const [tick, setTick] = useState(0);
   const [loadError, setLoadError] = useState('');
+  const [loadedKey, setLoadedKey] = useState('');
+  const [moreBusy, setMoreBusy] = useState(false);
   const [upstream, setUpstream] = useState(null);
   const [sourceOpen, setSourceOpen] = useState(false);
   const fail = useCallback((e) => toast(errorText(e), 'alert'), []);
   const attachment = useAttachmentAnswer(api, pid);
 
-  useEffect(() => { api.reports(pid).then((r) => setList(r.items || [])).catch(fail); }, [api, pid, tick, fail]);
+  useEffect(() => {
+    let active = true;
+    api.reports(pid).then((r) => { if (active) { setList(r.items || []); setListProject(pid); } })
+      .catch((error) => { if (active) fail(error); });
+    return () => { active = false; };
+  }, [api, pid, tick, fail]);
   const selectedId = route.query?.report || list?.[0]?.id || '';
+  const requestKey = `${pid}:${selectedId}:${tick}`;
+  const latestRequest = useRef(requestKey);
+  latestRequest.current = requestKey;
   const section = route.query?.section || '';
   const sourceFrom = route.query?.from || '';
   const select = (id) => navigate(pagePath('reports', pid), { report: id });
+  useEffect(() => subscribe((event) => {
+    if (event.type === 'workspace.changed' || event.type === 'inbox.updated') setTick((value) => value + 1);
+  }), [subscribe]);
 
   useEffect(() => {
     if (!selectedId) return undefined;
     let alive = true;
     setLoadError('');
+    setMoreBusy(false);
     setUpstream(null);
     setSourceOpen(false);
     setRaw(null);
@@ -249,7 +265,7 @@ export default function ReportsPage({ route }) {
       try {
         const [r, it, text] = await Promise.all([api.report(pid, selectedId), api.reportItems(pid, selectedId),
           section ? api.reportRaw(pid, selectedId) : Promise.resolve(null)]);
-        if (alive) { setReport(r); setItems(it); setRaw(text); }
+        if (alive) { setReport(r); setItems(it); setRaw(text); setLoadedKey(requestKey); }
       } catch (error) {
         if (error.status === 404 && section && sourceFrom) {
           try {
@@ -276,12 +292,28 @@ export default function ReportsPage({ route }) {
   }, [api, pid, pane, selectedId, section, tick]);
   // 资料分析报告：核验结果以 R-09 为准（拿不到时用报告里的摘要）
   useEffect(() => {
-    if (report?.type !== 'research') return;
-    api.materialVerification(pid).then(setVerification).catch(() => setVerification(null));
-  }, [api, pid, report?.type]);
+    if (report?.type !== 'research' || loadedKey !== requestKey) { setVerification(null); return undefined; }
+    let active = true;
+    api.materialVerification(pid).then((value) => { if (active) setVerification(value); })
+      .catch(() => { if (active) setVerification(null); });
+    return () => { active = false; };
+  }, [api, pid, report?.type, loadedKey, requestKey]);
 
-  const current = report && report.id === selectedId ? report : null;
+  const current = report && loadedKey === requestKey && report.id === selectedId ? report : null;
   const reload = () => setTick((t) => t + 1);
+  const loadMore = async () => {
+    const cursor = items?.next_cursor;
+    if (!current || !cursor || moreBusy) return;
+    const key = requestKey;
+    setMoreBusy(true);
+    try {
+      const page = await api.reportItems(pid, selectedId, { cursor });
+      if (latestRequest.current !== key) return;
+      setItems((previous) => previous?.next_cursor === cursor
+        ? { ...page, items: [...previous.items, ...page.items] } : previous);
+    } catch (error) { if (latestRequest.current === key) fail(error); }
+    finally { if (latestRequest.current === key) setMoreBusy(false); }
+  };
   const locate = (item) => {
     const t = locateTarget(item.location);
     if (t) navigate(pagePath(t.page, pid), t.query);
@@ -308,7 +340,7 @@ export default function ReportsPage({ route }) {
     } catch (e) { fail(e); }
   };
 
-  const its = items?.items || [];
+  const its = current ? items?.items || [] : [];
   const counts = items?.counts || {};
   const prog = progressView(current);
   const isLink = current?.type === 'link';
@@ -331,7 +363,9 @@ export default function ReportsPage({ route }) {
     ) : (
       <>
         {isLink ? null : <Seg items={[['items', '逐条审阅'], ['raw', '报告原文']]} value={pane} onChange={setPane} />}
-        <Button size="sm" kind="primary" icon="sparkle" disabled={!its.some((x) => x.status !== 'fixed')} onClick={fixAll}>全部发给助手</Button>
+        <Button size="sm" kind="primary" icon="sparkle" disabled={current.progress
+          ? current.progress.handled >= current.progress.total
+          : !its.some((x) => !['fixed', 'skipped'].includes(x.status))} onClick={fixAll}>全部发给助手</Button>
       </>
     );
     header = (
@@ -369,6 +403,7 @@ export default function ReportsPage({ route }) {
             )}
           </div>
           {its.map((it) => <ItemRow key={it.id} item={it} link={isLink} onLocate={locate} onFix={fixOne} />)}
+          {items?.next_cursor ? <div className="row mt12"><Button size="sm" disabled={moreBusy} onClick={loadMore}>{moreBusy ? '正在读取…' : '加载更多问题'}</Button></div> : null}
           {items && !its.length ? <div className="xs muted">没有需要处理的条目</div> : null}
         </div>
       );

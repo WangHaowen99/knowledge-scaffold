@@ -444,7 +444,9 @@ def _reports(root: Path) -> list[dict]:
             continue
         from .. import report_items
 
-        pending = sum(1 for entry in report_items.parse(text)["items"] if entry["text"].startswith("[ ]"))
+        if path.name.lower() == "index.md":
+            continue
+        pending = report_items.pending_count(text)
         if not pending:
             continue
         report_id = path.stem
