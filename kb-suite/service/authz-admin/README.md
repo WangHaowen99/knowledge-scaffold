@@ -1,8 +1,13 @@
 # 权限控制面（authz-admin）
 
-`authz-admin` 是面向平台管理员的独立 Web 服务，用来查看同步状态、排查用户权限来源、管理 WeKnora 工作空间成员与知识库共享、维护平台与 WeKnora 的账号关联，以及查看访问记录和操作审计。
+`authz-admin` 是面向平台管理员的 Web 控制面，用来查看同步状态、管理平台用户、排查用户权限来源、管理 WeKnora 工作空间成员与知识库共享、维护平台与 WeKnora 的账号关联，以及查看访问记录和操作审计。
 
-服务只允许 `auth-server` 中 `role=admin` 的平台管理员登录。每次登录都会向 `auth-server` 的 `GET /userinfo` 校验角色，写操作前会重新校验，读操作也会按周期复查，不信任 JWT 里的角色声明。
+服务只允许 `auth-server` 中 `role=admin` 的平台管理员访问，支持两种接入方式：
+
+- **同源网关挂载（`/admin/authz/`）**：由 edge 网关在验过 `kb-auth` 登录态后转发 `X-Identity-Assertion`，`authz-admin` 用 `AUTHZ_ADMIN_KB_AUTH_JWKS_URL` 验签，管理员免二次登录进入，普通用户返回 403。
+- **独立端口直连（如 `5200`）**：使用自带登录页，每次登录向 `auth-server` 的 `GET /userinfo` 校验角色，写操作前会重新校验，读操作也会按周期复查，不信任 JWT 里的角色声明。
+
+在「用户管理」页面增删改用户，或点击「账号关联」页的刷新按钮时，会立即调用权限服务的 `POST /admin/v1/sync/platform-users` 同步平台用户列表，不需要等待 30 秒定时同步。
 
 ## 环境变量
 
@@ -20,6 +25,10 @@
 | `AUTHZ_ADMIN_ALLOWED_HOSTS` | 否 | 允许访问的 Host 列表，逗号分隔，默认 `localhost,127.0.0.1`。 |
 | `AUTHZ_ADMIN_SESSION_TTL_SECONDS` | 否 | 服务端会话最长有效期（秒），默认 `1800`，同时受令牌自身过期时间限制。 |
 | `AUTHZ_ADMIN_ADMIN_RECHECK_SECONDS` | 否 | 读接口复查管理员身份的间隔秒数，默认 `60`。 |
+| `AUTHZ_ADMIN_KB_AUTH_JWKS_URL` | 否 | `kb-auth` 的 JWKS 地址（例如 `http://kb-auth:8080/.well-known/jwks.json`），配置后支持通过网关转发的 `X-Identity-Assertion` 实现同源免登录。 |
+| `AUTHZ_ADMIN_KB_AUTH_ISSUER` | 否 | 身份断言的期望签发方（`iss`），默认 `kb-auth`。 |
+| `AUTHZ_ADMIN_KB_AUTH_AUDIENCE` | 否 | 身份断言的期望受众（`aud`），默认 `swarm`。 |
+| `AUTHZ_ADMIN_KB_AUTH_ADMIN_ROLES` | 否 | 允许免登录进入控制面的断言角色列表，逗号分隔，默认 `kb-admin,swarm-admin`。 |
 | `AUTHZ_ADMIN_STATIC_DIR` | 否 | 前端静态文件目录，镜像内默认为 `/opt/authz-admin/static`。 |
 
 ## 本地开发与测试

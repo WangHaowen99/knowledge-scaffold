@@ -294,7 +294,7 @@ class Sync:
                 )
                 previous_links = {(row["platform_user"], row["external_user"]) for row in link_rows}
                 if desired_links == previous_links:
-                    return
+                    return Delta()
         async with self.store.mutation(caller.name, "identity.platform_users", "platform") as connection:
             previous = {
                 ("user", row["id"]): (row["email"], row["enabled"], row["display_name"], row["username"])
@@ -304,8 +304,10 @@ class Sync:
                 ("user", identifier): (normalize_email(user.email), user.active, None, identifier)
                 for identifier, user in users.items()
             }
-            await self.update_principals(connection, "platform", desired, difference(previous, desired))
+            added, updated, deleted = difference(previous, desired)
+            await self.update_principals(connection, "platform", desired, (added, updated, deleted))
             await self.reconcile_links(connection)
+            return Delta(added=len(added), updated=len(updated), deleted=len(deleted))
 
     async def get_principal(self, caller, kind, identifier):
         if caller.source and caller.source != "platform":

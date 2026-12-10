@@ -27,6 +27,7 @@ const NAV_ITEMS = [
 export default function App() {
   const [sessionLoading, setSessionLoading] = useState(true);
   const [session, setSession] = useState(null);
+  const [ssoError, setSsoError] = useState(null);
   const [loginError, setLoginError] = useState(null);
   const [loginSubmitting, setLoginSubmitting] = useState(false);
 
@@ -44,8 +45,10 @@ export default function App() {
     try {
       const res = await apiFetch('/api/session');
       setSession(res.current);
+      setSsoError(res.sso_error || null);
     } catch {
       setSession({ authenticated: false });
+      setSsoError(null);
     } finally {
       setSessionLoading(false);
     }
@@ -112,6 +115,15 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (session?.auth_mode === 'sso') {
+      try {
+        await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      } catch {
+        // ignore
+      }
+      window.location.href = '/auth/login';
+      return;
+    }
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -178,6 +190,35 @@ export default function App() {
   }
 
   if (!session?.authenticated) {
+    if (ssoError) {
+      return (
+        <div className="admin-login-wrap">
+          <Card className="admin-login-card" title="权限控制面 · 无访问权限">
+            <Alert type="error" showIcon message={ssoError} style={{ marginBottom: 16 }} />
+            <Typography.Paragraph type="secondary">
+              当前登录账号不是平台管理员，无法访问权限控制面。
+            </Typography.Paragraph>
+            <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+              <Button type="primary" href="/">
+                返回工作台
+              </Button>
+              <Button
+                onClick={async () => {
+                  try {
+                    await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
+                  } catch {
+                    // ignore
+                  }
+                  window.location.href = '/auth/login';
+                }}
+              >
+                切换账号
+              </Button>
+            </Space>
+          </Card>
+        </div>
+      );
+    }
     return (
       <div className="admin-login-wrap">
         <Card className="admin-login-card" title="权限控制面 · 平台管理员登录">
@@ -228,7 +269,7 @@ export default function App() {
           />
         );
       case 'users':
-        return <UsersPage state={stateData} refreshKey={refreshKey} />;
+        return <UsersPage state={stateData} refreshKey={refreshKey} currentUsername={session.username} />;
       case 'kbs':
         return (
           <KbsPage
@@ -285,6 +326,11 @@ export default function App() {
             {syncBadge}
           </Space>
           <Space>
+            {session.auth_mode === 'sso' && (
+              <Button size="small" href="/">
+                返回工作台
+              </Button>
+            )}
             <Button
               size="small"
               type="primary"

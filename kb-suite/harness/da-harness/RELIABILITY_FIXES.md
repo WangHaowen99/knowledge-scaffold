@@ -40,7 +40,7 @@
 - `deepanalyze_harness/full_content.py`：受控长内容附件，工具文本保存为 TXT，计划保存为归一化 JSON。
 - `../../deploy/compose/compose.yaml`：把策略和大小变量传入 Swarm；开启登录时默认要求用户委托。
 - `../../deploy/compose/swarm/patches/agent-core/0007-external-usage-visibility.patch`：用量、SYSTEM 通知和长计划投影。
-- `../../deploy/compose/swarm/patches/0016-external-harness-reliability.patch`：计划持久化、通知显示/历史恢复和用量展示适配。
+- `../../deploy/compose/swarm/patches/0017-external-harness-reliability.patch`：计划持久化、通知显示/历史恢复和用量展示适配。
 
 附件最多每轮 20 个，合计字节数受 max_file_bytes 限制；不能保存时有通知。文件不覆盖现有同名文件；取消和失败会清理临时文件。完整内容只保留已经由引擎发给本任务的结果，不扩大用户权限或检索范围。
 

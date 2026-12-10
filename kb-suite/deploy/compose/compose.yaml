@@ -214,8 +214,15 @@ services:
   kb-auth:
     profiles: [trust]
     image: kb-suite/kb-auth:${KBAUTH_TAG:-dev}
+    env_file:
+      - path: ${KBS_SECRETS_DIR}/authz-admin.env
+        required: false
     environment:
       KBAUTH_AUTH_SERVER_URL: http://ks-auth:5056
+      KBAUTH_AUTH_SERVER_ADMIN_TOKEN: ${KSAUTH_ADMIN_TOKEN:-}
+      # 选配：注册/初始化管理员后立即通知 ks-authz 同步平台账号（未配置时由 ks-authz 后台定时轮询补齐）
+      KBAUTH_AUTHZ_URL: ${KBAUTH_AUTHZ_URL:-${AUTHZ_ADMIN_AUTHZ_URL:-}}
+      KBAUTH_AUTHZ_SYNC_KEY: ${KBAUTH_AUTHZ_SYNC_KEY:-${AUTHZ_ADMIN_AUTHZ_ADMIN_KEY:-}}
       # ks-auth 没有租户：所有用户都归这个租户（和 kb-service、DA 的租户一致）
       KBAUTH_TENANT: ${DA_TENANT_ID:-default}
       # Secure 的 cookie 只在 https 下发送；默认 edge 是本机 http，所以默认关。edge 前面有 TLS 时设 KBS_SECURE_COOKIE=true
@@ -593,6 +600,8 @@ services:
         required: false
     environment:
       AUTHZ_ADMIN_WEKNORA_ADAPTER_URL: ${AUTHZ_ADMIN_WEKNORA_ADAPTER_URL:-http://weknora-adapter:8080}
+      AUTHZ_ADMIN_KB_AUTH_JWKS_URL: ${AUTHZ_ADMIN_KB_AUTH_JWKS_URL:-http://kb-auth:8080/.well-known/jwks.json}
+      AUTHZ_ADMIN_ALLOWED_HOSTS: ${AUTHZ_ADMIN_ALLOWED_HOSTS:-*}
     ports:
       - "127.0.0.1:${KBS_AUTHZ_ADMIN_PORT:-5200}:8080"
     restart: unless-stopped
@@ -841,7 +850,8 @@ services:
       AUTH_SERVER_AUDIENCE: knowledge-scaffold
       AUTH_SERVER_ADMIN_TOKEN: ${KSAUTH_ADMIN_TOKEN:-}
       AUTH_BOOTSTRAP_ADMIN_PASSWORD: ${KSAUTH_ADMIN_PASSWORD:-}
-      AUTH_ENABLE_REGISTRATION: "false"
+      # 是否允许成员自主注册（默认开启；公网或仅管理员建号场景设为 false）
+      AUTH_ENABLE_REGISTRATION: ${KBS_ENABLE_REGISTRATION:-true}
       AUTH_FEDERATION_CONFIG: /config/federation.json
     volumes:
       - ks-auth-data:/data

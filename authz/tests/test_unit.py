@@ -475,3 +475,45 @@ async def test_platform_users_skips_mutation_when_unchanged(roles):
     await sync.platform_users(caller, {"alice": PlatformUser(email="alice-new@example.com", active=True)})
     assert store.mutations == 1
 
+
+async def test_sync_platform_users_endpoint(app, monkeypatch):
+    from authz_service.connector import ConnectorError
+
+    monkeypatch.setenv("AUTHZ_ACCESS_KEY", "synthetic-access")
+    monkeypatch.setenv("AUTHZ_ADMIN_KEY", "synthetic-admin")
+    app.state.keys = KeyRing(
+        "gateway=AUTHZ_ACCESS_KEY:access;admin=AUTHZ_ADMIN_KEY:admin", app.state.sync.sources
+    )
+    admin_headers = {"Authorization": "Bearer synthetic-admin"}
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://localhost") as client:
+        # 1. 非 admin 调用方被拒
+        denied = await client.post(
+            "/admin/v1/sync/platform-users",
+            headers={"Authorization": "Bearer synthetic-access"},
+        )
+        assert denied.status_code == 403
+
+        # 2. 未配置连接器返回 503
+        app.state.platform_sync = None
+        unconfigured = await client.post("/admin/v1/sync/platform-users", headers=admin_headers)
+        assert unconfigured.status_code == 503
+
+        # 3. 正常触发同步返回 Delta
+        async def ok_sync():
+            return {"added": 1, "updated": 0, "deleted": 0}
+
+        app.state.platform_sync = ok_sync
+        ok = await client.post("/admin/v1/sync/platform-users", headers=admin_headers)
+        assert ok.status_code == 200
+        assert ok.json() == {"added": 1, "updated": 0, "deleted": 0}
+
+        # 4. 上游连接器报错返回 502
+        async def failing_sync():
+            raise ConnectorError("upstream error")
+
+        app.state.platform_sync = failing_sync
+        failed = await client.post("/admin/v1/sync/platform-users", headers=admin_headers)
+        assert failed.status_code == 502
+
+
