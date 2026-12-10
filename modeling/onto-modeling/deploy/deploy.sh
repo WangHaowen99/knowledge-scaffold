@@ -133,21 +133,25 @@ with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".env-", dele
     temporary = Path(stream.name)
 temporary.replace(path)
 PY
-if ! grep -q '^ONTO_HUB_SERVICE_TOKEN=..*' .env; then
-    HUB_GENERATED="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-    printf 'ONTO_HUB_SERVICE_TOKEN=%s\n' "${HUB_GENERATED}" >> .env
+
+# 服务凭据缺失时生成一次（64 位十六进制），已有值原样保留，值不输出
+ensure_env_secret() { # <键>
+    grep -q "^$1=..*" .env && return 0
+    sed -i "/^$1=/d" .env
+    [ -z "$(tail -c1 .env)" ] || echo >> .env
+    printf '%s=%s\n' "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" >> .env
     chmod 600 .env
-    unset HUB_GENERATED
-fi
-if ! grep -q '^ONTO_EVALUATION_SERVICE_TOKEN=..*' .env; then
-    EVALUATION_GENERATED="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-    printf '\nONTO_EVALUATION_SERVICE_TOKEN=%s\n' "${EVALUATION_GENERATED}" >> .env
-    chmod 600 .env
-    unset EVALUATION_GENERATED
-fi
+}
+# 知识包 Hub 独立部署：整栈 deploy.sh 与安装脚本会先把它对齐为 Hub 实际使用的值，这里只补缺失
+ensure_env_secret ONTO_HUB_SERVICE_TOKEN
+# 评测完成通知的入站凭据：整栈 deploy.sh 与安装脚本部署评测时沿用这里的值，这里只补缺失
+ensure_env_secret ONTO_EVALUATION_SERVICE_TOKEN
+# Auth 管理令牌不在这里生成：须与独立 Auth 的 AUTH_SERVER_ADMIN_TOKEN 相同，由整栈部署或运维写入
+
 if grep -q "replace-with-real-token-at-runtime" .env; then
     echo "提示：.env 未填模型网关令牌；部署后可在管理员「配置中心」里配置 Base URL / API Key。"
 fi
+# 独立部署的知识包 Hub、评测服务同样在共享网络上，onto-modeling 经服务名 knowledge-hub、knowledge-evaluation 访问
 cat > docker-compose.external-auth.yml <<EOF2
 # 由 deploy.sh 生成：接入外部账号中心（勿手改，改 .env 后重跑 deploy.sh）
 services:

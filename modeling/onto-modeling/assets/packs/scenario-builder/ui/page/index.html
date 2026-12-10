@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>场景本体构建</title><link rel="stylesheet" href="page.css"></head>
+<body><main class="workspace">
+  <header class="page-heading"><div class="title-line"><span class="heading-icon" aria-hidden="true">◇</span><div><h1>场景本体构建 <span class="badge green">已启用</span></h1><p>复用公共定义，在完整本体上继续构建自己的场景</p></div></div><div class="row"><button class="btn" type="button" id="settings-open">插件设置</button><button class="btn icon-only" type="button" id="refresh" aria-label="刷新页面">↻</button></div></header>
+  <p id="message" class="status-message" role="status"></p>
+  <section id="empty" class="panel empty" hidden><span class="empty-icon" aria-hidden="true">◇</span><h2>在新项目中继承公共本体</h2><p>新建项目时选择已通知的公共版本，即可在完整底座上增加场景内容。</p><p class="muted">当前项目尚未建立继承关系。</p></section>
+  <div id="inherited" hidden>
+    <div id="hero" class="hero-notice"><div class="grow"><strong id="hero-title">公共版本由本项目自主选择更新</strong><p id="hero-description">通知不会自动修改当前本体。</p></div><button type="button" class="btn secondary" id="hero-action">查看上游版本</button></div>
+    <section class="metrics" aria-label="本体继承概况">
+      <div class="metric"><span class="label">当前公共版本</span><strong id="base-version">—</strong><small id="base-name">—</small></div>
+      <div class="metric"><span class="label">继承模式</span><strong class="mode-value" id="mode-label">—</strong><small>继承条目与成员保留</small></div>
+      <div class="metric"><span class="label">当前内容迭代</span><strong id="iteration">—</strong><small>构建与公共版本更新独立保存</small></div>
+      <div class="metric"><span class="label">最近正式发布</span><strong id="published">—</strong><small>发布后可另行通知直接下游</small></div>
+    </section>
+    <nav class="tabs" aria-label="场景构建页面"><button type="button" class="tab active" id="overview-tab" aria-current="page">构建概览</button><button type="button" class="tab" id="versions-tab">上游版本 <span id="notice-count" class="tab-count"></span></button></nav>
+    <div id="overview" class="overview-layout">
+      <div class="content-stack">
+        <section class="panel">
+          <div class="panel-head"><h2>场景项目信息</h2></div>
+          <div class="panel-body">
+            <h3 class="goal-heading">建模目标</h3>
+            <p id="goal" class="project-goal">未填写建模目标</p>
+            <div class="materials-head">
+              <h3>增量资料</h3>
+              <button type="button" class="btn small ghost" id="materials-open">查看资料 →</button>
+            </div>
+            <ul id="materials" class="material-list" role="list" hidden></ul>
+            <p id="materials-note" class="helper" hidden></p>
+          </div>
+        </section>
+        <section class="panel"><div class="panel-head"><h2>当前完整本体</h2><span class="grow"></span><button type="button" class="btn small" id="studio-open">查看本体与来源 →</button></div><div class="panel-body"><div class="object-summary" id="ontology-counts"></div><p class="helper">继承内容与本地新增内容共同保存，使用平台现有编辑、检查和发布流程。</p><div class="row"><button type="button" class="btn" id="publish-open">前往发布</button><button type="button" class="btn ghost" id="initialize">核对继承输入</button></div></div></section>
+      </div>
+      <aside class="content-stack"><section class="panel"><div class="panel-head"><h2>继承配置</h2></div><div class="panel-body"><div class="source-identity"><span class="source-avatar" aria-hidden="true">◇</span><div><strong id="source-name">公共来源</strong><p id="source-version">—</p></div></div><dl class="kv"><div><dt>当前模式</dt><dd id="source-mode">—</dd></div><div><dt>公共来源</dt><dd>单个直接来源</dd></div></dl><div class="source-rule" id="mode-help"></div><button type="button" class="btn secondary wide" id="customize">开启场景定制</button><p class="helper" id="customized" hidden>已开启定制，不支持反向切换。</p><hr><button type="button" class="btn wide" id="source-open">查看公共来源项目</button><p class="helper">暂不更新时，可继续基于当前公共版本编辑和发布。</p></div></section>
+        <section class="panel"><div class="panel-head"><h2>最近活动</h2></div><div class="panel-body"><ol class="micro-timeline" id="activity"></ol></div></section>
+      </aside>
+    </div>
+    <section id="versions" class="panel" hidden><div class="panel-head"><div class="grow"><h2 id="versions-title">公共来源的发布版本</h2><p>已通知版本可由本项目主动选择，更新目标不会自动改变。</p></div></div><div class="table-wrap"><table><caption class="sr-only">公共版本与更新状态</caption><thead><tr><th scope="col">版本</th><th scope="col">发布说明</th><th scope="col">通知状态</th><th scope="col">操作</th></tr></thead><tbody id="version-rows"></tbody></table></div><div class="panel-body" id="versions-note"></div></section>
+    <section id="update-panel" class="panel update-panel" hidden><div class="panel-head"><div class="grow"><h2>公共版本更新</h2><p id="update-target"></p></div><span id="update-badge" class="badge amber">待检查</span></div><div class="panel-body"><p class="notice amber">更新期间暂停其他编辑、构建、回退和发布。完成后保存新迭代；取消后继续采用原版本。</p><div id="conflicts"></div><div id="check-result" role="status"></div></div><div class="build-foot"><button type="button" class="btn danger" id="cancel">取消本次更新</button><div class="row"><button type="button" class="btn" id="preview">重新检查</button><button type="button" class="btn primary" id="complete">完成更新</button></div></div></section>
+  </div>
+</main>
+<dialog id="confirm" aria-labelledby="confirm-title"><div class="dialog-head"><h1 id="confirm-title"></h1><button type="button" class="btn icon-only" id="confirm-close" aria-label="关闭">×</button></div><div class="dialog-body" id="confirm-body"></div><p id="confirm-error" role="alert"></p><div class="dialog-actions"><button type="button" class="btn" id="confirm-cancel" autofocus>暂不操作</button><button type="button" class="btn primary" id="confirm-accept">确认</button></div></dialog>
+<script src="page.js"></script></body></html>

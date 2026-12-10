@@ -1,9 +1,8 @@
-"""Bounded calls to the independent evaluation service with the current user's own login.
+"""以当前用户自己的登录调用独立评测服务（ADR-0092），请求和响应都有上限。
 
-The evaluation service owns runs and artifacts and scopes them to the caller; modeling sends a service
-identity only to register or use a delegation the user made. Upstream bodies, URLs and tokens are never
-echoed: failures map to fixed messages, except the evaluation service's own 409 explanations, which are
-written for users.
+评测轮次与产物归评测服务所有，按调用者隔离。只有登记或使用用户本人做出的委托（知识包数据飞轮，ADR-0108）时
+才带建模的服务身份。上游的响应体、地址和令牌一律不回显：失败映射成固定文案，只有评测服务自己写给用户的
+409 说明原样转给用户。
 """
 import http.client
 import json
@@ -94,7 +93,7 @@ def _caller_headers(token, service, refresh, delegation):
 
 
 def request(method, path, token, body=None, limit=JSON_LIMIT, service=False, refresh='', delegation=''):
-    """Return (bytes, headers) of a 2xx response; the path is relative to /evaluation/api."""
+    """2xx 响应的 (字节, 响应头)；path 相对 /evaluation/api。"""
     if not token:
         raise WorkspaceError('评测服务需要登录用户身份', 401, 'eval_unauthorized')
     url = _endpoint()

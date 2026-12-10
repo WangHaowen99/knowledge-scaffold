@@ -8,13 +8,16 @@
     - 可单独调用 > 是 / 否                        只对子操作有意义，缺省为「否」
 
 规则检查（ontology_checker.py）、脚本绑定规则（script_descriptor.py）与知识包导出
-（operation frontmatter 的 uses.operations）共用本模块。仅依赖标准库。
+（operation frontmatter 的 uses.operations、operations/index.md 的目录行）共用本模块。仅依赖标准库。
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+# 同目录的兄弟脚本；后端经共享契约库加载时，由契约库解析到同一版本
+import onto_metamodel as mm
 
 RELATION_SECTION = "与operation的关联"
 LEGACY_RELATION_SECTION = "与logic的关联"
@@ -24,7 +27,6 @@ STANDALONE_NO = "否"
 OPERATION_DIRS = ("operation", "logic")  # logic 为旧目录兼容（ADR-0004）
 
 _HEADING_RE = re.compile(r"^#{1,3}\s+(.+)")
-_LINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
 _CALLEE_LINE_RE = re.compile(r"^\s*[-•]?\s*调用\s*operation\b", re.IGNORECASE)
 _CALLER_LINE_RE = re.compile(r"^\s*[-•]?\s*被\s*operation\s*调用\b", re.IGNORECASE)
 _STANDALONE_LINE_RE = re.compile(r"^\s*[-•]?\s*可单独调用\s*[>＞:：]\s*(.*)$")
@@ -32,6 +34,8 @@ _CALL_SITE_LINK_RE = re.compile(r"调用\[\[([^\]]+)\]\]逻辑文档")
 _CALL_SITE_QUOTED_RE = re.compile(r'调用\s*"([^"]+)"\s*逻辑文档')
 # 规范写法「不满足前提时终止流程并输出异常说明」（OPERATION_STYLE_GUIDE 前置校验）；排除「结束日期」这类字段名
 _STOP_CONDITION_RE = re.compile(r"(终止|结束|停止)(?!日期|时间|日|时)|不再执行|跳过后续")
+_DIVIDER_CELL_RE = re.compile(r":?-{3,}:?")
+_EMPTY_PARAMETER_CELLS = {"", "无", "—", "-"}
 
 
 @dataclass(frozen=True)
@@ -62,16 +66,18 @@ def sections(markdown: str) -> dict[str, str]:
     return result
 
 
-def _link_stem(target: str) -> str:
-    stem = target.split("|")[0].strip().split("/")[-1].strip()
-    stem = re.sub(r"\.md$", "", stem, flags=re.IGNORECASE)
-    return "" if stem == "无" else stem
+def _link_stem(link) -> str:
+    """链接（或链接内文）按元模型解析（onto_metamodel）；保留 `名称#锚点` 全名，由调用方按条目名解析。"""
+    if isinstance(link, str):
+        link = mm.parse_link_text(link)
+    stem = link.full_name
+    return "" if link.name in mm.EMPTY_TARGETS else stem
 
 
 def _ordered_link_stems(text: str) -> list[str]:
     stems: list[str] = []
-    for match in _LINK_RE.finditer(text):
-        stem = _link_stem(match.group(1))
+    for link in mm.parse_links(text):
+        stem = _link_stem(link)
         if stem and stem not in stems:
             stems.append(stem)
     return stems
@@ -146,7 +152,7 @@ def stops_before_call(parent_markdown: str, child: str) -> bool:
     按 `[[子operation]]` 第一次出现的位置算，「依次调用[[A]]、[[B]]逻辑文档」这类写法也能定位。
     """
     logic = sections(parent_markdown).get(LOGIC_SECTION, "")
-    first = next((match.start() for match in _LINK_RE.finditer(logic) if _link_stem(match.group(1)) == child), None)
+    first = next((link.span[0] for link in mm.parse_links(logic) if child in (link.full_name, link.name)), None)
     return first is not None and bool(_STOP_CONDITION_RE.search(logic[:first]))
 
 
@@ -201,3 +207,44 @@ def ancestors(key: str, parents: dict[str, set[str]]) -> list[str]:
             next_frontier += sorted(parents.get(parent, ()))
         frontier = next_frontier
     return found
+
+
+def index_row(
+    key: str, body: str, parents: list[str], *, package_key: str = "", execution: str | None = None,
+) -> str:
+    """知识包操作目录（operations/index.md）的一行；规则检查按它估算目录大小。
+
+    package_key 是包内 operation key（求解 operation 用 solver_key）；execution 不为 None 时
+    追加 execution 列（包里有求解契约时整张表都有这一列）。
+    """
+    found = sections(body)
+    inputs = "、".join(_parameter_names(found.get("输入", ""))) or "无"
+    outputs = "、".join(_parameter_names(found.get("输出", ""))) or "无"
+    if parents:
+        outputs += "（" + "、".join(f"「{parent}」" for parent in parents) + "流程中的一步）"
+    cells = [package_key or key, key, inputs, outputs]
+    if execution is not None:
+        cells.append(execution)
+    return "| " + " | ".join(_index_cell(cell) for cell in cells) + " |\n"
+
+
+def _parameter_names(section_text: str) -> list[str]:
+    """operation 文档输入/输出表的「参数名称」列；没有这一列时取第一列。"""
+    rows = [line.strip() for line in section_text.split("\n") if line.strip().startswith("|")]
+    if len(rows) < 2:
+        return []
+    headers = [cell.strip() for cell in rows[0].strip("|").split("|")]
+    column = headers.index("参数名称") if "参数名称" in headers else 0
+    names: list[str] = []
+    for row in rows[1:]:
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        if all(_DIVIDER_CELL_RE.fullmatch(cell.replace(" ", "")) for cell in cells if cell):
+            continue
+        name = cells[column] if column < len(cells) else ""
+        if name not in _EMPTY_PARAMETER_CELLS and name not in names:
+            names.append(name)
+    return names
+
+
+def _index_cell(text: str) -> str:
+    return " ".join(str(text or "").split()).replace("|", "，")

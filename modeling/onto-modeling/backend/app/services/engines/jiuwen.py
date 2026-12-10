@@ -16,6 +16,9 @@
 - 目录分层：DeepAgentConfig.cwd = 项目 git 工作区（文件/Shell 工具的根），
   workspace = DATA_DIR/jiuwen/<pid>（框架私有工件区），互不污染；子代理工件区
   再下沉到 workspace/sub_agents（必须与主 agent 分开，见 _general_purpose_spec）
+- hook：只执行 PreToolUse 守卫（jiuwen_assets.ClaudeHooksRail）；阶段提示、统一下一步与
+  包的提示规则由宿主注入（session_host/injection.Injector，两个引擎
+  同一份），每条消息送达模型时拼在 query 前面
 
 同步 task_tool 的子代理执行步骤由 jiuwen_progress.py 通过 Rail 回调送回主事件队列；
 成本无单价来源，只报 tokens：每次模型调用发 model_usage 逐次记账，result 只给单轮合计。
@@ -24,9 +27,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import importlib.util
 import json
+import logging
+import re
 import time
 import uuid
 from collections import deque
@@ -35,7 +41,9 @@ from pathlib import Path
 from typing import Any
 
 from ... import config
-from .base import FRIENDLY_ERROR, EngineContext, config_error_for, safe_json
+from ...governance.telemetry import redact_endpoints
+from ..session_host import injection
+from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, result_fingerprint, safe_json
 from .jiuwen_progress import JiuwenProgressTracker, build_progress_rail, progress_scope
 
 JIUWEN_AVAILABLE = importlib.util.find_spec("openjiuwen") is not None
@@ -77,6 +85,8 @@ _RUNNER_STARTED = False
 _RUNNER_LOCK: asyncio.Lock | None = None
 # 硬终止时等 agent 停下的上限：调用方整体只给 KILL_TIMEOUT_SECONDS，还要留时间取消轮任务
 _ABORT_TIMEOUT_SECONDS = 2.0
+# 提问前等已入队事件处理完的上限（_drain_events）
+DRAIN_TIMEOUT_SECONDS = 2.0
 # SDK 在步数用完、外层轮数用完或连续没有进展时收口：不是故障，但这一轮可能没做完
 ROUND_LIMIT_NOTICE = "这一轮已达到执行上限（步数用完或连续没有进展），任务可能还没做完。可以发送“继续”接着做。"
 
@@ -120,7 +130,33 @@ def model_config(owner: str = "") -> dict:
             "model": personal["model"] or cfg["model"],
         }
     cfg["context"] = model_settings.jiuwen_effective_context()
+    # 思考开关计入配置指纹：管理员改了，会话在下一条消息前按新配置重建
+    cfg["thinking"] = model_settings.thinking_enabled()
+    cfg["api_mode"] = config.JIUWEN_API_MODE
     return cfg
+
+
+def _create_model(cfg: dict, extra_body: dict | None = None):
+    """协议属于 SDK 客户端配置，不能作为请求 extras 发给模型网关。"""
+    from openjiuwen.core.foundation.llm import init_model
+    from openjiuwen.core.foundation.llm.schema.config import LLMApiMode
+
+    from .jiuwen_stream import preserve_tool_call_fragments
+
+    context = cfg["context"]
+    model = init_model(
+        provider="OpenAI",
+        model_name=cfg["model"],
+        api_key=cfg["api_key"],
+        api_base=cfg["base_url"],
+        max_tokens=context["max_output_tokens"],
+        context_window=context["max_context_tokens"],
+        timeout=300.0,
+        **({"extra_body": extra_body} if extra_body else {}),
+    )
+    model.model_client_config.api_mode = LLMApiMode(cfg.get("api_mode", "chat_completions"))
+    preserve_tool_call_fragments(model)
+    return model
 
 
 def _fingerprint(cfg: dict) -> str:
@@ -159,7 +195,7 @@ async def _ensure_runner_started(log_error: Callable[[str, str], None]) -> None:
             await Runner.start()
         except Exception as exc:
             # 持久化存档装配失败（如缺 aiosqlite）：退回内存版，续接降级为历史回放，不阻断会话
-            log_error("checkpoint", f"持久化存档不可用，已退回内存存档：{exc}")
+            log_error("checkpoint", redact_endpoints(f"持久化存档不可用，已退回内存存档：{exc}"))
             set_runner_config(
                 get_runner_config().model_copy(update={"checkpointer_config": None})
             )
@@ -174,8 +210,8 @@ async def _ensure_runner_started(log_error: Callable[[str, str], None]) -> None:
 class _ChunkBridge:
     """openjiuwen chunk 流 → 平台事件（契约见 engines/base.py 模块文档）。
 
-    优先使用进度 Rail 携带的原生调用 id；旧 chunk 无 id 时保留 FIFO 配对
-    （主引擎以 parallel_tool_calls=False 运行）。
+    按进度 Rail 携带的原生调用 id 配对（主引擎并行执行同一条消息里的调用）；
+    chunk 没有 id 时退回 FIFO 配对（只有串行执行时才准）。
 
     子代理的 chunk 留在 task_tool 内部不进主流，这里的上下文用量与压缩都属于主 agent。
     """
@@ -306,7 +342,9 @@ class _ChunkBridge:
                 call_id = self._open_calls.popleft() if self._open_calls else ""
             excerpt = ""
             is_error = False
+            fingerprint = None
             if isinstance(payload, dict):
+                fingerprint = result_fingerprint(payload.get("tool_result"))
                 excerpt = str(payload.get("tool_result") or "")
                 is_error = bool(payload.get("is_error"))
             excerpt = excerpt.strip()
@@ -321,6 +359,7 @@ class _ChunkBridge:
                             "tool_use_id": call_id,
                             "is_error": is_error,
                             "excerpt": excerpt,
+                            "result_fingerprint": fingerprint,
                         }
                     ],
                 }
@@ -341,6 +380,12 @@ class _ChunkBridge:
 
         if ctype == "context.compression_state":
             return self._compaction_events(payload), None
+
+        if ctype == "answer" and isinstance(payload, dict) and payload.get("stop_reason") == TRUNCATED_STOP_REASON:
+            # 主 agent 截断兜底结束（见 _truncation_rail）：answer 平时不展示，这里要让用户知道这一步没产出；
+            # 截断前流出的残片（如只有一个字）不留
+            self._text[:] = [TRUNCATION_USER_TEXT]
+            return self._flush_blocks(), None
 
         if ctype == "answer" and isinstance(payload, dict):
             # SDK 把失败和执行上限都收成一条 answer，流照常结束、不抛异常，靠字段区分：
@@ -398,7 +443,88 @@ def _general_purpose_spec(
     )
 
 
-def _bind_subagent_workspace_rotation(agent: Any, spec: Any, root: Path) -> None:
+# 子代理的 agent 文件第一行写这句，派发时这个子代理关闭思考（只跑脚本、对清单的机械型子任务）。
+# 用 HTML 注释不用 frontmatter：`.claude/agents/*.md` 带 frontmatter 会被稳定引擎当成自定义子代理
+QUIET_MARKER = "<!-- onto: thinking=off -->"
+_AGENT_FILE = re.compile(r"\.claude/agents/([A-Za-z0-9_.-]+\.md)")
+# 这次派发的任务说明：TaskTool 派发入口记下，create_subagent（拿不到说明）据此挑模型。
+# 并行派发时每个工具调用在各自的 asyncio 任务里跑，ContextVar 互不串
+_DISPATCH_BRIEF: contextvars.ContextVar[str] = contextvars.ContextVar("onto_jiuwen_dispatch_brief", default="")
+_brief_capture_installed = False
+
+
+def quiet_dispatch(brief: str, cwd: Path) -> bool:
+    """任务说明开头引用的 agent 文件第一行是 QUIET_MARKER → 这次派发关闭思考。"""
+    head = "\n".join(str(brief or "").splitlines()[:3])
+    match = _AGENT_FILE.search(head)
+    if not match:
+        return False
+    try:
+        with (Path(cwd) / ".claude" / "agents" / match.group(1)).open(encoding="utf-8") as handle:
+            return handle.readline().strip() == QUIET_MARKER
+    except OSError:
+        return False
+
+
+def _json_body(raw: Any, name: str) -> dict | None:
+    """配置里的 JSON 对象；空、写错或不是对象 = None（写错时记一条警告）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        body = json.loads(text)
+    except ValueError:
+        logging.getLogger(__name__).warning("%s 不是 JSON，按没配处理", name)
+        return None
+    return body if isinstance(body, dict) and body else None
+
+
+def call_extra_body(thinking: bool = True) -> dict | None:
+    """每次调用附带的请求参数。思考关（SY-19，默认）= 和关思考的子任务一样（`quiet_extra_body`）；
+    思考开 = ONTO_WEB_JIUWEN_EXTRA_BODY（默认给思考封顶，一次调用不会再思考到输出上限）。"""
+    base = _json_body(config.JIUWEN_EXTRA_BODY, "ONTO_WEB_JIUWEN_EXTRA_BODY")
+    if thinking:
+        return base
+    return quiet_extra_body() or base
+
+
+def quiet_extra_body() -> dict | None:
+    """关闭思考时附带的请求参数（ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY 叠在 ONTO_WEB_JIUWEN_EXTRA_BODY 上）；没配 = 不关。"""
+    quiet = _json_body(config.JIUWEN_QUIET_EXTRA_BODY, "ONTO_WEB_JIUWEN_QUIET_EXTRA_BODY")
+    base = _json_body(config.JIUWEN_EXTRA_BODY, "ONTO_WEB_JIUWEN_EXTRA_BODY")
+    return {**(base or {}), **quiet} if quiet else None
+
+
+def _install_dispatch_brief_capture() -> None:
+    """包一层 TaskTool 的派发入口，记下这次的任务说明。幂等。"""
+    global _brief_capture_installed
+    if _brief_capture_installed:
+        return
+    from openjiuwen.harness.tools.subagent.task_tool import TaskTool
+
+    def brief_of(inputs: Any) -> str:
+        getter = getattr(inputs, "get", None)
+        return str(getter("task_description") or "") if callable(getter) else ""
+
+    original_invoke, original_stream = TaskTool.invoke, TaskTool.stream
+
+    async def invoke(self, inputs, **kwargs):
+        _DISPATCH_BRIEF.set(brief_of(inputs))
+        return await original_invoke(self, inputs, **kwargs)
+
+    async def stream(self, inputs, **kwargs):
+        _DISPATCH_BRIEF.set(brief_of(inputs))
+        async for item in original_stream(self, inputs, **kwargs):
+            yield item
+
+    invoke.__wrapped__ = original_invoke  # type: ignore[attr-defined]
+    stream.__wrapped__ = original_stream  # type: ignore[attr-defined]
+    TaskTool.invoke, TaskTool.stream = invoke, stream
+    _brief_capture_installed = True
+
+
+def _bind_subagent_workspace_rotation(agent: Any, spec: Any, root: Path, *, quiet_model: Any = None,
+                                      cwd: Path | None = None) -> None:
     """每次派发都给子代理一个独立工件目录（不能复用同一个根）。
 
     openjiuwen 的文件锁按"目标路径哈希"建 SQLite 锁库，而租约释放后进程内的
@@ -410,15 +536,20 @@ def _bind_subagent_workspace_rotation(agent: Any, spec: Any, root: Path) -> None
     也挂在这里），派发前把 spec 的 workspace 换成按 subsession 命名的目录即可。
     赋值与调用之间没有 await，并发派发也不会互相串台；spec.workspace 必须保持
     非空，否则 SDK 不采纳我们的 sys_operation（沙箱三根会丢）。
+
+    给了 quiet_model 时同一处顺带挑模型：任务说明引用的 agent 文件标了不思考就用它，否则用原模型。
     """
     from openjiuwen.harness.workspace.workspace import Workspace
 
     original = agent.create_subagent
+    default_model = spec.model
 
     def create_subagent(subagent_type: str, subsession_id: str, *args: Any, **kwargs: Any):
         spec.workspace = Workspace(
             root_path=str(root / str(subsession_id)), language="cn"
         )
+        if quiet_model is not None and cwd is not None:
+            spec.model = quiet_model if quiet_dispatch(_DISPATCH_BRIEF.get(), cwd) else default_model
         return original(subagent_type, subsession_id, *args, **kwargs)
 
     agent.create_subagent = create_subagent
@@ -455,24 +586,138 @@ def _context_processor_rail(trigger_ratio: float):
     )
 
 
-def _call_usage_rail(on_call_usage: Callable[[int, int], None]):
-    """在 TokenTrackingRail 的累计之外，每次模型调用返回后把这次的（输入, 输出）交给回调。
+def _cache_tokens(ctx: Any) -> int:
+    """这次调用的缓存命中数（框架按 OpenAI 的 prompt_tokens_details.cached_tokens 等写法解析好的）。"""
+    response = getattr(getattr(ctx, "inputs", None), "response", None)
+    usage = getattr(response, "usage", None) or getattr(response, "usage_metadata", None)
+    for key in ("cache_tokens", "cache_read_tokens"):
+        value = getattr(usage, key, None)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return int(value)
+    return 0
+
+
+def _call_usage_rail(on_call_usage: Callable[[int, int, int], None], on_activity: Callable[[], None] | None = None):
+    """在 TokenTrackingRail 的累计之外，每次模型调用返回后把这次的（输入, 输出, 缓存命中）交给回调。
+
+    输入是 OpenAI 口径的 prompt_tokens，含缓存命中部分；拆成 Anthropic 口径由回调做。
 
     项目用量按这些逐次增量记账：长命令跑的过程中数字就会增长，打断超时、会话回收、进程重启
     也只丢在飞的那一次调用。子代理 spec 沿用同一个实例（没有 fork_for_agent），一并计入。
+    on_activity：每次模型调用开始时调，引擎据此判断一轮有没有挂住。
     """
     from openjiuwen.harness.cli.rails import TokenTrackingRail
 
     class CallUsageRail(TokenTrackingRail):
+        total_cache_tokens = 0
+
+        async def before_model_call(self, ctx: Any) -> None:
+            if on_activity is not None:
+                on_activity()
+            parent = getattr(super(), "before_model_call", None)
+            if parent is not None:
+                await parent(ctx)
+
         async def after_model_call(self, ctx: Any) -> None:
             input_before, output_before = self.total_input_tokens, self.total_output_tokens
             await super().after_model_call(ctx)
             input_tokens = self.total_input_tokens - input_before
             output_tokens = self.total_output_tokens - output_before
             if input_tokens or output_tokens:
-                on_call_usage(input_tokens, output_tokens)
+                cached = min(_cache_tokens(ctx), input_tokens)
+                self.total_cache_tokens += cached
+                on_call_usage(input_tokens, output_tokens, cached)
 
     return CallUsageRail()
+
+
+# 输出被长度截断、又没调工具、正文几乎为空：思考把 max_tokens 用光了（内测引擎实测一次空等约 8 分钟，
+# 子代理只回一个字）。框架把这种回复当正常完成，这里先带提示续一次，连续两次就按失败结束
+_TRUNCATED_FINISH = frozenset({"length", "max_tokens"})
+_TRUNCATED_TEXT_MAX = 80
+_TRUNCATION_STATE = "_onto_truncation"
+TRUNCATED_STOP_REASON = "OutputTruncated"
+TRUNCATION_NUDGE = "上一次输出因长度截断、思考过长，请直接调用工具写结果，不要再长篇推理。"
+TRUNCATION_FAILURE = (
+    "连续两次模型输出都因长度截断（思考过长）而没有产出结果，已按失败结束。"
+    "请缩小这次任务的范围后重新派发，或直接完成。"
+)
+TRUNCATION_USER_TEXT = "这一步模型的输出被截断（思考过长），没有产出结果。可以发「继续」让助手接着做。"
+
+
+def is_truncated_empty(response: Any) -> bool:
+    finish = str(getattr(response, "finish_reason", "") or "").strip().lower()
+    if finish not in _TRUNCATED_FINISH or getattr(response, "tool_calls", None):
+        return False
+    content = getattr(response, "content", "")
+    text = content if isinstance(content, str) else str(content or "")
+    return len(text.strip()) < _TRUNCATED_TEXT_MAX
+
+
+def _truncation_rail():
+    """截断兜底 Rail。主 agent 与子代理共用一个实例（同 _call_usage_rail），计数放在每次调用
+    自己的 ctx.extra 里；只数连续的截断，中间有一次正常回复就清零。"""
+    from openjiuwen.core.foundation.llm import UserMessage
+    from openjiuwen.harness.rails.base import DeepAgentRail
+
+    class TruncationRail(DeepAgentRail):
+        async def before_model_call(self, ctx: Any) -> None:
+            state = ctx.extra.get(_TRUNCATION_STATE)
+            if not state or not state.get("nudge"):
+                return
+            state["nudge"] = False
+            # 截断的那条回复已经进了上下文，提示要排在它后面，只能等下一次调用前加
+            model_context = getattr(ctx.inputs, "model_context", None) or ctx.context
+            await model_context.add_messages(UserMessage(content=TRUNCATION_NUDGE))
+
+        async def after_model_call(self, ctx: Any) -> None:
+            if not is_truncated_empty(getattr(ctx.inputs, "response", None)):
+                ctx.extra.pop(_TRUNCATION_STATE, None)
+                return
+            state = ctx.extra.setdefault(_TRUNCATION_STATE, {"count": 0, "nudge": False})
+            state["count"] += 1
+            if state["count"] == 1:
+                logging.getLogger(__name__).warning("模型输出因长度截断且没有产出，带提示续一次")
+                state["nudge"] = True
+                ctx.request_model_continue()
+                return
+            logging.getLogger(__name__).warning("模型输出连续两次因长度截断且没有产出，按失败结束")
+            # 子代理：task_tool 见 result_type=error 抛错，主 agent 拿到的是失败的工具结果
+            ctx.request_force_finish(
+                {"output": TRUNCATION_FAILURE, "result_type": "error", "stop_reason": TRUNCATED_STOP_REASON}
+            )
+
+    return TruncationRail()
+
+
+# 插话（契约 EC-10 delivery=steer）：一轮进行中用户发来的文字，主 agent 下次调模型前插进上下文
+STEER_NOTE = (
+    "<system-reminder>\n用户在你工作时发来一条新消息：\n{text}\n\n"
+    "这条消息是在这一轮进行中送到的，不是新的一轮：继续这一轮的工作，同时处理这条消息。\n</system-reminder>"
+)
+
+
+def _steer_rail(take: Callable[[], list], delivered: Callable[[list], Any]):
+    """插话 Rail：只挂在主 agent 上（子代理的 rails 不含它，回调里再按子代理上下文挡一次），
+    每次调模型前把积压的插话加进主 agent 的上下文，随存档落盘。"""
+    from openjiuwen.core.foundation.llm import UserMessage
+    from openjiuwen.harness.rails.base import DeepAgentRail
+
+    from .jiuwen_progress import in_subagent
+
+    class SteerRail(DeepAgentRail):
+        async def before_model_call(self, ctx: Any) -> None:
+            if in_subagent():
+                return
+            items = take()
+            if not items:
+                return
+            model_context = getattr(ctx.inputs, "model_context", None) or ctx.context
+            for _message_id, text in items:
+                await model_context.add_messages(UserMessage(content=STEER_NOTE.format(text=text)))
+            await delivered([message_id for message_id, _ in items])
+
+    return SteerRail()
 
 
 def _req_get(request: Any, key: str, default: Any = None) -> Any:
@@ -598,7 +843,8 @@ def _history_to_messages(events: list[dict], char_budget: int = _REPLAY_CHAR_BUD
     for event in events[start:]:
         etype = event.get("type")
         if etype == "user_message":
-            text = (event.get("text") or "").strip()
+            # 宿主记下的发给模型的原文（附件说明、引用条目）优先，没有时用界面显示的原文
+            text = (event.get("prompt") or event.get("text") or "").strip()
             if text:
                 pairs.append(("user", text))
         elif etype == "assistant_message":
@@ -636,19 +882,53 @@ def _history_to_messages(events: list[dict], char_budget: int = _REPLAY_CHAR_BUD
     ]
 
 
-class JiuwenEngine:
+# openjiuwen 自己的日志器（LogManager.get_logger 的类型名）：不经根日志器、自己写 stdout，
+# 有的以 INFO 打出 api_base（ImageModalityProbe）。挂脱敏过滤器，不改包本身
+_OPENJIUWEN_LOGGERS = (
+    "common", "interface", "prompt_builder", "performance", "agent", "agent_builder", "auto_research", "candidates",
+    "context_engine", "controller", "execution", "graph", "harness_providers", "llm", "mcp", "memory", "multi_agent",
+    "operator", "probe", "prompt", "provision", "puct", "restore", "retrieval", "runner", "script", "server",
+    "session", "store", "sys_operation", "team", "tool", "workflow",
+)
+
+
+def install_log_redaction() -> None:
+    """给 openjiuwen 的日志器挂上地址、密钥脱敏（重复调用不重复挂）；进程内与 worker 子进程都调。"""
+    from ...governance.telemetry import RedactingFilter
+
+    names = set(_OPENJIUWEN_LOGGERS)
+    try:
+        from openjiuwen.core.common.logging.manager import LogManager
+
+        names |= set(getattr(LogManager, "_loggers", {}) or {})
+    except Exception:  # noqa: BLE001 - 取不到运行时登记的就按上面的名单
+        pass
+    for name in names:
+        target = logging.getLogger(name)
+        if not any(isinstance(item, RedactingFilter) for item in target.filters):
+            target.addFilter(RedactingFilter())
+
+
+class JiuwenEngine(ObservableEngine):
     """openjiuwen DeepAgent 引擎实现（AgentEngine 协议）。"""
 
     name = "jiuwen"
     UNAVAILABLE_MESSAGE = UNAVAILABLE_MESSAGE
 
     def __init__(self, ctx: EngineContext):
+        install_log_redaction()
         self._ctx = ctx
         self.client: Any = None  # DeepAgent 实例（协议观察点：None = 未连接）
         self.resume_attempted = False
         self._queue: asyncio.Queue = asyncio.Queue()
+        self._readers = 0  # 正在读 events() 的会话宿主数（_drain_events 没人读时不等）
         self._turn_task: asyncio.Task | None = None
-        self._buffered: list[str] = []  # 轮内追加的消息，本轮结束后接续
+        # 插话（用户原文）：(message_id, 原文)。主 agent 下次调模型前插进去；本轮结束时还没插的拿来开下一轮
+        self._steers: list[tuple[str, str]] = []
+        # 这一轮消耗的消息（开这一轮的那条 + 插进来的），随 result 报给会话层
+        self._turn_ids: list[str] = []
+        # 宿主注入（session_host.injection.Injector，方案 B4）：宿主经 ctx 给，单测直接构造时自建
+        self._injector = ctx.injector or injection.Injector(ctx.cwd, ctx.conversation_id)
         # 上下文引擎与流式运行都按这个 id 寻址：每条会话一个，default 沿用单会话时期的值
         self._sid = f"onto-{ctx.project_id}"
         if ctx.conversation_id != "default":
@@ -657,15 +937,24 @@ class JiuwenEngine:
         self._resume_token = f"jiuwen:{self._sid}"
         from .jiuwen_assets import JiuwenAssetLoader
 
-        self._loader = JiuwenAssetLoader(Path(config.ASSETS_DIR))
+        # 读项目 .claude 指向的装配目录（方案 D6）：命令、规则、守卫都按本项目锁定的版本
+        self._loader = (
+            JiuwenAssetLoader(dotclaude=ctx.assembly_dir) if ctx.assembly_dir is not None
+            else JiuwenAssetLoader.for_workspace(ctx.cwd)
+        )
         self._fingerprint = ""
         self._tracker: Any = None
         self._closed = False
         self._progress_tracker: JiuwenProgressTracker | None = None
-        # 上下文用量：每轮结束前以 context_usage 下发（与稳定引擎同一事件）
+        # 上下文用量：以 context_usage 下发（与稳定引擎同一事件），每次模型调用后变了就报，轮末没变不重复
         self._context_used: int | None = None
+        self._context_reported: int | None = None
         self._context_window: int | None = None
         self._compact_at: int | None = None
+        # 挂起兜底：最近一次动静、是否在等用户回答确认卡、是否是兜底掐断的这一轮
+        self._last_activity = time.monotonic()
+        self._awaiting_user = False
+        self._stalled = False
 
     @classmethod
     def available(cls) -> bool:
@@ -720,7 +1009,6 @@ class JiuwenEngine:
 
     def _build_agent(self, cfg: dict):
         """测试替换点：单测注入假 agent，不触碰真实框架。"""
-        from openjiuwen.core.foundation.llm import init_model
         from openjiuwen.core.runner import Runner
         from openjiuwen.core.single_agent import AgentCard
         from openjiuwen.core.sys_operation import (
@@ -733,26 +1021,28 @@ class JiuwenEngine:
         from openjiuwen.harness.rails.sys_operation_rail import SysOperationRail
         from openjiuwen.harness.workspace.workspace import Workspace
 
+        from ...governance import agent_identity
+        from . import jiuwen_sandbox
         from .jiuwen_assets import build_hooks_rail
 
+        # 方案 E10：agent 执行的命令只给最小环境、以 agent 用户运行（进程内引擎，包一层命令执行）
+        agent_identity.install_jiuwen_shell_isolation()
+        # 助手副本顶层的 resource 链接（指向主线资料区）文件工具只读放行（F2 第 9 条）
+        jiuwen_sandbox.install()
         context = cfg["context"]
-        model = init_model(
-            provider="OpenAI",
-            model_name=cfg["model"],
-            api_key=cfg["api_key"],
-            api_base=cfg["base_url"],
-            max_tokens=context["max_output_tokens"],
-            # 只作上下文引擎的窗口元数据（压缩阈值按它算），不随请求发给网关
-            context_window=context["max_context_tokens"],
-            timeout=300.0,
-        )
+        call_body = call_extra_body(bool(cfg.get("thinking")))
+        model = _create_model(cfg, call_body)
+        quiet_body = quiet_extra_body()
+        quiet_model = _create_model(cfg, quiet_body) if quiet_body else None
+        _install_dispatch_brief_capture()
         # 框架私有工件区与项目 git 工作区分离（官方 cwd/workspace 分层）
         shadow = shadow_dir(self._ctx.project_id)
         shadow.mkdir(parents=True, exist_ok=True)
-        # 文件沙箱三根：项目区 + 私有工件区 + 资产目录（工作区 .claude/CLAUDE.md
-        # 是指向资产的符号链接，沙箱按 resolve 后路径判定，不加资产根则读不穿；
-        # 资产写保护由 toolset_write_guard 经 ClaudeHooksRail 承担）
-        sysop_id = f"onto-jiuwen-{self._ctx.project_id}"
+        # 文件沙箱三根：项目区 + 私有工件区 + 装配目录（工作区 .claude/CLAUDE.md
+        # 是指向装配目录的符号链接，沙箱按 resolve 后路径判定，不加它则读不穿；
+        # 写保护由 toolset_write_guard 经 ClaudeHooksRail 承担）
+        # 按装配目录注册：切换到新装配目录后重新注册，沙箱根跟着换（方案 D6）
+        sysop_id = f"onto-jiuwen-{self._ctx.project_id}-{self._loader.assets_dir.name[:16]}"
         if Runner.resource_mgr.get_sys_operation(sysop_id) is None:
             Runner.resource_mgr.add_sys_operation(
                 SysOperationCard(
@@ -770,17 +1060,19 @@ class JiuwenEngine:
                 )
             )
         sys_operation = Runner.resource_mgr.get_sys_operation(sysop_id)
-        tracker = _call_usage_rail(self._record_call_usage)
+        tracker = _call_usage_rail(self._record_call_usage, on_activity=self._touch)
         progress_rail = build_progress_rail(_TOOL_NAME_MAP)
-        system_prompt = self._loader.system_prompt(self._ctx.project_goal)
+        system_prompt = self._loader.system_prompt()
         subagent_root = shadow / "sub_agents"
         rails = [
             tracker,
+            _truncation_rail(),
             progress_rail,
             SysOperationRail(),
             AskUserRail(),
             build_hooks_rail(self._loader, self._ctx.cwd),
         ]
+        steer_rail = _steer_rail(self._take_steers, self._steers_delivered)
         gp_spec = _general_purpose_spec(
             model=model,
             system_prompt=system_prompt,
@@ -798,7 +1090,8 @@ class JiuwenEngine:
                 description="DeepAgent instance",
             ),
             system_prompt=system_prompt,
-            rails=[*rails, _context_processor_rail(context["trigger_ratio"])],
+            # 插话只给主 agent：子代理的 rails（gp_spec）不带它
+            rails=[*rails, steer_rail, _context_processor_rail(context["trigger_ratio"])],
             workspace=Workspace(root_path=str(shadow), language="cn"),
             sys_operation=sys_operation,
             enable_task_loop=True,
@@ -807,28 +1100,72 @@ class JiuwenEngine:
             # 子代理工件区与主 agent 分开，否则子代理会挂死（见 _general_purpose_spec）
             subagents=[gp_spec],
             max_iterations=config.JIUWEN_MAX_ITERATIONS,
-            # 框架默认一轮最多等 600 秒（比 task_tool 自己的 720 秒还短），到点取消时工具结果
-            # 发不出来，子任务卡就停在运行中。一轮的长短由最大迭代数、用户打断和会话层的
-            # 无响应判定（SESSION_STALL_TIMEOUT_SECONDS）兜底
+            # 框架默认一轮最多等 600 秒，到点取消却按正常结束上报（做了一半的修改照样出卡、命令锁不放）；
+            # 也比 task_tool 自己的 720 秒短，到点时子任务的工具结果发不出来、卡片停在运行中。
+            # 真实模型下资料分析、对象提取常超过 10 分钟。一轮的长短由最大迭代数、用户打断与无响应判定兜底
             completion_timeout=None,
             language="cn",
-            # tool_call chunk 无调用 id，串行执行保证桥接层 FIFO 配对正确
-            parallel_tool_calls=False,
+            # 同一条消息里的多个调用（如语义检查三个部分的子任务）并行执行：桥接层按调用的原生 id 配对，
+            # 进度 Rail 按子任务 id 分开记；串行时三个部分只能一个接一个跑
+            parallel_tool_calls=True,
             cwd=str(self._ctx.cwd),
             project_root=str(self._ctx.cwd),
         )
         # 每次派发再换一个独立子目录，避免第二个子任务撞上第一个留下的文件锁
-        _bind_subagent_workspace_rotation(agent, gp_spec, subagent_root)
+        _bind_subagent_workspace_rotation(agent, gp_spec, subagent_root, quiet_model=quiet_model, cwd=self._ctx.cwd)
         return agent, tracker
 
-    async def send(self, text: str) -> None:
-        text = self._loader.expand_command(text)
+    async def send(self, text: str, context: str | None = None, message_id: str | None = None) -> None:
+        # 存用户原文：命令展开与注入等真正送达模型时再做，积压的消息拿到的是那时的阶段。
+        # 宿主显式给的上下文（P2 两引擎统一注入）放在原文前，同样不进会话历史
+        if context:
+            text = injection.compose_query(text, context)
         if self._turn_task and not self._turn_task.done():
-            self._buffered.append(text)
+            # 会话层只在空闲时开新一轮；直接调引擎的旧调用方在跑的时候发来的按插话处理
+            self._steers.append((message_id or "", text))
             return
+        self._turn_ids = [message_id] if message_id else []
         self._turn_task = asyncio.create_task(self._run_turn(text))
 
-    async def interrupt(self) -> None:
+    async def steer(self, text: str, message_id: str) -> None:
+        if self._turn_task and not self._turn_task.done():
+            self._steers.append((message_id, text))
+            return
+        # 这一轮刚好结束了：拿它开下一轮
+        await self._queue.put({"type": "_delivery", "message_id": message_id, "state": "new_turn"})
+        self._turn_ids = [message_id]
+        self._turn_task = asyncio.create_task(self._run_turn(text))
+
+    def _take_steers(self) -> list[tuple[str, str]]:
+        items, self._steers = self._steers, []
+        return items
+
+    async def _steers_delivered(self, message_ids: list[str]) -> None:
+        self._touch()
+        for message_id in message_ids:
+            if message_id:
+                self._turn_ids.append(message_id)
+                await self._queue.put({"type": "_delivery", "message_id": message_id, "state": "seen"})
+
+    async def _model_query(self, text: str) -> str:
+        """发给模型的 query：斜杠命令展开后，前面附上宿主注入的阶段提示与包的提示规则。
+
+        Jiuwen 不执行 SessionStart / UserPromptSubmit hook，由这里补上（ADR-0022）。
+        会话历史里的用户消息由会话层按原文记录，不受影响；注入出错只留档，照常发送。
+        """
+        expanded = self._loader.expand_command(text)
+        try:
+            context = await asyncio.to_thread(self._injector.context_for, text)
+        except Exception as exc:
+            self._ctx.log_error("injection", redact_endpoints(str(exc)))
+            return expanded
+        return injection.compose_query(expanded, context)
+
+    async def interrupt(self, cancel_queued: bool = False) -> list[str] | None:
+        withdrawn = None
+        if cancel_queued:
+            # 还没插进去的插话撤回：打断之后不能再自己拿它们开一轮
+            withdrawn = [message_id for message_id, _ in self._take_steers() if message_id]
         agent = self.client
         if agent is not None:
             try:
@@ -844,11 +1181,13 @@ class JiuwenEngine:
             await asyncio.wait({task}, timeout=5)
             if not task.done():
                 task.cancel()
+        return withdrawn
 
     async def disconnect(self) -> None:
         if self._progress_tracker is not None:
             await self._progress_tracker.finish_all("stopped")
         self._closed = True
+        self._steers = []
         if self._turn_task and not self._turn_task.done():
             self._turn_task.cancel()
         agent = self.client
@@ -873,14 +1212,15 @@ class JiuwenEngine:
                 result = agent.abort()
                 if asyncio.iscoroutine(result):
                     await asyncio.wait_for(result, timeout=_ABORT_TIMEOUT_SECONDS)
-            except Exception:  # 含 wait_for 的 TimeoutError
+            except Exception:  # noqa: BLE001 - 含 wait_for 的 TimeoutError；停不掉也照样释放
                 pass
         await self.disconnect()
 
+    def model_fingerprint(self) -> str:
+        return _fingerprint(model_config(self._ctx.model_owner))
+
     def config_stale(self) -> bool:
-        return bool(self._fingerprint) and self._fingerprint != _fingerprint(
-            model_config(self._ctx.model_owner)
-        )
+        return bool(self._fingerprint) and self._fingerprint != self.model_fingerprint()
 
     def context_limits(self) -> tuple[int | None, int | None]:
         return self._context_window, self._compact_at
@@ -888,25 +1228,79 @@ class JiuwenEngine:
     # ---- 事件流 ----
 
     async def events(self):
-        while True:
-            event = await self._queue.get()
-            yield event
-            if event.get("type") == "_engine_end":
-                return
+        self._readers += 1
+        try:
+            while True:
+                event = await self._queue.get()
+                self._notify(event)
+                try:
+                    yield event
+                finally:
+                    self._queue.task_done()  # 会话宿主处理完这一条（取下一条时）才算完，见 _drain_events
+                if event.get("type") == "_engine_end":
+                    return
+        finally:
+            self._readers -= 1
+
+    async def _drain_events(self) -> None:
+        """等已入队的事件都被会话宿主处理完。提问卡（question_asked）由宿主直接广播、不经队列：
+        不等的话，提问前那段话（随轮收尾才整段入队）会排在卡片之后落盘，重开对话时卡片跑到话前面。"""
+        if not self._readers:
+            return
+        try:
+            await asyncio.wait_for(self._queue.join(), timeout=DRAIN_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            pass  # 宿主卡住了：不为顺序卡住提问
 
     def _usage_snapshot(self) -> dict:
         tracker = self._tracker
+        cached = int(getattr(tracker, "total_cache_tokens", 0) or 0)
         return {
-            "input_tokens": int(getattr(tracker, "total_input_tokens", 0) or 0),
+            "input_tokens": int(getattr(tracker, "total_input_tokens", 0) or 0) - cached,
+            "cache_read_input_tokens": cached,
             "output_tokens": int(getattr(tracker, "total_output_tokens", 0) or 0),
         }
 
-    def _record_call_usage(self, input_tokens: int, output_tokens: int) -> None:
-        """一次模型调用（含子代理）的用量即时下发，会话层落盘后就计入项目用量。"""
+    def _touch(self) -> None:
+        self._last_activity = time.monotonic()
+
+    async def _progress_put(self, event: dict) -> None:
+        # 子代理「思考中」只说明还在等模型，不算有动静：网关不响应时照样由挂起兜底掐断
+        if event.get("kind") != "thinking":
+            self._touch()
+        await self._queue.put(event)
+
+    async def _watch_stall(self, turn: asyncio.Task) -> None:
+        """一轮里超过 JIUWEN_STALL_SECONDS 没有动静：停掉 agent、取消这一轮，由 _run_turn 按出错收尾。"""
+        limit = float(config.JIUWEN_STALL_SECONDS or 0)
+        if limit <= 0:
+            return
+        while not turn.done():
+            await asyncio.sleep(min(limit / 4, 15.0))
+            if self._awaiting_user or time.monotonic() - self._last_activity < limit:
+                continue
+            self._stalled = True
+            agent = self.client
+            try:
+                result = agent.abort() if agent is not None else None
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:  # noqa: BLE001 - 停不掉也照样取消这一轮
+                pass
+            turn.cancel()
+            return
+
+    def _record_call_usage(self, input_tokens: int, output_tokens: int, cache_tokens: int = 0) -> None:
+        """一次模型调用（含子代理）的用量即时下发，会话层落盘后就计入项目用量。
+
+        口径同稳定引擎：input_tokens 不含缓存命中，命中记 cache_read_input_tokens（配额、计费、
+        项目用量都按「输入 + 缓存读 + 输出」算，总数和拆开前一样）。"""
+        self._touch()
         self._queue.put_nowait(
             {
                 "type": "model_usage",
-                "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+                "usage": {"input_tokens": input_tokens - cache_tokens, "cache_read_input_tokens": cache_tokens,
+                          "output_tokens": output_tokens},
             }
         )
 
@@ -925,6 +1319,7 @@ class JiuwenEngine:
             "num_turns": 1,
             "usage": {key: after[key] - before[key] for key in after},
             "usage_per_call": True,
+            "message_ids": list(self._turn_ids),
         }
 
     def _track_context(self, event: dict) -> None:
@@ -935,9 +1330,13 @@ class JiuwenEngine:
             self._context_used = event["post_tokens"]
 
     def _context_usage_event(self) -> dict | None:
-        """本轮结束（result 之前）的上下文用量事件，格式与稳定引擎一致；还没有用量时不发。"""
-        if not self._context_used:
+        """上下文用量事件，格式与稳定引擎一致；还没有用量、和上次报的一样时不发。
+
+        一轮里每次模型调用后都看一次，不等一轮结束：资料分析一轮常跑半小时以上，只在轮末报的话
+        上下文环一直是 0%（F2 第 6 条）。"""
+        if not self._context_used or self._context_used == self._context_reported:
             return None
+        self._context_reported = self._context_used
         return {
             "type": "context_usage",
             "used": self._context_used,
@@ -946,23 +1345,42 @@ class JiuwenEngine:
         }
 
     async def _put_turn_events(self, events: list[dict]) -> None:
+        self._touch()
         for event in events:
             self._track_context(event)
             await self._queue.put(event)
+            if event.get("type") in ("assistant_message", "context_compacted"):
+                context_usage = self._context_usage_event()
+                if context_usage:
+                    await self._queue.put(context_usage)
+
+    async def _end_stalled_turn(self, started: float, before: dict) -> None:
+        self._stalled = False
+        self._injector.forget()
+        await self._progress_tracker.finish_all("failed")
+        self._ctx.log_error("session", f"模型请求 {config.JIUWEN_STALL_SECONDS} 秒没有响应，这一轮按出错结束")
+        await self._queue.put(self._turn_result("error_during_execution", started, before, is_error=True))
+        await self._queue.put({"type": "_engine_end", "reason": "error", "error": FRIENDLY_ERROR})
 
     async def _run_turn(self, text: str) -> None:
         from openjiuwen.core.runner import Runner
         from openjiuwen.core.session import InteractiveInput
+        from openjiuwen.core.sys_operation.cwd import init_cwd
 
+        # SDK 只在 agent 第一次初始化的那个任务里设 cwd（ContextVar），之后每一轮都是新任务：不按轮设的话，
+        # 工具解析相对路径时退回进程目录，读本体被沙箱以「越界」拒掉。值与 SDK 初始化时相同
+        init_cwd(str(self._ctx.cwd), project_root=str(self._ctx.cwd), workspace=str(shadow_dir(self._ctx.project_id)))
         started = time.time()
         before = self._usage_snapshot()
         if self._progress_tracker is None:
-            self._progress_tracker = JiuwenProgressTracker(self._queue.put)
+            self._progress_tracker = JiuwenProgressTracker(self._progress_put)
+        self._touch()
+        self._stalled = False
+        watchdog = asyncio.create_task(self._watch_stall(asyncio.current_task()))
         try:
-            queries: list[Any] = [text]
+            queries: list[str] = [text]
             while queries:
-                query = queries.pop(0)
-                round_query: Any = query
+                round_query: Any = await self._model_query(queries.pop(0))
                 while True:
                     bridge = _ChunkBridge()
                     pending: list[tuple[str, Any]] = []
@@ -990,13 +1408,19 @@ class JiuwenEngine:
                         break
                     # 此刻存档带着挂起中断：等确认期间若进程重启，下次连接不能用它续接
                     self._ctx.clear_resume_token()
+                    await self._drain_events()
                     ii = InteractiveInput()
-                    for iid, request in pending:
-                        tool_name, tool_input = _interaction_to_permission(request)
-                        decision = await self._ctx.request_permission(
-                            tool_name, tool_input, None, None
-                        )
-                        _fill_interactive_input(ii, iid, request, decision)
+                    self._awaiting_user = True  # 等用户回答的时间不算挂起
+                    try:
+                        for iid, request in pending:
+                            tool_name, tool_input = _interaction_to_permission(request)
+                            decision = await self._ctx.request_permission(
+                                tool_name, tool_input, None, None
+                            )
+                            _fill_interactive_input(ii, iid, request, decision)
+                    finally:
+                        self._awaiting_user = False
+                        self._touch()
                     round_query = ii
                 # 本轮正常收尾，Runner 已把会话状态落盘
                 self._ctx.save_resume_token(self._resume_token)
@@ -1006,9 +1430,23 @@ class JiuwenEngine:
                 await self._queue.put(self._turn_result("success", started, before))
                 started = time.time()
                 before = self._usage_snapshot()
-                if self._buffered:
-                    queries.append(self._buffered.pop(0))
+                if self._steers:
+                    # 这一轮结束时还没插进去的插话：拿第一条开下一轮，其余照旧等下一轮的模型调用前插
+                    message_id, follow = self._steers.pop(0)
+                    if message_id:
+                        await self._queue.put({"type": "_delivery", "message_id": message_id, "state": "new_turn"})
+                    self._turn_ids = [message_id] if message_id else []
+                    queries.append(follow)
         except asyncio.CancelledError:
+            if self._stalled:
+                # 挂起兜底掐断的这一轮：按出错收尾（执行记为中断、出续跑卡），不是用户打断
+                task = asyncio.current_task()
+                if task is not None and hasattr(task, "uncancel"):
+                    task.uncancel()
+                await self._end_stalled_turn(started, before)
+                return
+            # 被打断的这轮未必进了存档，模型不一定看到了这次的阶段提示：下一条重新带上
+            self._injector.forget()
             await self._progress_tracker.finish_all("stopped")
             context_usage = self._context_usage_event()
             if context_usage:
@@ -1020,7 +1458,7 @@ class JiuwenEngine:
             await self._progress_tracker.finish_all("failed")
             if self._closed:
                 return
-            self._ctx.log_error("session", str(exc))
+            self._ctx.log_error("session", redact_endpoints(str(exc)))
             friendly = (
                 config_error_for(self._ctx.model_owner)
                 if any(
@@ -1037,4 +1475,5 @@ class JiuwenEngine:
                 {"type": "_engine_end", "reason": "error", "error": friendly}
             )
         finally:
+            watchdog.cancel()
             await self._progress_tracker.finish_all("stopped")

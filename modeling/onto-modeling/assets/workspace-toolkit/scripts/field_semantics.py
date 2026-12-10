@@ -2,12 +2,14 @@
 """字段语义核验：属性类型的合法性与取值证据、标识混合、跨对象字段等价关联。
 
 纯规则、只用标准库，不调用模型，不执行导入。ontology_checker（规则检查）、
-check_eval_data（--profile 取值画像）和抽取命令（确认前展示）共用这里的口径。
+table_profile（--profile 取值画像）和抽取命令（确认前展示）共用这里的口径。
 
 用法（工作区根目录执行）：
   python3 .claude/scripts/field_semantics.py types [--files 对象名 ...]
       逐字段给出「声明类型 / 数据推断 / 结论 / 依据」，并分开报告字段覆盖与导入验证状态。
-      退出码：0 无冲突；1 有冲突或非法类型；2 无法核验（登记的数据表缺失、无法解析或缺依赖）。
+      schema 字段：ok 有登记的数据表；no_schema 项目里没有 schema 表格资料。
+      退出码：0 无冲突；1 有冲突或非法类型；2 无法核验（登记的数据表缺失、无法解析、缺依赖，
+      或还没有文本版——missing_text 列出这些资料）。
   python3 .claude/scripts/field_semantics.py joins [--objects 对象名 ...]
       列出已声明的关联字段对和各对象的标识字段，供操作抽取引用；--objects 只列涉及这些对象的部分。
       退出码 0。
@@ -31,6 +33,12 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import onto_metamodel as mm
+except ModuleNotFoundError:  # 后端按文件加载本脚本时，同目录不在 sys.path 上
+    sys.path.append(str(Path(__file__).resolve().parent))
+    import onto_metamodel as mm
 
 # ---------------------------------------------------------------------------
 # 类型词表
@@ -473,7 +481,6 @@ def identity_mixing(column: dict | None, rule: str = '') -> str:
 # ---------------------------------------------------------------------------
 
 _ASCII_IDENT_RE = re.compile(r'(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])')
-_LINK_RE = re.compile(r'\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]')
 _ACCESSOR_RE = re.compile(r'\s*(?:\.|(?:中|里)?的)\s*`?')
 _CLAUSE_SEPARATOR_RE = re.compile(r'[，,。；;！!？?]')
 _EQUAL_MID_RE = re.compile(
@@ -593,12 +600,11 @@ def _find_refs(line: str, index: FieldIndex) -> list:
         masked.append((start, end))
         return ref
 
-    for link in _LINK_RE.finditer(line):
-        masked.append(link.span())
-        target = re.sub(r'\.md$', '', link.group(1).strip().split('/')[-1], flags=re.I)
-        stem = index.qualifiers.get(_norm(target))
+    for link in mm.parse_links(line):
+        masked.append(link.span)
+        stem = index.qualifiers.get(_norm(link.full_name)) or index.qualifiers.get(_norm(link.name))
         if stem:
-            qualified(link.start(), link.end(), stem)
+            qualified(link.span[0], link.span[1], stem)
     if index.qualifier_re:
         for match in index.qualifier_re.finditer(line):
             stem = index.qualifiers.get(_norm(match.group(0)))
@@ -719,7 +725,7 @@ JOIN_LIMIT = 300
 LIST_LIMIT = 30
 IDENTITY_OBJECT_LIMIT = 100
 IMPORT_NOT_RUN = {'status': 'not_run',
-                  'note': '本脚本不执行导入；导入验证以评测数据源的导入结果为准，没有导入记录时显示「未执行」'}
+                  'note': '本脚本不执行导入；导入验证以下游（modeling）的导入结果为准，没有导入记录时显示「未执行」'}
 
 
 def _item_rank(item: dict) -> int:
@@ -755,11 +761,18 @@ def _field_coverage(items: list, tables: dict) -> dict:
 
 def types_report(root: Path, files: list | None = None) -> tuple[dict, int]:
     """逐字段类型验收报告与退出码。登记的数据表读不了时整体「无法核验」，不给通过。"""
-    import check_eval_data
+    import table_profile
     import ontology_checker
 
+    missing_text = table_profile.missing_text_versions(root)
+    if missing_text:
+        # 资料已标为 schema、只是还没转成文本：一次列全，不按「没有数据表」处理
+        names = '、'.join(Path(rel).name for rel in missing_text[:10])
+        return {'status': 'unverifiable', 'reason': f'{len(missing_text)} 份 schema 资料还没有文本版（转换中、暂不支持'
+                f'或转换失败），字段核验未完成：{names}', 'missing_text': missing_text[:LIST_LIMIT],
+                'import_validation': IMPORT_NOT_RUN}, 2
     try:
-        tables, profiles = check_eval_data.load_registered_tables(root)
+        tables, profiles = table_profile.load_registered_tables(root)
     except ValueError as error:
         return {'status': 'unverifiable', 'reason': str(error), 'import_validation': IMPORT_NOT_RUN}, 2
     docs = ontology_checker.load_ontology(root / 'ontology')
@@ -794,16 +807,17 @@ def types_report(root: Path, files: list | None = None) -> tuple[dict, int]:
         'import_validation': IMPORT_NOT_RUN,
         'profile': {'tables_read': len(profiles), 'row_limit': PROFILE_ROW_LIMIT,
                     'sampled_tables': sampled[:LIST_LIMIT]},
+        'schema': 'ok' if tables else 'no_schema',
     }
     return report, 1 if status == 'failed' else 0
 
 
 def joins_report(root: Path, objects: list | None = None) -> dict:
     """已声明的关联字段对与各对象的标识字段；objects 只保留涉及这些对象的部分。"""
-    import check_eval_data
+    import table_profile
     import ontology_checker
 
-    tables = check_eval_data.table_headers(root)
+    tables = table_profile.table_headers(root)
     docs = ontology_checker.load_ontology(root / 'ontology')
     wanted = {Path(name).stem for name in objects or ()}
     joins = [join for join in ontology_checker.declared_join_list(docs, tables)

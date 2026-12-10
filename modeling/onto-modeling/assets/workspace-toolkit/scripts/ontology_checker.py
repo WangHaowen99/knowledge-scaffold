@@ -8,6 +8,7 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass, field
+from typing import Optional
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -29,8 +30,12 @@ from operation_relations import (
     stops_before_call,
     sub_operation_call_sites as _extract_sub_operation_refs,
 )
-from check_eval_data import table_headers as _read_table_headers, table_profiles as _read_table_profiles
+from table_profile import missing_text_versions as _missing_text_versions, table_headers as _read_table_headers, \
+    table_profiles as _read_table_profiles
 import field_semantics
+import industry_rules
+import onto_metamodel as mm
+import schema_reconcile
 
 # =============================================================================
 # DATA MODELS
@@ -82,15 +87,20 @@ def extract_sections(raw: str) -> dict:
 
 
 def extract_wiki_links(raw: str) -> list:
-    """Extract [[link]] targets as filename stems (no path, no alias, no extension)."""
+    """[[链接]] 的全名（去掉路径前缀、别名与扩展名，保留 `#锚点`），按元模型解析。
+
+    比对条目时用 `_resolve_link`：先按全名、再按去掉锚点的名称找文件（onto_metamodel.resolve）。
+    """
     links = []
-    for m in re.finditer(r'\[\[([^\]]+)\]\]', raw):
-        target = m.group(1).split('|')[0].strip()   # drop alias
-        stem = target.split('/')[-1].strip()          # drop path prefix
-        stem = re.sub(r'\.md$', '', stem, flags=re.IGNORECASE)
-        if stem and stem not in links:
-            links.append(stem)
+    for link in mm.parse_links(raw):
+        if link.name and link.full_name not in links:
+            links.append(link.full_name)
     return links
+
+
+def _resolve_link(link: str, all_docs) -> Optional[str]:
+    """链接全名 → 已有条目名；指不到时 None（`#` 是锚点，存量文件名带 `#` 的按全名先匹配）。"""
+    return mm.resolve(link, all_docs)
 
 
 def parse_markdown_table(text: str) -> list:
@@ -116,14 +126,18 @@ def load_ontology(ontology_dir: Path) -> dict:
     as Issues via ``check_duplicate_stems`` during rule checks.
     """
     docs = {}
+    if ontology_dir.is_symlink():  # 符号链接（目录或文件）不读：链接可以指到工作区外
+        return docs
     # ontology/logic 是旧版目录，兼容读取为 operation（范式升级 ADR-0004）
     for subdir, dtype in [('object', 'object'), ('operation', 'operation'), ('logic', 'operation'), ('rule', 'rule'), ('metric', 'metric'), ('action', 'action')]:
         d = ontology_dir / subdir
-        if d.exists():
+        if d.exists() and not d.is_symlink():
             files = d.rglob('*.md') if subdir in ('object', 'operation', 'logic') else d.glob('*.md')
             for f in sorted(files):
                 if f.name.lower() == 'index.md':
                     continue  # 目录索引不是实体文档
+                if f.is_symlink() or not f.is_file():
+                    continue
                 docs[f.stem] = load_doc(f, dtype)
     return docs
 
@@ -466,7 +480,7 @@ def check_object_field_name_conflicts(doc: OntologyDoc) -> list:
     if doc.doc_type != 'object' or not doc.attribute_rows:
         return []
     claims_by_name: dict[str, list[tuple[str, str, str]]] = {}
-    for row in doc.attribute_rows:
+    for row in _exported_attribute_rows(doc):
         field_key = (row.get('英文名称') or '').strip()
         if not field_key:
             continue
@@ -509,12 +523,117 @@ def check_object_field_name_conflicts(doc: OntologyDoc) -> list:
     return issues
 
 
+# 发布时「# 对象属性清单」整段换成「# 字段」表，只留英文名称有值的行（后端 package_mapping 的
+# parse_object_doc / rewrite_object_body，空值口径同其 _is_empty）；一行有值的都没有、或没有这一级
+# 标题时原表照发。consumer 导入时校验的是发布包里的这张表
+_EXPORT_EMPTY_FIELD_KEYS = {'', '无', '-', '—', '–', 'n/a'}
+_EXPORT_FIELDS_HEADING = '# 对象属性清单'
+
+
+def _export_drops_field(row: dict) -> bool:
+    key = (row.get('英文名称') or '').strip()
+    return key.lower() in _EXPORT_EMPTY_FIELD_KEYS or key.startswith('{')
+
+
+def _exported_attribute_rows(doc: OntologyDoc) -> list:
+    """发布包里该对象字段表的行。"""
+    kept = [row for row in doc.attribute_rows if not _export_drops_field(row)]
+    rewritten = bool(kept) and any(line.strip() == _EXPORT_FIELDS_HEADING for line in doc.raw.split('\n'))
+    return kept if rewritten else doc.attribute_rows
+
+
+def check_object_field_keys(doc: OntologyDoc) -> list:
+    """属性英文名称是知识包的字段 key：发布包里有中文名或别名却没填、或重复时，consumer 导入拒绝整包。
+
+    与 consumer validate_field_aliases 同一口径（重复按 NFC 规范化、ASCII 不区分大小写比较），
+    只看发布包里的行：英文名称留空的行有别的行带英文名称时，发布会把它丢掉，不拦，这里也不报。
+    """
+    if doc.doc_type != 'object' or not doc.attribute_rows:
+        return []
+    unnamed, keys_by_name = [], {}
+    for row in _exported_attribute_rows(doc):
+        key = (row.get('英文名称') or '').strip()
+        if key:
+            keys_by_name.setdefault(_normalize_field_name(key), []).append(key)
+            continue
+        label = (row.get('中文名称') or '').strip() or '、'.join(_field_alias_tokens(row.get('属性别名', '')))
+        if label:
+            unnamed.append(label)
+    issues = []
+    if unnamed:
+        shown = '、'.join(unnamed[:5]) + ('…' if len(unnamed) > 5 else '')
+        issues.append(Issue(
+            file=_rel(doc), severity='错误', category='命名约束',
+            message=f'{len(unnamed)} 个属性没填英文名称（{shown}）：英文名称是知识包的字段 key，留空时发布会被拒。'
+                    '补上英文名称（从库里读取的用真实列名），用不到的属性整行删掉',
+            source='规则检查'))
+    for keys in keys_by_name.values():
+        if len(keys) < 2:
+            continue
+        names = ''.join(f'「{key}」' for key in dict.fromkeys(keys))
+        issues.append(Issue(
+            file=_rel(doc), severity='错误', category='命名约束',
+            message=f'属性英文名称{names}出现 {len(keys)} 次（不区分大小写）：英文名称是知识包的字段 key，'
+                    '重复时发布会被拒。同一个属性合成一行，不同属性改用各自的英文名称',
+            source='规则检查'))
+    return issues
+
+
 def _rel(doc: OntologyDoc) -> str:
     parts = doc.path.parts
     for i, p in enumerate(parts):
         if p in ('object', 'operation', 'logic', 'rule', 'metric', 'action'):
             return '/'.join(parts[i:])
     return doc.path.name
+
+
+def markdown_headings(raw: str) -> list[tuple[int, str, int]]:
+    """ATX 标题及零基行号；代码块里的示例标题不参与来源定位。"""
+    result, fence = [], None
+    for index, line in enumerate(raw.splitlines()):
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence:
+            same_fence = marker and marker[1][0] == fence[0]
+            if same_fence and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*$', line)
+        if heading:
+            title = re.sub(r'[ \t]+#+[ \t]*$', '', heading[2]).strip()
+            result.append((len(heading[1]), title, index))
+    return result
+
+
+def check_report_source_anchors(doc: OntologyDoc, root: Path) -> list:
+    """核对显式引用的本地资料分析报告小节，不把候选列表里的同名文本当成标题。"""
+    pattern = r'`(research/[^`\r\n]+\.md)#([^`\r\n]+)`|\[[^\]\r\n]*\]\((research/[^#\r\n]+\.md)#([^\r\n]+?)\)'
+    references = set()
+    for match in re.finditer(pattern, doc.raw):
+        path, anchor = match.group(1, 2) if match[1] else match.group(3, 4)
+        references.add((path, anchor.strip()))
+    issues = []
+    for rel, anchor in sorted(references):
+        path = root / rel
+        if not path.resolve().is_relative_to(root.resolve()):
+            issues.append(Issue(_rel(doc), '错误', '来源小节失效', '报告来源路径超出当前工作区', '规则检查'))
+            continue
+        # 发布包和继承项目可以不含 research/；非本地来源由带权限的来源解析器处理。
+        if not path.is_file():
+            continue
+        try:
+            titles = [title for _level, title, _line in markdown_headings(path.read_text(encoding='utf-8'))]
+        except (OSError, UnicodeError):
+            issues.append(Issue(_rel(doc), '错误', '来源小节失效', f'来源报告无法读取：{rel}', '规则检查'))
+            continue
+        if titles.count(anchor) != 1:
+            reason = '不存在' if anchor not in titles else '不唯一'
+            issues.append(Issue(_rel(doc), '错误', '来源小节失效',
+                                f'来源报告「{rel}」的小节「{anchor}」{reason}；核对实际标题后修正来源，不能用候选摘要代替详细小节',
+                                '规则检查'))
+    return issues
 
 
 # --- Rule / Metric checks（通用结构 + 链接存在性）---
@@ -535,8 +654,8 @@ def check_entity_links(doc: OntologyDoc, all_docs: dict, cn: str) -> list:
     issues = []
     known = set(all_docs.keys())
     for link in doc.wiki_links:
-        target = link.split('|')[0].split('#')[0].strip()
-        if target and target not in known:
+        target = mm.parse_link_text(link).name
+        if target and _resolve_link(link, known) is None:
             issues.append(Issue(
                 file=_rel(doc), severity='警告', category='链接失效',
                 message=f'{cn}引用了不存在的文档 [[{target}]]',
@@ -673,7 +792,7 @@ def check_object_data_source(doc: OntologyDoc) -> list:
 
 
 def load_table_headers(ontology_dir: Path) -> dict:
-    """工作区的 schema 资料与评测数据表表头 {表名: [列]}；读不到（如缺 openpyxl）时为空，不做列名对账。"""
+    """工作区的 schema 资料表头 {表名: [列]}；读不到（如缺 openpyxl）时为空，不做列名对账。"""
     return _read_table_headers(ontology_dir.resolve().parent)
 
 
@@ -704,27 +823,36 @@ def _source_declaration(doc: OntologyDoc, by_lower: dict) -> tuple:
     return declared, table
 
 
-def check_object_columns(doc: OntologyDoc, tables: dict) -> list:
-    """存储属性的英文名称必须是所声明数据表的真实列名（与评测导入、发布包 mapping 同一口径）。
+def check_object_columns(doc: OntologyDoc, tables: dict, missing_text: list | None = None) -> list:
+    """存储属性的英文名称必须是所声明数据表的真实列名（与发布包 mapping 同一口径）。
 
     声明的表不在现有数据表里是错误（发布时该对象会被阻断）；项目里还没有任何数据表时，
-    声明无从核对，只提示——多半是凭空写的表名，发布包不会绑定它。
+    声明无从核对，只提示——多半是凭空写的表名，发布包不会绑定它。missing_text 是已标为
+    schema、还没有文本版的资料：这时读不到表头不等于没有数据表，提示等转换，不提示去标 schema。
     """
     declared, table = _source_declaration(doc, {name.lower(): name for name in tables})
     if not declared:
         return []
+    if not tables and missing_text:
+        return [Issue(
+            file=_rel(doc), severity='警告', category='列名对账',
+            message=f'「# 数据来源」声明了表「{declared[:40]}」，但 schema 资料'
+                    f'{"、".join(Path(rel).name for rel in missing_text[:5])}还没有文本版（转换中、暂不支持或转换失败），'
+                    '这次核对不了列名；资料区能看到原因，转好后重新检查',
+            source='规则检查',
+        )]
     if not tables:
         return [Issue(
             file=_rel(doc), severity='警告', category='列名对账',
             message=f'「# 数据来源」声明了表「{declared[:40]}」，但项目里还没有可核对的数据表'
-                    '（schema 表格资料或评测数据源的上传表），发布包不会绑定该对象。'
+                    '（schema 表格资料），发布包不会绑定该对象。'
                     '表名来自数据表资料时，把该资料的用途标为 schema；不确定时首行填「无」，不要编造表名',
             source='规则检查',
         )]
     if not table:
         return [Issue(
             file=_rel(doc), severity='错误', category='列名对账',
-            message=f'「# 数据来源」声明的表「{declared[:40]}」不在 schema 资料或评测数据表里'
+            message=f'「# 数据来源」声明的表「{declared[:40]}」不在 schema 资料里'
                     f'（现有表：{"、".join(sorted(tables)[:10])}{"…" if len(tables) > 10 else ""}），'
                     '发布时会被阻断：首行改为现有表名（逐字相同），不落库的对象填「无」',
             source='规则检查',
@@ -761,7 +889,7 @@ def check_object_columns(doc: OntologyDoc, tables: dict) -> list:
             issues.append(Issue(
                 file=_rel(doc), severity='错误', category='列名对账',
                 message=f'主键属性「{row.get("中文名称") or key}」的英文名称 {key} 不是表「{table}」的列名：'
-                        '图模式数据评测按主键建节点，主键对不上列该对象就建不出节点。对象粒度应与所绑表的'
+                        '图模式导入按主键建节点，主键对不上列该对象就建不出节点。对象粒度应与所绑表的'
                         '主键一致——把「主键=是」标在表里能唯一标识一行的真实列上，或把英文名称改为真实列名',
                 source='规则检查',
             ))
@@ -776,6 +904,53 @@ def check_object_columns(doc: OntologyDoc, tables: dict) -> list:
             source='规则检查',
         ))
     return issues
+
+
+# 没写数据表的对象与某张表重合的列数达到这个数就提示候选表（与后端 package_mapping 推断绑定同一门槛）
+MIN_CANDIDATE_COLUMNS = 2
+MAX_SOURCE_CANDIDATES = 3
+
+
+def _is_stored_attribute(row: dict) -> bool:
+    """写了英文名、也没标成派生或非库字段的属性（落库的列）。"""
+    if (row.get('英文名称') or '').strip() in ('', '无', '-'):
+        return False
+    return not any(marker in row.get('属性规则', '') for marker in _NON_STORED_MARKERS)
+
+
+def source_candidates(doc: OntologyDoc, tables: dict) -> list:
+    """「# 数据来源」是「无」或没写表名的对象 → [(表名, 同名列)]：存储属性英文名与表头同名（不分大小写）
+    至少 MIN_CANDIDATE_COLUMNS 列，且含全部主键列（主键不在表里实例身份无从确定，同后端 _match_table），
+    按重合列数从多到少。"""
+    first = _source_first_line(doc)
+    if first and not _declares_none(first):
+        return []
+    stored = [row for row in doc.attribute_rows if _is_stored_attribute(row)]
+    keys = {row['英文名称'].strip().lower(): row['英文名称'].strip() for row in stored}
+    primary = {row['英文名称'].strip().lower() for row in stored if row.get('主键', '').strip() == '是'}
+    ranked = []
+    for name, columns in tables.items():
+        lowered = {column.lower() for column in columns}
+        same = [keys[key] for key in keys if key in lowered]
+        if len(same) >= MIN_CANDIDATE_COLUMNS and primary <= lowered:
+            ranked.append((-len(same), name, same))
+    return [(name, same) for _, name, same in sorted(ranked)[:MAX_SOURCE_CANDIDATES]]
+
+
+def check_object_source_candidates(doc: OntologyDoc, tables: dict) -> list:
+    """对象没写数据表、属性却和某张 schema 表对得上好几列：提示候选表（只提示，不要求每个对象都绑表）。"""
+    candidates = source_candidates(doc, tables)
+    if not candidates:
+        return []
+    listed = '；'.join(f'{name}（{len(same)} 列同名：{"、".join(same[:5])}{"…" if len(same) > 5 else ""}）'
+                      for name, same in candidates)
+    stated = '写的是「无」' if _source_first_line(doc) else '没有写表名'
+    return [Issue(
+        file=_rel(doc), severity='警告', category='数据来源候选',
+        message=f'「# 数据来源」{stated}，但属性英文名与这些 schema 表的列对得上：{listed}。'
+                '是这张表的数据就把首行改为表名（逐字相同）；确实不落库就保留「无」',
+        source='规则检查',
+    )]
 
 
 # --- 属性类型：写法合法、与所绑数据表的取值一致（口径见 field_semantics）---
@@ -878,11 +1053,11 @@ def check_object_links(doc: OntologyDoc, all_docs: dict) -> list:
     return [
         Issue(file=_rel(doc), severity='错误', category='链接失效',
               message=f'Wiki 链接 [[{link}]] 无对应文件', source='规则检查')
-        for link in doc.wiki_links if link not in all_docs
+        for link in doc.wiki_links if _resolve_link(link, all_docs) is None
     ]
 
 
-# --- 关联对象的关联字段（与后端 package_mapping._relation_join、评测图导入同一口径）---
+# --- 关联对象的关联字段（与后端 package_mapping._relation_join、图模式导入同一口径）---
 
 # 图关系名与属性英文名的字符集：从括注里取字段候选，再拿两端属性清单裁决
 _REL_IDENTIFIER_RE = re.compile(r'[A-Za-z_一-鿿][A-Za-z0-9_一-鿿]*')
@@ -919,8 +1094,9 @@ def _relation_parts(value: str):
 
 
 def _relation_node(value: str) -> str:
-    link = re.fullmatch(r'\[\[([^\]|#]+)(?:\|[^\]]*)?\]\]', value.strip())
-    return (link.group(1) if link else value).strip()
+    """关系端点：`[[对象]]` 取全名（与后端 package_mapping._relation_node 同一份元模型解析）。"""
+    link = mm.parse_link(value)
+    return (link.full_name if link else value).strip()
 
 
 _RELATIONS_HEADING_RE = re.compile(r'^#{1,3}\s+关联对象\s*[:：]?\s*$')
@@ -931,10 +1107,10 @@ def _is_relation_placeholder(value: str) -> bool:
     return not value or value.startswith(('>', '|', '{')) or value in ('无', '-', '—')
 
 
-def _object_relations(doc: OntologyDoc) -> list:
+def _object_relations(doc: OntologyDoc, all_docs: Optional[dict] = None) -> list:
     """「# 关联对象」的关系行 → [(行号, 源, 关系名, 目标, 括注)]，「当前对象」已换成文件名 stem。
 
-    行号按整个文件计，便于在问题里指出位置。格式解析不出的行（由发布与评测侧报）与模板占位行不返回。
+    行号按整个文件计，便于在问题里指出位置。格式解析不出的行（由发布与下游导入报）与模板占位行不返回。
     """
     stem = doc.path.stem
     relations, active = [], False
@@ -951,6 +1127,9 @@ def _object_relations(doc: OntologyDoc) -> list:
         source, name, target, note = parsed
         source = stem if source in (*_CURRENT_OBJECT_ALIASES, stem) else source
         target = stem if target in (*_CURRENT_OBJECT_ALIASES, stem) else target
+        if all_docs is not None:
+            # 端点按元模型解析：`[[对象#锚点]]` 指向对象本身，存量文件名带 `#` 的按全名先匹配
+            source, target = (mm.resolve(end, all_docs) or end for end in (source, target))
         relations.append((lineno, source, name, target, note))
     return relations
 
@@ -1034,13 +1213,13 @@ def check_object_relation_joins(doc: OntologyDoc, all_docs: dict, tables: dict) 
     """「# 关联对象」的关联字段：跨表关系必须声明，声明的字段必须真实存在。
 
     两端落在同一张数据表时按同一数据行关联，不需要关联字段。跨表时后端只会去找两端同名的
-    单字段主键，找不到就整条关系丢弃——图模式的数据评测据此报「找不到关联字段」并跳过这条
-    关系。这里按同一规则预判，把问题停在建模阶段，而不是等评测结果里才发现关系没连上。
+    单字段主键，找不到就整条关系丢弃——图模式导入据此报「找不到关联字段」并跳过这条
+    关系。这里按同一规则预判，把问题停在建模阶段，而不是等下游导入后才发现关系没连上。
     """
     by_lower = {name.lower(): name for name in tables}
     stem = doc.path.stem
     issues = []
-    for _, source, name, target, note in _object_relations(doc):
+    for _, source, name, target, note in _object_relations(doc, all_docs):
         other = target if source == stem else source if target == stem else ''
         other_doc = all_docs.get(other)
         if not other or other_doc is None or other_doc.doc_type != 'object':
@@ -1063,8 +1242,9 @@ def check_object_relation_joins(doc: OntologyDoc, all_docs: dict, tables: dict) 
             if not opposite:
                 continue
             left, rel_name, right, rel_note = opposite
-            left = other if left == '当前对象' else left
-            right = other if right == '当前对象' else right
+            # 对端的端点和本端一样按元模型解析（`[[X#锚点]]`、编码后的文件名），否则带锚点的同一条关系对不上
+            left = other if left in (*_CURRENT_OBJECT_ALIASES, other) else (mm.resolve(left, all_docs) or left)
+            right = other if right in (*_CURRENT_OBJECT_ALIASES, other) else (mm.resolve(right, all_docs) or right)
             if (left, rel_name, right) != (source, name, target):
                 continue
             a, b, err = _parse_join_note(rel_note, _field_keys(source_doc), _field_keys(target_doc))
@@ -1093,7 +1273,7 @@ def check_object_relation_joins(doc: OntologyDoc, all_docs: dict, tables: dict) 
         issues.append(Issue(
             file=_rel(doc), severity='错误', category='关联字段',
             message=f'{label}跨表（{source_table} / {target_table}）且未声明关联字段，'
-                    f'两端也没有同名的单字段主键可依据：图模式的数据评测会报「找不到关联字段」'
+                    f'两端也没有同名的单字段主键可依据：图模式导入会报「找不到关联字段」'
                     f'并跳过这条关系，发布包里这条关系也连不上。请补成「{name}（源对象字段 → '
                     f'目标对象字段）」，字段用两端属性清单的「英文名称」',
             source='规则检查'))
@@ -1151,7 +1331,7 @@ def check_object_self_relations(doc: OntologyDoc, tables: dict) -> list:
         issues.append(Issue(
             file=_rel(doc), severity='警告', category='关联字段',
             message=f'自关联「{stem} -{name}→ {stem}」没有写关联字段括注：两端是同一张表，不写会把每个节点'
-                    f'连到它自己，发布包与图模式数据评测都会跳过这条关系。请写成「{name}（指向方字段 → '
+                    f'连到它自己，发布包与图模式导入都会跳过这条关系。请写成「{name}（指向方字段 → '
                     '被指向方字段）」，如「直属上级（manager_id → employee_id）」',
             source='规则检查'))
     return issues
@@ -1161,7 +1341,7 @@ def check_relation_join_conflicts(all_docs: dict, tables: dict, check_docs: dict
     """同一条关系（源对象, 关系名, 目标对象）在多处声明了不同的关联字段对。
 
     与后端 package_mapping.graph_relations 同一口径：关系按三元组归并，镜像声明只有一端写括注时
-    按该端补齐，不算冲突；两处都写出且不是同一对字段，发布包与图评测把各处都跳过（不拦整轮）。
+    按该端补齐，不算冲突；两处都写出且不是同一对字段，发布包与图模式导入把各处都跳过（不拦整轮）。
     常见成因是同一对对象之间有两种关联方式却共用了一个关系名。check_docs 之外的文件只作参照，不报。
     """
     by_lower = {name.lower(): name for name in tables}
@@ -1170,7 +1350,7 @@ def check_relation_join_conflicts(all_docs: dict, tables: dict, check_docs: dict
         if doc.doc_type != 'object':
             continue
         stem = doc.path.stem
-        for lineno, source, name, target, note in _object_relations(doc):
+        for lineno, source, name, target, note in _object_relations(doc, all_docs):
             source_doc, target_doc = all_docs.get(source), all_docs.get(target)
             if not note or stem not in (source, target) or any(
                     end is None or end.doc_type != 'object' for end in (source_doc, target_doc)):
@@ -1188,7 +1368,7 @@ def check_relation_join_conflicts(all_docs: dict, tables: dict, check_docs: dict
             continue
         where = '；'.join(f'{doc.path.name} 第 {lineno} 行为 {pair}' for doc, lineno, pair in places)
         message = (f'关系「{source} -{name}→ {target}」在多处声明了不同的关联字段（{where}），'
-                   '发布包与图模式数据评测会跳过这条关系的全部声明。若是两种不同的关联方式（如订单的买方 / '
+                   '发布包与图模式导入会跳过这条关系的全部声明。若是两种不同的关联方式（如订单的买方 / '
                    '卖方），每种改用不同的关系名（如「买方」「卖方」）；'
                    '若是同一种，各处改成同一对字段')
         for path in dict.fromkeys(doc.path for doc, _, _ in places):
@@ -1207,7 +1387,7 @@ def declared_join_list(all_docs: dict, tables: dict) -> list:
     for doc in all_docs.values():
         if doc.doc_type != 'object':
             continue
-        for _, source, name, target, note in _object_relations(doc):
+        for _, source, name, target, note in _object_relations(doc, all_docs):
             source_doc, target_doc = all_docs.get(source), all_docs.get(target)
             if not note or any(end is None or end.doc_type != 'object' for end in (source_doc, target_doc)):
                 continue
@@ -1285,7 +1465,7 @@ def check_field_equivalence(doc: OntologyDoc, index, joins: set) -> list:
 def check_graph_identifiers(doc: OntologyDoc, tables: dict) -> list:
     """图导入的标识符口径（与后端 package_mapping.GRAPH_IDENTIFIER、consumer 图查询同一字符集）。
 
-    声明了数据表的对象，属性英文名称会成为图节点的属性名，不合规时图模式数据评测在导入阶段拦下
+    声明了数据表的对象，属性英文名称会成为图节点的属性名，不合规时图模式导入在导入阶段拦下
     整轮 → 错误；关系名成为图关系类型，不合规的那条关系被跳过 → 警告。
     """
     rule = '只能由字母、数字、下划线、汉字组成，且不能以数字开头'
@@ -1296,7 +1476,7 @@ def check_graph_identifiers(doc: OntologyDoc, tables: dict) -> list:
             issues.append(Issue(
                 file=_rel(doc), severity='错误', category='图标识符',
                 message=f'属性英文名称 {"、".join(bad[:8])}{"…" if len(bad) > 8 else ""} 不是合法的图属性名'
-                        f'（{rule}）：该对象声明了数据表，图模式数据评测导入时会拦下整轮。'
+                        f'（{rule}）：该对象声明了数据表，图模式导入时会拦下整轮。'
                         '从库里读取的属性按真实列名改写；列名本身不合规时请先在数据表侧改名',
                 source='规则检查'))
     for _, source, name, target, _ in _object_relations(doc):
@@ -1307,7 +1487,7 @@ def check_graph_identifiers(doc: OntologyDoc, tables: dict) -> list:
         issues.append(Issue(
             file=_rel(doc), severity='警告', category='图标识符',
             message=f'关系「{source} -{name}→ {target}」的关系名「{name}」不是合法的图关系名（{rule}）'
-                    f'{hint}：发布包与图模式数据评测会跳过这条关系',
+                    f'{hint}：发布包与图模式导入会跳过这条关系',
             source='规则检查'))
     return issues
 
@@ -1428,7 +1608,7 @@ def _relation_name_problem(name: str, source: str, target: str) -> str:
 def check_object_relation_names(doc: OntologyDoc) -> list:
     """「# 关联对象」的关系名只写谓词：不含两端对象名称，也不只写基数。
 
-    建模工作台生成、编辑、优化、融合知识包时按同一规则校验，不合规会被拦下（数据评测启动时不查）。
+    建模工作台生成、编辑、优化、融合知识包时按同一规则校验，不合规会被拦下。
     发布包里对象的 key 与标题都取文件名、不带别名，所以端点名称就是两端的文件名。
     """
     issues = []
@@ -1491,10 +1671,8 @@ def check_derived_attribute_markers(doc: OntologyDoc, all_docs: dict) -> list:
             ))
             continue
         # 规范命中 → 校验每个 [[stem]] 指向 operation
-        for link_match in re.finditer(r'\[\[([^\]]+)\]\]', m.group(1)):
-            target = link_match.group(1).split('|')[0].strip()
-            stem = target.split('/')[-1].strip()
-            stem = re.sub(r'\.md$', '', stem, flags=re.IGNORECASE)
+        for link in mm.parse_links(m.group(1)):
+            stem = _resolve_link(link.full_name, all_docs) or link.full_name
             target_doc = all_docs.get(stem)
             if target_doc is None:
                 continue  # link integrity 已由 check_object_links 处理
@@ -1506,6 +1684,94 @@ def check_derived_attribute_markers(doc: OntologyDoc, all_docs: dict) -> list:
                     source='规则检查',
                 ))
     return issues
+
+
+# --- 对象来源（设计 schema-modes 第 2、4 节）：选过对象来源的项目报错误，旧项目只报警告 ---
+
+_DERIVED_TAG = re.compile(r'派生[:：]')
+# 派生公式里的聚合：函数写法（SUM(…)）或中文说法（求和、平均、计数……）
+_AGGREGATE_FORMULA = re.compile(r'\b(SUM|AVG|COUNT|MAX|MIN)\s*\(|求和|合计|总和|汇总|平均|计数|总数|总量', re.IGNORECASE)
+
+
+def _mode_severity(mode: dict) -> str:
+    return '错误' if mode.get('explicit') else '警告'
+
+
+def check_derived_tags(doc: OntologyDoc, all_docs: dict, mode: dict) -> list:
+    """「派生」标签要写明由哪个操作写入，且链接的是操作文档。链接指不到文件由「链接失效」报，这里不重复。"""
+    issues = []
+    for row in doc.attribute_rows:
+        rule = row.get('属性规则', '')
+        match = _DERIVED_TAG.search(rule)
+        if not match:
+            continue
+        name = (row.get('中文名称') or row.get('英文名称') or '').strip()
+        formula = rule.split('公式', 1)[1] if '公式' in rule else ''
+        if _AGGREGATE_FORMULA.search(formula):
+            # 聚合出来的数不是某一行的属性，是指标；只提示，不改（设计 schema-modes.md 第 4 节）
+            issues.append(Issue(_rel(doc), '建议', '派生标签',
+                                f'属性「{name}」的公式是聚合（求和、平均、计数一类），聚合出来的数通常是指标，'
+                                '考虑改写到 ontology/metric/', '规则检查'))
+        links = mm.parse_links(re.split(r'[；;]', rule[match.end():], maxsplit=1)[0])
+        if not links:
+            issues.append(Issue(_rel(doc), _mode_severity(mode), '派生标签',
+                                f'属性「{name}」带「派生」标签，但没写由哪个操作写入：'
+                                '写成「派生：由 [[操作名]] 写入」', '规则检查'))
+            continue
+        for link in links:
+            stem = _resolve_link(link.full_name, all_docs)
+            if stem is not None and all_docs[stem].doc_type != 'operation':
+                issues.append(Issue(_rel(doc), _mode_severity(mode), '派生标签',
+                                    f'属性「{name}」的「派生」标签链接的 [[{stem}]] 不是操作：'
+                                    '写入它的必须是 ontology/operation/ 下的操作', '规则检查'))
+    return issues
+
+
+def check_intermediate_objects(all_docs: dict, check_docs: dict, tables: dict, missing_text: list,
+                               mode: dict) -> list:
+    """没有数据表的对象出现在某个操作的「输出」里：中间态对象，不进本体，写在操作的「输出」里。
+
+    「数据来源」写「无」的直接算；没写或对不上表的，只在数据表都读到了时才算（项目里还没有表时无从判断）。"""
+    produced: dict = {}
+    for stem, doc in all_docs.items():
+        if doc.doc_type != 'operation':
+            continue
+        # 「与object的关联」里的「输出数据的对象」一行和「输出」章节同义
+        associated = '\n'.join(line for line in doc.sections.get('与object的关联', '').splitlines()
+                               if line.strip().lstrip('-* ').startswith('输出数据的对象'))
+        for link in mm.parse_links(doc.sections.get('输出', '') + '\n' + associated):
+            target = _resolve_link(link.full_name, all_docs)
+            if target and all_docs[target].doc_type == 'object' and stem not in produced.setdefault(target, []):
+                produced[target].append(stem)
+    readable = bool(tables) and not missing_text
+    issues = []
+    for target, operations in produced.items():
+        if target not in check_docs and not any(stem in check_docs for stem in operations):
+            continue
+        doc = all_docs[target]
+        first = _source_first_line(doc)
+        if _declares_none(first):
+            reason = '数据来源写的是「无」'
+        elif not readable or (first and object_table(doc, tables)):
+            continue
+        else:
+            reason = f'数据来源「{first[:40]}」对不上任何数据表' if first else '没写数据来源'
+        listed = '、'.join(f'[[{stem}]]' for stem in operations[:5]) + ('…' if len(operations) > 5 else '')
+        issues.append(Issue(_rel(doc), _mode_severity(mode), '中间态对象',
+                            f'对象没有数据表（{reason}），却是操作 {listed} 的输出：操作算出来的结果写进操作的「输出」，'
+                            '不建对象；业务上要记录的对象就补上数据表', '规则检查'))
+    return issues
+
+
+def check_schema_correspondence(ontology_dir: Path, check_docs: dict, tables: dict, missing_text: list,
+                                mode: dict) -> list:
+    """schema 模式：表 ↔ 对象、列 ↔ 属性一一对应（schema_reconcile.schema_correspondence），全部是错误。
+    只检查部分文档时，对象上的问题只报这些文档的；表上的问题（没有对象、被多个对象绑定）照报。"""
+    if mode.get('mode') != 'schema':
+        return []
+    problems = schema_reconcile.schema_correspondence(ontology_dir.resolve().parent, tables, missing_text)
+    return [Issue(problem['file'], '错误', 'schema 对应', problem['message'], '规则检查')
+            for problem in problems if not problem['object'] or problem['object'] in check_docs]
 
 
 # --- Operation checks ---
@@ -1561,7 +1827,7 @@ def check_operation_links(doc: OntologyDoc, all_docs: dict) -> list:
     return [
         Issue(file=_rel(doc), severity='错误', category='链接失效',
               message=f'Wiki 链接 [[{link}]] 无对应文件', source='规则检查')
-        for link in doc.wiki_links if link not in all_docs
+        for link in doc.wiki_links if _resolve_link(link, all_docs) is None
     ]
 
 
@@ -1688,11 +1954,11 @@ def check_operation_flow_refs(doc: OntologyDoc, all_docs: dict) -> list:
     """Check that flow references in the flow association section have corresponding files."""
     issues = []
     flow_section = doc.sections.get('与operation的关联', '')
-    for link in re.findall(r'\[\[([^\]]+)\]\]', flow_section):
-        stem = link.split('|')[0].strip()
-        if stem == '无' or not stem:
+    for link in mm.parse_links(flow_section):
+        stem = link.full_name
+        if link.name in mm.EMPTY_TARGETS or not stem:
             continue
-        if stem not in all_docs:
+        if _resolve_link(stem, all_docs) is None:
             issues.append(Issue(file=_rel(doc), severity='警告', category='链接失效',
                                 message=f'流程关联中引用的流程 [[{stem}]] 无对应文件',
                                 source='规则检查'))
@@ -1805,7 +2071,8 @@ def check_action_orphan(doc: OntologyDoc, all_docs: dict) -> list:
     """Warn if an action file is not referenced by any operation document."""
     action_stem = doc.path.stem
     for other_doc in all_docs.values():
-        if other_doc.doc_type == 'operation' and action_stem in other_doc.wiki_links:
+        if other_doc.doc_type == 'operation' and any(
+                _resolve_link(link, all_docs) == action_stem for link in other_doc.wiki_links):
             return []
     return [Issue(file=_rel(doc), severity='建议', category='孤立动作',
                   message=f'动作 "{action_stem}" 未被任何逻辑文档引用', source='规则检查')]
@@ -1859,13 +2126,16 @@ def _extract_object_refs(doc: OntologyDoc) -> list:
         name = row.get('中文名称', '').strip()
         desc = row.get('描述', '')
         # Extract target stems from description or type column
-        candidates = re.findall(r'\[\[([^\]|/]+?)(?:\|[^\]]+)?\]\]', desc + ' ' + type_cell)
+        candidates = [link.full_name for link in mm.parse_links(desc + ' ' + type_cell) if '/' not in link.target]
         if name and candidates:
             refs.append((name, [c.strip() for c in candidates]))
     # Also infer from 关联对象 lines when available — only when attribute name exactly
     # equals a linked stem (substring match caused "顾客" to wrongly match "顾客服务").
     relation_section = doc.sections.get('关联对象', '')
-    linked_stems = set(re.findall(r'\[\[([^\]|/]+?)(?:\|[^\]]+)?\]\]', relation_section))
+    linked_stems = set()
+    for link in mm.parse_links(relation_section):
+        if '/' not in link.target:
+            linked_stems.update((link.full_name, link.name))
     for row in doc.attribute_rows:
         name = row.get('中文名称', '').strip()
         if not name or name not in linked_stems:
@@ -2004,9 +2274,8 @@ def check_terminology(operation_doc: OntologyDoc, term_map: dict) -> list:
     issues = []
     operation = operation_doc.sections.get('逻辑描述', '')
     for line in operation.split('\n'):
-        obj_refs = re.findall(r'\[\[([^\]|/]+?)(?:\|[^\]]+)?\]\]', line)
-        obj_refs += re.findall(r'\[\[[^\]]+/([^\]|/]+?)(?:\|[^\]]+)?\]\]', line)
-        obj_refs = [r.strip() for r in obj_refs if r.strip() in term_map]
+        obj_refs = [mm.resolve(link, term_map) for link in mm.parse_links(line)]
+        obj_refs = [ref for ref in obj_refs if ref]
 
         for obj_name in obj_refs:
             known = term_map[obj_name]
@@ -2124,7 +2393,7 @@ def _dynamic_execution(node: ast.Call) -> bool:
 
 
 def check_script_safety(ontology_dir: Path) -> list:
-    """ontology/scripts/*.py 不得出现评测打包前会被拒绝的写法，文件名须是合规的知识包 key。
+    """ontology/scripts/*.py 不得出现 modeling 导入时会被拒绝的写法，文件名须是合规的知识包 key。
 
     含 _ 开头的辅助模块：它们同样进知识包、同样被校验。
     """
@@ -2160,14 +2429,14 @@ def check_script_safety(ontology_dir: Path) -> list:
         for label in labels:
             issues.append(Issue(
                 rel, '错误', '脚本安全',
-                f'使用了「{label}」，评测打包前会被拒绝。脚本只做纯计算：数据由调用方经 CLI 参数传入，'
+                f'使用了「{label}」，modeling 导入知识包时会被拒绝。脚本只做纯计算：数据由调用方经 CLI 参数传入，'
                 '结果以单个 JSON 写到 stdout，不起子进程、不联网、不写文件、不动态执行代码',
                 '规则检查'))
         if not writes and _SCRIPT_WRITE_RE.search(source):
             line = next(text.strip() for text in source.splitlines() if _SCRIPT_WRITE_RE.search(text))
             issues.append(Issue(
                 rel, '警告', '脚本安全',
-                f'「{line[:60]}」不是写文件，但评测侧的安全正则会把同一行 open( 之后以 w/a/x/+ 开头的'
+                f'「{line[:60]}」不是写文件，但 modeling 侧的安全正则会把同一行 open( 之后以 w/a/x/+ 开头的'
                 '字符串（如 encoding="ascii"）当成写模式而拒绝脚本：把这类参数挪到 open 调用之外的行，'
                 '或改用其他写法',
                 '规则检查'))
@@ -2177,7 +2446,7 @@ def check_script_safety(ontology_dir: Path) -> list:
 def check_script_bindings(ontology_dir: Path, all_docs: dict) -> list:
     """头部「关联operation」决定脚本能否作为独立脚本导出（与后端知识包导出同一口径）。
 
-    写了名字但对应 operation 不存在：脚本只剩源码文件，评测与 consumer 都执行不到它 → 错误。
+    写了名字但对应 operation 不存在：脚本只剩源码文件，modeling 与 consumer 都执行不到它 → 错误。
     写「无」：只能作为被其他脚本 import 的辅助模块 → 建议，确认不是漏绑。_ 开头的辅助模块不查。
     """
     scripts_dir = ontology_dir / 'scripts'
@@ -2196,14 +2465,14 @@ def check_script_bindings(ontology_dir: Path, all_docs: dict) -> list:
         if not bound:
             issues.append(Issue(
                 rel, '建议', '脚本绑定',
-                '头部「关联operation」为「无」：该脚本不会作为独立脚本导出，评测与 consumer 都不会单独执行它，'
+                '头部「关联operation」为「无」：该脚本不会作为独立脚本导出，modeling 与 consumer 都不会单独执行它，'
                 '只能被其他脚本 import 复用。若它需要被执行，填上调用它的 operation 名',
                 '规则检查'))
         elif bound not in operations:
             issues.append(Issue(
                 rel, '错误', '脚本绑定',
                 f'头部「关联operation」写的「{bound}」在 ontology/operation/ 下没有对应文档：该脚本不会作为'
-                '独立脚本导出，评测与 consumer 都执行不到它。改成已存在的 operation 文件名（不带 .md）',
+                '独立脚本导出，modeling 与 consumer 都执行不到它。改成已存在的 operation 文件名（不带 .md）',
                 '规则检查'))
     return issues
 
@@ -2260,11 +2529,33 @@ def generate_report(issues: list, ontology_dir: str) -> str:
 # CLI
 # =============================================================================
 
+def check_industry_rules(ontology_dir: Path, all_docs: dict, check_docs: dict) -> list:
+    """已启用行业包的声明式规则（详设 5.5；规则文件由装配器放在 .claude/industry/<包>/），只给警告或建议。"""
+    rules = industry_rules.load(Path(ontology_dir).parent)
+    if not rules:
+        return []
+    issues = []
+    for doc in check_docs.values():
+        fields = {str(row.get(column, '')).strip() for row in doc.attribute_rows for column in ('中文名称', '英文名称')}
+        targets = {target for *_, target, _note in _object_relations(doc, all_docs)} if doc.doc_type == 'object' else set()
+        for info, concepts, rule in rules:
+            problems = industry_rules.violations(doc.doc_type, doc.path.stem, doc.sections, fields - {''}, targets,
+                                                 doc.raw, concepts, rule)
+            if problems:
+                source = f"{info.get('label') or info.get('name')} {rule.get('id') or ''}".strip()
+                issues.append(Issue(_rel(doc), industry_rules.level(rule), '行业规则',
+                                    f"{rule.get('title') or rule.get('id')}（{source}）：{'；'.join(problems)}。"
+                                    f"{rule.get('message') or ''}", '规则检查'))
+    return issues
+
+
 def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool = False,
                include_knowledge: bool = False, include_scripts: bool = False,
-               tables: dict = None, strict_targets: bool = False, profiles: dict = None) -> list:
+               tables: dict = None, strict_targets: bool = False, profiles: dict = None,
+               schema_mode: dict = None) -> list:
     """profiles：{表名: 取值画像}，属性类型按它核对。tables 与 profiles 都不传时从工作区读取；
-    只传 tables 时没有取值证据，类型只查写法、取值核对记为未验证。"""
+    只传 tables 时没有取值证据，类型只查写法、取值核对记为未验证。schema_mode 是项目的对象来源
+    （schema_reconcile.project_mode）；不传时按 ontology 所在的工作区读，在临时副本里检查时由调用方传入。"""
     print(f"Loading ontology from {ontology_dir}...", file=sys.stderr)
     all_docs = load_ontology(ontology_dir)
     print(f"  {len(all_docs)} documents loaded", file=sys.stderr)
@@ -2286,18 +2577,22 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
     issues += check_unpackaged_knowledge(ontology_dir)
     issues += check_solver_bindings(ontology_dir)
     term_map = build_term_map(all_docs)
+    missing_text = []
     if tables is None:
         tables = load_table_headers(ontology_dir)
         profiles = load_table_profiles(ontology_dir) if profiles is None else profiles
+        missing_text = _missing_text_versions(ontology_dir.resolve().parent)
     elif profiles is None:
         profiles = {}
     report_categories = load_report_categories(ontology_dir)
+    mode = schema_mode or schema_reconcile.project_mode(ontology_dir.resolve().parent)
     field_index = joins = None  # 只有操作 / 规则用到，按需建一次
 
     print("Running rule checks...", file=sys.stderr)
     for doc in check_docs.values():
         issues += check_todo_placeholders(doc)
         issues += check_entity_keys(doc)
+        issues += check_report_source_anchors(doc, Path(ontology_dir).resolve().parent)
         if doc.doc_type in ('operation', 'rule'):
             if field_index is None:
                 field_index, joins = _field_index(all_docs, tables), declared_joins(all_docs, tables)
@@ -2305,9 +2600,11 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
         if doc.doc_type == 'object':
             issues += check_object_structure(doc)
             issues += check_object_data_source(doc)
-            issues += check_object_columns(doc, tables)
+            issues += check_object_columns(doc, tables, missing_text)
+            issues += check_object_source_candidates(doc, tables)
             issues += check_object_table(doc)
             issues += check_object_field_name_conflicts(doc)
+            issues += check_object_field_keys(doc)
             issues += check_object_primary_key(doc)
             issues += check_object_links(doc, all_docs)
             issues += check_object_relation_joins(doc, all_docs, tables)
@@ -2316,6 +2613,7 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
             issues += check_object_self_relations(doc, tables)
             issues += check_graph_identifiers(doc, tables)
             issues += check_derived_attribute_markers(doc, all_docs)
+            issues += check_derived_tags(doc, all_docs, mode)
             issues += check_object_types(doc, tables, profiles)
         elif doc.doc_type == 'operation':
             issues += check_entity_placement(doc, report_categories)
@@ -2340,7 +2638,10 @@ def run_checks(ontology_dir: Path, target_files: list = None, include_mock: bool
             issues += check_action_orphan(doc, all_docs)
 
     issues += check_relation_join_conflicts(all_docs, tables, check_docs)
+    issues += check_intermediate_objects(all_docs, check_docs, tables, missing_text, mode)
+    issues += check_schema_correspondence(ontology_dir, check_docs, tables, missing_text, mode)
     issues += check_package_limits(all_docs, check_docs)
+    issues += check_industry_rules(ontology_dir, all_docs, check_docs)
 
     if include_mock:
         mock_dir = ontology_dir / 'data-mock'
@@ -2368,7 +2669,8 @@ def main():
         description='Check business knowledge ontology docs for quality issues.'
     )
     parser.add_argument('ontology_dir', help='Ontology root directory (contains object/, operation/, action/)')
-    parser.add_argument('--output', default=None, help='Report output path (default: report_YYYYMMDD_HHMMSS.md)')
+    parser.add_argument('--output', default=None,
+                        help='Report output path (default: tmp/ontology-check/report_YYYYMMDD_HHMMSS.md, not versioned)')
     parser.add_argument('--json', action='store_true', help='Output issues as JSON array to stdout, skip file report')
     parser.add_argument('--files', nargs='*', default=None,
                         help='Only check these file stems (e.g. 订单 创建订单). Loads all docs for cross-ref.')
@@ -2395,7 +2697,9 @@ def main():
         ))
         return
 
-    output_path = args.output or f"report_{datetime.now(REPORT_TZ).strftime('%Y%m%d_%H%M%S')}.md"
+    # 默认写进不进版本的 tmp/：写在工作区根目录会被下一次 `git add -A` 带进提交
+    output_path = args.output or f"tmp/ontology-check/report_{datetime.now(REPORT_TZ).strftime('%Y%m%d_%H%M%S')}.md"
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     Path(output_path).write_text(generate_report(issues, str(ontology_dir)), encoding='utf-8')
 
     rule_errors = sum(1 for i in issues if i.severity == '错误')

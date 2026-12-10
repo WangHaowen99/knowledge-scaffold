@@ -1,28 +1,29 @@
+// develop !608 tests/studioEditorExit.test.js 按原意移植：本分支草稿不占租约（没有申请、释放租约这一步），
+// 「离开前先把草稿存完」落在：暂存排队、换条目或离开时补存一次、放弃和重读先等排着的暂存落地。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-const editor = readFileSync(
-  new URL('../src/components/StudioEntryEditor.jsx', import.meta.url),
-  'utf8',
-);
+const src = (name) => readFileSync(new URL(`../src/pages/studio/${name}`, import.meta.url), 'utf8');
+const editor = src('EntryEditor.jsx');
+const raw = src('RawEditor.jsx');
+const between = (source, from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
 
-test('Studio exit waits for draft persistence and lease release before refreshing details', () => {
-  const leaveStart = editor.indexOf('  const releaseAndExit = async () => {');
-  const leave = editor.slice(leaveStart, editor.indexOf('\n\n  const scheduleDraftSave', leaveStart));
-  const start = editor.indexOf('  const exit = async () => {');
-  const handler = editor.slice(start, editor.indexOf('\n\n  const submit', start));
-
-  assert.ok(start >= 0);
-  assert.ok(handler.indexOf('await leaseRequestRef.current') < handler.indexOf('releaseAndExit'));
-  assert.match(handler, /await (saveDraft\(sections\)|draftSaveRef\.current)/);
-  assert.ok(leave.indexOf('studioReleaseLease') < leave.indexOf('onExit?.()'));
-  assert.match(editor, /loading=\{exiting\} onClick=\{exit\}/);
+test('Studio leave waits for draft persistence before refreshing details', () => {
+  for (const [name, source] of [['EntryEditor', editor], ['RawEditor', raw]]) {
+    assert.match(source, /enqueueLatestDraftSave\(saveQueue, dirty,/, name);
+    assert.match(source, /useEffect\(\(\) => \(\) => \{ flushRef\.current\(\); \}/, name);
+  }
+  const discard = between(editor, 'const discard = async', '// 别处改了这个条目');
+  assert.ok(discard.indexOf('await saveQueue.current') >= 0);
+  assert.ok(discard.indexOf('await saveQueue.current') < discard.indexOf('discardStudioDraft'));
+  assert.match(between(editor, 'const load = useCallback', 'const e = await api.studioEntry'), /await saveQueue\.current/);
+  const cancel = between(raw, 'const cancel = async', 'const download');
+  assert.ok(cancel.indexOf('await saveQueue.current') < cancel.indexOf('discardStudioDraft'));
 });
 
-test('Studio review handoff releases the lease before refreshing details', () => {
-  const start = editor.indexOf("} else if (result.result === 'needs_review') {");
-  const handler = editor.slice(start, editor.indexOf('\n      } else {', start));
-
-  assert.match(handler, /await releaseAndExit\(\)/);
+test('Studio review handoff refreshes details after the queued draft is saved', () => {
+  const submit = between(editor, 'const submit = async', 'const discard = async');
+  assert.ok(submit.indexOf('await putDraft()') < submit.indexOf('submitStudioEntry'));
+  assert.ok(submit.indexOf("kind: 'review'") < submit.lastIndexOf('await load('));
 });

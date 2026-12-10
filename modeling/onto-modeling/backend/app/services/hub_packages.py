@@ -1,5 +1,9 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Project-shared Hub modeling adapter. No consumer/workspace integration."""
+"""建模项目与知识包 Hub 的对接（ADR-0098）：项目 ↔ Hub 包的固定身份、可恢复的发布请求、从 Hub 导入。
+
+发布按提交（缺省主线最新）导出只读树并冻结到请求目录，版本号由 Hub 分配；Hub 提交成功后在本地
+打 release/<版本> 标签、留存一份包（publish 读它显示发布记录、按版本下载）。
+"""
 import hashlib
 import json
 import logging
@@ -11,9 +15,10 @@ import uuid
 from pathlib import Path
 
 from . import knowledge_hub as transport
+from . import ownership
+from .workspace import WorkspaceError
 from .onto_mcp import documents
 from .onto_mcp.errors import McpError
-from .workspace import META_FILE, WorkspaceError, WorkspaceManager
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +60,7 @@ def linked_projects(manager, subject, username, is_admin, package_ids):
     names = {package_id: [] for package_id in wanted}
     for meta in manager._project_metas():
         pid = meta.get('id')
-        if not isinstance(pid, str) or not manager.can_access(meta, username, is_admin):
+        if not isinstance(pid, str) or not ownership.visible(meta, username, is_admin):
             continue
         try:
             linked = association(pid, subject)
@@ -141,10 +146,16 @@ def inputs_digest(files):
     return hashlib.sha256(json.dumps(files, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def workspace_inputs(manager, pid):
-    """The same value for the project's documents as they stand now."""
+def workspace_inputs(manager, pid, commit=None):
+    """The same value for the package sources at a mainline commit (default the latest), computed over the read-only
+    tree publication exports (release_tree), so it equals the inputs_digest a publication of that commit records."""
+    from .publish.service import resolve_commit
+    from .publish.tree import release_tree
+
     root = manager.project_root(pid)
-    return inputs_digest({p.relative_to(root).as_posix(): transport.file_digest(p) for p in transport.package_inputs(root)})
+    with release_tree(root, resolve_commit(root, commit)) as tree:
+        return inputs_digest({p.relative_to(tree).as_posix(): transport.file_digest(p)
+                              for p in transport.package_inputs(tree)})
 
 
 def record(manager, pid, subject, receipt, options=None, inputs=None):
@@ -172,27 +183,53 @@ def _pin(pid, receipt, linked):
         package_evaluations.pin_release(pid, linked)
 
 
-def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, name=None):
-    value, source_digest = transport.source_state(manager, pid, allow_unbound, binding, graph, name)
-    snapshot = WorkspaceManager(folder / 'input', manager.assets_dir)
-    root = snapshot.workspaces_dir / pid
-    root.mkdir(parents=True, exist_ok=True)
-    transport.save(root / META_FILE, {'id': pid, 'name': value['name']})
-    for rel, expected in value['files'].items():
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(manager.project_root(pid) / rel, target)
-        if transport.file_digest(target) != expected:
-            raise WorkspaceError('建模内容发生变化，请重试', 409, 'publish_input_changed')
-    if transport.source_state(manager, pid, allow_unbound, binding, graph, name)[1] != source_digest:
-        raise WorkspaceError('建模内容发生变化，请重试', 409, 'publish_input_changed')
-    # Receipts stay outside the package, but the frozen source needs its matching verification.
-    verification = manager.project_root(pid) / '.ontology-state/script-verifications.json'
-    if verification.is_file():
-        frozen_verification = root / '.ontology-state/script-verifications.json'
+def freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None):
+    # Serialize publication input capture with beginning a dependency update.
+    with manager._project_lock(pid):
+        return _freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
+
+
+def _freeze(manager, pid, folder, allow_unbound, binding=None, graph=False, commit=None):
+    """按提交导出只读树，冻结到请求目录的 input/：之后的门禁与渲染只读这份副本，工作区再改也不影响本次发布。"""
+    from .publish.service import resolve_commit
+    from .publish.tree import release_tree
+    from .dependencies.integration import require_unpaused, tree_findings
+
+    require_unpaused(manager, pid)
+
+    root = manager.project_root(pid)
+    commit = resolve_commit(root, commit)
+    base_problems = tree_findings(manager, pid, root, commit)
+    if base_problems:
+        raise WorkspaceError('继承内容未通过底座保护检查', 409, 'base_protected',
+                             {'problems': base_problems[:50], 'total': len(base_problems)})
+    target = folder / 'input'
+    shutil.rmtree(target, ignore_errors=True)
+    with release_tree(root, commit) as tree:
+        shutil.copytree(tree, target)
+    value, source_digest = transport.tree_state(manager, pid, target, allow_unbound, binding, graph)
+    # 脚本运行验证记录不进包、也不算进发布输入摘要，但冻结的源码要带上对应的记录（develop !616）：
+    # 之后再改工作区或重跑验证，不影响这次发布的校验
+    verification = root / '.ontology-state/script-verifications.json'
+    if verification.is_file() and not verification.is_symlink():
+        frozen_verification = target / '.ontology-state/script-verifications.json'
         frozen_verification.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(verification, frozen_verification)
-    return value, source_digest
+    return dict(value, commit=commit), source_digest
+
+
+def render(manager, pid, tree, task, version, dest, ontology_id):
+    """按冻结的树渲染一份包：包根目录与 manifest id 是 Hub 包身份，版本号是 Hub 分配的。"""
+    from .publish.ontology_package import ADAPTER, VARIANT_GRAPH, VARIANT_STANDARD
+    from .publish.spi import ReleaseSource
+
+    src = ReleaseSource(
+        project_id=pid, commit=task.get('commit', ''), tree=Path(tree), meta={'id': pid, 'name': task['name']},
+        version=version, state_root=manager.project_root(pid),
+        variant=VARIANT_GRAPH if task.get('graph') else VARIANT_STANDARD,
+        allow_unbound=task['allow_unbound'], binding=task['binding'], package_id=ontology_id,
+    )
+    return ADAPTER.render(src, Path(dest))
 
 
 def validate_publish_intent(task, expected_input_digest, expected_base):
@@ -245,21 +282,54 @@ def _record_solver_release(pid, receipt, task):
         logger.warning('Failed to record the solver revision of a release', exc_info=True)
 
 
-def ensure_importable(manager, pid, folder, value, allow_unbound, graph):
-    """Reject a frozen release that consumer would refuse to import, before Hub reserves a version.
+STRUCTURE_CHECK_VERSION = '0.1.0'
 
-    The snapshot is exported with the same arguments as the release archive, except the version.
-    """
-    snapshot = WorkspaceManager(folder / 'input', manager.assets_dir)
-    findings = snapshot.package_structure_findings(
-        pid, binding=value['binding'], allow_unbound=allow_unbound, graph=graph, ontology_id=ontology_id(pid))
+
+def structure_findings(manager, pid, tree, task, ontology_id):
+    """按 consumer 的导入规则检查这棵树导出的包；除占位版本号外，参数与正式导出一致。"""
+    import tempfile
+
+    from . import consumer_package_rules
+
+    with tempfile.TemporaryDirectory(prefix='onto-structure-check-') as directory:
+        archive = Path(directory) / 'package.zip'
+        render(manager, pid, tree, task, STRUCTURE_CHECK_VERSION, archive, ontology_id)
+        return consumer_package_rules.check_package_zip(archive)
+
+
+def package_structure_findings(manager, pid, *, binding, allow_unbound, graph=False, ontology_id=None, tree=None):
+    """consumer 导入规则检查（develop 同名接口）：tree 缺省为工作区当前文件，发布检查传提交导出的只读树。"""
+    task = {'name': manager.get_project(pid)['name'], 'binding': binding, 'allow_unbound': allow_unbound,
+            'graph': graph}
+    return structure_findings(manager, pid, tree or manager.project_root(pid), task, ontology_id or pid)
+
+
+def ensure_importable(manager, pid, folder, value, allow_unbound, graph):
+    """consumer 会拒绝导入的冻结快照在 Hub 分配版本号之前拦下。"""
+    task = dict(value, allow_unbound=allow_unbound, graph=graph)
+    findings = structure_findings(manager, pid, folder / 'input', task, ontology_id(pid))
     if findings:
         detail = '；'.join(item['message'] for item in findings[:STRUCTURE_MESSAGES])
         raise WorkspaceError(f'知识包结构不符合 consumer 导入规则：{detail}', 400, 'package_structure_invalid')
 
 
+def _record_local_release(manager, pid, receipt, task, archive):
+    """Hub 提交后的本地记录：打 release/<版本> 标签（历史页靠它）、留存包、写最近一次发布。
+
+    Hub 是版本权威，本地记录只用于显示与按版本下载；这里失败只记日志，留存缺失时按需从 Hub 再取。
+    """
+    if task['payload'].get('kind') != 'release' or not task.get('commit'):
+        return
+    from .publish import service as publish_service
+
+    try:
+        publish_service.record_hub_release(manager, pid, receipt, task, archive)
+    except (OSError, ValueError, WorkspaceError):
+        logger.warning('Failed to record a Hub release locally', exc_info=True)
+
+
 def content_revision(root):
-    """Revision of the ontology documents, the same value the MCP read tools report."""
+    """本体文档的 revision：与 MCP 读工具报的同一个值；发布时对提交导出的只读树算。"""
     try:
         return documents.revision(documents.snapshot(root))
     except McpError as exc:
@@ -267,41 +337,28 @@ def content_revision(root):
 
 
 def revision_conflict(expected, actual):
-    error = WorkspaceError('本体内容已变化，请重新读取当前 revision', 409, 'revision_conflict')
-    error.revision = {'expected_revision': expected, 'actual_revision': actual}
-    return error
-
-
-def freeze_at_revision(manager, pid, folder, allow_unbound, expected_revision, binding=None, graph=False):
-    """Freeze exactly the ontology revision the caller checked.
-
-    The project lock serializes web writes; assistant sessions write without it, so the
-    frozen copy is checked again. get_project() locks too and must run before the lock.
-    """
-    name = manager.get_project(pid)['name']
-    with manager._project_lock(pid):
-        current = content_revision(manager.project_root(pid))
-        if current != expected_revision:
-            raise revision_conflict(expected_revision, current)
-        value, input_digest = freeze(manager, pid, folder, allow_unbound, binding, graph, name)
-    actual = content_revision(WorkspaceManager(folder / 'input', manager.assets_dir).project_root(pid))
-    if actual != expected_revision:
-        shutil.rmtree(folder / 'input', ignore_errors=True)
-        raise revision_conflict(expected_revision, actual)
-    return value, input_digest
+    # details 与 API 契约 2.4 的 revision_conflict 同形（target 恒为整份本体）
+    return WorkspaceError('本体内容已变化，请重新读取当前 revision', 409, 'revision_conflict',
+                          {'target': 'ontology', 'expected': expected, 'actual': actual})
 
 
 def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             kind="release", binding=None, graph=False, relation_report=None, object_texts=None,
             delegated=None, expected_input_digest=None, expected_base=None, before_external=None,
-            acknowledged_by='', verified_revision='', expected_revision=None, progress=None):
-    """`progress(step)` is told 'frozen', 'uploading' and 'committing' as the publication advances."""
+            acknowledged_by='', verified_revision='', commit=None, author='', expected_revision=None, progress=None):
+    """发布一个 Hub 版本。commit 缺省主线最新；relation_report 由发布适配器自己算，这里只为签名兼容保留。
+
+    expected_revision：调用方检查过的本体 revision（知识包数据飞轮，ADR-0108）；导出的只读树不是这个 revision 时
+    409 revision_conflict，不发布。progress(step) 在冻结、上传、等待提交时依次收到 'frozen'、'uploading'、'committing'。
+    """
     transport.identifier(request_id)
     if not token and not delegated:
         raise WorkspaceError('Hub 需要登录用户身份', 401)
     advance = progress or (lambda step: None)
     with transport.lock(pid):
         from . import hub_members
+
+        # 删除项目时一并删 Hub 包：删除中或已删除时不再发布（develop !590）
         hub_members.writable(pid)
         manager.project_root(pid)
         folder = directory(pid, subject) / 'requests' / request_id
@@ -316,28 +373,31 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                 record(manager, pid, subject, saved_receipt, inputs=inputs_digest(task['files']) if task else None)
             except (OSError, WorkspaceError):
                 return {**saved_receipt, 'local_record_pending': True}
+            _record_local_release(manager, pid, saved_receipt, task, folder / 'package.zip')
             sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
             return {**saved_receipt, 'hub_members': sharing}
         if not task:
+            from .publish import stages as publish_stages
+            from .solver import service as solver_service
+
             if kind == 'release':
-                manager._ensure_package_publish_stages(pid)
-                manager._ensure_solver_publishable(pid)
-            shutil.rmtree(folder / 'input', ignore_errors=True)
-            if expected_revision is None:
-                value, input_digest = freeze(manager, pid, folder, allow_unbound, binding, graph)
-            else:
-                value, input_digest = freeze_at_revision(manager, pid, folder, allow_unbound, expected_revision,
-                                                         binding, graph)
+                publish_stages.ensure(manager, pid)
+            value, input_digest = freeze(manager, pid, folder, allow_unbound, binding, graph, commit)
+            if expected_revision is not None:
+                # 提交导出的树就是要发布的内容：检查之后主线又有提交（或检查的改动还没合入主线）时不发布
+                actual = content_revision(folder / 'input')
+                if actual != expected_revision:
+                    shutil.rmtree(folder / 'input', ignore_errors=True)
+                    raise revision_conflict(expected_revision, actual)
             if expected_input_digest is not None and input_digest != expected_input_digest:
                 raise WorkspaceError('建模内容发生变化，请重新预览发布', 409, 'publish_preview_stale')
             if object_texts is not None:
-                frozen = WorkspaceManager(folder / 'input', manager.assets_dir)
-                if transport.package_mapping.read_object_texts(frozen.project_root(pid), strict=True) != object_texts:
+                if transport.package_mapping.read_object_texts(folder / 'input', strict=True) != object_texts:
                     raise WorkspaceError('评测对象在准备快照时发生变化，请重试', 409)
             if kind == 'release':
-                manager._ensure_solver_publishable(pid)
+                solver_service.ensure_publishable(folder / 'input', manager.project_root(pid))
                 ensure_importable(manager, pid, folder, value, allow_unbound, graph)
             base = association(pid, subject)
             if expected_base is not None:
@@ -350,11 +410,14 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             if base:
                 payload.update(base_release_id=base['release_id'],
                                base_digest=base['package_digest'])
-            task = dict(first_project_publish=not bool(base), name=value['name'], allow_unbound=allow_unbound, payload=payload,
-                        binding=value['binding'], files=value['files'], graph=graph)
+            # 项目第一次发布：Hub 提交后初始化共享授权（所有者加共享用户）
+            task = dict(first_project_publish=not bool(base), name=value['name'],
+                        allow_unbound=allow_unbound, payload=payload,
+                        binding=value['binding'], files=value['files'], graph=graph,
+                        commit=value['commit'], author=author)
             if kind == 'release':
                 # 冻结时的求解契约修订：之后据此提示当前修改是否已发布并验证
-                check = manager.solver_check(pid)
+                check = solver_service.solver_check_at(folder / 'input')
                 if check.needs_validation:
                     # 每个发布入口（网页、MCP）都须确认求解能力尚未验证，或依据已通过求解验证的同一修订免确认；
                     # 冻结时修订与免确认依据不一致（期间改了契约）也回到发布检查重新确认
@@ -394,6 +457,7 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
                 record(manager, pid, subject, receipt, inputs=inputs_digest(task['files']))
             except (OSError, WorkspaceError):
                 return {**receipt, 'local_record_pending': True}
+            _record_local_release(manager, pid, receipt, task, folder / 'package.zip')
             sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
@@ -409,15 +473,12 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
         if receipt['status'] == 'pending':
             advance('uploading')
             if not archive.exists():
-                snapshot = WorkspaceManager(folder / 'input', manager.assets_dir)
                 for rel, expected in task['files'].items():
-                    source = snapshot.project_root(pid) / rel
+                    source = folder / 'input' / rel
                     if not source.is_file() or transport.file_digest(source) != expected:
                         raise WorkspaceError('发布快照不可用', 503)
                 temporary = folder / 'package.tmp'
-                snapshot.export_package_zip(pid, temporary, binding=task['binding'], allow_unbound=allow_unbound,
-                                            version=receipt['version'], ontology_id=payload['ontology_id'],
-                                            graph=task['graph'], relation_report=relation_report)
+                render(manager, pid, folder / 'input', task, receipt['version'], temporary, payload['ontology_id'])
                 with temporary.open('rb') as handle:
                     os.fsync(handle.fileno())
                 os.replace(temporary, archive)
@@ -436,6 +497,7 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             record(manager, pid, subject, receipt, inputs=inputs_digest(task['files']))
         except (OSError, WorkspaceError):
             return {**receipt, 'local_record_pending': True}
+        _record_local_release(manager, pid, receipt, task, archive)
         _record_solver_release(pid, receipt, task)
         shutil.rmtree(folder / 'input', ignore_errors=True)
         archive.unlink(missing_ok=True)
@@ -443,12 +505,26 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
         return {**receipt, 'hub_members': sharing}
 
 
-def releases(pid, subject, token, offset=0, limit=20):
+def releases(pid, subject, token, offset=0, limit=20, *, recommendation_catalog=None):
     base = association(pid, subject)
     if not base:
-        return {'releases': [], 'total': 0}
+        return {'items': [], 'releases': [], 'total': 0}
     value = call('GET', reference_path(base['ontology_id']) + f'?offset={offset}&limit={limit}', token)
-    return {**value, 'releases': value['items']}
+    items = value['items']
+    if recommendation_catalog is not None and items:
+        try:
+            states = recommendation_catalog.release_states(base['ontology_id'], [row['release_id'] for row in items])
+        except WorkspaceError as exc:
+            if exc.code != 'dependency_state_invalid':
+                raise
+            # Keep version history and downloads available with recommendation controls disabled.
+            return {**value, 'releases': items}
+        enriched = []
+        for row in items:
+            state = states[row['release_id']]
+            enriched.append({**row, 'recommendation': state['status'], 'reason': state.get('reason', '')})
+        items = enriched
+    return {**value, 'items': items, 'releases': items}
 
 
 def import_package(manager, body, token, subject, username):
@@ -480,11 +556,19 @@ def import_package(manager, body, token, subject, username):
         try:
             download(body['ontology_id'], body['release_id'], token, archive)
             shutil.rmtree(folder / 'stage', ignore_errors=True)
-            staging = WorkspaceManager(folder / 'stage', manager.assets_dir)
+            staging = type(manager)(folder / 'stage', manager.assets_dir)
             with manager.name_claim(body['name'], (username, False), importing=True):
                 meta = staging.import_package_zip(body['name'], archive, owner=username)
+                # 与 P-03 导入知识包同口径：标为导入；带进来的产物没经本项目确认，已满足完成判定的节点标「需复核」
+                # （详设 6.6）。节点状态存在数据目录，要等项目搬到正式位置后再标
+                # 对象来源不写，按没选过的旧项目处理（同 P-11）
+                staging._update_meta(meta['id'], created_from='import')
+                meta = staging.get_project(meta['id'])
                 transport.save(task_path, {'input': body, 'project_id': meta['id']})
                 os.replace(staging.project_root(meta['id']), manager.workspaces_dir / meta['id'])
+                from .flow import state as node_state
+
+                node_state.mark_imported(manager.project_root(meta['id']))
             shutil.rmtree(folder / 'stage', ignore_errors=True)
             return meta
         finally:

@@ -18,9 +18,16 @@ def make_workspace(tmp_path: Path, sheets: dict[str, list[str]]) -> Path:
     workbook.remove(workbook.active)
     for name, columns in sheets.items():
         workbook.create_sheet(name).append(columns)
-    workbook.save(root / "resource" / "excel" / "评测数据.xlsx")
+    workbook.save(root / "resource" / "excel" / "业务数据.xlsx")
+    # 资料区的 Excel 由多源连接器转成文本版（F4a），表头从文本版读、不解析原件（F4c）
+    from app.evidence.convert import md_table, sheet_marker
+
+    text = root / "resource" / "text" / "excel" / "业务数据.xlsx.md"
+    text.parent.mkdir(parents=True)
+    text.write_text("\n\n".join(f"{sheet_marker(name)}\n## {name}\n\n{md_table([columns])}"
+                                for name, columns in sheets.items()) + "\n", encoding="utf-8")
     (root / "resource" / "materials.json").write_text(
-        json.dumps({"resource/excel/评测数据.xlsx": {"purpose": "schema"}}, ensure_ascii=False),
+        json.dumps({"resource/excel/业务数据.xlsx": {"purpose": "schema"}}, ensure_ascii=False),
         encoding="utf-8",
     )
     return root
@@ -141,7 +148,7 @@ def test_template_placeholder_and_none_are_not_table_names(tmp_path):
     root = make_workspace(tmp_path, {"T_ORDER": ["ORDER_ID", "AMOUNT"]})
     write_object(
         root, "订单", [("订单号", "ORDER_ID"), ("金额", "AMOUNT")],
-        source="{待填写：该对象对应的真实数据表名，即 eval_data/schema 表格资料里的 Sheet 名，\n逐字相同}",
+        source="{待填写：该对象对应的真实数据表名，即 schema 表格资料里的 Sheet 名，\n逐字相同}",
     )
     # 占位符不当成声明 → 回落到推断，且不报"声明的表不存在"
     result = package_mapping.resolve_object_tables(root)
@@ -235,6 +242,35 @@ def test_derived_and_non_stored_attributes_are_not_missing_columns(tmp_path):
     assert [f["key"] for f in item["fields"]] == ["ORDER_ID", "SCORE", "TAX_RATE", "REMARK"]
 
 
+@pytest.mark.parametrize("tag", ["派生：由 [[计算评分]] 写入", "非库字段"])
+def test_tagged_attributes_are_not_bound_even_with_a_same_name_column(tmp_path, tag):
+    """带「派生」「非库字段」标签的属性不从表里读：表里有同名列也不绑，NL2SQL 映射里没有它，图模式列出但不带列。"""
+    root = make_workspace(tmp_path, {"T_ORDER": ["ORDER_ID", "AMOUNT", "SCORE"]})
+    doc = root / "ontology" / "object" / "订单.md"
+    doc.write_text(
+        "# 数据来源\nT_ORDER\n\n# 对象属性清单\n"
+        "| 中文名称 | 英文名称 | 描述 | 主键 | 类型 | 属性别名 | 属性规则 |\n"
+        "| --- | --- | --- | --- | --- | --- | --- |\n"
+        "| 订单号 | ORDER_ID | 说明 | 是 | 字符串 | 无 | 无 |\n"
+        "| 金额 | AMOUNT | 说明 | 否 | 数值 | 无 | 无 |\n"
+        f"| 评分 | SCORE | 说明 | 否 | 数值 | 无 | {tag} |\n",
+        encoding="utf-8",
+    )
+    result = package_mapping.resolve_object_tables(root)
+    item = result["objects"]["订单"]
+    assert {f["key"]: f["column"] for f in item["fields"]} == {"ORDER_ID": "ORDER_ID", "AMOUNT": "AMOUNT", "SCORE": ""}
+    assert item["matched_columns"] == 2 and item["missing_columns"] == []
+
+    nl2sql = package_mapping.object_data_mappings(result)["objects"]["订单"]
+    assert set(nl2sql["fields"]) == {"ORDER_ID", "AMOUNT"}
+    assert set(nl2sql["sources"][0]["fields"]) == {"ORDER_ID", "AMOUNT"}
+    graph = package_mapping.object_data_mappings(result, graph=True)["objects"]["订单"]
+    assert set(graph["fields"]) == {"ORDER_ID", "AMOUNT", "SCORE"}
+    assert "source_column" not in graph["fields"]["SCORE"]
+    assert graph["fields"]["AMOUNT"]["source_column"] == "AMOUNT"
+    assert set(graph["sources"][0]["fields"]) == {"ORDER_ID", "AMOUNT"}
+
+
 def test_unmatched_attributes_stay_in_fields_but_not_in_mapping(tmp_path):
     root = make_workspace(tmp_path, {"T_ORDER": ["ORDER_ID", "AMOUNT"]})
     write_object(
@@ -280,7 +316,7 @@ def test_rewrite_object_body_replaces_section_and_drops_guidance(tmp_path):
 
 
 def test_no_source_tables_binds_nothing(tmp_path):
-    """没有 eval_data/schema 资料时不报错、不瞎绑——纯概念建模阶段的正常状态。"""
+    """没有 schema 资料时不报错、不瞎绑——纯概念建模阶段的正常状态。"""
     root = tmp_path / "ws"
     (root / "ontology" / "object").mkdir(parents=True)
     write_object(root, "订单", [("订单号", "ORDER_ID")])
@@ -522,6 +558,21 @@ def test_evaluation_rejects_only_matching_join_field_pairs_across_formats():
     assert "重复关系" in problems[0]
     assert "fk → id" in problems[0]
     assert "首次声明于" in problems[0]
+
+
+def test_strict_relations_accept_self_relations_with_different_join_fields(tmp_path):
+    texts = _self_object(
+        "- 当前对象 → references（manager_id → employee_id） → 当前对象\n"
+        "- 当前对象 → references（employee_id → manager_id） → 当前对象\n"
+    )
+    directory = tmp_path / "ontology" / "object"
+    directory.mkdir(parents=True)
+    for key, text in texts.items():
+        (directory / f"{key}.md").write_text(text, encoding="utf-8")
+
+    assert package_mapping.read_object_texts(tmp_path, strict=True) == texts
+    _, problems = package_mapping.package_relations(texts, reject_duplicate_relations=True)
+    assert problems == []
 
 
 def test_standard_relation_table_keeps_graph_join_fields_and_evidence():

@@ -342,6 +342,57 @@ def test_run_turn_with_interaction_and_result(tmp_path, monkeypatch):
     assert tokens["ops"] == [("clear", None), ("save", "jiuwen:onto-p1")]
 
 
+def test_text_before_a_question_is_handled_before_the_question_is_asked(tmp_path, monkeypatch):
+    """提问前那段话（随这一轮收尾才整段入队）要先被会话宿主处理、落盘，再出提问卡；
+    不然重开对话时卡片排到话前面（评审 P11）。"""
+    from openjiuwen.core.runner import Runner
+
+    seen = []
+
+    async def permission(tool_name, tool_input, title, description):
+        seen.append("ask")
+        return {"behavior": "allow", "updated_input": {"answers": {"选哪条？": "甲"}}}
+
+    rounds = []
+
+    def fake_stream(agent, inputs, session=None):
+        rounds.append(inputs["query"])
+
+        async def first():
+            yield chunk(
+                "__interaction__",
+                SimpleNamespace(id="i1", value=SimpleNamespace(
+                    tool_name="ask_user", questions=[{"question": "选哪条？", "options": [{"label": "甲"}]}])),
+            )
+            yield chunk("llm_output", {"content": "这个需求做不成插件。"})
+
+        async def second():
+            yield chunk("llm_output", {"content": "好"})
+
+        return first() if len(rounds) == 1 else second()
+
+    monkeypatch.setattr(Runner, "run_agent_streaming", staticmethod(fake_stream))
+    engine = JiuwenEngine(make_ctx(tmp_path, permission=permission))
+    engine.client = object()
+    engine._tracker = SimpleNamespace(total_input_tokens=1, total_output_tokens=1)
+
+    async def scenario():
+        async def read():
+            async for event in engine.events():
+                if event["type"] == "assistant_message":
+                    seen.append(event["blocks"][-1]["text"])
+                if event["type"] == "result":
+                    return
+
+        reader = asyncio.create_task(read())
+        await asyncio.sleep(0)
+        await engine._run_turn("开始")
+        await asyncio.wait_for(reader, timeout=5)
+
+    asyncio.run(scenario())
+    assert seen[:2] == ["这个需求做不成插件。", "ask"]
+
+
 def test_run_turn_reports_context_usage_before_result(tmp_path, monkeypatch):
     from openjiuwen.core.runner import Runner
 
@@ -387,6 +438,44 @@ def test_run_turn_reports_context_usage_before_result(tmp_path, monkeypatch):
     }
 
 
+def test_context_usage_follows_each_model_call_within_a_long_turn(tmp_path, monkeypatch):
+    """F2 第 6 条（测试部署现场）：资料分析一轮跑了 30 多分钟、上下文涨到 14.4 万，环一直是 0%——用量只在一轮结束时报。
+    每次模型调用后用量变了就报一次（宿主落盘，刷新页面也能读到），轮末用量没变不重复报。"""
+    from openjiuwen.core.runner import Runner
+
+    def fake_stream(agent, inputs, session=None):
+        async def gen():
+            yield chunk("llm_output", {"content": "先读资料"})
+            yield chunk("llm_usage", {"usage_metadata": {"input_tokens": 14000, "output_tokens": 136}})
+            yield chunk("tool_call", {"tool_name": "read_file", "tool_args": {"path": "a.md"}, "tool_use_id": "c1"})
+            yield chunk("tool_result", {"tool_use_id": "c1", "tool_result": "内容"})
+            yield chunk("llm_output", {"content": "读完了"})
+            yield chunk("llm_usage", {"usage_metadata": {"input_tokens": 40000, "output_tokens": 500}})
+
+        return gen()
+
+    monkeypatch.setattr(Runner, "run_agent_streaming", staticmethod(fake_stream))
+    engine = JiuwenEngine(make_ctx(tmp_path))
+    engine.client = object()
+    engine._context_window, engine._compact_at = 200000, 148000
+
+    async def scenario():
+        await engine._run_turn("开始")
+        events = []
+        while not engine._queue.empty():
+            events.append(engine._queue.get_nowait())
+        return events
+
+    events = asyncio.run(scenario())
+    types = [e["type"] for e in events]
+    usages = [e for e in events if e["type"] == "context_usage"]
+    assert [e["used"] for e in usages] == [14136, 40500]
+    # 第一次在工具调用之前就报了，不等一轮结束
+    assert types.index("context_usage") < types.index("tool_results")
+    assert types[-2:] == ["context_usage", "result"]
+    assert usages[0] == {"type": "context_usage", "used": 14136, "window": 200000, "compact_at": 148000}
+
+
 def test_run_turn_error_emits_engine_end(tmp_path, monkeypatch):
     from openjiuwen.core.runner import Runner
 
@@ -430,7 +519,7 @@ def model_call(input_tokens, output_tokens):
 
 def test_call_usage_rail_reports_each_model_call():
     calls = []
-    rail = _call_usage_rail(lambda input_tokens, output_tokens: calls.append((input_tokens, output_tokens)))
+    rail = _call_usage_rail(lambda input_tokens, output_tokens, cache_tokens: calls.append((input_tokens, output_tokens)))
 
     async def scenario():
         await rail.after_model_call(model_call(1200, 80))
@@ -481,12 +570,12 @@ def test_interrupted_turn_reports_usage_recorded_so_far(tmp_path, monkeypatch):
     events = asyncio.run(scenario())
     # 每次调用返回就下发一条，进程中途退出也已落盘
     assert [e["usage"] for e in events if e["type"] == "model_usage"] == [
-        {"input_tokens": 1000, "output_tokens": 50},
-        {"input_tokens": 1200, "output_tokens": 30},
+        {"input_tokens": 1000, "cache_read_input_tokens": 0, "output_tokens": 50},
+        {"input_tokens": 1200, "cache_read_input_tokens": 0, "output_tokens": 30},
     ]
     result = events[-1]
     assert result["type"] == "result" and result["subtype"] == "interrupted"
-    assert result["usage"] == {"input_tokens": 2200, "output_tokens": 80}
+    assert result["usage"] == {"input_tokens": 2200, "cache_read_input_tokens": 0, "output_tokens": 80}
     assert result["usage_per_call"] is True
 
 
@@ -717,7 +806,12 @@ def test_engine_routing_by_project_meta(tmp_path, monkeypatch):
     (meta_dir / ".onto-web.json").write_text(
         json.dumps({"engine": "jiuwen"}), encoding="utf-8"
     )
+    monkeypatch.setattr(config, "JIUWEN_WORKER", False)  # 进程内运行
     assert manager._engine_class_for("p9") is JiuwenEngine
+    monkeypatch.setattr(config, "JIUWEN_WORKER", True)  # 默认：独立 worker（方案 B11）
+    from app.services.engines.jiuwen_remote import RemoteJiuwenEngine
+
+    assert manager._engine_class_for("p9") is RemoteJiuwenEngine
     (meta_dir / ".onto-web.json").write_text(
         json.dumps({"engine": "claude"}), encoding="utf-8"
     )
@@ -741,6 +835,23 @@ def test_jiuwen_model_config_ui_overrides_env(tmp_path, monkeypatch):
     masked = model_settings.masked()
     assert masked["jiuwen"]["configured"] is True
     assert "test-key" not in json.dumps(masked)  # 读取接口只出掩码
+
+
+def test_jiuwen_protocol_changes_fingerprint_for_personal_and_global_models(tmp_path, monkeypatch):
+    from app.services import personal_model_settings
+    from app.services.engines import jiuwen
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(personal_model_settings, "resolve", lambda *_: {
+        "base_url": "https://example.com/v1", "api_key": "synthetic-key", "model": "synthetic",
+    })
+    monkeypatch.setattr(config, "JIUWEN_API_MODE", "chat_completions")
+    before = jiuwen.model_config("operator_a")
+    assert before["api_mode"] == "chat_completions"
+    monkeypatch.setattr(config, "JIUWEN_API_MODE", "responses")
+    after = jiuwen.model_config("operator_a")
+    assert after["api_mode"] == jiuwen.model_config()["api_mode"] == "responses"
+    assert jiuwen._fingerprint(before) != jiuwen._fingerprint(after)
 
 
 def test_jiuwen_model_config_carries_context_into_fingerprint(tmp_path, monkeypatch):
@@ -946,3 +1057,34 @@ def test_kill_finishes_even_if_abort_hangs(tmp_path, monkeypatch):
 
     assert asyncio.run(scenario()).cancelled()
     assert engine.client is None
+
+
+def test_every_turn_resolves_relative_paths_in_the_project_copy(tmp_path, monkeypatch):
+    """SDK 只在 agent 第一次初始化的那个任务里设 cwd；之后每一轮是新任务，不按轮设的话相对路径落到进程目录，
+    读本体时被沙箱以「越界」拒掉。每一轮开始时按项目副本设好。"""
+    import contextvars
+
+    from openjiuwen.core.runner import Runner
+    from openjiuwen.core.sys_operation.cwd import get_cwd
+
+    seen = []
+
+    def fake_stream(agent, inputs, session=None):
+        async def run():
+            seen.append(get_cwd())
+            yield chunk("llm_output", {"content": "好"})
+
+        return run()
+
+    monkeypatch.setattr(Runner, "run_agent_streaming", staticmethod(fake_stream))
+    engine = JiuwenEngine(make_ctx(tmp_path))
+    engine.client = object()
+    engine._tracker = SimpleNamespace(total_input_tokens=0, total_output_tokens=0)
+
+    async def scenario():
+        # 和会话宿主一样：每一轮在一个没设过 cwd 的新任务里跑
+        for text in ("第一轮", "第二轮"):
+            await asyncio.create_task(engine._run_turn(text), context=contextvars.Context())
+
+    asyncio.run(scenario())
+    assert seen == [str(tmp_path.resolve())] * 2

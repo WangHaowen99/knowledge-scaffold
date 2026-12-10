@@ -11,28 +11,39 @@ services:
     # 固定开销 + 会话上限 × 单进程峰值 规划（方案 4.1.1），默认对应 8G 主机
     mem_limit: ${ONTO_WEB_MEM_LIMIT:-6500m}
     stop_grace_period: 30s
+    # 后端不当 1 号进程：孤儿进程有人回收、信号正常转发。执行锁按引擎实例认持有者
+    # （state_helper），不依赖后端是不是 1 号进程
+    init: true
     ports:
       - "${ONTO_WEB_PORT:-5100}:8100"
     env_file:
       - ./.env
     environment:
+      # 独立 Auth：经共享网络按服务名访问，本包不带 Auth；Auth 未就绪时后端启动阶段等待（auth_startup）
       - ONTO_WEB_AUTH_URL=${ONTO_MODELING_AUTH_URL:?Set independent Auth URL}
       # 容器必须监听所有网卡，否则宿主机端口转发无法访问（environment 覆盖 env_file）。
       - ONTO_WEB_HOST=0.0.0.0
       # 容器内固定监听 8100（environment 覆盖 env_file），
       # .env 的 ONTO_WEB_PORT 只控制上面 ports 的宿主发布端口
       - ONTO_WEB_PORT=8100
-      # 知识包 Hub 独立部署（单独的 knowledge-hub 交付包），经共享网络按服务名访问
+      # 知识包 Hub 独立部署（knowledge-hub/deploy），经共享网络按服务名访问
       - ONTO_HUB_URL=http://knowledge-hub:8200
       - ONTO_HUB_SERVICE_TOKEN=${ONTO_HUB_SERVICE_TOKEN:?Set ONTO_HUB_SERVICE_TOKEN}
-      # 独立评测服务：后端按容器名访问（须与评测同在 consumer 网络，单独部署时不可达，评测结果入口置灰）；
-      # 入站凭据校验评测完成通知，deploy.sh 缺失时生成，留空则拒绝通知
+      # 独立评测服务：后端按容器名访问（须与评测同在 consumer 网络）；入站凭据校验评测完成通知，留空则拒绝通知
       - ONTO_WEB_EVAL_URL=${ONTO_WEB_EVAL_URL:-http://knowledge-evaluation:5180}
       - ONTO_EVALUATION_SERVICE_TOKEN=${ONTO_EVALUATION_SERVICE_TOKEN:-}
       # 代码生成脚本的运行验证经网关进 jiuwenbox 沙箱；本容器不挂 jiuwenbox socket
       - ONTO_WEB_SANDBOX_GATEWAY_URL=http://sandbox-gateway:8110
+      # 运维中心（/api/v1/ops）默认经业务端口访问：没有反代的单端口部署不打开就用不了，运维接口仍要
+      # 登录令牌与 ops 角色。有反代时在 .env 设 false，由反代把 /api/v1/ops/ 转到容器内 8101（见 deploy/README）
+      - ONTO_WEB_OPS_ON_MAIN=${ONTO_WEB_OPS_ON_MAIN:-true}
+      # 资料转文本经连接器网关（ADR-0073）；网关只在 connector 内部网络上
+      - ONTO_WEB_CONNECTOR_GATEWAY_URL=http://connector-gateway:8120
     volumes:
       - onto-web-data:/data
+    networks:
+      - default
+      - connector
 
   # 脚本验证网关：唯一挂载 jiuwenbox 管理 socket 的容器（deploy.sh 生成的 docker-compose.jiuwenbox.yml
   # 加挂），按写死的策略在沙箱里运行脚本。与 onto-modeling 同一镜像，不读 .env、不挂数据卷、
@@ -64,5 +75,53 @@ services:
       start_period: 10s
       retries: 3
 
+  # 连接器网关（ADR-0073、ADR-0104）：文档转换（PDF、Word、Excel 转文本）与数据源采集（MySQL、PostgreSQL，
+  # 以及管理员在插件中心信任的连接器）。单独的镜像，不读 .env、不发布端口；非 root、只读根文件系统、无 capability；
+  # 每个任务一个子进程，有超时和内存上限。connector 内部网络和主服务互通；biz-egress 连业务库，子进程只放行数据源
+  # 登记的主机端口。插件卷放信任后交付的连接器，凭据卷放数据源凭据（AES-GCM，主密钥默认在凭据卷里自动生成，
+  # 要分开存时挂主密钥文件并配 ONTO_CONNECTOR_MASTER_KEY_FILE）
+  connector-gateway:
+    image: ${CONNECTOR_GATEWAY_IMAGE:-onto-modeling-connector-gateway:latest}
+    container_name: onto-modeling-connector-gateway
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    pids_limit: 64
+    expose:
+      - "8120"
+    environment:
+      - ONTO_CONNECTOR_GATEWAY_PORT=8120
+      # 内核签票据的公钥从这里取（网关自己不存任何能签票据的东西）
+      - ONTO_CONNECTOR_ISSUER_KEY_URL=http://onto-modeling:8100/api/v1/connector/issuer-key
+      - ONTO_CONNECTOR_PLUGINS_DIR=/var/lib/connector/plugins
+      - ONTO_CONNECTOR_SECRETS_DIR=/var/lib/connector/secrets
+    volumes:
+      - onto-connector-plugins:/var/lib/connector/plugins
+      - onto-connector-secrets:/var/lib/connector/secrets
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8120/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    networks:
+      - connector
+      - biz-egress
+
+networks:
+  connector:
+    internal: true
+  # 数据源采集的出口（ADR-0104）：只有连接器网关接
+  biz-egress:
+
 volumes:
   onto-web-data:
+  onto-connector-plugins:
+  onto-connector-secrets:

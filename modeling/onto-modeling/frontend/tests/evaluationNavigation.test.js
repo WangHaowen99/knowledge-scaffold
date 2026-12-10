@@ -1,6 +1,7 @@
+// 独立评测入口（ADR-0092，从 develop 的 lib/evaluation.js 移植）：地址只带 Hub 引用，登录只交给评测页面的来源
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HANDOFF, READY, evaluationUrl, openEvaluation } from '../src/lib/evaluation.js';
+import { HANDOFF, READY, evaluationUrl, openEvaluation } from '../src/pages/evaluation/evaluationEntry.js';
 const release = { ontology_id: 'package_demo', release_id: 'release_demo', package_digest: 'a'.repeat(64), project_id: 'project_alpha', token: 'synthetic-invalid' };
 // All references, origins and login material in these tests are synthetic.
 const here = new URL('http://modeling.example.com:5100/');
@@ -108,4 +109,14 @@ test('without a deployed entry evaluation opens on the modeling host at the defa
   assert.equal(checked, 'http://modeling.example.com:5180/evaluation/api/health');
   assert.equal(new URL(popup.location.href).origin, 'http://modeling.example.com:5180');
   dispatch({ source: popup, origin: 'http://modeling.example.com:5180', data: { type: READY } });
+});
+
+test('without a prefetched entry the click loads it once and reuses it', async () => {
+  const { messages, popup } = crossOriginHarness();
+  let loads = 0;
+  const { prefetchEvaluationEntry } = await import('../src/pages/evaluation/evaluationEntry.js');
+  await prefetchEvaluationEntry(async () => { loads += 1; return crossEntry; });
+  await openEvaluation(release, { here, messages, tokens, openWindow: () => popup, fetchImpl: healthy, handoffTimeoutMs: 10 });
+  assert.equal(loads, 1);
+  assert.equal(new URL(popup.location.href).origin, evaluationOrigin);
 });

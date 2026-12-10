@@ -1,11 +1,10 @@
-"""Independent-evaluation results of a project's Hub package: notifications, index, reads, optimization import.
+"""已发布版本的独立评测（ADR-0092，ES-01～ES-06）：完成通知、状态索引、以用户登录读回结果。
+评测优化（ES-07、ES-08、ES-12）已随反馈演进包删除，旧版评测记录（ES-09～ES-11）随 develop !640 删除。
 
-The evaluation service is a synthetic in-process stub; all identifiers and contents are synthetic.
+评测服务是进程内的合成桩；标识与内容全部为合成数据。
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import importlib
 import json
-from pathlib import Path
 import threading
 
 import pytest
@@ -13,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app import config
 from app.main import app
-from app.routers import projects
+from app.api import deps
 from app.services import auth, eval_client, hub_packages, package_evaluations
 from app.services.delegated import Delegated
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
@@ -30,7 +29,6 @@ OTHER_RUN = 'd' * 32
 STEM = 'eval-20261031-101010-abc123'
 SUMMARY = {'total': 2, 'pass': 1, 'partial': 0, 'fail': 1, 'error': 0, 'manual': 0, 'valid': 2,
            'score': 50, 'result_status': 'complete'}
-SCRIPTS = Path(config.ASSETS_DIR) / 'workspace-toolkit' / 'scripts'
 
 
 def artifacts(**changes):
@@ -59,14 +57,10 @@ class EvaluationStub:
         self.run = {'id': RUN, 'status': 'completed', 'artifacts': artifacts(),
                     'base_ref': {'ontology_id': PACKAGE, 'release_id': 'release_one', 'version': '0.1.1'},
                     'package_ref': {'ontology_id': PACKAGE, 'release_id': 'snapshot_one', 'version': '0.1.1-eval.1'}}
-        self.writebacks, self.writeback_failure, self.optimization = [], None, None
         self.files = {
             'report.md': '# 数据评测报告\n\n- **问题**：合成问题一\n'.encode(),
             'answers.json': json.dumps({'answers': []}).encode(),
             'suggestions.md': '# 评测优化建议\n'.encode(),
-            'context.json': json.dumps({'run_id': RUN, 'revision': 1, 'stem': STEM, 'summary': SUMMARY,
-                                        'tables': {'订单表': ['order_id', '金额'], '../bad': ['x'],
-                                                   'empty_table': []}}, ensure_ascii=False).encode(),
         }
 
     def __call__(self, method, path, token, body=None, limit=eval_client.JSON_LIMIT):
@@ -74,22 +68,9 @@ class EvaluationStub:
         if self.failure:
             raise self.failure
         if path.startswith('/package-evaluations?'):
-            # Like the evaluation service: what modeling wrote back is part of the listing.
-            listing = {**self.listing, 'releases': [{**item, 'optimization': self.optimization}
-                                                    if self.optimization and item['run_id'] == RUN else item
-                                                    for item in self.listing['releases']]}
-            return json.dumps(listing).encode(), {}
+            return json.dumps(self.listing).encode(), {}
         if path == f'/runs/{RUN}':
             return json.dumps(self.run).encode(), {}
-        if path == f'/runs/{RUN}/modeling-result':
-            self.writebacks.append(body)
-            if self.writeback_failure:
-                raise self.writeback_failure
-            result = {key: body.get(key) for key in ('outcome', 'release_id', 'note')}
-            status = 'modeling_done' if body['outcome'] == 'done' else 'modeling_failed'
-            self.optimization = {'status': status, 'updated_at': 2000.0, 'history': [],
-                                 'result': {**result, 'version': '0.1.2' if body.get('release_id') else None, 'reported_at': 2000.0}}
-            return json.dumps({'run_id': RUN, 'optimization': self.optimization}).encode(), {}
         if path == f'/runs/{RUN}/artifacts/regenerate':
             return json.dumps(artifacts(revision=2, status='generating', report='pending',
                                         suggestions='pending')).encode(), {}
@@ -107,7 +88,7 @@ def env(tmp_path, monkeypatch):
     manager = WorkspaceManager(tmp_path / 'modeling', config.ASSETS_DIR)
     monkeypatch.setattr(config, 'DATA_DIR', tmp_path / 'modeling')
     monkeypatch.setattr(config, 'EVAL_URL', 'http://127.0.0.1:8090')
-    monkeypatch.setattr(projects, 'workspaces', manager)
+    monkeypatch.setattr(deps, 'workspaces', manager)
     monkeypatch.setattr(auth, 'ENABLED', True)
     monkeypatch.setattr(auth, 'verify_access_token', lambda token: dict(USER) if token == 'user-token' else None)
     monkeypatch.setattr(auth, 'current_user', lambda token, claims: {
@@ -145,12 +126,30 @@ def test_notification_requires_evaluation_service_identity(env, monkeypatch):
     assert index()['releases'] == {}
 
 
+def test_notification_skips_user_login_and_trusts_only_the_service_token(env):
+    """登录开着时，评测服务不带用户令牌也能送达；用户令牌代替不了服务凭据。env 只用来开登录、配服务凭据。"""
+    bare = TestClient(app)  # 不带 Authorization
+    assert auth.ENABLED
+    accepted = bare.post('/api/internal/evaluation/notifications', json=notification(),
+                         headers={'X-Evaluation-Service-Token': SERVICE_TOKEN})
+    assert accepted.status_code == 200 and accepted.json() == {'accepted': True}
+    assert list(index()['releases']) == ['release_one']
+    wrong = bare.post('/api/internal/evaluation/notifications', json=notification(sequence=2),
+                      headers={'X-Evaluation-Service-Token': 'wrong-token'})
+    assert wrong.status_code == 401
+    user_only = bare.post('/api/internal/evaluation/notifications', json=notification(sequence=3),
+                          headers={'Authorization': 'Bearer user-token'})
+    assert user_only.status_code == 401
+    assert index()['releases']['release_one']['sequence'] == 1
+
+
 def test_notification_rejects_invalid_bodies(env):
     _, _, _, client = env
     mismatched = {**notification(sequence=2), 'event_id': f'{RUN}:1'}
-    assert notify(client, mismatched).status_code == 422
-    assert notify(client, notification(run='not-a-run-id')).status_code == 422
-    assert notify(client, {**notification(), 'summary': {**SUMMARY, 'score': 101}}).status_code == 422
+    # 校验不过一律 400：评测服务把 400、413、422 都当拒收，不再重试
+    assert notify(client, mismatched).status_code == 400
+    assert notify(client, notification(run='not-a-run-id')).status_code == 400
+    assert notify(client, {**notification(), 'summary': {**SUMMARY, 'score': 101}}).status_code == 400
     assert index()['releases'] == {}
 
 
@@ -188,20 +187,20 @@ def test_overview_reconciles_with_the_evaluation_service(env):
     _, pid, stub, client = env
     assert notify(client, notification(sequence=1)).status_code == 200
     # 对账前不知道当前用户在评测服务的所有者标识，不显示任何人的评测
-    unknown = client.get(f'/api/projects/{pid}/package/evaluations').json()
+    unknown = client.get(f'/api/v1/projects/{pid}/evaluations').json()
     assert unknown['reachable'] is None and unknown['releases'] == {}
     assert unknown['current_release_id'] == 'release_one' and unknown['ontology_id'] == PACKAGE
     stub.listing = {'ontology_id': PACKAGE, 'owner': OWNER, 'releases': [entry(release='release_two', run=OTHER_RUN)],
                     'active': {'run_id': RUN, 'release_id': 'release_one', 'version': '0.1.1', 'status': 'running'}}
-    synced = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()
+    synced = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()
     assert synced['reachable'] is True and list(synced['releases']) == ['release_two']
     assert synced['active']['run_id'] == RUN and 'sequence' not in synced['releases']['release_two']
     # 对账之后，本地轮询读到同一用户的索引，包括随后到达的通知
     assert notify(client, notification(sequence=2, finished=3000.0)).status_code == 200
-    cached = client.get(f'/api/projects/{pid}/package/evaluations').json()
+    cached = client.get(f'/api/v1/projects/{pid}/evaluations').json()
     assert cached['reachable'] is None and sorted(cached['releases']) == ['release_one', 'release_two']
     stub.failure = WorkspaceError('评测服务不可用，请稍后重试', 503, 'eval_unavailable')
-    offline = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()
+    offline = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()
     assert offline['reachable'] is False and offline['message']
     assert sorted(offline['releases']) == ['release_one', 'release_two'] and offline['active'] is None
     assert all(token == 'user-token' for _, _, token in stub.calls)
@@ -213,14 +212,14 @@ SOLVER_SUMMARY = {'total': 1, 'passed': 0, 'failed': 1, 'first_failure_code': 's
 
 def test_solver_validation_notifications_are_indexed_apart_from_data_evaluations(env):
     _, pid, stub, client = env
-    assert client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()['reachable'] is True
+    assert client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()['reachable'] is True
     assert notify(client, notification(sequence=1)).status_code == 200
     solver = notification(sequence=1, run=OTHER_RUN, finished=2000.0, run_type='solver', solver_summary=SOLVER_SUMMARY)
     assert notify(client, solver).status_code == 200
     # 求解验证不覆盖同一版本的数据评测条目
     assert index()['releases']['release_one']['run_id'] == RUN
     assert index()['solver_releases']['release_one']['run_id'] == OTHER_RUN
-    view = client.get(f'/api/projects/{pid}/package/evaluations').json()
+    view = client.get(f'/api/v1/projects/{pid}/evaluations').json()
     assert view['releases']['release_one']['run_type'] == 'data'
     stored = view['solver_releases']['release_one']
     assert stored['run_type'] == 'solver' and stored['solver_summary']['first_failure_code'] == 'solver_arguments_mismatch'
@@ -233,79 +232,71 @@ def test_reconcile_reads_solver_releases_and_accepts_older_services(env):
                     'solver_releases': [entry(run=OTHER_RUN, run_type='solver', solver_summary=SOLVER_SUMMARY)],
                     'active': {'run_id': RUN, 'release_id': 'release_two', 'version': '0.1.2', 'status': 'running',
                                'run_type': 'solver'}}
-    synced = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()
+    synced = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()
     assert synced['releases']['release_one']['run_id'] == RUN
     assert synced['solver_releases']['release_one']['run_id'] == OTHER_RUN
     assert synced['active']['run_type'] == 'solver'
     # 只有数据评测的评测服务不返回 solver_releases，也没有 run_type
     stub.listing = {'ontology_id': PACKAGE, 'owner': OWNER, 'releases': [entry()], 'active': None}
-    older = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()
+    older = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()
     assert older['reachable'] is True and older['solver_releases'] == {}
     assert older['releases']['release_one']['run_type'] == 'data'
 
 
 def test_index_written_before_solver_validation_is_still_readable(env):
     _, pid, _, client = env
-    assert client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()['reachable'] is True
+    assert client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()['reachable'] is True
     legacy = {'ontology_id': PACKAGE, 'active': None, 'reconciled_at': 1.0,
               'releases': {'release_one': {**entry(), 'sequence': 1, 'received_at': 1.0}}}
     package_evaluations.knowledge_hub.save(package_evaluations._index_path(PACKAGE, OWNER), legacy)
-    view = client.get(f'/api/projects/{pid}/package/evaluations').json()
+    view = client.get(f'/api/v1/projects/{pid}/evaluations').json()
     assert list(view['releases']) == ['release_one'] and view['solver_releases'] == {}
     assert notify(client, notification(sequence=2, run_type='solver', solver_summary=SOLVER_SUMMARY)).status_code == 200
     assert list(index()['solver_releases']) == ['release_one']
 
 
-def test_solver_validation_runs_cannot_be_optimized(env):
-    manager, pid, stub, client = env
-    stub.run['run_type'] = 'solver'
-    response = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/optimization', json={})
-    assert response.status_code == 409 and response.json()['code'] == 'optimization_not_supported'
-    assert not (manager.project_root(pid) / 'reports' / f'{STEM}.md').exists()
-
-
 def test_evaluations_of_users_sharing_a_package_stay_separate(env):
     _, pid, stub, client = env
-    assert client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()['reachable'] is True
+    assert client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()['reachable'] is True
     # 共享同一知识包的另一位用户完成了评测：只进入该用户的索引
     assert notify(client, notification(sequence=1, owner=OTHER_OWNER)).status_code == 200
-    mine = client.get(f'/api/projects/{pid}/package/evaluations').json()
+    mine = client.get(f'/api/v1/projects/{pid}/evaluations').json()
     assert mine['releases'] == {}
     assert list(index(OTHER_OWNER)['releases']) == ['release_one']
     # 当前用户对账只替换自己的索引
     stub.listing = {**stub.listing, 'releases': [entry(release='release_two')]}
-    synced = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()
+    synced = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()
     assert list(synced['releases']) == ['release_two']
     assert list(index(OTHER_OWNER)['releases']) == ['release_one']
     # 评测服务没有给出有效的所有者标识时按响应格式错误处理，不写入任何索引
     stub.listing = {**stub.listing, 'owner': '../escape'}
-    invalid = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()
+    invalid = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()
     assert invalid['reachable'] is False and list(invalid['releases']) == ['release_two']
 
 
 def test_overview_without_evaluation_service_address(env, monkeypatch):
     _, pid, stub, client = env
     monkeypatch.setattr(config, 'EVAL_URL', '')
-    value = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()
+    value = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()
     assert value['configured'] is False and value['message'] == '未配置评测服务地址'
     assert value['releases'] == {} and stub.calls == []
 
 
 def test_documents_only_for_runs_of_the_project_package(env, monkeypatch):
     _, pid, stub, client = env
-    report = client.get(f'/api/projects/{pid}/package/evaluations/{RUN}/report').json()
+    report = client.get(f'/api/v1/projects/{pid}/evaluations/{RUN}/report').json()
     assert report['content'].startswith('# 数据评测报告') and report['truncated'] is False
     assert report['release_id'] == 'release_one' and report['revision'] == 1
     monkeypatch.setattr(package_evaluations, 'VIEW_LIMIT', 18)
     stub.files['report.md'] = 'line one\nline two\nline three\n'.encode()
-    cut = client.get(f'/api/projects/{pid}/package/evaluations/{RUN}/report').json()
+    cut = client.get(f'/api/v1/projects/{pid}/evaluations/{RUN}/report').json()
     assert cut['truncated'] is True and cut['content'] == 'line one\nline two'
     stub.run['artifacts'] = artifacts(suggestions='failed', suggestions_error='未配置判分模型')
-    failed = client.get(f'/api/projects/{pid}/package/evaluations/{RUN}/suggestions').json()
+    failed = client.get(f'/api/v1/projects/{pid}/evaluations/{RUN}/suggestions').json()
     assert failed['status'] == 'failed' and failed['error'] == '未配置判分模型' and failed['content'] == ''
     stub.run['base_ref'] = {'ontology_id': 'pkg_other', 'release_id': 'release_one', 'version': '0.1.1'}
-    assert client.get(f'/api/projects/{pid}/package/evaluations/{RUN}/report').status_code == 404
-    assert client.get(f'/api/projects/{pid}/package/evaluations/not-a-run/report').status_code == 404
+    assert client.get(f'/api/v1/projects/{pid}/evaluations/{RUN}/report').status_code == 404
+    assert client.get(f'/api/v1/projects/{pid}/evaluations/not-a-run/report').status_code == 404
 
 
 def test_full_answer_preview_reads_the_attachment_without_writing_the_workspace(env):
@@ -314,7 +305,7 @@ def test_full_answer_preview_reads_the_attachment_without_writing_the_workspace(
         {'resultId': 'case-1', 'question': '合成问题一', 'finalAnswer': '简短回答', 'originalLength': 4, 'truncated': False},
         {'resultId': 'case-2', 'question': '合成问题二', 'finalAnswer': '甲' * 8000, 'originalLength': 9000, 'truncated': True},
     ]}, ensure_ascii=False).encode()
-    url = f'/api/projects/{pid}/package/evaluations/{RUN}/answers'
+    url = f'/api/v1/projects/{pid}/evaluations/{RUN}/answers'
     value = client.get(f'{url}/case-2').json()
     assert value == {'resultId': 'case-2', 'question': '合成问题二', 'fullAnswer': '甲' * 8000,
                      'originalLength': 9000, 'truncated': True}
@@ -331,67 +322,29 @@ def test_full_answer_preview_reads_the_attachment_without_writing_the_workspace(
 def test_regenerate_marks_index_generating(env):
     _, pid, stub, client = env
     stub.listing = {**stub.listing, 'releases': [entry()]}
-    assert client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1').json()['reachable'] is True
-    value = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/regenerate', json={}).json()
+    assert client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1').json()['reachable'] is True
+    value = client.post(f'/api/v1/projects/{pid}/evaluations/{RUN}/regenerate', json={}).json()
     assert value['revision'] == 2 and value['status'] == 'generating'
     assert index()['releases']['release_one']['artifacts']['status'] == 'generating'
 
 
-def test_optimization_requires_the_current_project_version(env):
+def test_optimization_and_writeback_routes_are_gone(env):
+    """评测优化（ES-07、ES-08、ES-12）随反馈演进包删除：路由不在了，不找评测服务，也不写工作区。"""
     manager, pid, stub, client = env
-    stub.run['base_ref'] = {'ontology_id': PACKAGE, 'release_id': 'release_old', 'version': '0.1.0'}
-    response = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/optimization', json={})
-    assert response.status_code == 409 and response.json()['code'] == 'version_mismatch'
-    assert '0.1.0' in response.json()['error'] and '0.1.1' in response.json()['error']
-    assert not (manager.project_root(pid) / 'reports' / f'{STEM}.md').exists()
+    for url in (f'/api/v1/projects/{pid}/evaluations/{RUN}/optimization',
+                f'/api/v1/projects/{pid}/evaluations/{RUN}/modeling-result',
+                f'/api/v1/projects/{pid}/legacy-evaluations/eval-20261001-090000/optimization'):
+        assert client.post(url, json={'note': '合成'}).status_code in (404, 405), url
+    assert stub.calls == [] and not (manager.project_root(pid) / 'feedback').exists()
 
 
-def test_optimization_requires_a_ready_report(env):
-    _, pid, stub, client = env
-    stub.run['artifacts'] = artifacts(status='generating', report='pending', suggestions='pending')
-    response = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/optimization', json={})
-    assert response.status_code == 409 and response.json()['code'] == 'artifacts_not_ready'
-
-
-def test_optimization_imports_artifacts_once(env, monkeypatch):
-    manager, pid, stub, client = env
-    response = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/optimization', json={})
-    assert response.status_code == 200
-    suggestions = 'optimization-20261031-101010-abc123.md'
-    assert response.json() == {'report': f'{STEM}.md', 'suggestions': suggestions,
-                               'command': f'/ontology-evolution {STEM}.md'}
-    root = manager.project_root(pid)
-    assert (root / 'reports' / f'{STEM}.md').read_bytes() == stub.files['report.md']
-    assert (root / 'reports' / f'{STEM}.answers.json').is_file()
-    assert (root / 'reports' / suggestions).read_bytes() == stub.files['suggestions.md']
-    assert (root / '.ontology-state' / 'eval-service' / f'{STEM}.json').read_bytes() == stub.files['context.json']
-    tables = root / '.ontology-state' / 'eval-data' / 'eval-service'
-    assert sorted(p.name for p in tables.iterdir()) == ['订单表.csv']
-    assert (tables / '订单表.csv').read_text(encoding='utf-8') == 'order_id,金额\n'
-    log = _git(root, 'log', '-1', '--name-only', '--format=%s')
-    assert f'导入独立评测报告 {STEM}' in log and '.ontology-state' not in log
-    downloads = len(stub.calls)
-    again = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/optimization', json={})
-    assert again.json() == response.json()
-    assert len(stub.calls) == downloads + 1  # 只重新读取轮次，不再下载产物
-
-    monkeypatch.syspath_prepend(str(SCRIPTS))
-    check_eval_data = importlib.import_module('check_eval_data')
-    assert check_eval_data.table_headers(root)['订单表'] == ['order_id', '金额']
-
-
-def test_optimization_rejects_artifacts_of_mixed_revisions(env, monkeypatch):
-    _, pid, stub, client = env
-    original = stub.__call__
-
-    def changing(method, path, token, body=None, limit=eval_client.JSON_LIMIT):
-        data, headers = original(method, path, token, body, limit)
-        if path.endswith('/context.json'):
-            headers = {**headers, 'x-artifact-revision': '2'}
-        return data, headers
-    monkeypatch.setattr(eval_client, 'request', changing)
-    response = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/optimization', json={})
-    assert response.status_code == 409 and response.json()['code'] == 'artifacts_changed'
+def test_legacy_evaluation_routes_stay_retired(env):
+    _, pid, _, client = env
+    assert client.post(f'/api/projects/{pid}/eval/run', json={}).status_code == 410
+    # 旧版评测记录也已删除（develop !640）：读的旧接口同样 410，没有替代；新接口不存在
+    gone = client.get(f'/api/projects/{pid}/eval/status')
+    assert gone.status_code == 410 and gone.json()['details']['successor'] is None
+    assert client.get(f'/api/v1/projects/{pid}/legacy-evaluations').status_code == 404
 
 
 @pytest.fixture
@@ -504,103 +457,13 @@ def test_client_requires_address_and_login(monkeypatch):
     assert anonymous.value.status == 401
 
 
-# ---- 建模回写与两种来源 ----
-
-
-def optimize(client, pid):
-    response = client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/optimization', json={})
-    assert response.status_code == 200, response.text
-
-
-def publish_next(manager, pid, release='release_two', version='0.1.2'):
-    """A newer Hub release becomes the project's base, as after a publication."""
-    hub_packages.record(manager, pid, SUBJECT, {'ontology_id': PACKAGE, 'release_id': release, 'package_digest': 'e' * 64,
-                                               'version': version, 'committed_at': '2026-11-05T00:00:00+00:00'})
+# ---- 两种来源 ----
 
 
 def overview(client, pid):
-    response = client.get(f'/api/projects/{pid}/package/evaluations?reconcile=1')
+    response = client.get(f'/api/v1/projects/{pid}/evaluations?reconcile=1')
     assert response.status_code == 200, response.text
     return response.json()
-
-
-def test_a_release_published_after_optimization_is_written_back_once(env):
-    manager, pid, stub, client = env
-    stub.listing['releases'] = [entry()]
-    optimize(client, pid)
-    assert overview(client, pid)['writeback']['status'] == 'waiting' and not stub.writebacks
-    publish_next(manager, pid)
-    value = overview(client, pid)
-    sent, = stub.writebacks
-    assert sent['outcome'] == 'done' and sent['release_id'] == 'release_two' and sent['request_id'].startswith('mr-')
-    assert '0.1.1' in sent['note'] and '0.1.2' in sent['note']
-    assert value['writeback'] == {**value['writeback'], 'status': 'done', 'release_id': 'release_two', 'version': '0.1.2', 'mine': True}
-    # Shown at once, before the evaluation service's next notification or reconciliation.
-    assert index()['releases']['release_one']['optimization']['status'] == 'modeling_done'
-    overview(client, pid)
-    publish_next(manager, pid, 'release_three', '0.1.3')
-    overview(client, pid)
-    assert len(stub.writebacks) == 1  # 同一次优化只回写第一个新版本
-
-
-def test_right_after_publishing_the_write_back_is_immediate(env):
-    manager, pid, stub, client = env
-    optimize(client, pid)
-    publish_next(manager, pid)
-    receipt = {'status': 'committed', 'release_id': 'release_two', 'version': '0.1.2'}
-    value = package_evaluations.after_publish(pid, SUBJECT, 'user-token', receipt)
-    assert value['status'] == 'done' and len(stub.writebacks) == 1
-    assert package_evaluations.after_publish(pid, SUBJECT, 'user-token', {'status': 'pending'}) is None
-
-
-def test_an_unreachable_evaluation_service_is_retried_and_a_refusal_is_not(env):
-    manager, pid, stub, client = env
-    optimize(client, pid)
-    publish_next(manager, pid)
-    stub.writeback_failure = WorkspaceError('评测服务不可用，请稍后重试', 503, 'eval_unavailable')
-    assert overview(client, pid)['writeback']['status'] == 'pending'
-    stub.writeback_failure = None
-    assert overview(client, pid)['writeback']['status'] == 'done' and len(stub.writebacks) == 2
-    # A refused write-back for a later optimization is not sent again for the same release.
-    stub.run['base_ref'] = {'ontology_id': PACKAGE, 'release_id': 'release_two', 'version': '0.1.2'}
-    optimize(client, pid)
-    publish_next(manager, pid, 'release_three', '0.1.3')
-    stub.writeback_failure = WorkspaceError('这一轮的优化建议还未交给建模', 409, 'invalid_state')
-    assert overview(client, pid)['writeback']['status'] == 'refused'
-    overview(client, pid)
-    assert len(stub.writebacks) == 3
-
-
-def test_only_the_optimizing_user_writes_back(env):
-    manager, pid, stub, client = env
-    optimize(client, pid)
-    publish_next(manager, pid)
-    other = json.dumps(['https://example.com', 'operator_b'])
-    state = package_evaluations.settle(pid, other, 'other-token')
-    assert not stub.writebacks and state['result'] is None
-    assert package_evaluations.writeback_view(pid, other)['mine'] is False
-
-
-def test_nothing_is_written_back_without_a_new_release_or_an_optimization(env):
-    manager, pid, stub, client = env
-    overview(client, pid)
-    optimize(client, pid)
-    overview(client, pid)
-    assert not stub.writebacks
-
-
-def test_a_failure_is_reported_with_its_reason(env):
-    _, pid, stub, client = env
-    stub.listing['releases'] = [entry()]
-    overview(client, pid)
-    url = f'/api/projects/{pid}/package/evaluations/{RUN}/modeling-result'
-    assert client.post(url, json={'note': ''}).status_code == 422
-    response = client.post(url, json={'note': '合成：建议需要的数据表不存在'})
-    assert response.status_code == 200 and response.json()['optimization']['status'] == 'modeling_failed'
-    assert stub.writebacks[-1]['outcome'] == 'failed' and stub.writebacks[-1]['note'] == '合成：建议需要的数据表不存在'
-    assert index()['releases']['release_one']['optimization']['status'] == 'modeling_failed'
-    stub.run['base_ref'] = {'ontology_id': 'pkg_other', 'release_id': 'release_x', 'version': '9.9.9'}
-    assert client.post(url, json={'note': '合成'}).status_code == 404
 
 
 def test_feedback_runs_are_kept_apart_from_evaluation_runs(env):
@@ -643,7 +506,7 @@ def test_data_solver_and_feedback_runs_of_one_release_share_the_index(env):
     assert stored['feedback']['release_one']['finished_at'] == 3000.0
     assert stored['solver_releases']['release_one']['solver_summary']['failed'] == 0
     # Regenerating a run updates its entry wherever it is indexed and leaves the other sections alone.
-    assert client.post(f'/api/projects/{pid}/package/evaluations/{RUN}/regenerate', json={}).status_code == 200
+    assert client.post(f'/api/v1/projects/{pid}/evaluations/{RUN}/regenerate', json={}).status_code == 200
     after = index()
     assert after['solver_releases']['release_one']['artifacts']['status'] == 'generating'
     assert after['releases']['release_one']['artifacts']['status'] == 'ready'
@@ -666,17 +529,75 @@ def test_a_delegated_reconciliation_keeps_the_feedback_runs(env):
     assert index()['feedback'] == {}
 
 
-def test_a_delegation_never_writes_back_for_the_user(env):
-    manager, pid, stub, client = env
-    stub.listing['releases'] = [entry()]
-    optimize(client, pid)
-    publish_next(manager, pid)
-    state = package_evaluations.settle(pid, SUBJECT, Delegated('evaluation-handle'))
-    assert not stub.writebacks and state['result'] is None
-    assert overview(client, pid)['writeback']['status'] == 'done' and len(stub.writebacks) == 1
-
-
 def test_notifications_with_new_optimization_statuses_are_accepted(env):
     _, _, _, client = env
     response = notify(client, notification(optimization={'status': 'future_status', 'history': [{'outcome': 'done'}]}))
     assert response.status_code == 200 and index()['releases']['release_one']['optimization']['status'] == 'future_status'
+
+
+# ---- 权限与本地模式 ----
+
+
+def test_evaluations_are_owner_only(env, monkeypatch):
+    _, pid, _, client = env
+    monkeypatch.setattr(auth, 'verify_access_token',
+                        lambda token: {'sub': 'operator_b', 'iss': USER['iss']} if token == 'other-token' else dict(USER))
+    other = {'Authorization': 'Bearer other-token'}
+    assert client.get(f'/api/v1/projects/{pid}/evaluations', headers=other).status_code in (403, 404)
+    assert client.get(f'/api/v1/projects/{pid}/evaluations/{RUN}/report', headers=other).status_code in (403, 404)
+    assert client.post(f'/api/v1/projects/{pid}/evaluations/{RUN}/regenerate', headers=other).status_code in (403, 404)
+
+
+def test_local_mode_has_no_evaluation(env, monkeypatch):
+    _, pid, stub, client = env
+    monkeypatch.setattr(auth, 'ENABLED', False)
+    # 与 develop 一样要统一账号登录；码不是 unauthenticated，前端不会当成登录过期
+    for url in (f'/api/v1/projects/{pid}/evaluations?reconcile=1', f'/api/v1/projects/{pid}/evaluations/{RUN}/report'):
+        response = client.get(url)
+        assert response.status_code == 401 and response.json()['code'] == 'login_required'
+        assert response.json()['message'] == '个人 Hub 包需要统一账号登录'
+    assert stub.calls == []
+
+
+# ---- 评测入口（ES-01） ----
+
+
+@pytest.mark.parametrize('value, expected', [
+    ('', ''),
+    ('https://eval.example.com:8090', 'https://eval.example.com:8090/evaluation/'),
+    ('https://eval.example.com/evaluation', 'https://eval.example.com/evaluation/'),
+    ('https://eval.example.com/evaluation/', 'https://eval.example.com/evaluation/'),
+])
+def test_evaluation_url_is_normalized(value, expected):
+    from app.services import evaluation_entry
+
+    assert evaluation_entry.normalize(value) == expected
+
+
+@pytest.mark.parametrize('value', [
+    '/evaluation', '/evaluation/', '/other/', 'sftp://eval.example.com/evaluation/', 'https://eval.example.com/other/',
+    'https://user@eval.example.com/evaluation/', 'https://eval.example.com/evaluation/?token=x',
+    'https://eval.example.com/evaluation/#token',
+])
+def test_evaluation_url_rejects_unsafe_values(value):
+    from app.services import evaluation_entry
+
+    with pytest.raises(ValueError):
+        evaluation_entry.normalize(value)
+
+
+def test_evaluation_entry_comes_only_from_deployment(env, monkeypatch):
+    _, _, _, client = env
+    monkeypatch.setattr(config, 'EVAL_PUBLIC_URL', '')
+    assert client.get('/api/v1/evaluation/entry').json() == {'url': ''}
+    monkeypatch.setattr(config, 'EVAL_PUBLIC_URL', 'https://eval.example.com:8090')
+    assert client.get('/api/v1/evaluation/entry').json() == {'url': 'https://eval.example.com:8090/evaluation/'}
+    monkeypatch.setattr(config, 'EVAL_PUBLIC_URL', 'javascript:alert(1)')
+    assert client.get('/api/v1/evaluation/entry').status_code == 500
+    # 地址只由部署配置决定，没有页面修改入口
+    assert client.get('/api/v1/evaluation/entry', headers={'Authorization': ''}).status_code == 401
+    writable = set()
+    for route in app.routes:
+        if 'evaluation/entry' in getattr(route, 'path', ''):
+            writable |= {(route.path, method) for method in getattr(route, 'methods', ()) if method != 'GET'}
+    assert writable == set()

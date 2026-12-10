@@ -1,0 +1,32 @@
+name: scenario-builder
+version: 0.1.7
+kind: capability
+category: capability
+label: 场景本体构建
+description: 基于固定公共版本构建完整本体，管理扩展、定制和自主更新。
+publisher: {kind: official, label: 平台}
+ui_mode: iframe
+kernel_api: ">=1.1 <2.0"
+page_api: ">=1.2 <2.0"
+engines: [claude, jiuwen]
+depends: {core: ">=0.7.1"}
+contributes:
+  readme: README.md
+  commands: [scenario-builder-init, scenario-builder-build]
+  flow: flow.yaml
+  scripts: [upstream_materials.py]
+  rules: [scenario-builder-rules.md]
+  settings:
+    - {key: mode, type: enum, choices: [extend_only, customizable], default: extend_only, one_way: true}
+  protect:
+    dependency: public
+    level_from: mode
+    levels: {extend_only: readonly, customizable: retain}
+    state_format: 1
+  create_options:
+    - {id: inherit, title: 继承公共本体, dependency: public, init: /scenario-builder-init}
+  editors:
+    - {id: page, title: 场景本体构建, ui_api: ">=1.2 <2.0"}
+  pages:
+    - {id: scenario, nav: {title: 场景本体, icon: layers, order: 4}, ui: page}
+checksums: checksums.sha256

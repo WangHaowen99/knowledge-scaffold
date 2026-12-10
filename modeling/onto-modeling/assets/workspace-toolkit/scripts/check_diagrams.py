@@ -22,7 +22,11 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_DIR = "ontology/diagrams"
-DEFAULT_LEGEND = "resource/diagrams/图示说明定义.drawio"
+LEGEND_NAME = "图示说明定义.drawio"
+# 资料区里的图例：存量项目建项目时从资料区模板复制来的（模板里已去掉），有就用它
+DEFAULT_LEGEND = "resource/diagrams/" + LEGEND_NAME
+# 随 core 包的图例（装配目录 reference/）
+PACKAGED_LEGEND = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "reference", LEGEND_NAME)
 try:
     REPORT_TZ = ZoneInfo("Asia/Shanghai")
 except ZoneInfoNotFoundError:
@@ -79,6 +83,7 @@ def parse_diagram(filepath):
             "vertex": cell.get("vertex") == "1",
             "source": prefix + cell.get("source") if cell.get("source") else None,
             "target": prefix + cell.get("target") if cell.get("target") else None,
+            "onto_type": wrapper.get("onto_type", "") if wrapper is not None and wrapper.tag in ("object", "UserObject") else cell.get("onto_type", ""),
         }
         parents[cid] = prefix + cell.get("parent") if cell.get("parent") else None
     return cells, parents
@@ -98,7 +103,14 @@ def style_tokens(style):
     }
 
 
-def virtual_style_signatures(legend_path=DEFAULT_LEGEND):
+def find_legend(root="."):
+    """图例：资料区里有的用资料区的，没有用随包的。"""
+    own = os.path.join(root, DEFAULT_LEGEND)
+    return own if os.path.isfile(own) else PACKAGED_LEGEND
+
+
+def virtual_style_signatures(legend_path=None):
+    legend_path = legend_path or find_legend()
     if not os.path.isfile(legend_path):
         return []
 
@@ -134,7 +146,8 @@ def is_passthrough_node(style):
 
 
 def classify(style):
-    if "mxgraph.flowchart.terminator" in style:
+    tokens = style_tokens(style)
+    if tokens & {"ellipse", "shape=ellipse", "shape=terminator", "shape=mxgraph.flowchart.terminator"}:
         return "终止"
     if "shape=process" in style:
         return "子流程"
@@ -161,6 +174,11 @@ def classify(style):
     return None
 
 
+def cell_kind(cell):
+    return {"start": "开始", "end": "结束", "step": "业务活动", "decision": "判断",
+            "data": "数据", "note": "文本"}.get(cell.get("onto_type")) or classify(cell["style"])
+
+
 def is_annotation_target(cid, cells):
     if not cid or cid not in cells:
         return False
@@ -172,7 +190,7 @@ def is_annotation_target(cid, cells):
 
 # ── 结构检查（共享引擎） ─────────────────────────────────────────────────────
 
-def check_diagram(filepath, legend_path=DEFAULT_LEGEND):
+def check_diagram(filepath, legend_path=None):
     try:
         cells, _ = parse_diagram(filepath)
     except (ET.ParseError, ValueError, OSError) as exc:
@@ -185,7 +203,7 @@ def check_diagram(filepath, legend_path=DEFAULT_LEGEND):
     for k, v in cells.items():
         if not v["vertex"] or is_virtual_node(v["style"], virtual_signatures):
             continue
-        kind = classify(v["style"])
+        kind = cell_kind(v)
         if kind and kind not in ("文本", "边标签"):
             nodes[k] = v
 
@@ -202,9 +220,9 @@ def check_diagram(filepath, legend_path=DEFAULT_LEGEND):
         if s in flow_out and not is_annotation_target(t, cells):
             flow_out[s].append(eid)
 
-    node_types  = {k: classify(v["style"]) for k, v in nodes.items()}
-    start_nodes = [k for k, t in node_types.items() if t == "终止" and not all_in.get(k)]
-    end_nodes   = [k for k, t in node_types.items() if t == "终止" and not flow_out.get(k)]
+    node_types  = {k: cell_kind(v) for k, v in nodes.items()}
+    start_nodes = [k for k, t in node_types.items() if t == "开始" or t == "终止" and not all_in.get(k)]
+    end_nodes   = [k for k, t in node_types.items() if t == "结束" or t == "终止" and not flow_out.get(k)]
 
     issues = []
 
@@ -214,7 +232,7 @@ def check_diagram(filepath, legend_path=DEFAULT_LEGEND):
         issues.append("缺少结束节点")
 
     for nid, ntype in node_types.items():
-        if ntype in ("文本", "说明", "边标签", "其他"):
+        if ntype in ("文本", "说明", "边标签", "其他", "数据"):
             continue
         val      = re.sub(r"<[^>]+>", "", nodes[nid]["value"])[:30]
         has_in   = bool(all_in.get(nid))
@@ -227,7 +245,7 @@ def check_diagram(filepath, legend_path=DEFAULT_LEGEND):
             if ntype == "循环":
                 continue
             issues.append("孤立节点[%s]「%s」" % (ntype, val))
-        elif not has_fout and ntype not in ("终止", "递归", "循环"):
+        elif not has_fout and ntype not in ("开始", "结束", "终止", "递归", "循环"):
             issues.append("死路节点（有入无出）[%s]「%s」" % (ntype, val))
         elif not has_in and not is_start:
             issues.append("无入边节点[%s]「%s」" % (ntype, val))

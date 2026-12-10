@@ -13,8 +13,10 @@
    分类一一对应——提取阶段按这一列把操作/规则/指标写进各自目录，分类错就落错目录；
 3. 计数自洽：`合计` = 业务项清单的唯一业务项数；分类小计逐类条数 = 清单里该分类行数；
 4. ID 唯一：同一报告内业务项 ID、规则 ID 均不重复；
-5. ID 溯源：每个源 ID 必须出现在声明的原始资料/锚点中。文本、DOCX/XLSX 共享抽取器；
-   读不到明确为无法核验。新造编号需要真实来源依据及人工确认，不以新增声明或旧基线自证；
+5. ID 溯源：资料里的编号必须出现在声明的资料/锚点中，读不到明确为无法核验；资料里没有编号时助手按
+   `ITEM-01`、`RULE-01` 自编，资料里查不到这个编号就算自编，不需要人确认（F4b）。出处写资料原件和锚点
+   （`#L12`、`#p:3`、`#table:1/row:2/cell:3`、`#sheet:表!B3`），Word、Excel、PDF 按多源连接器转出的文本版里
+   记的原件位置核对（ADR-0093），不解析原件；
 6. ID 稳定：派遣前固化的既有清单里的 ID 必须仍在报告中，新增 ID 必须在
    「ID变更对照」给出依据——不允许静默改名；
 7. 字段保真：「引用字段」列的每个字段必须是真实表头里的列（表名.列名 或列名）；
@@ -44,8 +46,8 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent))
 import research_review
 import source_extract
-from check_eval_data import load_directives, table_headers, uploaded_eval_files
-from ontology_checker import extract_sections, parse_markdown_table
+from table_profile import load_directives, table_headers, within_workspace
+from ontology_checker import extract_sections, markdown_headings, parse_markdown_table
 
 ERROR = '错误'
 WARNING = '警告'
@@ -90,12 +92,14 @@ CELL_SEPARATORS = re.compile(r'[,，、;；]')
 BOLD_NAME = re.compile(r'^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\*\*([^*\n]+)\*\*', re.MULTILINE)
 # 来源位置里形如 `路径/文件.后缀` 的片段；用于判断这条来源能否定位到真实文件。
 PATH_LIKE = re.compile(r'[^\s|，。；、]+\.[A-Za-z0-9]{1,6}')
-# 「详细信息」里的资料出处：`路径` 或 `路径#锚点`，锚点写法见 source_extract。
+# 「详细信息」里的资料出处：`路径` 或 `路径#锚点`（文本版写行号 L12、L12-L15，锚点写法见 source_extract）。
 DETAIL_SOURCE = re.compile(r'(resource/[^\s|，。；：、（）()`#]+\.[A-Za-z0-9]{1,6})(?:#([^\s，。；、（）()`|]+))?')
-# 省略路径的锚点（`#sheet:规则!C2`）：下游取不到它属于哪个文件。
+# 省略路径的锚点（`#L12`、`#sheet:规则!C2`）：下游取不到它属于哪个文件。
 BARE_ANCHOR = re.compile(r'(?<![\w./\-])#(?:L\d|p:\d|table:\d|sheet:)[^\s，。；、（）()`|]*')
 # 来源位置可定位的查找范围：用户资料、设计文档与既有报告。
 LOCATE_DIRS = ('resource', 'docs', 'research')
+# 资料里没有自己的编号时，助手自编的业务项 / 规则编号（F4b：不需要人确认）；别的写法都按「资料里的编号」核对。
+SELF_NUMBERED = re.compile(r'^(?:ITEM|RULE)-\d{1,4}$')
 
 
 def _issue(path: str, severity: str, category: str, message: str) -> dict:
@@ -120,7 +124,7 @@ def _clip(values, limit: int = 8) -> str:
 # ---------------------------------------------------------------------------
 
 def source_files(root: Path) -> list[str]:
-    """验收依赖的源材料：资料用途清单、schema/term 表格、评测数据表。"""
+    """验收依赖的源材料：资料用途清单、schema/term 表格。"""
     rels = []
     if (root / 'resource' / 'materials.json').is_file():
         rels.append('resource/materials.json')
@@ -129,7 +133,6 @@ def source_files(root: Path) -> list[str]:
             posix = str(rel).replace('\\', '/')
             if (root / posix).is_file():
                 rels.append(posix)
-    rels.extend(uploaded_eval_files(root))
     return sorted(set(rels))
 
 
@@ -179,7 +182,7 @@ def inventory_block(snapshot: dict) -> str:
         lines.append('- 「引用字段」列只能写成 `表名.列名`，且逐字取自上面的表头；'
                      '核对不上的字段写进「缺口与待决」，不要改写或编造。')
     else:
-        lines.append('- 本项目暂无可核对的数据表（既没有 schema 资料也没有评测数据表）。'
+        lines.append('- 本项目暂无可核对的数据表（没有 schema 资料）。'
                      '「引用字段」列一律填「无」，不要编造表名或列名。')
     lines += ['', '## 既有规范清单（ID 必须沿用）']
     item_ids = snapshot.get('item_ids') or []
@@ -407,15 +410,16 @@ class CheckContext:
         self.declared_old: set[str] = set()
         self.declared_new: set[str] = set()
         self.manual_pending: list[dict] = []
-        self.confirmed_new: set[str] = set()
         self.id_evidence: dict[str, list] = {}
         self._sources: dict[str, dict] = {}
         self._corpus = None
 
     def source_text(self, rel: str, anchor: str = '') -> str:
+        """出处所在文本。资料区里的 Word、Excel、PDF 不在这里解析（ADR-0076）：source_extract 读多源连接器转出的
+        文本版，按文本版里记的原件位置给出段与锚点（ADR-0093），和直接读原件的结果一致。"""
         if rel not in self._sources:
             path = self.root / rel
-            if not path.resolve().is_relative_to(self.root.resolve()):
+            if not within_workspace(self.root, path):
                 raise ValueError('来源必须位于当前工作区内')
             self._sources[rel] = source_extract.extract(path)
         return source_extract.located_text(self._sources[rel], anchor)
@@ -429,15 +433,18 @@ class CheckContext:
         return sorted(self._sources)
 
     def corpus(self) -> str:
-        """resource/ 下的全部文本资料。不含任何报告，避免报告自证。"""
+        """resource/ 下的全部资料文本（原件按它的文本版读）。不含任何报告，避免报告自证。"""
         if self._corpus is None:
             parts = []
             resource = self.root / 'resource'
+            readable = source_extract.SUPPORTED | source_extract.FROM_TEXT_VERSION
             if resource.is_dir():
                 for path in sorted(resource.rglob('*')):
-                    if path.is_file() and path.suffix.lower() in source_extract.SUPPORTED:
+                    rel = path.relative_to(self.root).as_posix()
+                    if path.is_file() and path.suffix.lower() in readable \
+                            and not rel.startswith(f'{source_extract.TEXT_DIR}/'):
                         try:
-                            parts.append(self.source_text(path.relative_to(self.root).as_posix()))
+                            parts.append(self.source_text(rel))
                         except ValueError:
                             # Only cited/declared evidence can block the row. An unrelated
                             # unsupported material cannot prove absence or exempt an ID.
@@ -462,7 +469,8 @@ def _contains_id(text: str, value: str) -> bool:
 
 def _trace_ids(item_id: str, rule_id: str, source_rel: str,
                ctx: CheckContext, source_text: str | None = None, anchor: str = '') -> list[tuple[str, str, str]]:
-    """返回来源不符的 ID；新增声明仅允许转人工确认，基线不能免检。"""
+    """返回来源不符的 ID。资料里的编号要在声明的位置找到；资料里查不到、按 ITEM-/RULE- 写的是助手自编的，
+    直接通过，不转人工（F4b：编号是内部机制，不问人）。前后两轮不悄悄变化由 check_id_stability 管。"""
     found = []
     for label, value in (('业务项 ID', item_id), ('规则 ID', rule_id)):
         if _is_empty(value):
@@ -475,12 +483,9 @@ def _trace_ids(item_id: str, rule_id: str, source_rel: str,
         if _contains_id(ctx.corpus(), value):
             # A wrong anchor/source is a defect, not a successful provenance check.
             found.append((ERROR, label, value))
-        elif value in ctx.declared_new:
+        elif SELF_NUMBERED.match(value):
             ctx.id_evidence.setdefault(source_rel, []).append(
-                {'id': value, 'kind': 'manual_new_id' if value in ctx.confirmed_new else 'new_id_pending',
-                 'anchor': anchor or 'whole_file'})
-            if value not in ctx.confirmed_new:
-                ctx.manual_pending.append({'path': source_rel, 'item': f'新增ID确认：{value}（来源不含此编号，需人工确认；不得以新增声明自证）'})
+                {'id': value, 'kind': 'assigned', 'anchor': anchor or 'whole_file'})
         else:
             found.append((ERROR, label, value))
     return found
@@ -536,7 +541,7 @@ def _check_rows(rel: str, rows: list[dict], ctx: CheckContext) -> list[dict]:
 
     if rows and not tables:
         issues.append(_issue(rel, WARNING, '字段对账',
-                             '项目里还没有可核对的数据表（schema 资料或评测数据源的上传表），'
+                             '项目里还没有可核对的数据表（schema 资料），'
                              '报告中的字段名无从核对——给结构表打 schema 标签后重新核验'))
     if unknown_fields:
         issues.append(_issue(rel, ERROR, '字段对账',
@@ -550,12 +555,35 @@ def _check_rows(rel: str, rows: list[dict], ctx: CheckContext) -> list[dict]:
     if untraceable:
         issues.append(_issue(rel, ERROR, 'ID溯源',
                              f'{len(untraceable)} 个 ID 无法在所声明的来源位置核实：'
-                             f'{_clip(untraceable, 5)}。规范 ID 必须逐字沿用资料里的写法；'
-                             '核对来源锚点。确需新建编号，需可读取的来源依据及人工确认，不能用新增声明绕过核验'))
+                             f'{_clip(untraceable, 5)}。资料里的编号逐字沿用、核对来源锚点；'
+                             '资料里没有编号时自编为 ITEM-01、RULE-01 这种写法，不要编成像资料编号的样子'))
     if misplaced:
         issues.append(_issue(rel, WARNING, 'ID溯源',
                              f'{len(misplaced)} 个 ID 不在它自己声明的来源文件里'
                              f'（在别处找到）：{_clip(misplaced, 5)}。核对来源位置是否写错'))
+    return issues
+
+
+def _check_detail_sections(rel: str, raw: str, rows: list[dict]) -> list[dict]:
+    """清单中每项都必须在「详细信息」内有唯一的同名小节。"""
+    titles = []
+    in_details = False
+    for level, title, _line in markdown_headings(raw):
+        if level == 1:
+            in_details = title == '详细信息'
+        elif in_details:
+            titles.append(title)
+    names = sorted({row.get('业务项名称', '').strip() for row in rows} - {''})
+    missing = [name for name in names if name not in titles]
+    duplicates = [name for name in names if titles.count(name) > 1]
+    issues = []
+    if missing:
+        issues.append(_issue(rel, ERROR, '详情缺失',
+                             f'「详细信息」缺少 {len(missing)} 个同名小节：{_clip(missing)}。'
+                             '逐项依据原资料补齐标题与详情；候选摘要、清单行和代码块中的标题不能代替详情'))
+    if duplicates:
+        issues.append(_issue(rel, ERROR, '详情重复',
+                             f'「详细信息」同名小节不唯一：{_clip(duplicates)}。合并来源依据后保留唯一小节'))
     return issues
 
 
@@ -564,7 +592,7 @@ def _check_detail_sources(rel: str, raw: str, ctx: CheckContext) -> list[dict]:
 
     条目写在「## 名称」小节里，extract_sections 会把小节拆成独立段，这里按一级标题整段截取。
     """
-    match = re.search(r'^#[ 	]+详细信息[ 	]*$(.*?)(?=^#[ 	]|\Z)', raw, re.MULTILINE | re.DOTALL)
+    match = re.search(r'^#[ \t]+详细信息[ \t]*$(.*?)(?=^#[ \t]|\Z)', raw, re.MULTILINE | re.DOTALL)
     body = match.group(1) if match else ''
     missing, broken = [], []
     for path, anchor in dict.fromkeys(DETAIL_SOURCE.findall(body)):
@@ -626,6 +654,7 @@ def check_report(root: Path, rel: str, ctx: CheckContext) -> tuple[list, list]:
 
     issues += _check_counts(rel, sections, rows)
     issues += _check_categories(rel, sections, rows)
+    issues += _check_detail_sections(rel, raw, rows)
     issues += _check_duplicates(rel, rows)
     issues += _check_rows(rel, rows, ctx)
     issues += _check_detail_sources(rel, raw, ctx)
@@ -646,10 +675,6 @@ def _declared_changes(root: Path, reports, ctx: CheckContext) -> tuple[set[str],
         except OSError:
             continue
         sections = extract_sections(raw)
-        for line in sections.get(GAP_SECTION, '').splitlines():
-            match = re.match(r'^\s*- \[x\] 新增ID确认[：:]\s*(.+)$', line)
-            if match:
-                ctx.confirmed_new.update(_cells(match[1]))
         for row in parse_markdown_table(sections.get(ID_CHANGE_SECTION, '')):
             if _is_empty(row.get('依据')):
                 continue

@@ -29,20 +29,18 @@ def definition(name, title, props, required=(), access="read"):
 
 def definitions():
     result = []
-    result.append(definition("list_project_versions", "列出项目版本", {
-        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
-        "cursor": TEXT,
-    }))
-    result[-1]["scope"] = "project.version.revert"
-    result.append(definition("preview_project_version_revert", "预览项目版本回退", {
-        "target_version": {"type": "integer", "minimum": 1},
-    }, ["target_version"], "validate"))
-    result[-1]["scope"] = "project.version.revert"
-    result.append(definition("revert_project_version", "确认项目版本回退", {
-        "preview_id": {"type": "string", "pattern": r"^[0-9a-f]{32}$"},
-        "confirm": {"type": "boolean"},
-    }, ["preview_id", "confirm"], "apply"))
-    result[-1]["scope"] = "project.version.revert"
+    # 版本回退（ADR-0094）：列版本在读工具集，预览与确认回退在改工具集，都只认 project.version.revert
+    version_tools = (
+        ("list_project_versions", "列出项目版本", {
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "cursor": TEXT}, (), "read"),
+        ("preview_project_version_revert", "预览项目版本回退", {
+            "target_version": {"type": "integer", "minimum": 1}}, ("target_version",), "validate"),
+        ("revert_project_version", "确认项目版本回退", {
+            "preview_id": {"type": "string", "pattern": r"^[0-9a-f]{32}$"}, "confirm": {"type": "boolean"}},
+         ("preview_id", "confirm"), "apply"),
+    )
+    for name, title, props, required, access in version_tools:
+        result.append({**definition(name, title, props, required, access), "scope": "project.version.revert"})
     for kind, label in (("object", "对象"), ("operation", "操作"), ("rule", "规则")):
         identity = {"type": "string", "pattern": "^" + kind + ":" + KEY_PATTERN[1:]}
         listing = {"revision": TEXT, "query": TEXT, "cursor": TEXT,
@@ -73,17 +71,56 @@ def definitions():
             result.append(definition(f"update_ontology_{kind}", f"修改{label}",
                                      {**props, "changes": {"type": "object", "minProperties": 1}},
                                      [*props, "changes"], "apply"))
+    # 插件产物只读工具（契约 M-08；详设 5.9.4）：结果有上限，要正文按键再取
+    artifact_type = {"type": "string", "pattern": r"^[a-z][a-z0-9-]{1,39}\.[a-z0-9_.-]{1,40}$"}
+    result.append(definition("artifact_list", "列出插件产物", {
+        "type": artifact_type, "filters": {"type": "object"}, "query": TEXT, "stale": {"type": "boolean"},
+        "cursor": TEXT, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}, ["type"]))
+    result.append(definition("artifact_get", "读取插件产物", {
+        "type": artifact_type, "key": TEXT}, ["type", "key"]))
     result.append(definition("validate_ontology_operation_rule_change", "校验操作或规则修改", {
         "expected_revision": TEXT, "resource_type": {"enum": ["operation", "rule"]},
         "action": {"enum": ["create", "update", "delete"]}, "resource_id": TEXT, "payload": {"type": "object"}},
         ["expected_revision", "resource_type", "action", "resource_id"], "validate"))
+    result.extend(rule_change_definitions())
+    result.extend(package_publish_definitions())
+    return result
+
+
+def rule_change_definitions():
+    """Rule 新增、修改、删除的持久化异步入口和状态查询。"""
+    request_id = {"type": "string", "pattern": r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$"}
+    job_id = {"type": "string", "pattern": r"^[a-f0-9]{32}$"}
+    tools = (
+        ("submit_ontology_rule_change", "提交异步规则修改", {
+            "request_id": request_id,
+            "change_tool": {
+                "type": "string",
+                "enum": ["create_ontology_rule", "update_ontology_rule", "delete_ontology_rule"],
+            },
+            "change_arguments": {"type": "object"},
+        }, ("request_id", "change_tool", "change_arguments"), False),
+        ("get_ontology_rule_change_status", "查询异步规则修改状态", {
+            "job_id": job_id,
+        }, ("job_id",), True),
+    )
+    return [{
+        "name": name, "title": title, "description": title + "（当前 MCP 端点绑定的项目）",
+        "scope": "ontology.change.apply", "toolset": "change", "readOnly": read_only,
+        "inputSchema": {"type": "object", "properties": props, "required": list(required),
+                        "additionalProperties": False},
+    } for name, title, props, required, read_only in tools]
+
+
+def package_publish_definitions():
+    """发布知识包版本的三个工具（ADR-0098）：预览拿确认令牌 → 确认发布（后台）→ 查状态。"""
+    request_id = {"type": "string", "pattern": r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$"}
     package_tools = (
         ("preview_package_publish", "预览知识包版本发布", {
-            "request_id": {"type": "string", "pattern": r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$"},
-            "allow_unbound": {"type": "boolean"},
+            "request_id": request_id, "allow_unbound": {"type": "boolean"},
         }, (), True),
         ("publish_package_version", "确认发布知识包新版本", {
-            "request_id": {"type": "string", "pattern": r"^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$"},
+            "request_id": request_id,
             "confirmation_token": {"type": "string", "pattern": r"^[A-Za-z0-9_-]+\.[a-f0-9]{64}$"},
             # 预览返回 solver.requires_acknowledgement 时必填 true：确认求解能力尚未经端到端验证
             "solver_unverified_acknowledged": {"type": "boolean"},
@@ -92,18 +129,12 @@ def definitions():
             "job_id": {"type": "string", "pattern": r"^[a-f0-9]{32}$"},
         }, ("job_id",), True),
     )
-    for name, title, props, required, read_only in package_tools:
-        result.append({
-            "name": name,
-            "title": title,
-            "description": title + "（发布当前 MCP 端点绑定的项目）",
-            "scope": "package.publish",
-            "toolset": "change",
-            "readOnly": read_only,
-            "inputSchema": {"type": "object", "properties": props, "required": list(required),
-                            "additionalProperties": False},
-        })
-    return result
+    return [{
+        "name": name, "title": title, "description": title + "（发布当前 MCP 端点绑定的项目）",
+        "scope": "package.publish", "toolset": "change", "readOnly": read_only,
+        "inputSchema": {"type": "object", "properties": props, "required": list(required),
+                        "additionalProperties": False},
+    } for name, title, props, required, read_only in package_tools]
 
 
 TOOLS = {tool["name"]: tool for tool in definitions()}
@@ -124,9 +155,7 @@ def validate_input(value, schema, path="arguments"):
     kind = schema.get("type")
     if kind in types and not isinstance(value, types[kind]):
         raise McpError("INVALID_INPUT", f"{path} 必须是 {kind}")
-    invalid_integer = kind == "integer" and isinstance(value, bool)
-    invalid_boolean = kind == "boolean" and not isinstance(value, bool)
-    if invalid_integer or invalid_boolean:
+    if kind == "integer" and isinstance(value, bool):
         raise McpError("INVALID_INPUT", f"{path} 必须是 {kind}")
     if "enum" in schema and value not in schema["enum"]:
         raise McpError("INVALID_INPUT", f"{path} 不在允许值中")

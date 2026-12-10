@@ -1,9 +1,16 @@
-"""Synthetic workbooks: shared Sheet scope for uploads, project tools and mapping."""
+"""Synthetic workbooks: shared Sheet scope for uploads, project tools and mapping.
+
+移植自 develop 的同名测试，断言不变，只改了路径与导入，以及下面几处环境差异（ADR-0076、ADR-0096）：
+- Excel 只读网关转出的文本版：夹具里的 manager 上传 Excel 后，用同一个转换器转出文本版、经写入路径落盘
+  （真实部署里由多源连接器做，Sheet 范围在同一个提交里存下），坏文件按转换失败记录；
+- 项目工具的 --headers 把表头写进 .ontology-state/table-headers.json（stdout 是摘要），cli_headers 从文件取；
+- 版本号字段是 n，接口走 /api/v1（单人所有权：别人的项目一律不可见）；
+- develop 的 test_evaluation_excludes_reference_sheet_too 不适用：评测导入已移出 onto（评测服务）。
+"""
 
 import io
 import json
 import posixpath
-import subprocess
 import sys
 from pathlib import Path
 
@@ -11,13 +18,54 @@ import openpyxl
 import pytest
 
 from app import config
+from app.api import deps
+from app.evidence import convert
 from app.services import material_detect, package_mapping
+from app.services.material_conversion import service as conversion
 from app.services.workspace import WorkspaceManager, WorkspaceError, _git
+from app.services.workspace.layout import _content_revision
+from tests.proc import run as run_cmd
+from tests.text_versions import _converter
+
+
+class GatewayManager(WorkspaceManager):
+    """上传 Excel 后像多源连接器那样转出文本版（同一个转换器、同一条写入路径）。"""
+
+    def save_resource(self, project_id, subdir, filename, data, *args, **kwargs):
+        saved = super().save_resource(project_id, subdir, filename, data, *args, **kwargs)
+        if filename.lower().endswith((".xlsx", ".xlsm")):
+            convert_text(project_id, saved["path"], data)
+        return saved
+
+
+def convert_text(project_id, rel, data):
+    revision = _content_revision(data)
+    try:
+        result = _converter().convert(data, rel.rsplit("/", 1)[-1], convert.ConvertLimits())
+    except convert.ConvertError:
+        conversion._record(project_id, rel, revision, "failed", reason="synthetic failure")
+        return
+    body = convert.strip_forged_headers(result.markdown).strip("\n")
+    markdown = convert.header(rel.rsplit("/", 1)[-1], revision, "convert-xlsx@test") + "\n\n" + body + "\n"
+    assert conversion._write_text(project_id, rel, revision, markdown)
+
+
+def write_text(path):
+    """项目之外的合成工作簿：文本版直接写到它旁边的 resource/text 下。"""
+    data = path.read_bytes()
+    result = _converter().convert(data, path.name, convert.ConvertLimits())
+    text = path.parent.parent / "text" / path.parent.name / f"{path.name}.md"
+    text.parent.mkdir(parents=True, exist_ok=True)
+    text.write_text(convert.header(path.name, _content_revision(data), "convert-xlsx@test") + "\n\n"
+                    + result.markdown, encoding="utf-8")
 
 
 @pytest.fixture
-def manager(tmp_path):
-    return WorkspaceManager(tmp_path / "projects", Path(config.ASSETS_DIR))
+def manager(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "projects")
+    instance = GatewayManager(tmp_path / "projects", Path(config.ASSETS_DIR))
+    monkeypatch.setattr(deps, "workspaces", instance)
+    return instance
 
 
 def workbook_bytes():
@@ -44,11 +92,18 @@ def setup_project(manager):
     return pid, manager.project_root(pid), saved["path"]
 
 
+class _Cli:
+    def __init__(self, result, root):
+        self.returncode, self.stderr = result.returncode, result.stderr
+        saved = root / ".ontology-state" / "table-headers.json"
+        self.stdout = json.dumps(json.loads(saved.read_text(encoding="utf-8"))["tables"]) if result.returncode == 0 else ""
+
+
 def cli_headers(root):
     script = (root / ".claude" / "scripts" / "check_eval_data.py").resolve()
     # 安全审查：解释器、项目工具脚本和参数均由测试固定；argv 不经 shell 解析，
     # 且工作目录仅为 tmp_path 下的合成项目。
-    return subprocess.run(  # NOSONAR(S4721)
+    return _Cli(run_cmd(
         [sys.executable, str(script), "--headers"],
         cwd=root,
         capture_output=True,
@@ -56,7 +111,7 @@ def cli_headers(root):
         shell=False,
         check=False,
         timeout=60,
-    )
+    ), root)
 
 
 def manual_request(scope, included):
@@ -98,7 +153,7 @@ def test_explicit_empty_and_manual_subset(manager):
 def test_sheet_scope_save_creates_project_version(manager):
     pid, root, rel = setup_project(manager)
     scope = manager.schema_scopes(pid)[rel]
-    version = manager.versions(pid, limit=1)[0]["version"]
+    version = manager.versions(pid)[0]["n"]
 
     saved = manager.set_resource_directive(
         pid,
@@ -108,7 +163,7 @@ def test_sheet_scope_save_creates_project_version(manager):
     )
 
     assert saved["commit"]
-    assert manager.versions(pid, limit=1)[0]["version"] == version + 1
+    assert manager.versions(pid)[0]["n"] == version + 1
     assert _git(root, "show", "--pretty=format:", "--name-only", "HEAD").strip() == (
         "resource/materials.json"
     )
@@ -118,7 +173,7 @@ def test_sheet_scope_save_creates_project_version(manager):
 
 def test_replacing_workbook_versions_file_and_matching_scope(manager):
     pid, root, rel = setup_project(manager)
-    before = manager.versions(pid, limit=1)[0]["version"]
+    before = manager.versions(pid)[0]["n"]
     wb = openpyxl.load_workbook(io.BytesIO(workbook_bytes()))
     wb["table_b"].title = "table_c"
     out = io.BytesIO()
@@ -129,7 +184,7 @@ def test_replacing_workbook_versions_file_and_matching_scope(manager):
         pid, "excel", "sample.xlsx", out.getvalue(), purpose="schema"
     )
 
-    committed_file = subprocess.run(  # NOSONAR(S4721)
+    committed_file = run_cmd(
         ["git", "show", f"HEAD:{rel}"],
         cwd=root,
         capture_output=True,
@@ -140,7 +195,8 @@ def test_replacing_workbook_versions_file_and_matching_scope(manager):
     )[rel]
     assert saved["commit"]
     assert saved["replaced"] is True
-    assert manager.versions(pid, limit=1)[0]["version"] == before + 1
+    versions = manager.versions(pid)
+    assert versions[1]["commit"] == saved["commit"] and versions[1]["n"] == before + 1
     assert committed_file == out.getvalue()
     assert committed_directive["schema_selection"]["file_sha256"] == (
         material_detect.resolve_selection(root / rel)["file_sha256"]
@@ -188,7 +244,8 @@ def test_real_table_named_overview_and_chinese_manual_headers(tmp_path):
     wb.active.append(["id", "name"])
     sheet = wb.create_sheet("table_b")
     sheet.append(["编号", "名称"])
-    p = tmp_path / "sample.xlsx"; wb.save(p); wb.close()
+    p = tmp_path / "resource" / "excel" / "sample.xlsx"; p.parent.mkdir(parents=True); wb.save(p); wb.close()
+    write_text(p)
     scope = material_detect.resolve_selection(p, {"purpose": "schema"})
     assert scope["included_sheets"] == ["总览", "table_b"]
     assert material_detect.classify_sheet("总览", [["id", "name"]]) == "table"
@@ -218,9 +275,11 @@ def test_data_merges_do_not_exclude_sheet_and_blank_first_row_is_not_shifted(tmp
     sheet = wb.create_sheet("table_b")
     sheet.append([None, None])
     sheet.append(["id", "name"])
-    path = tmp_path / "sample.xlsx"
+    path = tmp_path / "resource" / "excel" / "sample.xlsx"
+    path.parent.mkdir(parents=True)
     wb.save(path)
     wb.close()
+    write_text(path)
     assert material_detect.read_selected_headers(path) == {"table_a": ["id", "name"]}
 
 
@@ -235,41 +294,34 @@ def test_explicit_upload_does_not_discard_manual_scope(manager, purpose):
 
 
 def test_resource_scope_api_permissions_and_stale_request(manager, monkeypatch):
-    from fastapi import FastAPI, Request
     from fastapi.testclient import TestClient
-    from app.main import sheet_selection_error_handler, workspace_error_handler
-    from app.routers import projects
+    from app.main import app
+    from app.services import auth
 
-    monkeypatch.setattr(projects, "workspaces", manager)
     pid, root, rel = setup_project(manager)
-    manager._update_meta(pid, owner="operator_a", members={"reviewer_a": "viewer"})
-    user = {"sub": "operator_a", "role": "user"}
-    app = FastAPI()
-    app.include_router(projects.router)
-    app.add_exception_handler(WorkspaceError, workspace_error_handler)
-    app.add_exception_handler(material_detect.SheetSelectionError, sheet_selection_error_handler)
+    manager._update_meta(pid, owner="operator_a")
+    tokens = {"owner": {"sub": "operator_a", "role": "user"}, "other": {"sub": "reviewer_a", "role": "user"}}
+    monkeypatch.setattr(auth, "ENABLED", True)
+    monkeypatch.setattr(auth, "verify_access_token", lambda token: tokens.get(token))
+    user = {"Authorization": "Bearer owner"}
 
-    @app.middleware("http")
-    async def synthetic_auth(request: Request, call_next):
-        request.state.user = user
-        return await call_next(request)
-
-    with TestClient(app) as client:
-        url = f"/api/projects/{pid}/resource-meta"
+    with TestClient(app, raise_server_exceptions=False) as client:
+        url = f"/api/v1/projects/{pid}/resources"
         preview_url = posixpath.join(url, "schema-preview")
-        assert client.post(preview_url, json={'path': rel}).status_code == 200
-        response = client.get(url)
+        assert client.get(preview_url, params={'path': rel}, headers=user).status_code == 200
+        response = client.get(url, headers=user)
         assert response.status_code == 200
-        scope = response.json()["schema_scopes"][rel]
+        items = [m for g in response.json()["groups"] for m in g["items"]]
+        scope = next(m for m in items if m["path"] == rel)["schema_scope"]
         body = {"path": rel, "purpose": "schema", "schema_selection": manual_request(scope, ["table_b"])}
-        assert client.patch(url, json=body).status_code == 200
+        assert client.patch(posixpath.join(url, "purpose"), json=body, headers=user).status_code == 200
         assert package_mapping.read_source_tables(root) == {"table_b": ["id", "name"]}
         body["schema_selection"]["file_sha256"] = "0" * 64
-        assert client.patch(url, json=body).status_code == 409
-        user["sub"] = "reviewer_a"
-        assert client.post(preview_url, json={'path': rel}).status_code == 403
-        assert client.get(url).status_code == 200
-        assert client.patch(url, json=body).status_code == 403
+        assert client.patch(posixpath.join(url, "purpose"), json=body, headers=user).status_code == 409
+        user = {"Authorization": "Bearer other"}
+        assert client.get(preview_url, params={'path': rel}, headers=user).status_code in (403, 404)
+        assert client.get(url, headers=user).status_code in (403, 404)
+        assert client.patch(posixpath.join(url, "purpose"), json=body, headers=user).status_code in (403, 404)
         assert package_mapping.read_source_tables(root) == {"table_b": ["id", "name"]}
 
 
@@ -282,7 +334,7 @@ def test_csv_headers_work_without_excel_dependency(tmp_path):
     # -S removes site-packages, including openpyxl, from this subprocess.
     # 安全审查：解释器、仓库内工具脚本和参数均由测试固定；argv 不经 shell
     # 解析，且工作目录仅为 tmp_path 下的合成项目。
-    result = subprocess.run(  # NOSONAR(S4721)
+    result = run_cmd(
         [sys.executable, "-S", str(script.resolve()), "--headers"],
         cwd=tmp_path,
         capture_output=True,
@@ -292,7 +344,8 @@ def test_csv_headers_work_without_excel_dependency(tmp_path):
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == {"sample": ["id", "name"]}
+    saved = json.loads((tmp_path / ".ontology-state" / "table-headers.json").read_text(encoding="utf-8"))
+    assert saved["tables"] == {"sample": ["id", "name"]}
 
 
 def test_schema_preview_explains_issues_without_changing_purpose(manager):
@@ -440,3 +493,31 @@ def test_schema_inspection_changed_mid_scan_is_not_cached(tmp_path, monkeypatch)
         material_detect.resolve_selection(path)
     monkeypatch.setattr(rules, 'inspect_sheets', original)
     assert material_detect.resolve_selection(path)['sheets'][0]['headers'] == ['id', 'code']
+
+
+def test_row_dictionary_uses_field_definitions_and_ignores_summary(manager):
+    pid = manager.create_project('project_alpha')['id']
+    wb = openpyxl.Workbook()
+    sheet = wb.active
+    sheet.title = '合成对象'
+    sheet.append(['字段key', '中文名', '类型', '必填'])
+    sheet.append(['item_id', '对象编号', '字符串', '是'])
+    sheet.append(['amount', '数量', '小数', '是'])
+    sheet.append(['remark', '说明', '字符串', '否'])
+    wb.create_sheet('对应关系统计').append(['序号', '对象key', '字段数', '说明'])
+    out = io.BytesIO(); wb.save(out); wb.close()
+    rel = manager.save_resource(pid, 'excel', 'dictionary.xlsx', out.getvalue(), purpose='schema')['path']
+    scope = manager.preview_schema(pid, rel)
+    assert scope['included_sheets'] == ['合成对象']
+    fields = package_mapping.read_table_headers(manager.project_root(pid) / rel, manager.resource_directives(pid)[rel])
+    assert fields == {'合成对象': ['item_id', 'amount', 'remark']}
+    inspected = next(s for s in scope['sheets'] if s['name'] == '合成对象')
+    assert inspected['schema_format'] == 'field_dictionary'
+
+
+def test_invalid_dictionary_keys_do_not_fall_back_to_metadata_headers():
+    rules = material_detect._rules
+    rows = [['字段key', '中文名', '类型'], ['item_id', '编号', '字符串'], ['ITEM_ID', '别名', '字符串']]
+    info = rules._sheet_details('合成对象', rows[:2], full_rows=rows)
+    assert not info['schema_selectable'] and info['headers'] == []
+    assert info['issues'][0]['code'] == 'dictionary_invalid'

@@ -1,0 +1,69 @@
+/* 资料区、项目设置（设计稿 pages-50-evidence.js 的 evd-* 原样移植） */
+.evd-rg{display:grid;grid-template-columns:minmax(0,1fr) 470px;gap:16px;align-items:start}
+.evd-drop{border:1.5px dashed var(--b300);border-radius:14px;background:linear-gradient(180deg,#F7FAFF,#fff);padding:16px 18px;display:flex;align-items:center;gap:16px}
+.evd-drop .ic{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--b100);color:var(--blue);flex:none}
+.evd-up{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:10px;background:var(--panel2);border:1px solid var(--line);font-size:12.5px}
+.evd-grp{margin-top:16px}
+.evd-incl{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:var(--blue2);cursor:pointer;white-space:nowrap}
+.evd-incl:hover{text-decoration:underline}
+.evd-ui{display:inline-flex;align-items:center;gap:4px;font-size:12px;white-space:nowrap}
+.evd-ui.pg{color:var(--blue2);font-weight:600}
+.evd-ui.no{color:var(--muted)}
+.evd-l4w{margin-top:16px}
+.evd-l4w:empty{display:none}
+.evd-bm .lv{font-size:10.5px;font-weight:750;padding:1px 6px;border-radius:6px;background:var(--panel3);color:var(--ink3);margin-left:6px}
+.evd-bm.on .lv{background:var(--blue);color:#fff}
+.evd-grp h4{font-size:12.5px;font-weight:650;color:var(--ink2);display:flex;align-items:center;gap:7px;margin:0 2px 8px}
+.evd-grp h4 .mono{color:var(--muted);font-weight:500}
+.evd-f{display:grid;grid-template-columns:30px minmax(0,1fr) 150px 96px;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid var(--line);position:relative}
+.evd-f:last-child{border-bottom:0}
+.evd-f:hover{background:#FAFCFF}
+.evd-f.pick{background:var(--b50)}
+.evd-f .fi{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--panel3);color:var(--ink3)}
+.evd-f .fi.x{background:#E9F7EF;color:#15803D}.evd-f .fi.w{background:var(--b50);color:var(--blue)}.evd-f .fi.d{background:var(--i50);color:var(--indigo)}
+.evd-purp{display:flex;align-items:center;gap:6px;height:28px;padding:0 9px;border-radius:8px;border:1px solid var(--line2);background:#fff;font-size:12px;font-weight:600;color:var(--ink2);cursor:pointer;white-space:nowrap}
+.evd-purp:hover{border-color:var(--b300)}
+.evd-purp .auto{font-size:10px;color:var(--teal);font-weight:700}
+.evd-pmenu{position:absolute;right:104px;top:40px;z-index:30;width:300px}
+.evd-pmenu .mi{align-items:flex-start}
+.evd-pmenu .mi small{display:block;color:var(--muted);font-size:11px;font-weight:400}
+.evd-acts{display:flex;gap:2px;justify-content:flex-end}
+.evd-prev{position:sticky;top:0}
+.evd-paper{background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px 20px;max-height:430px;overflow:auto;font-size:12.8px;line-height:1.75;color:var(--ink2)}
+.evd-paper h5{font-size:13.5px;color:var(--ink);margin:10px 0 4px}
+.evd-paper .an{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-right:6px}
+.evd-paper .hit{background:#FEF3C7;border-radius:3px;padding:0 2px}
+.evd-wu{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:12.5px}
+.evd-wu:last-child{border-bottom:0}
+.evd-ps{display:grid;grid-template-columns:184px minmax(0,1fr);gap:22px;align-items:start}
+.evd-pn{position:sticky;top:0;display:flex;flex-direction:column;gap:2px}
+.evd-pn a{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;color:var(--ink2);font-weight:500;font-size:12.8px;cursor:pointer}
+.evd-pn a:hover{background:var(--panel3)}
+.evd-pn a.on{background:#fff;color:var(--blue2);box-shadow:0 0 0 1px var(--line)}
+.evd-pc{display:flex;flex-direction:column;gap:16px;max-width:1040px}
+.evd-pc .card-h h3{font-size:15px}
+.evd-eng{border:1px solid var(--line);border-radius:13px;padding:14px;display:flex;gap:12px;cursor:pointer;background:#fff}
+.evd-eng.on{border-color:var(--blue3);background:var(--b50);box-shadow:0 0 0 3px rgba(59,130,246,.1)}
+.evd-eng .ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:#fff;border:1px solid var(--line);color:var(--blue);flex:none}
+.evd-tools{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.evd-tools span{font-family:var(--mono);font-size:11.5px;padding:5px 8px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);color:var(--ink2)}
+.evd-ps .tog{display:inline-block;vertical-align:middle}
+.evd-danger{display:flex;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid var(--line)}
+.evd-danger:last-child{border-bottom:0}
+.evd-f{cursor:pointer}
+.evd-sheet{border:1px solid var(--line);border-radius:10px;overflow:auto;background:#fff}
+.evd-sheet table{border-collapse:collapse;width:100%;font-size:12px}
+.evd-sheet th,.evd-sheet td{border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:5px 8px;white-space:nowrap;text-align:left}
+.evd-sheet th{background:var(--panel2);color:var(--ink3);font-weight:600;font-size:11px}
+.evd-sheet td.rn,.evd-sheet th.rn{width:30px;color:var(--muted);text-align:center;background:var(--panel2);font-size:10.5px}
+.evd-tabs{display:flex;gap:2px;padding:6px 6px 0;background:var(--panel2);border-top:1px solid var(--line)}
+.evd-tabs span{padding:4px 10px;border-radius:6px 6px 0 0;font-size:11.5px;color:var(--ink3);cursor:pointer}
+.evd-tabs span.on{background:#fff;color:var(--blue2);font-weight:600;box-shadow:0 -1px 0 var(--line),1px 0 0 var(--line),-1px 0 0 var(--line)}
+.evd-csv{font-family:var(--mono);font-size:11.5px;line-height:1.75;background:#FAFBFE;border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--ink2);white-space:pre;overflow:auto;max-height:300px}
+.evd-dio{border:1px solid var(--line);border-radius:10px;background:#fff;background-image:radial-gradient(#E5EBF3 1px,transparent 1px);background-size:14px 14px;height:300px;display:grid;place-items:center}
+.evd-dio text{font-family:var(--font);font-size:11px;fill:#0B1A33}
+.evd-html{border:1px solid var(--line);border-radius:10px;padding:16px;height:300px;overflow:auto;transition:background .15s}
+.evd-html.bg-grid{background:repeating-conic-gradient(#EEF1F6 0 25%,#fff 0 50%) 0 0/16px 16px}
+.evd-html.bg-dark{background:#0F172A}
+.evd-html .rp{background:#fff;border-radius:10px;padding:14px 16px;box-shadow:0 1px 3px rgba(15,35,80,.08)}
+.evd-html .rp h6{font-size:14px;margin-bottom:8px}

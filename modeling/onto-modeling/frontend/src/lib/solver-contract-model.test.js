@@ -36,7 +36,6 @@ import {
   toPayload,
   unloadedDirectories,
   validationState,
-  VALIDATION_STATES,
 } from './solver-contract-model.js';
 
 const SIDECARS = {
@@ -334,13 +333,16 @@ test('changing the operation carries along a title that was never edited', () =>
   assert.deepEqual(setOperation(raw, '查询站点').params, raw.params, 'manual contracts keep their parameters');
 });
 
-test('local problems flag key, operation, decision model, units and empty sidecars', () => {
+test('local problems flag key, operation, units and empty sidecars; a missing decision model is filled in on save', () => {
   const [base] = draftFromView(view());
   const second = { ...setField(setField(base, 'decision_model', ' '), 'units', [{ field: 'd', unit: '' }]), uid: 'new:2', origin: null };
   const problems = localProblems([base, setSidecar(second, 'presentation', '  ')], ['规划路线', '查询站点']);
   const byField = (uid) => problems.filter((p) => p.uid === uid).map((p) => p.field).sort();
   assert.deepEqual(byField('saved:plan_route'), ['operation', 'solver_key']);
-  assert.deepEqual(byField('new:2'), ['decision_model', 'operation', 'presentation', 'solver_key', 'units']);
+  assert.deepEqual(byField('new:2'), ['operation', 'presentation', 'solver_key', 'units']);
+  // 表单上没有 Decision Model ID：不报给用户，提交时按求解标识补齐
+  const [payload] = toPayload([second]);
+  assert.equal(payload.binding.decision_model, `${String(second.binding.solver_key).trim()}_model`);
 
   const clash = setField(base, 'solver_key', 'cha_xun');
   assert.match(localProblems([clash], ['规划路线', 'cha_xun'])[0].message, /同名/);
@@ -512,15 +514,19 @@ test('directories that failed to load are listed so saving does not drop them si
   assert.deepEqual(unloadedDirectories(view([operation()], { findings })), ['broken']);
 });
 
-test('validation state only tells whether solver validation follows publication', () => {
-  const status = (extra) => ({ enabled: true, operations: [{ enabled: true }], ...extra });
+test('validation state follows the gate of the current revision', () => {
+  const status = (extra) => ({ enabled: true, operations: [{ enabled: true }], gate: [], validation: null, ...extra });
   assert.equal(validationState({ enabled: false }), 'none');
   assert.equal(validationState(status({ operations: [{ enabled: false }] })), 'not_needed');
-  assert.equal(validationState(view()), 'after_publish');
-  // 旧的建模侧验证记录不再影响状态：端到端验证改在发布后的独立评测中进行
-  assert.equal(validationState(status({ validation: { status: 'passed', authoritative: true } })), 'after_publish');
-  assert.equal(validationState(status({ validation: { status: 'running' } })), 'after_publish');
-  assert.deepEqual(Object.keys(VALIDATION_STATES), ['none', 'not_needed', 'after_publish']);
+  assert.equal(validationState(view()), 'required');
+  assert.equal(validationState(status({ validation: { status: 'running' } })), 'running');
+  assert.equal(validationState(status({ validation: { status: 'passed', authoritative: true } })), 'passed');
+  assert.equal(validationState(status({ validation: { status: 'passed', authoritative: false } })), 'failed');
+  assert.equal(validationState(status({ validation: { status: 'failed' } })), 'failed');
+  assert.equal(
+    validationState(status({ gate: [{ code: 'solver_contract_validation_stale' }] })),
+    'stale',
+  );
 });
 
 test('managed path detection covers the directory and its files only', () => {

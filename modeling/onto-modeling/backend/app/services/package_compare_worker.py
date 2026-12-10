@@ -1,5 +1,4 @@
-# Copyright (c) Huawei Technologies Co., Ltd. 2026-2026. All rights reserved.
-"""Isolated ZIP index worker for knowledge package comparisons."""
+"""知识包版本对比的 ZIP 解析子进程：限地址空间与 CPU 后建索引，结果写到参数给的 JSON 文件。"""
 
 from __future__ import annotations
 
@@ -9,7 +8,7 @@ from pathlib import Path
 
 try:
     import resource
-except ImportError:  # pragma: no cover - Windows development environments
+except ImportError:  # pragma: no cover - Windows 开发环境
     resource = None
 
 from . import package_compare
@@ -17,7 +16,7 @@ from .workspace import WorkspaceError, WorkspaceManager
 
 
 def _virtual_memory_bytes() -> int:
-    """Return the address space already occupied by the imported worker."""
+    """导入完依赖后本进程已占的地址空间。"""
     try:
         for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
             if line.startswith("VmSize:"):
@@ -32,10 +31,8 @@ def _apply_limits(raw: str) -> None:
     memory_bytes = int(limits["worker_memory_bytes"])
     cpu_seconds = int(limits["worker_cpu_seconds"])
     if resource is not None:
-        # RLIMIT_AS is an absolute virtual-address-space ceiling.  The full
-        # application dependency graph is imported before this point, so a
-        # fixed 512 MiB ceiling can already be below the worker's baseline.
-        # Treat the configured value as the additional parsing budget.
+        # RLIMIT_AS 是虚拟地址空间的绝对上限，到这里应用依赖已经导入，固定 512 MiB 可能低于基线；
+        # 配置值按「在基线之上额外给解析用的预算」算
         baseline = _virtual_memory_bytes()
         address_space_limit = baseline + memory_bytes if baseline else memory_bytes
         _soft, hard = resource.getrlimit(resource.RLIMIT_AS)

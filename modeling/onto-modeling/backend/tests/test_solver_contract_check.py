@@ -16,8 +16,12 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from app.services import solver_contract, solver_validation
+from app.services import publish as publish_service
+from app.services import solver as solver_service
+from app.services import solver_contract
+from app.services import deterministic_contract
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
+from tests.publish_fixtures import complete_publish_stages
 from tests.test_solver_evaluator_contract import (
     FACTORS,
     LOOKUP_OBJECT,
@@ -163,12 +167,15 @@ def _project(manager: WorkspaceManager, *, evaluator: str | None = EVALUATOR_PY)
     (root / "ontology" / "operation" / "查询站点.md").write_text("# 查询站点\n", encoding="utf-8")
     if evaluator is not None:
         (root / "ontology" / "scripts" / "route_eval.py").write_text(evaluator, encoding="utf-8")
+    # 发布与发布体检都基于 HEAD 提交：Operation 文档与评估器先提交（相当于 agent 的阶段提交）
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "test: synthetic operations")
     return pid, root
 
 
 def _with_contract(manager: WorkspaceManager, **kwargs) -> tuple[str, Path]:
     pid, root = _project(manager, **kwargs)
-    manager.save_solver_contract(pid, [_item()], "")
+    solver_service.save_solver_contract(manager, pid, [_item()], "")
     return pid, root
 
 
@@ -177,20 +184,26 @@ def _codes(status: dict) -> set[str]:
 
 
 def _revision(manager: WorkspaceManager, pid: str) -> str:
-    return manager.solver_release_status(pid)["revision"]
+    return solver_service.solver_release_status(manager, pid)["revision"]
+
+
+def _publish(manager, pid, *args, **kwargs):
+    """发布走 conftest 的内存 Hub，带合成的登录身份。"""
+    return publish_service.publish_package(manager, pid, *args, token="synthetic-access", subject="scope_a", **kwargs)
 
 
 # ---- 普通包：无额外门禁 ----
 
 
 def test_ordinary_package_has_no_solver_gate(manager: WorkspaceManager, tmp_path: Path):
-    pid, _root = _project(manager, evaluator=None)
-    check = manager.package_binding_check(pid)
+    pid, root = _project(manager, evaluator=None)
+    check = publish_service.package_binding_check(manager, pid)
     assert check["solver"] == {"enabled": False}
-    view = manager.solver_contract_view(pid)
+    view = solver_service.solver_contract_view(manager, pid)
     assert view["enabled"] is False and view["revision"] == ""
     assert view["available_operations"] == ["查询站点", "规划路线"]
-    manager.publish_package(pid, tmp_path / "plain.zip")
+    complete_publish_stages(root)
+    _publish(manager, pid, tmp_path / "plain.zip")  # 普通包不用确认求解能力
 
 
 # ---- 静态检查：五个稳定错误码 ----
@@ -198,7 +211,7 @@ def test_ordinary_package_has_no_solver_gate(manager: WorkspaceManager, tmp_path
 
 def test_valid_contract_only_needs_validation_after_publish(manager: WorkspaceManager):
     pid, _root = _with_contract(manager)
-    status = manager.solver_release_status(pid)
+    status = solver_service.solver_release_status(manager, pid)
     assert status["findings"] == []
     assert status["revision"].startswith("sha256:")
     assert status["operations"] == [{
@@ -208,7 +221,7 @@ def test_valid_contract_only_needs_validation_after_publish(manager: WorkspaceMa
     # 端到端验证改在发布后的独立评测中进行：不阻断发布，只要求发布时确认
     assert status["blocking"] == 0 and status["requires_validation_after_publish"] is True
     assert "gate" not in status and "validation" not in status
-    assert manager.package_binding_check(pid)["solver"]["blocking"] == 0
+    assert publish_service.package_binding_check(manager, pid)["solver"]["blocking"] == 0
 
 
 def test_unsupported_profile_is_version_incompatible(manager: WorkspaceManager):
@@ -216,7 +229,7 @@ def test_unsupported_profile_is_version_incompatible(manager: WorkspaceManager):
     (root / solver_contract.SOLVER_DIR / "plan_route" / "model.yaml").write_text(
         MODEL_YAML.replace("ordered_binary_route.v1", "ordered_binary_route.v9"), encoding="utf-8"
     )
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_VERSION_INCOMPATIBLE
     assert finding["field"] == "profile_id" and finding["solver_key"] == "plan_route"
     assert finding["hint"] == solver_contract.FINDING_HINTS[solver_contract.CODE_VERSION_INCOMPATIBLE]
@@ -224,7 +237,7 @@ def test_unsupported_profile_is_version_incompatible(manager: WorkspaceManager):
 
 def test_missing_evaluator_is_reference_missing(manager: WorkspaceManager):
     pid, _root = _with_contract(manager, evaluator=None)
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_REFERENCE_MISSING
     assert finding["path"] == "ontology/solver/plan_route/model.yaml"
     assert finding["hint"] == solver_contract.EVALUATOR_INTERFACE_HINT
@@ -233,14 +246,14 @@ def test_missing_evaluator_is_reference_missing(manager: WorkspaceManager):
 def test_missing_sidecar_is_reference_missing(manager: WorkspaceManager):
     pid, root = _with_contract(manager)
     (root / solver_contract.SOLVER_DIR / "plan_route" / "presentation.yaml").unlink()
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_REFERENCE_MISSING
     assert finding["path"].endswith("plan_route/presentation.yaml")
 
 
 def test_evaluator_without_solver_context_is_context_missing(manager: WorkspaceManager):
     pid, _root = _with_contract(manager, evaluator=EVALUATOR_PY.replace(CONTEXT_PY, ""))
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_CONTEXT_MISSING
     assert finding["path"] == "ontology/scripts/route_eval.py"
 
@@ -254,7 +267,7 @@ def _evaluator_findings(manager: WorkspaceManager, source: str) -> list[dict]:
     (root / solver_contract.SOLVER_DIR / "plan_route" / "model.yaml").write_text(
         MODEL_YAML + "  evaluator_path: scripts/route_eval.py\n", encoding="utf-8"
     )
-    return manager.solver_release_status(pid)["findings"]
+    return solver_service.solver_release_status(manager, pid)["findings"]
 
 
 def test_decision_script_is_not_a_compatible_evaluator(manager: WorkspaceManager):
@@ -356,7 +369,7 @@ def test_runtime_binding_in_contract_is_forbidden(
     pid, root = _with_contract(manager)
     path = root / solver_contract.SOLVER_DIR / "plan_route" / "model.yaml"
     path.write_text(MODEL_YAML + extra, encoding="utf-8")
-    [finding] = _runtime_binding_findings(manager.solver_release_status(pid)["findings"])
+    [finding] = _runtime_binding_findings(solver_service.solver_release_status(manager, pid)["findings"])
     assert finding["field"] == field
     assert finding["path"].endswith("plan_route/model.yaml")
     assert value not in finding["message"]
@@ -371,7 +384,7 @@ def test_business_terms_and_schema_dialect_are_not_runtime_binding(manager: Work
     )
     schema = {"$schema": "https://json-schema.org/draft/2020-12/schema", **INPUT_SCHEMA_DOC}
     (directory / "input.schema.json").write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
-    assert _runtime_binding_findings(manager.solver_release_status(pid)["findings"]) == []
+    assert _runtime_binding_findings(solver_service.solver_release_status(manager, pid)["findings"]) == []
 
 
 @pytest.mark.parametrize(
@@ -395,16 +408,16 @@ def test_runtime_binding_in_evaluator_is_forbidden(
 def test_contract_digests_follow_semantics_not_formatting(manager: WorkspaceManager):
     pid, root = _with_contract(manager)
     model = root / solver_contract.SOLVER_DIR / "plan_route" / "model.yaml"
-    before = manager.solver_release_status(pid)["digests"]
+    before = solver_service.solver_release_status(manager, pid)["digests"]
     assert before["algorithm"] == "sha256:canonical-json"
     assert set(before["operations"]) == {"plan_route"}
     model.write_text(
         yaml.safe_dump(yaml.safe_load(MODEL_YAML), allow_unicode=True, sort_keys=True, indent=4),
         encoding="utf-8",
     )
-    assert manager.solver_release_status(pid)["digests"] == before, "只改键序与缩进不改变摘要"
+    assert solver_service.solver_release_status(manager, pid)["digests"] == before, "只改键序与缩进不改变摘要"
     model.write_text(MODEL_YAML.replace("OPTION_0: 路线甲", "OPTION_0: 路线丙"), encoding="utf-8")
-    after = manager.solver_release_status(pid)["digests"]
+    after = solver_service.solver_release_status(manager, pid)["digests"]
     old, new = before["operations"]["plan_route"], after["operations"]["plan_route"]
     assert {key for key in new if new[key] != old[key]} == {"decision_model", "total"}
     assert after["total"] != before["total"] and after["package"] == before["package"]
@@ -412,8 +425,8 @@ def test_contract_digests_follow_semantics_not_formatting(manager: WorkspaceMana
 
 def test_missing_problem_family_is_reported(manager: WorkspaceManager):
     pid, _root = _project(manager)
-    manager.save_solver_contract(pid, [_item(declaration={})], "")
-    [finding] = manager.solver_release_status(pid)["findings"]
+    solver_service.save_solver_contract(manager, pid, [_item(declaration={})], "")
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_INVALID
     assert finding["field"] == "declaration.engine_requirements.problem_family"
 
@@ -435,13 +448,13 @@ def _requirements(**requirements) -> dict:
 )
 def test_registered_family_and_capabilities_pass(manager: WorkspaceManager, requirements: dict):
     pid, _root = _project(manager)
-    saved = manager.save_solver_contract(pid, [_item(**_requirements(**requirements))], "")
+    saved = solver_service.save_solver_contract(manager, pid, [_item(**_requirements(**requirements))], "")
     assert saved["findings"] == []
 
 
 def test_unregistered_family_lists_supported_range(manager: WorkspaceManager):
     pid, _root = _project(manager)
-    saved = manager.save_solver_contract(pid, [_item(**_requirements(problem_family="vehicle_routing.v1"))], "")
+    saved = solver_service.save_solver_contract(manager, pid, [_item(**_requirements(problem_family="vehicle_routing.v1"))], "")
     [finding] = saved["findings"]
     assert finding["code"] == solver_contract.CODE_VERSION_INCOMPATIBLE
     assert finding["field"] == "declaration.engine_requirements.problem_family"
@@ -454,18 +467,18 @@ def test_unsupported_capabilities_are_listed(manager: WorkspaceManager):
         problem_family="candidate_selection.v1",
         capabilities=["lexicographic_objective", "time_windows", "column_generation"],
     )
-    saved = manager.save_solver_contract(pid, [_item(**requirements)], "")
+    saved = solver_service.save_solver_contract(manager, pid, [_item(**requirements)], "")
     [finding] = saved["findings"]
     assert finding["code"] == solver_contract.CODE_VERSION_INCOMPATIBLE
     assert finding["field"] == "declaration.engine_requirements.capabilities"
     assert "缺少能力：column_generation、time_windows" in finding["message"]
-    assert manager.solver_release_status(pid)["blocking"] == 1  # 只有能力缺失阻断发布
+    assert solver_service.solver_release_status(manager, pid)["blocking"] == 1  # 只有能力缺失阻断发布
 
 
 def test_malformed_capabilities_are_invalid(manager: WorkspaceManager):
     pid, _root = _project(manager)
     requirements = _requirements(problem_family="candidate_selection.v1", capabilities="lexicographic_objective")
-    [finding] = manager.save_solver_contract(pid, [_item(**requirements)], "")["findings"]
+    [finding] = solver_service.save_solver_contract(manager, pid, [_item(**requirements)], "")["findings"]
     assert finding["code"] == solver_contract.CODE_INVALID
     assert finding["field"] == "declaration.engine_requirements.capabilities"
 
@@ -475,7 +488,7 @@ def _model_findings(manager: WorkspaceManager, old: str, new: str) -> list[dict]
     path = root / solver_contract.SOLVER_DIR / "plan_route" / "model.yaml"
     assert old in MODEL_YAML
     path.write_text(MODEL_YAML.replace(old, new), encoding="utf-8")
-    findings = manager.solver_release_status(pid)["findings"]
+    findings = solver_service.solver_release_status(manager, pid)["findings"]
     assert all(item["path"] == "ontology/solver/plan_route/model.yaml" for item in findings)
     return findings
 
@@ -534,7 +547,7 @@ def _input_findings(manager: WorkspaceManager, schema: dict) -> list[dict]:
     pid, root = _with_contract(manager)
     path = root / solver_contract.SOLVER_DIR / "plan_route" / "input.schema.json"
     path.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
-    findings = manager.solver_release_status(pid)["findings"]
+    findings = solver_service.solver_release_status(manager, pid)["findings"]
     assert all(
         item["path"] == "ontology/solver/plan_route/input.schema.json"
         and item["code"] == solver_contract.CODE_INVALID
@@ -588,18 +601,18 @@ def test_input_schema_accepts_adapter_aliases(manager: WorkspaceManager):
 def test_ambiguous_evaluator_requires_explicit_path(manager: WorkspaceManager):
     pid, root = _with_contract(manager)
     (root / "ontology" / "scripts" / "route_eval_copy.py").write_text(EVALUATOR_PY, encoding="utf-8")
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_INVALID and "不唯一" in finding["message"]
 
     explicit = MODEL_YAML + "  evaluator_path: scripts/route_eval.py\n"
-    view = manager.solver_contract_view(pid)
+    view = solver_service.solver_contract_view(manager, pid)
     item = view["contract"]["operations"][0]
     assert item["evaluator"] == ""  # 不唯一时面板不显示评估器链接
     item["sidecars"]["entry"] = explicit
-    saved = manager.save_solver_contract(pid, [item], view["revision"])  # 回传只读字段不影响保存
+    saved = solver_service.save_solver_contract(manager, pid, [item], view["revision"])  # 回传只读字段不影响保存
     assert saved["findings"] == []
     assert saved["contract"]["operations"][0]["evaluator"] == "ontology/scripts/route_eval.py"
-    assert manager.solver_release_status(pid)["operations"][0]["evaluator"] == "ontology/scripts/route_eval.py"
+    assert solver_service.solver_release_status(manager, pid)["operations"][0]["evaluator"] == "ontology/scripts/route_eval.py"
 
 
 # ---- 声明式评估器（/ontology-solver-evaluator 生成）----
@@ -612,7 +625,7 @@ def _declarative_contract(
     pid, root = _project(manager, evaluator=declarative_source() if source is None else source)
     for name, text in object_docs(**objects).items():
         (root / "ontology" / "object" / f"{name}.md").write_text(text, encoding="utf-8")
-    manager.save_solver_contract(pid, [_item()], "")
+    solver_service.save_solver_contract(manager, pid, [_item()], "")
     return pid, root
 
 
@@ -620,7 +633,7 @@ def test_declarative_evaluator_passes_static_checks(manager: WorkspaceManager):
     pid, root = _declarative_contract(manager)
     scripts = root / "ontology" / "scripts"
     (scripts / "helper.py").write_text('"""辅助脚本（合成示例）"""\nVALUE = 1\n', encoding="utf-8")
-    status = manager.solver_release_status(pid)
+    status = solver_service.solver_release_status(manager, pid)
     assert status["findings"] == []  # 非评估器脚本不参与发现
     assert status["operations"][0]["evaluator"] == "ontology/scripts/route_eval.py"
     assert status["blocking"] == 0 and status["requires_validation_after_publish"] is True
@@ -629,7 +642,7 @@ def test_declarative_evaluator_passes_static_checks(manager: WorkspaceManager):
 
 def test_declarative_placeholder_blocks_release(manager: WorkspaceManager):
     pid, _root = _declarative_contract(manager, declarative_source(VGO_UNIT_ID="<待填写：二次加工单元 ID>"))
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_INVALID
     assert finding["path"] == "ontology/scripts/route_eval.py" and finding["field"] == "VGO_UNIT_ID"
     assert "未填写的模板占位符" in finding["message"]
@@ -642,17 +655,17 @@ def test_declarative_problem_kinds_map_to_stable_codes(manager: WorkspaceManager
         "energy_consume": {**TABLE_SOURCES["energy_consume"], "object": "MissingObject"},
     })
     pid, _root = _declarative_contract(manager, source)
-    findings = manager.solver_release_status(pid)["findings"]
+    findings = solver_service.solver_release_status(manager, pid)["findings"]
     assert [f["code"] for f in findings] == [solver_contract.CODE_REFERENCE_MISSING] * 2
 
     pid, _root = _declarative_contract(manager, declarative_source(SOLVER_CONTEXT=OMIT))
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_CONTEXT_MISSING and finding["field"] == "SOLVER_CONTEXT"
 
 
 def test_declarative_numeric_id_attribute_blocks_release(manager: WorkspaceManager):
     pid, _root = _declarative_contract(manager, StorageTank={**OBJECTS["StorageTank"], "tank_id": "整数"})
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_INVALID
     assert finding["field"] == "TABLE_SOURCES.logic_tank.fields['LogicTankID']" and "前导零" in finding["message"]
 
@@ -660,7 +673,7 @@ def test_declarative_numeric_id_attribute_blocks_release(manager: WorkspaceManag
 def test_legacy_and_declarative_evaluators_are_ambiguous(manager: WorkspaceManager):
     pid, root = _with_contract(manager)
     (root / "ontology" / "scripts" / "plan_route_evaluator.py").write_text(declarative_source(), encoding="utf-8")
-    [finding] = manager.solver_release_status(pid)["findings"]
+    [finding] = solver_service.solver_release_status(manager, pid)["findings"]
     assert finding["code"] == solver_contract.CODE_INVALID and "不唯一" in finding["message"]
 
 
@@ -679,49 +692,28 @@ def test_referenced_object_edit_changes_declarative_revision(
     assert (_revision(manager, pid) != before) is changed
 
 
-# ---- 发布：只受静态检查约束 ----
+# ---- 发布：只受静态检查约束，未验证要确认（ADR-0098） ----
 
 
 def test_publish_needs_only_static_checks(manager: WorkspaceManager, tmp_path: Path):
     pid, root = _with_contract(manager)
-    # 没有任何端到端验证记录也能发布：验证改在发布后的独立评测中进行
-    assert solver_validation.latest(root) is None
-    manager.publish_package(pid, tmp_path / "ok.zip")
+    complete_publish_stages(root)
+    # 没有任何端到端验证记录也能发布：确认求解能力尚未验证即可
+    with pytest.raises(WorkspaceError) as refused:
+        _publish(manager, pid, tmp_path / "refused.zip")
+    assert refused.value.code == "solver_validation_acknowledgement_required"
+    _publish(manager, pid, tmp_path / "ok.zip", acknowledged_by="operator_a")
     assert (tmp_path / "ok.zip").is_file()
 
     schema = root / solver_contract.SOLVER_DIR / "plan_route" / "input.schema.json"
     schema.write_text('{"type": "string"}\n', encoding="utf-8")
-    assert manager.solver_release_status(pid)["blocking"] > 0
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "test: synthetic schema edit")
+    assert solver_service.solver_release_status(manager, pid)["blocking"] > 0
     with pytest.raises(WorkspaceError) as exc:
-        manager.publish_package(pid, tmp_path / "blocked.zip", allow_unbound=True)
+        _publish(manager, pid, tmp_path / "blocked.zip", allow_unbound=True, acknowledged_by="operator_a")
     assert exc.value.code == solver_contract.CODE_INVALID
     assert not (tmp_path / "blocked.zip").exists()
-
-
-def test_validation_records_no_longer_gate_publication(manager: WorkspaceManager, tmp_path: Path):
-    pid, root = _with_contract(manager)
-    record = solver_validation.create(root, _revision(manager, pid), ["plan_route"])
-    solver_validation.update(root, record["id"], status=solver_validation.STATUS_FAILED, message="Consumer 不可用")
-    assert manager.solver_release_status(pid)["blocking"] == 0
-    manager.publish_package(pid, tmp_path / "ok.zip")
-
-
-def test_legacy_validation_cases_and_records_stay_readable(manager: WorkspaceManager, monkeypatch):
-    """建模侧不再执行验证：原有用例只读导出，当前修订的历史记录仍可查看。"""
-    from app.routers import projects
-
-    monkeypatch.setattr(projects, "workspaces", manager)
-    monkeypatch.setattr(projects, "ensure_access", lambda pid, *args, **kwargs: manager.project_root(pid))
-    pid, root = _with_contract(manager)
-    cases_path = root / solver_validation.CASES_FILE
-    cases_path.parent.mkdir(parents=True, exist_ok=True)
-    cases_path.write_text(json.dumps({"cases": [{"id": "n9"}, "broken"]}), encoding="utf-8")
-    request = SimpleNamespace(state=SimpleNamespace(user={"sub": "alice"}), headers={})
-
-    assert projects.get_solver_validation_cases(pid, request) == {"cases": [{"id": "n9"}]}
-    revision = _revision(manager, pid)
-    record = solver_validation.create(root, revision, ["plan_route"])
-    assert projects.latest_solver_validation(pid, request)["validation"]["id"] == record["id"]
 
 
 @pytest.mark.parametrize("edit", ["model", "operation", "evaluator"])
@@ -766,10 +758,10 @@ def test_data_binding_change_changes_revision(manager: WorkspaceManager):
 
 def test_disabled_contract_needs_no_validation(manager: WorkspaceManager):
     pid, _root = _project(manager)
-    manager.save_solver_contract(
+    solver_service.save_solver_contract(manager, 
         pid, [_item(operation_frontmatter={"execution": {"enabled": False}})], ""
     )
-    status = manager.solver_release_status(pid)
+    status = solver_service.solver_release_status(manager, pid)
     assert status["enabled"] is True and status["blocking"] == 0
     assert status["requires_validation_after_publish"] is False
 
@@ -779,7 +771,7 @@ def test_disabled_contract_needs_no_validation(manager: WorkspaceManager):
 
 def test_save_writes_managed_directory_and_commits(manager: WorkspaceManager):
     pid, root = _project(manager)
-    saved = manager.save_solver_contract(pid, [_item()], "", author="alice")
+    saved = solver_service.save_solver_contract(manager, pid, [_item()], "", author="alice")
     directory = root / solver_contract.SOLVER_DIR / "plan_route"
     assert sorted(path.name for path in directory.iterdir()) == sorted(
         ["binding.yaml", *(sidecar.filename for sidecar in solver_contract.SIDECARS)]
@@ -798,22 +790,22 @@ def test_unchanged_save_keeps_bytes_and_revision(manager: WorkspaceManager):
     binding_path = root / solver_contract.SOLVER_DIR / "plan_route" / "binding.yaml"
     original = "# 手写注释保留\n" + binding_path.read_text(encoding="utf-8")
     binding_path.write_text(original, encoding="utf-8")
-    view = manager.solver_contract_view(pid)
-    saved = manager.save_solver_contract(pid, view["contract"]["operations"], view["revision"])
+    view = solver_service.solver_contract_view(manager, pid)
+    saved = solver_service.save_solver_contract(manager, pid, view["contract"]["operations"], view["revision"])
     assert binding_path.read_text(encoding="utf-8") == original
     assert saved["revision"] == view["revision"]
-    again = manager.save_solver_contract(pid, saved["contract"]["operations"], saved["revision"])
+    again = solver_service.save_solver_contract(manager, pid, saved["contract"]["operations"], saved["revision"])
     assert again["commit"] == ""  # 无改动不产生空版本点
 
 
 def test_stale_base_revision_is_rejected_with_409(manager: WorkspaceManager):
     pid, root = _with_contract(manager)
-    view = manager.solver_contract_view(pid)
+    view = solver_service.solver_contract_view(manager, pid)
     (root / solver_contract.SOLVER_DIR / "plan_route" / "presentation.yaml").write_text(
         "columns: [site]\n", encoding="utf-8"
     )
     with pytest.raises(WorkspaceError) as exc:
-        manager.save_solver_contract(pid, view["contract"]["operations"], view["revision"])
+        solver_service.save_solver_contract(manager, pid, view["contract"]["operations"], view["revision"])
     assert exc.value.status == 409
     assert (root / solver_contract.SOLVER_DIR / "plan_route" / "presentation.yaml").read_text(
         encoding="utf-8"
@@ -836,7 +828,7 @@ def test_stale_base_revision_is_rejected_with_409(manager: WorkspaceManager):
 def test_structurally_invalid_save_is_rejected(manager: WorkspaceManager, item: dict, code: str):
     pid, root = _project(manager)
     with pytest.raises(solver_contract.SolverContractRejected) as exc:
-        manager.save_solver_contract(pid, [item], "")
+        solver_service.save_solver_contract(manager, pid, [item], "")
     assert exc.value.problems[0].code == code
     assert not (root / solver_contract.SOLVER_DIR).exists()
 
@@ -846,30 +838,84 @@ def test_save_rejects_remote_schema_reference(manager: WorkspaceManager):
     item = _item()
     item["sidecars"]["input_schema"] = '{"$ref": "https://schemas.example.com/input.json"}'
     with pytest.raises(solver_contract.SolverContractRejected) as exc:
-        manager.save_solver_contract(pid, [item], "")
+        solver_service.save_solver_contract(manager, pid, [item], "")
     assert exc.value.problems[0].path.endswith("plan_route/input.schema.json")
 
 
 def test_save_rejects_duplicate_operation_binding(manager: WorkspaceManager):
     pid, _root = _project(manager)
     with pytest.raises(solver_contract.SolverContractRejected):
-        manager.save_solver_contract(pid, [_item(), _item(solver_key="plan_route_b")], "")
+        solver_service.save_solver_contract(manager, pid, [_item(), _item(solver_key="plan_route_b")], "")
 
 
 def test_save_replaces_managed_directory(manager: WorkspaceManager):
     pid, root = _with_contract(manager)
     base = root / solver_contract.SOLVER_DIR
     (base / "plan_route" / "notes.txt").write_text("stray", encoding="utf-8")
-    view = manager.solver_contract_view(pid)
+    view = solver_service.solver_contract_view(manager, pid)
     renamed = _item(solver_key="route_plan_v2")
-    saved = manager.save_solver_contract(pid, [renamed], view["revision"])
+    saved = solver_service.save_solver_contract(manager, pid, [renamed], view["revision"])
     assert [path.name for path in base.iterdir()] == ["route_plan_v2"]
     assert not (base / "route_plan_v2" / "notes.txt").exists()
 
-    cleared = manager.save_solver_contract(pid, [], saved["revision"])
+    cleared = solver_service.save_solver_contract(manager, pid, [], saved["revision"])
     assert cleared["enabled"] is False and not base.exists()
     assert cleared["commit"]
-    assert manager.package_binding_check(pid)["solver"] == {"enabled": False}
+    assert publish_service.package_binding_check(manager, pid)["solver"] == {"enabled": False}
+
+
+def _write_deterministic_contract(root: Path, *, enabled: bool = True) -> None:
+    directory = root / deterministic_contract.CONTRACT_DIR / "query_station"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / deterministic_contract.CONTRACT_FILE).write_text(json.dumps({
+        "schema_version": deterministic_contract.SCHEMA_VERSION,
+        "key": "query_station", "operation": "查询站点", "handler": "query_station",
+        "data_access": "none", "enabled": enabled, "aliases": [],
+        "routing": {"all_terms": [], "any_terms": ["查询站点"]},
+    }, ensure_ascii=False), encoding="utf-8")
+    (directory / deterministic_contract.PARSER_FILE).write_text(
+        'print({"matched": True, "arguments": {}, "issues": []})\n', encoding="utf-8",
+    )
+    schema = '{"type":"object","additionalProperties":false,"properties":{}}\n'
+    (directory / deterministic_contract.INPUT_SCHEMA_FILE).write_text(schema, encoding="utf-8")
+    (directory / deterministic_contract.OUTPUT_SCHEMA_FILE).write_text(schema, encoding="utf-8")
+    (directory / deterministic_contract.TESTS_FILE).write_text(json.dumps([{
+        "name": "合成查询", "text": "查询站点", "known_arguments": {},
+        "expected_matched": True, "expected_arguments": {}, "expected_issues": [],
+        "expected_output": {}, "provider_fixtures": [],
+    }], ensure_ascii=False), encoding="utf-8")
+    (root / "ontology" / "scripts" / "query_station.py").write_text(
+        '"""合成查询\n\n关联operation：查询站点\n功能描述：合成查询。\n输入参数：\n输出：\n"""\n'
+        'import json\nprint(json.dumps({}, ensure_ascii=False))\n',
+        encoding="utf-8",
+    )
+
+
+def test_solver_save_rejects_enabled_deterministic_contract(manager: WorkspaceManager):
+    pid, root = _project(manager)
+    _write_deterministic_contract(root)
+
+    draft = solver_service.check_solver_contract_draft(manager, pid, [_item()])
+    assert draft["rejected"][0]["code"] == solver_contract.CODE_EXECUTION_MODE_CONFLICT
+    with pytest.raises(solver_contract.SolverContractRejected) as exc:
+        solver_service.save_solver_contract(manager, pid, [_item()], "")
+    assert exc.value.problems[0].code == solver_contract.CODE_EXECUTION_MODE_CONFLICT
+    assert not (root / solver_contract.SOLVER_DIR).exists()
+
+
+def test_solver_save_allows_disabled_modes(manager: WorkspaceManager):
+    pid, root = _project(manager)
+    _write_deterministic_contract(root, enabled=False)
+
+    saved = solver_service.save_solver_contract(manager, pid, [_item()], "")
+    assert saved["enabled"] is True
+
+    second_pid, second_root = _project(manager)
+    _write_deterministic_contract(second_root)
+    disabled_solver = _item(operation_frontmatter={"execution": {"enabled": False}})
+    saved = solver_service.save_solver_contract(manager, second_pid, [disabled_solver], "")
+    assert saved["enabled"] is True
+    assert saved["contract"]["operations"][0]["enabled"] is False
 
 
 def test_view_exposes_template_and_profiles(manager: WorkspaceManager):
@@ -878,10 +924,11 @@ def test_view_exposes_template_and_profiles(manager: WorkspaceManager):
     (root / "ontology" / "scripts" / "query_station.py").write_text(
         "def run(params):\n    return {}\n", encoding="utf-8"
     )
-    view = manager.solver_contract_view(pid)
+    view = solver_service.solver_contract_view(manager, pid)
     assert view["supported_profiles"] == ["ordered_binary_route.v1"]
     assert view["problem_families"] == [{
         "id": "candidate_selection.v1",
+        "label": "候选方案二选一",
         "capabilities": ["domain_candidate_evaluation", "lexicographic_objective"],
         "aliases": ["binary_ordered_route.v1"],
     }]
@@ -896,13 +943,13 @@ def test_view_exposes_template_and_profiles(manager: WorkspaceManager):
         },
         "template": template["params"],
     }
-    saved = manager.save_solver_contract(pid, [item], "")
+    saved = solver_service.save_solver_contract(manager, pid, [item], "")
     # 模板只缺业务填写的选项显示名称
     assert [(f["field"], f["message"]) for f in saved["findings"]] == [
         ("display_mapping", "display_mapping 的显示名称不能为空"),
     ]
     item["template"] = {**template["params"], "display_mapping": {"OPTION_0": "路线甲", "OPTION_1": "路线乙"}}
-    assert manager.save_solver_contract(pid, [item], saved["revision"])["findings"] == []
+    assert solver_service.save_solver_contract(manager, pid, [item], saved["revision"])["findings"] == []
 
 
 # ---- 模板化契约：业务用户只填参数，服务端生成全部 sidecar ----
@@ -994,7 +1041,7 @@ def test_saved_template_contract_is_managed(manager: WorkspaceManager):
     pid, root = _project(manager)
     item = _template_item(title="  路线方案 ")
     item["sidecars"] = {"entry": "ignored: true\n"}  # 模板条目以参数为准，忽略同时提交的原文
-    saved = manager.save_solver_contract(pid, [item], "")
+    saved = solver_service.save_solver_contract(manager, pid, [item], "")
     assert saved["findings"] == []
     directory = root / solver_contract.SOLVER_DIR / "plan_route"
     params = {"display_mapping": {"OPTION_0": "路线甲", "OPTION_1": "路线乙"}, "title": "路线方案",
@@ -1005,29 +1052,29 @@ def test_saved_template_contract_is_managed(manager: WorkspaceManager):
     assert operation["managed"] is True and operation["template_params"] == params
 
     # 原样回传视图（含 template_params）按原文保存，不触发重新生成
-    again = manager.save_solver_contract(pid, saved["contract"]["operations"], saved["revision"])
+    again = solver_service.save_solver_contract(manager, pid, saved["contract"]["operations"], saved["revision"])
     assert again["commit"] == "" and again["revision"] == saved["revision"]
 
 
 def test_manual_edit_falls_back_to_raw_mode_and_regenerates(manager: WorkspaceManager):
     pid, root = _project(manager)
-    saved = manager.save_solver_contract(pid, [_template_item()], "")
+    saved = solver_service.save_solver_contract(manager, pid, [_template_item()], "")
     model = root / solver_contract.SOLVER_DIR / "plan_route" / "model.yaml"
     model.write_text("# 手写注释\n" + model.read_text(encoding="utf-8"), encoding="utf-8")
-    view = manager.solver_contract_view(pid)
+    view = solver_service.solver_contract_view(manager, pid)
     [operation] = view["contract"]["operations"]
     assert operation["managed"] is False
     # 尽量还原的参数供「按模板重新生成」沿用
     assert operation["template_params"]["display_mapping"] == {"OPTION_0": "路线甲", "OPTION_1": "路线乙"}
     regenerated = {"binding": operation["binding"], "template": operation["template_params"]}
-    again = manager.save_solver_contract(pid, [regenerated], view["revision"])
+    again = solver_service.save_solver_contract(manager, pid, [regenerated], view["revision"])
     assert again["contract"]["operations"][0]["managed"] is True
     assert again["revision"] == saved["revision"]
 
 
 def test_hand_written_contract_is_not_managed(manager: WorkspaceManager):
     pid, _root = _with_contract(manager)
-    [operation] = manager.solver_contract_view(pid)["contract"]["operations"]
+    [operation] = solver_service.solver_contract_view(manager, pid)["contract"]["operations"]
     assert operation["managed"] is False
     assert operation["template_params"] == {
         "display_mapping": {"OPTION_0": "路线甲", "OPTION_1": "路线乙"}, "title": "", "evaluator_path": "",
@@ -1054,7 +1101,7 @@ def test_invalid_template_params_are_rejected(manager: WorkspaceManager, templat
     item = _template_item()
     item["template"] = template
     with pytest.raises(solver_contract.SolverContractRejected) as exc:
-        manager.save_solver_contract(pid, [item], "")
+        solver_service.save_solver_contract(manager, pid, [item], "")
     [problem] = exc.value.problems
     assert problem.code == solver_contract.CODE_INVALID and problem.field == field
     assert problem.path.startswith("ontology/solver/plan_route/")
@@ -1066,7 +1113,7 @@ def test_view_lists_evaluator_unit_options(manager: WorkspaceManager):
     (root / "ontology" / "scripts" / "route_eval.py").write_text(
         EVALUATOR_PY + '\nDIESEL_UNIT_IDS = {"U1": "unit-a", "U2": "unit-b", 3: "skipped"}\n', encoding="utf-8"
     )
-    saved = manager.save_solver_contract(pid, [_template_item()], "")
+    saved = solver_service.save_solver_contract(manager, pid, [_template_item()], "")
     assert saved["contract"]["operations"][0]["unit_options"] == ["U1", "U2"]
 
 
@@ -1098,12 +1145,12 @@ def test_export_projects_evaluator_options_into_managed_input_schema(
     pid, root = _project(manager, evaluator=declarative_source())
     for name, text in object_docs().items():
         (root / "ontology" / "object" / f"{name}.md").write_text(text, encoding="utf-8")
-    manager.save_solver_contract(pid, [_template_item()], "")
+    solver_service.save_solver_contract(manager, pid, [_template_item()], "")
     workspace_schema = root / solver_contract.SOLVER_DIR / "plan_route" / "input.schema.json"
     template = workspace_schema.read_bytes()
     member = f"{pid}/operations/plan_route.input.schema.json"
 
-    package = manager.export_package_zip(pid, tmp_path / "out.zip")
+    package = publish_service.export_package_zip(manager, pid, tmp_path / "out.zip")
     with zipfile.ZipFile(package) as archive:
         exported = archive.read(member)
     schema = json.loads(exported)
@@ -1123,9 +1170,9 @@ def test_export_projects_evaluator_options_into_managed_input_schema(
     again = manager.import_package_zip("回导任务", package)
     restored = manager.project_root(again["id"]) / solver_contract.SOLVER_DIR / "plan_route"
     assert (restored / "input.schema.json").read_bytes() == template
-    [operation] = manager.solver_contract_view(again["id"])["contract"]["operations"]
+    [operation] = solver_service.solver_contract_view(manager, again["id"])["contract"]["operations"]
     assert operation["managed"] is True
-    with zipfile.ZipFile(manager.export_package_zip(again["id"], tmp_path / "again.zip")) as archive:
+    with zipfile.ZipFile(publish_service.export_package_zip(manager, again["id"], tmp_path / "again.zip")) as archive:
         assert archive.read(f"{again['id']}/operations/plan_route.input.schema.json") == exported
 
 
@@ -1183,7 +1230,7 @@ def test_draft_check_reports_model_findings_without_writing(manager: WorkspaceMa
         ("  - {metric: candidate_rank, sense: minimize}\n", ""),
         ("  OPTION_1: 路线乙\n", "  OPTION_1: 路线甲\n"),
     )
-    checked = manager.check_solver_contract_draft(pid, [item])
+    checked = solver_service.check_solver_contract_draft(manager, pid, [item])
     assert checked["rejected"] == []
     assert sorted(entry["field"] for entry in checked["findings"]) == [
         "display_mapping", "objectives", "required_facts",
@@ -1198,9 +1245,11 @@ def test_draft_check_matches_saved_release_findings(manager: WorkspaceManager):
     pid, _root = _project(manager)
     item = _item()
     item["sidecars"]["entry"] = _draft_entry(("  OPTION_1: 路线乙\n", ""))
-    checked = manager.check_solver_contract_draft(pid, [item])
-    saved = manager.save_solver_contract(pid, [item], "")
-    assert checked == {"rejected": [], "findings": saved["findings"], "rendered": [None]}
+    checked = solver_service.check_solver_contract_draft(manager, pid, [item])
+    saved = solver_service.save_solver_contract(manager, pid, [item], "")
+    # 草稿检查另给评估器的种类与约束数（契约 SV-03 evaluator）：这里找到的是旧式（自带计算的）评估器
+    assert checked == {"rejected": [], "findings": saved["findings"], "rendered": [None],
+                       "evaluator": {"kind": "script", "constraints": 0}}
 
 
 def test_draft_check_previews_template_sidecars(manager: WorkspaceManager):
@@ -1208,7 +1257,7 @@ def test_draft_check_previews_template_sidecars(manager: WorkspaceManager):
     unnamed = _template_item(solver_key="route_b", operation="查询站点")
     unnamed["template"]["display_mapping"] = {"OPTION_0": "路线甲", "OPTION_1": " "}
     broken = _template_item(solver_key="route_c", title=3)
-    checked = manager.check_solver_contract_draft(pid, [_template_item(), unnamed, broken])
+    checked = solver_service.check_solver_contract_draft(manager, pid, [_template_item(), unnamed, broken])
     params = {"display_mapping": {"OPTION_0": "路线甲", "OPTION_1": "路线乙"}, "title": "", "evaluator_path": ""}
     assert checked["rendered"][0] == {
         role: data.decode("utf-8") for role, data in solver_contract.render_template(params).items()
@@ -1227,10 +1276,10 @@ def test_draft_check_previews_template_sidecars(manager: WorkspaceManager):
 
 def test_draft_check_separates_save_rejections(manager: WorkspaceManager):
     pid, root = _with_contract(manager)
-    revision = manager.solver_contract_view(pid)["revision"]
+    revision = solver_service.solver_contract_view(manager, pid)["revision"]
     valid = _item(solver_key="route_b")
     valid["sidecars"]["entry"] = _draft_entry(("  OPTION_1: 路线乙\n", ""))
-    checked = manager.check_solver_contract_draft(
+    checked = solver_service.check_solver_contract_draft(manager, 
         pid, [_item(solver_key="Plan-Route"), _item(solver_key="route_a", operation="不存在"), valid]
     )
     assert [(entry["code"], entry["field"]) for entry in checked["rejected"]] == [
@@ -1242,68 +1291,141 @@ def test_draft_check_separates_save_rejections(manager: WorkspaceManager):
         ("route_b", "display_mapping"),
     ]
     assert [path.name for path in (root / solver_contract.SOLVER_DIR).iterdir()] == ["plan_route"]
-    assert manager.solver_contract_view(pid)["revision"] == revision
+    assert solver_service.solver_contract_view(manager, pid)["revision"] == revision
 
 
 # ---- 路由 ----
 
 
+def _v1_client(manager: WorkspaceManager, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api import deps
+    from app.main import app
+    from app.services import auth
+
+    monkeypatch.setattr(deps, "workspaces", manager)
+    monkeypatch.setattr(auth, "ENABLED", False)  # 本地模式：所有权检查放开
+    return TestClient(app)
+
+
 def test_routes_return_findings_and_conflict(manager: WorkspaceManager, monkeypatch):
-    from app.main import workspace_error_handler
-    from app.routers import projects
-
-    monkeypatch.setattr(projects, "workspaces", manager)
-    monkeypatch.setattr(projects, "ensure_access", lambda *args, **kwargs: None)
+    client = _v1_client(manager, monkeypatch)
     pid, root = _project(manager)
-    request = SimpleNamespace(state=SimpleNamespace(user=None), headers={})
+    url = f"/api/v1/projects/{pid}/solver/contract"
 
-    assert projects.get_solver_contract(pid, request)["enabled"] is False
-    body = projects.SolverContractBody.model_validate(
-        {"baseRevision": "", "contract": {"operations": [_item(operation="不存在")]}}
-    )
-    response = projects.save_solver_contract(pid, body, request)
-    payload = json.loads(response.body)
-    assert response.status_code == 400
-    assert payload["code"] == solver_contract.CODE_REFERENCE_MISSING
-    assert payload["findings"][0]["field"] == "operation"
+    assert client.get(url).json()["enabled"] is False
+    response = client.put(url, json={"base_revision": "", "contract": {"operations": [_item(operation="不存在")]}})
+    assert response.status_code == 422
+    payload = response.json()
+    assert payload["code"] == "solver_contract_rejected"
+    assert payload["details"]["findings"][0]["code"] == solver_contract.CODE_REFERENCE_MISSING
+    assert payload["details"]["findings"][0]["field"] == "operation"
 
-    body = projects.SolverContractBody.model_validate(
-        {"contract": {"operations": [_item()]}, "summary": "启用路线求解"}
-    )
-    saved = projects.save_solver_contract(pid, body, request)
-    assert saved["revision"].startswith("sha256:")
+    saved = client.put(url, json={"contract": {"operations": [_item()]}, "summary": "启用路线求解"})
+    assert saved.status_code == 200
+    assert saved.json()["revision"].startswith("sha256:")
+    assert saved.json()["commit"] == _git(root, "rev-parse", "HEAD").strip()
     message = _git(root, "log", "-1", "--format=%s").strip()
     assert message == "web: 保存求解契约：启用路线求解"
-    with pytest.raises(WorkspaceError) as exc:
-        projects.save_solver_contract(
-            pid,
-            projects.SolverContractBody(base_revision="sha256:old", contract={"operations": [_item()]}),
-            request,
-        )
-    conflict = asyncio.run(workspace_error_handler(request, exc.value))
+
+    conflict = client.put(url, json={"base_revision": "sha256:old", "contract": {"operations": [_item()]}})
     assert conflict.status_code == 409
-    assert json.loads(conflict.body)["code"] == "solver_contract_revision_conflict"
-    assert projects.package_check(pid, request)["solver"]["enabled"] is True
+    assert conflict.json()["code"] == "revision_conflict"
+    assert conflict.json()["details"]["kind"] == "solver_contract"
+    # 旧路径经兼容中间件到同一个处理器，错误体额外带 error
+    legacy = client.put(f"/api/projects/{pid}/package/solver-contract",
+                        json={"base_revision": "sha256:old", "contract": {"operations": [_item()]}})
+    assert legacy.status_code == 409 and legacy.json()["error"] == legacy.json()["message"]
+    complete_publish_stages(root)  # 必经的建模阶段齐了，门禁链从数据绑定开始
+    check = client.get(f"/api/v1/projects/{pid}/publish/check").json()
+    assert check["format"] == "solver"
+    assert [gate["id"] for gate in check["gates"]][:2] == ["data_binding", "solver_contract"]
 
 
 def test_check_route_reports_draft_without_saving(manager: WorkspaceManager, monkeypatch):
-    from app.routers import projects
-
-    monkeypatch.setattr(projects, "workspaces", manager)
-    monkeypatch.setattr(projects, "ensure_access", lambda *args, **kwargs: None)
+    client = _v1_client(manager, monkeypatch)
     pid, root = _project(manager)
-    request = SimpleNamespace(state=SimpleNamespace(user=None), headers={})
     item = _item()
     item["sidecars"]["entry"] = _draft_entry(("  - refinery_route_context\n", ""))
 
-    body = projects.SolverContractBody.model_validate({"contract": {"operations": [item]}})
-    checked = projects.check_solver_contract(pid, body, request)
-    assert checked["rejected"] == []
-    assert [entry["field"] for entry in checked["findings"]] == ["required_facts"]
+    checked = client.post(f"/api/v1/projects/{pid}/solver/contract/check", json={"contract": {"operations": [item]}})
+    assert checked.status_code == 200
+    assert checked.json()["rejected"] == []
+    assert [entry["field"] for entry in checked.json()["findings"]] == ["required_facts"]
     assert not (root / solver_contract.SOLVER_DIR).exists()
 
-    with pytest.raises(WorkspaceError) as exc:
-        projects.check_solver_contract(
-            pid, projects.SolverContractBody.model_validate({"contract": {"operations": {}}}), request
-        )
-    assert exc.value.code == solver_contract.CODE_INVALID
+    invalid = client.post(f"/api/v1/projects/{pid}/solver/contract/check", json={"contract": {"operations": {}}})
+    assert invalid.status_code == 400
+    assert invalid.json()["code"] == solver_contract.CODE_INVALID
+
+
+# ---- 契约 SV-01、SV-03 的显示字段（前端 F3-B 报告的后端问题）----
+
+
+def test_contract_api_fills_template_texts_evaluator_kind_and_family_label(manager: WorkspaceManager, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api import deps
+    from app.main import app
+    from app.services import auth
+
+    pid, root = _project(manager, evaluator=declarative_source())
+    for name, text in object_docs().items():
+        (root / "ontology" / "object" / f"{name}.md").write_text(text, encoding="utf-8")
+    item = _template_item(title="路线方案", process_name="月度规划", stream_name="去向")
+    solver_service.save_solver_contract(manager, pid, [item], "")
+    monkeypatch.setattr(deps, "workspaces", manager)
+    monkeypatch.setattr(auth, "ENABLED", False)
+    client = TestClient(app)
+
+    view = client.get(f"/api/v1/projects/{pid}/solver/contract").json()
+    operation = view["operations"][0]
+    assert operation["option_labels"] == ["路线甲", "路线乙"]
+    assert operation["result_title"] == "路线方案"
+    assert operation["result_texts"] == ["月度规划", "去向"]
+    assert operation["evaluator"] == {"path": "ontology/scripts/route_eval.py", "kind": "declarative"}
+    family = view["problem_families"][0]
+    assert family["label"] != family["id"] and family["label"] == "候选方案二选一"
+    assert family["aliases"] == ["binary_ordered_route.v1"]
+
+    checked = client.post(f"/api/v1/projects/{pid}/solver/contract/check",
+                          json={"contract": {"operations": [item]}}).json()
+    assert checked["evaluator"]["kind"] == "declarative"
+    assert checked["evaluator"]["constraints"] == len(
+        solver_contract._evaluator_dict_keys(root / "ontology/scripts/route_eval.py", "RULE_DAILY_CAPACITIES"))
+
+
+def test_contract_api_leaves_empty_template_texts_null(manager: WorkspaceManager, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api import deps
+    from app.main import app
+    from app.services import auth
+
+    pid, _root = _project(manager)
+    item = _template_item()
+    item["template"] = {"display_mapping": {"OPTION_0": "", "OPTION_1": ""}}
+    solver_service.save_solver_contract(manager, pid, [item], "")
+    monkeypatch.setattr(deps, "workspaces", manager)
+    monkeypatch.setattr(auth, "ENABLED", False)
+    operation = TestClient(app).get(f"/api/v1/projects/{pid}/solver/contract").json()["operations"][0]
+    assert operation["option_labels"] is None and operation["result_title"] is None and operation["result_texts"] is None
+    assert operation["evaluator"] == {"path": "ontology/scripts/route_eval.py", "kind": "script"}
+
+
+def test_legacy_validation_cases_export_read_only(manager: WorkspaceManager, monkeypatch):
+    """SV-05（同 develop）：建模侧不再执行验证，原有用例只读导出，旧路径改写到它。"""
+    client = _v1_client(manager, monkeypatch)
+    pid, root = _project(manager)
+    url = f"/api/v1/projects/{pid}/solver/validation-cases"
+    assert client.get(url).json() == {"cases": []}
+    cases_path = root / ".ontology-state" / "solver-validation-cases.json"
+    cases_path.parent.mkdir(parents=True, exist_ok=True)
+    cases_path.write_text(json.dumps({"cases": [{"id": "case_a"}, "broken"]}), encoding="utf-8")
+    assert client.get(url).json() == {"cases": [{"id": "case_a"}]}
+    legacy = client.get(f"/api/projects/{pid}/package/solver-validations/cases")
+    assert legacy.status_code == 200 and legacy.json() == {"cases": [{"id": "case_a"}]}
+    cases_path.write_text("{", encoding="utf-8")
+    assert client.get(url).json() == {"cases": []}
+

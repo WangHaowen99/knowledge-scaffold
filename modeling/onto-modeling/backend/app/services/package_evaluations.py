@@ -1,18 +1,11 @@
-"""Independent-evaluation results of a modeling project's published versions.
+"""已发布版本的独立评测结果（ADR-0092）。
 
-The evaluation service owns runs and artifacts. Modeling keeps only a status index per Hub package and
-evaluation-service owner, fed by the service's notifications and replaced by the service's own view when
-reconciled. A shared package is evaluated by several users whose runs are private to each of them, so one
-user's runs never enable another user's buttons. The owner of the signed-in user is learned from the
-service when reconciling, rather than derived locally from an issuer the two services may configure
-differently. Reports, optimization suggestions and the full answers they link to are read with the user's own
-login when viewed, and copied into the workspace only when the user starts an evaluation optimization of the
-version the project is currently on.
+评测轮次与产物归评测服务所有。onto 只按 Hub 包和评测服务的所有者各存一份状态索引：评测服务的完成通知写入，
+对账时整份换成评测服务自己的视图。同一个包可以由多位用户评测，各人的轮次只属于本人，一个人的轮次不会点亮
+另一个人的按钮。当前用户在评测服务的所有者标识从对账结果里学来，不在本地按签发方推算（两边的签发方配置可能不同）。
+报告、优化建议和其中链接的完整回答，查看时都以用户自己的登录读取。
 
-Runs come from two origins: evaluation runs and runs built from consumer feedback; the index keeps them apart, one
-entry per release and origin. After an evaluation optimization, publishing a new version is written back to the
-evaluation service as the result of that run, with the optimizing user's login: at once when the publication had
-that login, otherwise the next time the user opens the published versions.
+轮次有两种来源：评测轮次和由消费反馈汇成的轮次，索引按版本、来源分开记。
 """
 import hashlib
 import json
@@ -21,29 +14,26 @@ import re
 import time
 from typing import Literal
 import urllib.parse
-import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import eval_client, eval_data_files, hub_packages, knowledge_hub
+from . import eval_client, hub_packages, knowledge_hub
 from .delegated import Delegated
-from .workspace import WorkspaceError, _git, remove_tree
+from .workspace import WorkspaceError, _commit_paths
 
 logger = logging.getLogger(__name__)
 
 ID_PATTERN = r'^[A-Za-z0-9_-]{1,128}$'
 RUN_PATTERN = r'^[a-f0-9]{32}$'
 STEM_PATTERN = r'^eval-\d{8}-\d{6}-[a-f0-9]{6}$'
+# 评测优化导入的评测上下文：工作区里不进 git 的状态目录
+STATE_DIR = ('.ontology-state', 'eval-service')
 # answers.json 中的结果 ID：报告里第 N 个用例为 case-N
 RESULT_PATTERN = r'^case-[1-9][0-9]{0,5}$'
 STATUS_PATTERN = r'^[a-z_]{1,32}$'
-# 与评测服务一致的表名、字段名规则，也保证表名可以直接作文件名、字段名无需 CSV 转义
-TABLE_NAME = re.compile(r'[A-Za-z_一-鿿][A-Za-z0-9_一-鿿]{0,63}')
 VIEW_LIMIT = 2 * 1024 * 1024
 ARTIFACT_LIMITS = {'report.md': 8 * 1024 * 1024, 'suggestions.md': 256 * 1024,
                    'answers.json': 8 * 1024 * 1024, 'context.json': 2 * 1024 * 1024}
-STATE_DIR = ('.ontology-state', 'eval-service')
-TABLES_FOLDER = 'eval-service'
 
 
 class _Model(BaseModel):
@@ -83,9 +73,9 @@ class Outcome(_Model):
 
 
 class Optimization(_Model):
-    """How modeling handled a run's suggestions, as the evaluation service records it.
+    """评测服务记下的「建模怎么处理了这一轮的建议」。
 
-    Statuses are kept as text, so a new status of the service never makes a notification rejected.
+    状态按文本保存：评测服务新增状态时，通知不会因此被拒收。
     """
     status: str = Field(pattern=STATUS_PATTERN)
     updated_at: float | None = None
@@ -119,16 +109,16 @@ class Entry(_Model):
     finished_at: float | None = None
     artifacts: Artifacts
     summary: Summary
-    # Runs of evaluation services before data-flywheel support carry neither.
+    # 支持数据飞轮之前的评测服务，轮次上两项都没有
     origin: str = Field(default='evaluation', pattern=STATUS_PATTERN)
     optimization: Optimization | None = None
     solver_summary: SolverSummary | None = None
 
 
 def bucket(origin, run_type='data'):
-    """The index section of a run; unknown origins of newer evaluation services are not shown.
+    """轮次所在的索引分区；更新版评测服务的未知来源不显示。
 
-    Evaluation runs are split by type: solver validations have their own section.
+    评测来源再按类型分：求解验证单独一个分区。
     """
     section = ORIGINS.get(origin)
     return 'solver_releases' if section == 'releases' and run_type == 'solver' else section
@@ -189,7 +179,7 @@ def _owner_path(subject):
 
 
 def _owner_of(subject):
-    """The evaluation-service owner of this signed-in user, as last reported by the service."""
+    """当前登录用户在评测服务的所有者标识，以评测服务最近一次对账给出的为准。"""
     value = knowledge_hub.load(_owner_path(subject), {})
     owner = value.get('owner') if isinstance(value, dict) else None
     return owner if isinstance(owner, str) and re.fullmatch(ID_PATTERN, owner) else None
@@ -217,7 +207,7 @@ def _stale(stored, entry):
 
 
 def receive(notification):
-    """Apply one notification durably to its owner's index; duplicates and late deliveries change nothing."""
+    """把一条通知落盘到所属用户的索引；重复和迟到的通知不改变任何东西。"""
     entry = {**_entry(notification), 'sequence': notification.sequence, 'received_at': time.time()}
     package_id, owner = notification.ontology_id, notification.owner
     section = bucket(notification.origin, notification.run_type)
@@ -237,10 +227,9 @@ def receive(notification):
 
 
 def reconcile(package_id, subject, token):
-    """Replace the caller's index with the evaluation service's view, so deleted runs disappear from it.
+    """把调用者的索引整份换成评测服务的视图，评测服务里删掉的轮次随之消失。
 
-    A delegated read (the data flywheel while the user is away) lists the user's own evaluation runs only, so the
-    feedback section keeps what the last reconciliation with the user's login found."""
+    委托读取（用户不在时的数据飞轮，ADR-0108）只列得到用户本人的评测轮次，消费反馈部分保留上次用用户登录对账的结果。"""
     started = time.time()
     covered = ('releases', 'solver_releases') if isinstance(token, Delegated) else SECTIONS
     # 两种来源都要：评测轮次，以及包负责人确认过的消费反馈轮次；旧版评测服务忽略 origin，只返回评测轮次
@@ -295,11 +284,10 @@ def _solver_passed(entry):
 
 
 def verified_solver_release(pid, subject, revision):
-    """The release behind the latest solver validation of this revision, when that validation passed.
+    """这个求解契约修订最近一次求解验证通过时，返回被验证的发布。
 
-    Same rule as the solver panel: a later failure on another release with the same revision outweighs an
-    earlier pass, and a validation still running counts as unverified. Reads the local index only, so an
-    unsynced pass still asks for confirmation.
+    与求解面板同一口径：同一修订的另一个发布后来验证失败，盖过先前的通过；验证还在跑算未验证。
+    只读本地索引，还没同步过来的通过仍要求确认。
     """
     linked = hub_packages.association(pid, subject) if subject else None
     if not revision or not linked:
@@ -317,18 +305,23 @@ def verified_solver_release(pid, subject, revision):
     return {'release_id': release_id, 'version': entry['version']} if _solver_passed(entry) else None
 
 
+def _view(configured, linked=None, solver_revisions=None, message=None):
+    linked = linked or {}
+    return dict(configured=configured, reachable=None, message=message,
+                ontology_id=linked.get('ontology_id'), current_release_id=linked.get('release_id'),
+                current_version=linked.get('version'), active=None, releases={}, feedback={},
+                solver_releases={}, solver_revisions=solver_revisions or {})
+
+
 def overview(pid, subject, token, refresh=False):
     linked = hub_packages.association(pid, subject) or {}
-    result = dict(configured=eval_client.configured(), reachable=None, message=None,
-                  ontology_id=linked.get('ontology_id'), current_release_id=linked.get('release_id'),
-                  current_version=linked.get('version'), active=None, releases={}, feedback={}, writeback=None,
-                  solver_releases={}, solver_revisions=hub_packages.solver_revisions(pid))
+    result = _view(eval_client.configured(), linked, hub_packages.solver_revisions(pid))
     if not result['configured']:
         return {**result, 'message': '未配置评测服务地址'}
     if not linked:
         return result
     if refresh:
-        # 先补上未完成的回写，随后的对账就能看到评测服务记下的处理结果；回写失败不影响查看
+        # 先补上未完成的回写（ADR-0108），随后的对账就能看到评测服务记下的处理结果；回写失败不影响查看
         try:
             settle(pid, subject, token)
         except (OSError, ValueError, WorkspaceError):
@@ -347,8 +340,7 @@ def overview(pid, subject, token, refresh=False):
     def shown(section):
         return {release_id: {key: value for key, value in entry.items() if key not in ('sequence', 'received_at')}
                 for release_id, entry in index[section].items()}
-    return {**result, 'active': index['active'], **{section: shown(section) for section in SECTIONS},
-            'writeback': writeback_view(pid, subject)}
+    return {**result, 'active': index['active'], **{section: shown(section) for section in SECTIONS}}
 
 
 def _reference(run, key):
@@ -357,7 +349,7 @@ def _reference(run, key):
 
 
 def _linked_run(pid, subject, token, run_id):
-    """The run, only when it evaluated this project's Hub package."""
+    """评测的是本项目 Hub 包的轮次；不是的一律按不存在处理。"""
     linked = hub_packages.association(pid, subject)
     if not linked:
         raise WorkspaceError('尚未关联个人 Hub 包', 404)
@@ -392,7 +384,7 @@ def _bounded_text(data):
 
 
 def document(pid, subject, token, run_id, kind):
-    """The report or suggestions of one run for display: at most 2 MiB, cut at a line boundary."""
+    """一轮的报告或优化建议，供查看：最多 2 MiB，在行边界截断。"""
     run, _ = _linked_run(pid, subject, token, run_id)
     artifacts = _artifacts(run)
     reference = _reference(run, 'base_ref') or _reference(run, 'package_ref')
@@ -414,9 +406,9 @@ def document(pid, subject, token, run_id, kind):
 
 
 def answer(pid, subject, token, run_id, result_id):
-    """One full answer of the report's answers attachment, for preview; nothing is written to the workspace.
+    """报告「完整回答」附件里的一条，供预览；不写工作区。
 
-    The evaluation service keeps at most 8000 characters per answer, so the result stays below about 40 KiB.
+    评测服务每条回答最多留 8000 字符，结果约 40 KiB 以内。
     """
     if not re.fullmatch(RESULT_PATTERN, result_id):
         raise _not_found()
@@ -471,27 +463,6 @@ def _suggestions_name(stem):
     return 'optimization-' + stem.removeprefix('eval-') + '.md'
 
 
-def _ignored_dir(path):
-    """.ontology-state 下的评测文件不进工作区 git：旧工作区的 .gitignore 可能没有排除它。"""
-    path.mkdir(parents=True, exist_ok=True)
-    ignore = path / '.gitignore'
-    if not ignore.is_file():
-        ignore.write_text('*\n', encoding='utf-8')
-    return path
-
-
-def _write_tables(root, tables):
-    """数据源表头写成只有表头行的 CSV，供 check_eval_data.py 对账；业务数据不离开评测服务。"""
-    folder = _ignored_dir(eval_data_files.data_dir(root)) / TABLES_FOLDER
-    remove_tree(folder)
-    folder.mkdir()
-    for name, columns in (tables if isinstance(tables, dict) else {}).items():
-        header = [column for column in columns if isinstance(column, str) and TABLE_NAME.fullmatch(column)] \
-            if isinstance(columns, list) else []
-        if TABLE_NAME.fullmatch(name) and header:
-            (folder / f'{name}.csv').write_text(','.join(header) + '\n', encoding='utf-8')
-
-
 def _previous_import(root, run_id, artifacts):
     """The record of this exact artifact revision, unless its files are gone or suggestions arrived since."""
     state = root.joinpath(*STATE_DIR)
@@ -525,7 +496,7 @@ def _fetch_import(run_id, artifacts, token):
     return int(revision), stem, {name: value[0] for name, value in responses.items()}, context
 
 
-def _store_import(root, run_id, reference, revision, stem, files, context):
+def _store_import(root, run_id, reference, revision, stem, files):
     report, answers = f'{stem}.md', f'{stem}.answers.json'
     suggestions = _suggestions_name(stem) if 'suggestions.md' in files else None
     written = {report: files['report.md'], answers: files['answers.json']}
@@ -534,14 +505,11 @@ def _store_import(root, run_id, reference, revision, stem, files, context):
     (root / 'reports').mkdir(exist_ok=True)  # 不带 parents：项目已删除时不重建工作区
     for name, data in written.items():
         (root / 'reports' / name).write_bytes(data)
-    state = _ignored_dir(root.joinpath(*STATE_DIR))
+    state = root.joinpath(*STATE_DIR)  # .ontology-state 不进工作区 git
+    state.mkdir(parents=True, exist_ok=True)
     (state / f'{stem}.json').write_bytes(files['context.json'])
-    _write_tables(root, context.get('tables'))
     # 只提交导入的报告，助手进行中的改动不混入这个版本点
-    paths = [f'reports/{name}' for name in written]
-    if _git(root, 'status', '--porcelain', '--', *paths).strip():
-        _git(root, 'add', '-A', '--', *paths)
-        _git(root, 'commit', '-m', f'chore(eval): 导入独立评测报告 {stem}', '--', *paths)
+    _commit_paths(root, [f'reports/{name}' for name in written], f'feedback: 评测优化导入 {stem}')
     record = dict(revision=revision, stem=stem, suggestions=suggestions, release_id=reference.get('release_id'),
                   version=reference.get('version'), imported_at=time.time())
     history = knowledge_hub.load(state / 'imports.json', {})
@@ -550,10 +518,9 @@ def _store_import(root, run_id, reference, revision, stem, files, context):
 
 
 def optimize(manager, pid, subject, token, run_id, any_version=False, flywheel_run=None):
-    """Bring one run's artifacts into the workspace for /ontology-evolution; only for the project's current version.
+    """把一轮评测的产物拉进工作区交给 /ontology-evolution 的飞轮模式（ADR-0108）；只对项目当前版本。
 
-    ``any_version``: the data flywheel optimizes consumer feedback of an earlier version too, checking each problem
-    against the current content first. ``flywheel_run``: see remember."""
+    any_version：数据飞轮也优化较早版本的消费反馈，逐条先对照当前内容核对。flywheel_run：见 remember。"""
     run, linked = _linked_run(pid, subject, token, run_id)
     if run.get('run_type') == 'solver':
         # 求解验证的修复指引由失败码确定性生成，按指引修改求解契约后发布新版本再验证
@@ -570,20 +537,17 @@ def optimize(manager, pid, subject, token, run_id, any_version=False, flywheel_r
     root = manager.project_root(pid)
     with manager._project_lock(pid):
         record = _previous_import(root, run_id, artifacts)
-        if record:
-            # 其间可能导入过别的评测，对账表头要与本次优化的报告一致
-            _write_tables(root, json.loads(root.joinpath(*STATE_DIR, f'{record["stem"]}.json').read_bytes()).get('tables'))
     if not record:
-        revision, stem, files, context = _fetch_import(run_id, artifacts, token)
+        revision, stem, files, _context = _fetch_import(run_id, artifacts, token)
         with manager._project_lock(pid):
-            record = _store_import(root, run_id, base, revision, stem, files, context)
+            record = _store_import(root, run_id, base, revision, stem, files)
     # 回写以优化开始时的版本为基线：反馈针对的旧版本之后已有的版本不是这次优化的结果
     remember(pid, subject, run, linked if earlier else base, record['stem'], flywheel_run)
     report = f'{record["stem"]}.md'
     return {'report': report, 'suggestions': record['suggestions'], 'command': f'/ontology-evolution {report}'}
 
 
-# ---- 建模回写：评测优化后发布的新版本，告诉评测服务是哪一轮建议的处理结果 ----
+# ---- 建模回写：数据飞轮优化后发布的新版本，告诉评测服务是哪一轮建议的处理结果（ADR-0108） ----
 
 WRITEBACK_NOTE = 1000
 # 被新的评测优化替换时还没写回的早先结果，最多留这么多条等其优化者回来写回
@@ -830,19 +794,8 @@ def settle(pid, subject, token):
     return state
 
 
-def after_publish(pid, subject, token, receipt):
-    """Best effort right after a publication with the user's login; never fails the publication."""
-    if not isinstance(receipt, dict) or receipt.get('status') != 'committed' or not eval_client.configured():
-        return None
-    try:
-        settle(pid, subject, token)
-    except (OSError, WorkspaceError):
-        pass
-    return writeback_view(pid, subject)
-
-
 def writeback_view(pid, subject):
-    """What the published versions dialog shows of the latest optimization and its write-back."""
+    """项目最近一次评测优化及其回写的状态（数据飞轮与测试查看用；ADR-0101 后界面不再展示）。"""
     try:
         state = knowledge_hub.load(_optimization_path(pid))
     except (OSError, ValueError):
@@ -873,16 +826,5 @@ def report_resolved(pid, subject, token, run_id, release_id, version):
             state['result'] = dict(status='done', outcome='resolved', release_id=release_id, version=version,
                                    message='', at=time.time())
             _save_optimization(pid, state)
-    _update_entry(linked['ontology_id'], subject, run_id, optimization)
-    return optimization
-
-
-def report_failure(pid, subject, token, run_id, note):
-    """The user tells the evaluation service the suggestions of this run could not be applied."""
-    note = (note or '').strip()
-    if not 0 < len(note) <= WRITEBACK_NOTE:
-        raise WorkspaceError(f'请填写处理失败的原因（不超过 {WRITEBACK_NOTE} 字）', 422, 'note_required')
-    _, linked = _linked_run(pid, subject, token, run_id)
-    optimization = _report(run_id, token, dict(request_id='mr-' + uuid.uuid4().hex, outcome='failed', note=note))
     _update_entry(linked['ontology_id'], subject, run_id, optimization)
     return optimization
