@@ -293,6 +293,11 @@ def observe(manager, project_id: str, *, running: bool, conversation_id: str | N
             if exec_record.get("id") and exec_record["id"] not in execs:
                 execs.append(exec_record["id"])
             updates = {"nodes": nodes, "execs": execs, "node_trailer": _node_trailer(exec_record)}
+            patterns = node_patterns(root, [node_id]) if node_id else []
+            if patterns and node_id == "trace.trace":
+                scopes = dict(record.get("execution_scopes") or {})
+                scopes[exec_record["id"]] = patterns
+                updates["execution_scopes"] = scopes
             if not record.get("purpose"):
                 updates["purpose"] = _purpose(exec_record)
             record = store.update(root, record["id"], **updates)
@@ -719,6 +724,7 @@ def merge(manager, project_id: str, changeset_id: str, *, actor: str, expected_h
         merged_tree, result = _merged_tree(manager, project_id, root, record, main, head, choices,
                                            forbid_deletes=source == "autobuild")
         repair.check_scripts(root, main, merged_tree)
+        repair.check_command_scope(root, record, main, merged_tree)
         repair.check_scope(root, record, main, merged_tree)
         if record.get("repair_scope"):
             try:

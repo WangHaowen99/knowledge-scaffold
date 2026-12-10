@@ -375,6 +375,12 @@ def refresh_scope(root: Path, node: dict, record: dict | None = None) -> dict | 
     command 是 `<主命令> <条目名…> --since <确认时提交前 12 位>`。节点是否过期由调用方判断。
 
     算不出范围、节点升级后待复核（判定变了，之前查过的也要按新判定重看）时返回 None：照旧整条刷新。"""
+    scripts = _script_inputs(node)
+    if scripts is not None:
+        record = record or load(Path(root))["nodes"].get(node["id"])
+        if not isinstance(record, dict) or redefined(root, node, record):
+            return None
+        return scripts.refresh(Path(root), node, record)
     if node.get("refresh_scope") != "changed_entries":
         return None
     entry = refresh_entry(node)
@@ -398,7 +404,7 @@ def current_refresh_scope(root: Path, node: dict) -> dict | None:
     """开始节点（FL-05、待处理里的刷新）用：节点此刻过期且算得出范围才给，否则 None（照旧发整条主命令）。"""
     from . import model
 
-    if node.get("refresh_scope") != "changed_entries":
+    if node.get("refresh_scope") != "changed_entries" and _script_inputs(node) is None:
         return None
     root = Path(root)
     flow = model.load_for(root)
@@ -546,9 +552,20 @@ def compute(root: Path, flow: dict, hits: dict[str, bool], *, project_id: str | 
                 if rebaseline_index_filter(root, record, stale_on):
                     changed = True
                 method_changed = bool(definition) and record.get("def") != definition
-                state = "stale" if method_changed or record.get("fp", "") != fp(node) else "confirmed"
+                inputs_changed = record.get("fp", "") != fp(node)
+                scripts = _script_inputs(node)
+                if scripts is not None:
+                    before, now = scripts.baseline(root, record), scripts.snapshot(root)
+                    if before is not None and now is not None:
+                        inputs_changed = bool(scripts.changed(before, now))
+                        if "script_inputs" not in record:
+                            record.update(script_inputs=before, script_inputs_version=scripts.VERSION)
+                            changed = True
+                state = "stale" if method_changed or inputs_changed else "confirmed"
                 if state == "stale":
                     kinds = changed_kinds(root, record, list(node.get("stale_on") or []))
+                    if scripts is not None and before is not None and now is not None:
+                        kinds = scripts.causes(before, now)
                     result[node_id] = {"state": state, "flags": flags,
                                        "changed": [DEFINITION, *kinds] if method_changed else kinds}
                     continue
@@ -598,7 +615,17 @@ def display(state: str, flags: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None = None, rev: str = "HEAD") -> None:
+def _script_inputs(node: dict):
+    if node.get("id") != "codegen.codegen" or node.get("pack", "codegen") != "codegen":
+        return None
+    from ..packs import contracts
+
+    module = contracts.default().load("script_inputs")
+    return module if module.supports(node) else None
+
+
+def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None = None, rev: str = "HEAD",
+            paths: list[str] | None = None) -> None:
     """变更集合入后：这几个节点按主线现状重新记基线（输入指纹、判定签名），不再过期。"""
     root = Path(root)
     by_id = {node["id"]: node for node in flow.get("nodes") or []}
@@ -612,10 +639,15 @@ def confirm(root: Path, flow: dict, node_ids: list[str], *, review: dict | None 
             # 人确认过（重做后确认生效）：需复核标记去掉（审查第 21 条）；补做完的可选节点不再算跳过
             kinds = list(node.get("stale_on") or [])
             definition = definition_signature(root, node)
+            previous = stored["nodes"].get(node_id)
+            scripts = _script_inputs(node)
+            script_inputs = scripts.confirm(root, previous, paths) if scripts is not None else None
             stored["nodes"][node_id] = {"fp": fingerprint(root, kinds, rev=rev), "fp_version": FINGERPRINT_VERSION,
                                         "kinds": kind_fingerprints(root, kinds, rev=rev),
                                         "sig": done_signature(flow, node), "at": time.time(), "rev": _head(root) if rev == "HEAD" else rev,
                                         **({"def": definition} if definition else {})}
+            if script_inputs is not None:
+                stored["nodes"][node_id].update(script_inputs=script_inputs, script_inputs_version=scripts.VERSION)
             if review is not None:
                 stored["nodes"][node_id]["needs_review"] = dict(review)
             stored["skipped"].pop(node_id, None)

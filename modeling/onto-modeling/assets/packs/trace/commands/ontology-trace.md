@@ -1,5 +1,9 @@
 Trace operation with concrete scenarios and mock data to find operation gaps. The operation file path, "全部"/"all", or "交互 [逻辑文件]" is: $ARGUMENTS
 
+本命令只生成场景、推演与记录结果。上一次校验的修复任务不在本轮继续；不要在推演前另开语义修复或修改对象、操作、规则、指标、脚本。
+发现本体缺陷时保留失败场景和原因，待用户明确发起修复后由对应命令处理；修复完成后只重跑受影响场景。
+“执行完成”与“全部通过”分别报告，不能因产物已保存就宣称业务通过。
+
 ## Step 0: 前置检查
 
 遵循 `.claude/STEP0_TEMPLATE.md`，COMMAND_NAME = `trace`。简述：

@@ -21,6 +21,12 @@ test('conflict resolution requires an explicit side for every entity', () => {
   assert.ok(confirmPlan({ kind: 'changeset_conflict', actions: ['resolve', 'dismiss'] }, {}).error);
 });
 
+test('failed scenario opens its evidence without silently dismissing it', () => {
+  const item = { kind: 'scenario_failure', actions: ['dismiss'] };
+  assert.equal(confirmLabel(item, { key: 'operation_a--1' }), '查看场景并复核');
+  assert.deepEqual(confirmPlan(item, { key: 'operation_a--1' }), { action: 'view_scenario', body: {} });
+});
+
 test('多选保留多个答案，取消一项不清空其余项', () => {
   const detail = { multi: true, options: [{ id: 'one' }, { id: 'two' }, { id: 'custom', custom: true }] };
   let selected = toggleOption(null, 0, detail.options, true);

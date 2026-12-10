@@ -448,7 +448,8 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
         "slices": [],
         "suggestions": suggestions,
         "notices": (_notices(suggest_context) + _schema_notice(root, hits)
-                    + _reconcile_notices(root, required_done) + _validation_notices(root, nodes) + _assembly_notice(root)),
+                    + _reconcile_notices(root, required_done) + _validation_notices(root, nodes)
+                    + _scenario_notices(root) + _assembly_notice(root)),
         "stage": stage,
         # 进度：必需节点里主线上满足完成判定的（已确认与过期都算做过）；助手副本里的改动要这一轮合入才算
         "progress": {
@@ -532,7 +533,7 @@ def _stale_scope(root: Path, flow: dict, states: dict) -> dict:
     算不出范围的不列：建议条、节点卡片的刷新照旧发整条主命令。"""
     out = {}
     for node in flow.get("nodes") or []:
-        if node.get("refresh_scope") and (states.get(node["id"]) or {}).get("state") == "stale":
+        if (node.get("refresh_scope") or node_state._script_inputs(node) is not None) and (states.get(node["id"]) or {}).get("state") == "stale":
             scope = node_state.refresh_scope(root, node)
             if scope:
                 out[node["id"]] = scope
@@ -621,6 +622,19 @@ def _validation_notices(root: Path, nodes: list[dict]) -> list[dict]:
     return [{"kind": "validation_pending", "count": count,
              "text": f"校验报告仍有 {count} 条待处理，校验尚未完成",
              "actions": [{"label": "查看待处理报告", "type": "navigate", "page": "reports", "params": {"report": id_of(rel)}}]}]
+
+
+def _scenario_notices(root: Path) -> list[dict]:
+    from ...api import deps
+    from . import scenario_results
+
+    counts = scenario_results.summary(scenario_results.rows(deps.workspaces, root))
+    if not counts["failed"]:
+        return []
+    return [{"kind": "scenario_failures", "count": counts["failed"],
+             "text": f"场景模拟已执行：{counts['passed']} 个通过，{counts['failed']} 个未通过，仍需复核",
+             "actions": [{"label": "查看未通过场景", "type": "navigate", "page": "scenarios"},
+                         {"label": "查看待处理", "type": "navigate", "page": "inbox"}]}]
 
 
 def _assembly_notice(root: Path) -> list[dict]:

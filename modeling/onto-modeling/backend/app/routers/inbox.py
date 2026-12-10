@@ -70,6 +70,8 @@ def _detail(project_id: str, item: dict) -> dict | None:
 
     extra = item.get("_extra") or {}
     kind = item["kind"]
+    if kind == "scenario_failure":
+        return {key: extra.get(key) for key in ("key", "reason")}
     if kind == "decision":
         return extra.get("question")
     if kind == "resumable":

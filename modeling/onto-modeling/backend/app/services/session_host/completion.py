@@ -20,6 +20,8 @@ def confirm_unchanged(manager, root: Path, flow: dict, record: dict) -> bool:
     from ..flow import model, state
     from ..packs import contracts
 
+    if record.get("command_name") == "codegen":
+        return _confirm_codegen(manager, root, flow, record)
     reconcile = record.get("command_name") == "reconcile-schema"
     spec = ("core.reconcile", "reconcile", "reconcile") if reconcile else _EXTRACTIONS.get(record.get("command_name"))
     incomplete = spec is None or record.get('state') != 'done' or record.get('run_id')
@@ -71,6 +73,58 @@ def confirm_unchanged(manager, root: Path, flow: dict, record: dict) -> bool:
         exec_records.update(main.name, record["id"], no_change_confirmation={
             "node": node_id, "at": time.time(), "receipt": review.get("receipt"),
         })
+        return True
+
+
+def _confirm_codegen(manager, root: Path, flow: dict, record: dict) -> bool:
+    from ...kernel.changesets import store, worktree
+    from ..flow import state
+    from ..packs import contracts
+
+    if record.get("state") != "done" or record.get("run_id") or record.get("no_change_confirmation"):
+        return False
+    root = Path(root)
+    main = worktree.main_root(root)
+    node = next((n for n in flow.get("nodes") or [] if n["id"] == "codegen.codegen"), None)
+    if main is None or main.name != record.get("project_id") or node is None:
+        return False
+    if (record.get("node") or {}).get("id") != node["id"] or (record.get("node") or {}).get("version") != node.get("version", ""):
+        return False
+    with manager._project_lock(main.name):
+        if store.current(main) is not None or worktree.dirty(root) or worktree.dirty(main):
+            return False
+        if worktree.tree_of(root, "HEAD") != worktree.tree_of(main, "HEAD"):
+            return False
+        if record.get("input_fingerprint") != exec_records.input_fingerprint(main, flow, node["id"]):
+            return False
+        inputs = contracts.default().load("script_inputs")
+        now = inputs.snapshot(main)
+        if not record.get("script_input_signature") or inputs.signature(now) != record["script_input_signature"]:
+            return False
+        saved = state.load(main)["nodes"].get(node["id"])
+        before = inputs.baseline(main, saved) if saved else None
+        if now is None or before is None:
+            return False
+        paths = inputs.changed(before, now)
+        if not paths:
+            return False
+        verifier = contracts.module_for(main, "script_verify")
+        receipts = verifier.load_records(root)
+        checked = []
+        for path in paths:
+            if path not in now:
+                return False
+            receipt = receipts.get(path) or {}
+            run = receipt.get("execution") or {}
+            at = run.get("verified_at")
+            if (run.get("id") != record["id"] or not isinstance(at, (int, float))
+                    or not record["started_at"] <= at <= record["ended_at"]
+                    or verifier.verification_problem(root, root / path)):
+                return False
+            checked.append(path)
+        state.confirm(main, flow, [node["id"]], paths=checked)
+        exec_records.update(main.name, record["id"], no_change_confirmation={
+            "node": node["id"], "at": time.time(), "receipt": str(verifier.RECORD_FILE)})
         return True
 
 

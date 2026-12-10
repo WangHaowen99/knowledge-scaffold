@@ -92,6 +92,9 @@ function PublishCard({
         {bindingOk && warnings.length ? <span className="pb-link xs" role="button" onClick={() => setHints((v) => !v)}>{warnings.length} 条提示</span> : null}
       </div> : null}
       {hints && bindingOk ? <div className="pb-hints">{warnings.map((w) => <div key={w} className="xs">{w}</div>)}</div> : null}
+      {gates.find((g) => g.id === 'scenario_results') ? (
+        <Note tone="amber" className="mt12">{gates.find((g) => g.id === 'scenario_results').summary}；发布不代表场景全部通过。</Note>
+      ) : null}
       {uncommitted ? <div className="pb-line xs">{uncommitted} 处改动还没确认，不会随这次发布</div> : null}
       {solverNotice ? (
         <Note tone="amber" className="mt12">

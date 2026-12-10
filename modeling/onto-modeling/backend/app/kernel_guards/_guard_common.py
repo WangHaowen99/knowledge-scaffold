@@ -790,6 +790,16 @@ def guard_lock(call: Call) -> str | None:
 def _active_scope(call: Call) -> tuple[list[str], list[str]] | None:
     """正在执行的命令的写入范围 (命令名, 放行的路径模式)；没有在执行的命令、或有不属于任何节点的命令（不限范围）时
     返回 None。文件读不出按没有处理（命令照常，只是不收窄）。分段建模时代记的 `protect` 不再看。"""
+    # The host's current execution is authoritative even if a previous command left its lock behind.
+    marker_path = call.root / ".onto/run/exec.json"
+    if marker_path.exists():
+        try:
+            marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return (["当前执行"], [])
+        if isinstance(marker, dict) and marker.get("exec_id") and isinstance(marker.get("allow"), list):
+            return ([str(marker.get("command_name") or "当前执行")],
+                    [str(item).replace("**", "*") for item in marker["allow"]])
     try:
         data = json.loads(call.root.joinpath(*ACTIVE_REL).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -869,6 +879,13 @@ def guard_scope(call: Call) -> str | None:
         kind = _ontology_kind(call, target.path, scope)
         if kind:
             found.append((target.raw, kind))
+    code = "\n".join(call.code)
+    if scope is not None and _CODE_WRITE_RE.search(code):
+        for match in _ONTOLOGY_MENTION_RE.finditer(code):
+            rel = match.group(0).rstrip(")")
+            kind = _ontology_kind(call, call.root / rel, scope)
+            if kind:
+                found.append((rel, kind))
     solver = call.root / "ontology" / "solver"
     if _code_writes_to(call, ("ontology/solver",)) or any(
         target.destructive and target.path is not None and _covers(target, solver) for target in call.targets

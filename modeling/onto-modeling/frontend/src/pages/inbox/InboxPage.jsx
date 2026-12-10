@@ -310,6 +310,7 @@ function ConflictBody({ d, act, busy }) {
 }
 
 function Detail({ view, sub, ...p }) {
+  const { pid } = useProject();
   const { item, detail: d } = view;
   const [cls, icon] = M.kindStyle(item.kind);
   const title = sub ? sub.summary || sub.question : item.title;
@@ -323,6 +324,12 @@ function Detail({ view, sub, ...p }) {
   else if (item.kind === 'review' && d?.group) body = <HighBody d={d} act={p.act} openSub={p.openSub} busy={p.busy} />;
   else if (item.kind === 'review') body = <ReviewBody d={d} item={item} {...p} />;
   else if (item.kind === 'suspension') body = <SuspensionBody d={d} item={item} {...p} />;
+  else if (item.kind === 'scenario_failure') body = (
+    <div className="card pad mt16">
+      <p>{d.reason}</p>
+      <Button size="sm" kind="primary" onClick={() => navigate(pagePath('scenarios', pid), { key: d.key })}>查看场景并复核</Button>
+    </div>
+  );
   else if (item.kind === 'stale') body = <StaleBody d={d} item={item} act={p.act} batch={p.batch} staleCount={p.staleCount} busy={p.busy} />;
   else if (item.kind === 'resumable') body = <ResumableBody d={d} act={p.act} busy={p.busy} />;
   else if (item.kind === 'changeset_conflict') body = <ConflictBody key={`${item.id}:${JSON.stringify(d?.entities)}`} d={d} act={p.act} busy={p.busy} />;
@@ -515,6 +522,10 @@ export default function InboxPage({ route }) {
   const goNext = (next) => setCur(M.afterResolve(items, cur, next));
   const act = async (action, body = {}, { silent } = {}) => {
     if (!view || busy) return false;
+    if (action === 'view_scenario' && view.item.kind === 'scenario_failure') {
+      navigate(pagePath('scenarios', pid), { key: view.detail.key });
+      return true;
+    }
     const pageAction = action === 'refresh' ? M.stalePageAction(view.item, view.detail) : null;
     if (pageAction) {
       navigate(pagePath(pageAction.page, pid));

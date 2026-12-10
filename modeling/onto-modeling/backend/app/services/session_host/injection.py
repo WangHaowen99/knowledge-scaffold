@@ -243,7 +243,7 @@ def build_context(
         return InjectionResult(text=text, digest=digest, stage_hint=text)
     reconcile = reconciliation_hint(user_text)
     hint = stage_hint(project_root)
-    hints = (goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
+    hints = (command_scope_hint(project_root), goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
              decisions_hint(project_root), changeset_hint(project_root), handover_hint(project_root, conversation_id))
     goal = '\n'.join(part for part in hints if part)
     digest = last_injected
@@ -266,6 +266,21 @@ def build_context(
     repair = report_repair_hint(project_root)
     text = "\n\n".join(part for part in (stage_part, autobuild, materials, rules, reconcile, repair) if part)
     return InjectionResult(text=text, digest=digest, stage_hint=stage_part, prompt_hint=rules)
+
+
+def command_scope_hint(root: Path) -> str:
+    import json
+
+    try:
+        marker = json.loads((Path(root) / ".onto/run/exec.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    node = marker.get("node")
+    if node != "trace.trace":
+        return ""
+    return ("本轮执行场景模拟，按当前命令重新读取规程。上一轮校验与修复任务不在本轮继续；"
+            "只写场景、示例数据、推演索引与报告，不改对象、操作、规则、指标或脚本。"
+            "发现缺陷时保存失败结果，待用户明确发起修复；不要先执行语义修复再推演。")
 
 
 def _plugin_hint(project_root: Path, conversation_id: str | None) -> str | None:

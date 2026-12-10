@@ -145,6 +145,7 @@ function Scenarios({ route }) {
           </>
         )}
       />
+      {counts.fail ? <Note tone="amber">本轮有 {counts.fail} 个场景未通过，执行完成不代表全部通过；请查看失败原因并复核。</Note> : null}
       {tasks.active || showLock ? (
         <div className="mr-runrow" style={{ margin: '0 0 14px' }}>
           <CommandRunBar task={tasks.active} />

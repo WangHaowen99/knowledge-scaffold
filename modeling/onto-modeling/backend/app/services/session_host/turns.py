@@ -57,10 +57,20 @@ def _write_marker(root: Path | None, record: dict | None) -> None:
         tmp = path.with_name(f".exec.{uuid.uuid4().hex[:8]}.tmp")
         tmp.write_text(json.dumps({"exec_id": record["id"], "node": node.get("id") or "",
                                    "node_version": node.get("version") or "",
+                                   "command_name": record.get("command_name") or "",
+                                   "allow": _execution_patterns(root, node.get("id")),
                                    "conversation_id": record.get("conversation_id") or ""}), encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+def _execution_patterns(root: Path, node_id: str | None) -> list[str] | None:
+    node = next((n for n in _flow(root).get("nodes") or [] if n["id"] == node_id), None)
+    if node is None:
+        return None
+    return [str(item.get("path") if isinstance(item, dict) else item)
+            for key in ("produces", "writes") for item in node.get(key) or []]
 
 
 def publish_exec(project_id: str, record: dict, root: Path | None, flow: dict | None = None) -> dict:

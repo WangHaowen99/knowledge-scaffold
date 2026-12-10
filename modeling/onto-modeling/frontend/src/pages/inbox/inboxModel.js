@@ -15,6 +15,7 @@ export const KIND_STYLE = {
   stale: ['stale', 'refresh'],
   resumable: ['resume', 'history'],
   check_findings: ['conflict', 'alert'],
+  scenario_failure: ['conflict', 'alert'],
 };
 export const kindStyle = (kind) => KIND_STYLE[kind] || ['resume', 'inbox'];
 
@@ -118,6 +119,7 @@ export function stalePageAction(item, detail) {
 
 export function confirmLabel(item, detail) {
   switch (item?.kind) {
+    case 'scenario_failure': return '查看场景并复核';
     case 'changeset_conflict': return '选择保留内容后合入';
     case 'change_list': return '执行清单并下一条';
     case 'review': return detail?.group ? '全部接受并下一条' : '确认并下一条';
@@ -149,6 +151,7 @@ export function confirmPlan(item, detail, sel, text) {
     return { error: sel != null && opts[sel]?.custom ? '先写下你的方向' : pickHint(opts) };
   };
   switch (item.kind) {
+    case 'scenario_failure': return { action: 'view_scenario', body: {} };
     case 'decision': return answer('answer');
     case 'change_list': {
       const pending = (detail?.points || []).filter((p) => p.state === 'pending').length;
