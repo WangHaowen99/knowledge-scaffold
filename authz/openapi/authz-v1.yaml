@@ -773,6 +773,27 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
       security:
       - HTTPBearer: []
+  /admin/v1/sync/platform-users:
+    post:
+      tags:
+      - admin
+      summary: Sync Platform Users
+      operationId: sync_platform_users_admin_v1_sync_platform_users_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Delta'
+        '503':
+          description: Dependency unavailable. Treat this response as a denial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+      security:
+      - HTTPBearer: []
   /admin/v1/access-log:
     get:
       tags:

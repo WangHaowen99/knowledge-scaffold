@@ -282,12 +282,54 @@ def test_change_password_error_messages(client):
     assert "same_as_old" in violations
 
 
-def test_bootstrap_requires_explicit_strong_password(tmp_path):
-    with pytest.raises(RuntimeError, match="AUTH_BOOTSTRAP_ADMIN_PASSWORD"):
-        create_app(make_config(tmp_path, bootstrap_admin_password=None))
+def test_bootstrap_allows_empty_store_and_validates_explicit_password(tmp_path):
+    empty_client = create_app(make_config(tmp_path / "empty", bootstrap_admin_password=None)).test_client()
+    assert empty_client.get("/capabilities").get_json() == {
+        "registration_enabled": True,
+        "needs_setup": True,
+    }
+    assert empty_client.get("/admin/users", headers=admin_headers()).get_json() == {"users": []}
 
     with pytest.raises(ValueError, match="密码复杂度"):
-        create_app(make_config(tmp_path, bootstrap_admin_password=INVALID_PASSWORD))
+        create_app(make_config(tmp_path / "weak", bootstrap_admin_password=INVALID_PASSWORD))
+
+
+def test_setup_initial_admin_one_time_flow(tmp_path):
+    empty_client = create_app(make_config(tmp_path, bootstrap_admin_password=None)).test_client()
+    assert empty_client.get("/capabilities").get_json()["needs_setup"] is True
+
+    # 弱密码被拒绝
+    bad = empty_client.post("/setup", json={"username": "rootadmin", "password": INVALID_PASSWORD})
+    assert bad.status_code == 400
+    assert bad.get_json()["code"] == "PASSWORD_POLICY_FAILED"
+
+    # 正常创建首个管理员
+    ok = empty_client.post(
+        "/setup",
+        json={"username": "rootadmin", "password": STRONG_PASSWORD, "email": "Root@Example.com"},
+    )
+    assert ok.status_code == 201
+    assert ok.get_json() == {
+        "success": True,
+        "user": {
+            "username": "rootadmin",
+            "role": "admin",
+            "password_change_required": False,
+            "email": "root@example.com",
+        },
+    }
+    assert empty_client.get("/capabilities").get_json()["needs_setup"] is False
+
+    # 已有管理员后永久关闭
+    again = empty_client.post("/setup", json={"username": "secondadmin", "password": STRONG_PASSWORD})
+    assert again.status_code == 409
+
+    # 创建的管理员可正常登录
+    resp = login(empty_client, "rootadmin", STRONG_PASSWORD)
+    assert resp.status_code == 200
+    claims = decode_with_jwks(empty_client, resp.get_json()["access_token"])
+    assert claims["sub"] == "rootadmin"
+    assert claims["role"] == "admin"
 
 
 # ------------------------------------------------------------------ 密码策略
@@ -416,8 +458,14 @@ def test_health(client):
 
 
 def test_capabilities_reflect_registration_setting(client, registration_disabled_client):
-    assert client.get("/capabilities").get_json() == {"registration_enabled": True}
-    assert registration_disabled_client.get("/capabilities").get_json() == {"registration_enabled": False}
+    assert client.get("/capabilities").get_json() == {
+        "registration_enabled": True,
+        "needs_setup": False,
+    }
+    assert registration_disabled_client.get("/capabilities").get_json() == {
+        "registration_enabled": False,
+        "needs_setup": False,
+    }
 
 
 # ------------------------------------------------------------------ Admin 鉴权
@@ -712,3 +760,67 @@ def test_registration_config_from_env():
 
     disabled_cfg = AuthServerConfig.from_env({"AUTH_ENABLE_REGISTRATION": "false"})
     assert disabled_cfg.enable_registration is False
+
+
+def test_register_without_email_succeeds(reg_client):
+    resp = register(reg_client, "noemail_user", "")
+    assert resp.status_code == 200
+    assert resp.get_json() == {
+        "success": True,
+        "user": {
+            "username": "noemail_user",
+            "role": "user",
+            "password_change_required": False,
+        },
+    }
+    users = reg_client.get("/admin/users", headers=admin_headers()).get_json()["users"]
+    entry = next(u for u in users if u["username"] == "noemail_user")
+    assert "email" not in entry
+    assert login(reg_client, "noemail_user", STRONG_PASSWORD).status_code == 200
+
+
+def test_admin_create_and_update_user_with_email(client):
+    resp = client.post(
+        "/admin/users",
+        json={
+            "username": "member1",
+            "password": STRONG_PASSWORD,
+            "role": "user",
+            "email": "Member1@Example.com",
+        },
+        headers=admin_headers(),
+    )
+    assert resp.status_code == 201
+    assert resp.get_json()["user"]["email"] == "member1@example.com"
+
+    # 邮箱重复被拒
+    dup = client.post(
+        "/admin/users",
+        json={
+            "username": "member2",
+            "password": STRONG_PASSWORD,
+            "role": "user",
+            "email": "member1@example.com",
+        },
+        headers=admin_headers(),
+    )
+    assert dup.status_code == 400
+    assert dup.get_json() == {"error": "邮箱已被注册"}
+
+    # 更新邮箱与清空邮箱
+    upd = client.put(
+        "/admin/users/member1",
+        json={"email": "new-member1@example.com"},
+        headers=admin_headers(),
+    )
+    assert upd.status_code == 200
+    assert upd.get_json()["user"]["email"] == "new-member1@example.com"
+
+    cleared = client.put(
+        "/admin/users/member1",
+        json={"email": ""},
+        headers=admin_headers(),
+    )
+    assert cleared.status_code == 200
+    assert "email" not in cleared.get_json()["user"]
+

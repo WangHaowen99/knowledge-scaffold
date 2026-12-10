@@ -3,27 +3,113 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>登录</title>
+<title>{{title}}</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-         font: 14px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-         background: Canvas; color: CanvasText; }
-  form { width: 280px; display: grid; gap: 12px; }
-  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
-  input { font: inherit; padding: 8px 10px; border: 1px solid #8884; border-radius: 6px; background: transparent; color: inherit; }
-  button { font: inherit; padding: 8px 10px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
-  .error { color: #dc2626; min-height: 1.5em; margin: 0; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --border: #e2e5eb;
+    --text: #1f2329;
+    --muted: #646a73;
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --danger: #dc2626;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --ok: #15803d;
+    --ok-bg: #f0fdf4;
+    --ok-border: #bbf7d0;
+    --input-bg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111317;
+      --card: #1a1d24;
+      --border: #2c313c;
+      --text: #eceef2;
+      --muted: #9aa1ae;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --danger: #f87171;
+      --danger-bg: #3b1818;
+      --danger-border: #7f1d1d;
+      --ok: #4ade80;
+      --ok-bg: #143321;
+      --ok-border: #166534;
+      --input-bg: #14171d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 20px;
+    font: 14px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  .card {
+    width: 100%; max-width: 380px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 12px; padding: 26px 24px 22px;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, .06);
+  }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+  .subtitle { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  form { display: grid; gap: 12px; }
+  .field { display: grid; gap: 5px; }
+  label { font-size: 13px; font-weight: 500; color: var(--text); }
+  .optional { color: var(--muted); font-weight: 400; font-size: 12px; }
+  .pw-wrap { position: relative; display: flex; align-items: center; }
+  input[type="text"], input[type="password"], input[type="email"] {
+    width: 100%; font: inherit; padding: 9px 11px; border: 1px solid var(--border);
+    border-radius: 7px; background: var(--input-bg); color: var(--text); outline: none;
+  }
+  .pw-wrap input { padding-right: 54px; }
+  input:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37, 99, 235, .18); }
+  .pw-toggle {
+    position: absolute; right: 6px; border: 0; background: transparent; color: var(--muted);
+    font-size: 12px; padding: 4px 6px; cursor: pointer; border-radius: 4px;
+  }
+  .pw-toggle:hover { color: var(--text); }
+  .hint { color: var(--muted); font-size: 12px; margin: 0; line-height: 1.45; }
+  button.primary {
+    font: inherit; font-weight: 500; padding: 9px 12px; border: 0; border-radius: 7px;
+    background: var(--primary); color: #fff; cursor: pointer; margin-top: 4px;
+  }
+  button.primary:hover { background: var(--primary-hover); }
+  .alert {
+    padding: 9px 11px; border-radius: 7px; font-size: 13px; margin: 0; line-height: 1.45;
+    border: 1px solid transparent;
+  }
+  .alert:empty { display: none; }
+  .alert.error { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); }
+  .alert.notice { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-border); }
+  .footer {
+    margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted);
+  }
+  .footer a { color: var(--primary); text-decoration: none; }
+  .footer a:hover { text-decoration: underline; }
+  .links { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
-<form method="post" action="/auth/login">
-  <h1>登录</h1>
-  <input name="username" autocomplete="username" placeholder="用户名" required autofocus>
-  <input name="password" type="password" autocomplete="current-password" placeholder="密码" required>
-  <input type="hidden" name="next" value="{{next}}">
-  <button type="submit">登录</button>
-  <p class="error">{{error}}</p>
-</form>
+<div class="card">
+  <h1>{{heading}}</h1>
+  {{subtitle_html}}
+  {{notice_html}}
+  {{error_html}}
+  {{form_html}}
+  {{footer_html}}
+</div>
+<script>
+document.querySelectorAll('[data-toggle-pw]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var input = btn.parentElement.querySelector('input');
+    if (!input) return;
+    var show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    btn.textContent = show ? '隐藏' : '显示';
+  });
+});
+</script>
 </body>
 </html>

@@ -18,6 +18,7 @@
 | `0013-chat-scroll-to-bottom.patch` | 任务会话新增“一键到达会话底部”悬浮按钮（向上翻看历史消息时出现在输入框正上方，点击平滑滚到底部并恢复自动追底） |
 | `0014-mixed-expert-engines.patch` | 创建/编辑专家支持 DeepAnalyze；专家团负责人固定 Jiuwen，成员可选 Jiuwen 或 DeepAnalyze 并显示引擎。含 DeepAnalyze 的团使用 Leader 按需调度和固定模板范围，长程分析优先分配给 DeepAnalyze 专家；禁用不支持外部模板的 Swarmflow worker 路径。前端 `test:agent-management`、`test:agent-group-management`、`test:engine-persona`；后端专家团创建与装配测试 |
 | `0015-agent-group-roster-identity.patch` | 修复数字/中文专家包 ID 无法作为专家团成员的问题：生成安全的团内成员名，保留原模板 ID 与引擎绑定；后续新建包 ID 保证字母开头，成员名校验错误显示具体原因。覆盖已有专家、共享技能、别名冲突和前端 ID 回归 |
+| `0016-workbench-user-bar.patch` | 侧栏左下角登录态账号菜单（`TrustUserMenu`）：读取 `GET /auth/me`，显示当前账号与角色徽章，提供修改密码（`/auth/password`）、管理员可见的权限控制面入口（`/admin/authz/`）和退出登录（`POST /auth/logout`）；未开启登录层时静默不渲染。前端单测 `tests/trustUserMenu.test.mjs` |
 
 `agent-core/` 下是 agent-core（openjiuwen）的补丁，基线是 Swarm 的 pyproject 锁定的提交，记在 `agent-core/BASE`：
 

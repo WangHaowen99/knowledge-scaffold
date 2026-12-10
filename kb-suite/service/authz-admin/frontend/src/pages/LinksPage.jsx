@@ -12,6 +12,7 @@ export default function LinksPage({ state, refreshKey }) {
   const [platformUsers, setPlatformUsers] = useState([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [syncingUsers, setSyncingUsers] = useState(false);
   const [form] = Form.useForm();
   const userNameMap = useMemo(() => buildStateNameMaps(state).users, [state]);
 
@@ -28,6 +29,23 @@ export default function LinksPage({ state, refreshKey }) {
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSyncAndRefreshUsers = async () => {
+    setSyncingUsers(true);
+    try {
+      await apiFetch('/api/sync/platform-users', { method: 'POST' });
+    } catch {
+      // 即使同步接口未配置也继续刷新列表
+    }
+    try {
+      const usersRes = await apiFetch('/api/users');
+      setPlatformUsers(usersRes.platform_users || []);
+    } catch (err) {
+      setFeedback({ type: 'error', message: '刷新平台用户列表失败', description: err.message });
+    } finally {
+      setSyncingUsers(false);
     }
   };
 
@@ -175,7 +193,24 @@ export default function LinksPage({ state, refreshKey }) {
           cancelText="取消"
         >
           <Form form={form} layout="vertical">
-            <Form.Item name="platform_user" label="平台用户名" rules={[{ required: true, message: '请输入或选择平台用户名' }]}>
+            <Form.Item
+              name="platform_user"
+              label={
+                <Space size={8}>
+                  <span>平台用户名</span>
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0, height: 'auto' }}
+                    loading={syncingUsers}
+                    onClick={handleSyncAndRefreshUsers}
+                  >
+                    同步并刷新列表
+                  </Button>
+                </Space>
+              }
+              rules={[{ required: true, message: '请输入或选择平台用户名' }]}
+            >
               {platformUsers.length > 0 ? (
                 <Select
                   showSearch

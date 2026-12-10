@@ -130,12 +130,22 @@ require_trust() {
 
 build_auth() { docker build -t kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" "$ROOT/service/kb-auth"; }
 
-# A login account in ks-auth (onto/account.py: created, or its password and role reset). The password is read
-# without echo and handed over in the environment, never on a command line.
+# A login account in ks-auth (onto/account.py: created, or its password, role and email updated).
+# The password is read without echo and handed over in the environment, never on a command line.
 add_user() {
-  local name="${1:-}" role="${2:-user}" password
-  [ -n "$name" ] && { [ "$role" = user ] || [ "$role" = admin ]; } ||
-    { echo "usage: ./kbsuite.sh add-user NAME [admin]" >&2; exit 1; }
+  local name="${1:-}" role="user" email="" password arg
+  shift || true
+  while [ "$#" -gt 0 ]; do
+    arg="$1"; shift
+    case "$arg" in
+      admin|user) role="$arg" ;;
+      --email) email="${1:-}"; shift || true ;;
+      --email=*) email="${arg#--email=}" ;;
+      *@*) email="$arg" ;;
+      *) echo "usage: ./kbsuite.sh add-user NAME [user|admin] [--email EMAIL]" >&2; exit 1 ;;
+    esac
+  done
+  [ -n "$name" ] || { echo "usage: ./kbsuite.sh add-user NAME [user|admin] [--email EMAIL]" >&2; exit 1; }
   [ -f "$ONTO_ENV" ] && grep -q '^KSAUTH_ADMIN_TOKEN=' "$ONTO_ENV" ||
     { echo "ks-auth is not set up yet: KBS_TRUST_MODE=on ./kbsuite.sh up" >&2; exit 1; }
   read -r -s -p "Password for $name (not echoed): " password && echo
@@ -143,7 +153,25 @@ add_user() {
     ONTO_ACCOUNT_PASSWORD="$password" && export ONTO_ACCOUNT_PASSWORD &&
     docker run --rm --network "${PROJECT}_default" -v "$HERE/onto/account.py:/account.py:ro" \
       -e KSAUTH_URL=http://ks-auth:5056 -e KSAUTH_ADMIN_TOKEN -e ONTO_ACCOUNT_PASSWORD -e ONTO_ACCOUNT="$name" \
-      -e ONTO_ACCOUNT_ROLE="$role" "$(onto_image ks-auth)" python /account.py)
+      -e ONTO_ACCOUNT_ROLE="$role" -e ONTO_ACCOUNT_EMAIL="$email" "$(onto_image ks-auth)" python /account.py)
+}
+
+print_auth_hint() {
+  local port="${SWARM_PORT:-5199}" caps
+  caps="$(docker exec "$PROJECT-kb-auth-1" python -c \
+    'import urllib.request, json; d=json.loads(urllib.request.urlopen("http://ks-auth:5056/capabilities", timeout=3).read()); print("1" if d.get("needs_setup") else "0")' \
+    2>/dev/null)" || return 0
+  if [ "$caps" = "1" ]; then
+    cat <<EOF
+
+========================================================================
+首次部署尚未创建管理员账号：
+  1. 在浏览器打开 http://<host>:${port}/auth/setup 创建首个管理员
+  2. 或在命令行创建：./kbsuite.sh add-user <用户名> admin
+  （访问 /auth/login 时也会自动引导到初始化页面）
+========================================================================
+EOF
+  fi
 }
 
 require_secrets() {
@@ -471,6 +499,9 @@ case "$cmd" in
       echo "Loop Forest image missing, skipped lf-engine (run ./kbsuite.sh build-lf)"
     fi
     compose ps
+    if trust_on; then
+      print_auth_hint
+    fi
     ;;
   bootstrap) require_secrets; bootstrap ;;
   build-da) "$HERE/da/build.sh" ;;

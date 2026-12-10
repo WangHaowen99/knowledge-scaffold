@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import uuid
@@ -30,10 +31,22 @@ from .policy import validate_password_policy
 # 其余角色在 consumer 里都按普通用户处理，加 ops 不影响它
 ROLES = ("admin", "user", "ops")
 PASSWORD_HASH_ITERATIONS = 600_000
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL_MAX_LENGTH = 254
 
 
 def normalize_email(email: Any) -> str:
     return str(email or "").strip().lower()
+
+
+def validate_optional_email(email: Any) -> str:
+    normalized = normalize_email(email)
+    if not normalized:
+        return ""
+    if len(normalized) > _EMAIL_MAX_LENGTH or not _EMAIL_RE.match(normalized):
+        raise ValueError("邮箱格式不合法")
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -156,9 +169,8 @@ class UserStore:
             return
         bootstrap_password = self._bootstrap_admin_password
         if not bootstrap_password:
-            raise RuntimeError(
-                "首次启动必须配置 AUTH_BOOTSTRAP_ADMIN_PASSWORD；已有 users.json 的部署无需配置"
-            )
+            self._save_users({})
+            return
         validate_password_policy("admin", bootstrap_password)
         default_users = {
             "admin": {
@@ -173,6 +185,41 @@ class UserStore:
         }
         self._save_users(default_users)
         self._bootstrap_admin_password = None
+
+    def has_admin(self) -> bool:
+        return any(record.get("role") == "admin" for record in self._load_users().values())
+
+    def setup_initial_admin(
+        self, username: str, password: str, email: Optional[str] = None
+    ) -> UserView:
+        username = str(username or "").strip()
+        if not _USERNAME_RE.match(username):
+            raise ValueError("用户名格式不合法：3-32 位字母、数字、下划线、点或连字符")
+        normalized_email = validate_optional_email(email)
+        validate_password_policy(username, password)
+        users = self._load_users()
+        if any(record.get("role") == "admin" for record in users.values()):
+            raise RuntimeError("管理员账号已初始化")
+        if username in users:
+            raise ValueError(f"用户 {username} 已存在")
+        if normalized_email:
+            for record_item in users.values():
+                if normalize_email(record_item.get("email")) == normalized_email:
+                    raise ValueError("邮箱已被注册")
+        record: Dict[str, Any] = {
+            "username": username,
+            "password_hash": self.hash_password(password),
+            "role": "admin",
+            "must_change_password": False,
+            "password_changed_at": self._now_iso(),
+            "password_version": 1,
+            "token_version": 1,
+        }
+        if normalized_email:
+            record["email"] = normalized_email
+        users[username] = record
+        self._save_users(users)
+        return self._user_view_from_record(username, record)
 
     def _load_users(self) -> Dict[str, Dict[str, Any]]:
         with self._lock:
@@ -324,17 +371,28 @@ class UserStore:
 
     # ------------------------------------------------------------------ 变更
 
-    def create_user(self, username: str, password: str, role: str = "user") -> UserView:
+    def create_user(
+        self,
+        username: str,
+        password: str,
+        role: str = "user",
+        email: Optional[str] = None,
+    ) -> UserView:
         username = username.strip()
         if not username or not password:
             raise ValueError("用户名和密码不能为空")
         if role not in ROLES:
             raise ValueError("角色必须是 admin、user 或 ops")
+        normalized_email = validate_optional_email(email)
         validate_password_policy(username, password)
         users = self._load_users()
         if username in users:
             raise ValueError(f"用户 {username} 已存在")
-        users[username] = {
+        if normalized_email:
+            for record_item in users.values():
+                if normalize_email(record_item.get("email")) == normalized_email:
+                    raise ValueError("邮箱已被注册")
+        record: Dict[str, Any] = {
             "username": username,
             "password_hash": self.hash_password(password),
             "role": role,
@@ -343,26 +401,29 @@ class UserStore:
             "password_version": 1,
             "token_version": 1,
         }
+        if normalized_email:
+            record["email"] = normalized_email
+        users[username] = record
         self._save_users(users)
         return self._user_view_from_record(username, users[username])
 
     def create_registered_user(self, username: str, email: str, password_hash: str) -> UserView:
         """开放注册创建用户：role=user；密码是本人刚设置的，不强制改密。
 
-        密码策略在注册提交时已校验；用户名/邮箱唯一性与数量上限在此再兜底一次。
+        密码策略在注册提交时已校验；用户名/邮箱唯一性在此再兜底一次。邮箱选填。
         """
         username = str(username or "").strip()
-        email = normalize_email(email)
+        normalized_email = validate_optional_email(email)
         if not username or not password_hash:
             raise ValueError("用户名和密码不能为空")
-        if not email:
-            raise ValueError("邮箱格式不合法")
         users = self._load_users()
         if username in users:
             raise ValueError(f"用户 {username} 已存在")
-        if any(normalize_email(r.get("email")) == email for r in users.values()):
-            raise ValueError("邮箱已被注册")
-        users[username] = {
+        if normalized_email:
+            for record_item in users.values():
+                if normalize_email(record_item.get("email")) == normalized_email:
+                    raise ValueError("邮箱已被注册")
+        record: Dict[str, Any] = {
             "username": username,
             "password_hash": password_hash,
             "role": "user",
@@ -370,8 +431,10 @@ class UserStore:
             "password_changed_at": self._now_iso(),
             "password_version": 1,
             "token_version": 1,
-            "email": email,
         }
+        if normalized_email:
+            record["email"] = normalized_email
+        users[username] = record
         self._save_users(users)
         return self._user_view_from_record(username, users[username])
 
@@ -381,6 +444,7 @@ class UserStore:
         *,
         password: Optional[str] = None,
         role: Optional[str] = None,
+        email: Optional[str] = None,
     ) -> UserView:
         username = username.strip()
         users = self._load_users()
@@ -399,6 +463,15 @@ class UserStore:
             if role not in ROLES:
                 raise ValueError("角色必须是 admin、user 或 ops")
             record["role"] = role
+        if email is not None:
+            normalized_email = validate_optional_email(email)
+            if normalized_email:
+                for other_name, other_record in users.items():
+                    if other_name != username and normalize_email(other_record.get("email")) == normalized_email:
+                        raise ValueError("邮箱已被注册")
+                record["email"] = normalized_email
+            else:
+                record.pop("email", None)
         users[username] = record
         self._save_users(users)
         return self._user_view_from_record(username, record)

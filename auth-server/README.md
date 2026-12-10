@@ -13,7 +13,7 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
   现有文件放进 `<DATA_DIR>/users.json` 即可直接登录，用户无需重设密码。
 - 吊销语义：改密 / 管理员重置 / /revoke 时 `token_version+1`，全量吊销该用户 refresh token；
   已签发的 access token 在 ≤ TTL 内自然失效（决策 D2 的显式放宽）。
-- 首启无用户文件时使用环境变量 `AUTH_BOOTSTRAP_ADMIN_PASSWORD` 创建 `admin`（role=admin）；未配置或不符合密码策略时拒绝启动。
+- 首启无用户文件时：如果配置了环境变量 `AUTH_BOOTSTRAP_ADMIN_PASSWORD`，则用它创建 `admin`（role=admin，不符合密码策略时拒绝启动）；未配置时允许空库启动，通过一次性的 `POST /setup` 接口创建首个管理员账号。
 
 ## 端点清单
 
@@ -27,6 +27,8 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
 | `GET /jwks.json` | JWKS 公钥集（含 kid，支持多把 key 以备轮换） |
 | `GET /userinfo` | Bearer access token，通过校验返回 `{sub, role, password_change_required}`（以存储为准），否则 401 |
 | `GET /health` | `{"status": "ok"}` |
+| `GET /setup/status` | 返回 `{"needs_setup": bool}`；仅当用户库为空时为 `true` |
+| `POST /setup` | `{username, password[, email]}`。仅在 `needs_setup=true` 时可用，创建首个 `role=admin` 账号（不强制改密），已有任意账号后返回 409 |
 
 ### 自助注册（默认开启，可用 `AUTH_ENABLE_REGISTRATION=false` 关闭）
 
@@ -34,7 +36,7 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
 
 | 端点 | 说明 |
 | --- | --- |
-| `POST /register` | `{username, email, password}`。校验用户名格式（3-32 位字母/数字/`_`/`.`/`-`）与唯一性、邮箱格式与全局唯一、密码策略（同 Admin API，违规透传 `PASSWORD_POLICY_FAILED` violations）→ 一步直接创建正式用户（role=user、不强制改密——密码是本人刚设置的）→ 200 `{"success": true, "user": {username, role, password_change_required}}` |
+| `POST /register` | `{username, password[, email]}`。校验用户名格式（3-32 位字母/数字/`_`/`.`/`-`）与唯一性、可选邮箱格式与全局唯一、密码策略（同 Admin API，违规透传 `PASSWORD_POLICY_FAILED` violations）→ 一步直接创建正式用户（role=user、不强制改密——密码是本人刚设置的）→ 200 `{"success": true, "user": {username, role, password_change_required}}` |
 
 防滥用：`/register` 走进程内固定窗口限流（按 IP 和按 email 各计，每小时 5 次，
 超限 429 `{"error": "请求过于频繁，请稍后再试"}`）。
@@ -50,8 +52,8 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
 | 端点 | 说明 |
 | --- | --- |
 | `GET /admin/users` | `{"users": [{username, role, password_change_required[, email]}]}`（email 仅注册用户有，存量用户形状不变） |
-| `POST /admin/users` | `{username, password[, role]}` → 201 `{"user": {...}}`；`role` 取 `user`（默认）、`admin`、`ops`（运维，供 onto-modeling 运维管理面；consumer 只认 admin，其余按普通用户）；策略违规 400 `{error, code: "PASSWORD_POLICY_FAILED", violations}` |
-| `PUT /admin/users/<username>` | `{password}` 管理员重置：写 `password_changed_at`，`password_version+1` 且 `token_version+1`（可选 `{role}` 改角色） |
+| `POST /admin/users` | `{username, password[, role, email]}` → 201 `{"user": {...}}`；`role` 取 `user`（默认）、`admin`、`ops`（运维，供 onto-modeling 运维管理面；consumer 只认 admin，其余按普通用户）；策略违规 400 `{error, code: "PASSWORD_POLICY_FAILED", violations}` |
+| `PUT /admin/users/<username>` | `{password}` 管理员重置：写 `password_changed_at`，`password_version+1` 且 `token_version+1`（可选 `{role}` 改角色、`{email}` 改邮箱） |
 | `DELETE /admin/users/<username>` | `{"success": true}`；用户不存在 400 中文错误 |
 | `PUT /admin/change-password` | `{username, old_password, new_password}` 本人改密语义：写 `password_changed_at`、双 version+1 → `{"success": true}` |
 
@@ -76,7 +78,7 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
 | `AUTH_ACCESS_TTL_SECONDS` | `900` | access TTL，硬上限 3600 |
 | `AUTH_REFRESH_TTL_SECONDS` | `259200` | refresh TTL |
 | `AUTH_SERVER_ADMIN_TOKEN` | 未设置 | Admin API 共享密钥；未设置则 /admin/* 全部 503 |
-| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 未设置 | 首次创建 users.json 时必填的管理员初始强密码；已有用户文件时无需配置 |
+| `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 未设置 | 可选；首次创建 users.json 时自动创建 `admin` 账号的初始强密码。不设置时允许空库启动，通过 `POST /setup` 创建首个管理员 |
 | `AUTH_SERVER_HOST` / `AUTH_SERVER_PORT` | `127.0.0.1` / `5056` | 监听地址与端口 |
 | `AUTH_ENABLE_REGISTRATION` | `true` | 自助注册开关；设为 `false` 可关闭 |
 

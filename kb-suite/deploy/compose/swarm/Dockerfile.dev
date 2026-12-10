@@ -34,8 +34,8 @@ COPY --from=swarm-src . /opt/src/jiuwenswarm
 COPY patches/BASE patches/*.patch /opt/src/swarm-patches/
 RUN cd /opt/src/jiuwenswarm \
  && for patch in /opt/src/swarm-patches/*.patch; do \
-      git apply --check "$patch" || { echo "patch $(basename "$patch") does not apply: build against $(cat /opt/src/swarm-patches/BASE)" >&2; exit 1; }; \
-      git apply "$patch"; \
+      git apply --ignore-space-change --check "$patch" || { echo "patch $(basename "$patch") does not apply: build against $(cat /opt/src/swarm-patches/BASE)" >&2; exit 1; }; \
+      git apply --ignore-space-change "$patch"; \
     done
 # bundled 插件 kb_onto 放进源码树，前端构建时被编进主包（目录还没有时跳过）
 COPY --from=swarm-onto-plugin . /opt/src/swarm-onto-plugin
@@ -58,7 +58,8 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 COPY --from=src /opt/src/jiuwenswarm /src
 WORKDIR /src/jiuwenswarm/channels/web/frontend
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --registry=${NPM_REGISTRY} --no-audit --no-fund --loglevel=error && npm run build
+    npm ci --registry=${NPM_REGISTRY} --no-audit --no-fund --loglevel=error \
+ && NODE_OPTIONS="--max-old-space-size=3072" npm run build
 # 本体包页（manager）：Vite 构建，产物作为插件 kb_onto 的 iframe 页面（frontend/dist/manager，入口 manager/index.html）
 COPY --from=swarm-onto-plugin . /opt/plugin
 RUN --mount=type=cache,target=/root/.npm \
