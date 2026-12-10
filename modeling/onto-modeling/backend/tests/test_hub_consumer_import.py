@@ -10,6 +10,7 @@ from hub.package_store import PackageStore
 from hub.user_auth import Identity
 from app.services import consumer_package_rules
 from app.services.consumer_package_rules.package_import import inspect_importable_package
+from app.services import publish as publish_service
 from app.services.workspace import WorkspaceManager
 
 
@@ -29,7 +30,7 @@ def test_hub_archive_is_accepted_by_consumer(tmp_path):
     actor = Identity('synthetic-owner', 'modeling')
     receipt, _ = store.reserve({'request_id': 'request-a', 'input_digest': 'a' * 64,
         'ontology_id': pid, 'change_type': 'modeling_content'}, actor)
-    package = manager.export_package_zip(pid, tmp_path / 'package.zip', version=receipt['version'])
+    package = publish_service.export_package_zip(manager, pid, tmp_path / 'package.zip', version=receipt['version'])
     with package.open('rb') as content:
         store.upload('request-a', actor, content, digest(package))
     committed = store.commit('request-a', actor)

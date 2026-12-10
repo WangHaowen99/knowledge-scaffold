@@ -58,3 +58,15 @@ test('leaves incomplete streaming markup as plain text until it is closed', () =
   assert.equal(links(tree).length, 0);
   assert.equal(tree.children[0].children[0].value, '正在生成 [[合成对象档案');
 });
+
+// 本分支：对话里的条目链接前缀是 #wl:；preprocessMd 只改写 [^n] 角标，[[ ]] 交给插件在解析后转（develop !608）
+test('branch chat links use the #wl: prefix and skip code', async () => {
+  const { preprocessMd } = await import('../src/pages/workbench/md.js');
+  const tree = fromMarkdown(preprocessMd('见 [[合成对象]][^1]，`[[代码示例]]`'));
+  remarkWikiLinks({ prefix: '#wl:' })(tree);
+  assert.deepEqual(links(tree).map((link) => link.url), [`#wl:${encodeURIComponent('合成对象')}`, '#ct:1']);
+  assert.equal(tree.children[0].children.find((node) => node.type === 'inlineCode').value, '[[代码示例]]');
+  const repaired = fromMarkdown(`[合成对象] (#wl:${encodeURIComponent('合成对象')})`);
+  remarkWikiLinks({ prefix: '#wl:' })(repaired);
+  assert.equal(links(repaired)[0].url, `#wl:${encodeURIComponent('合成对象')}`);
+});

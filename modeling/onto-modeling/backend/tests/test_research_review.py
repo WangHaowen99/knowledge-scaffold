@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 import pytest
 
+import conversion_samples as samples
 from app import config
 from app.services.workspace import WorkspaceManager
 
@@ -92,8 +93,10 @@ def make_report(rows, total=None, subtotal=None, changes=NO_CHANGE_ROW, gaps="�
         else:
             lines += [f"{name}：合成说明" for name in names]
         lines.append("")
-    lines += ["# 详细信息", f"## {rows[0].name if rows else '合成条目'}", "合成属性说明。", "",
-              "# 业务项清单"]
+    lines.append("# 详细信息")
+    for name in dict.fromkeys(entry.name for entry in rows):
+        lines += [f"## {name}", "合成属性说明。", ""]
+    lines.append("# 业务项清单")
     if category_column:
         lines += ["| 业务项ID | 业务项名称 | 分类 | 规则ID | 引用字段 | 来源位置 |",
                   "| --- | --- | --- | --- | --- | --- |"]
@@ -190,6 +193,53 @@ def test_correct_report_passes(workspace, toolkit):
     assert review.review_status(workspace)["status"] == review.PASSED
 
 
+@pytest.mark.parametrize("category", CANDIDATE_SECTIONS)
+def test_inventory_item_needs_a_matching_detail_heading(workspace, toolkit, category):
+    checker, review = toolkit
+    rows = [row("ITEM-01", "RULE-01", name="合成明细", category=category)]
+    text = make_report(rows).replace("## 合成明细\n合成属性说明。", "- **合成明细**：只有摘要")
+    write_report(workspace, text)
+    result = checker.run_check(workspace)
+    assert result["status"] == review.FAILED
+    assert categories(result) == {"详情缺失"}
+    assert "合成明细" in result["issues"][0]["message"]
+
+
+@pytest.mark.parametrize("replacement", [
+    "```markdown\n## 合成明细\n示例，不是详情。\n```",
+    "",
+])
+def test_candidate_text_and_code_examples_cannot_replace_detail_sections(workspace, toolkit, replacement):
+    checker, review = toolkit
+    text = make_report([row("ITEM-01", "RULE-01", name="合成明细")])
+    text = text.replace("## 合成明细\n合成属性说明。", replacement)
+    text += "\n# 附录\n## 合成明细\n不在详细信息内。\n"
+    write_report(workspace, text)
+    assert "详情缺失" in categories(checker.run_check(workspace))
+
+
+def test_duplicate_detail_titles_block_acceptance(workspace, toolkit):
+    checker, review = toolkit
+    text = make_report(GOOD_ROWS).replace("合成属性说明。", "合成属性说明。\n\n## 名称ITEM-01\n重复详情。", 1)
+    write_report(workspace, text)
+    result = checker.run_check(workspace)
+    assert result["status"] == review.FAILED
+    assert categories(result) == {"详情重复"}
+
+
+def test_previous_checker_receipt_requires_recheck(workspace, toolkit):
+    checker, review = toolkit
+    write_report(workspace, make_report(GOOD_ROWS))
+    assert checker.run_check(workspace)["status"] == review.PASSED
+    receipt = workspace / review.REVIEW_FILE
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    data["checker_version"] = 3
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    status = review.review_status(workspace)
+    assert status["status"] == review.PENDING
+    assert status["reason"] == review.REASON_CHECKER_UPGRADED
+
+
 @pytest.mark.parametrize("report,expected", [
     # 声称 3 项、实列 4 项——issue #362 的现场现象
     pytest.param(make_report(FOUR_ROWS, total=3, subtotal=3), {"计数"}, id="合计与清单不符"),
@@ -233,10 +283,25 @@ def with_detail_source(source: str) -> str:
                  id="多处出处"),
     pytest.param("resource/others/说明.md", id="不带锚点"),
     pytest.param("领域知识整理", id="不是资料路径"),
+    pytest.param("resource/others/说明.md#L3-L5", id="行号范围"),
 ])
 def test_detail_sources_that_resolve_pass(workspace, toolkit, source):
     checker, review = toolkit
     write_report(workspace, with_detail_source(source))
+
+    result = checker.run_check(workspace)
+
+    assert result["status"] == review.PASSED, result["issues"]
+
+
+def test_detail_source_on_text_version_passes(workspace, toolkit):
+    """PDF、Word、Excel 的出处写文本版的行号（F4b）。"""
+    checker, review = toolkit
+    text = workspace / "resource" / "text" / "others" / "合成手册.pdf.md"
+    text.parent.mkdir(parents=True)
+    text.write_text("<!-- 第 1 页 -->\n合成手册正文\n退款时限为七天\n", encoding="utf-8")
+    (workspace / "resource" / "others" / "合成手册.pdf").write_bytes(b"%PDF-1.4 synthetic")
+    write_report(workspace, with_detail_source("resource/text/others/合成手册.pdf.md#L2-L3"))
 
     result = checker.run_check(workspace)
 
@@ -262,6 +327,10 @@ def test_detail_sources_that_do_not_resolve_block_acceptance(
     assert result["status"] == status
     assert categories(result) == {expected}
     assert any(fragment in issue["message"] for issue in result["issues"])
+
+
+# ---------------------------------------------------------------------------
+# research_checker：分类分流（规则/指标不得混进逻辑候选）
 # ---------------------------------------------------------------------------
 
 def test_mixed_categories_report_passes(workspace, toolkit):
@@ -343,9 +412,11 @@ def test_silent_id_rename_fails_until_declared(workspace, toolkit):
     assert result["status"] == review.FAILED
     assert categories(result) == {"ID变更", "ID溯源"}
 
+    # 声明了改名也不行：RULE-02-NEW 写得像资料里的编号，资料里却没有（F4b 起不转人工确认，直接算错）
     write_report(workspace, make_report(
         renamed, changes=f"| RULE-02 | RULE-02-NEW | 改名 | {SOURCE} |"))
-    assert checker.run_check(workspace)['manual_pending']
+    result = checker.run_check(workspace)
+    assert categories(result) == {"ID溯源"} and not result["manual_pending"]
     assert not review.accepted(workspace)
 
 
@@ -400,25 +471,17 @@ def test_accepted_baseline_survives_later_failure(workspace, toolkit):
     assert snapshot["captured_from"] == ["research/报告.md"]
 
 
-def test_new_id_requires_verifiable_source_and_manual_confirmation(workspace, toolkit):
-    """声明只解释变更，不能充当来源及人工确认。"""
+def test_self_numbered_new_ids_pass_without_manual_confirmation(workspace, toolkit):
+    """资料里没有的 ITEM-/RULE- 编号是助手自编的：首轮直接通过，不转人工确认（F4b：编号不问人）。"""
     checker, review = toolkit
     rows = [row("ITEM-01", "RULE-01"), row("ITEM-99", "RULE-99", "订单表.AMOUNT")]
     write_report(workspace, make_report(rows))
-    assert checker.run_check(workspace)["status"] == review.FAILED
-
-    write_report(workspace, make_report(rows, changes=(
-        f"| 无 | ITEM-99 | 新增 | {SOURCE} |\n| 无 | RULE-99 | 新增 | {SOURCE} |")))
     result = checker.run_check(workspace)
-    assert len(result['manual_pending']) == 2
-    assert not review.accepted(workspace)
-    assert checker.capture(workspace)['rule_ids'] == []
-    write_report(workspace, make_report(rows, changes=(
-        f"| 无 | ITEM-99 | 新增 | {SOURCE} |\n| 无 | RULE-99 | 新增 | {SOURCE} |"),
-        gaps='- [x] 新增ID确认：ITEM-99、RULE-99'))
-    assert checker.check_exit_code(checker.run_check(workspace)) == 0
+    assert checker.check_exit_code(result) == 0, result
+    assert result['manual_pending'] == []
     evidence = review.load_review(workspace)['source_evidence'][SOURCE]['ids']
-    assert {e['id'] for e in evidence if e['kind'] == 'manual_new_id'} == {'ITEM-99', 'RULE-99'}
+    assert {e['id'] for e in evidence if e['kind'] == 'assigned'} == {'ITEM-99', 'RULE-99'}
+    assert {e['id'] for e in evidence if e['kind'] == 'source_id'} == {'ITEM-01', 'RULE-01'}
 
 
 def test_manual_pending_blocks_acceptance(workspace, toolkit):
@@ -453,6 +516,9 @@ def test_same_source_ids_across_formats(workspace, toolkit, suffix):
         book.save(path)
     else:
         path.write_text('合成规范 ITEM-01 RULE-01', encoding='utf-8')
+    if suffix != 'md':
+        # 本分支 Word、Excel 由多源连接器转成带原件锚点的文本版，主服务只读它（ADR-0076、ADR-0093）
+        samples.write_text_version(workspace, path.relative_to(workspace).as_posix())
     location = path.relative_to(workspace).as_posix()
     write_report(workspace, make_report([row('ITEM-01', 'RULE-01', location=location)]))
     assert checker.check_exit_code(checker.run_check(workspace)) == 0
@@ -470,6 +536,8 @@ def test_source_failure_cannot_be_exempted_by_new_id_or_baseline(workspace, tool
     docx(path)
     if mode in {'corrupt', 'unsupported'}:
         path.write_bytes(b'not supported')
+    else:
+        samples.write_text_version(workspace, path.relative_to(workspace).as_posix())
     location = path.relative_to(workspace).as_posix()
     if mode == 'wrong_anchor':
         location += '#p:99'
@@ -747,7 +815,7 @@ def test_unaccepted_report_stops_blocking_once_objects_exist(workspace, toolkit,
 
     assert progress["research_review"]["status"] == status  # 提醒仍在
     assert progress["research_review"]["blocking"] is False
-    assert progress["stages_done"] == 2  # 资料分析 + 对象提取；流程图是可选阶段
+    assert progress["stages_done"] == 2  # 资料分析、提取对象；提取操作还没做，流程图是可选阶段
 
 
 def test_objects_alone_do_not_count_research_as_done(workspace, toolkit):
@@ -760,5 +828,5 @@ def test_objects_alone_do_not_count_research_as_done(workspace, toolkit):
 
     assert progress["research_review"]["status"] == "none"
     assert progress["research_review"]["blocking"] is False
-    # 各阶段独立计数：只算对象提取，资料分析不计完成
+    # 各阶段独立计数：资料分析不计完成，提取对象做完了
     assert progress["stages_done"] == 1

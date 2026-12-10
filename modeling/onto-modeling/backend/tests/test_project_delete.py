@@ -1,4 +1,4 @@
-"""删除项目：不看项目状态，硬杀会话（含排队），工作区连同对话记录永久清除（不进回收站）。
+"""删除项目：不看项目状态，硬杀会话（含排队），工作区连同对话记录与发布留存永久清除（不进回收站）。
 
 直接调用路由函数，并在同一事件循环里跑完响应之后的收尾任务；工作区用真实
 WorkspaceManager，手写元数据文件代替建项目流程。
@@ -13,14 +13,10 @@ import pytest
 from fastapi import BackgroundTasks
 
 from app import config
+from app.api import deps
 from app.routers import projects
-from app.services import (
-    agent_sessions,
-    error_log,
-    eval_data_sources,
-    studio,
-    workspace,
-)
+from app.services import agent_sessions, error_log, release_store, studio
+from app.services.workspace import core as workspace_core
 from app.services.agent_sessions import Session, SessionManager
 from app.services.engines import jiuwen
 from app.services.workspace import META_FILE, PURGE_MARKER, WorkspaceManager
@@ -44,7 +40,7 @@ def env(tmp_path, monkeypatch):
     data = tmp_path / "data"
     monkeypatch.setattr(config, "DATA_DIR", data)
     workspaces = WorkspaceManager(data, tmp_path / "assets")
-    monkeypatch.setattr(projects, "workspaces", workspaces)
+    monkeypatch.setattr(deps, "workspaces", workspaces)
     # 全局 manager 的锁会绑定首次使用的事件循环，逐用例换新实例
     manager = SessionManager()
     monkeypatch.setattr(agent_sessions, "manager", manager)
@@ -53,7 +49,7 @@ def env(tmp_path, monkeypatch):
     root.mkdir()
     (root / META_FILE).write_text(json.dumps({"id": PID, "name": "示例任务"}), encoding="utf-8")
 
-    log = []  # 按发生顺序记录会话终止与工作区移动
+    log = []  # 按发生顺序记录终止动作
     return SimpleNamespace(
         data=data,
         root=root,
@@ -69,7 +65,9 @@ def _delete(env, before_cleanup=None) -> dict:
 
     async def call():
         background = BackgroundTasks()
-        result = await projects.delete_project(PID, env.request, background)
+        response = await projects.delete_project(PID, env.request, background, {"confirm_name": "示例任务"})
+        assert response.status_code == 202
+        result = json.loads(response.body)
         if before_cleanup:
             before_cleanup()
         await background()
@@ -88,7 +86,7 @@ def test_delete_removes_workspace_permanently(env):
     assert not staged[0].exists()  # 收尾时连同 git 历史一并清除
     assert not (env.data / "trash").exists()  # 不进回收站
     assert env.workspaces.list_projects() == []
-    assert env.log == []  # 没有会话，不触发终止动作
+    assert env.log == []  # 没有会话，不用终止
 
 
 def test_delete_kills_running_session_before_moving_workspace(env, monkeypatch):
@@ -123,14 +121,15 @@ def test_delete_dequeues_queued_session(env):
 
 
 def test_delete_purges_conversation_and_side_data(env):
-    """对话记录、续接点、数据源配置（含连接凭据）、Studio 草稿与写锁、引擎工件区一并清除。"""
+    """对话记录、续接点、发布留存、Studio 草稿与写锁、引擎工件区一并清除。"""
     history = agent_sessions._history_path(PID)
     history.write_text('{"type": "user_message", "text": "开始建模"}\n', encoding="utf-8")
     agent_sessions.save_resume_id(PID, "sdk-session-abc")
-    sources = eval_data_sources._file(PID)
-    sources.parent.mkdir(parents=True, exist_ok=True)
-    sources.write_text("[]", encoding="utf-8")
-    sources.with_suffix(".tmp").write_text("[]", encoding="utf-8")
+    releases = release_store.root_dir(env.data) / PID
+    releases.mkdir(parents=True)
+    (releases / "0.1.2.zip").write_bytes(b"synthetic-package")
+    other_releases = release_store.root_dir(env.data) / "p2"
+    other_releases.mkdir()
     studio_files = [studio._state_file(PID, name) for name in ("leases", "drafts")]
     for path in studio_files:
         path.write_text("{}", encoding="utf-8")
@@ -145,50 +144,49 @@ def test_delete_purges_conversation_and_side_data(env):
     leftovers = [
         history,
         agent_sessions._meta_path(PID),
-        sources,
-        sources.with_suffix(".tmp"),
+        releases,
         *studio_files,
         jiuwen.shadow_dir(PID),
     ]
     assert [path for path in leftovers if path.exists()] == []
-    assert other_history.is_file()  # 别的项目不受影响
+    assert other_history.is_file() and other_releases.is_dir()  # 别的项目不受影响
 
 
 @pytest.mark.parametrize(
-    "outcome, reason",
-    [(RuntimeError("磁盘不可写"), "磁盘不可写"), (False, "仍有文件被占用")],
-    ids=["raises", "unconfirmed"],
+    "outcome",
+    [(OSError("磁盘不可写"), "磁盘不可写"), (False, "仍有文件被占用")],
+    ids=["raises", "unfinished"],
 )
-def test_cleanup_failure_is_logged_without_blocking_others(env, monkeypatch, outcome, reason):
-    """收尾各项互不拖累：引擎工件区没删净只记运维错误日志，工作区照样清除。"""
+def test_cleanup_failure_is_logged_without_blocking_others(env, monkeypatch, outcome):
+    """收尾各项互不拖累：发布留存删不净只记运维错误日志，工作区照样清除。"""
+    error, message = outcome
 
-    def remove_tree(path):
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
+    def purge_project(data_dir, project_id):
+        if isinstance(error, Exception):
+            raise error
+        return error
 
-    monkeypatch.setattr(projects, "remove_tree", remove_tree)
+    monkeypatch.setattr(release_store, "purge_project", purge_project)
 
     _delete(env)
 
     assert not env.root.exists() and not any(env.workspaces.purge_dir().iterdir())
     [entry] = error_log.read()
     assert (entry["project_id"], entry["source"]) == (PID, "project_delete")
-    assert entry["raw"] == f"引擎工件区未清理完成：{reason}"
+    assert entry["raw"] == f"发布留存未清理完成：{message}"
 
 
-def test_legacy_modeling_association_does_not_block_project_delete(env):
-    """旧版本留下的 modeling_project_id 不再触发远端级联删除，删除照常完成且不记清理失败。"""
+def test_legacy_core_link_does_not_block_delete(env):
+    """旧项目元数据里还留着 Modeling Core 的 modeling_project_id：插件化后没有 Core 级联删除，照常删干净。"""
     meta = {"id": PID, "name": "示例任务", "modeling_project_id": "mp-1"}
     (env.root / META_FILE).write_text(json.dumps(meta), encoding="utf-8")
     assert _delete(env) == {"deleted": PID}
-    assert not env.root.exists()
-    assert error_log.read() == []
+    assert not env.root.exists() and error_log.read() == []
 
 
 def test_delete_falls_back_to_in_place_purge_when_move_fails(env, monkeypatch):
     """目录移不走（Windows 上仍有进程开着其中的文件）：原地换上清除标记，对外同样立即消失。"""
-    monkeypatch.setattr(workspace, "_DELETE_RETRY_SECONDS", 0)
+    monkeypatch.setattr(workspace_core, "_DELETE_RETRY_SECONDS", 0)
     real_replace = os.replace
 
     def replace(src, dst, *args, **kwargs):
@@ -196,7 +194,7 @@ def test_delete_falls_back_to_in_place_purge_when_move_fails(env, monkeypatch):
             raise PermissionError(13, "目录被占用")
         return real_replace(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(workspace.os, "replace", replace)
+    monkeypatch.setattr(workspace_core.os, "replace", replace)
     at_response = []
 
     _delete(

@@ -144,6 +144,7 @@ def render_descriptor(
     stage_of: list[str] | tuple[str, ...] = (),
     *,
     enums: dict[str, dict[str, list[str]]] | None = None,
+    data_access: str | None = None,
 ) -> str:
     """stage_of：调用 bound_operation 的父 operation。子操作自己的脚本只覆盖流程中的一步，
     标题与用途写明适用范围，consumer 的智能体选脚本时就能看到，不会拿它回答整个流程的问题。
@@ -166,6 +167,7 @@ def render_descriptor(
         f"bound_operation: {_yaml(bound_operation)}",
         "runtime: python",
         f"entrypoint: {entrypoint}",
+        *([f"data_access: {data_access}"] if data_access else []),
         "---",
         "",
         "# 脚本用途",
@@ -200,6 +202,8 @@ def resolve_script_bindings(
     contracts: dict[str, ScriptContract],
     relations: dict[str, OperationRelation],
     operation_keys: set[str],
+    *,
+    deterministic_operations: set[str] | None = None,
 ) -> BindingReport:
     """按整个 scripts 目录与 operation 调用关系决定每个脚本对外绑定哪个 operation。
 
@@ -232,8 +236,12 @@ def resolve_script_bindings(
             )))
 
     parents = parent_map(relations)
-    scripted = set(by_operation)
+    protected = deterministic_operations or set()
+    # Consumer 的普通脚本路由既不能借用确定性 Handler，也不能覆盖确定性子操作。
+    scripted = set(by_operation) - protected
     for operation in sorted(set(relations) | scripted):
+        if operation in protected:
+            continue
         covering = [ancestor for ancestor in ancestors(operation, parents) if ancestor in scripted]
         if not covering:
             continue
@@ -254,6 +262,27 @@ def resolve_script_bindings(
     return report
 
 
+def deterministic_operations_at(root: Path) -> set[str]:
+    """只识别正式启用的绑定；契约完整性仍由确定性门禁校验，草稿不影响路由。"""
+    protected: set[str] = set()
+    base = Path(root) / "ext/deterministic-execution/contracts"
+    if base.is_symlink():
+        return protected
+    for path in base.glob("*/contract.json"):
+        if path.is_symlink() or path.parent.is_symlink():
+            continue
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(value, dict) or value.get("schema_version") != "deterministic-contract.v1":
+            continue
+        operation = value.get("operation")
+        if value.get("enabled", True) is not False and isinstance(operation, str) and operation.strip():
+            protected.add(operation.strip())
+    return protected
+
+
 def load_scripts_state(ontology_dir: Path) -> ScriptsState:
     contracts: dict[str, ScriptContract] = {}
     sources: dict[str, str] = {}
@@ -268,7 +297,10 @@ def load_scripts_state(ontology_dir: Path) -> ScriptsState:
                 invalid.add(path.stem)
     documents = load_operation_documents(ontology_dir)
     relations = relations_from_documents(documents)
-    report = resolve_script_bindings(contracts, relations, set(documents))
+    report = resolve_script_bindings(
+        contracts, relations, set(documents),
+        deterministic_operations=deterministic_operations_at(Path(ontology_dir).parent),
+    )
     parents = {
         key: sorted(parent for parent in found if parent in documents)
         for key, found in parent_map(relations).items()

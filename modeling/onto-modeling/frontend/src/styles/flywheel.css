@@ -1,0 +1,87 @@
+/* 知识包数据飞轮（发布页「已发布版本」入口）：主弹窗、右侧详情、确认框 */
+.fw-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--amber2);color:#fff;font-size:10.5px;font-weight:700;line-height:1}
+.fw-title{display:flex;align-items:center;gap:8px}
+.fw-title .icon-btn{position:relative;top:4px;margin:-4px 0}
+.fw-dialog .modal-h{padding-bottom:14px;border-bottom:1px solid var(--line)}
+.fw-dialog .modal-b{background:var(--panel2)}
+.fw-stack{display:flex;flex-direction:column;gap:12px}
+
+/* 两张自动化卡片 */
+.fw-card.running{border-color:var(--b200)}
+.fw-card-note{margin:10px 16px 0}
+.fw-pending{border:1px solid var(--line);border-radius:var(--r-sm);padding:12px 14px;background:var(--panel2)}
+.fw-summary{display:flex;align-items:center;gap:16px;margin:10px 0 8px;font-size:13px}
+.fw-score{display:flex;flex-direction:column;gap:2px}
+.fw-score .num{font-size:22px;font-weight:700;line-height:1.1;font-family:var(--mono)}
+.fw-idle{display:flex;align-items:center;gap:8px;color:var(--ink3);font-size:13px}
+.fw-idle>.i{color:var(--teal)}
+.fw-steps{display:flex;gap:8px;margin-top:12px;list-style:none}
+.fw-steps li{flex:1;display:flex;align-items:center;gap:6px;padding-top:8px;border-top:2px solid var(--line);font-size:12px;color:var(--muted)}
+.fw-steps li i{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;flex:none;font-style:normal;font-size:10px;font-weight:700;background:var(--panel3);color:var(--ink3)}
+.fw-steps li.done{border-top-color:var(--teal);color:var(--ink2)}
+.fw-steps li.done i{background:var(--t50);color:var(--teal)}
+.fw-steps li.cur{border-top-color:var(--blue);color:var(--blue2);font-weight:600}
+.fw-steps li.cur i{background:var(--blue);color:#fff}
+.fw-more{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--ink3)}
+.fw-link{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:var(--blue);font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer}
+.fw-link:hover{text-decoration:underline}
+.fw-link.gray{color:var(--ink3)}
+.fw-live .dt{animation:fw-pulse 1.4s ease-in-out infinite}
+@keyframes fw-pulse{50%{opacity:.3}}
+
+/* 运行记录与设置变更 */
+.fw-records-h{display:flex;align-items:flex-end;gap:12px;margin:6px 0 10px}
+.fw-records-h .tabs{flex:1}
+.fw-tbl td{vertical-align:top}
+.fw-sub{display:block;margin-top:3px;font-size:11.5px;color:var(--ink3)}
+.fw-up{color:var(--teal)}
+.fw-acts{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.fw-end td{color:var(--ink3);font-size:12px}
+.fw-end-t{display:flex;align-items:center;justify-content:center;gap:6px;min-height:18px}
+.fw-empty{padding:18px 0;text-align:center;color:var(--ink3);font-size:12.5px}
+.fw-loading{display:flex;align-items:center;justify-content:center;gap:8px;padding:28px 0;color:var(--ink3);font-size:12.5px}
+
+/* 右侧详情：执行过程、内容差异、检查明细、设置 */
+.fw-block{margin-top:16px}
+.fw-timeline{list-style:none;margin-top:16px;padding-left:6px}
+.fw-timeline li{position:relative;padding:0 0 14px 16px;border-left:2px solid var(--t100)}
+.fw-timeline li:last-child{padding-bottom:0;border-left-color:transparent}
+.fw-timeline li::before{content:"";position:absolute;left:-6px;top:2px;width:10px;height:10px;border-radius:50%;border:2px solid var(--teal);background:#fff}
+.fw-timeline li.active::before{border-color:var(--blue);background:var(--blue)}
+.fw-timeline li.wait{border-left-color:var(--line)}
+.fw-timeline li.wait::before{border-color:var(--line3)}
+.fw-timeline li.fail::before{border-color:var(--red);background:var(--red)}
+.fw-timeline .b{margin:2px 0;font-size:13px}
+.fw-diff{margin-top:10px;border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden;background:#fff}
+.fw-diff-h{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px}
+.fw-add,.fw-del{font-family:var(--mono);font-size:11.5px}
+.fw-add{color:var(--teal)}
+.fw-del{color:var(--red)}
+.fw-line{padding:1px 12px;font-family:var(--mono);font-size:11.5px;line-height:1.7;white-space:pre-wrap;word-break:break-all;color:var(--ink2)}
+.fw-line.added{background:var(--t50);color:var(--teal)}
+.fw-line.removed{background:var(--r50);color:var(--red)}
+.fw-line.hunk{background:var(--b50);color:var(--ink3)}
+.fw-check{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);font-size:12.5px}
+.fw-check:last-child{border-bottom:0}
+.fw-check>.i{margin-top:2px;color:var(--teal)}
+.fw-check.fail>.i{color:var(--red)}
+.fw-form{display:flex;flex-direction:column;gap:18px}
+.fw-warn-text{color:var(--amber)}
+
+/* 确认框 */
+.fw-confirm{display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.6}
+.fw-target{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:var(--r-sm);background:var(--panel2);font-size:14px}
+.fw-option{padding:10px 12px;border:1px solid var(--line2);border-radius:var(--r-sm);cursor:pointer}
+.fw-option.on{border-color:var(--b300);background:var(--b50)}
+.fw-option-sub{margin:4px 0 0 24px}
+
+/* 右侧详情是弹窗的贴边变体：和确认框、报告弹窗同一层，按打开先后叠放 */
+.overlay.fw-side{justify-content:flex-end;background:rgba(11,26,51,.14);backdrop-filter:none}
+.overlay.fw-side>.modal{height:100%;max-height:none;border-radius:0;animation:mo-drawer-in .42s var(--ease-spring) backwards}
+.overlay.fw-side.mo-leave>.modal{animation:mo-drawer-out .14s var(--ease-exit) both}
+.fw-side .modal-h{padding-bottom:14px;border-bottom:1px solid var(--line)}
+.fw-side .modal-b{flex:1}
+.fw-side .modal-f{align-items:center}
+@media (prefers-reduced-motion:reduce){
+  .overlay.fw-side>.modal,.overlay.fw-side.mo-leave>.modal,.fw-live .dt{animation:none}
+}

@@ -129,18 +129,24 @@ export class WebGLGraphRuntime {
        的 getter 会抛。切走视图（比如从 Studio 切到评测）正好落在窗口里，
        destroy() 抛出的异常会中断 React 的卸载提交，目标面板就渲染不出来。
        所以两边都持局部引用，并按 renderer 是否就绪判断能不能碰画布。 */
-    const app = new Application();
+    const reused = takeSpareApp();
+    const app = reused || new Application();
     this.app = app;
-    await app.init({
-      preference: 'webgl',
-      width: Math.max(1, host.clientWidth),
-      height: Math.max(1, host.clientHeight),
-      antialias: true,
-      autoDensity: true,
-      resolution: Math.min(window.devicePixelRatio || 1, 2),
-      background: '#f3f5f7',
-      powerPreference: 'high-performance',
-    });
+    if (reused) {
+      app.renderer.resize(Math.max(1, host.clientWidth), Math.max(1, host.clientHeight));
+      app.start();
+    } else {
+      await app.init({
+        preference: 'webgl',
+        width: Math.max(1, host.clientWidth),
+        height: Math.max(1, host.clientHeight),
+        antialias: true,
+        autoDensity: true,
+        resolution: Math.min(window.devicePixelRatio || 1, 2),
+        background: '#f3f5f7',
+        powerPreference: 'high-performance',
+      });
+    }
     if (this.destroyed) {
       app.destroy(true, { children: true });
       if (this.app === app) this.app = null;
@@ -230,6 +236,7 @@ export class WebGLGraphRuntime {
 
   handleContextLost(event) {
     event.preventDefault();
+    this.contextLost = true;
     if (!this.destroyed) this.callbacks.onContextLost?.();
   }
 
@@ -1272,7 +1279,6 @@ export class WebGLGraphRuntime {
         || this.forceStatus === 'settled' || this.forceStatus === 'paused';
       if (!view.title && mayCreateText) this.attachNodeTexts(view);
       if (!view.title) return;
-      view.metaText.visible = zoom >= 0.68 && (!largeGraph || zoom >= 0.86 || priority);
       view.title.visible = true;
       const desiredBoost = Math.max(1, MIN_TITLE_SCREEN_SCALE / zoom);
       const widthLimit = view.item.width * 0.82;
@@ -1628,9 +1634,35 @@ export class WebGLGraphRuntime {
       app.canvas.removeEventListener('webglcontextlost', this.handleContextLost);
       app.canvas.removeEventListener('wheel', this.handleWheel);
       app.ticker.remove(this.tick);
-      app.destroy(true, { children: true });
+      if (this.contextLost || !keepSpareApp(app)) app.destroy(true, { children: true });
     }
   }
+}
+
+/* 离开 Studio 时留一个画布应用给下次进来用：新建一次要申请 WebGL 上下文、编译着色器，
+   每次进 Studio 都重建是切页慢的主要原因。只留一个；留着时停掉渲染循环、清空舞台，画布摘出页面。
+   上下文丢过的不留。 */
+let spareApp = null;
+
+function keepSpareApp(app) {
+  if (spareApp) return false;
+  app.stop();
+  app.stage.removeAllListeners();
+  app.stage.removeChildren().forEach((child) => child.destroy({ children: true }));
+  app.stage.hitArea = null;
+  app.canvas.remove();
+  spareApp = app;
+  return true;
+}
+
+function takeSpareApp() {
+  const app = spareApp;
+  spareApp = null;
+  if (app && app.renderer?.context?.gl?.isContextLost?.()) {
+    app.destroy(true, { children: true });
+    return null;
+  }
+  return app;
 }
 
 function emptyInteractionState() {
@@ -1860,14 +1892,11 @@ function drawMiniNode(context, item, center, scale) {
   context.restore();
 }
 
-function createNodeTexts(item, meta, color, relationCount) {
-  const metaText = createText({
-    text: `${meta.label} · ${relationCount}条关系`,
-    size: 10,
-    color,
-    weight: '600',
-  });
+// 节点上只写名称：类型看颜色和形状，关系数看连线；metaText 留空，调用方不用改
+function createNodeTexts(item, meta, color) {
+  const metaText = createText({ text: '', size: 10, color, weight: '600' });
   metaText.anchor.set(0.5);
+  metaText.visible = false;
   const title = createText({
     text: item.label,
     size: 15,
@@ -1877,10 +1906,7 @@ function createNodeTexts(item, meta, color, relationCount) {
     wrap: true,
   });
   title.anchor.set(0.5);
-  const textGap = 4;
-  const textBlockHeight = metaText.height + textGap + title.height;
-  metaText.position.set(0, -textBlockHeight / 2 + metaText.height / 2);
-  title.position.set(0, -textBlockHeight / 2 + metaText.height + textGap + title.height / 2);
+  title.position.set(0, 0);
   return { metaText, title };
 }
 

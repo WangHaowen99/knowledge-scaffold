@@ -1,3 +1,4 @@
+// 页面上还有没保存的编辑（对比编辑器等）：各编辑器按名字登记，有任何一个没保存时不发起版本回退
 const sources = new Set();
 
 export function setWorkspaceDirty(source, dirty) {

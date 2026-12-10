@@ -19,20 +19,28 @@ import tempfile
 import time
 
 import check_diagrams
-import check_eval_data
+import table_profile
 import ontology_checker
 
-VERSION = 1
+VERSION = 2
+EXEC_RECEIPT_VERSION = 1
+# 指向还不存在的文档的链接：提取分步做（先对象、后操作与规则），中途必然有，增量更新时新对象引用新操作也一样。
+# 本批核验与提交只当警告，不拦；校验时 ontology_checker 全量检查照样按错误报，发布前要修掉。
+PENDING_LINK_CATEGORIES = ('链接失效', '引用失效')
+PENDING_LINK_NOTE = '（目标文档还没提取时正常，保留链接；校验时按错误处理）'
 GROUPS = {
     'objects': ('object',),
     'operations': ('operation', 'logic', 'rule', 'metric'),
     'ontology': ('object', 'operation', 'logic', 'rule', 'metric', 'action'),
 }
 RECEIPT_DIR = Path('.ontology-state/artifact-reviews')
+EXEC_PHASES = {'objects': ('extract-object', 'core.object', 'objects'),
+               'operations': ('extract-operation', 'core.operation', 'operation')}
 
 
 def _contained(root: Path, path: Path) -> Path:
-    if not path.resolve().is_relative_to(root.resolve()):
+    # 助手副本里 resource 是平台挂的链接，按链接目标判断（同 table_profile.within_workspace）
+    if not table_profile.within_workspace(root, path):
         raise ValueError('核验路径越出工作区')
     return path
 
@@ -74,7 +82,6 @@ def input_digest(root: Path, mode: str) -> str:
                 raise ValueError('资料用途配置不可解析')
             paths += [root / rel for rel, value in directives.items()
                       if isinstance(value, dict) and value.get('purpose') == 'schema']
-        paths += [root / rel for rel in check_eval_data.uploaded_eval_files(root)]
     digest = hashlib.sha256(f'{VERSION}:{mode}'.encode())
     for path in sorted(set(paths)):
         _contained(root, path)
@@ -89,6 +96,9 @@ def input_digest(root: Path, mode: str) -> str:
     # Checker upgrades invalidate earlier receipts without touching project data.
     for path in sorted(Path(__file__).parent.glob('*.py')):
         digest.update(path.name.encode() + b'\0' + path.read_bytes())
+    if mode == 'diagrams' and not (root / check_diagrams.DEFAULT_LEGEND).is_file():
+        packaged = Path(check_diagrams.PACKAGED_LEGEND)
+        digest.update(b'legend\0' + (packaged.read_bytes() if packaged.is_file() else b'<missing>'))
     return digest.hexdigest()
 
 
@@ -96,7 +106,7 @@ def _check(root: Path, mode: str, paths: list[Path]) -> list[dict]:
     if mode == 'diagrams':
         issues = []
         for path in paths:
-            report = check_diagrams.check_diagram(path, root / check_diagrams.DEFAULT_LEGEND)
+            report = check_diagrams.check_diagram(path, check_diagrams.find_legend(root))
             for message in report['issues']:
                 issues.append(dict(file=path.relative_to(root).as_posix(), severity='错误',
                                    category='流程图结构', message=message, source='规则检查'))
@@ -105,11 +115,18 @@ def _check(root: Path, mode: str, paths: list[Path]) -> list[dict]:
     # The existing duplicate-stem check prevents ambiguous path/stem identities passing.
     # A supplied but unreadable table is not the same as having no table.
     # Load once (headers and value profiles) and reuse in the checker instead of silently skipping field checks.
-    tables, profiles = check_eval_data.load_registered_tables(root)
+    tables, profiles = table_profile.load_registered_tables(root)
     issues = ontology_checker.run_checks(
         root / 'ontology', target_files=[p.stem for p in paths], include_mock=True,
         tables=tables, strict_targets=True, profiles=profiles)
-    return [dataclasses.asdict(issue) for issue in issues]
+    return [defer_pending_link(dataclasses.asdict(issue)) for issue in issues]
+
+
+def defer_pending_link(issue: dict) -> dict:
+    """悬空链接降成警告（见 PENDING_LINK_CATEGORIES）；其余原样。"""
+    if issue.get('severity') == '错误' and issue.get('category') in PENDING_LINK_CATEGORIES:
+        return {**issue, 'severity': '警告', 'message': f"{issue.get('message', '')}{PENDING_LINK_NOTE}"}
+    return issue
 
 
 def _write_receipt(path: Path, data: dict) -> None:
@@ -126,10 +143,29 @@ def _write_receipt(path: Path, data: dict) -> None:
             Path(name).unlink()
 
 
+def _extraction_exec(root: Path, kind: str) -> str | None:
+    spec = EXEC_PHASES.get(kind)
+    if spec is None:
+        return None
+    command, node, phase = spec
+    try:
+        marker = json.loads((root / '.onto/run/exec.json').read_text(encoding='utf-8'))
+        lock = json.loads((root / f'.ontology-state/lock-{command}.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    matching_node = isinstance(marker, dict) and marker.get("node") == node
+    matching_command = matching_node and isinstance(lock, dict) and lock.get("command") == command
+    if (matching_command and lock.get("phase") == phase):
+        value = marker.get('exec_id')
+        return value if isinstance(value, str) and value else None
+    return None
+
+
 def verify(root: Path, kind: str, names: list[str] | None = None, *, status_only=False) -> dict:
     start = time.perf_counter()
     root = root.resolve()
     mode = 'diagrams' if kind == 'diagrams' else 'ontology'
+    exec_id = _extraction_exec(root, kind) if not status_only else None
     paths = targets(root, kind, names)
     result = dict(status='pending', reason='no_artifacts', checked_files=0, issues=[], cached=False)
     if not paths:
@@ -162,9 +198,14 @@ def verify(root: Path, kind: str, names: list[str] | None = None, *, status_only
             result = dict(version=VERSION, status='failed' if any(i['severity'] == '错误' for i in issues)
                           else 'passed', reason='checked', inputs=inputs, targets=relative_paths,
                           checked_files=len(paths), checked_at=time.time(), issues=issues, cached=False)
-            _write_receipt(path, result)
     else:
         result['reason'] = 'no_current_receipt'
+    if not status_only and result.get('status') in ('passed', 'failed'):
+        result['verified_at'] = time.time()
+        # A generic check may share the same cache entry; only a matching extraction can stamp it.
+        if exec_id and _extraction_exec(root, kind) == exec_id:
+            result['extraction_run'] = {'id': exec_id, 'verified_at': result['verified_at']}
+        _write_receipt(path, result)
     result.update(receipt=path.relative_to(root).as_posix(), elapsed_ms=round((time.perf_counter()-start)*1000, 3))
     return result
 

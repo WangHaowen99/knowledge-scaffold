@@ -1,19 +1,25 @@
-"""Hub modeling integration, using only synthetic inputs in isolated directories."""
+"""建模项目对接知识包 Hub（ADR-0098），只用隔离目录里的合成输入；Hub 用同级 knowledge-hub 源码的真实存储。
+
+发布按提交导出的只读树进行：测试里改了文件要先提交才进包。
+"""
+
 import hashlib
 import io
 import json
 from pathlib import Path
 import shutil
+from contextlib import nullcontext
 import zipfile
 
 import pytest
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from app import config
-from app.routers import projects, hub_packages as routes
+from app.api import deps
+from app.main import app
 from app.services import auth, hub_packages, knowledge_hub
+from app.services import publish as publish_service
+from app.services import solver as solver_service
 from app.services.workspace import WorkspaceError, WorkspaceManager, _git
 
 # Standalone modeling test bundles do not include the sibling Hub source tree.
@@ -25,11 +31,28 @@ from hub.storage import Store
 from hub.user_auth import Identity
 
 
+def commit(root, message='test: synthetic edit'):
+    _git(root, 'add', '-A')
+    _git(root, 'commit', '-qm', message, '--allow-empty')
+
+
+def client_for(claims=None):
+    """完整应用（v1 路由与鉴权中间件），合成登录令牌。"""
+    return TestClient(app, headers={'Authorization': 'Bearer synthetic-access'})
+
+
+def login(monkeypatch, sub='operator_a'):
+    monkeypatch.setattr(auth, 'ENABLED', True)
+    claims = {'sub': sub, 'iss': 'https://example.com'}
+    monkeypatch.setattr(auth, 'verify_access_token', lambda token: dict(claims) if token else None)
+    return claims
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     manager = WorkspaceManager(tmp_path / 'modeling', tmp_path / 'assets')
     monkeypatch.setattr(config, 'DATA_DIR', tmp_path / 'modeling')
-    monkeypatch.setattr(projects, 'workspaces', manager)
+    monkeypatch.setattr(deps, 'workspaces', manager)
     meta = manager.create_project('project_alpha', owner='operator_a')
     root = manager.project_root(meta['id'])
     (root / 'research').mkdir(exist_ok=True)
@@ -39,10 +62,11 @@ def setup(tmp_path, monkeypatch):
     (root / 'ontology/operation/operation_demo.md').write_text('# Synthetic operation\n')
     (root / 'reports').mkdir(exist_ok=True)
     (root / 'reports/validation.md').write_text('# Synthetic validation\n')
+    commit(root)
     store = PackageStore(Store(tmp_path / 'hub'))
     captured = []
 
-    def call(method, path, token, body=None, upload=None, headers=None, download=None, upload_name=None):
+    def call(method, path, token, body=None, upload=None, headers=None, download=None, upload_name=None, **_):
         actor = Identity(token, 'modeling')
         captured.append((method, path, body))
         with store.io.lock():
@@ -152,6 +176,7 @@ def test_saved_receipt_rejects_reused_request_id_for_changed_publish_intent(setu
     manager, pid, store, _, _ = setup
     result = hub_packages.publish(manager, pid, 'request_demo', 'actor_a', 'scope_a')
     (manager.project_root(pid) / 'ontology/object/object_demo.md').write_text('# Changed synthetic object\n')
+    commit(manager.project_root(pid))
     _, changed_digest = hub_packages.transport.source_state(manager, pid, False)
     with pytest.raises(WorkspaceError) as exc:
         hub_packages.publish(
@@ -194,7 +219,7 @@ def test_lost_commit_response_recovers_after_a_newer_version_was_published(setup
 def test_import_external_then_publish_preserves_manifest_and_package_identity(setup, tmp_path):
     manager, pid, store, _, _ = setup
     original = tmp_path / 'synthetic.zip'
-    manager.export_package_zip(pid, original, version='0.1.8', ontology_id='ontology_demo')
+    publish_service.export_package_zip(manager, pid, original, version='0.1.8', package_id='ontology_demo')
     data = original.read_bytes()
     actor = Identity('actor_a', 'consumer')
     payload = dict(request_id='external_demo', ontology_id='ontology_demo', change_type='external_import',
@@ -207,6 +232,11 @@ def test_import_external_then_publish_preserves_manifest_and_package_identity(se
     imported = hub_packages.import_package(manager, body, 'actor_a', 'scope_a', 'operator_a')
     assert hub_packages.import_package(manager, body, 'actor_a', 'scope_a', 'operator_a')['id'] == imported['id']
     imported_root = manager.project_root(imported['id'])
+    # 同原生导入：标为导入，带进来的产物标「需复核」而不是直接算已确认
+    from app.services.flow import state as node_state
+    # 对象来源不写，按没选过的旧项目处理（生效值 free）
+    assert imported['created_from'] == 'import' and 'schema_mode' not in imported
+    assert {item['source'] for item in node_state.reviews(imported_root)} == {'import'}
     for rel in ('research/report.md', 'reports/validation.md'):
         path = imported_root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,25 +247,23 @@ def test_import_external_then_publish_preserves_manifest_and_package_identity(se
     assert 'base_digest' not in result
 
 
+def test_project_without_hub_package_lists_empty_items(setup, monkeypatch):
+    _manager, pid, _, _, _ = setup
+    login(monkeypatch)
+    listed = client_for().get(f'/api/v1/projects/{pid}/hub/releases')
+    assert listed.status_code == 200, listed.text
+    assert listed.json()['items'] == [] and listed.json()['total'] == 0
+
+
 def test_modeling_routes_require_login_and_project_permissions(setup, monkeypatch):
     manager, pid, _, _, _ = setup
-    monkeypatch.setattr(auth, 'ENABLED', True)
-    monkeypatch.setattr(auth, 'verify_access_token', lambda token: {'sub': 'operator_a', 'iss': 'https://example.com'} if token else None)
-    app = FastAPI()
-    app.include_router(projects.router)
-    app.include_router(routes.router)
-    @app.exception_handler(WorkspaceError)
-    async def error(request, exc):
-        return JSONResponse({'error': str(exc)}, status_code=exc.status)
-    with TestClient(app) as client:
-        url = f'/api/projects/{pid}/package/releases'
-        assert client.post(url, json={'request_id': 'request_demo'}).status_code == 401
-        response = client.post(url, json={'request_id': 'request_demo'},
-                               headers={'Authorization': 'Bearer synthetic-access'})
-        assert response.status_code == 200, response.text
-        monkeypatch.setattr(auth, 'verify_access_token', lambda token: {'sub': 'operator_b', 'iss': 'https://example.com'})
-        assert client.post(url, json={'request_id': 'request_other'},
-                           headers={'Authorization': 'Bearer synthetic-access'}).status_code == 403
+    login(monkeypatch)
+    url = f'/api/v1/projects/{pid}/releases'
+    assert TestClient(app).post(url, json={'request_id': 'request_demo'}).status_code == 401
+    response = client_for().post(url, json={'request_id': 'request_demo'})
+    assert response.status_code == 201, response.text
+    login(monkeypatch, 'operator_b')
+    assert client_for().post(url, json={'request_id': 'request_other'}).status_code == 403
 
 
 def test_solver_release_requires_acknowledgement_and_records_its_revision(setup, monkeypatch):
@@ -244,29 +272,44 @@ def test_solver_release_requires_acknowledgement_and_records_its_revision(setup,
     pid, root = solver._with_contract(manager)
     complete_publish_stages(root)
     manager._update_meta(pid, owner='operator_a')
-    monkeypatch.setattr(auth, 'ENABLED', True)
-    monkeypatch.setattr(auth, 'verify_access_token', lambda token: {'sub': 'operator_a', 'iss': 'https://example.com'})
-    app = FastAPI()
-    app.include_router(projects.router)
-    @app.exception_handler(WorkspaceError)
-    async def error(request, exc):
-        return JSONResponse({'error': str(exc), 'code': exc.code}, status_code=exc.status)
-    headers = {'Authorization': 'Bearer synthetic-access'}
-    with TestClient(app) as client:
-        url = f'/api/projects/{pid}/package/releases'
-        refused = client.post(url, headers=headers, json={'request_id': 'solver_demo'})
-        assert refused.status_code == 409 and refused.json()['code'] == 'solver_validation_acknowledgement_required'
-        assert calls == []
-        accepted = client.post(url, headers=headers, json={'request_id': 'solver_demo', 'solver_unverified_acknowledged': True})
-        assert accepted.status_code == 200, accepted.text
-        receipt = accepted.json()
-        # 普通知识包不需要确认，也不记录求解契约修订
-        assert client.post(f'/api/projects/{plain}/package/releases', headers=headers,
-                           json={'request_id': 'plain_demo'}).status_code == 200
-    assert hub_packages.solver_revisions(pid) == {receipt['release_id']: manager.solver_check(pid).revision}
+    login(monkeypatch)
+    client = client_for()
+    url = f'/api/v1/projects/{pid}/releases'
+    refused = client.post(url, json={'request_id': 'solver_demo'})
+    assert refused.status_code == 409 and refused.json()['code'] == 'solver_validation_acknowledgement_required'
+    assert calls == []
+    accepted = client.post(url, json={'request_id': 'solver_demo', 'solver_unverified_acknowledged': True})
+    assert accepted.status_code == 201, accepted.text
+    receipt = accepted.json()['hub']
+    # 普通知识包不需要确认，也不记录求解契约修订
+    assert client.post(f'/api/v1/projects/{plain}/releases', json={'request_id': 'plain_demo'}).status_code == 201
+    assert hub_packages.solver_revisions(pid) == {receipt['release_id']: solver_service.solver_check(manager, pid).revision}
     stored = knowledge_hub.load(hub_packages._solver_releases_path(pid))[receipt['release_id']]
-    assert stored['acknowledged_by'] == 'operator_a' and stored['version'] == receipt['version']
+    assert stored['acknowledged_by'] == 'operator_a' and stored['version'] == accepted.json()['version']
     assert hub_packages.solver_revisions(plain) == {}
+
+
+def complete_publish_stages(root):
+    """Adds the synthetic stage files the publish gate requires, keeping the solver project's own objects."""
+    (root / 'research').mkdir(exist_ok=True)
+    (root / 'research/report.md').write_text('# Synthetic research\n')
+    (root / 'reports').mkdir(exist_ok=True)
+    (root / 'reports/validation.md').write_text('# Synthetic validation\n')
+    objects = root / 'ontology/object'
+    objects.mkdir(parents=True, exist_ok=True)
+    if not any(path.name != 'index.md' for path in objects.glob('*.md')):
+        (objects / 'object_demo.md').write_text('# Synthetic object\n')
+    commit(root)
+
+
+def solver_publish_client(setup, monkeypatch):
+    from tests import test_solver_contract_check as solver
+    manager = setup[0]
+    pid, root = solver._with_contract(manager)
+    complete_publish_stages(root)
+    manager._update_meta(pid, owner='operator_a')
+    login(monkeypatch)
+    return manager, pid, root, app
 
 
 def record_solver_validation(pid, release_id, version, failed=0, earlier=None):
@@ -289,77 +332,114 @@ def record_solver_validation(pid, release_id, version, failed=0, earlier=None):
                        {'active': None, 'releases': {}, 'solver_releases': releases})
 
 
-def complete_publish_stages(root):
-    """Adds the synthetic stage files the publish gate requires, keeping the solver project's own objects."""
-    (root / 'research').mkdir(exist_ok=True)
-    (root / 'research/report.md').write_text('# Synthetic research\n')
-    (root / 'reports').mkdir(exist_ok=True)
-    (root / 'reports/validation.md').write_text('# Synthetic validation\n')
-    objects = root / 'ontology/object'
-    objects.mkdir(parents=True, exist_ok=True)
-    if not any(path.name != 'index.md' for path in objects.glob('*.md')):
-        (objects / 'object_demo.md').write_text('# Synthetic object\n')
-
-
-def solver_publish_client(setup, monkeypatch):
-    from tests import test_solver_contract_check as solver
-    manager = setup[0]
-    pid, root = solver._with_contract(manager)
-    complete_publish_stages(root)
-    manager._update_meta(pid, owner='operator_a')
-    monkeypatch.setattr(auth, 'ENABLED', True)
-    monkeypatch.setattr(auth, 'verify_access_token', lambda token: {'sub': 'operator_a', 'iss': 'https://example.com'})
-    app = FastAPI()
-    app.include_router(projects.router)
-    @app.middleware('http')
-    async def signed_in(request, call_next):
-        # The production auth middleware stores the verified claims the same way.
-        request.state.user = {'sub': 'operator_a', 'iss': 'https://example.com'}
-        return await call_next(request)
-    @app.exception_handler(WorkspaceError)
-    async def error(request, exc):
-        return JSONResponse({'error': str(exc), 'code': exc.code}, status_code=exc.status)
-    return manager, pid, root, app
+def _released(response):
+    """发布接口的响应（ReleaseRecord + hub）：develop 回执里的 release_id 与 version。"""
+    body = response.json()
+    return {'release_id': body['hub']['release_id'], 'version': body['version']}
 
 
 @pytest.mark.parametrize('failed', [0, 1])
 def test_verified_solver_revision_publishes_without_acknowledgement(setup, monkeypatch, failed):
     manager, pid, _root, app = solver_publish_client(setup, monkeypatch)
-    headers = {'Authorization': 'Bearer synthetic-access'}
-    with TestClient(app) as client:
-        url = f'/api/projects/{pid}/package/releases'
-        first = client.post(url, headers=headers, json={'request_id': 'solver_first', 'solver_unverified_acknowledged': True})
-        assert first.status_code == 200, first.text
-        record_solver_validation(pid, first.json()['release_id'], first.json()['version'], failed)
-        check = client.get(f'/api/projects/{pid}/package/check', headers=headers).json()['solver']
-        again = client.post(url, headers=headers, json={'request_id': 'solver_second'})
+    with nullcontext(client_for()) as client:
+        url = f'/api/v1/projects/{pid}/releases'
+        first = client.post(url, json={'request_id': 'solver_first', 'solver_unverified_acknowledged': True})
+        assert first.status_code == 201, first.text
+        record_solver_validation(pid, _released(first)['release_id'], _released(first)['version'], failed)
+        check = client.get(f'/api/v1/projects/{pid}/publish/check').json()['solver']
+        again = client.post(url, json={'request_id': 'solver_second'})
     if failed:
         assert check['requires_validation_after_publish'] is True and 'verified_release' not in check
         assert again.status_code == 409 and again.json()['code'] == 'solver_validation_acknowledgement_required'
         return
     assert check['requires_validation_after_publish'] is False
-    assert check['verified_release'] == {'release_id': first.json()['release_id'], 'version': first.json()['version']}
-    assert again.status_code == 200, again.text
-    stored = knowledge_hub.load(hub_packages._solver_releases_path(pid))[again.json()['release_id']]
-    assert stored['acknowledged_by'] == '' and stored['revision'] == manager.solver_check(pid).revision
+    assert check['verified_release'] == _released(first)
+    assert again.status_code == 201, again.text
+    stored = knowledge_hub.load(hub_packages._solver_releases_path(pid))[_released(again)['release_id']]
+    assert stored['acknowledged_by'] == '' and stored['revision'] == solver_service.solver_check(manager, pid).revision
 
 
 @pytest.mark.parametrize(('older_failed', 'newer_failed', 'exempt'), [(0, 1, False), (1, 0, True)])
 def test_latest_validation_of_the_revision_decides_the_exemption(setup, monkeypatch, older_failed, newer_failed, exempt):
     manager, pid, _root, app = solver_publish_client(setup, monkeypatch)
-    headers = {'Authorization': 'Bearer synthetic-access'}
-    with TestClient(app) as client:
-        url = f'/api/projects/{pid}/package/releases'
-        older = client.post(url, headers=headers, json={'request_id': 'solver_older', 'solver_unverified_acknowledged': True}).json()
-        newer = client.post(url, headers=headers, json={'request_id': 'solver_newer', 'solver_unverified_acknowledged': True}).json()
+    with nullcontext(client_for()) as client:
+        url = f'/api/v1/projects/{pid}/releases'
+        older = _released(client.post(url, json={'request_id': 'solver_older', 'solver_unverified_acknowledged': True}))
+        newer = _released(client.post(url, json={'request_id': 'solver_newer', 'solver_unverified_acknowledged': True}))
         record_solver_validation(pid, newer['release_id'], newer['version'], newer_failed,
                                  earlier=(older['release_id'], older['version'], older_failed))
-        solver = client.get(f'/api/projects/{pid}/package/check', headers=headers).json()['solver']
-        again = client.post(url, headers=headers, json={'request_id': 'solver_third'})
+        solver = client.get(f'/api/v1/projects/{pid}/publish/check').json()['solver']
+        again = client.post(url, json={'request_id': 'solver_third'})
     assert solver['requires_validation_after_publish'] is (not exempt)
-    assert again.status_code == (200 if exempt else 409), again.text
+    assert again.status_code == (201 if exempt else 409), again.text
     if exempt:
         assert solver['verified_release']['release_id'] == newer['release_id']
+
+
+def test_changed_solver_revision_needs_acknowledgement_again(setup, monkeypatch):
+    manager, pid, root, app = solver_publish_client(setup, monkeypatch)
+    with nullcontext(client_for()) as client:
+        url = f'/api/v1/projects/{pid}/releases'
+        first = _released(client.post(url, json={'request_id': 'solver_first', 'solver_unverified_acknowledged': True}))
+        record_solver_validation(pid, first['release_id'], first['version'])
+        model = next((root / 'ontology' / 'solver').glob('*/presentation.yaml'))
+        model.write_text(model.read_text(encoding='utf-8') + '# synthetic edit\n', encoding='utf-8')
+        _git(root, 'add', '-A')
+        _git(root, 'commit', '-qm', 'synthetic solver edit')
+        assert client.get(f'/api/v1/projects/{pid}/publish/check').json()['solver']['requires_validation_after_publish'] is True
+        refused = client.post(url, json={'request_id': 'solver_second'})
+    assert refused.status_code == 409 and refused.json()['code'] == 'solver_validation_acknowledgement_required'
+
+
+def test_modeling_stage_gate_matches_page_required_stages(setup):
+    manager, pid, _, calls, _ = setup
+    root = manager.project_root(pid)
+    (root / 'ontology/operation/operation_demo.md').unlink()
+    readiness = publish_service.stages.readiness(manager, pid)
+    assert not readiness['ready']
+    assert readiness['missing_stages'] == [{'key': 'operation', 'title': '操作提取'}]
+    with pytest.raises(WorkspaceError) as exc:
+        hub_packages.publish(manager, pid, 'stage_gate_demo', 'actor_a', 'scope_a', True)
+    assert exc.value.status == 409 and exc.value.code == 'modeling_stages_incomplete'
+    assert calls == []
+
+
+def test_legacy_logic_directory_satisfies_operation_stage(setup):
+    manager, pid, _, _, _ = setup
+    root = manager.project_root(pid)
+    (root / 'ontology/operation/operation_demo.md').unlink()
+    (root / 'ontology/logic').mkdir(exist_ok=True)
+    (root / 'ontology/logic/logic_demo.md').write_text('# Synthetic legacy operation\n')
+    assert publish_service.stages.readiness(manager, pid)['ready']
+
+
+def test_stage_gate_reaches_the_web_api_and_publish_check(setup, monkeypatch):
+    """网页发布与发布检查同一规则：PB-03 回 409 同码同文案，PB-01 的门禁链第一关列出缺的阶段。"""
+    manager, pid, _, calls, _ = setup
+    root = manager.project_root(pid)
+    (root / 'reports/validation.md').unlink()
+    (root / 'research/report.md').unlink()
+    login(monkeypatch)
+    with nullcontext(client_for()) as client:
+        refused = client.post(f'/api/v1/projects/{pid}/releases', json={'request_id': 'stage_web_demo'})
+        check = client.get(f'/api/v1/projects/{pid}/publish/check').json()
+    assert refused.status_code == 409 and refused.json()['code'] == 'modeling_stages_incomplete'
+    assert refused.json()['message'] == '建模未完成，请先完成：资料分析、质量检查'
+    assert calls == []
+    assert check['stages']['missing_stages'] == [{'key': 'research', 'title': '资料分析'}, {'key': 'validate', 'title': '质量检查'}]
+    gate = check['gates'][0]
+    assert gate['id'] == 'modeling_stages' and gate['blocking'] and not gate['degradable']
+    assert gate['summary'] == '建模未完成，请先完成：资料分析、质量检查'
+
+
+def test_hidden_index_and_linked_files_do_not_complete_a_stage(setup):
+    manager, pid, _, _, _ = setup
+    root = manager.project_root(pid)
+    (root / 'reports/validation.md').unlink()
+    (root / 'reports/index.md').write_text('# Index\n')
+    (root / 'reports/.hidden.md').write_text('# Hidden\n')
+    (root / 'reports/linked.md').symlink_to(root / 'research/report.md')
+    assert publish_service.stages.readiness(manager, pid)['missing_stages'] == [{'key': 'validate', 'title': '质量检查'}]
 
 
 def test_every_publish_entry_needs_the_solver_acknowledgement(setup, monkeypatch):
@@ -372,23 +452,81 @@ def test_every_publish_entry_needs_the_solver_acknowledgement(setup, monkeypatch
     receipt = hub_packages.publish(manager, pid, 'solver_direct', 'synthetic-actor', subject, acknowledged_by='operator_a')
     assert receipt['status'] == 'committed'
     verified = hub_packages.publish(manager, pid, 'solver_verified', 'synthetic-actor', subject,
-                                    verified_revision=manager.solver_check(pid).revision)
+                                    verified_revision=solver_service.solver_check(manager, pid).revision)
     assert verified['status'] == 'committed'
 
 
+def record_solver_validation(pid, release_id, version, failed=0, earlier=None):
+    """按评测服务完成通知的口径写入合成的求解验证结果；earlier 是更早结束的另一个发布 (release_id, version, failed)。"""
+    from app.services import package_evaluations
+    subject = json.dumps(['https://example.com', 'operator_a'], ensure_ascii=False)
+    owner = 'e' * 64
+    knowledge_hub.save(package_evaluations._owner_path(subject), {'owner': owner})
+
+    def entry(release, label, failures, finished):
+        return {'release_id': release, 'version': label, 'run_id': 'f' * 32, 'status': 'completed', 'run_type': 'solver',
+                'finished_at': finished, 'artifacts': {'generated_at': finished},
+                'solver_summary': {'total': 1, 'passed': 1 - failures, 'failed': failures}}
+    releases = {release_id: entry(release_id, version, failed, 2000.0)}
+    if earlier:
+        releases[earlier[0]] = entry(*earlier, 1000.0)
+    knowledge_hub.save(package_evaluations._index_path(hub_packages.ontology_id(pid), owner),
+                       {'active': None, 'releases': {}, 'solver_releases': releases})
+
+
+def solver_gate(client, pid):
+    check = client.get(f'/api/v1/projects/{pid}/publish/check').json()
+    return next(gate for gate in check['gates'] if gate['id'] == 'solver_contract')
+
+
+@pytest.mark.parametrize('failed', [0, 1])
+def test_verified_solver_revision_publishes_without_acknowledgement(setup, monkeypatch, failed):
+    manager, pid, _root, _app = solver_publish_client(setup, monkeypatch)
+    client = client_for()
+    url = f'/api/v1/projects/{pid}/releases'
+    first = client.post(url, json={'request_id': 'solver_first', 'solver_unverified_acknowledged': True})
+    assert first.status_code == 201, first.text
+    record_solver_validation(pid, first.json()['hub']['release_id'], first.json()['version'], failed)
+    gate = solver_gate(client, pid)
+    again = client.post(url, json={'request_id': 'solver_second'})
+    if failed:
+        assert gate['requires_acknowledgement'] is True and 'verified_revision' not in gate
+        assert again.status_code == 409 and again.json()['code'] == 'solver_validation_acknowledgement_required'
+        return
+    revision = solver_service.solver_check(manager, pid).revision
+    assert gate['requires_acknowledgement'] is False and gate['verified_revision'] == revision
+    assert again.status_code == 201, again.text
+    stored = knowledge_hub.load(hub_packages._solver_releases_path(pid))[again.json()['hub']['release_id']]
+    assert stored['acknowledged_by'] == '' and stored['revision'] == revision
+
+
+@pytest.mark.parametrize(('older_failed', 'newer_failed', 'exempt'), [(0, 1, False), (1, 0, True)])
+def test_latest_validation_of_the_revision_decides_the_exemption(setup, monkeypatch, older_failed, newer_failed, exempt):
+    _manager, pid, _root, _app = solver_publish_client(setup, monkeypatch)
+    client = client_for()
+    url = f'/api/v1/projects/{pid}/releases'
+    older = client.post(url, json={'request_id': 'solver_older', 'solver_unverified_acknowledged': True}).json()
+    newer = client.post(url, json={'request_id': 'solver_newer', 'solver_unverified_acknowledged': True}).json()
+    record_solver_validation(pid, newer['hub']['release_id'], newer['version'], newer_failed,
+                             earlier=(older['hub']['release_id'], older['version'], older_failed))
+    gate = solver_gate(client, pid)
+    again = client.post(url, json={'request_id': 'solver_third'})
+    assert gate['requires_acknowledgement'] is (not exempt)
+    assert again.status_code == (201 if exempt else 409), again.text
+
+
 def test_changed_solver_revision_needs_acknowledgement_again(setup, monkeypatch):
-    manager, pid, root, app = solver_publish_client(setup, monkeypatch)
-    headers = {'Authorization': 'Bearer synthetic-access'}
-    with TestClient(app) as client:
-        url = f'/api/projects/{pid}/package/releases'
-        first = client.post(url, headers=headers, json={'request_id': 'solver_first', 'solver_unverified_acknowledged': True}).json()
-        record_solver_validation(pid, first['release_id'], first['version'])
-        model = next((root / 'ontology' / 'solver').glob('*/presentation.yaml'))
-        model.write_text(model.read_text(encoding='utf-8') + '# synthetic edit\n', encoding='utf-8')
-        _git(root, 'add', '-A')
-        _git(root, 'commit', '-qm', 'synthetic solver edit')
-        assert client.get(f'/api/projects/{pid}/package/check', headers=headers).json()['solver']['requires_validation_after_publish'] is True
-        refused = client.post(url, headers=headers, json={'request_id': 'solver_second'})
+    _manager, pid, root, _app = solver_publish_client(setup, monkeypatch)
+    client = client_for()
+    url = f'/api/v1/projects/{pid}/releases'
+    first = client.post(url, json={'request_id': 'solver_first', 'solver_unverified_acknowledged': True}).json()
+    record_solver_validation(pid, first['hub']['release_id'], first['version'])
+    assert solver_gate(client, pid)['requires_acknowledgement'] is False
+    model = next((root / 'ontology' / 'solver').glob('*/presentation.yaml'))
+    model.write_text(model.read_text(encoding='utf-8') + '# synthetic edit\n', encoding='utf-8')
+    commit(root, 'test: synthetic solver edit')
+    assert solver_gate(client, pid)['requires_acknowledgement'] is True
+    refused = client.post(url, json={'request_id': 'solver_second'})
     assert refused.status_code == 409 and refused.json()['code'] == 'solver_validation_acknowledgement_required'
 
 
@@ -420,18 +558,12 @@ def test_package_project_lookup_lists_only_the_callers_visible_linked_projects(s
     with pytest.raises(WorkspaceError):
         hub_packages.linked_projects(manager, subject, 'operator_a', False, [f'package_{i}' for i in range(21)])
 
-    monkeypatch.setattr(auth, 'ENABLED', True)
-    monkeypatch.setattr(auth, 'verify_access_token', lambda token: claims if token else None)
-    app = FastAPI()
-    app.include_router(routes.router)
-    @app.exception_handler(WorkspaceError)
-    async def error(request, exc):
-        return JSONResponse({'error': str(exc)}, status_code=exc.status)
-    with TestClient(app) as client:
-        url = f'/api/hub/package-projects?ontology_id={package_id}'
-        assert client.get(url).status_code == 401
-        response = client.get(url, headers={'Authorization': 'Bearer synthetic-access'})
-        assert response.json()['items'][0]['projects'] == ['project_alpha', 'project_alpha_copy', 'project_foreign_scope']
+    login(monkeypatch)
+    # 评测服务调用的外部路径，一字不改
+    url = f'/api/hub/package-projects?ontology_id={package_id}'
+    assert TestClient(app).get(url).status_code == 401
+    response = client_for().get(url)
+    assert response.json()['items'][0]['projects'] == ['project_alpha', 'project_alpha_copy', 'project_foreign_scope']
 
 
 def test_local_recovery_and_project_deletion_do_not_delete_hub_package(setup, monkeypatch):
@@ -454,34 +586,12 @@ def test_local_recovery_and_project_deletion_do_not_delete_hub_package(setup, mo
 
 def test_solver_publish_gate_precedes_hub_reservation(setup, monkeypatch):
     manager, pid, _, calls, _ = setup
-    def blocked(project_id):
+    def blocked(source_root, state_root=None):
         raise WorkspaceError('Synthetic solver gate failure', code='solver_contract_invalid')
-    monkeypatch.setattr(manager, '_ensure_solver_publishable', blocked)
+    monkeypatch.setattr(solver_service.service, 'ensure_publishable', blocked)
     with pytest.raises(WorkspaceError, match='solver gate'):
         hub_packages.publish(manager, pid, 'solver_gate_demo', 'actor_a', 'scope_a', True)
     assert calls == []
-
-
-def test_modeling_stage_gate_matches_page_required_stages(setup):
-    manager, pid, _, calls, _ = setup
-    root = manager.project_root(pid)
-    (root / 'ontology/operation/operation_demo.md').unlink()
-    readiness = manager.package_publish_readiness(pid)
-    assert not readiness['ready']
-    assert readiness['missing_stages'] == [{'key': 'operation', 'title': '操作提取'}]
-    with pytest.raises(WorkspaceError) as exc:
-        hub_packages.publish(manager, pid, 'stage_gate_demo', 'actor_a', 'scope_a', True)
-    assert exc.value.status == 409 and exc.value.code == 'modeling_stages_incomplete'
-    assert calls == []
-
-
-def test_legacy_logic_directory_satisfies_operation_stage(setup):
-    manager, pid, _, _, _ = setup
-    root = manager.project_root(pid)
-    (root / 'ontology/operation/operation_demo.md').unlink()
-    (root / 'ontology/logic').mkdir(exist_ok=True)
-    (root / 'ontology/logic/logic_demo.md').write_text('# Synthetic legacy operation\n')
-    assert manager.package_publish_readiness(pid)['ready']
 
 
 @pytest.mark.parametrize('allow_unbound', [False, True])
@@ -490,12 +600,14 @@ def test_consumer_import_rules_precede_hub_reservation(setup, allow_unbound):
     root = manager.project_root(pid)
     # 只差大小写的对象文件：consumer 解压时判为重复路径而拒绝导入；降级发布也不能绕过
     (root / 'ontology/object/OBJECT_DEMO.md').write_text('# Synthetic object\n')
+    commit(root)
     with pytest.raises(WorkspaceError) as caught:
         hub_packages.publish(manager, pid, 'structure_demo', 'actor_a', 'scope_a', allow_unbound)
     assert caught.value.code == 'package_structure_invalid' and 'duplicate paths' in str(caught.value)
     assert calls == []
     assert not (hub_packages.directory(pid, 'scope_a') / 'requests' / 'structure_demo' / 'task.json').exists()
     (root / 'ontology/object/OBJECT_DEMO.md').unlink()
+    commit(root)
     assert hub_packages.publish(manager, pid, 'structure_demo', 'actor_a', 'scope_a', allow_unbound)['status'] == 'committed'
 
 
@@ -514,22 +626,27 @@ def test_fixed_namespace_and_project_association(setup):
     assert hub_packages.ontology_id(pid) != hub_packages.ontology_id(pid + '-copy')
 
 
-def test_viewer_cannot_publish_or_resume_evaluation(setup, monkeypatch):
-    manager, pid, _, calls, _ = setup
-    manager._update_meta(pid, members={'operator_b': 'viewer'})
-    monkeypatch.setattr(auth, 'ENABLED', True)
-    monkeypatch.setattr(auth, 'verify_access_token', lambda token: {'sub': 'operator_b', 'iss': 'https://example.com'})
-    app = FastAPI()
-    @app.middleware('http')
-    async def identity_middleware(request, call_next):
-        request.state.user = {'sub': 'operator_b', 'iss': 'https://example.com'}
-        return await call_next(request)
-    app.include_router(projects.router)
-    @app.exception_handler(WorkspaceError)
-    async def error(request, exc):
-        return JSONResponse({'error': str(exc)}, status_code=exc.status)
-    with TestClient(app) as client:
-        headers = {'Authorization': 'Bearer synthetic-access'}
-        assert client.post(f'/api/projects/{pid}/package/releases', headers=headers,
-                           json={'request_id': 'viewer_demo'}).status_code == 403
-    assert not calls
+def test_publish_records_release_locally_with_hub_version(setup):
+    """Hub 提交后本地留存那份包、在发布的提交上打 release/<Hub 版本> 标签，发布记录带 Hub 身份。"""
+    manager, pid, store, _, _ = setup
+    root = manager.project_root(pid)
+    head = _git(root, 'rev-parse', 'HEAD').strip()
+    receipt = hub_packages.publish(manager, pid, 'request_demo', 'actor_a', 'scope_a', author='operator_a')
+    [entry] = publish_service.releases(manager, pid)
+    assert entry['version'] == receipt['version'] == '0.1.1' and entry['commit'] == head
+    assert entry['hub'] == {key: receipt[key] for key in ('ontology_id', 'release_id', 'package_digest')}
+    path, record = publish_service.release_package(manager, pid, receipt['version'])
+    _, archived = store.release(receipt['ontology_id'], receipt['release_id'], 'actor_a')
+    assert path.read_bytes() == archived.read_bytes() and record['release_id'] == receipt['release_id']
+    assert manager.get_project(pid)['last_package_publish']['release_id'] == receipt['release_id']
+
+
+def test_uncommitted_edits_stay_out_of_the_hub_package(setup):
+    manager, pid, store, _, _ = setup
+    root = manager.project_root(pid)
+    (root / 'ontology/object/object_demo.md').write_text('# Uncommitted synthetic edit\n')
+    receipt = hub_packages.publish(manager, pid, 'request_demo', 'actor_a', 'scope_a')
+    _, archived = store.release(receipt['ontology_id'], receipt['release_id'], 'actor_a')
+    with zipfile.ZipFile(archived) as archive:
+        texts = [archive.read(name).decode('utf-8') for name in archive.namelist() if name.endswith('.md')]
+    assert not any('Uncommitted synthetic edit' in text for text in texts)

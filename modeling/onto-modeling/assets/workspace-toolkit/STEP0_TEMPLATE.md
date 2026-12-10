@@ -1,6 +1,6 @@
 # Step 0 — 通用前置检查模板
 
-所有修改 `ontology/` 的命令（research / flowchart / extract / validate / mock / trace / codegen）在进入主流程前必须跑一遍本模板；只读命令（overview / impact / query / version）跳过锁步骤但仍做阶段检查以便展示上下文。
+所有修改 `ontology/` 的命令（research / flowchart / extract / validate / mock / trace / codegen）在进入主流程前必须跑一遍本模板；只读命令（overview / impact / query / version）也跑开场，开场不给它们取锁。
 
 ## 约定来源（authoritative）
 
@@ -13,86 +13,71 @@
 
 下面所有提示语（错误恢复、跳步守卫等）一律是对 INTERACTION_CONVENTIONS.md 中相应话术段的引用，不是另立标准；如果两边出现冲突，**改 STEP0_TEMPLATE 让它对齐 INTERACTION_CONVENTIONS，不要反过来**。
 
+本模板的步骤、脚本、锁和输出值都不对用户说（不写「执行 Step 0」「锁检查通过」「锁已获取」）；用户只看到需要他回答的提示。
+
 ## 输入
 
 - `COMMAND_NAME`：命令短名（如 `extract-object`）
 - `PHASE`（可选）：进入主流程时的初始阶段标签，用于写入锁文件，默认 `start`
+- `KNOWLEDGE`（可选）：业务知识的加载范围，`global`（只要全局条目）/ `objects`（再加全部对象）/ `all`（再加全部操作）；
+  命令要按本轮目标对象再定范围时不传，到时自己跑 `knowledge_helper.py load`
 
 ## 执行步骤
 
-### 1) 检查是否有未完成的同名命令
+### 1) 开场：一条命令做完
+
+查锁、查前置、取锁、取时间、建 `reports/`、加载业务知识都在这一条里，**不要再分开跑**
+`check-lock`、`recover`、`check-prereq`、`acquire`、`date`、`mkdir`：
 
 ```bash
-python3 .claude/scripts/state_helper.py check-lock {COMMAND_NAME}
+python3 .claude/scripts/state_helper.py begin {COMMAND_NAME} {PHASE，省略为 start} {有 KNOWLEDGE 时加 --knowledge KNOWLEDGE}
 ```
 
-- 输出 `ok` → 继续下一步。
-- 输出 `stale:{started_at}:{phase}` → 一天以上的锁视为上次已崩溃，**自动调用 `force-release` 并继续下一步**，同时告知用户："清理了上次（{started_at}）的残留记录。"
-- 输出 `locked:{started_at}:{phase}` → 按 `.claude/INTERACTION_CONVENTIONS.md` 的 **错误恢复类** 话术提示：
+输出逐行 `键: 值`，按值处理：
 
-  ```
-  ⚠️ 发现上次未完成的 {COMMAND_NAME}：
-  - 起始时间：{started_at}
-  - 中断阶段：{phase}
+- `lock`
+  - `ok` → 正常开始。
+  - `own:{phase}` → 这把锁是你自己在这次对话里拿的（比如上下文压缩后记不清了）：正在做这条命令就按 `phase` 接着做；
+    是新开始的同名命令就从头做。
+  - `resume:{phase}` → 上次的同名命令没做完，平台按锁停的阶段定了接着做（锁已归你）：跳到命令里对应阶段，
+    工作过程里说一句业务话，如「上次的对象提取没做完，接着做」。
+  - `restart` → 上次的同名命令没做完、看不出做到哪，残留已清理：从头做，工作过程里说一句「上次的对象提取没做完，已清理，重新开始」。
+  - `conflict:{ts}:{phase}` → 另一个会话正在跑这条命令（这时没取到锁，退出码 2）：用业务话告诉用户，停下。
+  - `none` → 只读命令（流程里没声明等回复的阶段），不取锁。
+- `prereq`
+  - `ok` → 继续。
+  - `missing:{阶段1,阶段2,…}` → 这时开场没有取锁。按 `.claude/INTERACTION_CONVENTIONS.md` 的 **跳步守卫类** 话术说一句缺了什么、会怎样，
+    不列「继续 / 先做」选项（下一步由界面的建议条给出），然后 stop：
 
-  - 回复 **续执** → 从中断处继续
-  - 回复 **清理重来** → 清理残留并重新开始
-  ```
-
-  - **续执**：读取 `.ontology-state/lock-{COMMAND_NAME}.json` 的 phase 字段，跳转到命令中对应阶段继续执行；跳过 Step 0 其余内容。
-  - **清理重来**：
-    ```bash
-    python3 .claude/scripts/state_helper.py force-release {COMMAND_NAME}
     ```
-    继续第 2 步。
-  - **取消**：立即 stop。
+    ⚠️ 还缺{阶段列表}：{后果描述}。
+    ```
 
-### 2) 检查阶段前置
+    后果描述参照：
+    - 缺少 `资料分析完成`（且也无流程图）→ 对象提取无源，结果可能凭空编造
+    - 缺少 `对象已提取` → 引用对象名无从对齐
+    - 缺少 `逻辑已提取` → 无法进行逻辑校验、追踪或代码生成
 
-```bash
-python3 .claude/scripts/state_helper.py check-prereq {COMMAND_NAME}
-```
+    > 注：流程图阶段是可选的。`extract-object` 的前置只要求有研究报告或流程图其一；`extract-operation` 的前置要求对象已提取。
 
-- 输出 `ok` → 继续第 3 步。
-- 输出 `missing:{阶段1,阶段2,…}` → 按 `.claude/INTERACTION_CONVENTIONS.md` 的 **跳步守卫类** 话术提示：
+    缺少 `资料分析完成` 时看同一输出里的 `stage` 行区分两种情况，话术不同：
 
-  ```
-  ⚠️ 跳步提醒：当前缺少 {阶段列表}。
-  继续会导致：{后果描述}。
+    - `未开始` → 确实没有任何来源，说「还没有资料分析报告，也没有流程图」。
+    - `资料分析待核验` → **报告已经有了，只是内容没过验收**。不要让用户重新做资料分析；
+      后果描述改为："报告的计数、ID 或引用字段尚未对账，直接提取会把错误字段和
+      ID 带进对象、规则与追溯。"界面的建议条会给出「核验资料分析报告」。
 
-  - 回复 **继续** → 忽略提醒继续
-  - 回复 **先做 <关键词>**（/<斜杠命令>）→ 补齐后再继续
-  ```
+    用户在参数或消息里已经明确要求跳过（如「不管核验，直接提取」）时不停下：`acquire {COMMAND_NAME} {PHASE 或 start}` 取锁后接着做，
+    并在本轮摘要里写明缺了什么。
+- `phase`：锁现在的阶段（只读命令、缺前置、冲突时为 `none`）。
+- `time`、`ts`：现在的北京时间与报告文件名用的 `YYYYMMDD-HHMMSS`。本命令里所有报告文件名、报告正文里的生成时间都用这两个值，
+  **不要再跑 `date`**；同一条命令写多份报告时共用同一个 `ts`，靠文件名后缀区分。
+- `knowledge`（传了 `--knowledge` 才有）：已沉淀业务知识的正文，记为 `KNOWLEDGE_BLOCK`，派发子任务时原样贴在提示顶部
+  （标题 `# 已沉淀业务知识（自动加载）`，紧跟一行分隔符 `---`）；值为 `无` 时 `KNOWLEDGE_BLOCK` 为空，跳过注入。
 
-  后果描述参照：
-  - 缺少 `资料分析完成`（且也无流程图）→ 对象提取无源，结果可能凭空编造
-  - 缺少 `对象已提取` → 引用对象名无从对齐
-  - 缺少 `逻辑已提取` → 无法进行逻辑校验、追踪或代码生成
+`reports/` 已由开场建好，写报告前**不要再 `mkdir`**；写其他新目录里的文件时，写文件工具会自己建上级目录。
 
-  > 注：流程图阶段是可选的。`extract-object` 的前置只要求有研究报告或流程图其一；`extract-operation` 的前置要求对象已提取。
-
-  缺少 `资料分析完成` 时先用 `detect-stage` 区分两种情况，话术不同：
-
-  - `未开始` → 确实没有任何来源，建议先做资料分析或画流程图。
-  - `资料分析待核验` → **报告已经有了，只是内容没过验收**。不要让用户重新做资料分析，
-    先跑 `python3 .claude/scripts/research_checker.py check` 拿到具体错误项，
-    按 `.claude/commands/ontology-research.md` 的 Step 4.5 修正或转人工确认。
-    后果描述改为："报告的计数、ID 或引用字段尚未对账，直接提取会把错误字段和
-    ID 带进对象、规则与追溯。"
-
-  - **继续**：跳过守卫继续第 3 步。
-  - **先做 …**：读取对应命令文件并按照它执行，结束后再询问是否回来跑本命令。
-  - **取消**：立即 stop。
-
-### 3) 写入执行锁
-
-```bash
-python3 .claude/scripts/state_helper.py acquire {COMMAND_NAME} {PHASE 或 'start'}
-```
-
-`acquire` 总是成功写入，会覆盖已有的同名锁（第 1 步已经处理过"上次未完成"的情况）。
-
-### 4) 在阶段切换处更新锁
+### 2) 在阶段切换处更新锁
 
 每当命令进入下一阶段（如 extract 从 OBJECTS 进入 OPERATION），再调用一次：
 
@@ -102,7 +87,17 @@ python3 .claude/scripts/state_helper.py acquire {COMMAND_NAME} {新阶段标签}
 
 即 `acquire` 幂等——重复调用直接覆盖 phase 字段，不需要先 force-release。
 
-### 5) 命令结束前释放锁（任何形式的结束都要 release）
+**停下来等用户回复时切到 `confirm`**：需要用户确认或选择（展示清单等确认、在几个做法里选、等他补充信息）时，先
+
+```bash
+python3 .claude/scripts/state_helper.py acquire {COMMAND_NAME} confirm
+```
+
+再提问；用户回复后切回接下来的阶段。平台据此区分「命令在等你回复」和「做完了忘了释放锁」：一轮结束时锁不在 `confirm`、这次又保存过内容，平台会代为释放，记为做完。
+
+### 3) 命令结束前释放锁（任何形式的结束都要 release）
+
+**先 release，再写给用户的收尾小结。** 小结两三句：做了什么、还有什么要用户定。不列「下一步建议」等用户回复关键词——下一步由界面的建议条给出；这一轮的修改结束时自动存成版本，撤回在界面上的卡片里。
 
 ```bash
 python3 .claude/scripts/state_helper.py release {COMMAND_NAME}
@@ -112,32 +107,32 @@ python3 .claude/scripts/state_helper.py release {COMMAND_NAME}
 - 主流程正常跑完
 - 用户表达取消、完成、暂停或类似停止意图
 - 前置检查失败导致 early-stop（如目录为空、文档缺失）
-- 跳转到其他命令（如 extract 完成后 read `.claude/commands/ontology-validate.md`），在 read 之前必须 release 本命令；下一个命令会在它自己的 Step 0 重新 acquire
+- 跳转到其他命令（如 extract 完成后 read `.claude/commands/ontology-validate.md`），在 read 之前必须 release 本命令；下一个命令会在它自己的开场重新取锁
 - 任何写入文档前抛错或被用户中断的场景
 
 > 工程提示：把每个 `Stop` 写法视为隐含的 `release {COMMAND_NAME}; Stop`。如果新增 Stop 路径，务必在 Stop 之前显式调用 `release`。
 
-`release` 会自动在 `progress.json` 中记录 `last_command={COMMAND_NAME}` 与当前 `stage`，所以多数命令不再需要额外 `update-progress`。如需写入自定义键值对（例如 validate 的 `validate_last_run`），仍可手动调用：
+`release` 会自动在 `progress.json` 中记录 `last_command={COMMAND_NAME}` 与当前 `stage`。要顺带记下某个进度项的时间
+（例如 validate 的 `validate_last_run`），加在同一条里，不要另跑 `update-progress`：
 
 ```bash
-python3 .claude/scripts/state_helper.py update-progress validate_last_run {timestamp}
+python3 .claude/scripts/state_helper.py release validate --stamp validate_last_run
 ```
 
-### 6) 加载已沉淀业务知识
+### 4) 按目标对象加载业务知识（只在开场没传 `--knowledge` 时）
+
+范围要等定了本轮目标才知道的命令（场景模拟、代码生成等），定下目标后再加载一次：
 
 ```bash
-python3 .claude/scripts/knowledge_helper.py load --scope global \
-    {如已知 SCOPE_HINTS, 添加 --scope object:订单 等}
+python3 .claude/scripts/knowledge_helper.py load --scope global {--scope object:订单 …}
 ```
 
-将 stdout 内容塞入接下来的 agent prompt 顶部（标题 `# 已沉淀业务知识（自动加载）`）。
-若输出 `（暂无相关业务知识）` 则跳过注入。
-
-> SCOPE_HINTS 由各命令决定：例如 extract 会传所有已存在的对象/逻辑名作为 scope；trace 用当前逻辑名作为 scope。
+输出用法同开场的 `knowledge`；输出 `（暂无相关业务知识）` 时跳过注入。
 
 ## 注意
 
-- 只读命令（overview/impact/query/version/codegen-scan）：跳过第 1、3、4、5 步，**仅做第 2 步（阶段前置）**；若希望记录"上次查询时间"可调用 `update-progress <key> <timestamp>`，无需 release/acquire。
-- `force-release` 不保证安全性，只是清理残留文件；非 stale 场景下调用前必须确认用户已同意"清理重来"。
-- lock 文件存在超过一天会自动判定为 stale，`check-lock` 输出 `stale:...` 时命令可直接清理继续，无需再问用户。
-- 业务知识加载（步骤 6）只读命令也可调用——通常 `query` 不加载，`overview` 加载用于统计。
+- 只读命令（流程里没声明等回复阶段的，如 overview / impact / query / codegen-scan）也跑开场：`lock` 为 `none`，
+  不取锁、不用 release，只用 `prereq`、`time`、`ts`、`knowledge`。
+- 残留锁（持有者不在、超过一天）开场会自己清掉，上次没做完的由平台定续做还是重来，都不问用户。
+  `check-lock`、`recover`、`force-release`、`check-prereq` 这几个子命令留给旧版命令文档，新写的命令只用开场。
+- 业务知识加载只读命令也可用——通常 `query` 不加载，`overview` 加载用于统计。

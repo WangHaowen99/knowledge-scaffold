@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from app.services import publish as publish_service
 from app.services import package_mapping
-from app.services.workspace import WorkspaceError, WorkspaceManager
+from app.services.workspace import WorkspaceError, WorkspaceManager, _git
+from tests.publish_fixtures import complete_publish_stages
+from tests.text_versions import write_text_versions
 
 openpyxl = pytest.importorskip("openpyxl")
 
@@ -16,6 +19,11 @@ FIELDS_HEADER = (
     "| 中文名称 | 英文名称 | 描述 | 主键 | 类型 | 属性别名 | 属性规则 |\n"
     "| --- | --- | --- | --- | --- | --- | --- |\n"
 )
+
+
+def _publish(manager, pid, *args, **kwargs):
+    """发布走 conftest 的内存 Hub，带合成的登录身份。"""
+    return publish_service.publish_package(manager, pid, *args, token="synthetic-access", subject="scope_a", **kwargs)
 
 
 def object_doc(source: str | None, columns: list[str]) -> str:
@@ -31,6 +39,7 @@ def write_schema(root: Path, sheets: dict[str, list[str]], purpose: str = "schem
         workbook.create_sheet(name).append(columns)
     (root / "resource" / "excel").mkdir(parents=True, exist_ok=True)
     workbook.save(root / "resource" / "excel" / "结构.xlsx")
+    write_text_versions(root)  # 资料区的 Excel 由多源连接器转成文本版，表头从文本版读（F4c）
     (root / "resource" / "materials.json").write_text(
         json.dumps({"resource/excel/结构.xlsx": {"purpose": purpose}}, ensure_ascii=False), encoding="utf-8"
     )
@@ -120,8 +129,14 @@ def manager(tmp_path: Path, monkeypatch) -> WorkspaceManager:
     (assets / "resource-template" / "others").mkdir(parents=True)
     instance = WorkspaceManager(tmp_path / "data", assets)
     # 绑定门禁不依赖交互式资产链接，也能在无符号链接权限的环境验证。
-    monkeypatch.setattr(instance, "_mount_assets", lambda root: None)
+    monkeypatch.setattr(instance, "_mount_assets", lambda root, packs=None: None)
     return instance
+
+
+def commit_all(root: Path) -> None:
+    """发布与体检都基于 HEAD 提交：测试里直接写盘的内容先提交（相当于 agent 的阶段提交）。"""
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "test: synthetic fixture")
 
 
 def gated_project(manager: WorkspaceManager) -> tuple[str, Path]:
@@ -133,12 +148,14 @@ def gated_project(manager: WorkspaceManager) -> tuple[str, Path]:
     (root / "resource" / "others" / "附表.csv").write_text("A,B\n", encoding="utf-8")
     write_object(root, "订单", "T_ORDER", ["ORDER_ID", "AMOUNT"])
     write_object(root, "客户", "T_CLIENT", ["CUSTOMER_ID", "NAME"])
+    complete_publish_stages(root, commit=False)  # 发布前必经的建模阶段
+    commit_all(root)
     return pid, root
 
 
 def test_binding_check_returns_fix_handles(manager):
     pid, root = gated_project(manager)
-    check = manager.package_binding_check(pid)
+    check = publish_service.package_binding_check(manager, pid)
     assert check["blocking"] == 1 and check["objects"] == 2 and check["bound_objects"] == 1
     [issue] = check["issues"]
     assert issue["object"] == "客户" and issue["path"] == "ontology/object/客户.md"
@@ -151,11 +168,12 @@ def test_binding_check_returns_fix_handles(manager):
 def test_strict_publish_blocks_and_degraded_publish_is_audited(manager, tmp_path):
     pid, _ = gated_project(manager)
     with pytest.raises(WorkspaceError) as blocked:
-        manager.publish_package(pid, tmp_path / "strict.zip", author="alice")
+        _publish(manager, pid, tmp_path / "strict.zip", author="alice")
     assert blocked.value.code == "binding_problems" and "T_CLIENT" in str(blocked.value)
     assert manager.get_project(pid).get("last_package_publish") is None
 
-    dest = manager.publish_package(pid, tmp_path / "degraded.zip", allow_unbound=True, author="alice")
+    dest = tmp_path / "degraded.zip"
+    _publish(manager, pid, dest, allow_unbound=True, author="alice")
     with zipfile.ZipFile(dest) as zf:
         mapping_name = next(n for n in zf.namelist() if n.endswith("object-data-mappings.json"))
         mappings = json.loads(zf.read(mapping_name))
@@ -163,7 +181,7 @@ def test_strict_publish_blocks_and_degraded_publish_is_audited(manager, tmp_path
     audit = manager.get_project(pid)["last_package_publish"]
     assert audit["by"] == "alice" and audit["degraded"] is True
     assert audit["unbound_count"] == 1 and audit["unbound_objects"] == ["客户"]
-    assert manager.package_binding_check(pid)["last_publish"]["degraded"] is True
+    assert publish_service.package_binding_check(manager, pid)["last_publish"]["degraded"] is True
 
 
 def test_degraded_publish_still_enforces_script_contract(manager, tmp_path):
@@ -177,39 +195,42 @@ def test_degraded_publish_still_enforces_script_contract(manager, tmp_path):
         "parser.add_argument('--other-id', required=True)\n",
         encoding="utf-8",
     )
+    commit_all(root)
     with pytest.raises(WorkspaceError, match="契约无效"):
-        manager.publish_package(pid, tmp_path / "pkg.zip", allow_unbound=True)
+        _publish(manager, pid, tmp_path / "pkg.zip", allow_unbound=True)
     assert manager.get_project(pid).get("last_package_publish") is None
 
 
 def test_publish_without_any_table_is_not_degraded(manager, tmp_path):
     pid = manager.create_project("纯概念")["id"]
     write_object(manager.project_root(pid), "订单", "T_ORDER", ["ORDER_ID"])
-    manager.publish_package(pid, tmp_path / "pkg.zip")
+    complete_publish_stages(manager.project_root(pid), commit=False)
+    commit_all(manager.project_root(pid))
+    _publish(manager, pid, tmp_path / "pkg.zip")
     audit = manager.get_project(pid)["last_package_publish"]
     assert audit["degraded"] is False and audit["unbound_count"] == 0
 
 
 def test_set_object_data_source_fixes_the_gate(manager, tmp_path):
     pid, root = gated_project(manager)
-    issue = manager.package_binding_check(pid)["issues"][0]
-    manager.set_object_data_source(pid, "客户", "t_customer", base_revision=issue["revision"], author="alice")
+    issue = publish_service.package_binding_check(manager, pid)["issues"][0]
+    publish_service.set_object_data_source(manager, pid, "客户", "t_customer", base_revision=issue["revision"], author="alice")
     assert "# 数据来源\nT_CUSTOMER\n" in (root / "ontology" / "object" / "客户.md").read_text(encoding="utf-8")
-    assert manager.package_binding_check(pid)["blocking"] == 0
-    manager.publish_package(pid, tmp_path / "pkg.zip")
+    assert publish_service.package_binding_check(manager, pid)["blocking"] == 0
+    _publish(manager, pid, tmp_path / "pkg.zip")
     assert manager.get_project(pid)["last_package_publish"]["degraded"] is False
 
 
 def test_set_object_data_source_guards(manager):
     pid, root = gated_project(manager)
     with pytest.raises(WorkspaceError) as stale:
-        manager.set_object_data_source(pid, "客户", "", base_revision="stale")
+        publish_service.set_object_data_source(manager, pid, "客户", "", base_revision="stale")
     assert stale.value.status == 409
-    with pytest.raises(WorkspaceError, match="不在 schema 资料或评测数据源里"):
-        manager.set_object_data_source(pid, "客户", "T_UNKNOWN")
+    with pytest.raises(WorkspaceError, match="不在 schema 资料里"):
+        publish_service.set_object_data_source(manager, pid, "客户", "T_UNKNOWN")
     for key in ("不存在", "../客户", ""):
         with pytest.raises(WorkspaceError) as missing:
-            manager.set_object_data_source(pid, key, "")
+            publish_service.set_object_data_source(manager, pid, key, "")
         assert missing.value.status == 404
-    manager.set_object_data_source(pid, "客户", "")
+    publish_service.set_object_data_source(manager, pid, "客户", "")
     assert "# 数据来源\n无\n" in (root / "ontology" / "object" / "客户.md").read_text(encoding="utf-8")

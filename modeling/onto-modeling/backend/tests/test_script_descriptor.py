@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from app.services import publish as publish_service
 from app.services.toolkit import operation_relations, script_contract, script_descriptor
 from app.services.workspace import WorkspaceError, WorkspaceManager
 
@@ -296,6 +297,45 @@ def test_sub_operation_scripts_are_fine_when_parent_has_no_script(tmp_path: Path
     assert _report(ontology).errors == []
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_deterministic_parent_is_not_borrowed_by_ordinary_stages(tmp_path: Path, enabled: bool):
+    ontology = _flow_ontology(tmp_path, discount_standalone="是")
+    (ontology / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
+    (ontology / "scripts" / "stock_check.py").write_text(_script("库存校验"), encoding="utf-8")
+    directory = tmp_path / "ext/deterministic-execution/contracts/order_review"
+    directory.mkdir(parents=True)
+    (directory / "contract.json").write_text(json.dumps({
+        "schema_version": "deterministic-contract.v1", "operation": "订单审核", "enabled": enabled,
+    }), encoding="utf-8")
+    report = _report(ontology)
+    assert report.bindings == {"order_review": "订单审核", "stock_check": "库存校验"}
+    assert bool(report.errors) is not enabled
+    assert bool(report.warnings) is not enabled
+
+
+def test_deterministic_child_is_not_covered_by_ordinary_parent(tmp_path: Path):
+    ontology = _flow_ontology(tmp_path)
+    contracts = {"order_review": script_contract.parse_script(REVIEW_SCRIPT),
+                 "stock_check": script_contract.parse_script(_script("库存校验"))}
+    relations = operation_relations.load_operation_relations(ontology)
+    report = script_descriptor.resolve_script_bindings(
+        contracts, relations, set(relations), deterministic_operations={"库存校验"},
+    )
+    assert report.errors == []
+    assert report.bindings["stock_check"] == "库存校验"
+
+
+def test_deterministic_draft_does_not_suppress_ordinary_routing_warning(tmp_path: Path):
+    ontology = _flow_ontology(tmp_path, discount_standalone="是")
+    (ontology / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
+    directory = tmp_path / "ext/deterministic-execution/drafts"
+    directory.mkdir(parents=True)
+    (directory / "order_review.json").write_text(json.dumps({
+        "schema_version": "deterministic-contract.v1", "operation": "订单审核", "enabled": True,
+    }), encoding="utf-8")
+    assert len(_report(ontology).warnings) == 1
+
+
 def test_one_operation_one_script_and_no_fragments(tmp_path: Path):
     ontology = _flow_ontology(tmp_path)
     (ontology / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
@@ -370,10 +410,10 @@ def _flow_project(manager: WorkspaceManager, *, discount_standalone: str = "") -
     return meta["id"], root
 
 
-def test_file_tree_refresh_writes_descriptors(manager: WorkspaceManager):
+def test_package_layout_refresh_writes_descriptors(manager: WorkspaceManager):
     pid, root = _flow_project(manager)
     (root / "ontology" / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
-    manager.file_tree(pid)
+    manager.ensure_package_layout(pid)  # 文件树只读（契约 F-01），描述符由目录规范化刷新
     assert (root / "ontology" / "scripts" / "order_review.md").is_file()
     index = (root / "ontology" / "scripts" / "index.md").read_text(encoding="utf-8")
     assert "| order_review.md | 校验库存并计算折扣，给出订单审核结论 |" in index
@@ -400,7 +440,7 @@ def test_export_declares_sub_operations_and_real_operation_index(manager: Worksp
     pid, root = _flow_project(manager)
     (root / "ontology" / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
     dest = tmp_path / "pkg.zip"
-    manager.export_package_zip(pid, dest)
+    publish_service.export_package_zip(manager, pid, dest)
     with zipfile.ZipFile(dest) as zf:
         main = zf.read(f"{pid}/operations/订单审核.md").decode("utf-8")
         assert 'operations: ["库存校验", "折扣计算"]' in main
@@ -411,7 +451,7 @@ def test_export_declares_sub_operations_and_real_operation_index(manager: Worksp
         assert "| 库存校验 | 库存校验 | orders | conclusion（「订单审核」流程中的一步） |" in index
         descriptor = zf.read(f"{pid}/scripts/order_review.md").decode("utf-8")
         workspace_copy = (root / "ontology" / "scripts" / "order_review.md")
-        manager.file_tree(pid)
+        manager.ensure_package_layout(pid)  # 文件树只读（契约 F-01），描述符由目录规范化刷新
         assert descriptor == workspace_copy.read_text(encoding="utf-8")  # 工作区看到的就是导出的
         assert f"{pid}/scripts/stock_check.md" not in zf.namelist()
 
@@ -421,6 +461,6 @@ def test_export_rejects_stage_only_sub_operation_script(manager: WorkspaceManage
     (root / "ontology" / "scripts" / "order_review.py").write_text(REVIEW_SCRIPT, encoding="utf-8")
     (root / "ontology" / "scripts" / "stock_check.py").write_text(_script("库存校验"), encoding="utf-8")
     with pytest.raises(WorkspaceError) as exc:
-        manager.export_package_zip(pid, tmp_path / "pkg.zip")
+        publish_service.export_package_zip(manager, pid, tmp_path / "pkg.zip")
     assert exc.value.code == "script_binding_conflict"
     assert not (tmp_path / "pkg.zip").exists()  # 写包之前拦下，不留半成品

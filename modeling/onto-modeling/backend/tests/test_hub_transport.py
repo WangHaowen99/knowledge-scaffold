@@ -15,7 +15,7 @@ import uvicorn
 
 from app import config
 from app.services import knowledge_hub, hub_packages
-from app.services.workspace import WorkspaceManager, WorkspaceError
+from app.services.workspace import WorkspaceManager, WorkspaceError, _git
 
 pytest.importorskip('hub')
 
@@ -34,6 +34,9 @@ def test_publish_list_download_and_revocation_over_http(tmp_path, monkeypatch):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('# Synthetic stage artifact\n')
+    # 发布读提交导出的只读树（ADR-0098），合成文件先提交
+    _git(root, 'add', '-A')
+    _git(root, 'commit', '-qm', 'test: synthetic stage')
     allowed = True
 
     class Authority(BaseHTTPRequestHandler):

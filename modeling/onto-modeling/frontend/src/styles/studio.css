@@ -1,0 +1,150 @@
+/* ===== Studio（图谱 / 表格与条目 / 编辑原文）：搬自设计稿 pages-30-content.js 的 addCSS ===== */
+/* ---- 列表行（图谱侧栏用） ---- */
+.ov-li{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.ov-li:last-child{border-bottom:0}
+
+/* ---- Studio ---- */
+.sd{display:flex;flex-direction:column;height:100%;min-height:0}
+.sd-tb{height:54px;flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;background:rgba(255,255,255,.88);border-bottom:1px solid var(--line)}
+.sd-main{flex:1;min-height:0;display:flex}
+.sd-canvas{flex:1;min-width:0;position:relative;overflow:hidden;background:radial-gradient(circle at 1px 1px,#DCE4F0 1px,transparent 1.2px) 0 0/22px 22px,linear-gradient(180deg,#FBFCFF,#F4F7FC)}
+.sd-canvas text{font-family:var(--font)}
+.sd-flow{position:absolute;left:12px;right:12px;bottom:12px;height:226px;background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:0 -10px 30px -22px rgba(15,35,80,.35);display:flex;flex-direction:column;z-index:5;transition:height .15s}
+.sd-flow .h{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line)}
+.sd-flow .b{flex:1;min-height:0;overflow:auto;padding:14px 16px}
+.sd-flow.min{height:46px}.sd-flow.min .b{display:none}.sd-flow.min .h{border-bottom:0}
+.sd-step{min-width:132px;padding:9px 11px;border-radius:11px;border:1px solid var(--line);background:#fff;font-size:12.5px}
+.sd-step small{display:block;color:var(--ink3);font-size:11px;margin-top:2px}
+.sd-step.hit{border-color:var(--blue3);background:var(--b50);box-shadow:0 0 0 3px rgba(59,130,246,.12)}
+.sd-step.hit b{color:var(--blue2)}
+.sd-step[data-go]{cursor:pointer}
+.sd-side{width:372px;flex:none;border-left:1px solid var(--line);background:#fff;display:flex;flex-direction:column;min-height:0}
+.sd-side .hd{padding:14px 16px 0}
+.sd-side .bd{flex:1;min-height:0;overflow:auto;padding:12px 16px 16px}
+.sd-attr td{font-size:12px}
+.sd-sum{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--ink3);white-space:nowrap}
+.sd-sum b{color:var(--ink);font-size:13px;font-variant-numeric:tabular-nums;margin-right:3px}
+.sd-sum .k{display:inline-block;width:8px;height:8px;margin-right:5px;vertical-align:1px}
+.sd-sum .sn-pl{display:inline-flex;margin-left:3px;color:var(--indigo);opacity:.75;vertical-align:-1px}
+.sd-attr .en{font-family:var(--mono);font-size:11px;color:var(--ink3)}
+.sd-empty{flex:1;display:grid;place-items:center;color:var(--ink3);font-size:12.5px;padding:24px;text-align:center}
+.sd-canvas:fullscreen{background:radial-gradient(circle at 1px 1px,#DCE4F0 1px,transparent 1.2px) 0 0/22px 22px,linear-gradient(180deg,#FBFCFF,#F4F7FC)}
+
+/* 原版图谱只负责画布：它自带的工具条、节点摘要由页面的工具条、右侧详情代替。
+   图例在左上角竖排（可隐藏类型、悬停预览），展示方式在右上角、缩放按钮左边 */
+.sd-canvas .legacy-studio-host{position:absolute;inset:0;display:flex}
+/* 图谱样式读的外观变量，对应到本项目的色板 */
+.legacy-studio-host{--surface-page:var(--bg);--surface-card:var(--panel);--surface-subtle:var(--panel2);--border-default:var(--line);--border-subtle:var(--panel3);--text-primary:var(--ink);--text-secondary:var(--ink2);--text-tertiary:var(--ink3);--color-primary:var(--blue);--color-primary-soft:var(--b50)}
+.sd-canvas .legacy-studio-host.wb,
+.sd-canvas .legacy-studio-host .studio-graph,
+.sd-canvas .legacy-studio-host .studio-graph-stars,
+.sd-canvas .legacy-studio-host .studio-webgl-stage{background:transparent}
+.sd-canvas .legacy-studio-host .studio-graph-tools,
+.sd-canvas .legacy-studio-host .studio-graph-summary{display:none!important}
+.sd-canvas .legacy-studio-host .studio-graph-legend{left:14px;top:14px;bottom:auto;right:auto;flex-direction:column;align-items:stretch;gap:1px;padding:6px;border-radius:12px;box-shadow:var(--sh-soft)}
+.sd-canvas .legacy-studio-host .studio-graph-legend button{height:26px;border-radius:7px;font-size:11.5px;color:var(--ink2)}
+.sd-canvas .legacy-studio-host .studio-graph-legend button:hover{background:var(--b50)}
+.sd-canvas .legacy-studio-host .studio-graph-legend small{margin-left:auto;padding-left:10px;font-variant-numeric:tabular-nums}
+.sd-canvas .legacy-studio-host .studio-webgl-navigation{top:14px;right:14px}
+.sd-canvas .legacy-studio-host .studio-three-presentation{top:14px;left:auto;right:54px;width:240px;border-radius:12px;box-shadow:var(--sh-soft)}
+.sd-canvas .legacy-studio-host .studio-three-option-row button{flex:1 1 auto;white-space:nowrap}
+.sd-canvas .legacy-studio-host .studio-three-guide{left:144px;top:14px;border-radius:12px}
+.sd-canvas:has(.sd-flow) .studio-three-minimap-panel{bottom:250px}
+.sd-canvas:has(.sd-flow.min) .studio-three-minimap-panel{bottom:70px}
+
+/* ---- Studio 表格 ---- */
+.stt{display:grid;grid-template-columns:minmax(0,1fr) 640px;gap:16px;height:100%;min-height:0}
+.stt-l{display:flex;flex-direction:column;min-height:0}
+.stt-l .tw{flex:1;min-height:0;overflow:auto}
+.stt-row{cursor:pointer}
+.stt-row.sel td{background:var(--b50)!important}
+.stt-r{display:flex;flex-direction:column;min-height:0}
+.stt-r .bd{flex:1;min-height:0;overflow:auto;padding:14px 18px}
+.stt-bar{display:flex;align-items:center;gap:8px;white-space:nowrap;padding:8px 18px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px;color:var(--ink3)}
+.stt-ed td{padding:6px 8px!important}
+.stt-ed .cell{height:28px;width:100%;white-space:nowrap;overflow:hidden;border:1px solid var(--line);border-radius:7px;display:flex;align-items:center;padding:0 7px;font-size:12px;background:#fff;outline:none;color:var(--ink)}
+.stt-ed input.cell:focus{border-color:var(--blue3);box-shadow:0 0 0 3px rgba(59,130,246,.12)}
+.stt-ed input.cell.mono{font-family:var(--mono)}
+.stt-ed .cell.err{border-color:#F19A9A;background:#FFF7F7}
+.stt-ed .cell.add{border-style:dashed;color:var(--amber);cursor:pointer}
+.stt-ed .rm{opacity:0;color:var(--muted);display:inline-grid;place-items:center;width:20px;height:20px;border-radius:6px}
+.stt-ed tr:hover .rm{opacity:1}
+.stt-ed .rm:hover{background:var(--r50);color:var(--red)}
+.stt-lock{opacity:.55;pointer-events:none;filter:saturate(.6)}
+.stt-lockbar{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;color:#B45309;font-size:13px;line-height:1.55}.stt-lockbar>svg{margin-top:2px;flex:none}.stt-lockbar b{color:#92400E;font-weight:600}
+.stt-lk{display:inline-flex;margin-left:6px;color:#B45309;vertical-align:-1px;cursor:help}
+.sd-lk{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:6px;background:#FFFBEB;border:1px solid #FDE68A;color:#B45309;font-size:11.5px;font-weight:600;cursor:help;white-space:nowrap}
+.stt-fcv{position:relative;height:300px;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:radial-gradient(circle at 1px 1px,#D9E2EE 1px,transparent 1.2px) 0 0/20px 20px,#FAFBFE}
+.stt-fcv>svg{position:absolute;inset:0;width:100%;height:100%}.stt-fcv text{font-family:var(--font)}
+.stt-fcv .ph{position:absolute;inset:0;display:grid;place-items:center;color:var(--ink3);font-size:12.5px}
+.stt-ft{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;background:#fff;border-radius:0 0 14px 14px}
+.stt-rel{position:relative}
+.stt-rel>button:disabled{opacity:.5;cursor:not-allowed}
+.stt-rel button.mi{width:100%;text-align:start}
+.stt-rel .menu{position:absolute;top:30px;left:0;z-index:30;width:260px;max-height:240px;overflow:auto}
+.stt-rel .menu .inp{margin:4px 4px 6px}
+/* 填证据：先选资料、再选位置（EvidencePicker，挂在 body 上固定定位） */
+.stt-evp{position:fixed;z-index:80;width:340px;max-height:360px;display:flex;flex-direction:column}
+.stt-evp .inp{margin:2px 2px 6px;flex:none}
+.stt-evp .lst{flex:1;min-height:0;overflow:auto}
+.stt-evp .hd{display:flex;align-items:center;gap:6px;padding:2px 6px 6px 2px;font-size:13px;font-weight:600;color:var(--ink)}
+.stt-evp .bk{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--ink2);flex:none}
+.stt-evp .bk:hover{background:var(--panel3)}
+.stt-evp .loc{padding:8px 10px 2px;font-size:11.5px;color:var(--muted)}
+.stt-evp .mi.off{cursor:default;color:var(--muted)}
+.stt-evp .mi.off:hover{background:none;color:var(--muted)}
+.stt-evp .mi.more{justify-content:center;color:var(--blue)}
+.stt-evp .tip{padding:6px 10px;font-size:12px;color:var(--muted)}
+
+/* ---- 原文编辑（Studio 表格页「编辑原文」） ---- */
+.fl-ptb{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.fl-pb{flex:1;min-height:0;overflow:auto;padding:14px 16px}
+.stt-raw{flex:1;min-height:0;flex-direction:column;display:flex}
+/* CodeMirror 按设计稿 .fl-ed 的样子：等宽 12.3px、行高 1.85、左侧行号栏 */
+.fl-ed-cm{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff}
+.fl-ed-cm .cm-editor{font-family:var(--mono);font-size:12.3px;line-height:1.85;color:var(--ink2)}
+.fl-ed-cm .cm-editor.cm-focused{outline:none}
+.fl-ed-cm .cm-scroller{font-family:var(--mono);line-height:1.85}
+.fl-ed-cm .cm-gutters{background:var(--panel2);color:var(--muted);border-right:1px solid var(--line)}
+.fl-ed-cm .cm-lineNumbers .cm-gutterElement{min-width:43px;padding:0 8px 0 0;text-align:right}
+.fl-ed-cm .cm-content{padding:8px 0}
+.fl-ed-cm .cm-line{padding:0 12px}
+.fl-ed-cm .cm-activeLine{background:#EEF4FF;box-shadow:inset 2px 0 0 var(--blue)}
+.fl-ed-cm .cm-activeLineGutter{background:var(--panel2)}
+.fl-ed-cm.ro{opacity:.7}
+.stt-evc{display:flex;align-items:center;gap:6px;height:28px;border:1px solid #DCE6F5;background:#F2F6FD;border-radius:7px;padding:0 7px;font-size:12px;color:#3A5A8C;white-space:nowrap;overflow:hidden;cursor:help}
+.stt-evc.ok{border-color:#DCE6F5}
+/* ER 视图（包选用的内核视图 er_view） */
+.sd-er{position:absolute;inset:0;overflow:auto;padding:12px}
+.sd-er svg{display:block;margin:0 auto}
+.sd-er text{font-size:11.5px;fill:var(--ink2)}
+.sd-er .tn{font-size:12.5px;font-weight:650;fill:var(--ink)}
+.sd-er .k{fill:var(--ink3);font-family:var(--mono);font-size:10.5px}
+.sd-er .lb{font-size:11px;fill:var(--ink3);paint-order:stroke;stroke:#F7F9FD;stroke-width:4px;stroke-linejoin:round}
+.sd-er .tb{cursor:pointer}
+.sd-er .tb:hover rect:first-of-type{stroke:var(--blue)}
+.sd-er-zoom{position:absolute;right:14px;bottom:14px;background:rgba(255,255,255,.94);border:1px solid var(--line);border-radius:10px;padding:4px 6px;box-shadow:var(--sh-soft)}
+.sd-er-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.stt-src{cursor:pointer}.stt-src:hover{border-color:var(--blue3);color:var(--blue2)}
+.stt-sort{cursor:pointer;white-space:nowrap;user-select:none}.stt-sort svg{vertical-align:-1px;margin-left:3px}.stt-time{white-space:nowrap}
+.stt-own{max-width:92px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.stt-flb{display:inline-grid;place-items:center;width:20px;height:20px;margin-left:4px;vertical-align:-5px;border:0;border-radius:5px;background:none;color:var(--muted);cursor:pointer}
+.stt-flb:hover{background:var(--panel3);color:var(--ink2)}.stt-flb.on{color:var(--blue)}
+.stt-sort .stt-flb svg{margin-left:0}
+.stt-flp{position:fixed;z-index:80;display:flex;flex-direction:column;gap:8px;padding:10px;min-width:0}
+.stt-flo{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow:auto;padding:2px}
+.stt-fld{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink3)}.stt-fld .inp{flex:1}
+.stt-flf{display:flex;justify-content:flex-end;gap:6px}
+.stt-src.missing{opacity:.55;color:var(--muted)}
+.stt-source-editor{margin-top:6px}
+.stt-source-editor summary{display:flex;align-items:center;gap:6px;width:max-content;min-height:28px;padding:3px 7px;border-radius:6px;color:var(--blue2);cursor:pointer;list-style:none}
+.stt-source-editor summary::-webkit-details-marker{display:none}
+.stt-source-editor summary:hover{background:var(--panel3)}
+.stt-source-editor summary:focus-visible{outline:2px solid var(--blue3);outline-offset:2px}
+.stt-section-area textarea{height:auto;min-height:64px;max-height:60vh;overflow-y:hidden;resize:vertical}
+/* Fixed-release upstream source preview. Native dialog owns focus and dismissal. */
+.stt-upstream-dialog { width: min(860px, 90vw); max-height: 85vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 20px; color: var(--ink); background: var(--bg); }
+.stt-upstream-dialog:modal { overscroll-behavior: contain; }
+.stt-upstream-dialog::backdrop { background: rgb(0 0 0 / 35%); overflow: hidden; overscroll-behavior: contain; }
+.stt-upstream-dialog h1 { font-size: 18px; margin: 0; }
+.stt-upstream-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }

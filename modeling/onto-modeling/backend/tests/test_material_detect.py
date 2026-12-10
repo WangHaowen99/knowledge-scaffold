@@ -7,18 +7,26 @@ from pathlib import Path
 import openpyxl
 import pytest
 
+from app import config
+from app.api import deps
 from app.services import material_detect
 from app.services.material_detect import classify_sheet
 from app.services.workspace import WorkspaceManager
 
 
 @pytest.fixture()
-def manager(tmp_path: Path) -> WorkspaceManager:
+def manager(tmp_path: Path, monkeypatch) -> WorkspaceManager:
+    # 上传 Excel 后像多源连接器那样转出文本版（Sheet 范围在那个提交里存下，ADR-0096）
+    from tests.test_schema_sheet_selection import GatewayManager
+
     assets = tmp_path / "assets"
     (assets / "workspace-toolkit" / "templates").mkdir(parents=True)
     (assets / "workspace-rules.md").write_text("# rules", encoding="utf-8")
     (assets / "resource-template" / "others").mkdir(parents=True)
-    return WorkspaceManager(tmp_path / "data", assets)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    instance = GatewayManager(tmp_path / "data", assets)
+    monkeypatch.setattr(deps, "workspaces", instance)
+    return instance
 
 
 def _xlsx(sheets: dict[str, list[list]], merge: str = "") -> bytes:
@@ -58,6 +66,7 @@ TERM_ROWS = [["术语", "别名", "释义"], ["订单", "单据", "客户提交�
         ("清单", [["api", "service", "param"], ["", "", "name"]], True, "document"),
         ("dup", [["id", "id", "name"]], False, "document"),
         ("__说明__", [["本文件说明"]], False, "meta"),
+        # 名字像说明页、表头却是数据表的，按数据表算（不能把真正的表当封面丢掉）
         ("总览", ORDER_ROWS, False, "table"),
         ("blank", [[None, None]], False, "empty"),
     ],
@@ -181,10 +190,11 @@ def test_schema_candidates_lists_untagged_data_tables(manager: WorkspaceManager)
         capture_output=True,
     )
     subprocess.run(  # NOSONAR(S4721)
-        ["git", "commit", "-m", "test: add legacy resources"],
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "test: add legacy resources"],
         cwd=root,
         check=True,
         capture_output=True,
     )
+
     manager.set_resource_directive(pid, "resource/excel/orders.xlsx", "schema")
     assert manager.schema_candidates(pid) == {}

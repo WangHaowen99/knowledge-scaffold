@@ -14,25 +14,44 @@ dispatching command 会在你 prompt 顶部注入 `# 已沉淀业务知识（自
 - `SUMMARY_PATHS`: paths to flowchart summary files in `ontology/diagrams-summary/`，**may be empty or absent** when the caller chose to extract from research reports alone.
 - `PAIRED_EXCEL_PATHS` (optional): same-name Excel supplements in `ontology/excel/`; these are provenance paths for `EXCEL_CONTEXT`.
 - `EXCEL_CONTEXT` (optional): markdown exported from the paired Excel 补充表. Treat it as detail for the same-name flowchart, not as a standalone global source.
-- `TABLE_HEADERS` (optional): JSON `{Sheet 名: [表头列]}` from schema materials and uploaded evaluation data tables. When present, it is the only source of table names and column names — do not take them from data-dictionary documents or reports.
-- `TABLE_PROFILE` (optional): JSON from `check_eval_data.py --profile`, giving each column's value-kind counts (`kinds`: integer / decimal / zero_padded / boolean / boolean_short / date / text), `empty`, `long_integers`, `short_booleans`, `binary01`, `source_type` (the table's own type-description row, if any) and `inferred`. It contains counts only, never cell values. When present, it is the evidence for the 类型 column (see the type rules in Step 2).
+- `TABLE_HEADERS_FILE` (optional): path of the JSON file written by `table_profile.py --headers` (`{"tables": {Sheet 名: [表头列]}, "missing_text": [...]}`, from schema materials). Read the file yourself before extracting (one column per line; read it in parts when it is long) — its `tables` is what this document calls `TABLE_HEADERS`; `（无）` or absent means `TABLE_HEADERS` is empty. When present, it is the only source of table names and column names — copy them from the file verbatim, do not take them from data-dictionary documents, reports or any header list quoted elsewhere in the prompt. `missing_text` lists schema materials that have no text version yet: treat them as unread and never open their originals. `foreign_keys` (only when the project has data-source materials, ADR-0104) lists relations read from the database: `basis: declared` is a foreign key declared in the database, `basis: inferred` is guessed from column names.
+- `TABLE_PROFILE` (optional): JSON from `table_profile.py --profile`, giving each column's value-kind counts (`kinds`: integer / decimal / zero_padded / boolean / boolean_short / date / text), `empty`, `long_integers`, `short_booleans`, `binary01`, `source_type` (the table's own type-description row, if any) and `inferred`. It contains counts only, never cell values. When present, it is the evidence for the 类型 column (see the type rules in Step 2).
 - `REPORT_PATHS` (optional): paths to research report files. When `SUMMARY_PATHS` is empty, these become the **primary source** instead of supplementary context.
 - `OBJECTS_DIR`: target directory for object docs (e.g. `ontology/object/`)
 - `TEMPLATES_DIR`: path to templates directory (e.g. `.claude/templates/`)
 - `EXISTING_FILES` (optional): comma-separated filenames to skip (incremental mode)
 - `补充提取目标` (optional): only extract these specific names
+- `SCHEMA_MODE` (optional): 项目的对象来源。`schema` = 一张表一个对象，对象已由程序生成；`free` 或缺省 = 对象从业务资料来，表只当证据。
+- `GENERATED_FILES` (only when `SCHEMA_MODE: schema`): 程序这次生成的对象文件，逗号分隔。
 
 **At least one of `SUMMARY_PATHS` / `REPORT_PATHS` is guaranteed to be non-empty** — if both are empty or missing, stop and report the ambiguity rather than inventing objects.
+
+## schema 模式（`SCHEMA_MODE: schema`）
+
+对象已由程序按表生成：一张表一个对象，一列一个属性，数据来源、英文名称、类型、主键、外键关系都已填好。你只补 `GENERATED_FILES` 里的占位，不做下面 Step 2 的提取：
+- 每个 `{待填写…}` 换成源材料里的说法：对象描述、中文名称、描述、属性别名、关系名。占位里带了表注释、列注释的，以它为主要依据。布尔列写明取值含义（如 `取值：1=是 / 0=否`）。对象别名可以在表名后面追加。源材料里找不到依据的，中文名称按列名直译，描述写「无」，列进注意事项。
+- 不新增、不删除对象文件，不删属性行，不改「数据来源」「英文名称」，不改主键和类型。主键全是「否」的对象，在能唯一标识一行的真实列上标「是」。类型与源材料矛盾时不改，列进注意事项。
+- 表里没有、要由操作算出来的属性可以加一行，必须带「派生」标签（见下方 Step 2 的派生标记）。
+- 资料里提到、表里没有的对象不建，列进注意事项。
+- 关系名照下方 Step 2 的关系名规则写；同一对对象之间有多个外键时用不同的谓词。
+- 返回摘要同 Step 3，「新增对象」写补完的文件。
+
+## 两条硬规则（两种模式都适用）
+
+- **操作的产出写进操作的「输出」，不建对象。** 操作算出来的结果（如预警、评分结果、判定结论、汇总清单）不是对象，由提取操作写进该操作的「输出」。没有数据表、又出现在某个操作「输出」里的对象，规则检查报「中间态对象」。
+- **算出来的属性加「派生」标签，写明由哪个操作写入。** 「属性规则」写 `派生：由 [[操作名]] 写入`。只写「派生」不写操作、或链接的不是操作，规则检查报「派生标签」。
 
 ## Step 1: Read inputs
 
 Read every file in whichever of SUMMARY_PATHS / REPORT_PATHS is non-empty.
-Read `EXCEL_CONTEXT` when present. Do not read `.xlsx` files directly; their content is already exported into `EXCEL_CONTEXT`.
+Read `EXCEL_CONTEXT` when present, and the file at `TABLE_HEADERS_FILE` when it is a path. Do not read `.xlsx` files directly; their content is already exported into `EXCEL_CONTEXT` and `TABLE_HEADERS_FILE`.
 
 Identify candidate business objects by analyzing:
 - **From flowchart summaries (when present):** data entities referenced in flowchart nodes (nouns that represent business data); input/output parameters in start/end nodes; objects referenced in operation descriptions and decision conditions; entities that appear across multiple flowcharts.
 - **From Excel 补充表 (when present):** Excel 中同名流程的「业务活动」行 is detail for the matching flowchart node. Extract objects, fields, state values, business rules, formulas, units, and input/output data mentioned in the row columns. If an Excel row expands a flowchart activity, use it to enrich the object attributes rather than creating a separate object for the row itself.
 - **From research reports (always consulted when present; primary when summaries are empty):** bolded names in 核心业务对象候选, entities mentioned in 详细信息, nouns that recur across multiple sections. 报告「业务项清单」里分类为 `操作` / `规则` / `指标` 的条目**不是对象候选**——它们分别由 `extract-operation-agent` 与 `rule-metric-extraction-agent` 写入各自目录。
+
+对象只从上面这些业务资料里来。`TABLE_HEADERS` 里的表只当证据：能对上某个业务对象的表，写进这个对象的「数据来源」；对不上任何业务对象的表不建对象，列进注意事项。
 
 If multiple sources mention the same object, consolidate using the most detailed description.
 When flowchart summary and Excel supplement conflict, prefer the flowchart for process identity and record the Excel detail as an assumption/attention item in the return summary.
@@ -60,7 +79,7 @@ Write `OBJECTS_DIR/{名称}.md`:
 {English name}
 
 # 数据来源
-{该对象对应的真实数据表名（schema 表格资料或评测数据源上传的数据表（`.ontology-state/eval-data/`）里的 Sheet 名，逐字相同）；纯概念对象填'无'}
+{该对象对应的真实数据表名（schema 表格资料里的 Sheet 名，逐字相同）；纯概念对象填'无'}
 
 # 对象属性清单
 | 中文名称 | 英文名称 | 描述 | 主键 | 类型 | 属性别名 | 属性规则 |
@@ -85,7 +104,7 @@ Rules:
   首行只写表名本身（如 `T_ORDER` 就写 T_ORDER，不写"数据库表 `T_ORDER` 的…列"这种句子，
   否则整句会被当成表名），说明另起一行以 `> ` 开头；一个对象只声明一张表。
 - **英文名称 = 真实列名**（`TABLE_HEADERS` 非空时为硬约束）：对象声明了「数据来源」表时，从库里直接读取的属性，英文名称必须逐字等于该表在 `TABLE_HEADERS` 里的某一列；不得另起一个英文名、再把真实列名放进「属性别名」。表里没有的属性只允许两种：operation 计算得到的按下方派生标记写；取自规程、文档的常量在「属性规则」里注明 `非库字段`。数据字典类文档与 `TABLE_HEADERS` 冲突时以 `TABLE_HEADERS` 为准，并在返回摘要的注意事项里列出冲突。
-- **英文名称的字符集**：只用字母、数字、下划线、汉字，不以数字开头（不含空格、短横线、点号等），不超过 80 字符——它是图节点的属性名与知识包的字段 key，已声明数据表的对象不合规会拦下整轮图评测。真实列名本身不合规时照写，并在返回摘要的注意事项里列出。
+- **英文名称的字符集**：只用字母、数字、下划线、汉字，不以数字开头（不含空格、短横线、点号等），不超过 80 字符——它是图节点的属性名与知识包的字段 key，已声明数据表的对象不合规会在图模式导入时拦下整轮。真实列名本身不合规时照写，并在返回摘要的注意事项里列出。
 - **类型**：每个属性只填一个，取自 `字符串 / 整数 / 小数 / 布尔 / 日期 / 枚举 / 对象引用`；不要把候选列表
   （如 `字符串/整型/布尔`）原样抄进单元格，也不要留空或填占位——规则检查报「类型非法」，整份对象不通过。
   类型要有依据，**不能因为拿不准就填字符串**：
@@ -104,17 +123,19 @@ Rules:
      列出冲突，由主调命令交用户裁决，不要改成字符串来回避冲突。
 - 已确认对象里存量的 `数字`、`字符串` 类型不要自动改写：修正已确认文档走主调命令的候选修订流程。
 - Use `[[]]` only for related objects that will also be extracted (or in EXISTING_FILES)
-- If no relationships, omit 关联对象 section
+- 保留 `# 关联对象` 章节；没有已确认关系时正文写“无”。不要省略章节、留下 TODO 或为填满章节虚构关系。尚待业务确认的关系仅在注意事项列出，不能作为已确认关系声明。
 - **「关联对象」每条关系都要写出关联字段**：括注按关系方向写「源对象字段 → 目标对象字段」，
   字段名用两端属性清单的**英文名称**（即 `TABLE_HEADERS` 里的真实列名），不写中文名。
   1. 两端对象的「数据来源」是**同一张表**时不写括注（图导入按同一数据行关联，写了括注反而会
      改成按字段值匹配）；
   2. **跨表关系必须写括注**：少了它只有在两端恰好存在同名的单字段主键时才能靠猜连上，否则整条
-     关系被丢弃——发布包的关系表与数据评测的图导入都会报「找不到关联字段」，这条关系不导入，涉及它的评测问题查不到关联数据；
+     关系被丢弃——发布包的关系表与图模式导入都会报「找不到关联字段」，这条关系不导入，涉及它的问答查不到关联数据；
   3. 同一条关系在两端对象里各写一次时，有一端写出括注即可，另一端会按它补齐；两端都写则必须是
      同一对字段、同一方向，不一致整条不导出；
   4. 关联字段通常是一端的主键 + 另一端指向它的外键列：先在 `TABLE_HEADERS` 两张表的列里找这
      一对列，**不要默认两端同名**，不同名才是常态（如 `lead_event_id` → `source_lead_id`）；
+     `TABLE_HEADERS_FILE` 里有 `foreign_keys` 时先查它：两端的表都有 `declared` 的外键就直接用它的列写括注
+     （方向「外键表的列 → 引用表的列」）；只有 `inferred` 的照样写上，但要在注意事项里列出，请用户确认；
   5. 括注里的字段必须出现在该端的属性清单里（存储属性，不是派生/非库字段）。两张表里确实找不到
      可用的关联字段时**不要臆造**：保留 `{待确认：未找到关联字段}`，并在返回摘要的注意事项里
      列出（关系 + 你认为缺哪一列），由主调命令交用户裁决；

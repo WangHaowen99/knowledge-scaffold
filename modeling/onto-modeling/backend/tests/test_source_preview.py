@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import conversion_samples as samples
 from app import config
+from app.api import deps
 from app.main import app
-from app.routers import projects
 from app.services import auth, source_preview, studio
 from app.services.toolkit import source_extract
 from app.services.workspace import WorkspaceManager
@@ -33,8 +34,26 @@ def write_docx(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     document = f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>'
     with zipfile.ZipFile(path, "w") as archive:
+        # 本分支：包结构写全，网关的转换器才打得开（ADR-0093）
+        archive.writestr("[Content_Types].xml", CONTENT_TYPES)
+        archive.writestr("_rels/.rels", RELS)
         archive.writestr("word/document.xml", document)
+    # 本分支：资料区里的 Word 由多源连接器转成带原件锚点的文本版，主服务只读它（ADR-0076、ADR-0093）；
+    # 测试里没有网关，用同一个转换器写文本版
+    parts = path.parts
+    if "resource" in parts:
+        at = len(parts) - 1 - parts[::-1].index("resource")
+        samples.write_text_version(Path(*parts[:at]), "/".join(parts[at:]))
     return path
+
+
+CONTENT_TYPES = ('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                 '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                 '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument'
+                 '.wordprocessingml.document.main+xml"/></Types>')
+RELS = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
+        'officeDocument" Target="word/document.xml"/></Relationships>')
 
 
 @pytest.fixture()
@@ -89,6 +108,18 @@ def test_text_lines_and_window_around_anchor(tmp_path: Path, monkeypatch):
     assert result["total"] == 20
 
 
+def test_text_line_range_anchor_finds_all_lines_and_context(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(source_preview, "WINDOW", 8)
+    monkeypatch.setattr(source_preview, "CONTEXT_BEFORE", 2)
+    text = tmp_path / "合成资料.md"
+    text.write_text("\n".join(f"合成第 {n} 行" for n in range(1, 21)), encoding="utf-8")
+    result = source_preview.preview(text, "L12-L15")
+    assert result["anchor_found"] is True
+    assert [segment["anchor"] for segment in result["segments"]] == [
+        "L10", "L11", "L12", "L13", "L14", "L15", "L16", "L17",
+    ]
+
+
 def test_long_segment_is_truncated(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(source_preview, "MAX_TEXT", 10)
     text = tmp_path / "长段.txt"
@@ -122,7 +153,7 @@ def test_broken_docx_is_unavailable_not_error(tmp_path: Path):
 
 def test_route_previews_and_reports_missing_file(tmp_path: Path, monkeypatch):
     workspaces = WorkspaceManager(tmp_path / "data", tmp_path / "assets")
-    monkeypatch.setattr(projects, "workspaces", workspaces)
+    monkeypatch.setattr(deps, "workspaces", workspaces)
     monkeypatch.setattr(auth, "ENABLED", False)
     meta = workspaces.create_project("synthetic-source")
     root = workspaces.project_root(meta["id"])
@@ -130,14 +161,14 @@ def test_route_previews_and_reports_missing_file(tmp_path: Path, monkeypatch):
     client = TestClient(app)
 
     ok = client.get(
-        f"/api/projects/{meta['id']}/source-preview",
+        f"/api/v1/projects/{meta['id']}/resources/source-preview",
         params={"path": "resource/others/合成规则.docx", "anchor": "p:1"},
     )
     assert ok.status_code == 200
     assert ok.json()["anchor_found"] is True
 
     missing = client.get(
-        f"/api/projects/{meta['id']}/source-preview",
+        f"/api/v1/projects/{meta['id']}/resources/source-preview",
         params={"path": "resource/others/已删除.docx", "anchor": "p:1"},
     )
     assert missing.status_code == 404

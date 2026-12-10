@@ -15,6 +15,8 @@ from artifact_process_policy import child_environment
 @pytest.fixture
 def scripts(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(config.ASSETS_DIR) / 'workspace-toolkit/scripts'))
+    # trace_inputs 随场景模拟拆进了 trace 包（B4c）：单独跑这个文件时也要找得到，不靠别的用例先导入过
+    monkeypatch.syspath_prepend(str(Path(config.ASSETS_DIR) / 'packs/trace/scripts'))
     return importlib.import_module('trace_inputs'), importlib.import_module('source_extract')
 
 
@@ -65,6 +67,36 @@ def test_trace_never_silently_skips_lines(tmp_path, scripts, line):
     trace, _ = scripts
     path = scenario_file(tmp_path)
     path.write_text(path.read_text(encoding='utf-8').replace('  - `数量` = `0`', line), encoding='utf-8')
+    with pytest.raises(ValueError):
+        trace.parse_source(path)
+
+
+@pytest.mark.parametrize('input_block', ['{}', '\n  {}', '`{}`'])
+def test_trace_preserves_explicit_empty_input_object(tmp_path, scripts, input_block):
+    trace, _ = scripts
+    path = tmp_path / 'empty-input.md'
+    path.write_text('# 测试场景：operation_demo\n\n## 场景 1：未提供字段\n\n'
+                    f'- **输入**：{input_block}\n- **预期路径**：拒绝\n- **数据来源**：合成输入\n',
+                    encoding='utf-8')
+    payload = trace.parse_source(path)
+    assert payload['scenarios'][0]['inputs'] == {}
+    assert trace.verify(path, payload) == payload
+    result = {'scenario_id': '1', 'source_sha256': payload['source_sha256'], 'initial_inputs': {}}
+    trace.verify_results(payload, [result])
+    for changed in (None, {'value': None}, {'value': ''}, {'value': 0}):
+        with pytest.raises(ValueError, match='实际初始输入不一致'):
+            trace.verify_results(payload, [{**result, 'initial_inputs': changed}])
+
+
+@pytest.mark.parametrize('input_block', ['', '\n', '{}\n  - `value` = `0`',
+                                        '{"value": null}', '[]', '{} ignored',
+                                        '{}\n- **输入**：{}'])
+def test_trace_rejects_ambiguous_or_mixed_empty_input(tmp_path, scripts, input_block):
+    trace, _ = scripts
+    path = tmp_path / 'invalid-input.md'
+    path.write_text('# 测试场景：operation_demo\n\n## 场景 1：未提供字段\n\n'
+                    f'- **输入**：{input_block}\n- **预期路径**：拒绝\n- **数据来源**：合成输入\n',
+                    encoding='utf-8')
     with pytest.raises(ValueError):
         trace.parse_source(path)
 
@@ -171,6 +203,17 @@ def test_archive_runtime_errors_are_unverifiable(tmp_path, scripts, monkeypatch,
     assert error_type.__name__ in result['reason']
 
 
+def test_line_range_anchor_joins_lines_in_range(tmp_path, scripts):
+    _, source = scripts
+    path = tmp_path / 'notes.md'
+    path.write_text('第一行\n\n第三行 RULE-01\n第四行\n第五行\n', encoding='utf-8')
+    result = source.extract(path)
+    assert source.located_text(result, 'L2-L4') == '第三行 RULE-01\n第四行'
+    assert source.located_text(result, 'L3-4') == '第三行 RULE-01\n第四行'
+    with pytest.raises(ValueError, match='锚点不存在'):
+        source.located_text(result, 'L7-L9')
+
+
 @pytest.mark.parametrize('name,data', [('bad.docx', b'not a zip'), ('bad.txt', b'\xff'),
                                       ('empty.txt', b''), ('unsupported.bin', b'RULE-01')])
 def test_bad_sources_are_unverifiable(tmp_path, scripts, name, data):
@@ -188,6 +231,22 @@ def test_docx_cell_paragraphs_do_not_merge_rule_ids(tmp_path, scripts):
     docx(path, '<w:p><w:r><w:t>RULE-01</w:t></w:r></w:p>'
                '<w:p><w:r><w:t>RULE-02</w:t></w:r></w:p>')
     assert source.located_text(source.extract(path), 'table:1/row:1/cell:1') == 'RULE-01\nRULE-02'
+
+
+def test_source_cli_inclusive_range_and_missing_anchor(tmp_path, scripts):
+    import subprocess
+    import sys
+    _, source = scripts
+    path = tmp_path / 'source.txt'
+    path.write_text('synthetic first\nsynthetic second\nsynthetic third\n', encoding='utf-8')
+    for anchor, code, expected in [('L2-L3', 0, ['L2', 'L3']), ('L9', 2, [])]:
+        process = subprocess.run([sys.executable, '-I', source.__file__, str(path), '--anchor', anchor],
+                                 capture_output=True, timeout=30, cwd=tmp_path, env=child_environment(tmp_path), shell=False)
+        result = json.loads(process.stdout.decode('utf-8'))
+        assert process.returncode == code, process.stderr
+        assert [segment['anchor'] for segment in result['segments']] == expected
+        assert result['anchor_found'] is bool(expected)
+        assert result['status'] == ('ok' if expected else 'unverifiable')
 
 
 def test_source_cli_long_segment_continuation_is_lossless(tmp_path, scripts):
@@ -233,8 +292,9 @@ def test_utf8_cli_in_isolated_ascii_environment(tmp_path, scripts):
     import subprocess
     import sys
     trace, source = scripts
-    path = tmp_path / '说明.docx'
-    docx(path)
+    # 命令行只读文本（F4b：Word、PDF 这类原件读多源连接器转出的文本版），用一份中文 md 测输出编码
+    path = tmp_path / '说明.md'
+    path.write_text('合成说明：门店每天提交补货申请。\n', encoding='utf-8')
     for module, args in [(source, [str(path)]), (trace, [str(scenario_file(tmp_path))])]:
         env = child_environment(tmp_path)
         env['PYTHONIOENCODING'] = 'ascii'
@@ -256,3 +316,97 @@ def test_source_limits_never_return_partial_success(tmp_path, scripts, monkeypat
     assert source.extract(path)['status'] == 'unverifiable'
     monkeypatch.setattr(source, 'MAX_BYTES', 1)
     assert source.extract(path)['status'] == 'unverifiable'
+
+
+# ---------------------------------------------------------------------------
+# 资料区里的原件读带原件锚点的文本版（ADR-0076、ADR-0093）：段和锚点与直接读原件一致，不解析原件
+# ---------------------------------------------------------------------------
+
+def _word_with_gaps(path):
+    import docx as python_docx
+
+    document = python_docx.Document()
+    document.add_heading('合成规则', level=1)
+    document.add_paragraph('')
+    document.add_paragraph('退款 RULE-01 超过 30 天不退')
+    grid = document.add_table(rows=3, cols=3)
+    grid.cell(0, 0).text, grid.cell(0, 1).text, grid.cell(0, 2).text = '编号', '说明', '上限'
+    grid.cell(2, 0).text, grid.cell(2, 2).text = 'ITEM-01', '96'
+    document.add_paragraph('- 列表行')
+    document.save(path)
+
+
+def _sheet_with_gaps(path):
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = '规则'
+    sheet['B2'], sheet['C2'] = '编号', '说明'
+    sheet['B4'], sheet['C4'] = 'ITEM-01', 'RULE-01'
+    sheet.merge_cells('C4:D4')
+    book.create_sheet('备注')['A1'] = '合成备注'
+    book.save(path)
+
+
+@pytest.mark.parametrize('suffix,build', [('docx', _word_with_gaps), ('xlsx', _sheet_with_gaps)])
+def test_workspace_original_reads_text_version_with_same_anchors(tmp_path, scripts, monkeypatch, suffix, build):
+    import conversion_samples as samples
+
+    _, source = scripts
+    loose = tmp_path / f'loose.{suffix}'
+    build(loose)
+    direct = source.extract(loose)                          # 资料区外：照 develop 直接读
+    root = tmp_path / 'ws'
+    material = root / 'resource' / 'others' / f'合成.{suffix}'
+    material.parent.mkdir(parents=True)
+    material.write_bytes(loose.read_bytes())
+    assert samples.write_text_version(root, f'resource/others/合成.{suffix}')
+
+    def no_parse(*_args, **_kwargs):
+        raise AssertionError('资料区里的原件不解析')
+
+    monkeypatch.setattr(source, '_extract_docx', no_parse)
+    monkeypatch.setattr(source, '_extract_xlsx', no_parse)
+    via_text = source.extract(material)
+    assert via_text['status'] == 'ok', via_text.get('reason')
+    assert via_text['source_sha256'] == direct['source_sha256']
+    assert [s['anchor'] for s in via_text['segments']] == [s['anchor'] for s in direct['segments']]
+    assert [s['text'] for s in via_text['segments']] == [s['text'] for s in direct['segments']]
+    if suffix == 'xlsx':
+        assert via_text['merges'] == {'规则': ['C4:D4']}
+        assert source.located_text(via_text, 'sheet:规则!B4') == 'ITEM-01'
+    else:
+        assert source.located_text(via_text, 'table:1/row:3/cell:1') == 'ITEM-01'
+
+
+def test_workspace_original_without_current_text_version_is_unverifiable(tmp_path, scripts):
+    import conversion_samples as samples
+
+    _, source = scripts
+    material = tmp_path / 'ws' / 'resource' / 'others' / '合成.docx'
+    material.parent.mkdir(parents=True)
+    docx(material)
+    missing = source.extract(material)
+    assert missing['status'] == 'unverifiable' and '还没有文本版' in missing['reason']
+    samples.write_text_version(tmp_path / 'ws', 'resource/others/合成.docx')
+    assert source.extract(material)['status'] == 'ok'
+    docx(material, '<w:p><w:r><w:t>ITEM-02</w:t></w:r></w:p>')    # 原件改了、文本版还是旧的
+    stale = source.extract(material)
+    assert stale['status'] == 'unverifiable' and '不是这一版原件转的' in stale['reason']
+
+
+def test_pdf_text_version_gives_page_anchors(tmp_path, scripts):
+    _, source = scripts
+    root = tmp_path / 'ws'
+    material = root / 'resource' / 'others' / '手册.pdf'
+    material.parent.mkdir(parents=True)
+    material.write_bytes(b'%PDF-1.4 synthetic')
+    sha = hashlib.sha256(material.read_bytes()).hexdigest()[:16]
+    text = root / 'resource' / 'text' / 'others' / '手册.pdf.md'
+    text.parent.mkdir(parents=True)
+    text.write_text(f'<!-- onto:text source="手册.pdf" sha256="{sha}" converter="convert-pdf@test" -->\n\n'
+                    '<!-- 第 1 页 -->\n合成手册\n\n<!-- 第 2 页 -->\n退款 RULE-01\n超过 30 天不退\n', encoding='utf-8')
+    result = source.extract(material)
+    assert result['status'] == 'ok'
+    assert source.located_text(result, 'page:2') == '退款 RULE-01\n超过 30 天不退'

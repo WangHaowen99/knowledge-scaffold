@@ -10,10 +10,9 @@ object / operation / rule / metric / script 五元组（ADR-0004）。
 
 ## Step 0: 前置检查
 
-1. `python3 .claude/scripts/state_helper.py check-lock extract-rule-metric`
+1. `python3 .claude/scripts/state_helper.py begin extract-rule-metric rule-metric`
 2. 前置产物：`ontology/operation/`（或旧 `ontology/logic/`）至少有一个非 index 文档；
-   否则提示先运行 `/ontology-extract-operation`，stop。
-3. `python3 .claude/scripts/state_helper.py acquire extract-rule-metric rule-metric`
+   否则提示先运行 `/ontology-extract-operation`，`release extract-rule-metric` 后 stop。
 
 ## 业务知识识别（贯穿整个命令）
 
@@ -37,21 +36,16 @@ METRIC_TEMPLATE=.claude/templates/metric-template.md
 Wait for the agent to return a JSON summary:
 `{"rules": [名称列表], "metrics": [名称列表], "backlinks_added": 数量, "skipped": [说明]}`
 
-## Step 2: 呈现摘要 + 用户确认
+`skipped` 里因为资料答不了而没抽的（口径、阈值资料没写或几份资料说法不一致，答案会决定规则或指标怎么写），按
+`.claude/INTERACTION_CONVENTIONS.md`「提问规程」登记（落点是对应的规则、指标，还没建的用 `item`）；登记通过后先
+`python3 .claude/scripts/state_helper.py acquire extract-rule-metric confirm` 再弹卡（几题合成一张），回复后
+`acquire extract-rule-metric rule-metric`，照答案补抽，改完 `blueprint.py applied`。其余跳过的只写进小结。
 
-输出：
+## Step 2: 直接提交
 
-```
-规则与指标抽取完成：
-- 规则：{n_rules} 条（{名称，顿号分隔}）
-- 指标：{n_metrics} 个（{名称}）
-- 回链补写：{backlinks_added} 处
-- 跳过：{skipped 摘要，无则省略}
-```
-
-- 回复 **确认** → 进入 Step 3 提交
-- 回复 **删除 名称1,名称2** → 删除指定实体文档及其回链后重新汇总
-- 回复 **取消** → `git checkout -- ontology/ && python3 .claude/scripts/state_helper.py release extract-rule-metric`，stop
+不请用户回复「确认」，陪伴建模和自主构建一样直接进 Step 3：每轮结束自动存成版本，用户要撤回在界面上撤回这一轮。
+抽到的名称写进最后的小结。用户之后在对话里说要删掉哪几条（如「删除 名称1,名称2」）时，`acquire extract-rule-metric rule-metric`，
+删除指定实体文档及其回链后重新汇总、提交；说「取消」时 `git checkout -- ontology/` 后 release。
 
 ## Step 3: 校验并提交
 
@@ -64,7 +58,9 @@ git commit -m "rule-metric: 抽取规则与指标实体"
 python3 .claude/scripts/state_helper.py release extract-rule-metric
 ```
 
-校验存在「错误」级问题时先向用户逐条展示，用户回复 **仍然提交** 才允许提交。
+校验存在「错误」级问题时，先按检查结果修掉能确定改法的，重跑检查后照常提交，不问用户要不要提交（这一轮结束时改动反正会存成版本）；修不了的在小结里用业务话列出（最多 5 项），校验时会再处理。
+
+释放锁后用两三句话小结：抽了多少规则和指标（名称）、回链补了几处、跳过了什么、还有什么要用户定；不列下一步菜单（界面的建议条会给出）。
 
 ## Note
 

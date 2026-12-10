@@ -76,16 +76,27 @@ def pool_env(tmp_path: Path, monkeypatch):
     return manager, created, tmp_path
 
 
-async def _settle(manager: SessionManager, project_id: str):
-    """等连接后台任务跑完。"""
+async def _settle(manager: SessionManager, project_id: str, timeout: float = 10.0):
+    """等连接后台任务跑完：按条件等（负载高时固定几次让步不够），最多 timeout 秒。"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     session = manager.get(project_id)
-    for _ in range(20):
+    while loop.time() < deadline:
+        session = manager.get(project_id) or session
         if session and session.connect_task:
             await session.connect_task
-        await asyncio.sleep(0)
         if session and (session.client is not None or session.state in ("queued", "error")):
             return session
+        await asyncio.sleep(0.01)
     return session
+
+
+async def _until(predicate, timeout: float = 10.0) -> None:
+    """按条件等（驱逐、关闭是另起的任务），等不到就让后面的断言去失败。"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate() and loop.time() < deadline:
+        await asyncio.sleep(0.01)
 
 
 def test_send_connects_and_flushes_prompt(pool_env, tmp_path):
@@ -103,28 +114,37 @@ def test_send_connects_and_flushes_prompt(pool_env, tmp_path):
     asyncio.run(scenario())
 
 
+SCAN = "/ontology-codegen-scan"
+
+
+async def _rejected_scan(manager, project_id, cwd, text=SCAN, match="扫描候选正在运行"):
+    with pytest.raises(SessionError, match=match) as error:
+        await manager.send(project_id, cwd, text)
+    assert error.value.status == 409 and error.value.code == "scan_running"
+
+
 def test_duplicate_codegen_scan_is_rejected_while_running(pool_env, tmp_path):
     manager, _created, _ = pool_env
-    command = "/ontology-codegen-scan"
 
     async def scenario():
         results = await asyncio.gather(
-            manager.send("p1", tmp_path / "w1", command),
-            manager.send("p1", tmp_path / "w1", command),
+            manager.send("p1", tmp_path / "w1", SCAN),
+            manager.send("p1", tmp_path / "w1", SCAN),
             return_exceptions=True,
         )
         rejected = [result for result in results if isinstance(result, SessionError)]
-        assert len(rejected) == 1
-        assert rejected[0].status == 409
+        assert [(error.status, error.code) for error in rejected] == [(409, "scan_running")]
         session = await _settle(manager, "p1")
-        assert session.client.queries == [command]
-        assert [event["text"] for event in session.events if event["type"] == "user_message"] == [command]
+        assert session.client.queries == [SCAN]
+        assert [event["text"] for event in session.events if event["type"] == "user_message"] == [SCAN]
 
+        # 换一种写法、中间插过别的话也算同一次扫描；插话照常收下
         await manager.send("p1", tmp_path / "w1", "补充说明")
-        assert session.client.queries == [command, "补充说明"]
+        await _rejected_scan(manager, "p1", tmp_path / "w1", f"{SCAN} 只看计算类操作")
+        assert manager.next_view("p1", session.conversation_id) is None
         session.set_state("idle")
-        await manager.send("p1", tmp_path / "w1", command)
-        assert session.client.queries == [command, "补充说明", command]
+        await manager.send("p1", tmp_path / "w1", SCAN)
+        assert session.client.queries[-1] == SCAN and session.client.queries.count(SCAN) == 2
         await manager.shutdown()
 
     asyncio.run(scenario())
@@ -132,50 +152,91 @@ def test_duplicate_codegen_scan_is_rejected_while_running(pool_env, tmp_path):
 
 def test_duplicate_codegen_scan_is_rejected_while_queued(pool_env, tmp_path):
     manager, _created, _ = pool_env
-    command = "/ontology-codegen-scan"
 
     async def scenario():
         await manager.send("p1", tmp_path / "w1", "长任务")
         await _settle(manager, "p1")
-        await manager.send("p2", tmp_path / "w2", command)
+        await manager.send("p2", tmp_path / "w2", SCAN)
         queued = manager.get("p2")
         assert queued.state == "queued"
-        with pytest.raises(SessionError, match="正在运行") as error:
-            await manager.send("p2", tmp_path / "w2", command)
-        assert error.value.status == 409
-        assert queued.pending_prompts == [command]
+        await _rejected_scan(manager, "p2", tmp_path / "w2")
+        assert queued.pending_prompts == [SCAN]
+        assert manager.next_view("p2", queued.conversation_id) is None
+        await manager.interrupt("p2")  # 取消排队后可以再发
+        await manager.send("p2", tmp_path / "w2", SCAN)
+        assert manager.get("p2").pending_prompts == [SCAN]
         await manager.shutdown()
 
     asyncio.run(scenario())
 
 
 def test_codegen_scan_waits_for_prior_turn_in_same_session(scripted_env, tmp_path):
+    """前一轮在跑：扫描由平台代存一次，再发被拦下；轮到它才交给引擎，跑的时候再发照样拦。"""
     manager, created, _ = scripted_env
-    command = "/ontology-codegen-scan"
 
     async def scenario():
         await manager.send("p1", tmp_path / "w1", "长任务")
         session = await _settle(manager, "p1")
-        with pytest.raises(SessionError, match="当前任务正在运行") as error:
-            await manager.send("p1", tmp_path / "w1", command)
-        assert error.value.status == 409
+        await manager.send("p1", tmp_path / "w1", SCAN)
         assert session.client.queries == ["长任务"]
+        assert manager.next_view("p1", session.conversation_id)["command"] == SCAN
         assert not session.codegen_scan_active
+        await _rejected_scan(manager, "p1", tmp_path / "w1", match="已经排着一次扫描候选")
 
         await _feed(created[0], _turn_result())
-        assert session.state == "idle"
-        await manager.send("p1", tmp_path / "w1", command)
-        assert session.client.queries == ["长任务", command]
-        with pytest.raises(SessionError, match="扫描候选正在运行"):
-            await manager.send("p1", tmp_path / "w1", command)
+        await _until(lambda: session.client.queries == ["长任务", SCAN])
+        assert session.codegen_scan_active and manager.next_view("p1", session.conversation_id) is None
+        await _rejected_scan(manager, "p1", tmp_path / "w1")
+
+        await _feed(created[0], _turn_result())
+        await _until(lambda: session.state == "idle")
+        assert not session.codegen_scan_active
+        await manager.send("p1", tmp_path / "w1", SCAN)
+        assert session.client.queries == ["长任务", SCAN, SCAN]
         await manager.shutdown()
 
     asyncio.run(scenario())
 
 
-def test_codegen_scan_rejects_prior_turn_queued_for_pool_slot(pool_env, tmp_path):
+def test_command_chained_after_codegen_scan_releases_it(scripted_env, tmp_path):
+    """扫描做完接着跑别的命令：扫描不再占着，再发扫描照常代存。"""
+    manager, created, _ = scripted_env
+
+    async def scenario():
+        await manager.send("p1", tmp_path / "w1", SCAN)
+        session = await _settle(manager, "p1")
+        await manager.send("p1", tmp_path / "w1", "/ontology-validate")
+        await _feed(created[0], _turn_result())
+        await _until(lambda: session.client.queries == [SCAN, "/ontology-validate"] and not session.chaining)
+        assert session.state == "running" and not session.codegen_scan_active
+        await manager.send("p1", tmp_path / "w1", SCAN)
+        assert manager.next_view("p1", session.conversation_id)["command"] == SCAN
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_paused_codegen_scan_does_not_block_a_new_one(scripted_env, tmp_path):
+    """打断后代存的扫描暂停、不会自己开始：空闲时再点扫描照常开始。"""
+    manager, created, _ = scripted_env
+
+    async def scenario():
+        await manager.send("p1", tmp_path / "w1", "长任务")
+        session = await _settle(manager, "p1")
+        await manager.send("p1", tmp_path / "w1", SCAN)
+        await manager.interrupt("p1")
+        await _feed(created[0], _turn_result())
+        await _until(lambda: session.state == "idle")
+        assert manager.next_view("p1", session.conversation_id)["paused"]
+        await manager.send("p1", tmp_path / "w1", SCAN)
+        assert session.client.queries == ["长任务", SCAN] and session.codegen_scan_active
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_codegen_scan_after_turn_queued_for_pool_slot_is_held(pool_env, tmp_path):
     manager, _created, _ = pool_env
-    command = "/ontology-codegen-scan"
 
     async def scenario():
         await manager.send("p1", tmp_path / "w1", "占用会话池")
@@ -183,11 +244,10 @@ def test_codegen_scan_rejects_prior_turn_queued_for_pool_slot(pool_env, tmp_path
         await manager.send("p2", tmp_path / "w2", "排队任务")
         queued = manager.get("p2")
         assert queued.state == "queued"
-        with pytest.raises(SessionError, match="当前任务正在运行") as error:
-            await manager.send("p2", tmp_path / "w2", command)
-        assert error.value.status == 409
-        assert queued.pending_prompts == ["排队任务"]
-        assert not queued.codegen_scan_active
+        await manager.send("p2", tmp_path / "w2", SCAN)
+        assert queued.pending_prompts == ["排队任务"] and not queued.codegen_scan_active
+        assert manager.next_view("p2", queued.conversation_id)["command"] == SCAN
+        await _rejected_scan(manager, "p2", tmp_path / "w2", match="已经排着一次扫描候选")
         await manager.shutdown()
 
     asyncio.run(scenario())
@@ -203,6 +263,7 @@ def test_pool_evicts_oldest_idle_session(pool_env, tmp_path):
 
         await manager.send("p2", tmp_path / "w2", "开始")
         second = await _settle(manager, "p2")
+        await _until(lambda: manager.get("p1") is None and first.client is None)
 
         assert manager.get("p1") is None  # 空闲会话被驱逐让位
         assert first.client is None
@@ -724,10 +785,14 @@ class ScriptedClient(FakeClient):
     def __init__(self, options):
         super().__init__(options)
         self.inbox: asyncio.Queue = asyncio.Queue()
+        # 读循环回来要下一条时为真：此前的消息（含一轮收尾的线程往返）都已处理完
+        self.waiting = False
 
     async def receive_messages(self):
         while True:
+            self.waiting = True
             message = await self.inbox.get()
+            self.waiting = False
             if message is None:  # 放入 None 模拟 CLI 退出、消息流结束
                 return
             yield message
@@ -763,10 +828,10 @@ def _turn_result(origin=None):
 
 
 async def _feed(client, *messages):
+    """放入消息并等读循环处理完：按条件等，一轮收尾要跨几次线程往返，负载高时固定让步次数不够。"""
     for message in messages:
         client.inbox.put_nowait(message)
-    for _ in range(20):
-        await asyncio.sleep(0)
+    await _until(lambda: client.inbox.empty() and client.waiting)
 
 
 async def _running_session(manager, tmp_path):
@@ -858,23 +923,91 @@ def test_stop_turns_idle_even_if_cli_still_running(scripted_env):
     async def scenario():
         session = await _running_session(manager, tmp_path)
         await _feed(created[0], _cli_state("running"))
+        await _until(lambda: session.cli_state == "running")
+        assert session.cli_state == "running"
         await manager.interrupt("p1")
         await _feed(created[0], _turn_result())
+        await _until(lambda: session.state == "idle" and not session.finishing)
         assert created[0].interrupted
-        assert session.state == "idle"
+        assert session.state == "idle" and not session.finishing
+        assert session.cli_state == "running"
 
         await _feed(created[0], _cli_state("idle"), _cli_state("running"))
+        await _until(lambda: session.state == "running")
         assert session.state == "running"
         await manager.shutdown()
 
     asyncio.run(scenario())
 
 
-# ---- 引擎不再有结果时收尾：CLI 退出、长时间无响应（两个引擎共用会话层） ----
+def test_stop_after_result_does_not_wait_for_another_cli_event(scripted_env, tmp_path):
+    """主轮已有结果时，停止后台工作收到应答后不再等第二个 result 或 idle。"""
+    manager, created, _ = scripted_env
+
+    async def scenario():
+        session = await _running_session(manager, tmp_path)
+        try:
+            await _feed(created[0], _cli_state("running"), _turn_result())
+            await _until(lambda: session.awaiting_cli_idle and not session.finishing)
+            assert session.state == "running" and session.awaiting_cli_idle and not session.finishing
+            assert session.turns_in_flight == 0
+
+            await manager.interrupt("p1")
+
+            assert created[0].interrupted
+            assert session.state == "idle" and not session.awaiting_cli_idle
+            assert not session.interrupt_requested
+            assert _states(session) == ["running", "idle"]
+        finally:
+            await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_stop_after_result_cancels_pending_autobuild_handoff(scripted_env, tmp_path, monkeypatch):
+    from app.services.session_host import exec_records
+
+    manager, created, _ = scripted_env
+    cancelled = []
+    monkeypatch.setattr(exec_records, "update",
+                        lambda pid, exec_id, **fields: cancelled.append((pid, exec_id, fields)))
+
+    async def scenario():
+        session = await _running_session(manager, tmp_path)
+        try:
+            await _feed(created[0], _cli_state("running"), _turn_result())
+            await _until(lambda: session.awaiting_cli_idle and not session.finishing)
+            assert session.awaiting_cli_idle and not session.finishing
+            session.autobuild_handoff_exec = "ex-demo"
+
+            await manager.interrupt("p1")
+            await _feed(created[0], _cli_state("idle"))
+            await _until(lambda: session.cli_state == "idle")
+
+            assert session.cli_state == "idle" and session.autobuild_handoff_exec is None
+            assert cancelled == [("p1", "ex-demo", {"autobuild_handoff_pending": False})]
+        finally:
+            await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+# ---- 引擎不再有结果时收尾：CLI 退出、长时间无响应（两个引擎共用会话层，ADR-0097） ----
 
 
 def _session_errors(session):
     return [event for event in session.events if event["type"] == "session_error"]
+
+
+def _returned(session):
+    return [event["payload"]["message_id"] for event in session.events
+            if event["type"] == "message_delivery" and event["payload"]["state"] == "returned"]
+
+
+async def _exit_cli(session, client):
+    """CLI 以退出码 0 退出：消息流结束，等会话层收尾（释放引擎）。"""
+    client.inbox.put_nowait(None)
+    await _until(lambda: session.engine is None)
 
 
 def test_cli_exit_while_running_reports_error(scripted_env):
@@ -883,7 +1016,7 @@ def test_cli_exit_while_running_reports_error(scripted_env):
 
     async def scenario():
         session = await _running_session(manager, tmp_path)
-        await _feed(created[0], None)
+        await _exit_cli(session, created[0])
 
         assert session.state == "error"
         assert session.engine is None
@@ -902,11 +1035,34 @@ def test_cli_exit_while_idle_closes_silently(scripted_env):
         session = await _running_session(manager, tmp_path)
         await _feed(created[0], _turn_result())
         assert session.state == "idle"
-        await _feed(created[0], None)
+        await _exit_cli(session, created[0])
 
         assert session.state == "closed"
         assert session.engine is None
         assert _session_errors(session) == []
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_cli_exit_while_idle_keeps_waiting_step(scripted_env, monkeypatch):
+    """空闲时 CLI 退出同空闲回收（ADR-0089）：停着等下一句的执行不记中断、不出续跑卡。"""
+    manager, created, tmp_path = scripted_env
+    interrupted = []
+
+    def interrupt_exec(session, reason, *, card):
+        interrupted.append(reason)
+        return None, None
+
+    async def scenario():
+        session = await _running_session(manager, tmp_path)
+        await _feed(created[0], _turn_result())
+        monkeypatch.setattr(agent_sessions.turns, "exec_waiting", lambda session: True)
+        monkeypatch.setattr(agent_sessions.turns, "interrupt_exec", interrupt_exec)
+        await _exit_cli(session, created[0])
+
+        assert session.state == "closed"
+        assert interrupted == []
         await manager.shutdown()
 
     asyncio.run(scenario())
@@ -930,6 +1086,7 @@ def test_stalled_session_times_out_and_can_continue(scripted_env, monkeypatch):
         error = _session_errors(session)[-1]
         assert error["reason"] == agent_sessions.STALL_TIMEOUT_REASON
         assert "30 分钟" in error["error"]
+        assert error["error_id"] and "retry" in error["actions"]
 
         await manager.send("p1", tmp_path / "w1", "继续")
         session = await _settle(manager, "p1")
@@ -956,6 +1113,11 @@ def test_only_running_sessions_without_activity_are_stalled(scripted_env, monkey
         assert await manager.reap_stalled() == 0
         session.pending_permissions.clear()
 
+        # 在等资料转成文本：有自己的上限，交给引擎时才起算
+        session.material_wait = object()
+        assert await manager.reap_stalled() == 0
+        session.material_wait = None
+
         # 开关关闭
         monkeypatch.setattr(config, "SESSION_STALL_TIMEOUT_SECONDS", 0)
         assert await manager.reap_stalled() == 0
@@ -973,9 +1135,6 @@ def test_only_running_sessions_without_activity_are_stalled(scripted_env, monkey
     asyncio.run(scenario())
 
 
-# ---- 排队时间不算无响应；出错收尾时提示追加消息；运行时活动刷新计时 ----
-
-
 def test_queue_wait_does_not_count_as_stall(scripted_env, monkeypatch):
     """排队等槽位的时间不算引擎无响应：接上引擎后从零开始计时。"""
     manager, created, tmp_path = scripted_env
@@ -990,12 +1149,55 @@ def test_queue_wait_does_not_count_as_stall(scripted_env, monkeypatch):
 
         await manager.close("p1")
         queued = await _settle(manager, "p2")
+        await _until(lambda: queued.state == "running")
         assert queued.state == "running"
         assert await manager.reap_stalled() == 0
         assert queued.engine is not None
         await manager.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_followups_go_back_to_input_when_cli_exits(scripted_env):
+    """本轮进行中追加的消息随引擎拆除不会再被处理：退回输入框（message.delivery returned），没有追加时不退。"""
+    manager, created, tmp_path = scripted_env
+
+    async def scenario():
+        session = await _running_session(manager, tmp_path)
+        await manager.send("p1", tmp_path / "w1", "追加一条")
+        await _exit_cli(session, created[0])
+
+        assert len(_returned(session)) == 1
+        assert len(_session_errors(session)) == 1
+
+        await manager.send("p1", tmp_path / "w1", "继续")
+        session = await _settle(manager, "p1")
+        await _exit_cli(session, created[1])
+        assert len(_returned(session)) == 1
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_stall_returns_followups(scripted_env, monkeypatch):
+    manager, created, tmp_path = scripted_env
+    monkeypatch.setattr(config, "SESSION_STALL_TIMEOUT_SECONDS", 1800)
+
+    async def scenario():
+        session = await _running_session(manager, tmp_path)
+        await manager.send("p1", tmp_path / "w1", "追加一")
+        await manager.send("p1", tmp_path / "w1", "追加二")
+        session.last_activity = time.time() - 1801
+        assert await manager.reap_stalled() == 1
+
+        assert _session_errors(session)[-1]["reason"] == agent_sessions.STALL_TIMEOUT_REASON
+        assert len(_returned(session)) == 2
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+# ---- develop !568 原断言：出错收尾时注明本轮追加、可能还没处理的消息 ----
 
 
 def test_error_notice_mentions_followups_sent_during_turn(scripted_env):
@@ -1005,7 +1207,7 @@ def test_error_notice_mentions_followups_sent_during_turn(scripted_env):
     async def scenario():
         session = await _running_session(manager, tmp_path)
         await manager.send("p1", tmp_path / "w1", "追加一条")
-        await _feed(created[0], None)
+        await _exit_cli(session, created[0])
 
         error = _session_errors(session)[-1]["error"]
         assert "追加的 1 条消息" in error
@@ -1019,7 +1221,7 @@ def test_error_notice_has_no_followup_hint_without_followups(scripted_env):
 
     async def scenario():
         session = await _running_session(manager, tmp_path)
-        await _feed(created[0], None)
+        await _exit_cli(session, created[0])
 
         assert "追加" not in _session_errors(session)[-1]["error"]
         await manager.shutdown()
@@ -1059,6 +1261,30 @@ def test_runtime_activity_refreshes_stall_clock_without_broadcast(scripted_env, 
 
         assert len(session.events) == before
         assert await manager.reap_stalled() == 0
+        await manager.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_subagent_thinking_beats_do_not_hold_off_stall(scripted_env, monkeypatch):
+    """子代理「思考中」是引擎按时补的节拍，不是运行时的动静：CLI 不再出消息时照样判执行超时。"""
+    manager, created, tmp_path = scripted_env
+    monkeypatch.setattr(config, "SESSION_STALL_TIMEOUT_SECONDS", 1800)
+
+    async def scenario():
+        session = await _running_session(manager, tmp_path)
+        engine = session.engine
+        engine._thinking_every = 0.02
+        engine._subagents["tu-1"] = {"task_id": "task-1", "description": "合成子任务", "agent_type": ""}
+        engine._sub_calls["tu-1"] = {"since": time.time(), "beat": time.monotonic()}
+        await _feed(created[0], SystemMessage(subtype="status", data={}))  # 读循环按新的节拍等下一条
+        session.last_activity = time.time() - 1801
+        first = engine._sub_calls["tu-1"]["beat"]
+        await _until(lambda: engine._sub_calls["tu-1"]["beat"] > first)
+        await asyncio.sleep(0.05)
+
+        assert engine._sub_calls["tu-1"]["beat"] > first
+        assert await manager.reap_stalled() == 1
         await manager.shutdown()
 
     asyncio.run(scenario())

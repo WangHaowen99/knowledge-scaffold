@@ -1,0 +1,31 @@
+/* 版本历史与对比（versions）：设计稿 mr-* 之外产品补的样式 */
+/* 来源「回退」：设计稿没有这一种，取青色，和其他七种区分开 */
+.mr-src.r{background:#E6F7FA;color:#0E7490}
+.vr-menu{position:fixed;z-index:60;min-width:190px}
+.vr-rel{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:6px;background:var(--t50);color:var(--teal);font-size:11px;font-weight:600}
+.vr-sel~.menu{max-height:320px;overflow:auto}
+.vr-more{padding:8px 14px;border-bottom:1px solid var(--line);text-align:center}
+.vr-click{cursor:pointer}
+.vr-click:hover td{background:#FAFCFF}
+.vr-cur td{background:var(--b50)}
+.vr-cur:hover td{background:var(--b50)}
+.vr-ed{min-width:0}
+.vr-file{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--ink2)}
+.vr-file:hover{background:var(--panel2)}
+.vr-pre{font-family:var(--mono);font-size:12px;line-height:1.7;white-space:pre-wrap;word-break:break-word;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px;margin:0}
+.chip.vr-del{text-decoration:line-through;color:var(--ink3)}
+/* 历史时间线（ADR-0094）：标题是「迭代 N」「发布版本 X」；发布版本紫色、有标记的迭代用青绿（develop 是紫、绿） */
+.vr-page .mr-vr .v{font-family:inherit;font-size:13px}
+.mr-vr.vr-tagged .dot{border-color:var(--teal)}
+.mr-vr.vr-release{cursor:default}
+.mr-vr.vr-release:hover{background:transparent}
+.mr-vr.vr-release .dot{border-color:var(--indigo);background:var(--indigo)}
+/* 时间线一行：说明只占一行，全文在悬停 */
+.vr-sum{margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mr-vr .row .btn.icon{margin:-4px -6px -4px 0}
+/* 选中版本的详情：标题行 + 操作，下面「改了什么」 */
+.vr-detail{padding:16px 18px}
+.vr-dh{display:flex;gap:12px;align-items:flex-start}
+.vr-dh h3{margin:0;font-size:16px}
+.vr-changes{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.vr-changes .tbl td{vertical-align:middle}

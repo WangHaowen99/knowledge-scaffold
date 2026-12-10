@@ -45,8 +45,9 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
-import check_eval_data
+import table_profile
 import ontology_checker
+import schema_reconcile
 import verify_artifacts
 
 REVISIONS_DIR = Path('.ontology-state/revisions')
@@ -188,8 +189,10 @@ def _minus(issues: list, other: list) -> list:
     return extra
 
 
-def _run_checks(ontology_dir: Path, tables: dict, profiles: dict) -> list:
-    issues = ontology_checker.run_checks(ontology_dir, include_mock=True, tables=tables, profiles=profiles)
+def _run_checks(ontology_dir: Path, tables: dict, profiles: dict, mode: dict) -> list:
+    # 临时副本里没有 .onto/run：对象来源按工作区读好再传进去，前后两次同一口径
+    issues = ontology_checker.run_checks(ontology_dir, include_mock=True, tables=tables, profiles=profiles,
+                                         schema_mode=mode)
     prefix = str(ontology_dir)
     return [{**item, 'message': item['message'].replace(prefix, 'ontology')}
             for item in map(dataclasses.asdict, issues)]
@@ -307,14 +310,15 @@ def check(root: Path, revision_id: str | None) -> tuple[dict, int]:
         report.update(status='no_changes', reason='候选与确认版本相同，没有可接受的修改')
     else:
         try:
-            tables, profiles = check_eval_data.load_registered_tables(root)
+            tables, profiles = table_profile.load_registered_tables(root)
         except ValueError as error:
             report.update(status='unverifiable', reason=f'无法核验：{error}')
             _write_json(folder / 'check.json', report)
             return {key: report.get(key) for key in ('id', 'status', 'reason')}, 2
-        before = _run_checks(root / 'ontology', tables, profiles)
+        mode = schema_reconcile.project_mode(root)
+        before = _run_checks(root / 'ontology', tables, profiles, mode)
         with tempfile.TemporaryDirectory(prefix='revision-check-') as workdir:
-            after = _run_checks(_overlay(root, folder, plan, Path(workdir)), tables, profiles)
+            after = _run_checks(_overlay(root, folder, plan, Path(workdir)), tables, profiles, mode)
         new, resolved = _minus(after, before), _minus(before, after)
         new_errors = [i for i in new if i['severity'] == '错误']
         report.update(

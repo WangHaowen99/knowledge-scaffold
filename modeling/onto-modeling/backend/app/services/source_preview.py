@@ -1,14 +1,18 @@
-"""原始资料分段预览：规则「原始资料来源」芯片点开后的原文（文本按行，Word 按段与表格单元格）。
+"""原始资料分段预览（R-17）：规则「原始资料来源」芯片点开后的原文（文本按行，Word 按段与表格单元格）。
 
 分段和锚点直接复用工具箱 source_extract（资料分析验收用的同一份抽取），页面上的段号、
 行号与报告「来源位置」的锚点一致。结果只含定位点附近的一个窗口：最多 WINDOW 段，
-单段正文最多 MAX_TEXT 字，超出的部分标记出来，完整内容走 /raw 下载原文件。
+单段正文最多 MAX_TEXT 字，超出的部分标记出来，完整内容走 F-04 下载原文件。
+
+资料区里的 Word 不在主服务里解析（ADR-0076）：source_extract 读多源连接器转出的文本版，按里面记的原件位置
+给出同样的段与锚点（ADR-0093）。用镜像自带的抽取器（不按项目锁定版本），老版本的抽取器会直接解析原件。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from . import material_text
 from .toolkit import source_extract
 
 WINDOW = 300
@@ -36,7 +40,8 @@ def preview(path: Path, anchor: str = "") -> dict:
         return _unavailable(f"无法预览：{reason}", anchor)
 
     segments = result["segments"]
-    index = next((i for i, s in enumerate(segments) if s["anchor"] == anchor), None) if anchor else None
+    span = material_text.segment_span(segments, anchor) if anchor else None
+    index = span[0] if span is not None else None
     start = max(0, index - CONTEXT_BEFORE) if index is not None else 0
     end = min(len(segments), start + WINDOW)
     return {

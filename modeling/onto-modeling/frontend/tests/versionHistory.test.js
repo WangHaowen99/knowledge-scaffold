@@ -1,7 +1,8 @@
 // Synthetic history fixtures; no real project data.
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
-import { api } from '../src/lib/api.js';
+import { createClient, createTokenStore } from '../src/api/client.js';
+import { createApi } from '../src/api/endpoints.js';
 import { EMPTY_HISTORY, appendHistoryPage, historyEntryKey, versionTitle } from '../src/lib/versionHistory.js';
 
 const originals = { fetch: globalThis.fetch, localStorage: globalThis.localStorage };
@@ -33,14 +34,18 @@ test('pages accumulate in server order and keep the first release error', () => 
 
 test('history requests pass the cursor back verbatim', async () => {
   const paths = [];
-  globalThis.fetch = async (path) => {
-    paths.push(path);
-    return { ok: true, status: 200, json: async () => ({ items: [], next_cursor: null }) };
-  };
+  // 本分支的接口客户端（/api/v1，空参数不进查询串）
+  const api = createApi(createClient({
+    tokens: createTokenStore(globalThis.localStorage),
+    fetchImpl: async (path) => {
+      paths.push(String(path));
+      return new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  }));
   await api.history('project-alpha');
   await api.history('project-alpha', { cursor: '5:off' });
   assert.deepEqual(paths, [
-    '/api/projects/project-alpha/history?limit=50&cursor=',
-    '/api/projects/project-alpha/history?limit=50&cursor=5%3Aoff',
+    '/api/v1/projects/project-alpha/history?limit=50',
+    '/api/v1/projects/project-alpha/history?limit=50&cursor=5%3Aoff',
   ]);
 });

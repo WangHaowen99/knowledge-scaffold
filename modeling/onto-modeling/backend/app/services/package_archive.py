@@ -17,13 +17,15 @@ import zipfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from . import solver_contract
+from . import deterministic_contract, solver_contract
 from .document_metadata import name_frontmatter, report_name
-from .workspace import (
+# 只依赖工作区的叶子模块（布局常量、错误类型），不依赖工作区管理器：工作区导入时反过来用本模块
+from .workspace.errors import WorkspaceError
+from .workspace.layout import (
+    EXPORT_ONTOLOGY_DIRS,
+    IMPORT_SKIP_TOP,
     IMPORTED_PACKAGE_DIR,
     META_FILE,
-    WorkspaceError,
-    WorkspaceManager,
     _strip_frontmatter,
 )
 
@@ -228,7 +230,7 @@ def detect_kind(names: set[str]) -> str:
         if any(name.startswith(entity_prefixes) for name in names):
             return KIND_KNOWLEDGE_PACKAGE
     if any(
-        name.split("/")[0] in WorkspaceManager.EXPORT_ONTOLOGY_DIRS for name in names
+        name.split("/")[0] in EXPORT_ONTOLOGY_DIRS for name in names
     ):
         return KIND_WORKSPACE_ONTOLOGY
     return KIND_UNKNOWN
@@ -290,7 +292,7 @@ def _blockers(kind: str, root: str, counts: dict[str, int], tops: list[str]) -> 
         listed = "、".join(tops) or "（空）"
         return [
             f"无法识别的压缩包：既没有知识包清单（{MANIFEST_NAME}），也没有 "
-            f"{'、'.join(WorkspaceManager.EXPORT_ONTOLOGY_DIRS)} 等工作区目录。"
+            f"{'、'.join(EXPORT_ONTOLOGY_DIRS)} 等工作区目录。"
             f"实际顶层内容：{listed}。"
         ]
     if kind == KIND_KNOWLEDGE_PACKAGE and counts["objects"] == 0:
@@ -304,12 +306,14 @@ def _blockers(kind: str, root: str, counts: dict[str, int], tops: list[str]) -> 
 
 def inspect_archive(archive_path: Path) -> dict:
     """导入向导第二步的内容摘要，同时是正式导入的判别与门禁依据。"""
-    skip_top = WorkspaceManager.IMPORT_SKIP_TOP
+    skip_top = IMPORT_SKIP_TOP
     top_dirs: dict[str, int] = {}
     skipped: list[str] = []
     names: set[str] = set()
     manifest = b""
     solver = solver_contract.PackageSolver()
+    deterministic_operations: list[dict] = []
+    deterministic_findings: list[dict] = []
     files = 0
     total_size = 0
     sql_problems: list[str] = []
@@ -334,7 +338,11 @@ def inspect_archive(archive_path: Path) -> dict:
             root = _package_root(names) if kind == KIND_KNOWLEDGE_PACKAGE else None
             if root is not None:
                 manifest = zf.read(f"{root}{MANIFEST_NAME}")
-                solver = _package_solver(zf, root)
+                package_files = _PackageFiles(zf, root)
+                solver = solver_contract.extract_package_solver(package_files)
+                deterministic_operations, deterministic_findings = (
+                    deterministic_contract.extract_package_contracts(package_files)
+                )
                 sql_problems = _sql_resource_problems(zf, root)
     except zipfile.BadZipFile as exc:
         raise WorkspaceError(f"压缩包无法解析：{exc}") from exc
@@ -349,7 +357,7 @@ def inspect_archive(archive_path: Path) -> dict:
             names, (f"{root}{PACKAGE_SCRIPTS_DIR}",), suffix=".py"
         )
         counts[SQL_RESOURCES_KEY] = _count_sql_resources(names, root)
-    elif kind == KIND_WORKSPACE_ONTOLOGY:
+    elif kind in (KIND_WORKSPACE_ONTOLOGY, KIND_WORKSPACE_TRANSFER):
         counts = {key: _count_entries(names, dirs) for key, dirs in WORKSPACE_ENTITY_DIRS}
         counts["scripts"] = _count_entries(
             names, (WORKSPACE_SCRIPTS_DIR,), suffix=".py"
@@ -360,9 +368,23 @@ def inspect_archive(archive_path: Path) -> dict:
 
     tops = sorted(top_dirs)
     blockers = _blockers(kind, root, counts, tops)
+    package_schema_version = _front_field(manifest, "schema_version")
     blockers += sql_problems
     # 求解契约导入后要能原样再发布；带病导入只会把问题推迟到发布时、且丢了定位
     blockers += [f"求解契约：{problem}（{problem.path}）" for problem in solver.problems]
+    blockers += [
+        "确定性执行契约："
+        + str(problem.get("message") or "契约不合法")
+        + (f"（{problem['path']}）" if problem.get("path") else "")
+        for problem in deterministic_findings
+    ]
+    if solver.operation_keys and deterministic_operations:
+        blockers.append("第一版不能在同一知识包中混合 deterministic 与 solver_workflow")
+    if deterministic_operations and package_schema_version != "0.1":
+        blockers.append(
+            "确定性 Operation 第一版只支持 schema 0.1；"
+            f"当前包 schema_version 为 {package_schema_version or '缺失'}"
+        )
     return {
         "kind": kind,
         "kind_label": KIND_LABELS[kind],
@@ -373,9 +395,12 @@ def inspect_archive(archive_path: Path) -> dict:
         "package_root": root,
         "package_name": _front_field(manifest, "name"),
         "package_version": _front_field(manifest, "version"),
+        "package_schema_version": package_schema_version,
         **counts,
         "solver_operations": len(solver.operation_keys),
         "solver_problems": [problem.as_dict() for problem in solver.problems],
+        "deterministic_operations": len(deterministic_operations),
+        "deterministic_problems": deterministic_findings,
         "blockers": blockers,
     }
 
@@ -452,6 +477,13 @@ def materialize(workspace_root: Path, archive_path: Path, package_root: str) -> 
         for workspace_rel, data in solver.workspace_files.items():
             _write(workspace_root / workspace_rel, data)
         stats["solver_operations"] = len(solver.operation_keys)
+        package_files = _PackageFiles(zf, package_root)
+        deterministic_managed_paths: set[str] = set()
+        stats["deterministic_operations"] = deterministic_contract.materialize_package_contracts(
+            workspace_root,
+            package_files,
+            managed_package_paths=deterministic_managed_paths,
+        )
         paths = [info.filename for info in zf.infolist() if _is_importable(info)]
         script_keys = _script_keys(zf, paths, package_root)
         for path in paths:
@@ -462,6 +494,10 @@ def materialize(workspace_root: Path, archive_path: Path, package_root: str) -> 
             stats["preserved"] += 1
             target = _workspace_target(rel, script_keys) if inside else None
             if target is None:
+                continue
+            if rel in deterministic_managed_paths:
+                # 已还原到受管 Contract 目录的 Parser 不再作为普通脚本重复落地。
+                # 原始包成员仍完整保留在 imported-package/，Handler 及其他脚本照常导入。
                 continue
             key, workspace_rel = target
             if workspace_rel.endswith(".md"):

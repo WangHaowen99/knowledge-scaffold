@@ -584,8 +584,22 @@ def test_onto_modeling_compose_keeps_jiuwenbox_socket_out_of_the_agent_container
     assert "8110/health" in gateway
 
 
+@pytest.mark.parametrize(
+    "compose_path",
+    [
+        MODELING_ROOT / "onto-modeling" / "docker-compose.yml",
+        MODELING_ROOT / "onto-modeling" / "deploy" / "docker-compose.release.yml",
+    ],
+)
+def test_onto_modeling_compose_serves_ops_on_business_port_by_default(compose_path: Path) -> None:
+    """没有反代的单端口部署：运维中心默认经业务端口访问，.env 可关；运维监听端口不发布到宿主。"""
+    onto_modeling = _compose_service_block(compose_path.read_text(encoding="utf-8"), "onto-modeling")
+    assert "- ONTO_WEB_OPS_ON_MAIN=${ONTO_WEB_OPS_ON_MAIN:-true}" in onto_modeling
+    assert ":8101" not in onto_modeling
+
+
 def test_redeploy_app_replaces_gateway_and_keeps_socket_override(tmp_path: Path) -> None:
-    """快速重部署要连同网关一起替换，并沿用 deploy.sh 生成的 socket 挂载，否则挂载随容器重建丢失。"""
+    """快速重部署要连同两个网关一起替换，并沿用 deploy.sh 生成的 socket 挂载，否则挂载随容器重建丢失。"""
     deploy_dir = tmp_path / "deploy-dir"
     deploy_dir.mkdir()
     shutil.copy2(
@@ -625,7 +639,10 @@ printf "%s\\n" "$@" >> "$DOCKER_CALLS_FILE"\
     assert result.returncode == 0, result.stdout + result.stderr
     arguments = calls.read_text(encoding="utf-8").split("\n")
     assert "docker-compose.jiuwenbox.yml" in arguments
-    assert arguments[-3:-1] == ["onto-modeling", "sandbox-gateway"]
+    assert arguments[-4:-1] == ["onto-modeling", "sandbox-gateway", "connector-gateway"]
+    images = (deploy_dir / "images.env").read_text(encoding="utf-8")
+    assert "CONNECTOR_GATEWAY_IMAGE=onto-modeling-connector-gateway:v2" in images
+    assert "REA_SIDECAR_IMAGE" not in images
     assert "ONTO_WEB_IMAGE=onto-modeling:v2" in (deploy_dir / "images.env").read_text(encoding="utf-8")
 
 
@@ -757,10 +774,6 @@ def test_interactive_installer_does_not_ask_for_workbench() -> None:
     assert re.search(r"(?<!ONTO_)MODELING_PACKAGE", _INTERACTIVE_INSTALLER) is None
     assert "请输入 Modeling" not in _INTERACTIVE_INSTALLER
     assert "modeling/deploy/install.sh" not in _INTERACTIVE_INSTALLER
-
-
-
-
 
 
 # 安装器升级路径共用的 docker stub：mw-modeling* 归属 STUB_MODELING_OWNER，Consumer

@@ -1,42 +1,43 @@
-// All identities and package references in these tests are synthetic.
+// 知识包 Hub 的接口（ADR-0098，从 develop 的 hubPackages 测试移植）：发布与导入的 request_id 在拿到结果前重试不变，
+// 不依赖 randomUUID；浏览 Hub 包不带项目身份。包身份、名称全部为合成数据。
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
-import { api } from '../src/lib/api.js';
+import { createApi } from '../src/api/endpoints.js';
+import { ApiError } from '../src/api/errors.js';
 
-// Suite-scoped hooks keep these stubs local when all test files share one process.
-describe('Hub package API', () => {
-  const originals = { fetch: globalThis.fetch, localStorage: globalThis.localStorage };
+describe('知识包 Hub 接口', () => {
+  const originals = { localStorage: globalThis.localStorage };
   let values;
   beforeEach(() => {
     values = new Map();
-    globalThis.localStorage = { getItem: (key) => values.get(key) || null,
-      setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key) };
+    globalThis.localStorage = {
+      getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: (key) => values.delete(key),
+    };
   });
   afterEach(() => Object.assign(globalThis, originals));
-  const response = (body) => ({ ok: true, status: 200, json: async () => body });
+
+  const clientOf = (post, get = async () => ({})) => createApi({ post, get });
 
   for (const operation of ['import', 'publish']) {
-    test(`${operation} generates and reuses a hex request ID without randomUUID`, async () => {
+    test(`${operation}：响应丢了重试用同一个 request_id，只生成一次，成功后清掉`, async () => {
       const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
       let generations = 0;
-      Object.defineProperty(globalThis, 'crypto', { configurable: true, value: {
-        getRandomValues(bytes) {
-          generations++;
-          return webcrypto.getRandomValues(bytes);
-        },
-      } });
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        value: { getRandomValues(bytes) { generations += 1; return webcrypto.getRandomValues(bytes); } },
+      });
       try {
         const ids = [];
-        globalThis.fetch = async (_, options) => {
-          ids.push(JSON.parse(options.body).request_id);
+        const api = clientOf(async (_path, body) => {
+          ids.push(body.request_id);
           if (ids.length === 1) throw new Error('Synthetic timeout');
-          return response({ id: 'project_alpha', release_id: 'release_demo' });
-        };
+          return { id: 'project_alpha', release_id: 'release_demo' };
+        });
         const send = operation === 'publish'
-          ? () => api.publishPackage('project_alpha')
-          : () => api.importHubPackage({ name: 'project_alpha', ontology_id: 'package_demo',
-            release_id: 'release_demo', package_digest: 'a'.repeat(64) });
+          ? () => api.publishRelease('project_alpha', { commit: 'c'.repeat(40) })
+          : () => api.importHubPackage({ name: 'project_alpha', ontology_id: 'package_demo', release_id: 'release_demo', package_digest: 'a'.repeat(64) });
         await assert.rejects(send(), /Synthetic timeout/);
         assert.equal(values.size, 1);
         await send();
@@ -51,27 +52,47 @@ describe('Hub package API', () => {
     });
   }
 
-  test('Hub import fixes release and digest and recovers original request after lost response', async () => {
+  test('服务端给了明确结论（4xx）换新键；不同选项是不同的意图', async () => {
+    const ids = [];
+    const api = clientOf(async (_path, body) => {
+      ids.push(body.request_id);
+      throw new ApiError({ status: 409, code: 'solver_validation_acknowledgement_required' });
+    });
+    await assert.rejects(api.publishRelease('project_alpha', { commit: 'c'.repeat(40) }));
+    assert.equal(values.size, 0);
+    await assert.rejects(api.publishRelease('project_alpha', { commit: 'c'.repeat(40), solver_unverified_acknowledged: true }));
+    assert.notEqual(ids[0], ids[1]);
+  });
+
+  test('从 Hub 导入固定版本与摘要；丢响应后重发同一个请求', async () => {
     const calls = [];
     const body = { name: 'project_alpha', ontology_id: 'package_demo', release_id: 'release_demo', package_digest: 'a'.repeat(64) };
-    globalThis.fetch = async (path, options) => {
-      calls.push({ path, body: JSON.parse(options.body) });
+    const api = clientOf(async (path, sent) => {
+      calls.push({ path, body: sent });
       if (calls.length === 1) throw new Error('Synthetic timeout');
-      return response({ id: 'project-alpha' });
-    };
+      return { id: 'project-alpha' };
+    });
     await assert.rejects(api.importHubPackage(body));
     await api.importHubPackage(body);
     assert.deepEqual(calls[0], calls[1]);
-    assert.equal(calls[1].path, '/api/hub/imports');
+    assert.equal(calls[1].path, '/hub/imports');
     assert.equal(calls[1].body.release_id, body.release_id);
     assert.equal(values.size, 0);
   });
 
-  test('Hub package browsing does not require a project or workspace identity', async () => {
+  test('浏览 Hub 包不带项目或工作区身份', async () => {
     const calls = [];
-    globalThis.fetch = async (path) => { calls.push(path); return response({ items: [], total: 0 }); };
+    const api = clientOf(async () => ({}), async (path, options) => { calls.push([path, options.query]); return { items: [], total: 0 }; });
     await api.hubPackages(20);
-    await api.hubPackageVersions('package_demo', 40);
-    assert.deepEqual(calls, ['/api/hub/packages?offset=20&limit=20', '/api/hub/packages/package_demo/releases?offset=40&limit=20']);
+    await api.hubPackageReleases('package_demo', 40);
+    assert.deepEqual(calls, [['/hub/packages', { offset: 20, limit: 20 }], ['/hub/packages/package_demo/releases', { offset: 40, limit: 20 }]]);
   });
+});
+
+// develop !659：包列表的版本列叫「最新版本」，版本列表用「创建时间」代替「摘要」
+test('导入已发布知识包的列表列名与 develop 一致', () => {
+  const source = readFileSync(new URL('../src/pages/import/HubImportModal.jsx', import.meta.url), 'utf8');
+  assert.match(source, /title: '最新版本', key: 'version'/);
+  assert.match(source, /title: '创建时间', key: 'created_at', render: formatCreatedAt/);
+  assert.doesNotMatch(source, /title: '摘要'/);
 });

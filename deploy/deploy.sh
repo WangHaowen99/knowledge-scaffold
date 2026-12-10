@@ -91,7 +91,7 @@ ensure_release_modeling_service_token() {
     log "Modeling service token is ready (value is not printed)"
 }
 
-# Onto Modeling 接入整栈：共享 Consumer 当前 Auth 和网络。
+# Onto Modeling 接入整栈：共享 Consumer 当前 Auth 和网络，与 Hub、评测服务同在 Consumer 网络。
 consumer_container() {
     # 限定 --type container：同名镜像也会被 docker inspect 命中
     if docker inspect --type container onto-agent-backend >/dev/null 2>&1; then

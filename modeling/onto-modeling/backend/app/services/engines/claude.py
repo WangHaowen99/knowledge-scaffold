@@ -12,18 +12,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 from ... import config
-from .base import (
-    FRIENDLY_ERROR,
-    EngineContext,
-    config_error_for,
-    project_goal_section,
-    safe_json,
-)
+from .. import subagent_result
+from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, result_fingerprint, safe_json
+from .jiuwen_progress import THINKING_EVERY
 
+_log = logging.getLogger(__name__)
 _RAW_ERROR_PATTERN = None  # 延迟编译
 _CONFIG_ERROR_PATTERN = None
 
@@ -97,6 +98,7 @@ try:
         AssistantMessage,
         ClaudeAgentOptions,
         ClaudeSDKClient,
+        HookMatcher,
         PermissionResultAllow,
         PermissionResultDeny,
         ResultMessage,
@@ -112,6 +114,11 @@ try:
     SDK_AVAILABLE = True
 except ImportError:  # pragma: no cover - 取决于部署环境
     SDK_AVAILABLE = False
+
+try:
+    from claude_agent_sdk._internal.message_parser import parse_message as _parse_message
+except ImportError:  # pragma: no cover - SDK 内部结构变了：退回 SDK 解析好的消息流
+    _parse_message = None
 
 
 def _mcp_servers(project_id: str = "") -> dict:
@@ -141,6 +148,16 @@ def _permission_mode() -> str:
         return config.PERMISSION_MODE
 
 
+def mcp_fingerprint_source(project_id: str) -> dict:
+    """会话指纹的 MCP 部分（只取摘要，不落盘、不外传）。"""
+    return _mcp_servers(project_id)
+
+
+def current_permission_mode() -> str:
+    """会话指纹的权限模式部分。"""
+    return _permission_mode()
+
+
 def _env_fingerprint(owner: str = "") -> str:
     import hashlib
 
@@ -164,19 +181,54 @@ def _session_env(owner: str = "") -> dict:
     # 主轮结束不代表任务结束。2.1.269 之前的 CLI 每轮结束都报 idle，须设 1 才在后台工作期间保持 running
     env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
     env["CLAUDE_CODE_BG_TASKS_REPORT_RUNNING"] = "1"
-    if config.MAX_THINKING_TOKENS:
-        env["MAX_THINKING_TOKENS"] = config.MAX_THINKING_TOKENS
     from .. import model_settings
+
+    # 思考开关（SY-19，默认关）：关时 0；开时沿用部署配置（没配 = CLI 默认）。计入会话指纹，改了下一条消息前重连
+    if not model_settings.thinking_enabled():
+        env["MAX_THINKING_TOKENS"] = "0"
+    elif config.MAX_THINKING_TOKENS:
+        env["MAX_THINKING_TOKENS"] = config.MAX_THINKING_TOKENS
 
     if owner:
         # 个人配置出错要让本次连接失败，吞掉会悄悄改用部署机的 Key
         env.update(model_settings.session_env(owner))
-        return env
-    try:
-        env.update(model_settings.session_env())
-    except Exception:
-        pass
+    else:
+        try:
+            env.update(model_settings.session_env())
+        except Exception:  # noqa: BLE001 - 管理员配置读不出时沿用部署环境变量（原行为）
+            _log.warning("读取管理员模型配置失败，沿用部署环境", exc_info=True)
+    body = _thinking_extra_body(env, model_settings.thinking_enabled())
+    if body:
+        env["CLAUDE_CODE_EXTRA_BODY"] = body
     return env
+
+
+def _json_object(raw: str, name: str) -> dict:
+    try:
+        value = json.loads(raw) if raw else {}
+    except ValueError:
+        _log.warning("%s 不是合法 JSON，忽略", name)
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _thinking_extra_body(env: dict, thinking: bool) -> str:
+    """思考开关对非 Claude 模型生效（ADR-0114），返回要设的 CLAUDE_CODE_EXTRA_BODY；不用设时返回空串。
+
+    CLI 只给它认识的 Claude 模型发思考参数；接 GLM、千问等模型时 MAX_THINKING_TOKENS=0 什么也不发，
+    模型按网关默认照常思考、不封顶。这里明确带上：关 = ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY，开 = ONTO_WEB_CLAUDE_EXTRA_BODY。
+    部署里原有的 CLAUDE_CODE_EXTRA_BODY 字段保留，同名字段以这里为准。没配模型（CLI 默认）或模型名含 claude 时
+    交给 CLI 自己处理。
+    """
+    model = str(env.get("ANTHROPIC_MODEL") or os.environ.get("ANTHROPIC_MODEL") or "")
+    if not model or "claude" in model.lower():
+        return ""
+    name = "ONTO_WEB_CLAUDE_EXTRA_BODY" if thinking else "ONTO_WEB_CLAUDE_QUIET_EXTRA_BODY"
+    body = _json_object(config.CLAUDE_EXTRA_BODY if thinking else config.CLAUDE_QUIET_EXTRA_BODY, name)
+    if not body:
+        return ""
+    base = _json_object(os.environ.get("CLAUDE_CODE_EXTRA_BODY") or "", "CLAUDE_CODE_EXTRA_BODY")
+    return json.dumps({**base, **body}, ensure_ascii=False)
 
 
 def _is_session_state(message: Any) -> bool:
@@ -229,6 +281,7 @@ def normalize_message(message: Any) -> dict | None:
                             "tool_use_id": block.tool_use_id,
                             "is_error": bool(block.is_error),
                             "excerpt": _tool_result_excerpt(block.content),
+                            "result_fingerprint": result_fingerprint(block.content),
                         }
                     )
         if not blocks:
@@ -359,6 +412,11 @@ def _short_task_summary(value: Any, limit: int = 400) -> str:
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
+def _task_result(value: Any) -> str:
+    """子代理交回的结果：JSON 的趁没截断换成说法（subagent_result），别的取开头。"""
+    return subagent_result.summarize(value) if subagent_result.is_machine(value) else _short_task_summary(value)
+
+
 def _normalize_task_event(message: Any) -> dict | None:
     """把 Claude SDK 的 task_* 系统消息转成稳定的平台子代理事件。
 
@@ -402,14 +460,14 @@ def _normalize_task_event(message: Any) -> dict | None:
             "description": description
             or _short_task_summary(patch.get("description"), 240),
             "status": status,
-            "summary": _short_task_summary(patch.get("summary")),
+            "summary": _task_result(patch.get("summary")),
             "usage": _task_usage(patch.get("usage", {})),
         }
     return {
         "type": "subagent_finished",
         **common,
         "status": str(_task_value(message, "status", "failed") or "failed"),
-        "summary": _short_task_summary(_task_value(message, "summary", "")),
+        "summary": _task_result(_task_value(message, "summary", "")),
         "usage": _task_usage(_task_value(message, "usage", {})),
     }
 
@@ -434,7 +492,7 @@ def _tool_result_excerpt(content: Any, limit: int = 400) -> str:
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
-class ClaudeEngine:
+class ClaudeEngine(ObservableEngine):
     """Claude Agent SDK 引擎实现（AgentEngine 协议）。"""
 
     name = "claude"
@@ -445,9 +503,13 @@ class ClaudeEngine:
         return SDK_AVAILABLE
 
     def __init__(self, ctx: EngineContext):
+        from ..session_host import injection
+
         self._ctx = ctx
         self.client: Any = None
         self.resume_attempted = False
+        # 宿主注入（方案 B4）：经 SDK 的 UserPromptSubmit 回调在后端进程里算，替代原来的两个 shell hook
+        self._injector = ctx.injector or injection.Injector(ctx.cwd, ctx.conversation_id)
         self._received_any = False
         self._sdk_session_id: str | None = None
         self._fingerprint = ""
@@ -460,6 +522,15 @@ class ClaudeEngine:
         # Hold text-only assistant messages until the same turn's structured
         # result confirms success or failure of a legacy CLI envelope.
         self._pending_assistant: dict | None = None
+        # 发给 CLI 的用户消息（CLI 侧 uuid → 会话层 message_id、是不是开一轮的那条）：CLI 用 command_lifecycle
+        # 报每条的去向，result 的 user_message_uuids 报这一轮消耗了哪几条
+        self._outbox: dict[str, dict] = {}
+        self._lifecycle = False  # 见过 command_lifecycle：这版 CLI 会报送达（2.1.3xx 起），否则按一次发送一个 result
+        self._turn_open = False
+        # 子代理「思考中」（与 Jiuwen 同一事件）：派发调用 ID → 子任务；正在等模型的 → 这次调用开始、上次上报的时刻
+        self._thinking_every = THINKING_EVERY
+        self._subagents: dict[str, dict] = {}
+        self._sub_calls: dict[str, dict] = {}
 
     # ---- 连接生命周期 ----
 
@@ -484,6 +555,8 @@ class ClaudeEngine:
         self.resume_attempted = bool(resume_id)
         self._received_any = False
         self.client = client
+        self._outbox.clear()
+        self._lifecycle = self._turn_open = False
         self._fingerprint = _env_fingerprint(self._ctx.model_owner)
         self._context_used = None
         self._cancel_limits_task()
@@ -530,11 +603,50 @@ class ClaudeEngine:
             self._limits_task.cancel()
         self._limits_task = None
 
-    async def send(self, text: str) -> None:
-        await self.client.query(text)
+    async def send(self, text: str, context: str | None = None, message_id: str | None = None) -> None:
+        if context:
+            from ..session_host import injection
 
-    async def interrupt(self) -> None:
-        await self.client.interrupt()
+            text = injection.compose_query(text, context)
+        await self._write_user(text, message_id, starter=True)
+
+    async def steer(self, text: str, message_id: str) -> None:
+        # CLI 自己会在下一个工具结果里插进去；最后一次模型调用期间才到的，CLI 在 result 之后拿它另开一轮
+        await self._write_user(text, message_id, starter=False)
+
+    async def _write_user(self, text: str, message_id: str | None, *, starter: bool) -> None:
+        if getattr(self.client, "_query", None) is None:
+            # 拿不到原始消息流（单测的假客户端）：照旧发原文，送达按一次发送一个 result 算
+            await self.client.query(text)
+            return
+        command_uuid = str(uuid.uuid4())
+        self._outbox[command_uuid] = {"message_id": message_id or "", "starter": starter}
+        message = {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
+                   "uuid": command_uuid}
+
+        async def single():
+            yield message
+
+        await self.client.query(single())
+
+    async def interrupt(self, cancel_queued: bool = False) -> list[str] | None:
+        query = getattr(self.client, "_query", None)
+        if not cancel_queued or query is None or not hasattr(query, "_send_control_request"):
+            await self.client.interrupt()
+            return None
+        # SDK 的 interrupt() 不带 cancel_queued：不带时 CLI 打断后会接着跑排着的消息
+        response = await query._send_control_request({"subtype": "interrupt", "cancel_queued": True})
+        cancelled = response.get("cancelled") if isinstance(response, dict) else None
+        if not isinstance(cancelled, list):
+            return None
+        uuids = {str(command_uuid) for command_uuid in cancelled}
+        uuids |= {command_uuid for command_uuid, entry in self._outbox.items() if entry.get("cancelled")}
+        withdrawn = []
+        for command_uuid in uuids:
+            entry = self._outbox.pop(command_uuid, None)
+            if entry and entry["message_id"]:
+                withdrawn.append(entry["message_id"])
+        return withdrawn
 
     async def disconnect(self) -> None:
         self._cancel_limits_task()
@@ -563,10 +675,11 @@ class ClaudeEngine:
         except Exception:
             pass
 
+    def model_fingerprint(self) -> str:
+        return _env_fingerprint(self._ctx.model_owner)
+
     def config_stale(self) -> bool:
-        return bool(self._fingerprint) and self._fingerprint != _env_fingerprint(
-            self._ctx.model_owner
-        )
+        return bool(self._fingerprint) and self._fingerprint != self.model_fingerprint()
 
     def context_limits(self) -> tuple[int | None, int | None]:
         return self._context_window, self._compact_at
@@ -574,8 +687,145 @@ class ClaudeEngine:
     # ---- 事件流 ----
 
     async def events(self):
-        try:
+        async for event in self._events():
+            self._notify(event)
+            yield event
+
+    async def _incoming(self):
+        """(SDK 消息, 原始 dict)。SDK 会丢掉 command_lifecycle、result 也不带 user_message_uuids，所以读原始流、
+        已知类型再交给 SDK 解析；拿不到原始流（单测的假客户端）时原始 dict 为 None。"""
+        query = getattr(self.client, "_query", None)
+        if query is None or _parse_message is None:
             async for message in self.client.receive_messages():
+                yield message, None
+            return
+        async for data in query.receive_messages():
+            if isinstance(data, dict) and data.get("type") == "command_lifecycle":
+                yield None, data
+                continue
+            message = _parse_message(data)
+            if message is not None:
+                yield message, data
+
+    def _on_lifecycle(self, data: dict) -> list[dict]:
+        """CLI 报的一条消息的去向 → 插话送达（_delivery）。开一轮的那条只用来记「这一轮开着」。"""
+        self._lifecycle = True
+        command_uuid = str(data.get("command_uuid") or "")
+        entry = self._outbox.get(command_uuid)
+        state = data.get("state")
+        if entry is None:
+            return []
+        if state == "cancelled":
+            # 打断撤回的：CLI 先报这条、后回打断的应答，留着让 interrupt() 认出来
+            entry["cancelled"] = True
+            return []
+        if state != "started" or entry.get("started"):
+            return []
+        entry["started"] = True
+        if entry["starter"]:
+            self._turn_open = True
+            return []
+        delivery = "seen" if self._turn_open else "new_turn"
+        self._turn_open = True
+        return [{"type": "_delivery", "message_id": entry["message_id"], "state": delivery}] if entry["message_id"] else []
+
+    def _consumed(self, data: dict | None) -> list[str] | None:
+        """result 消耗了哪些消息；这版 CLI 不报送达时给 None（会话层按一次发送一个 result 处理）。"""
+        self._turn_open = False
+        uuids = data.get("user_message_uuids") if isinstance(data, dict) else None
+        if not self._lifecycle or not isinstance(uuids, list):
+            return None
+        consumed = []
+        for command_uuid in uuids:
+            entry = self._outbox.pop(str(command_uuid), None)
+            if entry and entry["message_id"]:
+                consumed.append(entry["message_id"])
+        return consumed
+
+    async def _ticked(self, source):
+        """原始消息流里插进「思考中」的节拍：有子代理在等模型时，到点产出 (None, None)。
+        读消息放在另一个任务里，等下一条消息不会挡住节拍；读消息出的错照旧在这里抛出。"""
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def pump():
+            try:
+                async for item in source:
+                    await queue.put(("item", item))
+                await queue.put(("end", None))
+            except Exception as exc:  # noqa: BLE001 - 交给消费方按原样处理
+                await queue.put(("error", exc))
+
+        reader = asyncio.create_task(pump())
+        try:
+            while True:
+                due = [call["beat"] + self._thinking_every for call in self._sub_calls.values()]
+                timeout = max(0.0, min(due) - time.monotonic()) if due else None
+                try:
+                    kind, value = await asyncio.wait_for(queue.get(), timeout)
+                except asyncio.TimeoutError:
+                    yield None, None
+                    continue
+                if kind == "end":
+                    return
+                if kind == "error":
+                    raise value
+                yield value
+        finally:
+            reader.cancel()
+
+    def _thinking_events(self) -> list[dict]:
+        """到点的子代理各报一次「思考中」（只在思考、不调工具时有）。"""
+        now = time.monotonic()
+        events = []
+        for parent, call in self._sub_calls.items():
+            if now - call["beat"] < self._thinking_every:
+                continue
+            call["beat"] = now
+            task = self._subagents.get(parent) or {}
+            events.append({
+                "type": "subagent_activity", "task_id": task.get("task_id") or parent, "tool_use_id": parent,
+                "description": task.get("description") or "", "agent_type": task.get("agent_type") or "",
+                "step_id": f"{task.get('task_id') or parent}-thinking", "kind": "thinking",
+                "since": call["since"], "elapsed_ms": int((time.time() - call["since"]) * 1000),
+            })
+        return events
+
+    def _observe_subagent(self, message: Any, event: dict | None) -> None:
+        """子代理一次模型调用的起止：开始执行、收到工具结果之后开始等模型；它说了话（整条消息到了）就结束。"""
+        kind = (event or {}).get("type")
+        if kind == "subagent_started" and event.get("tool_use_id"):
+            parent = str(event["tool_use_id"])
+            self._subagents[parent] = {key: event.get(key) for key in ("task_id", "description", "agent_type")}
+            self._sub_calls[parent] = {"since": time.time(), "beat": time.monotonic()}
+            return
+        if kind == "subagent_finished":
+            parent = str(event.get("tool_use_id") or "")
+            self._subagents.pop(parent, None)
+            self._sub_calls.pop(parent, None)
+            return
+        if kind == "result":
+            self._subagents.clear()
+            self._sub_calls.clear()
+            return
+        parent = str(getattr(message, "parent_tool_use_id", None) or "")
+        if not parent or parent not in self._subagents:
+            return
+        if isinstance(message, AssistantMessage):
+            self._sub_calls.pop(parent, None)
+        elif isinstance(message, UserMessage):
+            self._sub_calls[parent] = {"since": time.time(), "beat": time.monotonic()}
+
+    async def _events(self):
+        try:
+            async for message, raw in self._ticked(self._incoming()):
+                if message is None and raw is None:
+                    for event in self._thinking_events():
+                        yield event
+                    continue
+                if message is None:
+                    for event in self._on_lifecycle(raw):
+                        yield event
+                    continue
                 self._received_any = True
                 token = getattr(message, "session_id", None)
                 if not token and isinstance(message, SystemMessage):
@@ -612,6 +862,9 @@ class ClaudeEngine:
                         self._pending_assistant = None
 
                 event = normalize_message(message)
+                self._observe_subagent(message, event)
+                if event and event.get("type") == "result":
+                    event["message_ids"] = self._consumed(raw)
                 assistant_error = getattr(message, "error", None)
                 usage_event = self._track_context(event) if event else None
                 if event and event.get("type") == "assistant_message":
@@ -636,14 +889,12 @@ class ClaudeEngine:
                         yield usage_event
                     yield event
                 else:
-                    # 不转发的消息（状态、任务进度、后台任务心跳等）也说明运行时还在动，
-                    # 会话层据此判断有没有长时间无响应
+                    # 不转发的消息（状态、任务进度、子代理增量等）也说明运行时还在动，会话层据此判断有没有长时间无响应
                     yield {"type": "_activity"}
             if self._pending_assistant is not None:
                 yield self._pending_assistant
                 self._pending_assistant = None
-            # 消息流正常结束说明 CLI 已退出（退出码 0 不抛异常）。不收尾的话，
-            # 这一轮会永远停在运行中，子任务卡也等不到结果
+            # 消息流正常结束说明 CLI 已退出（退出码 0 不抛异常）。不收尾的话这一轮会一直停在运行中，子任务卡也等不到结果
             await self.disconnect()
             yield {"type": "_engine_end", "reason": "exited", "error": FRIENDLY_ERROR}
         except asyncio.CancelledError:
@@ -700,6 +951,22 @@ class ClaudeEngine:
 
     # ---- 权限回调（SDK 契约 → 中立决策 dict）----
 
+    async def _on_prompt(self, input_data: Any, tool_use_id: Any = None, context: Any = None) -> dict:
+        """UserPromptSubmit 回调：消息进模型之前附上宿主注入的阶段、下一步与包的提示规则。
+
+        CLI 把 additionalContext 作为系统提示放在这条消息前面；斜杠命令照常展开（不改用户原文）。
+        注入出错只留档，照常发送。
+        """
+        prompt = str((input_data or {}).get("prompt") or "") if isinstance(input_data, dict) else ""
+        try:
+            text = await asyncio.to_thread(self._injector.context_for, prompt)
+        except Exception as exc:  # noqa: BLE001
+            self._ctx.log_error("injection", str(exc))
+            return {}
+        if not text:
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
+
     def _build_options(self, resume_id: str | None) -> Any:
         async def can_use_tool(tool_name: str, tool_input: dict, context) -> Any:
             decision = await self._ctx.request_permission(
@@ -716,13 +983,9 @@ class ClaudeEngine:
                 message=decision.get("message") or "用户拒绝了该操作"
             )
 
-        system_prompt: dict[str, str] = {"type": "preset", "preset": "claude_code"}
-        goal_section = project_goal_section(self._ctx.project_goal)
-        if goal_section:
-            system_prompt["append"] = goal_section
         kwargs: dict[str, Any] = dict(
             cwd=str(self._ctx.cwd),
-            system_prompt=system_prompt,
+            system_prompt={"type": "preset", "preset": "claude_code"},
             # user 级设置承载部署机的模型网关配置（~/.claude/settings.json 的 env）
             setting_sources=["user", "project"],
             # bypassPermissions 下 can_use_tool 不会被触发；切回 default 即恢复确认卡
@@ -731,6 +994,7 @@ class ClaudeEngine:
             include_partial_messages=True,
             mcp_servers=_mcp_servers(self._ctx.project_id),
             env=_owner_env(self._ctx.model_owner),
+            hooks={"UserPromptSubmit": [HookMatcher(hooks=[self._on_prompt])]},
         )
         if self._ctx.model_owner:
             # 部署机 ~/.claude/settings.json 的 env 会盖过上面的 env 参数（实测），
@@ -748,4 +1012,11 @@ class ClaudeEngine:
         if config.CLI_PATH:
             # 降级兼容包（无 AVX 环境）：指向外部 JS 版 CLI，见部署文档
             kwargs["cli_path"] = config.CLI_PATH
+        # 方案 E10：CLI 经包装启动，只给最小环境、以 agent 用户运行，bash 里没有凭据变量；
+        # 方案 B7：agent 的命令能认出自己属于哪个项目、哪条对话、哪个引擎实例（git 钩子用）
+        from ...governance import agent_identity
+
+        kwargs["env"] = {**kwargs["env"], **agent_identity.run_identity(
+            self._ctx.project_id, self._ctx.conversation_id, self._ctx.engine_instance)}
+        kwargs.update(agent_identity.claude_options(kwargs["env"]))
         return ClaudeAgentOptions(**kwargs)

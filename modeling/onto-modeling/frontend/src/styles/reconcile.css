@@ -1,0 +1,22 @@
+/* 数据表对照、缺数据弹窗 */
+.rc-top{display:flex;margin-bottom:12px}
+.rc-list{display:flex;flex-direction:column;margin-top:4px}
+.rc-row{display:flex;align-items:center;gap:8px;min-height:42px;padding:6px 2px;border-bottom:1px solid var(--line);font-size:13px}
+.rc-row:last-child{border-bottom:0}
+.rc-sides{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+.rc-side{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.rc-arrow{flex:none;color:var(--ink3)}
+.rc-tag{flex:none;width:104px;display:flex}
+.rc-acts{display:flex;gap:4px;flex:none}
+.rc-list .rc-acts{width:150px}
+.rc-sent{flex:none;font-size:12px;color:var(--ink3)}
+.rc-empty{padding:28px 0;text-align:center;color:var(--ink3);font-size:13px;display:flex;flex-direction:column;align-items:center}
+.md-group{border-bottom:1px solid var(--line)}
+.md-group:last-child{border-bottom:0}
+.md-group .rc-row{border-bottom:0}
+.md-obj .rc-side{font-weight:600}
+.md-attr{padding-left:18px}
+.md-attr .rc-side{color:var(--ink2)}
+.rc-footer-actions{width:100%;display:flex;flex-direction:column;gap:10px}
+.rc-footer-export{display:flex;justify-content:flex-end}
+.rc-footer-publish{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:10px;color:var(--ink2);font-size:12.5px;font-weight:600}

@@ -1,10 +1,9 @@
-"""Studio 写路径（草稿/租约/确定性分流）、报告条目解析与回收站的测试。"""
+"""Studio 写路径（草稿/确定性分流）、报告条目解析与回收站的测试。"""
 
-import asyncio
+import json
 import shutil
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -39,18 +38,14 @@ def env(tmp_path: Path, monkeypatch):
     return root
 
 
-def test_lease_conflict_and_expiry(env, monkeypatch):
-    studio.acquire_lease("p1", "ontology/object/订单.md", "alice")
-    with pytest.raises(studio.StudioError) as exc:
-        studio.acquire_lease("p1", "ontology/object/订单.md", "bob")
-    assert exc.value.status == 409
-    # 同人可续期
-    studio.acquire_lease("p1", "ontology/object/订单.md", "alice")
-    # 过期后他人可取得
-    leases = studio._load("p1", "leases")
-    leases["ontology/object/订单.md"]["expires"] = int(time.time()) - 1
-    studio._save("p1", "leases", leases)
-    assert studio.acquire_lease("p1", "ontology/object/订单.md", "bob")["owner"] == "bob"
+def test_drafts_no_longer_take_a_lease(env):
+    """30 分钟硬租约随写入范围锁取消（方案 C10）：存草稿不占锁，助手在改的条目由写入范围锁挡
+    （见 test_write_scope.py）；只是存草稿不会让别处的写入失败。"""
+    studio.save_draft("p1", "ontology/object/订单.md", "甲的草稿", "", "alice")
+    studio.save_draft("p1", "ontology/object/订单.md", "乙的草稿", "", "bob")
+    assert studio.get_draft("p1", "ontology/object/订单.md")["content"] == "乙的草稿"
+    assert studio._load("p1", "leases") == {}
+    assert not hasattr(studio, "acquire_lease")
 
 
 def test_draft_roundtrip_and_discard(env):
@@ -59,10 +54,9 @@ def test_draft_roundtrip_and_discard(env):
     assert draft["content"] == "内容" and draft["base_revision"] == "rev1"
     studio.discard_draft("p2", "ontology/object/订单.md", "alice")
     assert studio.get_draft("p2", "ontology/object/订单.md") is None
-    assert studio.lease_status("p2", "ontology/object/订单.md") is None
 
 
-def test_save_draft_rejects_obsolete_baseline_before_reacquiring_lease(env):
+def test_save_draft_rejects_obsolete_baseline(env):
     path = "ontology/object/订单.md"
     with pytest.raises(studio.StudioError) as exc:
         studio.save_draft(
@@ -72,7 +66,7 @@ def test_save_draft_rejects_obsolete_baseline_before_reacquiring_lease(env):
     assert exc.value.status == 409
     assert "最新内容" in str(exc.value)
     assert studio.get_draft("p2", path) is None
-    assert studio.lease_status("p2", path) is None
+    assert studio._load("p2", "leases") == {}
 
 
 def test_submit_guard_rejects_obsolete_draft_baseline():
@@ -110,7 +104,7 @@ def test_reconcile_draft_marks_old_baseline_without_deleting_content(env):
     assert draft["content"] == "未应用草稿"
     assert studio.get_draft("p2", path)["content"] == "未应用草稿"
     assert studio.get_active_draft("p2", path) is None
-    assert studio.lease_status("p2", path)["owner"] == "alice"
+    assert studio.draft_paths("p2") == []  # 失效的旧草稿不挡版本回退
 
     restored = studio.reconcile_draft(
         "p2", env, path, b"restored workspace content", "old-revision"
@@ -125,88 +119,30 @@ def test_deterministic_check_pass(env):
     assert checks["review"] == []
 
 
-def test_studio_submit_reuses_held_project_lock(tmp_path, monkeypatch):
-    """A normal Studio submit must not acquire the non-reentrant file lock twice."""
-    from app import config
-    from app.routers import projects
-
-    assets = tmp_path / "assets"
-    (assets / "workspace-toolkit/templates").mkdir(parents=True)
-    (assets / "workspace-rules.md").write_text("# synthetic rules", encoding="utf-8")
-    data_dir = tmp_path / "data"
-    manager = WorkspaceManager(data_dir, assets)
-    meta = manager.create_project("workspace_demo")
-    root = manager.project_root(meta["id"])
-    (root / "ontology/object/用户.md").write_text(
-        "# 对象描述\n\nsynthetic user\n", encoding="utf-8"
+@pytest.mark.parametrize("mode", ["schema", "free", None])
+def test_deterministic_check_missing_table_attribute(env, mode):
+    """合成数据表模式必须核对草稿；业务资料和未选过模式的旧项目可只建部分属性。"""
+    (env / ".onto-web.json").write_text(json.dumps({"schema_mode": mode}), encoding="utf-8")
+    (env / "resource" / "excel").mkdir(parents=True)
+    (env / "resource" / "excel" / "demo_item.csv").write_text(
+        "id,review_note\nD001,synthetic\n", encoding="utf-8"
     )
-    path = "ontology/object/订单.md"
-    monkeypatch.setattr(config, "DATA_DIR", data_dir)
-    monkeypatch.setattr(projects, "workspaces", manager)
-    studio.save_draft(meta["id"], path, OBJECT_OK, "", "本机用户")
-
-    def reject_nested_lock(*_args, **_kwargs):
-        raise AssertionError("studio_submit must reuse its already-held project lock")
-
-    monkeypatch.setattr(manager, "write_file", reject_nested_lock)
-    request = SimpleNamespace(state=SimpleNamespace(user=None))
-    body = projects.StudioLeaseBody(path=path)
-
-    result = asyncio.run(projects.studio_submit(meta["id"], body, request))
-
-    assert result["result"] == "committed"
-    assert (root / path).read_text(encoding="utf-8") == OBJECT_OK
-    assert studio.get_draft(meta["id"], path) is None
-
-
-def test_studio_submit_rejects_stale_review_draft_before_calling_agent(
-    tmp_path, monkeypatch
-):
-    from app import config
-    from app.routers import projects
-    from app.services import agent_sessions
-    from app.services.workspace import _content_revision
-
-    assets = tmp_path / "assets"
-    (assets / "workspace-toolkit/templates").mkdir(parents=True)
-    (assets / "workspace-rules.md").write_text("# synthetic rules", encoding="utf-8")
-    data_dir = tmp_path / "data"
-    manager = WorkspaceManager(data_dir, assets)
-    meta = manager.create_project("workspace_demo")
-    root = manager.project_root(meta["id"])
-    monkeypatch.setattr(config, "DATA_DIR", data_dir)
-    monkeypatch.setattr(projects, "workspaces", manager)
-    path = "ontology/object/订单.md"
-    target = root / path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(OBJECT_OK, encoding="utf-8")
-    baseline = _content_revision(target.read_bytes())
-    studio.save_draft(
-        meta["id"], path, OBJECT_OK + "\n# 自定义章节\n\n合成内容\n",
-        baseline, "本机用户",
+    (env / "resource" / "materials.json").write_text(
+        json.dumps({"resource/excel/demo_item.csv": {"purpose": "schema"}}), encoding="utf-8"
     )
-    target.write_text(OBJECT_OK.replace("核心record", "最新合成记录"), encoding="utf-8")
+    baseline = OBJECT_OK + "\n# 数据来源\ndemo_item\n"
+    row = "| 审核备注 | review_note | 合成备注 | 否 | 字符串 | 无 | 无 |\n"
+    baseline = baseline.replace("\n\n# 关联对象", "\n" + row + "\n# 关联对象")
+    path = env / "ontology" / "object" / "demo_item.md"
+    path.write_text(baseline, encoding="utf-8")
 
-    called = False
+    checks = studio.deterministic_check(env, "ontology/object/demo_item.md", baseline.replace(row, ""))
 
-    async def reject_agent_call(*_args, **_kwargs):
-        nonlocal called
-        called = True
-
-    monkeypatch.setattr(agent_sessions.manager, "send", reject_agent_call)
-    request = SimpleNamespace(state=SimpleNamespace(user=None))
-
-    with pytest.raises(WorkspaceError) as exc:
-        asyncio.run(
-            projects.studio_submit(
-                meta["id"], projects.StudioLeaseBody(path=path), request
-            )
-        )
-
-    assert exc.value.status == 409
-    assert "旧版本" in str(exc.value)
-    assert called is False
-    assert studio.get_draft(meta["id"], path)["state"] == "stale"
+    if mode == "schema":
+        assert any("review_note" in error and "没有对应的属性" in error for error in checks["errors"])
+    else:
+        assert checks["errors"] == []
+    assert path.read_text(encoding="utf-8") == baseline
 
 
 def test_deterministic_check_rejects_missing_section(env):
@@ -220,33 +156,35 @@ def test_deterministic_check_routes_to_review(env):
     checks = studio.deterministic_check(env, "ontology/object/订单.md", content)
     assert checks["errors"] == []
     assert any("自定义章节" in r for r in checks["review"])
-    assert any("不存在的对象" in r for r in checks["review"])
+    # F3：链接只提示
+    assert any("不存在的对象" in r for r in checks["hints"])
+    assert not any("不存在的对象" in r for r in checks["review"])
 
 
 def test_deterministic_check_does_not_report_unchanged_existing_extra_sections(env):
     path = env / "ontology" / "object" / "订单.md"
-    baseline = OBJECT_OK + "\n# 数据来源\n\n合成来源\n\n# 查询边界\n\n只读查询\n"
+    baseline = OBJECT_OK + "\n# 业务备注\n\n合成备注\n\n# 历史说明\n\n合成说明\n"
     path.write_text(baseline, encoding="utf-8")
     draft = baseline.replace("订单是交易的核心record。", "订单是交易的核心合成记录。")
 
     checks = studio.deterministic_check(env, "ontology/object/订单.md", draft)
 
     assert checks["errors"] == []
-    assert not any("数据来源" in item or "查询边界" in item for item in checks["review"])
+    assert not any("业务备注" in item or "历史说明" in item for item in checks["review"])
 
 
 def test_deterministic_check_reports_changed_existing_extra_section(env):
     path = env / "ontology" / "object" / "订单.md"
-    baseline = OBJECT_OK + "\n# 数据来源\n\n合成来源\n"
+    baseline = OBJECT_OK + "\n# 业务备注\n\n合成备注\n"
     path.write_text(baseline, encoding="utf-8")
 
     checks = studio.deterministic_check(
         env,
         "ontology/object/订单.md",
-        baseline.replace("合成来源", "另一合成来源"),
+        baseline.replace("合成备注", "另一合成备注"),
     )
 
-    assert "修改了模板外的章节「数据来源」" in checks["review"]
+    assert "修改了模板外的章节「业务备注」" in checks["review"]
 
 
 def test_sections_serialize_roundtrip():
@@ -617,14 +555,15 @@ def test_delete_sql_restores_file_when_git_commit_fails(
     sql.write_bytes(original)
     workspace_service._git(root, "add", "ontology/scripts/query.sql")
     workspace_service._git(root, "commit", "-m", "seed sql")
-    real_git = workspace_service._git
+    from app.kernel.writepath import tx as tx_service
+    real_git = tx_service._git
 
-    def fail_commit(cwd: Path, *args: str) -> str:
-        if args and args[0] == "commit":
+    def fail_commit(cwd: Path, *args: str, **kwargs) -> str:
+        if args and args[0] == "commit-tree":
             raise WorkspaceError("synthetic commit failure", 500)
-        return real_git(cwd, *args)
+        return real_git(cwd, *args, **kwargs)
 
-    monkeypatch.setattr(workspace_service, "_git", fail_commit)
+    monkeypatch.setattr(tx_service, "_git", fail_commit)
 
     revision = manager.read_file(meta["id"], "ontology/scripts/query.sql", 1024)["revision"]
     with pytest.raises(WorkspaceError, match="synthetic commit failure"):

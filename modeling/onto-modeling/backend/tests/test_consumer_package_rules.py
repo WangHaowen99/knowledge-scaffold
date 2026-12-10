@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 
 from app.services import consumer_package_rules, hub_packages, package_mapping
+from app.services import publish as publish_service
+from app.services.workspace import WorkspaceManager, _git
 from app.services.consumer_package_rules.limits import LimitsConfig
 from app.services.consumer_package_rules.package_validation import validate_ontology_tree_limits
-from app.services.workspace import WorkspaceManager
 from tests import test_solver_contract_check as solver_fixtures
 
 HEAD = '| 中文名称 | 英文名称 | 描述 | 主键 | 类型 |\n| --- | --- | --- | --- | --- |\n'
@@ -58,8 +59,8 @@ def _plain(manager: WorkspaceManager, build=None) -> str:
 
 def _findings(manager: WorkspaceManager, pid: str) -> list[dict]:
     binding = package_mapping.resolve_object_tables(manager.project_root(pid), strict_declared=False)
-    return manager.package_structure_findings(
-        pid, binding=binding, allow_unbound=True, ontology_id=hub_packages.ontology_id(pid))
+    return hub_packages.package_structure_findings(
+        manager, pid, binding=binding, allow_unbound=True, ontology_id=hub_packages.ontology_id(pid))
 
 
 def _codes(findings: list[dict]) -> set[str]:
@@ -119,7 +120,7 @@ def test_consumer_rejections_are_reported(manager, case):
 
 @pytest.mark.parametrize('build', [
     lambda m: solver_fixtures._with_contract(m)[0],
-    lambda m: (lambda pid: m.save_solver_contract(pid, [solver_fixtures._template_item()], '') and pid)(
+    lambda m: (lambda pid: solver_fixtures.solver_service.save_solver_contract(m, pid, [solver_fixtures._template_item()], '') and pid)(
         solver_fixtures._project(m)[0]),
 ], ids=['contract', 'template_contract'])
 def test_valid_solver_packages_pass(manager, build):
@@ -174,13 +175,14 @@ def test_wide_object_publish_checks_follow_environment(manager, monkeypatch, tmp
     pid = _plain(manager, lambda root: (root / 'ontology/object/Item.md').write_text(
         _object(_rows(116)), encoding='utf-8'))
     root = manager.project_root(pid)
+    _commit(root)  # 发布检查读提交导出的只读树
     binding = package_mapping.resolve_object_tables(root, strict_declared=False)
     folder = tmp_path / 'publication'
     value, _digest = hub_packages.freeze(manager, pid, folder, True, binding=binding)
-    assert manager.package_binding_check(pid)['structure']['blocking'] == 0
+    assert publish_service.package_binding_check(manager, pid)['structure']['blocking'] == 0
     hub_packages.ensure_importable(manager, pid, folder, value, True, False)
     monkeypatch.setenv('ENTITY_ATTRIBUTE_MAX_COUNT', '100')
-    assert 'package_limit_exceeded' in _codes(manager.package_binding_check(pid)['structure']['findings'])
+    assert 'package_limit_exceeded' in _codes(publish_service.package_binding_check(manager, pid)['structure']['findings'])
     with pytest.raises(hub_packages.WorkspaceError, match='116 / 100') as caught:
         hub_packages.ensure_importable(manager, pid, folder, value, True, False)
     assert caught.value.code == 'package_structure_invalid'
@@ -202,7 +204,8 @@ def _rewrite(archive: Path, change) -> Path:
 
 def _solver_archive(manager, tmp_path) -> tuple[Path, str]:
     pid, _root = solver_fixtures._with_contract(manager)
-    archive = manager.export_package_zip(pid, tmp_path / 'solver.zip', ontology_id=hub_packages.ontology_id(pid))
+    archive = publish_service.export_package_zip(
+        manager, pid, tmp_path / 'solver.zip', package_id=hub_packages.ontology_id(pid))
     return archive, hub_packages.ontology_id(pid)
 
 
@@ -277,21 +280,33 @@ def test_empty_and_oversized_archives(tmp_path, monkeypatch):
 # ---- 发布检查接口 ----
 
 
+def _commit(root):
+    # 发布检查读提交导出的只读树
+    _git(root, 'add', '-A')
+    _git(root, 'commit', '-qm', 'test: synthetic edit')
+
+
 def test_binding_check_reports_structure(manager):
     pid = _plain(manager)
-    assert manager.package_binding_check(pid)['structure'] == {
+    _commit(manager.project_root(pid))
+    assert publish_service.package_binding_check(manager, pid)['structure'] == {
         'blocking': 0, 'findings': [], 'truncated': False, 'skipped': None}
     (manager.project_root(pid) / 'ontology/object/ITEM.md').write_text(_object(), encoding='utf-8')
-    structure = manager.package_binding_check(pid)['structure']
+    _commit(manager.project_root(pid))
+    check = publish_service.package_binding_check(manager, pid)
+    structure = check['structure']
     assert structure['blocking'] == 1 and structure['findings'][0]['code'] == 'package_archive_invalid'
-    # 结构问题单列，不计入数据绑定的 blocking
-    assert manager.package_binding_check(pid)['blocking'] == 0
+    # 结构问题单列，不计入数据绑定的 blocking，进「知识包结构」门禁
+    assert check['blocking'] == 0
+    gate = next(item for item in check['gates'] if item['id'] == 'package_structure')
+    assert gate['blocking'] and gate['findings'][0]['code'] == 'package_archive_invalid'
 
 
 def test_structure_check_defers_to_solver_findings(manager):
     pid, root = solver_fixtures._with_contract(manager)
     (root / 'ontology/solver/plan_route/input.schema.json').write_text('{"type": "string"}\n', encoding='utf-8')
-    check = manager.package_binding_check(pid)
+    _commit(root)
+    check = publish_service.package_binding_check(manager, pid)
     assert check['solver']['findings']
     assert check['structure']['skipped'] == 'solver_findings' and check['structure']['blocking'] == 0
 

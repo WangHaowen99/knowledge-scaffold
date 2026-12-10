@@ -21,6 +21,8 @@ const StudioWebGLGraph = forwardRef(({
   layoutMode,
   onLayoutModeChange,
   onExpandAll,
+  hopDepth = 0,
+  onHopDepthChange,
   clustered,
   allLabels = false,
   onAllLabelsChange,
@@ -177,8 +179,6 @@ const StudioWebGLGraph = forwardRef(({
   return (
     <div className="studio-webgl-graph" data-renderer={rendererName} data-layout-mode={layoutMode}>
       <div ref={hostRef} className="studio-webgl-stage" />
-      <span className="studio-webgl-renderer-badge"><i />{rendererName}</span>
-      <span className="studio-three-help">拖动空白旋转 · 右键平移 · 滚轮缩放 · 双击节点编辑</span>
       <details className="studio-three-presentation" open>
         <summary>展示方式</summary>
         <div className="studio-three-presentation-body">
@@ -191,7 +191,13 @@ const StudioWebGLGraph = forwardRef(({
             <button type="button" aria-pressed={presentation.bloom} onClick={() => togglePresentation('bloom')}>辉光</button>
           </div>
           <div className="studio-three-option-row" role="group" aria-label="展开内容">
-            <button type="button" onClick={onExpandAll}>全部展开</button>
+            <button type="button" title={clustered ? '大图保留部分关系簇，点击关系簇可继续展开' : undefined} onClick={onExpandAll}>全部展开</button>
+            {selectedId && hopDepth < 2 && (
+              <button type="button" title="把高亮范围再向外扩展一跳" onClick={() => onHopDepthChange?.(hopDepth + 1)}>再扩一跳</button>
+            )}
+            {selectedId && hopDepth > 0 && (
+              <button type="button" onClick={() => onHopDepthChange?.(0)}>收起扩展</button>
+            )}
           </div>
           <div className="studio-three-option-row" role="group" aria-label="视角控制">
             <button type="button" aria-pressed={rotating} disabled={!ready || !motionEnabled}
@@ -201,7 +207,6 @@ const StudioWebGLGraph = forwardRef(({
             <button type="button" title="切换到侧面视角" onClick={() => runtimeRef.current?.setViewPreset('side')}>侧视</button>
             <button type="button" onClick={() => runtimeRef.current?.fitView(true)}>适配视图</button>
           </div>
-          <p>{clustered ? '大图保留部分关系簇，点击关系簇可继续展开。' : '双击节点打开原编辑界面。'}{layoutMode === 'layered' ? ' 分类仅表示元素类型。' : ''}</p>
         </div>
       </details>
       <div className="studio-webgl-navigation" aria-label="WebGL 图谱导航">

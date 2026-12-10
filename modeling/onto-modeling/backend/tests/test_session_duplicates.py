@@ -38,10 +38,10 @@ def test_duplicate_rejected_before_first_message_is_persisted(pool_env, tmp_path
         entered, release = asyncio.Event(), asyncio.Event()
         deliver = manager._deliver
 
-        async def delayed_deliver(session, cwd, text):
+        async def delayed_deliver(session, cwd, text, *args, **kwargs):
             entered.set()
             await release.wait()
-            await deliver(session, cwd, text)
+            return await deliver(session, cwd, text, *args, **kwargs)
 
         monkeypatch.setattr(manager, "_deliver", delayed_deliver)
         first = asyncio.create_task(manager.send("project_alpha", tmp_path, command))
@@ -143,6 +143,11 @@ def test_running_duplicate_rejected_and_retry_allowed_after_turn(scripted_env, t
 
 @pytest.mark.parametrize("followup", ["/ontology-extract-operation", "synthetic clarification"])
 def test_distinct_followup_allows_returning_to_previous_command(scripted_env, tmp_path, followup):
+    """运行中发了别的（插话或代存别的命令）之后，可以再次主动提交原命令。
+
+    本分支运行中的命令由平台代存到这一轮结束（F7）：原命令再提交时进代存，不立即交给引擎；
+    已经代存着一条命令时要带 replace 才能换成原命令。
+    """
     manager, _, _ = scripted_env
 
     async def scenario():
@@ -154,11 +159,13 @@ def test_distinct_followup_allows_returning_to_previous_command(scripted_env, tm
             await _reject_duplicate(manager, tmp_path, command)
             await manager.send("project_alpha", tmp_path, followup)
             await _reject_duplicate(manager, tmp_path, followup)
-            await manager.send("project_alpha", tmp_path, command)
+            _, outcome = await manager.submit("project_alpha", tmp_path, command, meta={"replace": True})
             await _reject_duplicate(manager, tmp_path, command)
-            expected = [command, followup, command]
             assert session.state == "running"
-            assert session.client.queries == expected
+            assert outcome["delivery"] == "next"
+            assert manager.next_view("project_alpha", "default")["command"] == command
+            assert session.client.queries.count(command) == 1
+            expected = [command] + ([] if followup.startswith("/") else [followup])
             assert _messages(session) == expected
             assert [e["text"] for e in load_history("project_alpha") if e["type"] == "user_message"] == expected
         finally:
@@ -177,14 +184,14 @@ def test_old_failed_submission_does_not_unlock_a_newer_identical_command(scripte
         deliver = manager._deliver
         calls = 0
 
-        async def delayed_failure(session, cwd, text):
+        async def delayed_failure(session, cwd, text, *args, **kwargs):
             nonlocal calls
             calls += 1
             if calls == 1:
                 entered.set()
                 await release.wait()
                 raise RuntimeError("synthetic delayed failure")
-            await deliver(session, cwd, text)
+            return await deliver(session, cwd, text, *args, **kwargs)
 
         monkeypatch.setattr(manager, "_deliver", delayed_failure)
         command = COMMANDS[0]
@@ -192,12 +199,13 @@ def test_old_failed_submission_does_not_unlock_a_newer_identical_command(scripte
         try:
             await entered.wait()
             await manager.send("project_alpha", tmp_path, "/ontology-extract-operation")
-            await manager.send("project_alpha", tmp_path, command)
+            await manager.submit("project_alpha", tmp_path, command, meta={"replace": True})
             release.set()
             with pytest.raises(RuntimeError, match="synthetic delayed failure"):
                 await first
             await _reject_duplicate(manager, tmp_path, command)
-            assert session.client.queries == ["synthetic setup", "/ontology-extract-operation", command]
+            assert session.client.queries == ["synthetic setup"]
+            assert manager.next_view("project_alpha", "default")["command"] == command
         finally:
             release.set()
             await asyncio.gather(first, return_exceptions=True)
