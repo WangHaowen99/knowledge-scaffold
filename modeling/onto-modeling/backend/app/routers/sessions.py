@@ -221,6 +221,15 @@ def _has_envelope(event, project_id: str, conversation_id: str) -> bool:
     return item is not None and "id" in item
 
 
+def _is_reconcile_event(event: dict) -> bool:
+    kind = event.get("type")
+    if kind in ("message_delivery", "session_state"):
+        return True
+    if kind != "user_message":
+        return False
+    return str(event.get("text") or "").startswith("数据表对照 · ")
+
+
 @router.get("/conversations/{cid}/messages")
 def conversation_messages(project_id: str, cid: str, request: Request, before_seq: int | None = None, limit: int = 0,
                           purpose: str = ""):
@@ -236,9 +245,7 @@ def conversation_messages(project_id: str, cid: str, request: Request, before_se
     last_seq = len(history) if history else None
     if purpose == "reconcile":
         # Filter before paging so assistant/tool output never travels to the dialog.
-        history = [event for event in history if event.get("type") in ("message_delivery", "session_state")
-                   or (event.get("type") == "user_message"
-                       and str(event.get("text") or "").startswith("数据表对照 · "))]
+        history = [event for event in history if _is_reconcile_event(event)]
     envelopes = []
     start = len(history)
     # 从后往前取够 limit 条对外可见的持久事件

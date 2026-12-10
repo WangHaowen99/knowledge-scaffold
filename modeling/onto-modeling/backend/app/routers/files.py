@@ -549,9 +549,16 @@ async def dispatch_report_fix(project_id: str, report_id: str, request: Request,
     if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted)):
         raise ApiError("invalid_argument", "item_ids 要是文字列表", 400, {"fields": {"item_ids": "list"}})
     items = _report_call(reports.all_items, deps.workspaces, project_id, report_id)
-    targets = [item for item in items if item["status"] != "fixed"
-               and (item["status"] != "skipped" or (wanted is not None and item["id"] in wanted))
-               and (wanted is None or item["id"] in wanted)]
+    targets = []
+    for item in items:
+        if item["status"] == "fixed":
+            continue
+        if wanted is None:
+            if item["status"] == "skipped":
+                continue
+        elif item["id"] not in wanted:
+            continue
+        targets.append(item)
     if not targets:
         raise ApiError("invalid_argument", "没有要修复的条目", 400, {"fields": {"item_ids": "fixed"}})
     rel = reports.rel_of(report_id) if report_id != reports.LINK_ID else "链接检查报告"

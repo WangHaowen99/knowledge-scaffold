@@ -72,8 +72,8 @@ def kinds(client, project_id: str, **params) -> dict:
 def test_legacy_file_conflicts_get_distinct_business_labels_without_changing_targets(monkeypatch):
     from app.routers import inbox as router
 
-    entities = [{"kind": "file", "id": path, "key": path, "label": "其他文件"} for path in
-                ("reports/schema-decisions.json", "reports/schema-reconcile.json", "reports/demo_a.md", "reports/demo_b.md")]
+    paths = ("reports/schema-decisions.json", "reports/schema-reconcile.json", "reports/demo_a.md", "reports/demo_b.md")
+    entities = [{"kind": "file", "id": path, "key": path, "label": "其他文件"} for path in paths]
     monkeypatch.setattr(changesets, "view", lambda record: {})
     item = {"kind": "changeset_conflict", "_extra": {"changeset": {"conflict": {"entities": entities}}}}
     detail = router._detail("project_alpha", item)

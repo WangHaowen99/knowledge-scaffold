@@ -89,9 +89,11 @@ def _reconcile_receipt(root: Path, main: Path, record: dict) -> dict:
         main_data = (main / schema_reconcile.RESULT_REL).read_bytes()
     except (OSError, ValueError):
         return {}
-    if (not isinstance(receipt, dict) or receipt.get("version") != 1
-            or receipt.get("exec_id") != record["id"] or receipt.get("node") != "core.reconcile"
-            or receipt.get("report_sha256") != hashlib.sha256(data).hexdigest() or data != main_data):
+    if not isinstance(receipt, dict) or receipt.get("version") != 1:
+        return {}
+    if receipt.get("exec_id") != record["id"] or receipt.get("node") != "core.reconcile":
+        return {}
+    if receipt.get("report_sha256") != hashlib.sha256(data).hexdigest() or data != main_data:
         return {}
     engine = schema_reconcile.module(main)
     if (not receipt.get("fingerprint") or receipt["fingerprint"] != schema_reconcile._call(engine, "fingerprint", root)

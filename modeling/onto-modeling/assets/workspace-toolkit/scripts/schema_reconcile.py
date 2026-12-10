@@ -1324,10 +1324,13 @@ def _record_execution(root: Path, result: dict) -> None:
         lock = json.loads((root / ".ontology-state/lock-reconcile-schema.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    if (not isinstance(marker, dict) or marker.get("node") != "core.reconcile"
-            or not isinstance(marker.get("exec_id"), str) or not marker["exec_id"]
-            or not isinstance(lock, dict) or lock.get("command") != "reconcile-schema"
-            or lock.get("phase") != "reconcile"):
+    if not isinstance(marker, dict) or marker.get("node") != "core.reconcile":
+        return
+    if not isinstance(marker.get("exec_id"), str) or not marker["exec_id"]:
+        return
+    if not isinstance(lock, dict):
+        return
+    if lock.get("command") != "reconcile-schema" or lock.get("phase") != "reconcile":
         return
     _write_json(root / ".ontology-state/schema-reconcile-execution.json", {
         "version": 1, "exec_id": marker["exec_id"], "node": "core.reconcile",

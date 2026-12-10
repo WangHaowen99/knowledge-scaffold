@@ -153,7 +153,9 @@ def _entry_by_name(root: Path, name: str, kind: str = "") -> dict | None:
     from . import project_events
 
     name = name.strip()
-    if not name or "/" in name or "\\" in name or name.startswith("."):
+    if not name or name.startswith("."):
+        return None
+    if "/" in name or "\\" in name:
         return None
     found = {}
     for _kind, directory, _glob in mm.kind_dirs():
