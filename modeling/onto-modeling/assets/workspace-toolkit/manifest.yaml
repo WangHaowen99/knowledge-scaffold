@@ -69,6 +69,7 @@ contributes:
     - ontology_checker.py
     - operation_relations.py
     - query.py
+    - report_items.py
     - report_reconcile.py
     - research_checker.py
     - research_review.py
