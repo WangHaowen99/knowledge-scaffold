@@ -88,6 +88,7 @@ export function ReconcileDialog({
   }, [api, pid, conversationId, historyBefore, historyRetry]);
   const staleHintId = useId();
   const historyReady = historyBefore == null || (history?.cid === conversationId && history.before === historyBefore);
+  const historyBlocking = !historyReady && !['idle', 'error', 'closed'].includes(conversation.session?.state || 'idle');
   const earlier = historyReady && historyBefore != null ? history.events : undefined;
   const submissions = useMemo(() => reconcileSubmissions(conversation, earlier),
     [conversation.order, conversation.items, conversation.unseenDeliveries, conversation.session, conversation.lastTurnEndSeq, earlier]);
@@ -139,6 +140,7 @@ export function ReconcileDialog({
       {result ? (
         <>
           {historyError ? <Note tone="red"><span role="alert">{errorText(historyError)}</span><Button size="xs" onClick={() => setHistoryRetry((n) => n + 1)}>重试</Button></Note> : null}
+          {historyBlocking && !historyError ? <div className="sm muted mb12"><progress aria-label="核对本轮提交记录" /> 正在核对本轮提交记录…</div> : null}
           {data.stale ? (
             <div className="mb12">
               <Note tone="amber">
@@ -163,7 +165,7 @@ export function ReconcileDialog({
                   <span className="rc-acts">
                     {actions.map((a, i) => (
                       <Button key={a.key} size="xs" kind={i === 0 ? 'soft' : 'ghost'}
-                        disabled={a.disabled || busy === item.id || (a.key === 'ask' && (!conversation.loaded || !historyReady))}
+                        disabled={a.disabled || busy === item.id || (a.key === 'ask' && (!conversation.loaded || historyBlocking))}
                         onClick={() => run(item, a, prompt)}>{a.key === 'ask' && submission === 'submitting' ? '提交中…' : a.label}</Button>
                     ))}
                   </span>

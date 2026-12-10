@@ -722,7 +722,7 @@ def merge(manager, project_id: str, changeset_id: str, *, actor: str, expected_h
         repair.check_scope(root, record, main, merged_tree)
         if record.get("repair_scope"):
             try:
-                result = repair.full_checks(root, merged_tree)
+                result = repair.candidate_checks(root, record, merged_tree)
             except Exception as exc:
                 raise WorkspaceError("完整检查不可用，修复候选未应用", 503, "check_unavailable") from exc
         if record.get("repair_failed"):
@@ -905,7 +905,7 @@ def settle(manager, project_id: str, *, actor: str | None = None, announce: bool
             main = worktree.rev(root)
             repair.check_scripts(root, main, record["tree"])
             repair.check_scope(root, record, main, record["tree"])
-            checks = repair.full_checks(root, record["tree"])
+            checks = repair.candidate_checks(root, record, record["tree"])
             if record.get("repair_failed"):
                 checks = {**checks, "errors": int(checks.get("errors") or 0) + 1,
                           "findings": [*(checks.get("findings") or []),

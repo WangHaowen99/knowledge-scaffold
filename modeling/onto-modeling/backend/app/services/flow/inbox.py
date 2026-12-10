@@ -442,7 +442,9 @@ def _reports(root: Path) -> list[dict]:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        pending = sum(1 for line in text.splitlines() if line.lstrip().startswith("- [ ]"))
+        from .. import report_items
+
+        pending = sum(1 for entry in report_items.parse(text)["items"] if entry["text"].startswith("[ ]"))
         if not pending:
             continue
         report_id = path.stem

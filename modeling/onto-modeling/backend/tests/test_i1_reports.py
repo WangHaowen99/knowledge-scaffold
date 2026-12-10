@@ -246,10 +246,22 @@ def test_report_fix_waits_for_review_and_scope_is_enforced(env, monkeypatch, out
         assert client.post(f"{base}/changesets/{pending['id']}/merge", json=request).status_code == 409
 
 
-def test_report_repair_rejects_unlocated_items_before_starting(env):
-    client, _manager, _pid, _root, base = env
+def test_report_repair_routes_unlocated_items_to_report_only_review(env, monkeypatch):
+    client, _manager, _pid, root, base = env
+    captured = []
+
+    async def dispatch(_pid, _root, _request, payload):
+        captured.append(payload)
+        return {"accepted": True}
+
+    monkeypatch.setattr(session_routes, "dispatch_command", dispatch)
     response = client.post(f"{base}/reports/20261102-120000-all-rule/fix", json={"item_ids": ["3"]})
-    assert response.status_code == 409 and response.json()["code"] == "repair_target_missing"
+    assert response.status_code == 200, response.text
+    scope = captured[0]["_repair_scope"]
+    assert scope["mode"] == "report_review" and scope["paths"] == [] and scope["item_ids"] == ["3"]
+    assert scope["report"] == "reports/20261102-120000-all-rule.md"
+    assert "不修改本体" in captured[0]["text"]
+    assert (root / scope["report"]).read_text(encoding="utf-8") == RULE_REPORT
 
 
 @pytest.mark.parametrize("scenario_enabled", [True, False])

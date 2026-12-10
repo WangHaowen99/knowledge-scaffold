@@ -163,11 +163,11 @@ function timestamp(value) {
   return Number.isFinite(n) ? n : null;
 }
 
-// 只在最近一页不足时读取更早的消息；保留提交、撤回及轮次结束，不复制助手输出。
+// 服务端先筛选提交、撤回与轮次结束，再分页；不逐页拉取助手与工具输出。
 export async function earlierReconcileMessages(api, pid, cid, before, active = () => true) {
   const pages = [];
   while (before != null && active()) {
-    const page = await api.messages(pid, cid, { limit: 500, before_seq: before });
+    const page = await api.messages(pid, cid, { limit: 500, before_seq: before, purpose: 'reconcile' });
     if (!active()) return [];
     pages.push((page.items || []).filter((event) => event.type === 'message.delivery' || event.type === 'session.state'
       || (event.type === 'message.user' && event.data?.text?.startsWith(RECONCILE_PROMPT_PREFIX))));

@@ -21,6 +21,7 @@ TRACE_HASH = re.compile(r"^场景文件哈希.*前后一致[，,].*正文未重�
 _ITEM_PREFIX = re.compile(r"^(?:\[[ xX]\]|✅|🔧|⏭\ufe0f?|[🔴🟡🔵])\s*")
 _ISSUE_GROUP = re.compile(r"\.md(?:\s|,|$)|错误|警告|建议|问题|发现|回归|error|warning|issue|finding", re.I)
 _METADATA = re.compile(r"^(?:平均推演通过率|推演通过率|详细报告|问题概览|确认时间|资料来源|选择范围|本轮范围|场景文件哈希)[：:]", re.I)
+_SUMMARY_GROUP = re.compile(r"^(?:总体统计|统计|统计摘要|检查统计|结果统计|汇总|检查汇总|结果汇总)(?:\s|[：:（(]|$)")
 
 
 def explicit_severity(content: str) -> str | None:
@@ -71,6 +72,8 @@ def parse(text: str) -> dict:
             continue
         content = match.group(1).strip()
         severity = explicit_severity(content)
+        if severity is None and _SUMMARY_GROUP.match(group):
+            continue
         if schema and section == "已绑定" and severity is None:
             continue
         if severity is None and _METADATA.match(content):

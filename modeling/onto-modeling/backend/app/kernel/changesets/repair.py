@@ -34,6 +34,9 @@ def check_scope(root: Path, record: dict, main: str, tree: str) -> None:
     indexes = {(Path(path).parent / "index.md").as_posix() for path in allowed}
     extra = []
     for status, rel in worktree.diff(root, main, tree):
+        if scope.get("mode") == "report_review" and status == "D":
+            extra.append(rel)
+            continue
         permitted_entry = rel in allowed or rel in indexes
         if permitted_entry or rel == scope['report'] or rel == 'reports/index.md':
             continue
@@ -51,3 +54,14 @@ def full_checks(root: Path, tree: str) -> dict:
     findings = [gates.finding(item) for item in gates.run(root, tree)]
     return {"errors": sum(x["level"] == "error" for x in findings),
             "warnings": sum(x["level"] == "warning" for x in findings), "findings": findings}
+
+
+def candidate_checks(root: Path, record: dict, tree: str) -> dict:
+    """Report-only review changes no ontology; check its scope instead of unrelated existing defects."""
+    scope = record.get("repair_scope") or {}
+    if scope.get("mode") != "report_review":
+        return full_checks(root, tree)
+    check_scope(root, record, worktree.rev(root), tree)
+    if worktree.read_blob(root, tree, scope["report"]) is None:
+        raise WorkspaceError("复核必须保留原报告，候选未应用", 422, "repair_scope_exceeded")
+    return {"errors": 0, "warnings": 0, "findings": []}

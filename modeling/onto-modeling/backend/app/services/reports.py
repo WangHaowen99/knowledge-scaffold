@@ -168,8 +168,8 @@ def _entry_by_name(root: Path, name: str, kind: str = "") -> dict | None:
     return next(iter(found.values())) if len(found) == 1 else None
 
 
-def _item_targets(root: Path, group: str, content: str) -> list[dict]:
-    """Resolve explicit references, including legacy scenario groups named after operations."""
+def _item_refs(group: str, content: str) -> list[tuple[str, str]]:
+    """Keep explicit legacy references even when the original entry no longer exists."""
     text = group + " " + content
     paths = re.findall(r"(?:ontology/)?(object|operation|logic|rule|metric)/([^\s`，,；;]+)\.md", text)
     refs = [("operation" if kind == "logic" else kind, name) for kind, name in paths]
@@ -181,6 +181,12 @@ def _item_targets(root: Path, group: str, content: str) -> list[dict]:
     if not refs:
         # Old semantic reports name scenario files in parentheses; each belongs to its operation.
         refs = [("operation", name) for name in scenario_names(text)]
+    return refs
+
+
+def _item_targets(root: Path, group: str, content: str) -> list[dict]:
+    """Resolve every reference; an incomplete multi-entry finding stays unlocated."""
+    refs = _item_refs(group, content)
     found = {}
     for kind, name in refs:
         target = _entry_by_name(root, name, kind)
@@ -229,11 +235,14 @@ def items_of(root: Path, text: str) -> list[dict]:
             level = "error"
         targets = _item_targets(root, str(raw.get("group") or ""), content)
         target = targets[0] if targets else None
+        unresolved = ([{"kind": kind, "key": name} for kind, name in _item_refs(str(raw.get("group") or ""), content)]
+                      if not targets else [])
         out.append({
             "id": str(raw.get("id")), "code": code, "level": level, "text": content,
             # 小节标题可能是条目文件路径（按文件分组的报告）：界面上换成业务名（F4b-paths）
             "location": {"label": workspace_labels.humanize(raw.get("group") or ""), "target": target,
-                         "targets": targets, "page": "studio-table" if target else None},
+                         "targets": targets, "page": "studio-table" if target else None,
+                         "unresolved_targets": unresolved},
             "status": status, "status_note": "",
         })
     return out

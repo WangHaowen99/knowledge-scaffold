@@ -549,7 +549,9 @@ async def dispatch_report_fix(project_id: str, report_id: str, request: Request,
     if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted)):
         raise ApiError("invalid_argument", "item_ids 要是文字列表", 400, {"fields": {"item_ids": "list"}})
     items = _report_call(reports.all_items, deps.workspaces, project_id, report_id)
-    targets = [item for item in items if item["status"] != "fixed" and (wanted is None or item["id"] in wanted)]
+    targets = [item for item in items if item["status"] != "fixed"
+               and (item["status"] != "skipped" or (wanted is not None and item["id"] in wanted))
+               and (wanted is None or item["id"] in wanted)]
     if not targets:
         raise ApiError("invalid_argument", "没有要修复的条目", 400, {"fields": {"item_ids": "fixed"}})
     rel = reports.rel_of(report_id) if report_id != reports.LINK_ID else "链接检查报告"
@@ -558,6 +560,21 @@ async def dispatch_report_fix(project_id: str, report_id: str, request: Request,
     from ..kernel.artifacts import index as artifact_index
     from ..kernel.artifacts import registry as artifact_registry
     from ..services import project_events
+
+    locations = [item.get("location") or {} for item in targets]
+    if report_id != reports.LINK_ID and any(not (location.get("targets") or location.get("target"))
+                                            for location in locations):
+        # Never guess replacements or repair just the located subset of an old report.
+        scope = {"base": mainline.state(root)["head"], "paths": [], "report": rel,
+                 "item_ids": [item["id"] for item in targets], "mode": "report_review"}
+        payload = {"command": "/ontology-validate", "origin": {"page": origin_page, "label": "复核历史报告"},
+                   "text": f"复核历史报告 {rel} 的这些问题：\n{lines}\n"
+                           "部分引用已无法定位到当前条目。只读核对原始引用和当前文件；不恢复已删除条目，不猜测替代目标。"
+                           "只更新报告：确认已失效的标注原因，仍无法判断的保留待处理，有效问题另写复核报告。"
+                           "不修改本体、蓝图或其他项目文件，不进入全量校验与自动修复。",
+                   "display_text": f"复核{shown}中的历史问题；部分引用已变化，本轮只更新报告，等待查看并应用。",
+                   "conversation_id": "-", "_repair_scope": scope}
+        return await session_routes.dispatch_command(project_id, root, request, payload)
 
     paths = []
     for item in targets:

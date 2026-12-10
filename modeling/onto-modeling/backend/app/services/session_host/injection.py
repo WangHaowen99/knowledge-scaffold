@@ -192,7 +192,9 @@ def reconciliation_hint(user_text: str) -> str:
     return ("用户从数据表对照界面点了具体项的“交给助手”。先读取 reports/schema-reconcile.json，按消息中的两边名称、"
             "原因与证据定位这一项；对不上在结果中是 category=mismatch，主键不一致和一表多对象也是其中的原因。"
             "这是定向处理，不能按批量规程跳过，也不能把扫描不到待判断项说成没有差异。按来源依据核对并修正，"
-            "重算报告后回读；依据不足时说明所缺信息。副本已改但存在合入冲突时，明确说明尚未生效。")
+            "重算报告后回读；依据不足时说明所缺信息。只处理用户点名的对照项，不自动执行 /ontology-validate，"
+            "不因阶段建议转入规则检查、语义检查或下一建模步骤。需要检查修改时仅核对本项涉及的定义，"
+            "完成后说明该项是否仍有差异并结束本轮。副本已改但存在合入冲突时，明确说明尚未生效。")
 
 
 def report_repair_hint(project_root: Path) -> str:
@@ -204,6 +206,12 @@ def report_repair_hint(project_root: Path) -> str:
     scope = (record or {}).get("repair_scope")
     if not isinstance(scope, dict):
         return ""
+    if scope.get("mode") == "report_review":
+        return ("本轮是历史检查报告复核候选，原报告：" + str(scope.get("report") or "") +
+                "。只读核对已选问题的原始引用与当前条目；引用条目已删除或改名时，不重建条目、不猜测替代目标。"
+                "确认旧问题已不适用时，在原报告对应条目标注已失效及原因；仍无法判定的保留待处理，"
+                "有效问题写进复核报告。只允许更新报告，不修改本体、蓝图、业务问题或其他项目文件，"
+                "不调用 blueprint.py，不进入全量校验或自动修复。候选等待用户查看并应用后才在主线生效。")
     paths = [str(path) for path in scope.get("paths") or []]
     return ("本轮是检查报告修复候选，只处理已选问题及以下文件：\n" + "\n".join(paths) +
             "\n原报告：" + str(scope.get("report") or "") +
@@ -233,6 +241,7 @@ def build_context(
         digest = _digest(plugin)
         text = plugin if session_start or digest != last_injected else ""
         return InjectionResult(text=text, digest=digest, stage_hint=text)
+    reconcile = reconciliation_hint(user_text)
     hint = stage_hint(project_root)
     hints = (goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
              decisions_hint(project_root), changeset_hint(project_root), handover_hint(project_root, conversation_id))
@@ -241,7 +250,7 @@ def build_context(
     stage_part = ""
     if hint is not None or goal:
         parts = [hint] if hint is not None else []
-        if hint is not None:
+        if hint is not None and not reconcile:
             next_steps = next_step_hint(project_root)
             if next_steps:
                 parts.append(next_steps)
@@ -254,7 +263,6 @@ def build_context(
     rules = prompt_hint(project_root, user_text)
     autobuild = autobuild_hint(project_root, conversation_id)
     materials = material_hint(project_root, user_text)
-    reconcile = reconciliation_hint(user_text)
     repair = report_repair_hint(project_root)
     text = "\n\n".join(part for part in (stage_part, autobuild, materials, rules, reconcile, repair) if part)
     return InjectionResult(text=text, digest=digest, stage_hint=stage_part, prompt_hint=rules)
