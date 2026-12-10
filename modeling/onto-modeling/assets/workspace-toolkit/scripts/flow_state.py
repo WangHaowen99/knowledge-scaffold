@@ -88,7 +88,7 @@ def _has_files(root: Path, spec: dict) -> bool:
 
 
 def has_pending(root: Path, spec: dict) -> bool:
-    """同报告详情解析待处理状态；说明文字、代码样例和索引不作为问题。"""
+    """只统计显式未勾选的报告待办；说明、历史条目、代码样例和索引不新增待办。"""
     globs = _as_list(spec.get('glob')) or ['*.md']
     for rel in _as_list(spec.get('pending')):
         base = root / rel

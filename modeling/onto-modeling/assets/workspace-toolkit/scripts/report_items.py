@@ -53,7 +53,12 @@ def _markdown_lines(text: str):
 
 
 def pending_count(text: str) -> int:
-    return sum(status_of(item["text"])[0] == "pending" for item in parse(text)["items"])
+    """Only explicit unchecked tasks enter the inbox or block workflow completion.
+
+    Legacy reports also contain descriptive lists and historical findings without
+    task markers. Keep them readable without turning them into new upgrade tasks.
+    """
+    return sum(item["text"].startswith("[ ]") for item in parse(text)["items"])
 
 
 def explicit_severity(content: str) -> str | None:
@@ -133,7 +138,8 @@ def parse(text: str, *, full_text: bool = False) -> dict:
                 if content.startswith("未覆盖分支") or (coverage and line[:1].isspace()):
                     if not STAT_HINT.search(content):
                         severity = "warning"
-        unmarked_group = marked and severity is None and not _ISSUE_GROUP.search(group)
+        unmarked_group = (marked and severity is None and not _CHECKBOX.match(content)
+                          and not _ISSUE_GROUP.search(group))
         if (unmarked_group and not (trace and section in {"场景缺项检查", "各场景详细步骤", "场景正文一致性"})):
             continue
         _status, body = status_of(content)
