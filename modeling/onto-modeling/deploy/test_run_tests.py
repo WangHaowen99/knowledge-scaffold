@@ -32,6 +32,7 @@ def checkout(tmp_path):
     runner = root / "modeling/onto-modeling/deploy/run-tests.sh"
     runner.parent.mkdir(parents=True)
     shutil.copyfile(RUNNER, runner)
+    runner.chmod(0o700)
     for relative in REQUIRED:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,8 +52,7 @@ def checkout(tmp_path):
         )
         stub.chmod(0o755)
     env = {
-        **os.environ,
-        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+        "PATH": os.pathsep.join((str(bin_dir), os.defpath)),
         "PYTHON": str(bin_dir / "test-python"),
         "CALL_LOG": str(tmp_path / "calls.txt"),
         "ONTO_TEST_REPORT_DIR": str(tmp_path / "synthetic reports"),
@@ -62,9 +62,10 @@ def checkout(tmp_path):
 
 def run(checkout, *args, **overrides):
     root, runner, env = checkout
-    return subprocess.run(
-        ["bash", str(runner), *args], cwd=root.parent,
-        env={**env, **overrides}, capture_output=True, text=True, check=False,
+    # Only execute the repository script copied into this synthetic fixture.
+    return subprocess.run(  # NOSONAR(S4721): fixed fixture executable and argv; no shell command string
+        [str(runner), *args], cwd=root.parent, shell=False,
+        env={**env, **overrides}, capture_output=True, text=True, check=False, timeout=30,
     )
 
 
@@ -77,10 +78,11 @@ def test_complete_checkout_uses_package_loader_and_preserves_consumer_paths(chec
     assert str(root / "modeling/onto-modeling/backend") in calls
     assert calls[1:3] == ["test", "--"]
     assert "-m" in calls and "pytest" in calls and "tests/" in calls
-    assert "--test-reporter-destination=" + env["ONTO_TEST_REPORT_DIR"] + "/onto-modeling-frontend.xml" in calls
-    assert "--junitxml=" + env["ONTO_TEST_REPORT_DIR"] + "/onto-modeling-backend.xml" in calls
-    assert env["ONTO_TEST_REPORT_DIR"] + "/runtime" in calls
-    assert env["ONTO_TEST_REPORT_DIR"] + "/logs" in calls
+    report_dir = Path(env["ONTO_TEST_REPORT_DIR"])
+    assert f"--test-reporter-destination={report_dir / 'onto-modeling-frontend.xml'}" in calls
+    assert f"--junitxml={report_dir / 'onto-modeling-backend.xml'}" in calls
+    assert str(report_dir / "runtime") in calls
+    assert str(report_dir / "logs") in calls
 
 
 @pytest.mark.parametrize("missing", [REQUIRED[2], REQUIRED[-1]])
@@ -121,3 +123,22 @@ def test_unknown_mode_is_rejected_without_running_tests(checkout):
     result = run(checkout, "unknown")
     assert result.returncode == 2
     assert not Path(env["CALL_LOG"]).exists()
+
+
+def test_mode_is_passed_as_literal_argument(checkout):
+    root, _runner, env = checkout
+    result = run(checkout, "$(touch synthetic-marker)")
+    assert result.returncode == 2
+    assert not (root.parent / "synthetic-marker").exists()
+    assert not Path(env["CALL_LOG"]).exists()
+
+
+def test_shell_startup_environment_is_not_inherited(checkout, monkeypatch):
+    root, _runner, env = checkout
+    startup = root.parent / "synthetic-startup.sh"
+    marker = root.parent / "synthetic-marker"
+    startup.write_text('touch synthetic-marker\n', encoding="utf-8")
+    monkeypatch.setenv("BASH_ENV", str(startup))
+    result = run(checkout)
+    assert result.returncode == 0, result.stderr
+    assert not marker.exists()
