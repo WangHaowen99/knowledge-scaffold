@@ -64,4 +64,53 @@ def candidate_checks(root: Path, record: dict, tree: str) -> dict:
     check_scope(root, record, worktree.rev(root), tree)
     if worktree.read_blob(root, tree, scope["report"]) is None:
         raise WorkspaceError("复核必须保留原报告，候选未应用", 422, "repair_scope_exceeded")
+    _check_review_outcomes(root, scope, tree)
     return {"errors": 0, "warnings": 0, "findings": []}
+
+
+def _check_review_outcomes(root: Path, scope: dict, tree: str) -> None:
+    """A new review report cannot replace explicit outcomes on the selected source findings."""
+    from ...services import report_items, reports
+
+    before = worktree.read_blob(root, scope["base"], scope["report"]) or b""
+    after = worktree.read_blob(root, tree, scope["report"]) or b""
+    if max(len(before), len(after)) > reports.TEXT_BYTES:
+        raise WorkspaceError("报告过长，无法完整核对复核范围，请拆分后重新复核", 422, "report_review_too_large")
+    original = report_items.parse(before.decode("utf-8", errors="replace"), full_text=True)["items"]
+    reviewed = report_items.parse(after.decode("utf-8", errors="replace"), full_text=True)["items"]
+    selected = {str(value) for value in scope.get("item_ids") or []}
+    missing = sorted(selected - {str(item["id"]) for item in original})
+    changed = []
+    remaining = list(reviewed)
+    for item in original:
+        if str(item["id"]) not in selected:
+            unchanged = next((entry for entry in remaining if entry["group"] == item["group"]
+                              and entry["text"] == item["text"]), None)
+            if unchanged is None:
+                changed.append(str(item["id"]))
+            else:
+                remaining.remove(unchanged)
+            continue
+        _status, text = reports._status_of(item["text"])
+        matched = False
+        for outcome in remaining:
+            status, content = reports._status_of(outcome["text"])
+            if outcome["group"] != item["group"] or not content.startswith(text):
+                continue
+            note = content[len(text):]
+            conclusion = note.split("复核：", 1)[1] if "复核：" in note else ""
+            reason = conclusion.split("原因：", 1)[1].strip("（）() 。；;\t\r\n") if "原因：" in conclusion else ""
+            consistent = ((status in reports.HANDLED and conclusion.startswith("已失效；"))
+                          or (status == "pending" and conclusion.startswith("仍待处理；")))
+            if reason and consistent:
+                matched = True
+                remaining.remove(outcome)
+                break
+        if not matched:
+            missing.append(str(item["id"]))
+    if changed or remaining:
+        raise WorkspaceError("复核修改了未选中的原报告问题，候选未应用", 422,
+                             "repair_scope_exceeded", {"item_ids": changed})
+    if missing:
+        raise WorkspaceError("原报告的已选问题尚未逐项写回复核状态；仅新增复核报告不能清除待处理，候选未应用",
+                             422, "report_review_incomplete", {"item_ids": missing})

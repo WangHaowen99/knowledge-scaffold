@@ -29,3 +29,5 @@
 .g2-keys div{display:flex;align-items:center;gap:8px;font-size:12px;padding:4px 0;color:var(--ink2)}
 .ib-sort{position:absolute;top:44px;right:12px;z-index:30}
 .ib-custom{margin-top:8px}
+.ib-report-items { display: grid; gap: 12px; padding-inline-start: 24px; margin: 0; }
+.ib-report-items li { overflow-wrap: anywhere; }

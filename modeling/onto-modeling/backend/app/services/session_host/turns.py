@@ -235,7 +235,32 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
                     "报告修复已生成候选，尚未应用；请查看本轮改动并应用，原报告和待处理会在应用后更新。")
             records.insert(0, {"type": "notice", "payload": {"kind": "repair_pending", "text": text,
                               "version_label": None, "changeset_id": candidate["id"], "align": "left"}})
+        elif main is not None and getattr(session, "last_report_repair", False):
+            notice = _safe("核对原报告剩余问题", _remaining_report_notice, main, session.conversation_id)
+            if notice:
+                records.insert(0, notice)
     return records
+
+
+def _remaining_report_notice(root: Path, conversation_id: str) -> dict | None:
+    from ...kernel.changesets import store
+    from .. import reports
+
+    record = next((item for item in store.all_records(root)
+                   if item.get("conversation_id") == conversation_id and item.get("repair_scope")), None)
+    scope = (record or {}).get("repair_scope") or {}
+    rel = scope.get("report")
+    if not rel or reports._file(root, rel) is None:
+        return None
+    items = reports.items_of(root, reports._read(root, rel)[0])
+    pending = sum(item["status"] not in reports.HANDLED for item in items)
+    if not pending:
+        return None
+    return {"type": "notice", "payload": {
+        "kind": "repair_incomplete", "text": f"原报告仍有 {pending} 条待处理，以原报告逐项状态为准。"
+        "复核后仍保留的问题不会因新复核报告或文字结论自动清零，请查看原报告中的具体原因。",
+        "version_label": None, "changeset_id": record["id"], "align": "left",
+    }}
 
 
 def exec_waiting(session) -> bool:

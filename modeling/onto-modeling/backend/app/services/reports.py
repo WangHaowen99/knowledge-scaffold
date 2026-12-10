@@ -39,12 +39,9 @@ _TYPE_PATTERNS = (
     ("coverage", re.compile(r"coverage")),
 )
 _CODE = re.compile(r"^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\s+")
-_CHECKBOX = re.compile(r"^\[([ xX])\]\s*")
 # 处理过的条目：修好的和用户明确跳过的
 HANDLED = ("fixed", "skipped")
 # 校验命令收尾时把处理过的条目换成标记：✅ 修好、🔧 自动修复、⏭️ 用户明确跳过（只有 `[ ]` 算没处理，同流程探针）
-_DONE_MARK = re.compile(r"^(?:✅|🔧)\s*")
-_SKIP_MARK = re.compile(r"^⏭\ufe0f?\s*")
 _LINK = re.compile(r"\[\[([^\]|#]+)")
 RECHECK_COMMANDS = {"rule": "/ontology-validate", "semantic": "/ontology-validate", "coverage": "/ontology-validate",
                     "diagram": "/ontology-validate-diagrams"}
@@ -205,23 +202,17 @@ def scenario_names(text: str) -> list[str]:
 
 def _status_of(content: str) -> tuple[str, str]:
     """条目开头的勾选框或已修复、已跳过标记 → (状态, 去掉标记后的正文)；都没有时是待处理。"""
-    checkbox = _CHECKBOX.match(content)
-    if checkbox:
-        return ("fixed" if checkbox.group(1) != " " else "pending"), content[checkbox.end():]
-    for pattern, status in ((_DONE_MARK, "fixed"), (_SKIP_MARK, "skipped")):
-        mark = pattern.match(content)
-        if mark:
-            return status, content[mark.end():]
-    return "pending", content
+    return report_items.status_of(content)
 
 
 def items_of(root: Path, text: str) -> list[dict]:
     """ReportItem：`- [x]` 的算已修复；开头的规则码（如 E-ROUTE-01）进 code；正文里第一个 [[条目]] 作定位。"""
-    parsed = report_items.parse(text)
+    parsed = report_items.parse(text, full_text=True)
     out = []
     for raw in parsed.get("items") or []:
         content = str(raw.get("text") or "")
         status, content = _status_of(content)
+        review_note = re.search(r"[（(]复核[：:]([^）)]+)[）)]", content)
         code = None
         code_match = _CODE.match(content)
         if code_match:
@@ -240,12 +231,12 @@ def items_of(root: Path, text: str) -> list[dict]:
         unresolved = ([{"kind": kind, "key": name} for kind, name in _item_refs(str(raw.get("group") or ""), content)]
                       if not targets else [])
         out.append({
-            "id": str(raw.get("id")), "code": code, "level": level, "text": content,
+            "id": str(raw.get("id")), "code": code, "level": level, "text": content[:500],
             # 小节标题可能是条目文件路径（按文件分组的报告）：界面上换成业务名（F4b-paths）
             "location": {"label": workspace_labels.humanize(raw.get("group") or ""), "target": target,
                          "targets": targets, "page": "studio-table" if target else None,
                          "unresolved_targets": unresolved},
-            "status": status, "status_note": "",
+            "status": status, "status_note": review_note.group(1)[:200] if review_note else "",
         })
     return out
 

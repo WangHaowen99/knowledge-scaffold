@@ -74,6 +74,8 @@ def _detail(project_id: str, item: dict) -> dict | None:
         return extra.get("question")
     if kind == "resumable":
         return extra.get("exec")
+    if kind == "check_findings":
+        return {"messages": list(extra.get("messages") or [])[:20]}
     if kind == "changeset_conflict":
         record = extra["changeset"]
         entities = [dict(entity) for entity in (record.get("conflict") or {}).get("entities") or []]
@@ -127,7 +129,15 @@ def _detail(project_id: str, item: dict) -> dict | None:
     if kind == "change_list":
         return change_lists.view(extra["change_list"])
     if kind == "report":
-        return {"path": extra.get("path"), "pending": extra.get("pending")}
+        from ..services import reports
+
+        report_id = reports.id_of(extra["path"])
+        report = reports.detail(deps.workspaces, project_id, report_id)
+        pending = [entry for entry in reports.all_items(deps.workspaces, project_id, report_id)
+                   if entry["status"] not in reports.HANDLED]
+        return {"path": extra["path"], "report_id": report_id, "name": report["name"],
+                "pending": len(pending), "items": pending[:reports.ITEMS_PAGE],
+                "has_more": len(pending) > reports.ITEMS_PAGE}
     if kind == "format_migration":
         return {key: extra.get(key) for key in ("type", "key", "from", "to")}
     return None

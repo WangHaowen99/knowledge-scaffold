@@ -577,7 +577,9 @@ async def dispatch_report_fix(project_id: str, report_id: str, request: Request,
         payload = {"command": "/ontology-validate", "origin": {"page": origin_page, "label": "复核历史报告"},
                    "text": f"复核历史报告 {rel} 的这些问题：\n{lines}\n"
                            "部分引用已无法定位到当前条目。只读核对原始引用和当前文件；不恢复已删除条目，不猜测替代目标。"
-                           "只更新报告：确认已失效的标注原因，仍无法判断的保留待处理，有效问题另写复核报告。"
+                           "必须更新原报告的已选问题，保留小节标题与原问题正文：已失效的把 [ ] 改成 ⏭️，"
+                           "追加（复核：已失效；原因：具体依据）；仍无法判断的保留 [ ]，追加（复核：仍待处理；原因：缺少的依据）。"
+                           "不能只新增复核报告就声称完成；有效问题可另写复核报告。"
                            "不修改本体、蓝图或其他项目文件，不进入全量校验与自动修复。",
                    "display_text": f"复核{shown}中的历史问题；部分引用已变化，本轮只更新报告，等待查看并应用。",
                    "conversation_id": "-", "_repair_scope": scope}
