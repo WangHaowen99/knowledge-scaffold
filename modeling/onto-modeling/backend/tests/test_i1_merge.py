@@ -7,6 +7,7 @@ I1 新加的发命令入口经会话池同一道运行中拦截；自主构建�
 from __future__ import annotations
 
 import os
+from threading import Event
 
 from app.services import notifications
 from app.services.autobuild import store
@@ -36,13 +37,32 @@ def test_i1_command_entries_are_blocked_during_a_run(ab):
     wait_state(client, project_id, run["run_id"], "completed")
 
 
-def test_autobuild_notifications_go_to_the_notification_center(ab):
+def test_autobuild_notifications_go_to_the_notification_center(ab, monkeypatch):
+    from app.services.autobuild.runner import runner
+
     client, _workspaces, project_id, _root = ab
-    run = start(client, project_id, **ONE)
-    wait_state(client, project_id, run["run_id"], "completed")
-    stored = notifications.list_notifications(OWNER)
-    finished = [item for item in stored if item["kind"] == "autobuild_finished"]
-    assert finished and finished[0]["project_id"] == project_id
+    release = Event()
+    end_suggestions = runner._end_suggestions
+
+    def delayed_suggestions(record):
+        assert release.wait(30), "notification test did not release final suggestions"
+        return end_suggestions(record)
+
+    monkeypatch.setattr(runner, "_end_suggestions", delayed_suggestions)
+
+    def finished_notifications():
+        return [item for item in notifications.list_notifications(OWNER)
+                if item["kind"] == "autobuild_finished"]
+
+    try:
+        run = start(client, project_id, **ONE)
+        wait_state(client, project_id, run["run_id"], "completed")
+        # completed is persisted before final suggestions and the notification.
+        assert not finished_notifications()
+    finally:
+        release.set()
+    finished = wait_until(finished_notifications, message="autobuild completion notification was not persisted")
+    assert finished[0]["project_id"] == project_id
     assert finished[0]["action"]["page"] == "inbox"
     assert notifications.unread_count(OWNER) >= 1
 
