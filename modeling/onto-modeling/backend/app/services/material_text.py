@@ -105,7 +105,15 @@ def extract(root: Path, rel: str) -> dict:
     path = Path(root) / rel
     stat = path.stat()
     module = _extractor(root)
-    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, id(module))
+    # Conversion updates the derived text without changing the original document.
+    # A preview cached before conversion must be invalidated when that text arrives.
+    text_path = Path(root) / resource_text_path(rel)
+    try:
+        text_stat = text_path.stat()
+        text_revision = (text_stat.st_mtime_ns, text_stat.st_size)
+    except OSError:
+        text_revision = None
+    key = (str(path.resolve()), stat.st_mtime_ns, stat.st_size, text_revision, id(module))
     with _cache_lock:
         cached = _cache.get(key)
         if cached is not None:

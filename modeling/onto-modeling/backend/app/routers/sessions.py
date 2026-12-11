@@ -221,15 +221,31 @@ def _has_envelope(event, project_id: str, conversation_id: str) -> bool:
     return item is not None and "id" in item
 
 
+def _is_reconcile_event(event: dict) -> bool:
+    kind = event.get("type")
+    if kind in ("message_delivery", "session_state"):
+        return True
+    if kind != "user_message":
+        return False
+    return str(event.get("text") or "").startswith("数据表对照 · ")
+
+
 @router.get("/conversations/{cid}/messages")
-def conversation_messages(project_id: str, cid: str, request: Request, before_seq: int | None = None, limit: int = 0):
+def conversation_messages(project_id: str, cid: str, request: Request, before_seq: int | None = None, limit: int = 0,
+                          purpose: str = ""):
     """S-06：持久事件按 seq 升序分页（取 before_seq 之前的），不含瞬时事件；卡片与问题给最新状态。"""
     deps.require_owner(project_id, request)
+    if purpose not in ("", "reconcile"):
+        raise ApiError("invalid_argument", "purpose 只能是 reconcile", 400)
     conversation_id = _resolve(project_id, cid)
     limit = max(1, min(int(limit or HISTORY_DEFAULT), HISTORY_MAX))
     history = list(manager.get_history(project_id, conversation_id))
     if before_seq is not None:
         history = history[: max(0, int(before_seq) - 1)]
+    last_seq = len(history) if history else None
+    if purpose == "reconcile":
+        # Filter before paging so assistant/tool output never travels to the dialog.
+        history = [event for event in history if _is_reconcile_event(event)]
     envelopes = []
     start = len(history)
     # 从后往前取够 limit 条对外可见的持久事件
@@ -245,7 +261,7 @@ def conversation_messages(project_id: str, cid: str, request: Request, before_se
         "items": blueprint.refresh_cards(deps.workspaces, project_id, timeline.collapse(envelopes)),
         "has_more": any(_has_envelope(event, project_id, conversation_id) for event in history[:start]),
         "first_seq": int(envelopes[0]["id"]) if envelopes else None,
-        "last_seq": len(history) if history else None,
+        "last_seq": last_seq,
     }
 
 

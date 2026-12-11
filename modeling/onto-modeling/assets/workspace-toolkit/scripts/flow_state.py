@@ -23,6 +23,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
 import research_review  # noqa: E402
+import report_items  # noqa: E402
 
 FLOW_FILE = Path(__file__).resolve().parent.parent / 'flow.yaml'
 
@@ -86,12 +87,8 @@ def _has_files(root: Path, spec: dict) -> bool:
     return False
 
 
-# 未处理的条目：列表项开头的 `[ ]`（`- [ ] ❌ …`）。正文里出现的 `[ ]`（如修复说明「补 `[[ ]]` 包裹」）不算
-_PENDING_ITEM = re.compile(r'^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[ \]', re.MULTILINE)
-
-
 def has_pending(root: Path, spec: dict) -> bool:
-    """报告里有没有未处理的 `[ ]` 条目（只看目录第一层，只认列表项开头的）。内核按平台这份算（conditions）。"""
+    """只统计显式未勾选的报告待办；说明、历史条目、代码样例和索引不新增待办。"""
     globs = _as_list(spec.get('glob')) or ['*.md']
     for rel in _as_list(spec.get('pending')):
         base = root / rel
@@ -101,7 +98,9 @@ def has_pending(root: Path, spec: dict) -> bool:
             if not path.is_file() or not any(fnmatch.fnmatch(path.name, g) for g in globs):
                 continue
             try:
-                if _PENDING_ITEM.search(path.read_text(encoding='utf-8', errors='ignore')):
+                if path.is_symlink() or path.name.lower() == 'index.md':
+                    continue
+                if report_items.pending_count(path.read_text(encoding='utf-8', errors='ignore')):
                     return True
             except OSError:
                 continue

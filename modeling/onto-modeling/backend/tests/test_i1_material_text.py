@@ -98,6 +98,32 @@ def test_preview_blocks_follow_source_extract_anchors(env):
     assert bad.status_code == 400 and bad.json()["code"] == "invalid_cursor"
 
 
+def test_preview_recovers_when_conversion_finishes_without_original_file_change(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.services.workspace.layout import resource_text_path
+
+    root = tmp_path
+    rel = "resource/others/synthetic.docx"
+    original = root / rel
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"Synthetic original")
+    text = root / resource_text_path(rel)
+    calls = []
+    def extract(_path):
+        calls.append(1)
+        return ({"status": "ok", "segments": [{"anchor": "p:1", "text": text.read_text()}]}
+                if text.exists() else {"status": "unverifiable", "segments": []})
+    module = SimpleNamespace(extract=extract)
+    monkeypatch.setattr(material_text, "_extractor", lambda _root: module)
+    before = original.stat()
+    assert material_text.extract(root, rel)["status"] == "unverifiable"
+    text.parent.mkdir(parents=True)
+    text.write_text("Synthetic converted content", encoding="utf-8")
+    assert material_text.extract(root, rel)["segments"][0]["text"] == "Synthetic converted content"
+    assert original.stat().st_mtime_ns == before.st_mtime_ns and len(calls) == 2
+    assert material_text.extract(root, rel)["status"] == "ok" and len(calls) == 2
+
+
 def test_file_anchor_resolves_with_context_and_highlight(env):
     client, _workspaces, _pid, _root, base = env
     got = client.post(f"{base}/anchors/resolve", json={"anchors": [

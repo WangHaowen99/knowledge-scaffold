@@ -133,13 +133,14 @@ export default function ProjectsPage() {
   }, [load, q]);
 
   const onUserEvent = useCallback((env) => {
+    if (env.type === 'stream.reset') load();
     if (env.type === 'project.card.updated') {
       setData((d) => d && { ...d, items: d.items.map((x) => (x.id === env.data.project_id ? env.data.card : x)) });
     }
     if (env.type === 'project.removed') {
       setData((d) => d && { ...d, items: d.items.filter((x) => x.id !== env.data.project_id) });
     }
-  }, []);
+  }, [load]);
 
   const openMenu = (btn, p) => {
     const r = btn.getBoundingClientRect();

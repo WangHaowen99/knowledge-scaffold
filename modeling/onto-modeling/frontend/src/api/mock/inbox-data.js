@@ -29,6 +29,13 @@ const question = (id, title, background_md, anchors, options, extra = {}) => ({
   multi: false, allow_custom: options.some((o) => o.custom), custom_placeholder: '说说你的方向…', state: 'open', answer: null, inbox_item_id: `decision:${id}`, affected: [], ...extra,
 });
 
+// 人工构造的冲突，只用于本地交互回归。
+export function syntheticConflictItem() {
+  return [item('changeset_conflict:synthetic', 'changeset_conflict', '合成条目修改冲突', {
+    actions: ['resolve', 'discard', 'dismiss'], batchable: false,
+  }), { entities: [{ id: 'object:synthetic', key: 'synthetic', label: '合成对象' }] }];
+}
+
 // ---------- 主示例项目：不随运行变化的事项 ----------
 function mainStatic() {
   const q1 = decisionQuestion();

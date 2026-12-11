@@ -473,7 +473,7 @@ export const mockData = { makeMap, blueprintOf, blueprintCard, materialMapCard, 
 
 // ---------- 路由 ----------
 export function register(ctx) {
-  const { on, json, err, uid, convsOf, flowOf, stageOf, emitConv, emitProj, runReply } = ctx;
+  const { on, json, err, uid, convsOf, flowOf, stageOf, emitProj, emitConv, runReply, sc = {} } = ctx;
   Object.assign(ANCHOR_RESOLUTIONS, Object.fromEntries(MORE_RESOLUTIONS.map((r) => [r.anchor, r])));
   const store = new Map();
 
@@ -496,6 +496,14 @@ export function register(ctx) {
         cardShown: !empty,
         startTimer: null,
       });
+      if (sc.feedback === 'long') {
+        const s = store.get(pid);
+        s.candidates = s.candidates.map((candidate) => ({ ...candidate, name: '合成候选说明'.repeat(24) }));
+        if (s.blueprint) s.blueprint.questions = [{
+          id: 'synthetic-goal', kind: 'goal', title: '合成目标确认',
+          options: [{ id: 'keep', label: '保留合成目标并继续核对全部输入与输出条件'.repeat(12) }],
+        }];
+      }
     }
     return store.get(pid);
   }

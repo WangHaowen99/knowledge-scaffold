@@ -31,7 +31,8 @@ export function panelSteps(fetched, live) {
     out[i] = {
       ...cur,
       state: over || cur.state === 'running' ? s.state : cur.state,
-      text: s.text || cur.text,
+      text: s.text && !(cur.text?.length > s.text.length && s.truncated) ? s.text : cur.text,
+      truncated: cur.text?.length > (s.text?.length || 0) ? cur.truncated : s.truncated,
       ended_at: cur.ended_at || s.ended_at || null,
     };
   });
@@ -90,4 +91,29 @@ export function outcome(status, summary) {
   if (status === 'interrupted') return { tone: 'gray', label: '已中断', text: '会话已停下，这个子任务没有交回结果', details: [] };
   if (status === 'timeout') return { tone: 'gray', label: '执行超时', text: '长时间没有响应，已判定执行超时', details: [] };
   return null;
+}
+
+export function stepDetailHint(step) {
+  if (step?.truncated) return '此过程记录已达到保存上限，可通过下方报告入口查看检查结果';
+  return String(step?.text || '').endsWith('…') ? '此历史记录仅保存了摘要' : '';
+}
+
+const comparable = (text) => String(text || '').replace(/[\s*#`·•\-…]/g, '').trim();
+
+// The final reply is often present both as a process message and as the result.
+export function processSteps(steps, result) {
+  const last = steps.findLastIndex((step) => step.kind === 'text');
+  const final = comparable(result);
+  return steps.filter((step, index) => {
+    if (index !== last) return true;
+    const text = comparable(step.text);
+    return text.length < 80 || !(final === text || (step.truncated && final.startsWith(text)));
+  });
+}
+
+export function relatedReports(items, startedAt, title = '') {
+  const since = Date.parse(startedAt);
+  const kind = title.includes('语义') ? 'semantic' : title.includes('规则') ? 'rule' : null;
+  return (items || []).filter((report) => Number.isFinite(since) && Date.parse(report.at) >= since
+    && (!kind || report.type === kind)).slice(0, 5);
 }

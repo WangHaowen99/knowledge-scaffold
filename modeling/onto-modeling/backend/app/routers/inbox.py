@@ -70,13 +70,25 @@ def _detail(project_id: str, item: dict) -> dict | None:
 
     extra = item.get("_extra") or {}
     kind = item["kind"]
+    if kind == "scenario_failure":
+        return {key: extra.get(key) for key in ("key", "reason")}
     if kind == "decision":
         return extra.get("question")
     if kind == "resumable":
         return extra.get("exec")
+    if kind == "check_findings":
+        return {"messages": list(extra.get("messages") or [])[:20]}
     if kind == "changeset_conflict":
         record = extra["changeset"]
-        return {"changeset": changesets.view(record), "entities": (record.get("conflict") or {}).get("entities") or []}
+        entities = [dict(entity) for entity in (record.get("conflict") or {}).get("entities") or []]
+        for entity in entities:
+            if entity.get("kind") == "file":
+                entity["label"] = workspace_labels.file_label(entity.get("id") or entity.get("key")) or entity.get("label") or "其他文件"
+        labels = [entity.get("label") or entity.get("name") or "冲突项" for entity in entities]
+        for index, entity in enumerate(entities):
+            if labels.count(labels[index]) > 1:
+                entity["label"] = f"{labels[index]}（{labels[:index + 1].count(labels[index])}）"
+        return {"changeset": changesets.view(record), "entities": entities}
     if kind == "stale":
         node = extra.get("node") or {}
         # 按这次实际变了的类别说（同导航栏的「对象有变化」）；插件节点的做法变了不是上游改了
@@ -119,7 +131,15 @@ def _detail(project_id: str, item: dict) -> dict | None:
     if kind == "change_list":
         return change_lists.view(extra["change_list"])
     if kind == "report":
-        return {"path": extra.get("path"), "pending": extra.get("pending")}
+        from ..services import reports
+
+        report_id = reports.id_of(extra["path"])
+        report = reports.detail(deps.workspaces, project_id, report_id)
+        pending = [entry for entry in reports.all_items(deps.workspaces, project_id, report_id)
+                   if entry["status"] not in reports.HANDLED]
+        return {"path": extra["path"], "report_id": report_id, "name": report["name"],
+                "pending": len(pending), "items": pending[:reports.ITEMS_PAGE],
+                "has_more": len(pending) > reports.ITEMS_PAGE}
     if kind == "format_migration":
         return {key: extra.get(key) for key in ("type", "key", "from", "to")}
     return None

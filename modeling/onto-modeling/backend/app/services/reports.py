@@ -39,12 +39,9 @@ _TYPE_PATTERNS = (
     ("coverage", re.compile(r"coverage")),
 )
 _CODE = re.compile(r"^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\s+")
-_CHECKBOX = re.compile(r"^\[([ xX])\]\s*")
 # 处理过的条目：修好的和用户明确跳过的
 HANDLED = ("fixed", "skipped")
 # 校验命令收尾时把处理过的条目换成标记：✅ 修好、🔧 自动修复、⏭️ 用户明确跳过（只有 `[ ]` 算没处理，同流程探针）
-_DONE_MARK = re.compile(r"^(?:✅|🔧)\s*")
-_SKIP_MARK = re.compile(r"^⏭\ufe0f?\s*")
 _LINK = re.compile(r"\[\[([^\]|#]+)")
 RECHECK_COMMANDS = {"rule": "/ontology-validate", "semantic": "/ontology-validate", "coverage": "/ontology-validate",
                     "diagram": "/ontology-validate-diagrams"}
@@ -147,38 +144,75 @@ def _at(where: Path, rel: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _entry_by_name(root: Path, name: str) -> dict | None:
+def _entry_by_name(root: Path, name: str, kind: str = "") -> dict | None:
     from ..kernel.metamodel import mm
+    from ..kernel.artifacts import index
     from . import project_events
 
+    name = name.strip()
+    if not name or name.startswith("."):
+        return None
+    if "/" in name or "\\" in name:
+        return None
+    found = {}
     for _kind, directory, _glob in mm.kind_dirs():
-        rel = f"{directory}/{name.strip()}.md"
-        if (Path(root) / rel).is_file():
+        if kind and _kind != kind:
+            continue
+        rel = f"{directory}/{name}.md"
+        path = index.inside_no_links(root, rel)
+        if path is not None and path.is_file():
             refs = project_events.entry_refs(root, [rel])
             if refs:
-                return refs[0]
-    return None
+                found[refs[0]["id"]] = refs[0]
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def _item_refs(group: str, content: str) -> list[tuple[str, str]]:
+    """Keep explicit legacy references even when the original entry no longer exists."""
+    text = group + " " + content
+    paths = re.findall(r"(?:ontology/)?(object|operation|logic|rule|metric)/([^\s`，,；;]+)\.md", text)
+    refs = [("operation" if kind == "logic" else kind, name) for kind, name in paths]
+    if not refs:
+        refs = [("", name) for name in _LINK.findall(content)]
+    if not refs:
+        kinds = {"对象": "object", "操作": "operation", "规则": "rule", "指标": "metric"}
+        refs = [(kinds[kind], name) for kind, name in re.findall(r"(对象|操作|规则|指标)\s*[「《]([^」》]+)[」》]", text)]
+    if not refs:
+        # Old semantic reports name scenario files in parentheses; each belongs to its operation.
+        refs = [("operation", name) for name in scenario_names(text)]
+    return refs
+
+
+def _item_targets(root: Path, group: str, content: str) -> list[dict]:
+    """Resolve every reference; an incomplete multi-entry finding stays unlocated."""
+    refs = _item_refs(group, content)
+    found = {}
+    for kind, name in refs:
+        target = _entry_by_name(root, name, kind)
+        if target is None:
+            return []  # Never silently repair only part of a multi-entry finding.
+        found[target["id"]] = target
+    return list(found.values())
+
+
+def scenario_names(text: str) -> list[str]:
+    groups = re.findall(r"场景\s*[（(]([^）)]+)[）)]", text)
+    return [name.strip() for names in groups for name in re.split(r"[、，,]", names)]
 
 
 def _status_of(content: str) -> tuple[str, str]:
     """条目开头的勾选框或已修复、已跳过标记 → (状态, 去掉标记后的正文)；都没有时是待处理。"""
-    checkbox = _CHECKBOX.match(content)
-    if checkbox:
-        return ("fixed" if checkbox.group(1) != " " else "pending"), content[checkbox.end():]
-    for pattern, status in ((_DONE_MARK, "fixed"), (_SKIP_MARK, "skipped")):
-        mark = pattern.match(content)
-        if mark:
-            return status, content[mark.end():]
-    return "pending", content
+    return report_items.status_of(content)
 
 
 def items_of(root: Path, text: str) -> list[dict]:
     """ReportItem：`- [x]` 的算已修复；开头的规则码（如 E-ROUTE-01）进 code；正文里第一个 [[条目]] 作定位。"""
-    parsed = report_items.parse(text)
+    parsed = report_items.parse(text, full_text=True)
     out = []
     for raw in parsed.get("items") or []:
         content = str(raw.get("text") or "")
         status, content = _status_of(content)
+        review_note = re.search(r"[（(]复核[：:]([^）)]+)[）)]", content)
         code = None
         code_match = _CODE.match(content)
         if code_match:
@@ -192,20 +226,17 @@ def items_of(root: Path, text: str) -> list[dict]:
             level = "warning"
         elif (code or "").startswith("E-") or "错误" in str(raw.get("group") or ""):
             level = "error"
-        target = None
-        link = _LINK.search(content)
-        if link:
-            target = _entry_by_name(root, link.group(1))
-        if target is None:
-            path_match = re.search(r"(?:ontology/)?(?:object|operation|logic|rule|metric)/([^\s`，,；;]+)\.md",
-                                   str(raw.get("group") or "") + " " + content)
-            if path_match:
-                target = _entry_by_name(root, path_match.group(1))
+        targets = _item_targets(root, str(raw.get("group") or ""), content)
+        target = targets[0] if targets else None
+        unresolved = ([{"kind": kind, "key": name} for kind, name in _item_refs(str(raw.get("group") or ""), content)]
+                      if not targets else [])
         out.append({
-            "id": str(raw.get("id")), "code": code, "level": level, "text": content,
+            "id": str(raw.get("id")), "code": code, "level": level, "text": content[:500],
             # 小节标题可能是条目文件路径（按文件分组的报告）：界面上换成业务名（F4b-paths）
-            "location": {"label": workspace_labels.humanize(raw.get("group") or ""), "target": target, "page": "studio-table" if target else None},
-            "status": status, "status_note": "",
+            "location": {"label": workspace_labels.humanize(raw.get("group") or ""), "target": target,
+                         "targets": targets, "page": "studio-table" if target else None,
+                         "unresolved_targets": unresolved},
+            "status": status, "status_note": review_note.group(1)[:200] if review_note else "",
         })
     return out
 

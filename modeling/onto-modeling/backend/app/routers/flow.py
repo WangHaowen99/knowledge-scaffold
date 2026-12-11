@@ -136,7 +136,7 @@ async def _start(project_id: str, node_id: str, request: Request, *, scoped: boo
     origin = body.get("origin") if isinstance(body.get("origin"), dict) else {}
     if not origin.get("page"):
         origin = {"page": "flow", "label": node.get("title") or node_id}
-    if scoped and node.get("refresh_scope"):
+    if scoped:
         scope = await asyncio.to_thread(node_state.current_refresh_scope, root, node)
         if scope and scope["command"].split()[0] == command:
             command = scope["command"]

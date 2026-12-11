@@ -293,6 +293,11 @@ def observe(manager, project_id: str, *, running: bool, conversation_id: str | N
             if exec_record.get("id") and exec_record["id"] not in execs:
                 execs.append(exec_record["id"])
             updates = {"nodes": nodes, "execs": execs, "node_trailer": _node_trailer(exec_record)}
+            patterns = node_patterns(root, [node_id]) if node_id else []
+            if patterns and node_id == "trace.trace":
+                scopes = dict(record.get("execution_scopes") or {})
+                scopes[exec_record["id"]] = patterns
+                updates["execution_scopes"] = scopes
             if not record.get("purpose"):
                 updates["purpose"] = _purpose(exec_record)
             record = store.update(root, record["id"], **updates)
@@ -570,7 +575,9 @@ def check_hints(checks: dict) -> list[dict]:
     counts: dict[str, int] = {}
     for item in findings:
         if item.get("level") == "error" and item.get("code") != gates.LINK_CATEGORY:
-            label = str(item.get("label") or item.get("code") or "检查")
+            known = {"repair_scope_exceeded": "修复超出选定范围，候选未应用",
+                     "repair_failed": "修复执行失败，候选未应用"}
+            label = str(item.get("label") or known.get(item.get("code")) or item.get("code") or "检查")
             counts[label] = counts.get(label, 0) + 1
     hints += [{"tone": "warn", "text": f"{count} 处{label}"} for label, count in counts.items()]
     return hints
@@ -717,10 +724,11 @@ def merge(manager, project_id: str, changeset_id: str, *, actor: str, expected_h
         merged_tree, result = _merged_tree(manager, project_id, root, record, main, head, choices,
                                            forbid_deletes=source == "autobuild")
         repair.check_scripts(root, main, merged_tree)
+        repair.check_command_scope(root, record, main, merged_tree)
         repair.check_scope(root, record, main, merged_tree)
         if record.get("repair_scope"):
             try:
-                result = repair.full_checks(root, merged_tree)
+                result = repair.candidate_checks(root, record, merged_tree)
             except Exception as exc:
                 raise WorkspaceError("完整检查不可用，修复候选未应用", 503, "check_unavailable") from exc
         if record.get("repair_failed"):
@@ -903,7 +911,7 @@ def settle(manager, project_id: str, *, actor: str | None = None, announce: bool
             main = worktree.rev(root)
             repair.check_scripts(root, main, record["tree"])
             repair.check_scope(root, record, main, record["tree"])
-            checks = repair.full_checks(root, record["tree"])
+            checks = repair.candidate_checks(root, record, record["tree"])
             if record.get("repair_failed"):
                 checks = {**checks, "errors": int(checks.get("errors") or 0) + 1,
                           "findings": [*(checks.get("findings") or []),

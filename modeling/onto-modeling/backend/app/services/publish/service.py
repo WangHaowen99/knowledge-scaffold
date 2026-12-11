@@ -128,6 +128,7 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
         packs=pack_gates, stages=stages, deterministic=deterministic, objects=objects,
     )
     _attach_missing_data(root, gate_list)
+    _attach_scenario_results(manager, root, commit, gate_list)
     return {
         "commit": commit,
         "blocking": sum(1 for item in issues if item["blocking"]),
@@ -154,6 +155,24 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
         "checked_at": time.time(),
         "duration_ms": int((time.time() - started) * 1000),
     }
+
+
+def _attach_scenario_results(manager, root: Path, commit: str, gate_list: list[dict]) -> None:
+    from ..flow import scenario_results
+    from ...kernel.changesets import worktree
+
+    # Historical package checks must not display outcomes from a different revision.
+    if commit != worktree.rev(root):
+        return
+    counts = scenario_results.summary(scenario_results.rows(manager, root))
+    pending = counts["failed"] + counts["stale"] + counts["not_run"]
+    if not pending:
+        return
+    gate_list.append({"id": "scenario_results", "order": len(gate_list) + 1, "title": "场景推演结果",
+                      "source": {"kind": "platform", "label": "平台"}, "status": "warn",
+                      "summary": f"{counts['passed']} 个通过、{counts['failed']} 个未通过、{counts['stale']} 个过期、{counts['not_run']} 个未推演",
+                      "blocking": False, "degradable": False, "findings": [],
+                      "action": {"type": "navigate", "page": "scenarios"}})
 
 
 def _attach_missing_data(root: Path, gate_list: list[dict]) -> None:
@@ -407,6 +426,16 @@ def record_hub_release(manager, project_id: str, receipt: dict, task: dict, arch
         last = manager._read_meta(root).get("last_package_publish") or {}
         if str(last.get("committed_at") or "") <= str(receipt.get("committed_at") or ""):
             manager._update_meta_unlocked(root, last_package_publish=record)
+            from ..flow import model as flow_model
+            from ..flow import state as node_state
+
+            # 按这次发布的提交记基线，不能把发布期间后来发生的编辑一并当成已发布。
+            flow = flow_model.load_for(root)
+            if any(node["id"] == node_state.PUBLISH_NODE for node in flow.get("nodes") or []):
+                node_state.confirm(root, flow, [node_state.PUBLISH_NODE], rev=commit)
+    from .. import project_events
+
+    project_events.schedule_flow_refresh(project_id)
     return record
 
 

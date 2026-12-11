@@ -46,6 +46,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 # 后端按路径加载时同目录的脚本也要能 import（同 ontology_checker）
@@ -1312,7 +1313,30 @@ def write_report(root: Path, result: dict) -> list[str]:
     root = Path(root)
     _write_json(root / RESULT_FILE, result)
     (root / REPORT_FILE).write_text(render_report(result), encoding="utf-8")
+    _record_execution(root, result)
     return [RESULT_FILE.as_posix(), REPORT_FILE.as_posix()]
+
+
+def _record_execution(root: Path, result: dict) -> None:
+    """A current report written during this execution can confirm a no-change refresh."""
+    try:
+        marker = json.loads((root / ".onto/run/exec.json").read_text(encoding="utf-8"))
+        lock = json.loads((root / ".ontology-state/lock-reconcile-schema.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(marker, dict) or marker.get("node") != "core.reconcile":
+        return
+    if not isinstance(marker.get("exec_id"), str) or not marker["exec_id"]:
+        return
+    if not isinstance(lock, dict):
+        return
+    if lock.get("command") != "reconcile-schema" or lock.get("phase") != "reconcile":
+        return
+    _write_json(root / ".ontology-state/schema-reconcile-execution.json", {
+        "version": 1, "exec_id": marker["exec_id"], "node": "core.reconcile",
+        "checked_at": time.time(), "fingerprint": result.get("fingerprint"),
+        "report_sha256": hashlib.sha256((root / RESULT_FILE).read_bytes()).hexdigest(),
+    })
 
 
 # ---- 决定与助手记下的 ----

@@ -69,6 +69,7 @@ contributes:
     - ontology_checker.py
     - operation_relations.py
     - query.py
+    - report_items.py
     - report_reconcile.py
     - research_checker.py
     - research_review.py
@@ -76,6 +77,7 @@ contributes:
     - script_argument_shape.py
     - script_contract.py
     - script_descriptor.py
+    - script_inputs.py
     - script_output.py
     - script_verify.py
     - seed_example.py

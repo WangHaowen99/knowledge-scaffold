@@ -84,10 +84,10 @@ export function itemActions(item, { stale = false, submission, sessionState = 'i
       out.push({ key: 'decide', label: '不需要', value: item.reason === 'technical' ? 'technical' : 'ignored' });
     }
   }
-  const waiting = submission === 'submitted' && !['idle', 'error', 'closed'].includes(sessionState);
+  const waiting = submission === 'active' && !['idle', 'error', 'closed'].includes(sessionState);
   return out.map((a) => ({
     ...a,
-    label: a.key === 'ask' && submission === 'submitted' ? (waiting ? '已提交给助手' : '继续处理') : a.label,
+    label: a.key === 'ask' && ['submitted', 'active'].includes(submission) ? (waiting ? '已提交给助手' : '继续处理') : a.label,
     disabled: !!stale || submission === 'submitting' || (a.key === 'ask' && waiting),
   }));
 }
@@ -123,9 +123,11 @@ export function reconcileAsk(item) {
 export function reconcileSubmissions(conversation, earlier = []) {
   const messages = new Map();
   const deliveries = new Map();
+  let completed = conversation.lastTurnEndSeq || 0;
   for (const event of earlier) {
-    if (event.type === 'message.user') messages.set(event.data.message_id, { ...event.data, kind: 'user' });
+    if (event.type === 'message.user') messages.set(event.data.message_id, { ...event.data, kind: 'user', seq: Number(event.id), ts: event.ts });
     if (event.type === 'message.delivery') deliveries.set(event.data.message_id, event.data.state);
+    if (event.type === 'session.state' && ['idle', 'error', 'closed'].includes(event.data.state)) completed = Math.max(completed, Number(event.id) || 0);
   }
   for (const key of conversation.order) {
     const message = conversation.items[key];
@@ -134,23 +136,40 @@ export function reconcileSubmissions(conversation, earlier = []) {
     if (message.delivery_state) deliveries.set(message.message_id, message.delivery_state.state);
   }
   const submissions = new Map();
+  const started = timestamp(conversation.session?.turn_started_at);
+  const running = !['idle', 'error', 'closed'].includes(conversation.session?.state || 'idle');
+  const latest = [...messages.values()].filter((message) => message.delivery !== 'steer').at(-1);
   for (const message of messages.values()) {
     if (!message.text?.startsWith(RECONCILE_PROMPT_PREFIX)) continue;
     const delivery = conversation.unseenDeliveries?.[message.message_id]?.state || deliveries.get(message.message_id);
     if (delivery === 'returned') continue;
-    if (!message.local || message.message_id) submissions.set(message.text, 'submitted');
+    if (!message.local || message.message_id) {
+      // 旧提交只证明曾经发送；只有本轮收到的消息或仍排队的插话才禁用当前行。
+      const sent = timestamp(message.ts);
+      const pending = message.delivery === 'steer' && (!delivery || delivery === 'pending');
+      const currentTurn = message.seq != null && completed > 0 ? message.seq > completed
+        : (sent != null && started != null && sent >= started) || message === latest;
+      const active = running && (pending || currentTurn);
+      submissions.set(message.text, active ? 'active' : 'submitted');
+    }
     else submissions.set(message.text, 'submitting');
   }
   return submissions;
 }
 
-// 只在最近一页不足时读取更早的消息；保留提交和撤回事件，不把整段助手输出复制到弹窗。
+function timestamp(value) {
+  if (value == null) return null;
+  const n = typeof value === 'number' ? value * 1000 : Date.parse(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+// 服务端先筛选提交、撤回与轮次结束，再分页；不逐页拉取助手与工具输出。
 export async function earlierReconcileMessages(api, pid, cid, before, active = () => true) {
   const pages = [];
   while (before != null && active()) {
-    const page = await api.messages(pid, cid, { limit: 500, before_seq: before });
+    const page = await api.messages(pid, cid, { limit: 500, before_seq: before, purpose: 'reconcile' });
     if (!active()) return [];
-    pages.push((page.items || []).filter((event) => event.type === 'message.delivery'
+    pages.push((page.items || []).filter((event) => event.type === 'message.delivery' || event.type === 'session.state'
       || (event.type === 'message.user' && event.data?.text?.startsWith(RECONCILE_PROMPT_PREFIX))));
     if (!page.has_more) break;
     if (page.first_seq == null || page.first_seq >= before) throw new Error('无法读取更早的提交记录，请重试');

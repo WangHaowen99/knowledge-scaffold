@@ -94,7 +94,10 @@ For each scenario:
    - **Prior block** (`prior 条件` / `then 动作`): Evaluate `prior` rules from top to bottom. Execute the first matching rule and skip all later `prior` rules in the same block. `prior 默认` matches only if no earlier rule matches. If no rule matches and no `prior 默认` exists, record a `分支缺失` issue and stop this scenario. Do not execute multiple `prior` rules even if several conditions are true.
    - **Loop block** (`loop 遍历 集合` ... `end loop`): Resolve the collection from current state, mock data, or a prior step exactly as documented. Iterate each item in documented order when an order is given; otherwise preserve the source table/list order. Apply the loop body to each item and record per-item state changes. If the collection cannot be resolved, record `状态矛盾` and stop. If the collection is empty and the operation has no explicit empty-collection handling, record `分支缺失` when a downstream result depends on the loop output.
    - **Sub-operation call** (调用[[X]]逻辑文档): Read `OPERATION_DIR/X.md`, check if current state satisfies its input requirements. If not, record a `子流程输入不满足` issue. Then recursively trace the sub-operation with current state, applying its state changes back to the parent.
-   - **Termination step** (终止/异常): Record it. Check if any earlier state changes (e.g. inventory deduction) need rollback. If the operation doesn't mention rollback, record a `回滚缺失` issue.
+   - **Termination step** (终止/异常): Record it. 明确定义的拒绝、拦截、补参、无结果或提前结束路径，若与场景预期一致，属于正常完成：
+     记 `reached_end=true`、`issues=[]`，不能仅因业务拒绝就记 `halted`。
+     只有未定义的停止、无法判断或实际结果与预期冲突才记失败。先前已修改持久业务状态且需要撤销时再核对回滚；
+     未改状态的校验拒绝不报“回滚缺失”。
    - **End step**: Record successful completion.
 
 4. After all steps: if the trace did not reach an end or termination node, record a `死路径` issue.

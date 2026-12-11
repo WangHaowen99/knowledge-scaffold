@@ -4,7 +4,7 @@ import test from 'node:test';
 import { pluginDevEnabled } from '../src/lib/features.js';
 import {
   canEditFile, cardDiffRows, defaultFile, diffRows, draftCardHead, draftCardMode, draftVersion, fixMessage, groupFiles, isDraftCard, knowledgeTags,
-  busyElsewhereText, latestDraftCards, menuConversations, modeMenuBlocked, nodePlacementText, pickConversation, planEnterPlugin, planLeavePlugin,
+  busyElsewhereText, followNewAutobuild, latestDraftCards, menuConversations, modeMenuBlocked, nodePlacementText, pickConversation, planEnterPlugin, planLeavePlugin,
   pluginReturn, pluginSteps, precheckChip, returnTarget, splitPrecheck,
 } from '../src/pages/workbench/pluginModeModel.js';
 
@@ -16,6 +16,17 @@ const ITEMS = [
   conv('a1', 'autobuild', '2026-11-08T09:00:00Z'),
   conv('c2', 'chat', '2026-11-08T08:00:00Z'),
 ];
+
+test('分析后的新运行可自动跟随；重复事件、历史及手动选择保持原会话', () => {
+  const next = conv('a2', 'autobuild');
+  assert.equal(followNewAutobuild(ITEMS, 'c1', next), 'a2');
+  for (const options of [{ preferredId: 'c1' }, { userSelected: true }]) {
+    assert.equal(followNewAutobuild(ITEMS, 'c1', next, options), null);
+  }
+  for (const current of ['p1', 'a1', 'missing']) assert.equal(followNewAutobuild(ITEMS, current, next), null);
+  assert.equal(followNewAutobuild([...ITEMS, next], 'c1', next), null);
+  assert.equal(followNewAutobuild(ITEMS, 'c1', { ...next, kind: 'chat' }), null);
+});
 
 const draft = (over = {}) => ({
   name: 'naming-check', label: '命名检查', kind: 'capability', category: 'capability', version: '0.1.0', manifest_ok: true,

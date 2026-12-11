@@ -461,6 +461,7 @@ def _normalize_task_event(message: Any) -> dict | None:
             or _short_task_summary(patch.get("description"), 240),
             "status": status,
             "summary": _task_result(patch.get("summary")),
+            "details": subagent_result.detail(patch.get("summary")) if status == "completed" else "",
             "usage": _task_usage(patch.get("usage", {})),
         }
     return {
@@ -468,6 +469,8 @@ def _normalize_task_event(message: Any) -> dict | None:
         **common,
         "status": str(_task_value(message, "status", "failed") or "failed"),
         "summary": _task_result(_task_value(message, "summary", "")),
+        "details": (subagent_result.detail(_task_value(message, "summary", ""))
+                    if _task_value(message, "status", "") == "completed" else ""),
         "usage": _task_usage(_task_value(message, "usage", {})),
     }
 

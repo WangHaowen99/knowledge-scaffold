@@ -3,7 +3,7 @@ import { API_PREFIX, createClient, createTokenStore } from '../api/client.js';
 import { createApi } from '../api/endpoints.js';
 import { errorFromResponse } from '../api/errors.js';
 import { bindFileTransport } from '../api/files.js';
-import { EventStream } from '../api/sse.js';
+import { createVisibleStreamManager } from '../api/sse.js';
 import { createTransport } from '../api/transport.js';
 
 export async function createServices({ onAuthRequired, onMaintenance, onPasswordChangeRequired }) {
@@ -25,6 +25,7 @@ export async function createServices({ onAuthRequired, onMaintenance, onPassword
     return err;
   };
   const api = createApi(client);
+  const eventStreams = createVisibleStreamManager();
   // 保留的预览 / 编辑组件（drawio）经 src/api/files.js 读写文件，也走这套传输层
   bindFileTransport({ client, fetch: transport.fetch, tokens });
 
@@ -34,6 +35,7 @@ export async function createServices({ onAuthRequired, onMaintenance, onPassword
     client,
     api,
     setOpsBase(v) { opsBase = v || ''; },
+    dispose() { eventStreams.dispose(); },
 
     // U-01 带进度的上传
     async upload(file, purpose, { projectId, onProgress } = {}) {
@@ -89,8 +91,8 @@ export async function createServices({ onAuthRequired, onMaintenance, onPassword
     },
 
     // 开一条事件流（契约 1.11）
-    openStream({ kind, url, lastId, onEvent, onReset, onStatus }) {
-      const s = new EventStream({
+    openStream({ kind, url, lastId, onEvent, onReset, onResume, onStatus }) {
+      return eventStreams.open({
         kind,
         url,
         lastId,
@@ -99,11 +101,10 @@ export async function createServices({ onAuthRequired, onMaintenance, onPassword
         refresh: () => client.refresh(),
         onEvent,
         onReset,
+        onResume: onResume || (() => onReset?.({ reason: 'visibility_resume' })),
         onStatus,
         onAuthRequired,
       });
-      s.start();
-      return () => s.stop();
     },
   };
 }

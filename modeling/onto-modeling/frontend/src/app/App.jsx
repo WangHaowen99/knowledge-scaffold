@@ -181,6 +181,7 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
+    let createdServices;
     (async () => {
       let me = null;
       const s = await createServices({
@@ -193,7 +194,8 @@ export default function App() {
         // 管理员刚重置了密码：哪个请求先撞上 403，就切到首登改密页
         onPasswordChangeRequired: () => setUser((u) => (u ? { ...u, password_change_required: true } : u)),
       });
-      if (!alive) return;
+      if (!alive) { s.dispose(); return; }
+      createdServices = s;
       setServices(s);
       // 带着令牌就和 C-01 同时取 A-07，省掉一次往返；令牌失效时客户端照常无感刷新
       if (s.tokens.access) {
@@ -230,7 +232,7 @@ export default function App() {
       }
       setUser(null);
     })();
-    return () => { alive = false; };
+    return () => { alive = false; createdServices?.dispose(); };
   }, []);
 
   const signedIn = useCallback(async (u) => {

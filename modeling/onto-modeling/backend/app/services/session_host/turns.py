@@ -57,10 +57,20 @@ def _write_marker(root: Path | None, record: dict | None) -> None:
         tmp = path.with_name(f".exec.{uuid.uuid4().hex[:8]}.tmp")
         tmp.write_text(json.dumps({"exec_id": record["id"], "node": node.get("id") or "",
                                    "node_version": node.get("version") or "",
+                                   "command_name": record.get("command_name") or "",
+                                   "allow": _execution_patterns(root, node.get("id")),
                                    "conversation_id": record.get("conversation_id") or ""}), encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
         pass
+
+
+def _execution_patterns(root: Path, node_id: str | None) -> list[str] | None:
+    node = next((n for n in _flow(root).get("nodes") or [] if n["id"] == node_id), None)
+    if node is None:
+        return None
+    return [str(item.get("path") if isinstance(item, dict) else item)
+            for key in ("produces", "writes") for item in node.get(key) or []]
 
 
 def publish_exec(project_id: str, record: dict, root: Path | None, flow: dict | None = None) -> dict:
@@ -196,7 +206,7 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
                 from ...api import deps
                 from . import completion
 
-                _safe("确认无内容变更的提取", completion.confirm_unchanged, deps.workspaces,
+                _safe("确认无内容变更的检查", completion.confirm_unchanged, deps.workspaces,
                       session.cwd, flow, record)
             if record.get("task_id"):
                 bound.add(record["task_id"])
@@ -217,7 +227,50 @@ def end_turn(session, *, failed: bool, waiting_user: bool = False,
     project_events.scope_changed(session.project_id)
     _safe("重算流程", project_events.schedule_flow_refresh, session.project_id)
     record = suggestions_record(session)
-    return [record] if record is not None else []
+    records = [record] if record is not None else []
+    from . import injection
+
+    if session.cwd is not None and _safe("检查对照合入状态", injection.reconciliation_conflict, session.cwd):
+        records.insert(0, {"type": "notice", "payload": {
+            "kind": "changeset_conflict", "text": "数据表对照结果尚未生效：本轮修改存在合入冲突，请先处理冲突；缺数据和待判断提示按已生效的结果显示。",
+            "version_label": None, "changeset_id": None, "align": "left",
+        }})
+    if session.cwd is not None:
+        from ...kernel.changesets import store, worktree
+        main = worktree.main_root(Path(session.cwd))
+        candidate = _safe("检查报告修复候选", store.current, main) if main is not None else None
+        if candidate and candidate.get("repair_scope") and candidate.get("state") == "pending_confirm":
+            errors = (candidate.get("checks") or {}).get("errors")
+            text = ("报告修复候选未通过检查，尚未应用；原报告继续保留待处理。请查看本轮改动卡中的原因。" if errors else
+                    "报告修复已生成候选，尚未应用；请查看本轮改动并应用，原报告和待处理会在应用后更新。")
+            records.insert(0, {"type": "notice", "payload": {"kind": "repair_pending", "text": text,
+                              "version_label": None, "changeset_id": candidate["id"], "align": "left"}})
+        elif main is not None and getattr(session, "last_report_repair", False):
+            notice = _safe("核对原报告剩余问题", _remaining_report_notice, main, session.conversation_id)
+            if notice:
+                records.insert(0, notice)
+    return records
+
+
+def _remaining_report_notice(root: Path, conversation_id: str) -> dict | None:
+    from ...kernel.changesets import store
+    from .. import reports
+
+    record = next((item for item in store.all_records(root)
+                   if item.get("conversation_id") == conversation_id and item.get("repair_scope")), None)
+    scope = (record or {}).get("repair_scope") or {}
+    rel = scope.get("report")
+    if not rel or reports._file(root, rel) is None:
+        return None
+    items = reports.items_of(root, reports._read(root, rel)[0])
+    pending = sum(item["status"] not in reports.HANDLED for item in items)
+    if not pending:
+        return None
+    return {"type": "notice", "payload": {
+        "kind": "repair_incomplete", "text": f"原报告仍有 {pending} 条待处理，以原报告逐项状态为准。"
+        "复核后仍保留的问题不会因新复核报告或文字结论自动清零，请查看原报告中的具体原因。",
+        "version_label": None, "changeset_id": record["id"], "align": "left",
+    }}
 
 
 def exec_waiting(session) -> bool:

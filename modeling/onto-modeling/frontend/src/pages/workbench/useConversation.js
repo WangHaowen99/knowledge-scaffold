@@ -7,7 +7,7 @@ import { take } from '../../app/earlyData.js';
 import {
   ackLocalUser, addLocalUser, applyEvent, applyEvents, applySnapshot, dropLocalUser, initialConversation, prependHistory,
 } from '../../state/conversation.js';
-import { pickConversation } from './pluginModeModel.js';
+import { followNewAutobuild, pickConversation } from './pluginModeModel.js';
 import { pluginDevEnabled } from '../../lib/features.js';
 
 function reducer(state, action) {
@@ -47,6 +47,11 @@ export function useConversation(preferredId, { preferAutobuild = false } = {}) {
   olderRef.current = older;
   const cidRef = useRef(cid);
   cidRef.current = cid;
+  const listRef = useRef(list);
+  listRef.current = list;
+  const userSelected = useRef(false);
+  const chooseCid = useCallback((id) => { userSelected.current = true; setCid(id); }, []);
+  useEffect(() => { userSelected.current = false; }, [pid]);
 
   const loadList = useCallback(async () => {
     const r = await take(`conversations:${pid}`, () => api.conversations(pid));
@@ -100,6 +105,11 @@ export function useConversation(preferredId, { preferAutobuild = false } = {}) {
           url: (q) => api.conversationEventsUrl(pid, cid, q),
           lastId: hist.last_seq || 0,
           onEvent,
+          onResume: () => {
+            api.conversationState(pid, cid).then((next) => {
+              if (alive) dispatch({ type: 'snapshot', snap: next });
+            }).catch(() => {});
+          },
           onStatus: setStream,
         });
       } catch (e) {
@@ -110,9 +120,21 @@ export function useConversation(preferredId, { preferAutobuild = false } = {}) {
   }, [api, services, pid, cid]);
 
   // 项目流里的对话列表变化（EP-21）
-  useEffect(() => subscribe((env) => {
-    if (env.type === 'conversation.updated') loadList().catch(() => {});
-  }), [subscribe, loadList]);
+  useEffect(() => {
+    let alive = true;
+    const stop = subscribe((env) => {
+      if (env.type !== 'conversation.updated' && env.type !== 'autobuild.run.updated' && env.type !== 'stream.reset') return;
+      const nextId = env.data?.deleted ? null : followNewAutobuild(
+        listRef.current?.items, cidRef.current, env.data?.conversation,
+        { preferredId, userSelected: userSelected.current },
+      );
+      const previousId = cidRef.current;
+      loadList().then(() => {
+        if (alive && nextId && cidRef.current === previousId && !userSelected.current) setCid(nextId);
+      }).catch(() => {});
+    });
+    return () => { alive = false; stop(); };
+  }, [subscribe, loadList, preferredId]);
 
   const loadEarlier = useCallback(async () => {
     const cur = olderRef.current;
@@ -129,6 +151,6 @@ export function useConversation(preferredId, { preferAutobuild = false } = {}) {
   }, [api, pid, cid]);
 
   return {
-    list, cid, setCid, state, dispatch, stream, loadError, reloadList: loadList, older, loadEarlier,
+    list, cid, setCid: chooseCid, state, dispatch, stream, loadError, reloadList: loadList, older, loadEarlier,
   };
 }

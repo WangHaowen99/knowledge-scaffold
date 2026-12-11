@@ -41,30 +41,30 @@ def test_autobuild_notifications_go_to_the_notification_center(ab, monkeypatch):
     from app.services.autobuild.runner import runner
 
     client, _workspaces, project_id, _root = ab
-    release = Event()
+    release, entered = Event(), Event()
     end_suggestions = runner._end_suggestions
 
     def delayed_suggestions(record):
-        assert release.wait(30), "notification test did not release final suggestions"
+        entered.set()
+        assert release.wait(30), "Synthetic notification check did not release final suggestions"
         return end_suggestions(record)
 
     monkeypatch.setattr(runner, "_end_suggestions", delayed_suggestions)
-
-    def finished_notifications():
-        return [item for item in notifications.list_notifications(OWNER)
-                if item["kind"] == "autobuild_finished"]
-
     try:
         run = start(client, project_id, **ONE)
         wait_state(client, project_id, run["run_id"], "completed")
-        # completed is persisted before final suggestions and the notification.
-        assert not finished_notifications()
+        assert entered.wait(10), "Synthetic run did not reach final suggestions"
+        # Completion notifications must already be saved while final suggestions are blocked.
+        finished = [item for item in notifications.list_notifications(OWNER)
+                    if item["kind"] == "autobuild_finished"]
+        assert len(finished) == 1 and finished[0]["project_id"] == project_id
     finally:
         release.set()
-    finished = wait_until(finished_notifications, message="autobuild completion notification was not persisted")
-    assert finished[0]["project_id"] == project_id
+        wait_until(lambda: not runner.running(project_id))
     assert finished[0]["action"]["page"] == "inbox"
     assert notifications.unread_count(OWNER) >= 1
+    after = [item for item in notifications.list_notifications(OWNER) if item["kind"] == "autobuild_finished"]
+    assert [item["id"] for item in after] == [finished[0]["id"]]
 
 
 def test_autobuild_writes_and_symlink_guards_coexist(ab, tmp_path):

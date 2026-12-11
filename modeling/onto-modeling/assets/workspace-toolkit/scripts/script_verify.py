@@ -253,7 +253,16 @@ def command_run(args, root: Path) -> int:
     # 验证期间脚本又被改过，这次结果不能代表当前源码
     recorded = failed == 0 and sandbox.source_hash(script) == verified_hash
     if recorded:
+        execution = {}
+        try:
+            marker = json.loads((root / ".onto/run/exec.json").read_text(encoding="utf-8"))
+            if marker.get("node") == "codegen.codegen" and marker.get("exec_id"):
+                import time
+                execution = {"execution": {"id": marker["exec_id"], "verified_at": time.time()}}
+        except (OSError, ValueError, AttributeError):
+            pass
         save_record(root, relative, {
+            **execution,
             "source_hash": verified_hash,
             "output_contract_version": VERIFICATION_VERSION,
             "runtime": outcome["runtime"],

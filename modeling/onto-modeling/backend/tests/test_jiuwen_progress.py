@@ -104,6 +104,36 @@ def test_step_input_keeps_only_summary_keys():
     assert "SYNTHETIC-BODY" not in json.dumps(events, ensure_ascii=False)
 
 
+def test_iteration_limit_failure_explains_the_limit_without_exposing_engine_details():
+    async def scenario():
+        events = []
+        tracker = JiuwenProgressTracker(events.append)
+        rail = build_progress_rail(_TOOL_NAME_MAP)
+        with progress_scope(tracker):
+            parent = context("task_tool", {"description": "合成子任务"}, "synthetic-limit")
+            await rail.before_tool_call(parent)
+            parent.exception = RuntimeError("synthetic private context: Max iterations reached without completion")
+            parent.inputs.tool_result = SimpleNamespace(success=False)
+            await rail.after_tool_call(parent)
+            seen = []
+            async def add_messages(message):
+                seen.append(message.content)
+            next_call = context("", {}, "synthetic-next-model")
+            next_call.inputs.model_context = SimpleNamespace(add_messages=add_messages)
+            await rail.before_model_call(next_call)
+            await rail.before_model_call(next_call)
+        return events, seen
+
+    events, seen = asyncio.run(scenario())
+    final = events[-1]
+    assert final["type"] == "subagent_finished" and final["status"] == "failed"
+    assert final["summary"] == "子任务达到执行轮数上限，尚未完成；可拆分剩余工作后继续"
+    assert "超时" not in final["summary"] and not final.get("details")
+    assert "synthetic private context" not in json.dumps(events, ensure_ascii=False)
+    assert len(seen) == 1 and "按未完成的问题编号和目标文件拆成小批继续" in seen[0]
+    assert "synthetic private context" not in seen[0]
+
+
 def test_short_task_description_names_the_card():
     async def scenario():
         events = []
@@ -191,7 +221,8 @@ def test_finish_reports_a_short_summary_and_hides_raw_failures():
 
     final = asyncio.run(scenario())
     assert final["call-ok"]["status"] == "completed"
-    assert final["call-ok"]["summary"].startswith("检查完了： 3 个问题") and len(final["call-ok"]["summary"]) == 301
+    assert final["call-ok"]["summary"].startswith("检查完了： 3 个问题")
+    assert "  3 个问题" in final["call-ok"]["details"] and len(final["call-ok"]["details"]) > 400
     assert final["call-cut"]["status"] == "failed" and final["call-cut"]["summary"] == TRUNCATION_FAILURE
     assert final["call-raw"]["summary"] == "子任务出错，没有交回结果"
     assert "synthetic private exception detail" not in json.dumps(final, ensure_ascii=False)
@@ -218,10 +249,12 @@ def test_json_result_is_not_a_step_and_finishes_as_business_text():
 
     events = asyncio.run(scenario())
     assert not [event for event in events if event.get("kind") == "text"]
-    final = {event["task_id"]: event["summary"] for event in events if event["type"] == "subagent_finished"}
-    assert final["call-none"] == "没有发现问题"
-    head, detail = final["call-some"].split("\n")
-    assert head == "发现 1 个问题：警告 1" and detail.startswith("· 警告 · 操作「门店补货」：名称长") and detail.endswith("…")
+    final = {event["task_id"]: event for event in events if event["type"] == "subagent_finished"}
+    assert final["call-none"]["summary"] == "没有发现问题" and final["call-none"]["details"] == "没有发现问题"
+    assert final["call-some"]["summary"].split("\n")[0] == "发现 1 个问题：警告 1"
+    assert len(final["call-some"]["summary"]) <= 301
+    head, detail = final["call-some"]["details"].split("\n")
+    assert head == "发现 1 个问题：警告 1" and detail.startswith("· 警告 · 操作「门店补货」：名称长") and detail.endswith("长" * 400)
 
 
 def test_step_budget_caps_activity_events():

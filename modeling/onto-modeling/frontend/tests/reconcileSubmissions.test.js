@@ -85,7 +85,7 @@ test('其他条目不受影响；证据、候选或原因变化后可以重新�
 test('已提交的条目在助手结束后仍未解决时可以继续处理，并保留用户决定入口', () => {
   // 合成数据：提交记录只能证明已发送，不能证明对照项已经解决。
   const item = { ...row, kind: 'column', category: 'table_extra', reason: 'pending' };
-  const running = itemActions(item, { submission: 'submitted', sessionState: 'running' });
+  const running = itemActions(item, { submission: 'active', sessionState: 'running' });
   assert.equal(running.find((a) => a.key === 'ask').disabled, true);
   assert.equal(running.find((a) => a.key === 'decide').disabled, false);
   for (const sessionState of ['idle', 'error', 'closed']) {
@@ -99,4 +99,50 @@ test('已提交的条目在助手结束后仍未解决时可以继续处理，�
   const retrying = addLocalUser(applyEvents(initialConversation(), [message(1)]), 'local-retry', prompt);
   assert.equal(reconcileSubmissions(retrying).get(prompt), 'submitting');
   assert.equal(reconcileSubmissions(dropLocalUser(retrying, 'local-retry')).get(prompt), 'submitted');
+});
+
+test('两行以前都发过：只重发第一行时，第二行历史记录不冒充本轮处理中', () => {
+  const other = reconcileAsk({ ...row, id: 'table:synthetic_other', kind: 'table', table: 'synthetic_other', column: null });
+  const state = applyEvents(initialConversation(), [
+    message(1), message(2, other),
+    { id: '3', type: 'session.state', data: { state: 'idle' } },
+    message(4), { id: '5', type: 'session.state', data: { state: 'running' } },
+  ]);
+  const submitted = reconcileSubmissions(state);
+  assert.equal(submitted.get(prompt), 'active');
+  assert.equal(submitted.get(other), 'submitted');
+  const actions = (text) => itemActions(row, { submission: submitted.get(text), sessionState: 'running' }).find((a) => a.key === 'ask');
+  assert.equal(actions(prompt).label, '已提交给助手');
+  assert.equal(actions(prompt).disabled, true);
+  assert.equal(actions(other).label, '继续处理');
+  assert.equal(actions(other).disabled, false);
+  const ended = applyEvent(state, { id: '6', type: 'session.state', data: { state: 'idle' } });
+  assert.equal(reconcileSubmissions(ended).get(prompt), 'submitted');
+});
+
+test('首屏外的轮次结束也限定提交范围；旧请求撤回后可以重试', async () => {
+  const other = reconcileAsk({ ...row, column: 'synthetic_other' });
+  const history = [message(1, other), { id: '10', type: 'session.state', data: { state: 'idle' } }];
+  const api = { messages: async () => ({ items: history, has_more: false }) };
+  const earlier = await earlierReconcileMessages(api, 'project_alpha', 'conversation_demo', 100);
+  assert.deepEqual(earlier, history);
+  const state = applyEvents(initialConversation(), [message(101), { id: '102', type: 'session.state', data: { state: 'running' } }]);
+  const submissions = reconcileSubmissions(state, earlier);
+  assert.equal(submissions.get(prompt), 'active');
+  assert.equal(submissions.get(other), 'submitted');
+  const paged = prependHistory(state, history);
+  assert.equal(paged.lastTurnEndSeq, 10);
+  assert.equal(reconcileSubmissions(paged).get(other), 'submitted');
+});
+
+test('本轮排队的插话保持处理中；新一轮普通消息不重新激活旧对照行', () => {
+  const state = applyEvents(initialConversation(), [
+    message(1), { id: '2', type: 'session.state', data: { state: 'idle' } },
+    message(3, '合成普通请求'), { id: '4', type: 'session.state', data: { state: 'running' } },
+  ]);
+  assert.equal(reconcileSubmissions(state).get(prompt), 'submitted');
+  const steer = { ...message(5), data: { ...message(5).data, delivery: 'steer' } };
+  assert.equal(reconcileSubmissions(applyEvent(state, steer)).get(prompt), 'active');
+  const returned = applyEvents(state, [steer, { id: '6', type: 'message.delivery', data: { message_id: 'message-5', state: 'returned' } }]);
+  assert.equal(reconcileSubmissions(returned).get(prompt), 'submitted');
 });

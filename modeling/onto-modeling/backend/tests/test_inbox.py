@@ -69,6 +69,20 @@ def kinds(client, project_id: str, **params) -> dict:
     return {item["id"]: item for item in body["items"]}
 
 
+def test_legacy_file_conflicts_get_distinct_business_labels_without_changing_targets(monkeypatch):
+    from app.routers import inbox as router
+
+    paths = ("reports/schema-decisions.json", "reports/schema-reconcile.json", "reports/demo_a.md", "reports/demo_b.md")
+    entities = [{"kind": "file", "id": path, "key": path, "label": "其他文件"} for path in paths]
+    monkeypatch.setattr(changesets, "view", lambda record: {})
+    item = {"kind": "changeset_conflict", "_extra": {"changeset": {"conflict": {"entities": entities}}}}
+    detail = router._detail("project_alpha", item)
+    labels = [entity["label"] for entity in detail["entities"]]
+    assert labels == ["数据表对照决定", "数据表对照结果", "检查报告（1）", "检查报告（2）"]
+    assert [entity["id"] for entity in detail["entities"]] == [entity["id"] for entity in entities]
+    assert all(entity["label"] == "其他文件" for entity in entities)
+
+
 def pending(workspaces, project_id, root, rel="ontology/object/门店.md", text=None):
     copy = changesets.copy_for_turn(workspaces, project_id, root)
     agent_write(copy, rel, text or obj("门店", "合成门店"), commit="agent: 门店")

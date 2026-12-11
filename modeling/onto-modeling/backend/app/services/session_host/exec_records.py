@@ -365,6 +365,11 @@ def start(project_id: str, conversation_id: str, *, root: Path, flow: dict, comm
         "saved": {"files": 0, "version_label": None},
         "task_id": task_id,
     }
+    if node.get("id") == "codegen.codegen":
+        from ..packs import contracts
+
+        inputs = contracts.default().load("script_inputs")
+        record["script_input_signature"] = inputs.signature(inputs.snapshot(Path(root)))
     with _lock:
         cancel_handoffs(project_id)
         _write(record)

@@ -31,7 +31,7 @@ KIND_LABELS = {
     "decision": "决策", "change_list": "变更清单", "review": "需复核",
     "suspension": "挂起", "stale": "过期", "resumable": "续跑", "report": "报告待处理",
     "changeset_conflict": "冲突", "format_migration": "格式待迁移",
-    "notification": "通知", "check_findings": "检查未过",
+    "notification": "通知", "check_findings": "检查未过", "scenario_failure": "推演未通过",
 }
 ACTIONS = {
     "decision": ["answer"],
@@ -39,7 +39,7 @@ ACTIONS = {
     "suspension": ["answer", "use_generic"], "stale": ["refresh", "keep_stale"], "resumable": ["resume", "abandon"],
     "report": ["send_to_assistant"],
     "changeset_conflict": ["resolve", "discard"], "format_migration": ["migrate"], "notification": [],
-    "check_findings": ["send_to_assistant"],
+    "check_findings": ["send_to_assistant"], "scenario_failure": [],
 }
 FILTERS = {
     "all": None, "autobuild_review": ("review", "suspension"), "decision": ("decision",),
@@ -442,7 +442,11 @@ def _reports(root: Path) -> list[dict]:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        pending = sum(1 for line in text.splitlines() if line.lstrip().startswith("- [ ]"))
+        from .. import report_items
+
+        if path.name.lower() == "index.md":
+            continue
+        pending = report_items.pending_count(text)
         if not pending:
             continue
         report_id = path.stem
@@ -516,6 +520,7 @@ def collect(manager, project_id: str) -> list[dict]:
         lambda: _resumables(project_id, root, flow),
         lambda: _node_items(root, flow),
         lambda: _reports(root),
+        lambda: _scenario_failures(manager, root),
         lambda: _format_migrations(manager, root),
         lambda: _change_lists(root),
         lambda: _autobuild(project_id),
@@ -542,6 +547,26 @@ def collect(manager, project_id: str) -> list[dict]:
 
 def public(item: dict) -> dict:
     return {key: value for key, value in item.items() if not key.startswith("_")}
+
+
+def _scenario_failures(manager, root: Path) -> list[dict]:
+    from . import scenario_results
+    import hashlib
+
+    items = []
+    for row in scenario_results.failed(scenario_results.rows(manager, root)):
+        fields = row.get("fields") or {}
+        reason = str(fields.get("fail_reason") or "需要复核推演结果")
+        fingerprint = hashlib.sha256((str(row.get("revision")) + str(fields.get("last_run_at")) + reason).encode()).hexdigest()[:16]
+        try:
+            at = datetime.fromisoformat(str(fields.get("last_run_at")).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            at = None
+        items.append(_item("scenario_failure", row["key"], f"场景「{row.get('title') or row['key']}」未通过",
+                           pack="trace", batchable=False, fingerprint=fingerprint,
+                           created_at=at,
+                           extra={"key": row["key"], "reason": reason}))
+    return items
 
 
 def counts(items: list[dict]) -> dict:

@@ -38,7 +38,7 @@ def is_machine(text) -> bool:
     return bool(_MACHINE_HEAD.match(_unfence(text)))
 
 
-def summarize(text) -> str:
+def summarize(text, *, full: bool = False) -> str:
     """JSON 结果 → 说法；认不出给空串。`[]` 后面跟一句说明的（影响分析无需改动时）用那句说明。"""
     body = _unfence(text)
     try:
@@ -46,7 +46,7 @@ def summarize(text) -> str:
     except ValueError:
         return ""
     if isinstance(value, dict):
-        return _extraction(value)
+        return _extraction(value, full=full)
     if not isinstance(value, list):
         return ""
     if not value:
@@ -55,7 +55,7 @@ def summarize(text) -> str:
         return f"交回 {len(value)} 条结果"
     for marker, render in _LIST_KINDS:
         if any(marker(item) for item in value):
-            return render(value)
+            return render(value, full=full)
     return f"交回 {len(value)} 条结果"
 
 
@@ -73,7 +73,14 @@ def _clip(text) -> str:
     return line[:_LINE_MAX] + ("…" if len(line) > _LINE_MAX else "")
 
 
-def _compose(head: str, details: list[str]) -> str:
+def _compose(head: str, details: list[str], *, full: bool = False) -> str:
+    if full:
+        # 详情仍有大小上限；省略时明确标注，避免把缩略摘要当成完整结果。
+        shown = [f"· {str(line).strip()}" for line in details[:200] if str(line or "").strip()]
+        if len(details) > 200:
+            shown.append(f"· …另有 {len(details) - 200} 条，请查看校验报告")
+        text = "\n".join([head, *shown])
+        return text if len(text) <= 32000 else text[:32000] + "\n…内容较多，请查看校验报告"
     details = [_clip(line) for line in details if str(line or "").strip()]
     shown = [f"· {line}" for line in details[:DETAIL_MAX]]
     if len(details) > DETAIL_MAX:
@@ -92,7 +99,7 @@ def _counts(groups: dict[str, list], order, unit: str = "") -> str:
     return " · ".join(f"{key} {len(groups[key])}{unit}" for key in order if groups.get(key))
 
 
-def _issues(items: list[dict]) -> str:
+def _issues(items: list[dict], *, full: bool = False) -> str:
     """规则检查、语义检查、脚本复核、知识冲突：按严重程度计数，明细按严重程度排。"""
     groups: dict[str, list] = {}
     for item in items:
@@ -104,10 +111,10 @@ def _issues(items: list[dict]) -> str:
             where = _label(item.get("file"))
             message = workspace_labels.humanize(str(item.get("message") or item.get("category") or ""))
             details.append(f"{level} · {where}：{message}" if where else f"{level} · {message}")
-    return _compose(f"发现 {len(items)} 个问题：{_counts(groups, _SEVERITY_ORDER)}", details)
+    return _compose(f"发现 {len(items)} 个问题：{_counts(groups, _SEVERITY_ORDER)}", details, full=full)
 
 
-def _fixes(items: list[dict]) -> str:
+def _fixes(items: list[dict], *, full: bool = False) -> str:
     """修复代理：改好几条、几条没改；没改的排前面（要人接着处理）。"""
     done = [item for item in items if item.get("applied") is True]
     left = [item for item in items if item.get("applied") is not True]
@@ -116,10 +123,10 @@ def _fixes(items: list[dict]) -> str:
     details = [f"没改：{item.get('proposed_change') or _NOT_APPLIED.get(str(item.get('reason') or ''), '')}"
                for item in left if item.get("proposed_change") or str(item.get("reason") or "") in _NOT_APPLIED]
     details += [f"已改：{item['change_summary']}" for item in done if item.get("change_summary")]
-    return _compose(head, details)
+    return _compose(head, details, full=full)
 
 
-def _impact(items: list[dict]) -> str:
+def _impact(items: list[dict], *, full: bool = False) -> str:
     """影响分析：要新建、修改、删除哪些条目。"""
     groups: dict[str, list] = {}
     for item in items:
@@ -129,10 +136,10 @@ def _impact(items: list[dict]) -> str:
         verb = _IMPACT.get(str(item.get("operation") or ""), "改动")
         where = _label(item.get("file"))
         details.append(f"{verb}{where}：{item.get('change_summary') or ''}".rstrip("："))
-    return _compose(f"涉及 {len(items)} 处：{_counts(groups, (*_IMPACT.values(), '其他'))}", details)
+    return _compose(f"涉及 {len(items)} 处：{_counts(groups, (*_IMPACT.values(), '其他'))}", details, full=full)
 
 
-def _verdicts(items: list[dict]) -> str:
+def _verdicts(items: list[dict], *, full: bool = False) -> str:
     """生成脚本前的判断：每个操作适不适合写成脚本。"""
     groups: dict[str, list] = {}
     for item in items:
@@ -140,7 +147,7 @@ def _verdicts(items: list[dict]) -> str:
     return f"判断了 {len(items)} 个操作：{_counts(groups, list(groups), ' 个')}"
 
 
-def _scenarios(items: list[dict]) -> str:
+def _scenarios(items: list[dict], *, full: bool = False) -> str:
     """场景推演：走通几个，没走通的说第一个问题。"""
     stuck = [item for item in items if item.get("issues") or item.get("reached_end") is False]
     head = f"推演 {len(items)} 个场景：走通 {len(items) - len(stuck)} 个" + (f"，{len(stuck)} 个有问题" if stuck else "")
@@ -148,16 +155,24 @@ def _scenarios(items: list[dict]) -> str:
     for item in stuck:
         first = next((issue for issue in item.get("issues") or [] if isinstance(issue, dict)), {})
         details.append(f"{item.get('scenario') or '场景'}：{first.get('message') or '没有走到终点'}")
-    return _compose(head, details)
+    return _compose(head, details, full=full)
 
 
-def _extraction(value: dict) -> str:
+def _extraction(value: dict, *, full: bool = False) -> str:
     """规则与指标抽取：抽出几条，跳过的逐条说；别的对象认不出。"""
     if not any(isinstance(value.get(key), list) for key in ("rules", "metrics")):
         return ""
     parts = [f"规则 {len(value.get('rules') or [])} 条", f"指标 {len(value.get('metrics') or [])} 个"]
     skipped = [str(item) for item in value.get("skipped") or [] if str(item).strip()]
-    return _compose(f"抽出{' · '.join(parts)}", [f"跳过：{item}" for item in skipped])
+    return _compose(f"抽出{' · '.join(parts)}", [f"跳过：{item}" for item in skipped], full=full)
+
+
+def detail(text) -> str:
+    """面板详情保留可读结果；卡片仍用简短摘要。"""
+    if is_machine(text):
+        return summarize(text, full=True)
+    text = str(text or "").strip()
+    return text if len(text) <= 32000 else text[:32000] + "\n…内容较多，请查看相关报告"
 
 
 _LIST_KINDS = (

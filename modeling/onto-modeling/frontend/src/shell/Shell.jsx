@@ -77,6 +77,10 @@ export function ShellG({ active, side, children, flush, bodyStyle, onUserEvent }
     const stop = services.openStream({
       kind: 'user',
       url: (q) => api.userEventsUrl(q),
+      onReset: () => {
+        api.notifications({ limit: 20 }).then((r) => alive && setNtf({ items: r.items || [], unread: r.unread_count || 0 })).catch(() => {});
+        handler.current?.({ type: 'stream.reset', data: {} });
+      },
       onEvent: (env) => {
         if (env.type === 'notification') setNtf((s) => applyNotification(s, env.data));
         if (env.type === 'maintenance.updated') setMaintenance(env.data);

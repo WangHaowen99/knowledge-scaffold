@@ -5,6 +5,7 @@
 export function initialConversation() {
   return {
     lastSeq: 0,
+    lastTurnEndSeq: 0,
     order: [],
     items: {},
     unseenDeliveries: {}, // 插话气泡不在最近一页时，仍记录其去向，等历史回来再对上
@@ -95,6 +96,7 @@ export function applyEvent(state, env) {
       if (TURN_END_STATES.includes(d.state)) state = endOpenSubagents(state, 'interrupted');
       return {
         ...state,
+        lastTurnEndSeq: TURN_END_STATES.includes(d.state) ? (seq ?? state.lastTurnEndSeq) : state.lastTurnEndSeq,
         thinking: d.state === 'running' ? state.thinking : '',
         session: { state: d.state, since: d.since || ts, turn_started_at: d.turn_started_at ?? null, reason: d.reason ?? null },
         queue: d.state === 'queued' ? state.queue : null,
@@ -250,6 +252,7 @@ export function prependHistory(state, olderEvents) {
   const moved = new Set(older.order);
   return {
     ...state,
+    lastTurnEndSeq: Math.max(state.lastTurnEndSeq || 0, older.lastTurnEndSeq || 0),
     order: [...older.order, ...state.order.filter((k) => !moved.has(k))],
     items,
     unseenDeliveries,

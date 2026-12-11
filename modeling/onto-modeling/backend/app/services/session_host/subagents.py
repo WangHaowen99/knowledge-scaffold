@@ -24,7 +24,7 @@ def steps_of(history: list[dict], task_id: str) -> tuple[dict, list[dict]] | Non
     for record in records:
         if record["type"] != "subagent_activity" or record.get("kind") == "thinking":
             continue
-        step = _sub_step(record)
+        step = _sub_step(record, full=True)
         if step is None:
             continue
         ts = record.get("ts")
@@ -60,4 +60,5 @@ def _task(task_id: str, records: list[dict], steps: dict[str, dict]) -> dict:
         "ended_at": iso(finished.get("ts")) if finished else None,
         "step_count": sum(1 for step in steps.values() if step["kind"] == "tool"),
         "summary": subagent_result.display((finished or {}).get("summary")),
+        **({"details": finished["details"]} if finished and finished.get("details") else {}),
     }

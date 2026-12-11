@@ -549,22 +549,59 @@ async def dispatch_report_fix(project_id: str, report_id: str, request: Request,
     if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted)):
         raise ApiError("invalid_argument", "item_ids 要是文字列表", 400, {"fields": {"item_ids": "list"}})
     items = _report_call(reports.all_items, deps.workspaces, project_id, report_id)
-    targets = [item for item in items if item["status"] != "fixed" and (wanted is None or item["id"] in wanted)]
+    targets = []
+    for item in items:
+        if item["status"] == "fixed":
+            continue
+        if wanted is None:
+            if item["status"] == "skipped":
+                continue
+        elif item["id"] not in wanted:
+            continue
+        targets.append(item)
     if not targets:
         raise ApiError("invalid_argument", "没有要修复的条目", 400, {"fields": {"item_ids": "fixed"}})
     rel = reports.rel_of(report_id) if report_id != reports.LINK_ID else "链接检查报告"
     lines = "\n".join(f"{n}. {item['code'] + ' ' if item['code'] else ''}{item['text']}" for n, item in enumerate(targets, 1))
     shown = rel if report_id == reports.LINK_ID else workspace_labels.path_label(rel) or "检查报告"
     from ..kernel.artifacts import index as artifact_index
+    from ..kernel.artifacts import registry as artifact_registry
     from ..services import project_events
+
+    locations = [item.get("location") or {} for item in targets]
+    if report_id != reports.LINK_ID and any(not (location.get("targets") or location.get("target"))
+                                            for location in locations):
+        # Never guess replacements or repair just the located subset of an old report.
+        scope = {"base": mainline.state(root)["head"], "paths": [], "report": rel,
+                 "item_ids": [item["id"] for item in targets], "mode": "report_review"}
+        payload = {"command": "/ontology-validate", "origin": {"page": origin_page, "label": "复核历史报告"},
+                   "text": f"复核历史报告 {rel} 的这些问题：\n{lines}\n"
+                           "部分引用已无法定位到当前条目。只读核对原始引用和当前文件；不恢复已删除条目，不猜测替代目标。"
+                           "必须更新原报告的已选问题，保留小节标题与原问题正文：已失效的把 [ ] 改成 ⏭️，"
+                           "追加（复核：已失效；原因：具体依据）；仍无法判断的保留 [ ]，追加（复核：仍待处理；原因：缺少的依据）。"
+                           "不能只新增复核报告就声称完成；有效问题可另写复核报告。"
+                           "不修改本体、蓝图或其他项目文件，不进入全量校验与自动修复。",
+                   "display_text": f"复核{shown}中的历史问题；部分引用已变化，本轮只更新报告，等待查看并应用。",
+                   "conversation_id": "-", "_repair_scope": scope}
+        return await session_routes.dispatch_command(project_id, root, request, payload)
 
     paths = []
     for item in targets:
-        target = (item.get("location") or {}).get("target") or {}
-        path = artifact_index.entity_path(root, target.get("kind", ""), target.get("key", ""))
-        if path is None or artifact_index.inside_no_links(root, path.relative_to(root).as_posix()) is None:
+        location = item.get("location") or {}
+        entries = location.get("targets", [location["target"]] if location.get("target") else [])
+        if not entries:
             raise ApiError("repair_target_missing", "部分问题没有可核对的目标条目，请先定位并选择具体条目", 409)
-        paths.append(path.relative_to(root).as_posix())
+        for target in entries:
+            path = artifact_index.entity_path(root, target.get("kind", ""), target.get("key", ""))
+            if path is None or artifact_index.inside_no_links(root, path.relative_to(root).as_posix()) is None:
+                raise ApiError("repair_target_missing", "部分问题没有可核对的目标条目，请先定位并选择具体条目", 409)
+            paths.append(path.relative_to(root).as_posix())
+            if target.get("kind") == "operation" and target.get("key") in reports.scenario_names(item["text"]):
+                scenario = artifact_registry.get_type(deps.workspaces, root, "trace.scenario")
+                if scenario is not None:
+                    scenario_path = artifact_index.inside_no_links(root, scenario.path_for(target["key"]))
+                    if scenario_path is not None and scenario_path.is_file():
+                        paths.append(scenario_path.relative_to(root).as_posix())
     scope = {"base": mainline.state(root)["head"], "paths": sorted(set(paths)),
              "report": rel, "item_ids": [item["id"] for item in targets]}
     payload = {"command": "/ontology-validate", "origin": {"page": origin_page, "label": "发给助手"},

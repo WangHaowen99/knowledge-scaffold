@@ -246,10 +246,51 @@ def test_report_fix_waits_for_review_and_scope_is_enforced(env, monkeypatch, out
         assert client.post(f"{base}/changesets/{pending['id']}/merge", json=request).status_code == 409
 
 
-def test_report_repair_rejects_unlocated_items_before_starting(env):
-    client, _manager, _pid, _root, base = env
+def test_report_repair_routes_unlocated_items_to_report_only_review(env, monkeypatch):
+    client, _manager, _pid, root, base = env
+    captured = []
+
+    async def dispatch(_pid, _root, _request, payload):
+        captured.append(payload)
+        return {"accepted": True}
+
+    monkeypatch.setattr(session_routes, "dispatch_command", dispatch)
     response = client.post(f"{base}/reports/20261102-120000-all-rule/fix", json={"item_ids": ["3"]})
-    assert response.status_code == 409 and response.json()["code"] == "repair_target_missing"
+    assert response.status_code == 200, response.text
+    scope = captured[0]["_repair_scope"]
+    assert scope["mode"] == "report_review" and scope["paths"] == [] and scope["item_ids"] == ["3"]
+    assert scope["report"] == "reports/20261102-120000-all-rule.md"
+    assert "不修改本体" in captured[0]["text"]
+    assert (root / scope["report"]).read_text(encoding="utf-8") == RULE_REPORT
+
+
+@pytest.mark.parametrize("scenario_enabled", [True, False])
+def test_legacy_report_dispatch_includes_every_resolved_operation(env, monkeypatch, scenario_enabled):
+    from types import SimpleNamespace
+    from app.kernel.artifacts import registry
+
+    client, _manager, _pid, root, base = env
+    for name in ("synthetic_flow_a", "synthetic_flow_b"):
+        main_write(root, f"ontology/operation/{name}.md", f"# {name}\nSynthetic operation.\n")
+        main_write(root, f"ontology/testcase/{name}.md", f"# Synthetic scenario: {name}\n")
+    monkeypatch.setattr(registry, "get_type", lambda *_args: SimpleNamespace(
+        path_for=lambda key: f"ontology/testcase/{key}.md") if scenario_enabled else None)
+    main_write(root, "reports/synthetic_legacy-semantic.md",
+               "## 回归检查\n- [ ] ⚠️ [输入不一致] 对应场景（synthetic_flow_a、synthetic_flow_b）缺少输入。\n")
+    captured = []
+
+    async def dispatch(_pid, _root, _request, payload):
+        captured.append(payload)
+        return {"accepted": True}
+
+    monkeypatch.setattr(session_routes, "dispatch_command", dispatch)
+    response = client.post(f"{base}/reports/synthetic_legacy-semantic/fix", json={"item_ids": ["1"]})
+    assert response.status_code == 200, response.text
+    expected = ["ontology/operation/synthetic_flow_a.md", "ontology/operation/synthetic_flow_b.md"]
+    if scenario_enabled:
+        expected += ["ontology/testcase/synthetic_flow_a.md", "ontology/testcase/synthetic_flow_b.md"]
+    assert captured[0]["_repair_scope"]["paths"] == expected
+    assert captured[0]["_repair_scope"]["item_ids"] == ["1"]
 
 
 @pytest.mark.parametrize("failed", [False, True])

@@ -167,7 +167,8 @@ def _confirm_nodes(project_id: str, node_ids: list[str], record: dict | None = N
         review = {"source": "autobuild", "at": time.time(), "run_id": record.get("run_id"),
                   "slice_id": record.get("slice_id"), "note": record.get("purpose") or ""}
     # A refresh must not observe a confirmed node before its review flag exists.
-    node_state.confirm(root, flow, node_ids, review=review)
+    node_state.confirm(root, flow, node_ids, review=review,
+                       paths=record.get("paths") if record is not None else None)
     if review is not None:
         # 自主构建这一轮顺带写出来的别的节点的产物（提取操作一起抽的指标）也是它做的：一并记上需复核
         paths = record.get("paths") or []

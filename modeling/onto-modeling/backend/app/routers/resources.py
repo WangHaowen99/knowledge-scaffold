@@ -91,7 +91,8 @@ def _schema_info(project_id: str) -> tuple[dict, dict]:
 
 
 def _material_paths(root: Path) -> list[str]:
-    return research_view.material_paths(root)[:MAX_MATERIALS]
+    # 与资料地图保持一致：历史内置图例供脚本读取，不作为用户上传资料展示。
+    return [rel for rel in research_view.material_paths(root) if not research_view.is_template(rel)][:MAX_MATERIALS]
 
 
 @router.get("")

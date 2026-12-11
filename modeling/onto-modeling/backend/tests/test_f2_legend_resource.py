@@ -85,8 +85,13 @@ def test_existing_project_keeps_its_own_legend(project):
     own = root / "resource" / "diagrams" / LEGEND
     own.parent.mkdir(parents=True, exist_ok=True)
     own.write_text((root / ".claude" / "reference" / LEGEND).read_text(encoding="utf-8"), encoding="utf-8")
+    user_diagram = root / "resource" / "diagrams" / "合成流程.drawio"
+    user_diagram.write_text(DIAGRAM, encoding="utf-8")
     assert Path(_script(root, "check_diagrams").find_legend(root)) == own
     assert _script(root, "summarize_diagram").find_legend(root) == own
     # 存量项目里的那份仍算资源模板，不进资料地图
     assert research_view.is_template(f"resource/diagrams/{LEGEND}") is True
     assert research_view.is_template("resource/diagrams/合成流程.drawio") is False
+    from app.routers.resources import _material_paths
+
+    assert _material_paths(root) == ["resource/diagrams/合成流程.drawio"]

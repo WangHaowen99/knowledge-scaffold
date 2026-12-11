@@ -1140,6 +1140,14 @@ class AutobuildRunner:
                 _log.exception("自主构建收尾时对话更新出错（%s %s）", project_id, run_id)
             store.update(project_id, run_id, lambda record: record.setdefault("finishing", {}).update(posted=True))
 
+        # 完成通知先落盘，避免结束态已可见时仍在等待建议条、通知尚未写入。
+        if not marker.get("notified"):
+            try:
+                self._notify(final, NOTIFY_KIND.get(state, "autobuild_stopped"))
+                store.update(project_id, run_id, lambda record: record.setdefault("finishing", {}).update(notified=True))
+            except Exception:  # noqa: BLE001 - 通知失败不阻止运行结束
+                _log.exception("自主构建收尾时通知出错（%s %s）", project_id, run_id)
+
         def close(record: dict) -> None:
             change(record)
             record.pop("finishing", None)
@@ -1154,7 +1162,6 @@ class AutobuildRunner:
                 self._post(run, {"type": "suggestions", "payload": suggestions})
             _publish(project_id, "autobuild.finished", {"run_id": run_id, "run_no": run["run_no"], "state": state,
                                                         "report_available": True})
-            self._notify(run, NOTIFY_KIND.get(state, "autobuild_stopped"))
             self._telemetry(run)
             self._refresh(project_id)
             await self._dispatch_rejudges(project_id, run_id)

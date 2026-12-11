@@ -202,6 +202,20 @@ def test_run_falls_back_to_local_and_records_verification(workspace, capsys):
     assert [case["name"] for case in record["cases"]] == ["正常", "缺少必填参数", "业务错误"]
 
 
+def test_explicit_verification_receipt_is_bound_to_current_execution(workspace, capsys):
+    marker = workspace / ".onto/run/exec.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(json.dumps({"node": "codegen.codegen", "exec_id": "ex-synthetic-a"}))
+    assert verify_quote(workspace, capsys)[0] == 0
+    first = verify.load_records(workspace)["ontology/scripts/quote.py"]
+    assert first["execution"]["id"] == "ex-synthetic-a"
+    marker.write_text(json.dumps({"node": "codegen.codegen", "exec_id": "ex-synthetic-b"}))
+    assert verify_quote(workspace, capsys)[0] == 0
+    second = verify.load_records(workspace)["ontology/scripts/quote.py"]
+    assert second["execution"]["id"] == "ex-synthetic-b"
+    assert second["execution"]["verified_at"] >= first["execution"]["verified_at"]
+
+
 @pytest.mark.parametrize("sandboxed", [False, True])
 @pytest.mark.parametrize("expression, valid", [
     ('dict(total=args.quantity * unit_price())', True),
