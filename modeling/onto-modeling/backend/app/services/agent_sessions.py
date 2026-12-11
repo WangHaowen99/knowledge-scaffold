@@ -155,7 +155,7 @@ def _reconcile_stale_history(
         if event.get("type") == "session_state":
             state = event.get("state")
             break
-    if state not in ("running", "queued", "connecting"):
+    if state not in ("running", "queued", "connecting", "waiting_user"):
         return None
     patch = _interrupt_events("stale", "会话进程已重启，上一轮未正常结束，已标记为中断")
     for offset, event in enumerate(patch):
@@ -358,6 +358,7 @@ class Session:
     events: list[dict] = field(default_factory=list)
     subscribers: list[asyncio.Queue] = field(default_factory=list)
     pending_permissions: dict[str, PendingPermission] = field(default_factory=dict)
+    suggestions_generation: int = 0
     pending_prompts: list[str] = field(default_factory=list)
     reader_task: asyncio.Task | None = None
     connect_task: asyncio.Task | None = None
@@ -468,6 +469,7 @@ class Session:
         if state in ("idle", "closed", "error"):
             self.codegen_scan_active = False
         if self.state != state:
+            self.suggestions_generation += 1
             self.state = state
             if state == "running":
                 self.turn_started_at = self.turn_started_at or time.time()
@@ -485,6 +487,8 @@ class Session:
     def push_suggestions(self) -> None:
         """建议条跟着会话状态走（F7）：变为运行中直接推空的一份；回到空闲、出现等你回答的问题时在后台重算再推。
         一轮收尾（finishing）自己会算一份、自主构建的一步由运行器推运行控制，这两种不推。"""
+        self.suggestions_generation += 1
+        generation = self.suggestions_generation
         if self.discarded or self.run_id or self.finishing:
             return
         if self.state == "running" and not self.pending_permissions:
@@ -494,10 +498,14 @@ class Session:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        loop.create_task(self._push_suggestions())
+        loop.create_task(self._push_suggestions(generation))
 
-    async def _push_suggestions(self) -> None:
+    async def _push_suggestions(self, generation: int) -> None:
         record = await asyncio.to_thread(turns.suggestions_record, self)
+        if generation != self.suggestions_generation:
+            return
+        if self.discarded or self.run_id or self.finishing:
+            return
         # 算的这一会儿又开始跑了：不推旧的那份（开始跑时已经推过空的）
         if record is not None and not (self.state == "running" and not self.pending_permissions):
             self.broadcast(record)
@@ -1195,12 +1203,12 @@ class SessionManager:
         session.turn = timeline.Turn.new(session.turn_title)
         session.last_prompt = text
         session.last_error_reason = None
-        session.recover_repetition = bool(
-            session.run_id or (
-                session.kind == "chat" and not session.last_report_repair
-                and session.exec_id and timeline._leading_command(text) and not meta.get("publish_readiness")
-            )
-        )
+        from .publish import readiness
+
+        recovery_command = timeline._leading_command(text) or readiness.script_repair_targets(text)
+        recoverable_chat = session.kind == "chat" and not session.last_report_repair
+        recoverable_command = session.exec_id and recovery_command and not meta.get("publish_readiness")
+        session.recover_repetition = bool(session.run_id or (recoverable_chat and recoverable_command))
         session.repetition_retried = False
         session.recovery_answers.clear()
         project_events.scope_changed(session.project_id)
@@ -2066,6 +2074,7 @@ class SessionManager:
             request.future.set_result(
                 {"behavior": "deny", "message": message or "用户拒绝了该操作"}
             )
+        session.push_suggestions()
 
     async def interrupt(
         self, project_id: str, conversation_id: str | None = None, *, by: str = "user"
@@ -2295,6 +2304,7 @@ class SessionManager:
                 {
                     "type": "permission_request",
                     "request_id": request.id,
+                    "exec_id": session.exec_id,
                     "tool_name": tool_name,
                     "tool_input": _safe_json(tool_input),
                     "title": request.title,
@@ -2350,8 +2360,10 @@ class SessionManager:
                     "message": decision.get("message") or "",
                 }
             )
-        if session.state == "running":
-            session.show_state("running")
+        if session.state in ("running", "idle"):
+            still_waiting = any(pending.future is not None and not pending.future.done()
+                                for pending in session.pending_permissions.values())
+            session.show_state("waiting_user" if still_waiting else session.state)
         return decision
 
     def answer_question(self, project_id: str, question_id: str, answer: dict) -> dict:
@@ -2410,6 +2422,7 @@ class SessionManager:
                 texts[original] = request.answers[item["question_id"]]["text"]
             request.future.set_result({"behavior": "allow", "updated_input": {
                 **(request.full_input or request.tool_input), "answers": {**request.preset, **texts}}})
+        session.push_suggestions()
         return {**question, "state": "answered", "answer": record["answer"]}
 
     # ---- 事件消费 ----
@@ -2617,6 +2630,12 @@ class SessionManager:
                 tools = repetition.ToolRepetition()
             check_tool_progress = False
             if self._can_check_repetition(session):
+                if session.exec_id and repetition.malformed_tool_output(event):
+                    await self._recover_repeated_output(
+                        session, engine, allow_retry=session.recover_repetition and not session.open_subagents,
+                        protocol_error=True,
+                    )
+                    return
                 if output.event(event):
                     await self._recover_repeated_output(
                         session, engine, allow_retry=session.recover_repetition and not session.open_subagents,
@@ -2706,7 +2725,7 @@ class SessionManager:
                 and not session.interrupting and not session.pending_permissions)
 
     async def _recover_repeated_output(self, session: Session, engine: Any, *, allow_retry: bool = True,
-                                       tool_cycle: bool = False) -> None:
+                                       tool_cycle: bool = False, protocol_error: bool = False) -> None:
         """Retry once with fresh model context when the current step can be recovered."""
         session.recovering_output = True
         try:
@@ -2748,8 +2767,9 @@ class SessionManager:
                 session.repetition_retried = True
                 # Replace the unfinished live bubble using its existing message id.
                 if session.turn is not None and session.turn.stream_message_id:
-                    event = {"type": "assistant_message", "blocks": [
-                        {"kind": "text", "text": "模型输出出现循环，正在从项目当前进度继续本轮。"}]}
+                    notice = ("工具调用格式异常，正在从项目当前进度继续本轮。" if protocol_error else
+                              "模型输出出现循环，正在从项目当前进度继续本轮。")
+                    event = {"type": "assistant_message", "blocks": [{"kind": "text", "text": notice}]}
                     for record, transient in timeline.ingest(session.turn, event):
                         session.broadcast(record, transient=transient)
                 self._show_running(session, "正在恢复本轮执行")
@@ -2759,9 +2779,12 @@ class SessionManager:
                 return
             session.broadcast({"type": CONTEXT_RESET})
             problem = "工具调用反复返回相同结果，执行没有进展" if tool_cycle else "模型输出重复"
+            reason = "repeated_output"
+            if protocol_error:
+                problem, reason = "工具调用格式异常，工具未执行", "tool_protocol_error"
             message = f"检测到{problem}，本轮未完成。可以检查已保存的进度后继续。"
-            error_id = self._log_error(session, "repeated_output", problem)
-            self._turn_failed(session, error_id, message, reason="repeated_output")
+            error_id = self._log_error(session, reason, problem)
+            self._turn_failed(session, error_id, message, reason=reason)
             await self._drain_waiters()
         finally:
             session.recovering_output = False
@@ -2838,7 +2861,8 @@ class SessionManager:
         if session.readiness_round:
             return True
         record = exec_records.get(session.project_id, exec_id) if exec_id else None
-        return bool(record) and record.get("state") == "done" and readiness.is_validate(record)
+        finished = bool(record) and record.get("state") == "done"
+        return bool(finished and (readiness.is_validate(record) or record.get("publish_script_repair")))
 
     async def _check_publish_readiness(self, session: Session) -> None:
         """校验之后按发布检查再查一遍：会挡发布的问题以「发布检查」的名义交给助手修，最多 ROUNDS 轮；

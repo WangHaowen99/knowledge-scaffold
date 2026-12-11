@@ -109,9 +109,15 @@ def begin(session, text: str, *, task_id: str | None = None, resume_exec: str | 
 
 
 def _begin(session, text: str, task_id: str | None, label: str | None = None) -> None:
+    from ..publish import readiness
+
     root = session.cwd
     flow = _flow(root)
     parsed = exec_records.parse_command(text, flow)
+    script_repair = not getattr(session, "run_id", None) and bool(readiness.script_repair_targets(text))
+    if parsed is None and script_repair and "codegen" in (flow.get("commands") or {}):
+        parsed = ("/ontology-codegen", "codegen")
+        label = "修复脚本"
     current = exec_records.open_record(session.project_id, session.conversation_id)
     if parsed is not None:
         if current is not None:
@@ -120,6 +126,8 @@ def _begin(session, text: str, task_id: str | None, label: str | None = None) ->
         record = exec_records.start(session.project_id, session.conversation_id, root=root, flow=flow,
                                     command=slash, command_name=name, engine_instance=session.engine_instance,
                                     task_id=task_id, text=text, label=label)
+        if script_repair:
+            record = exec_records.update(session.project_id, record["id"], publish_script_repair=True) or record
         if getattr(session, "run_id", None):
             # 自主构建的一步（契约 ExecRecord.run_id）：重启后由运行器续跑，不放续跑卡、不进待处理
             record = exec_records.update(session.project_id, record["id"], run_id=session.run_id) or record

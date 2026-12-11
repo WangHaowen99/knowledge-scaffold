@@ -212,8 +212,7 @@ def running_suggestions() -> dict:
 
 
 def _unfinished_step(project_id: str, conversation_id: str | None, roots: list[Path], flow: dict) -> dict | None:
-    """这条对话里的命令这一轮结束了、命令锁却还在（执行记录「等待」，又没有等你回答的问题），锁也不在「等你回复」
-    的阶段：助手没收尾（真实模型常见：正文说做完了，没释放锁），节点一直显示进行中。返回 {id, label}。"""
+    """这一轮已结束但锁仍在：非等待阶段或已收到回答却没继续完成时，提供继续入口。"""
     if not conversation_id:
         return None
     from ..session_host import exec_records
@@ -222,9 +221,66 @@ def _unfinished_step(project_id: str, conversation_id: str | None, roots: list[P
     if record is None or record.get("state") != "waiting":
         return None
     command = record.get("command_name") or ""
-    if not any(exec_records.unfinished(root, flow, command) for root in roots if Path(root).is_dir()):
+    lock_root = _command_lock_root(roots, command)
+    if lock_root is None:
         return None
-    return {"id": record["id"], "label": record.get("command_label") or ""}
+    unfinished = {"id": record["id"], "label": record.get("command_label") or ""}
+    if exec_records.unfinished(lock_root, flow, command):
+        return unfinished
+    if _reply_received(record, [lock_root]):
+        return {**unfinished, "reason": "已收到回答，这一步还没继续完成"}
+    return None
+
+
+def _command_lock_root(roots: list[Path], command: str) -> Path | None:
+    """助手副本里的当前锁优先，主线残留的旧锁不覆盖它。"""
+    return next((Path(root) for root in roots
+                 if (Path(root) / ".ontology-state" / f"lock-{command}.json").is_file()), None)
+
+
+def _reply_received(record: dict, roots: list[Path]) -> bool:
+    """锁仍在等回复阶段时，已交付的回答应提供继续入口；重新取锁等下一次回复时不沿用旧答案。"""
+    from ..agent_sessions import manager
+
+    command = record.get("command_name") or ""
+    root = _command_lock_root(roots, command)
+    if root is None:
+        return False
+    try:
+        since = max((root / ".ontology-state" / f"lock-{command}.json").stat().st_mtime,
+                    float(record.get("started_at") or 0))
+    except OSError:
+        return False
+    try:
+        history = manager.get_history(record["project_id"], record["conversation_id"])
+    except Exception:  # noqa: BLE001 - 没有回答证据时保留原来的等待判断
+        return False
+    questions, permissions, answered_at = {}, {}, 0.0
+    for event in history:
+        at = float(event.get("ts") or 0)
+        if at < since:
+            continue
+        kind, payload = event.get("type"), event.get("payload") or {}
+        question_id = payload.get("question_id")
+        if kind == "question_asked" and payload.get("exec_id") == record["id"]:
+            questions[question_id] = "open"
+            answered_at = 0.0
+        elif kind in ("question_answered", "question_withdrawn") and question_id in questions:
+            questions[question_id] = "answered" if kind == "question_answered" else "withdrawn"
+            if kind == "question_answered":
+                answered_at = max(answered_at, at)
+            else:
+                answered_at = 0.0
+        elif kind == "permission_request" and event.get("exec_id", record["id"]) == record["id"]:
+            permissions[event.get("request_id")] = "open"
+            answered_at = 0.0
+        elif kind == "permission_resolved" and event.get("request_id") in permissions:
+            replied = event.get("behavior") in ("allow", "deny") and event.get("by") != "timeout"
+            permissions[event["request_id"]] = "answered" if replied else "withdrawn"
+            answered_at = max(answered_at, at) if replied else 0.0
+        elif kind == "user_message":
+            answered_at = max(answered_at, at)
+    return "open" not in (*questions.values(), *permissions.values()) and answered_at >= since
 
 
 def _awaiting_reply(project_id: str, conversation_id: str | None, roots: list[Path], flow: dict) -> dict | None:
@@ -238,19 +294,19 @@ def _awaiting_reply(project_id: str, conversation_id: str | None, roots: list[Pa
     if record is None or record.get("state") != "waiting":
         return None
     command = record.get("command_name") or ""
-    for root in roots:
-        if not Path(root).is_dir():
-            continue
-        phase = exec_records.lock_phase(root, command)
-        if phase is not None and exec_records.waiting_for_reply(phase, flow, command):
-            waiting = {"id": record["id"], "label": record.get("command_label") or ""}
-            if command == "update":
-                waiting["question"] = {
-                    "reference": "这次增量更新依据什么？请输入更新要求或参考资料路径。",
-                    "reference_path": "要把刚才提供的文件作为更新依据吗？请回复“继续”或提供其他依据。",
-                }.get(phase, "你希望如何继续本次增量更新？可以补充更新依据，或要求助手重新展示待确认的内容。")
-            return waiting
-    return None
+    lock_root = _command_lock_root(roots, command)
+    if lock_root is None:
+        return None
+    phase = exec_records.lock_phase(lock_root, command)
+    if phase is None or not exec_records.waiting_for_reply(phase, flow, command):
+        return None
+    waiting = {"id": record["id"], "label": record.get("command_label") or ""}
+    if command == "update":
+        waiting["question"] = {
+            "reference": "这次增量更新依据什么？请输入更新要求或参考资料路径。",
+            "reference_path": "要把刚才提供的文件作为更新依据吗？请回复“继续”或提供其他依据。",
+        }.get(phase, "你希望如何继续本次增量更新？可以补充更新依据，或要求助手重新展示待确认的内容。")
+    return waiting
 
 
 def _confine_active(flow: dict, root: Path) -> bool:
@@ -422,7 +478,7 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
     unfinished = _unfinished_step(root.name, conversation_id, [copy, root], flow)
     if unfinished is not None:
         suggest_context.setdefault("unfinished", unfinished)
-    awaiting = _awaiting_reply(root.name, conversation_id, [copy, root], flow)
+    awaiting = _awaiting_reply(root.name, conversation_id, [copy, root], flow) if unfinished is None else None
     if awaiting is not None:
         suggest_context.setdefault("awaiting_reply", awaiting)
     check = None
@@ -432,6 +488,10 @@ def build(root: Path, *, conversation_id: str | None = None, context: dict | Non
 
         check = functools.partial(next_step.allowed, root.name, conversation_id, root=root)
     suggestions = suggester.suggest(flow, simple_states, suggest_context, check)
+    if unfinished and unfinished.get("reason") and (suggestions.get("primary") or {}).get("id") == "continue":
+        # 已锁定的旧脚本也沿用宿主确认的回答状态与说明。
+        suggestions = {**suggestions, "note": unfinished["reason"],
+                       "primary": {**suggestions["primary"], "reason": unfinished["reason"]}}
     if suggest_context.get("autobuild_paused"):
         suggestions = _paused_controls()
     suggestions = {**suggestions, "note": suggestions.get("note"), "rev": next_rev()}
