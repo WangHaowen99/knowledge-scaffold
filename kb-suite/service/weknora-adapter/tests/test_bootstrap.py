@@ -93,3 +93,57 @@ def test_weknora_url_is_required(bootstrap, monkeypatch, tmp_path):
         monkeypatch.setenv(key, value)
     with pytest.raises(bootstrap.BootstrapError, match="WEKNORA_URL"):
         bootstrap.main(["bootstrap.py", str(tmp_path / "weknora.env")])
+
+
+@pytest.mark.parametrize("prefix,kind,default_name", [
+    ("CHAT", "KnowledgeQA", "qwen-plus"), ("EMBED", "Embedding", "text-embedding-v4"),
+])
+@pytest.mark.parametrize("url_set,key_set", [(True, True), (True, False), (False, True), (False, False)])
+def test_model_config_independent_fallbacks(bootstrap, caplog, prefix, kind, default_name, url_set, key_set):
+    independent_key = secrets.token_hex(16)
+    env = {**ENV, f"WEKNORA_{prefix}_BASE_URL": " https://model.example.net/v1/// " if url_set else "  ",
+           f"WEKNORA_{prefix}_API_KEY": independent_key if key_set else "  ",
+           f"WEKNORA_{prefix}_PROVIDER": "openai", "WEKNORA_EMBED_DIM": "2048"}
+    with caplog.at_level("INFO", logger="weknora-bootstrap"):
+        result = bootstrap._model_config(env, prefix, kind, default_name)
+    assert result["name"] == default_name and result["parameters"]["provider"] == "openai"
+    expected_url = "https://model.example.net/v1" if url_set else ENV["KBS_LLM_BASE_URL"]
+    assert result["parameters"]["base_url"] == expected_url
+    assert result["parameters"]["api_key"] == (independent_key if key_set else FAKE_SECRET)
+    if kind == "Embedding":
+        assert result["parameters"]["embedding_parameters"]["dimension"] == 2048
+    assert independent_key not in caplog.text and FAKE_SECRET not in caplog.text
+    source = f"WEKNORA_{prefix}_BASE_URL" if url_set else "KBS_LLM_BASE_URL(fallback)"
+    assert f"base_url_source={source}" in caplog.text
+
+
+def test_run_registers_distinct_model_configs(bootstrap, tmp_path):
+    fake = FakeWeKnora()
+    registered = []
+
+    def handler(request):
+        if request.method == "POST" and request.url.path == "/api/v1/models":
+            registered.append(json.loads(request.content))
+        return fake(request)
+
+    env = {**ENV, "WEKNORA_CHAT_MODEL": "synthetic-chat", "WEKNORA_EMBED_MODEL": "synthetic-embedding",
+           "WEKNORA_CHAT_BASE_URL": "https://chat.example.com/v1", "WEKNORA_CHAT_API_KEY": secrets.token_hex(16),
+           "WEKNORA_EMBED_BASE_URL": "https://embed.example.net/v1", "WEKNORA_EMBED_API_KEY": secrets.token_hex(16),
+           "WEKNORA_CHAT_PROVIDER": "openai", "WEKNORA_EMBED_PROVIDER": "dashscope", "WEKNORA_EMBED_DIM": "512"}
+    with httpx.Client(base_url="https://weknora.example.com", transport=httpx.MockTransport(handler)) as client:
+        bootstrap.run(client, tmp_path / "weknora.env", env)
+    chat, embedding = registered
+    assert chat["name"] == "synthetic-chat" and embedding["name"] == "synthetic-embedding"
+    assert chat["parameters"]["base_url"] == env["WEKNORA_CHAT_BASE_URL"]
+    assert embedding["parameters"]["base_url"] == env["WEKNORA_EMBED_BASE_URL"]
+    assert chat["parameters"]["api_key"] == env["WEKNORA_CHAT_API_KEY"]
+    assert embedding["parameters"]["api_key"] == env["WEKNORA_EMBED_API_KEY"]
+    assert embedding["parameters"]["embedding_parameters"]["dimension"] == 512
+
+
+def test_blank_optional_model_values_use_defaults(bootstrap):
+    env = {**ENV, "WEKNORA_CHAT_MODEL": " ", "WEKNORA_CHAT_PROVIDER": " ", "WEKNORA_EMBED_DIM": " "}
+    chat = bootstrap._model_config(env, "CHAT", "KnowledgeQA", "qwen-plus")
+    embed = bootstrap._model_config(env, "EMBED", "Embedding", "text-embedding-v4")
+    assert chat["name"] == "qwen-plus" and chat["parameters"]["provider"] == "generic"
+    assert embed["parameters"]["embedding_parameters"]["dimension"] == 1024

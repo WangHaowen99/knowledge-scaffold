@@ -74,6 +74,9 @@ class V11Provider(FakeProvider):
         if path == f"/v1/kbs/{p}kb1/views/timeline":
             self.calls.append(record)
             return self._json({"events": [{"date": "2026-01-01", "title": "投运"}]})
+        if path == "/v1/settings/test":
+            self.calls.append(record)
+            return self._json({"ok": True, "kind": "chat", "elapsed_ms": 1, "error": None})
         if path == "/v1/settings":
             self.calls.append(record)
             return self._json({"api_key": "******"})
@@ -302,3 +305,44 @@ def test_show_source_card_is_an_mcp_app(client):
     contents = list(asyncio.run(mcp_server.mcp.read_resource(mcp_server.SOURCE_CARD_URI)))
     assert contents[0].mime_type == "text/html;profile=mcp-app"
     assert "ui/initialize" in contents[0].content and "ui/notifications/tool-result" in contents[0].content
+
+
+def test_settings_test_requires_manage_and_capability(v11):
+    client, provider = v11
+    response = client.post("/v1/settings/test?backend=v", json={"kind": "chat"}, headers=auth())
+    assert response.status_code == 200 and response.json()["ok"]
+    assert provider.calls[-1][:2] == ("POST", "/v1/settings/test")
+    assert client.post("/v1/settings/test?backend=v", json={}, headers=auth("mcp-key")).status_code == 403
+    assert client.post("/v1/settings/test?backend=kbs", json={}, headers=auth()).status_code == 501
+    assert client.post("/v1/settings/test?backend=v", json=[], headers=auth()).status_code == 400
+
+
+def test_settings_test_requires_administrator(env, providers, tmp_path, monkeypatch):
+    from kb_gateway.trust import Trust, Verifier, parse_jwks
+    from test_trust import AUDIENCE, ISSUER, _jwks, as_user, token
+
+    trust = Trust(mode="optional", verifier=Verifier("", ISSUER, AUDIENCE, keys=parse_jwks(_jwks())),
+                  required_keys=frozenset({"plugin"}))
+    providers["v"] = V11Provider()
+    extra = [{"id": "v", "label": "V11", "base_url": "https://v.example.com", "id_prefix": "v_"}]
+    with make_client(env, providers, tmp_path, monkeypatch, extra, trust=trust) as client:
+        path = "/v1/settings/test?backend=v"
+        assert client.post(path, json={}, headers=as_user(token("operator_a", roles=[]))).status_code == 403
+        assert client.post(path, json={}, headers=as_user(token("operator_a", roles=["kb-admin"]))).status_code == 200
+
+
+def test_settings_validation_error_details_pass_through(v11, monkeypatch):
+    client, provider = v11
+    original = provider.handle
+
+    def handle(request):
+        if request.url.path == "/v1/settings" and request.method == "PUT":
+            return httpx.Response(400, json={"error": {"code": "model_test_failed", "message": "模型校验失败",
+                                                      "kind": "chat", "upstream_error": "401 Unauthorized"}})
+        return original(request)
+
+    monkeypatch.setattr(provider, "handle", handle)
+    response = client.put("/v1/settings?backend=v", json={"chat": {}}, headers=auth())
+    assert response.status_code == 400
+    assert response.json()["error"]["kind"] == "chat"
+    assert response.json()["error"]["upstream_error"] == "401 Unauthorized"

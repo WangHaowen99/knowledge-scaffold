@@ -707,7 +707,24 @@ async def put_backend_settings(
     values = await request.json()
     if not isinstance(values, dict):
         raise UpstreamError(400, "bad_request", "设置必须是对象")
-    return await _forward(registry().get(backend), "PUT", "/v1/settings", "settings", json=values)
+    return await _forward(
+        registry().get(backend), "PUT", "/v1/settings", "settings", json=values,
+        timeout=httpx.Timeout(120.0, connect=10.0),
+    )
+
+
+@router.post("/settings/test")
+async def test_backend_settings(
+    request: Request, backend: str | None = None, principal: Principal = Depends(need(CAP_MANAGE))
+) -> Response:
+    _require_admin(principal)
+    values = await request.json()
+    if not isinstance(values, dict):
+        raise UpstreamError(400, "bad_request", "请求体必须是对象")
+    return await _forward(
+        registry().get(backend), "POST", "/v1/settings/test", "settings", json=values,
+        timeout=httpx.Timeout(120.0, connect=10.0),
+    )
 
 
 # the deployment's MinerU setting (contract 9.9): saved here, handed to every backend that takes it

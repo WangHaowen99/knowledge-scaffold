@@ -319,11 +319,16 @@ up_weknora() {
   wait_healthy weknora-app
   (
     env_export "$SECRETS" KBS_LLM_BASE_URL KBS_LLM_API_KEY
-    env_export "$KBS_SECRETS_DIR/weknora.env" WEKNORA_ADMIN_PASSWORD
+    env_export "$KBS_SECRETS_DIR/weknora.env" WEKNORA_ADMIN_PASSWORD \
+      WEKNORA_CHAT_MODEL WEKNORA_CHAT_BASE_URL WEKNORA_CHAT_API_KEY WEKNORA_CHAT_PROVIDER \
+      WEKNORA_EMBED_MODEL WEKNORA_EMBED_BASE_URL WEKNORA_EMBED_API_KEY WEKNORA_EMBED_PROVIDER WEKNORA_EMBED_DIM
     compose run --rm --no-deps --user "$(id -u):$(id -g)" --entrypoint python \
       -v "$HERE/weknora/bootstrap.py:/bootstrap.py:ro" -v "$KBS_SECRETS_DIR:/secrets" \
       -e WEKNORA_URL=http://weknora-app:8080 -e WEKNORA_ADMIN_EMAIL=kbgw-owner@example.com \
       -e WEKNORA_ADMIN_PASSWORD -e KBS_LLM_BASE_URL -e KBS_LLM_API_KEY \
+      -e WEKNORA_CHAT_MODEL -e WEKNORA_CHAT_BASE_URL -e WEKNORA_CHAT_API_KEY -e WEKNORA_CHAT_PROVIDER \
+      -e WEKNORA_EMBED_MODEL -e WEKNORA_EMBED_BASE_URL -e WEKNORA_EMBED_API_KEY \
+      -e WEKNORA_EMBED_PROVIDER -e WEKNORA_EMBED_DIM \
       kb-gateway /bootstrap.py /secrets/weknora.env
   )
   # the bootstrap account exists now; close self-registration

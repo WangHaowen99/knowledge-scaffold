@@ -71,7 +71,7 @@ METHODS = (
     # the speech-to-text and video-understanding settings, kept by kb-gateway the same way (kind: asr | video)
     "media.get", "media.status", "media.put", "media.test",
     # contract section 9: declared actions, jobs, views, backend settings, evidence, ranges, export, folders
-    "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put",
+    "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put", "settings.test",
     "evidence.get", "docs.file_range", "docs.export", "folders.list", "folders.delete",
 )
 DECLARED_METHODS = frozenset(METHODS[METHODS.index("actions.run"):])
@@ -516,14 +516,16 @@ class KbManagerPlugin(ApplicationPluginExtension):
             if media_type == "application/json":
                 return {"media_type": media_type, "content": resp.json()}
             return {"media_type": media_type or "text/markdown", "content": resp.text}
-        if method in ("settings.get", "settings.put"):
+        if method in ("settings.get", "settings.put", "settings.test"):
             query = {"backend": _matching(params, "backend", _BACKEND_ID)}
             if method == "settings.get":
                 return await self._call("GET", "/v1/settings", params=query)
             values = params.get("values")
             if not isinstance(values, dict):
                 raise RpcError("bad_request", "values 必须是对象")
-            return await self._call("PUT", "/v1/settings", params=query, json=values)
+            verb, path = ("POST", "/v1/settings/test") if method == "settings.test" else ("PUT", "/v1/settings")
+            return await self._call(verb, path, params=query, json=values,
+                                    timeout=httpx.Timeout(150.0, connect=10.0))
         if method == "evidence.get":
             return await self._call("GET", f"/v1/evidence/{_segment(params, 'anchor_id')}")
         if method == "docs.file_range":

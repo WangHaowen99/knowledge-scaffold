@@ -125,6 +125,16 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 
 初始化只通过 HTTP 完成（`weknora/bootstrap.py`）：注册一个管理员（`kbgw-owner@example.com`），建一把 full-access 的 API key，注册对话模型 `qwen-plus` 和向量模型 `text-embedding-v4`（1024 维），然后关闭自助注册。可以重复执行，已有的值会保留。重置了 WeKnora 的数据卷时，先删掉 `weknora.env` 再执行：里面的密码、API key、模型 id 和关闭注册的开关都属于旧实例。
 
+初始化模型可以在 `weknora.env` 中独立配置（变量会显式传入 bootstrap 容器）：
+
+| 用途 | 模型名 | 地址 | 密钥 | 提供方 | 维度 |
+| --- | --- | --- | --- | --- | --- |
+| 对话 | `WEKNORA_CHAT_MODEL`（默认 `qwen-plus`） | `WEKNORA_CHAT_BASE_URL` | `WEKNORA_CHAT_API_KEY` | `WEKNORA_CHAT_PROVIDER`（默认 `generic`） | — |
+| 向量 | `WEKNORA_EMBED_MODEL`（默认 `text-embedding-v4`） | `WEKNORA_EMBED_BASE_URL` | `WEKNORA_EMBED_API_KEY` | `WEKNORA_EMBED_PROVIDER`（默认 `generic`） | `WEKNORA_EMBED_DIM`（默认 `1024`） |
+
+地址、密钥分别独立判断：未设置或只含空白时，回退到 `secrets.env` 的 `KBS_LLM_BASE_URL`、`KBS_LLM_API_KEY`；地址去除前后空白和末尾 `/`。因此只配独立地址时，密钥仍可沿用公共配置。日志只记录模型类型、名称和来源变量名，不记录密钥。已有模型 ID 不会被初始化脚本覆盖；管理员可通过后端设置接口更换模型，保存前必须通过最小连通性校验。修改向量模型或维度后需另行重建已有索引。
+
+
 适配方式（`service/weknora-adapter`）：
 - 文档状态 `finalizing`（已可检索、摘要等还在生成）算作已完成；摘要取 WeKnora 文档的 `description`。
 - L1 正文由文本分块按 `start_at`/`end_at` 拼回，去掉相邻分块的重叠部分；偏移对不上时用空行拼接。
@@ -375,7 +385,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 
 - **语音转写**：音频文件（mp3、wav、flac、aac、ogg、m4a、wma）和视频音轨转成文字。填 OpenAI 兼容的转写服务地址（如 Whisper 兼容服务的 `/v1`）和模型名；模型名含 `qwen-audio` 时按 Qwen-Audio 调用。开启后适配服务才声明音频和视频文件类型。
 - **视频理解**：支持图片输入的 OpenAI 兼容视觉模型会描述视频（mp4、avi、mov、mkv、webm、flv、wmv）的关键帧。单独开启它可以解析无声视频。两项都开启时，kb-service 和 WeKnora 把画面描述和音轨转写合进同一篇正文。抽帧所需的 FFmpeg 随镜像安装。
-- 地址留空时沿用各后端部署的主模型地址和密钥。kb-service 与 WeKnora 适配器使用 `KBS_LLM_BASE_URL` 和 `KBS_LLM_API_KEY`。保存后的密钥显示为掩码。
+- 地址留空时沿用各后端部署的主模型地址和密钥。kb-service 使用 `KBS_LLM_BASE_URL` 和 `KBS_LLM_API_KEY`。WeKnora 适配器优先使用 `weknora.env` 的 `WEKNORA_CHAT_BASE_URL` 和 `WEKNORA_CHAT_API_KEY`，未设置或空字符串时分别回退到 `secrets.env` 的 `KBS_LLM_BASE_URL` 和 `KBS_LLM_API_KEY`（Compose 回退不把仅含空白的值当作空，请留空或删除变量）。解析组件自身的显式配置仍优先。保存后的密钥显示为掩码。
 - kb-gateway 保存设置，并在后端恢复连接时重新下发。kb-service 的 API 和 worker 通过数据库共享设置。WeKnora 适配器在挂载到 `/data` 的数据卷里保存设置和上传原件，WeKnora 索引解析后的 Markdown。DA 适配服务将设置写进平台数据库的 `settings.providers` 和 `module_states`。
 - 「测试」会让每个后端从自己的网络调用所选模型。语音转写发送 1 秒静音，Whisper 使用 `/audio/transcriptions`，Qwen-Audio 使用支持音频输入的对话接口。视频理解向 `/chat/completions` 发送一张小图。打开弹框时的连通状态只检查模型列表接口。
 - 每个后端在上传菜单显示自己的文件大小上限。DA 后端默认单文件 500 MB，可通过 `DAP_MAX_FILE_MB` 调整。转写服务自身的请求大小限制也适用。

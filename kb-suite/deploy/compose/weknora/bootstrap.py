@@ -9,10 +9,14 @@ API key of ours whose token never reached the env file is revoked before a new
 one is made.
 
 Environment: WEKNORA_URL (the WeKnora service address; kbsuite.sh passes the
-compose service), WEKNORA_ADMIN_EMAIL, WEKNORA_ADMIN_PASSWORD, KBS_LLM_BASE_URL,
-KBS_LLM_API_KEY, and optionally WEKNORA_CHAT_MODEL (qwen-plus),
-WEKNORA_EMBED_MODEL (text-embedding-v4), WEKNORA_EMBED_DIM (1024). Nothing
-secret is logged.
+compose service), WEKNORA_ADMIN_EMAIL and WEKNORA_ADMIN_PASSWORD.
+Chat: WEKNORA_CHAT_MODEL (qwen-plus), WEKNORA_CHAT_BASE_URL,
+WEKNORA_CHAT_API_KEY, WEKNORA_CHAT_PROVIDER (generic).
+Embedding: WEKNORA_EMBED_MODEL (text-embedding-v4), WEKNORA_EMBED_BASE_URL,
+WEKNORA_EMBED_API_KEY, WEKNORA_EMBED_PROVIDER (generic), WEKNORA_EMBED_DIM (1024).
+Each blank model URL/key independently falls back to KBS_LLM_BASE_URL /
+KBS_LLM_API_KEY. URLs are stripped of whitespace and trailing slashes.
+Nothing secret is logged.
 """
 
 from __future__ import annotations
@@ -106,6 +110,23 @@ def _model(client: httpx.Client, headers: dict, payload: dict) -> str:
     return created.json()["data"]["id"]
 
 
+def _model_config(env: dict[str, str], prefix: str, kind: str, default_name: str) -> dict:
+    params, sources = {}, {}
+    for field in ("base_url", "api_key"):
+        variable = f"WEKNORA_{prefix}_{field.upper()}"
+        value = env.get(variable, "").strip()
+        sources[field] = variable if value else f"KBS_LLM_{field.upper()}(fallback)"
+        params[field] = value or env.get(f"KBS_LLM_{field.upper()}", "").strip()
+    params["base_url"] = params["base_url"].rstrip("/")
+    params["provider"] = env.get(f"WEKNORA_{prefix}_PROVIDER", "").strip() or "generic"
+    if kind == "Embedding":
+        params["embedding_parameters"] = {"dimension": int(env.get("WEKNORA_EMBED_DIM", "").strip() or "1024")}
+    name = env.get(f"WEKNORA_{prefix}_MODEL", "").strip() or default_name
+    logger.info("configuring %s model %s base_url_source=%s api_key_source=%s",
+                kind, name, sources["base_url"], sources["api_key"])
+    return {"name": name, "type": kind, "source": "remote", "parameters": params}
+
+
 def run(client: httpx.Client, out: Path, env: dict[str, str]) -> int:
     """Bring WeKnora to the adapter's needs; returns the number of values written to ``out``."""
 
@@ -123,19 +144,12 @@ def run(client: httpx.Client, out: Path, env: dict[str, str]) -> int:
     headers = {"Authorization": f"Bearer {token}"}
     if not have.get("WEKNORA_API_KEY"):
         keep("WEKNORA_API_KEY", _api_key(client, headers, tenant))
-    params = {"base_url": env.get("KBS_LLM_BASE_URL", "").rstrip("/"), "api_key": env.get("KBS_LLM_API_KEY", ""),
-              "provider": "generic"}
-    if not have.get("WEKNORA_CHAT_MODEL_ID"):
-        keep("WEKNORA_CHAT_MODEL_ID", _model(client, headers, {
-            "name": env.get("WEKNORA_CHAT_MODEL", "qwen-plus"), "type": "KnowledgeQA", "source": "remote",
-            "parameters": params,
-        }))
-    if not have.get("WEKNORA_EMBEDDING_MODEL_ID"):
-        dim = int(env.get("WEKNORA_EMBED_DIM", "1024"))
-        keep("WEKNORA_EMBEDDING_MODEL_ID", _model(client, headers, {
-            "name": env.get("WEKNORA_EMBED_MODEL", "text-embedding-v4"), "type": "Embedding",
-            "source": "remote", "parameters": {**params, "embedding_parameters": {"dimension": dim}},
-        }))
+    for prefix, kind, default_name, id_var in (
+        ("CHAT", "KnowledgeQA", "qwen-plus", "WEKNORA_CHAT_MODEL_ID"),
+        ("EMBED", "Embedding", "text-embedding-v4", "WEKNORA_EMBEDDING_MODEL_ID"),
+    ):
+        if not have.get(id_var):
+            keep(id_var, _model(client, headers, _model_config(env, prefix, kind, default_name)))
     return written
 
 

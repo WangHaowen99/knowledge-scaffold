@@ -479,6 +479,11 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
                 {doc.error_message}
               </div>
             ) : null}
+            {doc.parse_status !== 'failed' && doc.summary_status === 'failed' && doc.summary_error ? (
+              <div className="doc-error" title={doc.summary_error}>
+                摘要失败：{doc.summary_error}
+              </div>
+            ) : null}
           </td>
           <td>
             <DocStatus doc={doc} />
