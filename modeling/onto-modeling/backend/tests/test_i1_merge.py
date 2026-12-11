@@ -7,6 +7,7 @@ I1 新加的发命令入口经会话池同一道运行中拦截；自主构建�
 from __future__ import annotations
 
 import os
+from threading import Event
 
 from app.services import notifications
 from app.services.autobuild import store
@@ -36,15 +37,34 @@ def test_i1_command_entries_are_blocked_during_a_run(ab):
     wait_state(client, project_id, run["run_id"], "completed")
 
 
-def test_autobuild_notifications_go_to_the_notification_center(ab):
+def test_autobuild_notifications_go_to_the_notification_center(ab, monkeypatch):
+    from app.services.autobuild.runner import runner
+
     client, _workspaces, project_id, _root = ab
-    run = start(client, project_id, **ONE)
-    wait_state(client, project_id, run["run_id"], "completed")
-    stored = notifications.list_notifications(OWNER)
-    finished = [item for item in stored if item["kind"] == "autobuild_finished"]
-    assert finished and finished[0]["project_id"] == project_id
+    release, entered = Event(), Event()
+    end_suggestions = runner._end_suggestions
+
+    def delayed_suggestions(record):
+        entered.set()
+        assert release.wait(30), "Synthetic notification check did not release final suggestions"
+        return end_suggestions(record)
+
+    monkeypatch.setattr(runner, "_end_suggestions", delayed_suggestions)
+    try:
+        run = start(client, project_id, **ONE)
+        wait_state(client, project_id, run["run_id"], "completed")
+        assert entered.wait(10), "Synthetic run did not reach final suggestions"
+        # Completion notifications must already be saved while final suggestions are blocked.
+        finished = [item for item in notifications.list_notifications(OWNER)
+                    if item["kind"] == "autobuild_finished"]
+        assert len(finished) == 1 and finished[0]["project_id"] == project_id
+    finally:
+        release.set()
+        wait_until(lambda: not runner.running(project_id))
     assert finished[0]["action"]["page"] == "inbox"
     assert notifications.unread_count(OWNER) >= 1
+    after = [item for item in notifications.list_notifications(OWNER) if item["kind"] == "autobuild_finished"]
+    assert [item["id"] for item in after] == [finished[0]["id"]]
 
 
 def test_autobuild_writes_and_symlink_guards_coexist(ab, tmp_path):
