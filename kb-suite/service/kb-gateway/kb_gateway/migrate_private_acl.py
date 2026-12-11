@@ -10,6 +10,7 @@ to save a new snapshot and apply the entire list in a single transaction.
 
 import argparse
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -94,7 +95,9 @@ def main():
                          apply=args.apply, backup=args.backup)
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.exit(1, f"Migration stopped: {exc}\n")
-    sys.stdout.write(json.dumps(result, ensure_ascii=True) + "\n")
+    output = logging.Logger("migrate_private_acl.output", logging.INFO)
+    output.addHandler(logging.StreamHandler(sys.stdout))
+    output.info("%s", json.dumps(result, ensure_ascii=True))
 
 
 if __name__ == "__main__":
