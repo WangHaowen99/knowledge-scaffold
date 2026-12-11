@@ -155,7 +155,7 @@ def _reconcile_stale_history(
         if event.get("type") == "session_state":
             state = event.get("state")
             break
-    if state not in ("running", "queued", "connecting"):
+    if state not in ("running", "queued", "connecting", "waiting_user"):
         return None
     patch = _interrupt_events("stale", "会话进程已重启，上一轮未正常结束，已标记为中断")
     for offset, event in enumerate(patch):
@@ -358,6 +358,7 @@ class Session:
     events: list[dict] = field(default_factory=list)
     subscribers: list[asyncio.Queue] = field(default_factory=list)
     pending_permissions: dict[str, PendingPermission] = field(default_factory=dict)
+    suggestions_generation: int = 0
     pending_prompts: list[str] = field(default_factory=list)
     reader_task: asyncio.Task | None = None
     connect_task: asyncio.Task | None = None
@@ -468,6 +469,7 @@ class Session:
         if state in ("idle", "closed", "error"):
             self.codegen_scan_active = False
         if self.state != state:
+            self.suggestions_generation += 1
             self.state = state
             if state == "running":
                 self.turn_started_at = self.turn_started_at or time.time()
@@ -485,6 +487,8 @@ class Session:
     def push_suggestions(self) -> None:
         """建议条跟着会话状态走（F7）：变为运行中直接推空的一份；回到空闲、出现等你回答的问题时在后台重算再推。
         一轮收尾（finishing）自己会算一份、自主构建的一步由运行器推运行控制，这两种不推。"""
+        self.suggestions_generation += 1
+        generation = self.suggestions_generation
         if self.discarded or self.run_id or self.finishing:
             return
         if self.state == "running" and not self.pending_permissions:
@@ -494,10 +498,12 @@ class Session:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        loop.create_task(self._push_suggestions())
+        loop.create_task(self._push_suggestions(generation))
 
-    async def _push_suggestions(self) -> None:
+    async def _push_suggestions(self, generation: int) -> None:
         record = await asyncio.to_thread(turns.suggestions_record, self)
+        if generation != self.suggestions_generation or self.discarded or self.run_id or self.finishing:
+            return
         # 算的这一会儿又开始跑了：不推旧的那份（开始跑时已经推过空的）
         if record is not None and not (self.state == "running" and not self.pending_permissions):
             self.broadcast(record)
@@ -2066,6 +2072,7 @@ class SessionManager:
             request.future.set_result(
                 {"behavior": "deny", "message": message or "用户拒绝了该操作"}
             )
+        session.push_suggestions()
 
     async def interrupt(
         self, project_id: str, conversation_id: str | None = None, *, by: str = "user"
@@ -2295,6 +2302,7 @@ class SessionManager:
                 {
                     "type": "permission_request",
                     "request_id": request.id,
+                    "exec_id": session.exec_id,
                     "tool_name": tool_name,
                     "tool_input": _safe_json(tool_input),
                     "title": request.title,
@@ -2350,8 +2358,10 @@ class SessionManager:
                     "message": decision.get("message") or "",
                 }
             )
-        if session.state == "running":
-            session.show_state("running")
+        if session.state in ("running", "idle"):
+            still_waiting = any(pending.future is not None and not pending.future.done()
+                                for pending in session.pending_permissions.values())
+            session.show_state("waiting_user" if still_waiting else session.state)
         return decision
 
     def answer_question(self, project_id: str, question_id: str, answer: dict) -> dict:
@@ -2410,6 +2420,7 @@ class SessionManager:
                 texts[original] = request.answers[item["question_id"]]["text"]
             request.future.set_result({"behavior": "allow", "updated_input": {
                 **(request.full_input or request.tool_input), "answers": {**request.preset, **texts}}})
+        session.push_suggestions()
         return {**question, "state": "answered", "answer": record["answer"]}
 
     # ---- 事件消费 ----
