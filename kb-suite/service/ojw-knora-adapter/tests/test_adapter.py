@@ -420,6 +420,10 @@ def test_upload_into_a_folder_creates_the_missing_folders_and_moves_the_document
     assert move[2] == {"operation": "move", "items": [{"document_id": "d3", "revision": 1}],
                        "options": {"folder_id": "f4"}}
     assert move[3].get("idempotency-key")
+    folders = client.get("/v1/kbs/ojw_kb1/folders").json()["items"]
+    by_path = {item["path"]: item for item in folders}
+    first = by_path["设备/泵/新建/子目录"]["first_uploaded_at"]
+    assert first and by_path["设备/泵/新建"]["first_uploaded_at"] == first
     again = client.post("/v1/kbs/ojw_kb1/documents", files=files, data={"folder_path": "设备/泵/新建/子目录"})
     assert again.json()["folder_path"] == "设备/泵/新建/子目录"
     assert len(fake.sent("POST", "/v1/kbs/kb1/folders")) == 2

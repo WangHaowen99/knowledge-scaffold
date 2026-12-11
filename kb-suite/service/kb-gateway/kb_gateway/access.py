@@ -124,7 +124,23 @@ class AccessStore:
         return Access(kb_id, row[0], row[1] or "", bool(row[2]), members)
 
     def get_many(self, kb_ids: list[str]) -> dict[str, Access]:
-        return {kb_id: self.get(kb_id) for kb_id in kb_ids}
+        if not kb_ids:
+            return {}
+        unique = list(dict.fromkeys(kb_ids))
+        placeholders = ",".join("?" for _ in unique)
+        with self._lock, self._connect() as db:
+            rows = db.execute(
+                f"SELECT kb_id, tenant, owner, tenant_read, members FROM kb_access WHERE kb_id IN ({placeholders})",
+                unique,
+            ).fetchall()
+        found: dict[str, Access] = {}
+        for row in rows:
+            members = parse_members(json.loads(row[4] or "[]"))
+            found[row[0]] = Access(row[0], row[1], row[2] or "", bool(row[3]), members)
+        return {
+            kb_id: found.get(kb_id, Access(kb_id, self.legacy_tenant, tenant_read=True, legacy=True))
+            for kb_id in unique
+        }
 
     def put(self, access: Access, by: str) -> Access:
         members = json.dumps([m.as_dict() for m in access.members], ensure_ascii=False)

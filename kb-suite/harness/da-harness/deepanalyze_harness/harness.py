@@ -242,15 +242,24 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
                     f"{self.engine_name} engine secret is missing", code="SECRET_MISSING", category="auth_required"
                 ),
             )
-        if not (self._config.tenant_id or str(context.metadata.get("tenant_id") or "")):
+        if not self._context_tenant(context):
             raise ProviderStartupError(
                 "no tenant_id in provider config or context metadata",
                 error=_error(f"{self.engine_name} tenant is not configured", code="TENANT_MISSING", category="config"),
             )
 
+    def _context_tenant(self, context: HarnessContext) -> str:
+        tenant = str(context.metadata.get("tenant_id") or "").strip()
+        if self._config.context_tenant_required:
+            if not tenant and context.metadata.get("role") == "external_cli" and self._config.trust_ticket:
+                # Core passes the host-issued member ticket and tenant in the provider's per-spawn env.
+                return self._config.env.get("SWARM_ENTERPRISE_TENANT_KEY", "").strip()
+            return tenant
+        return self._config.tenant_id or tenant
+
     async def _open_session(self, context: HarnessContext) -> str | None:
         self._identity.adopt_ticket(str((context.env or {}).get("SWARM_TRUST_TICKET") or ""))
-        self._tenant_id = self._config.tenant_id or str(context.metadata.get("tenant_id") or "")
+        self._tenant_id = self._context_tenant(context)
         self._host_session_id = str(context.host_session_id or "")
         self._explicit_session_kb_picks = str(context.agent_id or "").startswith("external_harness:")
         meta_kbs = context.metadata.get("kb_ids")
@@ -429,7 +438,7 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
     async def _turn_delegation(self) -> str:
         """The user this turn runs for, bound to DA's session at kb-gateway ("" without Swarm trust)."""
         token = await self._identity.token(self._session_id)
-        await self._identity.bind(self._session_id, token)
+        await self._identity.bind(self._session_id, token, qualified_only=self._config.context_tenant_required)
         return token
 
     async def _notice(self, turn: PendingTurn, text: str, *, key: str) -> None:
@@ -458,18 +467,22 @@ class DeepAnalyzeHarness(SerializedTurnHarness):
         """
         if not self._host_session_id:
             return None
+        context_session_id = (f"{self._tenant_id}:{self._host_session_id}"
+                              if self._config.context_tenant_required else self._host_session_id)
         gateway = gateway_base(self._config.kb_gateway_url, self._config.kb_catalog_url)
         if gateway:
             key_env = self._config.kb_catalog_key_env or "KBS_MCP_KEY"
             key = self._config.getenv(key_env)
             headers = {"Authorization": f"Bearer {key}"} if key else {}
             try:
-                token = await self._identity.token(self._host_session_id, audience="kb-gateway", scope="kb:read")
+                token = await self._identity.token(context_session_id, audience="kb-gateway", scope="kb:read")
                 if token:
                     headers[DELEGATION_HEADER] = token
                 async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
                     response = await client.get(
-                        f"{gateway}/v1/sessions/{quote(self._host_session_id, safe='')}/knowledge-context", headers=headers)
+                        f"{gateway}/v1/sessions/{quote(context_session_id, safe='')}/knowledge-context",
+                        headers=headers,
+                    )
                 if response.status_code != 404:
                     response.raise_for_status()
                     kbs = response.json().get("kbs")

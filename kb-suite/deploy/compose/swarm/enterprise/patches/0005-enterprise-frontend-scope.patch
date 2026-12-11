@@ -1,0 +1,109 @@
+--- a/jiuwenswarm/channels/web/frontend/src/services/runtimeScope.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/runtimeScope.ts
+@@ -60,7 +60,15 @@
+   };
+ }
+ 
++// The enterprise shell has already confirmed this scope with the user console.
++let enterpriseScope: RuntimeScope | undefined;
++
++export function setEnterpriseRuntimeScope(scope: RuntimeScope): void {
++  enterpriseScope = { ...scope };
++}
++
+ export function getRuntimeScope(): RuntimeScope {
++  if (enterpriseScope) return enterpriseScope;
+   if (typeof window === 'undefined') {
+     return runtimeScope;
+   }
+--- a/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
+@@ -1,4 +1,6 @@
++import { getManagerAccessToken } from './auth/manager/authSession';
+ import { maintainBrowserSession } from './auth/manager/federation';
++import { tokenSchedule } from './auth/manager/federationExpiry';
+ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { Button } from './components/ui/Button/Button';
+@@ -13,7 +15,7 @@
+   type EnterpriseContextSnapshot,
+   type EnterpriseContextValue,
+ } from './services/enterpriseContext';
+-import { parseRuntimeScope, setRuntimeScope } from './services/runtimeScope';
++import { parseRuntimeScope, setEnterpriseRuntimeScope } from './services/runtimeScope';
+ import { chatRoutePath } from './multi-session/routing/route';
+ 
+ const CLUSTER_KEY = 'jiuwenclaw_active_cluster';
+@@ -67,7 +69,7 @@
+ }
+ 
+ function applyScope(selected: EnterpriseAgentContext): void {
+-  setRuntimeScope({
++  setEnterpriseRuntimeScope({
+     userId: selected.user_id,
+     groupId: selected.group_id,
+     botId: selected.bot_id,
+@@ -111,6 +113,17 @@
+       return;
+     }
+     let cancelled = false;
++    let currentAccess = simulateLogin ? null : getManagerAccessToken();
++    const reloadOnAccountChange = (event: StorageEvent) => {
++      if (event.storageArea !== localStorage) return;
++      const next = getManagerAccessToken();
++      if (next === currentAccess) return;
++      const previousSubject = currentAccess && tokenSchedule(currentAccess)?.subject;
++      const nextSubject = next && tokenSchedule(next)?.subject;
++      currentAccess = next;
++      if (!next || previousSubject !== nextSubject) window.location.reload();
++    };
++    if (!simulateLogin) window.addEventListener('storage', reloadOnAccountChange);
+     const bootstrap = async () => {
+       try {
+         const preferred = parseRuntimeScope(window.location.search);
+@@ -177,8 +190,9 @@
+     void bootstrap();
+     return () => {
+       cancelled = true;
++      if (!simulateLogin) window.removeEventListener('storage', reloadOnAccountChange);
+     };
+-  }, [enterprise, provider]);
++  }, [enterprise, provider, simulateLogin]);
+ 
+   useEffect(() => {
+     if (!enterprise || simulateLogin) return;
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/enterpriseRuntimeScope.test.mjs
+@@ -0,0 +1,32 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { build } from 'esbuild';
++import { JSDOM } from 'jsdom';
++
++await build({
++  entryPoints: ['src/services/runtimeScope.ts'],
++  bundle: true,
++  format: 'esm',
++  platform: 'node',
++  define: { 'import.meta.env': '{}' },
++  outfile: 'node_modules/.cache/enterprise-runtime-scope/exports.mjs',
++});
++
++const dom = new JSDOM('', { url: 'http://localhost/chat/new' });
++Object.assign(globalThis, { window: dom.window, localStorage: dom.window.localStorage });
++const { buildRuntimeIdentityHeaders, setEnterpriseRuntimeScope } =
++  await import('../node_modules/.cache/enterprise-runtime-scope/exports.mjs');
++
++test('falls back to the personal profile when the enterprise shell has not selected a context', () => {
++  localStorage.setItem('jiuwenswarm:user_id', 'demo-personal');
++  assert.equal(buildRuntimeIdentityHeaders('personal', {})['X-User-Id'], 'demo-personal');
++});
++
++test('retains the admitted context when navigating through a URL with an older context', () => {
++  setEnterpriseRuntimeScope({ userId: 'demo-user', groupId: 'demo-group', botId: 'demo-bot' });
++  window.history.pushState(null, '', '/chat/new?user_id=old-user&bot_id=old-bot');
++  const headers = buildRuntimeIdentityHeaders('enterprise', {});
++  assert.equal(headers['X-User-Id'], 'demo-user');
++  assert.equal(headers['X-Group-Id'], 'demo-group');
++  assert.equal(headers['X-Bot-Id'], 'demo-bot');
++});

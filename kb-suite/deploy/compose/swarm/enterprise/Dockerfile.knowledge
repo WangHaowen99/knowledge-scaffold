@@ -1,0 +1,6 @@
+# Keep the existing dependency set and replace only the gateway application.
+ARG BASE_IMAGE=kb-suite/kb-gateway:dev
+FROM ${BASE_IMAGE}
+USER root
+COPY --from=knowledge-gateway kb_gateway /app/kb_gateway
+USER kbgw

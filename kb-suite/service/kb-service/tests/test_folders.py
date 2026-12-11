@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from kb_service import folders
 
 
@@ -13,6 +15,25 @@ def test_paths_are_normalised():
     assert folders.norm("/规程\\一次网/") == "规程/一次网"
     assert folders.norm(None) == "" and folders.norm("///") == ""
     assert folders.valid("规程/一次网") and not folders.valid("") and not folders.valid("a/../b")
+
+
+def test_folders_use_earliest_live_document_across_children(api_client, fake_pool):
+    early = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    later = early.replace(day=2)
+
+    def handler(kind, sql, args):
+        if "GROUP BY" in sql:
+            assert "min(created_at) AS first_uploaded_at" in sql and "deleted_at IS NULL" in sql
+            return [dict(group("alpha", "pending", "md", 3), first_uploaded_at=later),
+                    dict(group("alpha/child", "completed", "md", 1), first_uploaded_at=early),
+                    dict(group("beta", "completed", "md", 2), first_uploaded_at=later)]
+        return None
+
+    fake_pool(handler)
+    result = api_client.get("/v1/kbs/kb_demo/folders").json()
+    assert {item["path"]: item["first_uploaded_at"] for item in result["items"]} == {
+        "alpha": early.isoformat(), "alpha/child": early.isoformat(), "beta": later.isoformat(),
+    }
 
 
 def test_folders_count_everything_below_them_by_status_and_type():

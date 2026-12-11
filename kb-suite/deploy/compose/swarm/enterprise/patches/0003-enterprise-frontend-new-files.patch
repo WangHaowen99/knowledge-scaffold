@@ -1,0 +1,1209 @@
+diff --git a/jiuwenswarm/channels/web/frontend/scripts/build-application-pages.mjs b/jiuwenswarm/channels/web/frontend/scripts/build-application-pages.mjs
+new file mode 100644
+index 000000000..0e03f0cde
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/scripts/build-application-pages.mjs
+@@ -0,0 +1,26 @@
++import { readFile } from 'node:fs/promises';
++import { build } from 'esbuild';
++
++// Vite discovers real bundled plugins in production. This lifecycle test needs
++// only the host outlet, with discovery replaced by an empty synthetic manifest.
++await build({
++  entryPoints: ['src/applicationPlugins/ApplicationPluginOutlet.tsx'],
++  outfile: 'node_modules/.cache/application-pages/Outlet.mjs',
++  bundle: true,
++  packages: 'external',
++  platform: 'node',
++  format: 'esm',
++  jsx: 'automatic',
++  loader: { '.css': 'empty' },
++  plugins: [{
++    name: 'synthetic-plugin-discovery',
++    setup(builder) {
++      builder.onLoad({ filter: /ApplicationPluginOutlet\.tsx$/ }, async ({ path }) => {
++        const source = await readFile(path, 'utf8');
++        const discovery = /const bundledModules = import\.meta\.glob<BundledPluginModule>\([^;]+;/;
++        if (!discovery.test(source)) throw new Error('Bundled plugin discovery changed; update the test loader');
++        return { contents: source.replace(discovery, 'const bundledModules = {};'), loader: 'tsx' };
++      });
++    },
++  }],
++});
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts
+new file mode 100644
+index 000000000..59532f7c5
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/connectorTabRequest.ts
+@@ -0,0 +1,38 @@
++/**
++ * Opening a plugin's tab of Extensions › Connector market from anywhere:
++ * `window.dispatchEvent(new CustomEvent('jiuwenswarm:connector-market:open-tab', { detail: { key } }))`.
++ *
++ * The page may not be mounted yet, so the key waits here until the market reads it (the same
++ * one-shot handshake as the market's "manage" view), and a mounted market is told directly.
++ */
++export const OPEN_CONNECTOR_TAB_EVENT = 'jiuwenswarm:connector-market:open-tab';
++const SELECTED_EVENT = 'jiuwenswarm:connector-market:tab-selected';
++
++let pendingKey: string | null = null;
++let installed = false;
++
++export function takePendingConnectorTab(): string | null {
++  const key = pendingKey;
++  pendingKey = null;
++  return key;
++}
++
++/** Listen for open requests once per page; each one navigates to the connector market. */
++export function installConnectorTabRequests(): void {
++  if (installed || typeof window === 'undefined') return;
++  installed = true;
++  window.addEventListener(OPEN_CONNECTOR_TAB_EVENT, (event) => {
++    const key = (event as CustomEvent<{ key?: unknown } | undefined>).detail?.key;
++    if (typeof key !== 'string' || !key.trim()) return;
++    pendingKey = key.trim();
++    window.dispatchEvent(new CustomEvent<string>(SELECTED_EVENT, { detail: pendingKey }));
++    window.dispatchEvent(new CustomEvent<string>('jiuwen:nav', { detail: 'connectorMarket' }));
++  });
++}
++
++/** Called with the key while the market is mounted; returns the unsubscribe function. */
++export function onConnectorTabSelected(listener: (key: string) => void): () => void {
++  const handler = (event: Event) => listener((event as CustomEvent<string>).detail);
++  window.addEventListener(SELECTED_EVENT, handler);
++  return () => window.removeEventListener(SELECTED_EVENT, handler);
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
+new file mode 100644
+index 000000000..a50992b75
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/sessionAgent.ts
+@@ -0,0 +1,25 @@
++import { useSessionStore } from '../stores';
++
++type SessionStoreState = ReturnType<typeof useSessionStore.getState>;
++
++/**
++ * The expert a task session runs on, for plugin outlets: the composer's selection when there is
++ * one, else the expert saved with the session. Undefined for the native agent and in team mode.
++ */
++export function sessionAgentTemplateName(state: SessionStoreState, sessionId?: string | null): string | undefined {
++  if (!sessionId) return undefined;
++  const runtime = state.runtimes[sessionId];
++  if (runtime && runtime.mode !== 'agent') return undefined;
++  const intent = runtime?.agentSelectionIntent;
++  if (intent?.kind === 'select') return (intent.runtimeTemplateId || intent.id).trim() || undefined;
++  if (intent?.kind === 'clear') return undefined;
++  const session = state.currentSession?.session_id === sessionId
++    ? state.currentSession
++    : state.sessions.find((item) => item.session_id === sessionId);
++  return (session?.session_equipment?.runtime_agent_template_name
++    || session?.session_equipment?.agent_template_name)?.trim() || undefined;
++}
++
++export function useSessionAgentTemplateName(sessionId?: string | null): string | undefined {
++  return useSessionStore((state) => sessionAgentTemplateName(state, sessionId));
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+new file mode 100644
+index 000000000..afdea6837
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/taskOutlets.tsx
+@@ -0,0 +1,216 @@
++/**
++ * Task page outlets that bundled application plugins may fill (all optional exports of
++ * `extensions/<name>/frontend/index.tsx`). With no plugin exporting them every outlet renders
++ * nothing and every query answers "use the host's default", so the host looks as before.
++ *
++ * A plugin that throws must not take the task page down: components render inside an error
++ * boundary that drops just that plugin's piece, and query functions that throw count as unset.
++ */
++import { Component, type ComponentType, type ErrorInfo, type FunctionComponent, type ReactNode } from 'react';
++
++import type {
++  ApplicationPluginAgentContext,
++  ApplicationPluginCodeBlockProps,
++  ApplicationPluginConnectorTab,
++  ApplicationPluginFirstMessageContext,
++  ApplicationPluginTaskInputAboveProps,
++  ApplicationPluginTaskInputChipsProps,
++  ApplicationPluginTaskInputHidden,
++  ApplicationPluginTaskInputToolbarProps,
++  ApplicationPluginTaskWelcome,
++} from './types';
++
++export interface TaskOutletModule {
++  applicationPluginTaskInputAbove?: ComponentType<ApplicationPluginTaskInputAboveProps>;
++  applicationPluginTaskInputToolbar?: ComponentType<ApplicationPluginTaskInputToolbarProps>;
++  applicationPluginTaskInputChips?: ComponentType<ApplicationPluginTaskInputChipsProps>;
++  applicationPluginTaskInputHide?: (ctx: ApplicationPluginAgentContext) => ApplicationPluginTaskInputHidden | undefined;
++  applicationPluginTaskWelcome?: (ctx: ApplicationPluginAgentContext) => ApplicationPluginTaskWelcome | undefined;
++  applicationPluginCodeBlocks?: Record<string, ComponentType<ApplicationPluginCodeBlockProps>>;
++  applicationPluginConnectorTabs?: ApplicationPluginConnectorTab[];
++  applicationPluginSessionIcon?: (ctx: ApplicationPluginAgentContext) => ReactNode | undefined;
++  applicationPluginBeforeFirstMessage?: FirstMessageHook;
++}
++
++/** Runs once a conversation exists and before its first message goes out (store what the composer picked). */
++export type FirstMessageHook = (ctx: ApplicationPluginFirstMessageContext) => Promise<void> | void;
++
++type AgentQuery<T> = (ctx: ApplicationPluginAgentContext) => T | undefined;
++
++export interface TaskOutlets {
++  inputAbove: ComponentType<ApplicationPluginTaskInputAboveProps>[];
++  inputToolbar: ComponentType<ApplicationPluginTaskInputToolbarProps>[];
++  inputChips: ComponentType<ApplicationPluginTaskInputChipsProps>[];
++  inputHide: AgentQuery<ApplicationPluginTaskInputHidden>[];
++  welcome: AgentQuery<ApplicationPluginTaskWelcome>[];
++  codeBlocks: Map<string, ComponentType<ApplicationPluginCodeBlockProps>>;
++  connectorTabs: ApplicationPluginConnectorTab[];
++  sessionIcon: AgentQuery<ReactNode>[];
++  beforeFirstMessage: FirstMessageHook[];
++}
++
++function isComponent(value: unknown): value is ComponentType<never> {
++  return typeof value === 'function' || (typeof value === 'object' && value !== null && '$$typeof' in value);
++}
++
++function validTab(tab: unknown): tab is ApplicationPluginConnectorTab {
++  if (!tab || typeof tab !== 'object') return false;
++  const { key, label, Component: Tab } = tab as Partial<ApplicationPluginConnectorTab>;
++  return typeof key === 'string' && key.trim() !== '' && typeof label === 'string' && isComponent(Tab);
++}
++
++/** Collect the outlets of every module; the first plugin to claim a code block language or tab key keeps it. */
++export function collectTaskOutlets(modules: readonly TaskOutletModule[]): TaskOutlets {
++  const outlets: TaskOutlets = {
++    inputAbove: [],
++    inputToolbar: [],
++    inputChips: [],
++    inputHide: [],
++    welcome: [],
++    codeBlocks: new Map(),
++    connectorTabs: [],
++    sessionIcon: [],
++    beforeFirstMessage: [],
++  };
++  for (const module of modules) {
++    if (isComponent(module.applicationPluginTaskInputAbove)) outlets.inputAbove.push(module.applicationPluginTaskInputAbove);
++    if (isComponent(module.applicationPluginTaskInputToolbar)) outlets.inputToolbar.push(module.applicationPluginTaskInputToolbar);
++    if (isComponent(module.applicationPluginTaskInputChips)) outlets.inputChips.push(module.applicationPluginTaskInputChips);
++    if (typeof module.applicationPluginTaskInputHide === 'function') outlets.inputHide.push(module.applicationPluginTaskInputHide);
++    if (typeof module.applicationPluginTaskWelcome === 'function') outlets.welcome.push(module.applicationPluginTaskWelcome);
++    if (typeof module.applicationPluginSessionIcon === 'function') outlets.sessionIcon.push(module.applicationPluginSessionIcon);
++    if (typeof module.applicationPluginBeforeFirstMessage === 'function') {
++      outlets.beforeFirstMessage.push(module.applicationPluginBeforeFirstMessage);
++    }
++    for (const [language, renderer] of Object.entries(module.applicationPluginCodeBlocks ?? {})) {
++      const name = language.trim().toLowerCase();
++      if (name && isComponent(renderer) && !outlets.codeBlocks.has(name)) outlets.codeBlocks.set(name, renderer);
++    }
++    for (const tab of Array.isArray(module.applicationPluginConnectorTabs) ? module.applicationPluginConnectorTabs : []) {
++      if (validTab(tab) && !outlets.connectorTabs.some((known) => known.key === tab.key)) outlets.connectorTabs.push(tab);
++    }
++  }
++  return outlets;
++}
++
++/** Renders nothing once its plugin child has thrown; the rest of the page goes on. */
++export class PluginBoundary extends Component<{ children?: ReactNode }, { failed: boolean }> {
++  state = { failed: false };
++
++  static getDerivedStateFromError(): { failed: boolean } {
++    return { failed: true };
++  }
++
++  componentDidCatch(error: unknown, info: ErrorInfo): void {
++    console.error('[application-plugin] outlet failed', error, info.componentStack);
++  }
++
++  render(): ReactNode {
++    return this.state.failed ? null : this.props.children ?? null;
++  }
++}
++
++// The id the host shows a conversation under before it is created: NEW_CONVERSATION_ID of
++// multi-session/state/newConversationLifecycle.ts (not imported: that module pulls in the stores).
++const UNCREATED_SESSION_ID = 'new';
++
++/** The props plugins get: no `sessionId` until the conversation exists, so a plugin creates it (ensureSession). */
++export function pluginProps<P extends object>(props: P): P {
++  const { sessionId } = props as { sessionId?: unknown };
++  return sessionId === UNCREATED_SESSION_ID ? { ...props, sessionId: undefined } : props;
++}
++
++/** Every plugin's component with the same props, each behind its own boundary; null when there is none. */
++export function renderPluginComponents<P extends object>(components: readonly ComponentType<P>[], props: P): ReactNode {
++  if (components.length === 0) return null;
++  const shown = pluginProps(props);
++  return (
++    <>
++      {components.map((Outlet, index) => (
++        <PluginBoundary key={index}>
++          <Outlet {...shown} />
++        </PluginBoundary>
++      ))}
++    </>
++  );
++}
++
++function ask<T>(query: AgentQuery<T>, ctx: ApplicationPluginAgentContext): T | undefined {
++  try {
++    return query(ctx);
++  } catch (error) {
++    console.error('[application-plugin] query failed', error);
++    return undefined;
++  }
++}
++
++/** A host control is hidden when any plugin asks for it. */
++export function mergeTaskInputHidden(
++  queries: readonly AgentQuery<ApplicationPluginTaskInputHidden>[],
++  ctx: ApplicationPluginAgentContext,
++): Required<ApplicationPluginTaskInputHidden> {
++  const hidden = { mode: false, permission: false, projectDir: false };
++  for (const query of queries) {
++    const answer = ask(query, ctx);
++    hidden.mode ||= answer?.mode === true;
++    hidden.permission ||= answer?.permission === true;
++    hidden.projectDir ||= answer?.projectDir === true;
++  }
++  return hidden;
++}
++
++/** The first plugin that answers for this expert decides. */
++export function firstAnswer<T>(queries: readonly AgentQuery<T>[], ctx: ApplicationPluginAgentContext): T | undefined {
++  for (const query of queries) {
++    const answer = ask(query, ctx);
++    if (answer !== undefined && answer !== null) return answer;
++  }
++  return undefined;
++}
++
++/** How long the first message waits for the plugins' hooks; then it goes out regardless. */
++export const FIRST_MESSAGE_WAIT_MS = 5000;
++
++/** Every plugin's hook, together; one that throws or is slow does not hold the message back. */
++export async function runBeforeFirstMessage(
++  hooks: readonly FirstMessageHook[],
++  ctx: ApplicationPluginFirstMessageContext,
++  waitMs: number = FIRST_MESSAGE_WAIT_MS,
++): Promise<void> {
++  if (hooks.length === 0) return;
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  const all = Promise.all(hooks.map(async (hook) => {
++    try {
++      await hook(ctx);
++    } catch (error) {
++      console.error('[application-plugin] before-first-message hook failed', error);
++    }
++  }));
++  const late = new Promise<void>((resolve) => {
++    timer = setTimeout(() => {
++      console.warn('[application-plugin] before-first-message hooks still running; sending anyway');
++      resolve();
++    }, waitMs);
++  });
++  try {
++    await Promise.race([all.then(() => undefined), late]);
++  } finally {
++    if (timer !== undefined) clearTimeout(timer);
++  }
++}
++
++/** A code block renderer adapted to the host's fenced-code contract, stable per language. */
++export function pluginCodeBlockRenderer(
++  language: string,
++  Renderer: ComponentType<ApplicationPluginCodeBlockProps>,
++): FunctionComponent<{ code: string; complete: boolean }> {
++  function PluginCodeBlock({ code, complete }: { code: string; complete: boolean }) {
++    return (
++      <PluginBoundary>
++        <Renderer code={code} language={language} streaming={!complete} />
++      </PluginBoundary>
++    );
++  }
++  PluginCodeBlock.displayName = `PluginCodeBlock(${language})`;
++  return PluginCodeBlock;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/externalReferences/referenceStore.ts b/jiuwenswarm/channels/web/frontend/src/features/externalReferences/referenceStore.ts
+new file mode 100644
+index 000000000..0b73d3cf0
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/features/externalReferences/referenceStore.ts
+@@ -0,0 +1,65 @@
++import { create } from 'zustand';
++import type { TeamTask } from '../../stores/sessionStore';
++
++/**
++ * What a third-party agent consulted in its latest turn (a knowledge base, an ontology
++ * package, a data source, a script ...), from its `harness.references` events. Each event
++ * carries the whole list; the right panel shows it under References next to the skills used.
++ */
++export interface ExternalReference {
++  id?: string;
++  kind: string;
++  title: string;
++  meta?: string;
++  locked?: boolean;
++}
++
++const MAX_REFERENCES = 100;
++export const EMPTY_EXTERNAL_REFERENCES: ExternalReference[] = [];
++
++function readReference(raw: unknown): ExternalReference | null {
++  if (!raw || typeof raw !== 'object') return null;
++  const value = raw as Record<string, unknown>;
++  const title = typeof value.title === 'string' ? value.title.trim() : '';
++  if (!title) return null;
++  return {
++    ...(typeof value.id === 'string' && value.id ? { id: value.id } : {}),
++    kind: typeof value.kind === 'string' && value.kind ? value.kind : 'other',
++    title,
++    meta: typeof value.meta === 'string' ? value.meta : '',
++    locked: value.locked === true,
++  };
++}
++
++/** The references an event carries; anything but a list of titled entries reads as empty. */
++export function readExternalReferences(items: unknown): ExternalReference[] {
++  if (!Array.isArray(items)) return EMPTY_EXTERNAL_REFERENCES;
++  const out: ExternalReference[] = [];
++  for (const item of items.slice(0, MAX_REFERENCES)) {
++    const reference = readReference(item);
++    if (reference) out.push(reference);
++  }
++  return out;
++}
++
++export const useExternalReferenceStore = create<{
++  sessions: Record<string, ExternalReference[]>;
++  setReferences: (sessionId: string, items: unknown) => void;
++}>((set) => ({
++  sessions: {},
++  setReferences: (sessionId, items) =>
++    set((state) => {
++      if (!sessionId || sessionId === 'new') return state;
++      return { sessions: { ...state.sessions, [sessionId]: readExternalReferences(items) } };
++    }),
++}));
++
++/** References as rows of the panel's compact list: title, with the meta line under it. */
++export function externalReferencesToTasks(references: ExternalReference[]): TeamTask[] {
++  return references.map((reference, index) => ({
++    task_id: `reference:${reference.id ?? `${reference.kind}:${index}`}`,
++    title: reference.title,
++    content: reference.meta || undefined,
++    status: 'completed' as const,
++  }));
++}
+diff --git a/jiuwenswarm/channels/web/frontend/tests/applicationPluginPages.test.mjs b/jiuwenswarm/channels/web/frontend/tests/applicationPluginPages.test.mjs
+new file mode 100644
+index 000000000..415079c40
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/applicationPluginPages.test.mjs
+@@ -0,0 +1,40 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import React, { act } from 'react';
++import { createRoot } from 'react-dom/client';
++import { JSDOM } from 'jsdom';
++import { ApplicationPluginPages } from '../node_modules/.cache/application-pages/Outlet.mjs';
++
++test('iframe pages load before the first visit and retain the same document across menus and manifest refreshes', async () => {
++  const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
++  globalThis.window = dom.window;
++  globalThis.document = dom.window.document;
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++  const root = createRoot(document.getElementById('root'));
++  const plugins = [{ plugin_id: 'synthetic', nav_key: 'app:synthetic', title: 'Synthetic', render_mode: 'iframe', entry_url: 'about:blank' }];
++  const render = async (activeNav, items = plugins) => act(async () => {
++    root.render(React.createElement(ApplicationPluginPages, { plugins: items, activeNav }));
++  });
++  try {
++    await render('tasks');
++    const frame = document.querySelector('iframe');
++    assert.ok(frame, 'preloaded before opening the menu');
++    assert.equal(frame.parentElement.style.display, 'none');
++    const originalDocument = frame.contentDocument;
++    await render('app:synthetic');
++    assert.equal(frame.parentElement.style.display, '');
++    await render('experts');
++    assert.equal(frame.parentElement.style.display, 'none');
++    await render('app:synthetic', plugins.map(item => ({ ...item })));
++    assert.equal(document.querySelector('iframe'), frame);
++    assert.equal(frame.contentDocument, originalDocument);
++    await render('tasks', []);
++    assert.equal(document.querySelector('iframe'), null, 'disabled or removed plugins are unmounted');
++  } finally {
++    await act(async () => root.unmount());
++    dom.window.close();
++    delete globalThis.window;
++    delete globalThis.document;
++    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
++  }
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+new file mode 100644
+index 000000000..252a66c26
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/applicationPluginTaskOutlets.test.mjs
+@@ -0,0 +1,158 @@
++import assert from 'node:assert/strict';
++import { after, test } from 'node:test';
++import { JSDOM } from 'jsdom';
++
++const dom = new JSDOM('<!doctype html><html><body></body></html>');
++for (const [key, value] of Object.entries({
++  window: dom.window, document: dom.window.document, navigator: dom.window.navigator, CustomEvent: dom.window.CustomEvent,
++  IS_REACT_ACT_ENVIRONMENT: true,
++})) {
++  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
++}
++after(() => dom.window.close());
++
++const { act, createElement } = await import('react');
++const { createRoot } = await import('react-dom/client');
++const outlets = await import('../node_modules/.cache/application-plugin-outlets/taskOutlets.mjs');
++
++async function render(node) {
++  const host = document.createElement('div');
++  document.body.appendChild(host);
++  const root = createRoot(host);
++  await act(async () => root.render(node));
++  return { host, unmount: () => act(async () => root.unmount()) };
++}
++
++test('without plugins every outlet is empty and the host keeps its defaults', async () => {
++  const none = outlets.collectTaskOutlets([{}, { applicationPluginId: 'video-duplex', default: () => null }]);
++  assert.deepEqual(none.inputAbove, []);
++  assert.deepEqual(none.inputToolbar, []);
++  assert.deepEqual(none.inputChips, []);
++  assert.equal(none.codeBlocks.size, 0);
++  assert.deepEqual(none.connectorTabs, []);
++  assert.equal(outlets.renderPluginComponents(none.inputAbove, { hasHistory: false }), null);
++  assert.deepEqual(outlets.mergeTaskInputHidden(none.inputHide, { agentTemplateName: 'kb-modeling' }),
++    { mode: false, permission: false, projectDir: false });
++  assert.equal(outlets.firstAnswer(none.welcome, { agentTemplateName: 'kb-modeling' }), undefined);
++  assert.equal(outlets.firstAnswer(none.sessionIcon, {}), undefined);
++
++  const { host, unmount } = await render(createElement(() => outlets.renderPluginComponents(none.inputToolbar, {})));
++  assert.equal(host.innerHTML, '');
++  await unmount();
++});
++
++test('plugin exports are collected; hide flags merge, the first answer and the first claim win', () => {
++  const Card = () => null;
++  const Other = () => null;
++  const Tab = () => null;
++  const Chips = () => null;
++  const first = {
++    applicationPluginTaskInputChips: Chips,
++    applicationPluginTaskInputHide: ({ agentTemplateName }) =>
++      (agentTemplateName === 'kb-modeling' ? { mode: true, projectDir: true } : undefined),
++    applicationPluginTaskWelcome: ({ agentTemplateName }) =>
++      (agentTemplateName === 'kb-modeling' ? { title: 'WorkSwarm 建模', suggestions: ['a'] } : undefined),
++    applicationPluginCodeBlocks: { 'KB-Card': Card },
++    applicationPluginConnectorTabs: [{ key: 'ds', label: '数据源', Component: Tab }, { key: '', label: 'x', Component: Tab }],
++  };
++  const second = {
++    applicationPluginTaskInputHide: () => ({ permission: true }),
++    applicationPluginTaskWelcome: () => ({ title: 'other' }),
++    applicationPluginCodeBlocks: { 'kb-card': Other, 'not-a-component': 'x' },
++    applicationPluginConnectorTabs: [{ key: 'ds', label: 'again', Component: Tab }],
++  };
++  const all = outlets.collectTaskOutlets([first, second]);
++  assert.deepEqual(outlets.mergeTaskInputHidden(all.inputHide, { agentTemplateName: 'kb-modeling' }),
++    { mode: true, permission: true, projectDir: true });
++  assert.deepEqual(outlets.mergeTaskInputHidden(all.inputHide, {}), { mode: false, permission: true, projectDir: false });
++  assert.equal(outlets.firstAnswer(all.welcome, { agentTemplateName: 'kb-modeling' }).title, 'WorkSwarm 建模');
++  assert.equal(outlets.firstAnswer(all.welcome, {}).title, 'other');
++  assert.equal(all.codeBlocks.get('kb-card'), Card);
++  assert.equal(all.codeBlocks.size, 1);
++  assert.deepEqual(all.connectorTabs.map((tab) => tab.label), ['数据源']);
++  assert.deepEqual(all.inputChips, [Chips]);
++});
++
++test('a failing plugin drops only its own piece', async () => {
++  const originalError = console.error;
++  console.error = () => {};
++  try {
++    const Broken = () => { throw new Error('boom'); };
++    const Fine = ({ hasHistory }) => createElement('span', null, hasHistory ? 'history' : 'fresh');
++    const all = outlets.collectTaskOutlets([
++      { applicationPluginTaskInputAbove: Broken, applicationPluginTaskWelcome: () => { throw new Error('x'); } },
++      { applicationPluginTaskInputAbove: Fine, applicationPluginTaskWelcome: () => ({ title: 'ok' }) },
++    ]);
++    const { host, unmount } = await render(
++      createElement(() => outlets.renderPluginComponents(all.inputAbove, { hasHistory: true })));
++    assert.equal(host.textContent, 'history');
++    await unmount();
++    assert.equal(outlets.firstAnswer(all.welcome, {}).title, 'ok');
++  } finally {
++    console.error = originalError;
++  }
++});
++
++test('a plugin code block sees its language and whether the block is still streaming', async () => {
++  const seen = [];
++  const Renderer = (props) => { seen.push(props); return createElement('b', null, props.code); };
++  const Block = outlets.pluginCodeBlockRenderer('kb-card', Renderer);
++  const { host, unmount } = await render(createElement(Block, { code: '{"card":"crd_1"}', complete: false }));
++  assert.equal(host.textContent, '{"card":"crd_1"}');
++  assert.deepEqual(seen.at(-1), { code: '{"card":"crd_1"}', language: 'kb-card', streaming: true });
++  await unmount();
++});
++
++test('a plugin can ask for its connector market tab from anywhere', async () => {
++  const requests = await import('../node_modules/.cache/application-plugin-outlets/connectorTabRequest.mjs');
++  const navigations = [];
++  const selected = [];
++  window.addEventListener('jiuwen:nav', (event) => navigations.push(event.detail));
++  requests.installConnectorTabRequests();
++  requests.installConnectorTabRequests();
++  const stop = requests.onConnectorTabSelected((key) => selected.push(key));
++  window.dispatchEvent(new window.CustomEvent('jiuwenswarm:connector-market:open-tab', { detail: { key: ' kb-datasource ' } }));
++  window.dispatchEvent(new window.CustomEvent('jiuwenswarm:connector-market:open-tab', { detail: { key: 3 } }));
++  stop();
++  assert.deepEqual(navigations, ['connectorMarket']);
++  assert.deepEqual(selected, ['kb-datasource']);
++  assert.equal(requests.takePendingConnectorTab(), 'kb-datasource');
++  assert.equal(requests.takePendingConnectorTab(), null);
++});
++
++test('plugins see no session while the conversation is not created yet', () => {
++  assert.equal(outlets.pluginProps({ sessionId: 'new', hasHistory: false }).sessionId, undefined);
++  assert.equal(outlets.pluginProps({ sessionId: 'new', hasHistory: false }).hasHistory, false);
++  assert.equal(outlets.pluginProps({ sessionId: 'web_1a2b' }).sessionId, 'web_1a2b');
++  const props = { hasHistory: true };
++  assert.equal(outlets.pluginProps(props), props);
++});
++
++test('before the first message every hook runs; a failing or slow one does not hold the message', async () => {
++  const seen = [];
++  const collected = outlets.collectTaskOutlets([
++    { applicationPluginBeforeFirstMessage: async (ctx) => { seen.push(['a', ctx.sessionId, ctx.agentTemplateName]); } },
++    { applicationPluginBeforeFirstMessage: () => { throw new Error('boom'); } },
++    { applicationPluginBeforeFirstMessage: 'not a function' },
++  ]);
++  assert.equal(collected.beforeFirstMessage.length, 2);
++  const quiet = console.error;
++  console.error = () => {};
++  try {
++    await outlets.runBeforeFirstMessage(collected.beforeFirstMessage, { sessionId: 's1', agentTemplateName: 'kb-consumer' });
++  } finally {
++    console.error = quiet;
++  }
++  assert.deepEqual(seen, [['a', 's1', 'kb-consumer']]);
++
++  const warn = console.warn;
++  console.warn = () => {};
++  const started = Date.now();
++  try {
++    await outlets.runBeforeFirstMessage([() => new Promise(() => {})], { sessionId: 's2' }, 30);
++  } finally {
++    console.warn = warn;
++  }
++  assert.ok(Date.now() - started < 1000);
++  await outlets.runBeforeFirstMessage([], { sessionId: 's3' });
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+new file mode 100644
+index 000000000..fc6d24a77
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/enginePersonaSelection.test.mjs
+@@ -0,0 +1,111 @@
++import './fixtures/browserEnvironment.mjs';
++import assert from 'node:assert/strict';
++import test from 'node:test';
++const { useSessionStore, seedSelectionCatalog, resolveAgentSelection, sessionAgentTemplateName, restoreSessionEquipment, seedSelectedAgentGroup } = await import('../node_modules/.cache/engine-persona/selection.mjs');
++
++// Synthetic catalog: the engine and expert remain separate across creation and refresh.
++test('a native expert keeps the selected external execution engine', () => {
++  const previousStorage = globalThis.localStorage;
++  globalThis.localStorage = window.localStorage;
++  const store = useSessionStore.getState();
++  const sessionId = 'synthetic-engine-persona';
++  const catalog = [
++    { id: 'engine-a', runtimePackageName: 'engine-a', runtime: { provider_name: 'synthetic-provider' } },
++    { id: 'expert-a', runtimePackageName: 'expert-a' },
++    { id: 'expert-b', runtimePackageName: 'expert-b' },
++  ];
++  store.ensureRuntime(sessionId);
++  seedSelectionCatalog(catalog);
++  try {
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'expert-a' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent,
++      { kind: 'select', id: 'expert-a', runtimeTemplateId: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'expert-b' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent,
++      { kind: 'select', id: 'expert-b', runtimeTemplateId: 'engine-a' });
++    store.removeRuntime(sessionId);
++    assert.deepEqual(store.ensureRuntime(sessionId).agentSelectionIntent,
++      { kind: 'select', id: 'expert-b', runtimeTemplateId: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'select', id: 'engine-a' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent, { kind: 'select', id: 'engine-a' });
++    store.setAgentSelectionIntent(sessionId, { kind: 'clear' });
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent, { kind: 'clear' });
++  } finally {
++    store.setAgentSelectionIntent(sessionId, { kind: 'clear' });
++    store.removeRuntime(sessionId);
++    seedSelectionCatalog([]);
++    globalThis.localStorage = previousStorage;
++  }
++});
++
++test('unknown catalog entries do not inherit an engine implicitly', () => {
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'engine-a'}, {kind:'select',id:'unknown'}, null),
++    {kind:'select',id:'unknown'});
++});
++
++test('plugin session identity follows the engine while retaining persona', () => {
++  const state = {runtimes:{synthetic:{mode:'agent',agentSelectionIntent:{kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'}}},sessions:[]};
++  assert.equal(sessionAgentTemplateName(state,'synthetic'),'engine-a');
++  state.runtimes = {};
++  state.sessions = [{session_id:'synthetic',session_equipment:{agent_template_name:'expert-a',runtime_agent_template_name:'engine-a'}}];
++  assert.equal(sessionAgentTemplateName(state,'synthetic'),'engine-a');
++});
++
++test('native expert selection and explicit external engine changes remain independent', () => {
++  const catalog = [
++    {id:'expert-a',runtimePackageName:'expert-a'},
++    {id:'expert-b',runtimePackageName:'expert-b'},
++    {id:'engine-a',runtimePackageName:'engine-a',runtime:{provider_name:'synthetic-a'}},
++    {id:'engine-b',runtimePackageName:'engine-b',runtime:{provider_name:'synthetic-b'}},
++  ];
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'expert-a'}, {kind:'select',id:'expert-b'}, catalog),
++    {kind:'select',id:'expert-b'});
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'}, {kind:'select',id:'engine-b'}, catalog),
++    {kind:'select',id:'engine-b'});
++  assert.deepEqual(resolveAgentSelection({kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'}, {kind:'clear'}, catalog),
++    {kind:'clear'});
++});
++
++test('server equipment upgrades a legacy persona selection with its engine', () => {
++  const store = useSessionStore.getState();
++  const sessionId = 'synthetic-equipment';
++  seedSelectionCatalog([{id:'expert-a',runtimePackageName:'expert-a'}, {id:'engine-a',runtimePackageName:'engine-a',runtime:{provider_name:'synthetic-a'}}]);
++  store.ensureRuntime(sessionId);
++  store.setAgentSelectionIntent(sessionId, {kind:'select',id:'expert-a'});
++  try {
++    restoreSessionEquipment(sessionId, {agent_template_name:'expert-a', runtime_agent_template_name:'engine-a'});
++    assert.deepEqual(store.getRuntime(sessionId).agentSelectionIntent,
++      {kind:'select',id:'expert-a',runtimeTemplateId:'engine-a'});
++  } finally { store.removeRuntime(sessionId); seedSelectionCatalog([]); }
++});
++
++
++test('switching DeepAnalyze into cluster mode clears the single-agent engine', () => {
++  const store = useSessionStore.getState();
++  const sid = 'synthetic-cluster-switch';
++  store.ensureRuntime(sid);
++  seedSelectionCatalog([{ id: 'deepanalyze', runtimePackageName: 'deepanalyze', runtime: { provider_name: 'deepanalyze' } }]);
++  try {
++    store.setMode(sid, 'agent');
++    store.setAgentSelectionIntent(sid, { kind: 'select', id: 'deepanalyze' });
++    store.setMode(sid, 'team');
++    assert.equal(store.getRuntime(sid).mode, 'team');
++    assert.deepEqual(store.getRuntime(sid).agentSelectionIntent, { kind: 'clear' });
++    assert.equal(sessionAgentTemplateName(sid), undefined);
++  } finally { store.removeRuntime(sid); seedSelectionCatalog([]); }
++});
++
++
++test('selecting a mixed group enables scheduled dispatch and disables swarmflow', () => {
++  const store = useSessionStore.getState();
++  const sid = 'synthetic-mixed-dispatch';
++  store.ensureRuntime(sid);
++  seedSelectedAgentGroup({ id: 'mixed', name: 'mixed', members: [{ runtime: { provider_name: 'deepanalyze' } }] });
++  try {
++    store.setSwarmflowActive(sid, true);
++    store.setAgentGroupSelectionIntent(sid, { kind: 'select', id: 'mixed' });
++    assert.equal(store.getRuntime(sid).teamDispatchMode, 'scheduled');
++    assert.equal(store.getRuntime(sid).enableSwarmflow, false);
++  } finally { store.removeRuntime(sid); }
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/externalHarnessNotice.test.mjs b/jiuwenswarm/channels/web/frontend/tests/externalHarnessNotice.test.mjs
+new file mode 100644
+index 000000000..45a0ee4cb
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/externalHarnessNotice.test.mjs
+@@ -0,0 +1,65 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import test from 'node:test';
++
++// Execute the production callback/restore branch with synthetic store records;
++// no browser, network, model or project dependencies are required.
++const hookSource = readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8');
++const callbackSource = hookSource.split("webClient.on('chat.notice', ({ payload }) => {")[1]
++  .split("\n      }),")[0];
++const historySource = readFileSync(new URL('../src/features/historyRestore.ts', import.meta.url), 'utf8');
++const restoreSource = historySource.split("  if (eventType === 'chat.notice') {")[1]
++  .split('\n  if (!ALLOWED_ASSISTANT_EVENT_TYPES')[0].trim().replace(/\}$/, '');
++const pickString = (...values) => values.find((value) => typeof value === 'string' && value.trim());
++const pickFirstString = (record, keys) => pickString(...keys.map((key) => record[key]));
++
++test('same-request external notices remain independent and replay updates only their own record', () => {
++  const messages = [];
++  const state = {
++    getRuntime: () => ({ messages }),
++    addMessage: (_session, message) => messages.push(message),
++    updateMessage: (_session, id, patch) => Object.assign(messages.find((message) => message.id === id), patch),
++  };
++  const callback = new Function('payload', 'resolveEventSessionId', 'shouldDropDuplicatedEvent', 'pickString',
++    'getPayloadRequestId', 'generateUuidV4', 'useChatStore', 'normalizeEventTimestampIso', callbackSource);
++  const emit = (payload) => callback({ session_id: 'synthetic-session', request_id: 'same-request',
++    notice_type: 'external_harness', ...payload }, (value) => value.session_id, () => false, pickString,
++    (value) => value.request_id, () => 'synthetic-random', { getState: () => state }, () => '2026-12-09T00:00:00Z');
++  emit({ notice_id: 'configuration', content: 'Synthetic configuration' });
++  emit({ notice_id: 'file-failure', content: 'Synthetic failure' });
++  emit({ notice_id: 'configuration', content: 'Synthetic configuration updated' });
++  assert.equal(messages.length, 2);
++  assert.deepEqual(messages.map((message) => message.role), ['system', 'system']);
++  assert.equal(messages[0].content, 'Synthetic configuration updated');
++  assert.equal(messages[1].content, 'Synthetic failure');
++});
++
++test('history restores multiple notices beside the answer with stable live message IDs', () => {
++  const restore = new Function('record', 'buildEventPayloadForRecord', 'pickFirstString', 'sessionId', 'at', restoreSource);
++  const messages = ['configuration', 'file-failure'].map((noticeId) => restore({
++    event_type: 'chat.notice', notice_type: 'external_harness', notice_id: noticeId,
++    content: `Synthetic ${noticeId}`, id: `stored-${noticeId}`,
++  }, (record) => record, pickFirstString, 'synthetic-session', '2026-12-09T00:00:00Z').message);
++  messages.push({ role: 'assistant', content: 'Synthetic final answer' });
++  assert.deepEqual(messages.map((message) => message.id).slice(0, 2), [
++    'notice-external_harness-configuration', 'notice-external_harness-file-failure',
++  ]);
++  assert.equal(messages.length, 3);
++  assert.equal(messages[2].content, 'Synthetic final answer');
++  assert.equal(restore({ event_type: 'chat.notice', notice_type: 'transient', content: 'temporary' },
++    (record) => record, pickFirstString, 'synthetic-session', 'synthetic-time'), null);
++});
++
++test('history keeps the latest snapshot of a replayed external notice', () => {
++  const messageBranch = historySource.split("    if (e.kind === 'message') {")[1]
++    .split("    if (e.kind === 'pending_question')")[0].trim().replace(/\}$/, '');
++  const collect = new Function('entries', `const messages = []; for (const e of entries) { ${messageBranch} } return messages;`);
++  const messages = collect([
++    { message: { id: 'notice-external_harness-demo', role: 'system', content: 'Synthetic initial notice' } },
++    { message: { id: 'answer', role: 'assistant', content: 'Synthetic final answer' } },
++    { message: { id: 'notice-external_harness-demo', role: 'system', content: 'Synthetic updated notice' } },
++  ]);
++  assert.equal(messages.length, 2);
++  assert.equal(messages[0].content, 'Synthetic updated notice');
++  assert.equal(messages[1].content, 'Synthetic final answer');
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/externalHarnessUsage.test.mjs b/jiuwenswarm/channels/web/frontend/tests/externalHarnessUsage.test.mjs
+new file mode 100644
+index 000000000..c0a6dfb55
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/externalHarnessUsage.test.mjs
+@@ -0,0 +1,95 @@
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import test from 'node:test';
++
++// Run the actual production identity and selection branches with synthetic stores.
++// These cases need no browser, service, project dependencies or model calls.
++const hookSource = readFileSync(new URL('../src/hooks/useWebSocket.ts', import.meta.url), 'utf8');
++const historySource = readFileSync(new URL('../src/features/historyRestore.ts', import.meta.url), 'utf8');
++const usageSource = hookSource.split("webClient.on('chat.usage_summary', ({ payload }) => {")[1]
++  .split('\n      }),')[0].replace('payload.usage as UsageSummary | undefined', 'payload.usage');
++const finalIdentitySource = hookSource.split("webClient.on('chat.final', ({ payload }) => {")[1]
++  .split('        const agentTemplateName = readAgentTemplateName(payload);')[1]
++  .split('        const streamId = currentStreamId;')[0];
++const finalIdentity = new Function('payload', 'pickString', 'readOutputOrder', 'agentTemplateName',
++  `${finalIdentitySource} return agentIdentityPatch;`);
++const pickString = (...values) => values.find((value) => typeof value === 'string' && value.trim());
++const readOutputOrder = (payload) => payload.output_order
++  ? { requestId: payload.output_order.request_id, sequence: payload.output_order.sequence } : undefined;
++const summaryCallback = new Function('payload', 'resolveEventSessionId', 'useSessionStore', 'useChatStore',
++  'pickString', 'console', usageSource);
++
++function emitUsage(messages, payload, currentStreamId) {
++  const assigned = [];
++  const state = {
++    getRuntime: () => ({ messages, currentStreamId }),
++    setUsageSummary: (_session, id, usage) => {
++      assigned.push(id);
++      messages.find((message) => message.id === id).usageSummary = usage;
++    },
++  };
++  summaryCallback({ session_id: 'synthetic-session', usage: { total_tokens: 13 }, ...payload },
++    (value) => value.session_id, { getState: () => ({ receiveSessionTokenUsage() {} }) },
++    { getState: () => state }, pickString, { log() {} });
++  return assigned;
++}
++
++test('a final answer without deltas owns its usage instead of the previous answer', () => {
++  const messages = [{ id: 'old', role: 'assistant', content: 'Synthetic previous answer' }];
++  const identity = finalIdentity({ external_harness_request_id: 'turn-current' }, pickString, readOutputOrder, 'expert-demo');
++  messages.push({ id: 'current', role: 'assistant', content: 'Synthetic final only', ...identity });
++  assert.deepEqual(emitUsage(messages, { external_harness_request_id: 'turn-current' }), ['current']);
++  assert.equal(messages[0].usageSummary, undefined);
++  assert.equal(messages[1].usageSummary.total_tokens, 13);
++});
++
++test('late external usage does not attach to the next active stream', () => {
++  const messages = [
++    { id: 'current', role: 'assistant', outputOrder: { requestId: 'turn-current', sequence: 1 } },
++    { id: 'next', role: 'assistant', outputOrder: { requestId: 'turn-next', sequence: 1 } },
++  ];
++  assert.deepEqual(emitUsage(messages, { external_harness_request_id: 'turn-current' }, 'next'), ['current']);
++  assert.equal(messages[1].usageSummary, undefined);
++});
++
++test('an empty or missing answer does not assign external usage to an unrelated message', () => {
++  const messages = [{ id: 'old', role: 'assistant', outputOrder: { requestId: 'turn-old', sequence: 1 } }];
++  assert.deepEqual(emitUsage(messages, { external_harness_request_id: 'turn-current' }, 'old'), []);
++  assert.equal(messages[0].usageSummary, undefined);
++});
++
++test('native usage retains current-stream and latest-assistant selection', () => {
++  const messages = [{ id: 'first', role: 'assistant' }, { id: 'last', role: 'assistant' }];
++  assert.deepEqual(emitUsage(messages, {}, 'first'), ['first']);
++  assert.deepEqual(emitUsage(messages, {}), ['last']);
++});
++
++test('history restoration matches external usage to its request and ignores absent answers', () => {
++  const historyUsageBranch = historySource.split("    if (e.kind === 'usage_summary') {")[1]
++    .split("    if (e.kind === 'context_usage')")[0].trim().replace(/\}$/, '');
++  const restoreUsage = new Function('entries', 'messages',
++    `let tokenUsageSnapshot = null; for (const e of entries) { ${historyUsageBranch} } return messages;`);
++  const messages = [
++    { id: 'old', role: 'assistant', outputOrder: { requestId: 'turn-old', sequence: 1 } },
++    { id: 'current', role: 'assistant', outputOrder: { requestId: 'turn-current', sequence: 1 } },
++    { id: 'next', role: 'assistant', outputOrder: { requestId: 'turn-next', sequence: 1 } },
++  ];
++  restoreUsage([
++    { externalHarnessRequestId: 'turn-current', usage: { total_tokens: 13 } },
++    { externalHarnessRequestId: 'turn-missing', usage: { total_tokens: 99 } },
++  ], messages);
++  assert.equal(messages[0].usageSummary, undefined);
++  assert.equal(messages[1].usageSummary.total_tokens, 13);
++  assert.equal(messages[2].usageSummary, undefined);
++});
++
++test('history final records retain external request identity without changing native ordering', () => {
++  const finalSource = historySource.split("  if (eventType === 'chat.final') {")[2]
++    .split("  if (eventType === 'chat.tool_call')")[0];
++  const orderExpression = finalSource.split('        outputOrder: ')[1].split(',\n        outputPhaseId:')[0];
++  const restoredOrder = new Function('externalHarnessRequestId', 'readOutputOrder', 'record', 'payload',
++    `return ${orderExpression};`);
++  assert.deepEqual(restoredOrder('turn-current', readOutputOrder, {}, {}), { requestId: 'turn-current', sequence: 0 });
++  const native = { output_order: { request_id: 'native-turn', sequence: 7 } };
++  assert.deepEqual(restoredOrder(undefined, readOutputOrder, native, {}), { requestId: 'native-turn', sequence: 7 });
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/externalReferences.test.mjs b/jiuwenswarm/channels/web/frontend/tests/externalReferences.test.mjs
+new file mode 100644
+index 000000000..a617ad3be
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/externalReferences.test.mjs
+@@ -0,0 +1,37 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++
++const {
++  externalReferencesToTasks,
++  readExternalReferences,
++  useExternalReferenceStore,
++} = await import('../node_modules/.cache/external-references/referenceStore.mjs');
++
++test('a references event replaces the session list with its titled entries', () => {
++  const store = useExternalReferenceStore.getState();
++  store.setReferences('s1', [
++    { id: 'pkg_1@1.3.0', kind: 'package', title: ' 换热站运维本体 v1.3.0 ', meta: '本会话锁定此版本', locked: true },
++    { kind: 'kb', title: '换热站运维知识库', meta: 3 },
++    { kind: 'script' },
++    'junk',
++  ]);
++  store.setReferences('new', [{ kind: 'kb', title: 'ignored' }]);
++  assert.deepEqual(useExternalReferenceStore.getState().sessions.s1, [
++    { id: 'pkg_1@1.3.0', kind: 'package', title: '换热站运维本体 v1.3.0', meta: '本会话锁定此版本', locked: true },
++    { kind: 'kb', title: '换热站运维知识库', meta: '', locked: false },
++  ]);
++  assert.equal(useExternalReferenceStore.getState().sessions.new, undefined);
++  useExternalReferenceStore.getState().setReferences('s1', 'not a list');
++  assert.deepEqual(useExternalReferenceStore.getState().sessions.s1, []);
++});
++
++test('references become completed rows with the meta line under the title', () => {
++  const rows = externalReferencesToTasks(readExternalReferences([
++    { id: 'kb_1', kind: 'kb', title: '换热站运维知识库', meta: '3 处引用' },
++    { kind: 'script', title: 'calc_loss_rate.py' },
++  ]));
++  assert.deepEqual(rows, [
++    { task_id: 'reference:kb_1', title: '换热站运维知识库', content: '3 处引用', status: 'completed' },
++    { task_id: 'reference:script:1', title: 'calc_loss_rate.py', content: undefined, status: 'completed' },
++  ]);
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+new file mode 100644
+index 000000000..5ee51225d
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/fixtures/enginePersonaSelection.ts
+@@ -0,0 +1,9 @@
++export { useSessionStore } from '../../src/stores/sessionStore';
++export { resolveAgentSelection } from '../../src/features/agentManagement/selection';
++export { sessionAgentTemplateName } from '../../src/applicationPlugins/sessionAgent';
++import { useAgentCatalogStore } from '../../src/stores/agentCatalogStore';
++import type { AgentCatalogItem } from '../../src/features/agentManagement/types';
++export const seedSelectionCatalog = (catalog: AgentCatalogItem[]) => useAgentCatalogStore.setState({ catalog });
++export { restoreSessionEquipment } from '../../src/utils/enabledExtensions';
++
++export { seedSelectedAgentGroup } from '../../src/stores/agentGroupCatalogSeed';
+diff --git a/jiuwenswarm/channels/web/frontend/tests/mixedExpertEngines.test.mjs b/jiuwenswarm/channels/web/frontend/tests/mixedExpertEngines.test.mjs
+new file mode 100644
+index 000000000..218bfada5
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/mixedExpertEngines.test.mjs
+@@ -0,0 +1,82 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { readFileSync } from 'node:fs';
++import { transformSync } from 'esbuild';
++import { JSDOM } from 'jsdom';
++import React from 'react';
++import { createRoot } from 'react-dom/client';
++import i18next from 'i18next';
++import { initReactI18next } from 'react-i18next';
++
++const zh = JSON.parse(readFileSync(new URL('../src/i18n/locales/zh.json', import.meta.url), 'utf8'));
++await i18next.use(initReactI18next).init({
++  lng: 'zh', resources: { zh: { translation: zh } }, interpolation: { escapeValue: false },
++});
++
++function setupDom() {
++  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://localhost' });
++  globalThis.window = dom.window;
++  globalThis.document = dom.window.document;
++  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++  return dom;
++}
++
++test('manual expert selects DeepAnalyze, saves and restores its engine', async () => {
++  const dom = setupDom();
++  const { AgentEditor } = await import('../node_modules/.cache/agent-management-layout/AgentEditor.mjs');
++  let draft = {
++    id: 'synthetic-expert', name: 'Analysis', description: 'Synthetic analysis', persona: 'Analyze synthetic tasks',
++    tagIds: [], customTags: [], skillRefs: [], mcpRefs: [], suggestedPrompts: [],
++    useExternalHarness: true, externalHarnessProvider: 'claudecode',
++  };
++  const root = createRoot(document.getElementById('root'));
++  const render = () => root.render(React.createElement(AgentEditor, {
++    draft, skillOptions: [], skillsStatus: 'success', mcpOptions: [], mcpStatus: 'success', saving: false, error: null,
++    onChange(next) { draft = next; render(); }, onReloadSkills() {}, onReloadMcps() {}, onCancel() {}, onSave() {},
++  }));
++  try {
++    await React.act(render);
++    const radio = document.querySelector('input[type="radio"][value="deepanalyze"]');
++    assert.ok(radio);
++    await React.act(() => radio.click());
++    assert.equal(draft.externalHarnessProvider, 'deepanalyze');
++    assert.equal(document.querySelector('input[value="deepanalyze"]').checked, true);
++    const clientSource = readFileSync(new URL('../src/features/agentManagement/client.ts', import.meta.url), 'utf8');
++    const payloadFunction = clientSource.slice(clientSource.indexOf('function agentTemplateWritePayload('), clientSource.indexOf('const POD_RETRY_INTERVAL_MS'));
++    const payload = new Function('draft', 'resolveAgentTagPayload',
++      transformSync(payloadFunction, { loader: 'ts' }).code + ';return agentTemplateWritePayload(draft);')(draft, () => []);
++    assert.equal(payload.runtime.provider_name, 'deepanalyze');
++    const panelSource = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
++    const start = panelSource.indexOf('function detailToDraft(');
++    const end = panelSource.indexOf('function getErrorMessage', start);
++    const restored = new Function('detail', 'AGENT_TAG_OPTIONS',
++      transformSync(panelSource.slice(start, end), { loader: 'ts' }).code + ';return detailToDraft(detail);')({
++        ...draft, displayName: draft.name, tags: [], skills: [], mcps: [], runtime: payload.runtime,
++      }, []);
++    assert.equal(restored.useExternalHarness, true);
++    assert.equal(restored.externalHarnessProvider, 'deepanalyze');
++  } finally { await React.act(() => root.unmount()); dom.window.close(); }
++});
++
++test('group editor shows leader and member engines', async () => {
++  const dom = setupDom();
++  const { AgentGroupEditor } = await import('../node_modules/.cache/agent-management-layout/AgentGroupEditor.mjs');
++  const root = createRoot(document.getElementById('root'));
++  const common = { source: 'local', installed: true, connectionState: 'connected', tags: [], avatarUrl: null, description: 'Synthetic role' };
++  try {
++    await React.act(() => root.render(React.createElement(AgentGroupEditor, {
++      draft: {
++        id: 'synthetic-group', name: 'Mixed group', description: 'Synthetic group', persona: 'Synthetic coordination',
++        category: '', tagIds: [], customTags: [], leaderId: 'leader', memberIds: ['analysis'], skillRefs: [], suggestedPrompts: [],
++      },
++      agentOptions: [
++        { ...common, id: 'leader', runtimePackageName: 'leader', displayName: 'Leader' },
++        { ...common, id: 'analysis', runtimePackageName: 'analysis', displayName: 'Analysis', runtime: { provider_name: 'deepanalyze' } },
++      ],
++      agentsStatus: 'success', agentsError: null, skillOptions: [], skillsStatus: 'success', saving: false, error: null,
++      onChange() {}, onReloadAgents() {}, onReloadSkills() {}, onCancel() {}, onSave() {},
++    })));
++    assert.match(document.querySelector('[data-testid="agent-group-editor-leader-card"]').textContent, /Jiuwen/);
++    assert.match(document.querySelector('[data-testid="agent-group-editor-member-card"]').textContent, /DeepAnalyze/);
++  } finally { await React.act(() => root.unmount()); dom.window.close(); }
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/rsiTargetAgent.test.mjs b/jiuwenswarm/channels/web/frontend/tests/rsiTargetAgent.test.mjs
+new file mode 100644
+index 000000000..6ba39fb03
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/rsiTargetAgent.test.mjs
+@@ -0,0 +1,158 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { build } from 'esbuild';
++import { JSDOM } from 'jsdom';
++
++const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' });
++globalThis.window = dom.window;
++globalThis.document = dom.window.document;
++globalThis.IS_REACT_ACT_ENVIRONMENT = true;
++dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
++dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
++const { default: React, act } = await import('react');
++const { createRoot } = await import('react-dom/client');
++
++const created = [];
++const installed = [];
++globalThis.rsiTargetProbe = { created, installed };
++const dialogMocks = {
++  '../rsiApi': `
++    export const rsiDatasetValidate = async () => ({ valid: true, sample_count: 1, errors: [] });
++    export const rsiTaskCreate = async params => {
++      globalThis.rsiTargetProbe.created.push(params);
++      return { task_id: 'probe', status: 'CREATED' };
++    };
++    export const rsiTaskList = async () => [];
++    export const rsiTrainingStart = async () => ({ status: 'RUNNING' });
++  `,
++  'react-i18next': `
++    export const useTranslation = () => ({ t: key => key, i18n: { language: 'en' } });
++    export const initReactI18next = { type: '3rdParty', init() {} };
++  `,
++  '../../../stores/sessionStore': "export const useSessionStore = selector => selector({ availableModels: [{ model_name: 'test-model' }] });",
++  '../../../components/ModelProviderIcon': 'export const ModelProviderIcon = () => null;',
++  '../../../features/workspace/localFilePicker': "export const selectLocalFiles = async () => ({ ok: true, files: [{ path: '/fixtures/cases.json' }] });",
++  '../../../features/workspace/projectDirectoryPicker': 'export const selectProjectDirectory = async () => ({ ok: false });',
++  '../../../features/agentManagement': `
++    export const isExternalHarnessCatalogItem = item => Boolean(item.runtime?.provider_name);
++    export const createAgentManagementClient = () => ({
++      listCatalog: async () => [
++        { id: 'kb-consumer', displayName: 'Consumer', installed: true, runtime: { provider_name: 'kb-consumer' } },
++        { id: 'stopped', displayName: 'Stopped', installed: true, enabled: false, runtime: { provider_name: 'kb-modeling' } },
++        { id: 'native-expert', displayName: 'Native', installed: true },
++      ],
++    });
++  `,
++};
++const headerMocks = {
++  '../rsiStore': "export const useRsiStore = selector => selector({ installedTaskIds: {}, markTaskInstalled() {} });",
++  '../../../stores/pluginPackageStore': 'export const usePluginPackageStore = { getState: () => ({ loadList: async () => {} }) };',
++  'react-i18next': 'export const useTranslation = () => ({ t: key => key });',
++  '../../../services/pluginPackagesApi': 'export const pluginPackagesApi = {};',
++  '../rsiApi': `
++    export const rsiHarnessInstall = async id => { globalThis.rsiTargetProbe.installed.push(id); };
++    export const rsiTaskDelete = () => {}, rsiTrainingPause = () => {}, rsiTrainingResume = () => {},
++      rsiTrainingTerminate = () => {}, rsiArtifactDownload = async () => ({}), rsiArtifactDownloadUrl = () => {};
++  `,
++};
++
++function boundaries(mocks) {
++  return {
++    name: 'test-boundaries',
++    setup(builder) {
++      builder.onResolve({ filter: /.*/ }, args => (args.path in mocks ? { path: args.path, namespace: 'mock' } : undefined));
++      builder.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ contents: mocks[args.path] }));
++      builder.onResolve({ filter: /\.svg(\?react)?$/ }, () => ({ path: 'icon', namespace: 'icon' }));
++      builder.onLoad({ filter: /.*/, namespace: 'icon' }, () => ({ contents: 'export default () => null;' }));
++    },
++  };
++}
++
++const shared = { bundle: true, platform: 'node', format: 'esm', packages: 'external', jsx: 'automatic' };
++await build({
++  ...shared,
++  entryPoints: ['src/features/rsi/components/CreateExperimentDialog.tsx'],
++  outfile: 'node_modules/.cache/rsi-target-agent/dialog.mjs',
++  define: { 'import.meta.env.DEV': 'false' },
++  plugins: [boundaries(dialogMocks)],
++});
++await build({
++  ...shared,
++  entryPoints: ['src/features/rsi/components/RsiDetailHeader.tsx'],
++  outfile: 'node_modules/.cache/rsi-target-agent/header.mjs',
++  plugins: [boundaries(headerMocks)],
++});
++const { CreateExperimentDialog } = await import('../node_modules/.cache/rsi-target-agent/dialog.mjs');
++const { RsiDetailHeader } = await import('../node_modules/.cache/rsi-target-agent/header.mjs');
++
++async function pick(selector, optionText) {
++  const trigger = document.querySelector(selector);
++  await act(async () => trigger.click());
++  const option = [...document.querySelectorAll('[data-testid="ui-select-option"]')]
++    .find(item => item.textContent.includes(optionText));
++  assert.ok(option, `option ${optionText} must be offered`);
++  await act(async () => option.click());
++}
++
++test('a Harness task can target an installed third-party expert without a tester model', async () => {
++  const root = createRoot(document.getElementById('root'));
++  try {
++    await act(async () => root.render(React.createElement(CreateExperimentDialog, {
++      open: true, onClose() {}, onCreated() {},
++    })));
++    const modelSelects = () => document.querySelectorAll('[aria-label="rsi.createDialog.modelPlaceholder"]');
++    assert.equal(modelSelects().length, 2, 'a native task asks for optimizer and tester models');
++    const target = document.querySelector('[data-testid="rsi-create-target-agent-select"]');
++    assert.ok(target, 'the optimization target appears once experts are listed');
++    await act(async () => target.click());
++    const offered = [...document.querySelectorAll('[data-testid="ui-select-option"]')].map(item => item.textContent.trim());
++    assert.deepEqual(offered, ['rsi.createDialog.targetAgentNative', 'Consumer']);
++    await pick('[data-testid="rsi-create-target-agent-select"]', 'Consumer');
++    assert.equal(modelSelects().length, 1, 'an expert answers with its own model: no tester model');
++
++    await act(async () => {
++      const name = document.querySelector('[placeholder="rsi.createDialog.namePlaceholder"]');
++      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(name, 'Consumer guidance');
++      name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
++    });
++    await pick('[aria-label="rsi.createDialog.modelPlaceholder"]', 'test-model');
++    await act(async () => document.querySelector('.rsi-create-dialog__path-btn').click());
++    await act(async () => document.querySelector('.rsi-create-dialog__submit').click());
++
++    const request = created.at(-1);
++    assert.ok(request, 'form validation must pass without a tester model');
++    assert.equal(request.target_agent_template, 'kb-consumer');
++    assert.deepEqual(request.model_refs, { optimizer: 'test-model' });
++  } finally {
++    await act(async () => root.unmount());
++  }
++});
++
++test('a third-party expert task offers no plugin install; a native one still does', async () => {
++  const root = createRoot(document.getElementById('root'));
++  const props = (config) => ({
++    task: { task_id: 'task-1', name: 'Training', status: 'COMPLETED', scenario: 'HARNESS', config },
++    tree: { nodes: [{ node_id: 'ROOT', type: 'ROOT' }, { node_id: 'e1', type: 'ADOPTED' }] },
++    report: null, liveCost: null, createdAt: null,
++    onOpenConfig() {}, onOpenArtifact() {},
++  });
++  try {
++    await act(async () => root.render(React.createElement(RsiDetailHeader, props({}))));
++    assert.ok(document.querySelector('[data-testid="rsi-action-install"]'));
++    await act(async () => root.render(React.createElement(RsiDetailHeader, props({
++      target_agent: { name: 'kb-consumer', provider_name: 'kb-consumer' },
++    }))));
++    assert.equal(document.querySelector('[data-testid="rsi-action-install"]'), null);
++    assert.deepEqual(installed, []);
++  } finally {
++    await act(async () => root.unmount());
++  }
++});
++
++test.after(() => {
++  dom.window.close();
++  delete globalThis.rsiTargetProbe;
++  delete globalThis.IS_REACT_ACT_ENVIRONMENT;
++  delete globalThis.window;
++  delete globalThis.document;
++});

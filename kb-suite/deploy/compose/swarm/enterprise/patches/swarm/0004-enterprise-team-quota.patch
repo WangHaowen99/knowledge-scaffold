@@ -1,0 +1,11 @@
+diff --git a/jiuwenswarm/server/worker/execution_requests.py b/jiuwenswarm/server/worker/execution_requests.py
+--- a/jiuwenswarm/server/worker/execution_requests.py
++++ b/jiuwenswarm/server/worker/execution_requests.py
+@@ -756,6 +756,6 @@
+             if request.req_method == ReqMethod.ORG_SNAPSHOT:
+                 await self._handle_org_snapshot(ws, request, send_lock)
+                 return
+-            if request.req_method == ReqMethod.ORG_EXPERT_TEAMS_ADD:
++            if request.req_method in (ReqMethod.ORG_EXPERT_TEAMS_ADD, ReqMethod.TEAM_QUOTA_GET):
+                 from jiuwenswarm.server.context import build_ws_request_context
+                 from jiuwenswarm.server.dispatch import try_dispatch

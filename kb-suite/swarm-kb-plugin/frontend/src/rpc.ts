@@ -25,6 +25,14 @@ type Pending = {
 
 type Listener = (connected: boolean) => void;
 
+type EnterpriseHost = Window & {
+  workswarmEnterpriseKnowledgeRpc?: (
+    method: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => Promise<Response>;
+};
+
 type ResFrame = {
   type?: string;
   id?: string;
@@ -38,6 +46,15 @@ const METHOD_PREFIX = 'plugin.kb_manager.';
 // the host page keeps its login session id here (same origin, so the iframe can read it)
 const AUTH_SESSION_KEY = 'jiuwenswarm.auth.sessionId';
 
+function enterpriseTransport() {
+  try {
+    return (window.parent as EnterpriseHost).workswarmEnterpriseKnowledgeRpc;
+  } catch {
+    // The deployment may embed the standalone plugin on a different origin.
+    return undefined;
+  }
+}
+
 class RpcClient {
   private ws: WebSocket | null = null;
   private seq = 0;
@@ -45,10 +62,12 @@ class RpcClient {
   private queue: string[] = [];
   private listeners = new Set<Listener>();
   private retry = 0;
+  private readonly enterpriseRequest = enterpriseTransport();
   connected = false;
 
   constructor() {
-    this.open();
+    if (this.enterpriseRequest) this.connected = true;
+    else this.open();
   }
 
   private url(): string {
@@ -110,6 +129,7 @@ class RpcClient {
   }
 
   call<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 120000): Promise<T> {
+    if (this.enterpriseRequest) return this.callEnterprise<T>(this.enterpriseRequest, method, params, timeoutMs);
     const id = `kbm_${Date.now().toString(36)}_${++this.seq}`;
     const payload = JSON.stringify({ type: 'req', id, method: `${METHOD_PREFIX}${method}`, params });
     return new Promise<T>((resolve, reject) => {
@@ -121,6 +141,31 @@ class RpcClient {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(payload);
       else this.queue.push(payload);
     });
+  }
+
+  private async callEnterprise<T>(
+    request: NonNullable<EnterpriseHost['workswarmEnterpriseKnowledgeRpc']>,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<T> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await request(method, params, controller.signal);
+      const frame = await response.json().catch(() => ({})) as { detail?: string; error?: string; code?: string; result?: T };
+      if (!response.ok) {
+        throw new RpcError(frame.code ?? 'error', frame.error ?? frame.detail ?? '请求失败', response.status);
+      }
+      if (!('result' in frame)) throw new RpcError('invalid_response', '知识服务返回无效数据', 502);
+      return frame.result as T;
+    } catch (error) {
+      if (controller.signal.aborted) throw new RpcError('timeout', '请求超时', 408);
+      if (error instanceof RpcError) throw error;
+      throw new RpcError('disconnected', '与插件后端的连接已断开', 503);
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 }
 

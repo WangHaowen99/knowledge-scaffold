@@ -469,6 +469,10 @@ def test_documents_map_status_and_size(client):
 
 
 def test_document_list_carries_cached_summaries(client, fake):
+    # A folder listing only needs metadata, so it must not fetch a page per completed document.
+    light = client.get("/v1/kbs/da_k1/documents", params={"include_summary": "false"}).json()
+    assert light["total"] == 2 and light["items"][0]["summary"] is None
+    assert not any(call[1] == "/k1/expand" for call in fake.calls)
     assert client.get("/v1/kbs/da_k1/documents").json()["items"][0]["summary"] == "泵房规程摘要"
     calls = len([c for c in fake.calls if c[1] == "/k1/expand"])
     client.get("/v1/kbs/da_k1/documents")
@@ -891,7 +895,10 @@ def test_folders_are_derived_and_filter_the_list(client, fake):
         {**fake.docs[0], "id": "a2", "folder_path": "规程", "status": "uploaded", "filename": "表.xlsx"},
         {**fake.docs[0], "id": "a3", "folder_path": ""},
     ]
+    fake.docs[0]["created_at"] = "2026-01-03T01:00:00+08:00"
+    fake.docs[1]["created_at"] = "2026-01-02T18:00:00Z"
     items = client.get("/v1/kbs/da_k1/folders").json()["items"]
+    assert [item["first_uploaded_at"] for item in items] == ["2026-01-02T17:00:00.000000+00:00"] * 2
     assert [(i["path"], i["documents"]) for i in items] == [("规程", 2), ("规程/泵房", 1)]
     assert {k: items[0][k] for k in ("completed", "processing", "queued", "failed", "cancelled")} == {
         "completed": 1,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readKbSnapshot, snapshotPollDelay, snapshotRequests } from '../src/kbSnapshot.ts';
+import { kbSnapshotCache, readKbSnapshot, snapshotPollDelay, snapshotRequests } from '../src/kbSnapshot.ts';
 import { buildTree } from '../src/folders.ts';
 import { statusSegments } from '../src/overview.ts';
 import type { KnowledgeBase } from '../src/types.ts';
@@ -62,4 +62,33 @@ test('quiet knowledge bases refresh less often while parsing and enrichment stay
   assert.equal(snapshotPollDelay({ processing: 1 }), 3000);
   assert.equal(snapshotPollDelay({ queued: 1 }), 3000);
   assert.equal(snapshotPollDelay({ enriching: 1 }), 3000);
+});
+
+test('switching back restores a complete snapshot without mixing user workspaces', () => {
+  const workspace = kbSnapshotCache(2);
+  const otherWorkspace = kbSnapshotCache();
+  const first = { kb, folders: [{ path: 'folder-a', documents: 7 }] };
+  workspace.set(first);
+  workspace.set({ kb: { ...kb, id: 'synthetic-other' }, folders: [] });
+  assert.equal(workspace.get(kb.id), first);
+  assert.equal(otherWorkspace.get(kb.id), undefined);
+  const updated = { ...first, folders: [{ path: 'folder-a', documents: 8 }] };
+  workspace.set(updated);
+  assert.equal(workspace.get(kb.id), updated);
+  workspace.set({ kb: { ...kb, id: 'synthetic-third' }, folders: [] });
+  assert.equal(workspace.get('synthetic-other'), undefined, 'evict the least recently used entry');
+  assert.equal(workspace.get(kb.id), updated);
+});
+
+test('initial folders can render without waiting for optional knowledge base details', async () => {
+  let finish: (value: KnowledgeBase) => void = () => {};
+  const folders = { items: [{ path: 'folder-a', documents: 7 }], stats: kb.stats };
+  let ready: unknown;
+  const reading = readKbSnapshot(() => new Promise((resolve) => { finish = resolve; }),
+    () => Promise.resolve(folders), (value) => { ready = value; });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(ready, folders);
+  finish(kb);
+  assert.deepEqual((await reading).folders, folders.items);
 });

@@ -419,7 +419,7 @@ async def list_folders(kb_id: str, caller: Caller = Depends(need(auth.CAP_RETRIE
     await caller.check_kb(kb_id)
     rows = await db.pool().fetch(
         f"SELECT {folders.SQL_PATH} AS folder, parse_status, coalesce(nullif(file_type, ''), source_type) AS kind,"
-        " count(*) AS n, coalesce(sum(chunk_count), 0) AS chunks"
+        " count(*) AS n, coalesce(sum(chunk_count), 0) AS chunks, min(created_at) AS first_uploaded_at"
         " FROM documents WHERE kb_id = $1 AND deleted_at IS NULL GROUP BY 1, 2, 3",
         kb_id,
     )

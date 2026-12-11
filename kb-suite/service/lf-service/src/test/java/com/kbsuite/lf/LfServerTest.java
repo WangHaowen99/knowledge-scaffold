@@ -169,6 +169,26 @@ class LfServerTest {
     }
 
     @Test
+    void strictSessionIdentityRejectsMissingAndMismatchedControl() throws Exception {
+        server.stop();
+        LfConfig cfg = LfConfig.fromEnv(Map.of("LF_ENGINE_SECRET", SECRET, "LF_MODEL_BASE_URL", "http://model"));
+        server = new LfServer(cfg, new TaskRegistry(60), engine, true);
+        server.start(0);
+        assertEquals(403, runStream(null, "{\"sessionId\":\"tenant-a:s1\",\"input\":\"test\"}")
+                .get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(403, runStream("tenant-b:s1", "{\"sessionId\":\"tenant-a:s1\",\"input\":\"test\"}")
+                .get(10, TimeUnit.SECONDS).statusCode());
+        var pending = runStream("tenant-a:s1", "{\"sessionId\":\"tenant-a:s1\",\"input\":\"test\"}");
+        String taskId = awaitTaskId();
+        assertEquals(404, client.send(req("/api/agents/status/" + taskId, null).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertEquals(404, client.send(req("/api/agents/cancel/" + taskId, "tenant-b:s1")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+        engine.release.countDown();
+        assertEquals(200, pending.get(10, TimeUnit.SECONDS).statusCode());
+    }
+
+    @Test
     void runtimeModelConfigParsedAndInvalidRejected() throws Exception {
         HttpResponse<String> bad = client.send(req("/api/agents/run-stream", "s1")
                 .POST(HttpRequest.BodyPublishers.ofString("{\"sessionId\":\"s1\",\"input\":\"问\","

@@ -67,7 +67,7 @@ function FolderRow({
             {found}
           </span>
         ) : null}
-        {hits ? null : <span className="tree-count num">{node.documents}</span>}
+        {hits ? null : <span className="tree-count num" title={node.pendingUploads ? `${node.pendingUploads} 个文件待传入` : undefined}>{node.documents}{node.pendingUploads > 0 ? ` (+${node.pendingUploads})` : ''}</span>}
         {actions.length ? <RowMenu items={actions} /> : null}
       </div>
       {expanded

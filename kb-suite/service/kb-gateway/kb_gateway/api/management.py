@@ -67,7 +67,7 @@ def _kb(kb_id: str) -> Backend:
 
 
 @router.get("/me")
-async def me(principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
+async def me(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> dict:
     from ..config import get_settings
 
     out = {"key": principal.name, "tenant_id": get_settings().tenant, "capabilities": sorted(principal.capabilities)}
@@ -88,12 +88,15 @@ def _require_admin(principal: Principal) -> None:
 
 
 @router.get("/backends")
-async def backends(_: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
+async def backends(_: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> dict:
     return {"items": [b.summary() for b in registry().backends if b.visible]}
 
 
 @router.get("/config/meta")
-async def config_meta(backend: str | None = None, _: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
+async def config_meta(
+    backend: str | None = None,
+    _: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False)),
+) -> Response:
     return await _forward(registry().get(backend), "GET", "/v1/config/meta", "config.meta")
 
 
@@ -101,14 +104,16 @@ async def config_meta(backend: str | None = None, _: Principal = Depends(need(CA
 
 
 @router.get("/kbs")
-async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
+async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> dict:
     items, unavailable = await ops.list_kbs(registry(), principal)
+    if not unavailable and not ops.authorization(principal):
+        state().remember_kb_list(items)
     if principal.user is None and principal.restricted:
         items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
     if principal.user is not None:
         # a user sees the knowledge bases they may read, each with their role on it; the permission service
         # already filtered the ones it governs, and their roles live in the backend
-        local = [kb["id"] for kb in items if kb["id"] in principal.kb_allowlist and not governed(kb["id"])]
+        local = [kb["id"] for kb in items if not governed(kb["id"])]
         access = state().access.get_many(local)
         annotated = []
         for kb in items:
@@ -117,15 +122,16 @@ async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
                                                    "managed_by": "authz"}})
             elif kb["id"] in access:
                 found = access[kb["id"]]
-                annotated.append({**kb, "access": {"role": found.role_of(principal.user),
-                                                   "shared": bool(found.members) or found.tenant_read,
-                                                   "owner": found.owner or None}})
+                if found.allows(principal.user, READ):
+                    annotated.append({**kb, "access": {"role": found.role_of(principal.user),
+                                                       "shared": bool(found.members) or found.tenant_read,
+                                                       "owner": found.owner or None}})
         items = annotated
     return {"items": items, "unavailable_backends": unavailable}
 
 
 @router.post("/kbs", status_code=201)
-async def create_kb(request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
+async def create_kb(request: Request, principal: Principal = Depends(need(CAP_MANAGE, with_allowlist=False))) -> dict:
     body = await request.json()
     backend = registry().get(body.pop("backend", None))
     await ops.require_end_user(principal, backend, CREATE)
@@ -198,6 +204,7 @@ async def list_docs(
     offset: int = Query(0, ge=0),
     folder: str | None = None,
     recursive: bool | None = None,
+    include_summary: bool | None = None,
     principal: Principal = Depends(on_kb(CAP_RETRIEVE)),
 ) -> Response:
     await ops.require_kb(registry(), principal, kb_id, VIEW)
@@ -208,6 +215,7 @@ async def list_docs(
         "offset": offset,
         "folder": folder,
         "recursive": None if recursive is None else str(recursive).lower(),
+        "include_summary": None if include_summary is None else str(include_summary).lower(),
     }
     params = {k: v for k, v in given.items() if v is not None}
     return _guarded(await _forward(_kb(kb_id), "GET", f"/v1/kbs/{kb_id}/documents", params=params))
@@ -552,7 +560,7 @@ async def wiki(kb_id: str, rest: str, request: Request) -> Response:
     if rest not in WIKI_ENDPOINTS[request.method]:
         raise UpstreamError(404, "not_found", f"没有这个 Wiki 接口：{request.method} {rest}")
     write = request.method != "GET"
-    principal = await caller(request, CAP_MANAGE if write else CAP_RETRIEVE)
+    principal = await caller(request, CAP_MANAGE if write else CAP_RETRIEVE, with_allowlist=False)
     backend = _kb(kb_id)
     authorize(principal, kb_id, MANAGE if write else READ, request.url.path)
     await ops.require_kb(registry(), principal, kb_id, WRITE if write else VIEW)

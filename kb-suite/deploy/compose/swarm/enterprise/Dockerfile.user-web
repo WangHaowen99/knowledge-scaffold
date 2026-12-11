@@ -1,0 +1,3 @@
+ARG NATIVE_IMAGE=jiuwenswarm-native/user-web:20261209-final
+FROM ${NATIVE_IMAGE}
+COPY --from=frontend-dist . /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist

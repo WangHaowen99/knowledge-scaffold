@@ -1,0 +1,130 @@
+--- a/jiuwenswarm/extensions/kb_onto/frontend/hostAdapter.ts
++++ b/jiuwenswarm/extensions/kb_onto/frontend/hostAdapter.ts
+@@ -5,6 +5,9 @@
+ import { useChatStore } from '@/stores/chatStore';
+ import { webRequest } from '@/services/webClient';
+ import { NEW_CONVERSATION_ID } from '@/multi-session/state/newConversationLifecycle';
++import { isEnterprise } from '@/edition';
++import { managerAuthenticatedFetch } from '@/auth/manager/authSession';
++import { buildRuntimeIdentityHeaders } from '@/services/runtimeScope';
+ 
+ export const NEW_SESSION_ID = NEW_CONVERSATION_ID;
+ export const NAV_KEY = 'app:kb-onto';
+@@ -29,7 +32,36 @@
+ 
+ /** One plugin RPC on the host's /ws; resolves with the payload, rejects with the host's error. */
+ export function pluginRequest<T>(method: string, params: Record<string, unknown>): Promise<T> {
++  if (isEnterprise() && method.startsWith('plugin.kb_onto.')) {
++    return enterprisePluginRequest<T>(method, params);
++  }
+   return webRequest<T>(method, params, { timeoutMs: 70_000 });
++}
++
++async function enterprisePluginRequest<T>(method: string, params: Record<string, unknown>): Promise<T> {
++  const paths: Record<string, string> = {
++    'plugin.kb_onto.settings': 'settings',
++    'plugin.kb_onto.request': 'request',
++    'plugin.kb_onto.knowledge_context': 'knowledge-context',
++  };
++  const path = paths[method];
++  if (!path) throw Object.assign(new Error('该操作由企业管理员管理'), { code: 'FORBIDDEN' });
++  const read = method === 'plugin.kb_onto.settings';
++  const query = read && params.agents_only === true ? '?agents_only=true' : '';
++  const headers = buildRuntimeIdentityHeaders(crypto.randomUUID(), params);
++  if (!read) headers['Content-Type'] = 'application/json';
++  const response = await managerAuthenticatedFetch(`/api/v1/user-console/kb-suite/${path}${query}`, {
++    method: read ? 'GET' : 'POST', headers, credentials: 'same-origin',
++    ...(!read ? { body: JSON.stringify(params) } : {}),
++  });
++  const result = await response.json();
++  if (!response.ok) {
++    const message = typeof result.detail === 'string' ? result.detail : result.error?.message;
++    throw Object.assign(new Error(message || `请求失败（${response.status}）`), {
++      code: result.error?.code || 'unavailable', payload: { status: response.status },
++    });
++  }
++  return result as T;
+ }
+ 
+ /** Execution engine of the current expert selection; attaching a persona keeps its engine. */
+--- /dev/null
++++ b/jiuwenswarm/extensions/kb_onto/frontend/dev/fakeHost/edition.ts
+@@ -0,0 +1 @@
++export function isEnterprise(): boolean { return false; }
+--- /dev/null
++++ b/jiuwenswarm/extensions/kb_onto/frontend/dev/fakeHost/auth/manager/authSession.ts
+@@ -0,0 +1 @@
++export const managerAuthenticatedFetch: typeof fetch = (...args) => fetch(...args);
+--- /dev/null
++++ b/jiuwenswarm/extensions/kb_onto/frontend/dev/fakeHost/services/runtimeScope.ts
+@@ -0,0 +1,3 @@
++export function buildRuntimeIdentityHeaders(requestId: string, _params: Record<string, unknown>): Record<string, string> {
++  return { 'X-Request-Id': requestId };
++}
+--- /dev/null
++++ b/jiuwenswarm/extensions/kb_onto/frontend/types/host/edition.d.ts
+@@ -0,0 +1 @@
++export function isEnterprise(): boolean;
+--- /dev/null
++++ b/jiuwenswarm/extensions/kb_onto/frontend/types/host/auth/manager/authSession.d.ts
+@@ -0,0 +1 @@
++export const managerAuthenticatedFetch: typeof fetch;
+--- /dev/null
++++ b/jiuwenswarm/extensions/kb_onto/frontend/types/host/services/runtimeScope.d.ts
+@@ -0,0 +1 @@
++export function buildRuntimeIdentityHeaders(requestId: string, params: Record<string, unknown>): Record<string, string>;
+--- /dev/null
++++ b/jiuwenswarm/extensions/kb_onto/frontend/tests/enterpriseBridge.test.ts
+@@ -0,0 +1,52 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const mocks = vi.hoisted(() => ({ enterprise: true, fetch: vi.fn(), rpc: vi.fn(), identity: vi.fn() }));
++vi.mock('@/edition', () => ({ isEnterprise: () => mocks.enterprise }));
++vi.mock('@/auth/manager/authSession', () => ({ managerAuthenticatedFetch: mocks.fetch }));
++vi.mock('@/services/runtimeScope', () => ({ buildRuntimeIdentityHeaders: mocks.identity }));
++vi.mock('@/services/webClient', () => ({ webRequest: mocks.rpc }));
++const { pluginRequest } = await import('../hostAdapter');
++
++beforeEach(() => {
++  vi.clearAllMocks();
++  mocks.enterprise = true;
++  mocks.identity.mockReturnValue({ 'X-User-Id': 'example-user', 'X-Bot-Id': 'example-bot' });
++  mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ example: true }) });
++});
++
++describe('enterprise composer HTTP bridge', () => {
++  it('uses authenticated scoped HTTP for deployment status', async () => {
++    expect(await pluginRequest('plugin.kb_onto.settings', { agents_only: true })).toEqual({ example: true });
++    expect(mocks.fetch).toHaveBeenCalledWith('/api/v1/user-console/kb-suite/settings?agents_only=true',
++      expect.objectContaining({ method: 'GET', credentials: 'same-origin', headers: { 'X-User-Id': 'example-user', 'X-Bot-Id': 'example-bot' } }));
++    expect(mocks.rpc).not.toHaveBeenCalled();
++  });
++
++  it('passes knowledge requests through the restricted enterprise endpoint', async () => {
++    const params = { service: 'kb', method: 'GET', path: '/v1/kbs' };
++    await pluginRequest('plugin.kb_onto.request', params);
++    expect(mocks.fetch).toHaveBeenCalledWith('/api/v1/user-console/kb-suite/request',
++      expect.objectContaining({ method: 'POST', body: JSON.stringify(params) }));
++  });
++
++  it('carries session scope when saving multiple selected bases', async () => {
++    const params = { session_id: 'example-session', method: 'PUT', body: { kbs: [{ kb_id: 'example-a' }, { kb_id: 'example-b' }] } };
++    await pluginRequest('plugin.kb_onto.knowledge_context', params);
++    expect(mocks.identity).toHaveBeenCalledWith(expect.any(String), params);
++    expect(mocks.fetch).toHaveBeenCalledWith('/api/v1/user-console/kb-suite/knowledge-context',
++      expect.objectContaining({ method: 'POST', body: JSON.stringify(params) }));
++  });
++
++  it('reports denied scope and refuses unmapped administration', async () => {
++    mocks.fetch.mockResolvedValue({ ok: false, status: 403, json: async () => ({ detail: 'not granted' }) });
++    await expect(pluginRequest('plugin.kb_onto.settings', {})).rejects.toMatchObject({ message: 'not granted', payload: { status: 403 } });
++    await expect(pluginRequest('plugin.kb_onto.agent_toggle', {})).rejects.toMatchObject({ code: 'FORBIDDEN' });
++  });
++
++  it('keeps personal edition on the original RPC transport', async () => {
++    mocks.enterprise = false;
++    await pluginRequest('plugin.kb_onto.settings', {});
++    expect(mocks.rpc).toHaveBeenCalledWith('plugin.kb_onto.settings', {}, { timeoutMs: 70000 });
++    expect(mocks.fetch).not.toHaveBeenCalled();
++  });
++});

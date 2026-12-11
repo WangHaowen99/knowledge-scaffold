@@ -1,6 +1,7 @@
 import { Check, Database, MoreHorizontal, Plus, Search, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import FilesTab from './FilesTab';
+import { DocumentListCache } from './documentListCache';
 import KbTree from './KbTree';
 import { useKbSnapshot } from './useKbSnapshot';
 import { parseKbRoute, resolveKbRoute, type KbRoute } from './route';
@@ -13,7 +14,7 @@ import ParserSettings from './ParserSettings';
 import SettingsTab, { useConfigDraft } from './SettingsTab';
 import WikiTab, { forgetWiki } from './WikiTab';
 import { JobsTab, useJobs } from './jobs';
-import { ancestors, findFolder, hitFolders, normFolder, type FolderNode } from './folders';
+import { ancestors, buildTree, findFolder, hitFolders, normFolder, type FolderNode } from './folders';
 import { UploadMenu, UploadTray, useUploader } from './uploader';
 import { KbScopeContext, declaredActions, declaredViews, has, nativeConfig, offers, useBackends, type ActionDecl, type BackendInfo } from './backend';
 import { useConfigMeta } from './meta';
@@ -285,6 +286,7 @@ function KbMoreMenu({ actions, kbId, onDone }: { actions: ActionDecl[]; kbId: st
 }
 
 function Shell() {
+  const [documentPages] = useState(() => new DocumentListCache());
   const notify = useToast();
   const confirm = useConfirm();
   const [kbs, setKbs] = useState<KnowledgeBase[] | null>(null);
@@ -407,16 +409,10 @@ function Shell() {
   const kbActions = declaredActions(backend, kb, 'kb');
   const kbViews = declaredViews(backend, kb, 'kb');
   const jobs = useJobs(kb, loadKbs);
-  const node = folder ? findFolder(folders.tree, folder) : null;
   const available = (t: Tab) =>
     t === 'wiki' ? has(kb, 'wiki.read') : t === 'jobs' ? offers(kb, 'jobs') : t.startsWith('view:') ? kbViews.some((v) => `view:${v.id}` === t) : true;
   const shownTab: Tab = available(tab) ? tab : 'files';
   const scope = useMemo(() => (kb ? { kb, backend, refreshJobs: jobs.refresh } : null), [kb, backend, jobs.refresh]);
-
-  // a folder that went away (deleted, emptied) leaves the page on the knowledge base's top level
-  useEffect(() => {
-    if (folder && folders.loaded && !node) setFolder('');
-  }, [folder, folders.loaded, node]);
 
   const refreshAll = useCallback(() => {
     setReloadKey((k) => k + 1);
@@ -424,6 +420,12 @@ function Shell() {
     void folders.reload();
   }, [loadKbs, folders.reload]);
   const uploader = useUploader(kb, refreshAll);
+  const tree = folders.available && uploader.uploads.length ? buildTree(folders.items, uploader.uploads) : folders.tree;
+  const node = folder ? findFolder(tree, folder) : null;
+  // A folder being uploaded exists in the tree before its first document reaches the backend.
+  useEffect(() => {
+    if (folder && folders.loaded && !node) setFolder('');
+  }, [folder, folders.loaded, node]);
 
   const leaveSearch = () => {
     setSearchText('');
@@ -512,7 +514,7 @@ function Shell() {
         kbs={kbs?.map((item) => item.id === kb?.id ? kb : item) ?? null}
         selectedKb={selected}
         folder={folder || null}
-        tree={folders.tree}
+        tree={tree}
         manyBackends={manyBackends}
         connected={connected}
         unavailable={unavailable}
@@ -615,9 +617,11 @@ function Shell() {
                     {shownTab === 'files' ? (
                       <FilesTab
                         key={kb.id}
+                        pages={documentPages}
                         kb={kb}
                         folder={folder}
-                        tree={folders.tree}
+                        tree={tree}
+                        uploads={uploader.uploads}
                         node={node}
                         foldersAvailable={folders.available}
                         openDoc={openDoc}

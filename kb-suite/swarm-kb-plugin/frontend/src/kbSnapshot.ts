@@ -11,6 +11,26 @@ export interface KbSnapshot {
   folders: FolderItem[];
 }
 
+/** Keep a bounded set of complete snapshots within one mounted user workspace. */
+export function kbSnapshotCache(limit = 12) {
+  const entries = new Map<string, KbSnapshot>();
+  return {
+    get(id: string): KbSnapshot | undefined {
+      const snapshot = entries.get(id);
+      if (snapshot) {
+        entries.delete(id);
+        entries.set(id, snapshot);
+      }
+      return snapshot;
+    },
+    set(snapshot: KbSnapshot): void {
+      entries.delete(snapshot.kb.id);
+      entries.set(snapshot.kb.id, snapshot);
+      while (entries.size > Math.max(1, limit)) entries.delete(entries.keys().next().value!);
+    },
+  };
+}
+
 /** Finished knowledge bases need fewer full overview/folder reads; active work stays responsive. */
 export function snapshotPollDelay(stats: Partial<KbStats> | undefined): number {
   return stats && ((stats.processing ?? 0) > 0 || (stats.queued ?? 0) > 0 || (stats.enriching ?? 0) > 0)
@@ -21,8 +41,12 @@ export function snapshotPollDelay(stats: Partial<KbStats> | undefined): number {
 export async function readKbSnapshot(
   readKb: () => Promise<KnowledgeBase>,
   readFolders?: () => Promise<FolderSnapshot>,
+  onFolders?: (folders: FolderSnapshot) => void,
 ): Promise<KbSnapshot> {
-  const [kb, folders] = await Promise.all([readKb(), readFolders?.()]);
+  const [kb, folders] = await Promise.all([readKb(), readFolders?.().then((value) => {
+    onFolders?.(value);
+    return value;
+  })]);
   return {
     kb: folders?.stats ? { ...kb, stats: { ...kb.stats, ...folders.stats } } : kb,
     folders: folders?.items ?? [],

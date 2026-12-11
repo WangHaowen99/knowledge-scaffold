@@ -1,0 +1,2467 @@
+diff --git a/jiuwenswarm/channels/web/frontend/package.json b/jiuwenswarm/channels/web/frontend/package.json
+index 86046be76..f8509b8c8 100644
+--- a/jiuwenswarm/channels/web/frontend/package.json
++++ b/jiuwenswarm/channels/web/frontend/package.json
+@@ -12,6 +12,9 @@
+     "test:editable-combobox": "esbuild src/components/SessionSidebar/EditableCombobox.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/editable-combobox/EditableCombobox.mjs && node --test tests/editableCombobox.test.mjs",
+     "test:ttse-work-mode": "node scripts/test-ttse-work-mode.mjs",
+     "test:plugin-replacement": "node --test tests/pluginReplacement.test.mjs",
++    "test:external-references": "esbuild src/features/externalReferences/referenceStore.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/external-references/referenceStore.mjs && node --test tests/externalReferences.test.mjs",
++    "test:application-plugin-outlets": "esbuild src/applicationPlugins/taskOutlets.tsx src/applicationPlugins/connectorTabRequest.ts --bundle --packages=external --platform=node --format=esm --jsx=automatic --outdir=node_modules/.cache/application-plugin-outlets --out-extension:.js=.mjs && node --test tests/applicationPluginTaskOutlets.test.mjs",
++    "test:application-plugin-pages": "node scripts/build-application-pages.mjs && node --test tests/applicationPluginPages.test.mjs",
+     "test:multimodal-model-dialog": "node --test tests/multimodalModelDialog.test.mjs",
+     "test:free-model-quota-description": "node --test tests/freeModelsQuotaDescription.test.mjs",
+     "test:multimodal-settings": "esbuild src/features/settings/services/multimodalSettings.ts src/features/settings/services/SettingsSaveQueue.ts src/components/form/core/FormStore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/multimodal-settings && node --test tests/multimodalSettings.test.mjs tests/multimodalSelect.test.mjs tests/multimodalSaving.test.mjs",
+@@ -211,7 +214,7 @@
+     "test:heartbeat-status-text": "tsc src/components/HeartbeatPanel/heartbeatStatusText.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/heartbeat-status-text --skipLibCheck --noEmitOnError && node --test tests/heartbeatStatusText.test.mjs",
+     "test:heartbeat-automation": "tsc src/utils/heartbeatAutomation.ts --target ES2020 --module ES2020 --moduleResolution Bundler --rootDir src --outDir node_modules/.cache/heartbeat-automation --skipLibCheck --noEmitOnError && node --test tests/heartbeatAutomation.test.mjs",
+     "test:cross-session-message": "esbuild src/utils/crossSessionMessage.ts src/features/historyRestore.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/cross-session-message --define:import.meta.env.DEV=false && node --test tests/crossSessionMessage.test.mjs",
+-    "test:agent-management": "esbuild src/features/agentManagement/accessDenied.ts src/features/agentManagement/adapter.ts src/features/agentManagement/installOutcome.ts src/features/agentManagement/pendingInstallQueue.ts src/features/agentManagement/port.ts src/features/agentManagement/selection.ts src/features/agentManagement/state.ts src/features/agentManagement/tagOptions.ts src/features/agentManagement/upload.ts src/features/agentManagement/viewModel.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/agent-management && node tests/buildAgentManagementLayout.mjs && node --test tests/agentManagement.test.mjs tests/agentManagementLayout.test.mjs",
++    "test:agent-management": "esbuild src/features/agentManagement/accessDenied.ts src/features/agentManagement/adapter.ts src/features/agentManagement/installOutcome.ts src/features/agentManagement/pendingInstallQueue.ts src/features/agentManagement/port.ts src/features/agentManagement/selection.ts src/features/agentManagement/state.ts src/features/agentManagement/tagOptions.ts src/features/agentManagement/upload.ts src/features/agentManagement/viewModel.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/agent-management && node tests/buildAgentManagementLayout.mjs && node --test tests/agentManagement.test.mjs tests/agentManagementLayout.test.mjs tests/mixedExpertEngines.test.mjs",
+     "test:agent-group-runtime-selection": "node --test tests/agentGroupRuntimeSelection.test.mjs",
+     "test:agent-group-management": "esbuild src/features/agentManagement/adapter.ts src/features/agentManagement/port.ts src/features/agentManagement/tagOptions.ts src/features/agentManagement/upload.ts src/features/agentManagement/viewModel.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/agent-group-management && node --test tests/agentGroupManagement.test.mjs",
+     "test:agent-group-reinstall": "node --test tests/agentGroupReinstall.test.mjs",
+@@ -302,6 +305,7 @@
+     "test:themed-overlay-panels": "node --test tests/themedPanels.test.mjs",
+     "test:market-visual-contract": "esbuild src/components/marketplace/MarketplaceSurface.tsx src/components/marketplace/CatalogCacheNotice.tsx src/components/ConnectorMarket/MarketCard.tsx src/components/ui/Toast/Toast.tsx --bundle --splitting --packages=external --platform=node --format=esm --outdir=node_modules/.cache/market-visual-contract --define:import.meta.env.DEV=false --loader:.css=empty --loader:.svg=dataurl --loader:.png=dataurl && node --test tests/marketVisualContract.test.mjs",
+     "test:model-reasoning": "esbuild src/features/settings/modules/models/modelReasoning.ts src/features/settings/modules/models/modelAdapters.ts src/features/settings/modules/models/modelValidation.ts --bundle --platform=node --format=esm --outdir=node_modules/.cache/model-reasoning && node --test tests/modelReasoning.test.mjs",
++    "test:engine-persona": "esbuild tests/fixtures/enginePersonaSelection.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/engine-persona/selection.mjs --define:import.meta.env={} && node --test tests/enginePersonaSelection.test.mjs",
+     "test:agent-avatar": "esbuild src/features/agentIdentity.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/agent-identity/agentIdentity.mjs && esbuild src/stores/agentCatalogStore.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/agent-catalog-store/agentCatalogStore.mjs && esbuild src/stores/sessionStore.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/agent-selection/sessionStore.mjs --define:import.meta.env={} && esbuild src/components/AgentAvatar/index.tsx --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/agent-avatar/AgentAvatar.mjs --loader:.svg=dataurl --loader:.png=dataurl --define:import.meta.env={} && node --test tests/agentIdentity.test.mjs tests/agentCatalogStore.test.mjs tests/agentSelectionIntent.test.mjs tests/agentAvatar.test.mjs tests/turnElapsedAvatar.test.mjs tests/toolGroupAvatar.test.mjs",
+     "test:trajectory-projector": "esbuild src/features/trajectory/projector/otel-trajectory-projector.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/trajectory-projector/projector.mjs && esbuild src/features/trajectory/semconv/gen-ai-semconv.generated.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/trajectory-projector/gen-ai-semconv.mjs && node --test tests/trajectoryProjector.test.mjs tests/trajectoryV2Vectors.test.mjs",
+     "test:trajectory-timeline": "esbuild src/features/trajectory/trajectory/timeline.ts --bundle --packages=external --platform=node --format=esm --outfile=node_modules/.cache/trajectory-timeline/timeline.mjs && node --test tests/trajectoryTimeline.test.mjs",
+diff --git a/jiuwenswarm/channels/web/frontend/src/App.tsx b/jiuwenswarm/channels/web/frontend/src/App.tsx
+index 7d71b2c9f..fd6a44cc4 100644
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -281,7 +281,8 @@ import { setMcpAppMessageHandler } from './features/mcpApps/mcpAppContext';
+ import { executeDesktopSave } from './utils/desktopSave';
+ import { restoreSessionEquipment } from './utils/enabledExtensions';
+ import { generateUuidV4 } from './utils/uuid';
+-import { ApplicationPluginOutlet } from './applicationPlugins/ApplicationPluginOutlet';
++import { ApplicationPluginPages, applicationPluginBeforeFirstMessage } from './applicationPlugins/ApplicationPluginOutlet';
++import { sessionAgentTemplateName } from './applicationPlugins/sessionAgent';
+ import { enabledApplicationPlugins } from './applicationPlugins/manifest';
+ import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
+ import type { ApplicationPluginNavKey } from './applicationPlugins/types';
+@@ -973,6 +974,8 @@ function AppContent({
+   const historyRevealTargetRef = useRef(new Map<string, number>());
+   const creatingSessionRef = useRef(false);
+   const [startingFirstConversation, setStartingFirstConversation] = useState(false);
++  // conversations an application plugin created before their first message: named after that message
++  const untitledPluginSessionsRef = useRef(new Set<string>());
+   const pendingAppEditsRef = useRef(new Map<string, Promise<Session>>());
+   const appEditTokensRef = useRef(new Map<string, string>());
+   const [appEditSessionToReveal, setAppEditSessionToReveal] = useState<string | null>(null);
+@@ -1766,7 +1769,9 @@ function AppContent({
+     return watchCronRunUpdates(() => useCronStore.getState().clearUnconfirmedRuns());
+   }, [isConnected]);
+   const applicationPlugins = applicationPluginState.plugins;
+-  const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins);
++  const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins).filter(
++    (plugin) => !isEnterprise() || plugin.plugin_id === 'kb-manager' || plugin.plugin_id === 'da-analyst',
++  );
+   const settingsRequest = useMemo(() => resolveSettingsRequest(request), [request, resolveSettingsRequest]);
+   // Plugin settings menus are loaded once the connection is ready and kept for the whole page, so Settings
+   // shows them at once, on the first visit and after switching back from another page (#7257).
+@@ -4342,7 +4347,8 @@ function AppContent({
+     useSessionStore.getState().setAgentSelectionIntent(NEW_CONVERSATION_ID, { kind: 'select', id: agentId });
+   }, [enterNewConversation]);
+ 
+-  const ensureApplicationPluginSession = useCallback(async (initialTitle = 'Application conversation') => {
++  const ensureApplicationPluginSession = useCallback(async (givenTitle?: string) => {
++    const initialTitle = givenTitle ?? 'Application conversation';
+     const currentSessionId = sessionIdRef.current;
+     if (!currentSessionId) return null;
+     if (currentSessionId !== NEW_CONVERSATION_ID) return currentSessionId;
+@@ -4474,6 +4480,7 @@ function AppContent({
+       useWorkspaceStore.getState().upsertSession(createdSession, { isNew: true });
+       sessionIdsCreatedInThisPageRef.current.add(newSid);
+       pendingTeamPanelPromotionRef.current = runtimeSettings.mode === 'team' ? newSid : null;
++      if (givenTitle === undefined) untitledPluginSessionsRef.current.add(newSid);
+       useChatStore.getState().setProcessing(NEW_CONVERSATION_ID, false);
+       useChatStore.getState().setProcessing(newSid, false);
+       adoptConversationPanelState(newSid);
+@@ -4780,6 +4787,11 @@ function AppContent({
+           queueOrAddGoalObjectiveMessage(newSid, messageContent);
+           setGoalObjective(newSid, messageContent);
+         } else {
++          // what a plugin's composer picked for this conversation is stored before the agent reads it
++          await applicationPluginBeforeFirstMessage({
++            sessionId: newSid,
++            agentTemplateName: sessionAgentTemplateName(useSessionStore.getState(), newSid),
++          });
+           chatSent = await sendMessage(messageContent, newSid, mediaItems, undefined, provenance);
+           if (chatSent !== true) {
+             restoreUnsentInput(newSid, messageContent);
+@@ -4813,6 +4825,12 @@ function AppContent({
+     disposeInFlightHistoryHandles(currentSessionId);
+     const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+     if (sent === true) {
++      if (untitledPluginSessionsRef.current.delete(currentSessionId)) {
++        // as a conversation started from the composer is: titled with its first message
++        void useWorkspaceStore.getState()
++          .renameSession(currentSessionId, createConversationTitle(content).slice(0, 100))
++          .catch((error) => console.warn('Failed to title the conversation after its first message:', error));
++      }
+       const sessionState = useSessionStore.getState();
+       const session =
+         sessionState.currentSession?.session_id === currentSessionId
+@@ -5245,12 +5263,16 @@ function AppContent({
+       const sourceMode = sourceSession?.mode ?? sourceRuntime?.mode ?? mode;
+       const equipmentOverride: {
+         agent_template_name?: string;
++        runtime_agent_template_name?: string;
+         plugin_names?: string[];
+         mcp?: string[];
+         preset_mcp_applied?: string[];
+       } = {};
+       if (sourceRuntime?.agentSelectionIntent.kind === 'select') {
+         equipmentOverride.agent_template_name = sourceRuntime.agentSelectionIntent.id;
++        if (sourceRuntime.agentSelectionIntent.runtimeTemplateId) {
++          equipmentOverride.runtime_agent_template_name = sourceRuntime.agentSelectionIntent.runtimeTemplateId;
++        }
+       } else if (sourceRuntime?.agentSelectionIntent.kind === 'clear') {
+         equipmentOverride.agent_template_name = '';
+       }
+@@ -5841,9 +5863,6 @@ function AppContent({
+   const showConversationNotFound = route.kind === 'not-found' || routeSessionMissing;
+ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFound && !shouldFullscreen;
+   const composerFocusKey = showConversationNotFound ? null : `${sessionId}:${composerFocusNonce}`;
+-  const activeApplicationPlugin = visibleApplicationPlugins.find(
+-    (plugin) => plugin.nav_key === activeNav,
+-  );
+   const isExportingShare = exportingShareSessionIds.has(sessionId);
+ 
+   useEffect(() => {
+@@ -6040,7 +6059,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
+         onNewSession={handleNewSession}
+         showNewSession={false}
+         hiddenNavItems={hiddenNavItems}
+-        applicationPlugins={isEnterprise() ? [] : visibleApplicationPlugins}
++        applicationPlugins={visibleApplicationPlugins}
+         onNavItemHover={(key) => {
+           const target = (
+             key === 'chat' ||
+@@ -6532,11 +6551,7 @@ const showWorkspaceDivider = effectiveTeamAreaExpanded && !showConversationNotFo
+             />
+           </div>
+         )}
+-        {activeApplicationPlugin && (
+-          <div className="app-section">
+-            <ApplicationPluginOutlet contribution={activeApplicationPlugin} />
+-          </div>
+-        )}
++        <ApplicationPluginPages plugins={visibleApplicationPlugins} activeNav={activeNav} />
+         {/* 任务功能区的右侧页面：会话列表保留在左，插件页面进入工作区；菜单主页面仍为独立整页 */}
+         {webUIPageSection && webUIPage?.slotId === 'task.function.main' ? (
+           <div
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+index 1e7c4fdbb..de44ab2cf 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -1,17 +1,36 @@
+-import type { ComponentType } from 'react';
++import { useEffect, useState, type ComponentType, type FunctionComponent, type ReactNode } from 'react';
+ 
+ import type {
++  ApplicationPluginAgentContext,
++  ApplicationPluginConnectorTab,
+   ApplicationPluginContribution,
++  ApplicationPluginFirstMessageContext,
+   ApplicationPluginSettingsProps,
++  ApplicationPluginTaskInputAboveProps,
+   ApplicationPluginTaskInputActionProps,
++  ApplicationPluginTaskInputChipsProps,
++  ApplicationPluginTaskInputHidden,
++  ApplicationPluginTaskInputToolbarProps,
+   ApplicationPluginTaskRuntimeProps,
++  ApplicationPluginTaskWelcome,
+ } from './types';
++import {
++  collectTaskOutlets,
++  firstAnswer,
++  mergeTaskInputHidden,
++  pluginCodeBlockRenderer,
++  renderPluginComponents,
++  runBeforeFirstMessage,
++  type TaskOutletModule,
++  type TaskOutlets,
++} from './taskOutlets';
+ import './applicationPlugins.css';
+ 
+-type BundledPluginModule = {
++type BundledPluginModule = TaskOutletModule & {
+   applicationPluginBeforeChatSend?: (sessionId: string) => Promise<void>;
+   applicationPluginId?: string;
+   applicationPluginSettings?: ComponentType<ApplicationPluginSettingsProps>;
++  applicationPluginAgentSettings?: ComponentType;
+   applicationPluginTaskInputAction?: ComponentType<ApplicationPluginTaskInputActionProps>;
+   applicationPluginTaskRuntime?: ComponentType<ApplicationPluginTaskRuntimeProps>;
+   default?: ComponentType;
+@@ -44,12 +63,83 @@ for (const module of Object.values(bundledModules)) {
+   }
+ }
+ 
++// Task page outlets are collected on first use, not at import: a plugin module may import host
++// modules that import this one, and its exports are complete only once every module has loaded.
++let taskOutlets: TaskOutlets | undefined;
++function outlets(): TaskOutlets {
++  taskOutlets ??= collectTaskOutlets(Object.values(bundledModules));
++  return taskOutlets;
++}
++const codeBlockRenderers = new Map<string, FunctionComponent<{ code: string; complete: boolean }>>();
++
++/** Between the title and the composer (welcome page and conversation); nothing without plugins. */
++export function ApplicationPluginTaskInputAbove(props: ApplicationPluginTaskInputAboveProps) {
++  return renderPluginComponents(outlets().inputAbove, props);
++}
++
++/** On the composer toolbar after the "+" menu; nothing without plugins. */
++export function ApplicationPluginTaskInputToolbar(props: ApplicationPluginTaskInputToolbarProps) {
++  return renderPluginComponents(outlets().inputToolbar, props);
++}
++
++/** Inside the composer above the text (picked items as chips); nothing without plugins. */
++export function ApplicationPluginTaskInputChips(props: ApplicationPluginTaskInputChipsProps) {
++  return renderPluginComponents(outlets().inputChips, props);
++}
++
++/** Host composer controls to hide for this expert; all false without plugins. */
++export function applicationPluginTaskInputHidden(
++  ctx: ApplicationPluginAgentContext,
++): Required<ApplicationPluginTaskInputHidden> {
++  return mergeTaskInputHidden(outlets().inputHide, ctx);
++}
++
++/** Welcome page overrides for this expert; undefined keeps the host's page. */
++export function applicationPluginTaskWelcome(ctx: ApplicationPluginAgentContext): ApplicationPluginTaskWelcome | undefined {
++  return firstAnswer(outlets().welcome, ctx);
++}
++
++/** A plugin's renderer for a fenced code block language, adapted to the Markdown renderer; undefined when none. */
++export function applicationPluginCodeBlock(language: string): FunctionComponent<{ code: string; complete: boolean }> | undefined {
++  const name = language.trim().toLowerCase();
++  const cached = codeBlockRenderers.get(name);
++  if (cached) return cached;
++  const Renderer = outlets().codeBlocks.get(name);
++  if (!Renderer) return undefined;
++  const adapted = pluginCodeBlockRenderer(name, Renderer);
++  codeBlockRenderers.set(name, adapted);
++  return adapted;
++}
++
++/** Tabs plugins add to Extensions › Connector market. */
++export function applicationPluginConnectorTabs(): readonly ApplicationPluginConnectorTab[] {
++  return outlets().connectorTabs;
++}
++
++/** Waits (bounded) for the plugins that store something for a new conversation before its first message. */
++export function applicationPluginBeforeFirstMessage(ctx: ApplicationPluginFirstMessageContext): Promise<void> {
++  return runBeforeFirstMessage(outlets().beforeFirstMessage, ctx);
++}
++
++/** The icon a plugin shows before a task in the task list; undefined keeps the row as it is. */
++export function applicationPluginSessionIcon(ctx: ApplicationPluginAgentContext): ReactNode | undefined {
++  return firstAnswer(outlets().sessionIcon, ctx);
++}
++
+ export function applicationPluginSettingsComponent(
+   pluginId: string,
+ ): ComponentType<ApplicationPluginSettingsProps> | undefined {
+   return bundledSettingsComponents.get(pluginId);
+ }
+ 
++/** Deployment settings supplied by a bundled application plugin. */
++export function ApplicationPluginAgentSettings() {
++  return Object.values(bundledModules).map((module, index) => {
++    const Component = module.applicationPluginAgentSettings;
++    return Component ? <Component key={module.applicationPluginId || index} /> : null;
++  });
++}
++
+ export function ApplicationPluginTaskInputActions(props: ApplicationPluginTaskInputActionProps) {
+   return bundledTaskInputActions.reduceRight(
+     (fallback, Action) => <Action {...props} fallback={fallback} />,
+@@ -87,3 +177,17 @@ export function ApplicationPluginOutlet({ contribution }: { contribution: Applic
+   const Component = bundledComponents.get(contribution.plugin_id);
+   return Component ? <Component /> : null;
+ }
++
++/** Prepare iframe pages at discovery, and retain visited bundled pages across navigation. */
++export function ApplicationPluginPages({ plugins, activeNav }: { plugins: ApplicationPluginContribution[]; activeNav: string }) {
++  const [visited, setVisited] = useState<Set<string>>(() => new Set());
++  useEffect(() => {
++    if (!plugins.some((plugin) => plugin.nav_key === activeNav)) return;
++    setVisited((current) => current.has(activeNav) ? current : new Set(current).add(activeNav));
++  }, [plugins, activeNav]);
++  return plugins.filter((plugin) => plugin.render_mode === 'iframe' || visited.has(plugin.nav_key) || plugin.nav_key === activeNav).map((plugin) => (
++    <div key={plugin.nav_key} className="app-section" style={{ display: plugin.nav_key === activeNav ? undefined : 'none' }}>
++      <ApplicationPluginOutlet contribution={plugin} />
++    </div>
++  ));
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
+index dbb9436ab..24c0a50af 100644
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/types.ts
+@@ -1,4 +1,4 @@
+-import type { ReactNode } from 'react';
++import type { ComponentType, ReactNode } from 'react';
+ import type { FileDownloadItem, ToolCall, ToolResult } from '../types';
+ 
+ export type ApplicationPluginNavKey = `app:${string}`;
+@@ -57,3 +57,62 @@ export interface ApplicationPluginTaskRuntimeProps {
+   onToolResult: (sessionId: string, toolResult: ToolResult, updatedAt?: string) => void;
+   onFileItems: (sessionId: string, files: FileDownloadItem[], timestampIso?: string) => void;
+ }
++
++/** Which expert a task session runs on; undefined for the native agent (Jiuwen). */
++/** A conversation just created from the composer, before its first message is sent. */
++export interface ApplicationPluginFirstMessageContext {
++  sessionId: string;
++  agentTemplateName?: string;
++}
++
++export interface ApplicationPluginAgentContext {
++  agentTemplateName?: string;
++}
++
++/** Between the title and the composer, on the welcome page and in a conversation. */
++export interface ApplicationPluginTaskInputAboveProps {
++  sessionId?: string;
++  hasHistory: boolean;
++  ensureSession: () => Promise<string>;
++}
++
++/** Inside the composer, above the text: chips for what the user picked; render nothing when there is none. */
++export interface ApplicationPluginTaskInputChipsProps {
++  sessionId?: string;
++  agentTemplateName?: string;
++}
++
++/** On the composer toolbar, after the "+" menu. */
++export interface ApplicationPluginTaskInputToolbarProps {
++  sessionId?: string;
++  agentTemplateName?: string;
++  ensureSession: () => Promise<string>;
++}
++
++/** Host composer controls a plugin hides for the current expert. */
++export interface ApplicationPluginTaskInputHidden {
++  mode?: boolean;
++  permission?: boolean;
++  projectDir?: boolean;
++}
++
++/** Welcome page overrides for the current expert; a missing field keeps the host's. */
++export interface ApplicationPluginTaskWelcome {
++  title?: string;
++  placeholder?: string;
++  suggestions?: string[];
++}
++
++/** A fenced code block a plugin renders, picked by the block's language name. */
++export interface ApplicationPluginCodeBlockProps {
++  code: string;
++  language: string;
++  streaming?: boolean;
++}
++
++/** A tab a plugin adds to Extensions › Connector market. */
++export interface ApplicationPluginConnectorTab {
++  key: string;
++  label: string;
++  Component: ComponentType;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx
+index ba3f38db9..ed2c1b568 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentEditor.tsx
+@@ -235,9 +235,10 @@ export function AgentEditor({
+                     options={[
+                       { value: 'claudecode', label: 'Claude' },
+                       { value: 'codex', label: 'Codex' },
++                      { value: 'deepanalyze', label: 'DeepAnalyze' },
+                     ]}
+                     onChange={(value) =>
+-                      update({ externalHarnessProvider: value === 'codex' ? 'codex' : 'claudecode' })
++                      update({ externalHarnessProvider: value === 'deepanalyze' ? 'deepanalyze' : value === 'codex' ? 'codex' : 'claudecode' })
+                     }
+                   />
+                 </div>
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx
+index d575d8eb4..ad43bf3da 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupDetailPage.tsx
+@@ -10,6 +10,7 @@ import type {
+   RequestStatus,
+ } from '../../features/agentManagement';
+ import { AssetExportButton } from '../AssetTransfer/AssetExportButton';
++import { agentExecutionEngineLabel } from '../../features/agentManagement/port';
+ import { DefinitionFilePreview } from './DefinitionFilePreview';
+ import BackIcon from '../../assets/work-mode/arrow-left.svg?react';
+ import PromptSendIcon from '../../assets/agent-management/prompt-send.svg?react';
+@@ -285,6 +286,9 @@ export function AgentGroupDetailPage({
+                 </div>
+                 <div className="agent-group-member-card__identity">
+                   <strong title={member.displayName}>{member.displayName}</strong>
++                  <span className="text-[12px] text-text-muted" data-testid="agent-group-detail-member-engine" data-variant={member.id}>
++                    {t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(member) })}
++                  </span>
+                   {member.role === 'leader' ? (
+                     <span
+                       className="agent-group-member-card__badge"
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx
+index 08ea2fd2e..3809f802a 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupEditor.tsx
+@@ -10,6 +10,7 @@ import {
+   type RequestStatus,
+   type SkillOption,
+ } from '../../features/agentManagement';
++import { agentExecutionEngineLabel } from '../../features/agentManagement/port';
+ import { AGENT_DESCRIPTION_MAX_LENGTH, AGENT_NAME_MAX_LENGTH } from '../../features/agentManagement/limits';
+ import { AgentGroupMemberPicker } from './AgentGroupMemberPicker';
+ import { AgentTagPicker } from './AgentTagPicker';
+@@ -244,6 +245,9 @@ export function AgentGroupEditor({
+             defaultOpen={teamConfigOpen}
+             onToggle={() => setTeamConfigOpen((open) => !open)}
+           >
++            <p className="mb-3 text-[12px] text-text-muted" data-testid="agent-group-editor-engine-hint">
++              {t('agentManagement.group.engineHint')}
++            </p>
+             <div className="mb-4 space-y-3">
+               <div>
+                 <div className="mb-1.5 flex items-center justify-between text-[13px] font-medium text-text">
+@@ -266,6 +270,7 @@ export function AgentGroupEditor({
+                       testId="agent-group-editor-leader-card"
+                       avatar={{ name: selectedLeader.displayName, iconUrl: getAgentAvatarUrl(selectedLeader) }}
+                       title={selectedLeader.displayName}
++                      label={[t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(selectedLeader) })]}
+                       description={selectedLeader.description || t('agentManagement.unknownDescription')}
+                       actionsHover
+                       action={{
+@@ -301,6 +306,7 @@ export function AgentGroupEditor({
+                         variant={resolveAgentGroupSelectionId(agent)}
+                         avatar={{ name: agent.displayName, iconUrl: getAgentAvatarUrl(agent) }}
+                         title={agent.displayName}
++                        label={[t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(agent) })]}
+                         description={agent.description || t('agentManagement.unknownDescription')}
+                         actionsHover
+                         action={{
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx
+index 7f16c8970..d3d31d7ac 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/AgentGroupMemberPicker.tsx
+@@ -12,6 +12,7 @@ import {
+   type AgentCatalogItem,
+   type RequestStatus,
+ } from '../../features/agentManagement';
++import { agentExecutionEngineLabel } from '../../features/agentManagement/port';
+ import { PickerDrawer, PickerListRegion, PageCard, SelectedCount } from '../ui';
+ import type { PageCardDefaultButton } from '../ui';
+ 
+@@ -184,7 +185,7 @@ export function AgentGroupMemberPicker({
+                 testId: 'agent-group-member-picker-avatar',
+               }}
+               title={agent.displayName}
+-              label={categoryTags}
++              label={[t('agentManagement.group.engine', { engine: agentExecutionEngineLabel(agent) }), ...(categoryTags || [])]}
+               description={description}
+               defaultButton={defaultButton}
+               actionSlot={
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
+index 1c543001c..a8b9b419c 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/CatalogPage.tsx
+@@ -1,5 +1,4 @@
+ import { useCallback, useEffect, useRef, useState } from 'react';
+-import { isEnterprise } from '../../edition';
+ import { LoaderCircle } from 'lucide-react';
+ 
+ import { useTranslation } from 'react-i18next';
+@@ -176,7 +175,7 @@ export function CatalogPage({
+                 : t(isMine ? 'agentManagement.states.mineEmpty' : 'agentManagement.states.catalogEmpty')
+             }
+           >
+-            {isMine && !hasQuery && !isEnterprise() ? (
++            {isMine && !hasQuery ? (
+               <button
+                 type="button"
+                 className="h-[28px] w-[96px] rounded-full border border-[var(--color-button-border)] bg-card text-[12px] text-text"
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+index 729955882..2a707eddc 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AgentManagementPanel/index.tsx
+@@ -1,4 +1,5 @@
+ import { isEnterprise } from '../../edition';
++import { useEnterpriseContext } from '../../services/enterpriseContext';
+ import { InstallationFilterSelect, matchesInstallation, type InstallationFilter } from '../marketplace/InstallationFilterSelect';
+ import { CatalogCacheNotice } from '../marketplace/CatalogCacheNotice';
+ import { catalogAwaitingItems, scheduleCatalogRefresh, catalogScope, withCatalogCache, catalogCacheOf } from '../../features/catalogCache';
+@@ -121,7 +122,7 @@ function detailToDraft(detail: AgentDetail): AgentDraft {
+     .filter((tag) => !presetIds.has(tag.id) && !harnessTagLabels.has(tag.label) && !harnessTagLabels.has(tag.id))
+     .map((tag) => tag.label);
+   const provider = detail.runtime?.provider_name;
+-  const useExternalHarness = provider === 'claudecode' || provider === 'codex';
++  const useExternalHarness = provider === 'claudecode' || provider === 'codex' || provider === 'deepanalyze';
+   return {
+     id: detail.id,
+     name: detail.displayName,
+@@ -133,7 +134,7 @@ function detailToDraft(detail: AgentDetail): AgentDraft {
+     mcpRefs: useExternalHarness ? [] : detail.mcps.map((mcp) => mcp.id),
+     suggestedPrompts: detail.suggestedPrompts,
+     useExternalHarness,
+-    externalHarnessProvider: provider === 'codex' ? 'codex' : 'claudecode',
++    externalHarnessProvider: provider === 'deepanalyze' ? 'deepanalyze' : provider === 'codex' ? 'codex' : 'claudecode',
+   };
+ }
+ 
+@@ -191,7 +192,7 @@ function getFriendlyErrorMessage(
+   if (/^agent_group package (?:missing\/corrupt manifest\.json|wrong package_type|conflict):/i.test(normalizedMessage)) {
+     return translate('agentManagement.group.states.definitionUnavailable');
+   }
+-  if (/^(?:agent_group manifest|AgentGroup|AgentTemplate|agent directory not found:|shared skill |failed to extract archive|archive )/i.test(normalizedMessage)) {
++  if (/^(?:agent_group manifest|invalid agent name in agent_group manifest:|duplicate agent name in agent_group manifest:|AgentGroup|AgentTemplate|agent directory not found:|shared skill |failed to extract archive|archive )/i.test(normalizedMessage)) {
+     return translate('agentManagement.group.states.packageValidationError', { reason: normalizedMessage });
+   }
+   if (/^(?:missing or invalid leaderId|missing or invalid memberIds|invalid memberId|leaderId must not appear|duplicate memberId|memberId 'leader')/i.test(normalizedMessage)) {
+@@ -1487,6 +1488,7 @@ export function AgentManagementPanel({
+     />
+   ) : null;
+ 
++  const enterpriseContext = useEnterpriseContext();
+   const isMine = view === 'mine';
+   const isGroupView = view === 'teams' || (isMine && mineKind === 'group');
+   const panelViewClass = view === 'detail' || view === 'group-detail'
+@@ -1581,7 +1583,7 @@ export function AgentManagementPanel({
+                 }}
+                 placeholder={t(view === 'teams' ? 'agentManagement.searchTeams' : isGroupView || isMine ? 'common.searchName' : 'agentManagement.searchCatalog')}
+               />
+-              {isMine && !isEnterprise() ? (
++              {isMine && (!isEnterprise() || enterpriseContext?.selected?.user_id === enterpriseContext?.user.user_id && Boolean(enterpriseContext?.user.user_id)) ? (
+                 <div className="agent-management-create-menu" data-testid="agent-management-create-menu">
+                   <button
+                     type="button"
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
+index b36b256da..761391b71 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ChatPanel.css
+@@ -5555,3 +5555,47 @@
+   white-space: pre-wrap;
+   overflow-wrap: anywhere;
+ }
++
++/* Floating scroll-to-bottom button anchored just above the composer */
++.chat-scroll-to-bottom-wrap {
++  position: absolute;
++  left: 0;
++  right: 0;
++  top: -46px;
++  display: flex;
++  justify-content: center;
++  pointer-events: none;
++  z-index: 12;
++}
++
++.chat-scroll-to-bottom-btn {
++  pointer-events: auto;
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  width: 34px;
++  height: 34px;
++  border-radius: 999px;
++  border: 1px solid var(--color-chat-composer-border, var(--color-border-default));
++  background: var(--color-chat-composer-surface, var(--color-surface-elevated, #ffffff));
++  color: var(--color-text-secondary);
++  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
++  cursor: pointer;
++  transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
++}
++
++.chat-scroll-to-bottom-btn:hover {
++  background: var(--color-surface-hover, var(--color-action-secondary));
++  color: var(--color-text-primary);
++  transform: translateY(-1px);
++  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
++}
++
++.chat-scroll-to-bottom-btn:active {
++  transform: translateY(0);
++}
++
++.chat-scroll-to-bottom-btn:focus-visible {
++  outline: 2px solid var(--color-action-primary);
++  outline-offset: 2px;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
+index 1dde2fd5a..cb293d5ca 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/ExtensionPickerPanel.tsx
+@@ -6,6 +6,8 @@ import { useChatStore, useSessionStore } from '../../stores';
+ import { useConnectorStore } from '../../stores/connectorStore';
+ import { usePluginPackageStore } from '../../stores/pluginPackageStore';
+ import { useWorkspaceStore } from '../../stores/workspaceStore';
++import { useAgentCatalogStore } from '../../stores/agentCatalogStore';
++import { isExternalHarnessCatalogItem } from '../../features/agentManagement/port';
+ import { localizedText } from '../../types/pluginPackage';
+ import type { ConnectorConnectResponse } from '../../types/connector';
+ import { getSkillAvatar } from '../../utils/skillAvatar';
+@@ -58,6 +60,26 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+   const enterprise = isEnterprise();
+   const activeSessionId = useChatStore((s) => s.activeSessionId);
+   const workMode = useWorkspaceStore((s) => s.workMode);
++  const activeSession = useSessionStore((s) =>
++    s.currentSession?.session_id === activeSessionId
++      ? s.currentSession
++      : s.sessions.find((item) => item.session_id === activeSessionId) ?? null,
++  );
++  const agentSelectionIntent = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.agentSelectionIntent);
++  const agentCatalog = useAgentCatalogStore((s) => s.catalog ?? []);
++  const activeEngineTemplateId = agentSelectionIntent?.kind === 'select'
++    ? (agentSelectionIntent.runtimeTemplateId || agentSelectionIntent.id)
++    : agentSelectionIntent?.kind === 'clear'
++      ? ''
++      : (activeSession?.session_equipment?.runtime_agent_template_name
++        || activeSession?.session_equipment?.agent_template_name || '');
++  const isExternalEngineActive = useMemo(() => {
++    if (!activeEngineTemplateId) return false;
++    const matched = agentCatalog.find(
++      (item) => item.id === activeEngineTemplateId || item.runtimePackageName === activeEngineTemplateId,
++    );
++    return Boolean(matched && isExternalHarnessCatalogItem(matched));
++  }, [activeEngineTemplateId, agentCatalog]);
+   const enabledPlugins = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.enabledPlugins ?? []);
+   const draftMode = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.mode);
+   const draftDisabledPlugins = useSessionStore((s) => s.runtimes[NEW_CONVERSATION_ID]?.draftDisabledPlugins);
+@@ -379,10 +401,16 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+             const avatar = getSkillAvatar(label);
+             const installed = installedMap[marketplaceId];
+             const linked = (pluginConnectionStateMap[marketplaceId] ?? 'disconnected') === 'connected';
+-            const selectedByDefault = showDefaultSelection && pkg.defaultEnabled === true && pkg.installed
++            const nativeOnlyForExternal = isExternalEngineActive && pkg.externalCompatibility === 'native_only';
++            const selectedByDefault = !nativeOnlyForExternal && showDefaultSelection && pkg.defaultEnabled === true && pkg.installed
+               && pkg.connectionState === 'connected' && !draftDisabledPlugins?.includes(sessionPluginName);
+-            const isEnabled = !isPluginBlockedInWorkMode(sessionPluginName, workMode)
++            const isEnabled = !nativeOnlyForExternal && !isPluginBlockedInWorkMode(sessionPluginName, workMode)
+               && (enabledPlugins.includes(sessionPluginName) || selectedByDefault);
++            const nativeOnlyTip = nativeOnlyForExternal
++              ? (i18n.language?.startsWith('en')
++                ? 'Contains native-only tools/rails and is unavailable on third-party engines'
++                : '该插件包含原生专属工具/钩子，暂不支持当前三方执行引擎')
++              : undefined;
+             const isConnectingThis =
+               connectingPluginIdRef.current === marketplaceId &&
+               (pluginInstallFlow.active || pluginReconnectFlow.active);
+@@ -405,7 +433,12 @@ export function ExtensionPickerPanel({ onClose, panelRef, direction, teamMemoryO
+                 {busy ? (
+                   <Loader2 className="chat-extension-picker__spinner" size={16} />
+                 ) : installed && linked ? (
+-                  <Switch checked={isEnabled} onChange={() => handleTogglePlugin(sessionPluginName, isEnabled)} />
++                  <Switch
++                    checked={isEnabled}
++                    disabled={nativeOnlyForExternal}
++                    title={nativeOnlyTip}
++                    onChange={() => handleTogglePlugin(sessionPluginName, isEnabled)}
++                  />
+                 ) : installed ? (
+                   <ConnectButton
+                     label={t('chat.extensionConnect')}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+index 171e387e4..31f61f83f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+@@ -1,4 +1,5 @@
+ 
++import { isMixedEngineGroup } from '../../features/agentManagement/port';
+ import { isEnterprise } from '../../edition';
+ import {
+   PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
+@@ -255,7 +256,13 @@ import { useTaskAsrEnabled } from '../../features/taskAsr/featureFlag';
+ import { allowsInPlaceModeSwitch } from '../../features/sessionMode/inPlaceModeSwitch';
+ import { isPromptSubmitInFlight, promptWaitsForModeSwitch } from '../../features/sessionMode/modeSwitchGate';
+ import { getWebTransport } from '../../utils/env';
+-import { ApplicationPluginTaskInputActions } from '../../applicationPlugins/ApplicationPluginOutlet';
++import {
++  ApplicationPluginTaskInputActions,
++  ApplicationPluginTaskInputChips,
++  ApplicationPluginTaskInputToolbar,
++  applicationPluginTaskInputHidden,
++} from '../../applicationPlugins/ApplicationPluginOutlet';
++import { useSessionAgentTemplateName } from '../../applicationPlugins/sessionAgent';
+ 
+ /** 输入栏下拉所需的最小技能数据结构（与 SkillPanel 中的 SkillItem 保持一致） */
+ type InputAreaSkillItem = {
+@@ -1082,11 +1089,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+     const intent = runtime.agentSelectionIntent;
+     return intent?.kind === 'select' ? intent.id : null;
+   });
++  const selectedRuntimeTemplateId = useSessionStore((s) => {
++    const runtime = s.runtimes[activeSessionId ?? ''];
++    const intent = runtime?.agentSelectionIntent;
++    return runtime?.mode === 'agent' && intent?.kind === 'select' ? intent.runtimeTemplateId : undefined;
++  });
+   const setAgentSelectionIntent = useSessionStore((s) => s.setAgentSelectionIntent);
+   const setAgentGroupSelectionIntent = useSessionStore((s) => s.setAgentGroupSelectionIntent);
+   const clearAgentGroupSelectionIntent = useSessionStore((s) => s.clearAgentGroupSelectionIntent);
+   const clearSelectedSkills = useSessionStore((s) => s.clearSelectedSkills);
+   const selectedAgent = agentOptions.find((item) => isSameAgentOption(item, selectedAgentId)) ?? null;
++  const selectedRuntimeAgent = agentOptions.find((item) => isSameAgentOption(item, selectedRuntimeTemplateId ?? null)) ?? null;
+   const installedAgentOptions = useMemo(
+     () =>
+       agentOptions.filter((item) => item.installed && item.connectionState === 'connected' && item.enabled !== false),
+@@ -1182,7 +1195,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+           (selectedItem.enabled === false ||
+             (selectedItem.connectionState !== 'connected' && selectedItem.connectionState !== 'connecting'))
+         ) {
+-          setAgentSelectionIntent(activeSessionId, { kind: 'clear' });
++          setAgentSelectionIntent(activeSessionId, selectedRuntimeTemplateId
++            ? { kind: 'select', id: selectedRuntimeTemplateId }
++            : { kind: 'clear' });
+         }
+         setAgentOptions(items);
+         seedAgentCatalog(items);
+@@ -1198,7 +1213,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+     return () => {
+       cancelled = true;
+     };
+-  }, [activeSessionId, agentManagementClient, agentPickerOpen, pickerTab, selectedAgentId]);
++  }, [activeSessionId, agentManagementClient, agentPickerOpen, pickerTab, selectedAgentId, selectedRuntimeTemplateId]);
+ 
+   useEffect(() => {
+     if (
+@@ -1256,6 +1271,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+   const externalAgentSwitchBlocked = Boolean(
+     activeSessionId && activeSessionId !== NEW_CONVERSATION_ID && hasHistory,
+   );
++  const externalSelectionLocked = externalAgentSwitchBlocked
++    && Boolean(selectedRuntimeTemplateId || (selectedAgent && isExternalHarnessCatalogItem(selectedAgent)));
++  const selectedAgentTags = [
++    ...(selectedRuntimeTemplateId ? [{ id: selectedRuntimeTemplateId, agent: selectedRuntimeAgent, engine: true }] : []),
++    ...(selectedAgentId ? [{ id: selectedAgentId, agent: selectedAgent, engine: false }] : []),
++  ];
+ 
+   useEffect(() => {
+     if (!externalAgentSwitchNotice) return;
+@@ -1360,6 +1381,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+ 
+   const isWorkContextLocked = Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
+   const showWorkContextRow = !enterprise && activeSessionId === NEW_CONVERSATION_ID;
++  // Plugin outlets: an expert's plugin may hide the mode, permission and project controls.
++  const pluginAgentTemplateName = useSessionAgentTemplateName(activeSessionId);
++  const pluginInputHidden = applicationPluginTaskInputHidden({ agentTemplateName: pluginAgentTemplateName });
++  const showProjectRow = showWorkContextRow && !pluginInputHidden.projectDir;
++  const ensurePluginSession = useCallback(async () => {
++    const sessionId = await onEnsureSession();
++    if (!sessionId) throw new Error(t('network.requestFailed'));
++    return sessionId;
++  }, [onEnsureSession, t]);
+   /** Goal 入口是否适用于当前上下文（agent 模式 + 已接入 onSetGoal，如欢迎页新会话就不适用） */
+   const canUseGoalMenu = !enterprise && isAgentMode && Boolean(onSetGoal);
+   // bugfix 2026092201 bug001 第2轮修订：原来只跟 armed 挂钩（发送后 armed 变 false 就消失，
+@@ -1404,16 +1434,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+   const swarmflowAllowed = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowAllowed ?? true);
+   // 进入真实会话后开关只读：仅新建对话页可修改，真实会话可查看不可改
+   const swarmflowSessionFrozen = activeSessionId !== NEW_CONVERSATION_ID && hasHistory;
+-  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen || !swarmflowAllowed;
++  const mixedEngineGroup = isMixedEngineGroup(selectedGroup);
++  const swarmflowToggleDisabled = isProcessing || swarmflowSessionFrozen || !swarmflowAllowed || mixedEngineGroup;
+   // 会话级调度模式：实验开关「调度模式」打开才展示；团队按首条消息建好后不可再改，
+   // 与 swarmflow 开关同一把锁（仅新建对话页可拨）。
+   const teamScheduledDispatchEnabled = useTeamScheduledDispatchEnabled();
+   const sessionTeamDispatchMode = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.teamDispatchMode);
+-  const teamDispatchScheduled = resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
++  const teamDispatchScheduled = mixedEngineGroup || resolveTeamDispatchMode(sessionTeamDispatchMode) === 'scheduled';
+   // 调度模式/启动即建队与 swarmflow 相互独立（后端解析也无耦合），只共享
+   // 「忙态 + 建队后冻结」这把锁；swarmflow 的企业门禁走入口隐藏（菜单项
+   // 渲染条件），不通过置灰锁表达，也不外溢到这两个开关。
+-  const teamDispatchToggleDisabled = isProcessing || swarmflowSessionFrozen;
++  const teamDispatchToggleDisabled = isProcessing || swarmflowSessionFrozen || mixedEngineGroup;
+   // 置灰原因二分，冻结优先：建队冻结是永久的，会话进行中只是暂时的，两者同时
+   // 成立时报忙态会骗用户白等（团队活着期间常驻忙态，几乎永远轮不到冻结文案）。
+   // 与调度模式的 readonlyHint 同一做法，也与计划开关取 planModeGate 的 reason 对齐。
+@@ -4319,7 +4350,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+   const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
+   const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
+   const showSlashSuggestionBelow =
+-    showWorkContextRow && (composerSuggestion?.kind === 'slash' || composerSuggestion?.kind === 'skill');
++    showProjectRow && (composerSuggestion?.kind === 'slash' || composerSuggestion?.kind === 'skill');
+ 
+   return (
+     <>
+@@ -4430,6 +4461,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+           )}
+ 
+           <div className="chat-input-body" data-testid="chat-panel-input-body">
++            <ApplicationPluginTaskInputChips
++              sessionId={activeSessionId ?? undefined}
++              agentTemplateName={pluginAgentTemplateName}
++            />
+             {(attachments.length > 0 || referencedAssetCards.length > 0 || isPreparingFiles) && (
+               <div className="chat-input-attachment-panel" data-testid="chat-panel-input-attachment-panel">
+                 <div
+@@ -4956,7 +4991,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                                   const avatarUrl = getAgentAvatarUrl(item);
+                                   const isSelected = isSameAgentOption(item, selectedAgentId);
+                                   const externalSwitchBlocked =
+-                                    externalAgentSwitchBlocked && isExternalHarnessCatalogItem(item);
++                                    (externalAgentSwitchBlocked && isExternalHarnessCatalogItem(item)) || externalSelectionLocked;
+                                   return (
+                                     <button
+                                       key={item.id}
+@@ -5099,6 +5134,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                                           return;
+                                         }
+                                         useSessionStore.getState().setMode(activeSessionId, 'team');
++                                        if (isMixedEngineGroup(item)) {
++                                          useSessionStore.getState().setTeamDispatchMode(activeSessionId, 'scheduled');
++                                          useSessionStore.getState().setSwarmflowActive(activeSessionId, false);
++                                        }
+                                         setAgentGroupSelectionIntent(activeSessionId, { kind: 'select', id: item.name });
+                                         setAgentSelectionIntent(activeSessionId, { kind: 'clear' });
+                                         clearSelectedSkills(activeSessionId);
+@@ -5539,6 +5578,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                       document.body,
+                     )}
+                 </div>
++                <ApplicationPluginTaskInputToolbar
++                  sessionId={activeSessionId ?? undefined}
++                  agentTemplateName={pluginAgentTemplateName}
++                  ensureSession={ensurePluginSession}
++                />
+                 {workMode === 'design' && showWorkContextRow && (
+                   <div className="chat-mode-select" data-testid="chat-panel-video-generation">
+                     <div
+@@ -5556,6 +5600,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                 )}
+                 {workMode !== 'design' && (
+                 <>
++                {!pluginInputHidden.mode && (
+                 <div
+                   ref={modeMenuRef}
+                   className={clsx('chat-mode-select', isModeMenuOpen && 'chat-mode-select--open')}
+@@ -5688,6 +5733,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                       document.body,
+                     )}
+                 </div>
++                )}
+                 {enterprise && isTeamMode && activeSessionId === NEW_CONVERSATION_ID && teamQuotaHint ? (
+                   <span
+                     className={clsx('chat-team-quota-hint', teamCreateBlocked && 'chat-team-quota-hint--blocked')}
+@@ -5696,7 +5742,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                     {teamQuotaHint}
+                   </span>
+                 ) : null}
+-                {!enterprise && (
++                {!enterprise && !pluginInputHidden.permission && (
+                   !isTeamMode || (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                 ) && (
+                   <PermissionSelector
+@@ -5714,28 +5760,33 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+                 </>
+                 )}
+ 
+-                {selectedAgentId && (
+-                  <div className="chat-agent-tag">
++                {selectedAgentTags.map((tag) => (
++                  <div className="chat-agent-tag" key={tag.id} data-runtime-engine={tag.engine || undefined}>
+                     <span className="chat-agent-tag__avatar" aria-hidden="true">
+-                      {selectedAgent && getAgentAvatarUrl(selectedAgent) ? (
+-                        <img src={getAgentAvatarUrl(selectedAgent) || ''} alt="" />
++                      {tag.agent && getAgentAvatarUrl(tag.agent) ? (
++                        <img src={getAgentAvatarUrl(tag.agent) || ''} alt="" />
+                       ) : (
+-                        (selectedAgent?.displayName || selectedAgentId).trim().slice(0, 1).toUpperCase() || '?'
++                        (tag.agent?.displayName || tag.id).trim().slice(0, 1).toUpperCase() || '?'
+                       )}
+                     </span>
+-                    <span className="chat-agent-tag__label">{selectedAgent?.displayName || selectedAgentId}</span>
++                    <span className="chat-agent-tag__label">{tag.agent?.displayName || tag.id}</span>
+                     <button
+                       type="button"
+                       className="chat-agent-tag__close"
+                       aria-label={t('chat.agentRemove')}
++                      disabled={externalSelectionLocked}
++                      title={externalSelectionLocked ? t('chat.externalAgentRequiresNewSession') : undefined}
+                       onClick={() => {
+-                        if (activeSessionId) setAgentSelectionIntent(activeSessionId, { kind: 'clear' });
++                        if (!activeSessionId || externalSelectionLocked) return;
++                        setAgentSelectionIntent(activeSessionId, !tag.engine && selectedRuntimeTemplateId
++                          ? { kind: 'select', id: selectedRuntimeTemplateId }
++                          : { kind: 'clear' });
+                       }}
+                     >
+                       <WorkIcon name="close" />
+                     </button>
+                   </div>
+-                )}
++                ))}
+                 {displayedGroupId && isTeamMode && (
+                   <div
+                     className={clsx(
+@@ -6071,7 +6122,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+             </div>
+           </div>
+ 
+-          {showWorkContextRow ? (
++          {showProjectRow ? (
+             <div className="chat-work-context-wrapper" data-testid="chat-panel-work-context-wrapper">
+               {showSlashSuggestionBelow && composerSuggestion && (
+                 <ComposerSuggestionMenu
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+index 72b05a86b..e3d9f8cdb 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/index.tsx
+@@ -9,6 +9,7 @@ import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useSta
+ import { createPortal } from 'react-dom';
+ import {
+   Activity,
++  ArrowDown,
+   CheckCircle2,
+   ClipboardList,
+   Copy,
+@@ -108,8 +109,13 @@ import {
+   type LocalFilePick,
+ } from '../../features/workspace/localFilePicker';
+ import { useDesktopLocalFilePickerReady, useWelcomeBubblePosition } from '../../hooks';
+-import { flushApplicationConversationHistory } from '../../applicationPlugins/ApplicationPluginOutlet';
+ import { beginPromptSubmit, endPromptSubmit, queueDrainsInMode } from '../../features/sessionMode/modeSwitchGate';
++import {
++  ApplicationPluginTaskInputAbove,
++  applicationPluginTaskWelcome,
++  flushApplicationConversationHistory,
++} from '../../applicationPlugins/ApplicationPluginOutlet';
++import { useSessionAgentTemplateName } from '../../applicationPlugins/sessionAgent';
+ import { toast } from '../ui/Toast/toastStore';
+ import { useOrganizationConversationKey } from '../../features/teamOrganization/conversation';
+ import { useOrganizationProcessing } from '../../features/teamOrganization/processing';
+@@ -1331,6 +1337,14 @@ export const ChatPanel = React.memo(function ChatPanel({
+     npcSession || conversationCreated || isHistoryRestoring || historyPager || hasTimelineContent || hasPendingQuestion,
+   );
+   const isGroupCreateWelcome = welcomeVariant === 'group-create';
++  // Plugin outlets (none: the host's own page): the expert this task runs on picks the welcome text.
++  const agentTemplateName = useSessionAgentTemplateName(activeSessionId);
++  const pluginWelcome = applicationPluginTaskWelcome({ agentTemplateName });
++  const ensurePluginSession = useCallback(async () => {
++    const sessionId = await onEnsureSession();
++    if (!sessionId) throw new Error(t('network.requestFailed'));
++    return sessionId;
++  }, [onEnsureSession, t]);
+   const historyLoadedBatchSeq = historyPager?.loadedBatchSeq ?? 0;
+   const historyPublishedBatchSeq = historyPager?.publishedBatchSeq ?? 0;
+   const historyHasMore = historyPager?.hasMore ?? false;
+@@ -1624,6 +1638,8 @@ export const ChatPanel = React.memo(function ChatPanel({
+   // Track the previous session only after the viewport has been initialized.
+   const lastSessionIdRef = useRef<string | null>(null);
+   const sessionViewportTokenRef = useRef<SessionViewportToken | null>(null);
++  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
++  const showScrollToBottomRef = useRef(false);
+   // 记录 tab 从隐藏恢复为可见的时间，用于抑制恢复后的自动滚底
+   const visibilityRestoredAtRef = useRef<number>(0);
+ 
+@@ -1642,6 +1658,30 @@ export const ChatPanel = React.memo(function ChatPanel({
+     [],
+   );
+ 
++  const syncScrollToBottomButton = useCallback((el: HTMLDivElement | null) => {
++    const next = Boolean(
++      el
++      && !isScrollAtBottom(el),
++    );
++    if (showScrollToBottomRef.current === next) return;
++    showScrollToBottomRef.current = next;
++    setShowScrollToBottom(next);
++  }, []);
++
++  const handleJumpToBottom = useCallback(() => {
++    const el = scrollContainerRef.current;
++    if (!el) return;
++    userScrolledUpRef.current = false;
++    stickToBottomUntilStableRef.current = true;
++    el.scrollTo({ top: Math.max(0, el.scrollHeight - el.clientHeight), behavior: 'smooth' });
++    if (showScrollToBottomRef.current) {
++      showScrollToBottomRef.current = false;
++      setShowScrollToBottom(false);
++    }
++    rememberSessionScrollTop(sessionViewportTokenRef.current, el);
++    updateHistoryLayoutSnapshot(activeSessionId ?? '', el);
++  }, [activeSessionId, rememberSessionScrollTop, updateHistoryLayoutSnapshot]);
++
+   const restoreSessionScrollTop = useCallback(
+     (sessionId: string, el: HTMLDivElement, preferTimelineAnchor = false): boolean => {
+       const savedViewport = getSessionScrollRestore(sessionId, el.scrollHeight, el.clientHeight);
+@@ -1681,6 +1721,7 @@ export const ChatPanel = React.memo(function ChatPanel({
+     if (!atBottom) {
+       stickToBottomUntilStableRef.current = false;
+     }
++    syncScrollToBottomButton(el);
+ 
+     const currentSessionId = activeSessionId ?? '';
+     rememberSessionScrollTop(sessionViewportTokenRef.current, el);
+@@ -1699,6 +1740,7 @@ export const ChatPanel = React.memo(function ChatPanel({
+     canRequestOlderHistory,
+     historyOnLoadMore,
+     rememberSessionScrollTop,
++    syncScrollToBottomButton,
+     updateHistoryLayoutSnapshot,
+   ]);
+ 
+@@ -1710,16 +1752,19 @@ export const ChatPanel = React.memo(function ChatPanel({
+     if (stickToBottomUntilStableRef.current && !userScrolledUpRef.current) {
+       scrollToBottom(el);
+     }
++    syncScrollToBottomButton(el);
+ 
+     const observer = new ResizeObserver(() => {
+       if (historyLoadingMore || historyPrepending) return;
+-      if (!stickToBottomUntilStableRef.current || userScrolledUpRef.current) return;
+-      scrollToBottom(el);
++      if (stickToBottomUntilStableRef.current && !userScrolledUpRef.current) {
++        scrollToBottom(el);
++      }
++      syncScrollToBottomButton(el);
+       updateHistoryLayoutSnapshot(activeSessionId ?? '', el);
+     });
+     observer.observe(content);
+     return () => observer.disconnect();
+-  }, [activeSessionId, historyLoadingMore, historyPrepending, updateHistoryLayoutSnapshot]);
++  }, [activeSessionId, historyLoadingMore, historyPrepending, syncScrollToBottomButton, updateHistoryLayoutSnapshot]);
+ 
+   // 根据 chat-panel 宽度动态调整 welcome bubble 的 right 值
+   useWelcomeBubblePosition({
+@@ -1867,6 +1912,27 @@ export const ChatPanel = React.memo(function ChatPanel({
+     updateHistoryLayoutSnapshot,
+   ]);
+ 
++  // 在浏览器绘制后异步同步“回到底部”按钮显隐，避免在 useLayoutEffect 中触发同步重渲染循环（React #185）
++  useEffect(() => {
++    if (!hasConversation || !hasTimelineContent) {
++      if (showScrollToBottomRef.current) {
++        showScrollToBottomRef.current = false;
++        setShowScrollToBottom(false);
++      }
++      return;
++    }
++    syncScrollToBottomButton(scrollContainerRef.current);
++  }, [
++    activeSessionId,
++    hasConversation,
++    hasTimelineContent,
++    messages.length,
++    toolExecutionOrder.length,
++    isThinking,
++    historyPublishedBatchSeq,
++    syncScrollToBottomButton,
++  ]);
++
+   // 包装发送消息函数，添加滚动逻辑
+   const sendTopicStarterEvent = useCallback(async (event: TopicStarterEvent) => {
+     const response = await webRequest<{ recorded?: boolean }>('topic_starters.event', { ...event });
+@@ -2162,6 +2228,10 @@ export const ChatPanel = React.memo(function ChatPanel({
+       const el = scrollContainerRef.current;
+       if (el) {
+         scrollToBottom(el);
++        if (showScrollToBottomRef.current) {
++          showScrollToBottomRef.current = false;
++          setShowScrollToBottom(false);
++        }
+         updateHistoryLayoutSnapshot(activeSessionId ?? '', el);
+       }
+       userScrolledUpRef.current = false;
+@@ -2603,7 +2673,7 @@ export const ChatPanel = React.memo(function ChatPanel({
+                 />
+               )}
+               <h2 className="chat-welcome__heading" data-testid="chat-panel-welcome-heading">
+-                {isGroupCreateWelcome ? <GroupCreateWelcomeHeading /> : <WelcomeHeading workMode={workMode} />}
++                {isGroupCreateWelcome ? <GroupCreateWelcomeHeading /> : pluginWelcome?.title ?? <WelcomeHeading workMode={workMode} />}
+               </h2>
+               <div className="chat-welcome__composer" data-testid="chat-panel-welcome-composer">
+                 {!isGroupCreateWelcome && (
+@@ -2669,6 +2739,11 @@ export const ChatPanel = React.memo(function ChatPanel({
+                     />
+                   </>
+                 )}
++                <ApplicationPluginTaskInputAbove
++                  sessionId={activeSessionId ?? undefined}
++                  hasHistory={hasTimelineContent}
++                  ensureSession={ensurePluginSession}
++                />
+                 <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+                 <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
+                 <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
+@@ -2701,10 +2776,26 @@ export const ChatPanel = React.memo(function ChatPanel({
+                   onResumeGoal={onResumeGoal}
+                   onRefreshGoal={onRefreshGoal}
+                   onClearGoal={onClearGoal}
++                  suggestionPlaceholder={pluginWelcome?.placeholder}
+                 />
+                 <WebUIHost slotId="conversation.input.below" className="mt-1 px-1 min-h-10 max-h-none" />
+               </div>
+-              {topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
++              {pluginWelcome?.suggestions && !isGroupCreateWelcome ? (
++                <div className="chat-suggestions" data-testid="chat-panel-plugin-suggestions">
++                  <h2 className="chat-suggestions__title">{t('chat.topicStarter.recommendedForYou')}</h2>
++                  {pluginWelcome.suggestions.map((text) => (
++                    <div key={text} className="chat-suggestion-card" data-testid="chat-panel-plugin-suggestion">
++                      <button
++                        type="button"
++                        className="chat-suggestion-card__main"
++                        onClick={() => { void handleSendMessage(text); }}
++                      >
++                        <span className="chat-suggestion-card__text">{text}</span>
++                      </button>
++                    </div>
++                  ))}
++                </div>
++              ) : topicStartersEnabled && <div className="chat-suggestions" data-testid="chat-panel-welcome-suggestions">
+                 {recommendationState !== 'disabled' && topicStarterShowsStatus(recommendationState, Boolean(visibleTopicSlate)) ? (
+                   <div
+                     className="chat-suggestions__title"
+@@ -2785,6 +2876,25 @@ export const ChatPanel = React.memo(function ChatPanel({
+       )}
+       {hasConversation && !npcSession && (
+         <div ref={composeRef} className="chat-compose" data-testid="chat-panel-compose">
++          {hasTimelineContent && showScrollToBottom && (
++            <div className="chat-scroll-to-bottom-wrap">
++              <button
++                type="button"
++                className="chat-scroll-to-bottom-btn"
++                data-testid="chat-panel-scroll-to-bottom"
++                title={t('chat.scrollToBottom')}
++                aria-label={t('chat.scrollToBottom')}
++                onClick={handleJumpToBottom}
++              >
++                <ArrowDown size={16} strokeWidth={2} aria-hidden="true" />
++              </button>
++            </div>
++          )}
++          <ApplicationPluginTaskInputAbove
++            sessionId={activeSessionId ?? undefined}
++            hasHistory={hasTimelineContent}
++            ensureSession={ensurePluginSession}
++          />
+           <WebUIHost slotId="conversation.input.above" className="chat-input-webui-above" />
+           <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
+           <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+index f192c077e..bca9abef8 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
+@@ -45,6 +45,15 @@ import {
+   type Suites,
+ } from '../../features/officeAddins/officeAddins';
+ import { toast } from '../ui/Toast/toastStore';
++import { applicationPluginConnectorTabs } from '../../applicationPlugins/ApplicationPluginOutlet';
++import { PluginBoundary } from '../../applicationPlugins/taskOutlets';
++import {
++  installConnectorTabRequests,
++  onConnectorTabSelected,
++  takePendingConnectorTab,
++} from '../../applicationPlugins/connectorTabRequest';
++
++installConnectorTabRequests();
+ 
+ export type MarketKind = 'plugin' | 'mcp';
+ // 应用市场（原 'app' tab）已提升为侧边栏一级入口（AppMarketPage），扩展页不再承载。
+@@ -128,6 +137,15 @@ export function MarketplacePage({
+     enterpriseEdition,
+     enterpriseContext?.selected?.allow_custom_connector,
+   );
++  // Tabs bundled plugins add (none: the host's three). A plugin tab shows its own page instead of the lists.
++  const pluginTabs = applicationPluginConnectorTabs();
++  const [pluginTabKey, setPluginTabKey] = useState<string | null>(() => takePendingConnectorTab());
++  useEffect(() => onConnectorTabSelected((key) => {
++    takePendingConnectorTab();
++    setPluginTabKey(key);
++  }), []);
++  const activePluginTab = pluginTabs.find((tab) => tab.key === pluginTabKey);
++  const ActivePluginPage = activePluginTab?.Component;
+ 
+   const systemPluginTags = (pkg: SystemPluginSummary): string[] => {
+     const source = pkg.source === 'hub'
+@@ -705,8 +723,12 @@ export function MarketplacePage({
+               wrapperTestId="connector-market-tabs"
+               itemTestId="connector-market-tab"
+               className="page-tabs"
+-              value={topTab}
+-              onChange={onTopTabChange}
++              value={activePluginTab ? `plugin:${activePluginTab.key}` : topTab}
++              onChange={(value: string) => {
++                const tab = pluginTabs.find((item) => `plugin:${item.key}` === value);
++                setPluginTabKey(tab ? tab.key : null);
++                if (!tab) onTopTabChange(value as TopTab);
++              }}
+               items={[
+                 // Enterprise hides the plugin plaza; personal keeps plugin / mcp / my.
+                 ...(enterpriseEdition
+@@ -716,11 +738,12 @@ export function MarketplacePage({
+                   value: tab,
+                   label: t(tab === 'my' ? 'connectorMarket.tabs.my' : `connectorMarket.tabs.${tab}Market`),
+                 })),
++                ...pluginTabs.map((tab) => ({ value: `plugin:${tab.key}`, label: tab.label })),
+               ]}
+             />
+           </div>
+ 
+-          <div className="flex items-center gap-3">
++          <div className={ActivePluginPage ? 'hidden' : 'flex items-center gap-3'}>
+             {useMineSourceFilter ? (
+               <MineSourceFilterSelect value={mineSourceFilter} onChange={setMineSourceFilter} />
+             ) : (
+@@ -810,6 +833,14 @@ export function MarketplacePage({
+         </div>
+       </div>
+ 
++      {ActivePluginPage ? (
++        <div className="page-scroll min-h-0 flex-1 overflow-y-auto" data-testid="connector-market-plugin-tab">
++          <PluginBoundary>
++            <ActivePluginPage />
++          </PluginBoundary>
++        </div>
++      ) : (
++      <>
+       {/* 企业版连接器广场：与技能广场一致，展示当前目录源页签（单源也显示）。 */}
+       {topTab === 'mcp' && connectorSources.length > 0 && (
+         <div className="page-shell">
+@@ -1116,6 +1147,8 @@ export function MarketplacePage({
+         ) : null}
+         </div>
+       </div>
++      </>
++      )}
+ 
+       {tokenTarget && (
+         <ConnectTokenModal
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
+index dda268143..a9dad980c 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
+@@ -30,6 +30,7 @@ import {
+   type ConnectorSourceProvider,
+ } from '../../services/connectorApi';
+ import { canRegisterCustomConnector } from './connectorPermissions';
++import { onConnectorTabSelected } from '../../applicationPlugins/connectorTabRequest';
+ 
+ // "管理我的插件/MCP" 一次性跳转握手：调用方（InputArea.tsx 的扩展面板）先把目标 tab 存进这个
+ // 模块级变量，再触发 `jiuwen:nav` 切到 connectorMarket——ConnectorMarketPanel 挂载是这次导航
+@@ -107,6 +108,8 @@ export function ConnectorMarketPanel({
+ }: ConnectorMarketPanelProps = {}) {
+   const { t } = useTranslation();
+   const [view, setView] = useState<View>({ name: 'market' });
++  // A plugin asked for one of its tabs: show the market, which selects the tab.
++  useEffect(() => onConnectorTabSelected(() => setView({ name: 'market' })), []);
+   // Enterprise hides the plugin plaza; personal keeps the original default.
+   const [topTab, setTopTab] = useState<TopTab>(() =>
+     pendingManageView ? 'my' : isEnterprise() ? 'mcp' : 'plugin',
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx b/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx
+index b74b6c8af..341a70d06 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/MarkdownRenderer/codeBlocks/registry.tsx
+@@ -1,4 +1,5 @@
+ import type { JSX } from 'react';
++import { applicationPluginCodeBlock } from '../../../applicationPlugins/ApplicationPluginOutlet';
+ import { MermaidDiagram } from '../diagrams/MermaidDiagram';
+ import { SvgDiagram } from '../diagrams/SvgDiagram';
+ import type { FencedCodeAdapter, FencedCodeBlock, FencedCodeRendererProps } from './types';
+@@ -22,8 +23,21 @@ const FENCED_CODE_ADAPTERS: readonly FencedCodeAdapter[] = [
+ 
+ const ADAPTERS_BY_LANGUAGE = new Map(FENCED_CODE_ADAPTERS.map(adapter => [adapter.language, adapter]));
+ 
++const pluginAdapters = new Map<string, FencedCodeAdapter>();
++
++/** A bundled plugin's renderer for a language the host does not render itself; it sees streaming blocks too. */
++function pluginAdapter(language: string): FencedCodeAdapter | undefined {
++  const cached = pluginAdapters.get(language);
++  if (cached) return cached;
++  const Renderer = applicationPluginCodeBlock(language);
++  if (!Renderer) return undefined;
++  const adapter = { language, renderWhileStreaming: true, Renderer };
++  pluginAdapters.set(language, adapter);
++  return adapter;
++}
++
+ export function getFencedCodeAdapter(block: FencedCodeBlock): FencedCodeAdapter | null {
+-  const adapter = ADAPTERS_BY_LANGUAGE.get(block.language);
++  const adapter = ADAPTERS_BY_LANGUAGE.get(block.language) ?? pluginAdapter(block.language);
+   if (!adapter) return null;
+   if (!block.complete && !adapter.renderWhileStreaming) return null;
+   return adapter;
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
+index db9cbb206..6b3bf6397 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ToolPanel/index.tsx
+@@ -67,6 +67,11 @@ import './ToolPanel.css';
+ import { SessionAssetList } from '../../features/sessionAssets/SessionAssetList';
+ import { selectSessionAssets, useSessionAssetsStore } from '../../features/sessionAssets/sessionAssets';
+ import { applicationTasksToTeamTasks, EMPTY_APPLICATION_TASKS, useApplicationTaskStore } from '../../applicationPlugins/taskProgressStore';
++import {
++  EMPTY_EXTERNAL_REFERENCES,
++  externalReferencesToTasks,
++  useExternalReferenceStore,
++} from '../../features/externalReferences/referenceStore';
+ 
+ /** 规划/性能模式下把 TodoItem 降级映射为 TeamTask，复用 TaskPlanningPanel 紧凑态样式 */
+ function todoItemToTeamTask(todo: TodoItem): TeamTask {
+@@ -241,6 +246,13 @@ export function ToolPanel({
+       status: 'completed' as const,
+     }));
+   }, [messages, toolExecutions]);
++  const externalReferences = useExternalReferenceStore(
++    (s) => s.sessions[activeSessionId ?? ''] ?? EMPTY_EXTERNAL_REFERENCES,
++  );
++  const referenceTasks = useMemo(
++    () => [...externalReferencesToTasks(externalReferences), ...skillTasks],
++    [externalReferences, skillTasks],
++  );
+   const teamLeaderMemberIds = useSessionStore(s => s.runtimes[conversationId]?.teamLeaderMemberIds ?? []);
+   const memberTasks = useMemo(
+     () =>
+@@ -929,20 +941,26 @@ export function ToolPanel({
+         <CollapsibleSection
+           title={t('references.tab')}
+           icon={<img src={artifactsIcon} width={16} height={16} aria-hidden="true" />}
+-          childCount={skillTasks.length}
++          childCount={referenceTasks.length}
+           showExpandButton={false}
+           dataTestId="tool-panel-references"
+           defaultCollapsed
+           autoExpandOnContent
+         >
+           <CompactTaskList
+-            tasks={skillTasks}
++            tasks={referenceTasks}
+             members={[]}
+             hideAssignee
+             emptyText={t('references.empty')}
+             emptyIllustration={emptyReferencesIcon}
+-            renderStatusIcon={() => (
+-              <img src={skillIcon} width={16} height={16} aria-hidden="true" className="shrink-0" />
++            renderStatusIcon={(task) => (
++              <img
++                src={task.task_id.startsWith('reference:') ? artifactsIcon : skillIcon}
++                width={16}
++                height={16}
++                aria-hidden="true"
++                className="shrink-0"
++              />
+             )}
+           />
+         </CollapsibleSection>
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
+index 2ee007a5a..dc2c52e29 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/adapter.ts
+@@ -125,6 +125,7 @@ function normalizeGroupMember(raw: RawAgentGroupMember, locale: SupportedLocale)
+     displayName: resolveLocalizedText(raw.displayName, locale) || id,
+     description: resolveLocalizedText(raw.displayDescription, locale),
+     role: raw.role === 'leader' || id === 'leader' ? 'leader' : 'member',
++    ...(raw.runtime?.provider_name ? { runtime: { provider_name: raw.runtime.provider_name } } : {}),
+     avatarUrl: normalizeAvatarUrl(raw.avatar),
+   };
+ }
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+index f1b4369e5..88837d60b 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/port.ts
+@@ -105,7 +105,7 @@ export interface AgentGroupManagementClient {
+ function derivePackageId(name: string, fallbackPrefix: 'agent' | 'agent-group'): string {
+   const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+   // Preserve the 50-character ID budget, including the UUID suffix.
+-  const prefix = slug.length >= 3 ? slug.slice(0, 13) : fallbackPrefix;
++  const prefix = /^[a-z]/.test(slug) && slug.length >= 3 ? slug.slice(0, 13) : fallbackPrefix;
+   return `${prefix}-${generateUuidV4()}`;
+ }
+ 
+@@ -157,10 +157,12 @@ export function dedupeAgentGroupOptions(agents: AgentCatalogItem[]): AgentCatalo
+ }
+ 
+ export function isAgentGroupAgentSelectable(
+-  agent: Pick<AgentCatalogItem, 'source' | 'installed' | 'teamCompatible'>,
++  agent: Pick<AgentCatalogItem, 'source' | 'installed' | 'teamCompatible' | 'runtime'>,
+   mode: 'leader' | 'member',
+ ): boolean {
+   if (!agent.installed) return false;
++  const provider = agent.runtime?.provider_name?.trim();
++  if (provider && (mode === 'leader' || provider !== 'deepanalyze')) return false;
+   if (agent.source === 'hub' && !agent.teamCompatible) return false;
+   return mode === 'leader'
+     ? agent.teamCompatible?.leader !== false
+@@ -205,6 +207,16 @@ export function buildAgentGroupSelectionPayloadForMode(
+   return { agent_group_name: intent.id.trim() };
+ }
+ 
++export function isMixedEngineGroup(group: { members?: Array<{ runtime?: { provider_name?: string } }> } | null): boolean {
++  return Boolean(group?.members?.some(member => member.runtime?.provider_name === 'deepanalyze'));
++}
++
++export function agentExecutionEngineLabel(item: { runtime?: { provider_name?: string } }): string {
++  const provider = item.runtime?.provider_name?.trim();
++  const labels: Record<string, string> = { deepanalyze: 'DeepAnalyze', claudecode: 'Claude', codex: 'Codex' };
++  return labels[provider || ''] || provider || 'Jiuwen';
++}
++
+ export function isExternalHarnessCatalogItem(
+   item: Pick<AgentCatalogItem, 'runtime'>,
+ ): boolean {
+@@ -213,7 +225,10 @@ export function isExternalHarnessCatalogItem(
+ 
+ export function buildDefinitionSelectionPayload(intent: AgentSelectionIntent): Record<string, string> {
+   if (intent.kind === 'select') {
+-    return { agent_template_name: intent.id };
++    return {
++      agent_template_name: intent.id,
++      ...(intent.runtimeTemplateId ? { runtime_agent_template_name: intent.runtimeTemplateId } : {}),
++    };
+   }
+   if (intent.kind === 'clear') {
+     return { agent_template_name: '' };
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
+index c7fddde55..1307a7e09 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/raw.ts
+@@ -53,6 +53,7 @@ export type RawAgentTemplateDetail = RawAgentTemplateListItem & {
+ };
+ 
+ export type RawAgentGroupMember = {
++  runtime?: { provider_name?: string };
+   id?: string;
+   agentTemplateId?: string;
+   displayName?: RawLocalizedText | string;
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts
+index e5d197de6..2092a3b85 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/selection.ts
+@@ -1,4 +1,4 @@
+-import type { AgentCatalogItem, McpOption, RequestStatus, SkillOption } from './types';
++import type { AgentCatalogItem, AgentSelectionIntent, McpOption, RequestStatus, SkillOption } from './types';
+ 
+ export type SelectionSourceTab = 'local' | 'market';
+ 
+@@ -110,3 +110,19 @@ export function sortMcpOptions<T extends SortableSelection & Pick<McpOption, 'co
+     return compareSelectionLabels(left, right);
+   });
+ }
++
++/** A native expert supplies persona and tools without replacing an explicitly selected external engine. */
++export function resolveAgentSelection(
++  current: AgentSelectionIntent,
++  next: AgentSelectionIntent,
++  catalog: readonly AgentCatalogItem[] | null,
++): AgentSelectionIntent {
++  if (next.kind !== 'select' || next.runtimeTemplateId) return next;
++  const selected = catalog?.find((item) => item.id === next.id || item.runtimePackageName === next.id);
++  if (!selected || selected.runtime?.provider_name?.trim()) return next;
++  if (current.kind !== 'select') return next;
++  const previous = catalog?.find((item) => item.id === current.id || item.runtimePackageName === current.id);
++  const runtimeTemplateId = current.runtimeTemplateId
++    || (previous?.runtime?.provider_name?.trim() ? current.id : undefined);
++  return runtimeTemplateId ? { ...next, runtimeTemplateId } : next;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+index 16c120727..c441efbd1 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/agentManagement/types.ts
+@@ -56,6 +56,7 @@ export type AgentGroupMember = {
+   displayName: string;
+   description: string;
+   role: 'leader' | 'member';
++  runtime?: { provider_name: string };
+   avatarUrl: string | null;
+ };
+ 
+@@ -173,7 +174,7 @@ export type McpOption = {
+   icon?: string | null;
+ };
+ 
+-export type ExternalHarnessProvider = 'claudecode' | 'codex';
++export type ExternalHarnessProvider = 'claudecode' | 'codex' | 'deepanalyze';
+ 
+ export type AgentDraft = {
+   id: string;
+@@ -189,7 +190,10 @@ export type AgentDraft = {
+   externalHarnessProvider: ExternalHarnessProvider;
+ };
+ 
+-export type AgentSelectionIntent = { kind: 'keep' } | { kind: 'clear' } | { kind: 'select'; id: string };
++export type AgentSelectionIntent =
++  | { kind: 'keep' }
++  | { kind: 'clear' }
++  | { kind: 'select'; id: string; runtimeTemplateId?: string };
+ 
+ export type AgentManagementErrorShape = {
+   code: string;
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts b/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
+index 010042346..d1a64b7df 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/historyRestore.ts
+@@ -500,7 +500,7 @@ type HistoryTimelineEntry =
+   | { kind: 'message'; message: Message; terminalError?: true }
+   | { kind: 'tool_call'; at: string; payload: Record<string, unknown> }
+   | { kind: 'tool_result'; at: string; payload: Record<string, unknown> }
+-  | { kind: 'usage_summary'; at: string; usage: UsageSummary; tokenUsageSnapshot: SessionTokenUsageSnapshot | null }
++  | { kind: 'usage_summary'; at: string; usage: UsageSummary; tokenUsageSnapshot: SessionTokenUsageSnapshot | null; externalHarnessRequestId?: string }
+   | { kind: 'context_usage'; at: string; payload: Record<string, unknown> }
+   | { kind: 'file_items'; at: string; files: FileDownloadItem[] }
+   | { kind: 'team_member'; at: string; payload: { event: Record<string, unknown> } }
+@@ -1210,14 +1210,18 @@ function parseSessionHistoryTimelineEntry(
+       noticeType !== 'requested_team_size'
+       && noticeType !== 'team_quota'
+       && noticeType !== 'team_teammate_quota'
++      && noticeType !== 'external_harness'
+     ) {
+       return null;
+     }
+     const noticeContent = pickFirstString(noticePayload, ['content', 'message', 'text'])
+       ?? (typeof record.content === 'string' ? record.content : '');
+     if (!noticeContent.trim()) return null;
+-    const noticeId = pickFirstString(record, ['id', 'message_id'])
+-      ?? `notice-${noticeType}-${sessionId}-${at}`;
++    const stableNoticeId = pickFirstString(noticePayload, ['notice_id'])
++      ?? pickFirstString(record, ['notice_id']);
++    const noticeId = stableNoticeId
++      ? `notice-${noticeType}-${stableNoticeId}`
++      : (pickFirstString(record, ['id', 'message_id']) ?? `notice-${noticeType}-${sessionId}-${at}`);
+     return {
+       kind: 'message',
+       message: {
+@@ -1373,12 +1377,16 @@ function parseSessionHistoryTimelineEntry(
+     const id = assistantCrossSession
+       ? crossSessionAssistantMessageId(record.request_id, assistantCrossSession.messageId)
+       : restoredId;
++    const externalHarnessRequestId = pickFirstString(payload, ['external_harness_request_id'])
++      ?? pickFirstString(record, ['external_harness_request_id']);
+     return {
+       kind: 'message',
+       message: {
+         id,
+         role: 'assistant',
+-        outputOrder: readOutputOrder(record) ?? readOutputOrder(payload),
++        outputOrder: externalHarnessRequestId
++          ? { requestId: externalHarnessRequestId, sequence: (readOutputOrder(record) ?? readOutputOrder(payload))?.sequence ?? 0 }
++          : readOutputOrder(record) ?? readOutputOrder(payload),
+         outputPhaseId: typeof record.output_phase_id === 'string' ? record.output_phase_id : undefined,
+         content,
+         timestamp: at,
+@@ -1455,6 +1463,8 @@ function parseSessionHistoryTimelineEntry(
+         kind: 'usage_summary',
+         at,
+         usage,
++        externalHarnessRequestId: pickFirstString(payload, ['external_harness_request_id'])
++          ?? pickFirstString(record, ['external_harness_request_id']),
+         tokenUsageSnapshot: sessionTokenUsageSnapshotForHistory(payload.session_usage, sessionId, subagentId),
+       };
+     }
+@@ -1967,6 +1977,13 @@ function materializeHistoryTimeline(
+   for (const e of entries) {
+     if (e.kind === 'ask_user_closed') continue;
+     if (e.kind === 'message') {
++      if (e.message.role === 'system' && e.message.id.startsWith('notice-external_harness-')) {
++        const previous = messages.findIndex((message) => message.id === e.message.id);
++        if (previous >= 0) {
++          messages[previous] = e.message;
++          continue;
++        }
++      }
+       messages.push(e.message);
+       continue;
+     }
+@@ -2005,7 +2022,8 @@ function materializeHistoryTimeline(
+         tokenUsageSnapshot = e.tokenUsageSnapshot;
+       }
+       for (let i = messages.length - 1; i >= 0; i -= 1) {
+-        if (messages[i].role === 'assistant') {
++        if (messages[i].role === 'assistant'
++          && (!e.externalHarnessRequestId || messages[i].outputOrder?.requestId === e.externalHarnessRequestId)) {
+           messages[i] = { ...messages[i], usageSummary: e.usage };
+           break;
+         }
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx
+index a90d5c883..d660d4fb6 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/ConfigInfoDialog.tsx
+@@ -36,8 +36,11 @@ export function ConfigInfoDialog({ open, task, onClose }: ConfigInfoDialogProps)
+   if (task.artifact_type) {
+     rows.push({ label: t('rsi.createDialog.artifactTypeLabel'), value: artifactTypeLabel(task.artifact_type) });
+   }
++  if (cfg.target_agent) {
++    rows.push({ label: t('rsi.createDialog.targetAgentLabel'), value: cfg.target_agent.name });
++  }
+   rows.push({ label: t('rsi.createDialog.optimizerModelLabel'), value: cfg.model.optimizer });
+-  if (task.scenario === 'HARNESS' && cfg.model.tester) {
++  if (task.scenario === 'HARNESS' && cfg.model.tester && !cfg.target_agent) {
+     rows.push({ label: t('rsi.createDialog.testerModelLabel'), value: cfg.model.tester });
+   }
+   if (task.scenario === 'HARNESS' && cfg.input_file) {
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx
+index 85e054461..6afe05a12 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/CreateExperimentDialog.tsx
+@@ -14,6 +14,11 @@ import { selectProjectDirectory } from '../../../features/workspace/projectDirec
+ import { selectLocalFiles } from '../../../features/workspace/localFilePicker';
+ import { useSessionStore } from '../../../stores/sessionStore';
+ import { ModelProviderIcon } from '../../../components/ModelProviderIcon';
++import {
++  createAgentManagementClient,
++  isExternalHarnessCatalogItem,
++  type AgentCatalogItem,
++} from '../../../features/agentManagement';
+ import TipIcon from '../../../assets/tip.svg?react';
+ import type { ModelEntry } from '../../../types';
+ 
+@@ -78,6 +83,8 @@ interface FormState {
+   artifactType: RsiArtifactType; // paper | program
+   optimizer: string;
+   tester: string;
++  /** Third-party expert to optimize; '' keeps the native agent. */
++  targetAgent: string;
+   datasetFile: string;
+   evaluationMethod: string;
+   maxIterations: number;
+@@ -93,6 +100,7 @@ function defaultForm(): FormState {
+     artifactType: 'PAPER',
+     optimizer: '',
+     tester: '',
++    targetAgent: '',
+     datasetFile: '',
+     evaluationMethod: 'agent',
+     maxIterations: 2,
+@@ -112,6 +120,8 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+   const dialogRef = useRef<HTMLDialogElement>(null);
+ 
+   const branch: Branch = form.scenario === 'HARNESS' ? 'HARNESS' : form.artifactType;
++  const targetsExpert = branch === 'HARNESS' && Boolean(form.targetAgent);
++  const expertOptions = useExternalExperts(open && branch === 'HARNESS');
+ 
+   // Reactive validation: recomputes on every form field change.
+   const validationErrors = useMemo((): Record<string, string> => {
+@@ -119,7 +129,9 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+     if (!form.name.trim()) e.name = t('rsi.createDialog.validation.nameRequired');
+     if (branch === 'HARNESS' && !form.datasetFile) e.dataset = t('rsi.createDialog.validation.datasetRequired');
+     if (!form.optimizer) e.optimizer = t('rsi.createDialog.validation.optimizerRequired');
+-    if (branch === 'HARNESS' && !form.tester) e.tester = t('rsi.createDialog.validation.testerRequired');
++    if (branch === 'HARNESS' && !targetsExpert && !form.tester) {
++      e.tester = t('rsi.createDialog.validation.testerRequired');
++    }
+     if (branch === 'PAPER' && !form.optimizationInstruction.trim() && !form.artifactPath) {
+       e.paper = t('rsi.createDialog.validation.paperOrInstruction');
+     }
+@@ -127,7 +139,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+       e.program = t('rsi.createDialog.validation.programRequired');
+     }
+     return e;
+-  }, [form, branch, t]);
++  }, [form, branch, targetsExpert, t]);
+ 
+   const hasValidationErrors = Object.keys(validationErrors).length > 0;
+   const isArtifact = form.scenario === 'ARTIFACT';
+@@ -250,10 +262,11 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+               scenario: 'HARNESS',
+               input_file: form.datasetFile,
+               package_id: DEFAULT_RSI_PACKAGE_ID,
++              ...(targetsExpert ? { target_agent_template: form.targetAgent } : {}),
+               name: form.name.trim(),
+               model_refs: {
+                 optimizer: form.optimizer,
+-                tester: form.tester,
++                ...(targetsExpert ? {} : { tester: form.tester }),
+               },
+               max_iterations: form.maxIterations,
+               evaluation_method: form.evaluationMethod === 'agent' ? 'llm_as_judge' : 'script_based',
+@@ -313,7 +326,7 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+     } finally {
+       setSubmitting(false);
+     }
+-  }, [form, branch, hasValidationErrors, onCreated, onClose]);
++  }, [form, branch, targetsExpert, hasValidationErrors, onCreated, onClose]);
+ 
+   // 程序优化无"最大迭代轮次"字段（样式概要明确）
+   const showMaxIterations = branch !== 'PROGRAM';
+@@ -400,7 +413,24 @@ export function CreateExperimentDialog({ open, onClose, onCreated }: CreateExper
+           {showErrors && validationErrors.optimizer && <Err text={validationErrors.optimizer} />}
+         </Field>
+ 
+-        {branch === 'HARNESS' && (
++        {branch === 'HARNESS' && expertOptions.length > 0 && (
++          <Field label={t('rsi.createDialog.targetAgentLabel')}>
++            <Select
++              value={form.targetAgent}
++              onChange={(v) => update('targetAgent', v)}
++              options={[
++                { value: '', label: t('rsi.createDialog.targetAgentNative') },
++                ...expertOptions.map((item) => ({ value: item.id, label: item.displayName || item.id })),
++              ]}
++              aria-label={t('rsi.createDialog.targetAgentLabel')}
++              disabled={submitting}
++              showSelectedCheck
++              data-testid="rsi-create-target-agent-select"
++            />
++          </Field>
++        )}
++
++        {branch === 'HARNESS' && !targetsExpert && (
+           <Field label={t('rsi.createDialog.testerModelLabel')}>
+             <ModelSelect value={form.tester} onChange={(v) => update('tester', v)} />
+             {showErrors && validationErrors.tester && <Err text={validationErrors.tester} />}
+@@ -742,6 +772,30 @@ function PathInput({
+   );
+ }
+ 
++/** Installed, enabled third-party experts a Harness task can optimize. */
++function useExternalExperts(active: boolean): AgentCatalogItem[] {
++  const [experts, setExperts] = useState<AgentCatalogItem[]>([]);
++  useEffect(() => {
++    if (!active) return;
++    let cancelled = false;
++    void createAgentManagementClient()
++      .listCatalog({ filter: 'mine' })
++      .then((items) => {
++        if (cancelled) return;
++        setExperts(
++          items.filter((item) => isExternalHarnessCatalogItem(item) && item.installed && item.enabled !== false),
++        );
++      })
++      .catch(() => {
++        if (!cancelled) setExperts([]);
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [active]);
++  return experts;
++}
++
+ function ModelSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+   const { t } = useTranslation();
+   const availableModels = useSessionStore((s) => s.availableModels);
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx
+index ec2481e62..6e532a3e9 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/components/RsiDetailHeader.tsx
+@@ -238,7 +238,8 @@ export function RsiDetailHeader({
+   }, [confirmAction, runAction]);
+ 
+   const actions = actionsForStatus(task.status, task.scenario, installed, tree, task.artifact_type);
+-  const orderedActions = [...actions];
++  // A third-party expert's result is retrieved by its caller, not installed as a native plugin.
++  const orderedActions = task.config.target_agent ? actions.filter((action) => action !== 'install') : [...actions];
+   const deleteIndex = orderedActions.indexOf('delete');
+   if (deleteIndex > 0) {
+     orderedActions.splice(deleteIndex, 1);
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts b/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts
+index 6dc3e34f5..da938c015 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/rsi/types.ts
+@@ -49,10 +49,15 @@ export interface RsiHarnessTaskCreateParams extends RsiTaskCreateBase {
+   scenario: 'HARNESS';
+   input_file: string;
+   package_id?: string;
++  /** Third-party expert to optimize; omitted for the native agent. */
++  target_agent_template?: string;
++  /** Opaque object handed to the expert's harness context for every case. */
++  target_agent_metadata?: Record<string, unknown>;
+   evaluation_method?: 'llm_as_judge' | 'script_based';
+   model_refs: {
+     optimizer: string;
+-    tester: string;
++    /** Unused by a third-party expert; defaults to the optimizer there. */
++    tester?: string;
+   };
+   artifact_path?: never;
+ }
+@@ -115,6 +120,7 @@ export interface RsiTaskGetResult {
+     optimization_instruction: string | null;
+     artifact_path: string | null;
+     web_proxy_configured: boolean;
++    target_agent?: { name: string; provider_name: string } | null;
+   };
+   progress: {
+     iteration: number;
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts b/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts
+index 62442ddd7..872fdadb4 100644
+--- a/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/settings/modules/agent/definition.ts
+@@ -3,6 +3,7 @@ import type { SettingsModuleDefinition } from '../../registry/types';
+ import { AgentSearchSettings } from './AgentSettings';
+ import { multimodalToolItems, MultimodalSettingsFeedback } from './MultimodalToolSettings';
+ import { ExternalCliSettingsItem } from './ExternalCliAgentsSettings';
++import { ApplicationPluginAgentSettings } from '../../../../applicationPlugins/ApplicationPluginOutlet';
+ 
+ export const agentModule: SettingsModuleDefinition = {
+   id: 'agent',
+@@ -10,6 +11,11 @@ export const agentModule: SettingsModuleDefinition = {
+   icon: settingsNavigationIcons.agent,
+   source: 'config',
+   sections: [
++    {
++      id: 'application-agent-settings',
++      separatedRows: true,
++      items: [{ id: 'application-agent-settings', component: 'custom', render: ApplicationPluginAgentSettings }],
++    },
+     {
+       id: 'skills',
+       titleKey: 'settingsPanel.agent.skills',
+diff --git a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+index a2562cd81..d87ef9d45 100644
+--- a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
++++ b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+@@ -28,6 +28,7 @@ import {
+ } from '../features/sessionAssets/sessionAssets';
+ import { useEffect, useRef, useCallback, useState } from 'react';
+ import { registerApplicationQuestionController } from '../applicationPlugins/taskProgressStore';
++import { useExternalReferenceStore } from '../features/externalReferences/referenceStore';
+ import { toast } from '../components/ui/Toast/toastStore';
+ import { isSkillPackagePrompt } from '../components/InteractionSlot/promptRouting';
+ import { useTranslation } from 'react-i18next';
+@@ -2387,12 +2388,18 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+             ? ''
+             : sessionMetadata?.session_equipment?.agent_template_name
+       )?.trim();
++      const runtimeTemplateName = agentSelectionIntent.kind === 'select'
++        ? agentSelectionIntent.runtimeTemplateId
++        : agentSelectionIntent.kind === 'keep'
++          ? sessionMetadata?.session_equipment?.runtime_agent_template_name
++          : undefined;
+       const selectedAgent = useAgentCatalogStore.getState().catalog?.find(
+-        (item) => item.id === agentTemplateName || item.runtimePackageName === agentTemplateName,
++        (item) => item.id === (runtimeTemplateName || agentTemplateName)
++          || item.runtimePackageName === (runtimeTemplateName || agentTemplateName),
+       );
+       // Only known native Agent paths publish the input timestamp confirmation.
+       const waitForInputTimestamp = !isTeamAgentMode(currentMode) && currentMode !== 'auto_harness' && (
+-        !agentTemplateName || (selectedAgent !== undefined && !isExternalHarnessCatalogItem(selectedAgent))
++        !agentTemplateName || (!runtimeTemplateName && selectedAgent !== undefined && !isExternalHarnessCatalogItem(selectedAgent))
+       );
+       const agentSelectionPayload = buildDefinitionSelectionPayloadForMode(currentMode, agentSelectionIntent);
+       const agentGroupSelectionIntent = sessionRuntime?.agentGroupSelectionIntent ?? { kind: 'keep' as const };
+@@ -4631,7 +4638,13 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+         useChatStore.getState().clearStreamSplit(sessionId);
+ 
+         const agentTemplateName = readAgentTemplateName(payload);
+-        const agentIdentityPatch = agentTemplateName ? { agentTemplateName } : {};
++        const externalHarnessRequestId = pickString(payload.external_harness_request_id);
++        const agentIdentityPatch = {
++          ...(agentTemplateName ? { agentTemplateName } : {}),
++          ...(externalHarnessRequestId ? {
++            outputOrder: { requestId: externalHarnessRequestId, sequence: readOutputOrder(payload)?.sequence ?? 0 },
++          } : {}),
++        };
+ 
+         const streamId = currentStreamId;
+         const preferredSegmentId =
+@@ -5334,6 +5347,12 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+         const todos = Array.isArray(payload.todos) ? payload.todos : [];
+         useTodoStore.getState().setTodos(sessionId, todos as Parameters<ReturnType<typeof useTodoStore.getState>['setTodos']>[1]);
+       }),
++      // A third-party agent's references (what its turn consulted), shown in the right panel.
++      webClient.on('harness.references', ({ payload }) => {
++        const sessionId = resolveEventSessionId(payload);
++        if (!sessionId) return;
++        useExternalReferenceStore.getState().setReferences(sessionId, payload.items);
++      }),
+       webClient.on('goal.snapshot', ({ payload }) => {
+         if (shouldDropDuplicatedEvent('goal.snapshot', payload)) return;
+         applyGoalSnapshot(payload);
+@@ -5974,7 +5993,8 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+         if (!content) return;
+         const noticeType = pickString(payload.notice_type, payload.type) || 'notice';
+         const requestId = getPayloadRequestId(payload) || generateUuidV4();
+-        const messageId = `notice-${noticeType}-${requestId}`;
++        const noticeId = pickString(payload.notice_id) || requestId;
++        const messageId = `notice-${noticeType}-${noticeId}`;
+         const chatState = useChatStore.getState();
+         const existing = chatState.getRuntime(sessionId)?.messages.find((message) => message.id === messageId);
+         if (existing) {
+@@ -6971,8 +6991,17 @@ export function useWebSocket(options: UseWebSocketOptions): UseWebSocketReturn {
+         const runtime = useChatStore.getState().getRuntime(sessionId);
+         const currentStreamId = runtime?.currentStreamId;
+         const messages = runtime?.messages ?? [];
+-        let targetId = currentStreamId;
+-        if (!targetId) {
++        const externalHarnessRequestId = pickString(payload.external_harness_request_id);
++        let targetId = externalHarnessRequestId ? undefined : currentStreamId;
++        if (externalHarnessRequestId) {
++          for (let i = messages.length - 1; i >= 0; i--) {
++            if (messages[i].role === 'assistant'
++              && messages[i].outputOrder?.requestId === externalHarnessRequestId) {
++              targetId = messages[i].id;
++              break;
++            }
++          }
++        } else if (!targetId) {
+           for (let i = messages.length - 1; i >= 0; i--) {
+             if (messages[i].role === 'assistant') {
+               targetId = messages[i].id;
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+index 4771aa7a0..20c12c260 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -2884,6 +2884,7 @@
+     },
+     "historyLoading": "Loading conversation history…",
+     "historyLoadMore": "Load more history",
++    "scrollToBottom": "Scroll to bottom",
+     "continuedFromChat": "Continued from chat",
+     "openSourceChat": "Open source chat",
+     "ptc": {
+@@ -5238,7 +5239,7 @@
+       "tagLabel": "Domain tags (optional)",
+       "tagPlaceholder": "Choose strength tags",
+       "useExternalHarness": "Use a third-party harness",
+-      "useExternalHarnessHint": "Create a third-party expert with Claude or Codex as the runtime",
++      "useExternalHarnessHint": "Create a third-party expert with DeepAnalyze, Claude or Codex as the runtime",
+       "externalHarnessProvider": "Harness type",
+       "toggleTags": "Expand or collapse domain tags",
+       "tagScrollPrev": "View domain tags to the left",
+@@ -5320,6 +5321,8 @@
+       }
+     },
+     "group": {
++      "engine": "Engine: {{engine}}",
++      "engineHint": "The leader runs on Jiuwen. Members run on Jiuwen or DeepAnalyze. The leader selects experts as needed and prefers DeepAnalyze experts for long-running analysis.",
+       "actions": {
+         "createFirst": "Create manually",
+         "createByChat": "Create via chat",
+@@ -6918,6 +6921,8 @@
+       "evaluationMethodScript": "Script evaluation",
+       "evaluationMethodComingSoon": "Coming soon",
+       "testerModelLabel": "Tester model",
++      "targetAgentLabel": "Optimization target",
++      "targetAgentNative": "Native agent",
+       "datasetLabel": "Evaluation dataset file",
+       "datasetPlaceholder": "Select a local evaluation dataset JSON file",
+       "datasetTip": "Select one evaluation JSON file; the top level is a cases array. Each case contains case_id and input, with optional assets and reference.",
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+index 09eb4d411..8e6ca36bf 100644
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -2884,6 +2884,7 @@
+     },
+     "historyLoading": "历史数据加载中…",
+     "historyLoadMore": "加载更多历史消息",
++    "scrollToBottom": "回到底部",
+     "continuedFromChat": "从原会话继续",
+     "openSourceChat": "打开原会话",
+     "ptc": {
+@@ -5235,7 +5236,7 @@
+       "tagLabel": "领域标签（可选）",
+       "tagPlaceholder": "请选择领域标签",
+       "useExternalHarness": "使用三方 Harness",
+-      "useExternalHarnessHint": "支持创建以 Claude、Codex 为内核的第三方专家",
++      "useExternalHarnessHint": "支持创建以 DeepAnalyze、Claude、Codex 为内核的第三方专家",
+       "externalHarnessProvider": "Harness 类型",
+       "toggleTags": "展开或收起领域标签",
+       "tagScrollPrev": "向左查看领域标签",
+@@ -5317,6 +5318,8 @@
+       }
+     },
+     "group": {
++      "engine": "执行引擎：{{engine}}",
++      "engineHint": "负责人使用 Jiuwen；成员支持 Jiuwen 和 DeepAnalyze。Leader 按需选择专家，长程分析优先交给 DeepAnalyze 专家。",
+       "actions": {
+         "createFirst": "手动创建",
+         "createByChat": "通过聊天创建",
+@@ -6915,6 +6918,8 @@
+       "evaluationMethodScript": "脚本评测",
+       "evaluationMethodComingSoon": "待开放",
+       "testerModelLabel": "测试模型",
++      "targetAgentLabel": "优化对象",
++      "targetAgentNative": "原生智能体",
+       "datasetLabel": "评测集文件",
+       "datasetPlaceholder": "请选择本地评测集 JSON 文件",
+       "datasetTip": "请选择单个评测 JSON 文件；顶层为 cases 数组，每题包含 case_id、input，可选 assets 与 reference",
+diff --git a/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx b/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
+index b3b8592c1..c02ec34c1 100644
+--- a/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/multi-session/sidebar/ConversationSidebar.tsx
+@@ -51,6 +51,9 @@ import PlusIcon from '../../assets/work-mode/plus.svg?react';
+ import UnpinIcon from '../../assets/work-mode/unpin.svg?react';
+ import PanelCollapseIcon from '../../assets/panel-collapse.svg?react';
+ import { WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
++import { applicationPluginSessionIcon } from '../../applicationPlugins/ApplicationPluginOutlet';
++import { useSessionAgentTemplateName } from '../../applicationPlugins/sessionAgent';
++import { PluginBoundary } from '../../applicationPlugins/taskOutlets';
+ 
+ const pluginTaskStyles: WebUIStyleOverrides = {
+   Button: {
+@@ -210,6 +213,11 @@ function ConversationListItem({
+     align: 'left',
+   });
+   const title = getSessionTitle(session, t('multiSession.untitled'));
++  // A plugin may mark the task with its expert's icon (none: the row as it was).
++  const runtimeAgent = useSessionAgentTemplateName(session.session_id);
++  const pluginIcon = applicationPluginSessionIcon({
++    agentTemplateName: runtimeAgent ?? (session.session_equipment?.agent_template_name?.trim() || undefined),
++  });
+   const titleTooltipHandlers = {
+     onMouseEnter: (event: React.MouseEvent<HTMLSpanElement>) => {
+       const el = event.currentTarget;
+@@ -297,6 +305,11 @@ function ConversationListItem({
+         onClick={onSelect}
+         data-testid="multi-session-conversation-list-item-main"
+       >
++        {pluginIcon ? (
++          <span className="inline-flex shrink-0 items-center" data-testid="multi-session-conversation-list-item-plugin-icon">
++            <PluginBoundary>{pluginIcon}</PluginBoundary>
++          </span>
++        ) : null}
+         <span
+           className="conversation-list-item__title"
+           data-testid="multi-session-conversation-list-item-title"
+diff --git a/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts b/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts
+index 9e38202ec..a2702b156 100644
+--- a/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts
++++ b/jiuwenswarm/channels/web/frontend/src/multi-session/state/createConversationSession.ts
+@@ -51,6 +51,7 @@ export interface CreatedConversationSession {
+   persist_session: boolean;
+   session_equipment?: {
+     agent_template_name?: string;
++    runtime_agent_template_name?: string;
+     plugin_names?: string[];
+     mcp?: string[];
+     preset_mcp_applied?: string[];
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
+index 83fb7fe0a..ddc23fda7 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
+@@ -89,6 +89,8 @@ interface RawPluginPackageSummary {
+   // 原文就是这么给的，如实照抄，不擅自"统一"成驼峰再要求后端改）。
+   connection_state?: PluginConnectionState;
+   version?: string;
++  external_compatibility?: 'portable' | 'native_only';
++  external_unsupported_fields?: string[];
+ }
+ 
+ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
+@@ -111,6 +113,8 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
+     // 数据缺失时宁可让 UI 走"需要连接"分支，也不要在没有真实信号时假装已就绪。
+     connectionState: raw.connection_state ?? 'disconnected',
+     version: raw.version,
++    ...(raw.external_compatibility ? { externalCompatibility: raw.external_compatibility } : {}),
++    ...(raw.external_unsupported_fields ? { externalUnsupportedFields: raw.external_unsupported_fields } : {}),
+   };
+ }
+ 
+diff --git a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+index 9959abb20..82999b0b2 100644
+--- a/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/webHttpClient.ts
+@@ -218,6 +218,8 @@ const ROUTES: Record<string, RouteRow> = {
+   'skills.list': { verb: 'GET', path: '/skills', kind: 'unary' },
+   'skills.list_page': { verb: 'GET', path: '/skills/query', kind: 'unary' },
+   'agent_templates.list': { verb: 'GET', path: '/agent-templates', kind: 'unary' },
++  'agent_templates.create': { verb: 'POST', path: '/agent-templates/actions/create', kind: 'unary' },
++  'agent_templates.update': { verb: 'POST', path: '/agent-templates/{id}/actions/update', kind: 'unary' },
+   'agent_templates.show': { verb: 'GET', path: '/agent-templates/{id}', kind: 'unary' },
+   'agent_templates.file.list': { verb: 'GET', path: '/agent-templates/{id}/files', kind: 'unary' },
+   'agent_templates.file.read': { verb: 'GET', path: '/agent-templates/{id}/files/content', kind: 'unary' },
+diff --git a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
+index eb6533e68..0f5032024 100644
+--- a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
++++ b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
+@@ -7,6 +7,8 @@
+ import { create } from 'zustand';
+ import { mergeTeamTaskProgress } from './teamTaskNormalize';
+ import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
++import { useAgentCatalogStore } from './agentCatalogStore';
++import { resolveAgentSelection } from '../features/agentManagement/selection';
+ import i18n from '../i18n';
+ import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
+ import {
+@@ -41,8 +43,9 @@ import {
+   saveTeamConnectionPresentation,
+   type TeamConnectionPresentation,
+ } from '../features/teamConnectionPresentation';
+-import { isAgentGroupSelected } from '../features/agentManagement/port';
++import { isAgentGroupSelected, isMixedEngineGroup } from '../features/agentManagement/port';
+ import { isPtcAgentMode, isTeamAgentMode, stripPlanSuffix } from '../features/planMode/wireMode';
++import { getSelectedAgentGroup } from './agentGroupCatalogSeed';
+ import {
+   applyWorkflowUpdate as applyWorkflowUpdateImpl,
+   reassembleAgentFieldParts,
+@@ -281,9 +284,16 @@ function loadAgentSelectionIntent(sessionId: string): AgentSelectionIntent {
+     const parsed: unknown = JSON.parse(stored);
+     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
+     const selectedId = (parsed as Record<string, unknown>)[sessionId];
+-    if (typeof selectedId !== 'string' || !selectedId.trim()) return { kind: 'keep' };
+-    if (selectedId.trim() === AGENT_SELECTION_CLEAR_SENTINEL) return { kind: 'clear' };
+-    return { kind: 'select', id: selectedId };
++    if (selectedId === AGENT_SELECTION_CLEAR_SENTINEL) return { kind: 'clear' };
++    if (typeof selectedId === 'string' && selectedId.trim()) return { kind: 'select', id: selectedId };
++    if (selectedId && typeof selectedId === 'object' && !Array.isArray(selectedId)) {
++      const storedSelection = selectedId as { id?: unknown; runtimeTemplateId?: unknown };
++      if (typeof storedSelection.id === 'string' && storedSelection.id.trim()
++        && typeof storedSelection.runtimeTemplateId === 'string' && storedSelection.runtimeTemplateId.trim()) {
++        return { kind: 'select', id: storedSelection.id, runtimeTemplateId: storedSelection.runtimeTemplateId };
++      }
++    }
++    return { kind: 'keep' };
+   } catch {
+     return { kind: 'keep' };
+   }
+@@ -309,7 +319,9 @@ function saveAgentSelectionIntent(sessionId: string, intent: AgentSelectionInten
+       ? { ...(parsed as Record<string, unknown>) }
+       : {};
+     if (intent.kind === 'select' && intent.id.trim()) {
+-      selections[sessionId] = intent.id;
++      selections[sessionId] = intent.runtimeTemplateId
++        ? { id: intent.id, runtimeTemplateId: intent.runtimeTemplateId }
++        : intent.id;
+     } else if (intent.kind === 'clear') {
+       // clear 不能落成"删除记录"：刷新后 loadAgentSelectionIntent 会读回 keep，
+       // 待解绑意图丢失，后端继续挂着已删除的专家。写成哨兵让意图活过刷新，
+@@ -333,7 +345,8 @@ function sameAgentSelectionIntent(
+   right: AgentSelectionIntent,
+ ): boolean {
+   if (left.kind !== right.kind) return false;
+-  return left.kind !== 'select' || right.kind === 'select' && left.id === right.id;
++  return left.kind !== 'select' || right.kind === 'select'
++    && left.id === right.id && left.runtimeTemplateId === right.runtimeTemplateId;
+ }
+ 
+ // 专家被删除后清理持久层里所有指向它的会话选择；未挂载的会话运行时会在
+@@ -1905,13 +1918,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
+   },
+ 
+   setAgentSelectionIntent: (sessionId, intent) => {
+-    saveAgentSelectionIntent(sessionId, intent);
++    const runtimeSelection = get().runtimes[sessionId]?.agentSelectionIntent ?? { kind: 'keep' as const };
++    const selection = resolveAgentSelection(runtimeSelection, intent, useAgentCatalogStore.getState().catalog);
++    saveAgentSelectionIntent(sessionId, selection);
+     set((state) => {
+       const runtime = state.runtimes[sessionId] ?? createEmptyRuntime(sessionId);
+       return {
+         runtimes: {
+           ...state.runtimes,
+-          [sessionId]: { ...runtime, agentSelectionIntent: intent },
++          [sessionId]: { ...runtime, agentSelectionIntent: selection },
+         },
+       };
+     });
+@@ -2019,7 +2034,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
+       return {
+         runtimes: {
+           ...state.runtimes,
+-          [sessionId]: { ...runtime, agentGroupSelectionIntent: intent },
++          [sessionId]: {
++            ...runtime,
++            agentGroupSelectionIntent: intent,
++            ...(intent.kind === 'select' && getSelectedAgentGroup()?.name === intent.id
++              && isMixedEngineGroup(getSelectedAgentGroup())
++              ? { teamDispatchMode: 'scheduled' as const, enableSwarmflow: false } : {}),
++          },
+         },
+       };
+     });
+diff --git a/jiuwenswarm/channels/web/frontend/src/types/index.ts b/jiuwenswarm/channels/web/frontend/src/types/index.ts
+index 1a580f2ac..db17af1d3 100644
+--- a/jiuwenswarm/channels/web/frontend/src/types/index.ts
++++ b/jiuwenswarm/channels/web/frontend/src/types/index.ts
+@@ -83,6 +83,7 @@ export interface Session {
+   /** 后端保存的会话级装备快照，用于刷新页面后恢复插件/MCP选择。 */
+   session_equipment?: {
+     agent_template_name?: string;
++    runtime_agent_template_name?: string;
+     plugin_names?: string[];
+     mcp?: string[];
+     preset_mcp_applied?: string[];
+diff --git a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
+index cb8874515..6f42423db 100644
+--- a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
++++ b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
+@@ -50,6 +50,9 @@ export interface PluginPackageSummary {
+    */
+   connectionState: PluginConnectionState;
+   version?: string;
++  /** External harness compatibility: 'portable' (MCP/Skills only) or 'native_only' (Python tools/rails/subagents). */
++  externalCompatibility?: 'portable' | 'native_only';
++  externalUnsupportedFields?: string[];
+ }
+ 
+ export interface PluginCapabilityRef {
+diff --git a/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts b/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
+index bf2e295fe..8dbce140e 100644
+--- a/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
++++ b/jiuwenswarm/channels/web/frontend/src/utils/enabledExtensions.ts
+@@ -1,8 +1,9 @@
+ import { useSessionStore } from '../stores/sessionStore';
+ import { usePluginPackageStore } from '../stores/pluginPackageStore';
+ import { seedDefaultPresetMcps, useConnectorStore } from '../stores/connectorStore';
+-import { useAgentCatalogStore } from '../stores/agentCatalogStore';
+ import { useWorkspaceStore } from '../stores/workspaceStore';
++import { useAgentCatalogStore } from '../stores/agentCatalogStore';
++import { isExternalHarnessCatalogItem } from '../features/agentManagement/port';
+ import { isPluginBlockedInWorkMode } from '../features/equipmentMarketplace';
+ 
+ /**
+@@ -30,6 +31,33 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[];
+   if (!runtime) return { plugins: [], mcps: [] };
+ 
+   const { installed, connectionStateMap: pluginConnectionStateMap } = usePluginPackageStore.getState();
++  const allPluginPackages = [
++    ...usePluginPackageStore.getState().localPackages,
++    ...usePluginPackageStore.getState().packages,
++  ];
++  const pluginCompatById = new Map<string, string>();
++  for (const pkg of allPluginPackages) {
++    if (pkg.externalCompatibility) {
++      pluginCompatById.set(pkg.id, pkg.externalCompatibility);
++      if (pkg.runtimePackageName) pluginCompatById.set(pkg.runtimePackageName, pkg.externalCompatibility);
++    }
++  }
++  const activeSession = sessionStore.currentSession?.session_id === sessionId
++    ? sessionStore.currentSession
++    : sessionStore.sessions.find((item) => item.session_id === sessionId);
++  const intent = runtime.agentSelectionIntent;
++  const engineTemplateId = intent?.kind === 'select'
++    ? (intent.runtimeTemplateId || intent.id)
++    : intent?.kind === 'clear'
++      ? ''
++      : (activeSession?.session_equipment?.runtime_agent_template_name
++        || activeSession?.session_equipment?.agent_template_name || '');
++  const isExternalEngine = Boolean(
++    engineTemplateId && (useAgentCatalogStore.getState().catalog ?? []).some(
++      (item) => (item.id === engineTemplateId || item.runtimePackageName === engineTemplateId)
++        && isExternalHarnessCatalogItem(item),
++    ),
++  );
+   const mcpConnectionByName = new Map(
+     useConnectorStore.getState().connectors.map((c) => [c.name, c.connectionState]),
+   );
+@@ -40,6 +68,10 @@ export function pruneEnabledExtensions(sessionId: string): { plugins: string[];
+       sessionStore.removeEnabledPlugin(sessionId, id);
+       continue;
+     }
++    if (isExternalEngine && pluginCompatById.get(id) === 'native_only') {
++      sessionStore.removeEnabledPlugin(sessionId, id);
++      continue;
++    }
+     const installedState = installed[id];
+     const connectionState = pluginConnectionStateMap[id];
+     // Metadata can arrive before the marketplace list after a page refresh.
+@@ -80,6 +112,7 @@ export function restoreSessionEquipment(
+   sessionId: string,
+   equipment: {
+     agent_template_name?: string;
++    runtime_agent_template_name?: string;
+     plugin_names?: string[];
+     mcp?: string[];
+     preset_mcp_applied?: string[];
+@@ -90,7 +123,10 @@ export function restoreSessionEquipment(
+   seedDefaultPresetMcps(useConnectorStore.getState().myConnectors);
+   pruneEnabledExtensions(sessionId);
+   const agentName = equipment.agent_template_name?.trim();
+-  if (agentName && sessionStore.getRuntime(sessionId)?.agentSelectionIntent.kind === 'keep') {
++  const current = sessionStore.getRuntime(sessionId)?.agentSelectionIntent;
++  const runtimeTemplateId = equipment.runtime_agent_template_name?.trim();
++  if (agentName && (current?.kind === 'keep'
++    || (runtimeTemplateId && current?.kind === 'select' && current.id === agentName && !current.runtimeTemplateId))) {
+     // 快照里的专家可能已被删除：目录已加载时按专家是否仍存在分派——存在则按快照
+     // 恢复选择，已删除则写入待解绑意图（见下方 else 分支）。目录未加载
+     // （catalog 为 null，如刚刷新页面）时维持原行为，等输入区目录刷新兜底。
+@@ -98,7 +134,7 @@ export function restoreSessionEquipment(
+     const expertKnown = !knownCatalog
+       || knownCatalog.some((item) => item.id === agentName || item.runtimePackageName === agentName);
+     if (expertKnown) {
+-      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName });
++      sessionStore.setAgentSelectionIntent(sessionId, { kind: 'select', id: agentName, ...(runtimeTemplateId ? { runtimeTemplateId } : {}) });
+     } else {
+       // 目录已加载但快照引用的专家已被删除：不能停留在 keep——发送契约会省略
+       // agent_template_name，服务端遇到缺失字段会从会话快照回填已删除的专家，
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
+index 001c4c361..4a6a02bd3 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentGroupManagement.test.mjs
+@@ -7,6 +7,7 @@ import {
+   buildAgentGroupSelectionPayloadForMode,
+   dedupeAgentGroupOptions,
+   isAgentGroupAgentSelectable,
++  isMixedEngineGroup,
+   resolveAgentGroupSelectionId,
+ } from '../node_modules/.cache/agent-group-management/port.js';
+ import {
+@@ -291,11 +292,11 @@ test('chat group picker submits runtime names only after runtime availability ch
+       const requests = [];
+       const select = new Function('item', 'agentGroupSelectionDisabled', 'activeSessionId', 'useSessionStore',
+         'setAgentGroupSelectionIntent', 'setAgentSelectionIntent', 'clearSelectedSkills', 'setAttachMenuOpen',
+-        'webRequest', 'setGroupRuntimeNotice', 't', `${handler}; return select;`)(
++        'webRequest', 'setGroupRuntimeNotice', 't', 'isMixedEngineGroup', `${handler}; return select;`)(
+         item, false, 'new', { getState: () => ({ setMode() {} }) },
+         (_session, value) => { intent = value; }, () => {}, () => {}, () => {},
+         async (method, params) => { requests.push([method, params]); return { group: { disabledRuntimes: disabled } }; },
+-        (value) => { notice = value; }, (key) => key,
++        (value) => { notice = value; }, (key) => key, isMixedEngineGroup,
+       );
+       await select();
+       assert.deepEqual(requests, [['agent_groups.show', { id: item.id }]]);
+@@ -326,3 +327,33 @@ test('agent group uninstall and agent delete use ConfirmDialog instead of window
+     assert.match(messages.agentManagement.confirm.deleteMessage, /\{\{name\}\}/);
+   }
+ });
++
++
++test('groups keep fixed engine labels and only allow Jiuwen leaders with Jiuwen/DA members', async () => {
++  const { agentExecutionEngineLabel } = await import('../node_modules/.cache/agent-group-management/port.js');
++  const native = { installed: true, source: 'local', teamCompatible: { leader: true, member: true } };
++  const da = { ...native, runtime: { provider_name: 'deepanalyze' } };
++  assert.equal(isAgentGroupAgentSelectable(native, 'leader'), true);
++  assert.equal(isAgentGroupAgentSelectable(da, 'leader'), false);
++  assert.equal(isAgentGroupAgentSelectable(da, 'member'), true);
++  assert.equal(isAgentGroupAgentSelectable({ ...da, runtime: { provider_name: 'codex' } }, 'member'), false);
++  const normalized = normalizeAgentGroupListItem({
++    ...rawGroup, members: [{ id: 'analysis', role: 'member', runtime: da.runtime }],
++  }, 'en');
++  assert.equal(agentExecutionEngineLabel(normalized.members[0]), 'DeepAnalyze');
++  assert.equal(agentExecutionEngineLabel(native), 'Jiuwen');
++});
++
++
++test('group member validation errors retain their actionable reason', () => {
++  const source = readFileSync(new URL('../src/components/AgentManagementPanel/index.tsx', import.meta.url), 'utf8');
++  const start = source.indexOf('function getFriendlyErrorMessage(');
++  const end = source.indexOf('export function AgentManagementPanel(', start);
++  const code = transformSync(source.slice(start, end), { loader: 'ts' }).code;
++  const format = new Function('error', 'getErrorMessage', 'agentAccessDeniedCopyKey', code +
++    ';return getFriendlyErrorMessage(error, "generic-failure", (key, options) => ({ key, options }));');
++  const reason = "invalid agent name in agent_group manifest: '1-synthetic'; must start with a lowercase ASCII letter";
++  const result = format(new Error(reason), error => error.message, () => null);
++  assert.equal(result.key, 'agentManagement.group.states.packageValidationError');
++  assert.equal(result.options.reason, reason);
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
+index dffadf7d7..72a32c8d2 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentManagement.test.mjs
+@@ -840,3 +840,20 @@ test('Agent admission denial maps to the plaza copy key', () => {
+   assert.equal(agentAccessDeniedCopyKey('Agent routing identity is required'), null);
+   assert.equal(agentAccessDeniedCopyKey('agent_template package not found: demo'), null);
+ });
++
++test('combined engine and persona are sent as separate fields', () => {
++  assert.deepEqual(buildDefinitionSelectionPayload({ kind: 'select', id: 'synthetic-expert', runtimeTemplateId: 'synthetic-engine' }), {
++    agent_template_name: 'synthetic-expert', runtime_agent_template_name: 'synthetic-engine',
++  });
++});
++
++
++test('expert and group IDs always start with a letter, including digit-heavy display names', () => {
++  for (const derive of [deriveAgentId, deriveAgentGroupId]) {
++    for (const name of ['专家1-测试DA引擎', '123 analysis', '999', '测试 2', '123---abc']) {
++      const id = derive(name);
++      assert.match(id, /^[a-z][a-z0-9-]*$/);
++      assert.ok(id.length <= 50);
++    }
++  }
++});
+diff --git a/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs b/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs
+index 7554e4970..8468c2345 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/agentManagementLayout.test.mjs
+@@ -674,7 +674,7 @@ test('empty manual definitions do not synthesize an Other domain tag', () => {
+   assert.match(catalogPageSource, /const labelTags: string\[\] \| undefined = item\.tags\.length > 0/);
+   assert.match(groupCardSource, /const label = item\.tags\.length > 0[\s\S]*: undefined;/);
+   assert.match(memberPickerSource, /const categoryTags = [\s\S]*agent\.tags\.length > 0[\s\S]*: undefined;/);
+-  assert.match(memberPickerSource, /label=\{categoryTags\}/);
++  assert.match(memberPickerSource, /label=\{\[t\(\x27agentManagement\.group\.engine\x27[\s\S]*categoryTags/);
+   assert.match(groupDetailSource, /const detailTags = detail\.tags;/);
+   assert.match(groupDetailSource, /\.\.\.\(categoryLabel \? \[categoryLabel\] : \[\]\)/);
+   assert.doesNotMatch(agentDetailSource, /categoryOther/);
+@@ -918,7 +918,7 @@ test('primary management tabs retain tab semantics and chat picker enforces mode
+   assert.match(inputAreaSource, /const agentSelectionDisabled = isTeamMode;/);
+   assert.match(
+     inputAreaSource,
+-    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| agentGroupPickerLocked \|\| teamSkillSelectionActive;/,
++    /const teamSkillSelectionActive = isTeamMode && selectedSkills\.length > 0;[\s\S]*const agentGroupSelectionDisabled = isAgentMode \|\| \(!organizationUiEnabled && agentGroupPickerLocked\) \|\| teamSkillSelectionActive;/,
+   );
+   assert.match(inputAreaSource, /aria-disabled=\{agentSelectionDisabled\}[\s\S]*disabled=\{agentSelectionDisabled\}/);
+   assert.match(
+diff --git a/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs b/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
+index 39ad234be..66473cc58 100644
+--- a/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
+@@ -1,5 +1,11 @@
+ import { build } from 'esbuild';
+ 
++const buildForNode = (options) => build({
++  ...options,
++  define: { ...options.define, 'import.meta.glob': '__testGlob' },
++  banner: { js: 'const __testGlob = () => ({});' },
++});
++
+ const assetStubPlugin = {
+   name: 'agent-management-test-assets',
+   setup(builder) {
+@@ -22,7 +28,7 @@ const assetStubPlugin = {
+   },
+ };
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/index.tsx'],
+   bundle: true,
+   packages: 'external',
+@@ -40,7 +46,7 @@ await build({
+   plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/DefinitionDetailPage.tsx'],
+   bundle: true,
+   packages: 'external',
+@@ -52,7 +58,7 @@ await build({
+   plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/AgentGroupDetailPage.tsx'],
+   bundle: true,
+   packages: 'external',
+@@ -65,7 +71,7 @@ await build({
+ });
+ 
+ for (const name of ['MarketCard', 'MyMarketCard']) {
+-  await build({
++  await buildForNode({
+     entryPoints: [`src/components/ConnectorMarket/${name}.tsx`], bundle: true,
+     packages: 'external', platform: 'node', format: 'esm',
+     outfile: `node_modules/.cache/agent-management-layout/${name}.mjs`,
+@@ -74,7 +80,7 @@ for (const name of ['MarketCard', 'MyMarketCard']) {
+   });
+ }
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/CatalogPage.tsx'],
+   bundle: true, packages: 'external', platform: 'node', format: 'esm',
+   outfile: 'node_modules/.cache/agent-management-layout/CatalogPage.mjs',
+@@ -82,7 +88,7 @@ await build({
+   define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/GroupCard.tsx'],
+   bundle: true, packages: 'external', platform: 'node', format: 'esm',
+   outfile: 'node_modules/.cache/agent-management-layout/GroupCard.mjs',
+@@ -90,10 +96,18 @@ await build({
+   define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
+ });
+ 
+-await build({
++await buildForNode({
+   entryPoints: ['src/components/AgentManagementPanel/AgentGroupEditor.tsx'],
+   bundle: true, packages: 'external', platform: 'node', format: 'esm',
+   outfile: 'node_modules/.cache/agent-management-layout/AgentGroupEditor.mjs',
+   loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
+   define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
+ });
++
++await buildForNode({
++  entryPoints: ['src/components/AgentManagementPanel/AgentEditor.tsx'],
++  bundle: true, packages: 'external', platform: 'node', format: 'esm',
++  outfile: 'node_modules/.cache/agent-management-layout/AgentEditor.mjs',
++  loader: { '.css': 'empty', '.png': 'dataurl', '.svg': 'dataurl' },
++  define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
++});

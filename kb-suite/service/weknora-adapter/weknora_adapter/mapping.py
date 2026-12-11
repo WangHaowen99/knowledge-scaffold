@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from kb_provider_kit import Ids, ProviderError
+from kb_provider_kit.folder_time import include_upload_time, upload_time
 from kb_provider_kit.textfiles import fit_file_name
 
 # WeKnora parse_status -> contract. "finalizing" is already indexed and searchable;
@@ -398,11 +399,13 @@ def folders(docs: list[dict]) -> list[dict]:
         parts = norm_folder(doc.get("folder_path")).split("/")
         if parts == [""]:
             continue
+        timestamp = upload_time(doc.get("created_at"))
         kind = (doc.get("file_type") or "").lower() or doc.get("source_type") or "other"
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             item = items.setdefault(path, {"path": path, "documents": 0, "completed": 0, "processing": 0, "queued": 0,
                                            "failed": 0, "cancelled": 0, "chunks": 0, "file_types": {}})
+            include_upload_time(item, timestamp)
             item["documents"] += 1
             for field in _FOLDER_COUNTERS.get(doc.get("parse_status") or "", ()):
                 item[field] += 1

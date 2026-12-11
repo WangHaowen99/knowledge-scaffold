@@ -34,7 +34,7 @@ def valid(path: str) -> bool:
 def summarize(rows: Iterable[Mapping]) -> list[dict]:
     """Every folder holding documents, counted with everything below it.
 
-    ``rows`` are ``{folder, parse_status, kind, n, chunks}`` groups of documents;
+    ``rows`` group documents by folder, parse status and type, with counts and earliest upload time;
     folders with no document of their own still appear when a subfolder has one.
     """
 
@@ -44,16 +44,23 @@ def summarize(rows: Iterable[Mapping]) -> list[dict]:
         if parts == [""]:
             continue
         n = int(row["n"])
+        first_upload = row.get("first_uploaded_at")
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             item = items.setdefault(path, {"path": path, "documents": 0, **dict.fromkeys(STATUS_FIELDS, 0),
                                            "chunks": 0, "file_types": {}})
             item["documents"] += n
+            recorded_upload = item.get("first_uploaded_at")
+            if first_upload is not None and (recorded_upload is None or first_upload < recorded_upload):
+                item["first_uploaded_at"] = first_upload
             item["chunks"] += int(row["chunks"] or 0)
             for field in _COUNTERS.get(row["parse_status"], ()):
                 item[field] += n
             kind = row["kind"] or "other"
             item["file_types"][kind] = item["file_types"].get(kind, 0) + n
+    for item in items.values():
+        if "first_uploaded_at" in item:
+            item["first_uploaded_at"] = item["first_uploaded_at"].isoformat()
     return [items[path] for path in sorted(items)]
 
 

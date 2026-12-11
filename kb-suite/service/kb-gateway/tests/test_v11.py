@@ -224,8 +224,10 @@ def test_folders(v11):
     client.get("/v1/kbs/v_kb1/documents?folder=规程", headers=auth())
     assert provider.calls[-1][2]["params"]["folder"] == "规程"
     assert "recursive" not in provider.calls[-1][2]["params"]
-    client.get("/v1/kbs/v_kb1/documents?folder=规程&recursive=false", headers=auth())
+    assert "include_summary" not in provider.calls[-1][2]["params"]
+    client.get("/v1/kbs/v_kb1/documents?folder=规程&recursive=false&include_summary=false", headers=auth())
     assert provider.calls[-1][2]["params"]["recursive"] == "false"
+    assert provider.calls[-1][2]["params"]["include_summary"] == "false"
 
 
 def test_readonly_backend_loses_write_mechanisms(env, providers, tmp_path, monkeypatch):

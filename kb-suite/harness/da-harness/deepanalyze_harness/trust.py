@@ -119,7 +119,7 @@ class TurnIdentity:
         except (ValueError, KeyError, TypeError) as exc:
             raise TrustFailed("Swarm 返回的委托令牌格式不对") from exc
 
-    async def bind(self, session_id: str, token: str) -> None:
+    async def bind(self, session_id: str, token: str, *, qualified_only: bool = False) -> None:
         """Tie DA's session to the token's user at kb-gateway."""
         if not token:
             return
@@ -130,7 +130,7 @@ class TurnIdentity:
             headers["Authorization"] = f"Bearer {self._service_key}"
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
-                for bound in bound_ids(session_id):
+                for bound in ([session_id] if qualified_only else bound_ids(session_id)):
                     resp = await client.put(f"{self._gateway_url}{SESSIONS_PATH}{quote(bound, safe=':')}",
                                             headers=headers)
                     if resp.status_code >= 400:

@@ -55,15 +55,21 @@ public final class LfServer {
     private final LfConfig cfg;
     private final TaskRegistry registry;
     private final Engine engine;
+    private final boolean requireSessionIdentity;
     private final ExecutorService runs = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(1), daemon("lf-run"));
     private ExecutorService httpWorkers;
     private HttpServer http;
 
     LfServer(LfConfig cfg, TaskRegistry registry, Engine engine) {
+        this(cfg, registry, engine, Boolean.parseBoolean(System.getenv("LF_REQUIRE_SESSION_ID")));
+    }
+
+    LfServer(LfConfig cfg, TaskRegistry registry, Engine engine, boolean requireSessionIdentity) {
         this.cfg = cfg;
         this.registry = registry;
         this.engine = engine;
+        this.requireSessionIdentity = requireSessionIdentity;
     }
 
     public static void main(String[] args) throws IOException {
@@ -155,6 +161,11 @@ public final class LfServer {
         }
         if (sessionId.isBlank() || text(body.get("input")).isBlank()) {
             respond(ex, 400, map("error", "sessionId and input are required"));
+            return;
+        }
+        String presentedSession = text(ex.getRequestHeaders().getFirst("X-Da-Session-Id"));
+        if (requireSessionIdentity && (presentedSession.isBlank() || !presentedSession.equals(sessionId))) {
+            respond(ex, 403, map("error", "session identity mismatch"));
             return;
         }
         Map<String, Object> runtime = asMap(body.get("runtimeConfig"));
@@ -277,8 +288,11 @@ public final class LfServer {
      * @param task task being controlled
      * @return whether the request may control the task
      */
-    private static boolean owns(HttpExchange ex, LfTask task) {
+    private boolean owns(HttpExchange ex, LfTask task) {
         String presented = ex.getRequestHeaders().getFirst("X-Da-Session-Id");
+        if (requireSessionIdentity && (presented == null || presented.isBlank())) {
+            return false;
+        }
         return presented == null || presented.isBlank() || presented.equals(task.sessionId());
     }
 

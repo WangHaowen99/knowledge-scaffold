@@ -1,0 +1,14 @@
+--- a/agent_gateway/channel_manager/web/http_routes/mapped.py
++++ b/agent_gateway/channel_manager/web/http_routes/mapped.py
+@@ -267,6 +267,11 @@
+ )
+ 
+ SETTINGS_ROUTES: tuple[WebHttpMappedRoute, ...] = (
++    WebHttpMappedRoute("GET", "/knowledge-bases", "plugin.kb_manager.kbs.list", "knowledge", "List accessible knowledge bases"),
++    WebHttpMappedRoute("GET", "/sessions/{session_id}/knowledge-context", "plugin.kb_manager.context.get",
++                       "knowledge", "Read session knowledge selection", path_to_param={"session_id": "session_id"}),
++    WebHttpMappedRoute("PUT", "/sessions/{session_id}/knowledge-context", "plugin.kb_manager.context.put",
++                       "knowledge", "Save session knowledge selection", path_to_param={"session_id": "session_id"}, accept_body=True),
+     *_CONFIG_ROUTES,
+     *_A2A_INGRESS_ROUTES,
+     *_MODELS_ROUTES,

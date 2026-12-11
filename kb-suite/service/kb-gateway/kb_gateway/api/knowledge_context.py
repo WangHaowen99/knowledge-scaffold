@@ -33,7 +33,7 @@ def _text(value, limit: int, label: str) -> str:
 async def _owner(request: Request, session_id: str) -> tuple[Principal, str, str]:
     if not SESSION_ID.fullmatch(session_id):
         raise AuthError(400, "bad session id")
-    principal = await caller(request, CAP_RETRIEVE)
+    principal = await caller(request, CAP_RETRIEVE, with_allowlist=False)
     if state().trust.enabled:
         # A DA tool binding is insufficient: the token must explicitly name this host session.
         if not request.headers.get(DELEGATION_HEADER) or principal.user is None:

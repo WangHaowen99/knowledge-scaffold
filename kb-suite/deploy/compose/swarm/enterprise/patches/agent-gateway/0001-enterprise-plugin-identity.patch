@@ -1,0 +1,52 @@
+diff --git a/agent_gateway/channel_manager/web/web_channel_app.py b/agent_gateway/channel_manager/web/web_channel_app.py
+index 2c69646..85d9063 100644
+--- a/agent_gateway/channel_manager/web/web_channel_app.py
++++ b/agent_gateway/channel_manager/web/web_channel_app.py
+@@ -99,6 +99,21 @@ def build_web_channel_app(channel: WebChannel) -> FastAPI:
+                 ):
+                     await websocket.close(code=1008, reason="application plugin is disabled")
+                     return
++                if user_plane_enabled():
++                    rejection, identity = await _decide_user_plane_handshake(websocket)
++                    if rejection is not None:
++                        await websocket.send_denial_response(rejection)
++                        return
++                    websocket.enterprise_plugin_scope = dict(identity.scope, user_id=identity.user_id)
++                    original_receive = websocket.receive
++
++                    async def receive_checked():
++                        frame = await original_receive()
++                        if frame["type"] == "websocket.receive" and not await channel._recheck_user_plane(websocket, identity):
++                            return {"type": "websocket.disconnect", "code": 1008}
++                        return frame
++
++                    websocket.receive = receive_checked
+                 await route_contribution.endpoint(websocket)
+ 
+             return _plugin_endpoint
+diff --git a/agent_gateway/channel_manager/web/web_connect.py b/agent_gateway/channel_manager/web/web_connect.py
+index ecb28aa..6f382b2 100644
+--- a/agent_gateway/channel_manager/web/web_connect.py
++++ b/agent_gateway/channel_manager/web/web_connect.py
+@@ -2646,6 +2646,8 @@ class WebChannel(BaseWsChannel):
+                 )
+             ).identity
+         _routing = dict(identity.scope)
++        if _user_plane is not None and _user_plane.auth_method == "platform-session" and _user_plane.identity_source == "verified":
++            ws.enterprise_plugin_scope = dict(_user_plane.scope, user_id=_user_plane.user_id)
+         setattr(ws, "_web_routing", _routing)
+         # 展示身份（Manager 计算的 agent_name/agent_id/模板 id）随连接保存，
+         # 每条消息再写入 metadata.agent_identity 供 AgentServer 落盘。
+diff --git a/agent_gateway/channel_manager/web/web_http_dispatch.py b/agent_gateway/channel_manager/web/web_http_dispatch.py
+index 0dbd1a8..2b731aa 100644
+--- a/agent_gateway/channel_manager/web/web_http_dispatch.py
++++ b/agent_gateway/channel_manager/web/web_http_dispatch.py
+@@ -310,6 +310,8 @@ async def dispatch_http_request(
+     )
+ 
+     channel.register_request_outbound(outbound)
++    if identity.auth_method == AuthMethod.PLATFORM_SESSION and identity.identity_source == "verified":
++        outbound.enterprise_plugin_scope = dict(identity.scope, user_id=identity.user_id)
+     _routing = dict(identity.scope)
+ 
+     # P4：会话绑定之后、租户头信任判断之前触发，既能拿到 session 又能回填身份。
