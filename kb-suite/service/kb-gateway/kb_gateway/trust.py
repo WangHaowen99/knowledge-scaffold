@@ -62,6 +62,7 @@ class Delegation:
     session: str = ""
     trace: str = ""
     expires_at: float = 0.0
+    engine_binding: bool = False
     grant_until: float = 0.0
     token_id: str = ""
 
@@ -93,7 +94,9 @@ class Delegation:
             user=user, tenant=tenant, actor=str(act.get("sub") or ""), name=str(claims.get("name") or ""),
             groups=names("groups"), roles=names("roles"), scopes=frozenset(str(claims.get("scope") or "").split()),
             session=str(claims.get("sid") or ""), trace=str(claims.get("trace") or ""), expires_at=exp,
-            grant_until=float(claims.get("gnt") or exp), token_id=str(claims.get("jti") or ""),
+            engine_binding=claims.get("engine_binding") is True,
+            grant_until=float(claims.get("gnt") or exp),
+            token_id=str(claims.get("jti") or ""),
         )
 
 
@@ -244,6 +247,7 @@ class Trust:
     bindings: SessionBindings = field(default_factory=SessionBindings)
     required_keys: frozenset[str] = frozenset()
     # keys whose calls are matched to a bound session by X-Session-Id
+    require_qualified_binding: bool = False
     binding_keys: frozenset[str] = frozenset({"da"})
 
     def __post_init__(self) -> None:

@@ -33,12 +33,14 @@ def _jwks(key=SIGNING) -> dict:
 
 def token(user="alice", tenant="default", *, groups=(), roles=(), scope="kb:read kb:write kb:manage",
           actor="plugin:kb-manager", aud=AUDIENCE, iss=ISSUER, ttl=600, key=SIGNING, typ="deleg+jwt",
-          trace="t-1", kid="k1") -> str:
+          trace="t-1", kid="k1", session="sess-1", engine_binding=False) -> str:
     now = int(time.time())
     header = {"alg": "EdDSA", "typ": typ, "kid": kid}
     claims = {"iss": iss, "aud": aud, "sub": user, "tenant": tenant, "groups": list(groups), "roles": list(roles),
-              "act": {"sub": actor}, "scope": scope, "sid": "sess-1", "trace": trace, "iat": now, "exp": now + ttl,
+              "act": {"sub": actor}, "scope": scope, "sid": session, "trace": trace, "iat": now, "exp": now + ttl,
               "gnt": now + 3600, "jti": uuid.uuid4().hex}
+    if engine_binding:
+        claims["engine_binding"] = True
     signing_input = ".".join(_b64(json.dumps(p).encode()) for p in (header, claims))
     return signing_input + "." + _b64(key.sign(signing_input.encode()))
 
@@ -51,9 +53,10 @@ def as_user(tok: str, key: str = "plugin-key") -> dict:
 def trusted(env, providers, tmp_path, monkeypatch):
     """The test gateway with trust on (``optional``) and the test issuer's key."""
 
-    def build(mode="optional"):
+    def build(mode="optional", *, qualified_binding=False):
         trust = Trust(mode=mode, verifier=Verifier("", ISSUER, AUDIENCE, keys=parse_jwks(_jwks())),
-                      required_keys=frozenset({"plugin", "mcp", "da"}))
+                      required_keys=frozenset({"plugin", "mcp", "da"}),
+                      require_qualified_binding=qualified_binding)
         return make_client(env, providers, tmp_path, monkeypatch, trust=trust)
 
     return build
@@ -177,6 +180,19 @@ def test_da_session_binding(trusted):
         assert client.post("/v1/tools/kb_search", headers=da("kb1"), json={"query": "x"}).status_code == 200
         # someone else cannot drop alice's binding
         assert client.delete("/v1/trust/sessions/s1", headers=as_user(token("bob"), "mcp-key")).status_code == 403
+
+
+def test_enterprise_binding_requires_engine_delegation_for_exact_session(trusted):
+    with trusted("required", qualified_binding=True) as client:
+        path = "/v1/trust/sessions/synthetic-enterprise-session"
+        ordinary = token(session="synthetic-enterprise-session")
+        assert client.put(path, headers=as_user(ordinary, "mcp-key")).status_code == 403
+        mismatched = token(session="another-session", engine_binding=True)
+        assert client.put(path, headers=as_user(mismatched, "mcp-key")).status_code == 403
+        qualified = token(session="synthetic-enterprise-session", engine_binding=True)
+        result = client.put(path, headers=as_user(qualified, "mcp-key"))
+        assert result.status_code == 200
+        assert result.json()["session_id"] == "synthetic-enterprise-session"
 
 
 def test_mcp_connection_for_a_user(trusted):

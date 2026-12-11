@@ -13,6 +13,7 @@ delegation's user is the subject it judges and ``access.py`` stays out of them.
 from __future__ import annotations
 
 import time
+import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -85,21 +86,29 @@ class State:
     owners: _Lru = field(default_factory=_Lru)
     uploads: UploadSessions = field(default_factory=UploadSessions)
     _kb_ids: tuple[float, list[str]] = (0.0, [])
+    _kb_ids_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def all_kb_ids(self) -> list[str]:
         """Every knowledge base id the healthy backends list (briefly cached: one list per page load)."""
         stamp, ids = self._kb_ids
         if time.monotonic() - stamp < KB_LIST_TTL_S:
             return ids
-        from . import ops
+        async with self._kb_ids_lock:
+            stamp, ids = self._kb_ids
+            if time.monotonic() - stamp < KB_LIST_TTL_S:
+                return ids
+            from . import ops
 
-        items, _ = await ops.list_kbs(self.registry)
-        ids = [kb["id"] for kb in items]
-        self._kb_ids = (time.monotonic(), ids)
-        return ids
+            items, _ = await ops.list_kbs(self.registry)
+            ids = [kb["id"] for kb in items]
+            self._kb_ids = (time.monotonic(), ids)
+            return ids
 
     def forget_kb_list(self) -> None:
         self._kb_ids = (0.0, [])
+
+    def remember_kb_list(self, items: list[dict]) -> None:
+        self._kb_ids = (time.monotonic(), [kb["id"] for kb in items if isinstance(kb, dict) and kb.get("id")])
 
 
 _state: State | None = None
@@ -120,7 +129,7 @@ def registry() -> Registry:
     return state().registry
 
 
-async def resolve(headers: Mapping[str, str]) -> Principal:
+async def resolve(headers: Mapping[str, str], *, with_allowlist: bool = True) -> Principal:
     """Service key, then the user the call is made for; a user narrows capabilities and knowledge bases."""
     current = state()
     principal = current.keys.authenticate(extract_token(headers))
@@ -140,15 +149,18 @@ async def resolve(headers: Mapping[str, str]) -> Principal:
         if principal.end_user is not None and principal.end_user != user.user:
             raise AuthError(401, "X-End-User-Token and X-Delegation-Token name different users")
         principal = replace(principal, end_user=user.user)
-    kb_ids = await current.all_kb_ids()
-    governed_ids = [kb for kb in kb_ids if governed(kb)]
-    local_ids = [kb for kb in kb_ids if kb not in governed_ids]
-    readable = list(governed_ids)
-    for kb, access in current.access.get_many(local_ids).items():
-        if access.allows(user, READ):
-            readable.append(kb)
+    readable: tuple[str, ...] = ()
+    if with_allowlist:
+        kb_ids = await current.all_kb_ids()
+        governed_ids = [kb for kb in kb_ids if governed(kb)]
+        local_ids = [kb for kb in kb_ids if kb not in governed_ids]
+        allowed = list(governed_ids)
+        for kb, access in current.access.get_many(local_ids).items():
+            if access.allows(user, READ):
+                allowed.append(kb)
+        readable = tuple(allowed)
     return replace(principal, capabilities=principal.capabilities & user.capabilities,
-                   kb_allowlist=tuple(readable), restricted=True, user=user)
+                   kb_allowlist=readable, restricted=True, user=user)
 
 
 async def authenticate(headers: Mapping[str, str], capability: str) -> Principal:
@@ -157,11 +169,13 @@ async def authenticate(headers: Mapping[str, str], capability: str) -> Principal
     return principal
 
 
-async def caller(request: Request, capability: str) -> Principal:
+async def caller(request: Request, capability: str, *, with_allowlist: bool = True) -> Principal:
     principal = request.scope.get("kbgw.principal")
-    if principal is None:
-        principal = await resolve(request.headers)
+    has_allowlist = bool(request.scope.get("kbgw.principal_allowlist"))
+    if principal is None or (with_allowlist and not has_allowlist):
+        principal = await resolve(request.headers, with_allowlist=with_allowlist)
         request.scope["kbgw.principal"] = principal
+        request.scope["kbgw.principal_allowlist"] = with_allowlist
     try:
         principal.require(capability)
     except AuthError:
@@ -170,9 +184,9 @@ async def caller(request: Request, capability: str) -> Principal:
     return principal
 
 
-def need(capability: str):
+def need(capability: str, *, with_allowlist: bool = True):
     async def dependency(request: Request) -> Principal:
-        return await caller(request, capability)
+        return await caller(request, capability, with_allowlist=with_allowlist)
 
     return dependency
 
@@ -204,7 +218,7 @@ def on_kb(capability: str):
     """For routes with ``{kb_id}``: the capability, then the user's role on that knowledge base."""
 
     async def dependency(kb_id: str, request: Request) -> Principal:
-        principal = await caller(request, capability)
+        principal = await caller(request, capability, with_allowlist=False)
         authorize(principal, kb_id, ACTION_OF[capability], request.url.path)
         return principal
 
@@ -228,7 +242,7 @@ def on_doc(capability: str):
     """For routes with ``{doc_id}``: the document's knowledge base decides."""
 
     async def dependency(doc_id: str, request: Request) -> Principal:
-        principal = await caller(request, capability)
+        principal = await caller(request, capability, with_allowlist=False)
         if principal.user is not None and governed(doc_id):
             return principal
         if principal.user is not None or principal.scoped:

@@ -16,6 +16,8 @@ export interface KbStats {
 /** A folder with the documents in it and below it (contract 9.8); counts other than ``documents`` are optional. */
 export interface FolderItem {
   path: string;
+  /** Earliest upload in this subtree, when known by the backend. */
+  first_uploaded_at?: string;
   documents: number;
   completed?: number;
   processing?: number;

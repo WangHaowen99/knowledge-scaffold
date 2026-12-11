@@ -1,0 +1,194 @@
+--- a/jiuwenswarm/channels/web/enterprise_backend.py
++++ b/jiuwenswarm/channels/web/enterprise_backend.py
+@@ -362,6 +362,59 @@
+             raise HTTPException(404)
+         return await proxy(request, cfg.identity, path, surface=True)
+ 
++    async def knowledge_identity(request: Request):
++        from agent_gateway.enterprise.user_plane_auth.identity_center import header_values
++        from agent_gateway.enterprise.user_plane_auth.reconciliation import ScopeConflict, declared_scope
++        from jiuwenswarm.channels.web.enterprise_kb_suite import selected_context
++
++        user = await current_user(request)
++        try:
++            selected = declared_scope(lambda key: header_values(request.headers, key),
++                                      request.query_params.getlist, None)
++        except ScopeConflict as exc:
++            raise HTTPException(403, "企业助手身份声明不一致") from exc
++        cluster = request.cookies.get(_CLUSTER_COOKIE, "")
++        if request.headers.get("X-Cluster-Id") not in (None, "", cluster):
++            raise HTTPException(403, "企业实例声明不一致")
++        try:
++            async with asyncio.timeout(5), db.connect() as connection:
++                items, _ = await catalog.contexts(connection, user)
++        except (SQLAlchemyError, TimeoutError) as exc:
++            raise HTTPException(503, "user access data unavailable") from exc
++        context = selected_context(items, selected, cluster)
++        target = await resolve(request, user, bot=context["bot_id"], group=context["group_id"],
++                               jid=context["cluster_id"])
++        routing = {key: context[key] for key in ("group_id", "bot_id", "user_id")}
++        return routing, context, target
++
++    async def knowledge_gateway_call(request, target, method, path):
++        origin = _gateway_origin(target.gateway_http or cfg.default_http)
++        headers = _headers(request.headers, {"host", "content-length", "content-type"})
++        client = app.state.upstream
++        if gateway_link is not None:
++            from openjiuwen_runtime.foundation.security.link_profile import LinkProfileError
++            try:
++                origin = gateway_link.endpoint(origin, role="gateway")
++                binding = {key.lower(): value for key, value in gateway_link.headers().items()}
++            except LinkProfileError as exc:
++                raise HTTPException(502, "gateway link binding unavailable") from exc
++            headers = [(key, value) for key, value in headers if key.lower() not in binding]
++            headers.extend(binding.items())
++            client = app.state.gateway
++        try:
++            response = await client.request(method, origin + path, headers=headers)
++            if response.status_code >= 400:
++                raise HTTPException(response.status_code, "当前企业助手或会话不可访问")
++            payload = response.json()
++            if not payload.get("ok"):
++                raise HTTPException(403, "当前企业助手或会话不可访问")
++            return payload
++        except (httpx.HTTPError, ValueError) as exc:
++            raise HTTPException(502, "无法验证企业助手状态") from exc
++
++    from jiuwenswarm.channels.web.enterprise_kb_suite import register as register_knowledge
++    register_knowledge(console, knowledge_identity, knowledge_gateway_call)
++
+     @console.api_route("/{path:path}", methods=_METHODS)
+     async def manager_workflow(request: Request, path: str):
+         if (
+--- /dev/null
++++ b/jiuwenswarm/channels/web/enterprise_kb_suite.py
+@@ -0,0 +1,129 @@
++"""Authenticated enterprise composer access to knowledge services.
++
++The user backend verifies the platform session and selected Agent before calling
++these helpers. Backend URLs and service credentials always come from deployment.
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++
++import httpx
++from fastapi import HTTPException, Request
++
++from jiuwenswarm.enterprise.tenant.tenant_paths import build_tenant_key
++from jiuwenswarm.trust.enterprise import principal
++from jiuwenswarm.trust.service import TrustError, get_service
++
++SESSION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
++MAX_BODY = 64 * 1024
++
++
++async def read_body(request):
++    content = bytearray()
++    async for chunk in request.stream():
++        content.extend(chunk)
++        if len(content) > MAX_BODY:
++            raise HTTPException(413, "request body is too large")
++    try:
++        value = json.loads(content)
++    except ValueError as exc:
++        raise HTTPException(400, "invalid JSON body") from exc
++    if not isinstance(value, dict):
++        raise HTTPException(400, "expected a JSON object")
++    return value
++
++
++def selected_context(items, selected, cluster):
++    """Match a declared scope against granted contexts; reject ambiguous selection."""
++    matches = [row for row in items if all(not value or row.get(key) == value
++               for key, value in selected.items()) and (not cluster or row.get("cluster_id") == cluster)]
++    if len(matches) != 1:
++        raise HTTPException(403, "请选择可访问的企业助手")
++    return matches[0]
++
++
++def session_key(routing, session_id):
++    if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
++        raise HTTPException(400, "invalid session id")
++    return build_tenant_key(**routing) + ":" + session_id
++
++
++async def knowledge(routing, method, path, *, body=None, session=""):
++    endpoint = os.getenv("KB_SERVICE_URL", "").rstrip("/")
++    key = os.getenv("KBS_PLUGIN_KEY", "")
++    if not endpoint or not key:
++        raise HTTPException(503, "知识服务尚未配置")
++    try:
++        grant = get_service().issue(principal(routing["group_id"], routing["bot_id"], routing["user_id"]),
++                                    actor="plugin:kb-manager", audience="kb-gateway",
++                                    scopes={"kb:read"}, session=session)
++    except TrustError as exc:
++        raise HTTPException(exc.status, exc.message) from exc
++    try:
++        async with httpx.AsyncClient(timeout=40, trust_env=False) as client:
++            response = await client.request(method, endpoint + path, json=body,
++                                           headers={"Authorization": "Bearer " + key,
++                                                    "X-Delegation-Token": grant["token"]})
++    except httpx.HTTPError as exc:
++        raise HTTPException(502, "知识服务暂不可用") from exc
++    try:
++        data = response.json()
++    except ValueError as exc:
++        raise HTTPException(502, "知识服务返回无效数据") from exc
++    return {"status": response.status_code, "body": data, "headers": {}}
++
++
++def register(console, authorize, gateway_call):
++    @console.get("/kb-suite/settings")
++    async def settings(request: Request, agents_only: bool = False):
++        routing, context, target = await authorize(request)
++        templates = await gateway_call(request, target, "GET", "/api/v1/agent-templates")
++        installed = (templates.get("data") or {}).get("templates") or []
++        package = next((item for item in installed if item.get("id") == "deepanalyze"), {})
++        available = bool(package.get("installed") and os.getenv("DA_BASE_URL") and
++                         (package.get("runtime") or {}).get("provider_name") == "deepanalyze")
++        if available:
++            try:
++                async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
++                    health = await client.get(os.environ["DA_BASE_URL"].rstrip("/") + "/health")
++                    available = health.is_success
++            except httpx.HTTPError:
++                available = False
++        agents = [{"id": agent_id, "name": name, "description": "本体服务",
++                   "version": "", "available": False, "enabled": False, "status": "暂未启用"}
++                  for agent_id, name in (("kb-modeling", "建模"), ("kb-consumer", "消费"))]
++        agents.append({"id": "deepanalyze", "name": "DeepAnalyze", "description": "长程分析",
++                   "version": str(package.get("version") or ""), "available": available,
++                   "enabled": available, "status": "" if available else "引擎或专家尚未启用"})
++        result = {"agents": agents, "ontology_enabled": False}
++        if not agents_only:
++            listing = await knowledge(routing, "GET", "/v1/kbs")
++            result.update(model={"name": "", "deepanalyze": ""},
++                          knowledge={"kbs": len(listing["body"].get("items", [])) if listing["status"] == 200 else None,
++                                     "packages": 0}, datasources={"connectors": None, "available": False},
++                          sandbox={"enabled": False})
++        return result
++
++    @console.post("/kb-suite/request")
++    async def request_knowledge(request: Request):
++        routing, _, _ = await authorize(request)
++        params = await read_body(request)
++        if params != {"service": "kb", "method": "GET", "path": "/v1/kbs"}:
++            raise HTTPException(403, "此企业入口仅开放知识库列表")
++        return await knowledge(routing, "GET", "/v1/kbs")
++
++    @console.post("/kb-suite/knowledge-context")
++    async def context(request: Request):
++        routing, _, target = await authorize(request)
++        params = await read_body(request)
++        sid = params.get("session_id")
++        key = session_key(routing, sid)
++        method = params.get("method")
++        if method not in {"GET", "PUT"} or set(params) - {"session_id", "method", "body"}:
++            raise HTTPException(400, "invalid knowledge context request")
++        # The gateway reconciles this authenticated request and verifies session ownership.
++        await gateway_call(request, target, "GET", "/api/v1/sessions/" + sid)
++        return await knowledge(routing, method, "/v1/sessions/" + key + "/knowledge-context",
++                               body=params.get("body") if method == "PUT" else None, session=key)

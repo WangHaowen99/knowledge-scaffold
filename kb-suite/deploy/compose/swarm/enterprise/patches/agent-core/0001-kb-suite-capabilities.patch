@@ -1,0 +1,2748 @@
+diff --git a/openjiuwen/agent_teams/agent/agent_configurator.py b/openjiuwen/agent_teams/agent/agent_configurator.py
+index 8782a420f7ac4f52e7e180af080db565ba3fb0b4..3cc424d29b56ff0ffc50574fc3ef95ab740aa3d9 100644
+--- a/openjiuwen/agent_teams/agent/agent_configurator.py
++++ b/openjiuwen/agent_teams/agent/agent_configurator.py
+@@ -203,6 +203,7 @@ def _derive_expert_binding(spec: TeamAgentSpec) -> Any:
+     workspace = base.workspace.root_path if base is not None and base.workspace is not None else None
+     return ExpertBinding(
+         bound_group=bound_agent_group(spec),
++        restrict_to_bound_group=spec.metadata.get("restrict_to_bound_group") is True,
+         persona_workspace=workspace,
+         persona_language=base.language if base is not None else None,
+     )
+diff --git a/openjiuwen/agent_teams/external/manifest.py b/openjiuwen/agent_teams/external/manifest.py
+index 8355d4830c88e9ad06266e21b488e213011a2cd2..198f2fde0fd0394c04ddab15445d9ed7b2ada8c1 100644
+--- a/openjiuwen/agent_teams/external/manifest.py
++++ b/openjiuwen/agent_teams/external/manifest.py
+@@ -9,7 +9,7 @@ from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
+ from openjiuwen.harness.schema.extension_spec import AgentTemplateSpec
+ from openjiuwen.harness_providers.factory import resolve_provider
+ 
+-_PROVIDER_TO_CLI = {"codex": "codex", "claudecode": "claude"}
++_PROVIDER_TO_CLI = {"codex": "codex", "claudecode": "claude", "deepanalyze": "deepanalyze"}
+ _CONFIG_FIELDS = {
+     "skill_conflict",
+     "system_prompt_mode",
+@@ -37,7 +37,7 @@ def external_cli_agent_spec_from_template(
+         return None
+     provider = runtime.provider_name
+     if provider not in _PROVIDER_TO_CLI:
+-        raise ValueError("runtime.provider_name must be 'codex' or 'claudecode'")
++        raise ValueError("runtime.provider_name must be 'codex', 'claudecode' or 'deepanalyze'")
+     expected_version = resolve_provider(provider).card.implementation_version
+     if runtime.provider_version is not None and runtime.provider_version != expected_version:
+         raise ValueError(
+diff --git a/openjiuwen/agent_teams/rails/team_context.py b/openjiuwen/agent_teams/rails/team_context.py
+index 5a8a7d607b9c0d6dd8e9a91e9c3ec186f84d350d..965523cf05f0744b018f5bdf7e2c373bded924c6 100644
+--- a/openjiuwen/agent_teams/rails/team_context.py
++++ b/openjiuwen/agent_teams/rails/team_context.py
+@@ -54,6 +54,8 @@ class ExpertBinding:
+     """
+ 
+     bound_group: Optional["BoundAgentGroup"] = None
++    restrict_to_bound_group: bool = False
++    """Only the user-selected group templates may be spawned when enabled by the host."""
+     persona_workspace: Optional[str] = None
+     persona_language: Optional[str] = None
+     """Language personas render in: the base spec's own, as ``compose_template_member`` uses."""
+diff --git a/openjiuwen/agent_teams/tools/tool_expert.py b/openjiuwen/agent_teams/tools/tool_expert.py
+index 49e0077b23a597dcb9bba6131dfb3a7b781ac0cf..89cccc6d737af7b033017bcb7a30f0b1c97234d4 100644
+--- a/openjiuwen/agent_teams/tools/tool_expert.py
++++ b/openjiuwen/agent_teams/tools/tool_expert.py
+@@ -746,17 +746,24 @@ class ExpertTemplateResolver:
+         catalog: ExpertCatalog,
+         language: str,
+         bound_group: BoundAgentGroup | None = None,
++        restrict_to_bound_group: bool = False,
+         persona_workspace: str | None = None,
+         persona_language: str | None = None,
+     ):
+         self._catalog = catalog
+         self._language = language
+         self._bound_group = bound_group
++        self.restrict_to_bound_group = restrict_to_bound_group
+         self._persona_workspace = persona_workspace
+         self._persona_language = persona_language
+ 
+     async def resolve(self, expert: str, group: str | None) -> ExpertTemplate:
+         """Resolve one expert template; ``ExpertUnavailable`` (model-facing message) when it cannot be."""
++        if self.restrict_to_bound_group:
++            bound_name = self._bound_group.name if self._bound_group is not None else None
++            if bound_name is None or (group is not None and group != bound_name):
++                raise ExpertUnavailable("Select an expert from the bound AgentGroup")
++            group = bound_name
+         if group is not None and expert == LEADER_MEMBER:
+             raise ExpertUnavailable(f"The leader of expert group '{group}' cannot be spawned as a teammate")
+         bound = self._bound_group
+diff --git a/openjiuwen/agent_teams/tools/tool_factory.py b/openjiuwen/agent_teams/tools/tool_factory.py
+index 81fe2f59e6ffb8c66117d1b228a6ed7b98a505e7..a0448202658494420de7036b04ce81907fbee258 100644
+--- a/openjiuwen/agent_teams/tools/tool_factory.py
++++ b/openjiuwen/agent_teams/tools/tool_factory.py
+@@ -173,6 +173,7 @@ def _expert_resolver(catalog: "ExpertCatalog | None", binding: "ExpertBinding |
+         catalog=catalog,
+         language=language,
+         bound_group=binding.bound_group if binding is not None else None,
++        restrict_to_bound_group=binding.restrict_to_bound_group if binding is not None else False,
+         persona_workspace=binding.persona_workspace if binding is not None else None,
+         persona_language=binding.persona_language if binding is not None else None,
+     )
+@@ -497,6 +498,8 @@ def create_team_tools(
+         tool = GroupSendMessageTool(agent_team, t)
+         all_tools[tool.card.name] = tool
+         allowed = allowed | {tool.card.name}
++    if expert_binding is not None and expert_binding.restrict_to_bound_group:
++        allowed = allowed - {"spawn_teammate", "spawn_bridge_agent", "swarmflow"}
+     if exclude_tools:
+         allowed = allowed - exclude_tools
+     tools = [tool for name, tool in all_tools.items() if name in allowed]
+diff --git a/openjiuwen/agent_teams/tools/tool_task.py b/openjiuwen/agent_teams/tools/tool_task.py
+index 70fabf6e69a66921d1356ab7b3c64226a1c07962..27dffcea81519a2d86b5a23ca7d90fd3814a8204 100644
+--- a/openjiuwen/agent_teams/tools/tool_task.py
++++ b/openjiuwen/agent_teams/tools/tool_task.py
+@@ -447,6 +447,8 @@ async def _resolve_inline_experts(
+     for spec in tasks:
+         member = spec.get("member")
+         expert = (member.get("expert") or "").strip() if member is not None else ""
++        if member is not None and not expert and getattr(resolver, "restrict_to_bound_group", False):
++            return {}, "This team requires member.expert from the bound AgentGroup; ad hoc members are unavailable"
+         if not expert:
+             continue
+         group = (member.get("group") or "").strip() or None
+diff --git a/openjiuwen/harness_protocol/__init__.py b/openjiuwen/harness_protocol/__init__.py
+index 2615b64a0d1935dc65794f08e6a5e4f0c18fff33..8d009ff6b7a9874d1d3148b038c5437430a79013 100644
+--- a/openjiuwen/harness_protocol/__init__.py
++++ b/openjiuwen/harness_protocol/__init__.py
+@@ -100,6 +100,7 @@ from openjiuwen.harness_protocol.models import (
+     json_value_to_builtin,
+ )
+ from openjiuwen.harness_protocol.protocol import (
++    HarnessMcpControl,
+     HarnessModelControl,
+     ModelConfigProvider,
+     HarnessProtocol,
+@@ -156,6 +157,7 @@ __all__ = [
+     "HarnessContext",
+     "HarnessError",
+     "HarnessInput",
++    "HarnessMcpControl",
+     "HarnessModelControl",
+     "ModelConfigProvider",
+     "HarnessProtocol",
+diff --git a/openjiuwen/harness_protocol/models.py b/openjiuwen/harness_protocol/models.py
+index 215c8df3b694d1fe2b3a0d0fdfeca05aa0daf033..878f83b7dfc87dccdbb40175a6c42bcdf57a3891 100644
+--- a/openjiuwen/harness_protocol/models.py
++++ b/openjiuwen/harness_protocol/models.py
+@@ -88,6 +88,8 @@ class HarnessCapability(str, Enum):
+     NATIVE_TOOLS = "native_tools"
+     MCP_TOOLS = "mcp_tools"
+     HOOKS = "hooks"
++    # ``HarnessMcpControl.sync_mcp_servers`` refreshes MCP servers mid-session.
++    DYNAMIC_MCP = "dynamic_mcp"
+     # ``HarnessModelControl.set_model`` switches model / effort mid-session.
+     MODEL_SELECTION = "model_selection"
+     # ``HarnessModelControl.list_models`` probes the provider's model catalog.
+@@ -224,7 +226,7 @@ class SendReceipt:
+ 
+ @dataclass(frozen=True, slots=True)
+ class ModelSelection:
+-    """Model and reasoning effort a harness should run its next turns on.
++    """Model, reasoning effort, and optional endpoint a harness should run its next turns on.
+ 
+     ``None`` keeps the current value of that field, so a selection may switch
+     only the model, only the effort, or both. Effort values are provider
+@@ -234,10 +236,11 @@ class ModelSelection:
+ 
+     model: str | None = None
+     effort: str | None = None
++    endpoint: "ModelEndpoint | None" = None
+ 
+     def __post_init__(self) -> None:
+-        if self.model is None and self.effort is None:
+-            raise ValueError("model selection must set a model, an effort, or both")
++        if self.model is None and self.effort is None and self.endpoint is None:
++            raise ValueError("model selection must set a model, an effort, an endpoint, or a combination")
+         for name in ("model", "effort"):
+             value = getattr(self, name)
+             if value is not None and (not isinstance(value, str) or not value.strip()):
+diff --git a/openjiuwen/harness_protocol/protocol.py b/openjiuwen/harness_protocol/protocol.py
+index a7a316f6aff30f628a8a83dd170c7141fc6f4808..8664f01dea57054cdc2cf2167e4770678d42ba4d 100644
+--- a/openjiuwen/harness_protocol/protocol.py
++++ b/openjiuwen/harness_protocol/protocol.py
+@@ -22,6 +22,7 @@ from openjiuwen.harness_protocol.models import (
+     SendReceipt,
+ )
+ from openjiuwen.harness_protocol.state import HarnessState
++from openjiuwen.harness_protocol.tools import McpServerConfig
+ from openjiuwen.harness_protocol.stream import HarnessEventCursor
+ 
+ 
+@@ -156,6 +157,19 @@ class HarnessModelControl(Protocol):
+         ...
+ 
+ 
++@runtime_checkable
++class HarnessMcpControl(Protocol):
++    """Optional MCP refresh control a harness may implement next to ``HarnessProtocol``.
++
++    Hosts check ``card.supports(DYNAMIC_MCP)`` before calling so sessions can add,
++    update, or remove MCP servers between turns without restarting the provider.
++    """
++
++    async def sync_mcp_servers(self, servers: tuple[McpServerConfig, ...] | list[McpServerConfig]) -> None:
++        """Replace the active session's MCP server set for subsequent turns."""
++        ...
++
++
+ @runtime_checkable
+ class HarnessProvider(Protocol):
+     """Factory SPI used to discover and construct third-party harnesses."""
+@@ -197,4 +211,4 @@ class ModelConfigProvider(Protocol):
+         ...
+ 
+ 
+-__all__ = ["HarnessModelControl", "HarnessProtocol", "HarnessProvider", "ModelConfigProvider"]
++__all__ = ["HarnessMcpControl", "HarnessModelControl", "HarnessProtocol", "HarnessProvider", "ModelConfigProvider"]
+diff --git a/openjiuwen/harness_providers/factory.py b/openjiuwen/harness_providers/factory.py
+index 0d99f5a92ea94bc8b5b73aaf146a552fb59a65a6..874fd58807fe6b81da3dabc271a72a2938ff642b 100644
+--- a/openjiuwen/harness_providers/factory.py
++++ b/openjiuwen/harness_providers/factory.py
+@@ -407,6 +407,7 @@ def build_harness_context(
+     cwd: str | None = None,
+     env: Mapping[str, str] | None = None,
+     extra_system_prompt: str | None = None,
++    extra_mcp_servers: tuple[McpServerConfig, ...] | list[McpServerConfig] = (),
+     host_capabilities: frozenset[HostCapability] = frozenset(),
+     resume_policy: ResumePolicy = ResumePolicy.NEW,
+     checkpoint: HarnessCheckpoint | None = None,
+@@ -431,6 +432,11 @@ def build_harness_context(
+         if rendered:
+             prompt_parts.append(rendered)
+         mcp_servers = manifest_mcp_servers(template)
++    if extra_mcp_servers:
++        merged: dict[str, McpServerConfig] = {srv.name: srv for srv in mcp_servers}
++        for srv in extra_mcp_servers:
++            merged[srv.name] = srv
++        mcp_servers = tuple(merged.values())
+     if extra_system_prompt:
+         prompt_parts.append(extra_system_prompt)
+     capabilities = set(host_capabilities)
+diff --git a/openjiuwen/harness_providers/io_adapter.py b/openjiuwen/harness_providers/io_adapter.py
+index 69a6f59412f53e5dee8416770d0c0a7aac974eab..bdd2a7b8b3aa234c28cf20a4571dcec9c9215752 100644
+--- a/openjiuwen/harness_providers/io_adapter.py
++++ b/openjiuwen/harness_providers/io_adapter.py
+@@ -6,7 +6,9 @@
+ DeepAgent hosts speak a narrow dialect: inputs are user text or an
+ ``InteractiveInput`` answering a pending interrupt; outputs are
+ ``OutputSchema`` chunks (``llm_output`` / ``llm_reasoning`` / ``tool_call`` /
+-``tool_result`` / ``__interaction__``).  :class:`HarnessIOAdapter` translates
++``tool_result`` / ``__interaction__``, and ``todo.updated`` / ``subagent_updated`` /
++``subagent_activity`` / ``file.delivered`` / ``references.updated`` for the provider items checked in
++:mod:`openjiuwen.harness_providers.item_projection`).  :class:`HarnessIOAdapter` translates
+ that dialect to and from the provider-neutral protocol so any third-party
+ harness can be driven exactly like an in-process DeepAgent.
+ """
+@@ -41,6 +43,8 @@ from openjiuwen.harness_protocol import (
+     HarnessInput,
+     HarnessInteractionRequest,
+     HarnessInteractionResponse,
++    HarnessMcpControl,
++    HarnessModelControl,
+     HarnessProtocol,
+     HarnessState,
+     HarnessStateError,
+@@ -51,6 +55,8 @@ from openjiuwen.harness_protocol import (
+     ItemLifecycleEvent,
+     McpElicitationRequest,
+     McpElicitationResponse,
++    McpServerConfig,
++    ModelSelection,
+     OutputChannel,
+     OutputEvent,
+     OutputOperation,
+@@ -64,11 +70,26 @@ from openjiuwen.harness_protocol import (
+     ToolInvocation,
+     TurnEventKind,
+     TurnLifecycleEvent,
++    UsageUpdatedEvent,
++    UsageUpdateMode,
+     UnsupportedHarnessCapabilityError,
+     UserInputRequest,
+     UserInputResponse,
+     json_value_to_builtin,
+ )
++from openjiuwen.harness_providers.item_projection import (
++    FILE_DELIVERED,
++    FILE_ITEM,
++    REFERENCE_ITEM,
++    REFERENCES_UPDATED,
++    SUBAGENT_ITEM,
++    TODO_ITEM,
++    TODO_UPDATED,
++    file_payload,
++    reference_payload,
++    subagent_chunk,
++    todo_payload,
++)
+ 
+ logger = LazyLogger(lambda: LogManager.get_logger("harness_providers"))
+ 
+@@ -176,6 +197,12 @@ class HarnessIOAdapter:
+         self._pending: dict[str, _PendingInteraction] = {}
+         self._tool_gateway: ToolGateway | None = None
+         self._lifecycle_lock = asyncio.Lock()
++        # From the start context: stamped on sub-agent chunks, and the only
++        # directory a delivered file may come from.
++        self._host_session_id = ""
++        self._cwd: str | None = None
++        self._usage_totals: dict[tuple[str, str], dict[str, int]] = {}
++        self._usage_sequences: dict[tuple[str, str], int] = {}
+ 
+     # ------------------------------------------------------------------
+     # Read-only surface
+@@ -250,7 +277,11 @@ class HarnessIOAdapter:
+             self._output_queue = asyncio.Queue()
+             self._output_index = 0
+             self._output_text.clear()
++            self._usage_totals.clear()
++            self._usage_sequences.clear()
+             prepared = self.prepare_context(context)
++            self._host_session_id = context.host_session_id
++            self._cwd = context.cwd
+             try:
+                 await self._harness.start(prepared)
+                 cursor = self._harness.events()
+@@ -371,6 +402,28 @@ class HarnessIOAdapter:
+         external_query = None if query is None else to_harness_input(query)
+         await self._harness.resume(query=external_query)
+ 
++    async def set_model(self, selection: ModelSelection) -> None:
++        """Switch the underlying harness model/endpoint when supported."""
++        if (
++            not self._harness.card.supports(HarnessCapability.MODEL_SELECTION)
++            or not isinstance(self._harness, HarnessModelControl)
++        ):
++            raise UnsupportedHarnessCapabilityError(
++                f"harness {self._harness.card.name!r} does not support model selection"
++            )
++        await self._harness.set_model(selection)
++
++    async def sync_mcp_servers(self, servers: tuple[McpServerConfig, ...] | list[McpServerConfig]) -> None:
++        """Refresh the underlying harness MCP server set when supported."""
++        if (
++            not self._harness.card.supports(HarnessCapability.DYNAMIC_MCP)
++            or not isinstance(self._harness, HarnessMcpControl)
++        ):
++            raise UnsupportedHarnessCapabilityError(
++                f"harness {self._harness.card.name!r} does not support dynamic MCP sync"
++            )
++        await self._harness.sync_mcp_servers(tuple(servers))
++
+     # ------------------------------------------------------------------
+     # HarnessInteractionHandler
+     # ------------------------------------------------------------------
+@@ -487,6 +540,10 @@ class HarnessIOAdapter:
+                     self._turn_streamed_answer = False
+                 if isinstance(payload, OutputEvent):
+                     chunk = self._project_output(payload)
++                elif isinstance(payload, UsageUpdatedEvent):
++                    chunk = self._project_usage(envelope, payload)
++                elif isinstance(payload, ItemLifecycleEvent) and payload.item_type == FILE_ITEM:
++                    chunk = await self._project_file(envelope.item_id, payload)
+                 elif isinstance(payload, ItemLifecycleEvent):
+                     chunk = self._project_item(envelope.item_id, payload)
+                 elif isinstance(payload, TurnLifecycleEvent) and self._emit_turn_lifecycle:
+@@ -497,9 +554,36 @@ class HarnessIOAdapter:
+                     chunk = None
+                 if chunk is not None:
+                     await self._output_queue.put(chunk)
++                if isinstance(payload, TurnLifecycleEvent) and payload.kind in TERMINAL_TURN_EVENT_KINDS:
++                    key = (envelope.provider_session_id or self.session_id or "", envelope.turn_id or "")
++                    self._usage_totals.pop(key, None)
++                    self._usage_sequences.pop(key, None)
+         finally:
+             await cursor.aclose()
+ 
++    def _project_usage(self, envelope: HarnessEvent, event: UsageUpdatedEvent) -> OutputSchema | None:
++        """Keep billing usage separate from context-window occupancy."""
++        key = (envelope.provider_session_id or self.session_id or "", envelope.turn_id or "")
++        if envelope.sequence <= self._usage_sequences.get(key, -1):
++            return None
++        self._usage_sequences[key] = envelope.sequence
++        totals = self._usage_totals.setdefault(key, {})
++        for name in ("input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens", "total_tokens"):
++            value = getattr(event.usage, name)
++            if value is not None:
++                totals[name] = totals.get(name, 0) + value if event.mode is UsageUpdateMode.DELTA else value
++        if event.usage.total_tokens is None and "input_tokens" in totals and "output_tokens" in totals:
++            totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
++        usage = dict(totals)
++        if "cached_input_tokens" in usage:
++            usage["cache_tokens"] = usage["cached_input_tokens"]
++        # Counters are turn totals, so a replayed snapshot never needs summing in the host.
++        return OutputSchema(type="harness.usage", index=self._next_output_index(), payload={
++            "usage": usage, "turn_id": envelope.turn_id or "",
++            "provider_session_id": key[0],
++            "model": str(event.usage.provider_data.get("model_name") or "")[:256],
++        })
++
+     def _project_turn_terminal(self, turn_id: str | None, event: TurnLifecycleEvent) -> OutputSchema | None:
+         """Project a terminal turn the host asked to hear about; None otherwise."""
+         if self._emit_turn_failure and event.kind is TurnEventKind.FAILED:
+@@ -570,6 +654,17 @@ class HarnessIOAdapter:
+         value = json_value_to_builtin(output.content)
+         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+         previous = self._output_text.get(output.output_id, "")
++        if output.channel is OutputChannel.SYSTEM:
++            # Notices are replaceable system messages, separate from the model's
++            # final answer. Send the complete snapshot for stable-ID updates.
++            content = previous + text if output.operation is OutputOperation.DELTA else text
++            self._output_text[output.output_id] = content
++            if not content or content == previous:
++                return None
++            return OutputSchema(
++                type="harness.notice", index=self._next_output_index(),
++                payload={"content": content, "notice_id": output.output_id},
++            )
+         if output.operation is OutputOperation.DELTA:
+             emitted = text
+             self._output_text[output.output_id] = previous + text
+@@ -601,6 +696,8 @@ class HarnessIOAdapter:
+         )
+ 
+     def _project_item(self, item_id: str | None, item: ItemLifecycleEvent) -> OutputSchema | None:
++        if item.item_type in (TODO_ITEM, SUBAGENT_ITEM, REFERENCE_ITEM):
++            return self._project_panel_item(item)
+         if item.item_type != "tool":
+             return None
+         # A tool call closes the reply segment before it, as it does in a host
+@@ -640,6 +737,40 @@ class HarnessIOAdapter:
+             )
+         return None
+ 
++    def _project_panel_item(self, item: ItemLifecycleEvent) -> OutputSchema | None:
++        """Project a ``todo`` list, a ``reference`` list, or a ``subagent`` status or progress step."""
++        data = json_value_to_builtin(item.data)
++        projected: tuple[str, dict[str, Any]] | None = None
++        if isinstance(data, dict) and item.item_type == TODO_ITEM:
++            todos = todo_payload(data)
++            projected = None if todos is None else (TODO_UPDATED, todos)
++        elif isinstance(data, dict) and item.item_type == REFERENCE_ITEM:
++            references = reference_payload(data)
++            projected = None if references is None else (REFERENCES_UPDATED, references)
++        elif isinstance(data, dict):
++            projected = subagent_chunk(data, parent_session_id=self._host_session_id)
++        if projected is None:
++            # Built-in providers may use the same item type with another shape.
++            logger.debug("harness %s item dropped: unexpected data", item.item_type)
++            return None
++        chunk_type, payload = projected
++        return OutputSchema(type=chunk_type, index=self._next_output_index(), payload=payload)
++
++    async def _project_file(self, item_id: str | None, item: ItemLifecycleEvent) -> OutputSchema | None:
++        """Project a file the provider delivered, once complete and inside the working directory."""
++        if item.kind is not ItemEventKind.COMPLETED:
++            return None
++        data = json_value_to_builtin(item.data)
++        payload = await asyncio.to_thread(file_payload, data, cwd=self._cwd) if isinstance(data, dict) else None
++        if payload is None:
++            logger.warning("harness file item %s dropped: not a file inside the working directory", item_id or "")
++            return OutputSchema(type="harness.notice", index=self._next_output_index(), payload={
++                "notice_id": f"file-refused:{item_id or self._output_index}",
++                "content": "【文件未交付：FILE_WORKSPACE_REFUSED】文件不在允许的宿主工作目录内或不可读取，未生成下载入口；请检查产物交付配置。",
++            })
++        payload["item_id"] = item_id or ""
++        return OutputSchema(type=FILE_DELIVERED, index=self._next_output_index(), payload=payload)
++
+     def _interaction_chunk(self, request: HarnessInteractionRequest) -> OutputSchema:
+         if isinstance(request, UserInputRequest):
+             value: dict[str, Any] = {
+diff --git a/openjiuwen/harness_providers/item_projection.py b/openjiuwen/harness_providers/item_projection.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e2fd467d089628099fd16d0c01aae3728e8ddec
+--- /dev/null
++++ b/openjiuwen/harness_providers/item_projection.py
+@@ -0,0 +1,298 @@
++# coding: utf-8
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++
++"""Check the provider items a host shows as a todo list, sub-agents or files.
++
++A third-party harness reports these as ``ItemLifecycleEvent`` items of type
++``todo``, ``subagent``, ``file`` and ``reference`` (what the turn consulted). Their data comes from another process, so
++every field is validated, bounded and rebuilt here before
++:class:`~openjiuwen.harness_providers.io_adapter.HarnessIOAdapter` emits it as
++an ``OutputSchema`` chunk. Fields only the host can know (the parent session,
++whether a sub-agent accepts input) are never taken from the provider.
++"""
++
++from __future__ import annotations
++
++import math
++import mimetypes
++import os
++import re
++import time
++from typing import Any
++
++TODO_ITEM = "todo"
++SUBAGENT_ITEM = "subagent"
++FILE_ITEM = "file"
++REFERENCE_ITEM = "reference"
++
++# Chunk types. The two sub-agent ones equal SUBAGENT_UPDATED_EVENT_TYPE and
++# SUBAGENT_ACTIVITY_EVENT_TYPE of openjiuwen.harness.subagent_runtime, which an
++# in-process DeepAgent emits; they are not imported to keep this package off
++# the harness runtime.
++TODO_UPDATED = "todo.updated"
++SUBAGENT_UPDATED = "subagent_updated"
++SUBAGENT_ACTIVITY = "subagent_activity"
++FILE_DELIVERED = "file.delivered"
++# No in-process DeepAgent reports references; a host shows them next to the skills it used.
++REFERENCES_UPDATED = "references.updated"
++
++MAX_TODOS = 200
++MAX_TEXT_CHARS = 2000
++MAX_LABEL_CHARS = 256
++MAX_ID_CHARS = 256
++MAX_PATH_CHARS = 4096
++MAX_REFERENCES = 100
++
++_TODO_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
++_SUBAGENT_STATUSES = frozenset({"running", "idle", "closed"})
++_TURN_OUTCOMES = frozenset({"completed", "failed", "cancelled"})
++_CLOSED_REASONS = _TURN_OUTCOMES | {"manual", "evicted", "parent_ended"}
++_ACTIVITY_KINDS = frozenset({"tool_call", "tool_result", "thinking", "error", "truncated"})
++_MIME_TYPE = re.compile(r"^[\w.+-]+/[\w.+-]+$")
++_REFERENCE_KIND = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
++
++
++def _text(value: Any, limit: int) -> str:
++    """``value`` cut to ``limit`` characters; anything but a string is empty."""
++    if not isinstance(value, str):
++        return ""
++    return value if len(value) <= limit else value[: limit - 3] + "..."
++
++
++def _label(value: Any, limit: int = MAX_LABEL_CHARS) -> str:
++    return _text(value.strip() if isinstance(value, str) else value, limit)
++
++
++def _identifier(value: Any) -> str | None:
++    """A non-empty id; one longer than MAX_ID_CHARS is rejected, since cutting could merge two ids."""
++    if isinstance(value, int) and not isinstance(value, bool):
++        value = str(value)
++    if not isinstance(value, str):
++        return None
++    text = value.strip()
++    return text if 0 < len(text) <= MAX_ID_CHARS else None
++
++
++def _choice(value: Any, allowed: frozenset[str]) -> str | None:
++    return value if isinstance(value, str) and value in allowed else None
++
++
++def _count(value: Any) -> int | None:
++    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
++        return None
++    return value
++
++
++def _millis(value: Any) -> float | None:
++    if isinstance(value, bool) or not isinstance(value, (int, float)):
++        return None
++    return float(value) if math.isfinite(value) and value >= 0 else None
++
++
++def todo_payload(data: dict[str, Any]) -> dict[str, Any] | None:
++    """``{"todos": [...]}`` for a ``todo`` item, or None when ``todos`` is not a list.
++
++    Every item carries the whole list. Entries without an id are skipped and
++    at most MAX_TODOS are kept; an unknown status reads as ``pending`` and a
++    missing ``activeForm`` repeats the content.
++    """
++    raw = data.get("todos")
++    if not isinstance(raw, list):
++        return None
++    todos: list[dict[str, Any]] = []
++    total_count = 0
++    for entry in raw:
++        if not isinstance(entry, dict):
++            continue
++        todo_id = _identifier(entry.get("id"))
++        if todo_id is None:
++            continue
++        total_count += 1
++        if len(todos) == MAX_TODOS:
++            continue
++        content = _text(entry.get("content"), MAX_TEXT_CHARS)
++        todos.append({
++            "id": todo_id,
++            "content": content,
++            "activeForm": _text(entry.get("activeForm"), MAX_TEXT_CHARS) or content,
++            "status": _choice(entry.get("status"), _TODO_STATUSES) or "pending",
++        })
++    payload: dict[str, Any] = {"todos": todos}
++    if total_count > len(todos):
++        payload.update(total_count=total_count, truncated=True)
++    return payload
++
++
++def reference_payload(data: dict[str, Any]) -> dict[str, Any] | None:
++    """``{"items": [...]}`` for a ``reference`` item, or None when ``items`` is not a list.
++
++    Every item carries the whole list of what the turn consulted (a knowledge
++    base, a package, a data source, a script ...). Entries without a title are
++    skipped and at most MAX_REFERENCES are kept; a kind that is not a short
++    lowercase word reads as ``other``.
++    """
++    raw = data.get("items")
++    if not isinstance(raw, list):
++        return None
++    items: list[dict[str, Any]] = []
++    for entry in raw:
++        if len(items) == MAX_REFERENCES:
++            break
++        if not isinstance(entry, dict):
++            continue
++        title = _label(entry.get("title"))
++        if not title:
++            continue
++        kind = entry.get("kind")
++        reference: dict[str, Any] = {
++            "kind": kind if isinstance(kind, str) and _REFERENCE_KIND.match(kind) else "other",
++            "title": title,
++            "meta": _label(entry.get("meta")),
++            "locked": entry.get("locked") is True,
++        }
++        reference_id = _identifier(entry.get("id"))
++        if reference_id is not None:
++            reference["id"] = reference_id
++        items.append(reference)
++    return {"items": items}
++
++
++def subagent_chunk(data: dict[str, Any], *, parent_session_id: str) -> tuple[str, dict[str, Any]] | None:
++    """The ``(chunk type, payload)`` of a ``subagent`` item, or None when it is malformed.
++
++    Data with an ``activity`` object is one progress step of the sub-agent and
++    becomes ``subagent_activity``; other data is the sub-agent's status and
++    becomes ``subagent_updated``. Both payloads have the shape an in-process
++    DeepAgent emits and carry the host's ``parent_session_id``.
++    """
++    if "activity" in data:
++        activity = data["activity"]
++        if not isinstance(activity, dict):
++            return None
++        subagent_id = data["subagent_id"] if "subagent_id" in data else activity.get("subagent_id")
++        payload = _activity(activity, subagent_id, parent_session_id)
++        return None if payload is None else (SUBAGENT_ACTIVITY, {SUBAGENT_ACTIVITY: payload})
++    payload = _status(data, parent_session_id)
++    return None if payload is None else (SUBAGENT_UPDATED, {SUBAGENT_UPDATED: payload})
++
++
++def _status(data: dict[str, Any], parent_session_id: str) -> dict[str, Any] | None:
++    subagent_id = _identifier(data.get("subagent_id"))
++    status = _choice(data.get("status"), _SUBAGENT_STATUSES)
++    if subagent_id is None or status is None:
++        return None
++    updated_at = _millis(data.get("updated_at"))
++    if updated_at is None:
++        updated_at = time.time() * 1000
++    created_at = _millis(data.get("created_at"))
++    closed = status == "closed"
++    closed_at = _millis(data.get("closed_at")) if closed else None
++    if closed and closed_at is None:
++        closed_at = updated_at
++    return {
++        "subagent_id": subagent_id,
++        "sub_session_id": subagent_id,
++        "parent_session_id": parent_session_id,
++        "subagent_type": _label(data.get("subagent_type")),
++        "display_name": _label(data.get("display_name")),
++        "role": _label(data.get("role")),
++        "task_description": _text(data.get("task_description"), MAX_TEXT_CHARS),
++        "status": status,
++        "turn_outcome": _choice(data.get("turn_outcome"), _TURN_OUTCOMES),
++        "closed_at": closed_at,
++        "closed_reason": _choice(data.get("closed_reason"), _CLOSED_REASONS) if closed else None,
++        "error": _error(data.get("error")),
++        "created_at": updated_at if created_at is None else created_at,
++        "updated_at": updated_at,
++        "revision": _count(data.get("revision")) or 0,
++        "lifecycle": "closed" if closed else "live",
++        # The host can neither send input to nor resume a sub-agent the provider runs.
++        "can_send_input": False,
++        "needs_resume": False,
++    }
++
++
++def _error(value: Any) -> dict[str, str] | None:
++    if not isinstance(value, dict):
++        return None
++    code = _label(value.get("code"))
++    message = _text(value.get("message"), MAX_TEXT_CHARS)
++    if not code and not message:
++        return None
++    return {"code": code or "ERROR", "message": message or code}
++
++
++def _activity(activity: dict[str, Any], raw_id: Any, parent_session_id: str) -> dict[str, Any] | None:
++    subagent_id = _identifier(raw_id)
++    kind = _choice(activity.get("kind"), _ACTIVITY_KINDS)
++    seq = _count(activity.get("seq"))
++    if subagent_id is None or kind is None or seq is None:
++        return None
++    at_ms = _millis(activity.get("at_ms"))
++    payload: dict[str, Any] = {
++        "subagent_id": subagent_id,
++        "task_id": _identifier(activity.get("task_id")) or subagent_id,
++        "seq": seq,
++        "kind": kind,
++        "summary": _text(activity.get("summary"), MAX_TEXT_CHARS),
++        "at_ms": time.time() * 1000 if at_ms is None else at_ms,
++        "phase_id": _count(activity.get("phase_id")) or 0,
++        "parent_session_id": parent_session_id,
++    }
++    tool_name = _label(activity.get("tool_name"))
++    if tool_name:
++        payload["tool_name"] = tool_name
++    tool_call_id = _identifier(activity.get("tool_call_id"))
++    if tool_call_id is not None:
++        payload["tool_call_id"] = tool_call_id
++    if isinstance(activity.get("ok"), bool):
++        payload["ok"] = activity["ok"]
++    dropped = _count(activity.get("dropped"))
++    if dropped is not None:
++        payload["dropped"] = dropped
++    return payload
++
++
++def file_payload(data: dict[str, Any], *, cwd: str | None) -> dict[str, Any] | None:
++    """``{path, name, size, mime_type}`` of a delivered ``file`` item, or None.
++
++    The file must be a regular file inside ``cwd``, the working directory the
++    host started the harness in, once symlinks are resolved; ``path`` is that
++    resolved location. A host that serves the file checks it again when it
++    does. This touches the filesystem, so call it off the event loop.
++    """
++    raw = data.get("path")
++    if not cwd or not isinstance(raw, str) or not raw or len(raw) > MAX_PATH_CHARS or not os.path.isabs(raw):
++        return None
++    try:
++        root = os.path.realpath(cwd)
++        path = os.path.realpath(raw)
++        if path == root or os.path.commonpath([root, path]) != root or not os.path.isfile(path):
++            return None
++        size = os.path.getsize(path)
++    except (OSError, ValueError):
++        return None
++    name = os.path.basename(_label(data.get("name")).replace("\\", "/"))
++    if name in ("", ".", ".."):
++        name = os.path.basename(path)
++    mime_type = data.get("mime_type")
++    if not (isinstance(mime_type, str) and len(mime_type) <= MAX_LABEL_CHARS and _MIME_TYPE.match(mime_type)):
++        mime_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
++    return {"path": path, "name": name, "size": size, "mime_type": mime_type}
++
++
++__all__ = [
++    "FILE_DELIVERED",
++    "FILE_ITEM",
++    "REFERENCES_UPDATED",
++    "REFERENCE_ITEM",
++    "SUBAGENT_ACTIVITY",
++    "SUBAGENT_ITEM",
++    "SUBAGENT_UPDATED",
++    "TODO_ITEM",
++    "TODO_UPDATED",
++    "file_payload",
++    "reference_payload",
++    "subagent_chunk",
++    "todo_payload",
++]
+diff --git a/openjiuwen/rsi/harness_rsi/config/__init__.py b/openjiuwen/rsi/harness_rsi/config/__init__.py
+index fc432bf63694fc795361817bde9ab5f98c23ddb4..fb9ae04006b8682517ad3d98ecbd1717a4205383 100644
+--- a/openjiuwen/rsi/harness_rsi/config/__init__.py
++++ b/openjiuwen/rsi/harness_rsi/config/__init__.py
+@@ -7,6 +7,7 @@ from openjiuwen.rsi.harness_rsi.config.config import (
+     DataLoaderConfig,
+     EvaluationResultAnalyzerConfig,
+     EvaluatorConfig,
++    HarnessProviderTargetConfig,
+     MemberOptimizerConfig,
+     ModelConfigs,
+     OrchestratorSchedulingConfig,
+@@ -20,6 +21,7 @@ __all__ = [
+     "DataLoaderConfig",
+     "EvaluationResultAnalyzerConfig",
+     "EvaluatorConfig",
++    "HarnessProviderTargetConfig",
+     "MemberOptimizerConfig",
+     "ModelConfigs",
+     "OrchestratorSchedulingConfig",
+diff --git a/openjiuwen/rsi/harness_rsi/config/config.py b/openjiuwen/rsi/harness_rsi/config/config.py
+index 0c871320ffed53f0d12b5560d83d569d4b7d56d6..633491b6feee1ad851ddb5c9291a482f3e50f575 100644
+--- a/openjiuwen/rsi/harness_rsi/config/config.py
++++ b/openjiuwen/rsi/harness_rsi/config/config.py
+@@ -49,12 +49,54 @@ class ModelConfigs:
+         )
+ 
+ 
++SINGLE_HARNESS_BACKEND = "single_harness"
++HARNESS_PROVIDER_BACKEND = "harness_provider"
++
++
++@dataclass(frozen=True, slots=True)
++class HarnessProviderTargetConfig:
++    """Third-party harness provider answering cases for the ``harness_provider`` backend.
++
++    The agent template supplies the persona prompt the provider already receives
++    in a chat; the candidate Plugin's prompt sections are appended after it.
++    ``metadata`` is copied verbatim into every case's ``HarnessContext.metadata``.
++    """
++
++    provider_name: str = ""
++    agent_template_path: str = ""
++    provider_config: dict[str, Any] = field(default_factory=dict)
++    language: str = "cn"
++    metadata: dict[str, Any] = field(default_factory=dict)
++    turn_timeout_sec: int = 900
++
++    def __post_init__(self) -> None:
++        if not isinstance(self.provider_config, dict):
++            raise ValueError("evaluator.harness_provider.provider_config must be a mapping")
++        if not isinstance(self.metadata, dict):
++            raise ValueError("evaluator.harness_provider.metadata must be a mapping")
++        if "rsi" in self.metadata:
++            raise ValueError("evaluator.harness_provider.metadata key 'rsi' is reserved")
++        if type(self.turn_timeout_sec) is not int or self.turn_timeout_sec < 1:
++            raise ValueError("evaluator.harness_provider.turn_timeout_sec must be a positive integer")
++
++    @classmethod
++    def from_dict(cls, data: dict[str, Any]) -> "HarnessProviderTargetConfig":
++        return cls(
++            provider_name=str(data.get("provider_name", "") or "").strip(),
++            agent_template_path=str(data.get("agent_template_path", "") or "").strip(),
++            provider_config=_mapping_value(data.get("provider_config"), "provider_config"),
++            language=str(data.get("language", "cn") or "cn"),
++            metadata=_mapping_value(data.get("metadata"), "metadata"),
++            turn_timeout_sec=_int_value(data.get("turn_timeout_sec"), default=900),
++        )
++
++
+ @dataclass(frozen=True, slots=True)
+ class EvaluatorConfig:
+     """Standalone Harness execution and explicitly selected scoring."""
+ 
+     model_config_ref: str = ""
+-    backend: str = "single_harness"
++    backend: str = SINGLE_HARNESS_BACKEND
+     evaluation_method: str = "script-based"
+     judge_model_config_ref: str = ""
+     judge_agent_max_iterations: int = 300
+@@ -75,8 +117,16 @@ class EvaluatorConfig:
+     jiuwenswarm_runtime_profile: str = "task86"
+     solver_on_max_iterations: str = "error"
+     solver_max_iterations_hard_limit: int = 300
++    harness_provider: HarnessProviderTargetConfig = field(default_factory=HarnessProviderTargetConfig)
+ 
+     def __post_init__(self) -> None:
++        if self.backend == HARNESS_PROVIDER_BACKEND:
++            target = self.harness_provider
++            if not target.provider_name or not target.agent_template_path:
++                raise ValueError(
++                    "evaluator.harness_provider requires provider_name and agent_template_path"
++                    " when evaluator.backend is harness_provider"
++                )
+         if self.score_mode not in {"binary", "continuous"}:
+             raise ValueError("evaluator.score_mode must be binary or continuous")
+         if not isinstance(self.judge_baseline_comparison, bool):
+@@ -93,7 +143,7 @@ class EvaluatorConfig:
+     def from_dict(cls, data: dict[str, Any]) -> "EvaluatorConfig":
+         return cls(
+             model_config_ref=str(data.get("model_config_ref", "")),
+-            backend=str(data.get("backend", "single_harness")),
++            backend=str(data.get("backend", SINGLE_HARNESS_BACKEND)),
+             evaluation_method=str(data.get("evaluation_method", "script-based")),
+             judge_model_config_ref=str(data.get("judge_model_config_ref", "")),
+             judge_agent_max_iterations=_int_value(
+@@ -130,12 +180,18 @@ class EvaluatorConfig:
+                 default=3600,
+             ),
+             jiuwenswarm_runtime_profile=str(data.get("jiuwenswarm_runtime_profile", "task86")),
++            harness_provider=HarnessProviderTargetConfig.from_dict(
++                _mapping_value(data.get("harness_provider"), "harness_provider")
++            ),
+         )
+ 
+ 
+ def evaluator_protocol_config(config: EvaluatorConfig) -> dict[str, Any]:
+     """Keep historical evaluator fingerprints stable for legacy binary runs."""
+     payload = asdict(config)
++    if config.backend != HARNESS_PROVIDER_BACKEND:
++        # Fingerprints written before the provider backend existed have no such key.
++        payload.pop("harness_provider")
+     if config.score_mode == "binary":
+         payload.pop("score_mode")
+     if config.score_mode == "binary" or not config.judge_baseline_comparison:
+@@ -460,6 +516,15 @@ def _mapping(value: Any) -> dict[str, Any]:
+     return value if isinstance(value, dict) else {}
+ 
+ 
++def _mapping_value(value: Any, name: str) -> dict[str, Any]:
++    """Return a copy of an optional mapping, rejecting any other type."""
++    if value is None:
++        return {}
++    if not isinstance(value, dict):
++        raise ValueError(f"evaluator.{name} must be a mapping")
++    return dict(value)
++
++
+ def _string_list(value: Any, *, default: list[str] | None = None) -> list[str]:
+     if value is None:
+         return list(default or [])
+@@ -520,8 +585,11 @@ __all__ = [
+     "DataLoaderConfig",
+     "EvaluationResultAnalyzerConfig",
+     "EvaluatorConfig",
++    "HARNESS_PROVIDER_BACKEND",
++    "HarnessProviderTargetConfig",
+     "MemberOptimizerConfig",
+     "ModelConfigs",
+     "OrchestratorSchedulingConfig",
+     "PromotionConfig",
++    "SINGLE_HARNESS_BACKEND",
+ ]
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/__init__.py b/openjiuwen/rsi/harness_rsi/evaluator/__init__.py
+index 045ddcfc0a1c8cf1a9fbf723382e123986bf0516..e101a7214004a2871c5aa0a5c56f2d18e848e4b4 100644
+--- a/openjiuwen/rsi/harness_rsi/evaluator/__init__.py
++++ b/openjiuwen/rsi/harness_rsi/evaluator/__init__.py
+@@ -28,6 +28,11 @@ from openjiuwen.rsi.harness_rsi.evaluator.requirement_results import (
+     requirement_results_contract,
+     requirement_results_from_judge_criteria,
+ )
++from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import (
++    HarnessProviderExecutionBackend,
++    ensure_prompt_only_plugin,
++    render_plugin_prompt,
++)
+ from openjiuwen.rsi.harness_rsi.evaluator.team_evaluator import TeamEvaluator
+ 
+ __all__ = [
+@@ -37,6 +42,7 @@ __all__ = [
+     "CaseExecutionResult",
+     "EvaluationJudger",
+     "ExactMatchJudger",
++    "HarnessProviderExecutionBackend",
+     "JudgeResult",
+     "LlmAsJudgeJudger",
+     "MetricsCollector",
+@@ -50,4 +56,6 @@ __all__ = [
+     "SingleHarnessExecutionBackend",
+     "TeamEvaluator",
+     "build_judger",
++    "ensure_prompt_only_plugin",
++    "render_plugin_prompt",
+ ]
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py b/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py
+index 648dc0d3ee04adf776390b517949be2598c06095..26e7336b40b2e6b0e21924740f435704a9c4ffd9 100644
+--- a/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py
++++ b/openjiuwen/rsi/harness_rsi/evaluator/case_backend.py
+@@ -797,16 +797,24 @@ def _is_runtime_workspace_metadata(path: str) -> bool:
+ _BACKEND_REGISTRY: dict[str, type] = {
+     "single_harness": SingleHarnessExecutionBackend,
+ }
++_SUPPORTED_BACKENDS = ("single_harness", "harness_provider")
+ 
+ 
+ def build_backend(config: EvaluatorConfig) -> CaseExecutionBackend:
+     """Instantiate the execution backend named by ``config.backend``.
+ 
+-    RSI deliberately exposes only the standalone Harness backend.
++    ``single_harness`` runs the standalone Harness on an in-process DeepAgent;
++    ``harness_provider`` answers with the third-party provider named in
++    ``config.harness_provider``.
+     """
+     factory_cls = _BACKEND_REGISTRY.get(config.backend)
++    if factory_cls is None and config.backend == "harness_provider":
++        # Imported lazily: the provider backend reuses helpers of this module.
++        from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import HarnessProviderExecutionBackend
++
++        factory_cls = HarnessProviderExecutionBackend
+     if factory_cls is None:
+-        raise ValueError(f"unknown backend type: {config.backend!r}; supported values: {list(_BACKEND_REGISTRY)}")
++        raise ValueError(f"unknown backend type: {config.backend!r}; supported values: {list(_SUPPORTED_BACKENDS)}")
+     return factory_cls(config=config)
+ 
+ 
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py b/openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..20baa2dff51bdf5dcc53cdc80db9b3ecaf4444dc
+--- /dev/null
++++ b/openjiuwen/rsi/harness_rsi/evaluator/provider_backend.py
+@@ -0,0 +1,458 @@
++# coding: utf-8
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++"""Answer evaluation cases with a third-party harness provider.
++
++The ``harness_provider`` backend lets RSI optimize an agent that does not run
++in-process: each case starts a fresh harness by provider name, sends the case
++input as one turn, and hands the final answer to the unchanged judger.
++
++Only prompt sections of the candidate Plugin reach a third-party provider.
++They are rendered after the agent template's persona prompt, in the place a
++host puts ``extra_system_prompt`` in a chat, so an empty baseline Plugin
++reproduces the chat system prompt exactly and an adopted Plugin is a pure
++addition to it.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from collections.abc import Callable, Mapping
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any
++
++from openjiuwen.core.common.logging import logger
++from openjiuwen.core.runner import Runner
++from openjiuwen.harness.resources.extension_loader import find_plugin_manifest, load_plugin_package
++from openjiuwen.harness.resources.extension_resolver import render_prompt_content
++from openjiuwen.harness.schema.extension_spec import AgentTemplateSpec, PluginSpec
++from openjiuwen.harness_protocol import (
++    AbortMode,
++    HarnessEvent,
++    HarnessInput,
++    HarnessProtocol,
++    ItemEventKind,
++    ItemLifecycleEvent,
++    OutputChannel,
++    OutputEvent,
++    OutputOperation,
++    TurnLifecycleEvent,
++    TurnResult,
++    TurnStatus,
++    json_value_to_builtin,
++)
++from openjiuwen.harness_providers.factory import build_harness_context, create_harness, load_manifest
++from openjiuwen.rsi.harness_rsi.config import EvaluatorConfig
++from openjiuwen.rsi.harness_rsi.data_loader.case_files import task_input
++from openjiuwen.rsi.harness_rsi.evaluator.case_backend import (
++    CaseExecutionResult,
++    _resolve_single_harness_ref,
++    _stage_case_assets,
++)
++from openjiuwen.rsi.harness_rsi.evaluator.errors import EvaluationInfrastructureError
++from openjiuwen.rsi.harness_rsi.evaluator.trajectory_paths import ROLE_TRAJECTORY_DIR_NAME, _safe_role_file_stem
++
++ContextEnvironment = Callable[[], Mapping[str, str]]
++"""Returns the ``HarnessContext.env`` of one case; called once per case."""
++
++_UNSUPPORTED_PLUGIN_SECTIONS = ("tools", "mcps", "rails", "skills")
++# Failure categories shared by providers (harness_providers/AGENTS.md) whose
++# retry is worth it; the words match evaluator.transport markers.
++_TRANSIENT_CATEGORY_TEXT = {
++    "rate_limited": "rate limit",
++    "server_unavailable": "service unavailable",
++    "network_timeout": "timed out",
++}
++# Failures that say nothing about the answer: they stop the evaluation instead
++# of scoring the case 0 (transient ones are retried first).
++_INFRASTRUCTURE_CATEGORIES = frozenset(
++    {*_TRANSIENT_CATEGORY_TEXT, "auth_required", "quota_exceeded", "process_start_failed"}
++)
++_MAX_TRACE_TEXT_CHARS = 4000
++_MAX_TRACE_TOOL_STEPS = 200
++
++
++def ensure_prompt_only_plugin(plugin_path: str | Path) -> PluginSpec:
++    """Load a Plugin package and reject capabilities a third-party provider cannot apply.
++
++    Raises:
++        ValueError: When the package carries tools, MCP servers, rails or skills.
++    """
++    spec = load_plugin_package(find_plugin_manifest(plugin_path))
++    unsupported = [name for name in _UNSUPPORTED_PLUGIN_SECTIONS if getattr(spec, name)]
++    if unsupported:
++        raise ValueError(
++            f"Plugin {spec.id!r} declares {', '.join(unsupported)}; "
++            "a harness provider only receives prompt sections"
++        )
++    return spec
++
++
++def render_plugin_prompt(plugin: PluginSpec | str | Path, *, language: str = "cn") -> str:
++    """Render a prompt-only Plugin's sections, by priority, into the text a provider receives.
++
++    This is the exact text the ``harness_provider`` backend appends after the
++    agent template's persona prompt; an empty Plugin renders to ``""``.
++    """
++    spec = plugin if isinstance(plugin, PluginSpec) else ensure_prompt_only_plugin(plugin)
++    ordered = sorted(spec.prompt_sections, key=lambda section: section.priority)
++    rendered = [
++        render_prompt_content(section.content, language=language, params=dict(section.render_params))
++        for section in ordered
++    ]
++    return "\n\n".join(text for text in rendered if text)
++
++
++@dataclass(slots=True)
++class HarnessProviderExecutionBackend:
++    """Run each evaluation case as one turn of a freshly started provider harness.
++
++    Args:
++        config: Evaluator configuration; ``config.harness_provider`` names the
++            provider and the agent template.
++        environment: Host hook returning ``HarnessContext.env`` for one case.
++            It runs at execution time so credentials never enter task files.
++            A failure aborts the evaluation instead of running unauthenticated.
++    """
++
++    config: EvaluatorConfig
++    environment: ContextEnvironment | None = field(default=None)
++
++    async def execute(
++        self,
++        *,
++        case: dict[str, Any],
++        output_dir: str,
++        session_id: str,
++        team_skill_ref_path: str | Path | None = None,
++        harness_refs: dict[str, str] | None = None,
++    ) -> CaseExecutionResult:
++        """Answer one case on the provider and leave scoring to CaseRunner."""
++        _ = team_skill_ref_path
++        target = self.config.harness_provider
++        case_id = str(case.get("case_id", ""))
++        case_root = Path(output_dir).expanduser().resolve()
++        workspace_dir = case_root / "workspace"
++        question = task_input(case)
++        role_name, template, instructions = self._prepare(harness_refs or {})
++        case_root.mkdir(parents=True, exist_ok=True)
++        workspace_dir.mkdir(parents=True, exist_ok=True)
++        _stage_case_assets(case, workspace_dir)
++        runtime_config = {
++            "provider_name": target.provider_name,
++            "agent_template": template.agent_card.name,
++            "turn_timeout_sec": target.turn_timeout_sec,
++            "language": target.language,
++        }
++        _write_json(case_root / "runtime_config.json", runtime_config)
++        harness, context = self._build(case_id, session_id, template, instructions, workspace_dir)
++
++        logger.info("[HarnessProviderExecutionBackend] begin to execute case: %s", case_id)
++        collector = _TurnCollector()
++        status = "passed"
++        error = ""
++        category: str | None = None
++        termination_reason = "completed"
++        await Runner.start()
++        try:
++            await harness.start(context)
++            await _run_turn(harness, question, collector, timeout_sec=target.turn_timeout_sec)
++            error, category = _turn_failure(collector.result)
++        except _TurnLimitExceeded as exc:
++            error = str(exc)
++            termination_reason = "turn_time_limit"
++        except Exception as exc:  # noqa: BLE001 - classified below; an agent failure fails only this case
++            error, category = _exception_failure(exc)
++        finally:
++            await _stop_quietly(harness)
++        if category in _INFRASTRUCTURE_CATEGORIES:
++            # Not the agent's answer: a down, throttled or unauthorized provider would score
++            # baseline and candidate on noise. Transient ones are retried by TeamEvaluator.
++            raise EvaluationInfrastructureError(_with_category(error, category))
++        if error:
++            error = _with_category(error, category)
++            status = "failed"
++            termination_reason = "exception" if termination_reason == "completed" else termination_reason
++        logger.info("[HarnessProviderExecutionBackend] end to execute case: %s", case_id)
++
++        answer = collector.answer_text()
++        response: dict[str, Any] = {
++            "result_type": "error" if error else "answer",
++            "output": answer,
++            "termination_reason": termination_reason,
++        }
++        termination = {"termination_reason": termination_reason, "result_type": response["result_type"]}
++        _write_json(case_root / "termination.json", termination)
++        trace_path = _write_role_trace(
++            case_root / ROLE_TRAJECTORY_DIR_NAME,
++            role_name,
++            session_id=session_id,
++            task=question,
++            collector=collector,
++        )
++        return CaseExecutionResult(
++            response=response,
++            execution_status=status,
++            error=error,
++            judge_result=None,
++            workspace_dir=str(workspace_dir),
++            metadata={
++                "member_id": role_name,
++                "member_role": role_name,
++                "runtime_config": runtime_config,
++                "execution_termination": termination,
++                "provider_usage": collector.usage(),
++                "execution_evidence": {
++                    "status": "incomplete",
++                    "reasons": ["external_provider_trajectory"],
++                    "role_trace_path": str(trace_path),
++                    "llm_call_count": None,
++                    "tool_call_count": len(collector.tool_order),
++                    "timing_complete": False,
++                },
++            },
++        )
++
++    async def cleanup(self, team_name: str, session_id: str) -> None:
++        """No-op; each case stops its own harness."""
++
++    def _prepare(self, harness_refs: dict[str, str]) -> tuple[str, AgentTemplateSpec, str]:
++        target = self.config.harness_provider
++        try:
++            role_name, plugin_path = _resolve_single_harness_ref(harness_refs)
++            instructions = render_plugin_prompt(plugin_path, language=target.language)
++            template = load_manifest(target.agent_template_path)
++        except (OSError, ValueError) as exc:
++            raise EvaluationInfrastructureError(f"harness_provider backend cannot prepare the case: {exc}") from exc
++        return role_name, template, instructions
++
++    def _build(
++        self,
++        case_id: str,
++        session_id: str,
++        template: AgentTemplateSpec,
++        instructions: str,
++        workspace_dir: Path,
++    ) -> tuple[HarnessProtocol, Any]:
++        target = self.config.harness_provider
++        try:
++            env = dict(self.environment()) if self.environment is not None else {}
++        except Exception as exc:
++            raise EvaluationInfrastructureError(f"harness_provider host environment is unavailable: {exc}") from exc
++        name = template.agent_card.name
++        try:
++            harness = create_harness(
++                template,
++                provider=target.provider_name,
++                config=target.provider_config,
++                language=target.language,
++            )
++            context = build_harness_context(
++                template,
++                provider=target.provider_name,
++                host_session_id=session_id,
++                agent_id=f"rsi:{target.provider_name}:{name}",
++                agent_name=name,
++                language=target.language,
++                cwd=str(workspace_dir),
++                env=env,
++                extra_system_prompt=instructions or None,
++                metadata={**target.metadata, "rsi": {"case_id": case_id, "evaluation": True}},
++            )
++        except (TypeError, ValueError) as exc:
++            raise EvaluationInfrastructureError(f"harness provider {target.provider_name!r} cannot start: {exc}") from exc
++        return harness, context
++
++
++class _TurnLimitExceeded(Exception):
++    """The provider did not finish the turn within ``turn_timeout_sec``."""
++
++
++class _TurnCollector:
++    """Accumulate one turn's answer text, tool calls and terminal result."""
++
++    def __init__(self) -> None:
++        self._outputs: dict[str, str] = {}
++        self._output_order: list[str] = []
++        self.tools: dict[str, dict[str, Any]] = {}
++        self.tool_order: list[str] = []
++        self.result: TurnResult | None = None
++
++    def observe(self, envelope: HarnessEvent) -> None:
++        payload = envelope.event
++        if isinstance(payload, OutputEvent):
++            self._observe_output(payload)
++        elif isinstance(payload, ItemLifecycleEvent) and payload.item_type == "tool":
++            self._observe_tool(envelope.item_id, payload)
++        elif isinstance(payload, TurnLifecycleEvent) and payload.result is not None:
++            self.result = payload.result
++
++    def answer_text(self) -> str:
++        """The final answer, else the streamed answer blocks in order."""
++        result = self.result
++        if result is not None:
++            final = json_value_to_builtin(result.final_output)
++            if isinstance(final, str) and final.strip():
++                return final
++        return "\n\n".join(self._outputs[key] for key in self._output_order if self._outputs[key])
++
++    def usage(self) -> dict[str, Any] | None:
++        usage = self.result.usage if self.result is not None else None
++        if usage is None:
++            return None
++        return {
++            "input_tokens": usage.input_tokens,
++            "output_tokens": usage.output_tokens,
++            "total_tokens": usage.total_tokens,
++        }
++
++    def _observe_output(self, output: OutputEvent) -> None:
++        if output.channel is not OutputChannel.ANSWER:
++            return
++        value = json_value_to_builtin(output.content)
++        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
++        if output.output_id not in self._outputs:
++            self._outputs[output.output_id] = ""
++            self._output_order.append(output.output_id)
++        if output.operation is OutputOperation.DELTA:
++            self._outputs[output.output_id] += text
++        else:
++            self._outputs[output.output_id] = text
++
++    def _observe_tool(self, item_id: str | None, item: ItemLifecycleEvent) -> None:
++        data = json_value_to_builtin(item.data)
++        if not isinstance(data, dict):
++            return
++        key = item_id or f"tool-{len(self.tool_order) + 1}"
++        if key not in self.tools:
++            if len(self.tool_order) >= _MAX_TRACE_TOOL_STEPS:
++                return
++            self.tools[key] = {"tool_name": "unknown"}
++            self.tool_order.append(key)
++        detail = self.tools[key]
++        name = data.get("name") or data.get("tool_name")
++        if name:
++            detail["tool_name"] = str(name)
++        if item.kind is ItemEventKind.STARTED and "arguments" in data:
++            detail["call_args"] = _bounded(data.get("arguments"))
++        if item.kind is ItemEventKind.COMPLETED:
++            rendered = data.get("rendered_result")
++            detail["call_result"] = _bounded(rendered if isinstance(rendered, str) else data.get("result"))
++
++
++async def _run_turn(
++    harness: HarnessProtocol,
++    value: Any,
++    collector: _TurnCollector,
++    *,
++    timeout_sec: int,
++) -> None:
++    receipt = await harness.send(HarnessInput(content=value))
++    cursor = harness.turn_events(receipt.turn_id)
++
++    async def consume() -> None:
++        async for envelope in cursor:
++            collector.observe(envelope)
++
++    try:
++        await asyncio.wait_for(consume(), timeout=timeout_sec)
++    except asyncio.TimeoutError as exc:
++        await _abort_quietly(harness)
++        raise _TurnLimitExceeded(f"provider turn exceeded the {timeout_sec} s limit") from exc
++    finally:
++        await cursor.aclose()
++
++
++def _turn_failure(result: TurnResult | None) -> tuple[str, str | None]:
++    """Return the failure message and provider category of a finished turn ("" when it completed)."""
++    if result is None:
++        return "provider turn ended without a result", None
++    if result.status is TurnStatus.COMPLETED:
++        return "", None
++    if result.status is TurnStatus.INTERRUPTED:
++        return "provider turn was interrupted", None
++    error = result.error
++    if error is None:
++        return "provider turn failed", None
++    return error.message, error.category
++
++
++def _exception_failure(exc: BaseException) -> tuple[str, str | None]:
++    """Startup failures carry a ``TurnError`` (``ProviderStartupError.error``)."""
++    error = getattr(exc, "error", None)
++    return str(exc) or type(exc).__name__, getattr(error, "category", None)
++
++
++def _with_category(message: str, category: str | None) -> str:
++    """Prefix the provider failure category; transient ones carry a retryable marker."""
++    if not category:
++        return message
++    hint = _TRANSIENT_CATEGORY_TEXT.get(category)
++    return f"[{category}] {hint}: {message}" if hint else f"[{category}] {message}"
++
++
++async def _abort_quietly(harness: HarnessProtocol) -> None:
++    for mode in (AbortMode.GRACEFUL, AbortMode.FORCE):
++        try:
++            await harness.abort(mode=mode)
++            return
++        except Exception:  # noqa: BLE001 - stop() still ends the cycle
++            continue
++
++
++async def _stop_quietly(harness: HarnessProtocol) -> None:
++    try:
++        await harness.stop()
++    except Exception:  # noqa: BLE001 - the case outcome is already decided
++        logger.warning("[HarnessProviderExecutionBackend] harness stop failed", exc_info=True)
++
++
++def _bounded(value: Any) -> Any:
++    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
++    if len(text) <= _MAX_TRACE_TEXT_CHARS:
++        return value
++    return text[:_MAX_TRACE_TEXT_CHARS] + f"... [truncated {len(text) - _MAX_TRACE_TEXT_CHARS} chars]"
++
++
++def _write_role_trace(
++    trace_dir: Path,
++    role_name: str,
++    *,
++    session_id: str,
++    task: Any,
++    collector: _TurnCollector,
++) -> Path:
++    """Write the observed tool calls in the native compact role-trace shape."""
++    steps: list[dict[str, Any]] = [
++        {"kind": "tool", "detail": dict(collector.tools[key])} for key in collector.tool_order
++    ]
++    task_text = task if isinstance(task, str) else json.dumps(task, ensure_ascii=False)
++    steps.append(
++        {
++            "kind": "llm",
++            "detail": {
++                "model": "",
++                "messages": [{"role": "user", "content": _bounded(task_text)}],
++                "response": {"role": "assistant", "content": _bounded(collector.answer_text())},
++                "tools": [],
++            },
++        }
++    )
++    path = trace_dir / f"{_safe_role_file_stem(role_name)}.jsonl"
++    trace_dir.mkdir(parents=True, exist_ok=True)
++    payload = {"execution_id": session_id, "session_id": session_id, "steps": steps}
++    path.write_text(json.dumps(payload, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
++    return path
++
++
++def _write_json(path: Path, payload: dict[str, Any]) -> None:
++    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
++
++
++__all__ = [
++    "ContextEnvironment",
++    "HarnessProviderExecutionBackend",
++    "ensure_prompt_only_plugin",
++    "render_plugin_prompt",
++]
+diff --git a/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py b/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py
+index fbef5383ad11a74e29ea80c0849715dd681550a3..4e0e32a783a4dd374bc7965648d3cf3390e63eac 100644
+--- a/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py
++++ b/openjiuwen/rsi/harness_rsi/evaluator/team_evaluator.py
+@@ -22,6 +22,7 @@ from openjiuwen.rsi.harness_rsi.config.config import evaluator_protocol_config
+ from openjiuwen.rsi.harness_rsi.data_loader import load_json_cases
+ from openjiuwen.rsi.harness_rsi.data_loader.case_files import file_fingerprint, validate_case_fields
+ from openjiuwen.rsi.harness_rsi.evaluator.case_backend import (
++    CaseExecutionBackend,
+     SingleHarnessExecutionBackend,
+     build_backend,
+ )
+@@ -31,6 +32,7 @@ from openjiuwen.rsi.harness_rsi.evaluator.errors import EvaluationInfrastructure
+ from openjiuwen.rsi.harness_rsi.evaluator.judger import build_judger
+ from openjiuwen.rsi.harness_rsi.evaluator.judger.base import _is_execution_only_evaluation
+ from openjiuwen.rsi.harness_rsi.evaluator.metrics_collector import MetricsCollector
++from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import HarnessProviderExecutionBackend
+ from openjiuwen.rsi.harness_rsi.evaluator.transport import transient_transport_error
+ from openjiuwen.rsi.harness_rsi.schema import (
+     DatasetArtifact,
+@@ -38,19 +40,31 @@ from openjiuwen.rsi.harness_rsi.schema import (
+ )
+ 
+ CASE_RESULTS_DIR_NAME = "cases"
++# Backends whose cases are validated against the judger before any execution.
++_CASE_VALIDATING_BACKENDS = (SingleHarnessExecutionBackend, HarnessProviderExecutionBackend)
+ _EVALUATION_INPUT_FILE = "evaluation_input.json"
+ 
+ 
+ class TeamEvaluator:
+     """Evaluate a Team Skill plus member harness set against a dataset."""
+ 
+-    def __init__(self, config: EvaluatorConfig) -> None:
++    def __init__(self, config: EvaluatorConfig, *, backend: CaseExecutionBackend | None = None) -> None:
++        """Create the evaluator.
++
++        Args:
++            config: Evaluator configuration.
++            backend: Optional host-assembled execution backend shared by every
++                case runner, e.g. a ``HarnessProviderExecutionBackend`` carrying
++                the host environment hook. Defaults to ``build_backend(config)``.
++        """
+         self.config = config
+         self.metrics_collector = MetricsCollector()
++        self._backend = backend
+         self.case_runner = self._make_case_runner()
+ 
+     def _make_case_runner(self) -> CaseRunner:
+-        backend = build_backend(config=self.config)
++        injected = getattr(self, "_backend", None)
++        backend = injected if injected is not None else build_backend(config=self.config)
+         existing = getattr(self, "case_runner", None)
+         if (isinstance(backend, SingleHarnessExecutionBackend)
+                 and isinstance(existing, CaseRunner)
+@@ -100,7 +114,7 @@ class TeamEvaluator:
+                     raise EvaluationInfrastructureError("Candidate evaluation is missing its same-case baseline")
+                 context.validate(case)
+         if (isinstance(self.case_runner, CaseRunner)
+-                and isinstance(self.case_runner.backend, SingleHarnessExecutionBackend)
++                and isinstance(self.case_runner.backend, _CASE_VALIDATING_BACKENDS)
+                 and self.case_runner.judger is not None):
+             for case in cases:
+                 validate_case_fields(case)
+diff --git a/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml b/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml
+index 092af1d7c86ebb3510fb78ec7567d52d9cf043fa..4e44121ce4575f9c3fe7643079d471b83eea2910 100644
+--- a/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml
++++ b/openjiuwen/rsi/harness_rsi/resource/orchestrating.default.yaml
+@@ -32,6 +32,14 @@ evaluator:
+   solver_max_iterations_hard_limit: 300
+   judge_agent_max_iterations: 300
+   backend: single_harness
++  # backend: harness_provider answers each case with a third-party harness
++  # provider; only the Plugin's prompt sections are optimized. It needs:
++  # harness_provider:
++  #   provider_name: <provider entry-point name>
++  #   agent_template_path: <agent template package directory>
++  #   provider_config: {}
++  #   metadata: {}
++  #   turn_timeout_sec: 900
+   evaluation_method: script-based
+   transient_case_retry_limit: 2
+ 
+diff --git a/openjiuwen/rsi/harness_rsi/single_harness/iterative.py b/openjiuwen/rsi/harness_rsi/single_harness/iterative.py
+index 149de3b20f9fbbf5854ab0527093c133ad8d07bf..76cab4c0756f845ce2322ccace78a583409d4eff 100644
+--- a/openjiuwen/rsi/harness_rsi/single_harness/iterative.py
++++ b/openjiuwen/rsi/harness_rsi/single_harness/iterative.py
+@@ -20,7 +20,12 @@ import yaml
+ from openjiuwen.harness.resources import load_plugin_package
+ from openjiuwen.rsi.events import EventStatus, NodeStageEvent, OnEvent, emit
+ from openjiuwen.rsi.harness_rsi.config import AutoCoordinatingHarnessConfig
+-from openjiuwen.rsi.harness_rsi.config.config import EvaluatorConfig, evaluator_protocol_config
++from openjiuwen.rsi.harness_rsi.config.config import (
++    HARNESS_PROVIDER_BACKEND,
++    SINGLE_HARNESS_BACKEND,
++    EvaluatorConfig,
++    evaluator_protocol_config,
++)
+ from openjiuwen.rsi.harness_rsi.data_loader import DataLoader, load_json_cases
+ from openjiuwen.rsi.harness_rsi.evaluation_result_analyzer import (
+     EvaluationResultAnalyzer,
+@@ -86,6 +91,11 @@ from openjiuwen.rsi.usage import ModelUsageObserver, bind_model_usage, model_usa
+ 
+ _ALLOWED_ACTION_GROUPS = ["prompt", "skill", "tool", "rail", "config"]
+ _ALLOWED_PROMPT_SURFACES = ["prompt_section"]
++# A third-party harness provider receives only rendered prompt sections.
++_ACTION_GROUPS_BY_BACKEND = {
++    SINGLE_HARNESS_BACKEND: _ALLOWED_ACTION_GROUPS,
++    HARNESS_PROVIDER_BACKEND: ["prompt"],
++}
+ 
+ 
+ def _raise_if_cancelled() -> None:
+@@ -156,7 +166,9 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+     The member optimizer is machine-restricted to member-local Skill, Prompt
+     Section, Tool, and Rail surfaces even when the caller omits those
+     restrictions from YAML. Identity, soul, subagent, and Team Skill surfaces
+-    stay closed.
++    stay closed. With the ``harness_provider`` backend the cases are answered
++    by a third-party provider, which only receives rendered prompt sections,
++    so the optimizer is restricted to the Prompt Section surface.
+     """
+ 
+     def __init__(
+@@ -168,9 +180,11 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+         member_optimizer: Any | None = None,
+         data_loader: Any | None = None,
+     ) -> None:
+-        if config.evaluator.backend != "single_harness":
++        action_groups = _ACTION_GROUPS_BY_BACKEND.get(config.evaluator.backend)
++        if action_groups is None:
+             raise ValueError(
+-                "SingleHarnessIterativeOptimizationOrchestrator requires config.evaluator.backend='single_harness'"
++                "SingleHarnessIterativeOptimizationOrchestrator requires config.evaluator.backend "
++                "'single_harness' or 'harness_provider'"
+             )
+         if not config.scheduling.full_evaluation_enabled:
+             raise ValueError("iterative single-harness optimization requires the epoch full checkpoint")
+@@ -179,8 +193,8 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+             raise ValueError("single-harness optimization requires one candidate and no improver evolution policy")
+         restricted_member_config = replace(
+             config.member_optimizer,
+-            action_group_configs=list(_ALLOWED_ACTION_GROUPS),
+-            allowed_action_groups=list(_ALLOWED_ACTION_GROUPS),
++            action_group_configs=list(action_groups),
++            allowed_action_groups=list(action_groups),
+             allowed_prompt_surfaces=list(_ALLOWED_PROMPT_SURFACES),
+             runtime_iteration_hard_limit=config.evaluator.solver_max_iterations_hard_limit,
+             candidate_holdout_cases=0,
+@@ -284,6 +298,7 @@ class SingleHarnessIterativeOptimizationOrchestrator:
+             fingerprint=fingerprint,
+             source_harness_refs_path=source_refs,
+             dataset=dataset,
++            allowed_action_groups=self.config.member_optimizer.allowed_action_groups,
+         )
+         policy = asdict(self.config.promotion)
+         stored_policy = dict(state.get("promotion_policy", {"policy_version": "legacy_epoch_v1"}))
+@@ -2018,6 +2033,7 @@ def _load_or_create_state(
+     fingerprint: dict[str, Any],
+     source_harness_refs_path: str,
+     dataset: DatasetArtifact,
++    allowed_action_groups: list[str] | None = None,
+ ) -> dict[str, Any]:
+     if resume and state_path.is_file():
+         state = _read_yaml(state_path)
+@@ -2046,7 +2062,9 @@ def _load_or_create_state(
+         "mode": "single_harness_benchmark",
+         "fingerprint": fingerprint,
+         "dataset": asdict(dataset),
+-        "allowed_action_groups": list(_ALLOWED_ACTION_GROUPS),
++        "allowed_action_groups": list(
++            _ALLOWED_ACTION_GROUPS if allowed_action_groups is None else allowed_action_groups
++        ),
+         "allowed_prompt_surfaces": list(_ALLOWED_PROMPT_SURFACES),
+         "source_harness_refs_path": source_harness_refs_path,
+         "current_harness_refs_path": source_harness_refs_path,
+diff --git a/tests/unit_tests/agent_teams/external/test_manifest.py b/tests/unit_tests/agent_teams/external/test_manifest.py
+index d6c79dc99b1db325257466a29430d7cb89451af7..f5936d969161fbb67a4dba0c58d1f58ec56e567c 100644
+--- a/tests/unit_tests/agent_teams/external/test_manifest.py
++++ b/tests/unit_tests/agent_teams/external/test_manifest.py
+@@ -103,3 +103,24 @@ def test_external_manifest_rejects_explicit_mismatched_provider_version(
+ 
+     with pytest.raises(ValueError, match=f"runtime requires {provider_name}"):
+         external_cli_agent_spec_from_template(template)
++
++
++def test_deepanalyze_template_uses_installed_provider_and_preserves_host_config():
++    from openjiuwen.agent_teams.external.manifest import cli_agent_for_provider, merge_external_cli_config
++    from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec
++
++    template = AgentTemplateSpec(
++        agent_card=AgentCard(id="analysis", name="Analysis"),
++        runtime=AgentRuntimeSpec(provider_name="deepanalyze", config={"system_prompt_mode": "append"}),
++    )
++    external = external_cli_agent_spec_from_template(template)
++    assert cli_agent_for_provider("deepanalyze") == "deepanalyze"
++    assert external.cli_agent == "deepanalyze"
++    declared = ExternalCliAgentSpec(cli_agent="deepanalyze", env={"HOST_ONLY": "synthetic"}, cwd="/tmp")
++    merged = merge_external_cli_config(declared, external)
++    assert merged.env == declared.env
++    assert merged.cwd == declared.cwd
++    assert merged.system_prompt_mode == "append"
++    template.runtime.config = {"env": {"OVERRIDE": "synthetic"}}
++    with pytest.raises(ValueError, match="runtime.config cannot set: env"):
++        external_cli_agent_spec_from_template(template)
+diff --git a/tests/unit_tests/agent_teams/tools/test_tool_expert.py b/tests/unit_tests/agent_teams/tools/test_tool_expert.py
+index 4a2b838b121ae27c1ece9bb17b266960b0452bf2..c52ba380fec633ae0b7380a4c073ada2d2d714da 100644
+--- a/tests/unit_tests/agent_teams/tools/test_tool_expert.py
++++ b/tests/unit_tests/agent_teams/tools/test_tool_expert.py
+@@ -1486,3 +1486,53 @@ def test_fork_prose_follows_whether_the_leader_can_be_a_source(
+         assert (marker in card.description) is not leader_forkable
+         assert (marker in fork_source) is not leader_forkable
+         assert "{{" not in card.description
++
++
++@pytest.mark.asyncio
++async def test_mixed_group_spawns_deepanalyze_with_fixed_persona_and_engine(db, catalog, tmp_path):
++    from openjiuwen.agent_teams.experts.bound_group import BoundAgentGroup
++
++    # Synthetic experts: the user's group is the only allowed source.
++    group = _group_package(tmp_path / "mixed")
++    manifest = group / "agents" / "cli-member" / "manifest.json"
++    data = json.loads(manifest.read_text())
++    data["runtime"] = {"provider_name": "deepanalyze", "config": {}}
++    manifest.write_text(json.dumps(data))
++    catalog.groups["mixed"] = group
++    declared = ExternalCliAgentSpec(cli_agent="deepanalyze", env={"HOST_ONLY": "synthetic"})
++    backend = _backend(db, declared, dispatch_mode="scheduled")
++    binding = ExpertBinding(bound_group=BoundAgentGroup("mixed"), restrict_to_bound_group=True)
++    tools = _tools(backend, catalog, binding=binding, dispatch_mode="scheduled")
++    assert "spawn_teammate" not in tools
++    assert "swarmflow" not in tools
++    result = await tools["spawn_expert"].invoke({"expert": "cli-member", "member_name": "analysis-1"})
++    assert result.success, result.error
++    row = await backend.get_member("analysis-1")
++    assert get_member_options(row).cli_agent == "deepanalyze"
++    assert "You are cli-member" in row.prompt
++    record = get_member_options(row).agent_template
++    assert record.ref == {"name": "cli-member", "group": "mixed"}
++    assert record.external_cli["cli_agent"] == "deepanalyze"
++    assert record.external_cli["env"] == {"HOST_ONLY": "synthetic"}
++    rejected = await tools["spawn_expert"].invoke({"expert": "finance", "group": "*", "member_name": "outside"})
++    assert not rejected.success
++    assert not await backend.member_exists("outside")
++
++
++@pytest.mark.asyncio
++async def test_mixed_group_inline_member_requires_bound_expert(db, catalog, tmp_path):
++    from openjiuwen.agent_teams.experts.bound_group import BoundAgentGroup
++    from openjiuwen.agent_teams.tools.tool_factory import _expert_resolver
++    from openjiuwen.agent_teams.tools.tool_task import _resolve_inline_experts
++
++    catalog.groups["mixed"] = _group_package(tmp_path / "mixed")
++    binding = ExpertBinding(bound_group=BoundAgentGroup("mixed"), restrict_to_bound_group=True)
++    resolver = _expert_resolver(catalog, binding, language="en")
++    tasks = [{"title": "Synthetic task", "member": {"member_name": "ad-hoc", "cli_agent": "deepanalyze"}}]
++    _, error = await _resolve_inline_experts(tasks, resolver)
++    assert "member.expert" in error
++    templates, error = await _resolve_inline_experts([
++        {"title": "Synthetic task", "member": {"member_name": "clip-1", "expert": "clip"}}
++    ], resolver)
++    assert error is None
++    assert templates["clip-1"].ref.group == "mixed"
+diff --git a/tests/unit_tests/harness_providers/test_io_adapter.py b/tests/unit_tests/harness_providers/test_io_adapter.py
+index 51202ead8f9b0151e3927775488b28ab3537a2cf..90e54dfe38fd5a3836577f36a8f027229bfb74b6 100644
+--- a/tests/unit_tests/harness_providers/test_io_adapter.py
++++ b/tests/unit_tests/harness_providers/test_io_adapter.py
+@@ -6,6 +6,8 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import os
++from pathlib import Path
+ from typing import Any
+ 
+ import pytest
+@@ -720,3 +722,207 @@ async def test_provider_interaction_requests_route_to_the_bound_handler() -> Non
+     assert response.status is InteractionResponseStatus.COMPLETED
+     assert seen[0].payload == {"model": "m"}
+     await adapter.stop()
++
++
++def _item(item_type: str, data: dict[str, Any], kind: ItemEventKind = ItemEventKind.UPDATED) -> ItemLifecycleEvent:
++    return ItemLifecycleEvent(kind=kind, item_type=item_type, data=data)
++
++
++@pytest.mark.asyncio
++async def test_todo_and_subagent_items_project_to_panel_chunks() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(
++        HarnessContext(agent_name="worker", agent_id="agent", host_session_id="host-session", system_prompt="")
++    )
++    todos = {"todos": [{"id": "t1", "content": "Collect data", "status": "in_progress"}]}
++    await harness.emit(_item("todo", todos), item_id="task-1:todo")
++    started = {"subagent_id": "sub-1", "status": "running", "parent_session_id": "another-session"}
++    await harness.emit(_item("subagent", started, ItemEventKind.STARTED), item_id="task-1:sub:sub-1")
++    step = {"subagent_id": "sub-1", "activity": {"seq": 1, "kind": "thinking", "summary": "plan", "at_ms": 1.0}}
++    await harness.emit(_item("subagent", step), item_id="task-1:sub:sub-1")
++    closed = {"subagent_id": "sub-1", "status": "closed", "turn_outcome": "completed", "closed_reason": "completed"}
++    await harness.emit(_item("subagent", closed, ItemEventKind.COMPLETED), item_id="task-1:sub:sub-1")
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.index) for chunk in chunks] == [
++        ("todo.updated", 0),
++        ("subagent_updated", 1),
++        ("subagent_activity", 2),
++        ("subagent_updated", 3),
++    ]
++    assert chunks[0].payload == {
++        "todos": [{"id": "t1", "content": "Collect data", "activeForm": "Collect data", "status": "in_progress"}]
++    }
++    assert chunks[1].payload["subagent_updated"]["parent_session_id"] == "host-session"
++    assert chunks[1].payload["subagent_updated"]["status"] == "running"
++    assert chunks[2].payload["subagent_activity"] == {
++        "subagent_id": "sub-1",
++        "task_id": "sub-1",
++        "seq": 1,
++        "kind": "thinking",
++        "summary": "plan",
++        "at_ms": 1.0,
++        "phase_id": 0,
++        "parent_session_id": "host-session",
++    }
++    assert chunks[3].payload["subagent_updated"]["lifecycle"] == "closed"
++
++
++@pytest.mark.asyncio
++async def test_delivered_file_projects_only_from_the_working_directory(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    report = workspace / "report.md"
++    report.write_text("# report", encoding="utf-8")
++    outside = tmp_path / "outside.txt"
++    outside.write_text("secret", encoding="utf-8")
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(
++        HarnessContext(
++            agent_name="worker", agent_id="agent", host_session_id="host", system_prompt="", cwd=str(workspace)
++        )
++    )
++    await harness.emit(_item("file", {"path": str(report)}, ItemEventKind.STARTED), item_id="call-1:file")
++    await harness.emit(_item("file", {"path": str(outside)}, ItemEventKind.COMPLETED), item_id="call-2:file")
++    delivered = {"path": str(report), "name": "report.md", "mime_type": "text/markdown", "size": 1}
++    await harness.emit(_item("file", delivered, ItemEventKind.COMPLETED), item_id="call-1:file")
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.index) for chunk in chunks] == [("harness.notice", 0), ("file.delivered", 1)]
++    assert "FILE_WORKSPACE_REFUSED" in chunks[0].payload["content"]
++    assert str(outside) not in chunks[0].payload["content"]
++    assert chunks[1].payload == {
++        "path": os.path.realpath(report),
++        "name": "report.md",
++        "size": report.stat().st_size,
++        "mime_type": "text/markdown",
++        "item_id": "call-1:file",
++    }
++
++
++@pytest.mark.asyncio
++async def test_delivered_file_is_dropped_without_a_working_directory(tmp_path: Path) -> None:
++    report = tmp_path / "report.md"
++    report.write_text("# report", encoding="utf-8")
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(_item("file", {"path": str(report)}, ItemEventKind.COMPLETED), item_id="call-1:file")
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++    assert len(chunks) == 1 and chunks[0].type == "harness.notice"
++    assert "FILE_WORKSPACE_REFUSED" in chunks[0].payload["content"]
++    assert str(report) not in chunks[0].payload["content"]
++
++
++@pytest.mark.asyncio
++async def test_unknown_and_malformed_items_are_dropped() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(_item("plan", {"steps": ["a"]}), item_id="plan-1")
++    await harness.emit(_item("todo", {"todos": "[t1] text (pending)"}), item_id="task-1:todo")
++    # The shape a built-in provider gives its own subagent items today.
++    await harness.emit(
++        _item("subagent", {"childSessionId": "child-1", "sessionId": "parent"}, ItemEventKind.STARTED),
++        item_id="child-1",
++    )
++    await harness.emit(_item("subagent", {"subagent_id": "sub-1", "activity": {"kind": "thinking"}}), item_id="sub-1")
++    await harness.emit(
++        ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="tool", data={"name": "shell", "arguments": {}}),
++        item_id="call-1",
++    )
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.index) for chunk in chunks] == [("tool_call", 0)]
++
++
++@pytest.mark.asyncio
++async def test_reference_items_project_to_a_reference_list() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(HarnessContext(agent_name="worker", agent_id="agent", host_session_id="host", system_prompt=""))
++    references = {"items": [{"kind": "kb", "title": "Operations knowledge base", "meta": "3 citations"}]}
++    await harness.emit(_item("reference", references), item_id="run-1:reference")
++    await harness.emit(_item("reference", {"items": "malformed"}), item_id="run-1:reference")
++    await adapter.stop()
++
++    chunks = await _drain(adapter)
++
++    assert [(chunk.type, chunk.payload) for chunk in chunks] == [
++        ("references.updated",
++         {"items": [{"kind": "kb", "title": "Operations knowledge base", "meta": "3 citations", "locked": False}]}),
++    ]
++
++
++# Synthetic contract events; no remote service is used.
++@pytest.mark.asyncio
++async def test_usage_delta_and_cumulative_are_turn_snapshots() -> None:
++    from openjiuwen.harness_protocol import TurnUsage, UsageUpdatedEvent, UsageUpdateMode
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=7, output_tokens=3), UsageUpdateMode.DELTA))
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=2, output_tokens=1), UsageUpdateMode.DELTA))
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=9, output_tokens=4), UsageUpdateMode.CUMULATIVE))
++    await adapter.stop()
++    chunks = await _drain(adapter)
++    assert [c.type for c in chunks] == ["harness.usage"] * 3
++    assert [c.payload["usage"]["total_tokens"] for c in chunks] == [10, 13, 13]
++    assert chunks[-1].payload["turn_id"] == "turn-1"
++
++
++@pytest.mark.asyncio
++async def test_usage_replayed_envelope_is_not_added_again() -> None:
++    from dataclasses import replace
++    from openjiuwen.harness_protocol import TurnUsage, UsageUpdatedEvent, UsageUpdateMode
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    event = HarnessEvent(sequence=8, timestamp=8.0, host_session_id="host", agent_id="demo",
++        turn_id="turn-demo", event=UsageUpdatedEvent(TurnUsage(input_tokens=5, output_tokens=2), UsageUpdateMode.DELTA))
++    first = adapter._project_usage(event, event.event)
++    assert first.payload["usage"]["total_tokens"] == 7
++    assert adapter._project_usage(event, event.event) is None
++    other = replace(event, turn_id="another-turn", sequence=9)
++    assert adapter._project_usage(other, other.event).payload["usage"]["total_tokens"] == 7
++
++
++@pytest.mark.asyncio
++async def test_usage_state_released_after_terminal_event() -> None:
++    from openjiuwen.harness_protocol import TurnUsage, UsageUpdatedEvent
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(UsageUpdatedEvent(TurnUsage(input_tokens=1)))
++    await harness.emit(TurnLifecycleEvent(kind=TurnEventKind.FINISHED, result=TurnResult(status=TurnStatus.COMPLETED)))
++    await adapter.stop()
++    await _drain(adapter)
++    assert not adapter._usage_totals and not adapter._usage_sequences
++
++
++@pytest.mark.asyncio
++async def test_system_notices_remain_separate_from_answer_and_update_by_output_id() -> None:
++    harness = _FakeHarness()
++    adapter = HarnessIOAdapter(harness)
++    await adapter.start(_context())
++    await harness.emit(OutputEvent(output_id="notice-demo", kind=OutputKind.TEXT,
++        content="Synthetic notice", channel=OutputChannel.SYSTEM))
++    await harness.emit(OutputEvent(output_id="notice-demo", kind=OutputKind.TEXT,
++        content=" updated", channel=OutputChannel.SYSTEM, operation=OutputOperation.DELTA))
++    await harness.emit(OutputEvent(output_id="answer-demo", kind=OutputKind.TEXT,
++        content="Synthetic answer", channel=OutputChannel.ANSWER))
++    await adapter.stop()
++    chunks = await _drain(adapter)
++    assert [chunk.type for chunk in chunks] == ["harness.notice", "harness.notice", "llm_output"]
++    assert chunks[0].payload == {"notice_id": "notice-demo", "content": "Synthetic notice"}
++    assert chunks[1].payload == {"notice_id": "notice-demo", "content": "Synthetic notice updated"}
++    assert chunks[-1].payload["content"] == "Synthetic answer"
+diff --git a/tests/unit_tests/harness_providers/test_item_projection.py b/tests/unit_tests/harness_providers/test_item_projection.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7cbeab4fcaac9ff7209de0533b76d2cbc4a37e6
+--- /dev/null
++++ b/tests/unit_tests/harness_providers/test_item_projection.py
+@@ -0,0 +1,370 @@
++# coding: utf-8
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++
++"""Validation and bounds of the todo / subagent / file items a provider reports."""
++
++from __future__ import annotations
++
++import os
++from pathlib import Path
++
++import pytest
++
++from openjiuwen.harness.subagent_runtime.activity_events import SUBAGENT_ACTIVITY_EVENT_TYPE
++from openjiuwen.harness.subagent_runtime.models import SubagentActivity, SubagentStatus
++from openjiuwen.harness.subagent_runtime.status_events import (
++    SUBAGENT_UPDATED_EVENT_TYPE,
++    build_subagent_updated_payload,
++)
++from openjiuwen.harness_providers.item_projection import (
++    MAX_ID_CHARS,
++    MAX_LABEL_CHARS,
++    MAX_REFERENCES,
++    MAX_TEXT_CHARS,
++    MAX_TODOS,
++    SUBAGENT_ACTIVITY,
++    SUBAGENT_UPDATED,
++    file_payload,
++    reference_payload,
++    subagent_chunk,
++    todo_payload,
++)
++
++
++def _status_data(**overrides: object) -> dict[str, object]:
++    data: dict[str, object] = {
++        "subagent_id": "sub-1",
++        "subagent_type": "pipeline",
++        "display_name": "reviewer",
++        "role": "review the draft",
++        "task_description": "Check the numbers",
++        "status": "running",
++        "turn_outcome": None,
++        "closed_reason": None,
++        "error": None,
++        "created_at": 1000.0,
++        "updated_at": 2000.0,
++        "closed_at": None,
++        "revision": 1,
++    }
++    data.update(overrides)
++    return data
++
++
++def test_todo_list_keeps_the_host_shape() -> None:
++    payload = todo_payload(
++        {
++            "todos": [
++                {"id": "t1", "content": "Collect data", "activeForm": "Collecting data", "status": "in_progress"},
++                {"id": 2, "content": "Write report", "status": "done"},
++                {"content": "no id"},
++                "not an entry",
++            ]
++        }
++    )
++
++    assert payload == {
++        "todos": [
++            {"id": "t1", "content": "Collect data", "activeForm": "Collecting data", "status": "in_progress"},
++            {"id": "2", "content": "Write report", "activeForm": "Write report", "status": "pending"},
++        ]
++    }
++
++
++@pytest.mark.parametrize("todos", [None, "⬜ [t1] text (pending)", {"t1": "x"}])
++def test_todo_item_without_a_list_is_dropped(todos: object) -> None:
++    assert todo_payload({"todos": todos}) is None
++    assert todo_payload({}) is None
++
++
++def test_todo_list_is_bounded() -> None:
++    payload = todo_payload(
++        {
++            "todos": [
++                {"id": "x" * (MAX_ID_CHARS + 1), "content": "id too long"},
++                {"id": "t1", "content": "c" * (MAX_TEXT_CHARS + 50), "status": {"unhashable": True}},
++                *({"id": f"n{index}", "content": "item"} for index in range(MAX_TODOS + 20)),
++            ]
++        }
++    )
++
++    assert payload is not None
++    todos = payload["todos"]
++    assert len(todos) == MAX_TODOS
++    assert todos[0]["id"] == "t1"
++    assert len(todos[0]["content"]) == MAX_TEXT_CHARS
++    assert todos[0]["status"] == "pending"
++
++
++def test_subagent_status_has_the_native_shape_and_host_owned_fields() -> None:
++    native = build_subagent_updated_payload(
++        subagent_id="sub-1",
++        subagent_type="general",
++        display_name="reviewer",
++        role="",
++        parent_session_id="host-session",
++        task_description="",
++        created_at_ms=1.0,
++        updated_at_ms=2.0,
++        closed_at_ms=None,
++        status=SubagentStatus.running(),
++        revision=1,
++    )
++    spoofed = _status_data(
++        parent_session_id="someone-else",
++        sub_session_id="other-session",
++        can_send_input=True,
++        needs_resume=True,
++        lifecycle="closed",
++    )
++
++    chunk = subagent_chunk(spoofed, parent_session_id="host-session")
++
++    assert chunk is not None
++    chunk_type, payload = chunk
++    assert chunk_type == SUBAGENT_UPDATED == SUBAGENT_UPDATED_EVENT_TYPE
++    status = payload[SUBAGENT_UPDATED]
++    assert set(status) == set(native)
++    assert status["parent_session_id"] == "host-session"
++    assert status["sub_session_id"] == "sub-1"
++    assert status["lifecycle"] == "live"
++    assert status["can_send_input"] is False
++    assert status["needs_resume"] is False
++    assert (status["created_at"], status["updated_at"], status["revision"]) == (1000.0, 2000.0, 1)
++
++
++def test_closed_subagent_reports_its_outcome() -> None:
++    chunk = subagent_chunk(
++        _status_data(
++            status="closed",
++            turn_outcome="failed",
++            closed_reason="failed",
++            error={"code": "MEMBER_FAILED", "message": "timeout"},
++            revision=3,
++        ),
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    status = chunk[1][SUBAGENT_UPDATED]
++    assert status["lifecycle"] == "closed"
++    assert (status["turn_outcome"], status["closed_reason"]) == ("failed", "failed")
++    assert status["closed_at"] == 2000.0
++    assert status["error"] == {"code": "MEMBER_FAILED", "message": "timeout"}
++
++
++def test_open_subagent_drops_a_closed_reason_and_unknown_values() -> None:
++    chunk = subagent_chunk(
++        _status_data(
++            closed_reason="failed",
++            turn_outcome="exploded",
++            error={"message": "m" * (MAX_TEXT_CHARS + 1)},
++            display_name="d" * 1000,
++            revision=-1,
++        ),
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    status = chunk[1][SUBAGENT_UPDATED]
++    assert status["closed_reason"] is None
++    assert status["closed_at"] is None
++    assert status["turn_outcome"] is None
++    assert status["error"]["code"] == "ERROR"
++    assert len(status["error"]["message"]) == MAX_TEXT_CHARS
++    assert len(status["display_name"]) == 256
++    assert status["revision"] == 0
++
++
++@pytest.mark.parametrize(
++    "data",
++    [
++        _status_data(status="busy"),
++        _status_data(subagent_id=""),
++        _status_data(subagent_id="x" * (MAX_ID_CHARS + 1)),
++        _status_data(subagent_id=None),
++        # A built-in provider's own subagent item: same item type, its SDK's shape.
++        {"childSessionId": "child-1", "sessionId": "parent", "agentType": "explore"},
++    ],
++)
++def test_malformed_subagent_status_is_dropped(data: dict[str, object]) -> None:
++    assert subagent_chunk(data, parent_session_id="host-session") is None
++
++
++def test_subagent_activity_has_the_native_shape() -> None:
++    native = SubagentActivity(
++        subagent_id="sub-1",
++        task_id="sub-1",
++        seq=4,
++        kind="tool_call",
++        summary="search({})",
++        tool_name="search",
++        tool_call_id="call-1",
++        ok=True,
++        at_ms=5.0,
++        dropped=0,
++        phase_id=0,
++    ).to_dict()
++
++    chunk = subagent_chunk(
++        {
++            "subagent_id": "sub-1",
++            "activity": {
++                "subagent_id": "ignored",
++                "task_id": "sub-1",
++                "seq": 4,
++                "kind": "tool_call",
++                "summary": "search({})",
++                "tool_name": "search",
++                "tool_call_id": "call-1",
++                "ok": True,
++                "at_ms": 5.0,
++                "phase_id": 0,
++                "dropped": 0,
++                "parent_session_id": "someone-else",
++            },
++        },
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    chunk_type, payload = chunk
++    assert chunk_type == SUBAGENT_ACTIVITY == SUBAGENT_ACTIVITY_EVENT_TYPE
++    assert payload[SUBAGENT_ACTIVITY] == {**native, "parent_session_id": "host-session"}
++
++
++def test_subagent_activity_is_bounded_and_defaulted() -> None:
++    chunk = subagent_chunk(
++        {"activity": {"subagent_id": "sub-2", "seq": 0, "kind": "thinking", "summary": "s" * 5000}},
++        parent_session_id="host-session",
++    )
++
++    assert chunk is not None
++    activity = chunk[1][SUBAGENT_ACTIVITY]
++    assert activity["task_id"] == "sub-2"
++    assert len(activity["summary"]) == MAX_TEXT_CHARS
++    assert activity["at_ms"] > 0
++    assert "tool_name" not in activity and "ok" not in activity
++
++
++@pytest.mark.parametrize(
++    "activity",
++    [
++        {"seq": 1, "kind": "dancing"},
++        {"seq": -1, "kind": "thinking"},
++        {"seq": True, "kind": "thinking"},
++        {"kind": "thinking"},
++        "not an object",
++    ],
++)
++def test_malformed_subagent_activity_is_dropped(activity: object) -> None:
++    assert subagent_chunk({"subagent_id": "sub-1", "activity": activity}, parent_session_id="host") is None
++
++
++def test_file_inside_the_working_directory_is_reported_resolved(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    (workspace / "out").mkdir(parents=True)
++    report = workspace / "out" / "report.md"
++    report.write_text("# report", encoding="utf-8")
++
++    payload = file_payload(
++        {"path": str(workspace / "out" / ".." / "out" / "report.md"), "name": "../Report.md", "size": 1,
++         "mime_type": "text/markdown", "title": "Report"},
++        cwd=str(workspace),
++    )
++
++    assert payload == {
++        "path": os.path.realpath(report),
++        "name": "Report.md",
++        "size": report.stat().st_size,
++        "mime_type": "text/markdown",
++    }
++
++
++def test_file_mime_type_falls_back_to_the_name(tmp_path: Path) -> None:
++    (tmp_path / "data.csv").write_text("a,b", encoding="utf-8")
++
++    payload = file_payload({"path": str(tmp_path / "data.csv"), "mime_type": "text/csv; <script>"}, cwd=str(tmp_path))
++
++    assert payload is not None
++    assert (payload["name"], payload["mime_type"]) == ("data.csv", "text/csv")
++
++
++def test_file_outside_the_working_directory_is_dropped(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    secret = tmp_path / "secret.txt"
++    secret.write_text("secret", encoding="utf-8")
++    (workspace / "sub").mkdir()
++    (workspace / "inside.txt").write_text("ok", encoding="utf-8")
++    cwd = str(workspace)
++
++    assert file_payload({"path": str(secret)}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / ".." / "secret.txt")}, cwd=cwd) is None
++    assert file_payload({"path": "inside.txt"}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "sub")}, cwd=cwd) is None
++    assert file_payload({"path": cwd}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "missing.txt")}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "inside.txt") + "\x00"}, cwd=cwd) is None
++    assert file_payload({"path": str(workspace / "inside.txt")}, cwd=None) is None
++    assert file_payload({"path": ["not", "a", "path"]}, cwd=cwd) is None
++
++
++@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
++def test_symlink_out_of_the_working_directory_is_dropped(tmp_path: Path) -> None:
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    secret = tmp_path / "secret.txt"
++    secret.write_text("secret", encoding="utf-8")
++    link = workspace / "report.txt"
++    try:
++        link.symlink_to(secret)
++    except OSError:
++        pytest.skip("symlinks are not permitted here")
++
++    assert file_payload({"path": str(link)}, cwd=str(workspace)) is None
++
++
++def test_reference_list_is_rebuilt_from_known_fields() -> None:
++    data = {
++        "items": [
++            {"id": "pkg_1@1.3.0", "kind": "package", "title": " Heat station ontology v1.3.0 ", "meta": "locked",
++             "locked": True, "extra": "dropped"},
++            {"kind": "KB!", "title": "Operations knowledge base", "meta": 3, "locked": "yes"},
++            {"kind": "script", "meta": "no title"},
++            "not an object",
++        ]
++    }
++
++    assert reference_payload(data) == {
++        "items": [
++            {"id": "pkg_1@1.3.0", "kind": "package", "title": "Heat station ontology v1.3.0", "meta": "locked",
++             "locked": True},
++            {"kind": "other", "title": "Operations knowledge base", "meta": "", "locked": False},
++        ]
++    }
++
++
++@pytest.mark.parametrize("items", [None, "a list as text", {"title": "x"}])
++def test_reference_item_without_a_list_is_dropped(items: object) -> None:
++    assert reference_payload({"items": items}) is None
++
++
++def test_reference_list_is_bounded() -> None:
++    long_title = "t" * (MAX_LABEL_CHARS + 10)
++    data = {"items": [{"kind": "kb", "title": long_title}] * (MAX_REFERENCES + 5)}
++
++    items = reference_payload(data)["items"]
++
++    assert len(items) == MAX_REFERENCES
++    assert len(items[0]["title"]) == MAX_LABEL_CHARS
++
++
++
++def test_truncated_plan_reports_valid_item_count() -> None:
++    raw = [{"id": str(i), "content": "Synthetic step"} for i in range(MAX_TODOS + 1)]
++    raw += [None, {}, {"id": "x" * (MAX_ID_CHARS + 1)}]
++    result = todo_payload({"todos": raw})
++    assert len(result["todos"]) == MAX_TODOS
++    assert result["truncated"] is True
++    assert result["total_count"] == MAX_TODOS + 1
+diff --git a/tests/unit_tests/rsi/test_harness_provider_backend.py b/tests/unit_tests/rsi/test_harness_provider_backend.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b0d84345264bf564f9686da8c0646f811f93feb
+--- /dev/null
++++ b/tests/unit_tests/rsi/test_harness_provider_backend.py
+@@ -0,0 +1,442 @@
++# coding: utf-8
++# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
++"""RSI ``harness_provider`` backend: cases answered by a third-party harness provider."""
++
++from __future__ import annotations
++
++import asyncio
++import json
++from pathlib import Path
++from typing import Any
++from unittest.mock import AsyncMock
++
++import pytest
++import yaml
++
++from openjiuwen.harness_protocol import (
++    PROTOCOL_VERSION,
++    AbortMode,
++    HarnessCapability,
++    HarnessCard,
++    HarnessContext,
++    ItemEventKind,
++    ItemLifecycleEvent,
++    OutputEvent,
++    OutputKind,
++    OutputOperation,
++    TurnError,
++    TurnEventKind,
++    TurnResult,
++    TurnStatus,
++    json_value_to_builtin,
++)
++from openjiuwen.harness_providers import register_harness_provider, unregister_harness_provider
++from openjiuwen.harness_providers.base import PendingTurn, SerializedTurnHarness, TurnTiming, interrupted_result
++from openjiuwen.rsi.harness_rsi.config import AutoCoordinatingHarnessConfig, EvaluatorConfig
++from openjiuwen.rsi.harness_rsi.config.config import HarnessProviderTargetConfig, evaluator_protocol_config
++from openjiuwen.rsi.harness_rsi.evaluator import TeamEvaluator
++from openjiuwen.rsi.harness_rsi.evaluator import provider_backend
++from openjiuwen.rsi.harness_rsi.evaluator.case_backend import build_backend
++from openjiuwen.rsi.harness_rsi.evaluator.errors import EvaluationInfrastructureError
++from openjiuwen.rsi.harness_rsi.evaluator.provider_backend import (
++    HarnessProviderExecutionBackend,
++    ensure_prompt_only_plugin,
++    render_plugin_prompt,
++)
++from openjiuwen.rsi.harness_rsi.evaluator.transport import transient_transport_error
++from openjiuwen.rsi.harness_rsi.single_harness.iterative import SingleHarnessIterativeOptimizationOrchestrator
++
++_PROVIDER = "rsi-fake-provider"
++_PERSONA = "You answer questions about the warehouse inventory."
++
++
++class _FakeHarness(SerializedTurnHarness):
++    """Scripted provider harness; every instance is recorded for assertions."""
++
++    card = HarnessCard(
++        name=_PROVIDER,
++        implementation_version="0.1.0",
++        protocol_version=PROTOCOL_VERSION,
++        capabilities=frozenset({HarnessCapability.GRACEFUL_ABORT}),
++    )
++    created: list["_FakeHarness"] = []
++
++    def __init__(self, config: dict[str, Any]) -> None:
++        super().__init__(event_buffer_capacity=64)
++        self.config = dict(config)
++        self.contexts: list[HarnessContext] = []
++        self.inputs: list[Any] = []
++        self.closed = 0
++        self.interrupted: list[AbortMode] = []
++        self._release = asyncio.Event()
++        _FakeHarness.created.append(self)
++
++    async def _open_session(self, context: HarnessContext) -> str | None:
++        self.contexts.append(context)
++        if self.config.get("mode") == "start_auth":
++            from openjiuwen.harness_providers.base import ProviderStartupError
++
++            raise ProviderStartupError("ticket refused", error=TurnError(message="ticket refused",
++                                                                        category="auth_required"))
++        return "fake-session"
++
++    async def _close_session(self) -> None:
++        self.closed += 1
++        self._release.set()
++
++    async def _execute_turn(self, turn: PendingTurn) -> tuple[TurnEventKind, TurnResult]:
++        timing = TurnTiming()
++        self.inputs.append(json_value_to_builtin(turn.content.content))
++        mode = self.config.get("mode", "answer")
++        await self._emit(
++            ItemLifecycleEvent(kind=ItemEventKind.STARTED, item_type="tool",
++                               data={"name": "query_data", "arguments": {"sql": "select 1"}}),
++            turn=turn, item_id="tool-1",
++        )
++        await self._emit(
++            ItemLifecycleEvent(kind=ItemEventKind.COMPLETED, item_type="tool",
++                               data={"tool_name": "query_data", "result": {"rows": 1}}),
++            turn=turn, item_id="tool-1",
++        )
++        answer = str(self.config.get("answer", "Paris"))
++        await self._emit(
++            OutputEvent(output_id="answer", kind=OutputKind.TEXT, content=answer, operation=OutputOperation.DELTA),
++            turn=turn,
++        )
++        if mode == "hang":
++            await self._release.wait()
++            return TurnEventKind.ABORTED, interrupted_result(turn, provider_name=_PROVIDER, timing=timing)
++        if mode in {"fail_agent", "fail_outage"}:
++            category = "sdk_error" if mode == "fail_agent" else "server_unavailable"
++            return TurnEventKind.FAILED, TurnResult(
++                status=TurnStatus.FAILED, error=TurnError(message="upstream said no", category=category),
++            )
++        final = None if mode == "stream_only" else answer
++        return TurnEventKind.FINISHED, TurnResult(status=TurnStatus.COMPLETED, final_output=final)
++
++    async def _interrupt_turn(self, turn: PendingTurn, mode: AbortMode) -> None:
++        _ = turn
++        self.interrupted.append(mode)
++        self._release.set()
++
++
++class _FakeProvider:
++    @property
++    def card(self) -> HarnessCard:
++        return _FakeHarness.card
++
++    @staticmethod
++    def create(config: dict[str, Any]) -> _FakeHarness:
++        return _FakeHarness(config)
++
++
++@pytest.fixture(autouse=True)
++def _fake_provider(monkeypatch: pytest.MonkeyPatch):
++    _FakeHarness.created = []
++    register_harness_provider(_PROVIDER, _FakeProvider)
++    monkeypatch.setattr(provider_backend.Runner, "start", AsyncMock(return_value=True))
++    yield
++    unregister_harness_provider(_PROVIDER)
++
++
++def _template(root: Path) -> Path:
++    package = root / "expert"
++    (package / "persona").mkdir(parents=True)
++    (package / "persona" / "persona.md").write_text(_PERSONA, encoding="utf-8")
++    (package / "manifest.json").write_text(
++        json.dumps({
++            "package_type": "agent_template",
++            "name": "consumer-expert",
++            "description": "Answers with package knowledge.",
++            "persona": {"dir": "persona"},
++            "runtime": {"provider_name": _PROVIDER},
++        }),
++        encoding="utf-8",
++    )
++    return package
++
++
++def _plugin(root: Path, sections: list[tuple[str, int, str]], *, extra: dict[str, Any] | None = None) -> Path:
++    package = root / "plugin"
++    files = package / "prompt_sections" / "files"
++    files.mkdir(parents=True)
++    entries = []
++    for name, priority, text in sections:
++        (files / f"{name}.md").write_text(text, encoding="utf-8")
++        entries.append({"name": name, "priority": priority, "file": f"{name}.md"})
++    (package / "prompt_sections" / "sections.yaml").write_text(yaml.safe_dump({"sections": entries}),
++                                                                encoding="utf-8")
++    manifest = {"schema_version": "1.0", "id": "rsi-candidate", "name": "Candidate"}
++    manifest.update(extra or {})
++    (package / "harness_config.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
++    return package
++
++
++def _config(template: Path, **target: Any) -> EvaluatorConfig:
++    return EvaluatorConfig(
++        backend="harness_provider",
++        evaluation_method="exact_match",
++        harness_provider=HarnessProviderTargetConfig(
++            provider_name=_PROVIDER,
++            agent_template_path=str(template),
++            provider_config=target.pop("provider_config", {}),
++            metadata=target.pop("metadata", {}),
++            turn_timeout_sec=target.pop("turn_timeout_sec", 30),
++        ),
++    )
++
++
++# ---- configuration --------------------------------------------------------------------------------
++
++
++def test_target_config_round_trips_and_validates() -> None:
++    config = EvaluatorConfig.from_dict({
++        "backend": "harness_provider",
++        "harness_provider": {
++            "provider_name": "answer-service", "agent_template_path": "/tmp/expert",
++            "provider_config": {"mode": "x"}, "metadata": {"session_context": {"dataset": "inventory"}},
++            "turn_timeout_sec": 60,
++        },
++    })
++    assert config.harness_provider.provider_name == "answer-service"
++    assert config.harness_provider.metadata == {"session_context": {"dataset": "inventory"}}
++    assert config.harness_provider.turn_timeout_sec == 60
++    with pytest.raises(ValueError, match="provider_name and agent_template_path"):
++        EvaluatorConfig.from_dict({"backend": "harness_provider"})
++    with pytest.raises(ValueError, match="reserved"):
++        HarnessProviderTargetConfig(provider_name="p", agent_template_path="t", metadata={"rsi": {}})
++    with pytest.raises(ValueError, match="mapping"):
++        EvaluatorConfig.from_dict({"harness_provider": {"metadata": ["x"]}})
++
++
++def test_native_evaluator_fingerprint_is_unchanged() -> None:
++    native = evaluator_protocol_config(EvaluatorConfig())
++    assert "harness_provider" not in native
++    target = evaluator_protocol_config(EvaluatorConfig(
++        backend="harness_provider",
++        harness_provider=HarnessProviderTargetConfig(provider_name="p", agent_template_path="t"),
++    ))
++    assert target["harness_provider"]["provider_name"] == "p"
++
++
++def test_build_backend_selects_the_provider_backend(tmp_path: Path) -> None:
++    backend = build_backend(_config(_template(tmp_path)))
++    assert isinstance(backend, HarnessProviderExecutionBackend)
++    with pytest.raises(ValueError, match="harness_provider"):
++        build_backend(EvaluatorConfig(backend="nope"))
++
++
++def test_orchestrator_opens_only_prompt_actions_for_the_provider_backend(tmp_path: Path) -> None:
++    template = _template(tmp_path)
++    provider_config = AutoCoordinatingHarnessConfig.from_dict({
++        "evaluator": {"backend": "harness_provider",
++                      "harness_provider": {"provider_name": _PROVIDER, "agent_template_path": str(template)}},
++    })
++    orchestrator = SingleHarnessIterativeOptimizationOrchestrator(provider_config)
++    assert orchestrator.config.member_optimizer.allowed_action_groups == ["prompt"]
++    assert orchestrator.config.member_optimizer.action_group_configs == ["prompt"]
++    assert orchestrator.config.member_optimizer.allowed_prompt_surfaces == ["prompt_section"]
++    native = SingleHarnessIterativeOptimizationOrchestrator(AutoCoordinatingHarnessConfig.from_dict({}))
++    assert native.config.member_optimizer.allowed_action_groups == ["prompt", "skill", "tool", "rail", "config"]
++    with pytest.raises(ValueError, match="harness_provider"):
++        SingleHarnessIterativeOptimizationOrchestrator(
++            AutoCoordinatingHarnessConfig.from_dict({"evaluator": {"backend": "team"}})
++        )
++
++
++# ---- prompt rendering -----------------------------------------------------------------------------
++
++
++def test_render_plugin_prompt_orders_sections_by_priority(tmp_path: Path) -> None:
++    plugin = _plugin(tmp_path, [("late", 200, "Cite the table."), ("early", 50, "Query before answering.")])
++    assert render_plugin_prompt(plugin) == "Query before answering.\n\nCite the table."
++    empty = _plugin(tmp_path / "empty", [])
++    assert render_plugin_prompt(empty) == ""
++
++
++def test_plugins_with_non_prompt_capabilities_are_rejected(tmp_path: Path) -> None:
++    plugin = _plugin(tmp_path, [], extra={"mcps": [{"type": "stdio", "server_name": "x", "command": "echo"}]})
++    with pytest.raises(ValueError, match="mcps"):
++        ensure_prompt_only_plugin(plugin)
++
++
++# ---- execution ------------------------------------------------------------------------------------
++
++
++@pytest.mark.asyncio
++async def test_each_case_starts_a_fresh_provider_with_the_candidate_prompt(tmp_path: Path) -> None:
++    template = _template(tmp_path)
++    plugin = _plugin(tmp_path, [("guide", 100, "Always query the data before answering.")])
++    seen_env: list[dict[str, str]] = []
++
++    def environment() -> dict[str, str]:
++        env = {"PROVIDER_ENDPOINT": "https://provider.example.com", "HOST_TICKET": "ticket-for-case"}
++        seen_env.append(env)
++        return env
++
++    backend = HarnessProviderExecutionBackend(
++        _config(template, provider_config={"base": "x"}, metadata={"session_context": {"dataset": "inventory"}}),
++        environment=environment,
++    )
++    results = []
++    for case_id, question in (("q1", "Capital of France?"), ("q2", "Pump count?")):
++        results.append(await backend.execute(
++            case={"case_id": case_id, "input": question},
++            output_dir=str(tmp_path / case_id),
++            session_id=f"eval_{case_id}",
++            harness_refs={"validation_harness": str(plugin)},
++        ))
++
++    assert len(_FakeHarness.created) == 2
++    first, second = _FakeHarness.created
++    assert first is not second
++    assert [first.inputs, second.inputs] == [["Capital of France?"], ["Pump count?"]]
++    assert first.closed == 1 and second.closed == 1
++    assert first.config == {"base": "x"}
++    context = first.contexts[0]
++    assert context.system_prompt == _PERSONA + "\n\nAlways query the data before answering."
++    assert context.host_session_id == "eval_q1"
++    assert context.env["HOST_TICKET"] == "ticket-for-case"
++    assert len(seen_env) == 2
++    metadata = json_value_to_builtin(context.metadata)
++    assert metadata["session_context"] == {"dataset": "inventory"}
++    assert metadata["rsi"] == {"case_id": "q1", "evaluation": True}
++
++    result = results[0]
++    assert result.execution_status == "passed"
++    assert result.response == {"result_type": "answer", "output": "Paris", "termination_reason": "completed"}
++    trace = json.loads((tmp_path / "q1" / "tr" / "validation_harness.jsonl").read_text(encoding="utf-8"))
++    assert trace["steps"][0] == {
++        "kind": "tool",
++        "detail": {"tool_name": "query_data", "call_args": {"sql": "select 1"}, "call_result": {"rows": 1}},
++    }
++    assert trace["steps"][-1]["detail"]["response"]["content"] == "Paris"
++    assert result.metadata["execution_evidence"]["tool_call_count"] == 1
++
++
++@pytest.mark.asyncio
++async def test_baseline_without_prompt_sections_reproduces_the_chat_prompt(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path)))
++    await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    assert _FakeHarness.created[0].contexts[0].system_prompt == _PERSONA
++
++
++@pytest.mark.asyncio
++async def test_streamed_answer_is_used_without_a_final_output(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(
++        _config(_template(tmp_path), provider_config={"mode": "stream_only", "answer": "Lyon"}),
++    )
++    result = await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    assert result.response["output"] == "Lyon"
++
++
++@pytest.mark.asyncio
++async def test_agent_failure_fails_only_the_case(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path), provider_config={"mode": "fail_agent"}))
++    result = await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    assert result.execution_status == "failed"
++    assert result.response["result_type"] == "error"
++    assert "upstream said no" in result.error
++    assert transient_transport_error(result.error) == ""
++
++
++@pytest.mark.asyncio
++async def test_provider_outage_is_a_retryable_infrastructure_error(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path), provider_config={"mode": "fail_outage"}))
++    with pytest.raises(EvaluationInfrastructureError) as raised:
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(_plugin(tmp_path, []))},
++        )
++    assert transient_transport_error(str(raised.value))
++    assert _FakeHarness.created[0].closed == 1
++
++
++@pytest.mark.asyncio
++async def test_refused_identity_stops_the_evaluation(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path), provider_config={"mode": "start_auth"}))
++    with pytest.raises(EvaluationInfrastructureError, match="auth_required") as raised:
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(_plugin(tmp_path, []))},
++        )
++    assert transient_transport_error(str(raised.value)) == ""
++
++
++@pytest.mark.asyncio
++async def test_slow_turn_is_aborted_and_fails_the_case(tmp_path: Path) -> None:
++    backend = HarnessProviderExecutionBackend(
++        _config(_template(tmp_path), provider_config={"mode": "hang"}, turn_timeout_sec=1),
++    )
++    result = await backend.execute(
++        case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++        harness_refs={"r": str(_plugin(tmp_path, []))},
++    )
++    harness = _FakeHarness.created[0]
++    assert result.execution_status == "failed"
++    assert result.response["termination_reason"] == "turn_time_limit"
++    assert harness.interrupted == [AbortMode.GRACEFUL]
++    assert harness.closed == 1
++    assert transient_transport_error(result.error) == ""
++
++
++@pytest.mark.asyncio
++async def test_unavailable_host_environment_stops_the_evaluation(tmp_path: Path) -> None:
++    def environment() -> dict[str, str]:
++        raise RuntimeError("no ticket for this user")
++
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path)), environment=environment)
++    with pytest.raises(EvaluationInfrastructureError, match="no ticket"):
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(_plugin(tmp_path, []))},
++        )
++    assert _FakeHarness.created == []
++
++
++@pytest.mark.asyncio
++async def test_non_prompt_plugin_stops_the_evaluation(tmp_path: Path) -> None:
++    plugin = _plugin(tmp_path, [], extra={"mcps": [{"type": "stdio", "server_name": "x", "command": "echo"}]})
++    backend = HarnessProviderExecutionBackend(_config(_template(tmp_path)))
++    with pytest.raises(EvaluationInfrastructureError, match="prompt sections"):
++        await backend.execute(
++            case={"case_id": "q1", "input": "hi"}, output_dir=str(tmp_path / "q1"), session_id="s",
++            harness_refs={"r": str(plugin)},
++        )
++
++
++@pytest.mark.asyncio
++async def test_answers_reach_the_unchanged_judger(tmp_path: Path) -> None:
++    template = _template(tmp_path)
++    refs = tmp_path / "harness_refs.yaml"
++    refs.write_text(yaml.safe_dump({"harness_refs": {"validation_harness": str(_plugin(tmp_path, []))}}),
++                    encoding="utf-8")
++    config = _config(template)
++    evaluator = TeamEvaluator(config, backend=HarnessProviderExecutionBackend(config))
++    eval_ref = await evaluator.evaluate_batch(
++        cases=[
++            {"case_id": "right", "input": "Capital of France?", "reference": {"answer": "Paris"}},
++            {"case_id": "wrong", "input": "Capital of Spain?", "reference": {"answer": "Madrid"}},
++        ],
++        team_skill_ref_path="",
++        harness_refs_path=str(refs),
++        output_dir=str(tmp_path / "evaluation"),
++    )
++    payload = yaml.safe_load(Path(eval_ref).read_text(encoding="utf-8"))
++    scores = {}
++    for case in payload["cases"]:
++        result_path = Path(case["result_path"])
++        if not result_path.is_absolute():
++            result_path = Path(eval_ref).parent / result_path
++        scores[case["case_id"]] = json.loads(result_path.read_text(encoding="utf-8"))["score"]
++    assert scores == {"right": 1.0, "wrong": 0.0}
++    assert len(_FakeHarness.created) == 2

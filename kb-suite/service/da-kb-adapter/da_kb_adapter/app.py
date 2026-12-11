@@ -679,6 +679,7 @@ def _router() -> APIRouter:
     async def list_docs(
         kb_id: str, status: str | None = None, q: str | None = None, folder: str | None = None,
         limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0), recursive: bool = True,
+        include_summary: bool = True,
     ) -> dict:
         raw_kb = ids().inp(kb_id, "知识库")
         docs = await da().documents(raw_kb)
@@ -690,7 +691,7 @@ def _router() -> APIRouter:
             needle = q.lower()
             docs = [d for d in docs if needle in (d.get("filename") or "").lower()]
         window = docs[offset:offset + limit]
-        summaries = await da().summaries(raw_kb, window)
+        summaries = await da().summaries(raw_kb, window) if include_summary else {}
         items = [mapping.doc_view(d, raw_kb, ids(), summary=summaries.get(d["id"])) for d in window]
         return {"items": items, "total": len(docs)}
 

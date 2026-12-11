@@ -120,7 +120,7 @@ class Worker:
         self._wake = asyncio.Event()
         self._stop = asyncio.Event()
 
-    async def _claim(self) -> Job | None:
+    async def _claim(self, kinds: list[str]) -> Job | None:
         row = await db.pool().fetchrow(
             "UPDATE jobs SET status = 'running', locked_by = $1, locked_at = now(),"
             " attempts = attempts + 1, updated_at = now()"
@@ -128,7 +128,7 @@ class Worker:
             "   AND kind = ANY($2::text[]) ORDER BY run_after, id FOR UPDATE SKIP LOCKED LIMIT 1)"
             " RETURNING id, kind, document_id, payload, attempts, max_attempts, kb_id",
             self.name,
-            list(self.handlers),
+            kinds,
         )
         return Job(**dict(row)) if row else None
 
@@ -196,10 +196,10 @@ class Worker:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def _loop(self) -> None:
+    async def _loop(self, kinds: list[str]) -> None:
         poll = get_settings().job_poll_s
         while not self._stop.is_set():
-            job = await self._claim()
+            job = await self._claim(kinds)
             if job is None:
                 self._wake.clear()
                 try:
@@ -234,7 +234,13 @@ class Worker:
                 pass
 
     async def run(self) -> None:
-        tasks = [asyncio.create_task(self._loop()) for _ in range(self.concurrency)]
+        all_kinds = list(self.handlers)
+        # Long model enrichment jobs must not occupy every slot while documents wait to be indexed.
+        foreground = [k for k in (KIND_INGEST, KIND_DELETE) if k in self.handlers]
+        lanes = [all_kinds] * self.concurrency
+        if self.concurrency > 1 and foreground:
+            lanes[0] = foreground
+        tasks = [asyncio.create_task(self._loop(kinds)) for kinds in lanes]
         tasks.append(asyncio.create_task(self._listen()))
         tasks.append(asyncio.create_task(self._reap()))
         try:

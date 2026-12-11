@@ -62,7 +62,8 @@ def trust_from(settings) -> Trust:
     if settings.trust_mode != "off":
         verifier = Verifier(settings.trust_jwks_url, settings.trust_issuer, settings.trust_audience)
     required = frozenset(k.strip() for k in settings.trust_required_keys.split(",") if k.strip())
-    return Trust(mode=settings.trust_mode, verifier=verifier, required_keys=required)
+    return Trust(mode=settings.trust_mode, verifier=verifier, required_keys=required,
+                 require_qualified_binding=settings.trust_require_qualified_binding)
 
 
 def create_app(gateway: State | None = None) -> FastAPI:

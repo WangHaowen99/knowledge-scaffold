@@ -1,0 +1,22 @@
+# Extend the native enterprise image; upstream repositories remain untouched.
+ARG NATIVE_IMAGE=jiuwenswarm-native/execution:20261209-final
+FROM ${NATIVE_IMAGE} AS providers
+USER root
+RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system pytest pytest-asyncio
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+COPY --from=da-harness . /opt/src/da-harness
+COPY --from=lf-harness . /opt/src/lf-harness
+RUN uv pip install --system --no-deps /opt/src/da-harness /opt/src/lf-harness
+
+FROM providers AS runtime
+COPY patches /opt/enterprise-patches
+COPY normalize_sources.py /opt/normalize_sources.py
+RUN python /opt/normalize_sources.py
+RUN set -e; cd /src/agent-core; for p in /opt/enterprise-patches/agent-core/*.patch; do git apply --check "$p"; git apply "$p"; done
+RUN set -e; cd /src/jiuwenswarm; for p in /opt/enterprise-patches/swarm/*.patch; do git apply --check "$p"; git apply "$p"; done
+RUN set -e; cd /src/agent-gateway; for p in /opt/enterprise-patches/agent-gateway/*.patch; do git apply --check "$p"; git apply "$p"; done
+COPY --from=application-plugins . /opt/enterprise-plugins
+COPY --from=swarm-onto-experts deepanalyze /opt/enterprise-experts/deepanalyze
+RUN set -e; python /opt/normalize_sources.py; cd /opt/enterprise-plugins; for p in /opt/enterprise-patches/plugins/*.patch; do git apply --check "$p"; git apply "$p"; done
+RUN install -d -m 0750 -o app -g app /src/jiuwenswarm/logs
+USER app

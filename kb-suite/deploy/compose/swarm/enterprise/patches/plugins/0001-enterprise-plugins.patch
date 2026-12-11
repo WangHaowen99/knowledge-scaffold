@@ -1,0 +1,623 @@
+--- a/kb-manager/swarm_trust.py
++++ b/kb-manager/swarm_trust.py
+@@ -1,159 +1,89 @@
+-"""Delegation tokens for the calls a plugin makes for the signed-in user (contract swarm-trust/v1).
+-
+-With its trust mode on, Swarm's entry adds ``X-Swarm-Principal`` (a principal
+-token) to every connection it forwards. A plugin hands that to Swarm's token
+-endpoint, which only answers inside the Swarm container, and gets a delegation
+-token for kb-gateway that names the user and this plugin. The plugin sends it as
+-``X-Delegation-Token`` next to its service key, so the gateway answers for that
+-user only.
+-
+-Without a principal (trust off, a Swarm without the trust patch) nothing
+-changes: no token, the service key alone, as before. A Swarm that refuses to
+-sign (the plugin was disabled by an administrator, the principal is not valid)
+-raises ``TrustRefused``; the plugin must not fall back to its service key then.
+-
+-The plugin directories are deployed separately, so this file is copied into
+-each of them; ``swarm-kb-plugin/tests/test_swarm_trust.py`` checks the copies
+-are identical.
+-"""
+-
+-from __future__ import annotations
+-
+-import base64
+-import hashlib
+-import json
+-import logging
++"""Delegation for the two built-in enterprise application plugins."""
+ import os
+-import re
+-import time
+-from urllib.parse import urljoin
+-from collections import OrderedDict
+-from typing import Any
+ 
+ import httpx
+-
+-logger = logging.getLogger(__name__)
+-
+-PRINCIPAL_HEADER = "X-Swarm-Principal"
+-DELEGATION_HEADER = "X-Delegation-Token"
+-ISSUE_PATH = "/trust/v1/token"
+-# a cached token is replaced this long before it expires
+-REFRESH_EARLY_S = 60.0
+-CACHE_LIMIT = 256
+-# after "no token endpoint here" (trust off, unpatched Swarm) the endpoint is asked again this much later
+-UNAVAILABLE_RETRY_S = 60.0
+-_DIR_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
++from agent_gateway.common.tenant_key import build_tenant_key
++from jiuwenswarm.trust.service import get_service
+ 
+ 
+-class TrustRefused(Exception):
+-    """Swarm has a token endpoint and said no."""
++class TrustRefused(RuntimeError):
++    pass
+ 
+ 
+-def principal_of(connection: Any) -> str:
+-    """The principal token on a connection's handshake headers, "" when there is none.
+-
+-    ``connection`` is whatever the host hands a handler: a Starlette WebSocket
+-    (``headers``), a ``websockets`` connection (``request_headers``) or the
+-    host's wrapper that passes attribute access through to one of them.
+-    """
+-    for attr in ("headers", "request_headers"):
+-        try:
+-            headers = getattr(connection, attr, None)
+-        except Exception:  # noqa: BLE001 - a wrapper without that attribute
+-            headers = None
+-        if headers is None:
+-            continue
+-        try:
+-            value = headers.get(PRINCIPAL_HEADER) or headers.get(PRINCIPAL_HEADER.lower())
+-        except Exception:  # noqa: BLE001 - not a mapping
+-            value = None
+-        if value:
+-            return str(value).strip()
+-    return ""
++DELEGATION_HEADER = "X-Delegation-Token"
+ 
+ 
+-def claims_of(token: str) -> dict[str, Any]:
+-    """The claims of a token Swarm just returned to this process. Not a verification: never use it on input."""
+-    parts = (token or "").split(".")
+-    if len(parts) != 3:
+-        return {}
++async def principal_of(connection):
++    """Match client selection against the platform's currently granted Agent contexts."""
++    from urllib.parse import parse_qs, urlsplit
++    from agent_gateway.enterprise.user_plane_auth.identity_center import header_values, platform_credential
++    from agent_gateway.enterprise.user_plane_auth.reconciliation import ScopeConflict, declared_scope
++
++    headers = getattr(connection, "headers", None) or getattr(connection, "request_headers", {})
++    credential = platform_credential(headers)
++    if not credential:
++        raise TrustRefused("请重新登录企业账号")
++    query = getattr(connection, "query_params", None)
++    if query is None:
++        query = parse_qs(urlsplit(getattr(connection, "path", "")).query)
++    def values(name):
++        return query.getlist(name) if hasattr(query, "getlist") else query.get(name, [])
+     try:
+-        data = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+-    except ValueError:
+-        return {}
+-    return data if isinstance(data, dict) else {}
++        selected = declared_scope(lambda key: header_values(headers, key), values, None)
++    except ScopeConflict as exc:
++        raise TrustRefused("企业 Agent 身份声明不一致") from exc
++    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
++        try:
++            response = await client.get(trust_url() + "/api/v1/user-console/agent-contexts",
++                                        headers={"Authorization": credential})
++            response.raise_for_status()
++            contexts = response.json()["data"]["contexts"]
++        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
++            raise TrustRefused("无法验证企业账号可访问的 Agent") from exc
++    matches = [row for row in contexts if isinstance(row, dict) and
++               all(not value or value == row.get(key) for key, value in selected.items())]
++    if len(matches) != 1:
++        raise TrustRefused("请选择可访问的企业 Agent")
++    routing = {key: matches[0].get(key) for key in ("group_id", "bot_id", "user_id")}
++    if not all(isinstance(value, str) and value.strip() for value in routing.values()):
++        raise TrustRefused("企业 Agent 身份不完整")
++    return routing
+ 
+ 
+-def dir_name(user_id: str) -> str:
+-    """A directory name for a user id: the id itself when it is a plain name, otherwise a hash of it."""
+-    if _DIR_NAME.match(user_id or "") and user_id not in (".", ".."):
+-        return user_id
+-    return "u-" + hashlib.sha256((user_id or "").encode("utf-8")).hexdigest()[:24]
++def tenant_key(routing):
++    return build_tenant_key(**routing)
+ 
+ 
+-def trust_url() -> str:
+-    """Swarm's web port inside its container, where the token endpoint is."""
+-    explicit = os.getenv("SWARM_TRUST_URL", "").strip()
+-    return (explicit or f"http://127.0.0.1:{os.getenv('FRONTEND_PORT', '5173')}").rstrip("/")
++def dir_name(owner):
++    # All owners in the enterprise page are the opaque tenant key from the host.
++    if len(owner) != 32 or any(c not in "0123456789abcdef" for c in owner):
++        raise TrustRefused("无效的企业会话目录")
++    return owner
++
++
++def ticket(routing, actor, session=""):
++    return get_service().enterprise_ticket(routing["group_id"], routing["bot_id"], routing["user_id"], actor, session)
++
++
++def trust_url():
++    return os.environ["SWARM_TRUST_URL"].rstrip("/")
+ 
+ 
+ class DelegationSource:
+-    """Delegation tokens for one actor, cached per principal until shortly before they expire."""
++    def __init__(self, actor, scope):
++        self.actor = actor
++        self.scope = scope
+ 
+-    def __init__(self, actor: str, scope: str, audience: str = "kb-gateway", *,
+-                 transport: httpx.AsyncBaseTransport | None = None, clock: Any = time.time) -> None:
+-        self.actor, self.scope, self.audience = actor, scope, audience
+-        self._transport = transport  # test seam
+-        self._clock = clock
+-        self._cache: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
+-        self._unavailable_until = 0.0
+-
+-    async def token(self, principal: str, *, session: str = "") -> str:
+-        """A delegation token for the principal's user, or "" when Swarm signs none here (trust off)."""
+-        if not principal:
+-            return ""
+-        now = self._clock()
+-        if now < self._unavailable_until:
+-            return ""
+-        key = (principal, session)
+-        cached = self._cache.get(key)
+-        if cached is not None and cached[1] - REFRESH_EARLY_S > now:
+-            self._cache.move_to_end(key)
+-            return cached[0]
+-        body = {"audience": self.audience, "actor": self.actor, "scope": self.scope}
+-        if session:
+-            body["session"] = session
+-        try:
+-            async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
+-                resp = await client.post(urljoin(trust_url(), ISSUE_PATH), json=body,
+-                                         headers={PRINCIPAL_HEADER: principal})
+-        except httpx.HTTPError as exc:
+-            logger.info("no Swarm token endpoint (%s): calls go out with the service key only", type(exc).__name__)
+-            self._unavailable_until = now + UNAVAILABLE_RETRY_S
+-            return ""
+-        if resp.status_code == 404:
+-            self._unavailable_until = now + UNAVAILABLE_RETRY_S
+-            return ""
+-        if resp.status_code >= 400:
+-            raise TrustRefused(_reason(resp))
+-        try:
+-            data = resp.json()
+-            token = str(data["token"])
+-            expires_at = float(data.get("expires_at") or claims_of(token).get("exp") or now)
+-        except (ValueError, KeyError, TypeError) as exc:
+-            raise TrustRefused("Swarm 返回的委托令牌格式不对") from exc
+-        self._cache[key] = (token, expires_at)
+-        self._cache.move_to_end(key)
+-        while len(self._cache) > CACHE_LIMIT:
+-            self._cache.popitem(last=False)
++    async def token(self, routing):
++        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
++            try:
++                response = await client.post(trust_url() + "/trust/v1/token",
++                    json={"actor": self.actor, "audience": "kb-gateway", "scope": self.scope},
++                    headers={"X-Swarm-Ticket": ticket(routing, self.actor)})
++                response.raise_for_status()
++                token = response.json()["token"]
++            except (httpx.HTTPError, ValueError, KeyError) as exc:
++                raise TrustRefused("企业知识服务委托失败") from exc
++        if not isinstance(token, str) or not token:
++            raise TrustRefused("企业知识服务未返回委托令牌")
+         return token
+-
+-
+-def _reason(resp: httpx.Response) -> str:
+-    try:
+-        data = resp.json()
+-    except ValueError:
+-        data = {}
+-    error = data.get("error") if isinstance(data, dict) else None
+-    message = error.get("message") if isinstance(error, dict) else error
+-    return f"Swarm 没有签发委托令牌：{message or resp.text[:200] or resp.status_code}"
+--- a/kb-manager/extension.py
++++ b/kb-manager/extension.py
+@@ -35,7 +35,7 @@
+ 
+ import httpx
+ 
+-from jiuwenswarm.extensions.sdk import ApplicationPluginExtension, FrontendContribution
++from agent_gateway.extensions.sdk import ApplicationPluginExtension, FrontendContribution
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -239,7 +239,7 @@
+     async def _delegation_for(self, ws: Any) -> str:
+         """The caller's delegation token, "" without Swarm trust; a refusal ends the call (no service-key fallback)."""
+         try:
+-            return await self._delegation.token(trust.principal_of(ws))
++            return await self._delegation.token(await trust.principal_of(ws))
+         except trust.TrustRefused as exc:
+             raise RpcError("trust_refused", str(exc), 403) from exc
+ 
+--- a/da-analyst/swarm_trust.py
++++ b/da-analyst/swarm_trust.py
+@@ -1,159 +1,89 @@
+-"""Delegation tokens for the calls a plugin makes for the signed-in user (contract swarm-trust/v1).
+-
+-With its trust mode on, Swarm's entry adds ``X-Swarm-Principal`` (a principal
+-token) to every connection it forwards. A plugin hands that to Swarm's token
+-endpoint, which only answers inside the Swarm container, and gets a delegation
+-token for kb-gateway that names the user and this plugin. The plugin sends it as
+-``X-Delegation-Token`` next to its service key, so the gateway answers for that
+-user only.
+-
+-Without a principal (trust off, a Swarm without the trust patch) nothing
+-changes: no token, the service key alone, as before. A Swarm that refuses to
+-sign (the plugin was disabled by an administrator, the principal is not valid)
+-raises ``TrustRefused``; the plugin must not fall back to its service key then.
+-
+-The plugin directories are deployed separately, so this file is copied into
+-each of them; ``swarm-kb-plugin/tests/test_swarm_trust.py`` checks the copies
+-are identical.
+-"""
+-
+-from __future__ import annotations
+-
+-import base64
+-import hashlib
+-import json
+-import logging
++"""Delegation for the two built-in enterprise application plugins."""
+ import os
+-import re
+-import time
+-from urllib.parse import urljoin
+-from collections import OrderedDict
+-from typing import Any
+ 
+ import httpx
+-
+-logger = logging.getLogger(__name__)
+-
+-PRINCIPAL_HEADER = "X-Swarm-Principal"
+-DELEGATION_HEADER = "X-Delegation-Token"
+-ISSUE_PATH = "/trust/v1/token"
+-# a cached token is replaced this long before it expires
+-REFRESH_EARLY_S = 60.0
+-CACHE_LIMIT = 256
+-# after "no token endpoint here" (trust off, unpatched Swarm) the endpoint is asked again this much later
+-UNAVAILABLE_RETRY_S = 60.0
+-_DIR_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
++from agent_gateway.common.tenant_key import build_tenant_key
++from jiuwenswarm.trust.service import get_service
+ 
+ 
+-class TrustRefused(Exception):
+-    """Swarm has a token endpoint and said no."""
++class TrustRefused(RuntimeError):
++    pass
+ 
+ 
+-def principal_of(connection: Any) -> str:
+-    """The principal token on a connection's handshake headers, "" when there is none.
+-
+-    ``connection`` is whatever the host hands a handler: a Starlette WebSocket
+-    (``headers``), a ``websockets`` connection (``request_headers``) or the
+-    host's wrapper that passes attribute access through to one of them.
+-    """
+-    for attr in ("headers", "request_headers"):
+-        try:
+-            headers = getattr(connection, attr, None)
+-        except Exception:  # noqa: BLE001 - a wrapper without that attribute
+-            headers = None
+-        if headers is None:
+-            continue
+-        try:
+-            value = headers.get(PRINCIPAL_HEADER) or headers.get(PRINCIPAL_HEADER.lower())
+-        except Exception:  # noqa: BLE001 - not a mapping
+-            value = None
+-        if value:
+-            return str(value).strip()
+-    return ""
++DELEGATION_HEADER = "X-Delegation-Token"
+ 
+ 
+-def claims_of(token: str) -> dict[str, Any]:
+-    """The claims of a token Swarm just returned to this process. Not a verification: never use it on input."""
+-    parts = (token or "").split(".")
+-    if len(parts) != 3:
+-        return {}
++async def principal_of(connection):
++    """Match client selection against the platform's currently granted Agent contexts."""
++    from urllib.parse import parse_qs, urlsplit
++    from agent_gateway.enterprise.user_plane_auth.identity_center import header_values, platform_credential
++    from agent_gateway.enterprise.user_plane_auth.reconciliation import ScopeConflict, declared_scope
++
++    headers = getattr(connection, "headers", None) or getattr(connection, "request_headers", {})
++    credential = platform_credential(headers)
++    if not credential:
++        raise TrustRefused("请重新登录企业账号")
++    query = getattr(connection, "query_params", None)
++    if query is None:
++        query = parse_qs(urlsplit(getattr(connection, "path", "")).query)
++    def values(name):
++        return query.getlist(name) if hasattr(query, "getlist") else query.get(name, [])
+     try:
+-        data = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+-    except ValueError:
+-        return {}
+-    return data if isinstance(data, dict) else {}
++        selected = declared_scope(lambda key: header_values(headers, key), values, None)
++    except ScopeConflict as exc:
++        raise TrustRefused("企业 Agent 身份声明不一致") from exc
++    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
++        try:
++            response = await client.get(trust_url() + "/api/v1/user-console/agent-contexts",
++                                        headers={"Authorization": credential})
++            response.raise_for_status()
++            contexts = response.json()["data"]["contexts"]
++        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
++            raise TrustRefused("无法验证企业账号可访问的 Agent") from exc
++    matches = [row for row in contexts if isinstance(row, dict) and
++               all(not value or value == row.get(key) for key, value in selected.items())]
++    if len(matches) != 1:
++        raise TrustRefused("请选择可访问的企业 Agent")
++    routing = {key: matches[0].get(key) for key in ("group_id", "bot_id", "user_id")}
++    if not all(isinstance(value, str) and value.strip() for value in routing.values()):
++        raise TrustRefused("企业 Agent 身份不完整")
++    return routing
+ 
+ 
+-def dir_name(user_id: str) -> str:
+-    """A directory name for a user id: the id itself when it is a plain name, otherwise a hash of it."""
+-    if _DIR_NAME.match(user_id or "") and user_id not in (".", ".."):
+-        return user_id
+-    return "u-" + hashlib.sha256((user_id or "").encode("utf-8")).hexdigest()[:24]
++def tenant_key(routing):
++    return build_tenant_key(**routing)
+ 
+ 
+-def trust_url() -> str:
+-    """Swarm's web port inside its container, where the token endpoint is."""
+-    explicit = os.getenv("SWARM_TRUST_URL", "").strip()
+-    return (explicit or f"http://127.0.0.1:{os.getenv('FRONTEND_PORT', '5173')}").rstrip("/")
++def dir_name(owner):
++    # All owners in the enterprise page are the opaque tenant key from the host.
++    if len(owner) != 32 or any(c not in "0123456789abcdef" for c in owner):
++        raise TrustRefused("无效的企业会话目录")
++    return owner
++
++
++def ticket(routing, actor, session=""):
++    return get_service().enterprise_ticket(routing["group_id"], routing["bot_id"], routing["user_id"], actor, session)
++
++
++def trust_url():
++    return os.environ["SWARM_TRUST_URL"].rstrip("/")
+ 
+ 
+ class DelegationSource:
+-    """Delegation tokens for one actor, cached per principal until shortly before they expire."""
++    def __init__(self, actor, scope):
++        self.actor = actor
++        self.scope = scope
+ 
+-    def __init__(self, actor: str, scope: str, audience: str = "kb-gateway", *,
+-                 transport: httpx.AsyncBaseTransport | None = None, clock: Any = time.time) -> None:
+-        self.actor, self.scope, self.audience = actor, scope, audience
+-        self._transport = transport  # test seam
+-        self._clock = clock
+-        self._cache: OrderedDict[tuple[str, str], tuple[str, float]] = OrderedDict()
+-        self._unavailable_until = 0.0
+-
+-    async def token(self, principal: str, *, session: str = "") -> str:
+-        """A delegation token for the principal's user, or "" when Swarm signs none here (trust off)."""
+-        if not principal:
+-            return ""
+-        now = self._clock()
+-        if now < self._unavailable_until:
+-            return ""
+-        key = (principal, session)
+-        cached = self._cache.get(key)
+-        if cached is not None and cached[1] - REFRESH_EARLY_S > now:
+-            self._cache.move_to_end(key)
+-            return cached[0]
+-        body = {"audience": self.audience, "actor": self.actor, "scope": self.scope}
+-        if session:
+-            body["session"] = session
+-        try:
+-            async with httpx.AsyncClient(timeout=10, trust_env=False, transport=self._transport) as client:
+-                resp = await client.post(urljoin(trust_url(), ISSUE_PATH), json=body,
+-                                         headers={PRINCIPAL_HEADER: principal})
+-        except httpx.HTTPError as exc:
+-            logger.info("no Swarm token endpoint (%s): calls go out with the service key only", type(exc).__name__)
+-            self._unavailable_until = now + UNAVAILABLE_RETRY_S
+-            return ""
+-        if resp.status_code == 404:
+-            self._unavailable_until = now + UNAVAILABLE_RETRY_S
+-            return ""
+-        if resp.status_code >= 400:
+-            raise TrustRefused(_reason(resp))
+-        try:
+-            data = resp.json()
+-            token = str(data["token"])
+-            expires_at = float(data.get("expires_at") or claims_of(token).get("exp") or now)
+-        except (ValueError, KeyError, TypeError) as exc:
+-            raise TrustRefused("Swarm 返回的委托令牌格式不对") from exc
+-        self._cache[key] = (token, expires_at)
+-        self._cache.move_to_end(key)
+-        while len(self._cache) > CACHE_LIMIT:
+-            self._cache.popitem(last=False)
++    async def token(self, routing):
++        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
++            try:
++                response = await client.post(trust_url() + "/trust/v1/token",
++                    json={"actor": self.actor, "audience": "kb-gateway", "scope": self.scope},
++                    headers={"X-Swarm-Ticket": ticket(routing, self.actor)})
++                response.raise_for_status()
++                token = response.json()["token"]
++            except (httpx.HTTPError, ValueError, KeyError) as exc:
++                raise TrustRefused("企业知识服务委托失败") from exc
++        if not isinstance(token, str) or not token:
++            raise TrustRefused("企业知识服务未返回委托令牌")
+         return token
+-
+-
+-def _reason(resp: httpx.Response) -> str:
+-    try:
+-        data = resp.json()
+-    except ValueError:
+-        data = {}
+-    error = data.get("error") if isinstance(data, dict) else None
+-    message = error.get("message") if isinstance(error, dict) else error
+-    return f"Swarm 没有签发委托令牌：{message or resp.text[:200] or resp.status_code}"
+--- a/da-analyst/extension.py
++++ b/da-analyst/extension.py
+@@ -48,7 +48,7 @@
+ 
+ import httpx
+ 
+-from jiuwenswarm.extensions.sdk import (
++from agent_gateway.extensions.sdk import (
+     ApplicationPluginExtension,
+     FrontendContribution,
+     WebSocketRouteContribution,
+@@ -564,7 +564,7 @@
+     """A harness cycle with its event pump; page connections attach and detach."""
+ 
+     def __init__(self, transcript: Transcript, approval_owner: ApprovalActor | None = None,
+-                 principal: str = "") -> None:
++                 principal: dict | None = None) -> None:
+         self.transcript = transcript
+         self.host_session_id = transcript.id
+         self.owner = transcript.owner
+@@ -667,8 +667,11 @@
+             "tenant_id": _engine_env(engine, "TENANT_ID", "default"),
+             "session_prefix": "swarm-",
+         }
+-        if self._principal:
+-            config["trust_principal"] = self._principal
++        if not self._principal:
++            raise trust.TrustRefused("企业引擎需要经过认证的 Agent 身份")
++        config["trust_ticket"] = trust.ticket(self._principal, f"agent:{engine}", _harness_session(self.owner, self.host_session_id))
++        config["trust_url"] = trust.trust_url()
++        config["tenant_id"] = self.owner
+         self.harness = provider.create(config)
+         offered = frozenset({
+             HostCapability.USER_INPUT, HostCapability.TOOL_APPROVAL, HostCapability.CHECKPOINT_SINK,
+@@ -694,7 +697,7 @@
+             cwd=str(files),
+             # no session-wide scope: each question carries its own, and one without a list
+             # ("every knowledge base", listing failed) leaves the choice to the harness's catalog
+-            metadata={},
++            metadata={"tenant_id": self.owner},
+         )
+         try:
+             await self.harness.start(context)
+@@ -862,7 +865,7 @@
+ 
+ 
+ async def open_conversation(
+-    host_session_id: str, engine: str, *, actor: ApprovalActor | None = None, owner: str = "", principal: str = "",
++    host_session_id: str, engine: str, *, actor: ApprovalActor | None = None, owner: str = "", principal: dict | None = None,
+ ) -> tuple[Conversation, bool]:
+     """The live conversation for this id, or a new harness that continues its transcript.
+ 
+@@ -1020,52 +1023,6 @@
+     return found
+ 
+ 
+-async def authenticate_page(websocket: Any) -> tuple[bool, str]:
+-    """Apply Swarm's login check and retain the user identity for approval settings.
+-
+-    Swarm checks a handshake (``WebChannel.authenticate_handshake``, set up when Swarm login is on) only for
+-    its main ``/ws``, not for plugin routes, so the plugin asks the same hook. Without Swarm login there is
+-    no hook and nothing changes; foreign Origins are refused at the edge (deploy/compose/edge/nginx.conf).
+-    """
+-
+-    scope = getattr(websocket, "scope", None) or {}
+-    channel = getattr(getattr(scope.get("app"), "state", None), "web_channel", None)
+-    authenticate = getattr(channel, "authenticate_handshake", None)
+-    if authenticate is None:
+-        return True, ""
+-    client = scope.get("client") or ("", "")
+-    query = scope.get("query_string", b"").decode("latin-1")
+-    path = scope.get("path", "") + (f"?{query}" if query else "")
+-    try:
+-        result = await authenticate(
+-            path=path, headers=websocket.headers, remote=f"{client[0]}:{client[1]}" if client[0] else "", channel="web"
+-        )
+-        allowed = result is None or bool(getattr(result, "success", True))
+-        if allowed:
+-            return True, str(getattr(result, "user_id", "") or "").strip()
+-    except Exception:  # noqa: BLE001 - a login check that fails refuses the connection
+-        logger.warning("[%s] handshake check failed", PLUGIN_ID, exc_info=True)
+-    await websocket.close(code=1008)
+-    return False, ""
+-
+-
+-async def signed_in_user(websocket: Any) -> tuple[str, str]:
+-    """The page's principal token and the user Swarm signs it for; ("", "") without Swarm trust.
+-
+-    A principal Swarm will not sign for (or an endpoint that is gone while a principal is present) gives
+-    the principal with no user: the caller refuses the page rather than show the shared history.
+-    """
+-    principal = trust.principal_of(websocket)
+-    if not principal:
+-        return "", ""
+-    try:
+-        token = await DELEGATION.token(principal)
+-    except trust.TrustRefused:
+-        logger.warning("[%s] Swarm did not sign a delegation for this page", PLUGIN_ID, exc_info=True)
+-        return principal, ""
+-    return principal, str(trust.claims_of(token).get("sub") or "") if token else ""
+-
+-
+ class DaAnalystPlugin(ApplicationPluginExtension):
+     plugin_id = PLUGIN_ID
+ 
+@@ -1087,14 +1044,13 @@
+         return (WebSocketRouteContribution(path=WS_PATH, endpoint=self._serve),)
+ 
+     async def _serve(self, websocket: Any) -> None:
+-        allowed, user_id = await authenticate_page(websocket)
+-        if not allowed:
++        try:
++            principal = await trust.principal_of(websocket)
++            owner = trust.tenant_key(principal)
++        except trust.TrustRefused:
++            await websocket.close(code=1008)
+             return
+-        principal, owner = await signed_in_user(websocket)
+-        if principal and not owner:
+-            await websocket.close(code=1008)  # a sign-in Swarm does not vouch for: no shared fallback
+-            return
+-        user_id = owner or user_id
++        user_id = owner
+         await websocket.accept()
+         lock = asyncio.Lock()
+         gone = False
+@@ -1216,6 +1172,12 @@
+             while True:
+                 text = await websocket.receive_text()
+                 try:
++                    if await trust.principal_of(websocket) != principal:
++                        raise trust.TrustRefused("企业 Agent 授权已变更")
++                except trust.TrustRefused:
++                    await websocket.close(code=1008)
++                    return
++                try:
+                     msg = json.loads(text)
+                 except ValueError:
+                     continue

@@ -4,6 +4,8 @@ import type { FolderItem } from './types';
 export interface FolderNode extends FolderItem {
   name: string;
   children: FolderNode[];
+  /** Transfers not yet acknowledged by the backend. Kept separate from its document count. */
+  pendingUploads: number;
 }
 
 export function normFolder(path?: string | null): string {
@@ -37,29 +39,49 @@ export function relativeFolder(docFolder: string | null | undefined, current: st
   return doc === base ? '' : doc.startsWith(`${base}/`) ? doc.slice(base.length + 1) : doc;
 }
 
-/** Nested nodes, sorted by name; a folder the list skipped but a subfolder needs is added with the subfolder's counts. */
-export function buildTree(items: FolderItem[]): FolderNode[] {
+export interface FolderUpload {
+  folder: string;
+  startedAt: string;
+  done?: boolean;
+  error?: string;
+}
+
+/** Show local transfers in the same tree as server folders, including their ancestors. */
+export function buildTree(items: FolderItem[], uploads: FolderUpload[] = []): FolderNode[] {
   const nodes = new Map<string, FolderNode>();
+  const ensure = (path: string) => {
+    const found = nodes.get(path);
+    if (found) return found;
+    const node: FolderNode = { path, name: folderName(path), documents: 0, children: [], pendingUploads: 0 };
+    nodes.set(path, node);
+    return node;
+  };
   for (const item of items) {
     const path = normFolder(item.path);
-    if (path) nodes.set(path, { ...item, path, name: folderName(path), children: [] });
+    if (path) Object.assign(ensure(path), item, { path });
   }
-  for (const path of [...nodes.keys()]) {
-    for (const parent of ancestors(path).slice(0, -1)) {
-      if (!nodes.has(parent)) nodes.set(parent, { path: parent, documents: 0, name: folderName(parent), children: [] });
+  for (const upload of uploads) {
+    if (upload.error) continue;
+    for (const path of ancestors(upload.folder)) {
+      const node = ensure(path);
+      if (!upload.done) node.pendingUploads++;
+      if (!node.first_uploaded_at && !node.documents) node.first_uploaded_at = upload.startedAt;
     }
   }
+  for (const path of [...nodes.keys()]) for (const parent of ancestors(path).slice(0, -1)) ensure(parent);
   const roots: FolderNode[] = [];
   for (const node of nodes.values()) {
     const parent = ancestors(node.path).slice(-2, -1)[0];
     (parent ? nodes.get(parent)!.children : roots).push(node);
   }
   const fill = (list: FolderNode[]) => {
-    list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
     for (const node of list) {
       fill(node.children);
       if (!node.documents && node.children.length) node.documents = node.children.reduce((n, c) => n + c.documents, 0);
     }
+    // Older backends omit creation times. Keep those folders ahead of new uploads, with a stable name tie-break.
+    const timestamp = (node: FolderNode) => Date.parse(node.first_uploaded_at ?? '') || 0;
+    list.sort((a, b) => timestamp(a) - timestamp(b) || a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
   };
   fill(roots);
   return roots;

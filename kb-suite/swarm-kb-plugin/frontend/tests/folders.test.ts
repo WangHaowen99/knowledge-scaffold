@@ -4,6 +4,30 @@ import { ancestors, buildTree, countSubfolders, findFolder, hitFolders, joinFold
 import { completedPercent, folderState, folderStates, pipelineSteps, ringArcs, statusSegments, topTypes, typeGroups } from '../src/overview.ts';
 
 // Synthetic folder lists.
+test('an upload selection creates its full folder tree before any file is acknowledged', () => {
+  const startedAt = '2025-01-01T10:00:00Z';
+  const pending = [
+    { folder: 'examples/notes', startedAt },
+    { folder: 'examples', startedAt },
+    { folder: 'rejected', startedAt, error: 'cancelled' },
+  ];
+  const tree = buildTree([], pending);
+  assert.deepEqual(tree.map((n) => [n.path, n.documents, n.pendingUploads]), [['examples', 0, 2]]);
+  assert.equal(findFolder(tree, 'examples/notes')?.pendingUploads, 1);
+  const acknowledged = [{ path: 'examples', documents: 1 }, { path: 'examples/notes', documents: 1 }];
+  const refreshed = buildTree(acknowledged, [{ ...pending[0], done: true }, ...pending.slice(1)]);
+  assert.deepEqual(refreshed.map((n) => [n.path, n.documents, n.pendingUploads]), [['examples', 1, 1]]);
+  assert.equal(findFolder(refreshed, 'examples/notes')?.pendingUploads, 0);
+});
+
+test('folder upload order survives changing document counts and a differently ordered server response', () => {
+  const earlier = { path: 'z-first', documents: 1, first_uploaded_at: '2025-01-01T10:00:00Z' };
+  const later = { path: 'a-second', documents: 5, first_uploaded_at: '2025-01-02T10:00:00Z' };
+  for (const response of [[later, earlier], [earlier, { ...later, documents: 9 }]]) {
+    assert.deepEqual(buildTree(response).map((n) => n.path), ['z-first', 'a-second']);
+  }
+});
+
 test('folder paths are normalised and joined', () => {
   assert.equal(normFolder('/规程\\一次网/'), '规程/一次网');
   assert.equal(joinFolder('规程', '', undefined, '一次网/'), '规程/一次网');

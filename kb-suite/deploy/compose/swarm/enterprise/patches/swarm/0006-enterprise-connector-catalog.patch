@@ -1,0 +1,37 @@
+--- a/jiuwenswarm/server/worker/execution_requests.py
++++ b/jiuwenswarm/server/worker/execution_requests.py
+@@ -33,6 +33,7 @@
+     E2A_INTERNAL_CANCEL_SOURCE_KEY,
+ )
+ 
++from jiuwenswarm.enterprise import is_enterprise
+ from jiuwenswarm.server.edition_gate import enterprise_only_denial
+ from jiuwenswarm.server.heartbeat_push import merge_heartbeat_push_metadata, should_skip_heartbeat_push
+ from jiuwenswarm.server.interrupt_intent import (
+@@ -153,6 +154,11 @@
+ )
+ 
+ 
++_CONNECTOR_CATALOG_METHODS = frozenset({
++    ReqMethod.MCP_LIST, ReqMethod.MCP_SHOW, ReqMethod.MCP_INSTALL,
++})
++
++
+ class ExecutionRequests:
+     """Request execution and durable mailbox handlers bound to one host."""
+ 
+@@ -794,6 +800,14 @@
+                 return
+             if request.req_method == ReqMethod.COMMAND_MCP:
+                 await self._handle_command_mcp(ws, request, send_lock)
++                return
++            # Enterprise connector operations use the current runtime facade and its
++            # configured source manager, as the provider-discovery request does.
++            if request.req_method in _CONNECTOR_CATALOG_METHODS and is_enterprise():
++                from jiuwenswarm.server.context import build_ws_request_context
++                from jiuwenswarm.server.handlers.mcp_hub import handle_mcp_request
++
++                await handle_mcp_request(build_ws_request_context(self, ws, request, send_lock))
+                 return
+             if request.req_method == ReqMethod.MCP_LIST:
+                 await self._handle_mcp_list(ws, request, send_lock)

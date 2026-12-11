@@ -1,0 +1,36 @@
+--- a/openjiuwen/agent_teams/mcp/server.py
++++ b/openjiuwen/agent_teams/mcp/server.py
+@@ -32,6 +32,9 @@
+ from __future__ import annotations
+ 
+ import json
++import os
++import sys
++from typing import TextIO
+ from typing import Any, Awaitable, Callable
+ 
+ import anyio
+@@ -292,16 +295,20 @@
+     return server
+ 
+ 
+-async def _serve() -> None:
++async def _serve(output: TextIO) -> None:
+     """Run the server over stdio until the client disconnects."""
+     server = build_server()
+-    async with stdio_server() as (read_stream, write_stream):
++    async with stdio_server(stdout=anyio.wrap_file(output)) as (read_stream, write_stream):
+         await server.run(read_stream, write_stream, server.create_initialization_options())
+ 
+ 
+ def main() -> None:
+     """console_scripts entry point: serve over stdio."""
+-    anyio.run(_serve)
++    # Libraries may already have bound log handlers to fd 1. Reserve a distinct
++    # descriptor for JSON-RPC before redirecting all process diagnostics.
++    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as protocol:
++        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
++        anyio.run(_serve, protocol)
+ 
+ 
+ if __name__ == "__main__":

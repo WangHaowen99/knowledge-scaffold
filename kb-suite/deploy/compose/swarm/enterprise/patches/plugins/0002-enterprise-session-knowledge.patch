@@ -1,0 +1,90 @@
+--- a/kb-manager/swarm_trust.py
++++ b/kb-manager/swarm_trust.py
+@@ -74,12 +74,12 @@
+         self.actor = actor
+         self.scope = scope
+ 
+-    async def token(self, routing):
++    async def token(self, routing, session=''):
+         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+             try:
+                 response = await client.post(trust_url() + "/trust/v1/token",
+                     json={"actor": self.actor, "audience": "kb-gateway", "scope": self.scope},
+-                    headers={"X-Swarm-Ticket": ticket(routing, self.actor)})
++                    headers={"X-Swarm-Ticket": ticket(routing, self.actor, session)})
+                 response.raise_for_status()
+                 token = response.json()["token"]
+             except (httpx.HTTPError, ValueError, KeyError) as exc:
+--- a/kb-manager/extension.py
++++ b/kb-manager/extension.py
+@@ -58,6 +58,7 @@
+ RPC_PREFIX = "plugin.kb_manager."
+ # the page's whole API; anything else is not reachable from the browser
+ METHODS = (
++    "context.get", "context.put",
+     "status", "backends.list", "config.meta",
+     "kbs.list", "kbs.get", "kbs.create", "kbs.update", "kbs.delete", "kbs.reprocess",
+     "kbs.profile_generate", "kbs.profile_apply",
+@@ -217,7 +218,12 @@
+             del session_id
+             stamp = None
+             try:
+-                stamp = _CALL_TOKEN.set(await self._delegation_for(ws))
++                context_session = ""
++                if name in ("context.get", "context.put"):
++                    context_session = _segment(params or {}, "session_id")
++                    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,200}", context_session) or context_session in (".", ".."):
++                        raise RpcError("bad_request", "无效的会话标识")
++                stamp = _CALL_TOKEN.set(await self._delegation_for(ws, context_session))
+                 result = await self._dispatch(name, params if isinstance(params, dict) else {})
+             except RpcError as exc:
+                 await channel.send_response(ws, req_id, ok=False, payload={"status": exc.status},
+@@ -236,12 +242,29 @@
+ 
+         return handler
+ 
+-    async def _delegation_for(self, ws: Any) -> str:
++    async def _delegation_for(self, ws: Any, session: str = "") -> str:
+         """The caller's delegation token, "" without Swarm trust; a refusal ends the call (no service-key fallback)."""
+         try:
+-            return await self._delegation.token(await trust.principal_of(ws))
++            routing = await trust.principal_of(ws)
++            if session:
++                await self._require_session(ws, routing, session)
++            return await self._delegation.token(routing, session)
+         except trust.TrustRefused as exc:
+             raise RpcError("trust_refused", str(exc), 403) from exc
++
++    async def _require_session(self, ws: Any, routing: dict, session: str) -> None:
++        from agent_gateway.enterprise.user_plane_auth.identity_center import platform_credential
++
++        headers = getattr(ws, "headers", None) or getattr(ws, "request_headers", {})
++        selected = {"Authorization": platform_credential(headers), "X-Group-Id": routing["group_id"],
++                    "X-Bot-Id": routing["bot_id"], "X-User-Id": routing["user_id"]}
++        # Resolve the host session through the same tenant-routed metadata API as the enterprise task page.
++        port = int(os.getenv("GATEWAY_WEB_HTTP_PORT", "19002"))
++        async with httpx.AsyncClient(timeout=12, trust_env=False) as client:
++            response = await client.get(f"http://127.0.0.1:{port}/api/v1/sessions/{session}", headers=selected)
++        metadata = response.json().get("data", {}) if response.is_success else {}
++        if metadata.get("user_id") != routing["user_id"] or metadata.get("session_id") != session:
++            raise RpcError("forbidden", "无法访问此企业 Agent 的会话", 403)
+ 
+     # ---- kb-service HTTP --------------------------------------------------
+ 
+@@ -315,6 +338,16 @@
+         def doc() -> str:
+             return _segment(params, "doc_id")
+ 
++        if method in ("context.get", "context.put"):
++            verb = "GET" if method == "context.get" else "PUT"
++            options = {"json": {"kbs": params.get("kbs")}} if verb == "PUT" else {}
++            try:
++                response = await self._request(verb, f"/v1/sessions/{_segment(params, 'session_id')}/knowledge-context", **options)
++                return {"status": response.status_code, "body": response.json(), "headers": {}}
++            except RpcError as exc:
++                if verb == "GET" and exc.status == 404:
++                    return {"status": 404, "body": {}, "headers": {}}
++                raise
+         if method == "status":
+             health = await self._call("GET", "/healthz")
+             me = await self._call("GET", "/v1/me")

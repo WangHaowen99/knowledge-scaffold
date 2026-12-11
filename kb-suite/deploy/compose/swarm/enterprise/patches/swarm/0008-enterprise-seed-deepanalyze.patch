@@ -1,0 +1,72 @@
+--- a/jiuwenswarm/enterprise/tenant/tenant_paths.py
++++ b/jiuwenswarm/enterprise/tenant/tenant_paths.py
+@@ -151,3 +151,57 @@ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
+             logger.warning("seed_tenant_agent_workspace: copy %s failed: %s", dst_rel, e)
+     if added:
+         logger.info("seed_tenant_agent_workspace: %s -> %s", ", ".join(added), workspace)
++    _seed_deepanalyze_expert(workspace)
++
++
++def _seed_deepanalyze_expert(workspace: Path) -> None:
++    """Seed the DeepAnalyze expert package for each enterprise tenant when the engine is enabled."""
++    import json
++    import os
++    import tempfile
++
++    if not os.getenv("DA_BASE_URL", "").strip():
++        return
++    source = Path(os.getenv("JIUWENSWARM_DEEPANALYZE_EXPERT_DIR", "/opt/enterprise-experts/deepanalyze"))
++    if not (source / "manifest.json").is_file():
++        return
++    templates_root = workspace / "plugins" / "agent_templates"
++    local_root = templates_root / "local"
++    target = local_root / "deepanalyze"
++    if target.exists():
++        return
++    local_root.mkdir(parents=True, exist_ok=True)
++    try:
++        with tempfile.TemporaryDirectory(dir=local_root) as tmp:
++            staged = Path(tmp) / "deepanalyze"
++            shutil.copytree(source, staged)
++            staged.replace(target)
++    except OSError as exc:
++        logger.warning("seed_tenant_agent_workspace: copy deepanalyze failed: %s", exc)
++        return
++    registry_path = templates_root / "marketplace.json"
++    entries: list[dict] = []
++    if registry_path.is_file():
++        try:
++            raw = json.loads(registry_path.read_text(encoding="utf-8"))
++            if isinstance(raw, dict) and isinstance(raw.get("plugins"), list):
++                entries = [item for item in raw["plugins"] if isinstance(item, dict)]
++        except (OSError, ValueError):
++            entries = []
++    if not any(item.get("id") == "deepanalyze" for item in entries):
++        entries.append({"id": "deepanalyze", "source": "local", "installed": True})
++        tmp_path: Path | None = None
++        try:
++            with tempfile.NamedTemporaryFile(
++                mode="w", encoding="utf-8", dir=templates_root, prefix=".marketplace.", suffix=".tmp", delete=False
++            ) as stream:
++                tmp_path = Path(stream.name)
++                json.dump({"plugins": entries}, stream, ensure_ascii=False, indent=2)
++                stream.write("\n")
++            tmp_path.replace(registry_path)
++        except OSError as exc:
++            logger.warning("seed_tenant_agent_workspace: register deepanalyze failed: %s", exc)
++        finally:
++            if tmp_path is not None:
++                tmp_path.unlink(missing_ok=True)
++    logger.info("seed_tenant_agent_workspace: seeded deepanalyze expert -> %s", target)
+--- a/jiuwenswarm/enterprise/tenant/tenant_agent_pool.py
++++ b/jiuwenswarm/enterprise/tenant/tenant_agent_pool.py
+@@ -316,6 +316,9 @@ class TenantAgentPool:
+         async with lock:
+             cached = await self._agent_wrappers.get(cache_key)
+             if cached is not None:
++                if is_enterprise():
++                    from jiuwenswarm.enterprise.tenant.tenant_paths import _seed_deepanalyze_expert
++                    _seed_deepanalyze_expert(get_multi_tenant_user_workspace_dir(tenant_key) / "agent" / "workspace")
+                 return cached
+ 
+             logger.info(

@@ -279,7 +279,10 @@ function TextModal({ kbId, folder, overrides, onClose, onDone }: { kbId: string;
   );
 }
 
-export type UploadState = { id: number; name: string; progress: number; error?: string; unconfirmed?: boolean; cancelled?: boolean; done?: boolean };
+export type UploadState = {
+  id: number; kbId: string; name: string; fileName: string; folder: string; startedAt: string;
+  progress: number; waiting: boolean; docId?: string; error?: string; unconfirmed?: boolean; cancelled?: boolean; done?: boolean;
+};
 
 export interface Uploader {
   uploads: UploadState[];
@@ -297,7 +300,9 @@ export interface Uploader {
 /** Uploads of one knowledge base; ``onUploaded`` runs as files arrive so lists and counts follow. */
 export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): Uploader {
   const notify = useToast();
-  const [uploads, setUploads] = useState<UploadState[]>([]);
+  // In-memory for this plugin session. Switching bases only changes the visible queue.
+  const [allUploads, setUploads] = useState<UploadState[]>([]);
+  const uploads = allUploads.filter((item) => item.kbId === kb?.id);
   const [folderBusy, setFolderBusy] = useState(false);
   const [overrides, setOverrides] = useState<ProcessOverrides | null>(null);
   const seq = useRef(0);
@@ -314,7 +319,6 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
   const hint = fileTypeSummary(backend?.file_types, maxMb);
 
   useEffect(() => {
-    setUploads([]);
     setOverrides(null);
   }, [kb?.id]);
 
@@ -326,7 +330,7 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
       let entries;
       try {
         entries = list.map((file) => ({ file, target: fromFolder ? joinFolder(folder, parentUploadFolder(file)) : folder }))
-          .map((entry) => ({ ...entry, task: queue.current.add(kb.id, entry.target) }));
+          .map((entry) => ({ ...entry, task: queue.current.add(kb.id, entry.target), id: ++seq.current }));
       } catch (err) {
         notify(errorText(err), true);
         return;
@@ -335,35 +339,40 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
         folderBatch.current = true;
         setFolderBusy(true);
       }
-      const update = (change: (cur: UploadState[]) => UploadState[]) => {
-        if (currentKb.current === kb.id) setUploads(change);
-      };
+      const startedAt = new Date().toISOString();
+      const pending = entries.map(({ file, target, id }) => ({
+        kbId: kb.id, id, name: (fromFolder && file.webkitRelativePath) || file.name, fileName: file.name,
+        folder: target, startedAt, progress: 0, waiting: true,
+      }));
+      setUploads((cur) => [...cur, ...pending]);
+      const update = (id: number, fields: Partial<UploadState>) =>
+        setUploads((cur) => cur.map((item) => item.id === id ? { ...item, ...fields } : item));
+      const markCancelled = (id: number) => update(id, { error: '已取消上传', cancelled: true, unconfirmed: false });
       let ok = 0;
       let unknown = 0;
       let cancelled = 0;
+      let lastRefresh = 0;
       const cancelledFolders = new Set<string>();
-      for (const { file, target, task } of entries) {
+      for (const { file, target, task, id } of entries) {
         if (task.signal.aborted || cancelledFolders.has(target)) {
           cancelled++;
+          markCancelled(id);
           // Release entries skipped after another page cancelled this upload batch.
           await task.run(async () => undefined).catch(() => {});
           continue;
         }
-        const id = ++seq.current;
-        const name = (fromFolder && file.webkitRelativePath) || file.name;
-        update((cur) => [...cur, { id, name, progress: 0 }]);
-        const showCancelled = () => update((cur) => cur.map((u) => u.id === id
-          ? { ...u, error: '已取消上传', cancelled: true, unconfirmed: false } : u));
+        update(id, { waiting: false });
+        const showCancelled = () => markCancelled(id);
         task.signal.addEventListener('abort', showCancelled, { once: true });
         try {
-          await task.run(async (signal) => {
+          const doc = await task.run(async (signal) => {
             const refused = unsupportedType(file.name, backend?.file_types, backend?.features.includes('media.settings'),
               backend?.features.includes('mineru.settings'));
             if (refused) throw new Error(refused);
             return uploadFile(
               kb.id,
               file,
-              (ratio) => update((cur) => cur.map((u) => (u.id === id ? { ...u, progress: ratio } : u))),
+              (ratio) => update(id, { progress: ratio }),
               overrides,
               maxMb,
               target || undefined,
@@ -372,8 +381,8 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
             );
           });
           ok++;
-          update((cur) => cur.map((u) => (u.id === id ? { ...u, progress: 1, done: true } : u)));
-          window.setTimeout(() => update((cur) => cur.filter((u) => u.id !== id)), 4000);
+          update(id, { progress: 1, done: true, docId: doc.id });
+          window.setTimeout(() => setUploads((cur) => cur.filter((u) => u.id !== id)), 10000);
         } catch (err) {
           const pending = err instanceof UploadResultUnknown;
           const stopped = err instanceof UploadCancelled || (err instanceof RpcError && err.code === 'upload_cancelled');
@@ -382,11 +391,14 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
             cancelled++;
             cancelledFolders.add(target);
           }
-          update((cur) => cur.map((u) => (u.id === id ? { ...u, error: errorText(err), unconfirmed: pending, cancelled: stopped } : u)));
+          update(id, { error: errorText(err), unconfirmed: pending, cancelled: stopped });
         } finally {
           task.signal.removeEventListener('abort', showCancelled);
         }
-        if (!fromFolder && currentKb.current === kb.id) uploaded.current();
+        if (currentKb.current === kb.id && (!fromFolder || Date.now() - lastRefresh >= 2000)) {
+          lastRefresh = Date.now();
+          uploaded.current();
+        }
       }
       if (fromFolder) {
         folderBatch.current = false;
@@ -400,7 +412,11 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
   );
 
   const dismiss = useCallback((id: number) => setUploads((cur) => cur.filter((u) => u.id !== id)), []);
-  const pauseFolder = useCallback((kbId: string, folder: string) => queue.current.pause(kbId, folder), []);
+  const pauseFolder = useCallback((kbId: string, folder: string) => {
+    const resume = queue.current.pause(kbId, folder);
+    setUploads((cur) => cur.filter((u) => u.kbId !== kbId || (folder && u.folder !== folder && !u.folder.startsWith(folder + '/'))));
+    return resume;
+  }, []);
   return { uploads, dismiss, start, pauseFolder, folderBusy, overrides, setOverrides, accept, hint };
 }
 
@@ -627,6 +643,8 @@ export function UploadTray({ uploader }: { uploader: Uploader }) {
                   </>
                 ) : u.done ? (
                   <Badge tone="success">已上传</Badge>
+                ) : u.waiting ? (
+                  <span className="muted">待上传</span>
                 ) : (
                   <>
                     {u.progress === 0 ? <Spinner size={11} /> : null}

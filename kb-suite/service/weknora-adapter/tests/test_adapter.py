@@ -1208,6 +1208,7 @@ def test_folders_are_declared_and_counted_from_the_document_list(client, fake):
     _folder_docs(fake)
     items = client.get("/v1/kbs/wk_kb1/folders").json()["items"]
     assert [(i["path"], i["documents"]) for i in items] == [("规程", 2), ("规程/一次网", 1)]
+    assert [item["first_uploaded_at"][:10] for item in items] == ["2026-01-02", "2026-01-03"]
     top = items[0]
     assert (top["completed"], top["processing"], top["queued"], top["failed"]) == (1, 1, 1, 0)
     assert top["file_types"] == {"pdf": 1, "docx": 1}

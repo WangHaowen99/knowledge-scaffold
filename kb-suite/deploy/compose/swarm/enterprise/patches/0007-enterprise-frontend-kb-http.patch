@@ -1,0 +1,46 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx b/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
+index 22b4f91..4d17a20 100644
+--- a/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
+@@ -1,4 +1,5 @@
+ import { getManagerAccessToken } from './auth/manager/authSession';
++import { installEnterpriseKnowledgeRpc } from './applicationPlugins/enterpriseKnowledgeRpc';
+ import { maintainBrowserSession } from './auth/manager/federation';
+ import { tokenSchedule } from './auth/manager/federationExpiry';
+ import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+@@ -69,6 +70,7 @@ function contextUrl(selected: EnterpriseAgentContext, debugContext: boolean, pat
+ }
+ 
+ function applyScope(selected: EnterpriseAgentContext): void {
++  installEnterpriseKnowledgeRpc(selected);
+   setEnterpriseRuntimeScope({
+     userId: selected.user_id,
+     groupId: selected.group_id,
+diff --git a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/enterpriseKnowledgeRpc.ts b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/enterpriseKnowledgeRpc.ts
+new file mode 100644
+index 0000000..fd19afe
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/enterpriseKnowledgeRpc.ts
+@@ -0,0 +1,22 @@
++import { managerAuthenticatedFetch } from '../auth/manager/authSession';
++import type { EnterpriseAgentContext } from '../services/enterpriseContext';
++
++type KnowledgeRpc = (method: string, params: Record<string, unknown>, signal: AbortSignal) => Promise<Response>;
++type KnowledgeHost = Window & { workswarmEnterpriseKnowledgeRpc?: KnowledgeRpc };
++
++export function installEnterpriseKnowledgeRpc(selected: EnterpriseAgentContext): void {
++  // Only the same-origin KB frame reads this bridge. Scope comes from the authenticated host.
++  (window as KnowledgeHost).workswarmEnterpriseKnowledgeRpc = (method, params, signal) =>
++    managerAuthenticatedFetch('/api/application-plugins/kb-manager/rpc', {
++      method: 'POST',
++      headers: {
++        'Content-Type': 'application/json',
++        'X-Cluster-Id': selected.cluster_id,
++        'X-Group-Id': selected.group_id,
++        'X-Bot-Id': selected.bot_id,
++        'X-User-Id': selected.user_id,
++      },
++      body: JSON.stringify({ method, params }),
++      signal,
++    });
++}

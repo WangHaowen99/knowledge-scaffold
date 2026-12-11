@@ -1,0 +1,31 @@
+diff --git a/agent_gateway/extensions/application_host.py b/agent_gateway/extensions/application_host.py
+index 2c5d0ec..bda62aa 100644
+--- a/agent_gateway/extensions/application_host.py
++++ b/agent_gateway/extensions/application_host.py
+@@ -2,7 +2,7 @@ from __future__ import annotations
+ 
+ from typing import Any, Iterable
+ 
+-from fastapi import FastAPI, HTTPException
++from fastapi import FastAPI, HTTPException, Request
+ from fastapi.responses import FileResponse
+ 
+ from agent_gateway.extensions.registry import ExtensionRegistry
+@@ -93,6 +93,17 @@ def mount_application_plugin_http_routes(
+     async def list_application_plugins() -> dict[str, Any]:
+         return application_plugin_manifest(registry)
+ 
++    from agent_gateway.enterprise import is_enterprise
++
++    if is_enterprise():
++        @app.post(f"{APPLICATION_PLUGIN_API_PREFIX}/kb-manager/rpc")
++        async def enterprise_knowledge_rpc(request: Request):
++            plugin = _plugin_or_404(registry, "kb-manager")
++            endpoint = getattr(plugin, "enterprise_rpc", None)
++            if not plugin.is_enabled() or endpoint is None:
++                raise HTTPException(404, "knowledge plugin is unavailable")
++            return await endpoint(request)
++
+     @app.get(f"{APPLICATION_PLUGIN_API_PREFIX}/{{plugin_id}}/assets/{{asset_path:path}}")
+     async def application_plugin_asset(plugin_id: str, asset_path: str) -> FileResponse:
+         plugin = _plugin_or_404(registry, plugin_id)

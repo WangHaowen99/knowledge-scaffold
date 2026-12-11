@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import PurePosixPath
 
 from kb_provider_kit import Ids
+from kb_provider_kit.folder_time import include_upload_time, upload_time
 
 DEFAULT_CHUNK_SIZE = 800
 DEFAULT_CHUNK_OVERLAP = 80
@@ -118,10 +119,12 @@ def folders(docs: list[dict]) -> list[dict]:
         parts = norm_folder(doc.get("folder_path")).split("/")
         if parts == [""]:
             continue
+        timestamp = upload_time(doc.get("created_at"))
         kind = (doc.get("file_type") or "").lower() or doc.get("source_type") or "other"
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             item = items.setdefault(path, {"path": path, **document_stats([]), "file_types": {}})
+            include_upload_time(item, timestamp)
             for key, value in document_stats([doc]).items():
                 item[key] += value
             item["file_types"][kind] = item["file_types"].get(kind, 0) + 1

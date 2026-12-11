@@ -20,14 +20,17 @@ import {
   type StatusKey,
   type StatusSegment,
 } from './overview';
-import { rpc } from './rpc';
+import { RpcError, rpc } from './rpc';
+import { documentListKey, type DocumentListCache } from './documentListCache';
 import { usePolling } from './usePolling';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase, WikiStatus } from './types';
+import type { UploadState } from './uploader';
+import { uploadTypeTag } from './uploadHelpers';
 import { Badge, Empty, Spinner, useConfirm } from './ui';
 
 const LIST_LIMIT = 200;
-/** The home shows the largest top-level folders as cards; the rest are one click away. */
+/** The home shows the first top-level folders in the same order as the sidebar. */
 const HOME_CARDS = 3;
 /** A folder shows its subfolders as cards while they fit one row; more become a compact list. */
 const SUBFOLDER_CARDS = 4;
@@ -157,7 +160,7 @@ function Overview({ kb, onStatus }: { kb: KnowledgeBase; onStatus: (s: StatusKey
 }
 
 function FolderCard({ node, onOpen }: { node: FolderNode; onOpen: () => void }) {
-  const states = folderStates(node);
+  const states = folderStates(node).filter((badge) => !node.pendingUploads || badge.tone !== 'success');
   const subfolders = countSubfolders(node);
   const done = node.completed;
   return (
@@ -172,7 +175,7 @@ function FolderCard({ node, onOpen }: { node: FolderNode; onOpen: () => void }) 
           </span>
           <span className="folder-card-sub">
             {subfolders ? `${subfolders} 个子文件夹 · ` : ''}
-            {node.documents.toLocaleString()} 个文件
+            {node.documents.toLocaleString()} 个已上传文件{node.pendingUploads > 0 ? ` · ${node.pendingUploads} 个上传未完成` : ''}
           </span>
         </span>
         {states.length ? (
@@ -254,7 +257,7 @@ function SubfolderList({ title, nodes, onOpen, onHide }: { title: string; nodes:
                 <span className="subfolder-name-text">{node.name}</span>
                 {subfolders ? <span className="subfolder-sub">{subfolders} 个子文件夹</span> : null}
               </span>
-              <span className="cell-r num">{node.documents}</span>
+              <span className="cell-r num">{node.documents}{node.pendingUploads > 0 ? ` (+${node.pendingUploads})` : ''}</span>
               <span className="subfolder-meter">
                 {node.completed !== undefined ? (
                   <>
@@ -306,9 +309,11 @@ function DocStatus({ doc }: { doc: DocumentItem }) {
 
 export interface FilesTabProps {
   kb: KnowledgeBase;
+  pages: DocumentListCache;
   /** '' is the knowledge base's top level */
   folder: string;
   tree: FolderNode[];
+  uploads: UploadState[];
   node: FolderNode | null;
   foldersAvailable: boolean;
   openDoc: string | null;
@@ -322,11 +327,11 @@ export interface FilesTabProps {
   emptyAction?: ReactNode;
 }
 
-export default function FilesTab({ kb, folder, tree, node, foldersAvailable, openDoc, onOpenDoc, onSelectFolder, onChanged, reloadKey, openPlace, emptyAction }: FilesTabProps) {
+export default function FilesTab({ kb, pages, folder, tree, uploads, node, foldersAvailable, openDoc, onOpenDoc, onSelectFolder, onChanged, reloadKey, openPlace, emptyAction }: FilesTabProps) {
   const notify = useToast();
   const confirm = useConfirm();
-  const [docs, setDocs] = useState<DocumentItem[] | null>(null);
-  const [total, setTotal] = useState(0);
+  const [, refreshView] = useState(0);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<StatusKey | ''>('');
   const [listHidden, setListHidden] = useState(() => window.innerWidth < 1360);
@@ -339,12 +344,23 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
   const filtering = Boolean(query.trim() || status);
   // a folder shows its own files; a filter looks through the folder and everything below it
   const levelOnly = foldersAvailable && !filtering;
+  const key = documentListKey(kb.id, folder, query, status, levelOnly);
+  const activeKey = useRef<string | null>(key);
+  activeKey.current = key;
+  useEffect(() => {
+    activeKey.current = key;
+    return () => { activeKey.current = null; requestVersion.current++; };
+  }, [key]);
+  const page = pages.get(key);
+  const docs = page?.items ?? (failedKey === key ? [] : null);
+  const total = page?.total ?? 0;
 
   const changed = useRef(onChanged);
   changed.current = onChanged;
   const lastTotal = useRef<number | null>(null);
 
   const load = useCallback(async () => {
+    if (activeKey.current !== key) return;
     const version = ++requestVersion.current;
     try {
       const res = await rpc.call<{ items: DocumentItem[]; total: number }>('docs.list', {
@@ -356,30 +372,34 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
         limit: LIST_LIMIT,
         include_summary: false,
       });
-      if (version !== requestVersion.current) return;
+      if (activeKey.current !== key || version !== requestVersion.current) return;
       const items = res.items.filter((d) => !deleted.current.has(d.id));
-      setDocs(items);
-      setTotal(Math.max(0, res.total - (res.items.length - items.length)));
+      pages.set(key, { items, total: Math.max(0, res.total - res.items.length + items.length) });
+      setFailedKey(null);
+      refreshView((n) => n + 1);
       if (!filtering) {
         if (lastTotal.current !== null && lastTotal.current !== res.total) changed.current();
         lastTotal.current = res.total;
       }
     } catch (err) {
-      setDocs((cur) => cur ?? []);
+      if (activeKey.current !== key || version !== requestVersion.current) return;
+      if (err instanceof RpcError && [401, 403, 404].includes(err.status)) pages.forget(key);
+      setFailedKey(key);
       notify(errorText(err), true);
     }
-  }, [kb.id, query, status, folder, levelOnly, filtering, notify]);
+  }, [kb.id, key, pages, query, status, folder, levelOnly, filtering, notify]);
 
   useEffect(() => {
     lastTotal.current = null;
   }, [folder, levelOnly]);
 
-  useEffect(() => {
-    if (reloadKey) void load();
-  }, [reloadKey]);
-
   const busy = (docs ?? []).some((d) => statusOf(d).busy || enrichBusy(d));
-  usePolling(load, busy || kb.stats.processing ? 3000 : 10000);
+  const refresh = usePolling(load, busy || kb.stats.processing ? 3000 : 10000);
+  const lastReload = useRef(reloadKey);
+  useEffect(() => {
+    if (lastReload.current !== reloadKey) refresh();
+    lastReload.current = reloadKey;
+  }, [reloadKey, refresh]);
 
   const act = async (method: string, doc: DocumentItem, done: string) => {
     if (acting.has(doc.id)) return;
@@ -389,8 +409,8 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
       if (method === 'docs.delete') {
         deleted.current.add(doc.id);
         requestVersion.current++;
-        setDocs((items) => items?.filter((item) => item.id !== doc.id) ?? null);
-        setTotal((n) => Math.max(0, n - 1));
+        pages.removeDocument(doc.id);
+        refreshView((n) => n + 1);
       }
       notify(done);
       void load();
@@ -409,10 +429,14 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
 
   const atRoot = !folder;
   const children = atRoot ? tree : node?.children ?? [];
-  const cards = atRoot ? [...tree].sort((a, b) => b.documents - a.documents).slice(0, HOME_CARDS) : children;
+  const cards = atRoot ? tree.slice(0, HOME_CARDS) : children;
   const listed = !atRoot && children.length > SUBFOLDER_CARDS;
   const showQuestions = has(kb, 'questions');
-  const empty = kb.stats.documents === 0 && atRoot && !filtering;
+  const documentIds = new Set(docs?.map((doc) => doc.id));
+  const transfers = uploads.filter((u) => !u.error && !status && !documentIds.has(u.docId ?? '')
+    && (!foldersAvailable || (filtering ? !folder || u.folder === folder || u.folder.startsWith(folder + '/') : u.folder === folder))
+    && u.fileName.toLowerCase().includes(query.trim().toLowerCase()));
+  const empty = kb.stats.documents === 0 && atRoot && !filtering && !tree.length && !transfers.length;
   const path = ancestors(folder);
 
   const filters = (
@@ -531,12 +555,21 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
           <th aria-label="操作" />
         </tr>
       </thead>
-      <tbody>{rowsOf(list)}</tbody>
+      <tbody>
+        {transfers.map((u) => (
+          <tr key={`upload-${u.id}`}>
+            <td><div className="doc-name"><TypeTag type={uploadTypeTag(u.fileName)} /><span className="doc-title">{u.fileName}</span></div></td>
+            <td><Badge tone="info">{u.done ? '已上传' : u.waiting ? '待上传' : '上传中'}</Badge></td>
+            <td colSpan={showQuestions ? 4 : 3} />
+          </tr>
+        ))}
+        {rowsOf(list)}
+      </tbody>
     </table>
   );
 
   const listBody =
-    docs === null ? (
+    transfers.length ? <div className="files-table-scroll">{table(docs ?? [])}</div> : docs === null ? (
       <div className="empty">
         <Spinner size={18} />
       </div>
@@ -606,8 +639,8 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
           onDeleted={(id) => {
             deleted.current.add(id);
             requestVersion.current++;
-            setDocs((items) => items?.filter((item) => item.id !== id) ?? null);
-            setTotal((n) => Math.max(0, n - 1));
+            pages.removeDocument(id);
+            refreshView((n) => n + 1);
           }}
           onChanged={() => {
             void load();
@@ -662,7 +695,7 @@ export default function FilesTab({ kb, folder, tree, node, foldersAvailable, ope
               <SubfolderList title="全部文件夹" nodes={tree} onOpen={onSelectFolder} onHide={() => setAllFolders(false)} />
             ) : (
               <div className="folder-cards-foot muted">
-                共 {tree.length} 个文件夹，上面是文件最多的 {HOME_CARDS} 个
+                共 {tree.length} 个文件夹，上面是前 {HOME_CARDS} 个
                 <button className="link-btn" onClick={() => setAllFolders(true)}>
                   查看全部
                 </button>

@@ -1,0 +1,250 @@
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -28,6 +28,7 @@
+ 
+ type BundledPluginModule = TaskOutletModule & {
+   applicationPluginBeforeChatSend?: (sessionId: string) => Promise<void>;
++  applicationPluginBeforeTurn?: (ctx: ApplicationPluginFirstMessageContext, newSession: boolean) => Promise<void>;
+   applicationPluginId?: string;
+   applicationPluginSettings?: ComponentType<ApplicationPluginSettingsProps>;
+   applicationPluginAgentSettings?: ComponentType;
+@@ -42,6 +43,11 @@
+   await Promise.all(Object.values(bundledModules).map((module) =>
+     module.applicationPluginBeforeChatSend?.(sessionId),
+   ));
++}
++
++/** Persist required inputs before dispatching this turn. Errors prevent submission. */
++export async function applicationPluginBeforeTurn(ctx: ApplicationPluginFirstMessageContext, newSession = false): Promise<void> {
++  await Promise.all(Object.values(bundledModules).map((module) => module.applicationPluginBeforeTurn?.(ctx, newSession)));
+ }
+ 
+ const bundledComponents = new Map<string, ComponentType>();
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -281,7 +281,7 @@
+ import { executeDesktopSave } from './utils/desktopSave';
+ import { restoreSessionEquipment } from './utils/enabledExtensions';
+ import { generateUuidV4 } from './utils/uuid';
+-import { ApplicationPluginPages, applicationPluginBeforeFirstMessage } from './applicationPlugins/ApplicationPluginOutlet';
++import { ApplicationPluginPages, applicationPluginBeforeFirstMessage, applicationPluginBeforeTurn } from './applicationPlugins/ApplicationPluginOutlet';
+ import { sessionAgentTemplateName } from './applicationPlugins/sessionAgent';
+ import { enabledApplicationPlugins } from './applicationPlugins/manifest';
+ import { useApplicationPlugins } from './applicationPlugins/useApplicationPlugins';
+@@ -488,6 +488,20 @@
+ function restoreUnsentInput(sessionId: string, content: string): void {
+   useChatStore.getState().setInputValue(sessionId, content);
+   window.dispatchEvent(new CustomEvent('chat-input-sync', { detail: { sessionId, value: content } }));
++}
++
++async function prepareApplicationTurn(sessionId: string, content: string, newSession = false): Promise<boolean> {
++  try {
++    await applicationPluginBeforeTurn({
++      sessionId,
++      agentTemplateName: sessionAgentTemplateName(useSessionStore.getState(), sessionId),
++    }, newSession);
++    return true;
++  } catch (error) {
++    restoreUnsentInput(sessionId, content);
++    toast.open({ content: error instanceof Error ? error.message : '保存知识库选择失败', variant: 'error' });
++    return false;
++  }
+ }
+ 
+ function waitForNextPaint(): Promise<void> {
+@@ -4787,6 +4801,7 @@
+           queueOrAddGoalObjectiveMessage(newSid, messageContent);
+           setGoalObjective(newSid, messageContent);
+         } else {
++          if (enterpriseFirstMessage && !await prepareApplicationTurn(newSid, messageContent, true)) return;
+           // what a plugin's composer picked for this conversation is stored before the agent reads it
+           await applicationPluginBeforeFirstMessage({
+             sessionId: newSid,
+@@ -4823,6 +4838,7 @@
+       return;
+     }
+     disposeInFlightHistoryHandles(currentSessionId);
++    if (isEnterprise() && !await prepareApplicationTurn(currentSessionId, content)) return;
+     const sent = await sendMessage(content, currentSessionId, mediaItems, undefined, provenance);
+     if (sent === true) {
+       if (untitledPluginSessionsRef.current.delete(currentSessionId)) {
+--- a/jiuwenswarm/extensions/kb_onto/frontend/index.tsx
++++ b/jiuwenswarm/extensions/kb_onto/frontend/index.tsx
+@@ -26,6 +26,7 @@
+ 
+ /** picks made before the conversation existed are stored as it is created, before its first message */
+ export const applicationPluginBeforeFirstMessage = deploymentBeforeFirstMessage;
++export { prepareKnowledgeTurn as applicationPluginBeforeTurn } from './composer/context';
+ 
+ export const applicationPluginTaskWelcome = welcomeFor;
+ 
+--- a/jiuwenswarm/extensions/kb_onto/frontend/composer/context.ts
++++ b/jiuwenswarm/extensions/kb_onto/frontend/composer/context.ts
+@@ -2,6 +2,7 @@
+ // Before a conversation exists the choice is a draft per agent in the page; it is stored
+ // when the host creates the conversation for its first message (applicationPluginBeforeFirstMessage).
+ import { useEffect, useSyncExternalStore } from 'react';
++import { isEnterprise } from '@/edition';
+ import { ApiError, call, seg } from '../api';
+ import type { Reply } from '../api';
+ import { activeSessionId, fillComposer, openPackagePage, pluginRequest } from '../hostAdapter';
+@@ -40,6 +41,8 @@
+   error: string | null;
+   loaded: boolean;
+   loading?: Promise<void>;
++  pendingKnowledge?: SessionContext;
++  savingKnowledge?: Promise<void>;
+ }
+ 
+ const EMPTY: SessionContext = { agent: null, kbs: [], package: null, connectors: [] };
+@@ -92,11 +95,14 @@
+   if ((found.loaded && !force) || found.loading) return found.loading;
+   const loading = request(sessionId, agent, 'GET')
+     .then((reply) => {
++      if (slot(key).ctx !== found.ctx) return;
+       if (reply.status === 404) set(key, { ctx: EMPTY, loaded: true, error: null });
+       else if (reply.status < 400) set(key, { ctx: normalise(reply.body), loaded: true, error: null });
+       else set(key, { loaded: true, error: (reply.body as { error?: { message?: string } })?.error?.message || '读取会话设置失败' });
+     })
+-    .catch((err: unknown) => set(key, { loaded: true, error: err instanceof Error ? err.message : String(err) }))
++    .catch((err: unknown) => {
++      if (slot(key).ctx === found.ctx) set(key, { loaded: true, error: err instanceof Error ? err.message : String(err) });
++    })
+     .finally(() => {
+       slot(key).loading = undefined;
+     });
+@@ -106,6 +112,52 @@
+ 
+ function body(ctx: SessionContext): Record<string, unknown> {
+   return { agent: ctx.agent, kbs: ctx.kbs, package: ctx.package, connectors: ctx.connectors };
++}
++
++function saveEnterpriseKnowledge(sessionId: string, agent: AgentInfo): Promise<void> {
++  const key = keyOf(sessionId, agent);
++  const state = slot(key);
++  if (state.savingKnowledge) return state.savingKnowledge;
++  if (!state.pendingKnowledge) return Promise.resolve();
++
++  // Keep the latest selection visible and serialize writes for this session.
++  const save = async () => {
++    for (let next = slot(key).pendingKnowledge; next; next = slot(key).pendingKnowledge) {
++      const reply = await request(sessionId, agent, 'PUT', next);
++      if (slot(key).pendingKnowledge !== next) continue;
++      if (reply.status >= 400) {
++        throw new Error((reply.body as { error?: { message?: string } })?.error?.message || '保存知识库选择失败');
++      }
++      set(key, { ctx: normalise(reply.body), error: null, pendingKnowledge: undefined });
++    }
++  };
++  const savingKnowledge = Promise.resolve().then(save).catch((error: unknown) => {
++    const message = error instanceof Error ? error.message : String(error);
++    set(key, { error: message });
++    throw error;
++  }).finally(() => {
++    slot(key).savingKnowledge = undefined;
++  });
++  state.savingKnowledge = savingKnowledge;
++  return savingKnowledge;
++}
++
++export async function prepareKnowledgeTurn(
++  ctx: { sessionId: string; agentTemplateName?: string },
++  newSession: boolean,
++): Promise<void> {
++  if (!isEnterprise()) return;
++  const agent = agentOf(ctx.agentTemplateName);
++  if (!agent || agent.contextAgent) return;
++  if (newSession) {
++    const draftKey = keyOf(undefined, agent);
++    const draft = slots.get(draftKey);
++    if (draft?.ctx.kbs.length) {
++      slots.delete(draftKey);
++      set(keyOf(ctx.sessionId, agent), { ctx: draft.ctx, loaded: true, pendingKnowledge: draft.ctx, error: null });
++    }
++  }
++  await saveEnterpriseKnowledge(ctx.sessionId, agent);
+ }
+ 
+ /** A refused change rolls back to `before` and leaves its error. */
+@@ -138,7 +190,12 @@
+     set(key, { ctx: next, error: null });
+     return null;
+   }
+-  await store(sessionId, agent, next, before);
++  if (isEnterprise() && !agent.contextAgent) {
++    set(key, { ctx: next, loaded: true, pendingKnowledge: next, error: null });
++    await saveEnterpriseKnowledge(sessionId, agent).catch(() => undefined);
++  } else {
++    await store(sessionId, agent, next, before);
++  }
+   return sessionId;
+ }
+ 
+@@ -148,7 +205,7 @@
+  */
+ export async function beforeFirstMessage(ctx: { sessionId: string; agentTemplateName?: string }): Promise<void> {
+   const agent = agentOf(ctx.agentTemplateName);
+-  if (!agent || !ctx.sessionId) return;
++  if (!agent || !ctx.sessionId || (isEnterprise() && !agent.contextAgent)) return;
+   const draftKey = keyOf(undefined, agent);
+   const draft = slots.get(draftKey);
+   if (!draft || (draft.ctx.kbs.length === 0 && !draft.ctx.package)) return;
+--- a/jiuwenswarm/extensions/kb_onto/frontend/tests/draftContext.test.ts
++++ b/jiuwenswarm/extensions/kb_onto/frontend/tests/draftContext.test.ts
+@@ -4,6 +4,8 @@
+ 
+ const host = { fillComposer: vi.fn(), activeSessionId: vi.fn(() => null), openPackagePage: vi.fn(), pluginRequest: vi.fn() };
+ vi.mock('../hostAdapter', () => host);
++const edition = vi.hoisted(() => ({ enterprise: false }));
++vi.mock('@/edition', () => ({ isEnterprise: () => edition.enterprise }));
+ const call = vi.fn();
+ vi.mock('../api', () => ({ call, seg: encodeURIComponent, ApiError: class extends Error {} }));
+ vi.stubGlobal('window', { dispatchEvent: () => true });
+@@ -16,6 +18,7 @@
+ 
+ beforeEach(() => {
+   context.resetContexts();
++  edition.enterprise = false;
+   call.mockReset();
+   call.mockImplementation(async (_target: string, _method: string, _path: string, init: { body: unknown }) =>
+     ({ status: 200, body: init.body }));
+@@ -35,6 +38,39 @@
+     host.pluginRequest.mockResolvedValueOnce({ status: 200, body: { kbs: selected }, headers: {} });
+     await context.loadContext('synthetic_multi', AGENTS.da);
+     expect(context.peekContext('synthetic_multi', AGENTS.da).kbs).toEqual(selected);
++  });
++
++  it.each([[AGENTS.jiuwen, undefined], [AGENTS.da, 'deepanalyze']] as const)(
++    'retains the enterprise choice for retry when the first write fails (%s)',
++    async (agent, agentTemplateName) => {
++      edition.enterprise = true;
++      await context.update(undefined, agent, { kbs: [KB] });
++      const turn = { sessionId: 'synthetic_enterprise', agentTemplateName };
++      host.pluginRequest.mockRejectedValueOnce(new Error('synthetic failure'));
++      await expect(context.prepareKnowledgeTurn(turn, true)).rejects.toThrow('synthetic failure');
++      expect(context.peekContext(turn.sessionId, agent).kbs).toEqual([KB]);
++      await context.prepareKnowledgeTurn(turn, false);
++      expect(host.pluginRequest).toHaveBeenLastCalledWith('plugin.kb_onto.knowledge_context',
++        { session_id: turn.sessionId, method: 'PUT', body: { kbs: [KB] } });
++    },
++  );
++
++  it('waits for the most recent enterprise selection before sending a turn', async () => {
++    edition.enterprise = true;
++    const session = 'synthetic_existing';
++    let finishFirst!: (reply: { status: number; body: unknown }) => void;
++    host.pluginRequest.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
++    const first = context.update(session, AGENTS.da, { kbs: [KB] });
++    await Promise.resolve();
++    const second = context.update(session, AGENTS.da, { kbs: [] });
++    const outgoing = context.prepareKnowledgeTurn({ sessionId: session, agentTemplateName: 'deepanalyze' }, false);
++    expect(host.pluginRequest).toHaveBeenCalledTimes(1);
++    finishFirst({ status: 200, body: { kbs: [KB] } });
++    await Promise.all([first, second, outgoing]);
++    expect(host.pluginRequest).toHaveBeenCalledTimes(2);
++    expect(host.pluginRequest).toHaveBeenLastCalledWith('plugin.kb_onto.knowledge_context',
++      { session_id: session, method: 'PUT', body: { kbs: [] } });
++    expect(context.peekContext(session, AGENTS.da).kbs).toEqual([]);
+   });
+ 
+   it('a pick before the conversation exists opens nothing and calls nobody', async () => {

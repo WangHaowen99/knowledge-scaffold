@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     authz_list_cache_seconds: float = Field(default=5, ge=0, allow_inf_nan=False)
     # delegation tokens from Swarm (contract swarm-trust/v1): off | optional | required
     trust_mode: str = "off"
+    trust_require_qualified_binding: bool = False
     trust_jwks_url: str = ""
     trust_issuer: str = "swarm"
     trust_audience: str = "kb-gateway"

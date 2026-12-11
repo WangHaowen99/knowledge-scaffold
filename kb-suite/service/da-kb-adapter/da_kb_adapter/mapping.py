@@ -14,6 +14,7 @@ from kb_service.chunking import parse_blocks
 from kb_service.wiki.links import linkify
 
 from kb_provider_kit import Ids
+from kb_provider_kit.folder_time import include_upload_time, upload_time
 
 # DA document status -> contract
 STATUS = {
@@ -331,12 +332,14 @@ def folders(docs: list[dict]) -> list[dict]:
         parts = norm_folder(doc.get("folder_path")).split("/")
         if parts == [""]:
             continue
+        timestamp = upload_time(doc.get("created_at"))
         name = str(doc.get("filename") or "")
         kind = name.rsplit(".", 1)[-1].lower() if "." in name else "other"
         for depth in range(1, len(parts) + 1):
             path = "/".join(parts[:depth])
             item = items.setdefault(path, {"path": path, "documents": 0, "completed": 0, "processing": 0, "queued": 0,
                                            "failed": 0, "cancelled": 0, "file_types": {}})
+            include_upload_time(item, timestamp)
             item["documents"] += 1
             for field in _FOLDER_COUNTERS.get(doc_status(doc), ()):
                 item[field] += 1

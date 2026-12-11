@@ -1,0 +1,34 @@
+diff --git a/agent_gateway/common/expert_http_routes.py b/agent_gateway/common/expert_http_routes.py
+--- a/agent_gateway/common/expert_http_routes.py
++++ b/agent_gateway/common/expert_http_routes.py
+@@ -19,6 +19,8 @@
+ 
+ 
+ EXPERT_TEMPLATE_HTTP_ROUTES: tuple[ExpertHttpRoute, ...] = (
++    ExpertHttpRoute("agent_templates.create", "POST", "/agent-templates/actions/create"),
++    ExpertHttpRoute("agent_templates.update", "POST", "/agent-templates/{id}/actions/update"),
+     ExpertHttpRoute("agent_templates.list", "GET", "/agent-templates"),
+     ExpertHttpRoute("agent_templates.show", "GET", "/agent-templates/{id}"),
+     ExpertHttpRoute("agent_templates.file.list", "GET", "/agent-templates/{id}/files"),
+diff --git a/agent_gateway/enterprise/capabilities/experts/http_routes.py b/agent_gateway/enterprise/capabilities/experts/http_routes.py
+--- a/agent_gateway/enterprise/capabilities/experts/http_routes.py
++++ b/agent_gateway/enterprise/capabilities/experts/http_routes.py
+@@ -11,6 +11,18 @@
+ 
+ # 方法 → 北向说明。路径和动词以公共层为准。
+ _NORTHBOUND: dict[str, dict] = {
++    "agent_templates.create": {
++        "summary": "创建用户自有专家包",
++        "query_keys": (),
++        "path_to_param": {},
++        "accept_body": True,
++    },
++    "agent_templates.update": {
++        "summary": "更新用户自有专家包",
++        "query_keys": (),
++        "path_to_param": {"id": "id"},
++        "accept_body": True,
++    },
+     "agent_templates.list": {
+         "summary": "列出可见的专家包",
+         "query_keys": (

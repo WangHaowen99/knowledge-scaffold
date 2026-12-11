@@ -43,6 +43,7 @@ ENV_FALLBACKS = {
 BOOL_ENV_FALLBACKS = {
     "require_delegation": "REQUIRE_DELEGATION",
     "require_kb_scope": "REQUIRE_KB_SCOPE",
+    "context_tenant_required": "CONTEXT_TENANT_REQUIRED",
 }
 
 
@@ -98,6 +99,9 @@ class DeepAnalyzeConfig:
     require_delegation: bool = False
     # A knowledge-dependent expert can require a non-empty effective scope.
     require_kb_scope: bool = False
+    # Enterprise hosts supply a verified routing identity per context. Never use
+    # a process-wide tenant for these sessions; standalone behavior is unchanged.
+    context_tenant_required: bool = False
     # kb-gateway for the session binding; default: ``kb_catalog_url`` without ``/v1/kbs``
     kb_gateway_url: str = ""
     # Legacy composer context, read only when the independent gateway context does not exist.

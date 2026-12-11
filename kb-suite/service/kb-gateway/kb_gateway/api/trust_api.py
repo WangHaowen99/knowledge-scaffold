@@ -61,6 +61,8 @@ async def bind_session(session_id: str, principal: Principal = Depends(need(CAP_
     if not _SESSION_RE.match(session_id):
         raise AuthError(400, "bad session id")
     user = _user(principal)
+    if state().trust.require_qualified_binding and (not user.engine_binding or user.session != session_id):
+        raise AuthError(403, "an engine delegation for this exact session is required")
     until = state().trust.bindings.bind(session_id, user)
     state().audit.write(user, principal.name, "bind", session_id, "allowed", until=int(until))
     return {"session_id": session_id, "user": user.user, "until": int(until)}

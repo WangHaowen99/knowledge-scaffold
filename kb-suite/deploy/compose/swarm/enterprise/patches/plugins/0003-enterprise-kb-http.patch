@@ -1,0 +1,122 @@
+diff --git a/kb-manager/extension.py b/kb-manager/extension.py
+index f17a57b..2a0a464 100644
+--- a/kb-manager/extension.py
++++ b/kb-manager/extension.py
+@@ -26,6 +26,7 @@ from __future__ import annotations
+ import base64
+ import contextvars
+ import importlib.util
++import json
+ import logging
+ import os
+ import re
+@@ -34,6 +35,8 @@ from typing import Any
+ from urllib.parse import unquote
+ 
+ import httpx
++from fastapi import HTTPException, Request
++from fastapi.responses import JSONResponse
+ 
+ from agent_gateway.extensions.sdk import ApplicationPluginExtension, FrontendContribution
+ 
+@@ -79,6 +82,7 @@ DECLARED_METHODS = frozenset(METHODS[METHODS.index("actions.run"):])
+ MEDIA_KINDS = ("asr", "video")
+ MAX_FILE_DOWNLOAD = 30 * 1024 * 1024
+ MAX_RANGE = 8 * 1024 * 1024
++MAX_RPC_BODY = 16 * 1024 * 1024
+ # ids travel in URL paths: anything that could leave the segment is refused (":" stays, anchors use it)
+ _SEGMENT = re.compile(r"^[^/?#%\\\s]+$")
+ _DECLARED_ID = re.compile(r"^[a-z][a-z0-9_]*$")
+@@ -213,6 +217,49 @@ class KbManagerPlugin(ApplicationPluginExtension):
+         for name in METHODS:
+             channel.register_method(f"{RPC_PREFIX}{name}", self._rpc_handler(channel, name), local_only=True)
+ 
++    async def enterprise_rpc(self, request: Request) -> JSONResponse:
++        """Authenticate each browser request via the platform before using the KB service."""
++        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
++            raise HTTPException(415, "expected application/json")
++        if not all(request.headers.get("x-" + field + "-id") for field in ("cluster", "group", "bot", "user")):
++            raise HTTPException(403, "请选择可访问的企业 Agent")
++        try:
++            routing = await trust.principal_of(request)
++        except trust.SessionExpired as exc:
++            raise HTTPException(401, str(exc)) from exc
++        except trust.TrustRefused as exc:
++            raise HTTPException(403, str(exc)) from exc
++
++        content = bytearray()
++        async for chunk in request.stream():
++            if len(content) + len(chunk) > MAX_RPC_BODY:
++                raise HTTPException(413, "request body is too large")
++            content.extend(chunk)
++        try:
++            body = json.loads(content)
++        except (ValueError, UnicodeDecodeError) as exc:
++            raise HTTPException(400, "invalid JSON body") from exc
++        if not isinstance(body, dict) or not isinstance(body.get("params"), dict):
++            raise HTTPException(400, "invalid RPC request")
++        method, params = body.get("method"), body["params"]
++        if method not in METHODS or method in ("context.get", "context.put"):
++            raise HTTPException(404, "unknown knowledge management method")
++
++        try:
++            token = await self._delegation.token(routing)
++        except trust.TrustRefused as exc:
++            raise HTTPException(403, str(exc)) from exc
++        stamp = _CALL_TOKEN.set(token)
++        try:
++            return JSONResponse({"result": await self._dispatch(method, params)})
++        except RpcError as exc:
++            # A 401 from the downstream service has already been dispatched. Only
++            # a platform-authentication 401 above is safe for the browser to retry.
++            status = 502 if exc.status == 401 else exc.status
++            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=status)
++        finally:
++            _CALL_TOKEN.reset(stamp)
++
+     def _rpc_handler(self, channel: Any, name: str) -> Any:
+         async def handler(ws: Any, req_id: str, params: Any, session_id: Any) -> None:
+             del session_id
+diff --git a/kb-manager/swarm_trust.py b/kb-manager/swarm_trust.py
+index 50d127c..869a4f4 100644
+--- a/kb-manager/swarm_trust.py
++++ b/kb-manager/swarm_trust.py
+@@ -10,6 +10,10 @@ class TrustRefused(RuntimeError):
+     pass
+ 
+ 
++class SessionExpired(TrustRefused):
++    pass
++
++
+ DELEGATION_HEADER = "X-Delegation-Token"
+ 
+ 
+@@ -22,7 +26,7 @@ async def principal_of(connection):
+     headers = getattr(connection, "headers", None) or getattr(connection, "request_headers", {})
+     credential = platform_credential(headers)
+     if not credential:
+-        raise TrustRefused("请重新登录企业账号")
++        raise SessionExpired("请重新登录企业账号")
+     query = getattr(connection, "query_params", None)
+     if query is None:
+         query = parse_qs(urlsplit(getattr(connection, "path", "")).query)
+@@ -36,11 +40,18 @@ async def principal_of(connection):
+         try:
+             response = await client.get(trust_url() + "/api/v1/user-console/agent-contexts",
+                                         headers={"Authorization": credential})
++            if response.status_code == 401:
++                raise SessionExpired("请重新登录企业账号")
+             response.raise_for_status()
+             contexts = response.json()["data"]["contexts"]
+         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+             raise TrustRefused("无法验证企业账号可访问的 Agent") from exc
++    clusters = header_values(headers, "x-cluster-id")
++    if len(clusters) > 1:
++        raise TrustRefused("企业实例声明不一致")
++    cluster = next(iter(clusters), "")
+     matches = [row for row in contexts if isinstance(row, dict) and
++               (not cluster or cluster == row.get("cluster_id")) and
+                all(not value or value == row.get(key) for key, value in selected.items())]
+     if len(matches) != 1:
+         raise TrustRefused("请选择可访问的企业 Agent")
