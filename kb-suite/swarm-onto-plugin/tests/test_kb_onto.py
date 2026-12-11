@@ -389,6 +389,21 @@ def test_navigation_page(ext: Any) -> None:
     assert route.path == "/ws/plugins/kb-onto"
 
 
+def test_settings_rpc_supports_lightweight_switcher_without_changing_default(ext: Any) -> None:
+    calls = []
+
+    class Settings:
+        async def view(self, principal, *, agents_only=False):
+            calls.append(agents_only)
+            return {"agents": []}
+
+    plugin = ext.KbOntoPlugin(object())
+    plugin._settings = Settings()
+    for params in [{}, {"agents_only": True}, {"agents_only": "true"}]:
+        assert asyncio.run(plugin._settings_view("synthetic-principal", params)) == {"agents": []}
+    assert calls == [False, True, False]
+
+
 def test_trust_module_matches_the_other_plugins() -> None:
     assert (PLUGIN / "swarm_trust.py").read_bytes() == KB_MANAGER_TRUST.read_bytes()
 

@@ -189,7 +189,7 @@ async def test_explicit_empty_gateway_context_does_not_revive_legacy_picks(monke
     await harness.start(context())
     await run_turn(harness)
     run = next(body for _, path, body, _ in fake.calls if path.endswith("/run-stream"))
-    assert run["scope"] == {"kbIds": ["kb1"]}
+    assert run["scope"] == {"kbIds": []}
     assert not any(path.endswith("/context") for _, path, _, _ in fake.calls)
     await harness.stop()
 
@@ -295,7 +295,7 @@ async def test_tool_items_and_unknown_events(monkeypatch: pytest.MonkeyPatch) ->
     await harness.stop()
 
 
-async def test_ask_user_with_several_questions_lists_each_with_its_choices(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ask_user_with_several_questions_asks_each_with_its_choices(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeDA()
     fake.run_stream = sse([
         ("start", {"taskId": TASK}),
@@ -308,9 +308,10 @@ async def test_ask_user_with_several_questions_lists_each_with_its_choices(monke
     harness = make(fake, monkeypatch)
     await harness.start(context(handler))
     await run_turn(harness)
-    request = handler.requests[0]
-    assert request.prompt == "1. 哪一年？（可选：2024、2025）\n2. 哪个范围？（可选：全球、国内）\n请按序号逐个回答。"
-    assert request.choices == ()
+    assert [request.prompt for request in handler.requests] == ["第 1/2 题：哪一年？", "第 2/2 题：哪个范围？"]
+    assert [request.choices for request in handler.requests] == [("2024", "2025"), ("全球", "国内")]
+    assert [request.request_id for request in handler.requests] == [f"{TASK}:0:ask:1:q:1", f"{TASK}:0:ask:1:q:2"]
+    assert fake.posted("answer") == [{"answer": "1. 蓝色\n2. 蓝色", "toolCallId": "ask-2"}]
     await harness.stop()
 
 
@@ -329,7 +330,7 @@ async def test_ask_user_option_objects_show_their_labels(monkeypatch: pytest.Mon
     harness = make(fake, monkeypatch)
     await harness.start(context(handler))
     await run_turn(harness)
-    assert handler.requests[0].prompt == "1. 哪一年？（可选：2024、2025）\n2. 哪个范围？（可选：全球、国内）\n请按序号逐个回答。"
+    assert [request.choices for request in handler.requests] == [("2024", "2025"), ("全球", "国内")]
     await harness.stop()
 
 

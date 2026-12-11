@@ -77,7 +77,32 @@ def _validate_refresh_token(refresh_token: str) -> Optional[UserView]:
 @bp.route("/capabilities", methods=["GET"])
 def capabilities():
     """公开、非敏感的登录页能力开关。"""
-    return jsonify({"registration_enabled": _config().enable_registration})
+    return jsonify(
+        {
+            "registration_enabled": _config().enable_registration,
+            "needs_setup": not _store().has_admin(),
+        }
+    )
+
+
+@bp.route("/setup", methods=["POST"])
+def setup_initial_admin():
+    """首次部署无管理员时创建首个管理员账号，已有管理员后永久关闭（409）。"""
+    data = _request_data()
+    username = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
+    email = data.get("email")
+    if email is not None:
+        email = str(email)
+    try:
+        user = _store().setup_initial_admin(username, password, email=email)
+        return jsonify({"success": True, "user": user.to_admin_dict()}), 201
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except PasswordPolicyError as exc:
+        return _password_policy_response(exc)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @bp.route("/token", methods=["POST"])
@@ -241,9 +266,12 @@ def admin_create_user():
     username = str(data.get("username", "")).strip()
     password = str(data.get("password", ""))
     role = str(data.get("role") or "user")
+    email = data.get("email")
+    if email is not None:
+        email = str(email)
     try:
-        user = _store().create_user(username, password, role)
-        return jsonify({"user": user.to_public_dict()}), 201
+        user = _store().create_user(username, password, role, email=email)
+        return jsonify({"user": user.to_admin_dict()}), 201
     except PasswordPolicyError as exc:
         return _password_policy_response(exc)
     except ValueError as exc:
@@ -260,9 +288,12 @@ def admin_update_user(username: str):
     role = data.get("role")
     if role is not None:
         role = str(role)
+    email = data.get("email")
+    if email is not None:
+        email = str(email)
     try:
-        user = _store().update_user(username, password=password, role=role)
-        return jsonify({"user": user.to_public_dict()})
+        user = _store().update_user(username, password=password, role=role, email=email)
+        return jsonify({"user": user.to_admin_dict()})
     except PasswordPolicyError as exc:
         return _password_policy_response(exc)
     except ValueError as exc:

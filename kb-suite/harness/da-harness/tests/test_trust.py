@@ -121,7 +121,7 @@ async def test_a_refusal_fails_the_turn_before_da_runs(monkeypatch: pytest.Monke
     await harness.start(context())
     events = await run_turn(harness)
     result = payloads(events, TurnLifecycleEvent)[-1].result
-    assert result.error.code == "TRUST_REFUSED" and "已停用" in result.error.message
+    assert result.error.code == "TRUST_REFUSED" and "HTTP 403" in result.error.message
     assert not any(path.endswith("/run-stream") for _, path, _, _ in world.calls)
     await harness.stop()
 

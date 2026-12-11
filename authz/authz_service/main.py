@@ -74,16 +74,20 @@ async def lifespan(app):
             periodic(5, store.recover, DB_ERRORS + (EngineError,), "authorization tuple synchronization pending")
         )
         stack.push_async_callback(cancel_task, recovery)
+        app.state.platform_sync = None
         if settings.authserver_url:
             token = read_secret(settings.authserver_token_env)
             connector = await stack.enter_async_context(
                 httpx.AsyncClient(base_url=settings.authserver_url, timeout=10, trust_env=False)
             )
+            sync_lock = asyncio.Lock()
 
             async def poll():
-                users = await fetch_users(connector, token)
-                await sync.platform_users(connector_caller, users)
+                async with sync_lock:
+                    users = await fetch_users(connector, token)
+                    return await sync.platform_users(connector_caller, users)
 
+            app.state.platform_sync = poll
             task = asyncio.create_task(
                 periodic(
                     settings.authserver_sync_seconds,

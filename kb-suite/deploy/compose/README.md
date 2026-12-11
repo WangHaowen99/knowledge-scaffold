@@ -4,6 +4,8 @@
 
 准备 Docker、模型与密钥配置和基础镜像后，直接运行 `./kbsuite.sh` 启动 WorkSwarm、WeKnora 和 OJW-Knora，等同于 `./kbsuite.sh up`。OJW 服务或适配器镜像缺失时自动从配置的远程仓库构建；已有镜像时复用。首次构建基础镜像用 `./kbsuite.sh build`，其中也会构建 OJW。开发版先运行 `./kbsuite.sh build-swarm-dev`，再以 `SWARM_TAG=dev SWARM_HOME_SUFFIX=-dev ./kbsuite.sh` 启动。发布版与开发版分别使用 `kb-suite_swarm-home` 和 `kb-suite_swarm-home-dev` 工作区卷。
 
+开发版的外部引擎可靠性补丁随 `build-swarm-dev` 自动应用，无需修改 Swarm 或 agent-core 的远程仓库。`KBS_TRUST_MODE=on` 时，DA/LF 默认要求有效用户委托；委托缺失或失效会在引擎执行前拒绝。可在 `deploy.env` 显式设置 `DA_REQUIRE_DELEGATION`／`LF_REQUIRE_DELEGATION` 覆盖。知识库必选策略 `DA_REQUIRE_KB_SCOPE`／`LF_REQUIRE_KB_SCOPE` 默认 `false`，可对依赖知识库的部署开启；普通任务可不选库。文件上限 `DA_MAX_FILE_BYTES`／`LF_MAX_FILE_BYTES` 默认 `104857600`（100 MiB）。这些变量进入 Swarm 容器，修改后需重建包含新 Harness 的镜像并重新创建 Swarm 服务；仅修改文件不会改变已有运行进程。
+
 ## 组成
 
 | 服务 | 镜像 | 端口 | 说明 |
@@ -45,7 +47,7 @@
 - **`weknora.env`**：`up`（或单独的 `up-weknora`）生成 WeKnora 实例的数据库、Redis、加密密钥和管理员密码，初始化后再写入 `WEKNORA_API_KEY` 和两个模型 id。
 - **`da-platform.env`**：`up-dap` 生成平台知识管线的数据库密码；自己的 MinerU 也写在这里，见下文。模型地址和密钥由 `up-dap` 写进它的数据库（`dap/providers.py`）。
 - **`onto.env`**、**`onto-federation.json`**：`up-onto`（或 `bootstrap-onto`）生成，见下文「本体包智能体」。`KBS_TRUST_MODE=on` 时 `up` 先写入其中 ks-auth 用的部分（`KSAUTH_*`），登录要用 ks-auth。
-- **`deploy.env`**（可选，不含密钥）：是否打开登录与可信层（`KBS_TRUST_MODE`），这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。另外，源码从哪个远端仓库、哪个分支取，也可以写在这里，见下文「源码」。
+- **`deploy.env`**（可选，不含密钥）：是否打开登录与可信层（`KBS_TRUST_MODE`），是否开放自助注册（`KBS_ENABLE_REGISTRATION`，默认 `true`），这套环境用哪个 Swarm 镜像（`SWARM_TAG`），插件从哪个目录挂载（`KB_PLUGINS_SRC`）。`./kbsuite.sh build-plugin` 把插件后端和构建好的页面放进 `KB_PLUGINS_SRC`。线上指向发布快照目录，测试栈指向自己的目录，开发时重建页面不会改到线上正在用的那份。不设置时用仓库里的插件目录。另外，源码从哪个远端仓库、哪个分支取，也可以写在这里，见下文「源码」。
 
 ## 操作
 
@@ -399,8 +401,15 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
    - kb-auth：`./kbsuite.sh build-auth`（`build` 也会构建它）。
    - 账号服务 ks-auth：`./kbsuite.sh build-onto-upstream ks-auth`。
    - Swarm 用打了补丁的开发版：`./kbsuite.sh build-swarm-dev`，并设 `SWARM_TAG=dev`。发布版没有这些补丁，脚本会拒绝启动。
-2. 在 `deploy.env` 写 `KBS_TRUST_MODE=on`，然后 `./kbsuite.sh up`。它会生成 ks-auth 的管理令牌和初始管理员密码（`onto.env` 里的 `KSAUTH_ADMIN_TOKEN`、`KSAUTH_ADMIN_PASSWORD`），先启动 ks-auth，再启动 kb-auth。
-3. 加用户：`./kbsuite.sh add-user <用户名>`，管理员加 `admin`：`./kbsuite.sh add-user <用户名> admin`。脚本让你输入密码（不回显），经 ks-auth 的管理接口建账号；账号已存在时改成新密码和新角色。不要把明文密码写进任何文件或命令行。
+2. 在 `deploy.env` 写 `KBS_TRUST_MODE=on`，然后 `./kbsuite.sh up`。脚本会生成 ks-auth 的管理令牌（`onto.env` 里的 `KSAUTH_ADMIN_TOKEN`），先启动 ks-auth，再启动 kb-auth。
+   - **首次初始化管理员**：默认不再自动生成 `KSAUTH_ADMIN_PASSWORD`。首次部署还没有任何账号时，`./kbsuite.sh up` 会在终端打印初始化指引，打开浏览器访问入口（自动跳到 `/auth/setup`）即可在页面上创建首个管理员账号，完成后只能执行一次；也可以在终端运行 `./kbsuite.sh add-user <用户名> admin` 创建。如果需要无人值守部署，仍可在 `onto.env` 里手动写入 `KSAUTH_ADMIN_PASSWORD`，ks-auth 首次启动时会用它自动建好 `admin` 账号。
+3. 管理用户：
+   - 命令行加用户：`./kbsuite.sh add-user <用户名> [user|admin] [邮箱]`（角色默认 `user`，邮箱可选）。脚本会提示输入密码（不回显），经 ks-auth 管理接口创建或更新账号；不要把明文密码写进任何文件或命令行。
+   - 网页管理用户：管理员登录后，可点击工作台左侧栏左下角账号菜单里的「权限控制面」，进入 `/admin/authz/` 的「用户管理」页面增删改账号、调整角色或重置密码。
+4. **自助注册开关（`KBS_ENABLE_REGISTRATION`）**：
+   - 默认值为 `true`（开放自助注册），可通过环境变量或在 `deploy.env` 中配置 `KBS_ENABLE_REGISTRATION=true|false` 控制（映射到 ks-auth 的 `AUTH_ENABLE_REGISTRATION`）。
+   - 开启时，登录页（`/auth/login`）底部显示「注册新账号」入口，访问 `/auth/register` 可自行创建普通用户账号，邮箱为选填项。
+   - 面向公网或需要关闭自主注册的环境，在 `deploy.env` 中设置 `KBS_ENABLE_REGISTRATION=false` 并重新执行 `./kbsuite.sh up` 后，登录页会隐藏注册入口，`/auth/register` 也会返回未开启提示。
 
 kb-auth 不存用户表，只做三件事：显示登录页；把用户名和密码交给 ks-auth（`POST /token`）检查，角色以 ks-auth 的 `/userinfo` 为准；登录后给每个请求签身份断言。断言里的字段这样来：
 
@@ -416,14 +425,15 @@ kb-auth 不存用户表，只做三件事：显示登录页；把用户名和密
 | `kb-admin` | 管理本租户的全部知识库，包括登录前建的库；可以给库换主人；改 MinerU 等部署级设置 |
 | `swarm-admin` | 在 Swarm 里启用、停用参与者（插件、三方 agent、连接器），查看全部用量和审计 |
 
-ks-auth 的初始管理员 `admin` 第一次登录前要先改密码。kb-auth 没有改密码的页面，会提示用户先去平台登录页改；或者用 `add-user` 另建管理员。
+登录后的账号操作都在入口内完成：工作台左侧栏左下角显示当前账号和角色徽章，点开菜单可以进入修改密码页（`/auth/password`）、退出登录，管理员还能直接打开同源的权限控制面（`/admin/authz/`）。如果某个账号（例如通过 `KSAUTH_ADMIN_PASSWORD` 预置的 `admin`）被标记为首次登录需要改密，登录页会直接给出前往 `/auth/password` 的入口。
 
 **登录前建的知识库**：它们没有共享记录，归 `DA_TENANT_ID`（默认 `default`）这个租户。本租户的人都能看，只有 `kb-admin` 能改。要让以前的库继续可见，用户的 `tenant` 写成同一个值。
 
 **各部分怎么变**（kbsuite.sh 按 `KBS_TRUST_MODE` 设好，不用手改）：
 
 - **edge**：换成 `edge/nginx.trust.conf`。
-  - 每个请求先问 kb-auth。没登录时，浏览器打开页面会跳到 `/auth/login`，接口和 WebSocket 回 401。
+  - 每个请求先问 kb-auth。没登录时，浏览器打开页面会跳到 `/auth/login`（系统尚未初始化管理员时会跳到 `/auth/setup`），接口和 WebSocket 回 401。
+  - `/admin/authz/` 挂载在同一入口（5199）下，复用当前登录态并将验签后的 `X-Identity-Assertion` 转发给 `authz-admin`（非管理员返回 403）；独立端口 `5200` 仍保留作为备用直连入口。
   - 客户端自己带的 `X-Identity-Assertion`、`X-User-Id`、`X-Swarm-Principal`、`X-Swarm-Ticket` 一律被覆盖。
   - Swarm 只给部署网络内部用的 `/trust/v1/token`、`/trust/v1/llm`、`/trust/v1/mcp`、`/trust/v1/audit` 对外回 404。
 - **kb-auth**（profile `trust`）：签名密钥和会话密钥在卷 `kb-auth-state`，首次启动时生成。cookie 默认不带 Secure，因为默认入口是本机 http；入口前面有 https 时设 `KBS_SECURE_COOKIE=true`。cookie 里带着 ks-auth 发的刷新令牌，kb-auth 每 60 秒用它向 ks-auth 确认一次用户还在、密码没改过。
@@ -435,7 +445,8 @@ ks-auth 的初始管理员 `admin` 第一次登录前要先改密码。kb-auth �
 
 - 网关验完委托令牌，把其中的用户名交给 authz 判定；DA 按会话绑定找到的用户也一样。
 - 令牌的 `scope` 仍然限制能做什么，例如只有 `kb:read` 的参与者不能写，即使用户在 authz 里有写权限。
-- 这些库的共享在后端界面或权限控制面 authz-admin 里改，`PUT /v1/kbs/{kb_id}/access` 返回 409；`GET /v1/kbs` 给这些库标 `access.managed_by=authz`。
+- 这些库的共享在后端界面或权限控制面 authz-admin（`/admin/authz/` 或独立端口 `5200`）里改，`PUT /v1/kbs/{kb_id}/access` 返回 409；`GET /v1/kbs` 给这些库标 `access.managed_by=authz`。
+- 新用户完成初始化、自助注册或在「用户管理」页面增删改用户后，kb-auth 和 authz-admin 会立即触发 `ks-authz` 的平台用户同步（`POST /admin/v1/sync/platform-users`），权限控制面里也提供手动刷新按钮；原有的每 30 秒定时同步继续保留，用于定期补齐。
 - 网关把委托令牌里的追踪编号（`trace`）和替用户办事的参与者（`act.sub`）一起写进 authz 的访问记录，可以在 authz-admin 里按追踪编号查一次提问经过的所有判定。
 - `shadow` 和 `off` 时仍按网关自己的共享记录判定；`shadow` 另外请 authz 判定一次并记录，不影响结果。
 - 同时带了 `X-End-User-Token` 时，它的用户必须和委托令牌里的一致，否则返回 401。
@@ -444,7 +455,7 @@ ks-auth 的初始管理员 `admin` 第一次登录前要先改密码。kb-auth �
 
 **限制**：
 
-- 页面上还没有退出登录的入口。登录 12 小时后过期；在 ks-auth 删掉用户或改了密码，最多 60 秒后要重新登录。ks-auth 暂时连不上时，已登录的人还能用 5 分钟。
+- 登录 12 小时后过期；在 ks-auth 删掉用户或改了密码，最多 60 秒后要重新登录。ks-auth 暂时连不上时，已登录的人还能用 5 分钟。
 - WebSocket 连接只在握手时验一次身份。连上以后登录过期或被停用，不会断开，下次重连才生效。
 - 共享只能通过网关接口（`PUT /v1/kbs/{kb_id}/access`）设置，知识库页还没有共享界面。
 - DA 的知识工具调用靠会话绑定认人。provider 把 DA 会话编号带租户和不带租户的两种写法都绑了；DA 实际用哪一种，以真实 DA 的联调为准。
@@ -514,7 +525,7 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 | `MODELING_ADAPTER_HUB_KEY`、`CONSUMER_ADAPTER_HUB_KEY` | onto-hub → 两个适配服务 |
 | `KBS_ONTOHUB_KEY`、`KBS_ONTOPLUGIN_KEY` | onto-hub、插件（`KBONTO_KBGW_KEY`）→ kb-gateway，能力都是 `retrieve`。`onto.env` 存在时 `kbsuite.sh` 才把这两项加进 `KBGW_KEYS` |
 | `KSAUTH_MODELING_KEY`、`KSAUTH_CONSUMER_KEY`、`KSAUTH_ONTOHUB_KEY` | 三个令牌交换客户端 `modeling-adapter`、`consumer-adapter`、`onto-hub` → ks-auth。ks-auth 只存 SHA-256（`onto-federation.json`，用 auth-server 自己的 `hash-secret` 算，生成后跑一遍它的 `check`） |
-| `KSAUTH_ADMIN_TOKEN`、`KSAUTH_ADMIN_PASSWORD`、`KSAUTH_SVC_PASSWORD` | ks-auth 的管理令牌（建模、消费的用户管理也用它）、`admin` 的初始密码、服务账号 `onto-svc` 的密码 |
+| `KSAUTH_ADMIN_TOKEN`、`KSAUTH_ADMIN_PASSWORD`、`KSAUTH_SVC_PASSWORD` | ks-auth 的管理令牌（建模、消费的用户管理也用它）、可选的 `admin` 初始密码（默认不再自动生成，首次部署经 `/auth/setup` 创建）、服务账号 `onto-svc` 的密码 |
 | `KSHUB_MODELING_KEY` | onto-modeling → knowledge-hub |
 | `ONTODATA_SECRET_KEY`、`KSMODELING_SECRET_KEY`、`KSCONSUMER_SECRET_KEY`、`KSEVAL_SECRET_KEY` | onto-data 连接器密码、建模个人 Key、消费端连接密钥、评测的加密主密钥 |
 | `ONTO_DEMO_*_PASSWORD` | 演示库 |

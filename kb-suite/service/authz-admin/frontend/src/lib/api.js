@@ -9,7 +9,7 @@ export class ApiError extends Error {
 
 export async function apiFetch(path, options = {}) {
   const { method = 'GET', body, params } = options;
-  let url = path;
+  let url = path.startsWith('/api/') ? `.${path}` : path;
   if (params && typeof params === 'object') {
     const query = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {

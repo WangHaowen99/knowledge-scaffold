@@ -14,6 +14,9 @@ from kb_auth.jws import JwsError, b64url, b64url_decode, parse_jwks, verify
 # generated per run: no credential-looking literal in the repository
 PASSWORD = secrets.token_urlsafe(12)
 WRONG = secrets.token_urlsafe(12)
+ADMIN_TOKEN = secrets.token_urlsafe(16)
+SYNC_KEY = secrets.token_urlsafe(12)
+ROTATED_VALUE = secrets.token_urlsafe(12)
 
 
 class Clock:
@@ -25,25 +28,78 @@ class Clock:
 
 
 class FakeAuthServer:
-    """auth-server's /token (password and refresh_token grants) and /userinfo, with synthetic users."""
+    """auth-server's /token, /userinfo, /capabilities, /setup, /register, /admin/change-password."""
 
     def __init__(self) -> None:
-        self.users = {"alice": {"role": "user", "password_change_required": False},
-                      "root": {"role": "admin", "password_change_required": False},
-                      "newbie": {"role": "user", "password_change_required": True}}
+        self.users = {"alice": {"role": "user", "password_change_required": False, "password": PASSWORD},
+                      "root": {"role": "admin", "password_change_required": False, "password": PASSWORD},
+                      "newbie": {"role": "user", "password_change_required": True, "password": PASSWORD}}
         self.version = {name: 1 for name in self.users}
+        self.registration_enabled = True
         self.down = False
         self.calls: list[str] = []
+        self.sync_calls: list[str] = []
+
+    def _has_admin(self) -> bool:
+        return any(info.get("role") == "admin" for info in self.users.values())
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request.url.path)
         if self.down:
             return httpx.Response(503)
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json={
+                "registration_enabled": self.registration_enabled,
+                "needs_setup": not self._has_admin(),
+            })
+        if request.url.path == "/setup":
+            if self._has_admin():
+                return httpx.Response(409, json={"error": "管理员账号已初始化"})
+            payload = json.loads(request.content.decode())
+            name = payload.get("username", "").strip()
+            pwd = payload.get("password", "")
+            if len(pwd) < 8:
+                return httpx.Response(400, json={"error": "密码不符合策略", "violations": ["长度至少 8 位"]})
+            self.users[name] = {"role": "admin", "password_change_required": False, "password": pwd}
+            self.version[name] = 1
+            return httpx.Response(201, json={"success": True, "user": {"username": name, "role": "admin"}})
+        if request.url.path == "/register":
+            if not self.registration_enabled:
+                return httpx.Response(503, json={"error": "注册功能未开启"})
+            payload = json.loads(request.content.decode())
+            name = payload.get("username", "").strip()
+            pwd = payload.get("password", "")
+            if name in self.users:
+                return httpx.Response(400, json={"error": f"用户 {name} 已存在"})
+            if len(pwd) < 8:
+                return httpx.Response(400, json={"error": "密码不符合策略", "violations": ["长度至少 8 位"]})
+            self.users[name] = {
+                "role": "user",
+                "password_change_required": False,
+                "password": pwd,
+                "email": payload.get("email", ""),
+            }
+            self.version[name] = 1
+            return httpx.Response(200, json={"success": True, "user": {"username": name, "role": "user"}})
+        if request.url.path == "/admin/change-password":
+            if request.headers.get("x-admin-token") != ADMIN_TOKEN:
+                return httpx.Response(401, json={"error": "Unauthorized"})
+            payload = json.loads(request.content.decode())
+            name = payload.get("username", "")
+            old_pwd = payload.get("old_password", "")
+            new_pwd = payload.get("new_password", "")
+            if name not in self.users or self.users[name]["password"] != old_pwd:
+                return httpx.Response(400, json={"error": "原密码错误"})
+            if len(new_pwd) < 8:
+                return httpx.Response(400, json={"error": "密码不符合策略"})
+            self.users[name]["password"] = new_pwd
+            self.version[name] += 1
+            return httpx.Response(200, json={"success": True})
         if request.url.path == "/token":
             form = dict(httpx.QueryParams(request.content.decode()))
             if form["grant_type"] == "password":
                 name = form["username"]
-                if name not in self.users or form["password"] != PASSWORD:
+                if name not in self.users or form["password"] != self.users[name]["password"]:
                     return httpx.Response(400, json={"error": "invalid_grant"})
             else:
                 name, _, version = form["refresh_token"].partition(":")
@@ -54,17 +110,47 @@ class FakeAuthServer:
         name, _, version = request.headers["authorization"].removeprefix("Bearer ").partition(":")
         if name not in self.users or version != str(self.version[name]):
             return httpx.Response(401, json={"error": "invalid_token"})
-        return httpx.Response(200, json={"sub": name, **self.users[name]})
+        info = self.users[name]
+        return httpx.Response(200, json={
+            "sub": name,
+            "role": info["role"],
+            "password_change_required": info["password_change_required"],
+        })
 
 
 @pytest.fixture
 def env(tmp_path):
     clock = Clock()
     server = FakeAuthServer()
-    settings = Settings(state_dir=str(tmp_path / "state"), secure_cookie=False, tenant="tenant-a")
-    directory = AuthServer("https://ks-auth.example.com", tenant="tenant-a", admin_roles=("kb-admin", "swarm-admin"),
-                           transport=httpx.MockTransport(server.handle))
-    client = TestClient(create_app(settings, clock=clock, directory=directory), follow_redirects=False)
+    sync_calls: list[str] = []
+
+    def sync_handler(request: httpx.Request) -> httpx.Response:
+        sync_calls.append(request.url.path)
+        return httpx.Response(200, json={"synced": 1})
+
+    settings = Settings(
+        state_dir=str(tmp_path / "state"),
+        secure_cookie=False,
+        tenant="tenant-a",
+        auth_server_admin_token=ADMIN_TOKEN,
+        authz_url="https://authz.example.com",
+        authz_sync_key=SYNC_KEY,
+    )
+    directory = AuthServer(
+        "https://ks-auth.example.com",
+        tenant="tenant-a",
+        admin_roles=("kb-admin", "swarm-admin"),
+        admin_token=ADMIN_TOKEN,
+        transport=httpx.MockTransport(server.handle),
+    )
+    app = create_app(
+        settings,
+        clock=clock,
+        directory=directory,
+        sync_transport=httpx.MockTransport(sync_handler),
+    )
+    client = TestClient(app, follow_redirects=False)
+    server.sync_calls = sync_calls
     return client, clock, server
 
 
@@ -206,5 +292,85 @@ def test_session_expires(env):
 
 def test_login_page_escapes_next(env):
     client, _, _ = env
-    page = client.get('/auth/login?next=/"><script>').text
-    assert "<script>" not in page
+    page = client.get('/auth/login?next=/"><script>alert(1)</script>').text
+    assert "<script>alert(1)</script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+
+
+def test_login_page_shows_or_hides_register_link_by_capability(env):
+    client, _, server = env
+    server.registration_enabled = True
+    assert "/auth/register" in client.get("/auth/login").text
+    server.registration_enabled = False
+    assert "/auth/register" not in client.get("/auth/login").text
+
+
+def test_register_optional_email_auto_login_and_sync_trigger(env):
+    client, clock, server = env
+    resp = client.post("/auth/register", data={
+        "username": "charlie",
+        "email": "",
+        "password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
+        "next": "/chat",
+    })
+    assert resp.status_code == 303 and resp.headers["location"] == "/chat"
+    assert assertion(client, clock)["sub"] == "charlie"
+    assert server.sync_calls == ["/admin/v1/sync/platform-users"]
+
+
+def test_register_disabled_returns_403(env):
+    client, _, server = env
+    server.registration_enabled = False
+    assert client.get("/auth/register").status_code == 403
+    resp = client.post("/auth/register", data={
+        "username": "charlie",
+        "password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
+    })
+    assert resp.status_code == 403
+
+
+def test_setup_initial_admin_redirects_and_closes_after_creation(env):
+    client, clock, server = env
+    # remove existing admin to simulate first-run deployment
+    del server.users["root"]
+    assert client.get("/auth/login").headers["location"] == "/auth/setup"
+    assert client.get("/auth/setup").status_code == 200
+
+    resp = client.post("/auth/setup", data={
+        "username": "firstadmin",
+        "email": "admin@example.com",
+        "password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
+    })
+    assert resp.status_code == 303 and resp.headers["location"] == "/"
+    assert assertion(client, clock)["roles"] == ["kb-admin", "swarm-admin"]
+    assert server.sync_calls == ["/admin/v1/sync/platform-users"]
+    # setup is now closed
+    assert client.get("/auth/setup").headers["location"] == "/auth/login"
+
+
+def test_change_password_revokes_session_and_requires_relogin(env):
+    client, _, _ = env
+    assert client.get("/auth/password").status_code == 303
+    login(client, username="alice")
+    assert client.get("/auth/password").status_code == 200
+
+    mismatch = client.post("/auth/password", data={
+        "old_password": PASSWORD,
+        "new_password": ROTATED_VALUE,
+        "confirm_password": WRONG,
+    })
+    assert mismatch.status_code == 400 and "不一致" in mismatch.text
+
+    ok = client.post("/auth/password", data={
+        "old_password": PASSWORD,
+        "new_password": ROTATED_VALUE,
+        "confirm_password": ROTATED_VALUE,
+    })
+    assert ok.status_code == 303 and "notice=updated" in ok.headers["location"]
+    assert client.get("/auth/verify").status_code == 401
+    assert login(client, username="alice", secret=PASSWORD).status_code == 401
+    assert login(client, username="alice", secret=ROTATED_VALUE).status_code == 303
+

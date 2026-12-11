@@ -1,0 +1,478 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: kb-suite <kb-suite@example.com>
+Date: Mon, 7 Dec 2026 21:04:13 +0800
+Subject: [PATCH] =?UTF-8?q?feat(web):=20=E4=BE=A7=E6=A0=8F=E5=B7=A6?=
+ =?UTF-8?q?=E4=B8=8B=E8=A7=92=E5=A2=9E=E5=8A=A0=E7=99=BB=E5=BD=95=E6=80=81?=
+ =?UTF-8?q?=E8=B4=A6=E5=8F=B7=E8=8F=9C=E5=8D=95=E4=B8=8E=E6=9D=83=E9=99=90?=
+ =?UTF-8?q?=E6=8E=A7=E5=88=B6=E9=9D=A2=E5=85=A5=E5=8F=A3?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../SessionSidebar/SessionSidebar.css         | 131 +++++++++++++
+ .../SessionSidebar/TrustUserMenu.tsx          | 177 ++++++++++++++++++
+ .../src/components/SessionSidebar/index.tsx   |   2 +
+ .../web/frontend/tests/trustUserMenu.test.mjs | 110 +++++++++++
+ 4 files changed, 420 insertions(+)
+ create mode 100644 jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/TrustUserMenu.tsx
+ create mode 100644 jiuwenswarm/channels/web/frontend/tests/trustUserMenu.test.mjs
+
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/SessionSidebar.css b/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/SessionSidebar.css
+index 2af75d316..3fb02339f 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/SessionSidebar.css
++++ b/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/SessionSidebar.css
+@@ -350,3 +350,134 @@
+   border-radius: 8px;
+   font-size: 12px;
+ }
++
++/* ============================================
++   Trust-layer user menu (kb-auth /auth/me)
++   ============================================ */
++
++.trust-user-menu {
++  position: relative;
++  display: flex;
++  justify-content: center;
++  width: 100%;
++  flex-shrink: 0;
++}
++
++.trust-user-menu__trigger {
++  margin-bottom: 4px;
++}
++
++.trust-user-menu__avatar {
++  display: inline-flex;
++  align-items: center;
++  justify-content: center;
++  width: 22px;
++  height: 22px;
++  border-radius: 50%;
++  background: var(--color-action-primary, #1677ff);
++  color: #ffffff;
++  font-size: 11px;
++  font-weight: 600;
++  line-height: 1;
++}
++
++.trust-user-popover {
++  position: absolute;
++  z-index: 1500;
++  left: calc(100% + 6px);
++  bottom: 8px;
++  width: 220px;
++  padding: 10px;
++  border: 1px solid var(--color-border-default);
++  border-radius: 12px;
++  background: var(--color-surface-popover, #ffffff);
++  box-shadow: var(--effect-shadow-lg, 0 8px 24px rgba(15, 23, 42, 0.14));
++}
++
++.trust-user-popover__header {
++  padding: 4px 6px 10px;
++  border-bottom: 1px solid var(--color-border-default);
++}
++
++.trust-user-popover__identity {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 8px;
++}
++
++.trust-user-popover__name {
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++  color: var(--color-text-primary);
++  font-size: 13px;
++  font-weight: 600;
++}
++
++.trust-user-popover__badge {
++  flex-shrink: 0;
++  padding: 2px 7px;
++  border-radius: 999px;
++  background: var(--color-surface-hover, rgba(15, 23, 42, 0.06));
++  color: var(--color-text-secondary);
++  font-size: 11px;
++  font-weight: 500;
++  line-height: 1.3;
++}
++
++.trust-user-popover__badge--admin {
++  background: color-mix(in srgb, var(--color-action-primary, #1677ff) 14%, transparent);
++  color: var(--color-action-primary, #1677ff);
++}
++
++.trust-user-popover__sub {
++  margin-top: 3px;
++  color: var(--color-text-secondary);
++  font-size: 11px;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.trust-user-popover__actions {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  margin-top: 8px;
++}
++
++.trust-user-popover__item {
++  display: flex;
++  align-items: center;
++  width: 100%;
++  box-sizing: border-box;
++  padding: 7px 8px;
++  border: 0;
++  border-radius: 7px;
++  background: transparent;
++  color: var(--color-text-primary);
++  font-size: 12.5px;
++  line-height: 1.4;
++  text-align: left;
++  text-decoration: none;
++  cursor: pointer;
++}
++
++.trust-user-popover__item:hover {
++  background: var(--color-surface-hover, rgba(15, 23, 42, 0.06));
++}
++
++.trust-user-popover__item--danger {
++  color: var(--color-feedback-danger, #dc2626);
++}
++
++.trust-user-popover__item--danger:hover {
++  background: color-mix(in srgb, var(--color-feedback-danger, #dc2626) 8%, transparent);
++}
++
++.trust-user-popover__item:disabled {
++  opacity: 0.6;
++  cursor: wait;
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/TrustUserMenu.tsx b/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/TrustUserMenu.tsx
+new file mode 100644
+index 000000000..af276fe55
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/TrustUserMenu.tsx
+@@ -0,0 +1,177 @@
++import { useEffect, useRef, useState } from 'react';
++import { isClickOutside } from './clickOutside';
++
++export interface AuthSessionUser {
++  id: string;
++  name?: string;
++  tenant?: string;
++  groups?: string[];
++  roles?: string[];
++}
++
++export function isAuthAdmin(user: AuthSessionUser | null | undefined): boolean {
++  if (!user || !Array.isArray(user.roles)) return false;
++  return user.roles.includes('kb-admin') || user.roles.includes('swarm-admin') || user.roles.includes('admin');
++}
++
++export function getAuthDisplayName(user: AuthSessionUser): string {
++  const name = typeof user.name === 'string' ? user.name.trim() : '';
++  return name || user.id;
++}
++
++export function getAuthInitial(user: AuthSessionUser): string {
++  const display = getAuthDisplayName(user);
++  return display.slice(0, 1).toUpperCase() || '?';
++}
++
++export function TrustUserMenu() {
++  const [user, setUser] = useState<AuthSessionUser | null>(null);
++  const [menuOpen, setMenuOpen] = useState(false);
++  const [loggingOut, setLoggingOut] = useState(false);
++  const buttonRef = useRef<HTMLButtonElement>(null);
++  const panelRef = useRef<HTMLDivElement>(null);
++
++  useEffect(() => {
++    let active = true;
++    const controller = new AbortController();
++    fetch('/auth/me', { credentials: 'same-origin', signal: controller.signal })
++      .then(async (res) => {
++        if (!res.ok) return null;
++        const data = (await res.json()) as Partial<AuthSessionUser>;
++        if (!data || typeof data.id !== 'string' || !data.id.trim()) return null;
++        return {
++          id: data.id.trim(),
++          name: typeof data.name === 'string' ? data.name : undefined,
++          tenant: typeof data.tenant === 'string' ? data.tenant : undefined,
++          groups: Array.isArray(data.groups) ? data.groups : [],
++          roles: Array.isArray(data.roles) ? data.roles : [],
++        };
++      })
++      .then((loaded) => {
++        if (active && loaded) {
++          setUser(loaded);
++        }
++      })
++      .catch(() => {
++        // Non-trust deployment or network error: stay hidden silently.
++      });
++    return () => {
++      active = false;
++      controller.abort();
++    };
++  }, []);
++
++  useEffect(() => {
++    if (!menuOpen) return;
++    const handleClickOutside = (event: MouseEvent) => {
++      if (isClickOutside(event.target as Node | null, [panelRef.current, buttonRef.current])) {
++        setMenuOpen(false);
++      }
++    };
++    const handleKeyDown = (event: KeyboardEvent) => {
++      if (event.key === 'Escape') {
++        setMenuOpen(false);
++      }
++    };
++    document.addEventListener('mousedown', handleClickOutside);
++    document.addEventListener('keydown', handleKeyDown);
++    return () => {
++      document.removeEventListener('mousedown', handleClickOutside);
++      document.removeEventListener('keydown', handleKeyDown);
++    };
++  }, [menuOpen]);
++
++  if (!user) return null;
++
++  const displayName = getAuthDisplayName(user);
++  const admin = isAuthAdmin(user);
++
++  const handleLogout = async () => {
++    if (loggingOut) return;
++    setLoggingOut(true);
++    try {
++      await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' });
++    } catch {
++      // Redirect even if the network request fails.
++    }
++    window.location.href = '/auth/login';
++  };
++
++  return (
++    <div className="trust-user-menu" data-testid="session-sidebar-trust-user">
++      <button
++        ref={buttonRef}
++        type="button"
++        className={`icon-rail-nav-item trust-user-menu__trigger${menuOpen ? ' icon-rail-nav-item--active' : ''}`}
++        onClick={() => setMenuOpen((open) => !open)}
++        aria-haspopup="menu"
++        aria-expanded={menuOpen}
++        aria-label={`当前账号：${displayName}`}
++        title={`${displayName}（${admin ? '管理员' : '普通用户'}）`}
++        data-testid="session-sidebar-trust-user-button"
++      >
++        <span className="trust-user-menu__avatar" aria-hidden="true">
++          {getAuthInitial(user)}
++        </span>
++        <span className="icon-rail-nav-item__label">{displayName}</span>
++      </button>
++
++      {menuOpen && (
++        <div
++          ref={panelRef}
++          className="trust-user-popover"
++          role="menu"
++          data-testid="session-sidebar-trust-user-popover"
++        >
++          <div className="trust-user-popover__header">
++            <div className="trust-user-popover__identity">
++              <span className="trust-user-popover__name" title={displayName}>
++                {displayName}
++              </span>
++              <span
++                className={`trust-user-popover__badge${admin ? ' trust-user-popover__badge--admin' : ''}`}
++                data-testid="session-sidebar-trust-user-role"
++              >
++                {admin ? '管理员' : '普通用户'}
++              </span>
++            </div>
++            {user.id !== displayName && (
++              <div className="trust-user-popover__sub">{user.id}</div>
++            )}
++          </div>
++
++          <div className="trust-user-popover__actions">
++            {admin && (
++              <a
++                href="/admin/authz/"
++                className="trust-user-popover__item"
++                role="menuitem"
++                data-testid="session-sidebar-trust-user-admin-link"
++              >
++                权限控制面
++              </a>
++            )}
++            <a
++              href="/auth/password"
++              className="trust-user-popover__item"
++              role="menuitem"
++              data-testid="session-sidebar-trust-user-password-link"
++            >
++              修改密码
++            </a>
++            <button
++              type="button"
++              className="trust-user-popover__item trust-user-popover__item--danger"
++              role="menuitem"
++              disabled={loggingOut}
++              onClick={handleLogout}
++              data-testid="session-sidebar-trust-user-logout"
++            >
++              {loggingOut ? '正在退出…' : '退出登录'}
++            </button>
++          </div>
++        </div>
++      )}
++    </div>
++  );
++}
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/index.tsx
+index f8bcfa981..6b07315bf 100644
+--- a/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/SessionSidebar/index.tsx
+@@ -22,6 +22,7 @@ import type {
+   ApplicationPluginNavKey,
+ } from '../../applicationPlugins/types';
+ import { EnterpriseContextSwitcher } from './EnterpriseContextSwitcher';
++import { TrustUserMenu } from './TrustUserMenu';
+ import { JiuwenMateModeSwitch } from '../../features/jiuwenmate/components/JiuwenMateModeSwitch';
+ import { WebUIHost, WebUINavigationHost, type WebUIStyleOverrides } from '../../features/webui';
+ import { SidebarBrandLogo } from './SidebarBrandLogo';
+@@ -282,6 +283,7 @@ export function SessionSidebar({
+         />
+       ) : null}
+       <EnterpriseContextSwitcher />
++      <TrustUserMenu />
+       <WebUIHost slotId="application.sidebar.footer" sessionId=""
+         mountOptions={footerMountOptions}
+         className="icon-rail-user-slot" instanceClassName="flex justify-center"
+diff --git a/jiuwenswarm/channels/web/frontend/tests/trustUserMenu.test.mjs b/jiuwenswarm/channels/web/frontend/tests/trustUserMenu.test.mjs
+new file mode 100644
+index 000000000..77ab4e582
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/tests/trustUserMenu.test.mjs
+@@ -0,0 +1,110 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { JSDOM } from 'jsdom';
++
++const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
++for (const [key, value] of Object.entries({
++  window: dom.window,
++  document: dom.window.document,
++  HTMLElement: dom.window.HTMLElement,
++  Node: dom.window.Node,
++  IS_REACT_ACT_ENVIRONMENT: true,
++})) {
++  Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
++}
++const { act, createElement } = await import('react');
++const { createRoot } = await import('react-dom/client');
++const { TrustUserMenu, isAuthAdmin, getAuthDisplayName, getAuthInitial } = await import(
++  '../node_modules/.cache/trust-user-menu/TrustUserMenu.mjs'
++);
++
++async function mountWithFetch(fetchImpl) {
++  const prevFetch = globalThis.fetch;
++  globalThis.fetch = fetchImpl;
++  const container = document.createElement('div');
++  document.body.append(container);
++  const root = createRoot(container);
++  await act(async () => {
++    root.render(createElement(TrustUserMenu));
++  });
++  await act(async () => {
++    await Promise.resolve();
++  });
++  return {
++    container,
++    async unmount() {
++      await act(async () => root.unmount());
++      container.remove();
++      globalThis.fetch = prevFetch;
++    },
++  };
++}
++
++test('helper functions identify admin roles and display names', () => {
++  assert.equal(isAuthAdmin({ id: 'admin', roles: ['kb-admin', 'swarm-admin'] }), true);
++  assert.equal(isAuthAdmin({ id: 'alice', roles: ['user'] }), false);
++  assert.equal(isAuthAdmin(null), false);
++  assert.equal(getAuthDisplayName({ id: 'alice', name: 'Alice' }), 'Alice');
++  assert.equal(getAuthDisplayName({ id: 'alice' }), 'alice');
++  assert.equal(getAuthInitial({ id: 'alice' }), 'A');
++});
++
++test('renders nothing when /auth/me returns 404 (non-trust deployment)', async () => {
++  const view = await mountWithFetch(async () => ({ ok: false, status: 404 }));
++  try {
++    assert.equal(view.container.querySelector('[data-testid="session-sidebar-trust-user"]'), null);
++  } finally {
++    await view.unmount();
++  }
++});
++
++test('admin user sees role badge, /admin/authz/ link, /auth/password link, and logout', async () => {
++  const view = await mountWithFetch(async () => ({
++    ok: true,
++    status: 200,
++    json: async () => ({ id: 'admin', name: 'admin', roles: ['kb-admin', 'swarm-admin'] }),
++  }));
++  try {
++    const btn = view.container.querySelector('[data-testid="session-sidebar-trust-user-button"]');
++    assert.ok(btn, 'trigger button should render');
++    await act(async () => btn.click());
++    const popover = view.container.querySelector('[data-testid="session-sidebar-trust-user-popover"]');
++    assert.ok(popover, 'popover should open');
++    assert.equal(
++      popover.querySelector('[data-testid="session-sidebar-trust-user-role"]').textContent,
++      '管理员',
++    );
++    const adminLink = popover.querySelector('[data-testid="session-sidebar-trust-user-admin-link"]');
++    assert.ok(adminLink);
++    assert.equal(adminLink.getAttribute('href'), '/admin/authz/');
++    const pwLink = popover.querySelector('[data-testid="session-sidebar-trust-user-password-link"]');
++    assert.ok(pwLink);
++    assert.equal(pwLink.getAttribute('href'), '/auth/password');
++    assert.ok(popover.querySelector('[data-testid="session-sidebar-trust-user-logout"]'));
++  } finally {
++    await view.unmount();
++  }
++});
++
++test('regular user does not see /admin/authz/ link', async () => {
++  const view = await mountWithFetch(async () => ({
++    ok: true,
++    status: 200,
++    json: async () => ({ id: 'alice', name: 'Alice', roles: ['user'] }),
++  }));
++  try {
++    const btn = view.container.querySelector('[data-testid="session-sidebar-trust-user-button"]');
++    assert.ok(btn);
++    await act(async () => btn.click());
++    const popover = view.container.querySelector('[data-testid="session-sidebar-trust-user-popover"]');
++    assert.ok(popover);
++    assert.equal(
++      popover.querySelector('[data-testid="session-sidebar-trust-user-role"]').textContent,
++      '普通用户',
++    );
++    assert.equal(popover.querySelector('[data-testid="session-sidebar-trust-user-admin-link"]'), null);
++    assert.ok(popover.querySelector('[data-testid="session-sidebar-trust-user-password-link"]'));
++  } finally {
++    await view.unmount();
++  }
++});

@@ -714,6 +714,24 @@ cd frontend && npm test && npm run build
 转换器与连接器网关的测试要转换库（`backend/connector-requirements.txt`，只装进网关镜像）：没装时 `test_f4a_converters.py` 和网关测试里用真转换器的那条跳过，
 Linux 全量用装了它的测试镜像。
 
+CI 请在完整仓库检出目录运行，不要把 `onto-modeling/` 压平成临时目录：确定性契约测试按仓库层级读取
+`consumer/backend/`，其余测试还会读取 `Dockerfile`、`plugins/`、`assets/packs/`、
+`frontend/build/` 和后端 fixtures。前端必须使用 `npm test`，由它加载 `@packs/`、`@onto/` 的解析钩子。
+
+已装好前端依赖和后端测试依赖的 Linux 执行器，可在仓库根执行：
+
+```bash
+PYTHON=/path/to/test-venv/bin/python bash modeling/onto-modeling/deploy/run-tests.sh all
+```
+
+`PYTHON` 替换为执行器现有测试环境中的 Python（默认 `python3`）；脚本不安装依赖。
+可选 `frontend` 或 `backend` 单独运行。JUnit 报告默认写入仓库根 `.tmp/onto-modeling-tests/`，
+用 `ONTO_TEST_REPORT_DIR` 覆盖。任一套件失败均返回非零，`all` 模式仍会执行另一套件。
+入口的回归检查为 `python -m pytest modeling/onto-modeling/deploy/test_run_tests.py -q`。
+
+如果流水线仍调用仓库外的 `/opt/run_tests/runTestsNew.sh`，需要把其中建模测试的复制和执行步骤
+改为调用以上入口，并收集对应 JUnit 文件；仅更新仓库不会改变外部脚本。
+
 ## 构建与部署
 
 完整安装和升级统一部署 Consumer、知识包 Hub、Onto Modeling、独立评测四个必需服务，顺序是

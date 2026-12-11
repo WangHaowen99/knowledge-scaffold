@@ -224,9 +224,10 @@ EOF
 
 bootstrap_ksauth() {
   touch "$ONTO_ENV" && chmod 600 "$ONTO_ENV"
-  # client secrets of the token exchange (ks-auth keeps only their SHA-256), its admin token and admin password
+  # client secrets of the token exchange (ks-auth keeps only their SHA-256) and its admin token.
+  # Initial admin password is no longer auto-generated: first-time deployments create the admin in
+  # the browser at /auth/setup (or set KSAUTH_ADMIN_PASSWORD explicitly for unattended deployments).
   onto_gen long KSAUTH_MODELING_KEY KSAUTH_CONSUMER_KEY KSAUTH_ONTOHUB_KEY KSAUTH_ADMIN_TOKEN
-  onto_gen password KSAUTH_ADMIN_PASSWORD
   [ -f "$ONTO_FEDERATION" ] || onto_federation
 }
 

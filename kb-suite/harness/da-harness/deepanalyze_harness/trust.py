@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any
 from urllib.parse import quote, urljoin
 
 import httpx
@@ -67,12 +66,14 @@ class TurnIdentity:
 
     def __init__(self, *, actor: str, principal: str = "", ticket: str = "", trust_url: str = "",
                  gateway_url: str = "", service_key: str = "",
+                 require_delegation: bool = False,
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.actor = actor
         self._principal, self._ticket = principal, ticket
         self._trust_url = (trust_url or default_trust_url()).rstrip("/")
         self._gateway_url = gateway_url
         self._service_key = service_key
+        self._require_delegation = require_delegation
         self._transport = transport
 
     @property
@@ -93,6 +94,8 @@ class TurnIdentity:
     async def token(self, session_id: str, *, audience: str = "kb-gateway", scope: str = "kb:read") -> str:
         """A delegation token for this turn; "" when Swarm has no token endpoint (trust off)."""
         if not self.enabled:
+            if self._require_delegation:
+                raise TrustFailed("此任务要求用户身份委托，但宿主未提供用户凭证或会话票据，任务未执行")
             return ""
         body = {"audience": audience, "actor": self.actor, "scope": scope, "session": session_id}
         try:
@@ -102,12 +105,17 @@ class TurnIdentity:
         except httpx.HTTPError as exc:
             raise TrustFailed(f"无法向 Swarm 申请委托令牌：{type(exc).__name__}") from exc
         if resp.status_code == 404:
+            if self._require_delegation:
+                raise TrustFailed("此任务要求用户身份委托，但委托服务不可用（HTTP 404），任务未执行")
             logger.info("Swarm has no token endpoint; %s runs without a delegation", self.actor)
             return ""
         if resp.status_code >= 400:
-            raise TrustFailed(f"Swarm 没有给 {self.actor} 签发委托令牌：{_message(resp)}")
+            raise TrustFailed(f"Swarm 没有签发用户委托令牌（HTTP {resp.status_code}），任务未执行")
         try:
-            return str(resp.json()["token"])
+            token = resp.json()["token"]
+            if not isinstance(token, str) or not token.strip():
+                raise ValueError("empty delegation token")
+            return token
         except (ValueError, KeyError, TypeError) as exc:
             raise TrustFailed("Swarm 返回的委托令牌格式不对") from exc
 
@@ -126,15 +134,6 @@ class TurnIdentity:
                     resp = await client.put(f"{self._gateway_url}{SESSIONS_PATH}{quote(bound, safe=':')}",
                                             headers=headers)
                     if resp.status_code >= 400:
-                        raise TrustFailed(f"知识网关没有接受会话绑定：{_message(resp)}")
+                        raise TrustFailed(f"知识网关没有接受用户会话绑定（HTTP {resp.status_code}），任务未执行")
         except httpx.HTTPError as exc:
             raise TrustFailed(f"知识网关不可用，无法绑定会话：{type(exc).__name__}") from exc
-
-
-def _message(resp: httpx.Response) -> Any:
-    try:
-        data = resp.json()
-    except ValueError:
-        return resp.text[:200] or resp.status_code
-    error = data.get("error") if isinstance(data, dict) else None
-    return (error.get("message") if isinstance(error, dict) else error) or resp.status_code
