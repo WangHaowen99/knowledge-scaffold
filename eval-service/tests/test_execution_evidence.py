@@ -215,12 +215,13 @@ def test_judge_must_cite_actual_receipts(assessment, expected):
     ('output_redacted', 'unverifiable'), ('multiline_missing', 'missing_query'),
     ('long_complete_receipt', 'verified'), ('long_truncated_receipt', 'unverifiable'),
     ('other_receipt_suffices', 'verified'), ('needed_receipt_truncated', 'unverifiable'),
-    ('cited_truncated_receipt', 'judge_error'), ('recheck', 'verified'),
+    ('cited_truncated_receipt', 'judge_error'), ('recovered_routing', 'verified'), ('recheck', 'verified'),
     ('recheck_missing_input', 'unverifiable')])
 def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, expected):
     client, app, deps, _ = environment
     mixed_receipts = scenario in ('other_receipt_suffices', 'needed_receipt_truncated', 'cited_truncated_receipt')
-    count = 0 if scenario in ('missing', 'multiline_missing') else 2 if mixed_receipts else 1
+    recovered_routing = scenario == 'recovered_routing'
+    count = 0 if scenario in ('missing', 'multiline_missing') else 2 if mixed_receipts or recovered_routing else 1
     events = replay(count=count,
                     status='failed' if scenario == 'failure' else 'completed')
     if scenario == 'output_redacted':
@@ -238,6 +239,11 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
         payload['output_preview'] = json.dumps(output)[:4096]
         payload['output_truncated'] = True
         payload['business_query_audit'] = {'status': 'completed', 'plan_digest': 'synthetic-plan'}
+    if recovered_routing:
+        events[2]['payload'].update(
+            status='failed', presentation={'kind': 'query_skipped', 'code': 'ACTION_TASK_MISMATCH'},
+            output_preview=json.dumps({'reason': 'Synthetic routing opinion: only a stored value is acceptable.'}),
+        )
     deps.events = '' if scenario == 'absent' else stream(events)
     original = deps.json
     received = []
@@ -249,7 +255,7 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
                 execution_status = {'unrelated': 'unsupported',
                                     'needed_receipt_truncated': 'unverifiable',
                                     'recheck_missing_input': 'unverifiable'}.get(scenario, 'supported')
-                receipt = 'synthetic-call-1' if scenario == 'cited_truncated_receipt' else 'synthetic-call-0'
+                receipt = 'synthetic-call-1' if scenario == 'cited_truncated_receipt' or recovered_routing else 'synthetic-call-0'
                 value = {'verdict': 'pass', 'reason': 'Synthetic matching answer',
                          'answer_admission': {'status': 'answer', 'reason': 'Synthetic answer'}, 'execution': {
                     'status': execution_status, 'reason': 'Synthetic relevance check', 'receipt_ids': [receipt]}}
@@ -291,8 +297,14 @@ def test_real_engine_query_gate_and_diagnostic_artifacts(environment, scenario, 
         assert suggestions.failed_cases({'cases': [case]}) == []
     stored = client.get(f'/evaluation/api/runs/{rid}/results/0/evidence').json()
     assert stored['execution']['trace_complete'] == (scenario != 'absent')
-    assert bool(received) == (mixed_receipts or scenario in ('success', 'unrelated', 'long_complete_receipt',
-                                                           'recheck', 'recheck_missing_input'))
+    assert bool(received) == (mixed_receipts or recovered_routing or scenario in (
+        'success', 'unrelated', 'long_complete_receipt', 'recheck', 'recheck_missing_input'))
+    if recovered_routing:
+        denied, success = received[0]['execution_evidence']['receipts']
+        assert denied['routing_denied'] and denied['input'] and denied['id']
+        assert 'output' not in denied
+        assert json.loads(success['output'])['records'] == [{'count': 2}]
+        assert 'only a stored value is acceptable' in stored['execution']['receipts'][0]['output']
     if mixed_receipts:
         scoring_evidence = received[0]['execution_evidence']
         assert scoring_evidence['truncated_receipt_count'] == 1

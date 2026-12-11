@@ -158,11 +158,15 @@ class Judge:
             if revised:
                 receipts = evidence.get('receipts', [])
                 complete = [receipt for receipt in receipts if not receipt.get('truncated')]
+                # Routing decisions record an attempted read, without establishing business facts.
+                judge_receipts = [
+                    {key: value for key, value in receipt.items() if key != 'output'}
+                    if receipt.get('routing_denied') else receipt
+                    for receipt in complete
+                ]
+                user['execution_evidence'] = {**evidence, 'receipts': judge_receipts}
                 if len(complete) != len(receipts):
-                    user['execution_evidence'] = {
-                        **evidence, 'receipts': complete,
-                        'truncated_receipt_count': len(receipts) - len(complete),
-                    }
+                    user['execution_evidence']['truncated_receipt_count'] = len(receipts) - len(complete)
                 if not execution_only:
                     system += '对非截断回答，必须同时返回 verdict 和 execution。'
                 system += 'receipt_ids 使用回执的 id 字段。'
@@ -176,10 +180,9 @@ class Judge:
                            '不能用脚本代替业务回执，也不能把仅因目标字段未存储而正确得出的结论判为依据不足。')
             if revised and any(receipt.get('routing_denied') for receipt in user['execution_evidence'].get('receipts', [])):
                 schema['properties']['execution']['properties']['status']['enum'].append('routing_blocked')
-                system += ('若回执包含 routing_denied，判断被拦的查询是否是完成原题所必需的，'
-                           '其范围是否与原题一致，以及其他成功回执是否已能满足需要。'
-                           '只有确认必要且无其他成功回执能提供该事实时返回 routing_blocked，引用被拦回执并指出缺失事实。'
-                           '无关查询被跳过时按通常规则核验。')
+                system += ('先用成功回执和推导核对结论。routing_denied 只记录未执行的查询。'
+                           '只有原题所需事实仍缺失，且被拦查询范围与原题一致并且能提供该事实时，'
+                           '才返回 routing_blocked，引用被拦回执并指出缺失事实。')
         response=self.http.json('POST',current['url'],'/chat/completions',token=current['key'],
             json={'model':profile['model'],'messages':[{'role':'system','content':system},
                   {'role':'user','content':json.dumps(user,ensure_ascii=False)}],
