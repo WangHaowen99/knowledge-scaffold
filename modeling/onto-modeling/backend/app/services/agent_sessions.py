@@ -502,7 +502,9 @@ class Session:
 
     async def _push_suggestions(self, generation: int) -> None:
         record = await asyncio.to_thread(turns.suggestions_record, self)
-        if generation != self.suggestions_generation or self.discarded or self.run_id or self.finishing:
+        if generation != self.suggestions_generation:
+            return
+        if self.discarded or self.run_id or self.finishing:
             return
         # 算的这一会儿又开始跑了：不推旧的那份（开始跑时已经推过空的）
         if record is not None and not (self.state == "running" and not self.pending_permissions):
