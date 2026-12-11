@@ -71,6 +71,36 @@ def _line(item: dict) -> str:
     return f"{message}（{where}）" if where else message
 
 
+def script_repair_targets(text: str) -> list[str]:
+    """Recognize the existing publish handoff only when every finding targets a script."""
+    if not text.lstrip().startswith(("发布前的知识包结构检查没通过，请逐条修正：", "发布检查发现 ")):
+        return []
+    findings = [line for line in text.splitlines() if line.startswith("- ")]
+    if not findings or len(findings) > PROMPT_LIMIT:
+        return []
+    targets = []
+    for line in findings:
+        paths = re.findall(r"ontology/scripts/[\w-]+\.py(?=[\s：:（）()`]|$)", line)
+        if len(paths) != 1:
+            return []
+        if paths[0] not in targets:
+            targets.append(paths[0])
+    return targets
+
+
+def script_repair_hint(text: str) -> str:
+    targets = script_repair_targets(text)
+    if not targets:
+        return ""
+    return ("本轮处理发布检查点名的脚本：" + "、".join(targets) +
+            "。读取当前 .claude/commands/ontology-codegen.md 的脚本修复规程，按 mode=fix 处理已有脚本，"
+            "不要继续上一轮场景模拟或重新扫描全部脚本。先实际读取源码、描述符和已有用例，再运行 "
+            "script_verify.py run 定位失败项；依据操作定义修复，每个成功分支的字段和类型都须符合输出契约。"
+            "不能删除声明字段、填造编号、削弱用例或手工修改验证回执来绕过检查。修改后重新运行全部用例，"
+            "确认 failed=0 且 recorded=true，再核对发布检查；未通过时明确保留失败原因，不宣称修复完成。"
+            "通过真实工具调用完成读、改、验，描述准备动作或输出工具调用标记不算执行。")
+
+
 def fix_prompt(findings: list[dict]) -> str:
     """交给助手修的话：发布检查查出的问题不限这一步写的内容，要业务判断的问用户。"""
     lines = [f"- {_line(item)}" for item in findings[:PROMPT_LIMIT]]

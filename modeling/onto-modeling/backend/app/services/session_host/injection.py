@@ -244,6 +244,9 @@ def build_context(
         text = plugin if session_start or digest != last_injected else ""
         return InjectionResult(text=text, digest=digest, stage_hint=text)
     reconcile = reconciliation_hint(user_text)
+    from ..publish import readiness
+
+    publish_repair = readiness.script_repair_hint(user_text)
     hint = stage_hint(project_root)
     hints = (command_scope_hint(project_root), goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
              decisions_hint(project_root), changeset_hint(project_root), handover_hint(project_root, conversation_id))
@@ -252,7 +255,8 @@ def build_context(
     stage_part = ""
     if hint is not None or goal:
         parts = [hint] if hint is not None else []
-        if hint is not None and not reconcile:
+        directed_repair = reconcile or publish_repair
+        if hint is not None and not directed_repair:
             next_steps = next_step_hint(project_root)
             if next_steps:
                 parts.append(next_steps)
@@ -266,7 +270,8 @@ def build_context(
     autobuild = autobuild_hint(project_root, conversation_id)
     materials = material_hint(project_root, user_text)
     repair = report_repair_hint(project_root)
-    text = "\n\n".join(part for part in (stage_part, autobuild, materials, rules, reconcile, repair) if part)
+    parts = (stage_part, autobuild, materials, rules, reconcile, repair, publish_repair)
+    text = "\n\n".join(part for part in parts if part)
     return InjectionResult(text=text, digest=digest, stage_hint=stage_part, prompt_hint=rules)
 
 

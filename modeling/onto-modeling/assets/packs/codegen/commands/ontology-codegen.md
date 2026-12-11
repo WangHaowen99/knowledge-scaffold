@@ -63,6 +63,17 @@ consumer 只按 operation 调用脚本：选中哪个 operation，就执行绑�
 **If $ARGUMENTS provided:**
 页面「代码生成与求解」发来的参数是 `键=值` 形式（值是 JSON）：`operations=["逻辑1", …]` 等同按空格列出这些 operation；`script=<脚本名> mode=fix` 按这个脚本最近的契约检查与沙箱验证结果修复它，`mode=descriptor` 只重新生成描述符（`python3 .claude/scripts/script_descriptor.py render ontology`），`mode=regenerate` 按它绑定的 operation 重新生成。
 
+发布检查点名已有脚本时，也按 `mode=fix` 处理：
+
+1. 读取点名脚本、描述符和已有验证用例，核对关联 operation 的规则；不重新扫描或生成无关脚本。
+2. 实际运行 `script_verify.py run`，逐项读取失败原因，修正源码后再验证，不能停在描述准备执行的动作。
+3. 每个 `expect=success` 分支，包括资料不足、资料冲突和缺少可选编号时，都必须输出声明的全部字段及对应类型。
+   声明 `string` 的字段不能输出 `null`，声明 `array` 的字段不能输出 `null`；删掉字段也会因缺少声明字段而失败。
+   按操作定义表达“没有结果”：允许空值时使用对应类型的空值，并在结论与步骤中说明原因，不能填造编号或把未计算说成通过。
+   需要补全输入时按原操作定义返回参数错误，不能把错误用例改成成功或放宽验证器。
+4. 源码修正后重新生成描述符，运行完整用例，只有 `failed=0` 且 `recorded=true` 才算验证通过。
+   最后运行包含脚本的规则检查并核对发布检查；未通过则明确报告剩余问题，不手工改验证回执。
+
 按空格切分，每段是一个 operation 名；逐项 resolve 到 `ontology/operation/{operation}.md`，缺失文件给警告并跳过。旧的 `operation名:步骤区间` 片段写法不再支持：提示"片段不再单独生成脚本，请把这几步拆成子操作后再生成"，并跳过该项。
 
 再把每个目标换算成实际要写的脚本：

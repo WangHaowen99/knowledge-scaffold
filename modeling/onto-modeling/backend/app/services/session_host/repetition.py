@@ -221,6 +221,30 @@ def _fragment_cycle(text: str) -> bool:
     return False
 
 
+def malformed_tool_output(event: dict) -> bool:
+    """A trailing broken invocation is prose, never an executable tool call."""
+    if event.get("type") != "assistant_message":
+        return False
+    if event.get("subagent") or event.get("parent_tool_use_id"):
+        return False
+    blocks = event.get("blocks") or []
+    if any(block.get("kind") == "tool_use" for block in blocks):
+        return False
+    for block in blocks:
+        if block.get("kind") != "text":
+            continue
+        text = str(block.get("text") or "").rstrip()
+        if not re.search(r"</parameter>\s*</invoke>\s*$", text):
+            continue
+        fenced = False
+        for line in text.splitlines():
+            if _FENCE.match(line):
+                fenced = not fenced
+        if not fenced:
+            return True
+    return False
+
+
 class OutputRepetition:
     """Track text and thinking across messages, accounting for streamed replays."""
 
