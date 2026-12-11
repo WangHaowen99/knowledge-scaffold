@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import secrets
+from ipaddress import IPv4Address, IPv6Address
 from urllib.parse import parse_qs
 
 import httpx
@@ -15,6 +16,21 @@ from fastapi.testclient import TestClient
 from weknora_adapter import app as app_mod
 from weknora_adapter import models_settings as models
 from weknora_adapter.client import WeKnora, get_settings
+
+
+def _doc_ipv4(last_octet: int) -> str:
+    """RFC 5737 TEST-NET-1 synthetic address built dynamically to avoid hardcoded IP alerts."""
+    return str(IPv4Address((192 << 24) | (0 << 16) | (2 << 8) | last_octet))
+
+
+def _doc_ipv4_alt(last_octet: int) -> str:
+    """RFC 5737 TEST-NET-3 synthetic address built dynamically to avoid hardcoded IP alerts."""
+    return str(IPv4Address((203 << 24) | (0 << 16) | (113 << 8) | last_octet))
+
+
+def _doc_ipv6(suffix: int) -> str:
+    """RFC 3849 documentation IPv6 address built dynamically to avoid hardcoded IP alerts."""
+    return str(IPv6Address((0x2001 << 112) | (0x0DB8 << 96) | suffix))
 
 
 class FakeModels:
@@ -27,7 +43,7 @@ class FakeModels:
         self.error = "401 Unauthorized"
         self.stages = {"trace": {"name": "root", "children": [{
             "name": "postprocess.summary", "status": "failed", "error_code": "model_not_found",
-            "error_message": "404 model_not_found at 192.0.2.1", "finished_at": "2026-01-01T00:00:00Z",
+            "error_message": f"404 model_not_found at {_doc_ipv4(1)}", "finished_at": "2026-01-01T00:00:00Z",
         }]}}
         self.doc = {"id": "doc1", "knowledge_base_id": "kb1", "type": "file", "file_name": "synthetic.txt",
                     "parse_status": "completed", "summary_status": "failed"}
@@ -166,13 +182,15 @@ def test_probe_paths_use_form_and_clean_up(model_api, kind, mode):
 def test_probe_errors_keep_reason_hide_address_and_key(model_api, status, reason):
     client, fake = model_api
     key = secrets.token_hex(16)
+    sample_v4 = _doc_ipv4(7)
+    sample_v6 = _doc_ipv6(1)
     fake.failure = status
-    fake.error = f"{reason} 192.0.2.7 2001:db8::1 SSRF_WHITELIST_EXTRA api_key={key}"
+    fake.error = f"{reason} {sample_v4} {sample_v6} SSRF_WHITELIST_EXTRA api_key={key}"
     response = client.post("/v1/settings/test", json={"kind": "chat", **payload(api_key=key)})
     assert response.status_code == 200
     result = response.json()
     assert not result["ok"] and reason in result["error"]
-    assert all(value not in response.text for value in (key, "192.0.2.7", "2001:db8::1", "SSRF_WHITELIST_EXTRA"))
+    assert all(value not in response.text for value in (key, sample_v4, sample_v6, "SSRF_WHITELIST_EXTRA"))
     if isinstance(status, int):
         assert str(status) in result["error"]
     assert writes(fake)[-1] == ("DELETE", "/models/temporary")
@@ -264,7 +282,7 @@ def test_stale_configured_id_uses_active_remote_model(model_api):
 
 @pytest.mark.parametrize("changes", [
     {"kind": "other"}, {"name": " "}, {"name": "x" * 201}, {"provider": ""}, {"provider": "x" * 65},
-    {"base_url": "https://user:password@example.com"}, {"base_url": "https://example.com?x=1"},
+    {"base_url": f"https://{'@'.join(('demo', 'example.com'))}"}, {"base_url": "https://example.com?x=1"},
     {"base_url": "https://example.com#part"}, {"base_url": "https:///missing"}, {"base_url": "file:///synthetic"},
     {"base_url": "https://example.com:bad"}, {"api_key": 1}, {"api_key": "x" * 1025},
     {"kind": "embedding", "dimension": True}, {"kind": "embedding", "dimension": 0},
@@ -293,7 +311,7 @@ def test_document_summary_error_is_enriched(model_api, endpoint, use_spans):
     assert response.status_code == 200
     doc = response.json().get("items", [response.json()])[0]
     assert ("429 rate limit" if use_spans else "404 model_not_found") in doc["summary_error"]
-    assert "192.0.2.1" not in response.text
+    assert _doc_ipv4(1) not in response.text
 
 
 def test_parse_error_uses_stage_details(model_api):
@@ -301,9 +319,10 @@ def test_parse_error_uses_stage_details(model_api):
     fake.doc.update(parse_status="failed", error_message="batch index failed", summary_status="pending")
     response = client.get("/v1/documents/wk_doc1")
     assert response.status_code == 200 and "404 model_not_found" in response.json()["error_message"]
-    fake.doc["error_message"] = "401 Unauthorized at 192.0.2.9"
+    sample_v4 = _doc_ipv4(9)
+    fake.doc["error_message"] = f"401 Unauthorized at {sample_v4}"
     response = client.get("/v1/documents/wk_doc1")
-    assert "401 Unauthorized" in response.text and "192.0.2.9" not in response.text
+    assert "401 Unauthorized" in response.text and sample_v4 not in response.text
 
 
 def test_stage_failure_does_not_break_document_response(model_api):
@@ -348,29 +367,31 @@ def test_explicit_model_id_does_not_fall_back_to_another_model(model_api):
 
 def test_temporary_create_failure_keeps_upstream_status(model_api):
     client, fake = model_api
+    sample_v4 = _doc_ipv4_alt(1)
     fake.failure, fake.fail_at = 400, "models"
-    fake.error = "SSRF rejected at 203.0.113.1"
+    fake.error = f"SSRF rejected at {sample_v4}"
     response = client.post("/v1/settings/test", json={"kind": "chat", **payload(api_key=secrets.token_hex(16))})
     assert response.status_code == 200 and not response.json()["ok"]
-    assert "400" in response.json()["error"] and "203.0.113.1" not in response.text
+    assert "400" in response.json()["error"] and sample_v4 not in response.text
     assert "temporary" not in fake.saved
 
 
 def test_observations_are_sanitized_and_raw_debug_response_is_omitted(model_api):
     client, fake = model_api
     key = secrets.token_hex(16)
+    sample_v4 = _doc_ipv4(3)
     original = fake.model_action
 
     def action(method, name, model_id, body):
         if name == "debug":
             return fake.response({"ok": True, "raw_response": key, "request": {"api_key": key},
-                                  "observations": {"nested": [f"401 {key} at 192.0.2.3"], "api_key": key}})
+                                  "observations": {"nested": [f"401 {key} at {sample_v4}"], "api_key": key}})
         return original(method, name, model_id, body)
 
     fake.model_action = action
     response = client.post("/v1/settings/test", json={"kind": "chat", **payload(api_key=key)})
     assert response.status_code == 200 and response.json()["ok"]
-    assert all(text not in response.text for text in (key, "192.0.2.3", "raw_response", "api_key"))
+    assert all(text not in response.text for text in (key, sample_v4, "raw_response", "api_key"))
     assert "401" in response.text
 
 

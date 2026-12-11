@@ -102,17 +102,21 @@ def validate(kind: str, payload: object) -> dict:
         raise ProviderError(400, "bad_request", "kind 必须是 chat 或 embedding")
     if not isinstance(payload, dict):
         raise ProviderError(400, "bad_request", "模型设置必须是对象")
-    values = {}
-    for field, limit, default in (
-        ("name", 200, ""), ("base_url", 512, ""), ("provider", 64, "generic"),
-        ("api_key", 1024, ""), ("model_id", 200, ""),
-    ):
-        values[field] = _text(payload, field, limit, default)
-    if not values["name"] or not values["provider"]:
+    name = _text(payload, "name", 200, "")
+    base_url = _text(payload, "base_url", 512, "")
+    provider = _text(payload, "provider", 64, "generic")
+    _text(payload, "api_key", 1024, "")
+    model_id = _text(payload, "model_id", 200, "")
+    if not name or not provider:
         raise ProviderError(400, "bad_request", "name 和 provider 不能为空")
-    values["base_url"] = _base_url(values["base_url"])
-    # Keep credentials verbatim: whitespace can be significant to a provider.
-    values["api_key"] = payload.get("api_key", "")
+    values = {
+        "name": name,
+        "base_url": _base_url(base_url),
+        "provider": provider,
+        # Keep credentials verbatim: whitespace can be significant to a provider.
+        "api_key": payload.get("api_key", ""),
+        "model_id": model_id,
+    }
     if kind == "embedding":
         dimension = payload.get("dimension")
         if type(dimension) is not int or not 1 <= dimension <= 65536:
@@ -185,7 +189,7 @@ def _model_body(kind: str, values: dict, current: dict | None = None, *, create:
 def _unchanged(kind: str, values: dict, current: dict) -> bool:
     view = _view(current, kind)
     fields = ["name", "base_url", "provider"] + (["dimension"] if kind == "embedding" else [])
-    return all(values[field] == view[field] for field in fields)
+    return all(values.get(field) == view.get(field) for field in fields)
 
 
 async def _debug(client: WeKnora, model_id: str, kind: str) -> dict:
