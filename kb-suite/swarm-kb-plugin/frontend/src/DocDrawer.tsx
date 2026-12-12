@@ -8,7 +8,7 @@ import { locate } from './evidence';
 import { releaseFile } from './fileStore';
 import { canLocate, focusView, linesOf, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy, typeTag } from './format';
-import { declaredActions, declaredViews, has, nativeConfig, offers, useKbScope } from './backend';
+import { declaredActions, declaredViews, has, offers, useKbScope } from './backend';
 import { docTabs, type DocView } from './docTabs';
 import { rpc } from './rpc';
 import { usePolling } from './usePolling';
@@ -331,9 +331,6 @@ export default function DocDrawer({
 
   const completed = doc?.parse_status === 'completed';
   const variantText = textOf(useViewContent(contentVariant, docId, view === 'content' && completed))?.text ?? null;
-  // question generation is a knowledge base setting (kb-service); with it off a regeneration would do nothing
-  const kbConfig = scope?.kb && nativeConfig(scope.kb) ? scope.kb.config : null;
-  const questionsOff = Boolean(kbConfig && (!kbConfig.questions?.enabled || kbConfig.indexing?.rag_enabled === false));
 
   useEffect(() => {
     if (view !== 'content' || !completed || content !== null) return;
@@ -510,8 +507,7 @@ export default function DocDrawer({
           {completed && can('questions') ? (
             <button
               className="icon-btn"
-              title={questionsOff ? '知识库没有开启生成问题' : '重新生成问题'}
-              disabled={questionsOff}
+              title="重新生成问题"
               onClick={() => void act('docs.questions_regenerate', '已排队生成问题')}
             >
               <MessageSquareText size={15} />
@@ -623,8 +619,6 @@ export default function DocDrawer({
           <Button
             size="sm"
             icon={<MessageSquareText size={13} />}
-            disabled={questionsOff}
-            title={questionsOff ? '知识库没有开启生成问题' : undefined}
             onClick={() => void act('docs.questions_regenerate', '已排队生成问题')}
           >
             重新生成问题

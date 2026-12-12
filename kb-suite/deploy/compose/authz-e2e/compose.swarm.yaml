@@ -63,9 +63,7 @@ services:
     volumes:
       - swarm-home:/root/.jiuwenswarm
       - ${E2E_PLUGINS_DIR:?set E2E_PLUGINS_DIR}/kb-manager:/root/.jiuwenswarm/application_plugins/kb-manager:ro
-      - ${E2E_PLUGINS_DIR}/da-analyst:/root/.jiuwenswarm/application_plugins/da-analyst:ro
       - ${E2E_PLUGINS_DIR}/kb-manager:/root/.jiuwenswarm/domain/application_plugins/kb-manager:ro
-      - ${E2E_PLUGINS_DIR}/da-analyst:/root/.jiuwenswarm/domain/application_plugins/da-analyst:ro
     depends_on:
       - kb-gateway
       - kb-auth

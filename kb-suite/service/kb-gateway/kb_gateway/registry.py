@@ -234,8 +234,8 @@ class Registry:
         self.default = next(b for b in backends if b.config.default)
         # longest prefix first so "da2_" is not taken for "da_"
         self._prefixed = sorted((b for b in backends if b.config.id_prefix), key=lambda b: -len(b.config.id_prefix))
-        # owner of ids without a known prefix; with none configured the default answers (its adapter says 404)
-        self._unprefixed = next((b for b in backends if not b.config.id_prefix), self.default)
+        # A removed backend's unprefixed ids must never be sent to another backend.
+        self._unprefixed = next((b for b in backends if not b.config.id_prefix), None)
         self._task: asyncio.Task | None = None
         # called with each backend that has just become reachable (its first answer, or back after an outage)
         self.on_ready: list[Callable[[Backend], Awaitable[None]]] = []
@@ -254,7 +254,9 @@ class Registry:
         for backend in self._prefixed:
             if backend.owns(item_id):
                 return backend
-        return self._unprefixed
+        if self._unprefixed is not None:
+            return self._unprefixed
+        raise UpstreamError(404, "not_found", "没有这个知识资源")
 
     def get(self, backend_id: str | None) -> Backend:
         if not backend_id:

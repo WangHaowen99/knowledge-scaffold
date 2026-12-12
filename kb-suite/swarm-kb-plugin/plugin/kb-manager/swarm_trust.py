@@ -12,19 +12,14 @@ changes: no token, the service key alone, as before. A Swarm that refuses to
 sign (the plugin was disabled by an administrator, the principal is not valid)
 raises ``TrustRefused``; the plugin must not fall back to its service key then.
 
-The plugin directories are deployed separately, so this file is copied into
-each of them; ``swarm-kb-plugin/tests/test_swarm_trust.py`` checks the copies
-are identical.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import logging
 import os
-import re
 import time
 from urllib.parse import urljoin
 from collections import OrderedDict
@@ -42,7 +37,6 @@ REFRESH_EARLY_S = 60.0
 CACHE_LIMIT = 256
 # after "no token endpoint here" (trust off, unpatched Swarm) the endpoint is asked again this much later
 UNAVAILABLE_RETRY_S = 60.0
-_DIR_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class TrustRefused(Exception):
@@ -82,13 +76,6 @@ def claims_of(token: str) -> dict[str, Any]:
     except ValueError:
         return {}
     return data if isinstance(data, dict) else {}
-
-
-def dir_name(user_id: str) -> str:
-    """A directory name for a user id: the id itself when it is a plain name, otherwise a hash of it."""
-    if _DIR_NAME.match(user_id or "") and user_id not in (".", ".."):
-        return user_id
-    return "u-" + hashlib.sha256((user_id or "").encode("utf-8")).hexdigest()[:24]
 
 
 def trust_url() -> str:

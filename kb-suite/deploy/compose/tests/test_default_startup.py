@@ -35,6 +35,12 @@ SHELL_SUBSTITUTES = r"""
 docker() {
   printf '%s\t' "$@" >>"$TEST_TRACE"
   printf '\n' >>"$TEST_TRACE"
+  if [ "$1" = ps ] && [ "${TEST_OLD_BACKEND:-0}" = 1 ]; then
+    if [ "$4" = label=com.docker.compose.project=synthetic-startup ]; then
+      printf '%s\n' "synthetic-${6##*=}"
+    fi
+    return 0
+  fi
   if [ "$1" = image ] && [ "$2" = inspect ]; then
     if [ "$TEST_MISSING_ADAPTER" = 1 ] && [ "$3" = kb-suite/ojw-knora-adapter:dev ] && [ ! -f "$TEST_BUILT" ]; then
       return 1
@@ -225,3 +231,39 @@ def test_full_build_includes_ojw_service(startup):
     assert result.returncode == 0, result.stderr
     command_position(calls, "build", "kb-suite/ojw-knora:dev")
     assert any(call[0] == "git" and " fetch " in call[1] for call in calls)
+
+
+def test_bootstrap_keeps_existing_keys_and_initializes_fresh_deployment(startup, tmp_path):
+    keys = tmp_path / "settings" / "keys.env"
+    previous = keys.read_text(encoding="utf-8").splitlines()
+    for initial in (previous, []):
+        keys.write_text("\n".join(initial) + "\n", encoding="utf-8")
+        result, calls = startup("bootstrap")
+        assert result.returncode == 0, result.stderr
+        assert not any(call[0] == "compose" for call in calls)
+        generated = keys.read_text(encoding="utf-8").splitlines()
+        values = dict(line.split("=", 1) for line in generated if line)
+        assert set(values) == {"KBS_PLUGIN_KEY", "KBS_MCP_KEY", "KBS_DA_KEY"}
+        assert all(values.values())
+        assert set(initial).issubset(generated)
+        result, _ = startup("bootstrap")
+        assert result.returncode == 0
+        assert keys.read_text(encoding="utf-8").splitlines() == generated
+
+
+def test_upgrade_removes_only_retired_project_containers(startup):
+    result, calls = startup(TEST_OLD_BACKEND="1")
+    assert result.returncode == 0, result.stderr
+    removed = [call[1:-1] for call in calls if call[0] == "rm"]
+    retired = {"kbs-api", "kbs-worker", "kbs-postgres", "kbs-docreader"}
+    assert sorted(removed) == sorted([["-f", "synthetic-" + service] for service in retired])
+    assert not any("volume" in call or "--remove-orphans" in call for call in calls)
+    assert not any(call[0] == "compose" and retired.intersection(call) for call in calls)
+    edge = command_position(calls, "compose", "up", "edge")
+    assert all(index > edge for index, call in enumerate(calls) if call[0] == "rm")
+
+
+def test_failed_replacement_keeps_retired_containers(startup):
+    result, calls = startup(TEST_OLD_BACKEND="1", TEST_FAIL_OJW="1")
+    assert result.returncode != 0
+    assert not any(call[0] == "rm" for call in calls)

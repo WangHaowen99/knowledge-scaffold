@@ -11,14 +11,9 @@ RUN pip install --no-cache-dir \
       "fastapi>=0.115,<1.0" "uvicorn[standard]>=0.30,<1.0" "httpx>=0.27,<1.0" \
       "pydantic-settings>=2.2,<3" "python-multipart>=0.0.9" "asyncpg>=0.29,<0.31"
 
-# Build with: docker build --build-context provider-kit=<kb-suite>/service/provider-kit \
-#   --build-context kb-service=<kb-suite>/service/kb-service <kb-suite>/service/da-kb-adapter
-# From kb-service only modules that need nothing beyond the standard library are used
-# (text_structure, chunking, wiki.links), so it goes in without dependencies.
+# Build with: docker build --build-context provider-kit=../provider-kit .
 COPY --from=provider-kit . /opt/src/provider-kit
-COPY --from=kb-service pyproject.toml /opt/src/kb-service/pyproject.toml
-COPY --from=kb-service kb_service /opt/src/kb-service/kb_service
-RUN pip install --no-cache-dir --no-deps /opt/src/provider-kit /opt/src/kb-service && rm -rf /opt/src
+RUN pip install --no-cache-dir --no-deps /opt/src/provider-kit && rm -rf /opt/src
 
 COPY pyproject.toml ./
 COPY da_kb_adapter ./da_kb_adapter

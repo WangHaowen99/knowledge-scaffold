@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import DocDrawer from './DocDrawer';
 import type { Focus } from './preview';
 import { WikiPageDrawer } from './WikiTab';
-import { has, nativeConfig } from './backend';
+import { has } from './backend';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, statusOf, typeTag } from './format';
 import { ancestors, countSubfolders, folderName, relativeFolder, type FolderNode } from './folders';
 import {
@@ -41,10 +41,9 @@ export function TypeTag({ type }: { type: string }) {
   return <span className={`type-tag type-${kind}`}>{type.toUpperCase().slice(0, 4)}</span>;
 }
 
-/** Question generation and Wiki switches: kb-service's own config, or the ones another backend's config names. */
+/** Feature switches declared in the selected knowledge base's configuration. */
 function switchesOf(kb: KnowledgeBase): PipelineSwitches {
-  if (nativeConfig(kb)) return { questions: kb.config.questions.enabled, wiki: kb.config.wiki.enabled };
-  const config = (kb.config ?? {}) as unknown as Record<string, unknown>;
+  const config = kb.config ?? {};
   const flag = (key: string) => (typeof config[key] === 'boolean' ? (config[key] as boolean) : undefined);
   return { questions: flag('questions_enabled'), wiki: flag('wiki_enabled') ?? (has(kb, 'wiki.read') ? undefined : false) };
 }

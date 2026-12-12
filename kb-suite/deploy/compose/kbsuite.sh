@@ -2,8 +2,7 @@
 # Manage the kb-suite stack with Docker Compose.
 #
 #   ./kbsuite.sh            start WorkSwarm with WeKnora and OJW-Knora; build missing OJW images automatically
-#   ./kbsuite.sh build      build kb-service, kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
-#   ./kbsuite.sh build-kbs         kb-service image only
+#   ./kbsuite.sh build      build kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
 #   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
@@ -36,14 +35,13 @@
 # knowledge service and its schema) and OJW-Knora, fetched from the remote repositories sources.sh lists;
 # no local clone is needed. DA-java also fetches agent-core-java and agent-runtime-java, which are not on a
 # Maven repository yet; build-swarm-dev fetches jiuwenswarm. Used as released: the WeKnora images
-# (wechatopenai/weknora-app, weknora-docreader; WEKNORA_VERSION, default latest; the docreader image
-# also parses for kb-service) and Swarm from PyPI (workswarm==SWARM_TAG).
+# (wechatopenai/weknora-app, weknora-docreader; WEKNORA_VERSION, default latest) and Swarm from PyPI (workswarm==SWARM_TAG).
 #
 # KBS_PROJECT (default kb-suite) and the *_PORT variables in compose.yaml run a
 # second stack next to the first; give it its own KBS_SECRETS_DIR as well.
 #
 # Secrets live in $KBS_SECRETS_DIR (default ~/.config/kb-suite), never in git:
-#   secrets.env  KBS_PG_PASSWORD, KBS_LLM_BASE_URL, KBS_LLM_API_KEY, KBS_RERANK_URL,
+#   secrets.env  KBS_LLM_BASE_URL, KBS_LLM_API_KEY, KBS_RERANK_URL,
 #                SWARM_API_BASE, SWARM_API_KEY, DA_ENGINE_SECRET; for profile onto also KBS_ANTHROPIC_BASE_URL,
 #                KBS_ANTHROPIC_AUTH_TOKEN, KBS_ANTHROPIC_MODEL (onto-modeling's stable engine) and optionally
 #                KBS_ONTO_LLM_MODEL, KBS_CONSUMER_LLM_MODEL, KBS_EVAL_JUDGE_MODEL (all default qwen-plus)
@@ -63,7 +61,6 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 export KBS_SECRETS_DIR="${KBS_SECRETS_DIR:-$HOME/.config/kb-suite}"
 SECRETS="$KBS_SECRETS_DIR/secrets.env"
-KEYS="$KBS_SECRETS_DIR/keys.env"
 
 PROJECT="${KBS_PROJECT:-kb-suite}"
 export KBS_PROJECT="$PROJECT"
@@ -86,11 +83,14 @@ compose_all() { compose --profile weknora --profile da-platform --profile ojw --
 
 # gen_env FILE VAR... : add a random value for each VAR not yet in FILE (mode 600)
 gen_env() {
-  local file="$KBS_SECRETS_DIR/$1" var
+  local file="$KBS_SECRETS_DIR/$1" var value
   shift
-  touch "$file" && chmod 600 "$file"
+  (umask 077 && touch "$file") && chmod 600 "$file"
   for var in "$@"; do
-    grep -q "^$var=" "$file" || echo "$var=$(openssl rand -hex 16)" >>"$file"
+    if ! grep -q "^$var=." "$file"; then
+      value="$(openssl rand -hex 16)"
+      printf '%s=%s\n' "$var" "$value" >>"$file"
+    fi
   done
 }
 
@@ -191,33 +191,37 @@ wait_healthy() {
 }
 
 build_plugin() {
-  # 一份前端工程出两个插件页面：kb-manager（知识库管理）和 da-analyst（知识求索）。
   # 产物连同插件后端一起放到 $KB_PLUGINS_SRC（默认仓库里的 plugin 目录），swarm 从那里只读挂载；
   # 线上用发布快照目录、测试栈用自己的目录，重建一边的页面不会改到另一边。
-  local repo="$ROOT/swarm-kb-plugin/plugin" out="${KB_PLUGINS_SRC:-$ROOT/swarm-kb-plugin/plugin}" p
+  local repo="$ROOT/swarm-kb-plugin/plugin" out="${KB_PLUGINS_SRC:-$ROOT/swarm-kb-plugin/plugin}"
   case "$out" in /*) ;; *) out="$HERE/$out" ;; esac
   mkdir -p "$out"
   out="$(cd "$out" && pwd)"
   if [ "$out" != "$repo" ]; then
-    for p in kb-manager da-analyst; do
-      mkdir -p "$out/$p"
-      # extension.py plus the modules it loads from its own directory (swarm_trust.py)
-      cp "$repo/$p/"*.py "$repo/$p/extension.yaml" "$out/$p/"
-    done
+    mkdir -p "$out/kb-manager"
+    cp "$repo/kb-manager/"*.py "$repo/kb-manager/extension.yaml" "$out/kb-manager/"
   fi
   docker run --rm -v "$ROOT/swarm-kb-plugin:/src:ro" -v "$out:/out" docker.1ms.run/library/node:22-slim sh -c "
     mkdir -p /work && tar -C /src/frontend --exclude=node_modules --exclude=dist -cf - . | tar -C /work -xf - && cd /work &&
     npm ci --registry=https://registry.npmmirror.com --no-audit --no-fund --loglevel=error &&
     npx tsc --noEmit &&
-    KB_APP=kb npx vite build --outDir /out/kb-manager/frontend/dist --emptyOutDir &&
-    KB_APP=da npx vite build --outDir /out/da-analyst/frontend/dist --emptyOutDir &&
-    chown -R $(id -u):$(id -g) /out/kb-manager /out/da-analyst"
+    npx vite build --outDir /out/kb-manager/frontend/dist --emptyOutDir &&
+    chown -R $(id -u):$(id -g) /out/kb-manager"
 }
 
 bootstrap() {
-  touch "$KEYS" && chmod 600 "$KEYS"
-  compose run --rm --no-deps --user "$(id -u):$(id -g)" -v "$KBS_SECRETS_DIR:/secrets" kbs-api \
-    python -m kb_service.cli bootstrap --tenant "${DA_TENANT_ID:-default}" --out /secrets/keys.env
+  gen_env keys.env KBS_PLUGIN_KEY KBS_MCP_KEY KBS_DA_KEY
+}
+
+# Only the retired services in this Compose project are removed on upgrade.
+# Leave named volumes and other profiles alone.
+retire_old_backend() {
+  local service id ids
+  for service in kbs-api kbs-worker kbs-docreader kbs-postgres; do
+    ids="$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" \
+      --filter "label=com.docker.compose.service=$service")"
+    for id in $ids; do docker rm -f "$id" >/dev/null; done
+  done
 }
 
 cmd="${1:-up}"
@@ -307,7 +311,7 @@ build_gateway() {
   local adapter
   for adapter in weknora-adapter da-kb-adapter ojw-knora-adapter; do
     docker build -t kb-suite/"$adapter":"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
-      --build-context kb-service="$ROOT/service/kb-service" "$ROOT/service/$adapter"
+      "$ROOT/service/$adapter"
   done
 }
 
@@ -412,7 +416,7 @@ build_ojw() {
     --label "org.opencontainers.image.revision=$commit" \
     --label "kb-suite.ojw-commit=$commit" "$HERE/ojw"
   docker build -t kb-suite/ojw-knora-adapter:"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
-    --build-context kb-service="$ROOT/service/kb-service" "$ROOT/service/ojw-knora-adapter"
+    "$ROOT/service/ojw-knora-adapter"
 }
 
 # Start the backend before recreating the gateway, so its first refresh discovers OJW.
@@ -450,7 +454,6 @@ up_ojw() {
 
 case "$cmd" in
   build)
-    docker build -t kb-suite/kb-service:"${KBS_TAG:-dev}" "$ROOT/service/kb-service"
     build_gateway
     build_ojw
     build_auth
@@ -460,16 +463,13 @@ case "$cmd" in
       *) build_swarm_dev ;;
     esac
     ;;
-  build-kbs) docker build -t kb-suite/kb-service:"${KBS_TAG:-dev}" "$ROOT/service/kb-service" ;;
   build-plugin) build_plugin ;;
   build-swarm) build_plugin; build_swarm ;;
   build-swarm-dev) build_plugin; build_swarm_dev ;;
   up)
     require_secrets
     require_trust
-    compose up -d kbs-postgres kbs-docreader kbs-api kbs-worker
-    wait_healthy kbs-api
-    if ! grep -q '^KBS_MCP_KEY=' "$KEYS" 2>/dev/null; then bootstrap; fi
+    bootstrap
     start_ojw
     # WeKnora is the default knowledge backend (gateway/backends.yaml); this also (re)starts kb-gateway
     up_weknora
@@ -485,6 +485,8 @@ case "$cmd" in
     # kb-gateway was recreated: restart Swarm's process so its MCP connection uses the new gateway.
     compose up -d --force-recreate swarm
     compose up -d edge
+    # Retire the old backend only after the replacement gateway and Swarm switched successfully.
+    retire_old_backend
     if ! docker image inspect kb-suite/deepanalyze-java:"${DA_TAG:-current}" >/dev/null 2>&1; then
       echo "DA image missing, skipped da-engine (run ./kbsuite.sh build-da)"
     elif [ ! -f "$HERE/da/build/knowledge-service.json" ]; then

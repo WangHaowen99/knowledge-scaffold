@@ -10,9 +10,9 @@ import pytest
 from test_adapter import adapter_client  # noqa: F401
 from test_mineru import MineruWeKnora
 
-from kb_service import media_check
-from kb_service.config import get_settings
-from kb_service.parsing import asr_client, mineru_client, video_client
+from kb_provider_kit import media_check
+from kb_provider_kit.media_config import get_settings
+from kb_provider_kit.parsing import asr_client, mineru_client, video_client
 from weknora_adapter import mineru as wk_mineru
 from weknora_adapter.media import ORIGINALS_DIR, SETTINGS_FILE, Media
 

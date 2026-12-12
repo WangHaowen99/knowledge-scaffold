@@ -2,7 +2,7 @@
 
 DA ships the knowledge-base tool contract split across two bundled specs:
 kb_search / expand / doc_grep / wiki_browse in tool-platform.engine.json and
-reprocess_document in knowledge-service.engine.json. kb-service implements
+reprocess_document in knowledge-service.engine.json. kb-gateway implements
 all five, so this merges them into one spec (taken verbatim from the DA
 source being deployed, so schemas and header parameters stay DA's own).
 

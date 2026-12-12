@@ -55,7 +55,7 @@ RpcError = forward.RpcError
 PLUGIN_ID = forward.PLUGIN_ID
 RPC_PREFIX = "plugin.kb_onto."
 WS_PATH = "/ws/plugins/kb-onto"
-# after kb-manager (20, "app:kb-manager") and before da-analyst (21): the host sorts by (position, nav_key)
+# After kb-manager (20, "app:kb-manager"): the host sorts by (position, nav_key).
 NAV_POSITION = 20
 MAX_SUBSCRIPTIONS = 32
 MAX_MESSAGE = 64 * 1024

@@ -121,7 +121,7 @@ swarm_e2e --profile da up -d kbs-redis da-engine   # 可选
 
 1. 知识库页：不同账号看到的库与 WeKnora 中的成员和共享一致；无权限的库打不开；只读账号上传被拒绝。
 2. 主对话里用「知识库问答」专家（MCP 连接器）提问：只检索到当前账号有权限的库。
-3. 知识求索页（DA）：DA 的工具调用按会话绑定的用户判定。
+3. 任务中选择 DeepAnalyze：DA 的工具调用按会话绑定的用户判定。
 4. 在权限控制面的访问记录里，这些请求带 `trace`（Swarm 追踪编号）和 `participant`（`plugin:kb-manager`、`mcp:kb-service`、`agent:deepanalyze` 等），点追踪编号可以筛出同一次提问的全部判定。
 
 只停 Swarm 入口时运行 `swarm_e2e stop swarm edge kb-auth da-engine kbs-redis`；kb-gateway 要回到不带委托令牌的配置时，用不带叠加文件的 `e2e up -d --no-deps kb-gateway` 重建。

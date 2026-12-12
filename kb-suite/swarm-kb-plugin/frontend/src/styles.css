@@ -1240,22 +1240,9 @@ button.wiki-failed-title:hover { color: var(--color-text-link); }
 }
 .seg-item:hover { border-color: var(--color-border-hover); }
 .seg-item-on, .seg-item-on:hover { border-color: var(--color-control-emphasis); box-shadow: inset 0 0 0 1px var(--color-control-emphasis); font-weight: 600; }
-.stepper {
-  display: flex; align-items: center; gap: 2px; height: 36px; padding-right: 6px;
-  border: 1px solid var(--color-border-default); border-radius: var(--radius-md); background: var(--color-surface-card);
-}
-.stepper:focus-within { border-color: var(--color-action-primary); }
-.stepper-input { flex: 1; min-width: 0; height: 100%; padding: 0 10px; border: 0; outline: 0; background: transparent; -moz-appearance: textfield; appearance: textfield; }
-.stepper-input::-webkit-outer-spin-button, .stepper-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.stepper .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.stepper .icon-btn:disabled:hover { background: transparent; color: var(--color-text-secondary); }
-
-.create-sections .tabs-pill { margin: 0; }
-.create-sections .tabs-pill .tab { padding: 5px 14px; }
 /* the opened sections make the dialog taller than the page: its body scrolls instead */
 .create-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
 .create-modal .modal-body { flex: 1; min-height: 0; overflow: auto; }
-.create-modal .create-more { max-height: none; overflow: visible; }
 
 .kb-danger { margin-top: 0; padding: 18px 22px; border-radius: var(--radius-xl); border-color: color-mix(in srgb, var(--color-feedback-danger) 30%, transparent); }
 .kb-danger .section-title { margin-bottom: 8px; }

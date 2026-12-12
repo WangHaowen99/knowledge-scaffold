@@ -1,5 +1,7 @@
 # 可信层：登录服务 + Swarm 补丁 + 知识网关授权
 
+> 历史架构决策。“知识求索”已下线，任务和知识库的使用入口见[当前说明](../workswarm-knowledge-retirement.md)。
+
 2026-11-30
 
 ## Context

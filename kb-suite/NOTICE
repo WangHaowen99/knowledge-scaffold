@@ -1,10 +1,8 @@
-kb-suite contains code and interface definitions ported from or derived from
-Tencent WeKnora (https://github.com/Tencent/WeKnora):
+kb-suite contains code derived from Tencent WeKnora
+(https://github.com/Tencent/WeKnora):
 
-- service/kb-service/proto/docreader.proto (copied)
-- service/kb-service/kb_service/chunking.py, locators.py, migrations/001_init.sql,
-  retrieval.py (logic ported from WeKnora's Go chunker, source locator,
-  ParadeDB schema and hybrid retrieval)
+- service/provider-kit/kb_provider_kit/chunking.py
+  (Markdown block parsing from the former WeKnora-derived chunker)
 
 Those portions are subject to the following notice:
 

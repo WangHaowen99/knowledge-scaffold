@@ -1,0 +1,56 @@
+"""Synthetic keys only; bootstrap never needs a backend or database."""
+
+from pathlib import Path
+
+import pytest
+
+from kb_gateway.cli import KEY_NAMES, bootstrap
+
+
+def read_keys(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines() if "=" in line)
+
+
+def test_bootstrap_is_idempotent_and_does_not_print_keys(tmp_path: Path, capsys) -> None:
+    output = tmp_path / "keys.env"
+    assert bootstrap(output) == 3
+    first = output.read_bytes()
+    keys = read_keys(output)
+    assert set(keys) == set(KEY_NAMES)
+    assert all(len(value) >= 32 for value in keys.values())
+    assert len(set(keys.values())) == 3
+    assert bootstrap(output) == 0
+    assert output.read_bytes() == first
+    assert capsys.readouterr().out == ""
+
+
+def test_bootstrap_preserves_existing_keys_and_other_configuration(tmp_path: Path) -> None:
+    output = tmp_path / "keys.env"
+    output.write_text("# synthetic fixture\nKBS_PLUGIN_KEY=synthetic-plugin\nOTHER=value\n", encoding="utf-8")
+    assert bootstrap(output) == 2
+    assert read_keys(output)["KBS_PLUGIN_KEY"] == "synthetic-plugin"
+    assert read_keys(output)["OTHER"] == "value"
+    assert "# synthetic fixture" in output.read_text(encoding="utf-8")
+
+
+def test_rotation_is_explicit(tmp_path: Path) -> None:
+    output = tmp_path / "keys.env"
+    bootstrap(output)
+    before = read_keys(output)
+    assert bootstrap(output, rotate=True) == 3
+    after = read_keys(output)
+    assert all(before[name] != after[name] for name in KEY_NAMES)
+
+
+def test_duplicate_key_assignments_are_rejected_without_changes(tmp_path: Path) -> None:
+    output = tmp_path / "keys.env"
+    content = "KBS_PLUGIN_KEY=synthetic-a\nKBS_PLUGIN_KEY=synthetic-b\n"
+    output.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        bootstrap(output)
+    assert output.read_text(encoding="utf-8") == content
+
+
+def test_directory_is_not_a_key_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="regular file"):
+        bootstrap(tmp_path)

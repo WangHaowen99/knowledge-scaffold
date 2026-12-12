@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fileTypeSummary, stepNumber, uploadTargetLabel, uploadTypeTag } from '../src/uploadHelpers.ts';
+import { fileTypeSummary, uploadTargetLabel, uploadTypeTag } from '../src/uploadHelpers.ts';
 
 test('declared file types are summarised by category, 等 for the rest', () => {
   const declared = ['bmp', 'csv', 'doc', 'docx', 'epub', 'htm', 'html', 'jpg', 'json', 'md', 'pdf', 'png', 'ppt', 'pptx', 'tsv', 'txt', 'xls', 'xlsx'];
@@ -29,12 +29,4 @@ test('an uploading file is tagged by its extension', () => {
   assert.equal(uploadTypeTag('README'), 'FILE');
   assert.equal(uploadTypeTag('a.b/说明'), 'FILE');
   assert.equal(uploadTypeTag('.env'), 'FILE');
-});
-
-test('stepping a number stays within its bounds', () => {
-  assert.equal(stepNumber(800, 50, 100, 4000), 850);
-  assert.equal(stepNumber(3990, 50, 100, 4000), 4000);
-  assert.equal(stepNumber(100, -50, 100, 4000), 100);
-  assert.equal(stepNumber(Number.NaN, 1, 1, 10), 2);
-  assert.equal(stepNumber(Number.NaN, -10), -10);
 });

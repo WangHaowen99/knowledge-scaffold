@@ -11,9 +11,9 @@ import httpx
 import pytest
 from test_adapter import FakeOjw, adapter_client, fake, token_path  # noqa: F401
 
-from kb_service import media_check
-from kb_service.config import get_settings
-from kb_service.parsing import asr_client, mineru_client, video_client
+from kb_provider_kit import media_check
+from kb_provider_kit.media_config import get_settings
+from kb_provider_kit.parsing import asr_client, mineru_client, video_client
 from ojw_knora_adapter import media as ojw_media
 from ojw_knora_adapter.media import ORIGINALS_DIR, Media, pdf_needs_ocr
 

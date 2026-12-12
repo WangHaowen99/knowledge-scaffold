@@ -365,7 +365,7 @@ def _router() -> APIRouter:
 
     @router.post("/media/{kind}/test")
     async def test_media(kind: str, request: Request) -> dict:
-        from kb_service import media_settings
+        from kb_provider_kit import media_settings
 
         kind = _kind(kind)
         body = await request.json()
