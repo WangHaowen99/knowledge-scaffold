@@ -48,8 +48,25 @@ def transcription_url(service: MediaService) -> str:
     return f"{url}{path}"
 
 
+def uses_omni_audio(service: MediaService) -> bool:
+    """Omni multimodal models (e.g. Qwen3-Omni) take ``input_audio`` on ``/chat/completions``."""
+
+    return "omni" in service.model.lower()
+
+
 def uses_audio_chat(service: MediaService) -> bool:
-    return any(tag in service.model.lower() for tag in ("qwen-audio", "qwen2-audio", "qwen_audio"))
+    name = service.model.lower()
+    return uses_omni_audio(service) or any(tag in name for tag in ("qwen-audio", "qwen2-audio", "qwen_audio"))
+
+
+def _audio_chat_part(file_name: str, data: bytes, service: MediaService) -> dict:
+    ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else "wav"
+    mime = "audio/wav" if ext == "wav" else mimetypes.guess_type(file_name)[0] or "application/octet-stream"
+    audio = base64.b64encode(data).decode("ascii")
+    if uses_omni_audio(service):
+        audio_format = ext if ext in ("wav", "mp3", "flac", "ogg", "m4a", "aac", "pcm") else "wav"
+        return {"type": "input_audio", "input_audio": {"data": f"data:{mime};base64,{audio}", "format": audio_format}}
+    return {"type": "audio_url", "audio_url": {"url": f"data:{mime};base64,{audio}"}}
 
 
 async def transcribe_body(file_name: str, data: bytes, service: MediaService) -> dict:
@@ -67,11 +84,8 @@ async def transcribe_body(file_name: str, data: bytes, service: MediaService) ->
         try:
             async with httpx.AsyncClient(transport=_transport, trust_env=False, timeout=timeout) as client:
                 if uses_audio_chat(service):
-                    mime = "audio/wav" if file_name.lower().endswith(".wav") else mimetypes.guess_type(file_name)[0]
-                    mime = mime or "application/octet-stream"
-                    audio = base64.b64encode(data).decode("ascii")
                     parts = [{"type": "text", "text": "请将这段音频转录为文字。只输出转录文本。"},
-                             {"type": "audio_url", "audio_url": {"url": f"data:{mime};base64,{audio}"}}]
+                             _audio_chat_part(file_name, data, service)]
                     body = {"model": service.model, "messages": [{"role": "user", "content": parts}]}
                     resp = await client.post(url, json=body, headers=headers)
                 else:

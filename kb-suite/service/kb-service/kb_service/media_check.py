@@ -5,6 +5,7 @@ A cheap reachability look for the status a dialog opens on, and one real call ma
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import struct
@@ -15,9 +16,14 @@ import httpx
 
 from .media_settings import MediaService
 
-REACH_TIMEOUT_S = 5.0
+REACH_TIMEOUT_S = 10.0
+REACH_ATTEMPTS = 2
+REACH_RETRY_DELAY_S = 0.25
+CHECK_ATTEMPTS = 2
+CHECK_RETRY_DELAY_S = 0.5
 # Tests put an httpx.MockTransport here.
 _transport: httpx.AsyncBaseTransport | None = None
+_TRANSIENT_ERRORS = (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ConnectError, httpx.RemoteProtocolError)
 
 
 def silence_wav(seconds: float = 1.0) -> bytes:
@@ -51,17 +57,31 @@ def openai_base(url: str) -> str:
 
 
 async def reachable(service: MediaService) -> dict:
-    """``{"available", "message"}``: whether the service answers ``GET /models`` (no model is called)."""
+    """``{"available", "message"}``: whether the service answers ``GET /models`` (no model is called).
+
+    Retries once on transient transport errors (e.g. idle host-gateway proxy drops) with a fresh connection.
+    """
 
     url, key = service.endpoint()
     if not url:
         return {"available": False, "message": "没有可用的服务地址"}
     headers = {"Authorization": f"Bearer {key}"} if key else {}
-    async with httpx.AsyncClient(transport=_transport, trust_env=False, timeout=REACH_TIMEOUT_S) as client:
+    target = f"{openai_base(url)}/models"
+    last_exc: httpx.HTTPError | None = None
+    response: httpx.Response | None = None
+    for attempt in range(max(1, REACH_ATTEMPTS)):
         try:
-            response = await client.get(f"{openai_base(url)}/models", headers=headers)
+            async with httpx.AsyncClient(transport=_transport, trust_env=False, timeout=REACH_TIMEOUT_S) as client:
+                response = await client.get(target, headers=headers)
+            break
+        except _TRANSIENT_ERRORS as exc:
+            last_exc = exc
+            if attempt + 1 < REACH_ATTEMPTS:
+                await asyncio.sleep(REACH_RETRY_DELAY_S)
         except httpx.HTTPError as exc:
             return {"available": False, "message": f"连不上：{type(exc).__name__}"}
+    if response is None:
+        return {"available": False, "message": f"连不上：{type(last_exc).__name__}"}
     if response.status_code in (401, 403):
         return {"available": False, "message": f"服务拒绝了密钥（HTTP {response.status_code}）"}
     if response.status_code >= 500:
@@ -84,19 +104,29 @@ async def check(service: MediaService) -> dict:
         return {"available": False, "message": "没有可用的服务地址"}
     if not service.model:
         return {"available": False, "message": "先填写模型名再测试"}
-    try:
-        if service.kind == "asr":
-            await transcribe_body("probe.wav", silence_wav(), service)
-            path = "/chat/completions" if uses_audio_chat(service) else "/audio/transcriptions"
-            return {"available": True, "message": f"已用模型 {service.model} 实际调用转写接口 {path}"}
-        await describe_image(service, probe_png(), "图片是什么颜色？只回答颜色。", max_tokens=64)
-        return {"available": True, "message": f"已用模型 {service.model} 实际调用对话接口 /chat/completions"}
-    except Defer:
-        return {"available": False, "message": "解析服务繁忙，请稍后再试"}
-    except ParseError as exc:
-        if service.kind == "asr" and not uses_audio_chat(service) and "HTTP 404" in exc.message:
-            return {"available": False,
-                    "message": "这个服务没有 Whisper 兼容的转写接口 /audio/transcriptions（HTTP 404），请换成提供这个接口的转写服务"}
-        return {"available": False, "message": exc.message}
-    except httpx.HTTPError as exc:
-        return {"available": False, "message": f"连不上：{type(exc).__name__}"}
+    for attempt in range(max(1, CHECK_ATTEMPTS)):
+        try:
+            if service.kind == "asr":
+                await transcribe_body("probe.wav", silence_wav(), service)
+                path = "/chat/completions" if uses_audio_chat(service) else "/audio/transcriptions"
+                return {"available": True, "message": f"已用模型 {service.model} 实际调用转写接口 {path}"}
+            await describe_image(service, probe_png(), "图片是什么颜色？只回答颜色。", max_tokens=64)
+            return {"available": True, "message": f"已用模型 {service.model} 实际调用对话接口 /chat/completions"}
+        except Defer:
+            return {"available": False, "message": "解析服务繁忙，请稍后再试"}
+        except ParseError as exc:
+            if exc.retriable and attempt + 1 < CHECK_ATTEMPTS:
+                await asyncio.sleep(CHECK_RETRY_DELAY_S)
+                continue
+            if service.kind == "asr" and not uses_audio_chat(service) and "HTTP 404" in exc.message:
+                return {"available": False,
+                        "message": "这个服务没有 Whisper 兼容的转写接口 /audio/transcriptions（HTTP 404），请换成提供这个接口的转写服务"}
+            return {"available": False, "message": exc.message}
+        except _TRANSIENT_ERRORS as exc:
+            if attempt + 1 < CHECK_ATTEMPTS:
+                await asyncio.sleep(CHECK_RETRY_DELAY_S)
+                continue
+            return {"available": False, "message": f"连不上：{type(exc).__name__}"}
+        except httpx.HTTPError as exc:
+            return {"available": False, "message": f"连不上：{type(exc).__name__}"}
+    return {"available": False, "message": "连不上服务"}

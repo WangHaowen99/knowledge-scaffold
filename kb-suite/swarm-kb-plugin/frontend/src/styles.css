@@ -600,8 +600,14 @@ audio.file-media { background: transparent; }
 .mineru-dot-ok { background: var(--color-feedback-success); }
 .mineru-dot-bad { background: var(--color-feedback-danger); }
 .mineru-backend-name { flex: none; color: var(--color-text-primary); }
-.mineru-backend-status { flex: 1; min-width: 0; text-align: right; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mineru-backend-bad { color: var(--color-feedback-danger); }
+.mineru-backend-tag {
+  margin-left: auto; max-width: 72%; min-width: 0; display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: var(--radius-sm); font-size: var(--font-size-xs); line-height: 20px; font-weight: 500;
+}
+.mineru-backend-tag-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mineru-backend-tag-ok { color: var(--color-feedback-success); background: var(--color-feedback-success-subtle); }
+.mineru-backend-tag-off { color: var(--color-text-secondary); background: var(--color-surface-muted); }
+.mineru-backend-tag-bad { color: var(--color-feedback-danger); background: var(--color-feedback-danger-subtle); }
 @media (max-width: 720px) { .mineru-modes { grid-template-columns: minmax(0, 1fr); } }
 .mineru-dot-off { background: var(--color-text-tertiary); }
 /* the parsing-services dialog: the switch at the top left picks the service */
