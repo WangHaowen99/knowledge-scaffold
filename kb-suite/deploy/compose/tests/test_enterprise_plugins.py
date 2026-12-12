@@ -20,9 +20,8 @@ def source_at(root):
     return source
 
 
-def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path, caplog, capsys):
+def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path, capsys):
     source = source_at(tmp_path)
-    caplog.set_level(logging.INFO, logger=migration.__name__)
     for name in ("execution", "gateway"):
         profile = tmp_path / name / "application_plugins"
         for plugin in ("kb-manager", "da-analyst", "unrelated"):
@@ -39,10 +38,35 @@ def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path, caplog, c
         assert document.read_text() == "synthetic document"
         assert any((p / "da-analyst/keep.txt").is_file()
                    for p in profile.parent.glob(".retired-plugin-code-*"))
-    assert len(caplog.records) == 4
-    assert all(record.getMessage() == "Staged kb-manager; retired standalone plugin is absent from this profile."
-               for record in caplog.records)
     assert capsys.readouterr().out == ""
+
+
+def test_main_reports_once_per_run_without_changing_host_logging(tmp_path, monkeypatch, caplog, capsys):
+    source = source_at(tmp_path)
+    profile = tmp_path / "profile"
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "--source", str(source), "--profile", str(profile)])
+    root = logging.getLogger()
+    with caplog.at_level(logging.ERROR):
+        before = (root.level, root.handlers[:], root.filters[:], root.disabled)
+        migration.main()
+        migration.main()
+        assert (root.level, root.handlers, root.filters, root.disabled) == before
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
+        "Staged kb-manager; retired standalone plugin is absent from this profile.",
+    ] * 2
+    assert captured.out == ""
+    assert not caplog.records
+
+
+def test_failed_main_does_not_report_success(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "missing-image"
+    profile = tmp_path / "profile"
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "--source", str(source), "--profile", str(profile)])
+    with pytest.raises(FileNotFoundError):
+        migration.main()
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
 
 
 def test_invalid_image_does_not_change_existing_profile(tmp_path):

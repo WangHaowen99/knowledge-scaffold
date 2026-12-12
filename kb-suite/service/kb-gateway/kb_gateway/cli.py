@@ -10,7 +10,6 @@ import tempfile
 from pathlib import Path
 
 KEY_NAMES = ("KBS_PLUGIN_KEY", "KBS_MCP_KEY", "KBS_DA_KEY")
-logger = logging.getLogger(__name__)
 
 
 def bootstrap(out: Path, *, rotate: bool = False) -> int:
@@ -59,9 +58,16 @@ def main() -> None:
     boot.add_argument("--out", type=Path, required=True)
     boot.add_argument("--rotate", action="store_true")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     count = bootstrap(args.out, rotate=args.rotate)
-    logger.info("Gateway service key initialization complete; %d keys created or rotated.", count)
+    # A private CLI logger keeps the result visible without changing host logging.
+    output = logging.Logger("kb_gateway.bootstrap", level=logging.INFO)
+    handler = logging.StreamHandler()
+    output.addHandler(handler)
+    try:
+        output.info("Gateway service key initialization complete; %d keys created or rotated.", count)
+    finally:
+        output.removeHandler(handler)
+        handler.close()
 
 
 if __name__ == "__main__":

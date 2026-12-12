@@ -57,15 +57,28 @@ def test_directory_is_not_a_key_file(tmp_path: Path) -> None:
         bootstrap(tmp_path)
 
 
-def test_main_logs_only_counts_without_key_values(tmp_path: Path, monkeypatch, caplog, capsys) -> None:
+def test_main_reports_counts_without_changing_host_logging(tmp_path: Path, monkeypatch, caplog, capsys) -> None:
     output = tmp_path / "keys.env"
     monkeypatch.setattr("sys.argv", ["kb-gateway", "bootstrap", "--out", str(output)])
-    with caplog.at_level(logging.INFO, logger="kb_gateway.cli"):
+    root = logging.getLogger()
+    with caplog.at_level(logging.ERROR):
+        before = (root.level, root.handlers[:], root.filters[:], root.disabled)
         main()
         main()
-    assert [record.getMessage() for record in caplog.records] == [
+        assert (root.level, root.handlers, root.filters, root.disabled) == before
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == [
         "Gateway service key initialization complete; 3 keys created or rotated.",
         "Gateway service key initialization complete; 0 keys created or rotated.",
     ]
-    assert capsys.readouterr().out == ""
-    assert all(value not in caplog.text for value in read_keys(output).values())
+    assert captured.out == ""
+    assert not caplog.records
+    assert all(value not in captured.err for value in read_keys(output).values())
+
+
+def test_failed_main_does_not_report_success(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr("sys.argv", ["kb-gateway", "bootstrap", "--out", str(tmp_path)])
+    with pytest.raises(ValueError, match="regular file"):
+        main()
+    captured = capsys.readouterr()
+    assert captured.out == captured.err == ""
