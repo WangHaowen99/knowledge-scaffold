@@ -93,6 +93,18 @@ def test_the_connection_test_asks_each_backend_from_its_own_network(env, provide
         assert c.post("/v1/mineru/test", json={"api_url": ""}, headers=auth()).status_code == 400
 
 
+def test_unreachable_connection_test_marks_all_modes_unavailable(env, providers, tmp_path, monkeypatch):
+    _mineru_backend(providers)
+    providers["kbs"].mineru_test_status = {"available": False, "version": None, "message": "连不上 MinerU：ConnectError"}
+    with make_client(env, providers, tmp_path, monkeypatch) as c:
+        r = c.post("/v1/mineru/test", json={"api_url": "https://mineru.example.com:8000/"}, headers=auth())
+        assert r.status_code == 200
+        modes = c.get("/v1/mineru", headers=auth()).json()["checks"]["https://mineru.example.com:8000"]["modes"]
+        for mode in ("pipeline", "hybrid", "vlm"):
+            assert modes[mode]["supported"] is False
+            assert "ConnectError" in modes[mode]["message"]
+
+
 def test_a_backend_that_comes_back_gets_the_saved_setting_again(env, providers, tmp_path, monkeypatch):
     kbs = _mineru_backend(providers)
     with make_client(env, providers, tmp_path, monkeypatch) as c:

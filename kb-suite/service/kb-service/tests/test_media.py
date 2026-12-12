@@ -145,7 +145,7 @@ def test_the_api_keeps_the_setting_hides_the_key_and_tests_with_a_real_call(api_
     assert str(calls[-1].url) == "https://asr.example.com/v1/audio/transcriptions"
     assert calls[-1].headers["authorization"] == "Bearer asr-secret" and b"RIFF" in calls[-1].content
     missing = api_client.post("/v1/media/asr/test",
-                              json={"api_url": "https://chat-only.example.com/v1", "model": "omni"}).json()
+                              json={"api_url": "https://chat-only.example.com/v1", "model": "chat-only"}).json()
     assert missing["available"] is False and "Whisper" in missing["message"]
     seen = api_client.post("/v1/media/video/test", json=VISION).json()
     assert seen["available"] is True and str(calls[-1].url) == "https://vision.example.com/v1/chat/completions"
@@ -290,6 +290,34 @@ def test_qwen_audio_uses_the_same_chat_call_for_test_and_parse(api_client, table
     assert len(calls) == 2
 
 
+def test_omni_model_uses_input_audio_chat_for_test_and_parse(api_client, table, deployment, monkeypatch):
+    service = {
+        "enabled": True,
+        "api_url": "https://models.example.com",
+        "model": "qwen3-omni-30b-a3b-thinking",
+        "api_key": "",
+    }
+    asyncio.run(media_settings.save("asr", service))
+    calls = []
+
+    def answer(request):
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        part = body["messages"][0]["content"][1]
+        assert body["model"] == "qwen3-omni-30b-a3b-thinking"
+        assert part["type"] == "input_audio"
+        assert part["input_audio"]["format"] == "wav"
+        assert part["input_audio"]["data"].startswith("data:audio/wav;base64,")
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "synthetic omni speech"}}]})
+
+    monkeypatch.setattr(asr_client, "_transport", httpx.MockTransport(answer))
+    tested = api_client.post("/v1/media/asr/test", json=service).json()
+    assert tested["available"] and "/chat/completions" in tested["message"]
+    assert asyncio.run(parse_file("synthetic.wav", media_check.silence_wav())).markdown == "synthetic omni speech"
+    assert len(calls) == 2
+
+
 def test_upload_and_worker_use_the_same_speech_setting(api_client, table, deployment, fake_pool, monkeypatch, tmp_path):
     from kb_service import kb_config, pipeline, storage
     from test_documents import _row_from_insert
@@ -321,3 +349,28 @@ def test_upload_and_worker_use_the_same_speech_setting(api_client, table, deploy
     assert storage.get_bytes(doc["storage_key"]) == wav
     parsed = asyncio.run(pipeline._parse(doc, kb_config.load(None)))
     assert parsed.engine == "asr" and parsed.markdown == "synthetic speech"
+
+
+def test_transient_read_timeout_is_retried_once_for_status_and_check(monkeypatch):
+    monkeypatch.setattr(media_check, "REACH_RETRY_DELAY_S", 0)
+    monkeypatch.setattr(media_check, "CHECK_RETRY_DELAY_S", 0)
+    attempts = {"models": 0, "chat": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            attempts["models"] += 1
+            if attempts["models"] == 1:
+                raise httpx.ReadTimeout("idle proxy dropped first packet")
+            return httpx.Response(200, json={"data": []})
+        attempts["chat"] += 1
+        if attempts["chat"] == 1:
+            raise httpx.ReadTimeout("idle proxy dropped first packet")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "红色"}}]})
+
+    monkeypatch.setattr(media_check, "_transport", httpx.MockTransport(flaky))
+    monkeypatch.setattr(video_client, "_transport", httpx.MockTransport(flaky))
+    service = media_settings.MediaService("video", True, "https://vision.example.com/v1", "vlm-demo", "", "settings")
+    assert asyncio.run(media_check.reachable(service)) == {"available": True, "message": None}
+    assert attempts["models"] == 2
+    checked = asyncio.run(media_check.check(service))
+    assert checked["available"] is True and attempts["chat"] == 2

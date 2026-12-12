@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { loadBackends } from './backend';
 import {
-  EMPTY_MEDIA,
   MASK,
   MEDIA_KINDS,
   addressNote,
+  defaultMedia,
   initialMedia,
   mediaBackendRow,
   mediaSaveBlock,
@@ -25,29 +25,60 @@ import { Button, Modal, Spinner, Switch } from './ui';
  * knowledge backend that takes it. Opens on the saved setting; 测试 asks each backend whether it reaches the
  * address, from its own network.
  */
+// Session cache per media kind so switching tabs renders immediately without a blocking spinner.
+const cachedOverview: Partial<Record<MediaKind, MediaOverview>> = {};
+const cachedStatuses: Partial<Record<MediaKind, MediaBackend[]>> = {};
+
 export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind; onClose: () => void; head?: ReactNode }) {
   const meta = MEDIA_KINDS[kind];
   const notify = useToast();
-  const [overview, setOverview] = useState<MediaOverview | null>(null);
-  const [form, setForm] = useState<MediaSetting>(EMPTY_MEDIA);
-  const [statuses, setStatuses] = useState<MediaBackend[] | null>(null);
+  const initial = cachedOverview[kind] ?? null;
+  const [overview, setOverview] = useState<MediaOverview | null>(initial);
+  const [form, setForm] = useState<MediaSetting>(() => (initial ? initialMedia(initial) : defaultMedia(kind)));
+  const [statuses, setStatuses] = useState<MediaBackend[] | null>(() => cachedStatuses[kind] ?? null);
+  const [loadingStatus, setLoadingStatus] = useState(() => !cachedStatuses[kind]);
   const [tested, setTested] = useState<MediaTest | null>(null);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let alive = true;
+    const fetchStatus = () => {
+      setLoadingStatus(true);
+      rpc
+        .call<{ backends: MediaBackend[] }>('media.status', { kind })
+        .then((data) => {
+          cachedStatuses[kind] = data.backends;
+          if (!alive) return;
+          setStatuses(data.backends);
+          setLoadingStatus(false);
+        })
+        .catch((err) => {
+          if (!alive) return;
+          setStatuses([{ id: 'gateway', label: '知识网关', healthy: false, supported: false, error: errorText(err) }]);
+          setLoadingStatus(false);
+        });
+    };
+    // Load the saved setting first (local read, instant) so status probing never blocks showing the form.
     rpc
       .call<MediaOverview>('media.get', { kind })
       .then((data) => {
+        const had = Boolean(cachedOverview[kind]);
+        cachedOverview[kind] = data;
+        if (!alive) return;
         setOverview(data);
-        setForm(initialMedia(data));
+        if (!had) setForm(initialMedia(data));
+        fetchStatus();
       })
-      .catch((err) => setError(errorText(err)));
-    rpc
-      .call<{ backends: MediaBackend[] }>('media.status', { kind })
-      .then((data) => setStatuses(data.backends))
-      .catch((err) => setStatuses([{ id: 'gateway', label: '知识网关', healthy: false, supported: false, error: errorText(err) }]));
+      .catch((err) => {
+        if (!alive) return;
+        setError(errorText(err));
+        setLoadingStatus(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, [kind]);
 
   const url = normalUrl(form.api_url);
@@ -76,9 +107,12 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
     setSaving(true);
     try {
       const data = await rpc.call<MediaOverview>('media.put', { kind, ...form, api_url: url });
+      cachedOverview[kind] = data;
+      cachedStatuses[kind] = data.backends;
       setOverview(data);
       setForm(data.saved ?? form);
       setStatuses(data.backends);
+      setLoadingStatus(false);
       setTested(null);
       // the file types a backend takes follow this setting (audio and video once speech to text is on)
       await loadBackends(true);
@@ -91,7 +125,8 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
     }
   };
 
-  const rows = statuses ?? [];
+  const rows = statuses ?? overview?.backends ?? [];
+  const pendingStatus = statuses === null && loadingStatus;
   const note = addressNote(form.api_url);
   return (
     <Modal
@@ -123,7 +158,7 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
                 id={`media-url-${kind}`}
                 className="input mineru-url"
                 value={form.api_url}
-                placeholder="https://models.example.com/v1"
+                placeholder={meta.defaultUrl}
                 onChange={(e) => edit({ api_url: e.target.value })}
               />
               <Button disabled={testing} title="让每个知识后端从自己的网络，按解析时的方式实际调用一次（1 秒静音或一张小图）" onClick={() => void test()}>
@@ -164,19 +199,15 @@ export default function MediaSettings({ kind, onClose, head }: { kind: MediaKind
           </div>
 
           <div className="mineru-backends" title={tested ? `上次测试 ${when(tested.tested_at)}` : undefined}>
-            {statuses === null ? (
-              <div className="mineru-backend-row muted">
-                <Spinner size={12} /> 正在读取各后端的状态…
-              </div>
-            ) : null}
             {rows.map((entry) => {
-              const row = mediaBackendRow(entry, tested?.backends.find((b) => b.id === entry.id));
+              const row = mediaBackendRow(entry, tested?.backends.find((b) => b.id === entry.id), pendingStatus);
               return (
                 <div key={entry.id} className="mineru-backend-row" title={row.detail || undefined}>
                   <i className={`mineru-dot mineru-dot-${row.tone}`} />
                   <span className="mineru-backend-name">{entry.label}</span>
-                  <span className={`mineru-backend-status ${row.tone === 'bad' ? 'mineru-backend-bad' : ''}`} title={row.text}>
-                    {row.text}
+                  <span className={`mineru-backend-tag mineru-backend-tag-${row.tone}`} title={row.text}>
+                    {pendingStatus && !tested && entry.supported && entry.healthy ? <Spinner size={11} /> : null}
+                    <span className="mineru-backend-tag-text">{row.text}</span>
                   </span>
                 </div>
               );
