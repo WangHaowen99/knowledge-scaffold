@@ -1,5 +1,6 @@
 """Synthetic profiles prove retirement touches only the two plugin code directories."""
 import importlib.util
+import logging
 from pathlib import Path
 
 import pytest
@@ -19,8 +20,9 @@ def source_at(root):
     return source
 
 
-def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path):
+def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path, caplog, capsys):
     source = source_at(tmp_path)
+    caplog.set_level(logging.INFO, logger=migration.__name__)
     for name in ("execution", "gateway"):
         profile = tmp_path / name / "application_plugins"
         for plugin in ("kb-manager", "da-analyst", "unrelated"):
@@ -37,6 +39,10 @@ def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path):
         assert document.read_text() == "synthetic document"
         assert any((p / "da-analyst/keep.txt").is_file()
                    for p in profile.parent.glob(".retired-plugin-code-*"))
+    assert len(caplog.records) == 4
+    assert all(record.getMessage() == "Staged kb-manager; retired standalone plugin is absent from this profile."
+               for record in caplog.records)
+    assert capsys.readouterr().out == ""
 
 
 def test_invalid_image_does_not_change_existing_profile(tmp_path):

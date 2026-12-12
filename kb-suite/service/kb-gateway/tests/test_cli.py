@@ -1,10 +1,11 @@
 """Synthetic keys only; bootstrap never needs a backend or database."""
 
+import logging
 from pathlib import Path
 
 import pytest
 
-from kb_gateway.cli import KEY_NAMES, bootstrap
+from kb_gateway.cli import KEY_NAMES, bootstrap, main
 
 
 def read_keys(path: Path) -> dict[str, str]:
@@ -54,3 +55,17 @@ def test_duplicate_key_assignments_are_rejected_without_changes(tmp_path: Path) 
 def test_directory_is_not_a_key_file(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="regular file"):
         bootstrap(tmp_path)
+
+
+def test_main_logs_only_counts_without_key_values(tmp_path: Path, monkeypatch, caplog, capsys) -> None:
+    output = tmp_path / "keys.env"
+    monkeypatch.setattr("sys.argv", ["kb-gateway", "bootstrap", "--out", str(output)])
+    with caplog.at_level(logging.INFO, logger="kb_gateway.cli"):
+        main()
+        main()
+    assert [record.getMessage() for record in caplog.records] == [
+        "Gateway service key initialization complete; 3 keys created or rotated.",
+        "Gateway service key initialization complete; 0 keys created or rotated.",
+    ]
+    assert capsys.readouterr().out == ""
+    assert all(value not in caplog.text for value in read_keys(output).values())

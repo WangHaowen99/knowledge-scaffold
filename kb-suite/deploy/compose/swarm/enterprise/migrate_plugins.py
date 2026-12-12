@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from pathlib import Path
 import shutil
 import tempfile
+
+logger = logging.getLogger(__name__)
 
 
 def migrate(source: Path, profile: Path) -> None:
@@ -41,7 +44,7 @@ def migrate(source: Path, profile: Path) -> None:
         raise
     finally:
         shutil.rmtree(stage)
-    print("Staged kb-manager; retired standalone plugin is absent from this profile.")
+    logger.info("Staged kb-manager; retired standalone plugin is absent from this profile.")
 
 
 def main() -> None:
@@ -50,6 +53,7 @@ def main() -> None:
     parser.add_argument("--profile", type=Path,
                         default=Path("/home/app/.jiuwenswarm/profile/application_plugins"))
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     migrate(args.source, args.profile)
 
 

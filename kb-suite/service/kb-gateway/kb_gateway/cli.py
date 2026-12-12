@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import secrets
 import tempfile
 from pathlib import Path
 
 KEY_NAMES = ("KBS_PLUGIN_KEY", "KBS_MCP_KEY", "KBS_DA_KEY")
+logger = logging.getLogger(__name__)
 
 
 def bootstrap(out: Path, *, rotate: bool = False) -> int:
@@ -57,8 +59,9 @@ def main() -> None:
     boot.add_argument("--out", type=Path, required=True)
     boot.add_argument("--rotate", action="store_true")
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     count = bootstrap(args.out, rotate=args.rotate)
-    print(f"Gateway service key initialization complete; {count} keys created or rotated.")
+    logger.info("Gateway service key initialization complete; %d keys created or rotated.", count)
 
 
 if __name__ == "__main__":
