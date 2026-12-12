@@ -346,9 +346,10 @@ def doc_view(k: dict, ids: Ids, chunk_count: int | None = None) -> dict:
         "parse_status": PARSE_STATUS.get(k.get("parse_status") or "", "processing"),
         "stage": k.get("parse_status"),
         # a failed fetch names the address it tried
-        "error_message": scrub_network(error) if error and kind == "url" else error,
+        "error_message": scrub_network(error) if error else None,
         "summary": k.get("description") or None,
         "summary_status": k.get("summary_status"),
+        "summary_error": None,
         "chunk_count": chunk_count,
         "l1_chars": None,
         "created_at": k.get("created_at"),
