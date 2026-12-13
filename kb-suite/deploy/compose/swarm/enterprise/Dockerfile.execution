@@ -11,12 +11,13 @@ RUN uv pip install --system --no-deps /opt/src/da-harness /opt/src/lf-harness
 FROM providers AS runtime
 COPY patches /opt/enterprise-patches
 COPY normalize_sources.py /opt/normalize_sources.py
+COPY migrate_plugins.py /opt/enterprise-migrate-plugins.py
 RUN python /opt/normalize_sources.py
-RUN set -e; cd /src/agent-core; for p in /opt/enterprise-patches/agent-core/*.patch; do git apply --check "$p"; git apply "$p"; done
-RUN set -e; cd /src/jiuwenswarm; for p in /opt/enterprise-patches/swarm/*.patch; do git apply --check "$p"; git apply "$p"; done
-RUN set -e; cd /src/agent-gateway; for p in /opt/enterprise-patches/agent-gateway/*.patch; do git apply --check "$p"; git apply "$p"; done
-COPY --from=application-plugins . /opt/enterprise-plugins
+RUN cd /src/agent-core && for p in /opt/enterprise-patches/agent-core/*.patch; do git apply --check "$p" && git apply "$p"; done
+RUN cd /src/jiuwenswarm && for p in /opt/enterprise-patches/swarm/*.patch; do git apply --check "$p" && git apply "$p"; done
+RUN cd /src/agent-gateway && for p in /opt/enterprise-patches/agent-gateway/*.patch; do git apply --check "$p" && git apply "$p"; done
+COPY --from=application-plugins kb-manager /opt/enterprise-plugins/kb-manager
 COPY --from=swarm-onto-experts deepanalyze /opt/enterprise-experts/deepanalyze
-RUN set -e; python /opt/normalize_sources.py; cd /opt/enterprise-plugins; for p in /opt/enterprise-patches/plugins/*.patch; do git apply --check "$p"; git apply "$p"; done
+RUN python /opt/normalize_sources.py && cd /opt/enterprise-plugins && for p in /opt/enterprise-patches/plugins/*.patch; do git apply --check "$p" && git apply "$p"; done
 RUN install -d -m 0750 -o app -g app /src/jiuwenswarm/logs
 USER app

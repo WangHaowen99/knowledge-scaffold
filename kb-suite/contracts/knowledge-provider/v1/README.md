@@ -2,7 +2,7 @@
 
 知识后端（provider）对 kb-gateway 提供的接口。kb-gateway 在它之上实现知识库页的管理接口、DA 工具接口（`/v1/tools/*`）和 MCP，消费方只连 gateway。
 
-参考实现是 `service/kb-service`：本契约的路径和数据形状就是 kb-service 现有的 `/v1` 管理接口，kb-service 只额外提供 `GET /v1/capabilities`。其他后端（WeKnora、DA 知识管线）通过适配服务实现同样的路径。
+WeKnora、DA 知识管线和 OJW-Knora 通过各自适配服务实现本契约的 `/v1` 管理接口和 `GET /v1/capabilities`。通用文本结构、解析客户端和上传工具在 `service/provider-kit` 中维护。
 
 ## 1. 角色
 
@@ -17,7 +17,7 @@
 - **鉴权**：gateway 用 `Authorization: Bearer <后端凭据>` 调用后端，凭据由 gateway 部署配置按环境变量名引用。后端不接受浏览器直连。
 - **租户**：gateway 带 `X-Tenant-Id`。v1 只有一个租户，后端可以忽略。
 - **ID**：知识库、文档、分块、Wiki 页面的 ID 对 gateway 是不透明字符串，但必须满足两条：
-  1. 以该后端注册时配置的 `id_prefix` 开头（最多一个后端的前缀为空，通常是 kb-service；它和「默认后端」无关，默认后端只决定新建知识库建在哪里）。适配服务负责在出参加前缀、入参去前缀。gateway 按最长前缀把请求路由到后端。
+  1. 以该后端注册时配置的 `id_prefix` 开头。当前部署使用 `wk_`、`dap_`、`ojw_`；「默认后端」只决定新建知识库建在哪里。适配服务负责在出参加前缀、入参去前缀。gateway 按最长前缀路由，没有匹配且未配置无前缀后端时返回 404，不转给默认后端。
   2. 不含 `:`、`,`、`/` 和空白。`:` 留给 DA 的 pageId 和锚点（`{docId}:L1`、`{docId}:{type}:{index}`），`,` 留给 `X-Kb-Scope`。
 - **错误**：非 2xx 时返回 `{"error": {"code": "<机器可读>", "message": "<给人看的中文说明>"}}`。404 用 `not_found`，能力不支持用 501 `unsupported`。错误对象可以另带少量标量字段（如重复上传的 `existingDocId`），gateway 原样透传给调用方（最多 10 个，只透传字符串、数字、布尔和 null）。各接口用到的错误码见第 2.1 节。
 - **分页**：列表接口用 `limit` / `offset`，响应带 `total`。每个接口的最坏结果大小见第 5 节的上限列。
@@ -31,18 +31,18 @@
 | `unsupported` | 501 | 可选能力 | 后端没有声明该能力 |
 | `duplicate` | 409 | 入库 | 同一知识库里已有内容相同的文档；错误对象另带 `existingDocId`、`existingStatus`（已有文档的 ID 和解析状态，查不到时为 null） |
 | `duplicate_name` | 409 | `POST /v1/kbs`、`PATCH /v1/kbs/{kb_id}` | 已有同名知识库 |
-| `bad_encoding` | 400 | 入库文本类文件 | 认不出文字编码，或是二进制文件。适配服务转码时发现，在入库时就拒绝；kb-service 在异步解析时才发现，文档以 `failed` 结束（见下） |
+| `bad_encoding` | 400 | 入库文本类文件 | 认不出文字编码，或是二进制文件。适配服务转码时发现，在入库时拒绝 |
 | `url_not_allowed` | 400 | `POST .../documents/url` | 网址指向回环、内网、链路本地等内部或私有地址（含特殊用途 IPv6 前缀里嵌的这类地址），或带用户名口令、非 http(s) 协议。提示里不回显解析出的地址 |
 | `url_unresolvable` | 400 | `POST .../documents/url` | 域名解析失败。无法确认它不指向内部地址，所以一律拒绝 |
 | `bad_pattern` | 400 | `POST /v1/grep` | 正则写法会导致灾难性回溯（嵌套量词、可重叠的分支） |
 | `pattern_timeout` | 400 | `POST /v1/grep` | 正则在时限内没有匹配完 |
 | `search_unavailable` | 503 | `POST /v1/search` | 检索整体不可用（如向量模型和全文检索都失败）。部分降级时不报错，见第 5.4 节的 `warnings` |
-| `questions_disabled` | 409 | `POST /v1/documents/{doc_id}/questions/regenerate` | 这篇文档适用的设置（知识库配置加上传时的处理设置）没有开启生成问题；kb-service 关闭 RAG 索引时也算 |
+| `questions_disabled` | 409 | `POST /v1/documents/{doc_id}/questions/regenerate` | 声明此能力的后端没有为这篇文档开启生成问题 |
 | `checksum_mismatch` | 400 | 分块上传 | 大小或 sha256 不符 |
 | `upload_cancelled` | 409 | Gateway 分块上传 | 旧会话或批次已因目录删除而失效，需要重新选择文件上传 |
 | `ingest_in_progress` | 409 | Gateway 上传、删除 | 等待同一知识库已提交的入库请求超过 30 秒，稍后重试 |
 
-文档解析失败不是 HTTP 错误：文档的 `parse_status` 为 `failed`，`error_message` 写给人看的原因；kb-service 另在 `error_code` 里给出机器可读的原因，如 `mineru_error`（调用 MinerU 识别图片或扫描件失败）、`asr_error`（调用语音转写失败）、`bad_encoding`、`parse_failed`。
+异步文档解析失败时，文档的 `parse_status` 为 `failed`，`error_message` 写给人看的原因；后端可以另在 `error_code` 里给出机器可读的原因。
 
 ## 3. `GET /v1/capabilities`
 
@@ -89,7 +89,7 @@
 | `wiki.write` | `PUT/DELETE /v1/kbs/{kb_id}/wiki/page`、`POST .../wiki/{rebuild,finalize}` | |
 | `questions` | `POST /v1/documents/{doc_id}/questions/regenerate`、`PUT /v1/chunks/{chunk_id}/questions` | |
 | `profile` | `POST /v1/kbs/{kb_id}/profile/{generate,apply}` | |
-| `config.meta` | `GET /v1/config/meta`（kb-service 专用的设置元数据） | |
+| `config.meta` | `GET /v1/config/meta`（扩展元数据；当前知识库页按后端声明的 schema 渲染设置） | |
 | `tools.da` | 后端自己实现 `POST /v1/tools/{kb_search,expand,doc_grep,wiki_browse,reprocess_document}` | |
 
 v1.1 新增的可选能力（动作、任务、派生视图、后端设置、检索参数、证据定位、原件分段读取、导出、文件夹）见第 9 节。
@@ -98,7 +98,7 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 
 - 请求只转给声明了对应能力的后端，否则直接返回 501；一次查询涉及多个后端时，没有该能力的后端被跳过并在结果里注明。
 - DA 工具：范围全部落在一个声明了 `tools.da` 的后端上时原样转发；否则 gateway 把 DA 工具调用换算成对应的统一接口（`search`、`content.structure`、`grep` 等），只转换数据格式。
-- 不同后端可以共用的实现（L1 窗口、锚点、目录、逐行查找）在 kb-service 的 `kb_service.text_structure` 里，只依赖标准库，适配服务按无依赖方式安装 kb-service 后直接引用；分块上传的会话管理在 `provider-kit` 里。
+- 不同后端共用的 L1 窗口、锚点、目录、逐行查找、解析客户端和分块上传会话管理在 `provider-kit` 中，不依赖独立知识后端。
 
 ## 5. 接口与数据形状
 
@@ -205,7 +205,7 @@ kb-gateway 的分块上传入口另接受可选 `upload_batch_id`（不转发给
 
 ### 5.6 Wiki（`wiki.read` / `wiki.write`）
 
-路径和形状同 kb-service 的 `api/wiki_api.py`：
+Wiki 接口与数据形状：
 
 - `GET /v1/kbs/{kb_id}/wiki/status` → `{"enabled", "pages": {type: n}, "documents": {...}, "pending_jobs", "errors"}`；后端只数到一部分页面时（例如上游只返回有上限的页面图）可以带 `"partial": true`，此时 `pages` 是下限
 - `GET .../wiki/pages?type=&q=&limit=200&offset=0` → `{"items": [{id, slug, title, page_type, summary, ...}], "total"}`，`page_type` 取 `summary` / `entity` / `concept` / `index`
@@ -355,7 +355,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
  "locators": [{"page": 3, "bbox": [72.0, 140.5, 520.0, 188.0]}]}
 ```
 
-`locators` 沿用 5.3 的形状，另加 `line_start` / `line_end`（在 L1 中的行号）、`time_start` / `time_end`（音视频，单位秒）。`bbox` 是 `[x0, y0, x1, y1]`，原点在页面左上，单位是 PDF 坐标（点）；四个值都在 0–1 之间时表示占页面宽、高的比例（WeKnora 的解析服务给的是比例，kb-service 和 WeKnora 后端原样转出）。
+`locators` 沿用 5.3 的形状，另加 `line_start` / `line_end`（在 L1 中的行号）、`time_start` / `time_end`（音视频，单位秒）。`bbox` 是 `[x0, y0, x1, y1]`，原点在页面左上，单位是 PDF 坐标（点）；四个值都在 0–1 之间时表示占页面宽、高的比例，WeKnora 的解析服务给出比例坐标。
 
 ### 9.7 原件分段读取、导出
 
@@ -386,7 +386,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 - `PUT /v1/mineru`：采用 gateway 交来的设置，保存在后端自己那里（重启后仍然有效），从下一次解析起生效。不合规时回 400。响应同 GET。
 - `POST /v1/mineru/test`，请求体 `{"api_url": "…"}` → `{"available", "version", "message"}`：只测试，不保存。MinerU 4.x（只有 `/v1` 接口）在 `message` 里说明不支持。
 
-kb-service 将图片和扫描版 PDF 交给 MinerU。WeKnora 适配器直接用 MinerU 识别上传的图片，PDF 和 Office 文件沿用 WeKnora 的 MinerU 引擎规则。DA 知识管线（平台）按自己的解析流程将 PDF、Office 文件和图片交给 MinerU。
+WeKnora 适配器直接用 MinerU 识别上传的图片，PDF 和 Office 文件沿用 WeKnora 的 MinerU 引擎规则。DA 知识管线（平台）及 OJW-Knora 按各自的解析流程使用 MinerU。
 
 gateway 给知识库页的接口（`manage` 权限）：
 
@@ -423,8 +423,6 @@ gateway 给知识库页的接口（`manage` 权限，修改要管理员）：
 - `POST /v1/media/{kind}/test`，请求体 `{"api_url", "api_key", "model"}` → `{"api_url", "tested_at", "backends": [{…, "status" | "error"}]}`。不保存测试结果。
 
 保存或重新下发解析设置后，gateway 重新读取后端支持的文件类型。开启 MinerU 后可以上传图片，开启语音转写后可以上传音频和视频，单独开启视频理解也可以上传视频。
-
-kb-service 将语音转写和视频理解设置存入 `parser_settings`。worker 处理图片、音频或视频时读取对应设置，将识别文字、转写内容或画面描述作为正文入库。语音服务返回时间戳时，分块能定位到原件的对应时间。
 
 WeKnora 适配器复用同一组解析器，把提取的 Markdown 交给 WeKnora 分块和索引。文档 ID 关联适配器数据卷中的原件，列表、搜索结果和原件下载使用原文件名。WeKnora 对这类文档执行重新解析时，会重新索引上次提取的正文。要改用新的解析模型提取正文，需要重新上传原件。
 

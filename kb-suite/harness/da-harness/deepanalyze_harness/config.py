@@ -2,7 +2,7 @@
 
 Two kinds of hosts create this harness:
 
-* a host that knows the provider (the da-analyst plugin) passes the DA keys
+* a task host that knows the provider passes the DA keys
   directly;
 * an openJiuwen team spawning a third-party provider member passes only the
   keys every provider shares (``cwd``, ``env``, ``skills`` ...). Those are
@@ -65,7 +65,7 @@ class DeepAnalyzeConfig:
     tenant_id: str = ""
     session_prefix: str = ""
     kb_ids: tuple[str, ...] = ()
-    # Knowledge-base catalog (kb-service ``GET /v1/kbs``) used when no kb_ids are
+    # Knowledge-base catalog (gateway ``GET /v1/kbs``) used when no kb_ids are
     # given: DA hides its knowledge tools without a scope, so a team member
     # searches every knowledge base of the tenant, re-listed before each turn.
     kb_catalog_url: str = ""

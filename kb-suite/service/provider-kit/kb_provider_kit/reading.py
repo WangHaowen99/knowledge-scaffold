@@ -1,8 +1,4 @@
 """Contract ``content.structure`` and ``grep`` for adapters, on top of each backend's own L1 text.
-
-The L1 window, anchors, outline and line grep come from kb-service's
-``kb_service.text_structure`` (standard library only; install kb-service with
-``--no-deps``), so every backend answers them the same way.
 """
 
 from __future__ import annotations
@@ -10,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from typing import Awaitable, Callable
 
-from kb_service import text_structure
+from kb_provider_kit import text_structure
 
 from . import ProviderError
 

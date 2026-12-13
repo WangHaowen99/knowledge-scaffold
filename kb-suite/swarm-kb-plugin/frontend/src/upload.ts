@@ -26,7 +26,6 @@ async function sha256Hex(file: File): Promise<string | undefined> {
     .join('');
 }
 
-export type ProcessOverrides = Record<string, Record<string, unknown>>;
 
 export class UploadResultUnknown extends Error {}
 
@@ -34,7 +33,6 @@ export async function uploadFile(
   kbId: string,
   file: File,
   onProgress: (ratio: number) => void,
-  overrides?: ProcessOverrides | null,
   maxMb = MAX_FILE_MB,
   folderPath?: string,
   signal?: AbortSignal,
@@ -51,7 +49,6 @@ export async function uploadFile(
     folder_path: folderPath,
     file_size: file.size,
     sha256,
-    process_overrides: overrides ?? undefined,
     upload_batch_id: uploadBatchId,
   });
   checkUpload(signal);

@@ -13,10 +13,10 @@ type Section = 'basic' | 'backend' | 'danger';
 
 const withDefaults = (schema: JsonSchema | null, kb: KnowledgeBase): Record<string, unknown> => ({
   ...schemaDefaults(schema),
-  ...((kb.config as unknown as Record<string, unknown>) ?? {}),
+  ...(kb.config ?? {}),
 });
 
-/** Settings of a knowledge base on a backend other than kb-service: name, description and its schema-described config. */
+/** Name, description and configuration declared by the knowledge backend. */
 export default function GenericSettings({
   kb,
   backend,

@@ -28,110 +28,6 @@ export interface FolderItem {
   file_types?: Record<string, number>;
 }
 
-export interface ChunkingConfig {
-  strategy: 'heading' | 'separator';
-  chunk_size: number;
-  chunk_overlap: number;
-  separators: string[];
-}
-
-export interface ParsingConfig {
-  engine_rules: Record<string, string>;
-}
-
-export interface IndexingConfig {
-  rag_enabled: boolean;
-}
-
-export interface SummaryConfig {
-  enabled: boolean;
-  model: string;
-  instructions: string;
-  table_instructions: string;
-  input_chars: number;
-}
-
-export interface QuestionConfig {
-  enabled: boolean;
-  count: number;
-  instructions: string;
-  model: string;
-}
-
-export interface WikiConfig {
-  enabled: boolean;
-  model: string;
-  granularity: 'focused' | 'standard' | 'exhaustive';
-  extraction_instructions: string;
-  content_instructions: string;
-  max_pages_per_doc: number;
-  include_in_search: boolean;
-  boost: number;
-  max_search_results: number;
-}
-
-export interface ProfileConfig {
-  enabled: boolean;
-  model: string;
-  instructions: string;
-}
-
-export interface RetrievalConfig {
-  vector_enabled: boolean;
-  keyword_enabled: boolean;
-  use_questions: boolean;
-  vector_top_k: number;
-  keyword_top_k: number;
-  vector_threshold: number;
-  keyword_threshold: number;
-  rrf_k: number;
-  vector_weight: number;
-  keyword_weight: number;
-  query_expansion: boolean;
-  rerank_enabled: boolean;
-  rerank_candidates: number;
-  rerank_threshold: number;
-  composite_score: boolean;
-  mmr_enabled: boolean;
-  mmr_lambda: number;
-  merge_adjacent: boolean;
-  expand_enabled: boolean;
-  expand_min_chars: number;
-  expand_max_chars: number;
-  parent_child: boolean;
-  parent_chunk_size: number;
-}
-
-export interface KbConfig {
-  language: string;
-  chunking: ChunkingConfig;
-  parsing: ParsingConfig;
-  indexing: IndexingConfig;
-  summary: SummaryConfig;
-  questions: QuestionConfig;
-  wiki: WikiConfig;
-  profile: ProfileConfig;
-  retrieval: RetrievalConfig;
-}
-
-export type ConfigSection = Exclude<keyof KbConfig, 'language'>;
-
-export interface ParserEngine {
-  name: string;
-  description: string;
-  file_types: string[];
-  available: boolean;
-  unavailable_reason: string;
-}
-
-export interface ConfigMeta {
-  defaults: KbConfig;
-  models: { chat: string[]; default_chat: string; embedding: string; embedding_dim: number; rerank: string | null };
-  overridable: Record<string, string[]>;
-  parser_engines: ParserEngine[];
-  file_types: string[];
-}
-
 export interface KnowledgeBase {
   id: string;
   name: string;
@@ -140,7 +36,7 @@ export interface KnowledgeBase {
   embed_dim: number;
   chunk_size: number;
   chunk_overlap: number;
-  config: KbConfig;
+  config: Record<string, unknown>;
   profile: string | null;
   profile_status: string;
   profile_updated_at: string | null;
@@ -221,7 +117,7 @@ export interface SearchHit {
   line_start: number | null;
   anchor_id: string | null;
   locators: Locator[];
-  // kb-service's breakdown of how a hit was found; other backends may leave these out
+  // optional breakdown of how a hit was found
   matched_by?: string[];
   matched_question: string | null;
   questions?: string[];
@@ -239,12 +135,12 @@ export interface SearchHit {
   tags?: string[];
 }
 
-/** kb-service fills every field; another backend may give only some of ``counts`` and leave out the rest. */
+/** Backends may report a subset of counts. */
 export interface SearchTrace {
   counts: Record<string, number>;
   reranked: boolean;
   variants?: string[];
-  settings?: RetrievalConfig;
+  settings?: Record<string, unknown>;
   elapsed_ms?: number;
 }
 

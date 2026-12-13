@@ -280,6 +280,15 @@ def providers():
     return {"kbs": kbs, "wk": wk}
 
 
+def count_kb_list_calls(providers: dict[str, FakeProvider]) -> int:
+    count = 0
+    for provider in providers.values():
+        for call in provider.calls:
+            if call[:2] == ("GET", "/v1/kbs"):
+                count += 1
+    return count
+
+
 def make_client(env, providers, tmp_path, monkeypatch, extra_backends: list[dict] | None = None, *,
                 default: str = "kbs", kbs_prefix: str = "", trust=None) -> TestClient:
     monkeypatch.setenv("KBGW_UPLOAD_DIR", str(tmp_path / "uploads"))

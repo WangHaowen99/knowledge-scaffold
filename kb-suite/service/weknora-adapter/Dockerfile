@@ -16,13 +16,9 @@ RUN if [ -n "$APT_MIRROR" ]; then sed -i "s|http://deb.debian.org|$APT_MIRROR|g"
  && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
-# Build with: docker build --build-context provider-kit=<kb-suite>/service/provider-kit \
-#   --build-context kb-service=<kb-suite>/service/kb-service <kb-suite>/service/weknora-adapter
-# The adapter uses the shared parsing and reading code without kb-service's database or worker dependencies.
+# Build with: docker build --build-context provider-kit=../provider-kit .
 COPY --from=provider-kit . /opt/src/provider-kit
-COPY --from=kb-service pyproject.toml /opt/src/kb-service/pyproject.toml
-COPY --from=kb-service kb_service /opt/src/kb-service/kb_service
-RUN pip install --no-cache-dir --no-deps /opt/src/provider-kit /opt/src/kb-service && rm -rf /opt/src
+RUN pip install --no-cache-dir --no-deps /opt/src/provider-kit && rm -rf /opt/src
 
 COPY pyproject.toml ./
 COPY weknora_adapter ./weknora_adapter

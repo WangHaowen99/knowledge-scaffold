@@ -31,7 +31,7 @@
 | 知识消费与推理 | [`consumer/`](consumer/) | React 控制台、Flask API、openJiuwen Agent Runtime、MCP、SDK 和部署脚本 |
 | 知识包建模 | [`modeling/`](modeling/) | `onto-modeling/` 为引导式本体建模工作台；`nl2sql-service/` 为评测用 NL2SQL 服务与 MySQL，单独一键部署 |
 | 统一鉴权 | [`auth-server/`](auth-server/) | 独立 OAuth2/OIDC 子集服务，供 consumer 与 Onto Modeling 共用账号体系 |
-| 知识服务与 Swarm 集成 | [`kb-suite/`](kb-suite/) | kb-gateway 统一知识接口（可接 kb-service、WeKnora、DA 知识管线等多个后端）、JiuwenSwarm 插件、DeepAnalyze / Loop Forest harness provider 和 Compose 部署 |
+| 知识服务与 Swarm 集成 | [`kb-suite/`](kb-suite/) | kb-gateway 统一知识接口（WeKnora、DA 知识管线、OJW-Knora）、JiuwenSwarm 知识库插件、DeepAnalyze / Loop Forest harness provider 和 Compose 部署 |
 
 ## 核心能力
 
@@ -255,7 +255,7 @@ cd auth-server
 python -m pytest tests -q
 
 # kb-suite（Python 3.11+，其余包见 kb-suite/README.md）
-cd kb-suite/service/kb-service
+cd kb-suite/service/kb-gateway
 python -m pytest -q
 ```
 

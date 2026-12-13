@@ -103,30 +103,39 @@ async def config_meta(
 # ---- knowledge bases --------------------------------------------------------
 
 
+def _visible_bases(principal: Principal, items: list[dict], unavailable: list[dict]) -> list[dict]:
+    """Check each local library against the caller, including previously listed offline names."""
+    offline = [kb for entry in unavailable for kb in entry["knowledge_bases"]]
+    local = [kb["id"] for kb in [*items, *offline] if not governed(kb["id"])]
+    access = state().access.get_many(local)
+    for entry in unavailable:
+        entry["knowledge_bases"] = [
+            kb for kb in entry["knowledge_bases"]
+            if governed(kb["id"]) or access[kb["id"]].allows(principal.user, READ)
+        ]
+    annotated = []
+    for kb in items:
+        if governed(kb["id"]):
+            annotated.append({**kb, "access": {"role": None, "shared": None, "owner": None,
+                                               "managed_by": "authz"}})
+        elif kb["id"] in access:
+            found = access[kb["id"]]
+            if found.allows(principal.user, READ):
+                annotated.append({**kb, "access": {"role": found.role_of(principal.user),
+                                                   "shared": bool(found.members) or found.tenant_read,
+                                                   "owner": found.owner or None}})
+    return annotated
+
+
 @router.get("/kbs")
 async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> dict:
     items, unavailable = await ops.list_kbs(registry(), principal)
-    if not unavailable and not ops.authorization(principal):
-        state().remember_kb_list(items)
     if principal.user is None and principal.restricted:
         items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
+        for entry in unavailable:
+            entry["knowledge_bases"] = [kb for kb in entry["knowledge_bases"] if kb["id"] in principal.kb_allowlist]
     if principal.user is not None:
-        # a user sees the knowledge bases they may read, each with their role on it; the permission service
-        # already filtered the ones it governs, and their roles live in the backend
-        local = [kb["id"] for kb in items if not governed(kb["id"])]
-        access = state().access.get_many(local)
-        annotated = []
-        for kb in items:
-            if governed(kb["id"]):
-                annotated.append({**kb, "access": {"role": None, "shared": None, "owner": None,
-                                                   "managed_by": "authz"}})
-            elif kb["id"] in access:
-                found = access[kb["id"]]
-                if found.allows(principal.user, READ):
-                    annotated.append({**kb, "access": {"role": found.role_of(principal.user),
-                                                       "shared": bool(found.members) or found.tenant_read,
-                                                       "owner": found.owner or None}})
-        items = annotated
+        items = _visible_bases(principal, items, unavailable)
     return {"items": items, "unavailable_backends": unavailable}
 
 
@@ -145,7 +154,6 @@ async def create_kb(request: Request, principal: Principal = Depends(need(CAP_MA
     if principal.user is not None and isinstance(kb, dict) and kb.get("id"):
         # the creator owns it; nobody else sees it until it is shared
         state().access.created(str(kb["id"]), principal.user)
-        state().forget_kb_list()
         state().audit.write(principal.user, principal.name, "create", str(kb["id"]), "allowed")
     return ops.annotate_kb(kb, backend)
 
@@ -174,7 +182,6 @@ async def delete_kb(kb_id: str, principal: Principal = Depends(on_kb(CAP_MANAGE)
         response = await finish_ingest(_forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}", "kbs.write"))
     if response.status_code < 300:
         state().access.deleted(kb_id)
-        state().forget_kb_list()
     return response
 
 
@@ -485,7 +492,6 @@ async def complete_upload(upload_id: str, request: Request,
                           principal: Principal = Depends(need(CAP_INGEST))) -> Response:
     _upload_kb(principal, upload_id, request.url.path)
     await _require_upload(principal, upload_id)
-    state().forget_kb_list()
     admission = state().uploads.get(upload_id)
     async with state().uploads.ingest(admission):
         response = await finish_ingest(_forward(

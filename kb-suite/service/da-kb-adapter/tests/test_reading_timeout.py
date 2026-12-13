@@ -12,7 +12,7 @@ import threading
 import time
 
 import pytest
-from kb_service import text_structure
+from kb_provider_kit import text_structure
 
 from kb_provider_kit import ProviderError, reading
 

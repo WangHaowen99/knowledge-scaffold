@@ -351,11 +351,6 @@ curl --fail -X POST \
 
 ```yaml
 backends:
-  - id: kbs
-    label: kb-service
-    base_url: http://kbs-api:8080
-    credential_env: KBS_PLUGIN_KEY
-    tools_credential_env: KBS_DA_KEY
   - id: weknora
     label: WeKnora
     base_url: http://weknora-adapter:8080
@@ -371,7 +366,7 @@ backends:
     optional: true
 ```
 
-只有标了 `authz: true` 的后端才会按终端用户判定权限；其余后端（如 `kbs`、`dap`）保持原行为。
+只有标了 `authz: true` 的后端才会按终端用户判定权限；其余后端（如 `dap`）保持原行为。
 
 2. 在 `$KBS_SECRETS_DIR/gateway.env` 中配置后端清单路径、JWT 验签参数和权限服务地址（`kb-gateway` 容器直接通过 `env_file` 加载 `gateway.env`）：
 

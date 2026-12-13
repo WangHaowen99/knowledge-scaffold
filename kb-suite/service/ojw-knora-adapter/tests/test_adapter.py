@@ -251,6 +251,37 @@ def test_document_views_map_status_and_folder(client):
     assert counted["created_at"].startswith("2026-01-01")
 
 
+def test_page_reads_reuse_metadata_and_writes_refresh_the_list(client, fake):
+    for path in ("/v1/kbs", "/v1/kbs/ojw_kb1", "/v1/kbs/ojw_kb1/documents", "/v1/kbs/ojw_kb1/folders"):
+        assert client.get(path).status_code == 200
+    assert len(fake.sent("GET", "/v1/kbs/kb1/documents")) == 1
+    assert len(fake.sent("GET", "/v1/kbs/kb1/folders")) == 1
+    created = client.post("/v1/kbs/ojw_kb1/documents/text", json={"title": "合成记录", "text": "合成正文"})
+    assert created.status_code == 201
+    assert client.get("/v1/kbs/ojw_kb1/documents").json()["total"] == 3
+    assert client.get("/v1/kbs/ojw_kb1/folders").json()["stats"]["documents"] == 3
+    assert client.delete("/v1/documents/ojw_d3").status_code == 204
+    assert client.get("/v1/kbs/ojw_kb1/documents").json()["total"] == 2
+
+
+def test_root_only_library_does_not_read_native_folders(client, fake):
+    for doc in fake.docs.values():
+        doc["folder_id"] = None
+    assert client.get("/v1/kbs").json()["items"][0]["stats"]["documents"] == 2
+    assert client.get("/v1/kbs/ojw_kb1/folders").json()["items"] == []
+    assert client.get("/v1/kbs/ojw_kb1/documents").json()["total"] == 2
+    assert not fake.sent("GET", "/v1/kbs/kb1/folders")
+    assert len(fake.sent("GET", "/v1/kbs/kb1/documents")) == 1
+
+
+def test_delete_folder_rechecks_membership_after_an_external_move(client, fake):
+    assert client.get("/v1/kbs/ojw_kb1/documents").status_code == 200
+    fake.docs["d1"]["folder_id"] = None
+    response = client.delete("/v1/kbs/ojw_kb1/folders", params={"path": "设备"})
+    assert response.status_code == 404
+    assert not fake.sent("DELETE", "/v1/documents/d1")
+
+
 def test_chunks_follow_ojw_windows_and_pages(client):
     page = client.get("/v1/documents/ojw_d1/chunks", params={"offset": 0, "limit": 2}).json()
     spans = mapping.windows(len(TEXT), SIZE, OVERLAP)

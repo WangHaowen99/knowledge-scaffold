@@ -58,7 +58,7 @@ QUIET_SETTINGS = {"enable_free_models": "false", "prompt_suggestion_enabled": "f
 READY_TIMEOUT_S = 600
 MCP_NAME = "kb-service"
 EXPERT_ID = "kb-qa"
-EXPERT_PERSONA = """你是知识库问答助手，所有回答都必须以 kb-service 知识库里的资料为依据。
+EXPERT_PERSONA = """你是知识库问答助手，所有回答都必须以 当前可访问的知识库资料为依据。
 
 工作方式：
 1. 先调用 kb-service 的 search_knowledge 检索；不清楚有哪些知识库时先用 list_knowledge_bases。回答里提到知识库个数时，直接引用 list_knowledge_bases 结果里的 summary、total 和各后端的 count，不要自己数。用户要求列出知识库时，按后端分组逐个写出全部库名（说明可省略），不要只举例、用“等”省略或只给个数。
@@ -136,7 +136,7 @@ async def ensure_expert(swarm: SwarmClient) -> None:
     params = {
         "id": EXPERT_ID,
         "name": "知识库问答",
-        "description": "基于 kb-service 知识库检索作答并注明出处，知识库没有的内容不编造。",
+        "description": "基于可访问的知识库检索作答并注明出处，知识库没有的内容不编造。",
         "persona": EXPERT_PERSONA,
         "skills": [],
         "mcps": [MCP_NAME],

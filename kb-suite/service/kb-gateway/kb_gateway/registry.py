@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -14,6 +16,7 @@ from .config import BackendConfig, get_settings
 
 logger = logging.getLogger(__name__)
 
+KB_LIST_TTL_S = 5.0
 CONTRACT = "knowledge-provider/v1"
 WRITE_FEATURES = frozenset({
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url", "documents.delete",
@@ -49,6 +52,27 @@ class Backend:
     answered: bool = False
     # names of its knowledge bases as last listed: lets a tool result name them while the backend is down
     kb_names: dict[str, str] = field(default_factory=dict)
+    _list_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
+    _list_generation: int = field(default=0, init=False, repr=False, compare=False)
+    _listed: tuple[float, list[dict]] | None = field(default=None, init=False, repr=False, compare=False)
+
+    def forget_kb_list(self) -> None:
+        self._list_generation += 1
+        self._listed = None
+
+    async def knowledge_bases(self) -> list[dict]:
+        """Share only provider metadata. The caller applies its own access policy on every read."""
+        async with self._list_lock:
+            if self._listed is not None and self._listed[0] > monotonic():
+                return copy.deepcopy(self._listed[1])
+            generation = self._list_generation
+            data = await self.json("GET", "/v1/kbs", timeout=get_settings().search_timeout_s)
+            items = (data or {}).get("items", [])
+            names = {item["id"]: str(item.get("name") or item["id"]) for item in items}
+            if generation == self._list_generation and self.healthy:
+                self.kb_names = names
+                self._listed = (monotonic() + KB_LIST_TTL_S, copy.deepcopy(items))
+            return items
 
     @property
     def id(self) -> str:
@@ -141,10 +165,16 @@ class Backend:
             method, path, headers=self._headers(tools, headers),
             timeout=timeout or get_settings().backend_timeout_s, **kwargs,
         )
+        mutation = method.upper() not in {"GET", "HEAD", "OPTIONS"} and (
+            path == "/v1/kbs" or path.startswith(("/v1/kbs/", "/v1/documents/", "/v1/uploads/", "/v1/jobs/"))
+        )
         try:
             response = await self.client.send(request, stream=stream)
         except httpx.HTTPError as exc:
             raise UpstreamError(502, "backend_unavailable", f"{self.config.label} 不可用：{exc}", self.id) from exc
+        finally:
+            if mutation:
+                self.forget_kb_list()
         if response.status_code >= 400:
             if stream:
                 await response.aread()
@@ -234,8 +264,8 @@ class Registry:
         self.default = next(b for b in backends if b.config.default)
         # longest prefix first so "da2_" is not taken for "da_"
         self._prefixed = sorted((b for b in backends if b.config.id_prefix), key=lambda b: -len(b.config.id_prefix))
-        # owner of ids without a known prefix; with none configured the default answers (its adapter says 404)
-        self._unprefixed = next((b for b in backends if not b.config.id_prefix), self.default)
+        # A removed backend's unprefixed ids must never be sent to another backend.
+        self._unprefixed = next((b for b in backends if not b.config.id_prefix), None)
         self._task: asyncio.Task | None = None
         # called with each backend that has just become reachable (its first answer, or back after an outage)
         self.on_ready: list[Callable[[Backend], Awaitable[None]]] = []
@@ -254,7 +284,9 @@ class Registry:
         for backend in self._prefixed:
             if backend.owns(item_id):
                 return backend
-        return self._unprefixed
+        if self._unprefixed is not None:
+            return self._unprefixed
+        raise UpstreamError(404, "not_found", "没有这个知识资源")
 
     def get(self, backend_id: str | None) -> Backend:
         if not backend_id:
@@ -279,6 +311,9 @@ class Registry:
     async def refresh(self) -> None:
         was = {b.id: b.healthy for b in self.backends}
         await asyncio.gather(*(b.refresh() for b in self.backends))
+        for backend in self.backends:
+            if was[backend.id] != backend.healthy:
+                backend.forget_kb_list()
         ready = [b for b in self.backends if b.healthy and not was[b.id]]
         for listener in self.on_ready:
             await asyncio.gather(*(listener(b) for b in ready))

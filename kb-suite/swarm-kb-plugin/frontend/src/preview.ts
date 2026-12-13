@@ -67,7 +67,7 @@ export function rangeCalls(begin: number, end: number, size = RANGE_BYTES): { of
 /**
  * CSS box of a bbox `[x0, y0, x1, y1]` (origin top-left) on a page drawn `page` pixels wide and high, at `scale` pixels
  * per PDF point. A bbox whose four values all lie in [0, 1] is in fractions of the page (WeKnora's parser, behind
- * kb-service and WeKnora, gives those); any other is in PDF points.
+ * WeKnora, gives those); any other is in PDF points.
  */
 export function bboxStyle(
   bbox: number[] | null | undefined,

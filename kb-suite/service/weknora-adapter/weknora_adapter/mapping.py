@@ -831,7 +831,7 @@ def _graph_link(edge: object, nodes: dict[str, dict]) -> tuple[str, str] | None:
 def graph_view(overview: dict, ego: dict | None, center: str | None, limit: int) -> dict:
     """Contract wiki graph from WeKnora's overview graph and, with ``center``, its ego graph around the centre.
 
-    Ordered as kb-service orders it: ``center``, then its neighbours, then the other pages, each part
+    Order: ``center``, then its neighbours, then the other pages, each part
     by link count and slug; the first ``limit`` of them, index pages only as the centre. The link count
     is WeKnora's: the distinct pages a page links with either way, over the whole wiki.
     """

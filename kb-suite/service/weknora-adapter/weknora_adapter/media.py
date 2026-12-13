@@ -4,7 +4,7 @@ WeKnora indexes the extracted Markdown. The adapter stores the original under th
 
 The settings are kept beside it in owner-only files. Until a setting is handed over, speech to text
 follows KBS_ASR_* and video understanding is off; an empty address means the deployment's main model service
-(KBS_LLM_BASE_URL and its key), as on kb-service.
+(KBS_LLM_BASE_URL and its key).
 """
 
 from __future__ import annotations
@@ -18,11 +18,11 @@ import time
 from pathlib import Path
 
 from kb_provider_kit import ProviderError
-from kb_service import media_check, media_settings, mineru_settings
-from kb_service.job_control import Defer
-from kb_service.media_settings import MediaService
-from kb_service.parsing import AUDIO_TYPES, MINERU_IMAGE_TYPES, VIDEO_TYPES, ParseError
-from kb_service.parsing import asr_client, mineru_client, video_client
+from kb_provider_kit import media_check, media_settings, mineru_settings
+from kb_provider_kit.job_control import Defer
+from kb_provider_kit.media_settings import MediaService
+from kb_provider_kit.parsing import AUDIO_TYPES, MINERU_IMAGE_TYPES, VIDEO_TYPES, ParseError
+from kb_provider_kit.parsing import asr_client, mineru_client, video_client
 
 TRANSCRIPT_SUFFIX = ".transcript.md"
 SETTINGS_FILE = "media-settings.json"

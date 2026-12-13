@@ -70,7 +70,7 @@ test('queued documents are a segment of their own, taken out of processing', () 
 test('the pipeline always has four steps: off features say so, uncounted numbers are dashes', () => {
   const stats = { documents: 128, completed: 120, processing: 0, failed: 0, chunks: 3412, questions: 9870, wiki_pages: 214 };
   assert.deepEqual(pipelineSteps(stats, { questions: true, wiki: true }).map((s) => s.value), [128, 3412, 9870, 214]);
-  // kb-service with both features off: counted 0, shown as 未开启
+  // backend with both features off: counted 0, shown as 未开启
   const off = pipelineSteps({ documents: 18, completed: 18, processing: 0, failed: 0, chunks: 40, questions: 0, wiki_pages: 0 }, { questions: false, wiki: false });
   assert.deepEqual(off.map((s) => [s.label, s.value, s.off ?? false]), [['文档', 18, false], ['分块', 40, false], ['生成问题', undefined, true], ['Wiki 页', undefined, true]]);
   // a feature switched off after it produced numbers keeps showing them

@@ -157,16 +157,12 @@ async def list_kbs(registry: Registry, principal: Principal | None = None) -> tu
     """All knowledge bases of all healthy backends, plus the backends that could not be listed."""
 
     async def one(backend: Backend) -> list[dict]:
-        # every page load lists all backends: one that accepts but never answers must not stall it
-        data = await backend.json("GET", "/v1/kbs", timeout=get_settings().search_timeout_s)
-        kbs = (data or {}).get("items", [])
-        backend.kb_names = {kb["id"]: str(kb.get("name") or kb["id"]) for kb in kbs}
-        return [annotate_kb(kb, backend) for kb in kbs]
+        return [annotate_kb(kb, backend) for kb in await backend.knowledge_bases()]
 
     items: list[dict] = []
     unavailable: list[dict] = []
     backends = registry.backends
-    unauth = missing_user(principal)
+    unauth = missing_user(principal) if principal is not None else None
     if unauth is not None and principal is not None and any(b.config.authz for b in backends):
         await unauth.record_unauthenticated(principal, META)
     skip_authz = unauth is not None and unauth.enforcing

@@ -169,13 +169,13 @@ async def kb_raw(raw_kb: str) -> dict:
     return raw
 
 
-async def folder_rows(raw_kb: str) -> list[dict]:
-    return await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/folders") or []
+async def folder_rows(raw_kb: str, *, fresh: bool = False) -> list[dict]:
+    return await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/folders", fresh=fresh) or []
 
 
-async def folder_map(raw_kb: str) -> dict[str, str]:
+async def folder_map(raw_kb: str, *, fresh: bool = False) -> dict[str, str]:
     try:
-        return mapping.folder_paths(await folder_rows(raw_kb))
+        return mapping.folder_paths(await folder_rows(raw_kb, fresh=fresh))
     except ProviderError:
         return {}
 
@@ -191,7 +191,7 @@ async def ensure_folder(raw_kb: str, path: str) -> str | None:
         return None
     async with _folder_locks.setdefault(raw_kb, asyncio.Lock()):
         children: dict[tuple[str, str], str] = {}
-        for row in await folder_rows(raw_kb):
+        for row in await folder_rows(raw_kb, fresh=True):
             children.setdefault((str(row.get("parent_id") or ""), str(row.get("name") or "")), str(row["id"]))
         parent = ""
         for name in parts:
@@ -204,13 +204,12 @@ async def ensure_folder(raw_kb: str, path: str) -> str | None:
         return parent
 
 
-async def doc_views(raw_kb: str) -> list[dict]:
-    listed, folders = await asyncio.gather(
-        oj().data("GET", f"/v1/kbs/{segment(raw_kb, '知识库')}/documents"), folder_map(raw_kb)
-    )
+async def doc_views(raw_kb: str, *, fresh: bool = False) -> list[dict]:
+    listed = await oj().data("GET", f"/v1/kbs/{segment(raw_kb, '知识库')}/documents", fresh=fresh) or []
+    folders = await folder_map(raw_kb, fresh=fresh) if any(doc.get("folder_id") for doc in listed) else {}
     stored, waiting = await asyncio.gather(asyncio.to_thread(originals().all_meta), asyncio.to_thread(requeue().all))
     return [_doc_view(d, folders, stored.get(str(d["id"])), str(d["id"]) in waiting)
-            for d in listed or []]
+            for d in listed]
 
 
 async def doc_raw(raw_doc: str) -> dict:
@@ -365,7 +364,7 @@ def _router() -> APIRouter:
 
     @router.post("/media/{kind}/test")
     async def test_media(kind: str, request: Request) -> dict:
-        from kb_service import media_settings
+        from kb_provider_kit import media_settings
 
         kind = _kind(kind)
         body = await request.json()
@@ -428,7 +427,7 @@ def _router() -> APIRouter:
     async def delete_kb(kb_id: str) -> Response:
         raw_kb = ids().inp(kb_id, "知识库")
         current = await kb_raw(raw_kb)
-        docs = await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/documents") or []
+        docs = await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/documents", fresh=True) or []
         # OJW asks for the knowledge base's name as confirmation and deletes it in the background
         await oj().data("POST", f"/v1/kbs/{segment(raw_kb)}/deletion", json={"confirmation": current["name"]},
                         headers={"If-Match": f'"{current.get("revision")}"'})
@@ -755,7 +754,7 @@ def _router() -> APIRouter:
             raise ProviderError(400, "bad_request", "需要文件夹路径")
         raw_kb = ids().inp(kb_id, "知识库")
         await kb_raw(raw_kb)
-        inside = [ids().inp(d["id"]) for d in await doc_views(raw_kb) if mapping.in_folder(d, folder)]
+        inside = [ids().inp(d["id"]) for d in await doc_views(raw_kb, fresh=True) if mapping.in_folder(d, folder)]
         if not inside:
             raise not_found("文件夹")
         gate = asyncio.Semaphore(DOC_CONCURRENCY)

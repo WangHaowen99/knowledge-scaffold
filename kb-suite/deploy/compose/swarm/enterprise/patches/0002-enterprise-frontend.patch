@@ -58,7 +58,7 @@ index 7d71b2c9f..fd6a44cc4 100644
    const applicationPlugins = applicationPluginState.plugins;
 -  const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins);
 +  const visibleApplicationPlugins = enabledApplicationPlugins(applicationPlugins).filter(
-+    (plugin) => !isEnterprise() || plugin.plugin_id === 'kb-manager' || plugin.plugin_id === 'da-analyst',
++    (plugin) => !isEnterprise() || plugin.plugin_id === 'kb-manager',
 +  );
    const settingsRequest = useMemo(() => resolveSettingsRequest(request), [request, resolveSettingsRequest]);
    // Plugin settings menus are loaded once the connection is ready and kept for the whole page, so Settings

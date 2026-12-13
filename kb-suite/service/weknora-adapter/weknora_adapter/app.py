@@ -18,8 +18,9 @@ from kb_provider_kit import (
 from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
-from kb_service import mineru_settings, postprocess
-from kb_service.parsing import MINERU_IMAGE_TYPES
+from kb_provider_kit import mineru_settings
+from kb_provider_kit.identifiers import identifier_terms
+from kb_provider_kit.parsing import MINERU_IMAGE_TYPES
 
 from . import __version__, legacy_images, mapping, models_settings
 from .authz_admin import AdminWeKnora, authz_admin_router
@@ -71,7 +72,7 @@ WIKI_SOURCE_LOOKUPS = 20
 WIKI_LINKS_WAIT_S = 3.0
 WIKI_LINKS_LIMIT = 2000
 # WeKnora breaks link-count ties by its own order (familiar pages, page type, update time): this many of
-# its most linked pages are read and ranked again by link count and slug, the order kb-service uses
+# its most linked pages are read and ranked again by link count and slug
 WIKI_GRAPH_POOL = 2000
 
 _client: WeKnora | None = None
@@ -450,7 +451,7 @@ def _router():
 
     @router.post("/media/{kind}/test")
     async def test_media(kind: str, request: Request) -> dict:
-        from kb_service import media_settings
+        from kb_provider_kit import media_settings
 
         kind = _kind(kind)
         body = await request.json()
@@ -950,7 +951,7 @@ def _router():
         results = [r for r in results if not _deletions.contains(str(r.get("knowledge_id") or ""))]
         hits = sorted((mapping.hit_view(r, ids()) for r in results), key=lambda h: -h["score"])
         spans = {ids().out(r.get("id")): (r.get("start_at"), r.get("end_at")) for r in results}
-        terms = postprocess.identifier_terms(query)
+        terms = identifier_terms(query)
         if terms:
             hits = await _with_exact(wanted, terms, hits)
         wiki_kbs = [k for k in wanted if (by_id[k].get("indexing_strategy") or {}).get("wiki_enabled")]
@@ -1245,7 +1246,7 @@ def _router():
         except WikiDisabled:
             raise
         except ProviderError as exc:
-            # WeKnora answers a centre it does not have with a 500; kb-service then shows the overview
+            # WeKnora answers a centre it does not have with a 500; show the overview in that case
             logger.info("wiki graph around %s not read: %s", center, exc)
             return None
 

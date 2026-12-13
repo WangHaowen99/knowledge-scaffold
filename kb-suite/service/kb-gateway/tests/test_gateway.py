@@ -279,4 +279,8 @@ def test_default_backend_need_not_own_the_unprefixed_ids(env, providers, tmp_pat
 
 def test_without_an_unprefixed_backend_unknown_ids_are_not_found(env, providers, tmp_path, monkeypatch):
     with make_client(env, providers, tmp_path, monkeypatch, default="wk", kbs_prefix="kbs_") as c:
+        before = {name: len(provider.calls) for name, provider in providers.items()}
         assert c.get("/v1/kbs/kb1", headers=auth()).status_code == 404
+        assert c.get("/v1/documents/d1", headers=auth()).status_code == 404
+        assert {name: len(provider.calls) for name, provider in providers.items()} == before
+        assert c.get("/v1/kbs/wk_kb1", headers=auth()).status_code == 200

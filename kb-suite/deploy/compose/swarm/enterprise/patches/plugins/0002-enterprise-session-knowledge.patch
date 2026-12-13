@@ -22,7 +22,7 @@
  # the page's whole API; anything else is not reachable from the browser
  METHODS = (
 +    "context.get", "context.put",
-     "status", "backends.list", "config.meta",
+     "status", "backends.list",
      "kbs.list", "kbs.get", "kbs.create", "kbs.update", "kbs.delete", "kbs.reprocess",
      "kbs.profile_generate", "kbs.profile_apply",
 @@ -217,7 +218,12 @@
@@ -69,7 +69,7 @@
 +        if metadata.get("user_id") != routing["user_id"] or metadata.get("session_id") != session:
 +            raise RpcError("forbidden", "无法访问此企业 Agent 的会话", 403)
  
-     # ---- kb-service HTTP --------------------------------------------------
+     # ---- knowledge gateway HTTP --------------------------------------------------
  
 @@ -315,6 +338,16 @@
          def doc() -> str:

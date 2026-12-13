@@ -1,4 +1,4 @@
-"""Ask DA-java a question over a kb-service knowledge base and print the
+"""Ask DA-java a question over a gateway knowledge base and print the
 tool calls and the answer (SSE from /api/agents/run-stream).
 
     python3 deploy/compose/da/smoke.py "润滑油系统在什么条件下会联锁停机？"
@@ -18,7 +18,7 @@ import time
 import urllib.request
 
 DA_URL = "http://127.0.0.1:5197"
-KBS_URL = "http://127.0.0.1:5198"
+GATEWAY_URL = os.environ.get("KBGW_URL", "http://127.0.0.1:5195")
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 logger = logging.getLogger("smoke")
 
@@ -37,7 +37,7 @@ def load_env() -> dict[str, str]:
 
 
 def first_kb(env: dict[str, str]) -> str:
-    req = urllib.request.Request(f"{KBS_URL}/v1/kbs", headers={"Authorization": "Bearer " + env["KBS_PLUGIN_KEY"]})
+    req = urllib.request.Request(f"{GATEWAY_URL}/v1/kbs", headers={"Authorization": "Bearer " + env["KBS_PLUGIN_KEY"]})
     return json.load(OPENER.open(req))["items"][0]["id"]
 
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_URL, backendRow, cardVerdict, connectivityToast, deploymentUrl, initialSetting, modeVerdict, normalUrl, saveBlock, statusLine, unreachableModes, when } from '../src/mineru.ts';
 
-const backend = (extra: object) => ({ id: 'kbs', label: 'kb-service', healthy: true, supported: true, ...extra });
+const backend = (extra: object) => ({ id: 'da', label: 'DA 知识管线', healthy: true, supported: true, ...extra });
 
 test('the form starts from the saved setting; before anything is saved MinerU is off with default url', () => {
   const saved = { enabled: true, api_url: 'https://mineru.example.com', mode: 'hybrid' as const };
@@ -100,11 +100,11 @@ test('the connection test toast names the MinerU version, or the backend that ca
   const reach = { available: true, version: '3.4.5' };
   assert.deepEqual(connectivityToast([backend({ status: reach }), backend({ id: 'wk', label: 'WeKnora', supported: false, error: '不使用' })]), {
     ok: true,
-    text: '连接成功：kb-service（MinerU 3.4.5）',
+    text: '连接成功：DA 知识管线（MinerU 3.4.5）',
   });
   assert.deepEqual(connectivityToast([backend({ status: { available: false, message: '连不上 MinerU：ConnectError' } })]), {
     ok: false,
-    text: '连接失败：kb-service，连不上 MinerU：ConnectError',
+    text: '连接失败：DA 知识管线，连不上 MinerU：ConnectError',
   });
   assert.equal(connectivityToast([]).text, '没有知识后端使用 MinerU 设置');
 });

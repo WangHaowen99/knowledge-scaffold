@@ -12,9 +12,7 @@ stops the build instead of deploying a partial migration.
 Enterprise hosts must provide a verified tenant in HarnessContext metadata and
 set `DA_CONTEXT_TENANT_REQUIRED=true`, `LF_CONTEXT_TENANT_REQUIRED=true`, and
 the corresponding `REQUIRE_DELEGATION=true` flags. Do not configure a shared
-fallback tenant. Enable the knowledge gateway's v1.1 authorization and strict
-delegation (KBGW_TRUST_MODE=required). Enable LF_REQUIRE_SESSION_ID on the Loop Forest engine as well as
-the harness delegation flag above. Model and MCP overrides remain scoped to a request.
+fallback tenant. Model and MCP overrides remain scoped to a request.
 
 Local environment files, credentials, runtime data and acceptance artifacts stay
 outside this repository. Modeling and consumer services are not enabled by this
@@ -54,14 +52,13 @@ docker buildx build --load -f "$integration/Dockerfile.user-web" \
 
 构建脚本从指定提交创建独立 checkout，依次应用 Swarm 后端补丁和所有前端补丁。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
 
-两个知识插件各有自己的页面产物，必须在打包执行镜像前生成。命名上下文的根目录直接包含 `kb-manager/` 和 `da-analyst/`。
+打包执行镜像前构建知识库管理页面。插件命名上下文包含 `kb-manager/`。
 
 ```bash
 (
   cd kb-suite/swarm-kb-plugin/frontend
   npm ci
-  KB_APP=kb npm run build
-  KB_APP=da npm run build
+  npm run build
 )
 docker buildx build --load -f "$integration/Dockerfile.execution" \
   --build-context da-harness=kb-suite/harness/da-harness \
@@ -76,9 +73,19 @@ docker buildx build --load -f "$integration/Dockerfile.knowledge" \
 
 执行镜像依次安装两个 harness，应用 agent-core、Swarm、agent-gateway 补丁，再拷贝并修补知识插件。使用其他同基线的原生镜像标签时，构建执行服务或用户端时传入 `--build-arg NATIVE_IMAGE=...`。知识网关用 `--build-arg BASE_IMAGE=...` 指定相容的 kb-gateway 基础镜像。Loop Forest 的 Java 服务从 `kb-suite/service/lf-service` 随 [现有构建脚本](../../lf/build.sh) 打包，需复用与 DeepAnalyze 相同的 agent-solution 依赖版本。
 
-部署时让企业版 `web-server`、`agentserver` 和 `gateway` 使用同一个新执行镜像，`user-web` 使用新用户端镜像，知识网关和 Loop Forest 使用对应的新镜像。沿用企业版 Identity、Manager、已授权的 Agent、数据库和对象存储。运行时注入委托密钥、模型和连接配置。若宿主从持久化 profile 加载插件，升级时需同步 `/opt/enterprise-plugins` 中这两个插件到宿主实际加载的目录。用企业用户授权上下文验证知识库列表和知识求索 WebSocket，确认插件页面能访问后端。
+部署时让企业版 `web-server`、`agentserver` 和 `gateway` 使用同一个新执行镜像，`user-web` 使用新用户端镜像，知识网关和 Loop Forest 使用对应的新镜像。沿用企业版 Identity、Manager、已授权的 Agent、数据库和对象存储。运行时注入委托密钥、模型和连接配置。若宿主从持久化 profile 加载插件，升级时需同步 `/opt/enterprise-plugins` 中的 kb-manager 到实际加载目录，并移除该目录中旧的 da-analyst 插件程序。必须分别检查执行服务与网关的持久化 profile；它们可能挂载不同的数据卷。仅更新镜像无法清理这些目录。更新后重启插件宿主，核验 `/api/application-plugins` 的菜单声明中不再包含旧插件，再用企业用户授权上下文验证知识库列表和任务入口。
 
 ## 迁移既有知识库归属
+
+下线旧插件时，先构建上述新版执行镜像并更新企业 Compose 的镜像标签，再执行仓库提供的升级脚本。传入日常部署使用的全部环境文件和 Compose 文件：
+
+```bash
+bash "$integration/upgrade_plugins.sh" \
+  --env-file "$ENTERPRISE_ENV" --env-file "$KNOWLEDGE_ENV" \
+  -f "$ENTERPRISE_COMPOSE" -f "$INTEGRATION_COMPOSE"
+```
+
+脚本暂停插件宿主，分别对 `web-server` 和 `gateway` 的持久化目录执行镜像内的迁移工具，再重新启动三个执行服务。旧插件代码备份在各 profile 的同级 `.retired-plugin-code-*` 目录，加载目录中仅替换 `kb-manager` 并移除 `da-analyst`；会话、文档及其他插件保持原状。失败时尝试恢复启动原有容器；迁移工具自身会在安装失败时回滚该目录的旧代码。部署后应检查插件清单和知识库接口；单纯 `restart` 不会替换旧镜像和挂载。
 
 复用个人版知识后端时，代码部署不会自动变更已有知识库的权限归属。企业用户的租户和用户 ID 与原账号不同时，列表可能为空，但后端仍会因原库存在而拒绝同名创建。应从已认证的知识插件 `status` 响应中的 `me.user` 核对目标身份，再逐一核对原库的 ID、所有者及共享状态。
 
@@ -93,4 +100,4 @@ python -m kb_gateway.migrate_private_acl --db "$ACCESS_DB" \
   --kb-id "$KB_ID"
 ```
 
-用多个 `--kb-id` 明确指定每个待迁移的库。核对预览后，在同一命令后加 `--apply --backup "$ACL_BACKUP"`，工具先创建新的 SQLite 权限备份，再原子更新归属。备份路径不能已存在。维护期间暂停其他权限管理操作，迁移后核对企业用户的知识库列表、详情、文档数量及知识求索选择器，并验证其他用户和租户仍无权访问。不要通过关闭委托校验、修改后端公共租户或放开所有库来绕过归属问题。
+用多个 `--kb-id` 明确指定每个待迁移的库。核对预览后，在同一命令后加 `--apply --backup "$ACL_BACKUP"`，工具先创建新的 SQLite 权限备份，再原子更新归属。备份路径不能已存在。维护期间暂停其他权限管理操作，迁移后核对企业用户的知识库列表、详情、文档数量及任务选库，并验证其他用户和租户仍无权访问。不要通过关闭委托校验、修改后端公共租户或放开所有库来绕过归属问题。

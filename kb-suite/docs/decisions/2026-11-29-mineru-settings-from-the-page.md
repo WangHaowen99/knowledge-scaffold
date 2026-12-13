@@ -1,5 +1,7 @@
 # MinerU 地址在知识库页设置，对所有知识后端生效
 
+> 历史架构决策。`kb-service` 的设置和存储说明已失效。当前支持范围见[当前说明](../workswarm-knowledge-retirement.md)。
+
 日期：2026-11-29
 
 ## 背景

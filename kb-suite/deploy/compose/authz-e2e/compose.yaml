@@ -23,7 +23,6 @@ services:
       context: ../../../service/weknora-adapter
       additional_contexts:
         provider-kit: ../../../service/provider-kit
-        kb-service: ../../../service/kb-service
     mem_limit: 192m
     command: [uvicorn, weknora_adapter.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log]
     environment:

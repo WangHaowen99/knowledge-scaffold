@@ -382,9 +382,9 @@ def test_navigation_page(ext: Any) -> None:
     (page,) = plugin.frontend_contributions()
     assert (page.nav_key, page.title, page.render_mode, page.entrypoint) == (
         "app:kb-onto", "本体包", "iframe", "manager/index.html")
-    # the host sorts pages by (position, nav_key): 知识库 (20, app:kb-manager), 本体包, 知识求索 (21, app:da-analyst)
-    order = sorted([(20, "app:kb-manager"), (21, "app:da-analyst"), (page.position, page.nav_key)])
-    assert [key for _, key in order] == ["app:kb-manager", "app:kb-onto", "app:da-analyst"]
+    # The knowledge manager precedes the ontology package page.
+    order = sorted([(20, "app:kb-manager"), (page.position, page.nav_key)])
+    assert [key for _, key in order] == ["app:kb-manager", "app:kb-onto"]
     (route,) = plugin.websocket_routes()
     assert route.path == "/ws/plugins/kb-onto"
 
