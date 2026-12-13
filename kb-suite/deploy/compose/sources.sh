@@ -46,7 +46,7 @@ source_defaults() {
   : "${DA_CORE_URL:=https://gitcode.com/openJiuwen/agent-core-java.git}" "${DA_CORE_BRANCH:=develop}"
   : "${DA_RUNTIME_URL:=https://gitcode.com/openJiuwen/agent-runtime-java.git}" "${DA_RUNTIME_BRANCH:=develop}"
   : "${SWARM_URL:=https://gitcode.com/openJiuwen/jiuwenswarm.git}" "${SWARM_BRANCH:=develop}"
-  : "${OJW_KNORA_URL:=https://gitcode.com/gcw_zLI99QHm/ojw-knora.git}" "${OJW_KNORA_BRANCH:=dev}" "${OJW_KNORA_REF:=}"
+  : "${OJW_KNORA_URL:=https://gitcode.com/rt77789/ojw-knora.git}" "${OJW_KNORA_BRANCH:=dev}" "${OJW_KNORA_REF:=}"
   : "${AGENT_CORE_URL:=https://gitcode.com/openJiuwen/agent-core.git}" "${AGENT_CORE_BRANCH:=develop}"
   : "${DA_SOLUTION_REF:=}" "${DA_CORE_REF:=}" "${DA_RUNTIME_REF:=}" "${SWARM_REF:=}" "${AGENT_CORE_REF:=}"
   : "${KS_URL:=$(git -C "$(dirname "${BASH_SOURCE[0]}")" remote get-url origin 2>/dev/null || true)}"

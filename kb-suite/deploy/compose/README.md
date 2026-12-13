@@ -51,7 +51,7 @@
 | agent-solution | `DA_SOLUTION_URL`（`https://gitcode.com/openJiuwen/agent-solution.git`） | `DA_SOLUTION_BRANCH`（`common`） | `DA_SOLUTION_REF` | `build-da`、`build-lf`、`build-dap` |
 | agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
 | agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
-| OJW-Knora | `OJW_KNORA_URL`（`https://gitcode.com/gcw_zLI99QHm/ojw-knora.git`） | `OJW_KNORA_BRANCH`（`dev`） | `OJW_KNORA_REF` | `build`、`build-ojw`、首次缺镜像的启动 |
+| OJW-Knora | `OJW_KNORA_URL`（`https://gitcode.com/rt77789/ojw-knora.git`） | `OJW_KNORA_BRANCH`（`dev`） | `OJW_KNORA_REF` | `build`、`build-ojw`、首次缺镜像的启动 |
 | jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF`（不设时用 `swarm/patches/BASE` 记的补丁基线：开发版镜像要打 `swarm/patches/` 的补丁，只对这个基线保证能打上） | `build-swarm-dev` |
 | agent-core（openjiuwen） | `AGENT_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core.git`） | `AGENT_CORE_BRANCH`（`develop`） | `AGENT_CORE_REF`（不设时用 `swarm/patches/agent-core/BASE`：Swarm 基线锁定的提交，`swarm/patches/agent-core/` 的补丁打在它上面） | `build-swarm-dev` |
 | knowledge-scaffold（建模 PR 555：onto-modeling、连接器网关、knowledge-hub） | `KS_URL`（不设时取本仓库检出的 `origin` 地址） | `KS_MODELING_BRANCH`（`feat/develop-onto-modeling-plugin-architecture`） | `KS_MODELING_REF` | `build-onto-upstream` |
@@ -171,7 +171,7 @@ DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 
 
 ### OJW-Knora 后端（profile `ojw`）
 
-OJW-Knora 经 `ojw-knora-adapter` 接成后端「OJW-Knora」，ID 前缀 `ojw_`，随无参数启动或 `up` 自动启动。镜像从远程仓库 `https://gitcode.com/gcw_zLI99QHm/ojw-knora.git` 的 `dev` 分支构建，数据（SQLite 和文件）放在 `ojw-data` 卷里。
+OJW-Knora 经 `ojw-knora-adapter` 接成后端「OJW-Knora」，ID 前缀 `ojw_`，随无参数启动或 `up` 自动启动。镜像从远程仓库 `https://gitcode.com/rt77789/ojw-knora.git` 的 `dev` 分支构建，数据（SQLite 和文件）放在 `ojw-data` 卷里。
 
 ```bash
 ./kbsuite.sh                                                # 随平台启动 OJW，镜像缺失时自动拉取远程 dev 构建
