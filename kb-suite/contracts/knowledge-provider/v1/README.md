@@ -137,6 +137,7 @@ gateway 只做转发、格式转换和多后端结果合并，不读取正文，
 | `parse_status` | string | `pending` / `processing` / `completed` / `failed` / `cancelled` |
 | `error_message` | string \| null | |
 | `summary` | string \| null | L0 |
+| `summary_error` | string \| null | 可选，摘要生成失败时脱敏后的上游错误，保留 HTTP 状态码和错误原因 |
 | `chunk_count` | int \| null | 分块数。适配服务在后端不直接给出时自己统计填写，知识库页据此显示；要读全文才能算出时为 null，见下 |
 | `l1_chars` | int \| null | L1 正文长度，未知时为 null |
 
@@ -333,8 +334,11 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 
 后端级（不是知识库级）的设置，比如模型、解析器地址、解析策略。`settings_schema` 用 `config_schema` 的关键字，另加 `"x-secret": true` 标记只写字段。
 
-- `GET /v1/settings` → 当前值；`x-secret` 字段已设置时返回 `"******"`，未设置时返回 null。
+- `GET /v1/settings` → 当前值；`x-secret` 字段已设置时返回 `"******"`，未设置时返回 null 或空字符串。
 - `PUT /v1/settings`：只带要改的字段；`x-secret` 字段传 `"******"` 表示不变。响应同 GET。需要 `manage` 权限。
+- 可选 `POST /v1/settings/test`：管理员对候选设置执行最小连通性测试。WeKnora 请求为 `{"kind": "chat" | "embedding", "model_id"?, "name", "base_url", "provider"?, "api_key", "dimension"?}`；`dimension` 对 embedding 必填。返回 `{"ok", "kind", "elapsed_ms", "error", "dimension", "observations"}`，错误经过网络地址及凭据脱敏，保留上游状态码和原因。测试不会覆盖现有模型，临时副本在测试后删除。
+- WeKnora 的 `PUT /v1/settings` 接受 `chat` 和/或 `embedding` 完整对象，对所有待修改项强制测试；任一失败时不更新现有模型，返回 400 `model_test_failed`，错误对象附带标量 `kind` 和 `upstream_error`（gateway 原样透传）。成功响应附带 `test_results`。掩码保留服务端密钥，空字符串清除密钥。模型参数和密钥使用独立上游接口写入；上游不提供跨模型事务，测试全部通过后的写入若中断可能部分成功，应重新读取设置核对。
+- gateway 的设置查询、修改和测试要求管理员权限；插件使用 `settings.get`、`settings.put`、`settings.test`，测试与修改的请求对象放在 `values` 中。
 - 改动是否需要重启、会不会触发重建索引，由后端在字段 `description` 里写明。
 
 ### 9.5 检索参数（`search.options`）

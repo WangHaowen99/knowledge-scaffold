@@ -127,7 +127,29 @@ class Checks:
         self._update(url, lambda record: record.setdefault("modes", {}).update({result["mode"]: result}))
 
     def put_connectivity(self, url: str, entry: dict) -> None:
-        self._update(url, lambda record: record.update(connectivity=entry))
+        def apply(record: dict) -> None:
+            record["connectivity"] = entry
+            used = [b for b in entry.get("backends") or [] if b.get("supported")]
+            if used and all(b.get("error") or not (b.get("status") or {}).get("available") for b in used):
+                reason = "连不上 MinerU"
+                for backend in used:
+                    msg = backend.get("error") or (backend.get("status") or {}).get("message")
+                    if msg:
+                        reason = msg
+                        break
+                checked_at = entry.get("tested_at") or int(time.time())
+                modes = record.setdefault("modes", {})
+                for mode in MODES:
+                    modes[mode] = {
+                        "mode": mode,
+                        "supported": False,
+                        "slow": False,
+                        "seconds": None,
+                        "message": reason,
+                        "checked_at": checked_at,
+                    }
+
+        self._update(url, apply)
 
     def _update(self, url: str, change) -> None:
         records = self.all()

@@ -11,6 +11,7 @@ the backend's own main model service (its address and key).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
@@ -26,9 +27,14 @@ from . import ProviderError
 
 KINDS = {"asr": "语音转写", "video": "视频理解"}
 MASK = "******"
-PROBE_TIMEOUT_S = 5.0
+PROBE_TIMEOUT_S = 10.0
+PROBE_ATTEMPTS = 2
+PROBE_RETRY_DELAY_S = 0.25
 # a real call: a reasoning model may think before it answers
 CHECK_TIMEOUT_S = 90.0
+CHECK_ATTEMPTS = 2
+CHECK_RETRY_DELAY_S = 0.5
+_TRANSIENT_ERRORS = (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ConnectError, httpx.RemoteProtocolError)
 MAX_URL_CHARS = 512
 MAX_MODEL_CHARS = 200
 MAX_KEY_CHARS = 1024
@@ -108,11 +114,22 @@ async def probe(url: str, api_key: str = "", transport: httpx.AsyncBaseTransport
     if not url:
         return {"available": False, "message": "没有可用的服务地址"}
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=PROBE_TIMEOUT_S) as client:
+    target = f"{openai_base(url)}/models"
+    last_exc: httpx.HTTPError | None = None
+    response: httpx.Response | None = None
+    for attempt in range(max(1, PROBE_ATTEMPTS)):
         try:
-            response = await client.get(f"{openai_base(url)}/models", headers=headers)
+            async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=PROBE_TIMEOUT_S) as client:
+                response = await client.get(target, headers=headers)
+            break
+        except _TRANSIENT_ERRORS as exc:
+            last_exc = exc
+            if attempt + 1 < PROBE_ATTEMPTS:
+                await asyncio.sleep(PROBE_RETRY_DELAY_S)
         except httpx.HTTPError as exc:
             return {"available": False, "message": f"连不上：{type(exc).__name__}"}
+    if response is None:
+        return {"available": False, "message": f"连不上：{type(last_exc).__name__}"}
     if response.status_code in (401, 403):
         return {"available": False, "message": f"服务拒绝了密钥（HTTP {response.status_code}）"}
     if response.status_code >= 500:
@@ -147,11 +164,17 @@ def probe_png(size: int = 32) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode()
 
 
+def omni_audio(model: str) -> bool:
+    """Omni multimodal models (e.g. Qwen3-Omni) that accept ``input_audio`` on chat completions."""
+
+    return "omni" in model.lower()
+
+
 def qwen_audio(model: str) -> bool:
     """Models the DA platform transcribes through chat completions instead of ``/audio/transcriptions``."""
 
     name = model.lower()
-    return any(tag in name for tag in ("qwen-audio", "qwen2-audio", "qwen_audio"))
+    return omni_audio(model) or any(tag in name for tag in ("qwen-audio", "qwen2-audio", "qwen_audio"))
 
 
 def _refusal(response: httpx.Response) -> str:
@@ -189,7 +212,13 @@ async def check(kind: str, url: str, api_key: str, model: str,
     else:
         if kind == "asr":
             audio = base64.b64encode(silence_wav()).decode()
-            part = {"type": "audio_url", "audio_url": {"url": f"data:audio/wav;base64,{audio}"}}
+            if omni_audio(model):
+                part = {
+                    "type": "input_audio",
+                    "input_audio": {"data": f"data:audio/wav;base64,{audio}", "format": "wav"},
+                }
+            else:
+                part = {"type": "audio_url", "audio_url": {"url": f"data:audio/wav;base64,{audio}"}}
             prompt = "请将这段音频转录为文字。只输出转录文本。"
         else:
             part = {"type": "image_url", "image_url": {"url": probe_png()}}
@@ -197,13 +226,24 @@ async def check(kind: str, url: str, api_key: str, model: str,
         what, path = "对话接口 /chat/completions", "/chat/completions"
         request = {"json": {"model": model, "max_tokens": 64,
                             "messages": [{"role": "user", "content": [{"type": "text", "text": prompt}, part]}]}}
-    async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=CHECK_TIMEOUT_S) as client:
+    target = f"{base}{path}"
+    response: httpx.Response | None = None
+    last_exc: httpx.HTTPError | None = None
+    for attempt in range(max(1, CHECK_ATTEMPTS)):
         try:
-            response = await client.post(f"{base}{path}", headers=headers, **request)
-        except httpx.TimeoutException:
-            return {"available": False, "message": f"{int(CHECK_TIMEOUT_S)} 秒内没有应答"}
+            async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=CHECK_TIMEOUT_S) as client:
+                response = await client.post(target, headers=headers, **request)
+            break
+        except _TRANSIENT_ERRORS as exc:
+            last_exc = exc
+            if attempt + 1 < CHECK_ATTEMPTS:
+                await asyncio.sleep(CHECK_RETRY_DELAY_S)
         except httpx.HTTPError as exc:
             return {"available": False, "message": f"连不上：{type(exc).__name__}"}
+    if response is None:
+        if isinstance(last_exc, httpx.TimeoutException):
+            return {"available": False, "message": f"{int(CHECK_TIMEOUT_S)} 秒内没有应答"}
+        return {"available": False, "message": f"连不上：{type(last_exc).__name__}"}
     status = response.status_code
     if status == 200:
         return {"available": True, "message": f"已用模型 {model} 实际调用{what}"}

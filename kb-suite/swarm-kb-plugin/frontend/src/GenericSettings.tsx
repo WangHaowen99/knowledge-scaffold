@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import BackendSettings from './BackendSettings';
+import WeKnoraModelSettings from './WeKnoraModelSettings';
 import { DeleteKbSection } from './DeleteKbModal';
 import SchemaForm, { schemaDefaults, schemaProblems } from './SchemaForm';
 import { ADJUSTED_NOTICE, SettingsNav, saveKb } from './SettingsTab';
@@ -98,7 +99,9 @@ export default function GenericSettings({
             )}
           </>
         ) : null}
-        {shown === 'backend' && backend && backendSchema ? <BackendSettings backend={backend} schema={backendSchema} /> : null}
+        {shown === 'backend' && backend && backendSchema ? (
+          backend.type === 'weknora' ? <WeKnoraModelSettings key={backend.id} backend={backend} /> : <BackendSettings backend={backend} schema={backendSchema} />
+        ) : null}
         {shown === 'danger' ? <DeleteKbSection kb={kb} onDeleted={onDeleted} /> : null}
       </div>
     </div>

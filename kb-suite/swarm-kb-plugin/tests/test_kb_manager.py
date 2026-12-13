@@ -279,3 +279,30 @@ def test_media_settings_go_to_the_gateway_per_kind(call: Any, ext: Any) -> None:
             call("media.get", bad)
     with pytest.raises(ext.RpcError):
         call("media.put", {"kind": "asr", "enabled": "yes"})
+
+
+def test_settings_test_forwards_values_with_extended_timeout(call):
+    rpc = call
+    call.gateway.routes[("POST", "/v1/settings/test")] = echo_json
+    values = {"kind": "chat", "name": "synthetic-model", "base_url": "https://model.example.com/v1"}
+    assert rpc("settings.test", {"backend": "wk", "values": values}) == values
+    request = call.gateway.requests[-1]
+    assert request.url.params["backend"] == "wk"
+    assert request.extensions["timeout"]["read"] == 150.0
+
+
+@pytest.mark.parametrize("params", [{"backend": "wk", "values": []}, {"backend": "wk"},
+                                    {"backend": "../wk", "values": {}}])
+def test_settings_test_rejects_invalid_params(call, ext, params):
+    rpc = call
+    with pytest.raises(ext.RpcError) as error:
+        rpc("settings.test", params)
+    assert error.value.code == "bad_request"
+    assert not call.gateway.requests
+
+
+def test_settings_put_has_extended_timeout(call):
+    rpc = call
+    call.gateway.routes[("PUT", "/v1/settings")] = echo_json
+    assert rpc("settings.put", {"backend": "wk", "values": {"chat": {}}}) == {"chat": {}}
+    assert call.gateway.requests[-1].extensions["timeout"]["read"] == 150.0
