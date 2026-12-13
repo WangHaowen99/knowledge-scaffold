@@ -17,7 +17,7 @@ from kb_gateway.api import mcp_server
 from kb_gateway.deps import resolve, set_state
 from kb_gateway.trust import Trust, Verifier, parse_jwks
 
-from conftest import auth, da, make_client
+from conftest import auth, count_kb_list_calls, da, make_client
 
 ISSUER, AUDIENCE = "swarm", "kb-gateway"
 SIGNING = Ed25519PrivateKey.generate()
@@ -295,35 +295,30 @@ def test_contract_vectors():
                 decode(case["token"], keys, issuer=vectors["issuer"], audience=vectors["audience"], now=vectors["now"])
 
 
-def _metadata_calls(providers):
-    return [call for provider in providers.values() for call in provider.calls
-            if call[:2] == ("GET", "/v1/kbs")]
-
-
 def test_known_base_and_metadata_do_not_enumerate_other_backends(trusted, providers):
     with trusted() as client:
         headers = as_user(token())
         for path in ("/v1/backends", "/v1/me", "/v1/kbs/kb1", "/v1/kbs/kb1/documents", "/v1/documents/d1"):
             assert client.get(path, headers=headers).status_code == 200
-        assert _metadata_calls(providers) == []
+        assert count_kb_list_calls(providers) == 0
         outsider = as_user(token("user_b", tenant="tenant-b"))
         for path in ("/v1/kbs/kb1", "/v1/kbs/kb1/documents", "/v1/documents/d1"):
             assert client.get(path, headers=outsider).status_code == 403
-        assert _metadata_calls(providers) == []
+        assert count_kb_list_calls(providers) == 0
 
 
 def test_menu_lists_once_and_rechecks_acl_for_cached_metadata(trusted, providers):
     with trusted() as client:
         headers = as_user(token())
         assert ids(client.get("/v1/kbs", headers=headers)) == {"kb1", "wk_kb1"}
-        assert len(_metadata_calls(providers)) == 2
+        assert count_kb_list_calls(providers) == 2
         client.app.state.gateway.access.put(Access("kb1", "default", owner="user_b"), "user_b")
         assert ids(client.get("/v1/kbs", headers=headers)) == {"wk_kb1"}
         assert client.get("/v1/kbs/kb1/documents", headers=headers).status_code == 403
-        assert len(_metadata_calls(providers)) == 2
+        assert count_kb_list_calls(providers) == 2
         outsider = as_user(token("user_c", tenant="tenant-b"))
         assert ids(client.get("/v1/kbs", headers=outsider)) == set()
-        assert len(_metadata_calls(providers)) == 2
+        assert count_kb_list_calls(providers) == 2
 
 
 def test_offline_backend_names_follow_current_user_permissions(trusted):

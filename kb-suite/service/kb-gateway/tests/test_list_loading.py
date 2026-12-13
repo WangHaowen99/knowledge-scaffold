@@ -7,16 +7,11 @@ import asyncio
 import httpx
 import pytest
 
-from conftest import auth
+from conftest import auth, count_kb_list_calls
 
 from kb_gateway import ops, registry as registry_module
 from kb_gateway.config import parse_backends
 from kb_gateway.registry import Registry
-
-
-def _lists(providers):
-    return [call for provider in providers.values() for call in provider.calls
-            if call[:2] == ("GET", "/v1/kbs")]
 
 
 def test_successful_mutation_refreshes_metadata(client, providers):
@@ -25,7 +20,7 @@ def test_successful_mutation_refreshes_metadata(client, providers):
     assert client.patch("/v1/kbs/kb1", headers=auth(), json={"name": "synthetic updated name"}).status_code == 200
     listed = client.get("/v1/kbs", headers=auth()).json()["items"]
     assert next(kb for kb in listed if kb["id"] == "kb1")["name"] == "synthetic updated name"
-    assert len(_lists(providers)) == 3
+    assert count_kb_list_calls(providers) == 3
 
 
 @pytest.mark.parametrize("value", ["false", "true", None])

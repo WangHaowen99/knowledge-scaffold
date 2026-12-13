@@ -194,13 +194,16 @@ class Ojw:
     async def data(self, method: str, path: str, *, fresh: bool = False, **kwargs: Any) -> Any:
         """The ``data`` of OJW's ``{"data", "request_id"}`` envelope."""
 
+        if method != "GET" or fresh or kwargs:
+            return await self._data(method, path, **kwargs)
+
         parts = path.split("/")
-        if method == "GET" and not fresh and not kwargs and parts[1:3] == ["v1", "kbs"]:
+        if parts[1:3] == ["v1", "kbs"]:
             if len(parts) == 5 and parts[4] in {"documents", "folders"}:
                 return await self._metadata_data(path)
             if len(parts) == 4:
                 return await self._metadata_data(path, cache=False)
-        return await self._data(method, path, **kwargs)
+        return await self._data(method, path)
 
     async def _data(self, method: str, path: str, **kwargs: Any) -> Any:
         response = await self.send(method, path, **kwargs)

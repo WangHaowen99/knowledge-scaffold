@@ -36,12 +36,13 @@ def test_omni_model_uses_input_audio_for_probe_and_transcription(monkeypatch):
 def test_transient_read_timeout_is_retried_once_for_status_and_check(monkeypatch):
     monkeypatch.setattr(media_check, "REACH_RETRY_DELAY_S", 0)
     monkeypatch.setattr(media_check, "CHECK_RETRY_DELAY_S", 0)
-    attempts = {"models": 0, "chat": 0}
+    attempts: dict[str, int] = {}
 
     def flaky(request):
         kind = "models" if request.url.path.endswith("/models") else "chat"
-        attempts[kind] += 1
-        if attempts[kind] == 1:
+        attempt = attempts.get(kind, 0) + 1
+        attempts[kind] = attempt
+        if attempt == 1:
             raise httpx.ReadTimeout("synthetic transient timeout")
         if kind == "models":
             return httpx.Response(200, json={"data": []})
@@ -51,9 +52,9 @@ def test_transient_read_timeout_is_retried_once_for_status_and_check(monkeypatch
     monkeypatch.setattr(video_client, "_transport", httpx.MockTransport(flaky))
     service = MediaService("video", True, "https://vision.example.com/v1", "vlm-demo", "", "settings")
     assert asyncio.run(media_check.reachable(service)) == {"available": True, "message": None}
-    assert attempts["models"] == 2
+    assert attempts.get("models") == 2
     assert asyncio.run(media_check.check(service))["available"] is True
-    assert attempts["chat"] == 2
+    assert attempts.get("chat") == 2
 
 
 def test_chat_only_service_without_transcription_reports_whisper_requirement(monkeypatch):
