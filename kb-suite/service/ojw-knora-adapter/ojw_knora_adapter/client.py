@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import os
 import threading
 import uuid
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from kb_provider_kit import ProviderError
+
+METADATA_TTL_S = 2.0
+MAX_METADATA = 128
 
 
 class Settings(BaseSettings):
@@ -92,6 +99,12 @@ class TokenFile:
         self._lock = threading.Lock()
         self._stamp: tuple[int, int] | None = None
         self._token = ""
+        self._revision = 0
+
+    @property
+    def revision(self) -> int:
+        self.get()
+        return self._revision
 
     def get(self, *, reload: bool = False) -> str:
         with self._lock:
@@ -103,6 +116,7 @@ class TokenFile:
             if reload or stamp != self._stamp or not self._token:
                 self._token = self.path.read_text(encoding="utf-8").strip()
                 self._stamp = stamp
+                self._revision += 1
             if not self._token:
                 raise ProviderError(503, "backend_unavailable", "OJW-Knora 的适配器令牌为空")
             return self._token
@@ -112,6 +126,18 @@ class Ojw:
     def __init__(self, client: httpx.AsyncClient, token: TokenFile | None) -> None:
         self.client = client
         self.token = token
+        self._metadata: OrderedDict[str, tuple[float, Any]] = OrderedDict()
+        self._pending: dict[str, asyncio.Task] = {}
+        self._loads: set[asyncio.Task] = set()
+        self._generation = 0
+        self._identity_revision = 0
+
+    def forget_metadata(self) -> None:
+        """A write must not reuse a snapshot, including one whose read is still in flight."""
+
+        self._generation += 1
+        self._metadata.clear()
+        self._pending.clear()
 
     @classmethod
     def from_settings(cls, transport: httpx.AsyncBaseTransport | None = None) -> "Ojw":
@@ -130,6 +156,18 @@ class Ojw:
     async def send(
         self, method: str, path: str, *, stream: bool = False, headers: dict | None = None, **kwargs: Any,
     ) -> httpx.Response:
+        mutation = method.upper() not in {"GET", "HEAD", "OPTIONS"} and path != "/v1/search"
+        if mutation:
+            self.forget_metadata()
+        try:
+            return await self._send(method, path, stream=stream, headers=headers, **kwargs)
+        finally:
+            if mutation:
+                self.forget_metadata()
+
+    async def _send(
+        self, method: str, path: str, *, stream: bool = False, headers: dict | None = None, **kwargs: Any,
+    ) -> httpx.Response:
         for attempt in (0, 1):
             # a 401 right after OJW rotated its token: read the file again once
             request = self.client.build_request(
@@ -140,24 +178,71 @@ class Ojw:
             except httpx.HTTPError as exc:
                 raise ProviderError(502, "backend_unavailable", f"OJW-Knora 不可用：{type(exc).__name__}") from exc
             if response.status_code == 401 and attempt == 0 and self.token is not None:
+                self.forget_metadata()
                 await response.aclose()
                 continue
             break
         if response.status_code >= 400:
+            if response.status_code in {401, 403, 404}:
+                self.forget_metadata()
             if stream:
                 await response.aread()
                 await response.aclose()
             raise _error(response)
         return response
 
-    async def data(self, method: str, path: str, **kwargs: Any) -> Any:
+    async def data(self, method: str, path: str, *, fresh: bool = False, **kwargs: Any) -> Any:
         """The ``data`` of OJW's ``{"data", "request_id"}`` envelope."""
 
+        parts = path.split("/")
+        if method == "GET" and not fresh and not kwargs and parts[1:3] == ["v1", "kbs"]:
+            if len(parts) == 5 and parts[4] in {"documents", "folders"}:
+                return await self._metadata_data(path)
+            if len(parts) == 4:
+                return await self._metadata_data(path, cache=False)
+        return await self._data(method, path, **kwargs)
+
+    async def _data(self, method: str, path: str, **kwargs: Any) -> Any:
         response = await self.send(method, path, **kwargs)
         if not response.content:
             return None
         body = response.json()
         return body.get("data") if isinstance(body, dict) and "data" in body else body
+
+    async def _metadata_data(self, path: str, *, cache: bool = True) -> Any:
+        revision = self.token.revision if self.token is not None else 0
+        if revision != self._identity_revision:
+            self.forget_metadata()
+            self._identity_revision = revision
+        cached = self._metadata.get(path)
+        if cached and cached[0] > monotonic():
+            self._metadata.move_to_end(path)
+            return copy.deepcopy(cached[1])
+        self._metadata.pop(path, None)
+        task = self._pending.get(path)
+        if task is None or task.done():
+            task = asyncio.create_task(self._load_metadata(path, self._generation, cache=cache))
+            self._pending[path] = task
+            self._loads.add(task)
+
+            def finished(done: asyncio.Task) -> None:
+                self._loads.discard(done)
+                if self._pending.get(path) is done:
+                    self._pending.pop(path, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(finished)
+        return copy.deepcopy(await asyncio.shield(task))
+
+    async def _load_metadata(self, path: str, generation: int, *, cache: bool) -> Any:
+        data = await self._data("GET", path)
+        if cache and generation == self._generation and isinstance(data, list):
+            self._metadata[path] = (monotonic() + METADATA_TTL_S, data)
+            self._metadata.move_to_end(path)
+            while len(self._metadata) > MAX_METADATA:
+                self._metadata.popitem(last=False)
+        return data
 
     async def health(self) -> bool:
         try:
@@ -167,6 +252,11 @@ class Ojw:
         return response.status_code == 200
 
     async def aclose(self) -> None:
+        tasks = list(self._loads)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.forget_metadata()
         await self.client.aclose()
 
 

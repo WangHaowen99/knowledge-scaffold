@@ -903,3 +903,22 @@ def test_unauthenticated_record_failure_does_not_mask_decision(gateway, policy, 
         assert response.json()["error"]["code"] == "end_user_token_required"
     assert any(record.msg == "authz_unauthenticated_record_failed" for record in caplog.records)
 
+
+
+def test_metadata_cache_rechecks_policy_and_skips_protected_sources_without_identity(gateway, policy, providers):
+    create, headers = gateway
+    with create() as client:
+        def visible(request_headers):
+            response = client.get("/v1/kbs", headers=request_headers)
+            assert response.status_code == 200
+            return {item["id"] for item in response.json()["items"]}
+
+        identity = headers()
+        assert visible(identity) == {"kb1", "wk_kb1"}
+        policy.allowed.clear()
+        assert visible(identity) == {"kb1"}
+        policy.allowed.add("wk_kb1")
+        assert visible({"Authorization": identity["Authorization"]}) == {"kb1"}
+        assert visible(identity) == {"kb1", "wk_kb1"}
+        assert len([call for call in providers["wk"].calls if call[1] == "/v1/kbs"]) == 1
+        assert len(policy.evaluated()) == 3
