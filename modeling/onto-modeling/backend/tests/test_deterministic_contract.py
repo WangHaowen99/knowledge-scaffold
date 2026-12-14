@@ -40,7 +40,8 @@ def consumer_modules():
              "persistence", "shared_capabilities", "skill_parser", "solver_coordination", "utils", "workspace",
              "plugin_api"}
     search_paths = [backend, *sorted((backend.parents[1] / "plugins").glob("*/backend"))]
-    roots.update(directory.name for base in search_paths[1:] for directory in base.iterdir() if directory.is_dir())
+    for base in search_paths[1:]:
+        roots.update(directory.name for directory in base.iterdir() if directory.is_dir())
     saved = {name: module for name, module in sys.modules.items() if name.split(".", 1)[0] in roots}
     logger_class = logging.getLoggerClass()
     root_logger = logging.getLogger()

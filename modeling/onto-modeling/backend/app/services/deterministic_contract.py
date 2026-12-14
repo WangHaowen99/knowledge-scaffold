@@ -189,13 +189,16 @@ def _answer_schema_findings(answer_field: Any, raw_schema: bytes, path: str) -> 
         return []  # The schema validator reports malformed JSON separately.
     properties = schema.get("properties", {}) if isinstance(schema, Mapping) else {}
     required = schema.get("required", []) if isinstance(schema, Mapping) else []
-    definition = properties.get(answer_field) if isinstance(properties, Mapping) and isinstance(answer_field, str) else None
-    if (
-        not isinstance(answer_field, str) or not answer_field.strip()
-        or answer_field != answer_field.strip()
-        or not isinstance(definition, Mapping) or definition.get("type") != "string"
-        or not isinstance(required, list) or answer_field not in required
-    ):
+    definition = None
+    if isinstance(properties, Mapping) and isinstance(answer_field, str):
+        definition = properties.get(answer_field)
+    valid_name = (
+        isinstance(answer_field, str) and bool(answer_field.strip())
+        and answer_field == answer_field.strip()
+    )
+    string_property = isinstance(definition, Mapping) and definition.get("type") == "string"
+    required_property = isinstance(required, list) and answer_field in required
+    if not valid_name or not string_property or not required_property:
         return [_finding(
             CODE_INVALID, "answer_field 必须指定输出 Schema 中必填的顶层 string 字段",
             path=path, field="answer_field",

@@ -190,8 +190,14 @@ def consumer_checkout(tmp_path, monkeypatch):
         target = backend / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("# synthetic\n", encoding="utf-8")
+    executable = shutil.which("git")
+    if executable is None:
+        pytest.fail("Git is required to construct the synthetic Consumer checkout")
+
     def fixture_git(*args):
-        return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+        return subprocess.check_output(  # NOSONAR(S4721): synthetic fixture, internal argv, shell disabled
+            [executable, "-C", str(root), *args], text=True, shell=False, timeout=30,
+        ).strip()
     fixture_git("init", "-q")
     fixture_git("add", ".")
     fixture_git("-c", "user.name=operator_a", "-c", "user.email=user@example.com", "commit", "-qm", "synthetic")
