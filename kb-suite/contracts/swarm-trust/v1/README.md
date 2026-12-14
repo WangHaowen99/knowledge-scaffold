@@ -2,7 +2,7 @@
 
 Swarm 和它之外的参与者（插件后端、三方 agent、MCP 连接器、知识网关）之间，关于「替谁办事、能做什么、谁来管」的约定。
 
-kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（`deploy/compose/swarm/patches/`），用 kb-auth 实现登录（密码交给平台账号服务 auth-server 校验，`sub` 是 auth-server 用户名），用 kb-gateway 实现知识侧的验证和授权。补丁是上游实现前的过渡；上游实现时只要守住本契约，参与者不用改。
+kb-suite 用给 JiuwenSwarm 打补丁的方式实现 Swarm 一侧（旧版协议，仅供存量环境参考；企业版参见 `deploy/compose/swarm/enterprise/`），用 kb-auth 实现登录（密码交给平台账号服务 auth-server 校验，`sub` 是 auth-server 用户名），用 kb-gateway 实现知识侧的验证和授权。补丁是上游实现前的过渡；上游实现时只要守住本契约，参与者不用改。
 
 ## 1. 名词
 

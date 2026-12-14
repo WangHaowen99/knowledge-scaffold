@@ -1,2 +1,0 @@
-# context lines of a patch end in a space; that is the format, not stray whitespace
-*.patch -whitespace

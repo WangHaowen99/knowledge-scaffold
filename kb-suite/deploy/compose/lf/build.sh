@@ -3,8 +3,7 @@
 # agent-solution's loop-forest module, fetched from its remote repository (../sources.sh).
 #
 # Needs agent-core-java, agent-runtime-java and agent-core-ext-* already in the
-# kbs-m2 Maven volume, i.e. run ./kbsuite.sh build-da first with the same commits:
-# LF_SOLUTION_REF, or DA_SOLUTION_REF, pins the agent-solution commit (default: the branch's latest).
+# kbs-m2 Maven volume. Run ./kbsuite.sh build-da first; rebuild it if the branch dependencies changed.
 # Output: image kb-suite/loop-forest:<solution commit> (+ :current).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +13,6 @@ ROOT="$(cd "$HERE/../../.." && pwd)"
 source_defaults
 WORK="${LF_BUILD_DIR:-/tmp/lf-build}"
 
-DA_SOLUTION_REF="${LF_SOLUTION_REF:-${DA_SOLUTION_REF:-}}"
 solution=$(solution_commit)
 rm -rf "$WORK" && mkdir -p "$WORK/agent-solution"
 export_source solution "$solution" "$WORK/agent-solution" pom.xml common/agents/loop-forest

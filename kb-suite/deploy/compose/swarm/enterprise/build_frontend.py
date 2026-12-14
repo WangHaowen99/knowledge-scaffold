@@ -3,11 +3,12 @@
 import argparse
 import logging
 import os
-import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from pinned_sources import PATCHES, baseline, extract_source
 
 
 def executable(name: str) -> Path:
@@ -36,24 +37,29 @@ def run(program: str, *arguments: str, cwd: Path | None = None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True, help="Local native jiuwenswarm Git repository")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--source", type=Path, help="Local native jiuwenswarm Git repository")
+    inputs.add_argument("--archives", type=Path, help="Output directory of prepare_sources.sh")
     parser.add_argument("--checkout", type=Path, required=True, help="New directory for the patched checkout")
     parser.add_argument("--prepare-only", action="store_true", help="Apply patches without running npm")
     args = parser.parse_args()
-    source = args.source.resolve()
     checkout = args.checkout.resolve()
     if checkout.exists():
         parser.error("--checkout must be a new directory")
 
-    patches = Path(__file__).resolve().parent / "patches"
-    baseline = (patches / "swarm" / "BASE").read_text(encoding="ascii").strip()
-    if re.fullmatch(r"[0-9a-f]{40}", baseline) is None:
-        raise ValueError("Swarm baseline must be a full Git commit SHA")
+    patches = PATCHES
     git = str(executable("git.exe" if os.name == "nt" else "git"))
-    run(git, "-c", "core.autocrlf=false", "clone", "--no-checkout", "--no-hardlinks", "--",
-        str(source), str(checkout))
+    if args.archives:
+        extract_source(args.archives, "jiuwenswarm", checkout)
+        # Isolate git apply even if the output directory is inside another worktree.
+        run(git, "init", "--quiet", cwd=checkout)
+    else:
+        sha = baseline("jiuwenswarm")
+        run(git, "init", "--quiet", str(checkout))
+        run(git, "fetch", "--no-tags", "--depth=1", "--", str(args.source.resolve()), sha, cwd=checkout)
+        run(git, "-c", "core.autocrlf=false", "-c", "filter.lfs.process=", "-c",
+            "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "checkout", "--detach", sha, cwd=checkout)
     run(git, "config", "core.autocrlf", "false", cwd=checkout)
-    run(git, "checkout", "--detach", baseline, cwd=checkout)
     for patch in sorted((patches / "swarm").glob("*.patch")):
         # Vite imports the extensions' UI and assets from outside the frontend directory.
         run(git, "apply", "--include=jiuwenswarm/extensions/*", "--", str(patch), cwd=checkout)

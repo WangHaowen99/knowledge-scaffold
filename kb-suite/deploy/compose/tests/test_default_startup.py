@@ -112,6 +112,12 @@ def startup(tmp_path):
     source.mkdir()
     (source / "pyproject.toml").write_text('[project]\nname="synthetic-source"\nversion="0.0.0"\n',
                                            encoding="utf-8")
+    (deploy / "dap").mkdir()
+    (deploy / "dap/Dockerfile.postgres").write_text("FROM scratch\n", encoding="utf-8")
+    (source / "common/agents/deepanalyze-java/deploy/postgres").mkdir(parents=True)
+    services = source / "common/agents/deepanalyze-java/DeepAnalyze/packages/service-knowledge/src/da/services"
+    services.mkdir(parents=True)
+    (services / "processing-queue.ts").write_text("let parserSignal: AbortSignal;\n", encoding="utf-8")
     bootstrap = tmp_path / "shell-substitutes.sh"
     bootstrap.write_text(SHELL_SUBSTITUTES, encoding="utf-8")
     trace = tmp_path / "trace.txt"
@@ -140,6 +146,8 @@ def startup(tmp_path):
     })
 
     def run(*arguments, **overrides):
+        if overrides.pop("old_platform", False):
+            (services / "processing-queue.ts").write_text("// synthetic old queue\n", encoding="utf-8")
         trace.unlink(missing_ok=True)
         test_env = env | overrides
         result = subprocess.run(  # NOSONAR(S4721) synthetic deployment with Docker/Git shell substitutes
@@ -267,3 +275,29 @@ def test_failed_replacement_keeps_retired_containers(startup):
     result, calls = startup(TEST_OLD_BACKEND="1", TEST_FAIL_OJW="1")
     assert result.returncode != 0
     assert not any(call[0] == "rm" for call in calls)
+
+
+@pytest.mark.parametrize("command", ["build-swarm-dev", "build", "up"])
+def test_retired_development_image_stops_before_docker(startup, command):
+    result, calls = startup(command, SWARM_TAG="dev")
+    assert result.returncode != 0
+    assert "build-enterprise" in result.stderr
+    assert not any(call[0] != "git" for call in calls)
+
+
+def test_platform_build_uses_current_solution_for_both_images(startup):
+    result, calls = startup("build-dap", DA_SOLUTION_REF="2" * 40)
+    assert result.returncode == 0, result.stderr
+    fetches = [call for call in calls if call[0] == "git" and " fetch " in call[1]]
+    assert len(fetches) == 1 and "refs/heads/common" in fetches[0][1]
+    builds = [call for call in calls if call[0] == "build"]
+    assert len(builds) == 2
+    for build, label in zip(builds, ("platform", "schema")):
+        assert f"kb-suite.{label}-source=agent-solution:{SYNTHETIC_COMMIT[:9]}" in build
+
+
+def test_platform_build_refuses_to_lose_cancellation(startup):
+    result, calls = startup("build-dap", old_platform=True)
+    assert result.returncode != 0
+    assert "lacks document parser cancellation" in result.stderr
+    assert not any(call[0] == "build" for call in calls)

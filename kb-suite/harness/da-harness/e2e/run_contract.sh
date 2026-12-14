@@ -2,16 +2,14 @@
 # Run the openJiuwen provider contract suite against the DA engine on the
 # kb-suite network, inside the Swarm image (same openjiuwen as the host).
 #   AGENT_CORE_REPO   agent-core clone (required)
-#   AGENT_CORE_REF    ref matching the image's openjiuwen (default v0.1.19)
+#   AGENT_CORE_REF    ref matching the image's openjiuwen (default enterprise patch baseline)
 #   E2E_ENGINE        deepanalyze (default) or loopforest (lf-engine, provider from ../lf-harness)
-#   SWARM_IMAGE       image to run in (default kb-suite/swarm:0.2.7); for the
-#                     develop build use kb-suite/swarm:dev with the agent-core
-#                     commit its pyproject pins as AGENT_CORE_REF
+#   SWARM_IMAGE       enterprise execution image (default local build)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 REPO="${AGENT_CORE_REPO:?set AGENT_CORE_REPO to an agent-core clone}"
-REF="${AGENT_CORE_REF:-v0.1.19}"
-IMAGE="${SWARM_IMAGE:-kb-suite/swarm:0.2.7}"
+REF="${AGENT_CORE_REF:-$(tr -d '[:space:]' < "$HERE/../../deploy/compose/swarm/enterprise/patches/agent-core/BASE")}"
+IMAGE="${SWARM_IMAGE:-workswarm-enterprise/execution:local}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 git -C "$REPO" archive "$REF" tests | tar -x -C "$WORK"

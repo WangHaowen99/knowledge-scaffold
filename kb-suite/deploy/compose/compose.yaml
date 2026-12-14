@@ -16,8 +16,8 @@ name: ${KBS_PROJECT:-kb-suite}
 
 services:
   swarm:
-    # 开发版使用 SWARM_TAG=dev SWARM_HOME_SUFFIX=-dev。
-    image: kb-suite/swarm:${SWARM_TAG:-0.2.8}
+    # The single-container release is independent of the enterprise development build.
+    image: ${KBS_COMPAT_SWARM_IMAGE:-kb-suite/swarm:${SWARM_TAG:-0.2.8}}
     env_file:
       - ${KBS_SECRETS_DIR}/secrets.env
       - ${KBS_SECRETS_DIR}/keys.env
