@@ -356,14 +356,13 @@ backends:
     base_url: http://weknora-adapter:8080
     credential_env: KBGW_WEKNORA_ADAPTER_KEY
     id_prefix: wk_
-    default: true
     authz: true
   - id: dap
-    label: DA 知识管线（平台）
+    label: DA 知识管线
     base_url: http://dap-adapter:8080
     credential_env: KBGW_DAP_ADAPTER_KEY
     id_prefix: dap_
-    optional: true
+    default: true
 ```
 
 只有标了 `authz: true` 的后端才会按终端用户判定权限；其余后端（如 `dap`）保持原行为。

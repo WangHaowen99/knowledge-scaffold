@@ -24,9 +24,9 @@
 | da-engine | `kb-suite/deepanalyze-java:current` | 127.0.0.1:5197 → 8192 | DA-java，从三个开发分支的远端仓库取源码构建，知识库工具接 kb-gateway |
 | kbs-redis | `redis:7` | — | DA 的任务状态和 Todolist |
 | lf-engine | `kb-suite/loop-forest:current` | 127.0.0.1:5196 → 8193 | Loop Forest 服务（第二个分析引擎），见下文 |
-| weknora-app 等 | `wechatopenai/weknora-*` | — | 默认知识后端：独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
+| weknora-app 等 | `wechatopenai/weknora-*` | — | 独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
 | ojw-knora、ojw-adapter | `kb-suite/ojw-knora:dev`、`kb-suite/ojw-knora-adapter:dev` | — | 默认随平台启动的 OJW 知识后端，缺少镜像时自动从远程 `dev` 构建，见下文 |
-| dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | profile `da-platform`：平台知识服务（取自 agent-solution）、它的数据库和 `dap-adapter`，`up-dap` 启动，见下文 |
+| dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | 默认知识后端（profile `da-platform`）：平台知识服务、数据库和 `dap-adapter`，企业版随 `up` 启动，见下文 |
 | kb-auth | `kb-suite/kb-auth:dev` | 只在 compose 网络内（8080） | profile `trust`：登录页和身份断言，`KBS_TRUST_MODE=on` 时启动，见下文「登录与可信层」 |
 | onto-hub 等 | `kb-suite/onto-hub:dev` 等 | 127.0.0.1:5191、5193 | profile `onto`：本体包智能体（建模、消费）和它们驱动的上游栈，`up-onto` 启动，见下文「本体包智能体」 |
 
@@ -104,12 +104,12 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 设计和取舍见 `docs/decisions/knowledge-gateway.md`，后端要实现的接口见 `contracts/knowledge-provider/v1/README.md`。
 
 - **谁连 gateway**：知识库管理插件（`KB_SERVICE_URL`）、主 agent 的 MCP 连接器（`KBS_MCP_URL`）、DA-java 的知识服务插槽（`da/kbs-tools.yml`）、Loop Forest（`LF_KB_MCP_URL`），以及 DA、Loop Forest 作为团队成员时取知识库清单的地址，都指向 `kb-gateway:8080`。
-- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。WeKnora 的 ID 以 `wk_` 开头，DA 知识管线（平台）以 `dap_` 开头，OJW-Knora 以 `ojw_` 开头。OJW 随平台启动，不可用时在知识库页提示。DA 知识管线（平台）标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
+- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。新建知识库时默认选中「DA 知识管线」，也可手动选择 WeKnora 或 OJW-Knora。若默认后端不可用或不支持创建，页面会选中第一个可用且支持创建的后端。直接调用创建接口时，省略 `backend` 表示使用默认后端，不自动转到其他后端。已有知识库仍按 `wk_`、`dap_`、`ojw_` 前缀路由。自定义清单须仅为一个后端设置 `default: true`，该后端不能同时设置 `optional: true`。未部署 DA 的旧版环境可在自定义清单中指定 WeKnora 为默认，并将 DA 设为可选。
 - **跨后端**：知识库页新建知识库时可以选后端；任务和 MCP 可以同时选不同后端的知识库，检索时 gateway 并行查询、按排名融合，某个后端失败时其余结果照常返回。
 - **gateway 不读正文**：逐行查找、按标题取章节和锚点、分块上传都由各后端实现（统一接口集的 `grep`、`content.structure`、`uploads`），gateway 只转发、换算数据格式、合并多个后端的结果。
 - **前端按能力显示**：每个知识库带 `backend` 和 `features`。不支持的页签（如 Wiki）、按钮（如取消、问题生成、导入网页）不显示；上传提示和可选文件类型取自后端声明；后端设置页按其 `config_schema` 生成。
 
-### WeKnora 后端（默认，profile `weknora`）
+### WeKnora 后端（profile `weknora`）
 
 起一个独立的 WeKnora 实例，不接已在使用的 WeKnora 实例。`./kbsuite.sh up` 会一并启动并初始化它。如果要接入自己已有的 WeKnora（v0.9.x）并启用按终端用户的权限管理，见 [WeKnora 接入权限管理说明](../../service/weknora-adapter/docs/authz-integration.md)。镜像直接用 WeKnora 发布的 `wechatopenai/weknora-*`（`WEKNORA_VERSION` 指定标签，默认 `latest`），配置用镜像自带的那份，不读 WeKnora 源码。适配服务用到了较新的接口（按知识库授权的 API key、`/wiki-search`、取消解析），验证过的是 2026-09-24 构建的镜像（revision `3e8b0bf`）；换版本后先在测试环境跑一遍再上线。
 
@@ -139,7 +139,7 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 
 ### DA 知识管线：平台知识服务（profile `da-platform`）
 
-DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 DA 的 `/api/knowledge/*`，经 `da-kb-adapter` 接成后端「DA 知识管线（平台）」，ID 前缀 `dap_`。平台代码原样同步在 agent-solution 的 `common/agents/deepanalyze-java/DeepAnalyze/` 下，所以只从 agent-solution 取源码。
+DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 DA 的 `/api/knowledge/*`，经 `da-kb-adapter` 接成后端「DA 知识管线」，ID 前缀 `dap_`。平台代码原样同步在 agent-solution 的 `common/agents/deepanalyze-java/DeepAnalyze/` 下，所以只从 agent-solution 取源码。
 
 ```bash
 ./kbsuite.sh build-dap   # 平台知识服务镜像 + 它的数据库镜像，两者取自 agent-solution 的同一个提交
@@ -328,7 +328,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 
 - 设置保存在 kb-gateway 的数据卷 `kb-gateway-state` 里，gateway 交给每个后端（契约 9.9）。后端重启、或者 `up-dap` 重建平台知识服务以后，gateway 会再交一次。
 - WeKnora 适配器直接把上传的图片交给 MinerU 识字，再把正文交给 WeKnora 索引。PDF 和 Office 文件继续使用 WeKnora 租户的解析引擎配置和文档知识库的 MinerU 规则。
-- DA 知识管线（平台）：适配服务把设置写进平台数据库的 `settings.mineru_config`，平台每次解析前都会读。
+- DA 知识管线：适配服务把设置写进平台数据库的 `settings.mineru_config`，平台每次解析前都会读。
 - 连通性测试由每个后端从自己的网络去访问 MinerU 的 `/health`，结果按后端分别列出。
 - 选解析模式时页面会校验这台 MinerU 能不能跑这个模式：mineru-api 不报告自己有哪些模型、有没有 GPU，gateway 就用这个模式实际解析一页合成 PDF（最多等 90 秒）。缺少视觉大模型权重时 Hybrid、VLM 会标「不可用」并说明原因，这样的模式不能保存；能跑但一页就很久（多半没有 GPU / NPU）时标「很慢」，仍可保存。
 - 启用开关、连通性测试结果和三种模式的校验结果都保存在 gateway 里（按 MinerU 地址），下次打开直接显示，不会自动重测；MinerU 的部署变了，点「测试连通性」或「重新校验」再测。还没保存过设置时，启用开关默认关闭。
@@ -342,7 +342,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 
 ## 语音转写与视频理解设置（知识库页）
 
-在知识库页的「解析组件」里配置语音转写和视频理解。WeKnora 和 DA 知识管线（平台）共用页面保存的设置，上传菜单随开关更新。
+在知识库页的「解析组件」里配置语音转写和视频理解。WeKnora 和 DA 知识管线共用页面保存的设置，上传菜单随开关更新。
 
 - **语音转写**：音频文件（mp3、wav、flac、aac、ogg、m4a、wma）和视频音轨转成文字。填 OpenAI 兼容的转写服务地址（如 Whisper 兼容服务的 `/v1`）和模型名；模型名含 `qwen-audio` 时按 Qwen-Audio 调用。开启后适配服务才声明音频和视频文件类型。
 - **视频理解**：支持图片输入的 OpenAI 兼容视觉模型会描述视频（mp4、avi、mov、mkv、webm、flv、wmv）的关键帧。单独开启它可以解析无声视频。两项都开启时，WeKnora 把画面描述和音轨转写合进同一篇正文。抽帧所需的 FFmpeg 随镜像安装。
@@ -535,7 +535,7 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 - WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面；要认人，打开下文的「登录与可信层」。
 - 旧兼容镜像也检查 WebSocket 的 Origin，只认白名单里的主机名。`configure_swarm.py` 每次启动按 `localhost`、`127.0.0.1` 加上 `KBS_EDGE_HOSTS` 重写这份白名单，所以改了 `KBS_EDGE_HOSTS` 要重建 `edge` 和 `swarm` 两个容器；只重建 `edge` 时页面能打开，但会提示 WebSocket 连接异常。
 
-- DA 知识管线（平台）本来支持图片，但默认只收文档类型；要收图片，在 `da-platform.env` 里设 `DAP_EXTRA_FILE_TYPES=png,jpg,jpeg`。
+- DA 知识管线本来支持图片，但默认只收文档类型；要收图片，在 `da-platform.env` 里设 `DAP_EXTRA_FILE_TYPES=png,jpg,jpeg`。
 
 **WeKnora 后端**：`WEKNORA_JSON_AS_TEXT`（默认 `true`）让 json 文件按文本入库。WeKnora 自己不认 json。
 

@@ -506,7 +506,7 @@ case "$cmd" in
     require_trust
     bootstrap
     start_ojw
-    # WeKnora is the default knowledge backend (gateway/backends.yaml); this also (re)starts kb-gateway
+    # The legacy release starts WeKnora and (re)starts kb-gateway here.
     up_weknora
     wait_healthy kb-gateway
     if trust_on; then

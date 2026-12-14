@@ -6,7 +6,7 @@ import tarfile
 from pathlib import Path, PureWindowsPath
 
 
-LOG = logging.getLogger(__name__)
+LOG = logging.Logger("enterprise.sources", level=logging.INFO)
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 50_000
@@ -37,7 +37,9 @@ def checked_members(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
         if member.type not in {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE} or member.issparse():
             raise ValueError("Unsupported source archive entry")
         path = PureWindowsPath(member.name)  # Also recognizes POSIX roots and parent components.
-        if not path.parts or path.anchor or ".." in path.parts or "\\" in member.name:
+        if not path.parts or path.anchor:
+            raise ValueError("Expected a relative source archive path")
+        if ".." in path.parts or "\\" in member.name:
             raise ValueError("Invalid source archive path")
         total += member.size
         if not 0 <= member.size <= MAX_FILE_BYTES or total > MAX_ARCHIVE_BYTES:
@@ -72,7 +74,7 @@ def validate_dependencies(source: Path) -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    LOG.addHandler(logging.StreamHandler())
     for repository in (*SERIES, *DEPENDENCIES):
         extract_source(Path("/archives"), repository, Path("/pinned") / repository)
     validate_dependencies(Path("/pinned/jiuwenswarm"))

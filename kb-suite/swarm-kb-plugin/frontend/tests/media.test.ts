@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EMPTY_MEDIA, addressNote, defaultMedia, initialMedia, mediaBackendRow, mediaSaveBlock, mediaStatusLine, testToast } from '../src/media.ts';
 
-const backend = (extra: object) => ({ id: 'dap', label: 'DA 知识管线（平台）', healthy: true, supported: true, ...extra });
+const backend = (extra: object) => ({ id: 'dap', label: 'DA 知识管线', healthy: true, supported: true, ...extra });
 const current = (extra: object) => ({ enabled: true, api_url: '', model: 'whisper-1', api_key: '', source: 'settings' as const, status: { available: true }, ...extra });
 
 test('the form starts from the saved setting; before anything is saved it defaults to the local service port and model', () => {
@@ -58,15 +58,15 @@ test('the test toast keeps success concise and names which backend failed and wh
   const ok = { available: true, message: '已用模型 whisper-1 实际调用转写接口 /audio/transcriptions' };
   assert.deepEqual(testToast({ backends: [backend({ status: ok }), backend({ id: 'wk', label: 'WeKnora', supported: false, error: '不使用' })] }), {
     ok: true,
-    text: '测试通过：DA 知识管线（平台）',
+    text: '测试通过：DA 知识管线',
   });
   const missing = { available: false, message: '这个服务没有 Whisper 兼容的转写接口 /audio/transcriptions（HTTP 404）' };
   const failed = testToast({ backends: [backend({ status: missing })] });
   assert.equal(failed.ok, false);
-  assert.match(failed.text, /^测试未通过：DA 知识管线（平台），这个服务没有/);
+  assert.match(failed.text, /^测试未通过：DA 知识管线，这个服务没有/);
   assert.deepEqual(testToast({ backends: [backend({ healthy: false, error: '当前不可用：timeout' })] }), {
     ok: false,
-    text: '测试未通过：DA 知识管线（平台），当前不可用：timeout',
+    text: '测试未通过：DA 知识管线，当前不可用：timeout',
   });
   assert.equal(testToast({ backends: [] }).text, '没有知识后端使用这项设置');
 });

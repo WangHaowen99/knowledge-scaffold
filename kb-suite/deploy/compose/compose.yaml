@@ -435,7 +435,7 @@ services:
       DA_KB_BASE_URL: http://dap-knowledge:8082
       DA_KB_ADAPTER_KEY: ${KBGW_DAP_ADAPTER_KEY:-}
       DA_KB_ID_PREFIX: dap_
-      DA_KB_LABEL: DA 知识管线（平台）
+      DA_KB_LABEL: DA 知识管线
       # pdf, docx, pptx (and doc, ppt through LibreOffice) need MinerU
       DA_KB_EXTRA_FILE_TYPES: ${DAP_EXTRA_FILE_TYPES:-}
       # single upload cap; DA itself takes media up to 500 MB, the file streams through the adapter

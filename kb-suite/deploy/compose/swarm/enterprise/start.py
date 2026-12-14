@@ -14,7 +14,7 @@ from urllib.request import ProxyHandler, build_opener
 from enterprise_cli import executable, run
 
 
-LOG = logging.getLogger(__name__)
+LOG = logging.Logger("enterprise.start", level=logging.INFO)
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PLATFORM = ("postgres", "redis", "minio", "identity", "manager", "manager-web",
@@ -235,7 +235,7 @@ def main():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    LOG.addHandler(logging.StreamHandler())
     try:
         main()
     except subprocess.CalledProcessError as exc:

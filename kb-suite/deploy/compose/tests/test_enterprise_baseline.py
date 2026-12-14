@@ -46,7 +46,10 @@ def test_archive_limits_checked_before_writing(tmp_path, monkeypatch, limit):
     assert not (tmp_path / "sources").exists()
 
 
-@pytest.mark.parametrize("name, kind", [("../outside", tarfile.REGTYPE), ("link", tarfile.SYMTYPE)])
+@pytest.mark.parametrize("name, kind", [
+    ("../outside", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE),
+    (r"folder\file", tarfile.REGTYPE), ("link", tarfile.SYMTYPE),
+])
 def test_only_ordinary_source_entries_allowed(tmp_path, name, kind):
     write_archive(tmp_path, name, entry_type=kind)
     with pytest.raises(ValueError, match="archive"):

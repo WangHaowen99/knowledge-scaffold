@@ -4,23 +4,19 @@
 # go there, and the knowledge-base page preselects it. Each adapter owns only
 # IDs with its declared prefix.
 # Credentials are env var names; the values come from keys.env / gateway.env.
-# optional: true marks a backend that is deployed only on demand (up-dap):
-# until it has answered once it is neither listed nor reported unavailable.
 backends:
   - id: weknora
     label: WeKnora
     base_url: http://weknora-adapter:8080
     credential_env: KBGW_WEKNORA_ADAPTER_KEY
     id_prefix: wk_
-    # started by ./kbsuite.sh up
-    default: true
-  # the platform knowledge service behind da-kb-adapter (up-dap)
+  # The enterprise stack starts the platform knowledge service with the other providers.
   - id: dap
-    label: DA 知识管线（平台）
+    label: DA 知识管线
     base_url: http://dap-adapter:8080
     credential_env: KBGW_DAP_ADAPTER_KEY
     id_prefix: dap_
-    optional: true
+    default: true
   # OJW-Knora behind ojw-knora-adapter (started by default)
   - id: ojw
     label: OJW-Knora
