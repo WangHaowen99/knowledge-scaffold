@@ -7,7 +7,7 @@ import { register as registerVersions } from '../src/api/mock/routes-versions.js
 import {
   degradeNote, fixOptions, formatLabel, gateBlockedText, issueView, mergeRelease, needsSolverAck, releaseGate, releasedText,
 } from '../src/pages/publish/publishModel.js';
-import { gateMark, problemGates, proceedState, publishVerdict } from '../src/pages/publish/publishCheckModel.js';
+import { gateMark, problemGates, proceedState, publishVerdict, stageNote } from '../src/pages/publish/publishCheckModel.js';
 
 // ---------- 纯逻辑 ----------
 
@@ -48,6 +48,28 @@ test('检查项标记：挡住 / 还没运行 / 有提醒 / 通过；需要处�
   assert.deepEqual(problemGates(mixed).map((g) => g.id), ['package_structure', 'data_binding']);
   assert.equal(formatLabel({ format: 'solver' }), '求解知识包');
   assert.equal(formatLabel({ format: 'ontology' }), '普通知识包');
+});
+
+test('存在待处理检查报告时，发布按钮置灰并给出与工作台一致的质量检查未完成提示', () => {
+  const check = {
+    stages: {
+      ready: false,
+      missing_stages: [{ key: 'validate', title: '质量检查' }],
+      pending_reports: { report_count: 1, issue_count: 11, report_id: 'r1' },
+    },
+    gates: [{
+      id: 'modeling_stages', title: '质量检查', status: 'fail', blocking: true, degradable: false,
+      summary: '有 1 份待处理报告（共 11 条问题），质量检查尚未完成',
+      action: { type: 'navigate', page: 'inbox', params: { report: 'r1' }, label: '查看待处理报告' },
+    }],
+  };
+  assert.equal(stageNote(check), '有 1 份待处理报告（共 11 条问题），质量检查尚未完成');
+  const p = proceedState(check, false);
+  assert.equal(p.disabled, true);
+  assert.equal(p.title, '有 1 份待处理报告（共 11 条问题），质量检查尚未完成');
+  assert.deepEqual(publishVerdict(check, { versionLabel: 'v0.30' }), {
+    tone: 'bad', title: '还不能发布 v0.30', sub: '质量检查没通过',
+  });
 });
 
 test('结论：只有数据绑定没过时可以发布，交代不绑定数据表的对象数；还有挡住的照旧不能发布', () => {

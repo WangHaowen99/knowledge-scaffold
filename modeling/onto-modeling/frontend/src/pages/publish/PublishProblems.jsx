@@ -288,10 +288,17 @@ function StructureSection({ gate, onAssistant }) {
   );
 }
 
-// 建模阶段没做完：去工作台接着做
-function StagesSection({ gate }) {
+// 建模阶段没做完：有待处理报告动作时直达待处理报告，否则去工作台接着做
+function StagesSection({ gate, onGateAction, busy }) {
   const { pid } = useProject();
-  return <Section gate={gate} foot={<Button size="sm" kind="primary" onClick={() => navigate(pagePath('wb-l2', pid))}>去工作台</Button>} />;
+  const foot = gate.action ? (
+    <Button size="sm" kind="primary" disabled={busy} onClick={() => onGateAction?.(gate)}>
+      {gate.action.label || '查看待处理报告'}
+    </Button>
+  ) : (
+    <Button size="sm" kind="primary" onClick={() => navigate(pagePath('wb-l2', pid))}>去工作台</Button>
+  );
+  return <Section gate={gate} foot={foot} />;
 }
 
 // 包或流程带来的门禁：「去运行」开始那个节点，「去处理」跳到对应页面
@@ -336,7 +343,7 @@ export default function PublishProblems({
   return (
     <div className="pb-problems">
       {gates.map((g) => {
-        if (g.id === 'modeling_stages') return <StagesSection key={g.id} gate={g} />;
+        if (g.id === 'modeling_stages') return <StagesSection key={g.id} gate={g} onGateAction={onGateAction} busy={busy} />;
         if (g.id === 'data_binding') {
           return (
             <BindingSection key={g.id} gate={g} check={check}

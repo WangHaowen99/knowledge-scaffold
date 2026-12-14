@@ -6,6 +6,10 @@ export const PUBLISH_REQUIRED_STAGES = ['research', 'object', 'operation', 'vali
 export const missingPublishStages = (check) => check?.stages?.missing_stages || [];
 export function stageNote(check) {
   const missing = missingPublishStages(check);
+  const pending = check?.stages?.pending_reports;
+  if (pending && missing.length === 1 && missing[0].key === 'validate') {
+    return `有 ${pending.report_count} 份待处理报告（共 ${pending.issue_count} 条问题），质量检查尚未完成`;
+  }
   return missing.length ? `建模未完成，请先完成：${missing.map((stage) => stage.title).join('、')}` : '';
 }
 
