@@ -4,6 +4,7 @@ import argparse
 import importlib
 from importlib import metadata
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,9 @@ import runpy
 import shutil
 import subprocess
 import sys
+
+
+logger = logging.getLogger(__name__)
 
 
 def git(root, *arguments):
@@ -78,8 +82,8 @@ def main():
         report["ready"] = True
     except (KeyError, ValueError, OSError, ImportError, subprocess.SubprocessError) as exc:
         report["error"] = str(exc)
-        sys.stderr.write(f"Consumer test preflight failed: {exc}\n")
-        sys.stderr.write("See deploy/cross-repo-tests.md for checkout and dependency setup.\n")
+        logger.error("Consumer test preflight failed: %s", exc)
+        logger.error("See deploy/cross-repo-tests.md for checkout and dependency setup.")
     finally:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -87,9 +91,11 @@ def main():
         return 2
     label = "release candidate" if report.get("release_evidence", False) else "LOCAL ONLY; not release evidence"
     revision = report.get("consumer_revision", "unknown")
-    sys.stdout.write(f"Consumer test preflight: {revision} ({label})\n")
+    logger.info("Consumer test preflight: %s (%s)", revision, label)
     return 0
 
 
 if __name__ == "__main__":
+    # Standalone CI CLI: fixed INFO level/format, stderr only, no files or external log configuration.
+    logging.basicConfig(level=logging.INFO, format="%(message)s")  # NOSONAR(S4792): reviewed CLI stderr configuration
     raise SystemExit(main())
