@@ -260,6 +260,7 @@ def test_import_preview_rejects_mixed_solver_and_deterministic_operations(
             "parser": "scripts/query_site_parser.py",
             "input_schema": "schemas/query_site.input.json",
             "output_schema": "schemas/query_site.output.json",
+            "answer_field": "answer",
         },
     }) + "# 查询站点\n"
     members[operation_path] = operation.encode("utf-8")
@@ -280,7 +281,10 @@ def test_import_preview_rejects_mixed_solver_and_deterministic_operations(
         b"print(json.dumps({'matched': True, 'arguments': {}, 'issues': []}))\n"
     )
     members["schemas/query_site.input.json"] = b'{"type":"object"}\n'
-    members["schemas/query_site.output.json"] = b'{"type":"object"}\n'
+    members["schemas/query_site.output.json"] = (
+        b'{"type":"object","properties":{"answer":{"type":"string"}},'
+        b'"required":["answer"]}\n'
+    )
     archive = _write_zip(tmp_path / "mixed.zip", members)
 
     summary = package_archive.inspect_archive(archive)

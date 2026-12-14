@@ -25,6 +25,21 @@ from jsonschema.exceptions import SchemaError
 
 from .workspace.errors import WorkspaceError
 
+
+def merge_confirmed_arguments(parsed: Mapping, confirmed: Mapping) -> dict:
+    """Keep confirmed leaves while accepting newly parsed object siblings.
+
+    Arrays are atomic so merging cannot change the identity of their items.
+    """
+    merged = dict(parsed)
+    for key, value in confirmed.items():
+        if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+            merged[key] = merge_confirmed_arguments(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
 CONTRACT_DIR = "ext/deterministic-execution/contracts"
 CONTRACT_FILE = "contract.json"
 PARSER_FILE = "parser.py"
@@ -131,6 +146,7 @@ class DeterministicContract:
     operation: str
     handler: str
     data_access: str
+    answer_field: str = ""
     aliases: tuple[str, ...] = ()
     routing_all_terms: tuple[str, ...] = ()
     routing_any_terms: tuple[str, ...] = ()
@@ -163,6 +179,28 @@ def _finding(code: str, message: str, *, path: str = "", field: str = "") -> dic
     if field:
         item["field"] = field
     return item
+
+
+def _answer_schema_findings(answer_field: Any, raw_schema: bytes, path: str) -> list[dict]:
+    """Require an explicit top-level string answer; never infer it from other fields."""
+    try:
+        schema = _strict_json(raw_schema, "输出 Schema")
+    except ValueError:
+        return []  # The schema validator reports malformed JSON separately.
+    properties = schema.get("properties", {}) if isinstance(schema, Mapping) else {}
+    required = schema.get("required", []) if isinstance(schema, Mapping) else []
+    definition = properties.get(answer_field) if isinstance(properties, Mapping) and isinstance(answer_field, str) else None
+    if (
+        not isinstance(answer_field, str) or not answer_field.strip()
+        or answer_field != answer_field.strip()
+        or not isinstance(definition, Mapping) or definition.get("type") != "string"
+        or not isinstance(required, list) or answer_field not in required
+    ):
+        return [_finding(
+            CODE_INVALID, "answer_field 必须指定输出 Schema 中必填的顶层 string 字段",
+            path=path, field="answer_field",
+        )]
+    return []
 
 
 def _normalize_token(value: str) -> str:
@@ -1090,6 +1128,7 @@ def candidate_draft(root: Path, operation: str, handler: str = "", data_access: 
     notices = [
         "基础 Parser 复用 Consumer 的 Operation 路由，只负责识别字段名或字段说明对应的明确参数表达；复杂表达需要补充专用规则",
         "expected_output 是类型正确的合成占位值，保存后必须按 Handler 真实结果修正并完成沙箱验证",
+        "必须指定业务答案字段；若 Handler 尚未输出完整答案，请让助手完善脚本、输出 Schema 和预期答案后再保存",
     ]
     if selected_access == "workspace_provider":
         notices.append(
@@ -1101,6 +1140,7 @@ def candidate_draft(root: Path, operation: str, handler: str = "", data_access: 
             "key": _candidate_key(selected_handler, {item.key for item in load_contracts(root)[0]}),
             "operation": operation, "handler": selected_handler,
             "data_access": selected_access, "enabled": True, "aliases": [],
+            "answer_field": "answer" if output_schema["properties"].get("answer", {}).get("type") == "string" else "",
             "routing": {"all_terms": [], "any_terms": [operation]},
             "parser_source": _basic_parser_source(operation, fields),
             "input_schema": json.dumps(input_schema, ensure_ascii=False, indent=2) + "\n",
@@ -1288,6 +1328,9 @@ def extract_package_contracts(
         package_findings += _schema_findings(
             output_schema.encode("utf-8"), "输出 Schema", required["output_schema"],
         )
+        package_findings += _answer_schema_findings(
+            execution.get("answer_field"), output_schema.encode("utf-8"), path,
+        )
         if package_findings:
             findings.extend(package_findings)
             continue
@@ -1352,6 +1395,7 @@ def extract_package_contracts(
             "parser_source": parser_source,
             "input_schema": input_schema,
             "output_schema": output_schema,
+            "answer_field": execution["answer_field"],
             "test_vectors": [],
         })
     seen_keys: set[str] = set()
@@ -1421,6 +1465,7 @@ def _contract_from_payload(item: Mapping[str, Any]) -> DeterministicContract:
         key=str(item.get("key") or "").strip(), operation=str(item.get("operation") or "").strip(),
         handler=str(item.get("handler") or "").strip(),
         data_access=str(item.get("data_access") or "none").strip().casefold(),
+        answer_field=item.get("answer_field", ""),
         aliases=tuple(str(value).strip() for value in aliases),
         routing_all_terms=tuple(str(value).strip() for value in all_terms),
         routing_any_terms=tuple(str(value).strip() for value in any_terms),
@@ -1434,6 +1479,7 @@ def _contract_json(contract: DeterministicContract) -> bytes:
     value = {
         "schema_version": SCHEMA_VERSION, "key": contract.key, "operation": contract.operation,
         "handler": contract.handler, "data_access": contract.data_access,
+        "answer_field": contract.answer_field,
         "aliases": list(contract.aliases),
         "routing": {"all_terms": list(contract.routing_all_terms), "any_terms": list(contract.routing_any_terms)},
         "enabled": contract.enabled,
@@ -1774,6 +1820,7 @@ def validate_contracts(
         findings += _schema_findings(item.input_schema, "输入 Schema", f"{base}/{INPUT_SCHEMA_FILE}")
         findings += _runtime_schema_findings(item.input_schema, f"{base}/{INPUT_SCHEMA_FILE}")
         findings += _schema_findings(item.output_schema, "输出 Schema", f"{base}/{OUTPUT_SCHEMA_FILE}")
+        findings += _answer_schema_findings(item.answer_field, item.output_schema, f"{base}/{CONTRACT_FILE}")
         _vectors, vector_findings = _test_vectors(item)
         findings += vector_findings
     return findings
@@ -1917,6 +1964,7 @@ def check_payload(root: Path, operations: list) -> DeterministicCheck:
     allowed = {
         "key", "operation", "handler", "data_access", "aliases", "routing", "enabled",
         "parser_source", "input_schema", "output_schema", "test_vectors", "test_vectors_source",
+        "answer_field",
     }
     for index, item in enumerate(operations):
         if not isinstance(item, Mapping):
@@ -1976,6 +2024,7 @@ def public_contract(item: DeterministicContract) -> dict:
     return {
         "key": item.key, "operation": item.operation, "handler": item.handler,
         "data_access": item.data_access, "aliases": list(item.aliases),
+        "answer_field": item.answer_field,
         "routing": {"all_terms": list(item.routing_all_terms), "any_terms": list(item.routing_any_terms)},
         "enabled": item.enabled, "parser_source": item.parser.decode("utf-8"),
         "input_schema": item.input_schema.decode("utf-8"), "output_schema": item.output_schema.decode("utf-8"),

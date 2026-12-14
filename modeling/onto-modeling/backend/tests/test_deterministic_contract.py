@@ -4,10 +4,12 @@ import ast
 import asyncio
 import hashlib
 from contextlib import contextmanager
+from dataclasses import replace
 from importlib.abc import MetaPathFinder
 from importlib.machinery import PathFinder
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -27,10 +29,18 @@ from app.services.workspace import WorkspaceError, WorkspaceManager, _git
 
 @contextmanager
 def consumer_modules():
-    """Resolve Consumer's top-level packages from this checkout without changing sys.path."""
-    backend = Path(__file__).resolve().parents[4] / "consumer" / "backend"
+    """Resolve the paired Consumer checkout without changing sys.path."""
+    backend = Path(os.environ.get("CONSUMER_TEST_BACKEND") or (
+        Path(__file__).resolve().parents[5]
+        / "agent-solution" / "common" / "knowledge-scaffold" / "consumer" / "backend"
+    ))
+    if not backend.is_dir():
+        pytest.fail("跨仓测试需要配套 agent-solution 仓；请设置 CONSUMER_TEST_BACKEND 指向 consumer/backend")
     roots = {"agent", "api", "config", "integration", "llm", "onto_sandbox_runtime", "ontology",
-             "persistence", "shared_capabilities", "skill_parser", "solver_coordination", "utils", "workspace"}
+             "persistence", "shared_capabilities", "skill_parser", "solver_coordination", "utils", "workspace",
+             "plugin_api"}
+    search_paths = [backend, *sorted((backend.parents[1] / "plugins").glob("*/backend"))]
+    roots.update(directory.name for base in search_paths[1:] for directory in base.iterdir() if directory.is_dir())
     saved = {name: module for name, module in sys.modules.items() if name.split(".", 1)[0] in roots}
     logger_class = logging.getLoggerClass()
     root_logger = logging.getLogger()
@@ -44,7 +54,7 @@ def consumer_modules():
     class ConsumerImports(MetaPathFinder):
         def find_spec(self, fullname, path=None, target=None):
             if path is None and fullname in roots:
-                return PathFinder.find_spec(fullname, [str(backend)])
+                return PathFinder.find_spec(fullname, [str(base) for base in search_paths])
             return None
 
     for name in saved:
@@ -87,6 +97,7 @@ HANDLER = '''"""合成汇总脚本
 amount    number    合成金额，必填
 输出：
 value    number    合成结果
+answer    string    合成计算答案
 """
 import argparse
 import json
@@ -94,7 +105,7 @@ import json
 parser = argparse.ArgumentParser()
 parser.add_argument("--amount", type=float, required=True)
 args = parser.parse_args()
-print(json.dumps({"value": args.amount}, ensure_ascii=False))
+print(json.dumps({"value": args.amount, "answer": f"合成结果为{args.amount}"}, ensure_ascii=False))
 '''
 
 PARSER = '''import argparse
@@ -118,8 +129,8 @@ OUTPUT_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "additionalProperties": False,
-    "required": ["value"],
-    "properties": {"value": {"type": "number"}},
+    "required": ["value", "answer"],
+    "properties": {"value": {"type": "number"}, "answer": {"type": "string"}},
 }
 TEST_VECTORS = [{
     "name": "合成金额汇总",
@@ -128,7 +139,7 @@ TEST_VECTORS = [{
     "expected_matched": True,
     "expected_arguments": {"amount": 12.5},
     "expected_issues": [],
-    "expected_output": {"value": 12.5},
+    "expected_output": {"value": 12.5, "answer": "合成结果为12.5"},
     "provider_fixtures": [],
 }]
 
@@ -162,6 +173,7 @@ def _item(data_access="none") -> dict:
         "key": "calculate_summary",
         "operation": "计算汇总",
         "handler": "calculate_summary",
+        "answer_field": "answer",
         "data_access": data_access,
         "aliases": ["汇总计算"],
         "routing": {"all_terms": ["汇总"], "any_terms": ["计算", "统计"]},
@@ -201,6 +213,73 @@ def _sandbox_result(value, *, exit_code=0, stderr="") -> dict:
         "stderr": stderr,
         "duration_ms": 1,
     }
+
+
+@pytest.mark.parametrize("answer_field", [None, "", "missing", "value", 42, ["answer"], " answer"])
+def test_answer_field_is_required_and_explicit(manager: WorkspaceManager, answer_field):
+    _pid, root = _project(manager)
+    item = _item()
+    if answer_field is None:
+        item.pop("answer_field")
+    else:
+        item["answer_field"] = answer_field
+    check = deterministic_contract.check_payload(root, [item])
+    assert any(finding.get("field") == "answer_field" for finding in check.findings)
+
+
+@pytest.mark.parametrize("definition,required", [
+    ({"type": "number"}, ["value", "answer"]),
+    ({"type": ["string", "null"]}, ["value", "answer"]),
+    ({"type": "string"}, ["value"]),
+])
+def test_answer_schema_requires_mandatory_string(manager: WorkspaceManager, definition, required):
+    _pid, root = _project(manager)
+    item = _item()
+    schema = json.loads(item["output_schema"])
+    schema["properties"]["answer"] = definition
+    schema["required"] = required
+    item["output_schema"] = schema
+    check = deterministic_contract.check_payload(root, [item])
+    assert any(finding.get("field") == "answer_field" for finding in check.findings)
+
+
+def test_answer_field_roundtrip_and_verification_invalidation(manager: WorkspaceManager):
+    pid, root = _project(manager)
+    item = _item()
+    schema = json.loads(item["output_schema"])
+    schema["properties"]["alternate_answer"] = {"type": "string"}
+    schema["required"].append("alternate_answer")
+    item["output_schema"] = schema
+    saved = deterministic_contract.save_contracts(manager, pid, [item], "")
+    _mark_verified(manager, pid, root)
+    before = deterministic_contract.contract_view(root)["operations"][0]
+    assert before["answer_field"] == "answer"
+    assert before["verification"]["current"]
+    item["answer_field"] = "alternate_answer"
+    updated = deterministic_contract.save_contracts(manager, pid, [item], saved["revision"])
+    after = deterministic_contract.contract_view(root)["operations"][0]
+    assert after["answer_field"] == "alternate_answer"
+    assert not after["verification"]["current"]
+    assert updated["revision"] != saved["revision"]
+
+
+@pytest.mark.parametrize("answer", ["", " \n\t"])
+def test_sandbox_rejects_blank_answer_even_if_expected(manager: WorkspaceManager, monkeypatch, answer):
+    pid, root = _project(manager)
+    item = _item()
+    output = {"value": 12.5, "answer": answer}
+    item["test_vectors"] = [{**TEST_VECTORS[0], "expected_output": output}]
+    saved = deterministic_contract.save_contracts(manager, pid, [item], "")
+
+    def run(_bundle, entry, _cases):
+        if entry.endswith("_parser.py"):
+            return [_sandbox_result({"matched": True, "arguments": {"amount": 12.5}, "issues": []})]
+        return [_sandbox_result(output), _sandbox_result(output)]
+
+    monkeypatch.setattr(deterministic_verification._sandbox, "run_in_gateway", run)
+    _revision, report = deterministic_verification.verify(root, "calculate_summary", saved["revision"])
+    assert report["status"] == "failed"
+    assert "非空白字符串" in report["cases"][0]["reason"]
 
 
 def test_payload_rejects_excessive_depth_before_persistence(manager: WorkspaceManager):
@@ -372,9 +451,10 @@ def test_candidate_draft_is_editable_and_does_not_write_workspace(
     draft = result["draft"]
     assert draft["key"] == "calculate_summary"
     assert json.loads(draft["input_schema"])["required"] == ["amount"]
-    assert json.loads(draft["output_schema"])["required"] == ["value"]
+    assert json.loads(draft["output_schema"])["required"] == ["value", "answer"]
+    assert draft["answer_field"] == "answer"
     assert len(draft["test_vectors"]) == 3
-    assert draft["test_vectors"][0]["expected_output"] == {"value": 1.5}
+    assert draft["test_vectors"][0]["expected_output"] == {"value": 1.5, "answer": "示例值"}
     assert draft["test_vectors"][1]["expected_issues"] == [
         {"field": "amount", "message": "请提供合成金额，必填"},
     ]
@@ -490,6 +570,69 @@ def test_agent_proposal_accepts_explicit_structured_schema(manager: WorkspaceMan
     with pytest.raises(WorkspaceError) as exc:
         deterministic_contract.candidate_draft(root, "计算汇总")
     assert exc.value.code == "deterministic_candidate_incomplete"
+
+
+@pytest.mark.parametrize("known_total", [12.5, "invalid"])
+def test_nested_confirmation_matches_preflight_and_sandbox(
+    manager: WorkspaceManager, monkeypatch: pytest.MonkeyPatch, known_total,
+):
+    """Synthetic nested confirmation must preserve new siblings and schema checks."""
+    pid, root = _project(manager)
+    handler = root / "ontology/scripts/calculate_summary.py"
+    handler.write_text(
+        HANDLER.replace("amount    number", "amount    object")
+        .replace("type=float", "type=json.loads")
+        .replace('"value": args.amount', '"value": args.amount["total"]'),
+        encoding="utf-8",
+    )
+    path = _agent_proposal(root)
+    proposal = json.loads(path.read_text(encoding="utf-8"))
+    item = proposal["draft"]
+    schema = json.loads(item["input_schema"])
+    schema["properties"]["amount"] = {
+        "type": "object", "required": ["total", "enabled"], "additionalProperties": False,
+        "properties": {"total": {"type": "number"}, "enabled": {"type": "boolean"}},
+    }
+    item["input_schema"] = schema
+    parsed = {"amount": {"total": 999, "enabled": False}}
+    item["test_vectors"] = [{
+        **TEST_VECTORS[0], "known_arguments": {"amount": {"total": known_total}},
+        "expected_arguments": parsed,
+    }]
+    path.write_text(json.dumps(proposal, ensure_ascii=False), encoding="utf-8")
+    if isinstance(known_total, str):
+        with pytest.raises(WorkspaceError) as exc:
+            deterministic_contract.candidate_draft(root, "计算汇总")
+        assert exc.value.details["findings"][0]["code"] == "deterministic_draft_expectation_invalid"
+    else:
+        assert deterministic_contract.candidate_draft(root, "计算汇总")["draft_origin"] == "agent"
+    saved = deterministic_contract.save_contracts(manager, pid, [item], "")
+    calls = []
+
+    def run_in_gateway(_bundle, entry, cases):
+        calls.append(entry)
+        if entry.endswith("_parser.py"):
+            return [_sandbox_result({"matched": True, "arguments": parsed, "issues": []})]
+        assert not isinstance(known_total, str), "Invalid confirmed input must not execute"
+        assert len(cases) == 2
+        for argv in cases:
+            assert json.loads(argv[argv.index("--amount") + 1]) == {"total": 12.5, "enabled": False}
+        return [_sandbox_result(TEST_VECTORS[0]["expected_output"]) for _ in cases]
+
+    monkeypatch.setattr(deterministic_verification._sandbox, "run_in_gateway", run_in_gateway)
+    _, report = deterministic_verification.verify(root, "calculate_summary", saved["revision"])
+    assert report["status"] == ("failed" if isinstance(known_total, str) else "passed")
+    assert len(calls) == (1 if isinstance(known_total, str) else 2)
+
+
+def test_confirmed_merge_preserves_leaves_arrays_and_original_inputs():
+    parsed = {"options": {"nested": {"value": 999, "enabled": False}}, "items": [2, 3]}
+    confirmed = {"options": {"nested": {"value": 0}}, "items": [1]}
+    before = json.dumps([parsed, confirmed])
+    assert deterministic_contract.merge_confirmed_arguments(parsed, confirmed) == {
+        "options": {"nested": {"value": 0, "enabled": False}}, "items": [1],
+    }
+    assert json.dumps([parsed, confirmed]) == before
 
 
 def test_agent_proposal_does_not_bypass_handler_sandbox_check(manager: WorkspaceManager):
@@ -1207,6 +1350,7 @@ def test_exported_package_passes_consumer_install_validation(
     assert specs[0].operation_key == "计算汇总"
     assert specs[0].handler.data_access == data_access
     assert specs[0].parser_path == "scripts/calculate_summary_parser.py"
+    assert specs[0].answer_field == "answer"
     assert (installed / DETERMINISTIC_LOCK_NAME).is_file()
 
 
@@ -1237,9 +1381,7 @@ def test_generated_parser_runs_through_consumer_execution_service(
         from agent.direct_execution.service import (  # pylint: disable=import-outside-toplevel
             DeterministicExecutionService,
         )
-        from agent.tools.execute_script import (  # pylint: disable=import-outside-toplevel
-            handle_execute_script_path as local_runner,
-        )
+        import agent.script_execution.process as process_module
         from ontology.operation_execution import (  # pylint: disable=import-outside-toplevel
             validate_and_lock_deterministic_operations,
         )
@@ -1249,11 +1391,12 @@ def test_generated_parser_runs_through_consumer_execution_service(
         monkeypatch.setattr(service_module, "runtime_revision", lambda: "synthetic-runtime-revision")
         monkeypatch.setattr(service_module, "register_run_sandbox_companion", lambda *_args: None)
         monkeypatch.setattr(service_module, "release_run_sandbox", lambda *_args, **_kwargs: None)
-        monkeypatch.setattr(
-            service_module,
-            "handle_execute_script_path",
-            lambda **kwargs: local_runner(**{**kwargs, "sandbox_required": False}),
-        )
+        local_runner = process_module.execute_script_process
+
+        def execute_locally(request, **_kwargs):
+            return local_runner(replace(request, sandbox=replace(request.sandbox, required=False)))
+
+        monkeypatch.setattr(process_module, "execute_script_process", execute_locally)
         request = DeterministicRequest(
             user_request="请执行合成汇总请求，amount为12.5",
             context={},
@@ -1306,9 +1449,10 @@ def test_generated_parser_runs_through_consumer_execution_service(
 
     assert isinstance(outcome, Completed)
     assert outcome.operation_key == "计算汇总"
-    assert outcome.envelope["structured_result"] == {"value": 12.5}
+    assert outcome.envelope["structured_result"] == {"value": 12.5, "answer": "合成结果为12.5"}
+    assert outcome.envelope["execution"]["answer_field"] == "answer"
     assert isinstance(alias_outcome, Completed)
-    assert alias_outcome.envelope["structured_result"] == {"value": 8.5}
+    assert alias_outcome.envelope["structured_result"] == {"value": 8.5, "answer": "合成结果为8.5"}
     assert isinstance(missing_outcome, AwaitingInput)
     assert missing_outcome.interaction["metadata"]["field"] == "amount"
 
@@ -1877,7 +2021,7 @@ def test_verification_runs_parser_and_handler_only_through_gateway(
             return [_sandbox_result({
                 "matched": True, "arguments": {"amount": 12.5}, "issues": [],
             })]
-        return [_sandbox_result({"value": 12.5}), _sandbox_result({"value": 12.5})]
+        return [_sandbox_result({"value": 12.5, "answer": "合成结果为12.5"}), _sandbox_result({"value": 12.5, "answer": "合成结果为12.5"})]
 
     monkeypatch.setattr(deterministic_verification._sandbox, "run_in_gateway", run_in_gateway)
     source_revision, report = deterministic_verification.verify(root, "calculate_summary", saved["revision"])
@@ -1899,7 +2043,7 @@ def test_verification_batches_repeated_handlers_within_gateway_limit(
         {**TEST_VECTORS[0], "name": f"synthetic-{index}",
          "known_arguments": {"amount": index + 0.5},
          "expected_arguments": {"amount": index + 0.5},
-         "expected_output": {"value": index + 0.5}}
+         "expected_output": {"value": index + 0.5, "answer": f"合成结果为{index + 0.5}"}}
         for index in range(vector_count)
     ]
     saved = deterministic_contract.save_contracts(manager, pid, [item], "")
@@ -1912,7 +2056,7 @@ def test_verification_batches_repeated_handlers_within_gateway_limit(
                 "matched": True, "arguments": json.loads(case[1])["known_arguments"], "issues": [],
             }) for case in cases]
         handler_batches.append(cases)
-        return [_sandbox_result({"value": float(case[1])}) for case in cases]
+        return [_sandbox_result({"value": float(case[1]), "answer": f"合成结果为{float(case[1])}"}) for case in cases]
 
     monkeypatch.setattr(deterministic_verification._sandbox, "run_in_gateway", run_in_gateway)
     _revision, report = deterministic_verification.verify(root, "calculate_summary", saved["revision"])
@@ -1957,7 +2101,7 @@ def test_verification_rejects_nondeterministic_handler_result(
             return [_sandbox_result({
                 "matched": True, "arguments": {"amount": 12.5}, "issues": [],
             })]
-        return [_sandbox_result({"value": 12.5}), _sandbox_result({"value": 13})]
+        return [_sandbox_result({"value": 12.5, "answer": "合成结果为12.5"}), _sandbox_result({"value": 13})]
 
     monkeypatch.setattr(deterministic_verification._sandbox, "run_in_gateway", run_in_gateway)
     _source_revision, report = deterministic_verification.verify(root, "calculate_summary", saved["revision"])
@@ -1985,11 +2129,11 @@ def test_verification_rejects_boolean_number_confusion(
     item["output_schema"] = json.dumps({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "required": ["value"],
-        "properties": {"value": {}},
+        "required": ["value", "answer"],
+        "properties": {"value": {}, "answer": {"type": "string"}},
         "additionalProperties": False,
     })
-    item["test_vectors"] = [{**TEST_VECTORS[0], "expected_output": {"value": False}}]
+    item["test_vectors"] = [{**TEST_VECTORS[0], "expected_output": {"value": False, "answer": "合成结果"}}]
     saved = deterministic_contract.save_contracts(manager, pid, [item], "")
 
     def run_in_gateway(_bundle, entry, _cases):
@@ -1997,8 +2141,8 @@ def test_verification_rejects_boolean_number_confusion(
             return [_sandbox_result({
                 "matched": True, "arguments": {"amount": 12.5}, "issues": [],
             })]
-        second = {"value": False} if branch == "repeated" else {"value": 0}
-        return [_sandbox_result({"value": 0}), _sandbox_result(second)]
+        second = {"value": False, "answer": "合成结果"} if branch == "repeated" else {"value": 0, "answer": "合成结果"}
+        return [_sandbox_result({"value": 0, "answer": "合成结果"}), _sandbox_result(second)]
 
     monkeypatch.setattr(deterministic_verification._sandbox, "run_in_gateway", run_in_gateway)
     _source_revision, report = deterministic_verification.verify(root, "calculate_summary", saved["revision"])
@@ -2154,7 +2298,7 @@ def test_verification_runs_handler_after_explicit_argument_resolves_parser_issue
                 "arguments": {},
                 "issues": [{"field": "amount", "message": "synthetic missing amount"}],
             })]
-        return [_sandbox_result({"value": 12.5}), _sandbox_result({"value": 12.5})]
+        return [_sandbox_result({"value": 12.5, "answer": "合成结果为12.5"}), _sandbox_result({"value": 12.5, "answer": "合成结果为12.5"})]
 
     monkeypatch.setattr(deterministic_verification._sandbox, "run_in_gateway", run_in_gateway)
     _source_revision, report = deterministic_verification.verify(root, "calculate_summary", saved["revision"])
@@ -2328,6 +2472,7 @@ def test_published_package_import_restores_deterministic_contract_as_unverified(
     restored = view["operations"][0]
     assert restored["operation"] == "计算汇总"
     assert restored["handler"] == "calculate_summary"
+    assert restored["answer_field"] == "answer"
     assert restored["data_access"] == "workspace_provider"
     assert restored["parser_source"] == PARSER
     assert restored["test_vectors"] == []

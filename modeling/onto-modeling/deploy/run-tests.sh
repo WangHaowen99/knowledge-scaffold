@@ -3,14 +3,16 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: bash modeling/onto-modeling/deploy/run-tests.sh [all|frontend|backend]"
+    echo "Usage: bash modeling/onto-modeling/deploy/run-tests.sh [all|frontend|backend|cross-repo]"
     echo "Dependencies must be installed first. PYTHON selects the test interpreter."
     echo "ONTO_TEST_REPORT_DIR selects the report directory (default: .tmp/onto-modeling-tests)."
+    echo "Backend/cross-repo require CONSUMER_TEST_BACKEND and CONSUMER_TEST_REVISION (full commit SHA)."
+    echo "CONSUMER_TEST_ALLOW_DIRTY=1 permits local development only, never release evidence."
 }
 
 mode=${1:-all}
 case "$mode" in
-    all|frontend|backend) ;;
+    all|frontend|backend|cross-repo) ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -56,6 +58,14 @@ report_dir=${ONTO_TEST_REPORT_DIR:-"$repo_root/.tmp/onto-modeling-tests"}
 mkdir -p -- "$report_dir"
 report_dir=$(cd -- "$report_dir" && pwd)
 
+if [[ "$mode" != frontend ]]; then
+    export CONSUMER_TEST_BACKEND=${CONSUMER_TEST_BACKEND:-"$repo_root/../agent-solution/common/knowledge-scaffold/consumer/backend"}
+    export ONTO_WEB_DATA_DIR="$report_dir/runtime"
+    export LOG_DIR="$report_dir/logs"
+    "$python_bin" "$script_dir/check-consumer-tests.py" \
+        --report "$report_dir/consumer-test-environment.json"
+fi
+
 run_frontend() (
     cd -- "$modeling_root/frontend"
     # package.json owns the @packs/@onto loader; do not replace this with node --test.
@@ -69,12 +79,19 @@ run_backend() (
     # Keep test state outside the source tree, including for a read-only checkout.
     export ONTO_WEB_DATA_DIR="$report_dir/runtime"
     export LOG_DIR="$report_dir/logs"
-    "$python_bin" -m pytest tests/ --junitxml="$report_dir/onto-modeling-backend.xml"
+    if [[ "$mode" == cross-repo ]]; then
+        "$python_bin" -m pytest \
+            tests/test_deterministic_contract.py::test_exported_package_passes_consumer_install_validation \
+            tests/test_deterministic_contract.py::test_generated_parser_runs_through_consumer_execution_service \
+            --junitxml="$report_dir/onto-modeling-cross-repo.xml"
+    else
+        "$python_bin" -m pytest tests/ --junitxml="$report_dir/onto-modeling-backend.xml"
+    fi
 )
 
 frontend_status=0
 backend_status=0
-if [[ "$mode" != backend ]]; then
+if [[ "$mode" == all || "$mode" == frontend ]]; then
     run_frontend || frontend_status=$?
 fi
 if [[ "$mode" != frontend ]]; then
