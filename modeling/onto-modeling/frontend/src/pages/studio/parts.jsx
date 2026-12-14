@@ -5,6 +5,7 @@ import { navigate, pagePath } from '../../app/router.js';
 import { lockState } from '../../state/readonly.js';
 import { Button, Chip, Icon, St } from '../../ui/index.jsx';
 import { KIND_META, flowPreviewLayout, kindDotStyle, lockActionTarget, lockCopy, rowStatus } from './studioModel.js';
+import { routeEdge } from '@packs/diagram/ui/flowchart/edgeRouting.js';
 
 export function PlugMark({ label }) {
   return <span className="sn-pl" data-pop={`由「${label}」插件提供`}><Icon name="puzzle" size={12} /></span>;
@@ -114,14 +115,20 @@ export function FlowPreview({ model, idPrefix = 'fp' }) {
       </defs>
       {g.edges.map((e, i) => {
         const [c, dash] = EDGE_STYLE[e.type] || EDGE_STYLE.seq;
-        const mx = (e.x1 + e.x2) / 2;
-        const my = (e.y1 + e.y2) / 2;
+        const edge = model.edges.find((item) => item.id === e.id);
+        const boxes = g.nodes.filter((node) => node.id !== edge.from && node.id !== edge.to).map((node) => ({
+          left: node.x - node.hw - 6, right: node.x + node.hw + 6,
+          top: node.y - node.hh - 6, bottom: node.y + node.hh + 6,
+        }));
+        const width = Math.max(56, (e.label || '').length * 11 + 16);
+        const route = routeEdge({ x: e.x1, y: e.y1 }, { x: e.x2, y: e.y2 }, boxes, width);
+        const { mx, my } = route;
         return (
           <g key={e.id || i}>
-            <line x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} stroke={c} strokeWidth="1.7" strokeDasharray={dash || undefined} markerEnd={`url(#${idPrefix}-${e.type in EDGE_STYLE ? e.type : 'seq'})`} />
+            <path d={route.path} fill="none" stroke={c} strokeWidth="1.7" strokeDasharray={dash || undefined} markerEnd={`url(#${idPrefix}-${e.type in EDGE_STYLE ? e.type : 'seq'})`} />
             {e.label ? (
               <g>
-                <rect x={mx - 28} y={my - 11} width="56" height="20" rx="6" fill="#fff" stroke={c} strokeWidth=".8" />
+                <rect x={mx - width / 2} y={my - 11} width={width} height="20" rx="6" fill="#fff" stroke={c} strokeWidth=".8" />
                 <text x={mx} y={my + 3} textAnchor="middle" fontSize="11" fill={c}>{e.label}</text>
               </g>
             ) : null}

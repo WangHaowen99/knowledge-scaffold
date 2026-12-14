@@ -6,6 +6,7 @@ import re
 from . import documents as doc
 from .definitions import OPERATION, RULE, validate_input
 from .errors import McpError
+from .fields import patched_rows
 
 
 def strings(values):
@@ -143,30 +144,14 @@ def patch_object(record, args, records):
     if "field_ops" in args:
         fields = apply_ops(current["fields"], args["field_ops"], "key")
         old_rows = doc.table(doc.sections(text).get("对象属性清单", ""))
-        headers = list(old_rows[0]) if old_rows else list(FIELD_COLUMNS.values())
-        headers = list(dict.fromkeys([*headers, *FIELD_COLUMNS.values()]))
-        seen, rows = set(), []
+        table_lines = [line for line in doc.sections(text).get("对象属性清单", "").splitlines()
+                       if line.strip().startswith("|")]
+        headers = doc.cells(table_lines[0]) if table_lines else []
         for field in fields:
+            doc.key(field.get("key", ""))
             if set(field) - set(FIELD_COLUMNS):
                 raise McpError("INVALID_INPUT", "字段包含不支持的属性")
-            key = doc.key(field.get("key", ""))
-            if key.casefold() in seen:
-                raise McpError("FIELD_DUPLICATE", "字段 key 重复", 422)
-            seen.add(key.casefold())
-            row = dict(next((row for row in old_rows if row.get("英文名称") == key), {}))
-            for name, column in FIELD_COLUMNS.items():
-                value = field.get(name, "")
-                if name == "alias":
-                    if not isinstance(value, str):
-                        raise McpError("INVALID_INPUT", "alias 必须是字符串")
-                elif name in ("primaryKey", "required"):
-                    if not isinstance(value, bool) and value != "":
-                        raise McpError("INVALID_INPUT", "primaryKey 必须是布尔值")
-                    value = "是" if value else "否"
-                elif not isinstance(value, str):
-                    raise McpError("INVALID_INPUT", f"{name} 必须是字符串")
-                row[column] = value
-            rows.append(row)
+        headers, rows = patched_rows(headers, old_rows, fields, args["field_ops"], FIELD_COLUMNS)
         # Preserve non-table prose in this section.
         original = doc.sections(text).get("对象属性清单", "")
         lines = original.splitlines()

@@ -26,7 +26,7 @@ const isEditable = (t) => !!t?.closest?.('input, textarea, select, [contentedita
  */
 export default function FlowchartEditor({
   session, dispatch, mode = 'std', onModeChange, drawio, repair = null, readOnly = false, onValidate, validating = false,
-  findings = null, onDismissFindings, fitKey = '',
+  findings = null, onDismissFindings, fitKey = '', onDownload,
 }) {
   const { model, selection } = session;
   const editing = !readOnly && mode === 'std' && !repair;
@@ -79,12 +79,13 @@ export default function FlowchartEditor({
           {/* 画布手势（R5）：节点四边的圆点悬停即出现，这里给全四个手势 */}
           <Button size="sm" kind="ghost" aria-label="画布操作" data-pop={GESTURES}>?</Button>
           <Button size="sm" kind="ghost" icon="shieldok" disabled={validating || (mode === 'std' && !!repair)} onClick={onValidate}>校验</Button>
+          <Button size="sm" kind="ghost" icon="download" onClick={onDownload}>下载 .drawio</Button>
         </div>
-        {findings?.errors?.length ? (
-          <div className="fc-find">
+        {findings && (findings.errors?.length || findings.warnings?.length) ? (
+          <div className={cx('fc-find', !findings.errors?.length && 'warning')} role="status">
             <Icon name="alert" size={14} />
-            <b>校验没通过：{findings.errors.length} 个错误{findings.warnings?.length ? `，${findings.warnings.length} 个提醒` : ''}</b>
-            {findings.errors.slice(0, 3).map((f, i) => {
+            <b>{findings.errors?.length ? `校验没通过：${findings.errors.length} 个错误` : '校验通过'}{findings.warnings?.length ? `，${findings.warnings.length} 个提醒` : ''}</b>
+            {[...(findings.errors || []), ...(findings.warnings || [])].map((f, i) => {
               const [kind, id] = (f.field || '').split('/');
               const can = (kind === 'nodes' || kind === 'edges') && id;
               return (
