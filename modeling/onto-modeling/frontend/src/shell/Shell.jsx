@@ -63,7 +63,7 @@ function NotificationDrawer({ open, onClose, items, onReadAll }) {
 }
 
 // 全局页：用户流在这里开（契约 1.11：全局页开用户流）
-export function ShellG({ active, side, children, flush, bodyStyle, onUserEvent }) {
+export function ShellG({ active, side, children, flush, bodyStyle, onUserEvent, className }) {
   const { api, services, setMaintenance } = useApp();
   const [host, hostRef] = useOverlayHost();
   const [ntfOpen, setNtfOpen] = useState(false);
@@ -101,7 +101,7 @@ export function ShellG({ active, side, children, flush, bodyStyle, onUserEvent }
 
   return (
     <OverlayHostCtx.Provider value={host}>
-      <div className="app">
+      <div className={cx('app', className)}>
         <GlobalTopbar active={active} unread={ntf.unread} onBell={() => setNtfOpen(true)} />
         <MaintenanceBanner />
         <div className="app-main">

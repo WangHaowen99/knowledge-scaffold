@@ -327,6 +327,22 @@ test('md / txt 资料（R-01 preview=text）按文档预览：R-06 的块、锚�
 
 // ---------- 文本版（ADR-0073） ----------
 
+test('空文本在列表提示；替换正文后清除，未知大小与转换状态不误判', () => {
+  for (const name of ['empty.md', 'empty.txt']) {
+    const material = { name, kind: 'text', size: 0, text: { state: 'native' } };
+    assert.deepEqual(textChip(material), {
+      text: '空文件', tone: 'amber', icon: 'alert', title: '文件内容为空，无法核验来源',
+    });
+    assert.equal(textChip({ ...material, size: 12 }), null);
+    assert.equal(textChip({ ...material, size: undefined }), null);
+    assert.equal(textChip({ ...material, size: null }), null);
+    assert.equal(textChip({ ...material, kind: 'source' }), null);
+  }
+  assert.equal(textChip({ size: 0, text: { state: 'failed' } }).text, '转换失败');
+  assert.equal(textChip({ size: 0, text: { state: 'waiting' } }).text, '等待转换');
+  assert.equal(textChip({ size: 0, text: { state: 'converting' } }).text, '转换中');
+});
+
 test('文本版：列表行只标没转好或转不了的；PDF 的预览就是文本，Word、Excel 多一个「文本」页签', () => {
   assert.equal(textChip({ text: { state: 'converted' } }), null);
   assert.equal(textChip({ text: { state: 'native' } }), null);

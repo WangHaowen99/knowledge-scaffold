@@ -32,9 +32,15 @@
 .en-lg-local .ic{width:56px;height:56px;border-radius:18px;margin:0 auto;display:grid;place-items:center;background:var(--b50);color:var(--blue)}
 
 /* 我的项目 */
+.app.projects-shell{min-width:0;min-height:0}
+.projects-shell .page-h,.projects-shell .page-h .acts,.en-pjbar{flex-wrap:wrap}
+.projects-shell .topbar{height:auto;min-height:56px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}
+.projects-shell .topbar>.icon-btn,.projects-shell .tb-user{flex-shrink:0}
 .en-pgw{position:relative}
-.en-pg{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
-.en-pc{padding:16px 16px 14px;position:relative;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.en-pg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.en-pg>*{min-width:0}
+.en-pc{padding:16px 16px 14px;position:relative;cursor:pointer;overflow-wrap:anywhere;transition:border-color .15s,box-shadow .15s}
+.en-pc>.row>.chip,.en-pc .en-more{flex-shrink:0}
 .en-pc:hover{border-color:var(--b200);box-shadow:0 14px 30px -20px rgba(37,99,235,.5)}
 .en-pc .pi{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;color:#fff;flex:none;box-shadow:inset 0 1px 0 rgba(255,255,255,.3)}
 .en-pc h3{font-size:15px;font-weight:700}
@@ -44,7 +50,15 @@
 .en-pc .segbar i.review{background:var(--indigo)}
 .en-ghost{border:1.5px dashed var(--line3);border-radius:var(--r);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--blue2);cursor:pointer;min-height:220px;background:rgba(255,255,255,.5)}
 .en-ghost:hover{border-color:var(--blue3);background:var(--b50)}
-.en-pc .ft{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:11px;border-top:1px dashed var(--line);font-size:12px;color:var(--ink3)}
+.en-pc .ft{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px;padding-top:11px;border-top:1px dashed var(--line);font-size:12px;color:var(--ink3)}
+@media(max-width:1120px){
+ .en-pg{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .projects-shell .gnav{margin-left:0;flex-wrap:wrap}
+}
+@media(max-width:720px){
+ .en-pg{grid-template-columns:minmax(0,1fr)}
+ .projects-shell .en-pjbar>.seg{flex-wrap:wrap}
+}
 .en-pc.arch{background:var(--panel2)}
 .en-pc.arch>*{opacity:.6;filter:grayscale(.8)}
 .en-pc.arch .ft{opacity:1;filter:none}

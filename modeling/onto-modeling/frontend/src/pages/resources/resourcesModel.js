@@ -67,7 +67,7 @@ export function metaText(m, now = Date.now()) {
 }
 
 // ---------- 文本版（ADR-0073，契约 7.4 MaterialText） ----------
-// 列表行上的状态标：只标还没转好或转不了的；转好了、本身就是文本的不标
+// 列表行上的状态标：标记空文本，以及还没转好或转不了的资料
 const TEXT_CHIPS = {
   converting: ['转换中', 'blue', 'refresh'],
   waiting: ['等待转换', 'gray', 'clock'],
@@ -75,6 +75,9 @@ const TEXT_CHIPS = {
   failed: ['转换失败', 'red', 'alert'],
 };
 export function textChip(m) {
+  if (m?.text?.state === 'native' && m.size === 0 && !isSource(m)) {
+    return { text: '空文件', tone: 'amber', icon: 'alert', title: '文件内容为空，无法核验来源' };
+  }
   const c = TEXT_CHIPS[m?.text?.state];
   if (!c) return null;
   // 数据源的「转换」是采集：叫法换成采集中、等待采集、采集失败
