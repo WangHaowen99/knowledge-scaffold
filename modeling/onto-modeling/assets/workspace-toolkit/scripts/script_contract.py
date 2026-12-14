@@ -52,6 +52,7 @@ NUMERIC_TYPES = {"integer", "number"}
 
 _LABEL_RE = re.compile(r"^([\w一-鿿]+)[：:]\s*(.*)$")
 _NO_BINDING_RE = re.compile(r"^(无|-|—)(\s|[（(]|$)")
+_HEADER_LABELS = {"关联operation", "功能描述", "详细逻辑", "用法", "输入参数", "输出", "依赖", "注意事项"}
 
 
 class ScriptContractError(ValueError):
@@ -98,7 +99,6 @@ def parse_script(code: str) -> ScriptContract:
     header = _script_header(code)
     blocks = _header_blocks(header)
     bound, fragment = _binding(blocks)
-    documented = _documented_params(blocks.get("输入参数", []))
 
     try:
         compile(code, "<script>", "exec", dont_inherit=True)  # Only compile; never execute user code.
@@ -118,6 +118,9 @@ def parse_script(code: str) -> ScriptContract:
             argument_calls.append(node)
     argument_calls.sort(key=lambda item: getattr(item, "lineno", 0))
     source_params = [_source_param(node) for node in argument_calls]
+    documented = _documented_params(blocks.get("输入参数", []), source_params)
+    if "输入参数" in blocks and source_params and not documented:
+        raise ScriptContractError("头部「输入参数」未解析到参数说明，请按「参数名  类型  说明」逐项填写")
 
     if documented and not source_params:
         raise ScriptContractError(f"头部声明了输入参数，但脚本没有 argparse.add_argument()（{PARAMS_SCOPE_HINT}）")
@@ -141,7 +144,7 @@ def parse_script(code: str) -> ScriptContract:
             raise ScriptContractError(
                 f"参数 {item['name']} 的必填标记与 argparse 不一致：头部为 {doc['required']}，argparse 为 {source_required}"
             )
-        desc = doc.get("desc", "")
+        desc = doc.get("desc") or item["help"]
         if param_type == "json":
             warnings.append(
                 f"参数 {item['name']} 的类型写成了 json：consumer 只能把它当字符串传，智能体要自己拼 JSON 文本。"
@@ -213,7 +216,7 @@ def _header_blocks(header: str) -> dict[str, list[str]]:
     for line in header.splitlines():
         stripped = line.strip()
         match = _LABEL_RE.match(stripped)
-        if match and not stripped.startswith("-"):
+        if match and match.group(1) in _HEADER_LABELS:
             current = match.group(1)
             blocks.setdefault(current, [])
             if match.group(2).strip():
@@ -232,15 +235,31 @@ def _binding(blocks: dict[str, list[str]]) -> tuple[str, str]:
     return operation.strip(), fragment.strip()
 
 
-def _documented_params(lines: list[str]) -> list[dict]:
+def _documented_params(lines: list[str], source_params: list[dict]) -> list[dict]:
     documented = []
-    for line in lines:
-        fields = re.split(r"\s{2,}|\t", line)
-        if len(fields) < 2:
+    aliases = {}
+    for item in source_params:
+        for alias in [item["name"], *item["flags"]]:
+            aliases[alias] = item["name"]
+    seen = set()
+    for number, line in enumerate(lines, 1):
+        line = re.sub(r"^[-*]\s+", "", line.strip())
+        if _NO_BINDING_RE.match(line) or line.startswith(("（", "(")):
             continue
-        name = fields[0].strip().lstrip("-").strip()
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-            continue
+        fields = re.split(r"\s{2,}|\t", line, maxsplit=2)
+        token = fields[0].strip().strip("`")
+        is_param = re.fullmatch(r"-{0,2}[A-Za-z_][A-Za-z0-9_-]*", token)
+        if not is_param:
+            if documented:
+                documented[-1]["desc"] += "；" + line.replace("|", "，")
+                continue
+            raise ScriptContractError(f"「输入参数」第 {number} 行无法识别，请按「参数名  类型  说明」填写")
+        if len(fields) < 3 or not fields[2].strip():
+            raise ScriptContractError(f"「输入参数」第 {number} 行参数 {token} 缺少类型或说明")
+        name = aliases.get(token, token.lstrip("-").replace("-", "_"))
+        if name in seen:
+            raise ScriptContractError(f"「输入参数」第 {number} 行参数 {name} 重复声明")
+        seen.add(name)
         raw_type = fields[1].strip().lower()
         desc = fields[2].strip() if len(fields) > 2 else ""
         required = "是" if "必填" in desc else "否"
@@ -296,6 +315,8 @@ def _source_param(node: ast.Call) -> dict:
     return {
         "name": name,
         "flag": flag,
+        "flags": flags,
+        "help": str(_literal_keyword(node, "help") or ""),
         "type": source_type,
         "required": required,
         "default": _descriptor_default(_keyword_node(node, "default"), action),

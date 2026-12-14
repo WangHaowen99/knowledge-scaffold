@@ -8,6 +8,7 @@ from ...kernel.metamodel import mm
 from ..document_metadata import report_name, name_frontmatter
 from ..package_mapping import parse_relation_definitions
 from .errors import McpError
+from .fields import public_fields
 
 # 实体类型与目录（含只读别名）、链接语法都取元模型：模块级的 KINDS 是镜像版本，读写时按本项目锁定的版本
 # （MCP 执行入口 `metamodel.using(root)`，B3 合并遗留）
@@ -168,14 +169,7 @@ def public(record, records):
     result = {"key": stem, "title": title(record),
               "description": s.get({"object": "对象描述", "operation": "业务描述", "rule": "规则描述"}.get(kind, ""), "")}
     if kind == "object":
-        fields = []
-        for row in table(s.get("对象属性清单", "")):
-            fields.append({"key": row.get("英文名称") or row.get("属性名") or row.get("中文名称", ""),
-                           "cnName": row.get("中文名称", ""), "type": row.get("类型", "字符串"),
-                           "description": row.get("描述", ""), "primaryKey": row.get("主键") in ("是", "true"),
-                           "required": row.get("必填") in ("是", "true"), "note": row.get("描述", ""),
-                           "alias": row.get("属性别名", ""), "sourceColumn": row.get("来源字段") or row.get("英文名称", ""),
-                            "constraints": row.get("属性规则", ""), "valueBindingRef": row.get("值绑定", "")})
+        fields = public_fields(table(s.get("对象属性清单", "")))
         relations = []
         relation_table = table(s.get("关系", ""))
         for row in relation_table:

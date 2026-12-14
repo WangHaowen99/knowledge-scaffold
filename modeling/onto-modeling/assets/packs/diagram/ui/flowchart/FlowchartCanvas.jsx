@@ -55,7 +55,7 @@ function FcEdge({ data, selected }) {
   const { geo } = data;
   return (
     <g className="fce">
-      <line x1={geo.x1} y1={geo.y1} x2={geo.x2} y2={geo.y2} stroke="transparent" strokeWidth="14" />
+      <path d={geo.path} fill="none" stroke="transparent" strokeWidth="14" />
       <EdgeShape edge={data.edge} geo={geo} prefix={data.prefix} selected={selected} />
     </g>
   );

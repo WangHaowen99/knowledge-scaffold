@@ -86,9 +86,9 @@ export function EdgeShape({ edge, geo, prefix, selected }) {
   const lw = Math.max(56, Math.round(textWidth(label, 11) + 16));
   return (
     <>
-      {selected ? <line x1={geo.x1} y1={geo.y1} x2={geo.x2} y2={geo.y2} stroke="rgba(37,99,235,.22)" strokeWidth="8" strokeLinecap="round" /> : null}
-      <line
-        x1={geo.x1} y1={geo.y1} x2={geo.x2} y2={geo.y2} stroke={color} strokeWidth="1.7"
+      {selected ? <path d={geo.path} fill="none" stroke="rgba(37,99,235,.22)" strokeWidth="8" strokeLinecap="round" /> : null}
+      <path
+        d={geo.path} fill="none" stroke={color} strokeWidth="1.7" strokeLinejoin="round"
         strokeDasharray={dash || undefined} markerEnd={`url(#${prefix}-${edge.type})`}
       />
       {label ? (

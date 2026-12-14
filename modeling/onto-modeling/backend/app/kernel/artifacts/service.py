@@ -340,6 +340,7 @@ def _detail_view(atype: ArtifactType, root: Path, row: dict, *, rows_limit: int,
 def history(manager, project_id: str, art_type: str, key: str, *, cursor: str = "", limit: int = 0, page, iso) -> dict:
     from ...services import mainline
     from ...services.workspace.versions import _trailers, version_source
+    from .warning_review import from_history
 
     root = manager.project_root(project_id)
     atype = _require_type(manager, root, art_type)
@@ -356,9 +357,11 @@ def history(manager, project_id: str, art_type: str, key: str, *, cursor: str = 
             continue
         commit, ts, subject, body = parts[0], parts[1], parts[2], parts[3]
         number = numbers.get(commit)
+        accepted = from_history(body)
         items.append({"commit": commit, "version_label": mainline.label(number) if number else None,
                       "at": iso(int(ts)) if ts.isdigit() else None,
-                      "source": version_source(subject, _trailers(body)), "summary": subject.strip()})
+                      "source": version_source(subject, _trailers(body)), "summary": subject.strip(),
+                      **({"warning_acceptance": accepted} if accepted else {})})
     result = page(items, cursor, limit, {"type": art_type, "key": key})
     return {"items": result["items"], "next_cursor": result["next_cursor"]}
 
@@ -563,7 +566,8 @@ def _gate_warning(item: dict) -> dict:
             "gate_label": str(item.get("label") or item.get("gate_label") or "")}
 
 
-def _commit(manager, project_id: str, rel: str, text: str | None, message: str, actor: str) -> dict:
+def _commit(manager, project_id: str, rel: str, text: str | None, message: str, actor: str,
+            acceptance: dict | None = None) -> dict:
     from ...kernel.writepath import ChangeTx, Origin
     from ...services import mainline
 
@@ -576,7 +580,8 @@ def _commit(manager, project_id: str, rel: str, text: str | None, message: str, 
                 tx.remove(rel)
             else:
                 tx.write(rel, text)
-            result = tx.commit(message)
+            detail = "\n\nOnto-Warning-Acceptance: " + json.dumps(acceptance, ensure_ascii=False) if acceptance else ""
+            result = tx.commit(message + detail)
     finally:
         _SELF_REPORTED.reset(marker)
     state = mainline.state(manager.project_root(project_id))
@@ -616,9 +621,23 @@ def save(manager, project_id: str, art_type: str, key: str, body: dict, *, actor
         previous = (root / row["rel"]).read_text(encoding="utf-8")
         text, fields = _write_text(atype, root, row["rel"], body, previous, key, row["fields"])
         warnings = _check(manager, root, atype, fields)
+        acceptance = None
+        if atype.format == "drawio" and body.get("review_warnings"):
+            from .warning_review import review
+
+            findings = validate(manager, project_id, art_type, key, body)
+            try:
+                acceptance, required = review(body, findings["warnings"])
+            except ValueError as exc:
+                raise ArtifactError("invalid_argument", str(exc), 400) from exc
+            if required:
+                raise ArtifactError("warning_acceptance_required", "请确认接受当前流程图的提醒后再保存", 428, required)
         summary = str(body.get("summary") or "").strip()[:80]
         note = f"：{summary}" if summary else ""
-        outcome = _commit(manager, project_id, row["rel"], text, f"web: 保存{atype.title}「{row['title']}」{note} by {actor}", actor)
+        message = f"web: 保存{atype.title}「{row['title']}」{note} by {actor}"
+        if acceptance:
+            message += f"（接受 {len(acceptance['warnings'])} 项提醒）"
+        outcome = _commit(manager, project_id, row["rel"], text, message, actor, acceptance=acceptance)
     event_port.emit(project_id, "artifacts.updated", {"type": art_type, "change": "updated", "keys": [key]})
     saved = _find(manager, root, atype, key) if atype.format != "md-sections" else _find_by_file(manager, root, atype, row["rel"], key)
     return {"artifact": _detail_view(atype, root, saved, rows_limit=0, iso=iso), **outcome,

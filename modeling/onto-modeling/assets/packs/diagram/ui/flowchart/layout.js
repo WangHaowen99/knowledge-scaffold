@@ -5,7 +5,7 @@ import { nodeSize } from './flowchartModel.js';
 export function autoLayout(model) {
   const flowNodes = model.nodes.filter((n) => n.type !== 'data');
   const dataNodes = model.nodes.filter((n) => n.type === 'data');
-  const g = new dagre.graphlib.Graph();
+  const g = new dagre.graphlib.Graph({ multigraph: true });
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({ rankdir: 'TB', ranksep: 64, nodesep: 90, marginx: 0, marginy: 0 });
   flowNodes.forEach((n) => {
@@ -13,7 +13,7 @@ export function autoLayout(model) {
     g.setNode(n.id, { width: w, height: h });
   });
   const ids = new Set(flowNodes.map((n) => n.id));
-  model.edges.forEach((e) => { if (ids.has(e.from) && ids.has(e.to)) g.setEdge(e.from, e.to); });
+  model.edges.forEach((e) => { if (ids.has(e.from) && ids.has(e.to)) g.setEdge(e.from, e.to, {}, e.id); });
   dagre.layout(g);
   const pos = {};
   flowNodes.forEach((n) => {

@@ -1,5 +1,6 @@
 // 流程图模型（契约 7.11 FlowchartModel）的纯函数：节点尺寸、统计、连线几何、适配视野、规范化与本地校验。
 // 坐标约定：节点的 x、y 是节点中心（与设计稿 fcCanvas 一致），尺寸按类型和文字长度算，不存进模型。
+import { routeEdge } from './edgeRouting.js';
 
 export const NODE_TYPE_LABEL = { start: '开始', end: '结束', step: '业务步骤', decision: '判断', data: '数据对象' };
 export const EDGE_TYPE_LABEL = { seq: '顺序流转', cond: '条件分支', exc: '异常流转', data: '数据流转' };
@@ -139,7 +140,12 @@ export function edgeGeometry(nodes, edges) {
     if (!s) return;
     const [x1, y1] = sidePoint(byId.get(e.from), s[0], offsets.get(`${e.id}:from`) || 0);
     const [x2, y2] = sidePoint(byId.get(e.to), s[1], offsets.get(`${e.id}:to`) || 0);
-    out.set(e.id, { x1, y1, x2, y2, mx: (x1 + x2) / 2, my: (y1 + y2) / 2 });
+    const boxes = nodes.filter((n) => n.id !== e.from && n.id !== e.to).map((n) => {
+      const { w, h } = nodeSize(n);
+      return { left: n.x - w / 2 - 6, right: n.x + w / 2 + 6, top: n.y - h / 2 - 6, bottom: n.y + h / 2 + 6 };
+    });
+    const route = routeEdge({ x: x1, y: y1 }, { x: x2, y: y2 }, boxes, textWidth(e.label, 11) + 16);
+    out.set(e.id, { x1, y1, x2, y2, ...route });
   });
   return out;
 }
