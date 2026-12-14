@@ -122,15 +122,17 @@ def test_mineru_image_and_scanned_pdf_are_parsed_and_keep_originals(client, fake
     assert b"synthetic OCR text" in fake.uploads["u1"]["data"]
     assert fake.uploads["u1"]["name"] == "synthetic.png.transcript.md"
     assert client.get(f"/v1/documents/{doc['id']}/file").content == png_data
+    assert client.delete(f"/v1/documents/{doc['id']}").is_success
 
-    # Scanned PDF is rescued by MinerU instead of hitting OJW's OCR_REQUIRED failure
+    before = services.count("/tasks")
     scan = _scanned_pdf()
     resp_pdf = client.post("/v1/kbs/ojw_kb1/documents", files={"file": ("scan.pdf", scan, "application/pdf")})
     assert resp_pdf.status_code == 201, resp_pdf.text
     doc_pdf = resp_pdf.json()
     assert (doc_pdf["file_name"], doc_pdf["file_type"], doc_pdf["file_size"]) == ("scan.pdf", "pdf", len(scan))
-    assert b"synthetic OCR text" in fake.uploads["u1"]["data"]
-    assert client.get(f"/v1/documents/{doc_pdf['id']}/file").content == scan
+    assert services.count("/tasks") == before
+    assert fake.uploads["u1"]["data"] == scan
+    assert doc_pdf["parse_status"] == "pending"
 
     # Regular text PDF still goes directly to OJW without calling MinerU
     before = services.count("/tasks")

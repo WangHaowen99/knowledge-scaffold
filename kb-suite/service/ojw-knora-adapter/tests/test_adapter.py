@@ -128,10 +128,12 @@ class FakeOjw:
                 return ok({"state": "deleting"}, 202)
         if parts[0] == "uploads":
             session = self.uploads[parts[1]]
+            if len(parts) == 2:
+                return ok({"stage": "awaiting_completion" if "data" in session else "awaiting_content"})
             if parts[2] == "content":
                 session["data"] = request.content
                 return ok({"received_bytes": len(request.content)})
-            return self._created(session["kb"], session["name"], session["data"])
+            return self._created(session["kb"], session["name"], session["data"], request.url.params.get("folder_id"))
         if parts[0] == "documents":
             doc = self.docs.get(parts[1])
             if doc is None:
@@ -223,7 +225,7 @@ def test_capabilities_take_file_types_from_ojw(client):
     assert caps["provider"]["type"] == "ojw-knora"
     assert caps["file_types"] == ["pdf", "md", "txt", "docx"]
     assert {"evidence", "uploads", "content.structure", "grep", "documents.file.range"} <= set(caps["features"])
-    assert caps["limits"]["max_upload_mb"] == 20
+    assert caps["limits"]["max_upload_mb"] == 500
 
 
 def test_lists_document_knowledge_bases_in_use_with_stats(client):
@@ -440,17 +442,15 @@ def test_folders_are_listed_filtered_and_deleted(client, fake):
     assert client.delete("/v1/kbs/ojw_kb1/folders", params={"path": ""}).status_code == 400
 
 
-def test_upload_into_a_folder_creates_the_missing_folders_and_moves_the_document(client, fake):
+def test_upload_creates_the_missing_folders_before_acceptance(client, fake):
     files = {"file": ("规程.pdf", PDF, "application/pdf")}
     doc = client.post("/v1/kbs/ojw_kb1/documents", files=files, data={"folder_path": "设备/泵/新建/子目录"})
     assert doc.status_code == 201, doc.text
     assert doc.json()["folder_path"] == "设备/泵/新建/子目录"
     created = [c[2] for c in fake.sent("POST", "/v1/kbs/kb1/folders")]
     assert created == [{"name": "新建", "parent_id": "f2"}, {"name": "子目录", "parent_id": "f3"}]
-    move = fake.sent("POST", "/v1/kbs/kb1/document-batches")[0]
-    assert move[2] == {"operation": "move", "items": [{"document_id": "d3", "revision": 1}],
-                       "options": {"folder_id": "f4"}}
-    assert move[3].get("idempotency-key")
+    assert not fake.sent("POST", "/v1/kbs/kb1/document-batches")
+    assert fake.docs["d3"]["revision"] == 1 and fake.docs["d3"]["folder_id"] == "f4"
     folders = client.get("/v1/kbs/ojw_kb1/folders").json()["items"]
     by_path = {item["path"]: item for item in folders}
     first = by_path["设备/泵/新建/子目录"]["first_uploaded_at"]
@@ -468,12 +468,23 @@ def test_chunked_upload_keeps_its_folder(client):
     assert client.post(f"/v1/uploads/{begun['upload_id']}/complete").json()["folder_path"] == "资料"
 
 
-def test_a_document_that_cannot_be_moved_is_removed_again(client, fake):
-    fake.move_error = "ACTION_DENIED"
-    files = {"file": ("规程.pdf", PDF, "application/pdf")}
-    refused = client.post("/v1/kbs/ojw_kb1/documents", files=files, data={"folder_path": "资料"})
-    assert refused.status_code == 502 and "ACTION_DENIED" in refused.text
-    assert "d3" not in fake.docs
+def test_upload_resumes_and_replays_completion_without_a_second_document(client, fake):
+    info = {"kb_id": "ojw_kb1", "file_name": "sample.pdf", "file_size": len(PDF),
+            "process_overrides": {"resume_id": "a" * 32}}
+    first = client.post("/v1/uploads", json=info).json()
+    url = "/v1/uploads/" + first["upload_id"]
+    assert client.put(url + "/parts/0", content=PDF[:-1]).status_code == 400
+    assert client.put(url + "/parts/0", content=PDF).is_success
+    resumed = client.post("/v1/uploads", json=info).json()
+    assert resumed["upload_id"] == first["upload_id"] and resumed["received"]["0"]
+    other = client.post("/v1/uploads", json=info | {"folder_path": "other"}).json()
+    assert other["upload_id"] != first["upload_id"] and not other["received"]
+    assert client.post(url + "/complete").json()["id"] == client.post(url + "/complete").json()["id"]
+    assert len(fake.sent("POST", "/v1/uploads/u1/complete")) == 1
+    assert client.post("/v1/uploads", json=info).json()["accepted"]
+    limit = 500 * 1024**2
+    assert client.post("/v1/uploads", json=info | {"file_size": limit, "process_overrides": {}}).status_code == 201
+    assert client.post("/v1/uploads", json=info | {"file_size": limit + 1, "process_overrides": {}}).status_code == 413
 
 
 def test_bad_folder_paths_are_refused(client):
@@ -496,7 +507,8 @@ def test_search_hits_name_their_folder(client):
 def test_a_build_made_stale_by_the_folder_move_is_retried(client, fake):
     files = {"file": ("规程.pdf", PDF, "application/pdf")}
     doc = client.post("/v1/kbs/ojw_kb1/documents", files=files, data={"folder_path": "资料"}).json()
-    # OJW fails the build that started before the move
+    fake.docs["d3"]["revision"] = 2
+    app_module.requeue().add("d3", "b3")
     fake.docs["d3"]["processing"] |= {"state": "failed", "error_code": "SOURCE_POLICY_CHANGED",
                                       "recovery": {"can_retry": True}}
     assert client.get(f"/v1/documents/{doc['id']}").json()["parse_status"] == "pending"

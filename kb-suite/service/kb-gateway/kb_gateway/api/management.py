@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -239,7 +240,12 @@ async def upload_doc(
     await ops.require_kb(registry(), principal, kb_id, WRITE)
     admission = state().uploads.admit(kb_id, folder_path)
     async with state().uploads.ingest(admission):
-        data = await file.read()
+        if _kb(kb_id).type == "ojw-knora":
+            if file.size is not None and file.size > 500 * 1024**2:
+                raise UpstreamError(413, "too_large", "单文件上限为 500 MB")
+            data = file.file
+        else:
+            data = await file.read()
         state().uploads.check(admission)
         return await finish_ingest(_forward(
             _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents", "ingest.file",
@@ -436,6 +442,9 @@ async def init_upload(request: Request, principal: Principal = Depends(need(CAP_
     kb_id = body.get("kb_id")
     kb_id_str = str(kb_id or "")
     backend = _kb(kb_id_str)
+    if backend.type == "ojw-knora":
+        identity = [principal.name, getattr(principal.user, "tenant", None), getattr(principal.user, "user", None)]
+        body["_owner"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     authorize(principal, kb_id_str, ACCESS_WRITE, request.url.path)
     await ops.require_kb(registry(), principal, kb_id, WRITE, owner=backend)
     admission = state().uploads.admit(
@@ -463,6 +472,8 @@ def _upload_kb(principal: Principal, upload_id: str, path: str) -> None:
     if principal.user is None:
         return
     kb_id = known_kb("upload", upload_id)
+    if kb_id is None and _kb(upload_id).type == "ojw-knora":
+        raise UpstreamError(409, "upload_session_expired", "请重新登记上传会话")
     if kb_id is None:
         raise AuthError(409, "上传会话已失效，请重新上传")
     authorize(principal, kb_id, ACCESS_WRITE, path)
@@ -474,7 +485,12 @@ async def put_part(upload_id: str, index: int, request: Request,
     _upload_kb(principal, upload_id, request.url.path)
     await _require_upload(principal, upload_id)
     state().uploads.get(upload_id)
-    data = await request.body()
+    data = bytearray()
+    async for piece in request.stream():
+        if _kb(upload_id).type == "ojw-knora" and len(data) + len(piece) > 8 * 1024**2:
+            raise UpstreamError(413, "bad_part", "分片过大")
+        data.extend(piece)
+    data = bytes(data)
     state().uploads.get(upload_id)
     return await _forward(
         _kb(upload_id),

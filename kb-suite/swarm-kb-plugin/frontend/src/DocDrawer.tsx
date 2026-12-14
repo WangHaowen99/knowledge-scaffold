@@ -5,7 +5,7 @@ import type { ChunkBox } from './PdfView';
 import Markdown from './Markdown';
 import ActionButtons from './actions';
 import { locate } from './evidence';
-import { releaseFile } from './fileStore';
+import { downloadOriginal, releaseFile } from './fileStore';
 import { canLocate, focusView, linesOf, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy, typeTag } from './format';
 import { declaredActions, declaredViews, has, offers, useKbScope } from './backend';
@@ -420,7 +420,11 @@ export default function DocDrawer({
   const download = async () => {
     if (!doc) return;
     try {
-      save(await rpc.call<FilePayload>('docs.file', { doc_id: docId }, 300000), doc.file_name ?? 'file');
+      if ((scope?.kb?.backend?.type === 'ojw-knora' || doc.kb_id.startsWith('ojw_')) && doc.file_size && doc.file_size > 20 * 1024 ** 2) {
+        await downloadOriginal(docId, doc.file_name ?? 'file', doc.file_size);
+      } else {
+        save(await rpc.call<FilePayload>('docs.file', { doc_id: docId }, 300000), doc.file_name ?? 'file');
+      }
     } catch (err) {
       notify(errorText(err), true);
     }

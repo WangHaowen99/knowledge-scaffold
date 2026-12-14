@@ -123,7 +123,8 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
   // a backend behind kb-gateway declares its own file types and size limit
   const backend = useBackends()?.find((b) => b.id === kb?.backend?.id);
   const accept = backend?.file_types.length ? backend.file_types.map((t) => `.${t}`).join(',') : ACCEPT;
-  const maxMb = backend?.limits.max_upload_mb || MAX_FILE_MB;
+  const ojw = kb?.backend?.type === 'ojw-knora';
+  const maxMb = backend?.limits.max_upload_mb || (ojw ? 500 : MAX_FILE_MB);
   const hint = fileTypeSummary(backend?.file_types, maxMb);
 
   const start = useCallback(
@@ -157,13 +158,13 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
       let cancelled = 0;
       let lastRefresh = 0;
       const cancelledFolders = new Set<string>();
-      for (const { file, target, task, id } of entries) {
+      const processEntry = async ({ file, target, task, id }: typeof entries[number]) => {
         if (task.signal.aborted || cancelledFolders.has(target)) {
           cancelled++;
           markCancelled(id);
           // Release entries skipped after another page cancelled this upload batch.
           await task.run(async () => undefined).catch(() => {});
-          continue;
+          return;
         }
         update(id, { waiting: false });
         const showCancelled = () => markCancelled(id);
@@ -181,6 +182,7 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
               target || undefined,
               signal,
               batchId,
+              ojw,
             );
           });
           ok++;
@@ -202,7 +204,12 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
           lastRefresh = Date.now();
           uploaded.current();
         }
-      }
+      };
+      let next = 0;
+      const worker = async () => {
+        while (next < entries.length) await processEntry(entries[next++]);
+      };
+      await Promise.all(Array.from({ length: Math.min(entries.length, ojw ? 3 : 1) }, worker));
       if (fromFolder) {
         folderBatch.current = false;
         setFolderBusy(false);
@@ -211,7 +218,7 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
         if ((ok || unknown) && currentKb.current === kb.id) uploaded.current();
       }
     },
-    [kb, backend?.file_types, backend?.features, maxMb, notify],
+    [kb, backend?.file_types, backend?.features, ojw, maxMb, notify],
   );
 
   const dismiss = useCallback((id: number) => setUploads((cur) => cur.filter((u) => u.id !== id)), []);
