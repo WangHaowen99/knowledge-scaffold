@@ -144,3 +144,92 @@ def test_trace_success_metadata_cannot_hide_explicit_or_real_failures():
     items = report_items.parse(text)["items"]
     assert len(items) == 5
     assert all(item["severity"] == "error" for item in items)
+
+
+def test_diagram_deep_mode_table_issues_are_parsed_and_clean_section_ignored(tmp_path):
+    text = """# 流程图结构检查报告
+
+日期：2026-12-14 10:00:00 Asia/Shanghai
+检查目录：`ontology/diagrams`
+
+## 结构检查概览
+
+| 状态 | 数量 |
+|------|------|
+| 有问题 | 1 |
+| 无问题 | 1 |
+
+## 结构问题详情
+
+### synthetic_invalid_flow
+
+节点：0　边：0　开始节点：0　结束节点：0
+
+**发现的问题及修复建议：**
+
+| 问题 | 修复建议 |
+|------|----------|
+| 流程图无法解析：节点或连线 id 重复：n_dup | 人工确认 |
+| 悬空连线 终点缺失（起点节点已知） | 在画布上找到该连线，拖拽终点连接到正确的目标节点 |
+
+## 无问题的流程图
+
+- **synthetic_clean_flow**　节点：4　边：3
+"""
+    parsed = report_items.parse(text)["items"]
+    assert len(parsed) == 2
+    assert [item["group"] for item in parsed] == ["synthetic_invalid_flow", "synthetic_invalid_flow"]
+    assert [item["severity"] for item in parsed] == ["error", "error"]
+    assert "节点或连线 id 重复：n_dup" in parsed[0]["text"]
+    assert "修复建议：人工确认" in parsed[0]["text"]
+    views = reports.items_of(tmp_path, text)
+    assert len(views) == 2
+    assert reports._summary(views) == "错误 2"
+
+
+def test_diagram_basic_mode_and_clean_report_parsing(tmp_path):
+    basic = """# 流程图结构检查报告
+
+## 结构检查概览
+
+| 状态 | 数量 |
+|------|------|
+| 有问题 | 1 |
+| 无问题 | 1 |
+
+## 结构问题详情
+
+### synthetic_basic_flow
+
+**发现的问题：**
+
+- 缺少开始节点
+
+## 无问题的流程图
+
+- **synthetic_clean_flow**　节点：3　边：2
+"""
+    basic_views = reports.items_of(tmp_path, basic)
+    assert len(basic_views) == 1
+    assert basic_views[0]["text"] == "缺少开始节点"
+    assert reports._summary(basic_views) == "错误 1"
+
+    clean = """# 流程图结构检查报告
+
+## 结构检查概览
+
+| 状态 | 数量 |
+|------|------|
+| 有问题 | 0 |
+| 无问题 | 1 |
+
+## 结构问题详情
+
+## 无问题的流程图
+
+- **synthetic_clean_flow**　节点：3　边：2
+"""
+    clean_views = reports.items_of(tmp_path, clean)
+    assert clean_views == []
+    assert reports._summary(clean_views) == "没有问题"
+
