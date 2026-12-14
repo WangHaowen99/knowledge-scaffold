@@ -418,6 +418,13 @@ async def _expand_batch(scope: list[str], doc_ids: list[str], principal: Princip
     return {"mode": "batch", "totalDocs": len(doc_ids), "results": list(results)}
 
 
+def _annotate_revision(principal, doc, entry):
+    revision = ops.revision_note(principal, doc.get('kb_id'), [doc.get('id')])
+    if revision:
+        notes.add_message(entry, revision + '\n以下为原始资料，冲突处以修订为准。')
+    return entry
+
+
 async def _expand_outline(scope: list[str], doc_id: str, principal: Principal) -> dict:
     doc = await _doc_in_scope(scope, doc_id, principal)
     if doc is None:
@@ -430,7 +437,7 @@ async def _expand_outline(scope: list[str], doc_id: str, principal: Principal) -
     }
     if notes.doc_has_no_text(doc):
         notes.mark_no_text(out)
-    return out
+    return _annotate_revision(principal, doc, out)
 
 
 async def _expand_one(scope: list[str], body: dict, principal: Principal) -> dict:
@@ -468,12 +475,13 @@ async def _expand_one(scope: list[str], body: dict, principal: Principal) -> dic
         if notes.doc_has_no_text(doc):
             # a summary written from an empty body describes nothing that is in the file
             notes.mark_no_text(payload)
-        return payload
+        return _annotate_revision(principal, doc, payload)
     if level == "L2":
         if not backend.has("content.L2"):
             return {"error": f"{backend.config.label} 不提供 L2 解析数据，请改用 L1"}
         content = await ops.read_content(registry(), doc_id, "L2")
-        return {**base, "content": content, "tokenCount": _tokens(content), "format": "json"}
+        payload = {**base, "content": content, "tokenCount": _tokens(content), "format": "json"}
+        return _annotate_revision(principal, doc, payload)
     if not backend.has("content.structure"):
         return {"error": f"{backend.config.label} 不支持分段读取正文"}
     heading = str(body["heading"]) if body.get("heading") else None
@@ -500,7 +508,7 @@ async def _expand_one(scope: list[str], body: dict, principal: Principal) -> dic
             payload["nextOffset"] = win["next_offset"]
         if notes.doc_has_no_text(doc):
             notes.mark_no_text(payload)
-    return payload
+    return _annotate_revision(principal, doc, payload)
 
 
 @router.post("/expand")
@@ -770,7 +778,13 @@ async def _browse(request: Request, scope: list[str], body: dict, principal: Pri
             if page_id.startswith(WIKI_PREFIX):
                 raise AuthzNotFound()
         page = _wiki_page(scope, page_id, principal) if parsed else _doc_page(scope, page_id, principal)
-        return JSONResponse(await page)
+        data = await page
+        if data.get('kbId'):
+            docs = data.get('sourceDocIds') or [data.get('docId')]
+            revision = ops.revision_note(principal, data['kbId'], docs)
+            if revision:
+                notes.add_message(data, revision)
+        return JSONResponse(data)
     kb_id = body.get("kbId")
     if not kb_id:
         return JSONResponse({"error": "需要 kbId 或 pageId"})

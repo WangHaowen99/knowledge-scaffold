@@ -677,3 +677,21 @@ async def test_dynamic_mcp_sync_and_runtime_model_override(monkeypatch: pytest.M
     assert rc2["modelConfig"]["model"] == "qwen-max"
     assert rc2["modelConfig"]["apiKey"] == ticket_two
     assert [m["serverName"] for m in rc2["mcpServers"]] == ["swarm_skills", "custom_mcp"]
+
+
+async def test_revision_is_refreshed_on_follow_up_and_not_reused_after_clear(monkeypatch):
+    fake = FakeDA()
+    fake.run_stream = sse(TEXT_TURN)
+    harness = make(fake, monkeypatch, kb_gateway_url="https://gateway.example.org")
+    await harness.start(context())
+    try:
+        for value in ("0.6", "0.7", None):
+            fake.knowledge_context = {"kbs": [{"kb_id": "kb-picked"}]}
+            if value:
+                fake.knowledge_context["revision_context"] = {"items": [{"content": "合成系数 " + value}]}
+            await run_turn(harness, "现在呢？")
+        inputs = [body["input"] for _, path, body, _ in fake.calls if path.endswith("/run-stream")]
+        assert "0.6" in inputs[0] and "0.7" in inputs[1] and "0.6" not in inputs[1]
+        assert inputs[2] == "现在呢？"
+    finally:
+        await harness.stop()

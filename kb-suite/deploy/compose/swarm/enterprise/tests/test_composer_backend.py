@@ -106,5 +106,20 @@ class ComposerSecurity(unittest.TestCase):
             self.assertEqual(call.await_count, 1)
 
 
+    def test_revisions_verify_session_and_restrict_destination(self):
+        client, gateway = self.client()
+        path = "/api/v1/user-console/kb-suite/revisions"
+        params = {"session_id": "example-session", "body": {"kb": "sample", "action": "list"}}
+        with patch.object(suite, "knowledge", AsyncMock(return_value={"status": 200, "body": {}})) as call:
+            self.assertEqual(client.post(path, json=params).status_code, 200)
+            sid = suite.session_key(ROUTING, params["session_id"])
+            call.assert_awaited_once_with(ROUTING, "POST", f"/v1/sessions/{sid}/revisions",
+                                          body=params["body"], session=sid, review=False)
+            self.assertEqual(client.post(path, json={**params, "path": "/v1/settings"}).status_code, 400)
+            gateway.side_effect = HTTPException(403, "session denied")
+            self.assertEqual(client.post(path, json=params).status_code, 403)
+            self.assertEqual(call.await_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

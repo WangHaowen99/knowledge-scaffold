@@ -29,6 +29,7 @@ from .config import get_settings
 from .knowledge_context import KnowledgeContexts
 from .mineru import Checks, Store
 from .registry import Registry
+from .revisions import Revisions
 from .trust import Trust
 from .upload_sessions import UploadSessions
 
@@ -77,6 +78,7 @@ class State:
         default_factory=lambda: AccessStore(Path(get_settings().state_dir) / "access.db",
                                             get_settings().legacy_tenant or get_settings().tenant))
     audit: AuditLog = field(default_factory=lambda: AuditLog(Path(get_settings().state_dir) / "audit.jsonl"))
+    revisions: Revisions = field(default_factory=lambda: Revisions(Path(get_settings().state_dir) / "revisions.db"))
     knowledge_contexts: KnowledgeContexts = field(
         default_factory=lambda: KnowledgeContexts(Path(get_settings().state_dir) / "knowledge-contexts.db"))
     # document, chunk and upload id -> knowledge base, learnt from the backends' own answers
