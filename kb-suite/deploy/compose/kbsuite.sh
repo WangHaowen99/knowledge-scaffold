@@ -237,7 +237,21 @@ case "$cmd" in
         python_bin=python
       fi
       [ "$cmd" != down ] || cmd=stop
-      exec "$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR" "$cmd" "$@"
+      launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
+      if [ "$cmd" = up ]; then
+        plan="$("${launcher[@]}" plan)"
+        while IFS= read -r dependency; do
+          dependency="${dependency%$'\r'}"
+          case "$dependency" in
+            '') continue ;;
+            build-da|build-lf|build-dap|build-ojw|build-gateway|build-enterprise)
+              echo "Preparing enterprise dependency: $dependency" >&2
+              "$BASH" "$HERE/kbsuite.sh" "$dependency" ;;
+            *) echo 'Unexpected enterprise build step' >&2; exit 1 ;;
+          esac
+        done <<< "$plan"
+      fi
+      exec "${launcher[@]}" "$cmd" "$@"
     fi
     ;;
 esac

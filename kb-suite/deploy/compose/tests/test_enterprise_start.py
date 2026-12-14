@@ -1,27 +1,23 @@
 """Integration-level startup checks with synthetic Docker responses and files."""
 import importlib.util
 import json
-import os
 from pathlib import Path
 import subprocess
-from unittest.mock import Mock
+import sys
+from unittest.mock import Mock, patch
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "swarm/enterprise/start.py"
 spec = importlib.util.spec_from_file_location("workswarm_start", SCRIPT)
 launcher = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(launcher)
+with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+    spec.loader.exec_module(launcher)
 
 
-def test_default_script_refuses_missing_bundle_instead_of_starting_release(tmp_path):
-    result = subprocess.run(
-        ["bash", str(SCRIPT.parents[2] / "kbsuite.sh")],
-        env={**os.environ, "KBS_EDITION": "enterprise", "KBS_SECRETS_DIR": str(tmp_path)},
-        capture_output=True, text=True, check=False,
-    )
-    assert result.returncode != 0
-    assert "Missing compose.yaml" in result.stderr
+def test_non_absolute_program_is_refused():
+    with pytest.raises(ValueError, match="absolute path"):
+        launcher.run("docker", "version")
 
 
 def test_bundle_selects_both_projects_and_uses_shipped_overlays(tmp_path, monkeypatch):
@@ -55,20 +51,21 @@ def setup(monkeypatch):
     app["services"]["gateway"]["environment"] = {"WEB_PORT": "8004"}
     calls = []
 
-    def runner(args, **kwargs):
+    def runner(*args, **kwargs):
         calls.append(args)
         if "config" in args:
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(app if "app" in args else kb))
-        return subprocess.CompletedProcess(args, int("inspect" in args), stdout="")
+        return subprocess.CompletedProcess(args, int("inspect" in args), stdout=b"")
 
-    monkeypatch.setattr(launcher.subprocess, "run", runner)
+    monkeypatch.setattr(launcher, "docker_path", lambda: "docker")
+    monkeypatch.setattr(launcher, "run", runner)
     monkeypatch.setattr(launcher, "wait_http", Mock())
     return kb, calls
 
 
-def start():
+def start(**kwargs):
     launcher.start(["compose", "-f", "app", "-f", "app-overlay"],
-                   ["compose", "-f", "kb", "-f", "kb-overlay"])
+                   ["compose", "-f", "kb", "-f", "kb-overlay"], **kwargs)
 
 
 def test_first_boot_creates_both_networks_before_cross_project_links(setup):
@@ -101,26 +98,18 @@ def test_missing_mount_fails_before_any_start(setup, tmp_path):
     assert all("config" in args for args in calls)
 
 
-def test_missing_ojw_built_before_first_start_without_rebuilding_custom_tags(setup):
+def test_only_missing_standard_images_are_planned_before_start(setup, capsys):
     kb, calls = setup
     kb["services"]["ojw-knora"]["image"] = "kb-suite/ojw-knora:dev"
-    start()
-    builds = [cmd for cmd in calls if cmd[0] == "bash"]
-    assert [cmd[-1] for cmd in builds] == ["build-ojw"]
-    assert calls.index(builds[0]) < next(i for i, c in enumerate(calls) if "up" in c)
+    kb["services"]["lf-engine"]["image"] = "kb-suite/loop-forest:current"
+    start(plan_only=True)
+    assert capsys.readouterr().out.splitlines() == ["build-da", "build-lf", "build-ojw"]
+    assert not any("up" in args for args in calls)
 
 
-def test_failed_build_does_not_start_partial_stack(setup, monkeypatch):
+def test_missing_image_after_build_does_not_start_partial_stack(setup):
     kb, calls = setup
     kb["services"]["ojw-knora"]["image"] = "kb-suite/ojw-knora:dev"
-    runner = launcher.subprocess.run
-
-    def fail_build(args, **kwargs):
-        if args[0] == "bash":
-            raise subprocess.CalledProcessError(1, args)
-        return runner(args, **kwargs)
-
-    monkeypatch.setattr(launcher.subprocess, "run", fail_build)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(ValueError, match="build-ojw"):
         start()
     assert not any("up" in args for args in calls)

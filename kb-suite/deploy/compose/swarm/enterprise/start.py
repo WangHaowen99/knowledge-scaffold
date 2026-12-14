@@ -1,16 +1,20 @@
 """Bring up an initialized WorkSwarm enterprise Docker Compose deployment."""
 
 import json
+import logging
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin
 from urllib.request import ProxyHandler, build_opener
 
+from enterprise_cli import executable, run
 
+
+LOG = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PLATFORM = ("postgres", "redis", "minio", "identity", "manager", "manager-web",
@@ -34,14 +38,15 @@ while pending:
 """
 
 
+def docker_path():
+    return str(executable("docker.exe" if os.name == "nt" else "docker"))
+
+
 def compose_command():
-    if shutil.which("docker") and subprocess.run(
-        ["docker", "compose", "version"], capture_output=True, check=False
-    ).returncode == 0:
-        return ["docker", "compose"]
-    if shutil.which("docker-compose"):
-        return ["docker-compose"]
-    raise ValueError("Docker Compose v2+ is required")
+    docker = docker_path()
+    if run(docker, "compose", "version", capture=True, check=False).returncode == 0:
+        return [docker, "compose"]
+    return [str(executable("docker-compose.exe" if os.name == "nt" else "docker-compose"))]
 
 
 def required(path):
@@ -81,7 +86,7 @@ def projects(settings):
 
 def read_project(command, services):
     # Compose expands credentials. Keep the rendered config in process memory only.
-    result = subprocess.run(command + ["config", "--format", "json"], stdout=subprocess.PIPE, check=True)
+    result = run(*command, "config", "--format", "json", capture=True)
     config = json.loads(result.stdout)
     for name in services:
         if name not in config["services"]:
@@ -114,7 +119,8 @@ def frontend_url(config, service):
 def wait_http(user, manager, timeout):
     opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + timeout
-    for endpoint, expected in ((manager, 200), (user, 200), (user + "/api/v1/user-console/agent-contexts", 401)):
+    contexts = urljoin(user, "/api/v1/user-console/agent-contexts")
+    for endpoint, expected in ((manager, 200), (user, 200), (contexts, 401)):
         while True:
             try:
                 with opener.open(endpoint, timeout=3) as response:
@@ -144,42 +150,35 @@ BUILD_GROUPS = {
 DA_SPEC = ROOT / "da/build/knowledge-service.json"
 
 
-def build_missing(app, kb):
+def missing_builds(app, kb):
     wanted = {project["services"][name]["image"] for project, names in ((app, PLATFORM), (kb, KNOWLEDGE))
               for name in names}
-    local = subprocess.run(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"],
-                           check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()
-    missing = wanted.difference(local)
+    local = run(docker_path(), "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", capture=True)
+    missing = wanted.difference(local.stdout.decode("utf-8").splitlines())
     build = {command for command, images in BUILD_GROUPS.items() if images.intersection(missing)}
     mounts = kb["services"]["da-engine"].get("volumes", [])
     if any(Path(m.get("source", "")) == DA_SPEC for m in mounts) and not DA_SPEC.is_file():
         build.add("build-da")
     if "build-lf" in build:
         build.add("build-da")  # Loop Forest consumes the same Maven artifacts.
-    for command in BUILD_GROUPS:
-        if command in build:
-            print(f"Preparing enterprise dependency: {command}", flush=True)
-            subprocess.run(["bash", str(ROOT / "kbsuite.sh"), command], check=True)
-    if "build-da" in build and not DA_SPEC.is_file():
-        raise ValueError("build-da did not produce da/build/knowledge-service.json")
+    return [command for command in BUILD_GROUPS if command in build]
 
 
 def ensure_default(command, config, service, timeout):
     # The two overlays refer to one another's external network. Let each
     # base Compose project create its own network before loading either overlay.
     network = config["networks"]["default"]["name"]
-    if subprocess.run(["docker", "network", "inspect", network], capture_output=True, check=False).returncode:
+    if run(docker_path(), "network", "inspect", network, capture=True, check=False).returncode:
         end = command.index("-f") + 2
         run_up(command[:end] + ["-p", config["name"]], (service,), timeout)
 
 
 def run_up(project, services, timeout):
-    print("Starting", ", ".join(services), flush=True)
-    subprocess.run(project + ["up", "-d", "--no-recreate", "--wait", "--wait-timeout", str(timeout),
-                              *services], check=True)
+    LOG.info("Starting %s", ", ".join(services))
+    run(*project, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", str(timeout), *services)
 
 
-def start(app, kb):
+def start(app, kb, *, plan_only=False):
     timeout = int(os.getenv("KBS_START_TIMEOUT", "240"))
     if timeout < 1:
         raise ValueError("KBS_START_TIMEOUT must be positive")
@@ -190,17 +189,23 @@ def start(app, kb):
     services = platform["services"]
     agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
     gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
-    build_missing(platform, knowledge)
+    builds = missing_builds(platform, knowledge)
+    if plan_only:
+        # Machine-readable output for kbsuite.sh; diagnostics stay on stderr.
+        sys.stdout.writelines(f"{command}\n" for command in builds)
+        return
+    if builds:
+        raise ValueError(f"Missing enterprise dependencies: {', '.join(builds)}")
     ensure_default(app, platform, "postgres", timeout)
     ensure_default(kb, knowledge, "kbs-redis", timeout)
     run_up(app, PLATFORM[:6], timeout)
     run_up(kb, STORES, timeout)
     run_up(kb, ENGINES, timeout)
     run_up(app, PLATFORM[6:], timeout)
-    subprocess.run(app + ["exec", "-T", "web-server", "python", "-c", CHECK_PORTS,
-                          str(agent_port), str(gateway_port), str(timeout)], check=True)
+    run(*app, "exec", "-T", "web-server", "python", "-c", CHECK_PORTS,
+        str(agent_port), str(gateway_port), str(timeout))
     wait_http(user, manager, timeout)
-    print(f"WorkSwarm ready: {user}  |  Manager: {manager}")
+    LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
 
 
 def main():
@@ -208,11 +213,11 @@ def main():
     os.environ["KBS_SECRETS_DIR"] = settings.as_posix()
     app, kb = projects(settings)
     action = sys.argv[2]
-    if action == "up":
-        start(app, kb)
+    if action in {"plan", "up"}:
+        start(app, kb, plan_only=action == "plan")
     elif action == "status":
         for project, names in ((app, PLATFORM), (kb, KNOWLEDGE)):
-            subprocess.run(project + ["ps", "-a", *names], check=True)
+            run(*project, "ps", "-a", *names)
     elif action in {"restart", "logs"}:
         names = sys.argv[3:]
         if not names or any(n not in PLATFORM + KNOWLEDGE for n in names):
@@ -221,15 +226,16 @@ def main():
             selected = [n for n in names if n in group]
             if selected:
                 args = ["logs", "--tail=200"] if action == "logs" else ["restart"]
-                subprocess.run(project + args + selected, check=True)
+                run(*project, *args, *selected)
     elif action == "stop":
         for project, names in ((app, PLATFORM[6:]), (kb, KNOWLEDGE), (app, PLATFORM[:6])):
-            subprocess.run(project + ["stop", *names], check=True)
+            run(*project, "stop", *names)
     else:
         raise ValueError(f"Unsupported action: {action}")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         main()
     except subprocess.CalledProcessError as exc:

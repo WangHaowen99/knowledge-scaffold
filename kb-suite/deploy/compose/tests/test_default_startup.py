@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -104,6 +105,10 @@ def startup(tmp_path):
         target = deploy / relative
         target.write_text((COMPOSE_ROOT / relative).read_text(encoding="utf-8"), encoding="utf-8")
 
+    enterprise = deploy / "swarm" / "enterprise"
+    enterprise.mkdir(parents=True)
+    for name in ("start.py", "enterprise_cli.py"):
+        shutil.copyfile(COMPOSE_ROOT / "swarm" / "enterprise" / name, enterprise / name)
     settings = tmp_path / "settings"
     settings.mkdir()
     (settings / "secrets.env").write_text("", encoding="utf-8")
@@ -159,6 +164,30 @@ def startup(tmp_path):
         return result, calls
 
     return run
+
+
+def test_default_script_refuses_missing_bundle_instead_of_starting_release(startup):
+    result, calls = startup(KBS_EDITION="enterprise", PYTHON=Path(sys.executable).as_posix())
+    assert result.returncode != 0
+    assert "Missing compose.yaml" in result.stderr
+    assert not calls
+
+
+@pytest.mark.parametrize("fail", ["0", "1"])
+def test_enterprise_builds_before_up_and_stops_on_failure(startup, tmp_path, fail):
+    # Simulate the planner; run the real Bash dispatch and synthetic OJW build.
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import sys\n'
+        'if sys.argv[2] == "plan":\n'
+        '    sys.stdout.write("build-ojw\\n")\n'
+        'else:\n'
+        '    sys.stderr.write("entered-up")\n', encoding="utf-8")
+    result, calls = startup(KBS_EDITION="enterprise", PYTHON=Path(sys.executable).as_posix(),
+                            TEST_FAIL_BUILD=fail)
+    assert any(call[0] == "build" for call in calls)
+    assert (result.returncode == 0) == (fail == "0"), result.stderr
+    assert ("entered-up" in result.stderr) == (fail == "0")
 
 
 def command_position(calls, *parts):

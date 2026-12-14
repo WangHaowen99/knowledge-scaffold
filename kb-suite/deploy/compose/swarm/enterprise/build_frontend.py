@@ -3,19 +3,11 @@
 import argparse
 import logging
 import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
+from enterprise_cli import executable, run
 from pinned_sources import PATCHES, baseline, extract_source
-
-
-def executable(name: str) -> Path:
-    path = shutil.which(name)
-    if not path:
-        raise RuntimeError(f"Required executable not found: {name}")
-    return Path(path).resolve(strict=True)
 
 
 def npm_command() -> list[str]:
@@ -27,12 +19,6 @@ def npm_command() -> list[str]:
     if not cli.is_file():
         raise RuntimeError("npm-cli.js not found beside the Windows npm launcher")
     return [str(executable("node.exe")), str(cli)]
-
-
-def run(program: str, *arguments: str, cwd: Path | None = None) -> None:
-    subprocess.run(  # NOSONAR(S4721): resolved executable and explicit argv; no shell or batch launcher.
-        [program, *arguments], cwd=cwd, shell=False, check=True,
-    )
 
 
 def main() -> None:
