@@ -63,6 +63,9 @@ export function ProjectArea({ pid, children }) {
         (d.resync || Object.keys(resync)).forEach((k) => resync[k]?.());
         subs.current.forEach((fn) => fn({ type: 'stream.reset', data: d }));
       },
+      onResume: () => {
+        subs.current.forEach((fn) => fn({ type: 'stream.resumed', data: {} }));
+      },
       onEvent: (env) => {
         const d = env.data || {};
         switch (env.type) {

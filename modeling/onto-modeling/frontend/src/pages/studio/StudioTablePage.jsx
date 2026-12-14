@@ -92,7 +92,9 @@ export default function StudioTablePage({ route }) {
     }
   }, [api, pid, flowchartEnabled]);
   useEffect(() => { load(); }, [load, tick]);
-  useEffect(() => subscribe((env) => { if (env.type === 'workspace.changed') setTick((t) => t + 1); }), [subscribe]);
+  useEffect(() => subscribe((env) => {
+    if (env.type === 'workspace.changed' || env.type === 'stream.reset' || env.type === 'stream.resumed') setTick((t) => t + 1);
+  }), [subscribe]);
   // 搜索词跟着地址走：对话里的条目链接带 q 进来就按它筛；点页签回到不带 q 的地址时清掉。
   // 换地址不会重建这一页，只在有 q 时才设，筛选会一直留着，新出的条目看不到
   useEffect(() => { setQ(route.query?.q || ''); }, [route.query?.q]);
