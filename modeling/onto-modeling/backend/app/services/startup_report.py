@@ -139,9 +139,10 @@ def register_steps(register) -> None:
     from . import eval_retirement, ownership
 
     register("index_lock", "残留的 git 锁", lambda manager: _lock_item(manager, manager.clear_git_locks()), order=10)
-    # 写入事务留下的意图：锁清掉之后补提交，再列剩下的未提交改动（详设 8.3 措施 2）
+    # 写入事务留下的意图：锁清掉之后补提交；未提交改动报告在就绪后生成。
     register("write_intents", "写入意图", recover_intents, order=20)
-    register("uncommitted", "未提交的改动", _uncommitted_item, order=30)
+    # 只生成运维报告，不参与后续迁移；放到就绪之后以免每次启动阻塞全部项目的 git status。
+    register("uncommitted", "未提交的改动", _uncommitted_item, order=305, background=True)
     # 元数据迁移要改各项目的真实索引，不能和 agent 的 git 并发
     register("state_tracking", "工具状态停止跟踪", _quiet(lambda manager: manager.migrate_state_tracking()), order=40)
     # 单人所有权：删掉存量项目的成员表（原值记审计），日志报告待管理员指定所有者的无主项目

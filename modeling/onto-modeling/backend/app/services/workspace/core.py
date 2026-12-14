@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -668,17 +669,21 @@ class WorkspaceCore:
             return _untrack_state_commit(self.project_root(project_id))
 
     def migrate_state_tracking(self) -> list[str]:
-        """启动迁移：逐个项目停止跟踪元数据与工具状态，返回本次迁移了的项目。
+        """启动迁移：按项目并行停止跟踪元数据与工具状态，返回本次迁移了的项目。
 
         放在会话开始之前做：迁移要动真实索引，此时没有 agent 在同一个工作区里跑 git。
         """
-        migrated = []
-        for root in self._project_dirs():
+        roots = self._project_dirs()
+
+        def migrate(root: Path) -> bool:
             try:
-                if self.untrack_project_state(root.name):
-                    migrated.append(root.name)
+                return self.untrack_project_state(root.name)
             except Exception as exc:  # 单个项目失败（含 git 超时）不能挡住服务启动
                 _log.warning("项目 %s 停止跟踪元数据失败，下次启动重试：%s", root.name, exc)
+                return False
+
+        with ThreadPoolExecutor(max_workers=min(4, len(roots) or 1)) as pool:
+            migrated = [root.name for root, changed in zip(roots, pool.map(migrate, roots)) if changed]
         if migrated:
             _log.warning("已停止跟踪项目元数据与工具状态：%s", ", ".join(migrated))
         return migrated
@@ -690,15 +695,18 @@ class WorkspaceCore:
         resource/ 只有网页能写（agent 写资料区被守卫拦下），这里的改动都是用户上传，只提交
         资料区本身，不带 agent 的其他改动。返回补提交过的项目 id；单个项目失败只记日志。
         """
-        committed = []
-        for root in self._project_dirs():
-            project_id = root.name
+        roots = self._project_dirs()
+
+        def commit(root: Path) -> bool:
             try:
-                with self._project_lock(project_id):
-                    if _commit_paths(root, ["resource"], "web: 补提交未入版本的资料"):
-                        committed.append(project_id)
+                with self._project_lock(root.name):
+                    return bool(_commit_paths(root, ["resource"], "web: 补提交未入版本的资料"))
             except Exception as exc:  # 单个项目失败不能挡住服务启动
-                _log.warning("项目 %s 补提交资料失败，下次启动重试：%s", project_id, exc)
+                _log.warning("项目 %s 补提交资料失败，下次启动重试：%s", root.name, exc)
+                return False
+
+        with ThreadPoolExecutor(max_workers=min(4, len(roots) or 1)) as pool:
+            committed = [root.name for root, changed in zip(roots, pool.map(commit, roots)) if changed]
         if committed:
             _log.info("补提交未入版本的资料：%s", ", ".join(committed))
         return committed

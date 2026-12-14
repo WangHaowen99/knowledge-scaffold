@@ -20,6 +20,10 @@ COMMAND="install"
 INSTALL_ROOT_EXPLICIT=0
 [ -n "${INSTALL_ROOT+x}" ] && INSTALL_ROOT_EXPLICIT=1
 INSTALL_ROOT="${INSTALL_ROOT:-/opt/onto-agent-stack}"
+ONTO_MODELING_HEALTH_TIMEOUT="${ONTO_MODELING_HEALTH_TIMEOUT:-600}"
+[[ "${ONTO_MODELING_HEALTH_TIMEOUT}" =~ ^[1-9][0-9]{0,3}$ ]] \
+    && [ "${ONTO_MODELING_HEALTH_TIMEOUT}" -le 3600 ] \
+    || { printf '[full-install][error] ONTO_MODELING_HEALTH_TIMEOUT 必须是 1-3600 的整数秒数\n' >&2; exit 1; }
 INSTALL_GLOBAL_OPSCTL="${INSTALL_GLOBAL_OPSCTL:-0}"
 AUTH_OWNER_DIR_EXPLICIT=0
 [ -n "${AUTH_OWNER_DIR+x}" ] && AUTH_OWNER_DIR_EXPLICIT=1
@@ -81,6 +85,7 @@ usage() {
 
 环境变量：
   INSTALL_ROOT           安装根目录；默认 /opt/onto-agent-stack
+  ONTO_MODELING_HEALTH_TIMEOUT  Onto Modeling 就绪等待秒数；默认 600
 
 首次安装示例：
   INSTALL_ROOT=/opt/onto-agent-stack bash deploy/install-consumer-modeling.sh \
@@ -1162,13 +1167,17 @@ deploy_onto_modeling() {
     if ! (cd "${ONTO_MODELING_DIR}" && bash ./deploy.sh); then
         die "Onto Modeling 部署失败；Consumer 与知识包 Hub 已完成，修复后可单独执行 bash ${ONTO_MODELING_DIR}/deploy.sh"
     fi
-    elapsed=0
+    local started_seconds="${SECONDS}" last_report=-30
     until curl -fsS --noproxy '*' --max-time 5 \
             "http://127.0.0.1:${ONTO_WEB_PORT}/api/health" >/dev/null 2>&1; do
-        [ "${elapsed}" -lt 120 ] || die \
-            "Onto Modeling 120 秒内未就绪：http://127.0.0.1:${ONTO_WEB_PORT}/api/health；请查看 docker logs onto-modeling"
+        elapsed=$((SECONDS - started_seconds))
+        [ "${elapsed}" -lt "${ONTO_MODELING_HEALTH_TIMEOUT}" ] || die \
+            "Onto Modeling ${ONTO_MODELING_HEALTH_TIMEOUT} 秒内未就绪：http://127.0.0.1:${ONTO_WEB_PORT}/api/health；请查看 docker logs onto-modeling"
+        if [ $((elapsed - last_report)) -ge 30 ]; then
+            log "等待 Onto Modeling 就绪：已等待 ${elapsed}/${ONTO_MODELING_HEALTH_TIMEOUT} 秒"
+            last_report="${elapsed}"
+        fi
         sleep 2
-        elapsed=$((elapsed + 2))
     done
     log "Onto Modeling deployment finished: http://localhost:${ONTO_WEB_PORT}"
 }

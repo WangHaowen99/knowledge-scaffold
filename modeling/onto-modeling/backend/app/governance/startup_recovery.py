@@ -110,6 +110,9 @@ def run(manager, *, include_background: bool = True) -> dict:
     items = []
     for step in steps():
         if step.background and not include_background:
+            if step.id == "uncommitted":
+                items.append({"id": step.id, "title": step.title, "detail": "检查中",
+                              "result": "pending", "tone": "warn"})
             continue
         item = _run_step(step, manager)
         if item is not None:
