@@ -15,11 +15,13 @@ def task(trusted):
 
 def request(client, user, session='task-1'):
     headers = as_user(token(user, session=session))
-    root = '/v1/sessions/' + session
-    assert client.put(root + '/knowledge-context', headers=headers, json={'kbs':[{'kb_id':'wk_kb1'}]}).status_code == 200
+    context_path = client.app.url_path_for('put_context', session_id=session)
+    revisions_path = client.app.url_path_for('revisions', session_id=session)
+    selection = {'kbs': [{'kb_id': 'wk_kb1'}]}
+    assert client.put(context_path, headers=headers, json=selection).status_code == 200
 
     def call(action, **values):
-        return client.post(root + '/revisions', headers=headers, json=dict(kb='wk_kb1', action=action, **values))
+        return client.post(revisions_path, headers=headers, json=dict(kb='wk_kb1', action=action, **values))
     return call
 
 
@@ -133,8 +135,8 @@ def test_index_failure_and_no_native_hits(task, providers, monkeypatch):
 
 
 def turn_view(client, user='owner', session='task-1', query='现在呢？'):
-    result = client.post('/v1/sessions/' + session + '/knowledge-context',
-                         headers=as_user(token(user, session=session)), json={'query': query})
+    path = client.app.url_path_for('turn_context', session_id=session)
+    result = client.post(path, headers=as_user(token(user, session=session)), json={'query': query})
     assert result.status_code == 200
     return result.json().get('revision_context', {}).get('items', [])
 

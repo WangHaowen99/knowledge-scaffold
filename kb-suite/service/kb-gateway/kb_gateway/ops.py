@@ -465,11 +465,19 @@ async def search(
         filtered_hits = await filter_hits(registry, principal, groups, tagged_hits)
         hits = [hit for _, hit in filtered_hits]
     if not original and principal and principal.user:
-        ids = [kb for backend, selected_ids in groups if backend.healthy and not backend.config.authz
-               for kb in selected_ids]
-        hits = await apply_to_hits(state().revisions, principal, ids, hits, str(body.get('query') or ''),
-                                   top_k, _revision_source)
+        hits = await apply_to_hits(
+            state().revisions, principal, _revision_kb_ids(groups), hits,
+            str(body.get("query") or ""), top_k, _revision_source,
+        )
     return SearchOutcome(hits, [*failed, *omitted], trace, warnings)
+
+
+def _revision_kb_ids(groups: list[tuple[Backend, list[str]]]) -> list[str]:
+    kb_ids = []
+    for backend, selected_ids in groups:
+        if backend.healthy and not backend.config.authz:
+            kb_ids.extend(selected_ids)
+    return kb_ids
 
 
 async def _revision_source(rec):
@@ -484,11 +492,13 @@ async def _revision_source(rec):
 
 
 def revision_note(principal, kb, docs, query=''):
-    if not principal or not principal.user or not docs or not kb:
+    if not principal or not principal.user:
         return ''
-    store = state().revisions
+    if not docs or not kb:
+        return ''
     if state().registry.route(kb).config.authz:
         return ''
+    store = state().revisions
     rows = store.active(principal, kb, store.day(principal.user, query))
     return describe([r for r in rows if r['doc'] in docs])
 
