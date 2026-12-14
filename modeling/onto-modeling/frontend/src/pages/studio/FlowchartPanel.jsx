@@ -4,6 +4,7 @@ import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { useApp, useProject } from '../../app/context.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText } from '../../api/errors.js';
+import { downloadDrawio } from '../../lib/drawioDownload.js';
 import { Button, Chip, Icon, KV, Modal, St } from '../../ui/index.jsx';
 import { FlowPreview, LockMark, askAssistant, useLockCopy } from './parts.jsx';
 import { KIND_META, flowchartNodeSummary, hhmm, kindLabel } from './studioModel.js';
@@ -28,9 +29,11 @@ export default function FlowchartPanel({ row, onDeleted, onChanged }) {
   const [error, setError] = useState(null);
   const [delOpen, setDelOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [history, setHistory] = useState([]);
 
   const load = useCallback(() => {
     setError(null);
+    api.artifactHistory(pid, TYPE, row.key).then((r) => setHistory(r.items || [])).catch(() => setHistory([]));
     return api.artifact(pid, TYPE, row.key).then(setArt).catch((e) => { setArt(null); setError(e); });
   }, [api, pid, row.key]);
   useEffect(() => { setArt(null); load(); }, [load]);
@@ -96,6 +99,13 @@ export default function FlowchartPanel({ row, onDeleted, onChanged }) {
           ]}
         />
         <div className="sec-t mt16">关联条目</div>
+        {history.some((item) => item.warning_acceptance) ? <details className="mt12">
+          <summary>已接受的校验提醒</summary>
+          {history.filter((item) => item.warning_acceptance).map((item) => <div key={item.commit} className="sm mt8">
+            <b>{item.version_label || item.commit.slice(0, 8)} · {item.warning_acceptance.warnings.length} 项提醒</b>
+            <div>{item.warning_acceptance.reason || '未填写接受原因'}</div>
+          </div>)}
+        </details> : null}
         <div className="row wrap" style={{ gap: 6 }}>
           {(art?.refs || []).map((r) => (
             <Chip key={`${r.id}-${r.field || ''}`} tone={KIND_META[r.kind]?.tone || 'gray'} sm>
@@ -107,6 +117,7 @@ export default function FlowchartPanel({ row, onDeleted, onChanged }) {
       </div>
       <div className="stt-ft">
         <span className="sp" />
+        <Button size="sm" icon="download" onClick={() => downloadDrawio(api, pid, TYPE, row.key).catch((e) => toast(errorText(e), 'alert'))}>下载 .drawio</Button>
         <Button size="sm" icon="shieldok" onClick={validate}>校验流程图</Button>
       </div>
       <Modal

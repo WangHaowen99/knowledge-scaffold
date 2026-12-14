@@ -55,6 +55,7 @@
 .fc-dfb>svg{position:absolute;inset:0;width:100%;height:100%}
 .fc-dfb .act{position:absolute;right:14px;top:12px}
 /* 结构修复面板：占画布和属性面板的位置，左边预览右边逐项修 */
+.fc-find.warning{background:#FFFBEB;color:#92400E;border-color:#FDE68A;flex-wrap:wrap;max-height:150px;overflow:auto}
 .fc-stage>.fc-repair{flex:1;min-width:0;display:flex}
 .fc-repair-cv{flex:1;min-width:0;position:relative;overflow:hidden;background:radial-gradient(circle at 1px 1px,#D9E2EE 1px,transparent 1.2px) 0 0/20px 20px,#FAFBFE}
 .fc-repair-cv>svg{position:absolute;inset:0;width:100%;height:100%}

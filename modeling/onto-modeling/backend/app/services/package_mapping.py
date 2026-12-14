@@ -25,6 +25,7 @@ import json
 import re
 import unicodedata
 from pathlib import Path
+from .object_fields import HEADER_ALIASES
 
 from ..kernel import metamodel
 
@@ -69,13 +70,10 @@ _PREFIXED_FIELD_RE = re.compile(
 # 与工具箱 ontology_checker 的列名对账同一口径
 _NON_STORED_MARKERS = ("派生：", "派生:", "非库字段")
 _HEADER_ALIASES = {
-    "key": ("英文名称", "字段 key", "字段key", "field key", "key"),
-    "cn": ("中文名称", "中文名", "字段名称"),
-    "desc": ("描述", "说明", "业务说明"),
-    "primary": ("主键",),
-    "type": ("类型",),
-    "alias": ("属性别名", "别名"),
-    "rule": ("属性规则",),
+    "key": HEADER_ALIASES["key"], "cn": HEADER_ALIASES["cnName"],
+    "desc": HEADER_ALIASES["description"], "primary": HEADER_ALIASES["primaryKey"],
+    "type": HEADER_ALIASES["type"], "alias": HEADER_ALIASES["alias"],
+    "rule": HEADER_ALIASES["constraints"],
 }
 
 

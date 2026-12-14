@@ -17,6 +17,7 @@ import DrawioRepairPanel from './DrawioRepairPanel.jsx';
 import FlowchartEditor from './FlowchartEditor.jsx';
 import { FlowchartSvg } from './FlowShapes.jsx';
 import { modelToDrawio } from './drawioConvert.js';
+import { downloadDrawio } from '@onto/lib/drawioDownload.js';
 import { drawioSourceCheck, inspectDrawioRepair, validateRepairedDrawio } from './drawioRepair.js';
 import { createFlowchartEditorSession, reduceFlowchartEditorSession } from './flowchartEditorState.js';
 import { checkSummary, summarize } from './flowchartModel.js';
@@ -53,6 +54,9 @@ export default function FlowchartDialog({ artifact, onClose }) {
   const [savedVersion, setSavedVersion] = useState(null);
   const [validating, setValidating] = useState(false);
   const [findings, setFindings] = useState(null);
+  const [warningReview, setWarningReview] = useState(null);
+  const [acceptWarnings, setAcceptWarnings] = useState(false);
+  const [warningReason, setWarningReason] = useState('');
   const [conflict, setConflict] = useState(null);
   const [askClose, setAskClose] = useState(false);
   // 文件原文的结构问题（drawioSourceCheck）：null 没有；repair 在标准编辑器的位置上逐项修；blocked 只能用 drawio 高级编辑。
@@ -60,6 +64,11 @@ export default function FlowchartDialog({ artifact, onClose }) {
   const [check, setCheck] = useState(null);
   const frame = useRef(null);
   const sessionRef = useRef(session);
+  const reviewFingerprint = useRef('');
+  reviewFingerprint.current = JSON.stringify([session.model, dio.xml, check?.xml]);
+  useEffect(() => {
+    setFindings(null); setWarningReview(null); setAcceptWarnings(false); setWarningReason('');
+  }, [session.model, dio.xml, check?.xml]);
   sessionRef.current = session;
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -193,14 +202,17 @@ export default function FlowchartDialog({ artifact, onClose }) {
   }), [subscribe, api, pid, type, key, sourceCheck, applyCheck]);
 
   const persist = async (content, base, how = {}) => {
+    const requestedFingerprint = reviewFingerprint.current;
     dispatch({ type: 'mark-saving' });
     try {
       const r = await api.saveArtifact(pid, type, key, {
         base_revision: base ?? sessionRef.current.savedRevision, content, summary: how.summary || '在流程图弹窗里修改',
+        review_warnings: true, ...(how.acceptance ? { warning_acceptance: how.acceptance } : {}),
       });
       setArt(r.artifact);
       dispatch({ type: 'mark-saved', model: r.artifact?.content, savedRevision: r.artifact?.revision });
       setSavedVersion(r.version_label || null);
+      setWarningReview(null);
       // 存的是整份 XML：修好了回标准编辑器，drawio 里改出来的结构问题也在这时发现
       if (content.drawio_xml) {
         if (checkRef.current?.kind === 'repair') setCheck(null);
@@ -212,7 +224,17 @@ export default function FlowchartDialog({ artifact, onClose }) {
       toast([how.done, saved, warn].filter(Boolean).join(' · '), warn ? 'alert' : 'check');
       return r;
     } catch (e) {
-      dispatch({ type: 'mark-save-failed', message: errorText(e) });
+      dispatch({ type: 'mark-save-failed', message: e.code === 'warning_acceptance_required' ? '待确认提醒' : errorText(e) });
+      if (e.code === 'warning_acceptance_required') {
+        if (requestedFingerprint !== reviewFingerprint.current) {
+          toast('内容已变化，请重新校验并保存', 'info');
+          return null;
+        }
+        setFindings({ errors: [], warnings: e.details?.warnings || [] });
+        setWarningReview({ content, base, how, ...e.details });
+        setAcceptWarnings(false);
+        return null;
+      }
       if (e.isConflict) setConflict({ details: e.details, content, how });
       else if (e.isLocked) { toast(errorText(e), 'lock'); reloadScope?.(); } else toast(errorText(e), 'alert');
       throw e;
@@ -240,8 +262,9 @@ export default function FlowchartDialog({ artifact, onClose }) {
 
   // drawio 编辑器里保存（Ctrl+S 或上面的「保存」）：交 XML，服务端解析成模型
   const saveXml = async (xml) => {
-    await persist({ ...sessionRef.current.model, drawio_xml: xml });
-    setDio((d) => ({ ...d, dirty: false }));
+    const result = await persist({ ...sessionRef.current.model, drawio_xml: xml });
+    if (result) setDio((d) => ({ ...d, dirty: false }));
+    else throw new Error('请先确认接受提醒');
   };
 
   const switchMode = (m) => {
@@ -278,14 +301,22 @@ export default function FlowchartDialog({ artifact, onClose }) {
     if (!key) return;
     setValidating(true);
     try {
-      const r = await api.validateArtifact(pid, type, key, mode === 'std' ? { content: session.model } : {});
-      setFindings(r.errors?.length ? r : null);
+      const content = mode === 'dio' ? { ...session.model, drawio_xml: frame.current?.latestXml() || dio.xml } : session.model;
+      const r = await api.validateArtifact(pid, type, key, { content });
+      setFindings(r);
       toast(checkSummary(r), r.errors?.length ? 'alert' : 'shieldok');
     } catch (e) {
       toast(errorText(e), 'alert');
     } finally {
       setValidating(false);
     }
+  };
+
+  const download = async () => {
+    try {
+      const xml = mode === 'dio' ? frame.current?.latestXml() || dio.xml : repairing ? check.xml : undefined;
+      await downloadDrawio(api, pid, type, key, { xml, content: session.dirty ? session.model : undefined });
+    } catch (e) { toast(errorText(e), 'alert'); }
   };
 
   const requestClose = useCallback(() => {
@@ -307,6 +338,7 @@ export default function FlowchartDialog({ artifact, onClose }) {
   let status = null;
   if (ro) status = <Chip tone="gray" icon="lock">只读</Chip>;
   else if (session.saveStatus === 'saving') status = <Chip tone="gray"><span className="spin" />保存中…</Chip>;
+  else if (warningReview) status = <Chip tone="amber" icon="alert">待确认提醒</Chip>;
   else if (session.saveStatus === 'error') status = <Chip tone="red" icon="alert">保存失败</Chip>;
   else if (dirty) status = <Chip tone="amber" dot>有未保存修改</Chip>;
   else if (savedVersion) status = <Chip tone="teal" icon="check">已保存 · 版本 {savedVersion}</Chip>;
@@ -365,6 +397,7 @@ export default function FlowchartDialog({ artifact, onClose }) {
       <FlowchartEditor
         session={session} dispatch={dispatch} mode={mode} onModeChange={switchMode} drawio={drawioPane}
         readOnly={ro} onValidate={validate} validating={validating} findings={findings}
+        onDownload={download}
         onDismissFindings={() => setFindings(null)} fitKey={fitKey}
         repair={repairing ? (
           <DrawioRepairPanel key={check.seq} xml={check.xml} readOnly={ro} onChange={(xml) => setCheck((c) => (c ? { ...c, xml } : c))} />
@@ -412,6 +445,19 @@ export default function FlowchartDialog({ artifact, onClose }) {
           {body}
         </div>
       </div>
+      <Modal
+        open={!!warningReview} onClose={() => setWarningReview(null)} icon="alert" title="确认接受提醒后保存" w={520}
+        foot={<><Button onClick={() => setWarningReview(null)}>返回修改</Button><Button kind="primary" disabled={!acceptWarnings || ro || session.saveInFlight} onClick={async () => {
+          const pending = warningReview;
+          const result = await persist(pending.content, pending.base, { ...pending.how,
+            acceptance: { revision: pending.warning_revision, reason: warningReason } }).catch(() => null);
+          if (result) setDio((d) => ({ ...d, dirty: false }));
+        }}>接受提醒并保存</Button></>}
+      >
+        <ul>{(warningReview?.warnings || []).map((warning, i) => <li key={i}>{warning.message}</li>)}</ul>
+        <label className="row"><input type="checkbox" checked={acceptWarnings} onChange={(e) => setAcceptWarnings(e.target.checked)} />我已查看并接受以上提醒</label>
+        <label className="stack">接受原因（可选）<textarea aria-label="接受提醒的原因" maxLength={300} value={warningReason} onChange={(e) => setWarningReason(e.target.value)} /></label>
+      </Modal>
       <Modal
         open={askClose} onClose={() => setAskClose(false)} icon="alert" title="这张图还有没保存的修改" w={440}
         foot={(

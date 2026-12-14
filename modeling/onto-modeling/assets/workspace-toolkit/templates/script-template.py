@@ -12,7 +12,9 @@
     import ：from {script} import function_name; function_name(参数名=值, ...)
 
 输入参数：
-    {参数名}    {类型}    {说明，标注是否必填及默认值}
+    {参数名或 --长选项}    {类型}    {说明，标注是否必填及默认值；可续行写取数来源}
+    （无条件必填须在 add_argument 设置 required=True；default=None 不表示必填。
+     头部必填标记必须与 CLI 约束一致，不要通过手改导出 .md 修正。）
     （只列 argparse 声明的 CLI 参数，与 add_argument 一一对应；类型写 consumer 调用时的类型：
     未写 type= 为 string，type=int 为 integer，type=float 为 number，action="store_true" 为 boolean，
     type=json.loads 按取值写 object 或 array，并在说明里写清字段、给一个示例。记录参数按来源对象分组：
