@@ -4,7 +4,6 @@ import argparse
 import importlib
 from importlib import metadata
 import json
-import logging
 import os
 from pathlib import Path
 import re
@@ -12,9 +11,6 @@ import runpy
 import shutil
 import subprocess
 import sys
-
-
-logger = logging.getLogger(__name__)
 
 
 def git(root, *arguments):
@@ -82,18 +78,18 @@ def main():
         report["ready"] = True
     except (KeyError, ValueError, OSError, ImportError, subprocess.SubprocessError) as exc:
         report["error"] = str(exc)
-        logger.error("Consumer test preflight failed: %s", exc)
-        logger.error("See deploy/cross-repo-tests.md for checkout and dependency setup.")
+        sys.stderr.write(f"Consumer test preflight failed: {exc}\n")
+        sys.stderr.write("See deploy/cross-repo-tests.md for checkout and dependency setup.\n")
     finally:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not report["ready"]:
         return 2
     label = "release candidate" if report.get("release_evidence", False) else "LOCAL ONLY; not release evidence"
-    logger.info("Consumer test preflight: %s (%s)", report.get("consumer_revision", "unknown"), label)
+    revision = report.get("consumer_revision", "unknown")
+    sys.stdout.write(f"Consumer test preflight: {revision} ({label})\n")
     return 0
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
     raise SystemExit(main())
