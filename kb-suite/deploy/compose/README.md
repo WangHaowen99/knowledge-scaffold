@@ -1,24 +1,32 @@
 # Docker Compose 部署（kb-suite）
 
+**企业版一键启动**：准备好[原生企业部署包和环境配置](swarm/enterprise/README.md#一键启动企业版docker-compose)后，在本目录运行 `./kbsuite.sh`。脚本按依赖顺序启动企业管理台、用户端、DA 与 LF 引擎、WeKnora、DA 知识管线和 OJW，检查就绪后打印访问地址。重复运行可恢复停止的服务。
+
+使用 `./kbsuite.sh status` 查看状态，`./kbsuite.sh stop` 停止并保留数据。缺配置会直接说明原因。`./kbsuite.sh build-enterprise` 只构建固定基线的企业执行和用户端镜像。
+
+## 旧单容器发布版兼容说明
+
+下文的单容器操作只适用于旧发布环境，须显式设置 `export KBS_EDITION=release`。原来的个人开发版已撤下。
+
 本机入口为 `http://localhost:5199`。知识库管理从「知识库」进入，问答从「任务」进入。
 
-准备 Docker、模型与密钥配置和基础镜像后，直接运行 `./kbsuite.sh` 启动 WorkSwarm、WeKnora 和 OJW-Knora，等同于 `./kbsuite.sh up`。OJW 服务或适配器镜像缺失时自动从配置的远程仓库构建；已有镜像时复用。首次构建基础镜像用 `./kbsuite.sh build`，其中也会构建 OJW。开发版先运行 `./kbsuite.sh build-swarm-dev`，再以 `SWARM_TAG=dev SWARM_HOME_SUFFIX=-dev ./kbsuite.sh` 启动。发布版与开发版分别使用 `kb-suite_swarm-home` 和 `kb-suite_swarm-home-dev` 工作区卷。
+准备 Docker、模型与密钥配置和基础镜像后，直接运行 `./kbsuite.sh` 启动 WorkSwarm、WeKnora 和 OJW-Knora，等同于 `./kbsuite.sh up`。OJW 服务或适配器镜像缺失时自动从配置的远程仓库构建；已有镜像时复用。首次构建基础镜像用 `./kbsuite.sh build`，其中也会构建 OJW。旧开发卷不会自动删除或挂载到企业版。
 
-开发版的外部引擎可靠性补丁随 `build-swarm-dev` 自动应用，无需修改 Swarm 或 agent-core 的远程仓库。`KBS_TRUST_MODE=on` 时，DA/LF 默认要求有效用户委托；委托缺失或失效会在引擎执行前拒绝。可在 `deploy.env` 显式设置 `DA_REQUIRE_DELEGATION`／`LF_REQUIRE_DELEGATION` 覆盖。知识库必选策略 `DA_REQUIRE_KB_SCOPE`／`LF_REQUIRE_KB_SCOPE` 默认 `false`，可对依赖知识库的部署开启；普通任务可不选库。文件上限 `DA_MAX_FILE_BYTES`／`LF_MAX_FILE_BYTES` 默认 `104857600`（100 MiB）。这些变量进入 Swarm 容器，修改后需重建包含新 Harness 的镜像并重新创建 Swarm 服务；仅修改文件不会改变已有运行进程。
+企业版采用原生身份系统。以下旧可信层说明仅适用于已提供兼容单容器镜像的环境。`KBS_TRUST_MODE=on` 时，DA/LF 默认要求有效用户委托；委托缺失或失效会在引擎执行前拒绝。可在 `deploy.env` 显式设置 `DA_REQUIRE_DELEGATION`／`LF_REQUIRE_DELEGATION` 覆盖。知识库必选策略 `DA_REQUIRE_KB_SCOPE`／`LF_REQUIRE_KB_SCOPE` 默认 `false`，可对依赖知识库的部署开启；普通任务可不选库。文件上限 `DA_MAX_FILE_BYTES`／`LF_MAX_FILE_BYTES` 默认 `104857600`（100 MiB）。这些变量进入 Swarm 容器，修改后需重建包含新 Harness 的镜像并重新创建 Swarm 服务；仅修改文件不会改变已有运行进程。
 
 ## 组成
 
 | 服务 | 镜像 | 端口 | 说明 |
 |---|---|---|---|
 | edge | `nginx:alpine` | 5199 → 8080 | 对外入口，反代到 swarm:5173；加 gzip，插件页带哈希的资源改长缓存（见下文「切换插件页」） |
-| swarm | `kb-suite/swarm:0.2.8`（开发版为 `:dev`） | 只在 compose 网络内（5173） | Swarm 的 Web、Gateway、AgentServer；镜像里带 `deepanalyze-harness`、`loopforest-harness` |
+| swarm | `kb-suite/swarm:0.2.8` | 只在 compose 网络内（5173） | Swarm 的 Web、Gateway、AgentServer；镜像里带 `deepanalyze-harness`、`loopforest-harness` |
 | kb-gateway | `kb-suite/kb-gateway:dev` | 127.0.0.1:5195 → 8080 | 对外的知识接口：管理 API、DA 工具接口 `/v1/tools/*`、MCP `/mcp/`，按知识库路由到各知识后端，见下文「知识网关」 |
 | da-engine | `kb-suite/deepanalyze-java:current` | 127.0.0.1:5197 → 8192 | DA-java，从三个开发分支的远端仓库取源码构建，知识库工具接 kb-gateway |
 | kbs-redis | `redis:7` | — | DA 的任务状态和 Todolist |
 | lf-engine | `kb-suite/loop-forest:current` | 127.0.0.1:5196 → 8193 | Loop Forest 服务（第二个分析引擎），见下文 |
-| weknora-app 等 | `wechatopenai/weknora-*` | — | 默认知识后端：独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
+| weknora-app 等 | `wechatopenai/weknora-*` | — | 独立的 WeKnora 实例和 `weknora-adapter`（profile `weknora`，`up` 会一并启动），见下文 |
 | ojw-knora、ojw-adapter | `kb-suite/ojw-knora:dev`、`kb-suite/ojw-knora-adapter:dev` | — | 默认随平台启动的 OJW 知识后端，缺少镜像时自动从远程 `dev` 构建，见下文 |
-| dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | profile `da-platform`：平台知识服务（取自 agent-solution）、它的数据库和 `dap-adapter`，`up-dap` 启动，见下文 |
+| dap-knowledge 等 | `kb-suite/da-platform-knowledge:current` | — | 默认知识后端（profile `da-platform`）：平台知识服务、数据库和 `dap-adapter`，企业版随 `up` 启动，见下文 |
 | kb-auth | `kb-suite/kb-auth:dev` | 只在 compose 网络内（8080） | profile `trust`：登录页和身份断言，`KBS_TRUST_MODE=on` 时启动，见下文「登录与可信层」 |
 | onto-hub 等 | `kb-suite/onto-hub:dev` 等 | 127.0.0.1:5191、5193 | profile `onto`：本体包智能体（建模、消费）和它们驱动的上游栈，`up-onto` 启动，见下文「本体包智能体」 |
 
@@ -44,22 +52,21 @@
 
 ### 源码
 
-构建按组件使用本仓库、agent-solution 和 OJW-Knora 的源码；`SWARM_TAG=dev` 构建开发版 Swarm 时再加 jiuwenswarm。不需要事先克隆：脚本（`sources.sh`）按配置的远端地址取分支的最新提交来构建，只下载需要的那部分历史，缓存在 `build/sources/`（`KBS_SOURCE_CACHE` 可改），下次复用。
+构建按组件使用本仓库、agent-solution 和 OJW-Knora 的源码；企业版开发另按七份 `BASE` 取源码。不需要事先克隆：脚本（`sources.sh`）按配置的远端地址取分支的最新提交来构建，只下载需要的那部分历史，缓存在 `build/sources/`（`KBS_SOURCE_CACHE` 可改），下次复用。
 
 | 源码 | 地址（默认） | 分支（默认） | 锁定提交 | 用到的命令 |
 |---|---|---|---|---|
-| agent-solution | `DA_SOLUTION_URL`（`https://gitcode.com/openJiuwen/agent-solution.git`） | `DA_SOLUTION_BRANCH`（`common`） | `DA_SOLUTION_REF` | `build-da`、`build-lf`、`build-dap` |
+| agent-solution | `DA_SOLUTION_URL`（`https://gitcode.com/openJiuwen/agent-solution.git`） | `DA_SOLUTION_BRANCH`（`common`） | 每次构建取远端分支最新提交 | `build-da`、`build-lf`、`build-dap` |
 | agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
 | agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
 | OJW-Knora | `OJW_KNORA_URL`（`https://gitcode.com/rt77789/ojw-knora.git`） | `OJW_KNORA_BRANCH`（`dev`） | `OJW_KNORA_REF` | `build`、`build-ojw`、首次缺镜像的启动 |
-| jiuwenswarm | `SWARM_URL`（`https://gitcode.com/openJiuwen/jiuwenswarm.git`） | `SWARM_BRANCH`（`develop`） | `SWARM_REF`（不设时用 `swarm/patches/BASE` 记的补丁基线：开发版镜像要打 `swarm/patches/` 的补丁，只对这个基线保证能打上） | `build-swarm-dev` |
-| agent-core（openjiuwen） | `AGENT_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core.git`） | `AGENT_CORE_BRANCH`（`develop`） | `AGENT_CORE_REF`（不设时用 `swarm/patches/agent-core/BASE`：Swarm 基线锁定的提交，`swarm/patches/agent-core/` 的补丁打在它上面） | `build-swarm-dev` |
+| 企业版 Swarm 和运行依赖 | 见 [enterprise](swarm/enterprise/README.md) | 仅用于查找提交 | 七仓固定 SHA | `build-enterprise` |
 | knowledge-scaffold（建模 PR 555：onto-modeling、连接器网关、knowledge-hub） | `KS_URL`（不设时取本仓库检出的 `origin` 地址） | `KS_MODELING_BRANCH`（`feat/develop-onto-modeling-plugin-architecture`） | `KS_MODELING_REF` | `build-onto-upstream` |
 | knowledge-scaffold（auth-server，带令牌交换） | `KS_URL` | `KS_AUTH_BRANCH`（`feat/auth-server-token-exchange`） | `KS_AUTH_REF` | `build-onto-upstream` |
 | knowledge-scaffold（eval-service） | `KS_URL` | `KS_EVAL_BRANCH`（`develop`） | `KS_EVAL_REF` | `build-onto-upstream` |
 | agent-solution（消费端、jiuwenbox） | `DA_SOLUTION_URL` | `KS_CONSUMER_BRANCH`（`main`） | `KS_CONSUMER_REF` | `build-onto-upstream` |
 
-- 这些变量可以在环境里设，也可以写进 `deploy.env`；环境里的优先。锁定提交只接受提交号，不设时取分支的最新提交。
+- 这些变量可以在环境里设，也可以写进 `deploy.env`；环境里的优先。除表内已有补丁基线的构建外，未锁定提交时取分支最新提交。企业版 Swarm、agent-core、agent-gateway 见[固定基线与定期升级](swarm/enterprise/README.md)。
 - profile `onto` 的四个来源可以改用本地仓库：`ONTO_MODELING_SRC`、`KS_AUTH_SRC`、`KS_EVAL_SRC`、`KS_CONSUMER_SRC` 指向一个克隆或 worktree，`*_SRC_REF` 选提交（默认 `HEAD`），这时不访问远端。两种方式都用 `git archive` 取已提交的文件，工作区里没提交的改动不会进镜像。分支还没推到远端时用这种方式。
 - agent-core-java、agent-runtime-java 只有 DA-java 要用：agent-solution 依赖的版本还没有发布到 Maven 仓库，只能从源码装进本地 Maven 仓库。发布之后可以去掉。
 - 需要登录的仓库用 git 的凭据管理，不要把用户名、口令或令牌写进地址。
@@ -74,13 +81,13 @@ cd deploy/compose
 export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Desktop 的 WSL 集成）
 ./kbsuite.sh build            # 构建整套镜像，Swarm 默认使用发布版 0.2.8
 ./kbsuite.sh build-plugin     # 只重建插件页面（frontend/dist），swarm 重启后生效
-./kbsuite.sh build-swarm-dev  # 插件页面 + develop 版 Swarm 镜像（SWARM_URL / SWARM_BRANCH / SWARM_REF）
+./kbsuite.sh build-enterprise # 企业版开发：固定基线的执行与用户端镜像
 ./kbsuite.sh build-swarm      # 插件页面 + 0.2.8 版 Swarm 镜像
 ./kbsuite.sh build-da         # 只构建 DA-java（见下）
 ./kbsuite.sh build-lf         # 只构建 Loop Forest 服务（要先 build-da，见下）
 ./kbsuite.sh build-dap        # 平台知识服务和它的数据库镜像（见下）
 ./kbsuite.sh                  # 启动 WorkSwarm、WeKnora 和 OJW；缺少 OJW 镜像时自动构建
-./kbsuite.sh up               # 与无参数启动相同；第一次生成 keys.env；有 DA 镜像时一并启动 da-engine
+./kbsuite.sh up               # 旧发布版首次生成 keys.env；有 DA 镜像时一并启动 da-engine
 ./kbsuite.sh status | logs <服务> | restart <服务> | down
 ```
 
@@ -97,12 +104,12 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 设计和取舍见 `docs/decisions/knowledge-gateway.md`，后端要实现的接口见 `contracts/knowledge-provider/v1/README.md`。
 
 - **谁连 gateway**：知识库管理插件（`KB_SERVICE_URL`）、主 agent 的 MCP 连接器（`KBS_MCP_URL`）、DA-java 的知识服务插槽（`da/kbs-tools.yml`）、Loop Forest（`LF_KB_MCP_URL`），以及 DA、Loop Forest 作为团队成员时取知识库清单的地址，都指向 `kb-gateway:8080`。
-- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。WeKnora 是默认后端：新建知识库不选后端时建在 WeKnora，页面上也默认选它。WeKnora 的 ID 以 `wk_` 开头，DA 知识管线（平台）以 `dap_` 开头，OJW-Knora 以 `ojw_` 开头。OJW 随平台启动，不可用时在知识库页提示。DA 知识管线（平台）标了 `optional: true`：没部署时不出现在页面上；部署后只要连上过一次，之后再断开就会在知识库页提示「暂不可用」。
+- **后端清单**：`gateway/backends.yaml`（或 `KBS_GATEWAY_BACKENDS` 指定的文件），静态配置。新建知识库时默认选中「DA 知识管线」，也可手动选择 WeKnora 或 OJW-Knora。若默认后端不可用或不支持创建，页面会选中第一个可用且支持创建的后端。直接调用创建接口时，省略 `backend` 表示使用默认后端，不自动转到其他后端。已有知识库仍按 `wk_`、`dap_`、`ojw_` 前缀路由。自定义清单须仅为一个后端设置 `default: true`，该后端不能同时设置 `optional: true`。未部署 DA 的旧版环境可在自定义清单中指定 WeKnora 为默认，并将 DA 设为可选。
 - **跨后端**：知识库页新建知识库时可以选后端；任务和 MCP 可以同时选不同后端的知识库，检索时 gateway 并行查询、按排名融合，某个后端失败时其余结果照常返回。
 - **gateway 不读正文**：逐行查找、按标题取章节和锚点、分块上传都由各后端实现（统一接口集的 `grep`、`content.structure`、`uploads`），gateway 只转发、换算数据格式、合并多个后端的结果。
 - **前端按能力显示**：每个知识库带 `backend` 和 `features`。不支持的页签（如 Wiki）、按钮（如取消、问题生成、导入网页）不显示；上传提示和可选文件类型取自后端声明；后端设置页按其 `config_schema` 生成。
 
-### WeKnora 后端（默认，profile `weknora`）
+### WeKnora 后端（profile `weknora`）
 
 起一个独立的 WeKnora 实例，不接已在使用的 WeKnora 实例。`./kbsuite.sh up` 会一并启动并初始化它。如果要接入自己已有的 WeKnora（v0.9.x）并启用按终端用户的权限管理，见 [WeKnora 接入权限管理说明](../../service/weknora-adapter/docs/authz-integration.md)。镜像直接用 WeKnora 发布的 `wechatopenai/weknora-*`（`WEKNORA_VERSION` 指定标签，默认 `latest`），配置用镜像自带的那份，不读 WeKnora 源码。适配服务用到了较新的接口（按知识库授权的 API key、`/wiki-search`、取消解析），验证过的是 2026-09-24 构建的镜像（revision `3e8b0bf`）；换版本后先在测试环境跑一遍再上线。
 
@@ -132,16 +139,14 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 
 ### DA 知识管线：平台知识服务（profile `da-platform`）
 
-DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 DA 的 `/api/knowledge/*`，经 `da-kb-adapter` 接成后端「DA 知识管线（平台）」，ID 前缀 `dap_`。平台代码原样同步在 agent-solution 的 `common/agents/deepanalyze-java/DeepAnalyze/` 下，所以只从 agent-solution 取源码。
+DeepAnalyze 平台的知识服务（`packages/service-knowledge`）对外提供 DA 的 `/api/knowledge/*`，经 `da-kb-adapter` 接成后端「DA 知识管线」，ID 前缀 `dap_`。平台代码原样同步在 agent-solution 的 `common/agents/deepanalyze-java/DeepAnalyze/` 下，所以只从 agent-solution 取源码。
 
 ```bash
 ./kbsuite.sh build-dap   # 平台知识服务镜像 + 它的数据库镜像，两者取自 agent-solution 的同一个提交
 ./kbsuite.sh up-dap
 ```
 
-`build-dap` 导出平台源码后，按文件名顺序应用 `dap/patches/*.patch`，再构建知识服务。解析取消补丁的验证基线记录在 `dap/patches/BASE`；换用其他 `DA_SOLUTION_REF` 时仍会检查补丁，无法应用即终止构建，不会悄悄遗漏取消处理。补丁包含解析取消信号传递和确定性格式错误不重试，不修改原有图片、音频解析路线。
-
-补丁工具的合成回归测试：`python -m pytest -q kb-suite/deploy/compose/dap/tests`（从仓库根运行，需要 Python、pytest 和 Git）。Swarm 补丁按 `swarm/patches/BASE` 导出并顺序应用后，在其 `jiuwenswarm/channels/web/frontend` 运行 `npm ci && npm run test:application-plugin-pages`，可验证 iframe 首次访问前预加载和切换菜单后保留同一文档；命令会自行生成测试用模块，生产插件发现只在测试构建中替换为空清单。
+`build-dap` 每次解析 agent-solution 远端分支（默认 `common`）最新提交，从同一提交导出知识服务与数据库脚本。解析取消及确定性格式错误处理由 DeepAnalyze 平台直接实现。先将平台改动同步合入 `agent-solution/common` 下的 `common/agents/deepanalyze-java/DeepAnalyze`，再切换集成仓。构建期间不再修改平台源码；如果所选分支尚未同步解析取消实现，构建会在生成镜像前停止并提示同步。
 
 - **镜像**：`kb-suite/da-platform-knowledge` 用平台代码自带的 `deploy/knowledge-service.Dockerfile` 构建；`kb-suite/dap-postgres`（`dap/Dockerfile.postgres`）以 `pgvector/pgvector:0.8.7-pg17` 为底，加中文分词（scws + zhparser）和 agent-solution 的建表包（`common/agents/deepanalyze-java/deploy/postgres`）。拉不到 Docker Hub 时，用 `DAP_PG_BASE_IMAGE` 换成镜像站的同一镜像。两个镜像的标签里记着用的是 agent-solution 的哪个提交。
 - **建表**：平台知识服务不建表。`up-dap` 在新库上执行数据库镜像里的建表包（`bootstrap-deepanalyze.sh`，42 张表，要求 pgvector 0.8.7）；库里已经有表时不动它。然后写入模型配置（`dap/providers.py`，对话 `qwen-plus`、向量 `text-embedding-v4`，可用 `DA_KB_CHAT_MODEL`、`DA_KB_EMBED_MODEL` 改），打开上传后自动解析（建表包初始写的是 `auto_process=false`，上传的文档会一直停在待处理），把中文分词切到 zhparser（`dap/zhparser.sql`），再起知识服务和适配服务、重建 gateway。
@@ -220,7 +225,7 @@ export KBS_EDGE_PORT=5289 KBGW_PORT=5285 DA_ENGINE_PORT=5287 LF_ENGINE_PORT=5286
 3. 用 `da/Dockerfile` 打镜像。它和 DA 的 `deploy-dev/Dockerfile` 一样，只是把 JRE 基础镜像做成了参数。部署机上拉 `eclipse-temurin:21` 很慢，所以设了 `DA_JRE_IMAGE=eclipse-temurin:17-jre`。
 4. 用 `da/make_kb_spec.py` 从这次构建的 agent-solution 里取出 5 个知识库工具的契约（`common/agents/deepanalyze-java/DeepAnalyze/openapi/`，引擎编译时也从这里取）（`kb_search`、`expand`、`doc_grep`、`wiki_browse`、`reprocess_document`），生成 `da/build/knowledge-service.json`。
 
-这次构建用的三仓提交号记录在镜像标签 `kb-suite.da-baseline` 里；`DA_CORE_REF` / `DA_RUNTIME_REF` / `DA_SOLUTION_REF` 可以锁定提交号重建。`DA_IMAGE_TAG=<标签>` 把第二个标签从 `:current` 换成别的，测试栈在 `deploy.env` 里写 `DA_TAG=<标签>` 先试，不影响按 `:current` 部署的环境。DA 的源码不打本地补丁：问题修在 agent-solution 里。
+这次构建用的三仓提交号记录在镜像标签 `kb-suite.da-baseline` 里；`DA_CORE_REF` / `DA_RUNTIME_REF` 可以锁定 Java 依赖。DA、Loop Forest、平台知识服务均使用 agent-solution 的分支最新提交；旧配置 `DA_SOLUTION_REF` 和 `LF_SOLUTION_REF` 不再生效。镜像标签中的提交号仅用于追溯。`DA_IMAGE_TAG=<标签>` 把第二个标签从 `:current` 换成别的，测试栈在 `deploy.env` 里写 `DA_TAG=<标签>` 先试，不影响按 `:current` 部署的环境。DA 的源码不打本地补丁：问题修在 agent-solution 里。
 
 **DA 怎么接知识网关**：通过 Spring 的附加配置 `da/kbs-tools.yml`（`SPRING_CONFIG_ADDITIONAL_LOCATION`）重定义 `deepanalyze.tool-services`。其中 `base_url` 指向 kb-gateway，描述文件用上面生成的那份，`auth-headers` 里带 `KBS_DA_KEY`。DA 的 jar 和源码都不改。
 
@@ -272,7 +277,7 @@ docker run --rm --entrypoint sh -v "$PWD/swarm-kb-plugin:/src:ro" kb-suite/swarm
 
 **插件页面缓存**：edge 压缩响应并缓存带内容哈希的静态资源，入口 HTML 每次回源。
 
-**集群模式的团队成员**（开发版）：openJiuwen 团队把 `cli_agent=deepanalyze` 的成员交给这个 provider，provider 接收团队传来的通用配置，DA 相关设置从环境变量读取。
+**集群模式的团队成员**（企业版）：openJiuwen 团队把 `cli_agent=deepanalyze` 的成员交给这个 provider，provider 接收团队传来的通用配置，DA 相关设置从环境变量读取。
 
 - 用法：输入框切到「集群模式」，让 leader 调 `spawn_teammate` 时填 `cli_agent` 为 `deepanalyze`。leader 不会自己把「deepanalyze」和这个参数对上，要么在需求里写明，要么它会改用专家。
 - 团队工具：团队给成员的是本地 stdio 的 `openjiuwen-team-mcp`。DA 在另一个容器里用不了它，所以 provider 在 Swarm 容器里起这个进程，用 streamable HTTP 转出去（`http://swarm:<随机端口>/<随机令牌>/...`，只在 compose 网络内可达），再通过 `runtimeConfig.mcpServers` 交给 DA。DA 看到的工具名是 `mcp_openjiuwen-team_send_message` 这样的形式。
@@ -290,7 +295,7 @@ docker run --rm --entrypoint sh -v "$PWD/swarm-kb-plugin:/src:ro" kb-suite/swarm
 测试：
 
 - `harness/da-harness/tests` 是单元测试，用 `httpx.MockTransport` 模拟 DA。团队成员相关的用例里，MCP 桥接起的是真实的 stdio MCP 进程，走 streamable HTTP 调用。
-- `harness/da-harness/e2e/run_contract.sh` 拿 agent-core 自带的 harness 契约用例跑真实 DA，需要 da-engine 在运行。默认用 0.2.7 镜像和 v0.1.19 的用例；开发版用 `SWARM_IMAGE=kb-suite/swarm:dev AGENT_CORE_REF=<develop 锁定的 agent-core 提交>`。
+- `harness/da-harness/e2e/run_contract.sh` 拿 agent-core 自带的 harness 契约用例跑真实 DA，需要 da-engine 在运行。默认用企业执行镜像和与之配套的 agent-core 基线。
 
 ## Loop Forest（第二个分析引擎）
 
@@ -306,7 +311,7 @@ agent-solution 里的 `loop-forest` 是一个 Java 库：在 agent-core 的 ReAc
   - **同一时刻只跑一个任务**：Loop Forest 的工具（分叉工具）用固定 id 注册在进程全局，并发运行会冲突。其他请求收到 `ENGINE_BUSY`，provider 会自动重试，最多等 180 秒。
 - **`harness/lf-harness/`（provider，入口点名 `loopforest`）**：直接复用 `deepanalyze-harness` 的实现，只换了 card（不声明提问和审批）、引擎名和变量前缀 `LF_`。wheel 里带一份同版本的 `deepanalyze_harness`。
 
-**构建**：`./kbsuite.sh build-lf`，需要先跑过 `build-da`（core、runtime、react-rails 要已经在 `kbs-m2` 里）。脚本按 `LF_SOLUTION_REF`（默认同 `DA_SOLUTION_REF`）导出 agent-solution 的 loop-forest 模块，装进本地 Maven 仓库，再打出 `lf-service.jar`（含单测）和镜像。
+**构建**：`./kbsuite.sh build-lf`，需要先跑过 `build-da`（core、runtime、react-rails 要已经在 `kbs-m2` 里）。脚本从 `DA_SOLUTION_BRANCH` 最新提交导出 agent-solution 的 loop-forest 模块（依赖有变化时先重跑 `build-da`），装进本地 Maven 仓库，再打出 `lf-service.jar`（含单测）和镜像。
 
 **配置**（`lf-engine` 容器）：
 - 密钥、模型、网关密钥默认取 `DA_ENGINE_SECRET`、`KBS_LLM_BASE_URL`、`KBS_LLM_API_KEY`、`KBS_MCP_KEY`；也可以分别用 `LF_ENGINE_SECRET`、`LF_MODEL_BASE_URL`、`LF_MODEL_API_KEY`、`LF_KB_MCP_KEY` 覆盖。
@@ -323,7 +328,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 
 - 设置保存在 kb-gateway 的数据卷 `kb-gateway-state` 里，gateway 交给每个后端（契约 9.9）。后端重启、或者 `up-dap` 重建平台知识服务以后，gateway 会再交一次。
 - WeKnora 适配器直接把上传的图片交给 MinerU 识字，再把正文交给 WeKnora 索引。PDF 和 Office 文件继续使用 WeKnora 租户的解析引擎配置和文档知识库的 MinerU 规则。
-- DA 知识管线（平台）：适配服务把设置写进平台数据库的 `settings.mineru_config`，平台每次解析前都会读。
+- DA 知识管线：适配服务把设置写进平台数据库的 `settings.mineru_config`，平台每次解析前都会读。
 - 连通性测试由每个后端从自己的网络去访问 MinerU 的 `/health`，结果按后端分别列出。
 - 选解析模式时页面会校验这台 MinerU 能不能跑这个模式：mineru-api 不报告自己有哪些模型、有没有 GPU，gateway 就用这个模式实际解析一页合成 PDF（最多等 90 秒）。缺少视觉大模型权重时 Hybrid、VLM 会标「不可用」并说明原因，这样的模式不能保存；能跑但一页就很久（多半没有 GPU / NPU）时标「很慢」，仍可保存。
 - 启用开关、连通性测试结果和三种模式的校验结果都保存在 gateway 里（按 MinerU 地址），下次打开直接显示，不会自动重测；MinerU 的部署变了，点「测试连通性」或「重新校验」再测。还没保存过设置时，启用开关默认关闭。
@@ -337,7 +342,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 
 ## 语音转写与视频理解设置（知识库页）
 
-在知识库页的「解析组件」里配置语音转写和视频理解。WeKnora 和 DA 知识管线（平台）共用页面保存的设置，上传菜单随开关更新。
+在知识库页的「解析组件」里配置语音转写和视频理解。WeKnora 和 DA 知识管线共用页面保存的设置，上传菜单随开关更新。
 
 - **语音转写**：音频文件（mp3、wav、flac、aac、ogg、m4a、wma）和视频音轨转成文字。填 OpenAI 兼容的转写服务地址（如 Whisper 兼容服务的 `/v1`）和模型名；模型名含 `qwen-audio` 时按 Qwen-Audio 调用。开启后适配服务才声明音频和视频文件类型。
 - **视频理解**：支持图片输入的 OpenAI 兼容视觉模型会描述视频（mp4、avi、mov、mkv、webm、flv、wmv）的关键帧。单独开启它可以解析无声视频。两项都开启时，WeKnora 把画面描述和音轨转写合进同一篇正文。抽帧所需的 FFmpeg 随镜像安装。
@@ -354,7 +359,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 **解决什么**：默认部署的入口不认人。插件、Swarm 的知识库连接器和 DA 调知识网关时，都只带一把服务密钥，网关分不出是谁在查，所有人看到同样的知识库。打开以后：
 
 - 进入口要先登录。登录服务 kb-auth 给每个请求签一张 5 分钟的身份断言，Swarm 只认验过签名的断言。
-- Swarm（打了补丁的开发版）替登录用户给插件和三方 agent 签委托令牌：写明替谁办事、谁在办、能做什么，10 分钟有效。
+- 兼容旧可信层的单容器 Swarm 替登录用户给插件和三方 agent 签委托令牌：写明替谁办事、谁在办、能做什么，10 分钟有效。
 - 知识网关验令牌，按知识库授权。新建的库只有主人能看；主人可以共享给用户或用户组（查看、编辑、管理三档），也可以设成本租户全员可看。
 - DA 和 Loop Forest 每轮开始前把自己的会话绑到用户，网关按这个用户回答 DA 的工具调用。
 
@@ -365,7 +370,7 @@ MinerU 单独部署（mineru-api 3.x，建议 3.4.5），`kbsuite.sh` 不构建�
 1. 构建镜像：
    - kb-auth：`./kbsuite.sh build-auth`（`build` 也会构建它）。
    - 账号服务 ks-auth：`./kbsuite.sh build-onto-upstream ks-auth`。
-   - Swarm 用打了补丁的开发版：`./kbsuite.sh build-swarm-dev`，并设 `SWARM_TAG=dev`。发布版没有这些补丁，脚本会拒绝启动。
+   - `KBS_COMPAT_SWARM_IMAGE` 须指向已有的可信层兼容镜像；不要将企业执行镜像用作单容器镜像。
 2. 在 `deploy.env` 写 `KBS_TRUST_MODE=on`，然后 `./kbsuite.sh up`。脚本会生成 ks-auth 的管理令牌（`onto.env` 里的 `KSAUTH_ADMIN_TOKEN`），先启动 ks-auth，再启动 kb-auth。
    - **首次初始化管理员**：默认不再自动生成 `KSAUTH_ADMIN_PASSWORD`。首次部署还没有任何账号时，`./kbsuite.sh up` 会在终端打印初始化指引，打开浏览器访问入口（自动跳到 `/auth/setup`）即可在页面上创建首个管理员账号，完成后只能执行一次；也可以在终端运行 `./kbsuite.sh add-user <用户名> admin` 创建。如果需要无人值守部署，仍可在 `onto.env` 里手动写入 `KSAUTH_ADMIN_PASSWORD`，ks-auth 首次启动时会用它自动建好 `admin` 账号。
 3. 管理用户：
@@ -416,7 +421,7 @@ kb-auth 不存用户表，只做三件事：显示登录页；把用户名和密
 - `shadow` 和 `off` 时仍按网关自己的共享记录判定；`shadow` 另外请 authz 判定一次并记录，不影响结果。
 - 同时带了 `X-End-User-Token` 时，它的用户必须和委托令牌里的一致，否则返回 401。
 
-**和 Swarm 补丁的关系**：登录、身份断言和知识侧的授权在 kb-suite 里。认人、替用户签令牌、代理入口、参与者管理、用量和审计，都要改 Swarm 内核，由 `swarm/patches/` 里的补丁在构建开发版镜像时打上。两边只靠契约对接：补丁合入上游以后，kb-suite 这边不用改。
+以上为旧可信层协议。企业版使用自身的原生登录、管理与授权接口。
 
 **限制**：
 
@@ -440,7 +445,7 @@ kb-auth 不存用户表，只做三件事：显示登录页；把用户名和密
 | onto-data | `kb-suite/onto-data` | `service/onto-data` | 127.0.0.1:5193 → 8080 | 连接器（密码加密）、映射、试查，消费端的数据网关；唯一拿业务库密码的服务 |
 | modeling-adapter | `kb-suite/modeling-adapter` | `service/modeling-adapter` | — | onto-hub ⇄ onto-modeling |
 | consumer-adapter | `kb-suite/consumer-adapter` | `service/consumer-adapter` | — | onto-hub ⇄ 消费端；消费端查数经它中转到 onto-data |
-| swarm（开发版） | `kb-suite/swarm:dev` | `build-swarm-dev`，另用 `harness/onto-harness`、`swarm-onto-plugin` 和打过补丁的 agent-core | 不变 | 镜像里带建模、消费两个 provider，插件 kb_onto、三个专家包和系统插件包；容器多了 `ONTOHUB_URL`、`ONTOHUB_AGENT_KEY`、`ONTOHUB_PLUGIN_KEY`、`KBONTO_*` 和 `JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS=kb-modeling,kb-consumer,deepanalyze`（缺了三个专家装不上） |
+| swarm | `KBS_COMPAT_SWARM_IMAGE` | 自备含本体 provider 和插件的旧兼容镜像 | 不变 | 企业版默认不启用此旧 profile |
 | ks-auth | `kb-suite/ks-auth` | knowledge-scaffold `auth-server/` | — | 建模、Hub、消费、评测共用的账号服务（issuer `http://ks-auth:5056`），开着 RFC 8693 令牌交换 |
 | knowledge-hub | `kb-suite/knowledge-hub` | 同上 PR 555 的 `knowledge-hub/` | — | 建模发布要写进 Hub；评测不再从它取包 |
 | onto-modeling | `kb-suite/onto-modeling` | PR 555 的 `modeling/onto-modeling` | — | 建模智能体 `/api/v1` |
@@ -454,10 +459,9 @@ kb-auth 不存用户表，只做三件事：显示登录页；把用户名和密
 
 ### 操作
 
-本体包智能体要开发版 Swarm（provider 白名单、前端出口、右侧面板等补丁，插件 kb_onto 和专家包都在镜像里），`deploy.env` 里设 `SWARM_TAG=dev`：
+以下步骤仅适用于已有本体能力的单容器镜像，须显式提供 `KBS_COMPAT_SWARM_IMAGE`：
 
 ```bash
-./kbsuite.sh build-swarm-dev        # 开发版 Swarm，带两个 provider、插件 kb_onto、专家包和系统插件包
 ./kbsuite.sh up                     # 先起 kb-suite 本身
 ./kbsuite.sh build-onto             # 四个 kb-suite 服务
 ./kbsuite.sh build-onto-upstream    # 七个上游镜像；也可以只构建其中几个：build-onto-upstream ks-auth eval-service
@@ -529,9 +533,9 @@ ONTO_MODELING_SRC=<knowledge-scaffold 克隆> ONTO_MODELING_SRC_REF=origin/feat/
 **入口的访问控制**（`edge`）：
 - 默认只绑定本机（`KBS_EDGE_BIND`，默认 `127.0.0.1`），只接受 `localhost`、`127.0.0.1`、`[::1]` 这几个 Host。其他机器要访问时设 `KBS_EDGE_BIND=0.0.0.0`，并把访问用的主机名或 IP 写进 `KBS_EDGE_HOSTS`（空格分隔），可以防 DNS 重绑定。
 - WebSocket 握手要带 Origin，而且它的“主机:端口”必须和请求的 Host 相同，否则回 403。脚本直连时也要带本站的 Origin，例如连 `ws://127.0.0.1:5199` 时带 `Origin: http://localhost:5199`。这一层只挡浏览器里的外站页面；要认人，打开下文的「登录与可信层」。
-- 开发版 Swarm 自己也检查 WebSocket 的 Origin，只认白名单里的主机名。`configure_swarm.py` 每次启动按 `localhost`、`127.0.0.1` 加上 `KBS_EDGE_HOSTS` 重写这份白名单，所以改了 `KBS_EDGE_HOSTS` 要重建 `edge` 和 `swarm` 两个容器；只重建 `edge` 时页面能打开，但会提示 WebSocket 连接异常。
+- 旧兼容镜像也检查 WebSocket 的 Origin，只认白名单里的主机名。`configure_swarm.py` 每次启动按 `localhost`、`127.0.0.1` 加上 `KBS_EDGE_HOSTS` 重写这份白名单，所以改了 `KBS_EDGE_HOSTS` 要重建 `edge` 和 `swarm` 两个容器；只重建 `edge` 时页面能打开，但会提示 WebSocket 连接异常。
 
-- DA 知识管线（平台）本来支持图片，但默认只收文档类型；要收图片，在 `da-platform.env` 里设 `DAP_EXTRA_FILE_TYPES=png,jpg,jpeg`。
+- DA 知识管线本来支持图片，但默认只收文档类型；要收图片，在 `da-platform.env` 里设 `DAP_EXTRA_FILE_TYPES=png,jpg,jpeg`。
 
 **WeKnora 后端**：`WEKNORA_JSON_AS_TEXT`（默认 `true`）让 json 文件按文本入库。WeKnora 自己不认 json。
 

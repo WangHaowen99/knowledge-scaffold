@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -104,6 +105,10 @@ def startup(tmp_path):
         target = deploy / relative
         target.write_text((COMPOSE_ROOT / relative).read_text(encoding="utf-8"), encoding="utf-8")
 
+    enterprise = deploy / "swarm" / "enterprise"
+    enterprise.mkdir(parents=True)
+    for name in ("start.py", "enterprise_cli.py"):
+        shutil.copyfile(COMPOSE_ROOT / "swarm" / "enterprise" / name, enterprise / name)
     settings = tmp_path / "settings"
     settings.mkdir()
     (settings / "secrets.env").write_text("", encoding="utf-8")
@@ -112,6 +117,12 @@ def startup(tmp_path):
     source.mkdir()
     (source / "pyproject.toml").write_text('[project]\nname="synthetic-source"\nversion="0.0.0"\n',
                                            encoding="utf-8")
+    (deploy / "dap").mkdir()
+    (deploy / "dap/Dockerfile.postgres").write_text("FROM scratch\n", encoding="utf-8")
+    (source / "common/agents/deepanalyze-java/deploy/postgres").mkdir(parents=True)
+    services = source / "common/agents/deepanalyze-java/DeepAnalyze/packages/service-knowledge/src/da/services"
+    services.mkdir(parents=True)
+    (services / "processing-queue.ts").write_text("let parserSignal: AbortSignal;\n", encoding="utf-8")
     bootstrap = tmp_path / "shell-substitutes.sh"
     bootstrap.write_text(SHELL_SUBSTITUTES, encoding="utf-8")
     trace = tmp_path / "trace.txt"
@@ -125,6 +136,7 @@ def startup(tmp_path):
         "KBS_SOURCE_CACHE": (tmp_path / "source-cache").as_posix(),
         "KBS_PROJECT": "synthetic-startup",
         "KBS_TRUST_MODE": "off",
+        "KBS_EDITION": "release",
         "TEST_TRACE": trace.as_posix(),
         "TEST_BUILT": (tmp_path / "image-built").as_posix(),
         "TEST_SOURCE": source.as_posix(),
@@ -140,6 +152,8 @@ def startup(tmp_path):
     })
 
     def run(*arguments, **overrides):
+        if overrides.pop("old_platform", False):
+            (services / "processing-queue.ts").write_text("// synthetic old queue\n", encoding="utf-8")
         trace.unlink(missing_ok=True)
         test_env = env | overrides
         result = subprocess.run(  # NOSONAR(S4721) synthetic deployment with Docker/Git shell substitutes
@@ -152,12 +166,36 @@ def startup(tmp_path):
     return run
 
 
+def test_default_script_refuses_missing_bundle_instead_of_starting_release(startup):
+    result, calls = startup(KBS_EDITION="enterprise", PYTHON=Path(sys.executable).as_posix())
+    assert result.returncode != 0
+    assert "Missing compose.yaml" in result.stderr
+    assert not calls
+
+
+@pytest.mark.parametrize("fail", ["0", "1"])
+def test_enterprise_builds_before_up_and_stops_on_failure(startup, tmp_path, fail):
+    # Simulate the planner; run the real Bash dispatch and synthetic OJW build.
+    planner = tmp_path / "deployment/swarm/enterprise/start.py"
+    planner.write_text(
+        'import sys\n'
+        'if sys.argv[2] == "plan":\n'
+        '    sys.stdout.write("build-ojw\\n")\n'
+        'else:\n'
+        '    sys.stderr.write("entered-up")\n', encoding="utf-8")
+    result, calls = startup(KBS_EDITION="enterprise", PYTHON=Path(sys.executable).as_posix(),
+                            TEST_FAIL_BUILD=fail)
+    assert any(call[0] == "build" for call in calls)
+    assert (result.returncode == 0) == (fail == "0"), result.stderr
+    assert ("entered-up" in result.stderr) == (fail == "0")
+
+
 def command_position(calls, *parts):
     return next(index for index, call in enumerate(calls) if all(part in call for part in parts))
 
 
 @pytest.mark.parametrize("arguments", [(), ("up",)], ids=["no-arguments", "explicit-up"])
-def test_default_startup_runs_ojw_before_swarm(startup, arguments):
+def test_release_startup_runs_ojw_before_swarm(startup, arguments):
     result, calls = startup(*arguments)
     assert result.returncode == 0, result.stderr
     ojw = command_position(calls, "compose", "up", "ojw-knora")
@@ -267,3 +305,29 @@ def test_failed_replacement_keeps_retired_containers(startup):
     result, calls = startup(TEST_OLD_BACKEND="1", TEST_FAIL_OJW="1")
     assert result.returncode != 0
     assert not any(call[0] == "rm" for call in calls)
+
+
+@pytest.mark.parametrize("command", ["build-swarm-dev", "build", "up"])
+def test_retired_development_image_stops_before_docker(startup, command):
+    result, calls = startup(command, SWARM_TAG="dev")
+    assert result.returncode != 0
+    assert "build-enterprise" in result.stderr
+    assert not any(call[0] != "git" for call in calls)
+
+
+def test_platform_build_uses_current_solution_for_both_images(startup):
+    result, calls = startup("build-dap", DA_SOLUTION_REF="2" * 40)
+    assert result.returncode == 0, result.stderr
+    fetches = [call for call in calls if call[0] == "git" and " fetch " in call[1]]
+    assert len(fetches) == 1 and "refs/heads/common" in fetches[0][1]
+    builds = [call for call in calls if call[0] == "build"]
+    assert len(builds) == 2
+    for build, label in zip(builds, ("platform", "schema")):
+        assert f"kb-suite.{label}-source=agent-solution:{SYNTHETIC_COMMIT[:9]}" in build
+
+
+def test_platform_build_refuses_to_lose_cancellation(startup):
+    result, calls = startup("build-dap", old_platform=True)
+    assert result.returncode != 0
+    assert "lacks document parser cancellation" in result.stderr
+    assert not any(call[0] == "build" for call in calls)

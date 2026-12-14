@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # Manage the kb-suite stack with Docker Compose.
 #
-#   ./kbsuite.sh            start WorkSwarm with WeKnora and OJW-Knora; build missing OJW images automatically
+#   ./kbsuite.sh            start the enterprise platform, engines and all three knowledge backends
 #   ./kbsuite.sh build      build kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
 #   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
 #   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
-#   ./kbsuite.sh build-swarm-dev   plugin pages + Swarm image from the jiuwenswarm branch SWARM_BRANCH (develop)
+#   ./kbsuite.sh build-enterprise  build the pinned enterprise execution and user-web images
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA / OJW knowledge adapters
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
 #   ./kbsuite.sh add-user NAME [admin]  add a ks-auth account (or reset its password) for the login; asks for the
 #                                  password without echo; admin also makes the user kb-admin and swarm-admin
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh build-ojw         OJW-Knora from OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) and its adapter
-#   ./kbsuite.sh up         same as no arguments; bootstraps keys on first run
+#   ./kbsuite.sh up         same as no arguments; waits for both enterprise consoles
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
 #   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
 #   ./kbsuite.sh up-ojw            start only the OJW backend; build its missing images automatically
@@ -24,17 +24,15 @@
 #   ./kbsuite.sh bootstrap-onto    write onto.env and onto-federation.json (up-onto does it too; needs the ks-auth image)
 #   ./kbsuite.sh up-onto           start profile onto next to the running stack (after up)
 #   ./kbsuite.sh seed-onto         demo databases, the demo package and the demo connectors (sets KBS_ONTO_DEMO=on)
-#   ./kbsuite.sh status | logs [service] | restart [service] | down
+#   ./kbsuite.sh status | stop | down   enterprise status or non-destructive stop
+#   KBS_EDITION=release ./kbsuite.sh up   legacy single-container release only
 #
-# KBS_TRUST_MODE=on (environment or deploy.env) turns on login and the trust layer (contract
-# swarm-trust/v1): kb-auth checking passwords at ks-auth (the platform's auth-server), the login edge
-# (edge/nginx.trust.conf), KBGW_TRUST_MODE=required, and Swarm's trust patch; it needs the development Swarm
-# image (SWARM_TAG=dev) and the ks-auth image (./kbsuite.sh build-onto-upstream ks-auth).
+# Development uses the enterprise identity and management services (swarm/enterprise/README.md).
 #
 # Source code comes from this repository and from agent-solution (DA-java, Loop Forest, the platform
 # knowledge service and its schema) and OJW-Knora, fetched from the remote repositories sources.sh lists;
 # no local clone is needed. DA-java also fetches agent-core-java and agent-runtime-java, which are not on a
-# Maven repository yet; build-swarm-dev fetches jiuwenswarm. Used as released: the WeKnora images
+# Maven repository yet; build-enterprise uses the fixed enterprise sources. Used as released: the WeKnora images
 # (wechatopenai/weknora-app, weknora-docreader; WEKNORA_VERSION, default latest) and Swarm from PyPI (workswarm==SWARM_TAG).
 #
 # KBS_PROJECT (default kb-suite) and the *_PORT variables in compose.yaml run a
@@ -117,11 +115,10 @@ trust_on() { [ "${KBS_TRUST_MODE:-off}" = on ]; }
 # login and the trust layer need a Swarm with the trust patch, kb-auth and ks-auth (who may log in)
 require_trust() {
   trust_on || return 0
-  case "${SWARM_TAG:-$swarm_release}" in
-    dev|dev-*) ;;
-    *) echo "KBS_TRUST_MODE=on needs the patched development Swarm: SWARM_TAG=dev (./kbsuite.sh build-swarm-dev)" >&2
-       exit 1 ;;
-  esac
+  [ -n "${KBS_COMPAT_SWARM_IMAGE:-}" ] || {
+    echo 'Legacy trust requires an existing compatible KBS_COMPAT_SWARM_IMAGE. For development use swarm/enterprise/README.md.' >&2
+    exit 1
+  }
   docker image inspect kb-suite/kb-auth:"${KBAUTH_TAG:-dev}" >/dev/null 2>&1 ||
     { echo "kb-suite/kb-auth:${KBAUTH_TAG:-dev} missing (run ./kbsuite.sh build-auth)" >&2; exit 1; }
   docker image inspect "$(onto_image ks-auth)" >/dev/null 2>&1 ||
@@ -226,8 +223,43 @@ retire_old_backend() {
 
 cmd="${1:-up}"
 if [ "$#" -gt 0 ]; then shift; fi
+# The native enterprise bundle is separate from the legacy one-container release.
+# Dispatch before reading legacy trust and image settings from deploy.env.
+case "$cmd" in
+  up|status|stop|down|logs|restart)
+    if [ "${KBS_EDITION:-enterprise}" != release ]; then
+      [ "${KBS_EDITION:-enterprise}" = enterprise ] || { echo 'KBS_EDITION must be enterprise or release' >&2; exit 1; }
+      if [ "$cmd" != logs ] && [ "$cmd" != restart ] && [ "$#" -ne 0 ]; then
+        echo "Unexpected argument for $cmd" >&2; exit 1
+      fi
+      python_bin="${PYTHON:-python3}"
+      if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
+        python_bin=python
+      fi
+      [ "$cmd" != down ] || cmd=stop
+      launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
+      if [ "$cmd" = up ]; then
+        plan="$("${launcher[@]}" plan)"
+        while IFS= read -r dependency; do
+          dependency="${dependency%$'\r'}"
+          case "$dependency" in
+            '') continue ;;
+            build-da|build-lf|build-dap|build-ojw|build-gateway|build-enterprise)
+              echo "Preparing enterprise dependency: $dependency" >&2
+              "$BASH" "$HERE/kbsuite.sh" "$dependency" ;;
+            *) echo 'Unexpected enterprise build step' >&2; exit 1 ;;
+          esac
+        done <<< "$plan"
+      fi
+      exec "${launcher[@]}" "$cmd" "$@"
+    fi
+    ;;
+esac
 if [ -z "${SWARM_TAG+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   env_export "$KBS_SECRETS_DIR/deploy.env" SWARM_TAG
+fi
+if [ -z "${KBS_COMPAT_SWARM_IMAGE+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+  env_export "$KBS_SECRETS_DIR/deploy.env" KBS_COMPAT_SWARM_IMAGE
 fi
 if [ -z "${KBS_TRUST_MODE+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   env_export "$KBS_SECRETS_DIR/deploy.env" KBS_TRUST_MODE
@@ -260,12 +292,14 @@ fi
 source_defaults
 swarm_release=0.2.8
 case "${SWARM_TAG:-}" in
+  "") ;;
   0.2.*) swarm_release="$SWARM_TAG" ;;
-  dev|dev-*)
-    if [ -z "${SWARM_HOME_SUFFIX+x}" ]; then
-      if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then env_export "$KBS_SECRETS_DIR/deploy.env" SWARM_HOME_SUFFIX; fi
-      export SWARM_HOME_SUFFIX="${SWARM_HOME_SUFFIX--dev}"
-    fi
+  *)
+    case "$cmd" in
+      build|build-swarm|up|restart|up-onto)
+        echo 'The personal development image is retired. Use ./kbsuite.sh build-enterprise and swarm/enterprise/README.md.' >&2
+        exit 1 ;;
+    esac
     ;;
 esac
 
@@ -274,37 +308,29 @@ build_swarm() {
     --build-context da-harness="$ROOT/harness/da-harness" "$HERE/swarm"
 }
 
-# 开发版 Swarm：从 SWARM_URL 取 SWARM_REF 锁定的提交，导出后构建。Dockerfile.dev 会打上 swarm/patches/*.patch，
-# 补丁只对 swarm/patches/BASE 记的基线保证能打上，所以没设 SWARM_REF 时用这个基线（而不是分支的最新提交）；
-# 设了就照用，补丁打不上时构建失败并提示基线。agent-core（openjiuwen）同理：AGENT_CORE_URL 的
-# AGENT_CORE_REF，不设时用 swarm/patches/agent-core/BASE（Swarm 基线锁定的提交），镜像里打上 patches/agent-core/*.patch。
-build_swarm_dev() {
-  local commit src ref="$SWARM_REF" core core_src core_ref="$AGENT_CORE_REF"
-  if [ -z "$ref" ] && [ -f "$HERE/swarm/patches/BASE" ]; then
-    ref="$(tr -d '[:space:]' <"$HERE/swarm/patches/BASE")"
-  fi
-  commit="$(fetch_source swarm "$SWARM_URL" "$SWARM_BRANCH" "$ref")"
-  commit="${commit:0:9}"
-  src="$HERE/swarm/build/src-$commit"
-  if [ ! -d "$src" ]; then
-    rm -rf "$src.tmp" && export_source swarm "$commit" "$src.tmp" && mv "$src.tmp" "$src"
-  fi
-  if [ -z "$core_ref" ] && [ -f "$HERE/swarm/patches/agent-core/BASE" ]; then
-    core_ref="$(tr -d '[:space:]' <"$HERE/swarm/patches/agent-core/BASE")"
-  fi
-  core="$(fetch_source agent-core "$AGENT_CORE_URL" "$AGENT_CORE_BRANCH" "$core_ref")"
-  core="${core:0:9}"
-  core_src="$HERE/swarm/build/agent-core-$core"
-  if [ ! -d "$core_src" ]; then
-    rm -rf "$core_src.tmp" && export_source agent-core "$core" "$core_src.tmp" && mv "$core_src.tmp" "$core_src"
-  fi
-  docker build -f "$HERE/swarm/Dockerfile.dev" \
-    --build-context swarm-src="$src" --build-context agent-core-src="$core_src" \
-    --build-context da-harness="$ROOT/harness/da-harness" --build-context lf-harness="$ROOT/harness/lf-harness" \
-    --build-context onto-harness="$ROOT/harness/onto-harness" --build-context swarm-onto-plugin="$ROOT/swarm-onto-plugin" \
-    --label kb-suite.swarm-commit="$commit" --label kb-suite.agent-core-commit="$core" \
-    -t kb-suite/swarm:"dev-$commit" -t kb-suite/swarm:dev "$HERE/swarm"
-}
+build_enterprise() (
+  set -euo pipefail
+  local integration="$HERE/swarm/enterprise" work tag python_bin plugin_dir
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  tag="${ENTERPRISE_TAG:-local}"
+  python_bin="${PYTHON:-python3}"
+  plugin_dir="${KB_PLUGINS_SRC:-$ROOT/swarm-kb-plugin/plugin}"
+  case "$plugin_dir" in /*) ;; *) plugin_dir="$HERE/$plugin_dir" ;; esac
+  bash "$integration/prepare_sources.sh" "$work/archives"
+  "$python_bin" "$integration/build_frontend.py" --archives "$work/archives" --checkout "$work/web"
+  build_plugin
+  docker build -f "$integration/Dockerfile.execution" \
+    --build-context "enterprise-sources=$work/archives" \
+    --build-context "da-harness=$ROOT/harness/da-harness" \
+    --build-context "lf-harness=$ROOT/harness/lf-harness" \
+    --build-context "application-plugins=$plugin_dir" \
+    --build-context "swarm-onto-experts=$ROOT/swarm-onto-plugin/experts" \
+    -t "workswarm-enterprise/execution:$tag" "$integration"
+  docker build -f "$integration/Dockerfile.user-web" \
+    --build-context "frontend-dist=$work/web/jiuwenswarm/channels/web/frontend/dist" \
+    -t "workswarm-enterprise/user-web:$tag" "$integration"
+)
 
 build_gateway() {
   docker build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
@@ -344,13 +370,20 @@ up_weknora() {
 
 # The DeepAnalyze platform knowledge service as agent-solution carries it, and the database image with
 # agent-solution's schema package from the same commit (dap/Dockerfile.postgres).
-build_dap() {
+build_dap() (
+  set -euo pipefail
   local commit short ctx
-  commit="$(solution_commit)"
+  commit="$(solution_commit)" || return 1
   short="${commit:0:9}"
   ctx="$(mktemp -d)"
-  export_source solution "$commit" "$ctx/src" "$SOLUTION_PLATFORM_DIR" "$SOLUTION_SCHEMA_DIR"
-  python3 "$HERE/dap/apply_patches.py" "$ctx/src/$SOLUTION_PLATFORM_DIR"
+  trap 'rm -rf -- "$ctx"' EXIT
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.autocrlf GIT_CONFIG_VALUE_0=false \
+    export_source solution "$commit" "$ctx/src" "$SOLUTION_PLATFORM_DIR" "$SOLUTION_SCHEMA_DIR"
+  # Do not silently downgrade when the solution mirror has not yet received the platform change.
+  if ! grep -q 'parserSignal: AbortSignal' "$ctx/src/$SOLUTION_PLATFORM_DIR/packages/service-knowledge/src/da/services/processing-queue.ts"; then
+    echo "agent-solution $short lacks document parser cancellation. Sync DeepAnalyze into $DA_SOLUTION_BRANCH before building." >&2
+    return 1
+  fi
   docker build -f "$ctx/src/$SOLUTION_PLATFORM_DIR/deploy/knowledge-service.Dockerfile" \
     --label kb-suite.platform-source="agent-solution:$short" \
     -t kb-suite/da-platform-knowledge:"$short" -t kb-suite/da-platform-knowledge:current "$ctx/src/$SOLUTION_PLATFORM_DIR"
@@ -362,8 +395,7 @@ build_dap() {
   docker build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
     --label kb-suite.schema-source="agent-solution:$short" \
     -t kb-suite/dap-postgres:"$short" -t kb-suite/dap-postgres:current "$ctx/pg"
-  rm -rf "$ctx"
-}
+)
 
 up_dap() {
   require_secrets
@@ -463,20 +495,18 @@ case "$cmd" in
     build_ojw
     build_auth
     build_plugin
-    case "${SWARM_TAG:-$swarm_release}" in
-      0.2.*) build_swarm ;;
-      *) build_swarm_dev ;;
-    esac
+    build_swarm
     ;;
   build-plugin) build_plugin ;;
   build-swarm) build_plugin; build_swarm ;;
-  build-swarm-dev) build_plugin; build_swarm_dev ;;
+  build-enterprise) build_enterprise ;;
+  build-swarm-dev) echo 'Personal development builds retired; use ./kbsuite.sh build-enterprise.' >&2; exit 1 ;;
   up)
     require_secrets
     require_trust
     bootstrap
     start_ojw
-    # WeKnora is the default knowledge backend (gateway/backends.yaml); this also (re)starts kb-gateway
+    # The legacy release starts WeKnora and (re)starts kb-gateway here.
     up_weknora
     wait_healthy kb-gateway
     if trust_on; then

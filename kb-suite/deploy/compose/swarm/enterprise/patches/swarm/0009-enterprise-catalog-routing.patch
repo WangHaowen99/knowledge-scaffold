@@ -1,0 +1,73 @@
+diff --git a/jiuwenswarm/server/worker/execution_requests.py b/jiuwenswarm/server/worker/execution_requests.py
+index 4ec35d5..29f629c 100644
+--- a/jiuwenswarm/server/worker/execution_requests.py
++++ b/jiuwenswarm/server/worker/execution_requests.py
+@@ -3958,10 +3958,29 @@ class ExecutionRequests:
+         if request.req_method is None:
+             return False
+         method = request.req_method.value
++        if method in cls._ROUTED_CATALOG_READS:
++            params = request.params if isinstance(request.params, dict) else {}
++            return (
++                str(request.session_id or "").startswith("shared_user_")
++                and not params.get("session_id")
++                and not params.get("project_id")
++            )
+         if method in cls._SESSION_LIFECYCLE_GUARD_SKIP_METHODS:
+             return True
+         return method.startswith(cls._SESSION_LIFECYCLE_GUARD_SKIP_PREFIXES)
+ 
++    # The gateway uses these envelopes for placement only. Keep real task and
++    # project checks, tenant binding and owner checks in the normal pipeline.
++    _ROUTED_CATALOG_READS = frozenset({
++        "agent_templates.list", "agent_templates.show",
++        "agent_templates.file.list", "agent_templates.file.read",
++        "agent_groups.list", "agent_groups.show",
++        "agent_groups.file.list", "agent_groups.file.read",
++        "team.list", "team.quota.get",
++        "mcp.list", "mcp.show", "mcp.sources.providers",
++        "models.list", "locale.get_conf",
++    })
++
+     _SESSION_LIFECYCLE_GUARD_SKIP_METHODS = frozenset({
+         "skills.list",
+         "plugins.list",
+diff --git a/jiuwenswarm/server/runtime/session/lifecycle.py b/jiuwenswarm/server/runtime/session/lifecycle.py
+index c9a47ce..dfaa04b 100644
+--- a/jiuwenswarm/server/runtime/session/lifecycle.py
++++ b/jiuwenswarm/server/runtime/session/lifecycle.py
+@@ -762,6 +762,8 @@ def parse_ids(params: dict, *, delete: bool = False) -> list[str]:
+     if not ids:
+         raise LifecycleError("BAD_REQUEST", "session_ids is required")
+     result = list(dict.fromkeys(validate_id(value) for value in ids))
++    if any(sid.startswith("shared_user_") for sid in result):
++        raise LifecycleError("BAD_REQUEST", "internal route is not a session")
+     if len(result) > 100:
+         raise LifecycleError("BAD_REQUEST", "at most 100 distinct IDs are allowed")
+     return result
+diff --git a/jiuwenswarm/server/runtime/session/session_metadata.py b/jiuwenswarm/server/runtime/session/session_metadata.py
+index 3e93088..0b2dee5 100644
+--- a/jiuwenswarm/server/runtime/session/session_metadata.py
++++ b/jiuwenswarm/server/runtime/session/session_metadata.py
+@@ -491,7 +491,7 @@ def _bump_rebind_gen(session_id: str) -> None:
+ # 会话标题自动生成的截取长度
+ _TITLE_MAX_LEN = 50
+ # Skip internal directories (including .prewarm) and transient probe sessions.
+-_NON_LISTABLE_SESSION_PREFIXES = (".", "health_check_", "heartbeat_")
++_NON_LISTABLE_SESSION_PREFIXES = (".", "health_check_", "heartbeat_", "shared_user_")
+ _DELIVERY_KIND_SERVER_PUSH = "server_push"
+ # user_id 白名单: 仅允许字母数字及 _-, 拒绝路径遍历字符
+ _SAFE_USER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+diff --git a/jiuwenswarm/server/runtime/session/session_archive.py b/jiuwenswarm/server/runtime/session/session_archive.py
+index 26a5714..5cfd468 100644
+--- a/jiuwenswarm/server/runtime/session/session_archive.py
++++ b/jiuwenswarm/server/runtime/session/session_archive.py
+@@ -1418,6 +1418,8 @@ class SessionArchiveService:
+         ``session_paths`` escape guard.  Permission errors propagate —
+         callers must keep this inside their per-item isolation.
+         """
++        if directory.name.startswith("shared_user_"):
++            return False
+         if not directory.is_dir() or directory.is_symlink():
+             return False
+         return directory.resolve().parent == root_resolved

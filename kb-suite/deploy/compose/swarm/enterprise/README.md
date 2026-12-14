@@ -1,12 +1,11 @@
 # Enterprise integration build
 
 This build applies enterprise-specific patches to the native enterprise image.
-It does not modify the upstream Swarm or Python agent-core checkout. The existing
-personal-edition patch chain remains independent.
+It does not modify the upstream Swarm or Python agent-core checkout. All new WorkSwarm development targets this enterprise build.
 
 Build contexts `da-harness` and `lf-harness` point to their corresponding
-directories under `kb-suite/harness`. The native image must contain the exact
-source revisions recorded by the patch baselines. A failed patch application
+directories under `kb-suite/harness`. The native image provides compatible runtime dependencies. The enterprise build
+validates and installs the seven source archives recorded by the patch baselines. A failed patch application
 stops the build instead of deploying a partial migration.
 
 Enterprise hosts must provide a verified tenant in HarnessContext metadata and
@@ -33,24 +32,73 @@ local experts are listed under the user's own experts.
 
 Synthetic regressions for the authenticated composer, native knowledge context
 and quota dispatch are in `tests/` and run against the patched execution image
-with `python -m unittest discover -s tests`. Frontend bridge tests live in the
+with `JIUWENSWARM_EDITION=enterprise python -m unittest discover -s tests`. Frontend bridge tests live in the
 frontend patch; harness tenant and selection tests live with `da-harness`.
+
+## 一键启动企业版（Docker Compose）
+
+在 `kb-suite/deploy/compose` 中执行 `./kbsuite.sh`，等同于 `./kbsuite.sh up`。Windows 可在 Git Bash 中使用 `bash ./kbsuite.sh`。需要 Docker Engine、支持 `up --wait` 的 Compose v2 或更新版本、Bash 和 Python 3.11。脚本同时支持 Docker CLI 插件和独立的 `docker-compose` 命令。
+
+首次使用前准备原生企业部署包及已初始化的环境。脚本不会生成企业身份、租户、管理员、模型配置或知识库凭据。默认从 `$KBS_SECRETS_DIR`（通常为 `~/.config/kb-suite`）读取：
+
+- `enterprise/deploy/compose.yaml`、`enterprise/deploy/enterprise.env` 及该原生 Compose 引用的数据库初始化文件、对象存储配置、管理台模板和管理/身份镜像。
+- `secrets.env`、`keys.env`、`gateway.env`、`weknora.env`、`da-platform.env`；如存在也读取 `deploy.env` 和 `onto.env`。均保留在仓库外。
+- 默认使用本目录两份覆盖模板。已有发行包的 `enterprise/migration/compose.integration.yaml` 和 `enterprise/migration/compose.knowledge.yaml` 会分别优先，便于保留已验收的版本和挂载。
+
+原生包放在其他位置时，在配置目录中创建 `enterprise-start.json`。路径可为绝对路径或相对配置目录的路径。仅当使用独立发布快照时才需要指定 `knowledge_compose`；默认使用当前仓库的知识服务 Compose。
+
+```json
+{"bundle": "enterprise", "knowledge_compose": "release/compose.yaml"}
+```
+
+启动前先检查两份 Compose、挂载和网络对应关系。Python 预检只输出缺少的标准构建项，`kbsuite.sh` 按固定清单执行已有构建命令（包括 OJW、平台知识管线、DA、LF、知识网关、企业执行和前端），这要求下方的构建工具及源码访问条件。构建失败或复查仍缺少标准镜像或必需的 DA 挂载文件时，停止启动。定制发行标签由部署包或镜像仓提供。启动时分别建立两个项目的默认网络，依次启动管理基础服务、三类知识后端及适配器、知识网关和引擎、执行和用户入口。不会启动历史单容器 Swarm 或 edge。
+
+单实例直连部署的企业版清单共 10 项：`postgres`、`redis`、`minio`（S3 兼容存储）、`identity`、`manager`、`manager-web`、`agentserver`、`gateway`、`web-server`、`user-web`。对应原生 `AGENT_RUNTIME_DEPLOY_MODE=off`，网关直连预启动的单个 AgentServer，不启动独立的 Runtime；当前部署包另设 `SANDBOX_TYPE=off`，未启用沙箱。集成层另启 14 项知识和引擎服务。切换原生多实例或沙箱模式需要额外部署对应服务并配置路由或隔离环境。
+
+脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，默认 240。重复启动复用容器及卷，适于恢复已停止服务；镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
+
+任务栏配置仅查询用户有权访问的“我的专家”目录，同时检查 DA 健康，不等待在线市场。仅在已安装、提供方匹配且健康时显示 DeepAnalyze；每次按当前用户重新授权，不共享安装状态。
 
 ## 从干净的原生版本构建
 
-在 knowledge-scaffold 仓根目录运行下列 Bash 命令。需要 Git、Python 3、Node.js 22、npm 和支持命名构建上下文的 Docker Buildx。设置 `SWARM_SRC` 指向原生 jiuwenswarm 本地仓库，`WEB_CHECKOUT` 指向一个待创建的临时目录。三个原生源码基线分别记录在 `patches/{swarm,agent-core,agent-gateway}/BASE`。提供的企业 execution 基础镜像需要包含这三个版本的源码及其运行依赖，用户 Web 基础镜像需要包含对应的企业 nginx 配置。
+在 knowledge-scaffold 仓根目录运行。需要 Bash、Git、支持 `tarfile` 数据过滤的 Python（3.11.4+）、Node.js 22、npm 和支持命名构建上下文的 Docker Buildx。原生基础镜像提供相容的运行依赖和企业 nginx 配置。
+
+当前稳定组合为 JiuwenSwarm 0.2.10 对应的七个精确提交。执行镜像和用户 Web 共享同一个 Swarm 归档。运行依赖跟随这个版本的 pyproject.toml；只更新分支不会改变构建结果。
+
+| 仓库 | 提交（短号） | 构建范围 |
+| --- | --- | --- |
+| jiuwenswarm | 2ae60efa7 | 后端 9 份、前端 6 份补丁 |
+| agent-core | 388467b6c | Python Core，2 份补丁 |
+| agent-gateway | d9017d009 | 网关，6 份补丁，含模型目录 |
+| agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
+| agent-protocol | 151460040 | openjiuwen-e2a |
+| agent-memory | 2e7309eed | 记忆库 |
+| computer-use | c0e29a0fa | 电脑操作库 |
+
+前三仓完整提交号见 `patches/{swarm,agent-core,agent-gateway}/BASE`，另四仓见 `dependencies/<仓库>/BASE`。知识库插件用集成仓源代码，另有 3 份补丁。企业管理服务、身份中心和管理前端是外部部署的独立镜像，不由此脚本重新构建。升级时单独验证它们与该执行镜像的兼容性。
+
+**日常开发**：在 `kb-suite/deploy/compose` 下运行 `./kbsuite.sh build-enterprise`，生成 `workswarm-enterprise/execution:local` 和 `workswarm-enterprise/user-web:local`。可通过 `ENTERPRISE_TAG` 指定其他标签。该命令只构建，按下方步骤在企业 Compose 中更换镜像。无参数启动会复用已有容器；新构建镜像需要在部署配置中选择对应标签并重建相关服务。
+
+`prepare_sources.sh` 从远程或 Git 缓存按完整提交号导出；镜像仓可用 `SWARM_URL`、`AGENT_CORE_URL`、`AGENT_GATEWAY_URL`、`AGENT_RUNTIME_URL`、`AGENT_PROTOCOL_URL`、`AGENT_MEMORY_URL`、`COMPUTER_USE_URL` 指定，`KBS_SOURCE_CACHE` 指定缓存。分支只用于寻找提交。提交缺失、归档提交号错误、Swarm 依赖声明不一致或补丁失败都会停止构建。
+
+仅接受 `git archive --format=tar` 输出的未压缩源码包。每包及其展开内容分别不超过 512 MiB，单个文件不超过 64 MiB，最多 50,000 个条目。解包前校验提交号、相对路径和条目类型，仅允许目录与普通文件。
+
+以下是分步构建方式：
 
 ```bash
 set -eu
-: "${SWARM_SRC:?set native source path}" "${WEB_CHECKOUT:?set new checkout path}"
 integration=kb-suite/deploy/compose/swarm/enterprise
-python "$integration/build_frontend.py" --source "$SWARM_SRC" --checkout "$WEB_CHECKOUT"
+build_root="$(mktemp -d)"
+archives="$build_root/sources"
+WEB_CHECKOUT="$build_root/web"
+bash "$integration/prepare_sources.sh" "$archives"
+python "$integration/build_frontend.py" --archives "$archives" --checkout "$WEB_CHECKOUT"
 web_dist="$WEB_CHECKOUT/jiuwenswarm/channels/web/frontend/dist"
 docker buildx build --load -f "$integration/Dockerfile.user-web" \
   --build-context "frontend-dist=$web_dist" -t workswarm-enterprise/user-web:local "$integration"
 ```
 
-构建脚本从指定提交创建独立 checkout，依次应用 Swarm 后端补丁和所有前端补丁。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
+前端脚本在新目录解压 Swarm 源码包，依次应用后端补丁中的扩展资源和所有前端补丁。单独验证前端时也可用 `--source "$SWARM_SRC"` 替代 `--archives "$archives"`，从本地原生 Git 仓库取得同一个固定提交。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
 
 打包执行镜像前构建知识库管理页面。插件命名上下文包含 `kb-manager/`。
 
@@ -61,6 +109,7 @@ docker buildx build --load -f "$integration/Dockerfile.user-web" \
   npm run build
 )
 docker buildx build --load -f "$integration/Dockerfile.execution" \
+  --build-context "enterprise-sources=$archives" \
   --build-context da-harness=kb-suite/harness/da-harness \
   --build-context lf-harness=kb-suite/harness/lf-harness \
   --build-context application-plugins=kb-suite/swarm-kb-plugin/plugin \
@@ -74,6 +123,26 @@ docker buildx build --load -f "$integration/Dockerfile.knowledge" \
 执行镜像依次安装两个 harness，应用 agent-core、Swarm、agent-gateway 补丁，再拷贝并修补知识插件。使用其他同基线的原生镜像标签时，构建执行服务或用户端时传入 `--build-arg NATIVE_IMAGE=...`。知识网关用 `--build-arg BASE_IMAGE=...` 指定相容的 kb-gateway 基础镜像。Loop Forest 的 Java 服务从 `kb-suite/service/lf-service` 随 [现有构建脚本](../../lf/build.sh) 打包，需复用与 DeepAnalyze 相同的 agent-solution 依赖版本。
 
 部署时让企业版 `web-server`、`agentserver` 和 `gateway` 使用同一个新执行镜像，`user-web` 使用新用户端镜像，知识网关和 Loop Forest 使用对应的新镜像。沿用企业版 Identity、Manager、已授权的 Agent、数据库和对象存储。运行时注入委托密钥、模型和连接配置。若宿主从持久化 profile 加载插件，升级时需同步 `/opt/enterprise-plugins` 中的 kb-manager 到实际加载目录，并移除该目录中旧的 da-analyst 插件程序。必须分别检查执行服务与网关的持久化 profile；它们可能挂载不同的数据卷。仅更新镜像无法清理这些目录。更新后重启插件宿主，核验 `/api/application-plugins` 的菜单声明中不再包含旧插件，再用企业用户授权上下文验证知识库列表和任务入口。
+
+## 定期升级补丁基线
+
+建议每月集中评估一次上游变化；有紧急修复时提前评估。普通部署沿用 `BASE`，不自动更新补丁。企业管理镜像、Java 引擎和 OJW 等可独立升级，仍需验证它们与固定源码的接口兼容性。
+
+1. 在独立分支选择候选提交，按 Swarm 依赖声明成套更新七份 `BASE`，重新生成源码包。`kbsuite.sh build-dap` 另行拉取 agent-solution 所选分支最新提交，直接使用包含解析取消功能的平台源码，不参与这里的版本锁定。不要直接改已部署的源码目录。
+2. 重新执行上述前端和执行镜像构建。冲突只在集成仓补丁中解决；若上游已提供同等行为，删除重复补丁并保留相应验证。当前稳定版仍需要网关 0005 补丁来处理企业模型目录。
+3. 按以下命令验证执行镜像（需要设置企业版标识，否则团队配额请求会被拒绝）。在测试环境验收实际登录、模型列表、两种引擎问答及知识库选择。将 `BASE` 和配套补丁一起评审。只在验证通过后更换镜像，保留上一版配置和镜像以便回退。
+
+```bash
+docker run --rm --network none --entrypoint python \
+  -e JIUWENSWARM_EDITION=enterprise -v "$PWD/$integration/tests:/test-suite:ro" \
+  workswarm-enterprise/execution:local -B -m pytest -p no:cacheprovider -q /test-suite
+```
+
+## 企业目录查询与任务隔离
+
+网关为不带任务号的目录请求复用每用户的 `shared_user_` 路由。该编号只负责服务调度，不是任务。执行端补丁 0009 仅对列出的只读目录查询、且没有显式任务或项目的共享路由免查任务状态。原有身份、租户和所有权检查仍然执行。真实会话、项目和写操作沿用原先的状态检查。活动及归档任务列表过滤内部编号；网关补丁 0006 和执行端同时拒绝以内部编号为目标的删除、归档与恢复。
+
+升级时无需清除已存在的内部路由删除标记。回归验收应保留标记，分别检查专家、团队与配额、连接器源、技能、插件以及新建任务的引擎配置，并确认删除的真实任务仍不可继续对话。
 
 ## 迁移既有知识库归属
 

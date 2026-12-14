@@ -62,7 +62,7 @@
          if (
 --- /dev/null
 +++ b/jiuwenswarm/channels/web/enterprise_kb_suite.py
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,145 @@
 +"""Authenticated enterprise composer access to knowledge services.
 +
 +The user backend verifies the platform session and selected Agent before calling
@@ -70,6 +70,7 @@
 +"""
 +from __future__ import annotations
 +
++import asyncio
 +import json
 +import os
 +import re
@@ -140,22 +141,37 @@
 +    return {"status": response.status_code, "body": data, "headers": {}}
 +
 +
++async def _da_health(endpoint: str) -> bool:
++    try:
++        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
++            health = await client.get(endpoint.rstrip("/") + "/health")
++            return health.is_success
++    except httpx.HTTPError:
++        return False
++
++
++async def _da_status(request, target, gateway_call):
++    endpoint = os.getenv("DA_BASE_URL", "").strip()
++    if not endpoint:
++        return {}, False
++    # 'mine' keeps the native user/package authorization but skips remote Hub
++    # discovery. Never cache the caller's installation state across users.
++    templates, healthy = await asyncio.gather(
++        gateway_call(request, target, "GET", "/api/v1/agent-templates?filter=mine"),
++        _da_health(endpoint),
++    )
++    installed = (templates.get("data") or {}).get("templates") or []
++    package = next((item for item in installed if item.get("id") == "deepanalyze"), {})
++    available = (healthy and bool(package.get("installed")) and
++                 (package.get("runtime") or {}).get("provider_name") == "deepanalyze")
++    return package, available
++
++
 +def register(console, authorize, gateway_call):
 +    @console.get("/kb-suite/settings")
 +    async def settings(request: Request, agents_only: bool = False):
-+        routing, context, target = await authorize(request)
-+        templates = await gateway_call(request, target, "GET", "/api/v1/agent-templates")
-+        installed = (templates.get("data") or {}).get("templates") or []
-+        package = next((item for item in installed if item.get("id") == "deepanalyze"), {})
-+        available = bool(package.get("installed") and os.getenv("DA_BASE_URL") and
-+                         (package.get("runtime") or {}).get("provider_name") == "deepanalyze")
-+        if available:
-+            try:
-+                async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
-+                    health = await client.get(os.environ["DA_BASE_URL"].rstrip("/") + "/health")
-+                    available = health.is_success
-+            except httpx.HTTPError:
-+                available = False
++        routing, _, target = await authorize(request)
++        package, available = await _da_status(request, target, gateway_call)
 +        agents = [{"id": agent_id, "name": name, "description": "本体服务",
 +                   "version": "", "available": False, "enabled": False, "status": "暂未启用"}
 +                  for agent_id, name in (("kb-modeling", "建模"), ("kb-consumer", "消费"))]

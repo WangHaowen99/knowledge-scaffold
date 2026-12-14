@@ -39,8 +39,8 @@
 - `deepanalyze_harness/config.py`、`trust.py`、`harness.py`：策略、用户委托、交互及产物反馈。
 - `deepanalyze_harness/full_content.py`：受控长内容附件，工具文本保存为 TXT，计划保存为归一化 JSON。
 - `../../deploy/compose/compose.yaml`：把策略和大小变量传入 Swarm；开启登录时默认要求用户委托。
-- `../../deploy/compose/swarm/patches/agent-core/0007-external-usage-visibility.patch`：用量、SYSTEM 通知和长计划投影。
-- `../../deploy/compose/swarm/patches/0017-external-harness-reliability.patch`：计划持久化、通知显示/历史恢复和用量展示适配。
+- 旧开发版的用量、SYSTEM 通知、计划投影和恢复验证仅作历史记录。
+- 当前补丁以 [企业版目录](../../deploy/compose/swarm/enterprise/README.md) 为准。
 
 附件最多每轮 20 个，合计字节数受 max_file_bytes 限制；不能保存时有通知。文件不覆盖现有同名文件；取消和失败会清理临时文件。完整内容只保留已经由引擎发给本任务的结果，不扩大用户权限或检索范围。
 
@@ -48,8 +48,8 @@
 
 ## 使用与部署
 
-1. 在部署目录执行 `./kbsuite.sh build-swarm-dev`，自动按原基线应用新增补丁并安装更新后的 DA/LF Harness。
-2. 保留原部署的项目名、密钥目录和工作区卷配置，以 `SWARM_TAG=dev` 重新创建 Swarm 服务。实际部署尚未由本轮执行。
+1. 在部署目录执行 `./kbsuite.sh build-enterprise`。
+2. 按企业版部署文档替换执行和用户端镜像，重新验证任务流程。
 3. 验收计划刷新恢复、长结果附件和用量显示时，从“任务”入口直接选择 DeepAnalyze 引擎，走主任务外部引擎路径。无需创建新的“知识求索”任务。
 4. 使用包含 DeepAnalyze 成员的专家团时，可分别验证成员的逐题交互、配置及拒绝通知；本轮不将成员计划刷新恢复和附件下载卡列为已完成。
 5. 常规任务的反馈与逐题交互自动生效；知识库依赖策略可在 Provider 配置设置 `require_kb_scope=true`，或部署设置 `DA_REQUIRE_KB_SCOPE=true`。LF 对应使用 LF 前缀。

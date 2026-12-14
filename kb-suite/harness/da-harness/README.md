@@ -127,7 +127,7 @@ The file limit also accepts `DA_MAX_FILE_BYTES` (or `LF_MAX_FILE_BYTES`), with h
 In the Swarm image, which has openjiuwen installed:
 
 ```bash
-docker run --rm --entrypoint sh -v "$PWD/harness/da-harness:/src:ro" -e PYTHONPATH=/src kb-suite/swarm:dev -c \
+docker run --rm --entrypoint sh -v "$PWD/harness/da-harness:/src:ro" -e PYTHONPATH=/src workswarm-enterprise/execution:local -c \
   "pip install -q pytest pytest-asyncio && cd /tmp && python -m pytest -q -p no:cacheprovider -o asyncio_mode=auto /src/tests"
 ```
 

@@ -1,11 +1,11 @@
 # Swarm as the entry of the permission e2e stack: login (kb-auth, checked at the e2e auth-server), the edge,
-# the patched development Swarm with the knowledge plugins, and optionally DA (profile da). kb-gateway takes
+# an existing trust-compatible Swarm with the knowledge plugins, and optionally DA (profile da). kb-gateway takes
 # Swarm's delegation tokens (KBGW_TRUST_MODE=required) and hands their user to authz.
 #
 #   docker compose --env-file ~/.config/ks-authz/e2e.env --env-file ~/.config/ks-authz/llm.env \
 #     -f compose.yaml -f compose.swarm.yaml up -d kb-gateway kb-auth swarm edge
 #
-# Needs kb-suite/swarm:dev (kbsuite.sh build-swarm-dev) and the plugin pages it stages in E2E_PLUGINS_DIR;
+# Set E2E_SWARM_IMAGE to a compatible standalone image and stage plugin pages in E2E_PLUGINS_DIR;
 # profile da also needs kb-suite/deepanalyze-java and da/build/knowledge-service.json (kbsuite.sh build-da).
 # The model gateway (KBS_LLM_BASE_URL, KBS_LLM_API_KEY) comes from an env file outside the repository.
 
@@ -34,7 +34,7 @@ services:
     networks: [default, permissions]
 
   swarm:
-    image: kb-suite/swarm:${SWARM_TAG:-dev}
+    image: ${E2E_SWARM_IMAGE:?set E2E_SWARM_IMAGE to a compatible standalone image}
     mem_limit: ${E2E_SWARM_MEM:-1200m}
     environment:
       FRONTEND_HOST: 0.0.0.0
@@ -59,7 +59,6 @@ services:
       JIUWENSWARM_TRUST_ISSUER: swarm
       JIUWENSWARM_TRUST_PUBLIC_URL: http://swarm:5173
       JIUWENSWARM_TRUST_DELEGATED_CONNECTORS: kb-service=kb-gateway
-      SWARM_HOME_SUFFIX: -dev
     volumes:
       - swarm-home:/root/.jiuwenswarm
       - ${E2E_PLUGINS_DIR:?set E2E_PLUGINS_DIR}/kb-manager:/root/.jiuwenswarm/application_plugins/kb-manager:ro

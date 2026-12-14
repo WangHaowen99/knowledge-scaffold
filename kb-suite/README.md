@@ -21,7 +21,7 @@
   - `da-harness/`：把 DeepAnalyze-Java 包成 harness provider（入口点 `deepanalyze`）
   - `lf-harness/`：Loop Forest 的 harness provider（入口点 `loopforest`）
 - `swarm-kb-plugin/`：JiuwenSwarm「知识库」管理插件；DeepAnalyze 问答通过任务入口使用
-- `deploy/compose/`：Docker Compose 部署清单和构建脚本，说明见其中的 `README.md`；`swarm/patches/` 是开发版 Swarm 的可信层补丁；profile `onto`（`onto/`）部署本体包智能体和它们驱动的建模、消费、评测栈
+- `deploy/compose/`：Docker Compose 部署清单和构建脚本，说明见其中的 `README.md`；[企业版开发](deploy/compose/swarm/enterprise/README.md)统一使用 `build-enterprise` 和七仓固定基线；profile `onto`（`onto/`）部署本体包智能体和它们驱动的建模、消费、评测栈
 
 知识库页左栏是目录树（知识库为根，选中的知识库展开成文件夹树），首页显示文档到分块、生成问题、Wiki 页的数字和各状态的文件数，文件夹页列出这一层的文件，筛选时包括子文件夹。右上角的「上传」把文件、文件夹（保留相对目录）、网页或文本放进当前文件夹，旁边的检索框做检索测试，并在目录树上标出命中所在的文件夹。页面的完整说明见 `swarm-kb-plugin/README.md`。
 

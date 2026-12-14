@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build DA-java from the three development branches (see DA deploy-dev/README):
 # agent-core-java@develop, agent-runtime-java@develop, agent-solution@common, each fetched from its
-# remote repository (../sources.sh: URL, branch and pinned commit per source; no local clone).
+# remote repository (../sources.sh: agent-solution follows its branch; no local clone).
 # Output: image kb-suite/deepanalyze-java:<solution commit> (+ :current) and
 # deploy/compose/da/build/knowledge-service.json. DA_IMAGE_TAG names the second tag instead of
 # :current (the tag compose deploys by default), for a build a test stack tries first.

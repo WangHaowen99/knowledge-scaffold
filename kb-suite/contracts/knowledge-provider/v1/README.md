@@ -386,7 +386,7 @@ v1.1 只新增可选能力和 capabilities 字段，`contract` 仍是 `knowledge
 - `PUT /v1/mineru`：采用 gateway 交来的设置，保存在后端自己那里（重启后仍然有效），从下一次解析起生效。不合规时回 400。响应同 GET。
 - `POST /v1/mineru/test`，请求体 `{"api_url": "…"}` → `{"available", "version", "message"}`：只测试，不保存。MinerU 4.x（只有 `/v1` 接口）在 `message` 里说明不支持。
 
-WeKnora 适配器直接用 MinerU 识别上传的图片，PDF 和 Office 文件沿用 WeKnora 的 MinerU 引擎规则。DA 知识管线（平台）及 OJW-Knora 按各自的解析流程使用 MinerU。
+WeKnora 适配器直接用 MinerU 识别上传的图片，PDF 和 Office 文件沿用 WeKnora 的 MinerU 引擎规则。DA 知识管线及 OJW-Knora 按各自的解析流程使用 MinerU。
 
 gateway 给知识库页的接口（`manage` 权限）：
 
@@ -426,7 +426,7 @@ gateway 给知识库页的接口（`manage` 权限，修改要管理员）：
 
 WeKnora 适配器复用同一组解析器，把提取的 Markdown 交给 WeKnora 分块和索引。文档 ID 关联适配器数据卷中的原件，列表、搜索结果和原件下载使用原文件名。WeKnora 对这类文档执行重新解析时，会重新索引上次提取的正文。要改用新的解析模型提取正文，需要重新上传原件。
 
-DA 知识管线（平台）的适配服务把设置写进平台数据库：`settings.providers` 里加一个模型服务（`kb-suite-asr` / `kb-suite-video`，带 `"source": "kb-suite"`），把 `audio_transcribe` / `video_understand` 角色指向它；语音转写另把 `module_states` 里 `asr` 一行的 `mode` 设为 `remote`（关闭时为 `disabled`）。语音转写开启时它声明音频和视频文件类型，只开视频理解时只声明视频。
+DA 知识管线的适配服务把设置写进平台数据库：`settings.providers` 里加一个模型服务（`kb-suite-asr` / `kb-suite-video`，带 `"source": "kb-suite"`），把 `audio_transcribe` / `video_understand` 角色指向它；语音转写另把 `module_states` 里 `asr` 一行的 `mode` 设为 `remote`（关闭时为 `disabled`）。语音转写开启时它声明音频和视频文件类型，只开视频理解时只声明视频。
 ## Gateway 会话知识库选择
 
 此接口由 kb-gateway 提供，不要求三个知识后端实现，也不依赖本体服务。

@@ -62,6 +62,36 @@ class ComposerSecurity(unittest.TestCase):
             self.assertFalse(agents[name]["available"])
         self.assertFalse(agents["deepanalyze"]["enabled"])
 
+    def test_switcher_uses_user_catalog_and_requires_live_installed_provider(self):
+        client, gateway = self.client()
+        path = "/api/v1/user-console/kb-suite/settings?agents_only=true"
+        package = {"id": "deepanalyze", "runtime": {"provider_name": "deepanalyze"}, "installed": True}
+        gateway.return_value = {"ok": True, "data": {"templates": [package]}}
+        with (
+            patch.dict(suite.os.environ, {"DA_BASE_URL": "http://example.org"}),
+            patch.object(suite, "_da_health", AsyncMock(return_value=True)) as health,
+            patch.object(suite, "knowledge", AsyncMock()) as knowledge,
+        ):
+            def enabled():
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200)
+                return next(a["enabled"] for a in response.json()["agents"] if a["id"] == "deepanalyze")
+
+            self.assertTrue(enabled())
+            self.assertEqual(gateway.await_args.args[-1], "/api/v1/agent-templates?filter=mine")
+            package["installed"] = False
+            self.assertFalse(enabled())
+            package["installed"] = True
+            health.return_value = False
+            self.assertFalse(enabled())
+            health.return_value = True
+            package["runtime"]["provider_name"] = "other"
+            self.assertFalse(enabled())
+            knowledge.assert_not_awaited()
+            denied, unused_gateway = self.client(denied=True)
+            self.assertEqual(denied.get(path).status_code, 403)
+            unused_gateway.assert_not_awaited()
+
     def test_session_gate_and_namespaced_delegation(self):
         client, gateway = self.client()
         with patch.object(suite, "knowledge", AsyncMock(return_value={"status": 200, "body": {"kbs": []}})) as call:
