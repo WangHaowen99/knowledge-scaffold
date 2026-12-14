@@ -4,7 +4,9 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
+import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ResultMessage,
@@ -16,13 +18,15 @@ from claude_agent_sdk import (
 from app import config
 from app.services.agent_sessions import _is_visible_chat_event
 from app.services.engines import claude as claude_engine
-from app.services.engines.base import EngineContext, FRIENDLY_ERROR
+from app.services.engines.base import CONFIG_ERROR, EngineContext, FRIENDLY_ERROR, PERSONAL_CONFIG_ERROR
 from app.services.engines.claude import (
     ClaudeEngine,
     _normalize_task_event,
     context_limits,
     normalize_message,
 )
+from tests.test_commands_api import api, wait
+from tests.test_session_pool import ScriptedClient
 
 
 class FakeClient:
@@ -140,6 +144,73 @@ def test_assistant_structured_error_is_classified(tmp_path):
 
     assert "模型网关未配置" in events[0]["blocks"][0]["text"]
     assert logged == [("assistant_error", text)]
+
+
+def test_auth_retry_stops_before_final_result_and_retries_command_once(api, monkeypatch):
+    from app.services import agent_sessions, personal_model_settings
+
+    client, manager, project_id, _ = api
+    first, second = ScriptedClient(None), ScriptedClient(None)
+    clients = iter((first, second))
+    monkeypatch.setattr(manager, "_engine_class_for", lambda project_id: ClaudeEngine)
+    monkeypatch.setattr(ClaudeEngine, "_create_client", lambda self, options: next(clients))
+    monkeypatch.setattr(claude_engine, "_mark_workspace_trusted", lambda cwd: None)
+    monkeypatch.setattr(personal_model_settings, "model_owner", lambda *args: "operator_a")
+    monkeypatch.setattr(personal_model_settings, "resolve", lambda *args: {
+        "base_url": "", "model": "synthetic-model", "api_key": "your-api-key-here",
+    })
+    base = f"/api/v1/projects/{project_id}"
+    response = client.post(f"{base}/commands", json={
+        "command": "/ontology-research", "text": "仅基于本地文档", "origin": {"page": "wb-l2", "label": "资料分析"},
+    })
+    assert response.status_code == 202
+    conversation = f"{base}/conversations/{response.json()['conversation_id']}"
+    original = wait(lambda: first.queries)[0]
+    assert original.startswith("/ontology-research") and "仅基于本地文档" in original
+    retry = SystemMessage(subtype="api_retry", data={"error_status": 401, "error": "authentication_failed", "attempt": 1})
+    client.portal.call(first.inbox.put, retry)
+    wait(lambda: manager.get(project_id).state == "error" and manager.active_count() == 0, timeout=2)
+    assert first.interrupted and not first.connected
+    items = client.get(f"{conversation}/messages").json()["items"]
+    errors = [item["data"] for item in items if item["type"] == "session.error"]
+    assert len(errors) == 1 and errors[0]["message"] == PERSONAL_CONFIG_ERROR and errors[0]["retryable"]
+    assert agent_sessions.usage_summary(project_id)["calls"] == 0
+
+    monkeypatch.setattr(personal_model_settings, "model_owner", lambda *args: "")
+    assert client.post(f"{conversation}/retry", json={}).status_code == 202
+    assert client.post(f"{conversation}/retry", json={}).status_code == 409
+    assert wait(lambda: second.queries) == [original]
+    assert manager.get(project_id).model_owner == ""
+    client.portal.call(second.inbox.put, result())
+    wait(lambda: manager.get(project_id).state == "idle")
+    items = client.get(f"{conversation}/messages").json()["items"]
+    assert [item["data"] for item in items if item["type"] == "session.error"] == errors
+    assert agent_sessions.usage_summary(project_id)["calls"] == 1
+
+
+@pytest.mark.parametrize("data", [{"error_status": 401}, {"error": "authentication_failed"}])
+def test_auth_retry_stops_even_if_interrupt_fails(tmp_path, data):
+    retry = SystemMessage(subtype="api_retry", data=data)
+    engine = make_engine(tmp_path, [retry, assistant("synthetic late response"), result(True)], [])
+    interrupt = AsyncMock(side_effect=TimeoutError)
+    process = Mock()
+    engine.client = SimpleNamespace(
+        receive_messages=engine.client.receive_messages,
+        interrupt=interrupt,
+        _transport=SimpleNamespace(_process=process),
+    )
+    assert collect(engine) == [{"type": "_engine_end", "reason": "error", "error": CONFIG_ERROR}]
+    interrupt.assert_awaited_once_with()
+    process.terminate.assert_called_once_with()
+    assert engine.client is None
+
+
+@pytest.mark.parametrize("status", [None, 429, 503])
+def test_transient_api_retry_allows_success(tmp_path, status):
+    retry = SystemMessage(subtype="api_retry", data={"error_status": status})
+    events = collect(make_engine(tmp_path, [retry, assistant("synthetic answer"), result()], []))
+    assert [event["type"] for event in events] == ["assistant_message", "result"]
+    assert events[-1]["is_error"] is False
 
 
 def test_failed_result_replaces_even_without_keyword(tmp_path):
