@@ -1,6 +1,12 @@
 # Docker Compose 部署（kb-suite）
 
-**开发入口：** 在本目录运行 `./kbsuite.sh build-enterprise`，按[企业版固定基线](swarm/enterprise/README.md)构建执行镜像和用户端镜像。新功能与补丁统一在企业版开发。下方 `build`、`up` 仅维护既有单容器发布版，不能直接代替企业 Compose。
+**企业版一键启动**：准备好[原生企业部署包和环境配置](swarm/enterprise/README.md#一键启动企业版docker-compose)后，在本目录运行 `./kbsuite.sh`。脚本按依赖顺序启动企业管理台、用户端、DA 与 LF 引擎、WeKnora、DA 知识管线和 OJW，检查就绪后打印访问地址。重复运行可恢复停止的服务。
+
+使用 `./kbsuite.sh status` 查看状态，`./kbsuite.sh stop` 停止并保留数据。缺配置会直接说明原因。`./kbsuite.sh build-enterprise` 只构建固定基线的企业执行和用户端镜像。
+
+## 旧单容器发布版兼容说明
+
+下文的单容器操作只适用于旧发布环境，须显式设置 `export KBS_EDITION=release`。原来的个人开发版已撤下。
 
 本机入口为 `http://localhost:5199`。知识库管理从「知识库」进入，问答从「任务」进入。
 
@@ -81,7 +87,7 @@ export PATH=/usr/bin:$PATH      # 让 docker 指向 /usr/bin/docker（Docker Des
 ./kbsuite.sh build-lf         # 只构建 Loop Forest 服务（要先 build-da，见下）
 ./kbsuite.sh build-dap        # 平台知识服务和它的数据库镜像（见下）
 ./kbsuite.sh                  # 启动 WorkSwarm、WeKnora 和 OJW；缺少 OJW 镜像时自动构建
-./kbsuite.sh up               # 与无参数启动相同；第一次生成 keys.env；有 DA 镜像时一并启动 da-engine
+./kbsuite.sh up               # 旧发布版首次生成 keys.env；有 DA 镜像时一并启动 da-engine
 ./kbsuite.sh status | logs <服务> | restart <服务> | down
 ```
 

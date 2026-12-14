@@ -131,6 +131,7 @@ def startup(tmp_path):
         "KBS_SOURCE_CACHE": (tmp_path / "source-cache").as_posix(),
         "KBS_PROJECT": "synthetic-startup",
         "KBS_TRUST_MODE": "off",
+        "KBS_EDITION": "release",
         "TEST_TRACE": trace.as_posix(),
         "TEST_BUILT": (tmp_path / "image-built").as_posix(),
         "TEST_SOURCE": source.as_posix(),
@@ -165,7 +166,7 @@ def command_position(calls, *parts):
 
 
 @pytest.mark.parametrize("arguments", [(), ("up",)], ids=["no-arguments", "explicit-up"])
-def test_default_startup_runs_ojw_before_swarm(startup, arguments):
+def test_release_startup_runs_ojw_before_swarm(startup, arguments):
     result, calls = startup(*arguments)
     assert result.returncode == 0, result.stderr
     ojw = command_position(calls, "compose", "up", "ojw-knora")

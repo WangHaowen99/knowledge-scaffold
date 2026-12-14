@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Manage the kb-suite stack with Docker Compose.
 #
-#   ./kbsuite.sh            start WorkSwarm with WeKnora and OJW-Knora; build missing OJW images automatically
+#   ./kbsuite.sh            start the enterprise platform, engines and all three knowledge backends
 #   ./kbsuite.sh build      build kb-gateway + adapters, OJW-Knora, plugin frontend and Swarm (default release 0.2.8)
 #   ./kbsuite.sh build-plugin      plugin pages only (frontend/dist, picked up on the next swarm restart)
 #   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
@@ -14,7 +14,7 @@
 #                                  password without echo; admin also makes the user kb-admin and swarm-admin
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh build-ojw         OJW-Knora from OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) and its adapter
-#   ./kbsuite.sh up         same as no arguments; bootstraps keys on first run
+#   ./kbsuite.sh up         same as no arguments; waits for both enterprise consoles
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
 #   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
 #   ./kbsuite.sh up-ojw            start only the OJW backend; build its missing images automatically
@@ -24,7 +24,8 @@
 #   ./kbsuite.sh bootstrap-onto    write onto.env and onto-federation.json (up-onto does it too; needs the ks-auth image)
 #   ./kbsuite.sh up-onto           start profile onto next to the running stack (after up)
 #   ./kbsuite.sh seed-onto         demo databases, the demo package and the demo connectors (sets KBS_ONTO_DEMO=on)
-#   ./kbsuite.sh status | logs [service] | restart [service] | down
+#   ./kbsuite.sh status | stop | down   enterprise status or non-destructive stop
+#   KBS_EDITION=release ./kbsuite.sh up   legacy single-container release only
 #
 # Development uses the enterprise identity and management services (swarm/enterprise/README.md).
 #
@@ -222,6 +223,24 @@ retire_old_backend() {
 
 cmd="${1:-up}"
 if [ "$#" -gt 0 ]; then shift; fi
+# The native enterprise bundle is separate from the legacy one-container release.
+# Dispatch before reading legacy trust and image settings from deploy.env.
+case "$cmd" in
+  up|status|stop|down|logs|restart)
+    if [ "${KBS_EDITION:-enterprise}" != release ]; then
+      [ "${KBS_EDITION:-enterprise}" = enterprise ] || { echo 'KBS_EDITION must be enterprise or release' >&2; exit 1; }
+      if [ "$cmd" != logs ] && [ "$cmd" != restart ] && [ "$#" -ne 0 ]; then
+        echo "Unexpected argument for $cmd" >&2; exit 1
+      fi
+      python_bin="${PYTHON:-python3}"
+      if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
+        python_bin=python
+      fi
+      [ "$cmd" != down ] || cmd=stop
+      exec "$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR" "$cmd" "$@"
+    fi
+    ;;
+esac
 if [ -z "${SWARM_TAG+x}" ] && [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
   env_export "$KBS_SECRETS_DIR/deploy.env" SWARM_TAG
 fi

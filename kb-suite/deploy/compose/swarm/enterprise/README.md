@@ -35,6 +35,28 @@ and quota dispatch are in `tests/` and run against the patched execution image
 with `JIUWENSWARM_EDITION=enterprise python -m unittest discover -s tests`. Frontend bridge tests live in the
 frontend patch; harness tenant and selection tests live with `da-harness`.
 
+## 一键启动企业版（Docker Compose）
+
+在 `kb-suite/deploy/compose` 中执行 `./kbsuite.sh`，等同于 `./kbsuite.sh up`。Windows 可在 Git Bash 中使用 `bash ./kbsuite.sh`。需要 Docker Engine、支持 `up --wait` 的 Compose v2 或更新版本、Bash 和 Python 3.11。脚本同时支持 Docker CLI 插件和独立的 `docker-compose` 命令。
+
+首次使用前准备原生企业部署包及已初始化的环境。脚本不会生成企业身份、租户、管理员、模型配置或知识库凭据。默认从 `$KBS_SECRETS_DIR`（通常为 `~/.config/kb-suite`）读取：
+
+- `enterprise/deploy/compose.yaml`、`enterprise/deploy/enterprise.env` 及该原生 Compose 引用的数据库初始化文件、对象存储配置、管理台模板和管理/身份镜像。
+- `secrets.env`、`keys.env`、`gateway.env`、`weknora.env`、`da-platform.env`；如存在也读取 `deploy.env` 和 `onto.env`。均保留在仓库外。
+- 默认使用本目录两份覆盖模板。已有发行包的 `enterprise/migration/compose.integration.yaml` 和 `enterprise/migration/compose.knowledge.yaml` 会分别优先，便于保留已验收的版本和挂载。
+
+原生包放在其他位置时，在配置目录中创建 `enterprise-start.json`。路径可为绝对路径或相对配置目录的路径。仅当使用独立发布快照时才需要指定 `knowledge_compose`；默认使用当前仓库的知识服务 Compose。
+
+```json
+{"bundle": "enterprise", "knowledge_compose": "release/compose.yaml"}
+```
+
+启动前先检查两份 Compose、挂载和网络对应关系。缺少标准镜像时按需执行已有构建命令（包括 OJW、平台知识管线、DA、LF、知识网关、企业执行和前端），这要求下方的构建工具及源码访问条件。定制发行标签由部署包或镜像仓提供。启动时分别建立两个项目的默认网络，依次启动管理基础服务、三类知识后端及适配器、知识网关和引擎、执行和用户入口。不会启动历史单容器 Swarm 或 edge。
+
+脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，默认 240。重复启动复用容器及卷，适于恢复已停止服务；镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
+
+任务栏配置仅查询用户有权访问的“我的专家”目录，同时检查 DA 健康，不等待在线市场。仅在已安装、提供方匹配且健康时显示 DeepAnalyze；每次按当前用户重新授权，不共享安装状态。
+
 ## 从干净的原生版本构建
 
 在 knowledge-scaffold 仓根目录运行。需要 Bash、Git、支持 `tarfile` 数据过滤的 Python（3.11.4+）、Node.js 22、npm 和支持命名构建上下文的 Docker Buildx。原生基础镜像提供相容的运行依赖和企业 nginx 配置。
@@ -43,9 +65,9 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | 2ae60efa7 | 后端 8 份、前端 6 份补丁 |
+| jiuwenswarm | 2ae60efa7 | 后端 9 份、前端 6 份补丁 |
 | agent-core | 388467b6c | Python Core，2 份补丁 |
-| agent-gateway | d9017d009 | 网关，5 份补丁，含模型目录 |
+| agent-gateway | d9017d009 | 网关，6 份补丁，含模型目录 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
 | agent-protocol | 151460040 | openjiuwen-e2a |
 | agent-memory | 2e7309eed | 记忆库 |
@@ -53,7 +75,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 前三仓完整提交号见 `patches/{swarm,agent-core,agent-gateway}/BASE`，另四仓见 `dependencies/<仓库>/BASE`。知识库插件用集成仓源代码，另有 3 份补丁。企业管理服务、身份中心和管理前端是外部部署的独立镜像，不由此脚本重新构建。升级时单独验证它们与该执行镜像的兼容性。
 
-**日常开发**：在 `kb-suite/deploy/compose` 下运行 `./kbsuite.sh build-enterprise`，生成 `workswarm-enterprise/execution:local` 和 `workswarm-enterprise/user-web:local`。可通过 `ENTERPRISE_TAG` 指定其他标签。该命令只构建，按下方步骤在企业 Compose 中更换镜像。旧个人开发版补丁和构建配方已撤下，单容器发布版的 `up` 不会启动企业版。
+**日常开发**：在 `kb-suite/deploy/compose` 下运行 `./kbsuite.sh build-enterprise`，生成 `workswarm-enterprise/execution:local` 和 `workswarm-enterprise/user-web:local`。可通过 `ENTERPRISE_TAG` 指定其他标签。该命令只构建，按下方步骤在企业 Compose 中更换镜像。无参数启动会复用已有容器；新构建镜像需要在部署配置中选择对应标签并重建相关服务。
 
 `prepare_sources.sh` 从远程或 Git 缓存按完整提交号导出；镜像仓可用 `SWARM_URL`、`AGENT_CORE_URL`、`AGENT_GATEWAY_URL`、`AGENT_RUNTIME_URL`、`AGENT_PROTOCOL_URL`、`AGENT_MEMORY_URL`、`COMPUTER_USE_URL` 指定，`KBS_SOURCE_CACHE` 指定缓存。分支只用于寻找提交。提交缺失、归档提交号错误、Swarm 依赖声明不一致或补丁失败都会停止构建。
 
