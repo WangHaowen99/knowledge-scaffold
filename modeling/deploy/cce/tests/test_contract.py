@@ -126,6 +126,26 @@ class CceContractTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             JOINT.verified_joint_transition(config, packages, "upgrade-demo", installed)
 
+    def test_joint_resume_selects_transition_from_recorded_start_after_consumer_upgrade(self):
+        path, original, _ = self.upgrade_fixture()
+        installed = {"consumer": {"releaseVersion": "c2", "chartVersion": "2.0.0"},
+                     "modeling": original["modeling"]}
+        journal = self.base / "original-id.json"
+        journal.write_text(json.dumps({"action": "upgrade", "installed": original}))
+        config = {"compatibilityFile": path, "stateDir": self.base}
+        with mock.patch.object(JOINT, "installed_identity",
+                               side_effect=lambda _config, side: installed[side]):
+            source = JOINT.transition_start(config, "original-id", resume=True)
+            self.assertEqual(source, original)
+            self.assertEqual(JOINT.unique_target_transition(config, {"id": "new"}, source),
+                             "upgrade-demo")
+            with self.assertRaisesRegex(CompatibilityError, "current-to-target"):
+                JOINT.unique_target_transition(
+                    config, {"id": "new"}, JOINT.transition_start(config, "new-id", resume=False))
+        journal.write_text(json.dumps({"action": "install", "installed": original}))
+        with self.assertRaisesRegex(ConfigError, "original installed versions"):
+            JOINT.transition_start(config, "original-id", resume=True)
+
     def test_same_version_candidate_is_detected_and_requires_verification(self):
         path, installed, packages = self.upgrade_fixture()
         manifest = yaml.safe_load(path.read_text())
@@ -654,7 +674,7 @@ class CceContractTests(unittest.TestCase):
                 INSTALL.apply_upgrade(args, self.base, {"releaseVersion": "m2"}, {}, before)
         self.assertEqual(len([command for command in calls if "upgrade" in command]), 1)
 
-    def test_joint_upgrade_runs_consumer_before_modeling_and_keeps_failure_phase(self):
+    def test_two_release_upgrade_all_skips_auth_and_keeps_failure_phase(self):
         config = {"stateDir": self.base, "cluster": {"context": "synthetic"},
                   "compatibilityFile": self.base / "compatibility.yaml"}
         for side in JOINT.JOINT_SIDE_ORDER:
@@ -695,7 +715,7 @@ class CceContractTests(unittest.TestCase):
         original = sys.argv
         try:
             sys.argv = ["joint-cce.py", "upgrade", "--config", str(self.base / "deployment.yaml"),
-                        "--scope", "both"]
+                        "--scope", "all"]
             from contextlib import redirect_stdout
             from io import StringIO
             with mock.patch.object(JOINT, "load_config", return_value=config), \
@@ -711,6 +731,8 @@ class CceContractTests(unittest.TestCase):
                  mock.patch.object(JOINT, "checksum", return_value="synthetic"), \
                  mock.patch.object(JOINT, "installed_identity", side_effect=lambda _config, side: installed.get(side)), \
                  mock.patch.object(JOINT, "verified_joint_transition") as verified, \
+                 mock.patch.object(JOINT, "prepare_auth_release") as prepare_auth, \
+                 mock.patch.object(JOINT, "ensure_auth_release") as upgrade_auth, \
                  mock.patch.object(JOINT, "Lease", FakeLease), \
                  mock.patch.object(JOINT, "invoke", side_effect=fake_invoke):
                 self.consumer_fails = False
@@ -722,6 +744,8 @@ class CceContractTests(unittest.TestCase):
                 self.assertEqual([(side, action) for side, action, _ in calls],
                                  [("consumer", "preflight"), ("modeling", "preflight"), ("consumer", "upgrade"),
                                   ("consumer", "verify"), ("modeling", "upgrade"), ("modeling", "verify")])
+                prepare_auth.assert_not_called()
+                upgrade_auth.assert_not_called()
                 operation_id = json.loads(output.getvalue())["operationId"]
                 normal_fingerprint = hashlib.sha256(b"syntheticupgrade-demoauto:2:15.0").hexdigest()
                 self.assertEqual(json.loads((self.base / f"{operation_id}.json").read_text())["fingerprint"],
@@ -775,6 +799,312 @@ class CceContractTests(unittest.TestCase):
                 self.assertEqual(failed["results"]["consumer"]["operationResult"]["status"], "succeeded")
         finally:
             sys.argv = original
+
+    def test_scope_all_only_applies_to_upgrade_and_rejects_old_scope(self):
+        original = sys.argv
+        try:
+            for action, scope in (("upgrade", ["--scope", "both"]),
+                                  ("upgrade", []), ("install", ["--scope", "all"]),
+                                  ("uninstall", ["--scope", "all"]),
+                                  ("upgrade", ["--scope", "consumer", "--resume", "../outside"]),
+                                  ("upgrade", ["--scope", "all", "--resume", "../outside"])):
+                sys.argv = ["joint-cce.py", action, *scope, "--config", "synthetic.yaml"]
+                with self.subTest(action=action, scope=scope), \
+                     mock.patch.object(JOINT, "load_config") as load_config, \
+                     mock.patch("sys.stderr", new_callable=StringIO):
+                    with self.assertRaises(SystemExit) as error:
+                        JOINT.main()
+                    self.assertEqual(error.exception.code, 2)
+                    load_config.assert_not_called()
+
+        finally:
+            sys.argv = original
+
+    def test_single_upgrade_selects_only_target_package_and_delegates_recovery(self):
+        config = {"stateDir": self.base, "cluster": {"context": "synthetic"},
+                  "compatibilityFile": self.base / "compatibility.yaml"}
+        for side in JOINT.JOINT_SIDE_ORDER:
+            config[side] = {"package": self.base / f"{side}.tar.gz", "releaseName": side,
+                            "namespace": "synthetic", "values": self.base / f"{side}.yaml",
+                            "resolvedImages": self.base / f"{side}-images.yaml"}
+        config["auth"] = {"package": self.base / "auth.tar.gz", "releaseName": "auth",
+                          "namespace": "synthetic", "values": self.base / "auth.yaml",
+                          "image": "registry.example.net/auth@sha256:" + "a" * 64}
+        calls = []
+
+        def fake_extract(path, *_args):
+            calls.append(("extract", path.name))
+            return self.base
+
+        def fake_invoke(side, action, *_args, **kwargs):
+            calls.append((side, action, kwargs))
+            return {"status": "succeeded", "phase": "complete"}
+
+        original = sys.argv
+        try:
+            with mock.patch.object(JOINT, "load_config", return_value=config), \
+                 mock.patch.object(JOINT, "retained_upgrade_package", side_effect=lambda path, *_: (
+                     fake_extract(path), {"releaseVersion": "v2",
+                     "chartVersion": "2.0.0", "platform": "linux-amd64",
+                     "authDeploymentMode": "external"})), \
+                 mock.patch.object(JOINT, "single_upgrade_combination", return_value={
+                     "authApiVersion": "auth-v1", "consumerApiVersion": "v1", "platform": "linux-amd64"}), \
+                 mock.patch.object(JOINT, "installed_side_values", return_value={"global": {
+                     "auth": {"issuer": "synthetic", "audience": "synthetic"},
+                     "clusterFlavor": "standard", "resolvedImages": {"jiuwenbox":
+                         "registry.example.net/installed@sha256:" + "e" * 64}}}), \
+                 mock.patch.object(JOINT, "read_yaml", side_effect=lambda path: (
+                     {"schemaVersion": "cce-endpoints/v1", "endpoints": [
+                         {"id": "auth", "apiVersion": "auth-v1"},
+                         {"id": "consumer-api", "apiVersion": "v1"}]}
+                     if str(path).endswith("endpoints.yaml") else
+                     {"global": {"auth": {"issuer": "synthetic", "audience": "synthetic"},
+                                 "clusterFlavor": "standard"},
+                      "sharedAuth": {"enabled": False},
+                      "externalAuth": {"apiVersion": "auth-v1"},
+                      "externalConsumer": {"apiVersion": "v1"}})), \
+                 mock.patch.object(JOINT, "validate_single_upgrade_refs"), \
+                 mock.patch.object(JOINT, "retain_effective_values", side_effect=lambda c, *_args, **_kwargs: c), \
+                 mock.patch.object(JOINT, "effective_images", return_value=self.base / "effective-images.yaml") as images, \
+                 mock.patch.object(JOINT, "invoke", side_effect=fake_invoke), \
+                 mock.patch.object(JOINT, "prepare_auth_release", return_value=(self.base, {})) as auth_package, \
+                 mock.patch.object(JOINT, "require_auth_ready"), \
+                 mock.patch.object(JOINT, "validate_auth_single_upgrade"), \
+                 mock.patch.object(JOINT, "single_upgrade_completed", return_value=False), \
+                 mock.patch.object(JOINT, "invoke_auth", return_value={
+                     "status": "succeeded", "phase": "auth-recovered"}) as invoke_auth:
+                for side in ("auth", "consumer", "modeling"):
+                    calls.clear()
+                    sys.argv = ["joint-cce.py", "upgrade", "--scope", side,
+                                "--config", "synthetic.yaml", "--resume", "original-id"]
+                    with redirect_stdout(StringIO()) as output:
+                        self.assertEqual(JOINT.main(), 0, output.getvalue())
+                    self.assertEqual(list(json.loads(output.getvalue())["results"]), [side])
+                    if side == "auth":
+                        auth_package.assert_called_once()
+                        self.assertEqual(calls, [])
+                        self.assertTrue(invoke_auth.call_args.kwargs["resume"])
+                    else:
+                        self.assertEqual(calls[0], ("extract", f"{side}.tar.gz"))
+                        self.assertEqual(calls[1][:2], (side, "upgrade"))
+                        self.assertEqual(calls[1][2]["resume"], "original-id")
+                        self.assertEqual(calls[2][:2], (side, "verify"))
+                        if side == "modeling":
+                            self.assertFalse(calls[1][2]["auto_backup"])
+                            self.assertIn("installed_consumer_images", images.call_args.kwargs)
+        finally:
+            sys.argv = original
+
+    def test_single_upgrade_rejects_unverified_target_combination(self):
+        path, installed, _ = self.upgrade_fixture()
+        config = {"compatibilityFile": path}
+        with mock.patch.object(JOINT, "installed_identity", side_effect=lambda _config, side: installed[side]):
+            with self.assertRaises(CompatibilityError):
+                JOINT.single_upgrade_combination(config, "consumer", {
+                    "releaseVersion": "unknown", "chartVersion": "9.0.0", "platform": "linux-amd64"})
+            target = {"releaseVersion": "c2", "chartVersion": "2.0.0", "platform": "linux-amd64"}
+            self.assertEqual(JOINT.single_upgrade_combination(config, "consumer", target)["id"], "middle")
+            with self.assertRaises(CompatibilityError):
+                JOINT.single_upgrade_combination(config, "auth")
+
+    def test_consumer_single_upgrade_selects_verified_new_backend_api(self):
+        path, installed, _ = self.upgrade_fixture()
+        manifest = yaml.safe_load(path.read_text())
+        manifest["combinations"][1]["consumerApiVersion"] = "v2"
+        path.write_text(yaml.safe_dump(manifest))
+        config = {"compatibilityFile": path}
+        target = {"releaseVersion": "c2", "chartVersion": "2.0.0", "platform": "linux-amd64"}
+        with mock.patch.object(JOINT, "installed_identity", side_effect=lambda _config, side: installed[side]):
+            combination = JOINT.single_upgrade_combination(config, "consumer", target)
+        self.assertEqual(combination["id"], "middle")
+        self.assertEqual(combination["consumerApiVersion"], "v2")
+
+    def test_single_business_upgrade_verifies_after_child_upgrade(self):
+        config = {"stateDir": self.base, "cluster": {"context": "synthetic"},
+                  "consumer": {"package": self.base / "consumer.tar.gz", "releaseName": "consumer",
+                               "namespace": "synthetic", "values": self.base / "consumer.yaml",
+                               "resolvedImages": self.base / "consumer-images.yaml"},
+                  "modeling": {"releaseName": "modeling", "namespace": "synthetic"}}
+        package = {"releaseVersion": "v2", "chartVersion": "2.0.0", "platform": "linux-amd64",
+                   "authDeploymentMode": "external"}
+        values = {"global": {"auth": {"issuer": "synthetic", "audience": "synthetic"}},
+                  "sharedAuth": {"enabled": False}}
+        endpoints = {"schemaVersion": "cce-endpoints/v1", "endpoints": [
+            {"id": "auth", "apiVersion": "auth-v1"},
+            {"id": "consumer-api", "apiVersion": "v1"}]}
+        calls = []
+
+        def fake_invoke(side, action, *_args, **_kwargs):
+            calls.append((side, action))
+            return {"status": "succeeded", "phase": action}
+
+        args = SimpleNamespace(scope="consumer", resume=None, backup_record=None,
+                               snapshot_retention=2, min_free_percent=15.0)
+        with mock.patch.object(JOINT, "retained_upgrade_package", return_value=(self.base, package)), \
+             mock.patch.object(JOINT, "single_upgrade_combination", return_value={
+                 "authApiVersion": "auth-v1", "consumerApiVersion": "v1"}), \
+             mock.patch.object(JOINT, "read_yaml", side_effect=lambda path: endpoints
+                 if str(path).endswith("endpoints.yaml") else values), \
+             mock.patch.object(JOINT, "installed_side_values", return_value=values), \
+             mock.patch.object(JOINT, "validate_single_upgrade_refs"), \
+             mock.patch.object(JOINT, "invoke", side_effect=fake_invoke):
+            self.assertEqual(JOINT.run_single_upgrade(config, args, "synthetic-id", self.base)["phase"], "upgrade")
+        self.assertEqual(calls, [("consumer", "upgrade"), ("consumer", "verify")])
+
+    def test_single_upgrade_keeps_checked_package_for_resume(self):
+        root = self.package()
+        archive = self.base / "modeling.tar.gz"
+        with tarfile.open(archive, "w:gz") as output:
+            output.add(root, arcname=root.name)
+        state = self.base / "state"
+        first, metadata = JOINT.retained_upgrade_package(archive, state, "original-id", "modeling")
+        self.assertTrue(first.is_dir())
+        self.assertEqual(metadata["releaseVersion"], "demo")
+        resumed, _ = JOINT.retained_upgrade_package(archive, state, "original-id", "modeling")
+        self.assertEqual(resumed, first)
+        archive.write_bytes(b"different archive")
+        with self.assertRaisesRegex(ConfigError, "original release archive"):
+            JOINT.retained_upgrade_package(archive, state, "original-id", "modeling")
+
+    def test_joint_consumer_package_remains_available_for_recorded_recovery(self):
+        root = self.package()
+        archive = self.base / "consumer.tar.gz"
+        with tarfile.open(archive, "w:gz") as output:
+            output.add(root, arcname="consumer-cce-synthetic-amd64")
+        state = self.base / "state"
+        with mock.patch.object(JOINT, "validate_release", return_value={"releaseVersion": "synthetic"}):
+            first, _ = JOINT.retained_joint_consumer_package(archive, state, "original-id")
+            self.assertTrue(first.is_dir())
+            self.assertEqual(first.parent, state / "joint-packages" / "original-id" / "consumer")
+            resumed, _ = JOINT.retained_joint_consumer_package(archive, state, "original-id")
+            self.assertEqual(resumed, first)
+            archive.write_bytes(b"changed archive")
+            with self.assertRaisesRegex(ConfigError, "original release archive"):
+                JOINT.retained_joint_consumer_package(archive, state, "original-id")
+
+    def test_modeling_single_upgrade_accepts_actual_external_consumer_values(self):
+        config = {"consumer": {"releaseName": "consumer", "namespace": "synthetic"}}
+        identity = {"issuer": "synthetic", "audience": "synthetic"}
+        auth = {"serviceName": "auth-auth", "namespace": "synthetic",
+                "servicePort": 5056, "apiVersion": "auth-v1"}
+        consumer = {"global": {"auth": identity, "clusterFlavor": "standard"},
+                    "sharedAuth": {"enabled": False}, "externalAuth": auth}
+        modeling = {"global": {"auth": identity, "clusterFlavor": "standard", "targetArch": "amd64"},
+                    "externalAuth": auth, "externalConsumer": {"serviceName": "consumer-backend",
+                    "namespace": "synthetic", "servicePort": 5055}}
+        combination = {"platform": "linux-amd64", "authApiVersion": "auth-v1",
+                       "consumerApiVersion": "v1"}
+        JOINT.validate_single_upgrade_refs(config, "modeling", modeling, consumer, combination)
+        modeling["externalConsumer"]["servicePort"] = 5054
+        with self.assertRaisesRegex(CompatibilityError, "Consumer reference"):
+            JOINT.validate_single_upgrade_refs(config, "modeling", modeling, consumer, combination)
+
+    def test_single_upgrade_resume_only_verifies_a_completed_child(self):
+        config = {"stateDir": self.base, "cluster": {"context": "synthetic"},
+                  "consumer": {"package": self.base / "consumer.tar.gz", "releaseName": "consumer",
+                               "namespace": "synthetic", "values": self.base / "consumer.yaml",
+                               "resolvedImages": self.base / "consumer-images.yaml"},
+                  "modeling": {"releaseName": "modeling", "namespace": "synthetic"}}
+        package = {"releaseVersion": "v2", "chartVersion": "2.0.0", "platform": "linux-amd64",
+                   "authDeploymentMode": "external"}
+        values = {"global": {"auth": {"issuer": "synthetic", "audience": "synthetic"}},
+                  "sharedAuth": {"enabled": False}}
+        endpoints = {"schemaVersion": "cce-endpoints/v1", "endpoints": [
+            {"id": "auth", "apiVersion": "auth-v1"},
+            {"id": "consumer-api", "apiVersion": "v1"}]}
+        args = SimpleNamespace(scope="consumer", resume="original-id", backup_record=None,
+                               snapshot_retention=2, min_free_percent=15.0)
+        with mock.patch.object(JOINT, "retained_upgrade_package", return_value=(self.base, package)), \
+             mock.patch.object(JOINT, "single_upgrade_combination", return_value={
+                 "authApiVersion": "auth-v1", "consumerApiVersion": "v1"}), \
+             mock.patch.object(JOINT, "read_yaml", side_effect=lambda path: endpoints
+                 if str(path).endswith("endpoints.yaml") else values), \
+             mock.patch.object(JOINT, "installed_side_values", return_value=values), \
+             mock.patch.object(JOINT, "validate_single_upgrade_refs"), \
+             mock.patch.object(JOINT, "single_upgrade_completed", return_value=True), \
+             mock.patch.object(JOINT, "invoke", return_value={"status": "succeeded"}) as invoke:
+            result = JOINT.run_single_upgrade(config, args, "original-id", self.base)
+        self.assertEqual(result["phase"], "already-upgraded")
+        self.assertEqual(invoke.call_args.args[:2], ("consumer", "verify"))
+
+    def test_auth_resume_accepts_only_recovery_phase(self):
+        config = {"cluster": {"context": "synthetic"}, "stateDir": self.base,
+                  "auth": {"namespace": "synthetic", "releaseName": "auth",
+                           "image": "registry.example.net/auth@sha256:" + "a" * 64}}
+        script = self.base / "cce" / "auth-cce.py"
+        script.parent.mkdir()
+        script.write_text("# synthetic executable\n")
+        response = SimpleNamespace(returncode=0, stdout=json.dumps({
+            "status": "succeeded", "phase": "auth-recovered"}), stderr="")
+        with mock.patch.object(JOINT.subprocess, "run", return_value=response):
+            self.assertEqual(JOINT.invoke_auth("upgrade", config, self.base, "original-id", resume=True)["phase"],
+                             "auth-recovered")
+            with self.assertRaises(JOINT.ChildOperationError):
+                JOINT.invoke_auth("upgrade", config, self.base, "original-id")
+
+    def test_auth_single_upgrade_resume_reverifies_completed_operation(self):
+        image = "registry.example.net/auth@sha256:" + "a" * 64
+        config = {"stateDir": self.base, "auth": {"package": self.base / "auth.tar.gz",
+                  "releaseName": "auth", "namespace": "synthetic", "image": image}}
+        args = SimpleNamespace(scope="auth", resume="original-id")
+        owner = {"image": image, "state": {"authRelease": {"operationId": "original-id",
+                 "step": "completed", "target": image}}}
+        with mock.patch.object(JOINT, "single_upgrade_combination", return_value={"platform": "linux-amd64"}), \
+             mock.patch.object(JOINT, "prepare_auth_release", return_value=(self.base, {})), \
+             mock.patch.object(JOINT, "validate_auth_single_upgrade"), \
+             mock.patch.object(JOINT, "require_auth_ready", return_value=owner), \
+             mock.patch.object(JOINT, "invoke_auth") as invoke:
+            result = JOINT.run_single_upgrade(config, args, "original-id", self.base)
+        self.assertEqual(result["phase"], "already-upgraded")
+        invoke.assert_not_called()
+
+    def test_modeling_single_upgrade_resolves_consumer_secret_refs_before_validation(self):
+        consumer_values = {
+            "global": {"auth": {"issuer": "synthetic", "audience": "synthetic"},
+                       "clusterFlavor": "standard", "resolvedImages": {
+                           "jiuwenbox": "registry.example.net/jiuwenbox@sha256:" + "a" * 64}},
+            "sharedAuth": {"enabled": False},
+            "externalAuth": {"serviceName": "auth-auth", "namespace": "synthetic",
+                             "servicePort": 5056, "apiVersion": "auth-v1"},
+            "hub": {"enabled": True, "tokenSecret": {"name": "consumer-hub", "key": "token"}},
+        }
+        modeling_values = {
+            "global": {"auth": consumer_values["global"]["auth"], "clusterFlavor": "standard",
+                       "targetArch": "amd64"},
+            "externalAuth": consumer_values["externalAuth"],
+            "externalConsumer": {"serviceName": "consumer-backend", "namespace": "synthetic",
+                                 "servicePort": 5055},
+            "hub": {"secrets": {"consumerToken": {"name": "", "key": ""}}},
+        }
+        values_path = self.base / "modeling-values.yaml"
+        values_path.write_text(yaml.safe_dump(modeling_values))
+        image_path = self.base / "modeling-images.yaml"
+        image_path.write_text(yaml.safe_dump({"global": {"resolvedImages": {
+            "ontoModeling": "registry.example.net/onto@sha256:" + "b" * 64}}}))
+        config = {
+            "cluster": {"context": "synthetic"}, "stateDir": self.base,
+            "consumer": {"releaseName": "consumer", "namespace": "synthetic"},
+            "modeling": {"package": self.base / "modeling.tar.gz",
+                         "releaseName": "modeling", "namespace": "synthetic",
+                         "values": values_path, "resolvedImages": image_path},
+        }
+        args = SimpleNamespace(scope="modeling", resume=None, backup_record=None,
+                               snapshot_retention=2, min_free_percent=15.0)
+        combination = {"platform": "linux-amd64", "authApiVersion": "auth-v1"}
+        (self.base / "single-upgrades" / "synthetic-id" / "modeling").mkdir(parents=True)
+        with mock.patch.object(JOINT, "retained_upgrade_package", return_value=(
+                self.base, {"releaseVersion": "v2", "chartVersion": "2.0.0",
+                            "platform": "linux-amd64"})), \
+             mock.patch.object(JOINT, "single_upgrade_combination", return_value=combination), \
+             mock.patch.object(JOINT, "installed_side_values", return_value=consumer_values), \
+             mock.patch.object(JOINT, "require_auth_ready"), \
+             mock.patch.object(JOINT, "effective_images", return_value=image_path), \
+             mock.patch.object(JOINT, "invoke", return_value={"status": "succeeded"}) as invoke:
+            result = JOINT.run_single_upgrade(config, args, "synthetic-id", self.base)
+        self.assertEqual(result["status"], "succeeded")
+        effective = read_yaml(invoke.call_args_list[0].args[2]["modeling"]["values"])
+        self.assertEqual(effective["hub"]["secrets"]["consumerToken"]["sourceRef"], {
+            "namespace": "synthetic", "name": "consumer-hub", "key": "token"})
 
     def test_package_validates_and_detects_tampering(self):
         root = self.package()
@@ -1452,6 +1782,8 @@ class CceContractTests(unittest.TestCase):
         try:
             with mock.patch.object(JOINT, "load_config", return_value=config), \
                  mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name), \
+                 mock.patch.object(JOINT, "retained_joint_consumer_package", side_effect=lambda path, *_: (
+                     self.base / path.name, releases["consumer"])), \
                  mock.patch.object(JOINT, "validate_release", side_effect=lambda _root, side: releases[side]), \
                  mock.patch.object(JOINT, "validate_combination", return_value={}), \
                  mock.patch.object(JOINT, "validate_cross_side"), \
@@ -1538,7 +1870,7 @@ class CceContractTests(unittest.TestCase):
                  mock.patch.object(JOINT, "invoke", side_effect=fake_invoke), \
                  mock.patch.object(JOINT, "ensure_auth_release", side_effect=lambda *_args, **_kwargs: (
                      calls.append(("auth", "upgrade")) or {"status": "succeeded"})):
-                sys.argv = ["joint-cce.py", "upgrade", "--scope", "both",
+                sys.argv = ["joint-cce.py", "upgrade", "--scope", "all",
                             "--config", str(self.base / "joint.yaml")]
                 with redirect_stdout(StringIO()) as output:
                     self.assertEqual(JOINT.main(), 0, output.getvalue())
@@ -1649,12 +1981,25 @@ class CceContractTests(unittest.TestCase):
         config = {"auth": {"image": image}}
         owner = {"state": {"authPin": {"image": image}}, "image": image}
         with mock.patch.object(JOINT, "auth_release_state", return_value=owner), \
-             mock.patch.object(JOINT, "invoke_auth") as invoke:
+             mock.patch.object(JOINT, "invoke_auth") as invoke, \
+             mock.patch.object(JOINT, "require_auth_ready", return_value=owner) as ready:
             self.assertEqual(JOINT.ensure_auth_release("install", config, self.base, "operation-demo",
-                                                       resume=True)["phase"], "already-ready")
-            invoke.assert_not_called()
+                                                       resume=True)["phase"], "ready")
+            invoke.assert_called_once_with("install", config, self.base, "operation-demo", resume=True)
+            ready.assert_called_once_with(config, image)
             with self.assertRaisesRegex(ConfigError, "already exists"):
                 JOINT.ensure_auth_release("install", config, self.base, "new-operation")
+
+    def test_auth_install_resume_delegates_before_owner_becomes_ready(self):
+        image = "registry.example.com/auth@sha256:" + "a" * 64
+        config = {"auth": {"image": image}}
+        with mock.patch.object(JOINT, "auth_release_state", side_effect=AssertionError(
+                 "incomplete owner must be reconciled by the Auth installer")), \
+             mock.patch.object(JOINT, "invoke_auth") as invoke, \
+             mock.patch.object(JOINT, "require_auth_ready", return_value={"image": image}):
+            result = JOINT.ensure_auth_release("install", config, self.base, "original-id", resume=True)
+        self.assertEqual(result["image"], image)
+        invoke.assert_called_once_with("install", config, self.base, "original-id", resume=True)
 
     def test_auth_migration_runs_once_and_journals_completed_owner(self):
         config = {"cluster": {"context": "synthetic"},
@@ -1720,6 +2065,25 @@ class CceContractTests(unittest.TestCase):
         self.assertEqual(args[args.index("--consumer-release") + 1], "consumer")
         self.assertIn("--resume", args)
         self.assertNotIn("--auth-image", args)
+
+    def test_auth_release_archive_uses_the_actual_onto_auth_root(self):
+        root = self.base / "onto-auth"
+        (root / "cce" / "chart").mkdir(parents=True)
+        (root / "images").mkdir()
+        (root / "cce" / "auth-cce.py").write_text("# synthetic Auth tool\n")
+        (root / "cce" / "chart" / "Chart.yaml").write_text("name: auth-server\n")
+        (root / "images" / "auth-server.tar").write_bytes(b"synthetic image archive")
+        files = {str(path.relative_to(root)): checksum(path) for path in root.rglob("*") if path.is_file()}
+        (root / "auth-release.json").write_text(json.dumps({
+            "schema_version": 1, "contract": "auth-v1", "version": "synthetic",
+            "architecture": "amd64", "image_id": "sha256:" + "a" * 64, "files": files}))
+        archive = self.base / "onto-auth-synthetic-linux-amd64.tar.gz"
+        with tarfile.open(archive, "w:gz") as output:
+            output.add(root, arcname="onto-auth")
+        extracted, manifest = JOINT.prepare_auth_release(
+            {"auth": {"package": archive}}, self.base / "extracted", expected_platform="linux-amd64")
+        self.assertEqual(extracted.name, "onto-auth")
+        self.assertEqual(manifest["version"], "synthetic")
 
     def test_auth_contract_change_requires_verified_intermediate(self):
         transition = {"from": {"authApiVersion": "v1"},
@@ -1805,6 +2169,8 @@ class CceContractTests(unittest.TestCase):
         try:
             with mock.patch.object(JOINT, "load_config", return_value=config), \
                  mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name), \
+                 mock.patch.object(JOINT, "retained_joint_consumer_package", side_effect=lambda path, *_: (
+                     self.base / path.name, releases["consumer"])), \
                  mock.patch.object(JOINT, "prepare_auth_release", return_value=(self.base, {})), \
                  mock.patch.object(JOINT, "validate_release", side_effect=lambda _root, side: releases[side]), \
                  mock.patch.object(JOINT, "validate_combination", return_value={}), \
@@ -1891,6 +2257,8 @@ class CceContractTests(unittest.TestCase):
         try:
             with mock.patch.object(JOINT, "load_config", return_value=config), \
                  mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name), \
+                 mock.patch.object(JOINT, "retained_joint_consumer_package", side_effect=lambda path, *_: (
+                     self.base / path.name, releases["consumer"])), \
                  mock.patch.object(JOINT, "prepare_auth_release", return_value=(self.base, {})), \
                  mock.patch.object(JOINT, "validate_release", side_effect=lambda _root, side: releases[side]), \
                  mock.patch.object(JOINT, "validate_combination", return_value={}), \
@@ -2847,7 +3215,7 @@ class CceContractTests(unittest.TestCase):
         original = sys.argv
         try:
             sys.argv = ["joint-cce.py", "upgrade", "--config", str(self.base / "deployment.yaml"),
-                        "--scope", "both"]
+                        "--scope", "all"]
             with mock.patch.object(JOINT, "load_config", return_value=config), \
                  mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name.removesuffix(".tar.gz")), \
                  mock.patch.object(JOINT, "validate_release", side_effect=lambda _root, side: packages[side]), \
@@ -2928,6 +3296,10 @@ class CceContractTests(unittest.TestCase):
         result = JOINT.effective_images(config, self.base, "consumer", "operation-demo")
         self.assertEqual(yaml.safe_load(result.read_text())["global"]["resolvedImages"]["jiuwenbox"], digest)
         self.assertNotIn("jiuwenbox", yaml.safe_load(modeling_map.read_text())["global"]["resolvedImages"])
+        installed_digest = "registry.example.net/installed@sha256:" + "e" * 64
+        result = JOINT.effective_images(config, self.base, "consumer", "standalone-demo",
+            installed_consumer_images={"global": {"resolvedImages": {"jiuwenbox": installed_digest}}})
+        self.assertEqual(yaml.safe_load(result.read_text())["global"]["resolvedImages"]["jiuwenbox"], installed_digest)
         modeling_map.write_text(yaml.safe_dump({"global": {"resolvedImages": {"jiuwenbox": "registry.example.com/other@sha256:" + "d" * 64}}}))
         with self.assertRaises(ConfigError):
             JOINT.effective_images(config, self.base, "consumer", "operation-demo")

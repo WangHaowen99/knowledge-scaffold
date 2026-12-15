@@ -146,7 +146,7 @@ def prepare_auth_release(config: dict, destination: Path, *, expected_platform: 
             if len(names) != len(set(names)):
                 raise ConfigError("Auth package contains duplicate entries")
             roots = {Path(name).parts[0] for name in names if name}
-            if len(roots) != 1 or not re.fullmatch(r"onto-auth-[A-Za-z0-9_.-]+-(amd64|arm64)", next(iter(roots))):
+            if roots != {"onto-auth"}:
                 raise ConfigError("Auth package root is invalid")
             manifest_path = str(PurePosixPath(next(iter(roots))) / "auth-release.json")
             member = None
@@ -253,10 +253,11 @@ def invoke_auth(action: str, config: dict, package: Path | None, operation_id: s
     if action in ("install", "migrate"):
         raise ChildOperationError("auth", action, {"status": "failed", "errorCode": "CHILD_RESPONSE_INVALID",
             "message": "Auth operation did not report completion", "retryable": False})
-    if action == "upgrade" and payload.get("phase") != "auth-ready":
+    expected_phase = "auth-recovered" if resume and action == "upgrade" else "auth-ready"
+    if action == "upgrade" and payload.get("phase") != expected_phase:
         raise ChildOperationError("auth", action, {"status": "failed", "errorCode": "CHILD_RESPONSE_INVALID",
-            "message": "Auth upgrade did not report ready", "retryable": False})
-    return {"status": "succeeded", "phase": "auth-ready"}
+            "message": "Auth upgrade returned an unexpected phase", "retryable": False})
+    return {"status": "succeeded", "phase": expected_phase if action == "upgrade" else "auth-ready"}
 
 
 def consumer_auth_mode(config: dict) -> tuple[str, dict]:
@@ -438,6 +439,13 @@ def require_auth_ready(config: dict, target: str | None = None) -> dict:
 def ensure_auth_release(action: str, config: dict, package: Path, operation_id: str,
                         *, resume: bool = False) -> dict:
     """Complete Auth before either business release starts its operation."""
+    if action == "install" and resume:
+        # A fresh Auth install can have a deployed Helm release while its
+        # durable owner state is still installing.  Only its own installer can
+        # safely reconcile that state under the recorded operation ID.
+        invoke_auth("install", config, package, operation_id, resume=True)
+        require_auth_ready(config, config["auth"]["image"])
+        return {"status": "succeeded", "phase": "ready", "image": config["auth"]["image"]}
     current = auth_release_state(config)
     target = config["auth"]["image"]
     if action == "install" and current:
@@ -987,8 +995,11 @@ def prepare_compatibility(config: dict, *, upgrade: bool, confirmed: bool,
                                       if upgrade and migration == "none" else ["joint-compatibility"])}
 
 
-def effective_images(config, state: Path, source: str, operation_id: str) -> Path:
-    consumer = read_yaml(config["consumer"]["resolvedImages"])
+def effective_images(config, state: Path, source: str, operation_id: str,
+                     *, installed_consumer_images: dict | None = None,
+                     resume: bool = False) -> Path:
+    consumer = (installed_consumer_images if installed_consumer_images is not None
+                else read_yaml(config["consumer"]["resolvedImages"]))
     modeling = read_yaml(config["modeling"]["resolvedImages"])
     consumer_images = consumer.get("global", {}).get("resolvedImages", {})
     modeling_images = modeling.get("global", {}).get("resolvedImages", {})
@@ -1005,7 +1016,18 @@ def effective_images(config, state: Path, source: str, operation_id: str) -> Pat
         raise ConfigError("unexpected Modeling image ID")
     modeling_images["jiuwenbox"] = digest
     effective = state / f"{operation_id}-modeling-effective-images.yaml"
-    effective.write_text(yaml.safe_dump({"global": {"resolvedImages": modeling_images}}, sort_keys=True))
+    content = yaml.safe_dump({"global": {"resolvedImages": modeling_images}}, sort_keys=True)
+    if installed_consumer_images is not None and effective.exists():
+        if effective.read_text(encoding="utf-8") != content:
+            raise ConfigError("Modeling recovery image mapping differs from the original operation")
+    elif installed_consumer_images is None:
+        effective.write_text(content, encoding="utf-8")
+    elif resume:
+        raise ConfigError("Modeling recovery image mapping is missing")
+    else:
+        effective.write_text(content, encoding="utf-8")
+        if installed_consumer_images is not None:
+            effective.chmod(0o600)
     return effective
 
 
@@ -1688,6 +1710,295 @@ def unique_target_transition(config: dict, target_combination: dict, installed: 
     return matches[0]
 
 
+def transition_start(config: dict, operation_id: str, *, resume: bool) -> dict:
+    """Select the original installed versions for a resumed joint upgrade."""
+    if not resume:
+        return {side: installed_identity(config, side) for side in JOINT_SIDE_ORDER}
+    recorded_path = config["stateDir"] / f"{operation_id}.json"
+    if not recorded_path.is_file():
+        raise ConfigError("resume operation journal missing")
+    recorded = json.loads(recorded_path.read_text(encoding="utf-8"))
+    installed = recorded.get("installed")
+    if recorded.get("action") != "upgrade" or not isinstance(installed, dict) or any(
+            not isinstance(installed.get(side), dict) or
+            any(not isinstance(installed[side].get(key), str) or not installed[side][key]
+                for key in ("releaseVersion", "chartVersion"))
+            for side in JOINT_SIDE_ORDER):
+        raise ConfigError("upgrade journal lacks the original installed versions")
+    return installed
+
+
+def single_upgrade_combination(config: dict, side: str, target: dict | None = None,
+                               *, resume: bool = False) -> dict:
+    """Check a standalone release against the other installed release, without a joint transition."""
+    manifest = validate_compatibility_manifest(read_yaml(config["compatibilityFile"]))
+    if resume and side == "auth":
+        installed = {name: installed_identity(config, name) for name in JOINT_SIDE_ORDER}
+        matches = [item for item in manifest["combinations"] if matches_installed_combination(item, installed)
+                   and item["authApiVersion"] == "auth-v1"]
+        if len(matches) != 1:
+            raise CompatibilityError("Auth recovery requires one verified independent Auth combination")
+        return matches[0]
+    if resume and side != "auth":
+        other = "modeling" if side == "consumer" else "consumer"
+        other_identity = installed_identity(config, other)
+        matches = [item for item in manifest["combinations"] if
+                   item[f"{other}ReleaseVersion"] == other_identity["releaseVersion"] and
+                   item[f"{other}ChartVersion"] == other_identity["chartVersion"] and
+                   item[f"{side}ReleaseVersion"] == target["releaseVersion"] and
+                   item[f"{side}ChartVersion"] == target["chartVersion"] and
+                   item["platform"] == target["platform"]]
+        if len(matches) != 1:
+            raise CompatibilityError("standalone recovery target has no unique verified combination")
+        return matches[0]
+    installed = {name: installed_identity(config, name) for name in JOINT_SIDE_ORDER}
+    matches = [item for item in manifest["combinations"] if matches_installed_combination(item, installed)]
+    if len(matches) != 1:
+        raise CompatibilityError("installed Consumer/Modeling combination is missing or ambiguous")
+    current = matches[0]
+    if side == "auth":
+        if current["authApiVersion"] != "auth-v1":
+            raise CompatibilityError("standalone Auth upgrade requires independent Auth clients")
+        return current
+    expected = {key: value for key, value in current.items() if key != "id"}
+    if side == "consumer":
+        # The target Consumer package may introduce a new Backend API while
+        # the installed Modeling release remains on a verified compatible version.
+        # Its endpoint contract is checked against the selected combination below.
+        expected.pop("consumerApiVersion", None)
+    for key in ("ReleaseVersion", "ChartVersion"):
+        expected[side + key] = target["releaseVersion" if key == "ReleaseVersion" else "chartVersion"]
+    if side == "consumer" and target["platform"] != current["platform"]:
+        raise CompatibilityError("Consumer target platform differs from installed Modeling")
+    if side == "modeling" and target["platform"] != current["platform"]:
+        raise CompatibilityError("Modeling target platform differs from installed Consumer")
+    candidates = [item for item in manifest["combinations"]
+                  if all(item.get(key) == value for key, value in expected.items())]
+    if len(candidates) != 1:
+        raise CompatibilityError("standalone target has no unique verified Consumer/Modeling combination")
+    return candidates[0]
+
+
+def installed_side_values(config: dict, side: str) -> dict:
+    entry = config[side]
+    values = json.loads(run("helm", "--kube-context", config["cluster"]["context"],
+                            "--namespace", entry["namespace"], "get", "values",
+                            entry["releaseName"], "--all", "-o", "json"))
+    if not isinstance(values, dict):
+        raise ConfigError(f"installed {side} values are invalid")
+    return values
+
+
+def retained_upgrade_package(archive: Path, state: Path, operation_id: str, side: str) -> tuple[Path, dict]:
+    """Keep the checked package available to the component's recovery record."""
+    private = state / "single-upgrades"
+    private.mkdir(mode=0o700, parents=True, exist_ok=True)
+    operation = private / operation_id
+    operation.mkdir(mode=0o700, exist_ok=True)
+    directory = operation / side
+    return retained_release_package(archive, directory, side)
+
+
+def retained_release_package(archive: Path, directory: Path, side: str) -> tuple[Path, dict]:
+    """Extract a release once and pin its archive to a durable operation directory."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    archive_hash = checksum(archive)
+    marker = directory / "archive.sha256"
+    if marker.is_file():
+        if marker.read_text(encoding="utf-8").strip() != archive_hash:
+            raise ConfigError(f"{side} recovery requires the original release archive")
+        roots = [item for item in directory.iterdir() if item.is_dir()]
+        if len(roots) != 1:
+            raise ConfigError(f"retained {side} release package is incomplete")
+        root = roots[0]
+        return root, validate_release(root, side)
+    if any(directory.iterdir()):
+        raise ConfigError(f"incomplete {side} package extraction requires inspection")
+    root = safe_extract(archive, directory, side)
+    metadata = validate_release(root, side)
+    marker.write_text(archive_hash + "\n", encoding="utf-8")
+    marker.chmod(0o600)
+    return root, metadata
+
+
+def retained_joint_consumer_package(archive: Path, state: Path, operation_id: str) -> tuple[Path, dict]:
+    """Keep Consumer's recorded packagePath valid after the joint command exits."""
+    return retained_release_package(archive, state / "joint-packages" / operation_id / "consumer", "consumer")
+
+
+def retain_effective_values(config: dict, consumer_values: dict, state: Path,
+                            operation_id: str, *, resume: bool) -> dict:
+    """Keep generated Modeling values stable across an interrupted upgrade."""
+    directory = state / "single-upgrades" / operation_id / "modeling"
+    destination = directory / "effective-values.yaml"
+    raw = read_yaml(config["modeling"]["values"])
+    effective = default_consumer_secret_refs(config, consumer_values, raw)
+    if effective == raw:
+        if destination.exists():
+            raise ConfigError("Modeling recovery values differ from the original operation")
+        return config
+    content = yaml.safe_dump(effective, allow_unicode=True, sort_keys=False)
+    if destination.exists():
+        if destination.read_text(encoding="utf-8") != content:
+            raise ConfigError("Modeling recovery values differ from the original operation")
+    elif resume:
+        raise ConfigError("Modeling recovery values are missing")
+    else:
+        destination.write_text(content, encoding="utf-8")
+        destination.chmod(0o600)
+    return {**config, "modeling": {**config["modeling"], "values": destination}}
+
+
+def validate_single_upgrade_refs(config: dict, side: str, target_values: dict,
+                                 other_values: dict, combination: dict) -> None:
+    consumer = target_values if side == "consumer" else other_values
+    modeling = target_values if side == "modeling" else other_values
+    if consumer.get("global", {}).get("auth") != modeling.get("global", {}).get("auth"):
+        raise CompatibilityError("Consumer and Modeling Auth identities differ")
+    if consumer.get("global", {}).get("clusterFlavor") != modeling.get("global", {}).get("clusterFlavor"):
+        raise CompatibilityError("Consumer and Modeling cluster flavors differ")
+    if modeling.get("global", {}).get("targetArch") not in (None,
+            "amd64" if combination["platform"] == "linux-amd64" else "arm64"):
+        raise CompatibilityError("Modeling target architecture differs from verified combination")
+    auth_ref = consumer.get("externalAuth", {})
+    model_auth = modeling.get("externalAuth", {})
+    if consumer.get("sharedAuth", {}).get("enabled") is False:
+        auth_fields = ("serviceName", "namespace", "servicePort", "apiVersion")
+        if combination["authApiVersion"] != "auth-v1" or any(
+                auth_ref.get(key) != model_auth.get(key) for key in auth_fields):
+            raise CompatibilityError("independent Auth references differ between releases")
+        if config.get("auth"):
+            require_auth_ready(config)
+    elif any(model_auth.get(key) != value for key, value in {
+            "serviceName": config["consumer"]["releaseName"] + "-auth",
+            "namespace": config["consumer"]["namespace"], "servicePort": 5056,
+            "apiVersion": combination["authApiVersion"]}.items()):
+        raise CompatibilityError("Modeling Auth reference differs from Consumer")
+    consumer_ref = modeling.get("externalConsumer", {})
+    if any(consumer_ref.get(key) != value for key, value in {
+            "serviceName": config["consumer"]["releaseName"] + "-backend",
+            "namespace": config["consumer"]["namespace"], "servicePort": 5055}.items()):
+        raise CompatibilityError("Modeling Consumer reference differs from installed Consumer")
+    validate_integration_refs(config, consumer, modeling)
+
+
+def validate_auth_single_upgrade(config: dict) -> None:
+    """Require both installed clients to use the independent Auth owner."""
+    consumer = installed_side_values(config, "consumer")
+    modeling = installed_side_values(config, "modeling")
+    auth = installed_side_values(config, "auth")
+    identity = auth.get("global", {}).get("auth")
+    reference = {"serviceName": auth.get("serviceName"), "namespace": config["auth"]["namespace"],
+                 "servicePort": 5056, "apiVersion": "auth-v1"}
+    if not identity or not reference["serviceName"] or consumer.get("sharedAuth", {}).get("enabled") is not False:
+        raise CompatibilityError("installed clients do not use independent Auth")
+    for side, values in (("consumer", consumer), ("modeling", modeling)):
+        if values.get("global", {}).get("auth") != identity or any(
+                values.get("externalAuth", {}).get(key) != value for key, value in reference.items()):
+            raise CompatibilityError(f"installed {side} Auth reference differs from the independent owner")
+    consumer_ref = modeling.get("externalConsumer", {})
+    if any(consumer_ref.get(key) != value for key, value in {
+            "serviceName": config["consumer"]["releaseName"] + "-backend",
+            "namespace": config["consumer"]["namespace"], "servicePort": 5055}.items()):
+        raise CompatibilityError("installed Modeling Consumer reference differs from Consumer")
+
+
+def single_upgrade_completed(config: dict, side: str, package: tuple[Path, dict],
+                             operation_id: str, image_file: Path) -> bool:
+    """Recognize a completed child operation before retrying its final verify."""
+    if not completed_release_matches(config, side, package, operation_id, image_file):
+        return False
+    if side == "modeling":
+        return True
+    state = _uninstall_cluster_state(config, side)
+    if not state or state.get("phase") != "ready" or state.get("operationId") != operation_id:
+        return False
+    fingerprint = hashlib.sha256("\n".join(checksum(path) for path in (
+        package[0] / "checksums.sha256", config[side]["values"], image_file,
+    )).encode()).hexdigest()
+    return state.get("fingerprint") == fingerprint
+
+
+def run_single_upgrade(config: dict, args, operation_id: str, state: Path) -> dict:
+    """Delegate one release upgrade and its recovery to that release's own installer."""
+    side = args.scope
+    if side == "auth":
+        if not config.get("auth"):
+            raise ConfigError("--scope auth requires an Auth release in the joint config")
+        combination = single_upgrade_combination(config, side)
+        with tempfile.TemporaryDirectory(prefix="cce-auth-", dir=state) as temporary:
+            package, _ = prepare_auth_release(config, Path(temporary),
+                                               expected_platform=combination["platform"])
+            if not args.resume:
+                require_auth_ready(config)
+            validate_auth_single_upgrade(config)
+            if args.resume:
+                try:
+                    completed_owner = require_auth_ready(config, config["auth"]["image"])
+                except ConfigError:
+                    completed_owner = None
+                if completed_owner:
+                    completed_flow = completed_owner["state"].get("authRelease", {})
+                    if (completed_flow.get("operationId") == operation_id
+                            and completed_flow.get("step") == "completed"
+                            and completed_flow.get("target") == config["auth"]["image"]):
+                        return {"status": "succeeded", "phase": "already-upgraded"}
+            outcome = invoke_auth("upgrade", config, package, operation_id, resume=bool(args.resume))
+            require_auth_ready(config, None if args.resume else config["auth"]["image"])
+            return outcome
+    other = "modeling" if side == "consumer" else "consumer"
+    package = retained_upgrade_package(config[side]["package"], state, operation_id, side)
+    with tempfile.TemporaryDirectory(prefix=f"cce-{side}-values-", dir=state) as temporary:
+        root = package[0]
+        combination = single_upgrade_combination(config, side, package[1], resume=bool(args.resume))
+        target_values = read_yaml(config[side]["values"])
+        other_values = installed_side_values(config, other)
+        if not isinstance(target_values, dict) or not isinstance(other_values, dict):
+            raise ConfigError(f"target {side} values are invalid")
+        if side == "modeling" and not isinstance(other_values.get("global", {}).get("resolvedImages"), dict):
+            raise ConfigError("installed Consumer image mapping is unavailable")
+        if side == "consumer":
+            endpoints = read_yaml(root / "deploy/endpoints.yaml")
+            if endpoints.get("schemaVersion") != "cce-endpoints/v1" or not isinstance(endpoints.get("endpoints"), list):
+                raise CompatibilityError("Consumer target endpoint contract is invalid")
+            by_id = {item.get("id"): item for item in endpoints["endpoints"] if isinstance(item, dict)}
+            if len(by_id) != len(endpoints["endpoints"]):
+                raise CompatibilityError("Consumer target endpoint contract is invalid")
+            external = target_values.get("sharedAuth", {}).get("enabled") is False
+            auth_api = "auth-v1" if external else by_id.get("auth", {}).get("apiVersion")
+            if (auth_api != combination["authApiVersion"] or
+                    by_id.get("consumer-api", {}).get("apiVersion") != combination["consumerApiVersion"] or
+                    (external and package[1].get("authDeploymentMode") != "external")):
+                raise CompatibilityError("Consumer target endpoint contract differs from verified combination")
+            if not external and config.get("auth"):
+                raise CompatibilityError("independent Auth configuration requires external Consumer Auth")
+        elif target_values.get("externalAuth", {}).get("apiVersion") != combination["authApiVersion"]:
+            raise CompatibilityError("Modeling target endpoint contract differs from verified combination")
+        if side == "modeling":
+            config = retain_effective_values(config, other_values, state, operation_id,
+                                             resume=bool(args.resume))
+            target_values = read_yaml(config[side]["values"])
+        validate_single_upgrade_refs(config, side, target_values, other_values, combination)
+        image_file = config[side]["resolvedImages"]
+        if side == "modeling":
+            image_file = effective_images(config, state, "consumer", operation_id,
+                                          installed_consumer_images={"global": {
+                                              "resolvedImages": other_values.get("global", {}).get("resolvedImages", {})}},
+                                          resume=bool(args.resume))
+        completed = bool(args.resume) and single_upgrade_completed(config, side, package, operation_id, image_file)
+        upgraded = ({"status": "succeeded", "phase": "already-upgraded"} if completed else
+                    invoke(side, "upgrade", config, package, operation_id, image_file,
+                           resume=args.resume or "", backup_record=args.backup_record or "",
+                           auto_backup=side == "modeling" and not args.backup_record and not args.resume,
+                           snapshot_retention=args.snapshot_retention,
+                           min_free_percent=args.min_free_percent))
+        try:
+            invoke(side, "verify", config, package, operation_id, image_file)
+        except ChildOperationError as exc:
+            raise ChildOperationError(side, "verify", {**exc.payload, "operationResult": upgraded}) from exc
+        return upgraded
+
+
 class Lease:
     def __init__(self, config, side, holder):
         self.config = config
@@ -1777,7 +2088,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare-compatibility", "plan", "preflight", "install", "upgrade", "uninstall", "status", "verify"))
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--scope", choices=("consumer", "modeling", "both"))
+    parser.add_argument("--scope", choices=("all", "auth", "consumer", "modeling"),
+                        help="upgrade all configured releases or delegate one release to its own installer")
     parser.add_argument("--resume")
     parser.add_argument("--backup-record", help="optional existing Modeling backup record; otherwise snapshots are created automatically")
     parser.add_argument("--transition-id")
@@ -1798,10 +2110,15 @@ def main():
         parser.error("--confirm-no-modeling-migration requires --upgrade-candidate")
     if args.action == "upgrade" and not args.scope:
         parser.error("upgrade requires --scope")
-    if args.action == "upgrade" and args.scope != "both":
-        parser.error("this joint entry currently supports only --scope both for upgrade")
-    if args.action == "uninstall" and args.scope not in (None, "both"):
-        parser.error("joint uninstall requires --scope both")
+    if args.action != "upgrade" and args.scope:
+        parser.error("--scope only applies to upgrade")
+    if args.action == "upgrade" and args.scope != "all" and args.transition_id:
+        parser.error("--transition-id only applies to --scope all")
+    if args.action == "upgrade" and args.scope in ("auth", "consumer") and args.backup_record:
+        parser.error("--backup-record only applies to Modeling upgrades")
+    if args.resume and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", args.resume):
+        parser.error("--resume requires a safe original operation ID")
     if args.snapshot_retention < 1:
         parser.error("--snapshot-retention must be at least 1")
     if not 0 <= args.min_free_percent <= 100:
@@ -1824,6 +2141,12 @@ def main():
             return 0
         state = config["stateDir"]
         state.mkdir(parents=True, exist_ok=True)
+        if args.action == "upgrade" and args.scope != "all":
+            result["phase"] = args.scope
+            result["results"][args.scope] = run_single_upgrade(config, args, operation_id, state)
+            result.update(status="succeeded", message="completed")
+            emit_stdout(json.dumps(result, ensure_ascii=False))
+            return 0
         if args.action == "status":
             if config.get("auth"):
                 owner = auth_release_state(config)
@@ -1847,8 +2170,12 @@ def main():
         with tempfile.TemporaryDirectory(prefix="cce-packages-", dir=state) as temporary:
             packages = {}
             for side in JOINT_SIDE_ORDER:
-                root = safe_extract(config[side]["package"], Path(temporary), side)
-                packages[side] = root, validate_release(root, side)
+                if side == "consumer" and args.action in ("install", "upgrade"):
+                    packages[side] = retained_joint_consumer_package(
+                        config[side]["package"], state, operation_id)
+                else:
+                    root = safe_extract(config[side]["package"], Path(temporary), side)
+                    packages[side] = root, validate_release(root, side)
             auth_package = None
             if config.get("auth"):
                 modeling_package = packages.get("modeling")
@@ -1858,9 +2185,8 @@ def main():
                     expected_platform=modeling_package[1]["platform"])
             combination = validate_combination(config, packages)
             if args.action == "upgrade":
-                installed_for_transition = {
-                    side: installed_identity(config, side) for side in JOINT_SIDE_ORDER
-                }
+                installed_for_transition = transition_start(
+                    config, operation_id, resume=bool(args.resume))
                 args.transition_id = args.transition_id or unique_target_transition(
                     config, combination, installed_for_transition,
                 )
@@ -2113,7 +2439,9 @@ def main():
                       retryable=child.get("retryable") is True)
         if args.action == "upgrade" and exc.action != "preflight":
             result["retryable"] = False
-            result["nextAction"] = "inspect the operation journal and actual Helm releases before retry"
+            result["nextAction"] = ("inspect the child operation record before recovery"
+                                    if args.scope != "all" else
+                                    "inspect the operation journal and actual Helm releases before retry")
         if result["errorCode"] == "RECOVERY_REQUIRED" or recovery_status in ("degraded", "failed"):
             result["retryable"] = False
             result["nextAction"] = "inspect the child operation and cluster recovery state before retry"
