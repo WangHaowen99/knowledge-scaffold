@@ -6,6 +6,7 @@ import json
 import re
 
 from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
 
 from .. import ops
 from ..access import READ
@@ -116,6 +117,27 @@ async def get_context(session_id: str, request: Request) -> dict:
     if refs is None:
         raise AuthError(404, "knowledge context not found")
     return _context(await _canonical(principal, refs, request.url.path, skip_missing=True))
+
+
+class TurnQuery(BaseModel):
+    query: str = Field(max_length=16000)
+
+
+@router.post("/{session_id}/knowledge-context")
+async def turn_context(session_id: str, request: Request, body: TurnQuery) -> dict:
+    """Return a fresh, bounded view for one engine turn, without editing the saved selection."""
+    principal, tenant, user = await _owner(request, session_id)
+    refs = state().knowledge_contexts.get(session_id, tenant, user)
+    if refs is None:
+        raise AuthError(404, "knowledge context not found")
+    refs = await _canonical(principal, refs, request.url.path, skip_missing=True)
+    result = _context(refs)
+    if principal.user and refs:
+        from .revisions import turn_revisions
+        snapshot = await turn_revisions(principal, refs, body.query)
+        if snapshot:
+            result['revision_context'] = snapshot
+    return result
 
 
 @router.put("/{session_id}/knowledge-context")

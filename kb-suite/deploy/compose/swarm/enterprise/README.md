@@ -35,6 +35,20 @@ and quota dispatch are in `tests/` and run against the patched execution image
 with `JIUWENSWARM_EDITION=enterprise python -m unittest discover -s tests`. Frontend bridge tests live in the
 frontend patch; harness tenant and selection tests live with `da-harness`.
 
+## 任务中的知识纠错
+
+在「任务」输入栏点击「知识库」，选中整个知识库，在对话中直接发送指令（不带附件）。
+
+- 追问修改：在 Jiuwen 或 DeepAnalyze 任务中选中整个知识库，刚查过文档后，可直接说「帮我将联动系数修改为0.6」（合成示例）。平台从最近两条回答中找字段和引用标题，回查原文。单库且引用唯一匹配时自动定位；多库或多个候选时请手工选定。核对修改前后内容再确认，输入指令本身不会发布修订。
+- 修改知识：发送「知识纠错：把每周二改为每周三，2026年1月1日起生效」。也可只发送「知识纠错」，自行选择文档和片段。核对修订前后内容、生效日期和范围，再确认提交。找不到唯一旧值时需手工编辑。支持更新、纠错、补充、废止，保留原始文档。
+- 选择范围：默认「仅当前对话」。要让其他用户也能查到修订，选择「当前知识库」并填写修订依据。知识库负责人可以直接发布，其他成员提交后需要负责人审核。
+- 原任务继续问：整库修订发布并生效后，原会话下一轮直接使用新版本，无需新建任务。相同文档片段按查阅日期选取已生效的版本，生效日相同则取较晚发布的版本。仅当前对话的试改不会永久遮住后续共享修订。保留旧消息供追溯。
+- 查看记录：发送「查看知识修订记录」，直接进入「修订记录与审核」。可按权限批准、驳回或撤销修订，也可指定本任务查阅日期。
+
+自动模式采用问题中的单个日期或单个年份的年末，其他情况按北京时间今天处理。多日期及跨期审计请指定查阅日期。
+
+企业版 Web 验证已登录用户和会话归属。知识网关再次核验用户、租户、整库选择、文档归属、原文摘要和版本；仅选择文件夹时不开放整库修订。外接独立授权策略的库暂未接入审批。提交不赋予引擎任意写入权限。网关通过持久化数据卷中的 `revisions.db` 保存历史与全文索引（SQLite FTS5 trigram），审核发布与索引更新使用同一事务。请和访问权限数据一起备份。Jiuwen 选库检索、MCP 及 DA 的标准检索路径共用修订；阅读原始材料时附加版本提示。网关不改动后端文件、向量或外部直连 API。升级时一并重建 kb-gateway、含 da-harness 的企业版执行镜像（agentserver、web-server）和 user-web，并保留原有数据卷。
+
 ## 一键启动企业版（Docker Compose）
 
 在 `kb-suite/deploy/compose` 中执行 `./kbsuite.sh`，等同于 `./kbsuite.sh up`。Windows 可在 Git Bash 中使用 `bash ./kbsuite.sh`。需要 Docker Engine、支持 `up --wait` 的 Compose v2 或更新版本、Bash 和 Python 3.11。脚本同时支持 Docker CLI 插件和独立的 `docker-compose` 命令。

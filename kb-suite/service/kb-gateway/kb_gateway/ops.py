@@ -20,6 +20,7 @@ from .authz import (
     EndUserTokenRequired,
 )
 from .config import get_settings
+from .revisions import apply_to_hits, describe
 from .deps import state
 from .registry import Backend, Registry, UpstreamError, require
 
@@ -404,6 +405,7 @@ async def search(
     fan_out: bool = False,
     principal: Principal | None = None,
     selected: list[tuple[Backend, list[str]]] | None = None,
+    original: bool = False,
 ) -> SearchOutcome:
     """Search across backends.
 
@@ -462,7 +464,43 @@ async def search(
         tagged_hits = [(registry.by_id[hit["backend"]], hit) for hit in hits]
         filtered_hits = await filter_hits(registry, principal, groups, tagged_hits)
         hits = [hit for _, hit in filtered_hits]
+    if not original and principal and principal.user:
+        hits = await apply_to_hits(
+            state().revisions, principal, _revision_kb_ids(groups), hits,
+            str(body.get("query") or ""), top_k, _revision_source,
+        )
     return SearchOutcome(hits, [*failed, *omitted], trace, warnings)
+
+
+def _revision_kb_ids(groups: list[tuple[Backend, list[str]]]) -> list[str]:
+    kb_ids = []
+    for backend, selected_ids in groups:
+        if backend.healthy and not backend.config.authz:
+            kb_ids.extend(selected_ids)
+    return kb_ids
+
+
+async def _revision_source(rec):
+    current = state().registry
+    try:
+        doc = await get_document(current, rec['doc'])
+        if doc and doc.get('kb_id') == rec['kb']:
+            return {**doc, 'backend': current.route(rec['kb']).id}
+    except UpstreamError:
+        return None
+    return None
+
+
+def revision_note(principal, kb, docs, query=''):
+    if not principal or not principal.user:
+        return ''
+    if not docs or not kb:
+        return ''
+    if state().registry.route(kb).config.authz:
+        return ''
+    store = state().revisions
+    rows = store.active(principal, kb, store.day(principal.user, query))
+    return describe([r for r in rows if r['doc'] in docs])
 
 
 async def get_document(registry: Registry, doc_id: str) -> dict | None:
@@ -575,6 +613,10 @@ async def grep(
         > max_results,
         "matches": [match for _, match in reviewed],
     }
+    for hit in out['matches']:
+        revisions = revision_note(principal, hit.get('kb_id'), [hit.get('doc_id')], pattern)
+        if revisions:
+            hit['revisions'] = revisions
     if skipped:
         out["skipped_backends"] = skipped
     if failed:
@@ -593,6 +635,7 @@ def grep_view(result: dict) -> dict:
         "hasMore": result["has_more"],
         "matches": [
             {
+                **({"revisions": m["revisions"]} if m.get("revisions") else {}),
                 "docId": m["doc_id"],
                 "kbId": m["kb_id"],
                 "title": m.get("title"),
