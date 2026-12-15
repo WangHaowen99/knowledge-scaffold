@@ -83,9 +83,9 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | a3d90cc41 | 后端 10 份、前端 8 份补丁；切回用户端或打开助手选择器时刷新模板开关 |
+| jiuwenswarm | a3d90cc41 | 后端 10 份、前端 9 份补丁；刷新模板开关，区分发布参数错误和登录错误 |
 | agent-core | 906bf9ec5 | Python Core，2 份补丁 |
-| agent-gateway | 579242552 | 企业网关，5 份补丁；原生模型目录及内容脱敏 |
+| agent-gateway | 579242552 | 企业网关，6 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
 | agent-protocol | 908fe95ee | e2a-python-sdk，安装到基础镜像原有的可编辑导入目录 |
 | agent-memory | 2e7309eed | 记忆库 |
@@ -93,6 +93,8 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 | agent-runtime（管理面） | e723ef740 | manager-web、manager、identity，独立镜像 |
 
 前三仓完整提交号见 `patches/{swarm,agent-core,agent-gateway}/BASE`，其余见 `dependencies/<角色>/BASE`。知识库插件用集成仓源代码，另有 3 份补丁。
+
+验证资源发布时，用已登录企业账号打开本地 Skill 的发布面板。未登录 Hub 时应能预填名称和简介，正式发布仍需认证。网关从请求头获取路由身份，不将其写入发布参数；请求正文显式携带 `user_id` 时仍应拒绝请求。
 
 Swarm 声明的网关 `2fe2096d0` 缺少管理端下发内容脱敏所需的接口。`patches/agent-gateway/SWARM_BASE` 锁定原始声明，`BASE` 锁定实际使用的企业网关。构建仍检查 Swarm 的全部六项声明、企业网关的协议和执行运行时，以及基础镜像的脱敏函数。企业网关的 Core 开发依赖不替换 Swarm 的运行依赖，升级时须联合回归。
 
