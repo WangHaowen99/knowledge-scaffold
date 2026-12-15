@@ -3,10 +3,13 @@
 Concurrent deletion may remove a record before it is opened. Only that absence
 is tolerated; unreadable or malformed records must not become empty results.
 """
+import hashlib
 import json
+import os
 
 from .package_contract import PackageError
 from .package_store import PackageStore, public
+from .storage import identifier
 
 
 def read_record(path):
@@ -92,3 +95,43 @@ class PackageQueries:
         self.owned(package_id, subject)
         rows.sort(key=lambda r: (r['committed_at'], r['release_id']), reverse=True)
         return self.store.page(rows, offset, limit)
+
+    def summary(self, package_id, subject):
+        rows = self.listing(package_id, subject)['items']
+        if not rows:
+            rows = self.listing(package_id, subject, 'evaluation_snapshot')['items']
+        if not rows:
+            raise PackageError('not_found', 'Package not found', 404)
+        return rows[0]
+
+    def release(self, package_id, release_id, subject):
+        self.owned(package_id, subject)
+        identifier(release_id)
+        result = None
+        for row in self.committed():
+            if row['ontology_id'] == package_id and row['release_id'] == release_id:
+                result = row
+                break
+        self.owned(package_id, subject)
+        if result is None:
+            raise PackageError('not_found', 'Version not found', 404)
+        return result
+
+    def download(self, package_id, release_id, subject):
+        receipt = self.release(package_id, release_id, subject)
+        path = self.store.archived(receipt) / 'package.zip'
+        try:
+            handle = path.open('rb')
+        except FileNotFoundError as exc:
+            self.owned(package_id, subject)
+            raise PackageError('archive_integrity', 'Archive integrity failure', 503, 'download') from exc
+        try:
+            actual = hashlib.file_digest(handle, 'sha256').hexdigest()
+            if actual != receipt['package_digest'] or os.fstat(handle.fileno()).st_size != receipt['size']:
+                raise PackageError('archive_integrity', 'Archive integrity failure', 503, 'download')
+            self.owned(package_id, subject)
+            handle.seek(0)
+            return receipt, handle
+        except BaseException:
+            handle.close()
+            raise
