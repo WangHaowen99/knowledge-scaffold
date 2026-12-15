@@ -300,7 +300,9 @@ function StudioGraphPage({ route }) {
   useEffect(() => { api.studioStats(pid).then(setStats).catch(fail); }, [api, pid, tick, fail]);
   useEffect(() => { api.studioGraph(pid, mentions ? undefined : { include_mentions: false }).then(setGraph).catch(fail); }, [api, pid, mentions, tick, fail]);
   // 别处保存了新版本（Studio、助手、MCP）：统计、图、选中详情一起刷新
-  useEffect(() => subscribe((env) => { if (env.type === 'workspace.changed') setTick((t) => t + 1); }), [subscribe]);
+  useEffect(() => subscribe((env) => {
+    if (env.type === 'workspace.changed' || env.type === 'stream.reset' || env.type === 'stream.resumed') setTick((t) => t + 1);
+  }), [subscribe]);
 
   useEffect(() => {
     if (!selectedId) { setEntry(null); setEvidence(null); return undefined; }

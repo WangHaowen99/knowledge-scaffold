@@ -137,12 +137,19 @@ def _stages_gate(stages: dict | None) -> dict | None:
         return None
     from .stages import CODE, message
 
-    text = message(stages["missing_stages"])
+    pending_reports = stages.get("pending_reports")
+    text = message(stages["missing_stages"], pending_reports)
+    only_pending_validate = bool(pending_reports) and [item["key"] for item in stages["missing_stages"]] == ["validate"]
+    action = (
+        {"type": "navigate", "page": "inbox", "params": {"report": pending_reports["report_id"]}, "label": "查看待处理报告"}
+        if only_pending_validate
+        else None
+    )
     return {
-        "id": "modeling_stages", "order": 1, "title": "建模阶段", "source": _PLATFORM,
-        "status": "fail", "summary": text, "blocking": True, "degradable": False,
+        "id": "modeling_stages", "order": 1, "title": "质量检查" if only_pending_validate else "建模阶段",
+        "source": _PLATFORM, "status": "fail", "summary": text, "blocking": True, "degradable": False,
         "findings": [{"code": CODE, "level": "error", "message": text}],
-        "action": None, "missing_stages": stages["missing_stages"],
+        "action": action, "missing_stages": stages["missing_stages"],
     }
 
 

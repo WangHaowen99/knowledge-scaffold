@@ -9,14 +9,15 @@ const studioPages = ['pages/studio/StudioPage.jsx', 'pages/studio/StudioTablePag
 
 test('回退生成新版本后，打开着的 Studio 各页重新读取', () => {
   for (const rel of studioPages) {
-    assert.match(read(rel), /env\.type === 'workspace\.changed'\) setTick\(\(t\) => t \+ 1\)/, rel);
+    assert.match(read(rel), /env\.type === 'workspace\.changed'[\s\S]*?setTick\(\(t\) => t \+ 1\)/, rel);
   }
   assert.match(read('pages/studio/StudioTablePage.jsx'), /<EntryEditor [^>]*tick=\{tick\}/);
 });
 
 test('Studio 刷新时重读打开的条目，但不盖掉没保存的表单', () => {
   const editor = read('pages/studio/EntryEditor.jsx');
-  assert.match(editor, /useEffect\(\(\) => \{ if \(tick && !dirty\.current && !raw\) load\(/);
+  assert.match(editor, /if \(!raw\) load\(\{ keepResult: true, preserveEdits: true, notifySync: true \}\)/);
+  assert.match(editor, /planExternalSync\(\{ baseRevision: prevRevision, remoteRevision: e\.revision, hasLocalEdits: localEdits\.current \|\| dirty\.current \}\)/);
 });
 
 test('对比编辑器把没保存的内容登记给回退保护，离开页面时撤销登记', () => {
