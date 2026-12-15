@@ -1,0 +1,123 @@
+diff --git a/applications/manager/manager_server/src/manager_server/core/authz/service.py b/applications/manager/manager_server/src/manager_server/core/authz/service.py
+index 655ce94..8904ddc 100644
+--- a/applications/manager/manager_server/src/manager_server/core/authz/service.py
++++ b/applications/manager/manager_server/src/manager_server/core/authz/service.py
+@@ -107,6 +107,14 @@ PERMISSION_SEEDS: tuple[dict[str, str], ...] = (
+         "action": "write",
+         "scope": "admin",
+     },
++    {
++        "permission_id": "knowledge:read",
++        "name": "进入知识权限管理",
++        "description": "仅提供管理入口。知识库阅读和管理权限需另行授权。",
++        "resource_type": "knowledge",
++        "action": "read",
++        "scope": "user",
++    },
+ )
+ 
+ 
+@@ -333,6 +341,9 @@ async def seed_authz_defaults(handler: DBHandler) -> None:
+         )
+ 
+     for seed in PERMISSION_SEEDS:
++        # 预置角色与自定义角色遵循相同的权限范围约束。
++        if seed["scope"] != role_values["scope"]:
++            continue
+         filters = {
+             "role_id": PLATFORM_ADMIN_ROLE_ID,
+             "permission_id": seed["permission_id"],
+diff --git a/applications/manager/manager_server/tests/unit_tests/test_knowledge_entry.py b/applications/manager/manager_server/tests/unit_tests/test_knowledge_entry.py
+new file mode 100644
+index 0000000..94f11b8
+--- /dev/null
++++ b/applications/manager/manager_server/tests/unit_tests/test_knowledge_entry.py
+@@ -0,0 +1,88 @@
++"""Manager knowledge entry authorization, with synthetic accounts and no database."""
++
++from collections import defaultdict
++from types import SimpleNamespace
++from unittest import IsolatedAsyncioTestCase
++from unittest.mock import patch
++
++from fastapi import FastAPI
++from httpx import ASGITransport, AsyncClient
++
++from manager_server.core.authz import seed_authz_defaults
++from manager_server.infrastructure.db import get_db_handler
++from manager_server.routers.auth_guards import get_current_user
++from manager_server.routers.register import router_register
++
++
++class _MemoryHandler:
++    def __init__(self):
++        self.rows = defaultdict(list)
++
++    async def list_records(self, table, filters, **kwargs):
++        return [row for row in self.rows[table] if filters.items() <= row.items()]
++
++    async def get(self, table, filters):
++        return next(iter(await self.list_records(table, filters)), None)
++
++    async def create(self, table, values):
++        self.rows[table].append(dict(values))
++
++    async def update(self, table, filters, values):
++        for row in await self.list_records(table, filters):
++            row.update(values)
++
++
++class KnowledgeEntryTest(IsolatedAsyncioTestCase):
++    async def test_manager_does_not_forward_internal_membership_requests(self):
++        app = FastAPI()
++        router_register(app)
++        async with AsyncClient(transport=ASGITransport(app), base_url="https://example.org/") as client:
++            with patch("manager_server.routers.identity_proxy.relay") as relay:
++                response = await client.post("/idp/v1/internal/knowledge/members")
++                self.assertEqual(response.status_code, 404)
++                relay.assert_not_called()
++
++    async def test_user_role_grants_entry_only(self):
++        handler = _MemoryHandler()
++        await seed_authz_defaults(handler)
++        await seed_authz_defaults(handler)
++        user = SimpleNamespace(user_id="admin", surface="manager")
++        app = FastAPI()
++        router_register(app)
++
++        async def current_user():
++            return user
++
++        async def current_handler():
++            return handler
++
++        app.dependency_overrides[get_current_user] = current_user
++        app.dependency_overrides[get_db_handler] = current_handler
++        async with AsyncClient(transport=ASGITransport(app), base_url="https://example.org/api/v1/") as client:
++            permissions = (await client.get("authz/permissions?scope=user&enabled=true")).json()
++            ids = [item["permission_id"] for item in permissions["data"]["items"]]
++            self.assertEqual(ids.count("knowledge:read"), 1)
++            admin = (await client.get("authz/me")).json()["data"]
++            self.assertNotIn("knowledge:read", admin["permissions"])
++            role = {
++                "role_id": "knowledge_entry", "name": "知识权限管理入口",
++                "scope": "user", "permission_ids": ["knowledge:read"],
++            }
++            mismatch = await client.post("authz/roles", json={**role, "scope": "admin"})
++            self.assertEqual(mismatch.status_code, 400)
++            created = await client.post("authz/roles", json=role)
++            self.assertEqual(created.json()["data"]["scope"], "user")
++            assigned = await client.post("authz/roles/knowledge_entry/users", json={"user_ids": ["sample"]})
++            self.assertEqual(assigned.status_code, 200)
++            user.user_id = "sample"
++            me = (await client.get("authz/me")).json()["data"]
++            self.assertEqual(me["permissions"], ["knowledge:read"])
++            self.assertTrue(me["manager_access"])
++            self.assertFalse(me["is_platform_admin"])
++            for path in ("instances/", "authz/roles", "approvals"):
++                self.assertEqual((await client.get(path)).status_code, 403, path)
++            user.user_id = "admin"
++            disabled = await client.patch("authz/roles/knowledge_entry", json={"enabled": False})
++            self.assertEqual(disabled.status_code, 200)
++            user.user_id = "sample"
++            self.assertFalse((await client.get("authz/me")).json()["data"]["manager_access"])

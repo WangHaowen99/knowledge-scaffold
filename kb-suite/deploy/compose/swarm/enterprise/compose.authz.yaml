@@ -1,0 +1,107 @@
+# The authorization database stays off both cross-project networks.
+x-fga: &fga
+  image: openfga/openfga:${AUTHZ_OPENFGA_TAG:-v1.23.0}
+  networks: [authorization]
+  environment:
+    OPENFGA_DATASTORE_ENGINE: postgres
+    OPENFGA_DATASTORE_URI: postgres://authz:${AUTHZ_DB_PASSWORD:?missing authz database password}@authz-postgres:5432/openfga?sslmode=disable
+    OPENFGA_PLAYGROUND_ENABLED: "false"
+    OPENFGA_LOG_LEVEL: warn
+
+services:
+  dap-postgres:
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, deepanalyze, -d, deepanalyze]
+  authz-postgres:
+    image: postgres:16-alpine
+    networks: [authorization]
+    environment:
+      POSTGRES_USER: authz
+      POSTGRES_DB: authz
+      POSTGRES_PASSWORD: ${AUTHZ_DB_PASSWORD:?missing authz database password}
+    volumes:
+      - enterprise-authz-db:/var/lib/postgresql/data
+      - ${KBS_AUTHZ_INIT:?missing database init}:/docker-entrypoint-initdb.d/10-openfga.sh:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, localhost, -U, authz, -d, authz]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  authz-migrate:
+    <<: *fga
+    command: [migrate, --datastore-engine, postgres]
+
+  openfga:
+    <<: *fga
+    command: [run]
+    restart: unless-stopped
+
+  authz:
+    image: kb-suite/authz:${KBS_AUTHZ_TAG:-knowledge}
+    networks: [authorization, enterprise]
+    command: [uvicorn, authz_service.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log]
+    environment:
+      AUTHZ_DATABASE_URL: postgres://authz:${AUTHZ_DB_PASSWORD:?missing authz database password}@authz-postgres:5432/authz?sslmode=disable
+      AUTHZ_OPENFGA_URL: http://openfga:8080
+      AUTHZ_ENTERPRISE: "true"
+      AUTHZ_IDENTITY_URL: ${AUTHZ_IDENTITY_URL:-http://identity:8770}
+      AUTHZ_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
+      AUTHZ_KEYS: gateway=AUTHZ_ACCESS_KEY:access;admin=AUTHZ_ADMIN_KEY:admin
+      AUTHZ_ACCESS_KEY: ${AUTHZ_ACCESS_KEY:?missing gateway key}
+      AUTHZ_ADMIN_KEY: ${AUTHZ_ADMIN_KEY:?missing management key}
+      AUTHZ_ACCESS_LOG_REQUIRED: "true"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=4)"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    restart: on-failure:5
+
+  authz-admin:
+    image: kb-suite/authz-admin:${KBS_AUTHZ_TAG:-knowledge}
+    networks: [enterprise]
+    ports: !reset []
+    env_file: !reset []
+    build: !reset null
+    environment:
+      AUTHZ_ADMIN_ENTERPRISE: "true"
+      AUTHZ_ADMIN_ALLOWED_HOSTS: authz-admin,localhost
+      AUTHZ_ADMIN_AUTHZ_URL: http://authz:8080
+      AUTHZ_ADMIN_AUTHZ_ADMIN_KEY: ${AUTHZ_ADMIN_KEY:?missing management key}
+      AUTHZ_ADMIN_IDENTITY_URL: ${AUTHZ_IDENTITY_URL:-http://identity:8770}
+      AUTHZ_ADMIN_MANAGER_URL: ${AUTHZ_ADMIN_MANAGER_URL:-http://manager:8765}
+      AUTHZ_ADMIN_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
+      AUTHZ_ADMIN_PLATFORM_ROLE_IDS: platform_admin
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=4)"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  kb-gateway:
+    image: kb-suite/kb-gateway:${KBS_AUTHZ_TAG:-knowledge}
+    environment:
+      KBGW_ENTERPRISE: "true"
+      KBGW_AUTHZ_MODE: enforce
+      KBGW_AUTHZ_URL: http://authz:8080
+      KBGW_AUTHZ_KEY: ${AUTHZ_ACCESS_KEY:?missing gateway key}
+      KBGW_TRUST_MODE: required
+      KBGW_TRUST_REQUIRE_QUALIFIED_BINDING: "true"
+      KBGW_BACKENDS_FILE: /etc/enterprise-backends.json
+    configs:
+      - source: enterprise-backends
+        target: /etc/enterprise-backends.json
+    volumes:
+      - enterprise-gateway-state:/data
+
+configs:
+  enterprise-backends:
+    content: ${KBS_AUTHZ_BACKENDS:?missing enterprise registry}
+networks:
+  authorization:
+    internal: true
+volumes:
+  enterprise-authz-db:
+  enterprise-gateway-state:

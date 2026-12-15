@@ -1,0 +1,12 @@
+diff --git a/kb-manager/extension.yaml b/kb-manager/extension.yaml
+--- a/kb-manager/extension.yaml
++++ b/kb-manager/extension.yaml
+@@ -6,6 +6,8 @@
+ min_jiuwenswarm_version: "0.2.5"
+ package_type: application
++# Knowledge management uses HTTP and does not subscribe to chat SDK callbacks.
++requires_sdk: false
+ # web-channel plugin: the AgentServer process does not load it
+ requires_transport: true
+ dependencies: {}
+ permissions:

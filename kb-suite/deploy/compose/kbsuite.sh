@@ -244,7 +244,7 @@ case "$cmd" in
           dependency="${dependency%$'\r'}"
           case "$dependency" in
             '') continue ;;
-            build-da|build-lf|build-dap|build-ojw|build-gateway|build-enterprise)
+            build-da|build-lf|build-dap|build-ojw|build-gateway|build-enterprise|build-enterprise-plugins|build-enterprise-authz)
               echo "Preparing enterprise dependency: $dependency" >&2
               "$BASH" "$HERE/kbsuite.sh" "$dependency" ;;
             *) echo 'Unexpected enterprise build step' >&2; exit 1 ;;
@@ -307,6 +307,30 @@ build_swarm() {
   docker build -t "kb-suite/swarm:$swarm_release" --build-arg "WORKSWARM_VERSION=$swarm_release" \
     --build-context da-harness="$ROOT/harness/da-harness" "$HERE/swarm"
 }
+
+build_enterprise_authz() (
+  set -euo pipefail
+  local integration="$HERE/swarm/enterprise" work runtime files tag component
+  work="$(mktemp -d)"
+  trap 'rm -rf -- "$work"' EXIT
+  tag="${KBS_AUTHZ_TAG:-knowledge}"
+  runtime="$work/agent-runtime"
+  files="$runtime/docker/jiuwenswarm-ee"
+  bash "$integration/prepare_sources.sh" "$work/archives" --manager-only
+  "${PYTHON:-python3}" -B "$integration/prepare_manager.py" --archives "$work/archives" --checkout "$runtime"
+  docker build -f "$files/base/Dockerfile.base" -t "workswarm-enterprise/base:$tag" "$runtime"
+  docker build -f "$files/base/Dockerfile.manager-server.base" --build-arg "BASE_IMAGE=workswarm-enterprise/base:$tag" \
+    -t "workswarm-enterprise/manager-base:$tag" "$runtime"
+  docker build -f "$files/Dockerfile.identity" --build-arg "BASE_IMAGE=workswarm-enterprise/base:$tag" \
+    -t "workswarm-enterprise/identity:$tag" "$runtime"
+  docker build -f "$files/Dockerfile.manager-server" --build-arg "BASE_IMAGE=workswarm-enterprise/manager-base:$tag" \
+    -t "workswarm-enterprise/manager-server:$tag" "$runtime"
+  docker build -f "$files/Dockerfile.manager-web" -t "workswarm-enterprise/manager-web:$tag" "$runtime"
+  docker build -t "kb-suite/authz:$tag" "$ROOT/../authz"
+  for component in kb-gateway authz-admin; do
+    docker build -t "kb-suite/$component:$tag" "$ROOT/service/$component"
+  done
+)
 
 build_enterprise() (
   set -euo pipefail
@@ -500,6 +524,15 @@ case "$cmd" in
   build-plugin) build_plugin ;;
   build-swarm) build_plugin; build_swarm ;;
   build-enterprise) build_enterprise ;;
+  build-enterprise-plugins) ENTERPRISE_TAG="${KBS_AUTHZ_TAG:-knowledge}" build_enterprise ;;
+  build-enterprise-authz) build_enterprise_authz ;;
+  bootstrap-enterprise-authz)
+    mkdir -p "$KBS_SECRETS_DIR"
+    bootstrap
+    gen_env enterprise-authz.env AUTHZ_DB_PASSWORD AUTHZ_MEMBERSHIP_KEY AUTHZ_ACCESS_KEY AUTHZ_ADMIN_KEY
+    gen_env da-platform.env DAP_DB_PASSWORD
+    gen_env gateway.env KBGW_DAP_ADAPTER_KEY KBGW_OJW_ADAPTER_KEY
+    ;;
   build-swarm-dev) echo 'Personal development builds retired; use ./kbsuite.sh build-enterprise.' >&2; exit 1 ;;
   up)
     require_secrets

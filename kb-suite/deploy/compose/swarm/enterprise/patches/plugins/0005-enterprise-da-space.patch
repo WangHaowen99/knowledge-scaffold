@@ -1,0 +1,11 @@
+--- a/kb-manager/extension.py
++++ b/kb-manager/extension.py
+@@ -402,7 +402,7 @@
+         if method == "kbs.create":
+             body = {
+                 k: params.get(k)
+-                for k in ("name", "description", "chunk_size", "chunk_overlap", "config", "backend")
++                for k in ("name", "description", "chunk_size", "chunk_overlap", "config", "backend", "space_id")
+                 if params.get(k) not in (None, "")
+             }
+             return await self._call("POST", "/v1/kbs", json=body)

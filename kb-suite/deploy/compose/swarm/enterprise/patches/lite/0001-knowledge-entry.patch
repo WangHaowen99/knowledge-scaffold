@@ -1,0 +1,15 @@
+--- a/lib/services.sh
++++ b/lib/services.sh
+@@ -42,5 +42,5 @@
+ start_identity() {
+   spawn identity "$PID_DIR/identity.pid" "$LOG_DIR/identity.log" bash -c "
+-    cd '$IDENTITY_CENTER_DIR' && exec env   IDENTITY_DB_TYPE=sqlite IDENTITY_SQLITE_PATH='$DATA_DIR/identity.db'   IDENTITY_REST_HOST='$BIND_HOST' IDENTITY_REST_PORT='$PORT_IDENTITY'   IDENTITY_SEED_ADMIN=true IDENTITY_ADMIN_PASSWORD='$ADMIN_PASSWORD'   IDENTITY_SEED_USER1=true IDENTITY_USER1_PASSWORD='$USER1_PASSWORD'   MANAGER_WEB_PROXY_TARGET='$MANAGER_URL'   '$VENV_IDENTITY_PY' -m identity_center.main"
++    cd '$IDENTITY_CENTER_DIR' && exec env   IDENTITY_DB_TYPE=sqlite IDENTITY_SQLITE_PATH='$DATA_DIR/identity.db'   IDENTITY_REST_HOST='$BIND_HOST' IDENTITY_REST_PORT='$PORT_IDENTITY'   IDENTITY_SEED_ADMIN=true IDENTITY_SEED_USER1=false   MANAGER_WEB_PROXY_TARGET='$MANAGER_URL'   '$VENV_IDENTITY_PY' -m identity_center.main"
+ }
+ 
+@@ -105,4 +105,4 @@
+ start_user_backend() {
+   spawn user_backend "$PID_DIR/user_backend.pid" "$LOG_DIR/user_backend.log" bash -c "
+-    cd '$DATA_DIR/user_backend_workspace' && exec env   JIUWENSWARM_EDITION=enterprise   USER_BACKEND_DB_TYPE=sqlite   USER_BACKEND_SQLITE_PATH='$USER_BACKEND_SQLITE_PATH'   USER_BACKEND_IDENTITY_URL='$IDENTITY_URL'   USER_BACKEND_MANAGER_URL='$MANAGER_URL'   USER_BACKEND_DEFAULT_GATEWAY_HTTP='$GATEWAY_URL'   USER_BACKEND_DEFAULT_GATEWAY_WS='ws://127.0.0.1:$PORT_GATEWAY_WEB'   '$VENV_JIUWENCLAW_PY' -m uvicorn jiuwenswarm.channels.web.enterprise_web_server.enterprise_backend:create_app --factory --host '$BIND_HOST' --port '$PORT_USER_BACKEND'"
++    cd '$DATA_DIR/user_backend_workspace' && exec env   JIUWENSWARM_EDITION=enterprise   USER_BACKEND_DB_TYPE=sqlite   USER_BACKEND_SQLITE_PATH='$USER_BACKEND_SQLITE_PATH'   USER_BACKEND_IDENTITY_URL='$IDENTITY_URL'   USER_BACKEND_MANAGER_URL='$MANAGER_URL'   USER_BACKEND_DEFAULT_GATEWAY_HTTP='$GATEWAY_URL'   USER_BACKEND_DEFAULT_GATEWAY_WS='ws://127.0.0.1:$PORT_GATEWAY_WEB'   '$VENV_JIUWENCLAW_PY' -m uvicorn jiuwenswarm.channels.web.enterprise_backend:create_app --factory --host '$BIND_HOST' --port '$PORT_USER_BACKEND'"
+ }

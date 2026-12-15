@@ -20,10 +20,11 @@ archive_base() {
   printf '%s %s\n' "$name" "$sha"
 }
 
+archive_base agent-runtime dependencies/agent-runtime "$AGENT_RUNTIME_URL" "$AGENT_RUNTIME_BRANCH"
+if [ "${2:-}" = --manager-only ]; then exit 0; fi
 archive_base jiuwenswarm patches/swarm "$SWARM_URL" "$SWARM_BRANCH"
 archive_base agent-core patches/agent-core "$AGENT_CORE_URL" "$AGENT_CORE_BRANCH"
 archive_base agent-gateway patches/agent-gateway "$AGENT_GATEWAY_URL" "$AGENT_GATEWAY_BRANCH"
-archive_base agent-runtime dependencies/agent-runtime "$AGENT_RUNTIME_URL" "$AGENT_RUNTIME_BRANCH"
 archive_base agent-protocol dependencies/agent-protocol "$AGENT_PROTOCOL_URL" "$AGENT_PROTOCOL_BRANCH"
 archive_base agent-memory dependencies/agent-memory "$AGENT_MEMORY_URL" "$AGENT_MEMORY_BRANCH"
 archive_base computer-use dependencies/computer-use "$COMPUTER_USE_URL" "$COMPUTER_USE_BRANCH"

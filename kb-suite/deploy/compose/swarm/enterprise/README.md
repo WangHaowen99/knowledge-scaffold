@@ -1,5 +1,9 @@
 # Enterprise integration build
 
+在单机上开发企业知识权限，请按[官方 Lite 联调说明](lite.md)使用 #732 的七份固定源码。工作台和管理台分别使用回环端口 29012 和 29003。
+
+启用企业知识权限请按[阶段 2.1 部署和验收](knowledge-authz.md)设置 `knowledge_backends`。执行端与管理端共用 #732 的上游源码基线。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
+
 This build applies enterprise-specific patches to the native enterprise image.
 It does not modify the upstream Swarm or Python agent-core checkout. All new WorkSwarm development targets this enterprise build.
 

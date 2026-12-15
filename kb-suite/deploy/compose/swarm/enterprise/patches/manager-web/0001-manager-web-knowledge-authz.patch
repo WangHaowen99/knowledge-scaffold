@@ -1,0 +1,336 @@
+diff --git a/applications/manager/manager_web/index.html b/applications/manager/manager_web/index.html
+index 605fb85..abfe02a 100644
+--- a/applications/manager/manager_web/index.html
++++ b/applications/manager/manager_web/index.html
+@@ -5,9 +5,7 @@
+     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+     <meta name="theme-color" content="#fafafa" />
+-    <title>Loading…</title>
+-    <link rel="preconnect" href="https://fonts.googleapis.com" />
+-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
++    <title>加载中…</title>
+   </head>
+   <body>
+     <script>
+diff --git a/applications/manager/manager_web/src/App.tsx b/applications/manager/manager_web/src/App.tsx
+index d90b94c..ff01c2a 100644
+--- a/applications/manager/manager_web/src/App.tsx
++++ b/applications/manager/manager_web/src/App.tsx
+@@ -105,6 +105,18 @@ function RouteView() {
+   const { user } = useAuth();
+   const platformAdmin = isPlatformAdmin(user);
+ 
++  // RequireAuth 已校验管理入口资格，具体知识权限由同源 authz-admin 服务端校验。
++  if (path === '/knowledge-authz' || path === '/knowledge-authz/') {
++    return (
++      <iframe
++        title={t('nav.knowledgeAuthz')}
++        src="/admin/authz/"
++        referrerPolicy="no-referrer"
++        className="min-h-0 w-full flex-1 rounded-xl border-0"
++      />
++    );
++  }
++
+   // AuthorizationPage is retained for future use; old bookmarks return to an available page.
+   if (path === '/authorization') {
+     if (!platformAdmin && !hasPermission(user, 'iam:role:read')) {
+@@ -115,6 +127,15 @@ function RouteView() {
+ 
+   if (!platformAdmin) {
+     const approvalUiEnabled = isApprovalEnabled(user);
++    if (path === '/' || path === '/overview' || path === '/overview/') {
++      if (hasPermission(user, 'iam:role:read')) {
++        return <Navigate to="/manager/roles" replace />;
++      }
++      if (approvalUiEnabled && hasPermission(user, 'approval:read')) {
++        return <Navigate to="/manager/approvals" replace />;
++      }
++      return <Navigate to="/manager/knowledge-authz" replace />;
++    }
+     if (path === '/approvals' && approvalUiEnabled && hasPermission(user, 'approval:read')) {
+       return <ApprovalPage />;
+     }
+diff --git a/applications/manager/manager_web/src/components/Sidebar.tsx b/applications/manager/manager_web/src/components/Sidebar.tsx
+index 47aa22f..a2db29f 100644
+--- a/applications/manager/manager_web/src/components/Sidebar.tsx
++++ b/applications/manager/manager_web/src/components/Sidebar.tsx
+@@ -5,7 +5,7 @@ import { useDefinitionPresence } from '../hooks/useGuideStatus';
+ import { WarnBadge, type WarnBadgeLink } from './WarnBadge';
+ import { useGuideMissingLabel } from './GuideLink';
+ import { useAuth } from '../auth/AuthContext';
+-import { hasPermission, isApprovalEnabled, isPlatformAdmin } from '../services/api';
++import { canAccessManager, hasPermission, isApprovalEnabled, isPlatformAdmin } from '../services/api';
+ 
+ type NavItem = {
+   key: string;
+@@ -259,6 +259,17 @@ export function Sidebar() {
+           },
+         ]
+       : []),
++    ...(canAccessManager(user)
++      ? [
++          {
++            key: 'knowledge-authz',
++            pathPrefix: '/knowledge-authz',
++            href: '/knowledge-authz',
++            label: t('nav.knowledgeAuthz'),
++            icon: icon('M12 6c-3-2-6-2-10-1v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1zm0 0v14m3-8 2 2 3-4'),
++          },
++        ]
++      : []),
+   ];
+ 
+   const groups: NavGroup[] = [
+diff --git a/applications/manager/manager_web/src/i18n/locales/en.json b/applications/manager/manager_web/src/i18n/locales/en.json
+index 85f127e..fb855c9 100644
+--- a/applications/manager/manager_web/src/i18n/locales/en.json
++++ b/applications/manager/manager_web/src/i18n/locales/en.json
+@@ -156,6 +156,7 @@
+     "bots": "Agent ID",
+     "approvalRequests": "Approval Requests",
+     "roles": "Roles",
++    "knowledgeAuthz": "Knowledge Permissions",
+     "approvals": "Approval Center",
+     "operations": "Operations",
+     "todo": "To-do",
+@@ -2048,6 +2049,7 @@
+       "quota": "Quota",
+       "approval": "Approvals",
+       "iam": "Role Management",
++      "knowledge": "Knowledge Management",
+       "other": "Other"
+     },
+     "scopes": {
+@@ -2073,6 +2075,12 @@
+       }
+     },
+     "permissionTexts": {
++      "knowledge": {
++        "read": {
++          "name": "Open Knowledge Permissions",
++          "description": "Allows entry only. Reading or managing a knowledge base requires separate authorization."
++        }
++      },
+       "deployment": {
+         "read": {
+           "name": "View deployments",
+diff --git a/applications/manager/manager_web/src/i18n/locales/zh.json b/applications/manager/manager_web/src/i18n/locales/zh.json
+index 39c2693..b552f75 100644
+--- a/applications/manager/manager_web/src/i18n/locales/zh.json
++++ b/applications/manager/manager_web/src/i18n/locales/zh.json
+@@ -156,6 +156,7 @@
+     "bots": "Agent ID",
+     "approvalRequests": "审批申请",
+     "roles": "角色",
++    "knowledgeAuthz": "知识权限管理",
+     "approvals": "审批中心",
+     "operations": "运营",
+     "todo": "待办",
+@@ -2049,6 +2050,7 @@
+       "quota": "配额",
+       "approval": "审批",
+       "iam": "角色管理",
++      "knowledge": "知识管理",
+       "other": "其他"
+     },
+     "scopes": {
+@@ -2074,6 +2076,12 @@
+       }
+     },
+     "permissionTexts": {
++      "knowledge": {
++        "read": {
++          "name": "进入知识权限管理",
++          "description": "仅提供管理入口。知识库阅读和管理权限需另行授权。"
++        }
++      },
+       "deployment": {
+         "read": {
+           "name": "查看部署任务",
+diff --git a/applications/manager/manager_web/src/index.css b/applications/manager/manager_web/src/index.css
+index 0b6870c..34ed2f1 100644
+--- a/applications/manager/manager_web/src/index.css
++++ b/applications/manager/manager_web/src/index.css
+@@ -1,27 +1,3 @@
+-@import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap");
+-
+-@font-face {
+-  font-family: 'HarmonyOS Sans SC';
+-  font-style: normal;
+-  font-weight: 400;
+-  font-display: swap;
+-  src: url('https://cdn.jsdelivr.net/npm/@ayahub/webfont-harmony-sans-sc@1.0.0/fonts/HarmonyOS_Sans_SC_Regular.woff2') format('woff2');
+-}
+-@font-face {
+-  font-family: 'HarmonyOS Sans SC';
+-  font-style: normal;
+-  font-weight: 500;
+-  font-display: swap;
+-  src: url('https://cdn.jsdelivr.net/npm/@ayahub/webfont-harmony-sans-sc@1.0.0/fonts/HarmonyOS_Sans_SC_Medium.woff2') format('woff2');
+-}
+-@font-face {
+-  font-family: 'HarmonyOS Sans SC';
+-  font-style: normal;
+-  font-weight: 700;
+-  font-display: swap;
+-  src: url('https://cdn.jsdelivr.net/npm/@ayahub/webfont-harmony-sans-sc@1.0.0/fonts/HarmonyOS_Sans_SC_Bold.woff2') format('woff2');
+-}
+-
+ @tailwind base;
+ @tailwind components;
+ @tailwind utilities;
+diff --git a/applications/manager/manager_web/src/pages/iam/RolesEditPage.tsx b/applications/manager/manager_web/src/pages/iam/RolesEditPage.tsx
+index 53a1291..087719f 100644
+--- a/applications/manager/manager_web/src/pages/iam/RolesEditPage.tsx
++++ b/applications/manager/manager_web/src/pages/iam/RolesEditPage.tsx
+@@ -54,7 +54,7 @@ type PermissionItem = Pick<
+   'permission_id' | 'name' | 'description' | 'resource_type' | 'scope'
+ >;
+ 
+-const RESOURCE_ORDER = ['quota', 'approval', 'iam'];
++const RESOURCE_ORDER = ['quota', 'approval', 'iam', 'knowledge'];
+ 
+ /** 与 authz_role 表 ColumnDefinition length 一致 */
+ const FIELD_MAX_LENGTH = {
+diff --git a/applications/manager/manager_web/src/pages/iam/RolesPage.tsx b/applications/manager/manager_web/src/pages/iam/RolesPage.tsx
+index 7f4a42d..259c6eb 100644
+--- a/applications/manager/manager_web/src/pages/iam/RolesPage.tsx
++++ b/applications/manager/manager_web/src/pages/iam/RolesPage.tsx
+@@ -30,7 +30,7 @@ import { WorkspaceNote } from '../../components/WorkspaceNote';
+ 
+ type RoleSortField = 'name' | 'role_id' | 'description' | 'updated_at';
+ 
+-const RESOURCE_ORDER = ['quota', 'approval', 'iam'];
++const RESOURCE_ORDER = ['quota', 'approval', 'iam', 'knowledge'];
+ 
+ function permissionCountByGroup(
+   permissionIds: string[],
+diff --git a/applications/manager/manager_web/tests/knowledgeAuthz.test.mjs b/applications/manager/manager_web/tests/knowledgeAuthz.test.mjs
+new file mode 100644
+index 0000000..c6db0bf
+--- /dev/null
++++ b/applications/manager/manager_web/tests/knowledgeAuthz.test.mjs
+@@ -0,0 +1,121 @@
++import assert from 'node:assert/strict';
++import { randomUUID } from 'node:crypto';
++import { join } from 'node:path';
++import test from 'node:test';
++import React from 'react';
++import { act, create } from 'react-test-renderer';
++import { createServer } from 'vite';
++
++const storage = new Map([['i18nextLng', 'zh']]);
++globalThis.localStorage = {
++  getItem: key => storage.get(key) ?? null,
++  setItem: (key, value) => storage.set(key, value),
++  removeItem: key => storage.delete(key),
++};
++globalThis.window = {
++  location: new URL('https://manager.example.org/'), history: {}, localStorage, setInterval, clearInterval,
++  addEventListener() {}, removeEventListener() {},
++};
++globalThis.document = { documentElement: {}, addEventListener() {}, removeEventListener() {} };
++
++const server = await createServer({
++  configFile: false, appType: 'custom', esbuild: { jsx: 'automatic' },
++  ssr: { noExternal: ['react-router-dom', 'react-router'], resolve: { conditions: ['module', 'import'] } },
++  resolve: { alias: [
++    { find: /^react-router-dom$/, replacement: join(process.cwd(), 'node_modules/react-router-dom/dist/index.mjs') },
++    { find: /^react-router$/, replacement: join(process.cwd(), 'node_modules/react-router/dist/development/index.mjs') },
++  ] },
++  optimizeDeps: { noDiscovery: true, include: [] },
++  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
++});
++try {
++  const { MemoryRouter, useLocation } = await server.ssrLoadModule('react-router-dom');
++  const { default: App } = await server.ssrLoadModule('/src/App.tsx');
++  const { setTokens } = await server.ssrLoadModule('/src/services/api.ts');
++  const route = '/manager/knowledge-authz';
++  const label = '知识权限管理';
++
++  async function mount(t, access, entry = route) {
++    setTokens(access ? randomUUID() : null, null);
++    const user = { user_id: 'synthetic', display_name: '合成用户', status: 'active' };
++    t.mock.method(globalThis, 'fetch', async url => {
++      const { pathname } = new URL(url);
++      if (pathname === '/idp/v1/auth/me') return Response.json(user);
++      if (pathname === '/api/v1/authz/me') return Response.json({ code: 200, data: access });
++      if (pathname === '/idp/v1/auth/federation/connections') return Response.json({ connections: [] });
++      return Response.json({ code: 200, data: { items: [], total: 0 } });
++    });
++    function Location() {
++      return React.createElement('output', null, useLocation().pathname);
++    }
++    let renderer;
++    await act(async () => {
++      renderer = create(React.createElement(MemoryRouter, { initialEntries: [entry] },
++        React.createElement(App), React.createElement(Location)));
++    });
++    t.after(async () => { await act(async () => renderer.unmount()); });
++    const { root } = renderer;
++    return {
++      path: () => root.findByType('output').children[0],
++      buttons: () => root.findAllByType('button').filter(button =>
++        button.findAllByType('span').some(span => span.children[0] === label)),
++      frames: () => root.findAllByType('iframe'),
++    };
++  }
++
++  const entryOnly = {
++    manager_access: true, is_platform_admin: false, permissions: ['knowledge:read'], role_ids: ['knowledge_entry'],
++  };
++
++  for (const entry of ['/auth', '/manager', '/manager/overview']) {
++    await test(`仅有知识入口权限的用户从 ${entry} 进入知识权限管理`, async t => {
++      const view = await mount(t, entryOnly, entry);
++      assert.equal(view.path(), route);
++      assert.equal(view.buttons()[0].props['aria-current'], 'page');
++      assert.equal(view.frames()[0].props.src, '/admin/authz/');
++    });
++  }
++
++  await test('仅有入口权限时不能打开平台实例页，仍可从侧栏进入知识权限管理', async t => {
++    const view = await mount(t, entryOnly, '/manager/instances');
++    assert.equal(view.frames().length, 0);
++    assert.equal(view.buttons().length, 1);
++    await act(async () => view.buttons()[0].props.onClick());
++    assert.equal(view.path(), route);
++    assert.equal(view.buttons()[0].props['aria-current'], 'page');
++    assert.equal(view.frames().length, 1);
++    assert.equal(view.frames()[0].props.title, label);
++    assert.equal(view.frames()[0].props.src, '/admin/authz/');
++  });
++
++  await test('平台管理员直达时只加载固定同源地址，不透传查询参数和片段', async t => {
++    const view = await mount(t, { role_ids: ['platform_admin'] }, route + '/?scope=test#section');
++    assert.equal(view.buttons()[0].props['aria-current'], 'page');
++    assert.equal(view.frames()[0].props.src, '/admin/authz/');
++    assert.equal(view.frames()[0].props.referrerPolicy, 'no-referrer');
++  });
++
++  for (const [permission, page] of [['iam:role:read', 'roles'], ['approval:read', 'approvals']]) {
++    await test(`已有 ${permission} 时保留原有默认入口`, async t => {
++      const access = { ...entryOnly, permissions: [...entryOnly.permissions, permission] };
++      const view = await mount(t, access, '/manager');
++      assert.equal(view.path(), '/manager/' + page);
++      assert.equal(view.buttons().length, 1);
++      assert.equal(view.frames().length, 0);
++    });
++  }
++
++  for (const [name, access] of [
++    ['未登录', null],
++    ['无管理入口资格', { manager_access: false, permissions: ['knowledge:read'] }],
++  ]) {
++    await test(name + '时直达返回登录页，菜单和内嵌页面均不挂载', async t => {
++      const view = await mount(t, access);
++      assert.equal(view.path(), '/auth');
++      assert.equal(view.buttons().length, 0);
++      assert.equal(view.frames().length, 0);
++    });
++  }
++} finally {
++  await server.close();
++}
