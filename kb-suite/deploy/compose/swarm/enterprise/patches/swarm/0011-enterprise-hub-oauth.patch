@@ -1,0 +1,109 @@
+diff --git a/jiuwenswarm/channels/web/enterprise_backend.py b/jiuwenswarm/channels/web/enterprise_backend.py
+--- a/jiuwenswarm/channels/web/enterprise_backend.py
++++ b/jiuwenswarm/channels/web/enterprise_backend.py
+@@ -430,2 +430,5 @@
+     app.include_router(console)
++    from jiuwenswarm.channels.web.enterprise_hub_oauth import register as register_hub_oauth
++
++    register_hub_oauth(app, current_user)
+     from jiuwenswarm.trust.config import load_config as trust_config
+diff --git a/jiuwenswarm/channels/web/enterprise_hub_oauth.py b/jiuwenswarm/channels/web/enterprise_hub_oauth.py
+new file mode 100644
+--- /dev/null
++++ b/jiuwenswarm/channels/web/enterprise_hub_oauth.py
+@@ -0,0 +1,72 @@
++"""Enterprise Web adapter for the local SkillHub browser handoff."""
++
++import json
++
++from fastapi import APIRouter, HTTPException, Request, Response
++from fastapi.responses import HTMLResponse, JSONResponse
++from starlette.concurrency import run_in_threadpool
++
++from . import hub_oauth
++
++
++_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
++
++
++async def _payload(request: Request) -> dict:
++    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
++        raise HTTPException(415, "expected JSON")
++    try:
++        raw = await request.body()
++        if len(raw) > 4096:
++            raise HTTPException(413, "request too large")
++        data = json.loads(raw)
++    except (ValueError, RecursionError):
++        raise HTTPException(400, "invalid request") from None
++    if not isinstance(data, dict):
++        raise HTTPException(400, "invalid request")
++    return data
++
++
++def _field(data: dict, name: str) -> str:
++    value = data.get(name)
++    if not isinstance(value, str) or not value or not value.isascii():
++        raise HTTPException(400, "invalid request")
++    return value
++
++
++def register(app, current_user) -> None:
++    router = APIRouter()
++
++    @router.post("/marketplace-oauth/hub/start")
++    async def start(request: Request):
++        user = await current_user(request)
++        data = await _payload(request)
++        host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
++        status, body = hub_oauth.start(_field(data, "provider"), host, owner=user.user_id)
++        return JSONResponse(body, status_code=status, headers=_HEADERS)
++
++    @router.post("/marketplace-oauth/hub/result")
++    async def result(request: Request):
++        user = await current_user(request)
++        data = await _payload(request)
++        status, body = hub_oauth.result(_field(data, "flow"), _field(data, "claim"), owner=user.user_id)
++        return JSONResponse(body, status_code=status, headers=_HEADERS)
++
++    @router.get("/oauth/hub/callback")
++    async def callback(request: Request):
++        query = dict(request.query_params)
++        request.scope["query_string"] = b""
++        status, _ = await run_in_threadpool(hub_oauth.complete, query)
++        if status != 200:
++            return Response(status_code=status, headers=_HEADERS)
++        return Response(status_code=303, headers={**_HEADERS, "Location": "/oauth/hub/done"})
++
++    @router.get("/oauth/hub/done")
++    async def done():
++        return HTMLResponse(
++            '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>返回 WorkSwarm</title>'
++            '<script>window.close()</script><p>请关闭此页，返回 WorkSwarm 查看授权结果。</p></html>',
++            headers=_HEADERS,
++        )
++
++    app.include_router(router)
+diff --git a/jiuwenswarm/channels/web/hub_oauth.py b/jiuwenswarm/channels/web/hub_oauth.py
+--- a/jiuwenswarm/channels/web/hub_oauth.py
++++ b/jiuwenswarm/channels/web/hub_oauth.py
+@@ -58,2 +58,2 @@
+-def start(provider: str, host: str) -> tuple[int, dict]:
++def start(provider: str, host: str, *, owner: str = "") -> tuple[int, dict]:
+     if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+@@ -74,3 +74,4 @@
+         _prune()
+         _attempts[flow] = {"provider": provider, "claim": claim, "created": time.monotonic(), "status": "pending"}
++        _attempts[flow]["owner"] = owner
+     authorize_url = f"{base}/api/v1/auth/oauth/{provider}/start?{urlencode({'redirect_to': redirect_to})}"
+@@ -131,2 +132,2 @@
+-def result(flow: str, claim: str) -> tuple[int, dict]:
++def result(flow: str, claim: str, *, owner: str = "") -> tuple[int, dict]:
+     if os.getenv("TEAM_SKILLS_HUB_AUTH_MODE", "gitcode").strip().lower() != "gitcode":
+@@ -136,3 +137,5 @@
+         attempt = _attempts.get(flow)
+-        if not attempt or not claim or not hmac.compare_digest(attempt["claim"], claim):
++        if not attempt or attempt["owner"] != owner:
++            return 404, {"error": "unknown_flow"}
++        if not claim or not hmac.compare_digest(attempt["claim"], claim):
+             return 404, {"error": "unknown_flow"}
