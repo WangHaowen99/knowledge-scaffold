@@ -8,6 +8,21 @@ from .storage import HubError
 Identifier = Annotated[str, Field(pattern=r'^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,127}$')]
 Digest = Annotated[str, Field(pattern=r'^[a-f0-9]{64}$')]
 Kind = Literal['release', 'evaluation_snapshot']
+SummaryMode = Literal['manual', 'ai', 'rule']
+SummaryStatus = Literal['ready', 'pending', 'failed']
+SummarySource = Literal['manual', 'ai', 'rule']
+SUMMARY_TEXT_MAX_CHARS = 1000
+MAX_ITERATION_COMMITS = 200
+
+
+class IterationCommit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    commit: Annotated[str, Field(pattern=r'^[0-9a-fA-F]{6,64}$')]
+    version_label: Annotated[str, Field(max_length=32)] | None = None
+    message: Annotated[str, Field(max_length=500)]
+    author: Annotated[str, Field(max_length=128)] = ''
+    source: Annotated[str, Field(max_length=32)] = ''
+    committed_at: Annotated[str, Field(max_length=64)] | None = None
 
 
 class PackageError(HubError):
@@ -29,6 +44,9 @@ class PublishBody(BaseModel):
     version: Annotated[str, Field(pattern=r'^[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$')] | None = None
     base_release_id: Identifier | None = None
     base_digest: Digest | None = None
+    summary_mode: SummaryMode | None = None
+    summary_text: Annotated[str, Field(max_length=SUMMARY_TEXT_MAX_CHARS)] | None = None
+    iteration_commits: Annotated[list[IterationCommit], Field(max_length=MAX_ITERATION_COMMITS)] | None = None
 
     @model_validator(mode='after')
     def check_reference(self):
@@ -41,6 +59,32 @@ class PublishBody(BaseModel):
             raise ValueError('Mapping update requires a base version')
         if (self.change_type == 'external_import') != bool(self.version):
             raise ValueError('Only external import supplies a version')
+        if self.summary_text is not None:
+            self.summary_text = self.summary_text.strip()
+        if self.summary_mode == 'manual':
+            if not self.summary_text:
+                raise ValueError('Manual summary requires non-empty summary_text')
+        elif self.summary_text:
+            raise ValueError('summary_text is only allowed when summary_mode is manual')
+        return self
+
+
+class ChangeSummaryUpdateBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    summary_status: SummaryStatus
+    summary_source: SummarySource | None = None
+    summary_text: Annotated[str, Field(max_length=SUMMARY_TEXT_MAX_CHARS)] | None = None
+    only_if_pending: bool = True
+
+    @model_validator(mode='after')
+    def check_summary(self):
+        if self.summary_text is not None:
+            self.summary_text = self.summary_text.strip()
+        if self.summary_status == 'ready':
+            if not self.summary_text:
+                raise ValueError('Ready summary requires non-empty summary_text')
+            if self.summary_source is None:
+                raise ValueError('Ready summary requires summary_source')
         return self
 
 

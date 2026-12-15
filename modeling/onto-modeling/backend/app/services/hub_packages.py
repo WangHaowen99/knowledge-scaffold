@@ -107,8 +107,8 @@ def check_delegation(token_id, pid, issuer, sub):
 
 
 def reference_path(package_id, release_id=''):
-    base = f'/api/packages/{transport.identifier(package_id)}/releases'
-    return base + ('/' + transport.identifier(release_id) if release_id else '')
+    base = posixpath.join('/api/packages', transport.identifier(package_id), 'releases')
+    return posixpath.join(base, transport.identifier(release_id)) if release_id else base
 
 
 def download(package_id, release_id, token, dest, *, checkpoint=None, timeout=None, deadline=None):
@@ -243,11 +243,15 @@ def validate_publish_intent(task, expected_input_digest, expected_base):
                              409, 'publish_preview_stale')
 
 
-def _request_changed(task, allow_unbound, kind, expected_revision):
+def _request_changed(task, allow_unbound, kind, expected_revision, summary_mode=None, summary_text=None):
     """Whether a repeated request_id now asks for a different publication than the one it saved."""
     if task['allow_unbound'] != allow_unbound or task['payload']['kind'] != kind:
         return True
-    return task.get('expected_revision') != expected_revision
+    if task.get('expected_revision') != expected_revision:
+        return True
+    if task['payload'].get('summary_mode') != summary_mode or task['payload'].get('summary_text') != summary_text:
+        return True
+    return False
 
 
 STRUCTURE_MESSAGES = 3
@@ -342,10 +346,68 @@ def revision_conflict(expected, actual):
                           {'target': 'ontology', 'expected': expected, 'actual': actual})
 
 
+def _collect_iteration_commits(manager, pid, target_commit, base_release_id=None, max_items=200):
+    """采集本次发布提交相对于上一正式版提交之间的主线迭代 Git 提交集合（从新到旧，最多 max_items 条）。"""
+    from datetime import datetime, timezone
+    from . import mainline
+    from .publish import service as publish_service
+
+    if not target_commit:
+        return []
+    try:
+        entries = manager.versions(pid)
+    except Exception:
+        return []
+    if not entries:
+        return []
+    start_idx = next((idx for idx, item in enumerate(entries) if item.get('commit') == target_commit), None)
+    if start_idx is None:
+        return []
+    prev_commit = None
+    if base_release_id:
+        try:
+            for rel in publish_service.releases(manager, pid):
+                if (rel.get('hub') or {}).get('release_id') == base_release_id and rel.get('commit'):
+                    prev_commit = rel['commit']
+                    break
+        except Exception:
+            prev_commit = None
+    if prev_commit is None:
+        try:
+            last = manager.get_project(pid).get('last_package_publish') or {}
+            if base_release_id and last.get('release_id') == base_release_id and last.get('commit'):
+                prev_commit = last['commit']
+        except Exception:
+            prev_commit = None
+    collected = []
+    for item in entries[start_idx:]:
+        commit_hash = item.get('commit') or ''
+        if prev_commit and commit_hash == prev_commit:
+            break
+        ts = item.get('time')
+        committed_at = (
+            datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat()
+            if isinstance(ts, (int, float)) else None
+        )
+        n = item.get('n')
+        collected.append({
+            'commit': commit_hash,
+            'version_label': mainline.label(n) if isinstance(n, int) else None,
+            'message': str(item.get('message') or '')[:500],
+            'author': str(item.get('author') or '')[:128],
+            'source': str(item.get('source') or '')[:32],
+            'committed_at': committed_at,
+        })
+        if len(collected) >= max_items:
+            break
+    return collected
+
+
 def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             kind="release", binding=None, graph=False, relation_report=None, object_texts=None,
             delegated=None, expected_input_digest=None, expected_base=None, before_external=None,
-            acknowledged_by='', verified_revision='', commit=None, author='', expected_revision=None, progress=None):
+            acknowledged_by='', verified_revision='', commit=None, author='', expected_revision=None, progress=None,
+            summary_mode=None, summary_text=None):
     """发布一个 Hub 版本。commit 缺省主线最新；relation_report 由发布适配器自己算，这里只为签名兼容保留。
 
     expected_revision：调用方检查过的本体 revision（知识包数据飞轮，ADR-0108）；导出的只读树不是这个 revision 时
@@ -354,6 +416,12 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
     transport.identifier(request_id)
     if not token and not delegated:
         raise WorkspaceError('Hub 需要登录用户身份', 401)
+    norm_summary_mode = summary_mode or None
+    norm_summary_text = summary_text.strip() if isinstance(summary_text, str) and summary_text.strip() else None
+    if norm_summary_mode == 'manual' and not norm_summary_text:
+        raise WorkspaceError('手动填写变更摘要时内容不能为空', 400, 'invalid_argument')
+    if norm_summary_mode != 'manual':
+        norm_summary_text = None
     advance = progress or (lambda step: None)
     with transport.lock(pid):
         from . import hub_members
@@ -364,7 +432,7 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
         folder = directory(pid, subject) / 'requests' / request_id
         task_file = folder / 'task.json'
         task = transport.load(task_file)
-        if task and _request_changed(task, allow_unbound, kind, expected_revision):
+        if task and _request_changed(task, allow_unbound, kind, expected_revision, norm_summary_mode, norm_summary_text):
             raise WorkspaceError('发布请求参数发生变化', 409, 'publish_request_conflict')
         saved_receipt = transport.load(folder / 'receipt.json')
         if saved_receipt:
@@ -410,6 +478,16 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             if base:
                 payload.update(base_release_id=base['release_id'],
                                base_digest=base['package_digest'])
+            if norm_summary_mode:
+                payload['summary_mode'] = norm_summary_mode
+            if norm_summary_text:
+                payload['summary_text'] = norm_summary_text
+            if kind == 'release':
+                iteration_commits = _collect_iteration_commits(
+                    manager, pid, value.get('commit'), (base or {}).get('release_id'),
+                )
+                if iteration_commits:
+                    payload['iteration_commits'] = iteration_commits
             # 项目第一次发布：Hub 提交后初始化共享授权（所有者加共享用户）
             task = dict(first_project_publish=not bool(base), name=value['name'],
                         allow_unbound=allow_unbound, payload=payload,
@@ -458,6 +536,21 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             except (OSError, WorkspaceError):
                 return {**receipt, 'local_record_pending': True}
             _record_local_release(manager, pid, receipt, task, folder / 'package.zip')
+            if kind == 'release' and task['payload'].get('summary_mode') == 'ai' and not receipt.get('existing'):
+                from . import hub_summary
+                try:
+                    hub_summary.enqueue(
+                        receipt['ontology_id'],
+                        receipt['release_id'],
+                        previous_release_id=receipt.get('previous_release_id'),
+                        version=receipt.get('version') or '',
+                        mode='ai',
+                        owner=task.get('author') or '',
+                        project_id=pid,
+                    )
+                except Exception:
+                    logger.warning('Failed to enqueue AI change summary task for %s/%s',
+                                   receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
             sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))
             shutil.rmtree(folder / 'input', ignore_errors=True)
             (folder / 'package.zip').unlink(missing_ok=True)
@@ -499,6 +592,21 @@ def publish(manager, pid, request_id, token, subject, allow_unbound=False, *,
             return {**receipt, 'local_record_pending': True}
         _record_local_release(manager, pid, receipt, task, archive)
         _record_solver_release(pid, receipt, task)
+        if kind == 'release' and task['payload'].get('summary_mode') == 'ai' and not receipt.get('existing'):
+            from . import hub_summary
+            try:
+                hub_summary.enqueue(
+                    receipt['ontology_id'],
+                    receipt['release_id'],
+                    previous_release_id=receipt.get('previous_release_id'),
+                    version=receipt.get('version') or '',
+                    mode='ai',
+                    owner=task.get('author') or '',
+                    project_id=pid,
+                )
+            except Exception:
+                logger.warning('Failed to enqueue AI change summary task for %s/%s',
+                               receipt.get('ontology_id'), receipt.get('release_id'), exc_info=True)
         shutil.rmtree(folder / 'input', ignore_errors=True)
         archive.unlink(missing_ok=True)
         sharing = hub_members.after_publish(manager, pid, token, task.get('first_project_publish', False))

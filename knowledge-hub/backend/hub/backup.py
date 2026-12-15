@@ -3,7 +3,20 @@ import argparse
 import shutil
 from pathlib import Path
 
+from .query_credentials import QUERY_CREDENTIALS_DIR
 from .storage import Store, HubError
+
+
+def _backup_ignore(root, *patterns):
+    ignore = shutil.ignore_patterns(*patterns)
+
+    def ignored(directory, names):
+        result = ignore(directory, names)
+        if Path(directory) == root:
+            result.add(QUERY_CREDENTIALS_DIR)
+        return result
+
+    return ignored
 
 
 def backup(source, destination):
@@ -13,17 +26,19 @@ def backup(source, destination):
         raise HubError('Backup destination must not exist')
     with store.lock():
         store.recover_all()
-        shutil.copytree(store.root, destination, ignore=shutil.ignore_patterns('.lock', '.write-*'))
+        shutil.copytree(store.root, destination,
+                        ignore=_backup_ignore(store.root, '.lock', '.write-*'))
     return destination
 
 
 def restore(source, destination, current_metadata):
+    source = Path(source)
     destination = Path(destination)
     if destination.exists() and any(destination.iterdir()):
         raise HubError('Restore requires an empty destination')
     if not Path(current_metadata).is_dir():
         raise HubError('Current Hub package metadata directory is required')
-    shutil.copytree(source, destination, dirs_exist_ok=True)
+    shutil.copytree(source, destination, dirs_exist_ok=True, ignore=_backup_ignore(source))
     store = Store(destination)
     with store.lock():
         from .storage import read_json, write_json

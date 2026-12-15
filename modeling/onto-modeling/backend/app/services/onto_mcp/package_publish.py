@@ -176,6 +176,7 @@ def preview(manager, principal, args):
             "ontology_id": hub_packages.ontology_id(project_id),
             "first_publish": not bool(base), "base_release_id": payload["base_release_id"],
             "base_digest": payload["base_digest"], "change_type": "modeling_content",
+            "summary_modes": ["manual", "ai", "rule"],
             "confirmation_token": _encode(manager, payload), "expires_at": payload["exp"],
             **({"solver": solver} if solver else {}), "display": {"text": text}}
 
@@ -188,12 +189,35 @@ def _solver_gate(project_id, subject, solver):
     return {"revision": solver["revision"], "requires_acknowledgement": not verified, "verified_release": verified}
 
 
+def _normalize_summary(args):
+    """校验并归一化 MCP 发布参数中的 summary_mode / summary_text。"""
+    raw_mode = args.get("summary_mode")
+    raw_text = args.get("summary_text")
+    text = raw_text.strip() if isinstance(raw_text, str) else ""
+    if len(text) > 1000:
+        raise McpError("INVALID_INPUT", "变更摘要不能超过 1000 个字符", 400)
+    if raw_mode is None:
+        mode = "manual" if text else "rule"
+    elif raw_mode in ("manual", "ai", "rule"):
+        mode = raw_mode
+    else:
+        raise McpError("INVALID_INPUT", "summary_mode 仅支持 manual、ai 或 rule", 400)
+    if mode == "manual":
+        if not text:
+            raise McpError("INVALID_INPUT", "summary_mode 为 manual 时必须提供非空的 summary_text", 400)
+        return mode, text
+    if text:
+        raise McpError("INVALID_INPUT", "仅当 summary_mode 为 manual 时允许提供 summary_text", 400)
+    return mode, None
+
+
 def start(manager, principal, args):
     payload = _decode(manager, args["confirmation_token"])
     expected = (principal["project_id"], principal["token_id"], args["request_id"])
     actual = (payload.get("project_id"), payload.get("token_id"), payload.get("request_id"))
     if actual != expected:
         raise McpError("PUBLISH_CONFIRMATION_MISMATCH", "发布确认与当前项目、Token 或请求不匹配", 403)
+    summary_mode, summary_text = _normalize_summary(args)
     job_id = hashlib.sha256(json.dumps([*expected], ensure_ascii=False).encode()).hexdigest()[:32]
     with knowledge_hub.lock("mcp-publish-queue"):
         path = _job_path(manager, job_id)
@@ -202,7 +226,11 @@ def start(manager, principal, args):
             intent_fields = ("project_id", "token_id", "request_id", "allow_unbound", "input_digest",
                              "base_release_id", "base_digest")
             previewed = existing.get("preview", {})
-            if any(previewed.get(key) != payload.get(key) for key in intent_fields):
+            same_summary = (
+                existing.get("summary_mode", "rule") == summary_mode
+                and existing.get("summary_text") == summary_text
+            )
+            if any(previewed.get(key) != payload.get(key) for key in intent_fields) or not same_summary:
                 raise McpError("PUBLISH_REQUEST_CONFLICT", "相同 request_id 的发布内容发生变化，请使用新的 request_id", 409)
             if existing.get("status") != "failed":
                 return public(existing)
@@ -227,7 +255,14 @@ def start(manager, principal, args):
         job = existing or {"job_id": job_id, "project_id": principal["project_id"],
                            "token_id": principal["token_id"], "request_id": args["request_id"],
                            "created_at": time.time()}
-        job.update(status="queued", updated_at=time.time(), preview=payload, solver_acknowledged=acknowledged)
+        job.update(
+            status="queued",
+            updated_at=time.time(),
+            preview=payload,
+            solver_acknowledged=acknowledged,
+            summary_mode=summary_mode,
+            summary_text=summary_text,
+        )
         job.pop("error", None)
         _save_job(manager, job)
     _executor.submit(_run, manager, job_id)
@@ -254,6 +289,8 @@ def _run(manager, job_id):
 
             acknowledged = job.get("solver_acknowledged") is True
             author = principal.get("username") or principal["hub_sub"]
+            summary_mode = job.get("summary_mode") or "rule"
+            summary_text = job.get("summary_text") if summary_mode == "manual" else None
             receipt = hub_packages.publish(
                 manager, job["project_id"], job["request_id"], "", subject,
                 previewed["allow_unbound"], delegated={"token_id": job["token_id"],
@@ -263,7 +300,9 @@ def _run(manager, job_id):
                 expected_base=(previewed.get("base_release_id"), previewed.get("base_digest")),
                 before_external=recheck, commit=previewed.get("commit"), author=author,
                 acknowledged_by=author if acknowledged else "",
-                verified_revision=(previewed.get("solver_revision") or "") if previewed.get("solver_verified") else "")
+                verified_revision=(previewed.get("solver_revision") or "") if previewed.get("solver_verified") else "",
+                summary_mode=summary_mode,
+                summary_text=summary_text)
             job.update(status="committed", receipt=receipt, updated_at=time.time())
         except (McpError, WorkspaceError) as exc:
             job.update(status="failed", error={"code": exc.code, "message": str(exc),
@@ -280,13 +319,19 @@ def status(manager, principal, args):
 
 
 def public(job):
-    result = {key: job[key] for key in ("job_id", "request_id", "status", "created_at", "updated_at") if key in job}
+    fields = ("job_id", "request_id", "status", "summary_mode", "created_at", "updated_at")
+    result = {key: job[key] for key in fields if key in job}
     if "receipt" in job:
         result["receipt"] = job["receipt"]
     if "error" in job:
         result["error"] = job["error"]
+    mode = job.get("summary_mode") or "rule"
+    committed_text = (
+        "知识包新版本发布成功，AI 变更摘要正在后台生成" if mode == "ai"
+        else ("知识包新版本发布成功，已保存手填变更摘要" if mode == "manual" else "知识包新版本发布成功")
+    )
     result["display"] = {"text": {"queued": "发布任务已排队", "running": "正在发布知识包版本",
-                                  "committed": "知识包新版本发布成功", "failed": "知识包版本发布失败"}.get(
+                                  "committed": committed_text, "failed": "知识包版本发布失败"}.get(
                                       job.get("status"), "发布任务状态未知")}
     return result
 

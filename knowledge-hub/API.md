@@ -1,6 +1,6 @@
 # Hub API
 
-所有包、授权与资料 API 均要求实际用户 Bearer 身份及 X-Hub-Service-Token。
+包、授权与资料 API 使用用户 Bearer 身份及 `X-Hub-Service-Token`。下文列出的三条查询也接受 Hub 查询凭证。
 Hub 在线校验用户身份，再检查 ontology_id 的授权集合；服务凭据不能替代用户权限。
 manifest.yaml 继续使用 id，API 统一称 ontology_id，不接受旧字段。
 
@@ -8,7 +8,7 @@ manifest.yaml 继续使用 id，API 统一称 ontology_id，不接受旧字段�
 
 | 方法与路径 | 输入 | 输出 |
 | --- | --- | --- |
-| POST /api/package-publish-requests | request_id、ontology_id、change_type、kind、input_digest；派生带 base_release_id/base_digest；external_import 带 version | 201 新预留 / 200 原请求；release_id、version、状态和过期时间 |
+| POST /api/package-publish-requests | request_id、ontology_id、change_type、kind、input_digest；派生带 base_release_id/base_digest；external_import 带 version；可选 summary_mode（manual/ai/rule）、summary_text（manual 时必填，≤1000 字）与 iteration_commits（本次较上一正式版之间的主线迭代 Git 提交集合，最多 200 条） | 201 新预留 / 200 原请求；release_id、version、状态和过期时间 |
 | PUT /api/package-publish-requests/{request_id}/content | multipart file、X-Package-Digest | 校验后的 name、version、filename、摘要和大小 |
 | POST /api/package-publish-requests/{request_id}/commit | 无 | committed 回执；重复版本 existing=true |
 | GET /api/package-publish-requests/{request_id} | 无 | 原用户和原服务的请求状态 |
@@ -37,6 +37,66 @@ mapping 仅允许修改 mapping 和清单 version。
 包摘要取最新提交正式版本，无正式版本取最新快照。列表采用 offset/limit（默认20、最大100），返回 items/total/next_offset。
 包摘要中的 creator 属于所展示的最新版本，不表示整个包的首版创建者。
 展示文件名为去连字符本体前12位-安全化包名-版本.zip；不改变归档字节和摘要。
+
+## Hub 查询凭证
+
+onto-modeling 的「查询接口调用」弹框通过以下 Hub 接口管理当前账号的凭证。只有 onto-modeling 服务可代表已登录账号申请、查看和销毁凭证。每个账号同时最多持有 3 枚有效凭证。超出上限返回 `409 query_credential_exists`，到期或销毁后可重新申请。
+
+| 方法与路径 | 输入和结果 |
+| --- | --- |
+| `POST /api/package-query-credentials` | `ttl_days` 可为 `1`、`7`、`30` 或 `null`。省略时默认 `1`，每 24 小时计为一天，`null` 表示无限制。返回 `201`、`id`、`created_at`、`expires_at` 和此次签发的 `token`。时间以 Unix 秒表示，无限期凭证的 `expires_at` 为 `null` |
+| `GET /api/package-query-credentials` | `items` 返回当前账号的有效凭证 ID 和时间，最多 3 条 |
+| `DELETE /api/package-query-credentials/{credential_id}` | 销毁本账号凭证，成功返回 `id` 和 `revoked: true`，可重复调用 |
+
+其他机器可通过可达的 onto-modeling 地址执行弹框生成的 `curl`。查询凭证放在 `Authorization: Bearer ${HUB_QUERY_TOKEN}`，转发到 Hub 时由后端提供建模服务身份。Hub 只允许以下三个接口，并按凭证所属账号的当前包权限返回结果。
+
+- `GET /api/packages`
+- `GET /api/packages/{ontology_id}/releases`（正式版本）
+- `GET /api/package-metadata/{ontology_id}/changes/{release_id}`
+
+申请、列表和销毁通过 auth-server 已有的 `GET /userinfo` 校验登录身份。Hub 独立校验查询凭证的有效期、吊销状态和当前包权限。越出接口范围返回 `403`，到期或主动销毁后查询返回 `401`。共享权限撤回后，包从列表中移除，对应详情返回 `404`。
+
+查询凭证的有效期独立于登录令牌。改密、删号或统一吊销登录令牌时，应先在 Hub 销毁该账号的查询凭证，或撤回账号的包权限。升级时，同一账号已有多枚有效凭证的，Hub 保留最新签发的一枚。基于旧账号状态接口签发的查询凭证需要重新生成。auth-server 可继续使用现有版本。
+
+## 知识包元数据、版本变化与完整内容
+
+以下接口只查询正式 `release`，不将 `evaluation_snapshot` 混入正式版本链。
+
+| API | 输出 |
+| --- | --- |
+| GET /api/package-metadata/{ontology_id}/changes | 正式版本分页；版本、发布时间、发布人、上一版、Base、自然语言修改点摘要及结构化统计 |
+| GET /api/package-metadata/{ontology_id}/changes/{release_id} | 单个正式版本的同一元数据视图，用于版本关联跳转 |
+| GET /api/package-metadata/{ontology_id}/changes/{release_id}/files | 相对上一正式版本的变化文件分页；支持 status=added/deleted/modified、category 和 query 搜索 |
+| GET /api/package-metadata/{ontology_id}/changes/{release_id}/file?path=... | 指定变化文件的前后文本、大小、摘要及 unified diff |
+| GET /api/package-metadata/{ontology_id}/releases/{release_id}/files | 当前版本完整文件树分页，包含未变化文件；支持 category 和 query 搜索 |
+| GET /api/package-metadata/{ontology_id}/releases/{release_id}/file?path=... | 当前版本任意文件的完整原始字节；返回 Content-Length、X-File-Digest |
+| GET /api/package-metadata/{ontology_id}/releases/{release_id}/package | 当前版本完整原始 ZIP；返回 Content-Length、X-Package-Digest |
+| PUT /api/package-metadata/{ontology_id}/changes/{release_id}/summary | 仅限 modeling 服务回填版本差异摘要（summary_status、summary_source、summary_text、only_if_pending）；默认仅更新仍为 pending 的版本，不覆盖人工摘要 |
+| GET /api/package-metadata/{ontology_id}/releases/{release_id}/service-package | 仅限 modeling 后台摘要任务拉取处于 pending 的目标版本或其上一正式版 ZIP；非待生成范围返回 403 summary_task_forbidden |
+
+列表和文件索引使用 offset/limit（默认 20、最大 100），返回 items/total/offset/limit/next_offset。服务端可能返回短页，调用方必须使用响应中的 next_offset 续页，不能按 limit 推算。
+
+变化文件和完整文件树的 `query` 参数用于快速定位文件：最长 128 字符，去除首尾空格后按相对路径进行不区分大小写的包含匹配。搜索在分页前完成，因此不受当前已加载条数限制；onto-modeling 弹框中的搜索框位于类别下拉框右侧，并以 200ms 防抖触发查询。
+
+变化列表的 `published_at` 等于 `committed_at`，`publisher` 来自原版本的 creator；历史缺少 creator 时为 null。`previous_release_id/previous_version` 表示正式版本时间线的上一版，`base_release_id/base_digest` 仍表示内容派生来源，两者可以不同。`previous` 和 `base` 对象分别提供版本、Release ID、包摘要、发布时间和发布人，供调用方展示及跳转；Base 不在当前正式版本记录中时，未知字段为 null，但保留已有 ID 和摘要。首版 previous 字段为 null，全部文件为 added；同版本同摘要的重复发布不新增变化记录。
+
+`summary_text` 搭配 `summary_source`（`manual` / `ai` / `rule`，历史记录默认 `rule`）与 `summary_status`（`ready` / `pending` / `failed`，历史记录默认 `ready`）返回：发布时手填直接随版本保存为 `manual/ready`；选择 AI 生成时先置为 `ai/pending` 并由 modeling 后台异步对比两版差异后回填；跳过或未指定时沿用确定性规则摘要。`iteration_commits` 数组记录当前版本较上一正式版之间的建模迭代 Git 提交集合（每项含 `commit`、`version_label`、`message`、`author`、`source`、`committed_at`，历史旧版或外部导入默认为空数组）。`summary_points` 最多列出 5 个主要修改点，每项含 path、category、status、aspects 和 text。修改 Markdown 时，aspects 来自实际变化的文档标题、元数据或章节；修改 JSON/YAML 时，aspects 来自实际变化的字段路径；脚本等无法可靠判断语义的内容只指出文件，不编造业务含义。`summary` 包含 files、categories 和 affected_categories。Manifest 只有版本号变化时，摘要明确说明知识内容文件无变化。
+
+每个正式版本的归档目录增加 change.json 和 files.json。前者保存上一版关系、摘要和文件索引摘要；后者保存当前及上一版路径并集、变化状态、前后大小和 SHA-256。原 package.zip 和 receipt.json 不变，正文不重复写入 sidecar。sidecar 随每包 Git、备份、恢复和整包删除一起处理。
+
+存量正式版本由后台维护按提交顺序有界回填。回填前查询可临时从不可变 ZIP 计算当前页，不会在查询请求内写存储。记录缺失、损坏或归档异常不能静默变成空摘要；失败返回 503。
+
+文本 Diff 默认单侧最多 1 MiB、20000 行、单行 20000 字符，Diff 正文最多 1 MiB；不可内联时返回 binary_file、invalid_utf8、text_too_large 或 text_too_complex。该限制只用于 Diff 预览，单文件全文和完整 ZIP 不因此截断。
+
+外部只读服务可配置独立 `HUB_METADATA_QUERY_SERVICE_TOKEN`，对应 `metadata_query` 身份。该身份仅允许 `/api/package-metadata` 下的 GET，调用其他 Hub 路径或任何写操作返回 403。它不能替代实际用户身份，也不能使用发布委托。
+
+```http
+GET https://service.example.net/api/package-metadata/ontology_demo/changes?offset=0&limit=20
+X-Hub-Service-Token: ${HUB_METADATA_QUERY_SERVICE_TOKEN}
+Authorization: Bearer ${USER_ACCESS_TOKEN}
+```
+
+建模工作台生成的外部查询命令使用 onto-modeling 的服务地址，Hub 可以只在服务网络内提供接口。
 
 ## 授权与删除
 

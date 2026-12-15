@@ -171,10 +171,17 @@ async def auth_middleware(request: Request, call_next):
     令牌验过之后向 Auth 的 /userinfo 核对当前账号（ADR-0107）：角色以 Auth 为准，查不到不放行；
     待改密账号只能读资料（A-07）和改密（A-06），其余一律 403 password_change_required（契约 2.2）。
     """
-    from ..routers import contracts
+    from ..routers import contracts, hub_packages
 
     path = request.url.path
     token = bearer(request)
+    if token.startswith(hub_packages.QUERY_CREDENTIAL_PREFIX):
+        if not auth.ENABLED or not hub_packages.allows_query_credential(request):
+            return errors.response("query_credential_forbidden", "查询凭证只能用于知识包的三类查询", 403)
+        request.state.hub_query_credential = token
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     login_free = path.startswith(AUTH_EXEMPT_PREFIXES) or contracts.skips_login(request.method, path, token)
     if not auth.ENABLED or not path.startswith("/api") or login_free:
         return await call_next(request)

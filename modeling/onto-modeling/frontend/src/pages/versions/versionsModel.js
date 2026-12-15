@@ -287,8 +287,26 @@ export function revertConfirmText(changes) {
 }
 
 // 预览说不能回退时的提示：各原因用「；」连起来
+export function revertDirtyPaths(preview) {
+  const dirty = (preview?.blockers || []).find((b) => b?.code === 'workspace_dirty');
+  return Array.isArray(dirty?.details?.paths) ? dirty.details.paths : [];
+}
+
+export function canDiscardDirtyRevert(preview) {
+  const list = Array.isArray(preview?.blockers) ? preview.blockers : [];
+  return list.length > 0 && list.every((b) => b?.code === 'workspace_dirty');
+}
+
 export function revertBlockedText(preview) {
-  const reasons = Array.isArray(preview?.blockers) ? preview.blockers.map((b) => b?.message).filter(Boolean) : [];
+  const reasons = Array.isArray(preview?.blockers) ? preview.blockers.map((b) => {
+    if (!b?.message) return '';
+    if (b.code === 'workspace_dirty' && Array.isArray(b.details?.paths) && b.details.paths.length) {
+      const sample = b.details.paths.slice(0, 3).map(pathLabel).join('、');
+      const more = b.details.paths.length > 3 ? ` 等 ${b.details.paths.length} 个文件` : '';
+      return `${b.message}（${sample}${more}）`;
+    }
+    return b.message;
+  }).filter(Boolean) : [];
   return reasons.join('；') || '当前项目暂不能回退';
 }
 

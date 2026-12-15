@@ -1701,7 +1701,7 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 `POST /api/v1/projects/{id}/versions/revert` · 所有者 · 旧：`POST /api/projects/{id}/versions/revert` · 审计：是 · 依据：4.9、方案 C1 · 页面：versions
 
-- 请求：`{commit, expected_head?}`。`expected_head` 取 `V-05` 的同名字段，预览之后主线前进了就 `409 head_moved`。
+- 请求：`{commit, expected_head?, discard_dirty?: bool}`。`expected_head` 取 `V-05` 的同名字段，预览之后主线前进了就 `409 head_moved`。`discard_dirty=true` 时允许显式放弃主线工作区中未提交的受管业务文件修改再执行回退（其余并发锁仍照常拦截）。
 - 业务内容整份恢复，之后新增的文件也会删掉（方案 C1）；不随回退的内容同 `V-05`。生成新版本，历史保留。
 - 能力切换下一条消息生效。回退之后助手会话回收、全部对话的续接点作废（ADR-0094）：对话历史保留，下一条消息全新开始。
 - 回退之后删掉 `.ontology-state` 里的派生状态（验收回执、核验记录、进度等）；删不掉时响应带 `warning`。
@@ -3256,7 +3256,8 @@ ADR-0098：端到端验证在发布后的独立评测里做，onto 不再收回�
 
 - 要统一账号登录（Hub 按登录用户授权）；鉴权关闭的本地模式返回 `401`。
 - 建模没做完（PB-01 `stages.ready=false`）先回 `409 modeling_stages_incomplete`，`message` 为「建模未完成，请先完成：资料分析、质量检查」这样的句子，`details.missing_stages` 列出缺的阶段；MCP 发布与 Hub 发布同一规则，不能绕过。
-- 请求：`{commit?: string（缺省主线最新）, degrade?: bool, request_id?: string（幂等键，缺省每次新请求）, solver_unverified_acknowledged?: bool}`。
+- 请求：`{commit?: string（缺省主线最新）, degrade?: bool, request_id?: string（幂等键，缺省每次新请求）, solver_unverified_acknowledged?: bool, summary_mode?: "manual"|"ai"|"rule", summary_text?: string（≤1000 字，manual 时必填）}`。
+  - `summary_mode="manual"` 时随正式版本立即保存手填摘要；`summary_mode="ai"` 时先返回正式版本回执并在后台按账号队列异步生成回填；省略或 `"rule"` 时由 Hub 生成规则摘要。
   - `degrade=true` 表示忽略数据绑定、降级发布，其他门禁不放宽；
   - 求解契约需要验证时要 `solver_unverified_acknowledged=true`，当前修订已在早先版本通过求解验证的除外。
 - 流程：门禁 → 冻结只读树 → Hub 预留版本号 → 渲染 → 上传、提交到 Hub → 本地留存、打 `release/<版本>` 标签 → 写发布记录。
@@ -3307,7 +3308,7 @@ ADR-0098：端到端验证在发布后的独立评测里做，onto 不再收回�
 - 服务令牌下载时，在发布记录上记「已拉取」。
 - 错误：`release_not_found`、`invalid_argument`（变体不支持）。
 
-#### HB-01～HB-09 知识包 Hub
+#### 知识包 Hub
 
 ADR-0098。都要统一账号登录（`401 unauthenticated`），Hub 的错误原样透出（`hub_unavailable` 503、`not_found` 404 等）。
 
@@ -3325,6 +3326,14 @@ ADR-0098。都要统一账号登录（`401 unauthenticated`），Hub 的错误�
 | HB-10 | `GET /api/v1/projects/{id}/hub/delete-preview` | 删除项目前看它的 Hub 包：`{published: false}` 或 `{published: true, ontology_id, name, state?}`（`state` 为 `deleting` / `deleted` 表示上次删到一半或远端已删）；发布状态不明确或关联不一致时 409（develop 的 `hub-delete-preview`） |
 | HB-11 | `GET`、`PUT /api/v1/projects/{id}/hub/sharing` | 知识包共享用户（develop 的成员共享，本分支在知识包这一层，ADR-0098）：响应 `{owner, users: string[], hub_sync: {initialized, pending: {用户名: grant\|revoke}, results: {用户名: {action, status: pending\|synced\|failed, error?}}, status: synced\|failed\|not_published}}`；PUT 请求 `{users: string[]}`（最多 200 个用户名），已发布时按差异排授权 / 撤权并立即同步，失败不回滚名单；删除处理中 409 |
 | HB-12 | `POST /api/v1/projects/{id}/hub/sharing/retry?username=` | 按用户重试授权 / 撤权（develop 的 `members/hub-retry`），不给 `username` 重试全部；响应同 HB-11 |
+
+「导入已发布知识包」弹框使用登录身份访问 `/api/v1/hub/package-metadata/{package_id}/changes` 和指定版本详情（响应含 `summary_text`、`summary_source`、`summary_status`），失败的 AI 摘要可通过 `POST /api/v1/hub/package-metadata/{package_id}/changes/{release_id}/summary/retry` 重试，也可查看文件差异或下载固定版本。`POST /api/v1/hub/query-credentials` 按 `ttl_days` 申请凭证，可选 1、7、30 或 `null`（无限期），默认 1 天。`GET` 同一路径列出本账号的有效凭证，`DELETE /api/v1/hub/query-credentials/{id}` 销毁凭证。每个账号同时最多持有 3 枚有效凭证，超出上限返回 `409 query_credential_exists`。
+
+外部机器将查询凭证放在 Bearer 头中，访问 onto-modeling 的以下三个 GET（带并发隔离与按凭证限流，超限返回 `429 query_rate_limited` / `503 hub_query_busy`）。Hub 按签发账号的当前授权返回数据。凭证销毁或过期后返回 401，访问其他接口返回 403。
+
+- `/api/hub/packages`
+- `/api/hub/packages/{package_id}/releases`
+- `/api/hub/package-metadata/{package_id}/changes/{release_id}`
 
 外部路径（评测服务调用，不进 `/api/v1`、不改名）：`GET /api/hub/package-projects?ontology_id=…`（1～20 个），用户令牌，
 返回 `{items: [{ontology_id, projects: string[≤5], total}]}`：当前用户可见、且关联到这些 Hub 包的建模项目名称。

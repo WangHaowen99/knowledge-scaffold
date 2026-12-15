@@ -98,6 +98,31 @@ def test_notice_is_after_final_body():
     assert events == ['http.response.start', 'http.response.body', 'notify']
 
 
+def test_committed_cache_avoids_rereading_json_and_invalidates_on_change(tmp_path):
+    store = Store(tmp_path)
+    seed(store, stamp='1')
+    original = Path.read_text
+    reads = []
+
+    def counting_read(path, *args, **kwargs):
+        if path.parent.name == 'publish-requests':
+            reads.append(path.name)
+        return original(path, *args, **kwargs)
+
+    with patch.object(Path, 'read_text', counting_read):
+        first = PackageQueries(store).packages('operator_a')['items']
+        second = PackageQueries(store).packages('operator_a')['items']
+    assert len(first) == 1 and first == second
+    # 第二次查询命中目录签名缓存，不再重复读取 publish-requests/*.json
+    assert len(reads) == 1
+
+    # 新增一条发布记录后，目录签名变化，缓存自动失效并读到新版本
+    seed(store, version='0.1.2', stamp='2')
+    updated = PackageQueries(store).packages('operator_a')['items']
+    assert updated[0]['latest_release_version'] == '0.1.2'
+
+
+
 def test_maintenance_coalesces_and_lock_contention_does_not_queue(tmp_path):
     store = Store(tmp_path)
     first, second = Maintenance(store), Maintenance(store)

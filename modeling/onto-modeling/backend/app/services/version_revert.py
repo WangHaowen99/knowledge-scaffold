@@ -87,18 +87,30 @@ def _raise_first(found: list[dict]) -> None:
 # ---- 执行 ----
 
 
-async def apply(manager, project_id: str, commit: str, *, expected_head: str = "", author: str = "") -> dict:
-    """回退到 commit：持会话锁（这期间不会开新的一轮）查一遍、在项目锁里回退时再查一遍，之后回收会话。"""
+async def apply(manager, project_id: str, commit: str, *, expected_head: str = "", author: str = "",
+                discard_dirty: bool = False) -> dict:
+    """回退到 commit：持会话锁（这期间不会开新的一轮）查一遍、在项目锁里回退时再查一遍，之后回收会话。
+
+    discard_dirty=True 时允许放弃工作区中未提交的业务修改（仅忽略 workspace_dirty，其余并发锁仍照常拦截）。
+    """
     from . import conversation_store
     from .agent_sessions import manager as sessions
     from .session_host import exec_records
 
+    def _effective_blockers() -> list[dict]:
+        found = blockers(manager, project_id)
+        if discard_dirty:
+            return [item for item in found if item.get("code") != "workspace_dirty"]
+        return found
+
     def busy_check(_root) -> None:
-        _raise_first(blockers(manager, project_id))
+        _raise_first(_effective_blockers())
 
     async with sessions._lock:
-        _raise_first(await asyncio.to_thread(blockers, manager, project_id))
-        result = await asyncio.to_thread(manager.revert_to, project_id, commit, author, expected_head, busy_check)
+        _raise_first(await asyncio.to_thread(_effective_blockers))
+        result = await asyncio.to_thread(
+            manager.revert_to, project_id, commit, author, expected_head, busy_check, discard_dirty=discard_dirty,
+        )
         await asyncio.to_thread(exec_records.cancel_handoffs, project_id)
         session = sessions.get(project_id)
         if session is not None:

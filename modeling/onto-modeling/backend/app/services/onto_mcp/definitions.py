@@ -124,6 +124,9 @@ def package_publish_definitions():
             "confirmation_token": {"type": "string", "pattern": r"^[A-Za-z0-9_-]+\.[a-f0-9]{64}$"},
             # 预览返回 solver.requires_acknowledgement 时必填 true：确认求解能力尚未经端到端验证
             "solver_unverified_acknowledged": {"type": "boolean"},
+            # 变更摘要方式：manual（手填，须同时提供 summary_text）、ai（后台 AI 异步生成）、rule（跳过摘要，使用规则摘要；默认）
+            "summary_mode": {"type": "string", "enum": ["manual", "ai", "rule"]},
+            "summary_text": {"type": "string"},
         }, ("request_id", "confirmation_token"), False),
         ("get_package_publish_status", "查询知识包版本发布状态", {
             "job_id": {"type": "string", "pattern": r"^[a-f0-9]{32}$"},

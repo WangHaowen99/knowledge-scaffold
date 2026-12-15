@@ -80,6 +80,10 @@ class Maintenance:
                     with self.store.lock(blocking=False):
                         try:
                             self.store.recover_all()
+                            from .package_store import PackageStore
+                            from .query_credentials import QueryCredentials
+                            PackageStore(self.store).backfill_changes()
+                            QueryCredentials(self.store).prune()
                         finally:
                             task.seek(0)
                             task.truncate()
