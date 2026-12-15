@@ -184,7 +184,7 @@ def probe(engine: str, draft: dict) -> dict:
         exc.close()
     except http.client.HTTPException:
         category, message = "protocol", "模型响应中断或 HTTP 协议异常，请检查网关后重试"
-    except (OSError, TimeoutError):
+    except OSError:
         category, message = "network", "连接失败或超时，请检查网关地址和网络"
     except (ValueError, TypeError):
         category, message = "protocol", "模型返回格式异常，请核对网关协议"

@@ -42,7 +42,9 @@ def test_probe_protocol_and_no_save(saved, monkeypatch, engine, mode, field, suf
         "choices": {"choices": [{"message": {"role": "assistant", "content": "OK"}}]},
         "output": {"status": "completed", "output": [{"content": [{"type": "output_text", "text": "OK"}]}]},
     }
-    opener.open.return_value = io.BytesIO(json.dumps(payloads[field]).encode())
+    payload = payloads.get(field)
+    assert payload is not None, f"Missing synthetic response for {field}"
+    opener.open.return_value = io.BytesIO(json.dumps(payload).encode())
     monkeypatch.setattr(connection.urllib.request, "build_opener", lambda *args: opener)
     before = saved.read_bytes()
     result = connection.probe(engine, {"model": "draft-model"})
@@ -94,7 +96,11 @@ def test_timeout_and_invalid_config(saved, monkeypatch):
     opener.open.side_effect = TimeoutError("synthetic-secret")
     monkeypatch.setattr(connection.urllib.request, "build_opener", lambda *args: opener)
     assert connection.probe("claude", {})["category"] == "network"
-    assert connection.probe("claude", {"base_url": "ftp://example.com"})["category"] == "configuration"
+    # Negative input only: the probe must reject FTP before opening a connection.
+    invalid_url = "ftp://example.com"  # NOSONAR: synthetic unsupported protocol; never requested.
+    opener.open.reset_mock()
+    assert connection.probe("claude", {"base_url": invalid_url})["category"] == "configuration"
+    opener.open.assert_not_called()
 
 
 @pytest.mark.parametrize("mode,payload", [

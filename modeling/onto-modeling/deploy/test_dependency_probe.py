@@ -124,7 +124,8 @@ def test_live_probe_role_capability_contract(monkeypatch, capsys, roles, expecte
         return response
     monkeypatch.setattr(urllib.request, "urlopen", fetch)
     if expected:
-        with pytest.raises(SystemExit) as error:
+        # PROBE is a process entry script; assert its exit contract without exiting pytest.
+        with pytest.raises(SystemExit) as error:  # NOSONAR: catches the expected exit; does not raise it.
             exec(probe.PROBE, {})
         assert error.value.code == expected
     else:

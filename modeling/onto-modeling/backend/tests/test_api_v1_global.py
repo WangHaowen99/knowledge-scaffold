@@ -147,16 +147,17 @@ def test_admin_model_probe_and_key_clear(client, monkeypatch, engine):
 
     model_settings.save("", "synthetic-claude-key", "synthetic-model")
     model_settings.save_jiuwen("", "synthetic-jiuwen-key", "synthetic-model")
-    path = f"/api/v1/admin/settings/model/{engine}"
+    test_url = f"/api/v1/admin/settings/model/{engine}/test"
+    key_url = f"/api/v1/admin/settings/model/{engine}/key"
     calls = []
     monkeypatch.setattr(model_connection, "probe", lambda name, draft: calls.append((name, draft)) or {"ok": True})
     for token in ("user-token", "ops-token"):
-        assert client.post(path + "/test", headers=_h(token), json={}).status_code == 403
-        assert client.delete(path + "/key", headers=_h(token)).status_code == 403
+        assert client.post(test_url, headers=_h(token), json={}).status_code == 403
+        assert client.delete(key_url, headers=_h(token)).status_code == 403
     before = model_settings.load()
-    assert client.post(path + "/test", headers=_h("admin-token"), json={"model": "draft"}).json()["ok"]
+    assert client.post(test_url, headers=_h("admin-token"), json={"model": "draft"}).json()["ok"]
     assert model_settings.load() == before and calls[0][0] == engine
-    response = client.delete(path + "/key", headers=_h("admin-token"))
+    response = client.delete(key_url, headers=_h("admin-token"))
     assert response.status_code == 200
     assert response.json()["api_key_set"] is False and response.json()["configured"] is False
     other = "jiuwen" if engine == "claude" else "claude"
