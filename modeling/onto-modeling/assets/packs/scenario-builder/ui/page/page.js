@@ -21,7 +21,7 @@
   function message(value) { $('message').textContent = value || ''; }
   function failure(error) {
     message(error.message || '操作失败，请重试。');
-    if (['正在检查', '完整检查中'].includes($('update-badge').textContent)) { checked = false; $('update-badge').textContent = '检查失败，请重试'; }
+    if (['正在检查', '完整检查中'].includes($('update-badge').textContent)) { checked = false; $('update-badge').textContent = '检查失败，请重试'; $('check-result').replaceChildren(node('p', error.message || '检查失败，请重试。')); }
     if (error.code === 'update_input_changed') changed();
     if (error.code === 'update_check_failed' || Array.isArray(error.details?.findings)) {
       checked = false;
@@ -82,7 +82,7 @@
     $('notice-count').textContent = notices.filter(function (item) { return !item.read; }).length || '';
     if (updating) $('update-target').textContent = source.version + ' → ' + current.update.target.version + ' · 当前内容尚未切换';
     $('complete').disabled = !checked;
-    if (busy) document.querySelectorAll('button, input, textarea, select').forEach(function (control) { control.disabled = true; });
+    if (busy) document.querySelectorAll('button').forEach(function (control) { control.disabled = true; });
   }
   async function refresh() {
     message('正在读取场景本体与公共版本，请稍候…');
