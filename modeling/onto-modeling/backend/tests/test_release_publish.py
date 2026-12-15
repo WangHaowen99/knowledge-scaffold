@@ -525,3 +525,41 @@ def test_knowledge_delete_commits_only_its_file(manager):
     assert result["commit"] == _git(root, "rev-parse", "HEAD").strip()
     assert _head_files(root) == {"knowledge/术语.md"}
     assert git_paths(root, "diff", "--cached", "--name-only").split() == ["research/分析.md"]
+
+
+def test_pending_validation_report_blocks_publish_until_resolved(manager, monkeypatch, hub_login):
+    """存在未处理 `[ ]` 条目的检查报告时，发布检查与发布接口同步判定质量检查未完成并阻断发布，清零后放行。"""
+    from app.api import deps
+
+    monkeypatch.setattr(deps, "workspaces", manager)
+    pid, root = rich_project(manager)
+    manager._update_meta(pid, owner="operator_a")
+    report = root / "reports" / "20261214-100000-all-rule.md"
+    report.write_text("# 规则检查报告\n\n## 错误\n\n- [ ] 缺少必填属性\n- [ ] 关联目标不存在\n", encoding="utf-8")
+    commit_all(root, "test: synthetic pending report")
+
+    client = TestClient(app, headers=hub_login)
+    check = client.get(f"/api/v1/projects/{pid}/publish/check").json()
+    assert check["stages"]["ready"] is False
+    assert check["stages"]["missing_stages"] == [{"key": "validate", "title": "质量检查"}]
+    assert check["stages"]["pending_reports"]["report_count"] == 1
+    assert check["stages"]["pending_reports"]["issue_count"] == 2
+    stage_gate = next(gate for gate in check["gates"] if gate["id"] == "modeling_stages")
+    assert stage_gate["blocking"] is True and stage_gate["degradable"] is False
+    assert stage_gate["title"] == "质量检查"
+    assert "待处理报告" in stage_gate["summary"] and "2 条问题" in stage_gate["summary"]
+    assert stage_gate["action"]["type"] == "navigate" and stage_gate["action"]["page"] == "inbox"
+
+    blocked = client.post(f"/api/v1/projects/{pid}/releases", json={"degrade": True})
+    assert blocked.status_code == 409
+    assert blocked.json()["code"] == "modeling_stages_incomplete"
+
+    # 全部处理完毕后，质量检查与发布检查同步放行
+    report.write_text("# 规则检查报告\n\n## 错误\n\n- [x] 缺少必填属性\n- [x] 关联目标不存在\n", encoding="utf-8")
+    commit_all(root, "test: synthetic resolved report")
+    check_after = client.get(f"/api/v1/projects/{pid}/publish/check").json()
+    assert check_after["stages"]["ready"] is True
+    assert not any(gate["id"] == "modeling_stages" for gate in check_after["gates"])
+    released = client.post(f"/api/v1/projects/{pid}/releases", json={})
+    assert released.status_code == 201
+

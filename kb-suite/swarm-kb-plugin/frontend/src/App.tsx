@@ -7,31 +7,26 @@ import { useKbSnapshot } from './useKbSnapshot';
 import { parseKbRoute, resolveKbRoute, type KbRoute } from './route';
 import ActionButtons from './actions';
 import GenericSettings from './GenericSettings';
-import { EnrichSection, ParsingSection, WikiSection } from './KbConfigForm';
 import SchemaForm, { schemaDefaults, schemaProblems } from './SchemaForm';
 import SearchTab from './SearchTab';
 import ParserSettings from './ParserSettings';
-import SettingsTab, { useConfigDraft } from './SettingsTab';
 import WikiTab, { forgetWiki } from './WikiTab';
 import { JobsTab, useJobs } from './jobs';
 import { ancestors, buildTree, findFolder, hitFolders, normFolder, type FolderNode } from './folders';
 import { UploadMenu, UploadTray, useUploader } from './uploader';
-import { KbScopeContext, declaredActions, declaredViews, has, nativeConfig, offers, useBackends, type ActionDecl, type BackendInfo } from './backend';
-import { useConfigMeta } from './meta';
+import { KbScopeContext, declaredActions, declaredViews, has, offers, useBackends, type ActionDecl, type BackendInfo } from './backend';
 import type { Focus } from './preview';
 import { rpc } from './rpc';
 import { usePolling } from './usePolling';
 import { ToastProvider, errorText, useToast } from './toast';
-import type { ConfigMeta, DocumentItem, KnowledgeBase, SearchHit } from './types';
-import { Badge, Button, ConfirmProvider, Empty, Field, Modal, Spinner, Switch, Tabs, useConfirm } from './ui';
+import type { DocumentItem, KnowledgeBase, SearchHit } from './types';
+import { Badge, Button, ConfirmProvider, Empty, Field, Modal, Spinner, Tabs, useConfirm } from './ui';
 import { ViewPane } from './views';
 
 type Tab = 'files' | 'wiki' | 'jobs' | 'settings' | `view:${string}`;
-type CreateSection = 'parsing' | 'enrich' | 'wiki';
 
 // what each kind of knowledge backend is good at, in a few words for the new knowledge base dialog
 const BACKEND_NOTES: Record<string, string> = {
-  'kb-service': '解析、问题生成、Wiki',
   weknora: '解析、混合检索、Wiki',
   deepanalyze: '深度预处理、质量审计',
   'ojw-knora': '混合检索、版本引用、原页定位',
@@ -71,18 +66,15 @@ function CreateKbModal({ onClose, onCreated }: { onClose: () => void; onCreated:
   const backends = useMemo(() => (all ?? []).filter((b) => b.features.includes('kbs.write')), [all]);
   const [picked, setPicked] = useState('');
   const backend = backends.find((b) => b.id === picked) ?? backends.find((b) => b.default && b.healthy) ?? backends.find((b) => b.healthy);
-  // talking to kb-service directly (no gateway) there is no backend list and kb-service's own form applies
-  const native = all !== null && (all.length === 0 || backend?.features.includes('config.meta'));
-  const meta = useConfigMeta(native ? backend?.id ?? '' : null);
   const picker = <BackendPicker backends={backends} value={backend?.id ?? ''} onChange={setPicked} />;
-  if (all !== null && all.length > 0 && !backend) {
+  if (all !== null && !backend) {
     return (
       <Modal title="新建知识库" onClose={onClose}>
         <div className="empty-hint">没有可以新建知识库的知识后端。</div>
       </Modal>
     );
   }
-  if (all === null || (native && !meta)) {
+  if (!backend) {
     return (
       <Modal title="新建知识库" onClose={onClose}>
         <div className="empty">
@@ -91,10 +83,7 @@ function CreateKbModal({ onClose, onCreated }: { onClose: () => void; onCreated:
       </Modal>
     );
   }
-  if (!native && backend) {
-    return <CreateGenericForm key={backend.id} backend={backend} picker={picker} onClose={onClose} onCreated={onCreated} />;
-  }
-  return <CreateKbForm key={backend?.id ?? ''} meta={meta as ConfigMeta} backend={backend?.id} picker={picker} onClose={onClose} onCreated={onCreated} />;
+  return <CreateGenericForm key={backend.id} backend={backend} picker={picker} onClose={onClose} onCreated={onCreated} />;
 }
 
 function CreateGenericForm({
@@ -155,88 +144,6 @@ function CreateGenericForm({
         <textarea className="textarea" style={{ minHeight: 90 }} value={description} onChange={(e) => setDescription(e.target.value)} />
       </Field>
       {backend.config_schema ? <SchemaForm schema={backend.config_schema} value={config} onChange={setConfig} /> : null}
-    </Modal>
-  );
-}
-
-function CreateKbForm({
-  meta,
-  backend,
-  picker,
-  onClose,
-  onCreated,
-}: {
-  meta: ConfigMeta;
-  backend?: string;
-  picker: ReactNode;
-  onClose: () => void;
-  onCreated: (kb: KnowledgeBase) => void;
-}) {
-  const notify = useToast();
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [more, setMore] = useState<CreateSection | null>(null);
-  const { config, patch, setLanguage } = useConfigDraft(meta.defaults);
-  const submit = async () => {
-    if (!name.trim()) return;
-    setBusy(true);
-    try {
-      const kb = await rpc.call<KnowledgeBase>('kbs.create', { name: name.trim(), description, config, backend });
-      notify('知识库已创建');
-      onCreated(kb);
-    } catch (err) {
-      notify(errorText(err), true);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      title="新建知识库"
-      width={more ? 760 : 680}
-      className="create-modal"
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" disabled={!name.trim() || busy} onClick={submit}>
-            {busy ? <Spinner /> : null}创建
-          </Button>
-        </>
-      }
-    >
-      {picker}
-      <Field label="名称">
-        <input className="input" autoFocus value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
-      </Field>
-      <Field label="说明" hint="写清楚这个知识库装了什么，agent 会据此判断要不要检索它。">
-        <textarea className="textarea" style={{ minHeight: 90 }} value={description} onChange={(e) => setDescription(e.target.value)} />
-      </Field>
-      <div className="create-switches">
-        <Switch checked={config.indexing.rag_enabled} onChange={(v) => patch('indexing', { rag_enabled: v })} label="RAG 检索" hint="切分、向量化、建关键词索引" />
-        <Switch checked={config.questions.enabled} disabled={!config.indexing.rag_enabled} onChange={(v) => patch('questions', { enabled: v })} label="AI 问题生成" hint="为分块生成问题，提高召回" />
-        <Switch checked={config.wiki.enabled} onChange={(v) => patch('wiki', { enabled: v })} label="Wiki 知识库" hint="把文档整理成相互链接的页面" />
-      </div>
-      <div className="create-sections">
-        <Tabs<CreateSection | 'none'>
-          variant="pill"
-          value={more ?? 'none'}
-          onChange={(k) => setMore(k === 'none' || k === more ? null : k)}
-          items={[
-            { key: 'parsing', label: '解析与分块' },
-            { key: 'enrich', label: '文档增强' },
-            { key: 'wiki', label: 'Wiki' },
-          ]}
-        />
-      </div>
-      {more ? (
-        <div className="create-more">
-          {more === 'parsing' ? <ParsingSection config={config} meta={meta} patch={patch} setLanguage={setLanguage} /> : null}
-          {more === 'enrich' ? <EnrichSection config={config} meta={meta} patch={patch} /> : null}
-          {more === 'wiki' ? <WikiSection config={config} meta={meta} patch={patch} /> : null}
-        </div>
-      ) : null}
     </Modal>
   );
 }
@@ -403,7 +310,6 @@ function Shell() {
   const folders = useKbSnapshot(listedKb);
   const kb = folders.kb;
   const manyBackends = (backends?.length ?? 0) > 1;
-  const native = nativeConfig(kb);
   // what the knowledge base's backend declares (contract section 9) decides the extra tabs and buttons
   const backend = backends?.find((b) => b.id === kb?.backend?.id);
   const kbActions = declaredActions(backend, kb, 'kb');
@@ -648,28 +554,12 @@ function Shell() {
                         <ViewPane key={`${kb.id}:${v.id}`} view={v} target={{ kb_id: kb.id }} />
                       ))}
                     {shownTab === 'jobs' ? <JobsTab key={kb.id} kb={kb} backend={backend} jobs={jobs} /> : null}
-                    {shownTab === 'settings' && !native ? (
+                    {shownTab === 'settings' ? (
                       <GenericSettings
                         // remounted once the backend's schema arrives, so its defaults fill the form
                         key={`${kb.id}:${Boolean(backends?.find((b) => b.id === kb.backend?.id)?.config_schema)}`}
                         kb={kb}
                         backend={backends?.find((b) => b.id === kb.backend?.id)}
-                        onSaved={() => {
-                          forgetWiki(kb.id);
-                          refreshAll();
-                        }}
-                        onDeleted={async () => {
-                          // land on the next knowledge base's files, never on its settings (delete button)
-                          setTab('files');
-                          setSelected(null);
-                          await loadKbs();
-                        }}
-                      />
-                    ) : null}
-                    {shownTab === 'settings' && native ? (
-                      <SettingsTab
-                        key={kb.id}
-                        kb={kb}
                         onSaved={() => {
                           forgetWiki(kb.id);
                           refreshAll();

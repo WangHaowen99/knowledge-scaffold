@@ -1,0 +1,50 @@
+x-execution: &execution
+  image: workswarm-enterprise/execution:${ENTERPRISE_TAG:-local}
+  env_file:
+    - ${KBS_SECRETS_DIR}/secrets.env
+    - ${KBS_SECRETS_DIR}/keys.env
+  networks: [default, knowledge]
+  volumes:
+    - trust-state:/var/lib/workswarm-trust
+  environment:
+    KB_SERVICE_URL: http://kb-gateway:8080
+    KBS_MCP_URL: http://kb-gateway:8080/mcp/
+    DA_BASE_URL: http://da-engine:8192
+    DA_KB_CATALOG_URL: http://kb-gateway:8080/v1/kbs
+    DA_KB_CATALOG_KEY_ENV: KBS_MCP_KEY
+    DA_MCP_BRIDGE_HOST: agentserver
+    DA_CONTEXT_TENANT_REQUIRED: 'true'
+    DA_REQUIRE_DELEGATION: 'true'
+    LF_BASE_URL: http://lf-engine:8193
+    LF_KB_CATALOG_URL: http://kb-gateway:8080/v1/kbs
+    LF_KB_CATALOG_KEY_ENV: KBS_MCP_KEY
+    LF_MCP_BRIDGE_HOST: agentserver
+    LF_CONTEXT_TENANT_REQUIRED: 'true'
+    LF_REQUIRE_DELEGATION: 'true'
+    LF_ENGINE_SECRET: ${DA_ENGINE_SECRET:?DA_ENGINE_SECRET is required}
+    JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS: deepanalyze,loopforest
+    JIUWENSWARM_APPLICATION_PLUGINS_DIR: /opt/enterprise-plugins
+    JIUWENSWARM_TRUST_MODE: 'on'
+    JIUWENSWARM_TRUST_DELEGATED_CONNECTORS: kb-service=kb-gateway
+    JIUWENSWARM_TRUST_STATE_DIR: /var/lib/workswarm-trust
+    JIUWENSWARM_TRUST_LOCAL_URL: http://web-server:8780
+    JIUWENSWARM_TRUST_PUBLIC_URL: http://web-server:8780
+    SWARM_TRUST_URL: http://web-server:8780
+
+services:
+  agentserver: *execution
+  gateway: *execution
+  web-server:
+    <<: *execution
+    volumes:
+      - trust-state:/var/lib/workswarm-trust
+      - agent-home:/home/app
+  user-web:
+    image: workswarm-enterprise/user-web:${ENTERPRISE_TAG:-local}
+
+networks:
+  knowledge:
+    external: true
+    name: ${KBS_PROJECT:-kb-suite}_default
+volumes:
+  trust-state:

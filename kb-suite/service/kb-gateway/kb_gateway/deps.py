@@ -12,8 +12,6 @@ delegation's user is the subject it judges and ``access.py`` stays out of them.
 
 from __future__ import annotations
 
-import time
-import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -31,12 +29,12 @@ from .config import get_settings
 from .knowledge_context import KnowledgeContexts
 from .mineru import Checks, Store
 from .registry import Registry
+from .revisions import Revisions
 from .trust import Trust
 from .upload_sessions import UploadSessions
 
 ACTION_OF = {CAP_RETRIEVE: READ, CAP_INGEST: WRITE, CAP_REPROCESS: WRITE, CAP_MANAGE: MANAGE}
 ACTION_WORDS = {READ: "查看", WRITE: "修改", MANAGE: "管理"}
-KB_LIST_TTL_S = 5.0
 ID_CACHE_SIZE = 20000
 
 
@@ -80,35 +78,19 @@ class State:
         default_factory=lambda: AccessStore(Path(get_settings().state_dir) / "access.db",
                                             get_settings().legacy_tenant or get_settings().tenant))
     audit: AuditLog = field(default_factory=lambda: AuditLog(Path(get_settings().state_dir) / "audit.jsonl"))
+    revisions: Revisions = field(default_factory=lambda: Revisions(Path(get_settings().state_dir) / "revisions.db"))
     knowledge_contexts: KnowledgeContexts = field(
         default_factory=lambda: KnowledgeContexts(Path(get_settings().state_dir) / "knowledge-contexts.db"))
     # document, chunk and upload id -> knowledge base, learnt from the backends' own answers
     owners: _Lru = field(default_factory=_Lru)
     uploads: UploadSessions = field(default_factory=UploadSessions)
-    _kb_ids: tuple[float, list[str]] = (0.0, [])
-    _kb_ids_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def all_kb_ids(self) -> list[str]:
-        """Every knowledge base id the healthy backends list (briefly cached: one list per page load)."""
-        stamp, ids = self._kb_ids
-        if time.monotonic() - stamp < KB_LIST_TTL_S:
-            return ids
-        async with self._kb_ids_lock:
-            stamp, ids = self._kb_ids
-            if time.monotonic() - stamp < KB_LIST_TTL_S:
-                return ids
-            from . import ops
+        """Use the same backend snapshots as the menu, before filtering by user."""
+        from . import ops
 
-            items, _ = await ops.list_kbs(self.registry)
-            ids = [kb["id"] for kb in items]
-            self._kb_ids = (time.monotonic(), ids)
-            return ids
-
-    def forget_kb_list(self) -> None:
-        self._kb_ids = (0.0, [])
-
-    def remember_kb_list(self, items: list[dict]) -> None:
-        self._kb_ids = (time.monotonic(), [kb["id"] for kb in items if isinstance(kb, dict) and kb.get("id")])
+        items, _ = await ops.list_kbs(self.registry)
+        return [item["id"] for item in items]
 
 
 _state: State | None = None

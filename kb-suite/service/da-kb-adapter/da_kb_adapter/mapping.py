@@ -10,8 +10,8 @@ from collections import Counter
 from collections.abc import Callable
 from urllib.parse import quote
 
-from kb_service.chunking import parse_blocks
-from kb_service.wiki.links import linkify
+from kb_provider_kit.chunking import parse_blocks
+from kb_provider_kit.wiki_links import linkify
 
 from kb_provider_kit import Ids
 from kb_provider_kit.folder_time import include_upload_time, upload_time
@@ -503,7 +503,7 @@ def link_ends(pages: list[dict]) -> tuple[list[str], list[str]]:
 def graph_view(nodes: dict[str, dict], edges: list[tuple[str, str]], center: str | None, limit: int) -> dict:
     """Contract wiki graph: ``nodes`` by slug ({title, page_type}), links between them as edges.
 
-    Ordered as kb-service orders it: ``center``, then its neighbours, then the other pages,
+    Order: ``center``, then its neighbours, then the other pages,
     each part by link count (in + out) and slug; the first ``limit`` of them.
     """
 
@@ -1030,4 +1030,3 @@ def image_info(raw: object) -> dict | None:
     if not (info["description"] or info["ocr_text"] or info["width"]):
         return None
     return {k: v for k, v in info.items() if v not in (None, "")}
-

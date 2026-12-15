@@ -1,6 +1,6 @@
 # Development and tests only. The two shipped wheels (one entry point each, as a
 # Swarm custom agent requires) are built from packaging/kb-modeling and
-# packaging/kb-consumer with this package copied next to them (Dockerfile.dev).
+# packaging/kb-consumer with this package copied next to them (see the packaging guide).
 [project]
 name = "onto-harness"
 version = "0.1.0"

@@ -332,6 +332,9 @@ async def read_wiki_page(kb_id: str, slug: str) -> str:
         return _error(exc, [kb_id])
     await ops.require_wiki_sources(registry(), _caller(), backend, kb_id, page)
     content = page.get("content") or ""
+    revisions = ops.revision_note(_caller(), kb_id, page.get('source_doc_ids'))
+    if revisions:
+        content = revisions + '\n以下为原始 Wiki 资料：\n' + content
     more = ""
     if len(content) > WIKI_PAGE_CHARS:
         content, more = content[:WIKI_PAGE_CHARS], f"\n\n（页面较长，已截断到前 {WIKI_PAGE_CHARS} 字）"
@@ -394,6 +397,9 @@ async def read_document(doc_id: str, offset: int = 0, limit: int = 10) -> str:
     if notes.doc_has_no_text(doc) or (total == 0 and doc.get("parse_status") == "completed"):
         return f"《{doc.get('title')}》（{doc.get('file_name') or doc_id}）：{notes.NO_TEXT}"
     head = f"《{doc.get('title')}》 共 {total} 个分块，当前 {offset}–{offset + len(chunks) - 1}"
+    revisions = ops.revision_note(principal, doc.get('kb_id'), [doc_id])
+    if revisions:
+        head += '\n' + revisions + '\n以下为原始资料，冲突处以修订为准。'
     if doc.get("summary") and offset == 0:
         head += f"\n摘要：{doc['summary']}"
     body = "\n\n".join(
@@ -497,10 +503,13 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
         return _plain(_error(exc))
     if source is None:
         return _plain("没有找到这条出处：先用 search_knowledge 检索，再传入结果里的 doc_id 和 chunk_seq。")
+    revisions = ops.revision_note(principal, doc.get('kb_id'), [doc_id])
+    if revisions:
+        source['revisions'] = revisions
     source.setdefault("title", doc.get("title"))
     source.setdefault("file_name", doc.get("file_name"))
     return CallToolResult(
-        content=[TextContent(type="text", text=_source_text(source))], structuredContent={"source": source}
+        content=[TextContent(type="text", text=(revisions + "\n" if revisions else "") + _source_text(source))], structuredContent={"source": source}
     )
 
 

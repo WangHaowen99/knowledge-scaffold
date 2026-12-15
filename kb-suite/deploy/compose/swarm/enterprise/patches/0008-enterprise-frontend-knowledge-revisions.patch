@@ -1,0 +1,469 @@
+--- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
+@@ -262,6 +262,8 @@
+   ApplicationPluginTaskInputToolbar,
+   applicationPluginTaskInputHidden,
+ } from '../../applicationPlugins/ApplicationPluginOutlet';
++import { openRevision, isRevision, followUpSource } from '../../applicationPlugins/revisionIntent';
++import { applicationPluginBeforeTurn, hasSelectedKnowledge } from '../../applicationPlugins/ApplicationPluginOutlet';
+ import { useSessionAgentTemplateName } from '../../applicationPlugins/sessionAgent';
+ 
+ /** 输入栏下拉所需的最小技能数据结构（与 SkillPanel 中的 SkillItem 保持一致） */
+@@ -3049,6 +3051,21 @@
+     [activeSessionId, planActive, pushAttachmentAlert, t],
+   );
+ 
++  const revise = useCallback((text: string) => {
++    const sid = activeSessionId || NEW_CONVERSATION_ID;
++    const messages = useChatStore.getState().runtimes[sid]?.messages ?? [];
++    const source = sid !== NEW_CONVERSATION_ID && hasSelectedKnowledge(sid, pluginAgentTemplateName)
++      ? followUpSource(text, messages) : undefined;
++    if (!source && !isRevision(text)) return false;
++    const previous = [...messages].reverse().find(m => m.role === 'user')?.content ?? '';
++    openRevision({ sid, text, previous, source, ensure: async () => {
++      const real = await ensurePluginSession();
++      await applicationPluginBeforeTurn({sessionId: real, agentTemplateName: pluginAgentTemplateName}, sid === NEW_CONVERSATION_ID);
++      return real;
++    }});
++    return true;
++  }, [activeSessionId, ensurePluginSession, pluginAgentTemplateName]);
++
+   const handleSubmit = useCallback(async () => {
+     if (composerDisabled || isListening || isTranscribing || modelGroupSendBlocked) return;
+     if (
+@@ -3064,6 +3081,12 @@
+     // 用富文本（含 chip 标记）作为发送内容，气泡可交织渲染技能
+     const richContent = extractRichContent();
+     const trimmedBase = richContent.trim();
++    if (enterprise && !attachments.length && revise(trimmedBase)) {
++      if (activeSessionId) useChatStore.getState().setInputValue(activeSessionId, '');
++      if (inputRef.current) inputRef.current.innerHTML = '';
++      setComposerSuggestion(null);
++      return;
++    }
+ 
+     // 拦截当前模式支持的斜杠命令：控制命令不走 chat.send / 队列 / 中断逻辑。
+     // Team 模式下注册命令仍以普通文本发送。
+@@ -3246,6 +3269,8 @@
+     setComposerSuggestion(null);
+   }, [
+     attachments,
++    revise,
++    activeSessionId,
+     clearSelectedSkills,
+     executeSlashCommand,
+     extractRichContent,
+--- a/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/EnterpriseEntry.tsx
+@@ -1,3 +1,4 @@
++import { KnowledgeRevisions } from './applicationPlugins/KnowledgeRevisions';
+ import { getManagerAccessToken } from './auth/manager/authSession';
+ import { installEnterpriseKnowledgeRpc } from './applicationPlugins/enterpriseKnowledgeRpc';
+ import { maintainBrowserSession } from './auth/manager/federation';
+@@ -266,7 +267,7 @@
+ 
+   if (!enterprise) return <>{children}</>;
+   if (phase === 'ready' && contextValue) {
+-    return <EnterpriseContext.Provider value={contextValue}>{children}</EnterpriseContext.Provider>;
++    return <EnterpriseContext.Provider value={contextValue}>{children}<KnowledgeRevisions /></EnterpriseContext.Provider>;
+   }
+   if (phase === 'empty') {
+     const isZh = i18n.language.startsWith('zh');
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/KnowledgeRevisions.tsx
+@@ -0,0 +1,236 @@
++import { useEffect, useRef, useState } from 'react';
++import { createPortal } from 'react-dom';
++import { BookOpen, Check, ChevronRight, FileText, History, PencilLine, Search, X } from 'lucide-react';
++import { managerAuthenticatedFetch } from '../auth/manager/authSession';
++import { buildRuntimeIdentityHeaders } from '../services/runtimeScope';
++import { useChatStore } from '../stores/chatStore';
++import { draft, isRevisionHistory, proposeRevision, type RevisionOpen } from './revisionIntent';
++import './KnowledgeRevisions.css';
++
++interface KB { kb_id: string; name: string; folder?: unknown }
++interface Hit { doc: string; title: string; seq: number; preview?: string }
++interface Chunk { original: string; seq: number; digest: string; section?: string }
++interface Source extends Hit, Chunk { heads: number[]; current?: string; local?: string }
++interface Change extends Source {
++  id: number; kind: keyof typeof names; author: string; effective: string; created: string;
++  status: keyof typeof labels; replacement: string; basis: string; scope: string;
++  reviewer?: string; reverted_by?: string;
++}
++interface Log { items: Change[]; today: string; day: string; owner: boolean; readonly: boolean }
++const names = {update:'更新', correct:'纠错', append:'补充', retire:'废止'};
++const labels = {published:'已发布', pending:'待审核', rejected:'已驳回', reverted:'已撤销'};
++const message = (e: unknown) => e instanceof Error ? e.message : '请求失败，请重试';
++
++async function call<T>(sid: string, body?: object): Promise<T> {
++  const params = body ? {session_id:sid, body} : {session_id:sid, method:'GET'};
++  const path = body ? 'revisions' : 'knowledge-context';
++  const response = await managerAuthenticatedFetch('/api/v1/user-console/kb-suite/' + path, {
++    method:'POST', credentials:'same-origin', body:JSON.stringify(params),
++    headers:{...buildRuntimeIdentityHeaders(crypto.randomUUID(), params), 'Content-Type':'application/json'},
++  });
++  const res = await response.json();
++  if (!body && res.status === 404) return {kbs:[]} as T;
++  if (!response.ok || res.status !== 200) throw new Error(res.body?.error?.message || res.detail || '无法读取知识修订');
++  return res.body;
++}
++
++export function KnowledgeRevisions() {
++  const [request, setRequest] = useState<RevisionOpen>();
++  useEffect(() => {
++    const show = (e: Event) => setRequest((e as CustomEvent<RevisionOpen>).detail);
++    window.addEventListener('workswarm:revise', show);
++    return () => window.removeEventListener('workswarm:revise', show);
++  }, []);
++  return request ? createPortal(<RevisionPanel open={request} close={() => setRequest(undefined)} />, document.body) : null;
++}
++
++function RevisionPanel({open,close}:{open:RevisionOpen;close:()=>void}) {
++  const init = draft(open.text);
++  const [sid,setSid] = useState('');
++  const [libs,setLibs] = useState<KB[]>([]);
++  const [kb,setKb] = useState('');
++  const [log,setLog] = useState<Log>();
++  const [busy,setBusy] = useState(true);
++  const [error,setError] = useState('');
++  const [tip,setTip] = useState('');
++  const history = isRevisionHistory(open.text);
++  const [tab,setTab] = useState<'edit'|'log'>(history ? 'log' : 'edit');
++  const [query,setQuery] = useState(history ? '' : (init.from || open.previous || '').slice(0,200));
++  const [hits,setHits] = useState<Hit[]>([]);
++  const [hit,setHit] = useState<Hit>();
++  const [chunks,setChunks] = useState<Chunk[]>([]);
++  const [offset,setOffset] = useState(0);
++  const [total,setTotal] = useState(0);
++  const [source,setSource] = useState<Source>();
++  const [before,setBefore] = useState('');
++  const [kind,setKind] = useState(init.kind);
++  const [text,setText] = useState('');
++  const [basis,setBasis] = useState('');
++  const [effective,setEffective] = useState(init.date);
++  const [library,setLibrary] = useState(false);
++  const [day,setDay] = useState('');
++  const [confirm,setConfirm] = useState('');
++  const started = useRef(false);
++  const dialog = useRef<HTMLDialogElement>(null);
++  const current = useChatStore(s => s.activeSessionId);
++  const perform = async (fn:()=>Promise<unknown>) => {
++    setBusy(true); setError(''); setTip(''); setConfirm('');
++    try { await fn(); } catch(e) { setError(message(e)); } finally { setBusy(false); }
++  };
++  const reload = async (key:string, id:string) => {
++    const data = await call<Log>(key,{action:'list',kb:id});
++    setLog(data); setDay(data.day); setEffective(prev => prev || data.today);
++  };
++  const search = async (key:string,id:string,q:string,page=0) => {
++    setSource(undefined); setHit(undefined); setHits([]); setOffset(page);
++    const res = await call<{items:Hit[];total?:number}>(key,{action:'find',kb:id,query:q,offset:page});
++    setHits(res.items); setTotal(res.total ?? res.items.length);
++    return res.items;
++  };
++  const choose = async (key:string,id:string,autoLocate=false) => {
++    setText(''); setBasis(''); setKb(id); setLog(undefined); setSource(undefined); setHit(undefined); setHits([]); setLibrary(false);
++    await reload(key,id);
++    if (tab !== 'edit') return;
++    const results = await search(key,id,query);
++    const titles = open.source?.titles;
++    if (!autoLocate || !titles?.length || !query || query !== init.from) return;
++    const cited = results.filter(item=>item.title && titles.includes(item.title));
++    if (new Set(cited.map(item=>item.doc)).size === 1 && new Set(cited.map(item=>item.seq)).size === 1) {
++      await passages(cited[0],Math.max(0,cited[0].seq-2),key,id);
++    }
++  };
++  useEffect(() => {
++    dialog.current?.showModal();
++    if (started.current) return;
++    started.current = true;
++    void perform(async()=>{
++      const key = await open.ensure(); setSid(key);
++      const res = await call<{kbs:KB[]}>(key);
++      const list = res.kbs.filter(item=>!item.folder);
++      setLibs(list);
++      if (list.length) await choose(key,list[0].kb_id,list.length === 1);
++    });
++  }, []);
++  useEffect(()=>{ if(sid && current && current !== 'new' && current !== sid) close(); }, [current,sid,close]);
++  const passages = (item:Hit,page:number,key=sid,id=kb) => perform(async()=>{
++    const res = await call<{chunks:Chunk[];total:number}>(key,{action:'find',kb:id,doc:item.doc,offset:page});
++    setHit(item); setChunks(res.chunks); setOffset(page); setTotal(res.total);
++    const exact = res.chunks.filter(c => init.from && c.original.includes(init.from));
++    if (exact.length === 1) await select(item,exact[0],key,id);
++  });
++  const select = (item:Hit,chunk:Chunk,key=sid,id=kb) => perform(async()=>{
++    const s = await call<Source>(key,{action:'read',kb:id,doc:item.doc,seq:chunk.seq,digest:chunk.digest});
++    setSource(s);
++    const original = (library ? s.current : s.local || s.current) || s.original;
++    setBefore(original);
++    const proposal = proposeRevision(original,init,!!open.source);
++    const canReplace = proposal !== undefined;
++    const proposed = proposal ?? original;
++    setText(kind==='append' ? '' : proposed);
++    if (canReplace) setTip('已定位唯一旧值，请核对修订前后的内容。');
++    if (init.to && !canReplace) setTip('未找到唯一对应的旧值，请核对并手动修改。');
++  });
++  const setScope = (shared:boolean) => {
++    if (!source) return;
++    const original = (shared ? source.current : source.local || source.current) || source.original;
++    if (original !== before) {
++      setBefore(original);
++      setText(kind === 'append' ? '' : original);
++      setTip('两个范围的当前版本不同，请根据新范围重新核对。');
++    }
++    setLibrary(shared); setConfirm('');
++  };
++  const change = (action:string, data:object, question:string) => {
++    if (confirm !== question) {setConfirm(question);return;}
++    void perform(async()=>{
++      const result = await call<{status:keyof typeof labels;id:number}>(sid,{action,kb,...data});
++      setTab('log'); setSource(undefined); setHit(undefined); setText(''); setBasis(''); setLibrary(false);
++      setTip('修订 #'+result.id+' '+labels[result.status]+(result.status==='pending'?'，等待知识库负责人审核。':'。'));
++      await reload(sid,kb);
++    });
++  };
++  const publish = library ? log?.owner ? '发布到知识库' : '提交审核' : '仅用于当前对话';
++  const submit = () => source && change('submit', {scope:library?'library':'session',kind,doc:source.doc,
++    seq:source.seq,digest:source.digest,base:source.heads[library?0:1],replacement:text,basis,effective},publish);
++  const pivot = (next:'edit'|'log') => {
++    setTab(next);setError('');setTip('');setConfirm('');
++    if (next === 'edit' && tab === 'log' && !hit && !hits.length) void perform(()=>search(sid,kb,query));
++  };
++  const reset = () => {setSource(undefined);setHit(undefined);setQuery('');void perform(()=>search(sid,kb,''));};
++  return <dialog ref={dialog} className="kr" aria-label="知识纠错" onCancel={e=>{e.preventDefault();if(!busy)close();}}>
++    <header><div><PencilLine size={18}/><strong>知识纠错</strong></div><button aria-label="关闭修订" onClick={close}><X size={19}/></button></header>
++    <div className="kr-main">
++      {open.text && <blockquote>{open.text.slice(0,300)}</blockquote>}
++      {!!libs.length && <><div className="kr-line"><BookOpen size={16}/><select aria-label="选择知识库" value={kb} disabled={busy}
++        onChange={e=>void perform(()=>choose(sid,e.target.value))}>{libs.map(l=><option key={l.kb_id} value={l.kb_id}>{l.name}</option>)}</select></div>
++      <nav><button disabled={busy} aria-pressed={tab==='edit'} onClick={()=>pivot('edit')}>修订原文</button>
++        <button disabled={busy} aria-pressed={tab==='log'} onClick={()=>{pivot('log');void perform(()=>reload(sid,kb));}}>
++          <History size={15}/>修订记录与审核 {log?.items.length || ''}</button></nav></>}
++      {!busy && !libs.length && !error && <div className="kr-empty"><BookOpen size={30}/><strong>先选一个知识库</strong>
++        请在输入栏点击「知识库」，选中整个知识库后，再发送刚才的指令。</div>}
++      {error && <p role="alert" className="kr-error">{error}</p>}
++      {tip && <p role="status" className="kr-ok">{tip}</p>}
++      {busy && <p role="status">正在处理…</p>}
++      {!busy && log && tab==='edit' && !source && !hit && <>
++        <form className="kr-line" onSubmit={e=>{e.preventDefault();void perform(()=>search(sid,kb,query));}}>
++          <input placeholder="搜索原文关键词或条款" aria-label="搜索原文" maxLength={200} value={query} onChange={e=>setQuery(e.target.value)}/>
++          <button className="kr-primary"><Search size={14}/>定位</button><button type="button" onClick={reset}>浏览文档</button>
++        </form>
++        <p>选择需要修订的来源。原始文件会保留，修订随检索结果提供。</p>
++        {!hits.length && <p>没有找到匹配项，请更换关键词或浏览文档。</p>}
++        {hits.map((item,i)=><button className="kr-item" key={i} onClick={()=>void passages(item,Math.max(0,item.seq-2))}>
++          <FileText size={17}/><span><b>{item.title || item.doc}</b><small>{item.preview}</small></span><ChevronRight size={16}/></button>)}
++        {!query && <Pager {...{offset,total}} size={50} go={p=>void perform(()=>search(sid,kb,'',p))}/>}
++      </>}
++      {!busy && log && tab==='edit' && hit && !source && <>
++        <div className="kr-line"><button onClick={reset}>‹ 文档</button><b>{hit.title}</b></div>
++        <p>点击具体片段核对原文，再修改内容。</p>
++        {chunks.map(c=><button key={c.seq} className="kr-item" onClick={()=>void select(hit,c)}>
++          <span><b>片段 {c.seq+1}　{c.section}</b><small>{c.original.slice(0,240)}</small></span><ChevronRight size={16}/></button>)}
++        {!chunks.length && <p>文档没有可读片段，请确认已解析完成。</p>}
++        <Pager {...{offset,total}} size={12} go={p=>void passages(hit,p)}/>
++      </>}
++      {!busy && log && tab==='edit' && source && <div onChange={()=>setConfirm('')}>
++        <div className="kr-line"><button onClick={()=>setSource(undefined)}>‹ 重选</button><b>{source.title} · 片段 {source.seq+1}</b></div>
++        <nav>{(Object.keys(names) as Array<keyof typeof names>).map(k=><button key={k} aria-pressed={kind===k}
++          onClick={()=>{if (k==='append' && text===before) setText('');if (kind==='append' && !text) setText(before);setKind(k);setConfirm('');}}>{names[k]}</button>)}</nav>
++        {before!==source.original && <details><summary>查看未修订的原文</summary><pre>{source.original}</pre></details>}
++        <div className="kr-compare"><div><label>修订前</label><pre>{before}</pre></div>
++          <div><label htmlFor="kr-new">{kind==='append'?'补充说明':'修订后'}</label>{kind==='retire'?<pre>停止将该片段作为现行依据，原件仍可查。</pre>:
++          <textarea id="kr-new" value={text} maxLength={8000} placeholder="填写修订后的完整片段" onChange={e=>setText(e.target.value)}/>}</div></div>
++        <div className="kr-line"><label>生效日期<input type="date" value={effective} onChange={e=>setEffective(e.target.value)}/></label>
++        <label>生效范围<select value={library?'library':'session'} onChange={e=>setScope(e.target.value==='library')}>
++          <option value="session">仅当前对话</option><option disabled={log.readonly} value="library">当前知识库{log.owner?'':' · 需审核'}</option></select></label></div>
++        <label>修订依据{library?'（必填）':''}<input value={basis} onChange={e=>setBasis(e.target.value)} maxLength={500} placeholder="例如：新版制度的文件名、条款或补充说明"/></label>
++        <p>{library?(log.owner?'发布后，所有有权访问此库的用户可检索修订。':'负责人通过后，其他用户才能检索到修订。'):'仅在这次任务中使用，不会影响其他用户。'}</p>
++        <footer><button onClick={close}>取消</button><button className="kr-primary" disabled={!effective || (library && !basis.trim()) || (kind!=='retire' && (!text.trim() || text.trim()===before.trim()))}
++          onClick={submit}><Check size={15}/>{confirm===publish?'确认'+publish:publish}</button></footer>
++      </div>}
++      {!busy && log && tab==='log' && <>
++        <div className="kr-line"><label>本任务查阅日期<input type="date" value={day} onChange={e=>setDay(e.target.value)}/></label>
++          <button disabled={!day} onClick={()=>void perform(async()=>{await call(sid,{kb,action:'date',effective:day});await reload(sid,kb);setTip('已按指定日期查阅；再次提问时生效。');})}>按此日查阅</button>
++          <button onClick={()=>void perform(async()=>{await call(sid,{kb,action:'date'});await reload(sid,kb);setTip('已恢复按问题日期或今天查阅。');})}>恢复自动</button></div>
++        <p>查阅日期影响本任务选中的所有知识库。自动模式按问题中的明确日期查阅，只写年份时按年末；跨期问题请指定日期。</p>
++        {!log.items.length && <div className="kr-empty">此知识库还没有可见的修订记录。</div>}
++        {log.items.map(r=>{
++          const local=r.scope==='session';
++          const action=(code:string,label:string)=><button key={code} onClick={()=>change(code,{id:r.id},label+' #'+r.id)}>{confirm===label+' #'+r.id?'确认'+label:label}</button>;
++          return <article key={r.id}><div className="kr-line"><b>#{r.id} · {names[r.kind]} · {r.title} · 片段 {r.seq+1}</b>
++            <em>{r.status==='published' && r.effective>log.today?'待生效':labels[r.status]}</em></div>
++            <small>{local?'仅本次对话':'当前知识库'} · {r.effective} 起 · {r.author} 提交于 {r.created.slice(0,16).replace('T',' ')}</small>
++            <details><summary>原文与修订依据</summary><pre>{r.original}</pre><p>依据：{r.basis}</p>
++              {r.reviewer && <p>审核：{r.reviewer}</p>}{r.reverted_by && <p>撤销：{r.reverted_by}</p>}</details>
++            <pre>{r.replacement || '该片段已废止'}</pre><footer>
++            {r.status==='pending' && log.owner && <>{action('reject','驳回')}{action('approve','批准发布')}</>}
++            {r.status==='published' && (log.owner || local) && action('revert','撤销修订')}</footer></article>;
++        })}
++      </>}
++    </div>
++  </dialog>;
++}
++
++function Pager({offset,total,size,go}:{offset:number;total:number;size:number;go:(n:number)=>void}) {
++  if (total<=size && !offset) return null;
++  return <footer><button disabled={!offset} onClick={()=>go(Math.max(0,offset-size))}>上一页</button>
++    {offset+1}–{Math.min(offset+size,total)} / {total}<button disabled={offset+size>=total} onClick={()=>go(offset+size)}>下一页</button></footer>;
++}
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/KnowledgeRevisions.css
+@@ -0,0 +1,34 @@
++.kr button,.kr header>div,.kr-line,.kr header,.kr footer,.kr nav{display:flex;align-items:center;gap:8px}
++.kr{position:fixed;inset:0;margin:auto;width:min(730px,94vw);max-height:90vh;padding:0;border:1px solid #dce3ee;border-radius:18px;background:#fff;color:#172947;font:14px/1.6 system-ui,sans-serif;box-shadow:0 24px 92px #101e3933}
++.kr[open]{display:flex;flex-direction:column}
++.kr::backdrop{background:#0e22364d;backdrop-filter:blur(3px)}
++.kr header{padding:15px 24px;justify-content:space-between;font-size:17px;border-bottom:1px solid #e5eaf2}
++.kr header svg,.kr-line svg{color:#396cd4}
++.kr-main{overflow-y:auto;min-height:150px;padding:18px 24px 22px;overscroll-behavior:contain}
++.kr button{cursor:pointer;font:inherit;white-space:nowrap;color:#364969;border-radius:9px;background:#f2f5fa;border:none;padding:7px 13px;justify-content:center;line-height:1.5}
++.kr button:disabled{opacity:.5;cursor:default}
++.kr button:hover:not(:disabled),.kr button[aria-pressed=true]{color:#245dcc;background:#e6efff}
++.kr button.kr-primary{color:white;background:#2c62d6}
++.kr button.kr-primary:hover:not(:disabled){color:#fff;background:#204eb5}
++.kr header button{background:transparent;padding:6px}
++.kr nav,.kr-line{margin-bottom:14px;flex-wrap:wrap}
++.kr nav{gap:5px}
++.kr nav button{background:none}
++.kr label{display:block;flex:1;font-size:13px;font-weight:550;color:#405572}
++.kr input,.kr textarea,.kr select,.kr pre{display:block;width:100%;padding:9px 12px;font:14px/1.55 system-ui,sans-serif;font-weight:400;box-sizing:border-box;background:white;color:#142749;border:1px solid #dbe1eb;border-radius:9px;outline-color:#326adb}
++.kr label :is(input,select){margin-top:5px}
++.kr-line>input,.kr-line>select,.kr-line>b,.kr-item span{flex:1;min-width:90px;overflow-wrap:anywhere}
++.kr .kr-item{width:100%;justify-content:flex-start;text-align:left;margin-top:8px;padding:13px;white-space:normal;background:white;border:1px solid #e0e6ef}
++.kr small,.kr p{display:block;color:#62728a;font-size:13px;line-height:1.65;margin:6px 0}
++.kr blockquote{background:#f1f6ff;border-left:3px solid #6088dc;padding:10px 14px;margin:0 0 16px;border-radius:0 8px 8px 0;overflow-wrap:anywhere}
++.kr-compare{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:15px}
++.kr pre{background:#f7f9fc;border:0;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:240px;margin:6px 0}
++.kr-compare pre,.kr-compare textarea{height:190px;resize:vertical;margin-top:6px}
++.kr footer{justify-content:flex-end;margin-top:16px;font-size:13px}
++.kr .kr-ok,.kr .kr-error{padding:10px 14px;color:#146451;background:#eaf8f2;border-radius:9px;margin-bottom:12px}
++.kr .kr-error{background:#fff2e9;color:#a74221}
++.kr article{border:1px solid #e0e6ef;border-radius:12px;padding:15px;margin-top:14px}
++.kr summary{color:#315ea4;cursor:pointer}
++.kr em{font-size:12px;font-style:normal;background:#eef5ff;padding:2px 8px;color:#214da2;border-radius:8px}
++.kr-empty{display:grid;text-align:center;justify-items:center;padding:28px 8px;gap:14px;color:#62728a}
++@media(max-width:600px){.kr-compare{grid-template-columns:1fr}.kr-compare pre,.kr-compare textarea{height:120px}.kr-main{padding:14px}}
+--- /dev/null
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/revisionIntent.ts
+@@ -0,0 +1,75 @@
++export interface RevisionIntent {
++  text: string; from: string; to: string; date: string; kind: 'update' | 'append' | 'retire' | 'correct';
++}
++
++export function isRevisionHistory(text: string) {
++  return /^(?:请)?(?:查看(?:知识)?修订记录|知识修订记录|审核知识修订)[。！!]?$/.test(text);
++}
++
++export function isRevision(text: string) {
++  if (isRevisionHistory(text)) return true;
++  if (/^(怎么|如何|为什么|能否|是否|请问)|[？?]$/.test(text)) return false;
++  return /^(?:\/纠错|知识纠错|修订知识|知识修订|纠错[:：]|更正[:：])/.test(text)
++    || /(?:更新|修订|修改|纠正|补充|废止|更正)(?:到|一下|这条)?知识库|(?:改|更新|补充|写)到知识库/.test(text)
++    || /(?:过期了|有误|写错了|识别错了|仅本次对话|这条规定|这条知识|仅当前对话).*(?:改为|改成|修正|更正|废止|调整为)/.test(text);
++}
++
++export function draft(text: string): RevisionIntent {
++  const instruction = text.replace(/^(?:仅(?:限)?(?:当前|本次)(?:对话|任务)|(?:知识)?纠错|更正|修订知识|知识修订|\/纠错)[:：，, ]*/,'');
++  const change = instruction.match(/(?:^请?(?:帮我|帮忙|麻烦)?(?:将|把|从|由)?|将|把|从|由|[:：])\s*[「“"]?([^，。；：\n]{1,100}?)[」”"]?\s*(?:改为|改成|调整为|修改为|修订为|更正为|更新为|替换为|修正为)\s*[「“"]?([^，。；\n」”"]+)/);
++  const date = text.match(/(\d{4})[-年/.](\d{1,2})[-月/.](\d{1,2})/);
++  return { text, from: change?.[1]?.trim().replace(/^.*(?:将|把|调整前为)/, '') ?? '', to: change?.[2]?.trim() ?? '',
++    date: date ? [date[1],date[2].padStart(2,'0'),date[3].padStart(2,'0')].join('-') : '',
++    kind: /废止|作废/.test(text) ? 'retire' : /补充/.test(text) ? 'append' : /纠错|更正|有误|错了/.test(text) ? 'correct' : 'update' };
++}
++
++
++interface Turn { role: string; content: string }
++export interface FollowUp { titles: string[] }
++
++// Follow-up edits require a field already discussed in this conversation.
++export function followUpSource(text: string, messages: Turn[]): FollowUp | undefined {
++  if (!/^(?:请)?(?:帮我|帮忙|麻烦)?(?:将|把|给我)?[^，。？?\n]{1,80}(?:改为|改成|调整为|修改为|修订为|更正为|更新为|替换为|修正为)/.test(text)
++    || /[?？]|^(?:如果|假如|假设|能否|是否|怎么|如何|请问|为什么|不要|别)|(?:副本|另存|写一份|生成一份|改写|润色|改成表格|改成英文)/.test(text)) return;
++  const {from,to} = draft(text);
++  if (!from || !to || /^(?:标题|格式|语气|字号|字体|颜色|回答|回复|这段话|文案|文件名|代码|上面的回答)$/.test(from)) return;
++  const answers: string[] = [];
++  for (let i=messages.length-1; i>=0 && answers.length<2; i--) {
++    const msg = messages[i];
++    if (msg.role === 'assistant' && msg.content) answers.push(msg.content.slice(-16000));
++  }
++  const relevant = answers.filter(answer=>answer.includes(from));
++  if (!relevant.length) return;
++  for (const answer of relevant) {
++    const titles = Array.from(answer.matchAll(/《([^《》\n]{1,220})》/g), m=>m[1].trim());
++    if (titles.length) return {titles:[...new Set(titles)]};
++  }
++  return {titles:[]};
++}
++
++// Resolve a numeric field against the authoritative text, never the assistant's rendering.
++export function proposeRevision(original: string, edit: RevisionIntent, followUp: boolean): string | undefined {
++  const {from,to} = edit;
++  if (!from || !to || original.split(from).length !== 2) return;
++  const after = original.indexOf(from) + from.length;
++  const tail = original.slice(after);
++  const field = /^[\p{L}][\p{L}\s（）()_-]{0,60}$/u.test(from);
++  if (field && /^[+-]?\d/.test(to)) {
++    const value = tail.match(/^([ \t*|]*(?:(?:原|仍|现)?(?:为|是|等于)|[=：:])?[ \t*|]*)([+-]?\d+(?:\.\d+)?)/);
++    if (!value || !/^[+-]?\d+(?:\.\d+)?%?$/.test(to)) return;
++    const start = after + value[1].length;
++    const end = start + value[2].length;
++    if (/^(?:[.,，]\d|[./~-]\d|\s*(?:至|到|或|和|、|[-~～])\s*\d)/.test(original.slice(end))) return;
++    const unit = to.endsWith('%') && /^[%％]/.test(original.slice(end)) ? 1 : 0;
++    return original.slice(0,start) + to + original.slice(end+unit);
++  }
++  if (followUp && field && !/^(?:每周|周|星期|礼拜)/.test(from)) return;
++  if (/^\d/.test(from) && /[\d.]/.test(original.charAt(after-from.length-1))) return;
++  if (/\d$/.test(from) && /^(?:\d|\.\d)/.test(tail)) return;
++  return original.replace(from,()=>to);
++}
++
++export type RevisionOpen = { source?: FollowUp; sid: string; text: string; previous: string; ensure: () => Promise<string> };
++export function openRevision(detail: RevisionOpen) {
++  window.dispatchEvent(new CustomEvent('workswarm:revise', {detail}));
++}
+--- a/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/applicationPlugins/ApplicationPluginOutlet.tsx
+@@ -27,6 +27,7 @@
+ import './applicationPlugins.css';
+ 
+ type BundledPluginModule = TaskOutletModule & {
++  applicationPluginHasKnowledge?: (sid: string, template?: string) => boolean;
+   applicationPluginBeforeChatSend?: (sessionId: string) => Promise<void>;
+   applicationPluginBeforeTurn?: (ctx: ApplicationPluginFirstMessageContext, newSession: boolean) => Promise<void>;
+   applicationPluginId?: string;
+@@ -38,6 +39,10 @@
+ };
+ 
+ const bundledModules = import.meta.glob<BundledPluginModule>('../../../../../extensions/*/frontend/index.tsx', { eager: true });
++
++export function hasSelectedKnowledge(sid: string, template?: string): boolean {
++  return Object.values(bundledModules).some(plugin => plugin.applicationPluginHasKnowledge?.(sid, template));
++}
+ 
+ export async function flushApplicationConversationHistory(sessionId: string): Promise<void> {
+   await Promise.all(Object.values(bundledModules).map((module) =>
+--- a/jiuwenswarm/extensions/kb_onto/frontend/index.tsx
++++ b/jiuwenswarm/extensions/kb_onto/frontend/index.tsx
+@@ -2,6 +2,8 @@
+ // What each export plugs into is in the plan's interfaces §3; the left-hand 本体包 page is the iframe app
+ // declared by the backend (extension.py).
+ import './styles.css';
++import { agentOf } from './agents';
++import { peekContext } from './composer/context';
+ import { KbCardBlock } from './cards/KbCard';
+ import { ConnectorTab } from './connector/ConnectorTab';
+ import { deploymentBeforeFirstMessage, DeploymentChips, DeploymentToolbar } from './composer/deployment';
+@@ -12,6 +14,11 @@
+ export { AgentSettings as applicationPluginAgentSettings } from './AgentSettings';
+ 
+ export const applicationPluginId = 'kb-onto';
++
++export function applicationPluginHasKnowledge(sid: string, template?: string): boolean {
++  const agent = agentOf(template);
++  return !!agent && !agent.contextAgent && peekContext(sid, agent).kbs.some(kb => !kb.folder);
++}
+ 
+ /** between the welcome title and the composer: the agent switcher */
+ export const applicationPluginTaskInputAbove = Switcher;

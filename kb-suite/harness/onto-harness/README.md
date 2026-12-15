@@ -7,7 +7,7 @@ openJiuwen HarnessProtocol 1.0 providers for kb-suite's ontology agents. Swarm r
 | `kb-modeling` | `kb-modeling-harness` | `modeling` |
 | `kb-consumer` | `kb-consumer-harness` | `consumer` |
 
-One code base (`onto_harness/`), two wheels: `packaging/kb-modeling` and `packaging/kb-consumer` each declare exactly one entry point, because a Swarm custom agent has one. Build one by copying `onto_harness/` next to its `pyproject.toml` (`Dockerfile.dev` does this) and `pip install --no-deps` it. The `pyproject.toml` at the root is for development and tests only.
+One code base (`onto_harness/`), two wheels: `packaging/kb-modeling` and `packaging/kb-consumer` each declare exactly one entry point, because a Swarm custom agent has one. Build one by copying `onto_harness/` next to its `pyproject.toml` and `pip install --no-deps` it. The `pyproject.toml` at the root is for development and tests only.
 
 ## A turn
 
@@ -25,7 +25,7 @@ One code base (`onto_harness/`), two wheels: `packaging/kb-modeling` and `packag
 | `finished` | the turn's result (`completed` / `failed` / `cancelled`) | — |
 | others (`state` …) | `ProviderEvent("onto-hub", …)` | — |
 
-`todo` / `reference` / `file` items reach Swarm through the agent-core patches in `deploy/compose/swarm/patches/agent-core/` and the Swarm patch `0006-external-harness-panel.patch`.
+`todo` / `reference` / `file` require a host implementing the external harness panel.
 
 RSI evaluation: when the start context's `metadata` has an `rsi` key (a case Swarm's RSI starts), the provider first writes `metadata.session_context` (`{package: {id, version, mode: "locked"}, kbs?, connectors?}`) to `PUT /v1/sessions/{host_session_id}/context` with `agent` set, then creates the run as usual; the candidate prompt arrives as the system prompt and goes out as `instructions`.
 
@@ -55,5 +55,5 @@ The tests need openjiuwen (the version Swarm pins) and httpx; `tests/fake_hub.py
 
 ## 部署要点
 
-- Swarm 镜像（`Dockerfile.dev`）把两个 provider pip 装进去；构建要多两个上下文：`--build-context onto-harness=kb-suite/harness/onto-harness`、`--build-context swarm-onto-plugin=kb-suite/swarm-onto-plugin`。
+- 此插件面向兼容旧本体协议的宿主，企业执行镜像默认不包含建模与消费 provider。
 - swarm 容器的环境变量：`ONTOHUB_URL`、`ONTOHUB_AGENT_KEY`（provider 用）、`ONTOHUB_PLUGIN_KEY`（系统插件包和插件后端用）、`JIUWENSWARM_EXTERNAL_HARNESS_PROVIDERS=kb-modeling,kb-consumer,deepanalyze`（没有它三个专家装不上）。可信层打开时 `SWARM_TRUST_URL` 默认即可。

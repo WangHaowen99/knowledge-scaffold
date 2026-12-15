@@ -178,12 +178,20 @@ def test_the_test_calls_the_service_once_the_way_parsing_will(monkeypatch, probe
 def test_a_chat_only_service_is_reported_as_no_use_for_speech(monkeypatch, probes):
     rows = MemoryMediaRows(DEPLOYED)
     with _client(monkeypatch, rows) as c:
-        whisper = c.post("/v1/media/asr/test",
-                         json={"api_url": "https://chat.example.com/v1", "api_key": "", "model": "omni-model"}).json()
+        whisper = c.post(
+            "/v1/media/asr/test",
+            json={"api_url": "https://chat.example.com/v1", "api_key": "", "model": "chat-only-model"},
+        ).json()
+        omni = c.post("/v1/media/asr/test",
+                      json={"api_url": "https://chat.example.com/v1", "api_key": "", "model": "qwen3-omni-30b"}).json()
         qwen = c.post("/v1/media/asr/test",
                       json={"api_url": "https://chat.example.com/v1", "api_key": "", "model": "qwen2-audio-instruct"}).json()
     assert whisper["available"] is False and "/audio/transcriptions" in whisper["message"] and "404" in whisper["message"]
-    # a Qwen-Audio model goes through chat completions, as the platform sends it; the service's reason comes back
+    # an Omni model goes through chat completions with input_audio
+    assert omni["available"] is True and "/chat/completions" in omni["message"]
+    omni_body = json.loads(probes[-2].content)
+    assert omni_body["messages"][0]["content"][1]["type"] == "input_audio"
+    # a Qwen-Audio model goes through chat completions with audio_url; the service's reason comes back
     assert str(probes[-1].url) == "https://chat.example.com/v1/chat/completions"
     assert qwen["available"] is False and "HTTP 400" in qwen["message"] and "audio_url" in qwen["message"]
 
@@ -195,3 +203,34 @@ def test_a_backend_without_the_platform_database_does_not_take_the_setting(monke
     with TestClient(create_app(backend), headers={"Authorization": "Bearer adapter-key"}) as c:
         assert "media.settings" not in c.get("/v1/capabilities").json()["features"]
         assert c.get("/v1/media/asr").status_code == 501
+
+
+def test_transient_read_timeout_is_retried_once_in_provider_kit(monkeypatch):
+    from kb_provider_kit import media as kit
+
+    monkeypatch.setattr(kit, "PROBE_RETRY_DELAY_S", 0)
+    monkeypatch.setattr(kit, "CHECK_RETRY_DELAY_S", 0)
+    attempts = {"models": 0, "transcribe": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            attempts["models"] += 1
+            if attempts["models"] == 1:
+                raise httpx.ReadTimeout("idle proxy drop")
+            return httpx.Response(200, json={"data": []})
+        attempts["transcribe"] += 1
+        if attempts["transcribe"] == 1:
+            raise httpx.ReadTimeout("idle proxy drop")
+        return httpx.Response(200, json={"text": "", "segments": []})
+
+    monkeypatch.setattr(media_mod, "_transport", httpx.MockTransport(flaky))
+    rows = MemoryMediaRows(DEPLOYED)
+    with _client(monkeypatch, rows) as c:
+        saved = c.put(
+            "/v1/media/asr",
+            json={"enabled": True, "api_url": "https://asr.example.com", "model": "whisper-1", "api_key": ""},
+        ).json()
+        tested = c.post("/v1/media/asr/test", json={"api_url": "https://asr.example.com", "api_key": "",
+                                                    "model": "whisper-1"}).json()
+    assert saved["status"]["available"] is True and attempts["models"] == 2
+    assert tested["available"] is True and attempts["transcribe"] == 2

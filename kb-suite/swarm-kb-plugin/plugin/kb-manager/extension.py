@@ -17,8 +17,8 @@ the signed-in user (``swarm_trust.py``), so the gateway answers with that
 user's knowledge bases and roles; the service key alone says "kb-manager".
 
 Environment:
-    KB_SERVICE_URL   e.g. http://kbs-api:8080
-    KBS_PLUGIN_KEY   kb-service key with manage/ingest/retrieve
+    KB_SERVICE_URL   gateway URL, e.g. http://kb-gateway:8080
+    KBS_PLUGIN_KEY   gateway key with manage/ingest/retrieve
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ _CALL_TOKEN: contextvars.ContextVar[str] = contextvars.ContextVar("kb_manager_de
 RPC_PREFIX = "plugin.kb_manager."
 # the page's whole API; anything else is not reachable from the browser
 METHODS = (
-    "status", "backends.list", "config.meta",
+    "status", "backends.list",
     "kbs.list", "kbs.get", "kbs.create", "kbs.update", "kbs.delete", "kbs.reprocess",
     "kbs.profile_generate", "kbs.profile_apply",
     "docs.list", "docs.get", "docs.chunks", "docs.content", "docs.file", "docs.reprocess", "docs.cancel",
@@ -71,7 +71,7 @@ METHODS = (
     # the speech-to-text and video-understanding settings, kept by kb-gateway the same way (kind: asr | video)
     "media.get", "media.status", "media.put", "media.test",
     # contract section 9: declared actions, jobs, views, backend settings, evidence, ranges, export, folders
-    "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put",
+    "actions.run", "jobs.get", "jobs.cancel", "jobs.list", "views.get", "settings.get", "settings.put", "settings.test",
     "evidence.get", "docs.file_range", "docs.export", "folders.list", "folders.delete",
 )
 DECLARED_METHODS = frozenset(METHODS[METHODS.index("actions.run"):])
@@ -243,7 +243,7 @@ class KbManagerPlugin(ApplicationPluginExtension):
         except trust.TrustRefused as exc:
             raise RpcError("trust_refused", str(exc), 403) from exc
 
-    # ---- kb-service HTTP --------------------------------------------------
+    # ---- knowledge gateway HTTP --------------------------------------------------
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -379,9 +379,6 @@ class KbManagerPlugin(ApplicationPluginExtension):
             body = {"api_url": str(params.get("api_url") or ""), "api_key": str(params.get("api_key") or ""),
                     "model": str(params.get("model") or "")}
             return await self._call("POST", f"/v1/media/{kind}/test", json=body, timeout=150)
-        if method == "config.meta":
-            query = {"backend": params["backend"]} if params.get("backend") else None
-            return await self._call("GET", "/v1/config/meta", params=query)
         if method == "kbs.delete":
             return await self._call("DELETE", f"/v1/kbs/{kb()}")
         if method == "docs.list":
@@ -516,14 +513,16 @@ class KbManagerPlugin(ApplicationPluginExtension):
             if media_type == "application/json":
                 return {"media_type": media_type, "content": resp.json()}
             return {"media_type": media_type or "text/markdown", "content": resp.text}
-        if method in ("settings.get", "settings.put"):
+        if method in ("settings.get", "settings.put", "settings.test"):
             query = {"backend": _matching(params, "backend", _BACKEND_ID)}
             if method == "settings.get":
                 return await self._call("GET", "/v1/settings", params=query)
             values = params.get("values")
             if not isinstance(values, dict):
                 raise RpcError("bad_request", "values 必须是对象")
-            return await self._call("PUT", "/v1/settings", params=query, json=values)
+            verb, path = ("POST", "/v1/settings/test") if method == "settings.test" else ("PUT", "/v1/settings")
+            return await self._call(verb, path, params=query, json=values,
+                                    timeout=httpx.Timeout(150.0, connect=10.0))
         if method == "evidence.get":
             return await self._call("GET", f"/v1/evidence/{_segment(params, 'anchor_id')}")
         if method == "docs.file_range":

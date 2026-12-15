@@ -121,8 +121,8 @@ def parse_backends(data: dict) -> list[BackendConfig]:
     if len(set(ids)) != len(ids):
         raise ConfigError(f"duplicate backend ids: {ids}")
     # "default" is where a knowledge base created without a backend goes; the backend
-    # without an id_prefix owns every id that carries no known prefix (kb-service's
-    # UUIDs). They need not be the same backend, so the default can change without
+    # without an id_prefix owns every id that carries no known prefix. They need
+    # not be the same backend, so the default can change without
     # renaming any existing id.
     defaults = [b for b in backends if b.default]
     if len(defaults) != 1:

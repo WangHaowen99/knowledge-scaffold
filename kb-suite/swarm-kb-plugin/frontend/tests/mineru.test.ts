@@ -1,13 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { backendRow, cardVerdict, connectivityToast, deploymentUrl, initialSetting, modeVerdict, normalUrl, saveBlock, statusLine, when } from '../src/mineru.ts';
+import { DEFAULT_URL, backendRow, cardVerdict, connectivityToast, deploymentUrl, initialSetting, modeVerdict, normalUrl, saveBlock, statusLine, unreachableModes, when } from '../src/mineru.ts';
 
-const backend = (extra: object) => ({ id: 'kbs', label: 'kb-service', healthy: true, supported: true, ...extra });
+const backend = (extra: object) => ({ id: 'da', label: 'DA 知识管线', healthy: true, supported: true, ...extra });
 
-test('the form starts from the saved setting; before anything is saved MinerU is off', () => {
+test('the form starts from the saved setting; before anything is saved MinerU is off with default url', () => {
   const saved = { enabled: true, api_url: 'https://mineru.example.com', mode: 'hybrid' as const };
   assert.deepEqual(initialSetting({ saved, checks: {}, backends: [] }), saved);
-  assert.deepEqual(initialSetting({ saved: null, checks: {}, backends: [] }), { enabled: false, api_url: '', mode: 'pipeline' });
+  assert.deepEqual(initialSetting({ saved: null, checks: {}, backends: [] }), { enabled: false, api_url: DEFAULT_URL, mode: 'pipeline' });
+});
+
+test('when MinerU is unreachable from all supported backends, all three modes are marked unavailable', () => {
+  const down = [
+    backend({ status: { available: false, message: '连不上 MinerU：ConnectError' } }),
+    backend({ id: 'wk', label: 'WeKnora', supported: false, error: '不使用' }),
+  ];
+  const modes = unreachableModes(down, 1700000000);
+  assert.ok(modes);
+  for (const key of ['pipeline', 'hybrid', 'vlm'] as const) {
+    assert.deepEqual(modes[key], {
+      mode: key,
+      supported: false,
+      slow: false,
+      seconds: null,
+      message: '连不上 MinerU：ConnectError',
+      checked_at: 1700000000,
+    });
+  }
+  assert.equal(unreachableModes([backend({ status: { available: true, version: '3.4.5' } })], 1700000000), null);
 });
 
 test('before anything is saved the address a backend runs with is offered', () => {
@@ -55,20 +75,36 @@ test('a mode card says the verdict and the time per page in a few words', () => 
 
 test('a backend row shows the test of the address once there is one, else what the backend uses now', () => {
   const entry = backend({ current: { enabled: true, api_url: 'http://mineru.example.com:8000', mode: 'pipeline', source: 'settings', status: { available: true, version: '3.4.5' } } });
-  assert.deepEqual(backendRow(entry, undefined, 'http://mineru.example.com:8000'), { ok: true, text: '已连通 · MinerU 3.4.5', detail: '现在使用页面设置' });
+  assert.deepEqual(backendRow(entry, undefined, 'http://mineru.example.com:8000'), {
+    ok: true,
+    tone: 'ok',
+    text: '已连通 · MinerU 3.4.5',
+    detail: '现在使用页面设置',
+  });
   const failed = backend({ status: { available: false, message: '连不上' } });
-  assert.deepEqual(backendRow(entry, failed, 'http://other.example.com:8000'), { ok: false, text: '连不上', detail: '测试结果：http://mineru.example.com:8000' });
+  assert.deepEqual(backendRow(entry, failed, 'http://other.example.com:8000'), {
+    ok: false,
+    tone: 'bad',
+    text: '连不上',
+    detail: '测试结果：http://mineru.example.com:8000',
+  });
+  const off = backend({ current: { enabled: false, api_url: '', mode: 'pipeline', source: 'settings', status: { available: false, message: '未开启' } } });
+  assert.deepEqual(backendRow(off, undefined, ''), { ok: false, tone: 'off', text: '未开启', detail: '现在使用页面设置' });
+  const checking = backend({});
+  assert.deepEqual(backendRow(checking, undefined, '', true), { ok: false, tone: 'off', text: '检测连通性中…', detail: '' });
+  const unsupported = backend({ supported: false });
+  assert.deepEqual(backendRow(unsupported, undefined, '', true), { ok: false, tone: 'off', text: '不使用 MinerU 设置', detail: '' });
 });
 
 test('the connection test toast names the MinerU version, or the backend that cannot reach it and why', () => {
   const reach = { available: true, version: '3.4.5' };
   assert.deepEqual(connectivityToast([backend({ status: reach }), backend({ id: 'wk', label: 'WeKnora', supported: false, error: '不使用' })]), {
     ok: true,
-    text: '连接成功：kb-service（MinerU 3.4.5）',
+    text: '连接成功：DA 知识管线（MinerU 3.4.5）',
   });
   assert.deepEqual(connectivityToast([backend({ status: { available: false, message: '连不上 MinerU：ConnectError' } })]), {
     ok: false,
-    text: '连接失败：kb-service，连不上 MinerU：ConnectError',
+    text: '连接失败：DA 知识管线，连不上 MinerU：ConnectError',
   });
   assert.equal(connectivityToast([]).text, '没有知识后端使用 MinerU 设置');
 });

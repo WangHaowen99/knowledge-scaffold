@@ -1,4 +1,4 @@
-# Built with ../../onto_harness copied next to this file (see the README and Dockerfile.dev).
+# Built with ../../onto_harness copied next to this file (see the packaging guide).
 [project]
 name = "kb-modeling-harness"
 version = "0.1.0"

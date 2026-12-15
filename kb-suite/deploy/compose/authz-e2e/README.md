@@ -95,11 +95,11 @@ e2e --profile admin up -d --build --no-deps admin-console
 
 ## Swarm 入口
 
-用 Swarm 工作台作为入口，从登录到权限判定整个过程验证一遍：浏览器经 edge 登录（kb-auth 把账号密码交给本联调环境的 auth-server 校验），Swarm 替登录用户签委托令牌，知识库插件、MCP 连接器和 DA 带着委托令牌调 kb-gateway，网关把令牌里的用户交给权限服务判定。叠加文件 `compose.swarm.yaml` 加入 kb-auth、开发版 Swarm、edge，profile `da` 另加 DA 引擎和它的 Redis；kb-gateway 打开委托令牌校验（`KBGW_TRUST_MODE=required`），并增加 `plugin`、`mcp`、`da` 三把密钥。
+用 Swarm 工作台作为入口，从登录到权限判定整个过程验证一遍：浏览器经 edge 登录（kb-auth 把账号密码交给本联调环境的 auth-server 校验），Swarm 替登录用户签委托令牌，知识库插件、MCP 连接器和 DA 带着委托令牌调 kb-gateway，网关把令牌里的用户交给权限服务判定。叠加文件 `compose.swarm.yaml` 加入 kb-auth、自备的可信层兼容镜像、edge，profile `da` 另加 DA 引擎和它的 Redis；kb-gateway 打开委托令牌校验（`KBGW_TRUST_MODE=required`），并增加 `plugin`、`mcp`、`da` 三把密钥。
 
 准备：
 
-- 镜像：在 `kb-suite/deploy/compose` 下运行 `./kbsuite.sh build-swarm-dev`（同时把插件页面放进 `KB_PLUGINS_SRC`）；要验 DA 时再运行 `./kbsuite.sh build-da`。内存小的机器用 `DA_BUILD_MEMORY`、`DA_MAVEN_OPTS` 调低构建内存。
+- 旧协议联调需显式配置 `E2E_SWARM_IMAGE`，指向已有的兼容单容器镜像。企业版开发请参照 [企业版文档](../swarm/enterprise/README.md)。
 - 在仓库外再建两个 `0600` 的私有文件：
   - `swarm.env`：`KBS_PLUGIN_KEY`、`KBS_MCP_KEY`、`KBS_DA_KEY`、`DA_ENGINE_SECRET`（各自随机生成），`E2E_PLUGINS_DIR`（上一步的 `KB_PLUGINS_SRC`）。
   - `llm.env`：OpenAI 兼容的模型网关 `KBS_LLM_BASE_URL`、`KBS_LLM_API_KEY`。模型名用 `E2E_SWARM_MODEL`、`E2E_DA_MODEL` 指定。
@@ -121,7 +121,7 @@ swarm_e2e --profile da up -d kbs-redis da-engine   # 可选
 
 1. 知识库页：不同账号看到的库与 WeKnora 中的成员和共享一致；无权限的库打不开；只读账号上传被拒绝。
 2. 主对话里用「知识库问答」专家（MCP 连接器）提问：只检索到当前账号有权限的库。
-3. 知识求索页（DA）：DA 的工具调用按会话绑定的用户判定。
+3. 任务中选择 DeepAnalyze：DA 的工具调用按会话绑定的用户判定。
 4. 在权限控制面的访问记录里，这些请求带 `trace`（Swarm 追踪编号）和 `participant`（`plugin:kb-manager`、`mcp:kb-service`、`agent:deepanalyze` 等），点追踪编号可以筛出同一次提问的全部判定。
 
 只停 Swarm 入口时运行 `swarm_e2e stop swarm edge kb-auth da-engine kbs-redis`；kb-gateway 要回到不带委托令牌的配置时，用不带叠加文件的 `e2e up -d --no-deps kb-gateway` 重建。

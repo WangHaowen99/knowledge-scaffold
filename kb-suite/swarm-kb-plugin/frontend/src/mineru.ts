@@ -19,6 +19,7 @@ export type Connectivity = { tested_at: number; backends: BackendEntry[] };
 export type AddressRecord = { connectivity?: Connectivity; modes?: Partial<Record<MineruMode, ModeCheck>> };
 export type Overview = { saved: MineruSetting | null; checks: Record<string, AddressRecord>; backends: BackendEntry[] };
 export type ModeVerdict = { tone: 'ok' | 'warn' | 'bad' | 'pending'; badge: string; text: string };
+export type BackendTone = 'ok' | 'off' | 'bad';
 
 export const MODES: { key: MineruMode; label: string; hint: string }[] = [
   { key: 'pipeline', label: 'Pipeline', hint: '版面与 OCR 小模型，CPU 可用，推荐' },
@@ -26,14 +27,27 @@ export const MODES: { key: MineruMode; label: string; hint: string }[] = [
   { key: 'vlm', label: 'VLM', hint: '视觉大模型，需要 GPU / NPU' },
 ];
 
-export const EMPTY: MineruSetting = { enabled: false, api_url: '', mode: 'pipeline' };
+export const DEFAULT_URL = 'http://host.docker.internal:18001';
+export const EMPTY: MineruSetting = { enabled: false, api_url: DEFAULT_URL, mode: 'pipeline' };
 
 /** An address as kb-gateway keys it: no surrounding spaces, no trailing slash. */
 export const normalUrl = (url: string) => url.trim().replace(/\/+$/, '');
 
-/** The form's starting point: the saved setting; before anything is saved, MinerU is off. */
+/** The form's starting point: the saved setting; before anything is saved, MinerU is off with the default local address. */
 export function initialSetting(overview: Overview): MineruSetting {
   return overview.saved ?? EMPTY;
+}
+
+/** When every supported backend fails to reach MinerU, all modes on that address are unavailable. */
+export function unreachableModes(backends: BackendEntry[], testedAt: number): Partial<Record<MineruMode, ModeCheck>> | null {
+  const used = backends.filter((b) => b.supported);
+  if (!used.length || used.some((b) => !b.error && b.status?.available)) return null;
+  const message = used.map((b) => b.error ?? b.status?.message).find(Boolean) ?? '连不上 MinerU';
+  const out: Partial<Record<MineruMode, ModeCheck>> = {};
+  for (const { key } of MODES) {
+    out[key] = { mode: key, supported: false, slow: false, seconds: null, message, checked_at: testedAt };
+  }
+  return out;
 }
 
 /** An address to offer before anything is saved: the one a backend runs with from its deployment. */
@@ -95,14 +109,36 @@ export function cardVerdict(check: ModeCheck | 'running' | undefined): { tone: M
 
 /**
  * A backend's row: what it reaches at the address in the form once that address was tested, else the
- * MinerU it uses now. ``detail`` (where the setting comes from, the address in use) goes in the tooltip.
+ * MinerU it uses now. ``tone`` maps to green (ok), grey (off: disabled / unsupported / checking), or red (bad).
  */
-export function backendRow(entry: BackendEntry, tested: BackendEntry | undefined, url: string): { ok: boolean; text: string; detail: string } {
+export function backendRow(
+  entry: BackendEntry,
+  tested: BackendEntry | undefined,
+  url: string,
+  pending = false,
+): { ok: boolean; tone: BackendTone; text: string; detail: string } {
   const using = entry.current;
   const source = using ? (using.source === 'settings' ? '页面设置' : '部署配置') : '';
   const address = using?.api_url && normalUrl(using.api_url) !== url ? using.api_url : '';
-  const line = tested ? statusLine(tested, tested.status) : statusLine(entry, using?.status);
+  if (tested) {
+    if (!tested.supported) return { ok: false, tone: 'off', text: tested.error || '不使用 MinerU 设置', detail: '测试结果' };
+    const line = statusLine(tested, tested.status);
+    const text = line.ok ? line.text.replace(/^已连接（MinerU (.+)）$/, '已连通 · MinerU $1').replace(/^已连接$/, '已连通') : line.text;
+    const detail = ['测试结果', address].filter(Boolean).join('：');
+    return { ok: line.ok, tone: line.ok ? 'ok' : 'bad', text, detail };
+  }
+  if (!entry.supported) {
+    return { ok: false, tone: 'off', text: entry.error || '不使用 MinerU 设置', detail: '' };
+  }
+  if (pending && !using && !entry.error) {
+    if (!entry.healthy) return { ok: false, tone: 'bad', text: '当前不可用', detail: '' };
+    return { ok: false, tone: 'off', text: '检测连通性中…', detail: '' };
+  }
+  if (using && !using.enabled && !entry.error) {
+    return { ok: false, tone: 'off', text: '未开启', detail: source ? `现在使用${source}` : '' };
+  }
+  const line = statusLine(entry, using?.status);
   const text = line.ok ? line.text.replace(/^已连接（MinerU (.+)）$/, '已连通 · MinerU $1').replace(/^已连接$/, '已连通') : line.text;
-  const detail = [tested ? '测试结果' : source ? `现在使用${source}` : '', address].filter(Boolean).join('：');
-  return { ok: line.ok, text, detail };
+  const detail = [source ? `现在使用${source}` : '', address].filter(Boolean).join('：');
+  return { ok: line.ok, tone: line.ok ? 'ok' : 'bad', text, detail };
 }

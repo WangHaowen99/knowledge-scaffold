@@ -14,7 +14,7 @@ COPY --from=ojw-src src /opt/src/ojw-knora/src
 RUN pip install --no-cache-dir /opt/src/ojw-knora && rm -rf /opt/src
 
 COPY entrypoint.sh /usr/local/bin/ojw-entrypoint
-RUN chmod 755 /usr/local/bin/ojw-entrypoint && mkdir -p /data /token && chown nobody:nogroup /data /token
+RUN chmod 755 /usr/local/bin/ojw-entrypoint && mkdir -p /data /token /ojw-settings && chown nobody:nogroup /data /token /ojw-settings
 
 USER nobody
 WORKDIR /data

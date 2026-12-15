@@ -4,14 +4,12 @@ Backends guess a text file's encoding themselves and some guesses end in garbled
 text that is still marked as parsed: DA's knowledge pipeline reads GB18030 with
 four-byte characters as Latin-1, WeKnora reads UTF-16 without a byte order mark
 byte by byte. Adapters therefore hand text files over as UTF-8 and refuse a
-file whose encoding they cannot tell instead of passing it on. The encoding is
-told by kb-service's ``kb_service.text_decode`` (standard library only), the
-same code kb-service parses its own text files with.
+file whose encoding they cannot tell instead of passing it on.
 """
 
 from __future__ import annotations
 
-from kb_service import text_decode
+from kb_provider_kit import text_decode
 
 from . import ProviderError
 

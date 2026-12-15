@@ -5,10 +5,10 @@ import type { ChunkBox } from './PdfView';
 import Markdown from './Markdown';
 import ActionButtons from './actions';
 import { locate } from './evidence';
-import { releaseFile } from './fileStore';
+import { downloadOriginal, releaseFile } from './fileStore';
 import { canLocate, focusView, linesOf, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy, typeTag } from './format';
-import { declaredActions, declaredViews, has, nativeConfig, offers, useKbScope } from './backend';
+import { declaredActions, declaredViews, has, offers, useKbScope } from './backend';
 import { docTabs, type DocView } from './docTabs';
 import { rpc } from './rpc';
 import { usePolling } from './usePolling';
@@ -331,9 +331,6 @@ export default function DocDrawer({
 
   const completed = doc?.parse_status === 'completed';
   const variantText = textOf(useViewContent(contentVariant, docId, view === 'content' && completed))?.text ?? null;
-  // question generation is a knowledge base setting (kb-service); with it off a regeneration would do nothing
-  const kbConfig = scope?.kb && nativeConfig(scope.kb) ? scope.kb.config : null;
-  const questionsOff = Boolean(kbConfig && (!kbConfig.questions?.enabled || kbConfig.indexing?.rag_enabled === false));
 
   useEffect(() => {
     if (view !== 'content' || !completed || content !== null) return;
@@ -423,7 +420,11 @@ export default function DocDrawer({
   const download = async () => {
     if (!doc) return;
     try {
-      save(await rpc.call<FilePayload>('docs.file', { doc_id: docId }, 300000), doc.file_name ?? 'file');
+      if ((scope?.kb?.backend?.type === 'ojw-knora' || doc.kb_id.startsWith('ojw_')) && doc.file_size && doc.file_size > 20 * 1024 ** 2) {
+        await downloadOriginal(docId, doc.file_name ?? 'file', doc.file_size);
+      } else {
+        save(await rpc.call<FilePayload>('docs.file', { doc_id: docId }, 300000), doc.file_name ?? 'file');
+      }
     } catch (err) {
       notify(errorText(err), true);
     }
@@ -510,8 +511,7 @@ export default function DocDrawer({
           {completed && can('questions') ? (
             <button
               className="icon-btn"
-              title={questionsOff ? '知识库没有开启生成问题' : '重新生成问题'}
-              disabled={questionsOff}
+              title="重新生成问题"
               onClick={() => void act('docs.questions_regenerate', '已排队生成问题')}
             >
               <MessageSquareText size={15} />
@@ -563,10 +563,13 @@ export default function DocDrawer({
         ))}
       </div>
       {doc.parse_status === 'failed' && doc.error_message ? (
-        <div className="error-box">
+        <div className="error-box doc-upstream-error">
           {doc.error_code ? `[${doc.error_code}] ` : ''}
           {doc.error_message}
         </div>
+      ) : null}
+      {doc.summary_status === 'failed' && doc.summary_error ? (
+        <div className="error-box doc-upstream-error">摘要生成失败：{doc.summary_error}</div>
       ) : null}
       {exportMenu || docActions.length ? (
         <div className="drawer-actions">
@@ -602,10 +605,13 @@ export default function DocDrawer({
         ))}
       </div>
       {doc.parse_status === 'failed' && doc.error_message ? (
-        <div className="error-box">
+        <div className="error-box doc-upstream-error">
           {doc.error_code ? `[${doc.error_code}] ` : ''}
           {doc.error_message}
         </div>
+      ) : null}
+      {doc.summary_status === 'failed' && doc.summary_error ? (
+        <div className="error-box doc-upstream-error">摘要生成失败：{doc.summary_error}</div>
       ) : null}
       <div className="drawer-actions">
         {doc.source_type === 'file' && can('documents.file') ? (
@@ -623,8 +629,6 @@ export default function DocDrawer({
           <Button
             size="sm"
             icon={<MessageSquareText size={13} />}
-            disabled={questionsOff}
-            title={questionsOff ? '知识库没有开启生成问题' : undefined}
             onClick={() => void act('docs.questions_regenerate', '已排队生成问题')}
           >
             重新生成问题
@@ -658,12 +662,22 @@ export default function DocDrawer({
           doc.summary ? (
             <>
               {card ? <h3 className="doc-section-title">摘要</h3> : null}
+              {doc.summary_status === 'failed' ? (
+                <div className="error-box summary-fallback-notice" role="alert">
+                  <div>摘要生成失败，下方显示的是后端回退内容（非正式摘要）。</div>
+                  {doc.summary_error ? <div>{doc.summary_error}</div> : null}
+                </div>
+              ) : null}
               <Markdown text={doc.summary} />
             </>
+          ) : doc.summary_status === 'failed' ? (
+            <div className="doc-upstream-error">
+              <Empty title="暂无摘要" hint={doc.summary_error ? `摘要生成失败：${doc.summary_error}` : '摘要生成失败，可以重新解析。'} />
+            </div>
           ) : summaryBusy(doc) || st?.busy ? (
             <Empty icon={<Spinner size={18} />} title="摘要生成中" hint="文档处理完成后会自动生成摘要。" />
           ) : (
-            <Empty title="暂无摘要" hint={doc.summary_status === 'failed' ? '摘要生成失败，可以重新解析。' : undefined} />
+            <Empty title="暂无摘要" />
           )
         ) : null}
         {view === 'content' ? (

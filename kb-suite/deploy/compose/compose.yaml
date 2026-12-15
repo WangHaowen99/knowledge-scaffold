@@ -1,11 +1,4 @@
-# kb-suite: kb-service + docreader + ParadeDB, kb-gateway in front of the
-# knowledge backends, and JiuwenSwarm with the plugins and MCP (the release image is
-# unmodified; the development image carries the trust patches of swarm/patches/).
-# Knowledge backends behind the gateway besides kb-service: profile "weknora" (a
-# WeKnora instance of its own, started by `up`), profile "da-platform" (the DA
-# knowledge pipeline on the platform knowledge service, started by `up-dap`) and
-# profile "ojw" (OJW-Knora built from its remote dev branch, started by default).
-#
+# WorkSwarm, its knowledge gateway and knowledge adapters.
 # Login and the trust layer (contract swarm-trust/v1) are off unless KBS_TRUST_MODE=on:
 # kbsuite.sh then adds profile "trust" (kb-auth), the login edge (edge/nginx.trust.conf)
 # and KBGW_TRUST_MODE=required; Swarm must be the patched development image.
@@ -21,104 +14,10 @@
 
 name: ${KBS_PROJECT:-kb-suite}
 
-x-kbs-env: &kbs-env
-  KBS_DATABASE_URL: postgresql://kbs:${KBS_PG_PASSWORD}@kbs-postgres:5432/kbs
-  KBS_DOCREADER_ADDR: kbs-docreader:50051
-  KBS_FILES_DIR: /data/files
-  KBS_EMBED_MODEL: ${KBS_EMBED_MODEL:-text-embedding-v4}
-  KBS_EMBED_DIM: ${KBS_EMBED_DIM:-1024}
-  KBS_RERANK_MODEL: ${KBS_RERANK_MODEL:-qwen3-rerank}
-  KBS_SUMMARY_MODEL: ${KBS_SUMMARY_MODEL:-qwen-plus}
-  # Extra chat models offered in the knowledge-base settings (comma separated).
-  KBS_CHAT_MODELS: ${KBS_CHAT_MODELS:-qwen-plus,qwen-max,qwen-turbo}
-  # Summary, question and wiki jobs call the chat model; keep both small on a single host.
-  KBS_WORKER_CONCURRENCY: ${KBS_WORKER_CONCURRENCY:-3}
-  KBS_LLM_CONCURRENCY: ${KBS_LLM_CONCURRENCY:-4}
-  KBS_UPLOAD_PART_MB: "2"
-  # MinerU OCR for images and scanned PDFs (off by default). A MinerU on the host
-  # is reached as http://host.docker.internal:<port>; one OCR task can take a few GB.
-  # These are the deployment's default: the MinerU setting saved on the knowledge-base page
-  # (kept by kb-gateway, contract 9.9) replaces enabled, address and mode for every backend.
-  KBS_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
-  KBS_MINERU_API_URL: ${KBS_MINERU_API_URL:-}
-  KBS_MINERU_TIMEOUT_S: ${KBS_MINERU_TIMEOUT_S:-600}
-  KBS_MINERU_CONCURRENCY: ${KBS_MINERU_CONCURRENCY:-1}
-  KBS_MINERU_FILE_TYPES: ${KBS_MINERU_FILE_TYPES:-pdf,png,jpg,jpeg,bmp,tif,tiff,webp,gif}
-  KBS_MINERU_SCANNED_CHARS_PER_PAGE: ${KBS_MINERU_SCANNED_CHARS_PER_PAGE:-50}
-  KBS_MINERU_BACKEND: ${KBS_MINERU_BACKEND:-pipeline}
-  # Speech to text through an OpenAI-compatible /audio/transcriptions endpoint (off by
-  # default); a key, if the service needs one, goes into secrets.env as KBS_ASR_API_KEY.
-  KBS_ASR_ENABLED: ${KBS_ASR_ENABLED:-false}
-  KBS_ASR_API_URL: ${KBS_ASR_API_URL:-}
-  KBS_ASR_MODEL: ${KBS_ASR_MODEL:-whisper-1}
-  KBS_ASR_TIMEOUT_S: ${KBS_ASR_TIMEOUT_S:-900}
-  KBS_ASR_CONCURRENCY: ${KBS_ASR_CONCURRENCY:-1}
-
 services:
-  kbs-postgres:
-    image: paradedb/paradedb:v0.25.11-pg17
-    environment:
-      POSTGRES_USER: kbs
-      POSTGRES_PASSWORD: ${KBS_PG_PASSWORD}
-      POSTGRES_DB: kbs
-    volumes:
-      - kbs-pg:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U kbs -d kbs"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  # WeKnora's released docreader, the same image as weknora-docreader: since WeKnora v0.8.3 it returns
-  # the source locators kb-service keeps (PDF page and box, Excel sheet and rows)
-  kbs-docreader:
-    image: wechatopenai/weknora-docreader:${WEKNORA_VERSION:-latest}
-    environment:
-      DOCREADER_GRPC_MAX_WORKERS: "2"
-      DOCREADER_PDF_RENDER_MAX_WORKERS: "1"
-    restart: unless-stopped
-
-  kbs-api:
-    image: kb-suite/kb-service:${KBS_TAG:-dev}
-    env_file:
-      - ${KBS_SECRETS_DIR}/secrets.env
-    environment: *kbs-env
-    volumes:
-      - kbs-files:/data/files
-    # the MinerU connection test is asked from here
-    extra_hosts:
-      - host.docker.internal:host-gateway
-    ports:
-      - "127.0.0.1:${KBS_API_PORT:-5198}:8080"
-    depends_on:
-      kbs-postgres:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-    restart: unless-stopped
-
-  kbs-worker:
-    image: kb-suite/kb-service:${KBS_TAG:-dev}
-    command: ["python", "-m", "kb_service.worker"]
-    env_file:
-      - ${KBS_SECRETS_DIR}/secrets.env
-    environment: *kbs-env
-    volumes:
-      - kbs-files:/data/files
-    extra_hosts:
-      - host.docker.internal:host-gateway
-    depends_on:
-      kbs-postgres:
-        condition: service_healthy
-    restart: unless-stopped
-
   swarm:
-    # 开发版使用 SWARM_TAG=dev SWARM_HOME_SUFFIX=-dev。
-    image: kb-suite/swarm:${SWARM_TAG:-0.2.8}
+    # The single-container release is independent of the enterprise development build.
+    image: ${KBS_COMPAT_SWARM_IMAGE:-kb-suite/swarm:${SWARM_TAG:-0.2.8}}
     env_file:
       - ${KBS_SECRETS_DIR}/secrets.env
       - ${KBS_SECRETS_DIR}/keys.env
@@ -185,9 +84,7 @@ services:
       # staged them: a release snapshot for a production stack, a scratch dir for a test stack, so
       # rebuilding pages for one never changes what the other serves.
       - ${KB_PLUGINS_SRC:-../../swarm-kb-plugin/plugin}/kb-manager:/root/.jiuwenswarm/application_plugins/kb-manager:ro
-      - ${KB_PLUGINS_SRC:-../../swarm-kb-plugin/plugin}/da-analyst:/root/.jiuwenswarm/application_plugins/da-analyst:ro
       - ${KB_PLUGINS_SRC:-../../swarm-kb-plugin/plugin}/kb-manager:/root/.jiuwenswarm/domain/application_plugins/kb-manager:ro
-      - ${KB_PLUGINS_SRC:-../../swarm-kb-plugin/plugin}/da-analyst:/root/.jiuwenswarm/domain/application_plugins/da-analyst:ro
     depends_on:
       kb-gateway:
         condition: service_healthy
@@ -246,7 +143,7 @@ services:
     restart: unless-stopped
 
   # DA-java built from the three development branches (da/build.sh). Its
-  # knowledge-service slot points at kb-service via da/kbs-tools.yml.
+  # knowledge-service slot points at kb-gateway via da/kbs-tools.yml.
   da-engine:
     image: kb-suite/deepanalyze-java:${DA_TAG:-current}
     # The image's command with Spring Boot's PropertiesLauncher instead of JarLauncher (same
@@ -289,7 +186,7 @@ services:
     restart: unless-stopped
 
   # Loop Forest service (lf/build.sh): agent-solution's loop-forest behind a DA-compatible
-  # /api/agents. Knowledge tools come from kb-service's MCP; secret, model and MCP key
+  # /api/agents. Knowledge tools come from kb-gateway's MCP; secret, model and MCP key
   # fall back to DA_ENGINE_SECRET / KBS_LLM_* / KBS_MCP_KEY from the env files.
   lf-engine:
     image: kb-suite/loop-forest:${LF_TAG:-current}
@@ -314,7 +211,7 @@ services:
     restart: unless-stopped
 
   # One knowledge API over several backends (gateway/backends.yaml). Callers keep
-  # their kb-service keys; backend credentials are env var names in backends.yaml.
+  # their existing gateway keys; backend credentials are env var names in backends.yaml.
   kb-gateway:
     image: kb-suite/kb-gateway:${KBGW_TAG:-dev}
     env_file:
@@ -343,9 +240,6 @@ services:
       - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${KBGW_PORT:-5195}:8080"
-    depends_on:
-      kbs-api:
-        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=3)\""]
       interval: 10s
@@ -456,8 +350,8 @@ services:
       WEKNORA_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
       WEKNORA_MINERU_URL: ${KBS_MINERU_API_URL:-}
       WEKNORA_MINERU_MODE: ${KBS_MINERU_BACKEND:-pipeline}
-      KBS_LLM_BASE_URL: ${KBS_LLM_BASE_URL:-}
-      KBS_LLM_API_KEY: ${KBS_LLM_API_KEY:-}
+      KBS_LLM_BASE_URL: ${WEKNORA_CHAT_BASE_URL:-${KBS_LLM_BASE_URL:-}}
+      KBS_LLM_API_KEY: ${WEKNORA_CHAT_API_KEY:-${KBS_LLM_API_KEY:-}}
       KBS_ASR_ENABLED: ${KBS_ASR_ENABLED:-false}
       KBS_ASR_API_URL: ${KBS_ASR_API_URL:-}
       KBS_ASR_API_KEY: ${KBS_ASR_API_KEY:-}
@@ -541,7 +435,7 @@ services:
       DA_KB_BASE_URL: http://dap-knowledge:8082
       DA_KB_ADAPTER_KEY: ${KBGW_DAP_ADAPTER_KEY:-}
       DA_KB_ID_PREFIX: dap_
-      DA_KB_LABEL: DA 知识管线（平台）
+      DA_KB_LABEL: DA 知识管线
       # pdf, docx, pptx (and doc, ppt through LibreOffice) need MinerU
       DA_KB_EXTRA_FILE_TYPES: ${DAP_EXTRA_FILE_TYPES:-}
       # single upload cap; DA itself takes media up to 500 MB, the file streams through the adapter
@@ -618,8 +512,17 @@ services:
       OJW_ENGINE: ${OJW_ENGINE:-local}
       OJW_MODEL: ${OJW_MODEL:-off}
       OJW_TOKEN_ROTATE_S: ${OJW_TOKEN_ROTATE_S:-21600}
+      OJW_PDF_ROUTING: "${OJW_PDF_ROUTING:-on}"
+      OJW_INGEST_WORKERS: "${OJW_INGEST_WORKERS:-3}"
+      OJW_PDF_SEGMENT_PAGES: "${OJW_PDF_SEGMENT_PAGES:-16}"
+      OJW_MINERU_MAX_INFLIGHT: "${OJW_MINERU_MAX_INFLIGHT:-8}"
+      OJW_MINERU_CONFIG: /ojw-settings/mineru.json
+      OJW_MEDIA_SOCKET: /ojw-settings/media.sock
+    extra_hosts:
+      - host.docker.internal:host-gateway
     volumes:
       - ojw-data:/data
+      - ojw-mineru-settings:/ojw-settings:ro
       - ojw-token:/token
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)\""]
@@ -636,7 +539,9 @@ services:
       OJW_TOKEN_FILE: /token/adapter-token
       OJW_ADAPTER_KEY: ${KBGW_OJW_ADAPTER_KEY:-}
       OJW_ID_PREFIX: ojw_
-      OJW_UPLOAD_DIR: /tmp/ojw-adapter-uploads
+      OJW_UPLOAD_DIR: /data/uploads
+      OJW_MEDIA_SOCKET: /ojw-settings/media.sock
+      OJW_MINERU_CONFIG: /ojw-settings/mineru.json
       OJW_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
       OJW_MINERU_URL: ${KBS_MINERU_API_URL:-}
       OJW_MINERU_MODE: ${KBS_MINERU_BACKEND:-pipeline}
@@ -652,6 +557,7 @@ services:
       - ojw-token:/token:ro
       # which original-file artifact each uploaded document has in OJW, plus parser settings and media originals
       - ojw-adapter-state:/data
+      - ojw-mineru-settings:/ojw-settings
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
@@ -1156,10 +1062,9 @@ volumes:
   ojw-data:
   ojw-token:
   ojw-adapter-state:
+  ojw-mineru-settings:
   kbs-redis:
   da-data:
-  kbs-pg:
-  kbs-files:
   swarm-home:
     # 两个版本的工作区分开放，互不迁移
     # follows the compose project name however it was given (-p, KBS_PROJECT), so a second

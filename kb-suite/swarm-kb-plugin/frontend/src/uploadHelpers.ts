@@ -38,12 +38,3 @@ export function uploadTypeTag(name: string): string {
   const ext = dot > 0 ? base.slice(dot + 1) : '';
   return (ext || 'file').toUpperCase().slice(0, 4);
 }
-
-/** One −/+ step of a number field, kept within its bounds; an empty field steps from the lower bound. */
-export function stepNumber(value: number, delta: number, min?: number, max?: number): number {
-  const from = Number.isFinite(value) ? value : min ?? 0;
-  let next = from + delta;
-  if (min !== undefined) next = Math.max(min, next);
-  if (max !== undefined) next = Math.min(max, next);
-  return next;
-}

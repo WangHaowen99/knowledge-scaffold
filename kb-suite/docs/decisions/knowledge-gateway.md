@@ -1,5 +1,7 @@
 # kb-gateway：多个知识后端共用一套知识接口
 
+> 历史架构决策。原生 `kb-service`、无前缀库 ID 的路由及“知识求索”入口已下线。现行路由与升级说明见[当前说明](../workswarm-knowledge-retirement.md)。
+
 ## Context
 
 kb-service 原来同时对外提供三套协议：知识库页的管理接口、DA-java 的工具接口（`/v1/tools/*`）和给 Swarm 主 agent、Loop Forest 用的 MCP。要接入 WeKnora、DA 原版知识管线这类其他知识后端，照原来的做法，每个后端都要把三套协议各实现一遍。

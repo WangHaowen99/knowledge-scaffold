@@ -66,6 +66,38 @@ async function readAll(docId: string, stop: { cancelled: boolean }, progress: { 
   return { parts, size, total: total ?? size, contentType };
 }
 
+type SaveWindow = Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> };
+
+export async function downloadOriginal(docId: string, name: string, size: number) {
+  if (size > 500 * 1024 ** 2) throw new Error('文件超过下载上限');
+  const host = window as SaveWindow;
+  const handle = await host.showSaveFilePicker?.({ suggestedName: name });
+  const output = await handle?.createWritable();
+  const parts: Blob[] = [];
+  try {
+    for (const { offset, length } of rangeCalls(0, size)) {
+      const part = await call(docId, offset, length);
+      const bytes = decode(part.data);
+      if (part.offset !== offset || bytes.length !== length || (part.total != null && part.total !== size)) {
+        throw new Error('下载不完整，请刷新文档后重试');
+      }
+      if (output) await output.write(bytes);
+      else parts.push(new Blob([bytes]));
+    }
+    if (output) await output.close();
+    else {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
+      link.download = name;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    }
+  } catch (error) {
+    await output?.abort().catch(() => {});
+    throw error;
+  }
+}
+
 type Slot = { key: string; value: Promise<unknown>; stop: { cancelled: boolean }; progress: { fn?: Progress }; dispose: () => void };
 let slot: Slot | null = null;
 

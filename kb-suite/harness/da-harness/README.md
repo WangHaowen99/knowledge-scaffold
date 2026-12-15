@@ -4,7 +4,7 @@ openJiuwen HarnessProtocol 1.0 provider for a remote DeepAnalyze-Java (DA) engin
 
 ## Items
 
-Besides `tool` and `step`, the provider emits three item types. Their `data` already has the shape of the JiuwenSwarm event that shows them, so an io_adapter only has to copy fields. The DA events they come from are still forwarded as `ProviderEvent("deepanalyze", ...)` (the 知识求索 page reads those).
+Besides `tool` and `step`, the provider emits three item types. Their `data` already has the shape of the JiuwenSwarm event that shows them, so an io_adapter only has to copy fields. The original DA events are still forwarded as `ProviderEvent("deepanalyze", ...)` for runtime consumers.
 
 | item_type | item_id | kind | DA source |
 |---|---|---|---|
@@ -101,7 +101,7 @@ Multiple questions in one DA interrupt are presented one at a time through the h
 
 DA-java sends its own service key and its session id on knowledge-tool calls; it cannot forward a user's token. With Swarm's trust mode on (contract `contracts/swarm-trust/v1`), the provider ties each turn to a user before DA runs (`trust.py`):
 
-1. It asks Swarm (`POST <trust_url>/trust/v1/token`) for a delegation token: `audience=kb-gateway`, `actor=agent:<card name>`, `scope=kb:read`, `session=<DA session id>`. It presents `trust_principal` (the principal token a plugin host such as 知识求索 passes) or the ticket an openJiuwen team puts in the member's `env` as `SWARM_TRUST_TICKET`. The ticket is read from that mapping only, never from the process environment.
+1. It asks Swarm (`POST <trust_url>/trust/v1/token`) for a delegation token: `audience=kb-gateway`, `actor=agent:<card name>`, `scope=kb:read`, `session=<DA session id>`. It presents `trust_principal` (the principal token supplied by the authenticated host) or the ticket an openJiuwen team puts in the member's `env` as `SWARM_TRUST_TICKET`. The ticket is read from that mapping only, never from the process environment.
 2. Without a `kb_ids` scope, the catalog (`kb_catalog_url`) is read with that token, so "every knowledge base" is every one the user may read.
 3. It binds DA's session id at kb-gateway (`PUT /v1/trust/sessions/<id>`, with the `kb_catalog_key_env` key and the token), both as `<tenant>:<prefix><host id>` and without the tenant part. kb-gateway then answers that session's tool calls for this user only.
 
@@ -127,7 +127,7 @@ The file limit also accepts `DA_MAX_FILE_BYTES` (or `LF_MAX_FILE_BYTES`), with h
 In the Swarm image, which has openjiuwen installed:
 
 ```bash
-docker run --rm --entrypoint sh -v "$PWD/harness/da-harness:/src:ro" -e PYTHONPATH=/src kb-suite/swarm:dev -c \
+docker run --rm --entrypoint sh -v "$PWD/harness/da-harness:/src:ro" -e PYTHONPATH=/src workswarm-enterprise/execution:local -c \
   "pip install -q pytest pytest-asyncio && cd /tmp && python -m pytest -q -p no:cacheprovider -o asyncio_mode=auto /src/tests"
 ```
 

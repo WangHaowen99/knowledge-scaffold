@@ -42,6 +42,7 @@ class FakeProvider:
         self.parts: dict[int, bytes] = {}
         self.mineru = {"enabled": False, "api_url": "", "mode": "pipeline", "source": "deployment",
                        "status": {"available": False, "version": None, "message": "没有配置 MinerU 地址"}}
+        self.mineru_test_status: dict | None = None
         self.media = {kind: {"enabled": False, "api_url": "", "model": "", "api_key": "", "source": "deployment",
                              "status": {"available": False, "message": "未开启"}} for kind in ("asr", "video")}
 
@@ -81,6 +82,8 @@ class FakeProvider:
                                "status": {"available": body["enabled"], "version": "3.4.5", "message": None}}
             return self._json(self.mineru)
         if path == "/v1/mineru/test" and "mineru.settings" in self.features:
+            if self.mineru_test_status is not None:
+                return self._json({**self.mineru_test_status, "asked": body["api_url"]})
             return self._json({"available": True, "version": "3.4.5", "message": None, "asked": body["api_url"]})
         if path.startswith("/v1/media/") and "media.settings" in self.features:
             kind = path.split("/")[3]
@@ -275,6 +278,15 @@ def providers():
     kbs = FakeProvider("kb-service", "", [*common, "questions", "tools.da"])
     wk = FakeProvider("weknora", "wk_", common)
     return {"kbs": kbs, "wk": wk}
+
+
+def count_kb_list_calls(providers: dict[str, FakeProvider]) -> int:
+    count = 0
+    for provider in providers.values():
+        for call in provider.calls:
+            if call[:2] == ("GET", "/v1/kbs"):
+                count += 1
+    return count
 
 
 def make_client(env, providers, tmp_path, monkeypatch, extra_backends: list[dict] | None = None, *,

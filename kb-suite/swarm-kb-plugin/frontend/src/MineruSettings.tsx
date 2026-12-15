@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { loadBackends } from './backend';
 import {
+  DEFAULT_URL,
   EMPTY,
   MODES,
   backendRow,
@@ -11,6 +12,7 @@ import {
   modeVerdict,
   normalUrl,
   saveBlock,
+  unreachableModes,
   when,
   type AddressRecord,
   type BackendEntry,
@@ -33,13 +35,18 @@ const ADDRESS_HINT = '同一台机器上的 MinerU 填 http://host.docker.intern
  * address) without asking MinerU anything; 测试 checks the connection and the chosen mode, picking a mode
  * checks it once, and results are kept until run again. The backends' own states load beside it.
  */
+// Session cache so switching between MinerU / 语音转写 / 视频理解 renders immediately without blocking.
+let cachedOverview: Overview | null = null;
+let cachedStatuses: BackendEntry[] | null = null;
+
 export default function MineruSettings({ onClose, head }: { onClose: () => void; head?: ReactNode }) {
   const notify = useToast();
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [form, setForm] = useState<MineruSetting>(EMPTY);
-  const [records, setRecords] = useState<Record<string, AddressRecord>>({});
+  const [overview, setOverview] = useState<Overview | null>(cachedOverview);
+  const [form, setForm] = useState<MineruSetting>(() => (cachedOverview ? initialSetting(cachedOverview) : EMPTY));
+  const [records, setRecords] = useState<Record<string, AddressRecord>>(() => cachedOverview?.checks ?? {});
   const [running, setRunning] = useState<Record<string, boolean>>({});
-  const [statuses, setStatuses] = useState<BackendEntry[] | null>(null);
+  const [statuses, setStatuses] = useState<BackendEntry[] | null>(cachedStatuses);
+  const [loadingStatus, setLoadingStatus] = useState(cachedStatuses === null);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +59,11 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
   const blocked = saveBlock(form.enabled, chosen);
 
   const keep = (address: string, change: (r: AddressRecord) => AddressRecord) =>
-    setRecords((cur) => ({ ...cur, [address]: change(cur[address] ?? {}) }));
+    setRecords((cur) => {
+      const next = { ...cur, [address]: change(cur[address] ?? {}) };
+      if (cachedOverview) cachedOverview = { ...cachedOverview, checks: next };
+      return next;
+    });
 
   const check = async (mode: MineruMode, fresh: boolean) => {
     const address = url;
@@ -70,25 +81,49 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
   };
 
   useEffect(() => {
+    let alive = true;
+    const fetchStatus = () => {
+      setLoadingStatus(true);
+      rpc
+        .call<{ backends: BackendEntry[] }>('mineru.status')
+        .then((data) => {
+          cachedStatuses = data.backends;
+          if (!alive) return;
+          setStatuses(data.backends);
+          setLoadingStatus(false);
+        })
+        .catch((err) => {
+          if (!alive) return;
+          setStatuses([{ id: 'gateway', label: '知识网关', healthy: false, supported: false, error: errorText(err) }]);
+          setLoadingStatus(false);
+        });
+    };
+    // Load the saved setting first (local read, instant) so status probing never blocks showing the form.
     rpc
       .call<Overview>('mineru.get')
       .then((data) => {
+        cachedOverview = data;
+        if (!alive) return;
         setOverview(data);
-        setForm(initialSetting(data));
+        setForm((cur) => (cachedOverview === data && overview ? cur : initialSetting(data)));
         setRecords(data.checks ?? {});
+        fetchStatus();
       })
-      .catch((err) => setError(errorText(err)));
-    rpc
-      .call<{ backends: BackendEntry[] }>('mineru.status')
-      .then((data) => setStatuses(data.backends))
-      .catch((err) => setStatuses([{ id: 'gateway', label: '知识网关', healthy: false, supported: false, error: errorText(err) }]));
+      .catch((err) => {
+        if (!alive) return;
+        setError(errorText(err));
+        setLoadingStatus(false);
+      });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   // before anything is saved, offer the address a backend runs with from its deployment (MinerU stays off)
   useEffect(() => {
-    if (overview && !overview.saved && statuses && !form.api_url) {
+    if (overview && !overview.saved && statuses && (!form.api_url || form.api_url === DEFAULT_URL)) {
       const offered = deploymentUrl(statuses);
-      if (offered) setForm((cur) => (cur.api_url ? cur : { ...cur, api_url: offered }));
+      if (offered) setForm((cur) => (cur.api_url && cur.api_url !== DEFAULT_URL ? cur : { ...cur, api_url: offered }));
     }
   }, [overview, statuses]);
 
@@ -97,16 +132,21 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
     if (form.enabled) void check(mode, false);
   };
 
-  // 测试: whether every backend reaches the address, and whether the chosen mode works there
+  // 测试: whether every backend reaches the address; only run the mode trial when reachable, otherwise mark all modes unavailable
   const test = async () => {
     const address = url;
     setTesting(true);
-    void check(form.mode, true);
     try {
       const found = await rpc.call<Connectivity>('mineru.test', { api_url: address });
-      keep(address, (r) => ({ ...r, connectivity: { tested_at: found.tested_at, backends: found.backends } }));
+      const failedModes = unreachableModes(found.backends, found.tested_at);
+      keep(address, (r) => ({
+        ...r,
+        connectivity: { tested_at: found.tested_at, backends: found.backends },
+        ...(failedModes ? { modes: { ...r.modes, ...failedModes } } : {}),
+      }));
       const toast = connectivityToast(found.backends);
       notify(toast.text, !toast.ok);
+      if (!failedModes) void check(form.mode, true);
     } catch (err) {
       notify(errorText(err), true);
     } finally {
@@ -118,9 +158,12 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
     setSaving(true);
     try {
       const data = await rpc.call<Overview>('mineru.put', { ...form, api_url: url });
-      setOverview({ ...data, checks: records });
+      cachedOverview = { ...data, checks: records };
+      cachedStatuses = data.backends;
+      setOverview(cachedOverview);
       setForm(data.saved ?? form);
       setStatuses(data.backends);
+      setLoadingStatus(false);
       // the file types a backend takes follow this setting (PDF, Office and images once MinerU is on)
       await loadBackends(true);
       const failed = data.backends.filter((b) => b.supported && b.error);
@@ -133,7 +176,8 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
   };
 
   const tested = record?.connectivity;
-  const rows = statuses ?? tested?.backends ?? [];
+  const rows = statuses ?? overview?.backends ?? tested?.backends ?? [];
+  const pendingStatus = statuses === null && loadingStatus;
   const testRunning = testing || chosen === 'running';
   return (
     <Modal
@@ -177,7 +221,7 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
                 id="mineru-url"
                 className="input mineru-url"
                 value={form.api_url}
-                placeholder="http://mineru.example.com:8000"
+                placeholder={DEFAULT_URL}
                 title={ADDRESS_HINT}
                 onChange={(e) => setForm({ ...form, api_url: e.target.value })}
               />
@@ -217,19 +261,15 @@ export default function MineruSettings({ onClose, head }: { onClose: () => void;
           </div>
 
           <div className="mineru-backends" title={tested ? `上次测试 ${when(tested.tested_at)}` : undefined}>
-            {statuses === null && !tested ? (
-              <div className="mineru-backend-row muted">
-                <Spinner size={12} /> 正在读取各后端的状态…
-              </div>
-            ) : null}
             {rows.map((entry) => {
-              const row = backendRow(entry, tested?.backends.find((b) => b.id === entry.id), url);
+              const row = backendRow(entry, tested?.backends.find((b) => b.id === entry.id), url, pendingStatus);
               return (
                 <div key={entry.id} className="mineru-backend-row" title={row.detail || undefined}>
-                  <i className={`mineru-dot ${row.ok ? 'mineru-dot-ok' : 'mineru-dot-bad'}`} />
+                  <i className={`mineru-dot mineru-dot-${row.tone}`} />
                   <span className="mineru-backend-name">{entry.label}</span>
-                  <span className={`mineru-backend-status ${row.ok ? '' : 'mineru-backend-bad'}`} title={row.text}>
-                    {row.text}
+                  <span className={`mineru-backend-tag mineru-backend-tag-${row.tone}`} title={row.text}>
+                    {pendingStatus && !tested && entry.supported && entry.healthy ? <Spinner size={11} /> : null}
+                    <span className="mineru-backend-tag-text">{row.text}</span>
                   </span>
                 </div>
               );

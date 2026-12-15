@@ -236,6 +236,14 @@ def _is_session_state(message: Any) -> bool:
     return isinstance(message, SystemMessage) and message.subtype == "session_state_changed"
 
 
+def _is_auth_retry(message: Any) -> bool:
+    if not isinstance(message, SystemMessage) or message.subtype != "api_retry":
+        return False
+    data = message.data or {}
+    status = data.get("error_status")
+    return status in (401, "401") or (status is None and data.get("error") == "authentication_failed")
+
+
 def normalize_message(message: Any) -> dict | None:
     """把 SDK 消息 dataclass 转成前端可渲染的扁平事件。"""
     if isinstance(message, AssistantMessage):
@@ -661,6 +669,13 @@ class ClaudeEngine(ObservableEngine):
             pass
         self.client = None
 
+    async def _stop_auth_retry(self) -> None:
+        try:
+            await asyncio.wait_for(self.interrupt(cancel_queued=True), timeout=0.5)
+            await asyncio.wait_for(self.disconnect(), timeout=1)
+        except Exception:
+            await self.kill()
+
     async def kill(self) -> None:
         """硬终止：直接 SIGTERM 底层 CLI 进程。
 
@@ -836,6 +851,11 @@ class ClaudeEngine(ObservableEngine):
                 if token and token != self._sdk_session_id:
                     self._sdk_session_id = token
                     self._ctx.save_resume_token(token)
+                if _is_auth_retry(message):
+                    await self._stop_auth_retry()
+                    self._ctx.log_error("api_retry", "authentication_failed")
+                    yield {"type": "_engine_end", "reason": "error", "error": config_error_for(self._ctx.model_owner)}
+                    return
                 if self._pending_assistant is not None:
                     if isinstance(message, ResultMessage):
                         pending = self._pending_assistant

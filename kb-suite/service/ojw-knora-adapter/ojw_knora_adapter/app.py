@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import shutil
 import time
 from collections import OrderedDict
@@ -17,12 +18,13 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response, Streami
 from kb_provider_kit import CONTRACT, Ids, ProviderError, check_bearer, install_error_handler, not_found, segment
 from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
-from kb_provider_kit.uploads import UploadStore
+from .resumable import FileBody, ResumableStore, atomic, lock_for
 
 from . import __version__, mapping
 from .client import Ojw, get_settings, idempotency_key
-from .media import TRANSCRIPT_SUFFIX, Media, Mineru, is_media, pdf_needs_ocr
+from .media import TRANSCRIPT_SUFFIX, Media, Mineru, is_media
 from .originals import Originals, Requeue
+from .media_worker import media_server
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +35,6 @@ FEATURES = [
 ]
 # used until OJW's /v1/me answers
 FALLBACK_TYPES = ["pdf", "docx", "pptx", "xlsx", "txt", "md", "csv", "json"]
-TEXT_TYPES = {"txt", "md", "csv", "json"}
 FORMATS_TTL_S = 60.0
 # OJW takes at most 30 knowledge bases per search and returns at most 100 results
 SEARCH_KB_BATCH = 30
@@ -118,7 +119,8 @@ def create_app(client: Ojw | None = None) -> FastAPI:
         _recipes.clear()
         _folder_locks.clear()
         watcher = asyncio.create_task(_requeue_loop(get_settings().requeue_interval_s), name="ojw-requeue")
-        yield
+        async with media_server(_media, _mineru):
+            yield
         watcher.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watcher
@@ -169,13 +171,13 @@ async def kb_raw(raw_kb: str) -> dict:
     return raw
 
 
-async def folder_rows(raw_kb: str) -> list[dict]:
-    return await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/folders") or []
+async def folder_rows(raw_kb: str, *, fresh: bool = False) -> list[dict]:
+    return await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/folders", fresh=fresh) or []
 
 
-async def folder_map(raw_kb: str) -> dict[str, str]:
+async def folder_map(raw_kb: str, *, fresh: bool = False) -> dict[str, str]:
     try:
-        return mapping.folder_paths(await folder_rows(raw_kb))
+        return mapping.folder_paths(await folder_rows(raw_kb, fresh=fresh))
     except ProviderError:
         return {}
 
@@ -191,7 +193,7 @@ async def ensure_folder(raw_kb: str, path: str) -> str | None:
         return None
     async with _folder_locks.setdefault(raw_kb, asyncio.Lock()):
         children: dict[tuple[str, str], str] = {}
-        for row in await folder_rows(raw_kb):
+        for row in await folder_rows(raw_kb, fresh=True):
             children.setdefault((str(row.get("parent_id") or ""), str(row.get("name") or "")), str(row["id"]))
         parent = ""
         for name in parts:
@@ -204,13 +206,12 @@ async def ensure_folder(raw_kb: str, path: str) -> str | None:
         return parent
 
 
-async def doc_views(raw_kb: str) -> list[dict]:
-    listed, folders = await asyncio.gather(
-        oj().data("GET", f"/v1/kbs/{segment(raw_kb, '知识库')}/documents"), folder_map(raw_kb)
-    )
+async def doc_views(raw_kb: str, *, fresh: bool = False) -> list[dict]:
+    listed = await oj().data("GET", f"/v1/kbs/{segment(raw_kb, '知识库')}/documents", fresh=fresh) or []
+    folders = await folder_map(raw_kb, fresh=fresh) if any(doc.get("folder_id") for doc in listed) else {}
     stored, waiting = await asyncio.gather(asyncio.to_thread(originals().all_meta), asyncio.to_thread(requeue().all))
     return [_doc_view(d, folders, stored.get(str(d["id"])), str(d["id"]) in waiting)
-            for d in listed or []]
+            for d in listed]
 
 
 async def doc_raw(raw_doc: str) -> dict:
@@ -235,6 +236,8 @@ async def content_of(raw_doc: str, version_id: str | None, build_id: str | None)
         "text": str(content.get("text") or ""), "layout": content.get("layout") or {"kind": "text", "segments": []},
         "build_id": content.get("build_id"), "version_id": content.get("version_id"),
     }
+    if len(content["text"]) > 4 * 1024**2:
+        return content
     _contents[key] = content
     while len(_contents) > CONTENT_CACHE:
         _contents.popitem(last=False)
@@ -365,7 +368,7 @@ def _router() -> APIRouter:
 
     @router.post("/media/{kind}/test")
     async def test_media(kind: str, request: Request) -> dict:
-        from kb_service import media_settings
+        from kb_provider_kit import media_settings
 
         kind = _kind(kind)
         body = await request.json()
@@ -428,7 +431,7 @@ def _router() -> APIRouter:
     async def delete_kb(kb_id: str) -> Response:
         raw_kb = ids().inp(kb_id, "知识库")
         current = await kb_raw(raw_kb)
-        docs = await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/documents") or []
+        docs = await oj().data("GET", f"/v1/kbs/{segment(raw_kb)}/documents", fresh=True) or []
         # OJW asks for the knowledge base's name as confirmation and deletes it in the background
         await oj().data("POST", f"/v1/kbs/{segment(raw_kb)}/deletion", json={"confirmation": current["name"]},
                         headers={"If-Match": f'"{current.get("revision")}"'})
@@ -597,7 +600,8 @@ def _router() -> APIRouter:
                                       json={"name": upload_name, "size": len(encoded)}, headers=idempotency_key())
             upload = segment(session["id"])
             await oj().data("PUT", f"/v1/uploads/{upload}/content", content=encoded)
-            done = await oj().data("POST", f"/v1/uploads/{upload}/complete", headers=idempotency_key())
+            done = await oj().data("POST", f"/v1/uploads/{upload}/complete", headers=idempotency_key(),
+                                   params={"folder_id": folder} if folder else {})
             raw_doc = str(done["document_id"])
             try:
                 await asyncio.to_thread(media().keep, staged, raw_doc)
@@ -605,75 +609,53 @@ def _router() -> APIRouter:
                 with contextlib.suppress(ProviderError):
                     await oj().send("DELETE", f"/v1/documents/{segment(raw_doc)}")
                 raise
-            if folder:
-                try:
-                    await move_into(raw_kb, raw_doc, folder)
-                except ProviderError:
-                    await asyncio.to_thread(media().drop, [raw_doc])
-                    raise
-                if done.get("build_id"):
-                    await asyncio.to_thread(requeue().add, raw_doc, str(done["build_id"]))
             return await ingested(done, len(original_data))
         finally:
             await asyncio.to_thread(shutil.rmtree, staged, True)
 
-    async def ingest_file(raw_kb: str, name: str, data: bytes, folder_path: str = "") -> dict:
+    def uploads() -> ResumableStore:
+        return ResumableStore(get_settings().upload_dir, ids())
+
+    async def submit_file(raw_kb, name, path, folder_path, upload_id, checksum=None):
         await kb_raw(raw_kb)
-        if not data:
-            raise ProviderError(400, "empty_file", "文件为空")
-        limit = get_settings().max_file_mb * 1024 * 1024
-        if len(data) > limit:
-            raise ProviderError(413, "too_large", f"文件超过 {get_settings().max_file_mb}MB 上限")
         kind = textfiles.file_type(name)
-        if is_media(name):
-            ocr = mineru().current() if kind in mineru().image_types() or kind in ("jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp") else None
+        if kind not in await file_types():
+            if is_media(name):
+                raise ProviderError(415, "unsupported_type", "请在解析组件中启用对应的媒体服务")
+            raise ProviderError(400, "unsupported_file_type", f"OJW-Knora 不支持 .{kind or '无扩展名'} 文件")
+        if is_media(name) and not os.getenv("OJW_MEDIA_SOCKET"):
+            if path.stat().st_size > 20 * 1024**2:
+                raise ProviderError(503, "media_worker_required", "大文件转写需要启用后台媒体处理服务")
+            data = await asyncio.to_thread(path.read_bytes)
+            ocr = mineru().current() if kind in mineru().image_types() else None
             text = await media().markdown(name, data, ocr)
             return await ingest_transcript(raw_kb, name, data, text, folder_path)
-        if kind == "pdf" and mineru().current().enabled and await asyncio.to_thread(pdf_needs_ocr, data):
-            text = await media().ocr_pdf(name, data, mineru().current())
-            return await ingest_transcript(raw_kb, name, data, text, folder_path)
-        if kind not in await file_types():
-            raise ProviderError(400, "unsupported_file_type", f"OJW-Knora 不支持 .{kind or '无扩展名'} 文件")
-        if kind in TEXT_TYPES:
-            data = await asyncio.to_thread(textfiles.to_utf8, name, data)
-        if len(data) > limit:
-            raise ProviderError(413, "too_large", f"文件超过 {get_settings().max_file_mb}MB 上限")
-        name = textfiles.fit_file_name(name, max_chars=MAX_NAME_CHARS)
+        size = path.stat().st_size
+        store = uploads()
         folder = await ensure_folder(raw_kb, folder_path)
-        session = await oj().data("POST", f"/v1/kbs/{segment(raw_kb)}/uploads", json={"name": name, "size": len(data)},
-                                  headers=idempotency_key())
+        session = store.receipt(upload_id, "session.json")
+        if session is None:
+            session = await oj().data("POST", f"/v1/kbs/{segment(raw_kb)}/uploads",
+                json={"name": textfiles.fit_file_name(name, max_chars=MAX_NAME_CHARS), "size": size},
+                headers={"Idempotency-Key": upload_id + "-begin"})
+            atomic(store._dir(upload_id) / "session.json", session)
         upload = segment(session["id"])
-        await oj().data("PUT", f"/v1/uploads/{upload}/content", content=data)
-        done = await oj().data("POST", f"/v1/uploads/{upload}/complete", headers=idempotency_key())
-        if folder:
-            await move_into(raw_kb, str(done["document_id"]), folder)
-            if done.get("build_id"):
-                await asyncio.to_thread(requeue().add, str(done["document_id"]), str(done["build_id"]))
-        return await ingested(done, len(data))
-
-    async def move_into(raw_kb: str, raw_doc: str, folder: str) -> None:
-        """Put a just uploaded document into an OJW folder (OJW's upload sessions take none).
-
-        A document that cannot be moved is deleted again, so a failed upload leaves nothing at the root.
-        """
-
-        result: dict = {}
-        for _ in range(2):
-            raw = await doc_raw(raw_doc)
-            batch = await oj().data(
-                "POST", f"/v1/kbs/{segment(raw_kb)}/document-batches", headers=idempotency_key(), json={
-                    "operation": "move", "items": [{"document_id": raw_doc, "revision": int(raw["revision"])}],
-                    "options": {"folder_id": folder},
-                },
-            ) or {}
-            result = next(iter(batch.get("results") or []), {})
-            if result.get("state") == "succeeded" or result.get("error_code") != "REVISION_CONFLICT":
-                break
-        if result.get("state") != "succeeded":
-            with contextlib.suppress(ProviderError):
-                await oj().send("DELETE", f"/v1/documents/{segment(raw_doc)}")
-            raise ProviderError(502, "backend_error",
-                                f"OJW-Knora 没能把文档放进文件夹（{result.get('error_code') or '原因未知'}）")
+        status = await oj().data("GET", f"/v1/uploads/{upload}")
+        if status["stage"] == "expired":
+            session = await oj().data("POST", f"/v1/kbs/{segment(raw_kb)}/uploads",
+                json={"name": textfiles.fit_file_name(name, max_chars=MAX_NAME_CHARS), "size": size},
+                headers={"Idempotency-Key": upload_id + "-" + upload})
+            atomic(store._dir(upload_id) / "session.json", session)
+            upload = segment(session["id"])
+        if status["stage"] not in {"accepted", "awaiting_completion"}:
+            await oj().data("PUT", f"/v1/uploads/{upload}/content", content=FileBody(path),
+                            headers={"Content-Length": str(size)}, timeout=900)
+        params = {"folder_id": folder} if folder else {}
+        if checksum:
+            params["sha256"] = checksum
+        done = await oj().data("POST", f"/v1/uploads/{upload}/complete", params=params,
+                              headers={"Idempotency-Key": upload_id + "-complete"}, timeout=600)
+        return await ingested(done, size)
 
     async def ingested(done: dict, size: int) -> dict:
         raw_doc = str(done["document_id"])
@@ -687,29 +669,50 @@ def _router() -> APIRouter:
     @router.post("/kbs/{kb_id}/documents", status_code=201)
     async def upload(kb_id: str, file: UploadFile = File(...), folder_path: str = Form(""),
                      process_overrides: str = Form("")) -> dict:
-        return await ingest_file(ids().inp(kb_id, "知识库"), file.filename or "upload", await file.read(), folder_path)
-
-    def uploads() -> UploadStore:
-        return UploadStore(get_settings().upload_dir, ids())
+        await kb_raw(ids().inp(kb_id, "知识库"))
+        store = uploads()
+        receipt = await asyncio.to_thread(store.begin, {"kb_id": kb_id, "file_name": file.filename or "upload",
+            "file_size": file.size, "folder_path": folder_path}, get_settings().max_file_mb * 1024**2)
+        upload_id = receipt["upload_id"]
+        try:
+            for index in range(receipt["part_count"]):
+                await asyncio.to_thread(store.put, upload_id, index, await file.read(store.part_size))
+            return await upload_complete(upload_id)
+        finally:
+            await asyncio.to_thread(store.drop, upload_id)
 
     @router.post("/uploads", status_code=201)
     async def upload_begin(request: Request) -> dict:
         body = await request.json()
         await kb_raw(ids().inp(str(body.get("kb_id") or ""), "知识库"))
-        return await asyncio.to_thread(uploads().begin, body, get_settings().max_file_mb * 1024 * 1024)
+        store = uploads()
+        async with lock_for(store.resume_key(body) or "begin"):
+            return await asyncio.to_thread(store.begin, body, get_settings().max_file_mb * 1024**2)
 
     @router.put("/uploads/{upload_id}/parts/{index}")
     async def upload_part(upload_id: str, index: int, request: Request) -> dict:
-        return await asyncio.to_thread(uploads().put, upload_id, index, await request.body())
+        store = uploads()
+        data = bytearray()
+        async for part in request.stream():
+            if len(data) + len(part) > store.part_size:
+                raise ProviderError(413, "bad_part", "分片过大")
+            data.extend(part)
+        async with lock_for(upload_id):
+            return await asyncio.to_thread(store.put, upload_id, index, data)
 
     @router.post("/uploads/{upload_id}/complete", status_code=201)
     async def upload_complete(upload_id: str) -> dict:
-        store = uploads()
-        meta, data = await asyncio.to_thread(store.assemble, upload_id)
-        doc = await ingest_file(ids().inp(meta["kb_id"], "知识库"), meta["file_name"], data,
-                                str(meta.get("folder_path") or ""))
-        await asyncio.to_thread(store.drop, upload_id)
-        return doc
+        async with lock_for(upload_id):
+            store = uploads()
+            done = store.receipt(upload_id, "done.json")
+            if done:
+                raw = await doc_raw(ids().inp(done["id"], "文档"))
+                return await ingested({"document_id": raw["id"]}, done["size"])
+            meta, path = await asyncio.to_thread(store.assemble_file, upload_id)
+            doc = await submit_file(ids().inp(meta["kb_id"], "知识库"), meta["file_name"], path,
+                                    meta["folder_path"], upload_id, meta["sha256"])
+            await asyncio.to_thread(store.finish, upload_id, {"id": doc["id"], "size": meta["file_size"]})
+            return doc
 
     @router.post("/kbs/{kb_id}/documents/text", status_code=201)
     async def text_doc(kb_id: str, request: Request) -> dict:
@@ -755,7 +758,7 @@ def _router() -> APIRouter:
             raise ProviderError(400, "bad_request", "需要文件夹路径")
         raw_kb = ids().inp(kb_id, "知识库")
         await kb_raw(raw_kb)
-        inside = [ids().inp(d["id"]) for d in await doc_views(raw_kb) if mapping.in_folder(d, folder)]
+        inside = [ids().inp(d["id"]) for d in await doc_views(raw_kb, fresh=True) if mapping.in_folder(d, folder)]
         if not inside:
             raise not_found("文件夹")
         gate = asyncio.Semaphore(DOC_CONCURRENCY)
@@ -774,11 +777,10 @@ def _router() -> APIRouter:
     async def reprocess(doc_id: str) -> dict:
         raw = await doc_raw(ids().inp(doc_id, "文档"))
         job = raw.get("processing") or {}
-        if raw.get("active_version_id"):
-            await oj().data("POST", f"/v1/documents/{segment(raw['id'])}/rebuild", json={"recipe": "text-v1"})
-        elif job.get("state") == "failed" and (job.get("recovery") or {}).get("can_retry"):
-            # never published: OJW rebuilds only published versions, its failed first build is retried instead
+        if job.get("state") == "failed" and (job.get("recovery") or {}).get("can_retry"):
             await retry_job(raw, job)
+        elif raw.get("active_version_id"):
+            await oj().data("POST", f"/v1/documents/{segment(raw['id'])}/rebuild", json={"recipe": "text-v1"})
         else:
             raise ProviderError(409, "conflict", "这篇文档还没有处理完成过，OJW-Knora 不能重新处理它；请删除后重新上传")
         raw = await doc_raw(str(raw["id"]))
@@ -842,8 +844,11 @@ def _router() -> APIRouter:
             (str(r["document_id"]), str(r.get("document_version_id")), str(r.get("build_id"))) for r in results
         ))[:HIT_DOCS]
         gate = asyncio.Semaphore(HIT_CONCURRENCY)
+        stored = await asyncio.to_thread(originals().all_meta)
 
         async def one(doc: str, version: str, build: str):
+            if (stored.get(doc, {}).get("size") or 0) > 20 * 1024**2:
+                return (doc, build), None
             async with gate:
                 try:
                     content = await content_of(doc, version, build)

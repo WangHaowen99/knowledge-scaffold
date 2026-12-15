@@ -21,5 +21,5 @@ USER kbgw
 VOLUME /data
 
 EXPOSE 8080
-# h11: DA-java's HttpClient sends "Upgrade: h2c", which httptools rejects (same as kb-service)
+# h11: DA-java's HttpClient sends "Upgrade: h2c", which httptools rejects.
 CMD ["uvicorn", "kb_gateway.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--http", "h11"]

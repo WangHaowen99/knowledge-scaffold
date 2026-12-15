@@ -67,15 +67,10 @@ export interface BackendInfo {
   export_formats?: string[];
 }
 
-/** A knowledge base without gateway annotations comes straight from kb-service, which supports everything. */
 export function has(kb: Pick<KnowledgeBase, 'features'> | null | undefined, feature: string): boolean {
-  return !kb?.features || kb.features.includes(feature);
+  return Boolean(kb?.features?.includes(feature));
 }
 
-/**
- * Strict check for the optional mechanisms of contract section 9: only a backend that says so has them,
- * so kb-service reached directly (no gateway, no feature list) shows none of them.
- */
 export function offers(kb: Pick<KnowledgeBase, 'features'> | null | undefined, feature: string): boolean {
   return Boolean(kb?.features?.includes(feature));
 }
@@ -99,11 +94,6 @@ export const KbScopeContext = createContext<KbScope | null>(null);
 
 export function useKbScope(): KbScope | null {
   return useContext(KbScopeContext);
-}
-
-/** kb-service's own settings shape (sections such as chunking, wiki, retrieval) and its hand-written forms. */
-export function nativeConfig(kb: Pick<KnowledgeBase, 'features'> | null | undefined): boolean {
-  return has(kb, 'config.meta');
 }
 
 // A list that is complete (every backend answered, so its features are known) is kept for a
@@ -142,7 +132,6 @@ export function useBackends(): BackendInfo[] | null {
   useEffect(() => {
     let alive = true;
     listeners.add(setBackends);
-    // a plugin talking to kb-service directly has no backend list: treat it as a single native backend
     loadBackends().catch(() => alive && setBackends((cur) => cur ?? []));
     return () => {
       alive = false;

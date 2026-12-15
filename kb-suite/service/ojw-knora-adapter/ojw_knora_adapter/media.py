@@ -23,11 +23,11 @@ import httpx
 
 from kb_provider_kit import ProviderError
 from kb_provider_kit import mineru as kit
-from kb_service import media_check, media_settings, mineru_settings
-from kb_service.job_control import Defer
-from kb_service.media_settings import MediaService
-from kb_service.parsing import AUDIO_TYPES, MINERU_IMAGE_TYPES, VIDEO_TYPES, ParseError, ParseResult
-from kb_service.parsing import asr_client, mineru_client, video_client
+from kb_provider_kit import media_check, media_settings, mineru_settings
+from kb_provider_kit.job_control import Defer
+from kb_provider_kit.media_settings import MediaService
+from kb_provider_kit.parsing import AUDIO_TYPES, MINERU_IMAGE_TYPES, VIDEO_TYPES, ParseError, ParseResult
+from kb_provider_kit.parsing import asr_client, mineru_client, video_client
 
 from .client import get_settings
 
@@ -81,6 +81,14 @@ class Mineru:
 
     def __init__(self, state_dir: str) -> None:
         self.path = Path(state_dir) / MINERU_FILE
+        self.publish()
+
+    def publish(self) -> None:
+        target = os.getenv("OJW_MINERU_CONFIG")
+        if target:
+            from .resumable import atomic
+
+            atomic(Path(target), self.effective()[0])
 
     def _load(self) -> dict | None:
         try:
@@ -130,6 +138,7 @@ class Mineru:
 
     async def take(self, setting: dict) -> dict:
         self._save(setting)
+        self.publish()
         return await self.view()
 
     async def test(self, url: str) -> dict:

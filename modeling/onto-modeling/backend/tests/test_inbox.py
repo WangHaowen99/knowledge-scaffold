@@ -59,8 +59,12 @@ def idle(manager, project_id: str):
     """会话在 TestClient 的事件循环里跑：轮询等这一轮收尾（不能在别的事件循环里 await）。"""
     def done():
         session = manager.get(project_id)
-        return (session is not None and session.engine is not None and session.state == "idle"
-                and not session.sending and not session.steers and not session.turns_in_flight)
+        if session is None or session.engine is None:
+            return False
+        # 会话先回到 idle，执行记录随后才写完；此时查询待办仍会把节点视为运行中。
+        if session.state != "idle" or session.finishing:
+            return False
+        return not (session.sending or session.steers or session.turns_in_flight)
     return wait(done)
 
 

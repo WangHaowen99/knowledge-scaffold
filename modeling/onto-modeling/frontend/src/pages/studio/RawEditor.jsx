@@ -12,13 +12,13 @@ import CodeEditor from '../../components/cm/CodeEditor.jsx';
 import { enqueueLatestDraftSave } from '../../lib/studioDraftQueue.js';
 import { Button, Chip, Icon, Modal, Note } from '../../ui/index.jsx';
 import { LockBar, copyText } from './parts.jsx';
-import { STALE_DRAFT_TEXT, fmtBytes, hhmm, rawNotices } from './studioModel.js';
+import { STALE_DRAFT_TEXT, fmtBytes, hhmm, planExternalSync, rawNotices } from './studioModel.js';
 import { inheritanceEditing } from './inheritanceEditing.js';
 
 const AUTOSAVE_MS = 2000;
 const WHO = { assistant: '助手', web: '网页', studio: 'Studio', mcp: 'MCP 客户端', autobuild: '自主构建' };
 
-export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
+export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onSaved }) {
   const { api, services } = useApp();
   const { pid } = useProject();
   const [file, setFile] = useState(null);
@@ -31,15 +31,26 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [error, setError] = useState(null);
   const dirty = useRef(false);
+  const localEdits = useRef(false);
   const cancelling = useRef(false);
   const textRef = useRef(text);
   textRef.current = text;
   const saveQueue = useRef(Promise.resolve());
   const baseRef = useRef('');
 
-  const load = useCallback(async (withDraft = true) => {
+  const load = useCallback(async (withDraft = true, { preserveEdits = false, notifySync = false } = {}) => {
     try {
+      await saveQueue.current;
       const [f, d] = await Promise.all([api.fileContent(pid, entry.path), withDraft ? api.studioDraft(pid, entry.id).then((r) => r.draft).catch(() => null) : Promise.resolve(null)]);
+      const sync = preserveEdits
+        ? planExternalSync({ baseRevision: baseRef.current, remoteRevision: f.revision, hasLocalEdits: localEdits.current || dirty.current })
+        : null;
+      if (sync?.action === 'warn') {
+        setConflict({ by: f.last_change?.source, at: f.last_change?.at, version_label: f.last_change?.version_label });
+        return;
+      }
+      if (sync?.action === 'none') return;
+      if (preserveEdits && (localEdits.current || dirty.current)) return;
       // 草稿只在基于文件当前版本时载入（rawNotices 的 restored）；旧版本草稿留着，提示放弃
       const restored = rawNotices(f, d).restored;
       baseRef.current = restored ? d.base_revision || f.revision : f.revision;
@@ -50,11 +61,20 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
       setConflict(null);
       setSaveNote(null);
       dirty.current = false;
+      localEdits.current = !!restored;
+      if (notifySync && sync?.action === 'reload') toast('已同步最新修改', 'refresh');
     } catch (e) {
       setError(e);
     }
   }, [api, pid, entry.path, entry.id]);
   useEffect(() => { load(); }, [load]);
+  // 别处改了这个文件（助手、另一会话）：无本地改动时自动同步，有未保存编辑时保留内容并提示
+  const mountTick = useRef(tick);
+  useEffect(() => {
+    if (tick === mountTick.current) return;
+    mountTick.current = tick;
+    load(false, { preserveEdits: true, notifySync: true });
+  }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const notes = rawNotices(file, draft);
   const changed = conflict;
@@ -86,6 +106,7 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
     try {
       const r = await api.saveFileContent(pid, { path: file.path, content: text, base_revision: baseRef.current });
       baseRef.current = r.revision;
+      localEdits.current = false;
       setSaved(true);
       setDraft(null);
       setFile((f) => ({ ...f, content: text, revision: r.revision }));
@@ -186,7 +207,7 @@ export default function RawEditor({ entry, lockInfo, lock, onBack, onSaved }) {
           className={`fl-ed-cm${readOnly ? ' ro' : ''}`}
           value={text}
           readOnly={readOnly}
-          onChange={(v) => { dirty.current = true; setSaved(false); setText(v); }}
+          onChange={(v) => { dirty.current = true; localEdits.current = true; setSaved(false); setText(v); }}
         />
       </div>
       <Modal

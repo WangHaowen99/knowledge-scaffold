@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { STALE_DRAFT_TEXT, isStaleDraft, openDraft } from '../src/pages/studio/studioModel.js';
+import { STALE_DRAFT_TEXT, isStaleDraft, openDraft, planExternalSync } from '../src/pages/studio/studioModel.js';
 
 const src = (name) => readFileSync(new URL(`../src/pages/studio/${name}`, import.meta.url), 'utf8');
 const editor = src('EntryEditor.jsx');
@@ -33,11 +33,21 @@ test('Studio does not load a draft bound to an obsolete baseline', () => {
 });
 
 test('Studio refreshes reviewed content and re-reads an entry before editing', () => {
-  // 打开编辑器（换条目）就重新读 ST-04；别处改了（workspace.changed，含助手复核合入）且本地没改动时重读
+  // 打开编辑器（换条目）就重新读 ST-04；别处改了（workspace.changed / stream.reset / stream.resumed）时按本地编辑态同步或提醒
   assert.match(editor, /const e = await api\.studioEntry\(pid, id\)/);
   assert.match(table, /env\.type === 'workspace\.changed'/);
   assert.match(table, /<EntryEditor key=\{selectedId\} id=\{selectedId\}[^>]*tick=\{tick\}/);
-  assert.match(editor, /if \(tick && !dirty\.current && !raw\) load\(/);
+  assert.match(editor, /if \(!raw\) load\(\{ keepResult: true, preserveEdits: true, notifySync: true \}\)/);
+  assert.match(editor, /<RawEditor[\s\S]*?tick=\{tick\}/);
+  assert.match(raw, /load\(false, \{ preserveEdits: true, notifySync: true \}\)/);
+  assert.match(raw, /planExternalSync\(\{ baseRevision: baseRef\.current, remoteRevision: f\.revision, hasLocalEdits: localEdits\.current \|\| dirty\.current \}\)/);
   // 图谱页的条目摘要同样随 workspace.changed 重读
   assert.match(page, /env\.type === 'workspace\.changed'/);
+});
+
+test('planExternalSync distinguishes unchanged, clean auto-reload, and dirty conflict warning', () => {
+  assert.deepEqual(planExternalSync({ baseRevision: 'rev1', remoteRevision: 'rev1', hasLocalEdits: false }), { action: 'none' });
+  assert.deepEqual(planExternalSync({ baseRevision: 'rev1', remoteRevision: '', hasLocalEdits: false }), { action: 'none' });
+  assert.deepEqual(planExternalSync({ baseRevision: 'rev1', remoteRevision: 'rev2', hasLocalEdits: false }), { action: 'reload', remoteRevision: 'rev2' });
+  assert.deepEqual(planExternalSync({ baseRevision: 'rev1', remoteRevision: 'rev2', hasLocalEdits: true }), { action: 'warn', remoteRevision: 'rev2' });
 });

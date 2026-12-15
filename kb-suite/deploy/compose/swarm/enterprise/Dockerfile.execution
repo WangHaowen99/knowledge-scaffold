@@ -1,5 +1,13 @@
 # Extend the native enterprise image; upstream repositories remain untouched.
 ARG NATIVE_IMAGE=jiuwenswarm-native/execution:20261209-final
+FROM ${NATIVE_IMAGE} AS pinned
+USER root
+WORKDIR /opt/baseline
+COPY pinned_sources.py .
+COPY patches /opt/baseline/patches
+COPY dependencies /opt/baseline/dependencies
+RUN --mount=type=bind,from=enterprise-sources,target=/archives python pinned_sources.py
+
 FROM ${NATIVE_IMAGE} AS providers
 USER root
 RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system pytest pytest-asyncio
@@ -9,14 +17,32 @@ COPY --from=lf-harness . /opt/src/lf-harness
 RUN uv pip install --system --no-deps /opt/src/da-harness /opt/src/lf-harness
 
 FROM providers AS runtime
-COPY patches /opt/enterprise-patches
+WORKDIR /src
+# Replace the earlier source trees completely. Keep editable package metadata.
+COPY --from=pinned /opt/baseline/patches /opt/enterprise-patches
+COPY --from=pinned /opt/baseline/dependencies /opt/enterprise-dependencies
 COPY normalize_sources.py /opt/normalize_sources.py
-RUN python /opt/normalize_sources.py
-RUN set -e; cd /src/agent-core; for p in /opt/enterprise-patches/agent-core/*.patch; do git apply --check "$p"; git apply "$p"; done
-RUN set -e; cd /src/jiuwenswarm; for p in /opt/enterprise-patches/swarm/*.patch; do git apply --check "$p"; git apply "$p"; done
-RUN set -e; cd /src/agent-gateway; for p in /opt/enterprise-patches/agent-gateway/*.patch; do git apply --check "$p"; git apply "$p"; done
-COPY --from=application-plugins . /opt/enterprise-plugins
+COPY migrate_plugins.py /opt/enterprise-migrate-plugins.py
+COPY --from=application-plugins kb-manager /opt/enterprise-plugins/kb-manager
 COPY --from=swarm-onto-experts deepanalyze /opt/enterprise-experts/deepanalyze
-RUN set -e; python /opt/normalize_sources.py; cd /opt/enterprise-plugins; for p in /opt/enterprise-patches/plugins/*.patch; do git apply --check "$p"; git apply "$p"; done
+RUN --mount=type=bind,from=pinned,source=/pinned,target=/pinned set -eu; \
+    for repo in agent-core jiuwenswarm agent-gateway agent-memory computer-use \
+        agent-runtime/foundation agent-runtime/management agent-protocol/openjiuwen-e2a; do \
+        mv "/src/$repo" "/src/$repo.previous"; \
+        cp -a "/pinned/$repo" "/src/$repo"; \
+        for meta in "/src/$repo.previous/"*.egg-info; do \
+            if [ -d "$meta" ]; then mv "$meta" "/src/$repo/"; fi; \
+        done; \
+        rm -rf "/src/$repo.previous"; \
+    done
+RUN set -eu; python /opt/normalize_sources.py; \
+    for repo in agent-core jiuwenswarm agent-gateway; do \
+        series="$repo"; if [ "$repo" = jiuwenswarm ]; then series=swarm; fi; \
+        cd "/src/$repo"; \
+        for patch in /opt/enterprise-patches/"$series"/*.patch; do git apply -- "$patch"; done; \
+    done; \
+    cd /opt/enterprise-plugins; \
+    for patch in /opt/enterprise-patches/plugins/*.patch; do git apply -- "$patch"; done
+WORKDIR /src/jiuwenswarm
 RUN install -d -m 0750 -o app -g app /src/jiuwenswarm/logs
 USER app

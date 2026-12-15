@@ -1,19 +1,17 @@
-import { ArrowUpRight, ChevronDown, ChevronRight, Crosshair, SlidersHorizontal } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, Crosshair, SlidersHorizontal } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import FileView, { canPreview } from './FileView';
-import { RetrievalSection } from './KbConfigForm';
 import Markdown from './Markdown';
 import SchemaForm, { schemaDefaults } from './SchemaForm';
-import { has, nativeConfig, offers, useKbScope, type JsonSchema } from './backend';
+import { has, offers, useKbScope, type JsonSchema } from './backend';
 import { locate } from './evidence';
 import { releaseFile } from './fileStore';
 import { locatorText, typeTag } from './format';
 import { canLocate, focusView, linesOf, previewKind, textWindow, type Focus } from './preview';
-import { useConfigMeta } from './meta';
 import { rpc } from './rpc';
 import { fileTag, funnelOf, plainSnippet, queryTerms, scoreText, termRanges, traceNote, wikiMeta } from './searchView';
 import { errorText, useToast } from './toast';
-import type { DocumentItem, KnowledgeBase, RetrievalConfig, SearchHit, SearchTrace, WikiPage } from './types';
+import type { DocumentItem, KnowledgeBase, SearchHit, SearchTrace, WikiPage } from './types';
 import { Badge, Button, Empty, Spinner, Switch } from './ui';
 
 const MATCH_LABEL: Record<string, string> = {
@@ -35,9 +33,6 @@ const PREVIEW_MARKS = 150;
 const TERM_HIGHLIGHT = 'kb-search-term';
 const DEFAULT_TOP_K = 8;
 const TOP_K_CHOICES = [5, 8, 10, 20, 30];
-
-/** on the panel itself; every other retrieval setting is under 更多参数 */
-const PANEL_KEYS: (keyof RetrievalConfig)[] = ['rerank_enabled', 'query_expansion', 'vector_threshold', 'keyword_threshold', 'rerank_candidates'];
 
 /** Where to open a hit in the directory: its place in the file and its chunk. */
 export type TreePlace = { focus?: Focus; chunkId?: string };
@@ -388,7 +383,7 @@ function WikiPreview({
 type OptionValues = Record<string, unknown>;
 
 /**
- * The search options another backend declares (contract 9.5), laid out like kb-service's panel: switches
+ * The search options the backend declares (contract 9.5): switches
  * first, then sliders for bounded numbers, choices as segments and groups of switches as chips. A
  * property's description is its tooltip; changed ones are marked.
  */
@@ -407,6 +402,7 @@ function OptionGrid({
   wiki?: { on: boolean; changed: boolean; set: (on: boolean) => void };
 }) {
   const entries = Object.entries(schema.properties ?? {});
+  const mark = (on: boolean) => (on ? 'param-changed' : undefined);
   const changed = (key: string) => JSON.stringify(value[key]) !== JSON.stringify(defaults[key]);
   const set = (key: string, v: unknown) => onChange({ ...value, [key]: v });
   const kind = (prop: JsonSchema) => {
@@ -419,7 +415,6 @@ function OptionGrid({
   };
   const switches = entries.filter(([, prop]) => kind(prop) === 'switch');
   const rest = entries.filter(([, prop]) => kind(prop) !== 'switch');
-  const mark = (on: boolean) => (on ? 'param-changed' : undefined);
   return (
     <div className="param-grid">
       {wiki ? (
@@ -557,7 +552,6 @@ export default function SearchTab({
   onHits?: (hits: SearchHit[] | null) => void;
 }) {
   const notify = useToast();
-  const meta = useConfigMeta(nativeConfig(kb) ? kb.backend?.id ?? '' : null);
   const [topK, setTopK] = useState(DEFAULT_TOP_K);
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [searched, setSearched] = useState('');
@@ -565,47 +559,23 @@ export default function SearchTab({
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{ hit: SearchHit; focus?: Focus; located?: boolean } | null>(null);
   const [showParams, setShowParams] = useState(false);
-  const [showMore, setShowMore] = useState(false);
-  const [overrides, setOverrides] = useState<Partial<RetrievalConfig>>({});
   const [includeWiki, setIncludeWiki] = useState(true);
-  const native = nativeConfig(kb);
-  const baseRetrieval = native ? kb.config.retrieval : undefined;
-  const params = useMemo(() => ({ ...baseRetrieval, ...overrides }) as RetrievalConfig, [baseRetrieval, overrides]);
-  const nativeChanged = Object.keys(overrides).filter(
-    (k) => overrides[k as keyof RetrievalConfig] !== baseRetrieval?.[k as keyof RetrievalConfig],
-  ) as (keyof RetrievalConfig)[];
-  // kb-service without a rerank model: its rerank settings would change nothing
-  const noRerank = native && meta !== null && !meta.models.rerank;
-  const shownParams = noRerank ? { ...params, rerank_enabled: false } : params;
-  const setParams = (v: Partial<RetrievalConfig>) =>
-    setOverrides((cur) => {
-      const next = { ...cur, ...v };
-      if (noRerank) delete next.rerank_enabled;
-      return next;
-    });
-  const changedSet = new Set(nativeChanged);
-  const moreChanged = nativeChanged.filter((k) => !PANEL_KEYS.includes(k)).length;
-  // another backend may declare what its search accepts in ``options`` (contract 9.5)
   const backend = useKbScope()?.backend;
-  const optionsSchema = !native && offers(kb, 'search.options') ? backend?.search_options_schema ?? null : null;
+  const optionsSchema = offers(kb, 'search.options') ? backend?.search_options_schema ?? null : null;
   const optionDefaults = useMemo(() => schemaDefaults(optionsSchema), [optionsSchema]);
   const [optionEdits, setOptionEdits] = useState<Record<string, unknown> | null>(null);
   const optionValues = optionEdits ?? optionDefaults;
   const optionChanged = Object.keys(optionValues).filter(
     (k) => optionValues[k] !== undefined && JSON.stringify(optionValues[k]) !== JSON.stringify(optionDefaults[k]),
   );
-  const changed = optionsSchema ? optionChanged : nativeChanged;
-  const options = optionsSchema
-    ? Object.fromEntries(optionChanged.map((k) => [k, optionValues[k]]))
-    : Object.fromEntries(nativeChanged.map((k) => [k, overrides[k]]));
-  const wikiSwitch = has(kb, 'wiki.read') && (!native || kb.config.wiki.enabled);
+  const options = Object.fromEntries(optionChanged.map((k) => [k, optionValues[k]]));
+  const wikiSwitch = has(kb, 'wiki.read');
   const wikiChanged = wikiSwitch && !includeWiki;
-  const changedCount = changed.length + (wikiChanged ? 1 : 0);
+  const changedCount = optionChanged.length + (wikiChanged ? 1 : 0);
   const terms = useMemo(() => queryTerms(searched), [searched]);
 
   const resetParams = () => {
-    if (optionsSchema) setOptionEdits(null);
-    else setOverrides({});
+    setOptionEdits(null);
     setIncludeWiki(true);
   };
 
@@ -615,7 +585,7 @@ export default function SearchTab({
 
   // every search sends the parameters shown at that moment
   const request = useRef({ topK, includeWiki, options: undefined as Record<string, unknown> | undefined });
-  request.current = { topK, includeWiki, options: changed.length ? options : undefined };
+  request.current = { topK, includeWiki, options: optionChanged.length ? options : undefined };
 
   const withEvidence = offers(kb, 'evidence');
   // the hit's place, via the backend's evidence when it has it; its own text when nothing more is known
@@ -668,7 +638,6 @@ export default function SearchTab({
     void run();
   }, [run, topK]);
 
-  const mark = (on: boolean) => (on ? 'param-changed' : undefined);
 
   return (
     <div className="search-page">
@@ -705,83 +674,13 @@ export default function SearchTab({
               重新检索
             </Button>
           </div>
-          {native ? (
-            <div className="param-native">
-              <div className="param-grid">
-                {wikiSwitch ? (
-                  <div className={mark(wikiChanged)}>
-                    <Switch checked={includeWiki} onChange={setIncludeWiki} label="包含 Wiki 页面" />
-                  </div>
-                ) : (
-                  <span />
-                )}
-                <div className={mark(changedSet.has('rerank_enabled'))}>
-                  <Switch checked={shownParams.rerank_enabled} disabled={noRerank} onChange={(v) => setParams({ rerank_enabled: v })} label="重排" />
-                </div>
-                <div className={mark(changedSet.has('query_expansion'))}>
-                  <Switch checked={shownParams.query_expansion} onChange={(v) => setParams({ query_expansion: v })} label="查询扩展" />
-                </div>
-                <ParamSlider
-                  label="向量阈值"
-                  value={shownParams.vector_threshold}
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  digits={2}
-                  disabled={!shownParams.vector_enabled}
-                  changed={changedSet.has('vector_threshold')}
-                  onChange={(v) => setParams({ vector_threshold: v })}
-                />
-                <ParamSlider
-                  label="关键词阈值"
-                  value={shownParams.keyword_threshold}
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  digits={2}
-                  disabled={!shownParams.keyword_enabled}
-                  changed={changedSet.has('keyword_threshold')}
-                  onChange={(v) => setParams({ keyword_threshold: v })}
-                />
-                <ParamSlider
-                  label="重排候选数"
-                  value={shownParams.rerank_candidates}
-                  min={1}
-                  max={200}
-                  step={1}
-                  digits={0}
-                  disabled={!shownParams.rerank_enabled}
-                  changed={changedSet.has('rerank_candidates')}
-                  onChange={(v) => setParams({ rerank_candidates: v })}
-                />
-              </div>
-              <button type="button" className="param-more-toggle" aria-expanded={showMore} onClick={() => setShowMore(!showMore)}>
-                更多参数
-                {moreChanged ? <span className="param-more-count num">{moreChanged}</span> : null}
-                <ChevronDown size={14} />
-              </button>
-              {showMore ? (
-                <div className="param-more">
-                  <RetrievalSection
-                    value={shownParams}
-                    onChange={setParams}
-                    rerankModel={meta?.models.rerank}
-                    rerankUnavailable={noRerank}
-                    hide={PANEL_KEYS}
-                    changed={changedSet}
-                  />
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <OptionGrid
-              schema={optionsSchema ?? { type: 'object', properties: {} }}
-              value={optionValues}
-              defaults={optionDefaults}
-              onChange={setOptionEdits}
-              wiki={wikiSwitch ? { on: includeWiki, changed: wikiChanged, set: setIncludeWiki } : undefined}
-            />
-          )}
+          <OptionGrid
+            schema={optionsSchema ?? { type: 'object', properties: {} }}
+            value={optionValues}
+            defaults={optionDefaults}
+            onChange={setOptionEdits}
+            wiki={wikiSwitch ? { on: includeWiki, changed: wikiChanged, set: setIncludeWiki } : undefined}
+          />
         </div>
       ) : null}
 

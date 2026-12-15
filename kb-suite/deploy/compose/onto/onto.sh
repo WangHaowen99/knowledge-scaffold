@@ -279,11 +279,11 @@ onto_account() {
 up_onto() {
   require_secrets
   require_trust
-  # the providers, the kb_onto plugin and the expert packages only exist in the development Swarm image
-  case "${SWARM_TAG:-}" in
-    dev|dev-*) ;;
-    *) echo "profile onto needs the development Swarm: SWARM_TAG=dev (./kbsuite.sh build-swarm-dev)" >&2; exit 1 ;;
-  esac
+  # The stock single-container release does not include ontology providers.
+  [ -n "${KBS_COMPAT_SWARM_IMAGE:-}" ] || {
+    echo 'Legacy onto requires an existing KBS_COMPAT_SWARM_IMAGE with ontology providers.' >&2
+    exit 1
+  }
   [ -f "$KEYS" ] || { echo "start the stack first (./kbsuite.sh up): the onto services join it" >&2; exit 1; }
   local svc missing=""
   for svc in "${ONTO_SERVICES[@]}" "${ONTO_UPSTREAM[@]}"; do

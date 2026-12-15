@@ -2,17 +2,15 @@
 # Upstream sources for the kb-suite images, taken straight from their remote repositories:
 # no local clone is needed. Sourced by kbsuite.sh, da/build.sh and lf/build.sh.
 #
-# Each source has a URL, a branch (its latest commit is built) and an optional pinned commit id; set
+# Sources use a URL and branch; some also support a pinned commit. Set
 # them in the environment or in deploy.env (kbsuite.sh reads them from there, then calls source_defaults):
 #
 #   source    URL / branch / pinned commit                              used by
-#   solution  DA_SOLUTION_URL / DA_SOLUTION_BRANCH (common) / DA_SOLUTION_REF   build-da, build-lf, build-dap
+#   solution  DA_SOLUTION_URL / DA_SOLUTION_BRANCH (common), latest head      build-da, build-lf, build-dap
 #   core      DA_CORE_URL / DA_CORE_BRANCH (develop) / DA_CORE_REF             build-da
 #   runtime   DA_RUNTIME_URL / DA_RUNTIME_BRANCH (develop) / DA_RUNTIME_REF    build-da
-#   swarm     SWARM_URL / SWARM_BRANCH (develop) / SWARM_REF                   build-swarm-dev only
+#   Enterprise sources use *_URL and *_BRANCH for lookup; only checked-in BASE files select commits.
 #   ojw       OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) / OJW_KNORA_REF           build-ojw
-#   agent-core  AGENT_CORE_URL / AGENT_CORE_BRANCH (develop) / AGENT_CORE_REF    build-swarm-dev only (default ref:
-#             swarm/patches/agent-core/BASE, the openjiuwen commit Swarm pins)
 #   modeling  KS_URL / KS_MODELING_BRANCH (PR 555) / KS_MODELING_REF           build-onto-upstream (onto-modeling, connector-gateway, knowledge-hub)
 #   ks-auth   KS_URL / KS_AUTH_BRANCH (feat/auth-server-token-exchange) / KS_AUTH_REF   build-onto-upstream (ks-auth)
 #   ks-eval   KS_URL / KS_EVAL_BRANCH (develop) / KS_EVAL_REF                  build-onto-upstream (eval-service)
@@ -30,10 +28,15 @@
 # Fetched commits are kept in bare repositories under KBS_SOURCE_CACHE (default deploy/compose/build/sources),
 # only as deep as needed, and reused by the next build.
 
-SOURCE_SETTINGS=(DA_SOLUTION_URL DA_SOLUTION_BRANCH DA_SOLUTION_REF DA_CORE_URL DA_CORE_BRANCH DA_CORE_REF
-  DA_RUNTIME_URL DA_RUNTIME_BRANCH DA_RUNTIME_REF SWARM_URL SWARM_BRANCH SWARM_REF
+SOURCE_SETTINGS=(DA_SOLUTION_URL DA_SOLUTION_BRANCH DA_CORE_URL DA_CORE_BRANCH DA_CORE_REF
+  DA_RUNTIME_URL DA_RUNTIME_BRANCH DA_RUNTIME_REF SWARM_URL SWARM_BRANCH
   OJW_KNORA_URL OJW_KNORA_BRANCH OJW_KNORA_REF
-  AGENT_CORE_URL AGENT_CORE_BRANCH AGENT_CORE_REF
+  AGENT_CORE_URL AGENT_CORE_BRANCH
+  AGENT_GATEWAY_URL AGENT_GATEWAY_BRANCH
+  AGENT_RUNTIME_URL AGENT_RUNTIME_BRANCH
+  AGENT_PROTOCOL_URL AGENT_PROTOCOL_BRANCH
+  AGENT_MEMORY_URL AGENT_MEMORY_BRANCH
+  COMPUTER_USE_URL COMPUTER_USE_BRANCH
   KS_URL KS_MODELING_BRANCH KS_MODELING_REF KS_AUTH_BRANCH KS_AUTH_REF KS_EVAL_BRANCH KS_EVAL_REF
   KS_CONSUMER_BRANCH KS_CONSUMER_REF
   ONTO_MODELING_SRC ONTO_MODELING_SRC_REF KS_AUTH_SRC KS_AUTH_SRC_REF KS_EVAL_SRC KS_EVAL_SRC_REF
@@ -46,9 +49,14 @@ source_defaults() {
   : "${DA_CORE_URL:=https://gitcode.com/openJiuwen/agent-core-java.git}" "${DA_CORE_BRANCH:=develop}"
   : "${DA_RUNTIME_URL:=https://gitcode.com/openJiuwen/agent-runtime-java.git}" "${DA_RUNTIME_BRANCH:=develop}"
   : "${SWARM_URL:=https://gitcode.com/openJiuwen/jiuwenswarm.git}" "${SWARM_BRANCH:=develop}"
-  : "${OJW_KNORA_URL:=https://gitcode.com/gcw_zLI99QHm/ojw-knora.git}" "${OJW_KNORA_BRANCH:=dev}" "${OJW_KNORA_REF:=}"
+  : "${OJW_KNORA_URL:=https://gitcode.com/rt77789/ojw-knora.git}" "${OJW_KNORA_BRANCH:=dev}" "${OJW_KNORA_REF:=}"
   : "${AGENT_CORE_URL:=https://gitcode.com/openJiuwen/agent-core.git}" "${AGENT_CORE_BRANCH:=develop}"
-  : "${DA_SOLUTION_REF:=}" "${DA_CORE_REF:=}" "${DA_RUNTIME_REF:=}" "${SWARM_REF:=}" "${AGENT_CORE_REF:=}"
+  : "${AGENT_GATEWAY_URL:=https://atomgit.com/openJiuwen/agent-gateway.git}" "${AGENT_GATEWAY_BRANCH:=develop}"
+  : "${AGENT_RUNTIME_URL:=https://atomgit.com/openJiuwen/agent-runtime.git}" "${AGENT_RUNTIME_BRANCH:=develop}"
+  : "${AGENT_PROTOCOL_URL:=https://atomgit.com/openJiuwen/agent-protocol.git}" "${AGENT_PROTOCOL_BRANCH:=develop}"
+  : "${AGENT_MEMORY_URL:=https://atomgit.com/openJiuwen/agent-memory.git}" "${AGENT_MEMORY_BRANCH:=develop}"
+  : "${COMPUTER_USE_URL:=https://atomgit.com/openJiuwen/computer-use.git}" "${COMPUTER_USE_BRANCH:=develop}"
+  : "${DA_CORE_REF:=}" "${DA_RUNTIME_REF:=}"
   : "${KS_URL:=$(git -C "$(dirname "${BASH_SOURCE[0]}")" remote get-url origin 2>/dev/null || true)}"
   : "${KS_MODELING_BRANCH:=feat/develop-onto-modeling-plugin-architecture}" "${KS_MODELING_REF:=}"
   : "${KS_AUTH_BRANCH:=feat/auth-server-token-exchange}" "${KS_AUTH_REF:=}"
@@ -94,9 +102,20 @@ export_source() {
   git -C "$KBS_SOURCE_CACHE/$name.git" archive "$commit" "$@" | tar -x -C "$dest"
 }
 
-# solution_commit: the agent-solution commit to build (DA_SOLUTION_REF, or the branch's latest)
+# A missing or malformed patch base must never select a moving branch.
+patch_baseline() {
+  local file="$1" sha
+  sha="$(tr -d '\r' < "$file")" || return 1
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Expected a full commit SHA in $file" >&2
+    return 1
+  fi
+  printf '%s\n' "$sha"
+}
+
+# Resolve the remote head once per build; the returned SHA identifies that build only.
 solution_commit() {
-  fetch_source solution "$DA_SOLUTION_URL" "$DA_SOLUTION_BRANCH" "${DA_SOLUTION_REF:-}"
+  fetch_source solution "$DA_SOLUTION_URL" "$DA_SOLUTION_BRANCH"
 }
 
 # resolve_source NAME LOCAL_REPO LOCAL_REF URL BRANCH [REF]: print the full commit id to build. With LOCAL_REPO

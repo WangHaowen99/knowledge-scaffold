@@ -19,7 +19,7 @@ import SourceChips, { useKnownMaterials } from './SourceChips.jsx';
 import { KindChip, KindDot, LockBar, askAssistant, useLockCopy } from './parts.jsx';
 import {
   CONFIDENCE_CHIP, STALE_DRAFT_TEXT, anchorChipLabel, commitSummary, fieldErrorMap, fieldTags, formFromEntry, hhmm, kindLabel,
-  openDraft, rejectSummary, resolutionLabel, sourceRefsIn, summarizeFormChanges,
+  openDraft, planExternalSync, rejectSummary, resolutionLabel, sourceRefsIn, summarizeFormChanges,
 } from './studioModel.js';
 
 const AUTOSAVE_MS = 2000;
@@ -184,6 +184,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const [form, setForm] = useState(null);
   const [hasDraft, setHasDraft] = useState(false);
   const [staleDraft, setStaleDraft] = useState(false);
+  const [externalUpdate, setExternalUpdate] = useState(false);
   const [loadedDraftAt, setLoadedDraftAt] = useState(null);
   const [save, setSave] = useState({ kind: 'idle', at: null });
   const [result, setResult] = useState(null);
@@ -201,13 +202,26 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const hasDraftRef = useRef(false);
   const [, setNow] = useState(0);
 
-  const load = useCallback(async ({ keepResult, preserveEdits = false } = {}) => {
+  const load = useCallback(async ({ keepResult, preserveEdits = false, notifySync = false } = {}) => {
     try {
       await saveQueue.current; // 排着的暂存先落地，再读
       const e = await api.studioEntry(pid, id);
+      const prevRevision = baseRef.current;
+      const sync = preserveEdits
+        ? planExternalSync({ baseRevision: prevRevision, remoteRevision: e.revision, hasLocalEdits: localEdits.current || dirty.current })
+        : null;
+      if (sync?.action === 'warn') {
+        setEntry((previous) => ({ ...previous, write_pause: e.write_pause, base_protection: e.base_protection }));
+        setStaleDraft(true);
+        setExternalUpdate(true);
+        return;
+      }
+      if (sync?.action === 'none') {
+        setEntry((previous) => (previous ? { ...previous, write_pause: e.write_pause, base_protection: e.base_protection } : e));
+        return;
+      }
       if (preserveEdits && (localEdits.current || dirty.current)) {
         setEntry((previous) => ({ ...previous, write_pause: e.write_pause, base_protection: e.base_protection }));
-        if (baseRef.current !== e.revision) setStaleDraft(true);
         return;
       }
       setEntry(e);
@@ -217,6 +231,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       setHasDraft(!!d);
       hasDraftRef.current = !!d;
       setStaleDraft(!!stale);
+      setExternalUpdate(false);
       baseRef.current = d?.base_revision || e.revision;
       setLoadedDraftAt(d ? d.updated_at : null);
       setSave({ kind: 'idle', at: d?.updated_at || null });
@@ -224,12 +239,13 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       dirty.current = false;
       localEdits.current = !!d;
       if (!keepResult) setResult(null);
+      if (notifySync && sync?.action === 'reload') toast('已同步最新修改', 'refresh');
     } catch (e) {
       setError(e);
     }
   }, [api, pid, id]);
 
-  useEffect(() => { setEntry(null); setForm(null); setRaw(false); setResult(null); load(); }, [load]);
+  useEffect(() => { setEntry(null); setForm(null); setRaw(false); setResult(null); setExternalUpdate(false); load(); }, [load]);
   // 「草稿已暂存 · N 分钟前」每半分钟走一次
   useEffect(() => { const t = setInterval(() => setNow((n) => n + 1), 30000); return () => clearInterval(t); }, []);
 
@@ -346,8 +362,13 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
     }
   };
 
-  // 别处改了这个条目（助手、MCP）：没有本地改动时重新读
-  useEffect(() => { if (tick && !dirty.current && !raw) load({ keepResult: true, preserveEdits: true }); }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 别处改了这个条目（助手、MCP、另一会话）：无本地改动时自动同步，有未保存编辑时保留表单并提醒
+  const mountTick = useRef(tick);
+  useEffect(() => {
+    if (tick === mountTick.current) return;
+    mountTick.current = tick;
+    if (!raw) load({ keepResult: true, preserveEdits: true, notifySync: true });
+  }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) {
     return <div className="stt-r card"><div className="sd-empty">{errorText(error)}</div></div>;
@@ -390,6 +411,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
             entry={entry}
             lockInfo={lockInfo}
             lock={scope}
+            tick={tick}
             onBack={() => { setRaw(false); load(); }}
             onSaved={() => onChanged?.()}
           />
@@ -412,7 +434,13 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
           ) : null}
           <div className={cx('bd', lockInfo && 'stt-lock')}>
             {baseProtection || updatePaused ? <Note tone="gray" icon="lock" className="mb12"><span id={inheritanceNoteId}>{editState.notice}</span></Note> : null}
-            {staleDraft ? <Note tone="amber" icon="history" className="mb12">{STALE_DRAFT_TEXT}</Note> : null}
+            {externalUpdate ? (
+              <div className="note amber mb12">
+                <Icon name="alert" />
+                <div className="grow">该条目已被助手或其他会话更新，当前表单仍基于旧版本</div>
+                <Button size="xs" kind="primary" onClick={() => setDiscardOpen(true)}>放弃并加载最新</Button>
+              </div>
+            ) : staleDraft ? <Note tone="amber" icon="history" className="mb12">{STALE_DRAFT_TEXT}</Note> : null}
             {hasDraft && entry.draft && !entry.draft.form ? <Note tone="gray" icon="code" className="mb12">这份草稿在原文里，去「编辑原文（高级）」继续</Note> : null}
             <div className="grid2">
               <Field label="名称" req><Inp disabled={updatePaused || baseReadonly} value={form.name} onChange={(e) => change({ name: e.target.value })} /></Field>

@@ -1,0 +1,17 @@
+services:
+  kb-gateway:
+    networks: [default, enterprise]
+    environment:
+      KBGW_TRUST_MODE: required
+      KBGW_TRUST_REQUIRE_QUALIFIED_BINDING: 'true'
+      KBGW_TRUST_JWKS_URL: http://web-server:8780/.well-known/jwks.json
+  da-engine:
+    networks: [default, enterprise]
+  lf-engine:
+    networks: [default, enterprise]
+    environment:
+      LF_REQUIRE_SESSION_ID: 'true'
+networks:
+  enterprise:
+    external: true
+    name: ${KBS_ENTERPRISE_PROJECT:-jiuwenswarm-enterprise}_default

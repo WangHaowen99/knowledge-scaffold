@@ -1479,7 +1479,7 @@ def test_graph_keeps_every_document_entity_link(monkeypatch):
     assert [call[1] for call in fake.calls if call[1].startswith("/kbs/k1/pages/")] == ["/kbs/k1/pages/p-l1"]
 
 
-def test_graph_view_orders_pages_as_kb_service_does():
+def test_graph_view_orders_center_then_neighbours_then_other_pages():
     from da_kb_adapter.mapping import graph_view
 
     # titles in the opposite order of the slugs: ties go by slug

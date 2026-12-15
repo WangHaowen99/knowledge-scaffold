@@ -33,7 +33,10 @@ def archive(version='0.1.1', mapping=None, changes=None, manifest_changes=None):
     out = io.BytesIO()
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for name, value in files.items():
-            z.writestr('ontology_demo/' + name, value)
+            # Fixed synthetic metadata keeps repeated archives byte-identical.
+            info = zipfile.ZipInfo('ontology_demo/' + name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, value)
     return out.getvalue()
 
 
@@ -240,6 +243,49 @@ def userinfo(subject='operator_a'):
     return io.BytesIO(json.dumps({'sub': subject}).encode())
 
 
+@pytest.mark.parametrize('problem', ['numeric_schema', 'document_id', 'unknown_property', 'invalid_source', 'invalid_zip'])
+def test_upload_validation_returns_safe_repair_guidance(api, problem):
+    """Synthetic malformed packages must yield actionable, non-disclosing errors."""
+    client, headers = api
+    value = mapping()
+    source = {'role': 'primary', 'resource': 'table_demo', 'fields': {}}
+    value['objects']['object_demo']['sources'] = [source]
+    manifest_changes = {}
+    if problem == 'numeric_schema':
+        manifest_changes['schema_version'] = 0.1
+    elif problem == 'invalid_source':
+        value['objects']['object_demo']['sources'] = ['synthetic-private-value']
+    else:
+        source['document_id' if problem == 'document_id' else 'synthetic-private-key'] = 'synthetic-private-value'
+    data = archive(mapping=value, manifest_changes=manifest_changes)
+    if problem == 'invalid_zip':
+        data = b'synthetic invalid archive'
+    payload = dict(request_id='request_demo', ontology_id='ontology_demo', change_type='external_import',
+                   version='0.1.1', input_digest=sha(data))
+    with patch('hub.user_auth.urllib.request.OpenerDirector.open', side_effect=lambda *a, **k: userinfo()):
+        assert client.post('/api/package-publish-requests', headers=headers['consumer'], json=payload).status_code == 201
+        response = client.put('/api/package-publish-requests/request_demo/content',
+                              headers={**headers['consumer'], 'X-Package-Digest': sha(data)},
+                              files={'file': ('demo.zip', data)})
+    assert response.status_code == 400
+    error = response.json()
+    assert error['code'] == 'invalid_package'
+    assert error['phase'] == 'validation' and error['retryable'] is False
+    message = error['message']
+    assert 'synthetic-private' not in message
+    assert 'object_demo' not in message and 'table_demo' not in message
+    if problem == 'invalid_zip':
+        assert 'Invalid ZIP archive' in message and 're-export' in message
+    elif problem == 'numeric_schema':
+        assert 'manifest.yaml: schema_version' in message
+        assert 'schema_version: "0.1"' in message and 'Quote' in message
+    else:
+        assert 'mappings/object-data-mappings.json: objects entry #1, sources[0]' in message
+        assert 'role, resource and fields' in message
+        if problem == 'document_id':
+            assert 'Remove document_id' in message
+
+
 def delegated(secret, method, path, delegation_id='mcp-synthetic', ontology_id='ontology_demo',
               subject='operator_a', nonce='synthetic-nonce'):
     import time
@@ -365,7 +411,7 @@ def test_wrong_base_and_overwrite_of_committed_zip_are_rejected(store):
 
 def test_pending_archive_validation_rejects_duplicate_paths_and_mismatched_index(store):
     data = archive(changes={'objects/index.md': '[missing](missing.md)'})
-    with pytest.raises(PackageError, match='structure'):
+    with pytest.raises(PackageError, match='Local Markdown link target is absent'):
         publish(store, data)
     with pytest.raises(PackageError, match='inputs changed'):
         publish(store, archive())

@@ -305,6 +305,14 @@ export function openDraft(draft) {
   return isStaleDraft(draft) ? { active: null, stale: draft } : { active: draft, stale: null };
 }
 
+// 收到 workspace.changed / stream.reset 时，编辑器如何同步远端版本：
+// 远端版本没变则无需动作；没有本地改动直接刷新；已有未保存编辑则保留草稿并提示已更新
+export function planExternalSync({ baseRevision, remoteRevision, hasLocalEdits }) {
+  if (!remoteRevision || remoteRevision === baseRevision) return { action: 'none' };
+  if (hasLocalEdits) return { action: 'warn', remoteRevision };
+  return { action: 'reload', remoteRevision };
+}
+
 // 打开原文时要显示的提示：恢复草稿、旧版本草稿未载入（草稿基于的版本和文件当前版本不一致）、大文件只读
 export function rawNotices(file, draft) {
   if (!file) return { restored: null, stale: null, big: null };

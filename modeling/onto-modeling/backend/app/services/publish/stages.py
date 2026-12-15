@@ -53,6 +53,24 @@ def _research_blocking(root: Path) -> bool:
     )
 
 
+def _pending_validation_reports(root: Path) -> dict | None:
+    """与工作台 /flow（flow/inbox._reports）同口径：reports/ 下仍有未处理 `[ ]` 条目时质量检查不算完成。"""
+    from ..flow.inbox import _reports
+    from ..reports import id_of
+
+    pending = _reports(root)
+    issue_count = sum(item["_extra"]["pending"] for item in pending)
+    if not issue_count:
+        return None
+    rel = pending[0]["_extra"]["path"]
+    return {
+        "report_count": len(pending),
+        "issue_count": issue_count,
+        "report_id": id_of(rel),
+        "path": rel,
+    }
+
+
 def readiness(manager, project_id: str) -> dict:
     """四个必经阶段各自是否完成，与缺的阶段。"""
     root = manager.project_root(project_id)
@@ -62,6 +80,7 @@ def readiness(manager, project_id: str) -> dict:
         from ..dependencies.research import inherited_analysis
 
         inherited_research = inherited_analysis(manager, project_id, root)
+    pending_reports = _pending_validation_reports(root)
     stages = []
     for key, title, rel_paths in PUBLISH_REQUIRED_STAGES:
         finished = _stage_has_visible_file(root, rel_paths)
@@ -69,16 +88,29 @@ def readiness(manager, project_id: str) -> dict:
             finished = True
         if key == "research" and research_blocking:
             finished = False
+        if key == "validate" and pending_reports is not None:
+            finished = False
         stages.append({"key": key, "title": title, "finished": finished})
     missing = [{"key": item["key"], "title": item["title"]} for item in stages if not item["finished"]]
-    return {"ready": not missing, "stages": stages, "missing_stages": missing}
+    result = {"ready": not missing, "stages": stages, "missing_stages": missing}
+    if pending_reports is not None:
+        result["pending_reports"] = pending_reports
+    return result
 
 
-def message(missing: list[dict]) -> str:
+def message(missing: list[dict], pending_reports: dict | None = None) -> str:
+    if pending_reports and [item["key"] for item in missing] == ["validate"]:
+        return (
+            f"有 {pending_reports['report_count']} 份待处理报告"
+            f"（共 {pending_reports['issue_count']} 条问题），质量检查尚未完成"
+        )
     return "建模未完成，请先完成：" + "、".join(item["title"] for item in missing)
 
 
 def ensure(manager, project_id: str) -> None:
     state = readiness(manager, project_id)
     if not state["ready"]:
-        raise WorkspaceError(message(state["missing_stages"]), 409, CODE, {"missing_stages": state["missing_stages"]})
+        details = {"missing_stages": state["missing_stages"]}
+        if state.get("pending_reports"):
+            details["pending_reports"] = state["pending_reports"]
+        raise WorkspaceError(message(state["missing_stages"], state.get("pending_reports")), 409, CODE, details)

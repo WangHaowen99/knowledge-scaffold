@@ -25,7 +25,7 @@ const TASKS = [
 ] as const;
 
 function Rail() {
-  const items = ['任务', '专家', '技能', '扩展', 'RSI', '设置', '更新', '知识库', '本体包', '知识求索'];
+  const items = ['任务', '专家', '技能', '扩展', 'RSI', '设置', '更新', '知识库', '本体包'];
   return (
     <div className="fh-rail">
       <div className="logo" />

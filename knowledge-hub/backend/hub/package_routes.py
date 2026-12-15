@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from .package_contract import DelegationBody, Kind, PackageError, PublishBody, GrantBody
 from .package_store import PackageStore, public
 from .package_queries import PackageQueries
-from .storage import HubError, read_json, digest
+from .storage import ArchiveValidationError, HubError, read_json, digest
 from .user_auth import authenticate, require_direct, validate_targets
 
 
@@ -28,6 +28,8 @@ def create_router(get_store, stream_file):
                 yield PackageStore(store), identity
         except PackageError:
             raise
+        except ArchiveValidationError as exc:
+            raise PackageError('invalid_package', str(exc), exc.status) from exc
         except HubError as exc:
             raise PackageError('package_error', 'Package operation failed', exc.status) from exc
         except (OSError, ValueError, KeyError) as exc:

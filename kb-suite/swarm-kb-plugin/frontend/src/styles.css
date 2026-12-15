@@ -600,8 +600,14 @@ audio.file-media { background: transparent; }
 .mineru-dot-ok { background: var(--color-feedback-success); }
 .mineru-dot-bad { background: var(--color-feedback-danger); }
 .mineru-backend-name { flex: none; color: var(--color-text-primary); }
-.mineru-backend-status { flex: 1; min-width: 0; text-align: right; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mineru-backend-bad { color: var(--color-feedback-danger); }
+.mineru-backend-tag {
+  margin-left: auto; max-width: 72%; min-width: 0; display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: var(--radius-sm); font-size: var(--font-size-xs); line-height: 20px; font-weight: 500;
+}
+.mineru-backend-tag-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mineru-backend-tag-ok { color: var(--color-feedback-success); background: var(--color-feedback-success-subtle); }
+.mineru-backend-tag-off { color: var(--color-text-secondary); background: var(--color-surface-muted); }
+.mineru-backend-tag-bad { color: var(--color-feedback-danger); background: var(--color-feedback-danger-subtle); }
 @media (max-width: 720px) { .mineru-modes { grid-template-columns: minmax(0, 1fr); } }
 .mineru-dot-off { background: var(--color-text-tertiary); }
 /* the parsing-services dialog: the switch at the top left picks the service */
@@ -1240,22 +1246,9 @@ button.wiki-failed-title:hover { color: var(--color-text-link); }
 }
 .seg-item:hover { border-color: var(--color-border-hover); }
 .seg-item-on, .seg-item-on:hover { border-color: var(--color-control-emphasis); box-shadow: inset 0 0 0 1px var(--color-control-emphasis); font-weight: 600; }
-.stepper {
-  display: flex; align-items: center; gap: 2px; height: 36px; padding-right: 6px;
-  border: 1px solid var(--color-border-default); border-radius: var(--radius-md); background: var(--color-surface-card);
-}
-.stepper:focus-within { border-color: var(--color-action-primary); }
-.stepper-input { flex: 1; min-width: 0; height: 100%; padding: 0 10px; border: 0; outline: 0; background: transparent; -moz-appearance: textfield; appearance: textfield; }
-.stepper-input::-webkit-outer-spin-button, .stepper-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-.stepper .icon-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-.stepper .icon-btn:disabled:hover { background: transparent; color: var(--color-text-secondary); }
-
-.create-sections .tabs-pill { margin: 0; }
-.create-sections .tabs-pill .tab { padding: 5px 14px; }
 /* the opened sections make the dialog taller than the page: its body scrolls instead */
 .create-modal { display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
 .create-modal .modal-body { flex: 1; min-height: 0; overflow: auto; }
-.create-modal .create-more { max-height: none; overflow: visible; }
 
 .kb-danger { margin-top: 0; padding: 18px 22px; border-radius: var(--radius-xl); border-color: color-mix(in srgb, var(--color-feedback-danger) 30%, transparent); }
 .kb-danger .section-title { margin-bottom: 8px; }
@@ -1287,3 +1280,26 @@ button.wiki-failed-title:hover { color: var(--color-text-link); }
 .param-choice { display: flex; flex-direction: column; gap: 8px; }
 .param-choice .seg-item { height: 30px; padding: 0 12px; font-size: var(--font-size-sm); }
 .param-choice.param-changed .seg-item-on { border-color: var(--color-feedback-warning); box-shadow: inset 0 0 0 1px var(--color-feedback-warning); }
+
+/* WeKnora deployment-wide model settings and copyable upstream diagnostics. */
+.weknora-model-card {
+  padding: 16px; margin-bottom: 16px; min-width: 0;
+  border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); background: var(--color-surface-card);
+}
+.weknora-model-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.weknora-model-head h4 { margin: 0; font-size: var(--font-size-base); }
+.weknora-model-card > .field-hint { margin: 8px 0 16px; }
+.weknora-model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
+.weknora-model-grid .field { min-width: 0; }
+.weknora-probe-ok {
+  margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-md); font-size: var(--font-size-sm);
+  background: var(--color-feedback-success-subtle); color: var(--color-feedback-success);
+}
+.weknora-probe-ok, .weknora-probe-err, .doc-upstream-error, .summary-fallback-notice {
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; user-select: text;
+}
+.weknora-probe-err > div + div { margin-top: 6px; }
+.summary-fallback-notice { margin: 0 0 12px; }
+@media (max-width: 700px) {
+  .weknora-model-grid { grid-template-columns: minmax(0, 1fr); }
+}

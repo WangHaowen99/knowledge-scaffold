@@ -1,5 +1,7 @@
 # kb-service 设计：管理接口与异步入库（2026-10-26）
 
+> 历史设计。原生 `kb-service` 已下线，部署和使用方式见[当前说明](workswarm-knowledge-retirement.md)。
+
 参照的源码：WeKnora main `97796c6` 的入库链路（`internal/application/service/knowledge_process.go`、`internal/infrastructure/chunker/`、`internal/infrastructure/docparser/`、`migrations/paradedb/00-init-db.sql`、`docreader/`），以及 DA-java `origin/common` e7596b979 的工具契约。
 
 > **v1 实现与本设计的差异（2026-10-26）**

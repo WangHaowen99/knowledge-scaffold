@@ -20,6 +20,10 @@ class HubError(Exception):
         self.status = status
 
 
+class ArchiveValidationError(HubError):
+    """Safe, code-defined archive diagnostics suitable for public responses."""
+
+
 def identifier(value):
     if not re.fullmatch(r'[\w][\w-]{0,127}', value):
         raise HubError('Invalid identifier')
@@ -124,23 +128,30 @@ class Store:
             with zipfile.ZipFile(path) as z:
                 infos = z.infolist()
                 if len(infos) > self.max_members:
-                    raise HubError('Too many archive members', 413)
+                    raise ArchiveValidationError(f'ZIP: too many archive members; limit is {self.max_members}. Remove unnecessary entries.', 413)
                 seen, total = set(), 0
                 all_paths = {unicodedata.normalize('NFC', i.filename.rstrip('/')).casefold(): i.is_dir() for i in infos}
-                for i in infos:
+                for member_number, i in enumerate(infos, 1):
                     name = i.filename.rstrip('/')
                     parts = PurePosixPath(name).parts
                     canonical = unicodedata.normalize('NFC', name).casefold()
-                    if unsafe_member(i, name, parts) or canonical in seen or i.flag_bits & 1:
-                        raise HubError('Unsafe archive member')
+                    location = f'ZIP member #{member_number}'
+                    if unsafe_member(i, name, parts):
+                        raise ArchiveValidationError(location + ': unsafe path or file type; use relative paths of at most 1024 characters and 32 components, without empty, dot or parent components, backslashes or colons. Include only regular files and directories, no symbolic links.')
+                    if canonical in seen:
+                        raise ArchiveValidationError(location + ': duplicate path after Unicode normalization and case folding; rename or remove duplicate entries.')
+                    if i.flag_bits & 1:
+                        raise ArchiveValidationError(location + ': encrypted entry; export an unencrypted ZIP.')
                     seen.add(canonical)
                     total += i.file_size
-                    if i.file_size > self.max_file or total > self.max_expanded:
-                        raise HubError('Expanded archive exceeds limit', 413)
+                    if i.file_size > self.max_file:
+                        raise ArchiveValidationError(location + f': expanded file exceeds {self.max_file} bytes; reduce the file size.', 413)
+                    if total > self.max_expanded:
+                        raise ArchiveValidationError(f'ZIP: expanded archive exceeds {self.max_expanded} bytes; reduce package content.', 413)
                     for n in range(1, len(parts)):
                         parent = unicodedata.normalize('NFC', '/'.join(parts[:n])).casefold()
                         if parent in all_paths and not all_paths[parent]:
-                            raise HubError('Archive path conflict')
+                            raise ArchiveValidationError(location + ': a parent path is also a file; rename the conflicting file or directory.')
                 # Validate CRC without allocating the expanded archive.
                 for i in infos:
                     if not i.is_dir():
@@ -149,7 +160,7 @@ class Store:
                                 pass
                 return infos
         except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
-            raise HubError('Invalid ZIP archive') from exc
+            raise ArchiveValidationError('Invalid ZIP archive: unreadable, corrupt or unsupported compression; re-export a complete ZIP using stored or deflate compression.') from exc
 
     def copy_upload(self, stream, path):
         total = 0
@@ -160,7 +171,7 @@ class Store:
                     break
                 total += len(chunk)
                 if total > self.max_bytes:
-                    raise HubError('Upload exceeds limit', 413)
+                    raise ArchiveValidationError(f'Upload exceeds limit of {self.max_bytes} bytes; reduce the ZIP size.', 413)
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())

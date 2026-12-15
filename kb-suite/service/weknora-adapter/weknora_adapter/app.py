@@ -18,10 +18,11 @@ from kb_provider_kit import (
 from kb_provider_kit import mineru as kit
 from kb_provider_kit import reading, textfiles
 from kb_provider_kit.uploads import UploadStore
-from kb_service import mineru_settings, postprocess
-from kb_service.parsing import MINERU_IMAGE_TYPES
+from kb_provider_kit import mineru_settings
+from kb_provider_kit.identifiers import identifier_terms
+from kb_provider_kit.parsing import MINERU_IMAGE_TYPES
 
-from . import __version__, legacy_images, mapping
+from . import __version__, legacy_images, mapping, models_settings
 from .authz_admin import AdminWeKnora, authz_admin_router
 from .authz_sync.runner import background_sync
 from .chunk_stats import ChunkStats
@@ -38,7 +39,7 @@ FILE_TYPES = ["pdf", "docx", "doc", "txt", "md", "markdown", "xlsx", "xls", "csv
 FEATURES = [
     "kbs.write", "ingest.file", "ingest.text", "ingest.url", "documents.delete", "documents.reprocess",
     "documents.cancel", "documents.file", "wiki.read", "content.structure", "grep", "uploads", "mineru.settings",
-    "folders", "folders.delete", "search.options", "media.settings",
+    "folders", "folders.delete", "search.options", "media.settings", "settings",
 ]
 # WeKnora's largest page_size for knowledge lists
 DOC_PAGE = 1000
@@ -71,7 +72,7 @@ WIKI_SOURCE_LOOKUPS = 20
 WIKI_LINKS_WAIT_S = 3.0
 WIKI_LINKS_LIMIT = 2000
 # WeKnora breaks link-count ties by its own order (familiar pages, page type, update time): this many of
-# its most linked pages are read and ranked again by link count and slug, the order kb-service uses
+# its most linked pages are read and ranked again by link count and slug
 WIKI_GRAPH_POOL = 2000
 
 _client: WeKnora | None = None
@@ -254,6 +255,67 @@ def authorized(request: Request) -> None:
     check_bearer(request, get_settings().adapter_key)
 
 
+def _needs_parse_error(doc: dict) -> bool:
+    error = (doc.get("error_message") or "").strip().lower()
+    return doc.get("parse_status") == "failed" and error in ("", "batch index failed", "文档解析失败")
+
+
+def _error_nodes(value: object):
+    if isinstance(value, list):
+        for child in value:
+            yield from _error_nodes(child)
+    elif isinstance(value, dict):
+        yield value
+        for field in ("stages", "spans", "trace", "children", "last_error"):
+            yield from _error_nodes(value.get(field))
+
+
+def _stage_error(data: object, *, summary: bool) -> str | None:
+    matches = []
+    for node in _error_nodes(data):
+        name = str(node.get("name") or node.get("stage") or "")
+        if summary and "summary" not in name.lower():
+            continue
+        error = node.get("error_message") or node.get("message") or node.get("error")
+        if not isinstance(error, str) or not error.strip():
+            continue
+        if node.get("status", "failed") != "failed" or error.lower() == "batch index failed":
+            continue
+        code = node.get("error_code") or node.get("code") or ""
+        matches.append((str(node.get("finished_at") or ""), f"{code} {error}".strip()))
+    if not matches:
+        return None
+    return models_settings.sanitize_model_error(sorted(matches, key=lambda item: item[0])[-1][1])
+
+
+async def _doc_error_details(doc: dict) -> None:
+    path = f"/knowledge/{segment(ids().inp(doc['id'], '文档'))}"
+    for endpoint in ("stages", "spans"):
+        try:
+            data = await wk().data("GET", f"{path}/{endpoint}", timeout=3.0)
+            if doc.get("summary_status") == "failed" and not doc.get("summary_error"):
+                doc["summary_error"] = _stage_error(data, summary=True)
+            if _needs_parse_error(doc):
+                doc["error_message"] = _stage_error(data, summary=False) or doc.get("error_message")
+        except (ProviderError, TimeoutError, ValueError, TypeError, AttributeError):
+            continue
+        summary_missing = doc.get("summary_status") == "failed" and not doc.get("summary_error")
+        if not summary_missing and not _needs_parse_error(doc):
+            break
+
+
+async def _enrich_doc_errors(docs: list[dict]) -> None:
+    needed = [doc for doc in docs if doc.get("summary_status") == "failed" or _needs_parse_error(doc)][:20]
+    gate = asyncio.Semaphore(8)
+
+    async def enrich(doc: dict) -> None:
+        async with gate:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(_doc_error_details(doc), timeout=6.0)
+
+    await asyncio.gather(*(enrich(doc) for doc in needed))
+
+
 def create_app(
     client: WeKnora | None = None,
     *,
@@ -289,6 +351,11 @@ def create_app(
     app = FastAPI(title="weknora-adapter", version=__version__, lifespan=lifespan)
     install_error_handler(app)
 
+    @app.exception_handler(models_settings.ModelSettingsError)
+    async def model_settings_error(_: Request, exc: models_settings.ModelSettingsError) -> JSONResponse:
+        return JSONResponse({"error": {"code": exc.code, "message": exc.message, **exc.details}},
+                            status_code=exc.status)
+
     @app.get("/healthz")
     async def healthz():
         if isinstance(wk(), TenantWeKnora):
@@ -323,8 +390,31 @@ def _router():
             "features": FEATURES, "file_types": file_types(),
             "limits": {"max_upload_mb": s.max_file_mb, "max_top_k": 50},
             "config_schema": mapping.CONFIG_SCHEMA,
+            "settings_schema": models_settings.SETTINGS_SCHEMA,
             "search_options_schema": mapping.search_options_schema(await _retrieval_defaults()),
         }
+
+    @router.get("/settings")
+    async def get_model_settings() -> dict:
+        return await models_settings.get_settings_view(wk())
+
+    async def _model_settings_body(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise ProviderError(400, "bad_request", "请求体必须是 JSON 对象") from exc
+        if not isinstance(body, dict):
+            raise ProviderError(400, "bad_request", "请求体必须是对象")
+        return body
+
+    @router.put("/settings")
+    async def put_model_settings(request: Request) -> dict:
+        return await models_settings.update_settings(wk(), await _model_settings_body(request))
+
+    @router.post("/settings/test")
+    async def test_model_settings(request: Request) -> dict:
+        body = await _model_settings_body(request)
+        return await models_settings.test_model(wk(), body.get("kind"), body)
 
     # ---- the deployment's MinerU setting (contract 9.9), handed over by kb-gateway ----
 
@@ -361,7 +451,7 @@ def _router():
 
     @router.post("/media/{kind}/test")
     async def test_media(kind: str, request: Request) -> dict:
-        from kb_service import media_settings
+        from kb_provider_kit import media_settings
 
         kind = _kind(kind)
         body = await request.json()
@@ -475,7 +565,9 @@ def _router():
                     d for d in docs if needle in (d["title"] or "").lower() or needle in (d["file_name"] or "").lower()
                 ]
             docs.sort(key=lambda d: str(d.get("created_at") or ""), reverse=True)
-            return {"items": docs[offset : offset + limit], "total": len(docs)}
+            page = docs[offset : offset + limit]
+            await _enrich_doc_errors(page)
+            return {"items": page, "total": len(docs)}
         path = f"/knowledge-bases/{segment(ids().inp(kb_id, '知识库'))}/knowledge"
         statuses: list[str | None] = mapping.upstream_values(mapping.PARSE_STATUS, status) if status else [None]
         if not statuses:
@@ -494,7 +586,9 @@ def _router():
         items, total = await window(
             fetch, statuses, offset, limit, key=lambda k: str(k.get("created_at") or ""), reverse=True
         )
-        return {"items": [_view(k, chunk_stats().doc_count(k)) for k in items], "total": total}
+        views = [_view(k, chunk_stats().doc_count(k)) for k in items]
+        await _enrich_doc_errors(views)
+        return {"items": views, "total": total}
 
     async def _doc(doc_id: str) -> dict:
         raw = await wk().data("GET", f"/knowledge/{segment(ids().inp(doc_id, '文档'))}")
@@ -506,6 +600,7 @@ def _router():
     async def get_doc(doc_id: str, counts: bool = False) -> dict:
         raw = await _doc(doc_id)
         view = _view(raw, chunk_stats().doc_count(raw))
+        await _enrich_doc_errors([view])
         original = await asyncio.to_thread(legacy_images.Originals(get_settings().state_dir).metadata, str(raw["id"]))
         if original:
             view["file_size"] = original["size"]
@@ -856,7 +951,7 @@ def _router():
         results = [r for r in results if not _deletions.contains(str(r.get("knowledge_id") or ""))]
         hits = sorted((mapping.hit_view(r, ids()) for r in results), key=lambda h: -h["score"])
         spans = {ids().out(r.get("id")): (r.get("start_at"), r.get("end_at")) for r in results}
-        terms = postprocess.identifier_terms(query)
+        terms = identifier_terms(query)
         if terms:
             hits = await _with_exact(wanted, terms, hits)
         wiki_kbs = [k for k in wanted if (by_id[k].get("indexing_strategy") or {}).get("wiki_enabled")]
@@ -1151,7 +1246,7 @@ def _router():
         except WikiDisabled:
             raise
         except ProviderError as exc:
-            # WeKnora answers a centre it does not have with a 500; kb-service then shows the overview
+            # WeKnora answers a centre it does not have with a 500; show the overview in that case
             logger.info("wiki graph around %s not read: %s", center, exc)
             return None
 

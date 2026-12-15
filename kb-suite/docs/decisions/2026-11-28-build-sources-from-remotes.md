@@ -1,5 +1,7 @@
 # kb-suite 打包只从远端取源码，只读本仓库和 agent-solution 两个仓
 
+> 历史架构决策。`kb-service` 及专用 DocReader 部署段已失效。当前支持范围见[当前说明](../workswarm-knowledge-retirement.md)。
+
 日期：2026-11-28
 
 ## 背景

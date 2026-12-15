@@ -16,20 +16,16 @@ RUN if [ -n "$APT_MIRROR" ]; then sed -i "s|http://deb.debian.org|$APT_MIRROR|g"
  && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
-# Build with: docker build --build-context provider-kit=<kb-suite>/service/provider-kit \
-#   --build-context kb-service=<kb-suite>/service/kb-service <kb-suite>/service/ojw-knora-adapter
-# From kb-service only kb_service.text_structure is used, so it goes in without dependencies.
+# Build with: docker build --build-context provider-kit=../provider-kit .
 COPY --from=provider-kit . /opt/src/provider-kit
-COPY --from=kb-service pyproject.toml /opt/src/kb-service/pyproject.toml
-COPY --from=kb-service kb_service /opt/src/kb-service/kb_service
-RUN pip install --no-cache-dir --no-deps /opt/src/provider-kit /opt/src/kb-service && rm -rf /opt/src
+RUN pip install --no-cache-dir --no-deps /opt/src/provider-kit && rm -rf /opt/src
 
 COPY pyproject.toml ./
 COPY ojw_knora_adapter ./ojw_knora_adapter
 RUN pip install --no-cache-dir --no-deps .
 
 # which original-file artifact each uploaded document has in OJW; compose mounts a volume here
-RUN mkdir -p /data && chown nobody /data
+RUN mkdir -p /data /ojw-settings && chown nobody /data /ojw-settings
 USER nobody
 VOLUME /data
 EXPOSE 8080

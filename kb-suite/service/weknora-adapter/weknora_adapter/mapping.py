@@ -346,9 +346,10 @@ def doc_view(k: dict, ids: Ids, chunk_count: int | None = None) -> dict:
         "parse_status": PARSE_STATUS.get(k.get("parse_status") or "", "processing"),
         "stage": k.get("parse_status"),
         # a failed fetch names the address it tried
-        "error_message": scrub_network(error) if error and kind == "url" else error,
+        "error_message": scrub_network(error) if error else None,
         "summary": k.get("description") or None,
         "summary_status": k.get("summary_status"),
+        "summary_error": None,
         "chunk_count": chunk_count,
         "l1_chars": None,
         "created_at": k.get("created_at"),
@@ -830,7 +831,7 @@ def _graph_link(edge: object, nodes: dict[str, dict]) -> tuple[str, str] | None:
 def graph_view(overview: dict, ego: dict | None, center: str | None, limit: int) -> dict:
     """Contract wiki graph from WeKnora's overview graph and, with ``center``, its ego graph around the centre.
 
-    Ordered as kb-service orders it: ``center``, then its neighbours, then the other pages, each part
+    Order: ``center``, then its neighbours, then the other pages, each part
     by link count and slug; the first ``limit`` of them, index pages only as the centre. The link count
     is WeKnora's: the distinct pages a page links with either way, over the whole wiki.
     """

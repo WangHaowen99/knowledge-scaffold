@@ -75,6 +75,22 @@ def explicit_severity(content: str) -> str | None:
     return None
 
 
+def _diagram_table_item(line: str) -> tuple[str, str] | None:
+    """解析流程图 deep 模式报告的 `| 问题 | 修复建议 |` 表格数据行，跳过表头与分隔行。"""
+    stripped = line.strip()
+    if not stripped.startswith("|") or "|" not in stripped[1:]:
+        return None
+    cells = [c.strip() for c in stripped.strip("|").split("|")]
+    if len(cells) < 2:
+        return None
+    if all(re.fullmatch(r":?-+:?", c or "-") for c in cells):
+        return None
+    issue, advice = cells[0], cells[1]
+    if not issue or issue == "问题":
+        return None
+    return issue, advice
+
+
 def parse(text: str, *, full_text: bool = False) -> dict:
     """返回 {items: [...], summary} 或 codegen 候选专属结构（自动识别）。"""
     if _is_codegen_report(text):
@@ -84,6 +100,7 @@ def parse(text: str, *, full_text: bool = False) -> dict:
     summary_lines = []
     trace = bool(re.search(r"^#\s+(?:追踪报告|批量追踪汇总|交互模拟报告)", text, re.M))
     schema = bool(re.search(r"^#\s+数据表对照\s*$", text, re.M))
+    diagram = bool(re.search(r"^#\s+流程图结构检查报告\s*$", text, re.M))
     decision = bool(re.search(r"^#\s+.*(?:流程选择|流程确认|核心(?:业务)?流程选择|核心流程确认)", text, re.M))
     review = bool(re.search(r"^#{1,2}\s+.*(?:复核|重检)", text, re.M))
     section = ""
@@ -104,6 +121,21 @@ def parse(text: str, *, full_text: bool = False) -> dict:
                 section = group
             coverage = False
             continue
+        if diagram and section == "结构问题详情" and group != section:
+            row = _diagram_table_item(line)
+            if row is not None:
+                issue, advice = row
+                content = f"{issue}（修复建议：{advice}）" if advice else issue
+                severity = explicit_severity(issue) or ("warning" if WARN_HINT.search(issue) else "error")
+                items.append(
+                    {
+                        "id": len(items) + 1,
+                        "group": group,
+                        "text": content if full_text else content[:500],
+                        "severity": severity,
+                    }
+                )
+                continue
         match = ITEM_RE.match(line)
         if not match:
             if line.strip() and not items and len(summary_lines) < 6:
@@ -111,6 +143,8 @@ def parse(text: str, *, full_text: bool = False) -> dict:
             continue
         content = match.group(1).strip()
         severity = explicit_severity(content)
+        if diagram and section == "无问题的流程图" and severity is None:
+            continue
         if severity is None and not _CHECKBOX.match(content):
             if _RESOLVED_GROUP.match(group):
                 continue
