@@ -1,8 +1,8 @@
 # Enterprise integration build
 
-在单机上开发企业知识权限，请按[官方 Lite 联调说明](lite.md)使用 #732 的七份固定源码。工作台和管理台分别使用回环端口 29012 和 29003。
+在单机上开发企业知识权限，请按[官方 Lite 联调说明](lite.md)使用 !746 的七份执行端源码和独立管理面归档。工作台和管理台分别使用回环端口 29012 和 29003。
 
-启用企业知识权限请按[阶段 2.1 部署和验收](knowledge-authz.md)设置 `knowledge_backends`。执行端与管理端共用 #732 的上游源码基线。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
+启用企业知识权限请按[阶段 2.1 部署和验收](knowledge-authz.md)设置 `knowledge_backends`。Compose 和 Lite 使用同一组 !746 固定版本。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
 
 This build applies enterprise-specific patches to the native enterprise image.
 It does not modify the upstream Swarm or Python agent-core checkout. All new WorkSwarm development targets this enterprise build.
@@ -79,21 +79,32 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 ## 从干净的原生版本构建
 
+参见 [RC2 测试报告](TEST_REPORT_RC2_20261215.md)，了解自动化回归范围、复测命令与待验收场景。
+
 在 knowledge-scaffold 仓根目录运行。需要 Bash、Git、支持 `tarfile` 数据过滤的 Python（3.11.4+）、Node.js 22、npm 和支持命名构建上下文的 Docker Buildx。原生基础镜像提供相容的运行依赖和企业 nginx 配置。
 
-当前稳定组合为 JiuwenSwarm 0.2.10 对应的七个精确提交。执行镜像和用户 Web 共享同一个 Swarm 归档。运行依赖跟随这个版本的 pyproject.toml；只更新分支不会改变构建结果。
+企业版候选组合以 JiuwenSwarm 0.2.10 的完整提交号为准。执行镜像和用户 Web 共享同一个 Swarm 归档。七仓之外另锁独立管理面的源码和镜像。
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | 2ae60efa7 | 后端 9 份、前端 6 份补丁 |
-| agent-core | 388467b6c | Python Core，2 份补丁 |
-| agent-gateway | d9017d009 | 网关，6 份补丁，含模型目录 |
+| jiuwenswarm | a3d90cc41 | 后端 10 份、前端 9 份补丁；切回用户端或打开助手选择器时刷新模板开关 |
+| agent-core | 906bf9ec5 | Python Core，2 份补丁 |
+| agent-gateway | 579242552 | 企业网关，5 份补丁；原生模型目录及内容脱敏 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
-| agent-protocol | 151460040 | openjiuwen-e2a |
+| agent-protocol | 908fe95ee | e2a-python-sdk，安装到基础镜像原有的可编辑导入目录 |
 | agent-memory | 2e7309eed | 记忆库 |
 | computer-use | c0e29a0fa | 电脑操作库 |
+| agent-runtime（管理面） | e723ef740 | manager-web、manager、identity，独立镜像 |
 
-前三仓完整提交号见 `patches/{swarm,agent-core,agent-gateway}/BASE`，另四仓见 `dependencies/<仓库>/BASE`。知识库插件用集成仓源代码，另有 3 份补丁。企业管理服务、身份中心和管理前端是外部部署的独立镜像，不由此脚本重新构建。升级时单独验证它们与该执行镜像的兼容性。
+前三仓完整提交号见 `patches/{swarm,agent-core,agent-gateway}/BASE`，其余见 `dependencies/<角色>/BASE`。知识库插件用集成仓源代码，共用 5 份补丁，Lite 额外使用 1 份。
+
+Swarm 声明的网关 `2fe2096d0` 缺少管理端下发内容脱敏所需的接口。`patches/agent-gateway/SWARM_BASE` 锁定原始声明，`BASE` 锁定实际使用的企业网关。构建仍检查 Swarm 的全部六项声明、企业网关的协议和执行运行时，以及基础镜像的脱敏函数。企业网关的 Core 开发依赖不替换 Swarm 的运行依赖，升级时须联合回归。
+
+`control-plane.tar` 来自另一份 agent-runtime 提交，构建时校验归档，不安装到执行镜像。管理面仍由外部部署。切换前用实际待部署的三个镜像引用做只读核验，镜像标签相同也必须检查镜像 ID。重新构建管理面后需重新验收并更新 `dependencies/control-plane/images.json`：
+
+```bash
+python kb-suite/deploy/compose/swarm/enterprise/verify_control_plane.py --manager "$MANAGER_IMAGE" --identity "$IDENTITY_IMAGE" --manager-web "$MANAGER_WEB_IMAGE"
+```
 
 **日常开发**：在 `kb-suite/deploy/compose` 下运行 `./kbsuite.sh build-enterprise`，生成 `workswarm-enterprise/execution:local` 和 `workswarm-enterprise/user-web:local`。可通过 `ENTERPRISE_TAG` 指定其他标签。该命令只构建，按下方步骤在企业 Compose 中更换镜像。无参数启动会复用已有容器；新构建镜像需要在部署配置中选择对应标签并重建相关服务。
 
@@ -118,7 +129,9 @@ docker buildx build --load -f "$integration/Dockerfile.user-web" \
 
 前端脚本在新目录解压 Swarm 源码包，依次应用后端补丁中的扩展资源和所有前端补丁。单独验证前端时也可用 `--source "$SWARM_SRC"` 替代 `--archives "$archives"`，从本地原生 Git 仓库取得同一个固定提交。后端补丁还提供构建前端资源所需的扩展文件。脚本用 `npm ci` 安装锁定的依赖，再执行生产构建。`--prepare-only` 可只执行基线检出和补丁检查。Dockerfile 使用作为命名上下文传入的 `dist`，因此改动前端补丁后应重新执行前端构建。
 
-打包执行镜像前构建知识库管理页面。插件命名上下文包含 `kb-manager/`。
+打包执行镜像前构建知识库管理页面。插件命名上下文包含 `kb-manager/`。构建和迁移都验证页面入口及其脚本、样式引用。在停止旧服务前，先使用候选镜像执行 `python /opt/enterprise-migrate-plugins.py --check-only`，缺件时重新构建插件。迁移会在各自 profile 下保留旧插件备份；回退时同时恢复镜像及对应插件目录。
+
+执行镜像从固定源码离线重装 E2A，核对模块与安装版本。底座的脱敏实现按版本、模块摘要和跨分片样例验证，变更底座时需复验。启动前自动检查三个管理镜像 ID，启动后再次核对实际容器；任何不匹配均停止后续启动。
 
 ```bash
 (
@@ -146,8 +159,8 @@ docker buildx build --load -f "$integration/Dockerfile.knowledge" \
 
 建议每月集中评估一次上游变化；有紧急修复时提前评估。普通部署沿用 `BASE`，不自动更新补丁。企业管理镜像、Java 引擎和 OJW 等可独立升级，仍需验证它们与固定源码的接口兼容性。
 
-1. 在独立分支选择候选提交，按 Swarm 依赖声明成套更新七份 `BASE`，重新生成源码包。`kbsuite.sh build-dap` 另行拉取 agent-solution 所选分支最新提交，直接使用包含解析取消功能的平台源码，不参与这里的版本锁定。不要直接改已部署的源码目录。
-2. 重新执行上述前端和执行镜像构建。冲突只在集成仓补丁中解决；若上游已提供同等行为，删除重复补丁并保留相应验证。当前稳定版仍需要网关 0005 补丁来处理企业模型目录。
+1. 在独立分支选择候选提交，核对 Swarm 依赖声明、企业网关例外及管理面后成套更新 `BASE` 和镜像锁，重新生成源码包。`kbsuite.sh build-dap` 另行拉取 agent-solution 所选分支最新提交，直接使用包含解析取消功能的平台源码，不参与这里的版本锁定。不要直接改已部署的源码目录。
+2. 重新执行上述前端和执行镜像构建。冲突只在集成仓补丁中解决；若上游已提供同等行为，删除重复补丁并保留相应验证。本版网关自带企业模型目录逻辑，已移除对应的 0005 补丁。
 3. 按以下命令验证执行镜像（需要设置企业版标识，否则团队配额请求会被拒绝）。在测试环境验收实际登录、模型列表、两种引擎问答及知识库选择。将 `BASE` 和配套补丁一起评审。只在验证通过后更换镜像，保留上一版配置和镜像以便回退。
 
 ```bash

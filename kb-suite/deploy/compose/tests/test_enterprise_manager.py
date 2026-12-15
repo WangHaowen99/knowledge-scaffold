@@ -11,7 +11,7 @@ import pytest
 
 
 ENTERPRISE = Path(__file__).resolve().parents[1] / "swarm/enterprise"
-BASE = Path("dependencies/agent-runtime/BASE")
+BASE = Path("dependencies/control-plane/BASE")
 TEMPLATE = Path("docker/jiuwenswarm-ee/manager-web.nginx.conf.template")
 PROXY = Path("patches/manager-web/authz-admin.nginx.conf.template")
 SERIES = (
@@ -31,7 +31,7 @@ def write_archive(root, *, revision=None, fallback=FALLBACK):
         f"{fallback}"
         "}\n"
     )
-    with tarfile.TarFile(root / "agent-runtime.tar", "w", pax_headers={"comment": sha}) as archive:
+    with tarfile.TarFile(root / "control-plane.tar", "w", pax_headers={"comment": sha}) as archive:
         for path, content in (("step", "0\n"), (TEMPLATE.as_posix(), template)):
             item = tarfile.TarInfo(path)
             data = content.encode()
@@ -62,7 +62,7 @@ def prepare(root):
     )
 
 
-def test_manager_series_covers_all_patches_and_shares_runtime_baseline():
+def test_manager_series_covers_all_patches_and_uses_control_plane_baseline():
     patches = ENTERPRISE / "patches"
     series = []
     for component in ("identity-center", "manager-web"):
@@ -96,7 +96,7 @@ def test_rejects_mismatched_source(integration):
     write_archive(integration, revision="0" * 40)
     result = prepare(integration)
     assert result.returncode != 0
-    assert "agent-runtime baseline mismatch" in result.stderr
+    assert "control-plane baseline mismatch" in result.stderr
     assert not (integration / "build context").exists()
 
 

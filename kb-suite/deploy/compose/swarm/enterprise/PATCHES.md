@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-2.1 统一企业部署沿用 #732 的一套上游基线。之前集成 24 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，共 36 份。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，共 36 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -65,6 +65,7 @@
 | `patches/0007-enterprise-frontend-kb-http.patch` | 之前集成 · 保留 | 同源知识页面缺带当前身份的 RPC 通道 | 由宿主提供鉴权请求并随 Agent 更新 | 切换 Agent 后请求使用新范围 | 原生提供同源调用和身份同步 |
 | `patches/0008-enterprise-frontend-knowledge-discovery.patch` | 权限 · 保留 | 聊天未连接时知识库菜单无法加载 | 允许 HTTP 通道就绪后独立发现插件 | 聊天断开时进入知识页，检查连接提示 | 知识页可独立加载且聊天提示正常 |
 | `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
+| `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
 
 ## agent-gateway
 
@@ -76,12 +77,11 @@
 | `patches/agent-gateway/0002-user-expert-crud.patch` | 之前集成 · 保留 | 用户自有专家包缺创建和更新路由 | 补齐两种写操作的路由和参数映射 | 创建、更新自有包，拒绝修改他人包 | 上游提供同等写接口及归属校验 |
 | `patches/agent-gateway/0003-enterprise-task-knowledge.patch` | 之前集成 · 保留 | 任务页无法列库和读写会话选库 | 提供知识库与会话上下文的路由映射 | 列库、保存、回读，跨会话拒绝 | 三条路由可由原生插件注册 |
 | `patches/agent-gateway/0004-enterprise-kb-http.patch` | 之前集成 · 保留 | 知识插件缺企业 HTTP RPC 入口 | 按版本和插件启用状态挂载 RPC | 启用可访问，禁用返回 404 | 原生宿主可按条件挂载插件接口 |
-| `patches/agent-gateway/0005-enterprise-model-catalog.patch` | 之前集成 · 保留 | 直连执行服务时模型列表缺 Manager 模板 ID | 企业版在网关本地解析模型目录 | 直连模式核对模型 ID 和选择结果 | 默认路由返回正确的企业模板 ID |
 | `patches/agent-gateway/0006-reserve-shared-route-ids.patch` | #732 新增 · 保留 | 生命周期操作可误选内部路由 | 单个及批量操作统一拒绝 `shared_user_` 目标 | 删除、归档、恢复拒绝内部编号，真实任务照常处理 | 网关原生保留内部编号，且与执行端规则一致 |
 
 ## Identity Center 和 Manager
 
-三份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/agent-runtime/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。管理组件不单独锁定版本。
+三份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |

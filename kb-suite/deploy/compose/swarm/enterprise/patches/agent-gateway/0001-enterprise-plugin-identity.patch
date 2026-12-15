@@ -38,15 +38,14 @@ index ecb28aa..6f382b2 100644
          # 展示身份（Manager 计算的 agent_name/agent_id/模板 id）随连接保存，
          # 每条消息再写入 metadata.agent_identity 供 AgentServer 落盘。
 diff --git a/agent_gateway/channel_manager/web/web_http_dispatch.py b/agent_gateway/channel_manager/web/web_http_dispatch.py
-index 0dbd1a8..2b731aa 100644
 --- a/agent_gateway/channel_manager/web/web_http_dispatch.py
 +++ b/agent_gateway/channel_manager/web/web_http_dispatch.py
-@@ -310,6 +310,8 @@ async def dispatch_http_request(
+@@ -299,6 +299,8 @@
      )
  
      channel.register_request_outbound(outbound)
 +    if identity.auth_method == AuthMethod.PLATFORM_SESSION and identity.identity_source == "verified":
 +        outbound.enterprise_plugin_scope = dict(identity.scope, user_id=identity.user_id)
      _routing = dict(identity.scope)
- 
-     # P4：会话绑定之后、租户头信任判断之前触发，既能拿到 session 又能回填身份。
+     keycloak_publish = False
+     if method == AUTH_MODE_METHOD:

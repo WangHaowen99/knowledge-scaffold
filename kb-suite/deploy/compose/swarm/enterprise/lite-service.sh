@@ -23,9 +23,13 @@ VENV_GATEWAY_PY="$LITE_PYTHON" VENV_RUNTIME_PY="$LITE_PYTHON"
 MODE=product
 source deploy/jiuwenswarm-ee-lite/lib/process.sh
 source "$ROOT/lib/services.sh"
-init_service_paths
+control="$RUN_DIR/repos/control-plane"
+IDENTITY_CENTER_DIR="$control/applications/manager/identity_center"
+MANAGER_SERVER_DIR="$control/applications/manager/manager_server"
+MANAGER_WEB_DIST="$control/applications/manager/manager_web/dist"
+control_common="$control/foundation:$control/service:$control/management:$RUN_DIR/repos/agent-protocol/openjiuwen-e2a"
 common="$REPO_RUNTIME/foundation:$REPO_RUNTIME/service:$REPO_RUNTIME/management:$RUN_DIR/repos/agent-protocol/openjiuwen-e2a"
-PP_MANAGER="$MANAGER_SERVER_DIR/src:$common:$PP_MANAGER"
+PP_MANAGER="$MANAGER_SERVER_DIR/src:$control/applications/manager:$control_common"
 export MANAGER_LOCAL_DEV=true MANAGER_DEV_OFFLINE=true MANAGER_WEB_IDP_TARGET="$IDENTITY_URL"
 export PYTHONPATH="$REPO_JIUWENCLAW:$REPO_GATEWAY:$common:$RUN_DIR/repos/agent-core:$RUN_DIR/repos/agent-memory:$RUN_DIR/repos/computer-use"
 export JIUWENSWARM_TRUST_MODE=on JIUWENSWARM_TRUST_LOCAL_URL="$USER_BACKEND_URL"
@@ -69,7 +73,7 @@ case "${1:-}" in
     ;;
   identity)
     : "${IDENTITY_ADMIN_PASSWORD:?Set the test administrator password}" "${IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY:?Missing membership key}"
-    export PYTHONPATH="$IDENTITY_CENTER_DIR/src:$common"
+    export PYTHONPATH="$IDENTITY_CENTER_DIR/src:$control_common"
     ;;
   manager|manager_web)
     export PYTHONPATH="$PP_MANAGER"

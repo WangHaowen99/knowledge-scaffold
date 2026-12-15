@@ -4,7 +4,7 @@
 
 | 组件 | 版本与用途 |
 | --- | --- |
-| 七个服务源码包 | 统一读取 `patches/*/BASE` 和 `dependencies/*/BASE`。例如 Runtime 为 `70548ece`，同一份源码提供 Identity、Manager 和 Runtime |
+| 七个执行端源码包和管理面归档 | 统一读取 `patches/*/BASE` 和 `dependencies/*/BASE`。Runtime 为 `70548ece`，Identity 与 Manager 由 `control-plane.tar`（`e723ef740`）提供 |
 | [官方 Lite 工具](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite) | 只取 `702efc3f` 的 `config/env.sh`、`lib/process.sh`、`lib/services.sh` |
 | [补丁台账](PATCHES.md) | 共用 34 份。Lite 另有启动函数适配、知识插件清单两份补丁 |
 
@@ -28,7 +28,7 @@ npm --prefix ../../../../swarm-kb-plugin/frontend run build
 python3 -B prepare_lite.py --archives "$LITE_ROOT/archives" \
   --launcher "$LITE_TAR" --checkout "$LITE_WORK"
 repos="$LITE_WORK/run/repos"
-manager="$repos/agent-runtime/applications/manager/manager_web"
+manager="$repos/control-plane/applications/manager/manager_web"
 web="$repos/jiuwenswarm/jiuwenswarm/channels/web/frontend"
 npm --prefix "$manager" ci
 npm --prefix "$manager" run build

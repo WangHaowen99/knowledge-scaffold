@@ -7,7 +7,7 @@
 **部署材料核对（2026-12-15）**　#732 使用两个 Docker Compose 项目。原生包需要 `deploy/compose.yaml`、`deploy/enterprise.env`、对应的初始化与挂载文件。构建执行端和用户端还需要 `jiuwenswarm-native/execution:20261209-final` 和 `jiuwenswarm-native/user-web:20261209-final` 或已适配的等效镜像。两者是本仓 Dockerfile 的默认输入。本次在公开发布物中未找到同名镜像或配套 Compose 包。
 
 - [官方集群工具](https://atomgit.com/openJiuwen/agent-runtime/tree/70548ece15a0080da705237ae5900883678f1940/deploy/jiuwenswarm-ee)使用 Kubernetes 或 OpenShift 模板，按服务引用镜像。[快速上手](https://atomgit.com/openJiuwen/agent-runtime/blob/70548ece15a0080da705237ae5900883678f1940/docs/jiuwenswarm-ee/zh/快速开始/快速上手.md) 的示例包是 0.0.12g。
-- [官方单机 Lite 工具](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite) 提供服务启动函数。[单机联调说明](lite.md)记录了如何与 #732 的七份固定源码、知识插件、Manager 和 DA 配合使用。已验证单机知识权限链路，原生 Compose 部署需要单独验收。
+- [官方单机 Lite 工具](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite) 提供服务启动函数。[单机联调说明](lite.md)记录了如何与 !746 联合基线、知识插件、Manager 和 DA 配合使用。已验证单机知识权限链路，原生 Compose 部署需要单独验收。
 
 在 `kb-suite/deploy/compose` 下操作。准备 [#732 的原生部署包、企业账号和模型配置](README.md)，使用支持 `configs.content`、`!reset` 和 `up --wait` 的 Docker Compose。原生包需提供执行镜像依赖和已经初始化的企业数据库、管理端及用户端发布端口。模型地址和凭据由仓库外的 `secrets.env` 提供。初次启用请用独立项目、空授权卷及合成数据。在已有部署启用前先备份数据库、记录原镜像和配置。不要同时启动占用相同项目或端口的两套环境。
 
@@ -18,7 +18,7 @@
 ```
 
 2. 可选值为 `["dap"]`、`["ojw"]`、`["dap","ojw"]`。双后端优先 DA，OJW 保持只读。启用后不拉起 WeKnora，无需其环境文件。旧部署未设置该字段且没有 `enterprise-authz.env` 时保留 #732 原行为。空数组、未知后端或只有权限凭据而缺少后端选择会停止启动。
-3. 运行以下命令。初始化只补齐缺项，服务密钥保存在仓库外，禁止提交。已有数据库沿用其原密码。使用预构建镜像时检查标签与实际基线一致。
+3. 运行以下命令。初始化只补齐缺项，服务密钥保存在仓库外，禁止提交。已有数据库沿用其原密码。按 [RC2 镜像核验说明](README.md) 先验收带权限补丁的三个管理镜像并更新部署副本的 `dependencies/control-plane/images.json`。原生镜像的 ID 不能用于已打补丁的镜像。启动脚本会在启动前和启动后分别核验本机镜像与实际容器，发现不一致就停止。
 
 ```bash
 ./kbsuite.sh bootstrap-enterprise-authz
@@ -26,7 +26,7 @@
 ./kbsuite.sh status
 ```
 
-4. `up` 自动计划缺失的标准镜像。修改源码或补丁后主动运行 `./kbsuite.sh build-enterprise-authz` 重建 Identity、Manager、权限服务和网关，运行 `./kbsuite.sh build-enterprise-plugins` 重建执行端、知识插件和用户端，然后再执行 `up`。两项构建都使用 [同一个 agent-runtime BASE](dependencies/agent-runtime/BASE)。管理镜像使用上游 Dockerfile 和 [管理补丁装配脚本](prepare_manager.py)。镜像默认使用独立的 `knowledge` 标签。自定义标签请提前构建。原生包若挂载自己的 Manager Nginx 模板，请确保已合入[同源配置](patches/manager-web/README.md)。
+4. `up` 自动计划缺失的标准镜像。修改源码或补丁后主动运行 `./kbsuite.sh build-enterprise-authz` 重建 Identity、Manager、权限服务和网关，运行 `./kbsuite.sh build-enterprise-plugins` 重建执行端、知识插件和用户端，然后再执行 `up`。两项构建都沿用 !746 的固定版本。管理面使用 [control-plane](dependencies/control-plane/BASE)，执行端使用 [agent-runtime](dependencies/agent-runtime/BASE)。管理镜像使用上游 Dockerfile 和 [管理补丁装配脚本](prepare_manager.py)。镜像默认使用独立的 `knowledge` 标签。自定义标签请提前构建。原生包若挂载自己的 Manager Nginx 模板，请确保已合入[同源配置](patches/manager-web/README.md)。
 5. 启动过程先检查两个项目的网络、挂载和密钥，再启动身份服务、权限数据库、迁移、OpenFGA、授权服务和管理页。首次启动 DA 会初始化表、模型、自动处理和中文检索。已有模型的数据库保留原配置。网关在 `enforce` 模式下启动，使用独立网关状态卷。切换后端前先按旧配置运行 `./kbsuite.sh stop`，再修改选择并启动，避免遗留运行中的后端。停止不会删除卷。
 6. 在 Manager 检查「知识权限管理」和角色分配，在 Swarm 核对组织切换、授权、检索和下载，按下文的步骤复验。回退时先停止本次部署，恢复升级前匹配的镜像、配置与卷。升级前没有归属登记的库仍需人工确认。请勿把旧数据库直接当作新的授权数据源。
 

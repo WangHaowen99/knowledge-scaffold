@@ -16,15 +16,23 @@ PATCHES = ROOT / "patches"
 DEPENDENCIES = ("agent-runtime", "agent-protocol", "agent-memory", "computer-use")
 
 
-def baseline(name: str) -> str:
-    if name in DEPENDENCIES:
-        path = ROOT / "dependencies" / name / "BASE"
-    else:
-        path = PATCHES / SERIES[name] / "BASE"
+def read_revision(path: Path) -> str:
     sha = path.read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError(f"Expected a full commit SHA in {path}")
     return sha
+
+
+def baseline(name: str) -> str:
+    if name in DEPENDENCIES or name == "control-plane":
+        return read_revision(ROOT / "dependencies" / name / "BASE")
+    return read_revision(PATCHES / SERIES[name] / "BASE")
+
+
+def swarm_revision(name: str) -> str:
+    if name == "agent-gateway":
+        return read_revision(PATCHES / name / "SWARM_BASE")
+    return baseline(name)
 
 
 def checked_members(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
@@ -69,12 +77,21 @@ def validate_dependencies(source: Path) -> None:
     manifest = (source / "pyproject.toml").read_text(encoding="utf-8")
     for name in ("agent-core", "agent-gateway", *DEPENDENCIES):
         revisions = set(re.findall(rf"/{re.escape(name)}\.git@([0-9a-f]{{40}})\b", manifest))
-        if revisions != {baseline(name)}:
+        if revisions != {swarm_revision(name)}:
             raise ValueError(f"{name} baseline does not match the pinned Swarm pyproject.toml")
+
+
+def validate_gateway(source: Path) -> None:
+    manifest = (source / "pyproject.toml").read_text(encoding="utf-8")
+    for name in ("agent-protocol", "agent-runtime"):
+        revisions = set(re.findall(rf"/{name}\.git@([0-9a-f]{{40}})\b", manifest))
+        if revisions != {baseline(name)}:
+            raise ValueError(f"Enterprise Gateway must share {name} with Swarm")
 
 
 if __name__ == "__main__":
     LOG.addHandler(logging.StreamHandler())
-    for repository in (*SERIES, *DEPENDENCIES):
+    for repository in (*SERIES, *DEPENDENCIES, "control-plane"):
         extract_source(Path("/archives"), repository, Path("/pinned") / repository)
     validate_dependencies(Path("/pinned/jiuwenswarm"))
+    validate_gateway(Path("/pinned/agent-gateway"))

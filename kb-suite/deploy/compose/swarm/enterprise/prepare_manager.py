@@ -40,7 +40,7 @@ def prepare_manager(archives: Path, checkout: Path) -> None:
     with tempfile.TemporaryDirectory(dir=checkout.parent) as staging:
         root = Path(staging)
         source = root / "agent-runtime"
-        extract_source(archives, "agent-runtime", source)
+        extract_source(archives, "control-plane", source)
         # Isolate git apply from any parent worktree and keep .git out of the build context.
         run(git, "init", "--quiet", cwd=root)  # NOSONAR(S4721) Resolved Git, private temporary directory
         for patch in PATCH_SERIES:

@@ -131,13 +131,30 @@ def test_knowledge_deployment(settings, names, monkeypatch):
     ready = MagicMock()
     monkeypatch.setattr(start, "wait_http", ready)
     monkeypatch.setattr(start, "missing_builds", lambda *args: [])
+    local = MagicMock()
+    running = MagicMock()
+    monkeypatch.setattr(start.verify_control_plane, "verify_local_images", local)
+    monkeypatch.setattr(start.verify_control_plane, "verify", running)
     start.start(app, kb, selected=names)
+    controls = ("identity", "manager", "manager-web")
+    local.assert_called_once_with({key: platform["services"][key]["image"] for key in controls})
+    running.assert_called_once()
     assert ready.call_args.kwargs == {"authorized": True}
     stages = [cmd[-1] for cmd in calls if "up" in cmd or "run" in cmd]
     assert stages.index("authz-postgres") < stages.index("authz-migrate") < stages.index("authz-admin")
     assert stages.index("authz-admin") < stages.index("manager-web") < stages.index("user-web")
     assert any("bootstrap-deepanalyze.sh" in cmd[-1] for cmd in calls) == ("dap" in names)
     assert all("--no-recreate" not in cmd for cmd in calls if "up" in cmd)
+    calls.clear()
+    running.side_effect = ValueError("stale control plane")
+    with pytest.raises(ValueError, match="stale control plane"):
+        start.start(app, kb, selected=names)
+    assert not any("user-web" in cmd for cmd in calls if "up" in cmd)
+    calls.clear()
+    local.side_effect = ValueError("unqualified image")
+    with pytest.raises(ValueError, match="unqualified image"):
+        start.start(app, kb, selected=names)
+    assert not any("up" in cmd for cmd in calls)
     services["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] = "off"
     with pytest.raises(ValueError, match="Inconsistent"):
         start.check_authorization(platform, knowledge, names)

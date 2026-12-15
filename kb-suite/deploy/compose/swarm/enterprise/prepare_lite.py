@@ -10,6 +10,7 @@ from enterprise_cli import executable, run
 from normalize_sources import normalize
 from pinned_sources import (
     DEPENDENCIES, MAX_ARCHIVE_BYTES, PATCHES, SERIES, checked_members, extract_source, validate_dependencies,
+    validate_gateway,
 )
 from prepare_manager import prepare_manager
 
@@ -50,10 +51,9 @@ def stage_services(archives: Path, repos: Path) -> None:
     if not (kb_plugin / "frontend/dist/index.html").is_file():
         raise FileNotFoundError("Build swarm-kb-plugin/frontend before preparing Lite")
     for name in (*SERIES, *DEPENDENCIES):
-        if name == "agent-runtime":
-            prepare_manager(archives, repos / name)
-        else:
-            extract_source(archives, name, repos / name)
+        extract_source(archives, name, repos / name)
+    prepare_manager(archives, repos / "control-plane")
+    validate_gateway(repos / "agent-gateway")
     validate_dependencies(repos / "jiuwenswarm")
     plugins = repos / "plugins"
     shutil.copytree(kb_plugin, plugins / "kb-manager", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))

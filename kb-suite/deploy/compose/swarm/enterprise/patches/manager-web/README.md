@@ -4,7 +4,7 @@
 
 ## 准备管理端源码
 
-Identity、Manager Server、Manager Web 共用 #732 执行端的 [agent-runtime 基线](../../dependencies/agent-runtime/BASE)。在集成仓库根目录用 `prepare_sources.sh` 已导出的归档目录作为 `ARCHIVES`，其中须有原始 Git 归档 `agent-runtime.tar`。以下命令只准备构建上下文。
+Identity、Manager Server、Manager Web 共用 !746 的 [管理面基线](../../dependencies/control-plane/BASE)。在集成仓库根目录用 `prepare_sources.sh` 已导出的归档目录作为 `ARCHIVES`，其中须有原始 Git 归档 `control-plane.tar`。以下命令只准备构建上下文。
 
 ```sh
 set -eu
