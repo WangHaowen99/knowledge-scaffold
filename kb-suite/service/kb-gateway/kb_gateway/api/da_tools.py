@@ -24,13 +24,13 @@ from typing import Any, Awaitable, Callable
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from .. import __version__, notes, ops
+from .. import __version__, da_documents, notes, ops
 from ..auth import CAP_REPROCESS, CAP_RETRIEVE, AuthError, Principal, narrow, parse_scope_header
-from ..authz import RETRIEVE, VIEW, WRITE, AuthzNotFound
+from ..authz import RETRIEVE, UPDATE, VIEW, WRITE, AuthzNotFound
 from ..config import get_settings
 from ..deps import caller, registry
 from ..registry import Backend, UpstreamError
-from ..request_context import DaRoute
+from ..request_context import DaRoute, record_tool_failure
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/tools", route_class=DaRoute)
@@ -71,6 +71,8 @@ def _narrow(scope: list[str], requested: list[str] | None) -> tuple[list[str], s
     if not requested:
         return scope, None
     allowed = [kb for kb in requested if kb in scope]
+    if not allowed:
+        record_tool_failure(403)
     dropped = [kb for kb in requested if kb not in scope]
     return allowed, (f"已忽略会话范围外的知识库: {', '.join(dropped)}" if dropped else None)
 
@@ -145,7 +147,7 @@ async def _native(backend: Backend, request: Request, scope: list[str], body: di
 
 
 def _native_ok(backend: Backend) -> bool:
-    return backend.healthy and backend.has("tools.da")
+    return not backend.enterprise and backend.healthy and backend.has("tools.da")
 
 
 def _with_down_kbs(result: Any, scope: list[str], missed: list[dict] | None = None) -> Any:
@@ -170,6 +172,7 @@ def _with_down_kbs(result: Any, scope: list[str], missed: list[dict] | None = No
 def _tool_error(exc: UpstreamError, what: str, kb_ids: list[str] | None = None) -> dict:
     """A tool result for a call the backend did not answer: unavailable (which is not "not found"), or why it failed."""
 
+    record_tool_failure(exc.status)
     backend = registry().by_id.get(exc.backend)
     label = backend.config.label if backend else "知识后端"
     if notes.is_down(exc):
@@ -213,6 +216,7 @@ async def _doc_in_scope(scope: list[str], doc_id: str, principal: Principal | No
     await ops.require_end_user(principal, registry().route(doc_id), VIEW)
     doc = await ops.get_document(registry(), doc_id)
     if doc is None or doc.get("kb_id") not in scope:
+        record_tool_failure(404)
         return None
     await ops.require_document(registry(), principal, doc_id, document=doc)
     return doc
@@ -349,6 +353,7 @@ async def kb_search(request: Request) -> Response:
         return JSONResponse({"results": [], "total": 0, "message": warning or "所选知识库都不在会话范围内"})
     groups = await ops.retrieval_groups(registry(), kb_ids, principal)
     if not groups:
+        record_tool_failure(403)
         return JSONResponse({"results": [], "total": 0, **({"message": warning} if warning else {})})
     policy = ops.authorization(principal)
     if policy is not None and policy.enforcing:
@@ -370,6 +375,8 @@ async def kb_search(request: Request) -> Response:
                 raise
             return JSONResponse(_with_down_kbs([], scope, [notes.exc_ref(registry(), kb, exc) for kb in ids]))
     top_k = int(body.get("topK") or 20)
+    if any(backend.enterprise_da for backend, _ in groups):
+        top_k = max(1, min(top_k, ops.SEARCH_MAX_TOP_K))
     outcomes = await asyncio.gather(
         *(_search_group(b, request, scope, ids, body, principal) for b, ids in groups), return_exceptions=True
     )
@@ -386,6 +393,8 @@ async def kb_search(request: Request) -> Response:
             lists.append((hits, native))
             said.extend(f"{backend.config.label}：{w}" if len(groups) > 1 else w for w in outcome[1])
     kept = {id(hit) for _, hit in await ops.filter_hits(registry(), principal, groups, review)}
+    if not lists and missed:
+        record_tool_failure(502)
     removed = {id(hit) for _, hit in review} - kept
     results = ops.rrf_merge([hits if native else [_result(hit) for hit in hits
                              if id(hit) not in removed] for hits, native in lists], top_k) if lists else []
@@ -406,15 +415,27 @@ def _da_anchors(win: dict) -> list[dict]:
 
 
 async def _expand_batch(scope: list[str], doc_ids: list[str], principal: Principal) -> dict:
+    targets = doc_ids[:20]
+    visible = await ops.readable_da_documents(registry(), principal, targets)
+
     async def one(doc_id: str) -> dict:
         try:
-            return await _expand_outline(scope, doc_id, principal)
+            if registry().route(doc_id).enterprise_da:
+                doc = visible.get(doc_id)
+            else:
+                doc = await _doc_in_scope(scope, doc_id, principal)
+            if doc is None:
+                raise AuthzNotFound()
+            return await _expand_outline(doc_id, doc, principal)
+        except AuthzNotFound:
+            record_tool_failure(404)
+            return {"docId": doc_id, "error": "文档不存在或不在会话范围内"}
         except UpstreamError as exc:
             if notes.reportable(exc):
                 return {"docId": doc_id, **_tool_error(exc, f"文档 {doc_id} ")}
             return {"docId": doc_id, "error": exc.message}
 
-    results = await asyncio.gather(*(one(d) for d in doc_ids[:20]))
+    results = await asyncio.gather(*(one(d) for d in targets))
     return {"mode": "batch", "totalDocs": len(doc_ids), "results": list(results)}
 
 
@@ -425,10 +446,7 @@ def _annotate_revision(principal, doc, entry):
     return entry
 
 
-async def _expand_outline(scope: list[str], doc_id: str, principal: Principal) -> dict:
-    doc = await _doc_in_scope(scope, doc_id, principal)
-    if doc is None:
-        return {"docId": doc_id, "error": "文档不存在或不在会话范围内"}
+async def _expand_outline(doc_id: str, doc: dict, principal: Principal) -> dict:
     win = await ops.structure(registry(), doc_id, limit=0)
     out = {
         "docId": doc_id, "filename": doc.get("file_name"), "title": doc.get("title"), "level": "L1",
@@ -560,6 +578,7 @@ async def _grep_notes(result: Any, scope: list[str], max_lines: int, max_results
 def _grep_failed(pattern: str, scope: list[str], kb_ids: list[str], exc: UpstreamError) -> dict:
     """No backend answered the grep: a refused pattern, or the knowledge bases that were not searched and why."""
 
+    record_tool_failure(exc.status)
     if exc.code in notes.PATTERN_CODES:
         return _pattern_error(pattern, exc)
     if not notes.reportable(exc):
@@ -642,6 +661,7 @@ def _file_type_label(ext: str) -> str:
 async def _wiki_page(scope: list[str], page_id: str, principal: Principal) -> dict:
     parsed = _split_wiki_id(page_id)
     if parsed is None or parsed[0] not in scope:
+        record_tool_failure(404)
         return {"error": f"Page not found: {page_id}"}
     kb_id, slug = parsed
     backend = registry().route(kb_id)
@@ -713,8 +733,8 @@ def _categories(docs: list[dict]) -> list[dict]:
     return list(categories.values())
 
 
-async def _kb_pages(kb_id: str, page_type: str | None) -> dict:
-    docs = await ops.list_documents(registry(), kb_id)
+async def _kb_pages(kb_id: str, page_type: str | None, principal: Principal) -> dict:
+    docs = await ops.list_documents(registry(), kb_id, principal=principal)
     pages: list[dict[str, Any]] = []
     for d in docs:
         if d.get("parse_status") != "completed":
@@ -727,7 +747,8 @@ async def _kb_pages(kb_id: str, page_type: str | None) -> dict:
                 pages.append({"id": f"{d['id']}:{level}", "docId": d["id"], "pageType": ptype, "title": d.get("title"),
                               "tokenCount": tokens})
     backend = registry().route(kb_id)
-    if (not page_type or page_type in WIKI_DA_TYPES) and backend.has("wiki.read"):
+    include_wiki = not page_type or page_type in WIKI_DA_TYPES
+    if include_wiki and backend.has("wiki.read") and not await da_documents.restricted(backend, principal, kb_id):
         data = await backend.json("GET", f"/v1/kbs/{kb_id}/wiki/pages", params={"limit": 1000})
         for row in (data or {}).get("items", []):
             ptype = WIKI_PAGE_TYPES.get(row.get("page_type") or "", "overview")
@@ -789,6 +810,7 @@ async def _browse(request: Request, scope: list[str], body: dict, principal: Pri
     if not kb_id:
         return JSONResponse({"error": "需要 kbId 或 pageId"})
     if kb_id not in scope:
+        record_tool_failure(403)
         return JSONResponse({"error": f"知识库不在会话范围内: {kb_id}"})
     owner = registry().route(kb_id)
     await ops.require_kb(registry(), principal, kb_id, VIEW)
@@ -799,9 +821,9 @@ async def _browse(request: Request, scope: list[str], body: dict, principal: Pri
 
         return await _native(owner, request, scope, body, annotate=down_note)
     if body.get("listDocuments"):
-        result = _documents_view(kb_id, await ops.list_documents(registry(), kb_id))
+        result = _documents_view(kb_id, await ops.list_documents(registry(), kb_id, principal=principal))
     else:
-        result = await _kb_pages(kb_id, body.get("pageType"))
+        result = await _kb_pages(kb_id, body.get("pageType"), principal)
     _with_down_kbs(result, scope)
     return JSONResponse(result)
 
@@ -832,14 +854,15 @@ async def reprocess_document(request: Request) -> Response:
     body = await request.json()
     doc_id = str(body.get("docId") or "")
     backend = registry().route(doc_id)
-    await ops.require_end_user(principal, backend, WRITE)
+    action = UPDATE if backend.enterprise_da else WRITE
+    await ops.require_end_user(principal, backend, action)
     # checked before forwarding: a readonly backend keeps tools.da but loses documents.reprocess
     if not backend.has("documents.reprocess"):
         return JSONResponse({"error": f"{backend.config.label} 不支持重新处理文档"})
     document = None
     if ops.protected(principal, backend):
         document = await ops.write_target(backend, f"/v1/documents/{doc_id}")
-        await ops.require_document(registry(), principal, doc_id, WRITE, document=document)
+        await ops.require_document(registry(), principal, doc_id, action, document=document)
     note = _processor_note(backend, body)
     if _native_ok(backend):
 

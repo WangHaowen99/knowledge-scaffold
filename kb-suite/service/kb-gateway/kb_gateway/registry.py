@@ -6,13 +6,14 @@ import asyncio
 import copy
 import logging
 from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from typing import Any
 
 import httpx
 
-from .config import BackendConfig, get_settings
+from .config import BackendConfig, ConfigError, get_settings
+from .request_context import enterprise_request, request_id
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,7 @@ class Backend:
     healthy: bool = False
     last_error: str | None = None
     answered: bool = False
+    enterprise: bool = False
     # names of its knowledge bases as last listed: lets a tool result name them while the backend is down
     kb_names: dict[str, str] = field(default_factory=dict)
     _list_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
@@ -62,6 +64,9 @@ class Backend:
 
     async def knowledge_bases(self) -> list[dict]:
         """Share only provider metadata. The caller applies its own access policy on every read."""
+        if self.enterprise:
+            data = await self.json("GET", "/v1/kbs", timeout=get_settings().search_timeout_s)
+            return [item for item in data["items"] if isinstance(item.get("id"), str) and self.owns(item["id"])]
         async with self._list_lock:
             if self._listed is not None and self._listed[0] > monotonic():
                 return copy.deepcopy(self._listed[1])
@@ -79,12 +84,20 @@ class Backend:
         return self.config.id
 
     @property
+    def enterprise_da(self) -> bool:
+        return self.enterprise and self.id == "dap"
+
+    @property
     def type(self) -> str:
         return str((self.capabilities.get("provider") or {}).get("type") or "unknown")
 
     @property
     def features(self) -> frozenset[str]:
         declared = frozenset(self.capabilities.get("features") or ())
+        if self.enterprise:
+            declared = declared - {"settings", "media.settings", "mineru.settings", "tools.da"}
+            if self.id == "ojw":
+                declared = declared - {"documents.export", "documents.file", "documents.file.range"}
         return declared - WRITE_FEATURES if self.config.readonly else declared
 
     @property
@@ -97,6 +110,11 @@ class Backend:
         return feature in self.features
 
     def owns(self, item_id: str) -> bool:
+        if self.enterprise:
+            if not isinstance(item_id, str) or len(item_id) <= len(self.config.id_prefix):
+                return False
+            if any(c in item_id for c in "/,?#%\\") or not item_id.isprintable():
+                return False
         return bool(self.config.id_prefix) and item_id.startswith(self.config.id_prefix)
 
     def summary(self) -> dict:
@@ -141,12 +159,17 @@ class Backend:
         return {"id": self.id, "label": self.config.label, "type": self.type}
 
     def _headers(self, tools: bool, extra: dict | None) -> dict:
-        headers = {"X-Tenant-Id": get_settings().tenant}
+        headers = {} if self.enterprise else {"X-Tenant-Id": get_settings().tenant}
         credential = self.config.credential(tools=tools)
         if credential:
             headers["Authorization"] = f"Bearer {credential}"
         if extra:
             headers.update(extra)
+        entry = enterprise_request.get() if self.enterprise else None
+        if entry is not None and entry.principal:
+            user = entry.principal.user
+            headers.update({"X-Tenant-Id": user.tenant, "X-Group-Id": user.tenant,
+                            "X-Request-Id": request_id.get()})
         return headers
 
     async def send(
@@ -161,6 +184,15 @@ class Backend:
         **kwargs: Any,
     ) -> httpx.Response:
         _check_path(path)
+        if self.enterprise and path != "/v1/capabilities":
+            entry = enterprise_request.get()
+            if not entry or not entry.principal:
+                raise UpstreamError(401, "auth", "missing enterprise context")
+            # Provider payloads never select the authenticated user or tenant.
+            identity_fields = {"tenant_id", "group_id", "user_id"}
+            for key in ("params", "json"):
+                if isinstance(kwargs.get(key), dict):
+                    kwargs[key] = {k: v for k, v in kwargs[key].items() if k not in identity_fields}
         request = self.client.build_request(
             method, path, headers=self._headers(tools, headers),
             timeout=timeout or get_settings().backend_timeout_s, **kwargs,
@@ -171,6 +203,8 @@ class Backend:
         try:
             response = await self.client.send(request, stream=stream)
         except httpx.HTTPError as exc:
+            if self.enterprise:
+                raise UpstreamError(502, "backend_unavailable", "知识后端不可用", self.id) from None
             raise UpstreamError(502, "backend_unavailable", f"{self.config.label} 不可用：{exc}", self.id) from exc
         finally:
             if mutation:
@@ -241,6 +275,11 @@ def _passed_detail(key: Any, value: Any) -> bool:
 
 
 def _upstream_error(backend: Backend, response: httpx.Response) -> UpstreamError:
+    if backend.enterprise:
+        # Upstream diagnostics can include names, IDs of duplicate documents, and raw backend messages.
+        if response.status_code in (403, 404):
+            return UpstreamError(404, "not_found", "资源不存在", backend.id)
+        return UpstreamError(response.status_code, "backend_error", "知识后端未能完成此操作", backend.id)
     code, message, details = "backend_error", response.text[:500], {}
     try:
         err = response.json().get("error") or {}
@@ -258,6 +297,7 @@ def _upstream_error(backend: Backend, response: httpx.Response) -> UpstreamError
 
 class Registry:
     def __init__(self, backends: list[Backend]) -> None:
+        self._all = backends
         self.backends = backends
         self.by_id = {b.id: b for b in backends}
         # where new knowledge bases go
@@ -269,6 +309,25 @@ class Registry:
         self._task: asyncio.Task | None = None
         # called with each backend that has just become reachable (its first answer, or back after an outage)
         self.on_ready: list[Callable[[Backend], Awaitable[None]]] = []
+
+    def enterprise_only(self) -> dict[str, str]:
+        """No implicit fallthrough to the personal default or to an ungoverned provider."""
+        selected = [b for b in self.backends if b.id in {"dap", "ojw"}]
+        if not selected or any(b.config.id_prefix != b.id + "_" for b in selected):
+            raise ConfigError("enterprise requires dap_ and/or ojw_ as registered backend prefixes")
+        default = next((b for b in selected if b.id == "dap"), selected[0])
+        for backend in selected:
+            backend.enterprise = True
+            backend.config = replace(backend.config, authz=True, default=backend is default,
+                                     readonly=backend.config.readonly or backend.id == "ojw")
+            backend.kb_names.clear()
+            backend.forget_kb_list()
+        self.default = default
+        self.backends = selected
+        self.by_id = {b.id: b for b in selected}
+        self._prefixed = selected
+        self._unprefixed = None
+        return {b.id: b.config.id_prefix for b in selected}
 
     @classmethod
     def from_configs(
@@ -332,7 +391,7 @@ class Registry:
     async def close(self) -> None:
         if self._task is not None:
             self._task.cancel()
-        await asyncio.gather(*(b.client.aclose() for b in self.backends), return_exceptions=True)
+        await asyncio.gather(*(b.client.aclose() for b in self._all), return_exceptions=True)
 
 
 def require(backend: Backend, feature: str | None = None) -> None:

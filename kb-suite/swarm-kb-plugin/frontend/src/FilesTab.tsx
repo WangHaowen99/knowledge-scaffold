@@ -1,6 +1,6 @@
 // The 文件 tab: the knowledge base home (pipeline numbers, status bar, folder cards) or a folder, and its files.
 import { ArrowRight, ChevronRight, FileText, Folder, PanelLeftClose, PanelLeftOpen, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import DocDrawer from './DocDrawer';
 import type { Focus } from './preview';
 import { WikiPageDrawer } from './WikiTab';
@@ -20,8 +20,8 @@ import {
   type StatusKey,
   type StatusSegment,
 } from './overview';
-import { RpcError, rpc } from './rpc';
-import { documentListKey, type DocumentListCache } from './documentListCache';
+import { accessDenied, rpc } from './rpc';
+import { documentListKey, DocumentListCache } from './documentListCache';
 import { usePolling } from './usePolling';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase, WikiStatus } from './types';
@@ -326,7 +326,7 @@ export interface FilesTabProps {
   emptyAction?: ReactNode;
 }
 
-export default function FilesTab({ kb, pages, folder, tree, uploads, node, foldersAvailable, openDoc, onOpenDoc, onSelectFolder, onChanged, reloadKey, openPlace, emptyAction }: FilesTabProps) {
+export default function FilesTab({ kb, pages: workspacePages, folder, tree, uploads, node, foldersAvailable, openDoc, onOpenDoc, onSelectFolder, onChanged, reloadKey, openPlace, emptyAction }: FilesTabProps) {
   const notify = useToast();
   const confirm = useConfirm();
   const [, refreshView] = useState(0);
@@ -344,6 +344,8 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
   // a folder shows its own files; a filter looks through the folder and everything below it
   const levelOnly = foldersAvailable && !filtering;
   const key = documentListKey(kb.id, folder, query, status, levelOnly);
+  // A filtered enterprise page cannot vouch for any other page, even in the same library.
+  const pages = useMemo(() => rpc.enterprise ? new DocumentListCache() : workspacePages, [key, workspacePages]);
   const activeKey = useRef<string | null>(key);
   activeKey.current = key;
   useEffect(() => {
@@ -356,6 +358,8 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
 
   const changed = useRef(onChanged);
   changed.current = onChanged;
+  const detail = useRef({ openDoc, onOpenDoc });
+  detail.current = { openDoc, onOpenDoc };
   const lastTotal = useRef<number | null>(null);
 
   const load = useCallback(async () => {
@@ -373,6 +377,11 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
       });
       if (activeKey.current !== key || version !== requestVersion.current) return;
       const items = res.items.filter((d) => !deleted.current.has(d.id));
+      const opened = detail.current.openDoc;
+      if (rpc.enterprise && !filtering && opened && res.total <= res.items.length &&
+          pages.get(key)?.items.some((item) => item.id === opened) && !items.some((item) => item.id === opened)) {
+        detail.current.onOpenDoc(null);
+      }
       pages.set(key, { items, total: Math.max(0, res.total - res.items.length + items.length) });
       setFailedKey(null);
       refreshView((n) => n + 1);
@@ -382,7 +391,11 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
       }
     } catch (err) {
       if (activeKey.current !== key || version !== requestVersion.current) return;
-      if (err instanceof RpcError && [401, 403, 404].includes(err.status)) pages.forget(key);
+      if (rpc.enterprise || accessDenied(err)) pages.forget(key);
+      if (rpc.enterprise && accessDenied(err) && detail.current.openDoc) {
+        detail.current.onOpenDoc(null);
+        changed.current();
+      }
       setFailedKey(key);
       notify(errorText(err), true);
     }
@@ -435,7 +448,8 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
   const transfers = uploads.filter((u) => !u.error && !status && !documentIds.has(u.docId ?? '')
     && (!foldersAvailable || (filtering ? !folder || u.folder === folder || u.folder.startsWith(folder + '/') : u.folder === folder))
     && u.fileName.toLowerCase().includes(query.trim().toLowerCase()));
-  const empty = kb.stats.documents === 0 && atRoot && !filtering && !tree.length && !transfers.length;
+  const canUpload = has(kb, 'ingest.file');
+  const empty = kb.stats.documents === 0 && page?.items.length === 0 && atRoot && !filtering && !tree.length && !transfers.length;
   const path = ancestors(folder);
 
   const filters = (
@@ -516,12 +530,12 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
           <td className="muted cell-r num">{formatTime(doc.processed_at ?? doc.created_at)}</td>
           <td onClick={(e) => e.stopPropagation()}>
             <div className="row-actions">
-              {has(kb, 'documents.reprocess') ? (
+              {has(kb, 'documents.reprocess') && doc.can_update !== false ? (
                 <button className="icon-btn" disabled={acting.has(doc.id)} title="重新解析" onClick={() => void act('docs.reprocess', doc, '已重新排队')}>
                   <RotateCcw size={14} />
                 </button>
               ) : null}
-              {has(kb, 'documents.delete') ? (
+              {has(kb, 'documents.delete') && doc.can_delete !== false ? (
                 <button
                   className="icon-btn"
                   title="删除"
@@ -577,13 +591,16 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
       <div className="empty">
         <Spinner size={18} />
       </div>
+    ) : failedKey === key && !page ? (
+      <Empty title="文档列表加载失败" action={<button className="link-btn" onClick={refresh}>重新加载</button>} />
     ) : docs.length === 0 ? (
       filtering ? (
         <Empty title="没有符合条件的文件" hint={folder ? '筛选范围包括这个文件夹的子文件夹。' : undefined} />
       ) : children.length ? (
         <div className="list-empty muted">{atRoot ? '根目录下没有文件，文件都在上面的文件夹里。' : '这一层没有文件，文件都在子文件夹里。'}</div>
       ) : (
-        <Empty icon={<FileText size={32} />} title="这里还没有文件" hint="用右上角的「上传」添加文件，或者把文件拖到页面上。" />
+        <Empty icon={<FileText size={32} />} title={canUpload ? '这里还没有文件' : '暂无可读文件'}
+          hint={canUpload ? '用右上角的「上传」添加文件，或者把文件拖到页面上。' : undefined} />
       )
     ) : (
       <>
@@ -636,6 +653,13 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
           key={openDoc}
           mode="card"
           docId={openDoc}
+          listedDoc={docs?.find((item) => item.id === openDoc)}
+          onUnavailable={() => {
+            requestVersion.current++;
+            pages.removeDocument(openDoc);
+            onOpenDoc(null);
+            onChanged();
+          }}
           features={kb.features}
           focus={openPlace?.focus}
           pickChunk={openPlace?.chunkId}
@@ -664,7 +688,8 @@ export default function FilesTab({ kb, pages, folder, tree, uploads, node, folde
     <div className="files">
       {empty ? (
         <div className="files-empty">
-          <Empty icon={<Upload size={28} />} title="还没有文档" action={emptyAction} />
+          <Empty icon={canUpload ? <Upload size={28} /> : <FileText size={28} />}
+            title={canUpload ? '还没有文档' : '暂无可读文档'} action={canUpload ? emptyAction : undefined} />
         </div>
       ) : (
         <>

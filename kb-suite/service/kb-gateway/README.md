@@ -1,4 +1,43 @@
-# kb-gateway：终端用户授权（阶段 A）
+# kb-gateway 终端用户授权
+
+## 企业部署与知识角色
+
+在网关设置 `KBGW_ENTERPRISE=true`、`KBGW_AUTHZ_MODE=enforce`，将 `KBGW_AUTHZ_URL` 指向独立的企业 authz，给 `KBGW_AUTHZ_KEY` 注入专用 access 密钥。authz 设置 `AUTHZ_ENTERPRISE=true`，authz-admin 设置 `AUTHZ_ADMIN_ENTERPRISE=true` 并另用 admin 密钥。管理员通过 authz-admin 维护管理范围、角色、授权和共享策略。管理身份本身不提供阅读权限。
+
+在 `KBGW_BACKENDS_FILE` 指定的 YAML 中配置 `dap`（`id_prefix` 为 `dap_`，设为默认）和 `ojw`（`ojw_`）。适配器同步设置 `DA_KB_ID_PREFIX=dap_` 和 `OJW_ID_PREFIX=ojw_`。网关仅保留这两个注册名并强制授权。OJW 只读，访问需经企业授权及后端原有权限检查。网关不写 OJW 原生 ACL。
+
+用 `KBGW_KEYS` 引用各服务密钥的环境变量。插件需要 `manage,ingest,retrieve`，MCP 需要 `retrieve`，DA 用注册名 `da` 及 `retrieve`，如需重处理再加 `reprocess`。委托的 `scope` 进一步限制能力，插件申请 `kb:read kb:write kb:manage`。
+
+配置 `KBGW_TRUST_JWKS_URL`、`KBGW_TRUST_ISSUER`（默认 `swarm`）和 `KBGW_TRUST_AUDIENCE`（默认 `kb-gateway`）。网关强制验证 `X-Delegation-Token`（Ed25519），用签名 `sub` 标识用户，`tenant` 同时作为 `tenant_id` 和 `group_id`。拒绝缺失组织、`__none__` 占位组织及相互冲突的组织字段。后端请求的 `X-Tenant-Id` 和 `X-Group-Id` 均来自已验证的组织。禁止混用 `X-End-User-Token`。
+
+DA 工具可用 `da` 服务密钥和 `X-Session-Id` 引用已验证的绑定。每轮由持有 `engine_binding=true` 且 `sid` 精确匹配的委托调用 `PUT /v1/trust/sessions/{session_id}`。绑定的截止时间取 `exp`、`gnt` 和绑定后 24 小时的最早值。工具还需传 `X-Kb-Scope` 和 `X-Tenant-Id`。DA 运行时路由键仅可匹配已签名会话的前缀，知识租户始终取委托中已验证的组织。
+
+`GET /v1/backends` 的 `dap.spaces` 列出当前用户可建库的空间。向 `POST /v1/kbs` 提交 `backend=dap`、`name` 和可选的 `space_id`。网关创建前重新查询 `/enterprise/v1/spaces`。仅一个可建空间时可省略选择，多个时必须指定，没有时拒绝创建。网关只用适配器新建成功返回的 `id` 作为 `kb_id`，连同空间向 authz 登记 owner。登记时 authz 再核准建库权。删除成功后调用 `/enterprise/v1/kbs/remove`。历史库不自动登记。
+
+每次业务请求核验 `/enterprise/v1/session`，已核实身份的操作通过 `/enterprise/v1/events` 上报。`enforce` 每次按当前授权判断，禁用跨请求授权列表、后端库列表和离线名称缓存。`off` 和 `shadow` 仅允许本地登记的 owner 访问，仍需企业会话、空间检查和资源登记，`shadow` 同时比较远端决策。
+
+企业 DA 的列表、详情、建库和修改响应都返回 `access.actions`。`GET /v1/kbs/{kb_id}/access` 直接返回 `actions`。调用方用动作和后端 `features` 决定入口。兼容字段 `role` 仅用 `owner` 标识所有者。仅上传、仅配置的成员可以看见库名，不返回文档统计，不进入检索上下文。
+
+| 动作 | 库权限 | 执行范围 |
+| --- | --- | --- |
+| `read` | `kb.view` 和 `kb.retrieve` | 文档、检索、引用和工具。单篇授权也可进入库，实际内容继续逐篇核验 |
+| `download` | `kb.export` | 整库原件和导出权。下载时另查具体文档的继承和独立授权 |
+| `upload` | `kb.upload` | 文件、文本、分片初始化、各分片和完成。DA 同名加后缀，同内容也新建，未启用去重 |
+| `update` | `kb.update` | 文档重处理和 DA 工具 `reprocess_document`。当前 DA 无原位替换文件接口 |
+| `delete` | `kb.remove_document` | 单篇删除 |
+| `config` | `kb.configure` | 修改库名、简介。改名同步到 `/enterprise/v1/kbs/rename` |
+
+只有 `kb.delete` 标识的 DA 所有者可删库和共享。企业 `enforce` 模式下，插件通过 `GET /v1/kbs/{kb_id}/shares` 查询共享选项和已发出的共享，通过同路径 POST 新增、更换或撤销。请求体仅接收 `subject_type`、`subject_id`、`role_id`、`version`、`remove`。撤销时可以省略角色和版本。授权服务按当前成员及策略校验，冲突和超限原因通过 `error.message` 返回。
+
+DA 列表、文件或文本上传、分片完成时，网关将适配器返回的文档 ID 和名称同步到 `/enterprise/v1/documents/sync`。删除文档或目录成功后同步移除。旧文档可通过列出所在页补登记。上传返回 `pending` 代表等待处理。整库操作和目录删除仍需所有者的 `kb.write`。所有者可按适配器声明的能力调用库动作 `process_pending` 或 `reindex`，通过 `GET /v1/jobs/{job_id}` 跟踪自己发起的任务。
+
+文档列表和详情提供 `can_update`、`can_delete`，提交操作时重新核验。非所有者须通过 `/enterprise/v1/documents/mutable` 核对目标已登记且仍继承库权限。即使单篇例外允许阅读，断开继承也阻止这两项写操作。
+
+`enforce` 下，网关按库调用 `/enterprise/v1/documents/check`，每批至多 200 个文档 ID。viewer 可以阅读和检索，reader 还可以下载。列表和详情的 `can_download` 表示该文档的下载权限，原文、范围请求和导出各自重新校验。单篇授权不打开其他文档。受限用户的列表先过滤后分页，库和目录的计数仅统计可见文档。无法按来源拆分的整库视图、Wiki 图谱等对受限用户关闭。检索、DA 工具和 MCP 仅返回已核实归属且来源均可读的结果。
+
+持久化企业专用 `KBGW_STATE_DIR` 并限制目录访问。`enterprise.db` 保存本地 owner、任务和短期 DA 绑定，`enterprise-contexts.db` 保存会话知识选择，`enterprise-audit.jsonl` 保存本地操作日志。上传分片和删除互斥状态保存在进程内，建议单 worker 或按库固定路由。
+
+## 个人版（以下章节适用于 `KBGW_ENTERPRISE=false`）
 
 调用方继续用 `Authorization: Bearer ${SERVICE_KEY}` 提交有对应能力的服务密钥。代表用户调用时，另加 `X-End-User-Token: Bearer ${USER_ACCESS_TOKEN}`。当 `KBGW_AUTHZ_MODE` 为 `shadow` 或 `enforce` 时，网关通过配置的 JWKS 验证 RS256 签名，检查签发方、受众、过期时间、`typ=access` 和非空 `sub`，并将 `sub` 作为权限服务的用户 ID，无效用户令牌返回 `401`。当 `KBGW_AUTHZ_MODE=off` 时，网关忽略 `X-End-User-Token`（不验签、不访问 JWKS、不调用权限服务，带无效令牌也不返回 `401`），调用方可以先完成改造并上线，再打开权限开关。用户入口应始终带上令牌，且不应向终端用户暴露服务密钥。
 
