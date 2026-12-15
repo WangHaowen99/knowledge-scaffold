@@ -29,7 +29,7 @@
 +  }, [activeSessionId, ensurePluginSession, pluginAgentTemplateName]);
 +
    const handleSubmit = useCallback(async () => {
-     if (composerDisabled || isListening || isTranscribing || modelGroupSendBlocked) return;
+     if (composerDisabled || isListening || isTranscribing) return;
      if (
 @@ -3064,6 +3081,12 @@
      // 用富文本（含 chip 标记）作为发送内容，气泡可交织渲染技能

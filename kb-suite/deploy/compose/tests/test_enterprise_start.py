@@ -60,6 +60,8 @@ def setup(monkeypatch):
     monkeypatch.setattr(launcher, "docker_path", lambda: "docker")
     monkeypatch.setattr(launcher, "run", runner)
     monkeypatch.setattr(launcher, "wait_http", Mock())
+    monkeypatch.setattr(launcher.verify_control_plane, "verify_local_images", Mock())
+    monkeypatch.setattr(launcher.verify_control_plane, "verify", Mock())
     return kb, calls
 
 
@@ -79,6 +81,22 @@ def test_first_boot_creates_both_networks_before_cross_project_links(setup):
     assert "user-web" in stages[-1]
     assert not any({"edge", "swarm"}.intersection(cmd) for cmd in stages)
     launcher.wait_http.assert_called_once()
+
+
+def test_unqualified_control_plane_stops_before_startup(setup):
+    _, calls = setup
+    launcher.verify_control_plane.verify_local_images.side_effect = ValueError("image mismatch")
+    with pytest.raises(ValueError, match="image mismatch"):
+        start()
+    assert not any("up" in command for command in calls)
+
+
+def test_stale_running_control_plane_stops_before_execution(setup):
+    _, calls = setup
+    launcher.verify_control_plane.verify.side_effect = ValueError("stale container")
+    with pytest.raises(ValueError, match="stale container"):
+        start()
+    assert not any("agentserver" in command for command in calls if "up" in command)
 
 
 def test_invalid_network_fails_before_any_start(setup):

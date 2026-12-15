@@ -856,7 +856,7 @@ index 75f66e159..6c8b597a6 100644
                      spec.worktree = spec.worktree.model_copy(update={"enabled": True})
              elif worktree_flag is False:
                  spec.worktree = None
-+        if spec.metadata.get("restrict_to_bound_group"):
++        if (getattr(spec, "metadata", None) or {}).get("restrict_to_bound_group"):
 +            spec.enable_swarmflow = False
          if bootstrap_mode is not None:
              spec.bootstrap_mode = bootstrap_mode
@@ -16609,13 +16609,13 @@ index 3e93088a9..12684b292 100644
  class SessionPinRejection(RuntimeError):
      """置顶被拒绝：该会话置顶后将落入侧边栏可见性盲区。
 diff --git a/jiuwenswarm/server/utils/stream_utils.py b/jiuwenswarm/server/utils/stream_utils.py
-index d98b6ed46..db10453f8 100644
 --- a/jiuwenswarm/server/utils/stream_utils.py
 +++ b/jiuwenswarm/server/utils/stream_utils.py
-@@ -379,6 +379,23 @@ def _parse_typed_chunk(chunk: Any, _has_streamed_content: bool) -> dict[str, Any
+@@ -378,6 +378,23 @@
+ 
      if chunk_type == "chat.ask_user_question":
          return parse_ask_user_question_payload(payload)
- 
++
 +    if chunk_type == "file.delivered":
 +        # A file an External Harness delivered. Only the External Harness
 +        # expert stream issues its download link (as chat.file); other streams
@@ -16632,10 +16632,9 @@ index d98b6ed46..db10453f8 100644
 +            "notice_id": str(payload.get("notice_id") or ""),
 +            "content": payload["content"],
 +        }
-+
+ 
      if isinstance(chunk_type, str) and "." in chunk_type:
-         if chunk_type == "context.usage":
-             usage_payload = normalize_context_usage_payload(payload)
+         # Dotted types are projected generically below; todo.updated must keep a
 diff --git a/jiuwenswarm/server/wire_truncate.py b/jiuwenswarm/server/wire_truncate.py
 index 3b7ab86e8..c3214efe3 100644
 --- a/jiuwenswarm/server/wire_truncate.py

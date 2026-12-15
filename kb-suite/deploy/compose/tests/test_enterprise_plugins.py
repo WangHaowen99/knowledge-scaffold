@@ -15,9 +15,30 @@ def source_at(root):
     source = root / "image"
     plugin = source / "kb-manager"
     plugin.mkdir(parents=True)
+    assets = plugin / "frontend/dist/assets"
+    assets.mkdir(parents=True)
+    (assets / "entry.js").write_text("void 0", encoding="utf-8")
+    (assets / "entry.css").write_text("body{}", encoding="utf-8")
+    (assets.parent / "index.html").write_text(
+        '<script src="./assets/entry.js"></script><link rel="stylesheet" href="./assets/entry.css">',
+        encoding="utf-8",
+    )
     (plugin / "extension.yaml").write_text("id: kb-manager\n", encoding="utf-8")
     (plugin / "extension.py").write_text("# synthetic new plugin\n", encoding="utf-8")
     return source
+
+
+@pytest.mark.parametrize("missing", ["index.html", "assets/entry.js", "assets/entry.css"])
+def test_missing_page_asset_preserves_active_plugin(tmp_path, missing):
+    source = source_at(tmp_path)
+    (source / "kb-manager/frontend/dist" / missing).unlink()
+    profile = tmp_path / "profile"
+    existing = profile / "kb-manager/frontend/dist/index.html"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("previous", encoding="utf-8")
+    with pytest.raises(ValueError, match="kb-manager"):
+        migration.migrate(source, profile)
+    assert existing.read_text(encoding="utf-8") == "previous"
 
 
 def test_migrates_both_profiles_and_preserves_unrelated_data(tmp_path, capsys):

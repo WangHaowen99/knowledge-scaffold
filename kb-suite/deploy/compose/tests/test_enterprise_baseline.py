@@ -60,7 +60,7 @@ def test_only_ordinary_source_entries_allowed(tmp_path, name, kind):
 def test_mixed_dependency_version_is_rejected(tmp_path):
     manifest = tmp_path / "pyproject.toml"
     names = ("agent-core", "agent-gateway", *sources.DEPENDENCIES)
-    dependencies = [f'"{name} @ git+https://example.org/{name}.git@{sources.baseline(name)}"' for name in names]
+    dependencies = [f'"{name} @ git+https://example.org/{name}.git@{sources.swarm_revision(name)}"' for name in names]
     content = "[project]\ndependencies = [" + ",".join(dependencies) + "]\n"
     manifest.write_text(content, encoding="utf-8")
     sources.validate_dependencies(tmp_path)
@@ -68,6 +68,20 @@ def test_mixed_dependency_version_is_rejected(tmp_path):
     manifest.write_text(changed, encoding="utf-8")
     with pytest.raises(ValueError, match="agent-core baseline"):
         sources.validate_dependencies(tmp_path)
+    manifest.write_text(content.replace(sources.swarm_revision("agent-gateway"), "f" * 40), encoding="utf-8")
+    with pytest.raises(ValueError, match="agent-gateway baseline"):
+        sources.validate_dependencies(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["agent-protocol", "agent-runtime"])
+def test_gateway_must_share_runtime_and_protocol(tmp_path, name):
+    manifest = tmp_path / "pyproject.toml"
+    content = "\n".join(f"/{repo}.git@{sources.baseline(repo)}" for repo in ("agent-protocol", "agent-runtime"))
+    manifest.write_text(content, encoding="utf-8")
+    sources.validate_gateway(tmp_path)
+    manifest.write_text(content.replace(sources.baseline(name), "f" * 40), encoding="utf-8")
+    with pytest.raises(ValueError, match=name):
+        sources.validate_gateway(tmp_path)
 
 
 def test_invalid_baseline_cannot_select_a_branch(tmp_path, monkeypatch):
