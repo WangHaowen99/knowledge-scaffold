@@ -33,8 +33,7 @@ class Settings(BaseSettings):
     # the workspace new knowledge bases go into; empty: the first one the token's principal sees
     workspace_id: str = ""
     search_mode: str = "hybrid"
-    # OJW refuses files above 20 MiB (MAX_FILE_BYTES)
-    max_file_mb: int = 20
+    max_file_mb: int = 500
     timeout_s: float = 120.0
     # adapter side
     adapter_key: str = ""
@@ -48,7 +47,7 @@ class Settings(BaseSettings):
     state_dir: str = "/data"
     # how often documents moved into a folder during their first build are checked for a retry
     requeue_interval_s: float = 2.0
-    upload_dir: str = "/tmp/ojw-adapter-uploads"
+    upload_dir: str = "/data/uploads"
 
 
 @lru_cache

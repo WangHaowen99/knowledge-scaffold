@@ -81,6 +81,14 @@ class Mineru:
 
     def __init__(self, state_dir: str) -> None:
         self.path = Path(state_dir) / MINERU_FILE
+        self.publish()
+
+    def publish(self) -> None:
+        target = os.getenv("OJW_MINERU_CONFIG")
+        if target:
+            from .resumable import atomic
+
+            atomic(Path(target), self.effective()[0])
 
     def _load(self) -> dict | None:
         try:
@@ -130,6 +138,7 @@ class Mineru:
 
     async def take(self, setting: dict) -> dict:
         self._save(setting)
+        self.publish()
         return await self.view()
 
     async def test(self, url: str) -> dict:

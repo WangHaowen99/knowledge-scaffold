@@ -25,7 +25,7 @@ COPY ojw_knora_adapter ./ojw_knora_adapter
 RUN pip install --no-cache-dir --no-deps .
 
 # which original-file artifact each uploaded document has in OJW; compose mounts a volume here
-RUN mkdir -p /data && chown nobody /data
+RUN mkdir -p /data /ojw-settings && chown nobody /data /ojw-settings
 USER nobody
 VOLUME /data
 EXPOSE 8080

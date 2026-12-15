@@ -512,8 +512,17 @@ services:
       OJW_ENGINE: ${OJW_ENGINE:-local}
       OJW_MODEL: ${OJW_MODEL:-off}
       OJW_TOKEN_ROTATE_S: ${OJW_TOKEN_ROTATE_S:-21600}
+      OJW_PDF_ROUTING: "${OJW_PDF_ROUTING:-on}"
+      OJW_INGEST_WORKERS: "${OJW_INGEST_WORKERS:-3}"
+      OJW_PDF_SEGMENT_PAGES: "${OJW_PDF_SEGMENT_PAGES:-16}"
+      OJW_MINERU_MAX_INFLIGHT: "${OJW_MINERU_MAX_INFLIGHT:-8}"
+      OJW_MINERU_CONFIG: /ojw-settings/mineru.json
+      OJW_MEDIA_SOCKET: /ojw-settings/media.sock
+    extra_hosts:
+      - host.docker.internal:host-gateway
     volumes:
       - ojw-data:/data
+      - ojw-mineru-settings:/ojw-settings:ro
       - ojw-token:/token
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)\""]
@@ -530,7 +539,9 @@ services:
       OJW_TOKEN_FILE: /token/adapter-token
       OJW_ADAPTER_KEY: ${KBGW_OJW_ADAPTER_KEY:-}
       OJW_ID_PREFIX: ojw_
-      OJW_UPLOAD_DIR: /tmp/ojw-adapter-uploads
+      OJW_UPLOAD_DIR: /data/uploads
+      OJW_MEDIA_SOCKET: /ojw-settings/media.sock
+      OJW_MINERU_CONFIG: /ojw-settings/mineru.json
       OJW_MINERU_ENABLED: ${KBS_MINERU_ENABLED:-false}
       OJW_MINERU_URL: ${KBS_MINERU_API_URL:-}
       OJW_MINERU_MODE: ${KBS_MINERU_BACKEND:-pipeline}
@@ -546,6 +557,7 @@ services:
       - ojw-token:/token:ro
       # which original-file artifact each uploaded document has in OJW, plus parser settings and media originals
       - ojw-adapter-state:/data
+      - ojw-mineru-settings:/ojw-settings
     extra_hosts:
       - host.docker.internal:host-gateway
     depends_on:
@@ -1050,6 +1062,7 @@ volumes:
   ojw-data:
   ojw-token:
   ojw-adapter-state:
+  ojw-mineru-settings:
   kbs-redis:
   da-data:
   swarm-home:
