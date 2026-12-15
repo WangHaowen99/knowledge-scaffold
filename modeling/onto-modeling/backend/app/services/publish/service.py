@@ -110,7 +110,7 @@ def package_binding_check(manager, project_id: str, commit: str | None = None) -
     solver, deterministic = parts["solver"], parts["deterministic"]
     script_findings, structure = parts["script_findings"], parts["structure"]
     pack_gates, tree_error = parts["pack_gates"], parts["tree_error"]
-    issues = sorted(binding["issues"], key=lambda item: not item["blocking"])
+    issues = [dict(item, blocking=False) for item in binding["issues"]]
     issue_messages = {item["message"] for item in issues}
     warnings = [w for w in binding["warnings"] if w not in issue_messages]
     tables = sorted(binding["tables"])
@@ -402,7 +402,9 @@ def record_hub_release(manager, project_id: str, receipt: dict, task: dict, arch
             })
         existing = _run_git(root, ("rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}")).stdout.strip()
         if not existing:
-            _git(root, "tag", "-a", tag, "-m", versioning.release_message(version, author, degraded, hub), commit)
+            message = versioning.release_message(version, author, degraded, hub,
+                                                 definition_only=bool(task.get('independent_mapping')))
+            _git(root, "tag", "-a", tag, "-m", message, commit)
         elif existing != commit:
             # 旧版本地发布留下的同名标签：Hub 版本照常有效，只是历史页上不另打标签
             logging.getLogger(__name__).warning("发布标签 %s 已指向别的提交，未重打", tag)
@@ -534,9 +536,12 @@ def release_package(
                         src = _source(
                             manager, project_id, root, tree, commit, version,
                             variant=variant, allow_unbound=degraded,
+                            legacy_replay=versioning.DEFINITION_ONLY not in message.splitlines(),
                             package_id=(hub or {}).get("ontology_id", ""),
                         )
-                        ADAPTER.render(dataclasses.replace(src, binding=resolve_binding(src)), dest)
+                        if src.legacy_replay:
+                            src = dataclasses.replace(src, binding=resolve_binding(src))
+                        ADAPTER.render(src, dest)
                 except WorkspaceError as exc:
                     raise WorkspaceError(
                         f"版本 {version} 没有留存的包，按发布标签重新生成失败：{exc}",

@@ -146,6 +146,7 @@ export function earlierChangesNote(run, state) {
 }
 
 export function statusOf(run) {
+  if (run.mapping_hold) return ['等待确认 mapping', 'amber'];
   if (run.status === 'ignored' && run.reason === 'already_resolved') return ['最新版本已解决', 'green'];
   if (run.status === 'waiting_optimize' && run.human_hold === false) return ['等待自动执行', 'blue'];
   if (run.status === 'waiting_evaluation' && run.human_hold === false) return ['等待自动评测', 'blue'];
@@ -208,6 +209,7 @@ export function holdHint(run, maxRounds) {
 
 // 只说需要你知道的原因：图数据要确认删除、自动评测失败或缺少后台评测登录
 export function evaluationHint(run, state) {
+  if (run.mapping_hold) return run.error || '请在评测平台确认映射后新建评测。';
   if (run.human_hold === false) return '';
   if (run.graph_confirmation) return `${run.graph_confirmation}。确认评测时一并确认删除。`;
   if (run.error) return `自动评测未开始：${run.error}`;
@@ -238,6 +240,7 @@ export function sourceLine(run) {
 }
 
 export function mode(run) {
+  if (run.mapping_hold) return '等待确认 mapping';
   if (run.kind === 'rollback') return '人工回退';
   if (run.status === 'waiting_evaluation') return run.human_hold === false ? '等待自动评测' : '待人工确认';
   if (run.status === 'passed') return '无需优化';
@@ -309,6 +312,7 @@ export function publishBlock(state, run) {
 // 「确认并评测」的置灰原因；与后端 evaluation.blocker 同口径
 export function evaluateBlock(state, run) {
   if (!state?.can_write) return '只读评审角色不能发起评测';
+  if (run.mapping_hold) return evaluationHint(run, state);
   if (!canEvaluate(run)) return '该运行没有待评测的版本';
   if (state.active_id && state.active_id !== run.id) return '项目正在执行任务，请等待本次任务完成';
   return '';
@@ -384,6 +388,7 @@ function arrival(run) {
 }
 
 function change(before, run) {
+  if (run.mapping_hold) return ['info', evaluationHint(run)];
   if (run.status === 'passed') return ['success', `${run.id} 最新评测结果全部通过，无需继续处理。`];
   if (before.status === 'optimizing') {
     if (run.status === 'publishing') return ['success', '优化完成，全部检查通过，自动发布开始。'];

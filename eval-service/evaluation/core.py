@@ -158,6 +158,23 @@ def trusted_origins(value):
     return result
 
 
+def projection_problems(raw, request):
+    try:
+        result = json.loads(raw)
+        if result.get('code') != 'schema_mismatch':
+            return []
+        objects = request['mapping']['objects']
+        problems = []
+        for item in result['problems'][:20]:
+            obj = objects[item['object']]
+            if (item['kind'] in ('column_missing', 'table_missing', 'type_mismatch') and item['table'] == obj['resource']
+                    and obj['fields'][item['field']]['source'] == item['column']):
+                problems.append({key: item[key] for key in ('object', 'table', 'field', 'column', 'kind')})
+        return problems
+    except (AttributeError, ValueError, KeyError, TypeError):
+        return []
+
+
 class Transport:
     def request(self, method, base, path, *, token='', service='', workspace='', limit=2*1024*1024, timeout=30, **kwargs):
         headers = kwargs.pop('headers', {})
@@ -181,6 +198,16 @@ class Transport:
                         text = bytes(raw[:16384]).decode('utf-8', 'ignore')
                         overflow = response.status_code == 413 or bool(CONTEXT_OVERFLOW.search(text))
                         code = UPSTREAM_CODE.search(text)
+                        if (path == '/agentic/evaluation-contexts' and response.status_code == 422
+                                and re.search(r'"detail"\s*:\s*"trial_failed"', text)):
+                            raise Failure('trial_failed', '实际目标试查失败，请检查映射和连接', 422, 'data_import')
+                        if path.startswith('/agentic/evaluation-contexts/') and response.status_code == 409:
+                            raise Failure('context_changed', '评测上下文或目标已变化，已暂停下发', 409, 'cases')
+                        if (response.status_code == 422 and method == 'POST' and workspace
+                                and re.fullmatch(r'/agentic/ontologies/[\w-]+/data-mapping/test', path)):
+                            problems = projection_problems(text, kwargs.get('json'))
+                            if problems:
+                                raise Failure('schema_mismatch', '目标资源或字段缺失', 422, details=problems)
                         raise Failure('dependency_rejected', '依赖服务拒绝请求', response.status_code
                                       if response.status_code in (401,403,404,409,410,413,422,429) else 503, 'dependency',
                                       upstream_status=response.status_code, context_overflow=overflow,

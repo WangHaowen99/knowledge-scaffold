@@ -198,7 +198,7 @@ function PendingEvaluation({ run, state, onAction }) {
   return (
     <div className="fw-pending">
       <div className="row g12">
-        <Chip sm tone={queued ? 'blue' : 'amber'}>{queued ? '等待自动评测' : '待确认评测'}</Chip>
+        <Chip sm tone={queued ? 'blue' : 'amber'}>{run.mapping_hold ? '等待确认 mapping' : queued ? '等待自动评测' : '待确认评测'}</Chip>
         <span className="b">{version(run.target_version)} 已发布</span>
         <span className="sp" />
         {!queued && state.can_write ? <TextLink gray onClick={() => onAction('skip-evaluation', run)}>跳过</TextLink> : null}

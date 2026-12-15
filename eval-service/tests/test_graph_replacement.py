@@ -148,7 +148,23 @@ def preparation(client, name='prepare_graph', content=b'id,value\nitem_0001,2\n'
 def consumer(deps):
     original = deps.json
     calls = []
+    contexts = {}
     def request(method, base, path, **kwargs):
+        if path == '/agentic/evaluation-contexts':
+            context = kwargs['json']
+            snapshot = 'snap_' + context['run_id']
+            contexts[snapshot] = context
+            calls.append(context['local_source'])
+            return dict(state='ready', snapshot_id=snapshot, target_ref=context['workspace_ref']['target_ref'])
+        if path.startswith('/agentic/evaluation-contexts/'):
+            if method == 'DELETE':
+                return {'state': 'released'}
+            snapshot = path.split('/')[3]
+            context = contexts[snapshot]
+            return dict(context['workspace_ref'], snapshot_id=snapshot, execution_kind='qa',
+                        release_id=context['package_ref']['release_id'], provider_id='neo4j', adapter_revision='neo4j_1',
+                        effective_digest=context['effective_digest'], receipt_ref='ev_' + snapshot, mapping_used=True,
+                        positive=True, observed_fields=[dict(object='item', resource='item', field='id', source='id')])
         if path.endswith('/data-source'):
             calls.append(kwargs['json'])
             return {'success': True}
@@ -551,6 +567,29 @@ def rerun(client, rid, ref, **body):
     return client.post(f'/evaluation/api/runs/{rid}/reruns', json={'request_id': 'rerun_graph', 'package_ref': ref, **body})
 
 
+@pytest.mark.parametrize('change', ['legacy', 'definition', 'source', 'cases'])
+def test_rerun_never_regenerates_or_switches_frozen_inputs(environment, graph, monkeypatch, change):
+    client, app, deps, cfg = environment
+    rid, ref = first_import(client, app, deps)
+    owner = Identity(cfg, deps).verify('synthetic-user-a')
+    store = app.state.store
+    run = store.get(owner, rid, 'runs')
+    if change == 'legacy':
+        run['source'].pop('independent_mapping')
+        store.save(owner, rid, run)
+    elif change == 'definition':
+        run['source']['object_digest'] = 'sha256:' + '0' * 64
+        store.save(owner, rid, run)
+    elif change in ('source', 'cases'):
+        record = run['source']['id'] if change == 'source' else run['eval_set_id']
+        store.save(owner, record, store.get(owner, record))
+    calls = len(graph.calls)
+    refused = rerun(client, rid, ref)
+    assert refused.status_code == (422 if change == 'definition' else 409)
+    assert refused.json()['code'] == ('revision_conflict' if change == 'cases' else 'mapping_confirmation_required')
+    assert len(graph.calls) == calls and graph.commits == 1
+
+
 def test_a_rerun_replaces_unasked_only_what_an_earlier_evaluation_imported(environment, graph):
     client, app, deps, cfg = environment
     rid, ref = first_import(client, app, deps)
@@ -563,6 +602,13 @@ def test_a_rerun_replaces_unasked_only_what_an_earlier_evaluation_imported(envir
     # 重复同一请求返回原评测，不再检查或改动图数据
     calls = len(graph.calls)
     assert rerun(client, rid, ref).json()['id'] == response.json()['id'] and len(graph.calls) == calls
+    owner = Identity(cfg, deps).verify('synthetic-user-a')
+    store = app.state.store
+    source_id = store.get(owner, rid, 'runs')['source']['id']
+    store.save(owner, source_id, store.get(owner, source_id))
+    assert rerun(client, rid, ref).json()['id'] == response.json()['id']
+    assert rerun(client, rid, dict(ref, release_id='other')).json()['code'] == 'request_conflict'
+    assert len(graph.calls) == calls
 
 
 @pytest.mark.parametrize('change', ['added_node', 'receipt_without_fingerprint'])

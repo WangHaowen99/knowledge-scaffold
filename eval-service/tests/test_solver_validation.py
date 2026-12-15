@@ -139,6 +139,7 @@ def graph_source(client, import_data=False):
 
 def prepare(client, source_id='', release='release_solver', name='prepare_solver'):
     response = client.post('/evaluation/api/package-preparations', json={
+        'run_type': 'solver' if source_id else 'data',
         'request_id': name, 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': PACKAGE, 'release_id': release}, 'data_source_id': source_id})
     assert response.status_code == 200, response.text
     return response.json()['id']
@@ -423,6 +424,15 @@ def test_solver_verdicts_cannot_be_overridden(solver_env):
     response = client.post(f"/evaluation/api/runs/{record['id']}/results/0/override",
                            json={'verdict': 'pass', 'reason': '人工', 'revision': finished_run['revision']})
     assert response.status_code == 409 and response.json()['code'] == 'override_unsupported'
+
+
+def test_solver_preparation_is_not_a_data_mapping(solver_env, monkeypatch):
+    client, _, deps = solver_env
+    source = graph_source(client)
+    prepared = prepare(client, source)
+    response = client.post('/evaluation/api/runs', json=dict(request_id='data', preparation_id=prepared, eval_set_id='set'))
+    assert response.status_code == 422 and response.json()['code'] == 'execution_mismatch'
+    assert not deps.requests
 
 
 def test_data_runs_keep_their_defaults(solver_env):

@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from .package_contract import DelegationBody, Kind, PackageError, PublishBody, GrantBody
 from .package_store import PackageStore, public
 from .package_queries import PackageQueries
+from .mappings import register_routes, runtime_status
 from .storage import ArchiveValidationError, HubError, read_json, digest
 from .user_auth import authenticate, require_direct, validate_targets
 
@@ -48,6 +49,12 @@ def create_router(get_store, stream_file):
             raise PackageError('package_error', 'Package operation failed', exc.status) from exc
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise PackageError('storage_unavailable', 'Package storage unavailable', 503, 'storage') from exc
+
+    register_routes(router, operation)
+
+    @router.get('/api/packages/{ontology_id}/mappings/{mapping_id}/availability')
+    def availability(ontology_id: str, mapping_id: str, content_digest: str, request: Request):
+        return runtime_status(get_store(), request, ontology_id, mapping_id, content_digest)
 
     @router.post('/api/package-publish-requests')
     def reserve(body: PublishBody, request: Request):

@@ -268,6 +268,8 @@ class PackageStore:
             row = self.get_request(payload['request_id'], identity)
             self.require_live(row)
             return public(row), False
+        if payload['kind'] == 'evaluation_snapshot' or payload['change_type'] == 'mapping_update':
+            raise PackageError('publication_retired', 'Publish an independent mapping instead', 410)
         package_id = payload['ontology_id']
         if (self.root_of(package_id) / 'metadata.json').exists():
             self.owned(package_id, identity.subject)
@@ -282,8 +284,6 @@ class PackageStore:
         version = payload['version']
         if version:
             pass  # External uploads compare actual bytes with the committed version.
-        elif payload['kind'] == 'evaluation_snapshot':
-            version = snapshot_version(base['version'] if base else '', occupied)
         else:
             numbers = [int(v.split('.')[2]) for v in occupied if re.fullmatch(r'0\.1\.[0-9]{1,12}', v)]
             version = f'0.1.{max(numbers, default=0) + 1}'

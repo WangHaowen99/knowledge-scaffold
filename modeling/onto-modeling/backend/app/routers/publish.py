@@ -239,7 +239,7 @@ PASS_THROUGH = ("invalid_commit", "modeling_stages_incomplete", "hub_package_del
 async def create_release(project_id: str, request: Request):
     """门禁 → 冻结 → Hub 分配版本号、上传、提交 → 本地留存、打 release/<版本> 标签、写发布记录。
 
-    降级发布只放宽数据绑定；启用求解契约的包要勾选「求解能力尚未经端到端验证」
+    数据绑定仅提示；启用求解契约的包要勾选「求解能力尚未经端到端验证」
     （solver_unverified_acknowledged），当前修订已验证过的除外。
     """
     from .hub_packages import identity
@@ -248,7 +248,6 @@ async def create_release(project_id: str, request: Request):
     root = deps.require_writable(project_id, request)
     body = await deps.json_body(request)
     commit = body.get("commit") or None
-    degrade = bool(body.get("degrade"))
     request_id = str(body.get("request_id") or "")
     if request_id:
         knowledge_hub.identifier(request_id)
@@ -256,7 +255,7 @@ async def create_release(project_id: str, request: Request):
     # 建模没做完（四个必经阶段）先回 409，与 develop 同码同文案
     publish.stages.ensure(deps.workspaces, project_id)
     check = check_view(project_id, commit)
-    failing = [gate for gate in check["gates"] if gate["blocking"] and not (degrade and gate["degradable"])]
+    failing = [gate for gate in check["gates"] if gate["blocking"]]
     if failing:
         telemetry.count("onto_check_failures_total", check="publish_gate")
         raise ApiError("gate_blocked", "门禁链有未通过项，不能发布", 422, {"gates": failing})
@@ -268,7 +267,7 @@ async def create_release(project_id: str, request: Request):
             raise ApiError("solver_validation_acknowledgement_required", "求解能力尚未经端到端验证，要确认后再发布", 409)
     try:
         record = publish.publish_package(
-            deps.workspaces, project_id, allow_unbound=degrade, author=deps.actor(request), commit=check["commit"],
+            deps.workspaces, project_id, allow_unbound=bool(body.get('degrade')), author=deps.actor(request), commit=check["commit"],
             token=token, subject=subject, request_id=request_id,
             acknowledged_by=username if acknowledged else "", verified_revision=verified,
         )
@@ -369,4 +368,3 @@ def download_release(project_id: str, version: str, request: Request, variant: s
         "X-Package-Sha256": record.get("sha256", ""),
     }
     return FileResponse(path, filename=f"{meta['name']}-{version}{suffix}.zip", media_type="application/zip", headers=headers)
-

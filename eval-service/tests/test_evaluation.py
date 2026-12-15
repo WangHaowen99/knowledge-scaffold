@@ -243,31 +243,18 @@ def test_none_independent_run_permissions_and_no_token_storage(environment):
     assert all('synthetic-user-a' not in row[0] and 'synthetic-refresh' not in row[0] for row in rows)
 
 
-def test_mapping_publish_overwrite_and_hub_retry(environment):
+def test_mapping_preparation_never_publishes_derived_versions(environment, monkeypatch):
     client,app,deps,cfg=environment
     response=client.post('/evaluation/api/inputs',files={'file':('items.csv',b'id,value\nitem_0001,2\n','text/csv')})
     assert response.status_code==200,response.text
     source=client.post('/evaluation/api/data-sources',json={'name':'Synthetic dataset','mode':'dataset','input_ids':[response.json()['id']]}).json()
     payload={'request_id':'mapped_demo','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'},'data_source_id':source['id']}
-    deps.fail_commit_response=True
-    assert client.post('/evaluation/api/package-preparations',json=payload).status_code==503
-    response=client.post('/evaluation/api/package-preparations',json=payload)
-    assert response.status_code==200,response.text
-    prepared=response.json()
-    assert prepared['mapping'] is True
-    assert prepared['preview']['objects']['item']['table']=='items'
-    assert prepared['package_ref']['kind']=='evaluation_snapshot'
-    assert len(deps.requests)==1
-    body={'request_id':'publish_demo','preparation_id':prepared['id']}
-    published=client.post('/evaluation/api/package-publications',json=body).json()
-    assert published['kind']=='release'
-    assert client.post('/evaluation/api/package-publications',json=body).json()==published
-    assert len(deps.requests)==2
-    original,manifest=unpack(deps.raw)
-    changed,_=unpack(deps.releases[published['release_id']][0])
-    for name,data in original.items():
-        if name!='manifest.yaml': assert changed[name]==data
-    assert original.get('mappings/object-data-mappings.json') is None
+    standalone = client.post('/evaluation/api/package-preparations', json=dict(payload, request_id='standalone')).json()
+    assert standalone['package_ref']['kind'] == 'release' and not standalone['changed'] and not deps.requests
+    denied = client.post('/evaluation/api/package-publications', json=dict(request_id='denied', preparation_id=standalone['id']))
+    assert denied.status_code == 410 and denied.json()['code'] == 'publication_retired'
+    assert not deps.requests
+    assert client.get('/evaluation/api/package-publications').json()['items'] == []
 
 
 def test_judge_retry_does_not_repeat_question(environment):
@@ -475,10 +462,7 @@ def test_connection_data_source_failure_never_starts_question(environment,monkey
         'connection':{'uri':'bolt://localhost:7687','username':'operator_a','password':'synthetic-invalid-password',
                       'workspace_value':'workspace_demo'},'tables':{'items':['id','value']}}).json()
     p=client.post('/evaluation/api/package-preparations',json={'request_id':'connection_demo','workspace_id':'workspace_demo','package_ref':{'ontology_id':'knowledge_package_demo','release_id':'release_demo'},'data_source_id':source['id']})
-    assert p.status_code==200,p.text
-    record=run(client,p.json())
-    assert wait(client,record['id'])['status']=='interrupted'
-    assert not deps.submissions
+    assert p.status_code == 422 and p.json()['code'] == 'mapping_required' and not deps.submissions
 
 
 def test_definition_type_errors_are_client_errors(environment):

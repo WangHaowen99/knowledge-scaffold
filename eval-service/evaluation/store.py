@@ -198,6 +198,14 @@ class Store:
 
     def create(self, owner, kind, body, request_id=None, identity=None):
         with self.transaction():
+            if kind == 'mapping-drafts' and body.get('draft_key'):
+                existing = self.db.execute("SELECT id FROM records WHERE owner=? AND kind=? AND json_extract(body,'$.draft_key')=?",
+                                           (owner, kind, body['draft_key'])).fetchone()
+                if existing:
+                    draft = self.get(owner, existing['id'], kind)
+                    if draft.get('creation_digest') != body['creation_digest']:
+                        raise Failure('draft_conflict', '此目标已有草稿，请继续编辑或先放弃原草稿', 409)
+                    return draft
             if request_id:
                 row = self.db.execute('SELECT * FROM requests WHERE owner=? AND operation=? AND request_id=?',
                                       (owner, kind, request_id)).fetchone()
@@ -246,9 +254,11 @@ class Store:
             return dict(items=[self.get(owner,r['id']) for r in rows], total=total, offset=offset,
                         next_offset=offset+len(rows) if offset+len(rows)<total else None)
 
-    def delete(self, owner, rid):
+    def delete(self, owner, rid, expected=None):
         with self.transaction():
-            self.get(owner,rid)
+            current = self.get(owner,rid)
+            if expected is not None and current['revision'] != expected:
+                raise Failure('revision_conflict', '记录已变更，请刷新', 409)
             # Keep idempotency tombstones: a deleted request must never start again.
             self.db.execute('INSERT OR IGNORE INTO tombstones VALUES(?,?)',(rid,time.time()))
             self.db.execute('DELETE FROM records WHERE id=? AND owner=?',(rid,owner))

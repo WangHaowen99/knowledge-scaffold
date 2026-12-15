@@ -244,9 +244,25 @@ def test_resume_repairs_query_url_without_switching_database(environment, monkey
     wrong_url = config['query_url']
     fixed_url = 'https://service.example.net/gateway'
     current_urls, hosts = [], []
+    contexts = []
     monkeypatch.setattr('pymysql.connect', lambda **sql: hosts.append(sql['host']) or Database([]))
     original = deps.json
     def call(method, base, path, **kwargs):
+        if path == '/agentic/evaluation-contexts':
+            context = kwargs['json']
+            current_urls.append(context['local_source']['config']['url'])
+            if current_urls[-1] != fixed_url:
+                raise Failure('trial_failed', 'synthetic', 422)
+            contexts.append(context)
+            return dict(state='ready', snapshot_id='snap_dataset', target_ref=context['workspace_ref']['target_ref'])
+        if '/evaluation-contexts/snap_dataset/receipts/' in path:
+            context = contexts[0]
+            return dict(context['workspace_ref'], snapshot_id='snap_dataset', execution_kind='qa', release_id='release_demo',
+                        provider_id='nl2sql_http', adapter_revision='nl2sql_http_1', effective_digest=context['effective_digest'],
+                        receipt_ref='ev_dataset', mapping_used=True, positive=True,
+                        observed_fields=[dict(object='item', resource='items', field='id', source='id')])
+        if path.endswith('/evaluation-contexts/snap_dataset'):
+            return {'state': 'released'}
         if method == 'PUT' and path.endswith('/data-source'):
             current_urls.append(kwargs['json']['config']['url'])
         if path.endswith('/data-source/test'):

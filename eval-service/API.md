@@ -35,9 +35,9 @@
 | `POST /graph-import-checks` | data_source_id、package_ref、可选 preparation_id；只读检查 Workspace 与 Ontology 同时匹配的节点、范围内关系和跨范围关系，返回 id、scope、计数、expires_at、import_state；启动用检查必须绑定 preparation_id |
 | `POST /inputs` | multipart file，CSV/XLSX，返回受控句柄和摘要 |
 | `GET /inputs/{id}` | 当前主体上传文件的元数据，不返回内容 |
-| `POST /package-preparations` | request_id、package_ref、可选 data_source_id；冻结输入、生成 mapping、必要时发布快照。同一基础版本加相同 mapping 复用已提交的评测快照，不再占用新版本号。无数据源和外部连接任务显式传入 workspace_id，外部连接必须与已保存的隔离值一致。返回 workspace_binding，启动和恢复复用该绑定并重新校验空间可用性。 |
+| `POST /package-preparations` | request_id、package_ref、可选 data_source_id；冻结本轮映射和来源，不发布派生快照。引用工作空间或使用独立映射时传 execution_kind 和适用的 mapping_id 或 draft_id、draft_revision。无数据源和求解直连按原流程绑定 workspace_id；求解传 run_type=solver。 |
 | `GET /package-preparations/{id}` | 状态、固定包引用及有界映射预览 |
-| `POST /package-publications` | request_id、preparation_id；创建正式 mapping 派生版本，返回 Hub 回执 |
+| `POST /package-publications` | request_id、preparation_id；仅重放已登记且内容一致的历史请求，新请求返回 410，输入变化返回 409 |
 | `GET /package-publications` | 分页查询本地发布任务及 Hub 回执 |
 | `GET /package-publications/{id}` | 本地持久发布任务状态；任务 ID 可由发布查询列表获得 |
 | `POST /runs` | request_id、preparation_id、可选 run_type（`data` 默认，或 `solver` 求解验证）。数据评测需 eval_set_id、可选 eval_set_revision；求解验证需 solver_set_id、可选 solver_set_revision，见下文“求解验证”。Neo4j 导入还需 graph_check_id，存在旧数据时必须显式传 replace_existing_graph=true。可选 concurrency（同时发送给 consumer 的问题数；数据评测 1 到 16、默认 4，求解验证 1 到 4、默认 1）与 model_profile_id（`global:<id>` 或 `user:<id>`，consumer 全局模型池或当前用户个人模型池中已启用的模型，留空用 consumer 默认模型）。同账号同知识包的重复活动任务、版本冲突和缺少确认在创建前拒绝。执行名额不足或共享资源暂不可用时返回 202 并排队，等待队列也满时返回 evaluation_queue_full（409）；新任务向 Consumer 传固定的知识包 ID 和版本。所选模型在执行时已停用则轮次中断并提示 model_unavailable |
@@ -64,7 +64,7 @@
 | `POST /delegations` | 建模服务为数据飞轮登记委托：同时带 `X-Modeling-Service-Token` 与用户登录。ontology_id、expires_in（60 秒到 3650 天）、delegation（建模生成的随机句柄，43 到 128 个 URL 安全字符；建模在登记前先记下它，答复丢失时仍能凭它撤销；已登记的句柄不能再次登记，返回 delegation_conflict（409））；可带 `X-Refresh-Token`，评测服务据此换出一份本委托专用的登录，用 `EVAL_ENCRYPTION_KEY` 加密保存，转交的令牌本身不落盘；刷新令牌不属于当前登录账号时返回 identity_mismatch（401）。返回 delegation（即该句柄，服务端只存摘要）、expires_at、login（是否保存了登录） |
 | `POST /delegations/current/renewal` | 服务凭据、`X-Evaluation-Delegation` 及登记时同一账号的登录；expires_in。从现在起重新计算有效期，保留已保存的登录 |
 | `DELETE /delegations/current` | 服务凭据与 `X-Evaluation-Delegation`；幂等销毁委托及其保存的登录 |
-| `POST /runs/{id}/reruns` | request_id（不超过 96 字符，准备请求用 request_id 加 `-prep`）、package_ref、可选 replace_existing_graph 与 graph_confirmation_code。沿用该数据评测的评测集、数据源、模型与并发评测同一知识包的另一版本；求解验证返回 not_applicable（409）。可用用户登录（可带 `X-Refresh-Token`）或委托发起：委托发起时以保存的登录执行，未保存返回 login_missing（401），登录已作废返回 login_expired（401）。Neo4j 导入先检查图范围：`import_state` 为 unchanged 时直接沿用；范围内正是该用户某轮评测导入后的原样数据（图快照与导入回执一致）时自动替换；否则返回 graph_confirmation_required（409，消息含节点与关系数量），提示的 `details.confirmation_code` 是由当时范围内数据算出的确认码；由用户本人用同一 request_id 带 replace_existing_graph=true 与所确认提示的 graph_confirmation_code 确认，委托带 replace_existing_graph 返回 403。确认只删除那次提示显示的数据：缺少确认码或此后范围内数据有变化时再次返回 graph_confirmation_required 与新的确认码，按新的数量重新确认；跨范围关系仍返回 graph_boundary_conflict |
+| `POST /runs/{id}/reruns` | request_id（不超过 96 字符，准备请求用 request_id 加 `-prep`）、package_ref、可选 replace_existing_graph 与 graph_confirmation_code。沿用原数据评测的评测集修订、数据源、映射、模型、评分与并发评测同一知识包的另一版本；定义不兼容返回 422，来源漂移或旧任务未固定映射返回 409，不自动改选；求解验证返回 not_applicable（409）。可用用户登录（可带 `X-Refresh-Token`）或委托发起：委托发起时以保存的登录执行，未保存返回 login_missing（401），登录已作废返回 login_expired（401）。Neo4j 导入先检查图范围：`import_state` 为 unchanged 时直接沿用；范围内正是该用户某轮评测导入后的原样数据（图快照与导入回执一致）时自动替换；否则返回 graph_confirmation_required（409，消息含节点与关系数量），提示的 `details.confirmation_code` 是由当时范围内数据算出的确认码；由用户本人用同一 request_id 带 replace_existing_graph=true 与所确认提示的 graph_confirmation_code 确认，委托带 replace_existing_graph 返回 403。确认只删除那次提示显示的数据：缺少确认码或此后范围内数据有变化时再次返回 graph_confirmation_required 与新的确认码，按新的数量重新确认；跨范围关系仍返回 graph_boundary_conflict |
 
 数据飞轮的委托读取不带用户令牌，只带服务凭据与 `X-Evaluation-Delegation`。只有 `GET /runs/{id}`、`GET /package-evaluations`、`GET /runs/{id}/artifacts/{name}` 接受委托读取，并且只能读委托登记的知识包里用户本人的评测轮次，以及该知识包中由本人确认交给建模的消费反馈轮次（`GET /runs/{id}` 与产物，供数据飞轮在用户不在时优化）；`origin=all` 的列表仍不返回消费反馈轮次（要用用户登录向 Hub 核对可见性）。其他接口仍要求用户登录。委托到期由每分钟一次的维护清理；保存的登录每 12 小时或剩余有效期过半时续期，账号服务拒绝续期时删除该登录，后台不再发起评测，委托读取照常。账号服务退出登录时吊销该用户已签发的全部刷新令牌，所以用户在任一设备退出登录、改密码或账号被删除，都会让这份登录作废，用户重新授权后恢复。账号服务不能单独作废某个刷新令牌：销毁委托后，此前若已泄露的副本仍会在其有效期内有效，直到用户退出登录或改密码。
 
@@ -82,11 +82,15 @@ Hub 查询默认每页 20、最多 100；本地列表每页 20，按 next_offset
 
 两类 NL2SQL Provider 通过 `POST /data-source-tests` 测试当前连接：请求体仅接受 `provider`、`connection` 和可选的自有 `data_source_id`。编辑已有配置时，Token 留空沿用已保存值；地址变化时不能沿用旧凭据。服务向规范化后的地址调用 `POST /api/v1/sql`，请求体固定为 `{"scene":"<当前 Scene>","sql":"SELECT 1"}`，超时 10 秒、响应上限 64 KiB。仅对端明确返回 `success: true` 视为通过；网络或 HTTP 失败返回 `connection_unavailable`（503），业务拒绝或协议异常返回 `connection_test_failed`（422）。错误不回显对端正文、地址或凭据。测试不创建数据源、不保存结构，也不修改配置。
 
-NL2SQL 外部连接在预览和准备阶段始终沿用知识包既有映射，忽略旧记录或客户端携带的 `tables` 与旧文件选择；不生成派生评测快照。外部 SQL 导入仍被拒绝。已有 dataset 和 Neo4j 图导入按其数据表生成映射。
+NL2SQL 直连数据评测必须选择已试查草稿或已发布独立映射，忽略旧记录或客户端携带的 `tables` 与旧文件选择；不生成派生评测快照。外部 SQL 导入仍被拒绝。已有 dataset 和 Neo4j 图导入按其数据表生成映射。
 
 Neo4j 查询模式允许无 tables；导入模式需要文件和明确的 import_data。表单支持 workspace_property / workspace_value / ontology_property，ontology_value 在执行时由固定知识包补入。新建表单默认 `d2o_workspace_id` / `d2o_ontology_id`，与 consumer 图数据的范围字段一致；保存时 workspace_property 留空按 `d2o_workspace_id` 处理。图导入预览最多 100 个对象、100 条关系与 20 条提示，truncated 标记不完整结果。节点实例按主键去重；关系按源 / 目标主键与关联字段统计，预览不提交任何图写入。
 
-生成 mapping 时，对象主键以发布包自带的 mapping 为准（主键列都能对上本次数据时采用，否则按对象文档推断），复合主键按全部主键列导入；主键列有空值时返回 graph_key_missing（422）。
+生成 mapping 时，新包使用业务对象显式声明的主键；旧包仅兼容可核实的完整主键声明，不根据首列、列名或必填标志推断。复合主键按全部主键列导入；主键列有空值时返回 graph_key_missing（422）。
+
+同一用户、发布包和目标修订复用活动草稿；按当前修订放弃草稿，试查中不能删除。试查通过后可发布，不要求先跑完整评测集。发布和重评重试须复用原 `request_id` 与原参数；已受理请求返回原结果或原运行，同号异参返回 409。新请求重新校验目标和试查状态。
+
+检索 MCP 在隔离执行空间安装并激活指定发布包。单步负向题仅用 `assertions.error_code` 匹配工具输入错误或不支持的工具错误。无序比较须提供 `rows` 和 `unordered_by`（完整业务键），保留重复行；排序查询及包含排序步骤的跨页断言按顺序比较。空页与负向题均不贡献对象覆盖。
 
 导入完成后在图中的回执节点记录本次数据与映射的指纹及导入后的节点、关系快照（含标签、关系类型与属性的摘要，属性只参与计算，不保存也不返回）。`import_state` 对比准备结果与回执：`empty` 范围为空；`unchanged` 数据、映射与图快照均一致，启动时不删除也不导入；`data_changed` 上传文件变化；`mapping_changed` 文件未变而对象映射或关系变化；`graph_changed` 导入后图数据被增删或属性被修改、出现跨范围关系，或无法确认未被修改；`unrecorded` 范围内数据没有导入回执；`unknown` 检查未绑定准备结果。除 `empty`、`unchanged` 外须确认替换（`replace_existing_graph`），不能沿用图中现有数据。
 

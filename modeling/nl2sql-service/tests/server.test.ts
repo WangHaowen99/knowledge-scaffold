@@ -6,6 +6,30 @@ import {
   prepareNl2SqlSelect,
 } from '../src/server.js';
 
+test('结构发现只读取授权场景的元数据', async () => {
+  const tables = [{name: 'orders', columns: [{name: 'amount', type: 'decimal'}]}];
+  const server = createNl2SqlServer({
+    defaultScene: 'demo',
+    async readSchema(scene) { assert.equal(scene, 'orders_demo'); return tables; },
+    async generateSql() { throw new Error('unexpected generation'); },
+    async runSelect() { throw new Error('unexpected query'); },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const post = (scene: string) => fetch(`http://127.0.0.1:${address.port}/api/v1/schema`, {
+      method: 'POST', body: JSON.stringify({scene}),
+    });
+    assert.equal((await post('')).status, 422);
+    assert.deepEqual(await (await post('orders_demo')).json(), {tables});
+    tables[0].columns = Array(257).fill(tables[0].columns[0]);
+    assert.equal((await post('orders_demo')).status, 413);
+  } finally {
+    server.close();
+  }
+});
+
 test('NL2SQL 按真实 schema 纠正模型生成的表名大小写', () => {
   const tables = ['WarehouseZone', 'PickTask', 'Product'];
   assert.equal(

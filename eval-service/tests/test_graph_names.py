@@ -55,8 +55,11 @@ def test_preparing_a_graph_import_reports_a_bad_name_before_any_run(environment,
     source = client.post('/evaluation/api/data-sources', json={
         'name': 'Synthetic graph', 'mode': 'connection', 'provider': 'neo4j', 'connection': connection,
         'import_data': True, 'input_ids': [uploaded['id']]}).json()
-    bad = {'objects': {'含`反引号': MAPPING['objects'][LABEL]}}
-    monkeypatch.setattr(api_module, 'generate_mapping', lambda raw, tables, graph: (bad, {'objects': {}, 'relations': {}}))
+    bad = {'objects': {'含`反引号': dict(MAPPING['objects'][LABEL], resource='含`反引号', fields={
+        '编号': dict(source='编号', source_column='id'), '数值（元）': dict(source='数值（元）', source_column='value')})}}
+    bad['objects']['含`反引号']['sources'] = [dict(MAPPING['objects'][LABEL]['sources'][0], role='primary')]
+    monkeypatch.setattr(api_module.mapping_drafts, 'prepare_input',
+                        lambda raw, tables, graph: (bad, {'objects': {}, 'relations': {}}))
     response = client.post('/evaluation/api/package-preparations', json={
         'request_id': 'prepare_bad_name', 'workspace_id': 'workspace_demo', 'package_ref': {'ontology_id': 'knowledge_package_demo', 'release_id': 'release_demo'},
         'data_source_id': source['id']})

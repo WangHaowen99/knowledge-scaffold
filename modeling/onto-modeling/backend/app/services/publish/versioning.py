@@ -29,9 +29,14 @@ def tag_name(version: str) -> str:
     return f"{TAG_PREFIX}{version}"
 
 
-def release_message(version: str, author: str, degraded: list[str], hub: dict | None = None) -> str:
+DEFINITION_ONLY = '导出格式：业务定义'
+
+
+def release_message(version: str, author: str, degraded: list[str], hub: dict | None = None, *, definition_only=False) -> str:
     lines = [f"发布 {version}", "", f"发布人：{author or '未登录用户'}"]
-    if degraded:
+    if definition_only:
+        lines.append(DEFINITION_ONLY)
+    elif degraded:
         lines.append(f"降级发布：是（{len(degraded)} 个对象未绑定数据表）")
     else:
         lines.append("降级发布：否")

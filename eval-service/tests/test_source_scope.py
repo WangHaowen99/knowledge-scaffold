@@ -30,8 +30,7 @@ def test_a_connection_saves_without_its_scope_but_cannot_be_evaluated_until_it_h
     client, app, deps, cfg = environment
     source = graph_source(client)
     response = prepare(client, source)
-    assert response.status_code == 422 and response.json()['code'] == 'scope_required'
-    assert '绑定工作空间' in response.json()['message']
+    assert response.status_code == 422 and response.json()['code'] == 'mapping_required'
     updated = scope(client, source, workspace_value='workspace_demo')
     assert updated.status_code == 200, updated.text
     view = updated.json()
@@ -43,7 +42,8 @@ def test_a_connection_saves_without_its_scope_but_cannot_be_evaluated_until_it_h
     assert listed['workspace_id'] == 'workspace_demo'
     assert 'connection' not in listed and 'connection_view' not in listed
     assert 'synthetic-invalid-password' not in listing.text
-    assert prepare(client, source, 'prepare_scope_demo_2').status_code == 200
+    repaired = prepare(client, source, 'prepare_scope_demo_2')
+    assert repaired.status_code == 422 and repaired.json()['code'] == 'mapping_required'
 
 
 def test_the_scope_is_validated_and_bound_to_the_saved_revision(environment):

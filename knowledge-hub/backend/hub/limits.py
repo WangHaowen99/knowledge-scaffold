@@ -10,7 +10,8 @@ class UploadLimit:
         if scope['type'] != 'http' or scope['method'] not in ('POST', 'PUT'):
             return await self.app(scope, receive, send)
         upload = scope['path'].endswith(('/content', '/resources/current'))
-        limit = self.max_bytes if upload else 65536
+        mapping = scope['method'] == 'POST' and scope['path'].rstrip('/').endswith('/mappings')
+        limit = self.max_bytes if upload else 2 * 1024 * 1024 if mapping else 65536
         limit_error = {'error': f'Upload exceeds limit of {limit} bytes for the complete request body; '
                        'reduce the payload and allow space for multipart headers.'}
         headers = dict(scope['headers'])

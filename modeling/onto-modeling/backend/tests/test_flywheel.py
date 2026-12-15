@@ -420,8 +420,8 @@ def test_finished_optimization_becomes_a_candidate_and_publishes(env):
     assert run['status'] == 'waiting_publish' and run['publish_hold'] is True and view['candidate_id'] == 'FW-001'
     detail = env['client'].get(f"/api/v1/projects/{env['pid']}/flywheel/runs/FW-001").json()
     assert detail['checks']['passed'] is True and detail['checks']['changed'] == ['ontology/object/object_a.md']
-    assert {item['key'] for item in detail['checks']['items']} == {
-        'content', 'rules', 'generalization', 'binding', 'solver', 'readiness'}
+    expected = {'content', 'rules', 'generalization', 'solver', 'readiness'}
+    assert {item['key'] for item in detail['checks']['items']} == expected
     changes = env['client'].get(f"/api/v1/projects/{env['pid']}/flywheel/runs/FW-001/changes").json()
     assert [item['path'] for item in changes['files']] == ['ontology/object/object_a.md']
     assert {'kind': 'added', 'text': '- 合成字段：空值表示未知'} in changes['files'][0]['lines']

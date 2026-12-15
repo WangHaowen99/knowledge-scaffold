@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { allPages, api, requestId } from './api.js';
+import { allPages, api } from './api.js';
 import {
   ACTIVE,
   ASSERTION_TITLES,
@@ -75,7 +75,6 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
     [search, setSearch] = useViewState('search', ''),
     [limit, setLimit] = useViewState('limit', 20),
     [selected, setSelected] = useState(null),
-    [publish, setPublish] = useState(false),
     [copyMessage, setCopyMessage] = useState(''),
     [historyTotal, setHistoryTotal] = useState(null);
   const generation = useRef(0),
@@ -242,12 +241,6 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
                   再次评测
                 </button>
               )}
-              {run.mapping && (
-                <button onClick={() => setPublish(true)}>
-                  <Icon name="box" />
-                  发布派生版本
-                </button>
-              )}
               {!ACTIVE.has(run.status) && (
                 <button className="danger" onClick={() => onAction('delete', run, refresh)}>
                   <Icon name="trash" />
@@ -270,6 +263,13 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           .join(' · ')}
       </Heading>
       {copyMessage && <Alert>{copyMessage}</Alert>}
+      {run.mapping_snapshot && <Alert title={`${run.execution_kind === 'mcp' ? 'MCP' : 'QA'} · 本轮固定配置`}>
+        {run.mapping_snapshot.mapping_id || (run.mapping_snapshot.draft_id
+          ? `草稿 ${shortId(run.mapping_snapshot.draft_id)} · 修订 ${run.mapping_snapshot.draft_revision}`
+          : run.mapping ? '本轮独立生成' : '原生问答，无需映射')}
+        {run.mapping && ` · 摘要 ${run.mapping_snapshot.effective_digest.slice(7, 19)}`}
+        {run.snapshot_id && ` · 快照 ${shortId(run.snapshot_id)}`}
+      </Alert>}
       {syncError && (
         <Alert
           tone="amber"
@@ -618,7 +618,6 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
           }}
         />
       )}
-      {publish && <Publication run={run} onClose={() => setPublish(false)} />}
     </>
   );
 }
@@ -899,65 +898,6 @@ function AnswerDrawer({ run, caseId, cases, onChange, onClose, onSaved }) {
           </>
         )
       )}
-    </Modal>
-  );
-}
-
-function Publication({ run, onClose }) {
-  const { busy, error, act } = useAction(),
-    [receipt, setReceipt] = useState(null),
-    // A derived release is built on the release the user chose, not on the evaluation snapshot.
-    { base, baseId } = packageVersions(run);
-  async function publish() {
-    const key = requestId('publish', run.preparation_id);
-    const result = await api('/package-publications', {
-      preparation_id: run.preparation_id,
-      request_id: key.id,
-    });
-    key.done();
-    setReceipt(result);
-  }
-  return (
-    <Modal
-      title="发布派生知识包版本"
-      onClose={() => {
-        if (!busy) onClose();
-      }}
-      footer={
-        receipt ? (
-          <Button onClick={onClose}>完成</Button>
-        ) : (
-          <>
-            <Button disabled={busy} onClick={onClose}>
-              取消
-            </Button>
-            <Button busy={busy} variant="primary" onClick={() => act(publish)}>
-              确认发布
-            </Button>
-          </>
-        )
-      }
-    >
-      <dl className="snapshot">
-        <dt>知识包</dt>
-        <dd>{packageName(run)}</dd>
-        <dt>来源版本</dt>
-        <dd>{base || baseId || '—'}</dd>
-        <dt>准备结果</dt>
-        <dd>{run.preparation_id}</dd>
-      </dl>
-      {receipt ? (
-        <Alert tone="green" title={`发布成功 · ${receipt.version}`}>
-          Hub 正式版本回执：{receipt.release_id}
-          <br />
-          <code>{receipt.package_digest}</code>
-        </Alert>
-      ) : (
-        <Alert tone="amber" title="确认创建 Hub 新版本">
-          发布当前准备结果中的映射派生副本，不自动激活，不修改历史快照。
-        </Alert>
-      )}
-      {error && <Alert tone="red">{error}。输入已保留，重试沿用同一发布请求。</Alert>}
     </Modal>
   );
 }

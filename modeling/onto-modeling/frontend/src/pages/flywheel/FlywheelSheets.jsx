@@ -34,6 +34,7 @@ function outcome(run) {
 }
 
 function evaluationText(run) {
+  if (run.mapping_hold) return '等待确认 mapping';
   if (run.status === 'waiting_evaluation') return run.human_hold === false ? '等待自动发起' : '等待你确认';
   if (run.status === 'blocked' && run.reason === 'evaluation_failed') return reasonTitle(run);
   return evaluationLine(run) || '—';

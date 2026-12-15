@@ -10,6 +10,7 @@ import { RunDetail } from './RunDetail.jsx';
 import { CaseEditor } from './CaseEditor.jsx';
 import { SolverCaseEditor } from './SolverCaseEditor.jsx';
 import { SourceEditor } from './SourceEditor.jsx';
+import { MappingEditor } from './MappingEditor.jsx';
 import { DatasetSettings } from './DatasetSettings.jsx';
 import { JudgeSettings } from './JudgeSettings.jsx';
 import { UserMenu } from './UserMenu.jsx';
@@ -571,6 +572,7 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
     pageTitle = cases ? '评测集' : '数据源',
     editorLabel = cases ? label : '数据源配置';
   const [editing, setEditing] = useState(null),
+    [mappingSource, setMappingSource] = useState(null),
     [deleting, setDeleting] = useState(null),
     [search, setSearch] = useState(''),
     [loadError, setLoadError] = useState(''),
@@ -665,6 +667,8 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
   }
   return (
     <>
+      {mappingSource && <MappingEditor source={mappingSource} onClose={() => setMappingSource(null)}
+        onRun={(runId) => { setMappingSource(null); navigate(`/runs/${runId}`); }} />}
       <Heading
         title={pageTitle}
         actions={
@@ -733,6 +737,10 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
                     </td>
                     <td className="align-right">
                       <div className="row-actions">
+                        {!cases && <Button onClick={(event) => {
+                          event.stopPropagation();
+                          setMappingSource(item);
+                        }}>管理映射</Button>}
                         <Button
                           onClick={(e) => {
                             e.stopPropagation();

@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from app.services import hub_packages
+from app.services import eval_client, hub_packages
 from app.services.delegated import Delegated
 from app.services.flywheel import background, evaluation, intake, publish, store
 from app.services.workspace import WorkspaceError
@@ -94,6 +94,38 @@ def test_with_the_switch_off_the_new_version_is_evaluated_once_confirmed(env):
     assert rerun['token'] == 'user-token' and rerun['refresh'] == 'browser-refresh'
     assert rerun['request_id'] == evaluation.request_id(env['pid'], {'id': 'FW-001'}, 1)
     assert '人工确认评测' in history(env, 'FW-001')
+
+
+@pytest.mark.parametrize('automatic', [False, True])
+def test_incompatible_mapping_waits_for_a_new_evaluation_or_skip(env, automatic):
+    env['evaluation'].rerun_failure = eval_client._failure(422 if automatic else 409,
+        b'{"code":"mapping_confirmation_required","message":"synthetic"}')
+    if automatic:
+        settings(env, optimize=True, publish=True)
+    env['evaluation'].complete(RUN)
+    sync(env)
+    if automatic:
+        revise(env, '合成修订')
+        view = settle_publication(env, 'FW-001')
+    else:
+        optimized(env)
+        published(env)
+        view = act(env, 'FW-001', 'evaluate').json()
+    held = run_of(view, 'FW-001')
+    assert held['status'] == 'waiting_evaluation' and held['mapping_hold'] and held['human_hold']
+    assert held['reason'] == 'mapping_confirmation_required' and '管理映射' in held['error']
+    assert '等待确认 mapping' in history(env, 'FW-001')
+    env['evaluation'].rerun_failure = None
+    sync(env)
+    assert act(env, 'FW-001', 'evaluate').status_code == 409 and not env['evaluation'].reruns
+    if automatic:
+        env['evaluation'].complete(NEXT_RUN, release='release_2', version='0.1.2', finished=3000.0, cases=ALL_PASS)
+        view = sync(env)
+    else:
+        view = act(env, 'FW-001', 'skip-evaluation').json()
+    done = run_of(view, 'FW-001')
+    assert done['status'] == 'published' and not done.get('mapping_hold') and not done['error']
+    assert done['evaluation']['status'] == ('done' if automatic else 'skipped')
 
 
 def test_skipping_the_evaluation_ends_the_run(env):

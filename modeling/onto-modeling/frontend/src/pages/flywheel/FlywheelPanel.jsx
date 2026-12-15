@@ -10,7 +10,7 @@ import FlywheelDialog from './FlywheelDialog.jsx';
 import { RunDetail, SettingsSheet } from './FlywheelSheets.jsx';
 import {
   CHANGES_WORKSPACE, NOTICE_ICONS, confirmPlan, delegationNotice, isFeedback, optimizeBlock, reauthorizeNotice, toggleNotice,
-  transitions,
+  evaluationHint, transitions,
 } from './flywheelModel.js';
 import { useFlywheel } from './useFlywheel.js';
 import '../../styles/flywheel.css';
@@ -96,7 +96,12 @@ export function useFlywheelPanel(projectId, onWorkspaceChanged) {
   const accept = async () => {
     const current = confirm;
     const { name, body, notice } = confirmPlan(current);
-    const view = await act(() => action(current.run, name, body), notice);
+    const view = await act(() => action(current.run, name, body), name === 'evaluate' ? null : notice);
+    if (view && name === 'evaluate') {
+      const result = view.runs.find((item) => item.id === current.run.id);
+      if (result?.mapping_hold) notify('info', evaluationHint(result, view));
+      else notify(...notice);
+    }
     // 评测发起失败时留在确认框：图数据需要确认删除时，刷新后的运行会在框里给出选项
     if (!view && current.kind === 'evaluate') return;
     setConfirm(null);

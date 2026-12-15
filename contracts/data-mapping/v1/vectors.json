@@ -1,0 +1,115 @@
+{
+  "definition-v2": {
+    "input": {
+      "objects": {
+        "order": {
+          "fields": {
+            "amount": {
+              "stored": true,
+              "type": "小数"
+            },
+            "order_id": {
+              "stored": true,
+              "type": "字符串"
+            }
+          },
+          "primary_key": [
+            "order_id"
+          ],
+          "source_intent": "unspecified"
+        }
+      }
+    },
+    "expected": "sha256:904a27c7d03aabb0a4d67d74e33cb64ad5cf06142175ad87e2c8ba7092788dec"
+  },
+  "schema": {
+    "input": {
+      "tables": {
+        "orders": {
+          "columns": [
+            "order_id",
+            "total_amount"
+          ]
+        }
+      }
+    },
+    "expected": "sha256:6b1a07c737275865a6599cc6081a7160ebe5b8cf261350ca34984107093d3ea6"
+  },
+  "mapping": {
+    "input": {
+      "schema_version": "0.1",
+      "default_provider_alias": "data",
+      "objects": {
+        "order": {
+          "provider_alias": "data",
+          "resource": "orders",
+          "primary_key": [
+            "order_id"
+          ],
+          "fields": {
+            "order_id": {
+              "source": "order_id",
+              "type": "字符串",
+              "required": true,
+              "readable": true
+            },
+            "amount": {
+              "source": "total_amount",
+              "type": "小数",
+              "required": false,
+              "readable": true
+            }
+          },
+          "sources": [
+            {
+              "role": "primary",
+              "resource": "orders",
+              "fields": {
+                "order_id": {
+                  "source_column": "order_id"
+                },
+                "amount": {
+                  "source_column": "total_amount"
+                }
+              }
+            }
+          ],
+          "policy": {
+            "read_only": true,
+            "max_rows": 1000,
+            "require_user_filter": []
+          }
+        }
+      }
+    },
+    "expected": "sha256:19a323466f346341bef90ca3e05683058eb076b982d855c6d2142a196dffb7c0"
+  },
+  "composite": {
+    "input": {
+      "objects": {
+        "order": {
+          "fields": {
+            "amount": {
+              "stored": true,
+              "type": "小数"
+            },
+            "order_id": {
+              "stored": true,
+              "type": "字符串"
+            },
+            "行号": {
+              "type": "整数",
+              "stored": true
+            }
+          },
+          "primary_key": [
+            "order_id",
+            "行号"
+          ],
+          "source_intent": "unspecified"
+        }
+      }
+    },
+    "expected": "sha256:b6b8e9aec1390b53f33ca67042c97e537835da84d1a18a65638120448082a20c"
+  }
+}

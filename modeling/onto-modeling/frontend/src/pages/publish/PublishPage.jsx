@@ -257,15 +257,14 @@ export default function PublishPage() {
     ackNeeded ? gates.filter((g) => g.id === 'solver_contract' && g.status === 'pass') : [],
   );
 
-  const publish = async (degrade = false) => {
+  const publish = async () => {
     setPublishing(true);
     try {
       const acknowledged = ackNeeded && ack;
       const r = await api.publishRelease(pid, {
-        commit: check?.commit, ...(degrade ? { degrade: true } : {}), ...(acknowledged ? { solver_unverified_acknowledged: true } : {}),
+        commit: check?.commit, ...(acknowledged ? { solver_unverified_acknowledged: true } : {}),
       });
-      // 是否降级以发布记录为准：带了 degrade、但发布时已没有对不上的对象，记录就是正常发布
-      const done = publishedText(r, { degrade: Boolean(r.gates?.degraded), acknowledged });
+      const done = publishedText(r, { acknowledged });
       toast(done.text, done.tone === 'warning' ? 'alert' : 'upload');
       notifyPackagePublished(pid);
       setSolverNotice(done.evaluate && r.hub?.release_id ? { text: done.text, release: { ...r.hub, version: r.version } } : null);
@@ -340,7 +339,7 @@ export default function PublishPage() {
           onPickVersion={(c) => setCommit(c === head?.commit ? null : c)}
           proceed={proceed}
           publishing={publishing}
-          onPublish={() => publish(proceed.degrade)}
+          onPublish={publish}
           menu={menu}
           solverNotice={solverNotice}
           onEvaluate={() => { ev.evaluate(solverNotice.release, 'solver'); setSolverNotice(null); }}

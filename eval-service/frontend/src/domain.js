@@ -490,6 +490,7 @@ export function assertionNote(item) {
   return [...(item.diff || []), ...(item.missing || [])].join('、');
 }
 export function sourceSummary(source) {
+  if (source?.mode === 'workspace') return `工作空间引用 · ${source.provider} · ${source.workspace_ref.purpose === 'search' ? 'MCP' : 'QA'} · r${source.workspace_ref.source_revision}`;
   if (!source || source.mode === 'none') return '仅验证知识包结构与语义，不查询数据';
   if (source.mode === 'dataset') return `上传数据 · ${source.input_ids?.length || 0} 个文件`;
   return `${source.provider === 'neo4j' ? 'Neo4j 图库' : 'NL2SQL 外部连接'}${source.import_data ? ' · 评测前导入图数据' : ' · 查询已有数据'}`;
@@ -506,6 +507,8 @@ const SCOPE_VALUE = /^[a-z][a-z0-9_-]{0,63}$/;
 const SCOPE_IDENTIFIER = /^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,63}$/;
 const SCOPE_VALUE_RULE = '须以小写字母开头，最多 64 个小写字母、数字、连字符或下划线';
 export const needsScope = (source) => source?.mode === 'connection';
+export const requiresLocalMapping = (source, solver) =>
+  !solver && source?.mode === 'connection' && !(source.provider === 'neo4j' && source.import_data);
 export function scopeOf(source) {
   const view = source?.connection_view || {};
   if (source?.provider === 'neo4j') {
@@ -570,6 +573,11 @@ export function sourceFromRecord(record) {
   };
 }
 export function sourcePayload(form) {
+  if (form.mode === 'workspace') {
+    if (!form.workspace_ref?.target_ref) throw new Error('请选择已保存的工作空间数据源');
+    return {name: form.name.trim(), mode: form.mode, workspace_ref: form.workspace_ref,
+      ...(form.id ? {revision: form.revision} : {})};
+  }
   const graph = form.provider === 'neo4j';
   const keys = graph
     ? [

@@ -52,7 +52,9 @@ def _detail(raw):
 
 
 def _failure(status, raw):
-    code, message, details = _detail(raw) if status in (401, 409) else ('', '', None)
+    code, message, details = _detail(raw) if status in (401, 409, 422) else ('', '', None)
+    if status == 422 and code in ('mapping_confirmation_required', 'mapping_required'):
+        return WorkspaceError(message, status, code)
     if status == 401:
         # 委托保存的后台评测登录失效：保留评测服务的说明与错误码，飞轮据此只标记登录失效、不撤销委托
         if code in LOGIN_CODES:

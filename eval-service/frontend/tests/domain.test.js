@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   needsScope,
   requiresSourcePreview,
+  requiresLocalMapping,
   scopeErrors,
   scopeOf,
   parseRoute,
@@ -321,6 +322,16 @@ test('a run shows its score and pass rate, and its cases by verdict', () => {
   assert.equal(scoreText({ score: null }), '—');
   assert.equal(passRate({ strict_pass_rate: null }), '—');
   assert.deepEqual(resultCounts(undefined), { pass: 0, partial: 0, fail: 0, error: 0, manual: 0, todo: 0 });
+});
+
+test('independent direct connections require a selection except graph imports and solver validation', () => {
+  for (const provider of ['nl2sql_http', 'nl2sql_template', 'neo4j']) {
+    const source = { mode: 'connection', provider };
+    assert.equal(requiresLocalMapping(source, false), true);
+    assert.equal(requiresLocalMapping(source, true), false);
+  }
+  assert.equal(requiresLocalMapping({ mode: 'connection', provider: 'neo4j', import_data: true }, false), false);
+  for (const mode of ['dataset', 'workspace', 'none']) assert.equal(requiresLocalMapping({ mode }, false), false);
 });
 
 test('the wizard says which workspace a data source runs in', () => {

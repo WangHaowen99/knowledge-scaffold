@@ -18,7 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from .core import Config, Failure, Identity, Transport, digest, trusted_origins
 from .store import Store
-from .packages import Packages, generate_mapping, MAPPING, unpack, validate_relations, RELATION_RULE_VERSION
+from . import mapping_drafts, workspace_sources, mcp_cases
+from .packages import Packages, validate_relations, RELATION_RULE_VERSION
 from .data_sources import DataSources, read_tables, graph_keys
 from .dataset_settings import dataset
 from .execution import Consumer, Credential, Judge, Engine, report, DEFAULT_CONCURRENCY, MAX_CONCURRENCY
@@ -61,6 +62,11 @@ class Ref(Body):
 
 
 class Prepare(Body):
+    run_type: Literal['data', 'solver'] = 'data'
+    mapping_id: str = ''
+    execution_kind: Literal['qa', 'mcp'] = 'qa'
+    draft_id: str = ''
+    draft_revision: int | None = None
     request_id: str = Field(min_length=1,max_length=100,pattern=r'^[a-zA-Z0-9_-]+$')
     package_ref: Ref
     data_source_id: str = ''
@@ -155,6 +161,10 @@ def release_ref(receipt):
 def public(record):
     value={k:v for k,v in record.items() if k not in ('connection','tables_snapshot','content','source','cases','intent','mapping','preview','model','relations','graph_confirmation','pin_package')}
     if 'cases' in record: value['case_count']=len(record['cases'])
+    source = record.get('source') or {}
+    if source.get('mode') == 'workspace' or source.get('independent_mapping'):
+        value['mapping_snapshot'] = {key:source[key] for key in ('mapping_id','draft_id','draft_revision','effective_digest',
+            'object_digest','check_id') if key in source}
     if 'mapping' in record:
         value['mapping']=bool(record['mapping'])
     if 'preview' in record:
@@ -199,6 +209,7 @@ def create_app(config=None,transport=None):
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             store.recover()
+            mapping_drafts.recover_trials(store, sources, startup=True)
             engine.restore()
             store.prune_inputs()
             store.prune_orphans()
@@ -211,6 +222,7 @@ def create_app(config=None,transport=None):
                     await asyncio.sleep(60)
                     store.prune_inputs()
                     feedback_store.prune()
+                    await asyncio.to_thread(mapping_drafts.recover_trials, store, sources)
                     try:
                         await asyncio.to_thread(delegations.maintain)
                     except Failure:
@@ -223,6 +235,7 @@ def create_app(config=None,transport=None):
                 await asyncio.gather(sweeper,return_exceptions=True)
         finally:
             pipeline.stop()
+            app.state.mapping_workers.shutdown(wait=True, cancel_futures=True)
             engine.close()
             settled=jobs.close()
             notifier.stop()
@@ -290,6 +303,8 @@ def create_app(config=None,transport=None):
         header=request.headers.get('authorization','')
         token=header[7:] if header.startswith('Bearer ') else ''
         return identity.verify(token),token
+
+    mapping_drafts.register(app, prefix, actor, store, packages, sources, consumer, http, Ref)
 
     def reader(request):
         """Owner, login and package scope of a read: a user's login, or onto-modeling's delegation for one package."""
@@ -389,9 +404,10 @@ def create_app(config=None,transport=None):
 
     @app.post(f'{prefix}/nl2sql/api/v1/{{operation}}')
     def sql_query(operation:str,body:dict,request:Request):
-        if operation not in ('query','sql'): raise Failure('not_found','操作不存在',404)
+        if operation not in ('query','sql','schema'): raise Failure('not_found','操作不存在',404)
         header=request.headers.get('authorization','')
-        return QueryService(config,http,judge_settings,sources.settings).query(body,header[7:] if header.startswith('Bearer ') else '',operation=='sql')
+        return QueryService(config,http,judge_settings,sources.settings).query(body,header[7:] if header.startswith('Bearer ') else '',
+                                                                            operation=='sql', metadata=operation=='schema')
 
     @app.get(f'{prefix}/dataset-settings')
     def dataset_settings_view(request:Request):
@@ -517,12 +533,16 @@ def create_app(config=None,transport=None):
         _,token=actor(request)
         return packages.call('GET',f"/api/packages/{quote(pid,safe='')}/releases/{quote(rid,safe='')}",token)
 
-    def definition(kind,body,owner,existing=None):
+    def definition(kind,body,owner,existing=None,token=None):
         if not isinstance(body,dict) or not isinstance(body.get('name'),str) or not 0<len(body['name'])<=128:
             raise Failure('definition_invalid','需要有效名称',422)
         if kind=='solver-sets':
             return solver_validation.definition(body)
         if kind=='eval-sets':
+            if body.get('execution_kind') == 'mcp':
+                return mcp_cases.definition(body)
+            if body.get('execution_kind') == 'qa':
+                body = {key: value for key, value in body.items() if key != 'execution_kind'}
             if set(body)-{'name','cases','revision'}: raise Failure('definition_invalid','未知评测集字段',422)
             cases=body.get('cases',[])
             if not isinstance(cases,list) or not 0<len(cases)<=500: raise Failure('case_limit','用例数须为 1–500',422)
@@ -537,6 +557,8 @@ def create_app(config=None,transport=None):
                 execution_evidence.requirement(case['question'],requested)
                 normalized.append(dict(id=str(i),question=case['question'],reference=reference,**({'execution_mode':requested} if requested!='auto' else {})))
             return dict(name=body['name'],cases=normalized)
+        if body.get('mode') == 'workspace':
+            return workspace_sources.definition(consumer,token,body)
         if set(body)-{'name','mode','provider','input_ids','connection','tables','import_data','revision'}:
             raise Failure('definition_invalid','未知数据源字段',422)
         if 'import_data' in body and not isinstance(body['import_data'],bool):
@@ -610,7 +632,7 @@ def create_app(config=None,transport=None):
         _,tables=sources.freeze(owner,source)
         raw,receipt=packages.fetch(body.package_ref.model_dump(),token)
         graph=source.get('provider')=='neo4j'
-        mapping,preview=generate_mapping(raw,{k:v['columns'] for k,v in tables.items()},graph) if tables else (None,{'objects':{},'warnings':[]})
+        mapping, preview = mapping_drafts.prepare_input(raw, {name: table['columns'] for name, table in tables.items()}, graph) if tables else (None, {'objects':{},'warnings':[]})
         converted=graph_import_rows(source,receipt['ontology_id'],tables,mapping,preview) if graph and source.get('import_data') else None
         objects=[]
         for name,item in preview['objects'].items():
@@ -670,14 +692,14 @@ def create_app(config=None,transport=None):
             item=store.get(owner,rid,kind)
             return source_config.view(owner,item) if kind=='data-sources' else item
         def create(body:dict,request:Request):
-            owner,_=actor(request)
+            owner,token=actor(request)
             if store.list(owner,kind)['total']>=50: raise Failure('definition_limit','最多 50 个定义',409)
-            return public(store.create(owner,kind,definition(kind,body,owner)))
+            return public(store.create(owner,kind,definition(kind,body,owner,token=token)))
         def update(rid:str,body:dict,request:Request):
-            owner,_=actor(request)
+            owner,token=actor(request)
             old=store.get(owner,rid,kind)
             if not isinstance(body.get('revision'),int): raise Failure('revision_required','需要记录修订号',422)
-            return public(store.save(owner,rid,definition(kind,body,owner,old),body['revision']))
+            return public(store.save(owner,rid,definition(kind,body,owner,old,token),body['revision']))
         def delete(rid:str,request:Request):
             owner,_=actor(request)
             store.get(owner,rid,kind)
@@ -689,6 +711,11 @@ def create_app(config=None,transport=None):
         app.add_api_route(prefix+'/'+kind+'/{rid}',update,methods=['PUT'])
         app.add_api_route(prefix+'/'+kind+'/{rid}',delete,methods=['DELETE'])
     for kind in ('eval-sets','data-sources','solver-sets'): register_definitions(kind)
+
+    @app.get(f'{prefix}/workspace-source-options')
+    def workspace_source_options(request:Request,workspace_id:str='',ontology_id:str=''):
+        _,token=actor(request)
+        return {'items':workspace_sources.options(consumer,token,workspace_id,ontology_id)}
 
     @app.get(f'{prefix}/workspaces')
     def workspace_options(request:Request):
@@ -734,33 +761,89 @@ def create_app(config=None,transport=None):
 
     def prepare_package(owner,token,body):
         intent=body.model_dump(exclude={'workspace_id'} if not body.workspace_id else set())
+        solver = body.run_type == 'solver'
+        if not solver:
+            intent.pop('run_type')
+        elif body.mapping_id or body.draft_id or body.draft_revision is not None or body.execution_kind != 'qa':
+            raise Failure('execution_mismatch', '求解验证不能指定问答或工具映射', 422)
+        if not body.mapping_id:
+            intent.pop('mapping_id')
+        if body.execution_kind == 'qa' and not body.draft_id and body.draft_revision is None:
+            for key in ('execution_kind', 'draft_id', 'draft_revision'):
+                intent.pop(key)
         # Idempotency is checked before resolving mutable definitions again.
         prep=store.create(owner,'preparations',dict(status='pending',intent=intent),body.request_id,identity=intent)
         if prep['status']=='ready': return public(checked_preparation(owner,prep,token))
         if not prep.get('source'):
             source=store.get(owner,body.data_source_id,'data-sources') if body.data_source_id else {'mode':'none'}
+            if solver and source['mode'] == 'workspace':
+                raise Failure('execution_mismatch', '求解验证不支持引用工作空间', 422)
+            if source['mode']=='workspace':
+                ref=source['workspace_ref']
+                if ref['ontology_id']!=body.package_ref.ontology_id:
+                    raise Failure('base_mismatch','引用的知识包与本轮不一致',422)
+                workspace_sources.resolve(consumer,token,ref)
+                raw,base=packages.fetch(body.package_ref.model_dump(),token)
+                source,mapping=mcp_cases.freeze(store,owner,body,source,base,packages,token,raw)
+                return public(store.save(owner,prep['id'],dict(status='ready', intent=intent, base=base,
+                    package_ref=base, source=source, mapping=mapping, preview={}, changed=False,
+                    execution_kind=body.execution_kind, relation_validation=validate_relations(raw)), prep['revision']))
+            if (body.mapping_id or body.draft_id) and source['mode'] in ('connection','dataset'):
+                raw,base = packages.fetch(body.package_ref.model_dump(),token)
+                mode = 'graph' if source.get('provider') == 'neo4j' else 'sql'
+                target = dict(mapping_modes=[mode], execution_kinds=['qa'], mapping_requirement='required')
+                local = dict(source, target=target, workspace_ref={'purpose':'business'})
+                frozen,mapping = mcp_cases.freeze(store,owner,body.model_copy(update={'workspace_id':''}),local,base,packages,token,raw)
+                frozen.pop('workspace_ref')
+                frozen['independent_mapping'] = True
+                if source.get('provider') == 'neo4j':
+                    source_config.require_scope(frozen)
+                frozen,tables = sources.freeze(owner,frozen)
+                preview = {}
+                if source.get('provider') == 'neo4j' and source.get('import_data'):
+                    preview = mapping_drafts.import_relations(raw, mapping, tables)
+                    graph_import_rows(frozen, base['ontology_id'], tables, mapping, preview)
+                return public(store.save(owner,prep['id'],dict(status='ready', intent=intent, base=base,
+                    package_ref=base, source=frozen, mapping=mapping, preview=preview, changed=False,
+                    execution_kind='qa', relation_validation=validate_relations(raw)), prep['revision']))
+            if body.execution_kind != 'qa' or body.mapping_id or body.draft_id or body.draft_revision is not None:
+                raise Failure('capability_missing','当前来源不支持此执行上下文',422)
             graph_import=source.get('provider')=='neo4j' and source.get('import_data')
+            if not solver and source['mode'] == 'connection' and not graph_import:
+                raise Failure('mapping_required', '请先选择已试查的独立映射，直连评测不会写入日常工作空间', 422)
             source_config.require_scope(source)
             workspace_binding=None
-            if source['mode'] in ('connection','none'):
+            if source['mode'] == 'none' or (solver and source['mode'] == 'connection'):
                 if not body.workspace_id:
                     raise Failure('workspace_required','请先选择或新建工作空间',422,'workspace_prepare')
                 workspace_binding=engine.validate_run_workspace(
                     token,{'id':body.workspace_id},source,body.package_ref.ontology_id)
             source,tables=sources.freeze(owner,source)
             raw,base=packages.fetch(body.package_ref.model_dump(),token)
-            mapping,preview=generate_mapping(raw,{k:v['columns'] for k,v in tables.items()},source.get('provider')=='neo4j') if tables else (None,{})
-            if graph_import: graph_import_rows(source,base['ontology_id'],tables,mapping,preview)
-            files,_=unpack(raw)
-            changed=mapping is not None and (MAPPING not in files or json.loads(files[MAPPING])!=mapping)
+            mapping, preview = mapping_drafts.prepare_input(raw, {name: table['columns'] for name, table in tables.items()},
+                                         source.get('provider') == 'neo4j') if tables else (None, {})
+            if graph_import:
+                preview.update(mapping_drafts.import_relations(raw, mapping, tables))
+                graph_import_rows(source,base['ontology_id'],tables,mapping,preview)
             prep=store.save(owner,prep['id'],dict(status='pending',intent=intent,base=base,source=source,
-                mapping=mapping,preview=preview,changed=changed,workspace_binding=workspace_binding,relation_validation=validate_relations(raw)))
+                mapping=mapping,preview=preview,changed=False,workspace_binding=workspace_binding,relation_validation=validate_relations(raw)))
         base_validation={'rule_version':RELATION_RULE_VERSION,'package_digest':prep['base'].get('package_digest')}
         if prep.get('relation_validation') != base_validation:
             raw, _ = packages.fetch(prep['base'],token)
             prep['relation_validation']=validate_relations(raw)
-        ref=packages.snapshot(owner,prep,token) if prep['changed'] else prep['base']
-        prep.update(status='ready',package_ref=ref,relation_validation={
+        if not solver and prep['source']['mode'] in ('connection', 'dataset'):
+            if not prep['mapping'] or any(not obj.get('primary_key') for obj in prep['mapping']['objects'].values()):
+                raise Failure('mapping_required', '请先完成独立映射', 422)
+            raw,_ = packages.fetch(prep['base'],token)
+            definitions = mapping_drafts.definitions(raw)
+            if any(not definitions.get(name, {}).get('primary_key') or definitions[name]['primary_key'] != obj['primary_key']
+                   for name, obj in prep['mapping']['objects'].items()):
+                raise Failure('mapping_required', '请先确认完整主键并试查映射', 422)
+            prep['source'].update(independent_mapping=True, check_id=uuid.uuid4().hex,
+                **mapping_drafts.definition_hashes(definitions), effective_digest='sha256:' + digest(prep['mapping']))
+            prep.update(changed=False, workspace_binding=None, execution_kind='qa')
+        ref=prep['base']
+        prep.update(status='ready',changed=False,package_ref=ref,relation_validation={
             'rule_version':RELATION_RULE_VERSION,'package_digest':ref['package_digest']})
         return public(store.save(owner,prep['id'],prep))
 
@@ -780,9 +863,7 @@ def create_app(config=None,transport=None):
     @app.post(f'{prefix}/package-publications')
     def publication(body:Publication,request:Request):
         owner,token=actor(request)
-        prep=store.get(owner,body.preparation_id,'preparations')
-        if prep['status']!='ready': raise Failure('not_ready','包准备尚未完成',409)
-        return packages.publish(owner,prep,token,body.request_id,'release')
+        return packages.replay_publication(owner, body.preparation_id, token, body.request_id)
 
     @app.get(f'{prefix}/package-publications')
     def publications(request:Request,offset:int=Query(0,ge=0)):
@@ -819,12 +900,42 @@ def create_app(config=None,transport=None):
         source=package_routes.scoped_run(store,owner,rid,body.package_ref.ontology_id)
         if source.get('run_type','data')!='data':
             raise Failure('not_applicable','只能沿用数据评测的配置重新评测',409)
+        frozen = source['source']
+        independent = frozen['mode'] == 'workspace' or frozen.get('independent_mapping')
+        if independent:
+            intent = dict(parent_run_id=rid, package_ref=body.package_ref.model_dump(), data_source_id=frozen['id'])
+            accepted = store.lookup_request(owner, 'preparations', body.request_id+'-prep', intent)
+            if accepted:
+                replay = rerun_start(body, accepted, source)
+                existing = store.lookup_request(owner, 'runs', body.request_id, start_intent(replay))
+                if existing:
+                    return public(scheduled_run(owner, existing))
         previous=store.get(owner,source['preparation_id'],'preparations')
         token,refresh=delegations.login(grant) if grant else (token,refresh_of(request))
-        prep=prepare_package(owner,token,Prepare(request_id=body.request_id+'-prep',package_ref=body.package_ref,
-                                                 data_source_id=previous['intent'].get('data_source_id',''),
-                                                 workspace_id=(source.get('workspace_binding') or {}).get('id') or
-                                                 (source.get('workspace','') if not source.get('managed_workspace') else '')))
+        if independent:
+            raw, base = packages.fetch(body.package_ref.model_dump(), token)
+            expected = frozen.get('object_digest')
+            hashes = mapping_drafts.definition_hashes(mapping_drafts.definitions(raw)) if expected else {}
+            if base['kind'] != 'release' or any(frozen.get(key) != value for key, value in hashes.items()):
+                raise Failure('mapping_confirmation_required', '对象定义已变化，等待确认 mapping', 422, 'mapping')
+            if store.get(owner, frozen['id'], 'data-sources')['revision'] != frozen['revision']:
+                raise Failure('mapping_confirmation_required', '数据源已变化，等待确认 mapping', 409, 'mapping')
+            if frozen.get('workspace_ref'):
+                workspace_sources.resolve(consumer, token, frozen['workspace_ref'])
+            if frozen.get('mapping_id'):
+                version = packages.call('GET', f"/api/packages/{base['ontology_id']}/mappings/{frozen['mapping_id']}", token)
+                if version['status'] == 'withdrawn' or version.get('effective_digest', version['content_digest']) != frozen['effective_digest']:
+                    raise Failure('mapping_confirmation_required', '原映射不可用，等待确认 mapping', 409, 'mapping')
+            prep = store.create(owner, 'preparations', dict(status='ready', intent=intent, base=base, package_ref=base,
+                source=frozen, mapping=source['mapping'], preview={'relations': source.get('relations', {})}, changed=False, execution_kind=source['execution_kind'],
+                relation_validation=validate_relations(raw)), body.request_id+'-prep', identity=intent)
+        elif source['source']['mode'] in ('connection', 'dataset'):
+            raise Failure('mapping_confirmation_required', '旧评测未固定独立映射，请确认映射后新建评测', 409, 'mapping')
+        else:
+            prep=prepare_package(owner,token,Prepare(request_id=body.request_id+'-prep',package_ref=body.package_ref,
+                                                     data_source_id=previous['intent'].get('data_source_id',''),
+                                                     workspace_id=(source.get('workspace_binding') or {}).get('id') or
+                                                     (source.get('workspace','') if not source.get('managed_workspace') else '')))
 
         def graph_consent(prep):
             """Check the graph scope as the page would. Unchanged data is reused; other old data is replaced unasked
@@ -844,41 +955,60 @@ def create_app(config=None,transport=None):
                      else f'评测图范围内已有 {counts}，不是上一轮评测导入后的原样数据，确认删除后才会重新导入')
             raise Failure('graph_confirmation_required',message,409,'data_import',details={'confirmation_code':code})
 
-        return start_run(owner,token,refresh,Start(request_id=body.request_id,preparation_id=prep['id'],
-                                                   eval_set_id=source['eval_set_id'],concurrency=source['concurrency'],
-                                                   model_profile_id=source.get('model_profile_id','')),graph_consent)
+        return start_run(owner,token,refresh,rerun_start(body, prep, source),graph_consent,source)
 
-    def start_run(owner,token,refresh,body,graph_consent=None):
+    def rerun_start(body, prep, source):
+        return Start(request_id=body.request_id, preparation_id=prep['id'], eval_set_id=source['eval_set_id'],
+                     concurrency=source['concurrency'], model_profile_id=source.get('model_profile_id',''))
+
+    def start_intent(body):
+        solver = body.run_type == 'solver'
+        extra = set() if solver else {'run_type','solver_set_id','solver_set_revision'}
+        intent = body.model_dump(exclude={'graph_check_id','replace_existing_graph'} | extra)
+        intent['concurrency'] = body.concurrency or (solver_validation.DEFAULT_CONCURRENCY if solver else DEFAULT_CONCURRENCY)
+        if body.graph_check_id or body.replace_existing_graph:
+            intent.update(graph_check_id=body.graph_check_id, replace_existing_graph=body.replace_existing_graph)
+        return intent
+
+    def start_run(owner,token,refresh,body,graph_consent=None,rerun_source=None):
         """graph_consent: a rerun checks the graph scope itself, once no run exists yet for its request."""
         solver=body.run_type=='solver'
         limit,default=(solver_validation.MAX_CONCURRENCY,solver_validation.DEFAULT_CONCURRENCY) if solver else (MAX_CONCURRENCY,DEFAULT_CONCURRENCY)
         concurrency=body.concurrency or default
         if concurrency>limit: raise Failure('concurrency_invalid',f'并发数须为 1–{limit}',422)
         # Data evaluation keeps its earlier request identity, so a retry across an upgrade still matches.
-        extra=set() if solver else {'run_type','solver_set_id','solver_set_revision'}
-        intent=body.model_dump(exclude={'graph_check_id','replace_existing_graph'}|extra)
-        intent['concurrency']=concurrency
-        if body.graph_check_id or body.replace_existing_graph:
-            intent.update(graph_check_id=body.graph_check_id,replace_existing_graph=body.replace_existing_graph)
+        intent=start_intent(body)
         previous=store.lookup_request(owner,'runs',body.request_id,intent)
         if previous:
             return public(scheduled_run(owner,previous))
         prep=store.get(owner,body.preparation_id,'preparations')
         if prep['status']!='ready': raise Failure('not_ready','包准备尚未完成',409)
+        if (not solver and prep['source']['mode'] in ('connection', 'dataset')
+                and not prep['source'].get('independent_mapping') and prep['intent'].get('run_type') != 'solver'):
+            raise Failure('mapping_required', '旧准备记录仅供追溯，请按独立映射流程重新准备', 422)
         prep=checked_preparation(owner,prep,token)
+        mcp = prep.get('execution_kind') == 'mcp'
+        if ((not solver and prep['intent'].get('run_type') == 'solver') or
+                (solver and (prep['source']['mode'] == 'workspace' or prep['source'].get('independent_mapping')))):
+            raise Failure('execution_mismatch', '求解验证与数据评测的准备记录不可混用', 422)
+        if mcp and (solver or body.model_profile_id):
+            raise Failure('execution_mismatch', '工具评测不使用问答模型或求解验证集', 422)
         binding=prep.get('workspace_binding')
         if binding:
             engine.validate_run_workspace(token,binding,prep['source'],prep['package_ref']['ontology_id'])
-        elif prep['source']['mode'] in ('connection','none'):
+        elif prep['source']['mode'] in ('connection','none') and not prep['source'].get('independent_mapping'):
             raise Failure('workspace_required','请重新准备评测并明确选择工作空间',422,'workspace_prepare')
         if solver:
             definition_set,cases=solver_cases(owner,body,prep,token)
         else:
             if not body.eval_set_id: raise Failure('eval_set_required','请选择评测集',422)
             definition_set=store.get(owner,body.eval_set_id,'eval-sets')
-            if body.eval_set_revision is not None and definition_set['revision']!=body.eval_set_revision:
+            if (definition_set.get('execution_kind') == 'mcp') != mcp:
+                raise Failure('execution_mismatch', '评测集和运行方式不一致', 422)
+            expected_revision = rerun_source.get('case_revision') if rerun_source else body.eval_set_revision
+            if expected_revision is not None and definition_set['revision'] != expected_revision:
                 raise Failure('revision_conflict','评测集已变更，请返回上一步重新加载并确认',409)
-            cases=[dict(**c,status='pending',execution_requirement=execution_evidence.requirement(c['question'],c.get('execution_mode','auto')))
+            cases=[dict(case, status='pending') for case in definition_set['cases']] if mcp else [dict(**c,status='pending',execution_requirement=execution_evidence.requirement(c['question'],c.get('execution_mode','auto')))
                    for c in definition_set['cases']]
         importing=prep['source'].get('provider')=='neo4j' and prep['source'].get('import_data')
         check_id,replace=body.graph_check_id,body.replace_existing_graph
@@ -905,7 +1035,8 @@ def create_app(config=None,transport=None):
             run=store.create(owner,'runs',dict(status='queued',phase='preparing',preparation_id=prep['id'],run_type=body.run_type,
                 package_ref=prep['package_ref'],source=source,mapping=prep['mapping'],relations=prep['preview'].get('relations',{}),
                 pin_package=True,
-                judge=None if solver else judge.profile(owner=owner),
+                execution_kind='mcp' if mcp else 'qa', judge=None if solver or mcp else (
+                    rerun_source['judge'] if rerun_source else judge.profile(owner=owner)),
                 # The release the user chose; package_ref is what runs, an evaluation snapshot when the mapping changed.
                 base_ref=release_ref(prep['base']),**names,**workspace,data_source_name=prep['source'].get('name','不使用数据源'),
                 concurrency=concurrency,model_profile_id=body.model_profile_id,
@@ -1037,6 +1168,9 @@ def create_app(config=None,transport=None):
         owner,_,token,run=load_run(request,rid)
         if not 0<=cid<len(run['cases']): raise Failure('not_found','用例不存在',404)
         case=run['cases'][cid]
+        if run.get('execution_kind') == 'mcp':
+            return {'trace_status':'collected' if case.get('evidence') else 'unavailable', 'events':[],
+                    'consumer':case.get('evidence',{}), 'tool':case['tool']}
         stored = store.evidence(owner, rid).get(cid) or {}
         if stored.get('execution') is not None or 'calls' in stored:
             return {'trace_status':'collected','execution':stored.get('execution'),'events':[],

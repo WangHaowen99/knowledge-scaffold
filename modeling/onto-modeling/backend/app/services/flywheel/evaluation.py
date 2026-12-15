@@ -23,6 +23,8 @@ MISSING = 'missing'
 RETRY = ('evaluation_failed',)
 # 评测服务不能自己替换图范围里的旧数据时的错误码：只有用户本人确认后才能删除
 GRAPH_CONFIRMATION = 'graph_confirmation_required'
+MAPPING_CONFIRMATION = 'mapping_confirmation_required'
+MAPPING_HINT = '原映射无法用于新版本。请到评测平台「配置 → 数据源 → 管理映射」确认映射，再为新版本新建评测。'
 CONFIRMATION_CODE = re.compile(r'[0-9a-f]{1,64}')
 STOPPED_TEXT = {'failed': '失败', 'cancelled': '已取消', 'interrupted': '已中断', 'waiting_auth': '等待重新登录'}
 
@@ -61,6 +63,8 @@ def after_publish(state, run):
 
 
 def blocker(state, run):
+    if run.get('mapping_hold'):
+        return MAPPING_HINT
     if run['status'] != 'waiting_evaluation' and not (run['status'] == 'blocked' and run['reason'] in RETRY):
         return '该运行没有待评测的版本'
     current = store.active(state)
@@ -95,6 +99,14 @@ def start(caller, run_id, automatic, confirmation=''):
         value = eval_client.rerun(credential, source_run(state, run), request_id(pid, run, attempt), target, refresh,
                                   '' if automatic else confirmation)
     except WorkspaceError as exc:
+        if exc.code in (MAPPING_CONFIRMATION, 'target_changed', 'mapping_required'):
+            with store.update(pid, subject) as state:
+                run = store.find(state, run_id)
+                _forget_confirmation(run)
+                run.update(status='waiting_evaluation', human_hold=True, mapping_hold=True,
+                           reason=MAPPING_CONFIRMATION, error=MAPPING_HINT)
+                store.note(run, '等待确认 mapping', MAPPING_HINT, 'wait')
+                return run
         if exc.code == GRAPH_CONFIRMATION:
             # 图范围里的旧数据不是上一轮评测原样导入的：记下说明与确认码，确认评测时请用户一并确认删除
             with store.update(pid, subject) as state:
@@ -119,6 +131,8 @@ def _confirmation_code(exc):
 
 
 def _forget_confirmation(run):
+    if run.pop('mapping_hold', False):
+        run['error'] = ''
     run.pop('graph_confirmation', None)
     run.pop('graph_confirmation_code', None)
 
@@ -177,14 +191,16 @@ def finish(run, entry, passed):
                + ('全部用例通过。' if passed else f"{remaining} 个用例未通过，结果转入下一轮。"))
 
 
-def skip(run):
+def skip(run, superseded=False):
     """Also ends waiting for an evaluation that is running: the evaluation service keeps it, and its result
     arrives later as a new run like that of any evaluation of the version."""
     waiting = run['status'] == 'evaluating'
     _forget_confirmation(run)
     run.update(status='published', reason='', human_hold=True)
     run['evaluation'] = {**(run.get('evaluation') or {}), 'status': 'skipped'}
-    if waiting:
+    if superseded:
+        store.note(run, '跳过评测', '项目已有更新的正式版本，不再评测这个版本。', 'wait')
+    elif waiting:
         store.note(run, '不再等待评测', '评测服务中的这次评测不受影响：之后有结果时照常进入数据飞轮。', 'wait')
     else:
         store.note(run, '跳过评测', '用户选择不评测该版本。', 'wait')

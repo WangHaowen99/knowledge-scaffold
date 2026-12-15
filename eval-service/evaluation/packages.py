@@ -217,21 +217,33 @@ class Packages:
         validate_relations(raw)
         return raw, receipt
 
-    def publish(self, owner, preparation, token, request_id, kind):
-        raw,base=self.fetch(preparation['base'],token)
-        mapping=preparation['mapping']
-        if mapping is None:
-            raise Failure('mapping_required','没有新的 mapping 可发布',422)
-        intent=dict(ontology_id=base['ontology_id'],
-                    base_release_id=base['release_id'],base_digest=base['package_digest'],
-                    change_type='mapping_update',kind=kind,input_digest=digest([base['package_digest'],mapping]),
-                    request_id=request_id)
-        task=self.store.create(owner,'publications',dict(status='pending',intent=intent),request_id,identity=intent)
+    def replay_publication(self, owner, preparation_id, token, request_id):
+        """Only finish an existing, identical release request; never reserve a new version."""
+        retired = Failure('publication_retired', '请在数据源管理中发布独立映射', 410)
+        try:
+            preparation = self.store.get(owner, preparation_id, 'preparations')
+        except Failure as exc:
+            if exc.status == 404:
+                raise retired from exc
+            raise
+        base = preparation.get('base')
+        mapping = preparation.get('mapping')
+        if not base or not mapping or preparation.get('status') != 'ready':
+            raise retired
+        intent = dict(ontology_id=base['ontology_id'], base_release_id=base['release_id'],
+                      base_digest=base['package_digest'], change_type='mapping_update', kind='release',
+                      input_digest=digest([base['package_digest'], mapping]), request_id=request_id)
+        task = self.store.lookup_request(owner, 'publications', request_id, intent)
+        if not task:
+            raise retired
         if task['status']=='committed':
             return task['receipt']
-        reservation=self.call('POST','/api/package-publish-requests',token,json=intent)
         path=f'/api/package-publish-requests/{request_id}'
+        reservation=self.call('GET', path, token)
+        if any(reservation.get(key) != intent[key] for key in ('ontology_id', 'kind', 'base_release_id', 'base_digest')):
+            raise Failure('request_conflict', '历史发布请求与原始输入不一致', 409)
         if reservation.get('status')!='committed':
+            raw,base=self.fetch(base,token)
             package=derive(raw,mapping,reservation['version'])
             self.call('PUT',f'{path}/content',token,headers={'X-Package-Digest':digest(package)},
                       files={'file':(package_filename(base['ontology_id'], unpack(raw)[1]['name'], reservation['version']),package,'application/zip')})
@@ -240,23 +252,6 @@ class Packages:
             raise Failure('publish_pending','Hub 尚未确认发布完成',409,'publication')
         self.store.save(owner,task['id'],dict(status='committed',intent=intent,receipt=reservation))
         return reservation
-
-    def snapshot(self, owner, preparation, token):
-        """Reuse the committed evaluation snapshot for the same base release and mapping.
-
-        Every snapshot takes a version number from the package's shared sequence, so repeated runs must not
-        publish identical ones. Only committed snapshots are reused: an expired Hub reservation cannot be
-        retried under its request ID, so a new publication keeps the per-preparation request ID.
-        """
-        base_digest=preparation['base']['package_digest']
-        key=digest([base_digest,preparation['mapping']])
-        identity={'base_digest':base_digest,'mapping_digest':key}
-        found=self.store.lookup_request(owner,'snapshot-reuse',key,identity)
-        if found:
-            return found['receipt']
-        receipt=self.publish(owner,preparation,token,'snapshot-'+preparation['id'],'evaluation_snapshot')
-        self.store.create(owner,'snapshot-reuse',{'receipt':receipt},key,identity=identity)
-        return receipt
 
 
 def package_filename(ontology_id, name, version):

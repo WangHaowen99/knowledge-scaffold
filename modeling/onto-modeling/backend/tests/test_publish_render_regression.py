@@ -167,7 +167,7 @@ def render(manager: WorkspaceManager, root: Path, dest: Path, options: dict) -> 
         src = ReleaseSource(
             project_id=PROJECT_ID, commit=SOURCE_COMMIT, tree=tree, meta=manager.get_project(PROJECT_ID),
             version=VERSION, state_root=root, variant="graph" if options.get("graph") else "standard",
-            allow_unbound=options.get("allow_unbound", False), draft=options.get("draft", False),
+            legacy_replay=options.get("legacy_replay", False), allow_unbound=options.get("allow_unbound", False), draft=options.get("draft", False),
         )
         ADAPTER.render(src, dest)
     return dest.read_bytes()
@@ -178,11 +178,41 @@ def _members(data: bytes) -> dict[str, bytes]:
         return {name: zf.read(name) for name in zf.namelist()}
 
 
+def test_independent_export_preserves_definition_without_physical_source(manager, tmp_path, monkeypatch):
+    root = _degraded(manager)
+    files = _members(render(manager, root, tmp_path / 'independent.zip', {}))
+    assert not any(name.endswith('object-data-mappings.json') for name in files)
+    index = files[f'{PROJECT_ID}/objects/index.md'].decode()
+    assert '来源Sheet' not in index and 'T_ORDER' not in index
+    body = files[f'{PROJECT_ID}/objects/订单.md'].decode()
+    assert 'T_ORDER' not in body and 'mapping:' not in body and '# 数据来源' not in body
+    assert '# 字段' in body and '# 关系' in body
+    header = yaml.safe_load(body.split('---', 2)[1])
+    assert header['source_intent'] == 'unspecified'
+    assert header['stored']['AMOUNT'] is True and 'primary_key' in header
+
+
+def test_independent_round_trip_preserves_keys_and_intent(manager, tmp_path, monkeypatch):
+    from app.services import package_mapping
+    root = _ordinary(manager)
+    _write(root, 'ontology/object/客户.md', _object_doc('无', ['CLIENT_ID', 'NAME']))
+    order = root / 'ontology/object/订单.md'
+    order.write_text(order.read_text().replace('| 否 |', '| 是 |', 2))
+    archive = tmp_path / 'package.zip'
+    render(manager, root, archive, {})
+    restored = tmp_path / 'restored'
+    ADAPTER.materialize(archive, restored)
+    objects = restored / 'ontology/object'
+    parsed = package_mapping.parse_object_doc((objects / '订单.md').read_text())
+    assert [field['key'] for field in parsed['fields'] if field['primary']] == ['ORDER_ID', 'AMOUNT']
+    assert package_mapping.parse_object_doc((objects / '客户.md').read_text())['declared_none']
+
+
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_render_matches_baseline_bytes(manager: WorkspaceManager, tmp_path: Path, case: str):
+def test_historical_request_replay_matches_baseline_bytes(manager: WorkspaceManager, tmp_path: Path, case: str, monkeypatch):
     build, options = CASES[case]
     root = build(manager)
-    rendered = render(manager, root, tmp_path / f"{case}.zip", options)
+    rendered = render(manager, root, tmp_path / f"{case}.zip", dict(options, legacy_replay=True))
     baseline = BASELINE_DIR / f"{case}.pkg"
     if os.environ.get("ONTO_REGEN_PUBLISH_BASELINE") == "1":
         baseline.parent.mkdir(parents=True, exist_ok=True)

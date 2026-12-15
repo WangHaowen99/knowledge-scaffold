@@ -213,6 +213,62 @@ function ScopeNote({ connection, graph = false }) {
   );
 }
 
+function useSourceOptions(query) {
+  const [result, setResult] = useState({});
+  useEffect(() => {
+    if (query === null) return;
+    let active = true;
+    api(`/workspace-source-options${query}`).then(
+      ({items}) => { if (active) setResult({query, items}); },
+      (error) => { if (active) setResult({query, error: error.message}); },
+    );
+    return () => { active = false; };
+  }, [query]);
+  return result.query === query ? result : {};
+}
+
+function WorkspaceSource({value = {}, change}) {
+  const {workspace_id = '', ontology_id = '', target_ref = ''} = value;
+  const query = `?workspace_id=${encodeURIComponent(workspace_id)}`;
+  const spaces = useSourceOptions('');
+  const packages = useSourceOptions(workspace_id ? query : null);
+  const targets = useSourceOptions(ontology_id ? `${query}&ontology_id=${encodeURIComponent(ontology_id)}` : null);
+  const target = targets.items?.find(item => item.target_ref === target_ref);
+  const error = spaces.error || packages.error || targets.error;
+  return <>
+    <Field label="来源工作空间 *">
+      <select value={workspace_id} onChange={event => change({workspace_id: event.target.value})}>
+        <option value="">选择有权限的工作空间</option>
+        {spaces.items?.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
+      </select>
+    </Field>
+    <Field label="已安装知识包 *">
+      <select value={ontology_id} disabled={!workspace_id} onChange={event => change({workspace_id, ontology_id: event.target.value})}>
+        <option value="">选择知识包</option>
+        {packages.items?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+    </Field>
+    <Field label="生效用途 *">
+      <select value={target_ref} disabled={!ontology_id} onChange={event => {
+        const selected = targets.items?.find(item => item.target_ref === event.target.value);
+        change({workspace_id, ontology_id, ...(selected && {purpose: selected.purpose,
+          target_ref: selected.target_ref, source_revision: selected.source_revision})});
+      }}>
+        <option value="">选择当前生效的数据源</option>
+        {targets.items?.map(item => <option key={item.target_ref} value={item.target_ref}>
+          {item.purpose === 'search' ? '知识检索数据源 · MCP' : '业务数据源 · QA'} / {item.provider_id}
+        </option>)}
+      </select>
+    </Field>
+    {error && <Alert tone="red">{error}</Alert>}
+    {targets.items && !targets.items.length && <Alert tone="amber">没有可引用的连接，请先在知识包工作台保存配置。</Alert>}
+    {targets.items?.length > 0 && target_ref && !target && <Alert tone="amber">来源已有变更，请重新选择。</Alert>}
+    {target && <Alert title={`${target.scope_label} · r${target.source_revision}`}>
+      仅保存引用，不复制连接配置。{target.mapping_modes.join(' / ') || '原生问答无需映射'}。
+    </Alert>}
+  </>;
+}
+
 export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, parentLabel = '数据源' }) {
   const [form, setForm] = useState(record ? sourceFromRecord(record) : emptySource());
   const [preview, setPreview] = useState(null),
@@ -408,6 +464,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
             ['none', 'box', '不使用数据源'],
             ['dataset', 'upload', '上传数据'],
             ['connection', 'link', '外部连接'],
+            ['workspace', 'link', '引用工作空间数据源'],
           ].map(([mode, name, title]) => (
             <button
               key={mode}
@@ -415,7 +472,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
               aria-pressed={form.mode === mode}
               className={form.mode === mode ? 'selected' : ''}
               disabled={uploadLock.current}
-              onClick={() => change({ mode })}
+              onClick={() => change({ mode, ...(mode === 'workspace' && {import_data: false}) })}
             >
               <Icon name={name} />
               {title}
@@ -427,6 +484,8 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
           <Field label="配置名称 *">
             <input maxLength={128} value={form.name} onChange={(e) => change({ name: e.target.value })} />
           </Field>
+          {form.mode === 'workspace' && <WorkspaceSource value={form.workspace_ref}
+            change={workspace_ref => change({workspace_ref})} />}
           {form.mode === 'connection' && (
             <Field label="Provider *">
               <select value={form.provider} onChange={(e) => provider(e.target.value)}>
