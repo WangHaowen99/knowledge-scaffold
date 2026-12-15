@@ -2,6 +2,7 @@
 
 import getpass
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -54,6 +55,16 @@ def add_values(path, additions):
 MODEL_FIELDS = ("KBS_LLM_BASE_URL", "KBS_LLM_API_KEY")
 
 
+def _prompt_model_setting(name):
+    # Keep the prompt on stderr and on the same line as the user's input.
+    prompt = logging.Logger("enterprise.install.prompt", level=logging.INFO)
+    handler = logging.StreamHandler()
+    handler.terminator = ""
+    prompt.addHandler(handler)
+    prompt.info("WorkSwarm 首次部署，请输入 %s: ", name)
+    return (getpass.getpass("") if name.endswith("KEY") else input()).strip()
+
+
 def model_settings(settings):
     path = settings / "secrets.env"
     current = values(path)
@@ -63,9 +74,7 @@ def model_settings(settings):
             continue
         value = os.getenv(name, "").strip()
         if not value and sys.stdin.isatty():
-            sys.stderr.write(f"WorkSwarm 首次部署，请输入 {name}: ")
-            sys.stderr.flush()
-            value = (getpass.getpass("") if name.endswith("KEY") else input()).strip()
+            value = _prompt_model_setting(name)
         if not value:
             raise ValueError(f"Set {name} in {path} or the environment, then run ./kbsuite.sh again")
         if any(c in value for c in "\r\n'"):

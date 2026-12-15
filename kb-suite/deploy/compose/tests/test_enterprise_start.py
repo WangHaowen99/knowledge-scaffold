@@ -247,6 +247,7 @@ def test_prompts_only_write_to_stderr(tmp_path, monkeypatch, capsys):
     first.prepare(tmp_path)
     out = capsys.readouterr()
     assert not out.out and key not in out.err
+    assert out.err.count("KBS_LLM_BASE_URL") == out.err.count("KBS_LLM_API_KEY") == 1
     assert first.values(tmp_path / "secrets.env")["KBS_LLM_API_KEY"] == key
 
 

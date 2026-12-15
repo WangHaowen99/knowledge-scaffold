@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -94,4 +95,6 @@ def inspect_images(docker, run, services):
 
 if __name__ == "__main__":
     # kbsuite.sh captures this label on stdout for docker build.
-    sys.stdout.write(f"{LABEL}={fingerprint(sys.argv[1])}\n")
+    output = logging.Logger("enterprise.images.output", level=logging.INFO)
+    output.addHandler(logging.StreamHandler(sys.stdout))
+    output.info("%s=%s", LABEL, fingerprint(sys.argv[1]))
