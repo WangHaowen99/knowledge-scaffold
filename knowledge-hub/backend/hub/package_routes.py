@@ -99,23 +99,24 @@ def create_router(get_store, stream_file):
 
     @router.get('/api/packages/{ontology_id}/releases/{release_id}')
     def release(ontology_id: str, release_id: str, request: Request):
-        with operation(request) as (store, actor):
-            require_direct(actor)
-            return store.release(ontology_id, release_id, actor.subject)[0]
+        with query(request) as (store, actor):
+            return store.release(ontology_id, release_id, actor.subject)
 
     @router.get('/api/packages/{ontology_id}/releases/{release_id}/package')
     def download(ontology_id: str, release_id: str, request: Request):
-        with operation(request) as (store, actor):
-            require_direct(actor)
-            receipt, path = store.release(ontology_id, release_id, actor.subject)
-            response = stream_file(path, receipt['filename'], receipt['package_digest'], 'application/zip')
-            response.headers['Content-Length'] = str(receipt['size'])
-            return response
+        with query(request) as (store, actor):
+            receipt, handle = store.download(ontology_id, release_id, actor.subject)
+            try:
+                response = stream_file(handle, receipt['filename'], receipt['package_digest'], 'application/zip')
+                response.headers['Content-Length'] = str(receipt['size'])
+                return response
+            except BaseException:
+                handle.close()
+                raise
 
     @router.get('/api/packages/{ontology_id}')
     def summary(ontology_id: str, request: Request):
-        with operation(request) as (store, actor):
-            require_direct(actor)
+        with query(request) as (store, actor):
             return store.summary(ontology_id, actor.subject)
 
     @router.delete('/api/packages/{ontology_id}')

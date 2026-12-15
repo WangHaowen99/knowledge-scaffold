@@ -58,17 +58,29 @@ def health():
     return {'ok': True, 'service': 'knowledge-hub', 'free_bytes': free}
 
 
-def stream_file(path, filename, digest, media_type='application/octet-stream'):
-    from urllib.parse import quote
-    handle = path.open('rb')
-    def chunks():
+class FileStreamResponse(StreamingResponse):
+    def __init__(self, handle, *args, **kwargs):
+        self.handle = handle
+        super().__init__(*args, **kwargs)
+
+    async def __call__(self, scope, receive, send):
         try:
-            yield from iter(lambda: handle.read(1024 * 1024), b'')
+            await super().__call__(scope, receive, send)
         finally:
-            handle.close()
-    return StreamingResponse(chunks(), media_type=media_type,
-                             headers={'X-Package-Digest': digest,
-                                      'Content-Disposition': "attachment; filename*=UTF-8''" + quote(filename)})
+            self.handle.close()
+
+
+def stream_file(source, filename, digest, media_type='application/octet-stream'):
+    from urllib.parse import quote
+    handle = source.open('rb') if isinstance(source, Path) else source
+    try:
+        chunks = iter(lambda: handle.read(1024 * 1024), b'')
+        return FileStreamResponse(handle, chunks, media_type=media_type,
+                                  headers={'X-Package-Digest': digest,
+                                           'Content-Disposition': "attachment; filename*=UTF-8''" + quote(filename)})
+    except BaseException:
+        handle.close()
+        raise
 
 
 from .package_routes import create_router
