@@ -44,7 +44,7 @@ test('助手修复命令携带所选业务与失败原因，不请求直接写�
 
 test('确定性契约草稿保持后端结构并检测变化', () => {
   const view = { operations: [{
-    key: 'summary', operation: 'summary', handler: 'summary_handler', data_access: 'none', enabled: true,
+    key: 'summary', operation: 'summary', handler: 'summary_handler', answer_field: 'calculation_answer', data_access: 'none', enabled: true,
     aliases: ['汇总'], routing: { all_terms: ['本月'], any_terms: ['汇总', '统计'] },
     parser_source: 'print(1)\n', input_schema: '{"type":"object"}\n', output_schema: '{"type":"object"}\n',
     test_vectors: [{ name: '正常请求', text: '汇总本月', expected_output: {} }],
@@ -52,6 +52,8 @@ test('确定性契约草稿保持后端结构并检测变化', () => {
   }] };
   const draft = draftOf(view);
   assert.equal(isDirty(view, draft), false);
+  assert.equal(payloadOf(draft)[0].answer_field, 'calculation_answer');
+  assert.equal(isDirty(view, [{ ...draft[0], answer_field: 'answer' }]), true);
   assert.equal(payloadOf(draft)[0].routing.any_terms[1], '统计');
   assert.equal(JSON.parse(payloadOf(draft)[0].test_vectors)[0].name, '正常请求');
   assert.equal('verification' in payloadOf(draft)[0], false);

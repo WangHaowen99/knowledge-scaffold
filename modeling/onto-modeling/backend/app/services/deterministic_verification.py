@@ -392,7 +392,7 @@ def verify(root: Path, key: str, expected_revision: str) -> tuple[str, dict]:
                 unresolved_issues.append(issue)
         if unresolved_issues:
             continue
-        arguments = {**dict(parsed["arguments"]), **known_arguments}
+        arguments = deterministic_contract.merge_confirmed_arguments(parsed["arguments"], known_arguments)
         try:
             errors = sorted(
                 Draft202012Validator(input_schema, format_checker=FormatChecker()).iter_errors(arguments),
@@ -470,6 +470,10 @@ def verify(root: Path, key: str, expected_revision: str) -> tuple[str, dict]:
                     reason = "Handler 重复执行输出不符合 Schema：" + repeated_errors[0].message
             if not reason and not _json_equal(output, vector.get("expected_output")):
                 reason = "Handler 输出与预期不一致"
+            if not reason:
+                answer = output.get(item.answer_field) if isinstance(output, dict) else None
+                if not isinstance(answer, str) or not answer.strip():
+                    reason = "Handler 答案字段必须是非空白字符串"
             report.update(ok=not reason, stage="handler", reason=reason)
 
     failed = sum(1 for case in case_reports if not case["ok"])

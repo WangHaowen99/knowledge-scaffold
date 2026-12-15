@@ -80,6 +80,8 @@ def _routing_findings(contracts) -> list[dict]:
 
 def _expectation_findings(contracts) -> list[dict]:
     """Preflight expected inputs without executing any model-authored Python."""
+    from .deterministic_contract import merge_confirmed_arguments
+
     findings = []
     for contract in contracts:
         if not contract.enabled:
@@ -95,7 +97,7 @@ def _expectation_findings(contracts) -> list[dict]:
             ]
             if not vector.get("expected_matched", True) or unresolved:
                 continue
-            arguments = {**vector.get("expected_arguments", {}), **known}
+            arguments = merge_confirmed_arguments(vector.get("expected_arguments", {}), known)
             for error in validator.iter_errors(arguments):
                 findings.append({
                     "code": "deterministic_draft_expectation_invalid",

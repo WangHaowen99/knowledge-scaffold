@@ -3,6 +3,16 @@
 基于 Claude Agent SDK 的本体建模 Web 工作台。设计方案见
 `/mnt/jianguoyun/meta/design/本体建模工具Web版-方案设计-20260918.md`。
 
+## 确定性执行答案
+
+确定性执行契约必须填写 `answer_field`，指向输出 Schema 中必填的顶层 `string` 字段。
+Handler 根据实际计算结果生成完整、非空白的业务答案（包含必要单位和条件），消费侧直接展示该字段，保留完整结构化结果。
+答案字段随草稿、保存、发布和导入传递；修改声明会使旧验证失效。沙箱测试应独立确认预期答案与计算值一致。
+没有声明答案字段的旧确定性执行包不再接受，需补齐脚本、Schema 和契约并重新验证发布。
+跨仓专项测试需要同时检出本次契约对应的消费代码，默认读取同级 `agent-solution/common/knowledge-scaffold/consumer/backend`；其他布局（包括 CI）通过 `CONSUMER_TEST_BACKEND` 指定该目录，不使用本仓保留的旧版 Consumer。
+后端测试入口要求 `CONSUMER_TEST_REVISION` 为配套消费提交的完整 SHA，预检目录、版本、工作区及导入依赖。
+仅验证跨仓行为用 `bash modeling/onto-modeling/deploy/run-tests.sh cross-repo`；检出、依赖及本地联调规则见 [配套测试说明](deploy/cross-repo-tests.md)。
+
 ## 结构
 
 ```
@@ -731,19 +741,22 @@ cd frontend && npm test && npm run build
 转换器与连接器网关的测试要转换库（`backend/connector-requirements.txt`，只装进网关镜像）：没装时 `test_f4a_converters.py` 和网关测试里用真转换器的那条跳过，
 Linux 全量用装了它的测试镜像。
 
-CI 请在完整仓库检出目录运行，不要把 `onto-modeling/` 压平成临时目录：确定性契约测试按仓库层级读取
+CI 请在完整仓库检出目录运行，不要把 `onto-modeling/` 压平成临时目录：答案字段跨仓测试读取
+配套 `agent-solution` Consumer（见 [配套测试说明](deploy/cross-repo-tests.md)）；历史测试仍需本仓
 `consumer/backend/`，其余测试还会读取 `Dockerfile`、`plugins/`、`assets/packs/`、
 `frontend/build/` 和后端 fixtures。前端必须使用 `npm test`，由它加载 `@packs/`、`@onto/` 的解析钩子。
 
 已装好前端依赖和后端测试依赖的 Linux 执行器，可在仓库根执行：
 
 ```bash
+export CONSUMER_TEST_BACKEND=/path/to/agent-solution/common/knowledge-scaffold/consumer/backend
+export CONSUMER_TEST_REVISION='<配套消费提交的40位SHA>'
 PYTHON=/path/to/test-venv/bin/python bash modeling/onto-modeling/deploy/run-tests.sh all
 ```
 
 `PYTHON` 替换为执行器现有测试环境中的 Python（默认 `python3`）；脚本不安装依赖。
-可选 `frontend` 或 `backend` 单独运行。JUnit 报告默认写入仓库根 `.tmp/onto-modeling-tests/`，
-用 `ONTO_TEST_REPORT_DIR` 覆盖。任一套件失败均返回非零，`all` 模式仍会执行另一套件。
+可选 `frontend`、`backend` 或 `cross-repo` 单独运行。JUnit 报告默认写入仓库根 `.tmp/onto-modeling-tests/`，
+用 `ONTO_TEST_REPORT_DIR` 覆盖。环境预检失败立即退出；套件失败返回非零，`all` 模式仍会执行另一套件。
 入口的回归检查为 `python -m pytest modeling/onto-modeling/deploy/test_run_tests.py -q`。
 
 如果流水线仍调用仓库外的 `/opt/run_tests/runTestsNew.sh`，需要把其中建模测试的复制和执行步骤

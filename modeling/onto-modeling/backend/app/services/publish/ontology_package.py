@@ -520,6 +520,7 @@ class OntologyPackageAdapter:
                             "parser": f"scripts/{deterministic_item.key}_parser.py",
                             "input_schema": f"schemas/{deterministic_item.key}.input.json",
                             "output_schema": f"schemas/{deterministic_item.key}.output.json",
+                            "answer_field": deterministic_item.answer_field,
                         }
                         extra += f"aliases: {json.dumps(list(deterministic_item.aliases), ensure_ascii=False)}\n"
                         extra += "execution:\n" + "".join(

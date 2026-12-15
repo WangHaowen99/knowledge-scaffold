@@ -24,12 +24,15 @@ JSON 顶层字段：
 - `operation`: 用户选择的业务操作名称。
 - `handler`: 唯一绑定脚本名，不带 .py。
 - `data_access`: `none` 或 `workspace_provider`，必须与脚本实际能力一致。
+- `answer_field`: 必填，指定 Handler 输出中直接回答用户计算问题的顶层字符串字段，推荐 `answer`。输出 Schema 必须将该字段声明为必填 string。Handler 使用实际计算值组织完整答案，包含必要单位、精度和条件；不能只写“执行成功”，不能调用模型改写，也不能在答案中另算一套业务结果。零值、无结果等正常分支也必须提供非空白答案。其他结构化结果保留。Consumer 校验后原样展示该字段，不猜测字段名；未声明的旧包不能用于确定性执行。
 - `enabled`: 布尔值。
 - `aliases`: 业务别名字符串数组。不要重复 operation 名、key 或其他操作别名；大小写、空白及全半角规范化后也不得重复。没有额外别名可留空数组。
 - `routing`: `{ "all_terms": [], "any_terms": ["业务触发词"] }`。覆盖用户真实提问表达，避免过宽关键词误路由规则解释。
 - `parser_source`: 完整 Python 源码字符串；接收 `--request-json`，输出单个 `{matched, arguments, issues}` JSON。`matched` 是布尔值，`arguments` 是对象，`issues` 是对象数组，每项至少有非空字符串 `field`，并提供业务可理解的 `message`，例如 `[{"field":"amount","message":"请提供金额"}]`；不能输出字符串数组。`expected_issues` 使用同样结构，且逐项与 Parser 输出一致。已确认的 `known_arguments` 优先；缺失、非法、歧义输入返回明确 issues，不猜测、不用默认金额、不吞掉非法值。业务自然语言解析由助手实现，不能要求用户用英文字段名替代正常表达。
 - `input_schema`、`output_schema`: 自包含 JSON Schema 对象或其 JSON 字符串；输入必填规则、数值范围与业务一致。缺失参数应在 Parser 通过 issues 追问，不把缺失输入送到要求完整成功输出的 Handler。
 - `test_vectors`: 1到16项业务测试，每项包含 `name`、`text`、`known_arguments`、`expected_matched`、`expected_arguments`、`expected_issues`、`expected_output`、`provider_fixtures`。用用户业务规则独立计算预期，不能用占位值，不能把实际错误输出直接抄成预期。至少覆盖自然语言正常输入、缺失、非法输入及边界。issues 非空或 matched 为 false 时无需运行 Handler，expected_output 可为 `{}`。
+
+成功执行的测试向量必须在 `expected_output` 中包含独立确认的完整预期答案，检查答案与数值结果、单位和条件一致；不能从错误的实际输出反抄预期。Handler 尚无答案字段时，先完善脚本及输出说明，再生成 Schema 和草稿。
 
 测试向量也必须满足平台入口协议：name 唯一且1～128字符；text 为非空白的1～4000字符字符串；known_arguments 和 expected_arguments 始终为对象，缺参用 `{}`，非法业务参数作为对象的字段值测试。空请求文本、数组/null作为整个参数对象属于接口层非法请求，不能混入业务沙箱向量；可另做本地协议防御测试。expected_matched 为布尔值，expected_issues 为上述对象数组。不要使用错误类型的协议输入来代替非法业务值测试。
 

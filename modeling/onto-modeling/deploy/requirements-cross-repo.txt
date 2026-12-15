@@ -1,0 +1,11 @@
+# Additional Consumer imports used by the three Modeling/Consumer contract tests.
+# Install after Modeling backend/requirements.txt; do not install Consumer's LLM stack.
+sqlglot==30.12.0
+ijson==3.4.0.post0
+neo4j>=5.0.0
+psycopg[binary]>=3.2,<4
+requests>=2.33.0
+python-dotenv>=1.2.2
+jsonschema>=4.21,<5
+jsonschema-path>=0.3.4
+referencing>=0.28.4
