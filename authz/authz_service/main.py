@@ -10,12 +10,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .access_journal import Logs
-from .api import access, admin, identity, log_query, resources
-from .config import ROOT, Settings, load_sources, read_secret
+from .api import access, admin, enterprise, identity, knowledge, log_query, resources
+from .config import ROOT, Deployment, Settings, load_sources, read_secret
 from .connector import ConnectorError, connector_caller, fetch_users
 from .deps import KeyRing
 from .engine import Engine, EngineError
+from .enterprise_store import EnterprisePDP, EnterpriseStore
 from .explain import Inspector
+from .management import ManagementService
+from .membership import MembershipVerifier
 from .pdp import PDP
 from .roles import Roles
 from .store import DB_ERRORS, Store
@@ -43,28 +46,40 @@ async def cancel_task(task):
 @asynccontextmanager
 async def lifespan(app):
     settings = Settings()
-    sources = load_sources(settings.sources_file)
-    keys = KeyRing(settings.keys, sources)
-    roles = Roles(ROOT / "model/roles.yaml")
+    if settings.enterprise != app.state.enterprise:
+        raise ValueError("deployment mode changed after route configuration")
+    sources = {} if settings.enterprise else load_sources(settings.sources_file)
+    keys = KeyRing(settings.keys, sources, enterprise=settings.enterprise)
+    roles = Roles(ROOT / "model/roles.yaml", enterprise=settings.enterprise)
     model = json.loads((ROOT / "model/model.json").read_text())
     model_hash = hashlib.sha256((ROOT / "model/model.fga").read_bytes()).hexdigest()
-    if bool(settings.authserver_url) != bool(settings.authserver_token_env):
+    if not settings.enterprise and bool(settings.authserver_url) != bool(settings.authserver_token_env):
         raise ValueError("connector requires both URL and token environment variable name")
     async with AsyncExitStack() as stack:
         client = await stack.enter_async_context(
             httpx.AsyncClient(base_url=settings.openfga_url, timeout=8, trust_env=False)
         )
-        engine = Engine(client)
-        store = await Store.connect(settings.database_url.get_secret_value(), engine, roles)
+        engine = Engine(client, consistent_lists=settings.enterprise)
+        store_type = EnterpriseStore if settings.enterprise else Store
+        store = await store_type.connect(settings.database_url.get_secret_value(), engine, roles)
         stack.push_async_callback(store.pool.close)
         await store.start(sources, [caller for _, caller in keys.entries], model, model_hash)
-        sync = Sync(store, roles, sources)
         app.state.keys = keys
-        app.state.sync = sync
         app.state.store = store
-        app.state.pdp = PDP(store, engine, roles)
-        app.state.inspector = Inspector(store, app.state.pdp, roles)
-        logs = Logs(store.pool, required=settings.access_log_required, days=settings.access_log_days)
+        if settings.enterprise:
+            app.state.pdp = EnterprisePDP(store, engine, roles)
+            identity_client = await stack.enter_async_context(httpx.AsyncClient(timeout=5, trust_env=False))
+            membership = MembershipVerifier(
+                identity_client, settings.identity_url, settings.membership_key.get_secret_value()
+            )
+            app.state.service = ManagementService(store, membership)
+        else:
+            app.state.sync = sync = Sync(store, roles, sources)
+            app.state.pdp = PDP(store, engine, roles)
+            app.state.inspector = Inspector(store, app.state.pdp, roles)
+        logs = Logs(
+            store.pool, required=settings.enterprise or settings.access_log_required, days=settings.access_log_days,
+        )
         app.state.logs = logs
         retention = asyncio.create_task(
             periodic(86400, logs.prune, DB_ERRORS, "access log retention cleanup failed", immediate=True)
@@ -75,7 +90,7 @@ async def lifespan(app):
         )
         stack.push_async_callback(cancel_task, recovery)
         app.state.platform_sync = None
-        if settings.authserver_url:
+        if not settings.enterprise and settings.authserver_url:
             token = read_secret(settings.authserver_token_env)
             connector = await stack.enter_async_context(
                 httpx.AsyncClient(base_url=settings.authserver_url, timeout=10, trust_env=False)
@@ -106,6 +121,7 @@ class ErrorResponse(access.Input):
 
 
 def create_app():
+    enterprise_mode = Deployment().enterprise
     app = FastAPI(
         title="Authorization Service",
         version="1.0",
@@ -130,8 +146,14 @@ def create_app():
         details = [{field: error[field] for field in ("loc", "msg", "type")} for error in exc.errors()]
         return JSONResponse(status_code=422, content={"detail": details})
 
-    for router in (access.router, resources.router, identity.router, admin.router, log_query.router):
-        app.include_router(router)
+    app.state.enterprise = enterprise_mode
+    app.include_router(access.router)
+    if enterprise_mode:
+        app.include_router(enterprise.router)
+        app.include_router(knowledge.router)
+    else:
+        for router in (access.personal, resources.router, identity.router, admin.router, log_query.router):
+            app.include_router(router)
 
     @app.get("/healthz", tags=["health"])
     async def health(request: Request):

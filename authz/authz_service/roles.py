@@ -7,10 +7,16 @@ from .engine import Edge, TupleKey, object_id, subject_id
 
 
 class Roles:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, enterprise=False):
         data = yaml.safe_load(path.read_text())
         self.permissions = data["permissions"]
         self.seed = []
+        if enterprise:
+            for identifier, permissions in data["enterprise_roles"].items():
+                if any(not self.relation(action, "kb", "grant") for action in permissions):
+                    raise ValueError("invalid enterprise KB role")
+                self.seed.append((identifier, identifier, "kb", permissions, None))
+            return
         for catalog in ("preset_roles", "custom_roles"):
             for identifier, role in data[catalog].items():
                 source = role.get("source")

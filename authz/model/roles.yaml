@@ -38,6 +38,18 @@ permissions:
     category: 数据
     scopes: {kb: {grant: p_export, check: export}, space: {grant: p_export, check: export}}
     requires: [kb.view]
+  kb.upload:
+    category: 数据
+    scopes: {kb: {grant: p_upload, check: upload}}
+    requires: []
+  kb.update:
+    category: 数据
+    scopes: {kb: {grant: p_update, check: update}}
+    requires: [kb.view]
+  kb.remove_document:
+    category: 数据
+    scopes: {kb: {grant: p_remove_document, check: remove_document}}
+    requires: [kb.view]
   kb.write:
     category: 数据
     scopes: {kb: {grant: p_write, check: write}, space: {grant: p_write, check: write}}
@@ -58,6 +70,13 @@ permissions:
     category: 数据
     scopes: {agent: {grant: p_invoke, check: invoke}}
     requires: []
+
+# Enterprise roles apply only to a registered KB. Management scopes never create tuples.
+enterprise_roles:
+  owner: [kb.meta, kb.retrieve, kb.view, kb.export, kb.write, kb.configure, kb.delete]
+  viewer: [kb.meta, kb.retrieve, kb.view]
+  reader: [kb.meta, kb.retrieve, kb.view, kb.export]
+  ojw_owner: [kb.meta, kb.retrieve, kb.view]
 
 preset_roles:
   owner:
