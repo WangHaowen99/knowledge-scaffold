@@ -8,13 +8,16 @@ consumer BFF 只做透传。"依赖当前登录用户"的守卫（不能删除�
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import ipaddress
 from functools import wraps
 from typing import Any, Dict, Optional
 
 from flask import Blueprint, current_app, jsonify, request
 
 from .config import AuthServerConfig
+from .login_guard import LoginRateLimited
 from .policy import PasswordPolicyError
 from .registration import RegistrationRateLimited, RegistrationService
 from .tokens import TokenService
@@ -47,12 +50,19 @@ def _request_data() -> Dict[str, Any]:
 
 
 def _client_ip() -> str:
-    """限流用客户端 IP：经 consumer BFF 转发时取 X-Forwarded-For 首跳。
-
-    本服务只在内网供 BFF 访问，该头可信；直连时回落 remote_addr。
-    """
-    forwarded = str(request.headers.get("X-Forwarded-For", "")).split(",")[0].strip()
-    return forwarded or request.remote_addr or "unknown"
+    """Use a forwarded client address only after verifying the BFF signature."""
+    peer = request.remote_addr or 'unknown'
+    try:
+        forwarded = request.headers.get('X-Forwarded-For', '')
+        signature = request.headers.get('X-Client-IP-Signature', '')
+        secret = _config().admin_token
+        if secret and signature:
+            expected = hmac.new(secret.encode(), forwarded.encode(), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(expected.encode(), signature.encode()):
+                return str(ipaddress.ip_address(forwarded.strip()))
+    except ValueError:
+        return peer
+    return peer
 
 
 def _invalid_grant(description: str):
@@ -113,7 +123,11 @@ def token():
     if grant_type == "password":
         username = str(data.get("username", "")).strip()
         password = str(data.get("password", ""))
-        user = _store().authenticate(username, password)
+        try:
+            user = current_app.config['LOGIN_GUARD'].authenticate(_store(), username, password, _client_ip())
+        except LoginRateLimited as exc:
+            return jsonify({'error': 'too_many_attempts', 'retry_after': exc.retry_after}), 429, {
+                'Retry-After': str(exc.retry_after)}
         if not user:
             return _invalid_grant("invalid username or password")
         return jsonify(_tokens().issue_pair(user))
@@ -293,6 +307,8 @@ def admin_update_user(username: str):
         email = str(email)
     try:
         user = _store().update_user(username, password=password, role=role, email=email)
+        if password is not None:
+            current_app.config['LOGIN_GUARD'].reset(username)
         return jsonify({"user": user.to_admin_dict()})
     except PasswordPolicyError as exc:
         return _password_policy_response(exc)

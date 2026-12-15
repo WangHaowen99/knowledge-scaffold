@@ -13,6 +13,7 @@ from flask import Flask
 
 from .config import AuthServerConfig
 from .keys import KeyManager
+from .login_guard import LoginGuard
 from .registration import RegistrationService
 from .routes import bp
 from .tokens import TokenService
@@ -43,6 +44,7 @@ def create_app(config: Optional[AuthServerConfig] = None) -> Flask:
     app.config["KEY_MANAGER"] = key_manager
     app.config["TOKEN_SERVICE"] = token_service
     app.config["REGISTRATION_SERVICE"] = registration_service
+    app.config["LOGIN_GUARD"] = LoginGuard(cfg)
 
     app.register_blueprint(bp)
     return app

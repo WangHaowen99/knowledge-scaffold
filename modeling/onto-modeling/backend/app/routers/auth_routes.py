@@ -123,6 +123,14 @@ def _upstream(exc: AuthError) -> ApiError:
     return ApiError("upstream_unavailable", str(exc) or "认证服务不可达", 502, {"upstream": "auth_server"})
 
 
+def _login_limited(exc: AuthError) -> JSONResponse:
+    from ..api.errors import response
+
+    retry = exc.retry_after or 60
+    return response('rate_limited', str(exc), 429, {'retry_after_s': retry},
+                    headers={'Retry-After': str(retry)})
+
+
 # ---- C-01 ----
 
 
@@ -163,11 +171,15 @@ def login(body: LoginBody, request: Request):
     """A-01：成功和失败都记审计，不记密码。"""
     _require_auth_enabled()
     try:
-        tokens = auth.token_request(
-            {"grant_type": "password", "username": body.username, "password": body.password}
-        )
+        with auth.client_address(_client_ip(request)):
+            tokens = auth.token_request(
+                {"grant_type": "password", "username": body.username, "password": body.password}
+            )
     except AuthError as exc:
-        audit.log(body.username, "POST", request.url.path, {"action": "auth.login", "result": "failed"})
+        result = 'rate_limited' if exc.status == 429 else 'failed'
+        audit.log(body.username, "POST", request.url.path, {"action": "auth.login", "result": result})
+        if exc.status == 429:
+            return _login_limited(exc)
         if exc.status == 401:
             raise ApiError("invalid_credentials", "用户名或密码不正确", 401) from exc
         raise _upstream(exc) from exc
@@ -213,17 +225,21 @@ def register(body: RegisterBody, request: Request):
         "password": body.password,
     }
     try:
-        status, data = auth.register_request(payload)
+        with auth.client_address(_client_ip(request)):
+            status, data = auth.register_request(payload)
     except AuthError as exc:
         raise _upstream(exc) from exc
     if not 200 <= status < 300:
         raise _register_error(status, data if isinstance(data, dict) else {})
     audit.log(body.username, "POST", request.url.path, {"action": "auth.register"})
     try:
-        tokens = auth.token_request(
-            {"grant_type": "password", "username": body.username, "password": body.password}
-        )
+        with auth.client_address(_client_ip(request)):
+            tokens = auth.token_request(
+                {"grant_type": "password", "username": body.username, "password": body.password}
+            )
     except AuthError as exc:
+        if exc.status == 429:
+            return _login_limited(exc)
         raise _upstream(exc) from exc
     LAST_LOGIN[body.username] = {"at": time.time(), "ip": _client_ip(request)}
     return _token_response(tokens, body.username, status=201)

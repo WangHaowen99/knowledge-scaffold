@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from typing import Any, Callable
 from urllib.parse import urljoin, urlsplit
 
@@ -18,6 +20,8 @@ from fastapi.responses import JSONResponse
 from api.auth.auth import (
     AuthUser,
     PasswordPolicyError,
+    LoginRateLimited,
+    login_client_address,
     get_auth_manager,
     require_admin_user,
     require_authenticated_user,
@@ -132,16 +136,17 @@ def _proxy_register(request: Request, path: str, payload: dict):
     base = _auth_server_url(request)
     if not base:
         return JSONResponse({"error": "注册功能未开启"}, status_code=503)
+    config = getattr(request.app.state, "services", {}).get("APP_CONFIG")
+    secret = str(getattr(config, "auth_server_admin_token", "") or "").strip()
+    address = request.client.host if request.client else 'unknown'
+    headers = {'X-Forwarded-For': address}
+    if secret:
+        headers['X-Client-IP-Signature'] = hmac.new(secret.encode(), address.encode(), hashlib.sha256).hexdigest()
     try:
         upstream = requests.post(
             _auth_server_endpoint(base, path),
             json=payload,
-            # auth server 按客户端 IP 限流，转发时必须带上真实来源 IP
-            headers={
-                "X-Forwarded-For": (
-                    request.client.host if request.client is not None else "unknown"
-                )
-            },
+            headers=headers,
             timeout=_REGISTER_PROXY_TIMEOUT,
         )
     except requests.RequestException:
@@ -227,13 +232,17 @@ async def login(request: Request):
     if not auth_manager:
         return JSONResponse({"error": "Auth not configured"}, status_code=500)
     try:
-        result = await _run_auth_operation(
-            request,
-            "login",
-            auth_manager.login,
-            username,
-            password,
-        )
+        with login_client_address(request.client.host if request.client else None):
+            result = await _run_auth_operation(
+                request,
+                "login",
+                auth_manager.login,
+                username,
+                password,
+            )
+    except LoginRateLimited as exc:
+        return JSONResponse({'error': str(exc), 'code': 'rate_limited', 'retry_after_s': exc.retry_after},
+                            status_code=429, headers={'Retry-After': str(exc.retry_after)})
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=503)
     if not result:

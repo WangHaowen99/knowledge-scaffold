@@ -698,6 +698,7 @@ MCP 传输接口（`M-05`～`M-07`）保留现有大写错误码和 JSON-RPC 信
 - 响应 `200`：`{access_token, refresh_token, token_type: "Bearer", expires_in: int（秒）, user: UserProfile}`。
   `user.password_change_required` 取新令牌里的 `pwd_cr`，为 `true` 时前端直接进改密页。
 - 错误：`invalid_credentials`、`account_locked`、`rate_limited`、`upstream_unavailable`。
+  预置 auth-server 的密码失败阈值使用 `rate_limited`（429），`details.retry_after_s` 与 `Retry-After` 返回剩余冷却秒数。
 
 #### A-02 本地模式进入
 

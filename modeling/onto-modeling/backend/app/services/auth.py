@@ -6,8 +6,12 @@ access token 为 RS256 JWT，经 JWKS 验签并校验 iss/aud/typ。
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,6 +22,29 @@ from jwt import PyJWKClient
 AUTH_URL = os.environ.get("ONTO_WEB_AUTH_URL", "").rstrip("/")
 ISSUER = os.environ.get("ONTO_WEB_AUTH_ISSUER", AUTH_URL)
 AUDIENCE = os.environ.get("ONTO_WEB_AUTH_AUDIENCE", "knowledge-scaffold")
+_login_address = ContextVar('login_client_address', default=None)
+
+
+@contextmanager
+def client_address(value):
+    marker = _login_address.set(value)
+    try:
+        yield
+    finally:
+        _login_address.reset(marker)
+
+
+def _client_headers():
+    value = _login_address.get()
+    if not value:
+        return {}
+    from .. import config
+
+    headers = {'X-Forwarded-For': value}
+    if config.AUTH_ADMIN_TOKEN:
+        signature = hmac.new(config.AUTH_ADMIN_TOKEN.encode(), value.encode(), hashlib.sha256).hexdigest()
+        headers['X-Client-IP-Signature'] = signature
+    return headers
 
 # 产品由 meta-wise 改名为 knowledge-scaffold：Consumer 升级会把 auth-server 签发的 audience
 # 迁到新名（只迁仍等于旧默认值的部署），这里的配置却可能仍是旧名，两边一错开登录后所有请求都 401。
@@ -50,9 +77,10 @@ def touch(username: str) -> None:
 
 
 class AuthError(Exception):
-    def __init__(self, message: str, status: int = 401):
+    def __init__(self, message: str, status: int = 401, retry_after: int | None = None):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 def verify_access_token(token: str) -> dict | None:
@@ -118,7 +146,7 @@ def register_request(payload: dict) -> tuple[int, dict]:
     request = urllib.request.Request(
         f"{AUTH_URL}/register",
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **_client_headers()},
     )
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
@@ -138,11 +166,17 @@ def token_request(payload: dict) -> dict:
     if not ENABLED:
         raise AuthError("鉴权未启用", 400)
     data = urllib.parse.urlencode(payload).encode()
-    request = urllib.request.Request(f"{AUTH_URL}/token", data=data)
+    request = urllib.request.Request(f"{AUTH_URL}/token", data=data, headers=_client_headers())
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            try:
+                retry = max(1, min(86400, int(exc.headers.get('Retry-After', '60'))))
+            except (TypeError, ValueError):
+                retry = 60
+            raise AuthError('登录失败次数过多，请稍后再试', 429, retry) from exc
         if exc.code == 400:
             raise AuthError("用户名或密码错误，或登录已失效") from exc
         raise AuthError("认证服务异常", 502) from exc
