@@ -103,33 +103,50 @@ def test_probe_rejects_docker_option_in_image_or_network():
     run.assert_not_called()
 
 
+ROLE_PROBE_RUNNER = r'''
+import io
+import json
+import sys
+from unittest import mock
+
+payload = json.load(sys.stdin)
+roles = payload.get("roles")
+
+def fetch(url, **kwargs):
+    body = {}
+    if url.endswith('openid-configuration'):
+        body = {"issuer": "synthetic-issuer"}
+    elif url.endswith('jwks.json'):
+        body = {"keys": [{"kty": "RSA", "alg": "RS256"}]}
+    elif url.endswith('capabilities'):
+        body = {} if roles is None else {"roles_supported": roles}
+    response = io.BytesIO(json.dumps(body).encode())
+    response.status = 200
+    return response
+
+with mock.patch("urllib.request.urlopen", side_effect=fetch):
+    exec(payload.get("probe"), {"__name__": "__main__"})
+'''
+
+
 @pytest.mark.parametrize("roles,expected", [(["user", "admin", "ops"], 0), (["user", "admin"], 3), (None, 0)])
-def test_live_probe_role_capability_contract(monkeypatch, capsys, roles, expected):
-    import io
-    import urllib.request
+def test_live_probe_role_capability_contract(monkeypatch, roles, expected):
 
     monkeypatch.setenv("PROBE_AUTH_URL", "https://auth.example.com")
     monkeypatch.setenv("PROBE_CONSUMER_URL", "https://consumer.example.com")
     monkeypatch.setenv("PROBE_AUTH_ISSUER", "synthetic-issuer")
-    def fetch(url, **kwargs):
-        body = {}
-        if url.endswith('openid-configuration'):
-            body = {"issuer": "synthetic-issuer"}
-        elif url.endswith('jwks.json'):
-            body = {"keys": [{"kty": "RSA", "alg": "RS256"}]}
-        elif url.endswith('capabilities'):
-            body = {} if roles is None else {"roles_supported": roles}
-        response = io.BytesIO(json.dumps(body).encode())
-        response.status = 200
-        return response
-    monkeypatch.setattr(urllib.request, "urlopen", fetch)
+    # Run the real process entry script with synthetic HTTP responses and no shell.
+    result = subprocess.run(  # NOSONAR(S4721): fixed test runner; stdin contains local code and synthetic data only.
+        [sys.executable, "-c", ROLE_PROBE_RUNNER],
+        input=json.dumps({"probe": probe.PROBE, "roles": roles}),
+        text=True, capture_output=True, timeout=10, check=False, shell=False,
+    )
+    assert result.returncode == expected, result.stderr
     if expected:
-        # PROBE is a process entry script; assert its exit contract without exiting pytest.
-        with pytest.raises(SystemExit) as error:  # NOSONAR: catches the expected exit; does not raise it.
-            exec(probe.PROBE, {})
-        assert error.value.code == expected
+        assert result.stdout == ""
+        assert result.stderr == ""
     else:
-        exec(probe.PROBE, {})
-        output = capsys.readouterr()
-        assert json.loads(output.out) == []
-        assert bool(output.err) == (roles is None)
+        assert json.loads(result.stdout) == []
+        assert bool(result.stderr) == (roles is None)
+        if roles is None:
+            assert "Auth ops capability is unknown" in result.stderr
