@@ -1,6 +1,7 @@
 """Read-path regressions with synthetic packages and identities only."""
 import asyncio
 import io
+import posixpath
 from unittest.mock import patch
 
 import pytest
@@ -31,17 +32,18 @@ def test_three_reads_return_under_global_lock(api):
     raw = archive()
     receipt = publish(packages, raw, identity=Identity(owner, 'consumer'))
     base = '/api/packages/ontology_demo'
-    version = f"{base}/releases/{receipt['release_id']}"
+    version = posixpath.join(base, 'releases', receipt['release_id'])
+    download = posixpath.join(version, 'package')
     with main.store.lock(), patch.object(main.store, 'recover_all', side_effect=AssertionError('Unexpected recovery')):
         with patch('hub.user_auth.urllib.request.OpenerDirector.open', side_effect=lambda *a, **k: userinfo()):
             assert client.get(base, headers=headers['consumer']).json() == receipt
             assert client.get(version, headers=headers['consumer']).json() == receipt
-            response = client.get(version + '/package', headers=headers['consumer'])
+            response = client.get(download, headers=headers['consumer'])
             assert response.status_code == 200 and response.content == raw
             assert response.headers['content-length'] == str(len(raw))
             assert response.headers['x-package-digest'] == receipt['package_digest']
         with patch('hub.user_auth.urllib.request.OpenerDirector.open', side_effect=lambda *a, **k: userinfo('operator_b')):
-            for path in (base, version, version + '/package'):
+            for path in (base, version, download):
                 assert client.get(path, headers=headers['consumer']).status_code == 404
 
 
