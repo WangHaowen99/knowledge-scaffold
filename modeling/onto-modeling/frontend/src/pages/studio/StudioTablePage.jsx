@@ -139,7 +139,7 @@ export default function StudioTablePage({ route }) {
   else right = <div className="stt-r card"><div className="sd-empty">还没有条目</div></div>;
 
   return (
-    <ShellP active="studio-table" bodyStyle={{ padding: '14px 18px 56px' }}>
+    <ShellP active="studio-table" className="stt-shell" bodyStyle={{ padding: '14px 18px 56px' }}>
       <div className="stt">
         <div className="stt-l card">
           <div className="card-h">
@@ -147,7 +147,7 @@ export default function StudioTablePage({ route }) {
             <span className="sp" />
             <Button size="sm" icon="plus" disabled={!!data?.write_pause} onClick={() => setNewOpen(true)}>新建</Button>
           </div>
-          <div className="row" style={{ padding: '12px 16px 10px', gap: 10 }}>
+          <div className="row stt-filters" style={{ padding: '12px 16px 10px', gap: 10 }}>
             <Seg
               items={segs.map((s) => [s.k, <>{s.label} {s.n}{s.plugin ? <PlugMark label="图示" /> : null}</>])}
               value={kind}
@@ -156,8 +156,8 @@ export default function StudioTablePage({ route }) {
             <Inp className="grow" icon="search" placeholder="搜索元素名、Key" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <div className="tw" style={{ padding: '0 16px 16px' }}>
-            <div className="tbl-wrap">
-              <table className="tbl compact">
+            <div className={`tbl-wrap stt-table-wrap${ruleColumns ? ' stt-rules' : ''}`}>
+              <table className="tbl compact stt-table">
                 <thead><tr><th style={{ width: 74 }}>类型</th><th>名称</th><th className="stt-sort" style={{ width: ruleColumns ? 164 : 190 }} aria-sort={order ? `${order}ing` : 'none'} onClick={() => setOrder((o) => ({ null: 'descend', descend: 'ascend' }[o] || null))}>最后更新时间{order ? <Icon name={order === 'descend' ? 'chevd' : 'chevu'} size={11} /> : null}<ColumnFilter label="最后更新时间" active={!!filters.updated}>{(close) => <UpdatedRangeFilter value={filters.updated} onChange={(v) => setFilter('updated', v)} close={close} />}</ColumnFilter></th>{ruleColumns ? RULE_OWNER_COLUMNS.map(([key, label]) => <th key={key} style={{ width: 92 }}>{label}<ColumnFilter label={label} active={!!filters[key]?.length}>{(close) => <OwnerFilter options={ownerOptions[key]} value={filters[key]} onChange={(v) => setFilter(key, v)} close={close} />}</ColumnFilter></th>) : null}<th style={{ width: ruleColumns ? 56 : 70 }}>引用</th><th style={{ width: ruleColumns ? 56 : 70 }}>被引</th><th style={{ width: 96 }}>状态</th></tr></thead>
                 <tbody ref={bodyRef}>
                   {shown.map((r) => {
@@ -165,7 +165,7 @@ export default function StudioTablePage({ route }) {
                     return (
                       <tr key={r.id} className={`stt-row${r.id === selectedId ? ' sel' : ''}`} onClick={() => select(r.id)}>
                         <td><KindChip kind={r.kind} /></td>
-                        <td className="b">{r.name}<LockIcon info={lockFor(ref, r.name)} /></td>
+                        <td className="b"><div className="stt-name"><span title={r.name}>{r.name}</span><LockIcon info={lockFor(ref, r.name)} /></div></td>
                         <td className="muted stt-time">{formatUpdatedAt(r.updatedAt)}</td>
                         {ruleColumns ? RULE_OWNER_COLUMNS.map(([key]) => {
                           const text = r[key]?.join('、') || '—';

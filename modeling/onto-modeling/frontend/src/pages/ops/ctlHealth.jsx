@@ -37,6 +37,9 @@ export function HealthSection({ health, startup, perm, busy, onProbe }) {
           </div>
         </div>
       </div>
+      {(health?.dependencies || []).filter((d) => d.name === 'auth_ops' && !['ready', 'ok', 'slow'].includes(d.status)).map((d) => (
+        <div key={d.name} role="alert" className="card pad mt12">{d.last_issue || d.detail || '运维角色能力尚未确认，请检查 Auth 配置。'}</div>
+      ))}
       <div className="op-g21 mt16">
         <Card title="依赖探测" icon="activity">
           <Table

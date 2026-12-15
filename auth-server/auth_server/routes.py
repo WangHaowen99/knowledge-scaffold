@@ -21,7 +21,7 @@ from .login_guard import LoginRateLimited
 from .policy import PasswordPolicyError
 from .registration import RegistrationRateLimited, RegistrationService
 from .tokens import TokenService
-from .users import UserStore, UserView
+from .users import ROLES, UserStore, UserView
 
 bp = Blueprint("auth_server", __name__)
 
@@ -91,6 +91,7 @@ def capabilities():
         {
             "registration_enabled": _config().enable_registration,
             "needs_setup": not _store().has_admin(),
+            "roles_supported": list(ROLES),
         }
     )
 

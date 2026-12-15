@@ -191,6 +191,37 @@ def put_engine_model(engine: str, body: ModelUpdateBody, request: Request):
     return engine_view(engine)
 
 
+class ModelTestBody(BaseModel):
+    base_url: str | None = Field(default=None, max_length=2048)
+    api_key: str | None = Field(default=None, max_length=8192)
+    model: str | None = Field(default=None, max_length=256)
+
+
+@router.post(f"{BASE}/model/{{engine}}/test")
+def test_engine_model(engine: str, body: ModelTestBody, request: Request):
+    _admin(request)
+    from ..services import model_connection
+    from ..services.engines import ENGINE_NAMES
+
+    if engine not in ENGINE_NAMES:
+        raise _invalid("未知引擎", {"engine": "enum"})
+    return model_connection.probe(engine, body.model_dump())
+
+
+@router.delete(f"{BASE}/model/{{engine}}/key")
+def delete_engine_key(engine: str, request: Request):
+    _admin(request)
+    from ..services import audit
+    from ..services.engines import ENGINE_NAMES
+
+    if engine not in ENGINE_NAMES:
+        raise _invalid("未知引擎", {"engine": "enum"})
+    model_settings.clear_engine_key(engine)
+    audit.log(deps.actor(request), "DELETE", request.url.path,
+              detail={"action": "model.key.clear", "engine": engine})
+    return engine_view(engine)
+
+
 class DefaultEngineBody(BaseModel):
     engine: str
 

@@ -287,6 +287,7 @@ def test_bootstrap_allows_empty_store_and_validates_explicit_password(tmp_path):
     assert empty_client.get("/capabilities").get_json() == {
         "registration_enabled": True,
         "needs_setup": True,
+        "roles_supported": ["admin", "user", "ops"],
     }
     assert empty_client.get("/admin/users", headers=admin_headers()).get_json() == {"users": []}
 
@@ -461,10 +462,12 @@ def test_capabilities_reflect_registration_setting(client, registration_disabled
     assert client.get("/capabilities").get_json() == {
         "registration_enabled": True,
         "needs_setup": False,
+        "roles_supported": ["admin", "user", "ops"],
     }
     assert registration_disabled_client.get("/capabilities").get_json() == {
         "registration_enabled": False,
         "needs_setup": False,
+        "roles_supported": ["admin", "user", "ops"],
     }
 
 

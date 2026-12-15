@@ -1,7 +1,7 @@
 """管理员接口（API 契约 3.24 AD-01～AD-07）：用户管理（代理 auth-server Admin API）、项目所有者。
 
-用户管理的写操作只有 admin；ops 能看用户列表（契约 1.3）。auth-server 现在只有 admin、user
-两种角色（ops 角色属于 E3/P1），改成 ops 时由 auth-server 拒绝。
+用户管理的写操作只有 admin；ops 能看用户列表（契约 1.3）。配套 auth-server 支持
+admin、user、ops；旧部署的能力差异由运维健康检查提示。
 """
 
 from __future__ import annotations

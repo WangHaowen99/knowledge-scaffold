@@ -204,7 +204,7 @@ function SubNav({ active }) {
   );
 }
 
-export function ShellP({ active, nosub, flush, bodyStyle, children, overlay }) {
+export function ShellP({ active, nosub, flush, bodyStyle, children, overlay, className }) {
   const { pid, extensions, inboxCount } = useProject();
   const [host, hostRef] = useOverlayHost();
   const body = <div className={cx('pg-body', flush && 'flush')} style={bodyStyle}>{children}</div>;
@@ -212,7 +212,7 @@ export function ShellP({ active, nosub, flush, bodyStyle, children, overlay }) {
   const hasSub = !nosub && ['wb-l2', 'studio', 'publish', 'resources'].includes(grp);
   return (
     <OverlayHostCtx.Provider value={host}>
-      <div className="app">
+      <div className={cx('app', className)}>
         <ProjectTopbar />
         <MaintenanceBanner />
         <div className="app-main">

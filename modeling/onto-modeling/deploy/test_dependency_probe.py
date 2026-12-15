@@ -101,3 +101,34 @@ def test_probe_rejects_docker_option_in_image_or_network():
             probe.probe("onto:test", "--host", "https://auth.example.com", "issuer",
                         "https://consumer.example.net")
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("roles,expected", [(["user", "admin", "ops"], 0), (["user", "admin"], 3), (None, 0)])
+def test_live_probe_role_capability_contract(monkeypatch, capsys, roles, expected):
+    import io
+    import urllib.request
+
+    monkeypatch.setenv("PROBE_AUTH_URL", "https://auth.example.com")
+    monkeypatch.setenv("PROBE_CONSUMER_URL", "https://consumer.example.com")
+    monkeypatch.setenv("PROBE_AUTH_ISSUER", "synthetic-issuer")
+    def fetch(url, **kwargs):
+        body = {}
+        if url.endswith('openid-configuration'):
+            body = {"issuer": "synthetic-issuer"}
+        elif url.endswith('jwks.json'):
+            body = {"keys": [{"kty": "RSA", "alg": "RS256"}]}
+        elif url.endswith('capabilities'):
+            body = {} if roles is None else {"roles_supported": roles}
+        response = io.BytesIO(json.dumps(body).encode())
+        response.status = 200
+        return response
+    monkeypatch.setattr(urllib.request, "urlopen", fetch)
+    if expected:
+        with pytest.raises(SystemExit) as error:
+            exec(probe.PROBE, {})
+        assert error.value.code == expected
+    else:
+        exec(probe.PROBE, {})
+        output = capsys.readouterr()
+        assert json.loads(output.out) == []
+        assert bool(output.err) == (roles is None)

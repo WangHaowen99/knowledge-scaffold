@@ -41,6 +41,17 @@ else:
         if status is None: pending.append('auth')
         elif status!=200 or not any(k.get('kty')=='RSA' and k.get('alg')=='RS256'
                                      for k in json.loads(body).get('keys',[])): sys.exit(2)
+    status,body=fetch(auth+'/capabilities')
+    try:
+        capabilities=json.loads(body) if status==200 and body else {}
+        roles=capabilities.get('roles_supported') if isinstance(capabilities,dict) else None
+    except (ValueError,TypeError):
+        roles=None
+    if not isinstance(roles,list) or not all(isinstance(role,str) for role in roles):
+        print('WARNING: Auth ops capability is unknown; '
+              'verify or upgrade the independent Auth package.', file=sys.stderr)
+    elif 'ops' not in roles:
+        sys.exit(3)
 status,_=fetch(consumer+'/ready')
 if status is None or status==503: pending.append('consumer')
 elif status!=200: sys.exit(2)
@@ -63,8 +74,12 @@ def probe(image, network, auth_url, issuer, consumer_url):
                "--entrypoint", "python", image, "-c", PROBE]
     result = subprocess.run(command, text=True, capture_output=True, timeout=45,  # NOSONAR(S4721): validated Docker arguments, no shell
                             shell=False)
+    if result.returncode == 3:
+        raise RuntimeError("Auth does not support ops; upgrade the independent Auth owner before Modeling")
     if result.returncode:
         raise RuntimeError("Auth or Consumer endpoint has an invalid response; inspect the configured dependencies")
+    if "WARNING: Auth ops capability is unknown" in (getattr(result, "stderr", "") or ""):
+        logger.warning("Auth ops capability is unknown; verify or upgrade the independent Auth package")
     pending = json.loads(result.stdout)
     if not isinstance(pending, list) or any(item not in ("auth", "consumer") for item in pending):
         raise RuntimeError("dependency probe returned an invalid result")
