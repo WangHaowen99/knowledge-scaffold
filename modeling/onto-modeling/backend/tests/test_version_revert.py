@@ -367,6 +367,29 @@ def test_revert_rejects_staged_metadata(manager, project):
     assert caught.value.code == "workspace_dirty"
 
 
+def test_revert_can_discard_dirty_managed_changes_when_explicitly_confirmed(manager, project, idle):
+    project_id, root = project
+    _write(root, "ontology/object/item.md", "v1")
+    target = _commit(root, "v1")
+    _write(root, "ontology/object/item.md", "v2")
+    _commit(root, "v2")
+    # 制造受管业务文件的未提交修改和未跟踪文件
+    _write(root, "ontology/object/item.md", "v2-dirty")
+    _write(root, "ontology/object/extra.md", "untracked")
+
+    # 默认仍然拦截
+    with pytest.raises(WorkspaceError) as caught:
+        asyncio.run(version_revert.apply(manager, project_id, target))
+    assert caught.value.code == "workspace_dirty"
+
+    # 显式确认 discard_dirty=True 后清理脏改动并回退到 v1
+    result = asyncio.run(version_revert.apply(manager, project_id, target, discard_dirty=True))
+    assert result["reverted_to"] == target
+    assert (root / "ontology/object/item.md").read_text(encoding="utf-8") == "v1"
+    assert not (root / "ontology/object/extra.md").exists()
+    assert managed_dirty_paths(root) == []
+
+
 # ---- 资料随回退恢复（develop !567 同口径） ----
 
 

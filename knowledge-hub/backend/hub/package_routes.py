@@ -1,30 +1,66 @@
 """Hub routes; authentication is independent of project/workspace services."""
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, File, Header, Query, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, File, Header, Query, Request, Response, UploadFile
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict
 
-from .package_contract import DelegationBody, Kind, PackageError, PublishBody, GrantBody
-from .package_store import PackageStore, public
+from .package_changes import open_member
+from .package_contract import ChangeSummaryUpdateBody, DelegationBody, GrantBody, Kind, PackageError, PublishBody
+from .package_store import PackageStore, public, request_public
 from .package_queries import PackageQueries
+from .query_credentials import QueryCredentials
 from .storage import ArchiveValidationError, HubError, read_json, digest
 from .user_auth import authenticate, require_direct, validate_targets
+
+
+class QueryCredentialBody(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    ttl_days: Literal[1, 7, 30] | None = 1
+
+
+def stream_archive_member(package_path, ontology_id, path):
+    digest_archive, digest_stream, _ = open_member(package_path, ontology_id, path)
+    try:
+        import hashlib
+        file_digest = hashlib.file_digest(digest_stream, 'sha256').hexdigest()
+    finally:
+        digest_stream.close()
+        digest_archive.close()
+    archive, stream, info = open_member(package_path, ontology_id, path)
+
+    def chunks():
+        try:
+            yield from iter(lambda: stream.read(1024 * 1024), b'')
+        finally:
+            stream.close()
+            archive.close()
+
+    filename = Path(path).name
+    return StreamingResponse(chunks(), media_type='application/octet-stream', headers={
+        'Content-Length': str(info.file_size),
+        'X-File-Digest': file_digest,
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': "attachment; filename*=UTF-8''" + quote(filename),
+    })
 
 
 def create_router(get_store, stream_file):
     router = APIRouter(tags=['packages'])
 
     @contextmanager
-    def operation(request):
+    def operation(request, *, allow_service_only=False):
         # Online user validation may involve the account service; keep that network wait
         # outside the Hub's storage lock. Delegation nonce consumption remains serialized.
-        identity = authenticate(request)
+        identity = authenticate(request, allow_service_only=allow_service_only)
         store = get_store()
         try:
             with store.lock():
                 PackageStore(store).authorize_delegation(identity)
-                store.recover_all()
+                store.recover_pending()
                 yield PackageStore(store), identity
         except PackageError:
             raise
@@ -36,18 +72,47 @@ def create_router(get_store, stream_file):
             raise PackageError('storage_unavailable', 'Package storage unavailable', 503, 'storage') from exc
 
     @contextmanager
-    def query(request):
-        actor = authenticate(request)
-        require_direct(actor)
-        request.scope['hub_query_complete'] = True
+    def query(request, response=None, *, allow_query_credential=False):
         try:
-            yield PackageQueries(get_store()), actor
+            store = get_store()
+            credentials = QueryCredentials(store) if allow_query_credential else None
+            actor = authenticate(request, query_credentials=credentials)
+            if actor.query_credential:
+                response.headers['Cache-Control'] = 'no-store'
+            else:
+                require_direct(actor)
+            request.scope['hub_query_complete'] = True
+            yield PackageQueries(store), actor
         except PackageError:
             raise
         except HubError as exc:
             raise PackageError('package_error', 'Package operation failed', exc.status) from exc
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise PackageError('storage_unavailable', 'Package storage unavailable', 503, 'storage') from exc
+
+    @contextmanager
+    def manage_credentials(request, response):
+        actor = authenticate(request, manage_query_credentials=True)
+        response.headers['Cache-Control'] = 'no-store'
+        try:
+            yield QueryCredentials(get_store()), actor
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise PackageError('storage_unavailable', 'Query credential storage unavailable', 503, 'storage') from exc
+
+    @router.post('/api/package-query-credentials', status_code=201)
+    def issue_query_credential(body: QueryCredentialBody, request: Request, response: Response):
+        with manage_credentials(request, response) as (credentials, actor):
+            return credentials.issue(actor, body.ttl_days)
+
+    @router.get('/api/package-query-credentials')
+    def list_query_credentials(request: Request, response: Response):
+        with manage_credentials(request, response) as (credentials, actor):
+            return {'items': credentials.active(actor.subject)}
+
+    @router.delete('/api/package-query-credentials/{credential_id}')
+    def revoke_query_credential(credential_id: str, request: Request, response: Response):
+        with manage_credentials(request, response) as (credentials, actor):
+            return credentials.revoke(credential_id, actor)
 
     @router.post('/api/package-publish-requests')
     def reserve(body: PublishBody, request: Request):
@@ -84,17 +149,96 @@ def create_router(get_store, stream_file):
     @router.get('/api/package-publish-requests/{request_id}')
     def status(request_id: str, request: Request):
         with operation(request) as (store, actor):
-            return public(store.get_request(request_id, actor))
+            return request_public(store.get_request(request_id, actor))
+
+    @router.get('/api/package-metadata/{ontology_id}/changes')
+    def package_changes(ontology_id: str, request: Request,
+                        offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+        with query(request) as (store, actor):
+            return store.change_listing(ontology_id, actor.subject, offset, limit)
+
+    @router.get('/api/package-metadata/{ontology_id}/changes/{release_id}')
+    def package_change(ontology_id: str, release_id: str, request: Request, response: Response):
+        with query(request, response, allow_query_credential=True) as (store, actor):
+            return store.change_release(ontology_id, release_id, actor.subject)
+
+    @router.put('/api/package-metadata/{ontology_id}/changes/{release_id}/summary')
+    def update_package_change_summary(ontology_id: str, release_id: str, body: ChangeSummaryUpdateBody,
+                                      request: Request):
+        with operation(request, allow_service_only=True) as (store, actor):
+            return store.update_change_summary(ontology_id, release_id, actor, body.model_dump())
+
+    @router.get('/api/package-metadata/{ontology_id}/releases/{release_id}/service-package')
+    def service_package_content(ontology_id: str, release_id: str, request: Request):
+        with operation(request, allow_service_only=True) as (store, actor):
+            if actor.service != 'modeling':
+                raise PackageError('service_forbidden', 'Only modeling can download release archives for summary tasks',
+                                   403, 'authorization')
+            if actor.subject:
+                receipt, path = store.release(ontology_id, release_id, actor.subject)
+            else:
+                receipt, path = store.release_for_summary_task(ontology_id, release_id)
+            response = stream_file(path, receipt['filename'], receipt['package_digest'], 'application/zip')
+            response.headers['Content-Length'] = str(receipt['size'])
+            return response
+
+    @router.get('/api/package-metadata/{ontology_id}/changes/{release_id}/files')
+    def package_change_files(ontology_id: str, release_id: str, request: Request,
+                             status: str | None = Query(None, pattern=r'^(added|deleted|modified)$'),
+                             category: str | None = Query(
+                                 None, pattern=r'^(objects|operations|rules|metrics|scripts|mappings|manifest|index|other)$'),
+                             search: str = Query('', alias='query', max_length=128),
+                             offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+        with query(request) as (store, actor):
+            return store.change_files(ontology_id, release_id, actor.subject, status=status, category=category,
+                                      query=search, offset=offset, limit=limit)
+
+    @router.get('/api/package-metadata/{ontology_id}/changes/{release_id}/file')
+    def package_change_file(ontology_id: str, release_id: str, request: Request,
+                            path: str = Query(..., min_length=1, max_length=1024)):
+        with query(request) as (store, actor):
+            return store.change_file(ontology_id, release_id, actor.subject, path)
+
+    @router.get('/api/package-metadata/{ontology_id}/releases/{release_id}/files')
+    def package_release_files(ontology_id: str, release_id: str, request: Request,
+                              category: str | None = Query(
+                                  None, pattern=r'^(objects|operations|rules|metrics|scripts|mappings|manifest|index|other)$'),
+                              search: str = Query('', alias='query', max_length=128),
+                              offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+        with query(request) as (store, actor):
+            return store.release_files(ontology_id, release_id, actor.subject, category=category,
+                                       query=search, offset=offset, limit=limit)
+
+    @router.get('/api/package-metadata/{ontology_id}/releases/{release_id}/file')
+    def package_release_file(ontology_id: str, release_id: str, request: Request,
+                             path: str = Query(..., min_length=1, max_length=1024)):
+        with operation(request) as (store, actor):
+            require_direct(actor)
+            _, package_path = store.release(ontology_id, release_id, actor.subject)
+            return stream_archive_member(package_path, ontology_id, path)
+
+    @router.get('/api/package-metadata/{ontology_id}/releases/{release_id}/package')
+    def package_release_content(ontology_id: str, release_id: str, request: Request):
+        with operation(request) as (store, actor):
+            require_direct(actor)
+            receipt, path = store.release(ontology_id, release_id, actor.subject)
+            response = stream_file(path, receipt['filename'], receipt['package_digest'], 'application/zip')
+            response.headers['Content-Length'] = str(receipt['size'])
+            return response
 
     @router.get('/api/packages')
-    def packages(request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
-        with query(request) as (store, actor):
+    def packages(request: Request, response: Response,
+                 offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+        with query(request, response, allow_query_credential=True) as (store, actor):
             return store.packages(actor.subject, offset, limit)
 
     @router.get('/api/packages/{ontology_id}/releases')
-    def releases(ontology_id: str, request: Request, kind: Kind = 'release',
+    def releases(ontology_id: str, request: Request, response: Response, kind: Kind = 'release',
                  offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
-        with query(request) as (store, actor):
+        with query(request, response, allow_query_credential=True) as (store, actor):
+            if actor.query_credential and kind != 'release':
+                raise PackageError('query_credential_forbidden', 'Query credential permits formal releases only',
+                                   403, 'authorization')
             return store.listing(ontology_id, actor.subject, kind, offset, limit)
 
     @router.get('/api/packages/{ontology_id}/releases/{release_id}')

@@ -276,3 +276,7 @@ class Store:
     def recover_all(self):
         from .package_store import PackageStore
         PackageStore(self).recover_all()
+
+    def recover_pending(self):
+        from .package_store import PackageStore
+        PackageStore(self).recover_pending()

@@ -10,6 +10,7 @@ import urllib.request
 from dataclasses import dataclass
 
 from .package_contract import PackageError
+from .query_credentials import QUERY_CREDENTIAL_PREFIX, invalid_credential
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -27,15 +28,17 @@ class Identity:
     delegation_ontology_id: str = ""
     delegation_nonce: str = ""
     delegation_expires_at: float = 0.0
+    query_credential: bool = False
 
 
-def authenticate(request):
+def authenticate(request, *, query_credentials=None, manage_query_credentials=False, allow_service_only=False):
     supplied = request.headers.get('x-hub-service-token', '')
     # The existing Hub credential identifies the modeling service for all APIs.
     configured = {
         'modeling': os.environ.get('HUB_SERVICE_TOKEN', ''),
         'evaluation': os.environ.get('HUB_EVALUATION_SERVICE_TOKEN', ''),
         'consumer': os.environ.get('HUB_CONSUMER_SERVICE_TOKEN', ''),
+        'metadata_query': os.environ.get('HUB_METADATA_QUERY_SERVICE_TOKEN', ''),
     }
     enabled = [value for value in configured.values() if value]
     if len(enabled) != len(set(enabled)):
@@ -46,36 +49,69 @@ def authenticate(request):
     delegated = request.headers.get('x-hub-delegation', '')
     if not service:
         raise PackageError('unauthenticated', 'User and service authentication required', 401, 'authorization')
+    metadata_path = request.url.path == '/api/package-metadata' or request.url.path.startswith('/api/package-metadata/')
+    if service == 'metadata_query' and (request.method != 'GET' or not metadata_path):
+        raise PackageError('service_forbidden', 'Metadata query service is read-only', 403, 'authorization')
+    token = header[7:].strip() if header.lower().startswith('bearer ') else ''
+    if token.startswith(QUERY_CREDENTIAL_PREFIX):
+        is_allowed_service = service == 'modeling' and query_credentials is not None
+        if not is_allowed_service or delegated or request.method != 'GET':
+            raise PackageError('query_credential_forbidden', 'Query credential is forbidden here', 403, 'authorization')
+        return authenticate_query_credential(token, service, query_credentials)
+    if manage_query_credentials and (service != 'modeling' or delegated):
+        raise PackageError('service_forbidden', 'Query credentials require a signed-in modeling user', 403, 'authorization')
     if delegated:
         return authenticate_delegation(request, delegated, service, configured.get(service, ''))
-    if not header.lower().startswith('bearer ') or not header[7:].strip():
+    if not token:
+        if allow_service_only and service == 'modeling':
+            return Identity('', service)
         raise PackageError('unauthenticated', 'User and service authentication required', 401, 'authorization')
+
+    base, issuer = account_service()
+    data = userinfo(base, token)
+    sub = data.get('sub')
+    if not isinstance(sub, str) or not 0 < len(sub) <= 256:
+        raise PackageError('identity_unavailable', 'Invalid identity response', 503, 'authorization')
+    if data.get('password_change_required'):
+        raise PackageError('password_change_required', 'Account action required', 403, 'authorization')
+    return Identity(subject_id(issuer, sub), service, issuer, sub)
+
+
+def account_service():
     base = os.environ.get('HUB_AUTH_URL', '').rstrip('/')
     url = urllib.parse.urlsplit(base)
     has_extras = any((url.username, url.password, url.query, url.fragment))
     if url.scheme not in ('http', 'https') or not url.hostname or has_extras:
         raise PackageError('auth_configuration', 'Account service is not configured', 503, 'authorization')
-    # /userinfo verifies signature, issuer, audience, access type and current token
-    # version in the existing auth-server. No positive authorization cache is used.
+    return base, os.environ.get('HUB_AUTH_ISSUER', '').strip() or base
+
+
+def userinfo(base, token):
     try:
-        req = urllib.request.Request(f'{base}/userinfo', headers={'Authorization': f'Bearer {header[7:].strip()}'})
+        req = urllib.request.Request(f'{base}/userinfo', headers={'Authorization': f'Bearer {token}'})
         with urllib.request.build_opener(NoRedirect()).open(req, timeout=8) as response:
             raw = response.read(16385)
             if len(raw) > 16384:
                 raise ValueError('Oversized identity response')
             data = json.loads(raw)
-        if not isinstance(data, dict) or not isinstance(data.get('sub'), str) or not 0 < len(data['sub']) <= 256:
+        if not isinstance(data, dict):
             raise ValueError('Invalid identity response')
-        if data.get('password_change_required'):
-            raise PackageError('password_change_required', 'Account action required', 403, 'authorization')
     except urllib.error.HTTPError as exc:
         status = 401 if exc.code in (401, 403) else 503
         raise PackageError('identity_unavailable', 'Identity verification failed', status, 'authorization') from exc
     # URLError is an OSError.
     except (OSError, ValueError) as exc:
         raise PackageError('identity_unavailable', 'Identity verification unavailable', 503, 'authorization') from exc
-    issuer = os.environ.get('HUB_AUTH_ISSUER', '').strip() or base
-    return Identity(subject_id(issuer, data['sub']), service, issuer, data['sub'])
+    return data
+
+
+def authenticate_query_credential(token, service, credentials):
+    record = credentials.verify(token)
+    _, issuer = account_service()
+    subject = subject_id(issuer, record['sub'])
+    if record['subject'] != subject:
+        raise invalid_credential()
+    return Identity(subject, service, issuer, record['sub'], query_credential=True)
 
 
 def _valid_delegation_payload(payload, request, timestamp):
@@ -114,6 +150,8 @@ def authenticate_delegation(request, supplied, service, secret):
 
 
 def require_direct(identity):
+    if identity.query_credential:
+        raise PackageError('query_credential_forbidden', 'Query credential is forbidden here', 403, 'authorization')
     if identity.delegation_id:
         raise PackageError('delegation_forbidden', 'This operation requires direct user authorization', 403, 'authorization')
 

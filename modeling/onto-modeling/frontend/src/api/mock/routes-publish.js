@@ -11,6 +11,7 @@ import { isLocked } from '../../state/readonly.js';
 import * as P from './publish-data.js';
 import * as R from './reconcile-data.js';
 import { entryRef } from './scenario.js';
+import { registerHubMetadata } from './hub-metadata.js';
 
 const zip = () => new Blob(['PK\u0005\u0006'.padEnd(22, '\u0000')]);
 
@@ -42,6 +43,9 @@ export function register(ctx) {
       ontology_id: hubOf(pid), release_id: r.release_id || `rel-${pid}-${r.version}`, name: cardOf(pid)?.name || pid,
       version: r.version, source_service: 'modeling', created_at: r.at, committed_at: r.at, kind: 'release',
       package_digest: r.sha256 || `${i}`.padStart(64, 'a'),
+      ...(r.summary_text !== undefined ? { summary_text: r.summary_text } : {}),
+      ...(r.summary_source ? { summary_source: r.summary_source } : {}),
+      ...(r.summary_status ? { summary_status: r.summary_status } : {}),
     }));
     if (!isMain(pid) || !own.length) return own;
     const other = { ...own[own.length - 1], release_id: `rel-${pid}-peer`, version: '0.1.2', source_service: 'modeling',
@@ -100,9 +104,14 @@ export function register(ctx) {
     return json(200, sharingView(m[1]));
   });
   on('GET', '/hub/packages', ({ query }) => json(200, page(hubPackages(), query))); // HB-01
+  const releasesFor = (packageId) => {
+    const project = (db.cards || []).find((c) => hubOf(c.id) === packageId);
+    return project ? hubReleasesOf(project.id) : null;
+  };
+  registerHubMetadata(ctx, releasesFor, page, zip);
   on('GET', '/hub/packages/([^/]+)/releases', ({ m, query }) => {
-    const owner = (db.cards || []).find((c) => hubOf(c.id) === m[1]);
-    return owner ? json(200, page(hubReleasesOf(owner.id), query)) : err(404, 'not_found', 'Hub 包不存在或当前用户无权访问');
+    const rows = releasesFor(m[1]);
+    return rows ? json(200, page(rows, query)) : err(404, 'not_found', 'Hub 包不存在或当前用户无权访问');
   }); // HB-02
   on('POST', '/hub/imports', ({ body }) => {
     const source = (db.cards || []).find((c) => hubOf(c.id) === body.ontology_id);
@@ -250,7 +259,13 @@ export function register(ctx) {
       at: new Date().toISOString(), by: user?.username || 'zhangsan', degraded, unbound: degraded ? c.binding.issues.map((x) => x.object.name) : [],
     });
     const version = nextReleaseVersion(rel.map((r) => r.version));
-    Object.assign(rec, { version, tag: `release/${version}`, request_id: body.request_id || null });
+    const summaryMode = body.summary_mode || 'rule';
+    const summaryPatch = summaryMode === 'manual'
+      ? { summary_text: String(body.summary_text || '').trim(), summary_source: 'manual', summary_status: 'ready' }
+      : summaryMode === 'ai'
+        ? { summary_text: '', summary_source: 'ai', summary_status: 'pending' }
+        : { summary_text: '合成示例版本', summary_source: 'rule', summary_status: 'ready' };
+    Object.assign(rec, { version, tag: `release/${version}`, request_id: body.request_id || null, ...summaryPatch });
     rel.unshift(rec);
     emitProj(pid, 'release.updated', { release: rec });
     const pull = setTimeout(() => {

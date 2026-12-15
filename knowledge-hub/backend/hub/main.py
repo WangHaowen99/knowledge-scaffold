@@ -10,6 +10,7 @@ from .storage import HubError, Store
 from .limits import UploadLimit
 from .maintenance import Maintenance, QueryMaintenance
 from .package_contract import PackageError
+from .query_credentials import QueryCredentials
 
 DATA_DIR = Path(os.environ.get('HUB_DATA_DIR', '/data/knowledge-hub'))
 store = Store(DATA_DIR,
@@ -24,6 +25,7 @@ store = Store(DATA_DIR,
 async def lifespan(app):
     with store.lock():
         store.recover_all()
+        QueryCredentials(store).prune()
     worker = Maintenance(store, float(os.environ.get('HUB_MAINTENANCE_INTERVAL_SECONDS', '60')))
     app.state.hub_maintenance = worker
     worker.start()
@@ -91,7 +93,9 @@ app.include_router(create_router(lambda: store, stream_file))
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request, exc):
-    if request.url.path.startswith(('/api/packages', '/api/package-publish-requests', '/api/package-delegations')):
+    if request.url.path.startswith(('/api/packages', '/api/package-metadata',
+                                    '/api/package-publish-requests', '/api/package-delegations',
+                                    '/api/package-query-credentials')):
         return JSONResponse(status_code=422, content=PackageError(
             'invalid_request', 'Invalid package request', 422).payload())
     from fastapi.exception_handlers import request_validation_exception_handler

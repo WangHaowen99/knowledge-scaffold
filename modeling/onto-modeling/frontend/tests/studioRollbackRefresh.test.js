@@ -30,7 +30,7 @@ test('对比编辑器把没保存的内容登记给回退保护，离开页面�
 
 test('回退带上预览时的主线版本，成功后提示并报出没清理掉的派生状态（develop 同）', () => {
   const page = read('pages/versions/VersionsPage.jsx');
-  assert.match(page, /api\.revertVersion\(pid, version\.commit, preview\.expected_head\)/);
+  assert.match(page, /api\.revertVersion\(\s*pid, version\.commit, preview\.expected_head/);
   assert.match(page, /toast\('已回退并生成新版本'/);
   assert.match(page, /if \(result\.warning\) toast\(result\.warning/);
 });
