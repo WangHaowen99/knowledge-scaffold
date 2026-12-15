@@ -84,7 +84,6 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
 | `AUTH_LOGIN_MAX_FAILURES` | `5` | 同一账号或来源地址在窗口内的失败阈值，至少 1 |
 | `AUTH_LOGIN_WINDOW_SECONDS` | `900` | 登录失败统计窗口，秒 |
 | `AUTH_LOGIN_LOCKOUT_SECONDS` | `900` | 达到阈值后的冷却期，秒 |
-| `AUTH_TRUSTED_PROXY_NETWORKS` | `127.0.0.1/32,::1/128` | 允许未签名地址转发的代理 CIDR，逗号分隔；仅加入受控代理地址范围 |
 
 密码登录达到失败阈值返回 `429`、`error=too_many_attempts`、`retry_after` 和 `Retry-After`。
 冷却期间正确口令也被拒绝，冷却结束恢复登录；成功登录清除该账号失败计数，但不会清除来源地址的
@@ -94,9 +93,8 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
 计数存放在数据目录的 `login-guard.sqlite`，同机多 worker 原子共享，重启保留，不跨多主机同步。
 只持久化账号/地址的摘要、失败时间与冷却时间，不记录口令。不要将运行数据文件加入 Git。
 建模和 Consumer BFF 使用已有管理共享密钥对客户端地址签名；服务端验证签名后采用该地址，
-支持既有容器部署，无需信任任意容器或公网头部。没有管理密钥时，
-只有 `AUTH_TRUSTED_PROXY_NETWORKS` 内的直接调用方可以提供 `X-Forwarded-For`；按右到左跳过可信代理，
-取首个非可信地址。未受信任的调用方头部被忽略。建模/Consumer BFF 仅转发 ASGI 已解析的客户端地址，
+支持既有容器部署，无需新增代理网段配置。没有签名、签名无效或地址无效时使用直接连接地址，
+忽略调用方提供的 `X-Forwarded-For`。建模/Consumer BFF 仅转发 ASGI 已解析的客户端地址，
 上游反向代理也须正确配置可信范围并覆盖转发头，不能无条件信任公网传入的地址头。
 
 限流窗口（每小时 5 次）为 `registration.py` 内常量，不做 env。

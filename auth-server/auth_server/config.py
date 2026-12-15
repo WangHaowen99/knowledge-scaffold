@@ -71,7 +71,6 @@ class AuthServerConfig:
     login_max_failures: int = 5
     login_window_seconds: int = 900
     login_lockout_seconds: int = 900
-    trusted_proxy_networks: str = '127.0.0.1/32,::1/128'
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "data_dir", Path(self.data_dir))
@@ -121,7 +120,6 @@ class AuthServerConfig:
             login_max_failures=_int_env(env, 'AUTH_LOGIN_MAX_FAILURES', 5),
             login_window_seconds=_int_env(env, 'AUTH_LOGIN_WINDOW_SECONDS', 900),
             login_lockout_seconds=_int_env(env, 'AUTH_LOGIN_LOCKOUT_SECONDS', 900),
-            trusted_proxy_networks=str(env.get('AUTH_TRUSTED_PROXY_NETWORKS', '127.0.0.1/32,::1/128')),
             port=_int_env(env, "AUTH_SERVER_PORT", DEFAULT_PORT),
             user_max_count=DEFAULT_USER_MAX_COUNT,
             enable_registration=_bool_env(

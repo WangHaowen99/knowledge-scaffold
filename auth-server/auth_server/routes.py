@@ -50,7 +50,7 @@ def _request_data() -> Dict[str, Any]:
 
 
 def _client_ip() -> str:
-    """Only configured proxy peers may supply a forwarded client address."""
+    """Use a forwarded client address only after verifying the BFF signature."""
     peer = request.remote_addr or 'unknown'
     try:
         forwarded = request.headers.get('X-Forwarded-For', '')
@@ -60,16 +60,6 @@ def _client_ip() -> str:
             expected = hmac.new(secret.encode(), forwarded.encode(), hashlib.sha256).hexdigest()
             if hmac.compare_digest(expected.encode(), signature.encode()):
                 return str(ipaddress.ip_address(forwarded.strip()))
-        address = ipaddress.ip_address(peer)
-        networks = [ipaddress.ip_network(value.strip()) for value in _config().trusted_proxy_networks.split(',')
-                    if value.strip()]
-        if any(address in network for network in networks):
-            hops = forwarded.split(',')
-            for value in reversed(hops):
-                address = ipaddress.ip_address(value.strip())
-                if not any(address in network for network in networks):
-                    return str(address)
-            return str(address)
     except ValueError:
         return peer
     return peer
