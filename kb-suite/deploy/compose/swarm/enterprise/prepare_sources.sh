@@ -27,3 +27,4 @@ archive_base agent-runtime dependencies/agent-runtime "$AGENT_RUNTIME_URL" "$AGE
 archive_base agent-protocol dependencies/agent-protocol "$AGENT_PROTOCOL_URL" "$AGENT_PROTOCOL_BRANCH"
 archive_base agent-memory dependencies/agent-memory "$AGENT_MEMORY_URL" "$AGENT_MEMORY_BRANCH"
 archive_base computer-use dependencies/computer-use "$COMPUTER_USE_URL" "$COMPUTER_USE_BRANCH"
+archive_base control-plane dependencies/control-plane "$AGENT_RUNTIME_URL" "$AGENT_RUNTIME_BRANCH"

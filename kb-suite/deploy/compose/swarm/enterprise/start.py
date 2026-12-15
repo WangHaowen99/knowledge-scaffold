@@ -12,6 +12,7 @@ from urllib.parse import urljoin
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
+import verify_control_plane
 
 
 LOG = logging.Logger("enterprise.start", level=logging.INFO)
@@ -187,6 +188,7 @@ def start(app, kb, *, plan_only=False):
     check_networks(platform, knowledge)
     user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
     services = platform["services"]
+    verify_control_plane.verify_local_images({name: services[name]["image"] for name in verify_control_plane.SERVICES})
     agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
     gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
     builds = missing_builds(platform, knowledge)
@@ -199,6 +201,12 @@ def start(app, kb, *, plan_only=False):
     ensure_default(app, platform, "postgres", timeout)
     ensure_default(kb, knowledge, "kbs-redis", timeout)
     run_up(app, PLATFORM[:6], timeout)
+    running = {}
+    for name in verify_control_plane.SERVICES:
+        container = run(*app, "ps", "-q", name, capture=True).stdout.decode("ascii").strip()
+        running[name] = run(docker_path(), "inspect", "--format", "{{.Image}}", container,
+                            capture=True).stdout.decode("ascii").strip()
+    verify_control_plane.verify(running)
     run_up(kb, STORES, timeout)
     run_up(kb, ENGINES, timeout)
     run_up(app, PLATFORM[6:], timeout)

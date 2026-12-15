@@ -1,3 +1,5 @@
 ARG NATIVE_IMAGE=jiuwenswarm-native/user-web:20261209-final
 FROM ${NATIVE_IMAGE}
+RUN rm -rf /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
 COPY --from=frontend-dist . /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
+RUN test -s /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist/index.html
