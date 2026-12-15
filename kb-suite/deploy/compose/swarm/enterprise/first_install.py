@@ -63,7 +63,8 @@ def model_settings(settings):
             continue
         value = os.getenv(name, "").strip()
         if not value and sys.stdin.isatty():
-            print(f"WorkSwarm 首次部署，请输入 {name}: ", end="", file=sys.stderr, flush=True)
+            sys.stderr.write(f"WorkSwarm 首次部署，请输入 {name}: ")
+            sys.stderr.flush()
             value = (getpass.getpass("") if name.endswith("KEY") else input()).strip()
         if not value:
             raise ValueError(f"Set {name} in {path} or the environment, then run ./kbsuite.sh again")

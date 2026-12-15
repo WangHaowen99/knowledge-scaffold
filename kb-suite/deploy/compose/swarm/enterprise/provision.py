@@ -4,7 +4,7 @@ import importlib.util
 import json
 import os
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 from urllib.request import ProxyHandler, Request, build_opener
 
 from enterprise_cli import run
@@ -67,17 +67,25 @@ def initialize_manager(app, settings, platform, model):
     directory = settings / "enterprise"
     if (directory / "manager.ready").exists():
         return
-    seed = {"password": values(directory / "enterprise.env")["ADMIN_PASSWORD"],
+    services = platform["services"]
+    gateway = services["user-web"]["environment"]["GATEWAY_URL"]
+    script = (NATIVE / "seed.py").read_text(encoding="utf-8")
+    identity = {"phase": "identity", "password": values(directory / "enterprise.env")["ADMIN_PASSWORD"]}
+    # Keep the admin password in Identity and the model key in Manager. Only
+    # the launcher's private pipes carry the short-lived grant between them.
+    result = run(*app, "exec", "-T", "identity", "python", "-c", script,
+                 data=json.dumps(identity).encode(), capture=True)
+    seed = {"access_token": json.loads(result.stdout), "gateway": gateway,
             "base": model["KBS_LLM_BASE_URL"], "key": model["KBS_LLM_API_KEY"],
             "name": model.get("DA_KB_CHAT_MODEL") or "qwen-plus",
-            "image": platform["services"]["agentserver"]["image"]}
-    command = [*app, "exec", "-T", "manager", "python", "-c", (NATIVE / "seed.py").read_text(encoding="utf-8")]
+            "image": services["agentserver"]["image"]}
+    command = [*app, "exec", "-T", "manager", "python", "-c", script]
     run(*command, data=json.dumps(dict(seed, phase="create")).encode())
-    # The create API requires a URL even with Runtime off. PATCH maps "" to NULL,
-    # which the pinned Manager schema rejects. Only clear our own sentinel.
+    # The create API requires a nonempty host even with Runtime off; PATCH
+    # maps "" to NULL. Also handle an interrupted install using the old sentinel.
     run(*app, "exec", "-T", "postgres", "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
         "-d", "manager", "-c", "UPDATE instance_info SET runtime_host = '' WHERE cluster_id = 'workswarm' "
-        "AND runtime_host = 'http://runtime-disabled:8080'")
+        "AND runtime_host IN ('https://runtime-disabled.invalid', 'http://runtime-disabled:8080')")
     run(*command, data=json.dumps(dict(seed, phase="grant")).encode())
     private_write(directory / "manager.ready", "1\n")
 
@@ -91,10 +99,10 @@ def verify_first_access(settings, user_url, timeout):
     password = values(directory / "enterprise.env")["USER_PASSWORD"]
     form = urlencode({"username": "user1", "password": password}).encode()
     client = build_opener(ProxyHandler({}))
-    with client.open(user_url + "/idp/v1/auth/token?surface=user", data=form, timeout=15) as response:
+    with client.open(urljoin(user_url, "/idp/v1/auth/token?surface=user"), data=form, timeout=15) as response:
         session = json.load(response)
     try:
-        request = Request(user_url + "/manager-api/v1/user-console/agent-contexts",
+        request = Request(urljoin(user_url, "/manager-api/v1/user-console/agent-contexts"),
                           headers={"Authorization": "Bearer " + session["access_token"]})
         deadline = time.monotonic() + timeout
         while True:
@@ -106,7 +114,7 @@ def verify_first_access(settings, user_url, timeout):
                 raise ValueError("user1 has no WorkSwarm assistant. Check Manager instance grants before retrying.")
             time.sleep(2)
     finally:
-        logout = Request(user_url + "/idp/v1/auth/logout", headers={"Content-Type": "application/json"},
+        logout = Request(urljoin(user_url, "/idp/v1/auth/logout"), headers={"Content-Type": "application/json"},
                          data=json.dumps({"refresh_token": session["refresh_token"]}).encode())
         with client.open(logout, timeout=15):
             pass

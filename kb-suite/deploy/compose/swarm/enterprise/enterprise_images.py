@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 
 
 HERE = Path(__file__).resolve().parent
@@ -68,7 +69,13 @@ def fingerprint(role):
 
 
 def inspect_images(docker, run, services):
-    names = sorted({services[name]["image"] for name in SERVICES})
+    refs = {}
+    for name in SERVICES:
+        ref = services.get(name, {}).get("image")
+        if not ref:
+            return {}
+        refs[name] = ref
+    names = sorted(set(refs.values()))
     result = run(docker, "image", "inspect", "--format", '{{json .Id}} {{json .Config.Labels}}',
                  "--", *names, capture=True, check=False)
     if result.returncode:
@@ -81,9 +88,10 @@ def inspect_images(docker, run, services):
         if metadata.get(LABEL) != fingerprint(role) or metadata.get("org.workswarm.enterprise.role") != role:
             return {}
         images[name] = json.loads(image_id)
-    return {name: images[services[name]["image"]] for name in SERVICES}
+    # Strict zip above pairs every requested reference with one inspected ID.
+    return {name: images.get(ref) for name, ref in refs.items()}
 
 
 if __name__ == "__main__":
-    import sys
-    print(f"{LABEL}={fingerprint(sys.argv[1])}")
+    # kbsuite.sh captures this label on stdout for docker build.
+    sys.stdout.write(f"{LABEL}={fingerprint(sys.argv[1])}\n")

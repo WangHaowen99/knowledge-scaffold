@@ -4,24 +4,33 @@ import json
 import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.parse import urlencode, urljoin
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
-IDENTITY = "http://identity:8770/v1"
-MANAGER = "http://manager:8765/api/v1"
+# Each phase runs via compose exec in the container serving that API.
+IDENTITY = "http://127.0.0.1:8770/v1/"
+MANAGER = "http://127.0.0.1:8765/api/v1/"
 GROUP = "workswarm"
 INSTANCE = "/instances/workswarm"
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 class Admin:
-    def __init__(self):
-        self.client = build_opener(ProxyHandler({}))
+    def __init__(self, base):
+        self.base = base
+        self.client = build_opener(ProxyHandler({}), NoRedirect())
         self.headers = {}
 
-    def call(self, path, body=None, *, identity=False):
+    def call(self, path, body=None):
         form = path.startswith("/auth/token")
-        url = (IDENTITY if identity else MANAGER) + path
+        url = urljoin(self.base, path.lstrip("/"))
+        if not url.startswith(self.base):
+            raise ValueError("Unexpected administration endpoint")
         headers = dict(self.headers)
         data = None
         if body is not None:
@@ -30,18 +39,15 @@ class Admin:
         request = Request(url, data=data, headers=headers)
         with self.client.open(request, timeout=25) as response:
             result = json.load(response)
-        if not identity and result.get("code") not in (None, 0, 200, "success"):
+        if self.base == MANAGER and result.get("code") not in (None, 0, 200, "success"):
             raise ValueError(f"Manager rejected {path}")
         return result.get("data", result)
 
-    def login(self, password):
+    def wait_for(self, path, body=None):
         deadline = time.monotonic() + 120
         while True:
             try:
-                reply = self.call("/auth/token?surface=manager", {"username": "admin", "password": password}, identity=True)
-                self.headers["Authorization"] = "Bearer " + reply["access_token"]
-                self.call("/instances/")
-                return
+                return self.call(path, body)
             except HTTPError as exc:
                 if exc.code < 500 or time.monotonic() >= deadline:
                     raise
@@ -51,13 +57,13 @@ class Admin:
 
             time.sleep(2)
 
-    def ensure(self, path, body, key="template_name", *, identity=False):
-        result = self.call(path, identity=identity)
+    def ensure(self, path, body, key="template_name"):
+        result = self.call(path)
         items = result if isinstance(result, list) else result.get("items", [])
         for item in items:
             if item.get(key) == body[key]:
                 return item
-        return self.call(path, body, identity=identity)
+        return self.call(path, body)
 
 
 def templates(admin, model):
@@ -85,14 +91,26 @@ def templates(admin, model):
     return agent, runtime
 
 
-def install(admin, model):
-    admin.login(model["password"])
-    admin.ensure("/orgs/", {"group_id": GROUP, "display_name": "WorkSwarm"}, "group_id", identity=True)
-    admin.call(f"/orgs/{GROUP}/members", {"user_ids": ["admin", "user1"]}, identity=True)
+def initialize_identity(password):
+    admin = Admin(IDENTITY)
+    reply = admin.wait_for("/auth/token?surface=manager", {"username": "admin", "password": password})
+    token = reply.get("access_token")
+    if not token:
+        raise ValueError("Identity did not return an access token")
+    admin.headers["Authorization"] = "Bearer " + token
+    admin.ensure("/orgs/", {"group_id": GROUP, "display_name": "WorkSwarm"}, "group_id")
+    admin.call(f"/orgs/{GROUP}/members", {"user_ids": ["admin", "user1"]})
+    return token
+
+
+def install(model):
+    admin = Admin(MANAGER)
+    admin.headers["Authorization"] = "Bearer " + model["access_token"]
+    admin.wait_for("/instances/")
     agent, runtime = templates(admin, model)
     admin.ensure("/instances/", {
-        "cluster_id": "workswarm", "cluster_name": "WorkSwarm", "gateway_host": "http://gateway:19000",
-        "runtime_host": "http://runtime-disabled:8080", "namespace": "default",
+        "cluster_id": "workswarm", "cluster_name": "WorkSwarm", "gateway_host": model["gateway"],
+        "runtime_host": "https://runtime-disabled.invalid", "namespace": "default",
     }, "cluster_id")
     if model["phase"] == "grant":
         grant_resources(admin, agent, runtime)
@@ -114,7 +132,12 @@ def grant_resources(admin, agent, runtime):
 
 if __name__ == "__main__":
     try:
-        install(Admin(), json.load(sys.stdin))
+        payload = json.load(sys.stdin)
+        if payload.get("phase") == "identity":
+            # Private pipe captured by the launcher, never the user's terminal.
+            json.dump(initialize_identity(payload["password"]), sys.stdout)
+        else:
+            install(payload)
     except HTTPError as error:
         sys.exit(f"Enterprise initialization: {error.url.split('?')[0]} returned HTTP {error.code}")
     except (KeyError, ValueError, URLError) as error:

@@ -10,7 +10,6 @@ import pytest
 
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "swarm/enterprise"), *sys.path]):
-    import build_plan
     import releases
     import start
 
@@ -77,3 +76,18 @@ def test_gateway_changes_do_not_rebuild_adapters_or_execution(tmp_path):
     candidate = {"images": refs, "inputs": dict(inputs, **{"kb-gateway": "after"}), "ids": {}}
     assert releases.select(current, candidate, {}, spec) == {"kb-gateway"}
     assert candidate["ids"]["gateway"] == "saved"
+
+
+def test_upgrade_distinguishes_changed_missing_and_unchanged_services():
+    current = {"config": {"user-web": "v1", "gateway": "v1", "manager": "v1"}}
+    candidate = {"ids": dict.fromkeys(("user-web", "gateway", "manager", "agentserver"), "pinned"),
+                 "config": {"user-web": "v2", "gateway": "v1", "manager": "v1", "agentserver": "v1"}}
+    running = {"user-web": ("pinned", "running"), "gateway": ("old", "running"), "manager": ("pinned", "exited")}
+    assert releases.changed(current, candidate, running) == {"user-web", "gateway"}
+
+
+def test_release_records_only_managed_data_volumes():
+    service = {"volumes": [{"type": "bind", "source": "example", "target": "/config"},
+                           {"type": "volume", "source": "store", "target": "/data"}]}
+    project = {"services": {"selected": service, "other": service}, "volumes": {"store": {"name": "project_store"}}}
+    assert releases.volumes(project, ["selected"]) == {"selected:/data": "project_store"}

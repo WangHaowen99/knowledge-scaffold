@@ -317,3 +317,48 @@ def test_first_login_requires_grant_and_does_not_use_initial_password_on_restart
     client.open.reset_mock()
     check(fresh, "http://localhost", 0)
     client.open.assert_not_called()
+
+
+def test_manager_retry_keeps_credentials_in_their_own_phase(fresh, monkeypatch, capsys):
+    import secrets
+    provision = launcher.provision
+    platform = {"services": {"agentserver": {"image": "example/agent:pinned"},
+                             "user-web": {"environment": {"GATEWAY_URL": "https://gateway.example.org"}}}}
+    model = launcher.first_install.values(fresh / "secrets.env")
+    password = launcher.first_install.values(fresh / "enterprise/enterprise.env")["ADMIN_PASSWORD"]
+    token = secrets.token_urlsafe()
+    marker = fresh / "enterprise/manager.ready"
+    phases = []
+
+    def runner(*args, data=None, capture=False):
+        assert all(value not in str(args) for value in (password, token, model["KBS_LLM_API_KEY"]))
+        if "postgres" in args:
+            phases.append("cleanup")
+            return None
+        payload = json.loads(data)
+        phases.append(payload["phase"])
+        if "identity" in args:
+            assert capture and payload == {"phase": "identity", "password": password}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
+        assert "manager" in args and "password" not in payload
+        assert payload["access_token"] == token and payload["key"] == model["KBS_LLM_API_KEY"]
+        assert payload["gateway"] == "https://gateway.example.org"
+        if payload["phase"] == "grant" and phases.count("grant") == 1:
+            raise subprocess.CalledProcessError(1, "grant")
+        return None
+
+    monkeypatch.setattr(provision, "run", runner)
+    with pytest.raises(subprocess.CalledProcessError):
+        provision.initialize_manager(["compose"], fresh, platform, model)
+    assert not marker.exists()
+    provision.initialize_manager(["compose"], fresh, platform, model)
+    provision.initialize_manager(["compose"], fresh, platform, model)
+    assert marker.is_file() and phases == ["identity", "create", "cleanup", "grant"] * 2
+    assert not any(capsys.readouterr())
+
+
+def test_missing_service_image_cannot_qualify_the_bundle():
+    images = launcher.enterprise_images
+    services = {name: {"image": "example/agent:pinned"} for name in images.SERVICES}
+    services["manager"] = {}
+    assert not images.inspect_images("docker", Mock(side_effect=AssertionError), services)

@@ -86,13 +86,23 @@ def signature(service):
 
 
 def volumes(config, names):
-    return {name + ":" + mount["target"]: config["volumes"][mount["source"]]["name"]
-            for name in names for mount in config["services"][name].get("volumes", []) if mount["type"] == "volume"}
+    result = {}
+    for name in names:
+        for mount in config["services"][name].get("volumes", []):
+            if mount["type"] == "volume":
+                result[f"{name}:{mount['target']}"] = config["volumes"][mount["source"]]["name"]
+    return result
 
 
 def changed(old, new, running):
-    return {name for name, image in new["ids"].items() if name in running and (
-        running[name][0] != image or old.get("config", {}).get(name) != new["config"][name])}
+    targets = set()
+    previous = old.get("config", {})
+    for name, image in new["ids"].items():
+        if name not in running:
+            continue
+        if running[name][0] != image or previous.get(name) != new["config"][name]:
+            targets.add(name)
+    return targets
 
 
 def restore_check(docker, release, names, existing):
@@ -355,8 +365,8 @@ def execute(api, settings, root, action):
             return
     elif action == "rollback":
         raise ValueError("No successful release to restore")
-    if current and not all((root.parent / marker).is_file() for marker in (
-            "prepared", "projects.json", "manager.ready", "dap.ready", "weknora.ready", "access.ready")):
+    markers = ("prepared", "projects.json", "manager.ready", "dap.ready", "weknora.ready", "access.ready")
+    if current and not all((root.parent / marker).is_file() for marker in markers):
         raise ValueError("Incomplete enterprise state. Restore the original configuration directory.")
     first_install.prepare(settings)
     commands = api.projects(settings)
