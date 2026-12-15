@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { api, allPages, TOKEN, SESSION, clearLogin, loginSession, saveLogin, tokenSubject } from './api.js';
 import { receiveHandoff } from './handoff.js';
+import { createFeedbackPoll } from './feedbackPoll.js';
 import { ACTIVE, parseRoute, runDeletionMessage, sourceSummary, taskRows } from './domain.js';
 import { Alert, Badge, Breadcrumb, Button, Confirm, Empty, Heading, Icon, Segmented, Skeleton, useAction } from './ui.jsx';
 import { TaskCenter } from './TaskCenter.jsx';
@@ -159,7 +160,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!session) return;
-    const feedback = () => session.feedback_enabled && refreshFeedback().catch(() => {});
+    const feedback = createFeedbackPoll(() => session.feedback_enabled && refreshFeedback());
     refreshRuns();
     feedback();
     refreshDefinitions().catch((e) => setSyncError(e.message));
