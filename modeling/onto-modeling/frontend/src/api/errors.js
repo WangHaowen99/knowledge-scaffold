@@ -86,7 +86,7 @@ export const ERROR_MESSAGES = {
   maintenance_no_new_sessions: (d) => d?.message || '平台正在维护，暂停新会话',
   metadata_unavailable: '项目信息暂时读不到，请稍后再试',
   // 2.2 认证与账号
-  invalid_credentials: '登录失败：用户名或密码不正确。连续失败 5 次后需要等 1 分钟再试。',
+  invalid_credentials: '登录失败：用户名或密码不正确。',
   account_locked: (d) => `连续失败次数过多，账号已暂时锁定${d?.retry_after_s != null ? `（${fmtSeconds(d.retry_after_s)}）` : ''}。`,
   refresh_invalid: '登录已过期，请重新登录',
   registration_disabled: '注册功能未开启，请联系管理员开通账号。',

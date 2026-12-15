@@ -81,6 +81,23 @@ meta-wise 解耦鉴权系统的**预置 auth server v1**。设计依据见
 | `AUTH_BOOTSTRAP_ADMIN_PASSWORD` | 未设置 | 可选；首次创建 users.json 时自动创建 `admin` 账号的初始强密码。不设置时允许空库启动，通过 `POST /setup` 创建首个管理员 |
 | `AUTH_SERVER_HOST` / `AUTH_SERVER_PORT` | `127.0.0.1` / `5056` | 监听地址与端口 |
 | `AUTH_ENABLE_REGISTRATION` | `true` | 自助注册开关；设为 `false` 可关闭 |
+| `AUTH_LOGIN_MAX_FAILURES` | `5` | 同一账号或来源地址在窗口内的失败阈值，至少 1 |
+| `AUTH_LOGIN_WINDOW_SECONDS` | `900` | 登录失败统计窗口，秒 |
+| `AUTH_LOGIN_LOCKOUT_SECONDS` | `900` | 达到阈值后的冷却期，秒 |
+| `AUTH_TRUSTED_PROXY_NETWORKS` | `127.0.0.1/32,::1/128` | 允许未签名地址转发的代理 CIDR，逗号分隔；仅加入受控代理地址范围 |
+
+密码登录达到失败阈值返回 `429`、`error=too_many_attempts`、`retry_after` 和 `Retry-After`。
+冷却期间正确口令也被拒绝，冷却结束恢复登录；成功登录清除该账号失败计数，但不会清除来源地址的
+累计失败，避免用一个可登录账号重置地址级喷洒限制。管理员重置密码清除账号级冷却。
+不存在的账号使用相同失败响应与计数，刷新令牌不参与密码失败计数。
+
+计数存放在数据目录的 `login-guard.sqlite`，同机多 worker 原子共享，重启保留，不跨多主机同步。
+只持久化账号/地址的摘要、失败时间与冷却时间，不记录口令。不要将运行数据文件加入 Git。
+建模和 Consumer BFF 使用已有管理共享密钥对客户端地址签名；服务端验证签名后采用该地址，
+支持既有容器部署，无需信任任意容器或公网头部。没有管理密钥时，
+只有 `AUTH_TRUSTED_PROXY_NETWORKS` 内的直接调用方可以提供 `X-Forwarded-For`；按右到左跳过可信代理，
+取首个非可信地址。未受信任的调用方头部被忽略。建模/Consumer BFF 仅转发 ASGI 已解析的客户端地址，
+上游反向代理也须正确配置可信范围并覆盖转发头，不能无条件信任公网传入的地址头。
 
 限流窗口（每小时 5 次）为 `registration.py` 内常量，不做 env。
 

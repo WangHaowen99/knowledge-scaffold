@@ -1,5 +1,5 @@
 name: scenario-builder
-version: 0.1.7
+version: 0.1.8
 kind: capability
 category: capability
 label: 场景本体构建

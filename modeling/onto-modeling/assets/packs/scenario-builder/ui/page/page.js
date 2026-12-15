@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  var port, sequence = 0, pending = new Map(), queue = [], current, versions = [], notices = [], choices = {}, edits = {}, tab = 'overview', checked = false, selectionUpdate;
+  var port, sequence = 0, pending = new Map(), queue = [], current, versions = [], notices = [], choices = {}, edits = {}, tab = 'overview', checked = false, selectionUpdate, busy = false, generation = 0;
   var $ = function (id) { return document.getElementById(id); };
   function node(tag, value, className) { var element = document.createElement(tag); if (value != null) element.textContent = value; if (className) element.className = className; return element; }
   function button(label, action, className) { var element = node('button', label, className || 'btn'); element.type = 'button'; element.addEventListener('click', function () { run(action); }); return element; }
@@ -19,21 +19,38 @@
   });
   window.parent.postMessage({ onto_ui: '1.2', connect: true }, '*');
   function message(value) { $('message').textContent = value || ''; }
+  function failure(error) {
+    message(error.message || '操作失败，请重试。');
+    if (['正在检查', '完整检查中'].includes($('update-badge').textContent)) { checked = false; $('update-badge').textContent = '检查失败，请重试'; }
+    if (error.code === 'update_input_changed') changed();
+    if (error.code === 'update_check_failed' || Array.isArray(error.details?.findings)) {
+      checked = false;
+      $('update-badge').textContent = '检查未通过'; $('update-badge').className = 'badge amber';
+      var findings = error.details?.findings || [];
+      $('check-result').replaceChildren(node('p', '完整本体检查未通过，请修正以下内容后重新检查。'));
+      findings.slice(0, 10).forEach(function (finding) {
+        $('check-result').append(node('p', (finding.path ? finding.path + '：' : '') + (finding.message || finding.code || '检查未通过')));
+      });
+      if (findings.length > 10) $('check-result').append(node('p', '另有 ' + (findings.length - 10) + ' 项问题，请修正后重新检查。'));
+    }
+  }
   async function run(action) {
-    var controls = Array.from(document.querySelectorAll('button')), original = controls.map(function (control) { return control.disabled; });
+    if (busy) return;
+    busy = true; $('inherited').setAttribute('aria-busy', 'true');
+    var controls = Array.from(document.querySelectorAll('button, input, textarea, select')), original = controls.map(function (control) { return control.disabled; });
     controls.forEach(function (control) { control.disabled = true; });
-    try { await action(); } catch (error) { message(error.message || '操作失败，请重试。'); }
-    finally { controls.forEach(function (control, index) { if (control.isConnected) control.disabled = original[index]; }); applyState(); }
+    try { await action(); } catch (error) { failure(error); }
+    finally { busy = false; $('inherited').removeAttribute('aria-busy'); controls.forEach(function (control, index) { if (control.isConnected) control.disabled = original[index]; }); if (current?.deps.public) renderVersions(); applyState(); }
   }
   function openPage(page, project) { return call('project.open', { page: page, ...(project ? { project_id: project } : {}) }); }
   function confirm(title, content, label, action) {
     $('confirm-title').textContent = title; $('confirm-body').replaceChildren(node('p', content)); $('confirm-error').textContent = '';
     $('confirm-accept').textContent = label;
-    $('confirm-accept').onclick = async function () {
-      $('confirm-accept').disabled = true;
-      try { await action(); $('confirm').close(); }
-      catch (error) { $('confirm-error').textContent = error.message || '操作失败'; }
-      finally { $('confirm-accept').disabled = false; }
+    $('confirm-accept').onclick = function () {
+      run(async function () {
+        try { await action(); $('confirm').close(); }
+        catch (error) { $('confirm-error').textContent = error.message || '操作失败'; throw error; }
+      });
     };
     $('confirm').showModal();
   }
@@ -65,9 +82,13 @@
     $('notice-count').textContent = notices.filter(function (item) { return !item.read; }).length || '';
     if (updating) $('update-target').textContent = source.version + ' → ' + current.update.target.version + ' · 当前内容尚未切换';
     $('complete').disabled = !checked;
+    if (busy) document.querySelectorAll('button, input, textarea, select').forEach(function (control) { control.disabled = true; });
   }
   async function refresh() {
+    message('正在读取场景本体与公共版本，请稍候…');
+    var previousUpdate = current?.update?.update_id;
     current = await call('deps.summary');
+    if (previousUpdate !== current.update?.update_id) checked = false;
     var goal = current.project?.goal;
     $('goal').textContent = goal?.trim() ? goal : '未填写建模目标';
     applyState();
@@ -93,7 +114,7 @@
     $('activity').replaceChildren();
     (current.activity || []).forEach(function (item) { var li = node('li'); li.append(node('time', item.at ? new Date(item.at * 1000).toLocaleString() : item.version || ''), node('b', item.message)); $('activity').append(li); });
     if (!current.activity?.length) $('activity').append(node('li', '尚无活动记录'));
-    if (!current.deps.public) return;
+    if (!current.deps.public) { message(''); return; }
     try {
       var result = await call('deps.versions'); versions = result.items || [];
       var offset = result.next_offset;
@@ -101,7 +122,7 @@
       $('versions-note').textContent = offset != null ? '版本较多，请在来源项目查看更早版本。' : '';
     } catch (error) { $('versions-note').textContent = error.message || '暂时无法读取来源版本，当前本体保留。'; }
     try { notices = (await call('notices.list')).items || []; } catch { notices = []; }
-    renderVersions(); applyState(); setTab(tab);
+    renderVersions(); applyState(); setTab(tab); message('');
   }
   function renderVersions() {
     $('version-rows').replaceChildren();
@@ -125,7 +146,7 @@
   }
   function choiceValue(value) { return typeof value === 'object' ? value.action : value; }
   function display(value) { return value == null ? '不存在' : typeof value === 'string' ? value : JSON.stringify(value, null, 2); }
-  function changed() { checked = false; $('complete').disabled = true; $('update-badge').textContent = '需要重新检查'; }
+  function changed() { generation++; checked = false; $('complete').disabled = true; $('update-badge').textContent = '需要重新检查'; $('update-badge').className = 'badge amber'; }
   function renderConflict(conflict, index) {
     var names = { added_key: '新增条目标识冲突', added_member: '新增成员标识冲突', modified_member: '继承成员修改冲突', deleted_member: '上游删除成员', deleted_modified_or_referenced: '上游删除但本地仍在使用', modified_body: '正文修改冲突', modified: '条目修改冲突', parse_failed: '对象结构需人工核对' };
     var card = node('fieldset', null, 'conflict-card'); card.append(node('legend', names[conflict.kind] || '内容冲突'), node('p', conflict.path, 'helper'));
@@ -153,12 +174,16 @@
     }); card.append(options); return card;
   }
   async function preview() {
-    var id = current.update.update_id, selection = selectionUpdate === id ? { choices: choices, edits: edits } : {};
+    checked = false; message('正在拉取公共版本并检查合并候选，请稍候…');
+    $('update-badge').textContent = '正在检查'; $('update-badge').className = 'badge amber';
+    var revision = generation, id = current.update.update_id, selection = selectionUpdate === id ? { choices: choices, edits: edits } : {};
     var result = await call('deps.preview', { update_id: id, ...selection });
+    if (revision !== generation) { message('合并选择已变化，请重新检查。'); return { conflict_count: 1, problems: [] }; }
     selectionUpdate = id;
     if (result.selection) { choices = result.selection.choices; edits = result.selection.edits; }
     $('conflicts').replaceChildren(...(result.review || result.conflicts).map(renderConflict));
     checked = !result.conflict_count && !result.problems.length;
+    message(checked ? '合并候选检查通过。' : '合并候选需要处理，请查看检查结果。');
     $('update-badge').textContent = checked ? '候选检查通过' : '需要处理';
     $('update-badge').className = 'badge ' + (checked ? 'green' : 'amber');
     $('check-result').replaceChildren(node('p', result.conflict_count ? '还有 ' + result.conflict_count + ' 处冲突需要确认。' : checked ? '底座检查已通过。完成时将再次核对输入，并执行完整本体检查。' : '候选未通过底座检查。'));
@@ -173,7 +198,7 @@
   $('customize').onclick = function () { confirm('开启场景定制？', '开启后允许本地修改继承定义，继承条目和成员仍须保留。此配置为单向切换，不能再改回继承扩展。', '开启场景定制', async function () { await call('settings.set', { values: { mode: 'customizable' } }); await refresh(); message('已开启场景定制。'); }); };
   $('initialize').onclick = function () { run(async function () { await call('chat.command', { command: '/scenario-builder-init', args: {}, text: '核对公共来源和当前本体' }); message('已启动继承输入核对。'); }); };
   $('preview').onclick = function () { run(preview); };
-  $('complete').onclick = function () { run(async function () { var result = await preview(); if (result.conflict_count || result.problems.length) return; await call('deps.switch', { update_id: current.update.update_id }); checked = false; choices = {}; edits = {}; await refresh(); message('公共版本更新已保存为新迭代，尚未发布。'); }); };
+  $('complete').onclick = function () { run(async function () { if (!checked) { var result = await preview(); if (result.conflict_count || result.problems.length) return; } checked = false; message('正在执行完整本体检查并保存新迭代，请稍候…'); $('update-badge').textContent = '完整检查中'; $('update-badge').className = 'badge amber'; $('check-result').replaceChildren(node('p', '正在执行完整本体检查并保存新迭代，请稍候…')); await call('deps.switch', { update_id: current.update.update_id }); choices = {}; edits = {}; await refresh(); message('公共版本更新已保存为新迭代，尚未发布。'); }); };
   $('cancel').onclick = function () { confirm('取消本次公共版本更新？', '本次合并候选和冲突选择将失效，主线继续采用原公共版本，无需回退。', '取消本次更新', async function () { await call('write.resume', { update_id: current.update.update_id }); checked = false; choices = {}; edits = {}; await refresh(); message('本次更新已取消，可继续基于原版本工作。'); }); };
   $('confirm-close').onclick = $('confirm-cancel').onclick = function () { $('confirm').close(); };
   run(async function () { var theme = await call('theme.get'); Object.entries(theme.vars || {}).forEach(function (item) { document.documentElement.style.setProperty(item[0], item[1]); }); await refresh(); if (current.update) await preview(); });

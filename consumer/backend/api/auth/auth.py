@@ -60,6 +60,29 @@ class PasswordPolicyError(ValueError):
         super().__init__("密码复杂度不满足要求")
 
 
+class LoginRateLimited(ValueError):
+    def __init__(self, retry_after: int):
+        super().__init__('登录失败次数过多，请稍后再试')
+        self.retry_after = max(1, retry_after)
+
+
+_login_address: ContextVar[Optional[str]] = ContextVar('login_client_address', default=None)
+
+
+@contextmanager
+def login_client_address(address):
+    marker = _login_address.set(address)
+    try:
+        yield
+    finally:
+        _login_address.reset(marker)
+
+
+def login_client_headers():
+    address = _login_address.get()
+    return {'X-Forwarded-For': address} if address else {}
+
+
 class AuthBackend(Protocol):
     """Authentication contract shared by the remote backend and test backend."""
 
