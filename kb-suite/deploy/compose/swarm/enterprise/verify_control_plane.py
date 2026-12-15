@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import logging
 import os
+import sys
 from pathlib import Path
 
 from enterprise_cli import executable, run
@@ -34,7 +36,9 @@ def main() -> None:
     for service in SERVICES:
         parser.add_argument("--" + service, dest=service, required=True)
     verify_local_images(vars(parser.parse_args()))
-    print("Control-plane images match", baseline("control-plane"))
+    output = logging.Logger("enterprise.control_plane", level=logging.INFO)
+    output.addHandler(logging.StreamHandler(sys.stdout))
+    output.info("Control-plane images match %s", baseline("control-plane"))
 
 
 if __name__ == "__main__":
