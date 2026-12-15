@@ -100,7 +100,7 @@ def validate_ontology_revision(root: Path, *, session: Optional[PackageReadSessi
                 content = session.read_text(operation_path)
             except (OSError, UnicodeDecodeError) as exc:
                 raise ValueError("Operation Markdown must be readable UTF-8") from exc
-            if exceeds_limit(len(content), limits.operation_max_chars):
+            if operation_path.name.lower() != "index.md" and exceeds_limit(len(content), limits.operation_max_chars):
                 raise ValueError("Operation Markdown exceeds the configured size limit")
             frontmatter = _read_markdown_frontmatter(content, session=session)
             if frontmatter is not None:
@@ -169,6 +169,8 @@ def validate_object_attribute_limits(
         return None
     max_count = LimitsConfig.from_env().entity_attribute_max_count
     for path in sorted(objects_dir.glob("*.md")):
+        if path.name.lower() == "index.md":
+            continue
         try:
             content = session.read_text(path) if session else path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
@@ -204,6 +206,8 @@ def validate_ontology_tree_limits(root_dir: Path, *, session: Optional[PackageRe
     if not operations_dir.exists():
         return None
     for path in sorted(operations_dir.glob("*.md")):
+        if path.name.lower() == "index.md":
+            continue
         try:
             content = session.read_text(path) if session else path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
