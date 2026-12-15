@@ -1,0 +1,79 @@
+"""Offline regression checks for enterprise upgrade decisions and recovery."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import Mock, patch
+
+import pytest
+
+
+with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "swarm/enterprise"), *sys.path]):
+    import build_plan
+    import releases
+    import start
+
+
+def test_preview_does_not_create_settings_or_call_docker(tmp_path, monkeypatch):
+    monkeypatch.setattr(start, "docker_path", Mock(side_effect=AssertionError))
+    settings = tmp_path / "empty"
+    releases.deploy(start, settings, "plan")
+    assert not settings.exists()
+
+
+def test_failed_upgrade_keeps_history_until_recovery_passes(tmp_path, monkeypatch):
+    current, candidate = {"version": "original"}, {"version": "next"}
+    index = tmp_path / "history.json"
+    releases.save(index, {"current": current})
+    switch = Mock(side_effect=[subprocess.CalledProcessError(1, "up"), None])
+    monkeypatch.setattr(releases, "activate", switch)
+    with pytest.raises(ValueError, match="restored"):
+        releases.switch(start, tmp_path, current, candidate, {"user-web"})
+    assert [call.args[2] for call in switch.call_args_list] == [candidate, current]
+    assert json.loads(index.read_text())["current"] == current
+    assert not (tmp_path / "pending.json").exists()
+
+
+def test_missing_volume_stops_before_image_or_container_operation(monkeypatch):
+    monkeypatch.setattr(releases, "run", Mock(side_effect=AssertionError))
+    record = {"projects": ["app", "kb"], "volumes": {"ojw-knora:/data": "kb_ojw-data"}}
+    with pytest.raises(ValueError, match="volumes"):
+        releases.restore_check("docker", record, record["projects"], {"kb_redis"})
+
+
+def test_resume_uses_staged_images_without_rebuilding(tmp_path, monkeypatch):
+    record = dict(version="install", projects=["a", "b"], volumes={}, images={}, ids={"da-engine": "staged"}, inputs={})
+    monkeypatch.setattr(start, "docker_path", lambda: "docker")
+    pin = Mock()
+    finish = Mock()
+    monkeypatch.setattr(releases, "pin", pin)
+    monkeypatch.setattr(releases, "finish_install", finish)
+    releases.resume_install(start, tmp_path, tmp_path, "up", [], record, {**record, "inputs": {"execution": "new"}})
+    pin.assert_called_once_with("docker", record["ids"])
+    assert finish.call_args.args[-1] == record
+
+
+def test_failed_recovery_is_retried_before_any_upgrade(tmp_path, monkeypatch):
+    original = {"version": "v1", "ids": {}}
+    activate = Mock(side_effect=[ValueError("not ready"), ValueError("offline"), None])
+    monkeypatch.setattr(releases, "activate", activate)
+    monkeypatch.setattr(releases, "pin", Mock())
+    monkeypatch.setattr(start, "docker_path", lambda: "docker")
+    with pytest.raises(ValueError, match="offline"):
+        releases.switch(start, tmp_path, original, {"version": "v2"}, {"kb-gateway"})
+    assert releases.recover(start, tmp_path, {"current": original}, "up", set())
+    assert activate.call_args.args[2:] == (original, {"kb-gateway"})
+    assert not (tmp_path / "pending.json").exists()
+
+
+def test_gateway_changes_do_not_rebuild_adapters_or_execution(tmp_path):
+    spec = tmp_path / "knowledge-service.json"
+    spec.touch()
+    refs = {"kb-gateway": "kb-suite/kb-gateway:dev", "ojw-adapter": "kb-suite/ojw-knora-adapter:dev",
+            "gateway": "workswarm-enterprise/execution:local"}
+    inputs = {"kb-gateway": "before", "ojw-knora-adapter": "same", "execution": "same"}
+    current = {"images": refs, "inputs": inputs, "ids": dict.fromkeys(refs, "saved")}
+    candidate = {"images": refs, "inputs": dict(inputs, **{"kb-gateway": "after"}), "ids": {}}
+    assert releases.select(current, candidate, {}, spec) == {"kb-gateway"}
+    assert candidate["ids"]["gateway"] == "saved"

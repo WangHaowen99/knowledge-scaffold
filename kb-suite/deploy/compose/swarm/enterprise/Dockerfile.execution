@@ -1,5 +1,5 @@
 # Extend the native enterprise image; upstream repositories remain untouched.
-ARG NATIVE_IMAGE=jiuwenswarm-native/execution:20261209-final
+ARG NATIVE_IMAGE=workswarm-enterprise/execution-base:local
 FROM ${NATIVE_IMAGE} AS pinned
 USER root
 WORKDIR /opt/baseline

@@ -1,4 +1,4 @@
-ARG NATIVE_IMAGE=jiuwenswarm-native/user-web:20261209-final
+ARG NATIVE_IMAGE=workswarm-enterprise/user-web-base:local
 FROM ${NATIVE_IMAGE}
 RUN rm -rf /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
 COPY --from=frontend-dist . /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist

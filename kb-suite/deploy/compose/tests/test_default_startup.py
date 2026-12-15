@@ -107,7 +107,8 @@ def startup(tmp_path):
 
     enterprise = deploy / "swarm" / "enterprise"
     enterprise.mkdir(parents=True)
-    for name in ("start.py", "enterprise_cli.py"):
+    for name in ("start.py", "enterprise_cli.py", "first_install.py", "provision.py",
+                 "enterprise_images.py", "releases.py", "build_plan.py", "verify_control_plane.py", "pinned_sources.py"):
         shutil.copyfile(COMPOSE_ROOT / "swarm" / "enterprise" / name, enterprise / name)
     settings = tmp_path / "settings"
     settings.mkdir()
@@ -166,7 +167,8 @@ def startup(tmp_path):
     return run
 
 
-def test_default_script_refuses_missing_bundle_instead_of_starting_release(startup):
+def test_default_script_refuses_missing_bundle_instead_of_starting_release(startup, tmp_path):
+    (tmp_path / "settings/enterprise-start.json").write_text('{"bundle":"missing"}', encoding="utf-8")
     result, calls = startup(KBS_EDITION="enterprise", PYTHON=Path(sys.executable).as_posix())
     assert result.returncode != 0
     assert "Missing compose.yaml" in result.stderr
@@ -175,6 +177,7 @@ def test_default_script_refuses_missing_bundle_instead_of_starting_release(start
 
 @pytest.mark.parametrize("fail", ["0", "1"])
 def test_enterprise_builds_before_up_and_stops_on_failure(startup, tmp_path, fail):
+    (tmp_path / "settings/enterprise-start.json").write_text("{}", encoding="utf-8")
     # Simulate the planner; run the real Bash dispatch and synthetic OJW build.
     planner = tmp_path / "deployment/swarm/enterprise/start.py"
     planner.write_text(

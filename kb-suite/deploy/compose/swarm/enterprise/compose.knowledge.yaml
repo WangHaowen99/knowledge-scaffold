@@ -7,6 +7,9 @@ services:
       KBGW_TRUST_JWKS_URL: http://web-server:8780/.well-known/jwks.json
   da-engine:
     networks: [default, enterprise]
+    healthcheck:
+      # Keep the image probe. A slow JVM may still be starting when the default retries expire.
+      start_period: ${KBS_START_TIMEOUT:-600}s
   lf-engine:
     networks: [default, enterprise]
     environment:

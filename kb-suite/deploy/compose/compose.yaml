@@ -258,7 +258,7 @@ services:
     volumes:
       - weknora-pg:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U weknora -d weknora"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U weknora -d weknora"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -386,7 +386,7 @@ services:
       - dap-pg:/var/lib/postgresql/data
     networks: [dap]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U deepanalyze -d deepanalyze"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U deepanalyze -d deepanalyze"]
       interval: 5s
       timeout: 5s
       retries: 30
