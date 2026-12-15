@@ -24,7 +24,10 @@ class FileBody:
 
     async def __aiter__(self):
         with self.source.open("rb") as stream:
-            while data := await asyncio.to_thread(stream.read, 1024 * 1024):
+            while True:
+                data = await asyncio.to_thread(stream.read, 1024 * 1024)
+                if not data:
+                    break
                 yield data
 
 
@@ -56,8 +59,12 @@ class ResumableStore(UploadStore):
             fresh = super().begin(body, max_bytes)
             self._dir(fresh["upload_id"]).rename(folder)
         meta = self._meta(upload_id)
-        if (meta["file_size"] != body.get("file_size") or meta["file_name"] != body.get("file_name")
-                or meta["sha256"] != str(body.get("sha256") or "").lower() or meta["file_size"] > max_bytes):
+        file_changed = (
+            meta["file_size"] != body.get("file_size")
+            or meta["file_name"] != body.get("file_name")
+            or meta["sha256"] != str(body.get("sha256") or "").lower()
+        )
+        if file_changed or meta["file_size"] > max_bytes:
             raise ProviderError(409, "upload_changed", "续传文件与原文件不一致")
         os.utime(folder, None)
         hashes = {}

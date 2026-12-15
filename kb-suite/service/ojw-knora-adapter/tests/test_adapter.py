@@ -472,14 +472,17 @@ def test_upload_resumes_and_replays_completion_without_a_second_document(client,
     info = {"kb_id": "ojw_kb1", "file_name": "sample.pdf", "file_size": len(PDF),
             "process_overrides": {"resume_id": "a" * 32}}
     first = client.post("/v1/uploads", json=info).json()
-    url = "/v1/uploads/" + first["upload_id"]
-    assert client.put(url + "/parts/0", content=PDF[:-1]).status_code == 400
-    assert client.put(url + "/parts/0", content=PDF).is_success
+    upload_id = first["upload_id"]
+    part_url = f"/v1/uploads/{upload_id}/parts/0"
+    assert client.put(part_url, content=PDF[:-1]).status_code == 400
+    assert client.put(part_url, content=PDF).is_success
     resumed = client.post("/v1/uploads", json=info).json()
-    assert resumed["upload_id"] == first["upload_id"] and resumed["received"]["0"]
+    assert resumed["upload_id"] == upload_id and resumed["received"]["0"]
     other = client.post("/v1/uploads", json=info | {"folder_path": "other"}).json()
-    assert other["upload_id"] != first["upload_id"] and not other["received"]
-    assert client.post(url + "/complete").json()["id"] == client.post(url + "/complete").json()["id"]
+    assert other["upload_id"] != upload_id and not other["received"]
+    complete_url = f"/v1/uploads/{upload_id}/complete"
+    document_id = client.post(complete_url).json()["id"]
+    assert client.post(complete_url).json()["id"] == document_id
     assert len(fake.sent("POST", "/v1/uploads/u1/complete")) == 1
     assert client.post("/v1/uploads", json=info).json()["accepted"]
     limit = 500 * 1024**2
