@@ -183,10 +183,9 @@ def create(manager, body: dict, *, token: str, subject: str, actor: str, selecte
             with manager.name_claim(name, (actor, False), importing=True):
                 meta = stage.create_project(name, owner=actor, background=str(body.get("goal") or ""),
                     packs=list(dict.fromkeys([*(selected_packs if selected_packs is not None else manager.packs.default_capabilities()), selected["pack"]])),
-                    initialize=initialize, created_from="inherit",
+                    initialize=initialize, materials=materials, created_from="inherit",
                     goal=str(body.get("goal") or ""), build_mode=build_mode, **({"engine": engine} if engine else {}))
                 pid, root = meta["id"], stage.project_root(meta["id"])
-                imported = stage.import_resources(pid, materials, "import: inherited project materials", actor) if materials else {}
                 project_settings.update(stage, pid, manifest, values, actor=actor,
                                         request_id=request_id, initializing=True)
                 from .protection import enforce
@@ -201,8 +200,8 @@ def create(manager, body: dict, *, token: str, subject: str, actor: str, selecte
                 commit = _git(root, "rev-parse", "HEAD").strip()
                 task = {"format": 1, "identity": identity, "project_id": pid,
                         "initialization": {"pack": selected["pack"], "command": selected["init"]}}
-                if imported:
-                    task["conversion_paths"] = [item["path"] for item in imported["saved"]]
+                if materials:
+                    task["conversion_paths"] = [f"resource/{item['subdir']}/{item['filename']}" for item in materials]
                 write_state(task_path, task)
                 _move_staged(manager, root, manager.workspaces_dir / pid)
                 DependencyCatalog(manager).sync_project(pid, {"format": 1, "deps": {selected["dependency"]: reference}}, commit)

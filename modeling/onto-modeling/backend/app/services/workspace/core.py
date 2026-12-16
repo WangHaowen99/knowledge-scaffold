@@ -190,10 +190,13 @@ class WorkspaceCore:
     # ---- 项目 CRUD ----
 
     def create_project(self, name: str, owner: str = "", background: str = "", *,
-                       packs: list[str] | None = None, initialize=None, **extra) -> dict:
-        """建项目：目录、资产挂载、gitignore、知识包目录与基线提交。extra 是额外写进元数据的字段
+                       packs: list[str] | None = None, initialize=None,
+                       materials: list[dict] | None = None, **extra) -> dict:
+        """建项目：目录、资产挂载、gitignore、知识包目录与基线提交。
+
+        extra 是额外写进元数据的字段
         （goal、build_mode、created_from 等，契约 P-02）；packs 是新建向导选的能力包与行业包
-        （None = 缺省启用的能力包，写进锁文件）。"""
+        （None = 缺省启用的能力包，写进锁文件）。materials 随首次基线保存。"""
         name = (name or "").strip()
         if not name:
             raise WorkspaceError("项目名称不能为空", 400, "project_name_required")
@@ -236,8 +239,22 @@ class WorkspaceCore:
         _git(root, "config", "user.email", "onto-modeling@example.invalid")
         from ...kernel.writepath import Origin, stamped
 
+        saved = [self.save_resource(project_id, item["subdir"], item["filename"], item["data"],
+                                    item.get("purpose") or "auto", author=owner, commit=False)
+                 for item in materials or []]
+        if saved:
+            self._write_resource_directives(root, self.resource_directives(project_id))
+            self._refresh_indexes(root)
         _git(root, "add", "-A")
         _git(root, "commit", "-m", stamped("init: 任务工作区基线", Origin("plugin", owner), root), "--allow-empty")
+        if saved:
+            from ...kernel.writepath import events
+            from ..flow import activation
+
+            commit = _git(root, "rev-parse", "HEAD").strip()
+            paths = [item["path"] for item in saved]
+            activation.fire(root, "materials_added", commit=commit, files=paths)
+            events.publish(events.WorkspaceChanged(project_id, commit, "", "import", owner, tuple(paths)))
         return meta
 
     @staticmethod
