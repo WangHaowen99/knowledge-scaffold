@@ -165,6 +165,11 @@ def _ui_problems(directory: Path, files: list[str], manifest: Manifest, *, offic
                 hard.append(f"{rel} 不能出现在 ui/ 里")
             elif name in FRONTEND_NAMES or not name.lower().endswith(UI_STATIC_SUFFIXES):
                 hard.append(f"{rel} 不是构建好的静态资源（只能是 html、js、css、图片、字体）")
+            if Path(rel).suffix in (".js", ".mjs") and not (directory / rel).is_symlink():
+                text = (directory / rel).read_text(encoding="utf-8", errors="replace")
+                if re.search(r"\bcrypto\s*\.\s*randomUUID\s*\(", text):
+                    soft.append(f"{rel}: crypto.randomUUID 在 HTTP 环境可能不可用，"
+                                "请检查兼容回退（可用 getRandomValues）")
     if ui_files and not editors and not pages:
         soft.append("ui/ 没有被任何编辑器引用")
     return hard, soft
