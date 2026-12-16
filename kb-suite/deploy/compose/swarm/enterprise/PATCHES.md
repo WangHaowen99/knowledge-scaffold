@@ -69,7 +69,7 @@
 | `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
 | `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
 | `patches/0010-enterprise-frontend-publish-errors.patch` | !748 · 保留 | 发布参数错误会触发错误的登录提示 | 区分参数校验失败与登录过期 | 打开发布面板并检查预填内容和错误提示 | 前端按错误类型提示发布失败原因 |
-| `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 企业插件缺少入口 | 在当前助手有企业源时显示链接 | 切换绑定与未绑定助手检查入口 | 上游支持按源配置插件入口 |
+| `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 企业插件缺少入口 | 按当前助手绑定的企业源显示插件链接，托管站点优先使用部署时注入的地址 | 切换绑定与未绑定助手，变更站点端口后检查入口 | 上游支持按源配置插件入口 |
 
 ## agent-gateway
 

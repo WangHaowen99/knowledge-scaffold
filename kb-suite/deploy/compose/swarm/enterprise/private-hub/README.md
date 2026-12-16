@@ -1,8 +1,37 @@
 # 接入企业私有技能广场
 
-适用于原生企业 Compose 和启用知识权限的管理面。默认不挂载管理入口。需先独立部署 SkillHub（对接版本 openJiuwen-ai/skillhub `0d1034c6b5bc9cd61cbd613848a646223d54f802`），完成数据库初始化、对象存储、检索和只读站点部署。此目录提供管理适配器，不创建或迁移数据库。建议先在隔离环境验证与现有 Hub 的兼容性。
+内置企业版首次部署默认包含私有 SkillHub。已有独立 SkillHub 时，请在新装前将 `KBS_PRIVATE_SKILLHUB=off` 写入 `$KBS_SECRETS_DIR/deploy.env`，按方式二接入原站点。外部部署包和启用知识权限的外部管理面也请使用方式二。
 
-## 接入步骤
+## 方式一：内置企业版托管
+
+在 `kb-suite/deploy/compose` 运行以下命令即可完成首次部署，前置条件见[企业部署说明](../README.md)。
+
+```bash
+./kbsuite.sh
+```
+
+- **全新安装**：自动创建独立的 `<企业项目名>-skills` 项目，初始化 MySQL、Redis、对象存储、凭据和内部 HTTPS，启动发布适配器、目录、网关和只读站点。只有站点端口对宿主机回环地址开放。可用 `./kbsuite.sh plan` 预览，不写入设置。
+- **已有安装**：升级和中断续装沿用记录的开关和端口。旧环境如需新增托管广场，可在 `deploy.env` 设置 `KBS_PRIVATE_SKILLHUB=on` 后运行 `./kbsuite.sh`；尚无版本记录时请先用原配置和原版本建立部署基线。已有手工站点的数据不会自动迁移，勿复用其项目名、卷或端口。
+- **端口与缓存**：默认站点为 `http://127.0.0.1:9002`。可设置 `KBS_SKILLHUB_PORT`（1024–65535，选择空闲端口）。首次下载 openJiuwen-ai/skillhub 固定版本 `0d1034c6b5bc9cd61cbd613848a646223d54f802`，校验 SHA-256 后缓存在 `$KBS_SECRETS_DIR/enterprise/skillhub`。可用 `KBS_SKILLHUB_ARCHIVE` 指向同一版本的 GitHub 源码 tar.gz。即便使用现成镜像，也需要该源码中的数据库初始化文件。
+- **镜像**：缺少前后端镜像时按上游 Dockerfile 构建，需要访问镜像和依赖源。可用 `KBS_SKILLHUB_BACKEND_IMAGE`、`KBS_SKILLHUB_FRONTEND_IMAGE` 选择已加载的同版镜像，`KBS_SKILLHUB_STORAGE_IMAGE` 指定兼容的 SeaweedFS 镜像。上述变量可持久化在仓库外的 `$KBS_SECRETS_DIR/deploy.env` 中，命令行环境变量优先。使用定制镜像请保留这些配置。
+
+### 管理员配置与验收
+
+1. 使用脚本输出的 `http://127.0.0.1:<管理台端口>` 登录管理台。发布时校验来源，请保持地址一致。打开 **Agent资源 → 技能 → 企业技能广场 → 新增插件或技能**，选择 ZIP，点击 **预检资源包 → 确认发布**。这是管理员直接发布，不产生审批单。
+2. 打开 **Agent资源 → 技能 → 技能源 → 新建技能源**。填写模板名称和显示名称“企业技能广场”，选择 `swarmskillhub`，设置 `source_id=corp-skills`、`endpoint_ref=https://skills.example.org`、`allowed_hosts=skills.example.org`，保留 `search`、`check_updates`、`get_artifact`，保存并启用。该域名是托管网络内的服务别名，由执行端访问。浏览器使用上面的本地站点地址。
+3. 在 **Agent模板 → 编辑 → 可选能力配置 → 技能源** 引用该源，确认对应实例已授权给目标用户。用户切换到该助手，打开 **技能 → 技能广场**，验证企业技能检索、安装和 **企业插件** 链接。切换至未绑定助手时不应显示该入口。脚本不自动改模板、分配权限或安装技能。
+
+### 停启与回退
+
+用 `./kbsuite.sh status` 查看服务状态，`./kbsuite.sh logs hub-backend` 查看广场后端日志。
+
+`./kbsuite.sh stop` 停止整套服务并保留数据；`./kbsuite.sh restart hub-backend` 仅重启已启用的广场后端。要停用广场，先取消助手模板对托管源的引用，并同步调整 `deploy.env` 中的显式开关，再执行 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`。恢复时用原配置目录与项目名重新开启。备份需包含部署配置和配套数据卷，尤其是数据库、对象、密钥及其加密配置。
+
+`./kbsuite.sh rollback` 使用目标企业版本记录的开关和端口，不回滚独立广场源码、镜像、数据库、已发布内容或管理台中的模板授权。
+
+## 方式二：接入已独立部署的 SkillHub
+
+先独立部署与上述版本兼容的 SkillHub，完成数据库初始化、对象存储、检索和只读站点部署。此方式只部署管理适配器，不创建或迁移数据库。
 
 1. 按[企业部署说明](../README.md)重建管理台、执行端和用户端。运行用户端构建前设置 `VITE_ENTERPRISE_SKILL_SOURCE_ID=corp-skills` 和 `VITE_ENTERPRISE_PLUGIN_GALLERY=https://skills.example.org/?type=agent-plugin`。只使用可信的企业 HTTPS 地址，不在 URL 中携带凭据。修改后重新构建 user-web；未配置插件链接时仍能浏览已绑定技能源。
 2. 配置下表变量，在企业部署命令的最后一个 Compose 文件之后追加 `-f "$ENTERPRISE_MARKET_DIR/compose.yaml"`，先执行 `config --quiet`，再执行 `up -d enterprise-market manager-web`。原生管理镜像仅应用管理台 0003；启用知识权限时使用 `prepare_manager.py` 的完整序列。管理适配器使用单进程、单副本，重启后需重新预检。不要为它映射宿主机端口。
@@ -22,7 +51,7 @@
 
 管理台通过同源代理提交，适配器每次请求向 Manager 复核登录身份与平台管理员权限。预检结果与操作者、文件名和文件内容绑定。不要将适配器接入公共 Hub，也不要从用户端直连管理接口。企业技能源只控制助手内的展示和检索；可直接访问的站点和制品 URL 不自动继承 Agent 权限。需要限制直接访问时，在站点及下载入口另配企业认证或网络隔离，只向用户提供只读接口。
 
-回退时先取消模板引用，移除附加 Compose 文件并按原部署重建 manager-web，停止独立适配器。原有私有 Hub 数据保留。执行端与用户端可一起切回原镜像。
+独立接入方式回退时先取消模板引用，移除附加 Compose 文件并按原部署重建 manager-web，停止独立适配器。原有私有 Hub 数据保留。执行端与用户端可一起切回原镜像。
 
 ## 回归
 

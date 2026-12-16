@@ -89,7 +89,8 @@ def volumes(config, names):
     result = {}
     for name in names:
         for mount in config["services"][name].get("volumes", []):
-            if mount["type"] == "volume":
+            if mount["type"] == "volume" and not (mount["source"] == "hub-trust" and
+                                                   config["volumes"]["hub-trust"].get("external")):
                 result[f"{name}:{mount['target']}"] = config["volumes"][mount["source"]]["name"]
     return result
 
@@ -184,6 +185,8 @@ def activate(api, root, release, targets):
     platform = api.read_project(app, api.PLATFORM)
     knowledge = api.read_project(kb, api.KNOWLEDGE)
     api.check_networks(platform, knowledge)
+    if port := release.get("skillhub_port"):
+        api.skillhub.prepare(api, root.parent / "skillhub", platform, port)
     timeout = api.start_timeout(True)
     for command, names in ((app, api.PLATFORM[:6]), (kb, api.STORES), (kb, api.ENGINES), (app, api.PLATFORM[6:])):
         update_group(command, names, targets, timeout)
@@ -191,6 +194,8 @@ def activate(api, root, release, targets):
     api.check_ports(app, platform, timeout)
     api.check_http(platform, timeout, True)
     verify(api, release)
+    if not port:
+        api.skillhub.stop(api, root.parent / "skillhub", platform["name"])
 
 
 def switch(api, root, current, candidate, targets):
@@ -306,6 +311,8 @@ def first_start(api, settings, commands, directory, release, spec):
         overlay = directory / f"initial{index}.json"
         save(overlay, {"services": services})
         staged.append(command + ["-f", str(overlay)])
+    if port := release.get("skillhub_port"):
+        api.skillhub.prepare(api, settings / "enterprise/skillhub", api.read_project(staged[0], api.PLATFORM), port)
     api.start(*staged, settings=settings, selected=release["ids"])
     verify(api, release)
     return [api.read_project(cmd, names) for cmd, names in zip(commands, (api.PLATFORM, api.KNOWLEDGE), strict=True)]
@@ -342,6 +349,8 @@ def deploy(api, settings, action):
     root = settings / "enterprise/releases"
     if action == "plan":
         if not (root.parent / "prepared").is_file() and not (root / "history.json").exists():
+            if port := api.skillhub.select_port(None, first_install=True):
+                api.LOG.info("Private SkillHub: separate project on loopback port %s (preview only)", port)
             api.LOG.info("First installation: prepare configuration, build missing images and start %d services. "
                          "Preview only; no credentials or files created.", len(api.PLATFORM + api.KNOWLEDGE))
             return
@@ -369,21 +378,33 @@ def execute(api, settings, root, action):
     if current and not all((root.parent / marker).is_file() for marker in markers):
         raise ValueError("Incomplete enterprise state. Restore the original configuration directory.")
     first_install.prepare(settings)
-    commands = api.projects(settings)
+    app, knowledge = api.projects(settings)
+    staged = load(root / "initial.json") if not current else {}
+    recorded = current or staged
+    adopting = not recorded and (root.parent / "access.ready").exists()
+    port = api.skillhub.select_port(recorded.get("skillhub_port"), first_install=not recorded and not adopting)
+    if port:
+        api.LOG.info("Private SkillHub: managed project on loopback port %s", port)
+        if adopting:
+            raise ValueError("Adopt the existing deployment before enabling private SkillHub")
+    commands = (api.skillhub.connect(app, root.parent / "skillhub", port, action == "plan"), knowledge)
     groups = (api.PLATFORM, api.KNOWLEDGE)
     configs = [api.read_project(command, names) for command, names in zip(commands, groups, strict=True)]
     api.check_networks(*configs)
     first_install.verify_installation(settings, *configs, existing)
     refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG)
     candidate = describe(api, configs, refs)
+    if port:
+        candidate["skillhub_port"] = port
     if current and current["volumes"] != candidate["volumes"]:
         raise ValueError("Persistent volume mapping changed; use a reviewed data migration")
     running = inventory(docker, candidate["projects"])
-    staged = load(root / "initial.json") if not current else {}
     if staged:
+        if staged.get("skillhub_port") != port:
+            raise ValueError("Resume the first installation using the original SkillHub setting")
         resume_install(api, settings, root, action, commands, staged, candidate)
         return
-    if not current and (root.parent / "access.ready").exists():
+    if adopting:
         adopt(api, root, configs, candidate, running, existing, action)
         return
     spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
@@ -407,7 +428,8 @@ def qualified(docker, ref, role, fingerprint):
 
 
 def apply(api, settings, root, current, candidate, targets, commands, configs, running, spec):
-    if current and not targets and candidate["config"] == current["config"]:
+    same_config = all(candidate.get(key) == current.get(key) for key in ("config", "skillhub_port"))
+    if current and not targets and same_config:
         pin(api.docker_path(), current["ids"])
         activate(api, root, current, changed(current, current, running))
         api.LOG.info("WorkSwarm ready: %s", current["version"])

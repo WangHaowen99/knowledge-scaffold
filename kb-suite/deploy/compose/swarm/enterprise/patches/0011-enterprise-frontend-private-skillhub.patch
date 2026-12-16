@@ -1,17 +1,18 @@
 diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
 --- a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
 +++ b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
-@@ -269,6 +269,9 @@
+@@ -269,6 +269,10 @@
    const [detailTab, setDetailTab] = useState<'content' | 'files' | 'experience' | 'members'>('content');
    /** 企业版技能广场：按已接入技能源动态生成页签 */
    const [enterpriseSources, setEnterpriseSources] = useState<SourceDescriptor[]>([]);
-+  const enterpriseSourceId = import.meta.env.VITE_ENTERPRISE_SKILL_SOURCE_ID;
-+  const galleryUrl = import.meta.env.VITE_ENTERPRISE_PLUGIN_GALLERY;
++  const managedGallery = document.querySelector<HTMLMetaElement>('meta[name="enterprise-gallery"]')?.content;
++  const enterpriseSourceId = managedGallery ? 'corp-skills' : import.meta.env.VITE_ENTERPRISE_SKILL_SOURCE_ID;
++  const galleryUrl = managedGallery || import.meta.env.VITE_ENTERPRISE_PLUGIN_GALLERY;
 +  const pluginGallery = /^https?:\/\//i.test(galleryUrl ?? '') ? galleryUrl : undefined;
    const [marketplaceSourceId, setMarketplaceSourceId] = useState('');
    const [debouncedMarketplaceSearch, setDebouncedMarketplaceSearch] = useState('');
    const marketplaceSearchDebounceRef = useRef<number | null>(null);
-@@ -1910,21 +1913,22 @@
+@@ -1910,21 +1914,22 @@
    useEffect(() => {
      if (!enterpriseEdition) return;
      let cancelled = false;
@@ -37,7 +38,7 @@ diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.t
  
    // 企业广场搜索防抖（交给 EnterpriseSkillSourcePanel 的 externalSearchQuery）
    useEffect(() => {
-@@ -2496,6 +2500,17 @@
+@@ -2496,6 +2501,17 @@
                            {enterpriseSourceTabLabel(source)}
                          </button>
                        ))}

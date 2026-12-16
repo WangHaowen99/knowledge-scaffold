@@ -17,6 +17,7 @@ import enterprise_images
 import first_install
 import provision
 import releases
+import skillhub
 import verify_control_plane
 
 
@@ -450,26 +451,44 @@ def main():
         return
     if action == "rollback":
         raise ValueError("Use the external bundle's own rollback procedure")
+    if action in {"plan", "up"} and os.getenv("KBS_PRIVATE_SKILLHUB", "off") != "off":
+        raise ValueError("Managed SkillHub requires the built-in enterprise deployment; see private-hub/README.md")
     backends = options.get("knowledge_backends", ())
     app, kb = projects(settings, options)
     components = stores_for(backends) + ENGINES + (AUTHORIZATION if backends else ())
+    groups = [(app, PLATFORM, None), (kb, components, None)]
+    if first_install.builtin(settings):
+        directory = settings / "enterprise/skillhub"
+        state = releases.load(directory / "installation.json")
+        current = releases.load(directory.parent / "releases/history.json").get("current", {})
+        if state and (action != "restart" or current.get("skillhub_port")):
+            project = os.getenv("KBS_ENTERPRISE_PROJECT", "jiuwenswarm-enterprise") + "-skills"
+            if state["project"] != project:
+                raise ValueError("Use the original SkillHub project")
+            command, environment = skillhub.stack(sys.modules[__name__], directory, project,
+                                                   state["port"], state["origin"])
+            groups.append((command, skillhub.SERVICES, environment))
     if action in {"plan", "up"}:
         start(app, kb, plan_only=action == "plan", backends=backends)
     elif action == "status":
-        for project, names in ((app, PLATFORM), (kb, components)):
-            run(*project, "ps", "-a", *names)
+        for project, names, env in groups:
+            run(*project, "ps", "-a", *names, env=env)
     elif action in {"restart", "logs"}:
         names = sys.argv[3:]
-        if not names or any(n not in PLATFORM + components for n in names):
+        available = {name for _, services, _ in groups for name in services}
+        restarting_init = action == "restart" and "hub-init" in names
+        if not names or not set(names) <= available or restarting_init:
             raise ValueError(f"Specify enterprise service names for {action}")
-        for project, group in ((app, PLATFORM), (kb, components)):
+        for project, group, env in groups:
             selected = [n for n in names if n in group]
             if selected:
                 args = ["logs", "--tail=200"] if action == "logs" else ["restart"]
-                run(*project, *args, *selected)
+                run(*project, *args, *selected, env=env)
     elif action == "stop":
         for project, names in ((app, PLATFORM[6:]), (kb, components), (app, PLATFORM[:6])):
             run(*project, "stop", *names)
+        for project, _, env in groups[2:]:
+            run(*project, "stop", env=env)
     else:
         raise ValueError(f"Unsupported action: {action}")
 
