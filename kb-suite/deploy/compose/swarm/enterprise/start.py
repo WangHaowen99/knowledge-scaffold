@@ -1,10 +1,10 @@
-"""Bring up an initialized WorkSwarm enterprise Docker Compose deployment."""
+"""Plan and start an enterprise installation or an existing external bundle."""
 
 import json
 import logging
 import os
 from pathlib import Path
-import runpy
+import shutil
 import subprocess
 import sys
 import time
@@ -13,6 +13,10 @@ from urllib.parse import urljoin, urlunsplit
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
+import enterprise_images
+import first_install
+import provision
+import releases
 import verify_control_plane
 
 
@@ -54,6 +58,36 @@ def compose_command():
     if run(docker, "compose", "version", capture=True, check=False).returncode == 0:
         return [docker, "compose"]
     return [str(executable("docker-compose.exe" if os.name == "nt" else "docker-compose"))]
+
+
+def storage_path():
+    """Resolve the host disk, not the free space reported inside the Desktop VM."""
+    override = os.getenv("KBS_DOCKER_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve(strict=True)
+    if os.name == "nt":
+        roaming = Path(os.getenv("APPDATA", Path.home() / "AppData/Roaming"))
+        store = roaming / "Docker/settings-store.json"
+        if store.is_file():
+            location = json.loads(store.read_text(encoding="utf-8-sig")).get("CustomWslDistroDir")
+            if location:
+                return Path(location)
+        return Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local"))
+    result = run(docker_path(), "info", "--format", "{{.DockerRootDir}}", capture=True)
+    location = Path(result.stdout.decode().strip())
+    if not location.is_absolute():
+        raise ValueError("Set KBS_DOCKER_DATA_DIR to the local Docker storage directory")
+    return location
+
+
+def check_storage(minimum):
+    path = storage_path()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    available = shutil.disk_usage(path).free / (1024 ** 3)
+    if available < minimum:
+        raise ValueError(f"Docker data disk {path}: {available:.1f} GiB free, need at least {minimum} GiB. "
+                         "Free space or move Docker data before retrying.")
 
 
 def required(path):
@@ -100,8 +134,10 @@ def projects(settings, options=None):
     bundle = (settings / options.get("bundle", "enterprise")).resolve()
     knowledge = (settings / options.get("knowledge_compose", str(ROOT / "compose.yaml"))).resolve()
     deploy, overrides = bundle / "deploy", bundle / "migration"
-    native = required(deploy / "compose.yaml")
-    common = ["--env-file", required(deploy / "enterprise.env")]
+    internal = first_install.builtin(settings)
+    native = required((first_install.NATIVE if internal else deploy) / "compose.yaml")
+    environment = bundle if internal else deploy
+    common = ["--env-file", required(environment / "enterprise.env")]
     keys = ["--env-file", required(settings / "keys.env")]
     common += ["--env-file", required(settings / "secrets.env")]
     env = []
@@ -167,13 +203,15 @@ def frontend_url(config, service):
     return "http://127.0.0.1:" + str(int(ports[0]["published"]))
 
 
-def wait_http(user, manager, timeout, *, authorized=False):
+def wait_http(user, manager, timeout, *, authorized=False, check_identity=False):
     opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + timeout
     contexts = urljoin(user, "/api/v1/user-console/agent-contexts")
     checks = [(manager, 200), (user, 200), (contexts, 401)]
     if authorized:
         checks.append((urljoin(manager, "/admin/authz/"), 200))
+    if check_identity:
+        checks.extend((urljoin(base, "/idp/v1/auth/public_key"), 200) for base in (manager, user))
     for endpoint, expected in checks:
         while True:
             try:
@@ -210,7 +248,8 @@ BUILD_GROUPS = {
     "build-ojw": {"kb-suite/ojw-knora:dev"},
     "build-gateway": {"kb-suite/kb-gateway:dev", "kb-suite/da-kb-adapter:dev",
                       "kb-suite/ojw-knora-adapter:dev", "kb-suite/weknora-adapter:dev"},
-    "build-enterprise": {"workswarm-enterprise/execution:local", "workswarm-enterprise/user-web:local"},
+    "build-enterprise": {"workswarm-enterprise/execution:local", "workswarm-enterprise/user-web:local",
+                         "workswarm-enterprise/management:local", "workswarm-enterprise/manager-web:local"},
 }
 DA_SPEC = ROOT / "da/build/knowledge-service.json"
 
@@ -281,108 +320,141 @@ def check_authorization(platform, knowledge, selected):
         raise ValueError("Missing DA database password")
 
 
-def initialize_dap(kb, knowledge):
-    client = [*kb, "exec", "-T", "dap-postgres", "psql", "-X", "-U", "deepanalyze", "-d", "deepanalyze",
-              "-v", "ON_ERROR_STOP=1", "-tA"]
-    schema = run(  # NOSONAR(S4721) Fixed query passed directly to psql
-        *client, "-c", "SELECT to_regclass('public.settings') IS NOT NULL", capture=True,
-    )
-    if schema.stdout.strip() != b"t":
-        run(  # NOSONAR(S4721) Compose exec with a fixed script path inside the container
-            *kb, "exec", "-T", "-e", "PGUSER=deepanalyze", "-e", "PGDATABASE=deepanalyze", "dap-postgres",
-            "sh", "/opt/deepanalyze-schema/bootstrap-deepanalyze.sh",
-        )
-    # Keep provisioned providers on restart, including manually configured models.
-    configured = run(  # NOSONAR(S4721) Fixed query passed directly to psql
-        *client, "-c", "SELECT EXISTS (SELECT 1 FROM settings WHERE key='providers' "
-        "AND jsonb_array_length(value->'providers') > 0)", capture=True,
-    )
-    if configured.stdout.strip() == b"t":
+def verify_running(app, expected, names):
+    containers = []
+    for name in names:
+        ids = run(*app, "ps", "-q", name, capture=True).stdout.decode("ascii").split()
+        if len(ids) != 1:
+            raise ValueError(f"Expected one running container for {name}")
+        containers.extend(ids)
+    result = run(docker_path(), "inspect", "--format", "{{.Image}}", *containers, capture=True)
+    running = dict(zip(names, result.stdout.decode("ascii").splitlines(), strict=True))
+    if expected is None:
+        verify_control_plane.verify(running)
         return
-    model = knowledge["services"]["da-engine"]["environment"]
-    provider = runpy.run_path(str(ROOT / "dap/providers.py"))
-    try:
-        sql = provider["provider_sql"](model)
-    except provider["MissingSettings"] as error:
-        raise ValueError(str(error)) from None
-    sql += "\nINSERT INTO settings (key,value) VALUES ('auto_process','true'::jsonb) " \
-           "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value;\n"
-    sql += (ROOT / "dap/zhparser.sql").read_text(encoding="utf-8")
-    # Model credentials travel only via stdin. Suppress psql's statement excerpts on errors.
-    if run(  # NOSONAR(S4721) Fixed psql argv with SQL supplied via stdin only
-        *client, "-1", "-f", "-", stdin=sql.encode(), capture=True, check=False,
-    ).returncode:
-        raise ValueError("DA provider initialization failed")
+    stale = [name for name in names if running[name] != expected[name]]
+    if stale:
+        raise ValueError("Running image differs from the selected build: " + ", ".join(stale))
 
 
-def start(app, kb, *, plan_only=False, selected=()):
-    timeout = int(os.getenv("KBS_START_TIMEOUT", "240"))
+def start_timeout(managed):
+    timeout = int(os.getenv("KBS_START_TIMEOUT", "600" if managed else "240"))
     if timeout < 1:
         raise ValueError("KBS_START_TIMEOUT must be positive")
+    return timeout
+
+
+def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()):
+    # Built-in releases pin service image IDs. External permission bundles select knowledge backends.
+    if backends and (settings is not None or selected is not None):
+        raise ValueError("knowledge_backends requires an external enterprise bundle")
+    timeout = start_timeout(settings is not None)
     platform = read_project(app, PLATFORM)
-    stores = stores_for(selected)
-    components = stores + ENGINES + (AUTHORIZATION if selected else ())
+    stores = stores_for(backends)
+    components = stores + ENGINES + (AUTHORIZATION if backends else ())
     knowledge = read_project(kb, components)
     check_networks(platform, knowledge)
-    if selected:
-        check_authorization(platform, knowledge, selected)
-    user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
+    if backends:
+        check_authorization(platform, knowledge, backends)
     services = platform["services"]
-    control_images = {name: services[name]["image"] for name in verify_control_plane.SERVICES}
-    if not selected:
-        verify_control_plane.verify_local_images(control_images)
-    agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
-    gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
-    builds = missing_builds(platform, knowledge, components)
+    if settings is None and not (backends and plan_only):
+        verify_control_plane.verify_local_images({name: services[name]["image"]
+                                                  for name in verify_control_plane.SERVICES})
+    if settings is not None:
+        volumes = run(docker_path(), "volume", "ls", "--format", "{{.Name}}", capture=True)
+        first_install.verify_installation(settings, platform, knowledge, set(volumes.stdout.decode().splitlines()),
+                                          claim=not plan_only)
+    builds = [] if selected else missing_builds(platform, knowledge, components)
+    expected = selected
+    if settings is not None and selected is None:
+        ready = (settings / "enterprise/manager.ready").exists()
+        expected = enterprise_images.inspect_images(docker_path(), run, services)
+        if not expected:
+            if ready:
+                raise ValueError("Installed enterprise images are missing or changed. Restore the matching build "
+                                 "or follow the upgrade instructions before restarting.")
+            if "build-enterprise" not in builds:
+                builds.append("build-enterprise")
+        if builds:
+            check_storage(18 if builds == ["build-enterprise"] else 30)
+        elif not ready:
+            check_storage(8)
     if plan_only:
         # Machine-readable output for kbsuite.sh; diagnostics stay on stderr.
         sys.stdout.writelines(f"{command}\n" for command in builds)
         return
     if builds:
         raise ValueError(f"Missing enterprise dependencies: {', '.join(builds)}")
-    if selected:
-        # The plan may still need to build the patched management images.
-        verify_control_plane.verify_local_images(control_images)
     ensure_default(app, platform, "postgres", timeout)
     ensure_default(kb, knowledge, "kbs-redis", timeout)
-    if selected:
+    if backends:
         # Manager Web resolves authz-admin at nginx startup.
         run_up(app, PLATFORM[:5], timeout, reconcile=True)
         run_up(kb, ("authz-postgres",), timeout, reconcile=True)
         run(*kb, "run", "--rm", "--no-deps", "authz-migrate")  # NOSONAR(S4721) Fixed Compose migration service
         run_up(kb, ("openfga",), timeout, reconcile=True)
         run_up(kb, ("authz", "authz-admin"), timeout, reconcile=True)
-        if "dap" in selected:
+        if "dap" in backends:
             run_up(kb, ("dap-postgres",), timeout, reconcile=True)
-            initialize_dap(kb, knowledge)
+            provision.configure_dap(kb, knowledge["services"]["da-engine"]["environment"], preserve_existing=True)
         run_up(app, ("manager-web",), timeout, reconcile=True)
     else:
         run_up(app, PLATFORM[:6], timeout)
-    running = {}
-    for name in verify_control_plane.SERVICES:
-        container = run(*app, "ps", "-q", name, capture=True).stdout.decode("ascii").strip()
-        running[name] = run(docker_path(), "inspect", "--format", "{{.Image}}", container,
-                            capture=True).stdout.decode("ascii").strip()
-    verify_control_plane.verify(running)
-    run_up(kb, stores, timeout, reconcile=bool(selected))
-    run_up(kb, ENGINES, timeout, reconcile=bool(selected))
-    run_up(app, PLATFORM[6:], timeout, reconcile=bool(selected))
+    verify_running(app, expected, verify_control_plane.SERVICES)
+    if settings is not None:
+        model = first_install.values(settings / "secrets.env")
+        provision.initialize_knowledge(kb, settings, model, run_up, timeout)
+    run_up(kb, stores, timeout, reconcile=bool(backends))
+    run_up(kb, ENGINES, timeout, reconcile=bool(backends))
+    run_up(app, PLATFORM[6:], timeout, reconcile=bool(backends))
+    if settings is not None:
+        verify_running(app, expected, PLATFORM[6:])
+    check_ports(app, platform, timeout)
+    if settings is not None:
+        provision.initialize_manager(app, settings, platform, model)
+        LOG.info("Initial admin password file: %s", settings / "enterprise/enterprise.env")
+    user, manager = check_http(platform, timeout, settings is not None, authorized=bool(backends))
+    if settings is not None:
+        try:
+            provision.verify_first_access(settings, user, min(90, timeout))
+        except (URLError, OSError, KeyError, json.JSONDecodeError) as exc:
+            raise ValueError("First login verification failed. Check user1, Identity and the Manager grants "
+                             f"({type(exc).__name__}).") from exc
+    LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
+
+
+def check_ports(app, platform, timeout):
+    services = platform["services"]
+    agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
+    gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
     run(*app, "exec", "-T", "web-server", "python", "-c", CHECK_PORTS,
         str(agent_port), str(gateway_port), str(timeout))
-    wait_http(user, manager, timeout, authorized=bool(selected))
-    LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
+
+
+def check_http(platform, timeout, managed, *, authorized=False):
+    user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
+    wait_http(user, manager, timeout, check_identity=managed, authorized=authorized)
+    return user, manager
 
 
 def main():
     settings = Path(sys.argv[1]).expanduser().resolve()
     os.environ["KBS_SECRETS_DIR"] = settings.as_posix()
-    options = options_for(settings)
-    selected = options.get("knowledge_backends", ())
-    app, kb = projects(settings, options)
-    components = stores_for(selected) + ENGINES + (AUTHORIZATION if selected else ())
     action = sys.argv[2]
+    if action == "check-build-space":
+        check_storage(12)
+        return
+    options = options_for(settings)
+    if action in {"plan", "up", "rollback"} and first_install.builtin(settings):
+        releases.deploy(sys.modules[__name__], settings, action)
+        return
+    if action == "rollback":
+        raise ValueError("Use the external bundle's own rollback procedure")
+    backends = options.get("knowledge_backends", ())
+    app, kb = projects(settings, options)
+    components = stores_for(backends) + ENGINES + (AUTHORIZATION if backends else ())
     if action in {"plan", "up"}:
-        start(app, kb, plan_only=action == "plan", selected=selected)
+        start(app, kb, plan_only=action == "plan", backends=backends)
     elif action == "status":
         for project, names in ((app, PLATFORM), (kb, components)):
             run(*project, "ps", "-a", *names)

@@ -4,12 +4,12 @@
 
 ## 阶段 2.1 统一部署
 
-**部署材料核对（2026-12-15）**　#732 使用两个 Docker Compose 项目。原生包需要 `deploy/compose.yaml`、`deploy/enterprise.env`、对应的初始化与挂载文件。构建执行端和用户端还需要 `jiuwenswarm-native/execution:20261209-final` 和 `jiuwenswarm-native/user-web:20261209-final` 或已适配的等效镜像。两者是本仓 Dockerfile 的默认输入。本次在公开发布物中未找到同名镜像或配套 Compose 包。
+!749 增加了内置企业版的首装、增量升级和回退。内置首装使用默认后端和原生管理镜像。需要知识权限时，按下文使用 `enterprise-start.json` 选择外部部署包及后端，或按 [Lite 单机联调说明](lite.md) 部署。两种部署的镜像校验和回退方式不同，配置目录应分开。
 
 - [官方集群工具](https://atomgit.com/openJiuwen/agent-runtime/tree/70548ece15a0080da705237ae5900883678f1940/deploy/jiuwenswarm-ee)使用 Kubernetes 或 OpenShift 模板，按服务引用镜像。[快速上手](https://atomgit.com/openJiuwen/agent-runtime/blob/70548ece15a0080da705237ae5900883678f1940/docs/jiuwenswarm-ee/zh/快速开始/快速上手.md) 的示例包是 0.0.12g。
 - [官方单机 Lite 工具](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite) 提供服务启动函数。[单机联调说明](lite.md)记录了如何与 !746 联合基线、知识插件、Manager 和 DA 配合使用。已验证单机知识权限链路，原生 Compose 部署需要单独验收。
 
-在 `kb-suite/deploy/compose` 下操作。准备 [#732 的原生部署包、企业账号和模型配置](README.md)，使用支持 `configs.content`、`!reset` 和 `up --wait` 的 Docker Compose。原生包需提供执行镜像依赖和已经初始化的企业数据库、管理端及用户端发布端口。模型地址和凭据由仓库外的 `secrets.env` 提供。初次启用请用独立项目、空授权卷及合成数据。在已有部署启用前先备份数据库、记录原镜像和配置。不要同时启动占用相同项目或端口的两套环境。
+在 `kb-suite/deploy/compose` 下操作。准备 [企业版外部部署包、企业账号和模型配置](README.md)，使用支持 `configs.content`、`!reset` 和 `up --wait` 的 Docker Compose。外部部署包需提供已初始化的企业数据库、管理端及用户端发布端口。执行端和用户端从固定源码构建。模型地址和凭据由仓库外的 `secrets.env` 提供。初次启用请用独立项目、空授权卷及合成数据。在已有部署启用前先备份数据库、记录原镜像和配置。不要同时启动占用相同项目或端口的两套环境。
 
 1. 在 `$KBS_SECRETS_DIR/enterprise-start.json` 中保留原有部署包路径，增加后端选择。例如仅启用 DA 时使用以下内容。
 

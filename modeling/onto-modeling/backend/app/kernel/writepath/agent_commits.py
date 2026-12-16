@@ -23,7 +23,9 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ... import config
@@ -33,6 +35,16 @@ _log = logging.getLogger(__name__)
 
 SOURCE_DIR = Path(__file__).resolve().parents[2] / "kernel_guards" / "githooks"
 HOOK_NAMES = ("pre-commit", "commit-msg")
+
+
+def _timed(stats: dict[str, float] | None, name: str, action):
+    if stats is None:
+        return action()
+    started = time.monotonic()
+    try:
+        return action()
+    finally:
+        stats[name] = stats.get(name, 0.0) + time.monotonic() - started
 
 
 def hooks_dir() -> Path:
@@ -69,36 +81,38 @@ def installed(root: Path) -> bool:
     return result.returncode == 0 and result.stdout.strip() == str(hooks_dir())
 
 
-def share_with_agent(root: Path) -> bool:
+def share_with_agent(root: Path, *, stats: dict[str, float] | None = None) -> bool:
     """agent 以独立用户运行时：仓库按组共享，写不进的目录修好。返回是否改了什么。"""
     from ...governance import agent_identity
 
     if not agent_identity.switching():
         return False
     changed = False
-    current = _run_git(root, ("config", "--local", "--get", "core.sharedRepository"))
+    current = _timed(stats, "git_config", lambda: _run_git(root, ("config", "--local", "--get", "core.sharedRepository")))
     if current.returncode != 0 or current.stdout.strip() != "group":
-        result = _run_git(root, ("config", "--local", "core.sharedRepository", "group"))
+        result = _timed(stats, "git_config", lambda: _run_git(root, ("config", "--local", "core.sharedRepository", "group")))
         if result.returncode != 0:
             _log.warning("项目 %s 设置按组共享失败：%s", root.name, result.stderr.strip())
         changed = result.returncode == 0
-    fixed = agent_identity.share_git_dir(root / ".git")
+    fixed = _timed(stats, "permissions", lambda: agent_identity.share_git_dir(root / ".git"))
+    if stats is not None:
+        stats["permissions_fixed"] = fixed
     if fixed:
         _log.info("项目 %s 的版本库有 %d 处 agent 写不进，已修好", root.name, fixed)
     return changed or fixed > 0
 
 
-def install(root: Path) -> bool:
+def install(root: Path, *, stats: dict[str, float] | None = None) -> bool:
     """项目的 git 指向内核钩子、对 agent 组可写；已经这样就不动。返回是否改了什么。"""
     root = Path(root)
     if not (root / ".git").is_dir():
         return False
-    shared = share_with_agent(root)
+    shared = share_with_agent(root, stats=stats)
     if not (hooks_dir() / HOOK_NAMES[0]).is_file():
-        prepare()
-    if installed(root):
+        _timed(stats, "prepare", prepare)
+    if _timed(stats, "git_config", lambda: installed(root)):
         return shared
-    result = _run_git(root, ("config", "--local", "core.hooksPath", str(hooks_dir())))
+    result = _timed(stats, "git_config", lambda: _run_git(root, ("config", "--local", "core.hooksPath", str(hooks_dir()))))
     if result.returncode != 0:
         _log.warning("项目 %s 设置提交钩子失败：%s", root.name, result.stderr.strip())
         return False
@@ -107,14 +121,33 @@ def install(root: Path) -> bool:
 
 def install_all(manager) -> dict | None:
     """启动恢复步骤：发布钩子并装到每个项目（只做事，不进报告；失败的项目记日志）。"""
+    started = time.monotonic()
     prepare()
+    prepare_seconds = time.monotonic() - started
+    roots = manager._project_dirs()
     failed = []
-    for root in manager._project_dirs():
+    totals = {"git_config": 0.0, "permissions": 0.0, "permissions_fixed": 0}
+
+    def install_one(root: Path) -> tuple[str, dict[str, float]]:
+        stats: dict[str, float] = {}
         try:
-            install(root)
+            install(root, stats=stats)
         except (OSError, ValueError) as exc:
-            failed.append(root.name)
             _log.warning("项目 %s 设置提交钩子失败：%s", root.name, exc)
+            return root.name, stats
+        return "", stats
+
+    # 不同项目的 Git 配置和权限目录相互独立；限制并发避免同时扫描过多对象库。
+    with ThreadPoolExecutor(max_workers=min(4, len(roots) or 1)) as pool:
+        for failed_name, stats in pool.map(install_one, roots):
+            if failed_name:
+                failed.append(failed_name)
+            for name in totals:
+                totals[name] += stats.get(name, 0)
+    _log.info("启动提交钩子耗时：项目=%d 失败=%d 修复权限=%d 总计=%.0fms 发布=%.0fms Git配置累计=%.0fms 权限巡检累计=%.0fms",
+              len(roots), len(failed), totals["permissions_fixed"],
+              (time.monotonic() - started) * 1000, prepare_seconds * 1000, totals["git_config"] * 1000,
+              totals["permissions"] * 1000)
     if failed:
         return {"id": "agent_commit_hooks", "title": "agent 提交钩子", "result": "failed", "tone": "warn",
                 "detail": f"{len(failed)} 个项目没装上提交钩子，agent 的提交检查退回 PreToolUse",

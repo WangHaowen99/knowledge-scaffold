@@ -1,8 +1,20 @@
 # Docker Compose 部署（kb-suite）
 
-**企业版一键启动**：准备好[原生企业部署包和环境配置](swarm/enterprise/README.md#一键启动企业版docker-compose)后，在本目录运行 `./kbsuite.sh`。脚本按依赖顺序启动企业管理台、用户端、DA 与 LF 引擎、WeKnora、DA 知识管线和 OJW，检查就绪后打印访问地址。重复运行可恢复停止的服务。
+**企业版一键部署**：在本目录执行 `./kbsuite.sh`。新服务器不需要本地原生企业部署包或历史私有基础镜像。首次按提示输入 OpenAI 兼容的模型地址和密钥；无人值守时预设 `KBS_LLM_BASE_URL`、`KBS_LLM_API_KEY`。需提前安装 Docker、Compose、Buildx、Bash、Git、Python 3.11.4+、Node.js 22 和 npm，确保能访问源码仓、依赖源与镜像仓。
 
-使用 `./kbsuite.sh status` 查看状态，`./kbsuite.sh stop` 停止并保留数据。缺配置会直接说明原因。`./kbsuite.sh build-enterprise` 只构建固定基线的企业执行和用户端镜像。
+全新构建前请确保 Docker 数据盘至少有 30 GiB 可用空间，并为依赖缓存预留余量。默认启动 10 项企业平台服务、3 个知识后端（DA 知识管线、WeKnora、OJW）及其依赖、知识网关和 DA、LF 引擎，共 24 项。用户端 `http://127.0.0.1:15199`，管理台 `http://127.0.0.1:15200`；初始密码在仓库外的 `$KBS_SECRETS_DIR/enterprise/enterprise.env`，默认配置目录为 `~/.config/kb-suite`。
+
+内置企业版首次安装和日常更新共用一个命令。以后更新本仓代码时，进入 `kb-suite/deploy/compose`：
+
+```bash
+git pull --ff-only
+./kbsuite.sh plan       # 可选，只读查看要构建、替换、补启动的服务
+./kbsuite.sh            # 无变化时复用原容器，有变化时按服务升级
+```
+
+升级失败会尝试恢复上次成功版本；需要主动撤销一次成功升级时运行 `./kbsuite.sh rollback`。回退不会还原数据库内容或修改 Git 工作区。已有内置安装第一次接入版本管理时，先在与运行镜像匹配的代码和配置上建档。外部部署包沿用原发布方式。参见[增量升级与回退](swarm/enterprise/README.md#增量升级与回退)。
+
+使用 `./kbsuite.sh status` 查看状态，`./kbsuite.sh stop` 停止并保留数据，重新运行 `./kbsuite.sh` 恢复。保留了原生外部部署包的接入方式。详见[企业版首次安装、模型选择与升级](swarm/enterprise/README.md#一键启动企业版docker-compose)。
 
 ## 旧单容器发布版兼容说明
 
@@ -52,7 +64,7 @@
 
 ### 源码
 
-构建按组件使用本仓库、agent-solution 和 OJW-Knora 的源码；企业版开发另按七份 `BASE` 取源码。不需要事先克隆：脚本（`sources.sh`）按配置的远端地址取分支的最新提交来构建，只下载需要的那部分历史，缓存在 `build/sources/`（`KBS_SOURCE_CACHE` 可改），下次复用。
+构建按组件使用本仓库、agent-solution 和 OJW-Knora 的源码；企业版按八份 `BASE` 取源码（agent-runtime 分管理端和执行端）。不需要事先克隆：脚本（`sources.sh`）按配置的远端地址取分支的最新提交来构建，只下载需要的那部分历史，缓存在 `build/sources/`（`KBS_SOURCE_CACHE` 可改），下次复用。
 
 | 源码 | 地址（默认） | 分支（默认） | 锁定提交 | 用到的命令 |
 |---|---|---|---|---|
@@ -60,7 +72,7 @@
 | agent-core-java | `DA_CORE_URL`（`https://gitcode.com/openJiuwen/agent-core-java.git`） | `DA_CORE_BRANCH`（`develop`） | `DA_CORE_REF` | `build-da` |
 | agent-runtime-java | `DA_RUNTIME_URL`（`https://gitcode.com/openJiuwen/agent-runtime-java.git`） | `DA_RUNTIME_BRANCH`（`develop`） | `DA_RUNTIME_REF` | `build-da` |
 | OJW-Knora | `OJW_KNORA_URL`（`https://gitcode.com/rt77789/ojw-knora.git`） | `OJW_KNORA_BRANCH`（`dev`） | `OJW_KNORA_REF` | `build`、`build-ojw`、首次缺镜像的启动 |
-| 企业版 Swarm 和运行依赖 | 见 [enterprise](swarm/enterprise/README.md) | 仅用于查找提交 | 七仓固定 SHA | `build-enterprise` |
+| 企业版 Swarm 和运行依赖 | 见 [enterprise](swarm/enterprise/README.md) | 仅用于查找提交 | 七仓、八份固定 SHA | `build-enterprise` |
 | knowledge-scaffold（建模 PR 555：onto-modeling、连接器网关、knowledge-hub） | `KS_URL`（不设时取本仓库检出的 `origin` 地址） | `KS_MODELING_BRANCH`（`feat/develop-onto-modeling-plugin-architecture`） | `KS_MODELING_REF` | `build-onto-upstream` |
 | knowledge-scaffold（auth-server，带令牌交换） | `KS_URL` | `KS_AUTH_BRANCH`（`feat/auth-server-token-exchange`） | `KS_AUTH_REF` | `build-onto-upstream` |
 | knowledge-scaffold（eval-service） | `KS_URL` | `KS_EVAL_BRANCH`（`develop`） | `KS_EVAL_REF` | `build-onto-upstream` |

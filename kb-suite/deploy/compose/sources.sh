@@ -70,6 +70,25 @@ KBS_SOURCE_CACHE="${KBS_SOURCE_CACHE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && p
 SOLUTION_PLATFORM_DIR=common/agents/deepanalyze-java/DeepAnalyze
 SOLUTION_SCHEMA_DIR=common/agents/deepanalyze-java/deploy/postgres
 
+# Git Bash must convert host paths, but not the container side of a bind mount.
+docker_host_path() {
+  if command -v cygpath >/dev/null; then cygpath -am "$1"; else printf '%s\n' "$1"; fi
+}
+
+# Docker Desktop can ship Buildx beside the CLI without registering the plugin.
+image_build() {
+  local cli standalone
+  if command -v cygpath >/dev/null && ! docker buildx version >/dev/null 2>&1; then
+    cli="$(command -v docker)"
+    standalone="$(dirname "$cli")/../cli-plugins/docker-buildx.exe"
+    if [ -x "$standalone" ]; then
+      "$standalone" build --load "$@"
+      return
+    fi
+  fi
+  docker build "$@"
+}
+
 # fetch_source NAME URL BRANCH [REF]: bring the branch's latest commit, or the pinned commit REF, into
 # the bare cache NAME.git and print its full commit id.
 fetch_source() {
@@ -115,7 +134,7 @@ patch_baseline() {
 
 # Resolve the remote head once per build; the returned SHA identifies that build only.
 solution_commit() {
-  fetch_source solution "$DA_SOLUTION_URL" "$DA_SOLUTION_BRANCH"
+  fetch_source solution "$DA_SOLUTION_URL" "$DA_SOLUTION_BRANCH" "${KBS_BUILD_SOLUTION:-}"
 }
 
 # resolve_source NAME LOCAL_REPO LOCAL_REF URL BRANCH [REF]: print the full commit id to build. With LOCAL_REPO

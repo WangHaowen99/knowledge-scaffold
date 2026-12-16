@@ -1,4 +1,6 @@
 #!/bin/bash
+# 已废弃：仅用于本仓旧 Consumer 发布包，不适用于独立 Auth 的五包联合升级。
+# 当前整套升级请使用 deploy/install-consumer-modeling.sh；Consumer 单升用现行发布包工具。
 
 set -euo pipefail
 

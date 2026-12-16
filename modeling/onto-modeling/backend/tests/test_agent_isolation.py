@@ -39,6 +39,31 @@ SECRET_ENV = {
 CREDENTIAL_NAMES = set(SECRET_ENV)
 
 
+def test_read_only_permissions_repair_nested_changes_without_rewriting_clean_files(tmp_path, monkeypatch):
+    assembled = tmp_path / "assembled"
+    command = assembled / "scripts" / "guard.sh"
+    command.parent.mkdir(parents=True)
+    command.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    assembled.chmod(0o755)
+    command.parent.chmod(0o755)
+    command.chmod(0o755)
+    original = agent_identity.os.chmod
+    touched = []
+
+    def counted(path, mode, **kwargs):
+        touched.append(Path(path))
+        original(path, mode, **kwargs)
+
+    monkeypatch.setattr(agent_identity.os, "chmod", counted)
+    agent_identity.share_read_only(assembled)
+    assert touched == []
+    command.chmod(0o700)
+    touched.clear()
+    agent_identity.share_read_only(assembled)
+    assert touched == [command]
+    assert stat.S_IMODE(command.stat().st_mode) == 0o755
+
+
 def _env_names(output: str) -> set[str]:
     return {line.split("=", 1)[0] for line in output.splitlines() if "=" in line}
 

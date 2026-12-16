@@ -157,6 +157,7 @@ def _run(setup, *, package=None, hub=True, interactive=True, **overrides):
                    ('请输入独立评测服务发布包', str(package))]
     if mode == 'legacy':
         answers.append(('请输入 Onto Modeling 宿主端口', '5110'))
+    answers.append(('确认开始执行？[y/N]', 'y'))
     env = {**setup['env'], **overrides}
     if mode == 'legacy':
         env.pop('INSTALL_ROOT', None)

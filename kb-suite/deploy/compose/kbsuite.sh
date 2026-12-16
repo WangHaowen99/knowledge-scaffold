@@ -7,13 +7,15 @@
 #   ./kbsuite.sh build-da          DA-java from agent-core-java / agent-runtime-java develop + agent-solution common
 #   ./kbsuite.sh build-lf          Loop Forest service (needs build-da's Maven artifacts)
 #   ./kbsuite.sh build-swarm       plugin pages + Swarm release image (workswarm from PyPI, default 0.2.8, with the DA harness provider)
-#   ./kbsuite.sh build-enterprise  build the pinned enterprise execution and user-web images
+#   ./kbsuite.sh build-enterprise  build identity, management, execution and both web interfaces
 #   ./kbsuite.sh build-gateway     kb-gateway and the WeKnora / DA / OJW knowledge adapters
 #   ./kbsuite.sh build-auth        kb-auth, the login in front of Swarm (used with KBS_TRUST_MODE=on)
 #   ./kbsuite.sh add-user NAME [admin]  add a ks-auth account (or reset its password) for the login; asks for the
 #                                  password without echo; admin also makes the user kb-admin and swarm-admin
 #   ./kbsuite.sh build-dap         platform knowledge service and its database image, from agent-solution
 #   ./kbsuite.sh build-ojw         OJW-Knora from OJW_KNORA_URL / OJW_KNORA_BRANCH (dev) and its adapter
+#   ./kbsuite.sh plan       preview enterprise service changes without installing or building
+#   ./kbsuite.sh rollback   restore the preceding successful built-in enterprise deployment
 #   ./kbsuite.sh up         same as no arguments; waits for both enterprise consoles
 #   ./kbsuite.sh up-weknora        start only the WeKnora backend and set it up for the adapter
 #   ./kbsuite.sh up-dap            start the DA knowledge pipeline on the platform knowledge service (needs build-dap)
@@ -27,7 +29,7 @@
 #   ./kbsuite.sh status | stop | down   enterprise status or non-destructive stop
 #   KBS_EDITION=release ./kbsuite.sh up   legacy single-container release only
 #
-# Development uses the enterprise identity and management services (swarm/enterprise/README.md).
+# First launch prepares enterprise configuration and prompts for the model endpoint and key.
 #
 # Source code comes from this repository and from agent-solution (DA-java, Loop Forest, the platform
 # knowledge service and its schema) and OJW-Knora, fetched from the remote repositories sources.sh lists;
@@ -198,7 +200,11 @@ build_plugin() {
     mkdir -p "$out/kb-manager"
     cp "$repo/kb-manager/"*.py "$repo/kb-manager/extension.yaml" "$out/kb-manager/"
   fi
-  docker run --rm -v "$ROOT/swarm-kb-plugin:/src:ro" -v "$out:/out" docker.1ms.run/library/node:22-slim sh -c "
+  local src mount_out
+  src="$(docker_host_path "$ROOT/swarm-kb-plugin")"
+  mount_out="$(docker_host_path "$out")"
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$src:/src:ro" -v "$mount_out:/out" \
+    "${KBS_PLUGIN_NODE_IMAGE:-node:22-slim}" sh -c "
     mkdir -p /work && tar -C /src/frontend --exclude=node_modules --exclude=dist -cf - . | tar -C /work -xf - && cd /work &&
     npm ci --registry=https://registry.npmmirror.com --no-audit --no-fund --loglevel=error &&
     npx tsc --noEmit &&
@@ -221,12 +227,24 @@ retire_old_backend() {
   done
 }
 
+load_sources() {
+  # where the sources come from (sources.sh): the environment first, then deploy.env, then the defaults
+  # shellcheck source=sources.sh
+  . "$HERE/sources.sh"
+  if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+    for setting in "${SOURCE_SETTINGS[@]}"; do
+      [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
+    done
+  fi
+  source_defaults
+}
+
 cmd="${1:-up}"
 if [ "$#" -gt 0 ]; then shift; fi
 # The native enterprise bundle is separate from the legacy one-container release.
 # Dispatch before reading legacy trust and image settings from deploy.env.
 case "$cmd" in
-  up|status|stop|down|logs|restart)
+  up|plan|rollback|status|stop|down|logs|restart)
     if [ "${KBS_EDITION:-enterprise}" != release ]; then
       [ "${KBS_EDITION:-enterprise}" = enterprise ] || { echo 'KBS_EDITION must be enterprise or release' >&2; exit 1; }
       if [ "$cmd" != logs ] && [ "$cmd" != restart ] && [ "$#" -ne 0 ]; then
@@ -236,8 +254,18 @@ case "$cmd" in
       if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
         python_bin=python
       fi
+      export PYTHON="$python_bin"
       [ "$cmd" != down ] || cmd=stop
       launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
+      if [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ]; then
+        if [ "$cmd" = up ] || [ "$cmd" = plan ]; then
+          load_sources
+          export KBS_BASH KBS_CACHE_PATH
+          KBS_BASH="$(docker_host_path "$BASH")"
+          KBS_CACHE_PATH="$(docker_host_path "$KBS_SOURCE_CACHE")"
+        fi
+        exec "${launcher[@]}" "$cmd" "$@"
+      fi
       if [ "$cmd" = up ]; then
         plan="$("${launcher[@]}" plan)"
         while IFS= read -r dependency; do
@@ -281,15 +309,7 @@ else
 fi
 # seed-onto: onto-hub imports the demo package into an empty registry
 if [ "${KBS_ONTO_DEMO:-off}" = on ]; then export KBS_ONTO_SEED_DIR=/seed; fi
-# where the sources come from (sources.sh): the environment first, then deploy.env, then the defaults
-# shellcheck source=sources.sh
-. "$HERE/sources.sh"
-if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
-  for setting in "${SOURCE_SETTINGS[@]}"; do
-    [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
-  done
-fi
-source_defaults
+load_sources
 swarm_release=0.2.8
 case "${SWARM_TAG:-}" in
   "") ;;
@@ -304,7 +324,7 @@ case "${SWARM_TAG:-}" in
 esac
 
 build_swarm() {
-  docker build -t "kb-suite/swarm:$swarm_release" --build-arg "WORKSWARM_VERSION=$swarm_release" \
+  image_build -t "kb-suite/swarm:$swarm_release" --build-arg "WORKSWARM_VERSION=$swarm_release" \
     --build-context da-harness="$ROOT/harness/da-harness" "$HERE/swarm"
 }
 
@@ -318,49 +338,95 @@ build_enterprise_authz() (
   files="$runtime/docker/jiuwenswarm-ee"
   bash "$integration/prepare_sources.sh" "$work/archives" --manager-only
   "${PYTHON:-python3}" -B "$integration/prepare_manager.py" --archives "$work/archives" --checkout "$runtime"
-  docker build -f "$files/base/Dockerfile.base" -t "workswarm-enterprise/base:$tag" "$runtime"
-  docker build -f "$files/base/Dockerfile.manager-server.base" --build-arg "BASE_IMAGE=workswarm-enterprise/base:$tag" \
+  image_build -f "$files/base/Dockerfile.base" -t "workswarm-enterprise/base:$tag" "$runtime"
+  image_build -f "$files/base/Dockerfile.manager-server.base" --build-arg "BASE_IMAGE=workswarm-enterprise/base:$tag" \
     -t "workswarm-enterprise/manager-base:$tag" "$runtime"
-  docker build -f "$files/Dockerfile.identity" --build-arg "BASE_IMAGE=workswarm-enterprise/base:$tag" \
+  image_build -f "$files/Dockerfile.identity" --build-arg "BASE_IMAGE=workswarm-enterprise/base:$tag" \
     -t "workswarm-enterprise/identity:$tag" "$runtime"
-  docker build -f "$files/Dockerfile.manager-server" --build-arg "BASE_IMAGE=workswarm-enterprise/manager-base:$tag" \
+  image_build -f "$files/Dockerfile.manager-server" --build-arg "BASE_IMAGE=workswarm-enterprise/manager-base:$tag" \
     -t "workswarm-enterprise/manager-server:$tag" "$runtime"
-  docker build -f "$files/Dockerfile.manager-web" -t "workswarm-enterprise/manager-web:$tag" "$runtime"
-  docker build -t "kb-suite/authz:$tag" "$ROOT/../authz"
+  image_build -f "$files/Dockerfile.manager-web" -t "workswarm-enterprise/manager-web:$tag" "$runtime"
+  image_build -t "kb-suite/authz:$tag" "$ROOT/../authz"
   for component in kb-gateway authz-admin; do
-    docker build -t "kb-suite/$component:$tag" "$ROOT/service/$component"
+    image_build -t "kb-suite/$component:$tag" "$ROOT/service/$component"
   done
 )
 
+# Standard images are derived from the same checked archives as the integration patches.
+# No retired developer image or locally prepared native tag is required.
+build_native() {
+  local stage="$1" image="$2"
+  image_build -f "$integration/native/Dockerfile" --target "$stage" \
+    --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
+    --build-context "enterprise-sources=$work/archives" -t "$image" "$integration"
+}
+
+image_matches() {
+  local role="$1" actual
+  actual="$(docker image inspect --format '{{index .Config.Labels "org.workswarm.enterprise.inputs"}} {{index .Config.Labels "org.workswarm.enterprise.role"}}' \
+    "workswarm-enterprise/$role:$tag" 2>/dev/null)" || return 1
+  [ "${actual%$'\r'}" = "${input_label#*=} $role" ]
+}
+
 build_enterprise() (
   set -euo pipefail
-  local integration="$HERE/swarm/enterprise" work tag python_bin plugin_dir
+  local integration="$HERE/swarm/enterprise" work tag python_bin plugin_dir input_label
   work="$(mktemp -d)"
   trap 'rm -rf -- "$work"' EXIT
   tag="${ENTERPRISE_TAG:-local}"
   python_bin="${PYTHON:-python3}"
+  if [ -z "${PYTHON:-}" ] && { [ -n "${MSYSTEM:-}" ] || ! command -v python3 >/dev/null; }; then
+    python_bin=python
+  fi
+  "$python_bin" -B "$integration/start.py" "$KBS_SECRETS_DIR" check-build-space
   plugin_dir="${KB_PLUGINS_SRC:-$ROOT/swarm-kb-plugin/plugin}"
   case "$plugin_dir" in /*) ;; *) plugin_dir="$HERE/$plugin_dir" ;; esac
+  local role
   bash "$integration/prepare_sources.sh" "$work/archives"
-  "$python_bin" "$integration/build_frontend.py" --archives "$work/archives" --checkout "$work/web"
-  build_plugin
-  docker build -f "$integration/Dockerfile.execution" \
-    --build-context "enterprise-sources=$work/archives" \
-    --build-context "da-harness=$ROOT/harness/da-harness" \
-    --build-context "lf-harness=$ROOT/harness/lf-harness" \
-    --build-context "application-plugins=$plugin_dir" \
-    --build-context "swarm-onto-experts=$ROOT/swarm-onto-plugin/experts" \
-    -t "workswarm-enterprise/execution:$tag" "$integration"
-  docker build -f "$integration/Dockerfile.user-web" \
-    --build-context "frontend-dist=$work/web/jiuwenswarm/channels/web/frontend/dist" \
-    -t "workswarm-enterprise/user-web:$tag" "$integration"
+  for role in management manager-web user-web execution; do
+    selected "$role" || continue
+    input_label="$("$python_bin" -B "$integration/enterprise_images.py" "$role")"
+    input_label="${input_label%$'\r'}"
+    if image_matches "$role"; then continue; fi
+    "$python_bin" -B "$integration/start.py" "$KBS_SECRETS_DIR" check-build-space
+    case "$role" in
+      management|manager-web) build_native "$role" "workswarm-enterprise/$role:$tag" ;;
+      user-web)
+        build_native user-web-base "workswarm-enterprise/user-web-base:$tag"
+        "$python_bin" "$integration/build_frontend.py" --archives "$work/archives" --checkout "$work/web"
+        image_build -f "$integration/Dockerfile.user-web" --build-arg "NATIVE_IMAGE=workswarm-enterprise/user-web-base:$tag" \
+          --build-context "frontend-dist=$work/web/jiuwenswarm/channels/web/frontend/dist" \
+          --label "$input_label" --label org.workswarm.enterprise.role=user-web \
+          -t "workswarm-enterprise/user-web:$tag" "$integration"
+        ;;
+      execution)
+        build_native execution-base "workswarm-enterprise/execution-base:$tag"
+        build_plugin
+        "$python_bin" -B "$integration/start.py" "$KBS_SECRETS_DIR" check-build-space
+        image_build -f "$integration/Dockerfile.execution" --build-arg "NATIVE_IMAGE=workswarm-enterprise/execution-base:$tag" \
+          --build-context "enterprise-sources=$work/archives" \
+          --build-context "da-harness=$ROOT/harness/da-harness" \
+          --build-context "lf-harness=$ROOT/harness/lf-harness" \
+          --build-context "application-plugins=$plugin_dir" \
+          --build-context "swarm-onto-experts=$ROOT/swarm-onto-plugin/experts" \
+          --label "$input_label" --label org.workswarm.enterprise.role=execution \
+          -t "workswarm-enterprise/execution:$tag" "$integration"
+        ;;
+    esac
+  done
 )
 
+# An explicit manual build still builds its whole group.
+selected() { [ -z "${KBS_BUILD_TARGETS:-}" ] || [[ " $KBS_BUILD_TARGETS " == *" $1 "* ]]; }
+
 build_gateway() {
-  docker build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
+  if selected kb-gateway; then
+    image_build -t kb-suite/kb-gateway:"${KBGW_TAG:-dev}" "$ROOT/service/kb-gateway"
+  fi
   local adapter
   for adapter in weknora-adapter da-kb-adapter ojw-knora-adapter; do
-    docker build -t kb-suite/"$adapter":"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
+    selected "$adapter" || continue
+    image_build -t kb-suite/"$adapter":"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
       "$ROOT/service/$adapter"
   done
 }
@@ -408,17 +474,21 @@ build_dap() (
     echo "agent-solution $short lacks document parser cancellation. Sync DeepAnalyze into $DA_SOLUTION_BRANCH before building." >&2
     return 1
   fi
-  docker build -f "$ctx/src/$SOLUTION_PLATFORM_DIR/deploy/knowledge-service.Dockerfile" \
-    --label kb-suite.platform-source="agent-solution:$short" \
-    -t kb-suite/da-platform-knowledge:"$short" -t kb-suite/da-platform-knowledge:current "$ctx/src/$SOLUTION_PLATFORM_DIR"
+  if selected da-platform-knowledge; then
+    image_build -f "$ctx/src/$SOLUTION_PLATFORM_DIR/deploy/knowledge-service.Dockerfile" \
+      --label kb-suite.platform-source="agent-solution:$short" \
+      -t kb-suite/da-platform-knowledge:"${KBS_BUILD_TAG:-$short}" \
+      -t kb-suite/da-platform-knowledge:"${KBS_BUILD_TAG:-current}" "$ctx/src/$SOLUTION_PLATFORM_DIR"
+  fi
+  selected dap-postgres || exit 0
   mkdir -p "$ctx/pg"
   cp "$HERE/dap/Dockerfile.postgres" "$ctx/pg/Dockerfile"
   cp -r "$ctx/src/$SOLUTION_SCHEMA_DIR" "$ctx/pg/schema"
   # DAP_PG_BASE_IMAGE: a mirror, or an approved digest, of pgvector/pgvector:0.8.7-pg17;
   # DAP_APT_MIRROR: the Debian mirror the build installs from ("" keeps the image's own sources)
-  docker build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
+  image_build ${DAP_PG_BASE_IMAGE:+--build-arg "PG_IMAGE=$DAP_PG_BASE_IMAGE"}     ${DAP_APT_MIRROR+--build-arg "APT_MIRROR=$DAP_APT_MIRROR"} \
     --label kb-suite.schema-source="agent-solution:$short" \
-    -t kb-suite/dap-postgres:"$short" -t kb-suite/dap-postgres:current "$ctx/pg"
+    -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-$short}" -t kb-suite/dap-postgres:"${KBS_BUILD_TAG:-current}" "$ctx/pg"
 )
 
 up_dap() {
@@ -472,11 +542,12 @@ build_ojw() {
     mv "$stage" "$src"
   fi
   echo "OJW-Knora branch=$OJW_KNORA_BRANCH commit=$commit"
-  docker build -t kb-suite/ojw-knora:"${OJW_TAG:-dev}" --build-context ojw-src="$src" \
+  image_build -t kb-suite/ojw-knora:"${OJW_TAG:-dev}" --build-context ojw-src="$src" \
     --label "org.opencontainers.image.source=$OJW_KNORA_URL" \
     --label "org.opencontainers.image.revision=$commit" \
     --label "kb-suite.ojw-commit=$commit" "$HERE/ojw"
-  docker build -t kb-suite/ojw-knora-adapter:"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
+  selected ojw-knora-adapter || return 0
+  image_build -t kb-suite/ojw-knora-adapter:"${KBGW_TAG:-dev}" --build-context provider-kit="$ROOT/service/provider-kit" \
     "$ROOT/service/ojw-knora-adapter"
 }
 
@@ -524,7 +595,7 @@ case "$cmd" in
   build-plugin) build_plugin ;;
   build-swarm) build_plugin; build_swarm ;;
   build-enterprise) build_enterprise ;;
-  build-enterprise-plugins) ENTERPRISE_TAG="${KBS_AUTHZ_TAG:-knowledge}" build_enterprise ;;
+  build-enterprise-plugins) KBS_BUILD_TARGETS="execution user-web" ENTERPRISE_TAG="${KBS_AUTHZ_TAG:-knowledge}" build_enterprise ;;
   build-enterprise-authz) build_enterprise_authz ;;
   bootstrap-enterprise-authz)
     mkdir -p "$KBS_SECRETS_DIR"

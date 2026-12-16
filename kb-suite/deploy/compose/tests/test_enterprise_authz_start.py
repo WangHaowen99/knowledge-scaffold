@@ -61,10 +61,10 @@ def test_does_not_fall_back_to_private_acl(settings):
 
 def test_existing_providers_left_untouched(monkeypatch):
     run = MagicMock(return_value=subprocess.CompletedProcess([], 0, stdout=b"t\n"))
-    monkeypatch.setattr(start, "run", run)
-    start.initialize_dap(["compose"], {})
+    monkeypatch.setattr(start.provision, "run", run)
+    start.provision.configure_dap(["compose"], {}, preserve_existing=True)
     assert run.call_count == 2
-    assert all("SELECT" in call.args[-1] and not call.kwargs.get("stdin") for call in run.call_args_list)
+    assert all("SELECT" in call.args[-1] and not call.kwargs.get("data") for call in run.call_args_list)
 
 
 def test_manager_spa_fallback_is_not_a_ready_console(monkeypatch):
@@ -125,8 +125,14 @@ def test_knowledge_deployment(settings, names, monkeypatch):
     calls = []
     def record(*args, **kwargs):
         calls.append(args)
+        if "ps" in args:
+            return subprocess.CompletedProcess(args, 0, stdout=args[-1].encode())
+        if "{{.Image}}" in args:
+            images = [f"image-{name}" for name in args[args.index("{{.Image}}") + 1:]]
+            return subprocess.CompletedProcess(args, 0, stdout="\n".join(images).encode())
         return subprocess.CompletedProcess(args, 0, stdout=b"")
     monkeypatch.setattr(start, "run", record)
+    monkeypatch.setattr(start.provision, "run", record)
     monkeypatch.setattr(start, "read_project", lambda cmd, _: platform if cmd == app else knowledge)
     ready = MagicMock()
     monkeypatch.setattr(start, "wait_http", ready)
@@ -135,11 +141,11 @@ def test_knowledge_deployment(settings, names, monkeypatch):
     running = MagicMock()
     monkeypatch.setattr(start.verify_control_plane, "verify_local_images", local)
     monkeypatch.setattr(start.verify_control_plane, "verify", running)
-    start.start(app, kb, selected=names)
+    start.start(app, kb, backends=names)
     controls = ("identity", "manager", "manager-web")
     local.assert_called_once_with({key: platform["services"][key]["image"] for key in controls})
-    running.assert_called_once()
-    assert ready.call_args.kwargs == {"authorized": True}
+    running.assert_called_once_with({key: f"image-{key}" for key in controls})
+    assert ready.call_args.kwargs == {"authorized": True, "check_identity": False}
     stages = [cmd[-1] for cmd in calls if "up" in cmd or "run" in cmd]
     assert stages.index("authz-postgres") < stages.index("authz-migrate") < stages.index("authz-admin")
     assert stages.index("authz-admin") < stages.index("manager-web") < stages.index("user-web")
@@ -148,12 +154,12 @@ def test_knowledge_deployment(settings, names, monkeypatch):
     calls.clear()
     running.side_effect = ValueError("stale control plane")
     with pytest.raises(ValueError, match="stale control plane"):
-        start.start(app, kb, selected=names)
+        start.start(app, kb, backends=names)
     assert not any("user-web" in cmd for cmd in calls if "up" in cmd)
     calls.clear()
     local.side_effect = ValueError("unqualified image")
     with pytest.raises(ValueError, match="unqualified image"):
-        start.start(app, kb, selected=names)
+        start.start(app, kb, backends=names)
     assert not any("up" in cmd for cmd in calls)
     adapter = services[f"{names[0]}-adapter"]
     for exposure in ({"ports": [{"target": 8080, "published": "8080"}]}, {"network_mode": "host"}):
@@ -179,7 +185,7 @@ def test_isolated_authz_database(settings, monkeypatch):
     }
     command = [*start.compose_command(), "-p", project, "-f", "-"]
     def compose(*args):
-        return start.run(*command, *args, stdin=json.dumps(private).encode(), capture=True).stdout
+        return start.run(*command, *args, data=json.dumps(private).encode(), capture=True).stdout
     try:
         compose("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "60", "authz-postgres")
         for _ in range(2):
@@ -211,9 +217,9 @@ def test_isolated_dap_bootstrap(settings, monkeypatch):
     command = [*start.compose_command(), "-p", project, "-f", str(spec_file)]
     try:
         start.run(*command, "up", "-d", "--pull", "never", "--wait", "--wait-timeout", "60")
-        start.initialize_dap(command, config)
-        config["services"]["da-engine"]["environment"] = {}
-        start.initialize_dap(command, config)
+        model = config["services"]["da-engine"]["environment"]
+        start.provision.configure_dap(command, model, preserve_existing=True)
+        start.provision.configure_dap(command, {}, preserve_existing=True)
         query = "SELECT key FROM settings WHERE (key='auto_process' AND value='true'::jsonb) OR " \
                 "(key='providers' AND value->'defaults'->>'embedding'='remote-embedding') ORDER BY key"
         result = start.run(*command, "exec", "-T", "dap-postgres", "psql", "-U", "deepanalyze",

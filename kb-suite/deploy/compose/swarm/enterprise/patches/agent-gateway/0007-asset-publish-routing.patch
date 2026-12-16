@@ -1,0 +1,36 @@
+diff --git a/agent_gateway/channel_manager/web/web_http_routes.py b/agent_gateway/channel_manager/web/web_http_routes.py
+--- a/agent_gateway/channel_manager/web/web_http_routes.py
++++ b/agent_gateway/channel_manager/web/web_http_routes.py
+@@ -237,5 +237,6 @@
+         body["metadata"] = _web_http_metadata(rpc_method)
+     status = {
+-        "BAD_REQUEST": 400,
++        "BAD_REQUEST": 400,
++        "INVALID_PARAMETERS": 400,
+         "UNAUTHORIZED": 401,
+         "IDENTITY_CONFLICT": 400,
+@@ -1130,8 +1131,12 @@
+     return text
+
+
+-def _merge_header_params(request: Request, params: dict[str, Any]) -> dict[str, Any]:
+-    out = dict(params)
+-    for header_name, param_name in _HEADER_TO_PARAM.items():
++def _merge_header_params(
++    request: Request, params: dict[str, Any], *, rpc_method: str = ""
++) -> dict[str, Any]:
++    out = dict(params)
++    for header_name, param_name in _HEADER_TO_PARAM.items():
++        if param_name == "user_id" and rpc_method in ASSET_PUBLISH_PATHS:
++            continue
+         if out.get(param_name):
+             continue
+@@ -1167,7 +1172,7 @@
+         merged = dict(raw_body)
+         merged.update(params)
+         params = merged
+-    return _merge_header_params(request, params)
++    return _merge_header_params(request, params, rpc_method=spec.rpc_method)
+
+
+ def _register_mapped_routes(app: FastAPI, channel: Any, routes: tuple[WebHttpMappedRoute, ...]) -> None:

@@ -94,6 +94,25 @@ def test_projects_with_same_lock_share_assembled_dir(manager: WorkspaceManager):
     assert (a / ".claude").resolve() == (b / ".claude").resolve()
 
 
+def test_startup_reconcile_reuses_plan_for_matching_locks(manager: WorkspaceManager, monkeypatch):
+    a = manager.project_root(manager.create_project("甲")["id"])
+    b = manager.project_root(manager.create_project("乙")["id"])
+    runtime = manager.packs
+    original = runtime.assembler.plan
+    calls = 0
+
+    def counted(lock):
+        nonlocal calls
+        calls += 1
+        return original(lock)
+
+    monkeypatch.setattr(runtime.assembler, "plan", counted)
+    report = service.reconcile_all(manager)
+    assert report == {"repaired": [], "locked": [], "failed": {}}
+    assert calls == 1
+    assert (a / ".claude").resolve() == (b / ".claude").resolve()
+
+
 def test_switch_is_atomic_link_replacement(manager: WorkspaceManager, tmp_path: Path):
     root = manager.project_root(manager.create_project("切换")["id"])
     old = (root / ".claude").resolve()

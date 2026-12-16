@@ -1,4 +1,6 @@
 #!/bin/bash
+# 已废弃：本仓旧 Consumer 的回滚脚本仍按内置 Auth 拓扑运行。
+# 当前 external Consumer 和独立 Auth 的回滚请使用各自现行发布包内的工具。
 
 set -euo pipefail
 

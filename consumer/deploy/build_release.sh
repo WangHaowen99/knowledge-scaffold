@@ -1,4 +1,6 @@
 #!/bin/bash
+# 已废弃：本仓 consumer/ 为旧版代码，此脚本构建内置 Auth 的 Consumer 包。
+# 当前联合安装只接受 external Consumer 包；请使用 Consumer 维护仓库的发布流程。
 
 set -euo pipefail
 

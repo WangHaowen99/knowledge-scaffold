@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from .. import config
 from . import agent_identity, config_registry, health, lifecycle, ops_listener, ops_state, secrets, telemetry
@@ -16,13 +17,20 @@ _log = logging.getLogger(__name__)
 
 def before_recovery() -> None:
     telemetry.configure_logging(getattr(logging, str(config.LOG_LEVEL or "INFO").upper(), logging.INFO))
-    problems = config_registry.validate_all()
+    def timed(label, action):
+        started = time.monotonic()
+        try:
+            return action()
+        finally:
+            _log.info("启动准备 · %s（%d ms）", label, int((time.monotonic() - started) * 1000))
+
+    problems = timed("配置校验", config_registry.validate_all)
     for key, reason in problems.items():
         _log.warning("配置项不合法，已回落到下一个来源：%s（%s）", key, reason)
-    ops_state.apply_pool_config()
-    secrets.prepare()
-    agent_identity.prepare_filesystem()
-    _register_gauges()
+    timed("会话池配置", ops_state.apply_pool_config)
+    timed("密钥准备", secrets.prepare)
+    timed("目录权限", agent_identity.prepare_filesystem)
+    timed("指标注册", _register_gauges)
 
 
 def _register_gauges() -> None:
@@ -42,7 +50,11 @@ async def wait_for_dependencies() -> None:
     """独立部署的依赖就绪之后再往下走：现在只有 Auth（ADR-0107），本地模式和关掉等待时直接返回。"""
     from ..auth_startup import wait_for_auth
 
-    await wait_for_auth()
+    started = time.monotonic()
+    try:
+        await wait_for_auth()
+    finally:
+        _log.info("启动准备 · Auth 等待（%d ms）", int((time.monotonic() - started) * 1000))
 
 
 async def after_recovery():
