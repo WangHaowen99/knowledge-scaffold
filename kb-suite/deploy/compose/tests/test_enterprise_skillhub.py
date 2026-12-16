@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 from io import BytesIO
 import sys
@@ -98,7 +99,8 @@ def test_reject_unverified_archive_before_extraction(tmp_path, monkeypatch):
 def test_rejected_source_never_populates_cache(tmp_path, monkeypatch, case, reason):
     archive = tmp_path / 'source.tar.gz'
     revision = '0' * 40 if case == 'revision' else skillhub.REVISION
-    with tarfile.open(archive, 'w:gz', pax_headers={'comment': revision}) as bundle:
+    content = BytesIO()
+    with tarfile.TarFile(fileobj=content, mode='w', pax_headers={'comment': revision}) as bundle:
         entry = tarfile.TarInfo(f'skillhub-{revision}/docker/Dockerfile.skillhub-backend')
         entry.size = 1024
         bundle.addfile(entry, BytesIO(bytes(entry.size)))
@@ -107,6 +109,7 @@ def test_rejected_source_never_populates_cache(tmp_path, monkeypatch, case, reas
             link.type = tarfile.SYMTYPE
             link.linkname = 'docker'
             bundle.addfile(link)
+    archive.write_bytes(gzip.compress(content.getvalue(), mtime=0))
     monkeypatch.setenv('KBS_SKILLHUB_ARCHIVE', str(archive))
     monkeypatch.setattr(skillhub, 'SHA256', hashlib.sha256(archive.read_bytes()).hexdigest())
     if case == 'compressed':
