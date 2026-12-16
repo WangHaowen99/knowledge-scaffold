@@ -29,8 +29,8 @@ async def administrator(request: Request):
     if not authorization.startswith('Bearer '):
         raise HTTPException(401, '请登录管理台')
     try:
-        async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
-            response = await client.get(manager_url + '/api/v1/authz/me', headers={'Authorization': authorization})
+        async with httpx.AsyncClient(base_url=manager_url, timeout=8, trust_env=False) as client:
+            response = await client.get('api/v1/authz/me', headers={'Authorization': authorization})
         if response.status_code in {401, 403}:
             raise HTTPException(response.status_code, '请重新登录管理台或检查权限')
         response.raise_for_status()
@@ -40,8 +40,9 @@ async def administrator(request: Request):
     user = result.get('data') if isinstance(result, dict) else None
     if not isinstance(user, dict):
         raise HTTPException(503, '管理台授权响应异常')
-    if (result.get('code') != 200 or not user.get('user_id')
-            or user.get('manager_access') is not True or user.get('is_platform_admin') is not True):
+    valid_identity = result.get('code') == 200 and user.get('user_id')
+    platform_admin = user.get('manager_access') is True and user.get('is_platform_admin') is True
+    if not valid_identity or not platform_admin:
         raise HTTPException(403, '仅平台管理员可以管理企业广场')
     return user['user_id']
 
@@ -60,7 +61,7 @@ async def hub_request(method, path, **kwargs):
     return result['data']
 
 
-@app.get(base + '/catalog')
+@app.get(f'{base}/catalog')
 async def catalog(actor=Depends(administrator)):
     from plugins_market.core.database import SessionLocal
     from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
@@ -92,7 +93,7 @@ def inspect_bundle(content, filename):
     )
 
 
-@app.post(base + '/{action}')
+@app.post(f'{base}/{{action}}')
 async def upload(action: str, actor=Depends(administrator), file: UploadFile = File(...), digest: str = Form('')):
     if action not in {'preview', 'publish'}:
         raise HTTPException(404)

@@ -27,27 +27,41 @@ def bundle(plugin=False):
 
 class MarketTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=market.app), base_url='https://manager.example.org')
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=market.app),
+                                        base_url='https://manager.example.org/api/v1/enterprise-market/')
         self.addAsyncCleanup(self.client.aclose)
         self.headers = {'Origin': market.manager_origin, 'Authorization': 'Bearer ' + secrets.token_urlsafe()}
         self.user = {'user_id': 'example', 'manager_access': True, 'is_platform_admin': True}
         self.file = {'file': ('task.zip', bundle())}
+        self.identity_code = 200
 
-    async def identity(self, *args, **kwargs):
-        return httpx.Response(200, json={'code': 200, 'data': self.user}, request=httpx.Request('GET', market.manager_url))
+    async def identity(self, request):
+        self.identity_url = str(request.url)
+        return httpx.Response(200, json={'code': self.identity_code, 'data': self.user})
 
     async def submit(self, action='preview', digest=''):
-        with patch.object(httpx.AsyncClient, 'get', self.identity):
-            return await self.client.post(market.base + '/' + action, files=self.file,
-                                          headers=self.headers, data={'digest': digest})
+        with patch.object(httpx.AsyncHTTPTransport, 'handle_async_request', self.identity):
+            return await self.client.post(action, files=self.file, headers=self.headers, data={'digest': digest})
 
     async def test_role_and_origin(self):
-        self.assertEqual((await self.client.get(market.base + '/catalog')).status_code, 401)
+        self.assertEqual((await self.client.get('catalog')).status_code, 401)
         self.user['is_platform_admin'] = False
         self.assertEqual((await self.submit()).status_code, 403)
         self.user['is_platform_admin'] = True
         self.headers['Origin'] = 'https://other.example.org'
         self.assertEqual((await self.submit()).status_code, 403)
+
+    async def test_manager_url_preserves_deployment_prefix(self):
+        with patch.object(market, 'manager_url', 'https://manager.example.org/control'):
+            self.assertEqual((await self.submit()).status_code, 200)
+        self.assertEqual(self.identity_url, 'https://manager.example.org/control/api/v1/authz/me')
+
+    async def test_incomplete_identity_or_permissions_cannot_publish(self):
+        for field, value in [('user_id', ''), ('manager_access', False), ('is_platform_admin', 1)]:
+            with self.subTest(field=field), patch.dict(self.user, {field: value}):
+                self.assertEqual((await self.submit('publish')).status_code, 403)
+        self.identity_code = 403
+        self.assertEqual((await self.submit('publish')).status_code, 403)
 
     async def test_skill_preview_and_publish(self):
         response = await self.submit()
