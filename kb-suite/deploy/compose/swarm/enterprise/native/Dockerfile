@@ -20,13 +20,17 @@ RUN --mount=type=cache,target=/root/.cache/uv uv pip install --system -e foundat
 
 FROM ${NODE_IMAGE} AS manager-build
 ENV NODE_OPTIONS=--max-old-space-size=3072
-WORKDIR /src/manager_web
-COPY --from=source /pinned/control-plane/applications/manager/manager_web/ ./
+WORKDIR /src/control-plane
+COPY --from=source /pinned/control-plane/applications/manager/manager_web/ applications/manager/manager_web/
+COPY --from=source /pinned/control-plane/docker/jiuwenswarm-ee/manager-web.nginx.conf.template docker/jiuwenswarm-ee/
+COPY patches/manager-web/0003-manager-web-private-skillhub.patch /tmp/market.patch
+RUN apt-get update && apt-get install -y --no-install-recommends git && git apply --whitespace=error-all /tmp/market.patch
+WORKDIR /src/control-plane/applications/manager/manager_web
 RUN --mount=type=cache,target=/root/.npm npm ci && npm run build
 
 FROM ${NGINX_IMAGE} AS manager-web
-COPY --from=manager-build /src/manager_web/dist /app/agent-runtime/applications/manager/manager_web/dist
-COPY --from=source /pinned/control-plane/docker/jiuwenswarm-ee/manager-web.nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=manager-build /src/control-plane/applications/manager/manager_web/dist /app/agent-runtime/applications/manager/manager_web/dist
+COPY --from=manager-build /src/control-plane/docker/jiuwenswarm-ee/manager-web.nginx.conf.template /etc/nginx/templates/default.conf.template
 
 FROM ${NGINX_IMAGE} AS user-web-base
 COPY --from=source /pinned/jiuwenswarm/docker/jiuwenswarm-ee/web.nginx.conf.template /etc/nginx/templates/default.conf.template

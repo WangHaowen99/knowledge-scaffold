@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，共 39 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，私有技能广场新增 3 份，共 42 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -53,6 +53,7 @@
 | `patches/swarm/0009-enterprise-catalog-routing.patch` | #732 新增 · 保留 | 共享路由的删除标记阻断只读目录查询 | 区分内部路由和任务，限定免查状态的只读请求 | `test_catalog_routing.py` | 目录可读，内部编号不可列为任务或修改，真实任务仍受状态约束 |
 | `patches/swarm/0010-enterprise-knowledge-revisions.patch` | !735 · 保留 | 任务中需要转发修订和读取当前版本 | 提供受委托保护的修订接口 | `test_composer_backend.py`，纳管库保持禁用修订 | 上游支持同等会话校验及版本上下文 |
 | `patches/swarm/0011-enterprise-hub-oauth.patch` | !749 · 保留 | 本机企业版缺少 Hub 授权和回调 | 支持带当前企业身份的授权、回调和结果查询 | `test_enterprise_hub_oauth.py` | 企业版原生支持本机授权流程 |
+| `patches/swarm/0012-enterprise-skill-source-requests.patch` | 私有广场 · 保留 | 首次对话前广场缺少绑定源 | 每次请求读取助手配置并独立注册 | `test_enterprise_skill_sources.py` | 上游按请求隔离技能源 |
 
 ### 用户端
 
@@ -68,6 +69,7 @@
 | `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
 | `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
 | `patches/0010-enterprise-frontend-publish-errors.patch` | !748 · 保留 | 发布参数错误会触发错误的登录提示 | 区分参数校验失败与登录过期 | 打开发布面板并检查预填内容和错误提示 | 前端按错误类型提示发布失败原因 |
+| `patches/0011-enterprise-frontend-private-skillhub.patch` | 私有广场 · 保留 | 企业插件缺少入口 | 在当前助手有企业源时显示链接 | 切换绑定与未绑定助手检查入口 | 上游支持按源配置插件入口 |
 
 ## agent-gateway
 
@@ -84,13 +86,14 @@
 
 ## Identity Center 和 Manager
 
-三份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。
+四份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |
 | `patches/identity-center/0001-knowledge-members.patch` | 权限 · 保留 | 授权服务需核验指定组织的有效成员 | 提供服务鉴权、限量的只读成员核验接口 | `test_knowledge_members.py`，覆盖停用、跨组织和超限 | 上游支持按组织批量核验有效成员 |
 | `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
 | `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
+| `patches/manager-web/0003-manager-web-private-skillhub.patch` | 私有广场 · 保留 | 管理员无法向私有广场发布 | 增加可选同源管理页和预检、发布 | `private-hub/test_enterprise_market.py` | 管理台提供原生私有发布入口 |
 
 **配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。
 
@@ -108,7 +111,7 @@
 
 ## 官方 Lite 单机部署
 
-工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，启用知识权限的 Compose 使用其余 37 份。两份前端 0008 按完整文件名排序。
+工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，启用知识权限的 Compose 使用其余 40 份。两份前端 0008 按完整文件名排序。
 
 | 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
 | --- | --- | --- | --- | --- | --- |

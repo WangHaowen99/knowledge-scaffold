@@ -1,0 +1,79 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/SkillPanel/index.tsx
+@@ -269,6 +269,9 @@
+   const [detailTab, setDetailTab] = useState<'content' | 'files' | 'experience' | 'members'>('content');
+   /** 企业版技能广场：按已接入技能源动态生成页签 */
+   const [enterpriseSources, setEnterpriseSources] = useState<SourceDescriptor[]>([]);
++  const enterpriseSourceId = import.meta.env.VITE_ENTERPRISE_SKILL_SOURCE_ID;
++  const galleryUrl = import.meta.env.VITE_ENTERPRISE_PLUGIN_GALLERY;
++  const pluginGallery = /^https?:\/\//i.test(galleryUrl ?? '') ? galleryUrl : undefined;
+   const [marketplaceSourceId, setMarketplaceSourceId] = useState('');
+   const [debouncedMarketplaceSearch, setDebouncedMarketplaceSearch] = useState('');
+   const marketplaceSearchDebounceRef = useRef<number | null>(null);
+@@ -1910,21 +1913,22 @@
+   useEffect(() => {
+     if (!enterpriseEdition) return;
+     let cancelled = false;
++    setEnterpriseSources([]);
++    setMarketplaceSourceId('');
+     void fetchEnterpriseSkillSources(sessionId).then((sources) => {
+       if (cancelled) return;
+       const enabled = sources ?? [];
+-      // null = 探测失败，保留旧列表，避免瞬态故障清空页签
+       if (sources === null) return;
+       setEnterpriseSources(enabled);
+       setMarketplaceSourceId((current) => {
+         if (current && enabled.some((s) => s.source_id === current)) return current;
+-        return enabled[0]?.source_id || '';
++        return enabled.find((source) => source.source_id === enterpriseSourceId)?.source_id ?? enabled[0]?.source_id ?? '';
+       });
+     });
+     return () => {
+       cancelled = true;
+     };
+-  }, [enterpriseEdition, sessionId]);
++  }, [enterpriseEdition, sessionId, enterpriseSourceId]);
+ 
+   // 企业广场搜索防抖（交给 EnterpriseSkillSourcePanel 的 externalSearchQuery）
+   useEffect(() => {
+@@ -2496,6 +2500,17 @@
+                           {enterpriseSourceTabLabel(source)}
+                         </button>
+                       ))}
++                      {pluginGallery && enterpriseSources.some((source) => source.source_id === enterpriseSourceId) && (
++                        <a
++                          href={pluginGallery}
++                          target="_blank"
++                          rel="noopener noreferrer"
++                          className="px-4 text-sm font-medium text-text-link hover:underline"
++                          data-testid="skill-panel-enterprise-plugin-gallery"
++                        >
++                          {t('skills.source.enterprisePlugins')}
++                        </a>
++                      )}
+                       {enterpriseSources.length === 0 && (
+                         <span className="text-sm text-text-muted">{t('skills.source.noSources')}</span>
+                       )}
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/zh.json
+@@ -4829,6 +4829,7 @@
+       "updatedAt": "更新时间",
+       "searchPlaceholder": "搜索技能名称或描述",
+       "noResults": "暂无匹配的技能",
++      "enterprisePlugins": "企业插件 ↗",
+       "noSources": "暂无可用技能源，请联系管理员配置",
+       "checkUpdates": "检查更新",
+       "prev": "上一页",
+diff --git a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+--- a/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
++++ b/jiuwenswarm/channels/web/frontend/src/i18n/locales/en.json
+@@ -4832,6 +4832,7 @@
+       "updatedAt": "Updated",
+       "searchPlaceholder": "Search skills",
+       "noResults": "No matching skills",
++      "enterprisePlugins": "Enterprise plugins ↗",
+       "noSources": "No skill sources available. Contact your administrator.",
+       "checkUpdates": "Check updates",
+       "prev": "Previous",
