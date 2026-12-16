@@ -1,9 +1,10 @@
-"""Bring up an initialized WorkSwarm enterprise Docker Compose deployment."""
+"""Plan and start an enterprise installation or an existing external bundle."""
 
 import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -12,6 +13,10 @@ from urllib.parse import urljoin
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
+import enterprise_images
+import first_install
+import provision
+import releases
 import verify_control_plane
 
 
@@ -50,6 +55,36 @@ def compose_command():
     return [str(executable("docker-compose.exe" if os.name == "nt" else "docker-compose"))]
 
 
+def storage_path():
+    """Resolve the host disk, not the free space reported inside the Desktop VM."""
+    override = os.getenv("KBS_DOCKER_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve(strict=True)
+    if os.name == "nt":
+        roaming = Path(os.getenv("APPDATA", Path.home() / "AppData/Roaming"))
+        store = roaming / "Docker/settings-store.json"
+        if store.is_file():
+            location = json.loads(store.read_text(encoding="utf-8-sig")).get("CustomWslDistroDir")
+            if location:
+                return Path(location)
+        return Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local"))
+    result = run(docker_path(), "info", "--format", "{{.DockerRootDir}}", capture=True)
+    location = Path(result.stdout.decode().strip())
+    if not location.is_absolute():
+        raise ValueError("Set KBS_DOCKER_DATA_DIR to the local Docker storage directory")
+    return location
+
+
+def check_storage(minimum):
+    path = storage_path()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    available = shutil.disk_usage(path).free / (1024 ** 3)
+    if available < minimum:
+        raise ValueError(f"Docker data disk {path}: {available:.1f} GiB free, need at least {minimum} GiB. "
+                         "Free space or move Docker data before retrying.")
+
+
 def required(path):
     if not path.is_file():
         raise ValueError(f"Missing {path.name}. See swarm/enterprise/README.md for the deployment bundle.")
@@ -64,8 +99,10 @@ def projects(settings):
     bundle = (settings / options.get("bundle", "enterprise")).resolve()
     knowledge = (settings / options.get("knowledge_compose", str(ROOT / "compose.yaml"))).resolve()
     deploy, overrides = bundle / "deploy", bundle / "migration"
-    native = required(deploy / "compose.yaml")
-    common = ["--env-file", required(deploy / "enterprise.env")]
+    internal = first_install.builtin(settings)
+    native = required((first_install.NATIVE if internal else deploy) / "compose.yaml")
+    environment = bundle if internal else deploy
+    common = ["--env-file", required(environment / "enterprise.env")]
     keys = ["--env-file", required(settings / "keys.env")]
     common += ["--env-file", required(settings / "secrets.env")]
     env = []
@@ -117,11 +154,14 @@ def frontend_url(config, service):
     return "http://127.0.0.1:" + str(int(ports[0]["published"]))
 
 
-def wait_http(user, manager, timeout):
+def wait_http(user, manager, timeout, *, check_identity=False):
     opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + timeout
     contexts = urljoin(user, "/api/v1/user-console/agent-contexts")
-    for endpoint, expected in ((manager, 200), (user, 200), (contexts, 401)):
+    checks = [(manager, 200), (user, 200), (contexts, 401)]
+    if check_identity:
+        checks.extend((urljoin(base, "/idp/v1/auth/public_key"), 200) for base in (manager, user))
+    for endpoint, expected in checks:
         while True:
             try:
                 with opener.open(endpoint, timeout=3) as response:
@@ -146,7 +186,8 @@ BUILD_GROUPS = {
     "build-ojw": {"kb-suite/ojw-knora:dev"},
     "build-gateway": {"kb-suite/kb-gateway:dev", "kb-suite/da-kb-adapter:dev",
                       "kb-suite/ojw-knora-adapter:dev", "kb-suite/weknora-adapter:dev"},
-    "build-enterprise": {"workswarm-enterprise/execution:local", "workswarm-enterprise/user-web:local"},
+    "build-enterprise": {"workswarm-enterprise/execution:local", "workswarm-enterprise/user-web:local",
+                         "workswarm-enterprise/management:local", "workswarm-enterprise/manager-web:local"},
 }
 DA_SPEC = ROOT / "da/build/knowledge-service.json"
 
@@ -179,19 +220,58 @@ def run_up(project, services, timeout):
     run(*project, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", str(timeout), *services)
 
 
-def start(app, kb, *, plan_only=False):
-    timeout = int(os.getenv("KBS_START_TIMEOUT", "240"))
+def verify_running(app, expected, names):
+    containers = []
+    for name in names:
+        ids = run(*app, "ps", "-q", name, capture=True).stdout.decode("ascii").split()
+        if len(ids) != 1:
+            raise ValueError(f"Expected one running container for {name}")
+        containers.extend(ids)
+    result = run(docker_path(), "inspect", "--format", "{{.Image}}", *containers, capture=True)
+    running = dict(zip(names, result.stdout.decode("ascii").splitlines(), strict=True))
+    if expected is None:
+        verify_control_plane.verify(running)
+        return
+    stale = [name for name in names if running[name] != expected[name]]
+    if stale:
+        raise ValueError("Running image differs from the selected build: " + ", ".join(stale))
+
+
+def start_timeout(managed):
+    timeout = int(os.getenv("KBS_START_TIMEOUT", "600" if managed else "240"))
     if timeout < 1:
         raise ValueError("KBS_START_TIMEOUT must be positive")
+    return timeout
+
+
+def start(app, kb, *, plan_only=False, settings=None, selected=None):
+    timeout = start_timeout(settings is not None)
     platform = read_project(app, PLATFORM)
     knowledge = read_project(kb, KNOWLEDGE)
     check_networks(platform, knowledge)
-    user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
     services = platform["services"]
-    verify_control_plane.verify_local_images({name: services[name]["image"] for name in verify_control_plane.SERVICES})
-    agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
-    gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
-    builds = missing_builds(platform, knowledge)
+    if settings is None:
+        verify_control_plane.verify_local_images({name: services[name]["image"]
+                                                  for name in verify_control_plane.SERVICES})
+    if settings is not None:
+        volumes = run(docker_path(), "volume", "ls", "--format", "{{.Name}}", capture=True)
+        first_install.verify_installation(settings, platform, knowledge, set(volumes.stdout.decode().splitlines()),
+                                          claim=not plan_only)
+    builds = [] if selected else missing_builds(platform, knowledge)
+    expected = selected
+    if settings is not None and selected is None:
+        ready = (settings / "enterprise/manager.ready").exists()
+        expected = enterprise_images.inspect_images(docker_path(), run, services)
+        if not expected:
+            if ready:
+                raise ValueError("Installed enterprise images are missing or changed. Restore the matching build "
+                                 "or follow the upgrade instructions before restarting.")
+            if "build-enterprise" not in builds:
+                builds.append("build-enterprise")
+        if builds:
+            check_storage(18 if builds == ["build-enterprise"] else 30)
+        elif not ready:
+            check_storage(8)
     if plan_only:
         # Machine-readable output for kbsuite.sh; diagnostics stay on stderr.
         sys.stdout.writelines(f"{command}\n" for command in builds)
@@ -201,28 +281,59 @@ def start(app, kb, *, plan_only=False):
     ensure_default(app, platform, "postgres", timeout)
     ensure_default(kb, knowledge, "kbs-redis", timeout)
     run_up(app, PLATFORM[:6], timeout)
-    running = {}
-    for name in verify_control_plane.SERVICES:
-        container = run(*app, "ps", "-q", name, capture=True).stdout.decode("ascii").strip()
-        running[name] = run(docker_path(), "inspect", "--format", "{{.Image}}", container,
-                            capture=True).stdout.decode("ascii").strip()
-    verify_control_plane.verify(running)
+    verify_running(app, expected, verify_control_plane.SERVICES)
+    if settings is not None:
+        model = first_install.values(settings / "secrets.env")
+        provision.initialize_knowledge(kb, settings, model, run_up, timeout)
     run_up(kb, STORES, timeout)
     run_up(kb, ENGINES, timeout)
     run_up(app, PLATFORM[6:], timeout)
+    if settings is not None:
+        verify_running(app, expected, PLATFORM[6:])
+    check_ports(app, platform, timeout)
+    if settings is not None:
+        provision.initialize_manager(app, settings, platform, model)
+        LOG.info("Initial admin password file: %s", settings / "enterprise/enterprise.env")
+    user, manager = check_http(platform, timeout, settings is not None)
+    if settings is not None:
+        try:
+            provision.verify_first_access(settings, user, min(90, timeout))
+        except (URLError, OSError, KeyError, json.JSONDecodeError) as exc:
+            raise ValueError("First login verification failed. Check user1, Identity and the Manager grants "
+                             f"({type(exc).__name__}).") from exc
+    LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
+
+
+def check_ports(app, platform, timeout):
+    services = platform["services"]
+    agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
+    gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
     run(*app, "exec", "-T", "web-server", "python", "-c", CHECK_PORTS,
         str(agent_port), str(gateway_port), str(timeout))
-    wait_http(user, manager, timeout)
-    LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
+
+
+def check_http(platform, timeout, managed):
+    user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
+    wait_http(user, manager, timeout, check_identity=managed)
+    return user, manager
 
 
 def main():
     settings = Path(sys.argv[1]).expanduser().resolve()
     os.environ["KBS_SECRETS_DIR"] = settings.as_posix()
-    app, kb = projects(settings)
     action = sys.argv[2]
+    if action == "check-build-space":
+        check_storage(12)
+        return
+    if action in {"plan", "up", "rollback"} and first_install.builtin(settings):
+        releases.deploy(sys.modules[__name__], settings, action)
+        return
+    if action == "rollback":
+        raise ValueError("Use the external bundle's own rollback procedure")
+    app, kb = projects(settings)
     if action in {"plan", "up"}:
-        start(app, kb, plan_only=action == "plan")
+        managed = settings if first_install.builtin(settings) else None
+        start(app, kb, plan_only=action == "plan", settings=managed)
     elif action == "status":
         for project, names in ((app, PLATFORM), (kb, KNOWLEDGE)):
             run(*project, "ps", "-a", *names)

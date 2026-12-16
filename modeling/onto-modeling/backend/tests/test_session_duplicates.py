@@ -10,6 +10,7 @@ from test_session_pool import (
     _feed,
     _settle,
     _turn_result,
+    _until,
     pool_env,
     scripted_env,
 )
@@ -130,7 +131,9 @@ def test_running_duplicate_rejected_and_retry_allowed_after_turn(scripted_env, t
                 await manager.interrupt("project_alpha")
                 assert client.interrupted
             await _feed(client, _turn_result())
-            assert session.state == "idle"
+            # 引擎预读到下一条时，会话可能还在处理本轮结果。等收尾结束再重试。
+            await _until(lambda: session.state == "idle" and not session.finishing)
+            assert session.state == "idle" and not session.finishing
             assert client.queries == [command]  # No duplicate starts after stopping.
             await manager.send("project_alpha", tmp_path, command)
             assert client.queries == [command, command]

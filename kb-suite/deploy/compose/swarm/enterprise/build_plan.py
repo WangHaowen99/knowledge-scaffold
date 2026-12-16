@@ -1,0 +1,118 @@
+"""Resolve upstream heads once, then build only the image groups whose inputs changed."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+import enterprise_images as images
+from enterprise_cli import executable, run
+
+
+ROOT = images.COMPOSE
+SERVICE = images.SUITE / "service"
+JAVA = "common/agents/deepanalyze-java/"
+SHARED = ("pom.xml", "common/agent-core-ext-java", "common/agent-runtime-ext-java")
+TREES = {
+    "deepanalyze-java": (*SHARED, *(JAVA + path for path in ("pom.xml", "engine", "scenarios", "DeepAnalyze/openapi"))),
+    "loop-forest": (*SHARED, "common/agents/loop-forest"),
+    "da-platform-knowledge": (JAVA + "DeepAnalyze",),
+    "dap-postgres": (JAVA + "deploy/postgres",),
+}
+SOURCES = {"solution": "DA_SOLUTION", "core": "DA_CORE", "runtime": "DA_RUNTIME", "ojw-knora": "OJW_KNORA"}
+ADAPTERS = ("weknora-adapter", "da-kb-adapter", "ojw-knora-adapter")
+GROUPS = {"build-da": ("deepanalyze-java",), "build-lf": ("loop-forest",),
+          "build-dap": ("da-platform-knowledge", "dap-postgres"), "build-ojw": ("ojw-knora",),
+          "build-gateway": ("kb-gateway", *ADAPTERS), "build-enterprise": tuple(sorted(set(images.ROLES.values())))}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def git(*args, timeout=20):
+    result = run(str(executable("git")), *args, capture=True, check=False, timeout=timeout,
+                 env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never"))
+    if result.returncode:
+        raise ValueError("Git source lookup failed")
+    return result.stdout.decode().strip()
+
+
+def solution_trees(cache, commit, url, preview):
+    repo = cache / "solution.git"
+    try:
+        git("-C", str(repo), "cat-file", "-e", commit + "^{commit}")
+    except ValueError:
+        if preview:
+            return dict.fromkeys(TREES, commit)  # conservative when tree objects are unavailable
+        if not repo.exists():
+            git("init", "--bare", str(repo))
+        git("-C", str(repo), "fetch", "--depth=1", "--no-tags", "--", url, commit, timeout=600)
+    return {role: digest(git("-C", str(repo), "ls-tree", commit, "--", *paths)) for role, paths in TREES.items()}
+
+
+def sources(previous, preview, log):
+    """Don't advance an unavailable upstream, including when restarting offline."""
+    refs = {}
+    for name, prefix in SOURCES.items():
+        branch, url = os.environ[prefix + "_BRANCH"], os.environ[prefix + "_URL"]
+        identity = digest([branch, url])
+        pinned = os.getenv(prefix + "_REF") if name != "solution" else None
+        old = previous.get(name, {})
+        try:
+            sha = pinned or git("ls-remote", "--exit-code", "--", url, "refs/heads/" + branch).split("\t")[0]
+            if not re.fullmatch("[a-f0-9]{7,40}", sha):
+                raise ValueError("Expected Git commit id")
+            refs[name] = {"sha": sha, "origin": identity}
+            if name == "solution":
+                if sha == old.get("sha"):
+                    refs[name]["trees"] = old["trees"]
+                else:
+                    cache = Path(os.environ["KBS_CACHE_PATH"])
+                    trees = solution_trees(cache, sha, url, preview)
+                    if preview and sha in trees.values():
+                        log.warning("Solution is not cached; plan includes all potentially changed modules.")
+                    refs[name]["trees"] = trees
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            if pinned or old.get("origin") != identity:
+                raise ValueError(f"Cannot resolve {name}; check source branch, access and network") from exc
+            log.warning("Cannot refresh %s; keeping its last successful revision.", name)
+            refs[name] = old
+    return refs
+
+
+def inputs(refs):
+    hashes = {role: images.fingerprint(role) for role in GROUPS["build-enterprise"]}
+    local = {"deepanalyze-java": ("da/Dockerfile", "da/build.sh", "da/make_kb_spec.py"),
+             "loop-forest": ("lf/Dockerfile", "lf/build.sh", SERVICE / "lf-service"),
+             "dap-postgres": ("dap/Dockerfile.postgres",), "da-platform-knowledge": (),
+             "ojw-knora": ("ojw",)}
+    for role, paths in local.items():
+        remote = refs["ojw-knora"]["sha"] if role == "ojw-knora" else refs["solution"]["trees"][role]
+        shared = [refs[name]["sha"] for name in ("core", "runtime")] if role in ("deepanalyze-java", "loop-forest") else []
+        hashes[role] = digest([remote, shared, images.digest_files([ROOT / path for path in paths])])
+    for role in GROUPS["build-gateway"]:
+        directory = SERVICE / role
+        paths = [directory / name for name in ("Dockerfile", "pyproject.toml", role.replace("-", "_"))]
+        if role in ADAPTERS:
+            paths.extend(SERVICE / "provider-kit" / name for name in ("pyproject.toml", "kb_provider_kit"))
+        hashes[role] = images.digest_files(paths)
+    return hashes
+
+
+def build(targets, refs, tag, spec):
+    env = dict(os.environ, KBS_BUILD_TAG=tag, ENTERPRISE_TAG=tag, KBGW_TAG=tag, OJW_TAG=tag, DA_IMAGE_TAG=tag,
+               KBS_BUILD_SOLUTION=refs["solution"]["sha"], DA_CORE_REF=refs["core"]["sha"],
+               DA_RUNTIME_REF=refs["runtime"]["sha"], OJW_KNORA_REF=refs["ojw-knora"]["sha"],
+               KBS_DA_SPEC_OUT=spec.as_posix(), KBS_SOURCE_CACHE=os.environ["KBS_CACHE_PATH"])
+    shell = str(executable(os.environ.get("KBS_BASH", "bash")))
+    if "loop-forest" in targets and "deepanalyze-java" not in targets:
+        # A preloaded DA image does not guarantee an initialized Maven volume.
+        run(shell, (ROOT / "kbsuite.sh").as_posix(), "build-da", env=dict(env, KBS_DEPS_ONLY="1"), cwd=ROOT)
+    for command, roles in GROUPS.items():
+        selected = sorted(set(roles) & targets)
+        if selected:
+            env["KBS_BUILD_TARGETS"] = " ".join(selected)
+            run(shell, (ROOT / "kbsuite.sh").as_posix(), command, env=env, cwd=ROOT)

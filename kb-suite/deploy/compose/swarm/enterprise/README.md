@@ -51,9 +51,40 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 ## 一键启动企业版（Docker Compose）
 
-在 `kb-suite/deploy/compose` 中执行 `./kbsuite.sh`，等同于 `./kbsuite.sh up`。Windows 可在 Git Bash 中使用 `bash ./kbsuite.sh`。需要 Docker Engine、支持 `up --wait` 的 Compose v2 或更新版本、Bash 和 Python 3.11。脚本同时支持 Docker CLI 插件和独立的 `docker-compose` 命令。
+在 `kb-suite/deploy/compose` 中执行 `./kbsuite.sh`，等同于 `./kbsuite.sh up`。Windows 可使用 Git Bash。新装需要 Docker Engine、支持 `up --wait` 和 `run --env-from-file` 的新版 Compose、支持命名上下文的 Buildx、Bash、Git、Python 3.11.4+、Node.js 22 和 npm。首次构建需访问源码仓、镜像仓和 Maven、npm、Python 依赖源。内置模式构建知识或引擎服务前要求 Docker 数据盘至少有 30 GiB 可用空间；只需构建企业镜像时至少 18 GiB，分步构建复查 12 GiB，镜像齐全的新装至少 8 GiB。这是预检门槛，实际占用与缓存、架构有关。若 Docker 数据目录无法自动识别，用 `KBS_DOCKER_DATA_DIR` 指向实际宿主机数据盘。预装镜像和本地 Git 缓存可复用；本流程不负责安装 Docker 或准备离线介质。
 
-首次使用前准备原生企业部署包及已初始化的环境。脚本不会生成企业身份、租户、管理员、模型配置或知识库凭据。默认从 `$KBS_SECRETS_DIR`（通常为 `~/.config/kb-suite`）读取：
+[首次部署验收报告](TEST_REPORT_FIRST_INSTALL_20261215.md) 记录了构建、空数据初始化、账号授权与重复启动的验证结果。对象存储默认使用已核验的 SeaweedFS 4.57 多架构镜像摘要；如使用自己的镜像仓，在首次运行前设置 `KBS_S3_IMAGE` 指向相同版本。
+
+### 全新服务器
+
+1. 确保当前用户能使用 Docker，进入本目录运行 `./kbsuite.sh`。首次按提示填入容器可访问的 OpenAI 兼容接口地址 `KBS_LLM_BASE_URL` 和密钥 `KBS_LLM_API_KEY`。无人值守可预先设置这两个环境变量，或写入配置目录下的 `secrets.env`（每行一个 `变量名=值`）。不要把密钥写入仓库或命令行参数。
+2. 默认聊天模型为 `qwen-plus`，向量模型为 `text-embedding-v4`。若接口提供不同模型，在首次启动前设置 `DA_KB_CHAT_MODEL`（同时用于企业助手初始模板）、`DA_MODEL_NAME`、`LF_MODEL_NAME`、`WEKNORA_CHAT_MODEL`；向量模型用 `DA_KB_EMBED_MODEL`、`WEKNORA_EMBED_MODEL`。DA 知识管线要求 1024 维；WeKnora 可另设 `WEKNORA_EMBED_DIM`。启动就绪不代表模型推理或向量化已经验证。
+3. 脚本从 `native/compose.yaml` 启动，自动生成服务密钥，配置数据库和 S3 兼容存储，初始化 DA 知识管线与 WeKnora。WeKnora 注册服务账号后关闭注册。OJW 由服务自身初始化。身份中心创建 `admin` 和 `user1`，管理服务创建组织、模型模板、通用助手、直连实例及用户授权。初次生成的两份随机密码分别保存在 `$KBS_SECRETS_DIR/enterprise/enterprise.env` 的 `ADMIN_PASSWORD`、`USER_PASSWORD`；登录后按需修改。用户端与管理台默认只监听本机，端口分别为 15199、15200。
+4. 配置目录默认是 `~/.config/kb-suite`。请将整个目录和数据卷一起备份。启动失败排障后重新运行原命令，已完成的初始化不会重复执行。若发现同名旧卷、已有配置缺失或数据库卷丢失，先恢复与之对应的配置和卷；另起一套平台需同时换用新的 `KBS_SECRETS_DIR`、`KBS_ENTERPRISE_PROJECT`、`KBS_PROJECT` 和端口（`KBS_USER_PORT`、`KBS_MANAGER_PORT`、`KBGW_PORT`、`DA_ENGINE_PORT`、`LF_ENGINE_PORT`），并在后续操作中保持一致。
+
+如果平台部署在远程服务器，可在自己的电脑上执行 `ssh -N -L 15199:127.0.0.1:15199 -L 15200:127.0.0.1:15200 用户名@服务器地址`，保持该终端连接。用浏览器访问 `http://127.0.0.1:15200`，以 `admin` 登录管理台，检查 WorkSwarm 实例；访问 `http://127.0.0.1:15199`，以 `user1` 登录用户端，进入「任务 → 新建任务」检查 Jiuwen、DeepAnalyze 和知识库入口。新建环境的知识库列表为空是正常的。
+
+### 增量升级与回退
+
+内置企业版使用同一份配置目录和两个固定项目名。在部署目录执行 `git pull --ff-only` 后，直接执行 `./kbsuite.sh`。可先运行 `./kbsuite.sh plan`，查看 `Build`（构建镜像）、`Replace`（替换已有容器）和 `Start`（补启动）。预览不写配置、不拉镜像、不切换服务。空机器只显示首装概要；未缓存的 Solution 新提交会保守列出可能受影响的模块，实际执行时取到源码再按目录判断。
+
+| 变更示例 | 自动处理 |
+| --- | --- |
+| 没有变化，或只停了一个服务 | 复用容器和数据卷，补启动，检查就绪状态 |
+| 仅修改 OJW 工作线程数 | 只替换 `ojw-knora`，不重建镜像 |
+| 修改知识网关代码 | 只构建并替换 `kb-gateway`；共享 provider-kit 改动则检查三种适配器 |
+| 修改用户端前端补丁 | 构建并替换 `user-web`；执行端插件或后端补丁改动通常影响共用 execution 镜像的三个服务 |
+| 修改 Solution | 分别检查 DA、LF、平台知识服务和数据库初始化包的目录；Java 共享依赖变化会影响 DA 和 LF |
+
+企业补丁按仓内 BASE 取源码，Solution 每轮解析当前分支提交，Java Core、Runtime 和 OJW 按配置查版本。上游暂不可达且来源未改变时会提示沿用上一成功提交，重新构建仍需相应缓存或网络。外部镜像沿用已记录的 ID；升级第三方镜像应明确更换标签或摘要。首装中断后重跑可复用已完成的镜像组；已初始化的旧内置安装首次建档要使用原有源码、配置和容器，建档后再更新。没有历史记录就不能恢复更早的版本。
+
+`./kbsuite.sh rollback` 切回上一成功版本。构建失败不会切换服务；替换后未就绪会自动尝试恢复，恢复成功后升级命令仍返回非零。中断后再次运行优先恢复，确认成功再执行升级。回退不修改 Git 工作区和当前环境文件；若再次执行无参数命令，仍会按当前源码和设置计算升级。单实例替换时该服务短暂不可用。数据库、对象存储、会话和知识库使用原数据卷；不执行数据库降级、重放首装或还原业务数据。涉及非兼容 schema 变化时要另行备份和迁移。
+
+版本索引在 `$KBS_SECRETS_DIR/enterprise/releases/history.json`，保留当前及上一成功版本。旁边的版本目录含私有运行配置（包括展开后的环境变量）、DA 工具说明和只读挂载副本，按密钥目录保护，不能上传或放入 Git。不要删除仍在使用的版本目录、`kb-suite/installed` 镜像或数据卷。详见[增量部署验收报告](TEST_REPORT_INCREMENTAL_20261215.md)。
+
+### 已有原生部署包
+
+如果配置目录中已有 `enterprise-start.json` 或 `enterprise/deploy/`，则沿用原生部署包与已初始化环境。此模式不会生成或更换身份、租户、模型配置或知识库凭据；原包缺文件时明确报错。所需文件：
 
 - `enterprise/deploy/compose.yaml`、`enterprise/deploy/enterprise.env` 及该原生 Compose 引用的数据库初始化文件、对象存储配置、管理台模板和管理/身份镜像。
 - `secrets.env`、`keys.env`、`gateway.env`、`weknora.env`、`da-platform.env`；如存在也读取 `deploy.env` 和 `onto.env`。均保留在仓库外。
@@ -69,7 +100,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 单实例直连部署的企业版清单共 10 项：`postgres`、`redis`、`minio`（S3 兼容存储）、`identity`、`manager`、`manager-web`、`agentserver`、`gateway`、`web-server`、`user-web`。对应原生 `AGENT_RUNTIME_DEPLOY_MODE=off`，网关直连预启动的单个 AgentServer，不启动独立的 Runtime；当前部署包另设 `SANDBOX_TYPE=off`，未启用沙箱。集成层另启 14 项知识和引擎服务。切换原生多实例或沙箱模式需要额外部署对应服务并配置路由或隔离环境。
 
-脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，默认 240。重复启动复用容器及卷，适于恢复已停止服务；镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
+脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。内置模式还会确认两个入口都能访问身份服务的公钥接口，并在首次安装时通过用户端以 `user1` 登录，验证能获取 WorkSwarm 助手后注销。验证成功后不再使用初始密码做登录检查。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，内置模式默认 600，外部包默认 240。重复启动复用容器及卷，适于恢复已停止服务；外部包的镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
 
 任务栏配置仅查询用户有权访问的“我的专家”目录，同时检查 DA 健康，不等待在线市场。仅在已安装、提供方匹配且健康时显示 DeepAnalyze；每次按当前用户重新授权，不共享安装状态。
 
@@ -77,7 +108,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 参见 [RC2 测试报告](TEST_REPORT_RC2_20261215.md)，了解自动化回归范围、复测命令与待验收场景。
 
-在 knowledge-scaffold 仓根目录运行。需要 Bash、Git、支持 `tarfile` 数据过滤的 Python（3.11.4+）、Node.js 22、npm 和支持命名构建上下文的 Docker Buildx。原生基础镜像提供相容的运行依赖和企业 nginx 配置。
+在 knowledge-scaffold 仓根目录运行。需要 Bash、Git、支持 `tarfile` 数据过滤的 Python（3.11.4+）、Node.js 22、npm 和支持命名构建上下文的 Docker Buildx。`native/Dockerfile` 用公开基础镜像、固定源码和 Swarm 锁文件生成运行依赖及企业 nginx 配置。
 
 企业版候选组合以 JiuwenSwarm 0.2.10 的完整提交号为准。执行镜像和用户 Web 共享同一个 Swarm 归档。七仓之外另锁独立管理面的源码和镜像。
 
@@ -98,19 +129,21 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 Swarm 声明的网关 `2fe2096d0` 缺少管理端下发内容脱敏所需的接口。`patches/agent-gateway/SWARM_BASE` 锁定原始声明，`BASE` 锁定实际使用的企业网关。构建仍检查 Swarm 的全部六项声明、企业网关的协议和执行运行时，以及基础镜像的脱敏函数。企业网关的 Core 开发依赖不替换 Swarm 的运行依赖，升级时须联合回归。
 
-`control-plane.tar` 来自另一份 agent-runtime 提交，构建时校验归档，不安装到执行镜像。管理面仍由外部部署。切换前用实际待部署的三个镜像引用做只读核验，镜像标签相同也必须检查镜像 ID。重新构建管理面后需重新验收并更新 `dependencies/control-plane/images.json`：
+内置首装把 `control-plane.tar` 用于身份中心、管理服务和管理前端；执行端只从 `agent-runtime.tar` 取 foundation 和 management。首装前缺少企业镜像或本地构建标记不匹配时，脚本自动构建。四个服务镜像带有源码、补丁、插件和构建输入摘要及组件名。新建容器后逐项核对七个应用服务的实际镜像 ID。内置安装按上面的增量流程切换镜像。
+
+外部部署包沿用 `dependencies/control-plane/images.json` 的管理镜像 ID 锁。切换前可独立核验，重新发布外部管理面后需重新验收并更新镜像锁：
 
 ```bash
 python kb-suite/deploy/compose/swarm/enterprise/verify_control_plane.py --manager "$MANAGER_IMAGE" --identity "$IDENTITY_IMAGE" --manager-web "$MANAGER_WEB_IMAGE"
 ```
 
-**日常开发**：在 `kb-suite/deploy/compose` 下运行 `./kbsuite.sh build-enterprise`，生成 `workswarm-enterprise/execution:local` 和 `workswarm-enterprise/user-web:local`。可通过 `ENTERPRISE_TAG` 指定其他标签。该命令只构建，按下方步骤在企业 Compose 中更换镜像。无参数启动会复用已有容器；新构建镜像需要在部署配置中选择对应标签并重建相关服务。
+**日常开发**：在 `kb-suite/deploy/compose` 下运行 `./kbsuite.sh build-enterprise`，生成 `workswarm-enterprise/` 下的 `management`、`manager-web`、`execution` 和 `user-web` 四个服务镜像及两个基础镜像（默认 `:local`）。可通过 `ENTERPRISE_TAG` 指定其他标签。该命令只构建，按下方步骤在企业 Compose 中更换镜像。内置安装日常更新直接运行无参数命令；外部包按部署配置选择镜像和重建服务。
 
 `prepare_sources.sh` 从远程或 Git 缓存按完整提交号导出；镜像仓可用 `SWARM_URL`、`AGENT_CORE_URL`、`AGENT_GATEWAY_URL`、`AGENT_RUNTIME_URL`、`AGENT_PROTOCOL_URL`、`AGENT_MEMORY_URL`、`COMPUTER_USE_URL` 指定，`KBS_SOURCE_CACHE` 指定缓存。分支只用于寻找提交。提交缺失、归档提交号错误、Swarm 依赖声明不一致或补丁失败都会停止构建。
 
 仅接受 `git archive --format=tar` 输出的未压缩源码包。每包及其展开内容分别不超过 512 MiB，单个文件不超过 64 MiB，最多 50,000 个条目。解包前校验提交号、相对路径和条目类型，仅允许目录与普通文件。
 
-以下是分步构建方式：
+以下是用于排查构建问题的分步命令；日常首装直接运行 `./kbsuite.sh`。
 
 ```bash
 set -eu
@@ -119,9 +152,17 @@ build_root="$(mktemp -d)"
 archives="$build_root/sources"
 WEB_CHECKOUT="$build_root/web"
 bash "$integration/prepare_sources.sh" "$archives"
+for stage in management manager-web execution-base user-web-base; do
+  input_label="$(python -B "$integration/enterprise_images.py" "${stage%-base}")"
+  docker buildx build --load -f "$integration/native/Dockerfile" --target "$stage" \
+    --label "$input_label" --label "org.workswarm.enterprise.role=$stage" \
+    --build-context "enterprise-sources=$archives" -t "workswarm-enterprise/$stage:local" "$integration"
+done
 python "$integration/build_frontend.py" --archives "$archives" --checkout "$WEB_CHECKOUT"
 web_dist="$WEB_CHECKOUT/jiuwenswarm/channels/web/frontend/dist"
+input_label="$(python -B "$integration/enterprise_images.py" user-web)"
 docker buildx build --load -f "$integration/Dockerfile.user-web" \
+  --label "$input_label" --label org.workswarm.enterprise.role=user-web \
   --build-context "frontend-dist=$web_dist" -t workswarm-enterprise/user-web:local "$integration"
 ```
 
@@ -129,7 +170,7 @@ docker buildx build --load -f "$integration/Dockerfile.user-web" \
 
 打包执行镜像前构建知识库管理页面。插件命名上下文包含 `kb-manager/`。构建和迁移都验证页面入口及其脚本、样式引用。在停止旧服务前，先使用候选镜像执行 `python /opt/enterprise-migrate-plugins.py --check-only`，缺件时重新构建插件。迁移会在各自 profile 下保留旧插件备份；回退时同时恢复镜像及对应插件目录。
 
-执行镜像从固定源码离线重装 E2A，核对模块与安装版本。底座的脱敏实现按版本、模块摘要和跨分片样例验证，变更底座时需复验。启动前自动检查三个管理镜像 ID，启动后再次核对实际容器；任何不匹配均停止后续启动。
+执行镜像从固定源码离线重装 E2A，核对模块与安装版本。底座的脱敏实现按版本、模块摘要和跨分片样例验证，变更底座时需复验。启动前按内置或外部模式检查镜像，启动后再次核对实际容器；任何不匹配均停止后续启动。
 
 ```bash
 (
@@ -137,12 +178,14 @@ docker buildx build --load -f "$integration/Dockerfile.user-web" \
   npm ci
   npm run build
 )
+input_label="$(python -B "$integration/enterprise_images.py" execution)"
 docker buildx build --load -f "$integration/Dockerfile.execution" \
   --build-context "enterprise-sources=$archives" \
   --build-context da-harness=kb-suite/harness/da-harness \
   --build-context lf-harness=kb-suite/harness/lf-harness \
   --build-context application-plugins=kb-suite/swarm-kb-plugin/plugin \
   --build-context swarm-onto-experts=kb-suite/swarm-onto-plugin/experts \
+  --label "$input_label" --label org.workswarm.enterprise.role=execution \
   -t workswarm-enterprise/execution:local "$integration"
 docker buildx build --load -f "$integration/Dockerfile.knowledge" \
   --build-context knowledge-gateway=kb-suite/service/kb-gateway \

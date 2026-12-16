@@ -40,20 +40,23 @@ if [ "${DA_SKIP_DEPS:-0}" != 1 ]; then
   $M -f agent-solution/common/agent-core-ext-java/pom.xml clean install -DskipTests
   $M -f agent-solution/common/agent-runtime-ext-java/pom.xml clean install -DskipTests
 fi
+if [ "${KBS_DEPS_ONLY:-0}" = 1 ]; then exit 0; fi
 $M -f agent-solution/common/agents/deepanalyze-java/pom.xml clean package -DskipTests
 SH
 # Every module targets Java 17, so the JDK 17 Maven image is enough. The memory
 # cap keeps a hungry build from taking the whole (shared) host down.
 # DA_SKIP_DEPS=1 reuses core/runtime/ext already installed in kbs-m2 (same refs).
-docker run --rm -m "${DA_BUILD_MEMORY:-4g}" -e MAVEN_OPTS="${DA_MAVEN_OPTS:--Xmx2g}" \
-  -e DA_SKIP_DEPS="${DA_SKIP_DEPS:-0}" \
-  -v "$WORK:/build" -v kbs-m2:/root/.m2 maven:3.9-eclipse-temurin-17 bash /build/build.sh
+mount_work="$(docker_host_path "$WORK")"
+MSYS_NO_PATHCONV=1 docker run --rm -m "${DA_BUILD_MEMORY:-4g}" -e MAVEN_OPTS="${DA_MAVEN_OPTS:--Xmx2g}" \
+  -e DA_SKIP_DEPS="${DA_SKIP_DEPS:-0}" -e KBS_DEPS_ONLY="${KBS_DEPS_ONLY:-0}" \
+  -v "$mount_work:/build" -v kbs-m2:/root/.m2 maven:3.9-eclipse-temurin-17 bash /build/build.sh
 
+if [ "${KBS_DEPS_ONLY:-0}" = 1 ]; then exit 0; fi
 DA_DIR="$WORK/agent-solution/common/agents/deepanalyze-java"
-docker build --build-arg PIP_INDEX_URL=https://repo.huaweicloud.com/repository/pypi/simple \
+image_build --build-arg PIP_INDEX_URL=https://repo.huaweicloud.com/repository/pypi/simple \
   --build-arg JRE_IMAGE="${DA_JRE_IMAGE:-eclipse-temurin:21-jre-jammy}" \
   --label "kb-suite.da-baseline=core:$core runtime:$runtime solution:$solution" \
-  -t "kb-suite/deepanalyze-java:$solution" -t "kb-suite/deepanalyze-java:${DA_IMAGE_TAG:-current}" \
+  -t "kb-suite/deepanalyze-java:${KBS_BUILD_TAG:-$solution}" -t "kb-suite/deepanalyze-java:${DA_IMAGE_TAG:-current}" \
   -f "$HERE/Dockerfile" "$DA_DIR"
 # the engine keeps no copy of the tool specs: its build takes them from the platform code next to it
-python3 "$HERE/make_kb_spec.py" "$DA_DIR/DeepAnalyze/openapi" "$HERE/build/knowledge-service.json"
+"${PYTHON:-python3}" "$HERE/make_kb_spec.py" "$DA_DIR/DeepAnalyze/openapi" "${KBS_DA_SPEC_OUT:-$HERE/build/knowledge-service.json}"

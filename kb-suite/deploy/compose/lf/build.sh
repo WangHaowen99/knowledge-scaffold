@@ -34,10 +34,11 @@ $M -N -f agent-solution/pom.xml install
 $M -f agent-solution/common/agents/loop-forest/pom.xml install -DskipTests
 $M -f lf-service/pom.xml package
 SH
-docker run --rm -m "${LF_BUILD_MEMORY:-3g}" -e MAVEN_OPTS="${LF_MAVEN_OPTS:--Xmx1536m}" \
-  -v "$WORK:/build" -v kbs-m2:/root/.m2 maven:3.9-eclipse-temurin-17 bash /build/build.sh
+mount_work="$(docker_host_path "$WORK")"
+MSYS_NO_PATHCONV=1 docker run --rm -m "${LF_BUILD_MEMORY:-3g}" -e MAVEN_OPTS="${LF_MAVEN_OPTS:--Xmx1536m}" \
+  -v "$mount_work:/build" -v kbs-m2:/root/.m2 maven:3.9-eclipse-temurin-17 bash /build/build.sh
 
-docker build --build-arg JRE_IMAGE="${LF_JRE_IMAGE:-eclipse-temurin:17-jre}" \
+image_build --build-arg JRE_IMAGE="${LF_JRE_IMAGE:-eclipse-temurin:17-jre}" \
   --label "kb-suite.lf-baseline=solution:$solution" \
-  -t "kb-suite/loop-forest:$solution" -t kb-suite/loop-forest:current \
+  -t "kb-suite/loop-forest:${KBS_BUILD_TAG:-$solution}" -t kb-suite/loop-forest:"${KBS_BUILD_TAG:-current}" \
   -f "$HERE/Dockerfile" "$WORK/lf-service/target"

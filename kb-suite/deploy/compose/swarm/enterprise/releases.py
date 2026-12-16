@@ -1,0 +1,470 @@
+"""Private version history for the built-in two-project Compose deployment."""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+
+import build_plan
+import enterprise_images as images
+import first_install
+from enterprise_cli import run
+
+
+@contextmanager
+def exclusive(directory):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / "deploy.lock").open("a+b") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("Another enterprise deployment is in progress") from exc
+        yield
+
+
+def save(path, obj):
+    tmp = path.with_suffix("." + secrets.token_hex(6))
+    first_install.private_write(tmp, json.dumps(obj, indent=2, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def inventory(docker, projects):
+    """Inspect the two projects in bulk, including previously stopped containers."""
+    ids = []
+    for project in projects:
+        result = run(docker, "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project,
+                     "--filter", "label=com.docker.compose.oneoff=False", capture=True)
+        ids.extend(result.stdout.decode().split())
+    if not ids:
+        return {}
+    fmt = '{{index .Config.Labels "com.docker.compose.service"}} {{.Image}} {{.State.Status}}'
+    rows = run(docker, "inspect", "--format", fmt, *ids, capture=True).stdout.decode().splitlines()
+    found = {}
+    for row in rows:
+        name, image, status = row.split()
+        if name in found:
+            raise ValueError(f"Multiple containers found for {name}")
+        found[name] = (image, status)
+    return found
+
+
+def image_ids(docker, names):
+    refs = sorted(set(names))
+    if not refs:
+        return {}
+    result = run(docker, "image", "inspect", "--format", "{{.Id}}", "--", *refs, capture=True, check=False)
+    if result.returncode:
+        if len(refs) == 1:
+            return {}
+        mid = len(refs) // 2
+        return image_ids(docker, refs[:mid]) | image_ids(docker, refs[mid:])
+    return dict(zip(refs, result.stdout.decode().splitlines(), strict=True))
+
+
+def signature(service):
+    mounts = {}
+    for mount in service.get("volumes", []):
+        if mount["type"] == "bind" and mount["target"] != "/app/config/knowledge-service.json":
+            source = Path(mount["source"])
+            mounts[mount["target"]] = [(file.relative_to(source).as_posix(), hashlib.sha256(file.read_bytes()).hexdigest())
+                                       for file in images.input_files(source)]
+    return build_plan.digest([service, mounts])
+
+
+def volumes(config, names):
+    result = {}
+    for name in names:
+        for mount in config["services"][name].get("volumes", []):
+            if mount["type"] == "volume":
+                result[f"{name}:{mount['target']}"] = config["volumes"][mount["source"]]["name"]
+    return result
+
+
+def changed(old, new, running):
+    targets = set()
+    previous = old.get("config", {})
+    for name, image in new["ids"].items():
+        if name not in running:
+            continue
+        if running[name][0] != image or previous.get(name) != new["config"][name]:
+            targets.add(name)
+    return targets
+
+
+def restore_check(docker, release, names, existing):
+    if release["projects"] != names or not set(release["volumes"].values()) <= existing:
+        raise ValueError("Deployment projects or persistent volumes changed. Restore the matching data first.")
+    expected = set(release["ids"].values())
+    if set(image_ids(docker, expected).values()) != expected:
+        raise ValueError("Missing rollback image. Restore the recorded image IDs before switching versions.")
+
+
+def tag_for(image):
+    return "kb-suite/installed:" + image.removeprefix("sha256:")
+
+
+def pin(docker, ids):
+    tags = {tag_for(image): image for image in ids.values()}
+    available = run(docker, "image", "ls", "kb-suite/installed", "--no-trunc", "--format",
+                    "{{.Repository}}:{{.Tag}} {{.ID}}", capture=True)
+    present = dict(line.split() for line in available.stdout.decode().splitlines())
+    for tag, image in tags.items():
+        if present.get(tag) != image:
+            run(docker, "image", "tag", image, tag)
+
+
+def copy_mounts(directory, name, service, spec):
+    for index, mount in enumerate(service.get("volumes", [])):
+        if mount["type"] != "bind":
+            continue
+        if not mount.get("read_only"):
+            raise ValueError(f"Cannot snapshot writable bind mount for {name}")
+        source = spec if mount["target"] == "/app/config/knowledge-service.json" else Path(mount["source"])
+        dest = directory / f"{name}-{index}" / source.name
+        dest.parent.mkdir(mode=0o700, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, dest, dirs_exist_ok=True)
+        else:
+            shutil.copy2(source, dest)
+        mount["source"] = dest.as_posix()
+
+
+def snapshot(directory, configs, groups, release, spec):
+    """Keep private runtime files separate from the non-secret version index."""
+    for index, (config, names) in enumerate(zip(configs, groups, strict=True)):
+        config["services"] = {name: config["services"][name] for name in names}
+        for name, item in config["services"].items():
+            item["image"] = tag_for(release["ids"][name])
+            item["pull_policy"] = "never"
+            item.pop("profiles", None)
+            copy_mounts(directory, name, item, spec)
+        save(directory / f"project{index}.json", config)
+    if spec.exists() and not (directory / "knowledge-service.json").exists():
+        shutil.copy2(spec, directory / "knowledge-service.json")
+
+
+def release_commands(api, root, release):
+    directory = root / release["version"]
+    if directory.parent != root or directory.is_symlink():
+        raise ValueError("Invalid deployment directory")
+    cli = api.compose_command()
+    return [cli + ["-p", name, "-f", api.required(directory / f"project{index}.json")]
+            for index, name in enumerate(release["projects"])]
+
+
+def verify(api, release):
+    found = inventory(api.docker_path(), release["projects"])
+    failed = [name for name, image in release["ids"].items() if found.get(name) != (image, "running")]
+    if failed:
+        raise ValueError("Unexpected container version or state: " + ", ".join(failed))
+
+
+def update_group(command, names, targets, timeout):
+    selected = [name for name in names if name in targets]
+    if selected:
+        run(*command, "up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", str(timeout), *selected)
+
+
+def activate(api, root, release, targets):
+    app, kb = release_commands(api, root, release)
+    platform = api.read_project(app, api.PLATFORM)
+    knowledge = api.read_project(kb, api.KNOWLEDGE)
+    api.check_networks(platform, knowledge)
+    timeout = api.start_timeout(True)
+    for command, names in ((app, api.PLATFORM[:6]), (kb, api.STORES), (kb, api.ENGINES), (app, api.PLATFORM[6:])):
+        update_group(command, names, targets, timeout)
+        api.run_up(command, names, timeout)
+    api.check_ports(app, platform, timeout)
+    api.check_http(platform, timeout, True)
+    verify(api, release)
+
+
+def switch(api, root, current, candidate, targets):
+    """Record the recovery intent before the first replacement, commit only after readiness."""
+    index = root / "history.json"
+    pending = root / "pending.json"
+    save(pending, {"from": current["version"], "to": candidate["version"], "targets": sorted(targets)})
+    try:
+        activate(api, root, candidate, targets)
+        save(index, {"current": candidate, "previous": current})
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+        api.LOG.error("Switch failed; restoring %s", current["version"])
+        activate(api, root, current, targets)
+        pending.unlink()
+        raise ValueError("Switch failed; previous release restored and verified") from exc
+    pending.unlink()
+
+
+def role_of(image):
+    repository, _, tag = image.rpartition(":")
+    if repository.startswith("workswarm-enterprise/"):
+        return repository.split("/")[-1]
+    if repository.startswith("kb-suite/") and tag in ("current", "dev"):
+        return repository.split("/")[-1]
+    return None
+
+
+def describe(api, configs, refs):
+    record = {"version": datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S-") + secrets.token_hex(4),
+              "projects": [project["name"] for project in configs], "refs": refs,
+              "inputs": build_plan.inputs(refs), "config": {}, "volumes": {}, "images": {}, "ids": {}}
+    for project, names in zip(configs, (api.PLATFORM, api.KNOWLEDGE), strict=True):
+        record["volumes"].update(volumes(project, names))
+        for name in names:
+            item = project["services"][name]
+            record["config"][name] = signature(item)
+            record["images"][name] = item["image"]
+    return record
+
+
+def select(current, candidate, local, spec):
+    targets = set()
+    for name, image in candidate["images"].items():
+        role = role_of(image)
+        if current.get("images", {}).get(name) == image:
+            candidate["ids"][name] = current["ids"][name]
+            if role and current["inputs"].get(role) != candidate["inputs"][role]:
+                targets.add(role)
+        elif image in local:
+            candidate["ids"][name] = local[image]
+        elif role:
+            targets.add(role)
+    if not spec.is_file():
+        if role_of(candidate["images"]["da-engine"]) != "deepanalyze-java":
+            raise ValueError("Missing DA tool specification for a custom DA image")
+        targets.add("deepanalyze-java")
+    return targets
+
+
+def report(log, current, candidate, targets, running):
+    replace = changed(current, candidate, running)
+    replace.update(name for name, ref in candidate["images"].items() if role_of(ref) in targets and name in running)
+    resume = [name for name in candidate["images"] if name not in replace and running.get(name, (None, ""))[1] != "running"]
+    log.info("Current: %s", current.get("version", "first installation"))
+    for label, group in (("Build", targets), ("Replace", replace), ("Start", resume)):
+        log.info("%s: %s", label, ", ".join(sorted(group)) or "none")
+    if not (replace or targets or resume):
+        log.info("No changes. Checking existing services only.")
+
+
+def materialize(api, candidate, targets, directory, spec):
+    docker = api.docker_path()
+    tag = "deploy-" + candidate["version"]
+    if not targets and not (directory.parent / "history.json").exists():
+        api.check_storage(8)
+    if targets:
+        heavy = targets.intersection(build_plan.TREES)
+        api.check_storage(30 if heavy else 18 if targets.intersection(build_plan.GROUPS["build-enterprise"]) else 3)
+        output = directory / "knowledge-service.json"
+        build_plan.build(targets, candidate["refs"], tag, output)
+        if "deepanalyze-java" in targets:
+            spec = output
+    names = {}
+    for name, image in candidate["images"].items():
+        if role_of(image) in targets:
+            names[name] = image.rsplit(":", 1)[0] + ":" + tag
+        elif name not in candidate["ids"]:
+            run(docker, "pull", image)
+            names[name] = image
+    ids = image_ids(docker, names.values())
+    for name, ref in names.items():
+        if ref not in ids:
+            raise ValueError(f"Candidate image is missing: {name}")
+        candidate["ids"][name] = ids[ref]
+    for name, role in images.ROLES.items():
+        if role in targets and not qualified(docker, candidate["ids"][name], role, candidate["inputs"][role]):
+            raise ValueError(f"Image inputs changed during the build: {role}")
+    pin(docker, candidate["ids"])
+    return spec
+
+
+def first_start(api, settings, commands, directory, release, spec):
+    # Bootstrap needs live env files: WeKnora writes its service key during this step.
+    staged = []
+    for index, (command, group) in enumerate(zip(commands, (api.PLATFORM, api.KNOWLEDGE), strict=True)):
+        services = {name: {"image": tag_for(release["ids"][name]), "pull_policy": "never"} for name in group}
+        if "da-engine" in services:
+            local = directory / "knowledge-service.json"
+            if spec != local:
+                shutil.copy2(spec, local)
+            services["da-engine"]["volumes"] = [{"type": "bind", "source": local.as_posix(),
+                                                "target": "/app/config/knowledge-service.json", "read_only": True}]
+        overlay = directory / f"initial{index}.json"
+        save(overlay, {"services": services})
+        staged.append(command + ["-f", str(overlay)])
+    api.start(*staged, settings=settings, selected=release["ids"])
+    verify(api, release)
+    return [api.read_project(cmd, names) for cmd, names in zip(commands, (api.PLATFORM, api.KNOWLEDGE), strict=True)]
+
+
+def recover(api, root, history, action, existing):
+    current = history["current"]
+    pending = root / "pending.json"
+    if pending.exists():
+        interrupted = load(pending)
+        if action == "plan":
+            api.LOG.warning("Interrupted deployment. Next run will recover %s", current["version"])
+            return True
+        if current["version"] == interrupted["from"]:
+            api.LOG.warning("Recovering interrupted deployment: %s", current["version"])
+            pin(api.docker_path(), current["ids"])
+            activate(api, root, current, set(interrupted["targets"]))
+        pending.unlink()
+        return True
+    if action != "rollback":
+        return False
+    previous = history.get("previous")
+    if not previous:
+        raise ValueError("No previous successful deployment to restore")
+    restore_check(api.docker_path(), previous, current["projects"], existing)
+    pin(api.docker_path(), current["ids"] | {"previous:" + k: v for k, v in previous["ids"].items()})
+    targets = changed(current, previous, inventory(api.docker_path(), current["projects"]))
+    switch(api, root, current, previous, targets)
+    api.LOG.info("Restored and verified %s", previous["version"])
+    return True
+
+
+def deploy(api, settings, action):
+    root = settings / "enterprise/releases"
+    if action == "plan":
+        if not (root.parent / "prepared").is_file() and not (root / "history.json").exists():
+            api.LOG.info("First installation: prepare configuration, build missing images and start %d services. "
+                         "Preview only; no credentials or files created.", len(api.PLATFORM + api.KNOWLEDGE))
+            return
+        execute(api, settings, root, action)
+        return
+    if action == "rollback" and not (root / "history.json").is_file():
+        raise ValueError("No recorded enterprise deployment")
+    with exclusive(root):
+        execute(api, settings, root, action)
+
+
+def execute(api, settings, root, action):
+    history = load(root / "history.json")
+    current = history.get("current", {})
+    docker = api.docker_path()
+    existing = set(run(docker, "volume", "ls", "--format", "{{.Name}}", capture=True).stdout.decode().splitlines())
+    if current:
+        names = [os.getenv("KBS_ENTERPRISE_PROJECT", "jiuwenswarm-enterprise"), os.getenv("KBS_PROJECT", "kb-suite")]
+        restore_check(docker, current, names, existing)
+        if recover(api, root, history, action, existing):
+            return
+    elif action == "rollback":
+        raise ValueError("No successful release to restore")
+    markers = ("prepared", "projects.json", "manager.ready", "dap.ready", "weknora.ready", "access.ready")
+    if current and not all((root.parent / marker).is_file() for marker in markers):
+        raise ValueError("Incomplete enterprise state. Restore the original configuration directory.")
+    first_install.prepare(settings)
+    commands = api.projects(settings)
+    groups = (api.PLATFORM, api.KNOWLEDGE)
+    configs = [api.read_project(command, names) for command, names in zip(commands, groups, strict=True)]
+    api.check_networks(*configs)
+    first_install.verify_installation(settings, *configs, existing)
+    refs = build_plan.sources(current.get("refs", {}), action == "plan", api.LOG)
+    candidate = describe(api, configs, refs)
+    if current and current["volumes"] != candidate["volumes"]:
+        raise ValueError("Persistent volume mapping changed; use a reviewed data migration")
+    running = inventory(docker, candidate["projects"])
+    staged = load(root / "initial.json") if not current else {}
+    if staged:
+        resume_install(api, settings, root, action, commands, staged, candidate)
+        return
+    if not current and (root.parent / "access.ready").exists():
+        adopt(api, root, configs, candidate, running, existing, action)
+        return
+    spec = root / current["version"] / "knowledge-service.json" if current else api.DA_SPEC
+    lookup = {image for name, image in candidate["images"].items() if current.get("images", {}).get(name) != image}
+    local = image_ids(docker, lookup)
+    targets = select(current, candidate, local, spec)
+    if not current:
+        for role in build_plan.GROUPS["build-enterprise"]:
+            ref = next(candidate["images"][name] for name, kind in images.ROLES.items() if kind == role)
+            if ref not in local or not qualified(docker, ref, role, candidate["inputs"][role]):
+                targets.add(role)
+    report(api.LOG, current, candidate, targets, running)
+    if action != "plan":
+        apply(api, settings, root, current, candidate, targets, commands, configs, running, spec)
+
+
+def qualified(docker, ref, role, fingerprint):
+    fmt = '{{index .Config.Labels "org.workswarm.enterprise.inputs"}} {{index .Config.Labels "org.workswarm.enterprise.role"}}'
+    result = run(docker, "image", "inspect", "--format", fmt, "--", ref, capture=True, check=False)
+    return not result.returncode and result.stdout.decode().strip() == fingerprint + " " + role
+
+
+def apply(api, settings, root, current, candidate, targets, commands, configs, running, spec):
+    if current and not targets and candidate["config"] == current["config"]:
+        pin(api.docker_path(), current["ids"])
+        activate(api, root, current, changed(current, current, running))
+        api.LOG.info("WorkSwarm ready: %s", current["version"])
+        return
+    directory = root / candidate["version"]
+    directory.mkdir(mode=0o700)
+    spec = materialize(api, candidate, targets, directory, spec)
+    if not current:
+        if spec != directory / "knowledge-service.json":
+            shutil.copy2(spec, directory / "knowledge-service.json")
+        save(root / "initial.json", candidate)
+        finish_install(api, settings, root, commands, candidate)
+        return
+    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), candidate, spec)
+    switch(api, root, current, candidate, changed(current, candidate, running))
+    api.LOG.info("WorkSwarm ready: %s", candidate["version"])
+
+
+def finish_install(api, settings, root, commands, candidate):
+    directory = root / candidate["version"]
+    spec = directory / "knowledge-service.json"
+    configs = first_start(api, settings, commands, directory, candidate, spec)
+    for group, config in zip((api.PLATFORM, api.KNOWLEDGE), configs, strict=True):
+        for name in group:
+            candidate["config"][name] = signature(config["services"][name])
+    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), candidate, spec)
+    save(root / "history.json", {"current": candidate})
+    (root / "initial.json").unlink(missing_ok=True)
+    api.LOG.info("WorkSwarm ready: %s", candidate["version"])
+
+
+def resume_install(api, settings, root, action, commands, staged, candidate):
+    if any(staged[key] != candidate[key] for key in ("projects", "volumes", "images")):
+        raise ValueError("Resume first installation using the original projects, volumes and image references")
+    api.LOG.info("Resume first installation using staged images: %s", staged["version"])
+    if action == "plan":
+        return
+    pin(api.docker_path(), staged["ids"])
+    finish_install(api, settings, root, commands, staged)
+    if staged["inputs"] != candidate["inputs"]:
+        api.LOG.warning("Source changes since initial build: run kbsuite.sh again for the upgrade.")
+
+
+def adopt(api, root, configs, record, running, existing, action):
+    """Enroll an older built-in installation without guessing which containers to replace."""
+    if not set(record["images"]) <= running.keys() or not api.DA_SPEC.is_file():
+        raise ValueError("Restore all original enterprise containers and DA specification before adopting the installation")
+    record["ids"] = {name: running[name][0] for name in record["images"]}
+    restore_check(api.docker_path(), record, record["projects"], existing)
+    api.LOG.warning("Existing installation without history: verify and record its current images first. "
+                    "Use the original checkout and configuration for this one-time baseline.")
+    if action == "plan":
+        return
+    directory = root / record["version"]
+    directory.mkdir(mode=0o700)
+    pin(api.docker_path(), record["ids"])
+    snapshot(directory, configs, (api.PLATFORM, api.KNOWLEDGE), record, api.DA_SPEC)
+    activate(api, root, record, set())
+    save(root / "history.json", {"current": record})
+    api.LOG.info("Existing release verified: %s", record["version"])

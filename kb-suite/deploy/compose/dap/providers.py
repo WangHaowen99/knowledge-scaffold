@@ -22,13 +22,14 @@ class MissingSettings(RuntimeError):
     pass
 
 
-def provider_sql() -> str:
-    base = os.environ.get("KBS_LLM_BASE_URL", "").rstrip("/")
-    key = os.environ.get("KBS_LLM_API_KEY", "")
+def provider_sql(env=None) -> str:
+    env = os.environ if env is None else env
+    base = env.get("KBS_LLM_BASE_URL", "").rstrip("/")
+    key = env.get("KBS_LLM_API_KEY", "")
     if not base or not key:
         raise MissingSettings("KBS_LLM_BASE_URL and KBS_LLM_API_KEY must be set")
-    chat = os.environ.get("DA_KB_CHAT_MODEL", "qwen-plus")
-    embed = os.environ.get("DA_KB_EMBED_MODEL", "text-embedding-v4")
+    chat = env.get("DA_KB_CHAT_MODEL", "qwen-plus")
+    embed = env.get("DA_KB_EMBED_MODEL", "text-embedding-v4")
     value = {
         "providers": [
             {"id": "main-llm", "name": "main-llm", "type": "openai-compatible", "endpoint": base, "apiKey": key,
