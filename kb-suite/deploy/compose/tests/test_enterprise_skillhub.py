@@ -1,4 +1,7 @@
+import hashlib
+from io import BytesIO
 import sys
+import tarfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -84,6 +87,33 @@ def test_reject_unverified_archive_before_extraction(tmp_path, monkeypatch):
     archive.write_bytes(b'invalid')
     monkeypatch.setenv('KBS_SKILLHUB_ARCHIVE', str(archive))
     with pytest.raises(ValueError, match='checksum'):
+        skillhub.source(tmp_path)
+    assert list(tmp_path.iterdir()) == [archive]
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('compressed', 'download limit'), ('expanded', 'extraction limit'),
+    ('revision', 'revision'), ('link', 'Unsupported source archive entry'),
+])
+def test_rejected_source_never_populates_cache(tmp_path, monkeypatch, case, reason):
+    archive = tmp_path / 'source.tar.gz'
+    revision = '0' * 40 if case == 'revision' else skillhub.REVISION
+    with tarfile.open(archive, 'w:gz', pax_headers={'comment': revision}) as bundle:
+        entry = tarfile.TarInfo(f'skillhub-{revision}/docker/Dockerfile.skillhub-backend')
+        entry.size = 1024
+        bundle.addfile(entry, BytesIO(bytes(entry.size)))
+        if case == 'link':
+            link = tarfile.TarInfo(f'skillhub-{revision}/link')
+            link.type = tarfile.SYMTYPE
+            link.linkname = 'docker'
+            bundle.addfile(link)
+    monkeypatch.setenv('KBS_SKILLHUB_ARCHIVE', str(archive))
+    monkeypatch.setattr(skillhub, 'SHA256', hashlib.sha256(archive.read_bytes()).hexdigest())
+    if case == 'compressed':
+        monkeypatch.setattr(skillhub, 'MAX_DOWNLOAD_BYTES', archive.stat().st_size - 1)
+    elif case == 'expanded':
+        monkeypatch.setattr(skillhub, 'MAX_TAR_BYTES', 1024)
+    with pytest.raises(ValueError, match=reason):
         skillhub.source(tmp_path)
     assert list(tmp_path.iterdir()) == [archive]
 

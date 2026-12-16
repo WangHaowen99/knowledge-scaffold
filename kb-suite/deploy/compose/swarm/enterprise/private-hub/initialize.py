@@ -1,7 +1,6 @@
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import subprocess
 import sys
 
 import certifi
@@ -48,5 +47,5 @@ if __name__ == '__main__':
     os.setgroups([])
     os.setgid(19991)
     os.setuid(1000)
-    subprocess.run([sys.executable, '/opt/skillhub/compose-credentials.py', 'prepare-builtin',
-                    '--key', '/signing/compose.key', '--ciphertext', '/bundle/compose.enc'], check=True)
+    from compose_credentials import main as prepare_credentials
+    prepare_credentials()

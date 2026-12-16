@@ -1,13 +1,15 @@
+import gzip
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import re
-import shutil
 import tarfile
 import tempfile
 from urllib.request import urlopen
 
 from enterprise_cli import run
+from pinned_sources import checked_members
 import releases
 
 
@@ -17,6 +19,8 @@ SHA256 = '5ee5f305bc67d7230a04c87d9dea90eaa0347592b20556ac71315c0279db3081'
 SERVICES = ('hub-init', 'hub-credentials', 'hub-mysql', 'hub-redis', 'hub-objects',
             'hub-backend', 'hub-edge', 'hub-frontend')
 VOLUMES = ('database', 'objects', 'signing', 'bundle', 'tls', 'trust')
+MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
+MAX_TAR_BYTES = 32 * 1024 * 1024
 
 
 def select_port(current, *, first_install=False):
@@ -31,24 +35,32 @@ def select_port(current, *, first_install=False):
     return port
 
 
+def read_archive():
+    archive = os.getenv('KBS_SKILLHUB_ARCHIVE')
+    url = f'https://codeload.github.com/openJiuwen-ai/skillhub/tar.gz/{REVISION}'
+    with (Path(archive).open('rb') if archive else urlopen(url, timeout=120)) as stream:
+        compressed = stream.read(MAX_DOWNLOAD_BYTES + 1)
+    if len(compressed) > MAX_DOWNLOAD_BYTES:
+        raise ValueError('SkillHub archive exceeds download limit')
+    if hashlib.sha256(compressed).hexdigest() != SHA256:
+        raise ValueError('Unexpected SkillHub archive checksum')
+    with gzip.GzipFile(fileobj=BytesIO(compressed), mode='rb') as stream:
+        content = stream.read(MAX_TAR_BYTES + 1)
+    if len(content) > MAX_TAR_BYTES:
+        raise ValueError('SkillHub archive exceeds extraction limit')
+    return content
+
+
 def source(directory):
     target = directory / ('skillhub-' + REVISION)
     if (target / 'docker/Dockerfile.skillhub-backend').is_file():
         return target
-    archive = os.getenv('KBS_SKILLHUB_ARCHIVE')
     with tempfile.TemporaryDirectory(dir=directory) as scratch:
-        path = Path(scratch) / 'source.tar.gz'
-        if archive:
-            path = Path(archive)
-        else:
-            url = f'https://codeload.github.com/openJiuwen-ai/skillhub/tar.gz/{REVISION}'
-            with urlopen(url, timeout=120) as response, path.open('xb') as output:
-                shutil.copyfileobj(response, output)
-        with path.open('rb') as stream:
-            if hashlib.file_digest(stream, 'sha256').hexdigest() != SHA256:
-                raise ValueError('Unexpected SkillHub archive checksum')
-        with tarfile.open(path, 'r:gz') as bundle:
-            bundle.extractall(scratch, filter='data')
+        with tarfile.TarFile(fileobj=BytesIO(read_archive()), mode='r') as bundle:
+            if bundle.pax_headers.get('comment') != REVISION:
+                raise ValueError('Unexpected SkillHub archive revision')
+            members = checked_members(bundle)
+            bundle.extractall(scratch, members=members, filter='data')
         (Path(scratch) / target.name).rename(target)
     return target
 
@@ -76,7 +88,8 @@ def stack(api, directory, project, port, origin):
                     HUB_MANAGER_ORIGIN=origin,
                     HUB_BACKEND_IMAGE=os.getenv('KBS_SKILLHUB_BACKEND_IMAGE', 'skillhub-marketplace:' + REVISION),
                     HUB_FRONTEND_IMAGE=os.getenv('KBS_SKILLHUB_FRONTEND_IMAGE', 'skillhub-gallery:' + REVISION))
-    if storage := os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE'):
+    storage = os.getenv('KBS_SKILLHUB_STORAGE_IMAGE') or os.getenv('KBS_S3_IMAGE')
+    if storage:
         settings['HUB_STORAGE_IMAGE'] = storage
     return command, settings
 

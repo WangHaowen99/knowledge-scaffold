@@ -185,7 +185,8 @@ def activate(api, root, release, targets):
     platform = api.read_project(app, api.PLATFORM)
     knowledge = api.read_project(kb, api.KNOWLEDGE)
     api.check_networks(platform, knowledge)
-    if port := release.get("skillhub_port"):
+    port = release.get("skillhub_port")
+    if port:
         api.skillhub.prepare(api, root.parent / "skillhub", platform, port)
     timeout = api.start_timeout(True)
     for command, names in ((app, api.PLATFORM[:6]), (kb, api.STORES), (kb, api.ENGINES), (app, api.PLATFORM[6:])):
@@ -311,7 +312,8 @@ def first_start(api, settings, commands, directory, release, spec):
         overlay = directory / f"initial{index}.json"
         save(overlay, {"services": services})
         staged.append(command + ["-f", str(overlay)])
-    if port := release.get("skillhub_port"):
+    port = release.get("skillhub_port")
+    if port:
         api.skillhub.prepare(api, settings / "enterprise/skillhub", api.read_project(staged[0], api.PLATFORM), port)
     api.start(*staged, settings=settings, selected=release["ids"])
     verify(api, release)
@@ -349,7 +351,8 @@ def deploy(api, settings, action):
     root = settings / "enterprise/releases"
     if action == "plan":
         if not (root.parent / "prepared").is_file() and not (root / "history.json").exists():
-            if port := api.skillhub.select_port(None, first_install=True):
+            port = api.skillhub.select_port(None, first_install=True)
+            if port:
                 api.LOG.info("Private SkillHub: separate project on loopback port %s (preview only)", port)
             api.LOG.info("First installation: prepare configuration, build missing images and start %d services. "
                          "Preview only; no credentials or files created.", len(api.PLATFORM + api.KNOWLEDGE))

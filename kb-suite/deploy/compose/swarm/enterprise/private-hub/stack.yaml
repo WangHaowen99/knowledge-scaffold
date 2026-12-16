@@ -17,8 +17,10 @@ services:
     network_mode: none
     user: '0:0'
     entrypoint: [python, /adapter/initialize.py]
+    command: [prepare-builtin, --key, /signing/compose.key, --ciphertext, /bundle/compose.enc]
     volumes:
       - ./initialize.py:/adapter/initialize.py:ro
+      - ${HUB_SOURCE}/docker/compose_credentials.py:/adapter/compose_credentials.py:ro
       - signing:/signing
       - bundle:/bundle
       - tls:/tls
