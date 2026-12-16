@@ -127,6 +127,12 @@ Wait for the subagent to complete and return the full structured report.
 python3 .claude/scripts/research_checker.py check
 ```
 
+检查前先读取报告「目标与资料一致性」。出现冲突或待确认时，先按 Step 6 的草稿方式
+登记 `kind=goal` 问题，再把脚本生成的真实问题 ID 写回表格；保留每份冲突资料及依据。
+核对所有报告的一致性表合计覆盖 `source_extract.py --sources` 的原资料清单，不得漏列或自行忽略资料。
+目标问题只能由用户回答，不适用默认处理、策略代答或 `assume`。未回答时暂停后续提取，
+允许继续修正资料分析报告；回答后重新运行本步骤。
+
 检查计数自洽、ID 唯一与稳定、引用字段是否真实、来源位置能否定位；通过后写验收
 回执 `.ontology-state/research-review.json`，对象提取的阶段前置只认这份回执。
 
@@ -187,7 +193,7 @@ commit 前置 hook 会再跑一次同一检查；未通过时提交会被阻止�
    **资料和建模目标对不上、或目标太笼统**（比如目标说补货单，资料讲的是盘点）时，在 `questions` 里加一个目标问题，
    不要用 AskUserQuestion 问（自主构建时那会被策略代答）：
    `{"kind": "goal", "title": "资料讲的是…，和目标里的…对不上，以哪个为准？", "background": "一句依据",
-   "suggested_goal": "按资料改写的一句目标（必写：用户选它，项目目标就改成这句）"}`。选项由脚本生成；用户回答了改写或自己改了目标才改项目目标，没回答之前按原目标建模。
+   "suggested_goal": "按资料改写的一句目标（用户选择才生效）"}`。选项由脚本生成；用户回答了改写或自己改了目标才改项目目标，没回答之前暂停后续建模，不得自行忽略或吸收冲突资料。
 3. 落盘：
 
    ```bash

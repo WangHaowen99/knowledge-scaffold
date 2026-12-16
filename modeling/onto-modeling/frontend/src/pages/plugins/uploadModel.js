@@ -54,7 +54,14 @@ export const uploadTitle = (u) => (u?.name ? `${u.name} ${u.version || ''}`.trim
 
 const PENDING = ['checking', 'passed', 'failed', 'held'];
 export const isPending = (u) => PENDING.includes(u?.state);
-export const isPublishable = (u) => !!u && ['passed', 'held', 'installed'].includes(u.state) && !(u.summary?.fail > 0);
+export function isPublishable(u) {
+  if (!u) return false;
+  if (['passed', 'held', 'installed'].includes(u.state) && !(u.summary?.fail > 0)) return true;
+  // 只开放受控接管入口；服务端归档后完整重查，名字检查的其他失败仍会阻止发布。
+  const failures = (u.checks || []).filter((item) => item.result === 'fail');
+  return u.state === 'failed' && !!u.private_conflict && u.scope !== 'private'
+    && failures.length > 0 && failures.every((item) => item.id === 'names');
+}
 
 /** 上传列表一行的状态：chip 文案与色调（清单、校验和的结果在静态检查里逐项列出，行上不再单标） */
 export function uploadStatus(u) {
@@ -66,6 +73,7 @@ export function uploadStatus(u) {
     case 'failed': return { tone: 'red', icon: 'x', text: `${fail} 项失败` };
     case 'published': return { tone: 'teal', icon: 'check', text: '已发布' };
     case 'installed': return { tone: 'teal', icon: 'check', text: '已安装' };
+    case 'removed': return { tone: 'gray', text: '已清理或转公开' };
     case 'rejected': return { tone: 'gray', icon: 'undo', text: '已退回' };
     default: return { tone: 'gray', text: u?.state || '' };
   }
@@ -158,6 +166,7 @@ export function installBlock(u) {
     case 'checking': return '检查完成后才能安装';
     case 'failed': return `${u.summary?.fail || 0} 项失败，不能安装`;
     case 'installed': return '已安装';
+    case 'removed': return '私有安装已失效，请查看插件目录或重新上传';
     case 'published': return '已由管理员发布';
     case 'rejected': return '已退回';
     default: return '这个上传现在不能安装。';
@@ -191,6 +200,7 @@ export function publishBody(form) {
     channel: form.channel,
     rollout: { by: form.by, percent: form.percent, ...(targets.length ? { targets } : {}) },
     auto_breaker: !!form.autoBreaker,
+    ...(form.takeoverRevision ? { takeover_revision: form.takeoverRevision } : {}),
   };
 }
 

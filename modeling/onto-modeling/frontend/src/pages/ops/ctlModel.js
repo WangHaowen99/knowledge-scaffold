@@ -105,7 +105,7 @@ export function nameOf(names, username) {
 // ---------- 健康（O-13、O-14） ----------
 export const DEP_LABEL = {
   model_gateway: '模型网关', auth_server: 'auth-server', sandbox_gateway: '沙箱网关', connector_gateway: '连接器网关',
-  disk: '磁盘', git: 'git', assembly: '装配目录',
+  disk: '磁盘', git: 'git', assembly: '装配目录', auth_ops: '运维角色',
 };
 const DEP_STATUS = {
   ready: { label: '就绪', tone: 'blue', icon: 'check' },

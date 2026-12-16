@@ -53,14 +53,34 @@
 .sd-canvas:has(.sd-flow.min) .studio-three-minimap-panel{bottom:70px}
 
 /* ---- Studio 表格 ---- */
+.app.stt-shell{min-width:0;min-height:0}
 .stt{display:grid;grid-template-columns:minmax(0,1fr) 640px;gap:16px;height:100%;min-height:0}
 .stt-l{display:flex;flex-direction:column;min-height:0}
 .stt-l .tw{flex:1;min-height:0;overflow:auto}
 .stt-row{cursor:pointer}
 .stt-row.sel td{background:var(--b50)!important}
 .stt-r{display:flex;flex-direction:column;min-height:0}
+.stt-l,.stt-r,.stt-l .tw{min-width:0}
+.stt-l .stt-table-wrap{min-width:700px}
+.stt-l .stt-table-wrap.stt-rules{min-width:850px}
+.stt-table{table-layout:fixed}
+.stt-table th:nth-child(2),.stt-table td:nth-child(2){min-width:168px}
+.stt-name{display:flex;align-items:center;gap:4px;min-width:0}
+.stt-name>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stt-name .stt-lk{flex:none}
+.stt-filters{flex-wrap:wrap}
+.stt-filters .seg{max-width:100%;overflow-x:auto}
+.stt-filters .inp{min-width:160px}
+.stt-r .stt-editor-head{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding-bottom:12px}
+.stt-editor-title{display:flex;align-items:center;gap:8px;min-width:0}
+.stt-editor-title>h3{flex:1;min-width:0;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stt-editor-title>.d,.stt-editor-title>.chip{flex:none}
+.stt-editor-key{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stt-editor-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+@media(max-width:1560px){.stt{grid-template-columns:minmax(0,1fr) minmax(0,460px)}}
+@media(max-width:1100px){.stt{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(260px,1fr) minmax(300px,1fr)}}
 .stt-r .bd{flex:1;min-height:0;overflow:auto;padding:14px 18px}
-.stt-bar{display:flex;align-items:center;gap:8px;white-space:nowrap;padding:8px 18px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px;color:var(--ink3)}
+.stt-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 18px;background:var(--panel2);border-bottom:1px solid var(--line);font-size:12px;color:var(--ink3)}
 .stt-ed td{padding:6px 8px!important}
 .stt-ed .cell{height:28px;width:100%;white-space:nowrap;overflow:hidden;border:1px solid var(--line);border-radius:7px;display:flex;align-items:center;padding:0 7px;font-size:12px;background:#fff;outline:none;color:var(--ink)}
 .stt-ed input.cell:focus{border-color:var(--blue3);box-shadow:0 0 0 3px rgba(59,130,246,.12)}

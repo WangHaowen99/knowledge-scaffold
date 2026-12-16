@@ -270,8 +270,19 @@ export function PublishCard({ upload, rollout, busy, error, onPublish, onPromote
     );
   }
   const problem = rolloutProblem(form);
+  const conflict = upload.private_conflict;
   return (
     <Card title={title} icon="upload">
+      {conflict ? (
+        <Note tone="amber">
+          同名私有包已占用。接管会归档其全部旧版本，仅发布当前上传；项目或历史仍引用时会被拒绝。
+          <label className="row mt8">
+            <input type="checkbox" checked={form.takeoverRevision === conflict.revision}
+              onChange={(event) => set({ takeoverRevision: event.target.checked ? conflict.revision : '' })} />
+            我确认接管此名称并归档旧私有版本
+          </label>
+        </Note>
+      ) : null}
       <Field label="通道">
         <div className="col" style={{ gap: 8 }}>
           {CHANNELS.map(([k, sym, desc]) => (
@@ -301,7 +312,9 @@ export function PublishCard({ upload, rollout, busy, error, onPublish, onPromote
       </div>
       {error || problem ? <Note tone={error ? 'red' : 'amber'} className="mt12">{error || problem}</Note> : null}
       <div className="row mt12">
-        <Button kind="primary" icon="upload" disabled={busy || !!problem} onClick={() => onPublish(form, upload)}>发布到 {form.channel}</Button>
+        <Button kind="primary" icon="upload"
+          disabled={busy || !!problem || (!!conflict && form.takeoverRevision !== conflict.revision)}
+          onClick={() => onPublish(form, upload)}>发布到 {form.channel}</Button>
         <span className="sp" />
         <Button kind="ghost" disabled={busy} onClick={() => { setForm(defaultPublishForm()); onHold(upload); }}>暂不发布</Button>
       </div>

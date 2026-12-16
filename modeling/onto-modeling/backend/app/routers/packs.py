@@ -482,7 +482,15 @@ async def get_upload(upload_id: str, request: Request):
     """PL-15：上传详情与静态检查。"""
     deps.require_role(request, "admin")
     with _errors():
-        return _upload_view(_uploads().get(upload_id), full=True)
+        from ..services.packs import lifecycle
+
+        store = _uploads()
+        record = store.get(upload_id)
+        result = _upload_view(record, full=True)
+        private = await asyncio.to_thread(lifecycle.snapshot, store.repository, record.get("name") or "")
+        if private and private["owner"] != record["uploaded_by"]:
+            result["private_conflict"] = private
+        return result
 
 
 @router.get("/api/v1/admin/packs/uploads/{upload_id}/report")
@@ -504,7 +512,8 @@ async def publish_upload(upload_id: str, request: Request):
     rollout = body.get("rollout") if isinstance(body.get("rollout"), dict) else {}
     with _errors():
         record = await asyncio.to_thread(_uploads().publish, upload_id, channel=channel, rollout=rollout,
-                                         by=deps.actor(request), auto_breaker=bool(body.get("auto_breaker")))
+                                         by=deps.actor(request), auto_breaker=bool(body.get("auto_breaker")),
+                                         takeover_revision=str(body.get("takeover_revision") or ""))
     _audit(request, "pack.publish", {"name": record["name"], "version": record["version"], "channel": channel})
     from ..services.packs import extensions
 
@@ -544,7 +553,53 @@ async def reject_upload(upload_id: str, request: Request):
     return _upload_view(record)
 
 
+@router.get("/api/v1/admin/packs/private-packs")
+async def list_admin_private_packs(request: Request):
+    from ..services.packs import lifecycle
+
+    deps.require_role(request, "admin")
+    with _errors():
+        items = await asyncio.to_thread(lifecycle.list_private, deps.workspaces.packs.repository)
+    return {"items": items}
+
+
+@router.post("/api/v1/admin/packs/private-packs/{name}/remove")
+async def remove_admin_private_pack(name: str, request: Request):
+    from ..services.packs import lifecycle
+
+    deps.require_role(request, "admin")
+    body = await deps.json_body(request)
+    revision = str(body.get("revision") or "")
+    with _errors():
+        result = await asyncio.to_thread(lifecycle.cleanup, deps.workspaces.packs.repository, name,
+                                         revision, by=deps.actor(request), administrator=True)
+    _audit(request, "pack.private_admin_remove", {"name": name, "owner": result["owner"], "revision": revision})
+    return result
+
+
 # ---- 自己的插件包（登录即可，ADR-0079、ADR-0080）：只看得到自己的上传，装好后只有自己能启用 ----
+
+
+@router.get("/api/v1/me/private-packs")
+async def list_private_packs(request: Request):
+    from ..services.packs import lifecycle
+
+    with _errors():
+        items = await asyncio.to_thread(lifecycle.list_private, deps.workspaces.packs.repository,
+                                        owner=deps.actor(request))
+    return {"items": items}
+
+
+@router.post("/api/v1/me/private-packs/{name}/remove")
+async def remove_private_pack(name: str, request: Request):
+    from ..services.packs import lifecycle
+
+    body = await deps.json_body(request)
+    with _errors():
+        result = await asyncio.to_thread(lifecycle.cleanup, deps.workspaces.packs.repository, name,
+                                         str(body.get("revision") or ""), by=deps.actor(request))
+    _audit(request, "pack.private_remove", {"name": name})
+    return result
 
 
 def _own_upload(store: UploadStore, upload_id: str, request: Request) -> dict:

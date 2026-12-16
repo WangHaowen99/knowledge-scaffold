@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from .. import config
+from .auth_capabilities import probe_ops
 
 router = APIRouter(tags=["health"])
 
@@ -131,6 +132,7 @@ def _probe_assembly():
 
 register_check("model_gateway", "配置检查", _probe_model_gateway)
 register_check("auth_server", "GET /jwks.json", _probe_auth_server, critical=True)
+register_check("auth_ops", "Auth 角色能力与运维账号", probe_ops)
 register_check("sandbox_gateway", "GET /v1/status", _probe_sandbox)
 register_check("connector_gateway", "GET /health", _probe_connector_gateway)
 register_check("disk", "数据目录可用空间", _probe_disk, critical=True)

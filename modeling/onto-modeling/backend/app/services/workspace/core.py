@@ -204,7 +204,11 @@ class WorkspaceCore:
         root = self.workspaces_dir / project_id
         root.mkdir(parents=True)
 
-        self._mount_assets(root, packs)
+        from ..packs import lifecycle
+
+        with lifecycle.transaction(self.packs.repository):
+            selected = [pack for pack in packs if self.packs.repository.visible(pack, owner)] if packs else packs
+            self._mount_assets(root, selected)
         self._copy_resource_template(root)
         self._write_gitignore(root)
         # 初始化知识包目录，并写入占位 index，便于前端直接浏览完整结构。

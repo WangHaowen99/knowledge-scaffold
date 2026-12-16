@@ -87,9 +87,16 @@ export default function CreatePage() {
   const [buildMode, setBuildMode] = useState('L2');
   const [schemaMode, setSchemaMode] = useState('free');
   const [busy, setBusy] = useState(false);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const [inheritOptions, setInheritOptions] = useState([]);
   const [inheritance, setInheritance] = useState(null);
   const chk = useNameCheck(api, name);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     api.packs({ category: 'industry,system,capability' }).then((r) => {
@@ -136,6 +143,7 @@ export default function CreatePage() {
   const uploading = files.some((f) => f.progress != null && f.progress < 100);
 
   const create = async () => {
+    if (submittingRef.current || uploading) return;
     if (!name.trim()) { setStep(1); setNameTouched(true); toast('请输入项目名称', 'alert'); return; }
     if (!goal.trim()) { setStep(1); toast('请写一句话目标', 'alert'); return; }
     if (deterministicMissingCodegen) {
@@ -144,30 +152,36 @@ export default function CreatePage() {
       return;
     }
     if (inheritance && !inheritance.source) { setStep(2); toast('请选择已通知的公共版本', 'alert'); return; }
+    submittingRef.current = true;
     setBusy(true);
+    let meta;
     try {
       const finalName = conflict && chk.conflict?.candidates?.[0] ? chk.conflict.candidates[0] : name;
-      const meta = inheritance
+      meta = inheritance
         ? await api.createDependencyProject({ ...createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode }), option: inheritance.option,
           source: inheritance.source, settings: { mode: inheritance.mode }, engine, build_mode: buildMode,
           materials: files.filter((f) => f.upload).map((f) => ({ upload_id: f.upload.upload_id, purpose: f.purpose || 'auto' })) })
         : await api.createProject(createBody({ name: finalName, goal, starts, files, industries, systems, caps, engine, buildMode, schemaMode }));
-      toast(`项目已创建：${meta.name}`, 'check');
-      if (meta.inheritance_init) {
-        try {
-          await api.sendCommand(meta.id, { command: meta.inheritance_init.command, args: {},
-            origin: { page: 'create', label: '初始化本体继承', pack: meta.inheritance_init.pack } });
-        } catch (error) {
-          toast('项目已创建，初始化核对未启动，可在场景本体页重试。', 'alert');
-        }
-      }
-      setTimeout(() => navigate(pagePath(meta.landing_page || 'wb-materials', meta.id)), 600);
     } catch (e) {
+      submittingRef.current = false;
+      if (!mountedRef.current) return;
+      setBusy(false);
       if (e.code?.startsWith('project_name')) setStep(1);
       toast(errorText(e), 'alert');
-    } finally {
-      setBusy(false);
+      return;
     }
+    // 创建已经成功：后续初始化或路由处理不能重新放开建项入口。
+    if (!mountedRef.current) return;
+    toast(`项目已创建：${meta.name}`, 'check');
+    if (meta.inheritance_init) {
+      try {
+        await api.sendCommand(meta.id, { command: meta.inheritance_init.command, args: {},
+          origin: { page: 'create', label: '初始化本体继承', pack: meta.inheritance_init.pack } });
+      } catch (error) {
+        if (mountedRef.current) toast('项目已创建，初始化核对未启动，可在场景本体页重试。', 'alert');
+      }
+    }
+    if (mountedRef.current) navigate(pagePath(meta.landing_page || 'wb-materials', meta.id));
   };
 
   const nameHint = !chk || (chk.reason === 'empty' && !nameTouched) ? null : chk.reason === 'empty'
@@ -408,7 +422,7 @@ export default function CreatePage() {
               <Button kind="primary" after={<Icon name="arrow" size={14} />} onClick={() => setStep((s) => s + 1)}>下一步</Button>
             ) : (
               <Button kind={buildMode === 'L4' ? 'l4' : 'primary'} icon={buildMode === 'L4' ? 'rocket' : 'play'} disabled={busy || uploading} onClick={create}>
-                {conflict ? '改名并创建' : '创建并开始建模'}
+                {busy ? '正在创建并进入项目…' : conflict ? '改名并创建' : '创建并开始建模'}
               </Button>
             )}
           </div>

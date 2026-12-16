@@ -44,7 +44,9 @@ RESEARCH_DIR = Path('research')
 # 2：业务项清单新增「分类」列、候选段拆成四段（ADR-0012）。
 # 3：原始文档抽取、锚点核验与新增 ID 人工确认；旧基线不再免检。
 # 4：候选清单逐项对应唯一详细小节，旧的通过回执须重新核验。
-CHECKER_VERSION = 4
+# 5：目标与资料一致性声明、目标决定门禁。
+# 6：一致性声明覆盖实际资料清单，新增资料使旧回执失效。
+CHECKER_VERSION = 6
 UNVERIFIABLE = 'unverifiable'
 
 NONE = 'none'
@@ -132,6 +134,13 @@ def load_review(root: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def material_paths(root: Path) -> list[str]:
+    """与资料分析入口共用清单，不把文本副本、索引和系统记录重复算作资料。"""
+    import source_extract
+
+    return sorted(item['material'] for item in source_extract.sources(root))
+
+
 def write_review(root: Path, status: str, inputs: dict, errors: list, manual_pending: list, evidence=None) -> dict:
     data = {
         'status': status,
@@ -141,11 +150,24 @@ def write_review(root: Path, status: str, inputs: dict, errors: list, manual_pen
         'errors': errors,
         'manual_pending': manual_pending,
         'source_evidence': evidence or {},
+        'goal_revision': goal_revision(root),
+        'materials': material_paths(root),
     }
     path = root / REVIEW_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     return data
+
+
+def goal_revision(root: Path) -> str:
+    import blueprint
+
+    try:
+        questions = (blueprint.load(root) or {}).get('questions') or []
+        goals = [item for item in questions if item.get('kind') == 'goal']
+    except (OSError, ValueError, AttributeError, TypeError):
+        return 'invalid'
+    return content_revision(json.dumps(goals, ensure_ascii=False, sort_keys=True).encode('utf-8'))
 
 
 def load_inventory(root: Path) -> dict:
@@ -194,6 +216,8 @@ def _result(status: str, reason: str, reports: list[str], review: dict | None = 
 
 def review_status(root: Path) -> dict:
     """报告的验收状态。回执与当前输入不符时一律退回 pending。"""
+    import blueprint
+
     reports = report_paths(root)
     if not reports:
         return _result(NONE, REASON_NO_REPORT, reports)
@@ -203,6 +227,10 @@ def review_status(root: Path) -> dict:
         return _result(PENDING, REASON_NO_RECEIPT, reports)
     if review.get('checker_version') != CHECKER_VERSION:
         return _result(PENDING, REASON_CHECKER_UPGRADED, reports, review)
+    if review.get('goal_revision') != goal_revision(root):
+        return _result(PENDING, REASON_INPUTS_CHANGED, reports, review)
+    if review.get('materials') != material_paths(root):
+        return _result(PENDING, REASON_INPUTS_CHANGED, reports, review)
 
     inputs = review.get('inputs')
     if not isinstance(inputs, dict) or not inputs:
@@ -219,14 +247,16 @@ def review_status(root: Path) -> dict:
         return _result(review['status'], REASON_OK, reports, review)
     if review.get('status') != PASSED:
         return _result(PENDING, REASON_NO_RECEIPT, reports, review)
-    if review.get('manual_pending'):
+    if review.get('manual_pending') or blueprint.goal_pending(root):
         return _result(PENDING, REASON_MANUAL_PENDING, reports, review)
     return _result(PASSED, REASON_OK, reports, review)
 
 
 def accepted(root: Path) -> bool:
     """阶段放行的唯一依据：报告存在且回执有效通过。"""
-    return review_status(root)['status'] == PASSED
+    import blueprint
+
+    return review_status(root)['status'] == PASSED and not blueprint.goal_pending(root)
 
 
 HINTS = {

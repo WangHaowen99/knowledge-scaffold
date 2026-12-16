@@ -595,7 +595,13 @@ def compute(root: Path, flow: dict, hits: dict[str, bool], *, project_id: str | 
             item["state"] = "ready" if upstream in ("confirmed", "stale") else "not_ready"
         if changed and persist:
             save(root, stored)
+    from ..packs import contracts
+
+    flow_module = contracts.default().load('flow_state')
     for node_id, item in result.items():
+        if item['state'] not in ('running', 'pending_confirm', 'skipped') and flow_module.goal_blocks_node(
+                flow, node_id, root):
+            item.update(state='blocked', blocked_reason='goal_question_pending')
         item["display_state"] = display(item["state"], item["flags"])
     return result
 

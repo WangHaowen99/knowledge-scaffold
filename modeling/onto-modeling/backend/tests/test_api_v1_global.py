@@ -141,6 +141,29 @@ def _h(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
+@pytest.mark.parametrize("engine", ["claude", "jiuwen"])
+def test_admin_model_probe_and_key_clear(client, monkeypatch, engine):
+    from app.services import model_connection
+
+    model_settings.save("", "synthetic-claude-key", "synthetic-model")
+    model_settings.save_jiuwen("", "synthetic-jiuwen-key", "synthetic-model")
+    test_url = f"/api/v1/admin/settings/model/{engine}/test"
+    key_url = f"/api/v1/admin/settings/model/{engine}/key"
+    calls = []
+    monkeypatch.setattr(model_connection, "probe", lambda name, draft: calls.append((name, draft)) or {"ok": True})
+    for token in ("user-token", "ops-token"):
+        assert client.post(test_url, headers=_h(token), json={}).status_code == 403
+        assert client.delete(key_url, headers=_h(token)).status_code == 403
+    before = model_settings.load()
+    assert client.post(test_url, headers=_h("admin-token"), json={"model": "draft"}).json()["ok"]
+    assert model_settings.load() == before and calls[0][0] == engine
+    response = client.delete(key_url, headers=_h("admin-token"))
+    assert response.status_code == 200
+    assert response.json()["api_key_set"] is False and response.json()["configured"] is False
+    other = "jiuwen" if engine == "claude" else "claude"
+    assert client.get("/api/v1/admin/settings/model", headers=_h("admin-token")).json()["engines"][other]["api_key_set"]
+
+
 def test_hub_download_accepts_query_token_but_keeps_other_routes_protected(client, manager):
     project_id = manager.create_project("synthetic download", owner=USER)["id"]
     path = f"/api/v1/projects/{project_id}/hub/releases/synthetic-missing/download"

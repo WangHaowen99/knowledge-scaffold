@@ -1,6 +1,6 @@
 // 系统设置 · 模型接入（SY-01～SY-04，C-06 的安装状态已在 SY-01 里）：每个引擎一张卡、默认引擎、个人 Key 策略。
 // 填模型名时按推荐表（SY-08）带出上下文窗口和最大输出；自动压缩阈值只校验 50–95，由服务端推算（B2 第 9 条）。
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../../app/context.js';
 import { toast } from '../../app/toast.jsx';
 import { errorText } from '../../api/errors.js';
@@ -39,6 +39,10 @@ function EngineCard({ id, e, onSaved, onGo, className }) {
   const [busy, setBusy] = useState(false);
   const [filled, setFilled] = useState(false);
   const [override, setOverride] = useState(false);
+  const [testResult, setTestResult] = useState(null);
+  const testGeneration = useRef(0);
+  useEffect(() => { testGeneration.current += 1; setTestResult(null); }, [f, e]);
+  useEffect(() => () => { testGeneration.current += 1; }, []);
   useEffect(() => { setF(engineForm(e)); setTried(false); setFilled(false); }, [e]);
   const preset = usePresetMatch(f.model, e.model || '', (p) => {
     setF((x) => ({ ...x, window: String(p.window), max_output: String(p.max_output) }));
@@ -70,6 +74,30 @@ function EngineCard({ id, e, onSaved, onGo, className }) {
   };
 
   const hint = (k, text) => (problems[k] ? <FieldErr>{problems[k]}</FieldErr> : text);
+  const testConnection = async () => {
+    if (!f.api_key.trim() && f.base_url.trim() !== (e.base_url || '')
+        && !window.confirm('测试将使用已保存或部署配置的密钥连接当前填写的网关，确认继续？')) return;
+    const generation = ++testGeneration.current;
+    setTestResult(null);
+    setBusy(true);
+    try {
+      const result = await api.testAdminModelSettings(id, {
+        base_url: f.base_url.trim(), api_key: f.api_key.trim(), model: f.model.trim(),
+      });
+      if (generation === testGeneration.current) setTestResult(result);
+    } catch (err) {
+      if (generation === testGeneration.current) setTestResult({ ok: false, message: errorText(err) });
+    } finally { setBusy(false); }
+  };
+  const clearKey = async () => {
+    if (!window.confirm(`确认清除${e.label}已保存的管理员密钥？部署配置和个人密钥不受影响；当前表单未保存的修改将被丢弃。`)) return;
+    setBusy(true);
+    try {
+      onSaved(id, await api.clearAdminModelKey(id));
+      toast('已清除管理员密钥；如有部署配置，将按既有规则回落', 'check');
+    } catch (err) { toast(errorText(err), 'alert'); }
+    finally { setBusy(false); }
+  };
   const ctxFields = (
     <div className="grid3">
       <Field label="上下文窗口" hint={hint('window', null)}>
@@ -94,7 +122,11 @@ function EngineCard({ id, e, onSaved, onGo, className }) {
       <Inp mono value={f.base_url} error={!!problems.base_url} placeholder="https://gateway.example.com/…" onChange={set('base_url')} />
     </Field>
   );
-  const saveBtn = <Button kind="primary" disabled={busy || !body || !e.installed} onClick={save}>保存</Button>;
+  const saveBtn = <>
+    {e.api_key_set ? <Button disabled={busy} onClick={clearKey}>清除密钥</Button> : null}
+    <Button disabled={busy || !e.installed} onClick={testConnection}>{busy ? '处理中…' : '测试连接'}</Button>
+    <Button kind="primary" disabled={busy || !body || !e.installed} onClick={save}>保存</Button>
+  </>;
   const summary = contextSummary(e, f, preset);
 
   return (
@@ -112,6 +144,7 @@ function EngineCard({ id, e, onSaved, onGo, className }) {
     >
       <div className={cx('pl-eng', !e.installed && 'off')}>
         <div className="pl-engb">
+          {testResult ? <div role="status" className="sm mb12">{testResult.ok ? '✓ ' : '⚠ '}{testResult.message}{testResult.latency_ms != null ? ` · ${testResult.latency_ms}ms` : ''}</div> : null}
           {stable ? (
             <>
               <div className="grid2">{urlField}{keyField}</div>
