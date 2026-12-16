@@ -172,4 +172,4 @@ async def overview(backend: Backend, principal: Principal, kb_id: str, *, folder
                 folder = entries.setdefault(path, {"path": path, "file_types": {}, **_stats()})
                 _include_folder(folder, doc)
                 path = path.rpartition("/")[0]
-    return {"items": [entries[p] for p in sorted(entries)], "stats": stats}, downloadable
+    return {"items": [folder for _, folder in sorted(entries.items())], "stats": stats}, downloadable

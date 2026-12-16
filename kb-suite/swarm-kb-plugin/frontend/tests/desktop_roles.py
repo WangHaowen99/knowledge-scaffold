@@ -6,11 +6,13 @@ Run python3 -B tests/desktop_roles.py /path/to/dist with Playwright and Chromium
 import logging
 import sys
 from pathlib import Path
+from unittest import TestCase
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-logger = logging.getLogger(__name__)
+logger = logging.Logger("desktop_roles", logging.INFO)
+check = TestCase()
 DIST = Path(sys.argv[1]).resolve()
 ACTIONS = ["read", "download", "upload", "update", "delete", "config"]
 FEATURES = ["kbs.write", "folders", "folders.delete", "ingest.file", "uploads", "ingest.text",
@@ -84,7 +86,7 @@ class Desktop:
                                     "actor_id": "operator_a", "actions": selection["actions"]})
             return {"result": {"recorded": True}}
         if method == "kbs.update":
-            assert set(params) == {"kb_id", "name", "description"}
+            check.assertEqual(set(params), {"kb_id", "name", "description"})
             self.kb.update(name=params["name"], description=params["description"])
         responses = {
             "backends.list": {"items": [{**BACKEND, "features": FEATURES, "healthy": True,
@@ -109,7 +111,9 @@ class Desktop:
     def button(self, name):
         return self.page.get_by_role("button", name=name, exact=True)
 
-    def open(self, actions, *, owner=False, link="", backend=BACKEND):
+    def open(self, actions, *, owner=False, link="", backend=None):
+        if backend is None:
+            backend = BACKEND.copy()
         # Changing just the hash would keep the previous account's page mounted.
         self.page.goto("about:blank")
         self.calls.clear()
@@ -138,7 +142,7 @@ class Desktop:
         dialog.get_by_role("radio").first.check()
         self.button("确认共享").click()
         expect(dialog.get_by_text("operator_b")).to_be_visible()
-        assert self.shares[0]["version"] == 2
+        check.assertEqual(self.shares[0]["version"], 2)
         self.button("更换角色").click()
         dialog.get_by_role("radio").nth(1).check()
         self.button("保存更改").click()
@@ -160,10 +164,11 @@ class Desktop:
         self.button("确认共享").click()
         expect(dialog.get_by_role("table")).to_contain_text("组织全员")
         sent = [data for method, data in self.calls if method == "shares.change"]
-        assert [(s["subject_type"], s["subject_id"], s["role_id"], s["version"], s["remove"]) for s in sent] == [
+        actual = [(s["subject_type"], s["subject_id"], s["role_id"], s["version"], s["remove"]) for s in sent]
+        check.assertEqual(actual, [
             ("user", "operator_b", "view", 2, False), ("user", "operator_b", "add", 1, False),
             ("user", "operator_b", "add", 1, True), ("group", "review", "view", 2, False),
-            ("all", "all", "view", 2, False)]
+            ("all", "all", "view", 2, False)])
         self.button("新增共享").click()
         self.conflict = True
         self.policy["enabled"] = False
@@ -180,8 +185,8 @@ class Desktop:
         dialog.locator("input").first.fill("合成库")
         dialog.get_by_role("button", name="创建", exact=True).click()
         expect(dialog).to_have_count(0)
-        assert ("kbs.create", {"backend": "dap", "space_id": "dap_space", "name": "合成库",
-                               "description": ""}) in self.calls
+        expected = {"backend": "dap", "space_id": "dap_space", "name": "合成库", "description": ""}
+        check.assertIn(("kbs.create", expected), self.calls)
         logger.info("PASS owner shares, role limits, conflict refresh, explicit creation space")
 
     def snapshots(self):
@@ -213,9 +218,10 @@ class Desktop:
             self.button("选择文件").click()
         chooser.value.set_files({"name": "new.txt", "mimeType": "text/plain", "buffer": b"demo"})
         expect(self.page.locator(".upload-tray")).to_contain_text("已上传")
-        assert [name for name, _ in self.calls if name.startswith("upload.")] == [
-            "upload.begin", "upload.part", "upload.complete"]
-        assert not [name for name, _ in self.calls if name.startswith(("docs.", "folders.", "search", "jobs."))]
+        uploads = [name for name, _ in self.calls if name.startswith("upload.")]
+        check.assertEqual(uploads, ["upload.begin", "upload.part", "upload.complete"])
+        forbidden = ("docs.", "folders.", "search", "jobs.")
+        check.assertEqual([name for name, _ in self.calls if name.startswith(forbidden)], [])
         logger.info("PASS upload-only page, file transfer and old document link")
 
         self.open(["config"])
@@ -225,7 +231,7 @@ class Desktop:
         self.page.locator(".settings-body input").first.fill("示例新名称")
         self.button("保存").click()
         expect(self.page.locator(".main-title")).to_contain_text("示例新名称")
-        assert {name for name, _ in self.calls} == {"backends.list", "kbs.list", "kbs.get", "kbs.update"}
+        check.assertEqual({name for name, _ in self.calls}, {"backends.list", "kbs.list", "kbs.get", "kbs.update"})
         logger.info("PASS config-only rename, no delete or document requests")
 
     def documents(self):
@@ -235,14 +241,14 @@ class Desktop:
         expect(self.page.get_by_title("删除", exact=True)).to_have_count(0)
         self.page.get_by_title("重新解析", exact=True).click()
         expect(self.page.get_by_role("status")).to_contain_text("已重新排队")
-        assert ("docs.reprocess", {"doc_id": DOC["id"]}) in self.calls
+        check.assertIn(("docs.reprocess", {"doc_id": DOC["id"]}), self.calls)
         self.open(["read", "delete"])
         self.page.locator(".doc-title").first.hover()
         expect(self.page.get_by_title("重新解析", exact=True)).to_have_count(0)
         self.page.get_by_title("删除", exact=True).click()
         self.page.get_by_role("dialog").get_by_role("button", name="删除", exact=True).click()
         expect(self.page.get_by_role("status")).to_contain_text("已删除")
-        assert ("docs.delete", {"doc_id": DOC["id"]}) in self.calls
+        check.assertIn(("docs.delete", {"doc_id": DOC["id"]}), self.calls)
         logger.info("PASS update and delete as separate document operations")
 
         self.doc.update(can_update=False, can_delete=False)
@@ -251,13 +257,13 @@ class Desktop:
         self.page.locator(".doc-card-tools").wait_for()
         for action in ("下载原文件", "删除", "重新解析"):
             expect(self.page.get_by_title(action, exact=True)).to_have_count(0)
-        assert not [name for name, _ in self.calls if name.startswith("docs.file")]
+        check.assertEqual([name for name, _ in self.calls if name.startswith("docs.file")], [])
         self.doc.update(can_download=True)
         self.open(["read"])
         self.page.locator(".doc-title").first.click()
         expect(self.page.get_by_title("下载原文件")).to_be_visible()
         expect(self.page.get_by_text("demo", exact=True)).to_be_visible()
-        assert any(name == "docs.file_range" for name, _ in self.calls)
+        check.assertIn("docs.file_range", [name for name, _ in self.calls])
         self.kb["access"]["actions"] = ["upload"]
         self.kb["stats"] = {}
         self.page.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -279,16 +285,16 @@ class Desktop:
         self.page.locator(".doc-title").first.click()
         self.page.get_by_title("下载原文件").click()
         self.page.wait_for_function("window.saved === true", timeout=12000)
-        assert self.page.evaluate("window.savedParts") == [size * 1024 ** 2 for size in (8, 8, 5)]
+        check.assertEqual(self.page.evaluate("window.savedParts"), [size * 1024 ** 2 for size in (8, 8, 5)])
         logger.info("PASS OJW read-only and segmented download on legacy gateway advertising original files")
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    logger.addHandler(logging.StreamHandler(sys.stdout))
     with sync_playwright() as runtime, runtime.chromium.launch(headless=True) as browser:
         desktop = Desktop(browser.new_page(viewport={"width": 1440, "height": 900}, service_workers="block"))
         desktop.sharing()
         desktop.snapshots()
         desktop.limited_access()
         desktop.documents()
-        assert not desktop.errors, desktop.errors
+        check.assertEqual(desktop.errors, [])

@@ -155,6 +155,10 @@ def test_knowledge_deployment(settings, names, monkeypatch):
     with pytest.raises(ValueError, match="unqualified image"):
         start.start(app, kb, selected=names)
     assert not any("up" in cmd for cmd in calls)
+    adapter = services[f"{names[0]}-adapter"]
+    for exposure in ({"ports": [{"target": 8080, "published": "8080"}]}, {"network_mode": "host"}):
+        with patch.dict(adapter, exposure), pytest.raises(ValueError, match="private Compose network"):
+            start.check_authorization(platform, knowledge, names)
     services["kb-gateway"]["environment"]["KBGW_AUTHZ_MODE"] = "off"
     with pytest.raises(ValueError, match="Inconsistent"):
         start.check_authorization(platform, knowledge, names)

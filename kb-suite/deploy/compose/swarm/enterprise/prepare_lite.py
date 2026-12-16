@@ -9,8 +9,7 @@ from pathlib import Path
 from enterprise_cli import executable, run
 from normalize_sources import normalize
 from pinned_sources import (
-    DEPENDENCIES, MAX_ARCHIVE_BYTES, PATCHES, SERIES, checked_members, extract_source, validate_dependencies,
-    validate_gateway,
+    DEPENDENCIES, PATCHES, SERIES, checked_members, extract_source, validate_dependencies, validate_gateway,
 )
 from prepare_manager import prepare_manager
 
@@ -19,6 +18,8 @@ LITE_REVISION = "702efc3f1b6ce141fc00359d8a111ea411bf23ca"  # NOSONAR(SEC_HEX_KE
 LITE_DIR = Path("deploy/jiuwenswarm-ee-lite")
 # Only the service functions and their imports. Skip .env.custom and lifecycle scripts.
 LITE_FILES = {"config/env.sh", "lib/services.sh", "lib/process.sh"}
+MAX_LITE_BYTES = 4 * 1024 * 1024
+MAX_SCRIPT_BYTES = 256 * 1024
 
 
 def apply_series(source: Path, patches) -> None:
@@ -32,17 +33,37 @@ def apply_series(source: Path, patches) -> None:
             )
 
 
+def launcher_scripts(bundle: tarfile.TarFile) -> dict[Path, bytes]:
+    if bundle.pax_headers.get("comment") != LITE_REVISION:
+        raise ValueError(f"Expected official Lite tools at {LITE_REVISION}")
+    paths = {(LITE_DIR / name).as_posix(): LITE_DIR / name for name in LITE_FILES}
+    scripts = {}
+    for item in checked_members(bundle):
+        path = paths.get(item.name)
+        if path is None:
+            continue
+        if path in scripts or not item.isfile() or item.size > MAX_SCRIPT_BYTES:
+            raise ValueError("Invalid Lite service library entry")
+        with bundle.extractfile(item) as stream:
+            scripts[path] = stream.read(MAX_SCRIPT_BYTES)
+    if len(scripts) != len(paths):
+        raise ValueError("Invalid Lite service library")
+    return scripts
+
+
 def stage_launcher(archive: Path, dest: Path) -> None:
-    if archive.stat().st_size > MAX_ARCHIVE_BYTES:
-        raise ValueError("Lite archive is too large")
-    with tarfile.open(archive, "r:") as bundle:
-        if bundle.pax_headers.get("comment") != LITE_REVISION:
-            raise ValueError(f"Expected official Lite tools at {LITE_REVISION}")
-        names = {(LITE_DIR / name).as_posix() for name in LITE_FILES}
-        entries = [item for item in checked_members(bundle) if item.name in names and item.isfile()]
-        if len(entries) != len(names) or {item.name for item in entries} != names:
-            raise ValueError("Invalid Lite service library")
-        bundle.extractall(dest, members=entries, filter="data")
+    # Accept plain git archive output only. Check the same file descriptor we parse.
+    with archive.open("rb") as source:
+        if source.seek(0, 2) > MAX_LITE_BYTES:
+            raise ValueError("Lite archive is too large")
+        source.seek(0)
+        with tarfile.TarFile(fileobj=source, mode="r") as bundle:
+            scripts = launcher_scripts(bundle)
+    for path, content in scripts.items():
+        target = dest / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as output:
+            output.write(content)
     apply_series(dest / LITE_DIR, (PATCHES / "lite").glob("*.patch"))
 
 

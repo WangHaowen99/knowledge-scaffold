@@ -38,7 +38,9 @@ async def test_enterprise_openfga_grant_cycle():
             assert response.status_code == status, (path, response.status_code)
             return response.json()
 
-        async def verify(user, action, allowed, org=context):
+        async def verify(user, action, allowed, org=None):
+            if org is None:
+                org = context
             data = {"subject": {"type": "user", "id": user}, "action": {"name": action}, "context": org}
             item = {**data, "resource": resource}
             assert await post("/access/v1/evaluation", item) == {"decision": allowed}

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlunsplit
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
@@ -86,7 +86,9 @@ def registry(names):
     rows = []
     for name, (_, services, label) in PROVIDERS.items():
         if name in names:
-            rows.append({"id": name, "label": label, "base_url": f"http://{services[-1]}:8080",
+            # The bundled adapters listen on the private Compose network only.
+            endpoint = urlunsplit(("http", f"{services[-1]}:8080", "", "", ""))
+            rows.append({"id": name, "label": label, "base_url": endpoint,
                          "credential_env": _adapter_key_env(name), "id_prefix": name + "_",
                          "authz": True, "default": not rows})
     return json.dumps({"backends": rows}, ensure_ascii=False)
@@ -269,7 +271,10 @@ def check_authorization(platform, knowledge, selected):
         raise ValueError("Inconsistent enterprise authorization configuration")
     for name in selected:
         key = gateway.get(_adapter_key_env(name))
-        adapter = services[PROVIDERS[name][1][-1]]["environment"]
+        service = services[PROVIDERS[name][1][-1]]
+        if service.get("ports") or service.get("network_mode") == "host":
+            raise ValueError(f"The {name} adapter must stay on the private Compose network")
+        adapter = service["environment"]
         if not key or key != adapter["DA_KB_ADAPTER_KEY" if name == "dap" else "OJW_ADAPTER_KEY"]:
             raise ValueError(f"Missing or inconsistent {name} adapter credentials")
     if "dap" in selected and not services["dap-postgres"]["environment"]["POSTGRES_PASSWORD"]:

@@ -3,6 +3,7 @@
 import sqlite3
 import sys
 import tarfile
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,6 +27,23 @@ def test_wrong_or_incomplete_launcher_leaves_no_checkout(tmp_path, revision, mes
     with pytest.raises(ValueError, match=message):
         prepare_lite.prepare(tmp_path, launcher, checkout)
     assert not checkout.exists()
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "oversize"])
+def test_invalid_script_rejected_before_lite_files_are_written(tmp_path, problem):
+    launcher = tmp_path / "lite.tar"
+    headers = {"comment": prepare_lite.LITE_REVISION}
+    with tarfile.TarFile(launcher, mode="w", pax_headers=headers) as archive:
+        for name in ("lib/process.sh", "config/env.sh", "lib/services.sh"):
+            item = tarfile.TarInfo((prepare_lite.LITE_DIR / name).as_posix())
+            if problem == "oversize" and name == "lib/services.sh":
+                item.size = prepare_lite.MAX_SCRIPT_BYTES + 1
+            archive.addfile(item, BytesIO(bytes(item.size)))
+        if problem == "duplicate":
+            archive.addfile(tarfile.TarInfo((prepare_lite.LITE_DIR / "config/env.sh").as_posix()))
+    with pytest.raises(ValueError, match="service library entry"):
+        prepare_lite.stage_launcher(launcher, tmp_path)
+    assert not (tmp_path / prepare_lite.LITE_DIR).exists()
 
 
 def test_existing_checkout_survives_repeated_preparation(tmp_path):

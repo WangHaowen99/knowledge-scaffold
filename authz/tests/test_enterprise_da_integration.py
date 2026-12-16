@@ -37,8 +37,10 @@ def container(image, port, options=(), args=(), **env):
         binding = subprocess.check_output(  # NOSONAR(S4721) Use the ID returned by Docker, no shell.
             [docker, "port", cid, str(port)], text=True,
         ).strip()
-        assert binding.startswith("127.0.0.1:")
-        yield binding
+        host, _, published = binding.rpartition(":")
+        if host != "127.0.0.1" or not published.isdecimal() or not 0 < int(published) <= 65535:
+            raise RuntimeError("Expected a private IPv4 loopback port for the test service")
+        yield int(published)
     finally:
         subprocess.run(  # NOSONAR(S4721) Stop only this test's container, no shell.
             [docker, "stop", "-t", "2", cid], check=True, stdout=subprocess.DEVNULL,
@@ -76,15 +78,15 @@ async def test_da_upgrade_and_openfga(monkeypatch):
         args=("-c", "shared_buffers=8MB", "-c", "max_connections=20"), POSTGRES_PASSWORD=password,
     )
     openfga = container("openfga/openfga:v1.23.0", 8080, args=("run", "--datastore-engine", "memory"))
-    with postgres as db, openfga as engine:
-        url = f"postgresql://postgres:{password}@{db}/postgres"
+    with postgres as db_port, openfga as fga_port:
+        url = f"postgresql://postgres:{password}@127.0.0.1:{db_port}/postgres"
         await seed_previous_schema(url)
         monkeypatch.setenv("AUTHZ_ENTERPRISE", "true")
         monkeypatch.setenv("AUTHZ_KEYS", "gateway=TEST_DA_GATEWAY:access;manager=TEST_DA_MANAGER:admin")
         monkeypatch.setenv("TEST_DA_GATEWAY", uuid4().hex)
         monkeypatch.setenv("TEST_DA_MANAGER", uuid4().hex)
         monkeypatch.setenv("AUTHZ_DATABASE_URL", url)
-        monkeypatch.setenv("AUTHZ_OPENFGA_URL", f"http://{engine}")
+        monkeypatch.setenv("AUTHZ_OPENFGA_URL", f"http://127.0.0.1:{fga_port}")
         monkeypatch.setenv("AUTHZ_IDENTITY_URL", "https://example.org")
         monkeypatch.setenv("AUTHZ_MEMBERSHIP_KEY", uuid4().hex)
         app = create_app()
@@ -124,7 +126,9 @@ async def grant_cycle(api):
     docs = ["dap_first", "dap_second"]
     query = {**guest, **kb, "doc_ids": docs}
 
-    async def verify(action, expected, target=resource):
+    async def verify(action, expected, target=None):
+        if target is None:
+            target = resource
         data = {"subject": {"type": "user", "id": guest["user_id"]}, "action": {"name": action}, "context": tenant}
         item = {**data, "resource": target}
         assert (await post("/access/v1/evaluation", item))["decision"] is expected

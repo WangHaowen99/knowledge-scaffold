@@ -2,12 +2,14 @@
 
 import sys
 from pathlib import Path
+from unittest import TestCase
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
 
 def check_space_switch(dist):
+    check = TestCase()
     spaces = [
         {"space_id": "main", "backend_id": "dap", "name": "默认空间"},
         {"space_id": "empty", "backend_id": "dap", "name": "编辑室"},
@@ -78,7 +80,7 @@ def check_space_switch(dist):
         expect(target).to_contain_text("资料编审组")
         target.get_by_role("button", name="详情").click()
         expect(dialog).to_contain_text("资料编审组 → 值班小组 → member-b")
-        assert lookups == [dict(tenant_id="north", kb_id="dap_demo", user_id="member-b")]
+        check.assertEqual(lookups, [dict(tenant_id="north", kb_id="dap_demo", user_id="member-b")])
         dialog.get_by_text("关闭", exact=True).click()
         expect(dialog).to_have_count(0)
         target.get_by_role("button", name="内部研讨").click()
@@ -113,18 +115,19 @@ def check_space_switch(dist):
         expect(dialog).to_contain_text("该组及其子组")
         dialog.get_by_role("button", name="取消").click()
         expect(dialog).to_have_count(0)
-        assert not revocations
+        check.assertEqual(revocations, [])
         revoke.click()
         dialog.get_by_role("button", name="确认收回").click()
         expect(dialog).to_have_count(0)
         expect(revoke).to_have_count(0)
         expect(page.get_by_role("row").filter(has_text="资料编审组")).to_contain_text("管理员分配")
         expect(group).to_have_count(1)
-        assert revocations == [dict(tenant_id="north", kb_id="dap_demo", subject_type="group", subject_id="board",
-                                    role_id="viewer", version=1, shared_by="owner", actions=["read"])]
+        expected = dict(tenant_id="north", kb_id="dap_demo", subject_type="group", subject_id="board",
+                        role_id="viewer", version=1, shared_by="owner", actions=["read"])
+        check.assertEqual(revocations, [expected])
         for name in ("编辑室", "默认空间"):
             choose(picker, name)
-            assert not errors, errors
+            check.assertEqual(errors, [])
             expect(picker).to_contain_text(name)
             if name == "编辑室":
                 expect(selected).to_have_text("暂无知识库")
@@ -169,7 +172,7 @@ def check_space_switch(dist):
         expect(picker).to_contain_text("资料室")
         expect(selected).to_contain_text("全部知识库")
         expect(rows).to_have_count(1)
-        assert not errors, errors
+        check.assertEqual(errors, [])
         browser.close()
 
 

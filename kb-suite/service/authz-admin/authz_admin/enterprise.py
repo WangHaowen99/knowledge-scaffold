@@ -67,10 +67,10 @@ class Overview(BaseModel):
                 raise HTTPException(403, "当前账号没有可管理的知识空间。")
             self.roles = [r for r in self.roles if r.enabled and r.actions]
         self.spaces = [s for s in self.spaces if s.backend_id in {"dap", "ojw"}]
-        spaces = {s.space_id: s.backend_id for s in self.spaces}
+        backend_by_space = {s.space_id: s.backend_id for s in self.spaces}
         kbs = []
         for kb in self.kbs:
-            if spaces.get(kb.space_id) != kb.backend_id:
+            if backend_by_space.get(kb.space_id) != kb.backend_id:
                 continue
             prefix = f"{kb.backend_id}_"
             if kb.kb_id.startswith(prefix) and len(kb.kb_id) > len(prefix):
@@ -78,7 +78,7 @@ class Overview(BaseModel):
         self.kbs = kbs
         scopes = []
         for scope in self.scopes:
-            space_role = scope.role == "space" and scope.space_id in spaces
+            space_role = scope.role == "space" and scope.space_id in backend_by_space
             if space_role or (scope.role == "tenant" and self.scope != "space"):
                 scopes.append(scope)
         self.scopes = scopes
@@ -89,34 +89,34 @@ class Overview(BaseModel):
             if doc.kb_id in da and doc.doc_id.startswith("dap_") and len(doc.doc_id) > 4:
                 docs.append(doc)
         self.documents = docs
-        documents = {(d.kb_id, d.doc_id) for d in self.documents}
-        groups = {g.group_id for g in self.groups}
+        document_keys = {(d.kb_id, d.doc_id) for d in self.documents}
+        group_ids = {g.group_id for g in self.groups}
         assignments = []
         for assignment in self.assignments:
             if assignment.kb_id not in da or not assignment.actions:
                 continue
-            if assignment.subject_type != "group" or assignment.subject_id in groups:
+            if assignment.subject_type != "group" or assignment.subject_id in group_ids:
                 assignments.append(assignment)
         self.assignments = assignments
-        self.policies = [p for p in self.policies if p.space_id is None or spaces.get(p.space_id) == "dap"]
+        self.policies = [p for p in self.policies if p.space_id is None or backend_by_space.get(p.space_id) == "dap"]
         grants = []
         for grant in self.grants:
             if grant.kb_id not in da:
                 continue
-            if grant.doc_id is not None and (grant.kb_id, grant.doc_id) not in documents:
+            if grant.doc_id is not None and (grant.kb_id, grant.doc_id) not in document_keys:
                 continue
-            if grant.group_id is None or grant.group_id in groups:
+            if grant.group_id is None or grant.group_id in group_ids:
                 grants.append(grant)
         self.grants = grants
         if self.scope == "space":
             events = []
             for event in self.events:
-                in_scope = event.kb_id in visible or (event.kb_id is None and event.space_id in spaces)
+                in_scope = event.kb_id in visible or (event.kb_id is None and event.space_id in backend_by_space)
                 if not in_scope:
                     continue
                 if event.space_id and event.kb_id and visible[event.kb_id] != event.space_id:
                     continue
-                if not event.doc_id or (event.kb_id, event.doc_id) in documents:
+                if not event.doc_id or (event.kb_id, event.doc_id) in document_keys:
                     events.append(event)
             self.events = events
 
