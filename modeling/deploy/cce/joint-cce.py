@@ -1728,26 +1728,38 @@ def transition_start(config: dict, operation_id: str, *, resume: bool) -> dict:
     return installed
 
 
+def references_match(reference: dict, expected: dict) -> bool:
+    """Compare the small set of cross-release Service coordinates."""
+    for key, value in expected.items():
+        if reference.get(key) != value:
+            return False
+    return True
+
+
 def single_upgrade_combination(config: dict, side: str, target: dict | None = None,
                                *, resume: bool = False) -> dict:
     """Check a standalone release against the other installed release, without a joint transition."""
     manifest = validate_compatibility_manifest(read_yaml(config["compatibilityFile"]))
     if resume and side == "auth":
         installed = {name: installed_identity(config, name) for name in JOINT_SIDE_ORDER}
-        matches = [item for item in manifest["combinations"] if matches_installed_combination(item, installed)
-                   and item["authApiVersion"] == "auth-v1"]
+        matches = []
+        for item in manifest["combinations"]:
+            if matches_installed_combination(item, installed) and item["authApiVersion"] == "auth-v1":
+                matches.append(item)
         if len(matches) != 1:
             raise CompatibilityError("Auth recovery requires one verified independent Auth combination")
         return matches[0]
     if resume and side != "auth":
         other = "modeling" if side == "consumer" else "consumer"
         other_identity = installed_identity(config, other)
-        matches = [item for item in manifest["combinations"] if
-                   item[f"{other}ReleaseVersion"] == other_identity["releaseVersion"] and
-                   item[f"{other}ChartVersion"] == other_identity["chartVersion"] and
-                   item[f"{side}ReleaseVersion"] == target["releaseVersion"] and
-                   item[f"{side}ChartVersion"] == target["chartVersion"] and
-                   item["platform"] == target["platform"]]
+        expected = {
+            f"{other}ReleaseVersion": other_identity["releaseVersion"],
+            f"{other}ChartVersion": other_identity["chartVersion"],
+            f"{side}ReleaseVersion": target["releaseVersion"],
+            f"{side}ChartVersion": target["chartVersion"],
+            "platform": target["platform"],
+        }
+        matches = [item for item in manifest["combinations"] if references_match(item, expected)]
         if len(matches) != 1:
             raise CompatibilityError("standalone recovery target has no unique verified combination")
         return matches[0]
@@ -1869,15 +1881,15 @@ def validate_single_upgrade_refs(config: dict, side: str, target_values: dict,
             raise CompatibilityError("independent Auth references differ between releases")
         if config.get("auth"):
             require_auth_ready(config)
-    elif any(model_auth.get(key) != value for key, value in {
+    elif not references_match(model_auth, {
             "serviceName": config["consumer"]["releaseName"] + "-auth",
             "namespace": config["consumer"]["namespace"], "servicePort": 5056,
-            "apiVersion": combination["authApiVersion"]}.items()):
+            "apiVersion": combination["authApiVersion"]}):
         raise CompatibilityError("Modeling Auth reference differs from Consumer")
     consumer_ref = modeling.get("externalConsumer", {})
-    if any(consumer_ref.get(key) != value for key, value in {
+    if not references_match(consumer_ref, {
             "serviceName": config["consumer"]["releaseName"] + "-backend",
-            "namespace": config["consumer"]["namespace"], "servicePort": 5055}.items()):
+            "namespace": config["consumer"]["namespace"], "servicePort": 5055}):
         raise CompatibilityError("Modeling Consumer reference differs from installed Consumer")
     validate_integration_refs(config, consumer, modeling)
 
@@ -1897,9 +1909,9 @@ def validate_auth_single_upgrade(config: dict) -> None:
                 values.get("externalAuth", {}).get(key) != value for key, value in reference.items()):
             raise CompatibilityError(f"installed {side} Auth reference differs from the independent owner")
     consumer_ref = modeling.get("externalConsumer", {})
-    if any(consumer_ref.get(key) != value for key, value in {
+    if not references_match(consumer_ref, {
             "serviceName": config["consumer"]["releaseName"] + "-backend",
-            "namespace": config["consumer"]["namespace"], "servicePort": 5055}.items()):
+            "namespace": config["consumer"]["namespace"], "servicePort": 5055}):
         raise CompatibilityError("installed Modeling Consumer reference differs from Consumer")
 
 
@@ -1913,9 +1925,9 @@ def single_upgrade_completed(config: dict, side: str, package: tuple[Path, dict]
     state = _uninstall_cluster_state(config, side)
     if not state or state.get("phase") != "ready" or state.get("operationId") != operation_id:
         return False
-    fingerprint = hashlib.sha256("\n".join(checksum(path) for path in (
-        package[0] / "checksums.sha256", config[side]["values"], image_file,
-    )).encode()).hexdigest()
+    fingerprint_inputs = (package[0] / "checksums.sha256", config[side]["values"], image_file)
+    digests = [checksum(path) for path in fingerprint_inputs]
+    fingerprint = hashlib.sha256("\n".join(digests).encode()).hexdigest()
     return state.get("fingerprint") == fingerprint
 
 
@@ -1966,9 +1978,10 @@ def run_single_upgrade(config: dict, args, operation_id: str, state: Path) -> di
                 raise CompatibilityError("Consumer target endpoint contract is invalid")
             external = target_values.get("sharedAuth", {}).get("enabled") is False
             auth_api = "auth-v1" if external else by_id.get("auth", {}).get("apiVersion")
-            if (auth_api != combination["authApiVersion"] or
-                    by_id.get("consumer-api", {}).get("apiVersion") != combination["consumerApiVersion"] or
-                    (external and package[1].get("authDeploymentMode") != "external")):
+            consumer_api = by_id.get("consumer-api", {}).get("apiVersion")
+            if auth_api != combination["authApiVersion"] or consumer_api != combination["consumerApiVersion"]:
+                raise CompatibilityError("Consumer target endpoint contract differs from verified combination")
+            if external and package[1].get("authDeploymentMode") != "external":
                 raise CompatibilityError("Consumer target endpoint contract differs from verified combination")
             if not external and config.get("auth"):
                 raise CompatibilityError("independent Auth configuration requires external Consumer Auth")

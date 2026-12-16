@@ -57,6 +57,19 @@ def run_test_command(command, **options):
     return sys.modules["common"].run_program(command, **options)
 
 
+def make_synthetic_archive(root: Path, archive: Path, arcname: str) -> None:
+    """Package a small, locally generated fixture under its expected root name."""
+    files = list(root.rglob("*"))
+    if len(files) > 100 or any(path.is_symlink() or not (path.is_file() or path.is_dir()) for path in files):
+        raise ValueError("synthetic archive fixture contains unsafe entries")
+    if sum(path.stat().st_size for path in files if path.is_file()) > 1024 * 1024:
+        raise ValueError("synthetic archive fixture is too large")
+    with tempfile.TemporaryDirectory(prefix="cce-archive-") as temporary:
+        staging = Path(temporary)
+        shutil.copytree(root, staging / arcname)
+        shutil.make_archive(str(archive)[:-7], "gztar", root_dir=staging, base_dir=arcname)
+
+
 class CceContractTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="cce-synthetic-")
@@ -134,7 +147,7 @@ class CceContractTests(unittest.TestCase):
         journal.write_text(json.dumps({"action": "upgrade", "installed": original}))
         config = {"compatibilityFile": path, "stateDir": self.base}
         with mock.patch.object(JOINT, "installed_identity",
-                               side_effect=lambda _config, side: installed[side]):
+                               side_effect=lambda _config, side: installed.get(side)):
             source = JOINT.transition_start(config, "original-id", resume=True)
             self.assertEqual(source, original)
             self.assertEqual(JOINT.unique_target_transition(config, {"id": "new"}, source),
@@ -811,10 +824,12 @@ class CceContractTests(unittest.TestCase):
                 sys.argv = ["joint-cce.py", action, *scope, "--config", "synthetic.yaml"]
                 with self.subTest(action=action, scope=scope), \
                      mock.patch.object(JOINT, "load_config") as load_config, \
+                     mock.patch.object(JOINT.argparse.ArgumentParser, "exit",
+                                       side_effect=ValueError("invalid arguments")) as parse_exit, \
                      mock.patch("sys.stderr", new_callable=StringIO):
-                    with self.assertRaises(SystemExit) as error:
+                    with self.assertRaisesRegex(ValueError, "invalid arguments"):
                         JOINT.main()
-                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(parse_exit.call_args.args[0], 2)
                     load_config.assert_not_called()
 
         finally:
@@ -954,8 +969,7 @@ class CceContractTests(unittest.TestCase):
     def test_single_upgrade_keeps_checked_package_for_resume(self):
         root = self.package()
         archive = self.base / "modeling.tar.gz"
-        with tarfile.open(archive, "w:gz") as output:
-            output.add(root, arcname=root.name)
+        make_synthetic_archive(root, archive, root.name)
         state = self.base / "state"
         first, metadata = JOINT.retained_upgrade_package(archive, state, "original-id", "modeling")
         self.assertTrue(first.is_dir())
@@ -969,8 +983,7 @@ class CceContractTests(unittest.TestCase):
     def test_joint_consumer_package_remains_available_for_recorded_recovery(self):
         root = self.package()
         archive = self.base / "consumer.tar.gz"
-        with tarfile.open(archive, "w:gz") as output:
-            output.add(root, arcname="consumer-cce-synthetic-amd64")
+        make_synthetic_archive(root, archive, "consumer-cce-synthetic-amd64")
         state = self.base / "state"
         with mock.patch.object(JOINT, "validate_release", return_value={"releaseVersion": "synthetic"}):
             first, _ = JOINT.retained_joint_consumer_package(archive, state, "original-id")
@@ -2078,8 +2091,7 @@ class CceContractTests(unittest.TestCase):
             "schema_version": 1, "contract": "auth-v1", "version": "synthetic",
             "architecture": "amd64", "image_id": "sha256:" + "a" * 64, "files": files}))
         archive = self.base / "onto-auth-synthetic-linux-amd64.tar.gz"
-        with tarfile.open(archive, "w:gz") as output:
-            output.add(root, arcname="onto-auth")
+        make_synthetic_archive(root, archive, "onto-auth")
         extracted, manifest = JOINT.prepare_auth_release(
             {"auth": {"package": archive}}, self.base / "extracted", expected_platform="linux-amd64")
         self.assertEqual(extracted.name, "onto-auth")
@@ -2258,7 +2270,7 @@ class CceContractTests(unittest.TestCase):
             with mock.patch.object(JOINT, "load_config", return_value=config), \
                  mock.patch.object(JOINT, "safe_extract", side_effect=lambda path, *_: self.base / path.name), \
                  mock.patch.object(JOINT, "retained_joint_consumer_package", side_effect=lambda path, *_: (
-                     self.base / path.name, releases["consumer"])), \
+                     self.base / path.name, releases.get("consumer"))), \
                  mock.patch.object(JOINT, "prepare_auth_release", return_value=(self.base, {})), \
                  mock.patch.object(JOINT, "validate_release", side_effect=lambda _root, side: releases[side]), \
                  mock.patch.object(JOINT, "validate_combination", return_value={}), \
