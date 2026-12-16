@@ -44,6 +44,7 @@ import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
+import blueprint
 import research_review
 import source_extract
 from table_profile import load_directives, table_headers, within_workspace
@@ -57,6 +58,7 @@ SUBTOTAL_SECTION = '分类小计'
 TOTAL_SECTION = '合计'
 ID_CHANGE_SECTION = 'ID变更对照'
 GAP_SECTION = '缺口与待决'
+GOAL_SECTION = '目标与资料一致性'
 # 分类 → 候选段。提取阶段按「业务项清单」的分类列分流（操作→ontology/operation、
 # 规则→ontology/rule、指标→ontology/metric），候选段是同一分类的加粗索引；两者
 # 不一致实体就会落错目录，故由 `_check_categories` 逐项对账。
@@ -79,6 +81,7 @@ REQUIRED_SECTIONS = DOWNSTREAM_SECTIONS + (
     '数据与术语来源',
     '信息来源',
     GAP_SECTION,
+    GOAL_SECTION,
 )
 
 INVENTORY_COLUMNS = ('业务项ID', '业务项名称', '分类', '规则ID', '引用字段', '来源位置')
@@ -168,6 +171,7 @@ def capture(root: Path) -> dict:
         'item_ids': sorted(baseline.get('item_ids') or []),
         'rule_ids': sorted(baseline.get('rule_ids') or []),
         'source_files': source_files(root),
+        'materials': research_review.material_paths(root),
     }
     return research_review.write_inventory(root, snapshot)
 
@@ -184,6 +188,8 @@ def inventory_block(snapshot: dict) -> str:
     else:
         lines.append('- 本项目暂无可核对的数据表（没有 schema 资料）。'
                      '「引用字段」列一律填「无」，不要编造表名或列名。')
+    lines += ['', '## 资料覆盖清单（各报告合计须逐份声明目标一致性）']
+    lines += [f'- {rel}' for rel in snapshot.get('materials', [])]
     lines += ['', '## 既有规范清单（ID 必须沿用）']
     item_ids = snapshot.get('item_ids') or []
     rule_ids = snapshot.get('rule_ids') or []
@@ -411,6 +417,7 @@ class CheckContext:
         self.declared_new: set[str] = set()
         self.manual_pending: list[dict] = []
         self.id_evidence: dict[str, list] = {}
+        self.goal_sources: set[str] = set()
         self._sources: dict[str, dict] = {}
         self._corpus = None
 
@@ -630,6 +637,37 @@ def _manual_pending(rel: str, sections: dict) -> list[dict]:
     return pending
 
 
+def _check_goal_alignment(root: Path, rel: str, sections: dict, ctx: CheckContext) -> list:
+    """核验显式的一致性声明；不以关键词猜测资料的业务语义。"""
+    if GOAL_SECTION not in sections:
+        return []  # 缺段落由结构检查统一报告。
+    rows = parse_markdown_table(sections.get(GOAL_SECTION, ''))
+    if not rows or any(not {'来源位置', '结论', '依据', '目标问题ID'} <= set(row) for row in rows):
+        return [_issue(rel, ERROR, '目标一致性', '需要来源位置、结论、依据、目标问题ID四列')]
+    try:
+        questions = (blueprint.load(root) or {}).get('questions') or []
+    except (OSError, ValueError):
+        return [_issue(rel, ERROR, '目标一致性', '蓝图无法读取，请修复后重新核验')]
+    goals = {item['id']: item for item in questions if item.get('kind') == 'goal'}
+    issues = []
+    for row in rows:
+        _, source = _resolve_source(row['来源位置'], ctx.locatable)
+        if not source or source.startswith('research/'):
+            issues.append(_issue(rel, ERROR, '目标一致性', '一致性依据必须指向原始资料，不能由报告自证'))
+        else:
+            ctx.goal_sources.add(source_extract.original_of(source) or source)
+            try:
+                anchor = row['来源位置'].partition('#')[2]
+                ctx.source_text(source, anchor)
+            except (OSError, ValueError):
+                issues.append(_issue(rel, ERROR, '来源无法核验', '目标一致性的来源无法读取或定位'))
+        if row['结论'] not in {'一致', '冲突', '待确认'} or _is_empty(row['依据']) or _is_empty(row['来源位置']):
+            issues.append(_issue(rel, ERROR, '目标一致性', '每项需明确结论、来源位置与依据'))
+        elif row['结论'] != '一致' and row['目标问题ID'] not in goals:
+            issues.append(_issue(rel, ERROR, '目标一致性', '冲突或待确认项必须关联已登记的 goal 问题'))
+    return issues
+
+
 def check_report(root: Path, rel: str, ctx: CheckContext) -> tuple[list, list]:
     """单份报告 → (issues, manual_pending)。"""
     try:
@@ -639,6 +677,7 @@ def check_report(root: Path, rel: str, ctx: CheckContext) -> tuple[list, list]:
     sections = extract_sections(raw)
     pending = _manual_pending(rel, sections)
     issues = _check_sections(rel, sections) + _check_candidates(rel, sections)
+    issues += _check_goal_alignment(root, rel, sections, ctx)
 
     rows = parse_markdown_table(sections.get(INVENTORY_SECTION, ''))
     if not rows:
@@ -751,8 +790,15 @@ def run_check(root: Path) -> dict:
         issues += report_issues
         manual_pending += pending
     items = report_items(root, reports)
+    missing = sorted(set(research_review.material_paths(root)) - ctx.goal_sources)
+    if missing:
+        issues.append(_issue('research/', ERROR, '目标一致性',
+                             f'目标与资料一致性表漏列资料：{_clip(missing)}。'
+                             '逐份补充结论与依据；冲突或待确认资料须关联 goal 问题，不能自行忽略'))
     issues += check_id_stability(items, ctx)
     manual_pending += ctx.manual_pending
+    if blueprint.goal_pending(root):
+        manual_pending.append({'path': 'research/blueprint.json', 'item': '目标冲突待用户确认，勾选报告不能代替回答'})
 
     tracked = list(reports) + source_files(root) + ctx.sources_read()
     if snapshot:

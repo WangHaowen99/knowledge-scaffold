@@ -105,8 +105,15 @@ def save(base_url: str, api_key: str, model: str, context: dict | None = None) -
 
 
 def clear_key() -> dict:
+    return clear_engine_key("claude")
+
+
+def clear_engine_key(engine: str) -> dict:
+    if engine not in ("claude", "jiuwen"):
+        raise ModelConfigError("未知引擎")
     data = load()
-    data.pop("api_key", None)
+    section = data if engine == "claude" else data.get("jiuwen", {})
+    section.pop("api_key", None)
     write_private_json(_file(), data)
     return masked()
 

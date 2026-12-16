@@ -174,7 +174,10 @@ def test_legacy_anchor_on_an_original_is_checked_against_its_text_version(worksp
         raise AssertionError("资料区里的原件不解析")
 
     monkeypatch.setattr(checker.source_extract, "_extract_docx", no_parse)
-    write_report(workspace, make_report([row("ITEM-31", "RULE-31", location="resource/others/规范.docx#p:1")]))
+    write_report(workspace, make_report(
+        [row("ITEM-31", "RULE-31", location="resource/others/规范.docx#p:1")],
+        alignment_sources=["resource/others/规范.docx"],
+    ))
     result = checker.run_check(workspace)
     assert checker.check_exit_code(result) == 0, result["issues"]
 
@@ -182,10 +185,14 @@ def test_legacy_anchor_on_an_original_is_checked_against_its_text_version(worksp
 def test_legacy_anchor_on_an_original_without_a_text_version_cannot_be_verified(workspace, toolkit):
     checker, review = toolkit
     (workspace / "resource" / "others" / "规范.docx").write_bytes(b"PK synthetic")
-    write_report(workspace, make_report([row("ITEM-31", "RULE-31", location="resource/others/规范.docx#p:1")]))
+    write_report(workspace, make_report(
+        [row("ITEM-31", "RULE-31", location="resource/others/规范.docx#p:1")],
+        alignment_sources=["resource/others/规范.docx"],
+    ))
     result = checker.run_check(workspace)
     assert result["status"] == review.UNVERIFIABLE
     assert any("文本版" in issue["message"] for issue in result["issues"])
+    assert not any(issue["category"] == "目标一致性" for issue in result["issues"])
 
 
 # ---------------------------------------------------------------------------

@@ -228,6 +228,32 @@ def pending_goal_question(doc: dict | None) -> dict | None:
                  if item.get('kind') == GOAL_KIND and not item.get('answer')), None)
 
 
+def goal_pending(root: Path) -> bool:
+    """目标问题未回答时不放行；蓝图损坏也不能当作没有待决问题。"""
+    try:
+        if path_of(root).is_symlink() or path_of(root).parent.is_symlink():
+            return True
+        return pending_goal_question(load(root)) is not None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return True
+
+
+def _retain_goal_questions(doc: dict, previous: dict | None) -> None:
+    """重写不能删除目标决定，也不能把旧回答套到改变了的问题上。"""
+    fields = ('title', 'background', 'suggested_goal', 'options')
+    def same_question(item: dict, old: dict) -> bool:
+        return item.get('kind') == GOAL_KIND and all(item.get(key) == old.get(key) for key in fields)
+
+    for old in (previous or {}).get('questions') or []:
+        if old.get('kind') != GOAL_KIND:
+            continue
+        match = next((item for item in doc['questions'] if same_question(item, old)), None)
+        if match is not None:
+            match.update(id=old['id'], answer=copy.deepcopy(old.get('answer')))
+        else:
+            doc['questions'].append(copy.deepcopy(old))
+
+
 def _next(doc: dict, kind: str) -> int:
     ids = doc.setdefault('next_ids', {})
     value = int(ids.get(kind) or 1)
@@ -251,6 +277,7 @@ def full(goal_md: str = '', previous: dict | None = None) -> dict:
         doc['version_no'] = int(previous.get('version_no') or 0) + 1
         doc['next_ids'] = dict(previous.get('next_ids') or doc['next_ids'])
     doc['slices'] = [_slice(FULL_SLICE_ID, FULL_SLICE_NAME)]
+    _retain_goal_questions(doc, previous)
     return doc
 
 
@@ -340,6 +367,7 @@ def from_draft(draft: dict, previous: dict | None = None) -> dict:
         doc['questions'].append({'id': f"q{_next(doc, 'question')}", 'title': _text(item['title'], 200),
                                  'background': _text(item.get('background'), 400), 'options': options[:8],
                                  'answer': None})
+    _retain_goal_questions(doc, previous)
     # 各步登记来的问题（决定清单）不归资料分析管：重写蓝图时原样留着，编号不变
     doc['questions'] += [copy.deepcopy(item) for item in (previous or {}).get('questions') or []
                          if isinstance(item, dict) and item.get('target')]

@@ -395,16 +395,19 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
 
   return (
     <div className="stt-r card">
-      <div className="card-h" style={{ paddingBottom: 12 }}>
-        <KindDot kind={entry.kind} />
-        <h3 style={{ fontSize: 16 }}>{entry.name}</h3>
-        <KindChip kind={entry.kind} />
-        <span className="mono xs muted">{entry.key}</span>
-        <span className="sp" />
-        <Button size="sm" icon="sparkle" disabled={updatePaused} onClick={() => askAssistant(pid, entry.id)}>问助手</Button>
-        <Button size="sm" kind="ghost" icon={raw ? 'arrowl' : 'code'} onClick={async () => { if (!raw) await putDraft(); setRaw((v) => !v); if (raw) load({ keepResult: true }); }}>
-          {raw ? '返回结构化编辑' : editState.rawReadonly ? '查看原文' : '编辑原文（高级）'}
-        </Button>
+      <div className="card-h stt-editor-head">
+        <div className="stt-editor-title">
+          <KindDot kind={entry.kind} />
+          <h3 title={entry.name}>{entry.name}</h3>
+          <KindChip kind={entry.kind} />
+        </div>
+        <span className="mono xs muted stt-editor-key" title={entry.key}>{entry.key}</span>
+        <div className="stt-editor-actions">
+          <Button size="sm" icon="sparkle" disabled={updatePaused} onClick={() => askAssistant(pid, entry.id)}>问助手</Button>
+          <Button size="sm" kind="ghost" icon={raw ? 'arrowl' : 'code'} onClick={async () => { if (!raw) await putDraft(); setRaw((v) => !v); if (raw) load({ keepResult: true }); }}>
+            {raw ? '返回结构化编辑' : editState.rawReadonly ? '查看原文' : '编辑原文（高级）'}
+          </Button>
+        </div>
       </div>
       {raw ? (
         <Suspense fallback={<div className="stt-raw"><div className="sd-empty">正在打开原文…</div></div>}>

@@ -401,12 +401,15 @@ def test_no_bash_locally_is_upload_time_not_a_pass(real_flow_env):
 # ---------- pack_tool 本身 ----------
 
 
-def test_checker_runs_without_the_backend_on_the_path(real_flow_env):
+@pytest.mark.parametrize("without_fcntl", [False, True])
+def test_checker_runs_without_the_backend_on_the_path(real_flow_env, without_fcntl):
     client, _manager, tmp_path = real_flow_env
     skill = skill_dir(client, tmp_path, "capability")
     directory = make_node_pack(tmp_path / "src", tenant=True, contributes={"metrics": [{"name": "good_one"}]})
+    block_fcntl = "sys.modules['fcntl'] = None\n" if without_fcntl else ""
     code = (
         "import sys, json\n"
+        f"{block_fcntl}"
         f"sys.path.insert(0, {str(skill / 'scripts')!r})\n"
         "import pack_tool\n"
         f"platform = json.load(open({str(skill / 'platform.json')!r}, encoding='utf-8'))\n"

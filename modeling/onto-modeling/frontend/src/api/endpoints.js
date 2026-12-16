@@ -283,6 +283,10 @@ export function createApi(client) {
     rejectPackUpload: (uploadId, body) => client.post(`/admin/packs/uploads/${enc(uploadId)}/reject`, body || {}), // PL-18
     // PL-22 上传自己用的包走 services.uploadPack（mine）
     myPackUploads: (query) => client.get('/me/pack-uploads', { query }), // PL-23
+    myPrivatePacks: () => client.get('/me/private-packs'),
+    adminPrivatePacks: () => client.get('/admin/packs/private-packs'),
+    removeAdminPrivatePack: (name, revision) => client.post(`/admin/packs/private-packs/${encodeURIComponent(name)}/remove`, { revision }),
+    removeMyPrivatePack: (name, revision) => client.post(`/me/private-packs/${encodeURIComponent(name)}/remove`, { revision }),
     myPackUpload: (uploadId) => client.get(`/me/pack-uploads/${enc(uploadId)}`), // PL-24
     installMyPackUpload: (uploadId) => client.post(`/me/pack-uploads/${enc(uploadId)}/install`, {}), // PL-26
     converters: () => client.get('/converters'), // PL-20
@@ -446,6 +450,8 @@ export function createApi(client) {
     // 3.24 系统设置（admin）
     adminModelSettings: () => client.get('/admin/settings/model'), // SY-01
     saveAdminModelSettings: (engine, body) => client.put(`/admin/settings/model/${enc(engine)}`, body), // SY-02
+    testAdminModelSettings: (engine, body) => client.post(`/admin/settings/model/${enc(engine)}/test`, body),
+    clearAdminModelKey: (engine) => client.del(`/admin/settings/model/${enc(engine)}/key`),
     setDefaultEngine: (engine) => client.put('/admin/settings/default-engine', { engine }), // SY-03
     setPersonalKeyPolicy: (body) => client.put('/admin/settings/personal-key-policy', body), // SY-04
     setThinking: (body) => client.put('/admin/settings/thinking', body), // SY-19

@@ -20,7 +20,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import builtin, lockfile
-from .assembler import AssemblyError, Assembler, Plan
+from .assembler import Assembler, AssemblyError, Plan
+from .lifecycle import serialized
 from .lockfile import LockEntry, PackLock
 from .repository import PackRepository
 
@@ -149,6 +150,7 @@ class PackRuntime:
         changed = self._migrate_split(lock) or changed
         return lock, changed
 
+    @serialized
     def ensure_lock(self, root: Path, selection: list[str] | None = None) -> tuple[PackLock | None, bool]:
         """读出并补齐项目锁文件（没有就按 stable 写一份，selection 是新建时选的包），返回（锁, 是否写过文件）。不提交。"""
         if self.core_version() is None:

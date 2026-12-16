@@ -621,7 +621,7 @@ def test_draft_blueprint_does_not_stop_after_research(env):
     primary, secondary = built["suggestions"]["primary"], built["suggestions"]["secondary"]
     assert primary["id"] == "answer_goal" and primary["action"]["params"] == {"dialog": "blueprint"}
     assert secondary == []
-    assert _node(built, "core.research")["state"] == "confirmed"
+    assert _node(built, "core.research")["state"] == "ready"
 
 
 def test_sliced_blueprint_never_gates_publish(env):
