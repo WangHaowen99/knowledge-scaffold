@@ -44,3 +44,29 @@ test('active upstream update pauses every entry including local object extension
     }
   }
 });
+
+// Fully synthetic protection states; ambiguity is independent of customization.
+test('ambiguous inherited objects are wholly readonly in extension and customization modes', () => {
+  for (const readonly of [true, false]) {
+    const entry = { kind: 'object', base_protection: { readonly, parse_valid: false, relations: [] } };
+    const state = inheritanceEditing(entry);
+    assert.equal(state.wholeEntryReadonly, true);
+    assert.equal(state.rawReadonly, true);
+    assert.equal(inheritedRelation(entry, { key: 'local_item' }), true);
+    assert.match(state.notice, /无法唯一识别继承成员，当前条目只读/);
+    assert.doesNotMatch(state.notice, /可以新增|可修改/);
+    assert.match(inheritanceEditing({ ...entry, write_pause: { target_version: '0.1.1' } }).notice,
+      /暂停编辑、草稿和保存/);
+  }
+});
+
+test('valid and legacy protection responses preserve local object extensions', () => {
+  for (const parse_valid of [true, undefined]) {
+    for (const readonly of [true, false]) {
+      const entry = { kind: 'object', base_protection: { readonly, parse_valid, relations: [] } };
+      assert.equal(inheritanceEditing(entry).wholeEntryReadonly, false);
+      assert.equal(inheritanceEditing(entry).rawReadonly, readonly);
+      assert.equal(inheritedRelation(entry, { key: 'local_item' }), false);
+    }
+  }
+});

@@ -180,6 +180,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const inheritanceNoteId = useId();
   const lockFor = useLockCopy();
   const [entry, setEntry] = useState(null);
+  const wholeEntryReadonly = inheritanceEditing(entry).wholeEntryReadonly;
   const [error, setError] = useState(null);
   const [form, setForm] = useState(null);
   const [hasDraft, setHasDraft] = useState(false);
@@ -251,7 +252,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
 
   // 返回 {ok, saved}：saved 表示这次确实存了一份草稿。排队执行，排到时才读最新的表单
   const putDraft = useCallback(async () => {
-    if (entry?.write_pause) return { ok: true, saved: false };
+    if (wholeEntryReadonly) return { ok: true, saved: false };
     const out = await enqueueLatestDraftSave(saveQueue, dirty, () => {
       setSave({ kind: 'saving', at: null });
       return api.saveStudioDraft(pid, id, { base_revision: baseRef.current, form: formRef.current });
@@ -272,7 +273,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
       toast(unsupported && e.serverMessage ? e.serverMessage : errorText(e), 'alert');
     }
     return out;
-  }, [api, pid, id, entry?.write_pause]);
+  }, [api, pid, id, wholeEntryReadonly]);
 
   // 自动暂存：停手 2 秒存一次（契约 ST-07 建议节流）
   useEffect(() => {
@@ -304,7 +305,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   }, [api, pid, unknownKey]);
 
   const change = (patch) => {
-    if (inheritanceEditing(entry).wholeEntryReadonly) return;
+    if (wholeEntryReadonly) return;
     dirty.current = true;
     localEdits.current = true;
     setForm((f) => ({ ...f, ...patch }));
@@ -317,7 +318,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const changes = useMemo(() => (entry && form ? summarizeFormChanges(entry, form) : []), [entry, form]);
 
   const submit = async () => {
-    if (inheritanceEditing(entry).wholeEntryReadonly) return;
+    if (wholeEntryReadonly) return;
     if (localEdits.current) dirty.current = true;
     const flushed = await putDraft();
     if (!flushed.ok) return;
@@ -380,7 +381,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   const isObject = entry.kind === 'object';
   const baseProtection = entry.base_protection;
   const updatePaused = !!entry.write_pause;
-  const baseReadonly = !!baseProtection?.readonly;
+  const baseReadonly = wholeEntryReadonly || !!baseProtection?.readonly;
   const editState = inheritanceEditing(entry);
   const fieldsByCol = new Map((entry.fields || []).map((f) => [f.column, f.evidence]));
   // 派生、非库字段标签跟着已保存的属性规则走（按列名对上）；有标签时属性列放宽，放得下名字和标签
@@ -441,10 +442,10 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                 <Button size="xs" kind="primary" onClick={() => setDiscardOpen(true)}>放弃并加载最新</Button>
               </div>
             ) : staleDraft ? <Note tone="amber" icon="history" className="mb12">{STALE_DRAFT_TEXT}</Note> : null}
-            {hasDraft && entry.draft && !entry.draft.form ? <Note tone="gray" icon="code" className="mb12">这份草稿在原文里，去「编辑原文（高级）」继续</Note> : null}
+            {hasDraft && entry.draft && !entry.draft.form ? <Note tone="gray" icon="code" className="mb12">{editState.rawReadonly ? '这份草稿在原文里，可通过「查看原文」查看，或放弃草稿。' : '这份草稿在原文里，去「编辑原文（高级）」继续'}</Note> : null}
             <div className="grid2">
               <Field label="名称" req><Inp disabled={updatePaused || baseReadonly} value={form.name} onChange={(e) => change({ name: e.target.value })} /></Field>
-              <Field label="Key"><Inp disabled={updatePaused || !!baseProtection} mono value={form.key} onChange={(e) => change({ key: e.target.value })} /></Field>
+              <Field label="Key"><Inp disabled={wholeEntryReadonly || !!baseProtection} mono value={form.key} onChange={(e) => change({ key: e.target.value })} /></Field>
             </div>
             <div className="mt12">
               <Field label="描述"><Area disabled={updatePaused || baseReadonly} minHeight={58} textareaStyle={{ height: 40 }} value={form.description} onChange={(e) => change({ description: e.target.value })} /></Field>
@@ -454,7 +455,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
             </div>
             {isObject ? (
               <>
-                <div className="sec-t mt16">属性 · {form.fields.length}<span className="sp" /><Button size="xs" kind="ghost" icon="plus" disabled={updatePaused} onClick={() => change({ fields: [...form.fields, { name: '', column: '', type: '文本', evidence_anchor: null, expert_confirmed: false }] })}>添加属性</Button></div>
+                <div className="sec-t mt16">属性 · {form.fields.length}<span className="sp" /><Button size="xs" kind="ghost" icon="plus" disabled={wholeEntryReadonly} onClick={() => change({ fields: [...form.fields, { name: '', column: '', type: '文本', evidence_anchor: null, expert_confirmed: false }] })}>添加属性</Button></div>
                 <div className="tbl-wrap">
                   <table className="tbl stt-ed" style={{ tableLayout: 'fixed' }}>
                     <colgroup><col style={{ width: tagged ? 172 : 112 }} /><col style={{ width: 150 }} /><col style={{ width: 92 }} /><col /></colgroup>
@@ -462,7 +463,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                     <tbody>
                       {form.fields.map((f, i) => {
                         const inherited = baseProtection?.attributes?.includes(f.column);
-                        const readonly = updatePaused || baseReadonly && inherited;
+                        const readonly = wholeEntryReadonly || baseReadonly && inherited;
                         const colErr = errs[`fields[${i}].column`];
                         const evErr = errs[`fields[${i}].evidence`];
                         return (
@@ -476,12 +477,12 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                               ) : <input disabled={readonly} className="cell" value={f.name} placeholder="属性" onChange={(e) => setField(i, { name: e.target.value })} />}
                             </td>
                             <td>
-                              <input disabled={updatePaused || inherited} className={cx('cell mono', colErr && 'err')} value={f.column} placeholder="列名" onChange={(e) => setField(i, { column: e.target.value })} />
+                              <input disabled={wholeEntryReadonly || inherited} className={cx('cell mono', colErr && 'err')} value={f.column} placeholder="列名" onChange={(e) => setField(i, { column: e.target.value })} />
                               {colErr ? <div className="xs" style={{ color: 'var(--red)', marginTop: 3 }}>{colErr}</div> : null}
                             </td>
                             <td><input disabled={readonly} className="cell" value={f.type} onChange={(e) => setField(i, { type: e.target.value })} />
                               {baseProtection && !inherited ? <label className="xs muted">属性规则
-                                <input name={`field-rules-${i}`} className="cell" disabled={updatePaused} value={f.rules ?? ''}
+                                <input name={`field-rules-${i}`} className="cell" disabled={wholeEntryReadonly} value={f.rules ?? ''}
                                   onChange={(e) => setField(i, { rules: e.target.value })} />
                               </label> : null}
                             </td>
@@ -495,7 +496,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
                                 member={baseProtection.restore_members.find((item) => { try { const [kind, key] = JSON.parse(item.id); return kind === 'attributes' && key === f.column; } catch { return false; } })?.id}
                                 disabled={updatePaused || !!lockInfo || hasDraft || staleDraft || !!changes.length || submitting}
                                 onRestored={async () => { await load(); onChanged?.(); }} /> : null}
-                              {!inherited ? <button type="button" className="rm" title="删除这个属性" disabled={updatePaused} style={{ position: 'absolute', right: 2, top: 10 }} onClick={() => change({ fields: form.fields.filter((_, j) => j !== i) })}><Icon name="x" size={12} /></button> : null}
+                              {!inherited ? <button type="button" className="rm" title="删除这个属性" disabled={wholeEntryReadonly} style={{ position: 'absolute', right: 2, top: 10 }} onClick={() => change({ fields: form.fields.filter((_, j) => j !== i) })}><Icon name="x" size={12} /></button> : null}
                             </td>
                           </tr>
                         );
