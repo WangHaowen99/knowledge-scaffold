@@ -10,6 +10,7 @@ for ``GET /v1/audit``. Queries and document text are never written.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections import deque
@@ -17,7 +18,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .auth import AuthError
+from .authz import Authorization, AuthzUnavailable
+from .request_context import EnterpriseRequest
 from .trust import Delegation
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 20 * 1024 * 1024
 KEEP = 5000
@@ -54,6 +60,36 @@ class AuditLog:
                 self.path.replace(self.path.with_suffix(".jsonl.1"))
             with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
+
+    async def enterprise_event(self, policy: Authorization, entry: EnterpriseRequest, identifier: str,
+                               status: int) -> None:
+        principal = entry.principal
+        operation = entry.operation or "gateway"
+        if principal is None:
+            logger.warning("enterprise_identity_unresolved", extra={
+                "request_id": identifier, "operation": operation, "status_code": status,
+            })
+            return
+        if 200 <= status < 300:
+            result = entry.tool_failure or "success"
+        else:
+            result = "denied" if status in (401, 403, 404) else "error"
+        kb_id = next(iter(entry.kbs)) if len(entry.kbs) == 1 else None
+        fields = {"request_id": identifier, "operation": operation, "result": result, "status_code": status}
+        if kb_id and policy.owns_id(kb_id):
+            fields["kb_id"] = kb_id
+        if principal.user.trace:
+            fields["trace"] = principal.user.trace[:128]
+        try:
+            self.write(principal.user, principal.name, operation, fields.get("kb_id", ""), result,
+                       request_id=identifier, group_id=principal.user.tenant, tenant_id=principal.user.tenant,
+                       cache_hit=entry.cache_hit, status_code=status)
+        except OSError:
+            logger.warning("enterprise_local_audit_failed", extra={"request_id": identifier})
+        try:
+            await policy.enterprise_post("events", principal, **fields)
+        except (AuthError, AuthzUnavailable):
+            logger.warning("enterprise_event_failed", extra={"request_id": identifier})
 
     def query(self, *, tenant: str, trace: str = "", user: str = "", limit: int = 200) -> list[dict]:
         with self._lock:

@@ -193,6 +193,19 @@ def test_enterprise_builds_before_up_and_stops_on_failure(startup, tmp_path, fai
     assert ("entered-up" in result.stderr) == (fail == "0")
 
 
+def test_plugin_build_preserves_authorized_manager_images(startup, tmp_path):
+    enterprise = tmp_path / "deployment/swarm/enterprise"
+    (enterprise / "prepare_sources.sh").write_text('mkdir -p "$1"\n', encoding="utf-8")
+    for name in ("start.py", "build_frontend.py", "enterprise_images.py"):
+        (enterprise / name).write_text("", encoding="utf-8")
+    result, calls = startup("build-enterprise-plugins", PYTHON=Path(sys.executable).as_posix(),
+                            KBS_EDITION="enterprise", KBS_AUTHZ_TAG="knowledge")
+    assert result.returncode == 0, result.stderr
+    tags = {cmd[cmd.index("-t") + 1] for cmd in calls if cmd[0] == "build" and "-t" in cmd}
+    assert {"workswarm-enterprise/execution:knowledge", "workswarm-enterprise/user-web:knowledge"} <= tags
+    assert not any("manager" in tag or "management" in tag for tag in tags)
+
+
 def command_position(calls, *parts):
     return next(index for index, call in enumerate(calls) if all(part in call for part in parts))
 

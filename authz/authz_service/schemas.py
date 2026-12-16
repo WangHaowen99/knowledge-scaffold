@@ -7,6 +7,13 @@ Unqualified = Annotated[str, Field(min_length=1, max_length=220, pattern=r"^[A-Z
 PrincipalType = Literal["user", "agent", "group"]
 ResourceType = Literal["space", "kb", "agent"]
 
+# User.groups emits this sentinel for users without an organization.
+NO_GROUP = "__none__"
+
+
+def verified_tenant(tenant_id: str | None, group_id: str | None) -> bool:
+    return bool(tenant_id and tenant_id != NO_GROUP and tenant_id == group_id)
+
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")

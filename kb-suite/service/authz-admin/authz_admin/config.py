@@ -9,6 +9,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AUTHZ_ADMIN_", extra="ignore")
 
+    enterprise: bool = False
+    identity_url: str = ""
+    membership_key: SecretStr = SecretStr("")
+    manager_url: str = ""
+    platform_role_ids: str = ""
+    platform_permissions: str = ""
+
     auth_server_url: str = ""
     auth_server_admin_token: SecretStr = SecretStr("")
     authz_url: str = ""

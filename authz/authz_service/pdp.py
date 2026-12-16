@@ -9,7 +9,7 @@ class PDP:
         self.engine = engine
         self.roles = roles
 
-    async def expand(self, connection, principal, cache):
+    async def expand(self, connection, principal, cache, context=None):
         key = (principal.type, principal.id)
         if key not in cache:
             row = await connection.fetchrow("SELECT enabled,source FROM principals WHERE type=$1 AND id=$2", *key)
@@ -26,7 +26,7 @@ class PDP:
             cache[key] = result
         return cache[key]
 
-    async def can_target(self, connection, resource, cache):
+    async def target(self, connection, resource, cache, context=None):
         key = (resource.type, resource.id)
         if key not in cache:
             if resource.type == "agent":
@@ -35,7 +35,7 @@ class PDP:
                 cache[key] = await connection.fetchval(
                     "SELECT EXISTS(SELECT 1 FROM resources WHERE type=$1 AND id=$2)", *key
                 )
-        return cache[key]
+        return object_id(*key) if cache[key] else None
 
     async def evaluate(self, requests, *, batch=False):
         current_time = timestamp(datetime.now(timezone.utc))
@@ -45,16 +45,16 @@ class PDP:
             for request in requests:
                 kind = request.resource.type
                 relation = self.roles.relation(request.action.name, kind, "check")
-                if not relation or not await self.can_target(connection, request.resource, target_cache):
+                target = relation and await self.target(connection, request.resource, target_cache, request.context)
+                if not target:
                     plans.append([[]])
                     continue
-                principals = [await self.expand(connection, request.subject, principal_cache)]
+                principals = [await self.expand(connection, request.subject, principal_cache, request.context)]
                 if request.actor:
-                    principals.append(await self.expand(connection, request.actor, principal_cache))
+                    principals.append(await self.expand(connection, request.actor, principal_cache, request.context))
                 if not all(principals):
                     plans.append([[]])
                     continue
-                target = object_id(kind, request.resource.id)
                 plan = []
                 for candidates in principals:
                     group = []
@@ -77,8 +77,8 @@ class PDP:
             if relation is None:
                 return []
             cache = {}
-            subjects = await self.expand(connection, request.subject, cache)
-            actors = await self.expand(connection, request.actor, cache) if request.actor else None
+            subjects = await self.expand(connection, request.subject, cache, request.context)
+            actors = await self.expand(connection, request.actor, cache, request.context) if request.actor else None
             if not subjects or actors is not None and not actors:
                 return []
 
@@ -101,9 +101,12 @@ class PDP:
                 results &= await list_for(actors)
             if not results:
                 return []
-            rows = await connection.fetch(
-                "SELECT id FROM resources WHERE type=$1 AND id=ANY($2::text[]) ORDER BY id",
-                request.resource.type,
-                sorted(results),
-            )
-            return [row["id"] for row in rows]
+            return await self.registered(connection, request, results)
+
+    async def registered(self, connection, request, results):
+        rows = await connection.fetch(
+            "SELECT id FROM resources WHERE type=$1 AND id=ANY(CAST($2 AS text[])) ORDER BY id",
+            request.resource.type,
+            sorted(results),
+        )
+        return [row["id"] for row in rows]

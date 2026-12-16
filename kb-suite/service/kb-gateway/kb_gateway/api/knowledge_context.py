@@ -8,17 +8,18 @@ import re
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from .. import ops
+from .. import da_documents, ops
 from ..access import READ
 from ..auth import CAP_RETRIEVE, AuthError, Principal
-from ..authz import META, AuthzNotFound
+from ..authz import META, RETRIEVE, AuthzNotFound
 from ..config import get_settings
 from ..deps import authorize, caller, state
 from ..registry import UpstreamError, require
+from ..request_context import RestRoute
 from ..trust import DELEGATION_HEADER
 from ..upload_sessions import normalize_folder
 
-router = APIRouter(prefix="/v1/sessions")
+router = APIRouter(prefix="/v1/sessions", route_class=RestRoute)
 SESSION_ID = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
 KB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 MAX_BODY = 64 * 1024
@@ -89,10 +90,19 @@ async def _canonical(principal: Principal, refs: list[dict], path: str, *, skip_
         kb_id = ref["kb_id"]
         try:
             authorize(principal, kb_id, READ, path)
-            await ops.require_kb(registry, principal, kb_id, META)
             backend = registry.route(kb_id)
+            await ops.require_kb(registry, principal, kb_id, RETRIEVE if backend.enterprise_da else META)
             require(backend)
             kb = await backend.json("GET", f"/v1/kbs/{kb_id}")
+            if backend.enterprise:
+                ops.check_kb(backend, kb, kb_id)
+            if "folder" in ref and await da_documents.restricted(backend, principal, kb_id):
+                # Rebuild saved folder choices after revocation, including their document counts.
+                overview, _ = await da_documents.overview(backend, principal, kb_id, folders=True)
+                folder = next((f for f in overview["items"] if f["path"] == ref["folder"]["path"]), None)
+                if not folder:
+                    raise AuthzNotFound()
+                ref = {**ref, "folder": {**ref["folder"], "documents": folder["documents"]}}
         except AuthzNotFound:
             if skip_missing:
                 continue

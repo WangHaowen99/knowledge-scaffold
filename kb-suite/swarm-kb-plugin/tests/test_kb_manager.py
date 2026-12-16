@@ -84,6 +84,19 @@ def echo_json(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=json.loads(request.content))
 
 
+@pytest.mark.parametrize("invalid", [
+    {"subject_type": "all"}, {"subject_id": ""}, {"subject_type": "tenant"},
+    {"role_id": ""}, {"version": False}, {"version": 0}, {"remove": "false"},
+])
+def test_invalid_share_never_reaches_gateway(call, ext, invalid):
+    params = {"kb_id": "dap_demo", "subject_type": "user", "subject_id": "operator_a",
+              "role_id": "viewer", "version": 1, "remove": False}
+    with pytest.raises(ext.RpcError) as error:
+        call("shares.change", {**params, **invalid})  # NOSONAR(S4721) Pytest fixture with a mock gateway.
+    assert error.value.code == "bad_request"
+    assert not call.gateway.requests
+
+
 def test_document_detail_asks_for_counts(call: Any) -> None:
     call.gateway.routes[("GET", "/v1/documents/d1")] = reply(200, json={"id": "d1", "chunk_count": 3})
     assert call("docs.get", {"doc_id": "d1"}) == {"id": "d1", "chunk_count": 3}

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from .registry import UpstreamError
+from .request_context import user_scope
 
 SESSION_TTL_S = 24 * 3600
 LOCK_WAIT_S = 30.0
@@ -33,6 +34,7 @@ class Admission:
     kb_id: str
     folder: str
     batch_id: str = ""
+    owner: tuple[str, str] = ("", "")
     cancelled: bool = False
     touched: float = field(default_factory=time.monotonic)
 
@@ -45,10 +47,10 @@ class Batch:
 
 class UploadSessions:
     def __init__(self) -> None:
-        self.sessions: dict[str, Admission] = {}
-        self.batches: dict[tuple[str, str], Batch] = {}
+        self.sessions: dict[tuple, Admission] = {}
+        self.batches: dict[tuple, Batch] = {}
         self.pending: set[Admission] = set()
-        self.deleting: set[tuple[str, str]] = set()
+        self.deleting: set[tuple[str, str, str]] = set()
         self.locks: dict[str, asyncio.Lock] = {}
 
     def _sweep(self) -> None:
@@ -61,22 +63,24 @@ class UploadSessions:
         folder = normalize_folder(folder)
         if len(batch_id) > 128 or any(not (c.isalnum() or c in "-_") for c in batch_id):
             raise UpstreamError(400, "bad_request", "上传批次无效")
-        if any(kb == kb_id and _contains(path, folder) for kb, path in self.deleting):
-            raise _cancelled()
+        owner = user_scope()
+        for deleting_kb, deleting_folder, tenant in self.deleting:
+            if deleting_kb == kb_id and tenant == owner[0] and _contains(deleting_folder, folder):
+                raise _cancelled()
         if batch_id:
-            batch = self.batches.setdefault((kb_id, batch_id), Batch())
+            batch = self.batches.setdefault((kb_id, *owner, batch_id), Batch())
             batch.touched = time.monotonic()
             if any(_contains(path, folder) for path in batch.folders):
                 raise _cancelled()
-        admission = Admission(kb_id, folder, batch_id)
+        admission = Admission(kb_id, folder, batch_id, owner)
         self.pending.add(admission)
         return admission
 
     def register(self, upload_id: str, admission: Admission) -> None:
-        self.sessions[upload_id] = admission
+        self.sessions[(*user_scope(), upload_id)] = admission
 
     def get(self, upload_id: str) -> Admission:
-        admission = self.sessions.get(upload_id)
+        admission = self.sessions.get((*user_scope(), upload_id))
         if admission is None or admission.cancelled or time.monotonic() - admission.touched >= SESSION_TTL_S:
             raise _cancelled()
         admission.touched = time.monotonic()
@@ -113,17 +117,20 @@ class UploadSessions:
     @asynccontextmanager
     async def delete(self, kb_id: str, folder: str):
         folder = normalize_folder(folder)
-        scope = (kb_id, folder)
+        # A library owner can delete a folder containing another member's pending uploads.
+        # Cancel that folder for the entire tenant while keeping individual session IDs private.
+        tenant, _ = user_scope()
+        scope = (kb_id, folder, tenant)
         if scope in self.deleting:
             raise UpstreamError(409, "deletion_in_progress", "正在删除该目录")
         self.deleting.add(scope)
         self._sweep()
-        for (kb, _), batch in self.batches.items():
-            if kb == kb_id:
+        for (kb, batch_tenant, _, _), batch in self.batches.items():
+            if kb == kb_id and batch_tenant == tenant:
                 batch.folders.add(folder)
                 batch.touched = time.monotonic()
         for item in [*self.sessions.values(), *self.pending]:
-            if item.kb_id == kb_id and _contains(folder, item.folder):
+            if item.kb_id == kb_id and item.owner[0] == tenant and _contains(folder, item.folder):
                 item.cancelled = True
         try:
             async with self._exclusive(kb_id):

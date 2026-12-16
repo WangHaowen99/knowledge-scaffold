@@ -1,5 +1,9 @@
 # Enterprise integration build
 
+在单机上开发企业知识权限，请按[官方 Lite 联调说明](lite.md)使用 !746 的七份执行端源码和独立管理面归档。工作台和管理台分别使用回环端口 29012 和 29003。
+
+启用企业知识权限请按[阶段 2.1 部署和验收](knowledge-authz.md)设置 `knowledge_backends`。Compose 和 Lite 使用同一组 !746 固定版本。每次改补丁请同步更新[企业版补丁台账](PATCHES.md)。下文旧 SQLite 私有库迁移只适用于原网关部署，不能用于企业授权库登记。
+
 This build applies enterprise-specific patches to the native enterprise image.
 It does not modify the upstream Swarm or Python agent-core checkout. All new WorkSwarm development targets this enterprise build.
 
@@ -114,7 +118,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | a3d90cc41 | 后端 11 份、前端 9 份补丁；刷新模板开关，区分发布参数错误和登录错误 |
+| jiuwenswarm | a3d90cc41 | 后端 11 份、前端 10 份补丁。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误 |
 | agent-core | 906bf9ec5 | Python Core，2 份补丁 |
 | agent-gateway | 579242552 | 企业网关，6 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
@@ -123,7 +127,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 | computer-use | c0e29a0fa | 电脑操作库 |
 | agent-runtime（管理面） | e723ef740 | manager-web、manager、identity，独立镜像 |
 
-前三仓完整提交号见 `patches/{swarm,agent-core,agent-gateway}/BASE`，其余见 `dependencies/<角色>/BASE`。知识库插件用集成仓源代码，另有 3 份补丁。
+前三仓完整提交号见 `patches/{swarm,agent-core,agent-gateway}/BASE`，其余见 `dependencies/<角色>/BASE`。知识库插件用集成仓源代码，共用 5 份补丁，Lite 额外使用 1 份。
 
 验证资源发布时，用已登录企业账号打开本地 Skill 的发布面板。未登录 Hub 时应能预填名称和简介，正式发布仍需认证。网关从请求头获取路由身份，不将其写入发布参数；请求正文显式携带 `user_id` 时仍应拒绝请求。
 

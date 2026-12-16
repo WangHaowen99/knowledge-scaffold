@@ -1,0 +1,27 @@
+--- a/jiuwenswarm/channels/web/frontend/src/App.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/App.tsx
+@@ -1780,2 +1780,5 @@
+-  const applicationPluginState = useApplicationPlugins(isConnected, clientRequestContextReady);
++  // EnterpriseEntry installs the HTTP bridge only after confirming the selected Agent.
++  // The knowledge page can be used independently of the chat connection.
++  const knowledgeReady = isEnterprise() && typeof window !== 'undefined' && 'workswarmEnterpriseKnowledgeRpc' in window;
++  const applicationPluginState = useApplicationPlugins(isConnected || knowledgeReady, clientRequestContextReady);
+   useEffect(() => {
+@@ -3257,2 +3260,5 @@
+-  // Close startup feedback after the current connection's real config is applied.
++  // The HTTP knowledge page has its own loading and error states.
++  const knowledgePageActive = knowledgeReady && visibleApplicationPlugins.some(
++    (plugin) => plugin.plugin_id === 'kb-manager' && plugin.nav_key === activeNav,
++  );
+   const connectionToastKeyRef = useRef<number | null>(null);
+@@ -3261,3 +3267,3 @@
+   useEffect(() => {
+-    if (isConnected && (configReady || configError !== null)) {
++    if (knowledgePageActive || (isConnected && (configReady || configError !== null))) {
+       if (connectionToastKeyRef.current !== null) {
+@@ -3284,4 +3290,4 @@
+     });
+-  }, [isConnected, configReady, configError, connectionStatusText, showConnecting]);
++  }, [knowledgePageActive, isConnected, configReady, configError, connectionStatusText, showConnecting]);
+
+   useEffect(() => {

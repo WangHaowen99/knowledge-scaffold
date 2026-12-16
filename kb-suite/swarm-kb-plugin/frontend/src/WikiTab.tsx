@@ -438,11 +438,11 @@ export default function WikiTab({
     const [st, list] = await Promise.allSettled([rpc.call<WikiStatus>('wiki.status', { kb_id: kb.id }), listPages(0, limit)]);
     if (!isCurrent()) return;
     if (st.status === 'fulfilled') {
-      statusCache.set(kb.id, st.value);
+      if (!rpc.enterprise) statusCache.set(kb.id, st.value);
       setStatus(st.value);
     }
     setStatusFailed(st.status === 'rejected');
-    const keep = query.trim() ? null : listKey(kb.id, filter);
+    const keep = rpc.enterprise || query.trim() ? null : listKey(kb.id, filter);
     if (list.status === 'fulfilled') {
       const items = appendPages(list.value.items, kept.length > limit ? kept.slice(limit) : []);
       const next = hasMore(items.length, list.value.total, list.value.items.length, limit);
@@ -522,11 +522,11 @@ export default function WikiTab({
         icon={<BookOpen size={36} />}
         title="这个知识库还没有开启 Wiki"
         hint="开启后，大模型会把文档整理成相互链接的实体、概念和文档摘要页，agent 可以按主题浏览和跨文档综合。"
-        action={
+        action={has(kb, 'kbs.write') && (
           <Button variant="primary" onClick={onOpenSettings}>
             去设置里开启
           </Button>
-        }
+        )}
       />
     );
   }

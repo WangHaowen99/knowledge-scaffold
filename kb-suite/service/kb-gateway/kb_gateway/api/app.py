@@ -37,6 +37,8 @@ async def lifespan(app: FastAPI):
     media_store = state().media
 
     async def hand_over(backend):
+        if backend.enterprise:
+            return
         ocr_applied = await mineru.hand_over(store, backend)
         media_applied = await media.hand_over(media_store, backend)
         if ocr_applied or media_applied:
@@ -59,11 +61,15 @@ async def lifespan(app: FastAPI):
 
 def trust_from(settings) -> Trust:
     verifier = None
-    if settings.trust_mode != "off":
+    mode = "required" if settings.enterprise else settings.trust_mode
+    if settings.enterprise and not all((settings.trust_jwks_url, settings.trust_issuer, settings.trust_audience,
+                                        settings.authz_url, settings.authz_key.get_secret_value())):
+        raise ValueError("enterprise requires delegation verification and the authorization access service")
+    if mode != "off":
         verifier = Verifier(settings.trust_jwks_url, settings.trust_issuer, settings.trust_audience)
     required = frozenset(k.strip() for k in settings.trust_required_keys.split(",") if k.strip())
-    return Trust(mode=settings.trust_mode, verifier=verifier, required_keys=required,
-                 require_qualified_binding=settings.trust_require_qualified_binding)
+    return Trust(mode=mode, verifier=verifier, required_keys=required,
+                 require_qualified_binding=settings.enterprise or settings.trust_require_qualified_binding)
 
 
 def create_app(gateway: State | None = None) -> FastAPI:
@@ -71,7 +77,7 @@ def create_app(gateway: State | None = None) -> FastAPI:
 
     app = FastAPI(title="kb-gateway", version=__version__, lifespan=lifespan)
     app.state.gateway = gateway
-    app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(RequestIdMiddleware, gateway_state=state)
 
     @app.exception_handler(Exception)
     async def _internal_error(request: Request, exc: Exception) -> PlainTextResponse:

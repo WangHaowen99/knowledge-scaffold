@@ -51,6 +51,12 @@ type space
 type kb
   relations
     define space: [space]
+    define p_upload: [role_assignment#assignee]
+    define p_update: [role_assignment#assignee]
+    define p_remove_document: [role_assignment#assignee]
+    define upload: p_upload or write
+    define update: (p_update or write) and view
+    define remove_document: (p_remove_document or write) and view
     define p_meta: [role_assignment#assignee]
     define p_retrieve: [role_assignment#assignee]
     define p_view: [role_assignment#assignee]

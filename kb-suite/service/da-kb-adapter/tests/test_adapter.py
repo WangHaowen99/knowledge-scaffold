@@ -479,6 +479,14 @@ def test_document_list_carries_cached_summaries(client, fake):
     assert len([c for c in fake.calls if c[1] == "/k1/expand"]) == calls
 
 
+def test_late_summary_visible_without_document_version_change(client, fake):
+    fake.extras.abstract = ""
+    assert client.get("/v1/kbs/da_k1/documents").json()["items"][0]["summary"] is None
+    fake.extras.abstract = "补全后的摘要"
+    assert client.get("/v1/documents/da_d1").json()["summary"] == fake.extras.abstract
+    assert client.get("/v1/kbs/da_k1/documents").json()["items"][0]["summary"] == fake.extras.abstract
+
+
 def test_document_lookup_finds_the_kb_and_summary(client):
     doc = client.get("/v1/documents/da_d1").json()
     assert doc["kb_id"] == "da_k1" and doc["summary"] == "泵房规程摘要"
@@ -524,6 +532,41 @@ def test_text_becomes_a_markdown_upload(client, fake):
     doc = client.post("/v1/kbs/da_k1/documents/text", json={"title": "巡检/记录", "text": "正文"}).json()
     assert doc["id"] == "da_d9" and doc["parse_status"] == "pending"
     assert 'filename="巡检_记录.md"'.encode() in fake.calls[-1][2]["raw"]
+
+
+def test_create_only_upload_accepts_da_collision_names_and_never_opts_into_dedupe(monkeypatch):
+    """Synthetic DA responses follow its exclusive-create and suffix-on-collision contract."""
+    created = []
+
+    def upload(request):
+        assert request.method == "POST" and request.url.path.endswith("/kbs/k1/upload")
+        assert "dedupe" not in request.url.params and b'name="dedupe"' not in request.content
+        assert _file_part(request.content)[0] == "demo.md"
+        created.append(_file_part(request.content)[1])
+        index = len(created)
+        filename = "demo.md" if index == 1 else f"demo_{index-1}.md"
+        return httpx.Response(201, json={"id": f"new{index}", "kbId": "k1", "filename": filename})
+
+    with _client(upload, monkeypatch) as client:
+        for index, data in enumerate((b"same", b"same", b"different"), start=1):
+            response = client.post("/v1/kbs/da_k1/documents?dedupe=true", files={"file": ("demo.md", data)},
+                                   data={"dedupe": "true", "overwrite": "true", "doc_id": "da_new1"})
+            assert response.status_code == 201
+            assert response.json()["id"] == f"da_new{index}"
+            assert response.json()["file_name"] == ("demo.md" if index == 1 else f"demo_{index-1}.md")
+    assert created == [b"same", b"same", b"different"]
+
+
+@pytest.mark.parametrize("status,fields", [(200, {"deduplicated": True}), (201, {"deduplicated": True}),
+                                          (201, {"kbId": "other"})])
+def test_upload_does_not_return_existing_or_foreign_documents(monkeypatch, status, fields):
+    def upload(request):
+        return httpx.Response(status, json={"id": "private_document", "filename": "private.md", **fields})
+
+    with _client(upload, monkeypatch) as client:
+        response = client.post("/v1/kbs/da_k1/documents/text", json={"text": "demo", "dedupe": True})
+        assert response.status_code == 502
+        assert "private" not in response.text
 
 
 def test_reprocess_forces_a_rerun(client, fake):

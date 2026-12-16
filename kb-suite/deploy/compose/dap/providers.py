@@ -24,7 +24,7 @@ class MissingSettings(RuntimeError):
 
 def provider_sql(env=None) -> str:
     env = os.environ if env is None else env
-    base = env.get("KBS_LLM_BASE_URL", "").rstrip("/")
+    base = (env.get("KBS_LLM_BASE_URL") or "").rstrip("/")
     key = env.get("KBS_LLM_API_KEY", "")
     if not base or not key:
         raise MissingSettings("KBS_LLM_BASE_URL and KBS_LLM_API_KEY must be set")

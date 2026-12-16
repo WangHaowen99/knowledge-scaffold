@@ -19,8 +19,10 @@ from ..access import MANAGE
 from ..auth import CAP_RETRIEVE, AuthError, Principal
 from ..authz import META
 from ..deps import authorize, caller, governed, need, on_kb, registry, state
+from ..request_context import RestRoute
+from ..trust import DELEGATION_HEADER
 
-router = APIRouter(prefix="/v1")
+router = APIRouter(prefix="/v1", route_class=RestRoute)
 _SESSION_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
 
 
@@ -34,6 +36,8 @@ def _user(principal: Principal):
 async def get_access(kb_id: str, principal: Principal = Depends(on_kb(CAP_RETRIEVE))) -> dict:
     if governed(kb_id):
         await ops.require_kb(registry(), principal, kb_id, META)
+        if state().authz.settings.enterprise:
+            return {"kb_id": kb_id, **(await ops.enterprise_roles(principal, {kb_id}))[kb_id]}
         return {"kb_id": kb_id, "managed_by": "authz", "role": None}
     access = state().access.get(kb_id)
     out = access.as_dict()
@@ -46,6 +50,8 @@ async def get_access(kb_id: str, principal: Principal = Depends(on_kb(CAP_RETRIE
 async def put_access(kb_id: str, request: Request) -> dict:
     principal = await caller(request, CAP_RETRIEVE)
     user = _user(principal)
+    if state().authz.settings.enterprise:
+        raise AuthError(409, "请通过知识库内的共享入口或企业知识权限管理页维护授权")
     if governed(kb_id):
         raise AuthError(409, "这个知识库的权限在知识后端（如 WeKnora）里维护，请到后端界面或权限控制面修改")
     authorize(principal, kb_id, MANAGE, request.url.path)
@@ -56,25 +62,38 @@ async def put_access(kb_id: str, request: Request) -> dict:
 
 
 @router.put("/trust/sessions/{session_id}")
-async def bind_session(session_id: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> dict:
+async def bind_session(session_id: str, request: Request,
+                       principal: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> dict:
     """The DA provider says: DA's session ``session_id`` works for the user of this token."""
     if not _SESSION_RE.match(session_id):
         raise AuthError(400, "bad session id")
     user = _user(principal)
     if state().trust.require_qualified_binding and (not user.engine_binding or user.session != session_id):
         raise AuthError(403, "an engine delegation for this exact session is required")
-    until = state().trust.bindings.bind(session_id, user)
+    enterprise = state().authz.settings.enterprise
+    if enterprise:
+        if not request.headers.get(DELEGATION_HEADER):
+            raise AuthError(401, "explicit engine delegation required")
+        until = state().authz.store.bind(session_id, user)
+    else:
+        until = state().trust.bindings.bind(session_id, user)
     state().audit.write(user, principal.name, "bind", session_id, "allowed", until=int(until))
     return {"session_id": session_id, "user": user.user, "until": int(until)}
 
 
 @router.delete("/trust/sessions/{session_id}", status_code=204)
-async def unbind_session(session_id: str, principal: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
-    bound = state().trust.bindings.get(session_id)
+async def unbind_session(session_id: str, request: Request,
+                         principal: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> Response:
     user = _user(principal)
-    if bound is not None and (bound.user != user.user or bound.tenant != user.tenant):
-        raise AuthError(403, "this session is bound to another user")
-    state().trust.bindings.unbind(session_id)
+    if state().authz.settings.enterprise:
+        if not request.headers.get(DELEGATION_HEADER) or not user.engine_binding or user.session != session_id:
+            raise AuthError(403, "explicit engine delegation required")
+        state().authz.store.unbind(session_id, user)
+    else:
+        bound = state().trust.bindings.get(session_id)
+        if bound is not None and (bound.user != user.user or bound.tenant != user.tenant):
+            raise AuthError(403, "this session is bound to another user")
+        state().trust.bindings.unbind(session_id)
     return Response(status_code=204)
 
 

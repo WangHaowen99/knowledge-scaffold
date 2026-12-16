@@ -1,0 +1,122 @@
+# 企业版补丁台账
+
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，共 39 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+
+- 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
+- 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
+- 更新基线时，先确认移除条件，再跳过对应补丁验证后续补丁能顺序应用、构建成功且回归通过，最后同步删除补丁和表行，保留测试。
+
+知识角色和所有者共享沿用现有补丁。实现位于本仓的 authz、authz-admin、kb-gateway、DA 适配器和 kb-manager 插件。企业插件依次应用 0001 至 0005，单机 Lite 再应用 lite-plugins 的 0001。改动插件后请验证两种构建顺序和 HTTP RPC。纳管库仍按 !735 的限制处理修订。
+
+### 上游跟踪
+
+将需要上游配合的改动按组件反馈。先记录复现基线、当前行为与期望、最小验证步骤，取得上游 issue 或 PR 链接后回填对应行。上游合入后记录首次包含变更的版本和本仓撤补丁验证结果。下列事项尚未向外部提交。
+
+- 知识权限优先跟进 Identity 组织成员核验、Manager 权限点与菜单扩展、用户端插件独立加载。插件的组织检查和建库空间参数由本仓维护。
+- 部署支持建议单列需求。请上游发布与版本绑定的单机部署清单、镜像构建来源和版本对照表，列出直连 AgentServer 与 Runtime 两种模式的适用范围。现有公开工具与 #732 的差异见[部署材料核对](knowledge-authz.md)。
+- 2026-12-15 在 `70548ece` 上复现 Manager Web 测试 `tests/agentTemplateCatalog.test.mjs` 第 5 项失败。原版和装配版均触发未模拟的 `SourceConfigTemplateApi.list` 调用。可在 Manager Web 目录运行 `node tests/agentTemplateCatalog.test.mjs`。建议上游补全测试模拟，当前未为此增加补丁。
+
+### 知识权限相关的上游反馈要点
+
+| 建议顺序 | 上游组件 | 可复现的需求 | 建议上游提供的能力和验收条件 |
+| --- | --- | --- | --- |
+| 1 | Identity Center | 给一名用户分配知识访问权，随后将用户移出组织或停用。知识服务需要在下次访问时核对成员状态 | 提供受服务身份保护的批量成员核验。无组织、停用及非本组用户不出现在结果中，调用方无需读取全员目录 |
+| 2 | Manager Server | 给普通成员开放某个管理扩展，保留其原有平台角色 | 支持注册用户范围的入口权限点。授权后仅能进入管理面，撤销后失去入口，不增加资源管理权 |
+| 3 | Manager Web | 让有入口资格的成员从侧栏访问独立服务，刷新深链后仍位于该页面 | 支持按权限配置菜单、国际化文案和同源扩展页，覆盖会话续期、无权限和深链刷新 |
+| 4 | JiuwenSwarm 用户前端 | 用户已有有效的 Agent 上下文，聊天尚未连接，此时打开知识库 | 按知识插件自身的 HTTP 通道就绪状态发现插件。聊天服务暂不可用时仍能打开知识页，回到聊天页后保留连接状态提示 |
+
+## agent-core
+
+上游 Python `agent-core`，基线 `patches/agent-core/BASE`。
+
+| 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
+| --- | --- | --- | --- | --- | --- |
+| `patches/agent-core/0001-kb-suite-capabilities.patch` | 之前集成 · 保留 | 团队和 RSI 缺外部引擎支持，引用和用量事件丢失 | 统一 Harness 提供方接口及事件转换 | 混合团队、`test_io_adapter.py`、`test_harness_provider_backend.py` | 原生支持外部专家、事件和评测 |
+| `patches/agent-core/0002-team-mcp-stdio.patch` | 之前集成 · 保留 | 诊断输出干扰团队 MCP 的 JSON-RPC | 隔离协议输出与进程日志 | 带日志启动并读取工具列表 | 标准输出只含协议消息 |
+
+## Swarm 执行端和用户端
+
+上游 `jiuwenswarm`，两端共用 `patches/swarm/BASE`。执行端按文件名应用 `patches/swarm/`。用户端先从该组取扩展资源，再依次应用 `patches/` 下的前端补丁。
+
+### 执行端
+
+| 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
+| --- | --- | --- | --- | --- | --- |
+| `patches/swarm/0001-enterprise-backend.patch` | 之前集成 · 保留 | 外部引擎缺团队、评测和知识扩展入口 | 提供统一的引擎注册与扩展资源加载机制 | 混合团队调用、RSI 评测、知识工具栏构建 | 原生接口覆盖引擎和扩展资源，两端可独立构建 |
+| `patches/swarm/0002-enterprise-team-relay.patch` | 之前集成 · 保留 | 团队成员回传缺当前组织、Agent 和用户 | 从当前租户上下文生成网关回传地址 | 切换组织，缺少上下文时拒绝回传 | 原生回传按租户隔离 |
+| `patches/swarm/0003-enterprise-team-mcp-command.patch` | 之前集成 · 保留 | 企业环境按模块启动团队 MCP 失败 | 支持已安装的 `openjiuwen-team-mcp` 入口 | 启动团队并调用 MCP 工具 | 默认启动方式能找到并运行服务 |
+| `patches/swarm/0004-enterprise-team-quota.patch` | 之前集成 · 保留 | 配额查询未转给已注册的处理器 | 按请求身份分发团队配额查询 | `test_team_quota_route.py` | 原生分发保留请求身份并返回配额 |
+| `patches/swarm/0005-enterprise-composer-api.patch` | 之前集成，#732 更新 · 保留 | 任务栏需鉴权选库，查询市场拖慢引擎显示 | 提供会话归属校验，按用户并行查已安装专家和 DA 健康 | `test_composer_backend.py` | 原生接口限制请求范围，仅显示已安装且健康的匹配引擎 |
+| `patches/swarm/0006-enterprise-connector-catalog.patch` | 之前集成 · 保留 | 连接器目录请求未使用当前运行环境的源 | 统一分发到 MCP 目录处理器 | 列表、详情和安装使用同一配置源 | 原生支持三类操作 |
+| `patches/swarm/0007-enterprise-knowledge-selection.patch` | 之前集成 · 保留 | 原生对话未使用会话选库 | 在每轮对话前按会话读取选库并检索 | `test_native_knowledge_turn.py`、空选择不检索 | 原生仅注入所选库证据并保留用户原文 |
+| `patches/swarm/0008-enterprise-seed-deepanalyze.patch` | 之前集成 · 保留 | 启用 DA 后租户工作区缺专家包 | 支持按租户幂等预装本地专家 | 新旧工作区重复初始化，关闭 DA 不安装 | 原生预装支持开关且不覆盖已有包 |
+| `patches/swarm/0009-enterprise-catalog-routing.patch` | #732 新增 · 保留 | 共享路由的删除标记阻断只读目录查询 | 区分内部路由和任务，限定免查状态的只读请求 | `test_catalog_routing.py` | 目录可读，内部编号不可列为任务或修改，真实任务仍受状态约束 |
+| `patches/swarm/0010-enterprise-knowledge-revisions.patch` | !735 · 保留 | 任务中需要转发修订和读取当前版本 | 提供受委托保护的修订接口 | `test_composer_backend.py`，纳管库保持禁用修订 | 上游支持同等会话校验及版本上下文 |
+| `patches/swarm/0011-enterprise-hub-oauth.patch` | !749 · 保留 | 本机企业版缺少 Hub 授权和回调 | 支持带当前企业身份的授权、回调和结果查询 | `test_enterprise_hub_oauth.py` | 企业版原生支持本机授权流程 |
+
+### 用户端
+
+| 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
+| --- | --- | --- | --- | --- | --- |
+| `patches/0002-enterprise-frontend.patch` | 之前集成 · 保留 | 任务页缺插件入口，专家与执行引擎选择耦合 | 提供插件挂载点，分开保存专家和引擎 | `enginePersonaSelection.test.mjs`、混合团队编辑 | 宿主支持独立选择及历史恢复 |
+| `patches/0003-enterprise-frontend-new-files.patch` | 之前集成 · 保留 | 任务插件缺加载、错误隔离和引用展示支持 | 提供插件加载器、任务钩子与引用组件 | `applicationPluginTaskOutlets.test.mjs`、`externalReferences.test.mjs` | 宿主提供等效组件，相关测试已迁移 |
+| `patches/0004-enterprise-frontend-composer-http.patch` | 之前集成 · 保留 | 任务栏知识请求缺企业身份上下文 | 按版本提供带身份的 HTTP 调用接口 | `enterpriseBridge.test.ts` | 原生支持鉴权、拒绝响应和个人版兼容 |
+| `patches/0005-enterprise-frontend-scope.patch` | 之前集成 · 保留 | 旧链接可能覆盖已确认的 Agent 上下文 | 优先使用企业入口确认的身份 | `enterpriseRuntimeScope.test.mjs` | 旧链接无法改变已确认的上下文 |
+| `patches/0006-enterprise-frontend-knowledge-before-turn.patch` | 之前集成 · 保留 | 连续选库后立即发送会读到旧选择 | 每轮发送前等待当前会话的选库写入完成 | `draftContext.test.ts` | 首轮和后续轮次都使用最新选择 |
+| `patches/0007-enterprise-frontend-kb-http.patch` | 之前集成 · 保留 | 同源知识页面缺带当前身份的 RPC 通道 | 由宿主提供鉴权请求并随 Agent 更新 | 切换 Agent 后请求使用新范围 | 原生提供同源调用和身份同步 |
+| `patches/0008-enterprise-frontend-knowledge-discovery.patch` | 权限 · 保留 | 聊天未连接时知识库菜单无法加载 | 允许 HTTP 通道就绪后独立发现插件 | 聊天断开时进入知识页，检查连接提示 | 知识页可独立加载且聊天提示正常 |
+| `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
+| `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
+| `patches/0010-enterprise-frontend-publish-errors.patch` | !748 · 保留 | 发布参数错误会触发错误的登录提示 | 区分参数校验失败与登录过期 | 打开发布面板并检查预填内容和错误提示 | 前端按错误类型提示发布失败原因 |
+
+## agent-gateway
+
+上游 `agent-gateway`，基线 `patches/agent-gateway/BASE`。
+
+| 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
+| --- | --- | --- | --- | --- | --- |
+| `patches/agent-gateway/0001-enterprise-plugin-identity.patch` | 之前集成 · 保留 | 插件请求缺已核验身份，长连接授权可能失效 | 统一传递可信身份，收到消息时复核授权 | HTTP 和 WebSocket 身份一致，撤权后拒绝消息 | 原生覆盖两种通道并复核授权 |
+| `patches/agent-gateway/0002-user-expert-crud.patch` | 之前集成 · 保留 | 用户自有专家包缺创建和更新路由 | 补齐两种写操作的路由和参数映射 | 创建、更新自有包，拒绝修改他人包 | 上游提供同等写接口及归属校验 |
+| `patches/agent-gateway/0003-enterprise-task-knowledge.patch` | 之前集成 · 保留 | 任务页无法列库和读写会话选库 | 提供知识库与会话上下文的路由映射 | 列库、保存、回读，跨会话拒绝 | 三条路由可由原生插件注册 |
+| `patches/agent-gateway/0004-enterprise-kb-http.patch` | 之前集成 · 保留 | 知识插件缺企业 HTTP RPC 入口 | 按版本和插件启用状态挂载 RPC | 启用可访问，禁用返回 404 | 原生宿主可按条件挂载插件接口 |
+| `patches/agent-gateway/0006-reserve-shared-route-ids.patch` | #732 新增 · 保留 | 生命周期操作可误选内部路由 | 单个及批量操作统一拒绝 `shared_user_` 目标 | 删除、归档、恢复拒绝内部编号，真实任务照常处理 | 网关原生保留内部编号，且与执行端规则一致 |
+| `patches/agent-gateway/0007-asset-publish-routing.patch` | !748 · 保留 | 发布面板初始化时请求正文混入用户标识 | 从可信请求头传递身份，严格校验发布参数 | `test_asset_publish_routing.py` | 网关原生区分身份和发布参数 |
+
+## Identity Center 和 Manager
+
+三份补丁都应用于上游 `agent-runtime` 根目录，统一读取 `dependencies/control-plane/BASE`。源码位于 `applications/manager/` 下的 `identity_center`、`manager_web` 和 `manager_server`。Compose 与 Lite 使用同一管理面版本。
+
+| 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
+| --- | --- | --- | --- | --- | --- |
+| `patches/identity-center/0001-knowledge-members.patch` | 权限 · 保留 | 授权服务需核验指定组织的有效成员 | 提供服务鉴权、限量的只读成员核验接口 | `test_knowledge_members.py`，覆盖停用、跨组织和超限 | 上游支持按组织批量核验有效成员 |
+| `patches/manager-web/0001-manager-web-knowledge-authz.patch` | 权限 · 保留 | 管理台缺知识权限菜单和页面 | 提供受入口权限约束的同源扩展页 | `knowledgeAuthz.test.mjs`、深链刷新 | 原生菜单和路由可挂载授权页并保留访问控制 |
+| `patches/manager-web/0002-manager-server-knowledge-entry.patch` | 权限 · 保留 | 受限管理员需要最小入口权限 | 支持用户范围的 `knowledge:read` 权限点 | `test_knowledge_entry.py`，仅授入口不提升为平台管理员 | 原生支持独立入口资格，内容权限仍由知识服务判定 |
+
+**配套配置** `patches/manager-web/authz-admin.nginx.conf.template` 是同源代理片段，不计入补丁，也不交给 `git apply`。按 [Manager 集成说明](patches/manager-web/README.md) 放入 Manager Web 的 `server` 块，验证 `/admin/authz/` 下的页面、静态资源和 API，保留 401、403 响应。原生代理覆盖这些行为后可移除。
+
+## 知识插件（本仓自维护）
+
+源码为本仓 `kb-suite/swarm-kb-plugin/plugin/kb-manager/`，构建时拷贝后按编号应用。随本仓版本管理，无独立 `BASE`。下表建议由本仓插件吸收，通用宿主需求按上面的上游归属跟踪。
+
+| 补丁 | 来源与状态 | 问题 | 本仓改进建议 | 回归测试 | 移除条件 |
+| --- | --- | --- | --- | --- | --- |
+| `patches/plugins/0001-enterprise-plugins.patch` | 之前集成 · 自维护 | 插件调用需绑定已授权的企业身份 | 在插件内统一核验 Agent 并签发委托 | 唯一匹配才放行，拒绝冲突身份 | 插件原生支持企业委托 |
+| `patches/plugins/0002-enterprise-session-knowledge.patch` | 之前集成 · 自维护 | 会话选库需校验所有者和租户范围 | 将会话校验和选库读写纳入插件 | 本人会话可读写，跨用户拒绝 | 插件原生支持隔离的会话选库 |
+| `patches/plugins/0003-enterprise-kb-http.patch` | 之前集成 · 自维护 | 管理页需逐请求鉴权并区分下游错误 | 在插件内提供受限 RPC 和明确的错误映射 | 无权限拒绝，下游 401 不触发写入重试 | 插件内置等效 HTTP 接口 |
+| `patches/plugins/0004-enterprise-knowledge-membership.patch` | 权限 · 自维护 | 无组织占位值可能被当成有效组织 | 签发委托前拒绝 `__none__` | 无组织拒绝，有效组织可用 | 插件原生拒绝无组织上下文 |
+| `patches/plugins/0005-enterprise-da-space.patch` | 权限 · 自维护 | DA 建库丢失所选空间 | 建库透传 `space_id`，由网关复核 | 多空间指定目标，未授权空间拒绝 | 插件原生保留目标空间 |
+
+## 官方 Lite 单机部署
+
+工具源为 [agent-runtime 的 Lite 目录](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite)。只有 `prepare_lite.py` 应用以下两份，启用知识权限的 Compose 使用其余 37 份。两份前端 0008 按完整文件名排序。
+
+| 补丁 | 来源与状态 | 问题 | 上游建议 | 回归测试 | 移除条件 |
+| --- | --- | --- | --- | --- | --- |
+| `patches/lite/0001-knowledge-entry.patch` | 2.1 Lite · 保留 | 用户端模块路径与 #732 不同，原脚本把初始密码放入命令行 | 支持配置应用模块和从环境读取初始化参数，允许关闭示例账号 | Identity 正常登录，用户端就绪，默认示例账号未创建 | 官方启动函数可加载固定基线并按部署配置初始化用户 |
+| `patches/lite-plugins/0001-knowledge-without-chat-sdk.patch` | 2.1 Lite · 自维护 | 缺聊天 SDK 时 Gateway 健康但插件未注册，知识请求返回 404 | 知识插件通过官方清单声明无需聊天回调，建议上游让插件加载错误可查询 | 检查启用清单、用户端建库和检索 | 插件清单已有等效声明，或加载器按需初始化 SDK |
+
+`bind_lite.py` 沿用官方初始化中的实例关联，遇到已有其他实例时停止。Manager 能原生下发实例身份后可移除这一步。Lite 的 Manager 入口复用现有 Nginx 模板。
+
+## 核对清单
+
+首列用反引号标明相对本目录的补丁路径，每份一行。在 `kb-suite/deploy/compose` 执行 `python3 -B -m unittest discover -s tests -p test_enterprise_patch_ledger.py`，核对遗漏、多余、重复及配套模板。功能回归见 [企业构建说明](README.md) 和 [知识权限验收](knowledge-authz.md)。

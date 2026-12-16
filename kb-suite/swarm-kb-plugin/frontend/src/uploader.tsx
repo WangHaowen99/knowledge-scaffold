@@ -107,11 +107,11 @@ export interface Uploader {
 }
 
 /** Uploads of one knowledge base; ``onUploaded`` runs as files arrive so lists and counts follow. */
-export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): Uploader {
+export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void, libraries: KnowledgeBase[] | null): Uploader {
   const notify = useToast();
   // In-memory for this plugin session. Switching bases only changes the visible queue.
   const [allUploads, setUploads] = useState<UploadState[]>([]);
-  const uploads = allUploads.filter((item) => item.kbId === kb?.id);
+  const uploads = allUploads.filter((item) => item.kbId === kb?.id && has(kb, 'ingest.file'));
   const [folderBusy, setFolderBusy] = useState(false);
   const seq = useRef(0);
   const queue = useRef(new UploadQueue());
@@ -130,7 +130,7 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
   const start = useCallback(
     async (files: FileList | File[], folder: string, fromFolder = false) => {
       const list = Array.from(files);
-      if (!kb || !list.length || (fromFolder && folderBatch.current)) return;
+      if (!kb || !has(kb, 'ingest.file') || !list.length || (fromFolder && folderBatch.current)) return;
       const batchId = `${Date.now().toString(36)}-${++seq.current}-${Math.random().toString(36).slice(2)}`;
       let entries;
       try {
@@ -227,6 +227,13 @@ export function useUploader(kb: KnowledgeBase | null, onUploaded: () => void): U
     setUploads((cur) => cur.filter((u) => u.kbId !== kbId || (folder && u.folder !== folder && !u.folder.startsWith(folder + '/'))));
     return resume;
   }, []);
+  useEffect(() => {
+    if (!rpc.enterprise || !libraries || !allUploads.length) return;
+    const writable = new Set(libraries.filter((item) => has(item, 'ingest.file')).map((item) => item.id));
+    for (const id of new Set(allUploads.map((upload) => upload.kbId))) {
+      if (!writable.has(id)) void pauseFolder(id, '').then((resume) => resume());
+    }
+  }, [allUploads, libraries, pauseFolder]);
   return { uploads, dismiss, start, pauseFolder, folderBusy, accept, hint };
 }
 

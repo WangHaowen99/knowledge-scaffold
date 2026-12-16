@@ -63,6 +63,7 @@ METHODS = (
     "kbs.profile_generate", "kbs.profile_apply",
     "docs.list", "docs.get", "docs.chunks", "docs.content", "docs.file", "docs.reprocess", "docs.cancel",
     "docs.delete", "docs.text", "docs.url", "docs.questions_regenerate", "chunks.questions",
+    "shares.list", "shares.change",
     "upload.begin", "upload.part", "upload.complete", "search",
     "wiki.status", "wiki.pages", "wiki.page", "wiki.edit", "wiki.delete", "wiki.graph", "wiki.rebuild",
     "wiki.finalize",
@@ -113,6 +114,30 @@ def _matching(params: dict, name: str, pattern: re.Pattern[str]) -> str:
     if not isinstance(value, str) or not pattern.match(value):
         raise RpcError("bad_request", f"参数 {name} 不合法")
     return value
+
+
+def _share_change(params: dict) -> dict:
+    """Only the target and role travel in the body. The gateway resolves the caller and source."""
+    kind = _p(params, "subject_type", required=True)
+    subject = _p(params, "subject_id", required=True)
+    remove = _p(params, "remove", required=True)
+    invalid_subject = kind not in ("user", "group", "all") or not isinstance(subject, str) or not subject.strip()
+    if invalid_subject or (kind == "all" and subject != "all"):
+        raise RpcError("bad_request", "共享对象不合法")
+    if not isinstance(remove, bool):
+        raise RpcError("bad_request", "请选择共享或撤销")
+    body = {"subject_type": kind, "subject_id": subject, "remove": remove}
+    role = params.get("role_id")
+    version = params.get("version")
+    if not remove or role is not None:
+        if not isinstance(role, str) or not role.strip():
+            raise RpcError("bad_request", "请选择知识角色")
+        body["role_id"] = role
+    if not remove or version is not None:
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            raise RpcError("bad_request", "知识角色版本不合法")
+        body["version"] = version
+    return body
 
 
 def _count(params: dict, name: str, default: int, low: int, high: int) -> int:
@@ -268,9 +293,14 @@ class KbManagerPlugin(ApplicationPluginExtension):
         code = "kb_service_error"
         if "application/json" in resp.headers.get("content-type", ""):
             try:
-                err = resp.json().get("error") or {}
-                message = err.get("message", message)
-                code = err.get("code", code)
+                data = resp.json()
+                if isinstance(data, dict):
+                    err = data.get("error")
+                    if isinstance(err, dict):
+                        message = err.get("message", message)
+                        code = err.get("code", code)
+                    elif isinstance(err or data.get("detail"), str):
+                        message = err or data["detail"]
             except ValueError:
                 pass
         return RpcError(code, message, resp.status_code)
@@ -325,6 +355,10 @@ class KbManagerPlugin(ApplicationPluginExtension):
             return await self._call("GET", "/v1/backends")
         if method == "kbs.get":
             return await self._call("GET", f"/v1/kbs/{kb()}")
+        if method == "shares.list":
+            return await self._call("GET", f"/v1/kbs/{kb()}/shares")
+        if method == "shares.change":
+            return await self._call("POST", f"/v1/kbs/{kb()}/shares", json=_share_change(params))
         if method == "kbs.create":
             body = {
                 k: params.get(k)

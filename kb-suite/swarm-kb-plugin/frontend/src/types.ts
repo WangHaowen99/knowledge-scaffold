@@ -28,6 +28,8 @@ export interface FolderItem {
   file_types?: Record<string, number>;
 }
 
+export type KnowledgeAction = 'read' | 'download' | 'upload' | 'update' | 'delete' | 'config';
+
 export interface KnowledgeBase {
   id: string;
   name: string;
@@ -45,12 +47,17 @@ export interface KnowledgeBase {
   stats: KbStats;
   /** set by kb-gateway: which knowledge backend holds this base and what it supports */
   backend?: { id: string; label: string; type: string };
+  access?: { role?: string | null; owner?: string | null; actions?: KnowledgeAction[] };
   features?: string[];
 }
 
 export interface DocumentItem {
   id: string;
   kb_id: string;
+  /** Per-document grant. Older gateways only declare library features. */
+  can_download?: boolean;
+  can_update?: boolean;
+  can_delete?: boolean;
   title: string;
   file_name: string | null;
   file_type: string | null;

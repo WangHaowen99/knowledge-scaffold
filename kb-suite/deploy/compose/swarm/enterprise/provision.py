@@ -18,16 +18,27 @@ def _provider_sql(settings):
     spec = importlib.util.spec_from_file_location("providers", COMPOSE / "dap/providers.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.provider_sql(settings)
+    try:
+        return module.provider_sql(settings)
+    except module.MissingSettings as exc:
+        raise ValueError(str(exc)) from None
 
 
-def configure_dap(kb, model):
+def configure_dap(kb, model, *, preserve_existing=False):
     psql = [*kb, "exec", "-T", "dap-postgres", "psql", "-X", "-qAt", "-U", "deepanalyze",
             "-d", "deepanalyze", "-v", "ON_ERROR_STOP=1"]
     exists = run(*psql, "-c", "SELECT to_regclass('public.settings') IS NOT NULL", capture=True)
     if exists.stdout.strip() != b"t":
         run(*kb, "exec", "-T", "-e", "PGUSER=deepanalyze", "-e", "PGDATABASE=deepanalyze",
             "dap-postgres", "sh", "/opt/deepanalyze-schema/bootstrap-deepanalyze.sh", capture=True)
+    elif preserve_existing:
+        # Permission bundles revisit this database on every startup, including after manual model edits.
+        configured = run(  # NOSONAR(S4721) Fixed query on the selected Compose project's DA database
+            *psql, "-c", "SELECT EXISTS (SELECT 1 FROM settings WHERE key='providers' "
+            "AND jsonb_array_length(value->'providers') > 0)", capture=True,
+        )
+        if configured.stdout.strip() == b"t":
+            return
     sql = _provider_sql(model)
     sql += "\nINSERT INTO settings (key,value) VALUES ('auto_process','true'::jsonb) "
     sql += "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;\n"

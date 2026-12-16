@@ -25,6 +25,10 @@ type Pending = {
 
 type Listener = (connected: boolean) => void;
 
+export function accessDenied(error: unknown) {
+  return error instanceof RpcError && [401, 403, 404].includes(error.status);
+}
+
 type EnterpriseHost = Window & {
   workswarmEnterpriseKnowledgeRpc?: (
     method: string,
@@ -63,6 +67,7 @@ class RpcClient {
   private listeners = new Set<Listener>();
   private retry = 0;
   private readonly enterpriseRequest = enterpriseTransport();
+  readonly enterprise = Boolean(this.enterpriseRequest);
   connected = false;
 
   constructor() {

@@ -267,6 +267,23 @@ def test_clean_enterprise_plan_builds_every_missing_component_before_start(setup
     assert not (fresh / "enterprise/projects.json").exists()
 
 
+def test_staged_image_ids_keep_builtin_service_selection(setup, fresh, monkeypatch):
+    app, kb, calls = setup
+    app["volumes"] = kb["volumes"] = {}
+    staged = dict.fromkeys(launcher.enterprise_images.SERVICES, "sha256:synthetic")
+    for method in ("initialize_knowledge", "initialize_manager", "verify_first_access"):
+        monkeypatch.setattr(launcher.provision, method, Mock())
+    start(settings=fresh, selected=staged)
+    started = set()
+    for cmd in calls:
+        if "up" in cmd:
+            started.update(cmd)
+    assert set(launcher.KNOWLEDGE).issubset(started)
+    assert started.isdisjoint(launcher.AUTHORIZATION)
+    launcher.provision.verify_first_access.assert_called_once()
+    assert launcher.wait_http.call_args.kwargs == {"check_identity": True, "authorized": False}
+
+
 def test_builtin_rejects_a_stale_running_manager_before_seeding(setup, fresh, monkeypatch):
     app, kb, calls = setup
     app["volumes"] = kb["volumes"] = {}

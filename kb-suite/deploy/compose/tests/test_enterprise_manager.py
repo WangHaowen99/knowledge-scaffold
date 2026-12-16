@@ -1,0 +1,133 @@
+"""Exercise the Manager build context with synthetic Git archives and ordered patches."""
+
+from io import BytesIO
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+
+import pytest
+
+
+ENTERPRISE = Path(__file__).resolve().parents[1] / "swarm/enterprise"
+BASE = Path("dependencies/control-plane/BASE")
+TEMPLATE = Path("docker/jiuwenswarm-ee/manager-web.nginx.conf.template")
+PROXY = Path("patches/manager-web/authz-admin.nginx.conf.template")
+SERIES = (
+    "identity-center/0001-knowledge-members.patch",
+    "manager-web/0001-manager-web-knowledge-authz.patch",
+    "manager-web/0002-manager-server-knowledge-entry.patch",
+)
+FALLBACK = "    location / {\n        try_files $uri $uri/ /index.html;\n    }\n"
+
+
+def write_archive(root, *, revision=None, fallback=FALLBACK):
+    sha = revision or (ENTERPRISE / BASE).read_text(encoding="ascii").strip()
+    template = (
+        "server {\n"
+        "    location ^~ /api/ {}\n"
+        "    location ^~ /idp/ {}\n"
+        f"{fallback}"
+        "}\n"
+    )
+    with tarfile.TarFile(root / "control-plane.tar", "w", pax_headers={"comment": sha}) as archive:
+        for path, content in (("step", "0\n"), (TEMPLATE.as_posix(), template)):
+            item = tarfile.TarInfo(path)
+            data = content.encode()
+            item.size = len(data)
+            archive.addfile(item, BytesIO(data))
+
+
+@pytest.fixture
+def integration(tmp_path):
+    # Run the actual CLI and Git. Each synthetic patch requires the previous one's output.
+    root = tmp_path / "integration"
+    for name in ("prepare_manager.py", "enterprise_cli.py", "pinned_sources.py", BASE, PROXY):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ENTERPRISE / name, root / name)
+    for index, name in enumerate(SERIES):
+        path = root / "patches" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"--- a/step\n+++ b/step\n@@ -1 +1 @@\n-{index}\n+{index + 1}\n", encoding="ascii")
+    write_archive(root)
+    return root
+
+
+def prepare(root):
+    return subprocess.run(  # NOSONAR(S4721) Current interpreter, copied repository script and test paths
+        [sys.executable, "-B", str(root / "prepare_manager.py"), "--archives", str(root),
+         "--checkout", str(root / "build context")],
+        capture_output=True, text=True, check=False,
+    )
+
+
+def test_manager_series_covers_all_patches_and_uses_control_plane_baseline():
+    patches = ENTERPRISE / "patches"
+    series = []
+    for component in ("identity-center", "manager-web"):
+        directory = patches / component
+        assert not (directory / "BASE").exists()
+        series.extend(path.relative_to(patches).as_posix() for path in sorted(directory.glob("*.patch")))
+    assert tuple(series) == SERIES
+
+
+def test_prepares_clean_context_with_ordered_patches_and_same_origin_proxy(integration):
+    result = prepare(integration)
+    assert result.returncode == 0, result.stderr
+    output = integration / "build context"
+    assert (output / "step").read_text() == "3\n"
+    assert not (output / ".git").exists()
+    config = (output / TEMPLATE).read_text(encoding="utf-8")
+    assert config.count("location = /admin/authz {") == 1
+    assert config.count("location ^~ /admin/authz/ {") == 1
+    assert config.index("location ^~ /admin/authz/") < config.index(FALLBACK)
+    for directive in (
+        "location ^~ /api/ {}", "location ^~ /idp/ {}", "proxy_pass ${MANAGER_WEB_AUTHZ_ADMIN_TARGET}/;",
+        "proxy_set_header Authorization $http_authorization;",
+        "proxy_set_header X-Admin-Request $http_x_admin_request;",
+        'proxy_set_header Cookie "";', 'proxy_set_header X-Identity-Assertion "";', "proxy_hide_header Set-Cookie;",
+        "proxy_intercept_errors off;",
+    ):
+        assert directive in config
+
+
+def test_rejects_mismatched_source(integration):
+    write_archive(integration, revision="0" * 40)
+    result = prepare(integration)
+    assert result.returncode != 0
+    assert "control-plane baseline mismatch" in result.stderr
+    assert not (integration / "build context").exists()
+
+
+def test_preserves_existing_checkout(integration):
+    output = integration / "build context"
+    output.mkdir()
+    (output / "step").write_text("existing")
+    result = prepare(integration)
+    assert result.returncode != 0
+    assert "--checkout must be a new directory" in result.stderr
+    assert (output / "step").read_text() == "existing"
+
+
+def test_failed_patch_does_not_publish_partial_context(integration):
+    (integration / "patches" / SERIES[-1]).write_text("invalid patch\n")
+    assert prepare(integration).returncode != 0
+    assert not (integration / "build context").exists()
+
+
+def test_missing_proxy_target_is_rejected(integration):
+    (integration / PROXY).write_text("location ^~ /admin/authz/ {}")
+    result = prepare(integration)
+    assert result.returncode != 0
+    assert "Missing Manager Web authz-admin proxy target" in result.stderr
+    assert not (integration / "build context").exists()
+
+
+@pytest.mark.parametrize("fallback", ["", FALLBACK * 2, f"    location = /admin/authz {{}}\n{FALLBACK}"])
+def test_refuses_ambiguous_proxy_placement(integration, fallback):
+    write_archive(integration, fallback=fallback)
+    result = prepare(integration)
+    assert result.returncode != 0
+    assert "Unexpected Manager Web routing" in result.stderr
+    assert not (integration / "build context").exists()
