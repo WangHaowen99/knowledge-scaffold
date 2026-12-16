@@ -206,12 +206,17 @@ def share_read_only(path: Path) -> None:
         for name in dirs:
             item = Path(root) / name
             if not item.is_symlink():
-                os.chmod(item, 0o755)
+                if stat.S_IMODE(item.stat().st_mode) != 0o755:
+                    os.chmod(item, 0o755)
         for name in files:
             item = Path(root) / name
             if not item.is_symlink():
-                os.chmod(item, 0o755 if stat.S_IMODE(item.stat().st_mode) & stat.S_IXUSR else 0o644)
-    os.chmod(path, 0o755)
+                mode = stat.S_IMODE(item.stat().st_mode)
+                desired = 0o755 if mode & stat.S_IXUSR else 0o644
+                if mode != desired:
+                    os.chmod(item, desired)
+    if stat.S_IMODE(path.stat().st_mode) != 0o755:
+        os.chmod(path, 0o755)
 
 
 def share_writable(path: Path) -> None:

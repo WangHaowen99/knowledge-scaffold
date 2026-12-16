@@ -38,9 +38,9 @@ def manager(tmp_path: Path) -> WorkspaceManager:
     return WorkspaceManager(tmp_path / "data", assets)
 
 
-def make_legacy(manager: WorkspaceManager, owner: str = "") -> tuple[dict, Path]:
+def make_legacy(manager: WorkspaceManager, owner: str = "", name: str = "project_alpha") -> tuple[dict, Path]:
     """模拟存量项目：旧模板 .gitignore，元数据与工具状态都进了 git。"""
-    meta = manager.create_project("project_alpha", owner=owner)
+    meta = manager.create_project(name, owner=owner)
     root = manager.project_root(meta["id"])
     (root / ".gitignore").write_text(LEGACY_GITIGNORE, encoding="utf-8")
     state = root / ".ontology-state"
@@ -51,6 +51,18 @@ def make_legacy(manager: WorkspaceManager, owner: str = "") -> tuple[dict, Path]
     git(root, "commit", "-q", "-m", "legacy: 元数据进了 git")
     assert {META_FILE, ".ontology-state/progress.json"} <= tracked(root)
     return meta, root
+
+
+def test_multiple_legacy_projects_migrate_independently(manager):
+    first, first_root = make_legacy(manager, name="project_alpha")
+    second, second_root = make_legacy(manager, name="project_beta")
+
+    assert set(manager.migrate_state_tracking()) == {first["id"], second["id"]}
+    for root in (first_root, second_root):
+        assert META_FILE not in tracked(root)
+        assert ".ontology-state/progress.json" not in tracked(root)
+        assert git(root, "log", "-1", "--format=%s").strip() == UNTRACK_COMMIT_MESSAGE
+    assert manager.migrate_state_tracking() == []
 
 
 @pytest.mark.parametrize("use_template", [False, True])

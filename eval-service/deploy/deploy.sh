@@ -48,36 +48,40 @@ settle() { # <键>：进程环境 > .env 已有值，结果为空时不写入
 command -v docker >/dev/null 2>&1 || die 'docker is required'
 
 prepare_feedback_config() {
-    local key value answer backup token
-    local -A pending
-    for key in EVAL_FLYWHEEL_SERVICE_TOKEN EVAL_MODELING_SERVICE_TOKEN EVAL_MODELING_URL; do
+    local key value answer backup token index
+    local -a keys=(EVAL_FLYWHEEL_SERVICE_TOKEN EVAL_MODELING_SERVICE_TOKEN EVAL_MODELING_URL
+                   EVAL_FEEDBACK_ENABLED EVAL_NOTIFY_FEEDBACK_RUNS)
+    local -a pending=()
+    for index in 0 1 2; do
+        key="${keys[$index]}"
         value="$(env_get "$ENV_FILE" "$key")"
-        pending[$key]="${!key:-${value}}"
+        pending[$index]="${!key:-${value}}"
     done
-    pending[EVAL_MODELING_URL]="${pending[EVAL_MODELING_URL]:-http://onto-modeling:8100}"
-    for key in EVAL_FEEDBACK_ENABLED EVAL_NOTIFY_FEEDBACK_RUNS; do
+    pending[2]="${pending[2]:-http://onto-modeling:8100}"
+    for index in 3 4; do
+        key="${keys[$index]}"
         value="${!key:-$(env_get "$ENV_FILE" "$key")}"
-        case "${value,,}" in
-            ''|true|1|yes|on) pending[$key]=true ;;
+        case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
+            ''|true|1|yes|on) pending[$index]=true ;;
             false|0|no|off)
-                pending[$key]=false
+                pending[$index]=false
                 if [ -z "${!key:-}" ]; then
                     [ -t 0 ] || die "$key 已显式关闭，请确认后在调用环境中显式设置该开关为 true 或 false"
                     read -r -p "$key 已关闭，是否开启？[y/N] " answer
-                    [ "${answer,,}" != y ] || pending[$key]=true
+                    [ "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" != y ] || pending[$index]=true
                 fi
                 ;;
             *) die "$key 必须是布尔值" ;;
         esac
     done
-    if [ "${pending[EVAL_FEEDBACK_ENABLED]}" = true ]; then
-        token="${pending[EVAL_FLYWHEEL_SERVICE_TOKEN]}"
+    if [ "${pending[3]}" = true ]; then
+        token="${pending[0]}"
         [ -n "$token" ] || die '开启反馈接收需要 EVAL_FLYWHEEL_SERVICE_TOKEN'
     fi
-    if [ "${pending[EVAL_NOTIFY_FEEDBACK_RUNS]}" = true ]; then
-        token="${pending[EVAL_MODELING_SERVICE_TOKEN]}"
+    if [ "${pending[4]}" = true ]; then
+        token="${pending[1]}"
         [ -n "$token" ] || die '开启反馈通知需要 EVAL_MODELING_SERVICE_TOKEN'
-        printf '%s' "${pending[EVAL_MODELING_URL]}" | python3 -c '
+        printf '%s' "${pending[2]}" | python3 -c '
 import sys
 from urllib.parse import urlsplit
 value = sys.stdin.read()
@@ -92,9 +96,10 @@ except ValueError:
 sys.exit(0 if valid else 1)
 ' || die 'EVAL_MODELING_URL 必须是有效的 HTTP(S) 地址'
     fi
-    for key in "${!pending[@]}"; do
-        [ -n "${pending[$key]}" ] || continue
-        [ "$(env_get "$ENV_FILE" "$key")" != "${pending[$key]}" ] || continue
+    for index in 0 1 2 3 4; do
+        key="${keys[$index]}"
+        [ -n "${pending[$index]}" ] || continue
+        [ "$(env_get "$ENV_FILE" "$key")" != "${pending[$index]}" ] || continue
         if [ -f "$ENV_FILE" ] && [ -z "${backup:-}" ]; then
             backup="$(mktemp "$ENV_FILE.integration-backup.XXXXXX")"
             chmod 600 "$backup"
@@ -102,8 +107,8 @@ sys.exit(0 if valid else 1)
             chmod 600 "$backup"
         fi
         [ -f "$ENV_FILE" ] || (umask 077; : > "$ENV_FILE")
-        env_set "$ENV_FILE" "$key" "${pending[$key]}"
-        export "$key=${pending[$key]}"
+        env_set "$ENV_FILE" "$key" "${pending[$index]}"
+        export "$key=${pending[$index]}"
     done
 }
 

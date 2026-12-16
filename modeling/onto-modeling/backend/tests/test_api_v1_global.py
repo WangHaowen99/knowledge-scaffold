@@ -787,8 +787,8 @@ def test_startup_report(client, manager):
     startup_report.run(manager)
     body = client.get("/api/v1/ops/startup-report", headers=_h("ops-token")).json()
     assert RFC3339.match(body["at"]) and [item["id"] for item in body["items"]] == [
-        "index_lock", "write_intents", "uncommitted", "assembly", "history_repair", "interrupted_execs",
-        "dependencies", "purge", "material_text",
+        "index_lock", "write_intents", "assembly", "history_repair", "interrupted_execs",
+        "dependencies", "uncommitted", "purge", "material_text",
     ]
 
 

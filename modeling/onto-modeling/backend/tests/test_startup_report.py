@@ -65,8 +65,8 @@ def test_clean_start_reports_ok(manager):
     # 启动恢复注册表（方案 B8）登记的全部步骤；外部依赖的结论取决于运行环境（认证服务、沙箱可不可达）
     results = [(item["id"], item["result"]) for item in report["items"]]
     assert [item_id for item_id, _ in results] == [
-        "index_lock", "write_intents", "uncommitted", "assembly", "history_repair", "interrupted_execs",
-        "dependencies", "purge", "material_text",
+        "index_lock", "write_intents", "assembly", "history_repair", "interrupted_execs",
+        "dependencies", "uncommitted", "purge", "material_text",
     ]
     assert [result for item_id, result in results if item_id != "dependencies"] == ["ok"] * 8
 
@@ -83,7 +83,7 @@ def test_startup_runs_self_check_and_ops_endpoint_returns_it(manager, monkeypatc
     assert body["at"].endswith("Z")
     results = {item["id"]: item["result"] for item in body["items"]}
     # 前台步骤在就绪之前做完；外部依赖、清扫残留目录在后台，做完才补进报告
-    foreground = ("index_lock", "write_intents", "uncommitted", "assembly", "history_repair", "interrupted_execs")
+    foreground = ("index_lock", "write_intents", "assembly", "history_repair", "interrupted_execs")
     assert {key: results[key] for key in foreground} == {
-        "index_lock": "cleared", "write_intents": "ok", "uncommitted": "awaiting_user", "assembly": "ok",
+        "index_lock": "cleared", "write_intents": "ok", "assembly": "ok",
         "history_repair": "ok", "interrupted_execs": "ok"}

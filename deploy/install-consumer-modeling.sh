@@ -20,6 +20,10 @@ COMMAND="install"
 INSTALL_ROOT_EXPLICIT=0
 [ -n "${INSTALL_ROOT+x}" ] && INSTALL_ROOT_EXPLICIT=1
 INSTALL_ROOT="${INSTALL_ROOT:-/opt/onto-agent-stack}"
+ONTO_MODELING_HEALTH_TIMEOUT="${ONTO_MODELING_HEALTH_TIMEOUT:-600}"
+[[ "${ONTO_MODELING_HEALTH_TIMEOUT}" =~ ^[1-9][0-9]{0,3}$ ]] \
+    && [ "${ONTO_MODELING_HEALTH_TIMEOUT}" -le 3600 ] \
+    || { printf '[full-install][error] ONTO_MODELING_HEALTH_TIMEOUT 必须是 1-3600 的整数秒数\n' >&2; exit 1; }
 INSTALL_GLOBAL_OPSCTL="${INSTALL_GLOBAL_OPSCTL:-0}"
 AUTH_OWNER_DIR_EXPLICIT=0
 [ -n "${AUTH_OWNER_DIR+x}" ] && AUTH_OWNER_DIR_EXPLICIT=1
@@ -81,6 +85,7 @@ usage() {
 
 环境变量：
   INSTALL_ROOT           安装根目录；默认 /opt/onto-agent-stack
+  ONTO_MODELING_HEALTH_TIMEOUT  Onto Modeling 就绪等待秒数；默认 600
 
 首次安装示例：
   INSTALL_ROOT=/opt/onto-agent-stack bash deploy/install-consumer-modeling.sh \
@@ -215,11 +220,12 @@ resolve_package_path() {
             shopt -s nullglob
             matches=( ${package_pattern} )
             shopt -u nullglob
-            case "${#matches[@]}" in
-                0) die "${package_label}通配符未匹配到文件：${package_pattern}" ;;
-                1) package_pattern="${matches[0]}" ;;
-                *) die "${package_label}通配符匹配到多个文件，请改为唯一匹配：${package_pattern}" ;;
-            esac
+            if [ -z "${matches[0]+set}" ]; then
+                die "${package_label}通配符未匹配到文件：${package_pattern}"
+            elif [ -n "${matches[1]+set}" ]; then
+                die "${package_label}通配符匹配到多个文件，请改为唯一匹配：${package_pattern}"
+            fi
+            package_pattern="${matches[0]}"
             ;;
     esac
     printf '%s\n' "${package_pattern}"
@@ -425,7 +431,7 @@ install_independent_auth() {
     bash "${attach_tool}" install \
         --package "${attach_package}" --env-file "${AUTH_OWNER_DIR}/.env" \
         --consumer-dir "${CONSUMER_DIR}" --owner-dir "${AUTH_OWNER_DIR}" \
-        --project "${project}" "${attach_args[@]}" \
+        --project "${project}" ${attach_args[@]+"${attach_args[@]}"} \
         || die '独立 Auth 首装失败；请检查状态后按 Auth 工具说明恢复'
 }
 
@@ -475,7 +481,7 @@ seen = set()
 changes = False
 
 def read_client_token():
-    if not pending:
+    if not consumer_path.is_file() and not pending:
         return None
     if consumer_path.is_symlink() or not consumer_path.is_file():
         raise SystemExit('Consumer dotenv is missing or is a link')
@@ -491,7 +497,9 @@ def read_client_token():
                 values.append(parts[0])
             else:
                 values.append(re.split(r'\s+#', raw, maxsplit=1)[0].rstrip())
-    if len(values) != 1 or len(values[0]) < 32:
+    if not pending and not values:
+        return None
+    if len(values) != 1 or (pending and len(values[0]) < 32):
         raise SystemExit('Consumer Auth token is missing or invalid')
     return values[0]
 
@@ -946,7 +954,11 @@ verify_consumer_auth_connection() {
 
 precheck_auth_references() {
     local file key actual expected admin_token
-    admin_token="$(env_get "${CONSUMER_DIR}/backend/.env" AUTH_SERVER_ADMIN_TOKEN)"
+    if [ "$#" -gt 0 ]; then
+        admin_token="$1"
+    else
+        admin_token="$(env_get "${CONSUMER_DIR}/backend/.env" AUTH_SERVER_ADMIN_TOKEN)"
+    fi
     for file in "${KNOWLEDGE_HUB_DIR}/.env" "${ONTO_MODELING_DIR}/.env" \
                 "${EVAL_ENV_FILE:-${EVALUATION_DIR}/deploy/.env}"; do
         [ -f "${file}" ] || continue
@@ -968,6 +980,11 @@ precheck_auth_references() {
                         *) expected="${admin_token}" ;;
                     esac
                     actual="$(env_get "${file}" "${key}")"
+                    if [ "${key}" = ONTO_WEB_AUTH_ADMIN_TOKEN ] && [ -z "${admin_token}" ]; then
+                        # 首装令牌尚未生成；已有非空引用必然无法与新令牌一致。
+                        [ -z "${actual}" ] || die "Onto ${key} 与独立 Auth 不一致（管理凭据即将生成）"
+                        continue
+                    fi
                     [ -z "${actual}" ] || [ "${actual}" = "${expected}" ] \
                         || die "Onto ${key} 与独立 Auth 不一致"
                 done ;;
@@ -981,6 +998,45 @@ precheck_auth_references() {
                 done ;;
         esac
     done
+}
+
+owner_env_get() {
+    local key="$1" value
+    value="$([ -f "${AUTH_OWNER_DIR}/.env" ] \
+        && sed -n "s/^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}${key}[[:space:]]*=[[:space:]]*//p" \
+            "${AUTH_OWNER_DIR}/.env" | tail -n 1 || true)"
+    value="${value%$'\r'}"
+    value="$(printf '%s' "${value}" \
+        | sed -E "s/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//")"
+    value="${value%\"}"; value="${value#\"}"
+    value="${value%\'}"; value="${value#\'}"
+    printf '%s' "${value}"
+}
+
+precheck_fresh_auth_references() {
+    # 首装前只读取现有配置；Auth owner 的 .env 尚未生成，缺失身份沿用其首装默认值。
+    # Auth 接入工具会将固定的共享 URL 和 owner 身份写入 Consumer。
+    local client_state="$1" consumer_env="${CONSUMER_DIR}/backend/.env" admin_token actual
+    [ ! -L "${AUTH_OWNER_DIR}" ] && [ ! -L "${AUTH_OWNER_DIR}/.env" ] \
+        || die '独立 Auth owner 目录或 .env 不能是符号链接'
+    [ ! -e "${AUTH_OWNER_DIR}/.env" ] || check_auth_owner_env
+    AUTH_SHARED_URL='http://auth-server:5056'
+    AUTH_SHARED_ISSUER="$(owner_env_get AUTH_SERVER_ISSUER)"
+    AUTH_SHARED_ISSUER="${AUTH_SHARED_ISSUER:-http://auth-server:5056}"
+    AUTH_SHARED_AUDIENCE="$(owner_env_get AUTH_SERVER_AUDIENCE)"
+    AUTH_SHARED_AUDIENCE="${AUTH_SHARED_AUDIENCE:-knowledge-scaffold}"
+    admin_token="$(owner_env_get AUTH_SERVER_ADMIN_TOKEN)"
+    actual="$(env_get "${consumer_env}" AUTH_SERVER_ADMIN_TOKEN)"
+    [ -z "${admin_token}" ] || [ "${#admin_token}" -ge 32 ] \
+        || die '独立 Auth 管理令牌至少需要 32 个字符'
+    [ -z "${actual}" ] || [ "${#actual}" -ge 32 ] \
+        || die 'Consumer Auth 管理令牌至少需要 32 个字符'
+    if [ -n "${actual}" ]; then
+        [ -z "${admin_token}" ] || [ "${admin_token}" = "${actual}" ] \
+            || die 'Consumer AUTH_SERVER_ADMIN_TOKEN 与独立 Auth 不一致'
+        admin_token="${actual}"
+    fi
+    precheck_auth_references "${admin_token}"
 }
 
 ensure_evaluation_service_token() {
@@ -1162,13 +1218,17 @@ deploy_onto_modeling() {
     if ! (cd "${ONTO_MODELING_DIR}" && bash ./deploy.sh); then
         die "Onto Modeling 部署失败；Consumer 与知识包 Hub 已完成，修复后可单独执行 bash ${ONTO_MODELING_DIR}/deploy.sh"
     fi
-    elapsed=0
+    local started_seconds="${SECONDS}" last_report=-30
     until curl -fsS --noproxy '*' --max-time 5 \
             "http://127.0.0.1:${ONTO_WEB_PORT}/api/health" >/dev/null 2>&1; do
-        [ "${elapsed}" -lt 120 ] || die \
-            "Onto Modeling 120 秒内未就绪：http://127.0.0.1:${ONTO_WEB_PORT}/api/health；请查看 docker logs onto-modeling"
+        elapsed=$((SECONDS - started_seconds))
+        [ "${elapsed}" -lt "${ONTO_MODELING_HEALTH_TIMEOUT}" ] || die \
+            "Onto Modeling ${ONTO_MODELING_HEALTH_TIMEOUT} 秒内未就绪：http://127.0.0.1:${ONTO_WEB_PORT}/api/health；请查看 docker logs onto-modeling"
+        if [ $((elapsed - last_report)) -ge 30 ]; then
+            log "等待 Onto Modeling 就绪：已等待 ${elapsed}/${ONTO_MODELING_HEALTH_TIMEOUT} 秒"
+            last_report="${elapsed}"
+        fi
         sleep 2
-        elapsed=$((elapsed + 2))
     done
     log "Onto Modeling deployment finished: http://localhost:${ONTO_WEB_PORT}"
 }
@@ -1306,15 +1366,18 @@ fi
 check_existing_auth_owner_record
 client_state="$(auth_client_state_kind)" \
     || die 'Consumer Auth 接入记录无效或网络与目标 Auth 项目不一致'
+precheck_evaluation
 if [ "${client_state}" = none ] || [ "${client_state}" = pending ]; then
     if [ "${client_state}" = pending ] && [ -f "${AUTH_OWNER_DIR}/deploy/state/ownership.json" ]; then
         die 'Consumer 待接入记录与已有 Auth owner 冲突，请先核对归属'
     fi
-    prepare_auth_owner_env
+    precheck_fresh_auth_references "${client_state}"
 fi
 precheck_onto_modeling ""
 precheck_knowledge_hub
-precheck_evaluation
+if [ "${client_state}" = none ] || [ "${client_state}" = pending ]; then
+    prepare_auth_owner_env
+fi
 mkdir -p "${INSTALL_ROOT}"
 log "解压 Consumer 发布包"
 tar -xzf "${CONSUMER_PACKAGE}" -C "${INSTALL_ROOT}"
