@@ -106,6 +106,20 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 单实例直连部署的企业版清单共 10 项：`postgres`、`redis`、`minio`（S3 兼容存储）、`identity`、`manager`、`manager-web`、`agentserver`、`gateway`、`web-server`、`user-web`。对应原生 `AGENT_RUNTIME_DEPLOY_MODE=off`，网关直连预启动的单个 AgentServer，不启动独立的 Runtime；当前部署包另设 `SANDBOX_TYPE=off`，未启用沙箱。集成层另启 14 项知识和引擎服务。切换原生多实例或沙箱模式需要额外部署对应服务并配置路由或隔离环境。
 
+### 单机双 AgentServer（内置 Compose，可选）
+
+默认仍为单实例。仅在 20 路等并发场景已观察到初始化排队、机器有剩余内存和 CPU 时试用。待当前对话、工具和定时任务结束，在部署目录执行：
+
+~~~sh
+export KBS_AGENTSERVER_INSTANCES=2
+./kbsuite.sh plan
+./kbsuite.sh up
+~~~
+
+后续升级保留同一环境变量。回退时先排空请求，设置 `KBS_AGENTSERVER_INSTANCES=1` 再执行 `./kbsuite.sh up`。首次升级会构建新版执行镜像；在相同版本上只切换数量时，替换 agentserver 和 gateway 两个服务。配置只能为 1 或 2，两端必须一致。仅重启旧容器不会更新配置。
+
+同一容器内运行两个独立的 AgentServer 及各自的 Worker，使用不同的进程标识、WebSocket 与 HTTP 端口，共享原工作区和持久化存储。直连网关按 Web 用户固定分流，追问和中断需携带相同用户身份；同一用户的多个会话不会分散。无用户身份及非 Web 通道走主进程，不跨进程重试。任一前端进程意外退出时整组重启，未完成的请求可能中断。该模式不提供高可用，不改变模型限额，也不适用于独立 Runtime、Lite 或外部包。上线前验证本环境的工具回调、文件和定时任务。
+
 脚本等待 Compose 健康检查、执行服务和网关监听、用户端与管理端首页以及用户上下文接口的匿名拒绝响应。内置模式还会确认两个入口都能访问身份服务的公钥接口，并在首次安装时通过用户端以 `user1` 登录，验证能获取 WorkSwarm 助手后注销。验证成功后不再使用初始密码做登录检查。完成后显示两个访问地址；可用 `KBS_START_TIMEOUT` 设置每阶段超时秒数，内置模式默认 600，外部包默认 240。重复启动复用容器及卷，适于恢复已停止服务；外部包的镜像升级需按下文单独执行重建。`status` 列出两组服务，`logs <服务>` 查看末尾日志，`restart <服务>` 重启指定服务，`stop` 或 `down` 停止服务并保留容器及卷。
 
 任务栏配置仅查询用户有权访问的“我的专家”目录，同时检查 DA 健康，不等待在线市场。仅在已安装、提供方匹配且健康时显示 DeepAnalyze；每次按当前用户重新授权，不共享安装状态。

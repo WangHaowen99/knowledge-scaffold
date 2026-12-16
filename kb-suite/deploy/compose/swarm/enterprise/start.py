@@ -36,7 +36,8 @@ PROVIDERS = {
     "ojw": ("ojw", ("ojw-knora", "ojw-adapter"), "OJW-Knora"),
 }
 CHECK_PORTS = """import socket, sys, time
-pending = [('agentserver', int(sys.argv[1])), ('gateway', int(sys.argv[2]))]
+pending = [('agentserver', int(sys.argv[1]) + index) for index in range(int(sys.argv[4]))]
+pending.append(('gateway', int(sys.argv[2])))
 deadline = time.monotonic() + int(sys.argv[3])
 while pending:
     try:
@@ -44,7 +45,7 @@ while pending:
             pending.pop(0)
     except OSError:
         if time.monotonic() >= deadline:
-            sys.exit('Not ready: ' + pending[0][0])
+            sys.exit('Not ready: %s:%s' % pending[0])
         time.sleep(2)
 """
 
@@ -189,7 +190,16 @@ def read_project(command, services):
     return config
 
 
+def agent_instances(services):
+    key = "KBS_AGENTSERVER_INSTANCES"
+    counts = {str(services[name].get("environment", {}).get(key, "1")) for name in ("agentserver", "gateway")}
+    if counts not in ({"1"}, {"2"}):
+        raise ValueError(f"{key} must match on AgentServer and Gateway and be 1 or 2")
+    return counts.pop()
+
+
 def check_networks(app, kb):
+    agent_instances(app["services"])
     for project, other, alias in ((app, kb, "knowledge"), (kb, app, "enterprise")):
         link = project["networks"].get(alias, {})
         if not link.get("external") or link.get("name") != other["networks"]["default"]["name"]:
@@ -425,10 +435,11 @@ def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()
 
 def check_ports(app, platform, timeout):
     services = platform["services"]
+    instances = agent_instances(services)
     agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
     gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
     run(*app, "exec", "-T", "web-server", "python", "-c", CHECK_PORTS,
-        str(agent_port), str(gateway_port), str(timeout))
+        str(agent_port), str(gateway_port), str(timeout), instances)
 
 
 def check_http(platform, timeout, managed, *, authorized=False):

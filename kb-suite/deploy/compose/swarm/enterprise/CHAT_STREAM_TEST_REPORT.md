@@ -13,6 +13,19 @@
 | 前端 | 不同流交错、同字增量、快照覆盖、跨批刷新 | 8 项通过，TypeScript 检查和 Vite 生产构建通过 |
 | 装配 | 配置、初始化脚本、归档基线与补丁台账 | 21 项通过 |
 
+## 单机双实例对照（2026-12-17）
+
+在无外网的临时容器中运行真实 AgentServer 与 Gateway 的 WebSocket 客户端。运行时用独立测试配置，未启动企业身份服务、浏览器链路或外部引擎。固定回环模型等待 250 ms 后分段返回每路唯一标记，分段间隔 40 ms。按批次并发发送 20 个合成用户的请求，全部结束后在原会话追问。检查请求标识、增量拼接、最终正文和完成帧。每档 3 批，取每批第 19 个（共 20 个）耗时的中位数，单位为秒。
+
+| 最终入口 | 首问首字 P95 | 首问完成 P95 | 追问首字 P95 | 追问完成 P95 | 正确请求 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 默认单实例 | 53.941 | 55.602 | 23.595 | 34.481 | 120/120 |
+| 双进程按 Web 用户自动分配（8/12） | 44.200 | 46.845 | 25.458 | 34.377 | 120/120 |
+
+首问首字等待减少约 18%，追问首字慢约 8%，追问完成时间基本持平。三批首问首字 P95 分别为单实例 54.193、53.941、53.506 和双实例 50.283、44.200、41.728。各批初始缓存和后台探测存在差异；适合集中新建对话时试用，保留单实例默认值。此前独立工作区手工均分的 240 次对话也都正确，未并入此表。
+
+追加回归：AgentServer 与 HTTP 150 项、网关 17 项、30 路流式代理 1 项、前端 8 项、部署与脚本 93 项通过。覆盖实际 Worker 首事件记录、追问与中断的归属选择、连接异常不重放、双端配置不一致拒绝启动。实际 Compose 分别渲染两种配置，仅变更实例数时计划替换 agentserver 与 gateway。没有对现有服务执行覆盖升级，未验证远程模型、企业身份链路、真实中断或外部工具回调。
+
 ## 复现
 
 在企业目录按 README 的固定归档和装配顺序应用补丁。以下命令使用已装配环境，前端测试在 frontend 目录执行。代理测试也可在下述兼容镜像中单独运行，测试目录从外部只读挂载。
@@ -23,9 +36,11 @@ python -m pytest -q tests/unit_tests/server/test_http_server.py tests/unit_tests
 python -m pytest -q tests/unit_tests/agentserver/test_deep_adapter_rail_build_timing.py tests/unit_tests/agentserver/test_enterprise_startup_io.py tests/unit_tests/agentserver/test_skill_manager_enterprise_state.py tests/unit_tests/agentserver/test_skill_manager_local_skills_dir_name.py tests/unit_tests/agentserver/test_skill_manager_enable_disable.py
 python -m pytest -q tests/unit_tests/channel/test_base_ws_channel_outbound_queue.py
 npm run test:stream-delta-batcher
+python -m pytest -q tests/unit_tests/server/test_chat_observation.py
+python -m pytest -q tests/unit_tests/channel/test_local_agent_pair.py
 ~~~
 
-第一行在本仓企业部署目录运行；第二、三行在已装配的 Swarm 目录、第四行在 Gateway 目录运行。技能列表 100ms 用例在跨系统挂载上曾超时一次，单独重跑通过，保留原门槛。
+第一行在本仓企业部署目录运行；第二、三、六行在已装配的 Swarm 目录，第四、七行在 Gateway 目录，第五行在前端目录运行。技能列表 100ms 用例在跨系统挂载上曾超时一次，单独重跑通过，保留原门槛。
 
 ## 上线复核
 

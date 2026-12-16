@@ -56,7 +56,7 @@
 | `patches/swarm/0012-enterprise-agent-preparation.patch` | 保留 | 冷启动准备争用共享注册表 | 限制并行构造，单独保护注册表，合并执行中的内存配置刷新 | `test_deep_adapter_rail_build_timing.py` | 上游支持有界并行组装 |
 | `patches/swarm/0013-enterprise-workspace-startup.patch` | 保留 | 工作区初始化阻塞事件循环、重复扫描 | 后台准备技能、按工作区认领、批量更新索引 | `test_enterprise_startup_io.py` | 上游异步准备且保持用户隔离 |
 | `patches/swarm/0014-streaming-web-proxy.patch` | 保留 | Python 代理缓存完整聊天响应 | 按响应类型转发 SSE，扩大监听等待队列 | `test_web_stream_proxy.py` | 原生代理首帧可提前到达且无重复头 |
-| `patches/swarm/0015-chat-phase-timing.patch` | 保留 | 客户端无法定位服务内等待 | 记录冷启动等待、组装与首个模型和工具事件 | `test_http_server.py` | 原生按请求提供阶段时延 |
+| `patches/swarm/0015-chat-phase-timing.patch` | 保留 | 客户端无法定位服务内等待 | Worker 和默认流处理入口记录首个模型、工具与正文事件，另记冷启动排队与组装 | `test_chat_observation.py` | 原生按请求提供阶段时延 |
 
 ### 用户端
 
@@ -87,6 +87,7 @@
 | `patches/agent-gateway/0006-reserve-shared-route-ids.patch` | #732 新增 · 保留 | 生命周期操作可误选内部路由 | 单个及批量操作统一拒绝 `shared_user_` 目标 | 删除、归档、恢复拒绝内部编号，真实任务照常处理 | 网关原生保留内部编号，且与执行端规则一致 |
 | `patches/agent-gateway/0007-asset-publish-routing.patch` | !748 · 保留 | 发布面板初始化时请求正文混入用户标识 | 从可信请求头传递身份，严格校验发布参数 | `test_asset_publish_routing.py` | 网关原生区分身份和发布参数 |
 | `patches/agent-gateway/0008-web-stream-backpressure.patch` | 保留 | 慢连接丢失关键帧 | 按流合并相邻增量，队列无法压缩时关闭该连接 | `test_base_ws_channel_outbound_queue.py` | 原生提供保序背压 |
+| `patches/agent-gateway/0009-local-agent-pair.patch` | 保留 | 单进程初始化等待 | 企业版直连可按用户稳定分配到两个本地执行进程 | `test_local_agent_pair.py` | 原生直连支持多进程分配 |
 
 ## Identity Center 和 Manager
 

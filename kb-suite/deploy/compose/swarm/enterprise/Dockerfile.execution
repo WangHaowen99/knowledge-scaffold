@@ -47,6 +47,7 @@ RUN set -eu; python /opt/normalize_sources.py; \
     for patch in /opt/enterprise-patches/plugins/*.patch; do git apply -- "$patch"; done
 WORKDIR /src/jiuwenswarm
 COPY verify_runtime.py /opt/verify_runtime.py
+COPY run-agentservers.sh /opt/run-agentservers.sh
 RUN python /opt/enterprise-migrate-plugins.py --check-only
 RUN python -m pip install --no-index --no-cache-dir --no-deps --no-build-isolation -e /src/agent-protocol/openjiuwen-e2a
 RUN python /opt/verify_runtime.py

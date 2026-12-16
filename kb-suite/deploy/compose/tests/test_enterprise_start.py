@@ -15,6 +15,33 @@ with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
     spec.loader.exec_module(launcher)
 
 
+@pytest.mark.parametrize("count", ["1", "2"])
+def test_agent_readiness_checks_every_instance(count, monkeypatch):
+    settings = {"KBS_AGENTSERVER_INSTANCES": count}
+    platform = {"services": {
+        "agentserver": {"environment": {**settings, "AGENT_HTTP_PORT": "8766"}},
+        "gateway": {"environment": {**settings, "WEB_PORT": "19000"}},
+    }}
+    command = Mock()
+    monkeypatch.setattr(launcher, "run", command)
+    launcher.check_ports(["compose"], platform, 15)
+    args = command.call_args.args
+    with patch.object(sys, "argv", ["probe", *args[-4:]]), patch("socket.create_connection") as connect:
+        exec(args[-5], {})
+    expected = [("agentserver", 8766)]
+    if count == "2":
+        expected.append(("agentserver", 8767))
+    assert [call.args[0] for call in connect.call_args_list] == [*expected, ("gateway", 19000)]
+
+
+@pytest.mark.parametrize("counts", [("2", "1"), ("1", "2"), ("3", "3")])
+def test_invalid_agent_topology_stops_before_deployment(counts):
+    services = {name: {"environment": {"KBS_AGENTSERVER_INSTANCES": value}}
+                for name, value in zip(("agentserver", "gateway"), counts)}
+    with pytest.raises(ValueError, match="KBS_AGENTSERVER_INSTANCES"):
+        launcher.check_networks({"services": services}, {})
+
+
 def test_non_absolute_program_is_refused():
     with pytest.raises(ValueError, match="absolute path"):
         launcher.run("docker", "version")

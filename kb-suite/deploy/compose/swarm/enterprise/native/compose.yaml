@@ -116,7 +116,7 @@ services:
   agentserver:
     <<: *common
     image: workswarm-enterprise/execution:${ENTERPRISE_TAG:-local}
-    command: ['bash', '-c', 'umask 0002; python /src/jiuwenswarm/docker/jiuwenswarm-ee/update_conf.py && exec jiuwenswarm-agentserver']
+    command: ['bash', '/opt/run-agentservers.sh']
     environment:
       <<: *env
       HOME: /home/app
@@ -129,6 +129,7 @@ services:
       CHECKPOINT_DB_TYPE: postgresql
       SWARM_POD_CODE_PATH: /src/jiuwenswarm
       AGENTSERVER_WORKERS: '1'
+      KBS_AGENTSERVER_INSTANCES: ${KBS_AGENTSERVER_INSTANCES:-1}
     volumes: [agent-home:/home/app]
     depends_on:
       postgres: {condition: service_healthy}
@@ -143,6 +144,7 @@ services:
       JIUWENSWARM_GATEWAY_CONFIG_DIR: /home/app/.jiuwenswarm/config
       DEPLOYMENT_MODE: distributed
       AGENT_SERVER_URL: ws://agentserver:18092
+      KBS_AGENTSERVER_INSTANCES: ${KBS_AGENTSERVER_INSTANCES:-1}
       GATEWAY_HOST: 0.0.0.0
       GATEWAY_PORT: '19001'
       GATEWAY_WEB_READY_TIMEOUT_SECONDS: '180'
