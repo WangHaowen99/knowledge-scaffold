@@ -412,7 +412,20 @@ export function concurrencyLimits(runType) {
   return runType === 'solver' ? { default: 1, max: 4 } : { default: DEFAULT_CONCURRENCY, max: MAX_CONCURRENCY };
 }
 export function emptySolverCase(index = 0, solverKey = '') {
-  return { id: `case_${index + 1}`, name: '', solver_key: solverKey, argumentsText: '{}', question: '', expected: '' };
+  return { id: `case_${index + 1}`, name: '', solver_key: solverKey, argumentsText: '{}', question: '', expected: '', expectText: '' };
+}
+// decision.v2 operations answer with objective values and a plan instead of candidates; v1 profiles read Neo4j only.
+export const SOLVER_CONTRACT_V1 = 'profile.v1';
+export const SOLVER_CONTRACT_V2 = 'decision.v2';
+export function solverContract(operation) {
+  return operation?.contract || SOLVER_CONTRACT_V1;
+}
+// Unknown operations (not loaded yet) keep the Neo4j requirement.
+export function solverNeedsGraph(operations) {
+  return !operations || operations.some((item) => solverContract(item) === SOLVER_CONTRACT_V1);
+}
+export function hasGoldenCases(operations) {
+  return (operations || []).some((item) => solverContract(item) !== SOLVER_CONTRACT_V1 && item.golden_case_count > 0);
 }
 // Editor rows keep arguments as text so a half-typed JSON object is not lost.
 export function solverCaseRows(cases = []) {
@@ -423,7 +436,30 @@ export function solverCaseRows(cases = []) {
     argumentsText: JSON.stringify(item.arguments ?? {}, null, 2),
     question: item.question || '',
     expected: item.expected_candidate_count ?? '',
+    expectText: item.expect ? JSON.stringify(item.expect, null, 2) : '',
   }));
+}
+const EXPECT_KEYS = new Set(['status', 'objectives', 'plan', 'constraints_ok']);
+// Same shape as a golden case's expect section; the service checks it again on save.
+function solverExpect(text, label) {
+  if (!String(text || '').trim()) return null;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${label} 的期望结果不是有效的 JSON`);
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} 的期望结果须为 JSON 对象`);
+  if (Object.keys(value).some((key) => !EXPECT_KEYS.has(key)))
+    throw new Error(`${label} 的期望结果只能包含 status、objectives、plan、constraints_ok`);
+  if (!['feasible', 'infeasible'].includes(value.status)) throw new Error(`${label} 的期望 status 须为 feasible 或 infeasible`);
+  if (value.status === 'infeasible' && Object.keys(value).length > 1)
+    throw new Error(`${label} 期望无可行解时不能再写目标值、方案或约束结论`);
+  if (value.objectives !== undefined && (!value.objectives || typeof value.objectives !== 'object' || Array.isArray(value.objectives)))
+    throw new Error(`${label} 的期望目标值须为「指标: 数值」对象`);
+  if (value.constraints_ok !== undefined && typeof value.constraints_ok !== 'boolean')
+    throw new Error(`${label} 的期望 constraints_ok 须为 true 或 false`);
+  return value;
 }
 // The API payload of edited rows; throws the first problem with its row number.
 export function solverCasePayload(rows) {
@@ -451,6 +487,8 @@ export function solverCasePayload(rows) {
       if (!Number.isInteger(count) || count < 0 || count > 100000) throw new Error(`${label} 的期望候选数须为 0-100000 的整数`);
       item.expected_candidate_count = count;
     }
+    const expect = solverExpect(row.expectText, label);
+    if (expect) item.expect = expect;
     return item;
   });
 }
@@ -473,6 +511,7 @@ export function parseSolverCases(text) {
         argumentsText: JSON.stringify(item?.arguments ?? {}),
         question: item?.question ?? '',
         expected: item?.expected_candidate_count ?? '',
+        expectText: item?.expect ? JSON.stringify(item.expect) : '',
       })),
     ),
   );
@@ -484,10 +523,23 @@ export const ASSERTION_TITLES = {
   authoritative: '结果为权威求解结果',
   evidence: '权威结果证据齐全',
   candidate_count: '候选数符合期望',
+  infeasible: '求解器判定无可行解（符合期望）',
+  objectives: '目标值符合期望',
+  plan: '方案符合期望',
+  constraints_ok: '约束结论符合期望',
 };
 export function assertionNote(item) {
   if (item.name === 'candidate_count') return `期望 ${item.expected}，实际 ${item.actual ?? '未读到'}`;
   return [...(item.diff || []), ...(item.missing || [])].join('、');
+}
+// Evidence values are text, numbers or booleans; v2 objective values come as {metric: value}.
+export function evidenceText(value) {
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (value && typeof value === 'object')
+    return Object.entries(value)
+      .map(([key, item]) => `${key}=${item ?? '—'}`)
+      .join('，');
+  return String(value);
 }
 export function sourceSummary(source) {
   if (!source || source.mode === 'none') return '仅验证知识包结构与语义，不查询数据';

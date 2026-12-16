@@ -186,7 +186,7 @@ def create_router(get_store, stream_file):
     def package_change_files(ontology_id: str, release_id: str, request: Request,
                              status: str | None = Query(None, pattern=r'^(added|deleted|modified)$'),
                              category: str | None = Query(
-                                 None, pattern=r'^(objects|operations|rules|metrics|scripts|mappings|manifest|index|other)$'),
+                                 None, pattern=r'^(objects|operations|solver|rules|metrics|scripts|mappings|manifest|index|other)$'),
                              search: str = Query('', alias='query', max_length=128),
                              offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
         with query(request) as (store, actor):
@@ -202,7 +202,7 @@ def create_router(get_store, stream_file):
     @router.get('/api/package-metadata/{ontology_id}/releases/{release_id}/files')
     def package_release_files(ontology_id: str, release_id: str, request: Request,
                               category: str | None = Query(
-                                  None, pattern=r'^(objects|operations|rules|metrics|scripts|mappings|manifest|index|other)$'),
+                                  None, pattern=r'^(objects|operations|solver|rules|metrics|scripts|mappings|manifest|index|other)$'),
                               search: str = Query('', alias='query', max_length=128),
                               offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
         with query(request) as (store, actor):

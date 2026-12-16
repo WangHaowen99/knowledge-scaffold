@@ -113,6 +113,17 @@ def validate_mapping(raw, files):
     portable(value)
 
 
+def _has_decision_v2_contract(files):
+    for name in files:
+        parts = PurePosixPath(name).parts
+        if len(parts) == 2 and parts[0] == 'operations' and parts[1].endswith('.decision.yaml'):
+            return True
+        if (len(parts) == 4 and parts[0] == 'solver' and parts[1]
+                and parts[2] == '03-contracts-and-templates' and parts[3] == 'decision.yaml'):
+            return True
+    return False
+
+
 def inspect_package(store, path, ontology_id, version):
     infos = store.inspect_zip(path)
     try:
@@ -155,7 +166,9 @@ def inspect_package(store, path, ontology_id, version):
                                 'Expected the string "0.1" or "0.2". Quote the YAML value, '
                                 'for example: schema_version: "0.1"; unquoted 0.1 is a number.')
             if manifest['schema_version'] == '0.2' and manifest.get('solver_layout') != 'operation-centric.v1':
-                invalid_package('manifest.yaml: solver_layout', 'Schema 0.2 requires solver_layout: operation-centric.v1.')
+                if manifest.get('solver_layout') or not _has_decision_v2_contract(files):
+                    invalid_package('manifest.yaml: solver_layout',
+                                    'Schema 0.2 requires solver_layout: operation-centric.v1 or a decision.v2 contract.')
             if any(not isinstance(manifest.get(k), str) for k in ('name', 'description')):
                 invalid_package('manifest.yaml: name / description', 'Both fields are required and must be strings; quote scalar values if necessary.')
             if not {'objects/index.md', 'operations/index.md'} <= files.keys():

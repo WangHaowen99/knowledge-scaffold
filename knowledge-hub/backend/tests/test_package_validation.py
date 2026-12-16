@@ -109,3 +109,28 @@ def test_missing_package_files(tmp_path, removed, expected):
                 out.writestr(name, original.read(name))
     with pytest.raises(PackageError, match=expected):
         inspect_package(Store(tmp_path / 'hub'), path, 'ontology_demo', '0.1.1')
+
+
+@pytest.mark.parametrize('contract_file', [
+    'solver/plan_demo/03-contracts-and-templates/decision.yaml',
+    'operations/plan_demo.decision.yaml',
+])
+def test_schema_0_2_accepts_centralized_and_legacy_decision_v2_without_layout_marker(tmp_path, contract_file):
+    data = archive(
+        changes={contract_file: 'schema_version: decision.v2\n'},
+        manifest_changes={'schema_version': '0.2'},
+    )
+    path = tmp_path / 'v2.zip'
+    path.write_bytes(data)
+    manifest, files = inspect_package(Store(tmp_path / 'hub'), path, 'ontology_demo', '0.1.1')
+    assert manifest['schema_version'] == '0.2'
+    assert contract_file in files
+
+    bad_layout = archive(
+        changes={contract_file: 'schema_version: decision.v2\n'},
+        manifest_changes={'schema_version': '0.2', 'solver_layout': 'unsupported.v9'},
+    )
+    bad_path = tmp_path / 'bad_v2.zip'
+    bad_path.write_bytes(bad_layout)
+    with pytest.raises(PackageError, match='solver_layout'):
+        inspect_package(Store(tmp_path / 'hub'), bad_path, 'ontology_demo', '0.1.1')
