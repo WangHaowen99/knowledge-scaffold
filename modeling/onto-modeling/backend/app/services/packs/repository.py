@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from contextlib import suppress
+from functools import wraps
 from pathlib import Path
 
 from . import manifest as mf
@@ -26,6 +27,17 @@ CHANNELS = ("stable", "beta")
 _IGNORED_NAMES = {"__pycache__", ".DS_Store"}
 _IGNORED_SUFFIXES = (".pyc", ".pyo")
 _LOCK = threading.RLock()
+
+
+def repository_serialized(method):
+    """仅写仓库时加载服务端生命周期锁；离线检查只使用本模块的纯校验函数。"""
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        from .lifecycle import transaction
+
+        with transaction(self):
+            return method(self, *args, **kwargs)
+    return guarded
 
 
 class RepositoryError(Exception):
@@ -164,7 +176,7 @@ class PackRepository:
 
     def __init__(self, data_dir: Path):
         self.root = Path(data_dir) / "packs"
-        self._manifests: dict[tuple[str, str], Manifest] = {}
+        self._manifests: dict[tuple[str, str, str], Manifest] = {}
 
     # ---- 版本 ----
 
@@ -208,6 +220,7 @@ class PackRepository:
         taken = self.owner(name)
         return taken == owner if taken else not self.versions(name)
 
+    @repository_serialized
     def claim(self, name: str, owner: str) -> None:
         """占下包名再入库：入库之后才标 owner 的话，这个包有一瞬间是公开的。"""
         with _LOCK:
@@ -227,7 +240,9 @@ class PackRepository:
         return sorted(found, key=lambda v: (mf.version_key(v), self.meta(name, v).get("released_at", 0)), reverse=True)
 
     def manifest(self, name: str, version: str) -> Manifest:
-        key = (name, version)
+        if not self.has(name, version):
+            raise RepositoryError("pack_version_not_found", f"包 {name} 没有版本 {version}", 404)
+        key = (name, version, self.digest(name, version))
         cached = self._manifests.get(key)
         if cached is None:
             if not self.has(name, version):
@@ -264,6 +279,7 @@ class PackRepository:
         files = pack_files(directory)
         return sum((directory / rel).stat().st_size for rel in files), len(files)
 
+    @repository_serialized
     def install(self, source: Path, *, origin: str, by: str = "", note: str = "") -> dict:
         """把 source 目录作为一个版本入库（清单、校验和已就绪），返回版本元数据。
 
@@ -303,7 +319,7 @@ class PackRepository:
                 "origin": origin, "released_at": _now(), "released_by": by, "note": note,
             }
             _atomic_write_json(target.parent / f"{manifest.version}.json", meta)
-            self._manifests.pop((manifest.name, manifest.version), None)
+            self._manifests.clear()
             return meta
 
     def cleanup_staging(self) -> list[Path]:
@@ -345,6 +361,7 @@ class PackRepository:
     def channel_entry(self, name: str) -> dict:
         return dict(self.channels().get(name) or {})
 
+    @repository_serialized
     def set_channel(self, name: str, channel: str, version: str | None, *, by: str = "",
                     rollout: dict | None = None) -> dict:
         if channel not in CHANNELS:
@@ -370,6 +387,7 @@ class PackRepository:
             _atomic_write_json(self._channels_path(), data)
             return entry
 
+    @repository_serialized
     def set_field(self, name: str, key: str, value) -> None:
         """通道记录上的附加字段（如 builtin：镜像自带的版本，用来判断是不是换了镜像）。"""
         with _LOCK:
@@ -382,6 +400,7 @@ class PackRepository:
     def disabled(self, name: str) -> dict:
         return dict((self.channels().get(name) or {}).get("disabled") or {})
 
+    @repository_serialized
     def disable_version(self, name: str, version: str, reason: str, by: str = "") -> None:
         with _LOCK:
             data = self.channels()
@@ -402,6 +421,7 @@ class PackRepository:
     def retire(self, name: str, *, reason: str, by: str = "builtin") -> None:
         self.set_field(name, RETIRED_FIELD, {"at": _now(), "by": by, "reason": reason})
 
+    @repository_serialized
     def unretire(self, name: str) -> bool:
         """取消下架，返回原来是不是下架着。"""
         with _LOCK:

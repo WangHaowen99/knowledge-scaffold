@@ -34,6 +34,7 @@ from pathlib import Path
 
 import yaml
 
+from . import lifecycle
 from . import manifest as mf
 from .repository import PackRepository, pack_files, write_checksums
 
@@ -122,7 +123,7 @@ def import_core(repository: PackRepository, assets_dir: Path) -> str | None:
     if not toolkit.is_dir():
         return None
     key = (str(repository.root.resolve()), str(toolkit.resolve()))
-    with _CACHE_LOCK:
+    with lifecycle.transaction(repository), _CACHE_LOCK:
         cached = _CACHE.get(key)
         if cached and repository.has(CORE, cached):
             return cached
@@ -153,7 +154,7 @@ def import_packs(repository: PackRepository, assets_dir: Path) -> dict[str, str]
     if not base.is_dir():
         return {}
     key = (str(repository.root.resolve()), str(base.resolve()))
-    with _CACHE_LOCK:
+    with lifecycle.transaction(repository), _CACHE_LOCK:
         cached = _PACKS_CACHE.get(key)
         if cached and all(repository.has(name, version) for name, version in cached.items()):
             return dict(cached)

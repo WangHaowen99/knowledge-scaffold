@@ -78,7 +78,7 @@ class ReportRow(NamedTuple):
 
 
 def make_report(rows, total=None, subtotal=None, changes=NO_CHANGE_ROW, gaps="（无）",
-                candidates=True, category_column=True) -> str:
+                candidates=True, category_column=True, alignment_sources=()) -> str:
     """按 research-agent.md 的 Step 4 模板拼一份报告。rows 是 ReportRow 列表。"""
     lines = ["# 分析主题", "合成领域。", ""]
     # 下游（coverage-check / extract-operation / rule-metric-extraction）按加粗名称取候选，
@@ -127,8 +127,13 @@ def make_report(rows, total=None, subtotal=None, changes=NO_CHANGE_ROW, gaps="�
               "| --- | --- | --- | --- |", changes,
               "", "# 数据与术语来源", "- resource/others/订单表.csv（表 订单表）",
               "", "# 信息来源", "**本地文档**", "- resource/others/说明.md：合成内容",
+              "", "# 目标与资料一致性", "| 来源位置 | 结论 | 依据 | 目标问题ID |",
+              "| --- | --- | --- | --- |", "| resource/others/说明.md | 一致 | 合成目标与资料一致 | 无 |",
+              "| resource/others/订单表.csv | 一致 | 合成订单字段支持目标 | 无 |",
               "", "# 缺口与待决", gaps]
-    return "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    alignment = "\n".join(f"| {source} | 一致 | 合成资料支持目标 | 无 |" for source in alignment_sources)
+    return text.replace("# 缺口与待决", f"{alignment}\n\n# 缺口与待决") if alignment else text
 
 
 def row(item_id, rule_id, field="订单表.ORDER_ID", location=SOURCE, name=None,
@@ -176,6 +181,61 @@ def write_report(root: Path, text: str, name: str = "报告.md") -> Path:
 
 def categories(result: dict) -> set:
     return {issue["category"] for issue in result["issues"] if issue["severity"] == "错误"}
+
+
+def test_alignment_cannot_omit_an_ignored_material(toolkit, workspace):
+    checker, review = toolkit
+    extra = "resource/others/synthetic-schedule.txt"
+    (workspace / extra).write_text("Synthetic schedule.", encoding="utf-8")
+    write_report(workspace, make_report(GOOD_ROWS, gaps=f"- [x] {extra} 默认忽略，无需确认"))
+    result = checker.run_check(workspace)
+    assert "目标一致性" in categories(result)
+    assert any(extra in issue["message"] for issue in result["issues"])
+    assert not review.accepted(workspace)
+
+
+def test_alignment_coverage_can_be_shared_between_reports(toolkit, workspace):
+    checker, review = toolkit
+    extra = "resource/others/synthetic-schedule.txt"
+    (workspace / extra).write_text("Synthetic schedule.", encoding="utf-8")
+    write_report(workspace, make_report(GOOD_ROWS))
+    text = make_report([row("ITEM-03", "RULE-03")])
+    text = text.replace("# 缺口与待决", f"| {extra} | 一致 | 合成目标包含排班 | 无 |\n\n# 缺口与待决")
+    write_report(workspace, text, name="补充.md")
+    assert checker.run_check(workspace)["status"] == review.PASSED
+    assert review.accepted(workspace)
+
+
+def test_new_material_invalidates_accepted_review(toolkit, workspace):
+    checker, review = toolkit
+    write_report(workspace, make_report(GOOD_ROWS))
+    checker.run_check(workspace)
+    assert review.accepted(workspace)
+    (workspace / "resource/others/new.txt").write_text("Synthetic new material.", encoding="utf-8")
+    assert not review.accepted(workspace)
+    assert review.review_status(workspace)["reason"] == review.REASON_INPUTS_CHANGED
+
+
+def test_capture_cannot_hide_material_added_afterwards(toolkit, workspace):
+    checker, review = toolkit
+    snapshot = checker.capture(workspace)
+    assert SOURCE in snapshot["materials"]
+    assert SOURCE in checker.inventory_block(snapshot)
+    extra = "resource/others/late.txt"
+    (workspace / extra).write_text("Synthetic late material.", encoding="utf-8")
+    write_report(workspace, make_report(GOOD_ROWS))
+    result = checker.run_check(workspace)
+    assert any(extra in issue["message"] for issue in result["issues"])
+    assert not review.accepted(workspace)
+
+
+def test_declaring_unreadable_material_consistent_does_not_pass(toolkit, workspace):
+    checker, review = toolkit
+    extra = "resource/others/unreadable.pdf"
+    (workspace / extra).write_bytes(b"%PDF synthetic unreadable")
+    write_report(workspace, make_report(GOOD_ROWS, alignment_sources=[extra]))
+    assert checker.run_check(workspace)["status"] == review.UNVERIFIABLE
+    assert not review.accepted(workspace)
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +314,7 @@ def test_previous_checker_receipt_requires_recheck(workspace, toolkit):
                                   location="resource/others/不存在.md#1")]),
                  {"来源缺失"}, id="来源位置定位不到"),
     pytest.param("# 分析主题\n合成领域。\n\n合计26项。资料分析完成。\n",
-                 {"结构缺失"}, id="自由格式无必需段落"),
+                 {"结构缺失", "目标一致性"}, id="自由格式无必需段落"),
     # 下游按加粗名称取对象/操作候选，不加粗会静默漏项
     pytest.param(make_report(GOOD_ROWS, candidates=False), {"候选缺失"}, id="候选名未加粗"),
 ])
@@ -301,7 +361,9 @@ def test_detail_source_on_text_version_passes(workspace, toolkit):
     text.parent.mkdir(parents=True)
     text.write_text("<!-- 第 1 页 -->\n合成手册正文\n退款时限为七天\n", encoding="utf-8")
     (workspace / "resource" / "others" / "合成手册.pdf").write_bytes(b"%PDF-1.4 synthetic")
-    write_report(workspace, with_detail_source("resource/text/others/合成手册.pdf.md#L2-L3"))
+    source = "resource/text/others/合成手册.pdf.md#L2-L3"
+    report = make_report(GOOD_ROWS, alignment_sources=[source]).replace("合成属性说明。", f"- 来源：{source}")
+    write_report(workspace, report)
 
     result = checker.run_check(workspace)
 
@@ -520,7 +582,7 @@ def test_same_source_ids_across_formats(workspace, toolkit, suffix):
         # 本分支 Word、Excel 由多源连接器转成带原件锚点的文本版，主服务只读它（ADR-0076、ADR-0093）
         samples.write_text_version(workspace, path.relative_to(workspace).as_posix())
     location = path.relative_to(workspace).as_posix()
-    write_report(workspace, make_report([row('ITEM-01', 'RULE-01', location=location)]))
+    write_report(workspace, make_report([row('ITEM-01', 'RULE-01', location=location)], alignment_sources=[location]))
     assert checker.check_exit_code(checker.run_check(workspace)) == 0
     evidence = review.load_review(workspace)['source_evidence'][location]
     assert len(evidence['source_sha256']) == 64

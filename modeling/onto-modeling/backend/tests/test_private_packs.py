@@ -35,6 +35,7 @@ AS_OTHER = {"Authorization": "Bearer other-token"}
 AS_ADMIN = {"Authorization": "Bearer admin-token"}
 MINE = "/api/v1/me/pack-uploads"
 ADMIN_UPLOADS = "/api/v1/admin/packs/uploads"
+ADMIN_PRIVATE = "/api/v1/admin/packs/private-packs"
 
 
 @pytest.fixture()
@@ -268,6 +269,281 @@ def test_admin_upload_cannot_take_a_private_name(env):
     other = upload(client, tmp_path, "my-notes", version="0.3.0", headers=AS_ADMIN, path=ADMIN_UPLOADS)
     blocked = client.post(f"{ADMIN_UPLOADS}/{other['id']}/publish", json={"channel": "stable"}, headers=AS_ADMIN)
     assert blocked.status_code == 409 and blocked.json()["code"] == "pack_name_taken"
+
+
+def test_owner_can_archive_unused_pack_and_release_name(env):
+    client, manager, tmp_path = env
+    record = install(client, tmp_path, "my-notes")
+    entries = client.get("/api/v1/me/private-packs", headers=AS_OWNER).json()["items"]
+    assert len(entries) == 1
+    body = {"revision": entries[0]["revision"]}
+    url = "/api/v1/me/private-packs/my-notes/remove"
+    assert client.post(url, json=body, headers=AS_OTHER).status_code == 404
+    assert client.post(url, json={"revision": "stale"}, headers=AS_OWNER).status_code == 409
+    response = client.post(url, json=body, headers=AS_OWNER)
+    assert response.status_code == 200, response.text
+    repository = manager.packs.repository
+    assert not repository.versions("my-notes") and not repository.owner("my-notes")
+    assert list((repository.root / ".private-archive").glob("*/my-notes/0.1.0/manifest.yaml"))
+    assert client.get(f"{MINE}/{record['id']}", headers=AS_OWNER).json()["state"] == "removed"
+    assert client.post(f"{MINE}/{record['id']}/install", json={}, headers=AS_OWNER).status_code == 409
+    install(client, tmp_path, "my-notes", version="0.2.0", headers=AS_OTHER)
+
+
+def test_admin_cleanup_requires_role_and_keeps_owner_endpoint_scoped(env):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    entry = client.get(ADMIN_PRIVATE, headers=AS_ADMIN).json()["items"][0]
+    assert entry["owner"] == OWNER and entry["versions"] == ["0.1.0"]
+    assert client.get("/api/v1/me/private-packs", headers=AS_OTHER).json()["items"] == []
+    body = {"revision": entry["revision"], "administrator": True}
+    for headers in (AS_OWNER, AS_OTHER):
+        assert client.get(ADMIN_PRIVATE, headers=headers).status_code == 403
+        assert client.post(f"{ADMIN_PRIVATE}/my-notes/remove", json=body, headers=headers).status_code == 403
+    assert client.get(ADMIN_PRIVATE).status_code == 401
+    assert client.post(f"{ADMIN_PRIVATE}/my-notes/remove", json=body).status_code == 401
+    assert client.post("/api/v1/me/private-packs/my-notes/remove",
+                       json=body, headers=AS_ADMIN).status_code == 404
+    assert manager.packs.repository.owner("my-notes") == OWNER
+
+
+def test_admin_cleanup_archives_all_versions_and_releases_owner_quota(env, monkeypatch):
+    import json
+
+    from app.routers import packs as router
+
+    client, manager, tmp_path = env
+    records = [install(client, tmp_path, "my-notes", version=version) for version in ("0.1.0", "0.2.0")]
+    monkeypatch.setattr(uploads, "PRIVATE_MAX_VERSIONS", 2)
+    pending = upload(client, tmp_path, "new-notes", version="0.3.0")
+    assert client.post(f"{MINE}/{pending['id']}/install", json={}, headers=AS_OWNER).status_code == 409
+    entry = client.get(ADMIN_PRIVATE, headers=AS_ADMIN).json()["items"][0]
+    events = []
+    monkeypatch.setattr(router.audit, "log", lambda *args: events.append(args))
+    response = client.post(f"{ADMIN_PRIVATE}/my-notes/remove",
+                           json={"revision": entry["revision"]}, headers=AS_ADMIN)
+    assert response.status_code == 200, response.text
+    repository = manager.packs.repository
+    assert not repository.versions("my-notes") and not repository.owner("my-notes")
+    archived = list((repository.root / ".private-archive").glob("*/record.json"))
+    assert len(archived) == 1
+    receipt = json.loads(archived[0].read_text())
+    assert receipt["owner"] == OWNER and receipt["by"] == ADMIN
+    assert receipt["revision"] == entry["revision"]
+    for version in ("0.1.0", "0.2.0"):
+        assert (archived[0].parent / "my-notes" / version / "manifest.yaml").is_file()
+    assert any(event[0] == ADMIN and event[3].get("owner") == OWNER for event in events)
+    assert client.get(ADMIN_PRIVATE, headers=AS_ADMIN).json()["items"] == []
+    for record in records:
+        assert client.get(f"{MINE}/{record['id']}", headers=AS_OWNER).json()["state"] == "removed"
+    assert client.post(f"{MINE}/{pending['id']}/install", json={}, headers=AS_OWNER).status_code == 200
+
+
+def test_admin_cleanup_rejects_changed_or_missing_confirmation(env):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    entry = client.get(ADMIN_PRIVATE, headers=AS_ADMIN).json()["items"][0]
+    install(client, tmp_path, "my-notes", version="0.2.0")
+    for body in ({}, {"revision": entry["revision"]}):
+        response = client.post(f"{ADMIN_PRIVATE}/my-notes/remove", json=body, headers=AS_ADMIN)
+        assert response.status_code == 409 and response.json()["code"] == "pack_revision_conflict"
+    assert len(manager.packs.repository.versions("my-notes")) == 2
+
+
+def test_admin_cleanup_restores_original_owner_on_write_failure(env, monkeypatch):
+    from app.services.packs import lifecycle, repository as repository_module
+
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    repository = manager.packs.repository
+    entry = lifecycle.snapshot(repository, "my-notes")
+    write = repository_module._atomic_write_json
+
+    def fail_release(path, data):
+        if path == repository._channels_path() and "my-notes" not in data:
+            raise OSError("synthetic write failure")
+        return write(path, data)
+
+    monkeypatch.setattr(repository_module, "_atomic_write_json", fail_release)
+    with pytest.raises(OSError, match="synthetic write failure"):
+        client.post(f"{ADMIN_PRIVATE}/my-notes/remove", json={"revision": entry["revision"]}, headers=AS_ADMIN)
+    assert lifecycle.snapshot(repository, "my-notes") == entry
+
+
+@pytest.mark.parametrize("cleanup_headers,cleanup_path", [
+    (AS_OWNER, "/api/v1/me/private-packs"), (AS_ADMIN, ADMIN_PRIVATE),
+])
+@pytest.mark.parametrize("disabled", [False, True])
+def test_referenced_private_pack_cannot_be_removed_or_taken_over(env, disabled, cleanup_headers, cleanup_path):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    pid = project(client, capabilities={"my-notes": True})
+    if disabled:
+        pack_service.disable(manager, pid, "my-notes", OWNER)
+    manager.set_owner(pid, OTHER)
+    manager.set_archived(pid, True)
+    revision = client.get("/api/v1/me/private-packs", headers=AS_OWNER).json()["items"][0]["revision"]
+    removed = client.post(f"{cleanup_path}/my-notes/remove",
+                          json={"revision": revision}, headers=cleanup_headers)
+    assert removed.status_code == 409 and removed.json()["code"] == "pack_in_use"
+    candidate = upload(client, tmp_path, "my-notes", version="0.3.0", headers=AS_ADMIN, path=ADMIN_UPLOADS)
+    result = client.post(f"{ADMIN_UPLOADS}/{candidate['id']}/publish",
+                         json={"channel": "stable", "takeover_revision": revision}, headers=AS_ADMIN)
+    assert result.status_code == 409 and result.json()["code"] == "pack_in_use"
+    assert manager.packs.repository.owner("my-notes") == OWNER
+
+
+@pytest.mark.parametrize("version", ["0.1.0", "0.3.0"])
+@pytest.mark.parametrize("changed", [False, True])
+def test_explicit_takeover_publishes_only_administrator_upload(env, version, changed):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    install(client, tmp_path, "my-notes", version="0.2.0")
+    extra = {"label": "Synthetic official"} if changed else {}
+    candidate = upload(client, tmp_path, "my-notes", version=version, headers=AS_ADMIN, path=ADMIN_UPLOADS, **extra)
+    conflict = client.get(f"{ADMIN_UPLOADS}/{candidate['id']}", headers=AS_ADMIN).json()["private_conflict"]
+    result = client.post(f"{ADMIN_UPLOADS}/{candidate['id']}/publish",
+                         json={"channel": "stable", "takeover_revision": conflict["revision"]}, headers=AS_ADMIN)
+    assert result.status_code == 200, result.text
+    repository = manager.packs.repository
+    assert repository.versions("my-notes") == [version]
+    assert repository.owner("my-notes") == ""
+    assert repository.channel("my-notes") == version
+    if changed:
+        assert repository.manifest("my-notes", version).label == "Synthetic official"
+    assert len(list((repository.root / ".private-archive").glob("*/my-notes/*/manifest.yaml"))) == 2
+
+
+def test_takeover_rechecks_other_failures_and_restores_private_package(env):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    candidate = upload(client, tmp_path, "my-notes", headers=AS_ADMIN, path=ADMIN_UPLOADS)
+    repository = manager.packs.repository
+    original = repository.channel_entry("my-notes")
+    # 上传后内容被改动也必须被重新检查发现，不能仅忽略名字检查。
+    store = uploads.UploadStore(repository, manager.assets_dir)
+    record = store.get(candidate["id"])
+    pack = store._dir(candidate["id"]) / record["pack_dir"]
+    (pack / "manifest.yaml").write_text((pack / "manifest.yaml").read_text() + "\n# changed\n")
+    conflict = client.get(f"{ADMIN_UPLOADS}/{candidate['id']}", headers=AS_ADMIN).json()["private_conflict"]
+    result = client.post(f"{ADMIN_UPLOADS}/{candidate['id']}/publish",
+                         json={"channel": "stable", "takeover_revision": conflict["revision"]}, headers=AS_ADMIN)
+    assert result.status_code == 422 and result.json()["code"] == "static_check_failed"
+    assert repository.versions("my-notes") == ["0.1.0"]
+    assert repository.channel_entry("my-notes") == original
+
+
+def test_same_version_can_publish_after_owner_cleanup(env):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    candidate = upload(client, tmp_path, "my-notes", headers=AS_ADMIN, path=ADMIN_UPLOADS)
+    revision = client.get("/api/v1/me/private-packs", headers=AS_OWNER).json()["items"][0]["revision"]
+    removed = client.post("/api/v1/me/private-packs/my-notes/remove",
+                          json={"revision": revision}, headers=AS_OWNER)
+    assert removed.status_code == 200
+    result = client.post(f"{ADMIN_UPLOADS}/{candidate['id']}/publish",
+                         json={"channel": "stable"}, headers=AS_ADMIN)
+    assert result.status_code == 200, result.text
+    assert manager.packs.repository.owner("my-notes") == ""
+
+
+def test_takeover_failure_restores_private_namespace(env, monkeypatch):
+    from app.services.packs.repository import RepositoryError
+
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    repository = manager.packs.repository
+    original = repository.channel_entry("my-notes")
+    candidate = upload(client, tmp_path, "my-notes", version="0.3.0", headers=AS_ADMIN, path=ADMIN_UPLOADS)
+    conflict = client.get(f"{ADMIN_UPLOADS}/{candidate['id']}", headers=AS_ADMIN).json()["private_conflict"]
+    def failed(*args, **kwargs):
+        raise RepositoryError("synthetic_failure", "synthetic", 409)
+    monkeypatch.setattr(repository, "set_channel", failed)
+    result = client.post(f"{ADMIN_UPLOADS}/{candidate['id']}/publish",
+                         json={"channel": "stable", "takeover_revision": conflict["revision"]}, headers=AS_ADMIN)
+    assert result.status_code == 409
+    assert repository.versions("my-notes") == ["0.1.0"]
+    assert repository.channel_entry("my-notes") == original
+
+
+def test_takeover_rejects_stale_confirmation(env):
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    candidate = upload(client, tmp_path, "my-notes", version="0.3.0", headers=AS_ADMIN, path=ADMIN_UPLOADS)
+    conflict = client.get(f"{ADMIN_UPLOADS}/{candidate['id']}", headers=AS_ADMIN).json()["private_conflict"]
+    install(client, tmp_path, "my-notes", version="0.2.0")
+    result = client.post(f"{ADMIN_UPLOADS}/{candidate['id']}/publish",
+                         json={"channel": "stable", "takeover_revision": conflict["revision"]}, headers=AS_ADMIN)
+    assert result.status_code == 409 and result.json()["code"] == "pack_revision_conflict"
+    assert manager.packs.repository.owner("my-notes") == OWNER
+
+
+def test_cleanup_waits_for_project_activation_then_refuses(env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.services.packs import lifecycle
+    from app.services.packs.repository import RepositoryError
+
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    pid = project(client)
+    repository = manager.packs.repository
+    revision = lifecycle.snapshot(repository, "my-notes")["revision"]
+    entered, proceed, attempted = Event(), Event(), Event()
+    original = manager.packs.entry_for
+    def paused(name, *args, **kwargs):
+        if name == "my-notes":
+            entered.set()
+            assert proceed.wait(10)
+        return original(name, *args, **kwargs)
+    monkeypatch.setattr(manager.packs, "entry_for", paused)
+    def cleanup():
+        attempted.set()
+        return lifecycle.cleanup(repository, "my-notes", revision, by=OWNER)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        enabled = pool.submit(pack_service.enable, manager, pid, "my-notes", actor=OWNER)
+        assert entered.wait(10)
+        removed = pool.submit(cleanup)
+        assert attempted.wait(10)
+        assert not removed.done()
+        proceed.set()
+        enabled.result(timeout=15)
+        with pytest.raises(RepositoryError) as failure:
+            removed.result(timeout=15)
+        assert failure.value.code == "pack_in_use"
+    assert lockfile.read(manager.project_root(pid)).get("my-notes") is not None
+
+
+def test_manifest_cache_cannot_return_archived_content(env):
+    from app.services.packs import lifecycle
+    from app.services.packs.repository import PackRepository
+
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes", label="Synthetic private")
+    old_reader = PackRepository(manager.data_dir)
+    assert old_reader.manifest("my-notes", "0.1.0").label == "Synthetic private"
+    lifecycle.cleanup(manager.packs.repository, "my-notes",
+                      lifecycle.snapshot(manager.packs.repository, "my-notes")["revision"], by=OWNER)
+    install(client, tmp_path, "my-notes", headers=AS_OTHER, label="Synthetic replacement")
+    assert old_reader.manifest("my-notes", "0.1.0").label == "Synthetic replacement"
+
+
+@pytest.mark.parametrize("headers,path", [(AS_OWNER, "/api/v1/me/private-packs"), (AS_ADMIN, ADMIN_PRIVATE)])
+def test_historical_reference_blocks_cleanup(env, headers, path):
+    from app.services.workspace.gitops import _git
+
+    client, manager, tmp_path = env
+    install(client, tmp_path, "my-notes")
+    pid = project(client, capabilities={"my-notes": True})
+    root = manager.project_root(pid)
+    current = lockfile.read(root)
+    current.packs = [entry for entry in current.packs if entry.name != "my-notes"]
+    lockfile.write(root, current)
+    _git(root, "add", ".onto/packs.lock")
+    _git(root, "commit", "-m", "synthetic removal")
+    revision = client.get("/api/v1/me/private-packs", headers=AS_OWNER).json()["items"][0]["revision"]
+    result = client.post(f"{path}/my-notes/remove", json={"revision": revision}, headers=headers)
+    assert result.status_code == 409 and result.json()["code"] == "pack_in_use"
 
 
 def test_project_keeps_a_locked_pack_after_changing_hands(env):

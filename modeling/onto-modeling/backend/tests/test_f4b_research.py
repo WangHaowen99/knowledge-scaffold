@@ -121,9 +121,8 @@ def test_writing_a_new_goal_as_the_answer_sets_the_project_goal_and_unblocks_con
     blueprint_service.prepare_confirm(workspaces, project_id, {"base_revision": saved.json()["revision"], "next": "L2"})
 
 
-def test_goal_question_goes_first_without_blocking_the_next_step(env):
-    """F8：蓝图不用确认；目标问题没答时只推「回答目标问题」（推荐第 1 级，和「去回答」同级，命中就停）。没回答按原目标建，
-    不拦着：手动发命令照样能做，答完照常推主线下一步。"""
+def test_goal_question_goes_first_in_suggestions(env):
+    """目标问题没答时只推回答目标问题，答完恢复主线建议。"""
     _client, _workspaces, _manager, _project_id, root = env
     from app.services.flow import model
 
@@ -139,6 +138,90 @@ def test_goal_question_goes_first_without_blocking_the_next_step(env):
     assert answered["primary"]["label"] == "提取对象"
     every = [pending["primary"], *pending["secondary"], answered["primary"], *answered["secondary"]]
     assert not {"confirm_blueprint", "adjust_blueprint", "replan", "plan_slices"} & {item["id"] for item in every}
+
+
+def test_rewriting_blueprint_cannot_discard_goal_decisions():
+    module = bp()
+    original = module.from_draft({**DRAFT, 'questions': [GOAL_QUESTION]})
+    for rewritten in (module.from_draft({**DRAFT, 'questions': []}, original), module.full(previous=original)):
+        assert module.pending_goal_question(rewritten) == original['questions'][0]
+    question = original['questions'][0]
+    question['answer'] = {'option_id': question['options'][-1]['id']}
+    same = module.from_draft({**DRAFT, 'questions': [GOAL_QUESTION]}, original)
+    assert same['questions'][0] == question
+    changed = module.from_draft({**DRAFT, 'questions': [{**GOAL_QUESTION, 'background': '新的合成冲突'}]}, original)
+    assert module.pending_goal_question(changed)['background'] == '新的合成冲突'
+    assert question in changed['questions']
+
+
+def test_goal_conflict_blocks_downstream_but_not_research(env):
+    from app.services.flow import model, state
+
+    _client, _workspaces, _manager, _project_id, root = env
+    module = bp()
+    doc = module.from_draft({**DRAFT, 'questions': [GOAL_QUESTION]})
+    module.save(root, doc)
+    flow = model.load_for(root)
+    flow_module = contracts.default().load('flow_state')
+    assert flow_module.missing_prereqs(flow, 'extract-object', '完成', root)
+    assert not flow_module.missing_prereqs(flow, 'research', '完成', root)
+    hits = {node['id']: True for node in flow['nodes']}
+    states = state.compute(root, flow, hits, persist=False)
+    assert states['core.object']['state'] == 'blocked'
+    assert states['core.operation']['state'] == 'blocked'
+    doc['questions'][0]['answer'] = {'option_id': doc['questions'][0]['options'][-1]['id']}
+    module.save(root, doc)
+    assert not flow_module.missing_prereqs(flow, 'extract-object', '完成', root)
+
+
+def test_goal_gate_is_checked_before_dispatch(env):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app.services.agent_sessions import Session, SessionError, SessionManager, _require_goal_decision
+
+    _client, _workspaces, _manager, project_id, root = env
+    bp().save(root, bp().from_draft({**DRAFT, 'questions': [GOAL_QUESTION]}))
+    with pytest.raises(SessionError):
+        _require_goal_decision(root, '/ontology-extract-object')
+    _require_goal_decision(root, '/ontology-research')
+    _require_goal_decision(root, '解释目标冲突')
+    engine = AsyncMock()
+    session = Session(id='synthetic-session', project_id=project_id, cwd=root)
+    with pytest.raises(SessionError):
+        asyncio.run(SessionManager._send_turn(session, engine, '/ontology-extract-object'))
+    engine.send.assert_not_called()
+
+
+def test_checked_report_cannot_resolve_goal_conflict(toolkit, workspace):
+    checker, review = toolkit
+    module = bp()
+    doc = module.from_draft({**DRAFT, 'questions': [GOAL_QUESTION]})
+    module.save(workspace, doc)
+    report = make_report([row('ITEM-01', 'RULE-01')], gaps='- [x] 默认忽略冲突资料')
+    report = report.replace('| 一致 | 合成目标与资料一致 | 无 |',
+                            f"| 冲突 | 合成资料与目标不符 | {doc['questions'][0]['id']} |")
+    write_report(workspace, report)
+    result = checker.run_check(workspace)
+    assert result['status'] == review.PASSED
+    assert result['manual_pending']
+    assert not review.accepted(workspace)
+    assert not review.load_baseline(workspace)
+    doc['questions'][0]['answer'] = {'option_id': doc['questions'][0]['options'][-1]['id']}
+    module.save(workspace, doc)
+    assert not checker.run_check(workspace)['manual_pending']
+    assert review.accepted(workspace)
+    doc['questions'][0]['answer'] = {'text': '新的合成决定'}
+    module.save(workspace, doc)
+    assert not review.accepted(workspace)
+
+
+def test_goal_conflict_blocks_publish_even_with_existing_objects(env):
+    from app.services.publish.stages import _research_blocking
+
+    _client, _workspaces, _manager, _project_id, root = env
+    (root / 'ontology/object/synthetic.md').write_text('# Synthetic', encoding='utf-8')
+    bp().save(root, bp().from_draft({**DRAFT, 'questions': [GOAL_QUESTION]}))
+    assert _research_blocking(root)
 
 
 def test_keeping_the_goal_leaves_it_unchanged(env):
@@ -220,7 +303,8 @@ def test_report_anchored_to_a_text_version_verifies(workspace, toolkit):
     (workspace / "resource" / "others" / "通知.pdf").write_bytes(b"%PDF-1.4 synthetic")
     text = _text_version(workspace, "resource/others/通知.pdf", "合成条款：补货单当天生成。\n")
     # 夹具的另一份资料里列着 ITEM-01～05：那几个算资料里的编号，这里用资料里没有的自编编号
-    write_report(workspace, make_report([row("ITEM-11", "RULE-11", location=f"{text}#L3")]))
+    write_report(workspace, make_report([row("ITEM-11", "RULE-11", location=f"{text}#L3")],
+                                      alignment_sources=[f"{text}#L3"]))
     result = checker.run_check(workspace)
     assert checker.check_exit_code(result) == 0, result["issues"]
 
@@ -239,7 +323,7 @@ def test_anchor_on_an_original_is_checked_against_its_text_version_without_parsi
 
     monkeypatch.setattr(checker.source_extract, "_extract_docx", no_parse)
     location = "resource/others/规范.docx#table:1/row:1/cell:1"
-    write_report(workspace, make_report([row("ITEM-01", "RULE-01", location=location)]))
+    write_report(workspace, make_report([row("ITEM-01", "RULE-01", location=location)], alignment_sources=[location]))
     result = checker.run_check(workspace)
     assert checker.check_exit_code(result) == 0, result["issues"]
     assert not any(issue["category"] == "出处" for issue in result["issues"])
@@ -261,7 +345,7 @@ def test_self_numbered_ids_need_no_confirmation(workspace, toolkit):
     checker, review = toolkit
     source = _plain_source(workspace)
     rows = [row("ITEM-11", "RULE-11", location=f"{source}#L1"), row("ITEM-12", "无", "订单表.AMOUNT", location=source)]
-    write_report(workspace, make_report(rows))
+    write_report(workspace, make_report(rows, alignment_sources=[source]))
     result = checker.run_check(workspace)
     assert checker.check_exit_code(result) == 0, result
     assert result["manual_pending"] == []
@@ -283,9 +367,10 @@ def test_new_self_numbered_ids_after_a_baseline_need_a_change_row_not_a_confirma
     source = _plain_source(workspace)
     review.write_inventory(workspace, {"item_ids": ["ITEM-11"], "rule_ids": []})
     rows = [row("ITEM-11", "无", location=source), row("ITEM-12", "无", "订单表.AMOUNT", location=source)]
-    write_report(workspace, make_report(rows))
+    write_report(workspace, make_report(rows, alignment_sources=[source]))
     assert any(issue["category"] == "ID变更" for issue in checker.run_check(workspace)["issues"])
-    write_report(workspace, make_report(rows, changes=f"| 无 | ITEM-12 | 新增 | {source} |"))
+    write_report(workspace, make_report(rows, changes=f"| 无 | ITEM-12 | 新增 | {source} |",
+                                      alignment_sources=[source]))
     result = checker.run_check(workspace)
     assert checker.check_exit_code(result) == 0, result
     assert result["manual_pending"] == []

@@ -26,13 +26,14 @@ import threading
 import time
 import uuid
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 
 from . import builtin, checks
 from . import manifest as mf
-from .repository import OWNER_FIELD, PackRepository, RepositoryError, _atomic_write_json, pack_files
+from .repository import OWNER_FIELD, PackRepository, RepositoryError, _atomic_write_json, pack_digest, pack_files
 
-STATES = ("checking", "passed", "failed", "published", "rejected", "held", "installed")
+STATES = ("checking", "passed", "failed", "published", "rejected", "held", "installed", "removed")
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 SCOPE_PRIVATE = "private"
 # 普通用户的上传不可信：压缩包的大小不说明解压后的大小；老上传超出数量就清掉，一个人占不满磁盘
@@ -90,9 +91,19 @@ class UploadStore:
 
     def get(self, upload_id: str) -> dict:
         try:
-            return json.loads((self._dir(upload_id) / "record.json").read_text(encoding="utf-8"))
+            return self._current_state(json.loads((self._dir(upload_id) / "record.json").read_text(encoding="utf-8")))
         except (OSError, ValueError):
             raise UploadError("not_found", "上传不存在", 404) from None
+
+    def _current_state(self, record: dict) -> dict:
+        if record.get("state") == "installed":
+            name, version = record["name"], record["version"]
+            if self.repository.owner(name) != record["uploaded_by"] or not self.repository.has(name, version):
+                return {**record, "state": "removed"}
+            original = self._dir(record["id"]) / record["pack_dir"]
+            if pack_digest(original) != self.repository.digest(name, version):
+                return {**record, "state": "removed"}
+        return record
 
     def _save(self, record: dict) -> dict:
         _atomic_write_json(self._dir(record["id"]) / "record.json", record)
@@ -107,6 +118,7 @@ class UploadStore:
                 record = json.loads((entry / "record.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
+            record = self._current_state(record)
             if _record_matches(record, state, uploaded_by):
                 records.append(record)
         return sorted(records, key=lambda record: record.get("uploaded_at", 0), reverse=True)
@@ -257,7 +269,31 @@ class UploadStore:
 
     # ---- 发布与退回 ----
 
-    def publish(self, upload_id: str, *, channel: str, rollout: dict | None, by: str, auto_breaker: bool = False) -> dict:
+    def publish(self, upload_id: str, *, channel: str, rollout: dict | None, by: str, auto_breaker: bool = False,
+                takeover_revision: str = "") -> dict:
+        from . import lifecycle
+
+        with _LOCK, lifecycle.transaction(self.repository):
+            record = self.get(upload_id)
+            owner = self.repository.owner(record.get("name") or "")
+            if takeover_revision:
+                current = lifecycle.snapshot(self.repository, record.get("name") or "")
+                if not current or current["revision"] != takeover_revision:
+                    raise UploadError("pack_revision_conflict", "私有包已变化，请刷新后重新确认", 409)
+            takeover = bool(owner and owner != record["uploaded_by"] and takeover_revision)
+            if takeover and (record.get("scope") == SCOPE_PRIVATE or record["uploaded_by"] != by):
+                raise UploadError("pack_name_taken", "只能接管后发布管理员本人上传的公开包", 409)
+            archive = lifecycle.archive_private(
+                self.repository, record["name"], takeover_revision, by=by) if takeover else nullcontext()
+            with archive:
+                # 旧检查可能仅因私有版本占名失败；归档后仍须完整重查，不能忽略其他失败项。
+                if record["state"] in ("passed", "held", "failed") and (takeover or record["state"] == "failed"):
+                    self.run_checks(upload_id)
+                return self._publish(upload_id, channel=channel, rollout=rollout, by=by,
+                                     auto_breaker=auto_breaker)
+
+    def _publish(self, upload_id: str, *, channel: str, rollout: dict | None, by: str,
+                 auto_breaker: bool = False) -> dict:
         with _LOCK:
             record = self.get(upload_id)
             if record["state"] in ("published", "rejected"):
@@ -268,6 +304,8 @@ class UploadStore:
             if record["state"] in ("failed", "checking"):
                 failed = [item["label"] for item in record.get("checks") or [] if item["result"] == "fail"]
                 raise UploadError("static_check_failed", "静态检查有失败项，不能发布", 422, {"failed": failed})
+            if record["state"] not in ("passed", "held", "installed"):
+                raise UploadError("pack_upload_state", "这个上传当前不能发布，请重新上传", 409)
             if channel not in ("stable", "beta"):
                 raise UploadError("invalid_argument", "channel 只能是 stable 或 beta", 400, {"fields": {"channel": "enum"}})
             pack = self._dir(upload_id) / record["pack_dir"]
@@ -316,7 +354,9 @@ class UploadStore:
 
     def install_private(self, upload_id: str, *, by: str) -> dict:
         """普通用户装自己的包：入库、占下包名。别人看不见，只有本人能启用到项目。"""
-        with _LOCK:
+        from . import lifecycle
+
+        with _LOCK, lifecycle.transaction(self.repository):
             record = self.get(upload_id)
             if record["state"] == "installed":
                 return record

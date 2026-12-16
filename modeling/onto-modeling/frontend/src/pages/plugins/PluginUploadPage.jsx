@@ -12,6 +12,7 @@ import { can } from '../../state/roles.js';
 import { Note } from '../../ui/index.jsx';
 import '../../styles/plugins-upload.css';
 import { PluginsNav } from './parts.jsx';
+import PrivatePackCleanup from './PrivatePackCleanup.jsx';
 import {
   eligibleProjects, isPublishable, packLimit, pickUpload, publishBody, publishToast, uploadErrorText, uploadTitle, validatePackFile,
 } from './uploadModel.js';
@@ -209,6 +210,7 @@ function UploadReview({ route, mine }) {
               />
             )}
             <TimelineCard upload={u} nameOf={nameOf} mine={mine} />
+            <PrivatePackCleanup tick={tick} onChanged={refresh} administrator={!mine} />
           </div>
         </div>
       ) : <div className="muted sm">正在读取上传列表…</div>}

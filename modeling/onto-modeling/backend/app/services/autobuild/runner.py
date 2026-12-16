@@ -313,6 +313,10 @@ class AutobuildRunner:
                            {"running_conversation_id": live["conversation_id"], "waiting": live["waiting"]})
         ws = _ws()
         root = ws.project_root(project_id)
+        from ..packs import contracts
+
+        if contracts.default().load('blueprint').goal_pending(root):
+            raise ApiError('blueprint_question_pending', '请先回答目标与资料的冲突问题，再开始自主构建', 409)
         # 上一轮遗留的修改先合入成版本（F3）；只有合入冲突要你先处理
         from ...kernel.changesets import service as changesets
 

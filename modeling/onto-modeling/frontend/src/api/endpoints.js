@@ -283,6 +283,10 @@ export function createApi(client) {
     rejectPackUpload: (uploadId, body) => client.post(`/admin/packs/uploads/${enc(uploadId)}/reject`, body || {}), // PL-18
     // PL-22 上传自己用的包走 services.uploadPack（mine）
     myPackUploads: (query) => client.get('/me/pack-uploads', { query }), // PL-23
+    myPrivatePacks: () => client.get('/me/private-packs'),
+    adminPrivatePacks: () => client.get('/admin/packs/private-packs'),
+    removeAdminPrivatePack: (name, revision) => client.post(`/admin/packs/private-packs/${encodeURIComponent(name)}/remove`, { revision }),
+    removeMyPrivatePack: (name, revision) => client.post(`/me/private-packs/${encodeURIComponent(name)}/remove`, { revision }),
     myPackUpload: (uploadId) => client.get(`/me/pack-uploads/${enc(uploadId)}`), // PL-24
     installMyPackUpload: (uploadId) => client.post(`/me/pack-uploads/${enc(uploadId)}/install`, {}), // PL-26
     converters: () => client.get('/converters'), // PL-20

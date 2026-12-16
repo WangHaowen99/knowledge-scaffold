@@ -341,7 +341,7 @@ def _flow_changed(manager, root, plan) -> bool:
 def _switch(manager, project_id: str, mutate, message: str, actor: str, *, pack: str = "", kind: str = "") -> dict:
     """改锁文件的公共流程：先装配新版本（失败就不改锁文件），再作为插件变更集提交锁文件与 flow.lock；
     项目里没有助手在跑（`_assistant_idle`）或只动纯数据包时立即生效，否则下一条消息前切换。"""
-    from . import changes
+    from . import changes, lifecycle
 
     runtime = manager.packs
     root = manager.project_root(project_id)
@@ -351,7 +351,9 @@ def _switch(manager, project_id: str, mutate, message: str, actor: str, *, pack:
     from . import registry
 
     registry.remember_baseline(project_id, before)
-    with manager._project_lock(project_id):
+    with manager._project_lock(project_id), lifecycle.transaction(runtime.repository):
+        if pack:
+            require_visible(manager, pack, actor, project_id)
         lock, wrote = runtime.ensure_lock(root)
         if lock is None:
             raise PackError("pack_unavailable", "部署里没有基础建模能力，不能管理插件", 409, {"reason": "not_installed"})
