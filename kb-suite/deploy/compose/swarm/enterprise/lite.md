@@ -6,7 +6,7 @@
 | --- | --- |
 | 七个执行端源码包和管理面归档 | 统一读取 `patches/*/BASE` 和 `dependencies/*/BASE`。Runtime 为 `70548ece`，Identity 与 Manager 由 `control-plane.tar`（`e723ef740`）提供 |
 | [官方 Lite 工具](https://atomgit.com/openJiuwen/agent-runtime/tree/702efc3f1b6ce141fc00359d8a111ea411bf23ca/deploy/jiuwenswarm-ee-lite) | 只取 `702efc3f` 的 `config/env.sh`、`lib/process.sh`、`lib/services.sh` |
-| [补丁台账](PATCHES.md) | 与启用知识权限的 Compose 共用 37 份。Lite 另有启动函数适配、知识插件清单两份补丁 |
+| [补丁台账](PATCHES.md) | 与启用知识权限的 Compose 共用 43 份。Lite 另有启动函数适配、知识插件清单两份补丁 |
 
 ## 1. 在仓库外准备运行目录
 

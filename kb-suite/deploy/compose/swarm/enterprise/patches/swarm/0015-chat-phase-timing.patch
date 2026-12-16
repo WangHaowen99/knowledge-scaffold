@@ -1,0 +1,64 @@
+--- a/jiuwenswarm/server/handlers/_default.py
++++ b/jiuwenswarm/server/handlers/_default.py
+@@ -14,3 +14,4 @@
+ import asyncio
+-import logging
++import logging
++import time
+ from typing import Any
+@@ -137,3 +138,13 @@
+ 
+-    session_id = organization_stream_key(request)
++    started = time.monotonic()
++    milestones: dict[str, float] = {}
++    phase_names = {
++        "chat.llm_call_start": "model_start",
++        "chat.llm_call_end": "model_end",
++        "chat.tool_call": "tool_start",
++        "chat.tool_result": "tool_result",
++        "chat.delta": "text",
++        "chat.final": "text",
++    }
++    session_id = organization_stream_key(request)
+     resume_state = await services.open_session_message_resume(request)
+@@ -178,5 +189,10 @@
+                 continue
+-            outcome_tracker.observe(event)
+-            await services.persist_repeated_session_question(event, resume_state)
+-            chunk_count += 1
++            phase = phase_names.get(event.event_type)
++            if phase and phase not in milestones:
++                payload = getattr(event, "payload", None)
++                if phase != "text" or (isinstance(payload, dict) and payload.get("content")):
++                    milestones[phase] = round((time.monotonic() - started) * 1000, 1)
++            outcome_tracker.observe(event)
++            await services.persist_repeated_session_question(event, resume_state)
++            chunk_count += 1
+             # 通知 keepalive 有真实 chunk 发送，重置空闲计时。
+@@ -217,3 +233,7 @@
+             # 尽早阻止新的 keepalive；Runtime 清理仍先完成，以尽快释放其资源。
+-            keepalive.signal_stop()
++            keepalive.signal_stop()
++            logger.info(
++                "[AgentServer] chat timing request_id=%s elapsed_ms=%.1f chunks=%d first_observed_ms=%s",
++                request.request_id, (time.monotonic() - started) * 1000, chunk_count, milestones,
++            )
+             try:
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -13684,5 +13684,12 @@
+         try:
+-            async with _cold_start_slots():
+-                await self._create_instance(config, mode=mode, sub_mode=sub_mode,
+-                                            agent_definition=agent_definition)
++            queued = time.monotonic()
++            async with _cold_start_slots():
++                admitted = time.monotonic()
++                await self._create_instance(config, mode=mode, sub_mode=sub_mode,
++                                            agent_definition=agent_definition)
++                logger.info(
++                    "[AgentServer] cold start session_id=%s queue_ms=%.1f build_ms=%.1f",
++                    getattr(self, "_parent_session_id", None), (admitted - queued) * 1000,
++                    (time.monotonic() - admitted) * 1000,
++                )
+         except BaseException:

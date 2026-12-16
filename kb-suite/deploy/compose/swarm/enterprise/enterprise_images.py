@@ -50,6 +50,7 @@ def fingerprint(role):
         inputs.append(HERE / "dependencies/control-plane/BASE")
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
+        inputs.extend([HERE / "user-web-chat-stream.conf", HERE / "user-web-hub-oauth.conf"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))
         # build_frontend applies only extension hunks from the server series.
         extensions = []

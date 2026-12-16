@@ -1,0 +1,189 @@
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -1626,6 +1626,20 @@
+ ] = weakref.WeakKeyDictionary()
+ 
+ 
++_COLD_START_SLOTS: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
++    weakref.WeakValueDictionary()
++)
++
++
++def _cold_start_slots() -> asyncio.Semaphore:
++    loop = asyncio.get_running_loop()
++    slots = _COLD_START_SLOTS.get(loop)
++    if slots is None:
++        slots = asyncio.Semaphore(4)
++        _COLD_START_SLOTS[loop] = slots
++    return slots
++
++
+ def _agent_build_slots() -> asyncio.Semaphore:
+     """Return the per-event-loop slot protecting shared agent registries."""
+     loop = asyncio.get_running_loop()
+@@ -1641,11 +1655,16 @@
+ async def _agent_build_registry_guard() -> AsyncIterator[None]:
+     """Serialize worker-side mutations of shared agent registries."""
+     slots = _agent_build_slots()
++    started = time.monotonic()
+     await slots.acquire()
++    acquired = time.monotonic()
+     try:
+         yield
+     finally:
+         slots.release()
++        if acquired - started >= 0.1:
++            logger.info("[AgentServer] registry wait_ms=%.1f hold_ms=%.1f",
++                        (acquired - started) * 1000, (time.monotonic() - acquired) * 1000)
+ 
+ 
+ class _PersistentAgentEventLoop:
+@@ -13716,8 +13735,9 @@
+         agent_definition: dict[str, Any] | None = None,
+     ) -> None:
+         try:
+-            await self._create_instance(config, mode=mode, sub_mode=sub_mode,
+-                                        agent_definition=agent_definition)
++            async with _cold_start_slots():
++                await self._create_instance(config, mode=mode, sub_mode=sub_mode,
++                                            agent_definition=agent_definition)
+         except BaseException:
+             await self.close_moa_runtime(suppress_errors=True)
+             if self._uses_smart_permission_lifecycle(self._config_base_cache or {}):
+@@ -13939,15 +13959,15 @@
+         self._kv_cache_affinity_enabled = kv_cache_affinity_config.enable_kv_cache_affinity
+ 
+         build_loop = asyncio.get_running_loop()
++        rails_list = await run_history_io(
++            self._build_agent_rails,
++            config,
++            config_base,
++            mode=mode,
++            composition_scope=composition_scope,
++            event_loop=build_loop,
++        )
+         async with _agent_build_registry_guard():
+-            rails_list = await run_history_io(
+-                self._build_agent_rails,
+-                config,
+-                config_base,
+-                mode=mode,
+-                composition_scope=composition_scope,
+-                event_loop=build_loop,
+-            )
+             if agent_definition is not None and agent_definition.get("tools") != "*":
+                 # Do not build delegates with a broader tool set than the root.
+                 configured_subagents = []
+--- a/jiuwenswarm/enterprise/config/config_provider.py
++++ b/jiuwenswarm/enterprise/config/config_provider.py
+@@ -2,7 +2,9 @@
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import logging
++import weakref
+ import os
+ from dataclasses import dataclass
+ from enum import Enum
+@@ -224,6 +226,11 @@
+     return merged
+ 
+ 
++_PENDING_MEMORY_REFRESH: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Task] = (
++    weakref.WeakValueDictionary()
++)
++
++
+ class DefaultConfigProvider:
+     name = "default"
+ 
+@@ -249,7 +256,12 @@
+         # worker (or one without Runtime refresh notifications) does not depend
+         # on Gateway startup or a shared Python process to populate them.
+         try:
+-            await self._refresh_memory_configs()
++            loop = asyncio.get_running_loop()
++            pending = _PENDING_MEMORY_REFRESH.get(loop)
++            if pending is None or pending.done():
++                pending = loop.create_task(self._refresh_memory_configs())
++                _PENDING_MEMORY_REFRESH[loop] = pending
++            await asyncio.shield(pending)
+         except Exception:
+             logger.warning(
+                 "memory configuration refresh failed; keeping last applied values",
+--- a/tests/unit_tests/agentserver/test_deep_adapter_rail_build_timing.py
++++ b/tests/unit_tests/agentserver/test_deep_adapter_rail_build_timing.py
+@@ -383,3 +383,72 @@
+ 
+     assert started.is_set()
+     assert finished.is_set()
++
++
++@pytest.mark.asyncio
++async def test_concurrent_cold_starts_keep_registry_exclusive() -> None:
++    active = 0
++    peak = 0
++    started = asyncio.Event()
++    release = asyncio.Event()
++    completed = []
++
++    async def initialize(owner, **kwargs):
++        nonlocal active, peak
++        active += 1
++        peak = max(active, peak)
++        if active >= 2:
++            started.set()
++        try:
++            await release.wait()
++            completed.append(owner)
++        finally:
++            active -= 1
++
++    adapter = _make_adapter()
++    adapter._create_instance = initialize
++    async with interface_deep._agent_build_registry_guard():
++        calls = [asyncio.create_task(adapter.create_instance(owner)) for owner in range(12)]
++        try:
++            await asyncio.wait_for(started.wait(), timeout=3)
++            assert interface_deep._agent_build_slots().locked()
++        finally:
++            release.set()
++        await asyncio.gather(*calls)
++    assert 2 <= peak <= 4
++    assert sorted(completed) == list(range(12))
++
++
++@pytest.mark.asyncio
++async def test_cold_loads_share_only_inflight_memory_refresh(monkeypatch):
++    from jiuwenswarm.enterprise.config import config_provider as provider
++    from types import SimpleNamespace
++
++    started = asyncio.Event()
++    release = asyncio.Event()
++    calls = []
++
++    async def refresh():
++        calls.append(True)
++        started.set()
++        await release.wait()
++
++    instance = provider.DefaultConfigProvider()
++    monkeypatch.setattr(instance, "_refresh_memory_configs", refresh)
++    monkeypatch.setattr(provider, "resolve_config_source", lambda: provider.ConfigSource.ENTERPRISE)
++    monkeypatch.setattr(provider, "_apply_enterprise_policy", lambda base, policy, **kwargs: base)
++
++    async def load(owner):
++        context = SimpleNamespace(request=None, cached_policy=owner)
++        return await instance.load_agent_config(context, base={})
++
++    requests = [asyncio.create_task(load(owner)) for owner in range(4)]
++    await asyncio.wait_for(started.wait(), 3)
++    requests[0].cancel()
++    release.set()
++    outcomes = await asyncio.gather(*requests, return_exceptions=True)
++    assert isinstance(outcomes[0], asyncio.CancelledError)
++    assert [result.policy for result in outcomes[1:]] == [1, 2, 3]
++    assert len(calls) == 1
++    await load(4)
++    assert len(calls) == 2

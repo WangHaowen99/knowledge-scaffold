@@ -1,6 +1,6 @@
 # 企业版补丁台账
 
-企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，共 39 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
+企业部署采用 !746 联合基线。原有 23 份，#732 新增 2 份，知识权限新增 6 份，!735 新增 2 份，Lite 单机新增 2 份，!746 新增 1 份，!748 新增 2 份，!749 新增 1 份，并发与流式治理新增 6 份，另有 1 份独立兼容补丁，共 46 份。!746 中 Agent Gateway 原生提供模型目录，已移除对应的 0005。插件自维护的 6 份分属之前集成 3 份、权限 2 份和 Lite 1 份。#732 还更新了已有的 Swarm 0005，仍按一份计。
 
 - 各组以所列源码和 `BASE` 为准，完整提交号由 [pinned_sources.py](pinned_sources.py) 读取。另三项依赖 `dependencies/agent-protocol/BASE`、`dependencies/agent-memory/BASE` 和 `dependencies/computer-use/BASE` 随同升级，当前无补丁。
 - 表中“保留”表示当前集成仍需该补丁。向相应上游反馈时，在该行补充已核实的 issue 或 PR 链接和进展。#732 标识本仓集成来源。回归测试列给出待验证的用例或场景。
@@ -53,6 +53,10 @@
 | `patches/swarm/0009-enterprise-catalog-routing.patch` | #732 新增 · 保留 | 共享路由的删除标记阻断只读目录查询 | 区分内部路由和任务，限定免查状态的只读请求 | `test_catalog_routing.py` | 目录可读，内部编号不可列为任务或修改，真实任务仍受状态约束 |
 | `patches/swarm/0010-enterprise-knowledge-revisions.patch` | !735 · 保留 | 任务中需要转发修订和读取当前版本 | 提供受委托保护的修订接口 | `test_composer_backend.py`，纳管库保持禁用修订 | 上游支持同等会话校验及版本上下文 |
 | `patches/swarm/0011-enterprise-hub-oauth.patch` | !749 · 保留 | 本机企业版缺少 Hub 授权和回调 | 支持带当前企业身份的授权、回调和结果查询 | `test_enterprise_hub_oauth.py` | 企业版原生支持本机授权流程 |
+| `patches/swarm/0012-enterprise-agent-preparation.patch` | 保留 | 冷启动准备争用共享注册表 | 限制并行构造，单独保护注册表，合并执行中的内存配置刷新 | `test_deep_adapter_rail_build_timing.py` | 上游支持有界并行组装 |
+| `patches/swarm/0013-enterprise-workspace-startup.patch` | 保留 | 工作区初始化阻塞事件循环、重复扫描 | 后台准备技能、按工作区认领、批量更新索引 | `test_enterprise_startup_io.py` | 上游异步准备且保持用户隔离 |
+| `patches/swarm/0014-streaming-web-proxy.patch` | 保留 | Python 代理缓存完整聊天响应 | 按响应类型转发 SSE，扩大监听等待队列 | `test_web_stream_proxy.py` | 原生代理首帧可提前到达且无重复头 |
+| `patches/swarm/0015-chat-phase-timing.patch` | 保留 | 客户端无法定位服务内等待 | 记录冷启动等待、组装与首个模型和工具事件 | `test_http_server.py` | 原生按请求提供阶段时延 |
 
 ### 用户端
 
@@ -68,6 +72,7 @@
 | `patches/0008-enterprise-frontend-knowledge-revisions.patch` | !735 · 保留 | 用户需要在任务中查看和确认修订 | 提供修订面板与意图识别 | 构建用户前端，验证知识库入口和修订面板并存 | 上游支持任务中查看与确认修订 |
 | `patches/0009-enterprise-frontend-context-refresh.patch` | !746 · 保留 | 用户端切回后仍显示旧助手资格 | 重新读取当前模板和开关 | 切换窗口与打开助手选择器时复查可用性 | 上游按当前上下文主动更新 |
 | `patches/0010-enterprise-frontend-publish-errors.patch` | !748 · 保留 | 发布参数错误会触发错误的登录提示 | 区分参数校验失败与登录过期 | 打开发布面板并检查预填内容和错误提示 | 前端按错误类型提示发布失败原因 |
+| `patches/0011-enterprise-frontend-stream-integrity.patch` | 保留 | 重复增量误当成快照 | 按显式快照标记合并并分流刷新 | `streamDeltaBatcher.test.mjs` | 原生区分增量和快照 |
 
 ## agent-gateway
 
@@ -81,6 +86,7 @@
 | `patches/agent-gateway/0004-enterprise-kb-http.patch` | 之前集成 · 保留 | 知识插件缺企业 HTTP RPC 入口 | 按版本和插件启用状态挂载 RPC | 启用可访问，禁用返回 404 | 原生宿主可按条件挂载插件接口 |
 | `patches/agent-gateway/0006-reserve-shared-route-ids.patch` | #732 新增 · 保留 | 生命周期操作可误选内部路由 | 单个及批量操作统一拒绝 `shared_user_` 目标 | 删除、归档、恢复拒绝内部编号，真实任务照常处理 | 网关原生保留内部编号，且与执行端规则一致 |
 | `patches/agent-gateway/0007-asset-publish-routing.patch` | !748 · 保留 | 发布面板初始化时请求正文混入用户标识 | 从可信请求头传递身份，严格校验发布参数 | `test_asset_publish_routing.py` | 网关原生区分身份和发布参数 |
+| `patches/agent-gateway/0008-web-stream-backpressure.patch` | 保留 | 慢连接丢失关键帧 | 按流合并相邻增量，队列无法压缩时关闭该连接 | `test_base_ws_channel_outbound_queue.py` | 原生提供保序背压 |
 
 ## Identity Center 和 Manager
 
@@ -116,6 +122,12 @@
 | `patches/lite-plugins/0001-knowledge-without-chat-sdk.patch` | 2.1 Lite · 自维护 | 缺聊天 SDK 时 Gateway 健康但插件未注册，知识请求返回 404 | 知识插件通过官方清单声明无需聊天回调，建议上游让插件加载错误可查询 | 检查启用清单、用户端建库和检索 | 插件清单已有等效声明，或加载器按需初始化 SDK |
 
 `bind_lite.py` 沿用官方初始化中的实例关联，遇到已有其他实例时停止。Manager 能原生下发实例身份后可移除这一步。Lite 的 Manager 入口复用现有 Nginx 模板。
+
+## 独立兼容镜像（不参与企业执行端和 Lite 装配）
+
+| 补丁 | 来源与状态 | 问题 | 改进 | 回归测试 | 移除条件 |
+|---|---|---|---|---|---|
+| `patches/compat/0001-streaming-web-proxy.patch` | 保留 | 旧版代理读完整个响应 | 仅在兼容镜像按类型流式转发 | `test_web_stream_proxy.py` | 迁移至企业版或原生流式代理 |
 
 ## 核对清单
 

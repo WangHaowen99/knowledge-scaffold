@@ -1,6 +1,7 @@
 ARG NATIVE_IMAGE=workswarm-enterprise/user-web-base:local
 FROM ${NATIVE_IMAGE}
 COPY user-web-hub-oauth.conf /etc/nginx/optional-upstreams/zz-hub-oauth.conf
+COPY user-web-chat-stream.conf /etc/nginx/optional-upstreams/zz-chat-stream.conf
 RUN rm -rf /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
 COPY --from=frontend-dist . /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist
 RUN test -s /app/jiuwenswarm/jiuwenswarm/channels/web/frontend/dist/index.html
