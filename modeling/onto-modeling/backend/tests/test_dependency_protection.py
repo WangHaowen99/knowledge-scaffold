@@ -338,6 +338,16 @@ def test_studio_restore_actions_are_only_shown_for_explicit_overrides(protected)
     actions = entry_protection(manager, pid, root, REL)["restore_members"]
     assert len(actions) == 1
     assert json.loads(actions[0]["id"]) == ["attributes", "item_id"]
+    # A legacy duplicate in the local file must also expose a recovery diagnosis.
+    duplicate = "| 重复 | item_id | string | 合成重复 | 否 | 无 | 无 |\n"
+    (root / REL).write_text(OBJECT.replace("\n\n# 关联对象", "\n" + duplicate + "\n# 关联对象"),
+                            encoding="utf-8")
+    information = entry_protection(manager, pid, root, REL)
+    assert information["base_parse_valid"] is True
+    assert information["parse_valid"] is False
+    assert information["parse_errors"][0]["source"] == "local"
+    assert information["parse_errors"][0]["code"] == "duplicate_member"
+    assert information["parse_error_count"] == len(information["parse_errors"])
 
 
 @pytest.mark.parametrize("payload", ["{", "[]", '{"format":2,"overrides":{}}',

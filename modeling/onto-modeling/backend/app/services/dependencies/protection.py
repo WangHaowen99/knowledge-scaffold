@@ -192,13 +192,21 @@ def entry_protection(manager, pid, root, rel):
     base = next((item for item in bases if rel in item.files), None)
     if base is None:
         return None
-    result = {"dependency": base.name, "level": base.level, "delete": False, "key": False,
+    result = {"dependency": base.name, "pack": base.reference["pack"],
+              "source_project_id": base.reference.get("source_project_id"),
+              "level": base.level, "delete": False, "key": False,
               "readonly": base.level == "readonly", "attributes": [], "relations": [], "restore_members": []}
     if rel.startswith("ontology/object/"):
         model = contracts.module_for(root, "onto_metamodel")
         view = _view(model, base.files[rel], rel)
+        local = _view(model, protected_path(root, rel).read_bytes(), rel)
+        errors = []
+        for source, parsed in (("base", view), ("local", local)):
+            for error in parsed["errors"]:
+                errors.append({**error, "source": source})
         result.update(attributes=list(view["attributes"]), relations=[list(key) for key in view["relations"]],
-                      parse_valid=view["valid"])
+                      parse_valid=view["valid"] and local["valid"], base_parse_valid=view["valid"],
+                      parse_errors=errors[:20], parse_error_count=len(errors))
         result["restore_members"] = [{"id": "body", "label": "对象正文"}]
         result["restore_members"] += [{"id": json.dumps(["attributes", key], ensure_ascii=False), "label": "属性：" + key}
                                       for key in view["attributes"]]

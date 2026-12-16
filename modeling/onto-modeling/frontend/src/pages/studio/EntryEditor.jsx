@@ -15,6 +15,7 @@ import {
 import EvidencePicker from './EvidencePicker.jsx';
 import RestoreInherited from './RestoreInherited.jsx';
 import { inheritedRelation, inheritanceEditing } from './inheritanceEditing.js';
+import InheritanceRecovery from './InheritanceRecovery.jsx';
 import SourceChips, { useKnownMaterials } from './SourceChips.jsx';
 import { KindChip, KindDot, LockBar, askAssistant, useLockCopy } from './parts.jsx';
 import {
@@ -438,6 +439,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
           ) : null}
           <div className={cx('bd', lockInfo && 'stt-lock')}>
             {baseProtection || updatePaused ? <Note tone="gray" icon="lock" className="mb12"><span id={inheritanceNoteId}>{editState.notice}</span></Note> : null}
+            <InheritanceRecovery entry={entry} />
             {externalUpdate ? (
               <div className="note amber mb12">
                 <Icon name="alert" />

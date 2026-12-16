@@ -6,6 +6,7 @@ import pytest
 
 from app.services.dependencies.merge import merge_files
 from app.services.packs import contracts
+from app.services.workspace.errors import WorkspaceError
 
 DOC = (
     "# 对象描述\n\n合成对象\n\n# 对象属性清单\n\n"
@@ -161,3 +162,26 @@ def test_override_records_still_reject_changed_ambiguous_object(tmp_path):
         merged_records(tmp_path, "public", {"release_id": "release_b"},
                        {PATH: ambiguous}, {PATH: ambiguous + b"changed"},
                        {"format": 1, "overrides": {}}, [])
+
+
+def test_ambiguous_object_recovery_uses_valid_target_and_keeps_reviewed_local_fields():
+    duplicate = DOC.replace("\n\n# 关联对象", "\n| 重复 | item_id | string | 合成重复 |\n\n# 关联对象")
+    extended = duplicate.replace("\n\n# 关联对象", "\n" + FIELD + "\n# 关联对象")
+    corrected = DOC.replace("\n\n# 关联对象", "\n" + FIELD + "\n# 关联对象")
+    for old in (DOC, duplicate):
+        unresolved = merge(old=old, new=DOC, local=extended, level="retain")
+        conflict = unresolved["conflicts"][0]
+        assert conflict["kind"] == "parse_failed"
+        assert conflict["choices"] == ["upstream", "manual"]
+        resolved = merge(old=old, new=DOC, local=extended, level="retain",
+                         choices={PATH: "manual"}, edits={PATH: corrected})
+        assert not resolved["conflicts"]
+        assert resolved["files"][PATH] == corrected.encode()
+        assert resolved["resolutions"][0]["choice"] == "manual"
+    with pytest.raises(WorkspaceError, match="合并候选仍有重复"):
+        merge(old=duplicate, new=DOC, local=extended, level="retain",
+              choices={PATH: "manual"}, edits={PATH: extended + "\n"})
+    for level, target in (("readonly", DOC), ("retain", duplicate)):
+        blocked = merge(old=DOC, new=target, local=extended, level=level,
+                        choices={PATH: "manual"}, edits={PATH: corrected})
+        assert blocked["conflicts"][0]["choices"] == ["upstream"]

@@ -14,6 +14,7 @@ import { Button, Chip, Icon, Modal, Note } from '../../ui/index.jsx';
 import { LockBar, copyText } from './parts.jsx';
 import { STALE_DRAFT_TEXT, fmtBytes, hhmm, planExternalSync, rawNotices } from './studioModel.js';
 import { inheritanceEditing } from './inheritanceEditing.js';
+import InheritanceRecovery from './InheritanceRecovery.jsx';
 
 const AUTOSAVE_MS = 2000;
 const WHO = { assistant: '助手', web: '网页', studio: 'Studio', mcp: 'MCP 客户端', autobuild: '自主构建' };
@@ -181,6 +182,7 @@ export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onS
         <div style={{ padding: '12px 16px 0' }} className="col">
           {lockInfo ? <LockBar info={lockInfo} lock={lock} /> : null}
           {inheritedReadonly ? <Note tone="gray" icon="lock">{editState.notice}</Note> : null}
+          <InheritanceRecovery entry={entry} />
           {notes.restored ? <Note icon="history">已恢复上次未保存的草稿（{hhmm(notes.restored.at)}）</Note> : null}
           {notes.stale && !changed ? (
             <div className="note amber">
