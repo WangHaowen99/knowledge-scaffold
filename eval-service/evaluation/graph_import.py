@@ -481,17 +481,27 @@ class GraphImports:
     def plan(scope, tables, mapping, relations):
         converted = GraphImports.converted_rows(tables, mapping, relations, scope)
         objects, edges = [], []
-        scope_expr = '`' + scope['workspace_property'] + '`:$workspace,`' + scope['ontology_property'] + '`:$ontology'
+        workspace_prop = scope.get('workspace_property', '')
+        ontology_prop = scope.get('ontology_property', '')
+        scope_expr = f'`{workspace_prop}`:$workspace,`{ontology_prop}`:$ontology'
+        mapped_objects = mapping.get('objects') or {}
         for label, rows in converted.items():
-            keys = mapping['objects'][label]['primary_key']
-            key_expr = scope_expr + ',' + ','.join('`' + key + '`:row.`' + key + '`' for key in keys)
-            objects.append(('UNWIND $rows AS row MERGE (n:`' + label + '` {' + key_expr + '}) SET n += row', rows))
+            object_rule = mapped_objects.get(label) or {}
+            keys = object_rule.get('primary_key') or []
+            key_fields = ','.join(f'`{key}`:row.`{key}`' for key in keys)
+            key_expr = f'{scope_expr},{key_fields}'
+            objects.append((f'UNWIND $rows AS row MERGE (n:`{label}` {{{key_expr}}}) SET n += row', rows))
         for source, items in relations.items():
+            source_keys = (mapped_objects.get(source) or {}).get('primary_key') or ['']
             for edge in items:
-                target = edge['target']
-                left = edge.get('sourceJoinProperty') or mapping['objects'][source]['primary_key'][0]
-                right = edge.get('targetJoinProperty') or mapping['objects'][target]['primary_key'][0]
-                edges.append('MATCH (a:`' + source + '`), (b:`' + target + '`) WHERE ' + predicate('a', scope) +
-                             ' AND ' + predicate('b', scope) + ' AND a.`' + left + '`=b.`' + right +
-                             '` MERGE (a)-[r:`' + relation_type(edge['relation']) + '` {' + scope_expr + '}]->(b)')
+                target = edge.get('target', '')
+                target_keys = (mapped_objects.get(target) or {}).get('primary_key') or ['']
+                left = edge.get('sourceJoinProperty') or source_keys[0]
+                right = edge.get('targetJoinProperty') or target_keys[0]
+                rel = relation_type(edge.get('relation'))
+                where_expr = f"{predicate('a', scope)} AND {predicate('b', scope)} AND a.`{left}`=b.`{right}`"
+                edges.append(
+                    f'MATCH (a:`{source}`), (b:`{target}`) WHERE {where_expr} '
+                    f'MERGE (a)-[r:`{rel}` {{{scope_expr}}}]->(b)'
+                )
         return objects, edges

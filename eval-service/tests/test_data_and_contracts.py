@@ -1,9 +1,13 @@
 """Synthetic data adapters, authorization and deployment boundaries."""
 import ast
+from contextlib import contextmanager
+import importlib.util
 import io
 import json
+import logging
 from pathlib import Path
 import sys
+import types
 from types import SimpleNamespace
 import zipfile
 
@@ -194,86 +198,168 @@ def test_graph_import_uses_both_configured_scope_values_and_builds_relations(tmp
     source['graph_confirmation']=GraphImports(store).authorize('synthetic-owner',
         {'id':'preparation_demo','source':source,'package_ref':{'ontology_id':'knowledge_package_demo'}},checked['id'],True)
     relationships={'item':[{'relation':'related','target':'item','sourceJoinProperty':'id','targetJoinProperty':'id'}]}
-    result=data.prepare('a'*32,source,mapping,relationships)
-    assert result['config']['workspace_value']=='workspace_demo'
-    assert result['config']['ontology_value']=='knowledge_package_demo'
-    assert graph.commits==1
-    expected_scope={'evaluation_scope':'workspace_demo','knowledge_package_id':'knowledge_package_demo'}
-    assert any(
-        'MERGE (a)-[r:`related` {`evaluation_scope`:$workspace,`knowledge_package_id`:$ontology}]->(b)' in sql
-        for sql,params in graph.calls
-    )
-    assert graph.edges['related_new_item_0001']==('new_item_0001','new_item_0001',expected_scope)
-    assert graph.nodes['new_item_0001']['evaluation_scope']=='workspace_demo'
-    assert graph.nodes['new_item_0001']['knowledge_package_id']=='knowledge_package_demo'
+    result = data.prepare('a' * 32, source, mapping, relationships)
+    result_config = result.get('config') or {}
+    assert result_config.get('workspace_value') == 'workspace_demo'
+    assert result_config.get('ontology_value') == 'knowledge_package_demo'
+    assert graph.commits == 1
+    expected_scope = {'evaluation_scope': 'workspace_demo', 'knowledge_package_id': 'knowledge_package_demo'}
+    expected_merge = 'MERGE (a)-[r:`related` {`evaluation_scope`:$workspace,`knowledge_package_id`:$ontology}]->(b)'
+    assert any(expected_merge in sql for sql, _ in graph.calls)
+    assert graph.edges.get('related_new_item_0001') == ('new_item_0001', 'new_item_0001', expected_scope)
+    new_node = graph.nodes.get('new_item_0001') or {}
+    assert new_node.get('evaluation_scope') == 'workspace_demo'
+    assert new_node.get('knowledge_package_id') == 'knowledge_package_demo'
     assert 'other_workspace' in graph.nodes
     assert 'other_ontology' in graph.nodes
     store.db.close()
 
 
-def test_graph_import_edges_satisfy_consumer_edge_and_path_scope_filters():
-    root=Path(__file__).resolve().parents[2]
-    consumer_backend=str(root/'consumer/backend')
-    added=consumer_backend not in sys.path
-    if added:
-        sys.path.insert(0,consumer_backend)
+def _load_package_file(name, file_path, package_dir=None):
+    locations = [str(package_dir)] if package_dir is not None else None
+    spec = importlib.util.spec_from_file_location(name, file_path, submodule_search_locations=locations)
+    if spec is None or spec.loader is None:
+        raise ImportError(f'Cannot load {name}')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextmanager
+def _consumer_graph_modules():
+    """Load only Consumer's graph backend package by explicit file locations without changing search paths."""
+    root = Path(__file__).resolve().parents[2]
+    graph_dir = root / 'consumer' / 'backend' / 'agent' / 'tools' / 'business_data' / 'providers' / 'graph'
+    if not graph_dir.is_dir():
+        pytest.skip('consumer graph backend source is not available beside eval-service')
+    prefix = '_consumer_graph_test'
+    created = []
     try:
-        from agent.tools.business_data.providers.graph.backends.neo4j import (
-            _build_edge_scope_where,
-            _build_path_query,
-            _build_path_scope_guards,
-            _normalize_path_segments,
-        )
-        from agent.tools.business_data.providers.graph.scope import build_graph_scope
-        from evaluation.data_sources import consumer_config
-        from evaluation.graph_import import GraphImports, parameters
+        if 'utils' not in sys.modules:
+            utils_pkg = types.ModuleType('utils')
+            utils_pkg.__path__ = []
+            sys.modules['utils'] = utils_pkg
+            created.append('utils')
+        if 'utils.logging' not in sys.modules:
+            utils_logging = types.ModuleType('utils.logging')
+            utils_logging.get_logger = logging.getLogger
+            sys.modules['utils.logging'] = utils_logging
+            created.append('utils.logging')
 
-        connection={
-            'uri':'bolt://localhost:7687',
-            'username':'operator_a',
-            'password':'synthetic-invalid-password',
-            'workspace_property':'d2o_workspace_id',
-            'workspace_value':'workspace_demo',
-            'ontology_property':'d2o_ontology_id',
-            'ontology_value':'knowledge_package_demo',
-        }
-        tables={'items':{'columns':['id','value'],'rows':[['item_0001',2]]}}
-        mapping,_=generate_mapping(synthetic_package(),{'items':['id','value']},graph=True)
-        relations={'item':[{'relation':'related','target':'item','sourceJoinProperty':'id','targetJoinProperty':'id'}]}
-        _,edge_queries=GraphImports.plan(connection,tables,mapping,relations)
-        write_params=parameters(connection)
-        assert (
-            'MERGE (a)-[r:`related` {`d2o_workspace_id`:$workspace,`d2o_ontology_id`:$ontology}]->(b)'
-            in edge_queries[0]
-        )
+        graph_pkg = types.ModuleType(prefix)
+        graph_pkg.__path__ = [str(graph_dir)]
+        sys.modules[prefix] = graph_pkg
+        created.append(prefix)
 
-        scope=build_graph_scope(consumer_config(connection))
-        edge_params={}
-        edge_where=' AND '.join(_build_edge_scope_where('a','r','b',scope,edge_params))
-        assert 'r.`d2o_workspace_id` = $rel_scope_workspace_value' in edge_where
-        assert 'r.`d2o_ontology_id` = $rel_scope_ontology_value' in edge_where
-        assert edge_params['rel_scope_workspace_value']==write_params['workspace']
-        assert edge_params['rel_scope_ontology_value']==write_params['ontology']
+        backends_pkg = types.ModuleType(f'{prefix}.backends')
+        backends_pkg.__path__ = [str(graph_dir / 'backends')]
+        sys.modules[f'{prefix}.backends'] = backends_pkg
+        created.append(f'{prefix}.backends')
 
-        path_query,path_params=_build_path_query(
-            _normalize_path_segments([['item'],['related','->'],['item']]),
-            scope,
-            10,
-        )
-        assert 'r1.`d2o_workspace_id` = $path1_r1_workspace_value' in path_query
-        assert 'r1.`d2o_ontology_id` = $path1_r1_ontology_value' in path_query
-        assert path_params['path1_r1_workspace_value']==write_params['workspace']
-        assert path_params['path1_r1_ontology_value']==write_params['ontology']
-
-        guard_params={}
-        guards=' AND '.join(_build_path_scope_guards(scope,guard_params))
-        assert 'ALL(rel IN relationships(path) WHERE rel.`d2o_workspace_id` = $path_rel_scope_workspace_value' in guards
-        assert 'rel.`d2o_ontology_id` = $path_rel_scope_ontology_value' in guards
-        assert guard_params['path_rel_scope_workspace_value']==write_params['workspace']
-        assert guard_params['path_rel_scope_ontology_value']==write_params['ontology']
+        for mod_name in ('models', 'scope', 'timeouts', 'property_types', 'filter_expr'):
+            full_name = f'{prefix}.{mod_name}'
+            _load_package_file(full_name, graph_dir / f'{mod_name}.py')
+            created.append(full_name)
+        for mod_name in ('base', 'neo4j'):
+            full_name = f'{prefix}.backends.{mod_name}'
+            _load_package_file(full_name, graph_dir / 'backends' / f'{mod_name}.py')
+            created.append(full_name)
+        yield sys.modules.get(f'{prefix}.scope'), sys.modules.get(f'{prefix}.backends.neo4j')
     finally:
-        if added:
-            sys.path.remove(consumer_backend)
+        for name in reversed(created):
+            sys.modules.pop(name, None)
+
+
+def _assert_consumer_queries_match_edge_scope(scope_module, neo4j_module, provider_config, write_params):
+    class RecordingNeo4jBackend(neo4j_module.Neo4jGraphBackend):
+        def __init__(self):
+            super().__init__({})
+            self.calls = []
+
+        def _run(self, query, params):
+            self.calls.append((query, dict(params)))
+            return []
+
+    scope = scope_module.build_graph_scope(provider_config)
+    backend = RecordingNeo4jBackend()
+
+    backend.property_filter(
+        element_class='related',
+        element_type='EDGE',
+        filter_dict=None,
+        return_properties=None,
+        limit=10,
+        offset=0,
+        scope=scope,
+    )
+    edge_query, edge_params = backend.calls[-1]
+    assert 'e.`d2o_workspace_id` = $rel_scope_workspace_value' in edge_query
+    assert 'e.`d2o_ontology_id` = $rel_scope_ontology_value' in edge_query
+    assert edge_params.get('rel_scope_workspace_value') == write_params.get('workspace')
+    assert edge_params.get('rel_scope_ontology_value') == write_params.get('ontology')
+
+    backend.pattern_search(
+        path_pattern=[['item'], ['related', '->'], ['item']],
+        return_vars=None,
+        limit=10,
+        scope=scope,
+    )
+    path_query, path_params = backend.calls[-1]
+    assert 'r1.`d2o_workspace_id` = $path1_r1_workspace_value' in path_query
+    assert 'r1.`d2o_ontology_id` = $path1_r1_ontology_value' in path_query
+    assert path_params.get('path1_r1_workspace_value') == write_params.get('workspace')
+    assert path_params.get('path1_r1_ontology_value') == write_params.get('ontology')
+
+    backend.hop_search(
+        entity_instance_id='item_0001',
+        hop_num=1,
+        accurate_flag=True,
+        scope=scope,
+    )
+    hop_query, hop_params = backend.calls[-1]
+    expected_hop_guard = (
+        'ALL(rel IN relationships(path) WHERE rel.`d2o_workspace_id` = $path_rel_scope_workspace_value'
+    )
+    assert expected_hop_guard in hop_query
+    assert 'rel.`d2o_ontology_id` = $path_rel_scope_ontology_value' in hop_query
+    assert hop_params.get('path_rel_scope_workspace_value') == write_params.get('workspace')
+    assert hop_params.get('path_rel_scope_ontology_value') == write_params.get('ontology')
+
+
+def test_graph_import_edges_satisfy_consumer_edge_and_path_scope_filters():
+    from evaluation.data_sources import consumer_config
+    from evaluation.graph_import import GraphImports, parameters
+
+    connection = {
+        'workspace_property': 'd2o_workspace_id',
+        'workspace_value': 'workspace_demo',
+        'ontology_property': 'd2o_ontology_id',
+        'ontology_value': 'knowledge_package_demo',
+    }
+    tables = {'items': {'columns': ['id', 'value'], 'rows': [['item_0001', 2]]}}
+    mapping, _ = generate_mapping(synthetic_package(), {'items': ['id', 'value']}, graph=True)
+    relation_item = {
+        'relation': 'related',
+        'target': 'item',
+        'sourceJoinProperty': 'id',
+        'targetJoinProperty': 'id',
+    }
+    _, edge_queries = GraphImports.plan(connection, tables, mapping, {'item': [relation_item]})
+    write_params = parameters(connection)
+    assert edge_queries
+    assert (
+        'MERGE (a)-[r:`related` {`d2o_workspace_id`:$workspace,`d2o_ontology_id`:$ontology}]->(b)'
+        in edge_queries[0]
+    )
+
+    with _consumer_graph_modules() as (scope_module, neo4j_module):
+        _assert_consumer_queries_match_edge_scope(
+            scope_module,
+            neo4j_module,
+            consumer_config(connection),
+            write_params,
+        )
 
 
 def test_dataset_import_isolated_and_parameterized(tmp_path,monkeypatch):
