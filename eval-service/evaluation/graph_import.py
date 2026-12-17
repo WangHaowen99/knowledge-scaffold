@@ -481,10 +481,10 @@ class GraphImports:
     def plan(scope, tables, mapping, relations):
         converted = GraphImports.converted_rows(tables, mapping, relations, scope)
         objects, edges = [], []
+        scope_expr = '`' + scope['workspace_property'] + '`:$workspace,`' + scope['ontology_property'] + '`:$ontology'
         for label, rows in converted.items():
             keys = mapping['objects'][label]['primary_key']
-            key_expr = ('`' + scope['workspace_property'] + '`:$workspace,`' + scope['ontology_property'] + '`:$ontology,' +
-                        ','.join('`' + key + '`:row.`' + key + '`' for key in keys))
+            key_expr = scope_expr + ',' + ','.join('`' + key + '`:row.`' + key + '`' for key in keys)
             objects.append(('UNWIND $rows AS row MERGE (n:`' + label + '` {' + key_expr + '}) SET n += row', rows))
         for source, items in relations.items():
             for edge in items:
@@ -493,5 +493,5 @@ class GraphImports:
                 right = edge.get('targetJoinProperty') or mapping['objects'][target]['primary_key'][0]
                 edges.append('MATCH (a:`' + source + '`), (b:`' + target + '`) WHERE ' + predicate('a', scope) +
                              ' AND ' + predicate('b', scope) + ' AND a.`' + left + '`=b.`' + right +
-                             '` MERGE (a)-[:`' + relation_type(edge['relation']) + '`]->(b)')
+                             '` MERGE (a)-[r:`' + relation_type(edge['relation']) + '` {' + scope_expr + '}]->(b)')
         return objects, edges

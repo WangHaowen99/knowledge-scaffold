@@ -20,7 +20,10 @@ class Graph:
             'other_workspace': {'evaluation_scope': 'workspace_other', 'knowledge_package_id': 'knowledge_package_demo', 'id': 'other_0001'},
             'other_ontology': {'evaluation_scope': 'workspace_demo', 'knowledge_package_id': 'knowledge_package_other', 'id': 'other_0002'},
         }
-        self.edges = {'old_edge': ('old_a', 'old_b'), 'other_edge': ('other_workspace', 'other_ontology')}
+        self.edges = {
+            'old_edge': ('old_a', 'old_b', {'evaluation_scope': 'workspace_demo', 'knowledge_package_id': 'knowledge_package_demo'}),
+            'other_edge': ('other_workspace', 'other_ontology', {'evaluation_scope': 'workspace_other', 'knowledge_package_id': 'knowledge_package_other'}),
+        }
         self.marker = None
         self.calls = []
         self.commits = self.rollbacks = 0
@@ -83,16 +86,22 @@ class Graph:
                                    'data_fingerprint': params['data_fingerprint'],
                                    'type_rule_version': params['type_rule_version']}
                     return Result()
+                def endpoints(edge):
+                    return edge[:2]
+
+                def edge_properties(edge):
+                    return edge[2] if len(edge) > 2 else {}
+
                 scoped = {key for key, node in self.nodes.items()
                           if node.get('evaluation_scope') == params['workspace'] and node.get('knowledge_package_id') == params['ontology']}
-                internal = {key for key, (a, b) in self.edges.items() if a in scoped and b in scoped}
-                boundary = {key for key, (a, b) in self.edges.items() if (a in scoped) != (b in scoped)}
+                internal = {key for key, edge in self.edges.items() if set(endpoints(edge)) <= scoped}
+                boundary = {key for key, edge in self.edges.items() if (endpoints(edge)[0] in scoped) != (endpoints(edge)[1] in scoped)}
                 if 'count(n)' in query: return Result([{'total': len(scoped)}])
                 if 'count(r)' in query: return Result([{'total': len(boundary if 'coalesce' in query else internal)}])
                 if 'RETURN elementId(n)' in query:
                     return Result([{'id': key, 'kind': [], 'properties': self.nodes[key]} for key in sorted(scoped)])
                 if 'RETURN elementId(r)' in query:
-                    return Result([{'id': key, 'kind': 'related', 'properties': {}} for key in sorted(internal)])
+                    return Result([{'id': key, 'kind': 'related', 'properties': edge_properties(self.edges[key])} for key in sorted(internal)])
                 if 'DELETE r' in query:
                     assert 'a.`evaluation_scope`=$workspace AND a.`knowledge_package_id`=$ontology' in query
                     assert 'b.`evaluation_scope`=$workspace AND b.`knowledge_package_id`=$ontology' in query
@@ -107,9 +116,12 @@ class Graph:
                     if graph.fail_import: raise ServiceUnavailable('Synthetic write failure')
                     for row in params['rows']:
                         self.nodes['new_' + row['id']] = {**row, 'evaluation_scope': params['workspace'], 'knowledge_package_id': params['ontology']}
-                elif 'MERGE (a)-[:`related`]->(b)' in query:
-                    assert 'a.`knowledge_package_id`=$ontology' in query and 'b.`knowledge_package_id`=$ontology' in query
-                    for key in scoped: self.edges['related_' + key] = (key, key)
+                elif 'MERGE (a)-[r:`related`' in query:
+                    assert 'a.`knowledge_package_id`=$ontology' in query
+                    assert 'b.`knowledge_package_id`=$ontology' in query
+                    assert '{`evaluation_scope`:$workspace,`knowledge_package_id`:$ontology}' in query
+                    edge_scope = {'evaluation_scope': params['workspace'], 'knowledge_package_id': params['ontology']}
+                    for key in scoped: self.edges['related_' + key] = (key, key, edge_scope)
                 else: raise AssertionError(query)
                 return Result()
 
@@ -196,7 +208,9 @@ def test_confirmed_import_only_replaces_the_exact_pair_and_is_idempotent(environ
     assert set(graph.nodes) == {'other_workspace', 'other_ontology', 'new_item_0001'}
     assert graph.nodes['new_item_0001']['evaluation_scope'] == 'workspace_demo'
     assert graph.nodes['new_item_0001']['knowledge_package_id'] == 'knowledge_package_demo'
-    assert graph.edges == {'other_edge': ('other_workspace', 'other_ontology')}
+    assert graph.edges == {
+        'other_edge': ('other_workspace', 'other_ontology', {'evaluation_scope': 'workspace_other', 'knowledge_package_id': 'knowledge_package_other'}),
+    }
     assert graph.commits == 1
     assert consumed[0]['config']['workspace_value'] == 'workspace_demo'
     assert consumed[0]['config']['ontology_value'] == 'knowledge_package_demo'
