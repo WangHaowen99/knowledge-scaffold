@@ -132,7 +132,7 @@ def test_recovery_waits_for_studio_draft_then_continues(env, monkeypatch, tool):
     manager, meta, root = env
     principal, job = interrupted(env, monkeypatch, tool)
     monkeypatch.setattr(deps, "workspaces", manager)
-    studio.save_draft(meta["id"], RULE, "synthetic pending draft", "synthetic_revision", principal["username"])
+    studio.save_draft(meta["id"], RULE, "synthetic pending draft", "synthetic_revision", principal["username"], expected_draft_update_tag=None)
     head = _git(root, "rev-parse", "HEAD")
     # The shared MCP fixture bypasses editing_issue for ordinary API tests; restore the real function.
     monkeypatch.setattr(rules, "editing_issue", REAL_EDITING_ISSUE)

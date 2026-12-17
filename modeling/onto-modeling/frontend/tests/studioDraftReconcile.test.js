@@ -39,7 +39,7 @@ test('Studio refreshes reviewed content and re-reads an entry before editing', (
   assert.match(table, /<EntryEditor key=\{selectedId\} id=\{selectedId\}[^>]*tick=\{tick\}/);
   assert.match(editor, /if \(!raw\) load\(\{ keepResult: true, preserveEdits: true, notifySync: true \}\)/);
   assert.match(editor, /<RawEditor[\s\S]*?tick=\{tick\}/);
-  assert.match(raw, /load\(false, \{ preserveEdits: true, notifySync: true \}\)/);
+  assert.match(raw, /load\(\{ preserveEdits: true, notifySync: true \}\)/);
   assert.match(raw, /planExternalSync\(\{ baseRevision: baseRef\.current, remoteRevision: f\.revision, hasLocalEdits: localEdits\.current \|\| dirty\.current \}\)/);
   // 图谱页的条目摘要同样随 workspace.changed 重读
   assert.match(page, /env\.type === 'workspace\.changed'/);

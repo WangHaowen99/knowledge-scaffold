@@ -38,18 +38,22 @@ def env(tmp_path: Path, monkeypatch):
     return root
 
 
-def test_drafts_no_longer_take_a_lease(env):
-    """30 分钟硬租约随写入范围锁取消（方案 C10）：存草稿不占锁，助手在改的条目由写入范围锁挡
-    （见 test_write_scope.py）；只是存草稿不会让别处的写入失败。"""
-    studio.save_draft("p1", "ontology/object/订单.md", "甲的草稿", "", "alice")
-    studio.save_draft("p1", "ontology/object/订单.md", "乙的草稿", "", "bob")
-    assert studio.get_draft("p1", "ontology/object/订单.md")["content"] == "乙的草稿"
-    assert studio._load("p1", "leases") == {}
+def test_drafts_reject_other_writer_without_a_lease(env):
+    """合成数据：不恢复长期租约，但拒绝未读取最新草稿的写者。"""
+    path = "ontology/object/demo_item.md"
+    first = studio.save_draft("project_alpha", path, "合成内容甲", "", "operator_a", expected_draft_update_tag=None)
+    with pytest.raises(studio.DraftUpdateConflict):
+        studio.save_draft("project_alpha", path, "合成内容乙", "", "operator_a", expected_draft_update_tag=None)
+    assert studio.get_draft("project_alpha", path)["content"] == "合成内容甲"
+    second = studio.save_draft("project_alpha", path, "合成后续内容", "", "operator_a",
+                               expected_draft_update_tag=first["draft_update_tag"])
+    assert second["draft_update_tag"] != first["draft_update_tag"]
+    assert studio._load("project_alpha", "leases") == {}
     assert not hasattr(studio, "acquire_lease")
 
 
 def test_draft_roundtrip_and_discard(env):
-    studio.save_draft("p2", "ontology/object/订单.md", "内容", "rev1", "alice")
+    studio.save_draft("p2", "ontology/object/订单.md", "内容", "rev1", "alice", expected_draft_update_tag=None)
     draft = studio.get_draft("p2", "ontology/object/订单.md")
     assert draft["content"] == "内容" and draft["base_revision"] == "rev1"
     studio.discard_draft("p2", "ontology/object/订单.md", "alice")
@@ -62,7 +66,7 @@ def test_save_draft_rejects_obsolete_baseline(env):
         studio.save_draft(
             "p2", path, "旧表单内容", "old-revision", "alice",
             current_revision="new-revision",
-        )
+         expected_draft_update_tag=None)
     assert exc.value.status == 409
     assert "最新内容" in str(exc.value)
     assert studio.get_draft("p2", path) is None
@@ -82,7 +86,7 @@ def test_reconcile_draft_removes_content_already_applied_to_workspace(env):
     path = "ontology/object/订单.md"
     target = env / path
     target.write_text(OBJECT_OK, encoding="utf-8")
-    studio.save_draft("p2", path, OBJECT_OK, "old-revision", "alice")
+    studio.save_draft("p2", path, OBJECT_OK, "old-revision", "alice", expected_draft_update_tag=None)
     staged = env / studio.REVIEW_DIR / "订单.md"
     staged.parent.mkdir(parents=True)
     staged.write_text(OBJECT_OK, encoding="utf-8")
@@ -96,7 +100,7 @@ def test_reconcile_draft_removes_content_already_applied_to_workspace(env):
 
 def test_reconcile_draft_marks_old_baseline_without_deleting_content(env):
     path = "ontology/object/订单.md"
-    studio.save_draft("p2", path, "未应用草稿", "old-revision", "alice")
+    studio.save_draft("p2", path, "未应用草稿", "old-revision", "alice", expected_draft_update_tag=None)
 
     draft = studio.reconcile_draft("p2", env, path, b"new workspace content", "new-revision")
 

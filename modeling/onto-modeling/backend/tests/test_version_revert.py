@@ -448,7 +448,7 @@ def test_studio_draft_blocks_revert(manager, project, idle):
     target = _commit(root, "v1")
     _write(root, "ontology/object/item.md", "v2")
     _commit(root, "v2")
-    studio.save_draft(project_id, "ontology/object/item.md", "draft", "rev", "operator_a")
+    studio.save_draft(project_id, "ontology/object/item.md", "draft", "rev", "operator_a", expected_draft_update_tag=None)
 
     found = version_revert.blockers(manager, project_id)
     assert [item["code"] for item in found] == ["studio_draft_pending"]
@@ -515,7 +515,7 @@ def test_preview_reports_blockers_and_revert_checks_expected_head(api):
     stale = client.post(f"{base}/revert", json={"commit": target, "expected_head": preview["expected_head"]})
     assert stale.status_code == 409 and stale.json()["code"] == "head_moved"
 
-    studio.save_draft(pid, "ontology/object/item.md", "draft", "rev", "operator_a")
+    studio.save_draft(pid, "ontology/object/item.md", "draft", "rev", "operator_a", expected_draft_update_tag=None)
     blocked = client.get(f"{base}/revert-preview", params={"commit": target}).json()
     assert blocked["ready"] is False and blocked["blockers"][0]["code"] == "studio_draft_pending"
     refused = client.post(f"{base}/revert", json={"commit": target})
@@ -609,7 +609,7 @@ def test_mcp_preview_lists_blockers_and_stale_preview_is_refused(manager, projec
         version_revert.preview_by_version(manager, project_id, 999, "token-a", "operator_a")
     assert caught.value.code == "VERSION_NOT_FOUND"
 
-    studio.save_draft(project_id, "ontology/object/item.md", "draft", "rev", "operator_a")
+    studio.save_draft(project_id, "ontology/object/item.md", "draft", "rev", "operator_a", expected_draft_update_tag=None)
     blocked = version_revert.preview_by_version(manager, project_id, target, "token-a", "operator_a")
     assert blocked["ready"] is False and blocked["blockers"][0]["code"] == "PROJECT_EDITING_BUSY"
     assert "preview_id" not in blocked
