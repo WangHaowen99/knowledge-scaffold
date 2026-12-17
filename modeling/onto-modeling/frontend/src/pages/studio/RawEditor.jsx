@@ -14,6 +14,7 @@ import { Button, Chip, Icon, Modal, Note } from '../../ui/index.jsx';
 import { LockBar, copyText } from './parts.jsx';
 import { STALE_DRAFT_TEXT, fmtBytes, hhmm, planExternalSync, rawNotices } from './studioModel.js';
 import { inheritanceEditing } from './inheritanceEditing.js';
+import InheritanceRecovery from './InheritanceRecovery.jsx';
 
 const AUTOSAVE_MS = 2000;
 const WHO = { assistant: '助手', web: '网页', studio: 'Studio', mcp: 'MCP 客户端', autobuild: '自主构建' };
@@ -78,17 +79,18 @@ export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onS
 
   const notes = rawNotices(file, draft);
   const changed = conflict;
-  const inheritedReadonly = inheritanceEditing(entry).rawReadonly;
+  const editState = inheritanceEditing(entry);
+  const inheritedReadonly = editState.rawReadonly;
   const readOnly = !!notes.big || !!lockInfo || inheritedReadonly;
   const modified = file && text != null && text !== file.content;
   const unsaved = modified || !!notes.restored;
 
   // 改动随手暂存（和结构化编辑共用一份草稿），切去别处稍后回来还在；失败的留到下次再存
-  const putDraft = useCallback(() => entry.write_pause || cancelling.current ? Promise.resolve({ ok: true, saved: false }) : enqueueLatestDraftSave(saveQueue, dirty, async () => {
+  const putDraft = useCallback(() => inheritedReadonly || cancelling.current ? Promise.resolve({ ok: true, saved: false }) : enqueueLatestDraftSave(saveQueue, dirty, async () => {
     const r = await api.saveStudioDraft(pid, entry.id, { base_revision: baseRef.current, content: textRef.current });
     setDraft(r.draft);
     return r;
-  }), [api, pid, entry.id, entry.write_pause]);
+  }), [api, pid, entry.id, inheritedReadonly]);
   useEffect(() => {
     if (!dirty.current) return undefined;
     const t = setTimeout(putDraft, AUTOSAVE_MS);
@@ -179,7 +181,8 @@ export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onS
       ) : (
         <div style={{ padding: '12px 16px 0' }} className="col">
           {lockInfo ? <LockBar info={lockInfo} lock={lock} /> : null}
-          {inheritedReadonly ? <Note tone="gray" icon="lock">{entry.write_pause ? inheritanceEditing(entry).notice : '继承扩展模式下原文只读。对象的本地新增属性和关系请在结构化编辑中维护。'}</Note> : null}
+          {inheritedReadonly ? <Note tone="gray" icon="lock">{editState.notice}</Note> : null}
+          <InheritanceRecovery entry={entry} />
           {notes.restored ? <Note icon="history">已恢复上次未保存的草稿（{hhmm(notes.restored.at)}）</Note> : null}
           {notes.stale && !changed ? (
             <div className="note amber">
@@ -207,7 +210,7 @@ export default function RawEditor({ entry, lockInfo, lock, tick = 0, onBack, onS
           className={`fl-ed-cm${readOnly ? ' ro' : ''}`}
           value={text}
           readOnly={readOnly}
-          onChange={(v) => { dirty.current = true; localEdits.current = true; setSaved(false); setText(v); }}
+          onChange={(v) => { if (readOnly) return; dirty.current = true; localEdits.current = true; setSaved(false); setText(v); }}
         />
       </div>
       <Modal
