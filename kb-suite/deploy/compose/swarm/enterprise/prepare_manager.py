@@ -14,6 +14,7 @@ PATCH_SERIES = (
     "identity-center/0001-knowledge-members.patch",
     "manager-web/0001-manager-web-knowledge-authz.patch",
     "manager-web/0002-manager-server-knowledge-entry.patch",
+    "manager-web/0003-manager-web-private-skillhub.patch",
 )
 NGINX_TEMPLATE = "docker/jiuwenswarm-ee/manager-web.nginx.conf.template"
 

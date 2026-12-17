@@ -18,6 +18,7 @@ SERIES = (
     "identity-center/0001-knowledge-members.patch",
     "manager-web/0001-manager-web-knowledge-authz.patch",
     "manager-web/0002-manager-server-knowledge-entry.patch",
+    "manager-web/0003-manager-web-private-skillhub.patch",
 )
 FALLBACK = "    location / {\n        try_files $uri $uri/ /index.html;\n    }\n"
 
@@ -49,7 +50,8 @@ def integration(tmp_path):
     for index, name in enumerate(SERIES):
         path = root / "patches" / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"--- a/step\n+++ b/step\n@@ -1 +1 @@\n-{index}\n+{index + 1}\n", encoding="ascii")
+        content = f"--- a/step\n+++ b/step\n@@ -1 +1 @@\n-{index}\n+{index + 1}\n"
+        path.write_text(content, encoding="ascii", newline="\n")
     write_archive(root)
     return root
 
@@ -76,7 +78,7 @@ def test_prepares_clean_context_with_ordered_patches_and_same_origin_proxy(integ
     result = prepare(integration)
     assert result.returncode == 0, result.stderr
     output = integration / "build context"
-    assert (output / "step").read_text() == "3\n"
+    assert (output / "step").read_text() == f"{len(SERIES)}\n"
     assert not (output / ".git").exists()
     config = (output / TEMPLATE).read_text(encoding="utf-8")
     assert config.count("location = /admin/authz {") == 1

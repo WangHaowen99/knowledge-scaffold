@@ -258,6 +258,12 @@ case "$cmd" in
       [ "$cmd" != down ] || cmd=stop
       launcher=("$python_bin" -B "$HERE/swarm/enterprise/start.py" "$KBS_SECRETS_DIR")
       if [ ! -e "$KBS_SECRETS_DIR/enterprise-start.json" ] && [ ! -e "$KBS_SECRETS_DIR/enterprise/deploy" ]; then
+        if [ -f "$KBS_SECRETS_DIR/deploy.env" ]; then
+          for setting in KBS_PRIVATE_SKILLHUB KBS_SKILLHUB_PORT KBS_SKILLHUB_ARCHIVE \
+                         KBS_SKILLHUB_BACKEND_IMAGE KBS_SKILLHUB_FRONTEND_IMAGE KBS_SKILLHUB_STORAGE_IMAGE; do
+            [ -n "${!setting+x}" ] || env_export "$KBS_SECRETS_DIR/deploy.env" "$setting"
+          done
+        fi
         if [ "$cmd" = up ] || [ "$cmd" = plan ]; then
           load_sources
           export KBS_BASH KBS_CACHE_PATH

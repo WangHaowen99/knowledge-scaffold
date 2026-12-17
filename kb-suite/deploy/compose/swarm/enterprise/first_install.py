@@ -137,8 +137,13 @@ def verify_installation(settings, platform, knowledge, volumes, *, claim=False):
     names = [platform["name"], knowledge["name"]]
     if names[0] == names[1]:
         raise ValueError("KBS_ENTERPRISE_PROJECT and KBS_PROJECT must differ")
-    managed = {item["name"] for project in (platform, knowledge) for item in project["volumes"].values()}
     if not marker.exists():
+        managed = set()
+        for project in (platform, knowledge):
+            for key, volume in project["volumes"].items():
+                if key == "hub-trust" and volume.get("external"):
+                    continue
+                managed.add(volume["name"])
         if managed.intersection(volumes) or any(directory.glob("*.ready")):
             raise ValueError("Existing data found. Restore the matching KBS_SECRETS_DIR or use new project names.")
         if claim:
