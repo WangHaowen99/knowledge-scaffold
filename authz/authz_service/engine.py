@@ -53,8 +53,9 @@ class Edge:
 
 
 class Engine:
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(self, client: httpx.AsyncClient, *, consistent_lists=False):
         self.client = client
+        self.consistent_lists = consistent_lists
         self.store_id = ""
         self.model_id = ""
 
@@ -147,6 +148,7 @@ class Engine:
                 "user": user,
                 "type": kind,
                 "relation": relation,
+                **({"consistency": "HIGHER_CONSISTENCY"} if self.consistent_lists else {}),
                 "context": {"current_time": current_time},
             },
             model_id,

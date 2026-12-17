@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import tarfile
 
+import pytest
+
 from test_knowledge_hub_deploy import _run as run_script
 from test_separated_evaluation_deploy import _prepare, _repack
 from test_workbench_deploy import DEPLOY_ROOT, REPO_ROOT, _calls, _write_executable
@@ -49,12 +51,28 @@ if operation == 'install':
     owner_env = Path(sys.argv[sys.argv.index('--env-file') + 1])
     assert owner_env == owner / '.env' and owner_env.is_file()
     assert (consumer / 'backend/.env').is_file()
+    def token(path):
+        return next((line.split('=', 1)[1].strip().strip('\\"\\'')
+                     for line in path.read_text().splitlines()
+                     if line.startswith('AUTH_SERVER_ADMIN_TOKEN=')), '')
+    if (owner / 'deploy/state/ownership.json').exists() \
+            or (consumer / 'deploy/state/auth-owner.json').exists():
+        assert not token(consumer / 'backend/.env') or token(owner_env) == token(consumer / 'backend/.env')
+    owner_values = dict((key, value.strip().strip(chr(34) + chr(39)))
+                        for key, value in (line.removeprefix('export ').split('=', 1)
+                                           for line in owner_env.read_text().splitlines() if '=' in line))
+    client_env = consumer / 'backend/.env'
+    lines = [line for line in client_env.read_text().splitlines()
+             if not line.startswith(('AUTH_SERVER_ADMIN_TOKEN=', 'AUTH_SERVER_URL=', 'AUTH_SERVER_ISSUER=',
+                                     'AUTH_SERVER_AUDIENCE='))]
+    lines.append(f"AUTH_SERVER_ADMIN_TOKEN={owner_values['AUTH_SERVER_ADMIN_TOKEN']}")
+    lines.extend((f'{key}={owner_values[key]}' for key in
+                  ('AUTH_SERVER_ISSUER', 'AUTH_SERVER_AUDIENCE')))
+    lines.append('AUTH_SERVER_URL=http://auth-server:5056')
+    client_env.write_text('\\n'.join(lines) + '\\n')
     client_record = consumer / 'deploy/state/auth-owner.json'
     if client_record.is_file() and json.loads(client_record.read_text()).get('source') == 'independent-client':
-        def token(path):
-            return next(line.split('=', 1)[1].strip().strip('\\"\\'') for line in path.read_text().splitlines()
-                        if line.startswith('AUTH_SERVER_ADMIN_TOKEN='))
-        assert token(owner_env) == token(consumer / 'backend/.env')
+        assert '--attach-only' not in sys.argv
     if (owner / 'deploy/state/ownership.json').exists():
         assert '--attach-only' in sys.argv
 state = json.loads(Path(os.environ['STUB_AUTH_RECORD']).read_text())
@@ -117,9 +135,10 @@ def independent_setup(tmp_path, mode):
     with (consumer / 'backend/.env').open('a') as stream:
         stream.write('AUTH_SERVER_URL=http://auth-server:5056\n'
                      'AUTH_DEPLOYMENT_MODE=external\n'
-                     f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}\n'
-                     'AUTH_SERVER_ISSUER=https://auth.example.com\n'
-                     'AUTH_SERVER_AUDIENCE=synthetic\n')
+                     f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}\n')
+        if mode != 'install':
+            stream.write('AUTH_SERVER_ISSUER=https://auth.example.com\n'
+                         'AUTH_SERVER_AUDIENCE=synthetic\n')
     verifier = '''#!/bin/bash
 python3 - "$@" <<'PY_AUTH'
 import os
@@ -186,11 +205,20 @@ if [ "$1" = stop ] && [ "${3:-}" = 30 ] && [ "${4:-}" = auth-owner ]; then
 fi
 if [ "$1" = exec ] && [ "${2:-}" = -i ] && [ "${3:-}" = auth-owner ]; then
     read -r token || :
-    [ "$token" = 'synthetic-auth-admin-token-00000000000000000000' ]
+    [ "$token" = "${STUB_AUTH_ADMIN_TOKEN:-synthetic-auth-admin-token-00000000000000000000}" ]
     exit $?
 fi
 if [ "$1" = exec ] && [ "${2:-}" = auth-owner ]; then
-    printf 'https://auth.example.com\\nsynthetic\\n'
+    if [ -f "${STUB_AUTH_OWNER}/.env" ] || [ -f "${STUB_CONSUMER_DIR}/../onto-auth/.env" ]; then
+        owner_env="${STUB_AUTH_OWNER}/.env"
+        [ -f "$owner_env" ] || owner_env="${STUB_CONSUMER_DIR}/../onto-auth/.env"
+        issuer="$(sed -n 's/^AUTH_SERVER_ISSUER=//p; s/^export AUTH_SERVER_ISSUER=//p' "$owner_env" | tail -n 1)"
+        audience="$(sed -n 's/^AUTH_SERVER_AUDIENCE=//p; s/^export AUTH_SERVER_AUDIENCE=//p' "$owner_env" | tail -n 1)"
+        issuer="${issuer#\\'}"; issuer="${issuer%\\'}"
+        printf '%s\\n%s\\n' "${issuer:-http://auth-server:5056}" "${audience:-knowledge-scaffold}"
+    else
+        printf 'https://auth.example.com\\nsynthetic\\n'
+    fi
     exit 0
 fi
 if [ "$1" = container ] && [ "$2" = inspect ] && [ "${3:-}" = onto-agent-backend ] && [ "${5:-}" = '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' ]; then
@@ -242,10 +270,178 @@ def test_fresh_install_creates_auth_from_package_before_consumer(tmp_path):
     values = dict(line.split('=', 1) for line in owner_env.read_text().splitlines())
     assert owner_env.stat().st_mode & 0o777 == 0o600
     assert values['AUTH_SERVER_AUDIENCE'] == 'knowledge-scaffold'
+    assert values['AUTH_SERVER_ADMIN_TOKEN'] == AUTH_ADMIN_TOKEN
     assert len(values['AUTH_SERVER_ADMIN_TOKEN']) >= 32
     assert len(values['AUTH_BOOTSTRAP_ADMIN_PASSWORD']) >= 8
     assert values['AUTH_SERVER_ADMIN_TOKEN'] not in output
     assert values['AUTH_BOOTSTRAP_ADMIN_PASSWORD'] not in output
+
+
+@pytest.mark.parametrize('relative,key', [
+    ('knowledge-hub/.env', 'HUB_AUTH_URL'),
+    ('eval-service/deploy/.env', 'EVAL_AUTH_ISSUER'),
+    ('onto-modeling/.env', 'ONTO_WEB_AUTH_AUDIENCE'),
+    ('onto-modeling/.env', 'ONTO_WEB_AUTH_ADMIN_TOKEN'),
+])
+def test_fresh_install_rejects_auth_reference_conflict_before_target_changes(tmp_path, relative, key):
+    setup, _ = independent_setup(tmp_path, 'install')
+    target = setup['target']
+    (target / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner_state = tmp_path / 'independent-auth/deploy/state/ownership.json'
+    owner_state.unlink()
+    conflict = target / relative
+    conflict.parent.mkdir(parents=True, exist_ok=True)
+    conflict.write_text(f'{key}=synthetic-mismatch\n')
+    before = {path.relative_to(target): path.read_bytes() for path in target.rglob('*') if path.is_file()}
+    status, output = _run(setup)
+    assert status != 0
+    assert key in output and '与独立 Auth 不一致' in output
+    assert _calls(setup) == []
+    assert not owner_state.exists()
+    assert not (tmp_path / 'independent-auth/.env').exists()
+    assert {path.relative_to(target): path.read_bytes() for path in target.rglob('*') if path.is_file()} == before
+
+
+def test_fresh_install_precheck_uses_auth_url_written_by_attachment(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    target = setup['target']
+    (target / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    (tmp_path / 'independent-auth/deploy/state/ownership.json').unlink()
+    consumer_env = target / 'onto-agent/backend/.env'
+    consumer_env.write_text(consumer_env.read_text().replace(
+        'AUTH_SERVER_URL=http://auth-server:5056',
+        'AUTH_SERVER_URL=http://previous-auth.example.net:5056'))
+    hub_env = target / 'knowledge-hub/.env'
+    hub_env.parent.mkdir(parents=True, exist_ok=True)
+    hub_env.write_text('HUB_AUTH_URL=http://previous-auth.example.net:5056\n')
+
+    status, output = _run(setup)
+    assert status != 0
+    assert 'HUB_AUTH_URL 与独立 Auth 不一致' in output
+    assert _calls(setup) == []
+    assert not (tmp_path / 'independent-auth/.env').exists()
+
+
+@pytest.mark.parametrize('consumer_token', [True, False])
+def test_fresh_install_rejects_stale_modeling_token_before_generating_auth_owner(tmp_path, consumer_token):
+    setup, _ = independent_setup(tmp_path, 'install')
+    target = setup['target']
+    (target / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    (tmp_path / 'independent-auth/deploy/state/ownership.json').unlink()
+    consumer_env = target / 'onto-agent/backend/.env'
+    if not consumer_token:
+        consumer_env.write_text('\n'.join(
+            line for line in consumer_env.read_text().splitlines()
+            if not line.startswith('AUTH_SERVER_ADMIN_TOKEN=')) + '\n')
+    modeling_env = target / 'onto-modeling/.env'
+    modeling_env.parent.mkdir(parents=True, exist_ok=True)
+    modeling_env.write_text('ONTO_WEB_AUTH_ADMIN_TOKEN=synthetic-stale-token\n')
+    before = {path.relative_to(target): path.read_bytes() for path in target.rglob('*') if path.is_file()}
+
+    status, output = _run(setup)
+    assert status != 0
+    assert 'ONTO_WEB_AUTH_ADMIN_TOKEN 与独立 Auth 不一致' in output
+    assert _calls(setup) == []
+    assert not (tmp_path / 'independent-auth/.env').exists()
+    assert {path.relative_to(target): path.read_bytes() for path in target.rglob('*') if path.is_file()} == before
+
+
+@pytest.mark.parametrize('source', ['consumer', 'owner'])
+def test_fresh_install_rejects_short_auth_token_before_changes(tmp_path, source):
+    setup, _ = independent_setup(tmp_path, 'install')
+    target = setup['target']
+    (target / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    (tmp_path / 'independent-auth/deploy/state/ownership.json').unlink()
+    if source == 'consumer':
+        consumer_env = target / 'onto-agent/backend/.env'
+        consumer_env.write_text(consumer_env.read_text().replace(AUTH_ADMIN_TOKEN, 'synthetic-short'))
+    else:
+        owner_env = tmp_path / 'independent-auth/.env'
+        owner_env.write_text('AUTH_SERVER_ADMIN_TOKEN=synthetic-short\n')
+        owner_env.chmod(0o600)
+    before = {path.relative_to(target): path.read_bytes() for path in target.rglob('*') if path.is_file()}
+
+    status, output = _run(setup)
+    assert status != 0
+    assert '管理令牌至少需要 32 个字符' in output
+    assert _calls(setup) == []
+    assert {path.relative_to(target): path.read_bytes() for path in target.rglob('*') if path.is_file()} == before
+
+
+def test_fresh_install_checks_existing_owner_identity_before_preparing_env(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    target = setup['target']
+    (target / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner_env = tmp_path / 'independent-auth/.env'
+    owner_env.write_text('AUTH_SERVER_ISSUER=https://service.example.net\n'
+                         'AUTH_SERVER_AUDIENCE=synthetic-audience\n')
+    owner_env.chmod(0o600)
+    before = owner_env.read_bytes()
+    onto_env = target / 'onto-modeling/.env'
+    onto_env.parent.mkdir(parents=True, exist_ok=True)
+    onto_env.write_text('ONTO_WEB_AUTH_AUDIENCE=knowledge-scaffold\n')
+
+    status, output = _run(setup)
+    assert status != 0
+    assert 'ONTO_WEB_AUTH_AUDIENCE 与独立 Auth 不一致' in output
+    assert _calls(setup) == []
+    assert owner_env.read_bytes() == before
+
+
+@pytest.mark.parametrize('key', ['AUTH_SERVER_ISSUER', 'AUTH_SERVER_AUDIENCE'])
+def test_fresh_install_replaces_existing_consumer_identity_with_owner(tmp_path, key):
+    setup, _ = independent_setup(tmp_path, 'install')
+    target = setup['target']
+    (target / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner_env = tmp_path / 'independent-auth/.env'
+    owner_value = ('https://auth.example.com' if key == 'AUTH_SERVER_ISSUER'
+                   else 'synthetic-owner-value')
+    owner_env.write_text(f'{key}={owner_value}\n')
+    owner_env.chmod(0o600)
+    consumer_env = target / 'onto-agent/backend/.env'
+    with consumer_env.open('a') as stream:
+        stream.write(f'{key}=synthetic-previous-value\n')
+
+    status, output = _run(setup)
+    assert status == 0, output
+    assert _calls(setup).index('auth-install') < _calls(setup).index('consumer-install')
+    assert f'{key}={owner_value}' in consumer_env.read_text()
+
+
+def test_fresh_install_precheck_reads_exported_owner_identity(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    target = setup['target']
+    (target / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    owner_env = tmp_path / 'independent-auth/.env'
+    owner_env.write_text("export AUTH_SERVER_ISSUER='https://auth.example.com'\n"
+                         'export AUTH_SERVER_AUDIENCE=synthetic\n')
+    owner_env.chmod(0o600)
+    onto_env = target / 'onto-modeling/.env'
+    onto_env.parent.mkdir(parents=True, exist_ok=True)
+    onto_env.write_text('ONTO_WEB_AUTH_ISSUER=https://auth.example.com\n'
+                        'ONTO_WEB_AUTH_AUDIENCE=synthetic\n')
+
+    status, output = _run(setup)
+    assert status == 0, output
+    assert _calls(setup).index('auth-install') < _calls(setup).index('consumer-install')
+
+
+def test_fresh_install_checks_external_evaluation_auth_before_target_changes(tmp_path):
+    setup, _ = independent_setup(tmp_path, 'install')
+    (setup['target'] / 'onto-agent/deploy/state/auth-owner.json').unlink()
+    (tmp_path / 'independent-auth/deploy/state/ownership.json').unlink()
+    external_env = tmp_path / 'synthetic-evaluation.env'
+    external_env.write_text('EVAL_AUTH_ISSUER=synthetic-mismatch\n')
+    before = {path.relative_to(setup['target']): path.read_bytes()
+              for path in setup['target'].rglob('*') if path.is_file()}
+
+    status, output = _run(setup, EVAL_ENV_FILE=str(external_env))
+    assert status != 0
+    assert 'EVAL_AUTH_ISSUER 与独立 Auth 不一致' in output
+    assert _calls(setup) == []
+    assert not (tmp_path / 'independent-auth/.env').exists()
+    assert {path.relative_to(setup['target']): path.read_bytes()
+            for path in setup['target'].rglob('*') if path.is_file()} == before
 
 
 def _consumer_first_setup(tmp_path, mode):
@@ -270,13 +466,13 @@ def _consumer_first_setup(tmp_path, mode):
 
 def test_consumer_first_fresh_install_reuses_client_token(tmp_path):
     setup, state = _consumer_first_setup(tmp_path, 'install')
-    original = (setup['target'] / 'onto-agent/backend/.env').read_bytes()
     status, output = _run(setup)
     assert status == 0, output
     calls = _calls(setup)
     assert calls.index('auth-install') < calls.index('consumer-install') < calls.index('onto-deploy')
     assert 'ownerDir' in json.loads(state.read_text())
-    assert original in (setup['target'] / 'onto-agent/backend/.env').read_bytes()
+    assert f'AUTH_SERVER_ADMIN_TOKEN={AUTH_ADMIN_TOKEN}' in (
+        setup['target'] / 'onto-agent/backend/.env').read_text()
     assert AUTH_ADMIN_TOKEN not in output
 
 
@@ -473,6 +669,10 @@ def test_fresh_install_preserves_existing_auth_identity_and_credentials(tmp_path
                          'AUTH_SERVER_ADMIN_TOKEN=custom-private-token-value-at-least-32-characters\n'
                          'AUTH_BOOTSTRAP_ADMIN_PASSWORD=CustomPrivatePassword123!\n')
     owner_env.chmod(0o600)
+    consumer_env = setup['target'] / 'onto-agent/backend/.env'
+    consumer_env.write_text(consumer_env.read_text().replace(
+        AUTH_ADMIN_TOKEN, 'custom-private-token-value-at-least-32-characters'))
+    setup['env']['STUB_AUTH_ADMIN_TOKEN'] = 'custom-private-token-value-at-least-32-characters'
     before = owner_env.read_bytes()
     status, output = _run(setup, interactive=False)
     assert status == 0, output

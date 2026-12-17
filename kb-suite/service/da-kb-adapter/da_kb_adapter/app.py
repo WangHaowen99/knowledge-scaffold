@@ -115,7 +115,7 @@ class DaKb:
         # doc id -> file type, noted whenever documents are listed
         self.doc_types: dict[str, str] = {}
         # (doc id, updated_at) -> L0; DA lists documents without their summaries
-        self._summaries: dict[tuple[str, str], str | None] = {}
+        self._summaries: dict[tuple[str, str], str] = {}
         self._gate = asyncio.Semaphore(SUMMARY_CONCURRENCY)
         # doc id -> size of the original file, for byte ranges (a document's file never changes)
         self.sizes: dict[str, int] = {}
@@ -444,7 +444,8 @@ class DaKb:
         async with self._gate:
             found = await self.expand(kb_id, doc_id, "L0")
         text = mapping.unfence((found or {}).get("content") or "") or None
-        if version:
+        # DA can publish L0 after the document is ready without changing updated_at.
+        if version and text:
             self._summaries[key] = text
         return text
 
@@ -841,10 +842,20 @@ def _router() -> APIRouter:
             # DA reads GB18030 with four-byte characters as Latin-1 and marks the garbled text ready
             data = await asyncio.to_thread(textfiles.to_utf8, name, data)
         form = {"folderPath": folder_path} if folder_path.strip("/") else {}
-        created = await da().json("POST", f"/kbs/{segment(raw_kb, '知识库')}/upload",
-                                  files={"file": (name, data, content_type)}, data=form, timeout=600)
-        da().doc_kb[created["id"]] = raw_kb
-        row = {"id": created["id"], "filename": created.get("filename") or name, "file_type": created.get("fileType"),
+        # DA creates a new file exclusively, suffixing collisions. Opting into dedupe could
+        # return an existing, possibly private document instead of creating a new one.
+        response = await da().send("POST", f"/kbs/{segment(raw_kb, '知识库')}/upload",
+                                   files={"file": (name, data, content_type)}, data=form, timeout=600)
+        if response.status_code != 201:
+            raise ProviderError(502, "backend_error", "DA 未确认创建新文档")
+        created = response.json()
+        if not isinstance(created, dict) or created.get("deduplicated") or created.get("kbId", raw_kb) != raw_kb:
+            raise ProviderError(502, "backend_error", "DA 未确认创建新文档")
+        doc_id = created.get("id")
+        if not isinstance(doc_id, str) or not doc_id:
+            raise ProviderError(502, "backend_error", "DA 未确认创建新文档")
+        da().doc_kb[doc_id] = raw_kb
+        row = {"id": doc_id, "filename": created.get("filename") or name, "file_type": created.get("fileType"),
                "file_size": created.get("fileSize"), "folder_path": created.get("folderPath") or "",
                "status": created.get("status") or "uploaded", "created_at": created.get("createdAt")}
         return mapping.doc_view(row, raw_kb, ids())

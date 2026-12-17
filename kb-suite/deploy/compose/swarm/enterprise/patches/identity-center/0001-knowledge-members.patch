@@ -1,0 +1,149 @@
+diff --git a/applications/manager/identity_center/src/identity_center/routers/register.py b/applications/manager/identity_center/src/identity_center/routers/register.py
+index eb5e8ab..5d75417 100644
+--- a/applications/manager/identity_center/src/identity_center/routers/register.py
++++ b/applications/manager/identity_center/src/identity_center/routers/register.py
+@@ -7,10 +7,12 @@ from fastapi import APIRouter, FastAPI
+ from identity_center.routers.auth_routers import auth_router
+ from identity_center.routers.federation_routers import federation_router
+ from identity_center.routers.iam_routers import org_router, user_router
++from identity_center.routers.knowledge_members import router as knowledge_router
+ 
+ 
+ def router_register(app: FastAPI) -> None:
+     v1 = APIRouter(prefix="/v1")
++    v1.include_router(knowledge_router, prefix="/internal/knowledge", include_in_schema=False)
+     v1.include_router(auth_router, prefix="/auth", tags=["Auth"])
+     v1.include_router(
+         federation_router,
+diff --git a/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py b/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py
+new file mode 100644
+index 0000000..5114003
+--- /dev/null
++++ b/applications/manager/identity_center/src/identity_center/routers/knowledge_members.py
+@@ -0,0 +1,60 @@
++"""Internal read-only membership verification for the knowledge services."""
++import os
++import secrets
++from typing import Annotated
++
++from fastapi import APIRouter, Depends, HTTPException, Request, Response
++from openjiuwen_runtime.foundation.db.handler import DBHandler
++from pydantic import BaseModel, ConfigDict, Field
++
++from identity_center.infrastructure.db import get_db_handler
++from identity_center.infrastructure.utils import IDENTITY_ID_MAX_LENGTH, IDENTITY_ID_PATTERN_STR
++from identity_center.models.identity_models import (
++    IDENTITY_ORG_TABLE_DEF,
++    IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF,
++    IDENTITY_USER_TABLE_DEF,
++    NO_ORG_GROUP_ID,
++)
++
++router = APIRouter()
++Identifier = Annotated[str, Field(max_length=IDENTITY_ID_MAX_LENGTH, pattern=IDENTITY_ID_PATTERN_STR)]
++
++
++class MembershipQuery(BaseModel):
++    model_config = ConfigDict(extra="forbid", strict=True)
++
++    group_id: Identifier
++    user_ids: list[Identifier] = Field(min_length=1, max_length=128)
++
++
++def require_service(request: Request) -> None:
++    expected = os.getenv("IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY", "").strip()
++    values = request.headers.getlist("authorization")
++    if not expected or len(values) != 1 or not secrets.compare_digest(
++        values[0].encode(), f"Bearer {expected}".encode()
++    ):
++        raise HTTPException(403, "knowledge membership service required")
++
++
++@router.post("/members", dependencies=[Depends(require_service)])
++async def check_membership(
++    body: MembershipQuery, response: Response, handler: Annotated[DBHandler, Depends(get_db_handler)]
++):
++    """Return the active subset of the supplied IDs. No directory listing or profile data."""
++    response.headers["Cache-Control"] = "no-store"
++    if body.group_id == NO_ORG_GROUP_ID:
++        return {"users": []}
++    org = await handler.get(IDENTITY_ORG_TABLE_DEF.table_name, {"group_id": body.group_id})
++    if getattr(org, "status", None) != "active":
++        return {"users": []}
++    users = []
++    for uid in dict.fromkeys(body.user_ids):
++        rows = await handler.list_records(
++            IDENTITY_USER_ORG_MEMBERSHIP_TABLE_DEF.table_name,
++            {"group_id": body.group_id, "user_id": uid}, limit=1, offset=0,
++        )
++        if rows:
++            user = await handler.get(IDENTITY_USER_TABLE_DEF.table_name, {"user_id": uid})
++            if getattr(user, "status", None) == "active":
++                users.append({"user_id": uid, "status": "active"})
++    return {"users": users}
+diff --git a/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py b/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py
+new file mode 100644
+index 0000000..42b05ac
+--- /dev/null
++++ b/applications/manager/identity_center/tests/unit_tests/test_knowledge_members.py
+@@ -0,0 +1,60 @@
++import os
++from types import SimpleNamespace
++from unittest import IsolatedAsyncioTestCase
++from unittest.mock import patch
++
++from fastapi import FastAPI
++from httpx import ASGITransport, AsyncClient
++
++from identity_center.infrastructure.db import get_db_handler
++from identity_center.routers.register import router_register
++
++
++class Directory:
++    async def get(self, table, filters):
++        if "group_id" in filters:
++            return SimpleNamespace(status="active" if filters["group_id"] in {"north", "south"} else "disabled")
++        return SimpleNamespace(status="active" if filters["user_id"] == "active" else "disabled")
++
++    async def list_records(self, table, filters, **kwargs):
++        return [filters] if filters["group_id"] == "north" and filters["user_id"] != "absent" else []
++
++
++class MembershipTest(IsolatedAsyncioTestCase):
++    async def asyncSetUp(self):
++        app = FastAPI()
++        router_register(app)
++        app.dependency_overrides[get_db_handler] = Directory
++        self.client = AsyncClient(transport=ASGITransport(app), base_url="https://example.org/")
++        self.addAsyncCleanup(self.client.aclose)
++        self.enterContext(patch.dict(os.environ, {"IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY": "fixture"}))
++
++    async def query(self, org="north", users=None, **options):
++        return await self.client.post(
++            "/v1/internal/knowledge/members",
++            headers=options.get("headers", {"Authorization": "Bearer fixture"}),
++            json={"group_id": org, "user_ids": users if users is not None else ["active"]},
++        )
++
++    async def test_credential_required(self):
++        for headers in ({}, {"Authorization": "Bearer other"}, [("Authorization", "Bearer fixture")] * 2):
++            self.assertEqual((await self.query(headers=headers)).status_code, 403)
++        os.environ.pop("IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY")
++        self.assertEqual((await self.query()).status_code, 403)
++
++    async def test_active_members_only(self):
++        response = await self.query(users=["active", "active", "absent", "disabled"])
++        self.assertEqual(response.json(), {"users": [{"user_id": "active", "status": "active"}]})
++        self.assertEqual(response.headers["cache-control"], "no-store")
++
++    async def test_organization(self):
++        for group in ("disabled", "__none__"):
++            self.assertEqual((await self.query(group)).json(), {"users": []})
++
++    async def test_membership_is_scoped_to_one_active_organization(self):
++        self.assertEqual((await self.query("south")).json(), {"users": []})
++        self.assertNotIn("/v1/internal/knowledge/members", (await self.client.get("/openapi.json")).json()["paths"])
++
++    async def test_candidate_limits(self):
++        for users in ([], ["active"] * 129, ["bad/id"]):
++            self.assertEqual((await self.query(users=users)).status_code, 422)

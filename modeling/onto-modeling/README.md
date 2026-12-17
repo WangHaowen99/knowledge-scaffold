@@ -3,6 +3,16 @@
 基于 Claude Agent SDK 的本体建模 Web 工作台。设计方案见
 `/mnt/jianguoyun/meta/design/本体建模工具Web版-方案设计-20260918.md`。
 
+## 确定性执行答案
+
+确定性执行契约必须填写 `answer_field`，指向输出 Schema 中必填的顶层 `string` 字段。
+Handler 根据实际计算结果生成完整、非空白的业务答案（包含必要单位和条件），消费侧直接展示该字段，保留完整结构化结果。
+答案字段随草稿、保存、发布和导入传递；修改声明会使旧验证失效。沙箱测试应独立确认预期答案与计算值一致。
+没有声明答案字段的旧确定性执行包不再接受，需补齐脚本、Schema 和契约并重新验证发布。
+跨仓专项测试需要同时检出本次契约对应的消费代码，默认读取同级 `agent-solution/common/knowledge-scaffold/consumer/backend`；其他布局（包括 CI）通过 `CONSUMER_TEST_BACKEND` 指定该目录，不使用本仓保留的旧版 Consumer。
+后端测试入口要求 `CONSUMER_TEST_REVISION` 为配套消费提交的完整 SHA，预检目录、版本、工作区及导入依赖。
+仅验证跨仓行为用 `bash modeling/onto-modeling/deploy/run-tests.sh cross-repo`；检出、依赖及本地联调规则见 [配套测试说明](deploy/cross-repo-tests.md)。
+
 ## 结构
 
 ```
@@ -33,6 +43,34 @@ onto-modeling/
 - 不支持连接器包；守卫只防误改，部署到账号不可信的环境之前要先评估（ADR-0087 Consequences）。
 
 ## 启动（开发）
+
+统一认证的密码登录按账号与来源地址累计失败次数，默认在 15 分钟内失败 5 次后冷却 15 分钟。
+建模与 Consumer 登录代理保留认证服务的 `429` 和 `Retry-After`，建模登录页按服务端等待时间提示。
+配置、代理信任和持久化行为见 [auth-server 配置](../../auth-server/README.md)。
+
+场景本体更新的候选检查通过后，点击完成直接执行服务端完整检查；失败时显示文件及原因并要求重新检查，
+读取、检查和完成期间均显示进度。
+
+继承新建时同时上传的资料及用途清单随公共底座、依赖锁和绑定映射写入首个基线版本，
+创建重试不追加资料版本。规则分组是独立导入插件，HTTP 新建分组与窄屏布局修复由 0.3.8 包交付。
+插件静态检查对直接调用 `crypto.randomUUID()` 的 iframe 脚本提示 HTTP 兼容性风险，提醒作者提供兼容实现。
+
+### 目标冲突与私有包维护
+
+资料分析报告须列出“目标与资料一致性”的来源、结论、依据和目标问题编号。
+各报告合计须覆盖实际原资料清单；转换文本按原资料计数，新增资料会使已有验收回执失效。
+已识别的目标冲突必须在建模蓝图中由用户回答，不能用报告勾选或删除问题代替确认。
+未回答时，后续建模命令、自主构建和发布均受阻；回答变化后需重新核验报告。
+该检查核对声明及来源，不代表程序能识别所有业务语义冲突。
+
+“安装插件”页面可清理本人未被引用的私有包，释放名称和安装版本额度。
+管理员可在“上传与审核”页面的“管理用户私有包”中查看所有者和版本，确认后独立清理，
+无需上传或发布替代包。管理员清理同样校验确认时的 revision，并记录原所有者及操作者。
+清理按包名归档全部版本；当前项目、停用条目、归档项目和 Git 历史仍有引用时拒绝清理。
+管理员发布自己的同名上传时，可以显式确认接管未被引用的私有名称；
+同名同版本也可接管，归档后重新执行完整静态检查，其他检查失败仍不允许发布。
+只有当前上传被发布，旧私有版本保留在数据目录的 `packs/.private-archive/`，不进入公开目录。
+归档不释放磁盘空间；不提供自动清除历史文件的功能。
 
 生成脚本的过期判断按已有脚本的绑定操作、引用对象、规则、指标、子操作和同目录 Python 依赖计算；
 无关操作的变化不会要求重新生成已有脚本。过期入口只刷新受影响的操作。旧确认记录从原确认提交迁移，
@@ -724,19 +762,22 @@ cd frontend && npm test && npm run build
 转换器与连接器网关的测试要转换库（`backend/connector-requirements.txt`，只装进网关镜像）：没装时 `test_f4a_converters.py` 和网关测试里用真转换器的那条跳过，
 Linux 全量用装了它的测试镜像。
 
-CI 请在完整仓库检出目录运行，不要把 `onto-modeling/` 压平成临时目录：确定性契约测试按仓库层级读取
+CI 请在完整仓库检出目录运行，不要把 `onto-modeling/` 压平成临时目录：答案字段跨仓测试读取
+配套 `agent-solution` Consumer（见 [配套测试说明](deploy/cross-repo-tests.md)）；历史测试仍需本仓
 `consumer/backend/`，其余测试还会读取 `Dockerfile`、`plugins/`、`assets/packs/`、
 `frontend/build/` 和后端 fixtures。前端必须使用 `npm test`，由它加载 `@packs/`、`@onto/` 的解析钩子。
 
 已装好前端依赖和后端测试依赖的 Linux 执行器，可在仓库根执行：
 
 ```bash
+export CONSUMER_TEST_BACKEND=/path/to/agent-solution/common/knowledge-scaffold/consumer/backend
+export CONSUMER_TEST_REVISION='<配套消费提交的40位SHA>'
 PYTHON=/path/to/test-venv/bin/python bash modeling/onto-modeling/deploy/run-tests.sh all
 ```
 
 `PYTHON` 替换为执行器现有测试环境中的 Python（默认 `python3`）；脚本不安装依赖。
-可选 `frontend` 或 `backend` 单独运行。JUnit 报告默认写入仓库根 `.tmp/onto-modeling-tests/`，
-用 `ONTO_TEST_REPORT_DIR` 覆盖。任一套件失败均返回非零，`all` 模式仍会执行另一套件。
+可选 `frontend`、`backend` 或 `cross-repo` 单独运行。JUnit 报告默认写入仓库根 `.tmp/onto-modeling-tests/`，
+用 `ONTO_TEST_REPORT_DIR` 覆盖。环境预检失败立即退出；套件失败返回非零，`all` 模式仍会执行另一套件。
 入口的回归检查为 `python -m pytest modeling/onto-modeling/deploy/test_run_tests.py -q`。
 
 如果流水线仍调用仓库外的 `/opt/run_tests/runTestsNew.sh`，需要把其中建模测试的复制和执行步骤

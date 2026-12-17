@@ -45,6 +45,7 @@ export interface ViewDecl {
 
 export interface BackendInfo {
   id: string;
+  spaces?: { space_id: string; name: string }[];
   label: string;
   type: string;
   default: boolean;
@@ -107,7 +108,7 @@ const listeners = new Set<(items: BackendInfo[]) => void>();
 /** `fresh`: ask again now (a saved setting changed what a backend takes), not the copy kept for a while. */
 export function loadBackends(fresh = false): Promise<BackendInfo[]> {
   const complete = current !== null && current.length > 0 && current.every((b) => b.healthy);
-  if (!fresh && complete && Date.now() - fetchedAt < FRESH_MS) return Promise.resolve(current as BackendInfo[]);
+  if (!rpc.enterprise && !fresh && complete && Date.now() - fetchedAt < FRESH_MS) return Promise.resolve(current as BackendInfo[]);
   if (!pending || fresh) {
     const request = rpc
       .call<{ items: BackendInfo[] }>('backends.list')
@@ -118,6 +119,13 @@ export function loadBackends(fresh = false): Promise<BackendInfo[]> {
           listeners.forEach((fn) => fn(res.items));
         }
         return res.items;
+      })
+      .catch((err) => {
+        if (rpc.enterprise && pending === request) {
+          current = [];
+          listeners.forEach((fn) => fn([]));
+        }
+        throw err;
       })
       .finally(() => {
         if (pending === request) pending = null;

@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Settings
+from .enterprise import enterprise_router
 
 SESSION_COOKIE = "authz_admin_session"
 CSRF_HEADER = "X-Admin-Request"
@@ -123,10 +124,14 @@ def _session_view(session: AdminSession | None) -> dict[str, Any]:
     }
 
 
-def _parse_upstream_error(response: httpx.Response) -> tuple[str | None, str | None]:
+def _parse_upstream_error(
+    response: httpx.Response, *, structured_only: bool = False,
+) -> tuple[str | None, str | None]:
     try:
         body = response.json()
     except ValueError:
+        if structured_only:
+            return None, None
         return None, response.text[:300] if response.text else None
     if isinstance(body, dict):
         if isinstance(body.get("error"), dict):
@@ -527,6 +532,7 @@ class AdminRuntime:
         use_access_key: bool = False,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        ignore_success_body: bool = False,
     ) -> tuple[int, Any, str | None, str | None]:
         key = (
             self.settings.authz_access_key.get_secret_value()
@@ -547,9 +553,9 @@ class AdminRuntime:
             return 502, None, "authz_unavailable", "无法连接权限服务。"
 
         if resp.status_code >= 400:
-            code, msg = _parse_upstream_error(resp)
+            code, msg = _parse_upstream_error(resp, structured_only=self.settings.enterprise)
             return resp.status_code, None, code or f"http_{resp.status_code}", msg or f"权限服务返回 HTTP {resp.status_code}。"
-        if resp.status_code == 204 or not resp.content:
+        if ignore_success_body or resp.status_code == 204 or not resp.content:
             return resp.status_code, None, None, None
         try:
             return resp.status_code, resp.json(), None, None
@@ -870,10 +876,11 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        ancestors = "'self'" if cfg.enterprise else "'none'"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; font-src 'self' data:; "
-            "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+            f"connect-src 'self'; form-action 'none'; frame-ancestors {ancestors}; base-uri 'none'"
         )
         return response
 
@@ -892,7 +899,7 @@ def create_app(
 
     @app.get("/")
     def index():
-        index_file = static_dir / "index.html"
+        index_file = static_dir / ("enterprise.html" if cfg.enterprise else "index.html")
         if not index_file.is_file():
             raise HTTPException(503, "前端静态产物不存在，请先构建前端或设置 AUTHZ_ADMIN_STATIC_DIR。")
         return FileResponse(index_file)
@@ -900,6 +907,18 @@ def create_app(
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    if cfg.enterprise:
+        @app.exception_handler(HTTPException)
+        async def _management_error(_: Request, exc: HTTPException) -> JSONResponse:
+            code = {
+                400: "validation_error", 401: "unauthorized", 403: "forbidden",
+                409: "conflict", 422: "validation_error",
+            }.get(exc.status_code, "service_unavailable")
+            return _error_response(exc.status_code, code, exc.detail)
+
+        app.include_router(enterprise_router)
+        return app
 
     @app.get("/api/session")
     async def get_session(request: Request) -> dict[str, Any]:

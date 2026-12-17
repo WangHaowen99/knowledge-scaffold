@@ -80,12 +80,31 @@ class Delegation:
         return {"user": self.user, "tenant": self.tenant, "actor": self.actor, "trace": self.trace}
 
     @classmethod
-    def from_claims(cls, claims: Mapping[str, Any]) -> "Delegation":
+    def from_claims(cls, claims: Mapping[str, Any], *, enterprise: bool = False) -> "Delegation":
         def names(key: str) -> tuple[str, ...]:
             value = claims.get(key) or []
             return tuple(str(v) for v in value) if isinstance(value, list) else ()
 
         act = claims.get("act") if isinstance(claims.get("act"), Mapping) else {}
+        if enterprise:
+            tenant = claims.get("tenant")
+            if not isinstance(tenant, str) or not isinstance(claims.get("sub"), str):
+                raise AuthError(401, "missing enterprise delegation")
+            groups = claims.get("groups")
+            unassigned = False
+            if isinstance(groups, list):
+                for group in groups:
+                    group_id = group.get("group_id") if isinstance(group, Mapping) else group
+                    if group_id == "__none__":
+                        unassigned = True
+                        break
+            if tenant == "__none__" or claims.get("group_id") == "__none__" or unassigned:
+                raise AuthError(401, "enterprise delegation has no organization")
+            if any(claims.get(key, tenant) != tenant for key in ("tenant_id", "group_id")):
+                raise AuthError(401, "conflicting delegation tenant")
+            exp = claims.get("exp")
+            if not all(type(v) in (int, float) and 0 < v < 1e12 for v in (exp, claims.get("gnt", exp))):
+                raise AuthError(401, "invalid delegation lifetime")
         user, tenant = str(claims.get("sub") or ""), str(claims.get("tenant") or "")
         if not user or not tenant:
             raise AuthError(401, "delegation token names no user or tenant")
@@ -154,7 +173,7 @@ def decode(token: str, keys: Mapping[str, Ed25519PublicKey], *, issuer: str, aud
     if audience not in (aud if isinstance(aud, list) else [aud]):
         raise AuthError(401, "delegation token is for another audience")
     exp = claims.get("exp")
-    if not isinstance(exp, (int, float)) or now > exp + LEEWAY_S:
+    if not isinstance(exp, (int, float)) or now - LEEWAY_S > exp:
         raise AuthError(401, "delegation token expired")
     return claims
 
@@ -185,7 +204,7 @@ class Verifier:
                 logger.warning("cannot fetch the delegation JWKS: %s", type(exc).__name__)
             self._fetched_at = time.monotonic()
 
-    async def verify(self, token: str) -> Delegation:
+    async def verify(self, token: str, *, enterprise: bool = False) -> Delegation:
         if not self._keys:
             await self._refresh()
         try:
@@ -196,7 +215,7 @@ class Verifier:
                 claims = decode(token, self._keys, issuer=self.issuer, audience=self.audience, now=self._clock())
             except KeyError as exc:
                 raise AuthError(401, "delegation token signed with an unknown key") from exc
-        return Delegation.from_claims(claims)
+        return Delegation.from_claims(claims, enterprise=enterprise)
 
 
 @dataclass

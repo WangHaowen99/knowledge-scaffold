@@ -1,0 +1,118 @@
+--- a/jiuwenswarm/server/worker/execution_support.py
++++ b/jiuwenswarm/server/worker/execution_support.py
+@@ -8,3 +8,4 @@
+ import asyncio
+ import logging
++import time
+ from dataclasses import dataclass
+@@ -132,2 +133,31 @@
++class _ChatTiming:
++    _phases = {
++        "chat.llm_call_start": "model_start",
++        "chat.llm_call_end": "model_end",
++        "chat.tool_call": "tool_start",
++        "chat.tool_result": "tool_result",
++        "chat.delta": "text",
++        "chat.final": "text",
++    }
++
++    def __init__(self) -> None:
++        self.started = time.monotonic()
++        self.first: dict[str, float] = {}
++
++    def observe(self, event: RuntimeEvent) -> None:
++        phase = self._phases.get(event.event_type)
++        if not phase or phase in self.first:
++            return
++        if phase == "text" and not (isinstance(event.payload, dict) and event.payload.get("content")):
++            return
++        self.first[phase] = round((time.monotonic() - self.started) * 1000, 1)
++
++    def finish(self, request_id: str, chunks: int) -> None:
++        logger.info(
++            "[AgentServer] chat timing request_id=%s elapsed_ms=%.1f chunks=%d first_observed_ms=%s",
++            request_id, (time.monotonic() - self.started) * 1000, chunks, self.first,
++        )
++
++
+ @dataclass(slots=True)
+ class _TurnOutcomeTracker:
+--- a/jiuwenswarm/server/worker/execution_requests.py
++++ b/jiuwenswarm/server/worker/execution_requests.py
+@@ -118,3 +118,4 @@
+     _request_query_text,
++    _ChatTiming,
+     _SessionMessageResumeState,
+     _StreamKeepalive,
+@@ -2498,2 +2499,3 @@
++        timing = _ChatTiming()
+         session_id = self._organization_stream_key(request)
+         targeted_expert = self._is_targeted_expert_chat(request)
+@@ -2559,2 +2561,3 @@
++                timing.observe(event)
+                 outcome_tracker.observe(event)
+                 await self._persist_repeated_session_question(event, resume_state)
+@@ -2604,3 +2607,4 @@
+                 keepalive.signal_stop()
++                timing.finish(request.request_id, chunk_count)
+                 try:
+                     if runtime_stream is not None:
+--- a/jiuwenswarm/server/handlers/_default.py
++++ b/jiuwenswarm/server/handlers/_default.py
+@@ -126,3 +126,3 @@
+     services = ctx.services
+-    from jiuwenswarm.server.worker.execution_support import _TurnOutcomeTracker
++    from jiuwenswarm.server.worker.execution_support import _ChatTiming, _TurnOutcomeTracker
+     from jiuwenswarm.agents.harness.code.prompt.plan_approval import (
+@@ -138,2 +138,3 @@
++    timing = _ChatTiming()
+     session_id = organization_stream_key(request)
+     resume_state = await services.open_session_message_resume(request)
+@@ -179,2 +180,3 @@
++            timing.observe(event)
+             outcome_tracker.observe(event)
+             await services.persist_repeated_session_question(event, resume_state)
+@@ -218,2 +220,3 @@
+             keepalive.signal_stop()
++            timing.finish(request.request_id, chunk_count)
+             try:
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface_deep.py
+@@ -13684,5 +13684,12 @@
+         try:
+-            async with _cold_start_slots():
+-                await self._create_instance(config, mode=mode, sub_mode=sub_mode,
+-                                            agent_definition=agent_definition)
++            queued = time.monotonic()
++            async with _cold_start_slots():
++                admitted = time.monotonic()
++                await self._create_instance(config, mode=mode, sub_mode=sub_mode,
++                                            agent_definition=agent_definition)
++                logger.info(
++                    "[AgentServer] cold start session_id=%s queue_ms=%.1f build_ms=%.1f",
++                    getattr(self, "_parent_session_id", None), (admitted - queued) * 1000,
++                    (time.monotonic() - admitted) * 1000,
++                )
+         except BaseException:
+--- /dev/null
++++ b/tests/unit_tests/server/test_chat_observation.py
+@@ -0,0 +1,19 @@
++import logging
++from types import SimpleNamespace
++
++from jiuwenswarm.server.worker import execution_support as support
++
++
++def test_first_nonempty_delta_and_first_tool_are_request_local(monkeypatch, caplog):
++    ticks = iter([1, 1.125, 1.250, 1.500, 2, 2.25])
++    monkeypatch.setattr(support, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
++    timing = support._ChatTiming()
++    for kind, text in [("llm_call_start", ""), ("delta", ""), ("tool_call", ""),
++                       ("delta", "sample"), ("tool_call", ""), ("final", "sample")]:
++        timing.observe(SimpleNamespace(event_type="chat." + kind, payload={"content": text}))
++    with caplog.at_level(logging.INFO, logger=support.__name__):
++        timing.finish("sample-request", 6)
++    assert timing.first == {"model_start": 125, "tool_start": 250, "text": 500}
++    assert "elapsed_ms=1000.0 chunks=6" in caplog.text
++    assert "content" not in caplog.text
++    assert not support._ChatTiming().first

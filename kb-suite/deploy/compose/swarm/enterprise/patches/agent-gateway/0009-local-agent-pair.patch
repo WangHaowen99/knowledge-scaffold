@@ -1,0 +1,144 @@
+--- a/agent_gateway/southbound/orchestration/client.py
++++ b/agent_gateway/southbound/orchestration/client.py
+@@ -5,2 +5,3 @@
++import os
+ import ssl
+ from typing import Any
+@@ -61,3 +62,9 @@
+     client = resolve_agent_server_client(extension, mode=mode, websocket_factory=websocket_factory)
++    if enterprise and os.getenv("KBS_AGENTSERVER_INSTANCES", "1") == "2":
++        if extension is not None or mode not in {"", "websocket"}:
++            raise ValueError("A local AgentServer pair requires direct WebSocket mode")
++        from agent_gateway.southbound.orchestration.local_pair import LocalAgentPair
++
++        return LocalAgentPair(client, websocket_factory())
+     if extension is not None and isinstance(client, WebSocketAgentServerClient):
+         client.shared_directory_layout = False
+--- /dev/null
++++ b/agent_gateway/southbound/orchestration/local_pair.py
+@@ -0,0 +1,67 @@
++import asyncio
++import hashlib
++from contextlib import aclosing
++from urllib.parse import urlsplit
++
++from agent_gateway.common.request_identity import web_routing_identity
++from agent_gateway.southbound.orchestration.client import SouthboundAgentClient
++
++
++class LocalAgentPair(SouthboundAgentClient):
++    agent_client_mode = "websocket"
++    requires_initial_connection = True
++
++    def __init__(self, primary, secondary):
++        self._clients = (primary, secondary)
++
++    def _owner(self, envelope):
++        user = envelope.user_id or web_routing_identity(envelope.channel_context or {}).get("user_id")
++        if not user or envelope.channel != "web":
++            return self._clients[0]
++        return self._clients[hashlib.sha256(str(user).encode()).digest()[0] % 2]
++
++    async def connect(self, uri):
++        address = urlsplit(uri)
++        if address.port != 18092 or address.scheme not in {"ws", "wss"}:
++            raise ValueError("Local AgentServer requires the built-in WebSocket port")
++        secondary = address._replace(netloc=address.netloc.rsplit(":", 1)[0] + ":18093").geturl()
++        try:
++            await self._clients[0].connect(uri)
++            await self._clients[1].connect(secondary)
++        except BaseException:
++            await self.disconnect()
++            raise
++
++    async def disconnect(self):
++        await asyncio.gather(*(client.disconnect() for client in self._clients))
++
++    @property
++    def server_ready(self):
++        return all(client.server_ready for client in self._clients)
++
++    @property
++    def agent_ready(self):
++        return all(client.agent_ready for client in self._clients)
++
++    @property
++    def can_reconnect(self):
++        return any(client.can_reconnect for client in self._clients)
++
++    def set_server_push_handler(self, handler):
++        for client in self._clients:
++            client.set_server_push_handler(handler)
++
++    def set_or_update_server_config(self, *, config, env=None):
++        for client in self._clients:
++            client.set_or_update_server_config(config=config, env=env)
++
++    async def update_channel_config(self, channels):
++        return all(await asyncio.gather(*(client.update_channel_config(channels) for client in self._clients)))
++
++    async def send_request(self, envelope, *, timeout=None):
++        return await self._owner(envelope).send_request(envelope, timeout=timeout)
++
++    async def send_request_stream(self, envelope):
++        async with aclosing(self._owner(envelope).send_request_stream(envelope)) as stream:
++            async for chunk in stream:
++                yield chunk
+--- /dev/null
++++ b/tests/unit_tests/channel/test_local_agent_pair.py
+@@ -0,0 +1,55 @@
++import asyncio
++from unittest.mock import AsyncMock, Mock
++
++import pytest
++from e2a.models import E2AEnvelope
++
++from agent_gateway.southbound.orchestration.client import assemble_client
++from agent_gateway.southbound.orchestration.local_pair import LocalAgentPair
++
++
++def test_pair_is_opt_in_and_incompatible_extensions_fail_closed(monkeypatch):
++    options = dict(mode="", enterprise=True, uri="ws://localhost:18092")
++    monkeypatch.delenv("KBS_AGENTSERVER_INSTANCES", raising=False)
++    assert not isinstance(assemble_client(None, **options), LocalAgentPair)
++    monkeypatch.setenv("KBS_AGENTSERVER_INSTANCES", "2")
++    assert isinstance(assemble_client(None, **options), LocalAgentPair)
++    with pytest.raises(ValueError, match="direct WebSocket"):
++        assemble_client(Mock(), **options)
++
++
++def test_user_routes_survive_reconnect_and_never_replay_to_peer():
++    async def exercise():
++        clients = [Mock(disconnect=AsyncMock(), connect=AsyncMock(), send_request=AsyncMock()) for _ in range(2)]
++        pair = LocalAgentPair(*clients)
++        await pair.connect("ws://localhost:18092")
++        clients[1].connect.assert_awaited_once_with("ws://localhost:18093")
++        observed = set()
++        for index in range(20):
++            user = f"operator_{index:04d}"
++            request = E2AEnvelope(channel="web", user_id=user, method="session.create")
++            owner = pair._owner(request)
++            observed.add(owner)
++            for method in ("chat.send", "chat.interrupt", "session.get"):
++                followup = E2AEnvelope(channel="web", channel_context={"user_id": user},
++                                       session_id="sample-session", method=method)
++                assert LocalAgentPair(*clients)._owner(followup) is owner
++        assert observed == set(clients)
++        owner.send_request.side_effect = ConnectionError
++        with pytest.raises(ConnectionError):
++            await pair.send_request(request)
++        assert sum(client.send_request.await_count for client in clients) == 1
++        await pair.disconnect()
++        for client in clients:
++            client.disconnect.assert_awaited_once()
++
++    asyncio.run(exercise())
++
++
++def test_partial_startup_releases_both_clients():
++    clients = [Mock(connect=AsyncMock(), disconnect=AsyncMock()) for _ in range(2)]
++    clients[1].connect.side_effect = OSError
++    with pytest.raises(OSError):
++        asyncio.run(LocalAgentPair(*clients).connect("ws://localhost:18092"))
++    for client in clients:
++        client.disconnect.assert_awaited_once()

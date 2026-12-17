@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Callable
 
 from . import lockfile
@@ -61,19 +62,33 @@ def reconcile_all(manager) -> dict:
     runtime = manager.packs
     report = {"repaired": [], "locked": [], "failed": {}}
     verified: set = set()
+    plans = {}
+    timings: dict[str, float] = {}
+    project_count = 0
     runtime.repository.cleanup_staging()
     runtime.assembler.cleanup_staging()
     if runtime.core_version() is None:
         return report
     for root in manager._project_dirs():
+        project_count += 1
         project_id = root.name
         try:
             with manager._project_lock(project_id):
                 before = runtime.assembler.active(root)
-                _, wrote = runtime.ensure_lock(root)
-                if wrote and commit_lock(manager, project_id, "chore: 写入能力包锁文件"):
-                    report["locked"].append(project_id)
-                status = runtime.reconcile(root, verified)
+                started = time.monotonic()
+                try:
+                    lock, wrote = runtime.ensure_lock(root)
+                finally:
+                    timings["lock"] = timings.get("lock", 0.0) + time.monotonic() - started
+                if wrote:
+                    started = time.monotonic()
+                    try:
+                        if commit_lock(manager, project_id, "chore: 写入能力包锁文件"):
+                            report["locked"].append(project_id)
+                    finally:
+                        timings["commit"] = timings.get("commit", 0.0) + time.monotonic() - started
+                status = runtime.reconcile(root, verified, lock=lock, plans=plans, timings=timings,
+                                           summary_only=True)
                 if status and (before or {}).get("assembly_hash") != status.get("active_hash"):
                     report["repaired"].append(project_id)
         except (AssemblyError, OSError, ValueError, RuntimeError) as exc:
@@ -82,6 +97,9 @@ def reconcile_all(manager) -> dict:
         except Exception as exc:  # noqa: BLE001 - git 超时等，单个项目失败不能挡住服务启动
             report["failed"][project_id] = str(exc)
             _log.warning("项目 %s 启动核对装配目录失败：%s", project_id, exc)
+    _log.info("启动装配耗时：项目=%d 锁提交=%d 重新装配=%d 失败=%d 锁=%.0fms 提交=%.0fms 计划=%.0fms 校验=%.0fms 构建=%.0fms 切换=%.0fms",
+              project_count, len(report["locked"]), len(report["repaired"]), len(report["failed"]),
+              *(timings.get(name, 0.0) * 1000 for name in ("lock", "commit", "plan", "verify", "build", "switch")))
     if report["repaired"]:
         _log.warning("启动时重新装配了项目：%s", ", ".join(report["repaired"]))
     from . import extensions, governance
@@ -323,7 +341,7 @@ def _flow_changed(manager, root, plan) -> bool:
 def _switch(manager, project_id: str, mutate, message: str, actor: str, *, pack: str = "", kind: str = "") -> dict:
     """改锁文件的公共流程：先装配新版本（失败就不改锁文件），再作为插件变更集提交锁文件与 flow.lock；
     项目里没有助手在跑（`_assistant_idle`）或只动纯数据包时立即生效，否则下一条消息前切换。"""
-    from . import changes
+    from . import changes, lifecycle
 
     runtime = manager.packs
     root = manager.project_root(project_id)
@@ -333,7 +351,9 @@ def _switch(manager, project_id: str, mutate, message: str, actor: str, *, pack:
     from . import registry
 
     registry.remember_baseline(project_id, before)
-    with manager._project_lock(project_id):
+    with manager._project_lock(project_id), lifecycle.transaction(runtime.repository):
+        if pack:
+            require_visible(manager, pack, actor, project_id)
         lock, wrote = runtime.ensure_lock(root)
         if lock is None:
             raise PackError("pack_unavailable", "部署里没有基础建模能力，不能管理插件", 409, {"reason": "not_installed"})
@@ -672,4 +692,3 @@ def compatibility(manager, name: str, version: str, project_id: str) -> dict:
                    "note": None},
         "blocked_reason": None if ok else next(check["detail"] or check["label"] for check in checks if not check["ok"]),
     }
-

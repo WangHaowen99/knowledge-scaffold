@@ -1,0 +1,17 @@
+# 合入 Manager Web 的 server 块，部署时替换目标地址，地址末尾不带斜杠。
+location = /admin/authz {
+    return 308 /admin/authz/;
+}
+
+# 末尾的 / 去掉外部前缀，企业页面、相对静态资源与 API 共用同一源。
+location ^~ /admin/authz/ {
+    proxy_pass ${MANAGER_WEB_AUTHZ_ADMIN_TARGET}/;
+    proxy_set_header Host $proxy_host;
+    proxy_set_header Accept-Encoding "";
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Admin-Request $http_x_admin_request;
+    proxy_set_header X-Identity-Assertion "";
+    proxy_set_header Cookie "";
+    proxy_hide_header Set-Cookie;
+    proxy_intercept_errors off;
+}

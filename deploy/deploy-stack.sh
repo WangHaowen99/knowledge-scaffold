@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Consumer 源码编排脚本：构建并启动 consumer 及必备 auth/JiuwenBox；Hub、Onto Modeling、评测由 deploy.sh 继续部署。
+# 已废弃：仅用于本仓旧 Consumer 源码部署，不覆盖独立 Auth 的五包联合部署。
+# 当前五包部署请使用 deploy/install-consumer-modeling.sh；说明见 deploy/README.md。
+# 历史用途：构建并启动旧 consumer 及内置 auth/JiuwenBox；其他服务由 deploy.sh 继续部署。
 # 面向自动化执行设计：每步输出机器可判读的 [OK]/[FAIL]/[WARN]，失败即退出并给出修复指令。
-# 用法见 deploy/README.md；快速参考：./deploy-stack.sh help
+# 历史命令参考：./deploy-stack.sh help
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

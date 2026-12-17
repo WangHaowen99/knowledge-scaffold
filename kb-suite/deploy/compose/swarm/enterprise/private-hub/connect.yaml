@@ -1,0 +1,28 @@
+x-market-client: &market-client
+  networks: [default, knowledge, skillhub]
+  volumes:
+    - hub-trust:/etc/skillhub:ro
+  environment:
+    SSL_CERT_FILE: /etc/skillhub/roots.pem
+
+services:
+  manager:
+    networks: [default, skillhub]
+  manager-web:
+    networks: [default, skillhub]
+    volumes:
+      - ${KBS_HUB_ADAPTER}/market.conf:/etc/nginx/enterprise-market/market.conf:ro
+  agentserver: *market-client
+  gateway: *market-client
+  web-server: *market-client
+  user-web:
+    volumes:
+      - ${KBS_HUB_GALLERY_CONF}:/etc/nginx/optional-upstreams/zz-gallery.conf:ro
+networks:
+  skillhub:
+    external: true
+    name: ${KBS_HUB_PROJECT}_link
+volumes:
+  hub-trust:
+    external: true
+    name: ${KBS_HUB_PROJECT}_trust

@@ -1,0 +1,13 @@
+ARG COMPAT_IMAGE=kb-suite/swarm:0.2.8
+ARG PATCH_IMAGE=workswarm-enterprise/execution:local
+FROM ${COMPAT_IMAGE} AS original
+FROM ${PATCH_IMAGE} AS patched
+USER root
+WORKDIR /tmp/web-stream
+COPY --from=original /usr/local/lib/python3.11/site-packages/jiuwenswarm/channels/web/app_web.py jiuwenswarm/channels/web/app_web.py
+COPY patches/compat/0001-streaming-web-proxy.patch /tmp/web-stream.patch
+RUN sed -i 's/\r$//' jiuwenswarm/channels/web/app_web.py \
+    && git apply -- /tmp/web-stream.patch \
+    && python -m py_compile jiuwenswarm/channels/web/app_web.py
+FROM original
+COPY --from=patched /tmp/web-stream/jiuwenswarm/channels/web/app_web.py /usr/local/lib/python3.11/site-packages/jiuwenswarm/channels/web/app_web.py

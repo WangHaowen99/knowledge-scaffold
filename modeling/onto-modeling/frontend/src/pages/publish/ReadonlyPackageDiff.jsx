@@ -5,7 +5,7 @@ import { MergeView } from '@codemirror/merge';
 import { EditorState } from '@codemirror/state';
 import { EditorView, lineNumbers } from '@codemirror/view';
 import { useEffect, useRef, useState } from 'react';
-import { describeFormatChange, isFormatOnlyChange } from '../../lib/packageCompareView.js';
+import { describeFormatChange, isFormatOnlyChange, linkMergeScroll } from '../../lib/packageCompareView.js';
 import { Button, Note } from '../../ui/index.jsx';
 
 const THEME = EditorView.theme({
@@ -31,11 +31,12 @@ export default function ReadonlyPackageDiff({ left, right, status, leftEncoding,
       collapseUnchanged: { margin: 3, minSize: 6 }, parent: hostRef.current,
       highlightChanges: true, gutter: true,
     });
+    const unlinkScroll = linkMergeScroll(view.b.scrollDOM, view.a.scrollDOM);
     viewRef.current = view;
     setChunkCount(view.chunks.length);
     chunkRef.current = view.chunks.length ? 1 : 0;
     setChunkIndex(chunkRef.current);
-    return () => { viewRef.current = null; view.destroy(); };
+    return () => { unlinkScroll(); viewRef.current = null; view.destroy(); };
   }, [left, right]);
 
   const move = (direction) => {

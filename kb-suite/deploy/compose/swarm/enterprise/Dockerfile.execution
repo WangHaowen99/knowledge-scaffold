@@ -1,5 +1,5 @@
 # Extend the native enterprise image; upstream repositories remain untouched.
-ARG NATIVE_IMAGE=jiuwenswarm-native/execution:20261209-final
+ARG NATIVE_IMAGE=workswarm-enterprise/execution-base:local
 FROM ${NATIVE_IMAGE} AS pinned
 USER root
 WORKDIR /opt/baseline
@@ -29,7 +29,9 @@ RUN --mount=type=bind,from=pinned,source=/pinned,target=/pinned set -eu; \
     for repo in agent-core jiuwenswarm agent-gateway agent-memory computer-use \
         agent-runtime/foundation agent-runtime/management agent-protocol/openjiuwen-e2a; do \
         mv "/src/$repo" "/src/$repo.previous"; \
-        cp -a "/pinned/$repo" "/src/$repo"; \
+        source_dir="$repo"; \
+        if [ "$repo" = agent-protocol/openjiuwen-e2a ]; then source_dir=agent-protocol/e2a-python-sdk; fi; \
+        cp -a "/pinned/$source_dir" "/src/$repo"; \
         for meta in "/src/$repo.previous/"*.egg-info; do \
             if [ -d "$meta" ]; then mv "$meta" "/src/$repo/"; fi; \
         done; \
@@ -44,5 +46,10 @@ RUN set -eu; python /opt/normalize_sources.py; \
     cd /opt/enterprise-plugins; \
     for patch in /opt/enterprise-patches/plugins/*.patch; do git apply -- "$patch"; done
 WORKDIR /src/jiuwenswarm
+COPY verify_runtime.py /opt/verify_runtime.py
+COPY run-agentservers.sh /opt/run-agentservers.sh
+RUN python /opt/enterprise-migrate-plugins.py --check-only
+RUN python -m pip install --no-index --no-cache-dir --no-deps --no-build-isolation -e /src/agent-protocol/openjiuwen-e2a
+RUN python /opt/verify_runtime.py
 RUN install -d -m 0750 -o app -g app /src/jiuwenswarm/logs
 USER app

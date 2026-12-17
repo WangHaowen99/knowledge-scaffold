@@ -154,6 +154,11 @@ def merge_files(old: dict[str, bytes], new: dict[str, bytes], local: dict[str, b
             return current
         resolutions.append({"id": handle, "choice": choice, "kind": kind})
         if choice == "manual":
+            if kind == "parse_failed":
+                key = model.decode_filename(Path(path).stem)
+                if not model.parse_member_view(edits[path], object_key=key)["valid"]:
+                    raise WorkspaceError("合并候选仍有重复或无法识别的成员，请修正后重新检查", 409,
+                                         "merge_parse_failed", {"path": "ontology/" + path})
             return edits[path].encode("utf-8") if handle == path else _MANUAL
         return upstream if choice == "upstream" else current
 
@@ -175,11 +180,11 @@ def merge_files(old: dict[str, bytes], new: dict[str, bytes], local: dict[str, b
                 selected = resolve(path, "deleted_modified_or_referenced", path, before, None, current, ["upstream", "local"])
         elif current == before and not covered:
             selected = upstream
-        elif upstream == before or upstream == current:
-            selected = current
         elif path.startswith("object/") and path.endswith(".md") and current is not None:
             selected = _merge_object(path, before, upstream, current, model, resolve, level, overrides,
                                      edits.get(path))
+        elif upstream == before or upstream == current:
+            selected = current
         else:
             selected = resolve(path, "modified", path, before, upstream, current,
                                ["upstream", "local"] if level == "retain" else ["upstream"])
@@ -196,7 +201,10 @@ def _merge_object(path, old, new, local, model, resolve, level, overrides, draft
     key = model.decode_filename(Path(path).stem)
     a, b, c = [model.parse_member_view(data.decode("utf-8"), object_key=key) for data in (old, new, local)]
     if not all(view["valid"] for view in (a, b, c)):
-        return resolve(path, "parse_failed", path, old, new, local, ["upstream"])
+        allowed = ["upstream", "manual"] if level == "retain" and b["valid"] else ["upstream"]
+        return resolve(path, "parse_failed", path, old, new, local, allowed)
+    if new == old or new == local:
+        return local
     draft_view = None
 
     def manual_view():

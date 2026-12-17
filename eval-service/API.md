@@ -23,7 +23,8 @@
 | `POST /auth/login`、`/auth/refresh` | 直连统一账号，响应不缓存；不保存用户令牌 |
 | `GET /packages`、`/packages/{id}/releases` | 当前用户 Hub 包及正式版本列表 |
 | `GET /packages/{id}/releases/{rid}` | 精确版本回执，用于跳转到历史版本 |
-| `GET /packages/{id}/releases/{rid}/solver-operations` | 该版本启用的求解操作：solver_key、title、decision_model、profile_id、input_schema（不超过 16 KiB，超出时只给 input_schema_truncated）；最多 64 项，供编辑求解验证集 |
+| `GET /packages/{id}/releases/{rid}/solver-operations` | 该版本启用的求解操作：solver_key、title、decision_model、profile_id、contract（`profile.v1`、`decision.v2` 或两者都声明的 `dual`）、objectives（decision.v2 契约的目标声明：metric、sense、precision、rounding、unit、label）、golden_case_count、input_schema（不超过 16 KiB，超出时只给 input_schema_truncated；decision.v2 操作优先读集中式 `solver/<key>/03-contracts-and-templates/input.schema.json`，兼容旧版 `operations/<key>.input.schema.json`）；最多 64 项，供编辑求解验证集 |
+| `GET /packages/{id}/releases/{rid}/solver-golden-cases` | 该版本 decision.v2 操作的包内金标（优先读集中式 `solver/<key>/05-golden-tests/*.yaml\|yml\|json`，兼容旧版 `tests/solver/<key>/*.yaml\|yml\|json`）转成的求解验证用例：request 作为 arguments，expect 原样保留，合成快照与 params 不带入；最多 20 条，跳过的文件在 skipped 里给出原因 |
 | `GET/POST /eval-sets`、`/data-sources`、`/solver-sets` | 用户定义列表和创建。数据源列表返回已绑定的 workspace_id |
 | `GET/PUT/DELETE /eval-sets/{id}`、`/data-sources/{id}`、`/solver-sets/{id}` | 读取、带 revision 更新、删除定义；不改历史快照。数据源读取额外返回 connection_view、secret_configured 和 inputs 文件元数据，不返回凭据值 |
 | `POST /data-source-tests` | provider 为 nl2sql_http 或 nl2sql_template，connection、可选 data_source_id；使用固定 SELECT 1 测试连接，返回 success、message、tested_at，不保存配置 |
@@ -111,11 +112,11 @@ Neo4j 导入使用配置的 Workspace 值与知识包 Ontology 值同时匹配�
 
 求解验证检查固定版本的求解能力能否在 consumer 中跑通，不经 Judge，也不需要判分模型配置。
 
-- 求解验证集（`/solver-sets`）：name 与 1 到 20 条用例。用例字段 id（`^[A-Za-z0-9_-]{1,64}$`，集内唯一）、name（1 到 80 字）、solver_key（`^[a-z][a-z0-9_]{0,31}$`）、arguments（JSON 对象，规范化后不超过 64 KiB）、可选 question（不超过 4000 字）、可选 expected_candidate_count（0 到 100000）；其他字段返回 case_invalid（422）。
-- 启动前校验：数据源必须是 Neo4j（solver_data_source_unsupported）；版本没有启用的求解操作返回 solver_validation_not_required；用例引用不存在或未启用的操作返回 solver_cases_invalid；有启用操作没有用例返回 solver_cases_incomplete；只连接不导入且图范围内没有节点返回 solver_graph_data_empty（均 422）。
+- 求解验证集（`/solver-sets`）：name 与 1 到 20 条用例。用例字段 id（`^[A-Za-z0-9_-]{1,64}$`，集内唯一）、name（1 到 80 字）、solver_key（`^[a-z][a-z0-9_]{0,31}$`）、arguments（JSON 对象，规范化后不超过 64 KiB）、可选 question（不超过 4000 字）、可选 expected_candidate_count（0 到 100000）、可选 expect（与包内金标的 expect 同形：status 为 feasible 或 infeasible，可选 objectives「指标: 数值」、plan、constraints_ok；期望无解时只能写 status；规范化后不超过 256 KiB）；其他字段返回 case_invalid（422）。
+- 启动前校验：版本里有 v1 profile 求解操作时数据源必须是 Neo4j（solver_data_source_unsupported），只有 decision.v2 操作（含双声明）的版本不限数据源类型；版本没有启用的求解操作返回 solver_validation_not_required；用例引用不存在或未启用的操作返回 solver_cases_invalid；有启用操作没有用例返回 solver_cases_incomplete；Neo4j 数据源只连接不导入且图范围内没有节点返回 solver_graph_data_empty（均 422）。
 - 用例在轮次中按位置编号（id 为 "0"、"1"…），集内标识保存在 case_id。question 留空时按求解操作与入参生成；expected_candidate_count 留空时，profile 为 `ordered_binary_route.v1` 且 arguments.items 为 1 到 64 项则取 2×项目数，否则不核对候选数。
-- 执行：提问时固定本轮激活的知识包版本；安装时 consumer 报告不可用的求解操作，用例直接判为未通过而不提问。每条用例读取一次运行事件（最多 4 MiB），按工具卡名识别求解调用，同一操作多次调用以最后一次为准；入参比对读取 `tool.started` 的入参预览，预览被截断或脱敏时判为 solver_arguments_unverifiable。权威结果且有候选结果引用时读取 consumer `/api/solver/history/{job_id}/candidate-results` 的候选数。
-- 断言顺序与失败码：solver_tool_not_called → solver_arguments_unverifiable / solver_arguments_mismatch → 求解未完成（consumer 返回的码、awaiting_input、solver_timeout）→ solver_authoritative_event_missing / solver_authoritative_event_mismatch → solver_result_not_authoritative → solver_evidence_incomplete → solver_candidate_count_mismatch（或候选结果读取错误码）。不可行结果没有候选时候选数断言视为通过。
+- 执行：提问时固定本轮激活的知识包版本；安装时 consumer 报告不可用的求解操作，用例直接判为未通过而不提问。每条用例读取一次运行事件（最多 4 MiB），按工具卡名识别求解调用，同一操作多次调用以最后一次为准；入参比对读取 `tool.started` 的入参预览，预览被截断或脱敏时判为 solver_arguments_unverifiable。权威结果且有候选结果引用时读取 consumer `/api/solver/history/{job_id}/candidate-results` 的候选数；decision.v2 的权威结果（`solver.authoritative-result.v2`，status=feasible）没有候选，不读这个接口，方案只能从工具结果预览里取（超出 4 KiB 预览上限时拿不到）。
+- 断言顺序与失败码：solver_tool_not_called → solver_arguments_unverifiable / solver_arguments_mismatch → 求解未完成（consumer 返回的码、awaiting_input、solver_timeout）→ solver_authoritative_event_missing / solver_authoritative_event_mismatch → solver_result_not_authoritative → solver_evidence_incomplete → solver_candidate_count_mismatch（或候选结果读取错误码）。不可行结果没有候选时候选数断言视为通过。decision.v2 结果的证据为 job_id、knowledge_revision_id、proof_level、方案与复核产物引用、模型与快照摘要，之后按 expect 依次比对：solver_objective_mismatch（按契约声明的精度与取整比对，与金标一致）→ solver_plan_mismatch / solver_plan_unverifiable → solver_constraints_mismatch。期望 infeasible 的用例以 consumer 的 solver_reported_infeasible 判为通过，求出方案时为 solver_expected_infeasible。
 - 结果：用例 judgement 为 pass / fail，带 code；`solver` 字段为公开证据与断言列表，不含令牌与连接信息；`/results` 列表不返回 arguments。报告与修复指引按失败码确定性生成，`suggestions_model` 为空。
 
 ### 交付内容与待办展示

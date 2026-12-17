@@ -10,6 +10,7 @@ from .storage import HubError, Store
 from .limits import UploadLimit
 from .maintenance import Maintenance, QueryMaintenance
 from .package_contract import PackageError
+from .query_credentials import QueryCredentials
 
 DATA_DIR = Path(os.environ.get('HUB_DATA_DIR', '/data/knowledge-hub'))
 store = Store(DATA_DIR,
@@ -24,6 +25,7 @@ store = Store(DATA_DIR,
 async def lifespan(app):
     with store.lock():
         store.recover_all()
+        QueryCredentials(store).prune()
     worker = Maintenance(store, float(os.environ.get('HUB_MAINTENANCE_INTERVAL_SECONDS', '60')))
     app.state.hub_maintenance = worker
     worker.start()
@@ -58,17 +60,29 @@ def health():
     return {'ok': True, 'service': 'knowledge-hub', 'free_bytes': free}
 
 
-def stream_file(path, filename, digest, media_type='application/octet-stream'):
-    from urllib.parse import quote
-    handle = path.open('rb')
-    def chunks():
+class FileStreamResponse(StreamingResponse):
+    def __init__(self, handle, *args, **kwargs):
+        self.handle = handle
+        super().__init__(*args, **kwargs)
+
+    async def __call__(self, scope, receive, send):
         try:
-            yield from iter(lambda: handle.read(1024 * 1024), b'')
+            await super().__call__(scope, receive, send)
         finally:
-            handle.close()
-    return StreamingResponse(chunks(), media_type=media_type,
-                             headers={'X-Package-Digest': digest,
-                                      'Content-Disposition': "attachment; filename*=UTF-8''" + quote(filename)})
+            self.handle.close()
+
+
+def stream_file(source, filename, digest, media_type='application/octet-stream'):
+    from urllib.parse import quote
+    handle = source.open('rb') if isinstance(source, Path) else source
+    try:
+        chunks = iter(lambda: handle.read(1024 * 1024), b'')
+        return FileStreamResponse(handle, chunks, media_type=media_type,
+                                  headers={'X-Package-Digest': digest,
+                                           'Content-Disposition': "attachment; filename*=UTF-8''" + quote(filename)})
+    except BaseException:
+        handle.close()
+        raise
 
 
 from .package_routes import create_router
@@ -79,7 +93,9 @@ app.include_router(create_router(lambda: store, stream_file))
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request, exc):
-    if request.url.path.startswith(('/api/packages', '/api/package-publish-requests', '/api/package-delegations')):
+    if request.url.path.startswith(('/api/packages', '/api/package-metadata',
+                                    '/api/package-publish-requests', '/api/package-delegations',
+                                    '/api/package-query-credentials')):
         return JSONResponse(status_code=422, content=PackageError(
             'invalid_request', 'Invalid package request', 422).payload())
     from fastapi.exception_handlers import request_validation_exception_handler

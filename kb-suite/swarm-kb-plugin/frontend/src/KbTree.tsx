@@ -2,6 +2,7 @@
 import { ChevronDown, ChevronRight, Folder, FolderOpen, MoreHorizontal, Plus, SlidersHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FolderNode } from './folders';
+import { canRead } from './permissions';
 import type { KnowledgeBase } from './types';
 import { Spinner } from './ui';
 
@@ -131,13 +132,13 @@ export interface TreeProps {
   selectedKb: string | null;
   folder: string | null;
   tree: FolderNode[];
-  manyBackends: boolean;
+  listFailed: boolean;
   connected: boolean;
   unavailable: { id: string; label: string; error: string | null }[];
   onSelectKb: (id: string) => void;
   onSelectFolder: (path: string) => void;
-  onCreate: () => void;
-  onParsers: () => void;
+  onCreate?: () => void;
+  onParsers?: () => void;
   folderMenu: (node: FolderNode) => { label: string; danger?: boolean; disabled?: boolean; onSelect: () => void }[];
   /** folders to open, e.g. the parents of the selected one */
   reveal: string[];
@@ -146,7 +147,7 @@ export interface TreeProps {
 }
 
 export default function KbTree(props: TreeProps) {
-  const { kbs, selectedKb, folder, tree, manyBackends, connected, unavailable } = props;
+  const { kbs, selectedKb, folder, tree, listFailed, connected, unavailable } = props;
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [foldersHidden, setFoldersHidden] = useState(false);
   const revealKey = props.reveal.join('|');
@@ -173,22 +174,28 @@ export default function KbTree(props: TreeProps) {
       <div className="sidebar-head">
         <span className="sidebar-title">知识库</span>
         <span className="sidebar-actions">
-          <button className="icon-btn sidebar-icon" title="解析组件：MinerU、语音转写、视频理解（对所有知识后端生效）" aria-label="解析组件设置" onClick={props.onParsers}>
-            <SlidersHorizontal size={16} />
-          </button>
-          <button className="icon-btn sidebar-icon" title="新建知识库" aria-label="新建知识库" onClick={props.onCreate}>
-            <Plus size={17} />
-          </button>
+          {props.onParsers && (
+            <button className="icon-btn sidebar-icon" title="解析组件：MinerU、语音转写、视频理解（对所有知识后端生效）" aria-label="解析组件设置" onClick={props.onParsers}>
+              <SlidersHorizontal size={16} />
+            </button>
+          )}
+          {props.onCreate && (
+            <button className="icon-btn sidebar-icon" title="新建知识库" aria-label="新建知识库" onClick={props.onCreate}>
+              <Plus size={17} />
+            </button>
+          )}
         </span>
       </div>
       <div className="tree" role="tree" ref={treeRef}>
-        {kbs === null ? (
+        {listFailed && !kbs?.length ? (
+          <div className="empty-hint muted" style={{ padding: 12 }}>知识库列表加载失败</div>
+        ) : kbs === null ? (
           <div className="empty">
             <Spinner />
           </div>
         ) : kbs.length === 0 ? (
           <div className="empty-hint muted" style={{ padding: 12 }}>
-            还没有知识库
+            {unavailable.length ? '知识库列表加载不完整' : '暂无可读知识库'}
           </div>
         ) : (
           kbs.map((item) => {
@@ -228,9 +235,11 @@ export default function KbTree(props: TreeProps) {
                     </span>
                     <span className="tree-kb-meta">
                       <span>
-                        {s.documents.toLocaleString()} 文档{s.chunks !== undefined ? ` · ${s.chunks.toLocaleString()} 分块` : ''}
+                        {canRead(item)
+                          ? <>{s.documents.toLocaleString()} 文档{s.chunks !== undefined ? ` · ${s.chunks.toLocaleString()} 分块` : ''}</>
+                          : item.access?.actions?.includes('upload') ? '上传资料' : '无阅读权限'}
                       </span>
-                      {manyBackends && item.backend ? <span className="kb-backend-tag">{item.backend.label}</span> : null}
+                      {item.backend && <span className="kb-backend-tag" title={item.backend.label}>{item.backend.label}</span>}
                     </span>
                   </span>
                 </div>

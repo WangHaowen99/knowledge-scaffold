@@ -252,6 +252,20 @@ async def create_release(project_id: str, request: Request):
     if request_id:
         knowledge_hub.identifier(request_id)
     acknowledged = body.get("solver_unverified_acknowledged") is True
+    raw_summary_mode = body.get("summary_mode")
+    if raw_summary_mode is not None and raw_summary_mode not in ("manual", "ai", "rule"):
+        raise ApiError("invalid_argument", "summary_mode 取值不合法", 400, {"fields": {"summary_mode": "enum"}})
+    raw_summary_text = body.get("summary_text")
+    if raw_summary_text is not None and not isinstance(raw_summary_text, str):
+        raise ApiError("invalid_argument", "summary_text 须为字符串", 400, {"fields": {"summary_text": "string"}})
+    summary_text = raw_summary_text.strip() if isinstance(raw_summary_text, str) else ""
+    if len(summary_text) > 1000:
+        raise ApiError("invalid_argument", "变更摘要不能超过 1000 个字符", 400, {"fields": {"summary_text": "max_length"}})
+    if raw_summary_mode == "manual" and not summary_text:
+        raise ApiError("invalid_argument", "手动填写变更摘要时内容不能为空", 400, {"fields": {"summary_text": "required"}})
+    summary_mode = raw_summary_mode
+    if summary_mode is None and summary_text:
+        summary_mode = "manual"
     # 建模没做完（四个必经阶段）先回 409，与 develop 同码同文案
     publish.stages.ensure(deps.workspaces, project_id)
     check = check_view(project_id, commit)
@@ -270,6 +284,7 @@ async def create_release(project_id: str, request: Request):
             deps.workspaces, project_id, allow_unbound=bool(body.get('degrade')), author=deps.actor(request), commit=check["commit"],
             token=token, subject=subject, request_id=request_id,
             acknowledged_by=username if acknowledged else "", verified_revision=verified,
+            summary_mode=summary_mode, summary_text=summary_text if summary_mode == "manual" else None,
         )
     except WorkspaceError as exc:
         if exc.code in PASS_THROUGH or exc.status in (401, 403, 404, 503):

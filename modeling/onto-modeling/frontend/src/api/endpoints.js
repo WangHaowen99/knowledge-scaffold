@@ -11,6 +11,28 @@ const refreshHeader = (token) => (token ? { 'X-Refresh-Token': token } : {});
 const dependencyRequest = (intent, body, send) => body.request_id
   ? send(body) : withRequestId(intent + ':' + JSON.stringify(body), (request_id) => send({ ...body, request_id }));
 
+const hubMetadataPath = (id, suffix) => `/hub/package-metadata/${enc(id)}/${suffix}`;
+
+function filenameOf(response, fallback) {
+  const header = response.headers.get('content-disposition') || '';
+  const encoded = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (encoded) return decodeURIComponent(encoded[1]);
+  const plain = header.match(/filename="?([^";]+)"?/i);
+  return plain ? plain[1] : fallback;
+}
+
+async function downloadHubResource(client, path, fallback, query) {
+  const response = await client.get(path, { raw: true, query });
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filenameOf(response, fallback);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function createApi(client) {
   return {
     // 3.1 客户端配置、引擎
@@ -148,7 +170,11 @@ export function createApi(client) {
     versionFilesUrl: (id, commit, query) => client.withToken(client.url(`${P(id)}/versions/${enc(commit)}/files`, { ...query, download: 1 })), // V-03
     versionDiff: (id, query) => client.get(`${P(id)}/versions/diff`, { query }), // V-04
     revertPreview: (id, commit) => client.get(`${P(id)}/versions/revert-preview`, { query: { commit } }), // V-05
-    revertVersion: (id, commit, expectedHead) => client.post(`${P(id)}/versions/revert`, { commit, ...(expectedHead ? { expected_head: expectedHead } : {}) }), // V-06
+    revertVersion: (id, commit, expectedHead, options = {}) => client.post(`${P(id)}/versions/revert`, {
+      commit,
+      ...(expectedHead ? { expected_head: expectedHead } : {}),
+      ...(options?.discard_dirty ? { discard_dirty: true } : {}),
+    }), // V-06
     tagVersion: (id, commit, label) => client.post(`${P(id)}/versions/tags`, { commit, label }), // V-07
     deleteVersionTag: (id, name) => client.del(`${P(id)}/versions/tags/${enc(name)}`), // V-08
     history: (id, { limit = 50, cursor = '' } = {}) => client.get(`${P(id)}/history`, { query: { limit, cursor } }), // V-09
@@ -257,6 +283,10 @@ export function createApi(client) {
     rejectPackUpload: (uploadId, body) => client.post(`/admin/packs/uploads/${enc(uploadId)}/reject`, body || {}), // PL-18
     // PL-22 上传自己用的包走 services.uploadPack（mine）
     myPackUploads: (query) => client.get('/me/pack-uploads', { query }), // PL-23
+    myPrivatePacks: () => client.get('/me/private-packs'),
+    adminPrivatePacks: () => client.get('/admin/packs/private-packs'),
+    removeAdminPrivatePack: (name, revision) => client.post(`/admin/packs/private-packs/${encodeURIComponent(name)}/remove`, { revision }),
+    removeMyPrivatePack: (name, revision) => client.post(`/me/private-packs/${encodeURIComponent(name)}/remove`, { revision }),
     myPackUpload: (uploadId) => client.get(`/me/pack-uploads/${enc(uploadId)}`), // PL-24
     installMyPackUpload: (uploadId) => client.post(`/me/pack-uploads/${enc(uploadId)}/install`, {}), // PL-26
     converters: () => client.get('/converters'), // PL-20
@@ -311,7 +341,7 @@ export function createApi(client) {
     setObjectDataSource: (id, key, body) => client.put(`${P(id)}/objects/${enc(key)}/data-source`, body), // PB-02
     // PB-03：经 Hub 发布（ADR-0098）；同一提交、同一选项在拿到结果前重试用同一个 request_id
     publishRelease: (id, body = {}) => withRequestId(
-      `publish:${id}:${body.commit || ''}:${body.degrade ? 1 : 0}:${body.solver_unverified_acknowledged ? 1 : 0}`,
+      `publish:${id}:${body.commit || ''}:${body.degrade ? 1 : 0}:${body.solver_unverified_acknowledged ? 1 : 0}:${body.summary_mode || ''}:${body.summary_text || ''}`,
       (request_id) => client.post(`${P(id)}/releases`, { ...body, request_id }),
     ),
     releases: (id, query) => client.get(`${P(id)}/releases`, { query }), // PB-04
@@ -339,6 +369,23 @@ export function createApi(client) {
     // 知识包 Hub（ADR-0098，HB-01～HB-09）：都要统一账号登录
     hubPackages: (offset = 0, limit = 20) => client.get('/hub/packages', { query: { offset, limit } }), // HB-01
     hubPackageReleases: (packageId, offset = 0, limit = 20) => client.get(`/hub/packages/${enc(packageId)}/releases`, { query: { offset, limit } }), // HB-02
+    hubQueryCredentials: (signal) => client.get('/hub/query-credentials', { signal }),
+    issueHubQueryCredential: (ttlDays) => client.post('/hub/query-credentials', { ttl_days: ttlDays }),
+    revokeHubQueryCredential: (id) => client.del(`/hub/query-credentials/${enc(id)}`),
+    hubPackageChanges: (id, query) => client.get(hubMetadataPath(id, 'changes'), { query }),
+    hubPackageChange: (id, release) => client.get(hubMetadataPath(id, `changes/${enc(release)}`)),
+    retryHubPackageSummary: (id, release) => client.post(hubMetadataPath(id, `changes/${enc(release)}/summary/retry`), {}),
+    hubPackageChangeFiles: (id, release, query) => client.get(hubMetadataPath(id, `changes/${enc(release)}/files`), { query }),
+    hubPackageChangeFile: (id, release, path) => client.get(hubMetadataPath(id, `changes/${enc(release)}/file`), { query: { path } }),
+    hubPackageReleaseFiles: (id, release, query) => client.get(hubMetadataPath(id, `releases/${enc(release)}/files`), { query }),
+    readHubPackageFile: async (id, release, path) => {
+      const result = await client.get(hubMetadataPath(id, `releases/${enc(release)}/file`), { raw: true, query: { path } });
+      return result.text();
+    },
+    downloadHubPackageFile: (id, release, path) => downloadHubResource(client,
+      hubMetadataPath(id, `releases/${enc(release)}/file`), path.split('/').pop() || 'package-file', { path }),
+    downloadHubPackageRelease: (id, release) => downloadHubResource(client,
+      `/hub/packages/${enc(id)}/releases/${enc(release)}/download`, 'package.zip'),
     importHubPackage: (body) => withRequestId( // HB-04：同一版本、同一名称在拿到结果前重试得到同一个项目
       `hub-import:${body.ontology_id}:${body.release_id}:${body.name}`,
       (request_id) => client.post('/hub/imports', { ...body, request_id }),
@@ -403,6 +450,8 @@ export function createApi(client) {
     // 3.24 系统设置（admin）
     adminModelSettings: () => client.get('/admin/settings/model'), // SY-01
     saveAdminModelSettings: (engine, body) => client.put(`/admin/settings/model/${enc(engine)}`, body), // SY-02
+    testAdminModelSettings: (engine, body) => client.post(`/admin/settings/model/${enc(engine)}/test`, body),
+    clearAdminModelKey: (engine) => client.del(`/admin/settings/model/${enc(engine)}/key`),
     setDefaultEngine: (engine) => client.put('/admin/settings/default-engine', { engine }), // SY-03
     setPersonalKeyPolicy: (body) => client.put('/admin/settings/personal-key-policy', body), // SY-04
     setThinking: (body) => client.put('/admin/settings/thinking', body), // SY-19

@@ -49,3 +49,17 @@
 .pb-files .row{padding:4px 0;border-bottom:1px dashed var(--line)}
 .pb-files .row:last-child{border-bottom:none}
 .pb-pre{font-family:var(--mono);font-size:12px;line-height:1.7;white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px;margin:8px 0 0}
+
+/* 发布变更摘要弹框 */
+.pb-sum-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.pb-sum-modes{display:inline-flex;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:2px;gap:2px}
+.pb-sum-tab{border:none;background:transparent;padding:4px 12px;border-radius:6px;font-size:12.5px;color:var(--ink2);cursor:pointer;transition:background .15s,color .15s}
+.pb-sum-tab.on{background:var(--panel);color:var(--blue);font-weight:600;box-shadow:0 1px 2px rgba(15,23,42,.08)}
+.pb-sum-tab:disabled{opacity:.5;cursor:not-allowed}
+.pb-sum-body{display:flex;flex-direction:column;gap:6px}
+.pb-sum-input{width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit;font-size:13px;line-height:1.6;resize:vertical;min-height:110px}
+.pb-sum-input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 2px rgba(37,99,235,.12)}
+.pb-sum-foot{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pb-sum-ai{padding:12px 14px;border-radius:8px;background:var(--b50);border:1px solid var(--b100);display:flex;flex-direction:column;gap:6px}
+.pb-sum-ai-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;line-height:1.6}
+.pb-sum-note{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}

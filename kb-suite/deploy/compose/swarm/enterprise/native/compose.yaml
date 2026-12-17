@@ -1,0 +1,207 @@
+name: ${KBS_ENTERPRISE_PROJECT:-jiuwenswarm-enterprise}
+x-common: &common
+  restart: unless-stopped
+  environment: &env
+    TZ: Asia/Shanghai
+    JIUWENSWARM_EDITION: enterprise
+    AGENT_GATEWAY_WS_ALLOWED_ORIGIN_HOSTS: ${KBS_ALLOWED_HOSTS:-localhost,127.0.0.1,agentserver,gateway}
+    OTEL_ENABLED: 'false'
+    LOG_ROOT_PATH: /home/app/.logs
+    OPENJIUWEN_RUNTIME_LOG_DIR: /home/app/.logs
+    LOG_TO_FILE_ENABLED: 'false'
+    WORKSPACE_QUOTA_ENABLED: 'false'
+    AGENT_RUNTIME_DEPLOY_MODE: 'off'
+    IDENTITY_PUBLIC_KEY_URL: http://identity:8770/v1/auth/public_key
+    IDENTITY_JWT_ISSUER: openjiuwen-identity
+    IDENTITY_JWT_AUDIENCE: openjiuwen
+    IDENTITY_DB_TYPE: postgresql
+    IDENTITY_DB_HOST: postgres
+    IDENTITY_DB_PORT: '5432'
+    IDENTITY_DB_USER: postgres
+    IDENTITY_DB_PASSWORD: ${DB_PASSWORD:?Run enterprise init}
+    IDENTITY_DB_NAME: identity
+    MANAGER_DB_TYPE: postgresql
+    MANAGER_DB_HOST: postgres
+    MANAGER_DB_PORT: '5432'
+    MANAGER_DB_USER: postgres
+    MANAGER_DB_PASSWORD: ${DB_PASSWORD:?Run enterprise init}
+    MANAGER_DB_NAME: manager
+    MANAGER_WEB_PROXY_TARGET: http://manager:8765
+    MANAGER_WEB_IDP_TARGET: http://identity:8770
+    MANAGER_DEPLOY_ENABLED: 'false'
+    WEB_SERVER_DB_TYPE: postgresql
+    WEB_SERVER_DB_HOST: postgres
+    WEB_SERVER_DB_PORT: '5432'
+    WEB_SERVER_DB_USER: user_reader
+    WEB_SERVER_DB_PASSWORD: ${READER_PASSWORD:?Run enterprise init}
+    WEB_SERVER_DB_NAME: manager
+    WEB_SERVER_IDENTITY_URL: http://identity:8770
+    WEB_SERVER_MANAGER_URL: http://manager:8765
+    WEB_SERVER_DEFAULT_GATEWAY_HTTP: http://gateway:19002
+    WEB_SERVER_DEFAULT_GATEWAY_WS: ws://gateway:19000
+    GATEWAY_DB_TYPE: postgresql
+    GATEWAY_DB_HOST: postgres
+    GATEWAY_DB_PORT: '5432'
+    GATEWAY_DB_USER: postgres
+    GATEWAY_DB_PASSWORD: ${DB_PASSWORD:?Run enterprise init}
+    GATEWAY_DB_NAME: gateway
+    GATEWAY_MANAGER_HTTP_URL: http://manager:8765
+    GATEWAY_IDENTITY_CENTER_URL: http://identity:8770
+    GATEWAY_MANAGER_DB_TYPE: postgresql
+    GATEWAY_MANAGER_DB_HOST: postgres
+    GATEWAY_MANAGER_DB_PORT: '5432'
+    GATEWAY_MANAGER_DB_USER: user_reader
+    GATEWAY_MANAGER_DB_PASSWORD: ${READER_PASSWORD:?Run enterprise init}
+    GATEWAY_MANAGER_DB_NAME: manager
+    WEB_DB_TYPE: postgresql
+    WEB_DB_HOST: postgres
+    WEB_DB_PORT: '5432'
+    WEB_DB_USER: postgres
+    WEB_DB_PASSWORD: ${DB_PASSWORD:?Run enterprise init}
+    WEB_DB_NAME: web
+    REDIS_MODE: standalone
+    REDIS_HOST: redis
+    REDIS_PORT: '6379'
+    REDIS_KEY_PREFIX: 'workswarm:'
+    REDIS_URL: redis://redis:6379/0
+    OBS_URL: minio:9000
+    OBS_BUCKET: jiuwenswarm
+    OBS_ACCESS_KEY: ${OBS_ACCESS_KEY:?Run enterprise init}
+    OBS_SECRET_KEY: ${OBS_SECRET:?Run enterprise init}
+    OBS_SECURE: 'false'
+    OBS_REGION: us-east-1
+services:
+  postgres:
+    image: ${KBS_POSTGRES_IMAGE:-pgvector/pgvector:0.8.7-pg17}
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run enterprise init}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U postgres']
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  minio:
+    image: ${KBS_S3_IMAGE:-docker.1ms.run/chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f}
+    restart: unless-stopped
+    command: ['mini', '-dir=/data', '-ip=minio', '-ip.bind=0.0.0.0', '-s3.port=9000', '-s3.config=/etc/seaweedfs/s3.json', '-bucket=jiuwenswarm', '-volume.max=8', '-admin.ui=false', '-webdav=false', '-mq.broker=false']
+    volumes:
+      - object-store:/data
+      - ${KBS_SECRETS_DIR}/enterprise/s3.json:/etc/seaweedfs/s3.json:ro
+  redis:
+    image: ${KBS_REDIS_IMAGE:-redis:7}
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    volumes: [redis:/data]
+  identity:
+    <<: *common
+    image: workswarm-enterprise/management:${ENTERPRISE_TAG:-local}
+    command: ['identity-center']
+    environment:
+      <<: *env
+      IDENTITY_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Run enterprise init}
+      IDENTITY_USER1_PASSWORD: ${USER_PASSWORD:?Run enterprise init}
+    depends_on:
+      postgres: {condition: service_healthy}
+  manager:
+    <<: *common
+    image: workswarm-enterprise/management:${ENTERPRISE_TAG:-local}
+    command: ['manager-server']
+    depends_on:
+      postgres: {condition: service_healthy}
+      identity: {condition: service_started}
+  agentserver:
+    <<: *common
+    image: workswarm-enterprise/execution:${ENTERPRISE_TAG:-local}
+    command: ['bash', '/opt/run-agentservers.sh']
+    environment:
+      <<: *env
+      HOME: /home/app
+      JIUWENSWARM_CONFIG_DIR: /home/app/.jiuwenswarm/config
+      AGENT_SERVER_HOST: 0.0.0.0
+      AGENT_HTTP_ENABLED: 'true'
+      AGENT_HTTP_HOST: 0.0.0.0
+      AGENT_HTTP_PORT: '8766'
+      SANDBOX_TYPE: 'off'
+      CHECKPOINT_DB_TYPE: postgresql
+      SWARM_POD_CODE_PATH: /src/jiuwenswarm
+      AGENTSERVER_WORKERS: '1'
+      KBS_AGENTSERVER_INSTANCES: ${KBS_AGENTSERVER_INSTANCES:-1}
+    volumes: [agent-home:/home/app]
+    depends_on:
+      postgres: {condition: service_healthy}
+  gateway:
+    <<: *common
+    image: workswarm-enterprise/execution:${ENTERPRISE_TAG:-local}
+    working_dir: /home/app
+    command: ['bash', '-c', 'python /src/agent-gateway/docker/jiuwenswarm-ee/update_conf.py && exec agent-gateway']
+    environment:
+      <<: *env
+      HOME: /home/app
+      JIUWENSWARM_GATEWAY_CONFIG_DIR: /home/app/.jiuwenswarm/config
+      DEPLOYMENT_MODE: distributed
+      AGENT_SERVER_URL: ws://agentserver:18092
+      KBS_AGENTSERVER_INSTANCES: ${KBS_AGENTSERVER_INSTANCES:-1}
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: '19001'
+      GATEWAY_WEB_READY_TIMEOUT_SECONDS: '180'
+      GATEWAY_WEB_HTTP_PORT: '19002'
+      GATEWAY_WEB_HTTP_TRUST_CLIENT_HEADERS: 'true'
+      GATEWAY_WEB_SESSION_STORAGE: remote
+      GATEWAY_SESSION_MAP_SCOPE: per_chat_bot_user
+      GATEWAY_CONFIG_HTTP_HOST: 0.0.0.0
+      GATEWAY_CONFIG_HTTP_PORT: '19000'
+      GATEWAY_CONFIG_PUBLIC_HOST: gateway
+      GATEWAY_CONFIG_RECEIVER_ENABLED: 'true'
+      GATEWAY_CONFIG_POLL_ENABLED: 'true'
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: '19000'
+      MODE: product
+      SYNC_CONFIG_ON_STARTUP: 'false'
+      NAMESPACE: default
+    volumes: [gateway-home:/home/app]
+    depends_on:
+      postgres: {condition: service_healthy}
+      agentserver: {condition: service_started}
+      redis: {condition: service_started}
+  web-server:
+    <<: *common
+    image: workswarm-enterprise/execution:${ENTERPRISE_TAG:-local}
+    command: ['uvicorn', 'jiuwenswarm.channels.web.enterprise_backend:create_app', '--factory', '--host', '0.0.0.0', '--port', '8780']
+    depends_on: [manager, gateway]
+  user-web:
+    image: workswarm-enterprise/user-web:${ENTERPRISE_TAG:-local}
+    restart: unless-stopped
+    environment:
+      WEB_HTTP_PORT: '5173'
+      WEB_TLS_VERIFY: 'false'
+      JIUWENSWARM_EDITION: enterprise
+      LOGIN_AUTH_SIMULATE: 'false'
+      WEB_TRANSPORT: http
+      WORKSPACE_QUOTA_ENABLED: 'false'
+      GATEWAY_URL: http://gateway:19000
+      GATEWAY_WEB_HTTP_URL: http://gateway:19002
+      USER_WEB_BACKEND_TARGET: http://web-server:8780
+      USER_WEB_RESOLVER: 127.0.0.11
+      USER_WEB_MANAGER_TARGET: http://manager:8765
+      USER_WEB_IDP_TARGET: http://identity:8770
+    ports: ['127.0.0.1:${KBS_USER_PORT:-15199}:5173']
+    depends_on: [web-server]
+  manager-web:
+    image: workswarm-enterprise/manager-web:${ENTERPRISE_TAG:-local}
+    restart: unless-stopped
+    environment:
+      MANAGER_WEB_PORT: '5273'
+      MANAGER_WEB_PROXY_TARGET: http://manager:8765
+      WORKSPACE_QUOTA_ENABLED: 'false'
+    ports: ['127.0.0.1:${KBS_MANAGER_PORT:-15200}:5273']
+    depends_on: [manager]
+volumes:
+  postgres:
+  redis:
+  agent-home:
+  gateway-home:
+  object-store:

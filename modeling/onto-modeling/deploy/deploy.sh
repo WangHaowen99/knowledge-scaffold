@@ -100,7 +100,7 @@ PROBE_MODE=()
 if [ "${EXISTING_INSTALL}" -eq 1 ]; then
     PROBE_MODE+=(--check-only)
 fi
-python3 ./dependency_probe.py "${PROBE_MODE[@]}" "${PROBE_ARGS[@]}" \
+python3 ./dependency_probe.py ${PROBE_MODE[@]+"${PROBE_MODE[@]}"} "${PROBE_ARGS[@]}" \
     || { echo 'Auth 或 Consumer 依赖配置无效' >&2; exit 1; }
 
 if [ ! -f .env ]; then

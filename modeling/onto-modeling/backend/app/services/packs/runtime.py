@@ -16,10 +16,12 @@ import json
 import logging
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 from . import builtin, lockfile
-from .assembler import AssemblyError, Assembler, Plan
+from .assembler import Assembler, AssemblyError, Plan
+from .lifecycle import serialized
 from .lockfile import LockEntry, PackLock
 from .repository import PackRepository
 
@@ -148,6 +150,7 @@ class PackRuntime:
         changed = self._migrate_split(lock) or changed
         return lock, changed
 
+    @serialized
     def ensure_lock(self, root: Path, selection: list[str] | None = None) -> tuple[PackLock | None, bool]:
         """读出并补齐项目锁文件（没有就按 stable 写一份，selection 是新建时选的包），返回（锁, 是否写过文件）。不提交。"""
         if self.core_version() is None:
@@ -319,7 +322,9 @@ class PackRuntime:
         flow = self.desired_flow(root, lock)
         return flowlock.write(root, flow) if flow is not None else False
 
-    def reconcile(self, root: Path, verified: set | None = None) -> dict | None:
+    def reconcile(self, root: Path, verified: set | None = None, *, lock: PackLock | None = None,
+                  plans: dict[str, Plan] | None = None, timings: dict[str, float] | None = None,
+                  summary_only: bool = False) -> dict | None:
         """启动核对（方案 D4）：`.claude` 指向的装配目录在不在、内容对不对、和锁文件一致不一致。
 
         装配目录被改过就删掉重装；`.claude` 还是旧版绝对链接、指错或缺失都按锁文件重新切。
@@ -327,24 +332,49 @@ class PackRuntime:
         """
         root = Path(root)
         verified = verified if verified is not None else set()
-        lock, _ = self.ensure_lock(root)
+        if lock is None:
+            lock, _ = self.ensure_lock(root)
         if lock is None:
             return None
+        def measure(name: str, action):
+            started = time.monotonic()
+            try:
+                return action()
+            finally:
+                if timings is not None:
+                    timings[name] = timings.get(name, 0.0) + time.monotonic() - started
+
         active = self.assembler.active(root)
         if active and active.get("assembly_hash") not in verified:
-            if self.assembler.verify(Path(active["dir"])):
+            if measure("verify", lambda: self.assembler.verify(Path(active["dir"]))):
                 _log.warning("项目 %s 的装配目录内容被改过，重新装配：%s", root.name, active.get("assembly_hash"))
                 self.assembler.discard(active["assembly_hash"])
             else:
                 verified.add(active.get("assembly_hash"))
-        plan = self.plan(root, lock)
+        key = lock.hash()
+        cached = plans.get(key) if plans is not None else None
+        try:
+            plan = replace(cached, lock=lock) if cached else measure("plan", lambda: self.plan(root, lock))
+            if plans is not None and cached is None:
+                plans[key] = plan
+        except AssemblyError as exc:
+            self._record_error(root, exc)
+            raise
         built = self.assembler.dir_for(plan.hash)
         if plan.hash not in verified and built.is_dir():
-            if self.assembler.verify(built):
+            if measure("verify", lambda: self.assembler.verify(built)):
                 self.assembler.discard(plan.hash)
             else:
                 verified.add(plan.hash)
-        return self.apply(root)
+        try:
+            target = measure("build", lambda: self.assembler.build(plan))
+        except AssemblyError as exc:
+            self._record_error(root, exc)
+            raise
+        if not active or active.get("assembly_hash") != plan.hash:
+            measure("switch", lambda: self.assembler.switch(root, target))
+        self._record_error(root, None)
+        return {"active_hash": plan.hash} if summary_only else self.status(root)
 
     # ---- 状态 ----
 

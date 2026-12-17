@@ -215,13 +215,13 @@ class VersionsMixin:
         return target
 
     def revert_to(self, project_id: str, commit: str, author: str = "", expected_head: str = "",
-                  busy_check=None) -> dict:
+                  busy_check=None, *, discard_dirty: bool = False) -> dict:
         """把业务内容整份恢复为指定版本并生成新提交（历史保留，可再回退；契约 V-06、方案 C1、ADR-0094）。
 
         经写入事务：只动、只提交该版本与 HEAD 之间不同的业务路径（之后新增的一并删除）。仓库配置、元数据、
         运行状态不随回退恢复（rollback_managed）。持项目锁后依次挡：busy_check（调用方的并发检查）、
-        expected_head 不符（head_moved）、主线工作区有没提交或暂存的改动（workspace_dirty）。提交后作废派生状态，
-        删不掉的在结果里带 warning。
+        expected_head 不符（head_moved）、主线工作区有没提交或暂存的改动（workspace_dirty；调用方显式传
+        discard_dirty=True 时先清理这些未提交业务改动再回退）。提交后作废派生状态，删不掉的在结果里带 warning。
         """
         from ...kernel.writepath import ChangeTx, Origin
 
@@ -238,7 +238,9 @@ class VersionsMixin:
             target = self.revert_target(root, commit)
             dirty = managed_dirty_paths(root)
             if dirty:
-                raise WorkspaceError(DIRTY_MESSAGE, 409, "workspace_dirty", {"paths": dirty[:20]})
+                if not discard_dirty:
+                    raise WorkspaceError(DIRTY_MESSAGE, 409, "workspace_dirty", {"paths": dirty[:20]})
+                self._discard_dirty_managed(root, dirty)
             if _git(root, "diff", "--cached", "--name-only", "--").strip():
                 # 暂存的业务改动上面已挡；暂存的是不随回退的路径（元数据等）时也不能被带进回退提交
                 raise WorkspaceError("项目存在已暂存的元数据修改，请先完成当前编辑", 409, "workspace_dirty")
@@ -267,6 +269,24 @@ class VersionsMixin:
         if failed:
             out["warning"] = "部分派生状态未能清理，请重新运行相关检查"
         return out
+
+    @staticmethod
+    def _discard_dirty_managed(root: Path, dirty: list[str]) -> None:
+        """放弃工作区和暂存区里未提交的受管业务改动：HEAD 里有的恢复回 HEAD，未跟踪的新增文件直接删除。"""
+        tree_files = _git(
+            root, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "-z", "HEAD",
+        ).split("\0")
+        tracked = {p for p in tree_files if p}
+        restore_paths = [rel for rel in dirty if rel in tracked]
+        remove_paths = [rel for rel in dirty if rel not in tracked]
+        if dirty:
+            _run_git(root, ("--literal-pathspecs", "reset", "-q", "HEAD", "--pathspec-from-file=-",
+                            "--pathspec-file-nul"), input="\0".join(dirty))
+        for rel in remove_paths:
+            _remove_entry(root / rel)
+        if restore_paths:
+            _git(root, "--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree",
+                 "--pathspec-from-file=-", "--pathspec-file-nul", input="\0".join(restore_paths))
 
     @staticmethod
     def _undo_revert(root: Path, changes: dict[str, list[str]]) -> None:

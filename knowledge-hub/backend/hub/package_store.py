@@ -29,6 +29,8 @@ def request_key(subject, service, request_id):
 PUBLIC = ('request_id', 'ontology_id', 'release_id', 'name', 'filename', 'existing', 'version', 'kind',
           'source_service', 'creator', 'change_type', 'base_release_id', 'base_digest', 'status',
           'package_digest', 'size', 'created_at', 'expires_at', 'committed_at')
+# Extra fields exposed on publish-request / commit HTTP responses without altering archived receipt.json schema.
+REQUEST_EXTRA = ('previous_release_id', 'summary_mode')
 # Fields a re-publication of an already archived version takes over from the original commit.
 DUPLICATE_FIELDS = ('name', 'filename', 'version', 'kind', 'release_id', 'package_digest', 'size', 'committed_at')
 SNAPSHOT = re.compile(r'^(?P<root>.+)-eval\.(?P<number>[0-9]{1,9})$')
@@ -51,6 +53,15 @@ def public(row):
     result = {key: row[key] for key in PUBLIC if key in row and row[key] is not None}
     if result.get('status') == 'committing':
         result['status'] = 'uploaded'
+    return result
+
+
+def request_public(row):
+    result = public(row)
+    if row.get('summary_mode') is not None:
+        result['summary_mode'] = row['summary_mode']
+        if 'previous_release_id' in row and row['previous_release_id'] is not None:
+            result['previous_release_id'] = row['previous_release_id']
     return result
 
 
@@ -355,7 +366,7 @@ class PackageStore:
         row = self.get_request(request_id, identity)
         self.require_live(row)
         if row['status'] == 'committed':
-            return public(row)
+            return request_public(row)
         if row['status'] != 'uploaded':
             raise PackageError('upload_incomplete', 'Package upload incomplete', 409, 'commit')
         self.validate(row, self.pending(row) / 'package.zip')
@@ -366,13 +377,17 @@ class PackageStore:
             row.update(existing=True, status='committed')
             self.save(row)
             (self.pending(row) / 'package.zip').unlink(missing_ok=True)
-            return public(row)
+            return request_public(row)
         # The route has freshly authorized this actor. This durable decision is
         # the only state recovery is allowed to finish without a live user token.
         row.update(status='committing', committed_at=now().isoformat())
+        if row['kind'] == 'release':
+            from .package_changes import previous_release
+            previous = previous_release(row, list(self.committed(row['ontology_id'])))
+            row['previous_release_id'] = previous['release_id'] if previous else None
         self.save(row)
         self.finish(row)
-        return public(row)
+        return request_public(row)
 
     def finish(self, row):
         target = self.archived(row)
@@ -382,6 +397,10 @@ class PackageStore:
             os.replace(self.pending(row), target)
             sync_dir(target.parent)
         self.validate(row, target / 'package.zip')
+        if row['kind'] == 'release':
+            from .package_changes import ensure_change, previous_release
+            previous = previous_release(row, list(self.committed(row['ontology_id'])))
+            ensure_change(self.io, row, previous)
         receipt = public(dict(row, status='committed'))
         write_json(target / 'receipt.json', receipt)
         root = self.root_of(row['ontology_id'])
@@ -415,6 +434,75 @@ class PackageStore:
         if not path.is_file() or digest(path) != row['package_digest']:
             raise PackageError('archive_integrity', 'Archive integrity failure', 503, 'download')
         return public(row), path
+
+    def release_for_summary_task(self, ontology_id, release_id):
+        """Service-only archive access strictly scoped to pending AI summary tasks (target or its predecessor)."""
+        from .package_changes import read_change
+
+        meta = read_json(self.root_of(ontology_id) / 'metadata.json')
+        if not meta:
+            raise PackageError('not_found', 'Package not found', 404)
+        if meta.get('state') != 'active':
+            raise PackageError('package_deleted', 'Package has been deleted', 410)
+        allowed_ids = set()
+        for row in self.committed(ontology_id):
+            if row.get('kind') != 'release':
+                continue
+            stored = read_change(self.io, row)
+            if stored is None:
+                continue
+            change, _ = stored
+            if change.get('summary_status') == 'pending':
+                allowed_ids.add(row['release_id'])
+                if change.get('previous_release_id'):
+                    allowed_ids.add(change['previous_release_id'])
+        if release_id not in allowed_ids:
+            raise PackageError('summary_task_forbidden', 'Release is not part of a pending summary task',
+                               403, 'authorization')
+        return self.release_unchecked(ontology_id, release_id)
+
+    def update_change_summary(self, ontology_id, release_id, identity, body):
+        from .package_changes import previous_release, release_dir, update_change_summary
+        from .package_contract import ChangeSummaryUpdateBody
+        if identity.service != 'modeling':
+            raise PackageError('service_forbidden', 'Only modeling can update change summaries', 403, 'authorization')
+        if identity.subject:
+            self.owned(ontology_id, identity.subject)
+        else:
+            meta = read_json(self.root_of(ontology_id) / 'metadata.json')
+            if not meta:
+                raise PackageError('not_found', 'Package not found', 404)
+            if meta.get('state') != 'active':
+                raise PackageError('package_deleted', 'Package has been deleted', 410)
+        payload = ChangeSummaryUpdateBody.model_validate(body).model_dump()
+        rows = [r for r in self.committed(ontology_id) if r.get('kind') == 'release']
+        row = next((r for r in rows if r['release_id'] == release_id), None)
+        if row is None:
+            raise PackageError('not_found', 'Version not found', 404)
+        previous = previous_release(row, rows)
+        updated, changed = update_change_summary(
+            self.io, row, previous,
+            summary_status=payload['summary_status'],
+            summary_source=payload['summary_source'],
+            summary_text=payload['summary_text'],
+            only_if_pending=payload['only_if_pending'],
+        )
+        if changed:
+            root = self.root_of(ontology_id)
+            target = release_dir(self.io, row)
+            paths = [(target / 'files.json').relative_to(root).as_posix(),
+                     (target / 'change.json').relative_to(root).as_posix()]
+            self.io.git(root, 'add', '--', *paths)
+            if self.io.git(root, 'diff', '--cached', '--name-only'):
+                self.io.git(root, 'commit', '-q', '-m', 'Update knowledge package change summary')
+        return {
+            'ontology_id': ontology_id,
+            'release_id': release_id,
+            'updated': changed,
+            'summary_text': updated['summary_text'],
+            'summary_source': updated['summary_source'],
+            'summary_status': updated['summary_status'],
+        }
 
     def listing(self, package_id, subject, kind='release', offset=0, limit=20):
         self.owned(package_id, subject)
@@ -450,6 +538,45 @@ class PackageStore:
             selected.append(row)
         return dict(items=selected, total=len(rows), offset=offset, limit=limit,
                     next_offset=offset + len(selected) if offset + len(selected) < len(rows) else None)
+
+    def backfill_changes(self, batch=5):
+        """Persist missing legacy change sidecars in bounded, ordered batches under the write lock."""
+        from .package_changes import ensure_change, previous_release, release_dir
+        rows = []
+        for row in self.requests():
+            if row.get('status') == 'committed' and not row.get('existing') and row.get('kind') == 'release':
+                rows.append(row)
+        rows.sort(key=lambda row: (row['committed_at'], row['release_id']))
+        written = 0
+        for row in rows:
+            if written >= batch:
+                break
+            if read_json(self.root_of(row['ontology_id']) / 'metadata.json', {}).get('state') == 'deleted':
+                continue
+            previous = previous_release(row, list(self.committed(row['ontology_id'])))
+            changed = ensure_change(self.io, row, previous)
+            target = release_dir(self.io, row)
+            root = self.root_of(row['ontology_id'])
+            paths = [(target / 'files.json').relative_to(root).as_posix(),
+                     (target / 'change.json').relative_to(root).as_posix()]
+            if not changed and not self.io.git(root, 'status', '--porcelain', '--', *paths):
+                continue
+            self.io.git(root, 'add', '--', *paths)
+            if self.io.git(root, 'diff', '--cached', '--name-only'):
+                self.io.git(root, 'commit', '-q', '-m', 'Archive knowledge package change metadata')
+            written += 1
+        return written
+
+    def recover_pending(self):
+        """Lightweight recovery on the HTTP write path: finish interrupted commits and expire stale pending requests
+        without re-validating every historical archive ZIP (full integrity audit runs on startup and maintenance).
+        """
+        for row in sorted(self.requests(), key=lambda r: r['created_at']):
+            if row.get('status') not in ('pending', 'uploaded', 'committing'):
+                continue
+            if read_json(self.root_of(row['ontology_id']) / 'metadata.json', {}).get('state') == 'deleted':
+                continue
+            self.recover_request(row)
 
     def recover_all(self):
         rows = self.requests()

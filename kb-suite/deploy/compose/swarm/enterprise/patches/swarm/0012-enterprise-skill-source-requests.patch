@@ -1,0 +1,70 @@
+diff --git a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+--- a/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/management_requests.py
+@@ -15,6 +15,7 @@
+ import asyncio
+ import uuid
+ import logging
++from copy import copy
+ from pathlib import Path
+ import re
+ import shutil
+@@ -40,6 +41,46 @@
+ )
+ 
+ logger = logging.getLogger(__name__)
++
++_SOURCE_METHODS = frozenset({
++    ReqMethod.SKILLS_SOURCE_PROVIDERS,
++    ReqMethod.SKILLS_SOURCE_SEARCH,
++    ReqMethod.SKILLS_SOURCE_INSTALL,
++    ReqMethod.SKILLS_UPDATES_CHECK,
++    ReqMethod.SKILLS_UPDATE,
++})
++
++
++async def _run_source_request(manager: Any, request: AgentRequest, params: dict) -> dict:
++    from jiuwenswarm.enterprise import is_enterprise
++
++    handler_name = _SKILL_ROUTES[request.req_method]
++    if not is_enterprise():
++        return await getattr(manager, handler_name)(params)
++
++    from jiuwenswarm.enterprise.config.effective.loader import load_effective_enterprise_config
++    from jiuwenswarm.enterprise.config.effective.schemas import SOURCE_CONFIG_SLOT, TemplateRefSlot
++    from jiuwenswarm.server.runtime.agent_adapter.interface_deep import JiuWenSwarmDeepAdapter
++    from jiuwenswarm.server.runtime.skill.source_registry import SourceRegistry
++
++    policy = await load_effective_enterprise_config(
++        request, slots={SOURCE_CONFIG_SLOT, TemplateRefSlot.EXTENSION_CONFIG},
++    )
++    entries = JiuWenSwarmDeepAdapter._source_entries_from_source_config(
++        getattr(policy, "source_config", None), "skill",
++    )
++    records = getattr(policy, "extension_config", None)
++    if entries is not None:
++        records = [{"custom_config": {"skill_sources": entries}}]
++    scoped = copy(manager)
++    scoped._source_registry = SourceRegistry()
++    try:
++        result = await scoped.apply_skill_source_configs(records)
++        if not result["applied"]:
++            scoped._register_builtin_skill_sources()
++        return await getattr(scoped, handler_name)(params)
++    finally:
++        await scoped._source_registry.close()
+ 
+ 
+ async def _revoke_template_memory(template: str) -> None:
+@@ -216,7 +257,10 @@
+                     profile = profile_getter(request.session_id)
+                     if isinstance(profile, dict):
+                         params["_session_profile"] = profile
+-            payload = await handler(params)
++            if request.req_method in _SOURCE_METHODS:
++                payload = await _run_source_request(host._skill_manager, request, params)
++            else:
++                payload = await handler(params)
+             _reload_after_skills = handler_name in [
+                 "handle_skills_install",
+                 "handle_skills_import_local",

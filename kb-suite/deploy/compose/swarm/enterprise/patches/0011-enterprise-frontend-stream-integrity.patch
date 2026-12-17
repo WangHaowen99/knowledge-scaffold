@@ -1,0 +1,179 @@
+--- a/jiuwenswarm/channels/web/frontend/src/features/enterpriseStreamText.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/enterpriseStreamText.ts
+@@ -1,15 +1,3 @@
+-import { isEnterprise } from '../edition';
+-
+-/**
+- * Enterprise streams sometimes resend the full text already on screen.
+- * Replace instead of concatenating. Personal edition always appends.
+- */
+-export function foldEnterpriseStreamText(existing: string, incoming: string): string {
+-  if (!isEnterprise() || !existing) {
+-    return existing + incoming;
+-  }
+-  if (incoming === existing || incoming.startsWith(existing)) {
+-    return incoming;
+-  }
+-  return existing + incoming;
++export function foldEnterpriseStreamText(existing: string, incoming: string, snapshot = false): string {
++  return snapshot ? incoming : existing + incoming;
+ }
+--- a/jiuwenswarm/channels/web/frontend/src/services/streamDeltaBatcher.ts
++++ b/jiuwenswarm/channels/web/frontend/src/services/streamDeltaBatcher.ts
+@@ -1,5 +1,5 @@
+ type TimerHandle = ReturnType<typeof globalThis.setTimeout>;
+-type FlushCallback = (content: string) => void;
++type FlushCallback = (content: string, snapshot: boolean) => void;
+ 
+ interface StreamDeltaBatcherOptions {
+   delayMs?: number;
+@@ -9,6 +9,7 @@
+ 
+ interface PendingDelta {
+   content: string;
++  snapshot: boolean;
+   flush: FlushCallback;
+   timer: TimerHandle;
+ }
+@@ -24,7 +25,7 @@
+     if (!item) return;
+     pending.delete(key);
+     cancel(item.timer);
+-    item.flush(item.content);
++    item.flush(item.content, item.snapshot);
+   };
+ 
+   const clear = (key: string): void => {
+@@ -35,16 +36,17 @@
+   };
+ 
+   return {
+-    enqueue(key: string, content: string, onFlush: FlushCallback): void {
++    enqueue(key: string, content: string, onFlush: FlushCallback, snapshot = false): void {
+       if (content === '') return;
+       const current = pending.get(key);
+       if (current) {
+-        current.content += content;
++        current.content = snapshot ? content : current.content + content;
++        current.snapshot ||= snapshot;
+         current.flush = onFlush;
+         return;
+       }
+       const timer = schedule(() => flush(key), delayMs);
+-      pending.set(key, { content, flush: onFlush, timer });
++      pending.set(key, { content, snapshot, flush: onFlush, timer });
+     },
+     flush,
+     flushBefore(key: string, action: () => void): void {
+--- a/jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
++++ b/jiuwenswarm/channels/web/frontend/src/stores/chatStore.ts
+@@ -408,7 +408,7 @@
+   replaceHistoryMessages: (sessionId: string, messages: Message[], retainLiveTeamSegments?: boolean) => void;
+   updateMessage: (sessionId: string, id: string, updates: Partial<Message>) => void;
+   setLastFinalReply: (sessionId: string, content: string, requestId?: string) => void;
+-  appendStreamContent: (sessionId: string, content: string, streamKey?: string) => void;
++  appendStreamContent: (sessionId: string, content: string, streamKey?: string, snapshot?: boolean) => void;
+   appendReasoning: (
+     sessionId: string,
+     content: string,
+@@ -764,13 +764,13 @@
+     });
+   },
+ 
+-  appendStreamContent: (sessionId, content, streamKey = 'default') => {
++  appendStreamContent: (sessionId, content, streamKey = 'default', snapshot = false) => {
+     set((state) => {
+       const runtime = state.runtimes[sessionId];
+       if (!runtime || !runtime.currentStreamId) return state;
+ 
+       const existingBuffer = runtime.streamBuffers.get(streamKey) || '';
+-      const nextContent = foldEnterpriseStreamText(existingBuffer, content);
++      const nextContent = foldEnterpriseStreamText(existingBuffer, content, snapshot);
+ 
+       return {
+         runtimes: {
+--- a/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
++++ b/jiuwenswarm/channels/web/frontend/src/hooks/useWebSocket.ts
+@@ -3577,7 +3577,7 @@
+         kind: 'final',
+         timestamp: memberEventTimestampMs(payload),
+         title: t('team.process.execution.final'),
+-        content: foldEnterpriseStreamText(existingContent, content),
++        content: foldEnterpriseStreamText(existingContent, content, payload.content_mode === 'snapshot'),
+         ...(isReplayedFrame(payload) ? { replayed: true } : {}),
+       });
+     },
+@@ -4011,7 +4011,7 @@
+             ?.messages.find((message) => message.id === assistantMsgId);
+           if (existing) {
+             chatStore.updateMessage(sessionId, assistantMsgId, {
+-              content: (existing.content || '') + content,
++              content: foldEnterpriseStreamText(existing.content || '', content, payload.content_mode === 'snapshot'),
+             });
+           } else {
+             chatStore.addMessage(sessionId, {
+@@ -4062,7 +4062,7 @@
+             if (recovering && !afterHistory && existingContent.startsWith(content)) return;
+             const newContent = recovering && content.length > existingContent.length && content.startsWith(existingContent)
+               ? content
+-              : foldEnterpriseStreamText(existingContent, content);
++              : foldEnterpriseStreamText(existingContent, content, payload.content_mode === 'snapshot');
+             const updatePayload: Partial<Message> = { content: newContent };
+             if (event) {
+               updatePayload.teamOutput = { frame: event.frame ?? existingMsg.teamOutput?.frame };
+@@ -4102,7 +4102,7 @@
+           const existing = chatStore.getRuntime(sessionId)?.messages.find((m) => m.id === assistantMsgId);
+           if (existing) {
+             chatStore.updateMessage(sessionId, assistantMsgId, {
+-              content: foldEnterpriseStreamText(existing.content || '', content),
++              content: foldEnterpriseStreamText(existing.content || '', content, payload.content_mode === 'snapshot'),
+             });
+           } else {
+             chatStore.addMessage(sessionId, {
+@@ -4148,13 +4148,13 @@
+             useChatStore.getState().updateMessage(sessionId, streamId, { agentTemplateName });
+           }
+         }
+-        streamDeltaBatcherRef.current?.enqueue(streamDeltaBatchKey(sessionId, streamId), content, batchedContent => {
++        streamDeltaBatcherRef.current?.enqueue(streamDeltaBatchKey(sessionId, streamId), content, (batchedContent, snapshot) => {
+           const chatStore = useChatStore.getState();
+           if (chatStore.getRuntime(sessionId)?.currentStreamId !== streamId) {
+             return;
+           }
+-          chatStore.appendStreamContent(sessionId, batchedContent);
+-        });
++          chatStore.appendStreamContent(sessionId, batchedContent, 'default', snapshot);
++        }, payload.content_mode === 'snapshot');
+       }),
+       webClient.on('chat.reasoning', ({ payload }) => {
+         if (shouldIgnoreSessionOutput(payload)) return;
+--- a/jiuwenswarm/channels/web/frontend/tests/streamDeltaBatcher.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/streamDeltaBatcher.test.mjs
+@@ -138,3 +138,27 @@
+ 
+   assert.deepEqual(events, ['delta:A', 'media']);
+ });
++
++test('interleaved streams preserve repeated text and replace snapshots across flush boundaries', () => {
++  for (const split of [true, false]) {
++    const batcher = createStreamDeltaBatcher(fakeScheduler());
++    const expected = new Map();
++    const received = new Map();
++    for (const [content, snapshot] of [['人', false], ['人有责。', false], ['甲', true], ['甲乙', true], ['丙', false]]) {
++      for (let index = 0; index < 30; index++) {
++        const key = 'session-' + index;
++        const text = snapshot ? key + content : content;
++        expected.set(key, snapshot ? text : (expected.get(key) ?? '') + text);
++        batcher.enqueue(key, text, (value, replace) => {
++          received.set(key, replace ? value : (received.get(key) ?? '') + value);
++        }, snapshot);
++      }
++      if (split || content === '人有责。') {
++        batcher.flushAll();
++        assert.deepEqual(received, expected);
++      }
++    }
++    batcher.flushAll();
++    assert.deepEqual(received, expected);
++  }
++});

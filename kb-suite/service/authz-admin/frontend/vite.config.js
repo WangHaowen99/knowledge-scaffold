@@ -11,6 +11,9 @@ export default defineConfig({
     },
   },
   build: {
+    rollupOptions: {
+      input: { personal: 'index.html', enterprise: 'enterprise.html' },
+    },
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,

@@ -48,6 +48,17 @@ export function debounceValue(callback, delay = 200) {
   };
 }
 
+export function linkMergeScroll(source, target) {
+  if (!source || !target) return () => {};
+  const synchronize = () => {
+    target.scrollTop = source.scrollTop;
+    target.scrollLeft = source.scrollLeft;
+  };
+  source.addEventListener('scroll', synchronize, { passive: true });
+  synchronize();
+  return () => source.removeEventListener('scroll', synchronize);
+}
+
 const encodingLabel = (encoding) => ({
   'utf-8-sig': 'UTF-8（含 BOM）',
   'utf-8': 'UTF-8',

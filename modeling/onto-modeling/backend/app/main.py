@@ -54,10 +54,12 @@ async def _lifespan(app: FastAPI):
         compare_task = asyncio.create_task(package_compare.maintenance_loop())
     # 定期备份：距上次已超过间隔时启动即补跑
     backup_task = asyncio.create_task(backup.scheduler_loop(deps.workspaces))
-    from .services import knowledge_hub
+    from .services import knowledge_hub, hub_summary
 
     # 知识包 Hub（ADR-0098）：定期恢复已提交但本地没记上的发布、清理过期的请求输入
     hub_task = asyncio.create_task(knowledge_hub.scheduler_loop(deps.workspaces))
+    # 知识包发布后的 AI 变更摘要后台任务：启动时扫描未完成或超时的任务并重试
+    hub_summary.start()
     from .services.flywheel import background as flywheel_background
 
     # 知识包数据飞轮（ADR-0108）：用户不在时按其登记的后台授权推进飞轮，收尾已结束的助手修订
@@ -80,6 +82,7 @@ async def _lifespan(app: FastAPI):
         hub_task.cancel()
         flywheel_task.cancel()
         await asyncio.gather(backup_task, handoff_task, recovery_task, hub_task, flywheel_task, return_exceptions=True)
+        await asyncio.to_thread(hub_summary.stop)
         await autobuild_runner.shutdown()  # 运行停在检查点，下次启动接着跑
         await asyncio.to_thread(material_conversion.stop)
         await manager.shutdown()

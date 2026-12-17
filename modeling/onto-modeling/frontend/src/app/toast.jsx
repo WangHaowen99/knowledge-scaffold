@@ -1,5 +1,6 @@
-// 全局轻提示：样式同设计稿 #toast
+// 全局轻提示：样式同设计稿 #toast（挂到 document.body，避免被 Ant Design Modal 遮罩压在底层）
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from '../ui/index.jsx';
 
 const listeners = new Set();
@@ -21,9 +22,10 @@ export function ToastHost() {
     listeners.add(fn);
     return () => { listeners.delete(fn); clearTimeout(timer); };
   }, []);
-  return (
+  const node = (
     <div id="toast" className={show ? 'show' : ''} role="status">
       {t ? <><Icon name={t.icon} size={14} />{t.message}</> : null}
     </div>
   );
+  return typeof document !== 'undefined' && document.body ? createPortal(node, document.body) : node;
 }

@@ -1,0 +1,8 @@
+{
+  "revision": "e723ef7409b9e88c0d57c6a5b0f7f07fab285ad4",
+  "images": {
+    "manager": "sha256:9f8ab2b5944ec8cdf7228f5c4262543416b8ce85612b0e4c488492d502afd17c",
+    "identity": "sha256:9f8ab2b5944ec8cdf7228f5c4262543416b8ce85612b0e4c488492d502afd17c",
+    "manager-web": "sha256:c04230d972e64d3d90dd15a22c27eff37e504d06ad3394e04086ac60ce3a6ae5"
+  }
+}

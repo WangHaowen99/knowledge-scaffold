@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Safely reconcile legacy consumer users with the standalone auth server.
+"""Deprecated legacy Consumer migration helper; not used by the current five-package installer.
+
+Use the migration tools shipped with the maintained Consumer release.
 
 The command is self-contained because release bundles do not ship the backend
 Python package. It validates both stores, snapshots migration inputs before any

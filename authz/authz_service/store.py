@@ -15,6 +15,8 @@ async def initialize_connection(connection):
 
 
 class Store:
+    enterprise = False
+
     def __init__(self, pool, engine: Engine, roles):
         self.pool = pool
         self.engine = engine
@@ -49,6 +51,8 @@ class Store:
                 await connection.execute(migration.read_text())
             state = await self.state(connection)
             if state:
+                if state["enterprise"] != self.enterprise:
+                    raise ValueError("enterprise and personal deployments require separate authorization databases")
                 self.engine.store_id = state["store_id"]
                 await self.flush(connection)
             store_id, model_id = await self.engine.initialize(state, model, model_hash)
@@ -77,11 +81,13 @@ class Store:
                 )
                 await self.prune_roles(connection)
                 await connection.execute(
-                    """INSERT INTO engine_state(singleton,store_id,model_id,model_hash) VALUES(TRUE,$1,$2,$3)
+                    """INSERT INTO engine_state(singleton,store_id,model_id,model_hash,enterprise)
+                       VALUES(TRUE,$1,$2,$3,$4)
                        ON CONFLICT(singleton) DO UPDATE SET store_id=$1,model_id=$2,model_hash=$3""",
                     store_id,
                     model_id,
                     model_hash,
+                    self.enterprise,
                 )
                 await self.stage(connection, old_edges)
             await self.flush(connection)
@@ -115,8 +121,8 @@ class Store:
             edges.update(self.roles.expand(grant, grant["permissions"]))
         return edges
 
-    async def stage(self, connection, before: set[Edge]):
-        after = await self.edges(connection)
+    async def stage(self, connection, before: set[Edge], **filters):
+        after = await self.edges(connection, **filters)
         deletes = [edge.key.payload() for edge in sorted(before - after, key=lambda edge: edge.key)]
         writes = [edge.payload() for edge in sorted(after - before, key=lambda edge: edge.key)]
         if deletes or writes:
@@ -125,17 +131,24 @@ class Store:
             )
 
     @asynccontextmanager
-    async def mutation(self, caller, operation: str, target: str):
+    async def write(self, *, sync_edges=True, **filters):
         async with self.exclusive() as connection:
             await self.flush(connection)
             async with connection.transaction():
-                before = await self.edges(connection)
+                if sync_edges:
+                    before = await self.edges(connection, **filters)
                 yield connection
-                await self.stage(connection, before)
-                await connection.execute(
-                    "INSERT INTO audit_log(caller,operation,object) VALUES($1,$2,$3)", caller, operation, target
-                )
+                if sync_edges:
+                    await self.stage(connection, before, **filters)
             await self.flush(connection)
+
+    @asynccontextmanager
+    async def mutation(self, caller, operation: str, target: str):
+        async with self.write() as connection:
+            yield connection
+            await connection.execute(
+                "INSERT INTO audit_log(caller,operation,object) VALUES($1,$2,$3)", caller, operation, target
+            )
 
     @asynccontextmanager
     async def read(self, *, decision: bool = False):

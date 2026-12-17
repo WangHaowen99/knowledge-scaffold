@@ -284,7 +284,8 @@ async def revert(project_id: str, request: Request):
     body = await deps.json_body(request)
     result = await version_revert.apply(deps.workspaces, project_id, str(body.get("commit") or ""),
                                         expected_head=str(body.get("expected_head") or ""),
-                                        author=deps.actor(request))
+                                        author=deps.actor(request),
+                                        discard_dirty=bool(body.get("discard_dirty")))
     target = result["reverted_to"]
     return {
         "commit": result["commit"],

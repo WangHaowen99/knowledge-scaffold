@@ -14,7 +14,7 @@ def digest(value: str) -> bytes:
 
 
 class KeyRing:
-    def __init__(self, keys: str, sources: dict[str, Source]):
+    def __init__(self, keys: str, sources: dict[str, Source], *, enterprise=False):
         self.entries = []
         names, secrets = set(), set()
         for entry in filter(None, (item.strip() for item in keys.split(";"))):
@@ -26,6 +26,12 @@ class KeyRing:
             invalid_caps = not caps or bool(caps - CAPABILITIES)
             if invalid_name or invalid_caps:
                 raise ValueError("invalid or duplicate caller configuration")
+            if enterprise:
+                if source:
+                    # The personal Compose keyring also declares source sync clients.
+                    continue
+                if caps not in ({"access"}, {"admin"}):
+                    raise ValueError("enterprise callers need a dedicated access or admin credential")
             if source and source != "platform" and source not in sources:
                 raise ValueError("unknown caller source")
             if source in sources and env_name != sources[source].token_env:
@@ -36,6 +42,8 @@ class KeyRing:
             self.entries.append((key, Caller(name, caps, source or None)))
             names.add(name)
             secrets.add(key)
+        if enterprise and {cap for _, caller in self.entries for cap in caller.capabilities} != {"access", "admin"}:
+            raise ValueError("enterprise keyring requires separate access and admin credentials")
 
     def authenticate(self, token: str) -> Caller:
         presented = digest(token)
@@ -52,22 +60,24 @@ def require(capability: str):
         caller = request.app.state.keys.authenticate(credentials.credentials)
         if capability not in caller.capabilities:
             raise HTTPException(403, "caller lacks the required capability")
+        if request.app.state.enterprise and (caller.source is not None or caller.capabilities != {capability}):
+            raise HTTPException(403, "enterprise calls require a dedicated service credential")
         return caller
 
     return dependency
 
 
-def service(request: Request):
+async def service(request: Request):
     return request.app.state.sync
 
 
-def pdp(request: Request):
+async def pdp(request: Request):
     return request.app.state.pdp
 
 
-def journal(request: Request):
+async def journal(request: Request):
     return request.app.state.logs
 
 
-def inspector(request: Request):
+async def inspector(request: Request):
     return request.app.state.inspector

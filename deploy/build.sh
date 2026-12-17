@@ -1,4 +1,7 @@
 #!/bin/bash
+# 已废弃：此脚本构建本仓旧 Consumer（内置 Auth）整包，不适用于当前五包联合安装。
+# 请分别取得独立 Auth、external Consumer、Onto Modeling、Hub、Evaluation 发布包，
+# 并按 deploy/README.md 使用 deploy/install-consumer-modeling.sh。
 
 set -euo pipefail
 

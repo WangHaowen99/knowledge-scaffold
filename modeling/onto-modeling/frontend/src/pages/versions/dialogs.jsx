@@ -54,10 +54,12 @@ export function TagModal({ commit, onClose, onDone }) {
   );
 }
 
-// 回退确认（develop 的确认框）：预览能回退时才打开；能力锁有变化时多说一行（插件化独有）
+// 回退确认（develop 的确认框）：预览能回退或仅因工作区有未提交修改受阻时打开；能力锁有变化时多说一行（插件化独有）
 export function RevertConfirm({ target, onCancel, onConfirm }) {
   const preview = target?.preview;
   const packs = preview?.packs_lock_changes || [];
+  const dirtyPaths = target?.dirtyPaths || [];
+  const hasDirty = dirtyPaths.length > 0;
   return (
     <Modal
       open={!!target}
@@ -68,12 +70,21 @@ export function RevertConfirm({ target, onCancel, onConfirm }) {
       foot={(
         <>
           <Button onClick={onCancel}>取消</Button>
-          <Button kind="danger fill" onClick={onConfirm}>确认回退</Button>
+          <Button kind="danger fill" onClick={onConfirm}>{hasDirty ? '放弃未提交修改并回退' : '确认回退'}</Button>
         </>
       )}
     >
       <div className="col sm" style={{ gap: 8 }}>
         <div>{revertConfirmText(preview?.changes)}</div>
+        {hasDirty ? (
+          <Note tone="amber">
+            <div>工作区存在未提交的修改，继续回退将放弃以下文件的未提交内容：</div>
+            <div className="xs mt4" style={{ wordBreak: 'break-all' }}>
+              {dirtyPaths.slice(0, 8).map(pathLabel).join('、')}
+              {dirtyPaths.length > 8 ? ` 等共 ${dirtyPaths.length} 个文件` : ''}
+            </div>
+          </Note>
+        ) : null}
         {packs.length ? (
           <Note tone="gray" icon="layers">
             启用的能力也回到当时的状态：

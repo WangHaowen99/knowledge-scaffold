@@ -10,6 +10,7 @@ import {
   VERDICTS,
   assertionNote,
   canResume,
+  evidenceText,
   caseState,
   duration,
   datasetIssue,
@@ -625,6 +626,12 @@ export function RunDetail({ id, navigate, onAction, onChanged }) {
 // 求解验证用例：判定来自确定性断言，展示断言结果与 consumer 公开证据，不提供人工改判
 const EVIDENCE_LABELS = [
   ['job_id', '求解任务'],
+  ['problem_type', '问题类型'],
+  ['proof_label', '证明等级'],
+  ['objectives', '目标值'],
+  ['constraints_ok', '约束全部满足'],
+  ['plan_artifact_ref', '方案引用'],
+  ['verification_artifact_ref', '复核证据'],
   ['feasibility', '可行性'],
   ['result_artifact_ref', '结果引用'],
   ['verification_evidence_ref', '验证证据'],
@@ -688,6 +695,14 @@ function SolverEvidence({ answer }) {
           <pre>{JSON.stringify(answer.arguments ?? {}, null, 2)}</pre>
         </div>
       </div>
+      {answer.expect && (
+        <div className="answer-block">
+          <label>期望结果</label>
+          <div className="answer-content">
+            <pre>{JSON.stringify(answer.expect, null, 2)}</pre>
+          </div>
+        </div>
+      )}
       <div className="answer-block">
         <label>{answer.question_generated ? '提问（自动生成）' : '提问'}</label>
         <div className="answer-content">{answer.question}</div>
@@ -699,7 +714,7 @@ function SolverEvidence({ answer }) {
             <React.Fragment key={key}>
               <dt>{label}</dt>
               <dd>
-                <code>{String(evidence[key])}</code>
+                <code>{evidenceText(evidence[key])}</code>
               </dd>
             </React.Fragment>
           ))}

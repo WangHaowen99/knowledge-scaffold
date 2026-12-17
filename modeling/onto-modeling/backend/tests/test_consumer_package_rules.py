@@ -171,6 +171,60 @@ def test_package_limit_boundaries(tmp_path, field, variable, default, old_defaul
     assert bool(error) == (boundary == 'above_default')
 
 
+def test_directory_index_files_are_excluded_from_single_item_limits(tmp_path):
+    """objects/index.md 与 operations/index.md 是目录汇总表，不应触发单实体属性数或单操作字符数上限。"""
+    objects = tmp_path / 'objects'
+    operations = tmp_path / 'operations'
+    objects.mkdir()
+    operations.mkdir()
+    for index in range(1000):
+        (objects / f'Obj{index}.md').write_text(_object(), encoding='utf-8')
+    index_rows = ''.join(f'| Obj{i} | 合成对象{i} |\n' for i in range(1000))
+    (objects / 'index.md').write_text('# 对象目录\n| 对象 | 说明 |\n| --- | --- |\n' + index_rows, encoding='utf-8')
+    for index in range(500):
+        (operations / f'Op{index}.md').write_text(f'# 合成操作{index}\n\n步骤说明。\n', encoding='utf-8')
+    op_index_rows = ''.join(f'| Op{i} | {"合成操作摘要说明" * 10} |\n' for i in range(500))
+    op_index = '# 操作目录\n| 操作 | 说明 |\n| --- | --- |\n' + op_index_rows
+    assert len(op_index) > 30000
+    (operations / 'index.md').write_text(op_index, encoding='utf-8')
+    assert validate_ontology_tree_limits(tmp_path) is None
+
+    # 超出对象数上限、操作数上限、单对象属性数上限、单操作字符数上限仍按真实文件阻断
+    (objects / 'Obj1000.md').write_text(_object(), encoding='utf-8')
+    assert validate_ontology_tree_limits(tmp_path) == '单本体实体数量已达上限: 1001 / 1000'
+    (objects / 'Obj1000.md').unlink()
+
+    (operations / 'Op500.md').write_text('# 合成操作500\n', encoding='utf-8')
+    assert validate_ontology_tree_limits(tmp_path) == '单本体流程数量已达上限: 501 / 500'
+    (operations / 'Op500.md').unlink()
+
+    (objects / 'Obj0.md').write_text(_object(_rows(301)), encoding='utf-8')
+    assert validate_ontology_tree_limits(tmp_path) == 'Obj0.md: 单实体属性数量超过上限: 301 / 300'
+    (objects / 'Obj0.md').write_text(_object(), encoding='utf-8')
+
+    (operations / 'Op0.md').write_text('示' * 30001, encoding='utf-8')
+    assert validate_ontology_tree_limits(tmp_path) == 'Op0.md: 单个逻辑长度超过上限: 30001 / 30000 字符'
+
+
+def test_schema_02_revision_skips_operations_index_size_limit(tmp_path):
+    """schema 0.2 修订校验跳过 operations/index.md 的单操作字符上限，真实超长操作仍被拒绝。"""
+    from app.services.consumer_package_rules.package_validation import validate_ontology_revision
+
+    (tmp_path / 'manifest.yaml').write_text(
+        'kind: ontology-package\nschema_version: "0.2"\nid: pkg_demo\nname: demo\ndescription: synthetic\nversion: 0.1.0\n',
+        encoding='utf-8',
+    )
+    operations = tmp_path / 'operations'
+    operations.mkdir()
+    (operations / 'index.md').write_text('# 操作目录\n' + '合' * 35000, encoding='utf-8')
+    (operations / 'op_a.md').write_text('# 合成操作\n', encoding='utf-8')
+    assert validate_ontology_revision(tmp_path)['schema_version'] == '0.2'
+
+    (operations / 'op_a.md').write_text('合' * 30001, encoding='utf-8')
+    with pytest.raises(ValueError, match='Operation Markdown exceeds the configured size limit'):
+        validate_ontology_revision(tmp_path)
+
+
 def test_wide_object_publish_checks_follow_environment(manager, monkeypatch, tmp_path):
     pid = _plain(manager, lambda root: (root / 'ontology/object/Item.md').write_text(
         _object(_rows(116)), encoding='utf-8'))

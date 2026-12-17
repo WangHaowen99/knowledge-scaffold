@@ -6,9 +6,11 @@ import SchemaForm, { schemaDefaults } from './SchemaForm';
 import { has, offers, useKbScope, type JsonSchema } from './backend';
 import { locate } from './evidence';
 import { releaseFile } from './fileStore';
+import { canOpenOriginal, hitSources, readableHits } from './permissions';
 import { locatorText, typeTag } from './format';
 import { canLocate, focusView, linesOf, previewKind, textWindow, type Focus } from './preview';
-import { rpc } from './rpc';
+import { accessDenied, rpc } from './rpc';
+import { usePolling } from './usePolling';
 import { fileTag, funnelOf, plainSnippet, queryTerms, scoreText, termRanges, traceNote, wikiMeta } from './searchView';
 import { errorText, useToast } from './toast';
 import type { DocumentItem, KnowledgeBase, SearchHit, SearchTrace, WikiPage } from './types';
@@ -236,6 +238,8 @@ function PassageText({ docId, focus, terms }: { docId: string; focus: Focus; ter
 function HitPreview({
   kb,
   hit,
+  listedDownload,
+  onUnavailable,
   focus,
   located,
   terms,
@@ -243,6 +247,8 @@ function HitPreview({
 }: {
   kb: KnowledgeBase;
   hit: SearchHit;
+  listedDownload?: boolean;
+  onUnavailable: () => void;
   /** undefined while the hit is being located */
   focus?: Focus;
   /** whether evidence or the hit itself told where it is */
@@ -253,13 +259,19 @@ function HitPreview({
 }) {
   const notify = useToast();
   const [doc, setDoc] = useState<DocumentItem | null>(null);
+  const unavailable = useRef(onUnavailable);
+  unavailable.current = onUnavailable;
   useEffect(() => {
     let alive = true;
     setDoc(null);
     rpc
       .call<DocumentItem>('docs.get', { doc_id: hit.doc_id })
       .then((d) => alive && setDoc(d))
-      .catch((err) => alive && notify(errorText(err), true));
+      .catch((err) => {
+        if (!alive) return;
+        if (accessDenied(err)) unavailable.current();
+        notify(errorText(err), true);
+      });
     return () => {
       alive = false;
       releaseFile(hit.doc_id);
@@ -271,7 +283,11 @@ function HitPreview({
   const path = [folderText(doc ? doc.folder_path : hit.folder_path), hit.context_header, page || lineText(hit.line_start ?? focus?.lineStart)]
     .filter(Boolean)
     .join(' · ');
-  const showsFile = Boolean(doc && has(kb, 'documents.file') && canPreview(doc));
+  const showsFile = Boolean(doc && listedDownload !== false &&
+    canOpenOriginal(kb, doc, has(kb, 'documents.file'), rpc.enterprise) && canPreview(doc));
+  useEffect(() => {
+    if (!showsFile) releaseFile(hit.doc_id);
+  }, [showsFile, hit.doc_id]);
   const view = !doc || !focus ? null : located ? focusView(focus, previewKind(doc.file_type), showsFile) : showsFile ? 'file' : 'content';
 
   return (
@@ -581,7 +597,11 @@ export default function SearchTab({
 
   const hitsOut = useRef(onHits);
   hitsOut.current = onHits;
-  useEffect(() => () => hitsOut.current?.(null), []);
+  const searchSeq = useRef(0);
+  useEffect(() => () => {
+    searchSeq.current++;
+    hitsOut.current?.(null);
+  }, []);
 
   // every search sends the parameters shown at that moment
   const request = useRef({ topK, includeWiki, options: undefined as Record<string, unknown> | undefined });
@@ -604,11 +624,52 @@ export default function SearchTab({
     [withEvidence],
   );
 
-  const searchSeq = useRef(0);
+  const [grants, setGrants] = useState<Map<string, boolean | undefined> | null>(null);
+  const removeHits = useCallback((keep: (hit: SearchHit) => boolean) => {
+    // A page that was already in flight must not restore a hit just refused by docs.get.
+    searchSeq.current++;
+    const remaining = hits?.filter(keep) ?? [];
+    setHits(remaining);
+    hitsOut.current?.(remaining);
+    setTrace(null);
+    setPreview((cur) => cur && keep(cur.hit) ? cur : null);
+  }, [hits]);
+
+  const recheck = useCallback(async () => {
+    const seq = searchSeq.current;
+    const current = () => seq === searchSeq.current;
+    try {
+      const allowed = await readableHits(
+        (hits ?? []).flatMap(hitSources),
+        (offset) => rpc.call('docs.list', { kb_id: kb.id, include_summary: false, limit: 200, offset }),
+        current,
+      );
+      if (!current()) return;
+      setGrants(allowed);
+      const keep = (hit: SearchHit) => {
+        const sources = hitSources(hit);
+        return sources.length > 0 && sources.every((id) => allowed.has(id));
+      };
+      if (hits?.some((hit) => !keep(hit))) removeHits(keep);
+    } catch (err) {
+      if (!current()) return;
+      removeHits(() => false);
+      notify(errorText(err), true);
+    }
+  }, [kb.id, hits, removeHits, notify]);
+  usePolling(recheck, 15000, rpc.enterprise && kb.backend?.id === 'dap' && Boolean(hits?.length) && !busy);
+
   const run = useCallback(async () => {
     if (!query.trim()) return;
     const seq = ++searchSeq.current;
     const { topK: top, includeWiki: wiki, options: opts } = request.current;
+    if (rpc.enterprise) {
+      setPreview(null);
+      setHits(null);
+      setGrants(null);
+      setTrace(null);
+      hitsOut.current?.(null);
+    }
     setBusy(true);
     try {
       const res = await rpc.call<{ items: SearchHit[]; trace?: SearchTrace }>('search', {
@@ -778,6 +839,8 @@ export default function SearchTab({
               key={preview.hit.doc_id}
               kb={kb}
               hit={preview.hit}
+              listedDownload={grants?.get(preview.hit.doc_id)}
+              onUnavailable={() => removeHits((hit) => !hitSources(hit).includes(preview.hit.doc_id))}
               focus={preview.focus}
               located={Boolean(preview.located)}
               terms={preview.hit.core ? undefined : terms}

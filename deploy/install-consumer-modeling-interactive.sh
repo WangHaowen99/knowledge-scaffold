@@ -61,11 +61,12 @@ resolve_package() {
     case "${pattern}" in
         *\**|*\?*|*\[* )
             shopt -s nullglob; matches=( ${pattern} ); shopt -u nullglob
-            case "${#matches[@]}" in
-                0) die "${label}通配符未匹配到文件：${pattern}" ;;
-                1) pattern="${matches[0]}" ;;
-                *) die "${label}通配符匹配到多个文件：${pattern}" ;;
-            esac
+            if [ -z "${matches[0]+set}" ]; then
+                die "${label}通配符未匹配到文件：${pattern}"
+            elif [ -n "${matches[1]+set}" ]; then
+                die "${label}通配符匹配到多个文件：${pattern}"
+            fi
+            pattern="${matches[0]}"
             ;;
     esac
     printf '%s' "${pattern}"
@@ -90,12 +91,26 @@ collect_ports() {
     ONTO_WEB_PORT="$(ask_port '请输入 Onto Modeling 宿主端口：')"
 }
 
+configured_upgrade_port() {
+    local key="$1" default="$2" root_env="${INSTALL_ROOT}/onto-agent/.env" value
+    value=''
+    if [ -f "${root_env}" ]; then
+        value="$(sed -n "s/^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}${key}[[:space:]]*=[[:space:]]*//p" \
+            "${root_env}" | tail -n 1)"
+    fi
+    value="${value%$'\r'}"
+    value="$(printf '%s' "${value}" | sed -E "s/[[:space:]]+#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//")"
+    value="${value%\"}"; value="${value#\"}"
+    value="${value%\'}"; value="${value#\'}"
+    [ -n "${value}" ] || value="$(env_get "${INSTALL_ROOT}/onto-agent/backend/.env" "${key}")"
+    printf '%s' "${value:-${default}}"
+}
+
 load_upgrade_ports() {
-    local consumer_env="${INSTALL_ROOT}/onto-agent/backend/.env"
     local onto_env="${INSTALL_ROOT}/onto-modeling/.env"
-    BACKEND_PORT="$(env_get "${consumer_env}" BACKEND_PORT)"; BACKEND_PORT="${BACKEND_PORT:-5055}"
-    MCP_SERVER_PORT="$(env_get "${consumer_env}" MCP_SERVER_PORT)"; MCP_SERVER_PORT="${MCP_SERVER_PORT:-7488}"
-    FRONTEND_PORT="$(env_get "${consumer_env}" FRONTEND_PORT)"; FRONTEND_PORT="${FRONTEND_PORT:-8888}"
+    BACKEND_PORT="$(configured_upgrade_port BACKEND_PORT 5055)"
+    MCP_SERVER_PORT="$(configured_upgrade_port MCP_SERVER_PORT 7488)"
+    FRONTEND_PORT="$(configured_upgrade_port FRONTEND_PORT 8888)"
     ONTO_WEB_PORT="$(env_get "${onto_env}" ONTO_WEB_PORT)"; ONTO_WEB_PORT="${ONTO_WEB_PORT:-5100}"
     log "升级将保留现有端口：Consumer=${BACKEND_PORT}/${MCP_SERVER_PORT}/${FRONTEND_PORT}，Onto Modeling=${ONTO_WEB_PORT}"
 }
@@ -136,7 +151,26 @@ fi
 ONTO_MODELING_PACKAGE="$(resolve_package "$(ask '请输入 Onto Modeling 发布包路径：')" 'Onto Modeling发布包')"
 KNOWLEDGE_HUB_PACKAGE="$(resolve_package "$(ask '请输入知识包 Hub 发布包路径：')" '知识包 Hub发布包')"
 EVALUATION_PACKAGE="$(resolve_package "$(ask '请输入独立评测服务发布包路径：')" '独立评测服务发布包')"
+for package_name in CONSUMER_PACKAGE AUTH_PACKAGE ONTO_MODELING_PACKAGE KNOWLEDGE_HUB_PACKAGE EVALUATION_PACKAGE; do
+    [ -n "${!package_name}" ] || die '发布包路径不能为空'
+done
 ensure_onto_web_port_free
+if [ "${MODE}" = install ]; then
+    mode_label='首次部署'
+else
+    mode_label='分离部署升级'
+fi
+printf '\n即将执行的部署配置：\n  模式：%s\n  安装根目录：%s\n  本次使用端口：Consumer Backend=%s，MCP=%s，Frontend=%s；Onto Modeling=%s\n  Consumer 发布包：%s\n  独立 Auth 发布包：%s\n  Onto Modeling 发布包：%s\n  知识包 Hub 发布包：%s\n  独立评测服务发布包：%s\n' \
+    "${mode_label}" "${INSTALL_ROOT}" "${BACKEND_PORT}" "${MCP_SERVER_PORT}" \
+    "${FRONTEND_PORT}" "${ONTO_WEB_PORT}" "${CONSUMER_PACKAGE}" "${AUTH_PACKAGE}" \
+    "${ONTO_MODELING_PACKAGE}" "${KNOWLEDGE_HUB_PACKAGE}" "${EVALUATION_PACKAGE}" >/dev/tty
+printf '确认开始执行？[y/N]：' >/dev/tty
+confirmation=''
+IFS= read -r confirmation </dev/tty || true
+case "${confirmation}" in
+    y|Y) ;;
+    *) log '已取消，未执行部署或升级'; exit 0 ;;
+esac
 if [ "${MODE}" = install ]; then
     action=()
 else
@@ -145,7 +179,7 @@ fi
 INSTALL_ROOT="${INSTALL_ROOT}" BACKEND_PORT="${BACKEND_PORT}" \
 MCP_SERVER_PORT="${MCP_SERVER_PORT}" FRONTEND_PORT="${FRONTEND_PORT}" \
 ONTO_WEB_PORT="${ONTO_WEB_PORT}" \
-    bash "${SCRIPT_DIR}/install-consumer-modeling.sh" "${action[@]}" \
+    bash "${SCRIPT_DIR}/install-consumer-modeling.sh" ${action[@]+"${action[@]}"} \
         --consumer-package "${CONSUMER_PACKAGE}" \
         --auth-package "${AUTH_PACKAGE}" \
         --onto-modeling-package "${ONTO_MODELING_PACKAGE}" \

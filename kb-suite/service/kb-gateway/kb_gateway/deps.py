@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from typing import Mapping
 
 from fastapi import Request
@@ -24,13 +24,15 @@ from . import media
 from .access import MANAGE, READ, WRITE, AccessStore
 from .audit import AuditLog
 from .auth import CAP_INGEST, CAP_MANAGE, CAP_REPROCESS, CAP_RETRIEVE, AuthError, KeyRing, Principal, extract_token
-from .authz import Authorization
+from .authz import META, Authorization
 from .config import get_settings
+from .enterprise import EnterpriseStore
 from .knowledge_context import KnowledgeContexts
 from .mineru import Checks, Store
 from .registry import Registry
+from .request_context import enterprise_request, user_scope
 from .revisions import Revisions
-from .trust import Trust
+from .trust import DELEGATION_HEADER, Delegation, Trust
 from .upload_sessions import UploadSessions
 
 ACTION_OF = {CAP_RETRIEVE: READ, CAP_INGEST: WRITE, CAP_REPROCESS: WRITE, CAP_MANAGE: MANAGE}
@@ -39,7 +41,7 @@ ID_CACHE_SIZE = 20000
 
 
 class _Lru(OrderedDict):
-    def put(self, key: str, value: str) -> None:
+    def put(self, key: str | tuple, value: str) -> None:
         self[key] = value
         self.move_to_end(key)
         while len(self) > ID_CACHE_SIZE:
@@ -48,20 +50,21 @@ class _Lru(OrderedDict):
 
 class UploadScopes:
     def __init__(self) -> None:
-        self._uploads: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self._uploads: OrderedDict[tuple, tuple[str, float]] = OrderedDict()
 
     def remember(self, upload_id: str, kb_id: str) -> None:
-        self._uploads[upload_id] = (kb_id, monotonic() + 86400)
-        self._uploads.move_to_end(upload_id)
+        key = (*user_scope(), upload_id)
+        self._uploads[key] = (kb_id, monotonic() + 86400)
+        self._uploads.move_to_end(key)
         if len(self._uploads) > 10000:
             self._uploads.popitem(last=False)
 
     def lookup(self, upload_id: str) -> str | None:
-        entry = self._uploads.get(upload_id)
+        entry = self._uploads.get((*user_scope(), upload_id))
         return entry[0] if entry and entry[1] > monotonic() else None
 
     def forget(self, upload_id: str) -> None:
-        self._uploads.pop(upload_id, None)
+        self._uploads.pop((*user_scope(), upload_id), None)
 
 
 @dataclass
@@ -74,16 +77,31 @@ class State:
     authz: Authorization = field(default_factory=lambda: Authorization(get_settings()))
     upload_scopes: UploadScopes = field(default_factory=UploadScopes)
     trust: Trust = field(default_factory=Trust)
-    access: AccessStore = field(
-        default_factory=lambda: AccessStore(Path(get_settings().state_dir) / "access.db",
-                                            get_settings().legacy_tenant or get_settings().tenant))
-    audit: AuditLog = field(default_factory=lambda: AuditLog(Path(get_settings().state_dir) / "audit.jsonl"))
-    revisions: Revisions = field(default_factory=lambda: Revisions(Path(get_settings().state_dir) / "revisions.db"))
-    knowledge_contexts: KnowledgeContexts = field(
-        default_factory=lambda: KnowledgeContexts(Path(get_settings().state_dir) / "knowledge-contexts.db"))
+    access: AccessStore | None = None
+    audit: AuditLog | None = None
+    revisions: Revisions | None = None
+    knowledge_contexts: KnowledgeContexts | None = None
     # document, chunk and upload id -> knowledge base, learnt from the backends' own answers
     owners: _Lru = field(default_factory=_Lru)
     uploads: UploadSessions = field(default_factory=UploadSessions)
+
+    def __post_init__(self) -> None:
+        if self.authz.settings.enterprise:
+            settings = self.authz.settings
+            directory = Path(settings.state_dir)
+            self.authz.prefixes = self.registry.enterprise_only()
+            self.authz.store = EnterpriseStore(settings.state_dir)
+            self.knowledge_contexts = KnowledgeContexts(directory / "enterprise-contexts.db")
+            self.audit = AuditLog(directory / "enterprise-audit.jsonl")
+            self.trust.require_qualified_binding = True
+        else:
+            settings = get_settings()
+            directory = Path(settings.state_dir)
+            if self.access is None:
+                self.access = AccessStore(directory / "access.db", settings.legacy_tenant or settings.tenant)
+            self.knowledge_contexts = self.knowledge_contexts or KnowledgeContexts(directory / "knowledge-contexts.db")
+            self.audit = self.audit or AuditLog(directory / "audit.jsonl")
+        self.revisions = self.revisions or Revisions(directory / "revisions.db")
 
     async def all_kb_ids(self) -> list[str]:
         """Use the same backend snapshots as the menu, before filtering by user."""
@@ -111,10 +129,52 @@ def registry() -> Registry:
     return state().registry
 
 
+async def _enterprise_principal(current: State, principal: Principal, headers: Mapping[str, str],
+                                user: Delegation | None, with_allowlist: bool) -> Principal:
+    sid = headers.get("x-session-id")
+    from_binding = not headers.get(DELEGATION_HEADER)
+    if from_binding and sid and principal.name in current.trust.binding_keys:
+        user = current.authz.store.binding(sid)
+    if not user or time() >= min(user.expires_at, user.grant_until):
+        raise AuthError(401, "valid enterprise delegation required")
+    # Deployment roles and personal groups grant no enterprise content or settings access.
+    user = replace(user, groups=(), roles=())
+    principal = replace(
+        principal, user=user, end_user=user.user, capabilities=principal.capabilities & user.capabilities
+    )
+    current.authz.identity(principal)
+    entry = enterprise_request.get()
+    if entry is not None:
+        entry.principal = principal
+        entry.cache_hit = from_binding
+    if from_binding:
+        if not user.engine_binding or not sid or sid != user.session:
+            raise AuthError(401, "qualified engine delegation required")
+    # DA also sends a runtime routing key. Only the prefix of the signed engine sid can stand for it.
+    tenant = headers.get("x-tenant-id", user.tenant)
+    runtime = user.engine_binding and sid == user.session and tenant and user.session.startswith(tenant + ":")
+    invalid_tenant = tenant == "__none__" or (tenant != user.tenant and not runtime)
+    if invalid_tenant or headers.get("x-group-id", user.tenant) != user.tenant:
+        raise AuthError(403, "conflicting enterprise context")
+    if headers.get(current.authz.settings.user_token_header.lower()) is not None:
+        raise AuthError(401, "enterprise calls require a single delegated identity")
+    await current.authz.enterprise_post("session", principal)
+    if with_allowlist:
+        allowed = await current.authz.list_ids(principal, META)
+        principal = replace(principal, kb_allowlist=tuple(sorted(allowed or ())), restricted=True)
+    return principal
+
+
 async def resolve(headers: Mapping[str, str], *, with_allowlist: bool = True) -> Principal:
     """Service key, then the user the call is made for; a user narrows capabilities and knowledge bases."""
     current = state()
     principal = current.keys.authenticate(extract_token(headers))
+    if current.authz.settings.enterprise:
+        if not current.trust.enabled or current.trust.verifier is None:
+            raise AuthError(401, "enterprise delegation verification required")
+        token = headers.get(DELEGATION_HEADER)
+        user = await current.trust.verifier.verify(token, enterprise=True) if token else None
+        return await _enterprise_principal(current, principal, headers, user, with_allowlist)
     if current.authz.settings.authz_mode != "off":
         user_header = headers.get(current.authz.settings.user_token_header.lower())
         if user_header is not None:
@@ -209,14 +269,15 @@ def on_kb(capability: str):
 
 async def kb_of_document(doc_id: str) -> str:
     owners = state().owners
-    if doc_id in owners:
+    if not state().authz.settings.enterprise and doc_id in owners:
         return owners[doc_id]
     from . import ops
 
     doc = await ops.get_document(registry(), doc_id)
     if not doc or not doc.get("kb_id"):
         raise AuthError(404, "document not found")
-    owners.put(doc_id, str(doc["kb_id"]))
+    if not state().authz.settings.enterprise:
+        owners.put(doc_id, str(doc["kb_id"]))
     return str(doc["kb_id"])
 
 
@@ -234,11 +295,15 @@ def on_doc(capability: str):
     return dependency
 
 
+def _owner_key(kind: str, item_id: str) -> tuple:
+    return (*user_scope(), kind, item_id)
+
+
 def remember(kind: str, item_id: str, kb_id: str) -> None:
     """Chunk and upload ids carry no knowledge base: remember it from the answer that handed the id out."""
     if item_id and kb_id:
-        state().owners.put(f"{kind}:{item_id}", kb_id)
+        state().owners.put(_owner_key(kind, item_id), kb_id)
 
 
 def known_kb(kind: str, item_id: str) -> str | None:
-    return state().owners.get(f"{kind}:{item_id}")
+    return state().owners.get(_owner_key(kind, item_id))

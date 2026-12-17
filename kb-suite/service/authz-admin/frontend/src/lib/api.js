@@ -8,7 +8,7 @@ export class ApiError extends Error {
 }
 
 export async function apiFetch(path, options = {}) {
-  const { method = 'GET', body, params } = options;
+  const { method = 'GET', body, params, signal, bearer } = options;
   let url = path.startsWith('/api/') ? `.${path}` : path;
   if (params && typeof params === 'object') {
     const query = new URLSearchParams();
@@ -22,6 +22,7 @@ export async function apiFetch(path, options = {}) {
   }
 
   const headers = {};
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (method !== 'GET' && method !== 'HEAD') {
     headers['X-Admin-Request'] = '1';
   }
@@ -36,6 +37,8 @@ export async function apiFetch(path, options = {}) {
     headers,
     body: payload,
     credentials: 'same-origin',
+    ...(bearer && { mode: 'same-origin', redirect: 'error' }),
+    signal,
   });
 
   let data = null;

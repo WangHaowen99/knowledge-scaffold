@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,27 @@ def test_repository_shared_with_agent_group_only_when_switching(project, monkeyp
     assert agent_commits.install(root) is False  # 已经共享、没有要修的
     monkeypatch.setattr(agent_identity, "share_git_dir", lambda git_dir: 3)
     assert agent_commits.install(root) is True  # 修了几处也算改动
+
+
+def test_startup_installs_independent_projects_concurrently(project, monkeypatch):
+    manager, _, first = project
+    second = manager.project_root(manager.create_project("第二个合成项目", owner="employee_0001")["id"])
+    both_started = threading.Barrier(2, timeout=3)
+    visited = []
+
+    def install(root, *, stats=None):
+        visited.append(root.name)
+        both_started.wait()
+        if root == second:
+            raise OSError("合成安装错误")
+        if stats is not None:
+            stats["git_config"] = 0.01
+        return True
+
+    monkeypatch.setattr(agent_commits, "install", install)
+    report = agent_commits.install_all(manager)
+    assert set(visited) == {first.name, second.name}
+    assert [item["project_id"] for item in report["projects"]] == [second.name]
 
 
 def test_agent_commit_carries_source_trailers_and_drops_forged_ones(project):

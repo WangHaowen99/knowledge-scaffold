@@ -604,11 +604,14 @@ def begin(command: str, phase: str = 'start', knowledge: str | None = None) -> i
         lines.append(f'lock: {lock_line}')
     else:
         lines.append('lock: none')
-    missing = flow_state.missing_prereqs(_flow(), command, _compute_stage())
+    missing = flow_state.missing_prereqs(_flow(), command, _compute_stage(), Path('.'))
     lines.append(f'prereq: missing:{",".join(missing)}' if missing else 'prereq: ok')
     if missing:
         lines.append(f'stage: {_compute_stage()}')
-    if not hold or (missing and resumed is None):
+    goal_blocked = flow_state.goal_blocks_node(
+        _flow(), flow_state.command_node(_flow(), command), Path('.'))
+    cannot_start = bool(missing) and resumed is None
+    if not hold or goal_blocked or cannot_start:
         lines.append('phase: none')
     elif resumed is not None:
         lines.append(f'phase: {resumed}')
@@ -683,7 +686,7 @@ def _compute_stage() -> str:
 
 def check_prereq(command: str) -> int:
     """输出 ok 或 missing:{阶段},{阶段}"""
-    missing = flow_state.missing_prereqs(_flow(), command, _compute_stage())
+    missing = flow_state.missing_prereqs(_flow(), command, _compute_stage(), Path('.'))
     if missing:
         _output(f'missing:{",".join(missing)}')
         return 0

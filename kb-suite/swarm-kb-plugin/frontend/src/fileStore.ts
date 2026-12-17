@@ -68,15 +68,22 @@ async function readAll(docId: string, stop: { cancelled: boolean }, progress: { 
 
 type SaveWindow = Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> };
 
-export async function downloadOriginal(docId: string, name: string, size: number) {
+export async function downloadOriginal(docId: string, name: string, size: number, allowed: () => boolean) {
+  const check = () => {
+    if (!allowed()) throw new Error('文档或下载权限已变化，请刷新后重试');
+  };
+  check();
   if (size > 500 * 1024 ** 2) throw new Error('文件超过下载上限');
   const host = window as SaveWindow;
   const handle = await host.showSaveFilePicker?.({ suggestedName: name });
+  check();
   const output = await handle?.createWritable();
   const parts: Blob[] = [];
   try {
     for (const { offset, length } of rangeCalls(0, size)) {
+      check();
       const part = await call(docId, offset, length);
+      check();
       const bytes = decode(part.data);
       if (part.offset !== offset || bytes.length !== length || (part.total != null && part.total !== size)) {
         throw new Error('下载不完整，请刷新文档后重试');
@@ -84,6 +91,7 @@ export async function downloadOriginal(docId: string, name: string, size: number
       if (output) await output.write(bytes);
       else parts.push(new Blob([bytes]));
     }
+    check();
     if (output) await output.close();
     else {
       const link = document.createElement('a');

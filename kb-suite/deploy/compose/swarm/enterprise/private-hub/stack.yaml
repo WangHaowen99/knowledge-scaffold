@@ -1,0 +1,185 @@
+x-backend: &backend
+  image: ${HUB_BACKEND_IMAGE}
+  build:
+    context: ${HUB_SOURCE}
+    dockerfile: docker/Dockerfile.skillhub-backend
+
+x-database-files: &database-files
+  driver: local
+  driver_opts:
+    type: tmpfs
+    device: tmpfs
+    o: gid=999,mode=02770,size=1m,nosuid,nodev,noexec
+
+services:
+  hub-init:
+    <<: *backend
+    network_mode: none
+    user: '0:0'
+    entrypoint: [python, /adapter/initialize.py]
+    command: [prepare-builtin, --key, /signing/compose.key, --ciphertext, /bundle/compose.enc]
+    volumes:
+      - ./initialize.py:/adapter/initialize.py:ro
+      - ${HUB_SOURCE}/docker/compose_credentials.py:/adapter/compose_credentials.py:ro
+      - signing:/signing
+      - bundle:/bundle
+      - tls:/tls
+      - trust:/trust
+    healthcheck: {disable: true}
+  hub-credentials:
+    image: ${HUB_BACKEND_IMAGE}
+    network_mode: none
+    restart: unless-stopped
+    user: '1000:19991'
+    group_add: ['999']
+    read_only: true
+    cap_drop: [ALL]
+    depends_on:
+      hub-init: {condition: service_completed_successfully}
+    entrypoint: [python, /opt/skillhub/compose-credentials.py, publish, --key, /signing/compose.key, --ciphertext, /bundle/compose.enc]
+    volumes:
+      - signing:/signing:ro
+      - bundle:/bundle:ro
+      - db-root:/run/skillhub/mysql-root:nocopy
+      - db-app:/run/skillhub/mysql-app:nocopy
+      - object-auth:/run/skillhub/s3:nocopy
+    healthcheck:
+      test: [CMD, test, -f, /dev/shm/skillhub-credentials-ready]
+      interval: 3s
+      retries: 20
+  hub-mysql:
+    image: mysql:8.0
+    user: mysql:mysql
+    restart: unless-stopped
+    entrypoint: [/bin/bash, /usr/local/bin/skillhub-mysql-credentials.sh]
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci --innodb-buffer-pool-size=96M --max-connections=50 --performance-schema=OFF
+    environment:
+      MYSQL_DATABASE: openjiuwen_market
+      MYSQL_USER: skillhub
+      SKILLHUB_MYSQL_MODE: builtin
+    depends_on:
+      hub-credentials: {condition: service_healthy}
+    volumes:
+      - database:/var/lib/mysql
+      - ${HUB_SOURCE}/sql:/sql:ro
+      - ${HUB_SOURCE}/docker/mysql-init:/docker-entrypoint-initdb.d:ro
+      - ${HUB_SOURCE}/docker/mysql-credentials.sh:/usr/local/bin/skillhub-mysql-credentials.sh:ro
+      - db-root:/run/skillhub/mysql-root:ro,nocopy
+      - db-app:/run/skillhub/mysql-app:ro,nocopy
+    healthcheck:
+      test: [CMD, /bin/bash, /usr/local/bin/skillhub-mysql-credentials.sh, health]
+      interval: 5s
+      start_period: 45s
+      retries: 25
+  hub-redis:
+    image: redis:7
+    user: redis:redis
+    restart: unless-stopped
+    volumes: [cache:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 4s
+  hub-objects:
+    image: ${HUB_STORAGE_IMAGE:-chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f}
+    restart: unless-stopped
+    depends_on:
+      hub-credentials: {condition: service_healthy}
+    volumes:
+      - objects:/data
+      - object-auth:/run/skillhub/s3:ro,nocopy
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        export AWS_ACCESS_KEY_ID="$$(cat /run/skillhub/s3/access-key)"
+        export AWS_SECRET_ACCESS_KEY="$$(cat /run/skillhub/s3/secret-key)"
+        exec weed mini -dir=/data -ip=127.0.0.1 -ip.bind=0.0.0.0 -s3.port=8333 -bucket=enterprise-skills -volume.max=4 -admin.ui=false
+    healthcheck:
+      test: [CMD, wget, -qO-, 'http://127.0.0.1:9333/cluster/status']
+      interval: 5s
+      retries: 20
+  hub-backend:
+    image: ${HUB_BACKEND_IMAGE}
+    restart: unless-stopped
+    group_add: ['999', '19991']
+    command: [python, -m, uvicorn, combined:app, --app-dir, /adapter, --host, 0.0.0.0, --port, '8100']
+    depends_on:
+      hub-mysql: {condition: service_healthy}
+      hub-redis: {condition: service_healthy}
+      hub-objects: {condition: service_healthy}
+    volumes:
+      - ./combined.py:/adapter/combined.py:ro
+      - ./enterprise_market.py:/adapter/enterprise_market.py:ro
+      - db-app:/run/skillhub/mysql-app:ro,nocopy
+      - object-auth:/run/skillhub/s3:ro,nocopy
+    environment:
+      ENTERPRISE_MANAGER_ORIGIN: ${HUB_MANAGER_ORIGIN}
+      ENTERPRISE_MANAGER_URL: http://hub-edge:8000
+      DB_TYPE: mysql
+      DB_HOST: hub-mysql
+      DB_USER: skillhub
+      STORE_DB_NAME: openjiuwen_market
+      DB_PASSWORD_FILE: /run/skillhub/mysql-app/password
+      REDIS_HOST: hub-redis
+      MARKET_DEBUG: 'false'
+      MARKET_S3_ACCESS_KEY_FILE: /run/skillhub/s3/access-key
+      MARKET_S3_SECRET_KEY_FILE: /run/skillhub/s3/secret-key
+      MARKET_S3_ENDPOINT: http://hub-objects:8333
+      MARKET_S3_REGION: us-east-1
+      MARKET_S3_USE_SSL: 'false'
+      MARKET_BUCKET_NAME: enterprise-skills
+      MARKET_OAUTH_FRONTEND_ORIGIN: http://127.0.0.1:${HUB_PORT}
+      MARKET_GITHUB_OAUTH_ENABLED: 'false'
+      MARKET_GITCODE_OAUTH_ENABLED: 'false'
+      OPENBLAS_NUM_THREADS: '1'
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/api/health', timeout=3).read()"]
+      interval: 5s
+      start_period: 60s
+      retries: 24
+  hub-edge:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports: ['127.0.0.1:${HUB_PORT}:8080']
+    depends_on:
+      hub-backend: {condition: service_healthy}
+    networks:
+      default: {}
+      link:
+        aliases: [enterprise-market, skills.example.org]
+    volumes:
+      - ./edge.conf:/etc/nginx/conf.d/default.conf:ro
+      - tls:/tls:ro
+    healthcheck:
+      test: [CMD, wget, -qO-, 'http://127.0.0.1:8080/api/health']
+      interval: 5s
+      retries: 10
+  hub-frontend:
+    image: ${HUB_FRONTEND_IMAGE}
+    build:
+      context: ${HUB_SOURCE}
+      dockerfile: docker/Dockerfile.skillhub-frontend
+      target: compose
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: hub-edge
+      BACKEND_PORT: '8080'
+    depends_on:
+      hub-edge: {condition: service_healthy}
+networks:
+  link: {}
+volumes:
+  database: {}
+  cache: {}
+  objects: {}
+  signing: {}
+  bundle: {}
+  tls: {}
+  trust: {}
+  db-root: *database-files
+  db-app: *database-files
+  object-auth:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: gid=19991,mode=02770,size=1m,nosuid,nodev,noexec

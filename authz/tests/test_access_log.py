@@ -140,6 +140,7 @@ async def test_log_filter_pagination_and_access(api, endpoint, filters, conditio
     body = page.json()
     assert [entry["id"] for entry in body["items"]] == [2]
     sql, *args = pool.fetch.await_args.args
+    assert "SELECT *" not in sql and "tenant_id" not in sql
     assert all(condition in sql for condition in conditions)
     assert args == [*values, start, end, 2]
     page = await client.get(path, headers=ADMIN, params={**params, "cursor": body["next_cursor"]})

@@ -22,8 +22,9 @@ import sys
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
-import research_review  # noqa: E402
+import blueprint  # noqa: E402
 import report_items  # noqa: E402
+import research_review  # noqa: E402
 
 FLOW_FILE = Path(__file__).resolve().parent.parent / 'flow.yaml'
 
@@ -146,7 +147,8 @@ def evaluate(flow: dict, root: Path) -> dict:
             status = research_status()
             blocking = status in (research_review.PENDING, research_review.FAILED, research_review.UNVERIFIABLE)
             objects = value(spec['objects']) if spec.get('objects') else False
-            result = status != research_review.NONE and not (blocking and not objects)
+            result = (status != research_review.NONE and not (blocking and not objects)
+                      and not blueprint.goal_pending(root))
         else:
             result = False
         results[name] = result
@@ -277,11 +279,26 @@ def legacy_stage(flow: dict, root: Path, probes: dict | None = None) -> str:
     return stages[0]['name'] if stages else ''
 
 
-def missing_prereqs(flow: dict, command: str, stage: str) -> list:
+def missing_prereqs(flow: dict, command: str, stage: str, root: Path | None = None) -> list:
     """命令前置：每个要求的阶段都要已到达；返回没到达的阶段。"""
     spec = (flow.get('commands') or {}).get(command) or {}
+    if root is not None and goal_blocks_node(flow, spec.get('node'), root):
+        return ['目标冲突待用户确认']
     level = stage_level(flow, stage)
     return [req for req in _as_list(spec.get('requires')) if level < stage_level(flow, req)]
+
+
+def goal_blocks_node(flow: dict, node_id: str | None, root: Path) -> bool:
+    """研究之后的节点共享目标门禁，研究自身仍可补充资料与修正报告。"""
+    nodes = {node['id']: node for node in flow.get('nodes') or []}
+    seen = set()
+    anchor = (nodes.get(node_id) or {}).get('after')
+    while anchor in nodes and anchor not in seen:
+        if anchor in ('core.research', 'research'):
+            return blueprint.goal_pending(root)
+        seen.add(anchor)
+        anchor = nodes[anchor].get('after')
+    return False
 
 
 def command_node(flow: dict, command: str) -> str | None:

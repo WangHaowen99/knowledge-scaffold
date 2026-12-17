@@ -85,7 +85,7 @@ def hub_error_fields(data):
 
 
 def call(method, path, token='', body=None, upload=None, headers=None, download=None,
-         upload_name=None, checkpoint=None, timeout=None):
+         upload_name=None, checkpoint=None, timeout=None, response_limit=2 * 1024**2):
     """Bounded JSON responses; stream ZIP transfers without encoding them as JSON."""
     url = urllib.parse.urlsplit(os.environ.get('ONTO_HUB_URL', '').rstrip('/'))
     if url.scheme not in ('http', 'https') or not url.hostname or any((url.username, url.password)):
@@ -176,7 +176,8 @@ def call(method, path, token='', body=None, upload=None, headers=None, download=
             deadline_timer.daemon = True
             deadline_timer.start()
         check_deadline()
-        conn.putrequest(method, urllib.parse.quote(url.path.rstrip('/') + path, safe='/?=&'))
+        # Fixed metadata routes already encode query values; preserving '%' avoids encoding file paths twice.
+        conn.putrequest(method, urllib.parse.quote(url.path.rstrip('/') + path, safe='/?=&%'))
         for key, value in request_headers.items():
             conn.putheader(key, value)
         conn.endheaders()
@@ -210,7 +211,10 @@ def call(method, path, token='', body=None, upload=None, headers=None, download=
                         'delegation_revoked': '知识包发布授权已失效',
                         'delegation_target_mismatch': '知识包发布授权与目标不匹配',
                         'invalid_delegation': '知识包发布授权签名无效或已过期',
-                        'delegation_replayed': '知识包发布授权请求已被使用'}
+                        'delegation_replayed': '知识包发布授权请求已被使用',
+                        'invalid_query_credential': '查询凭证无效、已过期或已销毁',
+                        'query_credential_exists': '当前账号有效查询凭证已达上限（最多 3 个），到期或销毁后可重新生成',
+                        'query_credential_forbidden': '查询凭证只能用于知识包的三类查询'}
             error = WorkspaceError(messages.get(code, f'知识包 Hub 请求失败（{response.status}）'),
                                    response.status, code if code in messages else 'hub_error')
             error.hub_error = hub_error_fields(raw_error)
@@ -220,6 +224,7 @@ def call(method, path, token='', body=None, upload=None, headers=None, download=
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open('wb') as f:
                 total = 0
+                oversized = False
                 reader = getattr(response, 'read1', response.read)
                 while True:
                     check_deadline()
@@ -229,10 +234,15 @@ def call(method, path, token='', body=None, upload=None, headers=None, download=
                         break
                     total += len(chunk)
                     if total > int(os.environ.get('ONTO_HUB_MAX_DOWNLOAD_BYTES', 256 * 1024**2)):
-                        target.unlink(missing_ok=True)
-                        raise WorkspaceError('Hub 下载超过限制', 413)
+                        oversized = True
+                        break
                     f.write(chunk)
-            expected = response.getheader('X-Package-Digest') or response.getheader('X-Resource-Digest')
+            if oversized:
+                # Close the file before unlinking so the same 413 path works on Windows.
+                target.unlink(missing_ok=True)
+                raise WorkspaceError('Hub 下载超过限制', 413)
+            expected = (response.getheader('X-Package-Digest') or response.getheader('X-Resource-Digest')
+                        or response.getheader('X-File-Digest'))
             if not expected:
                 target.unlink(missing_ok=True)
                 raise WorkspaceError('Hub 下载缺少完整性摘要', 502)
@@ -240,8 +250,8 @@ def call(method, path, token='', body=None, upload=None, headers=None, download=
                 target.unlink(missing_ok=True)
                 raise WorkspaceError('Hub 下载完整性校验失败', 502)
             return target
-        data = read_bounded(response, 2 * 1024**2)
-        if len(data) > 2 * 1024**2:
+        data = read_bounded(response, response_limit)
+        if len(data) > response_limit:
             raise WorkspaceError('Hub 响应超过限制', 502)
         return json.loads(data)
     except (OSError, http.client.HTTPException, ValueError) as exc:
@@ -362,12 +372,13 @@ def resource_status(pid, manager=None):
 
 def retry_tasks(manager):
     from ..kernel.writepath.tx import recover_index_finalizations
-    from . import hub_packages
+    from . import hub_packages, hub_summary
     from .onto_mcp import change_jobs, package_publish
     recover_index_finalizations(manager)
     hub_packages.maintain(manager)
     package_publish.maintain(manager)
     change_jobs.maintain(manager)
+    hub_summary.notify()
 
 
 async def scheduler_loop(manager):

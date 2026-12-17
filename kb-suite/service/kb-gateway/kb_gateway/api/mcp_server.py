@@ -24,7 +24,7 @@ from ..auth import CAP_RETRIEVE, AuthError, Principal, default_scope, narrow, pa
 from ..authz import RETRIEVE, VIEW, AuthzNotFound, AuthzUnavailable, EndUserTokenRequired
 from ..deps import registry, resolve
 from ..registry import UpstreamError
-from ..request_context import operation
+from ..request_context import enterprise_request, operation, record_tool_failure
 
 _principal: contextvars.ContextVar[Principal | None] = contextvars.ContextVar("kbgw_mcp_principal", default=None)
 _authz_failure: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
@@ -61,8 +61,14 @@ def _within_budget(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitab
     @functools.wraps(tool)
     async def wrapper(*args, **kwargs) -> str:
         token = operation.set(f"mcp:{tool.__name__}")
+        entry = enterprise_request.get()
+        if entry:
+            entry.operation = operation.get()
         try:
             return await asyncio.wait_for(tool(*args, **kwargs), TOOL_BUDGET_S)
+        except (AuthError, UpstreamError) as exc:
+            record_tool_failure(exc.status)
+            raise
         except (AuthzNotFound, AuthzUnavailable, EndUserTokenRequired) as exc:
             failure = _authz_failure.get()
             if failure is not None:
@@ -74,6 +80,7 @@ def _within_budget(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitab
                     failure.append(404)
             raise
         except asyncio.TimeoutError:
+            record_tool_failure(504)
             return (
                 f"这次查询超过 {int(TOOL_BUDGET_S)} 秒没有完成，已停止，结果不完整。"
                 "可以缩小知识库范围或换更具体的查询再试；回答时要告诉用户这次没有查到。"
@@ -129,6 +136,7 @@ def _location(locators: list) -> str:
 def _error(exc: UpstreamError, scope: list[str] | None = None) -> str:
     """The tool result for a failed call: why it failed (by error code), and which knowledge bases it concerns."""
 
+    record_tool_failure(exc.status)
     if exc.code in notes.PATTERN_CODES:
         return f"查找条件无效：{exc.message}"
     named = _diagnostic_scope(scope or [])
@@ -200,6 +208,12 @@ async def list_knowledge_bases() -> str:
     items, unavailable = await ops.list_kbs(registry(), principal)
     if principal.scoped:
         items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
+    if registry().default.enterprise:
+        readable = []
+        for kb in items:
+            if not registry().route(kb["id"]).enterprise_da or "read" in kb["access"]["actions"]:
+                readable.append(kb)
+        items = readable
     groups: dict[str, list[dict]] = {}
     for kb in items:
         groups.setdefault(kb["backend"]["label"], []).append(kb)
@@ -357,7 +371,7 @@ async def list_documents(kb_id: str, limit: int = 50) -> str:
     _scope([kb_id])
     await ops.require_kb(registry(), _caller(), kb_id, VIEW)
     try:
-        docs = await ops.list_documents(registry(), kb_id, limit=max(1, min(int(limit), 200)))
+        docs = await ops.list_documents(registry(), kb_id, principal=_caller(), limit=max(1, min(int(limit), 200)))
     except UpstreamError as exc:
         return _error(exc, [kb_id])
     items = [
@@ -386,6 +400,7 @@ async def read_document(doc_id: str, offset: int = 0, limit: int = 10) -> str:
     except UpstreamError as exc:
         return _error(exc)
     if doc is None or (principal.scoped and doc.get("kb_id") not in principal.kb_allowlist):
+        record_tool_failure(404)
         return f"文档不存在或无权访问：{doc_id}"
     await ops.require_document(registry(), principal, doc_id, document=doc)
     offset = max(0, int(offset))
@@ -488,6 +503,7 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
     await ops.require_end_user(principal, registry().route(doc_id), VIEW)
     doc = await ops.get_document(registry(), doc_id)
     if doc is None or (principal.scoped and doc.get("kb_id") not in principal.kb_allowlist):
+        record_tool_failure(404)
         return _plain(f"文档不存在或无权访问：{doc_id}")
     await ops.require_document(registry(), principal, doc_id, document=doc)
     try:
@@ -497,6 +513,11 @@ async def show_source(doc_id: str, chunk_seq: int | None = None, anchor_id: str 
             if registry().route(doc_id).has("evidence"):
                 await ops.require_document(registry(), principal, doc_id, RETRIEVE, document=doc)
             source = await _evidence_source(anchor_id)
+            if source and registry().route(doc_id).enterprise:
+                if source.get("doc_id") != doc_id or source.get("kb_id") != doc["kb_id"]:
+                    raise AuthzNotFound()
+                if registry().route(doc_id).enterprise_da and source.get("anchor_id", anchor_id) != anchor_id:
+                    raise AuthzNotFound()
         if source is None and chunk_seq is not None:
             source = await _chunk_source(doc, int(chunk_seq))
     except UpstreamError as exc:
@@ -552,16 +573,19 @@ class AuthenticatedMcpApp:
             await self.app(scope, receive, send)
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        entry = enterprise_request.get()
+        if entry:
+            entry.operation = "mcp:request"
         try:
             principal = await resolve(headers)
             principal.require(CAP_RETRIEVE)
             principal = narrow(principal, parse_scope_header(headers.get("x-kb-scope")))
-        except AuthError as exc:
-            body = json.dumps({"error": exc.message}).encode()
+        except (AuthError, AuthzUnavailable) as exc:
+            body = json.dumps({"error": str(exc)}).encode()
             await send(
                 {
                     "type": "http.response.start",
-                    "status": exc.status,
+                    "status": exc.status if isinstance(exc, AuthError) else 503,
                     "headers": [(b"content-type", b"application/json")],
                 }
             )

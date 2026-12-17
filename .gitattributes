@@ -6,3 +6,4 @@ modeling/onto-modeling/backend/app/kernel_guards/githooks/pre-commit text eol=lf
 modeling/onto-modeling/backend/app/kernel_guards/githooks/commit-msg text eol=lf
 Dockerfile text eol=lf
 **/Dockerfile text eol=lf
+/plugin-packages export-ignore

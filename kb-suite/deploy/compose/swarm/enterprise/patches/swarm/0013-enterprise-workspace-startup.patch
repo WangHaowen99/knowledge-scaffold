@@ -1,0 +1,478 @@
+--- a/jiuwenswarm/enterprise/tenant/tenant_agent_pool.py
++++ b/jiuwenswarm/enterprise/tenant/tenant_agent_pool.py
+@@ -323,8 +323,10 @@
+             )
+             # 企业版：懒建 workspace_{tenant_key} 并补种模板；个人版路径不变，无需播种
+             if is_enterprise():
++                from jiuwenswarm.server.runtime.session.history_io import run_history_io
++
+                 tenant_root = get_multi_tenant_user_workspace_dir(tenant_key)
+-                seed_tenant_agent_workspace(tenant_root)
++                await run_history_io(seed_tenant_agent_workspace, tenant_root)
+ 
+             manager = AgentManager()
+             await self._agent_wrappers.put(cache_key, manager)
+--- a/jiuwenswarm/enterprise/tenant/tenant_paths.py
++++ b/jiuwenswarm/enterprise/tenant/tenant_paths.py
+@@ -11,6 +11,7 @@
+ import logging
+ import shutil
+ from pathlib import Path
++from threading import Lock
+ 
+ from jiuwenswarm.enterprise.edition import is_enterprise
+ 
+@@ -89,6 +90,27 @@
+     return get_profile_data_dir()
+ 
+ 
++_template_lock = Lock()
++_template_settings: tuple[tuple, str, bool] | None = None
++
++
++def _workspace_defaults(config_path: Path) -> tuple[str, bool]:
++    from jiuwenswarm.common.utils import _resolve_preferred_language, _uses_jiuwen_memory
++
++    global _template_settings
++    with _template_lock:
++        try:
++            stat = config_path.stat()
++        except OSError:
++            return _resolve_preferred_language(config_path, None), _uses_jiuwen_memory(config_path)
++        stamp = (config_path, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
++        if _template_settings is None or _template_settings[0] != stamp:
++            language = _resolve_preferred_language(config_path, None)
++            use_memory = _uses_jiuwen_memory(config_path)
++            _template_settings = stamp, language, use_memory
++        return _template_settings[1], _template_settings[2]
++
++
+ def seed_tenant_agent_workspace(tenant_root: Path) -> None:
+     """为租户工作区补种 DeepAgent 标准模板文件（幂等，已存在一律跳过）。
+ 
+@@ -98,12 +120,7 @@
+     首次进入某租户请求时调用本函数补齐，使 write_memory/read_memory 等记忆工具
+     有完整的工作区骨架。
+     """
+-    from jiuwenswarm.common.utils import (
+-        _find_package_root,
+-        _resolve_preferred_language,
+-        _uses_jiuwen_memory,
+-        get_config_file,
+-    )
++    from jiuwenswarm.common.utils import _find_package_root, get_config_file
+ 
+ 
+     workspace = Path(tenant_root) / get_agent_workspace_relative_dir()
+@@ -124,7 +141,7 @@
+ 
+     config_path = get_config_file()
+     # Tenant-shared skeleton: use global yaml, not per-request user memo.
+-    resolved_lang = _resolve_preferred_language(config_path, None)
++    resolved_lang, use_memory = _workspace_defaults(config_path)
+     suffix = "_ZH" if resolved_lang == "zh" else "_EN"
+     # (模板内相对路径, 落盘相对路径)，多语言文件去掉 _ZH/_EN 后缀
+     entries: list[tuple[str, str]] = [
+@@ -133,7 +150,7 @@
+         (f"SOUL{suffix}.md", "SOUL.md"),
+         ("USER.md", "USER.md"),
+     ]
+-    if not _uses_jiuwen_memory(config_path):
++    if not use_memory:
+         entries.append((f"memory/MEMORY{suffix}.md", "memory/MEMORY.md"))
+     added: list[str] = []
+     for src_rel, dst_rel in entries:
+--- a/jiuwenswarm/server/runtime/agent_manager.py
++++ b/jiuwenswarm/server/runtime/agent_manager.py
+@@ -743,7 +743,12 @@
+             sub_mode_key or None,
+             project_dir or None,
+         )
+-        agent = agent_class()
++        from jiuwenswarm.enterprise import is_enterprise
++
++        if is_enterprise() and hasattr(agent_class, "create_for_enterprise"):
++            agent = await agent_class.create_for_enterprise()
++        else:
++            agent = agent_class()
+         agent.set_heartbeat_service(self._heartbeat_service)
+         setter = getattr(agent, "set_personal_context_runtime_enabled", None)
+         if callable(setter):
+--- a/jiuwenswarm/server/runtime/agent_adapter/interface.py
++++ b/jiuwenswarm/server/runtime/agent_adapter/interface.py
+@@ -21,6 +21,7 @@
+ import logging
+ import re
+ import time
++import weakref
+ from pathlib import Path
+ from typing import Any, AsyncIterator, Callable, Tuple
+ 
+@@ -1832,6 +1833,46 @@
+     return t(message_id, language=resolved_runtime_language(), **params)
+ 
+ 
++_SKILL_START_SLOTS: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
++    weakref.WeakValueDictionary()
++)
++
++
++_WORKSPACE_PREWARM: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task] = {}
++
++
++async def _prepare_workspace_skills(workspace: str) -> SkillManager:
++    loop = asyncio.get_running_loop()
++    slots = _SKILL_START_SLOTS.get(loop)
++    if slots is None:
++        slots = asyncio.Semaphore(2)
++        _SKILL_START_SLOTS[loop] = slots
++    async with slots:
++        return await _run_history_io(SkillManager, workspace_dir=workspace)
++
++
++def prewarm_workspace_skills() -> None:
++    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++    root = TenantContext.current_agent_workspace_root()
++    if root is None or not TenantContext.current_user_id() or (root / "skills").exists():
++        return
++    loop = asyncio.get_running_loop()
++    key = (loop, str(root))
++    if key in _WORKSPACE_PREWARM or len(_WORKSPACE_PREWARM) >= 32:
++        return
++
++    def finished(task: asyncio.Task) -> None:
++        if _WORKSPACE_PREWARM.get(key) is task:
++            _WORKSPACE_PREWARM.pop(key, None)
++        if not task.cancelled() and task.exception() is not None:
++            logger.warning("[AgentServer] workspace preparation failed: %s", type(task.exception()).__name__)
++
++    task = loop.create_task(_prepare_workspace_skills(str(root)))
++    _WORKSPACE_PREWARM[key] = task
++    task.add_done_callback(finished)
++
++
+ class JiuWenSwarm:
+     """JiuWenSwarm 统一门面.
+ 
+@@ -1857,7 +1898,20 @@
+             raise ValueError("process CLI run options require a single-Agent adapter")
+         await configure(max_turns=max_turns, host_tools=host_tools)
+ 
+-    def __init__(self) -> None:
++    @classmethod
++    async def create_for_enterprise(cls) -> JiuWenSwarm:
++        workspace = str(get_agent_workspace_dir())
++        pending = _WORKSPACE_PREWARM.pop((asyncio.get_running_loop(), workspace), None)
++        if pending is not None:
++            try:
++                manager = await asyncio.shield(pending)
++            except Exception:
++                manager = await _prepare_workspace_skills(workspace)
++        else:
++            manager = await _prepare_workspace_skills(workspace)
++        return cls(skill_manager=manager)
++
++    def __init__(self, *, skill_manager: SkillManager | None = None) -> None:
+         self._adapter: AgentAdapter | None = None
+         self._hook_services = None
+         self._control_input_executions: set[Any] = set()
+@@ -1866,7 +1920,9 @@
+         # the current state before its first rail synchronization.
+         self._personal_context_runtime_enabled: bool = False
+         self._sdk_name: str | None = None
+-        self._skill_manager = SkillManager(workspace_dir=str(get_agent_workspace_dir()))
++        self._skill_manager = (
++            skill_manager if skill_manager is not None else SkillManager(workspace_dir=str(get_agent_workspace_dir()))
++        )
+         self._management_requests = None
+         self._connector_source_manager = self._build_connector_source_manager()
+         self._session_manager = SessionManager()
+--- a/jiuwenswarm/server/runtime/skill/skill_prebuilt.py
++++ b/jiuwenswarm/server/runtime/skill/skill_prebuilt.py
+@@ -14,6 +14,7 @@
+ from typing import Any
+ 
+ from jiuwenswarm.enterprise import is_enterprise
++from jiuwenswarm.server.runtime.session.history_io import run_history_io
+ from jiuwenswarm.server.runtime.skill.skill_manager import (
+     SkillManager,
+     SkillNameConflictError,
+@@ -370,7 +371,7 @@
+         await self._remove_prebuilt_not_in_template(
+             installed_skills_map, kept_prebuilt_names, result
+         )
+-        result.enabled_skill_dirs = self._manager.list_enabled_skill_names()
++        result.enabled_skill_dirs = await run_history_io(self._manager.list_enabled_skill_names)
+         result.prebuilt_skill_dirs = [
+             name
+             for name, row in installed_skills_map.items()
+@@ -383,7 +384,7 @@
+         lock = await _skills_dir_sync_lock_for(self._skills_dir)
+         async with lock:
+             result = SkillPrebuiltSyncResult()
+-            result.enabled_skill_dirs = self._manager.list_enabled_skill_names()
++            result.enabled_skill_dirs = await run_history_io(self._manager.list_enabled_skill_names)
+             return result
+ 
+     async def _fetch_installed_skills_map(
+--- a/jiuwenswarm/server/runtime/skill/skill_manager.py
++++ b/jiuwenswarm/server/runtime/skill/skill_manager.py
+@@ -11064,7 +11064,7 @@
+         changed = False
+ 
+         for child in self._skills_dir.iterdir():
+-            if not _is_dir_long(child) or child.name.startswith("_"):
++            if child.name in registered or child.name.startswith("_") or not _is_dir_long(child):
+                 continue
+             md = self._try_find_skill_file(child)
+             if md is None:
+@@ -11073,7 +11073,7 @@
+             if not isinstance(meta, dict):
+                 continue
+             name = child.name
+-            if not name or name in registered:
++            if not name:
+                 continue
+             # 排除内置技能（用户目录下与 builtin 目录同名的文件夹），避免改变其来源/行为。
+             if builtin_exists and _is_dir_long(builtin_dir / child.name):
+@@ -14078,9 +14078,22 @@
+         """Return enabled, disk-backed skill names for the current workspace."""
+         names: list[str] = []
+         seen: set[str] = set()
+-        for skill in self._scan_local_skills():
+-            name = str(skill.get("name") or "").strip()
+-            if not name or name in seen or skill.get("enabled") is False:
++        if not _exists_long(self._skills_dir):
++            return names
++        for child in self._skills_dir.iterdir():
++            if child.name.startswith("_") or not _is_dir_long(child):
++                continue
++            md = self._try_find_skill_file(child)
++            if md is None or detect_skill_type(child) == SKILL_TYPE_SKILLPACK:
++                skill = self._scan_one_skill_dir(child)
++                if skill is None or skill.get("enabled") is False:
++                    continue
++                name = str(skill.get("name") or "").strip()
++            else:
++                if self._read_skill_metadata(md) is None or not self.get_skill_enabled(child.name):
++                    continue
++                name = child.name.strip()
++            if not name or name in seen:
+                 continue
+             seen.add(name)
+             names.append(name)
+@@ -14202,7 +14215,7 @@
+             return None
+ 
+     @_state_transactional
+-    def _install_builtin_skill_sync(self, name: str) -> dict[str, Any]:
++    def _install_builtin_skill_sync(self, name: str, *, refresh_index: bool = True) -> dict[str, Any]:
+         """将包内置技能复制到当前 workspace，并写入 builtin 安装账本。"""
+         builtin_dir = get_builtin_skills_dir()
+         if not _exists_long(builtin_dir):
+@@ -14250,7 +14263,8 @@
+                 record.setdefault("marketplace", "builtin")
+                 break
+         self._save_state()
+-        self._refresh_agent_data_indexes()
++        if refresh_index:
++            self._refresh_agent_data_indexes()
+         return {"success": True}
+ 
+     @_state_transactional
+@@ -14276,23 +14290,28 @@
+             for record in self.list_skill_installations()
+             if isinstance(record, dict) and str(record.get("name") or "").strip()
+         }
+-        for name in sorted(_ENTERPRISE_BUILTIN_AUTO_INSTALL):
+-            if name in claimed_names:
+-                continue
+-            # 源可能在扁平目录，也可能在 workswarm-builtin/capabilities。
+-            if self._resolve_builtin_skill_source_dir(name) is None:
+-                continue
+-            dest = _safe_child_path(self._skills_dir, name, "skill")
+-            if _is_dir_long(dest):
+-                # 目录已被其它来源或手工拷贝占用，不覆盖。
+-                continue
+-            result = self._install_builtin_skill_sync(name)
+-            if not result.get("success"):
+-                logger.warning(
+-                    "[SkillManager] 企业版白名单内置安装跳过: name=%s detail=%s",
+-                    name,
+-                    result.get("detail"),
+-                )
++        changed = False
++        try:
++            for name in sorted(_ENTERPRISE_BUILTIN_AUTO_INSTALL):
++                if name in claimed_names:
++                    continue
++                if self._resolve_builtin_skill_source_dir(name) is None:
++                    continue
++                dest = _safe_child_path(self._skills_dir, name, "skill")
++                if _is_dir_long(dest):
++                    continue
++                result = self._install_builtin_skill_sync(name, refresh_index=False)
++                if result.get("success"):
++                    changed = True
++                else:
++                    logger.warning(
++                        "[SkillManager] 企业版白名单内置安装跳过: name=%s detail=%s",
++                        name,
++                        result.get("detail"),
++                    )
++        finally:
++            if changed:
++                self._refresh_agent_data_indexes()
+ 
+     @_state_transactional
+     def _remove_enterprise_builtin_skills(
+--- a/jiuwenswarm/server/worker/execution_requests.py
++++ b/jiuwenswarm/server/worker/execution_requests.py
+@@ -3333,6 +3333,13 @@
+                 operation,
+                 result.session_id,
+             )
++            if is_enterprise() and channel_id == "web" and params.get("mode", "agent") == "agent":
++                try:
++                    from jiuwenswarm.server.runtime.agent_adapter.interface import prewarm_workspace_skills
++
++                    prewarm_workspace_skills()
++                except Exception as exc:
++                    logger.warning("[AgentServer] workspace prewarm skipped: %s", type(exc).__name__)
+         except SessionProvisionError as error:
+             logger.warning("[AgentServer] %s rejected: %s", operation, error)
+             await abort_prepared(error)
+--- /dev/null
++++ b/tests/unit_tests/agentserver/test_enterprise_startup_io.py
+@@ -0,0 +1,130 @@
++import asyncio
++import threading
++from concurrent.futures import ThreadPoolExecutor
++from contextvars import ContextVar
++
++import pytest
++
++from jiuwenswarm.enterprise.tenant import tenant_paths
++from jiuwenswarm.server.runtime.agent_adapter import interface
++from jiuwenswarm.server.runtime.skill import skill_manager
++
++
++def test_workspace_defaults_refresh_after_config_replacement(tmp_path):
++    config = tmp_path / 'settings.yaml'
++    config.write_text('preferred_language: en\nmemory: {builtin: {provider: jiuwen}}\n')
++    with ThreadPoolExecutor(max_workers=4) as pool:
++        results = list(pool.map(tenant_paths._workspace_defaults, [config] * 12))
++    assert results == [('en', True)] * 12
++    replacement = tmp_path / 'next.yaml'
++    replacement.write_text('preferred_language: zh\n')
++    replacement.replace(config)
++    assert tenant_paths._workspace_defaults(config) == ('zh', False)
++
++
++@pytest.mark.asyncio
++async def test_enterprise_construction_keeps_loop_and_user_context(monkeypatch):
++    owner = ContextVar('owner')
++    loop = asyncio.get_running_loop()
++    main_thread = threading.get_ident()
++    entered = asyncio.Event()
++    release = threading.Event()
++
++    def create_manager(*, workspace_dir):
++        assert threading.get_ident() != main_thread
++        loop.call_soon_threadsafe(entered.set)
++        assert release.wait(timeout=5)
++        return (owner.get(), workspace_dir)
++
++    class Agent(interface.JiuWenSwarm):
++        def __init__(self, *, skill_manager):
++            assert threading.get_ident() == main_thread
++            self.manager = skill_manager
++
++    async def create(name):
++        owner.set(name)
++        return (await Agent.create_for_enterprise()).manager
++
++    monkeypatch.setattr(interface, 'SkillManager', create_manager)
++    monkeypatch.setattr(interface, 'get_agent_workspace_dir', owner.get)
++    tasks = [asyncio.create_task(create(name)) for name in ('first', 'second')]
++    try:
++        await asyncio.wait_for(entered.wait(), timeout=3)
++    finally:
++        release.set()
++    assert await asyncio.gather(*tasks) == [('first', 'first'), ('second', 'second')]
++
++
++def test_batch_install_preserves_user_skills_and_builds_one_index(tmp_path, monkeypatch):
++    builtin = tmp_path / 'builtins'
++    workspace = tmp_path / 'workspace'
++    names = {'alpha', 'beta', 'gamma'}
++    for name in names:
++        folder = builtin / name
++        folder.mkdir(parents=True)
++        (folder / 'SKILL.md').write_text(f'---\nname: {name}\ndescription: synthetic\n---\n')
++    monkeypatch.setattr(skill_manager, 'is_enterprise', lambda: True)
++    monkeypatch.setattr(skill_manager, 'get_builtin_skills_dir', lambda: builtin)
++    monkeypatch.setattr(skill_manager, '_ENTERPRISE_BUILTIN_AUTO_INSTALL', names)
++    updates = []
++    monkeypatch.setattr(skill_manager.SkillManager, '_refresh_agent_data_indexes',
++                        lambda instance: updates.append(set(instance.list_enabled_skill_names())))
++    manager = skill_manager.SkillManager(workspace_dir=str(workspace))
++    assert updates == [names]
++    manager.set_skill_enabled('beta', False)
++    manager._sync_enterprise_builtin_skills()
++    assert updates == [names]
++    assert set(manager.list_enabled_skill_names()) == {'alpha', 'gamma'}
++    assert set(manager.list_enabled_skill_names()) == {
++        item['name'] for item in manager._scan_local_skills() if item['enabled']
++    }
++
++
++@pytest.mark.asyncio
++async def test_prewarm_is_bounded_and_deduplicates_per_workspace(tmp_path, monkeypatch):
++    from jiuwenswarm.enterprise.tenant.tenant_context import TenantContext
++
++    entered = asyncio.Event()
++    release = threading.Event()
++    loop = asyncio.get_running_loop()
++    calls = []
++
++    def initialize(*, workspace_dir):
++        calls.append(workspace_dir)
++        if len(calls) == 2:
++            loop.call_soon_threadsafe(entered.set)
++        assert release.wait(timeout=5)
++
++    monkeypatch.setattr(interface, 'SkillManager', initialize)
++    monkeypatch.setattr(TenantContext, 'current_user_id', lambda: 'synthetic')
++    roots = [tmp_path / str(index) for index in range(5)]
++    for root in roots:
++        monkeypatch.setattr(TenantContext, 'current_agent_workspace_root', lambda path=root: path)
++        interface.prewarm_workspace_skills()
++        interface.prewarm_workspace_skills()
++    tasks = tuple(interface._WORKSPACE_PREWARM.values())
++    try:
++        await asyncio.wait_for(entered.wait(), timeout=3)
++        assert len(calls) == 2
++    finally:
++        release.set()
++        await asyncio.gather(*tasks)
++    assert sorted(calls) == sorted(map(str, roots))
++    assert not interface._WORKSPACE_PREWARM
++
++
++@pytest.mark.asyncio
++async def test_one_agent_claims_prepared_manager(monkeypatch):
++    loop = asyncio.get_running_loop()
++    manager = object()
++    pending = loop.create_future()
++    pending.set_result(manager)
++    monkeypatch.setattr(interface, 'get_agent_workspace_dir', lambda: 'workspace_demo')
++    monkeypatch.setitem(interface._WORKSPACE_PREWARM, (loop, 'workspace_demo'), pending)
++
++    class Agent(interface.JiuWenSwarm):
++        def __init__(self, *, skill_manager):
++            self.manager = skill_manager
++
++    assert (await Agent.create_for_enterprise()).manager is manager
++    assert (loop, 'workspace_demo') not in interface._WORKSPACE_PREWARM

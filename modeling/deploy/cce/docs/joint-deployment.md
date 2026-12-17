@@ -1,6 +1,6 @@
 # Consumer 与 Modeling 联合部署和升级指导
 
-本文说明如何把独立 Auth、Consumer 和 Modeling 的 CCE 离线包放在同一套联合配置下。配置 `auth` 时，联合入口负责三方首装，以及 Auth 所有权迁移和三方联合升级；不配置 `auth` 时保留原 Consumer → Modeling 流程。以下路径以部署机上的一个包外目录 `cce-joint-customer/` 为例；构建机与部署机不同时，先将交付包传到部署机。
+本文说明如何把独立 Auth、Consumer 和 Modeling 的 CCE 离线包放在同一套联合配置下。配置 `auth` 时，联合入口负责 Auth → Consumer → Modeling 首装及三方升级。省略 `auth` 时保留 Consumer → Modeling 两方首装与升级路径：可用于内置 Auth 的旧 Consumer 包，或 Auth 已由其他入口独立安装的 external Consumer 包；联合入口在此路径不管理独立 Auth。联合升级使用 `--scope all`；已有独立 Auth 的环境还可使用 `--scope auth|consumer|modeling` 单独升级。以下路径以部署机上的一个包外目录 `cce-joint-customer/` 为例；构建机与部署机不同时，先将交付包传到部署机。
 
 联合入口不读取 Consumer 源码；配置 `auth` 时从独立 Auth 包执行包内 `auth-cce.py`，并从集群核对 Auth owner、Service UID 和目标镜像。
 
@@ -10,7 +10,7 @@
 
 ```yaml
 auth:
-  package: ./onto-auth-example-amd64.tar.gz
+  package: ./onto-auth-example-linux-amd64.tar.gz
   releaseName: auth
   namespace: onto-consumer
   values: ./auth-values.yaml
@@ -19,7 +19,7 @@ auth:
 
 `auth-values.yaml` 从 Auth 包的 `cce/auth-values.example.yaml` 复制到包外。新环境先确定独立 Auth 的 issuer/audience、Auth 专用空 PVC、管理员凭据与初始密码 Secret、拉取 Secret，再让 Consumer 和 Modeling 分别按 Auth 的实际身份与 Service 配置客户端引用。旧环境迁移时以原 Auth 实际签发身份和迁移后独立 Auth 保留的 Service 为准；Service 名称沿用原 `<旧 Consumer releaseName>-auth`。新装 Service 名称为 `<Auth releaseName>-auth`。当前联合部署要求 Auth 与 Consumer 位于同一 namespace，Auth Service 端口为 `5056`，客户端协议为 `auth-v1`。镜像先上传到目标仓库，再把实际 manifest digest 填入 `auth.image`。
 
-三方首次安装运行原联合 `install` 命令即可。入口先校验三份包及配置，调用 Auth 包内首装工具，确认独立 release 与 Service 就绪后，安装并验证 Consumer，最后安装 Modeling。三方升级运行原联合 `upgrade --scope both` 命令：若旧 Auth 仍归 Consumer 管理，联合入口先调用 Auth 包内 `migrate` 转移所有权并核对原 Service UID；随后预检两侧业务，升级 Auth 镜像，再升级 Consumer、Modeling。已有独立 Auth 时跳过所有权迁移；Auth 目标镜像与当前已记录镜像相同时跳过镜像升级。
+三方首次安装运行原联合 `install` 命令即可。入口先校验三份包及配置，调用 Auth 包内首装工具，确认独立 release 与 Service 就绪后，安装并验证 Consumer，最后安装 Modeling。三方升级运行 `upgrade --scope all` 命令：若旧 Auth 仍归 Consumer 管理，联合入口先调用 Auth 包内 `migrate` 转移所有权并核对原 Service UID；随后预检两侧业务，升级 Auth 镜像，再升级 Consumer、Modeling。已有独立 Auth 时跳过所有权迁移；Auth 目标镜像与当前已记录镜像相同时跳过镜像升级。省略 `auth` 的两方配置使用同一命令，联合入口只调用 Consumer 和 Modeling 两个 release 的升级工具；内置 Auth 是否随 Consumer 更新由 Consumer 发布包决定。
 
 Auth 使用自己的 Helm release 和升级状态；联合操作日志记录迁移与每一侧的完成阶段。Auth 迁移中断时，检查集群记录后使用原联合操作 ID 追加 `--resume`，联合入口将布尔 `--resume` 传给 Auth 迁移工具继续迁移。Auth 镜像升级中断时，先检查 Auth owner、快照与探针状态，并按 Auth 工具的恢复语义处理；联合入口不会盲目重试或替 Auth 恢复账号快照。迁移保留原 Service 名称和 UID，联合入口会核对 Consumer 留存的所有权记录。
 
@@ -30,7 +30,7 @@ Auth 使用自己的 Helm release 和升级状态；联合操作日志记录迁�
 | 最终文件 | 从哪里获取 | 如何处理 |
 | --- | --- | --- |
 | `consumer-cce-<版本>-<架构>.tar.gz` | Consumer CCE 构建命令的输出，或发布方交付的成品包 | 按实际所在路径复制到部署目录；不修改 |
-| `onto-auth-<版本>-<架构>.tar.gz` | 独立 Auth 构建命令的输出，或发布方交付的成品包 | 三方编排时必需；填入联合配置的 `auth.package` |
+| `onto-auth-<版本>-linux-<架构>.tar.gz` | 独立 Auth 构建命令的输出，或发布方交付的成品包 | 三方编排时必需；填入联合配置的 `auth.package` |
 | `modeling-cce-<版本>-<架构>.tar.gz` | Modeling CCE 构建命令的输出，或发布方交付的成品包 | 按实际所在路径复制到部署目录；不修改 |
 | `auth-values.yaml` | **Auth 解压包** `cce/auth-values.example.yaml` | 三方编排时复制到包外，填写 Auth 专用 PVC、Secret 与身份 |
 | `consumer-values.yaml` | **Consumer 解压包** `deploy/values.example.yaml` | 复制到包外，填写 Consumer 环境资源 |
@@ -72,13 +72,13 @@ cd "$MODELING_REPO_DIR"
 bash modeling/deploy/cce/build-offline.sh "$MODELING_VERSION" "$ARCH"
 ```
 
-未指定输出路径时，脚本分别产出 `$CONSUMER_REPO_DIR/consumer/dist/cce/consumer-cce-<CONSUMER_VERSION>-<ARCH>.tar.gz`、`$CONSUMER_REPO_DIR/consumer/dist/onto-auth-<AUTH_VERSION>-<ARCH>.tar.gz` 和 `$MODELING_REPO_DIR/modeling/dist/modeling-cce-<MODELING_VERSION>-<ARCH>.tar.gz`。Consumer 和 Auth 可用 `--output-dir`、Modeling 可用第三个位置参数修改输出位置；以构建命令实际打印的包路径为准。三份包的架构必须一致。
+脚本分别产出 `$CONSUMER_REPO_DIR/consumer/dist/cce/consumer-cce-<CONSUMER_VERSION>-<ARCH>.tar.gz`、`$CONSUMER_REPO_DIR/consumer/dist/onto-auth-<AUTH_VERSION>-linux-<ARCH>.tar.gz` 和 `$MODELING_REPO_DIR/modeling/dist/modeling-cce-<MODELING_VERSION>-<ARCH>.tar.gz`。Consumer 可用 `--output-dir`、Modeling 可用第三个位置参数修改输出位置；Auth 构建脚本当前固定输出到 `consumer/dist/`。以构建命令实际打印的包路径为准。三份包的架构必须一致。
 
 在部署机将包的**实际路径**填入以下变量，再复制到包外目录。如果构建机不同，先把成品包传到部署机，变量填写传入后的路径；两方部署可跳过 Auth 包：
 
 ```bash
 export CONSUMER_PACKAGE_SOURCE="/path/to/consumer-cce-${CONSUMER_VERSION}-${ARCH}.tar.gz"
-export AUTH_PACKAGE_SOURCE="/path/to/onto-auth-${AUTH_VERSION}-${ARCH}.tar.gz"
+export AUTH_PACKAGE_SOURCE="/path/to/onto-auth-${AUTH_VERSION}-linux-${ARCH}.tar.gz"
 export MODELING_PACKAGE_SOURCE="/path/to/modeling-cce-${MODELING_VERSION}-${ARCH}.tar.gz"
 mkdir -p "$JOINT_DIR"
 cp "$CONSUMER_PACKAGE_SOURCE" "$JOINT_DIR/"
@@ -90,8 +90,8 @@ cp "$MODELING_PACKAGE_SOURCE" "$JOINT_DIR/"
 
 ```text
 cce-joint-customer/
-├── onto-auth-<版本>-<架构>.tar.gz      # 三方编排时提供
-├── onto-auth-<版本>-<架构>/             # 解压的 Auth 包；复制 values 模板和上传镜像时使用
+├── onto-auth-<版本>-linux-<架构>.tar.gz # 三方编排时提供
+├── onto-auth/                            # 解压的 Auth 包；复制 values 模板和上传镜像时使用
 ├── consumer-cce-<版本>-<架构>.tar.gz
 ├── consumer-cce-<版本>-<架构>/       # 解压的 Consumer 包
 ├── modeling-cce-<版本>-<架构>.tar.gz
@@ -111,11 +111,11 @@ cce-joint-customer/
 ```bash
 cd "$JOINT_DIR"
 tar -xzf "consumer-cce-${CONSUMER_VERSION}-${ARCH}.tar.gz"
-if [ -n "${AUTH_PACKAGE_SOURCE:-}" ]; then tar -xzf "onto-auth-${AUTH_VERSION}-${ARCH}.tar.gz"; fi
+if [ -n "${AUTH_PACKAGE_SOURCE:-}" ]; then tar -xzf "onto-auth-${AUTH_VERSION}-linux-${ARCH}.tar.gz"; fi
 tar -xzf "modeling-cce-${MODELING_VERSION}-${ARCH}.tar.gz"
 (cd "consumer-cce-${CONSUMER_VERSION}-${ARCH}" && sha256sum -c checksums.sha256)
 (cd "modeling-cce-${MODELING_VERSION}-${ARCH}" && sha256sum -c checksums.sha256)
-if [ -n "${AUTH_PACKAGE_SOURCE:-}" ]; then cp -n "onto-auth-${AUTH_VERSION}-${ARCH}/cce/auth-values.example.yaml" auth-values.yaml; fi
+if [ -n "${AUTH_PACKAGE_SOURCE:-}" ]; then cp -n "onto-auth/cce/auth-values.example.yaml" auth-values.yaml; fi
 ```
 
 校验失败时停止。Auth 包的文件清单和 SHA256 由联合入口在执行时验证。后续复制模板的命令在 `JOINT_DIR` 中执行；仅执行联合入口时进入 Modeling 解压目录。升级时另行解压并校验新包，保留旧包和包外配置，不用旧模板覆盖已编辑文件。
@@ -361,7 +361,7 @@ global:
 三方部署先处理 Auth 包的 `images/auth-server.tar`：导入归档，推送到目标仓库，记录仓库返回的完整 `repository@sha256:<64位摘要>`，填入第 6 节 `deployment.customer.yaml` 的 `auth.image`。例如在可访问仓库的上传机执行：
 
 ```bash
-export AUTH_PACKAGE_DIR="$JOINT_DIR/onto-auth-${AUTH_VERSION}-${ARCH}"
+export AUTH_PACKAGE_DIR="$JOINT_DIR/onto-auth"
 docker load -i "$AUTH_PACKAGE_DIR/images/auth-server.tar"
 # 将 SOURCE_AUTH_IMAGE 填成 docker load 输出的原镜像名称与标签。
 export SOURCE_AUTH_IMAGE=<LOAD_OUTPUT_IMAGE_REF>
@@ -439,7 +439,7 @@ stateDir: ./customer-state
 compatibilityFile: ./compatibility-verified.yaml
 timeoutSeconds: 900
 auth:                         # 三方自动编排时填写；两方部署时省略
-  package: ./onto-auth-<版本>-<架构>.tar.gz
+  package: ./onto-auth-<版本>-linux-<架构>.tar.gz
   releaseName: <AUTH_RELEASE>
   namespace: <CONSUMER_NAMESPACE>
   values: ./auth-values.yaml
@@ -590,7 +590,7 @@ bash deploy/install-consumer-modeling.sh cce status \
 - 集群有唯一默认或唯一可用的 VolumeSnapshotClass，升级前已存在的三或五个 Modeling 数据文件系统有足够剩余空间；
 - Consumer 侧升级入口支持其自身的数据保留策略。
 
-按第 7.2 节准备并校验三份目标包，将 `deployment.customer.yaml` 中 `auth.package`、`consumer.package`、`modeling.package` 指向目标包；更新 `auth.image` 和两份业务镜像清单中的目标 digest，并核对三份 values。保留原 PVC 名称、Auth issuer/audience 和业务 Secret 引用；新增 Hub、评测或飞轮连接时，先核对 Consumer 源引用、Modeling 目标引用和开关，已在使用的令牌须沿用原值。按第 7.2 节生成旧、中间、新三个组合及升级记录。不要再次复制模板覆盖现有包外 YAML。
+三方升级按第 7.2 节准备并校验三份目标包，将 `deployment.customer.yaml` 中 `auth.package`、`consumer.package`、`modeling.package` 指向目标包；更新 `auth.image` 和两份业务镜像清单中的目标 digest，并核对三份 values。两方升级省略 `auth` 段，只准备 Consumer、Modeling 两份目标包；联合入口不调用独立 Auth 工具。保留原 PVC 名称、Auth issuer/audience 和业务 Secret 引用；新增 Hub、评测或飞轮连接时，先核对 Consumer 源引用、Modeling 目标引用和开关，已在使用的令牌须沿用原值。按第 7.2 节生成旧、中间、新三个组合及升级记录。不要再次复制模板覆盖现有包外 YAML。
 
 三方编排还需提供本次 Auth 包，在 `auth.package` 填入其 tar 路径，在 `auth.image` 填入目标镜像 digest。旧 Consumer 内置 Auth 环境须将 Consumer、Modeling 的 `externalAuth.serviceName` 都设为原 `<CONSUMER_RELEASE>-auth`，并保持原 namespace、issuer、audience、账号 PVC 与 Secret 引用；原 Consumer 已安装 values 中的 `upgradeBackup.authSnapshotClass` 须满足迁移快照要求。目标 Consumer 包必须声明 external 模式；第 7.2 节生成并确认的过渡组合须使用 `auth-v1`。联合入口自动识别旧 owner，执行快照、所有权迁移、迁移后预检，然后升级 Auth 镜像；已有独立 Auth 则从升级预检开始。Auth 镜像升级中断或回滚需先按 Auth 工具记录恢复，不自动继续两侧业务升级。
 
@@ -606,7 +606,7 @@ bash deploy/install-consumer-modeling.sh cce plan \
   --config "$JOINT_DIR/deployment.customer.yaml"
 
 bash deploy/install-consumer-modeling.sh cce upgrade \
-  --scope both \
+  --scope all \
   --config "$JOINT_DIR/deployment.customer.yaml" \
   --snapshot-retention 2 \
   --min-free-percent 15
@@ -637,6 +637,26 @@ bash deploy/install-consumer-modeling.sh cce upgrade \
 前两步用于检查目标包和集群基础条件，不会创建快照；`upgrade` 才开始自动备份。Modeling 安装器在成功后将本次快照组标记为 `successful`；只清理超出保留数量的新三业务完整快照组，旧 Core/Agent 快照组保留。升级结果的 `results.modeling.artifacts` 会列出自动生成的备份 JSON 路径；文件保存在 `stateDir`，权限为 `0600`。客户无需填写或创建该文件。
 
 自动快照发生在 Consumer 升级成功之后。如果快照创建失败，联合入口会停止在 Modeling 阶段，Consumer 已升级且不会被自动回滚；应保留快照、PVC、状态目录和旧镜像，检查实际工作负载状态后再恢复。快照就绪与备份记录生成不等于恢复演练，交付前仍应验证从快照恢复数据的能力。
+
+### 9.1 单组件升级
+
+三方配置且已有独立 Auth 时，可单独升级 Auth、Consumer 或 Modeling；省略 `auth` 的两方配置仍可单独升级 Consumer 或 Modeling。联合入口只解压选中组件的目标包，并调用该包自己的 CCE 升级工具；另一侧业务版本从已安装的 Helm release 读取。目标版本与另一侧已安装版本必须在 `compatibility-verified.yaml` 中形成唯一已验证组合，Auth 单升则要求当前组合使用 `auth-v1`。单升不使用联合 `transitionId`、联合升级 Journal 或联合 Lease；目标工具自行管理备份、锁与恢复。目标 `values` 的 Auth 身份、Service 引用和接口版本仍须与另一侧已安装配置一致。
+
+Consumer 和 Modeling 单升会把已校验的目标包保存在 `stateDir/single-upgrades/<operation-id>/`，供原操作恢复和后续核查；联合首装与联合升级还会把 Consumer 包保存在 `stateDir/joint-packages/<operation-id>/consumer/`，以保持 Consumer 安装状态中记录的包路径有效。因此状态目录需要容纳解压后的目标包，并在确认不再需要恢复前保留。Modeling 单升生成的有效 values 与镜像映射也会保留在状态目录，`--resume` 会核对它们与原操作一致。
+
+```bash
+bash deploy/install-consumer-modeling.sh cce upgrade --scope auth \
+  --config "$JOINT_DIR/deployment.customer.yaml"
+
+bash deploy/install-consumer-modeling.sh cce upgrade --scope consumer \
+  --config "$JOINT_DIR/deployment.customer.yaml"
+
+bash deploy/install-consumer-modeling.sh cce upgrade --scope modeling \
+  --config "$JOINT_DIR/deployment.customer.yaml" \
+  --snapshot-retention 2 --min-free-percent 15
+```
+
+`--scope auth` 要求配置 `auth` 且独立 Auth 已完成首装或所有权迁移；不会在单升时迁移旧内置 Auth。Auth 升级失败后先检查 Auth 工具记录，再以**原操作 ID**执行 `upgrade --scope auth --resume <operation-id>`，其含义是恢复升级前镜像，不是重试目标镜像。成功升级后要主动降级，则将 `auth.image` 改为旧 digest，发起新的 Auth 单升操作；此入口不恢复历史账号快照。Consumer 和 Modeling 的 `--resume` 交给各自安装器解释，须沿用原操作 ID、目标包及配置。Modeling 单升默认自动创建 PVC 快照，也可用 `--backup-record` 指定现有备份记录。
 
 ## 10. 联合卸载
 
@@ -689,14 +709,14 @@ bash deploy/install-consumer-modeling.sh cce uninstall \
 ```bash
 export ORIGINAL_OPERATION_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx  # 改为失败输出中的 operationId
 bash deploy/install-consumer-modeling.sh cce upgrade \
-  --scope both \
+  --scope all \
   --config "$JOINT_DIR/deployment.customer.yaml" \
   --resume "$ORIGINAL_OPERATION_ID" \
   --snapshot-retention 2 \
   --min-free-percent 15
 ```
 
-首次安装失败且确认可续跑时，将上面的 `upgrade --scope both` 改为 `install`，仍使用原 `--resume`。若返回“某侧 upgrade outcome is uncertain”，需先核对该侧实际 Helm revision 与 Journal，不能仅重复命令；Consumer 的独立恢复细节以其包内 `docs/upgrade-and-recovery.md` 为准。
+首次安装失败且确认可续跑时，将上面的 `upgrade --scope all` 改为 `install`，仍使用原 `--resume`。若返回“某侧 upgrade outcome is uncertain”，需先核对该侧实际 Helm revision 与 Journal，不能仅重复命令；Consumer 的独立恢复细节以其包内 `docs/upgrade-and-recovery.md` 为准。
 
 ## 12. 联合验收
 

@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -25,7 +27,7 @@ from urllib.parse import quote
 import jwt
 import requests
 
-from .auth import AuthUser, LoginResult, PasswordPolicyError
+from .auth import AuthUser, LoginResult, LoginRateLimited, PasswordPolicyError, login_client_headers
 from .diagnostics import auth_diagnostic_context, record_auth_failure
 
 # 连接 3s / 读取 10s：与注册 BFF 代理保持一致
@@ -81,6 +83,13 @@ class RemoteAuthBackend:
             {"grant_type": "password", "username": username, "password": password}
         )
         if response.status_code != 200:
+            if response.status_code == 429:
+                try:
+                    retry = max(1, min(86400, int(response.headers.get('Retry-After', '60'))))
+                except (TypeError, ValueError):
+                    retry = 60
+                record_auth_failure('token_request', 'rate_limited', upstream_status=429)
+                raise LoginRateLimited(retry)
             # 预置 server 对无效凭据返回 400 invalid_grant；401 同义处理
             if response.status_code in (400, 401):
                 return None
@@ -227,8 +236,14 @@ class RemoteAuthBackend:
 
     def _post_token(self, payload: Dict[str, Any]) -> requests.Response:
         try:
+            headers = login_client_headers() if payload.get('grant_type') == 'password' else {}
+            if headers and self._admin_token:
+                signature = hmac.new(self._admin_token.encode(), headers['X-Forwarded-For'].encode(),
+                                     hashlib.sha256).hexdigest()
+                headers['X-Client-IP-Signature'] = signature
             return self._session.post(
-                self._base_url + "/token", json=payload, timeout=_TIMEOUT
+                f"{self._base_url}/token", json=payload, timeout=_TIMEOUT,
+                **({'headers': headers} if headers else {}),
             )
         except requests.RequestException as exc:
             record_auth_failure("token_request", "request_failed", error=exc)

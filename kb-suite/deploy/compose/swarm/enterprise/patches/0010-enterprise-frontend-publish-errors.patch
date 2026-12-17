@@ -1,0 +1,59 @@
+diff --git a/jiuwenswarm/channels/web/frontend/src/components/AssetPublishDrawer/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/AssetPublishDrawer/index.tsx
+--- a/jiuwenswarm/channels/web/frontend/src/components/AssetPublishDrawer/index.tsx
++++ b/jiuwenswarm/channels/web/frontend/src/components/AssetPublishDrawer/index.tsx
+@@ -123,3 +123,4 @@
+     unconfirmed: '提交结果未确认',
+     observed: '这里只显示本地可确定的提交状态；远端发布状态请以 Hub 为准。',
++    invalidParameters: '发布请求参数无效，请重新打开发布面板。若问题仍存在，请联系管理员。',
+     requestFailed: '请求未完成，请重试或重新登录。',
+@@ -253,3 +254,4 @@
+     unconfirmed: 'Submission result unconfirmed',
+     observed: 'Only locally confirmed submission states are shown here; check the Hub for remote publication status.',
++    invalidParameters: 'Invalid publish request parameters. Reopen the publish panel. If the issue persists, contact your administrator.',
+     requestFailed: 'The request did not complete. Retry or sign in again.',
+@@ -693,5 +695,5 @@
+       footer={
+         <>
+-          {!review && !showResult && invalid && (
++          {!review && !showResult && state.description && invalid && (
+             <p className="asset-publish-footer-validation" data-testid="asset-publish-validation">
+               {text('invalid')}
+diff --git a/jiuwenswarm/channels/web/frontend/src/features/assetPublishErrors.ts b/jiuwenswarm/channels/web/frontend/src/features/assetPublishErrors.ts
+--- a/jiuwenswarm/channels/web/frontend/src/features/assetPublishErrors.ts
++++ b/jiuwenswarm/channels/web/frontend/src/features/assetPublishErrors.ts
+@@ -1,3 +1,4 @@
+ const SAFE_FAILURE_KEYS = {
++  INVALID_PARAMETERS: 'invalidParameters',
+   INVALID_PLUGIN_STRUCTURE: 'invalidPluginStructure',
+   PLUGIN_NOT_FOUND: 'pluginNotFound',
+diff --git a/jiuwenswarm/channels/web/frontend/tests/assetPublishDrawer.test.mjs b/jiuwenswarm/channels/web/frontend/tests/assetPublishDrawer.test.mjs
+--- a/jiuwenswarm/channels/web/frontend/tests/assetPublishDrawer.test.mjs
++++ b/jiuwenswarm/channels/web/frontend/tests/assetPublishDrawer.test.mjs
+@@ -1461,3 +1461,27 @@
+ });
+
++test('invalid publish parameters do not suggest signing in or editing an unloaded form', async () => {
++  const describe = assetPublishApi.describe;
++  const originalLanguage = i18next.language;
++  assetPublishApi.describe = async () => {
++    throw Object.assign(new Error('internal detail'), { code: 'INVALID_PARAMETERS' });
++  };
++  try {
++    for (const [language, expected] of [['zh', /发布请求参数无效/], ['en', /Invalid publish request parameters/]]) {
++      await act(async () => i18next.changeLanguage(language));
++      await act(async () => openAssetPublish({ kind: 'skill', local_id: 'example-skill' }));
++      await tick();
++      const message = find('asset-publish-error').textContent;
++      assert.match(message, expected);
++      assert.doesNotMatch(message, /internal detail|重新登录|sign in again/);
++      assert.equal(find('asset-publish-validation'), null);
++      assert.equal(find('asset-publish-prepare').disabled, true);
++      await act(async () => find('asset-publish-close').click());
++    }
++  } finally {
++    assetPublishApi.describe = describe;
++    await act(async () => i18next.changeLanguage(originalLanguage));
++  }
++});
++
+ test('refresh rechecks a temporarily unavailable description before enabling publish', async () => {

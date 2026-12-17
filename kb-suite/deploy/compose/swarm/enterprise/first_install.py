@@ -1,0 +1,157 @@
+"""Private first-install files for the built-in Compose bundle only."""
+
+import getpass
+import json
+import logging
+import os
+from pathlib import Path
+import secrets
+import sys
+from urllib.parse import urlsplit
+
+
+NATIVE = Path(__file__).resolve().parent / "native"
+RANDOM_FIELDS = {
+    "keys.env": ("KBS_PLUGIN_KEY", "KBS_MCP_KEY", "KBS_DA_KEY"),
+    "gateway.env": ("KBGW_WEKNORA_ADAPTER_KEY", "KBGW_DAP_ADAPTER_KEY", "KBGW_OJW_ADAPTER_KEY"),
+    "weknora.env": ("WEKNORA_DB_PASSWORD", "WEKNORA_REDIS_PASSWORD", "WEKNORA_AES_KEY",
+                    "WEKNORA_JWT_SECRET", "WEKNORA_ADMIN_PASSWORD"),
+    "da-platform.env": ("DAP_DB_PASSWORD",),
+    "enterprise/enterprise.env": ("DB_PASSWORD", "READER_PASSWORD", "ADMIN_PASSWORD", "USER_PASSWORD",
+                                  "OBS_ACCESS_KEY", "OBS_SECRET"),
+}
+
+
+def builtin(settings):
+    return not (settings / "enterprise-start.json").exists() and not (settings / "enterprise/deploy").exists()
+
+
+def values(path):
+    if not path.is_file():
+        return {}
+    result = {}
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and not key.lstrip().startswith("#"):
+            result[key.strip()] = value.strip().strip("'\"")
+    return result
+
+
+def private_write(path, text, *, append=False):
+    if path.is_symlink():
+        raise ValueError(f"Refusing to write a symbolic link: {path.name}")
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_EXCL)
+    with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8", newline="\n") as output:
+        path.chmod(0o600)
+        output.write(text)
+
+
+def add_values(path, additions):
+    if additions:
+        text = "".join(f"{key}={value}\n" for key, value in additions.items())
+        private_write(path, "\n" + text if path.exists() else text, append=True)
+
+
+MODEL_FIELDS = ("KBS_LLM_BASE_URL", "KBS_LLM_API_KEY")
+
+
+def _prompt_model_setting(name):
+    # Keep the prompt on stderr and on the same line as the user's input.
+    prompt = logging.Logger("enterprise.install.prompt", level=logging.INFO)
+    handler = logging.StreamHandler()
+    handler.terminator = ""
+    prompt.addHandler(handler)
+    prompt.info("WorkSwarm 首次部署，请输入 %s: ", name)
+    return (getpass.getpass("") if name.endswith("KEY") else input()).strip()
+
+
+def model_settings(settings):
+    path = settings / "secrets.env"
+    current = values(path)
+    additions = {}
+    for name in MODEL_FIELDS:
+        if current.get(name):
+            continue
+        value = os.getenv(name, "").strip()
+        if not value and sys.stdin.isatty():
+            value = _prompt_model_setting(name)
+        if not value:
+            raise ValueError(f"Set {name} in {path} or the environment, then run ./kbsuite.sh again")
+        if any(c in value for c in "\r\n'"):
+            raise ValueError(f"Unsupported format for {name}; set it in {path}")
+        additions[name] = f"'{value}'"
+        current[name] = value
+    for name in ("DA_MODEL_NAME", "LF_MODEL_NAME", "DA_KB_CHAT_MODEL", "DA_KB_EMBED_MODEL",
+                 "WEKNORA_CHAT_MODEL", "WEKNORA_EMBED_MODEL", "WEKNORA_EMBED_DIM"):
+        value = os.getenv(name, "").strip()
+        if value and not current.get(name):
+            if any(c in value for c in "\r\n'"):
+                raise ValueError(f"Unsupported format for {name}")
+            additions[name] = f"'{value}'"
+    url = urlsplit(current["KBS_LLM_BASE_URL"])
+    if url.scheme not in ("http", "https") or not url.hostname:
+        raise ValueError("KBS_LLM_BASE_URL must be an HTTP(S) model endpoint")
+    if not current.get("DA_ENGINE_SECRET"):
+        additions["DA_ENGINE_SECRET"] = secrets.token_hex(32)
+    add_values(path, additions)
+
+
+def prepare(settings):
+    directory = settings / "enterprise"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ready = directory / "prepared"
+    if ready.exists():
+        required = {**RANDOM_FIELDS, "secrets.env": (*MODEL_FIELDS, "DA_ENGINE_SECRET")}
+        if (directory / "weknora.ready").exists():
+            required["weknora.env"] += ("WEKNORA_API_KEY", "WEKNORA_EMBEDDING_MODEL_ID", "WEKNORA_CHAT_MODEL_ID")
+        for relative, fields in required.items():
+            current = values(settings / relative)
+            if any(not current.get(key) for key in fields):
+                raise ValueError(f"Incomplete {relative}. Restore the original configuration before starting.")
+        if not (directory / "s3.json").is_file():
+            raise ValueError("Restore enterprise/s3.json before starting")
+        return
+    if (directory / "projects.json").exists() or any(directory.glob("*.ready")):
+        raise ValueError("Incomplete installation. Restore the original enterprise configuration.")
+    model_settings(settings)
+    for relative, fields in RANDOM_FIELDS.items():
+        path = settings / relative
+        existing = values(path)
+        additions = {key: secrets.token_hex(16) for key in fields if not existing.get(key)}
+        for key in ("ADMIN_PASSWORD", "USER_PASSWORD", "WEKNORA_ADMIN_PASSWORD"):
+            if key in additions:
+                additions[key] = "Ws9!" + secrets.token_hex(12)
+        add_values(path, additions)
+    config = values(directory / "enterprise.env")
+    credential = {"accessKey": config["OBS_ACCESS_KEY"], "secretKey": config["OBS_SECRET"]}
+    account = {"name": "workswarm", "credentials": [credential], "actions": ["Admin", "Read", "Write", "List", "Tagging"]}
+    if not (directory / "s3.json").exists():
+        private_write(directory / "s3.json", json.dumps({"identities": [account]}))
+    private_write(ready, "1\n")
+
+
+def verify_installation(settings, platform, knowledge, volumes, *, claim=False):
+    """Only resume databases created using this configuration directory."""
+    directory = settings / "enterprise"
+    marker = directory / "projects.json"
+    names = [platform["name"], knowledge["name"]]
+    if names[0] == names[1]:
+        raise ValueError("KBS_ENTERPRISE_PROJECT and KBS_PROJECT must differ")
+    if not marker.exists():
+        managed = set()
+        for project in (platform, knowledge):
+            for key, volume in project["volumes"].items():
+                if key == "hub-trust" and volume.get("external"):
+                    continue
+                managed.add(volume["name"])
+        if managed.intersection(volumes) or any(directory.glob("*.ready")):
+            raise ValueError("Existing data found. Restore the matching KBS_SECRETS_DIR or use new project names.")
+        if claim:
+            private_write(marker, json.dumps(names))
+        return
+    if json.loads(marker.read_text(encoding="utf-8")) != names:
+        raise ValueError("Compose project names changed. Use the original names or a new KBS_SECRETS_DIR.")
+    for phase, project, volume in (("manager", platform, "postgres"), ("dap", knowledge, "dap-pg"),
+                                   ("weknora", knowledge, "weknora-pg")):
+        if (directory / (phase + ".ready")).exists() and project["volumes"][volume]["name"] not in volumes:
+            raise ValueError(f"Missing {phase} database volume. Restore it with its configuration before starting.")

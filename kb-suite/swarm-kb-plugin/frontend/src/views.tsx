@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import ImageInfo, { type ImageInfoData } from './ImageInfo';
 import Markdown from './Markdown';
-import type { ViewDecl } from './backend';
+import { useKbScope, type ViewDecl } from './backend';
+import { startPolling } from './polling';
 import { rpc } from './rpc';
 import { errorText } from './toast';
 import { Empty, Spinner } from './ui';
@@ -200,10 +201,12 @@ export function ViewPane({
 }) {
   const [state, setState] = useState<{ content: unknown } | { error: string } | null>(null);
   const key = 'doc_id' in target ? target.doc_id : target.kb_id;
+  const backend = useKbScope()?.kb.backend;
+  const aggregate = rpc.enterprise && 'kb_id' in target && backend?.id === 'dap';
   useEffect(() => {
     let alive = true;
     setState(null);
-    rpc
+    const load = () => rpc
       .call<{ media_type: string | null; content: unknown }>('views.get', { ...target, view: view.id })
       .then((res) => {
         if (!alive) return;
@@ -211,11 +214,17 @@ export function ViewPane({
         if (view.renderer === 'text') onLabel?.(textOf(res.content)?.label ?? null);
       })
       .catch((err) => alive && setState({ error: errorText(err) }));
+    // A newly restricted DA library may retain the same role but lose its aggregate views.
+    const polling = aggregate ? startPolling(load, () => 15000) : null;
+    if (!polling) void load();
+    else window.addEventListener('focus', polling.refresh);
     return () => {
       alive = false;
+      polling?.stop();
+      if (polling) window.removeEventListener('focus', polling.refresh);
     };
     // target is a fresh object on every render; its id is what decides a reload
-  }, [key, view.id]);
+  }, [key, view.id, aggregate]);
   if (state === null) {
     return (
       <div className="empty">

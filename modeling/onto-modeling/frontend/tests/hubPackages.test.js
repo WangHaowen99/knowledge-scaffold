@@ -2,7 +2,6 @@
 // 不依赖 randomUUID；浏览 Hub 包不带项目身份。包身份、名称全部为合成数据。
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { createApi } from '../src/api/endpoints.js';
 import { ApiError } from '../src/api/errors.js';
@@ -89,10 +88,25 @@ describe('知识包 Hub 接口', () => {
   });
 });
 
-// develop !659：包列表的版本列叫「最新版本」，版本列表用「创建时间」代替「摘要」
-test('导入已发布知识包的列表列名与 develop 一致', () => {
-  const source = readFileSync(new URL('../src/pages/import/HubImportModal.jsx', import.meta.url), 'utf8');
-  assert.match(source, /title: '最新版本', key: 'version'/);
-  assert.match(source, /title: '创建时间', key: 'created_at', render: formatCreatedAt/);
-  assert.doesNotMatch(source, /title: '摘要'/);
+test('查询和凭证管理使用 v1 客户端，文件路径作为查询参数传入', async () => {
+  const calls = [];
+  const api = createApi({
+    get: (path, options) => calls.push(['GET', path, options]),
+    post: (path, body) => calls.push(['POST', path, body]),
+    del: (path) => calls.push(['DELETE', path]),
+  });
+  await api.hubPackageChanges('package demo', { offset: 20, limit: 20 });
+  await api.hubPackageChange('package demo', 'release/a');
+  await api.hubPackageChangeFile('package demo', 'release/a', 'objects/demo.md');
+  await api.issueHubQueryCredential(null);
+  await api.hubQueryCredentials();
+  await api.revokeHubQueryCredential('credential_demo');
+  assert.deepEqual(calls, [
+    ['GET', '/hub/package-metadata/package%20demo/changes', { query: { offset: 20, limit: 20 } }],
+    ['GET', '/hub/package-metadata/package%20demo/changes/release%2Fa', undefined],
+    ['GET', '/hub/package-metadata/package%20demo/changes/release%2Fa/file', { query: { path: 'objects/demo.md' } }],
+    ['POST', '/hub/query-credentials', { ttl_days: null }],
+    ['GET', '/hub/query-credentials', { signal: undefined }],
+    ['DELETE', '/hub/query-credentials/credential_demo'],
+  ]);
 });

@@ -29,7 +29,7 @@ export function newContract(view = {}, index = 0) {
   const stem = String(operation || `operation_${index + 1}`).replace(/[^a-zA-Z0-9_]+/g, '_').toLowerCase();
   const key = /^[a-z]/.test(stem) ? stem.slice(0, 64) : `operation_${index + 1}`;
   return {
-    key, operation, handler, data_access: 'none', enabled: true,
+    key, operation, handler, answer_field: 'answer', data_access: 'none', enabled: true,
     aliases: [], routing: { all_terms: [], any_terms: [] },
     parser_source: [
       'import argparse',
@@ -52,6 +52,7 @@ export function newContract(view = {}, index = 0) {
 
 export const normalizeContract = (item = {}) => ({
   key: String(item.key || ''), operation: String(item.operation || ''), handler: String(item.handler || ''),
+  answer_field: String(item.answer_field || ''),
   data_access: item.data_access === 'workspace_provider' ? 'workspace_provider' : 'none',
   enabled: item.enabled !== false,
   aliases: Array.isArray(item.aliases) ? item.aliases.map(String) : [],

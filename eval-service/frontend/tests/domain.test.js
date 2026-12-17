@@ -39,6 +39,11 @@ import {
   duration,
   carriedState,
   carryoverCounts,
+  ASSERTION_TITLES,
+  evidenceText,
+  hasGoldenCases,
+  solverContract,
+  solverNeedsGraph,
 } from '../src/domain.js';
 
 test('deletion confirmation matches what the task owns', () => {
@@ -469,4 +474,47 @@ test('uploaded data and Neo4j import require preview, query-only connections do 
   assert.equal(requiresSourcePreview({ mode: 'connection', provider: 'nl2sql_http', import_data: false }), false);
   assert.equal(requiresSourcePreview({ mode: 'none' }), false);
   assert.equal(requiresSourcePreview(undefined), false);
+});
+
+// decision.v2 cases carry a golden-shaped expectation; operation lists and evidence are synthetic.
+test('solver case expectations round-trip and are checked like golden cases', () => {
+  const expect = { status: 'feasible', objectives: { total_cost: '12.34' }, plan: { rows: [] }, constraints_ok: true };
+  const cases = [{ id: 'case_1', name: '三月', solver_key: 'cut_route', arguments: { plan_month: '2026-03' }, expect }];
+  const rows = solverCaseRows(cases);
+  assert.equal(rows[0].expectText, JSON.stringify(expect, null, 2));
+  assert.deepEqual(solverCasePayload(rows), cases);
+  assert.equal(parseSolverCases(JSON.stringify(cases))[0].expectText, JSON.stringify(expect, null, 2));
+  const row = { ...rows[0], expectText: '' };
+  assert.equal('expect' in solverCasePayload([row])[0], false);
+  assert.throws(() => solverCasePayload([{ ...row, expectText: '{' }]), /期望结果不是有效的 JSON/);
+  assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "done"}' }]), /feasible 或 infeasible/);
+  assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "feasible", "x": 1}' }]), /只能包含/);
+  assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "infeasible", "plan": {}}' }]), /期望无可行解时/);
+  assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "feasible", "objectives": [1]}' }]), /目标值/);
+  assert.throws(
+    () => solverCasePayload([{ ...row, expectText: '{"status": "feasible", "constraints_ok": 1}' }]),
+    /constraints_ok/,
+  );
+});
+
+test('only v1 profile operations need a Neo4j source; golden import needs v2 cases', () => {
+  const v1 = { solver_key: 'plan_route', contract: 'profile.v1' };
+  const v2 = { solver_key: 'cut_route', contract: 'decision.v2', golden_case_count: 2 };
+  assert.equal(solverContract({ solver_key: 'old' }), 'profile.v1');
+  assert.equal(solverNeedsGraph(null), true);
+  assert.equal(solverNeedsGraph([v2, { ...v2, contract: 'dual' }]), false);
+  assert.equal(solverNeedsGraph([v1, v2]), true);
+  assert.equal(hasGoldenCases([v1, { ...v2, golden_case_count: 0 }]), false);
+  assert.equal(hasGoldenCases([v1, v2]), true);
+});
+
+test('v2 evidence and assertions read as text', () => {
+  assert.equal(evidenceText({ total_cost: '12.34', switches: null }), 'total_cost=12.34，switches=—');
+  assert.equal(evidenceText(true), '是');
+  assert.equal(evidenceText('job_v2'), 'job_v2');
+  for (const name of ['infeasible', 'objectives', 'plan', 'constraints_ok']) assert.ok(ASSERTION_TITLES[name]);
+  assert.equal(
+    assertionNote({ name: 'objectives', diff: ['total_cost：实际 20.00，预期 12.34'] }),
+    'total_cost：实际 20.00，预期 12.34',
+  );
 });

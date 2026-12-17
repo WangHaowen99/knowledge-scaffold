@@ -102,12 +102,64 @@ def _run_five_packages(setup, *, interactive, **overrides):
                     ('请输入 Onto Modeling 发布包路径', str(setup['packages'][2])),
                     ('请输入知识包 Hub 发布包路径', str(setup['hub_package'])),
                     ('请输入独立评测服务发布包', str(setup['evaluation_package']))]
+    answers.append(('确认开始执行？[y/N]', 'y'))
     env = {**setup['env'], **overrides}
     if mode == 'install':
         env['AUTH_OWNER_DIR'] = setup['env']['STUB_AUTH_OWNER']
     elif mode == 'legacy':
         env.pop('INSTALL_ROOT', None)
     return _drive_tty(script, answers, env)
+
+
+@pytest.mark.parametrize('mode', ['install', 'upgrade', 'legacy'])
+@pytest.mark.parametrize('answer', ['', 'n', 'no'])
+def test_interactive_confirmation_can_cancel_without_changes(tmp_path, mode, answer):
+    setup, _ = independent_setup(tmp_path, mode)
+    if mode == 'legacy':
+        custom_install_root = tmp_path / 'synthetic-install-root'
+        setup['env']['INSTALL_ROOT'] = str(custom_install_root)
+        legacy_env = setup['legacy'] / '.env'
+        legacy_env.write_text("export BACKEND_PORT='5101'\nFRONTEND_PORT=8801\nMCP_SERVER_PORT=7401\n")
+        script = DEPLOY_ROOT / 'upgrade-consumer-modeling-legacy-interactive.sh'
+        answers = [('旧合并部署根目录', str(setup['legacy'])),
+                   ('请输入新版 Consumer 发布包路径', str(setup['packages'][0])),
+                   ('请输入独立 Auth 发布包路径', str(setup['auth_package'])),
+                   ('请输入 Onto Modeling 发布包路径', str(setup['packages'][2])),
+                   ('请输入 Knowledge Hub 发布包路径', str(setup['hub_package'])),
+                   ('请输入评测发布包路径', str(setup['evaluation_package'])),
+                   ('请输入 Onto Modeling 宿主端口', '5110')]
+    else:
+        script = DEPLOY_ROOT / 'install-consumer-modeling-interactive.sh'
+        answers = [('请选择模式', '1' if mode == 'install' else '2')]
+        if mode == 'install':
+            answers += [('安装根目录（', '2'), ('请输入自定义安装根目录', str(setup['target'])),
+                        ('端口配置', '1')]
+        else:
+            answers.append(('请输入已分离部署的安装根目录', str(setup['root'])))
+            legacy_env = setup['root'] / 'onto-agent/.env'
+            legacy_env.write_text("export BACKEND_PORT='5101'\nFRONTEND_PORT=8801\nMCP_SERVER_PORT=7401\n")
+        answers += [('请输入 Consumer 发布包路径', str(setup['packages'][0])),
+                    ('请输入独立 Auth 发布包路径', str(setup['auth_package'])),
+                    ('请输入 Onto Modeling 发布包路径', str(setup['packages'][2])),
+                    ('请输入知识包 Hub 发布包路径', str(setup['hub_package'])),
+                    ('请输入独立评测服务发布包', str(setup['evaluation_package']))]
+    answers.append(('确认开始执行？[y/N]', answer))
+    before = {path: path.read_bytes() for path in setup['target'].rglob('*') if path.is_file()}
+    status, output = _drive_tty(script, answers, setup['env'])
+    assert status == 0, output
+    assert '已取消' in output
+    assert str(setup['legacy'] if mode == 'legacy' else setup['target']) in output
+    if mode == 'legacy':
+        assert f'其他组件目标目录：{custom_install_root}' in output
+        assert not custom_install_root.exists()
+    if mode in ('legacy', 'upgrade'):
+        assert 'Backend=5101，MCP=7401，Frontend=8801' in output
+    assert 'Consumer 端口' in output or 'Consumer Backend=' in output
+    assert 'Onto Modeling' in output
+    assert str(setup['auth_package']) in output
+    assert str(setup['evaluation_package']) in output
+    assert _calls(setup) == []
+    assert {path: path.read_bytes() for path in setup['target'].rglob('*') if path.is_file()} == before
 
 
 @pytest.mark.parametrize('interactive', [True, False], ids=['interactive', 'noninteractive'])

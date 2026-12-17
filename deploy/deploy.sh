@@ -1,4 +1,6 @@
 #!/bin/bash
+# 已废弃：此源码/旧整包部署入口依赖本仓旧 Consumer 和 deploy-stack.sh。
+# 当前五包部署请使用 deploy/install-consumer-modeling.sh；说明见 deploy/README.md。
 
 set -euo pipefail
 

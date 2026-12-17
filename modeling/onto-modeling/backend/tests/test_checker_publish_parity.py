@@ -185,13 +185,17 @@ def test_publish_passes_and_checker_stays_quiet(manager, checker, build):
 
 
 def test_capacity_is_blocked_by_publish_only(manager, checker):
-    """develop 口径（!639）：consumer 把对象目录 objects/index.md 也按单个对象的属性上限（默认 300）查，
-    301 个对象发布就拦；检查器按对象数上限（默认 1000）只报警告，这里不报错——由发布就绪在校验时交给助手修（ADR-0103）。"""
-    pid, root = _project(manager, many_objects(301))
-    structure = _structure(manager, pid)
+    """容量上限校验跳过目录索引 index.md：301 个合法对象可通过，真实单对象超 300 属性才被发布门禁拦截；
+    检查器按容量上限只报警告，这里不报错——由发布就绪在校验时交给助手修（ADR-0103）。"""
+    pid_ok, root_ok = _project(manager, many_objects(301))
+    assert _structure(manager, pid_ok) == {"status": "pass", "messages": []}
+    assert [issue for issue in checker(root_ok) if issue["category"] == "容量上限"] == []
+
+    pid_over, root_over = _project(manager, with_object(object_doc(numbered_fields(301), source="无")))
+    structure = _structure(manager, pid_over)
     assert structure["status"] == "fail"
-    assert any("index.md: 单实体属性数量超过上限: 301 / 300" in message for message in structure["messages"]), structure
-    assert [issue for issue in checker(root) if issue["category"] == "容量上限"] == []
+    assert any("订单.md: 单实体属性数量超过上限: 301 / 300" in message for message in structure["messages"]), structure
+    assert [issue for issue in checker(root_over) if issue["category"] == "容量上限"] == []
 
 
 def test_merge_gate_checks_script_contract(tmp_path):

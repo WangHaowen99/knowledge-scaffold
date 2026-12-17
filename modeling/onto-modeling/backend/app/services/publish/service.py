@@ -320,6 +320,8 @@ def publish_package(
     acknowledged_by: str = "",
     verified_revision: str = "",
     delegated: dict | None = None,
+    summary_mode: str | None = None,
+    summary_text: str | None = None,
 ) -> dict:
     """用户发布知识包：按提交（缺省主线最新）冻结只读树，经 Hub 分配版本号、上传、提交，返回发布记录。
 
@@ -336,6 +338,7 @@ def publish_package(
         manager, project_id, request_id or uuid.uuid4().hex, token, subject, allow_unbound,
         commit=commit, author=author, acknowledged_by=acknowledged_by,
         verified_revision=verified_revision, delegated=delegated,
+        summary_mode=summary_mode, summary_text=summary_text,
     )
     record = _release_record(manager, project_id, receipt)
     if receipt.get("hub_members"):

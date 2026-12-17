@@ -1,0 +1,107 @@
+from fastapi import APIRouter, Depends, Request
+
+from ..deps import require
+from ..enterprise_schemas import (
+    CreatableSpaces,
+    DocumentAccess,
+    DocumentChange,
+    DocumentCheck,
+    DocumentSync,
+    Event,
+    GrantChange,
+    GroupChange,
+    LibraryRef,
+    Management,
+    MemberChange,
+    Registration,
+    ScopeChange,
+    Session,
+    SpaceChange,
+)
+from ..management import FullOverview
+from .access import Recorded
+
+router = APIRouter(prefix="/enterprise/v1", tags=["enterprise"])
+gateway = require("access")
+manager = require("admin")
+
+
+@router.post("/session")
+async def session(request: Request, body: Session, caller=Depends(gateway)) -> Recorded:
+    await request.app.state.service.session(caller, body)
+    return Recorded()
+
+
+@router.post("/spaces")
+async def spaces(request: Request, body: Session, caller=Depends(gateway)) -> CreatableSpaces:
+    return await request.app.state.service.spaces(caller, body)
+
+
+@router.post("/documents/sync")
+async def sync_documents(request: Request, body: DocumentSync, caller=Depends(gateway)) -> Recorded:
+    await request.app.state.service.sync_documents(caller, body)
+    return Recorded()
+
+
+@router.post("/documents/check")
+async def check_documents(request: Request, body: DocumentCheck, caller=Depends(gateway)) -> DocumentAccess:
+    return await request.app.state.service.check_documents(caller, body)
+
+
+@router.post("/kbs")
+async def register(request: Request, body: Registration, caller=Depends(gateway)) -> Recorded:
+    await request.app.state.service.register(caller, body)
+    return Recorded()
+
+
+@router.post("/kbs/remove")
+async def remove(request: Request, body: LibraryRef, caller=Depends(gateway)) -> Recorded:
+    await request.app.state.service.remove(caller, body)
+    return Recorded()
+
+
+@router.post("/events")
+async def event(request: Request, body: Event, caller=Depends(gateway)) -> Recorded:
+    await request.app.state.service.event(caller, body)
+    return Recorded()
+
+
+@router.post("/management/overview")
+async def overview(request: Request, body: Management, caller=Depends(manager)) -> FullOverview:
+    return await request.app.state.service.overview(caller, body)
+
+
+@router.post("/management/scope")
+async def scope(request: Request, body: ScopeChange, caller=Depends(manager)) -> Recorded:
+    await request.app.state.service.scope(caller, body)
+    return Recorded()
+
+
+@router.post("/management/grant")
+async def grant(request: Request, body: GrantChange, caller=Depends(manager)) -> Recorded:
+    await request.app.state.service.grant(caller, body)
+    return Recorded()
+
+
+@router.post("/management/space")
+async def space(request: Request, body: SpaceChange, caller=Depends(manager)) -> Recorded:
+    await request.app.state.service.space(caller, body)
+    return Recorded()
+
+
+@router.post("/management/group")
+async def group(request: Request, body: GroupChange, caller=Depends(manager)) -> Recorded:
+    await request.app.state.service.group(caller, body)
+    return Recorded()
+
+
+@router.post("/management/document")
+async def document(request: Request, body: DocumentChange, caller=Depends(manager)) -> Recorded:
+    await request.app.state.service.document(caller, body)
+    return Recorded()
+
+
+@router.post("/management/member")
+async def member(request: Request, body: MemberChange, caller=Depends(manager)) -> Recorded:
+    await request.app.state.service.member(caller, body)
+    return Recorded()

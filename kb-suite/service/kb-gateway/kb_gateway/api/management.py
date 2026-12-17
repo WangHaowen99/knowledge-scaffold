@@ -6,20 +6,22 @@ import hashlib
 import json
 import re
 import time
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, Header, Query, Request, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .. import media, mineru, mineru_trial, notes, ops
+from .. import da_documents, media, mineru, mineru_trial, notes, ops
 from ..access import MANAGE, READ, WRITE as ACCESS_WRITE
 from ..auth import CAP_INGEST, CAP_MANAGE, CAP_RETRIEVE, AuthError, Principal, default_scope
-from ..authz import CONFIGURE, CREATE, DELETE, EXPORT, META, RETRIEVE, VIEW, WRITE
+from ..authz import (CONFIGURE, CREATE, DELETE, ENTERPRISE_ID, EXPORT, META, REMOVE_DOCUMENT, RETRIEVE,
+                     UPDATE, UPLOAD, VIEW, WRITE, AuthzNotFound)
 from ..deps import (authorize, caller, governed, kb_of_document, known_kb, need, on_doc, on_kb, registry, remember,
                     state)
 from ..registry import Backend, UpstreamError, require
-from ..request_context import RestRoute
+from ..request_context import RestRoute, record_targets
 from ..upload_sessions import finish_ingest, normalize_folder
 
 router = APIRouter(prefix="/v1", route_class=RestRoute)
@@ -74,6 +76,8 @@ async def me(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=Fa
     out = {"key": principal.name, "tenant_id": get_settings().tenant, "capabilities": sorted(principal.capabilities)}
     if principal.user is not None:
         user = principal.user
+        if state().authz.settings.enterprise:
+            out.update(tenant_id=user.tenant, group_id=user.tenant)
         out["user"] = {"id": user.user, "name": user.name, "tenant": user.tenant, "groups": list(user.groups),
                        "roles": list(user.roles), "actor": user.actor, "trace": user.trace}
     return out
@@ -89,8 +93,16 @@ def _require_admin(principal: Principal) -> None:
 
 
 @router.get("/backends")
-async def backends(_: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> dict:
-    return {"items": [b.summary() for b in registry().backends if b.visible]}
+async def backends(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowlist=False))) -> dict:
+    items = []
+    for backend in registry().backends:
+        if backend.visible:
+            item = backend.summary()
+            if backend.enterprise_da:
+                item["spaces"] = (await state().authz.spaces(principal)
+                                  if backend.has("kbs.write") and CAP_MANAGE in principal.capabilities else [])
+            items.append(item)
+    return {"items": items}
 
 
 @router.get("/config/meta")
@@ -135,9 +147,14 @@ async def list_kbs(principal: Principal = Depends(need(CAP_RETRIEVE, with_allowl
         items = [kb for kb in items if kb["id"] in principal.kb_allowlist]
         for entry in unavailable:
             entry["knowledge_bases"] = [kb for kb in entry["knowledge_bases"] if kb["id"] in principal.kb_allowlist]
-    if principal.user is not None:
+    if principal.user is not None and not state().authz.settings.enterprise:
         items = _visible_bases(principal, items, unavailable)
     return {"items": items, "unavailable_backends": unavailable}
+
+
+def _validate_name(name: str) -> None:
+    if not isinstance(name, str) or not name.strip() or not re.fullmatch(r"[^\x00-\x1f\x7f-\x9f]{1,512}", name):
+        raise UpstreamError(400, "bad_request", "知识库名称须为 1 至 512 个字符，且不含控制字符")
 
 
 @router.post("/kbs", status_code=201)
@@ -145,6 +162,34 @@ async def create_kb(request: Request, principal: Principal = Depends(need(CAP_MA
     body = await request.json()
     backend = registry().get(body.pop("backend", None))
     await ops.require_end_user(principal, backend, CREATE)
+    if backend.enterprise:
+        require(backend, "kbs.write")
+        _validate_name(body.get("name"))
+        policy = state().authz
+        spaces = [item["space_id"] for item in await policy.spaces(principal)]
+        space_id = body.get("space_id")
+        if space_id is None and len(spaces) == 1:
+            space_id = spaces[0]
+        if space_id is None and len(spaces) > 1:
+            raise UpstreamError(400, "bad_request", "请选择知识空间")
+        if space_id not in spaces:
+            raise AuthError(403, "没有在该空间建库的权限")
+        # Only the provider allocates IDs. Never register a caller-supplied ID or a list result.
+        fields = ("name", "description")
+        payload = {key: body[key] for key in fields if key in body}
+        response = await backend.send("POST", "/v1/kbs", json=payload)
+        if response.status_code != 201:
+            raise UpstreamError(502, "backend_error", "expected a newly created knowledge base")
+        kb = response.json()
+        kb_id = ops.check_kb(backend, kb)
+        record_targets(kb_id)
+        await policy.enterprise_post("kbs", principal, backend_id=backend.id, kb_id=kb_id,
+                                     name=kb.get("name") or payload.get("name"), space_id=space_id)
+        policy.store.created(backend.id, kb_id, principal.user)
+        kb["space_id"] = space_id
+        access = (await ops.enterprise_roles(principal, {kb_id}))[kb_id]
+        access["shared"] = False
+        return await ops.with_enterprise_access(principal, ops.annotate_kb(kb, backend), access)
     if ops.protected(principal, backend):
         policy = state().authz
         if policy.enforcing:
@@ -164,7 +209,12 @@ async def get_kb(kb_id: str, principal: Principal = Depends(on_kb(CAP_RETRIEVE))
     backend = _kb(kb_id)
     await ops.require_kb(registry(), principal, kb_id, META)
     require(backend)
-    return ops.annotate_kb(await backend.json("GET", f"/v1/kbs/{kb_id}"), backend)
+    kb = await backend.json("GET", f"/v1/kbs/{kb_id}")
+    if backend.enterprise:
+        ops.check_kb(backend, kb, kb_id)
+        access = (await ops.enterprise_roles(principal, {kb_id}))[kb_id]
+        return await ops.with_enterprise_access(principal, ops.annotate_kb(kb, backend), access)
+    return ops.annotate_kb(kb, backend)
 
 
 @router.patch("/kbs/{kb_id}")
@@ -172,18 +222,82 @@ async def patch_kb(kb_id: str, request: Request, principal: Principal = Depends(
     backend = _kb(kb_id)
     await ops.require_kb(registry(), principal, kb_id, CONFIGURE, owner=backend)
     require(backend, "kbs.write")
-    kb = await backend.json("PATCH", f"/v1/kbs/{kb_id}", json=await request.json())
+    body = await request.json()
+    if backend.enterprise_da:
+        if not isinstance(body, dict) or not body or body.keys() - {"name", "description"}:
+            raise UpstreamError(400, "bad_request", "DA 仅支持修改知识库名称和简介")
+        if "name" in body:
+            _validate_name(body["name"])
+            body["name"] = body["name"].strip()
+        if "description" in body and not isinstance(body["description"], str):
+            raise UpstreamError(400, "bad_request", "知识库简介须为文本")
+    kb = await backend.json("PATCH", f"/v1/kbs/{kb_id}", json=body)
+    if backend.enterprise:
+        ops.check_kb(backend, kb, kb_id)
+        if "name" in body:
+            if kb.get("name") != body["name"]:
+                raise UpstreamError(502, "backend_error", "知识后端未确认新名称")
+            await state().authz.enterprise_post("kbs/rename", principal, kb_id=kb_id, name=kb["name"])
+        access = (await ops.enterprise_roles(principal, {kb_id}))[kb_id]
+        return await ops.with_enterprise_access(principal, ops.annotate_kb(kb, backend), access)
     return ops.annotate_kb(kb, backend)
+
+
+class ShareChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    subject_type: Literal["user", "group", "all"]
+    subject_id: str = Field(pattern=f"^{ENTERPRISE_ID.pattern}$")
+    role_id: str | None = Field(default=None, pattern=f"^{ENTERPRISE_ID.pattern}$")
+    version: int | None = Field(default=None, gt=0)
+    remove: bool
+
+    @model_validator(mode="after")
+    def validate_subject_and_role(self):
+        if self.subject_type == "all" and self.subject_id != "all":
+            raise ValueError("组织全员的标识必须为 all")
+        if not self.remove and (self.role_id is None or self.version is None):
+            raise ValueError("请选择角色和版本")
+        return self
+
+
+async def _share_owner(kb_id: str, principal: Principal) -> None:
+    backend = _kb(kb_id)
+    if not backend.enterprise_da or backend.config.readonly or state().authz.settings.authz_mode != "enforce":
+        raise AuthzNotFound()
+    await ops.require_kb(registry(), principal, kb_id, DELETE)
+
+
+@router.get("/kbs/{kb_id}/shares")
+async def list_shares(kb_id: str, principal: Principal = Depends(on_kb(CAP_MANAGE))) -> dict:
+    await _share_owner(kb_id, principal)
+    return await state().authz.shares(principal, kb_id)
+
+
+@router.post("/kbs/{kb_id}/shares")
+async def change_share(kb_id: str, body: ShareChange, principal: Principal = Depends(on_kb(CAP_MANAGE))) -> dict:
+    await _share_owner(kb_id, principal)
+    return await state().authz.shares(principal, kb_id, body.model_dump(exclude_none=True))
 
 
 @router.delete("/kbs/{kb_id}", status_code=204)
 async def delete_kb(kb_id: str, principal: Principal = Depends(on_kb(CAP_MANAGE))) -> Response:
     await ops.require_kb(registry(), principal, kb_id, DELETE)
+    backend = _kb(kb_id)
+
+    async def remove() -> Response:
+        response = await _forward(backend, "DELETE", f"/v1/kbs/{kb_id}", "kbs.write")
+        if response.status_code < 300:
+            if backend.enterprise:
+                policy = state().authz
+                policy.store.deleted(backend.id, kb_id, principal.user)
+                await policy.enterprise_post("kbs/remove", principal, backend_id=backend.id, kb_id=kb_id)
+            else:
+                state().access.deleted(kb_id)
+        return response
+
     async with state().uploads.delete(kb_id, ""):
-        response = await finish_ingest(_forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}", "kbs.write"))
-    if response.status_code < 300:
-        state().access.deleted(kb_id)
-    return response
+        return await finish_ingest(remove())
 
 
 @router.post("/kbs/{kb_id}/reprocess")
@@ -196,7 +310,7 @@ async def reprocess_kb(kb_id: str, request: Request, principal: Principal = Depe
 async def profile(kb_id: str, action: str, principal: Principal = Depends(on_kb(CAP_MANAGE))) -> Response:
     if action not in {"generate", "apply"}:
         raise UpstreamError(404, "not_found", f"未知操作 {action}")
-    await ops.require_kb(registry(), principal, kb_id, CONFIGURE)
+    await ops.require_kb(registry(), principal, kb_id, WRITE if _kb(kb_id).enterprise_da else CONFIGURE)
     return await _forward(_kb(kb_id), "POST", f"/v1/kbs/{kb_id}/profile/{action}", "profile")
 
 
@@ -226,7 +340,35 @@ async def list_docs(
         "include_summary": None if include_summary is None else str(include_summary).lower(),
     }
     params = {k: v for k, v in given.items() if v is not None}
-    return _guarded(await _forward(_kb(kb_id), "GET", f"/v1/kbs/{kb_id}/documents", params=params))
+    backend = _kb(kb_id)
+    if backend.enterprise_da:
+        page = await da_documents.page(backend, principal, kb_id, params)
+        await da_documents.annotate_mutations(backend, principal, kb_id, page["items"])
+        return _guarded(JSONResponse(page))
+    response = await _forward(backend, "GET", f"/v1/kbs/{kb_id}/documents", params=params)
+    if backend.enterprise:
+        ops.check_documents(backend, kb_id, json.loads(response.body)["items"])
+    return _guarded(response)
+
+
+async def _require_upload_access(principal: Principal, kb_id: str | None, backend: Backend) -> None:
+    await ops.require_kb(registry(), principal, kb_id, UPLOAD if backend.enterprise_da else WRITE, owner=backend)
+
+
+async def _ingest_document(principal: Principal, kb_id: str, path: str, feature: str, **kwargs: Any) -> Response:
+    backend = _kb(kb_id)
+    if backend.enterprise_da:
+        # Permissions may have changed while reading the body or waiting for the KB ingest lock.
+        await _require_upload_access(principal, kb_id, backend)
+    response = await _forward(backend, "POST", path, feature, **kwargs)
+    if backend.enterprise_da:
+        if response.status_code != 201:
+            raise UpstreamError(502, "backend_error", "expected a newly created document")
+        doc = json.loads(response.body)
+        if not isinstance(doc, dict) or doc.get("deduplicated"):
+            raise UpstreamError(502, "backend_error", "未能确认文档已新建")
+        await da_documents.sync(backend, principal, kb_id, [doc])
+    return response
 
 
 @router.post("/kbs/{kb_id}/documents", status_code=201)
@@ -237,7 +379,7 @@ async def upload_doc(
     process_overrides: str = Form(""),
     principal: Principal = Depends(on_kb(CAP_INGEST)),
 ) -> Response:
-    await ops.require_kb(registry(), principal, kb_id, WRITE)
+    await _require_upload_access(principal, kb_id, _kb(kb_id))
     admission = state().uploads.admit(kb_id, folder_path)
     async with state().uploads.ingest(admission):
         if _kb(kb_id).type == "ojw-knora":
@@ -247,34 +389,42 @@ async def upload_doc(
         else:
             data = await file.read()
         state().uploads.check(admission)
-        return await finish_ingest(_forward(
-            _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents", "ingest.file",
+        form = {"folder_path": folder_path}
+        if not _kb(kb_id).enterprise_da:
+            form["process_overrides"] = process_overrides
+        return await finish_ingest(_ingest_document(
+            principal, kb_id, f"/v1/kbs/{kb_id}/documents", "ingest.file",
             files={"file": (file.filename or "upload", data, file.content_type or "application/octet-stream")},
-            data={"folder_path": folder_path, "process_overrides": process_overrides},
+            data=form,
             timeout=httpx.Timeout(FILE_INGEST_TIMEOUT_S, connect=10),
         ))
 
 
 @router.post("/kbs/{kb_id}/documents/text", status_code=201)
 async def text_doc(kb_id: str, request: Request, principal: Principal = Depends(on_kb(CAP_INGEST))) -> Response:
-    await ops.require_kb(registry(), principal, kb_id, WRITE)
+    await _require_upload_access(principal, kb_id, _kb(kb_id))
     body = await request.json()
+    if _kb(kb_id).enterprise_da:
+        body = {k: body[k] for k in ("title", "text", "folder_path") if k in body}
     admission = state().uploads.admit(kb_id, str(body.get("folder_path") or ""))
     async with state().uploads.ingest(admission):
-        return await finish_ingest(_forward(
-            _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/text", "ingest.text", json=body,
+        return await finish_ingest(_ingest_document(
+            principal, kb_id, f"/v1/kbs/{kb_id}/documents/text", "ingest.text", json=body,
             timeout=httpx.Timeout(None, connect=10),
         ))
 
 
 @router.post("/kbs/{kb_id}/documents/url", status_code=201)
 async def url_doc(kb_id: str, request: Request, principal: Principal = Depends(on_kb(CAP_INGEST))) -> Response:
-    await ops.require_kb(registry(), principal, kb_id, WRITE)
+    backend = _kb(kb_id)
+    await _require_upload_access(principal, kb_id, backend)
+    if backend.enterprise_da:
+        raise UpstreamError(501, "unsupported", "DA 不支持通过网址上传")
     body = await request.json()
     admission = state().uploads.admit(kb_id, str(body.get("folder_path") or ""))
     async with state().uploads.ingest(admission):
-        return await finish_ingest(_forward(
-            _kb(kb_id), "POST", f"/v1/kbs/{kb_id}/documents/url", "ingest.url", json=body,
+        return await finish_ingest(_ingest_document(
+            principal, kb_id, f"/v1/kbs/{kb_id}/documents/url", "ingest.url", json=body,
             timeout=httpx.Timeout(None, connect=10),
         ))
 
@@ -291,6 +441,12 @@ async def get_doc(doc_id: str, counts: bool = False, principal: Principal = Depe
             document = response.json()
         except ValueError:
             document = None
+        if backend.enterprise and (not isinstance(document, dict) or document.get("id") != doc_id):
+            raise AuthzNotFound()
+        if backend.enterprise_da:
+            await ops.require_document(registry(), principal, doc_id, document=document)
+            await da_documents.annotate_mutations(backend, principal, document["kb_id"], [document])
+            return _guarded(JSONResponse(document))
         await ops.require_kb(registry(), principal, document.get("kb_id") if isinstance(document, dict) else None,
                              VIEW, owner=backend)
     return _guarded(_relay(response))
@@ -303,11 +459,15 @@ async def get_chunks(
     limit: int = Query(20, ge=1, le=200),
     principal: Principal = Depends(on_doc(CAP_RETRIEVE)),
 ) -> Response:
-    await ops.require_document(registry(), principal, doc_id)
-    response = await _forward(
-        _kb(doc_id), "GET", f"/v1/documents/{doc_id}/chunks", params={"offset": offset, "limit": limit}
-    )
-    _remember_chunks(response, await kb_of_document(doc_id) if state().trust.enabled else "")
+    kb_id = await ops.require_document(registry(), principal, doc_id)
+    backend = _kb(doc_id)
+    if backend.enterprise_da:
+        response = JSONResponse(await ops.read_chunks(registry(), doc_id, offset, limit))
+    else:
+        response = await _forward(
+            backend, "GET", f"/v1/documents/{doc_id}/chunks", params={"offset": offset, "limit": limit}
+        )
+    _remember_chunks(response, (kb_id or await kb_of_document(doc_id)) if state().trust.enabled else "")
     return response
 
 
@@ -343,6 +503,11 @@ async def get_structure(
     principal: Principal = Depends(on_doc(CAP_RETRIEVE)),
 ) -> Response:
     await ops.require_document(registry(), principal, doc_id)
+    if _kb(doc_id).enterprise_da:
+        page = await ops.structure(registry(), doc_id, offset=offset, limit=limit, heading=heading)
+        if page is None:
+            raise AuthzNotFound()
+        return JSONResponse(page)
     params = {k: v for k, v in {"offset": offset, "limit": limit, "heading": heading}.items() if v is not None}
     return await _forward(_kb(doc_id), "GET", f"/v1/documents/{doc_id}/structure", "content.structure", params=params)
 
@@ -385,13 +550,13 @@ async def get_file(
 
 @router.get("/documents/{doc_id}/assets/{name:path}")
 async def get_asset(doc_id: str, name: str, principal: Principal = Depends(on_doc(CAP_RETRIEVE))) -> StreamingResponse:
-    await ops.require_document(registry(), principal, doc_id, VIEW)
+    await ops.require_document(registry(), principal, doc_id, EXPORT if _kb(doc_id).enterprise_da else VIEW)
     return await _stream(_kb(doc_id), f"/v1/documents/{doc_id}/assets/{name}")
 
 
 @router.post("/documents/{doc_id}/reprocess")
 async def reprocess_doc(doc_id: str, principal: Principal = Depends(on_doc(CAP_INGEST))) -> Response:
-    await ops.require_document(registry(), principal, doc_id, WRITE)
+    await ops.require_document(registry(), principal, doc_id, UPDATE if _kb(doc_id).enterprise_da else WRITE)
     return await _forward(_kb(doc_id), "POST", f"/v1/documents/{doc_id}/reprocess", "documents.reprocess")
 
 
@@ -403,8 +568,20 @@ async def cancel_doc(doc_id: str, principal: Principal = Depends(on_doc(CAP_INGE
 
 @router.delete("/documents/{doc_id}", status_code=204)
 async def delete_doc(doc_id: str, principal: Principal = Depends(on_doc(CAP_INGEST))) -> Response:
-    await ops.require_document(registry(), principal, doc_id, WRITE)
-    return await _forward(_kb(doc_id), "DELETE", f"/v1/documents/{doc_id}", "documents.delete")
+    backend = _kb(doc_id)
+    action = REMOVE_DOCUMENT if backend.enterprise_da else WRITE
+    kb_id = await ops.require_document(registry(), principal, doc_id, action)
+    path = f"/v1/documents/{doc_id}"
+    if not backend.enterprise_da:
+        return await _forward(backend, "DELETE", path, "documents.delete")
+
+    async def remove() -> Response:
+        response = await _forward(backend, "DELETE", path, "documents.delete")
+        if response.status_code == 204:
+            await state().authz.sync_documents(principal, kb_id, [], remove_ids=[doc_id])
+        return response
+
+    return await finish_ingest(remove())
 
 
 @router.post("/documents/{doc_id}/questions/regenerate")
@@ -446,11 +623,14 @@ async def init_upload(request: Request, principal: Principal = Depends(need(CAP_
         identity = [principal.name, getattr(principal.user, "tenant", None), getattr(principal.user, "user", None)]
         body["_owner"] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     authorize(principal, kb_id_str, ACCESS_WRITE, request.url.path)
-    await ops.require_kb(registry(), principal, kb_id, WRITE, owner=backend)
+    await _require_upload_access(principal, kb_id, backend)
     admission = state().uploads.admit(
         kb_id_str, str(body.get("folder_path") or ""), str(body.pop("upload_batch_id", "") or ""),
     )
     async with state().uploads.ingest(admission):
+        if backend.enterprise_da:
+            fields = ("kb_id", "file_name", "file_size", "folder_path", "sha256")
+            body = {k: body[k] for k in fields if k in body}
         response = await finish_ingest(_forward(backend, "POST", "/v1/uploads", "uploads", json=body))
         if response.status_code < 300:
             try:
@@ -458,6 +638,8 @@ async def init_upload(request: Request, principal: Principal = Depends(need(CAP_
             except (ValueError, AttributeError):
                 upload = None
             upload_id = upload.get("upload_id") if isinstance(upload, dict) else None
+            if backend.enterprise and (not isinstance(upload_id, str) or not backend.owns(upload_id)):
+                raise AuthzNotFound()
             if isinstance(upload_id, str) and upload_id:
                 remember("upload", upload_id, kb_id_str)
                 state().uploads.register(upload_id, admission)
@@ -510,8 +692,8 @@ async def complete_upload(upload_id: str, request: Request,
     await _require_upload(principal, upload_id)
     admission = state().uploads.get(upload_id)
     async with state().uploads.ingest(admission):
-        response = await finish_ingest(_forward(
-            _kb(upload_id), "POST", f"/v1/uploads/{upload_id}/complete", "uploads",
+        response = await finish_ingest(_ingest_document(
+            principal, admission.kb_id, f"/v1/uploads/{upload_id}/complete", "uploads",
             timeout=httpx.Timeout(FILE_INGEST_TIMEOUT_S, connect=10),
         ))
         state().uploads.check(admission)
@@ -522,9 +704,11 @@ async def complete_upload(upload_id: str, request: Request,
 async def _require_upload(principal: Principal, upload_id: str) -> None:
     backend = _kb(upload_id)
     kb_id = state().upload_scopes.lookup(upload_id)
-    await ops.require_end_user(principal, backend, WRITE, resource_id=kb_id)
+    if backend.enterprise_da and state().uploads.get(upload_id).kb_id != kb_id:
+        raise AuthzNotFound()
+    await ops.require_end_user(principal, backend, UPLOAD if backend.enterprise_da else WRITE, resource_id=kb_id)
     if ops.protected(principal, backend):
-        await ops.require_kb(registry(), principal, kb_id, WRITE, owner=backend)
+        await _require_upload_access(principal, kb_id, backend)
 
 
 # ---- search -------------------------------------------------------------------
@@ -586,6 +770,8 @@ async def wiki(kb_id: str, rest: str, request: Request) -> Response:
     backend = _kb(kb_id)
     authorize(principal, kb_id, MANAGE if write else READ, request.url.path)
     await ops.require_kb(registry(), principal, kb_id, WRITE if write else VIEW)
+    if not write and rest != "page" and await da_documents.restricted(backend, principal, kb_id):
+        raise AuthzNotFound()
     body = await request.body()
     response = await _forward(
         backend,
@@ -597,7 +783,8 @@ async def wiki(kb_id: str, rest: str, request: Request) -> Response:
         headers={"Content-Type": request.headers.get("content-type", "application/json")} if body else None,
     )
     if not write and rest == "page" and ops.protected(principal, backend):
-        await ops.require_wiki_sources(registry(), principal, backend, kb_id, json.loads(response.body))
+        page = json.loads(response.body)
+        await ops.require_wiki_sources(registry(), principal, backend, kb_id, page)
     return response
 
 
@@ -617,28 +804,52 @@ def _declared(backend: Backend, key: str, entry_id: str, scope: str, feature: st
     return entry
 
 
-async def _action(backend: Backend, scope: str, item_id: str, action: str, request: Request) -> Response:
+async def _action(backend: Backend, scope: str, item_id: str, action: str, request: Request,
+                  principal: Principal, kb_id: str | None) -> Response:
     _declared(backend, "actions", action, scope, "actions")
     body = await request.body()
     params = (await request.json() if body else {}).get("params") or {}
     if not isinstance(params, dict):
         raise UpstreamError(400, "bad_request", "params 必须是对象")
     path = f"/v1/{'kbs' if scope == 'kb' else 'documents'}/{item_id}/actions/{action}"
-    return _relay(await backend.send("POST", path, json={"params": params}, timeout=600))
+    response = await backend.send("POST", path, json={"params": params}, timeout=600)
+    if backend.enterprise and response.content:
+        job = response.json().get("job")
+        if job is not None:
+            job_id = job.get("id")
+            if not kb_id or job.get("kb_id") != kb_id:
+                raise AuthzNotFound()
+            if not isinstance(job_id, str) or not backend.owns(job_id):
+                raise AuthzNotFound()
+            state().authz.store.start_job(backend.id, job_id, principal.user, kb_id)
+    return _relay(response)
 
 
 @router.post("/kbs/{kb_id}/actions/{action}")
 async def kb_action(kb_id: str, action: str, request: Request, principal: Principal = Depends(on_kb(CAP_MANAGE))) -> Response:
     await ops.require_kb(registry(), principal, kb_id, WRITE)
-    return await _action(_kb(kb_id), "kb", kb_id, action, request)
+    return await _action(_kb(kb_id), "kb", kb_id, action, request, principal, kb_id)
 
 
 @router.post("/documents/{doc_id}/actions/{action}")
 async def document_action(
     doc_id: str, action: str, request: Request, principal: Principal = Depends(on_doc(CAP_MANAGE))
 ) -> Response:
-    await ops.require_document(registry(), principal, doc_id, WRITE)
-    return await _action(_kb(doc_id), "document", doc_id, action, request)
+    kb_id = await ops.require_document(registry(), principal, doc_id, WRITE)
+    return await _action(_kb(doc_id), "document", doc_id, action, request, principal, kb_id)
+
+
+async def _enterprise_job(principal: Principal, backend: Backend, job_id: str, action: str,
+                          *, report: bool = False) -> Response:
+    kb_id = state().authz.store.jobs(backend.id, principal.user).get(job_id)
+    if not kb_id:
+        raise AuthzNotFound()
+    await ops.require_kb(registry(), principal, kb_id, WRITE if backend.enterprise_da else action, owner=backend)
+    response = await _forward(backend, "GET", f"/v1/jobs/{job_id}", "jobs", params={"report": str(report).lower()})
+    job = json.loads(response.body)
+    if job.get("id") != job_id or job.get("kb_id") != kb_id:
+        raise AuthzNotFound()
+    return response
 
 
 async def _job_kb(principal: Principal, job_id: str, action: str, path: str) -> None:
@@ -657,6 +868,8 @@ async def _job_kb(principal: Principal, job_id: str, action: str, path: str) -> 
 async def get_job(job_id: str, request: Request, report: bool = False,
                   principal: Principal = Depends(need(CAP_RETRIEVE))) -> Response:
     backend = _kb(job_id)
+    if backend.enterprise:
+        return await _enterprise_job(principal, backend, job_id, VIEW, report=report)
     await _job_kb(principal, job_id, READ, request.url.path)
     await ops.require_end_user(principal, backend, VIEW)
     response = await _forward(backend, "GET", f"/v1/jobs/{job_id}", "jobs", params={"report": str(report).lower()})
@@ -672,6 +885,9 @@ async def get_job(job_id: str, request: Request, report: bool = False,
 @router.post("/jobs/{job_id}/cancel")
 async def cancel_job(job_id: str, request: Request, principal: Principal = Depends(need(CAP_MANAGE))) -> Response:
     backend = _kb(job_id)
+    if backend.enterprise:
+        await _enterprise_job(principal, backend, job_id, WRITE)
+        return await _forward(backend, "POST", f"/v1/jobs/{job_id}/cancel", "jobs")
     await _job_kb(principal, job_id, MANAGE, request.url.path)
     await ops.require_end_user(principal, backend, WRITE)
     if ops.protected(principal, backend):
@@ -696,9 +912,20 @@ async def list_jobs(
     kb_id: str, status: str | None = None, principal: Principal = Depends(on_kb(CAP_RETRIEVE))
 ) -> Response:
     await ops.require_kb(registry(), principal, kb_id, VIEW)
-    return await _forward(
-        _kb(kb_id), "GET", f"/v1/kbs/{kb_id}/jobs", "jobs", params={"status": status} if status else None
+    backend = _kb(kb_id)
+    if backend.enterprise_da and kb_id not in await state().authz.decisions(principal, WRITE, {kb_id}):
+        return JSONResponse({"items": []})
+    response = await _forward(
+        backend, "GET", f"/v1/kbs/{kb_id}/jobs", "jobs", params={"status": status} if status else None
     )
+    if backend.enterprise:
+        jobs = state().authz.store.jobs(backend.id, principal.user)
+        items = []
+        for job in json.loads(response.body)["items"]:
+            if job.get("kb_id") == kb_id and jobs.get(job.get("id")) == kb_id:
+                items.append(job)
+        return JSONResponse({"items": items})
+    return response
 
 
 async def _view(backend: Backend, scope: str, item_id: str, view: str) -> Response:
@@ -712,6 +939,8 @@ async def _view(backend: Backend, scope: str, item_id: str, view: str) -> Respon
 @router.get("/kbs/{kb_id}/views/{view}")
 async def kb_view(kb_id: str, view: str, principal: Principal = Depends(on_kb(CAP_RETRIEVE))) -> Response:
     await ops.require_kb(registry(), principal, kb_id, VIEW)
+    if await da_documents.restricted(_kb(kb_id), principal, kb_id):
+        raise AuthzNotFound()
     return await _view(_kb(kb_id), "kb", kb_id, view)
 
 
@@ -762,6 +991,8 @@ async def test_backend_settings(
 async def get_mineru(principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
     """What the page opens on, without asking any backend or MinerU: the saved setting and the kept checks."""
 
+    if state().authz.settings.enterprise:
+        _require_admin(principal)
     return {
         "saved": state().mineru.load(),
         "modes": list(mineru.MODES),
@@ -774,6 +1005,8 @@ async def get_mineru(principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
 async def get_mineru_status(principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
     """Each backend's MinerU setting in effect and whether it reaches MinerU now (asks every backend)."""
 
+    if state().authz.settings.enterprise:
+        _require_admin(principal)
     return {"backends": await mineru.current(registry())}
 
 
@@ -823,6 +1056,8 @@ async def check_mineru_mode(request: Request, principal: Principal = Depends(nee
 async def get_media(kind: str, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
     """What the page opens on, without asking any backend: the saved setting (key masked)."""
 
+    if state().authz.settings.enterprise:
+        _require_admin(principal)
     kind = media.check_kind(kind)
     return {"kind": kind, "saved": media.masked(state().media.load(kind)), "backends": media.brief(registry())}
 
@@ -831,6 +1066,8 @@ async def get_media(kind: str, principal: Principal = Depends(need(CAP_MANAGE)))
 async def get_media_status(kind: str, principal: Principal = Depends(need(CAP_MANAGE))) -> dict:
     """Each backend's setting in effect and whether it reaches the service now (asks every backend)."""
 
+    if state().authz.settings.enterprise:
+        _require_admin(principal)
     return {"backends": await media.current(registry(), media.check_kind(kind))}
 
 
@@ -866,9 +1103,16 @@ async def get_evidence(anchor_id: str, principal: Principal = Depends(need(CAP_R
     backend = _kb(doc_id)
     await ops.require_end_user(principal, backend, RETRIEVE)
     require(backend, "evidence")
+    if backend.enterprise:
+        expected = await ops.require_document(registry(), principal, doc_id, RETRIEVE)
     evidence = await backend.json("GET", f"/v1/evidence/{anchor_id}")
     if not isinstance(evidence, dict):
         raise UpstreamError(502, "backend_error", f"{backend.config.label} 返回的证据格式不对", backend.id)
+    if backend.enterprise:
+        if evidence.get("doc_id") != doc_id or evidence.get("kb_id") != expected:
+            raise AuthzNotFound()
+        if backend.enterprise_da and evidence.get("anchor_id", anchor_id) != anchor_id:
+            raise AuthzNotFound()
     # a scoped connection only reads evidence from its own knowledge bases
     if principal.scoped and evidence.get("kb_id") not in principal.kb_allowlist:
         raise AuthError(403, "knowledge base outside this connection's scope")
@@ -889,7 +1133,12 @@ async def export_doc(doc_id: str, fmt: str, principal: Principal = Depends(on_do
 @router.get("/kbs/{kb_id}/folders")
 async def list_folders(kb_id: str, principal: Principal = Depends(on_kb(CAP_RETRIEVE))) -> Response:
     await ops.require_kb(registry(), principal, kb_id, VIEW)
-    return await _forward(_kb(kb_id), "GET", f"/v1/kbs/{kb_id}/folders", "folders")
+    backend = _kb(kb_id)
+    if await da_documents.restricted(backend, principal, kb_id):
+        require(backend, "folders")
+        overview, _ = await da_documents.overview(backend, principal, kb_id, folders=True)
+        return JSONResponse(overview)
+    return await _forward(backend, "GET", f"/v1/kbs/{kb_id}/folders", "folders")
 
 
 @router.delete("/kbs/{kb_id}/folders", status_code=204)
@@ -900,8 +1149,24 @@ async def delete_folder(
     path = normalize_folder(path)
     if not path:
         raise UpstreamError(400, "bad_request", "文件夹路径不能为空")
-    require(_kb(kb_id), "folders.delete")
-    async with state().uploads.delete(kb_id, path):
-        return await finish_ingest(
-            _forward(_kb(kb_id), "DELETE", f"/v1/kbs/{kb_id}/folders", "folders.delete", params={"path": path})
+    backend = _kb(kb_id)
+    require(backend, "folders.delete")
+
+    async def remove() -> Response:
+        removed = []
+        if backend.enterprise_da:
+            params = {"folder": path, "recursive": "true", "include_summary": "false"}
+            async for items in da_documents.pages(backend, kb_id, params):
+                for doc in items:
+                    folder = normalize_folder(doc.get("folder_path") or "")
+                    if folder == path or folder.startswith(f"{path}/"):
+                        removed.append(doc["id"])
+        response = await _forward(
+            backend, "DELETE", f"/v1/kbs/{kb_id}/folders", "folders.delete", params={"path": path}
         )
+        if removed and response.status_code == 204:
+            await state().authz.sync_documents(principal, kb_id, [], remove_ids=removed)
+        return response
+
+    async with state().uploads.delete(kb_id, path):
+        return await finish_ingest(remove())

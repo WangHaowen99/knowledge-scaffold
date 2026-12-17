@@ -107,7 +107,7 @@ hub_pip_index="${KNOWLEDGE_HUB_PIP_INDEX_URL:-${PIP_INDEX_URL:-}}"
 if [ -n "$hub_pip_index" ]; then
   hub_build_args+=(--build-arg "PIP_INDEX_URL=$hub_pip_index")
 fi
-docker buildx build --platform "linux/$arch" "${output[@]}" "${hub_build_args[@]}" \
+docker buildx build --platform "linux/$arch" "${output[@]}" ${hub_build_args[@]+"${hub_build_args[@]}"} \
   -t "$registry/knowledge-hub:$version" "$root/knowledge-hub"
 
 eval_build_args=()
@@ -119,7 +119,7 @@ eval_npm_registry="${EVAL_NPM_REGISTRY:-${NPM_REGISTRY:-}}"
 if [ -n "$eval_npm_registry" ]; then
   eval_build_args+=(--build-arg "NPM_REGISTRY=$eval_npm_registry")
 fi
-docker buildx build --platform "linux/$arch" "${output[@]}" "${eval_build_args[@]}" \
+docker buildx build --platform "linux/$arch" "${output[@]}" ${eval_build_args[@]+"${eval_build_args[@]}"} \
   -t "$registry/evaluation:$version" "$root/eval-service"
 
 if [ "$#" -eq 3 ]; then

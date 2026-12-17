@@ -44,7 +44,7 @@ function ProjectCardView({ p, index = 0, onMenu, onRestore }) {
       <div className="row g12">
         <span className="pi" style={{ background: look.color }}><Icon name={look.icon} size={18} /></span>
         <div className="grow" style={{ minWidth: 0 }}>
-          <h3 className="ell">{p.name}</h3>
+          <h3 className="ell" title={p.name}>{p.name}</h3>
           <div className="xs muted">{p.industry_label || '未选行业'}</div>
         </div>
         <ModeChip mode={p.build_mode} />
@@ -164,7 +164,7 @@ export default function ProjectsPage() {
   const items = data?.items || [];
 
   return (
-    <ShellG active="projects" onUserEvent={onUserEvent}>
+    <ShellG active="projects" className="projects-shell" onUserEvent={onUserEvent}>
       <PageHead
         title="我的项目"
         actions={(

@@ -328,3 +328,109 @@ def test_issue_route_falls_back_to_configured_issuer(env, monkeypatch):
     response = client.post(f"/api/v1/projects/{meta['id']}/mcp/tokens", json={"name": "synthetic", "scopes": ["package.publish"]})
     assert response.status_code == 201, response.text
     assert registered[0][3] == "https://auth.example.com"
+
+
+def test_mcp_publish_supports_manual_ai_and_rule_summary_modes(env, monkeypatch):
+    manager, meta, _ = env
+    principal = {**PRINCIPAL, "project_id": meta["id"], "token_id": "5" * 32}
+    publishable(monkeypatch)
+    calls = []
+    monkeypatch.setattr(
+        package_publish.hub_packages, "publish",
+        lambda *args, **kwargs: calls.append(kwargs) or {
+            "status": "committed", "version": f"0.1.{len(calls)}", "release_id": f"rel_{len(calls)}",
+            "summary_mode": kwargs.get("summary_mode"),
+        },
+    )
+    monkeypatch.setattr(package_publish.tokens, "verify_id", lambda *args: principal)
+
+    # 1. 手填摘要（manual）
+    prev_manual = package_publish.preview(manager, principal, {"request_id": "req_manual"})
+    assert prev_manual["summary_modes"] == ["manual", "ai", "rule"]
+    with pytest.raises(McpError) as missing_text:
+        package_publish.start(manager, principal, {
+            "request_id": "req_manual",
+            "confirmation_token": prev_manual["confirmation_token"],
+            "summary_mode": "manual",
+        })
+    assert missing_text.value.code == "INVALID_INPUT"
+
+    started_manual = package_publish.start(manager, principal, {
+        "request_id": "req_manual",
+        "confirmation_token": prev_manual["confirmation_token"],
+        "summary_mode": "manual",
+        "summary_text": "手工填写的发布变更摘要",
+    })
+    res_manual = wait_for_publish(manager, principal, started_manual["job_id"])
+    assert res_manual["status"] == "committed"
+    assert res_manual["summary_mode"] == "manual"
+    assert "手填" in res_manual["display"]["text"]
+    assert calls[-1]["summary_mode"] == "manual"
+    assert calls[-1]["summary_text"] == "手工填写的发布变更摘要"
+
+    # 2. AI 异步生成（ai）
+    prev_ai = package_publish.preview(manager, principal, {"request_id": "req_ai"})
+    with pytest.raises(McpError) as extra_text:
+        package_publish.start(manager, principal, {
+            "request_id": "req_ai",
+            "confirmation_token": prev_ai["confirmation_token"],
+            "summary_mode": "ai",
+            "summary_text": "不应传入",
+        })
+    assert extra_text.value.code == "INVALID_INPUT"
+
+    started_ai = package_publish.start(manager, principal, {
+        "request_id": "req_ai",
+        "confirmation_token": prev_ai["confirmation_token"],
+        "summary_mode": "ai",
+    })
+    res_ai = wait_for_publish(manager, principal, started_ai["job_id"])
+    assert res_ai["status"] == "committed"
+    assert res_ai["summary_mode"] == "ai"
+    assert "AI 变更摘要正在后台生成" in res_ai["display"]["text"]
+    assert calls[-1]["summary_mode"] == "ai"
+    assert calls[-1]["summary_text"] is None
+
+    # 3. 跳过摘要（rule，或不传 summary_mode 默认 rule）
+    prev_rule = package_publish.preview(manager, principal, {"request_id": "req_rule"})
+    started_rule = package_publish.start(manager, principal, {
+        "request_id": "req_rule",
+        "confirmation_token": prev_rule["confirmation_token"],
+        "summary_mode": "rule",
+    })
+    res_rule = wait_for_publish(manager, principal, started_rule["job_id"])
+    assert res_rule["status"] == "committed"
+    assert res_rule["summary_mode"] == "rule"
+    assert calls[-1]["summary_mode"] == "rule"
+    assert calls[-1]["summary_text"] is None
+
+
+def test_collect_iteration_commits_between_releases(env, monkeypatch):
+    manager, meta, root = env
+    from app.services.workspace.gitops import _git
+
+    # 写入两次提交并把第一版关联为上次发布提交
+    (root / "ontology/object/a.md").write_text("# A\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "web: 新增对象 A by operator_a")
+    c1 = _git(root, "rev-parse", "HEAD").strip()
+
+    (root / "ontology/object/b.md").write_text("# B\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "web: 新增对象 B by operator_a")
+    c2 = _git(root, "rev-parse", "HEAD").strip()
+
+    (root / "ontology/object/c.md").write_text("# C\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "assistant: 新增对象 C")
+    c3 = _git(root, "rev-parse", "HEAD").strip()
+
+    monkeypatch.setattr(
+        "app.services.publish.service.releases",
+        lambda _mgr, _pid: [{"commit": c1, "hub": {"release_id": "rel_prev"}}],
+    )
+    commits = hub_packages._collect_iteration_commits(manager, meta["id"], c3, base_release_id="rel_prev")
+    assert [item["commit"] for item in commits] == [c3, c2]
+    assert commits[0]["message"] == "assistant: 新增对象 C"
+    assert commits[1]["message"] == "web: 新增对象 B by operator_a"
+

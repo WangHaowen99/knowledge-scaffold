@@ -45,6 +45,10 @@ def _stage_has_visible_file(root: Path, rel_paths: tuple[str, ...]) -> bool:
 
 
 def _research_blocking(root: Path) -> bool:
+    from ..packs import contracts
+
+    if contracts.default().load("blueprint").goal_pending(root):
+        return True
     review_module = _research_review_for(root)
     review = review_module.review_status(root)
     return (

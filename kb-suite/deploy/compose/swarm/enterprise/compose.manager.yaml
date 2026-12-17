@@ -1,0 +1,20 @@
+# Applied after the native enterprise bundle and #732 integration overlay.
+services:
+  identity:
+    image: workswarm-enterprise/identity:${KBS_AUTHZ_TAG:-knowledge}
+    environment:
+      IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY: ${AUTHZ_MEMBERSHIP_KEY:?missing membership key}
+  manager:
+    image: workswarm-enterprise/manager-server:${KBS_AUTHZ_TAG:-knowledge}
+  manager-web:
+    image: workswarm-enterprise/manager-web:${KBS_AUTHZ_TAG:-knowledge}
+    environment:
+      MANAGER_WEB_AUTHZ_ADMIN_TARGET: http://authz-admin:8080
+  agentserver:
+    image: workswarm-enterprise/execution:${KBS_AUTHZ_TAG:-knowledge}
+  gateway:
+    image: workswarm-enterprise/execution:${KBS_AUTHZ_TAG:-knowledge}
+  web-server:
+    image: workswarm-enterprise/execution:${KBS_AUTHZ_TAG:-knowledge}
+  user-web:
+    image: workswarm-enterprise/user-web:${KBS_AUTHZ_TAG:-knowledge}

@@ -1,0 +1,9 @@
+--- a/kb-manager/swarm_trust.py
++++ b/kb-manager/swarm_trust.py
+@@ -58,4 +58,6 @@
+     routing = {key: matches[0].get(key) for key in ("group_id", "bot_id", "user_id")}
+     if not all(isinstance(value, str) and value.strip() for value in routing.values()):
+         raise TrustRefused("企业 Agent 身份不完整")
++    if routing["group_id"] == "__none__":
++        raise TrustRefused("请先加入企业组织，再使用知识库")
+     return routing

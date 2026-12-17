@@ -5,6 +5,7 @@
 .worktrees/
 .codex/
 .gstack/
+plugin-packages/
 **/__pycache__/
 **/*.py[cod]
 **/.pytest_cache/

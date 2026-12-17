@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,23 +13,41 @@ NAME = re.compile(r"[a-z][a-z0-9_-]*\Z")
 ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
 
 
-class Settings(BaseSettings):
+class Deployment(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AUTHZ_", hide_input_in_errors=True)
 
+    enterprise: bool = False
+
+
+class Settings(Deployment):
     database_url: SecretStr
     openfga_url: str = "http://localhost:8080"
     keys: str = ""
     sources_file: Path = ROOT / "deploy/sources.yaml"
     authserver_url: str | None = None
     authserver_token_env: str | None = None
+    identity_url: str | None = None
+    membership_key: SecretStr | None = None
     authserver_sync_seconds: float = Field(60, gt=0)
     access_log_required: bool = True
     access_log_days: int = Field(90, gt=0, le=36500)
 
-    @field_validator("authserver_url", "authserver_token_env", mode="before")
+    @field_validator("authserver_url", "authserver_token_env", "identity_url", "membership_key", mode="before")
     @classmethod
     def empty_optional(cls, value):
         return value or None
+
+    @model_validator(mode="after")
+    def membership_configuration(self):
+        if self.enterprise and not self.identity_url and not self.membership_key:
+            raise ValueError("enterprise deployment requires Identity membership verification")
+        if bool(self.identity_url) != bool(self.membership_key):
+            raise ValueError("AUTHZ_IDENTITY_URL and AUTHZ_MEMBERSHIP_KEY must be configured together")
+        if self.membership_key and not self.membership_key.get_secret_value().strip():
+            raise ValueError("AUTHZ_MEMBERSHIP_KEY must not be blank")
+        if self.identity_url and not self.identity_url.strip():
+            raise ValueError("AUTHZ_IDENTITY_URL must not be blank")
+        return self
 
 
 class Source(BaseModel):

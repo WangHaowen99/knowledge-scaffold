@@ -1,17 +1,24 @@
-"""Bring up an initialized WorkSwarm enterprise Docker Compose deployment."""
+"""Plan and start an enterprise installation or an existing external bundle."""
 
 import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlunsplit
 from urllib.request import ProxyHandler, build_opener
 
 from enterprise_cli import executable, run
+import enterprise_images
+import first_install
+import provision
+import releases
+import skillhub
+import verify_control_plane
 
 
 LOG = logging.Logger("enterprise.start", level=logging.INFO)
@@ -24,8 +31,14 @@ STORES = ("kbs-redis", "weknora-postgres", "weknora-redis", "weknora-docreader",
           "dap-adapter", "ojw-knora", "ojw-adapter")
 ENGINES = ("kb-gateway", "da-engine", "lf-engine")
 KNOWLEDGE = STORES + ENGINES
+AUTHORIZATION = ("authz-postgres", "openfga", "authz", "authz-admin")
+PROVIDERS = {
+    "dap": ("da-platform", ("dap-postgres", "dap-knowledge", "dap-adapter"), "DA 知识管线"),
+    "ojw": ("ojw", ("ojw-knora", "ojw-adapter"), "OJW-Knora"),
+}
 CHECK_PORTS = """import socket, sys, time
-pending = [('agentserver', int(sys.argv[1])), ('gateway', int(sys.argv[2]))]
+pending = [('agentserver', int(sys.argv[1]) + index) for index in range(int(sys.argv[4]))]
+pending.append(('gateway', int(sys.argv[2])))
 deadline = time.monotonic() + int(sys.argv[3])
 while pending:
     try:
@@ -33,7 +46,7 @@ while pending:
             pending.pop(0)
     except OSError:
         if time.monotonic() >= deadline:
-            sys.exit('Not ready: ' + pending[0][0])
+            sys.exit('Not ready: %s:%s' % pending[0])
         time.sleep(2)
 """
 
@@ -49,26 +62,93 @@ def compose_command():
     return [str(executable("docker-compose.exe" if os.name == "nt" else "docker-compose"))]
 
 
+def storage_path():
+    """Resolve the host disk, not the free space reported inside the Desktop VM."""
+    override = os.getenv("KBS_DOCKER_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve(strict=True)
+    if os.name == "nt":
+        roaming = Path(os.getenv("APPDATA", Path.home() / "AppData/Roaming"))
+        store = roaming / "Docker/settings-store.json"
+        if store.is_file():
+            location = json.loads(store.read_text(encoding="utf-8-sig")).get("CustomWslDistroDir")
+            if location:
+                return Path(location)
+        return Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local"))
+    result = run(docker_path(), "info", "--format", "{{.DockerRootDir}}", capture=True)
+    location = Path(result.stdout.decode().strip())
+    if not location.is_absolute():
+        raise ValueError("Set KBS_DOCKER_DATA_DIR to the local Docker storage directory")
+    return location
+
+
+def check_storage(minimum):
+    path = storage_path()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    available = shutil.disk_usage(path).free / (1024 ** 3)
+    if available < minimum:
+        raise ValueError(f"Docker data disk {path}: {available:.1f} GiB free, need at least {minimum} GiB. "
+                         "Free space or move Docker data before retrying.")
+
+
 def required(path):
     if not path.is_file():
         raise ValueError(f"Missing {path.name}. See swarm/enterprise/README.md for the deployment bundle.")
     return str(path)
 
 
-def projects(settings):
+def options_for(settings):
     spec = settings / "enterprise-start.json"
     options = json.loads(spec.read_text(encoding="utf-8-sig")) if spec.is_file() else {}
-    if not isinstance(options, dict) or set(options) - {"bundle", "knowledge_compose"}:
-        raise ValueError("Invalid enterprise-start.json; expected bundle and optional knowledge_compose")
+    if not isinstance(options, dict) or set(options) - {"bundle", "knowledge_compose", "knowledge_backends"}:
+        raise ValueError("Invalid enterprise-start.json keys")
+    if "knowledge_backends" in options:
+        names = options["knowledge_backends"]
+        nonempty_list = isinstance(names, list) and bool(names)
+        if (not nonempty_list or not all(isinstance(n, str) and n in PROVIDERS for n in names)
+                or len(set(names)) != len(names)):
+            raise ValueError("knowledge_backends expects dap and/or ojw, without duplicates")
+    elif (settings / "enterprise-authz.env").exists():
+        raise ValueError("Set knowledge_backends explicitly when enterprise-authz.env exists")
+    return options
+
+
+def _adapter_key_env(name):
+    return f"KBGW_{name.upper()}_ADAPTER_KEY"
+
+
+def registry(names):
+    rows = []
+    for name, (_, services, label) in PROVIDERS.items():
+        if name in names:
+            # The bundled adapters listen on the private Compose network only.
+            endpoint = urlunsplit(("http", f"{services[-1]}:8080", "", "", ""))
+            rows.append({"id": name, "label": label, "base_url": endpoint,
+                         "credential_env": _adapter_key_env(name), "id_prefix": name + "_",
+                         "authz": True, "default": not rows})
+    return json.dumps({"backends": rows}, ensure_ascii=False)
+
+
+def projects(settings, options=None):
+    options = options_for(settings) if options is None else options
+    selected = options.get("knowledge_backends")
     bundle = (settings / options.get("bundle", "enterprise")).resolve()
     knowledge = (settings / options.get("knowledge_compose", str(ROOT / "compose.yaml"))).resolve()
     deploy, overrides = bundle / "deploy", bundle / "migration"
-    native = required(deploy / "compose.yaml")
-    common = ["--env-file", required(deploy / "enterprise.env")]
+    internal = first_install.builtin(settings)
+    native = required((first_install.NATIVE if internal else deploy) / "compose.yaml")
+    environment = bundle if internal else deploy
+    common = ["--env-file", required(environment / "enterprise.env")]
     keys = ["--env-file", required(settings / "keys.env")]
     common += ["--env-file", required(settings / "secrets.env")]
     env = []
-    for name in ("gateway.env", "weknora.env", "da-platform.env", "onto.env", "deploy.env"):
+    files = ["gateway.env", "onto.env", "deploy.env"]
+    if not selected:
+        files.insert(1, "weknora.env")
+    if not selected or "dap" in selected:
+        files.insert(-2, "da-platform.env")
+    for name in files:
         if name in ("onto.env", "deploy.env") and not (settings / name).is_file():
             continue
         env.extend(["--env-file", required(settings / name)])
@@ -78,8 +158,17 @@ def projects(settings):
         return required(custom if custom.exists() else HERE / name)
 
     app = common + keys + ["-f", native, "-f", overlay("compose.integration.yaml")]
-    kb = common + env + keys + ["-f", required(knowledge), "-f", overlay("compose.knowledge.yaml"),
-                               "--profile", "weknora", "--profile", "da-platform", "--profile", "ojw"]
+    kb = common + env + keys + ["-f", required(knowledge), "-f", overlay("compose.knowledge.yaml")]
+    if selected:
+        credentials = ["--env-file", required(settings / "enterprise-authz.env")]
+        os.environ["KBS_AUTHZ_BACKENDS"] = registry(selected)
+        os.environ["KBS_AUTHZ_INIT"] = required(ROOT.parents[2] / "authz/deploy/init-openfga.sh")
+        app = credentials + app + ["-f", str(HERE / "compose.manager.yaml")]
+        kb = credentials + kb + ["-f", str(HERE / "compose.authz.yaml"), "--profile", "authz-admin"]
+        for name in selected:
+            kb.extend(["--profile", PROVIDERS[name][0]])
+    else:
+        kb += ["--profile", "weknora", "--profile", "da-platform", "--profile", "ojw"]
     cli = compose_command()
     return cli + app, cli + kb
 
@@ -102,7 +191,16 @@ def read_project(command, services):
     return config
 
 
+def agent_instances(services):
+    key = "KBS_AGENTSERVER_INSTANCES"
+    counts = {str(services[name].get("environment", {}).get(key, "1")) for name in ("agentserver", "gateway")}
+    if counts not in ({"1"}, {"2"}):
+        raise ValueError(f"{key} must match on AgentServer and Gateway and be 1 or 2")
+    return counts.pop()
+
+
 def check_networks(app, kb):
+    agent_instances(app["services"])
     for project, other, alias in ((app, kb, "knowledge"), (kb, app, "enterprise")):
         link = project["networks"].get(alias, {})
         if not link.get("external") or link.get("name") != other["networks"]["default"]["name"]:
@@ -116,15 +214,25 @@ def frontend_url(config, service):
     return "http://127.0.0.1:" + str(int(ports[0]["published"]))
 
 
-def wait_http(user, manager, timeout):
+def wait_http(user, manager, timeout, *, authorized=False, check_identity=False):
     opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + timeout
     contexts = urljoin(user, "/api/v1/user-console/agent-contexts")
-    for endpoint, expected in ((manager, 200), (user, 200), (contexts, 401)):
+    checks = [(manager, 200), (user, 200), (contexts, 401)]
+    if authorized:
+        checks.append((urljoin(manager, "/admin/authz/"), 200))
+    if check_identity:
+        checks.extend((urljoin(base, "/idp/v1/auth/public_key"), 200) for base in (manager, user))
+    for endpoint, expected in checks:
         while True:
             try:
                 with opener.open(endpoint, timeout=3) as response:
                     status = response.status
+                    if (endpoint.endswith("/admin/authz/")
+                            and "<title>知识权限管理</title>".encode() not in response.read(8192)):
+                        raise ValueError(
+                            "Manager did not serve enterprise authz-admin. Check the nginx template mount."
+                        )
             except HTTPError as error:
                 status = error.code
             except (URLError, OSError):
@@ -139,20 +247,29 @@ def wait_http(user, manager, timeout):
 # Only build the repository's standard tags. Release bundles may name custom
 # images; Compose resolves those without silently replacing a pinned version.
 BUILD_GROUPS = {
+    "build-enterprise-authz": {
+        "kb-suite/authz:knowledge", "kb-suite/authz-admin:knowledge",
+        "kb-suite/kb-gateway:knowledge", "workswarm-enterprise/identity:knowledge",
+        "workswarm-enterprise/manager-server:knowledge", "workswarm-enterprise/manager-web:knowledge",
+    },
+    "build-enterprise-plugins": {"workswarm-enterprise/execution:knowledge", "workswarm-enterprise/user-web:knowledge"},
     "build-da": {"kb-suite/deepanalyze-java:current"},
     "build-lf": {"kb-suite/loop-forest:current"},
     "build-dap": {"kb-suite/da-platform-knowledge:current", "kb-suite/dap-postgres:current"},
     "build-ojw": {"kb-suite/ojw-knora:dev"},
     "build-gateway": {"kb-suite/kb-gateway:dev", "kb-suite/da-kb-adapter:dev",
                       "kb-suite/ojw-knora-adapter:dev", "kb-suite/weknora-adapter:dev"},
-    "build-enterprise": {"workswarm-enterprise/execution:local", "workswarm-enterprise/user-web:local"},
+    "build-enterprise": {"workswarm-enterprise/execution:local", "workswarm-enterprise/user-web:local",
+                         "workswarm-enterprise/management:local", "workswarm-enterprise/manager-web:local"},
 }
 DA_SPEC = ROOT / "da/build/knowledge-service.json"
 
 
-def missing_builds(app, kb):
-    wanted = {project["services"][name]["image"] for project, names in ((app, PLATFORM), (kb, KNOWLEDGE))
-              for name in names}
+def missing_builds(app, kb, services=KNOWLEDGE):
+    wanted = set()
+    for project, names in ((app, PLATFORM), (kb, services)):
+        for name in names:
+            wanted.add(project["services"][name]["image"])
     local = run(docker_path(), "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", capture=True)
     missing = wanted.difference(local.stdout.decode("utf-8").splitlines())
     build = {command for command, images in BUILD_GROUPS.items() if images.intersection(missing)}
@@ -173,23 +290,106 @@ def ensure_default(command, config, service, timeout):
         run_up(command[:end] + ["-p", config["name"]], (service,), timeout)
 
 
-def run_up(project, services, timeout):
+def run_up(project, services, timeout, *, reconcile=False):
     LOG.info("Starting %s", ", ".join(services))
-    run(*project, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", str(timeout), *services)
+    flags = ["--no-build"] if reconcile else ["--no-recreate"]
+    run(  # NOSONAR(S4721) Compose argv with predefined services and an integer timeout
+        *project, "up", "-d", *flags, "--wait", "--wait-timeout", str(timeout), *services,
+    )
 
 
-def start(app, kb, *, plan_only=False):
-    timeout = int(os.getenv("KBS_START_TIMEOUT", "240"))
+def stores_for(selected):
+    if not selected:
+        return STORES
+    return ("kbs-redis", *(s for name in selected for s in PROVIDERS[name][1]))
+
+
+def check_authorization(platform, knowledge, selected):
+    app = platform["services"]
+    services = knowledge["services"]
+    gateway = services["kb-gateway"]["environment"]
+    authz = services["authz"]["environment"]
+    admin = services["authz-admin"]["environment"]
+    credentials = [authz["AUTHZ_ACCESS_KEY"], authz["AUTHZ_ADMIN_KEY"], authz["AUTHZ_MEMBERSHIP_KEY"],
+                   services["authz-postgres"]["environment"]["POSTGRES_PASSWORD"]]
+    if len(set(credentials)) != len(credentials) or not all(key.strip() for key in credentials):
+        raise ValueError("Enterprise authorization requires independent credentials")
+    gateway_mismatch = (gateway["KBGW_ENTERPRISE"] != "true" or gateway["KBGW_AUTHZ_MODE"] != "enforce"
+                        or gateway["KBGW_AUTHZ_KEY"] != credentials[0])
+    if (gateway_mismatch or admin["AUTHZ_ADMIN_AUTHZ_ADMIN_KEY"] != credentials[1]
+            or app["identity"]["environment"]["IDENTITY_KNOWLEDGE_MEMBERSHIP_KEY"] != credentials[2]):
+        raise ValueError("Inconsistent enterprise authorization configuration")
+    for name in selected:
+        key = gateway.get(_adapter_key_env(name))
+        service = services[PROVIDERS[name][1][-1]]
+        if service.get("ports") or service.get("network_mode") == "host":
+            raise ValueError(f"The {name} adapter must stay on the private Compose network")
+        adapter = service["environment"]
+        if not key or key != adapter["DA_KB_ADAPTER_KEY" if name == "dap" else "OJW_ADAPTER_KEY"]:
+            raise ValueError(f"Missing or inconsistent {name} adapter credentials")
+    if "dap" in selected and not services["dap-postgres"]["environment"]["POSTGRES_PASSWORD"]:
+        raise ValueError("Missing DA database password")
+
+
+def verify_running(app, expected, names):
+    containers = []
+    for name in names:
+        ids = run(*app, "ps", "-q", name, capture=True).stdout.decode("ascii").split()
+        if len(ids) != 1:
+            raise ValueError(f"Expected one running container for {name}")
+        containers.extend(ids)
+    result = run(docker_path(), "inspect", "--format", "{{.Image}}", *containers, capture=True)
+    running = dict(zip(names, result.stdout.decode("ascii").splitlines(), strict=True))
+    if expected is None:
+        verify_control_plane.verify(running)
+        return
+    stale = [name for name in names if running[name] != expected[name]]
+    if stale:
+        raise ValueError("Running image differs from the selected build: " + ", ".join(stale))
+
+
+def start_timeout(managed):
+    timeout = int(os.getenv("KBS_START_TIMEOUT", "600" if managed else "240"))
     if timeout < 1:
         raise ValueError("KBS_START_TIMEOUT must be positive")
+    return timeout
+
+
+def start(app, kb, *, plan_only=False, settings=None, selected=None, backends=()):
+    # Built-in releases pin service image IDs. External permission bundles select knowledge backends.
+    if backends and (settings is not None or selected is not None):
+        raise ValueError("knowledge_backends requires an external enterprise bundle")
+    timeout = start_timeout(settings is not None)
     platform = read_project(app, PLATFORM)
-    knowledge = read_project(kb, KNOWLEDGE)
+    stores = stores_for(backends)
+    components = stores + ENGINES + (AUTHORIZATION if backends else ())
+    knowledge = read_project(kb, components)
     check_networks(platform, knowledge)
-    user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
+    if backends:
+        check_authorization(platform, knowledge, backends)
     services = platform["services"]
-    agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
-    gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
-    builds = missing_builds(platform, knowledge)
+    if settings is None and not (backends and plan_only):
+        verify_control_plane.verify_local_images({name: services[name]["image"]
+                                                  for name in verify_control_plane.SERVICES})
+    if settings is not None:
+        volumes = run(docker_path(), "volume", "ls", "--format", "{{.Name}}", capture=True)
+        first_install.verify_installation(settings, platform, knowledge, set(volumes.stdout.decode().splitlines()),
+                                          claim=not plan_only)
+    builds = [] if selected else missing_builds(platform, knowledge, components)
+    expected = selected
+    if settings is not None and selected is None:
+        ready = (settings / "enterprise/manager.ready").exists()
+        expected = enterprise_images.inspect_images(docker_path(), run, services)
+        if not expected:
+            if ready:
+                raise ValueError("Installed enterprise images are missing or changed. Restore the matching build "
+                                 "or follow the upgrade instructions before restarting.")
+            if "build-enterprise" not in builds:
+                builds.append("build-enterprise")
+        if builds:
+            check_storage(18 if builds == ["build-enterprise"] else 30)
+        elif not ready:
+            check_storage(8)
     if plan_only:
         # Machine-readable output for kbsuite.sh; diagnostics stay on stderr.
         sys.stdout.writelines(f"{command}\n" for command in builds)
@@ -198,38 +398,108 @@ def start(app, kb, *, plan_only=False):
         raise ValueError(f"Missing enterprise dependencies: {', '.join(builds)}")
     ensure_default(app, platform, "postgres", timeout)
     ensure_default(kb, knowledge, "kbs-redis", timeout)
-    run_up(app, PLATFORM[:6], timeout)
-    run_up(kb, STORES, timeout)
-    run_up(kb, ENGINES, timeout)
-    run_up(app, PLATFORM[6:], timeout)
-    run(*app, "exec", "-T", "web-server", "python", "-c", CHECK_PORTS,
-        str(agent_port), str(gateway_port), str(timeout))
-    wait_http(user, manager, timeout)
+    if backends:
+        # Manager Web resolves authz-admin at nginx startup.
+        run_up(app, PLATFORM[:5], timeout, reconcile=True)
+        run_up(kb, ("authz-postgres",), timeout, reconcile=True)
+        run(*kb, "run", "--rm", "--no-deps", "authz-migrate")  # NOSONAR(S4721) Fixed Compose migration service
+        run_up(kb, ("openfga",), timeout, reconcile=True)
+        run_up(kb, ("authz", "authz-admin"), timeout, reconcile=True)
+        if "dap" in backends:
+            run_up(kb, ("dap-postgres",), timeout, reconcile=True)
+            provision.configure_dap(kb, knowledge["services"]["da-engine"]["environment"], preserve_existing=True)
+        run_up(app, ("manager-web",), timeout, reconcile=True)
+    else:
+        run_up(app, PLATFORM[:6], timeout)
+    verify_running(app, expected, verify_control_plane.SERVICES)
+    if settings is not None:
+        model = first_install.values(settings / "secrets.env")
+        provision.initialize_knowledge(kb, settings, model, run_up, timeout)
+    run_up(kb, stores, timeout, reconcile=bool(backends))
+    run_up(kb, ENGINES, timeout, reconcile=bool(backends))
+    run_up(app, PLATFORM[6:], timeout, reconcile=bool(backends))
+    if settings is not None:
+        verify_running(app, expected, PLATFORM[6:])
+    check_ports(app, platform, timeout)
+    if settings is not None:
+        provision.initialize_manager(app, settings, platform, model)
+        LOG.info("Initial admin password file: %s", settings / "enterprise/enterprise.env")
+    user, manager = check_http(platform, timeout, settings is not None, authorized=bool(backends))
+    if settings is not None:
+        try:
+            provision.verify_first_access(settings, user, min(90, timeout))
+        except (URLError, OSError, KeyError, json.JSONDecodeError) as exc:
+            raise ValueError("First login verification failed. Check user1, Identity and the Manager grants "
+                             f"({type(exc).__name__}).") from exc
     LOG.info("WorkSwarm ready: %s  |  Manager: %s", user, manager)
+
+
+def check_ports(app, platform, timeout):
+    services = platform["services"]
+    instances = agent_instances(services)
+    agent_port = int(services["agentserver"]["environment"]["AGENT_HTTP_PORT"])
+    gateway_port = int(services["gateway"]["environment"]["WEB_PORT"])
+    run(*app, "exec", "-T", "web-server", "python", "-c", CHECK_PORTS,
+        str(agent_port), str(gateway_port), str(timeout), instances)
+
+
+def check_http(platform, timeout, managed, *, authorized=False):
+    user, manager = (frontend_url(platform, name) for name in ("user-web", "manager-web"))
+    wait_http(user, manager, timeout, check_identity=managed, authorized=authorized)
+    return user, manager
 
 
 def main():
     settings = Path(sys.argv[1]).expanduser().resolve()
     os.environ["KBS_SECRETS_DIR"] = settings.as_posix()
-    app, kb = projects(settings)
     action = sys.argv[2]
+    if action == "check-build-space":
+        check_storage(12)
+        return
+    options = options_for(settings)
+    if action in {"plan", "up", "rollback"} and first_install.builtin(settings):
+        releases.deploy(sys.modules[__name__], settings, action)
+        return
+    if action == "rollback":
+        raise ValueError("Use the external bundle's own rollback procedure")
+    if action in {"plan", "up"} and os.getenv("KBS_PRIVATE_SKILLHUB", "off") != "off":
+        raise ValueError("Managed SkillHub requires the built-in enterprise deployment; see private-hub/README.md")
+    backends = options.get("knowledge_backends", ())
+    app, kb = projects(settings, options)
+    components = stores_for(backends) + ENGINES + (AUTHORIZATION if backends else ())
+    groups = [(app, PLATFORM, None), (kb, components, None)]
+    if first_install.builtin(settings):
+        directory = settings / "enterprise/skillhub"
+        state = releases.load(directory / "installation.json")
+        current = releases.load(directory.parent / "releases/history.json").get("current", {})
+        if state and (action != "restart" or current.get("skillhub_port")):
+            project = os.getenv("KBS_ENTERPRISE_PROJECT", "jiuwenswarm-enterprise") + "-skills"
+            if state["project"] != project:
+                raise ValueError("Use the original SkillHub project")
+            command, environment = skillhub.stack(sys.modules[__name__], directory, project,
+                                                   state["port"], state["origin"])
+            groups.append((command, skillhub.SERVICES, environment))
     if action in {"plan", "up"}:
-        start(app, kb, plan_only=action == "plan")
+        start(app, kb, plan_only=action == "plan", backends=backends)
     elif action == "status":
-        for project, names in ((app, PLATFORM), (kb, KNOWLEDGE)):
-            run(*project, "ps", "-a", *names)
+        for project, names, env in groups:
+            run(*project, "ps", "-a", *names, env=env)
     elif action in {"restart", "logs"}:
         names = sys.argv[3:]
-        if not names or any(n not in PLATFORM + KNOWLEDGE for n in names):
+        available = {name for _, services, _ in groups for name in services}
+        restarting_init = action == "restart" and "hub-init" in names
+        if not names or not set(names) <= available or restarting_init:
             raise ValueError(f"Specify enterprise service names for {action}")
-        for project, group in ((app, PLATFORM), (kb, KNOWLEDGE)):
+        for project, group, env in groups:
             selected = [n for n in names if n in group]
             if selected:
                 args = ["logs", "--tail=200"] if action == "logs" else ["restart"]
-                run(*project, *args, *selected)
+                run(*project, *args, *selected, env=env)
     elif action == "stop":
-        for project, names in ((app, PLATFORM[6:]), (kb, KNOWLEDGE), (app, PLATFORM[:6])):
+        for project, names in ((app, PLATFORM[6:]), (kb, components), (app, PLATFORM[:6])):
             run(*project, "stop", *names)
+        for project, _, env in groups[2:]:
+            run(*project, "stop", env=env)
     else:
         raise ValueError(f"Unsupported action: {action}")
 

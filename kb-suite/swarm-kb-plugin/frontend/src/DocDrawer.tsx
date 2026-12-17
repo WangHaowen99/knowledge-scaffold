@@ -6,11 +6,12 @@ import Markdown from './Markdown';
 import ActionButtons from './actions';
 import { locate } from './evidence';
 import { downloadOriginal, releaseFile } from './fileStore';
+import { canDownload, canOpenOriginal } from './permissions';
 import { canLocate, focusView, linesOf, previewKind, textWindow, withoutInlineImages, type Focus } from './preview';
 import { ENRICH_LABEL, enrichBusy, enrichItems, formatBytes, formatTime, locatorText, sourceLabel, statusOf, summaryBusy, typeTag } from './format';
 import { declaredActions, declaredViews, has, offers, useKbScope } from './backend';
 import { docTabs, type DocView } from './docTabs';
-import { rpc } from './rpc';
+import { accessDenied, rpc } from './rpc';
 import { usePolling } from './usePolling';
 import { errorText, useToast } from './toast';
 import type { ChunkItem, DocumentItem } from './types';
@@ -226,6 +227,8 @@ export default function DocDrawer({
   onClose,
   onChanged,
   onDeleted,
+  onUnavailable,
+  listedDoc,
   features,
   focus: initialFocus,
   mode = 'drawer',
@@ -237,6 +240,8 @@ export default function DocDrawer({
   onClose: () => void;
   onChanged: () => void;
   onDeleted?: (id: string) => void;
+  onUnavailable?: () => void;
+  listedDoc?: DocumentItem;
   features?: string[];
   /** open at this place (evidence of a search hit): the original file where it can show it, else the text */
   focus?: Focus;
@@ -257,8 +262,15 @@ export default function DocDrawer({
   const scope = useKbScope();
   const docActions = declaredActions(scope?.backend, scope?.kb, 'document');
   const docViews = declaredViews(scope?.backend, scope?.kb, 'document');
-  const exportFormats = offers(scope?.kb, 'documents.export') ? scope?.backend?.export_formats ?? [] : [];
   const [doc, setDoc] = useState<DocumentItem | null>(null);
+  const listedDownload = listedDoc?.can_download;
+  const allowUpdate = can('documents.reprocess') && listedDoc?.can_update !== false && doc?.can_update !== false;
+  const allowDelete = can('documents.delete') && listedDoc?.can_delete !== false && doc?.can_delete !== false;
+  const exportGrant = scope?.kb.access?.actions?.includes('download') ?? true;
+  const exportFormats = doc && listedDownload !== false && canDownload(doc, exportGrant) && offers(scope?.kb, 'documents.export')
+    ? scope?.backend?.export_formats ?? [] : [];
+  const allowFile = doc?.source_type === 'file' && listedDownload !== false &&
+    canOpenOriginal(scope?.kb, doc, can('documents.file'), rpc.enterprise);
   const [view, setView] = useState<View>(initialFocus ? 'content' : 'summary');
   // views shown inside another tab (contract 9.3 slot): another format of the text, more about the original
   const contentVariant = docViews.find((v) => v.slot === 'content');
@@ -275,27 +287,46 @@ export default function DocDrawer({
   const [acting, setActing] = useState(false);
   const operation = useRef(false);
   const currentDoc = useRef(docId);
-  currentDoc.current = docId;
+  const unavailable = useRef(onUnavailable ?? onClose);
+  unavailable.current = onUnavailable ?? onClose;
+  const revision = useRef(0);
+  const permission = useRef({ allowFile, exportFormats });
+  permission.current = { allowFile, exportFormats };
+  const refuseRead = useCallback((err: unknown) => {
+    if (!accessDenied(err) || currentDoc.current !== docId || operation.current) return;
+    revision.current++;
+    releaseFile(docId);
+    setDoc(null);
+    unavailable.current();
+  }, [docId]);
 
   const loadDoc = useCallback(async () => {
+    const request = ++revision.current;
     try {
       const fresh = await rpc.call<DocumentItem>('docs.get', { doc_id: docId });
-      if (currentDoc.current === docId && !operation.current) setDoc(fresh);
+      if (request === revision.current && currentDoc.current === docId && !operation.current) setDoc(fresh);
     } catch (err) {
+      if (request !== revision.current || currentDoc.current !== docId || operation.current) return;
+      refuseRead(err);
       notify(errorText(err), true);
     }
-  }, [docId, notify]);
+  }, [docId, notify, refuseRead]);
 
 
   // another document opened in the same drawer: drop what was loaded for the previous one
   useEffect(() => {
+    currentDoc.current = docId;
     setDoc(null);
     setContent(null);
     setChunks([]);
     setChunkTotal(0);
     setContentFormat('base');
     setViewLabels({});
-    return () => releaseFile(docId);
+    return () => {
+      currentDoc.current = '';
+      revision.current++;
+      releaseFile(docId);
+    };
   }, [docId]);
 
   // a new place to show (from the caller, or a chunk's 定位)
@@ -308,7 +339,12 @@ export default function DocDrawer({
     }
   }, [initialFocus]);
 
-  const showsFile = Boolean(doc && can('documents.file') && canPreview(doc));
+  const showsFile = Boolean(doc && allowFile && canPreview(doc));
+  useEffect(() => {
+    if (showsFile) return;
+    releaseFile(docId);
+    if (view === 'file') setView('content');
+  }, [showsFile, docId, view]);
   // a backend that shows no chunks (DA): no chunk tab, no chunk boxes over the original
   const hiddenTabs = scope?.backend?.hide_tabs ?? [];
   const showsChunks = !hiddenTabs.includes('chunks');
@@ -334,17 +370,23 @@ export default function DocDrawer({
 
   useEffect(() => {
     if (view !== 'content' || !completed || content !== null) return;
+    let active = true;
     rpc
       .call<string>('docs.content', { doc_id: docId, level: 'L1' })
-      .then((text) => setContent(text))
-      .catch((err) => notify(errorText(err), true));
-  }, [view, completed, content, docId, notify]);
+      .then((text) => active && setContent(text))
+      .catch((err) => {
+        if (!active) return;
+        if (rpc.enterprise) refuseRead(err);
+        notify(errorText(err), true);
+      });
+    return () => { active = false; };
+  }, [view, completed, content, docId, notify, refuseRead]);
 
   // a card shows every chunk with a place on a PDF page as a box over the original
   const [boxChunks, setBoxChunks] = useState<ChunkItem[] | null>(null);
   const [picked, setPicked] = useState<string | null>(pickChunk ?? null);
   useEffect(() => setPicked(pickChunk ?? null), [pickChunk]);
-  const wantBoxes = card && showsChunks && view === 'file' && completed && previewKind(doc?.file_type) === 'pdf';
+  const wantBoxes = card && showsFile && showsChunks && view === 'file' && completed && previewKind(doc?.file_type) === 'pdf';
   useEffect(() => {
     if (!wantBoxes || boxChunks !== null) return undefined;
     let live = true;
@@ -380,12 +422,13 @@ export default function DocDrawer({
         setChunks((cur) => (offset === 0 ? res.items : [...cur, ...res.items]));
         setChunkTotal(res.total);
       } catch (err) {
+        if (rpc.enterprise) refuseRead(err);
         if (currentDoc.current === docId && !operation.current) notify(errorText(err), true);
       } finally {
         setLoadingChunks(false);
       }
     },
-    [docId, notify],
+    [docId, notify, refuseRead],
   );
 
   useEffect(() => {
@@ -418,23 +461,32 @@ export default function DocDrawer({
   };
 
   const download = async () => {
-    if (!doc) return;
+    if (!doc || !allowFile) return;
     try {
-      if ((scope?.kb?.backend?.type === 'ojw-knora' || doc.kb_id.startsWith('ojw_')) && doc.file_size && doc.file_size > 20 * 1024 ** 2) {
-        await downloadOriginal(docId, doc.file_name ?? 'file', doc.file_size);
+      const backend = scope?.kb.backend;
+      const ojw = backend ? backend.type === 'ojw-knora' || backend.id === 'ojw' : doc.kb_id.startsWith('ojw_');
+      if (ojw && doc.file_size && doc.file_size > 20 * 1024 ** 2) {
+        await downloadOriginal(docId, doc.file_name ?? 'file', doc.file_size,
+          () => currentDoc.current === docId && permission.current.allowFile);
       } else {
-        save(await rpc.call<FilePayload>('docs.file', { doc_id: docId }, 300000), doc.file_name ?? 'file');
+        const file = await rpc.call<FilePayload>('docs.file', { doc_id: docId }, 300000);
+        if (currentDoc.current === docId && permission.current.allowFile) save(file, doc.file_name ?? 'file');
       }
     } catch (err) {
+      if (currentDoc.current !== docId) return;
+      if (accessDenied(err)) void loadDoc();
       notify(errorText(err), true);
     }
   };
 
   const exportAs = async (format: string) => {
-    if (!doc) return;
+    if (!doc || !exportFormats.includes(format)) return;
     try {
-      save(await rpc.call<FilePayload>('docs.export', { doc_id: docId, format }, 300000), `${doc.title}.${format}`);
+      const file = await rpc.call<FilePayload>('docs.export', { doc_id: docId, format }, 300000);
+      if (currentDoc.current === docId && permission.current.exportFormats.includes(format)) save(file, `${doc.title}.${format}`);
     } catch (err) {
+      if (currentDoc.current !== docId) return;
+      if (accessDenied(err)) void loadDoc();
       notify(errorText(err), true);
     }
   };
@@ -503,7 +555,7 @@ export default function DocDrawer({
               在目录中打开
             </Button>
           ) : null}
-          {can('documents.reprocess') ? (
+          {allowUpdate ? (
             <button className="icon-btn" title="重新解析" onClick={() => void act('docs.reprocess', '已重新排队')}>
               <RotateCcw size={15} />
             </button>
@@ -522,12 +574,12 @@ export default function DocDrawer({
               <Square size={15} />
             </button>
           ) : null}
-          {doc.source_type === 'file' && can('documents.file') ? (
+          {allowFile ? (
             <button className="icon-btn" title="下载原文件" onClick={download}>
               <Download size={15} />
             </button>
           ) : null}
-          {can('documents.delete') ? (
+          {allowDelete ? (
             <button className="icon-btn icon-btn-danger" title="删除" disabled={acting} onClick={confirmDelete}>
               {acting ? <Spinner size={15} /> : <Trash2 size={15} />}
             </button>
@@ -614,13 +666,13 @@ export default function DocDrawer({
         <div className="error-box doc-upstream-error">摘要生成失败：{doc.summary_error}</div>
       ) : null}
       <div className="drawer-actions">
-        {doc.source_type === 'file' && can('documents.file') ? (
+        {allowFile ? (
           <Button size="sm" icon={<Download size={13} />} onClick={download}>
             下载原文件
           </Button>
         ) : null}
         {exportMenu}
-        {can('documents.reprocess') ? (
+        {allowUpdate ? (
           <Button size="sm" icon={<RotateCcw size={13} />} onClick={() => void act('docs.reprocess', '已重新排队')}>
             重新解析
           </Button>
@@ -640,7 +692,7 @@ export default function DocDrawer({
           </Button>
         ) : null}
         <ActionButtons actions={docActions} target={{ doc_id: docId }} onDone={actionDone} />
-        {can('documents.delete') ? (
+        {allowDelete ? (
           <Button size="sm" variant="danger" disabled={acting} icon={acting ? <Spinner size={13} /> : <Trash2 size={13} />} onClick={confirmDelete}>
             删除
           </Button>

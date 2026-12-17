@@ -330,6 +330,20 @@ class SessionError(Exception):
         self.status = status
 
 
+def _require_goal_decision(cwd: Path, text: str) -> None:
+    from .flow import model as flow_model
+    from .packs import contracts
+    from .session_host import exec_records
+
+    if not text.lstrip().startswith('/'):
+        return
+    flow = flow_model.assembled_for(cwd)
+    parsed = exec_records.parse_command(text, flow)
+    if parsed and contracts.default().load('flow_state').goal_blocks_node(
+            flow, (flow.get('commands', {}).get(parsed[1]) or {}).get('node'), cwd):
+        raise SessionError('目标与资料存在待确认冲突，请先在建模蓝图回答目标问题', 409)
+
+
 @dataclass
 class PendingPermission:
     id: str
@@ -1004,6 +1018,8 @@ class SessionManager:
         from ..api import deps
         from .dependencies.integration import require_unpaused, turn_needs_check
 
+        await asyncio.to_thread(_require_goal_decision, Path(cwd), text)
+
         from ..kernel.changesets import store as changeset_store
         pending_repair = changeset_store.current(cwd)
         if (meta or {}).get("repair_scope") and pending_repair:
@@ -1624,6 +1640,8 @@ class SessionManager:
         from ..api import deps
         from .dependencies.integration import prepare_agent_turn, turn_needs_check
 
+        if session.cwd:
+            await asyncio.to_thread(_require_goal_decision, Path(session.cwd), text)
         if session.cwd and turn_needs_check(deps.workspaces, session.project_id, session.cwd):
             await asyncio.to_thread(prepare_agent_turn, deps.workspaces, session.project_id, session.cwd)
         # 先计数再发送：发送期间读循环可能收到上一轮的 result，计数为零就会触发待重载断开

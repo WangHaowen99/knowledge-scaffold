@@ -15,6 +15,33 @@ with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
     spec.loader.exec_module(launcher)
 
 
+@pytest.mark.parametrize("count", ["1", "2"])
+def test_agent_readiness_checks_every_instance(count, monkeypatch):
+    settings = {"KBS_AGENTSERVER_INSTANCES": count}
+    platform = {"services": {
+        "agentserver": {"environment": {**settings, "AGENT_HTTP_PORT": "8766"}},
+        "gateway": {"environment": {**settings, "WEB_PORT": "19000"}},
+    }}
+    command = Mock()
+    monkeypatch.setattr(launcher, "run", command)
+    launcher.check_ports(["compose"], platform, 15)
+    args = command.call_args.args
+    with patch.object(sys, "argv", ["probe", *args[-4:]]), patch("socket.create_connection") as connect:
+        exec(args[-5], {})
+    expected = [("agentserver", 8766)]
+    if count == "2":
+        expected.append(("agentserver", 8767))
+    assert [call.args[0] for call in connect.call_args_list] == [*expected, ("gateway", 19000)]
+
+
+@pytest.mark.parametrize("counts", [("2", "1"), ("1", "2"), ("3", "3")])
+def test_invalid_agent_topology_stops_before_deployment(counts):
+    services = {name: {"environment": {"KBS_AGENTSERVER_INSTANCES": value}}
+                for name, value in zip(("agentserver", "gateway"), counts)}
+    with pytest.raises(ValueError, match="KBS_AGENTSERVER_INSTANCES"):
+        launcher.check_networks({"services": services}, {})
+
+
 def test_non_absolute_program_is_refused():
     with pytest.raises(ValueError, match="absolute path"):
         launcher.run("docker", "version")
@@ -55,12 +82,19 @@ def setup(monkeypatch):
         calls.append(args)
         if "config" in args:
             return subprocess.CompletedProcess(args, 0, stdout=json.dumps(app if "app" in args else kb))
+        if "ps" in args:
+            return subprocess.CompletedProcess(args, 0, stdout=(args[-1] + "\n").encode())
+        if "inspect" in args and "{{.Image}}" in args:
+            ids = args[args.index("{{.Image}}") + 1:]
+            return subprocess.CompletedProcess(args, 0, stdout=b"sha256:synthetic\n" * len(ids))
         return subprocess.CompletedProcess(args, int("inspect" in args), stdout=b"")
 
     monkeypatch.setattr(launcher, "docker_path", lambda: "docker")
     monkeypatch.setattr(launcher, "run", runner)
     monkeypatch.setattr(launcher, "wait_http", Mock())
-    return kb, calls
+    monkeypatch.setattr(launcher.verify_control_plane, "verify_local_images", Mock())
+    monkeypatch.setattr(launcher.verify_control_plane, "verify", Mock())
+    return app, kb, calls
 
 
 def start(**kwargs):
@@ -69,7 +103,7 @@ def start(**kwargs):
 
 
 def test_first_boot_creates_both_networks_before_cross_project_links(setup):
-    _, calls = setup
+    _, _, calls = setup
     start()
     stages = [cmd for cmd in calls if "up" in cmd]
     assert "postgres" in stages[0] and "app-overlay" not in stages[0]
@@ -81,8 +115,24 @@ def test_first_boot_creates_both_networks_before_cross_project_links(setup):
     launcher.wait_http.assert_called_once()
 
 
+def test_unqualified_control_plane_stops_before_startup(setup):
+    _, _, calls = setup
+    launcher.verify_control_plane.verify_local_images.side_effect = ValueError("image mismatch")
+    with pytest.raises(ValueError, match="image mismatch"):
+        start()
+    assert not any("up" in command for command in calls)
+
+
+def test_stale_running_control_plane_stops_before_execution(setup):
+    _, _, calls = setup
+    launcher.verify_control_plane.verify.side_effect = ValueError("stale container")
+    with pytest.raises(ValueError, match="stale container"):
+        start()
+    assert not any("agentserver" in command for command in calls if "up" in command)
+
+
 def test_invalid_network_fails_before_any_start(setup):
-    kb, calls = setup
+    _, kb, calls = setup
     kb["networks"]["enterprise"]["name"] = "wrong"
     with pytest.raises(ValueError, match="network"):
         start()
@@ -90,7 +140,7 @@ def test_invalid_network_fails_before_any_start(setup):
 
 
 def test_missing_mount_fails_before_any_start(setup, tmp_path):
-    kb, calls = setup
+    _, kb, calls = setup
     kb["services"]["da-engine"]["volumes"] = [
         {"type": "bind", "source": str(tmp_path), "target": "/config/example.json"}]
     with pytest.raises(ValueError, match="Missing bind source"):
@@ -99,7 +149,7 @@ def test_missing_mount_fails_before_any_start(setup, tmp_path):
 
 
 def test_only_missing_standard_images_are_planned_before_start(setup, capsys):
-    kb, calls = setup
+    _, kb, calls = setup
     kb["services"]["ojw-knora"]["image"] = "kb-suite/ojw-knora:dev"
     kb["services"]["lf-engine"]["image"] = "kb-suite/loop-forest:current"
     start(plan_only=True)
@@ -108,8 +158,252 @@ def test_only_missing_standard_images_are_planned_before_start(setup, capsys):
 
 
 def test_missing_image_after_build_does_not_start_partial_stack(setup):
-    kb, calls = setup
+    _, kb, calls = setup
     kb["services"]["ojw-knora"]["image"] = "kb-suite/ojw-knora:dev"
     with pytest.raises(ValueError, match="build-ojw"):
         start()
     assert not any("up" in args for args in calls)
+
+
+@pytest.fixture
+def fresh(tmp_path, monkeypatch):
+    import secrets
+    monkeypatch.setenv("KBS_LLM_BASE_URL", "https://example.org/v1")
+    monkeypatch.setenv("KBS_LLM_API_KEY", secrets.token_urlsafe())
+    monkeypatch.setenv("DA_KB_CHAT_MODEL", "example-chat")
+    launcher.first_install.prepare(tmp_path)
+    return tmp_path
+
+
+def test_prepare_preserves_secrets_and_refuses_lost_configuration(fresh, monkeypatch, capsys):
+    first = launcher.first_install
+    original = {p: p.read_bytes() for p in fresh.rglob("*") if p.is_file()}
+    config = first.values(fresh / "enterprise/enterprise.env")
+    assert config["ADMIN_PASSWORD"] != config["USER_PASSWORD"]
+    assert first.values(fresh / "secrets.env")["DA_KB_CHAT_MODEL"] == "example-chat"
+    monkeypatch.delenv("KBS_LLM_API_KEY")
+    first.prepare(fresh)
+    assert original == {p: p.read_bytes() for p in original}
+    assert not any(capsys.readouterr())
+    (fresh / "keys.env").unlink()
+    with pytest.raises(ValueError, match="keys.env"):
+        first.prepare(fresh)
+    assert not (fresh / "keys.env").exists()
+
+
+def test_new_config_refuses_existing_volume_and_checks_project_on_retry(fresh):
+    verify = launcher.first_install.verify_installation
+    app = {"name": "app", "volumes": {"postgres": {"name": "app_postgres"}}}
+    kb = {"name": "kb", "volumes": {"dap-pg": {"name": "kb_dap-pg"}}}
+    with pytest.raises(ValueError, match="Existing data"):
+        verify(fresh, app, kb, {"app_postgres"}, claim=True)
+    verify(fresh, app, kb, set(), claim=True)
+    verify(fresh, app, kb, {"app_postgres"})
+    with pytest.raises(ValueError, match="project names"):
+        verify(fresh, app, dict(kb, name="other"), set())
+    (fresh / "enterprise/manager.ready").touch()
+    with pytest.raises(ValueError, match="database volume"):
+        verify(fresh, app, kb, set())
+
+
+def test_failed_weknora_retries_only_incomplete_phase(fresh, monkeypatch):
+    provision = launcher.provision
+    dap = Mock()
+    weknora = Mock(side_effect=[ValueError("unavailable"), None])
+    monkeypatch.setattr(provision, "configure_dap", dap)
+    monkeypatch.setattr(provision, "configure_weknora", weknora)
+    args = (["compose"], fresh, {}, Mock(), 10)
+    with pytest.raises(ValueError, match="unavailable"):
+        provision.initialize_knowledge(*args)
+    provision.initialize_knowledge(*args)
+    provision.initialize_knowledge(*args)
+    dap.assert_called_once()
+    assert weknora.call_count == 2
+
+
+def test_native_projects_do_not_need_external_deploy_directory(fresh, monkeypatch):
+    monkeypatch.setattr(launcher, "compose_command", lambda: ["docker", "compose"])
+    app, kb = launcher.projects(fresh)
+    assert str(SCRIPT.parent / "native/compose.yaml") in app
+    assert str(fresh / "enterprise/enterprise.env") in app
+    assert str(fresh / "secrets.env") in kb
+    assert not (fresh / "enterprise/deploy").exists()
+
+
+def test_missing_generated_da_spec_and_management_image_are_built(setup, monkeypatch, tmp_path, capsys):
+    app, kb, _ = setup
+    missing = tmp_path / "generated.json"
+    monkeypatch.setattr(launcher, "DA_SPEC", missing)
+    kb["services"]["da-engine"]["volumes"] = [{"type": "bind", "source": str(missing), "target": "/spec.json"}]
+    app["services"]["manager"]["image"] = "workswarm-enterprise/management:local"
+    start(plan_only=True)
+    assert capsys.readouterr().out.splitlines() == ["build-da", "build-enterprise"]
+
+
+@pytest.mark.parametrize("action", ["status", "stop", "logs", "restart"])
+def test_non_install_actions_do_not_generate_files(monkeypatch, tmp_path, action):
+    settings = tmp_path / "missing"
+    monkeypatch.setattr(sys, "argv", ["start.py", str(settings), action])
+    monkeypatch.setenv("KBS_SECRETS_DIR", str(settings))
+    with pytest.raises(ValueError, match="enterprise.env"):
+        launcher.main()
+    assert not settings.exists()
+
+
+def test_low_disk_stops_before_new_installation(setup, fresh, monkeypatch):
+    app, kb, calls = setup
+    app["volumes"] = kb["volumes"] = {}
+    app["services"]["manager"]["image"] = "workswarm-enterprise/management:local"
+    monkeypatch.setenv("KBS_DOCKER_DATA_DIR", str(fresh))
+    monkeypatch.setattr(launcher.shutil, "disk_usage", lambda path: Mock(free=2 ** 30))
+    with pytest.raises(ValueError, match="Docker data disk"):
+        start(plan_only=True, settings=fresh)
+    assert not any("up" in args for args in calls)
+    assert not (fresh / "enterprise/projects.json").exists()
+
+
+def test_prompts_only_write_to_stderr(tmp_path, monkeypatch, capsys):
+    import secrets
+    first = launcher.first_install
+    monkeypatch.delenv("KBS_LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("KBS_LLM_API_KEY", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: "https://example.org/v1")
+    key = secrets.token_urlsafe()
+    monkeypatch.setattr(first.getpass, "getpass", lambda prompt: key)
+    first.prepare(tmp_path)
+    out = capsys.readouterr()
+    assert not out.out and key not in out.err
+    assert out.err.count("KBS_LLM_BASE_URL") == out.err.count("KBS_LLM_API_KEY") == 1
+    assert first.values(tmp_path / "secrets.env")["KBS_LLM_API_KEY"] == key
+
+
+def test_clean_enterprise_plan_builds_every_missing_component_before_start(setup, fresh, monkeypatch, capsys):
+    app, kb, calls = setup
+    app["volumes"] = kb["volumes"] = {}
+    monkeypatch.setattr(launcher, "check_storage", Mock())
+    for name, image in (("da-engine", "deepanalyze-java:current"), ("lf-engine", "loop-forest:current"),
+                        ("dap-knowledge", "da-platform-knowledge:current"), ("ojw-knora", "ojw-knora:dev"),
+                        ("kb-gateway", "kb-gateway:dev")):
+        kb["services"][name]["image"] = "kb-suite/" + image
+    start(plan_only=True, settings=fresh)
+    assert capsys.readouterr().out.splitlines() == [
+        "build-da", "build-lf", "build-dap", "build-ojw", "build-gateway", "build-enterprise"]
+    launcher.verify_control_plane.verify_local_images.assert_not_called()
+    assert not any("up" in command for command in calls)
+    assert not (fresh / "enterprise/projects.json").exists()
+
+
+def test_staged_image_ids_keep_builtin_service_selection(setup, fresh, monkeypatch):
+    app, kb, calls = setup
+    app["volumes"] = kb["volumes"] = {}
+    staged = dict.fromkeys(launcher.enterprise_images.SERVICES, "sha256:synthetic")
+    for method in ("initialize_knowledge", "initialize_manager", "verify_first_access"):
+        monkeypatch.setattr(launcher.provision, method, Mock())
+    start(settings=fresh, selected=staged)
+    started = set()
+    for cmd in calls:
+        if "up" in cmd:
+            started.update(cmd)
+    assert set(launcher.KNOWLEDGE).issubset(started)
+    assert started.isdisjoint(launcher.AUTHORIZATION)
+    launcher.provision.verify_first_access.assert_called_once()
+    assert launcher.wait_http.call_args.kwargs == {"check_identity": True, "authorized": False}
+
+
+def test_builtin_rejects_a_stale_running_manager_before_seeding(setup, fresh, monkeypatch):
+    app, kb, calls = setup
+    app["volumes"] = kb["volumes"] = {}
+    expected = dict.fromkeys(launcher.enterprise_images.SERVICES, "sha256:synthetic")
+    expected["manager"] = "sha256:updated"
+    monkeypatch.setattr(launcher.enterprise_images, "inspect_images", Mock(return_value=expected))
+    monkeypatch.setattr(launcher, "check_storage", Mock())
+    with pytest.raises(ValueError, match="manager"):
+        start(settings=fresh)
+    assert not any("agentserver" in command for command in calls if "up" in command)
+    assert not any((fresh / "enterprise").glob("*.ready"))
+
+
+@pytest.mark.parametrize("issue", ["old-source", "wrong-role", "matching"])
+def test_image_tags_alone_cannot_qualify_a_first_install(monkeypatch, issue):
+    images = launcher.enterprise_images
+    monkeypatch.setattr(images, "fingerprint", lambda role: "current")
+    roles = dict.fromkeys(images.SERVICES, "execution")
+    roles.update({"identity": "management", "manager": "management",
+                  "manager-web": "manager-web", "user-web": "user-web"})
+    services = {key: {"image": f"workswarm-enterprise/{role}:local"} for key, role in roles.items()}
+    rows = []
+    for role in sorted(set(roles.values())):
+        labels = {images.LABEL: "current", "org.workswarm.enterprise.role": role}
+        if role == "management" and issue == "old-source":
+            labels[images.LABEL] = "old"
+        if role == "user-web" and issue == "wrong-role":
+            labels["org.workswarm.enterprise.role"] = "manager-web"
+        rows.append(json.dumps("sha256:" + role) + " " + json.dumps(labels))
+    inspect = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="\n".join(rows).encode()))
+    expected = {key: "sha256:" + role for key, role in roles.items()} if issue == "matching" else {}
+    assert images.inspect_images("docker", inspect, services) == expected
+
+
+def test_first_login_requires_grant_and_does_not_use_initial_password_on_restart(fresh, monkeypatch):
+    from io import BytesIO
+    client = Mock()
+    monkeypatch.setattr(launcher.provision, "build_opener", lambda *args: client)
+    login = b'{"access_token":"example","refresh_token":"example"}'
+    client.open.side_effect = [BytesIO(login), BytesIO(b'{"data":{"contexts":[]}}'), BytesIO(),
+                               BytesIO(login), BytesIO(b'{"data":{"contexts":[{"cluster_id":"workswarm"}]}}'),
+                               BytesIO()]
+    check = launcher.provision.verify_first_access
+    with pytest.raises(ValueError, match="no WorkSwarm assistant"):
+        check(fresh, "http://localhost", 0)
+    assert not (fresh / "enterprise/access.ready").exists()
+    check(fresh, "http://localhost", 0)
+    assert client.open.call_args.args[0].full_url.endswith("/auth/logout")
+    client.open.reset_mock()
+    check(fresh, "http://localhost", 0)
+    client.open.assert_not_called()
+
+
+def test_manager_retry_keeps_credentials_in_their_own_phase(fresh, monkeypatch, capsys):
+    import secrets
+    provision = launcher.provision
+    platform = {"services": {"agentserver": {"image": "example/agent:pinned"},
+                             "user-web": {"environment": {"GATEWAY_URL": "https://gateway.example.org"}}}}
+    model = launcher.first_install.values(fresh / "secrets.env")
+    password = launcher.first_install.values(fresh / "enterprise/enterprise.env")["ADMIN_PASSWORD"]
+    token = secrets.token_urlsafe()
+    marker = fresh / "enterprise/manager.ready"
+    phases = []
+
+    def runner(*args, data=None, capture=False):
+        assert all(value not in str(args) for value in (password, token, model["KBS_LLM_API_KEY"]))
+        if "postgres" in args:
+            phases.append("cleanup")
+            return None
+        payload = json.loads(data)
+        phases.append(payload["phase"])
+        if "identity" in args:
+            assert capture and payload == {"phase": "identity", "password": password}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(token).encode())
+        assert "manager" in args and "password" not in payload
+        assert payload["access_token"] == token and payload["key"] == model["KBS_LLM_API_KEY"]
+        assert payload["gateway"] == "https://gateway.example.org"
+        if payload["phase"] == "grant" and phases.count("grant") == 1:
+            raise subprocess.CalledProcessError(1, "grant")
+        return None
+
+    monkeypatch.setattr(provision, "run", runner)
+    with pytest.raises(subprocess.CalledProcessError):
+        provision.initialize_manager(["compose"], fresh, platform, model)
+    assert not marker.exists()
+    provision.initialize_manager(["compose"], fresh, platform, model)
+    provision.initialize_manager(["compose"], fresh, platform, model)
+    assert marker.is_file() and phases == ["identity", "create", "cleanup", "grant"] * 2
+    assert not any(capsys.readouterr())
+
+
+def test_missing_service_image_cannot_qualify_the_bundle():
+    images = launcher.enterprise_images
+    services = {name: {"image": "example/agent:pinned"} for name in images.SERVICES}
+    services["manager"] = {}
+    assert not images.inspect_images("docker", Mock(side_effect=AssertionError), services)

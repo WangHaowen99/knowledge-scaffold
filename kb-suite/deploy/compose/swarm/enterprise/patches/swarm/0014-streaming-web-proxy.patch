@@ -1,0 +1,48 @@
+--- a/jiuwenswarm/channels/web/app_web.py
++++ b/jiuwenswarm/channels/web/app_web.py
+@@ -549,3 +549,7 @@
+ 
+-class _SpaStaticHandler(SimpleHTTPRequestHandler):
++class _WebHTTPServer(ThreadingHTTPServer):
++    request_queue_size = max(128, ThreadingHTTPServer.request_queue_size)
++
++
++class _SpaStaticHandler(SimpleHTTPRequestHandler):
+     """Static file handler with SPA fallback to index.html."""
+@@ -1005,3 +1009,8 @@
+                 conn.request(self.command, path or self.path, body=body, headers=forward_headers)
+-            resp = conn.getresponse()
++            chat_route = urlparse(path or self.path).path in {
++                "/api/v1/chat/completions", "/api/v1/chat/send", "/api/v1/chat/resume",
++            }
++            if chat_route and conn.sock is not None:
++                conn.sock.settimeout(360)
++            resp = conn.getresponse()
+             streaming = (
+@@ -1009,3 +1018,3 @@
+                 and self.command != "HEAD"
+-                and resp.getheader("Content-Type", "").startswith("text/event-stream")
++                and resp.getheader("Content-Type", "").partition(";")[0].strip().lower() == "text/event-stream"
+             )
+@@ -1023,3 +1032,5 @@
+             for key, value in resp.getheaders():
+-                if key.lower() in self._HOP_BY_HOP_HEADERS:
++                if key.lower() in self._HOP_BY_HOP_HEADERS or key.lower() in {"server", "date"}:
++                    continue
++                if streaming and key.lower() == "content-length":
+                     continue
+@@ -1056,3 +1067,3 @@
+         except Exception as exc:  # noqa: BLE001
+-            self.log_error("proxy http error: %s", exc)
++            self.log_error("proxy http error: %s headers_sent=%s", type(exc).__name__, headers_sent)
+             if not headers_sent:
+@@ -1622,3 +1633,3 @@
+         if self._is_api_route() or self._is_extension_asset_route():
+-            self._proxy_http()
++            self._proxy_http(stream_sse=True)
+             return True
+@@ -4002,3 +4013,3 @@
+     ).start()
+-    server = ThreadingHTTPServer((args.host, args.port), handler)
++    server = _WebHTTPServer((args.host, args.port), handler)
+     office_listener = None

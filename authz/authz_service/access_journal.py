@@ -8,6 +8,12 @@ from .store import DB_ERRORS
 
 logger = logging.getLogger(__name__)
 CURSOR_TIME = TypeAdapter(AwareDatetime)
+PAGE_COLUMNS = {
+    "access_log": """id, created_at, caller, subject_type, subject_id, actor_type, actor_id, action,
+                     endpoint, resource_type, resource_id, decision, result_count, result_ids, request_id,
+                     operation, mode, client, trace, participant""",
+    "audit_log": "id, created_at, caller, actor, operation, object, detail",
+}
 
 
 class Logs:
@@ -40,6 +46,8 @@ class Logs:
                 "trace": context.trace if context else None,
                 "participant": context.participant if context else None,
             })
+            if context and context.tenant_id:
+                rows[-1].update(tenant_id=context.tenant_id, group_id=context.group_id)
         if not rows:
             return
         await self._insert(rows)
@@ -75,12 +83,12 @@ class Logs:
                 """INSERT INTO access_log (
                        caller, subject_type, subject_id, actor_type, actor_id, action, endpoint,
                        resource_type, resource_id, decision, result_count, result_ids,
-                       request_id, operation, mode, client, trace, participant
-                   ) SELECT * FROM jsonb_to_recordset($1::jsonb) AS row (
+                       request_id, operation, mode, client, trace, participant, tenant_id, group_id
+                   ) SELECT * FROM jsonb_to_recordset(CAST($1 AS jsonb)) AS row (
                        caller text, subject_type text, subject_id text, actor_type text, actor_id text,
                        action text, endpoint text, resource_type text, resource_id text, decision boolean,
                        result_count integer, result_ids text[], request_id text, operation text, mode text, client text,
-                       trace text, participant text
+                       trace text, participant text, tenant_id text, group_id text
                    )""",
                 rows,
             )
@@ -88,6 +96,27 @@ class Logs:
             logger.warning("access log write failed")
             if self.required:
                 raise HTTPException(503, "access log unavailable") from None
+
+    async def unresolved(self, caller, reason):
+        await self.pool.execute(
+            """INSERT INTO audit_log(caller, operation, object, result)
+               VALUES($1, $2, 'unresolved', 'denied')""", caller, reason,
+        )
+
+    async def engine_failure(self, caller, endpoint, items):
+        rows = []
+        for item in items:
+            rows.append((
+                caller, item.subject.id, f"access.{endpoint}.{item.action.name}".replace("\x00", "�"),
+                item.context.tenant_id, getattr(item.resource, "id", None) if item.resource.type == "kb" else None,
+                item.context.request_id, item.context.trace,
+            ))
+        await self.pool.executemany(
+            """INSERT INTO audit_log(caller, actor, operation, object, tenant_id, group_id,
+                                     kb_id, request_id, trace, result, status_code)
+               VALUES($1,$2,$3,COALESCE($5,$4),$4,$4,$5,$6,$7,'error',503)""",
+            rows,
+        )
 
     async def prune(self):
         await self.pool.execute("DELETE FROM access_log WHERE created_at < now() - $1::interval", timedelta(days=self.days))
@@ -151,7 +180,8 @@ class Logs:
         where = " AND ".join(conditions) or "TRUE"
         values.append(limit + 1)
         rows = await self.pool.fetch(
-            f"SELECT * FROM {table} WHERE {where} ORDER BY created_at DESC, id DESC LIMIT ${len(values)}",
+            f"SELECT {PAGE_COLUMNS[table]} FROM {table} WHERE {where} "
+            f"ORDER BY created_at DESC, id DESC LIMIT ${len(values)}",
             *values,
         )
         items = [dict(row) for row in rows[:limit]]

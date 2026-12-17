@@ -25,8 +25,8 @@ import CompareEditor from './CompareEditor.jsx';
 import { usePopMenu } from './popMenu.js';
 import { FilesDrawer, RevertConfirm, TagModal } from './dialogs.jsx';
 import {
-  SOURCES, SOURCE_FILTERS, byNewest, changeText, compareFromOf, compareOptions, defaultCompare, diffLines, editBlocks, entryPath,
-  fmtStamp, knownChanges, otherChanges, pathLabel, pathLocked, pickLanding, rangeChoices, rangeValue, reviewView, revertBlockedText,
+  SOURCES, SOURCE_FILTERS, byNewest, canDiscardDirtyRevert, changeText, compareFromOf, compareOptions, defaultCompare, diffLines, editBlocks, entryPath,
+  fmtStamp, knownChanges, otherChanges, pathLabel, pathLocked, pickLanding, rangeChoices, rangeValue, reviewView, revertBlockedText, revertDirtyPaths,
   selfRange, srcClass, srcLabel, syncMeta, targetLabel, versionMenu, versionSub,
 } from './versionsModel.js';
 import '../../styles/more.css';
@@ -357,7 +357,7 @@ export default function VersionsPage({ route }) {
     if (key === 'revert') revertTo(v);
   };
 
-  // 回退（develop 的流程与提示）：页面上有没保存的修改先挡；预览说不能回退就提示原因；能回退再确认
+  // 回退（develop 的流程与提示）：页面上有没保存的修改先挡；若仅因工作区残留未提交修改受阻，弹框列出文件并允许放弃后回退
   const revertTo = async (version) => {
     if (hasWorkspaceDirty()) {
       toast('当前页面有未保存修改，请先保存或放弃后再回退', 'alert');
@@ -367,11 +367,15 @@ export default function VersionsPage({ route }) {
     try {
       const preview = await api.revertPreview(pid, version.commit);
       if (!preview?.ready) {
+        if (canDiscardDirtyRevert(preview)) {
+          setConfirm({ version, preview, dirtyPaths: revertDirtyPaths(preview), discardDirty: true });
+          return;
+        }
         toast(revertBlockedText(preview), 'alert');
         setReverting(null);
         return;
       }
-      setConfirm({ version, preview });
+      setConfirm({ version, preview, dirtyPaths: [], discardDirty: false });
     } catch (error) {
       toast(errorText(error), 'alert');
       setReverting(null);
@@ -379,10 +383,12 @@ export default function VersionsPage({ route }) {
   };
   const cancelRevert = () => { setConfirm(null); setReverting(null); };
   const confirmRevert = async () => {
-    const { version, preview } = confirm;
+    const { version, preview, discardDirty } = confirm;
     setConfirm(null);
     try {
-      const result = await api.revertVersion(pid, version.commit, preview.expected_head);
+      const result = await api.revertVersion(
+        pid, version.commit, preview.expected_head, discardDirty ? { discard_dirty: true } : undefined,
+      );
       toast('已回退并生成新版本', 'undo');
       if (result.warning) toast(result.warning, 'alert');
       const list = await loadItems();

@@ -669,7 +669,6 @@ index 1dde2fd5a..cb293d5ca 100644
                    <ConnectButton
                      label={t('chat.extensionConnect')}
 diff --git a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
-index 171e387e4..31f61f83f 100644
 --- a/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
 +++ b/jiuwenswarm/channels/web/frontend/src/components/ChatPanel/InputArea.tsx
 @@ -1,4 +1,5 @@
@@ -678,7 +677,7 @@ index 171e387e4..31f61f83f 100644
  import { isEnterprise } from '../../edition';
  import {
    PRESENTATION_LAUNCHER_AVOID_ATTRIBUTE,
-@@ -255,7 +256,13 @@ import { useTaskAsrEnabled } from '../../features/taskAsr/featureFlag';
+@@ -253,7 +254,13 @@
  import { allowsInPlaceModeSwitch } from '../../features/sessionMode/inPlaceModeSwitch';
  import { isPromptSubmitInFlight, promptWaitsForModeSwitch } from '../../features/sessionMode/modeSwitchGate';
  import { getWebTransport } from '../../utils/env';
@@ -693,7 +692,7 @@ index 171e387e4..31f61f83f 100644
  
  /** 输入栏下拉所需的最小技能数据结构（与 SkillPanel 中的 SkillItem 保持一致） */
  type InputAreaSkillItem = {
-@@ -1082,11 +1089,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -1062,11 +1069,17 @@
      const intent = runtime.agentSelectionIntent;
      return intent?.kind === 'select' ? intent.id : null;
    });
@@ -711,7 +710,7 @@ index 171e387e4..31f61f83f 100644
    const installedAgentOptions = useMemo(
      () =>
        agentOptions.filter((item) => item.installed && item.connectionState === 'connected' && item.enabled !== false),
-@@ -1182,7 +1195,9 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -1162,7 +1175,9 @@
            (selectedItem.enabled === false ||
              (selectedItem.connectionState !== 'connected' && selectedItem.connectionState !== 'connecting'))
          ) {
@@ -722,7 +721,7 @@ index 171e387e4..31f61f83f 100644
          }
          setAgentOptions(items);
          seedAgentCatalog(items);
-@@ -1198,7 +1213,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -1178,7 +1193,7 @@
      return () => {
        cancelled = true;
      };
@@ -731,7 +730,7 @@ index 171e387e4..31f61f83f 100644
  
    useEffect(() => {
      if (
-@@ -1256,6 +1271,12 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -1236,6 +1251,12 @@
    const externalAgentSwitchBlocked = Boolean(
      activeSessionId && activeSessionId !== NEW_CONVERSATION_ID && hasHistory,
    );
@@ -744,7 +743,7 @@ index 171e387e4..31f61f83f 100644
  
    useEffect(() => {
      if (!externalAgentSwitchNotice) return;
-@@ -1360,6 +1381,15 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -1341,6 +1362,15 @@
  
    const isWorkContextLocked = Boolean(activeSessionId && activeSessionId !== NEW_CONVERSATION_ID);
    const showWorkContextRow = !enterprise && activeSessionId === NEW_CONVERSATION_ID;
@@ -760,7 +759,7 @@ index 171e387e4..31f61f83f 100644
    /** Goal 入口是否适用于当前上下文（agent 模式 + 已接入 onSetGoal，如欢迎页新会话就不适用） */
    const canUseGoalMenu = !enterprise && isAgentMode && Boolean(onSetGoal);
    // bugfix 2026092201 bug001 第2轮修订：原来只跟 armed 挂钩（发送后 armed 变 false 就消失，
-@@ -1404,16 +1434,17 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -1385,16 +1415,17 @@
    const swarmflowAllowed = useSessionStore((s) => s.runtimes[activeSessionId ?? '']?.swarmflowAllowed ?? true);
    // 进入真实会话后开关只读：仅新建对话页可修改，真实会话可查看不可改
    const swarmflowSessionFrozen = activeSessionId !== NEW_CONVERSATION_ID && hasHistory;
@@ -781,7 +780,7 @@ index 171e387e4..31f61f83f 100644
    // 置灰原因二分，冻结优先：建队冻结是永久的，会话进行中只是暂时的，两者同时
    // 成立时报忙态会骗用户白等（团队活着期间常驻忙态，几乎永远轮不到冻结文案）。
    // 与调度模式的 readonlyHint 同一做法，也与计划开关取 planModeGate 的 reason 对齐。
-@@ -4319,7 +4350,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -4258,7 +4289,7 @@
    const evolutionLabel = getEvolutionPillLabel(mode, evolutionStatus, t);
    const attachmentAlertPortalTarget = inputRef.current?.closest<HTMLElement>('.chat-panel-shell');
    const showSlashSuggestionBelow =
@@ -790,7 +789,7 @@ index 171e387e4..31f61f83f 100644
  
    return (
      <>
-@@ -4430,6 +4461,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -4369,6 +4400,10 @@
            )}
  
            <div className="chat-input-body" data-testid="chat-panel-input-body">
@@ -801,7 +800,7 @@ index 171e387e4..31f61f83f 100644
              {(attachments.length > 0 || referencedAssetCards.length > 0 || isPreparingFiles) && (
                <div className="chat-input-attachment-panel" data-testid="chat-panel-input-attachment-panel">
                  <div
-@@ -4956,7 +4991,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -4895,7 +4930,7 @@
                                    const avatarUrl = getAgentAvatarUrl(item);
                                    const isSelected = isSameAgentOption(item, selectedAgentId);
                                    const externalSwitchBlocked =
@@ -810,7 +809,7 @@ index 171e387e4..31f61f83f 100644
                                    return (
                                      <button
                                        key={item.id}
-@@ -5099,6 +5134,10 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -5038,6 +5073,10 @@
                                            return;
                                          }
                                          useSessionStore.getState().setMode(activeSessionId, 'team');
@@ -821,7 +820,7 @@ index 171e387e4..31f61f83f 100644
                                          setAgentGroupSelectionIntent(activeSessionId, { kind: 'select', id: item.name });
                                          setAgentSelectionIntent(activeSessionId, { kind: 'clear' });
                                          clearSelectedSkills(activeSessionId);
-@@ -5539,6 +5578,11 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -5484,6 +5523,11 @@
                        document.body,
                      )}
                  </div>
@@ -833,7 +832,7 @@ index 171e387e4..31f61f83f 100644
                  {workMode === 'design' && showWorkContextRow && (
                    <div className="chat-mode-select" data-testid="chat-panel-video-generation">
                      <div
-@@ -5556,6 +5600,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -5501,6 +5545,7 @@
                  )}
                  {workMode !== 'design' && (
                  <>
@@ -841,7 +840,7 @@ index 171e387e4..31f61f83f 100644
                  <div
                    ref={modeMenuRef}
                    className={clsx('chat-mode-select', isModeMenuOpen && 'chat-mode-select--open')}
-@@ -5688,6 +5733,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -5633,6 +5678,7 @@
                        document.body,
                      )}
                  </div>
@@ -849,16 +848,16 @@ index 171e387e4..31f61f83f 100644
                  {enterprise && isTeamMode && activeSessionId === NEW_CONVERSATION_ID && teamQuotaHint ? (
                    <span
                      className={clsx('chat-team-quota-hint', teamCreateBlocked && 'chat-team-quota-hint--blocked')}
-@@ -5696,7 +5742,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -5641,7 +5687,7 @@
                      {teamQuotaHint}
                    </span>
                  ) : null}
 -                {!enterprise && (
 +                {!enterprise && !pluginInputHidden.permission && (
-                   !isTeamMode || (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
+                   !isTeamMode || showTeamPermissionStatus ||
+                   (activeSessionId === NEW_CONVERSATION_ID && !teamDispatchScheduled && !planActive)
                  ) && (
-                   <PermissionSelector
-@@ -5714,28 +5760,33 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -5662,28 +5708,33 @@
                  </>
                  )}
  
@@ -900,7 +899,7 @@ index 171e387e4..31f61f83f 100644
                  {displayedGroupId && isTeamMode && (
                    <div
                      className={clsx(
-@@ -6071,7 +6122,7 @@ export const InputArea = forwardRef<InputAreaHandle, InputAreaProps>(function In
+@@ -6021,7 +6072,7 @@
              </div>
            </div>
  
@@ -1145,10 +1144,9 @@ index 72b05a86b..e3d9f8cdb 100644
            <ActiveTeamGroupEntry isProcessing={isProcessing} teamAreaExpanded={teamAreaExpanded} />
            <AgentActivityCard isProcessing={isProcessing} onSendTask={handleSendMessage} onContinueQueuedSessionMessages={onContinueQueuedSessionMessages} />
 diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
-index f192c077e..bca9abef8 100644
 --- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
 +++ b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/MarketplacePage.tsx
-@@ -45,6 +45,15 @@ import {
+@@ -51,6 +51,15 @@
    type Suites,
  } from '../../features/officeAddins/officeAddins';
  import { toast } from '../ui/Toast/toastStore';
@@ -1164,7 +1162,7 @@ index f192c077e..bca9abef8 100644
  
  export type MarketKind = 'plugin' | 'mcp';
  // 应用市场（原 'app' tab）已提升为侧边栏一级入口（AppMarketPage），扩展页不再承载。
-@@ -128,6 +137,15 @@ export function MarketplacePage({
+@@ -153,6 +162,15 @@
      enterpriseEdition,
      enterpriseContext?.selected?.allow_custom_connector,
    );
@@ -1180,7 +1178,7 @@ index f192c077e..bca9abef8 100644
  
    const systemPluginTags = (pkg: SystemPluginSummary): string[] => {
      const source = pkg.source === 'hub'
-@@ -705,8 +723,12 @@ export function MarketplacePage({
+@@ -984,8 +1002,12 @@
                wrapperTestId="connector-market-tabs"
                itemTestId="connector-market-tab"
                className="page-tabs"
@@ -1195,7 +1193,7 @@ index f192c077e..bca9abef8 100644
                items={[
                  // Enterprise hides the plugin plaza; personal keeps plugin / mcp / my.
                  ...(enterpriseEdition
-@@ -716,11 +738,12 @@ export function MarketplacePage({
+@@ -995,11 +1017,12 @@
                    value: tab,
                    label: t(tab === 'my' ? 'connectorMarket.tabs.my' : `connectorMarket.tabs.${tab}Market`),
                  })),
@@ -1206,10 +1204,10 @@ index f192c077e..bca9abef8 100644
  
 -          <div className="flex items-center gap-3">
 +          <div className={ActivePluginPage ? 'hidden' : 'flex items-center gap-3'}>
-             {useMineSourceFilter ? (
-               <MineSourceFilterSelect value={mineSourceFilter} onChange={setMineSourceFilter} />
-             ) : (
-@@ -810,6 +833,14 @@ export function MarketplacePage({
+             {isMcpList || isAgentPluginList || isSystemPluginList ? (
+               <>
+                 <CatalogSourceFilterSelect
+@@ -1121,6 +1144,14 @@
          </div>
        </div>
  
@@ -1224,15 +1222,15 @@ index f192c077e..bca9abef8 100644
        {/* 企业版连接器广场：与技能广场一致，展示当前目录源页签（单源也显示）。 */}
        {topTab === 'mcp' && connectorSources.length > 0 && (
          <div className="page-shell">
-@@ -1116,6 +1147,8 @@ export function MarketplacePage({
+@@ -1475,6 +1506,8 @@
          ) : null}
          </div>
        </div>
 +      </>
 +      )}
  
-       {tokenTarget && (
-         <ConnectTokenModal
+       {selectionMode && (
+         <div
 diff --git a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx b/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
 index dda268143..a9dad980c 100644
 --- a/jiuwenswarm/channels/web/frontend/src/components/ConnectorMarket/index.tsx
@@ -2021,22 +2019,21 @@ index 9e38202ec..a2702b156 100644
      mcp?: string[];
      preset_mcp_applied?: string[];
 diff --git a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
-index 83fb7fe0a..ddc23fda7 100644
 --- a/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
 +++ b/jiuwenswarm/channels/web/frontend/src/services/pluginPackagesApi.ts
-@@ -89,6 +89,8 @@ interface RawPluginPackageSummary {
-   // 原文就是这么给的，如实照抄，不擅自"统一"成驼峰再要求后端改）。
-   connection_state?: PluginConnectionState;
-   version?: string;
+@@ -99,6 +99,8 @@
+   like_count?: number;
+   star_count?: number;
+   hot_score?: number;
 +  external_compatibility?: 'portable' | 'native_only';
 +  external_unsupported_fields?: string[];
  }
  
  function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
-@@ -111,6 +113,8 @@ function fromRawSummary(raw: RawPluginPackageSummary): PluginPackageSummary {
-     // 数据缺失时宁可让 UI 走"需要连接"分支，也不要在没有真实信号时假装已就绪。
-     connectionState: raw.connection_state ?? 'disconnected',
-     version: raw.version,
+@@ -130,6 +132,8 @@
+     likeCount: typeof raw.like_count === 'number' ? raw.like_count : undefined,
+     starCount: typeof raw.star_count === 'number' ? raw.star_count : undefined,
+     hotScore: typeof raw.hot_score === 'number' ? raw.hot_score : undefined,
 +    ...(raw.external_compatibility ? { externalCompatibility: raw.external_compatibility } : {}),
 +    ...(raw.external_unsupported_fields ? { externalUnsupportedFields: raw.external_unsupported_fields } : {}),
    };
@@ -2056,10 +2053,9 @@ index 9959abb20..82999b0b2 100644
    'agent_templates.file.list': { verb: 'GET', path: '/agent-templates/{id}/files', kind: 'unary' },
    'agent_templates.file.read': { verb: 'GET', path: '/agent-templates/{id}/files/content', kind: 'unary' },
 diff --git a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
-index eb6533e68..0f5032024 100644
 --- a/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
 +++ b/jiuwenswarm/channels/web/frontend/src/stores/sessionStore.ts
-@@ -7,6 +7,8 @@
+@@ -8,6 +8,8 @@
  import { create } from 'zustand';
  import { mergeTeamTaskProgress } from './teamTaskNormalize';
  import { upsertTeamMemberExecutionEvent } from '../features/teamMemberExecutionMerge';
@@ -2067,8 +2063,8 @@ index eb6533e68..0f5032024 100644
 +import { resolveAgentSelection } from '../features/agentManagement/selection';
  import i18n from '../i18n';
  import { parseModelSelection } from '../features/settings/modules/models/modelGroupAdapters';
- import {
-@@ -41,8 +43,9 @@ import {
+ import { findModelBySelectionName } from '../features/free-models/loginModelName';
+@@ -43,8 +45,9 @@
    saveTeamConnectionPresentation,
    type TeamConnectionPresentation,
  } from '../features/teamConnectionPresentation';
@@ -2079,7 +2075,7 @@ index eb6533e68..0f5032024 100644
  import {
    applyWorkflowUpdate as applyWorkflowUpdateImpl,
    reassembleAgentFieldParts,
-@@ -281,9 +284,16 @@ function loadAgentSelectionIntent(sessionId: string): AgentSelectionIntent {
+@@ -283,9 +286,16 @@
      const parsed: unknown = JSON.parse(stored);
      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { kind: 'keep' };
      const selectedId = (parsed as Record<string, unknown>)[sessionId];
@@ -2099,7 +2095,7 @@ index eb6533e68..0f5032024 100644
    } catch {
      return { kind: 'keep' };
    }
-@@ -309,7 +319,9 @@ function saveAgentSelectionIntent(sessionId: string, intent: AgentSelectionInten
+@@ -311,7 +321,9 @@
        ? { ...(parsed as Record<string, unknown>) }
        : {};
      if (intent.kind === 'select' && intent.id.trim()) {
@@ -2110,7 +2106,7 @@ index eb6533e68..0f5032024 100644
      } else if (intent.kind === 'clear') {
        // clear 不能落成"删除记录"：刷新后 loadAgentSelectionIntent 会读回 keep，
        // 待解绑意图丢失，后端继续挂着已删除的专家。写成哨兵让意图活过刷新，
-@@ -333,7 +345,8 @@ function sameAgentSelectionIntent(
+@@ -335,7 +347,8 @@
    right: AgentSelectionIntent,
  ): boolean {
    if (left.kind !== right.kind) return false;
@@ -2120,7 +2116,7 @@ index eb6533e68..0f5032024 100644
  }
  
  // 专家被删除后清理持久层里所有指向它的会话选择；未挂载的会话运行时会在
-@@ -1905,13 +1918,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
+@@ -1932,13 +1945,15 @@
    },
  
    setAgentSelectionIntent: (sessionId, intent) => {
@@ -2138,7 +2134,7 @@ index eb6533e68..0f5032024 100644
          },
        };
      });
-@@ -2019,7 +2034,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
+@@ -2046,7 +2061,13 @@
        return {
          runtimes: {
            ...state.runtimes,
@@ -2166,13 +2162,12 @@ index 1a580f2ac..db17af1d3 100644
      mcp?: string[];
      preset_mcp_applied?: string[];
 diff --git a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
-index cb8874515..6f42423db 100644
 --- a/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
 +++ b/jiuwenswarm/channels/web/frontend/src/types/pluginPackage.ts
-@@ -50,6 +50,9 @@ export interface PluginPackageSummary {
-    */
-   connectionState: PluginConnectionState;
-   version?: string;
+@@ -62,6 +62,9 @@
+   likeCount?: number;
+   starCount?: number;
+   hotScore?: number;
 +  /** External harness compatibility: 'portable' (MCP/Skills only) or 'native_only' (Python tools/rails/subagents). */
 +  externalCompatibility?: 'portable' | 'native_only';
 +  externalUnsupportedFields?: string[];
@@ -2376,31 +2371,29 @@ index 7554e4970..8468c2345 100644
    assert.match(inputAreaSource, /aria-disabled=\{agentSelectionDisabled\}[\s\S]*disabled=\{agentSelectionDisabled\}/);
    assert.match(
 diff --git a/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs b/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
-index 39ad234be..66473cc58 100644
 --- a/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
 +++ b/jiuwenswarm/channels/web/frontend/tests/buildAgentManagementLayout.mjs
-@@ -1,5 +1,11 @@
+@@ -1,4 +1,10 @@
  import { build } from 'esbuild';
- 
++
 +const buildForNode = (options) => build({
 +  ...options,
 +  define: { ...options.define, 'import.meta.glob': '__testGlob' },
 +  banner: { js: 'const __testGlob = () => ({});' },
 +});
-+
+ 
  const assetStubPlugin = {
    name: 'agent-management-test-assets',
-   setup(builder) {
-@@ -22,7 +28,7 @@ const assetStubPlugin = {
+@@ -22,7 +28,7 @@
    },
  };
  
 -await build({
 +await buildForNode({
-   entryPoints: ['src/components/AgentManagementPanel/index.tsx'],
-   bundle: true,
-   packages: 'external',
-@@ -40,7 +46,7 @@ await build({
+   stdin: {
+     contents: `
+       export { AgentManagementPanel } from './src/components/AgentManagementPanel/index.tsx';
+@@ -46,7 +52,7 @@
    plugins: [assetStubPlugin],
  });
  
@@ -2409,7 +2402,7 @@ index 39ad234be..66473cc58 100644
    entryPoints: ['src/components/AgentManagementPanel/DefinitionDetailPage.tsx'],
    bundle: true,
    packages: 'external',
-@@ -52,7 +58,7 @@ await build({
+@@ -58,7 +64,7 @@
    plugins: [assetStubPlugin],
  });
  
@@ -2418,7 +2411,7 @@ index 39ad234be..66473cc58 100644
    entryPoints: ['src/components/AgentManagementPanel/AgentGroupDetailPage.tsx'],
    bundle: true,
    packages: 'external',
-@@ -65,7 +71,7 @@ await build({
+@@ -71,7 +77,7 @@
  });
  
  for (const name of ['MarketCard', 'MyMarketCard']) {
@@ -2427,7 +2420,7 @@ index 39ad234be..66473cc58 100644
      entryPoints: [`src/components/ConnectorMarket/${name}.tsx`], bundle: true,
      packages: 'external', platform: 'node', format: 'esm',
      outfile: `node_modules/.cache/agent-management-layout/${name}.mjs`,
-@@ -74,7 +80,7 @@ for (const name of ['MarketCard', 'MyMarketCard']) {
+@@ -80,7 +86,7 @@
    });
  }
  
@@ -2436,7 +2429,7 @@ index 39ad234be..66473cc58 100644
    entryPoints: ['src/components/AgentManagementPanel/CatalogPage.tsx'],
    bundle: true, packages: 'external', platform: 'node', format: 'esm',
    outfile: 'node_modules/.cache/agent-management-layout/CatalogPage.mjs',
-@@ -82,7 +88,7 @@ await build({
+@@ -88,7 +94,7 @@
    define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
  });
  
@@ -2445,7 +2438,7 @@ index 39ad234be..66473cc58 100644
    entryPoints: ['src/components/AgentManagementPanel/GroupCard.tsx'],
    bundle: true, packages: 'external', platform: 'node', format: 'esm',
    outfile: 'node_modules/.cache/agent-management-layout/GroupCard.mjs',
-@@ -90,10 +96,18 @@ await build({
+@@ -96,10 +102,18 @@
    define: { 'import.meta.env': '{}' }, plugins: [assetStubPlugin],
  });
  
