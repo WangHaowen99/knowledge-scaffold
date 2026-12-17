@@ -1,0 +1,61 @@
+--- a/jiuwenswarm/channels/web/app_web.py
++++ b/jiuwenswarm/channels/web/app_web.py
+@@ -291,3 +291,7 @@
+ 
++class _WebHTTPServer(ThreadingHTTPServer):
++    request_queue_size = max(128, ThreadingHTTPServer.request_queue_size)
++
++
+ class _SpaStaticHandler(SimpleHTTPRequestHandler):
+     """Static file handler with SPA fallback to index.html."""
+@@ -634,3 +638,4 @@
+ 
++        headers_sent = False
+         try:
+             body = b""
+@@ -653,17 +658,34 @@
+             conn.request(self.command, self.path, body=body, headers=forward_headers)
++            if urlparse(self.path).path.startswith("/api/v1/chat/") and conn.sock is not None:
++                conn.sock.settimeout(360)
+             resp = conn.getresponse()
+-            resp_body = resp.read()
++            streaming = (
++                self.command != "HEAD"
++                and resp.getheader("Content-Type", "").partition(";")[0].strip().lower() == "text/event-stream"
++            )
++            resp_body = b"" if streaming else resp.read()
+ 
+             self.send_response(resp.status, resp.reason)
+             for key, value in resp.getheaders():
+-                if key.lower() in self._HOP_BY_HOP_HEADERS:
++                if key.lower() in self._HOP_BY_HOP_HEADERS or key.lower() in {"server", "date"}:
++                    continue
++                if streaming and key.lower() == "content-length":
+                     continue
+                 self.send_header(key, value)
++            if streaming:
++                self.close_connection = True
++                self.send_header("Connection", "close")
+             self.end_headers()
+-            if self.command != "HEAD":
++            headers_sent = True
++            if streaming:
++                while chunk := resp.read1(65536):
++                    self.wfile.write(chunk)
++                    self.wfile.flush()
++            elif self.command != "HEAD":
+                 self.wfile.write(resp_body)
+         except Exception as exc:  # noqa: BLE001
+-            self.log_error("proxy http error: %s", exc)
+-            self._write_proxy_error(502, "proxy http error")
++            self.log_error("proxy http error: %s headers_sent=%s", type(exc).__name__, headers_sent)
++            if not headers_sent:
++                self._write_proxy_error(502, "proxy http error")
+         finally:
+             conn.close()
+@@ -2646,4 +2668,4 @@
+     handler = partial(_ConfiguredHandler, directory=str(dist_dir))
+-    server = ThreadingHTTPServer((args.host, args.port), handler)
++    server = _WebHTTPServer((args.host, args.port), handler)
+ 
+     # Windows has no SIGUSR1, so avoid importing debug_dump (which itself

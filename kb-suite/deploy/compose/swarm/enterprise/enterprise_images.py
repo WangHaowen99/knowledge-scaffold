@@ -52,6 +52,7 @@ def fingerprint(role):
             inputs.append(patches / "manager-web/0003-manager-web-private-skillhub.patch")
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
+        inputs.extend([HERE / "user-web-chat-stream.conf", HERE / "user-web-hub-oauth.conf"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))
         # build_frontend applies only extension hunks from the server series.
         extensions = []
@@ -62,7 +63,8 @@ def fingerprint(role):
     elif role == "execution":
         inputs.extend(patches / name for name in ("swarm", "agent-core", "agent-gateway", "plugins"))
         inputs.extend(p for p in sorted((HERE / "dependencies").iterdir()) if p.name != "control-plane")
-        inputs.extend([HERE / "Dockerfile.execution", HERE / "verify_runtime.py", HERE / "normalize_sources.py",
+        inputs.extend([HERE / "Dockerfile.execution", HERE / "run-agentservers.sh",
+                       HERE / "verify_runtime.py", HERE / "normalize_sources.py",
                        HERE / "migrate_plugins.py", SUITE / "harness/da-harness", SUITE / "harness/lf-harness",
                        SUITE / "swarm-kb-plugin/frontend", SUITE / "swarm-kb-plugin/plugin/kb-manager",
                        SUITE / "swarm-onto-plugin/experts/deepanalyze"])

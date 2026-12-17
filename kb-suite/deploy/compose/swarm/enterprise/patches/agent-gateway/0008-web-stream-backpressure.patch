@@ -1,0 +1,139 @@
+--- a/agent_gateway/routing/base_ws_channel.py
++++ b/agent_gateway/routing/base_ws_channel.py
+@@ -434,6 +434,13 @@
+                 "[%s] outbound queue full, dropping frame ws_id=%s", self.channel_id, ws_id,
+             )
+ 
++    @staticmethod
++    async def _close_slow_stream(ws: Any) -> None:
++        try:
++            await asyncio.wait_for(ws.close(code=1013, reason="stream backlog; reconnect"), timeout=2.0)
++        except Exception:
++            logger.warning("Unable to close stalled stream transport")
++
+     async def _writer_loop(self, ws: Any, ws_id: str) -> None:
+         """常驻 writer：串行 await ws.send，保证同连接帧顺序。
+ 
+@@ -484,6 +491,10 @@
+                 except asyncio.TimeoutError:
+                     if isinstance(frame, _TraceFrame):
+                         frame.operation.release_delivery(reason="send_timeout", count=frame.pending_count)
++                    if isinstance(frame, dict) and frame.get("event") in {"chat.delta", "chat.final", "chat.reasoning"}:
++                        logger.warning("[%s] stream send timeout; reconnecting slow client", self.channel_id)
++                        await self._close_slow_stream(ws)
++                        return
+                     # Drop only this frame. Killing the writer leaves an unbounded
+                     # queue with nobody draining it — later unary res frames
+                     # (e.g. command.workflows list) never reach the TUI and the
+--- a/agent_gateway/channel_manager/web/web_connect.py
++++ b/agent_gateway/channel_manager/web/web_connect.py
+@@ -349,6 +349,7 @@
+         # completion wait 表持有者注册。
+         self._session_close_hook: Callable[[str], Any] | None = None
+         self._queued_moa_notices: WeakKeyDictionary[asyncio.Queue, int] = WeakKeyDictionary()
++        self._stalled_streams: WeakKeyDictionary[asyncio.Queue, asyncio.Task] = WeakKeyDictionary()
+         self._expert_processing_requests: dict[str, set[tuple[str, str]]] = {}
+         # session_id -> 重新绑定的 ws_id: 刷新后经新连接完成 A4P 授权
+         # (complete/reject) 时登记，把该恢复 turn 的迟到事件只投给这个 ws。
+@@ -435,6 +436,8 @@
+         payload = frame.get("payload")
+         if not isinstance(payload, dict):
+             return None
++        if payload.get("content_mode") == "snapshot":
++            return None
+         content = payload.get("content")
+         if not isinstance(content, str):
+             return None
+@@ -673,8 +676,8 @@
+                         return
+                     self._queued_moa_notices[queue] = self._queued_moa_notices.get(queue, 0) + 1
+                 return
+-            # Only trim optional notices under congestion; preserve every other
+-            # frame's order and the existing full-queue policy when none exist.
++            if queue in self._stalled_streams:
++                return
+             if queue.full() and self._queued_moa_notices.get(queue, 0):
+                 retained = []
+                 while not queue.empty():
+@@ -687,7 +690,25 @@
+                 for frame in retained:
+                     queue.put_nowait(frame)
+                 self._queued_moa_notices.pop(queue, None)
++            if queue.full() and isinstance(data, dict) and data.get("event") in {
++                "chat.delta", "chat.reasoning", "chat.final", "chat.error", "chat.processing_status",
++            }:
++                self._compact_stream_backlog(queue)
++                if queue.full() and callable(getattr(ws, "close", None)):
++                    logger.warning("[WebChannel] stream backlog saturated; reconnecting slow client")
++                    self._stalled_streams[queue] = asyncio.create_task(self._close_slow_stream(ws))
++                    return
+         super()._enqueue_send(ws, data)
++
++    def _compact_stream_backlog(self, queue: asyncio.Queue) -> None:
++        count = queue.qsize()
++        retained = []
++        while not queue.empty():
++            retained.extend(self._coalesce(queue.get_nowait(), queue))
++        for frame in retained:
++            queue.put_nowait(frame)
++        for _ in range(count):
++            queue.task_done()
+ 
+     def _consume_moa_notice(self, frame: Any, queue: asyncio.Queue) -> None:
+         if not self._is_moa_status_frame(frame):
+@@ -1810,7 +1831,7 @@
+                 # 后台跨会话轮必须保留请求边界和来源。前端据此创建独立 turn，
+                 # 不能把它的流式输出复用到上一轮用户消息上。
+                 "request_id", "turn_request_id", "execution_id", "final_mode", "segment_id",
+-                "output_phase_id", "output_suppressed", "output_order", "timestamp",
++                "output_phase_id", "output_suppressed", "output_order", "timestamp", "content_mode",
+                 "delivery_reconciled",
+                 "message_origin", "session_message_id", "cross_session",
+                 "team_name", "team_id",
+--- a/tests/unit_tests/channel/test_base_ws_channel_outbound_queue.py
++++ b/tests/unit_tests/channel/test_base_ws_channel_outbound_queue.py
+@@ -173,3 +173,44 @@
+         assert not channel._queued_moa_notices
+     finally:
+         await channel.unregister_ws(replacement)
++
++
++@pytest.mark.asyncio
++async def test_full_web_queue_delivers_final_and_keeps_sessions_in_order():
++    channel = _channel()
++    socket = SimpleNamespace(closed=False, _jiuwen_ws_id="slow", send=AsyncMock(), close=AsyncMock())
++    queue = asyncio.Queue(maxsize=512)
++    channel._send_queues["slow"] = queue
++    for index in range(512):
++        channel._enqueue_projected(socket, {
++            "type": "event", "event": "chat.delta",
++            "payload": {"session_id": str(index // 256), "content": str(index) + ","},
++        })
++    channel._enqueue_projected(socket, {
++        "type": "event", "event": "chat.final", "payload": {"session_id": "1", "content": "complete"},
++    })
++    queue.put_nowait(None)
++    await channel._write_frames(socket, "slow")
++    frames = [json.loads(call.args[0]) for call in socket.send.await_args_list]
++    assert frames[-1]["event"] == "chat.final"
++    for session in range(2):
++        chunks = [frame["payload"]["content"] for frame in frames[:-1]
++                  if frame["payload"]["session_id"] == str(session)]
++        assert "".join(chunks) == "".join(str(index) + "," for index in range(session * 256, (session + 1) * 256))
++    socket.close.assert_not_called()
++
++
++@pytest.mark.asyncio
++async def test_irreducible_snapshots_close_only_the_stalled_connection():
++    channel = _channel()
++    socket = SimpleNamespace(closed=False, _jiuwen_ws_id="slow", close=AsyncMock())
++    queue = asyncio.Queue(maxsize=2)
++    channel._send_queues["slow"] = queue
++    for content in ("A", "AB", "ABC"):
++        channel._enqueue_projected(socket, {
++            "type": "event", "event": "chat.delta",
++            "payload": {"session_id": "one", "content_mode": "snapshot", "content": content},
++        })
++    await channel._stalled_streams[queue]
++    assert socket.close.await_args.kwargs["code"] == 1013
++    assert [queue.get_nowait()["payload"]["content"] for _ in range(2)] == ["A", "AB"]
