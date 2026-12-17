@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path, PurePosixPath
 import sys
@@ -278,6 +279,20 @@ def install_flow_checks(namespace: dict) -> None:
                      _object_coverage_installed=True)
 
 
+def _output(payload: dict) -> None:
+    """Emit one JSON record without inheriting application logging configuration."""
+    output = logging.Logger(__name__ + '.cli', logging.INFO)
+    output.propagate = False
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter('%(message)s'))
+    output.addHandler(handler)
+    try:
+        output.info('%s', json.dumps(payload, ensure_ascii=False))
+    finally:
+        output.removeHandler(handler)
+        handler.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('status', 'sync', 'resolve', 'exclude'))
@@ -304,10 +319,10 @@ def main() -> int:
             result = save(root, updates)
         offset = max(0, args.offset)
         output = summary(result, offset)
-        sys.stdout.write(json.dumps(output, ensure_ascii=False) + '\n')
+        _output(output)
         return 0 if result['complete'] or not result['applicable'] else 1
     except (OSError, ValueError) as exc:
-        sys.stdout.write(json.dumps({'complete': False, 'reason': str(exc)[:200]}, ensure_ascii=False) + '\n')
+        _output({'complete': False, 'reason': str(exc)[:200]})
         return 2
 
 

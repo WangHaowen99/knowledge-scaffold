@@ -1,6 +1,7 @@
 """Synthetic partial-extraction coverage, planning, and pinned-core regressions."""
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -52,6 +53,40 @@ def _commit(root):
 
 def _coverage_states(result):
     return {item['item_id']: item['status'] for item in result['items']}
+
+
+@pytest.mark.parametrize('root_level', [logging.INFO, logging.CRITICAL])
+@pytest.mark.parametrize('outcome, expected_code', [('pending', 1), ('complete', 0), ('error', 2)])
+def test_cli_json_and_exit_codes_ignore_root_logging(
+        coverage_project, monkeypatch, capsys, root_level, outcome, expected_code):
+    _manager, _pid, root, coverage = coverage_project
+    if outcome == 'complete':
+        _object(root, 'item_b')
+    action = 'resolve' if outcome == 'error' else 'status'
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, 'argv', ['object_coverage.py', action])
+    root_logger = logging.getLogger()
+    monkeypatch.setattr(root_logger, 'level', root_level)
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter('unexpected root log: %(message)s'))
+    monkeypatch.setattr(root_logger, 'handlers', [handler])
+    capsys.readouterr()
+    try:
+        for _ in range(2):
+            assert coverage.main() == expected_code
+            captured = capsys.readouterr()
+            assert captured.err == ''
+            assert captured.out.endswith('\n')
+            assert len(captured.out.splitlines()) == 1
+            payload = json.loads(captured.out)
+            assert payload['complete'] is (outcome == 'complete')
+            if outcome == 'error':
+                assert payload == {'complete': False, 'reason': 'resolve 需要 --item 和 --objects'}
+                assert '需要' in captured.out
+            else:
+                assert payload['pending'] == (1 if outcome == 'pending' else 0)
+    finally:
+        handler.close()
 
 
 def pin_research_contract(manager, pid, tmp_path, source=None):
