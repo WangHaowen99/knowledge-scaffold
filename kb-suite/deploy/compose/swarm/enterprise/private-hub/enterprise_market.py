@@ -1,0 +1,119 @@
+import hashlib
+import hmac
+import os
+import secrets
+
+import httpx
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from starlette.concurrency import run_in_threadpool
+
+from main import app as marketplace
+from plugins_market.core.errors import PublishError
+from plugins_market.imports.publish_wrap import PublishMetadataOverrides, prepare_publish_zip_content
+from plugins_market.validation import extract_plugin_metadata
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=marketplace.router.lifespan_context)
+manager_origin = os.environ['ENTERPRISE_MANAGER_ORIGIN'].rstrip('/')
+manager_url = os.environ['ENTERPRISE_MANAGER_URL'].rstrip('/')
+service_key = os.environ.get('SYSTEM_ADMIN_TOKEN') or secrets.token_urlsafe(48)
+os.environ['SYSTEM_ADMIN_TOKEN'] = service_key
+preview_key = secrets.token_bytes(32)
+base = '/api/v1/enterprise-market'
+limit = 32 * 1024 * 1024
+
+
+async def administrator(request: Request):
+    if request.method == 'POST' and request.headers.get('origin') != manager_origin:
+        raise HTTPException(403, '请从管理台提交')
+    authorization = request.headers.get('authorization', '')
+    if not authorization.startswith('Bearer '):
+        raise HTTPException(401, '请登录管理台')
+    try:
+        async with httpx.AsyncClient(base_url=manager_url, timeout=8, trust_env=False) as client:
+            response = await client.get('api/v1/authz/me', headers={'Authorization': authorization})
+        if response.status_code in {401, 403}:
+            raise HTTPException(response.status_code, '请重新登录管理台或检查权限')
+        response.raise_for_status()
+        result = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, '管理台授权服务暂不可用')
+    user = result.get('data') if isinstance(result, dict) else None
+    if not isinstance(user, dict):
+        raise HTTPException(503, '管理台授权响应异常')
+    valid_identity = result.get('code') == 200 and user.get('user_id')
+    platform_admin = user.get('manager_access') is True and user.get('is_platform_admin') is True
+    if not valid_identity or not platform_admin:
+        raise HTTPException(403, '仅平台管理员可以管理企业广场')
+    return user['user_id']
+
+
+async def hub_request(method, path, **kwargs):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=marketplace), base_url='http://localhost') as client:
+        response = await client.request(method, path, **kwargs)
+    try:
+        result = response.json()
+    except ValueError:
+        raise HTTPException(502, '企业广场返回异常')
+    if not response.is_success or result.get('code') != 200:
+        detail = result.get('detail') or result
+        reason = detail.get('message') if isinstance(detail, dict) else None
+        raise HTTPException(response.status_code if response.status_code >= 400 else 400, reason or '请检查资源名称和版本')
+    return result['data']
+
+
+@app.get(f'{base}/catalog')
+async def catalog(actor=Depends(administrator)):
+    from plugins_market.core.database import SessionLocal
+    from plugins_market.models.market_assets import MarketAssetDB, MarketAssetVersionDB
+
+    def list_entries():
+        with SessionLocal() as session:
+            assets = session.query(MarketAssetDB, MarketAssetVersionDB).join(
+                MarketAssetVersionDB, MarketAssetDB.asset_id == MarketAssetVersionDB.asset_id
+            ).filter(MarketAssetDB.plugin_type.in_(['skill', 'agent-plugin']), MarketAssetDB.visibility == 'public')
+            return [dict(name=asset.name, display_name=asset.display_name, plugin_type=asset.plugin_type,
+                         version=version.version, publish_result=version.publish_result)
+                    for asset, version in assets.order_by(MarketAssetVersionDB.create_time.desc()).limit(200)]
+    return await run_in_threadpool(list_entries)
+
+
+def inspect_bundle(content, filename):
+    try:
+        wrapped = prepare_publish_zip_content(
+            content, filename=filename, overrides=PublishMetadataOverrides(), default_author='enterprise',
+        )
+        metadata = extract_plugin_metadata(wrapped)
+    except (PublishError, ValueError) as error:
+        raise HTTPException(400, getattr(error, 'message', '') or '无法识别资源包，请检查 ZIP 结构和版本')
+    if metadata.get('plugin_type') not in {'skill', 'agent-plugin'}:
+        raise HTTPException(400, '请选择 Skill 或 Agent 插件包')
+    return wrapped, dict(
+        name=metadata['name'], display_name=metadata.get('display_name') or metadata['name'],
+        version=metadata['version'], plugin_type=metadata['plugin_type'], description=metadata.get('short_desc'),
+    )
+
+
+@app.post(f'{base}/{{action}}')
+async def upload(action: str, actor=Depends(administrator), file: UploadFile = File(...), digest: str = Form('')):
+    if action not in {'preview', 'publish'}:
+        raise HTTPException(404)
+    filename = (file.filename or '').replace('\\', '/').split('/')[-1]
+    if not filename.lower().endswith('.zip'):
+        raise HTTPException(400, '请选择 ZIP 压缩包')
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(413, '资源包超过 32 MB')
+    if not content.startswith(b'PK'):
+        raise HTTPException(400, 'ZIP 文件格式不正确')
+    identity = b'\0'.join((str(actor).encode(), filename.encode(), hashlib.sha256(content).digest()))
+    proof = hmac.new(preview_key, identity, 'sha256').hexdigest()
+    if action == 'publish' and not hmac.compare_digest(proof.encode(), digest.encode()):
+        raise HTTPException(409, '文件或会话已改变，请重新预检')
+    wrapped, item = await run_in_threadpool(inspect_bundle, content, filename)
+    if action == 'preview':
+        return {**item, 'digest': proof}
+    data = await hub_request(
+        'POST', '/api/v1/plugins', files={'file': (filename, wrapped, 'application/zip')},
+        headers={'X-System-Token': service_key, 'X-Checksum-SHA256': hashlib.sha256(wrapped).hexdigest()},
+    )
+    return {**item, 'plugin_id': data['plugin_id'], 'publish_result': data.get('publish_result')}

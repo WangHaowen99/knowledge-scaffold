@@ -59,12 +59,24 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 [首次部署验收报告](TEST_REPORT_FIRST_INSTALL_20261215.md) 记录了构建、空数据初始化、账号授权与重复启动的验证结果。对象存储默认使用已核验的 SeaweedFS 4.57 多架构镜像摘要；如使用自己的镜像仓，在首次运行前设置 `KBS_S3_IMAGE` 指向相同版本。
 
+### 首次部署默认包含企业私有技能广场
+
+内置企业版首次部署时，在 `kb-suite/deploy/compose` 下只需运行一次：
+
+```bash
+./kbsuite.sh
+```
+
+脚本会自动部署独立的 SkillHub 项目，接入管理台和执行端，并把插件站点地址注入用户端。默认只读站点为 `http://127.0.0.1:9002`；端口冲突时设置 `KBS_SKILLHUB_PORT`。已有安装和中断续装沿用原来的启用状态和端口。使用手工部署的广场时，请在新装前在 `$KBS_SECRETS_DIR/deploy.env` 中设置 `KBS_PRIVATE_SKILLHUB=off`，继续使用原接入方式。
+
+部署不会修改助手模板或现有授权。管理员按[私有广场接入说明](private-hub/README.md)创建技能源、绑定助手，再用已授权的用户验证。关闭托管用 `KBS_PRIVATE_SKILLHUB=off ./kbsuite.sh up`，保留广场数据卷。
+
 ### 全新服务器
 
 1. 确保当前用户能使用 Docker，进入本目录运行 `./kbsuite.sh`。首次按提示填入容器可访问的 OpenAI 兼容接口地址 `KBS_LLM_BASE_URL` 和密钥 `KBS_LLM_API_KEY`。无人值守可预先设置这两个环境变量，或写入配置目录下的 `secrets.env`（每行一个 `变量名=值`）。不要把密钥写入仓库或命令行参数。
 2. 默认聊天模型为 `qwen-plus`，向量模型为 `text-embedding-v4`。若接口提供不同模型，在首次启动前设置 `DA_KB_CHAT_MODEL`（同时用于企业助手初始模板）、`DA_MODEL_NAME`、`LF_MODEL_NAME`、`WEKNORA_CHAT_MODEL`；向量模型用 `DA_KB_EMBED_MODEL`、`WEKNORA_EMBED_MODEL`。DA 知识管线要求 1024 维；WeKnora 可另设 `WEKNORA_EMBED_DIM`。启动就绪不代表模型推理或向量化已经验证。
 3. 脚本从 `native/compose.yaml` 启动，自动生成服务密钥，配置数据库和 S3 兼容存储，初始化 DA 知识管线与 WeKnora。WeKnora 注册服务账号后关闭注册。OJW 由服务自身初始化。身份中心创建 `admin` 和 `user1`，管理服务创建组织、模型模板、通用助手、直连实例及用户授权。初次生成的两份随机密码分别保存在 `$KBS_SECRETS_DIR/enterprise/enterprise.env` 的 `ADMIN_PASSWORD`、`USER_PASSWORD`；登录后按需修改。用户端与管理台默认只监听本机，端口分别为 15199、15200。
-4. 配置目录默认是 `~/.config/kb-suite`。请将整个目录和数据卷一起备份。启动失败排障后重新运行原命令，已完成的初始化不会重复执行。若发现同名旧卷、已有配置缺失或数据库卷丢失，先恢复与之对应的配置和卷；另起一套平台需同时换用新的 `KBS_SECRETS_DIR`、`KBS_ENTERPRISE_PROJECT`、`KBS_PROJECT` 和端口（`KBS_USER_PORT`、`KBS_MANAGER_PORT`、`KBGW_PORT`、`DA_ENGINE_PORT`、`LF_ENGINE_PORT`），并在后续操作中保持一致。
+4. 配置目录默认是 `~/.config/kb-suite`。请将整个目录和数据卷一起备份。启动失败排障后重新运行原命令，已完成的初始化不会重复执行。若发现同名旧卷、已有配置缺失或数据库卷丢失，先恢复与之对应的配置和卷；另起一套平台需同时换用新的 `KBS_SECRETS_DIR`、`KBS_ENTERPRISE_PROJECT`、`KBS_PROJECT` 和端口（`KBS_USER_PORT`、`KBS_MANAGER_PORT`、`KBS_SKILLHUB_PORT`、`KBGW_PORT`、`DA_ENGINE_PORT`、`LF_ENGINE_PORT`），并在后续操作中保持一致。
 
 如果平台部署在远程服务器，可在自己的电脑上执行 `ssh -N -L 15199:127.0.0.1:15199 -L 15200:127.0.0.1:15200 用户名@服务器地址`，保持该终端连接。用浏览器访问 `http://127.0.0.1:15200`，以 `admin` 登录管理台，检查 WorkSwarm 实例；访问 `http://127.0.0.1:15199`，以 `user1` 登录用户端，进入「任务 → 新建任务」检查 Jiuwen、DeepAnalyze 和知识库入口。新建环境的知识库列表为空是正常的。
 
@@ -118,7 +130,7 @@ frontend patch; harness tenant and selection tests live with `da-harness`.
 
 | 仓库 | 提交（短号） | 构建范围 |
 | --- | --- | --- |
-| jiuwenswarm | a3d90cc41 | 后端 11 份、前端 10 份补丁。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误 |
+| jiuwenswarm | a3d90cc41 | 后端 12 份、前端 11 份补丁。按助手加载技能源，支持企业插件入口。刷新模板开关，支持本地 SkillHub 登录并区分发布参数错误和登录错误 |
 | agent-core | 906bf9ec5 | Python Core，2 份补丁 |
 | agent-gateway | 579242552 | 企业网关，6 份补丁；原生模型目录、内容脱敏及资源发布身份传递 |
 | agent-runtime | 70548ece1 | 执行镜像中的 foundation 和 management |
@@ -204,11 +216,12 @@ docker buildx build --load -f "$integration/Dockerfile.knowledge" \
 
 用户端“技能 → 我的技能 → 本地 → 技能详情 → 发布”先读取本地字段。使用外部授权模式时，企业账号须先登录，再通过 Hub 授权后检查和提交。用户端镜像与执行镜像须一起更新；代理转发登录、结果查询、回调及完成页。当前沿用上游本机浏览器回调契约，要求带端口的 localhost 或 IPv4 回环入口；登录状态保存在单个 Web 后端进程内。远程域名、多进程或多副本部署须另行验证回调地址与授权状态共享，不应将本机验收等同于远程单点登录。
 
-管理台有三类不同操作：
+管理台有四类不同操作：
 
 1. **配置广场目录**：Agent资源 → 技能 → 技能源 → 新建技能源。先选 provider_type 为 `swarmskillhub`，再设置独立的 source_id（如 `corp-skills`）、模板名称、display_name、endpoint_ref（如 `https://skills.example.com`）及 allowed_hosts（实际下载域名，如 `files.example.com`）。保留 search、check_updates、get_artifact 三项能力。保存启用后，在 Agent模板 → 编辑 → 可选能力配置 → 技能源中引用并授权对应 Agent。用户切换到该 Agent，在“技能 → 技能广场”按 display_name 验收。另设 source_id 会保留默认源。源必须兼容 Hub 的目录和制品接口，普通文件目录不能直接作为技能源。
 2. **自动安装给用户**：在“预置技能 → 新建预置 Skill”中选“技能包”，填写 Skill ID、可直接下载的 ZIP 地址及可选的 SHA256；或选“技能源”，填写实际 source_id、Skill ID 与版本 ID。在 Agent模板的“预置技能”中引用，切换到已获授权的 Agent 后在“我的技能 → 预置”核验。ZIP 直链须在运行端下载白名单内；表单不接收本地 ZIP。
 3. **迁移模板**：预置技能列表的“导出”生成模板工作簿，目标环境通过“导入”选择原始 XLSX，预检后确认。相同配置复用，冲突须先处理。工作簿不包含技能包本体，不会自动创建技能源或给用户授权。
+4. **向私有广场发布**：按[私有广场接入说明](private-hub/README.md)启用后，平台管理员打开“Agent资源 → 技能 → 企业技能广场 → 新增插件或技能”，选择 ZIP、预检并确认发布。给用户配置入口还需完成第 1 步。
 
 技能源只控制目录与取包。发布目标由 `TEAM_SKILLS_HUB_BASE_URL` 控制；登录服务默认跟随它，另设 `SKILLHUB_OAUTH_BASE_URL` 会覆盖登录地址。内部发布前须单独核实发布目标、认证模式、目录和对象存储的可达性。Hub 上架审核与管理台审批中心是不同流程。
 

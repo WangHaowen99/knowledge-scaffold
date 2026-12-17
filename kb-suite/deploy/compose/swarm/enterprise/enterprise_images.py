@@ -48,6 +48,8 @@ def fingerprint(role):
     patches = HERE / "patches"
     if role in ("management", "manager-web"):
         inputs.append(HERE / "dependencies/control-plane/BASE")
+        if role == "manager-web":
+            inputs.append(patches / "manager-web/0003-manager-web-private-skillhub.patch")
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))

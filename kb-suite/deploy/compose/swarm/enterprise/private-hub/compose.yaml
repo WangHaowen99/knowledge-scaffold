@@ -1,0 +1,18 @@
+services:
+  manager-web:
+    depends_on:
+      enterprise-market:
+        condition: service_started
+    volumes:
+      - ${ENTERPRISE_MARKET_DIR:?missing adapter directory}/market.conf:/etc/nginx/enterprise-market/market.conf:ro
+  enterprise-market:
+    image: ${ENTERPRISE_MARKET_IMAGE:?missing SkillHub marketplace image}
+    env_file:
+      - ${ENTERPRISE_MARKET_ENV:?missing marketplace environment}
+    environment:
+      ENTERPRISE_MANAGER_ORIGIN: ${ENTERPRISE_MANAGER_ORIGIN:?missing browser origin}
+      ENTERPRISE_MANAGER_URL: ${ENTERPRISE_MANAGER_URL:?missing manager server URL}
+    volumes:
+      - ${ENTERPRISE_MARKET_DIR:?missing adapter directory}/enterprise_market.py:/adapter/enterprise_market.py:ro
+    entrypoint: ["python", "-m", "uvicorn", "enterprise_market:app", "--app-dir", "/adapter", "--host", "0.0.0.0"]
+    restart: unless-stopped
