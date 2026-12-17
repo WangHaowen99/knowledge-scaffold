@@ -38,6 +38,7 @@ probes:
   research_done: {research: done, objects: object}
   flowchart: {files: [ontology/diagrams], glob: "*.drawio"}
   object: {files: [ontology/object], glob: "*.md", recursive: true}
+  object_complete: {object_coverage: true}
   # ontology/logic 是 operation 的旧目录（ADR-0004）
   operation: {files: [ontology/operation, ontology/logic], glob: "*.md", recursive: true}
   rule_metric: {files: [ontology/rule, ontology/metric], glob: "*.md", recursive: true}
@@ -87,9 +88,10 @@ nodes:
     kind: agent
     need: required
     after: core.research
-    done: [object]
+    done: [object_complete]
     stale_on: [research]
     produces: ["ontology/object/*"]
+    writes: [".onto/object-coverage.json"]
     actions:
       - {label: 提取对象, command: /ontology-extract-object}
   # 对照数据表（设计 schema-modes 第 3 节）：对象来源是业务资料且有表时必做（对照可能补建对象，要赶在提取操作之前），
@@ -178,7 +180,7 @@ stages:
   - {name: 资料分析待核验, when: [research_report]}
   - {name: 资料分析完成, when: [research_report, research_accepted]}
   - {name: 流程图就绪, when: [flowchart]}
-  - {name: 对象已提取, when: [object]}
+  - {name: 对象已提取, when: [object_complete]}
   - {name: 逻辑已提取, when: [operation]}
   - {name: 校验待审阅, when: [operation, reports_pending]}
   - {name: 完成, when: [operation, validation_report, "!reports_pending"]}

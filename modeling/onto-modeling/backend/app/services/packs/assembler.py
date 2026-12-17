@@ -42,8 +42,8 @@ from .repository import PackRepository, file_sha256, pack_files, verify_checksum
 MANIFEST_JSON = "MANIFEST.json"
 # 纯数据包（行业包、系统知识包）在装配目录里的子目录
 DATA_PACK_DIR = "industry"
-# 装配目录的格式；改了它哈希跟着变，所有项目在启动核对时重新装配。2：节点带 need（节点模型重构 2a）
-ASSEMBLY_FORMAT = 2
+# 装配格式升级会在启动核对时重新装配。3：旧 core 同步安装平台对象覆盖检查。
+ASSEMBLY_FORMAT = 3
 CORE = "core"
 
 
@@ -68,8 +68,33 @@ class Plan:
 
 
 def _digest(kernel: str, entries: list[tuple[str, str, str]]) -> str:
-    body = {"format": ASSEMBLY_FORMAT, "kernel": kernel, "packs": sorted(entries)}
+    body = {"format": ASSEMBLY_FORMAT, "kernel": kernel, "packs": sorted(entries),
+            "object_coverage": file_sha256(_coverage_source())}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _coverage_source() -> Path:
+    from . import contracts
+
+    return contracts._image_scripts() / "object_coverage.py"
+
+
+def _install_coverage(staging: Path, owners: dict) -> None:
+    """Keep the CLI completion check aligned even when the project pins an older core."""
+    flow_script = staging / "scripts/flow_state.py"
+    if not flow_script.is_file():
+        return
+    rel = "scripts/object_coverage.py"
+    if owners.get(rel) not in (None, CORE):
+        raise AssemblyError("conflict", [f"{rel} 是平台对象覆盖检查，插件不能覆盖"])
+    _copy_file(_coverage_source(), staging / rel)
+    owners[rel] = "kernel"
+    text = flow_script.read_text(encoding="utf-8")
+    if 'object_coverage.install_flow_checks(globals())' not in text:
+        # Install before the standalone entry point as well as when imported by state_helper.
+        body, marker, tail = text.partition('\nif __name__ == ')
+        text = body + '\nimport object_coverage\nobject_coverage.install_flow_checks(globals())\n' + marker + tail
+        _fsync_write(flow_script, text)
 
 
 def _copy_file(source: Path, dest: Path) -> None:
@@ -234,6 +259,7 @@ class Assembler:
                 raise AssemblyError("conflict", [f"{rel} 是内核守卫，包不能覆盖（来自 {owners[rel]}）"])
             owners[rel] = "kernel"
             _copy_file(script, staging / rel)
+        _install_coverage(staging, owners)
         _fsync_write(staging / "settings.json", json.dumps(self._settings(extra_hooks), ensure_ascii=False, indent=2) + "\n")
         _fsync_write(staging / "CLAUDE.md", "\n".join(rules))
         if readme is not None:

@@ -37,6 +37,8 @@ EXCLUDE_FILE = "onto-exclude"
 EXCLUDES = ("/resource", "/.claude", "/CLAUDE.md", "/README.md")
 # 副本里改不得、合入时也不采用副本版本的路径：资料区是指向主线的链接，锁文件归插件运行时
 PROTECTED = ("resource", ".onto")
+# Object coverage is versioned modeling output, not a package lock or runtime configuration.
+MODELING_RECORD = ".onto/object-coverage.json"
 STATE_DIR = ".ontology-state"
 # 建副本、撤回时从主线带过来，合入时带回主线的派生回执（锁、Studio 复核草稿、后端自己管的求解回执不带）
 RECEIPTS = ("research-review.json", "research-inventory.json", "research-baseline.json", "script-verifications.json")
@@ -80,6 +82,8 @@ def is_protected(rel: str) -> bool:
     """受保护的路径（资料区、锁文件目录、插件的上传目录 ext/<包>/uploads/，ADR-0105）：副本里的改动不进变更集、
     合入时一律取主线的版本。"""
     parts = str(rel).replace("\\", "/").lstrip("/").split("/")
+    if "/".join(parts) == MODELING_RECORD:
+        return False
     return parts[0] in PROTECTED or (len(parts) >= 3 and parts[0] == "ext" and parts[2] == "uploads")
 
 
@@ -492,18 +496,27 @@ def _keep_protected(copy: Path, env: dict | None, *, mark_skip: bool = False) ->
     listed = subprocess.run(  # NOSONAR(S4721) 固定 git 子命令，参数列表不经 shell
         [*base, "ls-tree", "-r", "-z", "HEAD", "--", *specs], cwd=copy, capture_output=True,
         env=run_env, timeout=60)
-    head_paths = {entry.split(b"\t", 1)[1] for entry in listed.stdout.split(b"\0") if b"\t" in entry}
+    protected_entries = []
+    for entry in listed.stdout.split(b"\0"):
+        if b"\t" not in entry:
+            continue
+        if is_protected(entry.split(b"\t", 1)[1].decode("utf-8", "replace")):
+            protected_entries.append(entry)
+    head_paths = {entry.split(b"\t", 1)[1] for entry in protected_entries}
     indexed = subprocess.run(  # NOSONAR(S4721) 固定 git 子命令，参数列表不经 shell
         [*base, "ls-files", "-z", "--", *specs], cwd=copy, capture_output=True, env=run_env,
         timeout=60)
-    extra = [path for path in indexed.stdout.split(b"\0") if path and path not in head_paths]
+    extra = []
+    for path in indexed.stdout.split(b"\0"):
+        if path and path not in head_paths and is_protected(path.decode("utf-8", "replace")):
+            extra.append(path)
     if extra:
         subprocess.run(  # NOSONAR(S4721) 固定 git 子命令，参数列表不经 shell
             [*base, "update-index", "-z", "--force-remove", "--stdin"], cwd=copy, input=b"\0".join(extra),
             capture_output=True, env=run_env, timeout=60)
-    if listed.stdout:
+    if protected_entries:
         subprocess.run(  # NOSONAR(S4721) 固定 git 子命令，参数列表不经 shell
-            [*base, "update-index", "-z", "--index-info"], cwd=copy, input=listed.stdout,
+            [*base, "update-index", "-z", "--index-info"], cwd=copy, input=b"\0".join(protected_entries) + b"\0",
             capture_output=True, env=run_env, timeout=60)
     resources = [path for path in head_paths if path.startswith(b"resource/")]
     if mark_skip and resources:

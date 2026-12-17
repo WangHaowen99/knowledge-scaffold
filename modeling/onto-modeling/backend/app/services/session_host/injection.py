@@ -154,6 +154,27 @@ def decisions_hint(project_root: Path) -> str:
         return ""
 
 
+def object_coverage_hint(project_root: Path) -> str:
+    """Bounded candidate reminder; full details remain in the paged coverage command."""
+    from ..packs import contracts
+    from .. import schema_mode
+
+    root = Path(project_root)
+    if schema_mode.is_schema(root):
+        return ""
+    result = contracts.for_project(root).load("object_coverage").status(root)
+    if not result['applicable'] or result['complete']:
+        return ""
+    pending = [item for item in result['items'] if item['status'] == 'pending']
+    labels = '、'.join(f"{item['item_id'][:60]}（{item['name'][:80]}）" for item in pending[:10])
+    return (f"对象提取尚未完整覆盖资料候选，待处理 {len(pending)} 项：{labels or result['reason']}。"
+            "本轮只做一部分不等于排除其余候选；自主构建接续剩余项，保留已生成对象。"
+            "运行 python3 .claude/scripts/object_coverage.py status 查看（超过 50 项用 --offset 翻页）；"
+            "来源验收后用 sync 同步，同名唯一对象可自动对应，异名或合并用 resolve --item 业务项ID --objects 对象路径。"
+            "明确不建的业务项只可引用用户确认的范围决定（具体候选的选项“不纳入本项目”），临时延期仍待处理。"
+            "将 .onto/object-coverage.json 与本轮对象一起提交；仍有待处理项时不要声称整个对象提取已完成。")
+
+
 def reconciliation_conflict(project_root: Path) -> bool:
     """The assistant result differs from the visible mainline and its merge is blocked."""
     from ...kernel.changesets import store, worktree
@@ -249,7 +270,8 @@ def build_context(
     publish_repair = readiness.script_repair_hint(user_text)
     hint = stage_hint(project_root)
     hints = (command_scope_hint(project_root), goal_hint(project_root), schema_mode_hint(project_root), terms_hint(project_root),
-             decisions_hint(project_root), changeset_hint(project_root), handover_hint(project_root, conversation_id))
+             decisions_hint(project_root), object_coverage_hint(project_root), changeset_hint(project_root),
+             handover_hint(project_root, conversation_id))
     goal = '\n'.join(part for part in hints if part)
     digest = last_injected
     stage_part = ""

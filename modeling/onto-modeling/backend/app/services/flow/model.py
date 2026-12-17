@@ -55,7 +55,15 @@ def load_for(root: Path) -> dict:
     """本项目生效中的主流程：按项目条件不出现的节点已去掉（ADR-0083）。"""
     from . import conditions
 
-    return conditions.apply(_assembled(root), root)
+    flow = conditions.apply(_assembled(root), root)
+    from ..packs import contracts
+
+    coverage = contracts.for_project(root).load('object_coverage').status(Path(root))
+    if coverage['applicable']:
+        # A known unhandled candidate is required work, even if downstream files already exist.
+        flow = {**flow, 'nodes': [{**node, 'coverage_required': True} if node['id'] == 'core.object' else node
+                                for node in flow.get('nodes') or []]}
+    return flow
 
 
 def assembled_for(root: Path) -> dict:
@@ -82,7 +90,7 @@ def flow_state(root: Path):
     from ..packs import contracts
     from . import conditions
 
-    return conditions.with_kernel_probes(contracts.module_for(root, "flow_state"))
+    return conditions.with_kernel_probes(contracts.module_for(root, "flow_state"), root)
 
 
 def progress(root: Path) -> dict:
