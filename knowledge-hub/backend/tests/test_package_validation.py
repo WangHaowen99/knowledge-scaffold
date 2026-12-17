@@ -123,7 +123,7 @@ def test_schema_0_2_accepts_centralized_and_legacy_decision_v2_without_layout_ma
     path = tmp_path / 'v2.zip'
     path.write_bytes(data)
     manifest, files = inspect_package(Store(tmp_path / 'hub'), path, 'ontology_demo', '0.1.1')
-    assert manifest['schema_version'] == '0.2'
+    assert manifest.get('schema_version') == '0.2'
     assert contract_file in files
 
     bad_layout = archive(

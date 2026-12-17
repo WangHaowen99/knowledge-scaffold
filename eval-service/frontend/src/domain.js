@@ -412,7 +412,15 @@ export function concurrencyLimits(runType) {
   return runType === 'solver' ? { default: 1, max: 4 } : { default: DEFAULT_CONCURRENCY, max: MAX_CONCURRENCY };
 }
 export function emptySolverCase(index = 0, solverKey = '') {
-  return { id: `case_${index + 1}`, name: '', solver_key: solverKey, argumentsText: '{}', question: '', expected: '', expectText: '' };
+  return {
+    id: `case_${index + 1}`,
+    name: '',
+    solver_key: solverKey,
+    argumentsText: '{}',
+    question: '',
+    expected: '',
+    expectText: '',
+  };
 }
 // decision.v2 operations answer with objective values and a plan instead of candidates; v1 profiles read Neo4j only.
 export const SOLVER_CONTRACT_V1 = 'profile.v1';
@@ -425,7 +433,8 @@ export function solverNeedsGraph(operations) {
   return !operations || operations.some((item) => solverContract(item) === SOLVER_CONTRACT_V1);
 }
 export function hasGoldenCases(operations) {
-  return (operations || []).some((item) => solverContract(item) !== SOLVER_CONTRACT_V1 && item.golden_case_count > 0);
+  const list = operations || [];
+  return list.some((item) => solverContract(item) !== SOLVER_CONTRACT_V1 && item.golden_case_count > 0);
 }
 // Editor rows keep arguments as text so a half-typed JSON object is not lost.
 export function solverCaseRows(cases = []) {
@@ -439,6 +448,11 @@ export function solverCaseRows(cases = []) {
     expectText: item.expect ? JSON.stringify(item.expect, null, 2) : '',
   }));
 }
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object') return false;
+  return !Array.isArray(value);
+}
+
 const EXPECT_KEYS = new Set(['status', 'objectives', 'plan', 'constraints_ok']);
 // Same shape as a golden case's expect section; the service checks it again on save.
 function solverExpect(text, label) {
@@ -449,13 +463,15 @@ function solverExpect(text, label) {
   } catch {
     throw new Error(`${label} 的期望结果不是有效的 JSON`);
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} 的期望结果须为 JSON 对象`);
+  if (!isPlainObject(value)) throw new Error(`${label} 的期望结果须为 JSON 对象`);
   if (Object.keys(value).some((key) => !EXPECT_KEYS.has(key)))
     throw new Error(`${label} 的期望结果只能包含 status、objectives、plan、constraints_ok`);
-  if (!['feasible', 'infeasible'].includes(value.status)) throw new Error(`${label} 的期望 status 须为 feasible 或 infeasible`);
+  if (!['feasible', 'infeasible'].includes(value.status)) {
+    throw new Error(`${label} 的期望 status 须为 feasible 或 infeasible`);
+  }
   if (value.status === 'infeasible' && Object.keys(value).length > 1)
     throw new Error(`${label} 期望无可行解时不能再写目标值、方案或约束结论`);
-  if (value.objectives !== undefined && (!value.objectives || typeof value.objectives !== 'object' || Array.isArray(value.objectives)))
+  if (value.objectives !== undefined && !isPlainObject(value.objectives))
     throw new Error(`${label} 的期望目标值须为「指标: 数值」对象`);
   if (value.constraints_ok !== undefined && typeof value.constraints_ok !== 'boolean')
     throw new Error(`${label} 的期望 constraints_ok 须为 true 或 false`);

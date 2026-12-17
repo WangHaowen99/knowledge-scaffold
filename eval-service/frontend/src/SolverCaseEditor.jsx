@@ -122,9 +122,9 @@ export function SolverCaseEditor({
   }
   // 包内金标转成用例：入参取 request，期望取 expect；合成快照不带入，期望只在数据源有同样数据时成立
   async function importGolden() {
-    const value = await api(
-      `/packages/${encodeURIComponent(packageRef.packageId)}/releases/${encodeURIComponent(packageRef.releaseId)}/solver-golden-cases`,
-    );
+    const pkg = encodeURIComponent(packageRef.packageId);
+    const rel = encodeURIComponent(packageRef.releaseId);
+    const value = await api(`/packages/${pkg}/releases/${rel}/solver-golden-cases`);
     if (!value.cases.length) throw new Error('该版本没有可导入的金标用例');
     change({ ...form, rows: solverCaseRows(value.cases) });
     setGoldenNotice({ count: value.cases.length, skipped: value.skipped || [] });
@@ -140,6 +140,7 @@ export function SolverCaseEditor({
     onDirty(false);
     await onSaved(result);
   }
+  const canImportGolden = Boolean(packageRef) && hasGoldenCases(operations);
   const body = (
     <div className="case-editor">
       {error && <Alert tone="red" title="保存或导入未完成">{error}</Alert>}
@@ -185,12 +186,18 @@ export function SolverCaseEditor({
       <div className="case-edit-list">
         {form.rows.map((row, index) => {
           const contract = byKey.has(row.solver_key) ? solverContract(byKey.get(row.solver_key)) : '';
+          const isUnlistedKey = Boolean(row.solver_key) && !keys.has(row.solver_key);
+          const unknownOperation = Boolean(operations) && isUnlistedKey;
+          const selectableOperations = [...(operations || [])];
+          if (isUnlistedKey) {
+            selectableOperations.push({ solver_key: row.solver_key });
+          }
           return (
             <article className="case-edit-card" key={index}>
               <header>
                 <strong>用例 {String(index + 1).padStart(2, '0')}</strong>
                 <div className="actions">
-                  {operations && row.solver_key && !keys.has(row.solver_key) && <Badge tone="red">版本中无此求解操作</Badge>}
+                  {unknownOperation && <Badge tone="red">版本中无此求解操作</Badge>}
                   <Button
                     variant="text danger"
                     disabled={form.rows.length <= 1}
@@ -211,13 +218,11 @@ export function SolverCaseEditor({
                   {embedded ? (
                     <select value={row.solver_key} onChange={(e) => update(index, 'solver_key', e.target.value)}>
                       <option value="">选择求解操作</option>
-                      {[...(operations || []), ...(row.solver_key && !keys.has(row.solver_key) ? [{ solver_key: row.solver_key }] : [])].map(
-                        (item) => (
-                          <option key={item.solver_key} value={item.solver_key}>
-                            {item.title ? `${item.title} · ${item.solver_key}` : item.solver_key}
-                          </option>
-                        ),
-                      )}
+                      {selectableOperations.map((item) => (
+                        <option key={item.solver_key} value={item.solver_key}>
+                          {item.title ? `${item.title} · ${item.solver_key}` : item.solver_key}
+                        </option>
+                      ))}
                     </select>
                   ) : (
                     <input
@@ -248,7 +253,11 @@ export function SolverCaseEditor({
                   </Field>
                 )}
                 <Field label="入参（JSON 对象）*">
-                  <textarea rows={6} value={row.argumentsText} onChange={(e) => update(index, 'argumentsText', e.target.value)} />
+                  <textarea
+                    rows={6}
+                    value={row.argumentsText}
+                    onChange={(e) => update(index, 'argumentsText', e.target.value)}
+                  />
                 </Field>
                 <Field label="提问（可选）">
                   <textarea
@@ -277,7 +286,7 @@ export function SolverCaseEditor({
         <Button icon="upload" onClick={() => file.current.click()}>
           导入 JSON
         </Button>
-        {packageRef && hasGoldenCases(operations) && (
+        {canImportGolden && (
           <Button icon="upload" busy={busy} onClick={() => act(importGolden)}>
             从包内金标导入
           </Button>

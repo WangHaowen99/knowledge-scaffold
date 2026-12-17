@@ -51,7 +51,9 @@ RATE_LIMIT_RECOVER_SUCCESSES = 3
 DONE_TASK_RETENTION_SECONDS = 3600
 
 TEXT_SUFFIXES = {'.md', '.json', '.yaml', '.yml', '.py', '.txt', '.csv'}
-CATEGORY_ORDER = ('objects', 'operations', 'solver', 'rules', 'metrics', 'scripts', 'mappings', 'manifest', 'index', 'other')
+CATEGORY_ORDER = (
+    'objects', 'operations', 'solver', 'rules', 'metrics', 'scripts', 'mappings', 'manifest', 'index', 'other',
+)
 
 SYSTEM_PROMPT = (
     '你是知识包版本差异摘要撰写助手。请根据输入的本次正式版与上一正式版之间的文件增删改统计及差异内容，'

@@ -971,7 +971,7 @@ def test_iteration_commits_persisted_and_returned_in_release_detail(store, stabl
 
 
 def test_solver_directory_classified_under_solver_category():
-    assert package_changes_module.CATEGORY_LABELS['solver'] == '求解器'
+    assert package_changes_module.CATEGORY_LABELS.get('solver') == '求解器'
     assert package_changes_module.category_of('solver/index.md') == 'solver'
     assert package_changes_module.category_of('solver/plan_demo/02-params/params.yaml') == 'solver'
     assert package_changes_module.category_of('solver/plan_demo/03-contracts-and-templates/decision.yaml') == 'solver'
@@ -980,6 +980,3 @@ def test_solver_directory_classified_under_solver_category():
         ['params.g001_blend_max_tph'],
     )
     assert point == '调整求解器 params的params.g001_blend_max_tph'
-
-
-

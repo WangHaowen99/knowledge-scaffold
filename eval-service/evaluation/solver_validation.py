@@ -135,8 +135,9 @@ DEFAULT_GUIDANCE = '未得到求解结果：按失败码与阶段定位数据、
 
 def guidance(code):
     """Fix guidance of one failure code; code families share a message."""
-    if code in GUIDANCE:
-        return GUIDANCE[code]
+    direct = GUIDANCE.get(code)
+    if direct is not None:
+        return direct
     for prefix, text in GUIDANCE_PREFIXES:
         if str(code or '').startswith(prefix):
             return text
@@ -183,8 +184,9 @@ def definition(body):
             if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MAX_EXPECTED_CANDIDATES:
                 raise Failure('case_invalid', f'用例 {case_id} 的期望候选数须为 0–{MAX_EXPECTED_CANDIDATES} 的整数', 422)
             item['expected_candidate_count'] = count
-        if case.get('expect') is not None:
-            item['expect'] = _expect(case['expect'], f'用例 {case_id} ')
+        expect_value = case.get('expect')
+        if expect_value is not None:
+            item['expect'] = _expect(expect_value, f'用例 {case_id} ')
         normalized.append(item)
     return dict(name=body['name'], cases=normalized)
 
@@ -209,9 +211,10 @@ def _expect(value, label):
     """A case's expected outcome, the same shape as a golden case's expect section."""
     if not isinstance(value, dict) or set(value) - EXPECT_FIELDS:
         raise Failure('case_invalid', f'{label}的期望只能包含 status、objectives、plan、constraints_ok', 422)
-    if value.get('status') not in EXPECT_STATUSES:
+    status = value.get('status')
+    if status not in EXPECT_STATUSES:
         raise Failure('case_invalid', f'{label}的期望 status 须为 feasible 或 infeasible', 422)
-    if value['status'] == 'infeasible' and set(value) != {'status'}:
+    if status == 'infeasible' and set(value) != {'status'}:
         raise Failure('case_invalid', f'{label}期望无可行解时不能再写目标值、方案或约束结论', 422)
     objectives = value.get('objectives')
     if objectives is not None:
@@ -222,7 +225,7 @@ def _expect(value, label):
                 to_decimal(number)
             except ValueError as exc:
                 raise Failure('case_invalid', f'{label}的期望目标值 {metric} 不是数值', 422) from exc
-    if 'constraints_ok' in value and not isinstance(value['constraints_ok'], bool):
+    if 'constraints_ok' in value and not isinstance(value.get('constraints_ok'), bool):
         raise Failure('case_invalid', f'{label}的期望 constraints_ok 须为 true 或 false', 422)
     if len(canonical(value).encode()) > MAX_EXPECT_BYTES:
         raise Failure('case_invalid', f'{label}的期望超过 {MAX_EXPECT_BYTES // 1024} KiB', 422)
@@ -268,12 +271,14 @@ def _objective_specs(decision):
     objectives = problem.get('objectives') if isinstance(problem, dict) else None
     specs = []
     for item in objectives if isinstance(objectives, list) else []:
-        if not isinstance(item, dict) or not isinstance(item.get('metric'), str) or not item['metric'].strip():
+        metric = item.get('metric') if isinstance(item, dict) else None
+        if not isinstance(metric, str) or not metric.strip():
             continue
-        spec = {'metric': item['metric'].strip()}
+        spec = {'metric': metric.strip()}
         for key in ('sense', 'precision', 'rounding', 'unit', 'label'):
-            if item.get(key) not in (None, ''):
-                spec[key] = str(item[key])[:64]
+            field_value = item.get(key)
+            if field_value not in (None, ''):
+                spec[key] = str(field_value)[:64]
         specs.append(spec)
     return specs
 
@@ -316,7 +321,7 @@ def _solver_operations(files, manifest):
         contract = (CONTRACT_DUAL if model else CONTRACT_V2) if decision_path else CONTRACT_V1
         schema = _sidecar(files, model.get('input_schema'), json.loads)
         if schema is None:
-            # decision.v2 operations are not listed in decision_models; check centralized 03-contracts-and-templates first.
+            # decision.v2 operations are not listed in decision_models; check 03-contracts-and-templates first.
             schema = _sidecar(files, _decision_input_schema_path(files, key), json.loads)
         text = json.dumps(schema, ensure_ascii=False) if isinstance(schema, dict) else ''
         found.append(dict(solver_key=key, title=str(front.get('title') or key), decision_model=model.get('id'),
@@ -345,13 +350,18 @@ def needs_graph_source(declared):
 # ---- 包内金标导入为验证用例 ----
 
 
+def _is_direct_golden_file(name, prefix):
+    if not name.startswith(prefix):
+        return False
+    rest = name[len(prefix):]
+    if not rest or '/' in rest:
+        return False
+    return rest.lower().endswith(GOLDEN_SUFFIXES)
+
+
 def _golden_files(files, key):
     for prefix in (f'solver/{key}/{CENTRAL_GOLDEN_DIR}/', f'{GOLDEN_DIR}/{key}/'):
-        found = []
-        for name in sorted(files):
-            rest = name[len(prefix):] if name.startswith(prefix) else ''
-            if rest and '/' not in rest and rest.lower().endswith(GOLDEN_SUFFIXES):
-                found.append(name)
+        found = [name for name in sorted(files) if _is_direct_golden_file(name, prefix)]
         if found:
             return found[:MAX_GOLDEN_FILES]
     return []
@@ -376,15 +386,18 @@ def _golden_case(key, name, raw, seen):
         document = yaml.safe_load(raw.decode('utf-8'))
     except (UnicodeDecodeError, yaml.YAMLError):
         return None, '金标文件无法解析'
-    if not isinstance(document, dict) or not isinstance(document.get('request'), dict):
+    arguments = document.get('request') if isinstance(document, dict) else None
+    if not isinstance(arguments, dict):
         return None, '金标缺少 request'
-    expect = document.get('expect')
-    if not isinstance(expect, dict):
+    raw_expect = document.get('expect')
+    if not isinstance(raw_expect, dict):
         return None, '金标缺少 expect'
-    expect = {field: expect[field] for field in ('status', 'objectives', 'plan', 'constraints_ok') if field in expect}
+    expect = {}
+    for field in ('status', 'objectives', 'plan', 'constraints_ok'):
+        if field in raw_expect:
+            expect[field] = raw_expect.get(field)
     if expect.get('status') == 'infeasible':
         expect = {'status': 'infeasible'}
-    arguments = document['request']
     if len(canonical(arguments).encode()) > MAX_ARGUMENTS_BYTES:
         return None, '入参超过 64 KiB'
     try:
@@ -392,13 +405,14 @@ def _golden_case(key, name, raw, seen):
     except Failure as exc:
         return None, exc.message
     description = document.get('description')
-    title = str(description).strip().splitlines()[0] if isinstance(description, str) and description.strip() else stem
+    has_description = isinstance(description, str) and bool(description.strip())
+    title = str(description).strip().splitlines()[0] if has_description else stem
     return dict(id=_case_id(key, stem, seen), name=title[:MAX_CASE_NAME], solver_key=key, arguments=arguments,
                 expect=expect), ''
 
 
 def golden_cases(raw):
-    """Golden cases of the package's decision.v2 operations as validation cases (M8: expectations come from them).
+    """Golden cases of the package's decision.v2 operations as validation cases.
 
     The synthetic snapshot and params of a golden case are not carried over: an end-to-end run reads the
     evaluation data source, so the expectations only hold when that source holds the same data.
@@ -406,15 +420,15 @@ def golden_cases(raw):
     files, manifest = unpack(raw)
     cases, skipped, seen = [], [], set()
     for operation in _solver_operations(files, manifest):
-        if operation['contract'] == CONTRACT_V1:
+        if operation.get('contract') == CONTRACT_V1:
             continue
-        key = operation['solver_key']
+        key = operation.get('solver_key', '')
         for name in _golden_files(files, key):
             label = name.rsplit('/', 1)[1]
             if len(cases) >= MAX_CASES:
                 skipped.append(dict(solver_key=key, name=label, reason=f'超过 {MAX_CASES} 条用例上限'))
                 continue
-            case, reason = _golden_case(key, name, files[name], seen)
+            case, reason = _golden_case(key, name, files.get(name, b''), seen)
             if case is None:
                 skipped.append(dict(solver_key=key, name=label, reason=reason))
             else:
@@ -459,13 +473,14 @@ def plan_cases(cases, declared):
     planned = []
     for index, case in enumerate(cases):
         operation = by_key[case['solver_key']]
+        arguments = case.get('arguments') or {}
         # Run cases are addressed by position like data evaluation cases; the set's own ID is kept as case_id.
-        item = dict(case, id=str(index), case_id=case['id'],
-                    question=case.get('question') or default_question(operation, case['arguments']),
+        item = dict(case, id=str(index), case_id=case.get('id'),
+                    question=case.get('question') or default_question(operation, arguments),
                     question_generated=not case.get('question'),
                     expected_candidate_count=expected_candidates(operation, case),
                     contract=operation.get('contract', CONTRACT_V1),
-                    input_digest=digest(case['arguments']), status='pending')
+                    input_digest=digest(arguments), status='pending')
         if (case.get('expect') or {}).get('objectives'):
             # Objectives are compared at the precision and rounding the contract declares.
             item['objective_specs'] = operation.get('objectives') or []
@@ -620,7 +635,12 @@ def _v2_evidence(data):
     values = {key: data.get(key) for key in V2_PUBLIC_FIELDS}
     values.update(plan_artifact_ref=artifacts.get('plan'), verification_artifact_ref=artifacts.get('verification'),
                   model_digest=model.get('digest'), snapshot_digest=snapshot.get('digest'))
-    return {key: str(value).strip()[:512] for key, value in values.items() if str(value or '').strip()}
+    flattened = {}
+    for key, value in values.items():
+        text = str(value or '').strip()
+        if text:
+            flattened[key] = text[:512]
+    return flattened
 
 
 def _v2_authoritative_problem(call):
@@ -629,7 +649,9 @@ def _v2_authoritative_problem(call):
         return 'solver_authoritative_event_missing'
     left, right = _v2_evidence(event), _v2_evidence(_plain(call.get('output')))
     for key in V2_EVIDENCE:
-        if left.get(key) and right.get(key) and left[key] != right[key]:
+        left_val, right_val = left.get(key), right.get(key)
+        both_present = bool(left_val) and bool(right_val)
+        if both_present and left_val != right_val:
             return 'solver_authoritative_event_mismatch'
     return None
 
@@ -641,25 +663,38 @@ def _v2_result(call, tool):
     tool output, whose preview is capped, so it may be unavailable.
     """
     output = call.get('output') if isinstance(call.get('output'), dict) else {}
-    data = {**call['progress'], **(call.get('authoritative_event') or {}), **output}
+    progress = call.get('progress') or {}
+    data = {**progress, **(call.get('authoritative_event') or {}), **output}
     problem = _v2_authoritative_problem(call) if data.get('authoritative') is True else None
     objectives = {}
     for item in data.get('objectives') or []:
-        if isinstance(item, dict) and isinstance(item.get('metric'), str):
-            objectives[item['metric'][:64]] = None if item.get('value') is None else str(item['value'])[:64]
+        metric = item.get('metric') if isinstance(item, dict) else None
+        if isinstance(metric, str):
+            val = item.get('value')
+            objectives[metric[:64]] = None if val is None else str(val)[:64]
     constraints = [item for item in data.get('constraints') or [] if isinstance(item, dict)]
     authoritative = data.get('authoritative') is True and not problem
-    result = dict(status='completed', result_schema='v2', authoritative=authoritative, objectives=objectives, constraints_ok=all(item.get('ok') is True for item in constraints),
-                  constraint_count=len(constraints), **_v2_evidence(data), **tool)
+    constraints_ok = all(item.get('ok') is True for item in constraints)
+    result = dict(
+        status='completed',
+        result_schema='v2',
+        authoritative=authoritative,
+        objectives=objectives,
+        constraints_ok=constraints_ok,
+        constraint_count=len(constraints),
+        **_v2_evidence(data),
+        **tool,
+    )
     if 'plan' in output and not call.get('output_truncated'):
-        result['plan'] = output['plan']
+        result['plan'] = output.get('plan')
     if problem:
         result.update(code=problem)
     return result
 
 
 def _is_v2(call):
-    data = {**call['progress'], **(call.get('authoritative_event') or {}), **_plain(call.get('output'))}
+    progress = call.get('progress') or {}
+    data = {**progress, **(call.get('authoritative_event') or {}), **_plain(call.get('output'))}
     feasible = data.get('status') == 'feasible' and data.get('authoritative') is True
     return data.get('schema_version') == V2_SCHEMA or feasible
 
@@ -775,10 +810,12 @@ def _assess_infeasible(result, suffix):
 def round_to_precision(raw, spec):
     """Round to a multiple of the declared precision, as consumer's golden comparison does (v2/levels.py)."""
     number = to_decimal(raw)
-    precision = to_decimal(spec['precision']) if spec and spec.get('precision') not in (None, '') else None
+    raw_precision = spec.get('precision') if isinstance(spec, dict) else None
+    precision = to_decimal(raw_precision) if raw_precision not in (None, '') else None
     if precision is None or precision <= 0:
         return number
-    rounded = (number / precision).to_integral_value(rounding=ROUNDING.get(spec.get('rounding'), ROUND_HALF_EVEN))
+    mode = ROUNDING.get(spec.get('rounding') if isinstance(spec, dict) else None, ROUND_HALF_EVEN)
+    rounded = (number / precision).to_integral_value(rounding=mode)
     return (rounded * precision).quantize(Decimal(1).scaleb(precision.as_tuple().exponent))
 
 
@@ -801,17 +838,22 @@ def json_safe(raw):
 
 def _objective_mismatches(result, expected, specs):
     """Objectives that differ from the expectation once both sides are rounded like the golden comparison."""
-    by_metric = {spec.get('metric'): spec for spec in specs or [] if isinstance(spec, dict)}
+    by_metric = {}
+    for spec in specs or []:
+        if isinstance(spec, dict) and spec.get('metric'):
+            by_metric[spec.get('metric')] = spec
     # Golden cases only compare declared objectives; without the declarations every expected metric counts.
     metrics = [metric for metric in by_metric if metric in expected] if by_metric else list(expected)
     found = []
+    objectives = result.get('objectives') or {}
     for metric in metrics:
-        actual = (result.get('objectives') or {}).get(metric)
+        actual = objectives.get(metric)
+        expected_val = expected.get(metric)
         try:
-            wanted = round_to_precision(expected[metric], by_metric.get(metric))
+            wanted = round_to_precision(expected_val, by_metric.get(metric))
             same = actual is not None and to_decimal(actual) == wanted
         except ValueError:
-            wanted, same = expected[metric], False
+            wanted, same = expected_val, False
         if not same:
             found.append(f"{metric}：实际 {actual if actual is not None else '无'}，预期 {wanted}")
     return found
@@ -820,8 +862,9 @@ def _objective_mismatches(result, expected, specs):
 def _assess_expect(result, expect, specs):
     """Golden-shaped expectations of a feasible v2 result: objectives, then the plan, then the constraints."""
     assertions = []
-    if expect.get('objectives'):
-        diff = _objective_mismatches(result, expect['objectives'], specs)
+    expected_objectives = expect.get('objectives')
+    if expected_objectives:
+        diff = _objective_mismatches(result, expected_objectives, specs)
         assertions.append({'name': 'objectives', 'diff': diff, 'passed': not diff})
         if diff:
             return assertions, 'solver_objective_mismatch', '目标值与期望不符：' + '；'.join(diff[:5])
@@ -829,15 +872,16 @@ def _assess_expect(result, expect, specs):
         if 'plan' not in result:
             assertions.append({'name': 'plan', 'passed': False})
             return assertions, 'solver_plan_unverifiable', '求解工具结果超出运行事件的预览上限，拿不到方案，无法与期望比对'
-        same = json_safe(expect['plan']) == json_safe(result['plan'])
+        same = json_safe(expect.get('plan')) == json_safe(result.get('plan'))
         assertions.append({'name': 'plan', 'passed': same})
         if not same:
             return assertions, 'solver_plan_mismatch', '方案与期望不符'
     if 'constraints_ok' in expect:
-        same = result.get('constraints_ok') is bool(expect['constraints_ok'])
+        wanted_ok = bool(expect.get('constraints_ok'))
+        same = result.get('constraints_ok') is wanted_ok
         assertions.append({'name': 'constraints_ok', 'passed': same})
         if not same:
-            wanted = '全部满足' if expect['constraints_ok'] else '有约束不满足'
+            wanted = '全部满足' if wanted_ok else '有约束不满足'
             return assertions, 'solver_constraints_mismatch', f'约束结论与期望（{wanted}）不符'
     return assertions, '', ''
 
@@ -890,8 +934,10 @@ def _assess_result(result, expected, suffix, expect=None, specs=None):
 
 def has_candidate_results(result):
     """An authoritative result that names candidate results consumer can count; v2 results have none."""
-    authoritative = result['status'] == 'completed' and result['authoritative'] and result.get('result_schema') != 'v2'
-    return bool(authoritative and result.get('job_id') and result.get('candidate_results_artifact_ref'))
+    is_v1_completed = result.get('status') == 'completed' and result.get('result_schema') != 'v2'
+    if not is_v1_completed or not result.get('authoritative'):
+        return False
+    return bool(result.get('job_id') and result.get('candidate_results_artifact_ref'))
 
 
 def settle(case, result, answer):

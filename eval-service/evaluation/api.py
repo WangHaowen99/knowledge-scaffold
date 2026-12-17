@@ -516,7 +516,8 @@ def create_app(config=None,transport=None):
         """The release's decision.v2 golden cases as solver validation cases (request and expect), at most 20."""
         _,token=actor(request)
         raw,receipt=packages.fetch({'ontology_id':pid,'release_id':rid},token)
-        return {'release_id':receipt['release_id'],'version':receipt['version'],**solver_validation.golden_cases(raw)}
+        return {'release_id':receipt.get('release_id'),'version':receipt.get('version'),
+                **solver_validation.golden_cases(raw)}
 
     @app.get(f'{prefix}/packages/{{pid}}/releases/{{rid}}')
     def release_receipt(pid:str,rid:str,request:Request):
@@ -934,9 +935,10 @@ def create_app(config=None,transport=None):
         # read through the provider protocol, so a package with only those takes any data source.
         if source.get('provider')!='neo4j' and solver_validation.needs_graph_source(declared):
             raise Failure('solver_data_source_unsupported','求解验证需要 Neo4j 业务数据源',422,'data_import')
-        cases=solver_validation.plan_cases(definition_set['cases'],declared)
-        graph=source.get('provider')=='neo4j'
-        if graph and not source.get('import_data') and sources.graph.existing_nodes(source,prep['package_ref']['ontology_id'])==0:
+        cases = solver_validation.plan_cases(definition_set.get('cases') or [], declared)
+        needs_existing_graph = source.get('provider') == 'neo4j' and not source.get('import_data')
+        ontology_id = (prep.get('package_ref') or {}).get('ontology_id')
+        if needs_existing_graph and sources.graph.existing_nodes(source, ontology_id) == 0:
             raise Failure('solver_graph_data_empty','所选数据源在图中的范围内还没有数据：请开启图数据导入，或换用已有数据的范围',422,'data_import')
         return definition_set,cases
 
@@ -1025,11 +1027,12 @@ def create_app(config=None,transport=None):
 
     @app.get(f'{prefix}/runs/{{rid}}/results')
     def results(rid:str,request:Request,offset:int=Query(0,ge=0)):
+        omitted=('answer','reference','overrides','judgement','override','trace','arguments',
+                 'answer_judgement','expect','objective_specs')
         cases=load_run(request,rid)[3]['cases']
         items=[]
         for c in cases[offset:offset+20]:
-            item={k:v for k,v in c.items() if k not in ('answer','reference','overrides','judgement','override','trace','arguments',
-                                                        'answer_judgement','expect','objective_specs')}
+            item={k:v for k,v in c.items() if k not in omitted}
             item['question']=c['question'][:256]
             for key in ('judgement','override'):
                 if c.get(key): item[key]={**c[key],'reason':c[key]['reason'][:256]}

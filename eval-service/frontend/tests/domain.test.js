@@ -480,7 +480,10 @@ test('solver case expectations round-trip and are checked like golden cases', ()
   assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "feasible", "x": 1}' }]), /只能包含/);
   assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "infeasible", "plan": {}}' }]), /期望无可行解时/);
   assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "feasible", "objectives": [1]}' }]), /目标值/);
-  assert.throws(() => solverCasePayload([{ ...row, expectText: '{"status": "feasible", "constraints_ok": 1}' }]), /constraints_ok/);
+  assert.throws(
+    () => solverCasePayload([{ ...row, expectText: '{"status": "feasible", "constraints_ok": 1}' }]),
+    /constraints_ok/,
+  );
 });
 
 test('only v1 profile operations need a Neo4j source; golden import needs v2 cases', () => {
@@ -499,5 +502,8 @@ test('v2 evidence and assertions read as text', () => {
   assert.equal(evidenceText(true), '是');
   assert.equal(evidenceText('job_v2'), 'job_v2');
   for (const name of ['infeasible', 'objectives', 'plan', 'constraints_ok']) assert.ok(ASSERTION_TITLES[name]);
-  assert.equal(assertionNote({ name: 'objectives', diff: ['total_cost：实际 20.00，预期 12.34'] }), 'total_cost：实际 20.00，预期 12.34');
+  assert.equal(
+    assertionNote({ name: 'objectives', diff: ['total_cost：实际 20.00，预期 12.34'] }),
+    'total_cost：实际 20.00，预期 12.34',
+  );
 });

@@ -98,7 +98,13 @@ export const HUB_QUERY_API_DOCS = {
       { field: 'summary_source', type: 'string', meaning: '摘要来源', usage: 'manual（发布时手填）、ai（AI 后台生成）或 rule（按文件差异规则生成）。' },
       { field: 'summary_status', type: 'string', meaning: '摘要生成状态', usage: 'ready（已就绪可直接读取 summary_text）、pending（AI 生成中，可稍后轮询）、failed（生成失败）。' },
       { field: 'summary.files', type: 'object', meaning: '文件变更总计', usage: '含 added（新增）、modified（修改）、deleted（删除）、unchanged（未变化）四个整数字段。' },
-      { field: 'summary.categories', type: 'object', meaning: '按文件类别统计', usage: '键为类别（objects/operations/solver/rules/metrics/scripts/mappings/manifest/index/other），值为对应的增删改未变计数。' },
+      {
+        field: 'summary.categories',
+        type: 'object',
+        meaning: '按文件类别统计',
+        usage:
+          '键为类别（objects/operations/solver/rules/metrics/scripts/mappings/manifest/index/other），值为对应的增删改未变计数。',
+      },
       { field: 'summary.affected_categories', type: 'array<string>', meaning: '受影响类别列表', usage: '本次发生新增、修改或删除的文件类别集合，用于快速判断影响范围。' },
       { field: 'summary_points', type: 'array<object>', meaning: '规则提炼的变更要点', usage: '最多 5 条关键文件变更要点，每条含 path、category、status、aspects（变更章节/字段）与 text。' },
       { field: 'iteration_commits', type: 'array<object>', meaning: '版本间迭代 Git 提交集合', usage: '当前版本较上一正式版之间每次建模迭代的主线 Git 提交记录（倒序，最多 200 条）；首次发布包含截至当前版本的主线提交，历史旧版本或外部导入为空数组。' },
