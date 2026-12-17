@@ -1,9 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { allPages, api } from './api.js';
-import { SOLVER_MAX_CASES, emptySolverCase, parseSolverCases, solverCasePayload, solverCaseRows } from './domain.js';
+import {
+  SOLVER_CONTRACT_V1,
+  SOLVER_CONTRACT_V2,
+  SOLVER_MAX_CASES,
+  emptySolverCase,
+  hasGoldenCases,
+  parseSolverCases,
+  solverCasePayload,
+  solverCaseRows,
+  solverContract,
+} from './domain.js';
 import { Alert, Badge, Breadcrumb, Button, Confirm, Field, Heading, useAction } from './ui.jsx';
 
-// 参考版本只提供操作下拉和覆盖提示，不随集合保存：用例可以在对应版本发布前写好
+// 参考版本只提供操作下拉、覆盖提示和金标导入，不随集合保存：用例可以在对应版本发布前写好
 function ReferenceVersion({ onOperations }) {
   const [packages, setPackages] = useState([]),
     [versions, setVersions] = useState([]),
@@ -32,12 +42,12 @@ function ReferenceVersion({ onOperations }) {
     };
   }, [packageId]);
   useEffect(() => {
-    onOperations(null);
+    onOperations(null, null);
     setError('');
     if (!releaseId) return undefined;
     let live = true;
     api(`/packages/${encodeURIComponent(packageId)}/releases/${encodeURIComponent(releaseId)}/solver-operations`)
-      .then((value) => live && onOperations(value.operations))
+      .then((value) => live && onOperations(value.operations, { packageId, releaseId }))
       .catch((e) => live && setError(e.message));
     return () => {
       live = false;
@@ -77,6 +87,7 @@ function ReferenceVersion({ onOperations }) {
 export function SolverCaseEditor({
   record,
   operations: wizardOperations,
+  packageRef: wizardRef = null,
   onSaved,
   onDirty = () => {},
   onDiscard = () => {},
@@ -84,8 +95,12 @@ export function SolverCaseEditor({
   embedded = false,
 }) {
   const [referenceOperations, setReferenceOperations] = useState(null),
+    [referenceRef, setReferenceRef] = useState(null),
+    [goldenNotice, setGoldenNotice] = useState(null),
     [discard, setDiscard] = useState(false);
   const operations = embedded ? wizardOperations : referenceOperations;
+  const packageRef = embedded ? wizardRef : referenceRef;
+  const byKey = new Map((operations || []).map((item) => [item.solver_key, item]));
   const [form, setForm] = useState(() => ({
     id: record?.id,
     revision: record?.revision,
@@ -105,6 +120,15 @@ export function SolverCaseEditor({
   function update(index, key, value) {
     change({ ...form, rows: form.rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)) });
   }
+  // 包内金标转成用例：入参取 request，期望取 expect；合成快照不带入，期望只在数据源有同样数据时成立
+  async function importGolden() {
+    const pkg = encodeURIComponent(packageRef.packageId);
+    const rel = encodeURIComponent(packageRef.releaseId);
+    const value = await api(`/packages/${pkg}/releases/${rel}/solver-golden-cases`);
+    if (!value.cases.length) throw new Error('该版本没有可导入的金标用例');
+    change({ ...form, rows: solverCaseRows(value.cases) });
+    setGoldenNotice({ count: value.cases.length, skipped: value.skipped || [] });
+  }
   async function save() {
     const name = form.name.trim();
     if (!name) throw new Error('请填写求解验证集名称');
@@ -116,13 +140,21 @@ export function SolverCaseEditor({
     onDirty(false);
     await onSaved(result);
   }
+  const canImportGolden = Boolean(packageRef) && hasGoldenCases(operations);
   const body = (
     <div className="case-editor">
       {error && <Alert tone="red" title="保存或导入未完成">{error}</Alert>}
       <Field label="求解验证集名称 *">
         <input value={form.name} maxLength={128} onChange={(e) => change({ ...form, name: e.target.value })} />
       </Field>
-      {!embedded && <ReferenceVersion onOperations={setReferenceOperations} />}
+      {!embedded && (
+        <ReferenceVersion
+          onOperations={(items, ref) => {
+            setReferenceOperations(items);
+            setReferenceRef(ref);
+          }}
+        />
+      )}
       {!embedded && (
         <datalist id="solver-operation-options">
           {(operations || []).map((item) => (
@@ -144,72 +176,102 @@ export function SolverCaseEditor({
       {uncovered.length > 0 && (
         <Alert tone="amber">以下求解操作还没有用例：{uncovered.map((item) => item.solver_key).join('、')}</Alert>
       )}
+      {goldenNotice && (
+        <Alert tone="amber" title={`已从包内金标导入 ${goldenNotice.count} 条用例`}>
+          期望值按金标的合成数据写成，数据源里需要有同样的数据；数据不同时请删去目标值和方案期望。
+          {goldenNotice.skipped.length > 0 &&
+            ` 未导入：${goldenNotice.skipped.map((item) => `${item.name}（${item.reason}）`).join('、')}`}
+        </Alert>
+      )}
       <div className="case-edit-list">
-        {form.rows.map((row, index) => (
-          <article className="case-edit-card" key={index}>
-            <header>
-              <strong>用例 {String(index + 1).padStart(2, '0')}</strong>
-              <div className="actions">
-                {operations && row.solver_key && !keys.has(row.solver_key) && <Badge tone="red">版本中无此求解操作</Badge>}
-                <Button
-                  variant="text danger"
-                  disabled={form.rows.length <= 1}
-                  onClick={() => change({ ...form, rows: form.rows.filter((_, i) => i !== index) })}
-                >
-                  删除
-                </Button>
-              </div>
-            </header>
-            <div className="form-grid">
-              <Field label="用例标识 *">
-                <input value={row.id} maxLength={64} onChange={(e) => update(index, 'id', e.target.value)} />
-              </Field>
-              <Field label="名称 *">
-                <input value={row.name} maxLength={80} onChange={(e) => update(index, 'name', e.target.value)} />
-              </Field>
-              <Field label="求解操作 *" hint={embedded ? undefined : '填写 solver_key，以建模页「求解模型」面板的契约为准'}>
-                {embedded ? (
-                  <select value={row.solver_key} onChange={(e) => update(index, 'solver_key', e.target.value)}>
-                    <option value="">选择求解操作</option>
-                    {[...(operations || []), ...(row.solver_key && !keys.has(row.solver_key) ? [{ solver_key: row.solver_key }] : [])].map(
-                      (item) => (
+        {form.rows.map((row, index) => {
+          const contract = byKey.has(row.solver_key) ? solverContract(byKey.get(row.solver_key)) : '';
+          const isUnlistedKey = Boolean(row.solver_key) && !keys.has(row.solver_key);
+          const unknownOperation = Boolean(operations) && isUnlistedKey;
+          const selectableOperations = [...(operations || [])];
+          if (isUnlistedKey) {
+            selectableOperations.push({ solver_key: row.solver_key });
+          }
+          return (
+            <article className="case-edit-card" key={index}>
+              <header>
+                <strong>用例 {String(index + 1).padStart(2, '0')}</strong>
+                <div className="actions">
+                  {unknownOperation && <Badge tone="red">版本中无此求解操作</Badge>}
+                  <Button
+                    variant="text danger"
+                    disabled={form.rows.length <= 1}
+                    onClick={() => change({ ...form, rows: form.rows.filter((_, i) => i !== index) })}
+                  >
+                    删除
+                  </Button>
+                </div>
+              </header>
+              <div className="form-grid">
+                <Field label="用例标识 *">
+                  <input value={row.id} maxLength={64} onChange={(e) => update(index, 'id', e.target.value)} />
+                </Field>
+                <Field label="名称 *">
+                  <input value={row.name} maxLength={80} onChange={(e) => update(index, 'name', e.target.value)} />
+                </Field>
+                <Field label="求解操作 *" hint={embedded ? undefined : '填写 solver_key，以建模页「求解模型」面板的契约为准'}>
+                  {embedded ? (
+                    <select value={row.solver_key} onChange={(e) => update(index, 'solver_key', e.target.value)}>
+                      <option value="">选择求解操作</option>
+                      {selectableOperations.map((item) => (
                         <option key={item.solver_key} value={item.solver_key}>
                           {item.title ? `${item.title} · ${item.solver_key}` : item.solver_key}
                         </option>
-                      ),
-                    )}
-                  </select>
-                ) : (
-                  <input
-                    list="solver-operation-options"
-                    value={row.solver_key}
-                    maxLength={32}
-                    onChange={(e) => update(index, 'solver_key', e.target.value.trim())}
-                  />
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      list="solver-operation-options"
+                      value={row.solver_key}
+                      maxLength={32}
+                      onChange={(e) => update(index, 'solver_key', e.target.value.trim())}
+                    />
+                  )}
+                </Field>
+                {contract !== SOLVER_CONTRACT_V2 && (
+                  <Field label="期望候选数（可选）" hint="留空时有序二元路线按 2×项目数推算，其余不核对候选数">
+                    <input
+                      value={row.expected}
+                      inputMode="numeric"
+                      onChange={(e) => update(index, 'expected', e.target.value.replace(/[^0-9]/g, ''))}
+                    />
+                  </Field>
                 )}
-              </Field>
-              <Field label="期望候选数（可选）" hint="留空时有序二元路线按 2×项目数推算，其余不核对候选数">
-                <input
-                  value={row.expected}
-                  inputMode="numeric"
-                  onChange={(e) => update(index, 'expected', e.target.value.replace(/[^0-9]/g, ''))}
-                />
-              </Field>
-              <Field label="入参（JSON 对象）*">
-                <textarea rows={6} value={row.argumentsText} onChange={(e) => update(index, 'argumentsText', e.target.value)} />
-              </Field>
-              <Field label="提问（可选）">
-                <textarea
-                  rows={6}
-                  maxLength={4000}
-                  value={row.question}
-                  placeholder="留空时自动生成提问"
-                  onChange={(e) => update(index, 'question', e.target.value)}
-                />
-              </Field>
-            </div>
-          </article>
-        ))}
+                {contract !== SOLVER_CONTRACT_V1 && (
+                  <Field label="期望结果（可选，JSON）" hint="与包内金标的 expect 相同：status、objectives、plan、constraints_ok">
+                    <textarea
+                      rows={6}
+                      value={row.expectText}
+                      placeholder='{"status": "feasible"}'
+                      onChange={(e) => update(index, 'expectText', e.target.value)}
+                    />
+                  </Field>
+                )}
+                <Field label="入参（JSON 对象）*">
+                  <textarea
+                    rows={6}
+                    value={row.argumentsText}
+                    onChange={(e) => update(index, 'argumentsText', e.target.value)}
+                  />
+                </Field>
+                <Field label="提问（可选）">
+                  <textarea
+                    rows={6}
+                    maxLength={4000}
+                    value={row.question}
+                    placeholder="留空时自动生成提问"
+                    onChange={(e) => update(index, 'question', e.target.value)}
+                  />
+                </Field>
+              </div>
+            </article>
+          );
+        })}
       </div>
       <div className="editor-tools">
         <Button
@@ -224,6 +286,11 @@ export function SolverCaseEditor({
         <Button icon="upload" onClick={() => file.current.click()}>
           导入 JSON
         </Button>
+        {canImportGolden && (
+          <Button icon="upload" busy={busy} onClick={() => act(importGolden)}>
+            从包内金标导入
+          </Button>
+        )}
         <input
           ref={file}
           hidden

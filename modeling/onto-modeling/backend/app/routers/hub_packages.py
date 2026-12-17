@@ -64,7 +64,7 @@ class QueryCredentialBody(BaseModel):
 
 
 CHANGE_STATUS_PATTERN = r'^(added|deleted|modified)$'
-FILE_CATEGORY_PATTERN = r'^(objects|operations|rules|metrics|scripts|mappings|manifest|index|other)$'
+FILE_CATEGORY_PATTERN = r'^(objects|operations|solver|rules|metrics|scripts|mappings|manifest|index|other)$'
 # Hub may return two 1 MiB text sides plus a 1 MiB unified diff. Keep the proxy
 # bounded while allowing JSON escaping overhead for that specific endpoint only.
 CHANGE_DIFF_RESPONSE_LIMIT = 20 * 1024**2
