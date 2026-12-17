@@ -198,7 +198,7 @@ def prepare_progress(session) -> dict | None:
     from . import scenario_progress
 
     if session.turn is None or not session.exec_id:
-        return
+        return None
     record = exec_records.get(session.project_id, session.exec_id)
     if scenario_progress.applies(record):
         title, prefix = scenario_progress.progress(record, session.cwd)
