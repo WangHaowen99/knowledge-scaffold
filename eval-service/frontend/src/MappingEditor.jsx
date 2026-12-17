@@ -1,19 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { allPages, api, requestId } from './api.js';
+import { availableColumns, columnDetails, mappingVerificationRuns, runStartTime, mappingColumns, mappingColumnEdits, mappingDiffRows, validSourceField, draftProgress, publicationLabel, trialDeadline, unchangedCopy } from './domain.js';
 import { Alert, Button, Field, Modal, Segmented } from './ui.jsx';
 
 const issueLabels = {
   primary_key_required: '缺少可靠主键，请在建模侧补充后重新发布',
-  ambiguous_resource: '多个表同分，请手动指定列',
-  unmatched_resource: '未匹配到唯一的表，请指定主键及目标列',
-  unmatched_fields: '未匹配字段',
-  unresolved_edit: '历史绑定已失效，请重新指定或还原',
+  ambiguous_resource: '找到多个可能的数据来源，请选一个',
+  unmatched_resource: '请选择数据来源，并检查主键对应的字段',
+  unmatched_fields: '请补充对应的数据源字段',
+  unresolved_edit: '知识包字段或数据源资源已变更，请重新匹配',
   duplicate_column: '多个字段指向同一列，请调整绑定',
   resource_conflict: '手工指定的列不属于同一资源，请还原或重新指定',
   type_mismatch: '业务类型与目标字段类型不兼容',
 };
 
-function OperationBinding({ draft, name, busy, save }) {
+function OperationBinding({ draft, name, busy, save, pending, mark }) {
   const object = draft.mapping.objects[name];
   const operations = draft.operations?.[object.resource] || [];
   const rules = draft.binding_extension?.objects || {};
@@ -28,9 +29,9 @@ function OperationBinding({ draft, name, busy, save }) {
     save(Object.keys(objects).length ? { version: 'api-v1', objects } : null);
   }
   return <section>
-    <Field label="Catalog 只读操作" hint="多个操作能返回相同字段时，请指定一个操作。">
-      <select value={operationId} disabled={busy} onChange={(event) => { setOperationId(event.target.value); setParameters({}); }}>
-        <option value="">自动匹配唯一操作</option>
+    <Field label="查询接口" hint="仅在多个接口提供相同字段时需要指定。">
+      <select value={operationId} disabled={busy} onChange={(event) => { mark('接口绑定'); setOperationId(event.target.value); setParameters({}); }}>
+        <option value="">由系统自动选择</option>
         {operations.map((item) => <option value={item.id} key={item.id}>{item.id} · {item.items_path}</option>)}
       </select>
     </Field>
@@ -38,69 +39,142 @@ function OperationBinding({ draft, name, busy, save }) {
       <select value={parameters[key]?.field || ''} disabled={busy} onChange={(event) => {
         const values = { ...parameters };
         if (event.target.value) values[key] = { field: event.target.value }; else delete values[key];
-        setParameters(values);
+        mark('接口绑定'); setParameters(values);
       }}><option value="">未指定</option>{Object.keys(object.fields).map((field) => <option key={field}>{field}</option>)}</select>
     </Field>)}
     {operation && !complete && <p>请绑定一组必填参数：{operation.required.map((group) => group.join('、')).join(' 或 ')}</p>}
-    <Button disabled={busy || (!!operationId && !complete)} onClick={submit}>保存操作绑定</Button>
+    {pending && <>
+      <Button data-draft-save disabled={busy || (!!operationId && !complete)} onClick={submit}>保存接口设置</Button>
+      <Button disabled={busy} onClick={() => { setOperationId(rules[name]?.operation_id || ''); setParameters(rules[name]?.parameters || {}); mark(''); }}>取消修改</Button>
+    </>}
   </section>;
 }
 
-function ObjectEditor({ draft, name, definition, edit, busy, saveOperation }) {
+function ColumnInput({ label, columns, current, disabled, pending, mark, save, unused, types, comments, table, owners }) {
+  const list = useId();
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  const [above, setAbove] = useState(false);
+  function showOptions(input) {
+    const bounds = input.closest('.dialog-body').getBoundingClientRect();
+    const field = input.getBoundingClientRect();
+    setAbove(bounds.bottom - field.bottom < 270 && field.top - bounds.top > bounds.bottom - field.bottom);
+    setOpen(true);
+  }
+  const options = columns.filter((column) => !pending || column.toLowerCase().includes(text.trim().toLowerCase()));
+  function choose(value) {
+    setText(value);
+    mark(value === (current || '') ? '' : '字段修改');
+    setOpen(false);
+  }
+  const valid = validSourceField(text);
+  const details = current && !pending && columnDetails(types?.[current], comments?.[current]);
+  return <div className="mapping-input" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
+    <input type="text" role="combobox" aria-controls={list} aria-expanded={open} aria-label={label} autoComplete="off" placeholder="输入或选择字段名"
+      disabled={disabled} value={pending ? text : current || ''}
+      onFocus={(event) => { event.target.select(); showOptions(event.target); }} onClick={(event) => showOptions(event.target)}
+      onChange={(event) => { showOptions(event.target); setText(event.target.value); mark(event.target.value === (current || '') ? '' : '字段修改'); }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && (open || pending)) { event.stopPropagation(); setOpen(false); mark(''); }
+        if (event.key === 'Enter' && pending && valid && !event.nativeEvent.isComposing) {
+          event.preventDefault(); setOpen(false); save(text.trim());
+        }
+      }} />
+    {open && !!options.length && <div className="mapping-columns" data-above={above} id={list} role="listbox" aria-label={`${table} 的字段`}>
+      <strong>{table} 的字段</strong><div><span>字段名</span><span>类型</span><span>备注</span></div>
+      {options.map((column) => <button key={column} role="option" type="button" aria-selected={column === current}
+        onMouseDown={(event) => event.preventDefault()} onClick={() => choose(column)}>
+        <span>{column}</span><span>{types?.[column] || '—'}</span>
+        <span>{[comments?.[column], owners[column] && `已被 ${owners[column]} 使用`].filter(Boolean).join(' · ') || '—'}</span>
+      </button>)}
+    </div>}
+    {details && <small>{details}</small>}
+    {!current && !pending && unused.length === 1 && <small>尚未使用的字段：<button className="text-link" type="button" disabled={disabled}
+      onClick={() => {setText(unused[0]); mark('字段修改');}}>{unused[0]}</button></small>}
+    {pending && <>
+      {!valid ? <small role="status">限 1～64 个汉字、字母、数字或下划线，不能以数字开头。</small>
+        : !columns.includes(text.trim()) && <small role="status">不在候选列表中，可保存后试查。</small>}
+      <Button data-draft-save variant="primary" disabled={!valid || disabled} onClick={() => save(text.trim())}>保存</Button>
+      <Button disabled={disabled} onClick={() => mark('')}>取消</Button>
+    </>}
+  </div>;
+}
+
+function ObjectEditor({ draft, name, definition, edit, busy, saveOperation, query, initiallyOpen, pending, mark, pendingOnly }) {
   const mapped = draft.mapping.objects[name];
   const [selected, select] = useState('');
-  const [excluding, setExcluding] = useState(null);
-  const [reason, setReason] = useState('');
+  const [editing, setEditing] = useState('');
+  const issues = draft.issues.filter((item) => item.object === name);
+  const problems = draft.checks.trial.problems?.filter((item) => item.object === name) || [];
+  const problemFields = new Set([...issues.flatMap((item) => item.fields || []), ...problems.map((item) => item.field)]);
+  const needsSource = !mapped || issues.some((item) => !item.fields?.length || item.fields.includes(''));
+  const sourceLabel = draft.graph_import ? '导入表' : ({ graph: '图节点类型', api: '接口数据集' })[draft.mode] || '数据表';
   const edits = draft.effective_edits.filter((item) => item.object === name);
   const resource = edits.find((item) => item.field === '');
   const mappedTable = draft.graph_import ? mapped?.sources[0]?.resource : mapped?.resource;
-  const table = selected || resource?.table || mappedTable || '';
+  const savedTable = resource?.table || mappedTable || edits.find((item) => item.op === 'set_column')?.table || '';
+  const table = selected || savedTable;
+  const unused = availableColumns(draft.tables[table] || [], mapped?.fields);
   const protectedFields = draft.protected_fields?.[name];
   function restore() {
     select('');
     edit({ op: 'reset_field', object: name, field: '' });
   }
-  if (definition.source_intent === 'none') return <p>{name} · 无数据来源</p>;
-  if (resource?.op === 'exclude_object') return <p>{name} · 已排除：{resource.reason} <Button disabled={busy} onClick={restore}>还原对象</Button></p>;
-  return <details open className="panel">
-    <summary><strong>{name}</strong> · {mapped?.resource || '待匹配'}</summary>
-    <Field label="目标资源" hint="固定选择可保留同名匹配；换资源后需重新核对手动绑定。">
-      <select disabled={busy} value={table} onChange={(event) => select(event.target.value)}>
-        <option value="">请选择</option>
+  if (definition.source_intent === 'none') return <p className="mapping-muted">{name} · 无需连接数据源</p>;
+  if (resource?.op === 'exclude_object') return <p>{name} · 已跳过：{resource.reason} <Button disabled={busy} onClick={restore}>恢复对象</Button></p>;
+  const fields = Object.entries(definition.fields).filter(([field, spec]) => spec.stored &&
+    (!pendingOnly || needsSource || problemFields.has(field)) && (!query ||
+      [name, mappedTable, field, draft.field_names?.[name]?.[field], mapped?.fields[field]?.source, mapped?.fields[field]?.source_column]
+        .some((value) => value?.toLowerCase().includes(query))));
+  return <details open={initiallyOpen || !!query} className="mapping-object" data-pending={!!pending}>
+    <summary><strong>{name}</strong><small>{savedTable ? `${sourceLabel}：${savedTable}` : '尚未匹配数据来源'}</small>
+      <span>{issues.length || problems.length ? '待处理' : `已配置 ${Object.keys(mapped?.fields || {}).length} 个字段`}</span>
+    </summary>
+    {issues.filter((issue) => issue.code !== 'unmatched_fields' && issue.code !== 'unresolved_edit').map((issue) =>
+      <p key={issue.code} className="mapping-hint">{issueLabels[issue.code] || '请核对字段匹配'}</p>)}
+    <div className="mapping-source">
+    <Field label={sourceLabel}>
+      <select disabled={busy || (!!pending && !selected)} value={table} onChange={(event) => {
+        const next = event.target.value === savedTable ? '' : event.target.value;
+        select(next); mark(next ? '资源选择' : '');
+      }}>
+        <option value="" disabled>请选择</option>
         {Object.keys(draft.tables).map((key) => <option key={key}>{key}</option>)}
       </select>
     </Field>
-    <Button disabled={busy || !table || resource?.table === table} onClick={() => edit({ op: 'set_resource', object: name, field: '', table })}>固定资源</Button>
-    {resource && <Button disabled={busy} onClick={restore}>还原资源</Button>}
-    {!protectedFields && !edits.length && <Button disabled={busy} onClick={() => setExcluding('')}>排除对象</Button>}
-    {excluding !== null && <section>
-      <Field label={`排除 ${name}${excluding ? `.${excluding}` : ''} 的理由`}>
-        <input value={reason} maxLength={300} onChange={(event) => setReason(event.target.value)} />
-      </Field>
-      <Button disabled={busy || !reason.trim()} onClick={() => {
-        edit({ op: excluding ? 'exclude_field' : 'exclude_object', object: name, field: excluding, reason: reason.trim() });
-        setExcluding(null); setReason('');
-      }}>确认排除</Button>
-      <Button disabled={busy} onClick={() => { setExcluding(null); setReason(''); }}>取消</Button>
-    </section>}
-    <table><thead><tr><th>业务字段</th><th>目标列</th><th>操作</th></tr></thead><tbody>
-      {Object.entries(definition.fields).filter(([, field]) => field.stored).map(([field]) => {
+    {(selected || needsSource) && <Button data-draft-save={selected || undefined} disabled={busy || !table || resource?.table === table || (!!pending && !selected)} onClick={async () => {
+      if (await edit({ op: 'set_resource', object: name, field: '', table })) select('');
+    }}>应用</Button>}
+    {selected && <Button disabled={busy} onClick={() => { select(''); mark(''); }}>取消选择</Button>}
+    {resource && <Button disabled={busy || !!pending} onClick={restore}>恢复自动选择</Button>}
+    {!protectedFields && !edits.length && <Button disabled={busy || !!pending} onClick={() => edit({ op: 'exclude_object', object: name, field: '', reason: '本版本不映射该对象' })}>不映射此对象</Button>}
+    {mapped && draft.mode === 'api' && <OperationBinding key={`${name}:${draft.revision}`} {...{ draft, name, mark }}
+      busy={busy || (!!pending && pending !== '接口绑定')} pending={pending === '接口绑定'} save={saveOperation} />}
+    </div>
+    {!!fields.length && <table className="mapping-fields"><thead><tr><th>知识包字段</th><th><span className="mapping-label">数据源字段<Help>{draft.mode === 'api' ? '可直接输入字段名。试查以网关对外提供的字段为准，不修改源数据。' : '可选择候选字段或输入新字段名。保存只修改 Mapping，不修改数据源。'}</Help></span></th><th>操作</th></tr></thead><tbody>
+      {fields.map(([field]) => {
         const primary = definition.primary_key.includes(field);
         const override = edits.find((item) => item.field === field);
         const rule = mapped?.fields[field];
         const column = override?.table === table ? override.column : mappedTable === table ? rule?.source_column || rule?.source : '';
         const change = (op, args) => edit({ op, object: name, field, ...args });
-        return <tr key={field}><td>{field}{primary && ' · 主键'}</td><td>
-          <select aria-label={`${name}.${field}`} disabled={!table || busy} value={column || ''}
-            onChange={(event) => change('set_column', { table, column: event.target.value })}>
-            <option value="" disabled>{override?.op === 'exclude_field' ? '已排除' : '待匹配'}</option>
-            {draft.tables[table]?.map((key) => <option key={key}>{key}</option>)}
-          </select>
-        </td><td>{override ? <>{override.reason || '人工指定'} <Button disabled={busy} onClick={() => change('reset_field')}>还原</Button></>
-          : protectedFields?.includes(field) ? '关系字段' : !primary && <Button disabled={busy} onClick={() => setExcluding(field)}>排除</Button>}</td></tr>;
+        const changing = pending === '字段修改' && editing === field;
+        const protectedField = primary || protectedFields?.includes(field);
+        const businessName = draft.field_names?.[name]?.[field];
+        return <tr key={field} className={problemFields.has(field) ? 'mapping-unmatched' : ''}><td>{businessName || field}
+          <small>{[businessName && field, definition.fields[field].type].filter(Boolean).join(' · ')}</small>
+          {protectedField && <small>{primary ? '主键，必须匹配' : '用于关联其他对象，必须匹配'}</small>}</td><td>
+          {override?.op === 'exclude_field' ? `已跳过：${override.reason}` :
+            <ColumnInput label={`${name}.${field}`} current={column} columns={draft.tables[table] || []} pending={changing} unused={unused}
+              types={draft.column_types?.[table]} comments={draft.column_comments?.[table]}
+              table={table} owners={Object.fromEntries(Object.entries(mapped?.fields || {}).filter(([key]) => key !== field && mappedTable === table)
+                .map(([key, item]) => [item.source_column || item.source, draft.field_names?.[name]?.[key] || key]))}
+              disabled={!table || busy || (!!pending && !changing)} mark={(action) => { setEditing(field); mark(action); }}
+              save={(value) => change('set_column', { table, column: value })} />}
+        </td><td>{override ? <Button disabled={busy || !!pending} onClick={() => change('reset_field')}>恢复自动匹配</Button>
+          : !protectedField && <button type="button" className="text-link" disabled={busy || !!pending} onClick={() => change('exclude_field', { reason: '本版本不映射该字段' })}>不映射</button>}</td></tr>;
       })}
-    </tbody></table>
-    {mapped && draft.mode === 'api' && <OperationBinding key={`${name}:${draft.revision}`} {...{ draft, name, busy }} save={saveOperation} />}
+    </tbody></table>}
   </details>;
 }
 
@@ -153,199 +227,437 @@ function ToolEvaluation({ draft, source, onRun, run, busy }) {
   </details>;
 }
 
-export function MappingEditor({ source, onClose, onRun }) {
+function useTrialValid(trial) {
+  const deadline = trialDeadline(trial);
+  const [, setTime] = useState(0);
+  useEffect(() => {
+    if (!deadline) return;
+    const timer = setTimeout(() => setTime(Date.now()), Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  return deadline > Date.now();
+}
+
+function DraftRun({ item, navigate, busy }) {
+  const valid = useTrialValid(item.checks?.trial);
+  if (!valid) return null;
+  return <Button disabled={busy} onClick={() => navigate(`/new?${new URLSearchParams({
+    ontology_id: item.package_ref.ontology_id, release_id: item.package_ref.release_id,
+    draft_id: item.id, draft_revision: item.revision,
+  })}`)}>发起评测</Button>;
+}
+
+export function DraftProgress({ item, source }) {
+  const trial = item.checks?.trial;
+  useTrialValid(trial);
+  const status = source?.revision === item.data_source_revision ? draftProgress(trial)
+    : { label: '需重新生成', tone: 'red' };
+  return <span className={`mapping-progress ${status.tone}`}>草稿 · {status.label}</span>;
+}
+
+function Help({ children }) {
+  return <button type="button" className="mapping-help" aria-label={children}>?
+    <span role="tooltip">{children}</span>
+  </button>;
+}
+
+const changeLabels = { field: '字段', primary_key: '主键', resource: '目标资源', input_resource: '导入来源',
+  added: '新增对象', removed: '移除对象', policy: '访问规则', operation: '接口操作', provider_alias: '数据源别名' };
+
+function changeLabel(item) {
+  if (item.kind === 'field') {
+    if (item.before == null && item.after != null) return '新增字段映射';
+    if (item.after == null && item.before != null) return '移除字段映射';
+  }
+  return changeLabels[item.kind] || item.kind;
+}
+
+function displayValue(value) {
+  if (value == null) return '—';
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  if (Array.isArray(value)) return value.length ? value.map(displayValue).join('、') : '空列表';
+  if (value === '') return '空字符串';
+  if (typeof value !== 'object') return String(value);
+  return JSON.stringify(value);
+}
+
+function DiffGroup({ item, manual }) {
+  const rows = mappingDiffRows(item);
+  const details = [item.kind === 'field' && (item.before == null || item.after == null) && changeLabel(item), manual && '人工修改'].filter(Boolean);
+  return <tbody>{rows.map((row, index) => <tr key={index}>
+    {index === 0 && <td className="diff-object" rowSpan={rows.length}>{item.object}{item.field && <small>{item.field}</small>}</td>}
+    <td className="diff-attribute">{row.label || changeLabel(item)}
+      {index === 0 && details.length > 0 && <small>{details.join(' · ')}</small>}
+    </td>
+    <td className="diff-before">{displayValue(row.before)}</td>
+    <td className="diff-after">{displayValue(row.after)}</td>
+  </tr>)}</tbody>;
+}
+
+function DraftObjects({ draft, busy, patch, pendingEdit, setPendingEdit }) {
+  const [search, setSearch] = useState('');
+  const problems = draft.checks.trial.problems || [];
+  const [pendingOnly, setPendingOnly] = useState(() => draft.issues.length > 0 || problems.length > 0);
+  const query = search.trim().toLowerCase();
+  const pending = new Set([...draft.issues, ...problems].map((item) => item.object));
+  const [order] = useState(() => Object.keys(draft.definitions).sort((first, second) => Number(pending.has(second)) - Number(pending.has(first))));
+  const visible = order.filter((name) => {
+    const definition = draft.definitions[name];
+    if (pendingOnly && !pending.has(name)) return false;
+    const object = draft.mapping.objects[name];
+    return !query || [name, object?.resource, object?.sources?.[0]?.resource, ...Object.keys(definition.fields), ...Object.values(draft.field_names?.[name] || {}),
+      ...Object.values(object?.fields || {}).flatMap((field) => [field.source, field.source_column])]
+      .some((value) => typeof value === 'string' && value.toLowerCase().includes(query));
+  });
+  return <>
+    <div className="mapping-toolbar">
+      <button type="button" disabled={!!pendingEdit} aria-pressed={pendingOnly} onClick={() => {setPendingOnly(true); setSearch('');}}>待处理（{pending.size} 个对象）</button>
+      <button type="button" disabled={!!pendingEdit} aria-pressed={!pendingOnly} onClick={() => {setPendingOnly(false); setSearch('');}}>全部对象（{order.length}）</button>
+      <input disabled={!!pendingEdit} type="search" aria-label="搜索对象、资源或字段" placeholder="搜索对象或字段" value={search} onChange={(event) => setSearch(event.target.value)} />
+    </div>
+    {!visible.length && <p className="mapping-muted">{pendingOnly && !pending.size ? '字段已全部处理，可以试查。' : '没有符合条件的对象。'}<Button onClick={() => { setSearch(''); setPendingOnly(false); }}>显示全部</Button></p>}
+    {visible.map((name, index) => <ObjectEditor key={name} initiallyOpen={pendingOnly && index === 0} pendingOnly={pendingOnly} definition={draft.definitions[name]}
+      busy={busy || (!!pendingEdit && pendingEdit.name !== name)} pending={pendingEdit?.name === name ? pendingEdit.action : ''}
+      mark={(action) => setPendingEdit(action ? { name, action } : null)}
+      saveOperation={(extension) => patch({ binding_extension: extension })}
+      {...{ name, draft, query }} edit={(change) => patch({ edits: [change] })} />)}
+  </>;
+}
+
+function MappingStructure({ draft, busy, pendingEdit, setPendingEdit, patch }) {
+  const [text, setText] = useState(null), [error, setError] = useState('');
+  const editing = text !== null;
+  const original = JSON.stringify(mappingColumns(draft), null, 2);
+  function change(value) {
+    setError(''); setText(value);
+    setPendingEdit(value === null ? null : { name: '结构编辑', action: 'JSON' });
+  }
+  async function apply(formatOnly) {
+    try {
+      const input = JSON.parse(text);
+      if (formatOnly) { change(JSON.stringify(input, null, 2)); return; }
+      const edits = mappingColumnEdits(draft, input);
+      if (!edits.length || await patch({ edits })) change(null);
+    } catch (reason) { setError(reason.message); }
+  }
+  return <details className="mapping-structure" data-pending={editing} onToggle={(event) => {
+    if (editing && !event.currentTarget.open) event.currentTarget.open = true;
+  }}><summary>Mapping 结构 · {Object.keys(draft.mapping.objects).length} 个对象</summary>
+    <p>可直接修改数据源字段名。更换资源或取消映射请使用下方字段表。</p>
+    {error && <Alert tone="red">{error}</Alert>}
+    {editing ? <><textarea aria-label="编辑字段 JSON" rows={14} value={text} disabled={busy} onChange={(event) => change(event.target.value)} />
+      <div className="actions"><Button disabled={busy} onClick={() => apply(true)}>格式化</Button>
+        <Button disabled={busy} onClick={() => change(null)}>取消编辑</Button>
+        <Button data-draft-save disabled={busy} variant="primary" onClick={() => apply(false)}>应用到草稿</Button></div></> : <>
+      <Button disabled={busy || !!pendingEdit || original === '{}'} onClick={() => change(original)}>编辑字段 JSON</Button>
+      <pre>{original}</pre></>}
+    <details><summary>完整 Mapping（只读）</summary><pre>{JSON.stringify(draft.mapping, null, 2)}</pre></details>
+  </details>;
+}
+
+export function MappingEditor({ source, onClose, onRun, initial, temporary, family, versions: versionsFirst, navigate, onEditVersion, registerDirty }) {
   const [packages, setPackages] = useState([]), [releases, setReleases] = useState([]);
-  const [ontology, setOntology] = useState(source.workspace_ref?.ontology_id || '');
-  const [release, setRelease] = useState(''), [draft, setDraft] = useState(null);
+  const ontology = family.ontology_id;
+  const [draft, setDraft] = useState(initial);
+  const release = draft?.package_ref.release_id;
   const [history, setHistory] = useState([]), [versions, setVersions] = useState([]);
-  const [parent, setParent] = useState(''), [left, setLeft] = useState(''), [diff, setDiff] = useState(null);
+  const [left, setLeft] = useState(''), [diff, setDiff] = useState(null);
   const [action, setAction] = useState(null), [value, setValue] = useState('');
-  const [parameters, setParameters] = useState('{}');
-  const [manual, setManual] = useState('');
-  const [tab, setTab] = useState('edit'), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [expired, setExpired] = useState(false);
+  const [tab, setTab] = useState(versionsFirst ? 'versions' : 'edit'), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const record = `/mapping-drafts/${draft?.id}`;
   const [confirmGraph, setConfirmGraph] = useState(false);
   const [discarding, setDiscarding] = useState(false);
-  useEffect(() => setDiscarding(false), [record, draft?.revision, tab]);
-  useEffect(() => { setParameters('{}'); setConfirmGraph(false); }, [record, draft?.revision]);
-  const trial = draft?.checks.trial;
-  const checking = trial?.state === 'pending' && !!trial.check_id;
+  const [pendingEdit, setPendingEdit] = useState(null);
+  const dirtyRef = useRef(registerDirty);
+  dirtyRef.current = registerDirty;
   useEffect(() => {
-    if (!checking) return;
+    dirtyRef.current(!!pendingEdit);
+    return () => dirtyRef.current(false);
+  }, [pendingEdit]);
+  const [undo, setUndo] = useState([]), [redo, setRedo] = useState([]);
+  useEffect(() => { setUndo([]); setRedo([]); }, [record]);
+  function patch(change, direction) {
+    return run(async () => {
+      const reverse = change.edits ? { edits: change.edits.map(({ object, field }) =>
+        draft.effective_edits.find((edit) => edit.object === object && edit.field === field) || { op: 'reset_field', object, field }) }
+        : { binding_extension: draft.binding_extension || null };
+      const updated = await api(record, { revision: draft.revision, ...change }, 'PATCH');
+      setUndo(direction === 'undo' ? undo.slice(0, -1) : [...undo.slice(-29), reverse]);
+      setRedo(direction === 'undo' ? [...redo, reverse] : direction === 'redo' ? redo.slice(0, -1) : []);
+      setDraft(updated); setPendingEdit(null);
+    });
+  }
+  const [published, setPublished] = useState(null);
+  const feedback = useRef(null);
+  const editor = useRef(null);
+  const locked = busy || !!pendingEdit;
+  useEffect(() => {
+    if (error || diff || published) feedback.current?.scrollIntoView({ block: 'start' });
+  }, [error, diff, published]);
+  useEffect(() => {
+    const body = editor.current?.closest('.dialog-body');
+    if (body) body.scrollTop = 0;
+  }, [tab]);
+  useEffect(() => {
+    if (!pendingEdit) return;
+    const warn = (event) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [pendingEdit]);
+  function locateEdit() {
+    const panel = editor.current?.querySelector('[data-pending="true"]');
+    if (panel) {
+      panel.open = true;
+      panel.querySelector('input:not(:disabled), select:not(:disabled), button:not(:disabled)')?.scrollIntoView({ block: 'center' });
+    }
+  }
+  function savePending() {
+    const save = editor.current?.querySelector('[data-pending="true"] [data-draft-save]');
+    if (!save || save.disabled) { locateEdit(); setError('请补全当前编辑项后再保存。'); return; }
+    save.click();
+  }
+  const trial = draft?.checks.trial;
+  const untouched = temporary && draft?.revision === 1 && trial?.state === 'pending' && !trial.check_id;
+  async function close() {
+    if (busy) return;
+    if (pendingEdit) { locateEdit(); setError('有未保存的修改，请先保存草稿或取消当前修改。'); return; }
+    if (untouched && !await run(() => api(`${record}?revision=1`, undefined, 'DELETE'))) return;
+    onClose();
+  }
+  useEffect(() => setDiscarding(false), [record, draft?.revision, tab]);
+  useEffect(() => { setConfirmGraph(false); }, [record, draft?.revision]);
+  const [pollFailed, setPollFailed] = useState(false);
+  useEffect(() => {
+    setExpired(false);
+    if (trial?.state !== 'passed') return;
+    const remaining = trialDeadline(trial) - Date.now();
+    if (remaining <= 0) { setExpired(true); return; }
+    const timer = setTimeout(() => setExpired(true), remaining);
+    return () => clearTimeout(timer);
+  }, [trial]);
+  const passed = trial?.state === 'passed' && !expired;
+  const checking = !!draftProgress(trial).polling;
+  useEffect(() => {
+    if (!checking) { setPollFailed(false); return; }
+    if (pollFailed) return;
     let live = true, timer;
     async function poll() {
       try {
         const updated = await api(record);
         if (!live) return;
-        if (updated.checks.trial.state === 'pending' && updated.checks.trial.check_id === trial.check_id) timer = setTimeout(poll, 1200);
+        if (draftProgress(updated.checks.trial).polling && updated.checks.trial.check_id === trial.check_id) timer = setTimeout(poll, 1200);
         else setDraft(updated);
-      } catch (reason) { if (live) setError(reason.message); }
+      } catch (reason) { if (live) { setPollFailed(true); setError(reason.message); } }
     }
     timer = setTimeout(poll, 600);
     return () => { live = false; clearTimeout(timer); };
-  }, [checking, record, trial?.check_id]);
+  }, [checking, record, trial?.check_id, pollFailed]);
   const supported = (source.mode === 'dataset' && source.provider !== 'neo4j') || (source.mode === 'connection' && ['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(source.provider)) ||
-    (source.mode === 'workspace' && source.target?.mapping_modes?.length && source.target.discovery !== 'unavailable');
+    (source.target?.mapping_modes?.length && source.target.discovery !== 'unavailable');
   useEffect(() => {
     let live = true;
     Promise.all([allPages('/packages'), allPages('/mapping-drafts')]).then(([items, drafts]) => {
       if (!live) return;
       setPackages(items);
-      setHistory(drafts.filter((row) => row.data_source_id === source.id));
+      setHistory(drafts.filter((row) => row.family_id === family.id));
     }).catch((reason) => live && setError(reason.message));
     return () => { live = false; };
-  }, [source.id]);
+    }, [source.id, family.id]);
+  useEffect(() => { if (versionsFirst) run(showVersions); }, [versionsFirst]);
   useEffect(() => {
     if (!ontology) return;
     let live = true;
     allPages(`/packages/${encodeURIComponent(ontology)}/releases`).then((rows) => {
-      if (live) setReleases(rows.filter((row) => row.kind === 'release'));
+      if (!live) return;
+      const formal = rows.filter((row) => row.kind === 'release');
+      setReleases(formal);
     }).catch((reason) => live && setError(reason.message));
     return () => { live = false; };
   }, [ontology]);
   async function run(action) {
     setBusy(true);
     setError('');
-    try { await action(); } catch (reason) { setError(reason.message); } finally { setBusy(false); }
+    try { await action(); return true; } catch (reason) { setError(reason.message); return false; } finally { setBusy(false); }
   }
   async function showVersions() {
     const [rows, drafts] = await Promise.all([allPages(`/mappings?ontology_id=${encodeURIComponent(ontology)}`), allPages('/mapping-drafts')]);
-    setVersions(rows);
-    setHistory(drafts.filter((item) => item.data_source_id === source.id));
+    setVersions(rows.filter((item) => item.family_id === family.id));
+    setHistory(drafts.filter((item) => item.family_id === family.id));
     setAction(null); setValue('');
     setDiff(null); setLeft('');
     setTab('versions');
   }
+  function chooseVerification(row) {
+    setValue('');
+    setAction(null);
+    run(async () => {
+      const tasks = await allPages(`/runs?run_type=data&ontology_id=${encodeURIComponent(ontology)}`);
+      setAction({ row, op: 'verify', tasks: mappingVerificationRuns(tasks, row, source) });
+    });
+  }
   function compare(right) {
+    setError(''); setDiff(null);
     if (!left || left === right) { setDiff(null); setLeft(left ? '' : right); return; }
     const query = new URLSearchParams({ ontology_id: ontology, left, right });
     run(async () => setDiff(await api(`/mappings/diff?${query}`)));
   }
   const comparisonLabel = (key) => !left ? '作为对比基准' : left === key ? '取消基准' : '与基准对比';
-  const side = (item) => item.draft_id ? `草稿 ${item.draft_id.slice(-8)} · 修订 ${item.revision}` : `M${item.seq}`;
-  function create() {
-    const kind = source.mode === 'dataset' ? 'upload' : source.mode;
-    run(async () => {
-      const row = await api('/mapping-drafts', { package_ref: { ontology_id: ontology, release_id: release },
-        parent_mapping_id: parent || undefined,
-        schema_source: { kind, data_source_id: source.id, workspace_ref: source.workspace_ref,
-          ...(manual.trim() ? { tables: JSON.parse(manual) } : {}) } });
-      setHistory([row, ...history.filter((item) => item.id !== row.id)]);
-      setDraft(row);
-    });
-  }
+  const side = (item) => item.draft_id ? `草稿 · 修订 ${item.revision}` : item.version_label || `M${item.seq}`;
   function publish() {
     run(async () => {
       const intent = requestId('mapping', `${draft.id}:${draft.revision}`);
-      await api(`${record}/publications`, { revision: draft.revision, request_id: intent.id,
+      const result = await api(`${record}/publications`, { revision: draft.revision, request_id: intent.id,
         check_id: trial.check_id, effective_digest: draft.effective_digest || draft.content_digest });
+      intent.done(); setDraft(null); setHistory([]); setTab('versions');
+      setPublished(result.version_label || `M${result.seq}`);
       await showVersions();
     });
   }
-  return <Modal drawer title={`管理映射 · ${source.name}`} onClose={onClose} footer={<>
-    <Button onClick={onClose}>关闭</Button>
+  const releaseLabel = (id) => releases.find((item) => item.release_id === id)?.version || '历史版本';
+  const failure = { trial_input_required: '请联系接口管理员为只读操作配置必填参数的试查值。',
+    schema_mismatch: '请核对下方字段后重试。', target_changed: '数据源已变化，请刷新后重新生成。' };
+  const trialText = pollFailed ? '暂时无法获取试查结果' : checking ? '正在试查…' : expired ? '试查已过期，请重新试查' : passed ? '试查通过，10 分钟内可发布'
+    : trial?.state === 'cancelled' ? '已取消试查' : trial?.state === 'failed' ? `试查失败：${failure[trial.code] || '请检查连接和字段后重试。'}`
+    : draft?.issues.length ? '请补全下方匹配，再试查' : '字段已配置，待试查';
+  const blocked = pendingEdit ? '请先保存草稿并重新试查' : checking ? '正在试查，请稍候' : expired ? '试查已过期，请重新试查'
+    : draft?.issues.length ? '请先处理待匹配字段并试查' : !passed ? '请先通过试查' : '';
+  return <Modal drawer title={`${family.name} · ${tab === 'versions' ? '版本记录' : '编辑草稿'}`} onClose={close} footer={<>
     {draft && tab === 'edit' && <>
-      {!discarding ? <Button disabled={busy || checking} onClick={() => setDiscarding(true)}>放弃草稿</Button> : <>
+      <div className="draft-status" role="status">{pendingEdit ? <button type="button" className="text-link" onClick={locateEdit}>
+        {pendingEdit.name} · 尚未保存</button> : untouched ? '尚未修改' : <>草稿已保存 {draft.saved_at && new Date(draft.saved_at * 1000).toLocaleString('zh-CN', { hour12: false })}</>}</div>
+      {!discarding ? <Button variant="text" disabled={locked || checking} onClick={() => setDiscarding(true)}>放弃修改</Button> : <>
         <Button disabled={busy} onClick={() => setDiscarding(false)}>保留草稿</Button>
-        <Button disabled={busy || checking} onClick={() => run(async () => {
+        <Button disabled={locked || checking} onClick={() => run(async () => {
           await api(`${record}?revision=${draft.revision}`, undefined, 'DELETE');
-          setHistory(history.filter((item) => item.id !== draft.id));
-          setDraft(null);
+          onClose();
         })}>确认放弃未发布修改</Button>
       </>}
+    </>}
+    <Button disabled={busy} onClick={close}>关闭</Button>
+    {draft && tab === 'edit' && <>
+      <Button disabled={!pendingEdit || busy || checking} title="仅保存草稿，不发布新版本" onClick={savePending}>保存草稿</Button>
       {checking && <Button disabled={busy} onClick={() => run(async () => {
         await api(`${record}/checks/${trial.check_id}/cancel`, { revision: draft.revision, request_id: trial.check_id });
         setDraft(await api(record));
       })}>取消试查</Button>}
-      <Button disabled={busy || checking || !!draft.issues.length || !Object.keys(draft.mapping.objects).length || (draft.graph_import && !confirmGraph)}
+      <Button disabled={locked || checking || !!draft.issues.length || !Object.keys(draft.mapping.objects).length || (draft.graph_import && !confirmGraph)}
         onClick={() => run(async () => {
-          const params = draft.mode === 'api' ? JSON.parse(parameters) : undefined;
-          setParameters('{}');
-          await api(`${record}/checks`, { revision: draft.revision, trial_parameters: params, confirm_isolated_graph: confirmGraph });
+          await api(`${record}/checks`, { revision: draft.revision, confirm_isolated_graph: confirmGraph });
           setDraft(await api(record));
-        })}>{draft.graph_import ? '隔离试查' : '只读试查'}</Button>
-      <Button variant="primary" disabled={busy || trial.state !== 'passed'} onClick={publish}>发布独立版本</Button>
+        })}>{draft.graph_import ? '隔离试查' : passed ? '重新试查' : '试查'}</Button>
+      <span className="mapping-publish" title={blocked || '发布新版本，不自动切换消费端选用'} tabIndex={blocked ? 0 : undefined}>
+        <Button variant="primary" aria-description={blocked} disabled={busy || !!blocked} onClick={publish}>发布</Button>
+      </span>
     </>}
   </>}>
-    <p>独立映射在此生成和发布。试查通过即可发布「已试查」版本，无需创建评测集或启动评测任务。发布后，请在消费工作空间试查并确认选用。</p>
-    {error && <Alert tone="red">{error}</Alert>}
-    <Field label="知识包"><select disabled={busy || !!source.workspace_ref} value={ontology} onChange={(event) => {
-      setOntology(event.target.value); setDraft(null); setRelease(''); setReleases([]); setTab('edit'); setError(''); setParent('');
-    }}><option value="">请选择知识包</option>
-      {packages.map((item) => <option key={item.ontology_id} value={item.ontology_id}>{item.name || item.ontology_id}</option>)}
-    </select></Field>
-    {ontology && <Segmented value={tab} items={[[ 'edit', '编辑草稿' ], [ 'versions', '已发布版本' ]]}
-      onChange={(value) => !busy && (value === 'edit' ? setTab(value) : run(showVersions))} />}
+    <div className="mapping-editor" ref={editor}>
+    {error && <div ref={feedback}><Alert tone="red">{error}</Alert></div>}
+    {pollFailed && <Button disabled={busy} onClick={() => { setError(''); setPollFailed(false); }}>重新获取试查结果</Button>}
+    <div className="mapping-intro">
+      <span>知识包<strong>{packages.find((item) => item.ontology_id === ontology)?.name || '加载中'}</strong>{release && <small>{releaseLabel(release)}</small>}</span>
+      <span>参考数据源<strong>{source.name}</strong></span>
+    </div>
+    <div className="mapping-edit-bar">
+    {draft && <Segmented value={tab} items={[[ 'edit', '编辑草稿' ], [ 'versions', '版本与对比' ]]}
+      label="Mapping 配置视图" onChange={(value) => {
+        if (pendingEdit) { locateEdit(); setError('请先保存草稿或取消当前修改，再查看版本。'); return; }
+        if (busy || tab === value) return;
+        setPublished(null); setDiff(null);
+        if (value === 'edit') setTab(value); else run(showVersions);
+      }} />}
+    {draft && tab === 'edit' && <div className="actions">
+      <Button disabled={locked || checking || !undo.length} onClick={() => patch(undo.at(-1), 'undo')}>撤销</Button>
+      <Button disabled={locked || checking || !redo.length} onClick={() => patch(redo.at(-1), 'redo')}>重做</Button>
+    </div>}
+    </div>
+    {published && <div ref={!error && !diff ? feedback : null} className="mapping-published" role="status">
+      <strong>{published} 已发布</strong>请到消费工作台「Mapping 管理」试查并确认选用。当前工作空间不会自动切换。
+    </div>}
     {tab === 'versions' ? <>
+      <p className="mapping-muted">{left ? '已选对比基准，请选择另一个草稿或版本。' : '先选择对比基准，再与另一份草稿或版本对比。'}
+        <Help>草稿试查通过后待发布，发布成功才分配版本号。评测已验证表示完整评测证据已通过核对。已撤回的版本不能再选用。</Help></p>
+      {diff && <section ref={!error ? feedback : null} className="mapping-diff" aria-live="polite">
+        <strong>{side(diff.left)} → {side(diff.right)} · {diff.total ?? diff.changes.length} 项差异</strong>
+        {diff.truncated && <p>仅展示前 500 项</p>}
+        {diff.edits_changed && <p>人工指定的内容已变化</p>}
+        {diff.definition_changed && <p>业务定义已变化</p>}
+        {diff.base_changed && <p>两个版本基于不同的知识包版本</p>}
+        {!diff.changes.length ? <p>两个版本的 Mapping 内容一致。</p> : <table>
+          <thead><tr><th>对象 / 字段</th><th>变更</th><th>原值</th><th>新值</th></tr></thead>
+          {diff.changes.map((item, index) => <DiffGroup key={index} item={item}
+            manual={diff.reasons?.some(reason => reason.object === item.object && reason.field === item.field && reason.reason === 'manual_edit')} />)}
+        </table>}
+      </section>}
       {history.filter((item) => item.package_ref.ontology_id === ontology).map((item) => {
         const key = `draft:${item.id}:${item.revision}`;
-        return <p key={key}>草稿 {item.id.slice(-8)} · 修订 {item.revision} <Button disabled={busy} onClick={() => compare(key)}>{comparisonLabel(key)}</Button></p>;
+        const current = draft?.id === item.id ? draft : item;
+        const parent = versions.find((row) => row.mapping_id === current.parent_mapping_id);
+        return <div className="mapping-version mapping-draft-row" key={key} data-base={left === key}><span>{unchangedCopy(current, parent, source) ? `编辑副本 · 与 ${parent.version_label} 相同` : <DraftProgress item={current} source={source} />} · 知识包 {releaseLabel(item.package_ref.release_id)} · 修订 {current.revision}</span>
+          {source.revision !== item.data_source_revision ? ' · 数据源已更新，请重新生成' : <>
+            <DraftRun item={current} navigate={navigate} busy={busy} />
+            <Button disabled={busy} onClick={() => compare(key)}>{comparisonLabel(key)}</Button></>}</div>;
       })}
-      {!versions.length && <p>还没有独立发布的映射。</p>}
-      {versions.map((row) => <section key={row.mapping_id} className="panel">
-        <strong>M{row.seq} · {({ verified: '已验证', tested: '已试查', withdrawn: '已撤回' })[row.status]}</strong>
-        <p>{row.base_release_id} · {row.content_digest.slice(7, 19)}<br/>{row.note} {row.created_at}</p>
-        {row.latest_verification && <p>最近验证：{row.latest_verification.execution_kind.toUpperCase()} · {row.latest_verification.adapter_revision} · 来源修订 {row.latest_verification.source_revision}</p>}
+      {!versions.length && !busy && <p>暂无正式版本。草稿试查通过后即可发布。</p>}
+      {!!history.length && !!versions.length && <p className="mapping-muted">每份 Mapping 同时只能编辑一份草稿。若要更换起始版本，请先结束当前编辑。</p>}
+      {versions.map((row) => <section key={row.mapping_id} className="mapping-version" data-base={left === row.mapping_id}>
+        <strong>{side(row)} · {publicationLabel(row)}</strong>
+        <p>基于知识包 {releaseLabel(row.base_release_id)} · {({ api: '接口字段', graph: '图数据', sql: '数据表' })[row.mode] || row.mode} · 发布于 {new Date(row.created_at).toLocaleString()} {row.note}</p>
+        {row.latest_verification && <p>最近验证：{row.latest_verification.execution_kind === 'mcp' ? '工具评测' : '问答评测'}</p>}
         {row.status !== 'withdrawn' && <>
-          <Button disabled={busy} onClick={() => { setParent(row.mapping_id); setDraft(null); setTab('edit'); }}>继承人工绑定</Button>
-          <Button disabled={busy} onClick={() => { setValue(''); setAction({ row, op: 'verify' }); }}>申请验证</Button>
-          <Button disabled={busy} onClick={() => { setValue(''); setAction({ row, op: 'withdraw' }); }}>撤回版本</Button>
+          <Button disabled={busy} onClick={() => navigate(`/new?${new URLSearchParams({ ontology_id: ontology, release_id: row.base_release_id, mapping_id: row.mapping_id })}`)}>发起评测</Button>
+          {!history.length && <Button disabled={busy} onClick={() => onEditVersion(row)}>基于此版本编辑</Button>}
+          <Button disabled={busy} onClick={() => chooseVerification(row)}>申请验证</Button>
+          <Button variant="mapping-withdraw" disabled={busy} onClick={() => { setValue(''); setAction({ row, op: 'withdraw' }); }}>撤回版本</Button>
         </>}
         <Button disabled={busy} onClick={() => compare(row.mapping_id)}>{comparisonLabel(row.mapping_id)}</Button>
-        {action?.row.mapping_id === row.mapping_id && <section>
-          <Field label={action.op === 'verify' ? '已完成的评测运行 ID' : '撤回原因'} hint={action.op === 'verify'
-            ? '系统将核对实际字段和对象覆盖。' : '撤回后无法恢复，已选用空间将暂停依赖此版本的查询。'}>
-            <input value={value} maxLength={500} onChange={(event) => setValue(event.target.value)} />
-          </Field>
+        {action?.row.mapping_id === row.mapping_id && <section className="mapping-action">
+          {action.op === 'verify' ? <Field label="选择评测任务" hint={action.tasks.length
+            ? '仅列出全部通过的匹配任务。提交后还会核对每个对象的实际读取记录。'
+            : `暂无匹配任务。请使用知识包 ${releaseLabel(row.base_release_id)} 和 ${side(row)} 完成评测，确保每个对象都有实际查询结果。`}>
+            <select disabled={busy || !action.tasks.length} value={value} onChange={(event) => setValue(event.target.value)}>
+              <option value="">{action.tasks.length ? '请选择已通过的任务' : '暂无匹配任务'}</option>
+              {action.tasks.map((task) => {
+                const time = runStartTime(task);
+                return <option value={task.id} key={task.id}>
+                  {time && `${time.date} ${time.time} · `}{task.eval_set_name || '评测集快照'} · {task.case_count} 题
+                </option>;
+              })}
+            </select>
+          </Field> : <Field label="撤回原因" hint="撤回后无法恢复，已选用空间将暂停依赖此版本的查询。">
+            <input disabled={busy} value={value} maxLength={500} onChange={(event) => setValue(event.target.value)} />
+          </Field>}
           <Button disabled={busy} onClick={() => setAction(null)}>取消</Button>
           <Button disabled={busy || !value.trim()} onClick={() => run(async () => {
             await api(`/mappings/${row.mapping_id}/${action.op}`, action.op === 'verify' ? { run_id: value.trim() }
               : { ontology_id: ontology, revision: row.revision, note: value.trim() });
-            await showVersions();
+            setPublished(null); await showVersions();
           })}>{action.op === 'verify' ? '提交验证' : '确认撤回'}</Button>
         </section>}
       </section>)}
-      {diff && <section className="panel"><strong>{side(diff.left)} → {side(diff.right)}</strong>
-        <p>映射差异 {diff.total ?? diff.changes.length} 项{diff.truncated && ' · 仅展示前 500 项'}{diff.edits_changed && ' · 人工绑定已变更'}{diff.definition_changed && ' · 业务定义已变更'}</p>
-        {diff.changes.map((item, index) => <p key={index}>{item.object}{item.field && `.${item.field}`} · {item.kind}
-          {diff.reasons?.some((reason) => reason.object === item.object && reason.field === item.field && reason.reason === 'manual_edit') && ' · 人工修改'}
-          <br/>{JSON.stringify(item.before ?? null)} → {JSON.stringify(item.after ?? null)}</p>)}
-      </section>}
     </> : !supported ? <Alert>{source.target?.mapping_requirement === 'not_applicable' ? '原生问答无需映射。' : '当前来源尚无可用的结构发现适配器。'}</Alert> : ontology && <>
-      <Field label="正式版本"><select disabled={busy} value={release} onChange={(event) => { setRelease(event.target.value); setDraft(null); }}>
-        <option value="">请选择版本</option>
-        {releases.map((row) => <option key={row.release_id} value={row.release_id}>{row.version}</option>)}
-      </select></Field>
-      {parent && <p>继承版本 {versions.find((row) => row.mapping_id === parent)?.seq} 的人工绑定
-        <Button disabled={busy} onClick={() => setParent('')}>取消继承</Button></p>}
-      {source.provider === 'nl2sql_template' && <Field label="手工表结构（可选）" hint="无结构端点时填写表名和列名，仍需在实际目标执行只读试查。">
-        <textarea rows={3} placeholder={'{"items":["id","value"]}'} value={manual} onChange={(event) => setManual(event.target.value)} />
-      </Field>}
-      <Button disabled={busy || !release} onClick={create}>生成新草稿</Button>
-      {history.filter((row) => row.package_ref.ontology_id === ontology && row.package_ref.release_id === release).map((row) =>
-        <Button key={row.id} disabled={busy} onClick={() => run(async () => setDraft(await api(`/mapping-drafts/${row.id}`)))}>继续 {row.id.slice(-8)}</Button>)}
       {draft && <>
+        <MappingStructure key={draft.id} busy={busy || checking} {...{ draft, pendingEdit, setPendingEdit, patch }} />
         {draft.graph_import && <label><input type="checkbox" checked={confirmGraph} disabled={busy || checking}
           onChange={(event) => setConfirmGraph(event.target.checked)} />仅向专用试查实例的临时范围导入，试查后回滚。不修改业务图，正式导入另行确认。</label>}
-        {draft.mode === 'api' && <Field label="本次试查参数 JSON" hint="按资源填写。仅用于本次请求，不保存到草稿或版本。">
-          <textarea rows={3} value={parameters} onChange={(event) => setParameters(event.target.value)} />
-        </Field>}
-        <p role="status">修订 {draft.revision} · 修改自动保存 · {checking ? '正在试查' : trial.state === 'passed' ? '试查通过，10 分钟内有效' : trial.state === 'cancelled' ? '已取消' : trial.state === 'failed' ? `试查失败：${trial.code}` : '待试查'}</p>
-        {trial.problems?.map((item, index) => <Alert key={index}>{item.object}.{item.field} → {item.table}.{item.column}：
-          {item.kind === 'table_missing' ? '目标资源不存在' : item.kind === 'type_mismatch' ? issueLabels.type_mismatch : '目标字段不存在'}</Alert>)}
-        {trial.state === 'passed' && source.workspace_ref?.purpose === 'search' &&
-          <ToolEvaluation key={draft.id} {...{ draft, source, onRun, run, busy }} />}
+        <div className="mapping-progress" role="status" data-passed={passed && !pendingEdit} data-failed={trial.state === 'failed' && !pendingEdit}>
+          <strong>{pendingEdit ? '有未保存的修改' : trialText}</strong>
+          <Help>草稿仅在评测侧可见。试查只读少量数据，发布后才分配版本号并供消费端选用。</Help>
+        </div>
+        {trial.problems?.map((item, index) => <Alert key={index} tone="red" title={`${item.object}.${item.field} → ${item.table}.${item.column}`}>
+          {item.kind === 'table_missing' ? '数据源中未找到该资源' : item.kind === 'type_mismatch' ? issueLabels.type_mismatch
+            : draft.mode === 'api' ? '网关未提供该字段，请核对字段名或接口配置' : '数据源中未找到该字段'}</Alert>)}
+        {passed && (source.workspace_ref?.purpose || source.purpose) === 'search' &&
+          <ToolEvaluation key={draft.id} {...{ draft, source, onRun, run }} busy={locked} />}
         {source.mode === 'dataset' && <Alert>只读试查将使用独立临时库，结束后自动清理。</Alert>}
-        {draft.issues.map((item, index) => <Alert key={index}>{item.object}：{issueLabels[item.code]} {item.fields?.join('、')}
-          {item.code === 'unresolved_edit' && <Button disabled={busy} onClick={() => run(async () => setDraft(await api(record,
-            { revision: draft.revision, edits: [{ op: 'reset_field', object: item.object, field: item.fields[0] }] }, 'PATCH')))}>还原</Button>}
+        {draft.issues.filter((item) => item.code === 'unresolved_edit' || !draft.definitions[item.object]).map((item, index) => <Alert key={index} tone="amber"
+          title={[item.object, ...item.fields || []].filter(Boolean).join('.')} action={item.code === 'unresolved_edit' &&
+            <Button disabled={locked || checking} onClick={() => patch({ edits: [{ op: 'reset_field', object: item.object, field: item.fields[0] }] })}>还原</Button>}>
+          {issueLabels[item.code]}
         </Alert>)}
-        {Object.entries(draft.definitions).map(([name, definition]) => <ObjectEditor key={`${draft.id}:${name}`}
-          saveOperation={(extension) => run(async () => setDraft(await api(record,
-            { revision: draft.revision, binding_extension: extension }, 'PATCH')))}
-          {...{ name, definition, busy, draft }} edit={(change) => run(async () => setDraft(await api(record,
-            { revision: draft.revision, edits: [change] }, 'PATCH')))} />)}
+        <DraftObjects key={trial.problems?.length ? trial.check_id : draft.id} draft={draft} busy={busy || checking} {...{ pendingEdit, setPendingEdit, patch }} />
       </>}
     </>}
+    </div>
   </Modal>;
 }

@@ -8,6 +8,8 @@ import {
   modelOptionLabel,
   needsScope,
   packageReference,
+  publicationLabel,
+  trialDeadline,
   requiresSourcePreview,
   requiresLocalMapping,
   solverNeedsGraph,
@@ -72,11 +74,12 @@ export function Wizard({
   refreshDefinitions,
   navigate,
   from,
+  launch,
   release: chosen,
   runType: initialRunType,
   registerDirty,
 }) {
-  const query = new URLSearchParams(location.search);
+  const query = new URLSearchParams(launch || '');
   const [runType, setRunType] = useState(initialRunType === 'solver' || query.get('run_type') === 'solver' ? 'solver' : 'data'),
     [solverSetId, setSolverSetId] = useState(''),
     [solverSet, setSolverSet] = useState(null),
@@ -89,7 +92,7 @@ export function Wizard({
     [versions, setVersions] = useState([]);
   const [packageId, setPackageId] = useState(query.get('ontology_id') || ''),
     [releaseId, setReleaseId] = useState(query.get('release_id') || '');
-  const [sourceId, setSourceId] = useState(''),
+  const [sourceId, setSourceId] = useState(null),
     [workspaceId, setWorkspaceId] = useState(''),
     [priorBinding, setPriorBinding] = useState(null),
     [workspaceStatus, setWorkspaceStatus] = useState('missing'),
@@ -123,48 +126,64 @@ export function Wizard({
     footerRef = useRef(null);
   const release = versions.find((r) => r.release_id === releaseId),
     source = sources.find((s) => s.id === sourceId);
-  const withoutSource = !sourceId || source?.mode === 'none';
+  const withoutSource = sourceId === '' || source?.mode === 'none';
   const referenced = source?.mode === 'workspace';
   const needsMapping = requiresLocalMapping(source, solver);
-  const localMapping = !solver && ['connection', 'dataset'].includes(source?.mode) && (!source.import_data || source.provider === 'neo4j');
-  const mcp = referenced && source.workspace_ref?.purpose === 'search';
-  const sets = allSets.filter((item) => (item.execution_kind === 'mcp') === mcp);
+  const mcp = (source?.workspace_ref?.purpose || source?.purpose) === 'search';
+  const sets = allSets.filter((item) => item.id === setId || (item.execution_kind === 'mcp') === mcp);
+  const incompatibleSet = !solver && evalSet && (evalSet.execution_kind === 'mcp') !== mcp;
+  const [familyId, setFamilyId] = useState('');
   const [bindings, setBindings] = useState([]), [bindingId, setBindingId] = useState('');
-  const selectedBinding = bindings.find((item) => item.key === bindingId);
+  const selectedBinding = solver ? undefined : bindings.find((item) => item.key === bindingId);
+  const initialBindingApplied = useRef(false);
   const emptySet = () => mcp ? { name: '', execution_kind: 'mcp', cases: [{ case_id: 'case_1', tool: 'property_filter',
     arguments: { queries: [{ query_id: 'q1', element_class: '', element_type: 'NODE', filter_dict: {}, return_properties: [], limit: 10 }] },
     assertions: { row_count: 1, mapping_used: true } }] } : { name: '', cases: [{ question: '', reference: '' }] };
   useEffect(() => {
-    setBindings([]); setBindingId('');
-    if ((!referenced && !localMapping) || !releaseId || (referenced && packageId !== source.workspace_ref.ontology_id)) return;
-    const modes = referenced ? source.target.mapping_modes : [source.provider === 'neo4j' ? 'graph' : 'sql'];
-    if (!modes.length) return;
+    if (!packages.length || solver) return;
     let live = true;
-    Promise.all([allPages('/mapping-drafts'), allPages(`/mappings?ontology_id=${encodeURIComponent(packageId)}`)])
-      .then(([drafts, published]) => {
+    Promise.all([allPages('/mapping-drafts'), Promise.all(packages.map((item) => allPages(`/mappings?ontology_id=${encodeURIComponent(item.ontology_id)}`)))])
+      .then(([drafts, pages]) => {
         if (!live) return;
-        const options = published.filter((item) => item.status !== 'withdrawn' && modes.includes(item.mode))
-          .map((item) => ({ key: item.mapping_id, label: `M${item.seq} · ${item.note || item.mode}`, input: { mapping_id: item.mapping_id } }));
+        const options = pages.flat().filter((item) => item.status !== 'withdrawn')
+          .map((item) => ({ key: item.mapping_id, group: item.family_id || item.mapping_id, name: item.family_name || `M${item.seq}`,
+            mode: item.mode, ontology: item.ontology_id, release: item.base_release_id, version: item.version_label || `M${item.seq}`,
+            label: [item.version_label || `M${item.seq}`, publicationLabel(item),
+            item.created_at && `发布于 ${new Date(item.created_at).toLocaleString()}`, item.note].filter(Boolean).join(' · '), input: { mapping_id: item.mapping_id } }));
         for (const item of drafts) {
-          if (item.data_source_id !== sourceId || item.package_ref.release_id !== releaseId ||
-            item.checks?.trial.state !== 'passed' || item.checks.trial.checked_at * 1000 + 600000 <= Date.now()) continue;
-          options.push({ key: item.id, label: `草稿 ${item.id.slice(-8)} · 修订 ${item.revision} · 已试查`,
+          const expiresAt = trialDeadline(item.checks?.trial);
+          if (expiresAt <= Date.now()) continue;
+          options.push({ key: item.id, group: item.family_id || item.id, name: item.family_name || '未命名草稿',
+            mode: item.mode, ontology: item.package_ref.ontology_id, release: item.package_ref.release_id, version: `草稿 · 修订 ${item.revision}`,
+            label: `草稿 · 待发布 · 修订 ${item.revision} · ${new Date(item.checks.trial.checked_at * 1000).toLocaleString()}`, expiresAt,
             input: { draft_id: item.id, draft_revision: item.revision } });
         }
         setBindings(options);
-        if (priorBinding?.sourceId === sourceId && priorBinding.mapping) {
-          const prior = priorBinding.mapping;
+        if (!initialBindingApplied.current && (priorBinding?.mapping || query.get('mapping_id') || query.get('draft_id'))) {
+          initialBindingApplied.current = true;
+          const prior = priorBinding?.mapping || { mapping_id: query.get('mapping_id'), draft_id: query.get('draft_id'),
+            draft_revision: Number(query.get('draft_revision')) };
           const match = options.find((item) => item.key === (prior.mapping_id || prior.draft_id)
             && (!prior.draft_id || item.input.draft_revision === prior.draft_revision));
-          if (match) setBindingId(match.key);
+          if (match) { setFamilyId(match.group); setBindingId(match.key); }
           else setError('原映射已不可用或草稿已变化，请重新确认映射。');
         }
       }).catch((reason) => live && setError(reason.message));
     return () => { live = false; };
-  }, [sourceId, source?.revision, packageId, releaseId, referenced, localMapping, priorBinding]);
+  }, [packages, solver, priorBinding]);
   useEffect(() => {
-    if (setId && !sets.some((item) => item.id === setId)) { setEvalSet(null); setSetId(''); }
-  }, [mcp, setId]);
+    const nearest = Math.min(...bindings.filter((item) => item.expiresAt).map((item) => item.expiresAt));
+    if (!Number.isFinite(nearest) || prep) return;
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setBindings((items) => items.filter((item) => !item.expiresAt || item.expiresAt > now));
+      if (bindings.some(item => item.key === bindingId && item.expiresAt <= now)) {
+        setBindingId('');
+        if (!solver) setError('草稿试查已过期，请重新试查或选择已发布的 Mapping。');
+      }
+    }, Math.max(0, nearest - Date.now()));
+    return () => clearTimeout(timer);
+  }, [bindings, bindingId, prep, solver]);
   const requireScope = needsScope(source) && ((!selectedBinding && !needsMapping) || source.provider === 'neo4j');
   const scopeBlock = requireScope ? SCOPE_BLOCKS[scopeStatus] : withoutSource ? SCOPE_BLOCKS[workspaceStatus] : '';
   const boundWorkspace = requireScope && !selectedBinding
@@ -212,7 +231,7 @@ export function Wizard({
           setReleaseId(chosen || run.package_ref.release_id);
           const priorSourceId = sources.some((s) => s.id === run.summary.inputs.data_source_id)
             ? run.summary.inputs.data_source_id
-            : '';
+            : run.summary.inputs.data_source_id ? null : '';
           setSourceId(priorSourceId);
           const priorWorkspaceId = run.workspace_binding?.id || (!run.managed_workspace && run.workspace) || '';
           setWorkspaceId(priorWorkspaceId);
@@ -222,8 +241,6 @@ export function Wizard({
           setSolverSetId(solverSets.some((s) => s.id === run.solver_set_id) ? run.solver_set_id : '');
           setConcurrency(run.concurrency || concurrencyLimits(run.run_type).default);
           setModelId(run.model_profile_id || '');
-        } else {
-          setSetId(sets[0]?.id || '');
         }
         init.current = true;
       } catch (e) {
@@ -236,9 +253,6 @@ export function Wizard({
       live = false;
     };
   }, []);
-  useEffect(() => {
-    if (!loading && init.current && !setId && !evalSet && sets.length) setSetId(sets[0].id);
-  }, [sets, loading]);
   useEffect(() => {
     const sequence = ++generation.current;
     setPrep(null);
@@ -259,7 +273,7 @@ export function Wizard({
           query.get('package_digest') &&
           selected?.package_digest !== query.get('package_digest')
         )
-          throw new Error('指定版本的摘要与 Hub 不一致，请重新选择版本');
+          throw new Error('指定版本与已发布的知识包内容不一致，请重新选择版本');
         if (sequence === generation.current) setVersions(values);
       } catch (e) {
         if (sequence === generation.current) {
@@ -367,10 +381,17 @@ export function Wizard({
   const currentPreview = previewKey && sourcePreview?.key === previewKey ? sourcePreview : null;
   const preview = currentPreview?.result;
   const previewError = currentPreview?.error;
-  const stepBlock = (needsMapping && !selectedBinding && '请选择已发布版本或已试查的草稿。没有可用映射时，请前往配置 → 数据源 → 管理映射。') ||
+  const modes = source?.target?.mapping_modes || [source?.provider === 'neo4j' ? 'graph' : 'sql'];
+  const stepBlock = (selectedBinding && (selectedBinding.ontology !== packageId || selectedBinding.release !== releaseId) && 'Mapping 与所选知识包或版本不一致。') ||
+    (selectedBinding && (sourceId === null || withoutSource) && '已选择 Mapping，请选择本轮评测使用的数据源。') ||
+    (sourceId === null && '请选择本轮评测使用的数据源，或明确选择不使用数据源。') ||
+    (solver && source?.provider !== 'neo4j' && '求解验证需要 Neo4j 业务数据源。') ||
+    (selectedBinding && !modes.includes(selectedBinding.mode) && 'Mapping 与评测数据源的查询方式不一致，请更换数据源或 Mapping。') ||
+    (!solver && familyId && !selectedBinding && '请选择 Mapping 版本。') ||
+    (needsMapping && !selectedBinding && '请选择已发布的 Mapping 或试查通过的草稿。没有可选版本？请前往 Mapping 管理。') ||
     (referenced && (solver ? '工作空间引用支持问答或工具评测，请切换到数据评测。'
     : source.workspace_ref.ontology_id !== packageId ? '引用的数据源属于其他知识包。'
-      : source.target.mapping_requirement === 'required' && !selectedBinding ? '请选择已发布版本或已试查的草稿。没有可用草稿时，请先在数据源列表中管理映射。' : '')) ||
+      : source.target.mapping_requirement === 'required' && !selectedBinding ? '请在 Mapping 管理中生成并试查草稿。' : '')) ||
     (sourceId && !source ? SCOPE_BLOCKS.loading : scopeBlock) ||
     (previewKey && !preview ? (previewError ? '请修正数据源映射或选择其他数据源' : '请等待数据源预览完成') : '');
   const shouldPreview = step === 1 && !scopeBlock && !sourceEditor && !!previewKey && !currentPreview;
@@ -404,7 +425,7 @@ export function Wizard({
       },
       data_source_id: sourceId,
       ...(solver ? { run_type: 'solver' } : {}),
-      ...(referenced || selectedBinding ? { execution_kind: mcp ? 'mcp' : 'qa', ...selectedBinding?.input } : {}),
+      ...(referenced || source?.direct_runtime || selectedBinding ? { execution_kind: mcp ? 'mcp' : 'qa', ...selectedBinding?.input } : {}),
       ...(boundWorkspace ? { workspace_id: boundWorkspace } : {}),
     };
     const key = requestId('prepare', JSON.stringify({ ...input, revision: source?.revision }));
@@ -485,6 +506,7 @@ export function Wizard({
   async function next() {
     if (step === 0 && !release) throw new Error('请选择知识包与发布版本');
     if (step === 1 && stepBlock) throw new Error(stepBlock);
+    if (step === 2 && incompatibleSet) throw new Error('评测集与当前数据源的评测方式不一致，请更换评测集。');
     if (step === 2 && (!chosenSet?.id || caseDirty))
       throw new Error(`请选择并保存${solver ? '求解验证集' : '评测集'}后继续`);
     setStep(step + 1);
@@ -549,7 +571,6 @@ export function Wizard({
               <section className="panel">
                 <div className="section-title">
                   <h2>选择知识包和版本</h2>
-                  <Badge tone="blue">来自 Hub</Badge>
                 </div>
                 <p className="help-text">评测始终使用固定发布版本，后续发布新版本不会改变本轮输入。</p>
                 <Field label="评测类型">
@@ -621,7 +642,7 @@ export function Wizard({
                       <option value="">{versionLoading ? '正在加载版本…' : '选择固定版本'}</option>
                       {versions.map((r) => (
                         <option key={r.release_id} value={r.release_id}>
-                          {r.version} · {r.source_service || 'Hub'}
+                          {r.version}
                         </option>
                       ))}
                     </select>
@@ -629,7 +650,7 @@ export function Wizard({
                 </div>
                 {!packages.length && (
                   <Empty title="暂无可评测的知识包" icon="box">
-                    请先在 Hub 发布知识包版本，再返回此处刷新。
+                    请先在建模工作台发布知识包，再返回此处刷新。
                   </Empty>
                 )}
                 {release && (
@@ -677,15 +698,16 @@ export function Wizard({
                   </Button>
                 </div>
                 <p className="help-text">选择已有配置，或新建后重复使用。</p>
-                {(referenced || localMapping) && <>
-                  <Field label={mcp ? 'MCP 工具评测 · 本轮映射' : '问答评测 · 本轮映射'} hint="只在本轮使用，不更改来源工作空间的连接和映射。">
-                    {source.target?.mapping_requirement === 'not_applicable' ? <p>原生问答，无需映射</p> :
-                      <select value={bindingId} onChange={(event) => setBindingId(event.target.value)}>
-                        <option value="">{localMapping && !needsMapping
-                          ? '本轮按导入结构生成'
-                          : source.target?.mapping_requirement === 'optional' ? '原生问答，不使用映射' : '请选择映射'}</option>
-                        {bindings.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-                      </select>}
+                {!solver && <>
+                  <Field label="Mapping"><select value={familyId} onChange={(event) => { setFamilyId(event.target.value); setBindingId(''); }}>
+                    <option value="">{source?.target && source.target.mapping_requirement !== 'required' ? '原生问答，不使用 Mapping' : '请选择 Mapping'}</option>
+                    {[...new Map(bindings.map((item) => [item.group, item.name]))].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                  </select></Field>
+                  <Field label="Mapping 版本" hint="仅用于本轮评测，不改变消费端选用。草稿试查通过后 10 分钟内可选。">
+                    <select disabled={!familyId} value={bindingId} onChange={(event) => setBindingId(event.target.value)}>
+                      <option value="">请选择版本</option>
+                      {bindings.filter((item) => item.group === familyId).map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+                    </select>
                   </Field>
                   {stepBlock && <Alert>{stepBlock}</Alert>}
                 </>}
@@ -733,12 +755,12 @@ export function Wizard({
                     )}
                     </React.Fragment>
                   ))}
-                  <div className={`option-row ${!sourceId ? 'selected' : ''}`}>
+                  <div className={`option-row ${sourceId === '' ? 'selected' : ''}`}>
                     <button
                       type="button"
                       role="radio"
                       className="option-choice"
-                      aria-checked={!sourceId}
+                      aria-checked={sourceId === ''}
                       onClick={() => selectSource('')}
                     >
                       <span className="radio-mark" />
@@ -753,7 +775,7 @@ export function Wizard({
                     </button>
                   </div>
                 </div>
-                {withoutSource && <WorkspaceBinding
+                {withoutSource && !selectedBinding && !solver && <WorkspaceBinding
                   key={sourceId}
                   value={workspaceId}
                   onChange={setWorkspaceId}
@@ -827,6 +849,7 @@ export function Wizard({
             <section hidden={step !== 2 || solver} className="panel">
               <div className="section-title">
                 <h2>选择评测集</h2>
+                {incompatibleSet && <Alert tone="red">当前评测集与数据源不兼容，请更换评测集。</Alert>}
                 <Button
                   variant="text"
                   onClick={() => {
@@ -901,11 +924,11 @@ export function Wizard({
                   {prep && <Badge tone="green">准备就绪</Badge>}
                 </div>
                 <div className="preparation-flow">
-                  <span>固定 Hub 版本</span>
+                  <span>固定知识包版本</span>
                   <Icon name="arrow" />
                   <span>冻结数据源配置</span>
                   <Icon name="arrow" />
-                  <span>{selectedBinding?.label || (referenced ? '原生问答，无需映射' : source?.mode === 'none' || (solver && !source?.import_data) ? '无需新映射' : '生成本轮映射')}</span>
+                  <span>{selectedBinding ? `${selectedBinding.name} · ${selectedBinding.label}` : referenced ? '原生问答，无需映射' : source?.mode === 'none' || (solver && !source?.import_data) ? '无需新映射' : '生成本轮映射'}</span>
                 </div>
                 {!prep ? (
                   <Empty
@@ -926,12 +949,12 @@ export function Wizard({
                     {selectedBinding && <Alert title="本轮映射已固定">{selectedBinding.label}，在独立评测空间执行。</Alert>}
                     {prep.mapping && !selectedBinding && <MappingPreview preview={source?.provider === 'neo4j' && preview ? preview : prep.preview} />}
                     {!prep.mapping && (
-                      <Alert title="沿用原 Hub 版本">当前数据源不需要新的映射，评测直接使用固定版本。</Alert>
+                      <Alert title="沿用所选知识包版本">当前数据源不需要新的映射，评测直接使用固定版本。</Alert>
                     )}
                     <ul className="check-list">
                       <li>
                         <Icon name="check" />
-                        Hub 固定版本已确认
+                        知识包版本已确认
                       </li>
                       <li>
                         <Icon name="check" />
@@ -1011,7 +1034,9 @@ export function Wizard({
               <dt>固定版本</dt>
               <dd>{release?.version || '尚未选择'}</dd>
               <dt>数据源</dt>
-              <dd>{source?.name || '不使用数据源'}</dd>
+              <dd>{source?.name || (sourceId === '' ? '不使用数据源' : '尚未选择')}</dd>
+              {!solver && <><dt>Mapping</dt><dd>{selectedBinding ? `${selectedBinding.name} · ${selectedBinding.version}`
+                : familyId ? '请选择版本' : needsMapping ? '尚未选择' : '未选择'}</dd></>}
               <dt>评测类型</dt>
               <dd>{RUN_TYPES[runType]}</dd>
               <dt>{solver ? '求解验证集' : '评测集'}</dt>

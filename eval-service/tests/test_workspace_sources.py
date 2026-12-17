@@ -4,6 +4,19 @@ import time
 import pytest
 
 
+def test_source_limit_preserves_existing_records(environment):
+    client, _, _, config = environment
+    config.max_data_sources = '1'
+    path = '/evaluation/api/data-sources'
+    first = client.post(path, json={'name': 'sample', 'mode': 'none'}).json()
+    response = client.post(path, json={'name': 'another', 'mode': 'none'})
+    assert response.status_code == 409 and response.json()['code'] == 'definition_limit'
+    assert client.get(path).json()['items'][0]['id'] == first['id']
+    config.max_data_sources = '0'
+    assert config.number('max_data_sources', 50) == 50
+    assert client.post(path, json={'name': 'another', 'mode': 'none'}).is_success
+
+
 @pytest.mark.parametrize('shape', ['dict', 'list', 'single'])
 def test_migration_requires_an_explicit_complete_key(shape, monkeypatch):
     import json
@@ -156,12 +169,66 @@ def test_parent_intent_is_not_silently_dropped(environment):
     url = '/evaluation/api/mapping-drafts'
     draft = client.post(url, json=dict(package_ref=dict(ontology_id='knowledge_package_demo', release_id='release_demo'),
         schema_source=dict(kind='connection', data_source_id=source['id']), parent_mapping_id='map_demo')).json()
-    assert draft['issues'][0]['code'] == 'unresolved_edit'
+    assert not draft['issues']
     assert draft['effective_edits'][0]['column'] == 'old_value'
     record = url + '/' + draft['id']
-    assert client.post(record + '/checks', json={'revision': 1}).status_code == 422
+    result = run_check(client, record, 1)
+    assert result['checks']['trial']['problems'] == [dict(object='item', field='value', table='items',
+                                                       column='old_value', kind='column_missing')]
     reset = dict(op='reset_field', object='item', field='value')
-    assert client.patch(record, json=dict(revision=1, edits=[reset])).json()['issues'] == []
+    assert client.patch(record, json=dict(revision=result['revision'], edits=[reset])).json()['issues'] == []
+
+
+def test_manual_field_uses_live_schema_without_rebinding_or_reusing_evidence(environment):
+    client, app, deps, _ = environment
+    original = deps.json
+    columns = ['id', 'value']
+    queries = []
+
+    def dependency(method, base, path, **kwargs):
+        if path == '/api/v1/schema':
+            return dict(tables=[dict(name='items', columns=columns)])
+        if path == '/api/v1/sql':
+            queries.append(kwargs['json']['sql'])
+            return dict(success=True, data=[])
+        return original(method, base, path, **kwargs)
+
+    deps.json = dependency
+    source = client.post('/evaluation/api/data-sources', json=dict(
+        name='demo', mode='connection', provider='nl2sql_http', connection=CONNECTION)).json()
+    url = '/evaluation/api/mapping-drafts'
+    draft = client.post(url, json=dict(package_ref=dict(ontology_id='knowledge_package_demo', release_id='release_demo'),
+        schema_source=dict(kind='connection', data_source_id=source['id']), family_name='Items', request_id='create')).json()
+    record = url + '/' + draft['id']
+    edit = dict(op='set_column', object='item', field='value', table='items', column='renamed')
+    for invalid in [dict(column=''), dict(column='not valid'), dict(column='a' * 65), dict(table='unknown')]:
+        assert client.patch(record, json=dict(revision=1, edits=[dict(edit, **invalid)])).status_code == 422
+    result = client.patch(record, json=dict(revision=1, edits=[edit])).json()
+    assert not result['issues'] and result['effective_digest'] != draft['effective_digest']
+    obj = result['mapping']['objects']['item']
+    assert obj['fields']['value']['source'] == obj['sources'][0]['fields']['value']['source_column'] == 'renamed'
+    store = app.state.store
+    owner, legacy = store.find(draft['id'], 'mapping-drafts')
+    legacy['issues'] = [dict(object='item', fields=['value'], code='unresolved_edit')]
+    legacy['mapping']['objects']['item']['fields'].pop('value')
+    saved = store.save(owner, draft['id'], legacy, result['revision'])
+    resumed = client.get(record).json()
+    assert not resumed['issues'] and resumed['mapping'] == result['mapping']
+    assert store.get(owner, draft['id']) == saved
+    failed = run_check(client, record, resumed['revision'])
+    assert failed['checks']['trial']['code'] == 'schema_mismatch' and not queries
+    assert failed['checks']['trial']['problems'][0]['column'] == 'renamed'
+    assert failed['effective_edits'] == [edit]
+    columns[:] = ['id', 'renamed']
+    passed = run_check(client, record, failed['revision'])
+    assert passed['checks']['trial']['state'] == 'passed'
+    assert queries == ['SELECT `id`, `renamed` FROM `items` LIMIT 1']
+    assert passed['tables']['items'] == columns and passed['fingerprint'] != draft['fingerprint']
+    assert passed['mapping'] == result['mapping']
+    columns[:] = ['id', 'value']
+    publication = dict(revision=passed['revision'], request_id='publish', effective_digest=passed['effective_digest'],
+                       check_id=passed['checks']['trial']['check_id'])
+    assert client.post(record + '/publications', json=publication).status_code == 409
 
 
 def test_uploaded_trial_cleans_isolated_database_after_failure_and_success(environment, monkeypatch):
@@ -218,7 +285,46 @@ def test_mapping_exclusion_resource_replay_and_relationship_guards():
     assert not draft['issues'] and set(draft['mapping']['objects']) == {'item', 'extra'}
 
 
-def test_independent_draft_edits_and_trial(environment):
+def test_named_draft_idempotency_and_isolation(environment):
+    client, _, deps, _ = environment
+    original = deps.json
+
+    def dependency(method, base, path, **kwargs):
+        if path == '/api/v1/schema':
+            return {'tables': [{'name': 'items', 'columns': [{'name': key} for key in ['id', 'value']]}]}
+        return original(method, base, path, **kwargs)
+
+    deps.json = dependency
+    saved = client.post('/evaluation/api/data-sources', json=dict(
+        name='demo', mode='connection', provider='nl2sql_http', connection=CONNECTION)).json()
+    url = '/evaluation/api/mapping-drafts'
+    body = dict(package_ref=dict(ontology_id='knowledge_package_demo', release_id='release_demo'),
+                schema_source=dict(kind='connection', data_source_id=saved['id']), family_name=' Items ', request_id='initial')
+    first = client.post(url, json=body).json()
+    assert first['family_name'] == 'Items'
+    assert client.post(url, json=body).json()['id'] == first['id']
+    assert client.post(url, json=dict(body, request_id='again', family_name='items')).status_code == 409
+    another = dict(body, request_id='second', family_id=first['family_id'])
+    assert client.post(url, json=another).status_code == 409
+    assert client.get('/evaluation/api/mapping-families').json()['total'] == 1
+    assert client.get(url).json()['total'] == 1
+    family_url = '/evaluation/api/mapping-families/' + first['family_id']
+    details = dict(name='New name', description='Updated', revision=1)
+    assert client.patch(family_url, json=details).is_success
+    assert client.patch(family_url, json=details).status_code == 409
+    assert client.get(url + '/' + first['id']).json()['family_name'] == 'New name'
+    assert {draft['description'] for draft in client.get(url).json()['items']} == {'Updated'}
+    assert client.delete(family_url).status_code == 409
+    assert client.delete(url + '/' + first['id']).is_success
+    second = client.post(url, json=another).json()
+    assert second['id'] != first['id'] and first['family_id'] == second['family_id']
+    assert client.delete(url + '/' + second['id']).is_success
+    assert client.delete(family_url).is_success
+    assert client.get('/evaluation/api/mapping-families').json()['total'] == 0
+
+
+@pytest.mark.parametrize('named', [False, True])
+def test_independent_draft_edits_and_trial(environment, named):
     client, _, deps, _ = environment
     original = deps.json
     calls = []
@@ -242,8 +348,10 @@ def test_independent_draft_edits_and_trial(environment):
         name='demo', mode='connection', provider='nl2sql_http', connection=CONNECTION)).json()
     url = '/evaluation/api/mapping-drafts'
     ref = dict(ontology_id='knowledge_package_demo', release_id='release_demo')
-    response = client.post(url, json=dict(package_ref=ref,
-        schema_source=dict(kind='connection', data_source_id=saved['id'])))
+    creation = dict(package_ref=ref, schema_source=dict(kind='connection', data_source_id=saved['id']))
+    if named:
+        creation.update(family_name='Items', request_id='create_demo')
+    response = client.post(url, json=creation)
     assert response.status_code == 201, response.text
     draft = response.json()
     record = url + '/' + draft['id']
@@ -251,8 +359,9 @@ def test_independent_draft_edits_and_trial(environment):
     patch = dict(revision=1, edits=[edit])
     assert client.patch(record, json=patch).status_code == 200
     assert client.patch(record, json=patch).status_code == 409
-    reopened = client.post(url, json=dict(package_ref=ref, schema_source=dict(kind='connection', data_source_id=saved['id'])))
+    reopened = client.post(url, json=creation)
     assert reopened.json()['id'] == draft['id'] and reopened.json()['revision'] == 2
+    assert reopened.json()['checks']['trial'] == {'state': 'pending'}
     trial = run_check(client, record, 2)
     assert trial['checks']['trial']['state'] == 'passed'
     assert calls == ['SELECT `id`, `new_value` FROM `items` LIMIT 1']
@@ -261,6 +370,15 @@ def test_independent_draft_edits_and_trial(environment):
     publication = dict(revision=trial['revision'], request_id='request_demo',
                        check_id=trial['checks']['trial']['check_id'], effective_digest=trial['content_digest'])
     assert client.post(record + '/publications', json=publication).status_code == 201
+    if named:
+        assert client.get(url).json()['total'] == 0
+        assert client.get(record).status_code == 404
+        assert client.post(record + '/publications', json=publication).json()['mapping_id'] == 'map_demo'
+        another = client.post(url, json=dict(creation, family_id=draft['family_id'], request_id='edit_demo')).json()
+        assert another['id'] != draft['id']
+        assert client.post(record + '/publications', json=publication).is_success
+        assert client.get(url).json()['items'][0]['id'] == another['id']
+        return
     assert client.patch(record, json=dict(patch, revision=trial['revision'])).json()['checks']['trial']['state'] == 'stale'
     assert client.post(record + '/publications', json=publication).json()['mapping_id'] == 'map_demo'
     assert client.post(record + '/publications', json=dict(publication, note='other')).status_code == 409
@@ -281,6 +399,12 @@ def test_workspace_source_rechecks_target_and_excludes_connection(environment):
         if path == '/agentic/ontologies/orders/evaluation-targets':
             assert kwargs['workspace'] == 'demo'
             return {'items': [dict(target, config={'unwanted': True})]}
+        if path == '/agentic/workspaces':
+            return {'workspaces': [dict(id='demo', name='Example', role='admin'),
+                                   dict(id='hidden', name='Other', role='member')]}
+        if path == '/agentic/ontologies':
+            assert kwargs['workspace'] == 'demo'
+            return {'ontologies': [dict(id='orders', name='Orders', enabled=True)]}
         return original(method, base, path, **kwargs)
 
     deps.json = dependency
@@ -289,6 +413,9 @@ def test_workspace_source_rechecks_target_and_excludes_connection(environment):
     url = '/evaluation/api/data-sources'
     options = client.get('/evaluation/api/workspace-source-options?workspace_id=demo&ontology_id=orders')
     assert options.json()['items'] == [target]
+    catalog = client.get('/evaluation/api/workspace-connections').json()
+    assert catalog['items'] == [dict(target, workspace_id='demo', workspace_name='Example',
+                                    ontology_id='orders', connection_name='Orders')]
     assert client.post(url, json=dict(body, provider='neo4j')).status_code == 422
     assert client.post(url, json=dict(body, connection={})).status_code == 422
     saved = client.post(url, json=body).json()

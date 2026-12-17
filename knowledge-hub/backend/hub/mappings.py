@@ -82,6 +82,9 @@ class EditChange(Edit):
 
 class Publication(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    family_id: Identifier | None = None
+    family_name: str = Field(default='', max_length=48)
+    description: str = Field(default='', max_length=100)
     request_id: Identifier
     base_release_id: Identifier
     parent_mapping_id: Identifier | None = None
@@ -109,6 +112,9 @@ def summary(row):
     result = {key: row[key] for key in ('mapping_id', 'seq', 'parent_mapping_id', 'ontology_id', 'base_release_id', 'base_digest', 'mode', 'object_digest',
                                       'content_digest', 'status', 'created_at', 'note')}
     result['revision'] = row.get('revision', 1)
+    if row.get('family_id'):
+        result.update(family_id=row['family_id'], family_name=row['family_name'], description=row['description'],
+                      version_seq=row['version_seq'], version_label=row['version_label'])
     if row.get('relation_digest'):
         result['relation_digest'] = row['relation_digest']
     result['effective_digest'] = row.get('effective_digest', row['content_digest'])
@@ -147,6 +153,49 @@ def input_bindings(mode, objects):
     return result
 
 
+class FamilyDetails(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(min_length=1, max_length=48)
+    description: str = Field(max_length=100)
+    previous_name: str = Field(min_length=1, max_length=48)
+    previous_description: str = Field(max_length=100)
+
+
+def family_details(directory, row):
+    if not row.get('family_id'):
+        return row
+    details = read_json(directory / 'families' / (identifier(row['family_id']) + '.json'))
+    if details:
+        return dict(row, family_name=details['name'], description=details['description'])
+    return row
+
+
+def rename_family(store, actor, ontology_id, family_id, body):
+    require_direct(actor)
+    if actor.service != 'evaluation':
+        raise PackageError('service_forbidden', 'Evaluation service required', 403)
+    store.owned(ontology_id, actor.subject)
+    directory = store.root_of(ontology_id) / 'mappings'
+    path = directory / 'families' / (identifier(family_id) + '.json')
+    details = dict(name=body.name.strip(), description=body.description.strip())
+    if not details['name']:
+        raise PackageError('name_required', '请填写 Mapping 名称', 422)
+    found = False
+    for item in directory.glob('map_*.json'):
+        row = family_details(directory, read_json(item))
+        if row.get('family_id') == family_id:
+            found = True
+            if (row['family_name'], row['description']) not in (
+                    (body.previous_name, body.previous_description), (details['name'], details['description'])):
+                raise PackageError('revision_conflict', '名称或描述已更新，请刷新', 409)
+        elif row.get('family_name', '').casefold() == details['name'].casefold():
+            raise PackageError('name_conflict', 'Mapping 名称已存在', 409)
+    if found:
+        write_json(path, details)
+        archive_record(store, ontology_id, path)
+    return details
+
+
 def register_mapping(store, actor, ontology_id, body):
     require_direct(actor)
     if actor.service != 'evaluation':
@@ -158,6 +207,13 @@ def register_mapping(store, actor, ontology_id, body):
     mapping_id = 'map_' + key
     path = store.root_of(ontology_id) / 'mappings' / (mapping_id + '.json')
     payload = body.model_dump()
+    if body.family_id:
+        payload['family_name'] = body.family_name.strip()
+        if not payload['family_name']:
+            raise PackageError('name_required', '请填写 Mapping 名称', 422)
+    else:
+        for field in ('family_id', 'family_name', 'description'):
+            payload.pop(field)
     if body.effective_edits is None:
         payload.pop('effective_edits')
         if any(edit.op == 'reset_field' for edit in body.edits):
@@ -176,7 +232,8 @@ def register_mapping(store, actor, ontology_id, body):
     inherited = []
     if body.parent_mapping_id:
         parent = mapping_record(store, actor, ontology_id, body.parent_mapping_id)
-        if parent['mode'] != body.mode or parent['status'] not in ('tested', 'verified'):
+        if (parent.get('family_id') != body.family_id or parent['mode'] != body.mode
+                or parent['status'] not in ('tested', 'verified')):
             raise PackageError('incompatible_parent', 'Incompatible parent mapping', 409)
         inherited = parent.get('effective_edits', parent['edits'])
     if body.effective_edits is not None:
@@ -251,10 +308,20 @@ def register_mapping(store, actor, ontology_id, body):
                                                     or edit.table or edit.column))):
             raise PackageError('invalid_edits', 'Edits do not match effective mapping', 422)
         seen.add(key)
-    seq = 1 + max((read_json(item)['seq'] for item in path.parent.glob('map_*.json')), default=0)
+    rows = [family_details(path.parent, read_json(item)) for item in path.parent.glob('map_*.json')]
+    seq = 1 + max((row['seq'] for row in rows), default=0)
     record = dict(payload, ontology_id=ontology_id, mapping_id=mapping_id, status='tested', seq=seq,
                   content_digest=content_digest, effective_digest=effective, intent_digest=checksum(payload),
                   created_at=datetime.now(timezone.utc).isoformat())
+    if body.family_id:
+        siblings = [row for row in rows if row.get('family_id') == body.family_id]
+        if any(row.get('family_id') != body.family_id and row.get('family_name', '').casefold() ==
+               payload['family_name'].casefold() for row in rows):
+            raise PackageError('name_conflict', 'Mapping 名称已存在', 409)
+        if any(row['mode'] != body.mode or row['family_name'] != payload['family_name'] for row in siblings):
+            raise PackageError('family_conflict', 'Mapping 名称或查询协议不一致', 409)
+        number = 1 + max((row['version_seq'] for row in siblings), default=0)
+        record.update(version_seq=number, version_label=f'V1.{number - 1}')
     write_json(path, record)
     archive_record(store, ontology_id, path)
     return summary(record)
@@ -293,7 +360,7 @@ def read_record(store, ontology_id, mapping_id):
         if event['status'] == 'verified':
             row['latest_verification'] = {key: event['evidence'][key] for key in (
                 'purpose', 'source_revision', 'target_ref', 'adapter_revision', 'execution_kind', 'run_id')}
-    return row
+    return family_details(path.parent, row)
 
 
 def change_status(store, actor, ontology_id, mapping_id, body):
@@ -308,7 +375,8 @@ def change_status(store, actor, ontology_id, mapping_id, body):
         if (not evidence or evidence.content_digest != row['content_digest'] or evidence.effective_digest != row['effective_digest']
                 or evidence.object_digest != row['object_digest'] or evidence.release_id != row['base_release_id']
                 or (evidence.purpose == 'search') != (evidence.execution_kind == 'mcp')
-                or any(getattr(evidence, key) != trial.get(key) for key in ('target_ref', 'adapter_revision', 'purpose', 'source_revision'))
+                or (not row.get('family_id') and any(getattr(evidence, key) != trial.get(key)
+                    for key in ('target_ref', 'adapter_revision', 'purpose', 'source_revision')))
                 or sorted(evidence.covered_objects) != sorted(row['mapping']['objects'])):
             raise PackageError('evidence_mismatch', 'Incomplete or inconsistent evidence', 422)
     elif evidence or not body.note.strip():
@@ -335,6 +403,8 @@ def change_status(store, actor, ontology_id, mapping_id, body):
 
 
 def differences(left, right):
+    if left.get('family_id') != right.get('family_id'):
+        raise PackageError('family_mismatch', '只能对比同一份 Mapping 的版本', 409)
     before, after = left['mapping']['objects'], right['mapping']['objects']
     changes = []
     for key in sorted(before.keys() | after.keys()):
@@ -387,6 +457,11 @@ def register_routes(router, operation):
     def publish(ontology_id: str, request: Request, body: Publication):
         with operation(request) as (store, actor):
             return register_mapping(store, actor, ontology_id, body)
+
+    @router.post(path + '/families/{family_id}/details')
+    def update_details(ontology_id: str, family_id: str, request: Request, body: FamilyDetails):
+        with operation(request) as (store, actor):
+            return rename_family(store, actor, ontology_id, family_id, body)
 
     @router.get(path)
     def listing(ontology_id: str, request: Request, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),

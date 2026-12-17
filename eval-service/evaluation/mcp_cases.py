@@ -94,6 +94,8 @@ def freeze(store, owner, body, source, base, packages, token, raw):
         path = f"/api/packages/{base['ontology_id']}/mappings/{workspace_sources.identifier(body.mapping_id)}"
         version = packages.call('GET', path, token)
         if (version['status'] not in ('tested', 'verified') or version['mode'] not in target['mapping_modes']
+                or (version.get('family_id') and (version['base_release_id'] != base['release_id']
+                    or version['base_digest'].removeprefix('sha256:') != base['package_digest']))
                 or any(version.get(key) != value for key, value in definition_hashes(definitions(raw)).items())):
             raise Failure('mapping_required', '当前发布版本不兼容，等待确认 mapping', 409)
         mapping = packages.call('GET', path + '/content', token)
@@ -104,19 +106,25 @@ def freeze(store, owner, body, source, base, packages, token, raw):
             raise Failure('content_corrupt', '操作绑定校验失败', 409)
         return dict(source, check_id=uuid.uuid4().hex, effective_digest=effective, binding_extension=version.get('binding_extension'),
                     mapping_id=body.mapping_id, object_digest=version['object_digest'],
+                    **{key: version[key] for key in ('family_id', 'family_name', 'version_label') if key in version},
                     relation_digest=version.get('relation_digest')), mapping
     if not body.draft_id:
         if target.get('mapping_requirement') not in ('not_applicable', 'optional') or body.draft_revision is not None:
             raise Failure('mapping_required', '请选择已试查的草稿或已发布版本', 422)
         return dict(source, check_id=uuid.uuid4().hex, effective_digest='sha256:' + digest(None)), None
     draft = store.get(owner, body.draft_id, 'mapping-drafts')
+    if draft.get('family_id'):
+        draft['family_name'] = store.get(owner, draft['family_id'], 'mapping-families')['name']
     trial = draft['checks']['trial']
-    if (draft['revision'] != body.draft_revision or draft['data_source_id'] != source['id']
-            or draft['data_source_revision'] != source['revision'] or trial['state'] != 'passed'
+    reference = store.get(owner, draft['data_source_id'], 'data-sources') if draft.get('family_id') else source
+    if (draft['revision'] != body.draft_revision or draft['data_source_id'] != reference['id']
+            or draft['data_source_revision'] != reference['revision'] or trial['state'] != 'passed'
+            or (draft.get('family_id') and draft['mode'] not in target['mapping_modes'])
             or time.time() - trial['checked_at'] > 600 or draft['content_digest'] != trial['content_digest']
             or any(draft['package_ref'][key] != base[key] for key in ('ontology_id', 'release_id', 'package_digest'))):
         raise Failure('check_expired', '草稿、包或数据源发生变化，请重新试查', 409)
     return dict(source, check_id=trial['check_id'], effective_digest=draft.get('effective_digest', draft['content_digest']),
+                **{key: draft[key] for key in ('family_id', 'family_name') if key in draft},
                 binding_extension=draft.get('binding_extension'), relation_digest=draft.get('relation_digest'),
                 object_digest=draft['object_digest'], draft_id=draft['id'], draft_revision=draft['revision']), draft['mapping']
 
@@ -158,7 +166,7 @@ def prepare(engine, owner, run, token):
             engine.data.graph.ensure_current(run['id'], source, release['ontology_id'])
             source = dict(source, import_data=False)
         local = engine.data.prepare(run['id'], source, run['mapping'], run.get('relations'))
-        ref = dict(workspace_id=private, ontology_id=release['ontology_id'], purpose='business',
+        ref = dict(workspace_id=private, ontology_id=release['ontology_id'], purpose=source.get('purpose', 'business'),
                    target_ref=source['id'], source_revision=source['revision'])
     body = dict(run_id=run['id'], preparation_id=run['preparation_id'], execution_workspace_id=private,
                 local_source=local, mapping_id=source.get('mapping_id'), binding_extension=source.get('binding_extension'),
@@ -209,7 +217,8 @@ def execute(consumer, token, run, case):
         return dict(case, status='settled', answer=json.dumps(results, ensure_ascii=False), evidence=evidence,
                     judgement=dict(verdict='fail' if failures else 'pass', reason='未满足：' + '、'.join(failures) if failures else '跨页断言通过'))
     source, snapshot = run['source'], run['snapshot_id']
-    ref = source['workspace_ref']
+    ref = source.get('workspace_ref') or dict(workspace_id=run['context_workspace'], ontology_id=run['package_ref']['ontology_id'],
+                                             purpose=source['purpose'], target_ref=source['id'], source_revision=source['revision'])
     body = dict(run_id=run['id'], case_id=case['case_id'], attempt=case.get('attempt', 0) + 1, step=case.get('step', 1), snapshot_id=snapshot,
                 tool=case['tool'], arguments=case['arguments'])
     output = consumer.call('POST', f'/evaluation-contexts/{snapshot}/mcp-calls', token, ref['workspace_id'],
@@ -251,7 +260,7 @@ def execute(consumer, token, run, case):
 
 def receipt_target(run):
     source = run['source']
-    ref = source.get('workspace_ref') or dict(purpose='business', target_ref=source['id'], source_revision=source['revision'])
+    ref = source.get('workspace_ref') or dict(purpose=source.get('purpose', 'business'), target_ref=source['id'], source_revision=source['revision'])
     return dict(snapshot_id=run['snapshot_id'], execution_kind=run['execution_kind'], release_id=run['package_ref']['release_id'],
                 adapter_revision=workspace_sources.adapter_revision(source),
                 effective_digest=source['effective_digest'], **{key:ref[key] for key in ('purpose','target_ref','source_revision')})
@@ -267,7 +276,9 @@ def verification(run, version):
     source, package = run['source'], run['package_ref']
     def invalid():
         raise Failure('evidence_mismatch', '需要同一目标和映射下完整通过的运行及每个对象的实际字段回执', 422)
-    if (run['status'] != 'completed' or not run['cases'] or not run.get('snapshot_id') or not run.get('mapping')
+    if (source.get('family_id') != version.get('family_id')
+            or (version.get('family_id') and source.get('mapping_id') and source['mapping_id'] != version['mapping_id'])
+            or run['status'] != 'completed' or not run['cases'] or not run.get('snapshot_id') or not run.get('mapping')
             or version['status'] not in ('tested', 'verified') or version['base_release_id'] != package['release_id']
             or version.get('effective_digest', version['content_digest']) != source['effective_digest']
             or version.get('binding_extension') != source.get('binding_extension') or version['object_digest'] != source['object_digest']
@@ -278,7 +289,9 @@ def verification(run, version):
     if run['execution_kind'] == 'qa':
         required = qa_receipt_target(run)
     else:
-        required = dict(expected, **source['workspace_ref'], provider_id=source['provider'])
+        required = dict(expected, **source.get('workspace_ref', {}), provider_id=source['provider'])
+        if source.get('direct_runtime'):
+            required.update(workspace_id=run['context_workspace'], ontology_id=package['ontology_id'])
         if package.get('package_digest'):
             required['package_digest'] = package['package_digest']
     covered, receipts = set(), []

@@ -12,7 +12,7 @@ from pathlib import Path
 from ...kernel import metamodel
 from .. import package_mapping, release_store
 from ..packs import contracts
-from ..publish.ontology_package import sanitize_placeholder_aliases
+from ..publish.ontology_package import business_definition, sanitize_placeholder_aliases
 from ..publish.tree import release_tree
 from ..workspace.errors import WorkspaceError
 from ..workspace.layout import _strip_frontmatter
@@ -80,10 +80,17 @@ def restore_objects(manager, reference, files, *, actor):
         fields = package_mapping.parse_object_doc(original)["fields"]
         if not any(field["primary"] for field in fields):
             raise _problem(reference, "来源对象未明确声明主键，不能从必填或首列推断", rel)
-        body = package_mapping.rewrite_object_body(_strip_frontmatter(original), fields)
+        published = _body(data.decode('utf-8'))
+        independent = re.search(r'^\| 字段 key \| .*\| 主键 \|$', published, re.M)
+        if independent:
+            _, body = business_definition(_strip_frontmatter(original))
+        else:
+            body = package_mapping.rewrite_object_body(_strip_frontmatter(original), fields)
         projected = sanitize_placeholder_aliases(package_mapping.rewrite_relations_section(
             body, relations.get(Path(rel).stem, [])))
-        if _body(projected) != _body(data.decode("utf-8")):
+        if independent and package_mapping.parse_object_doc(_strip_frontmatter(original))['declared_none']:
+            projected += '\n\n# 数据来源\n无\n'
+        if _body(projected) != published:
             raise _problem(reference, "来源对象与该发布版本内容不一致", rel)
         result[rel] = original.encode("utf-8")
     return result

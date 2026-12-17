@@ -139,7 +139,8 @@ class DatasetConfig(Body):
 
 
 class SourceConnectionTest(Body):
-    provider: str = Field(pattern=r'^(nl2sql_http|nl2sql_template)$')
+    provider: str = Field(pattern=r'^(nl2sql_http|nl2sql_template|postgres|mindsdb|api_gateway|dataagent|hugegraph|neo4j)$')
+    purpose: str = Field(default='business', pattern=r'^(business|search)$')
     connection: dict | None = None
     data_source_id: str = Field(default='',max_length=128)
 
@@ -164,7 +165,7 @@ def public(record):
     source = record.get('source') or {}
     if source.get('mode') == 'workspace' or source.get('independent_mapping'):
         value['mapping_snapshot'] = {key:source[key] for key in ('mapping_id','draft_id','draft_revision','effective_digest',
-            'object_digest','check_id') if key in source}
+            'object_digest','check_id','family_id','family_name','version_label','id','name','revision') if key in source}
     if 'mapping' in record:
         value['mapping']=bool(record['mapping'])
     if 'preview' in record:
@@ -565,8 +566,23 @@ def create_app(config=None,transport=None):
                 execution_evidence.requirement(case['question'],requested)
                 normalized.append(dict(id=str(i),question=case['question'],reference=reference,**({'execution_mode':requested} if requested!='auto' else {})))
             return dict(name=body['name'],cases=normalized)
+        if len(body['name']) > 64 and (not existing or existing.get('name') != body['name']):
+            raise Failure('name_invalid', '数据源名称最多 64 个字符', 422)
         if body.get('mode') == 'workspace':
             return workspace_sources.definition(consumer,token,body)
+        if body.get('provider') in workspace_sources.DIRECT or body.get('purpose') == 'search':
+            if (body.get('mode') != 'connection' or set(body) - {'name','mode','provider','purpose','connection','revision'}
+                    or body.get('provider') not in workspace_sources.DIRECT | {'neo4j'}):
+                raise Failure('definition_invalid', '独立连接不接受文件或导入参数', 422)
+            provider, purpose = body['provider'], body.get('purpose', 'business')
+            config = workspace_sources.direct_config(store, provider, purpose, body.get('connection'), existing)
+            target = workspace_sources.direct_request(consumer, token, provider, purpose, config, 'validate')
+            if target.get('provider_id') != provider or target.get('purpose') != purpose:
+                raise Failure('target_changed', '数据源能力不匹配', 409)
+            return dict(name=body['name'], mode='connection', provider=provider, purpose=purpose,
+                        direct_runtime=True, target={key: target[key] for key in workspace_sources.TARGET_KEYS if key in target
+                                                    and key not in ('target_ref', 'source_revision', 'scope_label')},
+                        connection=store.encrypt(config), import_data=False, input_ids=[])
         if set(body)-{'name','mode','provider','input_ids','connection','tables','import_data','revision'}:
             raise Failure('definition_invalid','未知数据源字段',422)
         if 'import_data' in body and not isinstance(body['import_data'],bool):
@@ -604,10 +620,24 @@ def create_app(config=None,transport=None):
         if mode=='connection' and not value.get('connection'): raise Failure('connection_missing','需要连接配置',422)
         return value
 
+    @app.get(f'{prefix}/connection-schemas')
+    def connection_schemas(request:Request):
+        _, token = actor(request)
+        return consumer.call('GET', '/evaluation-connections', token, headers=consumer.traffic())
+
     @app.post(f'{prefix}/data-source-tests')
     def test_source_connection(body:SourceConnectionTest,request:Request):
-        owner,_=actor(request)
+        owner,token=actor(request)
         existing=store.get(owner,body.data_source_id,'data-sources') if body.data_source_id else None
+        if body.provider in workspace_sources.DIRECT | {'neo4j'}:
+            if body.provider == 'neo4j' and body.purpose == 'business':
+                config = source_config.connection(owner, body.provider, body.connection, existing)
+            else:
+                config = workspace_sources.direct_config(store, body.provider, body.purpose, body.connection, existing)
+            result = workspace_sources.direct_request(consumer, token, body.provider, body.purpose, config, 'test')
+            if result.get('success') is not True:
+                raise Failure('connection_unavailable', '连接测试失败', 422)
+            return dict(success=True, message='连接测试通过')
         connection=source_config.connection(owner,body.provider,body.connection,existing)
         return source_config.test_connection(body.provider,connection)
 
@@ -701,7 +731,10 @@ def create_app(config=None,transport=None):
             return source_config.view(owner,item) if kind=='data-sources' else item
         def create(body:dict,request:Request):
             owner,token=actor(request)
-            if store.list(owner,kind)['total']>=50: raise Failure('definition_limit','最多 50 个定义',409)
+            limit = config.number('max_data_sources', 50) if kind == 'data-sources' else 50
+            if store.list(owner, kind)['total'] >= limit:
+                label = '数据源配置' if kind == 'data-sources' else '评测集'
+                raise Failure('definition_limit', f'{label}已达 {limit} 个上限，请复用已有配置或联系管理员。', 409)
             return public(store.create(owner,kind,definition(kind,body,owner,token=token)))
         def update(rid:str,body:dict,request:Request):
             owner,token=actor(request)
@@ -719,6 +752,11 @@ def create_app(config=None,transport=None):
         app.add_api_route(prefix+'/'+kind+'/{rid}',update,methods=['PUT'])
         app.add_api_route(prefix+'/'+kind+'/{rid}',delete,methods=['DELETE'])
     for kind in ('eval-sets','data-sources','solver-sets'): register_definitions(kind)
+
+    @app.get(f'{prefix}/workspace-connections')
+    def workspace_connections(request:Request):
+        _,token=actor(request)
+        return workspace_sources.connections(consumer,token)
 
     @app.get(f'{prefix}/workspace-source-options')
     def workspace_source_options(request:Request,workspace_id:str='',ontology_id:str=''):
@@ -796,15 +834,17 @@ def create_app(config=None,transport=None):
                 return public(store.save(owner,prep['id'],dict(status='ready', intent=intent, base=base,
                     package_ref=base, source=source, mapping=mapping, preview={}, changed=False,
                     execution_kind=body.execution_kind, relation_validation=validate_relations(raw)), prep['revision']))
-            if (body.mapping_id or body.draft_id) and source['mode'] in ('connection','dataset'):
+            if (body.mapping_id or body.draft_id or source.get('direct_runtime')) and source['mode'] in ('connection','dataset'):
+                if solver and source.get('direct_runtime'):
+                    raise Failure('execution_mismatch', '请选择问答或工具评测', 422)
                 raw,base = packages.fetch(body.package_ref.model_dump(),token)
                 mode = 'graph' if source.get('provider') == 'neo4j' else 'sql'
                 target = dict(mapping_modes=[mode], execution_kinds=['qa'], mapping_requirement='required')
-                local = dict(source, target=target, workspace_ref={'purpose':'business'})
+                local = dict(source, target=source.get('target', target), workspace_ref={'purpose':source.get('purpose','business')})
                 frozen,mapping = mcp_cases.freeze(store,owner,body.model_copy(update={'workspace_id':''}),local,base,packages,token,raw)
                 frozen.pop('workspace_ref')
                 frozen['independent_mapping'] = True
-                if source.get('provider') == 'neo4j':
+                if source.get('provider') == 'neo4j' and not source.get('direct_runtime'):
                     source_config.require_scope(frozen)
                 frozen,tables = sources.freeze(owner,frozen)
                 preview = {}
@@ -813,7 +853,7 @@ def create_app(config=None,transport=None):
                     graph_import_rows(frozen, base['ontology_id'], tables, mapping, preview)
                 return public(store.save(owner,prep['id'],dict(status='ready', intent=intent, base=base,
                     package_ref=base, source=frozen, mapping=mapping, preview=preview, changed=False,
-                    execution_kind='qa', relation_validation=validate_relations(raw)), prep['revision']))
+                    execution_kind=body.execution_kind, relation_validation=validate_relations(raw)), prep['revision']))
             if body.execution_kind != 'qa' or body.mapping_id or body.draft_id or body.draft_revision is not None:
                 raise Failure('capability_missing','当前来源不支持此执行上下文',422)
             graph_import=source.get('provider')=='neo4j' and source.get('import_data')

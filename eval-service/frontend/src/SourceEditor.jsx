@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { DatasetSettings } from './DatasetSettings.jsx';
 import { api, randomId } from './api.js';
-import { GRAPH_SCOPE_DEFAULTS, emptySource, packageReference, sourceFromRecord, sourcePayload } from './domain.js';
+import { GRAPH_SCOPE_DEFAULTS, emptySource, packageReference, sourceFromRecord, sourcePayload,
+  connectionTypes, directProviders, evaluationUse, providerName, workspaceSelection } from './domain.js';
 import { Alert, Badge, Breadcrumb, Button, Confirm, Field, Heading, Icon, useAction } from './ui.jsx';
 
 export function GraphScopeStatus({ check }) {
@@ -213,60 +214,53 @@ function ScopeNote({ connection, graph = false }) {
   );
 }
 
-function useSourceOptions(query) {
+function useWorkspaceConnections(enabled) {
   const [result, setResult] = useState({});
+  const [revision, reload] = useState(0);
   useEffect(() => {
-    if (query === null) return;
+    if (!enabled) return;
     let active = true;
-    api(`/workspace-source-options${query}`).then(
-      ({items}) => { if (active) setResult({query, items}); },
-      (error) => { if (active) setResult({query, error: error.message}); },
+    setResult({});
+    api('/workspace-connections').then(
+      (response) => { if (active) setResult(response); },
+      (error) => { if (active) setResult({ error: error.message }); },
     );
     return () => { active = false; };
-  }, [query]);
-  return result.query === query ? result : {};
+  }, [enabled, revision]);
+  return { ...result, refresh: () => reload((previous) => previous + 1) };
 }
 
-function WorkspaceSource({value = {}, change}) {
-  const {workspace_id = '', ontology_id = '', target_ref = ''} = value;
-  const query = `?workspace_id=${encodeURIComponent(workspace_id)}`;
-  const spaces = useSourceOptions('');
-  const packages = useSourceOptions(workspace_id ? query : null);
-  const targets = useSourceOptions(ontology_id ? `${query}&ontology_id=${encodeURIComponent(ontology_id)}` : null);
-  const target = targets.items?.find(item => item.target_ref === target_ref);
-  const error = spaces.error || packages.error || targets.error;
-  return <>
-    <Field label="来源工作空间 *">
-      <select value={workspace_id} onChange={event => change({workspace_id: event.target.value})}>
-        <option value="">选择有权限的工作空间</option>
-        {spaces.items?.map(space => <option key={space.id} value={space.id}>{space.name}</option>)}
+function WorkspaceSource({selected, changed, change, targets}) {
+  const [space, setSpace] = useState(''), [filter, setFilter] = useState(''), [query, setQuery] = useState('');
+  const items = targets.items || [];
+  const spaces = new Map(items.map((item) => [item.workspace_id, item.workspace_name]));
+  const rows = items.filter((item) => (!space || item.workspace_id === space) && (!filter || item.provider_id === filter)
+    && [item.connection_name, item.workspace_name, providerName(item.provider_id)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  return <div className="workspace-connection">
+    <div className="mapping-filters">
+      <select aria-label="筛选工作空间" value={space} onChange={(event) => setSpace(event.target.value)}>
+        <option value="">全部工作空间</option>{[...spaces].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
       </select>
-    </Field>
-    <Field label="已安装知识包 *">
-      <select value={ontology_id} disabled={!workspace_id} onChange={event => change({workspace_id, ontology_id: event.target.value})}>
-        <option value="">选择知识包</option>
-        {packages.items?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      <select aria-label="筛选连接类型" value={filter} onChange={(event) => setFilter(event.target.value)}>
+        <option value="">全部类型</option>{Object.entries(connectionTypes).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
       </select>
-    </Field>
-    <Field label="生效用途 *">
-      <select value={target_ref} disabled={!ontology_id} onChange={event => {
-        const selected = targets.items?.find(item => item.target_ref === event.target.value);
-        change({workspace_id, ontology_id, ...(selected && {purpose: selected.purpose,
-          target_ref: selected.target_ref, source_revision: selected.source_revision})});
-      }}>
-        <option value="">选择当前生效的数据源</option>
-        {targets.items?.map(item => <option key={item.target_ref} value={item.target_ref}>
-          {item.purpose === 'search' ? '知识检索数据源 · MCP' : '业务数据源 · QA'} / {item.provider_id}
-        </option>)}
-      </select>
-    </Field>
-    {error && <Alert tone="red">{error}</Alert>}
-    {targets.items && !targets.items.length && <Alert tone="amber">没有可引用的连接，请先在知识包工作台保存配置。</Alert>}
-    {targets.items?.length > 0 && target_ref && !target && <Alert tone="amber">来源已有变更，请重新选择。</Alert>}
-    {target && <Alert title={`${target.scope_label} · r${target.source_revision}`}>
-      仅保存引用，不复制连接配置。{target.mapping_modes.join(' / ') || '原生问答无需映射'}。
-    </Alert>}
-  </>;
+      <input type="search" placeholder="搜索工作空间或连接" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <Button onClick={targets.refresh}>刷新</Button>
+    </div>
+    {targets.error && <Alert tone="red">{targets.error}</Alert>}
+    {targets.incomplete && <Alert tone="amber">部分工作空间读取失败，请刷新后重试。</Alert>}
+    {changed && <Alert tone="amber">原连接已变更或不可用，请重新选择。</Alert>}
+    {!targets.items && !targets.error && <p role="status">正在读取授权连接…</p>}
+    {targets.items && !rows.length && <p>{items.length ? '没有匹配的连接' : '暂无可引用连接，请先在消费工作空间中配置数据源。'}</p>}
+    {!!rows.length && <div className="table-scroll"><table className="plain-table"><thead><tr>
+      <th>工作空间</th><th>连接名称</th><th>数据源类型</th><th>支持的评测</th><th>选择</th>
+    </tr></thead><tbody>{rows.map((item, index) => <tr key={`${item.workspace_id}:${item.ontology_id}:${item.target_ref}`}>
+      {rows[index - 1]?.workspace_id !== item.workspace_id && <td rowSpan={rows.filter((row) => row.workspace_id === item.workspace_id).length}>{item.workspace_name}</td>}
+      <td>{item.connection_name}</td><td>{providerName(item.provider_id)}</td><td>{evaluationUse(item.purpose)}</td>
+      <td><input type="radio" name="workspace-connection" aria-label={`选择 ${item.workspace_name} ${item.connection_name}`} checked={selected === item} onChange={() => change(item)} /></td>
+    </tr>)}</tbody></table></div>}
+    {selected && <p>已选：{selected.workspace_name} · {selected.connection_name} · {providerName(selected.provider_id)}</p>}
+  </div>;
 }
 
 export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, parentLabel = '数据源' }) {
@@ -298,7 +292,27 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
       testController.current?.abort();
     };
   }, []);
-  const graph = form.provider === 'neo4j';
+  const [schemas, setSchemas] = useState([]), [schemaError, setSchemaError] = useState('');
+  useEffect(() => {
+    let active = true;
+    api('/connection-schemas').then(({items}) => { if (active) setSchemas(items); },
+      (reason) => { if (active) setSchemaError(reason.message); });
+    return () => { active = false; };
+  }, []);
+  const schema = schemas.find((item) => item.name === form.provider);
+  const dynamic = form.purpose === 'search' || !['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(form.provider);
+  const graph = form.provider === 'neo4j' && !dynamic;
+  const suggested = useRef('');
+  const ref = form.workspace_ref || {};
+  const targets = useWorkspaceConnections(form.mode === 'workspace');
+  const selected = targets.items?.find((item) => item.workspace_id === ref.workspace_id && item.ontology_id === ref.ontology_id
+    && item.purpose === ref.purpose && item.target_ref === ref.target_ref && item.source_revision === ref.source_revision);
+  const selection = selected && workspaceSelection(ref, [selected], '');
+  function chooseWorkspace(item) {
+    const name = `${item.workspace_name} · ${item.connection_name}`.slice(0, 64);
+    change({workspace_ref: workspaceSelection(item, [item], ''), ...(!form.name || form.name === suggested.current ? { name } : {})});
+    suggested.current = name;
+  }
   function change(patch) {
     testController.current?.abort();
     revision.current += 1;
@@ -312,13 +326,14 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
   function connection(key, value) {
     change({ connection: { ...form.connection, [key]: value } });
   }
-  function provider(value) {
+  function provider(value, purpose = value === 'postgres' ? 'search' : 'business') {
     change(
       {
-        provider: value,
+        mode: 'connection', provider: value, purpose, configured_secrets: [],
         import_data: false,
         secret_configured: false,
-        connection: { ...form.connection, token: '', password: '' },
+        connection: purpose === 'business' && ['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(value)
+          ? emptySource().connection : {},
       },
     );
   }
@@ -338,6 +353,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
     try {
       const result = await api('/data-source-tests', {
         provider: form.provider,
+        purpose: form.purpose || 'business',
         connection: sourcePayload(form).connection,
         data_source_id: form.id || '',
       }, 'POST', true, 'json', undefined, { signal: controller.signal });
@@ -407,7 +423,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
     testController.current?.abort();
     const result = await api(
       form.id ? `/data-sources/${form.id}` : '/data-sources',
-      sourcePayload(form),
+      sourcePayload(form.mode === 'workspace' ? { ...form, workspace_ref: selection } : form),
       form.id ? 'PUT' : 'POST',
     );
     const saved = await api(`/data-sources/${result.id}`);
@@ -461,10 +477,10 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
         <MappingConflicts details={details} />
         <div className="segmented modes">
           {[
-            ['none', 'box', '不使用数据源'],
-            ['dataset', 'upload', '上传数据'],
-            ['connection', 'link', '外部连接'],
-            ['workspace', 'link', '引用工作空间数据源'],
+            ['connection', 'link', '独立连接'],
+            ['workspace', 'box', '工作空间连接'],
+            ['dataset', 'upload', '上传文件'],
+            ...(record?.mode === 'none' ? [['none', 'box', '不使用数据源']] : []),
           ].map(([mode, name, title]) => (
             <button
               key={mode}
@@ -472,7 +488,11 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
               aria-pressed={form.mode === mode}
               className={form.mode === mode ? 'selected' : ''}
               disabled={uploadLock.current}
-              onClick={() => change({ mode, ...(mode === 'workspace' && {import_data: false}) })}
+              onClick={() => {
+                if (mode === form.mode) return;
+                if (mode === 'connection' && !directProviders.includes(form.provider)) provider('nl2sql_http');
+                else change({ mode });
+              }}
             >
               <Icon name={name} />
               {title}
@@ -481,20 +501,16 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
         </div>
         {form.mode === 'dataset' && <DatasetSettings compact />}
         <div className="form-grid">
-          <Field label="配置名称 *">
-            <input maxLength={128} value={form.name} onChange={(e) => change({ name: e.target.value })} />
+          <Field label="数据源名称 *">
+            <input maxLength={64} value={form.name} onChange={(event) => { suggested.current = ''; change({ name: event.target.value }); }} />
           </Field>
-          {form.mode === 'workspace' && <WorkspaceSource value={form.workspace_ref}
-            change={workspace_ref => change({workspace_ref})} />}
-          {form.mode === 'connection' && (
-            <Field label="Provider *">
-              <select value={form.provider} onChange={(e) => provider(e.target.value)}>
-                <option value="nl2sql_http">NL2SQL HTTP</option>
-                <option value="nl2sql_template">NL2SQL Template</option>
-                <option value="neo4j">Neo4j</option>
-              </select>
-            </Field>
-          )}
+          {form.mode === 'connection' && <Field label="数据源类型 *">
+            <select value={form.provider} onChange={(event) => provider(event.target.value)}>
+              {directProviders.map((key) => <option key={key} value={key}>{providerName(key)}</option>)}
+            </select>
+          </Field>}
+          {form.mode === 'workspace' && <WorkspaceSource selected={selected} targets={targets}
+            changed={Boolean(ref.target_ref && targets.items && !selected)} change={chooseWorkspace} />}
         </div>
         {form.mode === 'none' && (
           <Alert title="仅使用知识包作答">验证结构与语义，不查询数据，也不生成数据映射。</Alert>
@@ -502,7 +518,24 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
         {form.mode === 'connection' && (
           <>
             <div className="form-grid">
-              {graph ? (
+              {schema?.purposes.length > 1 && <Field label="评测方式">
+                <select value={form.purpose || 'business'} onChange={(event) => provider(form.provider, event.target.value)}>
+                  {schema.purposes.map((purpose) => <option key={purpose} value={purpose}>{evaluationUse(purpose)}</option>)}
+                </select>
+              </Field>}
+              {dynamic ? !schema ? <Alert tone={schemaError ? 'red' : 'amber'}>{schemaError || '正在读取连接参数…'}</Alert> : schema.fields.map((field) => {
+                const value = form.connection[field.name] ?? field.default ?? '';
+                return <Field key={field.name} label={`${field.label}${field.required ? ' *' : ''}`}>
+                  {field.type === 'bool' ? <input type="checkbox" checked={Boolean(value)} onChange={(event) => connection(field.name, event.target.checked)} />
+                    : field.options ? <select value={value} onChange={(event) => connection(field.name, event.target.value)}>
+                      {field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                    </select> : <input autoComplete="off" name={field.name} value={value}
+                      type={field.secret ? 'password' : ['int', 'float'].includes(field.type) ? 'number' : 'text'}
+                      min={field.min} max={field.max} step={field.step}
+                      placeholder={form.configured_secrets?.includes(field.name) ? '已配置；留空沿用' : field.placeholder}
+                      onChange={(event) => connection(field.name, event.target.value && event.target.type === 'number' ? Number(event.target.value) : event.target.value)} />}
+                </Field>;
+              }) : graph ? (
                 <>
                   {configField('uri', 'Neo4j URL *', {
                     input: { placeholder: 'bolt://service.example.net:7687' },
@@ -531,10 +564,13 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
                 </>
               )}
             </div>
-            {!graph && <ScopeNote connection={form.connection} />}
+            {!graph && !dynamic && <ScopeNote connection={form.connection} />}
             {graph ? (
               <>
                 <ScopeNote connection={form.connection} graph />
+                <Button icon="link" busy={testing} disabled={busy} onClick={testConnection}>测试连接</Button>
+                {testError && <Alert tone="red">{testError}</Alert>}
+                {testResult && <Alert tone="green">{testResult.message}</Alert>}
                 <div className="section-title">
                   <h3>评测前导入图数据</h3>
                 </div>
@@ -591,7 +627,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
                 </div>
                 {testError && <Alert tone="red" title="连接测试失败">{testError}</Alert>}
                 {testResult && <Alert tone="green">{testResult.message}</Alert>}
-                <p className="help-text">测试当前连接的连通性。评测沿用所选知识包中的对象、表与字段映射。</p>
+                <p className="help-text">连接测试仅检查服务是否可访问，不会选用 Mapping。</p>
               </>
             )}
           </>
@@ -715,7 +751,7 @@ export function SourceEditor({ record, packageRef, onSaved, onClose, onDirty, pa
             <Button
               variant="primary"
               busy={busy}
-              disabled={uploads.some((u) => u.state === 'uploading')}
+              disabled={uploads.some((u) => u.state === 'uploading') || (form.mode === 'workspace' && !selection)}
               onClick={() => act(() => save())}
             >
               保存并继续

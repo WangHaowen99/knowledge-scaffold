@@ -141,6 +141,45 @@ def test_mapping_definition_rejects_guessed_keys_and_tracks_relationships():
     assert parse(doc + relation) != parse(doc + relation.replace('code', 'name'))
 
 
+def test_mapping_family_numbers_and_conflicts(store):
+    from hub.mappings import Publication, checksum, register_mapping, differences
+    from hub.mapping_definition import definitions
+    doc = '# 字段\n| key | 主键 |\n| --- | --- |\n| field_demo | 是 |\n'
+    base = publish(store, archive(changes={'objects/object_demo.md': doc}))
+    definition = checksum(definitions({'objects/object_demo.md': doc.encode()}))
+    actor = Identity('synthetic-owner', 'evaluation')
+    value = mapping()
+    value['objects']['object_demo']['policy'] = dict(read_only=True)
+    evidence = dict(check_id='demo', state='passed', checked_at=time.time(), revision=1,
+                    data_source_id='demo', source_revision=1, content_digest=checksum(value), effective_digest=checksum(value),
+                    object_digest=definition, objects=1, passed=1, target_ref='synthetic', adapter_revision='demo_1')
+
+    def submit(request_id, family_id, name):
+        body = Publication(request_id=request_id, family_id=family_id, family_name=name,
+                           base_release_id=base['release_id'], base_digest=base['package_digest'],
+                           mode='sql', object_digest=definition, mapping=value, evidence=evidence)
+        return register_mapping(store, actor, 'ontology_demo', body)
+
+    first = submit('first', 'one', 'First')
+    assert submit('first', 'one', 'First') == first
+    second = submit('second', 'two', 'Second')
+    assert first['version_label'] == second['version_label'] == 'V1.0'
+    assert submit('third', 'one', 'First')['version_label'] == 'V1.1'
+    with pytest.raises(PackageError):
+        submit('duplicate', 'three', ' first ')
+    with pytest.raises(PackageError):
+        differences(first, second)
+    from hub.mappings import FamilyDetails, rename_family, mapping_record
+    details = FamilyDetails(name='Renamed', description='Updated', previous_name='First', previous_description='')
+    rename_family(store, actor, 'ontology_demo', 'one', details)
+    rename_family(store, actor, 'ontology_demo', 'one', details)
+    renamed = mapping_record(store, actor, 'ontology_demo', first['mapping_id'])
+    assert renamed['family_name'] == 'Renamed' and renamed['content_digest'] == first['content_digest']
+    assert submit('fourth', 'one', 'Renamed')['version_label'] == 'V1.2'
+    with pytest.raises(PackageError):
+        rename_family(store, actor, 'ontology_demo', 'one', details.model_copy(update={'name': 'Second'}))
+
+
 def test_mapping_publication_keeps_original_release_and_requires_matching_evidence(store, monkeypatch):
     from hub.mappings import Publication, StatusEvent, change_status, checksum, mapping_record, register_mapping
     from hub.mapping_definition import definitions

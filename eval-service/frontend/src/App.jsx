@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { api, allPages, TOKEN, SESSION, clearLogin, loginSession, saveLogin, tokenSubject } from './api.js';
 import { receiveHandoff } from './handoff.js';
 import { createFeedbackPoll } from './feedbackPoll.js';
-import { ACTIVE, parseRoute, runDeletionMessage, sourceSummary, taskRows } from './domain.js';
+import { ACTIVE, parseRoute, runDeletionMessage, providerName, taskRows } from './domain.js';
 import { Alert, Badge, Breadcrumb, Button, Confirm, Empty, Heading, Icon, Segmented, Skeleton, useAction } from './ui.jsx';
 import { TaskCenter } from './TaskCenter.jsx';
 import { Wizard } from './Wizard.jsx';
@@ -10,7 +10,7 @@ import { RunDetail } from './RunDetail.jsx';
 import { CaseEditor } from './CaseEditor.jsx';
 import { SolverCaseEditor } from './SolverCaseEditor.jsx';
 import { SourceEditor } from './SourceEditor.jsx';
-import { MappingEditor } from './MappingEditor.jsx';
+import { MappingLibrary } from './MappingLibrary.jsx';
 import { DatasetSettings } from './DatasetSettings.jsx';
 import { JudgeSettings } from './JudgeSettings.jsx';
 import { UserMenu } from './UserMenu.jsx';
@@ -27,7 +27,7 @@ export default function App() {
       location.hash
         ? parseRoute(location.hash)
         : new URLSearchParams(location.search).get('release_id')
-          ? { page: 'new', from: '' }
+          ? { page: 'new', from: '', launch: location.search }
           : parseRoute(''),
     ),
     [session, setSession] = useState(null),
@@ -178,6 +178,12 @@ export default function App() {
     setRoute(parseRoute(hash));
   }
   useEffect(() => {
+    if (route.page === 'mappings' && location.hash.split('?')[0] === '#/packages') {
+      routeRef.current = location.hash.replace('#/packages', '#/mappings');
+      history.replaceState(history.state, '', routeRef.current);
+    }
+  }, [route]);
+  useEffect(() => {
     const change = () => {
       if (dirty.current) {
         const target = location.hash;
@@ -234,10 +240,16 @@ export default function App() {
       ['配置', [
         ['sets', '/eval-sets', 'set', '评测集'],
         ['sources', '/data-sources', 'db', '数据源'],
+        ['mappings', '/mappings', 'grid', 'Mapping 管理'],
         ['settings', '/settings', 'settings', '判分模型'],
       ]],
     ],
     crumbs = pageCrumbs(route);
+  if (!session && authLoading) return (
+    <main className="eval-start" role="status" aria-label="正在加载评测工作台">
+      <div><img src={brandIconUrl} alt="" />知识包评测</div>
+    </main>
+  );
   if (!session)
     return (
       <div className="login-page">
@@ -271,18 +283,14 @@ export default function App() {
             <br />
             登录过期后，请重新认证。
           </p>
-          {authLoading ? (
-            <Skeleton />
-          ) : (
-            <Login
+          <Login
               error={authError}
               returnToRun={route.page === 'run'}
               onLogin={async (data) => {
                 saveLogin(data);
                 await authenticate();
               }}
-            />
-          )}
+          />
         </section>
       </div>
     );
@@ -380,7 +388,8 @@ export default function App() {
         )}
         {route.page === 'new' && (
           <Wizard
-            key={`${session.subject}-${route.from || ''}-${route.release || ''}-${route.runType || ''}`}
+            key={`${session.subject}-${route.from || ''}-${route.release || ''}-${route.runType || ''}-${route.launch || ''}`}
+            launch={route.launch}
             sets={sets}
             solverSets={solverSets}
             sources={sources}
@@ -404,6 +413,8 @@ export default function App() {
             onChanged={refreshRuns}
           />
         )}
+        {route.page === 'mappings' && <MappingLibrary navigate={navigate}
+          registerDirty={(value) => { dirty.current = value; }} refreshSources={refreshDefinitions} />}
         {['sets', 'solverSets', 'sources'].includes(route.page) && (
           <Definitions
             key={route.page}
@@ -511,6 +522,7 @@ function pageCrumbs(route) {
   if (route.page === 'new') return [['评测任务', '/'], ['新建评测']];
   if (route.page === 'sets') return route.id ? editing('评测集', '/eval-sets') : [['评测集']];
   if (route.page === 'sources') return route.id ? editing('数据源', '/data-sources') : [['数据源']];
+  if (route.page === 'mappings') return [['Mapping 管理']];
   if (route.page === 'feedback')
     return route.package
       ? [['用户反馈', '/feedback'], ['知识包反馈']]
@@ -572,12 +584,15 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
     pageTitle = cases ? '评测集' : '数据源',
     editorLabel = cases ? label : '数据源配置';
   const [editing, setEditing] = useState(null),
-    [mappingSource, setMappingSource] = useState(null),
+    [spaces, setSpaces] = useState([]),
     [deleting, setDeleting] = useState(null),
     [search, setSearch] = useState(''),
     [loadError, setLoadError] = useState(''),
     [retry, setRetry] = useState(0);
   const dirtyRef = useRef(registerDirty);
+  useEffect(() => {
+    if (!cases) api('/workspace-source-options').then(({ items }) => setSpaces(items)).catch(() => setSpaces([]));
+  }, [cases]);
   dirtyRef.current = registerDirty;
   useEffect(() => {
     let live = true;
@@ -667,8 +682,6 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
   }
   return (
     <>
-      {mappingSource && <MappingEditor source={mappingSource} onClose={() => setMappingSource(null)}
-        onRun={(runId) => { setMappingSource(null); navigate(`/runs/${runId}`); }} />}
       <Heading
         title={pageTitle}
         actions={
@@ -717,9 +730,9 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
             <table className="plain-table">
               <thead>
                 <tr>
-                  <th>名称</th>
-                  <th>{cases ? '用例' : '类型与范围'}</th>
-                  <th>修订</th>
+                  <th>{cases ? '名称' : '数据源名称'}</th>
+                  <th>{cases ? '用例' : '数据源类型'}</th>
+                  <th>{cases ? '修订' : '数据源来源'}</th>
                   <th className="align-right">操作</th>
                 </tr>
               </thead>
@@ -730,17 +743,15 @@ function Definitions({ kind, id, items, counts, refresh, navigate, registerDirty
                       <b className="package-name">{item.name}</b>
                     </td>
                     <td className="muted-cell">
-                      {cases ? `${item.case_count ?? item.cases?.length ?? 0} 条用例` : sourceSummary(item)}
+                      {cases ? `${item.case_count ?? item.cases?.length ?? 0} 条用例` : item.mode === 'dataset' ? '数据文件' : providerName(item.provider)}
                     </td>
                     <td>
-                      <span className="version-tag">r{item.revision}</span>
+                      {cases ? <span className="version-tag">r{item.revision}</span> : item.mode === 'workspace'
+                        ? `工作空间连接 · ${spaces.find((space) => space.id === item.workspace_ref.workspace_id)?.name || '工作空间不可见'}`
+                        : item.mode === 'dataset' ? '上传文件' : '独立连接'}
                     </td>
                     <td className="align-right">
                       <div className="row-actions">
-                        {!cases && <Button onClick={(event) => {
-                          event.stopPropagation();
-                          setMappingSource(item);
-                        }}>管理映射</Button>}
                         <Button
                           onClick={(e) => {
                             e.stopPropagation();

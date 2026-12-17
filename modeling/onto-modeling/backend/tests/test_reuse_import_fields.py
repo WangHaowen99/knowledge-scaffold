@@ -28,7 +28,7 @@ def published(tmp_path, monkeypatch):
     pid = manager.create_project('workspace_demo', owner='operator_a')['id']
     root = manager.project_root(pid)
 
-    def publish(text=DOC, version='0.1.1', release='release_a', **overrides):
+    def publish(text=DOC, version='0.1.1', release='release_a', *, legacy_replay=False, **overrides):
         path = root / 'ontology' / REL
         path.write_text(text, encoding='utf-8')
         _git(root, 'add', 'ontology')
@@ -36,7 +36,7 @@ def published(tmp_path, monkeypatch):
         commit = _git(root, 'rev-parse', 'HEAD').strip()
         archive = tmp_path / (release + '.zip')
         ADAPTER.render(ReleaseSource(project_id=pid, commit=commit, tree=root, state_root=root,
-            meta={'id':'package_demo', 'name':'workspace_demo'}, version=version), archive)
+            meta={'id':'package_demo', 'name':'workspace_demo'}, version=version, legacy_replay=legacy_replay), archive)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         ref = {'ontology_id':'package_demo', 'release_id':release, 'version':version,
                'digest':'sha256:' + digest, 'source_project_id':pid}
@@ -49,11 +49,12 @@ def published(tmp_path, monkeypatch):
     return manager, pid, root, publish
 
 
-def test_restores_original_primary_key_from_release_not_latest_source(published):
+@pytest.mark.parametrize('legacy', [False, True])
+def test_restores_original_primary_key_from_release_not_latest_source(published, legacy):
     manager, _, root, publish = published
-    ref, files = publish()
+    ref, files = publish(legacy_replay=legacy)
     before = files[REL]
-    assert '# 字段' in before.decode() and '| 主键 |' not in before.decode()
+    assert '# 字段' in before.decode() and ('| 主键 |' in before.decode()) != legacy
     (root / 'ontology' / REL).write_text(DOC.replace('合成编号', '尚未发布的合成修改'), encoding='utf-8')
     restored = restore_objects(manager, ref, files, actor='operator_a')
     assert restored[REL].decode() == DOC
@@ -144,7 +145,7 @@ def test_unavailable_source_commit_is_reported(published, monkeypatch):
 
 def test_legacy_candidate_keeps_local_fields_and_adopts_updated_source(published):
     manager, _, _, publish = published
-    old_ref, old = publish()
+    old_ref, old = publish(legacy_replay=True)
     new_ref, new = publish(DOC.replace('合成编号', '合成编号新版'), '0.1.2', 'release_b')
     # The published renderer omits the empty relation section, so the table is last.
     local = {REL:old[REL].rstrip() + '\n| local_note | 备注 | string | 否 | 合成备注 | | |\n'.encode()}

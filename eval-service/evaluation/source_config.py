@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from .core import Failure, endpoint
 from .data_sources import identifier
+from .workspace_sources import SECRET_FIELDS
 
 SQL_KEYS = ('url', 'scene', 'evaluation_workspace_id', 'token')
 GRAPH_KEYS = ('uri', 'database', 'username', 'password', 'workspace_property', 'workspace_value', 'ontology_property')
@@ -109,6 +110,11 @@ class SourceConfig:
         value = {k: v for k, v in record.items() if k != 'connection'}
         if record.get('connection'):
             config = self.store.decrypt(record['connection'])
+            if record.get('direct_runtime'):
+                value['connection_view'] = {key: item for key, item in config.items() if key not in SECRET_FIELDS}
+                value['configured_secrets'] = [key for key in SECRET_FIELDS if config.get(key)]
+                value['inputs'] = []
+                return value
             secret = 'password' if record.get('provider') == 'neo4j' else 'token'
             allowed = GRAPH_KEYS if secret == 'password' else SQL_KEYS
             value['connection_view'] = {k: config[k] for k in allowed if k != secret and k in config}

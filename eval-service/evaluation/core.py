@@ -85,7 +85,7 @@ ENVIRONMENT = ('EVAL_AUTH_URL', 'EVAL_AUTH_ISSUER', 'EVAL_HUB_URL', 'EVAL_HUB_SE
                'EVAL_NOTIFY_FEEDBACK_RUNS', 'EVAL_FEEDBACK_RETENTION_DAYS', 'EVAL_FEEDBACK_WINDOW_DAYS',
                'EVAL_FEEDBACK_L1_MIN_USERS', 'EVAL_FEEDBACK_L1_MIN_DOWNVOTES', 'EVAL_FEEDBACK_SEAL_CLUSTERS',
                'EVAL_FEEDBACK_SEAL_IDLE_MINUTES', 'EVAL_MAX_CONCURRENT_TASKS', 'EVAL_MAX_QUEUED_TASKS',
-               'EVAL_MAX_CONCURRENT_CASES', 'EVAL_MAX_PREPARING_TASKS')
+               'EVAL_MAX_CONCURRENT_CASES', 'EVAL_MAX_PREPARING_TASKS', 'EVAL_MAX_DATA_SOURCES')
 
 
 @dataclass
@@ -126,6 +126,7 @@ class Config:
     max_queued_tasks: str = ''
     max_concurrent_cases: str = ''
     max_preparing_tasks: str = ''
+    max_data_sources: str = ''
 
     def number(self, field, default):
         """A positive integer setting; empty or invalid values fall back to the default."""
@@ -205,6 +206,8 @@ class Transport:
                             raise Failure('context_changed', '评测上下文或目标已变化，已暂停下发', 409, 'cases')
                         if (response.status_code == 422 and method == 'POST' and workspace
                                 and re.fullmatch(r'/agentic/ontologies/[\w-]+/data-mapping/test', path)):
+                            if re.fullmatch(r'\s*\{\s*"code"\s*:\s*"trial_input_required"\s*\}\s*', text):
+                                raise Failure('trial_input_required', '请联系接口管理员为只读操作配置试查值', 422)
                             problems = projection_problems(text, kwargs.get('json'))
                             if problems:
                                 raise Failure('schema_mismatch', '目标资源或字段缺失', 422, details=problems)

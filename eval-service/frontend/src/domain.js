@@ -27,7 +27,7 @@ export const VERDICTS = {
 };
 export const PHASES = [
   ['preparing', '初始化', '校验配置与工作空间'],
-  ['package_fetch', '知识包导入', '固定本轮 Hub 版本'],
+  ['package_fetch', '知识包导入', '固定本轮知识包版本'],
   ['data_import', '数据源准备', '导入数据与连接检查'],
   ['cases', '问答与判分', '逐条执行并保存结果'],
 ];
@@ -262,6 +262,19 @@ export function feedbackStatus(run) {
   if (!run.artifacts) return { label: '生成报告中', tone: 'blue' };
   return optimizationState(run) || { label: '已生成', tone: 'green' };
 }
+export function mappingVerificationRuns(runs, version, source) {
+  return runs.filter((run) => {
+    const inputs = run.summary?.inputs;
+    const snapshot = run.mapping_snapshot;
+    return run.status === 'completed' && run.summary?.strict_pass_rate === 1 &&
+      (version.family_id ? snapshot?.family_id === version.family_id :
+        inputs?.data_source_id === source.id && inputs.data_source_revision === source.revision) &&
+      run.package_ref?.release_id === version.base_release_id &&
+      (snapshot?.mapping_id === version.mapping_id || (snapshot?.draft_id && snapshot.effective_digest &&
+        snapshot.effective_digest === (version.effective_digest || version.content_digest)));
+  });
+}
+
 export function runStartTime(run) {
   const seconds = run?.started_at || run?.created_at;
   if (!seconds) return null;
@@ -348,6 +361,40 @@ export function duration(run) {
     seconds = Math.round(end - start - minutes * 60);
   return minutes ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;
 }
+export function publicationLabel(version) {
+  if (version.status === 'withdrawn') return '已撤回';
+  return version.status === 'verified' ? '已发布 · 评测已验证' : '已发布';
+}
+
+export function trialDeadline(trial) {
+  return trial?.state === 'passed' && Number.isFinite(trial.checked_at) ? trial.checked_at * 1000 + 600000 : 0;
+}
+
+export function draftProgress(trial, now = Date.now()) {
+  if (trial?.state === 'passed' && trialDeadline(trial) > now) return { label: '待发布', tone: 'blue' };
+  if (trial?.state === 'pending' && !trial.check_id) return { label: '待试查', tone: 'amber' };
+  if (['pending', 'checking'].includes(trial?.state)) return { label: '试查中', tone: 'blue', polling: true };
+  if (trial?.state === 'failed') return { label: '试查失败', tone: 'red' };
+  if (trial?.state === 'cancelled') return { label: '试查已取消', tone: 'neutral' };
+  return { label: '需重新试查', tone: 'amber' };
+}
+
+export function unchangedCopy(draft, version, source) {
+  return !!version && draft.revision === 1 && draft.parent_mapping_id === version.mapping_id &&
+    draft.package_ref.release_id === version.base_release_id && draft.data_source_revision === source?.revision &&
+    !!draft.effective_digest && draft.effective_digest === version.effective_digest &&
+    draft.checks?.trial?.state === 'pending' && !draft.checks.trial.check_id;
+}
+
+export function mappingReleaseRow(family, versions, drafts, release) {
+  const latest = versions.find((row) => row.family_id === family.id && row.status !== 'withdrawn' &&
+    (!release || row.base_release_id === release));
+  const pending = drafts.filter((row) => row.family_id === family.id &&
+    (!release || row.package_ref.release_id === release));
+  if (release && !latest && !pending.length) return null;
+  return { family, latest, pending, releaseId: release || latest?.base_release_id || pending[0]?.package_ref.release_id || family.package_ref.release_id };
+}
+
 export function parseRoute(hash = '') {
   const [path, search = ''] = hash.replace(/^#/, '').split('?');
   const match = /^\/runs\/([a-zA-Z0-9_-]+)$/.exec(path);
@@ -356,11 +403,14 @@ export function parseRoute(hash = '') {
     const query = new URLSearchParams(search),
       release = query.get('release_id');
     // A release with "from": re-evaluate that run's settings on another version of its package.
-    return { page: 'new', from: query.get('from') || '', ...(release ? { release } : {}), ...(query.get('run_type') === 'solver' ? { runType: 'solver' } : {}) };
+    return { page: 'new', from: query.get('from') || '', ...(release ? { release } : {}),
+      ...(query.has('ontology_id') && !query.has('from') ? { launch: search } : {}),
+      ...(query.get('run_type') === 'solver' ? { runType: 'solver' } : {}) };
   }
   if (path === '/eval-sets') return { page: 'sets' };
   if (path === '/solver-sets') return { page: 'solverSets' };
   if (path === '/data-sources') return { page: 'sources' };
+  if (path === '/mappings' || path === '/packages') return { page: 'mappings' };
   const definition = /^\/(eval-sets|solver-sets|data-sources)\/([a-zA-Z0-9_-]+)$/.exec(path);
   if (definition)
     return {
@@ -557,11 +607,34 @@ export function evidenceText(value) {
       .join('，');
   return String(value);
 }
+
+export const connectionTypes = {
+  nl2sql_http: 'NL2SQL HTTP', nl2sql_template: 'NL2SQL Template', neo4j: 'Neo4J 图查询',
+  api_gateway: '第三方数据 API Gateway', postgres: 'PostgreSQL 查询', hugegraph: 'HugeGraph 图查询', mindsdb: 'MindsDB', dataagent: 'DataAgent',
+};
+export const directProviders = Object.keys(connectionTypes);
+export const providerName = (key) => Object.hasOwn(connectionTypes, key) ? connectionTypes[key] : key;
+export const evaluationUse = (purpose) => purpose === 'search' ? '知识检索 · 工具评测（MCP）' : '业务数据 · 问答评测';
+export function workspaceSelection(ref, targets, filter) {
+  if (targets?.length !== 1 || !ref.workspace_id || !ref.ontology_id) return null;
+  const [target] = targets;
+  if ((ref.target_ref && target.target_ref !== ref.target_ref) || (filter && filter !== target.provider_id)) return null;
+  return { workspace_id: ref.workspace_id, ontology_id: ref.ontology_id, purpose: target.purpose,
+    target_ref: target.target_ref, source_revision: target.source_revision };
+}
+export function columnDetails(type, comment) {
+  return [type, comment].map((value) => value?.trim()).filter((value) => value && value !== '—').join(' · ');
+}
+
+export function availableColumns(columns, fields) {
+  const used = new Set(Object.values(fields || {}).map((field) => field.source_column || field.source));
+  return columns.filter((column) => !used.has(column));
+}
 export function sourceSummary(source) {
-  if (source?.mode === 'workspace') return `工作空间引用 · ${source.provider} · ${source.workspace_ref.purpose === 'search' ? 'MCP' : 'QA'} · r${source.workspace_ref.source_revision}`;
+  if (source?.mode === 'workspace') return `${providerName(source.provider)}（使用工作空间连接） · ${evaluationUse(source.workspace_ref.purpose)}`;
   if (!source || source.mode === 'none') return '仅验证知识包结构与语义，不查询数据';
   if (source.mode === 'dataset') return `上传数据 · ${source.input_ids?.length || 0} 个文件`;
-  return `${source.provider === 'neo4j' ? 'Neo4j 图库' : 'NL2SQL 外部连接'}${source.import_data ? ' · 评测前导入图数据' : ' · 查询已有数据'}`;
+  return `${providerName(source.provider)}（直接连接）${source.import_data ? ' · 评测前导入图数据' : ' · 查询已有数据'}`;
 }
 // 上传的数据和 Neo4j 图导入都在选择数据源时校验映射。
 export const requiresSourcePreview = (source) =>
@@ -574,9 +647,9 @@ export const GRAPH_SCOPE_DEFAULTS = { workspace_property: 'd2o_workspace_id', on
 const SCOPE_VALUE = /^[a-z][a-z0-9_-]{0,63}$/;
 const SCOPE_IDENTIFIER = /^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,63}$/;
 const SCOPE_VALUE_RULE = '须以小写字母开头，最多 64 个小写字母、数字、连字符或下划线';
-export const needsScope = (source) => source?.mode === 'connection';
+export const needsScope = (source) => source?.mode === 'connection' && !source.direct_runtime;
 export const requiresLocalMapping = (source, solver) =>
-  !solver && source?.mode === 'connection' && !(source.provider === 'neo4j' && source.import_data);
+  !solver && source?.mode === 'connection' && (!source.target || source.target.mapping_requirement === 'required') && !(source.provider === 'neo4j' && source.import_data);
 export function scopeOf(source) {
   const view = source?.connection_view || {};
   if (source?.provider === 'neo4j') {
@@ -636,11 +709,15 @@ export function sourceFromRecord(record) {
   return {
     ...emptySource(),
     ...record,
-    connection: { ...emptySource().connection, ...record.connection_view },
+    connection: record.direct_runtime ? { ...record.connection_view } : { ...emptySource().connection, ...record.connection_view },
     inputs: record.inputs || [],
   };
 }
 export function sourcePayload(form) {
+  if (form.mode === 'connection' && (form.purpose === 'search' || !['neo4j', 'nl2sql_http', 'nl2sql_template'].includes(form.provider))) {
+    return {name: form.name.trim(), mode: form.mode, provider: form.provider, purpose: form.purpose || 'business',
+      connection: form.connection, ...(form.id ? {revision: form.revision} : {})};
+  }
   if (form.mode === 'workspace') {
     if (!form.workspace_ref?.target_ref) throw new Error('请选择已保存的工作空间数据源');
     return {name: form.name.trim(), mode: form.mode, workspace_ref: form.workspace_ref,
@@ -679,4 +756,91 @@ export function packageReference(ref) {
     release_id: ref.release_id,
     package_digest: ref.package_digest || '',
   };
+}
+const diffAttributes = {
+  source: '数据源字段', source_column: '导入列', type: '类型', required: '必填', readable: '可读取',
+  operation_id: '接口操作', parameters: '参数', field: '字段', items_path: '结果路径', read_only: '只读',
+  resource: '目标资源', primary_key: '主键', provider_alias: '数据源别名',
+};
+
+export function mappingDiffRows({ before, after, kind }) {
+  if (kind === 'added') return [{ before: '不存在', after: '已添加' }];
+  if (kind === 'removed') return [{ before: '已存在', after: '已移除' }];
+  const rows = [];
+  const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  function compare(previous, current, label) {
+    if (previous === current) return;
+    if ((isRecord(previous) && (current == null || isRecord(current))) || (previous == null && isRecord(current))) {
+      const keys = new Set([...Object.keys(previous ?? {}), ...Object.keys(current ?? {})]);
+      if (keys.size) {
+        const known = Object.keys(diffAttributes).filter(key => keys.has(key));
+        const ordered = known.concat([...keys].filter(key => !Object.hasOwn(diffAttributes, key)).sort());
+        for (const key of ordered) {
+          const name = Object.hasOwn(diffAttributes, key) ? diffAttributes[key] : key;
+          compare(Object.hasOwn(previous ?? {}, key) ? previous[key] : undefined,
+            Object.hasOwn(current ?? {}, key) ? current[key] : undefined, label ? `${label} / ${name}` : name);
+        }
+        return;
+      }
+      if (isRecord(previous) && isRecord(current)) return;
+    }
+    if (Array.isArray(previous) && Array.isArray(current)) {
+      if (previous.some(isRecord) || current.some(isRecord)) {
+        for (let index = 0; index < Math.max(previous.length, current.length); index++) {
+          compare(previous[index], current[index], `${label} [${index + 1}]`);
+        }
+        return;
+      }
+      if (JSON.stringify(previous) === JSON.stringify(current)) return;
+    }
+    rows.push({ label, before: previous, after: current });
+  }
+  compare(before, after, '');
+  if (kind === 'field' && rows.length) {
+    if (before == null) rows[0].before = '未映射';
+    if (after == null) rows[0].after = '未映射';
+  }
+  return rows;
+}
+
+export function mappingColumns(draft) {
+  const overrides = new Map(draft.effective_edits.map((edit) => [JSON.stringify([edit.object, edit.field]), edit]));
+  return Object.fromEntries(Object.entries(draft.definitions).flatMap(([name, definition]) => {
+    const mapped = draft.mapping.objects[name];
+    if (!mapped) return [];
+    const fields = Object.entries(definition.fields).filter(([, field]) => field.stored).map(([key]) => {
+      const edit = overrides.get(JSON.stringify([name, key]));
+      const bound = mapped.fields[key];
+      return [key, edit?.op === 'exclude_field' ? null : edit?.column || bound?.source_column || bound?.source || ''];
+    });
+    return [[name, { resource: mapped.resource, fields: Object.fromEntries(fields) }]];
+  }));
+}
+
+export function validSourceField(value) {
+  return typeof value === 'string' && /^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,63}$/.test(value.trim());
+}
+export function mappingColumnEdits(draft, input) {
+  const original = mappingColumns(draft);
+  function sameKeys(expected, actual) {
+    if (!actual || typeof actual !== 'object' || Array.isArray(actual) ||
+      Object.keys(expected).length !== Object.keys(actual).length || Object.keys(expected).some((key) => !Object.hasOwn(actual, key)))
+      throw new Error('请保留所有对象、资源和知识包字段，仅修改对应列名。');
+  }
+  sameKeys(original, input);
+  const edits = [];
+  for (const [object, { resource, fields }] of Object.entries(original)) {
+    sameKeys(original[object], input[object]);
+    if (input[object].resource !== resource) throw new Error('请在字段映射中更换资源。');
+    sameKeys(fields, input[object].fields);
+    for (const [field, current] of Object.entries(fields)) {
+      const column = input[object].fields[field];
+      if (column === current) continue;
+      if (!validSourceField(column))
+        throw new Error(`${object}.${field}：数据源字段名限 1～64 个汉字、字母、数字或下划线，不能以数字开头。`);
+      const table = draft.graph_import ? draft.mapping.objects[object].sources[0].resource : resource;
+      edits.push({ op: 'set_column', object, field, table, column: column.trim() });
+    }
+  }
+  return edits;
 }

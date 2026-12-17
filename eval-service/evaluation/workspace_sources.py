@@ -6,9 +6,39 @@ from .core import Failure
 
 
 REFERENCE_KEYS = {'workspace_id', 'ontology_id', 'purpose', 'target_ref', 'source_revision'}
+DIRECT = {'postgres', 'api_gateway', 'dataagent', 'hugegraph', 'mindsdb'}
+SECRET_FIELDS = {'password', 'token'}
 TARGET_KEYS = {'purpose', 'target_ref', 'source_revision', 'provider_id', 'adapter_revision',
                'mapping_modes', 'mapping_requirement', 'execution_kinds', 'scope_label',
                'capabilities', 'discovery', 'trial'}
+
+
+def direct_request(consumer, token, provider, purpose, config, action, **kwargs):
+    try:
+        return consumer.call('POST', '/evaluation-connections', token, headers=consumer.traffic(),
+                             json=dict(provider=provider, purpose=purpose, config=config, action=action, **kwargs))
+    except Failure as error:
+        if (error.upstream_status or error.status) != 422:
+            raise
+        message = {'validate': '请检查连接参数和评测方式', 'test': '连接测试失败，请检查地址、凭据和网络',
+                   'schema': '无法读取数据源结构', 'trial': '只读试查失败，请检查字段和访问权限'}[action]
+        raise Failure('direct_' + action + '_failed', message, 422) from error
+
+
+def direct_config(store, provider, purpose, config, existing):
+    if (not isinstance(config, dict) or not config or len(config) > 64 or
+            any(type(value) not in (str, int, bool, float) or len(str(value)) > 4096 for value in config.values())):
+        raise Failure('connection_invalid', '连接参数格式错误', 422)
+    result = dict(config)
+    if existing and existing.get('provider') == provider and existing.get('connection'):
+        previous = store.decrypt(existing['connection'])
+        for key in SECRET_FIELDS:
+            if previous.get(key) and not result.get(key):
+                if (existing.get('purpose') != purpose or any(previous.get(field) != result.get(field)
+                        for field in ('url', 'uri', 'host', 'port', 'username', 'login'))):
+                    raise Failure('secret_required', '连接目标已变更，请重新填写凭据', 422)
+                result[key] = previous[key]
+    return result
 
 
 def adapter_revision(source):
@@ -37,6 +67,31 @@ def options(consumer, token, workspace_id='', ontology_id=''):
     path = f'/ontologies/{quote(identifier(ontology_id), safe="")}/evaluation-targets'
     response = consumer.call('GET', path, token, workspace_id)
     return [{key: item[key] for key in TARGET_KEYS if key in item} for item in response.get('items', [])]
+
+
+def connections(consumer, token):
+    items = []
+    incomplete = False
+    for space in options(consumer, token):
+        try:
+            packages = options(consumer, token, space['id'])
+        except Failure as error:
+            if error.status == 401:
+                raise
+            incomplete = True
+            continue
+        for package in packages:
+            try:
+                targets = options(consumer, token, space['id'], package['id'])
+            except Failure as error:
+                if error.status == 401:
+                    raise
+                incomplete = True
+                continue
+            for target in targets:
+                items.append(dict(workspace_id=space['id'], workspace_name=space['name'],
+                                  ontology_id=package['id'], connection_name=package['name'], **target))
+    return dict(items=items, incomplete=incomplete)
 
 
 def resolve(consumer, token, ref):

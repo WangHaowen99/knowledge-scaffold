@@ -1,5 +1,23 @@
 # Evaluation API
 
+## Mapping 草稿与试查
+
+`PATCH /mapping-families/{id}` 接受 `name`、`description`、`revision`。修改整组展示信息，不修改版本号、字段内容或历史运行快照；同名、并发修订冲突或发布进行中返回 409。已发布版本通过 Hub 独立目录信息展示新名称。
+
+`GET /mapping-families` 分页读取本人的 Mapping 目录。`POST /mapping-drafts` 新建时传 `family_name`、可选 `description`、稳定 `request_id`、`package_ref` 和 `schema_source`；同组新草稿传 `family_id`，从发布版续编可带 `parent_mapping_id`。`version_label` 是组内版本，不是知识包版本。`DELETE /mapping-families/{id}` 仅可清理没有草稿、没有进行中发布且历史版本均已撤回的目录，保留 Hub 审计。
+
+`GET /workspace-connections` 汇总可管理空间中已授权的连接，`incomplete` 表示部分来源读取失败。引用只提交 `workspace_ref` 五个标识字段。`GET /connection-schemas` 返回扩展直连表单。独立连接使用 `mode=connection`；PostgreSQL 使用 `purpose=search`，MindsDB、HugeGraph、Neo4j 支持区分 `business` 和 `search`，API 网关、DataAgent 使用业务方式。`POST /data-source-tests` 不保存配置。DataAgent 不接受 Mapping，MindsDB 业务原生问答可不选 Mapping。检索执行使用 `execution_kind=mcp`。
+
+`GET /mapping-drafts` 的摘要包含 `data_source_id` 和 `data_source_revision`。按知识包、正式版本、数据源及其修订定位可继续编辑的草稿。`revision` 用于并发校验，不是用户保存次数。保存字段或绑定后以服务端返回的新修订为准，旧试查不再有效。
+
+`PATCH /mapping-drafts/{id}` 的 `set_column` 允许在已选资源中指定候选列表外的合法字段名，保存时同步更新字段映射和来源列，不修改数据源。试查按最新可发现结构核对已保存的映射，不自动改绑。`checks.trial.code=schema_mismatch` 时通过 `problems` 返回最多 20 项 `object/field/table/column/kind`，保留手填值供修正或重试。发布仍核对试查通过时的结构、修订和内容摘要。
+
+`POST /mapping-drafts/{id}/checks` 提交 `revision`，隔离图导入还需 `confirm_isolated_graph: true`。返回 202 只表示已受理，轮询草稿的 `checks.trial` 读取结果；处于 `pending` 时可调用 `POST /mapping-drafts/{id}/checks/{check_id}/cancel`。新版页面不提交试查参数，评测服务不转发用户样本值。接口适配器从只读操作目录选取可满足的必填组；不能自动填充时报告 `trial_input_required`，不回显参数。校验通过后 10 分钟内可以发布；消费侧需针对实际目标重新试查并显式确认，不能复用评测回执。
+
+选择评测任务时，前端分页读取 `GET /runs?run_type=data&ontology_id=…`，核对正式版本、来源与修订、映射快照、状态和严格通过率。选择后调用 `POST /mappings/{mapping_id}/verify`，仍只提交 `run_id`。服务端复核执行回执与逐对象字段证据；证据不完整时返回 422 `evidence_mismatch`，不会因为页面列出了该任务就直接授予“已验证”。
+
+## 通用约定
+
 前缀 `/evaluation/api`。除 health、client-config、账号登录/刷新及受 scene 凭据保护的 NL2SQL 外，均要求 `Authorization: Bearer <access-token>`；`/internal/feedback-signals` 另须消费服务凭据。身份在线验证并按 issuer/subject 隔离；不接受建模项目归属或请求体 owner。
 
 上传数据存储设置：`GET /dataset-settings` 返回 `editable/configured/message`；仅管理员还可读取 `host/port/user/query_url/password_set/revision/source/query_auto`，始终不返回密码。`PUT /dataset-settings` 和 `POST /dataset-settings/test` 仅管理员可用，请求为 `host/port/user/password`，可选 `query_url` 留空时自动使用部署默认入口；密码留空仅在连接身份未变化时沿用。同一连接保存时保留原连接参数（包括 TLS）。保存加密配置并立即用于新任务，测试创建并清理合成临时数据库，不保存配置，不验证 Consumer 网络。查询入口须为 HTTP(S) 基础地址，不含账号、查询参数或片段；支持自定义网关路径。已有任务保留数据库目标；同一 MySQL 连接可使用更新的密码，且任务首次通过 Consumer 探测前可随恢复修正查询入口。配置缺失返回 `dataset_unconfigured` 或 `dataset_query_unconfigured`（409）；导入连接或写入失败返回 `dataset_import_failed`（503），查询入口探测失败返回 `dataset_query_unavailable`（任务中断原因），不回显驱动异常。
