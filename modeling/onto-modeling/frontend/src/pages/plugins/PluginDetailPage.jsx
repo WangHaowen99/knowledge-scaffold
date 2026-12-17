@@ -73,8 +73,9 @@ const disableToast = (d, res) => {
 export default function PluginDetailPage({ route }) {
   const { api, user } = useApp();
   const name = route.query.pack || '';
-  const { projectId, projects, ready } = usePluginProject(route);
+  const { projectId, projects, ready, invalidProject } = usePluginProject(route);
   const [d, setD] = useState(null);
+  const [loadedFor, setLoadedFor] = useState(null);
   const [failure, setFailure] = useState(null);
   const [pending, setPending] = useState(null);
   const [tab, setTab] = useState('ov');
@@ -86,31 +87,42 @@ export default function PluginDetailPage({ route }) {
   const menuRef = useRef(null);
   useOutside(menuRef, () => setMenuOpen(false), menuOpen);
   const seq = useRef(0);
+  const scope = `${name}:${projectId || 'global'}`;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
 
   const load = useCallback(async () => {
-    if (!name || !ready) return;
+    const target = `${name}:${projectId || 'global'}`;
+    if (!name || !ready || scopeRef.current !== target) return;
     const n = ++seq.current;
     try {
       const [detail, pp] = await Promise.all([
         api.pack(name, projectId ? { project_id: projectId } : undefined),
         projectId ? api.projectPacks(projectId).catch(() => null) : null,
       ]);
-      if (n !== seq.current) return;
+      if (n !== seq.current || scopeRef.current !== target) return;
       setD(detail);
+      setLoadedFor(target);
       setFailure(null);
       setPending(pp?.items?.find((p) => p.name === name)?.pending || null);
     } catch (e) {
-      if (n === seq.current) setFailure(e);
+      if (n === seq.current && scopeRef.current === target) { setD(null); setLoadedFor(target); setFailure(e); }
     }
   }, [api, name, projectId, ready]);
-  useEffect(() => { setD(null); setFailure(null); setTab('ov'); }, [name]);
+  useEffect(() => {
+    seq.current += 1;
+    setD(null); setFailure(null); setPending(null); setTab('ov');
+    setConfirmOff(false); setConfirmUntrust(false); setMenuOpen(false);
+  }, [name, projectId]);
   useEffect(() => { load(); }, [load]);
 
   const projectName = projects.find((p) => p.id === projectId)?.name;
   const actions = usePackActions({ projectId, projectName, onChanged: load });
+  const currentDetail = ready && loadedFor === scope ? d : null;
+  const currentFailure = loadedFor === scope ? failure : null;
 
   if (!name) return <NoPack title="没有指定插件" />;
-  if (failure?.code === 'pack_not_found') return <NoPack title="找不到这个插件">插件目录里没有「{name}」</NoPack>;
+  if (currentFailure?.code === 'pack_not_found') return <NoPack title="找不到这个插件">插件目录里没有「{name}」</NoPack>;
 
   const pickMenu = async (key) => {
     setMenuOpen(false);
@@ -156,11 +168,12 @@ export default function PluginDetailPage({ route }) {
   };
 
   let body;
-  if (!d) {
-    body = failure
-      ? <Note tone="red">插件详情没有读出来：{errorText(failure)} <Button size="xs" onClick={load}>重试</Button></Note>
+  if (!currentDetail) {
+    body = currentFailure
+      ? <Note tone="red">插件详情没有读出来：{errorText(currentFailure)} <Button size="xs" onClick={load}>重试</Button></Note>
       : <div className="row sm muted"><span className="spin" />正在读取插件详情…</div>;
   } else {
+    const d = currentDetail;
     const cat = PACK_CATEGORIES[d.category] || [d.category, 'puzzle'];
     const pub = publisherChip(d);
     const off = disableConfirm(d);
@@ -174,9 +187,12 @@ export default function PluginDetailPage({ route }) {
     const caption = flowCaption(d, kernel);
     body = (
       <>
+        {d.project_status === 'platform_installed' ? <Note className="mb12">该插件由平台统一安装与管理，不按项目启停。</Note>
+          : projectId ? <Note className="mb12">当前查看「{projectName}」的插件启用状态。<Button size="xs" onClick={() => navigate(pagePath('proj-settings', projectId), { section: 'plugins' })}>查看该项目插件</Button></Note>
+          : <Note tone={invalidProject ? 'amber' : 'gray'} className="mb12">{invalidProject ? '指定的项目不可用，请重新选择项目。' : '当前查看插件详情；从插件中心选择项目后才能管理该项目的启用状态。'}</Note>}
         <div className="crumb mb12">
-          <a onClick={() => navigate(pagePath('plugins'))} style={{ color: 'var(--ink3)', cursor: 'pointer' }}>插件中心</a><span className="sep">/</span>
-          <a onClick={() => navigate(pagePath('plugins'), { cat: d.category })} style={{ color: 'var(--ink3)', cursor: 'pointer' }}>{cat[0]}</a><span className="sep">/</span>
+          <a onClick={() => navigate(pagePath('plugins'), projectId ? { project: projectId } : undefined)} style={{ color: 'var(--ink3)', cursor: 'pointer' }}>插件中心</a><span className="sep">/</span>
+          <a onClick={() => navigate(pagePath('plugins'), projectId ? { cat: d.category, project: projectId } : { cat: d.category })} style={{ color: 'var(--ink3)', cursor: 'pointer' }}>{cat[0]}</a><span className="sep">/</span>
           <b>{d.label}</b>
         </div>
         <div className="card">
