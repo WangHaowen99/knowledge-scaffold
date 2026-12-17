@@ -158,6 +158,63 @@ def test_pinned_research_receipt_agrees_across_cli_flow_hints_and_runner(coverag
     assert_project_coverage_contract(manager, pid, root, complete=False)
 
 
+@pytest.mark.parametrize('complete', [False, True])
+@pytest.mark.parametrize('pinned', [False, True])
+def test_minimal_core_without_coverage_module_keeps_runtime_checks_usable(tmp_path, monkeypatch, complete, pinned):
+    from tests.pack_helpers import make_assets
+
+    monkeypatch.setattr(config, 'DATA_DIR', tmp_path / 'data')
+    assets = make_assets(tmp_path)
+    scripts = assets / 'workspace-toolkit/scripts'
+    if pinned:
+        original = (contracts._image_scripts() / 'research_review.py').read_text(encoding='utf-8')
+        version = contracts.default().load('research_review').CHECKER_VERSION - 1
+        text = re.sub(r'^CHECKER_VERSION = \d+$', f'CHECKER_VERSION = {version}', original, flags=re.MULTILINE)
+        (scripts / 'research_review.py').write_text(text, encoding='utf-8')
+    assert not (scripts / 'object_coverage.py').exists()
+    assert not (scripts / 'flow_state.py').exists()
+    manager = WorkspaceManager(tmp_path / 'data', assets)
+    pid = manager.create_project('minimal_core', owner='operator_a')['id']
+    root = manager.project_root(pid)
+    library = contracts.for_project(root)
+    coverage = library.load('object_coverage')
+    review = library.load('research_review')
+    assert coverage.research_review is review
+    assert library.load('flow_state').research_review is review
+    assert manager.packs.assembler.verify((root / '.claude').resolve()) == []
+    if pinned:
+        installed_review = root / '.claude/scripts/research_review.py'
+        assert installed_review.read_bytes() == (scripts / 'research_review.py').read_bytes()
+    (root / 'research/report.md').write_text(
+        '# 业务项清单\n\n| 业务项ID | 业务项名称 | 分类 |\n| --- | --- | --- |\n'
+        '| ITEM-01 | item_a | 对象 |\n| ITEM-02 | item_b | 对象 |\n', encoding='utf-8')
+    review.write_review(root, 'passed', review.file_revisions(root, ['research/report.md']), [], [])
+    if pinned:
+        assert contracts.default().load('research_review').review_status(root)['reason'] == 'checker_upgraded'
+    _object(root, 'item_a')
+    if complete:
+        _object(root, 'item_b')
+    _commit(root)
+    assert_project_coverage_contract(manager, pid, root, complete=complete)
+
+
+@pytest.mark.parametrize('name', ['object_coverage', 'research_review'])
+def test_invalid_coverage_contract_does_not_fall_back_to_image(coverage_project, monkeypatch, name):
+    from app.services.autobuild import runner as runner_module
+
+    manager, pid, root, _coverage = coverage_project
+    target = root / f'.claude/scripts/{name}.py'
+    target.write_text(target.read_text(encoding='utf-8') + '\n# Synthetic checksum mismatch.\n', encoding='utf-8')
+    monkeypatch.setattr(contracts, '_LIBRARIES', {})
+    monkeypatch.setattr(runner_module, '_ws', lambda: manager)
+    with pytest.raises(ImportError, match='与装配清单不一致'):
+        model.load_for(root)
+    with pytest.raises(ImportError, match='与装配清单不一致'):
+        injection.object_coverage_hint(root)
+    with pytest.raises(ImportError, match='与装配清单不一致'):
+        runner_module._object_coverage_pending(pid, mainline=True)
+
+
 def test_partial_extraction_agrees_across_progress_planning_cli_and_hints(coverage_project):
     _manager, _pid, root, coverage = coverage_project
     result = coverage.status(root)

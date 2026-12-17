@@ -42,9 +42,10 @@ from .repository import PackRepository, file_sha256, pack_files, verify_checksum
 MANIFEST_JSON = "MANIFEST.json"
 # 纯数据包（行业包、系统知识包）在装配目录里的子目录
 DATA_PACK_DIR = "industry"
-# 装配格式升级会在启动核对时重新装配。3：旧 core 同步安装平台对象覆盖检查。
-ASSEMBLY_FORMAT = 3
+# 装配格式升级会在启动核对时重新装配。4：最小 core 也补齐覆盖检查及缺失依赖。
+ASSEMBLY_FORMAT = 4
 CORE = "core"
+COVERAGE_SUPPORT = ("flow_state", "blueprint", "onto_metamodel", "research_review", "report_items", "source_extract")
 
 
 class AssemblyError(Exception):
@@ -69,26 +70,30 @@ class Plan:
 
 def _digest(kernel: str, entries: list[tuple[str, str, str]]) -> str:
     body = {"format": ASSEMBLY_FORMAT, "kernel": kernel, "packs": sorted(entries),
-            "object_coverage": file_sha256(_coverage_source())}
+            "coverage_scripts": {name: file_sha256(path) for name, path in _coverage_sources().items()}}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def _coverage_source() -> Path:
+def _coverage_sources() -> dict[str, Path]:
     from . import contracts
 
-    return contracts._image_scripts() / "object_coverage.py"
+    scripts = contracts._image_scripts()
+    return {name: scripts / f"{name}.py" for name in ("object_coverage", *COVERAGE_SUPPORT)}
 
 
 def _install_coverage(staging: Path, owners: dict) -> None:
     """Keep the CLI completion check aligned even when the project pins an older core."""
-    flow_script = staging / "scripts/flow_state.py"
-    if not flow_script.is_file():
-        return
     rel = "scripts/object_coverage.py"
     if owners.get(rel) not in (None, CORE):
         raise AssemblyError("conflict", [f"{rel} 是平台对象覆盖检查，插件不能覆盖"])
-    _copy_file(_coverage_source(), staging / rel)
-    owners[rel] = "kernel"
+    for name, source in _coverage_sources().items():
+        rel = f"scripts/{name}.py"
+        target = staging / rel
+        # Missing siblings come from the image; existing project contracts stay pinned.
+        if name == "object_coverage" or not target.is_file():
+            _copy_file(source, target)
+            owners[rel] = "kernel"
+    flow_script = staging / "scripts/flow_state.py"
     text = flow_script.read_text(encoding="utf-8")
     if 'object_coverage.install_flow_checks(globals())' not in text:
         # Install before the standalone entry point as well as when imported by state_helper.
