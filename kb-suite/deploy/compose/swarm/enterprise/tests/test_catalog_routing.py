@@ -33,15 +33,15 @@ def write_record(kind, target, state):
     })
 
 
-def dispatch(method, sid, params):
+def dispatch(method, sid, params, *, user="demo-user", channel="web"):
     host = ExecutionRequests()
     host.services = SimpleNamespace(send=AsyncMock(), encode_response=Mock())
     host._dispatch_gateway_adapter_request = AsyncMock(return_value=True)
     request = AgentRequest(
-        request_id="synthetic-request", channel_id="web", session_id=sid,
+        request_id="synthetic-request", channel_id=channel, session_id=sid, user_id=user,
         req_method=ReqMethod(method), params=params,
         metadata=apply_routing_metadata({}, {
-            "user_id": "demo-user", "group_id": "demo-group", "bot_id": "demo-bot",
+            "user_id": user, "group_id": "demo-group", "bot_id": "demo-bot",
         }),
     )
     asyncio.run(host.dispatch_parsed_request(None, request, asyncio.Lock()))
@@ -64,7 +64,62 @@ def test_catalog_without_task(store, method, state):
     assert dispatch(method, sid, params) == "admitted"
 
 
+@pytest.mark.parametrize("state", ["delete", "archive"])
+def test_install_reaches_connector_and_connects(store, monkeypatch, state):
+    from e2a.gateway_normalize import e2a_from_agent_fields
+    from jiuwenswarm.common.e2a.agent_compat import e2a_to_agent_request
+    from jiuwenswarm.server.context import RequestContext
+    from jiuwenswarm.server.runtime.agent_adapter.interface import JiuWenSwarm
+    from jiuwenswarm.server.runtime.mcp import connection_ops, marketplace
+
+    monkeypatch.setenv("JIUWENSWARM_EDITION", "enterprise")
+
+    identity = {"user_id": "demo-user", "group_id": "demo-group", "bot_id": "demo-bot"}
+    sid, params = bind_http_session("mcp.install", {**identity, "id": "demo-asset"}, bind_param=False)
+    write_record("session", sid, state)
+    envelope = e2a_from_agent_fields(
+        request_id="synthetic-install", channel_id="web", session_id=sid, user_id=identity["user_id"],
+        req_method="mcp.install", params=params,
+        metadata=apply_routing_metadata({}, identity),
+    )
+    request = e2a_to_agent_request(envelope)
+    install = AsyncMock(return_value={"name": "demo-connector"})
+    monkeypatch.setattr(marketplace, "install_hub_mcp", install)
+    host = ExecutionRequests()
+    host.services = SimpleNamespace(send=AsyncMock(), encode_response=Mock())
+    connect = AsyncMock(return_value={"type": "connected"})
+    monkeypatch.setattr(connection_ops, "run_mcp_connect_flow", connect)
+    manager = JiuWenSwarm.__new__(JiuWenSwarm)
+    source = Mock()
+    monkeypatch.setattr(manager, "_ensure_connector_source_manager", lambda: source)
+    sink = SimpleNamespace(send_response=AsyncMock())
+    ctx = RequestContext(
+        request=request, sink=sink, services=SimpleNamespace(agent_manager=manager),
+        connection_id="synthetic-connection",
+    )
+    monkeypatch.setattr("jiuwenswarm.server.context.build_ws_request_context", lambda *_: ctx)
+    asyncio.run(host.dispatch_parsed_request(None, request, asyncio.Lock()))
+    host.services.encode_response.assert_not_called()
+    sink.send_response.assert_awaited_once()
+    result = sink.send_response.await_args.args[0]
+    assert result.ok, result.payload
+    assert result.payload["type"] == "installed"
+    install.assert_awaited_once_with(
+        "demo-asset", source_id=None, version_id=None, package_name=None, metadata=request.metadata, manager=source,
+    )
+    connect.assert_awaited_once_with(
+        SimpleNamespace(agent_manager=manager), "demo-connector", rollback_on_probe_failure=False,
+    )
+
+
 @pytest.mark.parametrize("method,sid,params", [
+    ("mcp.install", "task-a", {}),
+    ("mcp.connect", "shared_user_demo-user", {"session_id": "task-a"}),
+    ("mcp.install", "shared_user_demo-user", {"project_id": "project-a"}),
+    ("mcp.install", "shared_user_other", {}),
+    ("mcp.install", "shared_user_demo-user", {"user_id": "other"}),
+    ("mcp.uninstall", "shared_user_demo-user", {}),
+    ("mcp_app.call_tool", "shared_user_demo-user", {}),
     ("team.list", "task-a", {}),
     ("agent_templates.list", "shared_user_demo-user", {"session_id": "task-a"}),
     ("mcp.list", "shared_user_demo-user", {"project_id": "project-a"}),
@@ -76,6 +131,27 @@ def test_real_targets_and_writes_still_guarded(store, method, sid, params):
     target = params.get(kind + "_id", sid)
     write_record(kind, target, "delete")
     assert dispatch(method, sid, params) == "NOT_FOUND"
+
+
+@pytest.mark.parametrize("method", [
+    "mcp.connect", "mcp.save_credentials", "mcp.oauth.start", "mcp.wait_auth", "mcp.cancel_connect",
+])
+def test_connector_setup_after_install(store, method):
+    sid, params = bind_http_session(method, {"user_id": "demo-user"}, bind_param=False)
+    write_record("session", sid, "delete")
+    assert dispatch(method, sid, params) == "admitted"
+
+
+@pytest.mark.parametrize("user,channel", [("", "web"), ("demo-user", "cli")])
+def test_install_requires_web_identity(store, user, channel):
+    sid = "shared_user_demo-user"
+    write_record("session", sid, "delete")
+    assert dispatch("mcp.install", sid, {}, user=user, channel=channel) == "NOT_FOUND"
+
+
+def test_install_respects_owner_denial(store, monkeypatch):
+    monkeypatch.setattr("jiuwenswarm.trust.runtime.session_owner_denial", lambda *_: "denied")
+    assert dispatch("mcp.install", "shared_user_demo-user", {}) == "FORBIDDEN"
 
 
 def test_internal_route_not_in_task_lists(store, monkeypatch):

@@ -50,7 +50,7 @@
 | `patches/swarm/0006-enterprise-connector-catalog.patch` | 之前集成 · 保留 | 连接器目录请求未使用当前运行环境的源 | 统一分发到 MCP 目录处理器 | 列表、详情和安装使用同一配置源 | 原生支持三类操作 |
 | `patches/swarm/0007-enterprise-knowledge-selection.patch` | 之前集成 · 保留 | 原生对话未使用会话选库 | 在每轮对话前按会话读取选库并检索 | `test_native_knowledge_turn.py`、空选择不检索 | 原生仅注入所选库证据并保留用户原文 |
 | `patches/swarm/0008-enterprise-seed-deepanalyze.patch` | 之前集成 · 保留 | 启用 DA 后租户工作区缺专家包 | 支持按租户幂等预装本地专家 | 新旧工作区重复初始化，关闭 DA 不安装 | 原生预装支持开关且不覆盖已有包 |
-| `patches/swarm/0009-enterprise-catalog-routing.patch` | #732 新增 · 保留 | 共享路由的删除标记阻断只读目录查询 | 区分内部路由和任务，限定免查状态的只读请求 | `test_catalog_routing.py` | 目录可读，内部编号不可列为任务或修改，真实任务仍受状态约束 |
+| `patches/swarm/0009-enterprise-catalog-routing.patch` | #732 新增 · 保留 | 共享路由的历史删除或归档记录阻断目录查询和连接器安装 | 区分内部路由与任务，仅对本人 Web 共享路由上的无任务、无项目连接器安装和连接流程免查任务状态 | `test_catalog_routing.py` | 目录可读、连接器可安装和连接；内部编号不可列为任务或修改，真实任务、项目与所有权检查仍有效 |
 | `patches/swarm/0010-enterprise-knowledge-revisions.patch` | !735 · 保留 | 任务中需要转发修订和读取当前版本 | 提供受委托保护的修订接口 | `test_composer_backend.py`，纳管库保持禁用修订 | 上游支持同等会话校验及版本上下文 |
 | `patches/swarm/0011-enterprise-hub-oauth.patch` | !749 · 保留 | 本机企业版缺少 Hub 授权和回调 | 支持带当前企业身份的授权、回调和结果查询 | `test_enterprise_hub_oauth.py` | 企业版原生支持本机授权流程 |
 | `patches/swarm/0012-enterprise-agent-preparation.patch` | 保留 | 冷启动准备争用共享注册表 | 限制并行构造，单独保护注册表，合并执行中的内存配置刷新 | `test_deep_adapter_rail_build_timing.py` | 上游支持有界并行组装 |
