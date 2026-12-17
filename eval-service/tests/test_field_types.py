@@ -110,7 +110,9 @@ def test_join_type_compatibility_preserves_numeric_and_undeclared_fields(source_
     assert len(objects) == 2 and len(edges) == 1
 
 
-@pytest.mark.parametrize('previous_version', [None, 'declared-scalars-v1', 'declared-scalars-v2', 'declared-scalars-v3'])
+@pytest.mark.parametrize('previous_version', [
+    None, 'declared-scalars-v1', 'declared-scalars-v2', 'declared-scalars-v3', 'declared-scalars-v4',
+])
 def test_import_identity_invalidates_previous_receipts(previous_version):
     connection = {'uri': 'bolt://graph.example.net:7687', **SCOPE}
     tables = {'Items': {'columns': ['id'], 'rows': [[123]]}}
