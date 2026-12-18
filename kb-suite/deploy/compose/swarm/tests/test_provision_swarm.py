@@ -3,8 +3,11 @@
 import asyncio
 import importlib.util
 import json
+import logging
+import sys
 import zipfile
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -75,18 +78,19 @@ def test_no_optional_experts_does_not_import_runtime(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("release", ["paths", "utils"])
 def test_experts_respect_disabled_switch_on_both_workspace_apis(tmp_path, monkeypatch, release):
-    import sys
-    from types import ModuleType
-
     module = load()
     for name in ("jiuwenswarm", "jiuwenswarm.common"):
         package = ModuleType(name)
         package.__path__ = []
         monkeypatch.setitem(sys.modules, name, package)
     monkeypatch.delitem(sys.modules, "jiuwenswarm.common.paths", raising=False)
+
+    def get_user_workspace_dir():
+        return tmp_path
+
     name = "jiuwenswarm.common." + release
     api = ModuleType(name)
-    api.get_user_workspace_dir = lambda: tmp_path
+    api.get_user_workspace_dir = get_user_workspace_dir
     monkeypatch.setitem(sys.modules, name, api)
     module.EXPERTS = tmp_path / "experts"
     switches = tmp_path / "kb-suite/agent-settings/deployment.json"
@@ -101,12 +105,23 @@ def test_experts_respect_disabled_switch_on_both_workspace_apis(tmp_path, monkey
     assert [p["id"] for m, p in swarm.calls if m == "agent_templates.install"] == ["enabled"]
 
 
-def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch):
+@pytest.mark.parametrize("base, expected_status", [
+    ("https://example.org", "https://example.org/api/v1/auth/status"),
+    ("https://example.org/workspace/", "https://example.org/workspace/api/v1/auth/status"),
+])
+def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch, caplog, base, expected_status):
+    monkeypatch.setenv("SWARM_LOCAL_URL", base)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--wait-ready"])
+    caplog.set_level(logging.WARNING, logger="httpx")
+    caplog.set_level(logging.INFO, logger="provision")
     module = load()
     attempts = []
     sleeps = []
 
     class Web:
+        def __init__(self):
+            self.message: dict = {}
+
         async def __aenter__(self):
             return self
 
@@ -114,7 +129,7 @@ def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch):
             pass
 
         async def get(self, url):
-            assert url.endswith("/api/v1/auth/status")
+            assert url == expected_status
             attempts.append(url)
             status = 502 if len(attempts) == 1 else 200
             return module.httpx.Response(status, json={}, request=module.httpx.Request("GET", url))
@@ -133,9 +148,12 @@ def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch):
     monkeypatch.setattr(module.asyncio, "sleep", delay)
     monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: Web())
     monkeypatch.setattr(module.websockets, "connect", lambda *args, **kwargs: Web())
-    assert asyncio.run(module.wait_for_web_expert()) == 0
+    assert asyncio.run(module.main()) == 0
+    assert ("provision", logging.INFO, "WorkSwarm auth and knowledge expert are ready.") in caplog.record_tuples
     assert len(attempts) == 3 and sleeps == [1, 1]
     assert asyncio.run(module.wait_for_web_expert(0)) == 1
+    assert ("provision", logging.ERROR,
+            "WorkSwarm auth or knowledge expert unavailable. Check swarm logs.") in caplog.record_tuples
 
 
 def test_knowledge_expert_requires_new_evidence_on_follow_up():

@@ -50,6 +50,10 @@ BASE = os.environ.get("SWARM_LOCAL_URL", "http://127.0.0.1:5173").rstrip("/")
 _BASE_URL = urlsplit(BASE)
 WS_URL = urlunsplit((_BASE_URL.scheme.replace("http", "ws", 1), _BASE_URL.netloc,
                      posixpath.join(_BASE_URL.path or "/", "ws"), "", ""))
+AUTH_STATUS_URL = urlunsplit((
+    _BASE_URL.scheme, _BASE_URL.netloc,
+    posixpath.join(_BASE_URL.path or "/", "api", "v1", "auth", "status"), "", "",
+))
 WHEELS = Path(os.environ.get("KB_SUITE_WHEELS", "/opt/kb-suite/wheels"))
 EXPERTS = Path(os.environ.get("KB_SUITE_EXPERTS", "/opt/kb-suite/experts"))
 EXTENSION_PKGS = Path(os.environ.get("KB_SUITE_EXTENSION_PKGS", "/opt/kb-suite/extension-pkgs"))
@@ -289,7 +293,7 @@ async def wait_for_web_expert(timeout_s: float = 150) -> int:
         async with httpx.AsyncClient(trust_env=False, timeout=4) as client:
             while True:
                 try:
-                    status = await client.get(BASE + "/api/v1/auth/status")
+                    status = await client.get(AUTH_STATUS_URL)
                     status.raise_for_status()
                     if not isinstance(status.json(), dict):
                         raise ValueError("unexpected auth status")
@@ -303,15 +307,17 @@ async def wait_for_web_expert(timeout_s: float = 150) -> int:
     try:
         await asyncio.wait_for(probe(), timeout=timeout_s)
     except asyncio.TimeoutError:
-        print("WorkSwarm auth or knowledge expert unavailable. Check swarm logs.", file=sys.stderr)
+        logger.error("WorkSwarm auth or knowledge expert unavailable. Check swarm logs.")
         return 1
-    print("WorkSwarm auth and knowledge expert are ready.")
+    logger.info("WorkSwarm auth and knowledge expert are ready.")
     return 0
 
 
 async def main() -> int:
     logging.basicConfig(level=logging.INFO, format="[provision] %(message)s", stream=sys.stdout)  # NOSONAR(S4792)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if sys.argv[1:] == ["--wait-ready"]:
+        return await wait_for_web_expert()
     try:
         ws = await connect_when_ready()
     except RpcFailed as exc:
@@ -341,4 +347,4 @@ async def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(wait_for_web_expert() if sys.argv[1:] == ["--wait-ready"] else main()))
+    sys.exit(asyncio.run(main()))
