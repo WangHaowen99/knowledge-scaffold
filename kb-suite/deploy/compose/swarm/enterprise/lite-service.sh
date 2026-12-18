@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Start one knowledge-plane service with the official Lite functions on Linux.
 set -euo pipefail
+integration_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "${IDENTITY_FEDERATION_ONLY:-false}" in
+  true|false) ;;
+  *) echo "IDENTITY_FEDERATION_ONLY expects true or false" >&2; exit 2 ;;
+esac
 umask 077
 : "${LITE_WORK:?Use prepare_lite.py first}" "${LITE_PYTHON:?Set the Python path of the Lite environment}"
 [[ $LITE_WORK =~ ^/[a-zA-Z0-9_./-]+$ && $LITE_PYTHON =~ ^/[a-zA-Z0-9_./-]+$ && -x $LITE_PYTHON ]] || exit 2
@@ -27,8 +32,10 @@ control="$RUN_DIR/repos/control-plane"
 IDENTITY_CENTER_DIR="$control/applications/manager/identity_center"
 MANAGER_SERVER_DIR="$control/applications/manager/manager_server"
 MANAGER_WEB_DIST="$control/applications/manager/manager_web/dist"
-control_common="$control/foundation:$control/service:$control/management:$RUN_DIR/repos/agent-protocol/openjiuwen-e2a"
-common="$REPO_RUNTIME/foundation:$REPO_RUNTIME/service:$REPO_RUNTIME/management:$RUN_DIR/repos/agent-protocol/openjiuwen-e2a"
+e2a_dir="$RUN_DIR/repos/agent-protocol/e2a-python-sdk"
+[[ -d "$e2a_dir" ]] || e2a_dir="$RUN_DIR/repos/agent-protocol/openjiuwen-e2a"
+control_common="$control/foundation:$control/service:$control/management:$e2a_dir"
+common="$REPO_RUNTIME/foundation:$REPO_RUNTIME/service:$REPO_RUNTIME/management:$e2a_dir"
 PP_MANAGER="$MANAGER_SERVER_DIR/src:$control/applications/manager:$control_common"
 export MANAGER_LOCAL_DEV=true MANAGER_DEV_OFFLINE=true MANAGER_WEB_IDP_TARGET="$IDENTITY_URL"
 export PYTHONPATH="$REPO_JIUWENCLAW:$REPO_GATEWAY:$common:$RUN_DIR/repos/agent-core:$RUN_DIR/repos/agent-memory:$RUN_DIR/repos/computer-use"
@@ -94,6 +101,11 @@ case "${1:-}" in
     [[ -f "$AGENT_GATEWAY_DATA_DIR/profile/application_plugins/kb-manager/frontend/dist/index.html" ]] || exit 2
     ;;
   user_backend|user_web)
+    if [[ $1 == user_web ]]; then
+        "$LITE_PYTHON" -B "$integration_dir/federation/lite_login.py" "$USER_WEB_DIST/index.html" "${IDENTITY_FEDERATION_ONLY:-false}"
+    fi
+    # Keep short-lived login codes out of the proxy's request log.
+    export UVICORN_ACCESS_LOG=false
     mkdir -p "$DATA_DIR/${1}_workspace"
     ;;
   *) echo "Expected identity, manager, views, runtime, gateway, manager_web, user_backend, user_web or status" >&2

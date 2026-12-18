@@ -1,0 +1,25 @@
+# Only the explicit demo may share Identity's loopback for the OAuth back channel.
+services:
+  identity:
+    ports:
+      - "127.0.0.1:${KBS_DEMO_IDP_PORT:-15198}:${KBS_DEMO_IDP_PORT:-15198}"
+  employee-idp:
+    image: workswarm-enterprise/management:${ENTERPRISE_TAG:-local}
+    network_mode: service:identity
+    depends_on: [identity]
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${KBS_EMPLOYEE_CONNECTION_DIR:?missing demo settings}
+        target: /run/demo
+        read_only: true
+        bind:
+          create_host_path: false
+    command: ["python", "-B", "/opt/employee-demo/demo_idp.py", "serve", "--intranet", "--compose",
+              "--directory", "/run/demo", "--port", "${KBS_DEMO_IDP_PORT:-15198}",
+              "--web-port", "${KBS_USER_PORT:-15199}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${KBS_DEMO_IDP_PORT:-15198}/health', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20

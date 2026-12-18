@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>企业统一登录 · 演示环境</title>
+  <link rel="icon" href="data:,">
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 32px;
+      font: 15px/1.55 system-ui, "Microsoft YaHei", sans-serif; color: #172942;
+      background: radial-gradient(ellipse at 75% 10%, #fdfefe, transparent 60%), #eef3fa }
+    main { width: min(932px, 100%); display: grid; grid-template-columns: 44% 56%; overflow: hidden;
+      border-radius: 22px; background: white; box-shadow: 0 20px 66px #15395a14, 0 1px 3px #34557a12 }
+    aside { position: relative; background: linear-gradient(154deg,#0f315a,#17518a 65%,#26779b);
+      color: white; padding: 50px 42px; overflow: hidden }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 600 }
+    aside h2 { font-size: 32px; line-height: 1.4; letter-spacing: .04em; margin: 62px 0 10px }
+    aside p { color: #dfebff; margin: 0; font-size: 15px }
+    .landscape { width: 100%; position: absolute; left: 0; bottom: 0 }
+    section { padding: 66px 72px 48px }
+    h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: .02em }
+    section p { color: #607089; margin: 0 0 34px }
+    label { display: block; font-weight: 500; margin: 20px 0 8px }
+    input, button { width: 100%; padding: 0 15px; height: 48px; font: inherit; border-radius: 9px }
+    input { border: 1px solid #c4cedb; color: #152e54; background: white }
+    input::placeholder { color: #7a899c }
+    input:focus { outline: 3px solid #e4efff; border-color: #3771ce }
+    button { border: 0; color: white; background: #205fc5; cursor: pointer; font-weight: 600; font-size: 16px }
+    button:hover { background: #114daa }
+    [role=alert] { color: #b02426; font-size: 14px; min-height: 42px; padding-top: 8px }
+    footer { text-align: center; color: #64748b; font-size: 13px; margin-top: 30px }
+    @media (max-width: 800px) { aside { display: none } main { display: block; max-width: 475px }
+      section { padding: 40px 28px } body { padding: 16px } }
+  </style>
+</head>
+<body>
+  <main>
+    <aside>
+      <div class="brand">
+        <svg aria-hidden="true" width="30" height="30" viewBox="0 0 32 32" fill="none">
+          <path d="M3 5 16 10V29L3 24Z" fill="#A2E6DE"/>
+          <path d="M29 5 16 10V29L29 24Z" fill="white"/>
+          <path d="M8 2 16 5 24 2" stroke="white" stroke-width="2.5"/>
+        </svg>
+        企业知识工作台
+      </div>
+      <h2>一个账号，<br>连接团队知识</h2>
+      <p>登录后访问你所在组织的知识库</p>
+      <svg class="landscape" aria-hidden="true" viewBox="0 0 410 236" fill="none">
+        <circle cx="277" cy="90" r="55" fill="#FFD8A7"/>
+        <path d="M0 100 66 79 155 118 246 79 292 101 383 57 410 74V236H0Z" fill="#609FC8"/>
+        <path d="M0 97 78 124 176 102 269 134 329 100 410 121V236H0Z" fill="#397BAD"/>
+        <path d="M0 138H410V236H0Z" fill="#8CCEDC"/>
+        <path d="M0 125 49 140 187 146 92 151 0 149Z M410 116 273 148 410 152Z" fill="#1B5583"/>
+        <path d="M226 143H310M257 148H288M208 155H333M240 161H315M264 167H296M268 173H281"
+          stroke="#FFF1D9" stroke-width="2" stroke-linecap="round"/>
+        <path d="M0 166C110 183 100 142 222 187S366 148 410 158V236H0" fill="#478DAB"/>
+        <path d="M0 187C95 135 200 226 290 199Q366 173 410 179V236H0" fill="#215E84"/>
+        <path d="M0 189Q122 180 194 215T410 192V236H0" fill="#174973"/>
+      </svg>
+    </aside>
+    <section>
+      <h1>企业统一登录</h1>
+      <p>请使用企业账号和密码登录</p>
+      <form method="post">
+        <label for="account">企业账号</label>
+        <input id="account" name="username" placeholder="请输入企业账号" autocomplete="username" required autofocus>
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" required>
+        <div role="alert"><!--ERROR--></div>
+        <button type="submit">登录</button>
+      </form>
+      <footer>演示环境 · 请仅使用测试账号</footer>
+    </section>
+  </main>
+</body>
+</html>
