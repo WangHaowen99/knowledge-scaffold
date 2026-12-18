@@ -101,9 +101,11 @@ def test_studio_exposes_pause_and_blocks_drafts_until_cancelled(client):
     api.request("DELETE", f"{prefix}/write-pause",
         json={"update_id": batch["update_id"], "request_id": "cancel_studio"})
     assert api.get(entry_url).json()["write_pause"] is None
-    saved = api.put(f"{entry_url}/draft", json={"content": "synthetic draft", "base_revision": before["revision"]})
+    saved = api.put(f"{entry_url}/draft", json={"content": "synthetic draft",
+        "base_revision": before["revision"], "expected_draft_update_tag": None})
     assert saved.status_code == 200
-    assert api.delete(f"{entry_url}/draft").status_code == 204
+    assert api.request("DELETE", f"{entry_url}/draft",
+        json={"expected_draft_update_tag": saved.json()["draft"]["draft_update_tag"]}).status_code == 204
 
 
 def test_plugin_summary_is_bounded_and_does_not_reveal_other_owner_names(client, monkeypatch):
