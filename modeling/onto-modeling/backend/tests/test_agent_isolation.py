@@ -88,13 +88,29 @@ def test_cli_env_keeps_model_gateway_but_not_backend_secrets():
                 "SOME_SERVICE_PASSWORD", "ONTO_WEB_DATA_DIR", agent_exec.REAL_CLI_ENV} & set(clean)
 
 
-@pytest.mark.parametrize("value", [proxy_url(), "https://example.org/?token=synthetic", "https://[", "unix:///tmp/demo"])
+@pytest.mark.parametrize("value", [
+    proxy_url(), "https://example.org/?token=synthetic", "https://[", "unix:///tmp/demo",
+    "https:///verify", "https://example.org:0/verify", "https://example.org:65536/verify",
+    "https://example.org:invalid/verify", "https://example.org/verify#synthetic", "https://example.org/a b",
+])
 def test_gateway_must_be_a_credential_free_http_endpoint(value, monkeypatch):
     name = agent_exec.SANDBOX_GATEWAY_ENV
     monkeypatch.setenv(name, value)
     assert name not in agent_exec.cli_env({name: value})
     assert name not in agent_exec.shell_env({name: value})
     assert name not in agent_identity.jiuwen_env({"LANG": "C"})
+
+
+@pytest.mark.parametrize("value", [
+    "http://localhost:8080/verify", "https://service.example.net/verify",
+    "https://service.example.net:8443/verify", "  https://service.example.net/verify  ",
+])
+def test_gateway_preserves_credential_free_http_endpoints(value, monkeypatch):
+    name = agent_exec.SANDBOX_GATEWAY_ENV
+    monkeypatch.setenv(name, value)
+    assert agent_exec.cli_env({name: value})[name] == value.strip()
+    assert agent_exec.shell_env({name: value})[name] == value.strip()
+    assert agent_identity.jiuwen_env({"LANG": "C"})[name] == value.strip()
 
 
 def test_shell_shim_runs_command_with_minimal_env(monkeypatch):

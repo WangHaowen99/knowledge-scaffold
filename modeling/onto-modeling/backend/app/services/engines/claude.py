@@ -21,6 +21,7 @@ from typing import Any
 
 from ... import config
 from .. import subagent_result
+from . import project_guard
 from .base import FRIENDLY_ERROR, EngineContext, ObservableEngine, config_error_for, result_fingerprint, safe_json
 from .jiuwen_progress import THINKING_EVERY
 
@@ -83,6 +84,10 @@ def _mark_workspace_trusted(cwd: Path) -> None:
     """连接前把工作区登记为已信任：CLI 对未信任目录会忽略
     .claude/settings.json 的 allow 规则（守卫 hooks 所在），只提示不生效。"""
     try:
+        from ...governance.project_scope import ProjectScope
+
+        if ProjectScope.for_root(cwd):
+            return
         path = Path.home() / ".claude.json"
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         entry = data.setdefault("projects", {}).setdefault(str(cwd), {})
@@ -517,6 +522,7 @@ class ClaudeEngine(ObservableEngine):
         from ..session_host import injection
 
         self._ctx = ctx
+        self._source_note = project_guard.SCOPE_NOTE
         self.client: Any = None
         self.resume_attempted = False
         # 宿主注入（方案 B4）：经 SDK 的 UserPromptSubmit 回调在后端进程里算，替代原来的两个 shell hook
@@ -615,6 +621,7 @@ class ClaudeEngine(ObservableEngine):
         self._limits_task = None
 
     async def send(self, text: str, context: str | None = None, message_id: str | None = None) -> None:
+        self._source_note = project_guard.instructions(self._ctx.load_history() if self._ctx.load_history else [], text)
         if context:
             from ..session_host import injection
 
@@ -991,6 +998,12 @@ class ClaudeEngine(ObservableEngine):
         return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}
 
     def _build_options(self, resume_id: str | None) -> Any:
+        async def guard(event, tool_use_id=None, context=None):
+            return await asyncio.to_thread(project_guard.before_tool, self._ctx.cwd, event, self._source_note)
+
+        async def after(event, tool_use_id=None, context=None):
+            return await asyncio.to_thread(project_guard.after_tool, self._ctx.cwd, event)
+
         async def can_use_tool(tool_name: str, tool_input: dict, context) -> Any:
             decision = await self._ctx.request_permission(
                 tool_name,
@@ -1017,7 +1030,10 @@ class ClaudeEngine(ObservableEngine):
             include_partial_messages=True,
             mcp_servers=_mcp_servers(self._ctx.project_id),
             env=_owner_env(self._ctx.model_owner),
-            hooks={"UserPromptSubmit": [HookMatcher(hooks=[self._on_prompt])]},
+            hooks={"UserPromptSubmit": [HookMatcher(hooks=[self._on_prompt])],
+                   "PreToolUse": [HookMatcher(hooks=[guard])],
+                   "PostToolUse": [HookMatcher(matcher="Bash", hooks=[after])],
+                   "PostToolUseFailure": [HookMatcher(hooks=[after])]},
         )
         if self._ctx.model_owner:
             # 部署机 ~/.claude/settings.json 的 env 会盖过上面的 env 参数（实测），
@@ -1041,5 +1057,5 @@ class ClaudeEngine(ObservableEngine):
 
         kwargs["env"] = {**kwargs["env"], **agent_identity.run_identity(
             self._ctx.project_id, self._ctx.conversation_id, self._ctx.engine_instance)}
-        kwargs.update(agent_identity.claude_options(kwargs["env"]))
+        kwargs.update(agent_identity.claude_options(kwargs["env"], self._ctx.cwd))
         return ClaudeAgentOptions(**kwargs)

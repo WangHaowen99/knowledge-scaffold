@@ -192,6 +192,11 @@ def test_trace_writer_records_the_reference_fingerprint(tmp_path, monkeypatch):
                         "- **输入**：\n  - `value` = `1`\n- **预期路径**：完成\n- **数据来源**：合成\n", encoding="utf-8")
     results = Path("results.json")
     results.write_text(json.dumps([{"scenario_id": "1", "reached_end": True}]), encoding="utf-8")
+    with pytest.raises(ValueError, match="实际初始输入"):
+        module.record(testcase, results)
+    assert not module.SCENARIOS_INDEX.exists()
+    results.write_text(json.dumps([{"scenario_id": "1", "reached_end": True, "initial_inputs": {"value": 1},
+                                    "source_sha256": module.parse_source(testcase)["source_sha256"]}]), encoding="utf-8")
     module.record(testcase, results)
     row = json.loads(module.SCENARIOS_INDEX.read_text(encoding="utf-8"))
     assert row["reference_fingerprints"] == {"operation:operation_demo": index.sha(operation.read_bytes())}

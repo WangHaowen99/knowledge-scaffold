@@ -21,6 +21,19 @@ import re
 import sys
 from urllib.parse import urlsplit
 
+if __package__:
+    from . import project_scope
+else:
+    import importlib.util
+
+    _scope_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "project_scope.py")
+    _scope_spec = importlib.util.spec_from_file_location("_onto_agent_project_scope", _scope_path)
+    if _scope_spec is None or _scope_spec.loader is None:
+        raise ImportError("无法加载项目文件隔离模块")
+    project_scope = importlib.util.module_from_spec(_scope_spec)
+    sys.modules[_scope_spec.name] = project_scope
+    _scope_spec.loader.exec_module(project_scope)
+
 # 两种模式都保留的基础变量
 BASE_KEEP = frozenset({
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TEMP", "TMP", "TERM",
@@ -59,8 +72,9 @@ def sandbox_env(env) -> dict[str, str]:
         return {}
     try:
         url = urlsplit(value)
-        if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
-                or url.port == 0 or url.query or url.fragment):
+        if url.scheme not in ("http", "https") or not url.hostname or url.username is not None:
+            return {}
+        if url.port == 0 or url.query or url.fragment:
             return {}
     except ValueError:
         return {}
@@ -121,6 +135,14 @@ def main(argv: list[str]) -> int:
     mode, args = argv[1], argv[2:]
     env = dict(os.environ)
     agent_user = env.get(AGENT_USER_ENV, "")
+    drop_privileges(agent_user)
+    root = env.get(project_scope.SCOPE_ENV)
+    if root:
+        try:
+            project_scope.restrict(root, env)
+        except (OSError, ValueError, RuntimeError):
+            _complain("项目文件隔离无法启用，已停止执行。请检查工作区及 Linux Landlock 支持。")
+            return 1
     if mode == "cli":
         real_cli = env.get(REAL_CLI_ENV, "")
         if not real_cli:
@@ -129,10 +151,8 @@ def main(argv: list[str]) -> int:
         clean = cli_env(env)
         shell_shim = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "onto-agent-shell")
         clean[SHELL_PREFIX_ENV] = shell_shim
-        drop_privileges(agent_user)
         os.execve(real_cli, [real_cli, *args], clean)  # NOSONAR(S4721) 降权后换成部署配置的 CLI，参数原样转交
     clean = shell_env(env)
-    drop_privileges(agent_user)
     if len(args) == 1:
         # CLI 的 shell 前缀与 Jiuwen 都把整条命令作为一个参数传进来。命令资产按 bash 写（数组、`< <(…)`），
         # 镜像里 /bin/sh 是 dash，交给它会先报语法错、模型再改写重试；有 bash 就用 bash

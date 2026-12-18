@@ -87,6 +87,14 @@ def install() -> bool:
             return normalized
 
     check_shell = ShellOperation._check_shell_sandbox
+    build_grep = GrepTool._build_grep_command
+
+    @functools.wraps(build_grep)
+    def scoped_grep(self, **kwargs):
+        command = build_grep(self, **kwargs)
+        if command and command.startswith("grep -R "):
+            return "grep -r " + command.removeprefix("grep -R ")
+        return command
 
     def guarded_check(self, command, actual_cwd):
         error = check_shell(self, command, actual_cwd)
@@ -107,6 +115,7 @@ def install() -> bool:
     guarded_check.__wrapped__ = check_shell  # type: ignore[attr-defined]
     FsOperation._resolve_path = guarded_resolve
     ShellOperation._check_shell_sandbox = guarded_check
+    GrepTool._build_grep_command = scoped_grep
     for name in _READ_METHODS:
         setattr(FsOperation, name, _reading_method(getattr(FsOperation, name)))
     GrepTool.invoke = _reading_method(GrepTool.invoke)

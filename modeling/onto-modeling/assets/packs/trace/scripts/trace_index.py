@@ -25,7 +25,7 @@ from contextlib import suppress
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))
-from trace_inputs import parse_source  # noqa: E402
+from trace_inputs import parse_source, source_anchor, verify_results
 
 SCENARIOS_INDEX = Path("ext/trace/index/scenarios.jsonl")
 MOCK_SKIPPED = Path("ext/trace/index/mock-skipped.jsonl")
@@ -118,12 +118,15 @@ def _operation_fingerprints(operation: str) -> dict[str, str | None]:
 
 def record(testcase: Path, results_path: Path) -> list[str]:
     """把一份场景文件的推演结果写进索引，返回写入的键。"""
+    source_anchor(testcase)
+    root = Path.cwd().resolve()
+    if not testcase.resolve().is_relative_to(root / "ontology/testcase") or not results_path.resolve().is_relative_to(root):
+        raise ValueError("索引只接收本项目场景和结果")
     payload = parse_source(testcase)
     results = json.loads(results_path.read_text(encoding="utf-8"))
-    if not isinstance(results, list):
-        raise ValueError("推演结果必须是数组")
+    verify_results(payload, results)
     by_id = {str(item.get("scenario_id")): item for item in results if isinstance(item, dict)}
-    source_sha = hashlib.sha256(testcase.read_bytes()).hexdigest()[:16]
+    source_sha = payload["source_sha256"][:16]
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     stem = testcase.stem
     operation = str(payload.get("operation") or stem)
@@ -148,7 +151,7 @@ def record(testcase: Path, results_path: Path) -> list[str]:
                 "fail_reason": fail_reason,
             },
             "sections": {"推演记录": _trace_log(result)},
-            "source": testcase.as_posix(),
+            "source": testcase.resolve().relative_to(root).as_posix(),
             "source_sha256": source_sha,
             "reference_fingerprints": reference_fingerprints,
         }
