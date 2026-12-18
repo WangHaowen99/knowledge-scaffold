@@ -145,8 +145,13 @@ def prepare(settings):
     config = values(directory / "enterprise.env")
     credential = {"accessKey": config["OBS_ACCESS_KEY"], "secretKey": config["OBS_SECRET"]}
     account = {"name": "workswarm", "credentials": [credential], "actions": ["Admin", "Read", "Write", "List", "Tagging"]}
-    if not (directory / "s3.json").exists():
-        private_write(directory / "s3.json", json.dumps({"identities": [account]}))
+    s3_file = directory / "s3.json"
+    if not s3_file.exists():
+        private_write(s3_file, json.dumps({"identities": [account]}))
+    if os.name != "nt" and os.geteuid() == 0:
+        # SeaweedFS drops from root to uid/gid 1000 via su-exec; grant group read inside 0700 dir.
+        os.chown(s3_file, 0, 1000)
+        s3_file.chmod(0o640)
     private_write(ready, "1\n")
 
 

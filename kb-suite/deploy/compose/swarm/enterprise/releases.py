@@ -171,6 +171,9 @@ def copy_mounts(directory, name, service, spec):
             shutil.copytree(source, dest, dirs_exist_ok=True)
         else:
             shutil.copy2(source, dest)
+            if os.name != "nt" and os.geteuid() == 0 and source.name == "s3.json":
+                os.chown(dest, 0, 1000)
+                dest.chmod(0o640)
         mount["source"] = dest.as_posix()
 
 
