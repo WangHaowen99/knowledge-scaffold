@@ -23,6 +23,13 @@ services:
       - ${KBS_SECRETS_DIR}/keys.env
     environment:
       FRONTEND_HOST: 0.0.0.0
+      # The single-container web, gateway and runtime workers share one cgroup.
+      # Bound per-process allocator arenas and native math thread pools.
+      MALLOC_ARENA_MAX: ${KBS_SWARM_MALLOC_ARENAS:-2}
+      MALLOC_TRIM_THRESHOLD_: ${KBS_SWARM_TRIM_BYTES:-131072}
+      OPENBLAS_NUM_THREADS: ${KBS_SWARM_BLAS_THREADS:-1}
+      OMP_NUM_THREADS: ${KBS_SWARM_OMP_THREADS:-1}
+      MKL_NUM_THREADS: ${KBS_SWARM_MKL_THREADS:-1}
       # all knowledge access goes through kb-gateway (management API, MCP, DA tools)
       KB_SERVICE_URL: http://kb-gateway:8080
       KBS_MCP_URL: http://kb-gateway:8080/mcp/

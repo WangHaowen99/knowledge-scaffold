@@ -525,8 +525,8 @@ export default function FilesTab({ kb, pages: workspacePages, folder, tree, uplo
           <td>
             <DocStatus doc={doc} />
           </td>
-          <td className="num cell-r">{doc.chunk_count || '—'}</td>
-          {showQuestions ? <td className="num cell-r">{doc.question_count || '—'}</td> : null}
+          <td className="num cell-r" data-label="分块">{doc.chunk_count || '—'}</td>
+          {showQuestions ? <td className="num cell-r" data-label="问题">{doc.question_count || '—'}</td> : null}
           <td className="muted cell-r num">{formatTime(doc.processed_at ?? doc.created_at)}</td>
           <td onClick={(e) => e.stopPropagation()}>
             <div className="row-actions">

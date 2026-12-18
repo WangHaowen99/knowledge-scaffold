@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import FilesTab from './FilesTab';
 import { DocumentListCache } from './documentListCache';
 import KbTree from './KbTree';
+import { citationFocus } from './evidence';
 import { useKbSnapshot } from './useKbSnapshot';
 import { parseKbRoute, resolveKbRoute, type KbRoute } from './route';
 import ActionButtons from './actions';
@@ -272,6 +273,7 @@ function Shell() {
   const [dragging, setDragging] = useState(false);
   const [creating, setCreating] = useState(false);
   const [parsersOpen, setParsersOpen] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(false);
   const [connected, setConnected] = useState(rpc.connected);
   const [unavailable, setUnavailable] = useState<{ id: string; label: string; error: string | null }[]>([]);
   const [treeUpload, setTreeUpload] = useState<string | null>(null);
@@ -380,6 +382,7 @@ function Shell() {
         }
         // as choosing the knowledge base in the tree, then the document where it sits (openInTree)
         setCreating(false);
+        setTreeOpen(false);
         setSelected(found.kb);
         resetView();
         if (!found.doc) {
@@ -389,15 +392,18 @@ function Shell() {
         }
         const target = kbs.find((k) => k.id === found.kb) ?? null;
         const docId = found.doc;
-        return rpc.call<DocumentItem>('docs.get', { doc_id: docId }).then((doc) => {
+        const kbId = found.kb;
+        return rpc.call<DocumentItem>('docs.get', { doc_id: docId }).then(async (doc) => {
           if (!live) return;
-          if (rpc.enterprise && doc.kb_id !== found.kb) {
+          if ((rpc.enterprise || route.evidence) && (doc.kb_id !== kbId || doc.id !== docId)) {
             notify('无法在此知识库中打开该文档', true);
             followed();
             return;
           }
+          const focus = route.evidence ? await citationFocus(kbId, docId, route.evidence) : found.focus;
+          if (!live) return;
           setFolder(offers(target, 'folders') ? normFolder(doc.folder_path) : '');
-          setOpenPlace(found.focus ? { docId: doc.id, focus: found.focus } : null);
+          setOpenPlace(focus ? { docId: doc.id, focus } : null);
           setOpenDoc(doc.id);
           followed();
         });
@@ -527,7 +533,13 @@ function Shell() {
   const folderLabel = kb ? [kb.name, ...(folder ? folder.split('/') : [])].join(' / ') : '';
 
   return (
-    <div className="app">
+    <div className={treeOpen ? 'app tree-open' : 'app'} onKeyDown={(event) => {
+      if (event.key === 'Escape') setTreeOpen(false);
+    }}>
+      <button type="button" className="tree-toggle" aria-expanded={treeOpen}
+        onClick={() => setTreeOpen((value) => !value)}>
+        <Database size={16} />{treeOpen ? '收起目录' : '切换知识库'}
+      </button>
       <KbTree
         kbs={kbs?.map((item) => item.id === kb?.id ? kb : item) ?? null}
         selectedKb={selected}
@@ -536,9 +548,9 @@ function Shell() {
         listFailed={listFailed}
         connected={connected}
         unavailable={unavailable}
-        onSelectKb={goKb}
-        onSelectFolder={goFolder}
-        onCreate={onCreate}
+        onSelectKb={(id) => { setTreeOpen(false); goKb(id); }}
+        onSelectFolder={(path) => { setTreeOpen(false); goFolder(path); }}
+        onCreate={onCreate && (() => { setTreeOpen(false); onCreate(); })}
         onParsers={rpc.enterprise ? undefined : () => setParsersOpen(true)}
         folderMenu={folderMenu}
         reveal={hitMap ? [...hitMap.counts.keys()] : ancestors(folder)}

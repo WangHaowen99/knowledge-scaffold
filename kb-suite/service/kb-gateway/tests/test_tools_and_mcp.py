@@ -271,3 +271,11 @@ def test_reprocess_says_a_requested_processor_is_not_applied(client, providers):
     assert data["status"] == "queued" and "不能按请求指定处理器（asr）" in data["message"]
     plain = client.post("/v1/tools/reprocess_document", headers=da("kb1"), json={"docId": "d1"}).json()
     assert plain["message"] == "已重新排队处理"
+
+
+def test_reader_link_requires_matching_opaque_ojw_ids():
+    hit = {"kb_id": "ojw_a", "doc_id": "ojw_b", "anchor_id": "ojw_b:ev:c", "content": "example"}
+    assert mcp_server._reader_link(hit) == "[查看原文](#/kbs/ojw_a/docs/ojw_b?evidence=c)\n"
+    for override in ({"kb_id": "other"}, {"doc_id": "ojw_c"}, {"anchor_id": None},
+                     {"anchor_id": "ojw_b:ev:bad?query"}, {"doc_id": "da_1", "kb_id": "da_a"}):
+        assert mcp_server._reader_link(hit | override) == ""

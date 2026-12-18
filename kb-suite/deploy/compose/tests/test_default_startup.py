@@ -71,6 +71,8 @@ docker() {
       case " $* " in *" exec -T ojw-adapter python "*) return 1 ;; esac
     fi
     case " $* " in
+      *" exec -T swarm python - --wait-ready "*)
+        if [ "${TEST_FAIL_READY:-0}" = 1 ]; then return 1; fi ;;
       *" up -d ojw-knora "*)
         if [ "$TEST_FAIL_OJW" = 1 ]; then return 1; fi ;;
       *" up -d ojw-adapter "*)
@@ -107,7 +109,8 @@ def startup(tmp_path):
 
     enterprise = deploy / "swarm" / "enterprise"
     enterprise.mkdir(parents=True)
-    for name in ("start.py", "enterprise_cli.py", "first_install.py", "provision.py",
+    shutil.copyfile(COMPOSE_ROOT / "swarm/provision_swarm.py", deploy / "swarm/provision_swarm.py")
+    for name in ("start.py", "enterprise_cli.py", "first_install.py", "provision.py", "desktop_tls.py", "skillhub.py",
                  "enterprise_images.py", "releases.py", "build_plan.py", "verify_control_plane.py", "pinned_sources.py"):
         shutil.copyfile(COMPOSE_ROOT / "swarm" / "enterprise" / name, enterprise / name)
     settings = tmp_path / "settings"
@@ -217,7 +220,8 @@ def test_release_startup_runs_ojw_before_swarm(startup, arguments):
     ojw = command_position(calls, "compose", "up", "ojw-knora")
     adapter = command_position(calls, "compose", "up", "ojw-adapter")
     swarm = command_position(calls, "compose", "up", "swarm")
-    assert ojw < adapter < swarm
+    ready = command_position(calls, "compose", "exec", "swarm", "--wait-ready")
+    assert ojw < adapter < swarm < ready < command_position(calls, "compose", "up", "edge")
     assert not any(call[0] == "build" for call in calls)
 
 
@@ -347,3 +351,15 @@ def test_platform_build_refuses_to_lose_cancellation(startup):
     assert result.returncode != 0
     assert "lacks document parser cancellation" in result.stderr
     assert not any(call[0] == "build" for call in calls)
+
+
+def test_swarm_not_ready_stops_before_edge_and_retirement(startup):
+    result, calls = startup(TEST_FAIL_READY="1", TEST_OLD_BACKEND="1")
+    assert result.returncode != 0
+    assert not any("up" in call and "edge" in call or call[0] == "rm" for call in calls)
+
+
+def test_custom_compat_swarm_keeps_original_startup(startup):
+    result, calls = startup(KBS_COMPAT_SWARM_IMAGE="example/compatible:v1")
+    assert result.returncode == 0
+    assert not any("--wait-ready" in call for call in calls)

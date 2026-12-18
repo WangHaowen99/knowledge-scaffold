@@ -13,6 +13,7 @@ import asyncio
 import contextvars
 import functools
 import json
+import re
 from importlib import resources
 from typing import Awaitable, Callable
 
@@ -255,6 +256,20 @@ async def list_knowledge_bases() -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
+def _reader_link(hit: dict) -> str:
+    """Short, same-app reference. The reader must authorize the document and evidence again."""
+    kb, doc, anchor = hit.get("kb_id"), hit.get("doc_id"), hit.get("anchor_id")
+    if not all(isinstance(key, str) and re.fullmatch(r"ojw_[A-Za-z0-9_-]{1,128}", key) for key in (kb, doc)):
+        return ""
+    prefix = f"{doc}:ev:"
+    if not isinstance(anchor, str) or not anchor.startswith(prefix):
+        return ""
+    eid = anchor[len(prefix):]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", eid):
+        return ""
+    return f"[查看原文](#/kbs/{kb}/docs/{doc}?evidence={eid})\n"
+
+
 @mcp.tool()
 @_within_budget
 async def search_knowledge(query: str, kb_ids: list[str] | None = None, top_k: int = 8) -> str:
@@ -286,6 +301,7 @@ async def search_knowledge(query: str, kb_ids: list[str] | None = None, top_k: i
         blocks.append(
             f"[{i}] 出处：{where}\n知识库：{_kb_label(h['kb_id'])}\n"
             f"(doc_id={h['doc_id']}, chunk_seq={h.get('seq')}{anchor}, score={float(h.get('score') or 0):.3f}{note})\n"
+            + _reader_link(h)
             + notes.instruction_line(h.get("content"), h.get("title"))
             + f"{h.get('content')}"
         )

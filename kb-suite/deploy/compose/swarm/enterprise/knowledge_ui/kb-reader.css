@@ -1,0 +1,48 @@
+/* Keep the desktop minimum on other pages; let the manager fit its frame. */
+@media (max-width: 800px) {
+  html:has(iframe.application-plugin-frame[src^="/api/application-plugins/kb-manager/assets/"]),
+  .chat-layout__surface:has(iframe.application-plugin-frame[src^="/api/application-plugins/kb-manager/assets/"]) {
+    min-width: 0;
+  }
+}
+
+/* A source that fails the numeric check is not a supporting link. */
+a[data-kb-check] {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 100%;
+  pointer-events: none;
+  text-decoration: none !important;
+  color: transparent !important;
+  font-size: 0 !important;
+}
+a[data-kb-check]::after {
+  content: attr(data-kb-check);
+  color: #ae4f00;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+a[data-kb-locate] { pointer-events: auto; cursor: pointer; }
+a[data-kb-locate]::after { text-decoration: underline; text-underline-offset: 3px; }
+@media (prefers-color-scheme: dark) {
+  a[data-kb-check]::after { color: #db782d; }
+}
+
+/* Reserve real space for the desktop floating tool panel. */
+@media (min-width: 1100px) {
+  .chat-workspace:has(.tool-panel-floating), .chat-workspace[data-kb-hold] {
+    padding-inline-end: 372px;
+  }
+}
+@media (max-width: 1099px) {
+  html:has(.chat-workspace), .chat-workspace .chat-layout__surface {
+    min-width: 0;
+  }
+  .chat-workspace .chat-markdown {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .chat-workspace .chat-markdown pre { overflow-x: auto; }
+}

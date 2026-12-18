@@ -55,7 +55,7 @@ def fingerprint(role):
             inputs.append(patches / "manager-web/0003-manager-web-private-skillhub.patch")
     elif role == "user-web":
         inputs.extend([HERE / "Dockerfile.user-web", HERE / "build_frontend.py", patches / "swarm/BASE"])
-        inputs.append(HERE / "desktop-routes.conf")
+        inputs.extend([HERE / "knowledge_ui", HERE / "desktop-routes.conf"])
         inputs.extend([HERE / "user-web-chat-stream.conf", HERE / "user-web-hub-oauth.conf"])
         inputs.extend(sorted(patches.glob("*frontend*.patch")))
         # build_frontend applies only extension hunks from the server series.

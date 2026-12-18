@@ -645,6 +645,12 @@ case "$cmd" in
     fi
     # kb-gateway was recreated: restart Swarm's process so its MCP connection uses the new gateway.
     compose up -d --force-recreate swarm
+    # The static Web port opens while auth still returns 502. Keep custom
+    # compatibility images on their existing startup path.
+    if [ -z "${KBS_COMPAT_SWARM_IMAGE:-}" ]; then
+      echo 'Waiting for WorkSwarm auth and the knowledge expert...'
+      compose exec -T swarm python - --wait-ready < "$HERE/swarm/provision_swarm.py"
+    fi
     compose up -d edge
     # Retire the old backend only after the replacement gateway and Swarm switched successfully.
     retire_old_backend

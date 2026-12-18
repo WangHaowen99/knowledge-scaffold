@@ -15,6 +15,8 @@ export interface KbRoute {
   doc?: string;
   title?: string;
   folder?: string;
+  /** Opaque evidence identifier, never a passage or access credential. */
+  evidence?: string;
   /** where in the document: a page and/or the passage itself */
   focus?: Focus;
 }
@@ -43,6 +45,12 @@ export function parseKbRoute(hash: string): KbRoute | null {
     route.title = param('title');
     if (param('folder')) route.folder = param('folder');
   } else return route;
+  if (query.has('evidence')) {
+    const id = query.get('evidence') ?? '';
+    if (!kb || !doc || !/^ojw_[\w-]{1,128}$/.test(kb) || !/^ojw_[\w-]{1,128}$/.test(doc)
+        || !/^[\w-]{1,128}$/.test(id) || query.getAll('evidence').length !== 1) return null;
+    return { kb, doc, evidence: id };
+  }
   const focus: Focus = {};
   const page = Number(query.get('page'));
   if (Number.isInteger(page) && page > 0) focus.page = page;

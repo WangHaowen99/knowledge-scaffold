@@ -64,3 +64,80 @@ def test_other_install_errors_still_fail(tmp_path):
 
     with pytest.raises(module.RpcFailed):
         asyncio.run(module.install_system_packages(Broken(module, installed_differs=False)))
+
+
+def test_no_optional_experts_does_not_import_runtime(tmp_path, monkeypatch):
+    module = load()
+    module.EXPERTS = tmp_path / "not-installed"
+    monkeypatch.setattr(module, "_workspace_dir", lambda: pytest.fail("no expert needs switches"))
+    asyncio.run(module.install_experts(FakeSwarm(module, installed_differs=False)))
+
+
+@pytest.mark.parametrize("release", ["paths", "utils"])
+def test_experts_respect_disabled_switch_on_both_workspace_apis(tmp_path, monkeypatch, release):
+    import sys
+    from types import ModuleType
+
+    module = load()
+    for name in ("jiuwenswarm", "jiuwenswarm.common"):
+        package = ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    monkeypatch.delitem(sys.modules, "jiuwenswarm.common.paths", raising=False)
+    name = "jiuwenswarm.common." + release
+    api = ModuleType(name)
+    api.get_user_workspace_dir = lambda: tmp_path
+    monkeypatch.setitem(sys.modules, name, api)
+    module.EXPERTS = tmp_path / "experts"
+    switches = tmp_path / "kb-suite/agent-settings/deployment.json"
+    switches.parent.mkdir(parents=True)
+    switches.write_text('{"disabled": false}')
+    for key in ("enabled", "disabled"):
+        folder = module.EXPERTS / key
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps({"name": key}))
+    swarm = FakeSwarm(module, installed_differs=False)
+    asyncio.run(module.install_experts(swarm))
+    assert [p["id"] for m, p in swarm.calls if m == "agent_templates.install"] == ["enabled"]
+
+
+def test_ready_probe_retries_auth_and_checks_expert_only(monkeypatch):
+    module = load()
+    attempts = []
+    sleeps = []
+
+    class Web:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, url):
+            assert url.endswith("/api/v1/auth/status")
+            attempts.append(url)
+            status = 502 if len(attempts) == 1 else 200
+            return module.httpx.Response(status, json={}, request=module.httpx.Request("GET", url))
+
+        async def send(self, request):
+            self.message = json.loads(request)
+            assert self.message["method"] == "agent_templates.show"
+            assert self.message["params"]["id"] == module.EXPERT_ID
+
+        async def recv(self):
+            return json.dumps({"type": "res", "id": self.message["id"], "ok": len(attempts) >= 3})
+
+    async def delay(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(module.asyncio, "sleep", delay)
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: Web())
+    monkeypatch.setattr(module.websockets, "connect", lambda *args, **kwargs: Web())
+    assert asyncio.run(module.wait_for_web_expert()) == 0
+    assert len(attempts) == 3 and sleeps == [1, 1]
+    assert asyncio.run(module.wait_for_web_expert(0)) == 1
+
+
+def test_knowledge_expert_requires_new_evidence_on_follow_up():
+    rules = load().EXPERT_PERSONA
+    assert "只引用本轮检索返回的证据" in rules and "不能沿用之前回答的链接" in rules
