@@ -29,6 +29,7 @@ COPY --from=manager-sources applications/manager/manager_web/ ./
 RUN --mount=type=cache,target=/root/.npm npm ci && npm run build
 
 FROM ${NGINX_IMAGE} AS manager-web
+ENV MANAGER_WEB_AUTHZ_ADMIN_TARGET=""
 COPY --from=manager-build /src/manager_web/dist /app/agent-runtime/applications/manager/manager_web/dist
 COPY --from=manager-sources docker/jiuwenswarm-ee/manager-web.nginx.conf.template /etc/nginx/templates/default.conf.template
 
