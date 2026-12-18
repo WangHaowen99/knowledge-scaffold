@@ -37,7 +37,7 @@ test('Studio refreshes reviewed content and re-reads an entry before editing', (
   assert.match(editor, /const e = await api\.studioEntry\(pid, id\)/);
   assert.match(table, /env\.type === 'workspace\.changed'/);
   assert.match(table, /<EntryEditor key=\{selectedId\} id=\{selectedId\}[^>]*tick=\{tick\}/);
-  assert.match(editor, /if \(!raw\) load\(\{ keepResult: true, preserveEdits: true, notifySync: true \}\)/);
+  assert.match(editor, /if \(!raw\) load\(\{ preserveEdits: true, notifySync: true \}\)/);
   assert.match(editor, /<RawEditor[\s\S]*?tick=\{tick\}/);
   assert.match(raw, /load\(\{ preserveEdits: true, notifySync: true \}\)/);
   assert.match(raw, /planExternalSync\(\{ baseRevision: baseRef\.current, remoteRevision: f\.revision, hasLocalEdits: localEdits\.current \|\| dirty\.current \}\)/);
@@ -50,4 +50,11 @@ test('planExternalSync distinguishes unchanged, clean auto-reload, and dirty con
   assert.deepEqual(planExternalSync({ baseRevision: 'rev1', remoteRevision: '', hasLocalEdits: false }), { action: 'none' });
   assert.deepEqual(planExternalSync({ baseRevision: 'rev1', remoteRevision: 'rev2', hasLocalEdits: false }), { action: 'reload', remoteRevision: 'rev2' });
   assert.deepEqual(planExternalSync({ baseRevision: 'rev1', remoteRevision: 'rev2', hasLocalEdits: true }), { action: 'warn', remoteRevision: 'rev2' });
+});
+
+test('Reloading content clears previous save results; only submit preserves its own result', () => {
+  assert.match(editor, /if \(!keepResult\) setResult\(null\)/);
+  assert.match(editor, /if \(raw\) load\(\)/);
+  assert.match(editor, /onReload=\{\(\) => load\(\)\}/);
+  assert.equal((editor.match(/load\(\{ keepResult: true \}\)/g) || []).length, 2);
 });

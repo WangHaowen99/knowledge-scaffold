@@ -16,7 +16,7 @@ test('回退生成新版本后，打开着的 Studio 各页重新读取', () => 
 
 test('Studio 刷新时重读打开的条目，但不盖掉没保存的表单', () => {
   const editor = read('pages/studio/EntryEditor.jsx');
-  assert.match(editor, /if \(!raw\) load\(\{ keepResult: true, preserveEdits: true, notifySync: true \}\)/);
+  assert.match(editor, /if \(!raw\) load\(\{ preserveEdits: true, notifySync: true \}\)/);
   assert.match(editor, /planExternalSync\(\{ baseRevision: prevRevision, remoteRevision: e\.revision, hasLocalEdits: localEdits\.current \|\| dirty\.current \}\)/);
 });
 

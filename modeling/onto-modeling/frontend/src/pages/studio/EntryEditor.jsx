@@ -385,7 +385,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
   useEffect(() => {
     if (tick === mountTick.current) return;
     mountTick.current = tick;
-    if (!raw) load({ keepResult: true, preserveEdits: true, notifySync: true });
+    if (!raw) load({ preserveEdits: true, notifySync: true });
   }, [tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error) {
@@ -421,7 +421,7 @@ export default function EntryEditor({ id, rows, onChanged, tick }) {
         <span className="mono xs muted stt-editor-key" title={entry.key}>{entry.key}</span>
         <div className="stt-editor-actions">
           <Button size="sm" icon="sparkle" disabled={updatePaused} onClick={() => askAssistant(pid, entry.id)}>问助手</Button>
-          <Button size="sm" kind="ghost" icon={raw ? 'arrowl' : 'code'} onClick={async () => { if (raw && rawDraftConflict) { toast('请先处理原文中的草稿冲突', 'alert'); return; } if (!raw && !(await putDraft()).ok) return; setRaw((v) => !v); if (raw) load({ keepResult: true }); }}>
+          <Button size="sm" kind="ghost" icon={raw ? 'arrowl' : 'code'} onClick={async () => { if (raw && rawDraftConflict) { toast('请先处理原文中的草稿冲突', 'alert'); return; } if (!raw && !(await putDraft()).ok) return; setRaw((v) => !v); if (raw) load(); }}>
             {raw ? '返回结构化编辑' : editState.rawReadonly ? '查看原文' : '编辑原文（高级）'}
           </Button>
         </div>
