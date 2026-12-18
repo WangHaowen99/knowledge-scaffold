@@ -31,7 +31,7 @@ LIST_MAX = 50
 _lock = threading.RLock()
 # 执行记录状态 → 任务状态
 _FROM_EXEC = {"running": "running", "waiting": "waiting_user", "interrupted": "interrupted", "done": "done",
-              "abandoned": "cancelled"}
+              "blocked": "failed", "abandoned": "cancelled"}
 
 
 def _path(project_id: str) -> Path:
@@ -141,12 +141,14 @@ def on_exec(project_id: str, record: dict) -> None:
     fields = {"state": state, "exec_id": record["id"], "step_label": phase}
     if state == "done":
         saved = record.get("saved") or {}
-        summary = f"「{record.get('command_label') or '命令'}」做完了"
+        summary = record.get("outcome_reason") or f"「{record.get('command_label') or '命令'}」做完了"
         if saved.get("files"):
             summary += f"，改了 {saved['files']} 个文件"
         if saved.get("version_label"):
             summary += f" · {saved['version_label']}"
         fields.update(result={"summary": summary, "refs": []}, percent=100)
+    elif record.get("outcome") == "not_updated":
+        fields["result"] = {"summary": record.get("outcome_reason") or "尚未执行增量更新", "refs": []}
     elif state == "interrupted":
         fields["result"] = {"summary": (record.get("interrupted") or {}).get("reason_text") or "中断了", "refs": []}
     transient = state == task.get("state")

@@ -1993,8 +1993,9 @@ Studio 管五元组本体条目（对象、操作、规则、指标、脚本）�
 
 `GET /api/v1/projects/{id}/execs` · 所有者 · 旧：— · 审计：否 · 依据：8.4、方案 B5 · 页面：chat-states（第 5 项续跑卡）、inbox（续跑）、ops-obs（链路里看）
 
-- 查询参数：`state?`（`running|waiting|interrupted|done|abandoned`，多值）、`conversation_id?`；分页。
+- 查询参数：`state?`（`running|waiting|interrupted|done|blocked|abandoned`，多值）、`conversation_id?`；分页。
 - 响应：`{items: ExecRecord[], next_cursor}`。
+- 场景构建预检未进入更新或改动尚未应用时，以 `blocked` 结束（有待答问题或命令锁时仍为 `waiting`），附 `outcome=not_updated` 及 `outcome_reason`。工具步骤完成不代表本体更新完成；已应用本体改动为 `applied`，经本次空计划确认无需改动为 `no_changes`。
 
 #### S-16 续跑
 
@@ -5542,7 +5543,9 @@ type ExecRecord = {
   run_id: string | null;
   command_label: string;          // 业务名，如「操作提取」
   phase: { index: number; total: number; label: string };   // 「写入即查（步骤 3 / 4）」
-  state: "running" | "waiting" | "interrupted" | "done" | "abandoned";
+  state: "running" | "waiting" | "interrupted" | "done" | "blocked" | "abandoned";
+  outcome?: "not_updated" | "applied" | "no_changes"; // 场景构建的业务结果，与本轮工具步骤区分
+  outcome_reason?: string;
   input_fingerprint: string;
   started_at: time; heartbeat_at: time; ended_at: time | null;
   interrupted: { at: time; reason: "user" | "restart" | "recycled" | "engine_exit" | "shutdown" | "ops"; reason_text: string } | null;
