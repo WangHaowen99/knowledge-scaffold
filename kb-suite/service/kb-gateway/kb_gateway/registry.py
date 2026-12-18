@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 
 KB_LIST_TTL_S = 5.0
 CONTRACT = "knowledge-provider/v1"
+ENTERPRISE_PREFIXES = {"dap": "dap_", "weknora": "wk_", "ojw": "ojw_"}
+ENTERPRISE_MANAGED = frozenset({"dap", "weknora"})
 WRITE_FEATURES = frozenset({
     "kbs.write", "kbs.reprocess", "ingest.file", "ingest.text", "ingest.url", "documents.delete",
     "documents.reprocess", "documents.cancel", "wiki.write", "questions", "profile", "uploads",
@@ -82,6 +84,10 @@ class Backend:
     @property
     def id(self) -> str:
         return self.config.id
+
+    @property
+    def enterprise_managed(self) -> bool:
+        return self.enterprise and self.id in ENTERPRISE_MANAGED
 
     @property
     def enterprise_da(self) -> bool:
@@ -312,10 +318,11 @@ class Registry:
 
     def enterprise_only(self) -> dict[str, str]:
         """No implicit fallthrough to the personal default or to an ungoverned provider."""
-        selected = [b for b in self.backends if b.id in {"dap", "ojw"}]
-        if not selected or any(b.config.id_prefix != b.id + "_" for b in selected):
-            raise ConfigError("enterprise requires dap_ and/or ojw_ as registered backend prefixes")
-        default = next((b for b in selected if b.id == "dap"), selected[0])
+        selected = [b for b in self.backends if b.id in ENTERPRISE_PREFIXES]
+        if not selected or any(b.config.id_prefix != ENTERPRISE_PREFIXES[b.id] for b in selected):
+            raise ConfigError("enterprise requires registered backend prefixes dap_, wk_ or ojw_")
+        managed = next((b for b in selected if b.id in ENTERPRISE_MANAGED), selected[0])
+        default = next((b for b in selected if b.id == "dap"), managed)
         for backend in selected:
             backend.enterprise = True
             backend.config = replace(backend.config, authz=True, default=backend is default,

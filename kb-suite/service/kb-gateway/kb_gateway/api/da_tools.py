@@ -375,7 +375,7 @@ async def kb_search(request: Request) -> Response:
                 raise
             return JSONResponse(_with_down_kbs([], scope, [notes.exc_ref(registry(), kb, exc) for kb in ids]))
     top_k = int(body.get("topK") or 20)
-    if any(backend.enterprise_da for backend, _ in groups):
+    if any(backend.enterprise_managed for backend, _ in groups):
         top_k = max(1, min(top_k, ops.SEARCH_MAX_TOP_K))
     outcomes = await asyncio.gather(
         *(_search_group(b, request, scope, ids, body, principal) for b, ids in groups), return_exceptions=True
@@ -420,7 +420,7 @@ async def _expand_batch(scope: list[str], doc_ids: list[str], principal: Princip
 
     async def one(doc_id: str) -> dict:
         try:
-            if registry().route(doc_id).enterprise_da:
+            if registry().route(doc_id).enterprise_managed:
                 doc = visible.get(doc_id)
             else:
                 doc = await _doc_in_scope(scope, doc_id, principal)
@@ -772,8 +772,9 @@ def _documents_view(kb_id: str, docs: list[dict]) -> dict:
     empty = [d.get("file_name") or d.get("title") or d["id"] for d in docs if notes.doc_has_no_text(d)]
     if empty:
         names = "、".join(empty[:notes.MAX_NAMED]) + (f" 等 {len(empty)} 个" if len(empty) > notes.MAX_NAMED else "")
-        notes.add_message(out, f"以下文档没有可识别的文字内容（扫描件或纯图片，没有做文字识别），检索、doc_grep 和 expand 都查不到"
-                               f"它们的内容：{names}。问到这些文件时如实说明查不到，不要根据文件名或摘要猜测")
+        notes.add_message(out, "以下文档没有可识别的文字内容（扫描件或纯图片，没有做文字识别），"
+                               f"检索、doc_grep 和 expand 都查不到它们的内容：{names}。"
+                               "问到这些文件时如实说明查不到，不要根据文件名或摘要猜测")
     return out
 
 
@@ -854,7 +855,7 @@ async def reprocess_document(request: Request) -> Response:
     body = await request.json()
     doc_id = str(body.get("docId") or "")
     backend = registry().route(doc_id)
-    action = UPDATE if backend.enterprise_da else WRITE
+    action = UPDATE if backend.enterprise_managed else WRITE
     await ops.require_end_user(principal, backend, action)
     # checked before forwarding: a readonly backend keeps tools.da but loses documents.reprocess
     if not backend.has("documents.reprocess"):
@@ -932,9 +933,11 @@ def tool_spec(base_url: str = "") -> dict:
     paths = {
         "/v1/tools/kb_search": _op(
             "kb_search",
-            "语义搜索知识库（可跨多个知识后端，按排名融合）。返回 L1 结构化正文命中（含 pageId/docId/anchorId 与原文定位）"
+            "语义搜索知识库（可跨多个知识后端，按排名融合）。"
+            "返回 L1 结构化正文命中（含 pageId/docId/anchorId 与原文定位）"
             "和 Wiki 页面（pageType 为 entity/concept/overview）；linkedFrom 追加某 Wiki 页面链接到的页面。"
-            "有知识库因所在后端不可用没有检索时，返回 {results, total, message, unavailableKbs}，回答要告诉用户这些库没有查到。",
+            "有知识库因所在后端不可用没有检索时，返回 {results, total, message, unavailableKbs}，"
+            "回答要告诉用户这些库没有查到。",
             {"query": s, "kbIds": a, "topK": n, "linkedFrom": s, "pageTypes": a, "minScore": n},
             ["query"],
         ),
@@ -958,13 +961,15 @@ def tool_spec(base_url: str = "") -> dict:
         "/v1/tools/doc_grep": _op(
             "doc_grep",
             "在知识库文档的 L1 正文中按正则或字面量逐行查找，穷尽扫描。每篇最多返回 maxLinesPerPage 行（默认 10，"
-            "最大 100）；某篇被截断时该篇 truncated=true，message 写明还有多少处没有返回，按提示调大参数或缩小范围再查。",
+            "最大 100）；某篇被截断时该篇 truncated=true，message 写明还有多少处没有返回，"
+            "按提示调大参数或缩小范围再查。",
             {"pattern": s, "kbIds": a, "pageTypes": a, "maxResults": n, "maxLinesPerPage": n},
             ["pattern"],
         ),
         "/v1/tools/wiki_browse": _op(
             "wiki_browse",
-            "浏览知识库：listDocuments=true 返回全部文档与 L0 摘要；pageId 返回页面内容（wiki: 开头的是 Wiki 页面，带链接关系）；"
+            "浏览知识库：listDocuments=true 返回全部文档与 L0 摘要；"
+            "pageId 返回页面内容（wiki: 开头的是 Wiki 页面，带链接关系）；"
             "仅 kbId 列出页面，可按 pageType（abstract/structure_md/entity/concept/overview）过滤。",
             {"pageId": s, "kbId": s, "pageType": s, "listDocuments": b},
             [],
