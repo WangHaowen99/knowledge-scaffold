@@ -70,6 +70,14 @@ Set `SUMMARY_PATHS = SUMMARIES`, `REPORT_PATHS = empty`。Proceed to Step 2。
 
 ## Step 1.5: Bind Excel supplements to selected flowcharts
 
+**业务资料模式的完整对象范围（按资料分析业务项 ID 计，不按本轮文件数计）：**
+有已验收报告时运行 `python3 .claude/scripts/object_coverage.py sync`。输出 `items` 中的
+`pending` 是尚未落到对象的候选，`resolved` 是已对应对象，`excluded` 必须有用户明确范围决定。
+退出码 1 表示尚有待处理候选，可以按用户本轮指定的部分继续；退出码 2 先修来源或记录问题。
+超过 50 项用 `status --offset 50` 等分页查看；自主构建默认补全部待处理候选，保留已生成对象。
+本轮“只提取某个对象”“其他留到下次”不缩小整个项目的候选范围，未做部分继续保留为 pending。
+没有报告候选、只按流程图提取时沿用现有覆盖检查；按数据表生成时遵循 Step 1.6，不排除业务候选来伪造完成。
+
 仅当 `SUMMARY_PATHS` 非空时执行。Excel 不是独立提取来源，必须按同名规则绑定到流程图摘要：
 
 - `PAIRED_EXCEL_PATHS`: 对每个 `ontology/diagrams-summary/{流程名}.md`，若存在 `ontology/excel/{流程名}.xlsx`，加入列表。
@@ -240,6 +248,16 @@ schema 模式不补建对象：缺口是资料里提到、表里没有的东西�
 
 **无改动收尾：** 对照本轮实际来源确认对象覆盖、完成上述核验与类型检查后，如果本轮不需要新增或修改对象，仍要在 `objects` 阶段、释放锁之前执行一次 `python3 .claude/scripts/verify_artifacts.py objects`（不带 `--files` 或 `--status`）。上轮的结论、已有对象或只读回执不能代替这一步；该命令通过后不生成空提交，直接释放锁并总结本轮结果。未完成覆盖检查、没有可用来源或核验未通过时，不得用这一步确认完成。不要推断界面已切换到哪个建议，界面由平台根据回执更新。
 
+**覆盖记录收尾（业务资料候选模式）：** 对本轮对象核验通过后再次运行 `object_coverage.py sync`。
+候选与对象同名且唯一时自动对应；异名或多个候选合并到已有对象时运行
+`python3 .claude/scripts/object_coverage.py resolve --item ITEM-01 --objects ontology/object/合成对象.md`，逐项关联实际路径。
+不允许靠删候选或把延期写成“无须处理”来消除待办。明确永久排除时，按提问规程登记 `category=范围`、
+`target.kind=item`、`target.name=候选名称`，永久排除选项固定为「不纳入本项目」（与「留待后续」区分）；只有用户选中该选项后，
+才可运行 `object_coverage.py exclude --item ITEM-01 --decision q1 --reason "用户明确不纳入范围"`。
+程序会校验决定及其版本，自动代答和自由文本不能直接充当排除凭证。
+记录 `.onto/object-coverage.json` 与对象一并保存；退出码 1 可保存本轮已验证成果，但小结必须说明仍有待处理对象，
+不能把本轮结束说成整个对象提取完成。无对象改动但覆盖记录新增或改变时也需提交记录。
+
 **有改动时提交：** `python3 .claude/scripts/state_helper.py acquire extract-object objects`，then
 
 Determine TOPIC from flowchart summary filenames or research report filenames（取不到时用「对象」，不问用户）.
@@ -249,6 +267,7 @@ Determine TOPIC from flowchart summary filenames or research report filenames（
 
 ```bash
 git add ontology/object/
+# 业务资料候选模式下生成了覆盖记录时，一并 git add .onto/object-coverage.json
 git commit -m "extract: {TOPIC} objects"
 ```
 

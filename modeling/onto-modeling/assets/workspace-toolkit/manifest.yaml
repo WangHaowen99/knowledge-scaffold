@@ -65,6 +65,7 @@ contributes:
     - inherited_tables.py
     - jiuwenbox_client.py
     - knowledge_helper.py
+    - object_coverage.py
     - onto_metamodel.py
     - ontology_checker.py
     - operation_relations.py

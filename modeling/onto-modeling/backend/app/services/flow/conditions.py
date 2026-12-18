@@ -254,7 +254,12 @@ def pending_probes(flow: dict, root: Path) -> dict[str, bool]:
 class _WithKernelProbes:
     """本项目锁定版本的 flow_state 加上内核探针：会自己算探针的几个函数改成先补上内核探针，其余原样转过去。"""
 
-    def __init__(self, module):
+    def __init__(self, module, root: Path):
+        from ..packs import contracts
+
+        # The completion guard also covers projects pinned to a core that only counts files.
+        # Its sibling research checker must match the one producing the project's receipts.
+        contracts.for_project(root).load("object_coverage").install_flow_checks(module.__dict__)
         self._module = module
 
     def __getattr__(self, name):
@@ -279,5 +284,5 @@ class _WithKernelProbes:
         return self._module.legacy_stage(flow, root, self._probes(flow, root, probes))
 
 
-def with_kernel_probes(module):
-    return _WithKernelProbes(module)
+def with_kernel_probes(module, root: Path):
+    return _WithKernelProbes(module, root)

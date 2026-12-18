@@ -38,6 +38,7 @@ _log = logging.getLogger(__name__)
 NAMES = (
     "operation_relations", "script_argument_shape", "script_contract", "script_descriptor", "script_inputs",
     "solver_evaluator_contract", "research_review", "jiuwenbox_client", "flow_state", "onto_metamodel", "blueprint", "report_items",
+    "object_coverage",
 )
 _LOCK = threading.RLock()
 _LIBRARIES: dict[str, "ContractLibrary"] = {}
@@ -154,12 +155,14 @@ def for_project(root: Path) -> ContractLibrary:
         core = next(pack for pack in manifest.get("packs") or [] if pack.get("name") == "core")
     except (OSError, ValueError, StopIteration):
         return default()
-    key = f"core:{core.get('version')}:{str(core.get('sha256'))[:16]}"
+    assembly = str(manifest.get('assembly_hash') or real.name)
+    key = f"core:{core.get('version')}:{str(core.get('sha256'))[:16]}:{assembly}"
     with _LOCK:
         library = _LIBRARIES.get(key)
         # 同一版本的装配目录可能被清掉重建（内容被改过、换了数据目录）：目录不在了就按当前的重建
         if library is None or not library.scripts_dir.is_dir():
-            library = ContractLibrary(real / "scripts", f"core-{core.get('version')}-{str(core.get('sha256'))[:8]}",
+            identity = f"core-{core.get('version')}-{str(core.get('sha256'))[:8]}-{assembly}"
+            library = ContractLibrary(real / "scripts", identity,
                                       files=manifest.get("files") or {})
             _LIBRARIES[key] = library
         return library

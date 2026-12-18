@@ -286,6 +286,6 @@ def test_kernel_judges_report_pending_for_locked_older_versions(manager):
         def evaluate(flow_doc, root_):
             return {"reports_pending": True}
 
-    assert conditions.with_kernel_probes(Older()).evaluate(flow, root)["reports_pending"] is False
+    assert conditions.with_kernel_probes(Older(), root).evaluate(flow, root)["reports_pending"] is False
     (root / "reports" / "20260101-000001-all-rule.md").write_text("- [ ] ❌ [逻辑缺陷] 待修\n", encoding="utf-8")
-    assert conditions.with_kernel_probes(Older()).evaluate(flow, root)["reports_pending"] is True
+    assert conditions.with_kernel_probes(Older(), root).evaluate(flow, root)["reports_pending"] is True

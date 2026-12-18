@@ -94,7 +94,8 @@ def test_running_node_locks_its_declared_scope(env, monkeypatch):
     monkeypatch.setattr(service, "_activity_provider", running("core.object"))
     lock = service.scope_lock(workspaces, project_id)
     assert lock["state"] == "assistant_running" and lock["node"]["id"] == "core.object"
-    assert lock["paths"] == ["ontology/object/*"] and "提取对象" in lock["reason_text"]
+    assert set(lock["paths"]) == {"ontology/object/*", ".onto/object-coverage.json"}
+    assert "提取对象" in lock["reason_text"]
     with pytest.raises(WorkspaceError) as exc:
         workspaces.write_file(project_id, "ontology/object/客户.md", obj("客户", "x"), author="employee_0001")
     assert exc.value.status == 423
@@ -192,7 +193,8 @@ def test_state_helper_records_the_running_nodes_scope(env):
     run("acquire", "extract-object", "objects")
     active = json.loads((copy / ".onto" / "run" / "active.json").read_text(encoding="utf-8"))
     assert active["commands"]["extract-object"]["node"] == "core.object"
-    assert active["commands"]["extract-object"]["allow"] == ["ontology/object/*"]  # 提取对象只写对象
+    assert set(active["commands"]["extract-object"]["allow"]) == {
+        "ontology/object/*", ".onto/object-coverage.json"}  # 对象及其覆盖记录一起保存
     assert "protect" not in active["commands"]["extract-object"]  # 不按段收窄
     run("acquire", "extract-operation", "operation")
     active = json.loads((copy / ".onto" / "run" / "active.json").read_text(encoding="utf-8"))

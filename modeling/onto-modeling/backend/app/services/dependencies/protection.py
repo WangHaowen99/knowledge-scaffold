@@ -145,15 +145,58 @@ def read_overrides(root: Path) -> dict:
     """Read the shared override contract consistently at every entry point."""
     path = protected_path(root, OVERRIDES_REL)
     try:
-        state = json.loads(path.read_text(encoding="utf-8"))
+        payload = path.read_bytes()
     except FileNotFoundError:
+        payload = None
+    except OSError as exc:
+        raise WorkspaceError("成员变更记录不可读取", 409, "base_protection_unavailable") from exc
+    return parse_overrides(payload)
+
+
+def parse_overrides(payload: bytes | None) -> dict:
+    """Use the same validation for working files and historical Git blobs."""
+    if payload is None:
         return {"format": 1, "overrides": {}}
-    except (ValueError, OSError) as exc:
+    try:
+        state = json.loads(payload)
+    except ValueError as exc:
         raise WorkspaceError("成员变更记录不可读取", 409, "base_protection_unavailable") from exc
     invalid_shape = not isinstance(state, dict) or state.get('format') != 1 or not isinstance(state.get('overrides'), dict)
     if (invalid_shape or any(not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key] for key in ('dependency', 'path', 'member')) for item in state['overrides'].values())):
         raise WorkspaceError("成员变更记录格式不兼容", 409, "base_protection_unavailable")
     return state
+
+
+def reverse_overrides(before: bytes | None, after: bytes | None,
+                      current: bytes | None) -> tuple[bytes | None, list[dict]]:
+    """Undo only this round's member records, preserving unrelated later edits."""
+    old, saved, latest = (parse_overrides(data) for data in (before, after, current))
+    old_items, saved_items = old["overrides"], saved["overrides"]
+    restored = dict(latest["overrides"])
+    conflicts = []
+    for key in old_items.keys() | saved_items.keys():
+        if old_items.get(key) == saved_items.get(key):
+            continue
+        if restored.get(key) != saved_items.get(key):
+            conflicts.append(saved_items.get(key) or old_items[key])
+        elif key in old_items:
+            restored[key] = old_items[key]
+        else:
+            restored.pop(key, None)
+    if conflicts:
+        return current, conflicts
+    # Unknown envelope fields cannot be safely reverted by member identity.
+    envelopes = [{key: value for key, value in state.items() if key != "overrides"}
+                 for state in (old, saved, latest)]
+    if envelopes[0] != envelopes[1] and envelopes[2] != envelopes[1]:
+        raise WorkspaceError("成员变更记录的格式信息已变化，不能单独撤回", 409, "merge_conflict",
+                             {"entities": [{"kind": "file", "id": OVERRIDES_REL,
+                                            "name": "成员变更记录"}]})
+    if latest == saved:
+        return before, []
+    envelope = envelopes[0] if envelopes[0] != envelopes[1] else envelopes[2]
+    data = {**envelope, "overrides": restored}
+    return (json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode(), []
 
 
 def record_overrides(tx, bases: list[ProtectedBase]) -> None:
