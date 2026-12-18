@@ -139,6 +139,7 @@ def test_bootstrap_adds_weknora_once(tmp_path):
     values = start.first_install.values(tmp_path / "weknora.env")
     assert all(values[name] for name in WEKNORA_SECRETS)
     password = values["WEKNORA_ADMIN_PASSWORD"]
+    assert 8 <= len(password) <= 32
     assert all(any(check(c) for c in password) for check in (str.isupper, str.islower, str.isdigit))
     assert not password.isalnum()
     assert not set(WEKNORA_OUTPUTS).intersection(values)

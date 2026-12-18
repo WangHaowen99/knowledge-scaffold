@@ -91,9 +91,9 @@ gen_env() {
   for var in "$@"; do
     if ! grep -q "^$var=." "$file"; then
       value="$(openssl rand -hex 16)"
-      # Match the account password complexity used by the built-in installer.
+      # Match WeKnora's password policy: 8-32 chars, at least one letter and one number.
       if [ "$cmd" = bootstrap-enterprise-authz ] && [ "$var" = WEKNORA_ADMIN_PASSWORD ]; then
-        value="Aa1!${value}"
+        value="Aa1!$(openssl rand -hex 12)"
       fi
       printf '%s=%s\n' "$var" "$value" >>"$file"
     fi
